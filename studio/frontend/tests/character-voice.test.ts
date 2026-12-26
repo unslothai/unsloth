@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { chatModelReadsAloud } from "../src/features/audio/audio-page-policy.ts";
 import { blankDraft, hasVoice, toSavePayload } from "../src/features/characters/draft.ts";
 import { narrationText, speakerOfSpokenText, spokenReply } from "../src/features/characters/voice.ts";
 import {
@@ -71,6 +72,10 @@ test("an all-default voice is cleared on save instead of stored", () => {
   assert.equal(hasVoice({ rate: 0.9 }), true);
   assert.equal(hasVoice({ engine: "studio" }), true);
   assert.equal(hasVoice({ studioModel: "org/Some-TTS" }), true);
+  assert.equal(hasVoice({ providerId: "conn" }), true);
+  assert.equal(hasVoice({ providerModel: "kokoro" }), true);
+  assert.equal(hasVoice({ providerInstructions: "Warm." }), true);
+  assert.equal(hasVoice({ providerInstructions: "  " }), false);
   const empty = toSavePayload({ ...blankDraft(), name: "A" });
   assert.ok(empty.clear.includes("voice") && !("voice" in empty.fields));
   const voiced = toSavePayload({ ...blankDraft(), name: "A", voice: { systemVoiceURI: "x" } });
@@ -86,7 +91,9 @@ test("read aloud honours a per-message voice, and character chats register one",
     adapter,
     /generateStudioTtsAudio\(chunk, signal, voice\?\.studioVoiceId, voice\?\.studioModel \? \{ path: voice\.studioModel, variant: voice\.studioModelVariant, automatic \} : undefined\)/,
   );
-  assert.match(adapter, /generateCustomTtsAudio\(chunk, signal, voice\?\.providerVoice\)/);
+  assert.match(adapter, /generateCustomTtsAudio\(chunk, signal, voice\?\.providerVoice, voice\)/);
+  assert.match(adapter, /const inheritsVoice = !ownConnection && model === settings\.ttsProviderModel\.trim\(\);/);
+  assert.match(adapter, /\(inheritsVoice \? settings\.ttsProviderVoice\.trim\(\) : ""\)/);
   assert.match(adapter, /createConfiguredUtterance\(spoken, lang, voice\)/);
   // A character's missing voice must not wipe the Settings voice.
   assert.match(adapter, /if \(characterVoice\) \{\s*return new Error/);
@@ -118,7 +125,7 @@ test("a group round waits for the reply being read aloud before the next charact
 
 type Loader = typeof import("../src/features/chat/voice/speech-model-loader.ts");
 
-function loadLoader(loaded: string[]) {
+function loadLoader(loaded: string[], response: Record<string, unknown> = { is_audio: true }) {
   const loads: Record<string, unknown>[] = [];
   const toasts: string[] = [];
   const toast = {
@@ -136,6 +143,7 @@ function loadLoader(loaded: string[]) {
     return { getState: () => state };
   };
   const loader = loadWithStubs<Loader>(new URL("../src/features/chat/voice/speech-model-loader.ts", import.meta.url), {
+    "@/features/audio/audio-page-policy": { chatModelReadsAloud },
     "@/features/audio/audio-workspace-constants": { AUDIO_DEVICE_KEY: "k", TTS_MAX_TOKENS: 8192, TTS_PROMPT_CONTEXT_RESERVE: 2048 },
     "@/features/audio/audio-workspace-utils": { audioModelLabel: (id: string) => id.split("/").pop() },
     "@/features/auth": {
@@ -153,13 +161,25 @@ function loadLoader(loaded: string[]) {
         loads.push(request);
         await new Promise((resolve) => setTimeout(resolve, 5));
         loaded.push(request.model_path as string);
-        return { is_audio: true, model: request.model_path };
+        return { ...response, model: request.model_path };
       },
     },
     "../stores/chat-runtime-store": { useChatRuntimeStore: { getState: () => ({ keepModelsLoaded: true }) } },
   });
   return { loader, loads, toasts };
 }
+
+test("character playback accepts a chat decoder only with a Speak workflow", async () => {
+  const path = "org/LFM3-Omni";
+  const chat = { is_audio: false, speaks: true, audio_type: "audio_vlm" };
+  const { loader } = loadLoader([], { ...chat, audio_workflows: ["speak"] });
+  assert.equal(await loader.ensureSpeechModel(path, undefined, { automatic: false }), path);
+  const replyOnly = loadLoader([], chat);
+  await assert.rejects(
+    replyOnly.loader.ensureSpeechModel(path, undefined, { automatic: false }),
+    /not a text-to-speech model/,
+  );
+});
 
 test("a character's speech model loads on a play click, once, with a notice, and never on auto read", async () => {
   const path = "audio-cpp/audio.cpp-gguf/Piper-TTS-GGUF";
@@ -244,4 +264,14 @@ test("a voice sample saved after other edits keeps those edits", () => {
   const editor = read("features/characters/components/editor/voice-editor.tsx");
   assert.match(editor, /const next: CharacterVoice = \{ \.\.\.latestVoice\.current, \.\.\.patch \};/);
   assert.match(editor, /latestVoice\.current = current;/);
+});
+
+test("the character editor picks its own connection, speech model, voice and style (#23595)", () => {
+  const editor = read("features/characters/components/editor/voice-editor.tsx");
+  assert.match(editor, /custom: "characters\.voice\.connection"/);
+  assert.match(editor, /<ConnectionVoiceFields voice=\{current\} update=\{update\} \/>/);
+  assert.match(editor, /<ConnectionVoicePicker/);
+  assert.match(editor, /update\(\{ providerInstructions: event\.target\.value \}\)/);
+  const fields = read("features/characters/components/editor/connection-voice-fields.tsx");
+  assert.match(fields, /providerModel: undefined, providerVoice: undefined/);
 });

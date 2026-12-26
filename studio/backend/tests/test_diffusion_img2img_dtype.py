@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""VAE encode casts image uploads to the VAE's dtype, not the prompt dtype, or bf16 fails."""
-
 from __future__ import annotations
 
 import types
@@ -11,8 +9,6 @@ from core.inference.diffusion import DiffusionBackend
 
 
 class _RecordingVae:
-    """A VAE stand-in that records the dtype its ``encode`` was actually handed."""
-
     def __init__(self, dtype):
         self._dtype = dtype
         self.seen_dtype = None
@@ -83,7 +79,7 @@ def test_wrapping_is_idempotent():
 def test_dtype_is_read_at_call_time_not_wrap_time():
     import torch
 
-    # The VAE is re-cast later, so its dtype must be read at call time, not wrap time.
+    # The VAE is re-cast later, so its dtype must be read at call time.
     vae = _RecordingVae(dtype = torch.bfloat16)
     DiffusionBackend._make_vae_encode_dtype_safe(types.SimpleNamespace(vae = vae))
     vae._dtype = torch.float32
@@ -122,7 +118,7 @@ def _encoder(conv_dtype, other_dtypes = ()):
 
 
 def test_encode_follows_conv_in_when_the_vae_probe_fails():
-    # #16375: under offload the VAE parameter walk can fail; the layer that eats the image still says fp32.
+    # #16375: under offload the VAE parameter walk can fail.
     import torch
 
     class _BrokenVae(_RecordingVae):

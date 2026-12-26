@@ -1,7 +1,7 @@
 export type ModelLifecycleLease = number;
 export type ModelLifecyclePhase = "preparing" | "loading" | "unloading";
 
-/** The lease stops one async caller clearing another's loading state. */
+/** A lease stops async callers clearing each other's loading state. */
 export class ModelLifecycleGate {
   private activeLease: ModelLifecycleLease | null = null;
   private phase: ModelLifecyclePhase | null = null;

@@ -108,8 +108,7 @@ test("the pinned sidebar edge is drawn with borders, not a box over the chat", (
   );
 });
 
-// A top-* class at a call site makes twMerge drop the base's chrome-aware centre, so a plain
-// top-1/2 centres on the whole window and the titlebar covers the dialog's top.
+// twMerge: a top-* class drops the chrome-aware centre.
 test("dialogs that set their own top still centre below the window chrome", () => {
   let checked = 0;
   for (const file of COMPONENTS) {
@@ -133,4 +132,49 @@ test("the titlebar dims for viewport backdrops without a :has() on the document 
   assert.match(titlebar, TITLEBAR_BACKDROP_STORE_PATTERN);
   assert.match(titlebar, TITLEBAR_BACKDROP_ATTRIBUTE_PATTERN);
   assert.match(tour, TOUR_VIEWPORT_BACKDROP_PATTERN);
+});
+
+const HOLIDAY_TRIM_RULE =
+  /\[data-palette="candy-cane"\]\)(\S.*?) \[data-wallpaper-sidebar-pinned\]:not\(\[data-fullscreen\]\) \{\n([\s\S]*?)\n\}/;
+
+test("the holiday trim dims with the titlebar and bends only where the corner is drawn", () => {
+  const styles = readSrc("index.css");
+  const rule = styles.match(HOLIDAY_TRIM_RULE);
+  assert.ok(rule);
+  const [, wallpaperGate, body] = rule;
+
+  const percent = (css: string, start: string, value: RegExp) => {
+    const match = css.slice(css.indexOf(start)).match(value);
+    assert.ok(css.includes(start) && match, start);
+    return Number(match[1]);
+  };
+  const strong = '[data-viewport-backdrop-tone="strong"]';
+  const dense = '[data-viewport-backdrop-tone="dense"]';
+  for (const [backdrop, trim] of [
+    ["", "[data-viewport-backdrop-open]"],
+    [strong, strong],
+    [dense, dense],
+  ]) {
+    const alpha = percent(
+      styles,
+      `[data-slot="window-titlebar"]${backdrop}::after {`,
+      /rgb\(0 0 0 \/ (\d+)%\)/,
+    );
+    const brightness = percent(
+      body,
+      `&${trim} > [data-slot="window-titlebar-drag"] {`,
+      /brightness\(([\d.]+)\)/,
+    );
+    assert.equal(Math.round(brightness * 100), 100 - alpha, trim);
+  }
+
+  // The corner is hidden over this wallpaper state, so the trim must not bend around it.
+  assert.match(
+    styles,
+    /html\[data-chat-wallpaper-ready\]:where\(:not\(\.client-windows\), \[data-glass\], \[data-glass-clear\]\) \[data-slot="window-titlebar-decoration"\]/,
+  );
+  assert.equal(
+    wallpaperGate,
+    ":where(:not([data-chat-wallpaper-ready]:not(.client-windows, [data-glass], [data-glass-clear])))",
+  );
 });

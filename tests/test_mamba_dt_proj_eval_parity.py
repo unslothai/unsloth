@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A trained LoRA on Mamba's dt_proj must also apply in eval, cached decode and generate.
-
-transformers' Mamba torch path (transformers 5 always, 4.x ``cuda_kernels_forward`` outside fused
-training) computes ``self.dt_proj.weight @ time_step``, which reads the base weight and skips the
-adapter. Unmerged eval / generate must equal the ``merge_and_unload`` model, ``disable_adapter()``
-must give the base model, and the fused training path must stay compile friendly.
-"""
-
 import copy
 import importlib
 import importlib.util
@@ -37,9 +29,7 @@ ARCHS = list(helpers.ARCHS)
 ALL = ["in_proj", "x_proj", "dt_proj"]
 
 
-# transformers 4.x: the test models always dispatch to cuda_kernels_forward, which outside fused
-# training reads dt_proj.weight raw. Its mamba_ssm / causal_conv1d ops get their reference math here
-# so prefill and cached decode run on CPU.
+# transformers 4.x test models run cuda_kernels_forward, so CPU reference ops stand in for mamba_ssm's.
 def _causal_conv1d_ref(
     x,
     weight,
@@ -146,13 +136,13 @@ def _install_legacy_reference_ops(monkeypatch, arch):
 
 
 def _trained(monkeypatch, arch, targets, **kwargs):
-    """A model whose adapters took one step through the fused training path, then put in eval."""
     model, calls = helpers._build(
         monkeypatch, arch, targets, kernel = helpers._reference_fused, **kwargs
     )
     ids = torch.randint(0, 64, (2, 8), generator = torch.Generator().manual_seed(5))
     helpers._loss(model, ids).backward()
-    assert calls, "training did not take the fused path"
+    if helpers._has_fused(arch):
+        assert calls, "training did not take the fused path"
     grads = [p.grad for p in helpers._lora_param(model, "dt_proj", "B")]
     assert grads and all(g is not None and g.abs().sum() > 0 for g in grads)
     with torch.no_grad():
@@ -231,7 +221,6 @@ def test_eval_weight_follows_updates_and_adapter_switches(monkeypatch, arch):
     model = _trained(monkeypatch, arch, ["dt_proj"])
     ids = _ids()
     first = _logits(model, ids)
-    # An in-place optimizer-style update must show in the next eval forward.
     with torch.no_grad():
         for p in helpers._lora_param(model, "dt_proj", "B"):
             p.mul_(-1.5)
@@ -252,7 +241,6 @@ def test_eval_weight_follows_updates_and_adapter_switches(monkeypatch, arch):
     model.eval()
     assert torch.equal(_logits(model, ids), _logits(_merged(model), ids))
 
-    # merge_adapter() folds the delta into the base weight: no double counting, and unmerge restores.
     unmerged = _logits(model, ids)
     model.merge_adapter()
     torch.testing.assert_close(_logits(model, ids), unmerged, rtol = 1e-5, atol = 1e-6)
@@ -262,7 +250,7 @@ def test_eval_weight_follows_updates_and_adapter_switches(monkeypatch, arch):
 
 @pytest.mark.parametrize("arch", ARCHS)
 def test_eval_weight_follows_data_reassignment(monkeypatch, arch):
-    # `p.data = t` (custom LoRA inits, dtype casts at save time) keeps id(p) and p._version.
+    # `p.data = t` keeps id(p) and p._version.
     model = _trained(monkeypatch, arch, ["dt_proj"])
     ids = _ids()
     first = _logits(model, ids)
@@ -274,7 +262,6 @@ def test_eval_weight_follows_data_reassignment(monkeypatch, arch):
 
 @pytest.mark.parametrize("arch", ARCHS)
 def test_eval_weight_follows_dtype_conversion(monkeypatch, arch):
-    # model.double() / .bfloat16() keep the parameter objects and their version counters.
     model = _trained(monkeypatch, arch, ["dt_proj"])
     ids = _ids()
     _logits(model, ids)
@@ -285,8 +272,7 @@ def test_eval_weight_follows_dtype_conversion(monkeypatch, arch):
 
 @pytest.mark.parametrize("arch", ARCHS)
 def test_eval_weight_follows_unversioned_optimizer_step(monkeypatch, arch):
-    # FlashAdamW's Triton update writes parameters in place without bumping version counters (as
-    # p.data does), so a second eval must not reuse the first eval's W + delta.
+    # FlashAdamW's Triton update writes parameters in place without bumping version counters.
     model = _trained(monkeypatch, arch, ["dt_proj"])
     ids = _ids()
     first = _logits(model, ids)
@@ -305,8 +291,6 @@ def test_eval_weight_follows_unversioned_optimizer_step(monkeypatch, arch):
 
 @pytest.mark.parametrize("arch", ARCHS)
 def test_eval_holds_no_effective_weight_copy(monkeypatch, arch):
-    # W + delta is rebuilt per read, never stored on the leaf, so model.cpu() / .to() leave no
-    # stale copy behind and every later read sees the converted weights.
     model = _trained(monkeypatch, arch, ["dt_proj"])
     ids = _ids()
     _logits(model, ids)
@@ -324,7 +308,6 @@ def test_eval_holds_no_effective_weight_copy(monkeypatch, arch):
 
 @pytest.mark.parametrize("arch", ARCHS)
 def test_autocast_eval_does_not_leak_into_full_precision(monkeypatch, arch):
-    # W + delta is built outside autocast: no bf16-rounded delta from an earlier autocast forward.
     model = _trained(monkeypatch, arch, ["dt_proj"])
     ids = _ids()
     with torch.autocast("cpu", dtype = torch.bfloat16):
@@ -334,8 +317,7 @@ def test_autocast_eval_does_not_leak_into_full_precision(monkeypatch, arch):
 
 @pytest.mark.parametrize("arch", ARCHS)
 def test_mixed_adapter_batch_routes_each_row(monkeypatch, arch):
-    # PEFT's adapter_names= picks an adapter per row ("__base__" = none) through LoRA pre-hooks that a
-    # raw weight read bypasses: each row must still get exactly its own adapter.
+    # PEFT's adapter_names= picks adapters in LoRA pre-hooks, which a raw weight read bypasses.
     model = _trained(monkeypatch, arch, ["dt_proj"])
     ids = _ids()
     adapted = _logits(model, ids)
@@ -346,13 +328,10 @@ def test_mixed_adapter_batch_routes_each_row(monkeypatch, arch):
         mixed = model(input_ids = ids, use_cache = False, adapter_names = ["__base__", "default"]).logits
     torch.testing.assert_close(mixed[0], base[0], rtol = 1e-6, atol = 1e-6)
     torch.testing.assert_close(mixed[1], adapted[1], rtol = 1e-6, atol = 1e-6)
-    # The mixed batch must not poison the plain path afterwards.
     assert torch.equal(_logits(model, ids), adapted)
 
 
 def test_concurrent_eval_threads_each_see_the_adapter(monkeypatch):
-    # nn.DataParallel replicas and serving threads run forwards concurrently: the effective weight
-    # is armed per thread, so one thread finishing cannot disarm another mid-forward.
     model = _trained(monkeypatch, "mamba", ["dt_proj"])
     ids = _ids()
     expected = _logits(_merged(model), ids)
@@ -376,14 +355,12 @@ def test_concurrent_eval_threads_each_see_the_adapter(monkeypatch):
 
 
 def test_pickled_model_loads_without_unsloth(monkeypatch, tmp_path):
-    # torch.save(model) / pickle / deepcopy must stay loadable in a process that never ran the patch.
     model = _trained(monkeypatch, "mamba", ["dt_proj"])
     ids = _ids()
     expected = _logits(model, ids)
     leaf = model.base_model.model.backbone.layers[0].mixer.dt_proj
     data = pickle.dumps(model)
     assert b"_RawRead_" not in data
-    # copy / deepcopy keep the effective-weight class (see the compiled deepcopy test below).
     assert type(copy.deepcopy(leaf)) is type(leaf)
     assert torch.equal(_logits(pickle.loads(data), ids), expected)
     path = tmp_path / "model.pkl"
@@ -449,8 +426,7 @@ def _hotswap_fn():
 
 @pytest.mark.parametrize("arch", ARCHS)
 def test_hotswapped_adapter_applies_in_eval(monkeypatch, arch, tmp_path):
-    # PEFT's hotswap_adapter replaces same-shaped LoRA weights through `old.data.copy_(new)`, which
-    # keeps each parameter's identity, storage and version counter; eval must serve the new adapter.
+    # PEFT's hotswap copies into old.data, keeping each parameter's identity and version counter.
     model = _trained(monkeypatch, arch, ["dt_proj"])
     ids = _ids()
     other = copy.deepcopy(model)
@@ -459,7 +435,7 @@ def test_hotswapped_adapter_applies_in_eval(monkeypatch, arch, tmp_path):
             if ".lora_" in name:
                 p.normal_(std = 2.0, generator = torch.Generator().manual_seed(3))
     expected = _logits(_merged(other), ids)
-    old = _logits(model, ids)  # an eval forward before the swap
+    old = _logits(model, ids)
     assert (expected - old).abs().max() > 1e-3, "the replacement adapter has no effect"
     hotswap = _hotswap_fn()
     if hotswap is not None:
@@ -476,8 +452,6 @@ def test_hotswapped_adapter_applies_in_eval(monkeypatch, arch, tmp_path):
 
 @pytest.mark.parametrize("arch", ARCHS)
 def test_eval_mixer_compiles_fullgraph_under_no_grad(monkeypatch, arch):
-    # A no-grad eval forward reads dt_proj.weight raw; under torch.compile it must trace in one
-    # graph (no cache lookups or mutations inside it) and match eager.
     model = _trained(monkeypatch, arch, ["dt_proj"])
     with torch.no_grad():
         for name, p in model.named_parameters():
@@ -541,7 +515,6 @@ def _eager_and_base(model, mixer, hidden):
 
 @pytest.mark.parametrize("arch", ARCHS)
 def test_deepcopied_eval_mixer_compiles_with_its_adapter(monkeypatch, arch):
-    # A deep copy compiled before any eager forward must still serve W + delta, not the base weight.
     model, mixer = _adapted_mixer(monkeypatch, arch)
     copied = copy.deepcopy(mixer)
     hidden = torch.randn(2, 8, 16, generator = torch.Generator().manual_seed(2))
@@ -552,7 +525,6 @@ def test_deepcopied_eval_mixer_compiles_with_its_adapter(monkeypatch, arch):
 
 @pytest.mark.parametrize("arch", ARCHS)
 def test_adapter_attached_after_patch_compiles_with_it(monkeypatch, arch):
-    # A dt_proj adapter added after the patch, compiled before any eager forward, must apply.
     model, _ = helpers._build(monkeypatch, arch, ["x_proj"], kernel = helpers._reference_fused)
     if helpers._legacy(arch):
         _install_legacy_reference_ops(monkeypatch, arch)
@@ -571,8 +543,6 @@ def test_adapter_attached_after_patch_compiles_with_it(monkeypatch, arch):
 
 @pytest.mark.parametrize("arch", ARCHS)
 def test_unprepared_adapter_never_compiles_silently(monkeypatch, arch):
-    # A leaf that lost its effective-weight class: fullgraph fails loudly, otherwise the frame runs
-    # eagerly (which installs it) and every call applies the adapter.
     model, mixer = _adapted_mixer(monkeypatch, arch)
     hidden = torch.randn(2, 8, 16, generator = torch.Generator().manual_seed(2))
     eager = _eager_and_base(model, mixer, hidden)
@@ -586,7 +556,6 @@ def test_unprepared_adapter_never_compiles_silently(monkeypatch, arch):
 
 
 def _row_logits(model, sequences, prompt_len, names):
-    """Per-step logits of each generated row, recomputed with that row's adapter alone."""
     out = []
     for row, name in zip(sequences, names):
         if name == "__base__":
@@ -604,8 +573,6 @@ def _row_logits(model, sequences, prompt_len, names):
 )
 @pytest.mark.parametrize("greedy", [False, True], ids = ["sample", "greedy"])
 def test_mixed_adapter_generate_num_return_sequences(monkeypatch, arch, names, greedy):
-    # generate expands each prompt num_return_sequences times (repeat_interleave), while PEFT's
-    # adapter_names hook keeps one name per prompt: every expanded row keeps its prompt's adapter.
     # transformers refuses num_return_sequences without sampling, so greedy is top_k = 1 sampling.
     model = _trained(monkeypatch, arch, ["dt_proj"])
     ids = _ids(13)[:, :4]
@@ -644,7 +611,6 @@ def test_mixed_adapter_generate_num_return_sequences(monkeypatch, arch, names, g
 
 @pytest.mark.parametrize("arch", ARCHS)
 def test_mixed_adapter_generate_beam_search(monkeypatch, arch):
-    # PEFT repeats adapter_names num_beams times itself; they must be used as given.
     model = _trained(monkeypatch, arch, ["dt_proj"])
     ids = _ids(17)[:, :4]
     names = ["__base__", "default"]

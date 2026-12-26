@@ -122,7 +122,6 @@ _MODEL_FILES = (
 
 
 def _assert_only_model_files(folder):
-    # Nothing else: no download cache (.cache/huggingface), locks, staging or partial files.
     import fnmatch
 
     names = sorted(path.name for path in folder.iterdir())
@@ -142,7 +141,7 @@ def _qwen3_5_runs_here():
 
     from real_accelerator import has_real_cuda
 
-    # transformers routes Qwen3.5's conv to causal_conv1d whenever it imports, CUDA-only kernel.
+    # transformers uses CUDA-only causal_conv1d for Qwen3.5's conv whenever it imports.
     return has_real_cuda() or importlib.util.find_spec("causal_conv1d") is None
 
 
@@ -180,7 +179,6 @@ def test_plain_lm_becomes_a_decision_model_that_trains_saves_and_reloads(base, t
     assert report["skipped"] == 0 and len(items) == 64
     train, holdout = FastDecisionModel.split_holdout(items, fraction = 0.25)
 
-    # Stage A: head only, backbone frozen.
     FastDecisionModel.freeze_backbone(model)
     assert not any(p.requires_grad for p in model.encoder.parameters())
     head_before = {k: v.clone() for k, v in model.head.state_dict().items()}
@@ -188,7 +186,6 @@ def test_plain_lm_becomes_a_decision_model_that_trains_saves_and_reloads(base, t
     assert any(not torch.equal(head_before[k], v) for k, v in model.head.state_dict().items())
     FastDecisionModel.unfreeze_backbone(model)
 
-    # Stage B: LoRA + head.
     before = FastDecisionModel.evaluate(model, processor, holdout)
     model = FastDecisionModel.get_peft_model(model, r = 8, lora_alpha = 8)
     assert any("lora_" in n for n, p in model.encoder.named_parameters() if p.requires_grad)
@@ -204,7 +201,6 @@ def test_plain_lm_becomes_a_decision_model_that_trains_saves_and_reloads(base, t
     assert sum(answers["team"]["probabilities"].values()) == pytest.approx(1, abs = 1e-3)
     assert answers["mood"]["legend"] == {"0": "calm", "1": "annoyed", "2": "angry"}
 
-    # save_pretrained: only the adapters, the head and the configs; reloaded onto the base.
     adapters = tmp_path / "adapters"
     model.save_pretrained(str(adapters))
     assert (adapters / "adapter_config.json").is_file()
@@ -225,7 +221,6 @@ def test_plain_lm_becomes_a_decision_model_that_trains_saves_and_reloads(base, t
         for key, value in answers[name].get("probabilities", {}).items():
             assert again[name]["probabilities"][key] == pytest.approx(value, abs = 0.03)
     assert again["outage"]["noul"] == pytest.approx(answers["outage"]["noul"], abs = 0.03)
-    # A merged save from the adapter reload is a complete Clef folder again.
     remerged = tmp_path / "remerged"
     from_adapters.save_pretrained_merged(str(remerged))
     assert (remerged / "config.json").is_file() and not (remerged / "adapter_config.json").exists()
@@ -234,7 +229,7 @@ def test_plain_lm_becomes_a_decision_model_that_trains_saves_and_reloads(base, t
     out = tmp_path / "out"
     model.save_pretrained_merged(str(out))
     _assert_only_model_files(out)
-    # Saving adapters over a merged folder (or the reverse) leaves no stale weights behind.
+    # Saving adapters over a merged folder (or the reverse) must leave no stale weights.
     model.save_pretrained(str(out / "swap"))
     model.save_pretrained_merged(str(out / "swap"))
     assert not (out / "swap" / "adapter_config.json").exists()
@@ -270,8 +265,7 @@ def test_plain_lm_becomes_a_decision_model_that_trains_saves_and_reloads(base, t
                 for k, v in batch.items()
             }
         )
-    # The save folds 1 / T into the bf16 head; GPU training is not bit-reproducible, so the bound is relative
-    # to the logit scale (30 B200 runs peaked at 5.5%; a fold left out or doubled is off by >= 13%).
+    # GPU training is not bit-reproducible, so the bound is relative; a missing or doubled 1/T fold exceeds it.
     ours, theirs = ours.float().cpu(), theirs.float().cpu()
     mask = ours > -1e3
     expected = ours[mask] / head_temperature
@@ -419,7 +413,7 @@ def _typed_decision_rows(n):
     not _qwen3_5_runs_here(), reason = "causal_conv1d is installed but there is no CUDA device"
 )
 def test_the_decision_notebook_runs_unchanged_on_a_plain_qwen3_5(tmp_path, monkeypatch):
-    # unslothai/notebooks#380's call sequence, on a tiny Qwen3.5 with no decision_head argument.
+    # The call sequence of unslothai/notebooks#380, with no decision_head argument.
     from datasets import Dataset
     from real_accelerator import has_real_cuda
     from transformers import TrainingArguments
@@ -427,7 +421,7 @@ def test_the_decision_notebook_runs_unchanged_on_a_plain_qwen3_5(tmp_path, monke
     from unsloth import is_bfloat16_supported
 
     monkeypatch.chdir(tmp_path)
-    four_bit = has_real_cuda()  # The notebook loads in 4-bit, which needs a GPU.
+    four_bit = has_real_cuda()
     model, tokenizer = FastDecisionModel.from_pretrained(
         model_name = TINY_QWEN3_5, max_seq_length = 2048, load_in_4bit = four_bit
     )
@@ -472,7 +466,7 @@ def test_the_decision_notebook_runs_unchanged_on_a_plain_qwen3_5(tmp_path, monke
         ),
     )
     trainer.train()
-    # The trainer's own checkpoint: adapters and the exact float32 head, not the shared-weight backbone.
+    # The trainer's checkpoint holds adapters and the exact float32 head, not the backbone.
     from safetensors.torch import load_file
 
     checkpoint = tmp_path / "outputs" / "checkpoint-2"
@@ -535,7 +529,6 @@ def test_the_decision_notebook_runs_unchanged_on_a_plain_qwen3_5(tmp_path, monke
 
 
 def test_long_states_are_cut_in_training_but_read_in_full_by_predict(monkeypatch):
-    # Training cuts the end of a long state; predict() reads up to CLEF_SERVE_MAX_LEN tokens, like serving.
     from unsloth.models import decision
 
     from transformers import AutoConfig
@@ -584,7 +577,6 @@ def test_backbone_stays_on_one_device_unless_the_caller_places_it(monkeypatch):
     for kwargs in ({}, {"device_map": "auto"}):
         with pytest.raises(Captured):
             decision_from_lm._load_backbone(TINY_QWEN3, 64, None, False, False, None, False, kwargs)
-    # The default from-LM path: a plain LLM with no decision_head argument becomes a Clef model.
     with pytest.raises(Captured):
         FastDecisionModel.from_pretrained(TINY_QWEN3, max_seq_length = 64)
     assert seen == [{"": f"cuda:{index}"}, "auto", {"": f"cuda:{index}"}]

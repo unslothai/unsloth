@@ -1,9 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""switch_training_mode replaces model.train() / eval() plus three tree scans in for_inference /
-for_training (every GRPO step), so its result must be exactly model.train(mode)'s. Lifted out of
-_utils.py with ``ast`` so this runs without ``import unsloth``.
-"""
 
 from __future__ import annotations
 
@@ -52,12 +48,10 @@ class _Backbone(nn.Module):
         self.gradient_checkpointing = False  # instance attribute, as Qwen3Model
         self.layers = nn.ModuleList([_Layer(), _Layer()])
         self.shared = shared
-        self.missing = None  # an empty submodule slot
+        self.missing = None
 
 
 class _Delegating(nn.Module):
-    """A PEFT-style wrapper: attribute reads fall through to the wrapped model."""
-
     def __init__(self, model):
         super().__init__()
         self.model = model
@@ -72,7 +66,7 @@ class _Delegating(nn.Module):
 def _build():
     shared = nn.Linear(4, 4)
     backbone = _Backbone(shared)
-    backbone.head = shared  # the same module reachable twice
+    backbone.head = shared
     return _Delegating(backbone)
 
 
@@ -96,7 +90,7 @@ def test_returns_exactly_the_modules_hasattr_finds(switch):
     expected = [m for m in model.modules() if hasattr(m, "gradient_checkpointing")]
     got = switch(model, True)
     assert sorted(map(id, got)) == sorted(map(id, expected))
-    assert model in got  # the delegating wrapper answers hasattr through the wrapped model
+    assert model in got  # the wrapper answers hasattr through the wrapped model
 
 
 def test_drops_fast_lora_only_when_entering_training(switch):
@@ -254,15 +248,18 @@ def test_a_custom_child_traversal_is_followed(switch):
 
 
 def test_pretrained_train_override_only_recasts_kernels():
-    """Drift guard: the flat path treats PreTrainedModel.train as nn.Module.train unless use_kernels is
-    set. If transformers adds anything else there, this fails and the flat path must learn it."""
+    """If PreTrainedModel.train gains behaviour, the flat path must learn it."""
     transformers = pytest.importorskip("transformers")
     train = transformers.PreTrainedModel.train
     if train is nn.Module.train:
         pytest.skip("this transformers has no PreTrainedModel.train override")
     tree = ast.parse(inspect.cleandoc("\n" + inspect.getsource(train)))
     attrs = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
-    assert attrs <= {"training", "train", "use_kernels", "set_use_kernels", "kernelize"}, attrs
+    # 5.27 re-kernelizes via the kernels_mode setter, still only under use_kernels.
+    allowed = {"training", "train", "use_kernels", "set_use_kernels", "kernelize"}
+    allowed |= {"kernels_mode", "TRAINING", "INFERENCE"}
+    assert attrs <= allowed, attrs
+    assert "use_kernels" in attrs
     assert transformers.PreTrainedModel.eval is nn.Module.eval or "train" in inspect.getsource(
         transformers.PreTrainedModel.eval
     )
@@ -350,8 +347,6 @@ def test_a_child_registered_twice_in_one_parent_switches_once(switch):
 
 
 class _ExposesExtra(nn.Module):
-    """Enumerates a layer and a parameter that are not registered children."""
-
     def __init__(self):
         super().__init__()
         self.body = nn.Linear(2, 2)
@@ -380,7 +375,7 @@ def test_custom_parameter_enumeration_is_used_for_fast_lora(switch):
 
 
 def test_keeps_fast_lora_while_decode_graphs_read_it(switch):
-    # _decode_graphs.release_for_training kept the graphs through training: they read these casts.
+    # release_for_training kept the decode graphs, which read these casts.
     model = _build()
     weight = model.model.layers[0].proj.weight
     weight._fast_lora = weight.detach().clone()

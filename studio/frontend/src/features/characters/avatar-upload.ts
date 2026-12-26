@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { toast } from "@/lib/toast";
 
 const MAX_AVATAR_BYTES = 20 * 1024 * 1024;
 
-/** Upload types the server takes, with their file extensions (the first one names a download). */
+/** Each type's first extension names a download. */
 export const AVATAR_TYPES: Record<string, string[]> = {
   "image/png": ["png"],
   "image/jpeg": ["jpg", "jpeg"],
@@ -19,14 +20,12 @@ export const AVATAR_EXTENSIONS = Object.values(AVATAR_TYPES)
   .map((extension) => `.${extension}`)
   .join(",");
 
-/** False, with a toast, for an avatar over the server's upload limit. */
 export function avatarFits(file: File, t: (key: "characters.editor.pictureTooLarge") => string): boolean {
   if (file.size <= MAX_AVATAR_BYTES) return true;
   toast.error(t("characters.editor.pictureTooLarge"));
   return false;
 }
 
-/** An avatar change waiting for the save: a new file, a removal, or none. */
 export type AvatarChoice = File | "remove" | null;
 
 export async function applyAvatarChoice<R extends { id: string; hasAvatar: boolean }>(

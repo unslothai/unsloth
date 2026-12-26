@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Linux discrete RDNA 4 (gfx1200 / gfx1201) with 24 GB or more defaults to the Vulkan llama.cpp prebuilt."""
 
 from __future__ import annotations
 
@@ -37,6 +36,7 @@ def _clean_env(monkeypatch):
         monkeypatch.delenv(name, raising = False)
     monkeypatch.setattr(ilp, "_amd_vulkan_icd_present", lambda: True)
     monkeypatch.setattr(ilp, "_kfd_rdna4_min_vram_bytes", lambda: 32 * GIB)
+    monkeypatch.setattr(ilp, "_kfd_usable", lambda: False)
 
 
 def _host(
@@ -87,6 +87,53 @@ def test_linux_rdna4_with_24gb_or_more_takes_vulkan(gfx):
     assert ilp._should_prefer_vulkan_for_amd_rdna4_linux(host) is True
     assert ilp._should_prefer_vulkan_for_amd_igpu(host) is False
     assert _routes_to_vulkan(host) is True
+
+
+def _one_card(
+    monkeypatch,
+    sizes = (32 * GIB,),
+    usable = True,
+):
+    monkeypatch.setattr(ilp, "_kfd_rdna4_vram_sizes", lambda: list(sizes))
+    monkeypatch.setattr(ilp, "_kfd_usable", lambda: usable)
+
+
+@pytest.mark.parametrize("gfx", ["gfx1200", "gfx1201"])
+def test_one_card_that_rocm_can_open_takes_rocm(gfx, monkeypatch):
+    _one_card(monkeypatch)
+    assert ilp._should_prefer_vulkan_for_amd_rdna4_linux(_host(gfx = gfx)) is False
+    assert _routes_to_vulkan(_host(gfx = gfx)) is False
+
+
+def test_one_card_beside_an_igpu_takes_rocm(monkeypatch):
+    _one_card(monkeypatch)
+    assert _routes_to_vulkan(_host(targets = ["gfx1036", "gfx1201"])) is False
+
+
+def test_one_card_without_kfd_access_takes_vulkan(monkeypatch):
+    _one_card(monkeypatch, usable = False)
+    assert _routes_to_vulkan(_host()) is True
+
+
+def test_two_large_cards_stay_on_vulkan(monkeypatch):
+    _one_card(monkeypatch, sizes = (32 * GIB, 32 * GIB))
+    assert _routes_to_vulkan(_host(targets = ["gfx1201", "gfx1201"])) is True
+
+
+def test_the_switch_restores_vulkan_on_one_card(monkeypatch):
+    _one_card(monkeypatch)
+    monkeypatch.setenv("UNSLOTH_RDNA4_VULKAN", "1")
+    assert _routes_to_vulkan(_host()) is True
+
+
+def test_an_automatic_vulkan_install_moves_to_rocm_on_update(monkeypatch):
+    # The Vulkan route recorded "auto", so the next update asks the router again.
+    _one_card(monkeypatch)
+    route = ilp.route_backend_request(
+        backend = "auto", published_repo = FORK, published_release_tag = "pin", host = _host()
+    )
+    assert route.host.has_rocm is True and route.host.vulkan_routed is False
+    assert route.rocm_fallback_host is None
 
 
 def test_two_r9700_cards_take_vulkan():
@@ -279,7 +326,9 @@ def test_kfd_reader_sizes_rdna4_nodes_only(tmp_path, monkeypatch):
     _node(tmp_path, 1, 120001, [(1, 30 * GIB), (2, 2 * GIB)])  # R9700
     _node(tmp_path, 2, 110000, [(1, 8 * GIB)])  # gfx1100 is not sized
     assert ilp._kfd_rdna4_min_vram_bytes() == 32 * GIB
+    assert ilp._kfd_rdna4_vram_sizes() == [32 * GIB]
     _node(tmp_path, 3, 120000, [(1, 16 * GIB)])  # RX 9060 XT
+    assert sorted(ilp._kfd_rdna4_vram_sizes()) == [16 * GIB, 32 * GIB]
     assert ilp._kfd_rdna4_min_vram_bytes() == 16 * GIB
 
 

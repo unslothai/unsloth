@@ -4,11 +4,9 @@
 import { CHAT_IMAGE_EXTENSIONS } from "../chat/image-normalize.ts";
 import {
   OPEN_DOCUMENT_ATTACHMENT_EXTENSIONS,
-  isOpenDocumentAttachmentName,
   RTF_ATTACHMENT_EXTENSIONS,
-  isRtfAttachmentName,
   TOOL_ONLY_ATTACHMENT_EXTENSIONS,
-  isServerDocumentAttachmentName,
+  isServerReadAttachmentName,
   isToolOnlyAttachmentName,
 } from "../chat/open-document-accept.ts";
 import { isTextAttachmentName } from "../chat/text-attachment-accept.ts";
@@ -19,9 +17,7 @@ const DOC_EXTS = [".pdf", ".html", ".htm", ".docx", ".xlsx", ".xlsm", ".pptx"];
 export function isComposerAttachmentName(path: string): boolean {
   return (
     DOC_EXTS.some((ext) => path.toLowerCase().endsWith(ext)) ||
-    isOpenDocumentAttachmentName(path) ||
-    isRtfAttachmentName(path) ||
-    isServerDocumentAttachmentName(path) ||
+    isServerReadAttachmentName(path) ||
     isToolOnlyAttachmentName(path) ||
     isTextAttachmentName(path)
   );
@@ -33,7 +29,7 @@ const IMAGE_EXTS = CHAT_IMAGE_DROP_ACCEPT.split(",").map((ext) =>
   ext.trim().toLowerCase(),
 );
 
-/** Keep in sync with `audio-attachment-adapter.ts` `accept`. */
+/** Keep in sync with audio-attachment-adapter.ts `accept`. */
 export const CHAT_AUDIO_DROP_ACCEPT =
   ".wav,.mp3,.m4a,.m4b,.ogg,.oga,.opus,.flac,.aac,.aiff,.aif,.aifc,.caf,.wma,.amr,.mp2,.weba,.mka";
 
@@ -41,7 +37,7 @@ const AUDIO_EXTS = CHAT_AUDIO_DROP_ACCEPT.split(",").map((ext) =>
   ext.trim().toLowerCase(),
 );
 
-/** Keep in sync with `native_path_policy.rs` `VIDEO_ATTACHMENT_EXTS` (what ffmpeg reads). */
+/** Keep in sync with VIDEO_ATTACHMENT_EXTS in native_path_policy.rs. */
 export const CHAT_VIDEO_DROP_ACCEPT =
   ".mp4,.m4v,.mov,.webm,.mkv,.avi,.mpg,.mpeg,.wmv,.flv,.3gp,.3g2,.ogv,.m2ts";
 
@@ -49,12 +45,11 @@ const VIDEO_EXTS = CHAT_VIDEO_DROP_ACCEPT.split(",").map((ext) =>
   ext.trim().toLowerCase(),
 );
 
-/** What the window actually takes, for the rejection toast and the overlay. */
 export const SUPPORTED_DROP_HINT = `Supported files: ${DOC_EXTS.join(",")}, ${OPEN_DOCUMENT_ATTACHMENT_EXTENSIONS}, ${RTF_ATTACHMENT_EXTENSIONS}, source and text files, ${TOOL_ONLY_ATTACHMENT_EXTENSIONS} with Tools on, ${CHAT_IMAGE_DROP_ACCEPT}, up to ${MAX_AUDIO_FILES} of ${CHAT_AUDIO_DROP_ACCEPT}, one of ${CHAT_VIDEO_DROP_ACCEPT}, or a single .gguf model.`;
 
 export function nativeFileName(path: string): string {
   const segments = path.split(/[\\/]/);
-  return segments[segments.length - 1] || path;
+  return segments.filter(Boolean).at(-1) ?? path;
 }
 
 function hasExt(path: string, ext: string): boolean {
@@ -74,13 +69,13 @@ export type NativeDropClass =
       images: string[];
       audio: string[];
       video: string[];
+      skipped: string[];
     }
   | { kind: "unsupported" };
 
 export function classifyDropPaths(paths: string[]): NativeDropClass {
   if (paths.length === 0) return { kind: "none" };
   const ggufs = paths.filter((path) => hasExt(path, ".gguf"));
-  // A batch of models is ambiguous, so it is not a drop target.
   if (ggufs.length > 0) {
     return paths.length === 1 && ggufs.length === 1
       ? { kind: "model", path: ggufs[0] }
@@ -96,36 +91,28 @@ export function classifyDropPaths(paths: string[]): NativeDropClass {
   const video = paths.filter((path) =>
     VIDEO_EXTS.some((ext) => hasExt(path, ext)),
   );
-  if (
-    docs.length + images.length + audio.length + video.length !==
-    paths.length
-  ) {
-    return { kind: "unsupported" };
-  }
-  // Over the per-message cap a batch would only partly attach.
   if (audio.length > MAX_AUDIO_FILES) {
     return { kind: "unsupported" };
   }
-  // One video expands into many frames, so a batch would blow the context.
+  // One video expands into many frames; a batch would blow the context.
   if (video.length > 1) {
     return { kind: "unsupported" };
-  }
-  if (
-    docs.length === 0 &&
-    images.length === 0 &&
-    audio.length === 0 &&
-    video.length === 0
-  ) {
-    return { kind: "none" };
   }
   const kinds = [docs, images, audio, video].filter(
     (group) => group.length > 0,
   );
-  if (kinds.length === 1) {
+  if (kinds.length === 0) {
+    return { kind: "unsupported" };
+  }
+  const accepted = new Set(kinds.flat());
+  const skipped = paths
+    .filter((path) => !accepted.has(path))
+    .map(nativeFileName);
+  if (kinds.length === 1 && skipped.length === 0) {
     if (docs.length > 0) return { kind: "docs", paths: docs };
     if (images.length > 0) return { kind: "images", paths: images };
     if (audio.length > 0) return { kind: "audio", paths: audio };
     return { kind: "video", paths: video };
   }
-  return { kind: "attach", docs, images, audio, video };
+  return { kind: "attach", docs, images, audio, video, skipped };
 }

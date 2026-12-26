@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Turn-taking in a character chat, free of app state so it can be tested on its own.
-
+import { awaitsUserAnswer } from "../../chat/utils/ask-user.ts";
+import { replayTextWithoutClips } from "../../chat/utils/audio-player-tag.ts";
 import { lastSpeakerId, roleplayMetaOf, roundPlanOf, type MessageLike } from "../meta.ts";
 import type { Character, ChatScene, ReplyOrder } from "../types";
 import { planReplies } from "./speakers.ts";
@@ -14,11 +14,11 @@ export type RoundMessage = MessageLike & {
   status?: { type?: string };
 };
 
-/** A reply that was stopped, failed or is waiting on the user, which ends its round. */
 export function endedEarly(message: RoundMessage): boolean {
   if (message.role !== "assistant") return false;
   const type = message.status?.type;
   if (type === "incomplete" || type === "requires-action") return true;
+  if (awaitsUserAnswer(message)) return true;
   const metadata = message.metadata as { custom?: Record<string, unknown> } | undefined;
   return Boolean(metadata?.custom?.incomplete);
 }
@@ -26,10 +26,12 @@ export function endedEarly(message: RoundMessage): boolean {
 export function textOf(message: { content: unknown }): string {
   const content = message.content as string | readonly { type: string; text?: string }[];
   if (typeof content === "string") return content;
-  return content
-    .map((part) => (part.type === "text" ? (part.text ?? "") : ""))
-    .filter(Boolean)
-    .join("\n\n");
+  return replayTextWithoutClips(
+    content
+      .map((part) => (part.type === "text" ? (part.text ?? "") : ""))
+      .filter(Boolean)
+      .join("\n\n"),
+  );
 }
 
 export function castOf(scene: ChatScene, characters: Record<string, Character>): Character[] {
@@ -39,7 +41,7 @@ export function castOf(scene: ChatScene, characters: Record<string, Character>):
     .filter((character): character is Character => Boolean(character));
 }
 
-/** This run's speaker: an explicit request or turn marker, else the group's plan seeded by the user message so a retry keeps it. */
+/** The user message seeds the group's reply plan, so retries keep the speaker. */
 export function resolveSpeaker(input: {
   scene: ChatScene;
   cast: Character[];
@@ -54,7 +56,7 @@ export function resolveSpeaker(input: {
   const last = messages[messages.length - 1];
   const lastMeta = roleplayMetaOf(last);
   if (lastMeta?.kind === "turn" && ids.has(lastMeta.speakerId)) return { speakerId: lastMeta.speakerId };
-  // Only the first member's greeting hangs under the opening; retrying it keeps it theirs.
+  // Retries of the opening greeting keep the first member as speaker.
   if (cast.length === 1 || lastMeta?.kind === "opening") return { speakerId: cast[0].id };
   const muted = new Set(scene.cast.filter((m) => m.muted).map((m) => m.characterId));
   const plan = planReplies({
@@ -69,7 +71,6 @@ export function resolveSpeaker(input: {
   return { speakerId, plan: plan.length ? plan : [speakerId] };
 }
 
-/** The next group speaker after a finished reply, or null when the round is over. */
 export function nextInRound(messages: readonly RoundMessage[], scene: ChatScene): string | null {
   if (scene.cast.length < 2) return null;
   let start = messages.length - 1;
@@ -80,7 +81,7 @@ export function nextInRound(messages: readonly RoundMessage[], scene: ChatScene)
   }
   if (start < 0) return null;
   const round = messages.slice(start + 1);
-  // A stopped round stays over, even after a reply someone asked for by hand.
+  // A stopped round stays over, even after a requested reply.
   if (round.some(endedEarly)) return null;
   const firstReply = round.find((m) => m.role === "assistant");
   const plan = roundPlanOf(firstReply);

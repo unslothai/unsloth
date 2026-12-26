@@ -4,7 +4,6 @@
 export type SearchEngineId = "duckduckgo" | "google" | "bing" | "brave";
 
 export const SEARCH_ENGINES: Record<SearchEngineId, { label: string; searchUrl: (query: string) => string }> = {
-  // Server-rendered, so it works without scripts.
   duckduckgo: {
     label: "DuckDuckGo",
     searchUrl: (query) => `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`,
@@ -24,27 +23,26 @@ export const SEARCH_ENGINES: Record<SearchEngineId, { label: string; searchUrl: 
 };
 
 const SCHEME = /^[a-z][a-z\d+.-]*:\/\//i;
-// A dotted host (optionally with port and path), no spaces: "unsloth.ai/docs/x", "пример.рф", "example.xn--p1ai".
 const HOST_LIKE = /^(?:[\p{L}\p{N}_-]+\.)+(?:\p{L}{2,}|xn--[a-z\d-]+)(?::\d+)?(?:[/?#]\S*)?$/iu;
-// File extensions that are not TLDs, so "llama.cpp" is a search (.py, .md and .rs are real TLDs).
+// Names with these extensions are searches, not hosts; .py, .md and .rs are omitted as real TLDs.
 const FILE_NAME = /^[^/?#:]+\.(?:cpp|jsx?|tsx?|jsonl?|html?|css|txt|csv|ya?ml|toml|ipynb|gguf|safetensors|bin|pdf|png|jpe?g)$/i;
 const IPV4_LIKE = /^\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?(?:[/?#]\S*)?$/;
 const IPV6_LIKE = /^\[[\da-f:.]+\](?::\d+)?(?:[/?#]\S*)?$/i;
 const LOOPBACK = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::\d+)?(?:[/?#]\S*)?$/i;
 
-/** What the address bar navigates to: a URL as typed, a bare host as https, anything else as a search. */
 export function resolveAddress(input: string, engine: SearchEngineId): string | null {
   const text = input.trim();
   if (!text) return null;
   if (SCHEME.test(text)) return text;
   if (LOOPBACK.test(text)) return `http://${text}`;
-  if ((HOST_LIKE.test(text) && !FILE_NAME.test(text)) || IPV4_LIKE.test(text) || IPV6_LIKE.test(text)) return `https://${text}`;
+  if (IPV4_LIKE.test(text) || IPV6_LIKE.test(text)) return `${isPrivateLanUrl(`http://${text}`) ? "http" : "https"}://${text}`;
+  if (HOST_LIKE.test(text) && !FILE_NAME.test(text)) return `https://${text}`;
   return SEARCH_ENGINES[engine].searchUrl(text);
 }
 
 export function unwrapRedirect(url: string): string {
   const target = redirectTarget(url);
-  // The hop's target is page-supplied; only follow it to another web page.
+  // The target is page-supplied; follow only web URLs.
   return target && isWebUrl(target) ? target : url;
 }
 
@@ -55,7 +53,7 @@ function redirectTarget(url: string): string | null {
     if ((host === "duckduckgo.com" || host.endsWith(".duckduckgo.com")) && parsed.pathname === "/l/") {
       return parsed.searchParams.get("uddg");
     }
-    // Google's own country domains, not google.com.evil.example (core/inference/browser_agent.py agrees).
+    // This Google host check must agree with core/inference/browser_agent.py.
     if (/^google\.(?:[a-z]{2,3}|co\.[a-z]{2}|com\.[a-z]{2})$/.test(host) && parsed.pathname === "/url") {
       return parsed.searchParams.get("q") ?? parsed.searchParams.get("url");
     }
@@ -74,7 +72,7 @@ export function isLoopbackUrl(url: string): boolean {
   }
 }
 
-/** A hostname never earns a grant through DNS: IP literals only. */
+/** IP literals only: DNS names never earn a grant. */
 export function isPrivateLanUrl(url: string): boolean {
   try {
     const { hostname, protocol, username, password } = new URL(url);
@@ -112,7 +110,6 @@ export function fileNameFromUrl(url: string): string {
   }
 }
 
-/** Bidi controls out, so `x\u202efdp.exe` can't read as `xexe.pdf` where it is shown or saved. */
 export function safeDownloadName(name: string): string {
   return name.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "_");
 }
@@ -125,10 +122,28 @@ export function hostOf(url: string): string {
   }
 }
 
-/** A fetched page with its base URL put back, so a saved copy's relative links still resolve. */
+const BIDI_CONTROLS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+// Shows the punycode host and drops credentials, so neither can pass for another site.
+export function displayAddress(address: string, full: boolean): string {
+  if (!/^https?:\/\//i.test(address)) return address;
+  let shown: string;
+  try {
+    const url = new URL(address);
+    shown = url.host + url.pathname + (full ? url.search + url.hash : "");
+  } catch {
+    shown = address.replace(/^https?:\/\//i, "");
+  }
+  shown = shown.replace(/\/$/, "");
+  try {
+    shown = decodeURI(shown);
+  } catch {
+  }
+  return shown.replace(BIDI_CONTROLS, "");
+}
+
 export function withBaseUrl(html: string, base: string): string {
   const tag = `<base href="${base.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}">`;
-  // After <head>, else after the doctype so the copy keeps standards mode.
   const anchor = /<head\b[^<>]*>/i.exec(html) ?? /<!doctype\b[^<>]*>/i.exec(html);
   if (!anchor) return tag + html;
   const at = anchor.index + anchor[0].length;

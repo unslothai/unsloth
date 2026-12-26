@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 import json
 import os
 import shutil
@@ -7,17 +8,15 @@ import importlib
 
 from unsloth import FastLanguageModel, FastModel
 
-# Every param downloads and merges a checkpoint on the accelerator; CI runs it under `-m gpu`.
+# Merges checkpoints on the accelerator; CI runs it with `-m gpu`.
 pytestmark = pytest.mark.gpu
 
-# One model per save path, the smallest that still exercises it: this file runs in the default
-# `pytest tests/` walk, so every entry is paid by anyone running the suite.
+# Keep models minimal: this file runs in the default `pytest tests/` walk.
 model_to_test = [
     "unsloth/Qwen2.5-0.5B-Instruct",
-    # Pre-quantized checkpoint: the merge must dequantize back out of it.
+    # Pre-quantized: the merge must dequantize it.
     "unsloth/tinyllama-bnb-4bit",
-    # The only entry whose merged output exceeds the 5GB shard limit, so it alone covers sharded output
-    # in a default run. Keep an entry above 5GB here.
+    # Keep an entry above 5GB: it alone covers sharded output in a default run.
     "unsloth/Qwen2.5-VL-3B-Instruct-bnb-4bit",
 ]
 
@@ -62,7 +61,6 @@ def loaded_model_tokenizer(request):
 
 @pytest.fixture(scope = "session", params = torchao_models)
 def fp16_model_tokenizer(request):
-    """Load model in FP16 for TorchAO quantization."""
     model_name = request.param
     print(f"Loading model in FP16 for TorchAO: {model_name}")
 
@@ -295,7 +293,7 @@ def test_save_and_inference_torchao(fp16_model_tokenizer, temp_save_dir: str):
         torchao_save_path
     ), f"TorchAO directory {torchao_save_path} does not exist."
 
-    # load_in_4bit must stay False: a torchao-quantized model cannot be re-quantized with bitsandbytes.
+    # load_in_4bit must stay False: bitsandbytes cannot re-quantize a torchao-quantized model.
     import torch.serialization
 
     with torch.serialization.safe_globals([getattr]):

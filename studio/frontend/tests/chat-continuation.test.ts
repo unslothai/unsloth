@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
+import { enText } from "./helpers/en-text.ts";
 import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
@@ -26,14 +27,17 @@ const {
   hasRenderableContent,
   incompleteLabel,
   incompleteReasonAfterError,
-  incompleteRemedy,
+  incompleteNoticeKey,
+  incompleteRemedyKey,
   isContinuableContent,
+  splitInterruptedToolTurn,
   isProviderReportedReason,
   isRestart,
   joinContinuation,
   modeAllowsContinuation,
   noteRunStartedThisSession,
   providerCompactionContinuationFields,
+  CONTINUATION_RUN_CONFIG_KEY,
   readContinuationRequest,
   readIncompleteInfo,
   readTextThoughtSignature,
@@ -50,6 +54,11 @@ const {
   resumesExactly,
   stripContinuationOverlap,
 } = await import("../src/features/chat/utils/continuation.ts");
+
+const incompleteRemedy = (reason: Parameters<typeof incompleteRemedyKey>[0]) => {
+  const key = incompleteRemedyKey(reason);
+  return key ? enText(key) : null;
+};
 
 const { createImageGateRunOwner, isImageGateRunOnly } = await import(
   "../src/features/chat/utils/image-input-support.ts"
@@ -162,6 +171,11 @@ test("an exhausted budget only implies truncation on the MLX route", () => {
     }),
     false,
   );
+  // The parts of a finished reply can add up to more than the cap.
+  assert.equal(
+    budgetImpliesTruncation({ isMlx: true, ...capped, finishReason: "stop" }),
+    false,
+  );
 });
 
 test("incomplete metadata round-trips and unknown reasons are ignored", () => {
@@ -191,6 +205,20 @@ test("every stop reason has a label", () => {
   );
 });
 
+test("the bar shows each stop reason as the label the model is sent, as a sentence", () => {
+  for (const reason of [
+    "length",
+    "cancelled",
+    "interrupted",
+    "context_window",
+    "empty",
+    "quote_cut",
+    "repeating",
+  ] as const) {
+    assert.equal(enText(incompleteNoticeKey(reason)), `${incompleteLabel(reason)}.`);
+  }
+});
+
 test("text-like parts have to carry weight for a turn to count as rendered", () => {
   assert.equal(hasRenderableContent([]), false);
   assert.equal(hasRenderableContent([{ type: "text", text: "" }]), false);
@@ -211,7 +239,7 @@ test("text-like parts have to carry weight for a turn to count as rendered", () 
 });
 
 test("an empty turn is reported, and offers a retry rather than a resume", () => {
-  assert.equal(incompleteRemedy("empty"), "Try again, or pick a different model");
+  assert.equal(incompleteRemedy("empty"), "Try again, or pick a different model.");
   assert.equal(incompleteRemedy("cancelled"), null);
   assert.equal(incompleteRemedy("length"), null);
   assert.deepEqual(
@@ -258,6 +286,29 @@ test("a reply cut mid-quote is reported, and offers a retry rather than a resume
   assert.deepEqual(
     restoredAssistantStatus({ custom: { incomplete: { reason: "quote_cut" } } }),
     { type: "incomplete", reason: "length" },
+  );
+});
+
+test("a reply ended because it went in circles says so, and never goes on by itself", () => {
+  assert.equal(
+    incompleteLabel("repeating"),
+    "Stopped because the model kept repeating the same text",
+  );
+  assert.match(incompleteRemedy("repeating") ?? "", /so far is kept/);
+  assert.deepEqual(
+    readIncompleteInfo({ custom: { incomplete: { reason: "repeating" } } }),
+    { reason: "repeating" },
+  );
+  assert.equal(shouldAutoContinue("repeating", "parent-1"), false);
+  assert.deepEqual(
+    restoredAssistantStatus({ custom: { incomplete: { reason: "repeating" } } }),
+    { type: "incomplete", reason: "length" },
+  );
+  assert.match(CHAT_ADAPTER, /if \(chunk\.repeating\) \{\s*repeating = true;\s*continue;\s*\}/);
+  // It arrives beside finish_reason "length", so it has to win.
+  assert.match(
+    CHAT_ADAPTER,
+    /const finalIncompleteReason =\s*\(repeating \? "repeating" : null\) \?\?\s*resolveIncompleteReason/,
   );
 });
 
@@ -380,7 +431,7 @@ test("only the cut no continuation can undo carries a way out", () => {
   assert.equal(incompleteRemedy("interrupted"), null);
   assert.equal(
     incompleteRemedy("context_window"),
-    "Start a new chat, or shorten this one, to keep going",
+    "Start a new chat, or shorten this one, to keep going.",
   );
 });
 
@@ -402,7 +453,7 @@ test("the bar offers the way out in place of a Continue that cannot help", () =>
   );
   assert.match(
     thread,
-    /const remedy = reason \? incompleteRemedy\(reason\) : null/,
+    /const remedy = reason \? incompleteRemedyKey\(reason\) : null/,
     "the bar no longer asks whether resuming can help",
   );
   assert.match(
@@ -417,12 +468,12 @@ test("the bar offers the way out in place of a Continue that cannot help", () =>
   );
   assert.match(
     thread,
-    /\{incompleteLabel\(reason\)\}\.\{remedy \? ` \$\{remedy\}\.` : ""\}/,
+    /\{t\(incompleteNoticeKey\(reason\)\)\}\{remedy \? ` \$\{t\(remedy\)\}` : ""\}/,
     "the way out is no longer rendered beside the reason",
   );
   assert.match(
     thread,
-    /\{remedy \? null : \([\s\S]{0,700}<span>Resume<\/span>\n\s*<\/Button>/,
+    /\{remedy && !\(reason === "repeating" && resumable\) \? null : \([\s\S]{0,700}<span>\{t\("messageActions\.resume"\)\}<\/span>\n\s*<\/Button>/,
     "the resume button is offered again for a cut it cannot help",
   );
 });
@@ -697,6 +748,16 @@ test("a turn whose fit only missed the reply reserve is not resumed either", () 
     shouldAutoContinue("length", "parent-1", { fits: false }),
     false,
   );
+});
+
+test("a checkpoint replaces oversized reasoning and keeps the continuation limit", () => {
+  resetAutoContinue();
+  const saved = { reasoningCheckpoint: true, partialTokens: 2048, promptTarget: 1536, fits: false };
+  assert.equal(shouldAutoContinue("length", "p", saved), true);
+  assert.equal(shouldAutoContinue("cancelled", "p", saved), false);
+  assert.equal(shouldAutoContinue("length", "p", { reasoningCheckpoint: false }), false);
+  for (let i = 0; i < AUTO_CONTINUE_LIMIT; i++) recordAutoContinue("p");
+  assert.equal(shouldAutoContinue("length", "p", saved), false);
 });
 
 test("a partial that already fills the budget is not resumed", () => {
@@ -1165,10 +1226,7 @@ test("a tab that died mid-run still hands the message back", async () => {
   );
 });
 
-/**
- * React runs child effects before parent ones, so the next claim lands before the keeper
- * sees the run end; `release` must name only the message whose run ended.
- */
+/** The next claim precedes the keeper seeing the run end, so `release` names only the ended message. */
 async function sequentialRounds(
   locks: ReturnType<typeof lockManagerFake> | null,
 ) {
@@ -1562,8 +1620,7 @@ test("a hold whose run never starts holds its lease for the life of the tab", as
 });
 
 test("a claim whose run was never issued is left to lapse, not held", async () => {
-  // The claim resolves after the render and aui.thread() follows selection, so the bar must check
-  // the message still exists before holding. Pinned at the source since there is no renderer.
+  // The claim resolves after render, so the message may be gone before holding.
   const claimed = THREAD.indexOf(
     'claimAutoContinue(messageId, runThreadId ?? "")',
   );
@@ -2523,9 +2580,6 @@ test("the gate's pulse is tagged where it is fired and read where it matters", (
   );
 });
 
-// Streaming publishes must never drop the partial: Stop persists the last streamed yield,
-// so the restart check must stay off while streaming.
-
 const { createContinuationMerger } = await import(
   "../src/features/chat/utils/continuation.ts"
 );
@@ -2669,4 +2723,38 @@ test("the exact-resume list matches the providers the backend sends the flags to
   for (const name of declared[1].match(/"([^"]+)"/g) ?? []) {
     assert.equal(resumesExactly(name.slice(1, -1)), true, name);
   }
+});
+
+test("an interrupted tool turn resumes after its last finished call", () => {
+  const thought = { type: "reasoning", text: "Look it up." };
+  const read = { type: "tool-call", toolCallId: "a", toolName: "web_search", result: "page" };
+  const cutCall = { type: "tool-call", toolCallId: "b", toolName: "web_search" };
+  const source = { type: "source", url: "https://example.com" };
+  const text = { type: "text", text: "The page says" };
+
+  assert.equal(splitInterruptedToolTurn([thought, text]), null);
+  assert.equal(splitInterruptedToolTurn(undefined), null);
+  assert.deepEqual(splitInterruptedToolTurn([thought, read, source, thought, text]), {
+    finished: [thought, read],
+    tail: [thought, text],
+  });
+  assert.deepEqual(splitInterruptedToolTurn([thought, read, text, cutCall]), {
+    finished: [thought, read],
+    tail: [text],
+  });
+  assert.deepEqual(splitInterruptedToolTurn([thought, cutCall]), {
+    finished: [],
+    tail: [thought],
+  });
+});
+
+test("a resumed tool turn needs no trailing text", () => {
+  const carried = {
+    content: [{ type: "tool-call", toolCallId: "a", toolName: "web_search", result: "page" }],
+    metadata: { custom: {} },
+  };
+  const read = (request: unknown) =>
+    readContinuationRequest({ custom: { [CONTINUATION_RUN_CONFIG_KEY]: request } });
+  assert.deepEqual(read({ partial: "", carried }), { partial: "", carried });
+  assert.equal(read({ partial: "", carried: { content: [] } }), null);
 });

@@ -1,0 +1,296 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import _launch_plan_harness as H  # noqa: E402
+import core.inference.llama_cpp as lc  # noqa: E402
+
+try:
+    from utils import binary_scan
+except ImportError:
+    binary_scan = None
+
+ENV = "UNSLOTH_QWEN4_LONG_CONTEXT"
+
+
+def _clear():
+    if binary_scan is not None:
+        binary_scan.clear()
+    getattr(lc._lib_matches, "cache_clear", lambda: None)()
+
+
+@pytest.fixture(autouse = True)
+def _fresh(monkeypatch):
+    for name in (
+        ENV,
+        "UNSLOTH_KV_LEND",
+        "LLAMA_KV_LEND",
+        "LLAMA_KV_RESIDENT",
+        "LLAMA_ARG_KV_RESIDENT",
+    ):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.delenv("LLAMA_SHARE_COMPUTE_BUFFERS", raising = False)
+    _clear()
+    yield
+    _clear()
+
+
+def _cmd(
+    ctx,
+    *more,
+    np = 1,
+):
+    return [
+        "llama-server", "--parallel", str(np), "--flash-attn", "on", "-c", str(ctx), "--fit", "on",
+        "--load-mode", "none", "--moe-cache-mib", "auto", *more,
+    ]  # fmt: skip
+
+
+CARD12 = (12288, 12282)
+
+
+def _plan(
+    cmd,
+    env = None,
+    explicit = False,
+    total = 12288,
+    free = 11700,
+    ram = 58 * 1024,
+):
+    return lc._qwen4_long_context(
+        cmd,
+        env or {},
+        explicit_ctx = explicit,
+        total_mib = total,
+        free_mib = free,
+        available_mib = ram,
+    )
+
+
+MTP = ("--spec-type", "draft-mtp", "--spec-draft-n-max", "1")
+Q8 = ("--cache-type-k", "q8_0", "--cache-type-v", "q8_0")
+
+
+@pytest.mark.parametrize("total", CARD12)
+@pytest.mark.parametrize("more", [MTP, (*MTP, *Q8), ("--spec-type", "none")])
+def test_12gb_auto_gets_128k_from_20k_cells(total, more):
+    assert _plan(_cmd(32768, *more), total = total) == (131072, 20480)
+    assert _plan(_cmd(49152, *more), total = total) == (131072, 20480)
+    assert _plan(_cmd(131072, *more), total = total) is None
+
+
+def test_a_context_the_user_picked_stays_and_starts_small():
+    for ctx in (61440, 114688, 131072):
+        assert _plan(_cmd(ctx, *MTP), explicit = True) == (ctx, 20480)
+    for ctx in (32768, 49152, 262144):
+        assert _plan(_cmd(ctx, *MTP), explicit = True) is None
+
+
+@pytest.mark.parametrize("ram, on", [(None, 0), (27 * 1024, 0), (48 * 1024 - 1, 0), (48 * 1024, 1)])
+def test_auto_grows_only_with_ram_for_the_longer_saved_prompts(ram, on):
+    assert bool(_plan(_cmd(32768, *MTP), ram = ram)) == bool(on)
+    # A context the user picked is as long without lending, so its saved prompts are too.
+    assert _plan(_cmd(131072, *MTP), explicit = True, ram = ram) == (131072, 20480)
+
+
+@pytest.mark.parametrize("total", [None, 8188, 10240, 16311, 24564])
+def test_unmeasured_cards_keep_their_plan(total):
+    for explicit in (False, True):
+        assert _plan(_cmd(65536, *MTP), explicit = explicit, total = total) is None
+
+
+@pytest.mark.parametrize(
+    "cmd, env",
+    [
+        (_cmd(65536, np = 2), {}),
+        (_cmd(16384), {}),
+        (_cmd(32768, "--kv-resident", "16384"), {}),
+        (_cmd(32768), {"LLAMA_ARG_KV_RESIDENT": "8192"}),
+        (_cmd(32768), {"LLAMA_ARG_CTX_SIZE": "32768"}),
+        (_cmd(32768)[:-2], {}),  # no expert cache to lend to
+        ([x if x != "auto" else "4096" for x in _cmd(32768)], {}),
+        (_cmd(32768, "--no-kv-offload"), {}),
+    ],
+)
+def test_other_launches_keep_their_plan(cmd, env):
+    assert _plan(cmd, env) is None
+
+
+def test_a_card_other_programs_fill_keeps_its_plan():
+    for explicit in (False, True):
+        assert _plan(_cmd(65536, *MTP), explicit = explicit, free = 10800)
+        for free in (None, 4000, 10239):
+            assert _plan(_cmd(65536, *MTP), explicit = explicit, free = free) is None
+
+
+@pytest.mark.parametrize("quant", ["q4kxl", "iq3xxs"])
+def test_a_failed_launch_starts_again_without_lending(tmp_path, quant):
+    profiles = {
+        "lend_auto": {"pin_oi_lib": True},
+        "lend_picked": {"pin_oi_lib": True, "ctx": 131072},
+        "lend_full_card": {"pin_oi_lib": True, "free_mib": 4000},
+    }
+    cell = f"cuda-linux|qwen4_35b_a3b_{quant}|v12|g4|r64|"
+    fails, off = H.plan_variants(
+        tmp_path,
+        [
+            ([cell + p for p in profiles], {}, {"LAUNCH_PLAN_TEXTONLY_RETRY": "1"}),
+            ([cell + p for p in profiles], {ENV: "0"}),
+        ],
+        profiles,
+    )
+    assert "LLAMA_KV_LEND" not in fails[cell + "lend_full_card"][0]["env_added"]
+    for name in ("lend_auto", "lend_picked"):
+        row, _, argv = fails[cell + name]
+        assert row["env_added"]["LLAMA_KV_LEND"] == "20480"
+        assert argv[argv.index("-c") + 1] == "131072"
+        assert "LLAMA_KV_LEND" not in row["retry_env_added"]
+        want = off[cell + name][2]
+        # Any retry drops Studio's own lookup-table and prompt batch flags.
+        for pair in (["--lazy-mode", "off"], ["--batch-size", "3072"]):
+            want = lc._without_subsequence(want, pair)
+        assert H.normalize(row["retry_argv"], str(tmp_path / "models")) == want
+
+
+def test_iq3_keeps_more_vram_free_while_it_lends():
+    def target(
+        quant,
+        env,
+        have = "512",
+    ):
+        cmd = _cmd(
+            131072,
+            *MTP,
+            "--fit-target",
+            have,
+            "-m",
+            f"/m/Qwen4-35B-A3B-{quant}-00001-of-00002.gguf",
+        )
+        out = lc._cache_fit_target_argv(cmd, env, "qwen4exp")
+        return out and out[out.index("--fit-target") + 1]
+
+    lend = {"LLAMA_KV_LEND": "20480"}
+    assert target("UD-IQ3_XXS", lend) == "1104"
+    assert target("UD-IQ3_XXS", {}) == target("UD-Q4_K_XL", lend) == "1024"
+    assert target("UD-IQ3_XXS", lend, "2048") is None
+
+
+def _build(tmp_path, body):
+    (tmp_path / "libllama.so.1.2.0").write_bytes(b"\x7fELF\0" + body)
+    binary = tmp_path / "llama-server"
+    binary.write_bytes(b"")
+    return str(binary)
+
+
+Q4 = "/models/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+FIXED = b"LLAMA_KV_LEND\0%s: KV lend: a MoE cache of %.2f MiB leaves only\0"
+
+
+def test_iq3_keeps_its_expert_cache_while_the_kv_cache_grows(tmp_path):
+    def keep(
+        ctx = 131072,
+        spec = MTP,
+        quant = "UD-IQ3_XXS",
+        env = {},
+        body = b"MoE cache kept (LLAMA_KV_LEND_KEEP)\0LLAMA_KV_LEND_DRAFT",
+        more = ("--ubatch-size", "1536"),
+    ):
+        _clear()
+        (tmp_path / "libllama.so.1.2.0").write_bytes(b"\x7fELF\0" + body)
+        cmd = _cmd(ctx, *spec, *more, "-m", f"/m/Qwen4-35B-A3B-{quant}-00001-of-00002.gguf")
+        return lc._qwen4_keep_env(cmd, env, tmp_path)
+
+    assert keep() == {
+        "LLAMA_SHARE_COMPUTE_BUFFERS": "0",
+        "LLAMA_KV_LEND_KEEP": "2",
+        "LLAMA_KV_LEND_SHRINK": "1",
+        "LLAMA_KV_LEND_SHRINK_FIRST": "1",
+        "LLAMA_KV_LEND_STEP": "8192",
+    }
+    assert not keep(body = b"MoE cache kept (LLAMA_KV_LEND_KEEP)")
+    assert not keep(quant = "UD-Q4_K_XL") and not keep(ctx = 98304) and not keep(body = b"")
+    assert not keep(spec = ("--spec-type", "none")) and not keep(more = ("--ubatch-size", "1024"))
+    assert not keep(more = ("--ubatch-size", "1536", "--cache-type-k", "q8_0"))
+    assert not keep(env = {"LLAMA_KV_LEND_KEEP": "0"})
+    assert not keep(env = {"LLAMA_KV_LEND_STEP": "4096"})
+
+
+def test_q4_leaves_room_beside_its_prompt_groups(tmp_path, monkeypatch):
+    pool, graphs = "LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "GGML_CUDA_GRAPH_RESERVE_MIB"
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    q8 = ("--cache-type-k", "q8_0", "--cache-type-v", "q8_0")
+
+    def room(
+        ctx = 131072,
+        spec = MTP,
+        quant = "UD-Q4_K_XL",
+        ubatch = "1536",
+        kv = q8,
+        env = {},
+        llama = pool,
+        cuda = graphs,
+    ):
+        _clear()
+        (tmp_path / "libllama.so.1.2.0").write_bytes(b"\x7fELF\0" + llama.encode() + b"\0")
+        (tmp_path / "libggml-cuda.so.1.2.0").write_bytes(b"\x7fELF\0" + cuda.encode() + b"\0")
+        model = f"/m/Qwen4-35B-A3B-{quant}-00001-of-00002.gguf"
+        cmd = _cmd(ctx, *spec, *kv, "--ubatch-size", ubatch, "-m", model)
+        return lc._qwen4_prompt_room_env(cmd, env, tmp_path)
+
+    assert room() == {pool: "384", graphs: "384"}
+    assert room(ubatch = "2048") == room()  # no desktop on the card: 140 -> 376 MiB free
+    assert not room(ctx = 98304) and not room(quant = "UD-IQ3_XXS") and not room(ubatch = "1024")
+    assert not room(kv = ()) and not room(spec = ("--spec-type", "none"))
+    assert not room(llama = "") and not room(cuda = "")
+    for name in (pool, graphs, "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB"):
+        assert not room(env = {name: "128"})
+    monkeypatch.setenv("UNSLOTH_MOE_PROMPT_FREE_FLOOR", "0")
+    assert not room()
+    monkeypatch.delenv("UNSLOTH_MOE_PROMPT_FREE_FLOOR")
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: False)
+    assert not room()
+
+
+def test_only_builds_with_the_growth_fix_lend(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    for name, body, want in (
+        ("fixed", FIXED, True),
+        ("old", b"LLAMA_KV_LEND\0", False),
+        ("none", b"", False),
+    ):
+        (tmp_path / name).mkdir()
+        _clear()
+        assert lc._qwen4_lends(_build(tmp_path / name, body), 12288, Q4) is want
+    binary = str(tmp_path / "fixed" / "llama-server")
+    _clear()
+    for switch in (ENV, "UNSLOTH_KV_LEND"):
+        monkeypatch.setenv(switch, "0")
+        assert not lc._qwen4_lends(binary, 12288, Q4)
+        monkeypatch.delenv(switch)
+    for name in ("LLAMA_KV_LEND", "LLAMA_KV_RESIDENT", "LLAMA_ARG_KV_RESIDENT"):
+        monkeypatch.setenv(name, "0")
+        assert not lc._qwen4_lends(binary, 12288, Q4)
+        monkeypatch.delenv(name)
+    assert lc._qwen4_lends(binary, 12288, Q4) and not lc._qwen4_lends(None, 12288, Q4)
+    # llama.cpp does not lend with shared compute buffers.
+    monkeypatch.setenv("LLAMA_SHARE_COMPUTE_BUFFERS", "1")
+    assert not lc._qwen4_lends(binary, 12288, Q4)
+    monkeypatch.delenv("LLAMA_SHARE_COMPUTE_BUFFERS")
+    assert lc._qwen4_lends(binary, 12288, Q4.replace("Q4_K_XL", "IQ3_XXS"))
+    assert not lc._qwen4_lends(binary, 12288, Q4.replace("Q4_K_XL", "Q5_K_XL"))
+    assert not lc._qwen4_lends(binary, 12288, None)
+    assert not any(
+        lc._qwen4_lends(binary, total, Q4) for total in (None, 8188, 10240, 16311, 24564)
+    )
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert not lc._qwen4_lends(binary, 12288, Q4)

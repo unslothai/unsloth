@@ -93,7 +93,6 @@ function fakeDocument({
       if (bodyPointerEventsNone && !optsIntoHitTesting(probe)) {
         return documentElement;
       }
-      // The rail occupies the trailing columns of the padding box.
       if (x >= PROBE_WIDTH - railPx) {
         return probe;
       }
@@ -282,6 +281,6 @@ test("right-edge action lists reserve the gutter they publish", async () => {
   );
   assert.match(
     projectSourceDropzone,
-    /<ul className="[^"]*overlay-scrollbar-gutter[^"]*max-h-52[^"]*overflow-y-auto[^"]*">[\s\S]{0,1000}aria-label={`Remove \${entry\.name}`}/,
+    /<ul className="[^"]*overlay-scrollbar-gutter[^"]*max-h-52[^"]*overflow-y-auto[^"]*">[\s\S]{0,1000}aria-label=\{t\("projectDialog\.removeItem", \{ name: entry\.name \}\)\}/,
   );
 });

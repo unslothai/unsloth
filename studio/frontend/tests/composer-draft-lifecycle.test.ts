@@ -3,13 +3,13 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
 import * as guards from "../src/features/chat/utils/composer-send-guard.ts";
 
 const source = readSrc("components/assistant-ui/thread.tsx");
 const start = source.lastIndexOf(
-  "  const incognito =",
+  "  const detached = useInDetachedChat();",
   source.indexOf("  const draftThreadId ="),
 );
 const end = source.indexOf("  // react-textarea-autosize re-measures", start);
@@ -25,6 +25,7 @@ const code = ts.transpileModule(
   const composerText = props.text;
   const composerAttachmentSignature = props.attachments.map(a => a.id).join(',');
   const useChatRuntimeStore = select => select({incognito: props.incognito});
+  const useInDetachedChat = () => props.sideChat === true;
   const useChatPreferencesStore = select => select({shareComposerDraft: props.share});
   const NewChatDraftIdContext = null;
   const NewChatNonceContext = null;
@@ -44,6 +45,7 @@ type Props = {
   remoteId: string | undefined;
   nonce: string | undefined;
   incognito: boolean;
+  sideChat?: boolean;
   share: boolean;
   text: string;
   attachments: Attachment[];
@@ -85,6 +87,7 @@ async function harness(
     nextTimer = 0,
     attachmentId = 0;
   let dirty = false;
+  let heldSendDrops = 0;
   let effects: Array<{ slot: Effect; setup: () => void | (() => void) }> = [];
   const composer = {
     getState: () => ({
@@ -101,6 +104,10 @@ async function harness(
         ...props.attachments,
         { id: String(++attachmentId), file },
       ];
+      dirty = true;
+    },
+    async clearAttachments() {
+      props.attachments = [];
       dirty = true;
     },
     attachment: ({ id }: { id: string }) => ({
@@ -120,8 +127,13 @@ async function harness(
     INCOGNITO_DRAFT_SCOPE: "\0incognito",
     temporaryQueryDraft: (key: string) => temporary.get(key) ?? "",
     clearTemporaryQueryDraft: (key: string | null) => key && temporary.delete(key),
-    pastedTextOf: (file?: Attachment["file"]) => file?.paste,
+    draftQueryId: null,
+    draftPasteOf: (file?: Attachment["file"]) => file?.paste,
     createPastedTextFile: (paste: string) => ({ paste }),
+    keepDraftFiles: () => Promise.resolve(),
+    useDraftFiles: () => {},
+    setDraftFilesRestoring: () => {},
+    cancelHeldSend: () => void heldSendDrops++,
     aui: {
       composer: () => composer,
       threadListItem: () => ({
@@ -197,6 +209,7 @@ async function harness(
     drafts,
     session,
     temporary,
+    heldSendDrops: () => heldSendDrops,
     update,
     async type(text: string) {
       await update({ text });
@@ -260,6 +273,19 @@ for (const flushed of [false, true]) {
     );
   });
 }
+
+test("a draft edited in Compare drops the send held for this one", async (t) => {
+  const h = await harness({ share: true });
+  t.after(h.close);
+  await h.type("waiting for the transcript");
+  h.drafts.publishDraft("waiting for the transcript", Symbol("compare"));
+  await h.update();
+  assert.equal(h.heldSendDrops(), 0);
+  h.drafts.publishDraft("something else", Symbol("compare"));
+  await h.update();
+  assert.equal(h.props.text, "something else");
+  assert.equal(h.heldSendDrops(), 1);
+});
 
 test("enabling sharing in New chat adopts text and pastes before the debounce", async (t) => {
   const h = await harness();
@@ -569,3 +595,22 @@ test("with sharing on, sending a query chat leaves the unrelated shared draft al
   assert.equal(h.drafts.readComposerDraft("chat-draft:latest"), "unsent shared work");
   assert.deepEqual(h.drafts.latestPasteDraft(), ["shared paste"]);
 });
+
+test("a side chat's view remounting over its live composer keeps the unsent text", async (t) => {
+  const h = await harness({ sideChat: true, text: "half typed" });
+  t.after(h.close);
+  assert.equal(h.props.text, "half typed");
+  h.flush();
+  assert.deepEqual([h.session.size, h.temporary.size], [0, 0]);
+});
+
+for (const share of [false, true]) {
+  test(`a follow-up written with Memory off keeps that when the chat is saved, sharing=${share}`, async (t) => {
+    const h = await harness({ nonce: "query-1", share });
+    t.after(h.close);
+    h.drafts.keepDraftMemoryOff("chat-draft:query-1", true);
+    await h.type("follow-up");
+    await h.update({ remoteId: "saved" });
+    assert.equal(h.drafts.draftMemoryIsOff(h.drafts.composerDraftKey("saved", share)), true);
+  });
+}

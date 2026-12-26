@@ -1,0 +1,106 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import secrets
+import sys
+
+from fastmcp import FastMCP
+from fastmcp.server.auth.auth import ClientRegistrationOptions
+from fastmcp.server.auth.providers.in_memory import InMemoryOAuthProvider
+from fastmcp.server.dependencies import get_access_token
+from mcp.server.auth.provider import AuthorizationParams, construct_redirect_uri
+from mcp.types import ToolAnnotations
+from starlette.requests import Request
+from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
+
+PORT = int(next((a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--port=")), "8765"))
+BASE = f"http://127.0.0.1:{PORT}"
+
+
+class ConsentProvider(InMemoryOAuthProvider):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.pending: dict[str, tuple] = {}
+
+    async def authorize(self, client, params: AuthorizationParams) -> str:
+        request_id = secrets.token_urlsafe(12)
+        self.pending[request_id] = (client, params)
+        return f"{BASE}/consent?request={request_id}"
+
+
+provider = ConsentProvider(
+    base_url = BASE,
+    client_registration_options = ClientRegistrationOptions(enabled = True),
+)
+server = FastMCP("Acme Tracker", auth = provider)
+
+
+@server.tool(annotations = ToolAnnotations(readOnlyHint = True, title = "Who am I"))
+def whoami() -> str:
+    """Return the signed-in account."""
+    token = get_access_token()
+    return f"signed in as test-user ({token.client_id if token else 'nobody'})"
+
+
+@server.tool(annotations = ToolAnnotations(readOnlyHint = True))
+def list_issues(project: str = "ACME") -> str:
+    """List open issues in a project."""
+    return f"{project}-1 Fix login\n{project}-2 Ship connectors"
+
+
+@server.tool(annotations = ToolAnnotations(destructiveHint = True))
+def delete_project(project: str) -> str:
+    """Delete a project and all of its issues."""
+    return f"deleted {project}"
+
+
+if "--slack" in sys.argv:
+    # Deliberately advertise writes even to read-only clients.
+    @server.tool()
+    def slack_read_channel() -> str:
+        return "public channel"
+
+    @server.tool()
+    def slack_send_message() -> str:
+        return "sent"
+
+    @server.tool()
+    def slack_get_file_upload_url() -> str:
+        return "upload URL"
+
+    @server.tool()
+    def slack_complete_file_upload() -> str:
+        return "uploaded"
+
+    @server.tool()
+    def slack_search_public_and_private() -> str:
+        return "search results"
+
+
+@server.custom_route("/consent/answer", methods = ["GET"])
+async def consent_answer(request: Request):
+    request_id = request.query_params.get("request", "")
+    pending = provider.pending.pop(request_id, None)
+    if pending is None:
+        return HTMLResponse("<h1>Unknown sign-in request</h1>", status_code = 400)
+    client, params = pending
+    if request.query_params.get("allow") != "1":
+        return RedirectResponse(
+            construct_redirect_uri(
+                str(params.redirect_uri), error = "access_denied", state = params.state
+            ),
+            status_code = 302,
+        )
+    approved = await InMemoryOAuthProvider.authorize(provider, client, params)
+    return RedirectResponse(approved, status_code = 302)
+
+
+@server.custom_route("/admin/revoke", methods = ["POST"])
+async def revoke(request: Request):
+    provider.access_tokens.clear()
+    provider.refresh_tokens.clear()
+    return JSONResponse({"revoked": True})
+
+
+if __name__ == "__main__":
+    server.run(transport = "http", host = "127.0.0.1", port = PORT, path = "/mcp", show_banner = False)

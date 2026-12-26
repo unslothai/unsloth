@@ -1,20 +1,5 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""Runtime validation must match setup: tiktoken is best-effort, so its absence is still complete."""
 
 import contextlib
 import pathlib
@@ -54,8 +39,7 @@ def _sidecar(
 
 
 def test_a_failed_optional_install_leaves_no_partial_payload(tmp_path, monkeypatch):
-    """A failed optional tiktoken install still accepts the sidecar, but leaves no payload: a
-    half-copied tree would shadow site-packages."""
+    """A half-copied optional package would shadow site-packages."""
     root = tmp_path / ".venv_t5_550"
     monkeypatch.setattr(tv, "_venv_dir_is_valid_and_undamaged", lambda *a, **k: False)
     optional = [p for p in tv._VENV_T5_550_PACKAGES if p.startswith("tiktoken")]
@@ -77,15 +61,13 @@ def test_a_failed_optional_install_leaves_no_partial_payload(tmp_path, monkeypat
     monkeypatch.setattr(tv, "_install_to_dir", fake_install)
     assert tv._ensure_venv_dir(str(root), tv._VENV_T5_550_PACKAGES, "test sidecar") is True
     assert not (root / "tiktoken").exists()
-    # The plugin namespace too: a partial tiktoken_ext shadows the ambient openai_public module.
+    # A partial tiktoken_ext shadows the ambient openai_public module.
     assert not (root / "tiktoken_ext").exists()
     assert not list(root.glob("tiktoken-*.dist-info"))
     assert tv._optional_package_absent(str(root), "tiktoken") is True
 
 
 def test_a_staging_move_that_fails_part_way_rolls_the_moved_entries_back(tmp_path, monkeypatch):
-    """os.replace failing on the second entry used to leave the first one in the sidecar
-    with no dist-info for the whole retry backoff; the package must read as absent."""
     root = tmp_path / ".venv_t5_550"
     root.mkdir()
 
@@ -171,8 +153,6 @@ def test_a_runtime_repair_survives_a_tiktoken_that_will_not_install(tmp_path, mo
 
 
 def test_a_rebuild_records_the_optional_install_it_could_not_do(tmp_path, monkeypatch):
-    """A rebuild must record the optional install it could not do, or the next top-up and every
-    worker meet the outage again."""
     root = tmp_path / ".venv_t5_550"
     monkeypatch.setattr(tv, "_install_to_dir", lambda pkg, target: not pkg.startswith("tiktoken"))
     monkeypatch.setattr(tv, "_venv_dir_is_valid_and_undamaged", lambda *a, **k: False)
@@ -188,7 +168,6 @@ def test_a_rebuild_records_the_optional_install_it_could_not_do(tmp_path, monkey
 
 
 def test_a_remnant_that_will_not_go_fails_the_build_instead_of_shadowing(tmp_path, monkeypatch):
-    """An unremovable tiktoken remnant must fail the build, since it would shadow site-packages."""
     root = tmp_path / ".venv_t5_550"
 
     def fake_install(pkg, target_dir):
@@ -209,7 +188,6 @@ def test_a_remnant_that_will_not_go_fails_the_build_instead_of_shadowing(tmp_pat
 
     monkeypatch.setattr(tv.shutil, "rmtree", stuck_rmtree)
     assert tv._ensure_venv_dir(str(root), tv._VENV_T5_550_PACKAGES, "test sidecar") is False
-    # A failed build wipes the partial tree; either way nothing reads as a usable sidecar.
     assert tv._venv_dir_is_valid_and_undamaged(str(root), tv._VENV_T5_550_PACKAGES) is False
     monkeypatch.setattr(tv.shutil, "rmtree", real_rmtree)
     assert tv._ensure_venv_dir(str(root), tv._VENV_T5_550_PACKAGES, "test sidecar") is True
@@ -218,8 +196,7 @@ def test_a_remnant_that_will_not_go_fails_the_build_instead_of_shadowing(tmp_pat
 
 
 def test_a_present_tiktoken_is_held_to_its_record_like_any_other(tmp_path, monkeypatch):
-    """Only absence is optional: a present tiktoken whose RECORD names a missing file (interrupted
-    install, stale native extension) fails at import and must be reported."""
+    """Only absence is optional: a present but broken tiktoken fails at import."""
     root = tmp_path / ".venv_t5_550"
     _sidecar(
         root,
@@ -250,7 +227,6 @@ def test_a_present_tiktoken_is_held_to_its_record_like_any_other(tmp_path, monke
 
 
 def test_a_valid_sidecar_missing_tiktoken_is_topped_up_once(tmp_path, monkeypatch):
-    """A sidecar missing tiktoken gets a one-time top-up, so a transient failure is not permanent."""
     root = tmp_path / ".venv_t5_550"
     root.mkdir()
     monkeypatch.setattr(tv, "_venv_dir_is_valid_and_undamaged", lambda *a, **k: True)
@@ -275,8 +251,6 @@ def test_a_valid_sidecar_missing_tiktoken_is_topped_up_once(tmp_path, monkeypatc
 
 
 def test_a_failed_top_up_is_remembered_across_processes_and_retried_later(tmp_path, monkeypatch):
-    """Each worker would rerun the same doomed install, so a failed top-up is recorded beside the
-    sidecar, read by later processes, and retried after a while."""
     root = tmp_path / ".venv_t5_550"
     root.mkdir()
     packages = tv._VENV_T5_550_PACKAGES
@@ -305,8 +279,6 @@ def test_a_failed_top_up_is_remembered_across_processes_and_retried_later(tmp_pa
 
 
 def test_a_partial_live_tree_goes_when_the_top_up_install_itself_fails(tmp_path, monkeypatch):
-    """An interrupted top-up leaves tiktoken/ without its dist-info; if the next install fails
-    offline, the partial payload must not stay ahead of site-packages during backoff."""
     root = tmp_path / ".venv_t5_550"
     (root / "tiktoken").mkdir(parents = True)
     (root / "tiktoken" / "__init__.py").write_text("", encoding = "utf-8")
@@ -328,8 +300,6 @@ def _partial_tiktoken(root):
 
 
 def test_offline_still_clears_a_partial_optional_payload(tmp_path, monkeypatch):
-    """A worker killed before its dist-info landed leaves tiktoken/ ahead of site-packages; offline,
-    the partial tree must still go, or the sidecar shadows it."""
     root = tmp_path / ".venv_t5_550"
     _partial_tiktoken(root)
     monkeypatch.setenv("UV_OFFLINE", "1")
@@ -347,8 +317,6 @@ def test_offline_still_clears_a_partial_optional_payload(tmp_path, monkeypatch):
 
 
 def test_a_partial_payload_behind_an_unobtainable_lock_withholds_the_sidecar(tmp_path, monkeypatch):
-    """If the lock is unobtainable and a payload lacks its RECORD, nothing is touched and the
-    sidecar is withheld so the payload cannot shadow the ambient copy; an empty dir is usable."""
     import contextlib
 
     root = tmp_path / ".venv_t5_550"
@@ -375,8 +343,6 @@ def test_a_partial_payload_behind_an_unobtainable_lock_withholds_the_sidecar(tmp
 
 
 def test_a_sidecar_whose_top_up_remnants_will_not_go_is_not_activated(tmp_path, monkeypatch):
-    """The top-up failed and the cleanup could not remove the partial tree (a locked
-    file, a permission): the sidecar the cleanup itself calls unusable is not activated."""
     root = tmp_path / ".venv_t5_550"
     root.mkdir()
     _partial_tiktoken(root)
@@ -403,8 +369,7 @@ def test_a_sidecar_whose_top_up_remnants_will_not_go_is_not_activated(tmp_path, 
 
 
 def test_an_interrupted_top_up_is_finished_by_the_next_one(tmp_path, monkeypatch):
-    """A package counts as present only once its dist-info has landed, so a process killed mid-move
-    leaves a partial payload that the next top-up replaces."""
+    """A package counts as present only once its dist-info has landed with a RECORD."""
     root = tmp_path / ".venv_t5_550"
     root.mkdir()
     (root / "tiktoken").mkdir()
@@ -431,8 +396,7 @@ def test_an_interrupted_top_up_is_finished_by_the_next_one(tmp_path, monkeypatch
 
 
 def test_latest_sidecar_activation_tops_up_a_missing_tiktoken(tmp_path, monkeypatch):
-    """Activation goes through _ensure_venv_t5_latest_exists, not provisioning, so a healthy latest
-    sidecar missing tiktoken must get its top-up there or Qwen models fail to tokenize."""
+    """Activation skips provisioning, so it must top up the latest sidecar itself."""
     latest = tmp_path / ".venv_t5_latest"
     latest.mkdir()
     packages = ("transformers==9.9.9", "huggingface_hub==1.8.0", "hf_xet==1.4.2", "tiktoken")
@@ -449,8 +413,7 @@ def test_latest_sidecar_activation_tops_up_a_missing_tiktoken(tmp_path, monkeypa
 
 
 def test_the_top_up_stays_home_offline_and_yields_to_another_process(tmp_path, monkeypatch):
-    """Workers activate tiers themselves: offline, a best-effort package must not cost network
-    retries, and concurrent top-ups must not both write the shared sidecar."""
+    """Offline top-ups must not retry the network, and concurrent ones must not both write."""
     root = tmp_path / ".venv_t5_550"
     root.mkdir()
     packages = tv._VENV_T5_550_PACKAGES
@@ -471,7 +434,7 @@ def test_the_top_up_stays_home_offline_and_yields_to_another_process(tmp_path, m
         tv._top_up_optional_packages(str(root), packages)
         assert installed == [], spelling
     assert not (root / tv._OPTIONAL_TOP_UP_FAILED).exists()
-    # ...unless pip has a local wheelhouse, the exception _install_to_dir makes.
+    # A local pip wheelhouse is the offline exception _install_to_dir makes.
     monkeypatch.setenv("UV_OFFLINE", "1")
     monkeypatch.setattr(tv, "_pip_is_configured_offline", lambda: True)
     tv._OPTIONAL_TOP_UP_ATTEMPTED.clear()
@@ -480,7 +443,6 @@ def test_the_top_up_stays_home_offline_and_yields_to_another_process(tmp_path, m
     installed.clear()
     monkeypatch.setattr(tv, "_pip_is_configured_offline", lambda: False)
     monkeypatch.delenv("UV_OFFLINE")
-    # Another process holds the top-up lock: wait up to the bound, then leave the package to it.
     monkeypatch.setattr(tv, "_OPTIONAL_TOP_UP_WAIT_SECONDS", 0.5)
     with tv._optional_top_up_lock(str(root)) as held:
         assert held is True
@@ -493,8 +455,7 @@ def test_the_top_up_stays_home_offline_and_yields_to_another_process(tmp_path, m
 
 
 def test_the_top_up_is_staged_and_lands_dist_info_last(tmp_path, monkeypatch):
-    """A scan by another worker must never meet a RECORD whose files have not landed:
-    the package is built beside the sidecar and moved in, payload first, dist-info last."""
+    """Payload moves in first and dist-info last, so a scan never meets a RECORD without its files."""
     root = tmp_path / ".venv_t5_550"
     root.mkdir()
     order = []
@@ -523,7 +484,6 @@ def test_the_top_up_is_staged_and_lands_dist_info_last(tmp_path, monkeypatch):
 def test_the_top_up_removes_the_recordless_dist_info_an_interrupted_install_left(
     tmp_path, monkeypatch
 ):
-    """A recordless dist-info is removed before new metadata lands, or the old version still reports."""
     root = tmp_path / ".venv_t5_550"
     root.mkdir()
     stale = root / "tiktoken-0.7.0.dist-info"
@@ -549,7 +509,6 @@ def test_the_top_up_removes_the_recordless_dist_info_an_interrupted_install_left
 def test_a_recordless_record_beside_a_complete_install_is_removed_without_a_top_up(
     tmp_path, monkeypatch
 ):
-    """A retry leaves a stale RECORD beside a present package; remove it without a top-up."""
     root = tmp_path / ".venv_t5_550"
     (root / "tiktoken").mkdir(parents = True)
     (root / "tiktoken" / "__init__.py").write_text("", encoding = "utf-8")
@@ -571,7 +530,6 @@ def test_a_recordless_record_beside_a_complete_install_is_removed_without_a_top_
 
 
 def test_an_offline_session_does_not_wipe_a_sidecar_it_cannot_rebuild(tmp_path, monkeypatch):
-    """An offline update must not wipe a sidecar it cannot rebuild; a warm cache allows a swap."""
     root = tmp_path / ".venv_t5_550"
     root.mkdir()
     (root / "keep.txt").write_text("", encoding = "utf-8")
@@ -620,7 +578,7 @@ def test_an_offline_session_does_not_wipe_a_sidecar_it_cannot_rebuild(tmp_path, 
     (root / "keep.txt").write_text("", encoding = "utf-8")
     installed.clear()
     monkeypatch.setattr(tv, "_install_to_dir", lambda pkg, target: installed.append(pkg) or True)
-    # HF offline switches disable the Hub, not the package index; a damaged tier still rebuilds.
+    # HF offline switches disable the Hub, not the package index.
     monkeypatch.setenv("UV_OFFLINE", "0")
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     assert tv._runtime_repair_is_offline() is False
@@ -629,8 +587,7 @@ def test_an_offline_session_does_not_wipe_a_sidecar_it_cannot_rebuild(tmp_path, 
 
 
 def test_an_empty_directory_is_still_built_offline_from_the_cache(tmp_path, monkeypatch):
-    """The offline rule protects only a tree that may still serve: staging dirs and first installs
-    are attempted, since uv installs from a warm cache offline; pip fallback stays out."""
+    """uv can install offline from a warm cache, so empty directories are still built."""
     root = tmp_path / ".venv_t5_latest.staging"
     root.mkdir()
     monkeypatch.setattr(tv, "_venv_dir_is_valid_and_undamaged", lambda *a, **k: False)
@@ -652,7 +609,7 @@ def test_the_pip_fallback_stays_out_offline(tmp_path, monkeypatch):
         stdout = "no cached wheel"
 
     def fake_run(cmd, **kwargs):
-        # The guard asks pip for its configuration first; only installs are counted.
+        # The guard runs pip config list first; only installs are counted.
         if list(cmd[-2:]) == ["config", "list"]:
             return _Result()
         calls.append(list(cmd))
@@ -676,8 +633,7 @@ def test_the_pip_fallback_stays_out_offline(tmp_path, monkeypatch):
 
 
 def test_an_unreadable_sidecar_counts_as_content(tmp_path, monkeypatch):
-    """A listing that fails with anything but "not there" cannot say the tree is empty,
-    and the path taken for "empty" begins with deleting it."""
+    """The path taken for an "empty" tree begins by deleting it."""
     root = tmp_path / ".venv_t5_550"
     root.mkdir()
     (root / "keep.txt").write_text("", encoding = "utf-8")
@@ -699,7 +655,6 @@ def test_an_unreadable_sidecar_counts_as_content(tmp_path, monkeypatch):
 
 
 def test_a_sibling_that_vanishes_while_sorting_does_not_abort_the_repair(tmp_path, monkeypatch):
-    """A sibling vanishing between listing and mtime read must not abort _ensure_venv_dir."""
     root = tmp_path / ".venv_t5_550"
     ghost = tmp_path / ".venv_t5_550.offline-old-1"
     ghost.mkdir()
@@ -718,8 +673,7 @@ def test_a_sibling_that_vanishes_while_sorting_does_not_abort_the_repair(tmp_pat
 
 
 def test_a_sidecar_stranded_by_an_interrupted_swap_is_restored_first(tmp_path, monkeypatch):
-    """Killed between the swap's two renames, the live path is empty and the tree sits under the
-    retired name; the next call restores it before deciding, not as a first install."""
+    """A swap killed between its two renames leaves the tree under the retired name."""
     root = tmp_path / ".venv_t5_550"
     retired = tmp_path / ".venv_t5_550.offline-old-4242"
     retired.mkdir()
@@ -740,7 +694,7 @@ def test_a_sidecar_stranded_by_an_interrupted_swap_is_restored_first(tmp_path, m
     leftover.mkdir()
     (leftover / "x").write_text("", encoding = "utf-8")
     (leftover / tv._STUDIO_OWNED_MARKER).write_text("", encoding = "utf-8")
-    # A retired copy is removed only if this code made it, under exactly its name.
+    # Only retired copies this code made, under their exact name, may be removed.
     users = tmp_path / ".venv_t5_550.offline-old-backup"
     users.mkdir()
     (users / "precious").write_text("", encoding = "utf-8")
@@ -761,8 +715,6 @@ def test_a_sidecar_stranded_by_an_interrupted_swap_is_restored_first(tmp_path, m
 
 
 def test_a_rebuild_takes_the_tiers_lock_and_keeps_a_tree_finished_under_it(tmp_path, monkeypatch):
-    """Two workers repairing one tier: the second waits on the tier's lock and, once it
-    holds it, finds the first one's finished tree and keeps it rather than wiping it."""
     root = tmp_path / ".venv_t5_550"
     root.mkdir()
     (root / "half").write_text("", encoding = "utf-8")
@@ -790,7 +742,6 @@ def test_a_rebuild_takes_the_tiers_lock_and_keeps_a_tree_finished_under_it(tmp_p
     monkeypatch.setattr(tv, "_venv_dir_is_valid_and_undamaged", lambda *a, **k: False)
     assert tv._ensure_venv_dir(str(root), tv._VENV_T5_550_PACKAGES, "test sidecar") is True
     assert installed == list(tv._VENV_T5_550_PACKAGES)
-    # Lock not obtained: no unguarded rebuild, this activation goes without the sidecar.
     installed.clear()
     (root / "half").write_text("", encoding = "utf-8")
 
@@ -804,8 +755,6 @@ def test_a_rebuild_takes_the_tiers_lock_and_keeps_a_tree_finished_under_it(tmp_p
 
 
 def test_the_offline_repair_runs_under_the_tiers_lock_too(tmp_path, monkeypatch):
-    """Two workers repairing one tier offline would race the two-rename swap, so the offline repair
-    takes the same tier lock as the online rebuild and defers if not obtained."""
     root = tmp_path / ".venv_t5_550"
     root.mkdir()
     (root / "keep.txt").write_text("", encoding = "utf-8")
@@ -837,9 +786,6 @@ def test_the_offline_repair_runs_under_the_tiers_lock_too(tmp_path, monkeypatch)
 
 
 def test_a_wheelhouse_pip_is_allowed_offline(tmp_path, monkeypatch):
-    """PIP_NO_INDEX with PIP_FIND_LINKS is a local wheelhouse: an air-gapped install got
-    its sidecars that way before UV_OFFLINE was honoured, and the offline guard must
-    not turn that pip away."""
     monkeypatch.setenv("UV_OFFLINE", "1")
     monkeypatch.setattr(tv, "_uv_available", lambda: False, raising = False)
     calls = []
@@ -864,19 +810,18 @@ def test_a_wheelhouse_pip_is_allowed_offline(tmp_path, monkeypatch):
     monkeypatch.setenv("PIP_NO_INDEX", "1")
     monkeypatch.setenv("PIP_FIND_LINKS", f"{tmp_path} file://{tmp_path}")
     assert tv._pip_is_configured_offline() is True
-    # --find-links takes URLs too, and one of those is the network.
     monkeypatch.setenv("PIP_FIND_LINKS", f"{tmp_path} https://wheels.example/simple")
     assert tv._pip_is_configured_offline() is False
     monkeypatch.setenv("PIP_FIND_LINKS", str(tmp_path / "missing"))
     assert tv._pip_is_configured_offline() is False
-    # A FILE is parsed for links, and those may be URLs: only a directory is local.
+    # A find-links file may contain remote URLs, so only a directory is local.
     index = tmp_path / "index.html"
     index.write_text('<a href="https://wheels.example/tiktoken.whl">x</a>', encoding = "utf-8")
     monkeypatch.setenv("PIP_FIND_LINKS", str(index))
     assert tv._pip_is_configured_offline() is False
     monkeypatch.setenv("PIP_FIND_LINKS", f"file://{index}")
     assert tv._pip_is_configured_offline() is False
-    # A UNC share: file://server/share keeps its host, which is part of the path.
+    # A UNC file://server/share keeps its host, which is part of the path.
     seen = []
 
     def isdir(path):
@@ -890,17 +835,14 @@ def test_a_wheelhouse_pip_is_allowed_offline(tmp_path, monkeypatch):
 
 
 def test_the_wheelhouse_is_read_from_pip_config_files_too(tmp_path, monkeypatch):
-    """An air-gapped host sets no-index and find-links in pip.conf as often as in the environment,
-    so the guard reads pip's effective config (environment over [install] over [global])."""
+    """pip precedence is environment over [install] over [global]."""
     monkeypatch.delenv("PIP_NO_INDEX", raising = False)
     monkeypatch.delenv("PIP_FIND_LINKS", raising = False)
     settings = {"global.no-index": "true", "global.find-links": f"\n{tmp_path}"}
     monkeypatch.setattr(tv, "_pip_effective_settings", lambda: dict(settings))
     assert tv._pip_is_configured_offline() is True
-    # [install] overrides [global] ...
     settings["install.no-index"] = "false"
     assert tv._pip_is_configured_offline() is False
-    # ... and the environment overrides both.
     settings[":env:.no-index"] = "1"
     assert tv._pip_is_configured_offline() is True
     settings[":env:.find-links"] = "https://wheels.example/simple"
@@ -912,8 +854,6 @@ def test_the_wheelhouse_is_read_from_pip_config_files_too(tmp_path, monkeypatch)
 
 
 def test_pip_config_list_is_parsed_as_pip_prints_it(tmp_path, monkeypatch):
-    """`pip config list` prints repr'd values (a multi-line find-links comes out with
-    literal \\n escapes); the parser gives back what pip will read."""
     monkeypatch.delenv("PIP_NO_INDEX", raising = False)
     monkeypatch.delenv("PIP_FIND_LINKS", raising = False)
     conf = tmp_path / "pip.conf"
@@ -935,7 +875,6 @@ def test_pip_config_list_is_parsed_as_pip_prints_it(tmp_path, monkeypatch):
 
 
 def test_a_failed_install_keeps_a_tree_another_process_completed_meanwhile(tmp_path, monkeypatch):
-    """A failed install's late cleanup must not delete a tree another process just completed."""
     root = tmp_path / ".venv_t5_550"
     root.mkdir()
     verdicts = iter([False, True])
@@ -947,8 +886,6 @@ def test_a_failed_install_keeps_a_tree_another_process_completed_meanwhile(tmp_p
 
 
 def test_a_failed_first_install_leaves_nothing_the_offline_guard_would_keep(tmp_path, monkeypatch):
-    """The owned marker is written before the first package, so a failed first install must not
-    leave a marker-only or partial tree the offline guard would keep."""
     root = tmp_path / ".venv_t5_550"
     monkeypatch.setattr(tv, "_venv_dir_is_valid_and_undamaged", lambda *a, **k: False)
     monkeypatch.setattr(tv, "_install_to_dir", lambda pkg, target: False)
@@ -968,7 +905,6 @@ def test_a_failed_first_install_leaves_nothing_the_offline_guard_would_keep(tmp_
 
 
 def test_an_unlockable_filesystem_is_not_waited_out(tmp_path, monkeypatch) -> None:
-    """An unlockable filesystem must fail at once, not sleep out the 120 second bound."""
     import errno
     import fcntl
     import time as _time
@@ -982,7 +918,7 @@ def test_an_unlockable_filesystem_is_not_waited_out(tmp_path, monkeypatch) -> No
     real_sleep = _time.sleep
     main_thread = threading.current_thread()
 
-    # Both patches are process-wide; stray background threads from earlier tests get the real calls.
+    # Both patches are process-wide, so stray background threads must get the real calls.
     def unsupported(fd, op):
         if threading.current_thread() is not main_thread:
             return real_flock(fd, op)
@@ -1007,7 +943,6 @@ def test_an_unlockable_filesystem_is_not_waited_out(tmp_path, monkeypatch) -> No
 
 
 def test_an_interpreter_without_fcntl_does_not_break_activation(tmp_path, monkeypatch) -> None:
-    """No fcntl and no msvcrt means no lock, which reads as someone else's turn, not a crash."""
     import builtins
 
     root = tmp_path / "sidecar"
@@ -1035,3 +970,20 @@ def test_a_close_that_fails_does_not_escape(tmp_path) -> None:
     tv._close_quietly(_Handle())
     assert _Handle.closed
     tv._close_quietly(None)
+
+
+@pytest.mark.parametrize(
+    "platform, wheel_only", [("win32", True), ("linux", False), ("darwin", False)]
+)
+def test_windows_takes_tiktoken_as_a_wheel_or_not_at_all(
+    tmp_path, monkeypatch, platform, wheel_only
+):
+    calls = []
+    monkeypatch.setattr(tv.sys, "platform", platform)
+    monkeypatch.setattr(
+        tv, "_install_args_to_dir", lambda uv, pip, *_, **__: calls.append((uv, pip)) or True
+    )
+    assert tv._install_to_dir("tiktoken", str(tmp_path))
+    assert tv._install_to_dir("hf_xet==1.4.2", str(tmp_path))
+    expected = ["tiktoken", "--only-binary", "tiktoken"] if wheel_only else ["tiktoken"]
+    assert calls == [(expected, expected), (["hf_xet==1.4.2"], ["hf_xet==1.4.2"])]

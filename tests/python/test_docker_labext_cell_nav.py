@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""Arrow navigation must use CodeMirror moveVertically: logical line numbers hide wrapped rows."""
+"""moveVertically is needed because logical line numbers hide wrapped rows."""
 
 from __future__ import annotations
 

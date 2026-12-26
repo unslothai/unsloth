@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Launch flags are gated on --help; the three always-emitted ones fail open on unreadable help."""
-
 from __future__ import annotations
 
 import ast
@@ -96,8 +94,6 @@ def probe(
 
 
 class TestTheGatesFailOpen:
-    """A failed or unreadable probe must not silently drop a flag."""
-
     @pytest.mark.parametrize(
         "label,help_text,returncode",
         [
@@ -112,12 +108,10 @@ class TestTheGatesFailOpen:
     def test_a_nonzero_help_keeps_every_flag(
         self, tmp_path, monkeypatch, label, help_text, returncode, key
     ):
-        """A partial listing from a failed probe is not evidence of absence, so no flag may be dropped."""
         assert probe(tmp_path, monkeypatch, help_text, returncode)[key] is True
 
     @pytest.mark.parametrize("key", GATED)
     def test_an_empty_help_does_not_read_as_absent(self, tmp_path, monkeypatch, key):
-        """Exit 0 with no output means the probe told us nothing, not "missing"."""
         assert probe(tmp_path, monkeypatch, "", 0)[key] is True
 
     @pytest.mark.parametrize("key", GATED)
@@ -139,8 +133,6 @@ class TestTheGatesFailOpen:
 
 
 class TestASuccessfulProbeIsAuthoritative:
-    """Exit 0 with a parseable listing is the one case that may drop a flag."""
-
     def test_a_current_binary_keeps_all_three(self, tmp_path, monkeypatch):
         caps = probe(tmp_path, monkeypatch, NEW_HELP)
         assert caps["supports_no_context_shift"] is True
@@ -155,8 +147,7 @@ class TestASuccessfulProbeIsAuthoritative:
         assert caps["flash_attn_takes_value"] is False
 
     def test_a_build_without_flash_attention_drops_the_flag_itself(self, tmp_path, monkeypatch):
-        """Builds older than b2775 have no flash attention flag, and emitting -fa exits as invalid
-        argument."""
+        """Builds older than b2775 exit on -fa as an invalid argument."""
         caps = probe(tmp_path, monkeypatch, NO_FLASH_ATTN_HELP)
         assert caps["supports_flash_attn"] is False
         assert caps["supports_no_context_shift"] is True
@@ -178,8 +169,6 @@ class TestASuccessfulProbeIsAuthoritative:
 
 
 class TestFlashAttentionValueForm:
-    """The value form is the part that actually breaks an older binary."""
-
     VALUE = "-fa, --flash-attn [on|off|auto]   set flash attention"
     BOOLEAN = "-fa, --flash-attn                 enable flash attention"
 
@@ -194,7 +183,6 @@ class TestFlashAttentionValueForm:
         assert LlamaCppBackend._flash_attn_takes_value(help_text) is True
 
     def test_the_flag_and_its_value_are_gated_separately(self):
-        """Flag and enum are gated separately: flag-only keeps flash attention, neither drops both."""
         src = inspect.getsource(LlamaCppBackend.load_model)
         assert '_caps.get("supports_flash_attn", True)' in src
         assert 'cmd.append("--flash-attn")' in src
@@ -248,8 +236,7 @@ class TestTheCrashRecoveryMatchesTheEmittedForm:
         assert LlamaCppBackend._with_flash_attn_off(cmd) is None
 
     def test_the_env_goes_with_the_dropped_flag(self):
-        """Dropping a bare flag is not enough on its own: llama.cpp applies
-        LLAMA_ARG_FLASH_ATTN before argv, and argv can no longer say "off"."""
+        """llama.cpp applies LLAMA_ARG_FLASH_ATTN before argv, so the env must be dropped too."""
         env = {"LLAMA_ARG_FLASH_ATTN": "1", "LLAMA_ARG_CTX_SIZE": "4096"}
         assert LlamaCppBackend._drop_env_flash_attn(env) is True
         assert env == {"LLAMA_ARG_CTX_SIZE": "4096"}
@@ -261,7 +248,6 @@ class TestTheCrashRecoveryMatchesTheEmittedForm:
 
 
 def _flash_attn_env_scrub(*, known_off: bool) -> dict:
-    """Run load_model's real inherited-flash-attention env scrub, and report the env."""
     source = textwrap.dedent(inspect.getsource(LlamaCppBackend.load_model))
     blocks = [
         node
@@ -299,20 +285,15 @@ class TestAFlaglessBuildIgnoresTheFlashAttentionEnv:
 
     @pytest.mark.parametrize("value", ["1", "on", "auto", "true"])
     def test_every_enabling_spelling_would_otherwise_win(self, value):
-        """The unscrubbed env overrides the default on all of llama.cpp's truthy forms."""
         env = {"LLAMA_ARG_FLASH_ATTN": value}
         assert _flash_attn_enabled_from_args(self.CMD, default = False, env = env) is True
 
     def test_a_build_that_has_the_flag_keeps_the_inherited_value(self):
-        """The scrub is scoped to the flagless build: everywhere else a deliberate
-        LLAMA_ARG_FLASH_ATTN must reach llama-server untouched."""
         env = _flash_attn_env_scrub(known_off = False)
         assert env["LLAMA_ARG_FLASH_ATTN"] == "1"
 
 
 class _SelfShim:
-    """Stand-in self for the fixup block; unset attributes fall through to the class; methods bind to it."""
-
     def __init__(
         self,
         kv_lora_rank = None,
@@ -325,8 +306,7 @@ class _SelfShim:
 
     def __getattr__(self, name):
         attr = getattr(LlamaCppBackend, name)
-        # A staticmethod reached through the class is a plain function too, but it
-        # takes no self, so only genuine instance methods get bound.
+        # A staticmethod looks like a plain function but takes no self, so do not bind it.
         declared = inspect.getattr_static(LlamaCppBackend, name, None)
         if inspect.isfunction(attr) and not isinstance(declared, staticmethod):
             return _types.MethodType(attr, self)
@@ -340,7 +320,6 @@ def _flagless_v_cache_fixup(
     env: dict,
     mla: bool = False,
 ) -> tuple:
-    """Run load_model's real flagless-build V-cache fixup over cmd and env."""
     source = textwrap.dedent(inspect.getsource(LlamaCppBackend.load_model))
     blocks = [
         node
@@ -408,8 +387,6 @@ class TestAFlaglessBuildCannotRunAQuantizedVCache:
         assert _flagless_v_cache_fixup(known_off = True, cmd = cmd, env = {})[0] == cmd
 
     def test_the_reset_lands_before_the_launch_is_logged(self):
-        """Otherwise "Starting llama-server: ..." names a V cache type the child
-        never runs, and the log is the only record of what was launched."""
         src = inspect.getsource(LlamaCppBackend.load_model)
         assert src.index("_reset_quantized_v_cache") < src.index("Starting llama-server")
 
@@ -534,8 +511,22 @@ def test_a_flood_before_readiness_keeps_the_startup_head():
 
 def test_the_offload_report_covers_metal_and_env_pinned_layers():
     src = inspect.getsource(LlamaCppBackend.load_model)
-    assert "(_detected_gpus or _metal_capable_host())" in src
-    assert "_offload_counts[0] <= 0" in src
+    tree = ast.parse(textwrap.dedent(src))
+    reports = [
+        node.test
+        for node in ast.walk(tree)
+        if isinstance(node, ast.If) and "_offload_counts[0] <= 0" in ast.unparse(node.test)
+    ]
+    assert reports, "load_model no longer decides whether a count of 0 GPU layers is reported"
+    for test in reports:
+        devices = [
+            {ast.unparse(value) for value in node.values}
+            for node in ast.walk(test)
+            if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or)
+        ]
+        assert any(
+            {"_detected_gpus", "_metal_capable_host()"} <= group for group in devices
+        ), devices
     start = src.index("self._offload_overridden = ")
     assignment = src[start : src.index("\n                if ", start)]
     assert "self._strip_device_extra_args(extra_args)" in assignment

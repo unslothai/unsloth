@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Thread window glue (maths in thread-window.ts). One shared propless slot element lets React
-// skip unchanged rows; a components object would re-render every row.
-
 import { AuiProvider, useAui, useAuiState } from "@assistant-ui/react";
 import {
   type FC,
@@ -67,23 +64,21 @@ import { isWebKitGTK } from "@/components/ui/theme-view-transition";
 
 const WEBKIT_GTK = typeof navigator !== "undefined"
   && isWebKitGTK(navigator.platform, navigator.userAgent);
-/** WebKitGTK commits inside the frame, so it takes fewer rows per step. */
 const SLIDE_STEP = WEBKIT_GTK ? 2 : 8;
 const FILL_CHUNK = WEBKIT_GTK ? 2 : CHUNK_MESSAGES;
-/** Sub-pixel shifts are real here: the spacer takes them, where scrollTop would round them. */
+/** Sub-pixel shifts go to the spacer; scrollTop would round them. */
 const ANCHOR_PRECISION = 1 / 64;
 const FILL_RELEASE_MS = 3000;
 const SETTLE_RETRY_MS = 350;
 const HOLD_RECHECK_MS = 1000;
 const TRANSITION_WATCH_MS = 250;
 const FIND_FLAG = "data-find-bar-open";
-// Not `[data-role]`: a prompt being edited renders as an EditComposer, which has no role.
+// Not `[data-role]`: an EditComposer row has no role.
 const ROW_SELECTOR = "[data-message-id]";
 const SPACER_ATTRIBUTE = "data-thread-spacer";
-// An iframe (an inline MCP app) holds state and a bridge port a remount would lose.
+// An iframe holds state and a bridge port that a remount would lose.
 const PINNED_CONTENT = "textarea, [contenteditable=true], iframe";
 
-/** Module-level: consumers are imperative DOM readers, and a thread can mount twice (Compare). */
 interface ActiveWindow {
   complete: (signal?: AbortSignal) => Promise<void>;
   reveal: (messageId: string) => boolean;
@@ -97,7 +92,6 @@ const activeWindows = new Set<ActiveWindow>();
 const rowListeners = new Set<() => void>();
 const fullMountHolds = new Set<symbol>();
 
-/** Keeps every row mounted until released, for a reader of the whole DOM over time. */
 export function holdProgressiveMounts(): () => void {
   const hold = Symbol("full mount");
   fullMountHolds.add(hold);
@@ -114,20 +108,17 @@ export function subscribeMountedRows(listener: () => void): () => void {
   };
 }
 
-/** DOM readers (not store readers) must await this, or they see a short conversation. */
+/** DOM readers must await this, or they see a short conversation. */
 export const PROGRESSIVE_MOUNT_SEARCH_MS = 400;
 
 export async function completeProgressiveMounts(
-  /** Viewports to force; find-in-page passes one to skip inert off-route workspaces. */
   wants?: (viewport: HTMLElement | null) => boolean,
-  /** A reader that stops waiting (Find closed) lets the window slide again at once. */
   signal?: AbortSignal,
 ): Promise<void> {
   const wanted = () =>
     [...activeWindows].filter((entry) =>
       wants === undefined || wants(entry.viewportRef.current));
-  // An empty set is only believed after SEARCH_MS: a thread still loading history also looks
-  // empty. A set that was non-empty and drained is believed immediately.
+  // Trust a never-filled set as empty only after the deadline: threads still loading history look empty too.
   const deadline = Date.now() + PROGRESSIVE_MOUNT_SEARCH_MS;
   let observed = false;
   for (;;) {
@@ -140,7 +131,6 @@ export async function completeProgressiveMounts(
     await new Promise<void>((resolve) =>
       requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
     );
-    // Filtered set: an unwanted window would otherwise hold the loop open forever.
     if (
       !wanted().some((entry) => entry.withholding()) &&
       (observed || Date.now() >= deadline)
@@ -150,7 +140,6 @@ export async function completeProgressiveMounts(
   }
 }
 
-/** A settled window or a hidden thread withholds rows without being pending. */
 export function hasPendingProgressiveMounts(): boolean {
   for (const entry of activeWindows) if (entry.filling()) return true;
   return false;
@@ -163,7 +152,6 @@ export function revealProgressiveRow(viewport: HTMLElement, messageId: string): 
   return false;
 }
 
-/** Clears only an empty inline declaration so the viewport carries no stray `style=""`. */
 function restoreScrollAnchoring(viewport: HTMLElement | null): void {
   if (!viewport) return;
   viewport.style.removeProperty("overflow-anchor");
@@ -177,7 +165,6 @@ function* layoutChildren(element: Element): Generator<Element> {
   }
 }
 
-/** The first row the reader can SEE: a relayout above the fold moves them, not the top row. */
 function pickAnchorRow(viewport: HTMLElement): Element | null {
   const fold = viewport.getBoundingClientRect().top;
   const rows = viewport.querySelectorAll("[data-role]");
@@ -196,9 +183,6 @@ function pickAnchorRow(viewport: HTMLElement): Element | null {
   ) {
     return anchor;
   }
-  // Descends to the first descendant reaching the fold, since a whole-row anchor reports zero for a
-  // row taller than the viewport; capped at 8 levels, run once per re-pick. Residual: a tall leaf
-  // block can still reflow above the reader; a caret fix would cost a Range per frame.
   for (let depth = 0; depth < 8; depth += 1) {
     if (anchor.getBoundingClientRect().top >= fold) break;
     let next: Element | null = null;
@@ -231,7 +215,6 @@ function sampleAnchor(viewport: HTMLElement, element: Element): AnchorSample {
   };
 }
 
-/** The row is the fallback when the anchor (often a Shiki-replaced `<pre>`) is replaced. */
 function holdAnchor(viewport: HTMLElement, element: Element): HeldAnchor {
   const row = element.closest("[data-role]");
   return {
@@ -269,9 +252,6 @@ function metaOf(message: ThreadMessage, index: number, expanded: Expanded): RowM
   const cached = metaCache.get(message);
   if (cached?.expanded === expanded) return cached.meta;
   const role = message.role ?? "assistant";
-  // Unknown shapes count as rendering: room for a row that turns out empty costs nothing.
-  // A character chat's hidden turns mount no row to measure: estimated as prompts, a long group chat's
-  // spacers would grow and shrink by them as the reader scrolls. The opening's 28px gap is left out.
   const renders =
     (message.role == null || rendersAsRow(message.role, message.composer?.isEditing === true)) &&
     !isHiddenRoleplayTurn(message);
@@ -279,7 +259,6 @@ function metaOf(message: ThreadMessage, index: number, expanded: Expanded): RowM
     id: message.id ?? `#${index}`,
     role,
     weight: messageWeight(message.content, expanded),
-    // Only replies render markdown math: a prompt shows its source as text.
     equations: renders && role === "assistant" ? numberedEquations(message.content, expanded) : 0,
     renders,
     revision: message.content,
@@ -331,8 +310,6 @@ function rowIndex(child: Element, lookup: Metas): number | undefined {
   return lookup.index.get(child.getAttribute("data-message-id") ?? "");
 }
 
-/** Height = top to the top of what follows, so the margins between rows are counted. The
- *  `writing` row is skipped: each chunk would move the estimate every spacer is sized from. */
 function measureRows(
   viewport: HTMLElement,
   lookup: Metas,
@@ -347,7 +324,6 @@ function measureRows(
   const close = (height: number) => {
     if (!open || !openRow || open.index === writing) return;
     const meta = lookup.metas[open.index];
-    // A re-render that changed the row's equations changed its height too.
     if (heights.measure(meta, Math.max(0, height))) {
       heights.countEquations(meta, {
         html: openRow.querySelectorAll(".eqn-num").length,
@@ -372,13 +348,11 @@ function measureRows(
   return { rows, threadTop: threadTop ?? 0 };
 }
 
-// A dialog opened from a row (an attachment viewer) is portaled out of it, so its focus and
-// media are invisible to isPinned: while one is open, no mounted row is let go.
+// No row is let go while a portaled dialog is open: isPinned can't see it.
 const OPEN_DIALOG = '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]';
 
 const EDITABLE = "input, textarea, [contenteditable=true]";
 
-/** Every range: Firefox selects several at once with Ctrl-drag. */
 function heldSelection(viewport: HTMLElement): Range[] | null {
   const selection = document.getSelection();
   if (selection === null || selection.isCollapsed) return null;
@@ -400,7 +374,6 @@ function isPinned(row: Element, selection: Range[] | null): boolean {
   return false;
 }
 
-/** Appearance flags on the root that re-wrap rows without moving any root typography value. */
 const LAYOUT_FLAGS = [
   "data-chat-font",
   "data-ui-font",
@@ -411,7 +384,6 @@ const LAYOUT_FLAGS = [
   "data-code-no-ligatures",
 ];
 
-/** Wrapping depends on the column, not the viewport: appearance settings change no width. */
 function rowLayout(row: HTMLElement): string {
   const style = getComputedStyle(row);
   const root = document.documentElement;
@@ -426,8 +398,6 @@ function rowLayout(row: HTMLElement): string {
   ].join("\n");
 }
 
-/** Rows the reader is working in stay mounted where they are, apart from the window, so a jump
- *  keeps an unsaved edit without mounting what lies between. `tail` is a reply being streamed. */
 function keepPinned(
   viewport: HTMLElement,
   lookup: Metas,
@@ -435,18 +405,18 @@ function keepPinned(
   tail: number | null,
 ): RowWindow {
   const selection = heldSelection(viewport);
-  const dialog = document.querySelector(OPEN_DIALOG) !== null;
+  let dialog: boolean | undefined;
   const pins: number[] = [];
   for (const child of viewport.children) {
     const index = rowIndex(child, lookup);
     if (index === undefined || (index >= next.start && index < next.end)) continue;
-    if (dialog || index === tail || isPinned(child, selection)) pins.push(index);
+    if (index === tail || (dialog ??= document.querySelector(OPEN_DIALOG) !== null) || isPinned(child, selection)) {
+      pins.push(index);
+    }
   }
   return withPins(next, pins, lookup.metas.length);
 }
 
-/** WAI-ARIA ordinals for a windowed list. Written here, not by the rows: the total changes on
- *  every append, and a row must not re-render for it. */
 function publishOrdinals(viewport: HTMLElement, lookup: Metas, windowed: boolean): void {
   const total = String(lookup.metas.length);
   for (const child of viewport.children) {
@@ -460,7 +430,6 @@ function publishOrdinals(viewport: HTMLElement, lookup: Metas, windowed: boolean
       if (child.getAttribute("role") === "article") child.removeAttribute("role");
       continue;
     }
-    // Ordinals need a role that supports them: a focusable message in a feed is an article.
     if (!child.hasAttribute("role")) child.setAttribute("role", "article");
     const position = String(index + 1);
     if (child.getAttribute("aria-posinset") !== position) {
@@ -484,10 +453,8 @@ function useThreadWindow(
   const aui = useAui();
   const adjustScroll = useAdjustForContentInsertedAbove();
 
-  // Read imperatively: a useAuiState selector on messages would walk the thread every keystroke.
   const thinking = useChatPreferencesStore((state) => state.thinkingVisibility);
   const tools = useChatPreferencesStore((state) => state.toolVisibility);
-  // One object per setting pair: the meta caches compare it by identity.
   const expanded = useMemo(
     (): Expanded => ({ reasoning: thinking === "expanded", tools: tools === "expanded" }),
     [thinking, tools],
@@ -513,13 +480,11 @@ function useThreadWindow(
 
   const [win, setWin] = useState<RowWindow | null>(open);
   const winRef = useRef(win);
-  /** "fill" mounts every row for a DOM reader (find, print, select all). */
   const modeRef = useRef<"slide" | "fill">("slide");
   const slackRef = useRef(0);
   const releaseAtRef = useRef(0);
   const printingRef = useRef(false);
   const anchorRef = useRef<HeldAnchor | null>(null);
-  /** A commit is in flight; its layout effect owns the correction. */
   const pendingRef = useRef(false);
   const frameRef = useRef(0);
   const chunkRef = useRef(0);
@@ -538,8 +503,6 @@ function useThreadWindow(
     [aui],
   );
 
-  // Re-arm per thread during render. Unexercised while an ancestor key remounts on switch, but
-  // needed if that key is removed.
   const [previousKey, setPreviousKey] = useState(resetKey);
   if (previousKey !== resetKey) {
     setPreviousKey(resetKey);
@@ -572,7 +535,7 @@ function useThreadWindow(
     (next: RowWindow | null, sync: boolean) => {
       const viewport = viewportRef.current;
       if (viewport) {
-        // Off before the capture: native anchoring would correct the same shift a second time.
+        // Native anchoring goes off before capture, or the shift is corrected twice.
         viewport.style.setProperty("overflow-anchor", "none");
         const element = pickAnchorRow(viewport);
         anchorRef.current = element ? holdAnchor(viewport, element) : null;
@@ -580,7 +543,7 @@ function useThreadWindow(
       pendingRef.current = true;
       transitionRef.current = sync ? null : { next, changes: pulseRef.current?.changes ?? 0 };
       const apply = () => setWin(next);
-      // Keep the commit and its correction inside the same WebKit rendering frame.
+      // flushSync keeps commit and correction in the same WebKit rendering frame.
       if (sync) flushSync(apply);
       else startTransition(apply);
     },
@@ -603,7 +566,6 @@ function useThreadWindow(
     [],
   );
 
-  /** Once input is quiet, folds the leading spacer's slack into scrollTop, anchor held. */
   const settle = useCallback(
     (viewport: HTMLElement, current: RowWindow, lookup: Metas) => {
       const top = topRef.current;
@@ -641,7 +603,7 @@ function useThreadWindow(
     const viewport = viewportRef.current;
     const inFlight = transitionRef.current;
     if (viewport && pendingRef.current && inFlight) {
-      // Every streamed chunk restarts a transition render, so it would never land: finish it now.
+      // Streamed chunks restart a transition render so it never lands: commit it now.
       if (streamingNow() && (pulseRef.current?.changes ?? 0) - inFlight.changes >= 2) {
         commit(inFlight.next, true);
         return;
@@ -651,8 +613,7 @@ function useThreadWindow(
       return;
     }
     if (!viewport || pendingRef.current) return;
-    // Hidden behind another route: every row measures zero (the resize observer steps on show),
-    // and a waiter would wait for as long as it hides.
+    // A hidden thread measures zero; flush waiters or they wait as long as it hides.
     if (viewport.clientHeight === 0) {
       flushWaiters();
       return;
@@ -661,12 +622,10 @@ function useThreadWindow(
     const total = lookup.metas.length;
     const current = winRef.current;
     const column = viewport.querySelector<HTMLElement>(ROW_SELECTOR);
-    // Opening every trace or card moves every row too.
     const relaid =
       column != null && heights.relayout(`${rowLayout(column)}\n${thinking}\n${tools}`);
     const streaming = streamingNow();
     const measured = measureRows(viewport, lookup, heights, streaming ? total - 1 : null);
-    // Also here: a row can replace its root (an edit opening) without the window committing.
     ordinals(viewport, lookup);
 
     const readerHolds =
@@ -676,7 +635,6 @@ function useThreadWindow(
     if (readerHolds) modeRef.current = "fill";
     else if (
       modeRef.current === "fill" &&
-      // A full mount still under way is dropped too once nobody is waiting for it (find closed).
       (current == null || waitersRef.current.length === 0) &&
       performance.now() >= releaseAtRef.current
     ) {
@@ -699,7 +657,6 @@ function useThreadWindow(
         modeRef.current === "fill" || heldSelection(viewport) !== null || inputPointerHeld();
       if (next == null || held) {
         restoreScrollAnchoring(viewport);
-        // Only a reader's hold wakes the window when it ends; the others end silently.
         if (next != null && !readerHolds) {
           window.clearTimeout(settleTimerRef.current);
           settleTimerRef.current = window.setTimeout(schedule, HOLD_RECHECK_MS);
@@ -717,12 +674,11 @@ function useThreadWindow(
     let next: RowWindow | null;
     let trim = true;
     if (modeRef.current === "fill") {
-      // A commit also interrupts native wheel momentum, so a full mount waits for a quiet moment.
+      // A commit interrupts native wheel momentum, so a full mount waits for quiet.
       if (scrollActivity.current?.blocked(inputPointerHeld())) {
         schedule();
         return;
       }
-      // Px from the viewport top up to the window's first row; prepends land above it.
       const frontier = inWindow.length > 0 ? -inWindow[0].top : null;
       const chunk = WEBKIT_GTK
         ? (chunkRef.current = nextMountChunk(
@@ -732,25 +688,34 @@ function useThreadWindow(
       if (streaming) next = planFill(current, total, 1, heightOf);
     } else {
       chunkRef.current = 0;
-      next = planSlide({
-        win: current,
-        count: total,
-        rows: inWindow,
-        viewHeight: viewport.clientHeight,
-        threadTop: measured.threadTop,
-        slack: slackRef.current,
-        heightOf,
-        maxStep: SLIDE_STEP,
-        trim: (trim =
+      const slide = (letGo: boolean) =>
+        holdTailTurn(
+          planSlide({
+            win: current,
+            count: total,
+            rows: inWindow,
+            viewHeight: viewport.clientHeight,
+            threadTop: measured.threadTop,
+            slack: slackRef.current,
+            heightOf,
+            maxStep: SLIDE_STEP,
+            trim: letGo,
+          }),
+          total,
+          lookup.tailTurn,
+        );
+      next = slide(true);
+      if (next != null && (next.start > current.start || next.end < current.end || current.pins?.length)) {
+        trim =
           heldSelection(viewport) === null &&
           !inputPointerHeld() &&
-          document.querySelector(OPEN_DIALOG) === null),
-      });
-      next = holdTailTurn(next, total, lookup.tailTurn);
+          document.querySelector(OPEN_DIALOG) === null;
+        if (!trim) next = slide(false);
+      }
     }
     if (next != null) next = keepPinned(viewport, lookup, next, tail);
     if (sameWindow(next, current)) {
-      // Every height moved: the trailing spacer and gaps are sized only by a render.
+      // Only a render sizes the trailing spacer and gaps.
       if (relaid) {
         commit({ ...current }, true);
         return;
@@ -775,7 +740,7 @@ function useThreadWindow(
         commit(next, true);
         return;
       }
-      // No transition while streaming: every chunk would restart it. Wait for a pause.
+      // No transition while streaming: every chunk would restart it.
       settle(viewport, current, lookup);
       window.clearTimeout(settleTimerRef.current);
       settleTimerRef.current = window.setTimeout(schedule, STREAM_QUIET_MS);
@@ -798,11 +763,9 @@ function useThreadWindow(
     slackRef.current = 0;
   }, [resetKey]);
 
-  // The leading spacer stands for no rows: the window starts at the first row, or at a pin.
   const atFirstRow = win == null || win.start <= spacerRows(win, count).topFrom;
 
-  // Spacers are sized before any layout effect: a new spacer node has no height yet, and a row
-  // reading layout in its own effect would let the browser clamp scrollTop to a short thread.
+  // Size spacers before layout effects, or the browser may clamp scrollTop.
   useInsertionEffect(() => {
     const viewport = viewportRef.current;
     if (!viewport) return;
@@ -813,8 +776,7 @@ function useThreadWindow(
     spacer("bottom")?.style.setProperty("height", `${spacers.bottom}px`);
   }, [atFirstRow, spacers, viewportRef]);
 
-  // Role and ordinals before the first style read: written only after the anchor reads, [role]
-  // selectors restyled every newly mounted row twice. The layout effect still publishes them too.
+  // Set role and ordinals before the first style read, or new rows restyle twice.
   useInsertionEffect(() => {
     const viewport = viewportRef.current;
     if (!viewport) return;
@@ -850,7 +812,6 @@ function useThreadWindow(
           ? anchorCorrection(baseline, sampleAnchor(viewport, element), ANCHOR_PRECISION)
           : null;
       if (shift !== null) {
-        // The spacer takes the shift, so wheel momentum or a held thumb is left alone.
         const taken = absorbShift(spacer, shift, atFirstRow);
         spacer = taken.spacer;
         scroll = taken.scroll;
@@ -858,14 +819,13 @@ function useThreadWindow(
       }
     }
     slackRef.current = atFirstRow ? 0 : spacer - spacers.top;
-    // Called with zero too: the hook owns scrollTop and resyncs its bookkeeping on every commit.
+    // Call even with zero: the hook resyncs its scrollTop bookkeeping on every commit.
     adjustScroll(scroll);
     ordinals(viewport, readMetas());
     if (committed) for (const listener of rowListeners) listener();
     schedule();
   }, [win, atFirstRow, spacers, adjustScroll, ordinals, readMetas, schedule, viewportRef, topRef, bottomRef]);
 
-  /** Behind another route: no boxes, so no step runs and a full mount cannot make progress. */
   const hidden = useCallback(() => viewportRef.current?.clientHeight === 0, [viewportRef]);
 
   const complete = useCallback(
@@ -875,7 +835,7 @@ function useThreadWindow(
           resolve();
           return;
         }
-        // Nothing can read a hidden thread's rows, and a waiter here would never be resolved.
+        // A waiter on a hidden thread would never resolve.
         if (hidden()) {
           resolve();
           return;
@@ -891,7 +851,6 @@ function useThreadWindow(
           "abort",
           () => {
             waitersRef.current = waitersRef.current.filter((waiter) => waiter !== resolve);
-            // Nobody else waiting: the release deadline is all that holds the full mount now.
             if (waitersRef.current.length === 0) releaseAtRef.current = performance.now();
             resolve();
             schedule();
@@ -926,7 +885,6 @@ function useThreadWindow(
         { start: index, end: Math.min(total, index + SLIDE_STEP) },
         tail,
       );
-      // No anchor: the caller scrolls to the row, so there is no reading position to keep.
       viewport.style.setProperty("overflow-anchor", "none");
       anchorRef.current = null;
       pendingRef.current = true;
@@ -942,7 +900,6 @@ function useThreadWindow(
     const entry: ActiveWindow = {
       complete,
       reveal,
-      // A hidden thread is neither: a reader waiting on it would wait for as long as it hides.
       withholding: () => winRef.current != null && !hidden(),
       filling: () => modeRef.current === "fill" && winRef.current != null && !hidden(),
       wake: schedule,
@@ -966,8 +923,6 @@ function useThreadWindow(
     });
     const resize = new ResizeObserver(schedule);
     resize.observe(viewport);
-    // A row that shrinks (a block collapsed) or re-wraps can bare a spacer with no scroll to wake
-    // the window. Not a growth: a streamed reply grows on every chunk.
     const rowSizes = new WeakMap<Element, { width: number; height: number }>();
     const rowResize = new ResizeObserver((entries) => {
       let wake = false;
@@ -1000,8 +955,7 @@ function useThreadWindow(
     const beforePrint = () => {
       printingRef.current = true;
       modeRef.current = "fill";
-      // Print lays out only what is mounted, even over a commit in flight. A hidden thread is not
-      // printed, and its step would not rewindow it until shown.
+      // Print lays out only mounted rows, so mount all now, even over a commit in flight.
       if (winRef.current != null && viewport.clientHeight > 0) commit(null, true);
     };
     const afterPrint = () => {
@@ -1017,9 +971,7 @@ function useThreadWindow(
       void complete();
     };
     const onCopy = (event: ClipboardEvent) => {
-      // A selection across a spacer would copy a short conversation: mount before it is read.
       if (winRef.current == null) return;
-      // A field copies its own text; a page selection left behind is not what is copied.
       const target = event.target as Element | null;
       if (target?.closest?.(EDITABLE)) return;
       const selection = document.getSelection();
@@ -1039,8 +991,7 @@ function useThreadWindow(
       modeRef.current = "fill";
       releaseAtRef.current = performance.now() + FILL_RELEASE_MS;
       commit(null, true);
-      // WebKit serialises the selection resolved before the mount, so set it again on rows, not
-      // spacers.
+      // WebKit keeps the pre-mount selection, so reset it on rows, not spacers.
       if (selection.rangeCount !== 1) return;
       const rowAt = (from: number, step: 1 | -1): Element | null => {
         for (let index = from; index >= 0 && index < lookup.metas.length; index += step) {
@@ -1068,7 +1019,6 @@ function useThreadWindow(
       selection.addRange(range);
     };
     viewport.addEventListener("scroll", schedule, { passive: true });
-    // A pinned row is let go once the reader has left it.
     viewport.addEventListener("focusout", schedule);
     document.addEventListener("copy", onCopy, true);
     document.addEventListener("keydown", onKeyDown, true);
@@ -1105,10 +1055,9 @@ function useThreadWindow(
     return aui.subscribe(() => pulse.note(tailContent(), performance.now()));
   }, [aui]);
 
-  // Settle waiters on unmount, or a DOM capture racing a thread switch waits forever.
+  // Settle waiters on unmount, or a racing DOM capture waits forever.
   useEffect(() => flushWaiters, [flushWaiters]);
 
-  /** Estimated height of rows `[from, to)`, for a spacer between pinned rows. */
   const gapHeight = useCallback(
     (from: number, to: number): number => {
       const { metas: rows } = readMetas();
@@ -1132,7 +1081,6 @@ function useThreadWindow(
   return { win, gapHeight, counterIncrement };
 }
 
-/** Drop-in for `ThreadPrimitive.Messages` that mounts only the rows near the reader. */
 export const ProgressiveMessages: FC<{
   renderMessage: () => ReactElement;
   resetKey: string | undefined;
@@ -1155,8 +1103,7 @@ export const ProgressiveMessages: FC<{
     return useMemo(() => {
       if (count === 0) return null;
       const message = renderMessage();
-      // A spacer is keyed by where it sits among the rows, so no commit ever has to move a row
-      // past one: moving a row's node would take its focus and stop its media.
+      // Spacer keys keep rows from moving: a moved node loses focus and stops media.
       return threadSlots(win, count).map((slot) => {
         if (slot.kind === "row") {
           const index = slot.index;
@@ -1166,7 +1113,7 @@ export const ProgressiveMessages: FC<{
             </AuiProvider>
           );
         }
-        // Heights are written in the layout effect, never by React: a re-render must not undo them.
+        // Spacer heights are set in the layout effect, never by React.
         if (slot.name === "top") {
           const key = slot.from === 0 ? "top" : `top:${slot.from}`;
           return <div key={key} ref={topRef} data-thread-spacer="top" aria-hidden="true" style={{ flexShrink: 0, counterIncrement: counterIncrement(slot.from, slot.to) }} />;

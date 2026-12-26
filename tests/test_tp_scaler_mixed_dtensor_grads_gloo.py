@@ -1,15 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""float16 TP with DTensor and plain grads in one optimizer (Qwen3-VL, UNSLOTH_TP_SIZE=2) on a gloo CPU world of 2."""
-
 import multiprocessing
 import os
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    from real_accelerator import hide_accelerators
+    hide_accelerators()
 
 import sys  # noqa: E402
 import types  # noqa: E402
@@ -154,7 +153,6 @@ def test_mixed_grads_unscale_float16_sparse_plain_grad(ranks):
         assert not isinstance(got, str), got
         dense, sparse = got
         assert torch.equal(dense, torch.ones(4, 4)), dense
-        # unscaled on the parameter itself, not on a stand-in's copy
         assert torch.equal(
             sparse, torch.tensor([[2.0, 2.0], [0.0, 0.0], [1.0, 1.0], [0.0, 0.0]])
         ), sparse

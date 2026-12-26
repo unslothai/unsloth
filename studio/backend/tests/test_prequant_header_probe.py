@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A hosted pre-quant checkpoint is judged from its header BEFORE its weights are downloaded, and its
-packed-weight fingerprint verifies whichever torchao generation built or loads it.
-
-The Hub side is a real HTTP server on localhost serving real ``torch.save`` / safetensors files with
-Range support, so the probe's range requests, zip directory walk and inert unpickle all run for real;
-only the two huggingface_hub URL / HEAD helpers are pointed at it.
-"""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -65,7 +57,6 @@ def _write_pt(
     *,
     mb = 8,
 ):
-    """A real torch.save checkpoint whose weight bytes dwarf its metadata."""
     state_dict = {
         f"blocks.{i}.weight": torch.zeros(256, 1024, dtype = torch.int8) for i in range(mb * 4)
     }
@@ -98,8 +89,6 @@ def _write_safetensors(
 
 
 class _RangeServer:
-    """Serves files from a directory with HTTP Range support and counts every byte sent."""
-
     def __init__(self, root):
         self.root = root
         self.sent = 0
@@ -151,7 +140,6 @@ class _RangeServer:
 
 @pytest.fixture
 def hub(tmp_path, monkeypatch):
-    """A fake Hub: ``<repo>/<file>`` under tmp_path served over real HTTP; downloads are recorded."""
     import huggingface_hub
 
     root = tmp_path / "hub"
@@ -243,7 +231,7 @@ def test_a_stale_hosted_checkpoint_is_refused_before_any_weight_download(hub):
     source = _source(repo, "Qwen-Image-2512-INT8-ComfyUI.safetensors", name)
 
     assert _load(source, logger) is None
-    assert hub.downloads == []  # the multi-GB hf_hub_download never started
+    assert hub.downloads == []
     assert hub.server.full_gets == 0
     assert hub.server.sent < path.stat().st_size // 4, (hub.server.sent, path.stat().st_size)
     said = [line for line in logger.lines if "skipping hosted int8 checkpoint" in line]
@@ -252,8 +240,6 @@ def test_a_stale_hosted_checkpoint_is_refused_before_any_weight_download(hub):
 
 
 def test_a_pickle_checkpoint_is_never_read_and_never_refused_early(hub):
-    """The probe reads safetensors headers only. A ``.pt`` that comes first in the resolver's order is
-    "unknown": no range read of it at all, and the load goes on to download and validate it as before."""
     repo = "unsloth/Qwen-Image-2512-FP8"
     name = "Qwen-Image-2512-INT8.pt"
     _write_pt(_repo_file(hub, repo, name), _qwen_int8_meta(_STALE_INT8_EXCLUDES))
@@ -264,8 +250,6 @@ def test_a_pickle_checkpoint_is_never_read_and_never_refused_early(hub):
 
 
 def test_the_first_existing_name_decides_like_the_resolver(hub):
-    """Safetensors ahead of the pickle, as the resolver orders them: a stale .safetensors is refused even
-    with a .pt behind it, and a missing .safetensors leaves the .pt to the loader."""
     repo = "unsloth/Qwen-Image-2512-FP8"
     _write_pt(_repo_file(hub, repo, "q-INT8.pt"), _qwen_int8_meta(_STALE_INT8_EXCLUDES))
     assert (
@@ -290,8 +274,6 @@ def test_a_current_hosted_checkpoint_still_goes_to_the_download(hub):
 
 
 def test_planning_sees_a_stale_hosted_checkpoint_as_no_source(hub):
-    """``usable_prequant_source`` is what the download plan and auto policy ask, so a stale file is
-    never staged: the dense path is budgeted up front instead of after a wasted download."""
     from core.inference.diffusion_families import detect_family
 
     fam = detect_family("Qwen/Qwen-Image-2512")
@@ -473,7 +455,6 @@ def test_fp8_fingerprints_are_unchanged_by_the_canonical_form():
 
 
 def test_real_torchao_int8_weight_matches_the_other_generations_layout():
-    """The weight the INSTALLED torchao quantizes, re-laid out as the other generation stores it."""
     pytest.importorskip("torchao")
     from torchao.quantization import quantize_
 
@@ -502,7 +483,6 @@ def test_real_torchao_int8_weight_matches_the_other_generations_layout():
 
 
 def _counting_hub(hub, monkeypatch):
-    """Counts every Hub HEAD the probe makes, on top of the byte count the range server keeps."""
     import huggingface_hub
 
     calls: list = []
@@ -517,7 +497,6 @@ def _counting_hub(hub, monkeypatch):
 
 
 def _hosted_qwen_int8(hub, meta):
-    """Serve ``meta`` under the name planning probes for Qwen-Image-2512 int8; returns ``(fam, base)``."""
     from core.inference.diffusion_families import detect_family
 
     base = "Qwen/Qwen-Image-2512"
@@ -537,8 +516,6 @@ def _current_int8_meta(**overrides):
 
 
 def test_an_offline_load_plans_without_any_hub_request(hub, monkeypatch):
-    """``local_files_only`` reaches the planning probe, explicitly or from the load's scope: a cache miss
-    is "unknown" (usable, today's answer) and costs no HEAD, no range read and no probe timeout."""
     calls = _counting_hub(hub, monkeypatch)
     fam, base = _hosted_qwen_int8(hub, _qwen_int8_meta(_STALE_INT8_EXCLUDES))
 
@@ -596,10 +573,10 @@ def test_the_hub_token_and_cache_root_reach_the_planning_probe(hub, monkeypatch)
 @pytest.mark.parametrize(
     "recorded, usable",
     [
-        ("Qwen/Qwen-Image-2512", True),  # the requested base
+        ("Qwen/Qwen-Image-2512", True),
         ("unsloth/Qwen-Image-2512", True),  # a mirror of it: same tail, as the loader accepts
-        ("Qwen/Qwen-Image", False),  # a different base
-        (None, False),  # no base_model_id at all: the loader refuses it for a requested base
+        ("Qwen/Qwen-Image", False),
+        (None, False),
     ],
 )
 def test_planning_checks_the_requested_base_like_the_loader(hub, recorded, usable):
@@ -623,7 +600,6 @@ def _raw_safetensors(
     header: dict,
     pad: bytes = b"",
 ):
-    """A safetensors file whose JSON header is ``header`` (plus raw ``pad`` spliced into it), no tensors."""
     import struct
 
     text = json.dumps(header).encode()
@@ -667,7 +643,7 @@ def test_a_safetensors_header_with_millions_of_entries_is_unknown_fast_and_small
     )
     header, peak, took = _traced(lambda: read_local_checkpoint_header(str(bomb)))
     assert header is None
-    # The header is ~6 MB of text; parsing it would build 2M dicts (hundreds of MB).
+    # Parsing this header would build 2M dicts and use hundreds of MB.
     assert peak < 32 * 1024 * 1024, peak
     assert took < 30
 
@@ -684,7 +660,6 @@ def test_a_nested_metadata_string_with_millions_of_entries_is_unknown(tmp_path):
 
 
 def test_a_real_sized_safetensors_header_still_reads(tmp_path):
-    """~3 MB of header (the largest hosted pre-quant headers) with real per-tensor entries."""
     from safetensors.torch import save_file
 
     from core.inference.prequant_header_probe import read_local_checkpoint_header
@@ -706,7 +681,6 @@ def test_a_real_sized_safetensors_header_still_reads(tmp_path):
 
 
 def _hf_cache_file(tmp_path, name, commit, etag, writer, meta):
-    """``<root>/snapshots/<commit>/<name>`` symlinked to ``blobs/<etag>``, as huggingface_hub lays it out."""
     root = tmp_path / "models--unsloth--Qwen-Image-2512-FP8"
     blob = root / "blobs" / etag
     blob.parent.mkdir(parents = True, exist_ok = True)
@@ -719,7 +693,6 @@ def _hf_cache_file(tmp_path, name, commit, etag, writer, meta):
 
 @pytest.fixture
 def replaced(hub, tmp_path, monkeypatch):
-    """A stale checkpoint in the cache; the Hub file under the same name is set per test."""
     import huggingface_hub
 
     from core.inference.diffusion_transformer_quant import exclude_tokens_for_scheme
@@ -782,7 +755,7 @@ def test_an_online_cached_verdict_expires(hub, replaced, monkeypatch):
     replaced.publish(False, "etag-stale", "c0ffee01")
     assert pq.hosted_prequant_refusal(replaced.source, "int8") is not None
     replaced.publish(True, "etag-fixed", "c0ffee02")
-    assert pq.hosted_prequant_refusal(replaced.source, "int8") is not None  # memoised
+    assert pq.hosted_prequant_refusal(replaced.source, "int8") is not None
     monkeypatch.setattr(pq, "_HEADER_PROBE_TTL_S", 0.0)
     assert pq.hosted_prequant_refusal(replaced.source, "int8") is None
 
@@ -790,7 +763,6 @@ def test_an_online_cached_verdict_expires(hub, replaced, monkeypatch):
 def test_a_cached_name_the_hub_no_longer_serves_moves_on_to_the_next_name(
     hub, tmp_path, monkeypatch
 ):
-    # The stale cached name 404s on the Hub, so planning must judge the next name.
     from core.inference.diffusion_transformer_quant import exclude_tokens_for_scheme
 
     repo = "unsloth/Qwen-Image-2512-FP8"
@@ -854,7 +826,7 @@ def test_an_expired_memo_entry_is_dropped():
         assert pq._memo_get(("hub", "a"), ttl + 1) is None
         assert ("hub", "a") not in pq._HEADER_PROBE_MEMO
         pq._memo_put(("hub", "c"), (0.0, "old"), 0.0)
-        pq._memo_put(("hub", "d"), (ttl + 1, None), ttl + 1)  # an insert sweeps the expired
+        pq._memo_put(("hub", "d"), (ttl + 1, None), ttl + 1)
         assert ("hub", "c") not in pq._HEADER_PROBE_MEMO
         assert pq._memo_get(("local", "b"), ttl * 10) == (0.0, "kept")
 
@@ -894,7 +866,7 @@ def test_an_anonymous_401_does_not_answer_for_a_token_probe(hub, monkeypatch):
         _repo_file(hub, repo, "g-INT8.safetensors"), _qwen_int8_meta(_STALE_INT8_EXCLUDES)
     )
     source = _source(repo, "g-INT8.safetensors")
-    assert pq.hosted_prequant_refusal(source, "int8") is None  # unknown: never a refusal
+    assert pq.hosted_prequant_refusal(source, "int8") is None
     reason = pq.hosted_prequant_refusal(source, "int8", hf_token = "hf_secret")
     assert reason is not None and "txt_in" in reason
     assert all("hf_secret" not in repr(key) for key in pq._HEADER_PROBE_MEMO)
@@ -938,7 +910,6 @@ def test_a_video_plan_drops_a_hosted_denoiser_its_loader_would_refuse(hub, base_
 
 
 def _gated_hub(monkeypatch):
-    """The fake Hub answers 401 to any HEAD without a token, as a gated repo does."""
     import huggingface_hub
 
     real = huggingface_hub.get_hf_file_metadata
@@ -1001,8 +972,6 @@ def test_a_parsed_header_with_a_malformed_field_is_refused_at_planning(hub, fiel
 
 
 def test_the_safetensors_evidence_check_looks_in_the_requested_cache(hub, monkeypatch):
-    """An install that reads only safetensors needs evidence a derived safetensors name is really there;
-    a checkpoint cached under a non-default root is that evidence."""
     from core.inference.diffusion_families import detect_family
 
     fam = detect_family("Qwen/Qwen-Image-2512")
@@ -1036,8 +1005,6 @@ def test_the_safetensors_evidence_check_looks_in_the_requested_cache(hub, monkey
 
 
 def test_a_token_refusal_makes_the_hosted_prequant_unreachable(hub, monkeypatch):
-    """The dense-quant prefetch counts on a prequant its anonymous candidate probe could not read; asked with
-    the load's token the loader would refuse it, so it is NOT reachable and the dense shards get staged."""
     from core.inference.diffusion import DiffusionBackend
 
     _gated_hub(monkeypatch)

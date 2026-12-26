@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fast paths in html_to_markdown's renderer and title-button scan (shared attribute checks, guarded
-helper calls, C-speed open-tag lookups) must render exactly what the plain per-token code did.
-Expected strings were produced by the converter before those fast paths."""
+"""Expected strings come from the converter without the fast paths."""
 
 from __future__ import annotations
 
@@ -106,7 +104,6 @@ def test_title_buttons_found_through_shared_attribute_checks():
     h2m._TITLE_BUTTON_CACHE.clear()
     html_to_markdown(html, main_content = True)
     (keep,) = h2m._TITLE_BUTTON_CACHE.values()
-    # role="presentation Heading" and the plain h4 keep their buttons; the aria-hidden h3 does not
     assert len(keep) == 2
 
 
@@ -170,7 +167,6 @@ def test_innermost_index_matches_reverse_scan_without_copying():
         expected = max((i for i, name in enumerate(stack) if name == tag), default = -1)
         assert h2m._innermost_index(stack, tag) == expected
     assert h2m._innermost_index(_NoSliceList(), "div") == -1
-    # closing the innermost element reads one slot however deep the stack is
     deep = _NoSliceList(["div"] * 50_000)
     _NoSliceList.reads = 0
     assert h2m._innermost_index(deep, "div") == 49_999
@@ -181,6 +177,5 @@ def test_deeply_nested_page_still_renders():
     depth = 5_000
     page = "<div><span>" * depth + "deep text" + "</span></div>" * depth
     assert html_to_markdown(page, main_content = True) == "deep text"
-    # each </section> closes one slot below the top of a deep stack
     misnested = "<div>" * depth + "<section><span>t</section>" * 3 + "</div>" * depth
     assert html_to_markdown(misnested, main_content = True) == "t\n\nt\n\nt"

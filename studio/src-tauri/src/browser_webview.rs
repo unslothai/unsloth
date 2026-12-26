@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-//! Browser panel pages: one native child webview per tab. Pages are untrusted:
-//! - Navigations (frames too): http(s) to a public host or a local origin typed in that tab; all go via
-//!   `browser_proxy`, which refuses private addresses after DNS. macOS < 14 falls back to the proxied frame.
-//! - No IPC (capabilities bound to `main`); own profile, never the app's (holds sign-in).
+//! Untrusted pages: no IPC, own profile (the app's holds sign-in), traffic goes via `browser_proxy`.
 
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -12,9 +9,9 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tauri::webview::{
-    DownloadEvent, NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse,
-};
+#[cfg(not(target_os = "linux"))]
+use tauri::webview::DownloadEvent;
+use tauri::webview::{NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse};
 use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Rect, Runtime, State, Url, Webview,
     WebviewBuilder, WebviewUrl,
@@ -33,8 +30,7 @@ const PARK_GAP: f64 = 64.0;
 #[cfg(target_os = "macos")]
 const PAGE_DATA_STORE: [u8; 16] = *b"unsloth-browser1";
 
-/// WebKit has no public view mute: mute media and suspend later Web Audio contexts. Runs in the
-/// page's world, so a page can undo it for itself; installed once per document, then toggled.
+/// Runs in the page's world, so a page can undo the mute; installed once per document.
 #[cfg(target_os = "macos")]
 const MUTE_SCRIPT: &str = r#"((muted) => {
   const key = Symbol.for("unsloth.browser.mute");
@@ -98,8 +94,7 @@ const STRAY_KEY_TEXT_SCRIPT: &str = r#"window.addEventListener("beforeinput", (e
   if (event.inputType === "insertText" && /^[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]+$/.test(event.data ?? "")) event.preventDefault();
 }, true);"#;
 
-/// Pages get every plugin's init script too, but their commands are refused there (opener eats `_blank`
-/// clicks, dialog/notification stub `alert`/`confirm`/`Notification`); `PAGE_RESTORE_SCRIPT` undoes them.
+/// Plugin init scripts reach pages but their commands are refused; PAGE_RESTORE_SCRIPT undoes them.
 const PAGE_GUARD_SCRIPT: &str = r#"(() => {
   const label = window.__TAURI_INTERNALS__?.metadata?.currentWebview?.label;
   if (typeof label !== "string" || !label.startsWith("unsloth-browser-")) return;
@@ -207,6 +202,9 @@ struct ViewsState {
     downloads: HashMap<String, Vec<PathBuf>>,
     /// By URL, finishes that couldn't tell which of several reservations they were (`take_finished`).
     unexplained_finishes: HashMap<String, usize>,
+    download_views: HashMap<PathBuf, String>,
+    /// Closed views kept blank until their downloads end, with the local page those need.
+    draining: HashMap<String, Option<LocalPage>>,
     download_starts: HashMap<String, VecDeque<Instant>>,
     polling: bool,
     /** Tabs the reader muted; macOS mutes each page they load, Windows the view once. */
@@ -227,6 +225,90 @@ struct LocalPage {
     proxy: crate::browser_proxy::LocalProxy,
     // A distinct WebView2 environment is necessary: its proxy belongs to the profile.
     profile: tempfile::TempDir,
+}
+
+impl ViewsState {
+    fn is_local(&self, label: &str) -> bool {
+        match self.draining.get(label) {
+            Some(local) => local.is_some(),
+            None => tab_of(label).is_some_and(|tab| self.local_pages.contains_key(tab)),
+        }
+    }
+
+    fn reserve(&mut self, url: &Url, staged: PathBuf, view: Option<&str>) {
+        if let Some(view) = view {
+            self.download_views.insert(staged.clone(), view.into());
+        }
+        self.downloads
+            .entry(url.to_string())
+            .or_default()
+            .push(staged);
+    }
+
+    fn downloading(&self, label: &str) -> bool {
+        self.download_views.values().any(|view| view == label)
+    }
+
+    fn drain(&mut self, label: &str) -> bool {
+        if !self.downloading(label) {
+            return false;
+        }
+        if !self.draining.contains_key(label) {
+            let local = tab_of(label).and_then(|tab| self.local_pages.remove(tab));
+            self.draining.insert(label.to_string(), local);
+        }
+        true
+    }
+
+    fn finish(
+        &mut self,
+        url: &Url,
+        path: Option<&Path>,
+    ) -> (Option<PathBuf>, Vec<PathBuf>, Vec<String>) {
+        let key = url.to_string();
+        let mut unexplained = self.unexplained_finishes.remove(&key).unwrap_or(0);
+        let pending = self.downloads.entry(key.clone()).or_default();
+        let (recorded, retired) = take_finished(pending, &mut unexplained, path);
+        if pending.is_empty() {
+            self.downloads.remove(&key);
+        } else if unexplained > 0 {
+            self.unexplained_finishes.insert(key, unexplained);
+        }
+        let mut drained = Vec::new();
+        for staged in recorded.iter().chain(&retired) {
+            let Some(label) = self.download_views.remove(staged) else {
+                continue;
+            };
+            if self.draining.contains_key(&label) && !self.downloading(&label) {
+                drained.push(label);
+            }
+        }
+        (recorded, retired, drained)
+    }
+
+    fn forget_view(&mut self, label: &str) -> Vec<PathBuf> {
+        if self.draining.remove(label).is_none() {
+            if let Some(tab) = tab_of(label) {
+                self.local_pages.remove(tab);
+            }
+        }
+        let mut lost = Vec::new();
+        self.download_views.retain(|staged, view| {
+            let kept = view != label;
+            if !kept {
+                lost.push(staged.clone());
+            }
+            kept
+        });
+        self.downloads.retain(|_, pending| {
+            pending.retain(|staged| !lost.contains(staged));
+            !pending.is_empty()
+        });
+        let downloads = &self.downloads;
+        self.unexplained_finishes
+            .retain(|url, _| downloads.contains_key(url));
+        lost
+    }
 }
 
 pub fn new_browser_views() -> BrowserViews {
@@ -251,8 +333,7 @@ pub fn window_changed<R: Runtime>(app: &AppHandle<R>, focused: Option<bool>) {
     else {
         return;
     };
-    // Windows reports focus moving into a child webview as the window losing focus, so only
-    // minimised or hidden pauses the poll there.
+    // Windows reports focus moving into a child webview as the window losing focus.
     let focused = cfg!(windows) || focused == Some(true) || window.is_focused().unwrap_or(true);
     let active =
         focused && window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false);
@@ -302,11 +383,16 @@ enum BrowserEvent {
         tab_id: String,
         url: String,
     },
-    /// The page couldn't be protected, so its view was closed before it loaded.
+    /// No `url`: the page couldn't be protected, so its view was closed before it loaded.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Failed {
         tab_id: String,
+        url: Option<String>,
         error: String,
+    },
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Stopped {
+        tab_id: String,
     },
     Download {
         tab_id: String,
@@ -728,8 +814,19 @@ fn label_for(tab_id: &str) -> Result<String, String> {
     }
 }
 
-fn tab_of(label: &str) -> Option<&str> {
-    label.strip_prefix(LABEL_PREFIX)
+/// A tab reopened beside its draining view has a numbered label (`tab:2`).
+pub(crate) fn tab_of(label: &str) -> Option<&str> {
+    label.strip_prefix(LABEL_PREFIX)?.split(':').next()
+}
+
+fn free_label(label: String, draining: impl Fn(&str) -> bool) -> String {
+    if !draining(&label) {
+        return label;
+    }
+    (2..)
+        .map(|n| format!("{label}:{n}"))
+        .find(|label| !draining(label))
+        .unwrap_or(label)
 }
 
 pub(crate) fn require_main<R: Runtime>(caller: &Webview<R>) -> Result<(), String> {
@@ -835,8 +932,39 @@ pub(crate) fn emit_download_failed<R: Runtime>(
 }
 
 pub(crate) fn view<R: Runtime>(app: &AppHandle<R>, tab_id: &str) -> Result<Webview<R>, String> {
-    let label = label_for(tab_id)?;
-    app.get_webview(&label).ok_or_else(|| "no such tab".into())
+    label_for(tab_id)?;
+    browser_views(app)
+        .into_iter()
+        .find(|page| tab_of(page.label()) == Some(tab_id) && !draining(app, page.label()))
+        .ok_or_else(|| "no such tab".into())
+}
+
+fn draining<R: Runtime>(app: &AppHandle<R>, label: &str) -> bool {
+    let state = app.state::<BrowserViews>();
+    let inner = state.inner.lock().unwrap();
+    inner.draining.contains_key(label)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn load_stopped<R: Runtime>(page: &Webview<R>) {
+    report_load(page, |tab_id| BrowserEvent::Stopped { tab_id });
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn load_failed<R: Runtime>(page: &Webview<R>, url: String, error: String) {
+    report_load(page, |tab_id| BrowserEvent::Failed {
+        tab_id,
+        url: Some(url),
+        error,
+    });
+}
+
+#[cfg(target_os = "macos")]
+fn report_load<R: Runtime>(page: &Webview<R>, event: impl FnOnce(String) -> BrowserEvent) {
+    let app = page.app_handle();
+    if let Some(tab) = tab_of(page.label()).filter(|_| !draining(app, page.label())) {
+        emit(app, event(tab.to_string()));
+    }
 }
 
 fn refresh_history<R: Runtime>(webview: &Webview<R>) {
@@ -968,8 +1096,7 @@ fn download_destination(dir: &Path, suggested: &Path, reserved: &HashSet<&Path>)
         .unwrap_or(candidate)
 }
 
-/// Where a download came from, for the file's internet mark: no credentials, query or fragment,
-/// which can carry tokens. Web addresses only.
+/// Strips credentials, query and fragment, which can carry tokens.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn sanitized_source(url: &Url) -> Option<String> {
     if !matches!(url.scheme(), "http" | "https") {
@@ -983,8 +1110,6 @@ fn sanitized_source(url: &Url) -> Option<String> {
     Some(clean.to_string())
 }
 
-/// Mark a download as from the internet, so Gatekeeper or SmartScreen checks it. Whether that
-/// worked (FAT, exFAT and some network drives keep no mark); None where there is no mark.
 pub(crate) fn mark_downloaded(path: &Path, url: &Url) -> Option<bool> {
     #[cfg(target_os = "macos")]
     {
@@ -1054,12 +1179,7 @@ fn page_user_agent() -> Option<String> {
     ))
 }
 
-/// Pages ask before using a capture device. With no handler wry grants every WKWebView capture
-/// request on macOS without a prompt, so any page could open the microphone the app holds for
-/// dictation. `Default` is WebKit's own per-site prompt there and the platform default elsewhere
-/// (WebView2's prompt, WebKitGTK's deny), so only the silent grant goes away.
-/// The user's camera and microphone settings can only turn that prompt into a refusal: nothing
-/// here returns `Allow`.
+/// Without a handler wry silently grants macOS capture; user settings may only refuse, never `Allow`.
 fn page_permission(
     rules: &CaptureRules,
     page: Option<&Url>,
@@ -1169,8 +1289,7 @@ pub fn browser_capture_rules_set<R: Runtime>(
     Ok(())
 }
 
-/// Pages' own profile, proxied via `browser_proxy` (macOS: set on first load). Every
-/// browser-panel webview is built through here, so none can miss the permission handler.
+/// Build every browser-panel webview through here, so none misses the permission handler.
 fn with_page_profile<R: Runtime>(
     builder: WebviewBuilder<R>,
     app: &AppHandle<R>,
@@ -1221,8 +1340,7 @@ fn with_page_profile<R: Runtime>(
     }
 }
 
-/// These replace wry's defaults, so repeat them except SmartScreen (kept on for open-web pages).
-/// Chromium bypasses the proxy for loopback otherwise.
+/// Repeats wry's defaults except SmartScreen; <-loopback> stops Chromium bypassing the proxy for loopback.
 #[cfg(any(windows, test))]
 /// `disable_gpu` follows the GPU rendering setting (Off) so pages match the main window.
 fn page_browser_args(proxy: &str, disable_gpu: bool) -> String {
@@ -1350,8 +1468,7 @@ pub(crate) fn download_requested<R: Runtime>(
     let path = {
         let state = app.state::<BrowserViews>();
         let mut inner = state.inner.lock().unwrap();
-        // macOS reports no path when a download finishes, so two of one URL at
-        // once couldn't be told apart: one at a time.
+        // macOS reports no path when a download finishes, so allow one download per URL at a time.
         let busy = cfg!(target_os = "macos") && inner.downloads.contains_key(url.as_str());
         let in_flight = inner.downloads.values().map(Vec::len).sum();
         let starts = inner
@@ -1371,11 +1488,8 @@ pub(crate) fn download_requested<R: Runtime>(
             return false;
         }
         let path = download_destination(&staging, destination, &HashSet::new());
-        inner
-            .downloads
-            .entry(url.to_string())
-            .or_default()
-            .push(path.clone());
+        // A context menu download (`save_as`) reports without its view.
+        inner.reserve(&url, path.clone(), (!save_as).then(|| webview.label()));
         path
     };
     let name = path
@@ -1416,52 +1530,64 @@ pub(crate) fn download_requested<R: Runtime>(
     true
 }
 
-/// Settle a finished download. Needs no view: its tab may have closed meanwhile.
+/// Settle a finished download. Its tab may have closed meanwhile.
 pub(crate) fn download_finished<R: Runtime>(
     app: &AppHandle<R>,
     url: Url,
     path: Option<PathBuf>,
     success: bool,
 ) {
-    let (recorded, retired) = {
+    let (recorded, retired, drained) = {
         let state = app.state::<BrowserViews>();
         let mut inner = state.inner.lock().unwrap();
-        let ViewsState {
-            downloads,
-            unexplained_finishes,
-            ..
-        } = &mut *inner;
-        let key = url.to_string();
-        let mut unexplained = unexplained_finishes.remove(&key).unwrap_or(0);
-        let pending = downloads.entry(key.clone()).or_default();
-        let taken = take_finished(pending, &mut unexplained, path.as_deref());
-        if pending.is_empty() {
-            downloads.remove(&key);
-        } else if unexplained > 0 {
-            unexplained_finishes.insert(key, unexplained);
-        }
-        taken
+        inner.finish(&url, path.as_deref())
     };
     // The reserved path first: the engine may report another spelling of it.
     crate::browser_downloads::finished(app, [recorded.as_deref(), path.as_deref()], success);
     for staged in retired {
         crate::browser_downloads::finished(app, [Some(&staged), None], false);
     }
+    for label in drained {
+        let app = app.clone();
+        // Later: closing the view here would free the callback this runs in.
+        tauri::async_runtime::spawn(async move {
+            let state = app.state::<BrowserViews>();
+            let again = state.inner.lock().unwrap().downloading(&label);
+            if let Some(page) = app.get_webview(&label).filter(|_| !again) {
+                let _ = close_now(&page);
+            }
+        });
+    }
 }
 
+/// Emptied until its downloads end: Tauri drops a closed view's `DownloadEvent::Finished`.
 fn close_view<R: Runtime>(page: &Webview<R>) -> tauri::Result<()> {
+    let state = page.state::<BrowserViews>();
+    if !state.inner.lock().unwrap().drain(page.label()) {
+        return close_now(page);
+    }
+    let _ = page.hide();
+    let _ = page.navigate(Url::parse("about:blank").unwrap());
+    Ok(())
+}
+
+fn close_now<R: Runtime>(page: &Webview<R>) -> tauri::Result<()> {
     #[cfg(target_os = "macos")]
-    crate::browser_context_downloads::forget(page);
+    {
+        crate::browser_context_downloads::forget(page);
+        crate::browser_load_errors::forget(page);
+    }
     #[cfg(target_os = "linux")]
     crate::browser_linux::detach(page)?;
     let result = page.close();
-    if let Some(tab) = tab_of(page.label()) {
-        page.state::<BrowserViews>()
-            .inner
-            .lock()
-            .unwrap()
-            .local_pages
-            .remove(tab);
+    let lost = page
+        .state::<BrowserViews>()
+        .inner
+        .lock()
+        .unwrap()
+        .forget_view(page.label());
+    for staged in lost {
+        crate::browser_downloads::finished(page.app_handle(), [Some(&staged), None], false);
     }
     result
 }
@@ -1469,7 +1595,7 @@ fn close_view<R: Runtime>(page: &Webview<R>) -> tauri::Result<()> {
 #[cfg(target_os = "linux")]
 pub fn close_all<R: Runtime>(app: &AppHandle<R>) {
     for page in browser_views(app) {
-        if let Err(error) = close_view(&page) {
+        if let Err(error) = close_now(&page) {
             log::warn!("Could not close browser page before exit: {error}");
         }
     }
@@ -1482,7 +1608,7 @@ async fn create_view<R: Runtime>(
     bounds: &ViewBounds,
 ) -> Result<Webview<R>, String> {
     let app = caller.app_handle().clone();
-    let label = label_for(tab_id)?;
+    let label = free_label(label_for(tab_id)?, |label| draining(&app, label));
     let tab = tab_id.to_string();
 
     let origin = grantable_origin(&url);
@@ -1504,7 +1630,6 @@ async fn create_view<R: Runtime>(
     let window_app = app.clone();
     let window_tab = tab.clone();
     let window_local = origin.is_some();
-    let download_tab = tab.clone();
 
     let initial = Url::parse("about:blank").unwrap();
     let deferred = url;
@@ -1544,7 +1669,10 @@ async fn create_view<R: Runtime>(
         })
         .on_page_load(move |webview, payload| {
             let app = webview.app_handle();
-            if payload.url().scheme() == "about" || !reportable(payload.url().as_str()) {
+            if payload.url().scheme() == "about"
+                || !reportable(payload.url().as_str())
+                || draining(app, webview.label())
+            {
                 return;
             }
             let url = payload.url().to_string();
@@ -1583,6 +1711,9 @@ async fn create_view<R: Runtime>(
             }
         })
         .on_document_title_changed(move |webview, title| {
+            if draining(webview.app_handle(), webview.label()) {
+                return;
+            }
             emit(
                 webview.app_handle(),
                 BrowserEvent::Title {
@@ -1616,7 +1747,17 @@ async fn create_view<R: Runtime>(
             }
             NewWindowResponse::Deny
         })
-        .on_download(move |webview, event| match event {
+        .initialization_script(PAGE_RESTORE_SCRIPT)
+        .initialization_script(PAGE_SCROLLBAR_SCRIPT)
+        .zoom_hotkeys_enabled(false)
+        .devtools(cfg!(debug_assertions))
+        .focused(false);
+    #[cfg(target_os = "macos")]
+    let builder = builder.initialization_script_for_all_frames(STRAY_KEY_TEXT_SCRIPT);
+    #[cfg(not(target_os = "linux"))]
+    let builder = {
+        let download_tab = tab.clone();
+        builder.on_download(move |webview, event| match event {
             DownloadEvent::Requested { url, destination } => {
                 download_requested(&webview, &download_tab, url, destination, false)
             }
@@ -1626,13 +1767,7 @@ async fn create_view<R: Runtime>(
             }
             _ => false,
         })
-        .initialization_script(PAGE_RESTORE_SCRIPT)
-        .initialization_script(PAGE_SCROLLBAR_SCRIPT)
-        .zoom_hotkeys_enabled(false)
-        .devtools(cfg!(debug_assertions))
-        .focused(false);
-    #[cfg(target_os = "macos")]
-    let builder = builder.initialization_script_for_all_frames(STRAY_KEY_TEXT_SCRIPT);
+    };
     let builder = with_page_profile(builder, &app, local.as_ref())?;
 
     let (position, size) = logical_rect(caller, bounds);
@@ -1645,10 +1780,17 @@ async fn create_view<R: Runtime>(
         let _ = webview.close();
         return Err(error);
     }
+    #[cfg(target_os = "linux")]
+    if let Err(error) = crate::browser_linux::watch_downloads(&webview).await {
+        let _ = close_now(&webview);
+        return Err(error);
+    }
     #[cfg(target_os = "macos")]
-    crate::browser_layer::place(&webview);
-    #[cfg(target_os = "macos")]
-    crate::browser_context_downloads::watch(&webview, &tab);
+    {
+        crate::browser_layer::place(&webview);
+        crate::browser_context_downloads::watch(&webview, &tab);
+        crate::browser_load_errors::watch(&webview);
+    }
     // A muted tab whose view closed (four at most stay open) opens muted again.
     if app
         .state::<BrowserViews>()
@@ -1843,6 +1985,7 @@ fn load_when_protected<R: Runtime>(webview: &Webview<R>, url: Url) {
                 page.app_handle(),
                 BrowserEvent::Failed {
                     tab_id,
+                    url: None,
                     error: "the page's protections couldn't be set up, so it wasn't opened".into(),
                 },
             );
@@ -1973,8 +2116,7 @@ pub fn browser_view_supported() -> bool {
     false
 }
 
-/// Whether pages sit under the app's webview (`browser_layer`). Elsewhere covered pages are snapshotted.
-/// Asked once per load of the app, so it also drops input state a reload left behind.
+/// Asked once per app load, so it also drops input state a reload left behind.
 #[tauri::command]
 pub fn browser_view_layered<R: Runtime>(webview: Webview<R>) -> Result<bool, String> {
     require_main(&webview)?;
@@ -2006,9 +2148,7 @@ pub fn browser_view_input<R: Runtime>(
     Ok(())
 }
 
-/// Show a tab's page at `bounds` (created at `url` first time), hide the rest; `None` hides all.
-/// `parked` moves the page just off-window instead of hiding it, so it keeps painting under its snapshot.
-/// Async: creating a webview from a sync command deadlocks on Windows (Tauri known issue).
+/// Async: creating a webview from a sync command deadlocks on Windows.
 #[tauri::command]
 pub async fn browser_view_show<R: Runtime>(
     webview: Webview<R>,
@@ -2022,7 +2162,7 @@ pub async fn browser_view_show<R: Runtime>(
     let app = webview.app_handle().clone();
     let parked = parked.unwrap_or(false);
     let target = match (&tab_id, &bounds) {
-        (Some(tab_id), Some(bounds)) => Some(match app.get_webview(&label_for(tab_id)?) {
+        (Some(tab_id), Some(bounds)) => Some(match view(&app, tab_id).ok() {
             Some(view) => {
                 let (mut position, size) = logical_rect(&webview, bounds);
                 if parked {
@@ -2066,17 +2206,10 @@ pub async fn browser_view_show<R: Runtime>(
     if let Some(view) = &target {
         view.show().map_err(|error| error.to_string())?;
     }
-    let capturing: HashSet<String> = state
-        .inner
-        .lock()
-        .unwrap()
-        .capturing
-        .iter()
-        .filter_map(|tab_id| label_for(tab_id).ok())
-        .collect();
+    let capturing = state.inner.lock().unwrap().capturing.clone();
     for view in browser_views(&app) {
         if Some(view.label()) != target.as_ref().map(|view| view.label())
-            && !capturing.contains(view.label())
+            && !tab_of(view.label()).is_some_and(|tab| capturing.contains(tab))
         {
             let _ = view.hide();
         }
@@ -2103,8 +2236,6 @@ async fn set_view_bounds<R: Runtime>(page: &Webview<R>, rect: Rect) -> Result<()
     page.set_bounds(rect).map_err(|error| error.to_string())
 }
 
-/// Opens a tab's page without showing it: the agent at work in a chat that isn't on screen. Made
-/// just off the window and hidden, so nothing flashes and the page on screen stays.
 #[tauri::command]
 pub async fn browser_view_open_background<R: Runtime>(
     webview: Webview<R>,
@@ -2113,8 +2244,7 @@ pub async fn browser_view_open_background<R: Runtime>(
     bounds: ViewBounds,
 ) -> Result<(), String> {
     require_main(&webview)?;
-    let label = label_for(&tab_id)?;
-    if webview.app_handle().get_webview(&label).is_some() {
+    if view(webview.app_handle(), &tab_id).is_ok() {
         return Ok(());
     }
     let url = parse_page_url(
@@ -2140,8 +2270,7 @@ pub async fn browser_view_open_background<R: Runtime>(
     Ok(())
 }
 
-/// A hidden page paints nothing to capture (WebView2 doesn't render it; WebKit's snapshot waits
-/// on a paint that never comes), so it shows just off the window for the shot. True if it did.
+/// A hidden page paints nothing to capture, so show it just off the window for the shot.
 pub(crate) async fn show_for_capture<R: Runtime>(
     views: &BrowserViews,
     page: &Webview<R>,
@@ -2176,8 +2305,6 @@ pub(crate) async fn show_for_capture<R: Runtime>(
     true
 }
 
-/// Hides a page `show_for_capture` showed. One that became the shown page meanwhile goes back
-/// where the switch put it, not off the window.
 pub(crate) async fn end_capture<R: Runtime>(views: &BrowserViews, page: &Webview<R>, tab_id: &str) {
     let rect = {
         let mut inner = views.inner.lock().unwrap();
@@ -2234,7 +2361,6 @@ pub async fn browser_view_navigate<R: Runtime>(
             viewport_width: main.size.to_logical::<f64>(scale).width,
         };
         close_view(&page).map_err(|e| e.to_string())?;
-        views.inner.lock().unwrap().local_pages.remove(&tab_id);
         let page = create_view(&webview, &tab_id, url, &bounds).await?;
         // Linux attaches new views hidden, and `browser_view_show` won't show a tab already shown.
         if views.inner.lock().unwrap().shown.as_deref() == Some(tab_id.as_str()) {
@@ -2359,9 +2485,6 @@ pub enum AnnotateCommand {
     Poll,
 }
 
-// Installs the annotate code under a non-enumerable key. `post` queues reports for the panel to
-// poll, keeping only the latest `rects`. Each call returns whether the code is installed (a
-// navigation drops it) and the reports since the last call.
 const ANNOTATE_SCRIPT: &str = r#"(() => {
   const key = Symbol.for("unsloth.annotate");
   const command = __COMMAND__;
@@ -2417,8 +2540,7 @@ fn annotate_script(command: &AnnotateCommand) -> Result<String, String> {
         }
         AnnotateCommand::Poll => (serde_json::json!({ "command": "poll" }), ""),
     };
-    // Spliced in, not compiled in the page, so a CSP without 'unsafe-eval' can't block it.
-    // Single pass, so neither part can inject the other's placeholder.
+    // Spliced in so CSP can't block it; single pass so neither part can inject a placeholder.
     let (head, rest) = ANNOTATE_SCRIPT
         .split_once("__COMMAND__")
         .ok_or("bad annotate script")?;
@@ -2426,8 +2548,7 @@ fn annotate_script(command: &AnnotateCommand) -> Result<String, String> {
     Ok(format!("{head}{args}{middle}{code}{tail}"))
 }
 
-/// Runs an annotate command in a tab's page and returns `{ installed, events }`. The panel
-/// validates events like frame messages, since the page can write to the queue.
+/// The panel must validate events, since the page can write to the queue.
 #[tauri::command]
 pub async fn browser_view_annotate<R: Runtime>(
     webview: Webview<R>,
@@ -2454,8 +2575,6 @@ pub async fn browser_view_annotate<R: Runtime>(
     serde_json::from_str(&inner).map_err(|error| error.to_string())
 }
 
-// The panel's browser agent (frontend agent/page-agent.ts): installed on first use per page, then
-// each call runs one command and returns `{ installed, result }`.
 const AGENT_SCRIPT: &str = r#"(() => {
   const key = Symbol.for("unsloth.agent");
   const command = __COMMAND__;
@@ -2492,8 +2611,7 @@ fn agent_script(command: &AgentCommand) -> Result<String, String> {
     Ok(format!("{head}{args}{middle}{code}{tail}"))
 }
 
-/// Runs a browser agent command in a tab's page. The panel checks the result, since the page
-/// shares the agent's world and can write to it.
+/// The panel checks the result, since the page can write to the agent's world.
 #[tauri::command]
 pub async fn browser_view_agent<R: Runtime>(
     webview: Webview<R>,
@@ -2588,8 +2706,6 @@ async fn eval_json<R: Runtime>(
     serde_json::from_str(&inner).map_err(|error| error.to_string())
 }
 
-/// Mute or unmute a tab's page. Windows mutes the whole view (Web Audio too) and keeps it muted
-/// across loads; macOS mutes the page's media, and each page it loads after (see `MUTE_SCRIPT`).
 #[tauri::command]
 pub async fn browser_view_mute<R: Runtime>(
     webview: Webview<R>,
@@ -2664,7 +2780,6 @@ pub fn browser_view_close<R: Runtime>(
         inner.committed.remove(&tab_id);
         inner.download_starts.remove(&tab_id);
         inner.placed.remove(&tab_id);
-        inner.local_pages.remove(&tab_id);
         if forget_local.unwrap_or(true) {
             inner.local.remove(&tab_id);
         }
@@ -2689,28 +2804,21 @@ pub async fn browser_view_clear_data<R: Runtime>(
     let app = webview.app_handle().clone();
     // An account switch closes the pages first, so none can write the old account's data back.
     let closing = close_views.unwrap_or(false);
-    let local_tabs = {
+    let pages = browser_views(&app);
+    let closed: Vec<_> = {
         let mut inner = state.inner.lock().unwrap();
         inner.local.clear();
-        let tabs: Vec<_> = inner.local_pages.keys().cloned().collect();
-        inner.local_pages.clear();
-        tabs
-    };
-    for tab in local_tabs {
-        if let Ok(page) = view(&app, &tab) {
-            let _ = close_view(&page);
-        }
-    }
-    if closing {
-        {
-            let mut inner = state.inner.lock().unwrap();
+        if closing {
             inner.urls.clear();
             inner.committed.clear();
             set_shown(&state, &mut inner, None);
         }
-        for page in browser_views(&app) {
-            let _ = close_view(&page);
-        }
+        let closed = |page: &Webview<R>| closing || inner.is_local(page.label());
+        pages.into_iter().filter(closed).collect()
+    };
+    // Not `close_view`: a page's unload writes would land after the clear.
+    for page in closed {
+        let _ = close_now(&page);
     }
     let live = if closing {
         None
@@ -2841,12 +2949,7 @@ fn platform_clear(platform: tauri::webview::PlatformWebview, finish: ClearFinish
     }
 }
 
-/// The reservation a finished download of one URL settles, and any it retires. No path: the first on
-/// macOS, which reports none and runs downloads of one URL in turn. Elsewhere a missing path (WebView2
-/// sends none for a failed download) or one matching none stands for the sole reservation only, else
-/// settling one of several would hand it another download's result. Such a finish is counted instead:
-/// once every other download has finished, the reservations left are exactly the counted ones, and
-/// they are retired as failed so none holds a download slot or waits forever.
+/// A missing or unmatched path settles only a sole download, else it is counted; macOS takes the first if missing.
 fn take_finished(
     pending: &mut Vec<PathBuf>,
     unexplained: &mut usize,
@@ -3160,6 +3263,76 @@ mod tests {
     }
 
     use super::*;
+
+    const A: &str = "unsloth-browser-a";
+
+    fn reserved(names: &[&str], view: Option<&str>) -> (ViewsState, Vec<(Url, PathBuf)>) {
+        let mut inner = ViewsState::default();
+        let all = names.iter().map(|name| {
+            let url = Url::parse(&format!("https://example.com/{name}")).unwrap();
+            inner.reserve(&url, name.into(), view);
+            (url, name.into())
+        });
+        let all = all.collect();
+        (inner, all)
+    }
+
+    #[test]
+    fn a_closed_view_stays_until_its_last_download_ends() {
+        assert!(!ViewsState::default().drain(A));
+        let (mut inner, all) = reserved(&["one", "two"], Some(A));
+        assert!(inner.drain(A));
+        assert!(inner.finish(&all[0].0, Some(&all[0].1)).2.is_empty());
+        assert_eq!(inner.finish(&all[1].0, Some(&all[1].1)).2, [A]);
+        assert!(inner.downloads.is_empty() && inner.download_views.is_empty());
+    }
+
+    #[test]
+    fn a_view_closed_at_once_frees_only_its_own_downloads() {
+        let (mut inner, all) = reserved(&["one"], Some(A));
+        inner.reserve(&all[0].0, "other".into(), Some("unsloth-browser-b"));
+        assert_eq!(inner.forget_view(A), [PathBuf::from("one")]);
+        assert_eq!(inner.downloads[all[0].0.as_str()], [PathBuf::from("other")]);
+    }
+
+    #[test]
+    fn a_context_menu_download_does_not_hold_its_view() {
+        let (mut inner, _) = reserved(&["image"], None);
+        assert!(!inner.drain(A) && inner.forget_view(A).is_empty());
+        assert_eq!(inner.downloads.len(), 1);
+    }
+
+    #[test]
+    fn a_tab_reopens_beside_the_view_it_closed() {
+        assert_eq!(free_label(A.into(), |_| false), A);
+        let reopened = free_label(A.into(), |label| label == A);
+        assert_eq!(reopened, format!("{A}:2"));
+        assert_eq!(tab_of(&reopened), Some("a"));
+
+        let local = || {
+            let origin = Url::parse("http://localhost:17860/").unwrap().origin();
+            LocalPage {
+                proxy: crate::browser_proxy::LocalProxy::new(origin.clone()).unwrap(),
+                origin,
+                profile: tempfile::tempdir().unwrap(),
+            }
+        };
+        let (mut inner, _) = reserved(&["one"], Some(A));
+        inner.local_pages.insert("a".into(), local());
+        assert!(inner.drain(A) && inner.is_local(A) && !inner.is_local(&reopened));
+        inner.local_pages.insert("a".into(), local());
+        inner.forget_view(A);
+        assert!(inner.is_local(&reopened));
+    }
+
+    #[test]
+    fn linux_downloads_are_handled_per_context_not_per_view() {
+        let source = include_str!("browser_webview.rs").replace("\r\n", "\n");
+        let code = &source[..source.find("#[cfg(test)]\nmod tests").unwrap()];
+        let (before, _) = code.split_once(".on_download(").unwrap();
+        assert!(before.contains("#[cfg(not(target_os = \"linux\"))]\n    let builder = {"));
+        assert!(code.contains("browser_linux::watch_downloads(&webview)"));
+    }
 
     #[cfg(target_os = "macos")]
     #[test]
@@ -3723,6 +3896,15 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(bounds.viewport_width, 5.0);
+        let failed = BrowserEvent::Failed {
+            tab_id: "t1".into(),
+            url: None,
+            error: "offline".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(failed).unwrap(),
+            serde_json::json!({ "kind": "failed", "tabId": "t1", "url": null, "error": "offline" })
+        );
     }
 
     #[test]

@@ -29,18 +29,29 @@ from studio_mcp.outputs import (
 from studio_mcp.tools import WRITES, as_dict, leaf_name, opt_text, route_json
 
 HUB_DATASETS = "/api/hub/datasets"
-# The training upload route's own list; anything else it answers with a 400.
 UPLOAD_EXTS = (".csv", ".json", ".jsonl", ".parquet")
 IMAGE_EXTS = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}
-# The caption route's limit, which sidecars sent with an upload would skip.
+STALE_REF = (
+    "Unsloth Studio does not know the dataset {ref}. A ref lasts until Unsloth Studio restarts: "
+    'call datasets(action="list") for a current one.'
+)
 MAX_CAPTION_CHARS = 2000
-# What one upload_images call holds in memory before it sends; the route's own limit can be gigabytes.
 MAX_IMAGE_UPLOAD_BYTES = 64 * 1024 * 1024
 
 
 def _ref(path: Any) -> Optional[str]:
     from hub.utils.host_paths import cache_reference
     return cache_reference(path) if isinstance(path, str) and path else None
+
+
+async def _dataset_id(caller: Caller, name: str) -> str:
+    if not name.startswith("ref:"):
+        return name
+    listing = as_dict(await route_json("GET", f"{HUB_DATASETS}/local", caller = caller))
+    for row in listing.get("datasets") or []:
+        if isinstance(row, dict) and opt_text(row.get("id")) and name == _ref(row.get("path")):
+            return row["id"]
+    raise ToolError(STALE_REF.format(ref = name))
 
 
 def _upload_file(
@@ -95,7 +106,7 @@ async def datasets(
 ) -> DatasetsResult:
     """Training datasets.
     "list": datasets uploaded to Unsloth Studio and Hugging Face datasets already downloaded.
-    "check_format" (``name``: a Hub repo id or a listed dataset's id): the detected format, columns and a suggested column mapping.
+    "check_format" (``name``: a Hub repo id, or a listed or uploaded dataset's id or ref): the detected format, columns and a suggested column mapping.
     "download" (``repo_id``): start downloading a Hub dataset; "status" (``repo_id``): how that download is going.
     "upload": save a .csv, .json, .jsonl or .parquet file sent as ``data_base64`` with its ``filename``, or ``rows`` as JSONL.
     <<start_training: Put a listed or uploaded dataset's ``ref`` in start_training's config.local_datasets.>>
@@ -153,6 +164,7 @@ async def datasets(
             raise ToolError(
                 "check_format needs name: a Hugging Face dataset id or a listed dataset."
             )
+        name = await _dataset_id(caller, name)
         body = {"dataset_name": name, "is_vlm": is_vlm, "train_split": train_split}
         if subset:
             body["subset"] = subset
@@ -207,11 +219,9 @@ async def _upload_images(
     from utils.upload_limits import get_upload_limit_bytes
 
     budget = min(MAX_IMAGE_UPLOAD_BYTES, get_upload_limit_bytes())
-    # Fresh stems each call: a same-named file in a later upload would replace the earlier one.
     batch, files, total = secrets.token_hex(4), [], 0
     for i, image in enumerate(images):
         data, mime = await resolve_image(caller, image)
-        # Stop before holding more than one call may send, captions included.
         total += len(data) + len(captions[i].encode() if captions else b"")
         if total > budget:
             raise ToolError(

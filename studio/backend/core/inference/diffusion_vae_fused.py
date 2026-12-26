@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Triton GroupNorm/RMS norm for eager VAE decode (NVIDIA CUDA, Triton>=3.3; on ROCm only the layout-preserving RMS
-norm pass, measured archs and VAEs); patches instances never classes; falls back to stock on new exception;
-UNSLOTH_VAE_FUSED=0 off (UNSLOTH_VAE_FUSED_ROCM=0: the ROCm pass only)"""
+"""Triton norm passes for eager VAE decode on NVIDIA CUDA (ROCm: RMS norm only); patches instances, not classes."""
 
 from __future__ import annotations
 
@@ -17,6 +15,7 @@ from typing import Any, Optional
 
 from .rocm_bf16 import is_rocm_torch
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .stop_pacing import StopRequested
 
 VAE_FUSED_ENV = "UNSLOTH_VAE_FUSED"
 DEVICE_SCOPE_ENV = "UNSLOTH_DIFFUSION_TRITON_DEVICE_SCOPE"
@@ -548,9 +547,7 @@ def runtime_ok() -> bool:
     return _triton_version_ok() and _toolchain_ok() and _kernels() is not None
 
 
-# ROCm: only the layout-preserving RMS norm (+ SiLU) pass, only on the archs and VAE classes where it was measured
-# faster at Studio's decode with the output inside the VAE gate. The NVIDIA kernels write channels-last, which MIOpen's
-# convs then run slower than the whole fused saving (gfx1151: decode 2.1-2.7x slower), so they stay off here.
+# ROCm runs only the layout-preserving RMS norm: MIOpen convs are slower on channels-last output.
 ROCM_ENV = "UNSLOTH_VAE_FUSED_ROCM"
 _ROCM_ARCHS = frozenset({"gfx1151"})
 _ROCM_VAES = frozenset({"AutoencoderKLQwenImage21", "AutoencoderKLQwenImage"})
@@ -558,8 +555,7 @@ _ROCM_BLOCK_S = 128
 _ROCM_BLOCK_C = 16
 
 
-# Measured stacks: Triton 3.6 (Linux ROCm 7.13 wheels) and 3.8+ (Windows ROCm 7.14). 3.7.x miscompiles
-# runtime-bounded loops on gfx1151 (triton#11378, fixed in 3.8), so it stays stock.
+# Triton 3.7 miscompiles runtime-bounded loops on gfx1151 (triton#11378, fixed in 3.8).
 _ROCM_TRITON_MEASURED = ((3, 6), (3, 8))
 
 
@@ -599,8 +595,7 @@ def _diffusers_offload_hooked(module: Any) -> bool:
 
 
 def _has_offload_hook(module: Any) -> bool:
-    """An accelerate hook (sequential / leaf offload) or a diffusers offload hook (group / leaf offload) owns a
-    forward slot or the weights' placement under this module: leave it stock."""
+    """Offload hooks own a forward slot or the weights' placement, so such a module stays stock."""
     return any(
         getattr(m, "_hf_hook", None) is not None or _diffusers_offload_hooked(m)
         for m in module.modules()
@@ -619,8 +614,6 @@ def _module_card(module: Any) -> Optional[int]:
 
 
 def rocm_runtime_ok(index: Optional[int] = None) -> bool:
-    """ROCm torch with card ``index`` (default the current one) on a measured arch + a usable Triton, unless
-    UNSLOTH_VAE_FUSED=0 or UNSLOTH_VAE_FUSED_ROCM=0."""
     if fused_vae_disabled() or os.environ.get(ROCM_ENV, "").strip().lower() in _FALSE:
         return False
     try:
@@ -680,8 +673,7 @@ def _rms_nchw_shape_ok(x: Any, norm: Any) -> bool:
         # same dtype and card as x: stock promotes mixed dtypes (bf16 x, fp32 gamma -> fp32 out)
         and norm.gamma.dtype == x.dtype
         and norm.gamma.device == x.device
-        # one affine element per channel, laid out along the channel axis for x's rank: stock broadcasts any other
-        # shape (a shorter gamma, or (C, 1, 1) against a 5D x lands on T), the kernel indexes by channel
+        # The kernel indexes by channel, so affine needs one element per channel; stock broadcasts other shapes.
         and _channel_affine(norm.gamma, x)
         and (
             not isinstance(norm.bias, torch.Tensor)
@@ -699,8 +691,7 @@ def rms_norm_act_nchw(
     norm: Any,
     act: bool = True,
 ) -> Any:
-    """``silu?(norm(x))`` for a channel-first Wan-style RMS norm, output in ``x``'s own contiguous layout.
-    Any other input runs the stock module and is counted (``rocm_rms_stock``), never silently."""
+    """Output keeps x's own contiguous layout; unsupported inputs run the stock module."""
     if not _rms_nchw_fusable(x, norm):
         _count("rocm_rms_stock")
         y = type(norm).forward(norm, x)  # the class forward: this module's own is the patched one
@@ -731,8 +722,7 @@ def rocm_will_install(vae: Any) -> bool:
 
 
 def install_rocm(vae: Any, logger: Any = None) -> int:
-    """Decoder only: each residual block's norm1 / norm2 and the head's norm_out with the SiLU that follows them (the
-    block's own SiLU module, called nowhere else, becomes a pass-through); any other RMS norm without the SiLU."""
+    """Decoder only; a block's SiLU is fused into its norms and becomes a pass-through."""
     torch = _torch()
     if not rocm_will_install(vae):
         return 0
@@ -911,8 +901,7 @@ def group_norm_act(
     in_bias: Any = None,
     on_kernel: Any = None,
 ) -> Any:
-    """``silu?(group_norm(x + in_bias))`` for 3/4/5-D ``x``; channels-last output; 5-D stats span T like nn.GroupNorm.
-    ``on_kernel``: called once the Triton kernels completed for this call (not on a stock fallback)."""
+    """Channels-last output; on_kernel is called once the Triton kernels completed, not on a stock fallback."""
     torch = _torch()
     x, in_bias = _stock_in(x), _stock_in(in_bias)
     if not _gn_fusable(x, norm):
@@ -1029,12 +1018,7 @@ def rms_norm_act(
     reflect_pad: Optional[tuple] = None,
     tail: int = 0,
 ) -> Any:
-    """``cat([cache or zeros] -> front frames, silu?(rms_norm(x + in_bias)))`` along T, one channels-last_3d tensor.
-
-    ``replicate_pad=(ph, pw)``: HunyuanVideo-1.5 replicate padding instead (``cache`` must be None); ``back`` repeats the
-    last frame (LTX-2). ``reflect_pad=(ph, pw)``: LTX-2's reflect spatial halo with the replicated frames.
-    ``zero_pad=(ph, pw)``: the conv's zero halo written here (the conv then runs unpadded). ``tail=n``: also return the
-    last ``n`` frames' interior as a compact tensor (the next chunk's causal cache), ``(out, tail)``."""
+    """zero_pad writes the conv's halo here, so the conv must run unpadded; tail also returns the last n frames."""
     x, in_bias = _stock_in(x), _stock_in(in_bias)
     torch = _torch()
     temporal_rep = replicate_pad is not None or reflect_pad is not None
@@ -1234,10 +1218,7 @@ def causal_conv(
     in_bias: Any = None,
     with_bias: bool = True,
 ) -> tuple:
-    """Wan-lineage causal conv of ``silu?(rms?(x + in_bias))``; returns (out, new_cache).
-
-    ``new_cache`` is a compact copy so the cache never pins the whole input: with the tail lever the norm pass writes
-    it beside the conv input (no second read of the conv input)."""
+    """new_cache is a compact copy, so the cache never pins the whole input."""
     import torch.nn.functional as F
 
     kind = _conv_kind(conv)
@@ -1335,8 +1316,7 @@ def single_head_attention(q: Any, k: Any, v: Any) -> Any:
     kern = _kernels()
     from .diffusion_speed import fp32_out_gemm_scope
 
-    # fp16 accumulation (a consumer-card denoiser speedup) is held off here: cuBLAS refuses the fp32-output QK^T
-    # under it, and the PV GEMM keeps fp32 accumulation over the full key length.
+    # cuBLAS refuses the fp32-output QK^T under fp16 accumulation, so it is held off here.
     with fp32_out_gemm_scope(q.dtype):
         for i in range(0, length, rows):
             scores = torch.bmm(q[:, i : i + rows], kt, out_dtype = torch.float32)
@@ -1516,8 +1496,7 @@ def _is_oom(exc: BaseException) -> bool:
     return "out of memory" in str(exc).lower()
 
 
-# Fused passes read conv weights directly, skipping a layerwise-cast hook (LTX-2.5 low-RAM: bf16 stored, float32 run);
-# the cast runs around the fused call as the hooks would. "0": the fused call sees the stored dtype (stock fallback).
+# Fused passes read conv weights directly, skipping layerwise-cast hooks, so we cast around the call.
 STORAGE_CAST_ENV = "UNSLOTH_VAE_FUSED_STORAGE_CAST"
 
 
@@ -1547,9 +1526,14 @@ def _with_storage_cast(module: Any, fast: Any) -> Any:
     found: list = []
 
     def run(*args, **kwargs):
-        if not found:
+        if found:
+            params = found[0]
+        elif _thread_compiling():
+            # Read, never cached, inside a trace: filling ``found`` fails the trace's guard, and the next call recompiles.
+            params = _storage_cast_params(module)
+        else:
             found.append(_storage_cast_params(module))
-        params = found[0]
+            params = found[0]
         if not params or os.environ.get(STORAGE_CAST_ENV, "").strip().lower() in _FALSE:
             return fast(*args, **kwargs)
         stored = [(p, p.data, compute) for p, storage, compute in params if p.dtype == storage]
@@ -1585,7 +1569,7 @@ def _guard(
         try:
             return fast(*args, **kwargs)
         except Exception as exc:  # noqa: BLE001
-            if isinstance(exc, FusedActivationRead):
+            if isinstance(exc, (FusedActivationRead, StopRequested)):
                 raise
             for a, saved in zip(lists, snap):
                 a[:] = saved
@@ -1654,8 +1638,6 @@ def _fast_resnet2d(block: Any) -> Any:
     return fast
 
 
-# Upsample2D (nearest 2x, then its 3x3 conv) with the 2x map written by the channels-last Triton copy instead of
-# upsample_nearest2d: bit-identical, same peak. ``0`` keeps diffusers' interpolate.
 FUSED_UPSAMPLE_ENV = "UNSLOTH_VAE_FUSED_UPSAMPLE"
 
 
@@ -1774,8 +1756,7 @@ _STRUCTURAL_LAYER = "vae_fused_structural"
 
 
 def _restore_structural_decode(vae: Any) -> None:
-    """Remove the structural calibrator's ``_decode`` layer: exactly what it replaced comes back when it is outermost
-    (an instance-bound override included); under a later layer (the OOM retry) it becomes a pass-through."""
+    """Under a later layer (the OOM retry), the structural layer becomes a pass-through."""
     from . import decode_layers  # noqa: PLC0415
     decode_layers.unwrap(decode_layers.find(vae, "_decode", _STRUCTURAL_LAYER))
 
@@ -1810,8 +1791,7 @@ def uninstall(vae: Any) -> None:
 
 
 _WAN_VAES = frozenset({"AutoencoderKLWan", "AutoencoderKLQwenImage", "AutoencoderKLQwenImage21"})
-# Encoder stays stock: edits / I2V follow their input latents, and fusing it moved Qwen-Image-Edit (0.195 LPIPS)
-# and Wan 2.2 TI2V I2V (0.016 mean) renders against a bit-identical rerun.
+# Edits and I2V follow their input latents, so fusing the encoder shifts their renders.
 _STOCK_ENCODER_VAES = frozenset({"AutoencoderKLQwenImage", "AutoencoderKLWan"})
 
 
@@ -1935,8 +1915,7 @@ def up_nearest2x(
     interleave: bool,
     bias: Any = None,
 ) -> Any:
-    """Channels-last nearest 2x upsample; ``interleave`` also does Wan's time_conv frame interleave; ``bias`` (per
-    input channel) is the producing conv's deferred bias."""
+    """interleave also does Wan's time_conv frame interleave; bias is the producing conv's deferred bias."""
     torch = _torch()
     k = _kernels()
     b, c2, t, h, w = x.shape
@@ -1985,8 +1964,7 @@ def _wan_folded_upsample(
     interleave: bool = False,
     bias: Any = None,
 ) -> Any:
-    """Per-frame ``conv(nearest_2x(x))`` via diffusion_vae_strips' folded ConvTranspose2d. None = use the 2x path; also
-    under torch.compile (the mutable fold cache would add guards) and when autograd needs the detached folded weight."""
+    """None means use the 2x path; the mutable fold cache would add guards under torch.compile."""
     torch = _torch()
     if _thread_compiling():
         return None
@@ -2249,7 +2227,9 @@ def _tile_batch_cap(vae: Any, z: Any) -> int:
     try:
         from .diffusion_memory import user_budget_reserve_bytes
 
-        free, total = _torch().cuda.mem_get_info(z.device)
+        from .rocm_card_room import mem_get_info
+
+        free, total = mem_get_info(z.device)
         free = max(0, int(free) - user_budget_reserve_bytes(z.device, total))
         norm_out = getattr(getattr(vae, "decoder", None), "norm_out", None)
         c_last = int(norm_out.gamma.numel()) if norm_out is not None else 128
@@ -2311,9 +2291,7 @@ def _cat_format(t: Any) -> Any:
 
 
 class _FrameSink:
-    """``torch.cat(frames, dim = 2)`` without every frame and the result alive at once: from the second chunk on, the
-    output is one buffer sized as the first chunk's frames plus the second's for every later chunk (Wan: 1 + 4 per
-    latent frame), and each chunk is copied in as it arrives. A chunk of another size falls back to the cat."""
+    """Avoids holding every frame and the result at once; a chunk of another size falls back to torch.cat."""
 
     def __init__(self, chunks: int) -> None:
         self.chunks = chunks
@@ -2379,11 +2357,7 @@ def _assemble_tiles(
     patch: Optional[int],
     stock_blend: Any = None,
 ) -> Any:
-    """Stock ``tiled_decode``'s blend + crop + ``torch.cat`` of rows and columns + ``[:sample_height, :sample_width]``
-    (+ ``unpatchify``), written into one preallocated output: each tile is blended exactly as stock (the tile above
-    and the tile to the left, both already blended), its crop is copied to its place (unpatchified on the way), and a
-    row's tiles are dropped once the next row has blended against them. Bit-identical; peak is the output plus the
-    tiles still needed instead of the tiles plus the row cat plus the full cat (plus the unpatchify copy)."""
+    """Must match stock tiled_decode bit for bit: blend against the already blended upper and left tiles."""
     torch = _torch()
     p = int(patch) if patch is not None else 1
     first = rows[0][0]
@@ -2483,24 +2457,27 @@ def _wan_batched_tiled_decode(
             del tile
         return frames.result()
 
-    for members in groups.values():
-        s = 0
-        while s < len(members):
-            chunk = members[s : s + cap]
-            try:
-                out = decode_tiles(chunk)
-            except Exception as exc:  # noqa: BLE001
-                if len(chunk) == 1 or not _is_oom(exc):
-                    raise
-                self.clear_cache()
-                torch.cuda.empty_cache()
-                cap = 1
-                continue
-            for n, key in enumerate(chunk):
-                tiles[key] = out[n : n + 1]
-            del out
-            s += len(chunk)
-    self.clear_cache()
+    try:
+        for members in groups.values():
+            s = 0
+            while s < len(members):
+                chunk = members[s : s + cap]
+                try:
+                    out = decode_tiles(chunk)
+                except Exception as exc:  # noqa: BLE001
+                    if len(chunk) == 1 or not _is_oom(exc):
+                        raise
+                    self.clear_cache()
+                    torch.cuda.empty_cache()
+                    cap = 1
+                    continue
+                for n, key in enumerate(chunk):
+                    tiles[key] = out[n : n + 1]
+                del out
+                s += len(chunk)
+    finally:
+        # also on an error: the resident VAE would hold the causal cache until the next decode
+        self.clear_cache()
     rows = [[tiles.pop((i, j)) for j in cols_j] for i in rows_i]
     dec = _assemble_tiles(
         rows, blend_h, blend_w, out_sh, out_sw, sample_height, sample_width, patch
@@ -2513,8 +2490,6 @@ def _wan_batched_tiled_decode(
 
 
 def wan_pair_decode_ok(vae: Any) -> bool:
-    """Whether ``vae`` decodes with diffusers' own ``AutoencoderKLWan._decode`` loop (one latent frame per decoder
-    call), which :func:`wan_paired_decode` reproduces two latent frames at a time."""
     try:
         from diffusers.models.autoencoders.autoencoder_kl_wan import AutoencoderKLWan
     except Exception:  # noqa: BLE001
@@ -2534,11 +2509,16 @@ def wan_paired_decode(
     return_dict: bool = True,
     frames_per_call: int = 2,
 ) -> Any:
-    """Stock ``AutoencoderKLWan._decode`` (untiled) with ``frames_per_call`` latent frames per decoder call after the
-    first. The first call stays one frame (the temporal upsamplers mark their first call and skip its time conv); each
-    causal conv's cache is the last two frames of its padded input, which is the same tensor whether those frames
-    arrived in one call or two, so every output frame matches the one-frame loop (same math; only the conv shapes
-    differ). Output frames are copied into one buffer as they arrive; unpatchify and clamp as stock."""
+    """:func:`_wan_paired_decode`; any error drops the causal cache, which the resident VAE would hold (GiBs) otherwise."""
+    try:
+        return _wan_paired_decode(vae, z, return_dict, frames_per_call)
+    except BaseException:
+        _clear_decoder_cache(vae)
+        raise
+
+
+def _wan_paired_decode(vae: Any, z: Any, return_dict: bool, frames_per_call: int) -> Any:
+    """The first call stays one frame: the temporal upsamplers mark their first call and skip its time conv."""
     torch = _torch()
     from diffusers.models.autoencoders.vae import DecoderOutput
 
@@ -2640,6 +2620,8 @@ def install_wan_tile_batch(vae: Any, logger: Any = None) -> bool:
             return stock(z, return_dict = return_dict)
         try:
             return _wan_batched_tiled_decode(vae, z, return_dict, clamp)
+        except StopRequested:
+            raise
         except Exception as exc:  # noqa: BLE001
             if _is_oom(exc):
                 raise
@@ -2925,6 +2907,11 @@ def _ltx_conv_frames(
         if kt == 1
         else None
     )
+    if out is None and kt == 3:
+        from .diffusion_vae_winograd import ltx2_conv
+        out = ltx2_conv(inner, y, bias, conv_pad, norm is not None and act)
+        if out is not None:
+            _count("ltx2_winograd")
     if out is None:
         out = F.conv3d(y, inner.weight, bias, inner.stride, conv_pad, inner.dilation)
     return out
@@ -3115,7 +3102,13 @@ def _fast_ltx_upsampler(up: Any) -> Any:
         x = hidden_states
         b, _, t, height, width = (int(v) for v in x.shape)
         step = ltx_chunk_frames(x, up.conv.kernel_size[0])
-        if step >= t:
+        # The chunks read the child conv's weights directly, so a hooked child needs the stock call.
+        if (
+            step >= t
+            or _global_module_hooks()
+            or _has_user_hooks(up.conv)
+            or _has_user_hooks(up.conv.conv)
+        ):
             return _stock_forward(up)(x, causal = causal)
         s0, s1, s2 = up.stride
         out = None
@@ -3354,8 +3347,6 @@ SUPPORTED_VAES = frozenset(
 
 
 def will_install(vae: Any) -> bool:
-    """Whether :func:`install` would engage on ``vae`` here (class covered or matched by structure, NVIDIA CUDA,
-    usable Triton, not disabled)."""
     return (
         vae is not None
         and (
@@ -3375,10 +3366,7 @@ def install(
     level: str = "fused",
     encoder: bool = True,
 ) -> int:
-    """Install every fused path that applies to ``vae``'s class. Returns the number of patched modules.
-
-    ``encoder=False`` patches the decoder only, for a family whose denoising attends to the encoded conditioning clip at
-    every step, which amplifies the fused passes' rounding into a different sample (video_families.vae_fused_encoder)."""
+    """encoder=False is for families whose denoising amplifies the fused encoder's rounding."""
     if rocm_will_install(vae):
         return install_rocm(vae, logger)
     if vae is None or not will_install(vae):
@@ -3433,17 +3421,11 @@ def _install(
     return 0
 
 
-# Structural path for unmeasured VAEs: a GroupNorm pairs with SiLU only if every output fed an nn.SiLU (hook trace of
-# one tiny decode); the fused decode must match stock within tolerance or the patch is removed.
-# Kill switch ``UNSLOTH_VAE_FUSED_STRUCTURAL=0``.
+# GroupNorm fuses with SiLU only if every output fed an nn.SiLU in a traced decode.
 STRUCTURAL_ENV = "UNSLOTH_VAE_FUSED_STRUCTURAL"
-# Calibration crop sized for the kernels: 16 latents keeps every spatial extent a multiple of 16,
-# the same Triton specialisations a full decode uses; an 8-latent crop added Triton compiles that a
-# full decode would not.
+# 16 latents reuse the full decode's Triton specialisations; 8 latents would add compiles.
 _PROBE_LATENTS = 16
 _PROBE_FRAMES = 2
-# Calibration verdicts are kept on disk per (class, config, decoder layout, torch, triton, device capability), so a
-# later process skips the trace and the checks. Off: UNSLOTH_VAE_FUSED_STRUCTURAL_CACHE=0.
 STRUCTURAL_CACHE_ENV = "UNSLOTH_VAE_FUSED_STRUCTURAL_CACHE"
 _STRUCTURAL_CACHE_VERSION = 3
 _PROBE_MAX_ABS = 0.125
@@ -3543,9 +3525,7 @@ _FINGERPRINT_ELEMS = 64
 
 
 def _decoder_fingerprint(decoder: Any) -> Optional[str]:
-    """The checkpoint's identity, cheaply: every decoder tensor's name, shape and dtype, plus its first
-    ``_FINGERPRINT_ELEMS`` values (one device-to-host copy). Another checkpoint of the same config (a fine-tune, a
-    different dtype) is another fingerprint. None when the values cannot be read (meta / offloaded weights)."""
+    """Hashes leading values too, so a fine-tune of the same config gets its own fingerprint."""
     import hashlib
 
     torch = _torch()
@@ -3572,9 +3552,7 @@ def _decoder_fingerprint(decoder: Any) -> Optional[str]:
 
 
 def structural_cache_key(vae: Any, norms: list, silus: list, device: Any) -> Optional[str]:
-    """Key of a calibration verdict: everything the pairing and the kernels' numerics depend on. Any change (another
-    class, config, decoder layout, checkpoint weights or dtype, hooks, torch, triton or device capability) is a new
-    key, so it is traced and checked again. None (no cache) when the weights' identity cannot be read."""
+    """Must cover everything the pairing and kernel numerics depend on; None disables the cache."""
     import hashlib
 
     torch = _torch()
@@ -3680,16 +3658,13 @@ _META_FUNCS = frozenset((
 ))  # fmt: skip
 
 
-# The reader callback of the structural trace is per thread, and traces run one at a time (once per VAE per process):
-# two first decodes on two threads can neither clear nor overwrite each other's callback.
+# Per-thread callback and one trace at a time, so concurrent first decodes cannot clobber each other.
 _TRACE_LOCAL = threading.local()
 _TRACE_LOCK = threading.RLock()
 
 
 def _tracked_tensor_class() -> Any:
-    """A tensor subclass marking a norm's output: every torch function that touches it reports in, and its results
-    come back as plain tensors, so only the direct readers of a norm output are seen (cheap: no per-op hook on the
-    rest of the decoder)."""
+    """Marks a norm's output so every direct reader is seen; results come back as plain tensors."""
     torch = _torch()
     cls = globals().get("_TrackedCls")
     if cls is not None:
@@ -3720,13 +3695,7 @@ def _tracked_tensor_class() -> Any:
 
 
 def _trace_group_norm_silu(norms: list, silus: list, run: Any) -> tuple:
-    """(calls per norm, outputs of each norm consumed ONLY by an nn.SiLU, run output, info) over one ``run()``.
-
-    A norm's output counts as consumed by the SiLU only when the trace proves the SiLU is its sole reader: the output
-    is marked (a tensor subclass), every torch function reading it (a view, an in-place update, a residual add) is
-    recorded, and any such read outside the SiLU call marks it shared. ``info["shared"]``: per norm, reads elsewhere.
-    Norms or SiLUs carrying hooks of their own, global module hooks, or no subclass support: nothing counts as
-    exclusively consumed."""
+    """A norm output counts as consumed only when the trace proves the SiLU is its sole reader."""
     n = len(norms)
     calls, consumed, shared = [0] * n, [0] * n, [0] * n
     produced: dict = {}
@@ -3796,8 +3765,7 @@ def _trace_group_norm_silu(norms: list, silus: list, run: Any) -> tuple:
 
 
 def _site_hooks(norms: list, paired: list) -> tuple:
-    """Forward hooks comparing each fused site with stock on the input it is given, during the crop decode itself
-    (one pass: no extra kernel specialisations). Returns (handles, worst) where worst is [max abs, mean abs, sites]."""
+    """Returns (handles, worst), where worst is [max abs, mean abs, sites]."""
     torch = _torch()
     worst = [0.0, 0.0, 0]
     handles = []
@@ -3842,20 +3810,11 @@ def _is_meta_read(func: Any) -> bool:
 
 
 class FusedActivationRead(RuntimeError):
-    """A fused GroupNorm+SiLU output was read by something other than its paired SiLU. It holds only the activated
-    values: the stock GroupNorm value such a reader needs was never materialised, and recomputing it later from the
-    norm's input is not exact (the decoder may have written to that input in place since, and inference tensors,
-    which Studio renders with, keep no version counter to tell). So that decode stops here; the structural decode
-    layer turns activation fusion off for this VAE (GroupNorm stays fused), records that, and decodes again."""
+    """Stock GroupNorm values cannot be recomputed exactly later: the decoder may have overwritten the input."""
 
 
 def _fused_act_class() -> Any:
-    """The output of a fused GroupNorm+SiLU: it holds the ACTIVATED values, which only the SiLU module(s) the trace
-    paired with it may read (once: the first consumes the mark). Any other read of the values (a residual, another
-    norm, a view, an in-place write, a raw pointer, a SiLU after the mark was consumed), whatever the shape or
-    dataflow of the decode that does it, raises FusedActivationRead: the decode is redone without activation fusion,
-    so a wrong value is never returned and nothing aliases the norm's (mutable) input. After an in-place paired SiLU
-    the storage IS the stock tensor's (silu_ overwrote it), so reads then see it as a plain tensor."""
+    """Holds activated values that only the paired SiLU may read, once; other reads raise FusedActivationRead."""
     cls = globals().get("_FusedActCls")
     if cls is not None:
         return cls
@@ -3917,17 +3876,13 @@ def _fast_gn_maybe_act(
     state: Any,
     silus: Any = None,
 ) -> Any:
-    """The fused GroupNorm(+SiLU) forward. A fused activation's output is a _FusedAct bound to exactly the SiLU
-    module(s) the trace saw consume it (``silus``; None: any one SiLU): the first of those to read it gets the
-    activated values and consumes the mark; every other reader gets the stock GroupNorm output. Under torch.compile
-    (no tensor subclass in the graph) the activation is left to the SiLU, which inductor fuses itself."""
+    """silus=None lets any one SiLU read the fused output; under torch.compile the activation is left to the SiLU."""
     token = "any" if silus is None else frozenset(id(m) for m in silus)
     fused_cls = _fused_act_class() if act else None
     torch = _torch()
 
     def fast(x: Any) -> Any:
-        # any patched norm (fused activation or GroupNorm only) reading a fused output reads its stock value: the
-        # kernel reads raw memory
+        # The kernel reads raw memory, bypassing the tensor subclass, so _stock_in must run first.
         x = _stock_in(x)
         fuse = act and not _compiling()
         ran: list = []
@@ -3975,8 +3930,7 @@ def _structural_patch(
     logger: Any,
     consumers: Optional[list] = None,
 ) -> int:
-    """``consumers``: per norm, the indices into ``silus`` of the SiLU module(s) the trace saw read its output; only
-    those SiLUs consume its fused-activation mark (None: any SiLU, once)."""
+    """consumers: per norm, the indices into silus that read its output; None means any SiLU, once."""
     n = 0
     patched_silus: list = []
     for i, (norm, act) in enumerate(zip(norms, paired)):
@@ -4014,8 +3968,7 @@ def _structural_unpatch(
 
 
 def _restore_contiguous_layout(vae: Any) -> int:
-    """Undo the channels_last(_3d) relayout the speed layer applied because fusion was planned: without the fused
-    passes that layout decodes slower. Only the conv weights it recorded are touched."""
+    """Without the fused passes, the channels_last layout decodes slower."""
     modules = vae.__dict__.pop("_unsloth_channels_last_modules", None) or ()
     n = 0
     for module in modules:
@@ -4037,8 +3990,7 @@ def _clear_decoder_cache(vae: Any) -> None:
 
 
 def install_structural(vae: Any, logger: Any = None) -> int:
-    """Arm the dataflow-matched fused GroupNorm(+SiLU) path on ``vae``'s decoder; it is calibrated (paired, checked
-    against stock) on the first CUDA decode and removed if the check fails. Returns the plain GroupNorm count."""
+    """Calibrated against stock on the first CUDA decode and removed if the check fails."""
     if not structural_candidate(vae) or not runtime_ok():
         return 0
     if getattr(vae, "_unsloth_vae_structural", None) is not None:
@@ -4172,8 +4124,7 @@ def install_structural(vae: Any, logger: Any = None) -> int:
             return inner(z, *args, **kwargs)
 
     def _activation_fusion_off() -> None:
-        """A fused activation was read out of turn at this decode's shape / dataflow: from now on (and in later
-        processes: the cached verdict is downgraded) this VAE fuses GroupNorm only and every SiLU runs stock."""
+        """Also downgrades the cached verdict, so later processes fuse GroupNorm only."""
         with _TRACE_LOCK:
             if not any(state.paired or ()):
                 return

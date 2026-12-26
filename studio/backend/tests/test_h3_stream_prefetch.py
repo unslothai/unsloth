@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""H3's streamed denoiser must use the event-fenced prefetch, or every group syncs the host."""
-
 from __future__ import annotations
 
 import copy
@@ -83,9 +81,6 @@ class _Block(torch.nn.Module):
 
 
 class _DiT(torch.nn.Module):
-    """H3's layout: top-level embedders / output and ``transformer_blocks``; the top-level group is about twice a
-    block, like H3's 0.8 GB top-level group against 0.39 GB blocks."""
-
     def __init__(
         self,
         width = 1024,
@@ -113,7 +108,6 @@ def _h3_streamed(
     pin_top = True,
     unpinned = False,
 ):
-    """What the H3 load does at a capped tier: stream groups with record_stream, pinned top group, prefetch."""
     import inspect
 
     from diffusers.hooks import apply_group_offloading
@@ -146,7 +140,6 @@ def _h3_streamed(
 
 
 def _count_late_copies(pf):
-    """Count block copies issued after their predecessor block was offloaded (serialized behind its compute)."""
     late = {"n": 0, "offloaded": set()}
     issue, offload, begin = pf._issue, pf.offload, pf.begin
 
@@ -221,7 +214,6 @@ def test_streamed_h3_forward_has_no_host_sync_and_is_bit_identical(resident, mon
 
 
 def test_streamed_h3_forward_under_inference_mode(monkeypatch):
-    """The inference_mode wrappers stream_prequantized_module installs are lifted and re-applied around the prefetch."""
     _cuda()
     from core.inference.diffusion_offload_prefetch import module_prefetcher
 
@@ -267,7 +259,6 @@ def test_refit_between_requests_stays_bit_identical(monkeypatch):
 
 
 def test_without_the_prefetch_every_streamed_group_waits_on_the_host(monkeypatch):
-    """Control: the H3 layout as main builds it synchronizes the host for every streamed group."""
     _cuda()
     torch.manual_seed(0)
     net = _DiT().eval()
@@ -281,7 +272,6 @@ def test_without_the_prefetch_every_streamed_group_waits_on_the_host(monkeypatch
 
 
 def test_top_pin_kill_switch_keeps_diffusers_top_group(monkeypatch):
-    """UNSLOTH_H3_TOP_GROUP_PIN=0: the generic top-group adoption must not pin it behind the H3 switch's back."""
     _cuda()
     from core.inference.diffusion_offload_prefetch import module_prefetcher
 
@@ -315,8 +305,7 @@ def test_top_pin_kill_switch_keeps_diffusers_top_group(monkeypatch):
 
 
 def test_capped_pinned_host_prefetches_one_ahead(monkeypatch):
-    """Windows / WSL2 pin each in-flight group on the fly under a ~1 GiB cap: one ahead, as diffusers holds. Their
-    streamed blocks have unpinned host copies, which elsewhere keep diffusers' onload."""
+    """Windows / WSL2 pin in-flight groups on the fly under a ~1 GiB cap, so prefetch one ahead."""
     _cuda()
     import core.inference.diffusion_memory as dm
     from core.inference.diffusion_offload_prefetch import module_prefetcher
@@ -328,8 +317,7 @@ def test_capped_pinned_host_prefetches_one_ahead(monkeypatch):
 
 
 def test_unpinned_streamed_blocks_keep_diffusers_onload(monkeypatch):
-    """A host whose pin budget refused the denoiser streams it from unpinned copies; the prefetcher would pin a fresh
-    copy of every streamed tensor per onload, so diffusers' own onload keeps them."""
+    """The prefetcher would pin a fresh copy of every unpinned streamed tensor on each onload."""
     _cuda()
     import core.inference.diffusion_memory as dm
     from core.inference.diffusion_offload_prefetch import module_prefetcher

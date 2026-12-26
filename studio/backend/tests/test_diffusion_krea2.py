@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unit tests for the Krea 2 per-component pipeline loader (CPU-only, no network)."""
-
 from __future__ import annotations
 
 import errno
@@ -114,7 +112,7 @@ def test_load_model_index_wraps_unreadable_local_file(monkeypatch, tmp_path):
 
 
 def test_load_model_index_wraps_a_nesting_bomb(monkeypatch, tmp_path):
-    # Faulted directly: max JSON depth is not portable (3.14 parses what 3.10-3.13 reject).
+    # Faulted directly: max JSON depth is not portable across Python versions.
     (tmp_path / "model_index.json").write_text('{"a": 1}', encoding = "utf-8")
     monkeypatch.setattr(
         json, "loads", lambda *args, **kwargs: (_ for _ in ()).throw(RecursionError("too deep"))
@@ -198,7 +196,7 @@ def test_load_krea2_pipeline_threads_init_config(monkeypatch, tmp_path):
 
     pipe = load_krea2_pipeline(str(tmp_path), "bf16")
 
-    # Turbo's fixed-mu schedule rides on is_distilled; a dropped kwarg silently degrades output.
+    # Turbo's fixed-mu schedule needs is_distilled; dropping it silently degrades output.
     assert captured["pipeline"]["is_distilled"] is True
     assert captured["pipeline"]["patch_size"] == 2
     assert captured["pipeline"]["text_encoder_select_layers"] == [2, 5, 8]
@@ -209,8 +207,6 @@ def test_load_krea2_pipeline_threads_init_config(monkeypatch, tmp_path):
 
 
 def test_a_corrupt_index_is_rejected_before_any_component_is_built(monkeypatch, tmp_path):
-    """A few KB against the ~35 GB it configures, so it is read first. Read last, a clear message
-    still costs a full load to reach, which is most of what the opaque traceback cost."""
     (tmp_path / "model_index.json").write_text('{"_class_name": "Krea2Pipe', encoding = "utf-8")
 
     built: list = []
@@ -268,7 +264,6 @@ def test_krea2_family_wiring():
 
     fam = detect_family("krea/Krea-2-Turbo")
     assert fam is not None and fam.name == KREA2_FAMILY_NAME
-    # Both vendor repos are non-GGUF allowlisted (Turbo for inference, Raw for training).
     assert _is_trusted_diffusion_repo("krea/Krea-2-Turbo")
     assert _is_trusted_diffusion_repo("krea/Krea-2-Raw")
     assert family_sd_cpp_supported(fam)
@@ -276,7 +271,6 @@ def test_krea2_family_wiring():
     assert "time_embed" in exclude_tokens_for_scheme(TQ_INT8)
     # Adapters train on Raw but run on Turbo.
     assert fam.deploy_base_repo == "krea/Krea-2-Turbo"
-    # Raw's more specific key must beat "krea".
     assert default_generation_params("krea/Krea-2-Turbo") == (8, 0.0)
     assert default_generation_params("krea/Krea-2-Raw") == (52, 3.5)
 
@@ -316,7 +310,7 @@ def test_krea2_spec_registered_with_authors_targets():
 
 
 def test_krea2_collate_and_forward_roundtrip():
-    # spec.forward imports Krea2Pipeline, so this needs a real diffusers install; CI has none.
+    # spec.forward imports Krea2Pipeline, so this needs real diffusers.
     pytest.importorskip("diffusers")
     import torch
     from core.training.diffusion_dit_trainer import _SPECS
@@ -328,7 +322,6 @@ def test_krea2_collate_and_forward_roundtrip():
     ]
     pe_b, mask_b = spec.collate(entries, "cpu", torch.float32)
     assert pe_b.shape == (2, 8, 12, 16)
-    # Nothing padded: no mask, so attention runs unmasked.
     assert mask_b is None
 
     captured = {}
@@ -336,7 +329,7 @@ def test_krea2_collate_and_forward_roundtrip():
     class _FakeTransformer:
         def __call__(self, **kwargs):
             captured.update(kwargs)
-            # Echo the packed sequence: unpack(pack(x)) == x proves the packing mirrors Krea2Pipeline.
+            # Echoing the input: unpack(pack(x)) == x proves packing mirrors Krea2Pipeline.
             return (kwargs["hidden_states"],)
 
     noisy = torch.randn(2, 16, 1, 8, 8)

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Coalescing review fixes: per-account resources, Stop, previews, compiled shapes, partial failures, FIFO
-follow-ups, recipes and per-family prompt grouping."""
-
 from __future__ import annotations
 
 import asyncio
@@ -31,10 +28,9 @@ from utils.account_context import current_account_id  # noqa: E402
 
 
 def _real_plan(backend, family):
-    """Bind the real engine's coalesce_plan onto the fake, over a stand-in load state."""
     from core.inference.diffusion import DiffusionBackend
 
-    # A load streaming its denoiser from host: only those coalesce across requests.
+    # Only loads streaming the denoiser from host coalesce across requests.
     backend._state = types.SimpleNamespace(
         family = family,
         pipe = _clip_pipe(),
@@ -88,7 +84,7 @@ def test_the_engine_plan_marks_loras_and_owned_embeddings_private(monkeypatch):
     from core.inference.diffusion import DiffusionBackend
 
     engine = DiffusionBackend()
-    assert engine.coalesce_plan("a fox", False) is None  # nothing loaded
+    assert engine.coalesce_plan("a fox", False) is None
     engine._state = types.SimpleNamespace(
         family = types.SimpleNamespace(name = "z-image"), pipe = None, speed_optims = ()
     )
@@ -115,8 +111,6 @@ def _words(text, **_kwargs):
 
 
 class _ClipWords:
-    """A CLIP-shaped tokenizer: one id per word, a comma id, bos / eos."""
-
     bos_token_id, eos_token_id, pad_token_id = 0, 1, None
 
     def get_vocab(self):
@@ -148,15 +142,13 @@ def test_minimax_h3_image_never_batches():
 
 
 def test_moss_image_never_batches():
-    """Without a load that runs layer-major on a card with a measured verdict, MOSS renders alone."""
     from core.inference.diffusion import coalesce_prompt_key
-
     family = types.SimpleNamespace(name = "moss-image")
     assert coalesce_prompt_key(family, None, "a fox") is None
 
 
 def test_moss_image_renders_alone_when_its_module_cannot_import(monkeypatch):
-    """coalesce_prompt_key never raises when the MOSS module (diffusers at import) is unavailable."""
+    """The MOSS module imports diffusers and may be unavailable."""
     import sys
 
     from core.inference.diffusion import coalesce_prompt_key
@@ -169,7 +161,6 @@ def test_moss_image_renders_alone_when_its_module_cannot_import(monkeypatch):
 
 
 def test_qwen_image_21_never_batches():
-    """A batch gains about 3% (A100, INT8) while a member lands about 35 dB from its solo render."""
     from core.inference.diffusion import coalesce_prompt_key
 
     family = types.SimpleNamespace(name = "qwen-image-2.1")
@@ -403,7 +394,6 @@ def test_a_batch_keeps_the_longest_arrival_prefix_that_fits(monkeypatch):
 
 
 def _queue_members(specs, run_batch, **extra):
-    """Starts one request per (prompt, n) behind a running render, frees it, returns each result."""
     rendering = {"on": True}
 
     async def run():
@@ -477,7 +467,7 @@ def test_one_members_value_error_never_fails_the_others():
         splittable = lambda exc: isinstance(exc, ValueError),
     )
     assert calls == [["a", "bad", "c", "d"], ["a", "bad"], ["c", "d"]]
-    # c and d keep a shared call; a and the bad request render alone, so only the bad one sees its error.
+    # c and d keep a shared call; a and bad render alone, so only bad sees its error.
     assert [r["images"] if r else None for r in results] == [None, None, ["c"], ["d"]]
 
 
@@ -526,7 +516,6 @@ def test_the_route_keeps_finished_images_from_a_failed_call(studio):
 
 
 def _wait_until(predicate, polls = 1000):
-    """Poll until predicate holds, failing after a fixed number of 5 ms waits (no clock comparison)."""
     for _ in range(polls):
         if predicate():
             return
@@ -535,7 +524,6 @@ def _wait_until(predicate, polls = 1000):
 
 
 def _hold_slot(engine):
-    """A render holding the slot in a thread until the returned Event is set."""
     held, release = threading.Event(), threading.Event()
 
     def run():
@@ -563,7 +551,7 @@ def _queued_render(
 
     import contextvars
 
-    # Like the image executor: the thread runs in a copy of the caller's context, reserved turn included.
+    # Like the image executor, the thread copies the caller's context, reserved turn included.
     thread = threading.Thread(target = contextvars.copy_context().run, args = (run,), daemon = True)
     thread.start()
     return thread
@@ -575,7 +563,7 @@ def test_a_batch_keeps_the_place_in_line_it_took_when_it_opened():
     engine = DiffusionBackend()
     served: list = []
     release = _hold_slot(engine)
-    turn = engine.reserve_slot_turn()  # the batch opens behind the running render
+    turn = engine.reserve_slot_turn()
     later = _queued_render(engine, served, "arrived later")
     _wait_until(lambda: len(engine._slot_turns) == 2)
     assert not engine.slot_turn_ready(turn)
@@ -697,7 +685,7 @@ def test_a_coalesced_call_is_always_pinned_to_the_model_its_settings_were_read_f
     from core.inference.diffusion_families import load_identity
 
     app, backend, _saved = studio
-    # Every field explicit and no adapters: the route itself pins no load for this request.
+    # No adapters and every field explicit, so the route itself pins no load.
     posts = [
         ("/api/inference/images/generate", "alice", _create("a fox", loras = [])),
         ("/api/inference/images/generate", "bob", _create("a cat", loras = [])),
@@ -715,7 +703,7 @@ def test_sdxl_groups_by_the_chunks_the_weighted_encode_actually_builds():
 
     family = types.SimpleNamespace(name = "sdxl", textual_inversion = "sdxl")
     pipe = _clip_pipe(tokenizer_2 = _ClipWords(), text_encoder_2 = object())
-    # Same raw token count and both weighted, but BREAK closes a chunk: two conditioning chunks against one.
+    # BREAK closes a chunk, so equal token counts still make two conditioning chunks against one.
     assert coalesce_prompt_key(family, pipe, "a BREAK cat") != coalesce_prompt_key(
         family, pipe, "a (cat)"
     )
@@ -761,8 +749,6 @@ def test_a_random_subseed_variation_request_never_joins_a_batch(studio):
 
 
 class _SlotBackend(_Backend):
-    """The fake engine over the real engine's slot line, so queued renders block in ``_generation_slot``."""
-
     def __init__(self):
         from core.inference.diffusion import DiffusionBackend
 
@@ -833,7 +819,7 @@ def test_a_reserved_batch_runs_even_when_queued_requests_hold_every_generate_wor
         responses = asyncio.run(run())
     finally:
         release.set()
-        # Unstick any waiter a failing run left behind the reserved turn.
+        # Unstick waiters a failing run left behind the reserved turn.
         with engine._slot_turn_changed:
             engine._slot_turns.clear()
             engine._slot_turn_changed.notify_all()
@@ -846,8 +832,7 @@ def test_a_reserved_batch_runs_even_when_queued_requests_hold_every_generate_wor
 
 
 def test_an_unclaimed_reservation_cannot_stall_waiters_that_hold_every_worker():
-    """The recheck's schedule: one pool runs everything, and both of its workers wait behind a reservation whose
-    owner then has no worker. The waiters step past the idle reservation and the queue drains."""
+    """Waiters holding every worker must step past an idle reservation whose owner has no worker."""
     from concurrent.futures import ThreadPoolExecutor
 
     from core.inference.diffusion import DiffusionBackend, reserved_slot_turn
@@ -894,7 +879,6 @@ def test_sdxl_keys_break_prompts_apart_in_both_tokenizers():
     assert coalesce_prompt_key(family, pipe, "(red) BREAK blue") != coalesce_prompt_key(
         family, pipe, "(red) blue"
     )
-    # A pipe with a tokenizer but no encoder to count for never batches.
     tokenizer_only = types.SimpleNamespace(tokenizer = _ClipWords())
     assert coalesce_prompt_key(family, tokenizer_only, "(red) blue") is None
 
@@ -918,7 +902,7 @@ def test_failure_recovery_renders_only_admitted_sizes():
         fits = lambda size: size == 4,
         splittable = lambda exc: isinstance(exc, ValueError),
     )
-    # The halves (size 2) are not admitted: every member falls back to rendering alone.
+    # The halves (size 2) are not admitted, so every member renders alone.
     assert attempts == [4]
     assert results == [None, None, None, None]
 
@@ -954,8 +938,7 @@ def test_the_status_model_carries_request_batching():
 
 
 def test_a_leader_stop_acknowledged_after_the_engine_finished_returns_no_images(studio):
-    """A Stop landing after the engine's last cancel check, while the leader is still a registered waiter, is
-    answered as cancelled; the leader must then hand back no images, like its members."""
+    """A Stop after the engine's last cancel check must still leave the leader with no images."""
     import contextlib
 
     app, backend, saved = studio

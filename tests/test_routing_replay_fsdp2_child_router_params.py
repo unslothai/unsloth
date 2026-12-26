@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Routing replay priming under native FSDP2 gathers DTensor parameters of the router's child modules too.
-Gemma 4's router projects through router.proj; with that weight left as a DTensor shard, priming raised
-"mixed torch.Tensor and DTensor" and the router lost its replay hook. CPU only, one-rank gloo mesh."""
+"""Native FSDP2 priming must also gather DTensor params of the router's child modules."""
 
 import types
 import warnings
@@ -26,7 +24,7 @@ HIDDEN, EXPERTS, TOP_K, LAYERS = 16, 8, 2, 2
 
 
 class Gemma4TextRouter(torch.nn.Module):
-    """transformers Gemma4TextRouter (norm without scale, proj, fp32 softmax, top-k, renorm, per_expert_scale)."""
+    """Copy of transformers' Gemma4TextRouter."""
 
     def __init__(self):
         super().__init__()
@@ -107,7 +105,6 @@ def test_sharded_gemma4_router_keeps_its_replay_hook(mesh):
     for layer in model.model.layers:
         assert layer.router._forward_hooks, "the sharded router lost its replay hook"
         assert layer.router._unsloth_replay_formula == "probs_renorm"
-    # The shards are put back after priming.
     names = {id(s): n for m in model.modules() for n, s in m._parameters.items()}
     for owner, shard in shards:
         assert any(p is shard for p in owner._parameters.values()), names.get(id(shard))

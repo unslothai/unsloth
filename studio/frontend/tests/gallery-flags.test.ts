@@ -16,6 +16,7 @@ import {
   newRecordProbeBaseline,
   nextSelectedId,
   pinnedOrder,
+  recoveredGalleryItems,
   removeGalleryItem,
   restorePinOrder,
   scopedMoveAfterId,
@@ -531,4 +532,13 @@ test("a scoped move with no hidden rows sends the view's own neighbour", () => {
   const shelf = [row("s1", "s", true), row("s2", "s"), row("s3", "s")];
   assert.equal(scopedMoveAfterId(shelf, onPage("s"), "s3", null), null);
   assert.equal(scopedMoveAfterId(shelf, onPage("s"), "s3", "s1"), "s1");
+});
+
+test("an all-pinned partial window can recover a new pin after activity proves submission", () => {
+  const pins = [{ id: "before", pinned: true, created_at: 10 }];
+  const baseline = newRecordProbeBaseline(pins, true, new Set(["before"]));
+  assert.equal(baseline.canJudgeUnpinned, false);
+  const fresh = { id: "fresh", pinned: true, created_at: 15 };
+  const older = { id: "older", pinned: true, created_at: 5 };
+  assert.deepEqual(recoveredGalleryItems(baseline, [fresh, ...pins, older]), [fresh]);
 });

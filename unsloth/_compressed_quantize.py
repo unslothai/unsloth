@@ -1,25 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-"""Standalone llm-compressor runner for Unsloth's FP8/FP4 export.
-
-Launched as a subprocess by file path (not `python -m`) so the Unsloth package, which patches
-transformers attention, is not imported here; llm-compressor needs an unpatched forward for
-calibration (e.g. NVFP4). Reads a merged 16bit checkpoint, writes a compressed-tensors one.
-"""
+"""Run by file path: importing unsloth patches attention, and llm-compressor needs an unpatched forward."""
 
 import argparse
 import glob
 import json
 import os
+import re
 import sys
+
+# As a script, sys.path[0] is unsloth/: transformers >= 5.25 would import our kernels folder as `kernels`.
+if sys.path and os.path.realpath(sys.path[0]) in (
+    os.path.dirname(os.path.realpath(__file__)),
+    os.path.realpath(os.path.dirname(__file__)),
+):
+    del sys.path[0]
+
+
+# Exit code: the export does not fit on the card, start it again with --cpu.
+NO_ROOM_ON_THE_CARD = 86
 
 
 def _is_moe(config):
@@ -51,8 +50,7 @@ def _has_mtp(config):
 
 
 def compressed_ignore_patterns(config):
-    """Unquantized modules; stdlib-only, run by file path so save.py shares them. A re: prefix is
-    re.match on qualified name, else exact or parent class (compressed-tensors is_match)."""
+    """A re: prefix is re.match on the qualified name, else an exact name or parent class."""
     ignore = ["lm_head"]
     # Skip what RedHatAI/NVIDIA skip for Qwen3.5 / Qwen3-Next: shapes not divisible by group_size.
     ignore += ["re:.*\\.linear_attn\\..*", "re:.*\\.visual\\..*", "re:.*mtp.*"]
@@ -61,7 +59,58 @@ def compressed_ignore_patterns(config):
     return ignore
 
 
+def _ignored_layers(config, model, scheme):
+    """`compressed_ignore_patterns` and the layers whose rows do not divide into the groups of `scheme`, for which
+    llm-compressor would refuse the whole export: Muse Glimmer's 1176 pixels a patch."""
+    import torch
+
+    ignore = compressed_ignore_patterns(config)
+    try:
+        from compressed_tensors.quantization import preset_name_to_scheme
+        size = preset_name_to_scheme(scheme, ["Linear"]).weights.group_size
+    except Exception:
+        size = None
+    odd = [
+        name
+        for name, module in model.named_modules()
+        if size
+        and isinstance(module, torch.nn.Linear)
+        and module.in_features % size
+        and not any(re.match(x.removeprefix("re:"), name) for x in ignore if x.startswith("re:"))
+        and name not in ignore
+    ]
+    if odd:
+        print(
+            f"Unsloth: {len(odd)} layers stay in 16 bits, their width is no multiple of {size}: {', '.join(odd[:3])}",
+            flush = True,
+        )
+    return ignore + odd
+
+
+def gpt_oss_needs_its_stacks(model_type, transformers_version):
+    """True where llm-compressor's `oneshot` writes one matrix per expert for GPT-OSS, which does not load."""
+    return model_type == "gpt_oss" and int(transformers_version.split(".")[0]) >= 5
+
+
+GPT_OSS_WITH_SAMPLES = (
+    "Unsloth: this format cannot be written for GPT-OSS under Transformers 5: the file would not load. Use "
+    'save_method = "merged_16bit", or `save_pretrained_gguf`, which writes GPT-OSS\'s own 4-bit format.'
+)
+
+
+def _guard_fsspec_references():
+    """By path, as this file: `import unsloth` would patch the model code."""
+    import importlib.util
+
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_fsspec_reference_guard.py")
+    spec = importlib.util.spec_from_file_location("_unsloth_fsspec_reference_guard", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.install()
+
+
 def _build_calibration_dataset(tokenizer, kind, value, num_samples, max_seq_length):
+    _guard_fsspec_references()
     from datasets import DatasetDict, load_dataset, load_from_disk
 
     _tok = tokenizer.tokenizer if hasattr(tokenizer, "tokenizer") else tokenizer
@@ -173,6 +222,30 @@ def _build_calibration_dataset(tokenizer, kind, value, num_samples, max_seq_leng
     return ds.map(_tokenize, remove_columns = ds.column_names)
 
 
+def _use_the_cpu_without_a_card():
+    """Without an accelerator, some compressed-tensors versions find no device or cannot read RAM on Windows."""
+    import torch
+
+    try:
+        from compressed_tensors.offload import dispatch
+        dispatch.get_device_memory
+    except (ImportError, AttributeError):
+        return False
+    accelerator = getattr(torch, "accelerator", None)
+    if torch.cuda.is_available() or (accelerator is not None and accelerator.is_available()):
+        return False
+    try:
+        if dispatch.get_device_memory():
+            return False
+    except Exception:
+        pass
+    import psutil
+
+    memory = psutil.virtual_memory().total
+    dispatch.get_device_memory = lambda: {torch.device("cpu"): memory}
+    return True
+
+
 def _from_pretrained(auto_model, model_path, trust_remote_code):
     import torch
 
@@ -195,6 +268,351 @@ def _from_pretrained(auto_model, model_path, trust_remote_code):
         )
 
 
+def _fp4_piece(x):
+    return 1 << 19 if x.device.type == "cpu" else max(1, x.numel())
+
+
+def _cast_to_fp4(x):
+    """`x` rounded to the nearest of 0, 0.5, 1, 1.5, 2, 3, 4 and 6 with its sign, ties to the even code."""
+    import torch
+
+    values = x.reshape(-1)
+    out = torch.empty_like(values)
+    piece = _fp4_piece(x)
+    for start in range(0, values.numel(), piece):
+        part = values[start : start + piece]
+        size = part.abs()
+        step = (size >= 2).to(x.dtype).add_(size >= 4).exp2_().mul_(0.5)
+        size = size.div_(step).round_().mul_(step).clamp_(max = 6.0)
+        out[start : start + piece] = size.mul_(part.sign())
+    return out.reshape(x.shape)
+
+
+def _pack_fp4_to_uint8(x):
+    import torch
+
+    rows, cols = x.shape
+    if cols % 2 != 0:
+        raise ValueError("tensor must have an even number of columns for nvfp4 compression")
+    out = torch.empty((rows, cols // 2), dtype = torch.uint8, device = x.device)
+    step = _fp4_piece(x) // max(1, cols) or 1
+    for start in range(0, rows, step):
+        # The exponent and the first mantissa bit of a float32 count the values up, from 252 for 0.5 and 254 for 1.
+        bits = x[start : start + step].float().view(torch.int32)
+        code = ((bits >> 22) & 0x1FF).sub_(252)
+        code = torch.where((code > 0) & (code < 8), code, (code == 0).int())
+        code |= (bits >> 28) & 8
+        out[start : start + step] = code[:, ::2] | (code[:, 1::2] << 4)
+    return out
+
+
+def _search_scales_in_pieces():
+    """On the CPU, search the scales of a weight in pieces that fit its caches, one per thread: same scales, faster. Only
+    where every candidate is tried: a search that stops early decides that for the whole weight. True if swapped in."""
+    import inspect
+    from concurrent.futures import ThreadPoolExecutor
+
+    import torch
+
+    try:
+        from llmcompressor.observers import mse
+
+        search = getattr(mse._grid_search_observer, "whole", mse._grid_search_observer)
+        signature = inspect.signature(search)
+        if not {"observed", "args", "patience"} <= set(signature.parameters):
+            return False
+    except (ImportError, AttributeError):
+        return False
+
+    def in_pieces(*args, **kwargs):
+        call = signature.bind(*args, **kwargs).arguments
+        weight, threads = call["observed"], torch.get_num_threads()
+        if (
+            weight.device.type != "cpu"
+            or call["patience"] != 0
+            or weight.dim() < 3
+            or call.get("importance_weights") is not None
+        ):
+            return search(*args, **kwargs)
+        step = max(1, (1 << 17) * weight.shape[1] // max(1, weight.numel()))
+        if step >= weight.shape[1]:
+            return search(*args, **kwargs)
+
+        def piece(start):
+            # The search changes its arguments for a moment, so each piece has a copy.
+            own = {"observed": weight[:, start : start + step], "args": call["args"].model_copy()}
+            return search(**{**call, **own})
+
+        with ThreadPoolExecutor(threads, initializer = torch.set_num_threads, initargs = (1,)) as pool:
+            found = list(pool.map(piece, range(0, weight.shape[1], step)))
+        return tuple(torch.cat(part) for part in zip(*found))
+
+    in_pieces.whole = search
+    mse._grid_search_observer = in_pieces
+    return True
+
+
+def _use_plain_fp4_helpers():
+    """Swap in plain FP4 rounding and packing: same bytes, faster; True if swapped, for the versions compared."""
+    if os.environ.get("UNSLOTH_FAST_FP4_EXPORT", "1").strip().lower() in (
+        "0",
+        "false",
+        "off",
+        "no",
+    ):
+        return False
+    import importlib
+    from importlib.metadata import version
+
+    try:
+        release = tuple(int(x) for x in version("compressed-tensors").split(".")[:2])
+        if not (0, 10) <= release < (0, 22):
+            return False
+        from compressed_tensors.quantization.quant_args import FP4_E2M1_DATA
+
+        if release >= (0, 18):
+            # It has kernels of its own for a card.
+            own = FP4_E2M1_DATA.cast_to_fp4
+            FP4_E2M1_DATA.cast_to_fp4 = staticmethod(
+                lambda x: _cast_to_fp4(x) if x.device.type == "cpu" else own(x)
+            )
+            _search_scales_in_pieces()
+            return True
+
+        packers = []
+        for name in (
+            "compressors.nvfp4.base",
+            "compressors.quantized_compressors.fp4_quantized",
+            "compressors.quantized_compressors.nvfp4_quantized",
+        ):
+            try:
+                module = importlib.import_module("compressed_tensors." + name)
+            except ImportError:
+                continue
+            if hasattr(module, "pack_fp4_to_uint8"):
+                packers.append(module)
+        if not packers or not hasattr(FP4_E2M1_DATA, "cast_to_fp4"):
+            return False
+    except Exception:
+        return False
+    FP4_E2M1_DATA.cast_to_fp4 = staticmethod(_cast_to_fp4)
+    for module in packers:
+        module.pack_fp4_to_uint8 = _pack_fp4_to_uint8
+    return True
+
+
+def _card_bytes_needed(folder, scheme):
+    """10 (FP8) and 54 (NVFP4) are measured bytes per weight of the largest layer."""
+    total = largest = 0
+    try:
+        with open(os.path.join(folder, "config.json"), encoding = "utf-8") as file:
+            config = json.load(file)
+        words = {(x or {}).get("vocab_size") for x in (config, config.get("text_config"))}
+    except (OSError, ValueError):
+        words = set()
+    for path in glob.glob(os.path.join(folder, "*.safetensors")):
+        with open(path, "rb") as file:
+            header = json.loads(file.read(int.from_bytes(file.read(8), "little")))
+        for name, entry in header.items():
+            if name == "__metadata__":
+                continue
+            size = entry["data_offsets"][1] - entry["data_offsets"][0]
+            total += size
+            # Embeddings and the head stay as they are.
+            shape = entry["shape"]
+            if len(shape) == 2 and shape[0] not in words and "embed" not in name:
+                largest = max(largest, size // 2)
+    return total + largest * (64 if "FP4" in scheme.upper() else 16) + (256 << 20)
+
+
+def _no_room(folder, scheme):
+    """(needed, free) bytes when the card is too full for this export, else None."""
+    import torch
+
+    try:
+        if not torch.cuda.is_available():
+            return None
+        needed = _card_bytes_needed(folder, scheme)
+        free = sum(torch.cuda.mem_get_info(i)[0] for i in range(torch.cuda.device_count()))
+    except Exception:
+        return None
+    return (needed, free) if needed > free else None
+
+
+def _out_of_memory(error):
+    """True if `error`, or what it came from, is a card out of memory."""
+    seen = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        if type(error).__name__ == "OutOfMemoryError" or "out of memory" in str(error).lower():
+            return True
+        error = error.__cause__ or error.__context__
+    return False
+
+
+def _lora_rounding():
+    # By file: importing the unsloth package would patch the transformers this process quantizes with.
+    import importlib.util
+
+    source = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models", "lora_rounding.py")
+    spec = importlib.util.spec_from_file_location("_unsloth_lora_rounding", source)
+    rounding = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rounding)
+    return rounding
+
+
+def _shards():
+    # By file, for the same reason.
+    import importlib.util
+
+    source = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_compressed_shards.py")
+    spec = importlib.util.spec_from_file_location("_unsloth_compressed_shards", source)
+    shards = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(shards)
+    return shards
+
+
+def _grid(module, rounding):
+    """(scale per weight, grid) of a module's quantized weight, or None for a format not known here."""
+    import torch
+    from compressed_tensors.quantization.lifecycle.forward import dequantize
+
+    args = module.quantization_scheme.weights
+    kind, bits = str(getattr(args.type, "value", args.type)), int(args.num_bits)
+    if not args.symmetric:
+        return None
+    if kind == "float" and bits == 8:
+        grid = rounding.FP8_GRID
+    elif kind == "float" and bits == 4:
+        grid = rounding.FP4_GRID
+    elif kind == "int":
+        grid = rounding.int_grid(bits)
+    else:
+        return None
+    weight = module.weight
+    if (
+        module.weight_scale.shape == (len(weight), 1)
+        and getattr(module, "weight_global_scale", None) is None
+    ):
+        return module.weight_scale.float(), grid  # one scale per row
+    # What a code of 1 decodes to is the scale, whatever the layout of the scales.
+    scale = dequantize(
+        torch.ones_like(weight, dtype = torch.float32),
+        module.weight_scale.float(),
+        None,
+        args = args,
+        global_scale = getattr(module, "weight_global_scale", None),
+    )
+    return scale, grid
+
+
+def _pack_when_saving():
+    """Leaves the weights unpacked until they are saved: `_keep_lora` rounds them before that."""
+    try:
+        from llmcompressor.args import DatasetArguments
+        known = "layerwise_compression" in DatasetArguments.__dataclass_fields__
+    except Exception:
+        return {}
+    return {"layerwise_compression": False} if known else {}
+
+
+def _rounded_for_lora(name, module, factors, rounding):
+    """The weight of `module`, merged with the LoRA in the open file `factors`, on the grid of its scales so that the LoRA
+    survives; None where round to nearest keeps it."""
+    weight, grid = module.weight, _grid(module, rounding)
+    A, B = (factors.get_tensor(f"{name}.lora_{x}").to(weight.device) for x in "AB")
+    if grid is None or tuple(weight.shape) != (B.shape[0], A.shape[1]):
+        return None
+    scale, grid = grid
+    return rounding.round_merged_on_grid(
+        weight.data, lambda start, stop: B[start:stop] @ A, scale, grid, name
+    )
+
+
+def _keep_lora(model, path):
+    import torch
+    from compressed_tensors.utils import update_offload_parameter
+    from safetensors import safe_open
+
+    rounding = _lora_rounding()
+    done = 0
+    with safe_open(path, "pt") as factors, torch.no_grad():
+        names = {key[: -len(".lora_A")] for key in factors.keys() if key.endswith(".lora_A")}
+        for name, module in model.named_modules():
+            if name not in names or getattr(module, "weight_scale", None) is None:
+                continue
+            rounded = _rounded_for_lora(name, module, factors, rounding)
+            if rounded is not None:
+                if type(module._parameters) is dict and not hasattr(module, "_hf_hook"):
+                    # Not a copy into the old weight, whose pages are those of the checkpoint file.
+                    module.weight.data = rounded
+                else:
+                    # An offloaded layer hands out a copy of its weight: writing into that would be lost.
+                    update_offload_parameter(module, "weight", rounded)
+                done += 1
+    return done
+
+
+def _export_from_files(args, auto_model):
+    """Export without building the model: True if done, False if this checkpoint has to be loaded."""
+    if args.needs_calibration or os.environ.get(
+        "UNSLOTH_COMPRESSED_EXPORT_FROM_FILES", "1"
+    ).strip().lower() in ("0", "false", "off", "no"):
+        return False
+    import contextlib
+
+    shards = _shards()
+    names, factors, rounding, opened = set(), None, None, contextlib.nullcontext()
+    if args.lora:
+        from safetensors import safe_open
+        rounding = _lora_rounding()
+        opened = safe_open(args.lora, "pt")
+    with opened as factors:
+        if factors is not None:
+            names = {key[: -len(".lora_A")] for key in factors.keys() if key.endswith(".lora_A")}
+
+        def keep_lora(name, module):
+            if name not in names:
+                return 0
+            rounded = _rounded_for_lora(name, module, factors, rounding)
+            if rounded is None:
+                return 0
+            module.weight.data = rounded
+            return 1
+
+        try:
+            kept = shards.export(
+                auto_model,
+                args.model,
+                args.scheme,
+                args.out,
+                _ignored_layers,
+                keep_lora,
+                _out_of_memory,
+                trust_remote_code = args.trust_remote_code,
+                variant = args.variant,
+            )
+        except OSError:
+            raise
+        except Exception as e:
+            why = str(e) if isinstance(e, shards.CannotStream) else f"{type(e).__name__}: {e}"
+            print(
+                f"Unsloth: loading the whole model for this export instead of reading it layer by layer: {why}",
+                flush = True,
+            )
+            return False
+    _say_kept(kept)
+    return True
+
+
+def _say_kept(kept):
+    if kept:
+        print(
+            f"Unsloth: {kept} layers already were in this format before training; rounded them so that the LoRA is kept.",
+            flush = True,
+        )
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required = True, help = "merged 16bit HF checkpoint dir")
@@ -208,12 +626,49 @@ def main():
     ap.add_argument("--is-vlm", action = "store_true")
     ap.add_argument("--trust-remote-code", action = "store_true")
     ap.add_argument("--trust-remote-code-tokenizer", action = "store_true")
+    ap.add_argument("--lora", default = "", help = "safetensors with the merged LoRA's factors")
     ap.add_argument("--variant", default = "", help = "weight-filename variant for the output shards")
+    ap.add_argument("--cpu", action = "store_true", help = "leave the card alone")
+    ap.add_argument(
+        "--or-cpu",
+        action = "store_true",
+        help = f"exit with {NO_ROOM_ON_THE_CARD} when the card is too full: the caller then starts it with --cpu",
+    )
     args = ap.parse_args()
 
+    if args.cpu:
+        # Before torch is imported. -1 is no device, for ROCm too. Intel XPU has no such value: its selector leaves Level Zero out.
+        os.environ["CUDA_VISIBLE_DEVICES"] = os.environ["HIP_VISIBLE_DEVICES"] = "-1"
+        os.environ["ONEAPI_DEVICE_SELECTOR"] = "opencl:cpu"
+    try:
+        _export(args)
+    except Exception as e:
+        if args.cpu or not _out_of_memory(e):
+            raise
+        if args.or_cpu:
+            print(
+                "Unsloth: the card ran out of memory. Quantizing on the CPU instead.",
+                flush = True,
+            )
+            sys.exit(NO_ROOM_ON_THE_CARD)
+        print(
+            "Unsloth: the card ran out of memory during the export. Close other programs that use the card and export "
+            "again"
+            + (
+                ', or use save_method = "nvfp4a16" or "fp8": they need no calibration samples and can run on the CPU.'
+                if args.needs_calibration
+                else ". The CPU was not used because there is too little free RAM for this model."
+            ),
+            flush = True,
+        )
+        raise
+
+
+def _export(args):
     from transformers import AutoModelForCausalLM, AutoTokenizer
-    from llmcompressor import oneshot
-    from llmcompressor.modifiers.quantization import QuantizationModifier
+
+    if "FP4" in args.scheme.upper():
+        _use_plain_fp4_helpers()
 
     # Some transformers versions lack the VLM auto-class; the text path must not fail over it.
     if args.is_vlm:
@@ -232,6 +687,57 @@ def main():
     else:
         auto_model, auto_proc = AutoModelForCausalLM, AutoTokenizer
 
+    if _export_from_files(args, auto_model):
+        try:
+            tokenizer = auto_proc.from_pretrained(
+                args.model, trust_remote_code = args.trust_remote_code_tokenizer
+            )
+        except Exception:
+            tokenizer = None
+    else:
+        tokenizer = _export_loaded(args, auto_model, auto_proc)
+    if tokenizer is not None:
+        tokenizer.save_pretrained(args.out)
+
+    cfg_path = os.path.join(args.out, "config.json")
+    cfg = {}
+    if os.path.exists(cfg_path):
+        with open(cfg_path, "r", encoding = "utf-8") as f:
+            cfg = json.load(f)
+    if "quantization_config" not in cfg:
+        print(f"Unsloth: ERROR - no quantization_config written to {cfg_path}", flush = True)
+        sys.exit(2)
+    shards = glob.glob(os.path.join(args.out, "*.safetensors"))
+    qfmt = cfg["quantization_config"].get("format")
+    print(
+        f"[compressed-quantize] OK scheme={args.scheme} format={qfmt} "
+        f"shards={len(shards)} -> {args.out}",
+        flush = True,
+    )
+
+
+def _export_loaded(args, auto_model, auto_proc):
+    """Export with llm-compressor's `oneshot`, which holds the whole model. Returns the tokenizer or processor."""
+    import transformers
+    from llmcompressor import oneshot
+    from llmcompressor.modifiers.quantization import QuantizationModifier
+
+    try:
+        with open(os.path.join(args.model, "config.json"), encoding = "utf-8") as file:
+            model_type = json.load(file).get("model_type")
+    except (OSError, ValueError):
+        model_type = None
+    if gpt_oss_needs_its_stacks(model_type, transformers.__version__):
+        raise RuntimeError(GPT_OSS_WITH_SAMPLES)
+    full = _no_room(args.model, args.scheme) if args.or_cpu else None
+    if full:
+        print(
+            f"Unsloth: this export needs about {full[0] / 1e9:.1f} GB on the card and {full[1] / 1e9:.1f} GB are "
+            "free. Quantizing on the CPU instead.",
+            flush = True,
+        )
+        sys.exit(NO_ROOM_ON_THE_CARD)
+    _use_the_cpu_without_a_card()
     model = _from_pretrained(auto_model, args.model, args.trust_remote_code)
     model.eval()
     # A tokenizer may be absent if the caller saved it separately; only calibration needs one.
@@ -251,8 +757,9 @@ def main():
     # MoE models keep the router/gate unquantized and calibrate every expert, even ones the samples never route to.
     config = getattr(model, "config", None)
     is_moe = _is_moe(config)
-    ignore = compressed_ignore_patterns(config)
+    ignore = _ignored_layers(config, model, args.scheme)
     moe_kwargs = {"moe_calibrate_all_experts": True} if is_moe else {}
+    keep_weights = _pack_when_saving() if args.lora else {}
 
     def _make_recipe():
         return QuantizationModifier(targets = "Linear", scheme = args.scheme, ignore = ignore)
@@ -275,6 +782,7 @@ def main():
                 num_calibration_samples = args.num_calibration_samples,
                 pipeline = "sequential",
                 **moe_kwargs,
+                **keep_weights,
             )
         except Exception as e:
             print(
@@ -306,16 +814,29 @@ def main():
                 num_calibration_samples = args.num_calibration_samples,
                 pipeline = "basic",
                 **moe_kwargs,
+                **keep_weights,
             )
     else:
-        oneshot(model = model, recipe = _make_recipe())
+        # Without a processor, oneshot loads the tokenizer a second time.
+        oneshot(model = model, recipe = _make_recipe(), processor = tokenizer, **keep_weights)
+
+    if args.lora:
+        try:
+            kept = _keep_lora(model, args.lora)
+        except Exception as e:
+            if args.or_cpu and _out_of_memory(e):
+                raise
+            kept = 0
+            print(
+                f"Unsloth: could not round for the LoRA ({type(e).__name__}: {e}); a small LoRA can be rounded away "
+                "when the model was trained on weights of this same format.",
+                flush = True,
+            )
+        _say_kept(kept)
 
     os.makedirs(args.out, exist_ok = True)
     save_kwargs = {"variant": args.variant} if args.variant else {}
     model.save_pretrained(args.out, save_compressed = True, **save_kwargs)
-    if tokenizer is not None:
-        tokenizer.save_pretrained(args.out)
-
     if _has_mtp(getattr(model, "config", None)):
         print(
             "Unsloth: WARNING - this model has MTP / speculative-decoding tensors that are not "
@@ -323,22 +844,7 @@ def main():
             "the non-compressed save path if you need the MTP weights.",
             flush = True,
         )
-
-    cfg_path = os.path.join(args.out, "config.json")
-    cfg = {}
-    if os.path.exists(cfg_path):
-        with open(cfg_path, "r", encoding = "utf-8") as f:
-            cfg = json.load(f)
-    if "quantization_config" not in cfg:
-        print(f"Unsloth: ERROR - no quantization_config written to {cfg_path}", flush = True)
-        sys.exit(2)
-    shards = glob.glob(os.path.join(args.out, "*.safetensors"))
-    qfmt = cfg["quantization_config"].get("format")
-    print(
-        f"[compressed-quantize] OK scheme={args.scheme} format={qfmt} "
-        f"shards={len(shards)} -> {args.out}",
-        flush = True,
-    )
+    return tokenizer
 
 
 if __name__ == "__main__":

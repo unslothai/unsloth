@@ -153,3 +153,35 @@ def test_mcp_app_dispatch_rechecks_the_project():
     assert check()
     patch_project("eps", ChatProjectPatch(mcpServerIds = []), "owner")
     assert not check()
+
+
+def test_a_chat_limited_to_some_mcp_servers_lists_only_those(monkeypatch):
+    monkeypatch.setattr(mcp_client, "_tool_cache", {})
+    alpha = "d" * 16
+    beta = "e" * 16
+    for server_id in (alpha, beta):
+        mcp_servers_db.create_server(
+            id = server_id,
+            display_name = server_id,
+            url = "https://example.invalid/mcp",
+            is_enabled = True,
+        )
+        mcp_client.cache_tools(server_id, [{"name": "echo"}])
+    studio_db.upsert_chat_project({"id": "only-beta", "name": "b", "createdAt": 1, "updatedAt": 2})
+    patch_project("only-beta", ChatProjectPatch(mcpServerIds = [beta]), "owner")
+
+    async def listed(session_id, server_ids):
+        payload = ChatCompletionRequest(
+            messages = [{"role": "user", "content": "Hello"}],
+            session_id = session_id,
+            mcp_server_ids = server_ids,
+        )
+        found = await _select_request_tools(payload, tools_on = False, mcp_allowed = True)
+        return {tool["function"]["name"] for tool in found}
+
+    async def run():
+        assert await listed("unfiled", [alpha]) == {f"mcp__{alpha}__echo"}
+        assert await listed("unfiled", None) == {f"mcp__{alpha}__echo", f"mcp__{beta}__echo"}
+        assert await listed(tools.project_session_id("only-beta"), [alpha]) == set()
+
+    asyncio.run(run())

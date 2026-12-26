@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image prompt enhancer: registration, the reference templates' prompts and sampling, the JSON caption
-extraction, per-mode defaults, the unwired aspect ratio, reference preparation, context sizing, fallbacks and the
-routes. The llama-server is mocked; no GPU and no network."""
-
 from __future__ import annotations
 
 import base64
@@ -34,7 +30,6 @@ def _clean(monkeypatch):
     pup.clear_cache()
 
 
-# ── registration ────────────────────────────────────────────────────────────────────────────────────────────────────
 def test_registered_for_h3_image_only():
     assert pup.supports_family(H3) and pup.uses_h3_image_enhancer(H3)
     assert not pup.uses_h3_image_enhancer("flux.3-klein")
@@ -49,9 +44,7 @@ def test_registered_for_h3_image_only():
     assert h3pe.ENHANCER_MODEL_FILE_PREFERENCE[0] == h3pe.ENHANCER_MODEL_FILE
 
 
-# ── prompts and sampling (the templates, verbatim) ──────────────────────────────────────────────────────────────────
-# sha256 of the PrimitiveStringMultiline widgets in workflow_templates@79b02f4a79e2:
-# image_minimax_h3_image_t2i.json subgraph nodes 17 (system) / 20 (task), image_minimax_h3_image_edit.json 36 / 39.
+# sha256 of the widgets in workflow_templates@79b02f4a79e2, image_minimax_h3_image_{t2i,edit}.json.
 _SHA = {
     "T2I_SYSTEM_PROMPT": "93e41b4aa53a6e3dc1364b55525b27d58f7c7134bbb4968fbdc7d227e10dc525",
     "T2I_TASK_PROMPT": "1255e4a6cb02cc4e2e77665065fb8eebe191e19bba8de737c2eae118b94b5ead",
@@ -94,7 +87,7 @@ def test_payload_matches_the_templates_text_generator(edit, max_tokens):
             user["content"][0]["image_url"]["url"]
             == "data:image/png;base64," + base64.b64encode(refs[0]).decode()
         )
-    # Values from the TextGenerateV2 widgets: temperature 1, top_k 20, top_p 0.95, min_p 0.
+    # Values from the template's TextGenerateV2 widgets.
     assert body["max_tokens"] == max_tokens
     assert (body["temperature"], body["top_k"], body["top_p"], body["min_p"]) == (
         1.0,
@@ -113,7 +106,6 @@ def test_user_text_replaces_every_placeholder_like_the_string_replace_node():
     assert text.count("say {input text}") == 1
 
 
-# ── JSON caption extraction (JsonExtractString) ─────────────────────────────────────────────────────────────────────
 @pytest.mark.parametrize(
     "reply, expected",
     [
@@ -123,7 +115,6 @@ def test_user_text_replaces_every_placeholder_like_the_string_replace_node():
         ('{"target_aspect_ratio": "3:2", "expanded_caption": "Edited."}', "Edited."),
         # The first object that decodes wins, even without the key.
         ('{"aspect_ratio": "1:1"} {"expanded_caption": "late"}', ""),
-        # A broken brace is skipped and the next one tried.
         ('{oops {"expanded_caption": "B"}', "B"),
         ('{"expanded_caption": 42}', "42"),
         ('{"expanded_caption": null}', ""),
@@ -131,7 +122,6 @@ def test_user_text_replaces_every_placeholder_like_the_string_replace_node():
         ('{"expanded_caption": "unterminated', ""),
         ("", ""),
         (None, ""),
-        # Reasoning ahead of the answer is dropped; an unclosed think block is a truncated reply.
         (
             '<think>\nplan {"expanded_caption": "draft"}\n</think>\n{"expanded_caption": "Final."}',
             "Final.",
@@ -143,32 +133,26 @@ def test_caption_from_reply(reply, expected):
     assert h3pe.caption_from_reply(reply) == expected
 
 
-# ── per-mode defaults ───────────────────────────────────────────────────────────────────────────────────────────────
 @pytest.mark.parametrize("edit", [False, True])
 def test_default_is_on_in_both_modes(edit):
-    # Edit template: PrimitiveBoolean "Enable PE?" [true]. T2I template: the subgraph instance's widgets_values
-    # [prompt, true, 42, ...] set the promoted "enable_PE" (switch) input to true over the inner widget's [false].
+    # Both templates enable PE; the T2I subgraph instance overrides the inner widget's false.
     assert h3pe.default_enhance(edit) is True
     assert pup.resolve_enhance(H3, None) is True
     assert pup.resolve_enhance(H3, False) is False
     assert pup.resolve_enhance(H3, True) is True
 
 
-# ── aspect ratio: unwired in the templates ──────────────────────────────────────────────────────────────────────────
 def test_aspect_ratio_does_not_reach_the_canvas(monkeypatch):
     sidecar = _FakeSidecar('{"expanded_caption": "Wide fox.", "aspect_ratio": "21:9"}')
     _runnable(monkeypatch, sidecar)
     out = pup.enhance_for_generation(["fox"], family_name = H3, enhance_prompt = None)
-    # Only the caption comes back: the size the user (or the default) picked stands.
     assert out.encoded("fox") == "Wide fox." and out.status == "applied"
     assert set(vars(out)) == {"status", "captions", "statuses", "load"}
 
 
-# ── reference preparation (the edit template's two resizes) ─────────────────────────────────────────────────────────
 @pytest.mark.parametrize(
     "size, expected",
     [
-        # 4 MP is 4,194,304 px; a square lands on 2048x2048 exactly.
         ((1203, 1203), ((2048, 2048), (2048, 2048), (2048, 2048))),
         # Off the grid: covered to the floored multiple of 32, then centre-cropped.
         ((1475, 981), ((2511, 1670), (2511, 1670), (2496, 1664))),
@@ -193,7 +177,6 @@ def test_prepare_reference_is_a_4mp_png_on_the_32_grid():
     assert out.getpixel((10, 10)) == (200, 30, 30)
 
 
-# ── context ────────────────────────────────────────────────────────────────────────────────────────────────────────
 def test_context_fits_the_prompt_the_references_and_the_budget():
     assert h3pe.context_tokens_for("fox", 0) == pup._CONTEXT_TOKENS
     one = h3pe.context_tokens_for("fox", 1)
@@ -201,7 +184,6 @@ def test_context_fits_the_prompt_the_references_and_the_budget():
     assert h3pe.context_tokens_for("fox", 3) > one
 
 
-# ── running it ──────────────────────────────────────────────────────────────────────────────────────────────────────
 class _FakeSidecar:
     def __init__(
         self,
@@ -237,7 +219,6 @@ def _runnable(monkeypatch, sidecar):
     monkeypatch.setattr(pup, "find_llama_server_binary", lambda: "/bin/llama-server")
     monkeypatch.setattr(h3pe, "model_path", lambda: "/m/qwen.gguf")
     monkeypatch.setattr(h3pe, "mmproj_path", lambda: "/m/mmproj.gguf")
-    # The FLUX.3 files are never read for H3-Image.
     monkeypatch.setattr(pup, "model_path", lambda: pytest.fail("FLUX.3 model read for H3-Image"))
     monkeypatch.setattr(pup, "get_sidecar", lambda: sidecar)
     return sidecar
@@ -268,7 +249,6 @@ def test_t2i_uses_qwen_on_the_shared_sidecar(monkeypatch):
     assert call["model"] == "/m/qwen.gguf" and call["mmproj"] is None
     assert call["context"] == pup._CONTEXT_TOKENS
     assert call["payload"]["max_tokens"] == 8192
-    # Cached per prompt: a re-run asks nothing.
     pup.enhance_for_generation(["a cat"], family_name = H3, enhance_prompt = True)
     assert len(sidecar.calls) == 2
 
@@ -301,7 +281,6 @@ def test_a_repeated_edit_skips_the_resizes_and_the_generation(monkeypatch):
     assert len(prepared) == 2 and len(sidecar.calls) == 1
     assert h3pe.upsample("swap the hat", reference_images = list(refs)) == first
     assert len(prepared) == 2 and len(sidecar.calls) == 1
-    # Other pictures, or the same ones in another order, are another request.
     h3pe.upsample("swap the hat", reference_images = refs[::-1])
     assert len(sidecar.calls) == 2
 
@@ -326,7 +305,6 @@ def test_edit_without_projector_runs_text_only(monkeypatch):
     assert "reference-conditioned" in call["payload"]["messages"][1]["content"][0]["text"]
 
 
-# ── fallbacks ───────────────────────────────────────────────────────────────────────────────────────────────────────
 @pytest.mark.parametrize(
     "reply",
     [
@@ -342,7 +320,6 @@ def test_malformed_reply_runs_the_prompt_as_typed(monkeypatch, reply):
     out = pup.enhance_for_generation(["a cat"], family_name = H3, enhance_prompt = None)
     assert out.status == "failed" and out.encoded("a cat") == "a cat"
     assert out.caption_for("a cat") is None
-    # Not cached: the next run asks again.
     assert pup._cache_get((h3pe.ENHANCER_ID, "a cat", False, "", "/m/qwen.gguf")) is None
 
 
@@ -384,7 +361,6 @@ def test_cancel_surfaces(monkeypatch):
         pup.enhance_for_generation(["a"], family_name = H3, enhance_prompt = None, cancel_event = event)
 
 
-# ── the sidecar's context ───────────────────────────────────────────────────────────────────────────────────────────
 def test_sidecar_relaunches_for_a_longer_context_only(monkeypatch):
     sidecar = pup.PromptUpsamplerSidecar(keep_alive_seconds = 0)
     launched = []
@@ -420,7 +396,6 @@ def test_sidecar_relaunches_for_a_longer_context_only(monkeypatch):
     assert pup._overhead_mib(24576) == pup._GPU_OVERHEAD_MIB + 8192 * 32 * 1024 / (1024 * 1024)
 
 
-# ── routes ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 class _H3Backend:
     def __init__(self, family = H3):
         self.family = family
@@ -501,7 +476,6 @@ def test_status_download_and_preview_follow_the_family(routes, monkeypatch):
     sidecar = _runnable(monkeypatch, _FakeSidecar(_echo))
     monkeypatch.setattr(h3pe, "status", lambda: {"repo": h3pe.ENHANCER_REPO})
     monkeypatch.setattr(pup, "status", lambda: {"repo": pup.UPSAMPLER_REPO})
-    # The loaded family decides; an explicit family wins.
     assert client.get("/api/inference/images/prompt-upsampler/status").json() == {
         "repo": "unsloth/Qwen3.5-9B-GGUF"
     }
@@ -561,7 +535,6 @@ def test_another_render_seed_reuses_the_caption(routes, monkeypatch):
 def test_off_costs_nothing(routes, monkeypatch):
     client, backend, saved = routes
     sidecar = _runnable(monkeypatch, _FakeSidecar())
-    # Enhance off probes no file, no binary and no server.
     monkeypatch.setattr(
         h3pe, "model_path", lambda: pytest.fail("enhancer files probed with Enhance off")
     )
@@ -575,3 +548,13 @@ def test_off_costs_nothing(routes, monkeypatch):
     assert r.status_code == 200, r.text
     assert backend.calls[-1]["prompt"] == "a cat" and sidecar.calls == []
     assert r.json()["images"][0]["prompt_enhancement"] == "off"
+
+
+def test_caption_cache_separates_upload_orientation_policies(monkeypatch):
+    sidecar = _runnable(monkeypatch, _FakeSidecar(_echo))
+    monkeypatch.setattr(h3pe, "REFERENCE_MEGAPIXELS", 64 * 32 / 1024**2)
+    refs = [_png_url((64, 32))]
+    for setting in ("1", "0", "1"):
+        monkeypatch.setenv("UNSLOTH_H3_IMAGE_UPLOAD_ORIENTATION", setting)
+        h3pe.upsample("keep the top left", reference_images = refs)
+    assert len(sidecar.calls) == 2

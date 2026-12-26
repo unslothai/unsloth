@@ -10,11 +10,14 @@ import {
   isOllamaMlxModelId,
   isOllamaModelId,
   isStandaloneGgufPath,
+  keepRecoveringCopies,
+  loadingModelId,
   modelDisplayName,
   modelIdsMatch,
   normalizeModelIdentity,
   publicModelId,
   residentModelIdMatches,
+  servedCheckpoint,
 } from "../src/features/hub/lib/model-identity.ts";
 import {
   installLocalStorageFake,
@@ -26,7 +29,7 @@ const { store, storage } = installLocalStorageFake();
 
 const REPO_KEY = 'v2:["unsloth/repo-gguf","q4_k_m"]';
 
-// The legacy import runs once on the first read, so it must be staged before the import.
+// The legacy import runs once on the first read, so stage the data before it.
 store.set(
   "unsloth_model_configs",
   JSON.stringify({ [REPO_KEY]: { version: 1, maxSeqLength: 32768 } }),
@@ -160,7 +163,7 @@ test("a resident path-loaded model is matched by the id /status reports", () => 
 });
 
 test("a shared filename or folder name never marks a row resident", () => {
-  // Same filename in two folders collapses onto one public id, so a stem cannot say which.
+  // Same filename in two folders gives one public id, so a stem cannot say which.
   const loaded = "/srv/models/alpha/model.gguf";
   const other = "/srv/models/beta/model.gguf";
   assert.equal(publicModelId(loaded), publicModelId(other));
@@ -220,7 +223,6 @@ test("an Ollama MLX tag is an Ollama id but never a .gguf link", () => {
   assert.equal(isMaterializedOllamaLink("/h/.ollama/models/.studio_links/q/qwen3-Q4_K_M.gguf"), true);
 });
 
-// The backfill matches on the folded identity, unambiguous only because storage holds one record per model.
 test("importing the legacy load settings never doubles up a model", () => {
   assert.deepEqual(listPerModelConfigs().length, 1);
   assert.deepEqual(storedKeys(), [REPO_KEY]);
@@ -313,7 +315,7 @@ const CASES: [string, [string, string] | null][] = [
     ["/models/dir/CustomModel.gguf", "custommodel"],
   ],
   ["/models/dir/CustomModel.gguf:dir/custommodel", null],
-  // A colon is legal in a POSIX filename: reading it as a variant folds two real files.
+  // A colon is legal in a POSIX filename, so it is not always a variant.
   ["/models/foo:Bar.gguf", null],
   ["/models/foo:bar.gguf", null],
   ["/models/llama.gguf:Bar.gguf", null],
@@ -336,7 +338,6 @@ test("splitQuantSuffix answers exactly as the backend's split_quant_suffix", () 
 });
 
 test("a .gguf filename carrying a colon is not folded into a variant", () => {
-  // POSIX allows colons and is case sensitive; the lowercased variant would fold these.
   const upper = "/models/llama.gguf:Bar.gguf";
   const lower = "/models/llama.gguf:bar.gguf";
   assert.equal(splitQuantSuffix(upper), null);
@@ -431,7 +432,7 @@ test("preserves existing platform and Hub identity rules", () => {
 
 
 test("labels a model id with the repo leaf, never the raw path", () => {
-  // A Windows HF cache path has no "/", so splitting the raw id shows the home dir.
+  // A Windows HF cache path has no "/", so splitting it shows the home dir.
   assert.equal(
     modelDisplayName(
       String.raw`C:\Users\An\.cache\huggingface\hub\models--unsloth--DeepSeek-V4-Flash-0731-GGUF\snapshots\57326b941c4603e24d1a5e71c22520c66e086eb8`,
@@ -482,10 +483,37 @@ test("an audio.cpp umbrella folder id is a Hub id, not a path", () => {
   assert.equal(residentModelIdMatches(folder, snapshot), false);
   assert.equal(residentModelIdMatches("audio-cpp/audio.cpp-gguf", folder), false);
   assert.equal(residentModelIdMatches("audio-cpp/audio.cpp-gguf", snapshot), true);
-  // Still a path once it names a file or climbs out of the repo.
   assert.equal(
     publicModelId("audio-cpp/audio.cpp-gguf/Kokoro-82M-GGUF/kokoro-Q8_0.gguf"),
     "kokoro-Q8_0",
   );
   assert.equal(publicModelId("audio-cpp/audio.cpp-gguf/../x"), "x");
+});
+
+test("loading status keeps a native GGUF label but shortens a local path", () => {
+  const label = "Qwen3-Q4_K_M.gguf";
+  assert.equal(loadingModelId(label), label);
+  assert.equal(loadingModelId("/models/" + label), "Qwen3-Q4_K_M");
+  assert.equal(
+    loadingModelId("/cache/models--org--repo/snapshots/abc/" + label),
+    "org/repo",
+  );
+});
+
+test("a recovering quant keeps its qualified id, so a sibling quant does not serve it", () => {
+  const q4 = { id: "unsloth/repo-GGUF:Q4_K_M", quant: "Q4_K_M", checkpoint: "unsloth/repo-GGUF:Q4_K_M" };
+  const q8 = { id: "unsloth/repo-GGUF:Q8_0", quant: "Q8_0", checkpoint: "unsloth/repo-GGUF:Q8_0" };
+  const during = [q8];
+  assert.equal(servedCheckpoint(during, "unsloth/repo-GGUF", "Q4_K_M"), "unsloth/repo-GGUF");
+  const kept = keepRecoveringCopies([q4, q8], during, "unsloth/repo-GGUF", "Q4_K_M");
+  assert.equal(servedCheckpoint(kept, "unsloth/repo-GGUF", "Q4_K_M"), q4.checkpoint);
+  assert.equal(keepRecoveringCopies([q4, q8], [q4, q8], "unsloth/repo-GGUF", "Q4_K_M").length, 2);
+  assert.equal(keepRecoveringCopies([q4, q8], during, "unsloth/other-GGUF", "Q4_K_M"), during);
+});
+
+test("a recovering quant that was bare is pinned, so a sibling loaded mid-reload does not serve it", () => {
+  const q4 = { id: "unsloth/repo-GGUF", quant: "Q4_K_M", checkpoint: "unsloth/repo-GGUF" };
+  const q8 = { id: "unsloth/repo-GGUF:Q8_0", quant: "Q8_0", checkpoint: "unsloth/repo-GGUF:Q8_0" };
+  const kept = keepRecoveringCopies([q4], [q8], "unsloth/repo-GGUF", "Q4_K_M");
+  assert.equal(servedCheckpoint(kept, "unsloth/repo-GGUF", "Q4_K_M"), "unsloth/repo-GGUF:Q4_K_M");
 });

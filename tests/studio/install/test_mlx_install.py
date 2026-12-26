@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""MLX installs must honor the platform, install mode, and supported versions."""
-
 from __future__ import annotations
 
 import ast
@@ -57,13 +55,11 @@ def _run_to_extras(
         "_ensure_cpu_torch": None,
         "_ensure_xpu_triton": None,
         "run": None,
-        # No-torch updates resolve the unsloth / unsloth-zoo pair against the package index;
-        # keep these install-ordering cases offline (the resolver has its own tests).
+        # _no_torch_pair queries the package index; keep these cases offline.
         "_no_torch_pair": ("2026.11.1", "2026.11.1", 0),
-        # The runner's own certifi / pip versions would otherwise decide whether a real install runs
-        # (no uv on PATH: FileNotFoundError); the floor has its own tests in test_ca_trust_floor.py.
+        # The runner's certifi / pip versions must not decide whether a real install runs.
         "_trust_floor_specs": [],
-        # Off macOS the floor would skip every case; it has its own tests.
+        # Off macOS the pin floor would skip every case.
         "_mlx_pins_are_installable": mlx_installable,
     }.items():
         monkeypatch.setattr(stack, name, Mock(return_value = value))
@@ -100,6 +96,9 @@ def _run_to_extras(
     return [call for call in install.call_args_list if call.args[0].startswith("Installing MLX")]
 
 
+_LATEST_MLX = "0.33.0"
+
+
 def _repair_specs():
     path = Path(stack.SCRIPT_DIR) / "backend" / "utils" / "mlx_repair.py"
     tree = ast.parse(path.read_text(encoding = "utf-8"))
@@ -114,7 +113,6 @@ def _repair_specs():
     )
 
 
-# The MLX grammar engine slot (11d) runs after the harness stops; it shares the Apple Silicon gate.
 _GRAMMAR_ENGINE_SLOT = 1
 _HNSW_SLOT = 1
 
@@ -128,7 +126,6 @@ def _progress_calls(nodes) -> int:
 
 
 def _one_unconditional_progress(branch) -> bool:
-    """The branch reaches exactly one _progress call, as a statement of its own, on every path."""
     direct = [
         stmt
         for stmt in branch
@@ -154,7 +151,6 @@ def test_the_grammar_engine_slot_and_step_share_the_apple_silicon_gate():
         for node in ast.walk(ast.parse(source))
         if isinstance(node, ast.FunctionDef) and node.name == "install_python_stack"
     )
-    # `if <gate>: base_total += 1  # MLX grammar engine ...`
     budget_gates = [
         node
         for node in ast.walk(install)
@@ -188,7 +184,6 @@ def test_the_grammar_engine_slot_and_step_share_the_apple_silicon_gate():
 def test_mlx_install_respects_platform_mode_and_pins(
     monkeypatch, platform, skip_base, no_torch, shared_base
 ):
-    # The repo's declared spec, not the installed zoo's narrowing (tested below).
     monkeypatch.setattr(stack, "_mlx_vlm_spec_for_installed_zoo", lambda: stack._MLX_VLM_SPEC)
     monkeypatch.setattr(stack, "_mlx_lm_spec_for_installed_zoo", lambda: stack._MLX_LM_SPEC)
     monkeypatch.setattr(stack, "_mlx_pins_for_installed_zoo", lambda: stack._MLX_PINS)
@@ -202,8 +197,7 @@ def test_mlx_install_respects_platform_mode_and_pins(
     enabled = platform == "macos_arm"
     assert len(calls) == int(enabled)
     if platform.startswith("macos"):
-        # Slots: no-torch runtime deps, two mac-arm (MLX step + re-resolve), diffusers 11c everywhere,
-        # grammar engine 11d on Apple Silicon.
+        # Slots: no-torch runtime deps, two mac-arm MLX, diffusers 11c, grammar engine 11d.
         assert stack._TOTAL == (
             (12 if skip_base and not shared_base else 13)
             + 1
@@ -223,7 +217,8 @@ def test_mlx_install_respects_platform_mode_and_pins(
         requirements = [Requirement(arg) for arg in pins]
         actual = {req.name: str(req.specifier) for req in requirements}
         expected = _repair_specs()
-        expected["mlx-metal"] = expected["mlx"]
+        # The installer's mlx pin depends on the Python / macOS it was imported on.
+        expected["mlx"] = expected["mlx-metal"] = f"=={stack._MLX_VERSION}"
         assert actual == {
             name: str(Requirement(name + spec).specifier) for name, spec in expected.items()
         }
@@ -282,14 +277,14 @@ def test_mlx_command_preserves_pins_and_interpreter_on_fallback(monkeypatch, ret
     for command in commands:
         assert pins <= set(command)
         assert "-c" in command
-    # A dropped pip translation was a silent no-op; a bare uv --upgrade refetches ~60 MB per update.
+    # A bare uv --upgrade would refetch on every update.
     assert "--upgrade" not in commands[0]
     for name in upgraded:
         assert commands[0][commands[0].index("--upgrade-package") :].count(name) == 1
     if len(commands) > 1:
         assert "--upgrade" in commands[1]
         assert "--upgrade-package" not in commands[1]
-        # ...and no project twice: pip refuses "mlx==0.32.3 mlx" with "Double requirement given".
+        # pip refuses a project listed twice ("Double requirement given").
         projects = [
             arg.split(";")[0].split("[")[0].split("=")[0].split("<")[0].split(">")[0].strip()
             for arg in commands[1]
@@ -301,7 +296,7 @@ def test_mlx_command_preserves_pins_and_interpreter_on_fallback(monkeypatch, ret
 @pytest.mark.parametrize(
     "python_version, macos_major, installable",
     [
-        ((3, 9, 6), 15, False),  # macOS ships 3.9; no release in the pinned set has a cp39 wheel
+        ((3, 9, 6), 15, False),  # macOS ships 3.9, and the pins have no cp39 wheel.
         ((3, 10, 0), 15, True),  # mlx-lm 0.32 requires Python 3.11; 3.10 resolves 0.31.3
         ((3, 12, 0), 13, False),  # Apple Silicon on Ventura: the pins are macosx_14_0 only
         ((3, 12, 0), 14, True),
@@ -314,18 +309,16 @@ def test_mlx_command_preserves_pins_and_interpreter_on_fallback(monkeypatch, ret
 def test_mlx_pin_floor_matches_the_published_wheels(
     monkeypatch, python_version, macos_major, installable
 ):
-    """mlx 0.32.5 ships macosx_14_0_arm64 wheels, no sdist, and the pinned set starts at cp310."""
     monkeypatch.setattr(stack.sys, "version_info", python_version)
     monkeypatch.setattr(stack, "_macos_release_major", Mock(return_value = macos_major))
     assert stack._mlx_pins_are_installable() is installable
 
 
 def test_pin_floor_is_revisited_whenever_the_pins_move():
-    """A pin bumped without its floor silently starts failing installs, so tie them here."""
     assert _repair_specs() == {
-        "mlx": "==0.32.5",
+        "mlx": f"=={_LATEST_MLX}",
         "mlx-lm": ">=0.31.3,<=0.32.2",
-        "mlx-vlm": ">=0.6.4,<=0.8.4",
+        "mlx-vlm": ">=0.6.4,<=0.8.6",
     }
     assert (stack._MLX_MIN_PYTHON, stack._MLX_MIN_MACOS_MAJOR) == ((3, 10), 14)
 
@@ -335,7 +328,6 @@ def test_pin_floor_is_revisited_whenever_the_pins_move():
 def test_unsupported_apple_silicon_skips_mlx_without_failing_the_install(
     monkeypatch, skip_base, shared_base
 ):
-    """Unsupported Apple Silicon skips MLX without failing the install; it stays chat-only."""
     calls = _run_to_extras(
         monkeypatch,
         platform = "macos_arm",
@@ -348,7 +340,7 @@ def test_unsupported_apple_silicon_skips_mlx_without_failing_the_install(
     steps = _run_to_extras.steps
     assert "MLX stack (Apple Silicon)" not in steps
     assert "MLX stack (skipped, no wheel for this macOS or Python)" in steps
-    # Skipped steps still spend their slots, including the re-resolve, 11c and 11d slots.
+    # Skipped steps still spend their progress slots.
     assert (
         stack._TOTAL
         == (12 if skip_base and not shared_base else 13) + 1 + 2 + _GRAMMAR_ENGINE_SLOT + _HNSW_SLOT
@@ -356,7 +348,6 @@ def test_unsupported_apple_silicon_skips_mlx_without_failing_the_install(
 
 
 def test_supported_and_unsupported_hosts_share_one_progress_budget(monkeypatch):
-    """Same total either way, so the bar cannot end short of its own total on an old Mac."""
     _run_to_extras(
         monkeypatch,
         platform = "macos_arm",
@@ -376,9 +367,6 @@ def test_supported_and_unsupported_hosts_share_one_progress_budget(monkeypatch):
 
 
 def test_mlx_vlm_spec_is_intersected_with_the_installed_zoo(monkeypatch):
-    """The MLX step runs before the core phase, and SKIP_STUDIO_BASE=1 skips that phase
-    altogether, so a zoo predating the gated_delta_update fix would be left beside mlx-vlm
-    0.7.1 and Qwen3.5 VLM training would raise TypeError at its first step."""
     import importlib.metadata
 
     monkeypatch.setattr(
@@ -413,6 +401,54 @@ def test_mlx_pins_stay_ours_without_an_exact_zoo_pin(monkeypatch, declared):
     assert stack._mlx_pins_for_installed_zoo() == stack._MLX_PINS
 
 
+@pytest.mark.parametrize(
+    "python_version, macos_major, expected",
+    [
+        ((3, 11, 0), 15, "0.33.0"),
+        ((3, 13, 1), 26, "0.33.0"),
+        ((3, 10, 14), 26, "0.32.5"),
+        ((3, 12, 0), 14, "0.32.5"),
+        ((3, 12, 0), None, "0.32.5"),
+    ],
+)
+def test_mlx_pin_follows_the_published_wheels(monkeypatch, python_version, macos_major, expected):
+    assert stack._MLX_PINS == (f"mlx=={stack._mlx_version()}", f"mlx-metal=={stack._mlx_version()}")
+    monkeypatch.setattr(stack.sys, "version_info", python_version)
+    monkeypatch.setattr(stack, "_macos_release_major", Mock(return_value = macos_major))
+    assert stack._mlx_version() == expected
+
+
+@pytest.mark.parametrize(
+    "python_version, release, expected",
+    [
+        ("3.12.0", "25.5.0", "0.33.0"),
+        ("3.12.0", "23.6.0", "0.32.5"),
+        ("3.10.14", "25.5.0", "0.32.5"),
+    ],
+)
+def test_mlx_pins_follow_the_zoo_pin_for_this_python_and_macos(
+    monkeypatch, python_version, release, expected
+):
+    import importlib.metadata
+
+    monkeypatch.setattr(
+        importlib.metadata,
+        "requires",
+        lambda _name: [
+            'mlx==0.33.0; (sys_platform == "darwin" and platform_machine == "arm64") and python_version >= "3.11" and "23." not in platform_release',
+            'mlx==0.32.5; (sys_platform == "darwin" and platform_machine == "arm64") and (python_version < "3.11" or "23." in platform_release)',
+            'mlx==0.33.0; (python_version >= "3.11" and (sys_platform != "darwin" or "23." not in platform_release)) and extra == "mlx"',
+            'mlx==0.32.5; (python_version < "3.11" or sys_platform == "darwin" and "23." in platform_release) and extra == "mlx"',
+        ],
+    )
+    # packaging >= 26.3 caches the host environment on first use.
+    monkeypatch.setitem(stack._APPLE_SILICON_MARKERS, "platform_release", release)
+    monkeypatch.setitem(
+        stack._APPLE_SILICON_MARKERS, "python_version", python_version.rsplit(".", 1)[0]
+    )
+    assert stack._mlx_pins_for_installed_zoo() == (f"mlx=={expected}", f"mlx-metal=={expected}")
+
+
 def test_mlx_vlm_spec_is_unchanged_without_an_installed_zoo(monkeypatch):
     import importlib.metadata
 
@@ -442,8 +478,6 @@ def test_an_mlx_lm_outside_the_installed_zoos_range_is_not_current(monkeypatch):
 
 
 def test_the_skip_predicate_uses_the_narrowed_range(monkeypatch):
-    """0.7.1 already installed beside a zoo declaring <0.7.0 must NOT read as current, or the
-    step skips the install that would put mlx-vlm back where the zoo can drive it."""
     monkeypatch.setattr(stack, "_exact_distribution_spec_is_installed", lambda _spec: True)
     monkeypatch.setattr(
         stack,
@@ -464,7 +498,6 @@ def test_the_skip_predicate_uses_the_narrowed_range(monkeypatch):
 
 
 def _zoo_spec_sequence(monkeypatch, specs):
-    """_mlx_vlm_spec_for_installed_zoo answering differently before and after the core phase."""
     remaining = list(specs)
 
     def spec():
@@ -476,8 +509,6 @@ def _zoo_spec_sequence(monkeypatch, specs):
 
 
 def test_the_core_phase_upgrading_the_zoo_re_resolves_mlx(monkeypatch):
-    """The MLX step runs before the core phase and honours the old zoo's range; without a re-resolve
-    the narrower mlx-vlm stays for good, since 0.6.x satisfies _MLX_MIN_VERSIONS."""
     narrow = f"{stack._MLX_VLM_SPEC},<0.7.0"
     # Twice for the install step, then the widened answer after the core phase.
     _zoo_spec_sequence(monkeypatch, [narrow, narrow, stack._MLX_VLM_SPEC])
@@ -525,15 +556,11 @@ def test_an_unchanged_zoo_does_not_re_resolve_mlx(monkeypatch):
     assert "MLX stack (zoo unchanged, skipped)" in _run_to_extras.steps
 
 
-# ── Opt-in MLX image engine (mflux) ──────────────────────────────────────────
-
-
 def test_mlx_image_engine_pins_leave_the_mlx_stack_alone():
-    assert stack._MLX_PINS == ("mlx==0.32.5", "mlx-metal==0.32.5")
+    assert stack._MLX_PINS == (f"mlx=={stack._MLX_VERSION}", f"mlx-metal=={stack._MLX_VERSION}")
     names = {Requirement(spec).name.lower() for spec in stack._MLX_DIFFUSION_PINS}
     names |= {Requirement(spec).name.lower() for spec in stack._MLX_DIFFUSION_DEPS}
     assert names == {"mflux", "pillow", "piexif", "platformdirs", "toml"}
-    # The heavy declared deps of mflux stay out: --no-deps plus this list is the whole install.
     assert not names & {
         "opencv-python",
         "opencv-python-headless",
@@ -545,15 +572,13 @@ def test_mlx_image_engine_pins_leave_the_mlx_stack_alone():
         "mlx-lm",
     }
     (pin,) = stack._MLX_DIFFUSION_PINS
-    # The exact version the engine accepts at runtime, not a literal here that every mflux bump has to chase.
     version, compatible = _engine_mflux_versions()
     assert pin == f"mflux=={version}"
     assert version in compatible
 
 
 def _engine_mflux_versions():
-    """MFLUX_VERSION for this interpreter and MFLUX_COMPATIBLE_VERSIONS from the MLX engine, read from its source:
-    the module needs numpy, which the installer tests do not."""
+    """Read from source because the engine module needs numpy, which installer tests lack."""
     path = (
         Path(stack.__file__).resolve().parent
         / "backend"
@@ -566,7 +591,7 @@ def _engine_mflux_versions():
         if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
             values[node.targets[0].id] = node.value
     pick = values["MFLUX_VERSION"]
-    if isinstance(pick, ast.IfExp):  # "<new>" if sys.version_info >= (3, N) else "<old>"
+    if isinstance(pick, ast.IfExp):
         floor = ast.literal_eval(pick.test.comparators[0])
         pick = pick.body if sys.version_info >= floor else pick.orelse
     compatible = values["MFLUX_COMPATIBLE_VERSIONS"]
@@ -601,6 +626,28 @@ def test_mlx_image_engine_skipped_off_the_wheel_floor(monkeypatch):
     assert _run_to_extras.engine_calls == []
 
 
+@pytest.mark.skipif(sys.version_info < (3, 11), reason = "Pillow 13 needs Python 3.11")
+def test_an_update_raises_an_old_pillow_once(monkeypatch):
+    installed = {"mflux": stack._MFLUX_PIN.partition("==")[2], "pillow": "12.3.0"}
+    installed |= {"piexif": "1.1.3", "platformdirs": "4.3.8", "toml": "0.10.2"}
+    monkeypatch.setattr(stack, "_installed_distribution_version", installed.get)
+    monkeypatch.setattr(
+        stack,
+        "_exact_distribution_spec_is_installed",
+        lambda spec: installed.get(spec.partition("==")[0]) == spec.partition("==")[2],
+    )
+    monkeypatch.setattr(stack, "_full_deps_requested", lambda: False)
+    install = Mock(side_effect = lambda *a, **k: installed.update(pillow = "13.0.0"))
+    monkeypatch.setattr(stack, "pip_install", install)
+    stack._install_mlx_diffusion_engine()
+    (call,) = install.call_args_list
+    assert "--no-deps" in call.args
+    (spec,) = [Requirement(a) for a in call.args if str(a).startswith("pillow")]
+    assert spec.specifier.contains("13.0.0") and not spec.specifier.contains("12.3.0")
+    stack._install_mlx_diffusion_engine()
+    assert install.call_count == 1
+
+
 def test_satisfied_mlx_image_engine_is_not_reinstalled(monkeypatch):
     monkeypatch.setattr(stack, "_mlx_diffusion_engine_is_current", lambda: True)
     monkeypatch.setattr(stack, "_full_deps_requested", lambda: False)
@@ -610,7 +657,6 @@ def test_satisfied_mlx_image_engine_is_not_reinstalled(monkeypatch):
 
 @pytest.mark.parametrize("skip_base", [True, False], ids = ["fresh", "update"])
 def test_failed_mlx_image_engine_install_is_not_fatal(monkeypatch, skip_base):
-    # The MLX stack still installs, and the pass carries on to the extras step.
     monkeypatch.setattr(stack, "_mlx_diffusion_engine_is_current", lambda: False)
     noted = Mock()
     monkeypatch.setattr(stack, "_note", noted)
@@ -626,7 +672,6 @@ def test_failed_mlx_image_engine_install_is_not_fatal(monkeypatch, skip_base):
 
 
 def test_mlx_image_engine_is_not_part_of_the_mlx_gate():
-    # The self-heal and the chat-only gate judge mlx / mlx-lm / mlx-vlm only.
     assert "mflux" not in _repair_specs()
     source = (Path(stack.SCRIPT_DIR) / "backend" / "utils" / "mlx_repair.py").read_text(
         encoding = "utf-8"

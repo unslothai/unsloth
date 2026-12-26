@@ -3,70 +3,103 @@
 
 import {
   DesktopTitlebarNavigation,
-  shouldUseCustomWindowTitlebar,
   shouldUseNativeMacWindowTitlebar,
 } from "@/components/tauri/window-titlebar";
 import { SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
-import { cn } from "@/lib/utils";
-import { useState } from "react";
+import { useRouterState } from "@tanstack/react-router";
+import { type RefObject, useEffect, useRef, useState } from "react";
+
+const OWN_HEADER = new Set(["/chat", "/images", "/video", "/audio"]);
+
+function useCoveredPageTitle(
+  bar: RefObject<HTMLElement | null>,
+): string | null {
+  // Not pathname: hub models open by search param.
+  const href = useRouterState({ select: (s) => s.location.href });
+  const ownHeader = useRouterState({
+    select: (s) => OWN_HEADER.has(s.location.pathname),
+  });
+  const [title, setTitle] = useState<string | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new address brings a new heading.
+  useEffect(() => {
+    const inset = bar.current?.parentElement;
+    if (!inset || ownHeader) {
+      setTitle(null);
+      return;
+    }
+    const measure = () => {
+      const top = inset.getBoundingClientRect().top;
+      const covered = [
+        ...inset.querySelectorAll<HTMLElement>(
+          ".page-title, [data-phone-title]",
+        ),
+      ].find(
+        (el) =>
+          el.getBoundingClientRect().top < top &&
+          // Hub list stays mounted under a model.
+          getComputedStyle(el).visibility !== "hidden",
+      );
+      setTitle(
+        covered ? covered.dataset.phoneTitle || covered.textContent : null,
+      );
+    };
+    const frame = requestAnimationFrame(measure);
+    inset.addEventListener("scroll", measure, { capture: true, passive: true });
+    return () => {
+      cancelAnimationFrame(frame);
+      inset.removeEventListener("scroll", measure, { capture: true });
+    };
+  }, [bar, href, ownHeader]);
+  return title;
+}
+
+function PhoneBar() {
+  const ref = useRef<HTMLElement>(null);
+  const title = useCoveredPageTitle(ref);
+  return (
+    <header
+      ref={ref}
+      data-covering={title !== null || undefined}
+      className="modal-pe-live pointer-events-none sticky top-0 z-[45] -mb-[var(--studio-chat-header-height,48px)] flex h-[var(--studio-chat-header-height,48px)] shrink-0 items-center gap-1 border-b border-transparent px-1 transition-colors duration-150 data-covering:pointer-events-auto data-covering:border-border/60 data-covering:bg-background"
+    >
+      <SidebarTrigger className="pointer-events-auto !size-[calc(40px*var(--ui-space-scale,1))]" />
+      {title !== null && (
+        <span
+          aria-hidden="true"
+          className="min-w-0 flex-1 truncate pl-1 pr-4 font-heading text-ui-17 font-semibold tracking-[-0.02em]"
+        >
+          {title}
+        </span>
+      )}
+    </header>
+  );
+}
 
 export function Navbar() {
   const { isMobile, pinned, peeking, togglePinned } = useSidebar();
   const [usesNativeMacTitlebar] = useState(shouldUseNativeMacWindowTitlebar);
-  const [usesCustomTitlebar] = useState(shouldUseCustomWindowTitlebar);
 
-  if (!isMobile) {
-    return (
-      <>
-        <header className="modal-pe-live pointer-events-none absolute inset-x-0 top-0 z-40 h-[calc(48px*var(--ui-space-scale,1))]">
-          {usesNativeMacTitlebar && (
-            <div
-              data-tauri-drag-region
-              aria-hidden="true"
-              className="pointer-events-auto absolute inset-x-0 top-0 h-[var(--studio-mac-titlebar-height,34px)] select-none"
-            />
-          )}
-        </header>
+  if (isMobile) return <PhoneBar />;
 
-        {usesNativeMacTitlebar && !pinned && !peeking && (
-          <DesktopTitlebarNavigation
-            expanded={false}
-            onToggleSidebar={togglePinned}
-            className="modal-pe-live pointer-events-auto absolute left-[calc(var(--studio-mac-traffic-light-inset,78px)+calc(6px*var(--ui-space-scale,1)))] top-px z-[60]"
+  return (
+    <>
+      <header className="modal-pe-live pointer-events-none absolute inset-x-0 top-0 z-40 h-[var(--studio-chat-header-height,48px)]">
+        {usesNativeMacTitlebar && (
+          <div
+            data-tauri-drag-region
+            aria-hidden="true"
+            className="pointer-events-auto absolute inset-x-0 top-0 h-[var(--studio-mac-titlebar-height,34px)] select-none"
           />
         )}
-      </>
-    );
-  }
-  // Under Windows text scaling, sit inside the custom titlebar band rather than under its z-[70].
-  return (
-    <header
-      className={cn(
-        "modal-pe-live absolute top-0 inset-x-0 pointer-events-none",
-        usesCustomTitlebar
-          ? "z-[80] h-[var(--studio-custom-titlebar-height,34px)]"
-          : "z-[45] h-[calc(48px*var(--ui-space-scale,1))]",
-      )}
-    >
-      <div
-        className={cn(
-          "flex h-full",
-          usesCustomTitlebar
-            ? "items-center pl-3"
-            : usesNativeMacTitlebar
-              ? "items-start pt-[calc(11px*var(--ui-space-scale,1))] pl-[calc(var(--studio-mac-traffic-light-inset,78px)+calc(6px*var(--ui-space-scale,1)))]"
-              : "items-start pt-[calc(11px*var(--ui-space-scale,1))] pl-2",
-        )}
-      >
-        <SidebarTrigger
-          className={cn(
-            "pointer-events-auto",
-            usesCustomTitlebar
-              ? "!size-[calc(34px*var(--ui-space-scale,1))]"
-              : "!size-[calc(34px*var(--ui-space-scale,1))]",
-          )}
+      </header>
+
+      {usesNativeMacTitlebar && !pinned && !peeking && (
+        <DesktopTitlebarNavigation
+          expanded={false}
+          onToggleSidebar={togglePinned}
+          className="modal-pe-live pointer-events-auto absolute left-[calc(var(--studio-mac-traffic-light-inset,78px)+calc(6px*var(--ui-space-scale,1)))] top-px z-[60]"
         />
-      </div>
-    </header>
+      )}
+    </>
   );
 }

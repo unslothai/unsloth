@@ -3,6 +3,7 @@
 
 """Every optimizer the Studio UI offers is a name the trainer accepts and the backend routes."""
 
+import importlib.util
 import re
 from pathlib import Path
 
@@ -10,6 +11,17 @@ import pytest
 
 _STUDIO = Path(__file__).resolve().parents[2]
 _FRONTEND = _STUDIO / "frontend" / "src"
+
+
+def _en_catalog():
+    """The shared English catalog reader, so the test does not depend on which part holds a key."""
+    path = _STUDIO.parent / "tests" / "studio" / "_en_catalog.py"
+    spec = importlib.util.spec_from_file_location("_en_catalog", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 # Not transformers OptimizerNames: Unsloth registers them when it loads.
 _UNSLOTH_OPTIMIZERS = {"adamw_4bit_unsloth", "muon", "muon_8bit"}
 _NEW_OPTIONS = (
@@ -54,15 +66,14 @@ def test_every_ui_optimizer_has_a_translated_label():
     section = (
         _FRONTEND / "features" / "studio" / "sections" / "training-hyperparameters-section.tsx"
     ).read_text(encoding = "utf-8")
-    english = (_FRONTEND / "i18n" / "locales" / "en.ts").read_text(encoding = "utf-8")
-    options = re.search(r"\n\s+optimizerOptions: \{(.*?)\n\s+\},", english, re.S).group(1)
+    catalog = _en_catalog()
     for name in _ui_optimizers():
         case = re.search(
             rf'case "{name}":\s*return t\("studio\.params\.optimizerOptions\.(\w+)"\)', section
         )
         assert case is not None, name
-        assert re.search(rf"\n\s+{case.group(1)}: \"", options), name
-    assert 'adamwBnb8bit: "AdamW BNB' not in english
+        assert catalog.en_string(f"studio.params.optimizerOptions.{case.group(1)}"), name
+    assert 'adamwBnb8bit: "AdamW BNB' not in catalog.en_source()
 
 
 @pytest.mark.parametrize("name", ("adamw_torch_8bit", "adamw_torch_4bit"))

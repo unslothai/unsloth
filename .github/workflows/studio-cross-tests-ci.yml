@@ -1,0 +1,377 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+name: Studio cross tests CI
+
+on:
+  pull_request:
+    paths:
+      - 'studio/**'
+      - 'unsloth/**'
+      - 'unsloth_cli/**'
+      - 'tests/**'
+      - 'docker/**'
+      - 'install.sh'
+      - 'install.ps1'
+      - 'scripts/**'
+      - 'pyproject.toml'
+      - '.pre-commit-config.yaml'
+      - '.github/**'
+      - 'build.sh'
+      - 'cli.py'
+      - 'unsloth-cli.py'
+      - 'README.md'
+      - 'LICENSE*'
+      - 'COPYING'
+      - 'MANIFEST.in'
+      - '.github/scripts/retry-with-apt-lock.sh'
+  push:
+    branches: [main]
+    paths:
+      - 'studio/**'
+      - 'unsloth/**'
+      - 'unsloth_cli/**'
+      - 'tests/**'
+      - 'docker/**'
+      - 'scripts/**'
+      - '.github/**'
+      - '.github/scripts/retry-with-apt-lock.sh'
+      - 'install.sh'
+      - 'install.ps1'
+      - 'build.sh'
+      - 'cli.py'
+      - 'unsloth-cli.py'
+      - 'pyproject.toml'
+      - 'README.md'
+      - 'LICENSE*'
+      - 'COPYING'
+      - 'MANIFEST.in'
+      - '.gitignore'
+      - '.gitattributes'
+      - '.pre-commit-config.yaml'
+  schedule:
+    - cron: '37 3 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  studio-cross-tests:
+    name: Studio cross tests
+    runs-on: ubuntu-24.04
+    # Hang backstop, not a performance budget; the per-test --timeout names hangs.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Install bubblewrap, so the sandbox tests run instead of skipping
+        # Apt retries are bounded: 25 minutes covers both calls' 1450 s worst case.
+        id: bubblewrap
+        background: true
+        timeout-minutes: 25
+        env:
+          RETRY_ATTEMPTS: '2'
+          RETRY_ATTEMPT_TIMEOUT: '300'
+        run: |
+          bash .github/scripts/retry-with-apt-lock.sh sudo sh -c \
+            'apt-get install -y --no-install-recommends bubblewrap || { apt-get update && apt-get install -y --no-install-recommends bubblewrap; }'
+          # Ubuntu 24.04 restricts user namespaces; load the bwrap AppArmor profile instead.
+          if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = "1" ]; then
+            bash .github/scripts/retry-with-apt-lock.sh sudo sh -c \
+              'apt-get install -y --no-install-recommends apparmor-profiles || { apt-get update && apt-get install -y --no-install-recommends apparmor-profiles; }'
+            # The package ships the profile disabled, under extra-profiles; it has to be copied in to load.
+            [ -f /etc/apparmor.d/bwrap-userns-restrict ] || sudo install -m 644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/ || true
+            sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict || true
+          fi
+          if bwrap --ro-bind / / --unshare-user true; then
+            echo "bubblewrap can build a sandbox on this runner"
+          else
+            echo "::warning::bubblewrap cannot build a sandbox here; confinement tests will skip"
+          fi
+
+      - name: Install backend test dependencies (CPU only)
+        env:
+          UV_INDEX_STRATEGY: unsafe-best-match
+          UV_COMPILE_BYTECODE: '1'
+          UV_LINK_MODE: copy
+          UV_CACHE_DIR: ${{ runner.temp }}/uv-cache
+          UV_NO_CONFIG: '1'
+          # Installed to a separate target and called by path, so uv stays off PATH for tests.
+          UV: ${{ runner.temp }}/uv-tool/bin/uv
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --target "$RUNNER_TEMP/uv-tool" uv
+          "$UV" pip install --system -r studio/backend/requirements/studio.txt
+          "$UV" pip install --system \
+            python-multipart aiofiles sqlalchemy cryptography psutil \
+            pyyaml jinja2 mammoth unpdf requests \
+            'numpy<3' 'pytest<9.2' pytest-asyncio pytest-xdist pytest-timeout httpx \
+            soundfile librosa
+          # pytest 9.2.0 breaks torch config reads after monkeypatch undo; a decode test needs soundfile and librosa.
+          "$UV" pip install --system --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
+            'torch>=2.4,<2.15' 'torchaudio<2.12'
+          "$UV" pip install --system 'transformers>=4.51,<=5.27.1'
+          # peft is required, or importorskips of core/inference silently skip. Install after CPU torch.
+          "$UV" pip install --system "$(grep -m1 -E '^peft==' studio/backend/requirements/extras-no-deps.txt)"
+          # torchao: the pre-quant allowlist imports its tensor constructors; CPU-only is fine.
+          "$UV" pip install --system torchao
+          # usearch is not in studio.txt: installing via Studio's installer also tests that path.
+          python studio/install_hnsw_prebuilt.py --strict --json
+
+      - name: Collect the bubblewrap install
+        wait: bubblewrap
+
+      - name: Take read permission from every file whose change does not start this workflow
+        if: github.event_name == 'pull_request'
+        run: python scripts/ci_lock_untriggered_paths.py .github/workflows/studio-cross-tests-ci.yml
+
+      - name: Backend tests that read unsloth or the CLI
+        # Before unsloth_zoo is installed; the backend shards ignore these files.
+        working-directory: studio/backend
+        run: |
+          timeout --signal=INT --kill-after=60 1800 \
+          python -m pytest -q -rs --tb=short -n 4 --dist loadgroup --max-worker-restart=0 --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
+            tests/test_account_tool_confinement.py \
+            tests/test_sandbox_approved_paths.py \
+            tests/test_mapped_template_tokenizer_cache.py \
+            tests/test_gguf_lora_training.py \
+            tests/test_gpu_selection.py \
+            tests/test_audio_type_inconclusive.py \
+            tests/test_kernel_install.py \
+            tests/multi_account/test_media_unload_handoff.py \
+            tests/test_gguf_names_single_owner.py \
+            tests/test_account_capability_probe_caller_token.py \
+            tests/test_managed_tool_confinement_hardening.py \
+            tests/test_alpaca_ai_assist_mapping.py \
+            tests/multi_account/test_deactivation_cancels_loads.py \
+            tests/test_diffusion_lm_studio.py \
+            tests/test_safetensors_reasoning_stream.py \
+            tests/test_generation_timing.py \
+            tests/test_audio_chat_load.py \
+            tests/test_llm_compressor_export_probe.py \
+            tests/test_gguf_xet_fallback_integration.py \
+            tests/test_diffusion_peft_torchao_guard.py \
+            tests/test_log_bounds.py \
+            tests/test_nudge_tool_calls_wiring.py \
+            tests/test_rocm_flash_attn_install.py \
+            tests/test_parallel_plan_fsdp2_cpu_offload.py \
+            tests/test_studio_core_option_wiring.py \
+            tests/test_training_qat_distill.py \
+            tests/test_export_imatrix_compressed.py \
+            tests/test_token_preview.py \
+            tests/test_load_download_repos_mapper.py \
+            tests/test_training_gated_upstream.py \
+            tests/test_orphaned_children.py \
+            tests/test_sandbox_files_and_storage_roots.py \
+            tests/test_amd_device_node_permissions.py \
+            tests/test_training_optimizer_options.py
+
+      - name: Decision model training and unsloth-backed early stopping tests
+        # Installs the unsloth_zoo later steps import, so it also runs after a failed step.
+        if: '!cancelled()'
+        # Its worker imports unsloth; trl stays at Studio's pin, which keeps datasets at the studio.txt version.
+        working-directory: studio/backend
+        run: |
+          pip install unsloth_zoo "$(grep -m1 -E '^trl==' requirements/extras-no-deps.txt)"
+          python -m pytest -q --tb=short --timeout=330 tests/test_decision_training.py tests/test_early_stopping.py \
+            tests/test_drafter_effective_labels.py \
+            tests/test_training_offload_optimizer_async_checkpoint.py::test_progress_callback_overrides_on_save_only_for_gguf
+
+      - name: Backend tests that need unsloth_zoo
+        if: '!cancelled()'
+        working-directory: studio/backend
+        env:
+          # unsloth is not installed; the drafter capability probe imports it in a child process.
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python -m pytest -q -rs --tb=short -n 4 --dist loadgroup --max-worker-restart=0 --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
+            tests/test_completion_masking.py \
+            tests/test_audio_vlm_completion_masking.py \
+            tests/test_completion_marker_check.py \
+            tests/test_response_template_markers.py \
+            tests/test_chat_eos_template_refresh.py \
+            tests/test_dataset_preview_role_aliases.py \
+            tests/test_token_preview.py \
+            tests/test_token_preview_gguf.py \
+            tests/test_inkling2_studio_training.py \
+            tests/test_gguf_training_pricing.py \
+            tests/test_hf_xet_fallback.py \
+            tests/test_diffusion_lm_studio.py \
+            tests/test_drafter_training.py \
+            tests/test_training_fp8_lora_gemm_stats.py \
+            tests/test_load_download_repos_mapper.py \
+            tests/test_vram_estimation_gpt_oss.py
+
+      - name: Studio vs Core parity on tiny models
+        if: '!cancelled()'
+        # torchao uses Studio's installer pin (peft's pin can't load the newest).
+        working-directory: studio/backend
+        run: |
+          torchao_spec="$(python -c 'import sys, torch; sys.path.insert(0, ".."); from install_python_stack import _select_torchao_spec; print(_select_torchao_spec(torch.__version__))' | tail -n 1)"
+          pip install 'bitsandbytes>=0.45' "$torchao_spec"
+          python -m pytest -q -rs --tb=short --timeout=900 tests/test_studio_core_parity.py
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        if: '!cancelled()'
+        with:
+          node-version: '22'
+
+      - name: Install what the repo tests add
+        if: '!cancelled()'
+        run: |
+          pip install uv typer
+          # The unsloth_zoo step above lowered transformers; without the newest one the qwen4_moe tests skip.
+          uv pip install --system --upgrade-package transformers 'transformers>=4.51,<=5.27.1'
+          uv pip install --system -e . --no-deps
+
+      # ruff-unsloth is read from .pre-commit-config.yaml; test_formatter_fixed_point.py skips without it.
+      - name: Install the pinned ruff-unsloth (formatter fixed-point guard)
+        if: '!cancelled()'
+        run: |
+          python -c 'import sys; sys.path.insert(0, "scripts"); import run_ruff_format as r; print("\n".join(r.pinned_requirements(r.CONFIG.read_text(encoding = "utf-8"))))' > "$RUNNER_TEMP/ruff-unsloth.txt"
+          if [ ! -s "$RUNNER_TEMP/ruff-unsloth.txt" ]; then
+            echo "::error::.pre-commit-config.yaml no longer pins ruff-unsloth for ruff-format-with-kwargs"
+            exit 1
+          fi
+          # pip does not retry the release-asset 504s, which come in bursts lasting minutes.
+          for attempt in 1 2 3 4 5 6; do
+            if pip install -r "$RUNNER_TEMP/ruff-unsloth.txt"; then
+              break
+            fi
+            [ "$attempt" -eq 6 ] && { echo "::error::ruff-unsloth install failed after 6 attempts"; exit 1; }
+            sleep $((10 << (attempt - 1)))
+          done
+
+      - name: Repo tests that read more than one group's files
+        if: '!cancelled()'
+        # scripts/ci_run_elsewhere.py keeps the files named here out of the contract and installer jobs.
+        env:
+          PYTHONPATH: ${{ github.workspace }}/studio
+          UNSLOTH_COMPILE_DISABLE: '1'
+        run: |
+          timeout --signal=INT --kill-after=60 2100 \
+          python -m pytest -q -rs --tb=short -n 4 --dist loadgroup --max-worker-restart=0 --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
+            tests/python/test_accelerator_skip_guards.py \
+            tests/python/test_e2e_no_torch_sandbox.py \
+            tests/python/test_loader_resolution_reporting.py \
+            tests/python/test_module_entry_point.py \
+            tests/python/test_posix_only_marks_import_on_windows.py \
+            tests/python/test_rocm_aotriton_gate.py \
+            tests/python/test_studio_import_no_torch.py \
+            tests/python/test_studio_runtime_gate.py \
+            tests/python/test_windows_installer_concurrency_guard.py \
+            tests/studio/install/test_amd_fastpath_probe.py \
+            tests/studio/install/test_desktop_capability_llama_runtime.py \
+            tests/studio/install/test_install_metadata_single_read.py \
+            tests/studio/install/test_mcp_without_pywin32.py \
+            tests/studio/install/test_rdna1_multiarch_windows_route_11614.py \
+            tests/studio/install/test_rocm_arch_table_parity.py \
+            tests/studio/install/test_rocm_native_linux_lib_dirs.py \
+            tests/studio/install/test_rocm_rdna_routing.py \
+            tests/studio/install/test_rocm_support.py \
+            tests/studio/install/test_selection_logic.py \
+            tests/studio/install/test_windows_multiarch_all_11815.py \
+            tests/studio/install/test_windows_torch_flavor_invariant.py \
+            tests/studio/install/test_xpu_auto_route_update.py \
+            tests/studio/test_about_tab_xpu_runtime_contract.py \
+            tests/studio/test_appimage_fixture_lists.py \
+            tests/studio/test_audio_snapshot_download_targets.py \
+            tests/studio/test_cached_model_path_selection.py \
+            tests/studio/test_cancel_atomicity.py \
+            tests/studio/test_cancel_id_wiring.py \
+            tests/studio/test_chat_mount_cli_load_adoption.py \
+            tests/studio/test_chat_thread_title_cas.py \
+            tests/studio/test_cli_attach_load_knobs.py \
+            tests/studio/test_cli_hsa_spoof_launch_7331.py \
+            tests/studio/test_deep_research_frontend_contract.py \
+            tests/studio/test_diffusion_gpu_layers_contract.py \
+            tests/studio/test_inference_status_runtime_fields_contract.py \
+            tests/studio/test_llama_cpp_mmproj_batch.py \
+            tests/studio/test_llama_cpp_wall_clock_cap.py \
+            tests/studio/test_llm_compressor_export_consent.py \
+            tests/studio/test_mlx_training_worker_behaviors.py \
+            tests/studio/test_model_picker_contracts.py \
+            tests/studio/test_no_test_shadows_another.py \
+            tests/studio/test_passthrough_prefill_keepalive.py \
+            tests/studio/test_pdf_qa_recipe_contract.py \
+            tests/studio/test_playwright_brand_labels.py \
+            tests/studio/test_pwsh_calls_use_the_shared_runner.py \
+            tests/studio/test_rag_upload_requirements_cover_ci_imports.py \
+            tests/studio/test_reveal_file_manager.py \
+            tests/studio/test_reveal_file_manager_matrix.py \
+            tests/studio/test_safari_session_retry.py \
+            tests/studio/test_spark_tts_bicodec_handoff.py \
+            tests/studio/test_spark_tts_tokenizer_subfolder.py \
+            tests/studio/test_stream_cancel_registration_timing.py \
+            tests/studio/test_studio_gguf_export_script_pin.py \
+            tests/studio/test_training_worker_contracts.py \
+            tests/kaggle/test_studio_gpu_harness.py \
+            tests/kaggle/test_studio_tabs.py \
+            tests/test_cgroup_path.py \
+            tests/test_ci_backend_pytest_shards.py \
+            tests/test_cli_chat_keeps_prompt_whitespace.py \
+            tests/test_cli_export_unpacking.py \
+            tests/test_compressed_export_gpu_release.py \
+            tests/test_cpu_backend_init.py \
+            tests/test_dataset_audio_playlists.py \
+            tests/test_decision_gguf.py \
+            tests/test_deliberate_crashes_suppress_cores.py \
+            tests/test_formatter_fixed_point.py \
+            tests/test_lint_no_parallel_clamp.py \
+            tests/test_managed_tools_master_root.py \
+            tests/test_nf4_hybrid_experts_only.py \
+            tests/test_ollama_hermes3_tulu3_template.py \
+            tests/test_runtime_text_encoding.py \
+            tests/test_safetensors_dtype_names.py \
+            tests/test_source_read_encoding.py \
+            tests/test_stale_kernel_hint.py \
+            tests/test_studio_install_workspace_guard.py \
+            tests/test_studio_root_resilience.py \
+            tests/test_studio_shutdown_thread_wait.py \
+            tests/test_torch_config_guard.py \
+            tests/test_unsloth_home_root_agreement.py \
+            tests/test_version_single_source.py \
+            tests/test_windows_no_sentencepiece.py \
+            tests/test_xdist_group_check.py \
+            tests/python/test_torchcodec_torch_compat.py \
+            -m 'not server and not e2e'
+
+      - name: CLI tests (unsloth_cli)
+        if: '!cancelled()'
+        # One process: some of them seed a Studio admin password in HOME, and the CLI then refuses to open a tunnel.
+        run: HOME="$(mktemp -d)" python -m pytest unsloth_cli/tests -q --tb=short
+
+      - name: Hardware-spoof tests (state-sensitive, run in isolation)
+        if: '!cancelled()'
+        env:
+          PYTHONPATH: ${{ github.workspace }}/studio
+          UNSLOTH_COMPILE_DISABLE: '1'
+        run: |
+          python -m pytest -q --tb=short \
+            tests/studio/test_hardware_dispatch_matrix.py \
+            tests/studio/test_is_mlx_dispatch_gate.py \
+            tests/studio/test_xpu_spoof_pipeline.py \
+            tests/studio/test_mlx_context_platform_matrix.py
+
+      - name: Event-loop latency tests (wall clock, run without CPU contention)
+        if: '!cancelled()'
+        env:
+          PYTHONPATH: ${{ github.workspace }}/studio
+          UNSLOTH_COMPILE_DISABLE: '1'
+        # Live uvicorn server with wall-clock bounds, so run alone.
+        run: python -m pytest tests/studio/load_freeze -q --tb=short
+
+      - name: Why a failure here might already be fixed on the base branch
+        if: failure() && github.event_name == 'pull_request'
+        uses: ./.github/actions/merge-ref-age

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A name-keyed optimizer.pt resumes by name into a torch.compile root or layer (`_orig_mod.` names)."""
-
 import inspect
 import os
 import sys
@@ -53,7 +51,6 @@ def _saved(
     saved, why = pr.portable_optimizer_state(wrapped, opt)
     assert why is None, why
     if legacy:
-        # An older build saved a compiled root's names with `_orig_mod.`.
         saved = {
             "state": {"_orig_mod." + n: e for n, e in saved["state"].items()},
             "param_groups": [
@@ -82,7 +79,7 @@ def test_named_optimizer_resumes_by_name_under_torch_compile(
 ):
     from transformers import Trainer, TrainingArguments
 
-    # unsloth.models._utils wraps Trainer.__init__ (installs portable resume itself); use the stock init so the install below is ours.
+    # Stock Trainer.__init__: unsloth's wrapper would install portable resume itself.
     monkeypatch.setattr(Trainer, "__init__", inspect.unwrap(Trainer.__init__))
     pr = _portable()
     weights, saved = _saved(pr, saved_as, str(tmp_path), legacy = saved_as == "legacy")
@@ -93,7 +90,7 @@ def test_named_optimizer_resumes_by_name_under_torch_compile(
         for p, w in zip(dst.parameters(), weights):
             p.copy_(w)
     wrapped = _wrap(dst, resumed_as)
-    # Reversed: a positional load would give each weight the other's momentum buffer.
+    # Reversed: a positional load would swap the momentum buffers.
     optimizer = torch.optim.SGD(reversed(list(dst.parameters())), lr = 0.1, momentum = 0.9)
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda _: 1.0)
     trainer = Trainer(
@@ -108,5 +105,4 @@ def test_named_optimizer_resumes_by_name_under_torch_compile(
         p.grad = torch.zeros_like(p)
     trainer.optimizer.step()
     deltas = [(p - b).item() for p, b in zip(dst.parameters(), before)]
-    # Momentum 0.9 on a zero gradient: -lr * 0.9 * buffer, buffers 2 and -3.
     assert deltas == pytest.approx([-0.18, 0.27]), deltas

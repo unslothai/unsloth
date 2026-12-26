@@ -8,7 +8,7 @@ export function canProbeLinuxVoice(): boolean {
   return isTauri && /linux/i.test(navigator.userAgent);
 }
 
-// Shared while in flight only, so a dispatcher installed later is still found.
+// Shared only in flight, to find a later-installed dispatcher.
 let checking: Promise<boolean> | undefined;
 export function linuxVoiceAvailable(): Promise<boolean> {
   if (!canProbeLinuxVoice()) return Promise.resolve(false);
@@ -21,7 +21,6 @@ export function speakLinuxVoice(
   speech: { text: string; lang?: string; rate: number; pitch: number; volume: number },
   onEnd: (reason: "finished" | "cancelled" | "error", error?: Error) => void,
 ): () => void {
-  // Stop by ID so a stop before the ID arrives never cancels a later utterance.
   const ended = new Channel<{ Ok: boolean } | { Err: string }>();
   ended.onmessage = (result) => {
     if ("Err" in result) onEnd("error", new Error(result.Err));

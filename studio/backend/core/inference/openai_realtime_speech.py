@@ -22,8 +22,38 @@ OPENAI_SPEECH_MODEL_MAX_SPEEDS = {
     "tts-1": 4.0,
     "tts-1-hd": 4.0,
 }
+# Source: https://developers.openai.com/api/docs/guides/text-to-speech
+OPENAI_SPEECH_VOICES = (
+    "alloy",
+    "ash",
+    "ballad",
+    "coral",
+    "echo",
+    "fable",
+    "nova",
+    "onyx",
+    "sage",
+    "shimmer",
+    "verse",
+    "marin",
+    "cedar",
+)
 _REALTIME_URL = f"wss://api.openai.com/v1/realtime?model={OPENAI_REALTIME_SPEECH_MODEL}"
 _SAMPLE_RATE = 24000
+
+
+_LEGACY_TTS_VOICES = frozenset(
+    ("alloy", "ash", "coral", "echo", "fable", "onyx", "nova", "sage", "shimmer")
+)
+_NOT_REALTIME_VOICES = frozenset(("fable", "nova", "onyx"))
+
+
+def openai_speech_voices(model: str) -> list[str]:
+    if model in ("tts-1", "tts-1-hd"):
+        return [v for v in OPENAI_SPEECH_VOICES if v in _LEGACY_TTS_VOICES]
+    if model == OPENAI_REALTIME_SPEECH_MODEL:
+        return [v for v in OPENAI_SPEECH_VOICES if v not in _NOT_REALTIME_VOICES]
+    return list(OPENAI_SPEECH_VOICES)
 
 
 def is_direct_openai_speech_provider(provider_type: str, base_url: str) -> bool:

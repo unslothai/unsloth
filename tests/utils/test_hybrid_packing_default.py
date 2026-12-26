@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Gated-delta hybrid packing on by default: the mode switch, the exactness probe and the
-unsloth-zoo Triton conv acceptance, on small CPU stand-ins for the GatedDeltaNet mixer."""
-
 import functools
 import inspect
 import logging
@@ -67,7 +64,6 @@ def scan_exact(
     cu_seqlens = None,
     **kwargs,
 ):
-    # A decayed running sum that restarts at every cu_seqlens boundary.
     T = x.shape[1]
     starts = set(cu_seqlens.tolist()[:-1]) if cu_seqlens is not None else {0}
     out, state = [], torch.zeros_like(x[:, 0])
@@ -238,7 +234,7 @@ def test_a_failed_probe_restores_the_modeling_namespace(monkeypatch):
 
 
 class DropoutGatedDeltaNet(FakeGatedDeltaNet):
-    """LoRA-style input dropout: in train mode the packed and per-document passes would differ."""
+    """Input dropout makes the packed and per-document passes differ in train mode."""
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -265,7 +261,7 @@ def test_probe_runs_in_eval_mode_and_keeps_the_rng(monkeypatch):
 
 
 class SideStateLinear(torch.nn.Module):
-    """Int4PackedLinear's contract: train() keeps a cached copy of the mode outside the training flag."""
+    """Mimics Int4PackedLinear: train() caches the mode outside the training flag."""
 
     def __init__(self):
         super().__init__()
@@ -380,7 +376,7 @@ def _hub_wrapped(torch_function, implementation):
 
     @functools.wraps(torch_function)
     def wrapped(*args, **kwargs):
-        if implementation is None:  # transformers references torch_function here too (export path)
+        if implementation is None:
             return torch_function(*args, **kwargs)
         kwargs = {k: v for k, v in kwargs.items() if k in applicable_params}
         return implementation(*args, **kwargs)
@@ -389,7 +385,7 @@ def _hub_wrapped(torch_function, implementation):
 
 
 def _zoo_style_dispatch(torch_function, name_seq_idx = True):
-    # unsloth-zoo gdn_causal_conv1d._make_hub_dispatch: marked, own signature naming seq_idx.
+    # Mimics unsloth-zoo's _make_hub_dispatch: marked, with its own signature.
     if name_seq_idx:
 
         @functools.wraps(torch_function)
@@ -586,7 +582,7 @@ def test_default_on_is_cuda_only(monkeypatch, caplog):
     monkeypatch.undo()  # the real device check
     monkeypatch.delenv(ENV, raising = False)
     mixer = FakeGatedDeltaNet()
-    assert not packing_module._auto_hybrid_device_ok(mixer)  # CPU
+    assert not packing_module._auto_hybrid_device_ok(mixer)
     monkeypatch.setattr(torch.version, "hip", "6.4")
     assert not packing_module._auto_hybrid_device_ok(mixer)
     monkeypatch.setattr(torch.version, "hip", None)
@@ -621,7 +617,7 @@ def test_default_on_device_records_no_opt_in(monkeypatch):
 
 
 def test_default_on_is_cuda_only_for_kwargs_mixers(monkeypatch, caplog):
-    # transformers 5.16+ kwargs-mode Qwen mixers leave gated_delta_modules; the default must still cover them.
+    # transformers 5.16+ kwargs-mode Qwen mixers leave gated_delta_modules; default must cover them.
     monkeypatch.undo()
     monkeypatch.delenv(ENV, raising = False)
     name = "fake_modeling_kwargs_cpu_gdn"
@@ -713,7 +709,7 @@ def test_a_stale_stash_never_reaches_a_call_of_another_length(monkeypatch):
 
 
 def test_boundary_check_holds_after_a_dynamic_recompile():
-    # Traced, `total in (dim, dim)` came out False once the conv layout recompiled with dynamic shapes.
+    # Traced, `total in (dim, dim)` was False after a dynamic-shape recompile.
     seen = []
 
     def check(seq_idx, x):
@@ -724,7 +720,7 @@ def test_boundary_check_holds_after_a_dynamic_recompile():
     torch._dynamo.reset()
     try:
         compiled = torch.compile(check, backend = "eager")
-        compiled(seq_idx, torch.zeros(1, 300, 8))  # (batch, seqlen, ...)
+        compiled(seq_idx, torch.zeros(1, 300, 8))
         compiled(seq_idx, torch.zeros(1, 8, 300))  # causal_conv1d_fn: (batch, dim, seqlen)
     finally:
         torch._dynamo.reset()
@@ -733,9 +729,7 @@ def test_boundary_check_holds_after_a_dynamic_recompile():
 
 @pytest.mark.parametrize("folds", [True, False])
 def test_a_packed_mixer_runs_outside_a_compiled_block(monkeypatch, folds):
-    # Traced, transformers' hub-kernel wrappers run their torch reference where Dynamo folds
-    # torch.compiler.is_exporting() to True (torch 2.10 / 2.11), and it ignores seq_idx / cu_seqlens.
-    # Where it does not, the packed mixer stays in the graph.
+    # On torch 2.10/2.11, traced transformers hub wrappers run a torch reference ignoring seq_idx/cu_seqlens.
     monkeypatch.setattr(packing_module, "_FOLDS_IS_EXPORTING", [folds])
     traced = []
 
@@ -759,7 +753,7 @@ def test_a_packed_mixer_runs_outside_a_compiled_block(monkeypatch, folds):
         block(hidden)
     finally:
         torch._dynamo.reset()
-    assert traced == ([False, True] if folds else [True, True])  # only the packed call leaves it
+    assert traced == ([False, True] if folds else [True, True])
 
 
 def test_is_exporting_fold_probe_matches_this_torch():
@@ -769,8 +763,7 @@ def test_is_exporting_fold_probe_matches_this_torch():
 
 
 def test_probes_and_block_adapters_match_the_namespace_dynamo_reads(monkeypatch):
-    # Unsloth's compiled modules run `from <modeling> import __name__`, so Dynamo resolves their globals
-    # through the modeling module; a kernel bound differently there failed the block's closure guard.
+    # Unsloth's compiled modules import __name__ from the modeling module, so Dynamo reads globals from it.
     from unsloth.models import _block_compile as block
 
     monkeypatch.delenv(ENV, raising = False)
@@ -808,9 +801,7 @@ def test_probes_and_block_adapters_match_the_namespace_dynamo_reads(monkeypatch)
 
 
 def test_a_failed_probe_restores_the_mirrored_alias_namespace(monkeypatch):
-    # A stale compiled module of another model family is walked too (its name says unsloth_compiled), and its
-    # probes are mirrored into the modeling module it imports. A failed exactness probe rolls back both, or
-    # the compiled global and sys.modules[__name__] disagree and the block's closure guard fails again.
+    # A failed probe must roll back both the stale compiled module and the modeling module it mirrors into.
     monkeypatch.delenv(ENV, raising = False)
     names = (
         "fake_modeling_rollback_gdn",
@@ -840,7 +831,6 @@ def test_a_failed_probe_restores_the_mirrored_alias_namespace(monkeypatch):
 
 @pytest.mark.parametrize("varlen", [True, False])
 def test_rocm_default_on_follows_the_varlen_self_check(monkeypatch, varlen):
-    """ROCm GPUs pack hybrids by default exactly when hf_packed_attention's flash varlen self-check passes."""
     from unsloth.utils import hf_packed_attention as hpa
 
     monkeypatch.undo()
@@ -882,8 +872,7 @@ class _CheckpointedHybrid(FakeHybrid):
 def test_checkpoint_replay_keeps_boundaries_across_a_no_grad_forward(
     monkeypatch, no_grad, reentrant
 ):
-    """GRPO verifies a packed grad forward with per-row no-grad forwards before backward; the checkpoint replay
-    must still see the packed boundaries, or the LoRA gradient comes from a forward that spans documents."""
+    """GRPO runs no-grad forwards before backward; checkpoint replay must still see packed boundaries."""
     monkeypatch.delenv(ENV, raising = False)
     model = _CheckpointedHybrid(FakeGatedDeltaNet(), reentrant)
     assert patch_hybrid_linear_attention_varlen(model) is True
@@ -911,6 +900,5 @@ def test_checkpoint_replay_keeps_boundaries_across_a_no_grad_forward(
         got = grads(row_forward)
     assert seen == [[0, 4, 8], None, [0, 4, 8]]
     torch.testing.assert_close(got, expected, rtol = 0, atol = 0)
-    # A grad-enabled forward still owns the stash afterwards, as the replay of its own backward needs.
     model(input_ids = ids[:, :4], use_cache = False)
     assert model.linear_attn._unsloth_varlen is None

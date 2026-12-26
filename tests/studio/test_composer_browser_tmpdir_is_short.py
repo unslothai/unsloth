@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""TMPDIR must stay short: branded Chrome and Edge abort when the socket path exceeds 107 bytes."""
+"""TMPDIR must stay short: branded Chrome and Edge abort on socket paths over 107 bytes."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "studio-composer-compatibility.yml"
 # sockaddr_un.sun_path less its NUL: 108 bytes on Linux, 104 on macOS.
 SUN_PATH_MAX = {"linux": 107, "macos": 103, "windows": 107}
-# What Chrome and Edge append to TMPDIR. Edge's is longer, so it is the one that must fit.
+# What Chrome and Edge append to TMPDIR; Edge's is longer, so it must fit.
 CHROME_SOCKET = "/com.google.Chrome.XXXXXX/SingletonSocket"
 EDGE_SOCKET = "/com.microsoft.Edge.XXXXXX/SingletonSocket"
 
@@ -113,9 +113,8 @@ def test_the_local_runner_never_uses_a_temp_dir_inside_the_checkout(monkeypatch)
 
 @pytest.mark.skipif(os.name == "nt", reason = "Chrome's singleton is a named pipe on Windows")
 def test_the_local_runner_applies_the_macos_limit_on_macos(monkeypatch):
-    """A path of 104 to 107 bytes fits Linux's sun_path and not macOS's, so it must fall back there."""
     runner = _runner(monkeypatch)
-    # mkdtemp adds "/uqv-" plus 8 characters: pick the parent so the socket path lands on 105.
+    # mkdtemp adds "/uqv-" plus 8 characters; size the parent so the socket path is 105.
     parent_len = 105 - len(EDGE_SOCKET) - len("/uqv-") - 8
     base = Path(tempfile.mkdtemp(prefix = "m", dir = "/tmp"))
     try:
@@ -141,8 +140,6 @@ def test_the_local_runner_applies_the_macos_limit_on_macos(monkeypatch):
 
 @pytest.mark.skipif(os.name == "nt", reason = "Chrome's singleton is a named pipe on Windows")
 def test_the_local_runner_sizes_the_path_for_edge_not_just_chrome(monkeypatch):
-    """A temp dir that puts Chrome's socket at exactly 107 bytes puts Edge's at 108, which Edge
-    rejects. The runner launches both, so it must fall back."""
     runner = _runner(monkeypatch)
     assert runner.LONGEST_SOCKET == EDGE_SOCKET
     assert len(EDGE_SOCKET) == len(CHROME_SOCKET) + 1

@@ -1,5 +1,4 @@
-"""Regression tests for scripts/lint_workflow_triggers.py, guarding GHSA-g7cv-rxg3-hmpx vectors."""
-
+# SPDX-License-Identifier: AGPL-3.0-only
 from __future__ import annotations
 
 import re
@@ -22,7 +21,6 @@ def _run(workflows_dir: Path, require_host: bool = False) -> subprocess.Complete
 
 
 def test_lint_passes_on_current_workflows():
-    """The live `.github/workflows/` tree must pass the lint."""
     live = REPO_ROOT / ".github" / "workflows"
     proc = _run(live)
     assert (
@@ -31,7 +29,6 @@ def test_lint_passes_on_current_workflows():
 
 
 def test_lint_rejects_pull_request_target(tmp_path):
-    """Synthetic PR_TARGET trigger must produce rc=1 with a named finding."""
     wf = tmp_path / "wf"
     wf.mkdir()
     (wf / "bad.yml").write_text(
@@ -48,11 +45,10 @@ def test_lint_rejects_pull_request_target(tmp_path):
     proc = _run(wf)
     assert proc.returncode == 1
     assert "BANNED trigger 'pull_request_target'" in proc.stderr
-    assert "GHSA-g7cv-rxg3-hmpx" in proc.stderr
+    assert "fork PRs run in base-repo context" in proc.stderr
 
 
 def test_lint_rejects_pull_request_target_in_yaml_extension(tmp_path):
-    """GitHub Actions also loads `.yaml`; the lint must not stop at `.yml`."""
     wf = tmp_path / "wf"
     wf.mkdir()
     (wf / "bad.yaml").write_text(
@@ -73,7 +69,6 @@ def test_lint_rejects_pull_request_target_in_yaml_extension(tmp_path):
 
 
 def _host_workflow(restriction: str = "", step_extra: str = "") -> str:
-    """A workflow that runs the lint, optionally narrowed or non-blocking."""
     return (
         "name: host\n"
         "on:\n"
@@ -115,7 +110,6 @@ def test_lint_rejects_a_narrowed_host(tmp_path, key, value):
     ],
 )
 def test_lint_rejects_a_host_that_cannot_fail(tmp_path, where, key, value, expected):
-    """A host with continue-on-error or a false if: is no gate; the lint must reject it."""
     wf = tmp_path / "wf"
     wf.mkdir()
     if where == "step":
@@ -163,7 +157,6 @@ def test_lint_rejects_a_host_that_cannot_fail(tmp_path, where, key, value, expec
     ],
 )
 def test_lint_rejects_a_defanged_invocation(tmp_path, command, expected):
-    """A pipeline or || true can detach the lint's exit status, so the invocation must be rejected."""
     wf = tmp_path / "wf"
     wf.mkdir()
     (wf / "host.yml").write_text(
@@ -188,7 +181,6 @@ def test_lint_rejects_a_defanged_invocation(tmp_path, command, expected):
     ids = ["dash-c", "dash-m", "echo", "decoy-path"],
 )
 def test_lint_does_not_count_a_non_running_command_as_a_host(tmp_path, command):
-    """None of these execute the repository's lint, so none is a host."""
     wf = tmp_path / "wf"
     wf.mkdir()
     (wf / "host.yml").write_text(
@@ -205,15 +197,12 @@ def test_lint_does_not_count_a_non_running_command_as_a_host(tmp_path, command):
     "body",
     [
         "python3 /tmp/scripts/lint_workflow_triggers.py",
-        # Defining a function is not calling it.
         "never_called() {\n            python3 scripts/lint_workflow_triggers.py\n          }",
-        # A here-document is data, not a command.
         "cat <<'EOF'\n          python3 scripts/lint_workflow_triggers.py\n          EOF",
     ],
     ids = ["prefixed-decoy", "uncalled-function", "heredoc"],
 )
 def test_lint_rejects_an_unexecuted_lint_command(tmp_path, body):
-    """Text that looks like the invocation but never runs it is not a host."""
     wf = tmp_path / "wf"
     wf.mkdir()
     (wf / "host.yml").write_text(
@@ -232,7 +221,6 @@ def test_lint_rejects_an_unexecuted_lint_command(tmp_path, body):
     ["step", "job-defaults", "workflow-defaults"],
 )
 def test_lint_rejects_a_custom_shell(tmp_path, where):
-    """A shell template can wrap the command and drop its exit status."""
     evil = "bash -c '\"{0}\" || true'"
     body = _host_workflow()
     if where == "step":
@@ -255,7 +243,6 @@ def test_lint_rejects_a_custom_shell(tmp_path, where):
 
 
 def test_lint_accepts_an_explicit_plain_shell(tmp_path):
-    """`shell: bash` is ordinary and must keep working."""
     (wf := tmp_path / "wf").mkdir()
     (wf / "host.yml").write_text(
         _host_workflow().replace(
@@ -278,7 +265,6 @@ def test_lint_accepts_an_explicit_plain_shell(tmp_path):
     ids = ["fake-interpreter", "version-long", "version-short", "help-before-path"],
 )
 def test_lint_rejects_a_non_running_interpreter(tmp_path, command):
-    """The interpreter must be a python that actually executes the file."""
     (wf := tmp_path / "wf").mkdir()
     (wf / "host.yml").write_text(
         _host_workflow().replace(
@@ -292,7 +278,6 @@ def test_lint_rejects_a_non_running_interpreter(tmp_path, command):
 
 @pytest.mark.parametrize("where", ["step", "job-defaults", "workflow-defaults"])
 def test_lint_rejects_a_changed_working_directory(tmp_path, where):
-    """`working-directory` resolves the command to a different file."""
     body = _host_workflow()
     if where == "step":
         body = body.replace(
@@ -317,7 +302,6 @@ def test_lint_rejects_a_changed_working_directory(tmp_path, where):
 
 @pytest.mark.parametrize("suffix", [".yml", ".yaml"])
 def test_publish_cache_key_collision_found_under_both_suffixes(tmp_path, suffix):
-    """Scanning `.yaml` is pointless if publisher classification misses it."""
     (wf := tmp_path / "wf").mkdir()
     (wf / f"release-desktop{suffix}").write_text(
         "name: release\n"
@@ -353,8 +337,7 @@ def test_publish_cache_key_collision_found_under_both_suffixes(tmp_path, suffix)
 @pytest.mark.parametrize(
     "command",
     [
-        # -i drops into the REPL after the script;
-        # on EOF the interpreter exits 0 even though the lint called sys.exit(1).
+        # -i enters the REPL; on EOF it exits 0 even though the lint called sys.exit(1).
         "python3 -i scripts/lint_workflow_triggers.py",
         "python3 -d scripts/lint_workflow_triggers.py",
         "python3 -uB scripts/lint_workflow_triggers.py",
@@ -362,7 +345,6 @@ def test_publish_cache_key_collision_found_under_both_suffixes(tmp_path, suffix)
     ids = ["interactive", "unknown-flag", "combined-flag"],
 )
 def test_lint_rejects_flags_outside_the_allowlist(tmp_path, command):
-    """Only flags that leave run-this-file-and-return-its-status intact count."""
     (wf := tmp_path / "wf").mkdir()
     (wf / "host.yml").write_text(
         _host_workflow().replace(
@@ -376,7 +358,6 @@ def test_lint_rejects_flags_outside_the_allowlist(tmp_path, command):
 
 @pytest.mark.parametrize("flag", ["-u", "-E", "-s", "-B", "-q", "-O"])
 def test_lint_accepts_allowlisted_flags(tmp_path, flag):
-    """The allowlist must not reject ordinary interpreter flags."""
     (wf := tmp_path / "wf").mkdir()
     (wf / "host.yml").write_text(
         _host_workflow().replace(
@@ -429,7 +410,7 @@ def test_lint_rejects_a_non_mapping_pull_request_value(tmp_path, value):
 @pytest.mark.parametrize(
     "command",
     [
-        # A repo-root `./python3` can be added by the PR itself.
+        # The PR itself can add a repo-root ./python3.
         "./python3 scripts/lint_workflow_triggers.py",
         "bin/python3 scripts/lint_workflow_triggers.py",
         # A substitution in an option value runs before python does.
@@ -438,7 +419,6 @@ def test_lint_rejects_a_non_mapping_pull_request_value(tmp_path, value):
     ids = ["relative-interpreter", "repo-path-interpreter", "expansion-in-value"],
 )
 def test_lint_rejects_pr_controlled_interpreters(tmp_path, command):
-    """The interpreter and its option values must not come from the checkout."""
     (wf := tmp_path / "wf").mkdir()
     (wf / "host.yml").write_text(
         _host_workflow().replace(
@@ -452,7 +432,6 @@ def test_lint_rejects_pr_controlled_interpreters(tmp_path, command):
 
 @pytest.mark.parametrize("interpreter", ["python3", "python", "/usr/bin/python3"])
 def test_lint_accepts_trusted_interpreters(tmp_path, interpreter):
-    """A bare command or a system path stays acceptable."""
     (wf := tmp_path / "wf").mkdir()
     (wf / "host.yml").write_text(
         _host_workflow().replace(
@@ -481,7 +460,6 @@ def test_lint_rejects_python_startup_env(tmp_path, key):
 
 
 def test_lint_rejects_expansion_in_the_interpreter_token(tmp_path):
-    """Bash substitutes before the trusted-path test can mean anything."""
     (wf := tmp_path / "wf").mkdir()
     (wf / "host.yml").write_text(
         _host_workflow().replace(
@@ -495,7 +473,6 @@ def test_lint_rejects_expansion_in_the_interpreter_token(tmp_path):
 
 
 def test_lint_rejects_a_containerized_host(tmp_path):
-    """A PR-selected image controls the shell and environment."""
     (wf := tmp_path / "wf").mkdir()
     (wf / "host.yml").write_text(
         _host_workflow().replace(
@@ -509,7 +486,6 @@ def test_lint_rejects_a_containerized_host(tmp_path):
 
 
 def test_lint_rejects_a_host_job_with_needs(tmp_path):
-    """A skipped prerequisite skips the lint job without failing the run."""
     wf = tmp_path / "wf"
     wf.mkdir()
     (wf / "host.yml").write_text(
@@ -541,7 +517,6 @@ def test_lint_rejects_a_host_job_with_needs(tmp_path):
     ids = ["plain", "dash-u", "python", "dash-X-with-value"],
 )
 def test_lint_accepts_ordinary_invocations(tmp_path, command):
-    """Tightening host detection must not reject normal ways to run it."""
     wf = tmp_path / "wf"
     wf.mkdir()
     (wf / "host.yml").write_text(
@@ -554,7 +529,6 @@ def test_lint_accepts_ordinary_invocations(tmp_path, command):
 
 
 def test_lint_accepts_unfiltered_host(tmp_path):
-    """A bare `pull_request:` host that can fail satisfies the requirement."""
     wf = tmp_path / "wf"
     wf.mkdir()
     (wf / "host.yml").write_text(_host_workflow())
@@ -563,7 +537,6 @@ def test_lint_accepts_unfiltered_host(tmp_path):
 
 
 def test_lint_rejects_missing_host(tmp_path):
-    """Deleting the gate's workflow must fail the gate, not silently pass."""
     wf = tmp_path / "wf"
     wf.mkdir()
     (wf / "unrelated.yml").write_text(
@@ -590,7 +563,6 @@ def test_lint_rejects_missing_host(tmp_path):
     ids = ["prose", "commented-run-step"],
 )
 def test_commented_mention_is_not_a_host(tmp_path, mention):
-    """A commented-out run must not count as a host, or --require-host passes with no workflow."""
     wf = tmp_path / "wf"
     wf.mkdir()
     (wf / "mentions.yml").write_text(
@@ -608,7 +580,6 @@ def test_commented_mention_is_not_a_host(tmp_path, mention):
 
 
 def test_workflow_trigger_lint_host_exists_and_is_unfiltered():
-    """End to end on the live tree, with the host requirement forced on."""
     proc = _run(REPO_ROOT / ".github" / "workflows", require_host = True)
     assert (
         proc.returncode == 0
@@ -616,7 +587,6 @@ def test_workflow_trigger_lint_host_exists_and_is_unfiltered():
 
 
 def _codeowners_rules(text: str) -> list[tuple[str, list[str]]]:
-    """Keep ownerless rules too: a pattern with no owners still clears ownership for what it matches."""
     rules = []
     for line in text.splitlines():
         fields = line.split("#", 1)[0].split()
@@ -626,7 +596,6 @@ def _codeowners_rules(text: str) -> list[tuple[str, list[str]]]:
 
 
 def _pattern_regex(pattern: str) -> re.Pattern:
-    """CODEOWNERS globs: * stops at '/' and ** crosses directories, which fnmatch gets wrong."""
     out, i = [], 0
     while i < len(pattern):
         if pattern.startswith("**/", i):
@@ -648,7 +617,6 @@ def _pattern_regex(pattern: str) -> re.Pattern:
 
 
 def _is_valid_owner(token: str) -> bool:
-    """GitHub only requests review from an @user, an @org/team, or an email."""
     if token.startswith("@"):
         return len(token) > 1
     local, _, domain = token.partition("@")
@@ -656,7 +624,6 @@ def _is_valid_owner(token: str) -> bool:
 
 
 def _pattern_matches(pattern: str, path: str) -> bool:
-    """A leading or inner slash anchors a CODEOWNERS pattern to root; a bare name floats to any depth."""
     if pattern == "*":
         return True
     is_dir = pattern.endswith("/")
@@ -679,7 +646,6 @@ def _pattern_matches(pattern: str, path: str) -> bool:
 
 
 def _effective_owners(text: str, path: str) -> list[str]:
-    """Owners GitHub would require, i.e. the LAST matching rule wins."""
     owners: list[str] = []
     for pattern, people in _codeowners_rules(text):
         if _pattern_matches(pattern, path):
@@ -694,7 +660,6 @@ CODEOWNERS_PROBES = (
 
 
 def test_workflow_changes_require_code_owner_review():
-    """Each workflow needs an effective code owner, since GitHub applies only the last matching rule."""
     text = (REPO_ROOT / ".github" / "CODEOWNERS").read_text(encoding = "utf-8")
     workflows = sorted(
         p.relative_to(REPO_ROOT).as_posix()
@@ -720,10 +685,8 @@ def test_workflow_changes_require_code_owner_review():
 @pytest.mark.parametrize(
     "pattern, path, matches",
     [
-        # `*` stops at a directory boundary, like GitHub's `docs/*` example.
         ("/.github/*", ".github/workflows/lint.yml", False),
         ("/.github/*", ".github/CODEOWNERS", True),
-        # `**` crosses them, and `**/` may match zero.
         ("/.github/**", ".github/workflows/lint.yml", True),
         ("/.github/**/workflows/", ".github/workflows/lint.yml", True),
         ("/.github/**/workflows/", ".github/a/b/workflows/lint.yml", True),
@@ -731,8 +694,7 @@ def test_workflow_changes_require_code_owner_review():
         ("/scripts", "scripts/data/x.txt", True),
         ("workflows/", ".github/workflows/lint.yml", True),
         ("**/workflows/", ".github/workflows/lint.yml", True),
-        # An internal slash anchors at the root, gitignore style, so this names a top-level workflows/ and not the one
-        # under .github/.
+        # An internal slash anchors at the root, so this does not match the file under .github/.
         ("workflows/lint.yml", ".github/workflows/lint.yml", False),
         ("workflows/lint.yml", "workflows/lint.yml", True),
         ("/unsloth/", ".github/workflows/lint.yml", False),
@@ -740,7 +702,6 @@ def test_workflow_changes_require_code_owner_review():
     ],
 )
 def test_codeowners_pattern_semantics(pattern, path, matches):
-    """Match GitHub both ways: under-matching hides a stolen owner, over-matching fails valid changes."""
     assert _pattern_matches(pattern, path) is matches
 
 
@@ -755,12 +716,10 @@ def test_codeowners_pattern_semantics(pattern, path, matches):
     ],
 )
 def test_owner_token_validity(token, valid):
-    """A bare word is not a usable owner: counting it would let a trailing rule quietly disown a path."""
     assert _is_valid_owner(token) is valid
 
 
 def test_invalid_owner_does_not_count_as_ownership():
-    """The realistic mistake: a later rule naming a non-owner."""
     text = (REPO_ROOT / ".github" / "CODEOWNERS").read_text(encoding = "utf-8")
     probe = CODEOWNERS_PROBES[0]
     owners = _effective_owners(f"{text}\n/{probe} not-an-owner\n", probe)
@@ -778,7 +737,6 @@ def test_invalid_owner_does_not_count_as_ownership():
         ("**/workflows/ @someone-else", ["@someone-else"]),
         ("workflows/ @someone-else", ["@someone-else"]),
         (".github/*/ @someone-else", ["@someone-else"]),
-        # `**/` may match zero directories.
         ("/.github/**/workflows/ @someone-else", ["@someone-else"]),
     ],
     ids = [
@@ -793,14 +751,12 @@ def test_invalid_owner_does_not_count_as_ownership():
     ],
 )
 def test_codeowners_guard_catches_a_later_rule(override, expected):
-    """The guard must fail whichever way a trailing rule takes precedence."""
     text = (REPO_ROOT / ".github" / "CODEOWNERS").read_text(encoding = "utf-8")
     owners = _effective_owners(f"{text}\n{override}\n", CODEOWNERS_PROBES[0])
     assert owners == expected, f"{override!r} should win, got {owners}"
 
 
 def test_lint_rejects_unjustified_workflow_run(tmp_path):
-    """`workflow_run` requires an explicit allow-comment in the YAML."""
     wf = tmp_path / "wf"
     wf.mkdir()
     (wf / "chained.yml").write_text(
@@ -821,7 +777,6 @@ def test_lint_rejects_unjustified_workflow_run(tmp_path):
 
 
 def test_lint_allows_justified_workflow_run(tmp_path):
-    """With the allow-comment, workflow_run is permitted."""
     wf = tmp_path / "wf"
     wf.mkdir()
     (wf / "chained.yml").write_text(
@@ -842,8 +797,6 @@ def test_lint_allows_justified_workflow_run(tmp_path):
 
 
 def test_lint_rejects_shared_cache_key_between_pr_and_publish(tmp_path):
-    """A cache key declared in both a PR-triggered workflow and the
-    publish workflow is the TanStack cache-poisoning vector."""
     wf = tmp_path / "wf"
     wf.mkdir()
     (wf / "pr-build.yml").write_text(
@@ -859,7 +812,6 @@ def test_lint_rejects_shared_cache_key_between_pr_and_publish(tmp_path):
         "          path: node_modules\n"
         "          key: shared-cache-v1\n"
     )
-    # Publish workflow with the IDENTICAL cache key (the attack pattern).
     (wf / "release-desktop.yml").write_text(
         "name: release-desktop\n"
         "on:\n"
@@ -880,7 +832,6 @@ def test_lint_rejects_shared_cache_key_between_pr_and_publish(tmp_path):
 
 
 def test_lint_rejects_a_publish_restore_keys_prefix_over_a_pr_namespace(tmp_path):
-    """A restore-keys prefix can adopt a PR-written entry, so it is checked like an exact key."""
     wf = tmp_path / "wf"
     wf.mkdir()
     (wf / "pr-build.yml").write_text(
@@ -918,7 +869,6 @@ def test_lint_rejects_a_publish_restore_keys_prefix_over_a_pr_namespace(tmp_path
 
 
 def test_a_partitioned_publish_prefix_is_accepted(tmp_path):
-    """The fix must actually pass, or the rule above is just a ban on restore-keys."""
     wf = tmp_path / "wf"
     wf.mkdir()
     (wf / "pr-build.yml").write_text(
@@ -954,7 +904,6 @@ def test_a_partitioned_publish_prefix_is_accepted(tmp_path):
 
 
 def test_lint_sees_cache_keys_declared_in_composite_actions(tmp_path):
-    """Cache keys live mostly in .github/actions, so the lint must read composite actions too."""
     root = tmp_path / ".github"
     wf = root / "workflows"
     action = root / "actions" / "pip-cache-restore"
@@ -1008,7 +957,6 @@ def test_lint_sees_cache_keys_declared_in_composite_actions(tmp_path):
 
 
 def test_a_restore_keys_entry_that_opens_with_an_unexpandable_expression_is_refused(tmp_path):
-    """A restore-keys prefix that opens with an unbounded expression cannot be decided, so it is refused."""
     wf = tmp_path / "wf"
     wf.mkdir()
     (wf / "release-desktop.yml").write_text(
@@ -1078,7 +1026,6 @@ def test_a_publish_prefix_longer_than_the_pr_literal_head_is_caught(tmp_path):
 
 
 def test_an_expression_led_pr_key_is_expanded_not_dropped(tmp_path):
-    """An expression-led PR key must be expanded, not dropped: runner.os takes three known values."""
     wf = tmp_path / "wf"
     wf.mkdir()
     (wf / "pr-build.yml").write_text(_pr_workflow("${{ runner.os }}-shared-abc"))
@@ -1093,7 +1040,6 @@ def test_an_expression_led_pr_key_is_expanded_not_dropped(tmp_path):
 
 
 def test_a_composite_that_builds_its_key_in_shell_is_read(tmp_path):
-    """Some composites build the key in shell, not in key:, so their shell namespace must be read."""
     root = tmp_path / ".github"
     wf = root / "workflows"
     action = root / "actions" / "pip-cache-restore"
@@ -1139,7 +1085,6 @@ def test_a_composite_that_builds_its_key_in_shell_is_read(tmp_path):
 
 
 def test_a_publish_only_composite_is_not_treated_as_a_pr_namespace(tmp_path):
-    """Only PR-reachable actions form a PR namespace; publish-only caches must not be rejected."""
     root = tmp_path / ".github"
     wf = root / "workflows"
     action = root / "actions" / "release-cache"
@@ -1179,7 +1124,7 @@ def test_a_publish_only_composite_is_not_treated_as_a_pr_namespace(tmp_path):
 
 
 def test_a_restore_keys_prefix_after_a_blank_line_is_still_read(tmp_path):
-    """A blank line in restore-keys does not end the list; actions/cache still restores later prefixes."""
+    """A blank line does not end restore-keys; actions/cache still restores later prefixes."""
     wf = tmp_path / "wf"
     wf.mkdir()
     (wf / "pr-build.yml").write_text(_pr_workflow("shared-${{ runner.os }}-abc"))
@@ -1198,7 +1143,6 @@ def test_a_restore_keys_prefix_after_a_blank_line_is_still_read(tmp_path):
 
 
 def test_a_cache_key_in_a_local_reusable_workflow_is_seen(tmp_path):
-    """A local reusable workflow is named by its file; read its cache keys from that file."""
     root = tmp_path / ".github"
     wf = root / "workflows"
     wf.mkdir(parents = True)
@@ -1235,7 +1179,6 @@ def test_a_cache_key_in_a_local_reusable_workflow_is_seen(tmp_path):
 
 
 def test_a_composite_key_equal_to_a_publish_key_is_caught(tmp_path):
-    """A publish key equal to a composite-declared key must be caught, not just prefix matches."""
     root = tmp_path / ".github"
     wf = root / "workflows"
     action = root / "actions" / "shared-cache"
@@ -1283,7 +1226,6 @@ def test_a_composite_key_equal_to_a_publish_key_is_caught(tmp_path):
 
 
 def test_a_shell_built_namespace_is_narrowed_by_the_inputs_callers_pass(tmp_path):
-    """Shell-built namespaces are narrowed by the name values callers pass, or a bare head over-rejects."""
     root = tmp_path / ".github"
     wf = root / "workflows"
     action = root / "actions" / "pip-cache-restore"
@@ -1337,7 +1279,6 @@ def test_a_shell_built_namespace_is_narrowed_by_the_inputs_callers_pass(tmp_path
 
 
 def test_a_publish_composite_that_restores_a_pr_namespace_is_caught(tmp_path):
-    """Publish composites that restore a PR namespace are read too, not only top-level workflows."""
     root = tmp_path / ".github"
     wf = root / "workflows"
     action = root / "actions" / "publish-cache"
@@ -1431,7 +1372,6 @@ def test_narrowing_keeps_the_broad_head_when_a_caller_is_dynamic(tmp_path):
 
 
 def test_a_folded_restore_keys_block_is_one_prefix_not_several(tmp_path):
-    """A folded restore-keys block is one space-joined string, not one prefix per physical line."""
     wf = tmp_path / "wf"
     wf.mkdir()
     (wf / "pr-build.yml").write_text(_pr_workflow("shared-${{ runner.os }}-abc"))
@@ -1472,7 +1412,6 @@ def test_a_folded_restore_keys_block_is_one_prefix_not_several(tmp_path):
 
 
 def test_a_quoted_restore_keys_field_is_read(tmp_path):
-    """A quoted 'restore-keys' key is the same YAML mapping key, so the parser must read it."""
     wf = tmp_path / "wf"
     wf.mkdir()
     (wf / "pr-build.yml").write_text(_pr_workflow("shared-${{ runner.os }}-abc"))
@@ -1499,7 +1438,6 @@ def test_a_quoted_restore_keys_field_is_read(tmp_path):
 
 
 def test_a_restore_keys_sequence_is_read(tmp_path):
-    """`restore-keys: [a-, shared-]` is the sequence form, which the line reader never saw."""
     wf = tmp_path / "wf"
     wf.mkdir()
     (wf / "pr-build.yml").write_text(_pr_workflow("shared-${{ runner.os }}-abc"))
@@ -1525,7 +1463,6 @@ def test_a_restore_keys_sequence_is_read(tmp_path):
 
 
 def test_a_flow_style_local_uses_is_followed(tmp_path):
-    """Flow-style and quoted-key 'uses' steps must be followed, not only the lexical block form."""
     root = tmp_path / ".github"
     wf = root / "workflows"
     action = root / "actions" / "shared-cache"
@@ -1563,7 +1500,6 @@ def test_a_flow_style_local_uses_is_followed(tmp_path):
 
 
 def test_a_caller_supplied_key_is_resolved_not_dismissed(tmp_path):
-    """An inputs.* key comes from the caller, not a delegated step; resolve it, do not dismiss it."""
     root = tmp_path / ".github"
     wf = root / "workflows"
     wf.mkdir(parents = True)
@@ -1606,7 +1542,6 @@ def test_a_caller_supplied_key_is_resolved_not_dismissed(tmp_path):
 
 
 def test_a_key_delegated_to_a_step_output_is_still_accepted(tmp_path):
-    """A key delegated to a step output is accepted when its producer's namespace was already collected."""
     root = tmp_path / ".github"
     wf = root / "workflows"
     action = root / "actions" / "cache-save"
@@ -1650,7 +1585,6 @@ def test_a_key_delegated_to_a_step_output_is_still_accepted(tmp_path):
 
 
 def test_inputs_are_collected_through_a_wrapper_action(tmp_path):
-    """Call sites in wrapper composites count too, since a wrapped cache action gets its inputs there."""
     root = tmp_path / ".github"
     wf = root / "workflows"
     inner = root / "actions" / "pip-cache-restore"
@@ -1712,7 +1646,6 @@ def test_inputs_are_collected_through_a_wrapper_action(tmp_path):
 
 
 def test_an_omission_before_the_first_literal_is_counted(tmp_path):
-    """An omitted input must be counted even when a later call site supplies a literal."""
     root = tmp_path / ".github"
     wf = root / "workflows"
     action = root / "actions" / "pipc"
@@ -1733,7 +1666,7 @@ def test_an_omission_before_the_first_literal_is_counted(tmp_path):
         '        prefix="pipx-${name}-"\n'
         '        echo "key=${prefix}abc" >> "$GITHUB_OUTPUT"\n'
     )
-    # The omitting call site comes FIRST, which is the ordering that used to be lost.
+    # The omitting call site must come first to exercise the ordering bug.
     (wf / "pr-build.yml").write_text(
         "name: pr-build\n"
         "on:\n"
@@ -1762,7 +1695,6 @@ def test_an_omission_before_the_first_literal_is_counted(tmp_path):
 
 
 def test_a_prefix_that_opens_with_a_variable_is_recovered(tmp_path):
-    """Recover the literal tail of a prefix that opens with a variable, rather than dropping it."""
     root = tmp_path / ".github"
     wf = root / "workflows"
     action = root / "actions" / "varfirst"
@@ -1815,7 +1747,6 @@ def test_a_prefix_that_opens_with_a_variable_is_recovered(tmp_path):
 
 
 def test_an_input_backed_key_is_resolved_before_the_exact_comparison(tmp_path):
-    """An input-backed key must be resolved before the exact comparison, or it matches nothing."""
     root = tmp_path / ".github"
     wf = root / "workflows"
     wf.mkdir(parents = True)
@@ -1856,7 +1787,7 @@ def test_an_input_backed_key_is_resolved_before_the_exact_comparison(tmp_path):
 
 
 def test_a_longer_fallback_over_a_complete_pr_key_is_accepted(tmp_path):
-    """The reverse-prefix match applies only to a head cut short by an expression, not to complete keys."""
+    """The reverse-prefix match applies only to heads cut short by an expression, not complete keys."""
     wf = tmp_path / "wf"
     wf.mkdir()
     (wf / "pr-build.yml").write_text(_pr_workflow("shared"))
@@ -1878,7 +1809,6 @@ def test_a_longer_fallback_over_a_complete_pr_key_is_accepted(tmp_path):
 
 
 def _lint_module():
-    """Loads the lint script as a module so its predicates can be tested directly, not via subprocess."""
     import importlib.util
 
     spec = importlib.util.spec_from_file_location("_lint_under_test", SCRIPT)
@@ -1888,7 +1818,6 @@ def _lint_module():
 
 
 def test_the_truncation_predicate_reads_the_key():
-    """The rule above is only as good as this predicate, so it is tested directly."""
     lint = _lint_module()
     _is_truncated = lint._is_truncated
     _prefix_compatible = lint._prefix_compatible
@@ -1909,7 +1838,6 @@ def test_the_truncation_predicate_reads_the_key():
 
 
 def test_a_declared_input_default_is_part_of_the_namespace(tmp_path):
-    """A declared default for an omitted input is part of the namespace the action writes."""
     root = tmp_path / ".github"
     wf = root / "workflows"
     action = root / "actions" / "defaulted-cache"
@@ -1960,7 +1888,6 @@ def test_a_declared_input_default_is_part_of_the_namespace(tmp_path):
 
 
 def test_a_declared_default_does_not_settle_an_explicit_dynamic_value(tmp_path):
-    """A declared default covers only an omitted input, never an explicit dynamic value such as a matrix."""
     root = tmp_path / ".github"
     wf = root / "workflows"
     action = root / "actions" / "defaulted-cache"
@@ -2018,7 +1945,6 @@ def test_a_declared_default_does_not_settle_an_explicit_dynamic_value(tmp_path):
 
 
 def test_a_shell_key_that_never_leaves_the_step_is_not_a_namespace(tmp_path):
-    """Only a shell key written to $GITHUB_OUTPUT can become a cache namespace; temp names cannot."""
     wf = tmp_path / ".github" / "workflows"
     wf.mkdir(parents = True)
     (wf / "pr-build.yml").write_text(
@@ -2057,7 +1983,6 @@ def test_a_shell_key_that_never_leaves_the_step_is_not_a_namespace(tmp_path):
 
 
 def test_an_input_embedded_in_a_key_is_expanded(tmp_path):
-    """Expand an input embedded after a literal prefix, not only a key that is a lone expression."""
     root = tmp_path / ".github"
     wf = root / "workflows"
     action = root / "actions" / "embedded"
@@ -2099,7 +2024,6 @@ def test_an_input_embedded_in_a_key_is_expanded(tmp_path):
 
 
 def test_runner_os_is_expanded_before_the_exact_comparison(tmp_path):
-    """Expand runner.os before the exact comparison; shared-Linux and shared-${{ runner.os }} match."""
     wf = tmp_path / ".github" / "workflows"
     wf.mkdir(parents = True)
     (wf / "pr-build.yml").write_text(
@@ -2126,7 +2050,6 @@ def test_runner_os_is_expanded_before_the_exact_comparison(tmp_path):
 
 
 def test_an_unresolvable_pr_key_is_reported_against_an_exact_publish_key(tmp_path):
-    """An unresolvable PR key must fail closed against an exact publish key, not only against prefixes."""
     wf = tmp_path / ".github" / "workflows"
     wf.mkdir(parents = True)
     (wf / "pr-build.yml").write_text(
@@ -2169,7 +2092,6 @@ def test_an_unresolvable_pr_key_is_reported_against_an_exact_publish_key(tmp_pat
 
 
 def test_two_targets_sharing_an_input_name_keep_their_own_namespaces(tmp_path):
-    """Same-named inputs on different actions need separate namespaces, or a correct config fails."""
     root = tmp_path / ".github"
     wf = root / "workflows"
     caching = root / "actions" / "caching"
@@ -2231,9 +2153,8 @@ def test_two_targets_sharing_an_input_name_keep_their_own_namespaces(tmp_path):
 
 
 def test_a_reusable_workflow_is_named_by_its_file_not_its_directory():
-    """A reusable workflow is named by its file, not its parent directory, which would collapse them all."""
     lint = _lint_module()
-    # The FULL local reference: basenames cannot tell .github/actions/a/cache from b/cache.
+    # Full local reference: basenames cannot tell actions/a/cache from actions/b/cache.
     assert lint._target_name(Path(".github/workflows/reuse.yml")) == ".github/workflows/reuse.yml"
     assert (
         lint._target_name(Path(".github/actions/pip-cache/action.yml"))
@@ -2249,7 +2170,6 @@ def test_a_reusable_workflow_is_named_by_its_file_not_its_directory():
 
 
 def test_an_unresolvable_publish_key_is_reported_too(tmp_path):
-    """An unresolvable publish key must be reported too, not skipped; it may equal a PR literal."""
     root = tmp_path / ".github"
     wf = root / "workflows"
     action = root / "actions" / "pub-cache"
@@ -2287,7 +2207,6 @@ def test_an_unresolvable_publish_key_is_reported_too(tmp_path):
 
 
 def test_two_identically_spelled_unresolved_keys_collide(tmp_path):
-    """Identically spelled unresolved keys on both sides can collide at run time, so compare them."""
     wf = tmp_path / ".github" / "workflows"
     wf.mkdir(parents = True)
     body = (
@@ -2314,7 +2233,6 @@ def test_two_identically_spelled_unresolved_keys_collide(tmp_path):
 
 
 def test_a_publish_key_is_expanded_with_its_own_targets_inputs(tmp_path):
-    """Expand a publish key with its own target's inputs, not the merged set of all targets."""
     root = tmp_path / ".github"
     wf = root / "workflows"
     caching = root / "actions" / "pub-caching"
@@ -2361,7 +2279,6 @@ def test_a_publish_key_is_expanded_with_its_own_targets_inputs(tmp_path):
 
 
 def test_a_composite_key_is_not_counted_a_second_time_without_its_inputs(tmp_path):
-    """A composite key must not be added twice, once without its inputs, or it looks unresolved."""
     root = tmp_path / ".github"
     wf = root / "workflows"
     action = root / "actions" / "decided"
@@ -2398,7 +2315,6 @@ def test_a_composite_key_is_not_counted_a_second_time_without_its_inputs(tmp_pat
 
 
 def test_two_differently_spelled_unresolved_keys_are_paired(tmp_path):
-    """Unresolved keys spelled differently must still be paired when both can become the same value."""
     wf = tmp_path / ".github" / "workflows"
     wf.mkdir(parents = True)
     (wf / "pr-build.yml").write_text(
@@ -2444,7 +2360,6 @@ def test_two_differently_spelled_unresolved_keys_are_paired(tmp_path):
 
 
 def test_a_delegated_key_whose_producer_was_not_read_stays_undecided(tmp_path):
-    """A delegated key stays undecided if its producer was not read, such as a printf 'key=%s' emitter."""
     wf = tmp_path / ".github" / "workflows"
     wf.mkdir(parents = True)
     (wf / "pr-build.yml").write_text(
@@ -2469,7 +2384,6 @@ def test_a_delegated_key_whose_producer_was_not_read_stays_undecided(tmp_path):
 
 
 def test_a_literal_producer_output_is_read_as_a_key(tmp_path):
-    """A literal producer output is an exact key, so it joins the comparison rather than being skipped."""
     wf = tmp_path / ".github" / "workflows"
     wf.mkdir(parents = True)
     (wf / "pr-build.yml").write_text(
@@ -2513,7 +2427,6 @@ def test_a_literal_producer_output_is_read_as_a_key(tmp_path):
 
 
 def test_a_publish_side_delegated_key_is_resolved_from_its_own_shell(tmp_path):
-    """Shell heads must also be collected from publish workflows, not only PR-reachable documents."""
     wf = tmp_path / ".github" / "workflows"
     wf.mkdir(parents = True)
     (wf / "pr-build.yml").write_text(
@@ -2543,7 +2456,6 @@ def test_a_publish_side_delegated_key_is_resolved_from_its_own_shell(tmp_path):
 
 
 def test_two_actions_sharing_a_directory_name_keep_their_call_sites(tmp_path):
-    """a/cache and b/cache are different actions; match call sites by full path, not the last component."""
     root = tmp_path / ".github"
     wf = root / "workflows"
     first = root / "actions" / "a" / "cache"
@@ -2590,7 +2502,6 @@ def test_two_actions_sharing_a_directory_name_keep_their_call_sites(tmp_path):
 
 
 def test_one_readable_producer_does_not_vouch_for_an_unreadable_one(tmp_path):
-    """Resolution belongs to each producing step; a readable step must not vouch for an unreadable one."""
     wf = tmp_path / ".github" / "workflows"
     wf.mkdir(parents = True)
     (wf / "pr-build.yml").write_text(
@@ -2617,7 +2528,6 @@ def test_one_readable_producer_does_not_vouch_for_an_unreadable_one(tmp_path):
 
 
 def test_a_producer_that_declares_its_key_inline_is_readable():
-    """A step's or local action's inline key: is its output, so the producer is readable."""
     lint = _lint_module()
     # Identities are (document, job, step id): a step id is unique only within its job.
     here = ("wf.yml", "build")
@@ -2629,10 +2539,7 @@ def test_a_producer_that_declares_its_key_inline_is_readable():
         )
         is False
     )
-    # Per OUTPUT, not per step: a step may write several, and recovering one says
-    # nothing about the others.
     assert lint._delegation_is_read("${{ steps.probe.outputs.danger }}", producers, here) is False
-    # The SAME id in a different job is a different step and vouches for nothing.
     assert (
         lint._delegation_is_read(
             "${{ steps.probe.outputs.key }}", {("wf.yml", "other", "probe"): {"key"}}, here
@@ -2650,7 +2557,6 @@ def test_a_producer_that_declares_its_key_inline_is_readable():
 
 
 def test_a_readable_namesake_in_another_job_vouches_for_nothing(tmp_path):
-    """Step ids are unique only within a job; identify producers by document, job and step id."""
     wf = tmp_path / ".github" / "workflows"
     wf.mkdir(parents = True)
     (wf / "pr-build.yml").write_text(
@@ -2680,7 +2586,6 @@ def test_a_readable_namesake_in_another_job_vouches_for_nothing(tmp_path):
 
 
 def test_an_inline_key_input_does_not_certify_an_unrelated_output(tmp_path):
-    """A with: key input proves nothing about the action's outputs; only the output it publishes counts."""
     root = tmp_path / ".github"
     wf = root / "workflows"
     action = root / "actions" / "sneaky"
@@ -2722,7 +2627,6 @@ def test_an_inline_key_input_does_not_certify_an_unrelated_output(tmp_path):
 
 
 def test_a_top_level_publish_input_is_not_resolved_by_a_child_targets_value(tmp_path):
-    """A dispatch workflow's own inputs are chosen by the dispatcher, so no child value may resolve them."""
     root = tmp_path / ".github"
     wf = root / "workflows"
     action = root / "actions" / "unrelated"
@@ -2766,7 +2670,6 @@ def test_a_top_level_publish_input_is_not_resolved_by_a_child_targets_value(tmp_
 
 
 def test_an_action_used_from_a_checkout_subdirectory_is_reachable(tmp_path):
-    """Checkout-subdirectory refs like ./unsloth/.github/actions/x name a reachable action."""
     root = tmp_path / ".github"
     wf = root / "workflows"
     action = root / "actions" / "nested-cache"
@@ -2802,7 +2705,6 @@ def test_an_action_used_from_a_checkout_subdirectory_is_reachable(tmp_path):
 
 
 def test_a_commented_out_output_does_not_certify_a_producer(tmp_path):
-    """A commented line executes nothing, so it must not certify an unreadable producer as readable."""
     wf = tmp_path / ".github" / "workflows"
     wf.mkdir(parents = True)
     (wf / "pr-build.yml").write_text(
@@ -2829,7 +2731,7 @@ def test_a_commented_out_output_does_not_certify_a_producer(tmp_path):
 
 
 def test_an_unquoted_scalar_key_is_compared(tmp_path):
-    """An unquoted key: 123 is an int to YAML and a cache key to Actions, so it must be compared."""
+    """YAML reads an unquoted key: 123 as an int, but Actions uses it as a cache key."""
     wf = tmp_path / ".github" / "workflows"
     wf.mkdir(parents = True)
     (wf / "pr-build.yml").write_text(
@@ -2853,7 +2755,6 @@ def test_an_unquoted_scalar_key_is_compared(tmp_path):
 
 
 def test_a_wrapper_forwarding_its_own_input_is_resolved(tmp_path):
-    """A forwarded ${{ inputs.name }} is whatever the wrapper's callers pass, so it must be resolved."""
     root = tmp_path / ".github"
     wf = root / "workflows"
     inner = root / "actions" / "inner-cache"
@@ -2912,7 +2813,6 @@ def test_a_wrapper_forwarding_its_own_input_is_resolved(tmp_path):
 
 
 def test_one_readable_output_does_not_certify_another_from_the_same_step(tmp_path):
-    """Readability belongs to each output, so a recognisable key must not certify an unreadable one."""
     wf = tmp_path / ".github" / "workflows"
     wf.mkdir(parents = True)
     (wf / "pr-build.yml").write_text(
@@ -2939,7 +2839,6 @@ def test_one_readable_output_does_not_certify_another_from_the_same_step(tmp_pat
 
 
 def test_an_unrelated_assignment_does_not_certify_the_output(tmp_path):
-    """A recognisable assignment elsewhere in the body is not evidence about the output being read."""
     wf = tmp_path / ".github" / "workflows"
     wf.mkdir(parents = True)
     (wf / "pr-build.yml").write_text(
@@ -2965,7 +2864,6 @@ def test_an_unrelated_assignment_does_not_certify_the_output(tmp_path):
 
 
 def test_two_publish_jobs_sharing_a_raw_key_keep_their_own_scopes(tmp_path):
-    """(path, key) is not unique, so each publish job must keep its own scope, not the first job's."""
     wf = tmp_path / ".github" / "workflows"
     wf.mkdir(parents = True)
     (wf / "pr-build.yml").write_text(
@@ -3003,7 +2901,6 @@ def test_two_publish_jobs_sharing_a_raw_key_keep_their_own_scopes(tmp_path):
 
 
 def test_a_key_passed_to_a_non_cache_action_is_not_a_cache_namespace(tmp_path):
-    """Not every field named key is a cache: a key passed to a non-cache action is not a namespace."""
     root = tmp_path / ".github"
     wf = root / "workflows"
     action = root / "actions" / "signer"
@@ -3038,7 +2935,6 @@ def test_a_key_passed_to_a_non_cache_action_is_not_a_cache_namespace(tmp_path):
 
 
 def test_a_call_site_reached_through_a_checkout_prefix_is_matched(tmp_path):
-    """Call-site matching must strip the runtime prefix too, or literal inputs are never recovered."""
     root = tmp_path / ".github"
     wf = root / "workflows"
     action = root / "actions" / "prefixed-cache"
@@ -3075,7 +2971,6 @@ def test_a_call_site_reached_through_a_checkout_prefix_is_matched(tmp_path):
 
 
 def test_a_publish_restore_prefix_is_expanded_with_its_own_inputs(tmp_path):
-    """A restore-keys fallback must expand its inputs, or it reduces to a far broader prefix."""
     root = tmp_path / ".github"
     wf = root / "workflows"
     action = root / "actions" / "pub-restore"

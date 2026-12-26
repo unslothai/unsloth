@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Kernels are custom ops, not allow_in_graph; weight offsets are int64 past 2^31 elements."""
-
 import sys
 from pathlib import Path
 
@@ -77,7 +75,7 @@ def test_compiled_matches_eager_forward_and_backward():
     w1 = (torch.randn(E, 2 * I, H, device = dev) * 0.05).bfloat16().requires_grad_(True)
     w2 = (torch.randn(E, H, I, device = dev) * 0.05).bfloat16().requires_grad_(True)
     compiled = torch.compile(_moe_mlp, fullgraph = True)
-    # Several calls: the stale buffer only shows up once the allocator reuses memory.
+    # Several calls: the stale buffer only shows once the allocator reuses memory.
     for step in range(3):
         m_sizes, gather_indices = _routing(dev)
         x = torch.randn(T, H, device = dev).bfloat16() * (step + 1)
@@ -104,7 +102,6 @@ def test_weight_past_2_pow_31_elements_reads_the_right_expert():
     W = torch.empty(n_experts, N, K, device = "cuda", dtype = torch.bfloat16)
     W[:-1].zero_()
     W[-1].normal_(0, 0.02)
-    # Every token goes to the last expert, whose weights start past element 2^31.
     m_sizes = torch.zeros(n_experts, device = "cuda", dtype = torch.int32)
     m_sizes[-1] = tokens
     X = torch.randn(tokens, K, device = "cuda", dtype = torch.bfloat16)

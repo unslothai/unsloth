@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Settings and the run route cap the timeout at one year; over-cap values 400d every run.
-
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
@@ -116,12 +114,11 @@ test("a sub-floor finite timeout is refused on every frontend path", () => {
   assert.equal(sanitizeBoundedNumber(10, bounds), 10);
 });
 
-// The max attribute does not stop typed values, so clamp rather than fall back to default.
+// The max attribute does not stop typed values.
 test("an over-cap typed value saves as the cap, not as the default", () => {
   const store = useChatRuntimeStore.getState();
   const maxMinutes = Math.floor(MAX_RESEARCH_MODEL_TIMEOUT_SECONDS / 60);
 
-  // What the dialog's save handler computes for a typed 1000000 minutes.
   const saved = Math.min(1000000, maxMinutes) * 60;
   assert.equal(saved, MAX_RESEARCH_MODEL_TIMEOUT_SECONDS);
 

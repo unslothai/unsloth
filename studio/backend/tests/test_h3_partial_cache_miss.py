@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A partial conditioning-cache miss loads only the half it needs, on the tiny MiniMax-H3 release.
-
-A clip-only edit must never load the (real: 48 GiB) Qwen3-VL conditioner, a caption-only edit never the VAE
-encoders, and what either serves must be bit-identical to a from-scratch build.
-"""
-
 import random
 import sys
 import types
@@ -32,7 +26,6 @@ def release(tmp_path_factory):
 
 @pytest.fixture
 def loads(monkeypatch):
-    """Every component name the strict loader is asked for, per run."""
     from core.inference import diffusion_component_fetch as fetch
 
     seen: list[str] = []
@@ -155,7 +148,6 @@ def test_a_warm_rerun_loads_nothing(release, loads, tmp_path):
 
 
 def test_a_moved_namespace_loads_the_half_it_skipped(release, loads, tmp_path, monkeypatch):
-    """A clip-only miss skips the conditioner; if the load then moves the revision, the captions miss too."""
     _skip_without_mm_token_ids(release)
     from _minimax_h3_video_tiny import write_clip
     from core.training import diffusion_train_extras as extras

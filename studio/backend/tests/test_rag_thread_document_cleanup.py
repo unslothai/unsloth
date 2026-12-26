@@ -97,6 +97,29 @@ def test_deleting_a_thread_removes_its_uploaded_documents(client):
     assert _chunk_count("kept") > 0
 
 
+def test_a_file_that_arrives_after_its_chat_was_deleted_is_not_kept(client, monkeypatch):
+    _create_thread(client, "gone")
+    delete = lambda: client.request("DELETE", "/api/chat/threads", json = {"ids": ["gone"]})
+    upload = lambda: client.post(
+        "/api/rag/threads/gone/documents",
+        files = {"file": ("late.txt", b"golf hotel india " * 50, "text/plain")},
+    )
+    start = ingestion.start_ingestion
+
+    def start_as_the_chat_is_deleted(*args, **kwargs):
+        started = start(*args, **kwargs)
+        assert delete().status_code == 200
+        return started
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ingestion, "start_ingestion", start_as_the_chat_is_deleted)
+        assert upload().status_code == 404
+    assert upload().status_code == 404
+    assert _document_ids(client) == set()
+    uploads = rag_routes.rag_uploads_root()
+    assert not [path for path in uploads.rglob("*") if path.is_file()]
+
+
 def test_clearing_history_removes_every_threads_uploaded_documents(client):
     paths = []
     for thread_id in ("first", "second"):
@@ -184,8 +207,7 @@ def _add_message(client, thread_id, message_id):
     assert response.status_code == 200, response.text
 
 
-# The fork's clock correction carries the request's own latency, so events need to sit well apart
-# from it; 10 ms was inside a CI runner's latency and the Windows clock tick.
+# Events must sit well apart to exceed CI request latency.
 _EVENT_GAP_S = 0.5
 
 

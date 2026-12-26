@@ -1,16 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Full DCP loads of sharded NF4 weights (`_restore_quant_state`), two gloo ranks on CPU.
-
-- broadcast_from_rank0: only rank 0 copies its QuantState entries to the host; a peer's own dict is a
-  placeholder (empty, real tensors or meta tensors) that it neither copies nor reads.
-- A packed weight saved without its QuantState (an older checkpoint) is compared with the live bytes
-  only on the rank holding the loaded data, and the verdict is agreed across ranks, so a rank whose
-  bytes differ cannot raise while the others go on loading.
-The module is loaded from its file (importing unsloth needs a GPU).
-"""
-
 import datetime
 import importlib.util
 import os
@@ -82,12 +72,11 @@ def _saved(model):
     import torch.distributed.checkpoint.state_dict as dcp
     from torch.distributed.checkpoint.state_dict import StateDictOptions
 
-    full = StateDictOptions(full_state_dict = True)  # every rank gets the full dict
+    full = StateDictOptions(full_state_dict = True)
     return {k: v.clone() for k, v in dcp.get_model_state_dict(model, options = full).items()}
 
 
 def _counting_cpu(fn):
-    """Runs fn; returns (result or error, fsdp2_save's Tensor.cpu() count), counted on CPU too."""
     original = torch.Tensor.cpu
     calls = []
 
@@ -114,7 +103,7 @@ def _case(rank, case, m):
     states = [layer.weight.quant_state for layer in model]
     before = [s.absmax.clone() for s in states]
     for s in states:
-        s.absmax.mul_(2)  # a requantized / differently initialized base
+        s.absmax.mul_(2)
     legacy = {k: v for k, v in saved.items() if not k.startswith("0.weight.")}
     broadcast = StateDictOptions(full_state_dict = True, broadcast_from_rank0 = True)
 
@@ -130,19 +119,17 @@ def _case(rank, case, m):
 
     out = {}
     if case == "meta_peer":
-        # A peer's placeholder of meta tensors (a model built on the meta device elsewhere).
         out["full"], _ = _counting_cpu(restore(saved if rank == 0 else meta(saved)))
         out["restored"] = all(torch.equal(s.absmax, b) for s, b in zip(states, before))
     elif case == "meta_peer_legacy":
         out["legacy"], _ = _counting_cpu(restore(legacy if rank == 0 else meta(legacy)))
     elif case == "peer_copies":
-        # A peer passing real tensors: they are replaced by rank 0's, so it must not copy them.
+        # Rank 0 replaces a peer's real tensors, so the peer must not copy them.
         out["full"], out["full_cpu"] = _counting_cpu(restore(saved))
         out["restored"] = all(torch.equal(s.absmax, b) for s, b in zip(states, before))
         out["legacy"], out["legacy_cpu"] = _counting_cpu(restore(legacy))
         out["layer1_entries"] = sum(k.startswith("1.weight.") for k in saved)
     elif case == "divergent":
-        # No broadcast: every rank loads its own dict. Rank 1's layer 0 bytes are not the live ones.
         mine = dict(legacy)
         if rank == 1:
             mine["0.weight"] = saved["1.weight"].clone()
@@ -175,7 +162,7 @@ def _worker(rank, port, case, queue):
         )
         import torch.distributed as dist
 
-        # A rank left waiting on a collective its peer never joined fails instead of hanging.
+        # A rank left waiting on a collective times out.
         dist.init_process_group(
             "gloo", rank = rank, world_size = WORLD, timeout = datetime.timedelta(seconds = 30)
         )
@@ -195,7 +182,7 @@ def _run(case):
     port = free_port()
     procs = [ctx.Process(target = _worker, args = (r, port, case, queue)) for r in range(WORLD)]
     saved = os.environ.get("CUDA_VISIBLE_DEVICES")
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # inherited by the spawned children before torch loads
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # Spawned children inherit this before torch loads.
     try:
         for p in procs:
             p.start()
@@ -223,7 +210,6 @@ def _needs_bitsandbytes():
 
 
 def test_broadcast_load_with_a_meta_placeholder_on_the_peer():
-    """Copying a peer's meta placeholder to host raises, leaving rank 0 stuck in the broadcast."""
     results = _run("meta_peer")
     for rank in range(WORLD):
         assert results[rank].get("full") == "loaded", results
@@ -231,7 +217,6 @@ def test_broadcast_load_with_a_meta_placeholder_on_the_peer():
 
 
 def test_broadcast_legacy_load_does_not_read_the_peer_placeholder():
-    """Packed weight without QuantState: peer's meta placeholder bytes compared on host raises."""
     results = _run("meta_peer_legacy")
     for rank in range(WORLD):
         assert results[rank].get("legacy") == "loaded", results
@@ -243,38 +228,31 @@ def test_broadcast_load_copies_to_the_host_only_on_rank0():
         assert results[rank].get("full") == "loaded", results
         assert results[rank].get("restored") is True, results
         assert results[rank].get("legacy") == "loaded", results
-    # The peer's dict is replaced by rank 0's: no host copy of it, nor of the live bytes.
     assert results[1]["full_cpu"] == 0, results
     assert results[1]["legacy_cpu"] == 0, results
-    # Rank 0 copies only what it sends (layer 1's entries); the byte check stays on device.
+    # Rank 0 copies only what it sends; the byte check stays on device.
     assert results[0]["legacy_cpu"] == results[0]["layer1_entries"], results
 
 
 def test_legacy_byte_check_verdict_is_agreed_across_ranks():
-    """Without broadcast_from_rank0 each rank decides alone: rank 1 raises, rank 0 hangs later."""
     results = _run("divergent")
     assert results[0].get("legacy") == "ValueError", results
     assert results[1].get("legacy") == "ValueError", results
 
 
 def test_legacy_byte_check_error_on_rank0_reaches_the_verdict():
-    """An error on rank 0 skipped the verdict broadcast its peer waited in, so the peer hung."""
     results = _run("compare_raises")
     assert "simulated out of memory" in str(results[0].get("legacy")), results
     assert "`0.weight`" in str(results[1].get("legacy")), results
 
 
 class _OnAccelerator(torch.Tensor):
-    """A host tensor reporting an accelerator device: the gathered live weight on a GPU rank."""
-
     @property
     def device(self):
         return torch.device("cuda", 0)
 
 
 def test_host_checkpoint_bytes_are_not_copied_to_the_live_device():
-    """A legacy checkpoint loaded to the host was copied whole onto the gathered weight's GPU
-    (`b.to(a.device)`), a second full packed buffer next to the live one on rank 0."""
     m = _load("fsdp2_save")
     torch.manual_seed(0)
     data = torch.randint(0, 255, (96, 64), dtype = torch.uint8)

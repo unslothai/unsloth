@@ -16,6 +16,94 @@ def _embedding_module_weight_ids(model):
     }
 
 
+def _input_embedding_lora_ids(model):
+    # PEFT's Embedding.weight is frozen; the lookup trains via its LoRA factors and DoRA magnitude, which scales it.
+    from torch.nn import ModuleDict, ParameterDict
+
+    ids = set()
+    for owner in (model, getattr(model, "module", None)):
+        try:
+            module = owner.get_input_embeddings()
+        except Exception:
+            continue
+        for name in ("lora_embedding_A", "lora_embedding_B"):
+            factors = getattr(module, name, None)
+            if isinstance(factors, ParameterDict):
+                ids.update(id(p) for p in factors.values() if p.requires_grad)
+        magnitude = getattr(module, "lora_magnitude_vector", None)
+        if isinstance(magnitude, ModuleDict) and isinstance(factors, ParameterDict):
+            ids.update(id(p) for p in magnitude.parameters() if p.requires_grad)
+    return ids
+
+
+def _token_rows(module):
+    """PEFT trainable_token_indices: the wrapper's row parameters (token_adapter.trainable_tokens_delta), else None."""
+    rows = getattr(getattr(module, "token_adapter", None), "trainable_tokens_delta", None)
+    return rows if hasattr(rows, "values") and hasattr(rows, "parameters") else None
+
+
+def _trainable_token_row_ids(model):
+    # The wrapper's .weight is rebuilt on each read, so its identity never matches the rows the optimizer steps.
+    ids = set()
+    owners = (
+        model,
+        getattr(model, "module", None),
+        getattr(getattr(model, "base_model", None), "model", None),
+    )
+    for owner in owners:
+        if owner is None:
+            continue
+        modules = [getattr(owner, "lm_head", None)]
+        for getter in ("get_input_embeddings", "get_output_embeddings"):
+            try:
+                modules.append(getattr(owner, getter)())
+            except Exception:
+                continue
+        for module in modules:
+            rows = _token_rows(module)
+            if rows is not None:
+                ids.update(id(p) for p in rows.values() if p.requires_grad)
+    return ids
+
+
+def _lr_group_presence(model):
+    """Pipeline parallel calls this before the split, on every rank alike."""
+    getter_ids = set()
+    owners = (
+        model,
+        getattr(model, "module", None),
+        getattr(getattr(model, "base_model", None), "model", None),
+    )
+    for owner in owners:
+        if owner is None:
+            continue
+        modules = [getattr(owner, "lm_head", None)]
+        for getter in ("get_input_embeddings", "get_output_embeddings"):
+            try:
+                modules.append(getattr(owner, getter)())
+            except Exception:
+                continue
+        for module in modules:
+            weight = getattr(module, "weight", None) if _token_rows(module) is None else None
+            if weight is not None:
+                getter_ids.add(id(weight))
+    embedding_ids = (
+        getter_ids
+        | _embedding_module_weight_ids(model)
+        | _trainable_token_row_ids(model)
+        | _input_embedding_lora_ids(model)
+    )
+    has_lora_b = has_embedding = False
+    for name, param in model.named_parameters():
+        if not param.requires_grad:
+            continue
+        if id(param) in embedding_ids or name.endswith("modules_to_save.default.weight"):
+            has_embedding = True
+        elif ".lora_B." in name:
+            has_lora_b = True
+    return has_lora_b, has_embedding
+
+
 def _group_layout(groups):
     return (
         [param for group in groups for param in group["params"]],
@@ -73,14 +161,41 @@ def _migrate_legacy_optimizer_state(
 
 _EMBEDDING_SPLIT_MARKER = "unsloth_embedding_split"
 _MODULE_IDENTITY_SPLIT = "module_identity"
+# Also gives trainable_token_indices rows embedding_learning_rate; older checkpoints are module_identity / None / True.
+_TOKEN_ROWS_SPLIT = "token_rows"
+_EMBEDDING_LORA_SPLIT = "embedding_lora"
+
+
+def _split_layout(params, sizes, lrs):
+    try:
+        from torch.distributed.tensor import DTensor
+    except ImportError:
+        return None
+    out_params, out_sizes, out_lrs, cursor, mixed = [], [], [], 0, False
+    for size, lr in zip(sizes, lrs):
+        group = params[cursor : cursor + size]
+        cursor += size
+        sharded = [p for p in group if isinstance(p, DTensor)]
+        plain = [p for p in group if not isinstance(p, DTensor)]
+        kinds = [kind for kind in (sharded, plain) if kind] or [[]]
+        mixed |= len(kinds) > 1
+        for kind in kinds:
+            out_params.extend(kind)
+            out_sizes.append(len(kind))
+            out_lrs.append(lr)
+    return (out_params, out_sizes, out_lrs) if mixed else None
 
 
 def _migrate_previous_layout_state(
     state_dict, optimizer, previous_params, previous_sizes, previous_lrs
 ):
     saved_groups = state_dict.get("param_groups") or []
-    if [len(g["params"]) for g in saved_groups] != list(previous_sizes):
-        return None
+    saved_sizes = [len(g["params"]) for g in saved_groups]
+    if saved_sizes != list(previous_sizes):
+        split = _split_layout(previous_params, previous_sizes, previous_lrs)
+        if split is None or saved_sizes != split[1]:
+            return None
+        previous_params, previous_sizes, previous_lrs = split
     saved_ids = [i for g in saved_groups for i in g["params"]]
     new_index_of_param = {
         id(param): index
@@ -180,8 +295,7 @@ def _install_legacy_resume(
     optimizer._unsloth_group_roles = list(group_roles)
     original = optimizer.load_state_dict
 
-    @wraps(original)
-    def load_state_dict(state_dict):
+    def migrate(state_dict):
         saved = state_dict.get("param_groups") or []
         marker = saved[0].get(_EMBEDDING_SPLIT_MARKER) if saved else None
         previous = None
@@ -194,7 +308,7 @@ def _install_legacy_resume(
             state_dict, optimizer._unsloth_previous_group_indices = previous
             print("Unsloth: remapping checkpoint optimizer groups for embedding_learning_rate.")
             optimizer._unsloth_loaded_legacy = False
-            return original(state_dict)
+            return state_dict
         migrated = None
         if legacy_params is not None and marker is None:
             migrated = _migrate_legacy_optimizer_state(
@@ -212,6 +326,13 @@ def _install_legacy_resume(
                     f"{len(optimizer.param_groups)}."
                 )
             state_dict = migrated
-        return original(state_dict)
+        return state_dict
 
+    # @wraps keeps the signature _takes_move_to_device checks for move_to_device.
+    @wraps(original)
+    def load_state_dict(state_dict, *args, **kwargs):
+        return original(migrate(state_dict), *args, **kwargs)
+
+    # portable_resume converts a backend switch itself and needs the remap without the native load.
+    optimizer._unsloth_migrate_legacy_state = migrate
     optimizer.load_state_dict = load_state_dict

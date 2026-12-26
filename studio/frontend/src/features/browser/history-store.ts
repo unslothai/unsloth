@@ -18,30 +18,26 @@ export type DownloadItem = {
   size: number;
   contentType: string;
   downloadedAt: number;
-  /** Desktop app id for the saved file (native-downloads.ts). */
   nativeId?: string;
 };
 
 const MAX_HISTORY = 1000;
 const MAX_DOWNLOADS = 200;
-// Pages pick their URLs and titles; cap them so history can't fill Studio's storage.
+// Cap page-chosen URLs and titles so history can't fill storage.
 export const MAX_URL_CHARS = 2048;
 export const MAX_TITLE_CHARS = 200;
 
-/** Bounded like a title, but keeping a short extension: it says what the file is, and whether it runs code. */
+/** The extension tells whether the file runs code. */
 function boundedName(name: string): string {
   if (name.length <= MAX_TITLE_CHARS) return name;
   const dot = name.lastIndexOf(".");
   const extension = dot > 0 && name.length - dot <= 32 ? name.slice(dot) : "";
   return name.slice(0, MAX_TITLE_CHARS - extension.length) + extension;
 }
-// The icons sites declare, by host: most sites name theirs in the page, not at /favicon.ico.
 const MAX_ICONS = 300;
 const PERSIST_DELAY_MS = 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** Visits before this are past the kept period; 0 keeps them all. */
-/** Icons of hosts with a kept visit; the rest are history too. */
 function iconsFor(history: HistoryItem[], icons: Record<string, string>): Record<string, string> {
   const hosts = new Set(history.map((visit) => hostOf(visit.url)));
   return Object.fromEntries(Object.entries(icons).filter(([host]) => hosts.has(host)));
@@ -56,7 +52,6 @@ function retentionCutoff(): number {
   return days > 0 ? Date.now() - days * DAY_MS : 0;
 }
 
-/** localStorage with batched writes, since history is one big JSON value; a full storage is ignored. */
 function deferredLocalStorage(): StateStorage & { flush: () => void } {
   const pending = new Map<string, string>();
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -92,7 +87,7 @@ function deferredLocalStorage(): StateStorage & { flush: () => void } {
   };
 }
 
-// Removals are written at once: another window's older deferred write landing after them would undo them.
+// Removals flush at once, or another window's older deferred write could undo them.
 const historyStorage = deferredLocalStorage();
 
 let nextId = 0;
@@ -103,16 +98,15 @@ interface BrowserHistoryState {
   downloads: DownloadItem[];
   icons: Record<string, string>;
   recordVisit: (url: string, title: string, temporary?: boolean) => void;
+  retitleVisit: (url: string, title: string, temporary?: boolean) => boolean;
   importVisits: (items: { url: string; title: string; visitedAt: number }[]) => { added: number; leftOut: number };
   recordIcon: (host: string, icon: string, temporary?: boolean) => void;
-  /** The new row's id; undefined when download history is off or a temporary chat is shown. */
   recordDownload: (item: Omit<DownloadItem, "id" | "downloadedAt">, temporary?: boolean) => string | undefined;
   removeVisit: (id: string) => void;
   removeVisits: (ids: ReadonlySet<string>) => void;
   removeDownload: (id: string) => void;
   clearHistory: () => void;
   clearDownloads: () => void;
-  /** Drops visits past the kept period (Settings > Browser). */
   pruneHistory: () => void;
 }
 
@@ -122,11 +116,10 @@ export const useBrowserHistoryStore = create<BrowserHistoryState>()(
       history: [],
       downloads: [],
       icons: {},
-      // No-op calls skip set(): persist rewrites storage on every set().
+      // persist rewrites storage on every set(), so no-ops skip it.
       recordIcon: (host, icon, temporary = false) => {
         const { icons } = get();
         if (!host || icon.length > MAX_URL_CHARS || icons[host] === icon) return;
-        // Icons name the hosts visited, so they follow the history setting.
         if (!savesHistory(temporary)) return;
         const { [host]: _replaced, ...rest } = icons;
         const hosts = Object.keys(rest);
@@ -140,15 +133,23 @@ export const useBrowserHistoryStore = create<BrowserHistoryState>()(
           const cutoff = retentionCutoff();
           const kept = cutoff ? state.history.filter((visit) => visit.visitedAt >= cutoff) : state.history;
           const [latest, ...rest] = kept;
-          // A reload or title update of the same page is one visit.
           const history =
             latest?.url === url
               ? [{ ...latest, title: title || latest.title, visitedAt: Date.now() }, ...rest]
               : [{ id: newId(), url, title, visitedAt: Date.now() }, ...kept].slice(0, MAX_HISTORY);
-          // Pruned against the new visit too: its icon was recorded just before it.
           const icons = kept.length < state.history.length ? iconsFor(history, state.icons) : state.icons;
           return { history, icons };
         });
+      },
+      retitleVisit: (url, fullTitle, temporary = false) => {
+        const title = fullTitle.slice(0, MAX_TITLE_CHARS);
+        const { history } = get();
+        const page = url.split("#")[0];
+        const at = history.findIndex((visit) => visit.url.split("#")[0] === page);
+        if (at >= 0 && title && history[at].title !== title && savesHistory(temporary)) {
+          set({ history: history.map((visit, index) => (index === at ? { ...visit, title } : visit)) });
+        }
+        return at >= 0;
       },
       // Not gated on the history setting: an import is asked for.
       importVisits: (items) => {
@@ -174,14 +175,13 @@ export const useBrowserHistoryStore = create<BrowserHistoryState>()(
         return { added, leftOut: leftOut + fresh.length - added };
       },
       recordDownload: (item, temporary) => {
-        // Callers that took the state when the download began pass it; the rest go by the chat shown now.
+        // Pass temporary from download start; else the current chat decides.
         if (!useBrowserPrefsStore.getState().saveDownloadHistory || (temporary ?? useChatRuntimeStore.getState().incognito)) {
           if (item.nativeId) forgetNativeDownloads([item.nativeId]);
           return undefined;
         }
         const id = newId();
         set((state) => {
-          // A page picks these: bounded like a visit, keeping the download without an overlong address.
           const entry = {
             ...item,
             name: boundedName(item.name),
@@ -198,12 +198,12 @@ export const useBrowserHistoryStore = create<BrowserHistoryState>()(
         historyStorage.flush();
         return id;
       },
-      removeVisit: (id) => {
-        set((state) => ({ history: state.history.filter((item) => item.id !== id) }));
-        historyStorage.flush();
-      },
+      removeVisit: (id) => get().removeVisits(new Set([id])),
       removeVisits: (ids) => {
-        set((state) => ({ history: state.history.filter((item) => !ids.has(item.id)) }));
+        set((state) => {
+          const history = state.history.filter((item) => !ids.has(item.id));
+          return { history, icons: iconsFor(history, state.icons) };
+        });
         historyStorage.flush();
       },
       removeDownload: (id) => {
@@ -220,7 +220,7 @@ export const useBrowserHistoryStore = create<BrowserHistoryState>()(
       },
       clearDownloads: () => {
         set((state) => {
-          // The app's registry is shared by every account; forget only this one's.
+          // The app's registry spans accounts; forget only this one's.
           forgetNativeDownloads(state.downloads.flatMap((item) => (item.nativeId ? [item.nativeId] : [])));
           return { downloads: [] };
         });
@@ -235,7 +235,7 @@ export const useBrowserHistoryStore = create<BrowserHistoryState>()(
       },
     }),
     {
-      // Per account: a write still deferred at a switch lands under the account that made it.
+      // Per account: a deferred write lands under the account that made it.
       name: accountDatabaseName("unsloth_browser_history"),
       version: 1,
       storage: createJSONStorage(() => historyStorage),
@@ -246,7 +246,6 @@ syncAcrossWindows(useBrowserHistoryStore);
 
 const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
 
-// Prune at startup (storage loads synchronously), hourly while open, and when retention shortens.
 useBrowserHistoryStore.getState().pruneHistory();
 if (typeof window !== "undefined" && typeof window.setInterval === "function") {
   window.setInterval(() => useBrowserHistoryStore.getState().pruneHistory(), PRUNE_INTERVAL_MS);

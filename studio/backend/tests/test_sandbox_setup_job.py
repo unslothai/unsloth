@@ -129,6 +129,20 @@ def test_sudo_runs_each_fixed_step_non_interactively(monkeypatch, env):
     assert env["resets"] >= 5 and env["hooks"] == 1
 
 
+@pytest.mark.parametrize(("install_code", "state"), [(0, "succeeded"), (100, "failed")])
+def test_a_failing_package_list_refresh_leaves_the_verdict_to_the_install(
+    monkeypatch, env, install_code, state
+):
+    update = env["fake"]("apt-get", code = 100)
+    install = env["fake"]("install-bwrap", code = install_code)
+    job = job_mod.SetupJob(id = "x", operation = plan_mod.LINUX_INSTALL)
+    job_mod._run(job, [[update, "update"], [install]])
+    assert job.state == state and job.exit_code == install_code
+    assert env["recorded"]() == [[update, "update"], [install]]
+    script = job_mod.pkexec_script([[update, "update"], [install]])
+    assert f"{update} update || true\n{install}\n" in script
+
+
 def test_a_root_process_runs_each_pinned_step_directly(monkeypatch, env):
     _linux_plan(monkeypatch, "root", None)
     commands, run_env = job_mod._commands(plan_mod.detect())

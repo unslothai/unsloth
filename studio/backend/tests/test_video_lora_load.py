@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Load-time LoRA bake for the video backend (VideoLoadRequest.loras). CPU only: tiny torch modules carry the
-module paths the Studio DiT trainer adapts on LTX-2 and Wan2.2-TI2V-5B, and the adapter files use the key layout
-their pipelines' save_lora_weights writes (``transformer.<module>.lora_A.weight``)."""
-
 from __future__ import annotations
 
 import json
@@ -75,7 +71,7 @@ class _LtxLike(torch.nn.Module):
         self.transformer_blocks = torch.nn.ModuleList([_Block(dim, hidden) for _ in range(layers)])
 
 
-# The trainer's _WAN_TARGETS / _LTX2_TARGETS (core/training/diffusion_dit_trainer.py), as peft expands them.
+# Copies _WAN_TARGETS / _LTX2_TARGETS of core/training/diffusion_dit_trainer.py, as peft expands them.
 _WAN_LEAVES = (
     "attn1.to_q",
     "attn1.to_k",
@@ -270,15 +266,16 @@ def test_load_refusal_by_family_and_path(monkeypatch):
     for fam in (ltx2, wan):
         assert video_lora.load_refusal(fam, "pipeline", None) is None
         assert video_lora.load_refusal(fam, "pipeline", "int8") is None
-        assert "GGUF" in video_lora.load_refusal(fam, "gguf", None)
         assert "single-file" in video_lora.load_refusal(fam, "single_file", None)
         assert video_lora.dense_transformer_quant(fam, None, [("x", 1.0)]) is None
-    # MiniMax-H3 keeps LoRAs as an unmerged side branch: the hosted quantized denoiser stays a valid pick.
+    assert video_lora.load_refusal(wan, "gguf", None) is None
+    assert "GGUF" in video_lora.load_refusal(h3, "gguf", None)
+    # MiniMax-H3 keeps LoRAs as an unmerged side branch, so a quantized denoiser stays valid.
     assert video_lora.load_refusal(h3, "pipeline", None) is None
     assert video_lora.load_refusal(h3, "pipeline", "none") is None
     assert video_lora.load_refusal(h3, "pipeline", "int8") is None
     assert video_lora.dense_transformer_quant(h3, None, [("x", 1.0)]) is None
-    # With the side branch off the LoRA bakes into bf16, so an unset precision pins the released denoiser.
+    # With the side branch off, the LoRA bakes into bf16, so unset precision pins the released denoiser.
     monkeypatch.setenv(video_lora.SIDE_BRANCH_ENV, "0")
     assert "bfloat16" in video_lora.load_refusal(h3, "pipeline", "int8")
     assert video_lora.dense_transformer_quant(h3, None, [("x", 1.0)]) == "none"
@@ -286,7 +283,6 @@ def test_load_refusal_by_family_and_path(monkeypatch):
     assert video_lora.dense_transformer_quant(h3, None, None) is None
     assert video_lora.dense_transformer_quant(h3, None, [("x", 0.0)]) is None
     moe = types.SimpleNamespace(name = "wan2.2-t2v-a14b", label = "Wan2.2 A14B", is_moe = True)
-    # Structural status refusal: none, a two-expert model takes catalog pairs; a single adapter is refused.
     assert video_lora.load_refusal(moe, "pipeline", None) is None
     assert "two-expert" in video_lora.load_refusal(moe, "pipeline", None, [("a", 1.0)])
 
@@ -336,8 +332,7 @@ def test_download_plan_refuses_a_lora_pick_the_load_would_refuse(monkeypatch):
 
 
 def test_a_lora_bake_never_writes_the_base_models_quant_cache():
-    """The merged denoiser quantized for a LoRA load must not be saved under the bare base model's cache key, on any
-    of the cache-write branches (native, pinned precision, resident auto), immediate or deferred."""
+    """A LoRA-merged denoiser must never be saved under the bare base model's cache key."""
     import ast
     import inspect
 
@@ -379,8 +374,6 @@ def test_a_lora_bake_never_writes_the_base_models_quant_cache():
 
 
 def test_a_cache_only_load_resolves_hub_adapters_without_the_network(monkeypatch, tmp_path):
-    """local_files_only reaches the adapter download and the repo file listing, so a cache-only video load never
-    downloads an adapter or asks the Hub which file a bare repo id holds."""
     import huggingface_hub
 
     from core.inference import diffusion_lora
@@ -410,14 +403,13 @@ def test_a_cache_only_load_resolves_hub_adapters_without_the_network(monkeypatch
         [("someone/wan-lora", 1.0)], family = "wan2.2-ti2v-5b", hf_token = None, local_files_only = True
     )
     assert out == (("wan-lora", str(snapshot / "my_lora.safetensors"), 1.0, None),)
-    assert snapshots == [("someone/wan-lora", True)]
+    # Both cache roots may be listed, always offline.
+    assert snapshots and set(snapshots) == {("someone/wan-lora", True)}
     assert downloads == [("someone/wan-lora", "my_lora.safetensors", True)]
 
 
 @pytest.mark.parametrize("local_files_only", [False, True])
 def test_a_hub_adapter_s_companion_config_sets_its_scale(monkeypatch, tmp_path, local_files_only):
-    """A Hub PEFT adapter whose lora_alpha lives only in adapter_config.json: the resolver fetches that config beside
-    the weights (same revision, cache-only when asked), so rank 4 / alpha 8 bakes at scale 2, not 1."""
     import huggingface_hub
 
     from core.inference import diffusion_lora
@@ -459,8 +451,7 @@ def test_a_hub_adapter_s_companion_config_sets_its_scale(monkeypatch, tmp_path, 
 
 @pytest.mark.parametrize("how", ["config", "magnitude_key"])
 def test_a_dora_adapter_is_refused_before_anything_is_baked(monkeypatch, tmp_path, how):
-    """DoRA's per-weight magnitude cannot be reproduced by a plain delta bake: refuse it at resolution (a 400 before the
-    resident model is touched) instead of reporting a wrong merge as baked."""
+    """DoRA's per-weight magnitude cannot be reproduced by a plain delta bake."""
     from safetensors.torch import save_file
 
     from core.inference import diffusion_lora
@@ -491,7 +482,6 @@ def test_a_dora_adapter_is_refused_before_anything_is_baked(monkeypatch, tmp_pat
 
 @pytest.mark.parametrize("how", ["config", "bias_key"])
 def test_a_lora_bias_adapter_is_refused_before_anything_is_baked(monkeypatch, tmp_path, how):
-    """A trained lora_B bias is not part of a weight bake: refuse it at resolution instead of dropping it silently."""
     from safetensors.torch import save_file
 
     from core.inference import diffusion_lora
@@ -531,7 +521,6 @@ def test_a_lora_bias_adapter_is_refused_before_anything_is_baked(monkeypatch, tm
 def test_adapters_with_parts_a_weight_bake_would_skip_are_refused(
     monkeypatch, tmp_path, extra, config, label
 ):
-    """modules_to_save copies, diff tensors and transposed factors would be dropped or merged wrong by the bake."""
     from safetensors.torch import save_file
 
     from core.inference import diffusion_lora

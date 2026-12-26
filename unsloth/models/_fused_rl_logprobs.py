@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""PPO / RLOO log-probs scored from hidden states by unsloth_zoo's fused linear kernel.
-
-The model forward is the stock one, run with ``UNSLOTH_RETURN_HIDDEN_STATES=1`` so ``.logits`` carries the final
-hidden states; the kernel then computes ``log_softmax(transform(h @ W.T + b) / T)[target]`` (and the entropy)
-without a tokens x vocab tensor. Anything the kernel cannot reproduce keeps TRL's own path."""
+"""PPO / RLOO log-probs scored from hidden states by unsloth_zoo's fused linear kernel."""
 
 import contextlib
 import os
@@ -87,9 +83,7 @@ def _vocab_parallel_fused_head(model):
 
 
 def fused_head(model, vocab_parallel = False):
-    """``(head, (multiply, divide, softcap), reason)``; ``head`` is None (with a reason) when the kernel cannot read
-    the output head directly, or the model changes the hidden states before it. ``vocab_parallel``: also admit a
-    tensor parallel vocab-parallel head, for callers scoring only through the zoo kernel."""
+    """head is None (with a reason) if unusable; vocab_parallel also admits a tensor parallel head."""
     from .rl_replacements import (
         _unsloth_get_model_config,
         _unsloth_gkd_dense_head,
@@ -157,9 +151,7 @@ def score_hidden_states(
     *,
     entropy_requires_grad = False,
 ):
-    """Returns (logps, entropy or None) from the final hidden states, else None; rows outside mask are 0.
-    The entropy is detached by default since PPO / RLOO log it under no_grad; ``entropy_requires_grad=None``
-    keeps it differentiable (the kernel recomputes its gradient only if one arrives)."""
+    """Rows outside mask are 0; entropy_requires_grad=None keeps the entropy differentiable."""
     from .rl_replacements import _unsloth_pref_returns_hidden_states
 
     head, transforms, _ = head_info if head_info is not None else fused_head(model)
@@ -197,8 +189,7 @@ class _PPORoute:
 
 
 def ppo_route(trainer):
-    """A route object when PPOTrainer.train can score from hidden states, else None (TRL's logits path runs).
-    The policy head is checked here; the reference model is checked per call."""
+    """None means TRL's logits path runs; the reference model is checked per call."""
     reason = None
     if getattr(trainer, "is_fsdp_enabled", False) or getattr(
         trainer, "is_deepspeed_enabled", False
@@ -408,8 +399,7 @@ def ppo_batch_generation(
 
 
 def ppo_forward(route, forward, model, query_responses, pad_token_id):
-    """TRL's ``forward(model, query_responses, pad_token_id)``, with Unsloth's forwards returning hidden states
-    only when ``ppo_score`` will score this model's head (a reference model is not checked by ``ppo_route``)."""
+    """ppo_route does not check the reference model, so its head is checked here."""
     enabled = route is not None and fused_head(_ppo_policy(route, model))[0] is not None
     with hidden_states_forward(enabled):
         return forward(model, query_responses, pad_token_id)
@@ -468,9 +458,7 @@ def ppo_policy_logprobs(
     pad_token_id,
     temperature,
 ):
-    """Rollout log-probs of the current policy, recomputed by the same forward and scorer as the training pass
-    (the stock path reads them off the generation scores, which ``ppo_batch_generation`` no longer keeps). A forward
-    that returned real logits is scored with TRL's formula on them."""
+    """Recomputes rollout log-probs, since ppo_batch_generation does not keep the generation scores."""
     policy = _ppo_policy(route, model)
     output = ppo_forward(route, forward, policy, query_responses, pad_token_id)
     tensor = output.logits[:, context_length - 1 : -1]
@@ -498,8 +486,7 @@ _RLOO_CHUNK_ONLY_KEYS = ("num_images", "num_tiles")
 
 
 def rloo_stock_traits(source):
-    """What the generated dispatcher bakes in from TRL's body: whether it returns the MoE aux loss (a third value)
-    and whether it zeroes the log-probs / entropies of padded completion tokens (TRL 1.14's ``row_mask``)."""
+    """row_mask: whether TRL's body zeroes log-probs / entropies of padded completion tokens (TRL 1.14 does)."""
     return {
         "aux": "compute_aux_loss" in source.split(")", 1)[0],
         "row_mask": "row_mask=" in source.replace(" ", ""),
@@ -552,8 +539,12 @@ def _rloo_packed_layout(input_ids, attention_mask, logits_to_keep, unwrapped):
             return None
     seq_lengths = [lengths[i] for i in used]
     total, longest = sum(seq_lengths), max(seq_lengths)
-    window = getattr(getattr(unwrapped, "config", None), "sliding_window", None)
-    if isinstance(window, int) and window > 0 and longest > window:
+    config = getattr(unwrapped, "config", None)
+    window = getattr(config, "sliding_window", None)
+    keeps_window = getattr(unwrapped, "_unsloth_packed_rows_keep_window", False) == getattr(
+        config, "_attn_implementation", None
+    )
+    if isinstance(window, int) and window > 0 and longest > window and not keeps_window:
         return None
     unsafe = getattr(unwrapped, "_unsloth_seq_packing_rloo_unsafe_T", None)
     if total < 2 or (unsafe is not None and total >= unsafe):
@@ -675,18 +666,19 @@ def rloo_fused_logps(
     args,
     kwargs,
 ):
-    """RLOOTrainer._get_per_token_logps_and_entropies (TRL < 1.15, which reads ``model(**inputs).logits``) from
-    hidden states. None -> the caller runs TRL's body. Vision batches are scored when one chunk takes every row
-    (the policy pass with gradients); TRL slices image rows per chunk with release-specific rules, so a several-chunk
-    vision batch and the MoE aux loss keep TRL's path."""
+    """None means the caller runs TRL's body, as for the MoE aux loss or a vision batch split into several chunks."""
+    from ._jit_checkpoint import _world
+
     reason = None
-    if self.__dict__.get("_unsloth_rloo_fused_off"):
-        return None
     vision = {k: v for k, v in kwargs.items() if k in _RLOO_VISION_KEYS and v is not None}
+    if vision:
+        from unsloth.models.rl_replacements import _unsloth_drop_empty_images
+        vision = _unsloth_drop_empty_images(
+            {"input_ids": input_ids, **vision}, vision.get("num_images")
+        )
+        del vision["input_ids"]
     if args:
         reason = "positional extras"
-    elif vision and (batch_size or input_ids.size(0)) < input_ids.size(0):
-        reason = "vision inputs over several chunks"
     elif kwargs.get("compute_aux_loss", False):
         reason = "router aux loss needs the stock forward"
     elif set(kwargs) - set(_RLOO_VISION_KEYS) - {"compute_aux_loss"}:
@@ -705,11 +697,22 @@ def rloo_fused_logps(
         head = head_info[0]
         if any(p is not None and p.requires_grad for p in (head.weight, head.bias)):
             reason = "DDP find_unused_parameters with a trainable head"
+    batch_size = batch_size or input_ids.size(0)
+    fused_off = self.__dict__.get("_unsloth_rloo_fused_off")
+    # The packing check votes over the ranks, so on several of them it may not depend on this rank's own batch.
+    pack = reason is None and _rloo_packing_on()
+    if pack and (_world() is not None or not (vision or fused_off)):
+        try:
+            pack = _rloo_packing_allowed(self, model, unwrapped)
+        except Exception:
+            pack = False
+    if fused_off:
+        return None
+    if reason is None and vision and batch_size < input_ids.size(0):
+        reason = "vision inputs over several chunks"
     if reason is not None:
         _note(self, "_unsloth_rloo_fused_fallbacks", reason)
         return None
-
-    batch_size = batch_size or input_ids.size(0)
 
     def padded(input_ids_batch, attention_mask_batch):
         model_inputs = {"input_ids": input_ids_batch, "attention_mask": attention_mask_batch}
@@ -733,14 +736,8 @@ def rloo_fused_logps(
             head_info = head_info,
         )
 
-    pack = not vision and _rloo_packing_on()
-    if pack:
-        try:
-            pack = _rloo_packing_allowed(self, model, unwrapped)
-        except Exception:
-            pack = False
     grad = torch.is_grad_enabled()
-    if grad and getattr(unwrapped, "_unsloth_seq_packing_rloo_ok", None) is not True:
+    if vision or grad and getattr(unwrapped, "_unsloth_seq_packing_rloo_ok", None) is not True:
         pack = False
     all_logps, all_entropies = [], []
     for start in range(0, input_ids.size(0), batch_size):

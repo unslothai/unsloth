@@ -23,7 +23,6 @@ test("all max-output cap callers pass the selected connection override", () => {
   );
   assert.match(
     runtime,
-    // No optional chain: an unresolved provider must not clamp at all.
     /if \(\s*provider &&\s*!externalServedWindowPending\([\s\S]*?\)\s*\)\s*\{[\s\S]*?getExternalMaxOutputTokens\([\s\S]*?provider\.maxOutputTokens/,
   );
   assert.match(
@@ -31,17 +30,17 @@ test("all max-output cap callers pass the selected connection override", () => {
     /externalRequestMaxTokens\([\s\S]*?externalProvider\?\.maxOutputTokens,\s*params\.maxTokens,/,
   );
 
-  // re-gating this on the UI provider type makes the feature a no-op on the next sync
+  // A UI-type gate here would undo the feature on the next sync.
   assert.match(
     source("sync-external-providers.ts"),
-    /maxOutputTokens: config\.max_output_tokens \?\? undefined,/,
+    /\.\.\.savedConnectionFields\(config\),/,
   );
 });
 
 test("the connection editor exposes a bounded optional cap and warning", () => {
   const dialog = source("chat-providers-dialog.tsx");
 
-  // Match the predicate: the LEGACY_CUSTOM_PROVIDER_TYPE line is a display-name lookup.
+  // The LEGACY_CUSTOM_PROVIDER_TYPE line is only a display-name lookup.
   assert.match(
     dialog,
     /const supportsMaxOutputTokens = supportsProviderMaxOutputTokens\(/,
@@ -50,13 +49,13 @@ test("the connection editor exposes a bounded optional cap and warning", () => {
   assert.match(dialog, /Max Tokens limit/);
   assert.match(
     dialog,
-    /Caps Max Tokens for this connection\. Blank uses the model's published output limit, or 32,768 when it has none\./,
+    /Caps Max Tokens for this provider\. Blank uses the model's published output limit, or 32,768 when it has none\./,
   );
   assert.match(
     dialog,
     /Requests may fail if the provider rejects this value\./,
   );
-  // A number input sanitizes "131,072" to empty, which would silently clear the override.
+  // A number input empties "131,072", silently clearing it.
   assert.match(
     dialog,
     /id="provider-max-output-tokens"\s+type="text"\s+inputMode="numeric"/,
@@ -72,7 +71,6 @@ test("the connection editor exposes a bounded optional cap and warning", () => {
   assert.match(dialog, /Number\.isSafeInteger\(value\)/);
   assert.match(dialog, /\/\^\\d\+\$\/\.test\(trimmed\)/);
 
-  // Seeding the draft raw would wedge edits of a row stored below the floor.
   assert.match(
     dialog,
     /setMaxOutputTokensDraft\(\s*provider\.maxOutputTokens == null\s*\? ""\s*: Math\.max\(\s*provider\.maxOutputTokens,\s*getExternalMinOutputTokens\(provider\.providerType\),\s*\)\.toString\(\),\s*\);/,
@@ -84,7 +82,6 @@ test("preset application clamps live Max Tokens to the active external cap", () 
 
   assert.match(
     settings,
-    // Unresolved, the cap is the 32,768 fallback and a preset would lower the value for good.
     /function applyPresetParamsWithinCurrentLimits\([\s\S]*?if \(!isExternalModel \|\| activeExternalProvider == null\) return nextParams;[\s\S]*?Math\.min\(nextParams\.maxTokens, maxTokensMax\)/,
   );
   assert.match(

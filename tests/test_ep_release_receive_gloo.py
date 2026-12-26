@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native EP's one-call expert path frees the received rows before the experts run, with balanced, skewed
-(one rank owns every route, duplicate routes) and empty-rank routing; grads stay defined on the idle rank."""
-
 import multiprocessing
 import os
 
@@ -31,8 +28,14 @@ SEQ = 64
 
 
 def _instrument(ep_native, tp_native, skew):
-    """Weakrefs to each received hidden-row buffer; the expert call records how many are still alive."""
     received, alive_at_experts = [], []
+    a2a = ep_native._a2a
+
+    def owned_a2a(x, send, recv, group):
+        # Gloo's worker may release the received tensor late, so probe a clone.
+        return a2a(x, send, recv, group).clone()
+
+    ep_native._a2a = owned_a2a
     exchange = ep_native._Exchange
     apply = exchange.apply
 
@@ -55,7 +58,6 @@ def _instrument(ep_native, tp_native, skew):
 
     def routed(shard, prior, hidden, index, weights):
         if skew:
-            # Every route on rank 0's experts (some tokens twice on one expert): rank 1 receives nothing.
             index = index % shard.per_rank
         return experts(shard, prior, hidden, index, weights)
 
@@ -185,7 +187,6 @@ def test_ep_receive_rows_released_before_experts(skew):
         for name, g in res["grads"].items():
             assert torch.isfinite(g).all(), (rank, name)
     if skew:
-        # Rank 1 owns no route: its experts still get (zero) grads through the empty-rank ties.
         idle_grads = results[1]["grads"]
         for name in results[1]["expert_lora"]:
             assert idle_grads[name].abs().sum() == 0, name

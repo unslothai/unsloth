@@ -6,8 +6,7 @@ import { stripSpeakerPrefix } from "./prompt/build.ts";
 
 type ExportRecord = { role?: string; metadata?: unknown; content?: unknown };
 
-/** A character chat for export, each reply opening with "Name: " (exports label every reply Assistant);
- *  null for an ordinary chat. `alternating` keeps the turn markers training templates need. */
+/** Exports label every reply Assistant, so add "Name: ". */
 export function characterChatTranscript<R extends ExportRecord>(records: R[], alternating = false): R[] | null {
   if (!records.some((record) => roleplayMetaOf(record) !== null)) return null;
   const kept = alternating ? alternatingTurns(records) : records.filter((record) => hiddenRoleplayTurnKind(record) === null);

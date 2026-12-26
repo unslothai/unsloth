@@ -11,7 +11,7 @@ import {
   createSandboxHtmlOpener,
 } from "../src/components/assistant-ui/sandbox-html-open.ts";
 
-type Opened = { code: string; name: string; key: string; view: HtmlView };
+type Opened = { sandbox: { sessionId: string; file: string }; code: string; name: string; key: string; view: HtmlView };
 
 function harness(load: (sessionId: string, file: string) => Promise<Blob>) {
   const loads: string[] = [];
@@ -34,6 +34,7 @@ test("opening hands the page's text to the file chip's tab", async () => {
   assert.equal(opened.length, 1);
   assert.equal(opened[0].key, "sandbox:t1:site/index.html");
   assert.equal(opened[0].name, "index.html");
+  assert.deepEqual(opened[0].sandbox, { sessionId: "t1", file: "site/index.html" });
   assert.equal(opened[0].view, "preview");
   assert.equal(opened[0].code, "<h1>hi</h1>");
 });
@@ -57,7 +58,6 @@ test("opens that overlap share one fetch", async () => {
   const first = opener.open({ sessionId: "t1", file: "page.html", view: "preview" });
   const second = opener.open({ sessionId: "t1", file: "page.html", view: "preview" });
   const text = opener.readText({ sessionId: "t1", file: "page.html" });
-  // Another file, or the same name in another chat, is its own fetch.
   const other = opener.open({ sessionId: "t2", file: "page.html", view: "preview" });
   assert.deepEqual(loads, ["t1/page.html", "t2/page.html"]);
   release("t1/page.html", "once");
@@ -65,7 +65,6 @@ test("opens that overlap share one fetch", async () => {
   assert.deepEqual(await Promise.all([first, second, other]), [{ ok: true }, { ok: true }, { ok: true }]);
   assert.deepEqual(await text, { ok: true, text: "once" });
   assert.equal(opened.length, 3);
-  // Settled: the next open is a fresh read.
   const again = opener.open({ sessionId: "t1", file: "page.html", view: "preview" });
   assert.equal(loads.filter((load) => load === "t1/page.html").length, 2);
   release("t1/page.html", "twice");
@@ -91,7 +90,6 @@ test("a file that is gone opens no tab and says why", async () => {
     reason: "failed",
   });
   assert.equal(broken.opened.length, 0);
-  // A failed fetch is not remembered: the next click tries again.
   await broken.opener.open({ sessionId: "t1", file: "page.html", view: "preview" });
   assert.equal(broken.loads.length, 2);
 });
@@ -106,7 +104,6 @@ test("a page fetched for a chat the reader has left opens no tab there", async (
   pending[0](page("for chat a"));
   assert.deepEqual(await left, { ok: true });
   assert.equal(opened.length, 0);
-  // Still on the same chat: it opens as usual.
   const stayed = opener.open({ sessionId: "t1", file: "page.html", view: "preview", stillWanted: () => true });
   pending[1](page("for chat b"));
   assert.deepEqual(await stayed, { ok: true });
@@ -133,7 +130,6 @@ test("a page is offered once per message, however often the message remounts", (
   const key = autoOpenClaimKey("m1", "call_1", "t1", "page.html");
   assert.equal(registry.claim(key), true);
   assert.equal(registry.claim(key), false);
-  // The same file written again, by a later call in the same reply or by a later message, is a new page to show.
   assert.equal(registry.claim(autoOpenClaimKey("m1", "call_2", "t1", "page.html")), true);
   assert.equal(registry.claim(autoOpenClaimKey("m2", "call_1", "t1", "page.html")), true);
   assert.equal(registry.claim(autoOpenClaimKey("m1", "call_1", "t2", "page.html")), true);

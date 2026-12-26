@@ -12,6 +12,7 @@ import contextlib
 import contextvars
 import copy
 import dataclasses
+import functools
 import math
 import os
 import queue
@@ -22,6 +23,7 @@ import types
 import weakref
 from collections import OrderedDict
 from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
+from . import diffusion_card_trial as card_trial
 from .diffusion_compiling import is_compiling as _thread_compiling
 
 MULTIGPU_ENV = "UNSLOTH_DIFFUSION_MULTIGPU"
@@ -41,14 +43,13 @@ _ENTRY_METHODS: tuple[str, ...] = (
     "get_text_features",
     "get_image_features",
 )
-# Sentinel for ``MemoryPlan.secondary_components``: only the text encoders move (the VAE decodes beside the denoiser).
+# MemoryPlan.secondary_components sentinel: only text encoders move; the VAE decodes beside the denoiser.
 TEXT_ENCODERS_ONLY: tuple[str, ...] = ("<text_encoders>",)
 TEXT_ENCODER_HEADROOM_MIB = 1024
 _RESIDENT_FRACTION = 0.85
 
 
 def multigpu_mode() -> str:
-    """``off`` / ``auto`` (default) / ``force``."""
     raw = (os.environ.get(MULTIGPU_ENV) or "").strip().lower()
     if raw in ("0", "off", "false", "no", "disable", "disabled"):
         return "off"
@@ -61,7 +62,6 @@ MULTIGPU_ALL_ENV = "UNSLOTH_DIFFUSION_MULTIGPU_ALL"
 
 
 def multigpu_all_enabled() -> bool:
-    """Multi-GPU paths for the remaining families and formats; ``0`` keeps the one-card choices."""
     if multigpu_mode() == "off":
         return False
     return (os.environ.get(MULTIGPU_ALL_ENV) or "").strip().lower() not in (
@@ -75,9 +75,9 @@ def multigpu_all_enabled() -> bool:
 
 
 UNET_CFG_PARALLEL_ENV = "UNSLOTH_DIFFUSION_CFG_PARALLEL_UNET"
-# Automatic (no gpu_ids) arms CFG-parallel on an idle card of the same model; 0 keeps the replica to explicit picks.
+# Automatic (no gpu_ids) arms CFG-parallel on an idle card of the same model; 0 leaves it to explicit picks.
 AUTO_CFG_PARALLEL_ENV = "UNSLOTH_DIFFUSION_CFG_PARALLEL_AUTO"
-# A card counts as idle when no more than this is in use on it (driver + another process's context).
+# MiB in use at or below which a card counts as idle (driver plus another process's context).
 AUTO_CFG_PARALLEL_IDLE_USED_MIB = 1024
 # WDDM counts a display as used memory and busy; which card drives it is unknown, so both limits allow one.
 WINDOWS_DISPLAY_BASELINE_MIB = 2048
@@ -95,7 +95,7 @@ def automatic_cfg_parallel_off() -> bool:
     )
 
 
-# ... and computes at most this much (nvidia-smi utilization.gpu, percent): a card running another job is not lent.
+# Idle also needs nvidia-smi utilization.gpu (percent) at or below this: a card running a job is not lent.
 AUTO_CFG_PARALLEL_IDLE_UTIL_PCT = 5.0
 
 
@@ -136,10 +136,7 @@ def idle_util_limit_pct() -> float:
 
 
 def _idle_card(probe: Any, own_mib: int = 0) -> bool:
-    """``own_mib``: memory this load's own components (a companion split's text encoders) hold on the card. It is not
-    another process's, so it is not counted as in use. Utilisation is always checked: NVML cannot say whose kernels
-    ran, so a busy reading on a card holding this load's encoder is re-read once they are done
-    (:func:`_settled_util_pct`), never waived."""
+    """own_mib is this load's own memory on the card; utilisation is never waived: NVML cannot say whose it is."""
     free, total = getattr(probe, "free_mib", None), getattr(probe, "total_mib", None)
     if free is None or total is None:
         return False
@@ -150,14 +147,12 @@ def _idle_card(probe: Any, own_mib: int = 0) -> bool:
     return int(total) - int(free) - own <= idle_used_limit_mib()
 
 
-# nvidia-smi's utilization.gpu covers the last sample period (1/6 s to 1 s by card): wait past it before a re-read
+# nvidia-smi's utilization.gpu covers the last sample period (up to 1 s): wait past it before a re-read.
 _UTIL_SETTLE_S = 1.2
 
 
 def _settled_util_pct(ordinal: int, util: Optional[float], own_mib: int) -> Optional[float]:
-    """``util`` of a card, re-read once after :data:`_UTIL_SETTLE_S` when it reads busy while this load's encoder is on
-    the card: the encoder may just have run there (it runs before the first step), and by the re-read it has
-    finished, so what the re-read still sees is another process's work. Otherwise ``util`` unchanged."""
+    """This load's encoder may just have run on the card, so a busy reading is re-read once it has finished."""
     if not own_mib or util is None or float(util) <= idle_util_limit_pct():
         return util
     time.sleep(_UTIL_SETTLE_S)
@@ -174,23 +169,7 @@ def automatic_partner(
     own_mib: Optional[Mapping[int, int]] = None,
     pending_mib: Optional[Mapping[int, int]] = None,
 ) -> tuple[Optional[int], str]:
-    """The card Automatic lends a load's replica to, from ``cards`` (DeviceProbe-like: ordinal, name, total_mib,
-    free_mib, util_pct), or None and the reason. Pure: no device is touched. ``own_mib`` (ordinal -> MiB): this load's
-    own components already on a card (a companion split's text encoders), never counted as another process's use;
-    ``pending_mib``: what this load is about to place there, so the replica must fit beside it.
-
-    One partner per load, on any number of cards: CFG-parallel and the batch split each need exactly one second
-    copy, and a third copy would have no second call to run (a step has at most two guidance branches, and a batch is
-    cut in two). The cards left over stay free for another load (keep multiple models loaded) or another app.
-
-    A card is a candidate only when it is (in this order of rejection):
-      - not the primary;
-      - the same card model as the primary (same kernels, so the branches agree and neither card waits on a slower
-        one; a mixed pair such as a 4090 with a 3060 is never paired automatically, ``force`` overrides);
-      - idle (:func:`_idle_card`);
-      - able to hold the replica plus its reserve beside what this load places there.
-    Among candidates: the most usable free memory, then a peer-to-peer link to the primary, then the lowest ordinal.
-    A static rule, not a trial: on identical idle cards the measured gains are 1.46x to 1.79x (well beyond A/A)."""
+    """own_mib: this load's memory already on a card; pending_mib: what it will place there (ordinal -> MiB)."""
     p2p = p2p or {}
     own_mib = own_mib or {}
     pending_mib = pending_mib or {}
@@ -231,7 +210,6 @@ def automatic_partner(
 
 
 def cfg_parallel_mode() -> str:
-    """``off`` / ``auto`` (default) / ``force`` (also across different card models)."""
     if multigpu_mode() == "off":
         return "off"
     raw = (os.environ.get(CFG_PARALLEL_ENV) or "").strip().lower()
@@ -246,9 +224,9 @@ def cfg_parallel_mode() -> str:
 class MultiGpuSelection:
     primary: int
     secondaries: tuple[int, ...]
-    # No gpu_ids (the UI's Automatic): only the companion split runs, and only when one card would offload.
+    # No gpu_ids were picked (the UI's Automatic).
     automatic: bool = False
-    # (ordinal, why) of every picked card the selection left out; reported with the placement decision, never compared
+    # (ordinal, why) of every picked card the selection left out; never compared.
     excluded: tuple[tuple[int, str], ...] = dataclasses.field(default = (), compare = False)
 
 
@@ -259,7 +237,7 @@ _SELECTION: contextvars.ContextVar[Optional[MultiGpuSelection]] = contextvars.Co
 
 AUTOMATIC_ORDINALS = "automatic"
 
-# bf16 compute (the dtype a load resolves on an Ampere or newer primary) needs sm_80 on the card that runs it.
+# bf16 compute needs sm_80 on the card that runs it.
 BF16_MIN_CAPABILITY = (8, 0)
 
 
@@ -281,7 +259,6 @@ def _card_label(ordinal: int) -> str:
 
 
 def _torch_arch_floor() -> Optional[tuple[int, int]]:
-    """The lowest ``sm_XY`` this torch build ships kernels for (``torch.cuda.get_arch_list``), or None if unreadable."""
     try:
         import torch
 
@@ -296,10 +273,7 @@ def _torch_arch_floor() -> Optional[tuple[int, int]]:
 
 
 def _capability_exclusion(primary: int, ordinal: int) -> Optional[str]:
-    """Why a CUDA card cannot be a secondary of ``primary``'s load at all, or None. Only a card below the primary that
-    this torch build has no kernels for is left out; what the planner may place on any other card (bf16 sm_80, FP8
-    sm_89, INT8, packed weights, attention backends) is decided per component (:func:`placement_refusal`), so a mixed
-    pair (an Ada beside a 3090, an A100 beside a T4) keeps both cards. Unknown reads as kept."""
+    """Excludes only cards below the primary that torch has no kernels for; placement_refusal gates the rest."""
     need = _capability(int(primary))
     have = _capability(int(ordinal))
     if need is None or have is None or have >= need:
@@ -318,13 +292,11 @@ def selection_and_reason(
     *,
     automatic: bool = False,
 ) -> tuple[Optional[MultiGpuSelection], Optional[str]]:
-    """:func:`make_selection` plus, when at least one other card was picked but none is left, why the load runs on one
-    card (a mask, an unreadable count, a card the load's dtype cannot run on). The reason is None otherwise."""
+    """The reason is set only when other cards were picked but none is left."""
     if primary is None or multigpu_mode() == "off":
         return None, None
     picked = tuple(dict.fromkeys(int(o) for o in (ordinals or ()) if int(o) != int(primary)))
     others = picked
-    # cards the load's dtype cannot run on (reported with the decision); masked ones only explain a one-card load
     excluded: list[tuple[int, str]] = []
     masked: list[str] = []
     try:
@@ -344,8 +316,7 @@ def selection_and_reason(
     if not others:
         return None, ("; ".join(masked) or None) if picked else None
     if _rocm_torch():
-        # ROCm's capability is the gfx target (gfx942 (9, 4)), which does not order; match the primary's load dtype
-        # instead (arch-pinned attention kernels are gated per card in diffusion_layer_split_plan).
+        # ROCm's capability is the gfx target, which does not order; match the primary's load dtype.
         for o in others:
             if not _rocm_dtype_parity(int(primary), o):
                 excluded.append(
@@ -356,7 +327,6 @@ def selection_and_reason(
                 )
         others = tuple(o for o in others if _rocm_dtype_parity(int(primary), o))
     else:
-        # Only a card torch has no kernels for is left out; per-component dtype and kernels are gated at placement.
         for o in others:
             why = _capability_exclusion(int(primary), o)
             if why is not None:
@@ -382,12 +352,10 @@ def make_selection(
     *,
     automatic: bool = False,
 ) -> Optional[MultiGpuSelection]:
-    """A selection when at least two distinct cards were picked and the lever is on, else None (one card)."""
     return selection_and_reason(primary, ordinals, automatic = automatic)[0]
 
 
 def models_kept_loaded() -> bool:
-    """Keep multiple models loaded is on (``fit`` / ``always``). Unreadable reads as off, like the arbiter."""
     try:
         from .gpu_residency import current_policy
         return current_policy() != "off"
@@ -396,8 +364,7 @@ def models_kept_loaded() -> bool:
 
 
 def _rocm_mask_var() -> Optional[str]:
-    """The visibility variable HIP applies on ROCm: HIP_VISIBLE_DEVICES, else ROCR_VISIBLE_DEVICES (Linux only), else
-    CUDA_VISIBLE_DEVICES (the order of hardware._get_parent_visible_gpu_spec)."""
+    """HIP's precedence order, as in hardware._get_parent_visible_gpu_spec; ROCR_VISIBLE_DEVICES is Linux only."""
     for name in ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"):
         if name == "ROCR_VISIBLE_DEVICES" and sys.platform == "win32":
             continue
@@ -407,8 +374,6 @@ def _rocm_mask_var() -> Optional[str]:
 
 
 def _masked_host_reason() -> Optional[str]:
-    """Why Automatic stays on one card when the visibility mask shows one card of a host nvidia-smi (amd-smi on ROCm)
-    counts several on, else None. Cached device, mask and count only."""
     try:
         from utils.hardware import hardware as hw
 
@@ -434,19 +399,12 @@ def _masked_host_reason() -> Optional[str]:
 
 
 def automatic_selection(primary: Optional[int]) -> Optional[MultiGpuSelection]:
-    """The selection of an automatic load: the ranked card (or the current one) plus every other parent-visible CUDA
-    card. None on one GPU, XPU, MPS and CPU (the same cheap gate automatic ranking uses); a ROCm host with several
-    cards selects its discrete cards around the current one (no ranking)."""
     return automatic_selection_and_reason(primary)[0]
 
 
 def automatic_selection_and_reason(
     primary: Optional[int],
 ) -> tuple[Optional[MultiGpuSelection], Optional[str]]:
-    """:func:`automatic_selection` plus why a host past the ranking gate (several CUDA cards) ends on one card.
-
-    A ROCm host with several parent-visible cards passes too (:func:`_rocm_automatic_host`): card ranking stays off
-    there (the primary is the current device), but its discrete cards are selected like NVIDIA ones."""
     if multigpu_mode() == "off":
         return None, None
     rocm = False
@@ -479,8 +437,6 @@ def automatic_selection_and_reason(
 
 
 def _rocm_automatic_host() -> bool:
-    """A ROCm host Automatic may spread over: AMD CUDA device with 2+ parent-visible cards (cached device, mask and
-    count only, like the ranking gate). Never raises."""
     try:
         from utils.hardware import hardware as hw
 
@@ -493,9 +449,7 @@ def _rocm_automatic_host() -> bool:
 
 
 def _rocm_discrete_ordinals(primary: int, count: int) -> tuple[tuple[int, ...], Optional[str]]:
-    """The discrete cards of a ROCm host for an Automatic load, or why it stays on one card. An APU's memory is the
-    host pool (its free reading would outbid a discrete card), and an unclassifiable card is kept out too; the
-    explicit gpu_ids path keeps its own rules."""
+    """An APU's memory is the host pool, so its free reading would outbid a discrete card."""
     from .host_pinning import device_integrated_status
 
     status = {o: device_integrated_status(o) for o in range(int(count))}
@@ -528,7 +482,7 @@ def _capability(ordinal: int) -> Optional[tuple[int, int]]:
 
 
 def _rocm_torch() -> bool:
-    """A ROCm torch build (AMD SDK / Radeon wheels included, which leave ``torch.version.hip`` unset)."""
+    """AMD SDK / Radeon wheels leave torch.version.hip unset."""
     try:
         import torch
 
@@ -549,8 +503,7 @@ def _rocm_bf16(ordinal: int) -> Optional[bool]:
 
 
 def _rocm_dtype_parity(primary: int, ordinal: int) -> bool:
-    """A ROCm card runs the dtype the load resolves for the primary: bf16 when the primary has native bf16 (RDNA1/2,
-    GCN and Vega emulate it), anything otherwise. An unreadable card is kept, like an unknown CUDA capability."""
+    """A ROCm secondary needs native bf16 if the primary has it (RDNA1/2, GCN, Vega lack it); unreadable is kept."""
     if _rocm_bf16(primary) is not True:
         return True
     return _rocm_bf16(ordinal) is not False
@@ -560,11 +513,10 @@ def _rocm_dtype_parity(primary: int, ordinal: int) -> bool:
 def selection_scope(
     selection: Optional[MultiGpuSelection],
 ) -> Iterator[Optional[MultiGpuSelection]]:
-    """Make ``selection`` visible to the planner and placement for the duration of one load (thread / task local)."""
     if selection is None:
         yield None
         return
-    # Only a CFG replica reads the recorded compile arguments; automatic placement builds one unless its lever is off.
+    # Only a CFG replica reads the recorded compile arguments.
     if (
         not selection.automatic
         or cfg_parallel_mode() == "force"
@@ -579,7 +531,6 @@ def selection_scope(
 
 
 def _kept_loaded_policy() -> Optional[str]:
-    """``fit`` / ``always`` while Keep multiple models loaded is on, else None (unreadable reads as off)."""
     try:
         from .gpu_residency import current_policy
         policy = str(current_policy())
@@ -588,10 +539,6 @@ def _kept_loaded_policy() -> Optional[str]:
     return None if policy == "off" else policy
 
 
-# Keep multiple models loaded: the residency arbiter admits and claims an image or video load on the ONE card it priced
-# before the load (gpu_residency.media_fit_kwargs passes gpu_ids=[gpu_ordinal]); the multi-GPU planner picks its
-# secondary only after the weights load, so a second card would hold memory the arbiter never priced, claimed or
-# evicts for. Such a load stays on one card and says so (one_card_note).
 KEPT_LOADED_REASON = (
     "Keep multiple models loaded is {policy}: the residency arbiter prices and claims one card per image or video "
     "load, so a second card would hold memory it never accounted for"
@@ -600,9 +547,6 @@ KEPT_LOADED_REASON = (
 
 @dataclasses.dataclass(frozen = True)
 class OneCardNote:
-    """A multi-card request (explicit gpu_ids, or Automatic on a host with several CUDA cards) that runs on one
-    card, and why. Recorded as the load's placement decision (``chosen`` one_card) and logged once."""
-
     primary: Optional[int]
     automatic: bool
     reason: str
@@ -615,10 +559,7 @@ class OneCardNote:
 def one_card_note(
     primary: Optional[int], ordinals: Any
 ) -> tuple[Optional[MultiGpuSelection], Optional[OneCardNote]]:
-    """The selection of a load given begin_load's ``_gpu_ordinals``, and the note when a multi-card request ends on
-    one card. Selections are those of :func:`automatic_selection` / :func:`make_selection`."""
     automatic = ordinals == AUTOMATIC_ORDINALS
-    # the reason is asked for only when the selection is None, so a load keeps calling the two selection functions
     if automatic:
         selection = automatic_selection(primary)
         why = automatic_selection_and_reason(primary)[1] if selection is None else None
@@ -649,7 +590,6 @@ def _log_info(message: str, *args: Any) -> None:
 
 
 def record_one_card_note(pipe: Any, note: Optional[OneCardNote]) -> bool:
-    """Report ``note`` as ``pipe``'s placement decision unless the planner recorded one. True when recorded."""
     if pipe is None or note is None or placement_decision(pipe) is not None:
         return False
     with contextlib.suppress(TypeError):
@@ -663,11 +603,18 @@ def record_one_card_note(pipe: Any, note: Optional[OneCardNote]) -> bool:
     return False
 
 
+def _weak_pipe(pipe: Any) -> Callable[[], Any]:
+    if pipe is None:
+        return lambda: None
+    try:
+        return weakref.ref(pipe)
+    except TypeError:
+        # Not weakly referenceable: keep no reference, so an unchanged pipe reads as a new one.
+        return lambda: None
+
+
 def with_load_selection(run_load: Callable[..., Any]) -> Callable[..., Any]:
-    """Decorate a backend's ``_run_load(self, **kwargs)``: pop ``_gpu_ordinals`` (every selected card, from
-    begin_load, or :data:`AUTOMATIC_ORDINALS`) and run the load inside :func:`selection_scope` with ``gpu_ordinal``
-    as the primary. Without a multi-card selection the load runs exactly as before; a multi-card request that ends on
-    one card logs why and reports it as the loaded pipeline's placement decision."""
+    """Pops _gpu_ordinals (selected cards or AUTOMATIC_ORDINALS) and runs the load inside selection_scope."""
     import functools
 
     @functools.wraps(run_load)
@@ -676,12 +623,13 @@ def with_load_selection(run_load: Callable[..., Any]) -> Callable[..., Any]:
         selection, note = one_card_note(kwargs.get("gpu_ordinal"), ordinals)
         if note is not None:
             _log_info("diffusion.multigpu: %s", note.summary())
-        before = getattr(getattr(self, "_state", None), "pipe", None)
+        # Weakly: a strong local would keep the replaced pipeline alive through the whole replacement load.
+        before = _weak_pipe(getattr(getattr(self, "_state", None), "pipe", None))
         with selection_scope(selection):
             result = run_load(self, *args, **kwargs)
         if note is not None:
             pipe = getattr(getattr(self, "_state", None), "pipe", None)
-            if pipe is not None and pipe is not before:
+            if pipe is not None and pipe is not before():
                 record_one_card_note(pipe, note)
         return result
 
@@ -689,9 +637,7 @@ def with_load_selection(run_load: Callable[..., Any]) -> Callable[..., Any]:
 
 
 def peer_selection(selection: Optional[MultiGpuSelection]) -> Optional[MultiGpuSelection]:
-    """``selection`` without the secondaries below the primary's capability (the rule every selection used before mixed
-    pairs were kept), or None when none is left. For the sd.cpp servers: a separate binary whose kernels Studio does not
-    gate per card. ROCm and unknown capabilities are kept, as before."""
+    """For sd.cpp (kernels not gated per card): drops secondaries below the primary's capability."""
     if selection is None or _rocm_torch():
         return selection
     need = _capability(int(selection.primary))
@@ -734,7 +680,7 @@ _NAMES: dict[int, str] = {}
 def _free_total_mib(ordinal: int) -> tuple[Optional[int], Optional[int]]:
     selection = _SELECTION.get()
     if selection is not None and selection.automatic and int(ordinal) != selection.primary:
-        # Sized from nvidia-smi: an automatic load must not open a CUDA context on a card it may never use.
+        # An automatic load must not open a CUDA context on a card it may never use.
         from .diffusion_device import smi_free_total_mib
         return smi_free_total_mib(int(ordinal))
     try:
@@ -749,7 +695,6 @@ def _free_total_mib(ordinal: int) -> tuple[Optional[int], Optional[int]]:
 
 
 def probe_devices(ordinals: Sequence[int]) -> dict[int, DeviceProbe]:
-    """Name (cached per process) and free / total memory of each card."""
     import torch
 
     ords = [int(o) for o in ordinals]
@@ -777,7 +722,7 @@ def probe_devices(ordinals: Sequence[int]) -> dict[int, DeviceProbe]:
 
 
 def _util_pct(ordinal: int) -> Optional[float]:
-    """nvidia-smi utilisation of a card an automatic load may borrow; None elsewhere (unknown counts as idle)."""
+    """nvidia-smi utilisation of a secondary under automatic selection, else None; unknown counts as idle."""
     selection = _SELECTION.get()
     if selection is None or not selection.automatic or int(ordinal) == selection.primary:
         return None
@@ -785,7 +730,6 @@ def _util_pct(ordinal: int) -> Optional[float]:
 
 
 def _smi_util_pct(ordinal: int) -> Optional[float]:
-    """nvidia-smi utilisation of ``ordinal`` (no CUDA context), read outside any load scope; None when unknown."""
     try:
         from .diffusion_device import smi_util_pct
         return smi_util_pct(int(ordinal))
@@ -834,8 +778,6 @@ def best_secondary(
 
 
 def _peer_rank(selection: MultiGpuSelection) -> Callable[[int], int]:
-    """1 for a secondary at or above the primary's capability (or unknown), 0 for a lower one: a card the old rule kept
-    is tried first, so a mixed selection decides as before whenever such a card is in it. Constant on identical cards."""
     if _rocm_torch():
         return lambda o: 1
     need = _capability(int(selection.primary))
@@ -847,8 +789,7 @@ def _peer_rank(selection: MultiGpuSelection) -> Callable[[int], int]:
 def same_model_secondaries(
     selection: Optional[MultiGpuSelection], logger: Any = None
 ) -> tuple[int, ...]:
-    """The secondaries of the primary's card model (by device name), in selection order: the cards a replica-type
-    split (the same work on both cards) may use without pricing a slower card. Unreadable names keep every card."""
+    """Secondaries of the primary's card model; unreadable names keep every card."""
     if selection is None or not selection.secondaries:
         return ()
     try:
@@ -868,8 +809,6 @@ def same_model_secondaries(
 
 
 def secondary_below_primary(ordinal: int) -> bool:
-    """``ordinal`` is a CUDA card below the current selection's primary capability (a mixed pair). False without a
-    selection, on ROCm or when either capability is unknown."""
     selection = current_selection()
     if selection is None or _rocm_torch():
         return False
@@ -885,9 +824,9 @@ class CompanionSplit:
     secondary_required_mib: int
     secondary_limit_mib: int
     reason: str
-    # None = every companion moves; TEXT_ENCODERS_ONLY = only the encoders (the VAE stays with the denoiser)
+    # None = every companion moves; TEXT_ENCODERS_ONLY = the VAE stays with the denoiser.
     components: Optional[tuple[str, ...]] = None
-    # working memory the secondary is priced with above its weights (an encoders-only split: the encode peak)
+    # Working memory the secondary is priced with above its weights.
     secondary_headroom_mib: int = 0
 
 
@@ -904,14 +843,7 @@ def plan_companion_split(
     text_encoder_dense_mib: Optional[int] = None,
     phase_headroom_mib: Optional[tuple[int, int, int]] = None,
 ) -> Optional[CompanionSplit]:
-    """Pure decision: return a split when the single-card plan offloads (or ``force``), the denoiser fits the primary
-    under the resident rule, and the moved companions fit a secondary. Tried in order: every companion (text encoders
-    + VAE + the rest, the secondary priced with the full runtime headroom since it runs the decode), then the text
-    encoders alone (the VAE decodes on the primary; the secondary needs only an encoder forward's room).
-    ``primary_limit_mib`` / ``secondary_limit_mib(ordinal)`` are each card's resident limit under the caller's memory
-    mode rule (auto: 85% of the safe budget; fast: the fast budget). ``phase_headroom_mib`` = measured (encode,
-    denoise, decode) MiB above the weights for families Studio has calibrated: each card is then priced only for the
-    phases it runs instead of the flat runtime headroom."""
+    """phase_headroom_mib is MiB above the weights; in an encoders-only split the VAE decodes on the primary."""
     mode = multigpu_mode()
     if selection is None or mode == "off":
         return None
@@ -929,7 +861,7 @@ def plan_companion_split(
     runtime = int(runtime_headroom_mib)
     if phase_headroom_mib is not None:
         encode, denoise, decode = (int(v) for v in phase_headroom_mib)
-        # (moved MiB, primary headroom, secondary headroom, components, label)
+        # (primary headroom, secondary headroom) in MiB
         companions_split = (denoise, max(encode, decode))
         encoders_split = (max(denoise, decode), encode)
     else:
@@ -973,8 +905,6 @@ def plan_companion_split(
 
 @dataclasses.dataclass(frozen = True)
 class AssignmentTrial:
-    """One companion assignment the planner tried: what moves, and each card's need against its resident limit."""
-
     moved: tuple[str, ...]
     moved_mib: int
     primary_need_mib: int
@@ -1016,10 +946,7 @@ def component_assignment_trials(
     move_denoisers: bool = True,
     encoders_only_limit_mib: Optional[int] = None,
 ) -> list[AssignmentTrial]:
-    """Every assignment :func:`choose_component_assignment` tries, in its order, priced (the first that fits wins).
-    ``encoders_only_limit_mib``: what a secondary holding nothing but text encoders may take (its free memory minus
-    ComfyUI's per-card floor); such a card runs one encoder forward per prompt, so it is priced with the weights and
-    an encoder forward's room instead of the base overhead and the 85% resident margin of a card that denoises."""
+    """encoders_only_limit_mib: what a secondary holding only text encoders may take, without the resident margin."""
     dits = [n for n, (_m, r) in sizes.items() if r == "dit"]
     if not dits:
         return []
@@ -1082,12 +1009,7 @@ def choose_component_assignment(
     move_denoisers: bool = True,
     encoders_only_limit_mib: Optional[int] = None,
 ) -> Optional[tuple[str, ...]]:
-    """Names to place on the secondary so each card holds its share resident, or None. ``sizes`` maps component name
-    -> (MiB, role) with role 'dit' / 'text_encoder' / 'other'. A card running a denoiser or the VAE (any 'other'
-    component) is priced with the runtime headroom; a card holding only text encoders with an encoder forward's room.
-    Tried in order: every companion; the text encoders alone; the second denoiser; the second denoiser plus the
-    companions. The first denoiser always stays on the primary; ``move_denoisers=False`` (the secondary cannot run the
-    denoiser's attention backend) keeps every denoiser there."""
+    """sizes: name -> (MiB, role 'dit' / 'text_encoder' / 'other'); the first denoiser stays on the primary."""
     for trial in component_assignment_trials(
         sizes,
         headroom_mib = headroom_mib,
@@ -1113,10 +1035,7 @@ _PLAIN_TENSOR_TYPES: tuple[str, ...] = ("Tensor", "Parameter", "Buffer")
 
 
 def _weight_kernels(module: Any) -> set[str]:
-    """What the weights of ``module`` need a card to run: ``bf16`` (bf16 compute), ``fp8`` (FP8 weights: scaled_mm /
-    fp8-stored Linears), ``int8`` (plain int8 tensors: torch._int_mm / the INT8 GEMMs) or ``packed`` (GGUF, NVFP4 /
-    MXFP8 blocks, bitsandbytes / torchao or any other tensor subclass: kernels chosen for the primary's card). Empty for
-    fp16 / fp32 dense weights."""
+    """packed: GGUF, NVFP4, bitsandbytes, torchao and other subclasses, with kernels chosen for the primary's card."""
     kinds: set[str] = set()
     if module is None:
         return {"unknown"}
@@ -1134,7 +1053,7 @@ def _weight_kernels(module: Any) -> set[str]:
     except Exception:  # noqa: BLE001 - unreadable: only the layer counters above
         tensors = []
     if not tensors and not kinds:
-        # nothing to read (a stub, a module not built yet): the caller assumes the load's dtype
+        # Nothing to read (a stub or an unbuilt module): the caller assumes the load's dtype.
         return {"unknown"}
     for t in tensors:
         dtype = str(getattr(t, "dtype", "")).rpartition(".")[2]
@@ -1152,8 +1071,7 @@ def _weight_kernels(module: Any) -> set[str]:
 
 
 def _kernel_floors() -> dict[str, tuple[int, int]]:
-    """Minimum capability per weight kind: bf16 sm_80; int8 and fp8 from the dense-quant floors the hosted-checkpoint
-    ladder uses (diffusion_transformer_quant._HOSTED_AUTO_FLOORS: torch._int_mm sm_75, FP8 scaled_mm sm_89)."""
+    """int8 (torch._int_mm) and fp8 (scaled_mm) floors follow diffusion_transformer_quant._HOSTED_AUTO_FLOORS."""
     floors = {"bf16": BF16_MIN_CAPABILITY, "int8": (7, 5), "fp8": (8, 9)}
     with contextlib.suppress(Exception):
         from .diffusion_transformer_quant import _HOSTED_AUTO_FLOORS, TQ_FP8, TQ_INT8
@@ -1172,12 +1090,7 @@ _KIND_LABELS = {
 
 
 def placement_refusal(pipe: Any, names: Sequence[str], primary: int, ordinal: int) -> Optional[str]:
-    """Why the components ``names`` of ``pipe`` cannot run on ``ordinal`` beside ``primary``, or None. Only a CUDA
-    card of lower capability than the primary is checked (an equal or higher one, an unknown capability and ROCm
-    keep today's rule), so identical cards decide exactly as before. Each component needs what its weights run
-    (:func:`_weight_kernels`): bf16 sm_80, FP8 sm_89, INT8 sm_75, packed / unrecognised formats the primary's
-    capability. A denoiser must also run the engaged attention backend there (diffusion_layer_split_plan._backend_cards:
-    an arch-pinned backend such as flash3 / Sage / FA2 only on the primary's capability)."""
+    """Only a CUDA card of lower capability than the primary is checked; unknown capabilities and ROCm pass."""
     if _rocm_torch():
         return None
     need = _capability(int(primary))
@@ -1217,15 +1130,11 @@ def placement_refusal(pipe: Any, names: Sequence[str], primary: int, ordinal: in
 def _secondary_runs_denoiser(
     pipe: Any, selection: MultiGpuSelection, secondary: int, sizes: dict, logger: Any
 ) -> bool:
-    """Whether a second denoiser may move wholesale to ``secondary``. ROCm admits mixed gfx targets (make_selection),
-    so the card must pass the layer split's per-card attention gate: an arch-pinned kernel (flash_attn, AITER) only on
-    the primary's gfx target, native SDPA not math-only beside a fused primary. On CUDA only a card below the primary
-    (a mixed pair, see make_selection) is checked, by the layer split's backend gate."""
+    """On ROCm (mixed gfx targets), or a CUDA card below the primary, apply the layer split's attention gate."""
     if sum(1 for _m, role in sizes.values() if role == "dit") < 2:
         return True
     if not _rocm_torch():
-        # A card below the primary (a mixed pair) must run the engaged attention backend: an arch-pinned one
-        # (flash3 / Sage / FA2) only on the primary's capability. Equal or higher cards keep today's rule.
+        # Arch-pinned attention backends (flash3 / Sage / FA2) run only on the primary's capability.
         need, have = _capability(int(selection.primary)), _capability(int(secondary))
         if need is None or have is None or have >= need:
             return True
@@ -1265,20 +1174,13 @@ def _secondary_runs_denoiser(
 
 @dataclasses.dataclass(frozen = True)
 class PlacementCandidate:
-    """One placement the automatic planner considered: ``kind`` is one of ``one_card`` (everything resident on the
-    primary), ``companion_split``, ``layer_split``, ``offload`` (one card, streamed), ``cfg_replica`` (the one-card
-    plan plus a CFG replica on a second card) or ``cfg_parallel``."""
-
     kind: str
     reason: str
 
 
 @dataclasses.dataclass(frozen = True)
 class PlacementDecision:
-    """What the multi-GPU refinement chose for a load under a multi-card selection, and why every other candidate
-    was rejected. Recorded per pipeline; ``status()["multi_gpu"]["decision"]`` shows it (``"placement"`` there stays
-    the companion split's component-to-device map). ``fallback_resident``: the one-card plan a split would fall back
-    to keeps everything resident (a forced split of a model that fits one card)."""
+    """fallback_resident: the one-card plan a split would fall back to keeps everything resident."""
 
     chosen: str
     summary: str
@@ -1286,7 +1188,7 @@ class PlacementDecision:
     automatic: bool
     rejected: tuple[PlacementCandidate, ...] = ()
     fallback_resident: bool = False
-    # a cfg_replica beside a companion split's encoders: what runs when the replica declines (the split stays placed)
+    # For a cfg_replica beside a companion split: what runs when the replica declines.
     fallback_kind: Optional[str] = None
     fallback_summary: Optional[str] = None
 
@@ -1321,7 +1223,6 @@ def _record_decision(
     fallback_kind: Optional[str] = None,
     fallback_summary: Optional[str] = None,
 ) -> None:
-    # cards the selection left out (a card the load's dtype cannot run on, a masked one): named with the decision
     left_out = tuple(PlacementCandidate("card", why) for _o, why in selection.excluded)
     with contextlib.suppress(TypeError):
         _DECISIONS[pipe] = PlacementDecision(
@@ -1337,7 +1238,7 @@ def _record_decision(
 
 
 def note_tensor_parallel(pipe: Any, devices: Sequence[Any]) -> None:
-    """TP engages after the refinement: its choice becomes a rejected candidate, so status names what runs."""
+    """TP engages after the refinement, so the refinement's choice becomes a rejected candidate."""
     selection = current_selection()
     if selection is None or pipe is None:
         return
@@ -1381,16 +1282,14 @@ def _one_card_rejection(plan: Any, primary: int) -> PlacementCandidate:
     )
 
 
-# One card plus a copy before a layer split when a copy fits and streaming is hidden; below
-# STREAM_HIDDEN_FRACTION exposed, card speed spread decides instead; splits add no parallelism.
+# Exposed share of a step below which streaming counts as hidden behind compute.
 STREAM_HIDDEN_FRACTION = 0.05
 STREAM_GATE_ENV = "UNSLOTH_DIFFUSION_SPLIT_STREAM_GATE"
 _GEMM_PROBES: dict = {}
 
 
 def _gemm_tflops(device_index: int, dtype: Any) -> Optional[float]:
-    """Dense GEMM TFLOPS of ``device_index`` in ``dtype`` (the denoiser's compute dtype: fp16 on a T4, where bf16 runs
-    emulated), best of a few runs, cached."""
+    """dtype is the denoiser's compute dtype: fp16 on a T4, where bf16 runs emulated."""
     key = (int(device_index), str(dtype))
     if key in _GEMM_PROBES:
         return _GEMM_PROBES[key]
@@ -1428,8 +1327,7 @@ def stream_exposure(
     tflops: float,
     side_px: int = 1024,
 ) -> tuple[float, float, float]:
-    """(transfer s, compute s, exposed share) of one denoise step streaming ``streamed_mib`` while computing a DiT of
-    ``dense_params`` parameters at ``side_px``. Exposed share = time the step waits on the stream / step time. Pure."""
+    """Returns (transfer s, compute s, exposed share); exposed share = time waiting on the stream / step time."""
     from .diffusion_memory import _DIT_COMPUTE_EFFICIENCY, _DIT_PIXELS_PER_TOKEN
 
     transfer = max(0, int(streamed_mib)) / 1024.0 / max(float(h2d_gib_s), 1e-6)
@@ -1453,9 +1351,7 @@ _QUANT_CODE_DTYPES = frozenset(
 
 
 def logical_weight_elements(module: Any) -> int:
-    """Logical weight count for the ``2 x params x tokens`` price; ``parameters()`` misses quantized/packed layouts.
-
-    Leaf linears count ``in x out`` + bias; other modules count own params and integer / fp8 code buffers."""
+    """parameters() misses quantized / packed layouts, so leaf linears count in x out + bias."""
     seen: set[int] = set()
     total = 0
     for sub in module.modules():
@@ -1488,28 +1384,10 @@ def logical_weight_elements(module: Any) -> int:
     return total
 
 
-def _hidden_stream_reason(pipe: Any, plan: Any, sizes: dict, selection: Any) -> Optional[str]:
-    """Why Automatic keeps the one-card streamed plan instead of a layer split, or None (try the split as before).
-
-    Only for an automatic selection whose one-card plan streams the denoiser in groups (a capacity plan such as
-    sequential / whole-module offload keeps the split), priced at Studio's cost canvas from this card's measured
-    pinned H2D bandwidth and its GEMM throughput in the denoiser's dtype. ``UNSLOTH_DIFFUSION_SPLIT_STREAM_GATE=0``
-    restores the old choice."""
-    if not getattr(selection, "automatic", False):
-        return None
-    if (os.environ.get(STREAM_GATE_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
-        return None
-    if getattr(plan, "offload_policy", None) != "group":
-        return None
-    denoiser_cls = type(getattr(pipe, "transformer", None)).__name__
-    if denoiser_cls not in _DIT_BATCH_SPLIT_KWARGS:
-        # Only where a second-card copy can serve every kind of request this family runs (an even batch splits, a
-        # guided step pairs): elsewhere (Z-Image, measured 2.3-3.1x faster split) the split stays as on main.
-        return None
-    partner = _copy_partner(pipe, selection)
-    if partner is None:
-        # the copy does not fit an idle same-model card: the split stays (FLUX.2-klein-9B: 0-14% faster split)
-        return None
+def _priced_stream(
+    pipe: Any, plan: Any, sizes: dict, selection: Any
+) -> Optional[tuple[int, float, float, float]]:
+    """(streamed MiB, transfer s, compute s, exposed share) of one step of the one-card group plan."""
     try:
         from .diffusion_memory import _COST_CANVAS_PX, _offload_cost_measurements
 
@@ -1546,11 +1424,83 @@ def _hidden_stream_reason(pipe: Any, plan: Any, sizes: dict, selection: Any) -> 
         }
     except TypeError:
         pass
+    return streamed, transfer, compute, exposed
+
+
+# With the stream hidden, a split this lopsided only adds the hop between cards.
+LOPSIDED_SPLIT_SHARE = 0.9
+# Transfer / compute limit: leaves room for PCIe jitter and int8 GEMMs running faster than the 16-bit price.
+STREAM_SPLIT_HIDDEN_RATIO = 0.70
+
+
+def _lopsided_split_reason(
+    pipe: Any, plan: Any, sizes: dict, selection: Any, split: Any
+) -> Optional[str]:
+    """Why Automatic keeps the one-card plan over a lopsided split (it fits, its stream is hidden), or None."""
+    if not getattr(selection, "automatic", False):
+        return None
+    if (os.environ.get(STREAM_GATE_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return None
+    if getattr(plan, "offload_policy", None) != "group":
+        return None
+    if getattr(pipe, "transformer_2", None) is not None:
+        return None  # two experts: the stream is priced for one denoiser only
+    per_card: dict[int, int] = {}
+    for r in getattr(split, "ranges", ()) or ():
+        per_card[int(r.card)] = per_card.get(int(r.card), 0) + max(0, int(r.mib))
+    total = sum(per_card.values())
+    if len(set(getattr(split, "cards", ()) or ()) | set(per_card)) < 2 or total <= 0:
+        return None
+    busy, busy_mib = max(per_card.items(), key = lambda kv: kv[1])
+    share = busy_mib / total
+    if share < LOPSIDED_SPLIT_SHARE:
+        return None
+    try:
+        probes = probe_devices(tuple(sorted({int(selection.primary), *per_card})))
+        names = {(probes[o].name or "").strip() for o in probes}
+    except Exception:  # noqa: BLE001 - unnamed cards: a faster secondary may win, keep the split
+        return None
+    if len(names) != 1 or not next(iter(names)):
+        return None
+    priced = _priced_stream(pipe, plan, sizes, selection)
+    if priced is None:
+        return None
+    streamed, transfer, compute, exposed = priced
+    if exposed >= STREAM_HIDDEN_FRACTION or transfer > STREAM_SPLIT_HIDDEN_RATIO * compute:
+        return None
+    return (
+        f"one card streaming the denoiser: the layer split would run {share:.0%} of its blocks on cuda:{busy}, and "
+        f"streaming is hidden behind compute on cuda:{int(selection.primary)} ({_gib(streamed)} per step in "
+        f"{transfer:.2f} s against {compute:.2f} s, {exposed:.0%} exposed), so the split adds a hop without "
+        f"capacity or speed; {STREAM_GATE_ENV}=0 tries the split"
+    )
+
+
+def _hidden_stream_reason(pipe: Any, plan: Any, sizes: dict, selection: Any) -> Optional[str]:
+    """Why Automatic keeps the one-card plan over a layer split, or None (try the split); only group plans are priced."""
+    if not getattr(selection, "automatic", False):
+        return None
+    if (os.environ.get(STREAM_GATE_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return None
+    if getattr(plan, "offload_policy", None) != "group":
+        return None
+    denoiser_cls = type(getattr(pipe, "transformer", None)).__name__
+    if denoiser_cls not in _DIT_BATCH_SPLIT_KWARGS:
+        # Only families where a second-card copy serves every request: even batches split, guided steps pair.
+        return None
+    partner = _copy_partner(pipe, selection)
+    if partner is None:
+        return None
+    from .diffusion_memory import _COST_CANVAS_PX
+
+    priced = _priced_stream(pipe, plan, sizes, selection)
+    if priced is None:
+        return None
+    streamed, transfer, compute, exposed = priced
     if exposed >= STREAM_HIDDEN_FRACTION:
         return None
     if streamed > 0:
-        # Split vs whole depends on which card runs cooler, so main's split stays (no image slower
-        # than main); applies when primary holds the whole denoiser.
+        # Split or whole depends on which card runs cooler, so a plan that streams keeps the split.
         return None
     return (
         f"one card plus a copy on cuda:{partner}: streaming is hidden behind compute ({_gib(streamed)} per step in "
@@ -1560,8 +1510,7 @@ def _hidden_stream_reason(pipe: Any, plan: Any, sizes: dict, selection: Any) -> 
 
 
 def _copy_partner(pipe: Any, selection: Any) -> Optional[int]:
-    """The idle same-model card a whole copy of the denoiser fits on (:func:`automatic_partner`), or None. Sized from
-    nvidia-smi for the secondaries, so no context is opened on them."""
+    """Secondaries are sized from nvidia-smi, so no CUDA context is opened on them."""
     try:
         denoiser = getattr(pipe, "transformer", None)
         need = replica_need_mib(denoiser)
@@ -1583,19 +1532,17 @@ def _copy_partner(pipe: Any, selection: Any) -> Optional[int]:
 _STREAM_ESTIMATES: "weakref.WeakKeyDictionary[Any, dict]" = weakref.WeakKeyDictionary()
 
 
-# A concurrent CFG replica beats a serial split; 0 = split first, force = unpriced replica.
+# CFG replica placement over a split: 0 = split first, force = take the replica without pricing it.
 CFG_REPLICA_PLACEMENT_ENV = "UNSLOTH_DIFFUSION_CFG_REPLICA_PLACEMENT"
-# The FLOP price under-reads a real forward (T4 Wan 5B: 1.13 s priced, 2.5 s measured), so the real margin is wider.
+# The FLOP price under-reads a real forward, so the real margin is wider.
 REPLICA_MIN_GAIN = 1.05
 # The 1 GiB reserve already holds a block working set up to that size.
 _REPLICA_BASE_RESERVE_MIB = 1024
-# A step split by tokens over two cards, as a share of the one-card step (two swaps per attention included). Kaggle
-# 2x T4 PCIe: Wan 2.2 5B 1.70-1.79x (0.56-0.59).
+# Two-card token-split step as a share of the one-card step, two swaps per attention included.
 SEQUENCE_SPLIT_STEP_SHARE = 0.6
 
 
 def cfg_replica_placement_mode() -> str:
-    """``off`` / ``auto`` (default) / ``force``."""
     raw = (os.environ.get(CFG_REPLICA_PLACEMENT_ENV) or "").strip().lower()
     if raw in ("0", "off", "false", "no", "disable", "disabled"):
         return "off"
@@ -1606,13 +1553,13 @@ def cfg_replica_placement_mode() -> str:
 
 @dataclasses.dataclass(frozen = True)
 class DefaultRequest:
-    """``guided`` None = unknown; ``tokens`` per branch, None = the 1024px image canvas."""
+    """guided None = unknown; tokens are per branch, None = the 1024px image canvas."""
 
     guided: Optional[bool]
     steps: Optional[int] = None
     tokens: Optional[int] = None
     why: str = ""
-    # joint-sequence denoisers (FLUX.2): the prompt's tokens beside ``tokens`` image tokens
+    # Joint-sequence denoisers (FLUX.2): the prompt's tokens beside the image tokens.
     text_tokens: Optional[int] = None
 
 
@@ -1675,6 +1622,8 @@ REPLICA_LAYOUT_UNSPLITTABLE: dict[str, str] = {
     "HiDreamImageTransformer2DModel": "the pipeline batches both branches inside its llama states (dim 1), which no "
     "cut separates",
     "Ideogram4Transformer2DModel": "the negative branch runs a separate unconditional transformer",
+    "Ideogram46Transformer2DModel": "one denoiser call per step at the default guidance 1; above it the negative "
+    "branch packs its own sequence",
     "MiniMaxH3Transformer3DModel": "one denoiser call per step (no guidance pair)",
     "MiniMaxH3ImageTransformer2DModel": "guidance-distilled: one denoiser call per step",
     "CosmosTransformer3DModel": "Anima's modular guider prepares the models before each branch, so the branches "
@@ -1736,9 +1685,7 @@ def _module_mib(module: Any) -> int:
 
 
 def replica_working_mib(module: Any) -> int:
-    """Twice the largest block, at least 1 GiB (measured 0.6 GiB klein-4B, 1.2 GiB FLUX.2-dev at 1024px)."""
     from .diffusion_layer_split_plan import _WORKING_SET_BLOCKS, _WORKING_SET_MIN_MIB
-
     try:
         # not the regional compile's discovery, which patches some classes
         names = set(
@@ -1765,7 +1712,6 @@ def _config_int(config: Any, *names: str) -> int:
 
 
 def _replica_tokens(module: Any) -> int:
-    """Tokens per branch of ``module``'s default request, else the 1024px canvas (as :func:`replica_layout`)."""
     with contextlib.suppress(Exception):
         for pipe, request in list(_DEFAULT_REQUESTS.items()):
             if request.tokens and any(
@@ -1773,12 +1719,11 @@ def _replica_tokens(module: Any) -> int:
             ):
                 return int(request.tokens)
     from .diffusion_memory import _COST_CANVAS_PX, _DIT_PIXELS_PER_TOKEN
-
     return (_COST_CANVAS_PX // _DIT_PIXELS_PER_TOKEN) ** 2
 
 
 def replica_activation_mib(module: Any, tokens: Optional[int] = None) -> int:
-    """MiB one batch-1 guidance branch holds in the widest block over the weights; 0 without a DiT width (U-Nets)."""
+    """Activation MiB of one batch-1 guidance branch in the widest block; 0 without a DiT width (U-Nets)."""
     try:
         config = getattr(module, "config", None)
         heads = _config_int(config, "num_attention_heads", "num_heads")
@@ -1802,7 +1747,7 @@ def replica_activation_mib(module: Any, tokens: Optional[int] = None) -> int:
 
 
 def latent_tokens(module: Any, latent: Any) -> Optional[int]:
-    """Tokens per sample for a (B, C, [F,] H, W) latent after patching, or a packed (B, N, C) one; None if unreadable."""
+    """latent: (B, C, [F,] H, W), counted after patching, or packed (B, N, C)."""
     try:
         shape = tuple(int(s) for s in latent.shape)
         if len(shape) == 3:
@@ -1833,7 +1778,7 @@ def replica_need_mib(
     *,
     activations: bool = True,
 ) -> int:
-    """MiB beyond :func:`_replica_reserve_mib`. ``activations=False`` for user selections, priced later on the real shape."""
+    """Excludes _replica_reserve_mib; activations=False for user selections, priced later on the real shape."""
     weights = sum(
         t.numel() * t.element_size() for t in (*module.parameters(), *module.buffers())
     ) // (1 << 20)
@@ -1845,7 +1790,7 @@ def replica_need_mib(
 
 
 def _prices_default_request(selection: Any) -> bool:
-    """Only Automatic declines on the default request; explicit/forced selections are priced at replica build."""
+    """Explicit and forced selections are priced at replica build."""
     return bool(getattr(selection, "automatic", False)) and cfg_parallel_mode() != "force"
 
 
@@ -1864,10 +1809,9 @@ def price_replica_layout(
     encoder_stream_s: float = 0.0,
     sequence_split: bool = False,
 ) -> tuple[float, float]:
-    """(replica layout, alternative) seconds per render: steps x ``compute + primary stream`` vs steps x
-    ``branches x compute``; ``encoder_stream_s`` = encoders the alternative keeps resident, streamed once per render."""
+    """(replica, alternative) seconds per render; encoder_stream_s is paid once per render by the replica layout."""
     branches = 2 if guided else 1
-    # ``sequence_split``: an unguided step runs half its tokens on the replica (diffusion_sequence_parallel)
+    # An unguided step runs half its tokens on the replica (diffusion_sequence_parallel).
     share = SEQUENCE_SPLIT_STEP_SHARE if sequence_split and not guided else 1.0
     replica = int(steps) * (share * float(compute_s) + float(primary_stream_s)) + float(
         encoder_stream_s
@@ -1898,7 +1842,7 @@ def choose_replica_layout(
 
 
 def denoiser_compute_s(params: float, tokens: int, tflops: float) -> float:
-    """Priced seconds of one denoiser forward: ``2 x params x tokens`` FLOPs at the card's measured GEMM rate."""
+    """2 x params x tokens FLOPs at the card's measured GEMM rate."""
     from .diffusion_memory import _DIT_COMPUTE_EFFICIENCY
     return (
         _DIT_COMPUTE_EFFICIENCY
@@ -1928,9 +1872,7 @@ def _replica_card(
     own_mib: Optional[Mapping[int, int]] = None,
     pending_mib: Optional[Mapping[int, int]] = None,
 ) -> tuple[Optional[int], str]:
-    """(ordinal or None, why): the secondary :func:`install_cfg_parallel` would pick, by the same rule. ``own_mib`` /
-    ``pending_mib`` (ordinal -> MiB): this load's components already on / about to be placed on a card
-    (:func:`automatic_partner`)."""
+    """(ordinal or None, why): the secondary card install_cfg_parallel would pick, by the same rule."""
     pending_mib = pending_mib or {}
     probes = probe_devices((selection.primary, *selection.secondaries))
     primary = probes.get(int(selection.primary))
@@ -1982,7 +1924,6 @@ _ALTERNATIVE_LABELS = {
 
 
 def _sequence_split_layout_refusal(denoiser: Any, request: Any, selection: Any) -> Optional[str]:
-    """Why a replica would not split the unguided default request by tokens (diffusion_sequence_parallel), or None."""
     from . import diffusion_sequence_parallel as sp
 
     name = type(denoiser).__name__
@@ -1992,13 +1933,13 @@ def _sequence_split_layout_refusal(denoiser: Any, request: Any, selection: Any) 
         return f"{name} has no checked sequence-parallel plan"
     if not sp.joint_sequence(name):
         return f"{name} takes a replica for guided steps only"
-    # Speed optims run before placement: a compiled denoiser is already visible here, and every call refuses the split.
+    # Speed optims run before placement, so a compiled denoiser is already visible here.
     from .diffusion_cfg_batch import compiled_denoiser, per_call_scaled
 
     compiled = compiled_denoiser(denoiser)
     if compiled is not None:
         return f"compiled submodules ({compiled}) never split by tokens"
-    # each token half would take its own activation amax (dynamic NVFP4): the router refuses every such call
+    # Each token half would take its own activation amax (dynamic NVFP4).
     scaled = per_call_scaled(denoiser)
     if scaled is not None:
         return f"per-call activation scaling ({scaled}) never splits by tokens"
@@ -2066,11 +2007,7 @@ def replica_layout(
     own_mib: Optional[Mapping[int, int]] = None,
     pending_mib: Optional[Mapping[int, int]] = None,
 ) -> tuple[Optional[str], Optional[str]]:
-    """(why the replica wins, None), (None, why it lost), or (None, None) when it does not apply. ``own_mib`` /
-    ``pending_mib``: this load's components on / about to land on each card (:func:`_replica_card`), for a replica
-    beside a companion split's text encoders. Unpriced (no host-to-device or GEMM measurement yet, a fresh install):
-    a guided default request whose denoiser stays resident on the primary takes the replica, since each step then
-    runs one forward per card instead of two on one; a primary that streams its denoiser keeps the old order."""
+    """(why the replica wins, None), (None, why it lost), or (None, None) when it does not apply."""
     mode = cfg_replica_placement_mode()
     if mode == "off" or cfg_parallel_mode() == "off" or selection is None:
         return None, None
@@ -2117,7 +2054,6 @@ def replica_layout(
     if partner is None:
         return None, f"no card for a replica ({why})"
     if not request.guided:
-        # the router refuses the same pairs at every call
         from . import diffusion_sequence_parallel as sp
 
         probes = probe_devices((int(selection.primary), int(partner)))
@@ -2250,8 +2186,6 @@ def _split_moved_names(
     plan: Any,
     sizes: Optional[Mapping[str, tuple[int, str]]] = None,
 ) -> tuple[str, ...]:
-    """The components a planned companion split moves (``place_split``'s rule for None / ``TEXT_ENCODERS_ONLY``);
-    ``sizes`` (the loaded component sizes) names them when the pipeline lists no components."""
     names = getattr(plan, "secondary_components", None)
     companions = companion_names(pipe) or tuple(
         n for n, (_mib, role) in (sizes or {}).items() if role != "dit" and n not in DENOISER_ATTRS
@@ -2262,14 +2196,12 @@ def _split_moved_names(
 
 
 def _replica_shares_component(name: str) -> bool:
-    """A replica may sit beside this component of its own load: a text encoder runs before the first denoiser step,
-    never beside it (a VAE decodes on its card after the last step and needs that card's headroom)."""
+    """A replica may sit beside a text encoder (it never runs during denoising), not a VAE (decode needs room)."""
     return str(name).startswith("text_encoder")
 
 
 def _own_mib_on_cards(pipe: Any, names: Sequence[str]) -> dict[int, int]:
-    """ordinal -> MiB of ``names`` (this load's components) resident on each CUDA card now, counted per tensor, so a
-    component spread over cards (or partly on the host) is credited only where its bytes are."""
+    """Counted per tensor: a component spread over cards is credited only where its bytes are."""
     torch = _torch()
     from .diffusion_memory import _storage_nbytes
 
@@ -2303,7 +2235,6 @@ _ENCODER_WORKING: "weakref.WeakKeyDictionary[Any, int]" = weakref.WeakKeyDiction
 
 
 def note_encoder_working_mib(pipe: Any, mib: Optional[int]) -> None:
-    """The encode peak (MiB above the weights) the split priced this load's text encoder card with."""
     if pipe is None or not mib:
         return
     with contextlib.suppress(TypeError):
@@ -2311,7 +2242,6 @@ def note_encoder_working_mib(pipe: Any, mib: Optional[int]) -> None:
 
 
 def encoder_working_mib(pipe: Any) -> int:
-    """This load's text encoder working memory: what its split was priced with, at least the encoder headroom."""
     try:
         noted = _ENCODER_WORKING.get(pipe) if pipe is not None else None
     except TypeError:
@@ -2325,9 +2255,7 @@ def beside_encoder_extra_mib(
     need_mib: int,
     reserve_mib: int = _REPLICA_BASE_RESERVE_MIB,
 ) -> int:
-    """MiB a replica on the card of this load's text encoders must leave free beyond its own need and reserve. The
-    replica's weights stay between renders, so the next uncached prompt encodes beside them: that encode may reuse the
-    replica's working set and the reserve (both idle while it runs), and needs only what its peak exceeds them by."""
+    """MiB a replica must leave free, beyond its need and reserve, for the next uncached prompt's encode beside it."""
     try:
         weights = _module_mib(denoiser)
     except Exception:  # noqa: BLE001 - unsized: the whole need counts as weights
@@ -2343,16 +2271,7 @@ def _replica_over_planned_split(
     split_summary: str,
     logger: Any = None,
 ) -> tuple[Any, list[PlacementCandidate]]:
-    """(plan to run, []) when a CFG replica replaces or joins a companion split planned before the load, else
-    (None, the rejected replica candidates). Two layouts, the first that applies wins:
-
-    - beside the encoders: the split moves only text encoders, and the replica fits their card beside them (they run
-      before the first step, the replica during the steps). The split plan is kept; the primary stays resident.
-    - instead of the split: the one-card plan the split replaced (``plan.fallback_plan``) plus a replica on an idle
-      card, priced like the post-load companion split (:func:`replica_layout`, which charges the encoders that plan
-      streams once per render).
-
-    Without either, the split stays (the order before), and the reasons go to the status."""
+    """(plan to run, []) when a CFG replica replaces or joins the planned split, else (None, rejected candidates)."""
     rejected: list[PlacementCandidate] = []
     try:
         from .diffusion_memory import _loaded_component_mib
@@ -2460,13 +2379,7 @@ def refine_plan_for_multigpu(
     *,
     card_reserve_mib: Optional[Mapping[int, int]] = None,
 ) -> Any:
-    """Post-load: an offloading plan becomes a resident split when the LOADED components can be shared by the cards.
-    ``card_reserve_mib`` (ordinal -> MiB): memory a sidecar process holds on a card, uncounted by the loaded sizes.
-
-    No-op without a selection, for explicit offload modes, a plan already resident (unless forced) or split, unified memory
-    or an unknown budget. When no component assignment fits, a layer split (diffusion_layer_split_plan) is tried before
-    keeping the offload plan. Returns the plan (a ``dataclasses.replace`` copy when it changed). Under a selection the
-    decision and every rejected candidate are recorded for :func:`placement_status`."""
+    """Post-load: with a card selection and no explicit offload mode, an offload plan may become a resident split."""
     selection = current_selection()
     if selection is None or plan is None:
         return plan
@@ -2502,7 +2415,7 @@ def refine_plan_for_multigpu(
         )
         fallback = getattr(plan, "fallback_plan", None)
         if refused is not None and fallback is not None:
-            # planned before the load from sizes; the loaded weights cannot run there: plan again from the one-card plan
+            # The loaded weights cannot run on the planned card: plan again from the one-card plan.
             planned_rejected.append(PlacementCandidate("companion_split", refused))
             if logger is not None:
                 logger.info("diffusion.multigpu: planned companion split dropped (%s)", refused)
@@ -2664,7 +2577,7 @@ def refine_plan_for_multigpu(
         from .diffusion_layer_split_plan import _DECLINES, FIT_DECLINE, _record_decline
 
         with contextlib.suppress(TypeError):
-            _DECLINES.pop(pipe, None)  # what the first try records is this attempt's own decline
+            _DECLINES.pop(pipe, None)
         refined = split_with(int(primary_limit), card_limit, None if roomier else logger)
         if getattr(refined, "layer_split", None) is None and roomier:
             try:
@@ -2674,8 +2587,18 @@ def refine_plan_for_multigpu(
             if declined.startswith(FIT_DECLINE):
                 refined = split_with(safe_primary, card_limit, logger)
             elif declined:
-                _record_decline(pipe, declined, logger)  # the first try's decline, logged once
+                _record_decline(pipe, declined, logger)
         split = getattr(refined, "layer_split", None)
+        lopsided = (
+            None
+            if split is None or layer_force
+            else _lopsided_split_reason(pipe, plan, sizes, selection, split)
+        )
+        if lopsided is not None:
+            rejected.append(PlacementCandidate("layer_split", lopsided))
+            if logger is not None:
+                logger.info("diffusion.multigpu: layer split not used (%s)", lopsided)
+            return offload_or_park(plan, lopsided)
         if split is not None:
             _record_decision(
                 pipe,
@@ -2704,7 +2627,6 @@ def refine_plan_for_multigpu(
             declined = (layer_split_status(pipe) or {}).get("declined") or "no split fits"
         rejected.append(PlacementCandidate("layer_split", str(declined)))
         if plan.offload_policy == "none":
-            # a forced split of a model one card already holds: the plan returned is that resident one-card plan
             _record_decision(
                 pipe,
                 selection,
@@ -2716,8 +2638,6 @@ def refine_plan_for_multigpu(
         return offload_or_park(refined, "no split fits")
 
     def offload_or_park(out: Any, why: str) -> Any:
-        """Record the one-card offload fallback; with group offload, the second card keeps the text encoders (and the
-        VAE when it fits) resident instead of idling while they stream on the primary per prompt."""
         summary = f"one card with '{plan.offload_policy}' offload on cuda:{primary} ({why})"
         names, park_why = _encoder_park_names(out)
         if names is None:
@@ -2789,7 +2709,6 @@ def refine_plan_for_multigpu(
             None if encoders_limit is None else int(encoders_limit) - reserve.get(int(secondary), 0)
         ),
     )
-    # the weights each trial moves must run on the secondary (a lower-capability card of a mixed pair)
     refusals = {
         trial.moved: placement_refusal(pipe, trial.moved, primary, secondary) for trial in trials
     }
@@ -2830,8 +2749,7 @@ def refine_plan_for_multigpu(
     return dataclasses.replace(
         plan,
         offload_policy = "none",
-        # Kept: the fit above may be priced with the tiled decode peak (calibrated_headroom_mib), so the savers the
-        # single-card plan chose must stay on.
+        # The fit above may be priced with the tiled decode peak, so the plan's VAE savers must stay on.
         vae_tiling = plan.vae_tiling,
         vae_slicing = plan.vae_slicing,
         stream_text_encoders = False,
@@ -2871,11 +2789,7 @@ def plan_encoder_park(
     headroom_mib: int,
     overhead_mib: int,
 ) -> tuple[Optional[tuple[str, ...]], str]:
-    """Pure decision for a load that streams its denoiser on the primary because no split fits: which companions a
-    second card holds resident instead (text encoders, plus the VAE when it fits too), or None and why not. Text
-    encoders alone are priced like an encoders-only split card (weights + an encoder forward's room against
-    ``encoders_limit_mib``: free memory minus the per-card floor); with the VAE the card also decodes, so it takes the
-    runtime headroom and base overhead against ``resident_limit_mib`` (85% of the safe budget)."""
+    """Encoders alone are priced as weights + a forward's room; adding the VAE takes runtime headroom and overhead."""
     encoders = tuple(n for n, (_m, r) in sizes.items() if r == "text_encoder")
     if not encoders:
         return None, "no text encoder among the loaded components"
@@ -2905,7 +2819,6 @@ def plan_encoder_park(
 
 
 def _park_card_busy(ordinal: int) -> Optional[str]:
-    """Why ``ordinal`` cannot take parked components: another process holds memory on it or computes there."""
     free, total = _free_total_mib(int(ordinal))
     if free is None or total is None:
         return f"free memory of cuda:{ordinal} is unknown"
@@ -2926,10 +2839,7 @@ def park_beside_stream(
     names: Sequence[str],
     logger: Any = None,
 ) -> tuple[str, ...]:
-    """Place ``names`` resident on ``cuda:<secondary_ordinal>`` before the primary's group offload hooks the rest.
-    Each call's arguments go to that card and its results come back to ``primary`` (one transfer per encode). Never
-    raises: re-checks the card is idle and still has the room, else (or on any failure) leaves every component where
-    it was and returns ()."""
+    """Call before the primary's group offload hooks the rest; never raises, returns () when nothing is parked."""
     torch = _torch()
     components = {
         str(n): m
@@ -3014,8 +2924,7 @@ def park_beside_stream(
 
 
 def unpark_components(pipe: Any) -> None:
-    """Undo :func:`park_beside_stream`: parked components back to host memory (the caller's offload places them),
-    boundaries and the placement record removed. Never raises."""
+    """Parked components go back to host memory; the caller's offload must place them. Never raises."""
     names = parked_components(pipe)
     if not names:
         return
@@ -3038,7 +2947,6 @@ def unpark_components(pipe: Any) -> None:
 
 
 def parked_components(pipe: Any) -> tuple[str, ...]:
-    """Components :func:`park_beside_stream` placed on a second card for ``pipe`` (empty when none)."""
     try:
         info = _PLACEMENTS.get(pipe) if pipe is not None else None
     except TypeError:
@@ -3049,8 +2957,6 @@ def parked_components(pipe: Any) -> tuple[str, ...]:
 
 
 def encoder_card_limit_mib(ordinal: int) -> Optional[int]:
-    """What a secondary that only runs text encoders may hold: free memory minus ComfyUI's per-card floor (the layer
-    split prices its block-only cards the same way). None when the card cannot be read."""
     from .diffusion_layer_split_plan import secondary_reserve_mib
     from .diffusion_memory import _user_budget_reserve_mib
 
@@ -3061,7 +2967,6 @@ def encoder_card_limit_mib(ordinal: int) -> Optional[int]:
 
 
 def _replica_reserve_mib(free: Optional[int], total: Optional[int]) -> int:
-    """Room a CFG replica leaves free on its card: 1 GiB, or what the user's VRAM Budget keeps free when larger."""
     from .diffusion_memory import _user_budget_reserve_mib
     return max(1024, _user_budget_reserve_mib(total or free))
 
@@ -3106,9 +3011,7 @@ def move_to_device(
     tensor_fn: Optional[Callable[[Any], Any]] = None,
     objects: bool = True,
 ) -> Any:
-    """Tensors in ``obj`` (containers, dataclasses, ModelOutputs, plain attribute holders) on ``device``.
-    ``tensor_fn(t)`` replaces ``t.to(device)`` for a tensor that is elsewhere. ``objects=False`` leaves dataclasses
-    and attribute holders as they are (a per-layer KV cache the callee writes into must keep its identity)."""
+    """objects=False keeps dataclasses and attribute holders: a KV cache the callee writes must keep identity."""
     torch = _torch()
     if isinstance(obj, torch.Tensor):
         if obj.device == device:
@@ -3121,7 +3024,7 @@ def move_to_device(
     ):
         return obj
     if isinstance(obj, dict):
-        # ModelOutput is an OrderedDict that also mirrors its keys as attributes; __setitem__ keeps both in sync.
+        # ModelOutput mirrors its keys as attributes; __setitem__ keeps both in sync.
         try:
             out = copy.copy(obj)
             for key, value in obj.items():
@@ -3199,8 +3102,7 @@ def _module_device(module: Any) -> Any:
 
 
 def _execution_device(module: Any) -> Any:
-    """The card ``module`` computes on: its first tensor's device, or, for a group-offloaded denoiser whose first
-    tensors sit in host memory between calls, the CUDA card its offload groups load onto."""
+    """A group-offloaded denoiser's first tensors may sit in host memory, so its onload card is used."""
     device = _module_device(module)
     if device is not None and getattr(device, "type", None) == "cuda":
         return device
@@ -3232,13 +3134,12 @@ def _device_context(device: Any):
 
 
 def _crosses(device: Any, home: Any) -> bool:
-    """A call must move tensors: the module sits on a different accelerator card than the pipeline's home. A module on
-    the CPU (offloaded, or between loads) is left to its own hooks."""
+    """A module on the CPU (offloaded, or between loads) is left to its own hooks."""
     return device is not None and device != home and device.type == "cuda"
 
 
 def install_boundary(module: Any, home: Any) -> list[str]:
-    """Wrap ``module``'s entry points: arguments go to the module's CURRENT card, results come back to ``home``."""
+    """Arguments go to the module's current card, results come back to ``home``."""
     torch = _torch()
     home = torch.device(home)
     wrapped_names: list[str] = []
@@ -3310,7 +3211,7 @@ def _split_home(pipe: Any) -> Any:
 
 
 def _pipeline_bases() -> list[type]:
-    """``DiffusionPipeline`` plus ``ModularPipeline`` (FLUX.3 / MiniMax-H3; not a subclass) when this diffusers has it."""
+    """ModularPipeline is not a subclass of DiffusionPipeline."""
     bases: list[type] = []
     try:
         from diffusers import DiffusionPipeline
@@ -3348,10 +3249,7 @@ def _patch_execution_device(cls: type) -> bool:
 
 
 def install_execution_device_patch() -> bool:
-    """``_execution_device`` / ``.device`` report the primary card of a split pipeline. diffusers returns the first
-    non-CPU component (the VAE) or, for a modular pipeline, the first component (the text encoder), so latents landed
-    on the secondary. Inert without a split denoiser; covers ``from_pipe`` siblings. True when ``DiffusionPipeline``
-    is patched."""
+    """Diffusers may report the secondary card, so latents land there. Inert without a split denoiser."""
     bases = _pipeline_bases()
     if not bases:
         return False
@@ -3383,8 +3281,7 @@ def place_split(
     names: Optional[Sequence[str]] = None,
     logger: Any = None,
 ) -> dict[str, str]:
-    """Place ``names`` (default: the companions) on ``cuda:<secondary_ordinal>`` and everything else on ``primary``;
-    returns component -> device. Raises on failure (the caller falls back to single-card offload)."""
+    """Raises on failure: the caller must fall back to single-card offload."""
     torch = _torch()
     from .diffusion_fast_load import fast_upload
 
@@ -3439,8 +3336,7 @@ def place_split(
 
 
 def undo_split(pipe: Any) -> None:
-    """Remove every split placed on ``pipe``: a layer split of any denoiser (its block boundary and the planner's
-    record) and the component boundaries. Weights stay where they are."""
+    """Removes layer splits and component boundaries; weights stay where they are."""
     torch = _torch()
     from .diffusion_layer_split import undo_layer_split as undo_layers
     from .diffusion_layer_split_plan import forget_applied_layer_split
@@ -3469,7 +3365,6 @@ def apply_split_plan(
     placement: str,
     logger: Any = None,
 ) -> bool:
-    """Place a split plan."""
     secondary = getattr(plan, "secondary_ordinal", None)
     if secondary is None:
         return False
@@ -3497,7 +3392,6 @@ def apply_split_plan(
 
 
 def is_split(pipe: Any) -> bool:
-    """A companion split or a layer split is placed on ``pipe``."""
     if pipe is None:
         return False
     try:
@@ -3549,9 +3443,7 @@ def placement_status(pipe: Any) -> Optional[dict[str, Any]]:
         out["layer_split"] = dict(layer)
         if live:
             out["layer_split"]["live"] = live
-    elif (
-        "layer_split" in out
-    ):  # placed by the engine directly (no planner record): its own summary, live
+    elif "layer_split" in out:  # Placed by the engine directly, without a planner record.
         engine = out["layer_split"]
         out["layer_split"] = dict(live.get(engine.get("denoiser", "transformer")) or engine)
     if cfg is not None:
@@ -3562,7 +3454,6 @@ def placement_status(pipe: Any) -> Optional[dict[str, Any]]:
         if cfg is None:
             cfg_rejected = declined
         elif cfg.disabled_reason not in (None, "uninstalled"):
-            # armed, then fell back to one card at run time: say so where the placement is reported
             cfg_rejected = f"disabled at run time: {cfg.disabled_reason}"
         else:
             cfg_rejected = None
@@ -3574,8 +3465,6 @@ def placement_status(pipe: Any) -> Optional[dict[str, Any]]:
 
 
 def _replica_choice(live: Mapping[str, Any]) -> Optional[dict[str, str]]:
-    """What the placement decided about a CFG replica and why: ``chosen`` is ``cfg_replica`` or the layout that ran
-    instead. None when the planner did not consider one (one card selected, an unguided or unknown request)."""
     if live.get("chosen") == "cfg_replica":
         return {"chosen": "cfg_replica", "reason": str(live.get("summary") or "")}
     for candidate in live.get("rejected") or ():
@@ -3591,8 +3480,7 @@ def _live_decision(
     layer: Optional[dict],
     cfg_declined: Optional[str],
 ) -> dict[str, Any]:
-    """The recorded decision, corrected by what engaged: a split whose placement failed reports its one-card fallback,
-    and a declined CFG-parallel replica joins the rejected candidates."""
+    """A failed split reports its one-card fallback; a declined CFG replica joins the rejected candidates."""
     out = decision.describe()
     failed = None
     if decision.chosen == "companion_split" and info is None:
@@ -3701,10 +3589,7 @@ def _registry_kind(sub: Any) -> str:
 
 
 def _immutable_capture(value: Any, depth: int) -> bool:
-    """A closure cell a replica may share with its source. deepcopy keeps a function (and so its closure) as the same
-    object, and the two branches call it concurrently, so only values nobody can mutate qualify: scalars, strings,
-    dtypes / devices, tuples / frozensets of those, and plain functions whose own captures qualify. A list, dict, set,
-    tensor, bound method or arbitrary object (a counter, a cache) would be shared state."""
+    """deepcopy shares closures and both branches call them concurrently, so only immutable values qualify."""
     torch = _torch()
     if depth > 3:
         return False
@@ -3720,9 +3605,7 @@ def _immutable_capture(value: Any, depth: int) -> bool:
 
 
 def _portable(fn: Any, depth: int = 0) -> bool:
-    """True when a hook / forward override can be shared by a copy of its module: nothing it captures (closure cells,
-    bound ``self``, partial arguments, the attributes of a captured object) is a module or a CUDA tensor, which would
-    keep pointing at the source card."""
+    """A captured module or CUDA tensor would keep pointing at the source card."""
     torch = _torch()
     if depth > 3:
         return False
@@ -3781,7 +3664,7 @@ def _trusted_hook(fn: Any) -> bool:
 
 
 def _named_modules(module: Any) -> list:
-    """``list(module.named_modules())`` without nested generators: same order and de-duplication."""
+    """Same order and de-duplication as ``module.named_modules()``, without nested generators."""
     base = _torch().nn.Module.named_modules
     if type(module).named_modules is not base or "named_modules" in module.__dict__:
         return list(module.named_modules())
@@ -3847,13 +3730,7 @@ def _nothing_to_report(state: dict) -> bool:
 
 
 def _hooks_present(module: Any) -> Optional[str]:
-    """Name of the first submodule carrying state a replica cannot inherit faithfully, else None: a non-offload hook
-    registry (step caches), an accelerate hook, or a forward hook / instance forward override below the root whose
-    captured state points at the source (deepcopy treats functions as atoms). Offload machinery (diffusers group
-    offloading, Studio's prefetchers) is dropped by :func:`build_replica`, which holds every weight resident. The
-    ROOT's torch forward hooks run on the source around the router for every branch and the copy does not carry them,
-    but whatever per-call state they write must reach the replica: only Studio's own root hooks are accepted, whose
-    state is the ``_unsloth_*`` scalars :func:`_mirror_hook_state` copies."""
+    """Name of the first submodule carrying state a replica cannot inherit faithfully, else None."""
     plain: dict = {}
     for name, sub in _named_modules(module):
         cls = type(sub)
@@ -3908,9 +3785,7 @@ _DROP = object()
 
 
 def _rebind_root_forward(original: Any, source: Any, replica: Any) -> None:
-    """Give ``replica`` the root ``forward`` the source ran before the router took its slot: offload wrappers (math
-    neutral, dropped with the offload state) are peeled off, and a method bound to the source is rebound to the copy.
-    Anything else cannot be reproduced and raises (CFG-parallel then declines)."""
+    """Peels offload wrappers and rebinds a source-bound method to the copy; raises on anything else."""
     seen = 0
     while original is not None and _is_offload_object(original) and seen < 8:
         seen += 1
@@ -3926,11 +3801,7 @@ def _rebind_root_forward(original: Any, source: Any, replica: Any) -> None:
 
 
 def build_replica(module: Any, device: Any) -> Any:
-    """A copy of ``module`` whose parameters and buffers are created directly on ``device`` (never staged on the
-    source card), with every recorded ``Module.compile`` re-applied to the copy. Raises when it cannot be built.
-
-    Built outside inference mode: inside it, torchao weights made outside raise "Cannot set version_counter for
-    inference tensor" and ones made inside silently stay on the source card."""
+    """Built outside inference mode: inside it, torchao weights raise or silently stay on the source card."""
     if getattr(module, "_unsloth_tp2", None) is not None:
         raise RuntimeError(
             "a tensor-parallel denoiser already spans both cards; it has no single-card replica"
@@ -3948,7 +3819,7 @@ def build_replica(module: Any, device: Any) -> Any:
     )
     if stray:
         raise RuntimeError(f"replica weights stayed on {', '.join(stray)}, not {device}")
-    # The ROCm flash gate is thread-local state its root hooks set; the copy runs on its own worker thread.
+    # The ROCm flash gate is thread-local state set by root hooks; the copy runs on its own worker thread.
     from .diffusion_attention import track_rocm_flash_replica
 
     track_rocm_flash_replica(module, replica, device)
@@ -3978,6 +3849,9 @@ def _copy_module(module: Any, device: Any) -> Any:
         keep.append(buffer)
     from .diffusion_flux_convrot_fused import is_replica_record as f3_qkv_record
     from .diffusion_flux_convrot_fused import rebuild_replica as f3_qkv_rebuild
+    from .diffusion_int8_lora_columns import before_replica_rebuild as lora_columns_before
+    from .diffusion_int8_lora_columns import is_replica_record as lora_columns_record
+    from .diffusion_int8_lora_columns import rebuild_replica as lora_columns_rebuild
     from .diffusion_moss_fused import is_replica_record as moss_qkv_record
     from .diffusion_moss_fused import rebuild_replica as moss_qkv_rebuild
     from .diffusion_qwenimage21_dense_fused import is_replica_record, rebuild_replica
@@ -3993,6 +3867,7 @@ def _copy_module(module: Any, device: Any) -> Any:
                 or key in _SOURCE_ONLY_ATTRS
                 or is_replica_record(key, value)
                 or f3_qkv_record(key, value)
+                or lora_columns_record(key, value)
                 or moss_qkv_record(key, value)
                 or zimage_qkv_record(key, value)
             ):
@@ -4011,8 +3886,7 @@ def _copy_module(module: Any, device: Any) -> Any:
     if "_unsloth_adaln" in module.__dict__:
         from .diffusion_adaln_precompute import replica_memo
         replica_memo(module, device, memo)
-    # A baked LoRA's scale pinned as a 0-d device tensor (diffusion._pin_baked_lora_scales) lives in a plain dict,
-    # not a buffer: the copy needs its own on ``device``.
+    # A baked LoRA's pinned scale is in a plain dict, not a buffer: the copy needs its own on ``device``.
     for sub in module.modules():
         scaling = sub.__dict__.get("scaling")
         if isinstance(scaling, dict):
@@ -4037,8 +3911,9 @@ def _copy_module(module: Any, device: Any) -> Any:
     memo.clear()
     del keep
     param = copied = new = buffer = (
-        None  # the copy loop's last parameter, still referenced by these names
+        None  # These names still reference the copy loop's last parameter.
     )
+    lora_columns_before(module, replica)
     try:
         rebuild_replica(module, replica)
     except Exception:  # noqa: BLE001 - the replica keeps the stock projections
@@ -4047,14 +3922,15 @@ def _copy_module(module: Any, device: Any) -> Any:
         f3_qkv_rebuild(module, replica)
     except Exception:  # noqa: BLE001 - the replica runs three GEMMs
         pass
-    for rebuild in (moss_qkv_rebuild, zimage_qkv_rebuild):
+    # the LoRA columns last: they widen the weights the others merged
+    for rebuild in (moss_qkv_rebuild, zimage_qkv_rebuild, lora_columns_rebuild):
         try:
             rebuild(module, replica)
         except Exception:  # noqa: BLE001 - the replica runs three GEMMs
             pass
     if isinstance(router, CfgParallelRouter) and router.had_override:
         _rebind_root_forward(router.orig_forward, module, replica)
-    # The source's own __call__ runs its root hooks around every branch; the copy must not run them a second time.
+    # The source's __call__ runs its root hooks around every branch; the copy must not run them again.
     for attr in _ROOT_HOOK_DICTS:
         hooks = getattr(replica, attr, None)
         if hooks is not None:
@@ -4085,11 +3961,9 @@ def _copy_module(module: Any, device: Any) -> Any:
     return replica
 
 
-# Per-step precision state only the source's step loop advances (the replica never enters ``cache_context``).
+# Per-step precision state that only the source's step loop advances, so the replica shares it.
 _SHARED_STATE_TYPES = frozenset({"NVFP4StepController", "StepPolicy"})
-# Source-only caches are not copied (copies would pin source-card tensors no render clears); FLUX.3
-# conditioning reaches the replica via diffusion_cond_blocks; AdaLN's lock and tables stay on the
-# source, so the replica gets real modulation modules (diffusion_adaln_precompute.replica_memo).
+# Copies of source-only caches would pin source-card tensors that no render clears.
 _SOURCE_ONLY_ATTRS = frozenset(
     {"_unsloth_cond_cache", "_unsloth_rocm_flash_replicas", "_unsloth_adaln"}
 )
@@ -4100,9 +3974,7 @@ def _shared_state_values(sub: Any) -> list:
 
 
 def _rewrap_compiled(source: Any, replica: Any) -> None:
-    """Re-apply the wrappers Studio's compile path puts around the source's compiled blocks (``dst.compile`` replaced
-    them): the compile guard (eager fallback on a compile-time failure, the background-compile eager gate, the compile
-    config on this thread) and the block-0 restride, in the order the source got them."""
+    """Re-wraps the compiled blocks in the order the source got its wrappers; ``dst.compile`` replaced them."""
     if "_unsloth_compile_guard" in source.__dict__:
         from .diffusion_speed import guard_compiled_blocks
         guard_compiled_blocks(replica)
@@ -4117,7 +3989,7 @@ def _rewrap_compiled(source: Any, replica: Any) -> None:
 
 _ADAPTER_ATTRS = (
     "scaling",
-    # PEFT stores the selection here; ``active_adapters`` is a property over it (never in ``__dict__``)
+    # PEFT stores the selection here; ``active_adapters`` is a property over it.
     "_active_adapter",
     "active_adapters",
     "merged_adapters",
@@ -4139,7 +4011,7 @@ def _stock_traversal(module: Any) -> bool:
 
 
 def _stock_fingerprint_parts(named: list) -> list:
-    """:func:`weights_fingerprint`'s parts in one pass, with torch's ``_named_members`` order and de-duplication."""
+    """Must keep the order and de-duplication of torch's ``_named_members``."""
     params: list = []
     buffers: list = []
     adapters: list = []
@@ -4183,10 +4055,7 @@ def _adapter_parts(name: str, sub: Any, parts: list) -> None:
 
 
 def weights_fingerprint(module: Any) -> int:
-    """Changes whenever the denoiser's weights or adapter state do: a parameter or buffer (NVFP4 / quantised layers
-    keep their packed weights and scales as buffers) replaced, edited in place (fused LoRA bumps the version counter),
-    added or removed (PEFT injection), or an adapter's scale / activation changed. A ``.data`` swap to different values
-    is not seen; diffusers' LoRA paths do not do that."""
+    """A ``.data`` swap to different values is not seen; diffusers' LoRA paths do not do that."""
     # Identity + version, not data pointer: offload round trips must not force a rebuild.
     if _stock_traversal(module):
         return hash(tuple(_stock_fingerprint_parts(_named_modules(module))))
@@ -4206,7 +4075,7 @@ _PROBE_SAMPLES = 64
 
 
 def _dense_leaves(t: Any, depth: int = 0) -> Iterator[Any]:
-    """The plain tensors holding ``t``'s values: ``t`` itself, or a torchao subclass's inner tensors (qdata, scales)."""
+    """Yields ``t`` itself, or a torchao subclass's inner tensors (qdata, scales)."""
     flatten = getattr(type(t), "__tensor_flatten__", None)
     if flatten is None or depth > 4:
         yield t
@@ -4223,8 +4092,7 @@ def _dense_leaves(t: Any, depth: int = 0) -> Iterator[Any]:
 
 
 def weights_probe(module: Any, index_cache: Optional[dict] = None) -> Optional[bytes]:
-    """Sampled bytes of every inference tensor (no version counter, so invisible to :func:`weights_fingerprint`),
-    read back in one host sync; None when there are none. Edits missing every sampled byte go unseen."""
+    """Inference tensors have no version counter, so their bytes are sampled; an edit can go unseen."""
     torch = _torch()
     cache = {} if index_cache is None else index_cache
     by_device: dict = {}
@@ -4282,9 +4150,7 @@ _PLAIN_TYPES = (type(None), bool, int, float, str, bytes)
 
 
 def _holds_opaque_tensors(obj: Any, depth: int = 0) -> bool:
-    """True when ``obj`` carries tensors inside something other than a plain tuple / list / dict (a prefix-KV cache
-    object, a namedtuple, a value holder). The replica walker cannot move those to its card, and a mutable cache must
-    not be shared across the two threads, so such a branch stays on the primary."""
+    """Tensors in non-plain containers: a replica cannot move them, and threads must not share caches."""
     torch = _torch()
     if isinstance(obj, (torch.Tensor, *_PLAIN_TYPES, torch.device, torch.dtype, torch.nn.Module)):
         return False
@@ -4315,7 +4181,7 @@ def _holds_opaque_tensors(obj: Any, depth: int = 0) -> bool:
     return False
 
 
-# Prefix-KV cache (Qwen-Image-2.1): step-0 prefill ("extract") runs on the primary; "cached" odd branches use a replica copy.
+# Prefix-KV cache: "extract" prefills on the primary; "cached" odd branches may use a replica.
 _KV_KWARG = "kv_cache"
 _KV_MODE_KWARG = "kv_cache_mode"
 
@@ -4330,9 +4196,7 @@ def _walk_cache(
     found: list,
     depth: int = 0,
 ) -> Any:
-    """Structural copy of a cache object (``move`` applied to every tensor), or with ``move`` None only the tensors
-    collected into ``found``. Raises :class:`_Unmirrorable` on anything but plain values, containers and ``__dict__``
-    value holders (a module, a slotted or foreign object), which then stays on the primary."""
+    """With ``move`` None it only collects tensors into ``found``."""
     torch = _torch()
     if isinstance(obj, torch.Tensor):
         found.append(obj)
@@ -4363,7 +4227,6 @@ def _walk_cache(
 
 
 def _cache_tensors(cache: Any) -> Optional[list]:
-    """Tensors held by a mirrorable cache, in fixed order; None if not mirrorable."""
     torch = _torch()
     if cache is None or isinstance(cache, (torch.Tensor, list, tuple, dict, *_PLAIN_TYPES)):
         return None
@@ -4408,15 +4271,14 @@ def _iter_tensors(obj: Any, depth: int = 0) -> Iterator[Any]:
 
 
 def _to_primary(out: Any, primary: Any) -> Any:
-    """Copy a replica result home with captures held off: the job's own hold dropped when the worker finished."""
+    """The worker's own capture hold is dropped when its job finished, so hold captures off here."""
     from .diffusion_cuda_graph import outside_capture
     with outside_capture():
         return move_to_device(out, primary)
 
 
 class _ReplicaWorker:
-    """One daemon thread bound to the replica's card: set_device, grad / inference / autocast mode and the caller's
-    context variables (inductor overrides live in one on torch >= 2.12) are applied per job."""
+    """Grad, inference, autocast and context variables are per thread, so they are applied per job."""
 
     def __init__(self, device: Any):
         self.device = device
@@ -4559,7 +4421,7 @@ _SMALL_TENSOR_NUMEL = 4096
 
 
 def _as_bytes(t: Any) -> Any:
-    """Flat uint8 view; a one-element ``t.expand(n)`` keeps stride 0 through ``contiguous()``, so copy it."""
+    """A one-element ``t.expand(n)`` keeps stride 0 through ``contiguous()``, so copy it."""
     torch = _torch()
     flat = t.reshape(-1).contiguous()
     if flat.numel() and flat.stride(0) != 1:
@@ -4582,10 +4444,7 @@ def _bitwise_equal(a: Any, b: Any) -> bool:
 
 
 def _bitwise_equal_all(pairs: Any) -> bool:
-    """``all(_bitwise_equal(a, b) for a, b in pairs)`` with one host read per device instead of one per pair: each
-    pair's comparison stays on its device and only the combined flag is read back. Same verdict as the per-pair form
-    (a byte view compared elementwise is what ``torch.equal`` does on it); metadata mismatches still answer on the host
-    without touching the device."""
+    """One host read per device, not one per pair."""
     torch = _torch()
     by_device: dict = {}
     for a, b in pairs:
@@ -4610,9 +4469,7 @@ def _bitwise_equal_all(pairs: Any) -> bool:
 
 
 def _unchanged_since_launch(snapshots: list) -> bool:
-    """True when every (source, launch-time copy) pair still holds the same bytes. One host sync for all pairs, on
-    the replica's card; it waits for the primary branch (the copy is ordered after it), which the guidance combine
-    waits for anyway, while the replica keeps running."""
+    """One host sync for all pairs; it waits for the primary branch, which the guidance combine needs anyway."""
     torch = _torch()
     checks = []
     for src, snap in snapshots:
@@ -4648,8 +4505,7 @@ def _same_value(a: Any, b: Any) -> bool:
         return False
 
 
-# Per-call _unsloth_* state (e.g. HunyuanVideo-1.5 null-mask flag) is written by source-only root
-# hooks; the replica mirrors it before each call and verifies the prediction against it.
+# Source-only root hooks write per-call _unsloth_* state; the replica mirrors it before each call.
 _STATE_PREFIX = "_unsloth_"
 _STATE_TYPES = (bool, int, float, str, type(None))
 _STATE_KEEP = frozenset({"_unsloth_replica_compiled"})
@@ -4657,7 +4513,6 @@ _STATE_MARK = "\0" + _STATE_PREFIX
 
 
 def _may_hold_state(state: dict) -> bool:
-    """False only when no key starts with ``_unsloth_``."""
     try:
         joined = "\0".join(state)
     except TypeError:
@@ -4717,14 +4572,16 @@ def _autocast_state(torch: Any) -> tuple:
 
 
 def _call_signature(args: tuple, kwargs: dict) -> tuple:
-    """What a compiled forward's guards key on, numbers by value: 0 / 1 and ``dynamic=False`` compiles stay specialised."""
+    """Numbers are keyed by value: 0 / 1 and ``dynamic=False`` compiles stay specialised."""
     torch = _torch()
     sig: list = []
     for path, leaf in _leaves((args, kwargs)):
         if isinstance(leaf, torch.Tensor):
             try:
                 stride = tuple(leaf.stride())
-                offset = leaf.storage_offset()
+                # A step's timestep is a one-value view into the schedule whose offset moves every step.
+                single = all(n == 1 or by == 0 for n, by in zip(leaf.shape, stride))
+                offset = 0 if single else leaf.storage_offset()
             except Exception:  # noqa: BLE001 - layouts without strides
                 stride = offset = None
             sig.append(
@@ -4734,6 +4591,7 @@ def _call_signature(args: tuple, kwargs: dict) -> tuple:
                     stride,
                     offset,
                     leaf.dtype,
+                    leaf.device,
                     leaf.requires_grad,
                     leaf.is_inference(),
                 )
@@ -4743,7 +4601,7 @@ def _call_signature(args: tuple, kwargs: dict) -> tuple:
         elif isinstance(leaf, (int, float)):
             sig.append((path, type(leaf), leaf))
         elif path and path[-1] == _KV_KWARG and (held := _cache_tensors(leaf)) is not None:
-            # a new prefix length (another prompt) may compile: it must not count as warm
+            # A new prefix length may compile, so it must not count as warm.
             sig.append((path, type(leaf), tuple((tuple(t.shape), t.dtype) for t in held)))
         else:
             sig.append((path, type(leaf)))
@@ -4789,7 +4647,7 @@ def _background_compile_call() -> bool:
 
 
 def _eager_forced_render() -> bool:
-    """A foreground render running eager while its compile is in flight (not the compile thread's own replay)."""
+    """A foreground render running eager while its compile is in flight, not the compile thread's replay."""
     try:
         from .diffusion_bg_compile import capture_suppressed, eager_forced
     except Exception:  # noqa: BLE001
@@ -4798,16 +4656,7 @@ def _eager_forced_render() -> bool:
 
 
 class CfgParallelRouter:
-    """Installed as the denoiser's ``forward``: routes odd branches of a step to the replica.
-
-    Once a step has shown two branches, the next step's first odd branch is predicted from the previous one (same
-    structure; the latent, and every tensor the previous odd call shared with its primary call, replaced by this
-    step's; the rest -- negative embeds, masks -- kept) and launched on the replica BEFORE the primary branch runs, so
-    the two cards overlap even when the primary forward blocks the host. The real call must then pass exactly the
-    predicted tensors (identity) and equal plain values, else the prediction is discarded and the branch runs
-    unpredicted.
-
-    A whole-step CUDA graph installs under the router (``inner``); split callers (Z-Image) use :meth:`run_pair`."""
+    """A predicted odd branch is used only if the real call passes identical tensors and equal plain values."""
 
     _unsloth_cfg_router_layer = True
 
@@ -4844,8 +4693,7 @@ class CfgParallelRouter:
         self.cfg_seen = False
         self.singles = 0
         self.prefetched: dict[int, tuple[Any, Any]] = {}
-        # Tensors the odd branches of the previous step read (negative embeds, masks): copied again before the next
-        # step's primary branch is queued, so they are always fresh and never wait behind it.
+        # Tensors the previous step's odd branches read: copied before the next primary branch is queued.
         self.carry: list[Any] = []
         self.next_carry: list[Any] = []
         self.stats = {
@@ -4865,7 +4713,7 @@ class CfgParallelRouter:
             "replica_failures": 0,
             "batch_splits": 0,
             "batch_split_skip": None,
-            # paired rows (flux3_rows_pair_render) the cards could not split: each row ran alone on the source
+            # Paired rows the cards could not split: each row ran alone on the source.
             "rows_alone_steps": 0,
             "sequence_splits": 0,
             "sequence_split_skip": None,
@@ -4876,19 +4724,20 @@ class CfgParallelRouter:
         }
         # why this load's calls are never split by tokens (set once a split failed), else None
         self.sequence_split_off: Optional[str] = None
+        self.step_trial = card_trial.StepTrial()
+        self._split_warm: set = set()
         self.edit_split_off: Optional[str] = None
         self._split_skip_logged: Optional[str] = None
-        # the last render ran one call per step (no guidance branches): a batch can split from its first step
+        self._uneven_logged: Optional[tuple] = None
+        # The last render ran one call per step, so a batch can split from its first step.
         self.last_render_single = False
-        # inside flux3_rows_pair_render: this call's two rows are two single renders, one per card from the first
-        # step, and never one batch of two on one card
+        # This call's two rows are two single renders, never one batch of two on one card.
         self.rows_paired = False
-        # source prefix-KV cache id -> (source cache, the tensors it held when copied, the replica's copy)
+        # Source cache id -> (source cache, the tensors it held when copied, the replica's copy).
         self.kv_mirrors: dict[int, tuple[Any, list, Any]] = {}
         self.kv_declined: dict[int, tuple[Any, list]] = {}
         self._opaque_logged = False
-        # Set when replica work was refused by a long recording: until that capture ends, later replica attempts go
-        # straight to the source instead of each waiting OUTSIDE_WAIT_S again.
+        # Set when a long capture refused replica work; until it ends, calls use the source without waiting again.
         self.exclusion_refused = False
         self.template: Optional[tuple[Any, Any, dict]] = None
         self.pending: Optional[dict] = None
@@ -4900,14 +4749,17 @@ class CfgParallelRouter:
         self.pairs: list = []
         # Shared per-step states' compile guards join every warm-call signature.
         self.shared_states: tuple = ()
-        # A call new to either side may compile (FX tracing is process-wide up to torch 2.13): it never overlaps the other side.
+        # A call new to a card may compile, and FX tracing is process-wide up to torch 2.13: run it alone.
         self.warm_primary: set = set()
         self.warm_replica: set = set()
         self._pair_job: Optional[dict] = None
+        self.load_cards = 2
+        self._pair_sig: Optional[tuple] = None
         # why the denoiser's layers scale activations per call (a split batch would change them), read once
         self._split_scaled: Optional[tuple] = None
-        # tokens per call the replica card was priced for when the copy was built: a larger token split is priced again
+        # tokens per call the replica card was priced for at build; a larger split is priced again
         self.admitted_tokens: Optional[int] = None
+        self._lend_split_room: Optional[Callable[[], bool]] = None
         self._room_refused: Optional[str] = None
 
     def describe(self) -> dict[str, Any]:
@@ -4929,7 +4781,7 @@ class CfgParallelRouter:
                 or "carries hooks" in reason
             ):
                 self.stats["replica_failures"] += 1
-                # the load's CFG batching lever takes over after this render (end_cfg_render), not unbatched branches
+                # the load's CFG batching lever takes over after this render (end_cfg_render)
                 self.fallback_pending = getattr(self, "fallback", None) is not None
             if self.logger is not None:
                 self.logger.warning(
@@ -4937,7 +4789,7 @@ class CfgParallelRouter:
                 )
         self.drop_replica()
         if self.stats["replica_failures"] and self.secondary.type == "cuda":
-            # a replica that ran out of memory leaves its blocks cached on the card it borrowed: give them back
+            # a replica that ran out of memory leaves its blocks cached on the borrowed card
             with contextlib.suppress(Exception):
                 from .diffusion_cuda_graph import outside_capture
                 with outside_capture(), _device_context(self.secondary):
@@ -4955,6 +4807,7 @@ class CfgParallelRouter:
         self.shared_states = ()
         self.warm_primary.clear()
         self.warm_replica.clear()
+        self._split_warm.clear()
         self.prefetched.clear()
         self.carry = []
         self.next_carry = []
@@ -4974,7 +4827,7 @@ class CfgParallelRouter:
         self.b0_leaves = {}
         self.last_render_single = self.singles >= 1 and not self.cfg_seen
         self.branch = 0
-        # the next render shows its own guidance shape: no speculative branch before its first odd call
+        # no speculative branch before the next render's first odd call
         self.cfg_seen = False
         self.singles = 0
         self.probed_this_render = False
@@ -4985,7 +4838,6 @@ class CfgParallelRouter:
             self.exclusion_refused = True
 
     def _refused_this_capture(self) -> bool:
-        """Whether replica work was refused and the capture that refused it is still recording."""
         if not self.exclusion_refused:
             return False
         from .diffusion_cuda_graph import capture_in_progress
@@ -4997,16 +4849,24 @@ class CfgParallelRouter:
         return False
 
     def _signature(self, args: tuple, kwargs: dict) -> tuple:
-        """``_call_signature`` plus guarded model state: an NVFP4 protect flip recompiles under seen args."""
+        """Includes guarded model state: an NVFP4 protect flip recompiles under seen args."""
         return (*_call_signature(args, kwargs), _shared_state_key(self.shared_states))
+
+    def _row_key(self, signature: tuple) -> tuple:
+        torch = _torch()
+        return (
+            signature,
+            torch.is_inference_mode_enabled(),
+            _autocast_state(torch),
+            _shared_state_key(self.shared_states),
+        )
 
     def _primary(self, *args: Any, **kwargs: Any) -> Any:
         inner = self.inner
         return (inner if inner is not None else self.orig_forward)(*args, **kwargs)
 
     def _arm(self, args: tuple, kwargs: dict) -> None:
-        """AdaLN precompute rows for a source call on inputs other than the outer call's (a batch half): the pre-hook
-        armed the whole batch."""
+        """Arm AdaLN precompute rows for a batch half: the pre-hook armed the whole batch."""
         module = self.module_ref()
         if module is not None and "_unsloth_adaln" in module.__dict__:
             from .diffusion_adaln_precompute import arm_call
@@ -5024,12 +4884,9 @@ class CfgParallelRouter:
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         if self._pairing:
             self.stats["primary_calls"] += 1
-            return self._primary_noting(None, args, kwargs)
+            return self._primary_noting(self._pair_sig, args, kwargs)
         if self.disabled_reason is not None or _background_compile_call():
-            # Disabled: no branch state to keep. A render that must run eager while its compile is in flight, or the
-            # background compile thread itself replaying recorded inputs: both branches stay on the source, which
-            # keeps that render bit-identical to an eager one and leaves the router's per-render state untouched.
-            # Disabled or forced-eager, a FLUX.3 pair runs one row at a time: a batch of two is not its solo render.
+            # Disabled, forced-eager or compile-replay calls stay on the source card.
             if self.rows_paired and (self.disabled_reason is not None or _eager_forced_render()):
                 kept = (self.prev_latent, self.branch)
                 out = self._rows_one_by_one(_latent_arg(args, kwargs), args, kwargs)
@@ -5105,10 +4962,9 @@ class CfgParallelRouter:
                 self._drop_pending()
                 self.template = None
             elif self.cfg_seen and self._room_refused is not None:
-                # a branch larger than the copy was priced for runs on the source this step
                 self.stats["branch_room_skip"] = self._room_refused
             elif self.cfg_seen and self._refused_this_capture():
-                # this step's prefetch or prediction was refused: the branch runs on the source, no further wait
+                # this step's prefetch or prediction was refused: the branch runs on the source
                 self._drop_pending()
             elif self.cfg_seen:
                 if self.branch == 1:
@@ -5133,10 +4989,7 @@ class CfgParallelRouter:
         return self._primary_noting(sig, args, kwargs)
 
     def _batch_split(self, latent: Any, args: tuple, kwargs: dict) -> Any:
-        """A step without guidance branches (a distilled model, or both branches batched into one call) whose batch is
-        even: the first half runs on the source, the second on the replica at the same time. Only for denoiser classes
-        whose every batched input is known (``_DIT_BATCH_SPLIT_KWARGS`` / ``_ALL``); anything else, an odd
-        batch, or the kill switch keeps the call whole. None = not split (the caller runs it whole)."""
+        """Run an even batch's halves on both cards at once; None means the caller runs it whole."""
         torch = _torch()
         module = self.module_ref()
         allowed, joins_all = _batch_split_kwargs(module)
@@ -5163,7 +5016,9 @@ class CfgParallelRouter:
             # each half would take its own activation amax (dynamic NVFP4): not the one-card computation
             return self._skip_split(f"per-call activation scaling ({self._split_scaled[0]})")
         if self.replica is not None:
-            room = self._split_room_refusal(module, latent)
+            room = self._split_room_refusal(
+                module, latent, lend_for_pair = self.rows_paired and n == 2
+            )
             if room is not None:
                 return self._skip_split(room)
         try:
@@ -5173,7 +5028,7 @@ class CfgParallelRouter:
         except TypeError as exc:
             return self._skip_split(f"unsplittable input ({exc})")
 
-        # inside the denoiser's own call: its root hooks already wrap the whole batch, so run_pair need not refuse them
+        # the denoiser's root hooks already wrap the whole batch, so run_pair need not refuse them
         def first_half() -> Any:
             self._arm(a0, k0)
             return self._primary_noting(None, a0, k0)
@@ -5182,7 +5037,7 @@ class CfgParallelRouter:
         if res is None:
             self._skip_split(f"pair not run ({self.disabled_reason or 'replica unavailable'})")
             self._arm(args, kwargs)  # the caller runs the whole batch: its rows, not a half's
-        # run_pair forgets the step: keep this one's latent so the next call is read as a new step
+        # run_pair forgets the step: keep this latent so the next call is read as a new step
         self.prev_latent = latent
         self.branch = 0
         if res is None:
@@ -5203,8 +5058,7 @@ class CfgParallelRouter:
         return joined if joins_all else _join_batch(first, second)
 
     def _rows_one_by_one(self, latent: Any, args: tuple, kwargs: dict) -> Any:
-        """A paired call (:func:`flux3_rows_pair_render`) the cards did not split: each row runs alone on the source,
-        so each image is still its one-card render rather than a row of a batch of two. None = run it whole."""
+        """Run each row alone on the source, so each image stays its one-card render; None means run it whole."""
         torch = _torch()
         n = latent.shape[0] if isinstance(latent, torch.Tensor) and latent.dim() >= 1 else 0
         if n != 2 or _thread_compiling():
@@ -5228,18 +5082,27 @@ class CfgParallelRouter:
         self.stats["rows_alone_steps"] += 1
         return joined
 
-    def rows_pair_refusal(self) -> Optional[str]:
-        """Why two rows of one call cannot run one per card (:meth:`_batch_split`) on this load, or None."""
+    def note_single_branch(self) -> None:
+        self.singles = max(1, self.singles)
+
+    def rows_pair_refusal(
+        self,
+        *,
+        own_split: bool = False,
+        tokens: Optional[int] = None,
+    ) -> Optional[str]:
         module = self.module_ref()
         if module is None:
             return "denoiser gone"
         if self.disabled_reason is not None:
             return f"CFG-parallel disabled ({self.disabled_reason})"
         allowed, _joins_all = _batch_split_kwargs(module)
-        if allowed is None:
+        if allowed is None and not own_split:
             return f"{type(module).__name__} has no batch split"
         if _batch_split_disabled():
             return f"{BATCH_SPLIT_ENV}=0"
+        if own_split and any(getattr(module, attr, None) for attr in _ROOT_HOOK_DICTS):
+            return "denoiser carries root hooks"
         if getattr(module, "_compiled_call_impl", None) is not None:
             return "denoiser is compiled whole"
         if self._split_scaled is None:
@@ -5251,16 +5114,17 @@ class CfgParallelRouter:
             getattr(getattr(module, "config", None), "flow_map", False)
         )
         if module.__dict__.get("_unsloth_cond_live") and not flow_map:
-            # the FLUX.3 conditioning cache passes its per-call states (unsloth_cond), which keep a call whole
             return "the conditioning cache keeps calls whole"
         if self.replica is None:
             hooked = _hooks_present(module)
             if hooked is not None:
                 return f"denoiser carries hooks ({hooked})"
-            need = replica_need_mib(module)
+            need = replica_need_mib(module, tokens)
             free, total = self._secondary_free_total_mib()
             if free is not None and need + _replica_reserve_mib(free, total) > free:
                 return f"replica needs {need} MiB, {free} MiB free on {self.secondary}"
+        elif tokens:
+            return self._split_room_refusal(module, None, tokens = tokens)
         return None
 
     def _skip_split(self, reason: str) -> None:
@@ -5268,10 +5132,7 @@ class CfgParallelRouter:
         return None
 
     def _sequence_split(self, latent: Any, args: tuple, kwargs: dict) -> Any:
-        """A step without guidance branches that the batch split could not take (a batch of one): the source runs the
-        first half of the tokens and the replica the second, swapping heads at each self-attention
-        (``diffusion_sequence_parallel``). Only for denoiser classes with a checked plan; None = not split (the caller
-        runs it whole on the source, which is also what a failed split falls back to for the rest of the load)."""
+        """Split one image's tokens across both cards; None means the caller runs the step whole on the source."""
         from . import diffusion_sequence_parallel as sp
 
         module = self.module_ref()
@@ -5290,7 +5151,6 @@ class CfgParallelRouter:
         if edit and self.edit_split_off is not None:
             why = self.edit_split_off
         if edit and self.replica is None:
-            # an edit splits only on a replica already built: it never builds one, as on main
             why = "an edit split needs the replica built"
         if why is None:
             why = sp.pair_refusal(self.primary, self.secondary, type(module).__name__)
@@ -5299,7 +5159,6 @@ class CfgParallelRouter:
                 from .diffusion_cfg_batch import per_call_scaled
                 self._split_scaled = (per_call_scaled(module),)
             if self._split_scaled[0] is not None:
-                # each token half would take its own activation amax (dynamic NVFP4): not the one-card computation
                 why = f"per-call activation scaling ({self._split_scaled[0]})"
         if why is not None:
             self.stats["sequence_split_skip"] = why
@@ -5314,6 +5173,13 @@ class CfgParallelRouter:
             return None
         self._drop_pending()
         self.template = None
+        size, work = None, 0
+        if sp.mode() != "force" and card_trial.applies(self.primary):
+            rows = 1 if latent is None else int(latent.shape[0])
+            work = rows * (sp.call_tokens(module, latent, kwargs) or 1)
+            size = (card_trial.near(work), rows, edit)
+            if self.step_trial.wins(size) is False:
+                return self._whole_step(size, work, latent, kwargs)
         if self.replica is None and self.disabled_reason is None:
             self._build_replica(latent)
         if self.replica is None or self.worker is None or self.disabled_reason is not None:
@@ -5322,8 +5188,17 @@ class CfgParallelRouter:
             self.branch = 0
             return None
         room = self._split_room_refusal(module, latent)
+        if (
+            room is not None
+            and self._lend_split_room is not None
+            and not edit
+            and not self.rows_paired
+            and latent.shape[0] == 1
+        ):
+            # Only after all the other split checks passed. Never spend the card's reserve.
+            if self._lend_split_room():
+                room = self._split_room_refusal(module, latent)
         if room is not None:
-            # this step runs whole on the source; the replica stays for the smaller calls it was priced for
             self.stats["sequence_split_skip"] = room
             if room != self._split_skip_logged and self.logger is not None:
                 self._split_skip_logged = room
@@ -5335,6 +5210,9 @@ class CfgParallelRouter:
             self.prev_latent = latent
             self.branch = 0
             return None
+        if size is not None and not self.step_trial.share_next(size):
+            return self._whole_step(size, work, latent, kwargs)
+        begin = 0.0 if size is None else card_trial.finished(self.primary)
         self.prefetched.clear()
         _mirror_hook_state(self.pairs)
         try:
@@ -5375,8 +5253,7 @@ class CfgParallelRouter:
             self.sequence_split_off = f"a split call failed ({type(shown).__name__}: {shown})"[:300]
             self.stats["sequence_split_skip"] = self.sequence_split_off
             if is_oom_error(exc):
-                # out of memory on either card: free the replica's copy too, so the rerun (and anything after it) runs
-                # with the memory main would have; an OOM in the rerun reaches the caller as on main
+                # out of memory on either card: free the replica's copy too, so the rerun has its memory
                 self.stats["replica_failures"] += 1
                 self.drop_replica()
                 with contextlib.suppress(Exception):
@@ -5394,28 +5271,81 @@ class CfgParallelRouter:
             self.prev_latent = latent
             self.branch = 0
             return None
-        # a new step's latent is told apart by identity: keep this one so the next call reads as a new step
+        if size is not None:
+            self._time_split(size, work, card_trial.finished(self.primary) - begin)
+        # a new step's latent is told apart by identity: keep this one
         self.prev_latent = latent
         self.branch = 0
         self.stats["primary_calls"] += 1
         self.stats["replica_calls"] += 1
         self.stats["steps_parallel"] += 1
         self.stats["sequence_splits"] += 1
+        uneven = sp.uneven_tail(module, kwargs) if edit else None
+        if uneven is not None:
+            self.stats["uneven_reference_splits"] = self.stats.get("uneven_reference_splits", 0) + 1
+            if uneven != self._uneven_logged and self.logger is not None:
+                self._uneven_logged = uneven
+                self.logger.info(
+                    "diffusion.multigpu: edit steps split by tokens over %s + %s with unequal reference halves "
+                    "(%d + %d of %d reference tokens)",
+                    self.primary,
+                    self.secondary,
+                    uneven[0],
+                    uneven[1],
+                    sum(uneven),
+                )
         return out
 
-    def _split_room_refusal(self, module: Any, latent: Any) -> Optional[str]:
-        """Why the replica card cannot take its share of this call (a token half, a batch half or a guidance branch),
-        else None. The copy was priced for the tokens of the call that built it (``_build_replica``); a call with more
-        is priced by the same rule against the card's free memory now: an out-of-memory error there can surface as a
-        sticky CUDA launch failure."""
+    def _whole_step(self, size: tuple, work: int, latent: Any, kwargs: dict) -> Any:
+        """One card's step where two could share it: timed until this size has a time, then only run."""
+        trial = self.step_trial
+        sig = self._signature((), kwargs)
+        # a first call of these shapes also compiles: no time to compare with
+        timed = trial.whole_s(size) is None and sig in self.warm_primary
+        begin = card_trial.finished(self.primary) if timed else 0.0
+        out = self._primary_noting(sig, (), kwargs)
+        if timed:
+            trial.note_whole(size, card_trial.finished(self.primary) - begin, work)
+        self.stats["sequence_split_skip"] = trial.refusal(size) or "one card's step is timed first"
+        self.prev_latent = latent
+        self.branch = 0
+        self.stats["primary_calls"] += 1
+        return out
+
+    def _time_split(self, size: tuple, work: int, seconds: float) -> None:
+        trial, known = self.step_trial, self.step_trial.wins(size)
+        if size not in self._split_warm:
+            # the first shared step of a size warms the other card up
+            self._split_warm.add(size)
+            return
+        trial.note_shared(size, seconds, work)
+        if trial.wins(size) != known and self.logger is not None:
+            self.logger.info(
+                "diffusion.multigpu: single-branch steps of %s tokens run on %s (%s)",
+                work,
+                "both cards" if trial.wins(size) else self.primary,
+                trial.speeds(size),
+            )
+
+    def _split_room_refusal(
+        self,
+        module: Any,
+        latent: Any,
+        *,
+        lend_for_pair: bool = False,
+        tokens: Optional[int] = None,
+    ) -> Optional[str]:
+        """Why the replica can't take this share, or None. Calls bigger than at build are priced: a CUDA OOM can stick."""
         if module is None:
             return None
-        tokens = latent_tokens(module, latent)
+        tokens = tokens or latent_tokens(module, latent)
         admitted = self.admitted_tokens
         if not tokens or (admitted is not None and int(tokens) <= int(admitted)):
             return None
         free, total = self._secondary_free_total_mib()
         if free is None:
+            if self._lend_split_room is not None:
+                return "cannot confirm room on the replica card"
             return None
         need = replica_activation_mib(module, int(tokens)) + max(
             0, replica_working_mib(module) - _REPLICA_BASE_RESERVE_MIB
@@ -5423,13 +5353,14 @@ class CfgParallelRouter:
         reserve = _replica_reserve_mib(free, total)
         if need + reserve <= free:
             return None
+        if lend_for_pair and self._lend_split_room is not None and self._lend_split_room():
+            return self._split_room_refusal(module, latent)
         return (
             f"a {tokens}-token call needs {need} MiB and a {reserve} MiB reserve on {self.secondary}, "
             f"{free} MiB free beside the replica (built for {admitted} tokens)"
         )
 
     def _edit_split_failed(self, exc: BaseException) -> None:
-        """A failed edit split: later edits run whole on the source; the replica and text-to-image split stay."""
         from . import diffusion_sequence_parallel as sp
         from .diffusion_batched import is_oom_error
 
@@ -5458,10 +5389,9 @@ class CfgParallelRouter:
         kwargs: dict,
         *,
         inside_call: bool = False,
+        signatures: Optional[tuple] = None,
     ) -> Optional[tuple]:
-        """Second half on the replica, ``primary_call`` on the source. ``(first, second)``; None = run both on source;
-        ``second`` None = replica failed. ``inside_call``: called from within the denoiser's own ``__call__`` (batch
-        split), whose root hooks already ran around the whole call."""
+        """None: run both halves on the source. A None second result: the replica failed, so rerun that half."""
         if self.disabled_reason is not None or _background_compile_call():
             return None
         module = self.module_ref()
@@ -5483,13 +5413,13 @@ class CfgParallelRouter:
             return None
         self.prefetched.clear()
         hook_state = _mirror_hook_state(self.pairs)
-        sig = self._signature(args, kwargs)
+        sig = self._signature(args, kwargs) if signatures is None else self._row_key(signatures[1])
         try:
             r_args = self._to_replica(args)
             r_kwargs = self._to_replica(kwargs)
         except _KVMirrorDeclined:
-            return None  # the prefix cache does not fit on the replica card: both halves run on the source
-        except Exception as exc:  # noqa: BLE001 - e.g. no room left on the replica card: both halves run on the source
+            return None
+        except Exception as exc:  # noqa: BLE001
             self.disable(f"replica input copy failed: {type(exc).__name__}: {exc}")
             return None
         finally:
@@ -5499,6 +5429,7 @@ class CfgParallelRouter:
         if sig not in self.warm_replica:
             job["event"].wait()  # may compile: the primary half waits
         self._pairing = True
+        self._pair_sig = None if signatures is None else self._row_key(signatures[0])
         self._pair_job = job
         try:
             first = primary_call()
@@ -5508,7 +5439,7 @@ class CfgParallelRouter:
             raise
         finally:
             self._pairing = False
-            self._pair_job = None
+            self._pair_job = self._pair_sig = None
         try:
             second = _ReplicaWorker.wait(job)
             if _hook_state(self.pairs) != hook_state:
@@ -5516,7 +5447,7 @@ class CfgParallelRouter:
                 _mirror_hook_state(self.pairs)
                 second = self.worker.call(_replica_call(self.replica, r_args, r_kwargs))
             second = _to_primary(second, self.primary)
-        except Exception as exc:  # noqa: BLE001 - the caller recomputes the second half on the source
+        except Exception as exc:  # noqa: BLE001
             self.disable(f"replica call failed: {type(exc).__name__}: {exc}")
             return first, None
         _note_warm(self.warm_replica, sig)
@@ -5612,7 +5543,7 @@ class CfgParallelRouter:
         actual = _leaves((args, kwargs))
         predicted = pending["leaves"]
         by_value = pending["by_value"]
-        # Host-side checks first (paths, plain values), then every by-value tensor pair under one device read.
+        # Host-side checks first, then every by-value tensor pair under one device read.
         ok = (
             len(actual) == len(predicted)
             and all(
@@ -5623,7 +5554,7 @@ class CfgParallelRouter:
                 (va, vp) for (pa, va), (_pp, vp) in zip(actual, predicted) if pa in by_value
             )
         )
-        # the source's root hooks have now run for THIS call: the replica must have seen the same per-call state
+        # the source's root hooks have now run for this call: the replica must have seen the same state
         ok = ok and _hook_state(self.pairs) == pending["hook_state"]
         ok = ok and _unchanged_since_launch(pending["snapshots"])
         try:
@@ -5676,16 +5607,16 @@ class CfgParallelRouter:
                 )
             self.stats["replica_rebuilds"] += 1
             self.drop_replica()
+            # other weights, another LoRA: other step times
+            self.step_trial = card_trial.StepTrial()
             return
-        # A step cache (transformer_cache=auto) may be installed on the source at generate time, after the replica
-        # was built: the copy would then run uncached while the source's cache saw only the even branches.
+        # A step cache may be installed on the source after the build; the copy would then run uncached.
         hooked = _hooks_present(module)
         if hooked is not None:
             self.disable(f"denoiser gained hooks after the replica was built ({hooked})")
 
     def build_at_load(self, tokens: Optional[int]) -> Optional[str]:
-        """Build the token-split replica at load so the first render splits every step. None when built, else why
-        not; a failed build leaves the router armed for the lazy build."""
+        """None when built, else why not; a failed build leaves the router armed for the lazy build."""
         from . import diffusion_sequence_parallel as sp
 
         module = self.module_ref()
@@ -5732,7 +5663,7 @@ class CfgParallelRouter:
             tokens = latent_tokens(module, latent)
             need_mib = replica_need_mib(module, tokens)
             automatic = getattr(self, "automatic_idle_only", False)
-            # Outside the load scope: read the card directly, before the memory read opens our context (3-7% busy).
+            # Read utilization before the memory read opens our context, which itself shows as busy.
             own_mib = int(getattr(self, "own_mib", 0) or 0)
             util = (
                 _settled_util_pct(
@@ -5753,7 +5684,6 @@ class CfgParallelRouter:
                     ),
                     own_mib,
                 ):
-                    # Automatic borrowed this card because it was idle at load; something else took it since
                     raise RuntimeError(
                         f"{self.secondary} is no longer idle ({free} of {total} MiB free, {util}% busy)"
                     )
@@ -5768,7 +5698,7 @@ class CfgParallelRouter:
                     f"replica needs {need_mib} MiB{beside}, {free} MiB free on {self.secondary}"
                 )
             self.fingerprint = weights_fingerprint(module)
-            # Copying the weights to the replica card is CUDA work another pipeline's capture prohibits.
+            # Copying weights to the replica card is CUDA work another pipeline's capture prohibits.
             with outside_capture(), _device_context(self.secondary):
                 self.probe = weights_probe(module, self.probe_index)
                 self.replica = self.replica_factory()
@@ -5787,8 +5717,7 @@ class CfgParallelRouter:
                 )
         except Exception as exc:  # noqa: BLE001
             self.replica = None
-            # A refused build allocated nothing, and its capture is still recording: no allocator call may run now.
-            # Any other failure frees what it left behind, itself with captures held off.
+            # A refused build's capture is still recording: no allocator call may run now.
             if at_load:
                 self.drop_replica()
             if not isinstance(exc, OutsideWorkRefused):
@@ -5857,7 +5786,6 @@ class CfgParallelRouter:
             return walk(obj)
 
     def _kv_mirror(self, cache: Any) -> Any:
-        """Replica copy of a filled prefix-KV cache, reused while the source holds the same K/V tensors."""
         held = _cache_tensors(cache) or []
         entry = self.kv_mirrors.get(id(cache))
         if (
@@ -5899,7 +5827,7 @@ class CfgParallelRouter:
         return mirror
 
     def _secondary_free_total_mib(self) -> tuple[Optional[int], Optional[int]]:
-        """(free, total) MiB on the replica card; free counts the allocator's cached-but-unused blocks, minus CUDA graph pools."""
+        """(free, total) MiB; free counts the allocator's reusable cached blocks, minus CUDA graph pools."""
         free, total = _free_total_mib(self.secondary.index)
         if free is not None:
             with contextlib.suppress(Exception):
@@ -5928,7 +5856,7 @@ def _replica_call(replica: Any, args: tuple, kwargs: dict) -> Callable[[], Any]:
     return lambda: replica(*args, **kwargs)
 
 
-# U-Net keyword arguments a batch split may carry; any other tensor-bearing keyword keeps the call whole on the source.
+# U-Net kwargs a batch split may carry; any other tensor-bearing one keeps the call whole on the source.
 _UNET_SPLIT_KWARGS = frozenset(
     {
         "encoder_hidden_states",
@@ -5957,8 +5885,7 @@ def _split_batch(
     half: int,
     depth: int = 0,
 ) -> Any:
-    """``value`` with every tensor of leading size ``n`` cut to its ``half`` (0 = first, 1 = second) along dim 0;
-    other tensors and plain values are shared. Raises TypeError on an object it cannot see into."""
+    """Halve tensors of leading size n on dim 0, share the rest; TypeError on an object it cannot see into."""
     torch = _torch()
     if isinstance(value, torch.Tensor):
         if value.dim() >= 1 and value.shape[0] == n:
@@ -5989,13 +5916,7 @@ def _join_batch(a: Any, b: Any) -> Any:
 
 
 class UnetCfgParallelRouter(CfgParallelRouter):
-    """CFG-parallel for a U-Net (SDXL / SD 1.x / 2.x): diffusers sends both guidance branches through ONE call at batch
-    ``2 * B``, so there is no second call to route. Each such call is cut in half along the batch: the first half runs
-    on the source card, the second on the replica at the same time (:meth:`CfgParallelRouter.run_pair`), and the two
-    outputs are concatenated. A U-Net treats every sample on its own, so the math is the same; the bits differ only
-    where the batch-B kernels round differently from batch 2B. Any even batch splits (two images without guidance
-    too, which then builds the replica). Odd batches, unknown inputs, a compiled-whole module and an unavailable
-    replica run the whole call on the source. ``UNSLOTH_DIFFUSION_CFG_PARALLEL_UNET=0`` keeps U-Nets on one card."""
+    """Split a U-Net's even batch (CFG is one 2B call) across cards; UNSLOTH_DIFFUSION_CFG_PARALLEL_UNET=0 disables."""
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         torch = _torch()
@@ -6005,7 +5926,7 @@ class UnetCfgParallelRouter(CfgParallelRouter):
             or self.disabled_reason is not None
             or _background_compile_call()
             or _thread_compiling()
-            # compiled whole after the router was installed (a deferred speed profile): its graph owns the call
+            # compiled whole after the router was installed: its graph owns the call
             or getattr(module, "_compiled_call_impl", None) is not None
         ):
             self.stats["primary_calls"] += 1
@@ -6027,7 +5948,6 @@ class UnetCfgParallelRouter(CfgParallelRouter):
             return self._primary(*args, **kwargs)
         (a0, k0), (a1, k1) = halves
         self.stats["primary_calls"] += 1
-        # the primary half waits for a cold replica (a first call may compile) and marks its signature warm
         res = self.run_pair(lambda: self._primary_noting(None, a0, k0), a1, k1)
         if res is None:
             return self._primary(*args, **kwargs)
@@ -6037,8 +5957,7 @@ class UnetCfgParallelRouter(CfgParallelRouter):
         return _join_batch(first, second)
 
 
-# Batch-cut DiT classes need per-sample dim-0 tensors (unbatched ids lead with the token count);
-# Z-Image has its own split; Lumina 2 pads captions per half, masked (fp order only).
+# Listed inputs must be per-sample on dim 0; unbatched ids lead with the token count.
 _DIT_BATCH_SPLIT_KWARGS = {
     "FluxTransformer2DModel": frozenset(
         {
@@ -6065,8 +5984,7 @@ _DIT_BATCH_SPLIT_KWARGS = {
             "return_dict",
         }
     ),
-    # FLUX.3: ids (also the reference tokens') are [S, 4] and shared; a flow-map model's target_timestep is per sample.
-    # The Studio conditioning cache (unsloth_cond / unsloth_prefix) is not listed: a call carrying it stays whole.
+    # FLUX.3 ids are [S, 4] and shared; conditioning cache inputs are unlisted, so such a call stays whole.
     "Flux3Transformer2DModel": frozenset(
         {
             "hidden_states",
@@ -6091,10 +6009,7 @@ _DIT_BATCH_SPLIT_KWARGS = {
         }
     ),
 }
-# Every tensor input is per sample on dim 0 or unbatched (ids / masks); LTX-2 returns (video, audio), both joined.
-# Left out: HiDream (its llama states are layers x batch, batched on dim 1), MOSS-Image (positional inputs), Anima
-# (Studio's wrapper renders one image per call, so no batch reaches the denoiser), Qwen-Image 2.1 (a per-branch
-# prefix KV cache object), and an attention_kwargs that is not empty.
+# Every tensor input is per sample on dim 0 or unbatched; LTX-2 returns (video, audio), both joined.
 _DIT_BATCH_SPLIT_KWARGS_ALL = {
     "LTX2VideoTransformer3DModel": frozenset(
         {
@@ -6175,7 +6090,7 @@ BATCH_SPLIT_ENV = "UNSLOTH_DIFFUSION_BATCH_SPLIT"
 
 
 def _batch_split_kwargs(module: Any) -> tuple[Optional[frozenset], bool]:
-    """(the inputs a batch split of ``module`` may carry, or None; whether every output tensor is joined)."""
+    """(inputs a batch split may carry, or None; whether every output tensor is joined)"""
     name = type(module).__name__ if module is not None else None
     allowed = _DIT_BATCH_SPLIT_KWARGS.get(name)
     if allowed is not None:
@@ -6190,7 +6105,6 @@ def _join_outputs(
     b: Any,
     depth: int = 0,
 ) -> Any:
-    """Join two halves' outputs on dim 0: every tensor of a tuple / list / output dict."""
     torch = _torch()
     if isinstance(a, torch.Tensor) and isinstance(b, torch.Tensor):
         return torch.cat([a, b.to(a.device)], dim = 0)
@@ -6216,14 +6130,48 @@ def _batch_split_disabled() -> bool:
     return (os.environ.get(BATCH_SPLIT_ENV) or "").strip().lower() in ("0", "off", "false", "no")
 
 
-# Kill switch for FLUX.3 rows two at a time on two cards (flux3_rows_pair_refusal): 0 keeps one image per call.
+# 0 keeps one FLUX.3 image per call.
 FLUX3_ROWS_PAIRS_ENV = "UNSLOTH_DIFFUSION_FLUX3_ROWS_PAIRS"
 
 
+# 0 disables pairing of concurrent FLUX.2 Klein requests.
+FLUX2_PAIRS_ENV = "UNSLOTH_DIFFUSION_FLUX2_REQUEST_PAIRS"
+_FLUX2_PAIR_TAG = "flux2 pair"
+
+
+def flux2_pair_key(prompt_key: Any) -> tuple:
+    return (_FLUX2_PAIR_TAG, prompt_key)
+
+
+def is_flux2_pair_key(prompt_key: Any) -> bool:
+    return (
+        isinstance(prompt_key, tuple) and len(prompt_key) == 2 and prompt_key[0] == _FLUX2_PAIR_TAG
+    )
+
+
+def flux2_rows_pair_refusal(
+    pipe: Any,
+    width: Any = None,
+    height: Any = None,
+) -> Optional[str]:
+    if (os.environ.get(FLUX2_PAIRS_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return f"{FLUX2_PAIRS_ENV}=0"
+    try:
+        router = _CFG_ROUTERS.get(pipe) if pipe is not None else None
+    except TypeError:
+        return "pipeline cannot be tracked"
+    if router is None:
+        return "CFG-parallel not armed"
+    if router.load_cards != 2:
+        return f"{router.load_cards} cards: pairs are measured on two"
+    tokens = None
+    if width and height:
+        from .diffusion_memory import _DIT_PIXELS_PER_TOKEN
+        tokens = (int(width) // _DIT_PIXELS_PER_TOKEN) * (int(height) // _DIT_PIXELS_PER_TOKEN)
+    return router.rows_pair_refusal(tokens = tokens)
+
+
 def flux3_rows_pair_refusal(pipe: Any) -> Optional[str]:
-    """Why a multi-image FLUX.3 request on this load cannot send its rows to the denoiser two at a time, one image per
-    card at batch 1 (the batch split), or None. One card, the kill switches, per-call activation scaling, a disabled
-    router or no room for the replica: each image keeps its own call (the token split)."""
     if (os.environ.get(FLUX3_ROWS_PAIRS_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         return f"{FLUX3_ROWS_PAIRS_ENV}=0"
     try:
@@ -6235,10 +6183,155 @@ def flux3_rows_pair_refusal(pipe: Any) -> Optional[str]:
     return router.rows_pair_refusal()
 
 
+# "0": one image per call on two cards (the token split).
+ZIMAGE_ROWS_PAIRS_ENV = "UNSLOTH_DIFFUSION_ZIMAGE_ROWS_PAIRS"
+
+
+def zimage_rows_pair_refusal(
+    pipe: Any,
+    width: Any = None,
+    height: Any = None,
+) -> Optional[str]:
+    if (os.environ.get(ZIMAGE_ROWS_PAIRS_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return f"{ZIMAGE_ROWS_PAIRS_ENV}=0"
+    try:
+        router = _CFG_ROUTERS.get(pipe) if pipe is not None else None
+    except TypeError:
+        return "pipeline cannot be tracked"
+    if router is None:
+        return "CFG-parallel not armed"
+    from .diffusion_memory import _DIT_PIXELS_PER_TOKEN
+    from .diffusion_zimage_cfg_split import rows_pair_refusal
+
+    why = rows_pair_refusal(pipe)
+    if why is not None:
+        return why
+    tokens = None
+    if width and height:
+        tokens = (int(width) // _DIT_PIXELS_PER_TOKEN) * (int(height) // _DIT_PIXELS_PER_TOKEN)
+    return router.rows_pair_refusal(own_split = True, tokens = tokens)
+
+
+# "0" restricts the loan back to square 1536 / 2048 canvases.
+FLUX3_SPLIT_TE_LOAN_ASPECT_ENV = "UNSLOTH_FLUX3_SPLIT_TE_LOAN_ASPECT"
+_FLUX3_SPLIT_LOAN_MIN_PIXELS = 1024 * 1024
+
+
+def _flux3_split_loan_canvas_ok(width: Any, height: Any) -> bool:
+    if not isinstance(width, int) or not isinstance(height, int) or width <= 0 or height <= 0:
+        return False
+    raw = (os.environ.get(FLUX3_SPLIT_TE_LOAN_ASPECT_ENV) or "").strip().lower()
+    if raw in ("0", "off", "false", "no"):
+        return height in (1536, 2048) and height == width
+    return width * height > _FLUX3_SPLIT_LOAN_MIN_PIXELS
+
+
+@contextlib.contextmanager
+def flux3_split_room(pipe: Any, steps: int, kwargs: dict):
+    """A large Klein call may borrow the replica card's idle encoder space until this call ends."""
+    if (
+        os.environ.get("UNSLOTH_FLUX3_SPLIT_TE_LOAN", "1") == "0"
+        or steps < 8
+        or not _flux3_split_loan_canvas_ok(kwargs.get("width"), kwargs.get("height"))
+        or kwargs.get("image") is not None
+        or not pipe.is_distilled
+        or getattr(pipe, "_unsloth_cuda_graphs", None)
+        or getattr(pipe, "_unsloth_loras", None)
+    ):
+        yield
+        return
+    router = _CFG_ROUTERS.get(pipe)
+    if router is None or router.replica is None or router._lend_split_room:
+        yield
+        return
+    if router.rows_paired and os.environ.get("UNSLOTH_FLUX3_PAIR_TE_LOAN") != "1":
+        yield
+        return
+
+    from . import diffusion_vae_oom as recovery
+    from .diffusion_sequence_parallel import _card_identity
+    from .diffusion_te_truncate import _find_stack
+
+    card = router.secondary
+    try:
+        t4 = all(_card_identity(dev) == ("Tesla T4", (7, 5)) for dev in (router.primary, card))
+    except Exception:  # noqa: BLE001
+        t4 = False
+    if not t4:
+        yield
+        return
+    session = recovery.DecodeSession(pipe.vae, card, logger = router.logger)
+
+    tried = False
+
+    def lend() -> bool:
+        nonlocal tried
+        if tried:
+            return False
+        tried = True
+        encoder = pipe.text_encoder
+        if encoder is None or recovery._hooked(encoder):
+            return False
+        stack = _find_stack(encoder)
+        if stack is None or len(stack[1]) < 16:
+            return False
+        # About 3 GiB for half the 32 live decoder layers. Leave embeddings and the boundary in place.
+        layers = list(stack[1])[:16]
+        if any(recovery._placement(layer, card) != "plain" for layer in layers):
+            return False
+        host = recovery._host_free_mib()
+        mib = (sum(recovery._nbytes(layer) for layer in layers) + (1 << 20) - 1) >> 20
+        if host is None or host < mib + recovery.HOST_MARGIN_MIB:
+            return False
+        for i, layer in enumerate(layers):
+            change = session._component_change(f"text_encoder.layer.{i}", layer)
+            if not session.apply(lambda layer = layer: recovery._to_host(layer), change):
+                session.restore()
+                return False
+        if router.logger is not None:
+            router.logger.info(
+                "diffusion.multigpu: lent %d MiB of text layers for the Klein split", mib
+            )
+        return True
+
+    router._lend_split_room = lend
+    try:
+        yield
+    finally:
+        router._lend_split_room = None
+        session.restore()
+
+
+@contextlib.contextmanager
+def _flux2_encodes_alone(pipe: Any):
+    """Prompts encoded in one batch round differently: encode each alone so its seed repeats the single render."""
+    encode = getattr(pipe, "encode_prompt", None)
+    if not type(pipe).__name__.startswith("Flux2Klein") or not callable(encode):
+        yield
+        return
+
+    @functools.wraps(encode)
+    def encode_prompt(*args: Any, **kwargs: Any) -> Any:
+        prompts = kwargs.get("prompt")
+        if type(prompts) is not list or len(prompts) < 2 or kwargs.get("prompt_embeds") is not None:
+            return encode(*args, **kwargs)
+        rows = [encode(*args, **{**kwargs, "prompt": prompt}) for prompt in prompts]
+        return tuple(_torch().cat(parts) for parts in zip(*rows))
+
+    had_own = "encode_prompt" in pipe.__dict__
+    pipe.encode_prompt = encode_prompt
+    try:
+        yield
+    finally:
+        if had_own:
+            pipe.encode_prompt = encode
+        else:
+            del pipe.encode_prompt
+
+
 @contextlib.contextmanager
 def flux3_rows_pair_render(pipe: Any, paired: bool):
-    """Around one pipeline call: ``paired`` = its two rows are two single renders (a FLUX.3 pair), so the router splits
-    them one per card from the first step, and runs them one by one on the source if it cannot."""
+    """paired: the call's two rows are two single renders, run one per card or one by one on the source."""
     try:
         router = _CFG_ROUTERS.get(pipe) if (paired and pipe is not None) else None
     except TypeError:
@@ -6248,7 +6341,8 @@ def flux3_rows_pair_render(pipe: Any, paired: bool):
         return
     router.rows_paired = True
     try:
-        yield
+        with _flux2_encodes_alone(pipe):
+            yield
     finally:
         router.rows_paired = False
 
@@ -6258,8 +6352,6 @@ _CFG_DECLINES: "weakref.WeakKeyDictionary[Any, str]" = weakref.WeakKeyDictionary
 
 
 def _cfg_denoiser(pipe: Any) -> Any:
-    """The module CFG-parallel routes: ``pipe.transformer``, else a U-Net (batch split, :class:`UnetCfgParallelRouter`)
-    unless ``UNSLOTH_DIFFUSION_CFG_PARALLEL_UNET=0``."""
     denoiser = getattr(pipe, "transformer", None)
     if denoiser is not None:
         return denoiser
@@ -6293,11 +6385,9 @@ def cfg_parallel_decline(
         return f"{CFG_PARALLEL_ENV}=0"
     from .diffusion_layer_split_plan import is_layer_split
 
-    # A replica is a whole denoiser on one card, which a denoiser cut across cards cannot be.
     if is_layer_split(pipe):
         return "denoiser is split across cards (layer split)"
-    # A replica takes a whole denoiser's worth of another card: automatic placement borrows one only when it is the
-    # same card model and idle at load (install_cfg_parallel keeps only those), or always under force.
+    # Automatic placement borrows only an idle card of the same model, unless forced.
     if selection.automatic and mode != "force" and automatic_cfg_parallel_off():
         return f"automatic GPU placement (select several cards or set {CFG_PARALLEL_ENV}=force)"
     from .diffusion_bg_compile import load_time_enabled as bg_compile_enabled
@@ -6319,10 +6409,8 @@ def cfg_parallel_decline(
     if is_layer_split(denoiser):
         return "denoiser is split across cards (layer split)"
     if getattr(denoiser, "_unsloth_tp2", None) is not None:
-        # its blocks already span both cards (diffusion_tp2): a replica would copy them a second time
         return "denoiser is tensor parallel across cards"
-    # Whole-module / sequential offload page the denoiser per call; a group / streaming plan is fine only when it left
-    # the denoiser itself resident (encoders streamed), which shows as a denoiser without offload hooks.
+    # A group or streaming plan is fine only when it left the denoiser itself resident, without offload hooks.
     if offload_policy in ("model", "sequential"):
         return f"denoiser is offloaded ({offload_policy})"
     hooked = _hooks_present(denoiser)
@@ -6372,10 +6460,7 @@ def install_cfg_parallel(
     offload_policy: str,
     logger: Any = None,
 ) -> Optional[str]:
-    """Arm CFG-parallel on ``pipe.transformer`` (or a U-Net) when a secondary card can hold a replica. The replica is
-    built on the first step that shows two branches, or, for a FLUX.1 / FLUX.2 denoiser, the first step of a render
-    without branches whose batch is even (batch split): a distilled model rendering one image never pays for it.
-    Automatic placement lends one card per load (:func:`automatic_partner`). Returns the decline reason or None."""
+    """Arm CFG-parallel; the replica is built lazily. Returns the decline reason or None."""
     selection = current_selection()
     reason = cfg_parallel_decline(pipe, offload_policy = offload_policy, selection = selection)
     if reason is None:
@@ -6391,7 +6476,7 @@ def install_cfg_parallel(
         ]
         candidates = same if cfg_parallel_mode() != "force" else list(selection.secondaries)
         if cfg_parallel_mode() == "force":
-            # force pairs different card models; a card below the primary must still run the replica's weights
+            # force pairs different card models; a weaker card must still run the replica's weights
             names = tuple(n for n in DENOISER_ATTRS if getattr(pipe, n, None) is denoiser) or (
                 "transformer",
             )
@@ -6406,8 +6491,7 @@ def install_cfg_parallel(
             placed = dict(((_PLACEMENTS.get(pipe) or {}).get("placement") or {}).items())
         except TypeError:
             placed = {}
-        # A card holding only this load's text encoders can take the replica when it fits beside them (they run
-        # before the first step); a card holding the denoiser's other companions (the VAE decodes there) cannot.
+        # Text encoders may share the replica's card; the VAE decode companions may not.
         occupied = {str(d) for n, d in placed.items() if not _replica_shares_component(n)} - {
             str(primary)
         }
@@ -6428,12 +6512,11 @@ def install_cfg_parallel(
                     if settled != probe.util_pct:
                         probes[o] = dataclasses.replace(probe, util_pct = settled)
         if automatic:
-            # nothing else may live on a card Automatic borrows for a replica (busy: memory in use or computing)
             need = replica_need_mib(denoiser)
             beside = {o: beside_encoder_extra_mib(pipe, denoiser, need) for o in own}
             pick, auto_reason = automatic_partner(
                 probes.get(primary.index) or DeviceProbe(primary.index, "", None, None),
-                # a card holding the split's decode components cannot take the replica: never the one Automatic lends
+                # a card holding the split's decode components cannot take the replica
                 [
                     probes[o]
                     for o in selection.secondaries
@@ -6520,7 +6603,8 @@ def install_cfg_parallel(
                 )
                 router.inner = graph
                 router.automatic_idle_only = automatic
-                # this load's own encoders on the replica card: not another process's use at the build's idle check
+                router.load_cards = 1 + len(selection.secondaries)
+                # this load's own encoders must not count as another process's use at the build's idle check
                 router.own_mib = int(own.get(best, 0))
                 router.encoder_card = best in own
                 router.pipe_ref = weakref.ref(pipe) if _weakrefable(pipe) else None
@@ -6565,8 +6649,7 @@ def replica_at_load_enabled() -> bool:
 
 
 def build_token_split_replica_at_load(pipe: Any, logger: Any = None) -> Optional[str]:
-    """Build the router's replica at load when the default request is unguided and clears the token-split floor,
-    instead of inside the first render's second step. None when built, else why not."""
+    """Build the replica at load when the default request would split its tokens, else say why."""
     if not replica_at_load_enabled():
         return f"{REPLICA_AT_LOAD_ENV}=0"
     try:
@@ -6577,10 +6660,25 @@ def build_token_split_replica_at_load(pipe: Any, logger: Any = None) -> Optional
         return "CFG-parallel not armed"
     request = default_request(pipe)
     if request is None or request.guided is not False:
-        # a guided default request builds the replica on its first guided step, as it always has
         why = "the default request is guided or unknown"
     elif not request.tokens or not request.text_tokens:
         why = "the default request's token count is unknown"
+        # Klein's vae_scale_factor is lazy and an edit never builds a missing replica: price _build_replica's canvas.
+        if (
+            request.tokens is None
+            and request.text_tokens is None
+            and type(pipe).__name__ == "Flux3KleinPipeline"
+            and type(pipe.transformer).__name__ == "Flux3Transformer2DModel"
+        ):
+            from .diffusion_memory import _DIT_PIXELS_PER_TOKEN
+            from .diffusion_sequence_parallel import _flux3_text_window
+
+            config = getattr(getattr(pipe, "vae", None), "config", None)
+            channels = getattr(config, "block_out_channels", None)
+            if channels and 2 ** len(channels) == _DIT_PIXELS_PER_TOKEN:
+                why = router.build_at_load(
+                    _replica_tokens(pipe.transformer) + _flux3_text_window(pipe)
+                )
     else:
         why = router.build_at_load(int(request.tokens) + int(request.text_tokens))
     router.stats["replica_at_load"] = why or "built"
@@ -6598,9 +6696,7 @@ def release_sequence_split_replica(
     reason: str,
     logger: Any = None,
 ) -> bool:
-    """A load whose default request is unguided got its replica for token splits only. Once the denoiser is compiled
-    (Auto's deferred profile), no call splits, so free the second card's copy and stop splitting; an even batch still
-    builds one again when it needs it, as without the split. True when a replica was released."""
+    """Once the denoiser is compiled no call splits its tokens: free the replica. True when released."""
     try:
         router = _CFG_ROUTERS.get(pipe) if pipe is not None else None
     except TypeError:
@@ -6631,14 +6727,16 @@ def invalidate_cfg_replica(
     reason: str,
     logger: Any = None,
 ) -> bool:
-    """Drop the CFG-parallel replica of ``pipe`` after its denoiser was mutated in ways the per-step staleness check
-    does not see (attention backend, eager patches, compile); the next guided step rebuilds it from the source. True
-    when a replica was dropped."""
+    """Call after denoiser mutations that the per-step staleness check misses."""
     try:
         router = _CFG_ROUTERS.get(pipe) if pipe is not None else None
     except TypeError:
         return False
-    if router is None or router.replica is None:
+    if router is None:
+        return False
+    # before the replica check: a size that lost has none
+    router.step_trial = card_trial.StepTrial()
+    if router.replica is None:
         return False
     if logger is not None:
         logger.info(
@@ -6654,10 +6752,7 @@ _ADAPTER_SCALE_ATTRS = ("scaling", "_active_adapter", "_disable_adapters")
 
 
 def mirror_cfg_replica_adapter_scales(pipe: Any, logger: Any = None) -> bool:
-    """After a LoRA weight-only change (``set_adapters`` on the same adapter set), copy each adapter layer's scales
-    and active-adapter state onto the CFG-parallel replica instead of dropping it. True when mirrored (the replica now
-    computes what the source does); False when there was nothing to mirror or the layers do not line up, in which case
-    the caller drops the replica as before."""
+    """Mirror LoRA scales after a weight-only change; on False the caller must drop the replica."""
     try:
         router = _CFG_ROUTERS.get(pipe) if pipe is not None else None
     except TypeError:
@@ -6690,14 +6785,19 @@ def mirror_cfg_replica_adapter_scales(pipe: Any, logger: Any = None) -> bool:
                     dict(value) if isinstance(value, dict) else copy.copy(value)
                 )
     try:
-        # the fingerprint covers adapter scales: record the new ones as the replica's, else the next step rebuilds it
+        # the fingerprint covers adapter scales: without this the next step rebuilds the replica
         router.fingerprint = weights_fingerprint(module)
     except Exception:  # noqa: BLE001 - unverifiable: drop the replica as before
         return False
-    # Python-valued scales are guards of a compiled region: both sides may recompile, so they warm one at a time again
+    # Python-valued scales are compile guards: both sides may recompile, so they warm one at a time again
     router.warm_primary.clear()
     router.warm_replica.clear()
     router.stats["adapter_scale_mirrors"] = router.stats.get("adapter_scale_mirrors", 0) + 1
+    try:
+        from .diffusion_int8_lora_columns import refit
+        refit(router.replica)  # its own columns, made for the old strength
+    except Exception:  # noqa: BLE001 - half written: drop the replica
+        return False
     if logger is not None:
         logger.info(
             "diffusion.multigpu: CFG-parallel replica kept; LoRA scales mirrored onto it (%d layers)",
@@ -6707,7 +6807,7 @@ def mirror_cfg_replica_adapter_scales(pipe: Any, logger: Any = None) -> bool:
 
 
 def _router_slot(module: Any, router: Any) -> Any:
-    """``module`` when ``router`` is its forward, the outer layer (static step skip) whose inner it is, else None."""
+    """The object whose forward or inner is the router: the module, a static step skip, or None."""
     slot = module.__dict__.get("forward")
     if slot is router:
         return module
@@ -6724,8 +6824,7 @@ def drop_displaced_cfg_router(
     reason: str,
     logger: Any = None,
 ) -> bool:
-    """Uninstall ``pipe``'s CFG-parallel router when a later layer (the deferred speed profile's graphs) replaced the
-    denoiser's forward and bypasses it, so status reports CFG-parallel as declined rather than armed. True if dropped."""
+    """Uninstall the router when a later layer replaced the denoiser's forward and bypasses it."""
     try:
         router = _CFG_ROUTERS.get(pipe) if pipe is not None else None
     except TypeError:
@@ -6737,7 +6836,7 @@ def drop_displaced_cfg_router(
     if holder is module and module is not None:
         return False
     if holder is not None:
-        # The replica cannot carry a step skip (it holds the source module), so the router could never build one.
+        # The replica cannot carry a step skip, which holds the source module.
         reason = "a static step skip wraps the denoiser"
     uninstall_cfg_parallel(pipe)
     with contextlib.suppress(TypeError):
@@ -6755,12 +6854,11 @@ def end_cfg_render(pipe: Any) -> None:
     if router is not None:
         router.end_render()
         if getattr(router, "fallback_pending", False):
-            # The replica failed at render time: hand the denoiser to the fallback (CFG batching, #16261) between
-            # renders, never inside one. The render that failed finished on the source.
+            # Hand the denoiser to the fallback between renders, never inside one.
             fallback, router.fallback, router.fallback_pending = router.fallback, None, False
             reason = router.disabled_reason
             uninstall_cfg_parallel(pipe)
-            # else status()["multi_gpu"] still reads "cfg_replica" with nothing saying why one card runs
+            # else status()["multi_gpu"] still reads "cfg_replica" with no reason
             with contextlib.suppress(TypeError):
                 _CFG_DECLINES[pipe] = f"disabled at run time: {reason}"
             try:
@@ -6776,10 +6874,7 @@ def end_cfg_render(pipe: Any) -> None:
 
 
 def set_cfg_parallel_fallback(pipe: Any, fallback: Callable[[Any], Optional[str]]) -> bool:
-    """Register the lever that replaces CFG-parallel when its replica fails at render time (CFG batching): called once
-    with the pipeline, after ``uninstall_cfg_parallel``, between renders; returns its decline reason or None when armed.
-    It must not hold the pipeline itself (the router is the value of a weak-keyed map on it, so that would keep a
-    rolled-back load alive). True when a router was armed to carry it."""
+    """fallback(pipe) returns a decline reason or None when armed; it must not hold pipe, or the load stays alive."""
     try:
         router = _CFG_ROUTERS.get(pipe) if pipe is not None else None
     except TypeError:
@@ -6792,7 +6887,7 @@ def set_cfg_parallel_fallback(pipe: Any, fallback: Callable[[Any], Optional[str]
 
 
 def release_cfg_prefix_kv(pipe: Any) -> None:
-    """Drop the replica's prefix-KV copies (and their hold on the primary's tensors) after the last denoise step."""
+    """Drop the replica's prefix-KV copies, which hold the primary's tensors; call after the last denoise step."""
     try:
         router = _CFG_ROUTERS.get(pipe) if pipe is not None else None
     except TypeError:

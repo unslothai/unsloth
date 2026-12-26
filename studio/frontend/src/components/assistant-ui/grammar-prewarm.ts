@@ -14,11 +14,14 @@ export type PrewarmDeps = {
   wait: (callback: () => void, ms: number) => () => void;
   quiet: () => boolean;
   skip: (language: string) => boolean;
+  finished?: () => void;
 };
 
 export const PREWARM_IDLE_TIMEOUT_MS = 2_000;
 export const PREWARM_RETRY_MS = 1_000;
 export const PREWARM_GUARD_MS = 5_000;
+// The appearance gate (tests/studio/_area_matrix.py) waits for this mark before it measures.
+export const PREWARM_DONE_MARK = "unsloth:grammar-prewarm-done";
 
 export const GRAMMAR_SAMPLES: readonly GrammarSample[] = [
   {
@@ -147,6 +150,7 @@ export function createGrammarPrewarm(
     }
     if (sample >= samples.length) {
       done = true;
+      deps.finished?.();
       return;
     }
     if (!deps.quiet()) {

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 Klein on a 16 GB discrete RDNA card (RX 9060 XT, gfx1200), with the planner inputs that load logged."""
-
 from __future__ import annotations
 
 import types
@@ -110,7 +108,7 @@ def test_an_apu_unreadable_card_other_families_and_the_kill_switch_keep_the_flat
     rocm, monkeypatch
 ):
     klein = types.SimpleNamespace(name = "flux.3-klein")
-    assert d._calibrated_activation(types.SimpleNamespace(name = "z-image"), _rocm_target()) is None
+    assert d._calibrated_activation(types.SimpleNamespace(name = "flux.1"), _rocm_target()) is None
     for unified in (True, None):
         monkeypatch.setattr(lsp, "_rocm_card_unified", lambda ordinal, u = unified: u)
         assert d._calibrated_activation(klein, _rocm_target()) is None
@@ -239,7 +237,7 @@ def test_the_native_int8_gate_still_applies(rocm, monkeypatch):
     assert _ask(backend, _plan(BF16_MODEL)) is None
 
 
-# Sizes from the R9700 Qwen-Image-2.1-Turbo load; the flat estimate still streamed this int8 DiT on 16 GB.
+# Sizes from the R9700 Qwen-Image-2.1-Turbo load.
 QWEN_INT8 = dict(
     model_dense_mib = 7_448 + 10_680, companion_dense_mib = 10_680, text_encoder_dense_mib = 9_345
 )
@@ -272,7 +270,7 @@ def test_qwen_int8_on_16gb_rdna_stays_resident_with_the_measured_table(rocm):
     plan = _qwen_plan(act)
     assert plan_keeps_transformer_resident(plan)
     assert plan.stream_text_encoders and plan.vae_tiling
-    # The max tier's 2048^2 denoise does not fit beside the int8 DiT on 16 GB, so it still streams.
+    # The max tier's 2048^2 denoise does not fit beside the int8 DiT on 16 GB.
     assert not plan_keeps_transformer_resident(
         _qwen_plan(dm.calibrated_image_activation("qwen-image-2.1", max_speed = True))
     )
@@ -299,8 +297,7 @@ def _names_in(node, ast):
 
 
 def test_a_declined_auto_rocm_int8_loads_bf16_instead_of_refusing():
-    # AUTO's pick pins int8 like a request: every pinned-precision refusal that spares the Turing AUTO pick must spare
-    # this one too, else a failed int8 build refuses an AUTO load that loaded bf16 before.
+    # Refusals that spare the Turing AUTO pick must spare this one, else a failed int8 build refuses the load.
     ifs, ast = _load_pipeline_tests()
     refusals = [
         n
@@ -327,5 +324,5 @@ def test_auto_rocm_int8_reverts_to_bf16_when_the_loaded_replan_streams():
     assert (
         "native_scheme = None" in body and "plan = bf16_plan" in body and "inplace_decline" in body
     )
-    # the pick stays set so the refusal above still reads this as AUTO's choice
+    # The pick stays set so the refusal still reads this as AUTO's choice.
     assert "rocm_discrete_auto_int8 = None" not in body

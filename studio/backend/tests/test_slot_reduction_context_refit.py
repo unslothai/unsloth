@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Context refit after slot reduction, checked on synthetic plans and slot costs."""
-
 from __future__ import annotations
 
 import re
@@ -26,7 +24,7 @@ MIB = 1024 * 1024
 NATIVE_CTX = 262144
 CARD_MIB = 12 * 1024  # usable 11,919 MiB at the 0.97 pin fraction
 
-# Weights chosen for their reduction band at the current _FIT_MIN_CTX; re-measure if the floor moves.
+# Weights are tuned to _FIT_MIN_CTX reduction bands; re-measure if that floor moves.
 _KEEPS_THREE_MIB = 9_200
 _KEEPS_TWO_MIB = 9_800
 _ASK_STILL_MATTERS_MIB = 9_400
@@ -64,7 +62,6 @@ DENSE = {
     "_context_length": NATIVE_CTX,
 }
 
-# Gemma 3 12B-shaped: five sliding-window layers in six.
 SLIDING_WINDOW = {
     "_architecture": "gemma3",
     "_vocab_size": 262144,
@@ -84,7 +81,7 @@ SLIDING_WINDOW = {
 
 @pytest.fixture(autouse = True)
 def _f16_kv(monkeypatch):
-    # These fixtures price slot reduction at f16; the KV step would buy the context instead.
+    # At f16 KV; the KV step would buy the context instead of reducing slots.
     monkeypatch.setenv("UNSLOTH_KV_STEP", "off")
     monkeypatch.setenv("UNSLOTH_MTP_ROLLBACK_RESERVE", "on")
 
@@ -101,8 +98,7 @@ def _plan(
     gpus = 1,
     slot_scaled_compute = True,
 ):
-    """Return the generated placement plan. ``vram_mib`` may be a per-card sequence.
-    ``slot_scaled_compute`` False prices the compute buffer with the real estimator."""
+    """vram_mib may be per card; slot_scaled_compute False uses the real compute estimator."""
     cards = list(vram_mib) if isinstance(vram_mib, (tuple, list)) else [vram_mib] * gpus
     memory = [(i, mib, mib) for i, mib in enumerate(cards)]
     backend, gguf = _backend(tmp_path, vulkan = False, memory = memory)
@@ -141,8 +137,6 @@ def _plan(
 
 
 class TestTheLaunchedCountOwnsTheContext:
-    """Speculation is off so only slot reduction affects the context."""
-
     @pytest.mark.parametrize(
         "weights_mib,asked,slots,ctx",
         [
@@ -160,20 +154,17 @@ class TestTheLaunchedCountOwnsTheContext:
         "weights_mib,asked,final", [(_KEEPS_THREE_MIB, 4, 3), (_KEEPS_TWO_MIB, 4, 2)]
     )
     def test_reducing_to_a_count_matches_starting_at_it(self, tmp_path, weights_mib, asked, final):
-        """A reduced plan matches one started at its final slot count."""
         reduced = _plan(tmp_path, weights_mib = weights_mib, n_parallel = asked, spec = "off")
         direct = _plan(tmp_path, weights_mib = weights_mib, n_parallel = final, spec = "off")
         assert reduced["slots"] == direct["slots"] == final
         assert (reduced["ctx"], reduced["ceiling"]) == (direct["ctx"], direct["ceiling"])
 
     def test_the_published_ceiling_is_not_the_fit_floor_anchor(self, tmp_path):
-        """The published ceiling must follow the final slot count, not equal the _FIT_MIN_CTX anchor."""
         got = _plan(tmp_path, weights_mib = _KEEPS_TWO_MIB, n_parallel = 4, spec = "off")
         assert got["ceiling"] == 14_080
         assert got["ceiling"] != llama_cpp._FIT_MIN_CTX
 
     def test_a_layer_split_across_two_cards_re_fits_the_same_way(self, tmp_path):
-        """The same invariant holds for a two-card layer split."""
         reduced = _plan(
             tmp_path, weights_mib = 13_800, n_parallel = 4, spec = "off", vram_mib = 8_704, gpus = 2
         )
@@ -186,8 +177,6 @@ class TestTheLaunchedCountOwnsTheContext:
 
 
 class TestTheRealEstimatorStillReduces:
-    """Real pricing reduces slots for hybrid state costs and keeps slots on dense models."""
-
     @pytest.mark.parametrize("weights_mib,slots,ctx", [(10_400, 3, 9_472), (10_500, 2, 10_240)])
     def test_a_hybrid_load_reduces_and_re_fits(self, tmp_path, weights_mib, slots, ctx):
         got = _plan(
@@ -204,7 +193,6 @@ class TestTheRealEstimatorStillReduces:
         assert (direct["slots"], direct["ctx"]) == (slots, ctx)
 
     def test_a_sliding_window_split_reprices_its_masks_per_candidate(self, tmp_path):
-        """Sliding-window masks scale with slots, so each candidate prices its own count."""
         plans = [
             _plan(
                 tmp_path,
@@ -236,7 +224,7 @@ class TestTheRealEstimatorStillReduces:
 
 
 class TestTheRefitStaysOnTheCardsTheReductionChose:
-    """The refit keeps the reduction's cards; the 1.25 GiB card is only for a longer context."""
+    """The 1.25 GiB card is used only for a longer context."""
 
     def test_the_refit_does_not_pull_in_another_card(self, tmp_path):
         got = _plan(
@@ -256,7 +244,6 @@ class TestTheRefitStaysOnTheCardsTheReductionChose:
         assert (reduced["ctx"], reduced["ceiling"]) == (direct["ctx"], direct["ceiling"])
 
     def test_the_ceiling_still_counts_the_card_the_launch_left_out(self, tmp_path):
-        """The ceiling keeps measuring across both cards, not just the launched one."""
         mixed = _plan(
             tmp_path, weights_mib = _KEEPS_TWO_MIB, n_parallel = 4, spec = "off", vram_mib = MIXED_CARDS
         )
@@ -266,8 +253,6 @@ class TestTheRefitStaysOnTheCardsTheReductionChose:
 
 
 class TestAutoSpeculationStillDecidesBeforeTheReduction:
-    """Pin the existing behavior where Auto admits MTP before slot reduction."""
-
     def test_a_direct_one_slot_request_drops_the_drafter_and_keeps_context(self, tmp_path):
         got = _plan(tmp_path, weights_mib = 10_200, n_parallel = 1, spec = "auto")
         assert (got["slots"], got["ctx"], got["spec"]) == (1, 18_944, "ngram-mod")
@@ -279,7 +264,6 @@ class TestAutoSpeculationStillDecidesBeforeTheReduction:
         assert got["ctx"] == 9_984
 
     def test_the_gap_narrows_and_never_widens(self, tmp_path):
-        """The refit narrows the pre-existing gap."""
         direct = _plan(tmp_path, weights_mib = 10_200, n_parallel = 1, spec = "auto")
         reduced = _plan(tmp_path, weights_mib = 10_200, n_parallel = 4, spec = "auto")
         assert reduced["ctx"] <= direct["ctx"]
@@ -288,27 +272,22 @@ class TestAutoSpeculationStillDecidesBeforeTheReduction:
 
 class TestWhatMustNotMove:
     def test_an_explicit_context_is_still_honored_verbatim(self, tmp_path):
-        """An explicit context remains unchanged after slot reduction."""
         got = _plan(tmp_path, weights_mib = 8_400, n_parallel = 4, spec = "off", n_ctx = 32768)
         assert (got["ctx"], got["slots"], got["fit"]) == (32768, 2, "off")
         assert got["ceiling"] == 36_096
         assert "does not fit in this GPU" not in got["warning"]
 
     def test_an_explicit_context_that_forces_offload_is_unchanged(self, tmp_path):
-        """An explicit context that requires offload is unchanged."""
         got = _plan(tmp_path, weights_mib = 10_200, n_parallel = 4, spec = "off", n_ctx = 32768)
         assert (got["ctx"], got["slots"], got["fit"]) == (32768, 4, "on")
-        # The ceiling is the offload fallback, tracking _AUTO_OFFLOAD_CTX.
         assert got["ceiling"] == min(llama_cpp._AUTO_OFFLOAD_CTX, NATIVE_CTX)
         assert got["ceiling"] < got["ctx"], "the sheet must still warn above the safe zone"
 
     def test_a_count_that_needs_no_reduction_is_untouched(self, tmp_path):
-        """A plan that needs no slot reduction is unchanged."""
         got = _plan(tmp_path, weights_mib = 6_000, n_parallel = 4, spec = "off")
         assert (got["slots"], got["fit"], got["ctx"]) == (4, "off", 51_456)
 
     def test_weights_that_fit_nowhere_still_offload(self, tmp_path):
-        """Oversized weights offload at the Auto offload context, read rather than hardcoded."""
         got = _plan(tmp_path, weights_mib = 11_400, n_parallel = 4, spec = "off")
         offload_ctx = min(llama_cpp._AUTO_OFFLOAD_CTX, NATIVE_CTX)
         assert (got["fit"], got["ctx"], got["ceiling"]) == ("on", offload_ctx, offload_ctx)
@@ -323,19 +302,17 @@ class TestWhatMustNotMove:
         ],
     )
     def test_a_dense_target_gains_only_its_compute_buffer(self, tmp_path, weights_mib, slots, ctx):
-        """Dense models also recover slot-scaled compute-buffer capacity."""
         got = _plan(tmp_path, weights_mib = weights_mib, n_parallel = 4, spec = "off", metadata = DENSE)
         assert (got["slots"], got["ctx"]) == (slots, ctx)
 
 
-# Multiples of the fit floor: _AUTO_OFFLOAD_CTX never sits below _FIT_MIN_CTX.
+# _AUTO_OFFLOAD_CTX never sits below _FIT_MIN_CTX.
 _OFFLOAD_SWEEP = [llama_cpp._FIT_MIN_CTX * step for step in (1, 2, 4, 8)]
 
 
 class TestTheReductionIsPricedAtTheFitFloor:
-    """Price the slot search at _FIT_MIN_CTX, not _AUTO_OFFLOAD_CTX: a higher probe fails all-or-nothing."""
+    """Price the slot search at _FIT_MIN_CTX: a higher probe fails all-or-nothing."""
 
-    # Rows a reduction rescues from offload (--fit on there means a ~3x decode collapse).
     RESCUED = [
         (10_200, HYBRID),
         (10_400, HYBRID),
@@ -349,7 +326,6 @@ class TestTheReductionIsPricedAtTheFitFloor:
     def test_moving_the_offload_fallback_does_not_move_the_placement(
         self, tmp_path, monkeypatch, offload_ctx
     ):
-        """Across a sweep of the offload constant, slots, residency, context and devices must not move."""
         monkeypatch.setattr(llama_cpp, "_AUTO_OFFLOAD_CTX", offload_ctx)
         got = _plan(tmp_path, weights_mib = _KEEPS_TWO_MIB, n_parallel = 4, spec = "off")
         assert (got["slots"], got["fit"], got["ctx"], got["devices"]) == (2, "off", 14_080, "0")
@@ -365,12 +341,10 @@ class TestTheReductionIsPricedAtTheFitFloor:
         assert got["slots"] < 4
 
     def test_weights_past_the_band_still_offload(self, tmp_path):
-        """Past-band weights must offload, so rescued rows cannot pass for the wrong reason."""
         got = _plan(tmp_path, weights_mib = 11_400, n_parallel = 4, spec = "off")
         assert (got["fit"], got["slots"]) == ("on", 4)
 
     def test_asking_for_more_slots_never_returns_fewer(self, tmp_path):
-        """Monotone in the ask. At head, asking for 2 got 2 and asking for 3 got 1."""
         finals = [
             _plan(tmp_path, weights_mib = _ASK_STILL_MATTERS_MIB, n_parallel = n, spec = "off")["slots"]
             for n in (1, 2, 3, 4, 6, 8)
@@ -381,7 +355,6 @@ class TestTheReductionIsPricedAtTheFitFloor:
 
 class TestTheSearchPredicate:
     def test_include_requested_answers_for_the_count_itself(self):
-        """The helper can test the requested slot count itself."""
         from core.inference.llama_cpp import LlamaCppBackend
 
         backend = LlamaCppBackend.__new__(LlamaCppBackend)
@@ -412,7 +385,6 @@ class TestTheSearchPredicate:
 
 class TestTheLoggedReserveFollowsTheLaunch:
     def test_identical_launches_log_the_same_reserve(self, tmp_path, monkeypatch):
-        """Equivalent final plans log the same final-slot MTP reserve."""
         from core.inference.llama_cpp import logger as planner_logger
 
         lines: list[str] = []
@@ -427,7 +399,7 @@ class TestTheLoggedReserveFollowsTheLaunch:
         monkeypatch.setattr("core.inference.llama_cpp.logger", _Recorder())
         assert planner_logger is not None
 
-        # Asks that converge on one plan at this floor; 2 fits outright at _FIT_MIN_CTX 8192.
+        # These asks converge on one plan; asking 2 fits outright at the fit floor.
         seen = []
         for asked in (4, 6, 8):
             lines.clear()
@@ -446,8 +418,6 @@ NO_NATIVE_CTX = {**DENSE, "_context_length": None}
 
 
 class TestAGgufWithNoNativeContext:
-    """Cover slot reduction when native-context metadata is absent."""
-
     @pytest.mark.parametrize(
         "vram_mib,weights_mib,asked",
         [
@@ -458,7 +428,6 @@ class TestAGgufWithNoNativeContext:
     def test_the_reduction_still_pins_without_a_native_context(
         self, tmp_path, vram_mib, weights_mib, asked
     ):
-        """With no native context, the reduction pins to _FIT_MIN_CTX; slot count is free."""
         got = _plan(
             tmp_path,
             weights_mib = weights_mib,
@@ -473,7 +442,6 @@ class TestAGgufWithNoNativeContext:
         ), f"the reduction did not fire: asked for {asked}, kept {got['slots']}"
 
     def test_no_planner_exception_is_swallowed(self, tmp_path, monkeypatch):
-        """The broad placement handler must not hide a planner failure."""
         warnings: list[str] = []
 
         class _Recorder:

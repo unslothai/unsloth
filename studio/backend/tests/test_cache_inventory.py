@@ -59,6 +59,7 @@ def isolated_caches(tmp_path, monkeypatch):
         ("CUDA_CACHE_PATH", "cuda"),
         ("NUMBA_CACHE_DIR", "numba"),
         ("VLLM_CACHE_ROOT", "vllm"),
+        ("UNSLOTH_FP8_CACHE_DIR", "fp8"),
         ("npm_config_cache", "npm"),
         ("BUN_INSTALL_CACHE_DIR", "bun"),
     ):
@@ -98,6 +99,23 @@ def test_hardlinked_blobs_are_counted_once(tmp_path, isolated_caches):
     os.link(blob, root / "snapshots" / "model.bin")
     entry = describe_cache(definition_for("uv"))
     assert entry["size_bytes"] == 500
+
+
+def test_fp8_copies_are_listed_and_cleared_except_those_in_use(tmp_path, isolated_caches):
+    copies = cache_inventory._fp8_copies()
+    root = cache_inventory._fp8_copy_dirs()[0]
+    assert root.parent == tmp_path / "fp8"
+    used, idle = root / "m-fp8-row-1", root / "n-fp8-row-2"
+    for folder in (used, idle):
+        _write(folder / "pytorch_model.bin", "w" * 100)
+    entry = describe_cache(definition_for("unsloth_fp8"))
+    assert entry["size_bytes"] == 200 and entry["purgeable"] is True and entry["group"] == "models"
+    assert copies.hold(str(used))
+    result = cache_inventory.purge_cache("unsloth_fp8")
+    assert used.is_dir() and not idle.exists()
+    assert result["freed_bytes"] == 100 and used.name in result["errors"][0]
+    copies._HELD.pop(str(used)).close()
+    assert cache_inventory.purge_cache("unsloth_fp8")["errors"] == [] and not used.exists()
 
 
 def test_an_absent_cache_reports_no_paths(tmp_path, isolated_caches):
@@ -1460,6 +1478,29 @@ def test_moving_the_models_folder_forgets_the_old_roots_sizes(
     assert module._described(definition, refresh = False)["size_bytes"] == 7
 
 
+def test_moving_the_models_folder_into_a_cache_blocks_its_clear_at_once(
+    tmp_path, monkeypatch, isolated_caches
+):
+    from utils import cache_inventory as module
+    from utils import hf_cache_settings
+
+    uv = tmp_path / "uv-cache"
+    _write(uv / "wheel", "w" * 40)
+    monkeypatch.setenv("UV_CACHE_DIR", str(uv))
+    monkeypatch.setattr(module, "_probed_cache_dirs", {"pip": None, "npm": None})
+    monkeypatch.setattr(module, "_size_cache", {})
+    homes = [tmp_path / "models"]
+    monkeypatch.setattr(module, "_hf_homes", lambda: list(homes))
+
+    def uv_row(**kwargs):
+        return next(row for row in module.cache_inventory(**kwargs)["caches"] if row["key"] == "uv")
+
+    assert uv_row()["purgeable"] is True
+    homes.append(uv / "models")
+    hf_cache_settings._invalidate_cache_views()
+    assert uv_row(refresh = True, group = "models")["purgeable"] is False
+
+
 def test_setting_the_cache_home_invalidates_the_inventory(monkeypatch):
     import hub.utils.hf_cache_state as hf_cache_state
     import hub.utils.inventory_scan as inventory_scan
@@ -1591,9 +1632,9 @@ def test_a_whole_hub_clear_waits_for_a_draining_image_load(monkeypatch):
         loading_repo_ids = tuple,
         draining_repo_ids = lambda: ("black-forest-labs/FLUX.2-klein-4B",),
     )
-    router = types.ModuleType("core.inference.diffusion_engine_router")
-    router.get_active_diffusion_engine = lambda: draining
-    monkeypatch.setitem(sys.modules, "core.inference.diffusion_engine_router", router)
+    from core.inference import media_keepwarm
+
+    monkeypatch.setitem(media_keepwarm._ENGINES, media_keepwarm.DIFFUSION, lambda: draining)
 
     assert any_model_load_blocks_cache_clear() == (
         "An Images model load is still unwinding; wait for it to finish"

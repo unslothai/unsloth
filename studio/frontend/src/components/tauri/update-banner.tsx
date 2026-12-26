@@ -3,12 +3,10 @@
 
 import { Button } from "@/components/ui/button";
 import { ReleaseNotesPanel } from "@/components/update/release-notes-panel";
-import { useNotificationGate } from "@/hooks/use-notification-frequency";
 import type {
   DesktopUpdatePolicyMode,
   RetainedUpdateFailure,
   UpdateInfo,
-  UpdateStatus,
 } from "@/hooks/use-tauri-update";
 import type { CopySupportDiagnosticsResult } from "@/lib/tauri-diagnostics";
 import { cn } from "@/lib/utils";
@@ -19,7 +17,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { useState } from "react";
 
 interface UpdateBannerProps {
-  status: UpdateStatus;
+  open: boolean;
   info: UpdateInfo | null;
   dismissed: boolean;
   lastFailure: RetainedUpdateFailure | null;
@@ -45,7 +43,7 @@ function formatVersion(version: string | null | undefined): string {
 }
 
 export function UpdateBanner({
-  status,
+  open,
   info,
   dismissed,
   lastFailure,
@@ -65,13 +63,6 @@ export function UpdateBanner({
   // Version whose notes are expanded; a new offer collapses the panel.
   const [notesVersion, setNotesVersion] = useState<string | null>(null);
   const showFailure = Boolean(lastFailure) && !dismissed;
-  const showAvailable = status === "available" && !dismissed && !showFailure;
-  // Failures always show; only the offer follows the notification frequency.
-  const offerOpen = useNotificationGate(
-    "unsloth",
-    showAvailable && Boolean(info),
-  );
-  const show = showFailure || offerOpen;
   const isManualLinuxPackage = updatePolicyMode === "manual_linux_package";
   const isExternalServer = externalServerPort !== null;
   const installDisabled = isManualLinuxPackage && manualReleaseUrl === null;
@@ -105,7 +96,7 @@ export function UpdateBanner({
 
   return (
     <AnimatePresence>
-      {show && (
+      {open && (
         <motion.div
           initial={{ opacity: 0, y: 12, scale: 0.96 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}

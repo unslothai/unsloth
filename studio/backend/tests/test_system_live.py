@@ -4,6 +4,10 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
+
+import psutil
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -154,6 +158,56 @@ def test_route_retakes_the_baseline_after_a_long_gap(client, monkeypatch):
     assert client.get("/api/system/live").json()["interval_s"] == pytest.approx(1.0)
 
 
+@pytest.fixture
+def grandchild():
+    """This process with a child and a grandchild; yields both pids."""
+    # The grandchild prints its own pid: macOS renames a Python process moments after it starts.
+    code = (
+        "import subprocess, sys; "
+        "subprocess.call([sys.executable, '-c', 'import os; print(os.getpid(), flush = True); input()'])"
+    )
+    child = subprocess.Popen(
+        [sys.executable, "-c", code], stdin = subprocess.PIPE, stdout = subprocess.PIPE, text = True
+    )
+    try:
+        yield child.pid, int(child.stdout.readline())
+    finally:
+        child.communicate("\n\n", timeout = 30)
+
+
+def _tree_rows():
+    rows, started_at = system_live._read_processes(psutil)
+    assert started_at == psutil.Process().create_time()
+    return [(row.pid, row.name) for row in rows]
+
+
+def test_process_rows_match_psutils_own_walk(monkeypatch, grandchild):
+    rows = _tree_rows()
+    monkeypatch.setattr(system_live, "linux_descendant_pids", lambda pid: None)
+    walked = _tree_rows()
+    assert rows[0] == walked[0] and rows[0][1] == "Unsloth Studio"
+    assert set(rows) == set(walked) and len(rows) == len(walked)
+    assert set(grandchild) <= {pid for pid, _ in rows}
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason = "the kernel lists children on Linux"
+)
+def test_a_tick_does_not_read_every_process_on_linux(monkeypatch, grandchild):
+    def _scan(*args, **kwargs):
+        raise AssertionError("read every process on the host")
+
+    monkeypatch.setattr(psutil.Process, "children", _scan)
+    assert set(grandchild) <= {pid for pid, _ in _tree_rows()}
+
+
+def test_a_child_that_exits_during_the_walk_is_left_out(monkeypatch):
+    gone = subprocess.Popen([sys.executable, "-c", ""])
+    gone.wait()
+    monkeypatch.setattr(system_live, "linux_descendant_pids", lambda pid: [gone.pid])
+    assert [name for _, name in _tree_rows()] == ["Unsloth Studio"]
+
+
 def test_route_requires_auth():
     app = FastAPI()
     app.include_router(system_live.router, prefix = "/api/system")
@@ -180,6 +234,36 @@ def test_running_stream_reports_a_live_rate_until_it_finishes(monkeypatch):
     monitor.finish(entry_id)
     assert monitor.get(entry_id)["live_tok_per_sec"] is None
     assert monitor.get(entry_id)["live_completion_tokens"] is None
+
+
+def test_engine_rate_replaces_the_delta_count_across_tool_rounds(monkeypatch):
+    clock = {"now": 100.0}
+    monkeypatch.setattr(api_monitor_module.time, "monotonic", lambda: clock["now"])
+    monitor = ApiMonitor()
+    entry_id = monitor.start(endpoint = "/v1/chat/completions", method = "POST", model = "m", prompt = "hi")
+
+    for step in range(10):
+        monitor.append_reply(entry_id, "b")
+        clock["now"] += 0.1
+        monitor.set_perf(entry_id, tok_per_sec = 120.0, decode_ms = (step + 1) * 100.0)
+    assert monitor.get(entry_id)["live_tok_per_sec"] == pytest.approx(120.0)
+
+    clock["now"] += 5.0
+    monitor.set_prompt_progress(entry_id, total = 500, processed = 100, cached = 0, time_ms = 50)
+    monitor.set_perf(entry_id, tok_per_sec = 0.0, decode_ms = 0.0)
+    assert monitor.get(entry_id)["live_tok_per_sec"] is None
+
+    monitor.append_reply(entry_id, "c")
+    clock["now"] += 0.1
+    monitor.set_perf(entry_id, tok_per_sec = 900.0, decode_ms = 10.0)
+    assert monitor.get(entry_id)["live_tok_per_sec"] is None
+    monitor.set_perf(entry_id, tok_per_sec = 115.0, decode_ms = 400.0)
+    assert monitor.get(entry_id)["live_tok_per_sec"] == pytest.approx(115.0)
+
+    monitor.finish(entry_id)
+    snapshot = monitor.get(entry_id)
+    assert snapshot["live_tok_per_sec"] is None
+    assert snapshot["tok_per_sec"] == pytest.approx(115.0)
 
 
 def test_reasoning_deltas_count_toward_the_live_rate(monkeypatch):

@@ -1,15 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-process: transport failure (not HTTP) makes cached Hub calls use fallback for TTL_SECONDS"""
-
 from __future__ import annotations
 
 import threading
 import time
 from typing import Any, Optional
 
-# Matches the prequant freshness memo.
 TTL_SECONDS = 300.0
 METADATA_TIMEOUT_SECONDS = 10.0
 
@@ -18,21 +15,34 @@ _lock = threading.Lock()
 
 
 class HubUnreachableError(ConnectionError):
-    """A ``ConnectionError`` so existing transport-failure handling takes it unchanged."""
+    """Subclassed so transport-failure handling catches it."""
+
+
+def httpx_modules() -> tuple:
+    """huggingface_hub 1.x raises httpx errors, 2.x raises httpx2 errors."""
+    found = []
+    try:
+        import httpx
+        found.append(httpx)
+    except ImportError:
+        pass
+    try:
+        import httpx2
+        found.append(httpx2)
+    except ImportError:
+        pass
+    return tuple(found)
 
 
 def connection_failed(exc: BaseException) -> bool:
     """Not proxy errors: huggingface_hub raises those instead of falling back to the cache."""
     if isinstance(exc, HubUnreachableError):
         return True
-    try:
-        import httpx
+    for httpx in httpx_modules():
         if isinstance(exc, httpx.ProxyError):
             return False
         if isinstance(exc, (httpx.ConnectError, httpx.TimeoutException)):
             return True
-    except ImportError:
-        pass
     try:
         import requests
         if isinstance(exc, requests.exceptions.ProxyError):
@@ -50,22 +60,14 @@ def _status(exc: BaseException) -> Optional[int]:
 
 
 def hub_unanswered(exc: BaseException) -> bool:
-    """The Hub said nothing about the repo: no connection, a timeout, offline mode, a rate limit (429) or a server
-    error (5xx). A fully cached copy is as good as its answer then; 401 / 403 / 404 are real answers and stay fatal."""
+    """No usable Hub answer (includes 429 and 5xx); 401 / 403 / 404 are real answers and stay fatal."""
     if connection_failed(exc):
         return True
-    try:
-        import httpx
-
-        # A connection dropped mid-request (reset, TLS read / write, early close): no answer either. Not ProxyError.
+    for httpx in httpx_modules():
         if isinstance(exc, (httpx.NetworkError, httpx.RemoteProtocolError)):
             return True
-    except ImportError:
-        pass
     try:
         import requests
-
-        # huggingface_hub 0.x: the body dropped mid-response.
         if isinstance(exc, requests.exceptions.ChunkedEncodingError):
             return True
     except ImportError:
@@ -89,10 +91,7 @@ def endpoint() -> str:
 
 
 def offline_mode() -> bool:
-    """The user asked for offline mode (HF_HUB_OFFLINE or TRANSFORMERS_OFFLINE): nothing may ask the Hub, so a media
-    load reads only the cache, as a ``local_files_only`` one does. Another thread's short force_hf_offline window
-    does not count: the load would stay cache-only for its whole run and could not fetch a missing file. Never
-    raises."""
+    """A temporary force_hf_offline window does not count: the load could not fetch a missing file."""
     try:
         from utils.utils import force_hf_offline_active, hf_user_offline
         if hf_user_offline():
@@ -119,7 +118,7 @@ def note_hub_failure(exc: BaseException, at: Optional[str] = None) -> bool:
     if not connection_failed(exc):
         return False
     if isinstance(exc, HubUnreachableError):
-        return True  # a skipped call: the verdict that caused it stays dated at the real failure
+        return True  # A skipped call must not refresh the failure time.
     key = endpoint() if at is None else at
     with _lock:
         _UNREACHABLE[key] = time.monotonic()
@@ -143,14 +142,13 @@ def model_info(
     skip_when_unreachable: bool = True,
     **kwargs: Any,
 ) -> Any:
-    """``skip_when_unreachable=False`` is for an answer that decides WHAT loads: always asked, only bounded."""
+    """Pass skip_when_unreachable=False when the answer decides what loads."""
     at = endpoint()
     if skip_when_unreachable and hub_unreachable(at):
         raise HubUnreachableError(
             f"{at or 'the Hub'} did not connect within the last {int(TTL_SECONDS)} s"
         )
     if _is_hf_api(api):
-        # Duck-typed clients (test doubles) may not take ``timeout``.
         kwargs.setdefault("timeout", METADATA_TIMEOUT_SECONDS)
     try:
         info = api.model_info(repo_id, **kwargs)
@@ -164,7 +162,6 @@ def model_info(
 
 def _is_hf_api(api: Any) -> bool:
     try:
-        # Defining module: tests may swap the package attribute for a double.
         from huggingface_hub.hf_api import HfApi
         return isinstance(api, HfApi)
     except Exception:  # noqa: BLE001

@@ -9,21 +9,23 @@ export function queuedJobs(jobs: readonly ImageQueueJob[]): ImageQueueJob[] {
   return jobs.filter((job) => job.status === "queued");
 }
 
-export function runningJob(jobs: readonly ImageQueueJob[]): ImageQueueJob | null {
-  return jobs.find((job) => job.status === "running") ?? null;
+export function runningJobs(jobs: readonly ImageQueueJob[]): ImageQueueJob[] {
+  return jobs.filter((job) => job.status === "running");
 }
 
-/** Whether the queue still has work, so the page keeps polling and Generate keeps lining up behind it. */
+export function runningJob(jobs: readonly ImageQueueJob[]): ImageQueueJob | null {
+  return runningJobs(jobs)[0] ?? null;
+}
+
 export function queueBusy(jobs: readonly ImageQueueJob[]): boolean {
   return jobs.some((job) => job.status === "queued" || job.status === "running");
 }
 
-/** A pick made during a run releases the stage only once the page knows nothing runs or waits. */
 export function pickReleased(run: { statusKnown: boolean; generating: boolean; queueBusy: boolean }): boolean {
   return run.statusKnown && !run.generating && !run.queueBusy;
 }
 
-/** Jobs finished since the last poll, even if queued in between; null prev (reload) gives none. */
+/** Includes jobs queued between polls; a null prev (reload) gives none. */
 export function newlyFinished(
   prev: readonly ImageQueueJob[] | null,
   next: readonly ImageQueueJob[],

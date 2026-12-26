@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""One gloo rank for test_ddp_find_unused_default.py: full finetune of a tiny Llava on text-only
-batches with non-reentrant gradient checkpointing, through transformers' Trainer on CPU."""
 
 import importlib.util
 import os

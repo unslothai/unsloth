@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cached image model: show both missing asset stages, then cancel/retry/complete.
-
-Runs the real picker, staging hook, and download panel with deterministic API
-responses. No model download or GPU. PW_EXPECT=before records the missing row;
-otherwise asserts parity. Use BASE_URL and PW_ART_DIR for isolated comparisons.
-"""
+"""PW_EXPECT=before records the missing row; otherwise asserts parity."""
 
 import json
 import os
@@ -24,7 +19,7 @@ from playwright_image_model_footprint import (
     _api_payload,
     _json,
 )
-from playwright_image_download_cancel_retry import _open_quant
+from playwright_image_download_cancel_retry import _confirm_download, _open_quant
 
 ENCODER = "unsloth/FLUX.2-klein-4B-FP8"
 DECODER = "unsloth/FLUX.2-klein-4B"
@@ -157,6 +152,8 @@ def main():
             page.goto(BASE_URL + "/images", wait_until = "domcontentloaded")
             expect(page.locator(".hub-download-panel")).to_have_count(0)
             _open_quant(page, navigate = False)
+            if not before:
+                _confirm_download(page)
             wait_for(lambda: state["starts"] == [ENCODER])
             panel = page.locator(".hub-download-panel")
             expect(panel).to_be_visible()
@@ -185,6 +182,8 @@ def main():
             expect(panel).not_to_contain_text(DECODER + " ·")
             assert state["loads"] == 0
             _open_quant(page, navigate = False)
+            if not before:
+                _confirm_download(page)
             wait_for(lambda: state["starts"] == [ENCODER, ENCODER])
             expect(panel.locator("li")).to_have_count(expected_rows)
             state["released"].append(ENCODER)

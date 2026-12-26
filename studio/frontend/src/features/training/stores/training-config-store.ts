@@ -23,6 +23,8 @@ import {
 import type { BackendModelConfig, DecisionCheckpoint } from "../api/models-api";
 import { cacheReferenceMatchesSelection } from "../lib/cache-reference";
 import { drafterStateFrom } from "../lib/drafter-config";
+import { grpoConfigFrom } from "../lib/grpo-config";
+import { preferenceConfigFrom } from "../lib/preference-config";
 import {
   createDatasetCacheUsabilityIdentity,
   datasetCacheUsabilityIdentitiesEqual,
@@ -130,8 +132,7 @@ function modelDefaultsRequestKeysEqual(
 }
 
 let _trainOnCompletionsManuallySet = false;
-// Model whose completions value the user set (toggle or import); CPT entry captures it even while
-// defaults are pending.
+// Model whose completions value the user set; CPT entry captures it while defaults are pending.
 let _trainOnCompletionsExplicitModel: string | null = null;
 
 let _trainingMethodEditGeneration = 0;
@@ -225,8 +226,6 @@ function resolveDecisionSubfolder(
   return preferred.subfolder;
 }
 
-// streamingCompatiblePatch can silently flip streaming-coupled fields, so toast when it does,
-// matching setDatasetStreaming's "tell the user what changed" behavior.
 function notifyStreamingCompat(patch: Partial<TrainingConfigState>): void {
   if (patch.datasetStreaming === false) {
     toast.info(
@@ -419,13 +418,10 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             }
 
             if (modelDetails.is_lora) {
-              // LoRA / CPT can continue from a saved adapter; full finetune and decision
-              // adapters cannot (#13140).
               const canContinue =
                 isAdapterMethod(get().trainingMethod) &&
                 !modelDetails.is_decision;
-              // Keep the modality the backend reported even when refusing, so switching the
-              // method afterwards still validates the adapter as what it is.
+              // Keep the reported modality even when refusing, so a method switch still validates the adapter.
               set({
                 ...(!canContinue && shouldApplyTrainingDefaults
                   ? {
@@ -628,9 +624,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                 : {}),
             };
 
-            // Fill a copied CPT run's missing history, but preserve values captured by
-            // any method transition the user made while this request was pending.
-            // A switch from Full or CPT to LoRA/QLoRA made before this response used the generic rate: give it the recipe's.
+            // A switch from Full/CPT to LoRA/QLoRA while this request was pending used the generic rate: use the recipe's.
             const { trainingMethodProvenance: liveProvenance } = get();
             const lateAdapterLearningRate =
               options?.fillMethodProvenance &&
@@ -760,6 +754,11 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                     quant: modelDetails.training_gguf_quant ?? null,
                   }
                 : null,
+              modelLoadRepos: {
+                model: modelName,
+                in4Bit: modelDetails.load_repo_4bit ?? null,
+                in16Bit: modelDetails.load_repo_16bit ?? null,
+              },
             });
             if (restoreStreaming) {
               trainingDatasetCacheRejections.reset(get().dataset);
@@ -1712,6 +1711,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           _loraParamEditGenerations.loraVariant += 1;
           setUserEdit({ loraVariant });
         },
+        setLoraPlusRatio: (loraPlusRatio) => setUserEdit({ loraPlusRatio }),
         setBatchSize: (batchSize) => setUserEdit({ batchSize }),
         setGradientAccumulation: (gradientAccumulation) =>
           setUserEdit({ gradientAccumulation }),
@@ -1757,6 +1757,12 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           setUserEdit({ drafterLearningRate }),
         setDrafterDraftSteps: (drafterDraftSteps) =>
           setUserEdit({ drafterDraftSteps }),
+        setGrpo: (patch) =>
+          setUserEdit((state) => ({ grpo: { ...state.grpo, ...patch } })),
+        setPreference: (patch) =>
+          setUserEdit((state) => ({
+            preference: { ...state.preference, ...patch },
+          })),
         setDrafterCapability: (drafterCapability) =>
           set({ drafterCapability }),
         setPacking: (packing) => setUserEdit((state) => ({
@@ -1792,6 +1798,12 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                   fullFinetuningPrecision: "default",
                 },
           ),
+        setQatDistill: (qatDistill) =>
+          setUserEdit({
+            qatDistill: Number.isFinite(qatDistill)
+              ? Math.min(1, Math.max(0, qatDistill))
+              : 0,
+          }),
         setFullFinetuningPrecision: (fullFinetuningPrecision) =>
           setUserEdit(
             fullFinetuningPrecision === "default"
@@ -1912,6 +1924,11 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             "early_stopping_patience",
           );
           const importsDrafter = Object.hasOwn(config.training ?? {}, "drafter");
+          const importsGrpo = Object.hasOwn(config.training ?? {}, "grpo");
+          const importsPreference = Object.hasOwn(
+            config.training ?? {},
+            "preference",
+          );
           setUserEdit((state) => {
             const importsCompletionsInCpt =
               state.trainingMethod === "cpt" &&
@@ -1936,6 +1953,17 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                 : {}),
               ...(importsDrafter
                 ? drafterStateFrom(config.training?.drafter)
+                : {}),
+              ...(importsGrpo
+                ? { grpo: grpoConfigFrom(config.training?.grpo) }
+                : {}),
+              ...(importsPreference
+                ? {
+                    preference: preferenceConfigFrom(
+                      config.training?.preference,
+                      config.training?.preference_method,
+                    ),
+                  }
                 : {}),
               ...(patch.trainOnCompletions !== undefined
                 ? { trainOnCompletionsDefaultPendingFor: null }

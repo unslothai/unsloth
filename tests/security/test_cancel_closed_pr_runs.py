@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""cancel-closed-pr-runs.yml cancels exactly the closed PR's leftover pull_request runs.
-
-Every test runs the workflow's real `run:` text through bash against a fake `gh` that models the
-three calls the step makes (open-PR lookup, run listing, cancel) and refuses anything else. The
-`--jq` programs are evaluated by the real `jq`, so a broken filter fails here, not on a runner.
-"""
-
 import json
 import os
 import shutil
@@ -161,12 +154,12 @@ def test_only_this_prs_pull_request_runs_are_cancelled(tmp_path):
     world = {
         "_tmp": tmp_path,
         "runs": [
-            _r(1, prs = [10]),  # queued, this PR
-            _r(2, status = "in_progress", prs = [10]),  # running, this PR
+            _r(1, prs = [10]),
+            _r(2, status = "in_progress", prs = [10]),
             _r(3, status = "waiting", prs = [10]),
-            _r(4, event = "push"),  # a push run on the same branch
-            _r(5, prs = [11]),  # another PR from the same branch
-            _r(6, status = "completed", prs = [10]),  # already finished
+            _r(4, event = "push"),
+            _r(5, prs = [11]),
+            _r(6, status = "completed", prs = [10]),
             _r(999, status = "in_progress", prs = [10], path = SELF_PATH),  # this job
             _r(7, status = "queued", prs = [10], path = SELF_PATH),  # an older close event
         ],
@@ -183,8 +176,8 @@ def test_fork_runs_match_by_head_repo_and_branch_never_another_forks(tmp_path):
         "runs": [
             _r(1, branch = "main", repo = "alice/unsloth"),
             _r(2, branch = "main", repo = "alice/unsloth", status = "in_progress"),
-            _r(3, branch = "main", repo = "bob/unsloth"),  # another fork, same branch name
-            _r(4, branch = "main", repo = REPOSITORY),  # upstream branch of that name
+            _r(3, branch = "main", repo = "bob/unsloth"),
+            _r(4, branch = "main", repo = REPOSITORY),
         ],
     }
     result, cancelled, _ = _run(world, 20, "alice/unsloth", "main")
@@ -200,7 +193,7 @@ def test_runs_shared_with_another_open_pr_of_the_same_head_are_left_alone(tmp_pa
     }
     result, cancelled, _ = _run(world, 20, "alice/unsloth", "main")
     assert result.returncode == 0, result.stderr
-    assert cancelled == ["2"]  # the numbered run is still unambiguous
+    assert cancelled == ["2"]
 
 
 def test_a_read_only_token_reports_and_succeeds(tmp_path):
@@ -245,7 +238,7 @@ def test_the_workflow_shape():
     job = document["jobs"]["cancel"]
     assert job["permissions"] == {"actions": "write", "pull-requests": "read"}
     assert job["runs-on"] == "ubuntu-24.04-arm" and job["timeout-minutes"] <= 10
-    assert not any("uses" in step for step in job["steps"])  # nothing checked out, nothing cached
+    assert not any("uses" in step for step in job["steps"])
     run = job["steps"][0]["run"]
     assert "force-cancel" not in run  # /cancel keeps other runs' always() cleanup
     assert "${{" not in run  # untrusted values arrive through env only

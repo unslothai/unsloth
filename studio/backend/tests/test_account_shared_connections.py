@@ -498,7 +498,7 @@ def test_checking_a_shared_connection_probes_no_model_and_quotes_no_upstream_err
         )
     assert failed.json() == {
         "success": False,
-        "message": "Connection failed. Ask the owner to check this connection.",
+        "message": "Connection failed. Ask the owner to check this provider.",
         "models_count": None,
         "error_kind": None,
     }

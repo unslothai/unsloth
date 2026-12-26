@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A python tool call analyses its code once; decisions and messages are unchanged."""
-
 import sys
 from pathlib import Path
 
@@ -29,7 +27,7 @@ _ALLOWED = (
 )
 _ASKS = (
     "import shutil\nshutil.rmtree('/home')\n",
-    # Key-store paths built from fragments: scripts/lint_av_shapes.py AV008 (the sandbox still sees the full path).
+    # Built from fragments for scripts/lint_av_shapes.py AV008; the sandbox still sees the full path.
     "import os\nprint(open(os.path.expanduser('~/.ssh/id_" + "rsa')).read())\n",
     "import os, signal\nos.kill(os.getppid(), signal.SIGKILL)\n",
 )

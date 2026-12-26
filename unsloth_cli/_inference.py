@@ -8,8 +8,10 @@ import json
 import os
 import re
 import sys
+import time
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from typing import List, Literal, Optional
 
 import typer
@@ -132,6 +134,8 @@ def raise_for_deferred_error(url: str, body):
     if not isinstance(status, int) or isinstance(status, bool):
         status = 500
     detail = deferred.get("detail")
+    if isinstance(detail, dict) and isinstance(detail.get("message"), str):
+        detail = detail["message"]
     if not isinstance(detail, str) or not detail:
         detail = "unknown error" if detail is None else json.dumps(detail)
     headers = email.message.Message()
@@ -180,8 +184,7 @@ _cache_env_seeded = False
 
 
 def _seed_cache_env() -> None:
-    """Pin cache paths as the backend does: unsloth_zoo's relative UNSLOTH_COMPILE_LOCATION resolves
-    against cwd, leaving unsloth_compiled_cache that cache_cleanup misses (issue 8865)."""
+    """Without this, unsloth_zoo's relative UNSLOTH_COMPILE_LOCATION resolves against cwd (issue 8865)."""
     global _cache_env_seeded
     if _cache_env_seeded:
         return
@@ -431,24 +434,174 @@ def stream_to_stdout(stream, show_thinking: bool) -> str:
     return raw
 
 
+# A "[label]" that a later "[label]: url" line would turn into a link.
+_LINK_LABEL = re.compile(r"\[(?!\s*\])(?:\\.|[^\[\]\\])+\]", re.DOTALL)
+_LINE_BREAK = re.compile(r"\r\n?|\n")
+
+
 class _LatestMarkdown:
     # visible_text() and Markdown() each scan the whole reply: run them per drawn frame, not per chunk.
     def __init__(self, show_thinking: bool):
         self.state = ("", False)  # (raw, final), swapped whole so the Live thread never sees a mix
         self._show_thinking = show_thinking
-        self._built = None
+        self._key = None
+        self._rows = None
+        self._redraw_at = 0.0
+        self._forget_printed()
+
+    def _forget_printed(self):
+        # text[:_mark] is final on screen; _start opens its last block.
+        self._printed = ""
+        self._start = self._mark = 0
+        self._in_fence = False
+        self._refs = {}
+        self._skip = (None, 0)
+
+    def _text(self, state):
+        return visible_text(state[0], self._show_thinking, final = state[1])
 
     def __rich_console__(self, console, options):
+        from rich.segment import Segment
         from rich.text import Text
 
-        state = self.state
-        if self._built is None or self._built[0] is not state:
-            text = visible_text(state[0], self._show_thinking, final = state[1])
-            self._built = (state, _literal_html_markdown(text) if text.strip() else Text(""))
-        yield self._built[1]
+        if self._rows is None:  # Files, pipes and notebooks: the finished reply, once.
+            text = self._text(self.state)
+            yield _literal_html_markdown(text) if text.strip() else Text("")
+            return
+        for row in self._rows:
+            yield from row
+            yield Segment.line()
+
+    def _render(
+        self,
+        console,
+        text,
+        in_fence = False,
+    ):
+        if not text.strip():
+            return []
+        rows = console.render_lines(
+            _literal_html_markdown(text, {"references": dict(self._refs)}),
+            console.options,
+            pad = False,
+        )
+        rows = [_unpadded(row) for row in rows]
+        # An open code block has a blank row below it that moves down as code arrives.
+        return rows[:-1] if in_fence else rows
+
+    def advance(self, console, *, final):
+        """Set the rows to redraw; return the finished rows above them, to print once."""
+        state, (width, height) = self.state, console.size
+        key = (state, width, height, final)
+        if key == self._key:
+            return []
+        started = time.monotonic()
+        # A block that cannot be split may get slow to draw: leave most of the time to the reply.
+        if started < self._redraw_at and not final:
+            return []
+        text = self._text(state)
+        if not text.startswith(self._printed):
+            self._forget_printed()
+        rows = self._render(console, text[self._start :])
+        if self._start < self._mark:
+            if self._skip[0] != width:
+                printed = self._render(console, text[self._start : self._mark], self._in_fence)
+                self._skip = (width, len(printed))
+            skip = self._skip[1]
+        else:  # Rich begins a list with a blank row.
+            skip = int(self._mark > 0 and _plain(rows[:1]) == [""])
+        done = []
+        if not final:
+            cut = self._cut(text, height, len(rows) - skip > height)
+            if cut:
+                start, mark, in_fence, refs = cut
+                previous_refs, self._refs = self._refs, refs
+                above = self._render(console, text[self._start : mark], in_fence)
+                if skip < len(above) and _plain(above) == _plain(rows[: len(above)]):
+                    done = rows[skip : len(above)]
+                    self._start, self._mark, self._in_fence = start, mark, in_fence
+                    self._printed = text[:mark]
+                    self._skip = (None, 0)
+                    skip = len(above)
+                else:
+                    self._refs = previous_refs
+        rows = rows[skip:]
+        # The cursor cannot go above the window: a taller area leaves a copy behind on every redraw.
+        self._rows = (rows if final else rows[-height:]) if text.strip() else [[]]
+        self._key = key
+        finished = time.monotonic()
+        self._redraw_at = finished + 3 * (finished - started)
+        return done
+
+    def _cut(self, text, height, too_tall):
+        """Where the reply can be split: (last block's start, end, inside a code block, link targets)."""
+        # Only whole lines: "2" ends the list above it and "2." continues it.
+        tail = text[self._start : max(text.rfind("\n") + 1, self._start)]
+        env = {"references": dict(self._refs)}
+        tokens = _literal_html_markdown(tail, env).parsed
+        if not isinstance(tokens, list):
+            return None
+        starts, items, limit = [], [], None
+        for index, token in enumerate(tokens):
+            # The "[x] " of a task list is no label.
+            box = (
+                token.content[:4] in ("[x] ", "[X] ") and tokens[index - 2].type == "list_item_open"
+            )
+            if token.level == 0 and token.map and token.nesting >= 0:
+                starts.append(token.map[0])
+                items, last = [], token
+            elif token.level == 1 and token.type == "list_item_open":
+                items.append(token.map[0])
+            elif (
+                token.type == "inline"
+                and _LINK_LABEL.search(token.content, 4 if box else 0)
+                and any(child.type == "text" and "[" in child.content for child in token.children)
+            ):
+                limit = token.map[0] if token.map else starts[-1]
+                break
+        if not starts:
+            return None
+        ends = [0, *(match.end() for match in _LINE_BREAK.finditer(tail))]
+        if limit is not None:
+            starts, items = ([line for line in lines if line <= limit] for lines in (starts, items))
+        start, line, in_fence = starts[-2] if len(starts) > 1 else 0, starts[-1], False
+        if too_tall and limit is None and last.type == "fence":
+            line_in_code = last.map[1] - height // 2
+            if line_in_code > last.map[0] + 1:
+                start, line, in_fence = last.map[0], line_in_code, True
+        elif too_tall and len(items) > 1:
+            first = int(last.attrs.get("start", 1))
+            number = first + len(items) - 1
+            item = tail[ends[items[-1]] :].lstrip(" ")
+            # The tenth item widens the number column of the ones above it.
+            if last.type == "bullet_list_open" or (
+                number >= 9 and item.startswith((f"{number}.", f"{number})"))
+            ):
+                start = line = items[-1]
+            # Rich counts up from the first number, whatever the items say ("1." for each).
+            elif first < 10 <= number + 1:
+                start, line = last.map[0], items[-1]
+        mark = self._start + ends[line]
+        if mark <= self._mark:
+            return None
+        return self._start + ends[start], mark, in_fence, env["references"]
 
 
-def _literal_html_markdown(text):
+def _unpadded(row):
+    # Spaces up to the edge wrap into a second row when the window gets narrower or "^C" is echoed.
+    while row and not (row[-1].style and row[-1].style.bgcolor):
+        text = row[-1].text.rstrip(" ")
+        if text:
+            return [*row[:-1], row[-1]._replace(text = text)]
+        row = row[:-1]
+    return row
+
+
+def _plain(rows):
+    return ["".join(segment.text for segment in row).rstrip() for row in rows]
+
+
+def _literal_html_markdown(text, env = None):
     from rich.markdown import Markdown
 
     markdown = Markdown("")
@@ -462,7 +615,7 @@ def _literal_html_markdown(text):
     # Rich added Markdown tables in 13.4.
     if "table_open" in markdown.elements:
         parser.enable("table")
-    tokens = parser.parse(text)
+    tokens = parser.parse(text, env)
     for token in tokens:
         for child in token.children or ():
             if child.type == "html_inline":
@@ -474,10 +627,23 @@ def _literal_html_markdown(text):
 
 def stream_markdown(stream, show_thinking: bool, *, console) -> str:
     from rich.live import Live
+    from rich.segment import Segment, Segments
+
+    class _ReplyLive(Live):
+        def refresh(self):
+            with self._lock:
+                done = ()
+                if console.is_interactive and not console.is_jupyter:
+                    done = view.advance(console, final = not self.is_started)
+                if done:
+                    line = Segment.line()
+                    console.print(Segments([part for row in done for part in (*row, line)]))
+                else:
+                    super().refresh()
 
     raw = ""
     view = _LatestMarkdown(show_thinking)
-    with Live(view, console = console, refresh_per_second = 12, vertical_overflow = "visible"):
+    with _ReplyLive(view, console = console, refresh_per_second = 12, vertical_overflow = "visible"):
         for chunk in stream:
             if isinstance(chunk, str):
                 raw = chunk
@@ -792,11 +958,57 @@ class ChatBackend:
         return self._backend.share_distributed_object(obj, timeout = timeout)
 
 
-def resolve_model_config(model: str, *, hf_token: Optional[str]):
+def resolve_model_config(
+    model: str,
+    *,
+    hf_token: Optional[str],
+    defer_hub_errors: bool = False,
+):
     ensure_studio_backend_path()
     from utils.models import ModelConfig
+    from utils.models.model_config import LocalModelMissingError
 
-    model_config = ModelConfig.from_identifier(model_id = model, hf_token = hf_token)
+    from unsloth_cli.commands.studio import _split_repo_variant
+
+    repo, variant = (
+        (model, None)
+        if os.path.exists(model) or model.startswith(("ollama/", "ollama-manifest:"))
+        else _split_repo_variant(model)
+    )
+    try:
+        model_config = ModelConfig.from_identifier(
+            model_id = repo, hf_token = hf_token, gguf_variant = variant
+        )
+    except LocalModelMissingError as exc:
+        # The server may run where this path exists (WSL, a container), so let it answer first.
+        if defer_hub_errors:
+            return SimpleNamespace(
+                display_name = Path(repo).name or repo,
+                is_gguf = repo.lower().endswith(".gguf"),
+                is_lora = False,
+                path = repo,
+                base_model = None,
+                gguf_variant = variant,
+                unresolved = True,
+            )
+        typer.echo(f"Error: {exc}", err = True)
+        raise typer.Exit(code = 1)
+    except ValueError as exc:
+        if not variant:
+            raise
+        # A warm Unsloth server may hold this quant (and the token); fail only on a local load.
+        if defer_hub_errors:
+            return SimpleNamespace(
+                display_name = f"{repo.rsplit('/', 1)[-1]} ({variant})",
+                is_gguf = True,
+                is_lora = False,
+                path = None,
+                base_model = None,
+                gguf_variant = variant,
+                unresolved = True,
+            )
+        typer.echo(f"Error: {exc}", err = True)
+        raise typer.Exit(code = 1)
     if not model_config:
         typer.echo("Could not resolve model config", err = True)
         raise typer.Exit(code = 1)
@@ -888,6 +1100,8 @@ def _http_error_text(exc: Exception) -> str:
             detail = body.get("detail") or body.get("error", {}).get("message")
         except Exception:
             detail = None
+        if isinstance(detail, dict):
+            detail = detail.get("message")
         if isinstance(detail, str) and detail:
             return f"HTTP Error {exc.code}: {detail}"
     return str(exc)
@@ -1001,13 +1215,7 @@ def load_chat_backend(
 
 
 def _loopback_candidate_bases(base: str) -> list:
-    """For a bare ``localhost`` base, the concrete IP bases to try, IPv4
-    127.0.0.1 first (where ``unsloth studio`` binds by default). Pinning to one
-    address up front means discovery, the identity check, and the credential we
-    then send all target the same endpoint instead of racing IPv4/IPv6
-    resolution -- which would otherwise let the health probe land on one address
-    and the identity check on another. A literal IP or remote name is unchanged.
-    """
+    """IP bases to try for localhost, 127.0.0.1 first (``unsloth studio``'s default bind); other hosts unchanged."""
     from urllib.parse import urlparse
 
     parsed = urlparse(base)
@@ -1212,20 +1420,39 @@ def _path_key(path: str) -> str:
     return os.path.normcase(path).replace("\\", "/").rstrip("/")
 
 
+def _local_load_path(model: str, quant: Optional[str]) -> str:
+    if quant:
+        base = model.removesuffix(f":{quant}")
+        if base != model and _is_local(base) and not os.path.exists(model):
+            return base
+    return model
+
+
 def _served_key(served: tuple) -> tuple:
-    return _path_key(served[0]), (served[1] or "").lower()
+    return _path_key(_local_load_path(*served)), (served[1] or "").lower()
 
 
 def _served_label(served: tuple) -> str:
     return f"'{served[0]}' ({served[1]})" if served[1] else f"'{served[0]}'"
 
 
-class HttpChatBackend:
-    """Chat against a running Unsloth server over its OpenAI-compatible API.
+def chat_resident(status: Optional[dict]) -> Optional[str]:
+    if not status or status.get("yours") is False:
+        return None
+    return status.get("model_identifier") or (
+        status.get("active_model") if status.get("is_gguf") else None
+    )
 
-    close() leaves the model loaded on purpose — the next session (or the
-    UI) starts instantly.
-    """
+
+def chat_resident_key(status: dict) -> Optional[tuple[str, Optional[str]]]:
+    if not chat_resident(status):
+        return None
+    key = status.get("model_identifier") or status.get("native_load_id")
+    return (key, status.get("gguf_variant")) if key else None
+
+
+class HttpChatBackend:
+    """close() leaves the model loaded on purpose, so the next session starts instantly."""
 
     def __init__(self, base_url: str, token: str) -> None:
         self.image_generator: Optional[str] = None
@@ -1237,6 +1464,7 @@ class HttpChatBackend:
         self._model_id = "default"
         # (path, (checkpoint, quant)): Unsloth answers an unloaded path with whatever is loaded.
         self._watched: Optional[tuple] = None
+        self._native_resident: Optional[tuple] = None
 
     def _request(
         self,
@@ -1315,9 +1543,11 @@ class HttpChatBackend:
         spec_draft_n_max: Optional[int] = None,
         llama_extra_args: Optional[List[str]] = None,
         trust_remote_code: bool = False,
+        require_idle: bool = False,
+        expected_resident: Optional[tuple[str, Optional[str]]] = None,
     ) -> None:
         typer.echo(f"Loading {model} on the Unsloth server", err = True)
-        status = self._inference_status()
+        status = self._picker_status() if expected_resident else self._inference_status()
         payload = {"model_path": model, "hf_token": hf_token}
         if max_seq_length is not None:
             payload["max_seq_length"] = max_seq_length
@@ -1333,14 +1563,43 @@ class HttpChatBackend:
             payload["spec_draft_n_max"] = spec_draft_n_max
         if trust_remote_code:
             payload["trust_remote_code"] = trust_remote_code
+        if require_idle:
+            payload["require_idle"] = True
+        if expected_resident is not None:
+            current = status or {}
+            if (
+                current.get("load_in_flight")
+                or current.get("loading")
+                or chat_resident_key(current) != expected_resident
+            ):
+                typer.echo(
+                    "Studio changed while the picker was open. Run unsloth chat again.", err = True
+                )
+                raise typer.Exit(code = 1)
+            payload["expected_resident"] = expected_resident
         resident = self._serves(model, status)
         resident_variant = (
             status.get("gguf_variant")
-            if resident and status.get("is_gguf") and not model.lower().endswith(".gguf")
+            if resident
+            and (
+                status.get("is_mlx")
+                or (
+                    # Managed engines serve a GGUF quant with is_gguf False.
+                    (status.get("is_gguf") or status.get("engine") not in (None, "auto"))
+                    and not model.lower().endswith(".gguf")
+                )
+            )
             else None
         )
         if resident_variant:
             payload["gguf_variant"] = resident_variant
+            if expected_resident:
+                from unsloth_cli.commands.start import _is_hub_model_id
+                repo = model.removesuffix(f":{resident_variant}")
+                payload["model_path"] = (
+                    repo if _is_hub_model_id(repo) else _local_load_path(model, resident_variant)
+                )
+        scoped_resident = payload["model_path"] != model
         self.gguf_variant = resident_variant
         if resident:
             from unsloth_cli.commands.start import _resident_reload_payload
@@ -1360,22 +1619,52 @@ class HttpChatBackend:
             raise typer.Exit(code = 1)
         loaded = loaded if isinstance(loaded, dict) else {}
         if self.image_generator and (
-            loaded.get("is_mlx")
-            or loaded.get("is_npu")
+            loaded.get("is_npu")
             or loaded.get("is_audio")
             or loaded.get("is_diffusion")
             or loaded.get("engine", "auto") != "auto"
         ):
             raise typer.BadParameter(
-                "Image swapping requires a GGUF or Transformers chat model.",
+                "Image swapping requires a GGUF, MLX or Transformers chat model.",
                 param_hint = "--image-generator",
             )
         self.supports_images = bool(loaded.get("is_vision"))
-        self._model_id = self._pinned_model_id(loaded.get("model") or model, loaded, payload)
-        if _is_local(self._model_id):
+        self._model_id = (
+            model
+            if scoped_resident
+            else self._pinned_model_id(loaded.get("model") or model, loaded, payload)
+        )
+        if scoped_resident and _is_local(payload["model_path"]):
+            self._watched = (model, (payload["model_path"], resident_variant))
+        elif _is_local(self._model_id):
             serving = self._serving(self._model_id)
             if serving and _path_key(serving[0]) == _path_key(self._model_id):
                 self._watched = (self._model_id, serving)
+
+    def _picker_status(self) -> Optional[dict]:
+        status = self._inference_status()
+        if (
+            status
+            and status.get("yours") is not False
+            and not status.get("active_model")
+            and not status.get("model_identifier")
+            and not status.get("loading")
+            and not status.get("load_in_flight")
+            and status.get("serving_checkpoints")
+        ):
+            return self._inference_status(status["serving_checkpoints"][0])
+        return status
+
+    def _native_status(self, expected: tuple) -> Optional[dict]:
+        status = self._picker_status() or {}
+        if (
+            status.get("loading")
+            or status.get("load_in_flight")
+            or status.get("model_identifier")
+            or chat_resident_key(status) != expected
+        ):
+            return None
+        return status
 
     def _serving(self, model_id: str) -> Optional[tuple]:
         """(checkpoint, quant) of the slot serving *model_id*, or None when status names none."""
@@ -1392,7 +1681,9 @@ class HttpChatBackend:
             return model_id
         # Ask by the load's own key: a low-disk load may serve a smaller quant than asked.
         key, variant = payload["model_path"], payload.get("gguf_variant")
-        status = self._inference_status(f"{key}:{variant}" if variant else key) or {}
+        if variant and not key.endswith(f":{variant}"):
+            key = f"{key}:{variant}"
+        status = self._inference_status(key) or {}
         served_id = str(status.get("active_model") or "")
         # The load can echo an ownerless or differently cased id (ModelConfig.from_identifier).
         echoed = model_id if "/" in model_id else f"unsloth/{model_id}"
@@ -1462,11 +1753,17 @@ class HttpChatBackend:
                     f"{_served_label(serving)}, not {_served_label(loaded)}. Rerun the command, "
                     "or load it again in Unsloth Studio."
                 )
+        if self._native_resident and not self._native_status(self._native_resident):
+            raise RuntimeError("The loaded model changed. Run unsloth chat again.")
         msgs = list(messages)
         if system_prompt:
             msgs = [{"role": "system", "content": system_prompt}, *msgs]
         body = {
-            "model": self._model_id,
+            **(
+                {"expected_native_load_id": self._native_resident[0]}
+                if self._native_resident
+                else {"model": self._model_id}
+            ),
             "messages": msgs,
             "stream": True,
             "enable_thinking": enable_thinking,
@@ -1614,9 +1911,16 @@ def connect_studio_server(
     llama_extra_args: Optional[List[str]] = None,
     trust_remote_code: bool = False,
     image_generator: Optional[str] = None,
+    require_idle: bool = False,
+    expected_resident: Optional[tuple[str, Optional[str]]] = None,
+    attach_native: bool = False,
+    base_url: Optional[str] = None,
 ):
-    """Backend on a running Unsloth server, or None (caller loads locally)."""
-    base_url = find_studio_server()
+    """Backend on a running Unsloth server, or None (caller loads locally).
+
+    *base_url* is find_studio_server()'s answer when the caller has it, "" for no server."""
+    if base_url is None:
+        base_url = find_studio_server()
     if not base_url:
         return None
 
@@ -1652,6 +1956,17 @@ def connect_studio_server(
     if image_generator:
         backend._require_image_swap_support()
         backend.image_generator = image_generator
+    if attach_native:
+        status = backend._native_status(expected_resident) if expected_resident else None
+        if not status:
+            typer.echo(
+                "Studio changed while the picker was open. Run unsloth chat again.", err = True
+            )
+            raise typer.Exit(code = 1)
+        backend._native_resident = expected_resident
+        backend.gguf_variant = status.get("gguf_variant")
+        backend.supports_images = bool(status.get("is_vision"))
+        return backend
     from unsloth_cli._npu import npu_model_path, prepare_npu_model
 
     npu_path = npu_model_path(model)
@@ -1677,5 +1992,54 @@ def connect_studio_server(
         spec_draft_n_max = spec_draft_n_max,
         llama_extra_args = llama_extra_args,
         trust_remote_code = trust_remote_code,
+        require_idle = require_idle,
+        expected_resident = expected_resident,
     )
     return backend
+
+
+def chat_serves_gguf(status: dict) -> bool:
+    # Managed engines report is_gguf False and need no local llama-server.
+    return bool(
+        status.get("is_gguf")
+        or (status.get("gguf_variant") and status.get("engine") not in (None, "auto"))
+    )
+
+
+def find_server_and_warm_gguf(model: str) -> tuple[str, Optional[SimpleNamespace]]:
+    """(server or "", *model*'s config when that server already has this Hub GGUF loaded).
+
+    Saves asking the Hub what the server knows; every other model still gets a None config."""
+    from unsloth_cli.commands.start import _is_hub_model_id
+    from unsloth_cli.commands.studio import _split_repo_variant
+
+    base = find_studio_server() or ""
+    repo, wanted = _split_repo_variant(model)
+    if not base or os.path.exists(model) or not _is_hub_model_id(repo):
+        return base, None
+    status = studio_chat_status(base) or {}
+    quant = status.get("gguf_variant")
+    loaded = (status.get("model_identifier") or "").removesuffix(f":{quant}")
+    if (
+        not (quant and chat_resident(status) and chat_serves_gguf(status))
+        or status.get("loading")
+        or status.get("load_in_flight")
+        or repo.casefold() != loaded.casefold()
+        or wanted not in (None, quant)
+    ):
+        return base, None
+    return base, SimpleNamespace(
+        display_name = f"{loaded.rsplit('/', 1)[-1]} ({quant})",
+        is_gguf = True,
+        is_lora = False,
+        gguf_variant = quant,
+        unresolved = True,
+    )
+
+
+def studio_chat_status(base: Optional[str] = None) -> Optional[dict]:
+    base = base or find_studio_server()
+    if not base or not is_loopback_url(base) or not verify_studio_identity(base):
+        return None
+    token = _studio_token()
+    return HttpChatBackend(base, token)._picker_status() if token else None

@@ -100,3 +100,39 @@ test("a background selected during download survives a pending IndexedDB write",
     delete (globalThis as any).__backgroundSyncRace;
   }
 });
+
+test("WebKit gets its own copy of the stored picture, Chrome and the Windows app keep the stored one", async () => {
+  const stored = new Blob(["picture"], { type: "image/webp" });
+  const hydrate = async (userAgent: string) => {
+    const state: Record<string, any> = {};
+    const dependencies = {
+      Dexie: class {
+        version() { return { stores() {} }; }
+        table() { return { get: async () => ({ value: { blob: stored }, sha256: "a" }) }; }
+      },
+      create: () => ({ setState: (patch: any) => Object.assign(state, patch) }),
+      useEffect() {},
+      accountDatabaseName: () => "test-background",
+      sanitizeAdjustments: (value: any) => value,
+      navigator: { userAgent },
+    };
+    (globalThis as any).__backgroundCopy = dependencies;
+    const source = stripTypeScriptTypes(readSrc("features/chat-background/storage.ts"))
+      .replace(/^import[\s\S]*?;\n/gm, "");
+    const bindings = `const {${Object.keys(dependencies).join(",")}} = globalThis.__backgroundCopy;\n// ${userAgent}\n`;
+    try {
+      const storage = await import(`data:text/javascript;base64,${Buffer.from(bindings + source).toString("base64")}`);
+      await storage.hydrateBackground();
+    } finally {
+      delete (globalThis as any).__backgroundCopy;
+    }
+    return state.value.blob as Blob;
+  };
+  const kit = "AppleWebKit/605.1.15 (KHTML, like Gecko)";
+  const copy = await hydrate(`Mozilla/5.0 (X11; Linux x86_64) ${kit} Version/18.0 Safari/605.1.15`);
+  assert.notEqual(copy, stored);
+  assert.equal(copy.type, "image/webp");
+  assert.equal(await copy.text(), "picture");
+  assert.equal(await hydrate(`Mozilla/5.0 (Windows NT 10.0) ${kit} Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0`), stored);
+  assert.equal(await hydrate("Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"), stored);
+});

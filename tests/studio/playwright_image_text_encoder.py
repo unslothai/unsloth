@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Exercise encoder precision through the rendered UI without model downloads."""
-
 import json
 import os
 import re
@@ -14,15 +12,15 @@ from playwright.sync_api import expect, sync_playwright
 from _playwright_robust import follow_os_reduced_motion
 
 from playwright_image_model_footprint import BASE_URL, REPO_ID, _api_payload, _json, klein_row
+from playwright_image_download_cancel_retry import _confirm_download
 
-# A refusal (value "off", status "fell_back"): the only shape the echoing stub cannot produce.
+# A refusal (value "off", "fell_back") is a shape the echoing stub cannot produce.
 DECLINE = os.environ.get("PW_DECLINE", "0") == "1"
 ART = Path(os.environ.get("PW_ART_DIR", "logs/playwright_image_text_encoder"))
 ART.mkdir(parents = True, exist_ok = True)
 
 
 def _record(page, state, loads, plans, errors):
-    """State, requests and a screenshot, so a failed CI run uploads something readable."""
     (ART / "result.json").write_text(
         json.dumps(
             {
@@ -58,8 +56,7 @@ def main():
                 base_repo = "black-forest-labs/FLUX.2-klein-4B",
                 family = "flux.2-klein",
                 model_kind = "gguf",
-                # Status echoes the loaded checkpoint; reapplyTarget (engine-choice.ts, 14232)
-                # reloads the last pick only while it matches status.
+                # reapplyTarget (engine-choice.ts, 14232) reloads the last pick only while it matches status.
                 gguf_filename = loads[-1].get("gguf_filename"),
                 dtype = "bfloat16",
                 text_encoder_quant = value,
@@ -163,7 +160,7 @@ def main():
                     },
                 )
             elif path == "/api/inference/images/load":
-                # A GGUF pick always names its file, and the status stub echoes it as the backend's does.
+                # The status stub echoes gguf_filename, as the backend does.
                 if not payload.get("gguf_filename"):
                     errors.append(f"a GGUF load without gguf_filename: {payload}")
                 loads.append(payload)
@@ -210,15 +207,17 @@ def main():
         gguf = page.get_by_text("GGUF", exact = True)
         if gguf.count() == 1:
             gguf.click()
+        page.locator("button[data-model-picker-option]").filter(has_text = "Q4_K_M").click()
+        # A load pick with companions asks before downloading (#23554).
         with page.expect_request(lambda request: urlparse(request.url).path == "/api/hub/download"):
-            page.locator("button[data-model-picker-option]").filter(has_text = "Q4_K_M").click()
+            _confirm_download(page)
         assert plans and all(plan.get("text_encoder_quant") == "fp8" for plan in plans), plans
         assert not loads
         choose("INT8")
         state["complete"] = True
         expect(page.get_by_role("button", name = "Reapply", exact = True)).to_be_enabled(timeout = 20_000)
         if DECLINE:
-            # The select must show what ran: an engaged "off" maps to "none" (images-page.tsx), not "auto".
+            # An engaged "off" maps to "none" (images-page.tsx), not "auto".
             expect(encoder).to_have_text("Dense (bf16)")
             assert loads[-1]["text_encoder_quant"] == "fp8", loads
             assert not errors, errors
@@ -255,8 +254,9 @@ def main():
         gguf = page.get_by_text("GGUF", exact = True)
         if gguf.count() == 1:
             gguf.click()
+        page.locator("button[data-model-picker-option]").filter(has_text = "Q4_K_M").click()
         with page.expect_request(lambda request: urlparse(request.url).path == "/api/hub/download"):
-            page.locator("button[data-model-picker-option]").filter(has_text = "Q4_K_M").click()
+            _confirm_download(page)
         choose("FP8 (storage)")
         hold_status = True
         with page.expect_request(

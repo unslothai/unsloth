@@ -11,13 +11,9 @@ import { parseHiresInfotext } from "./hires-choice.ts";
 import { SAMPLER_LABELS, SCHEDULE_LABELS } from "./sampler-choice.ts";
 import type { SdControlsCapability } from "./sd-controls.ts";
 
-/** Generation settings in exported images, read back from dropped ones. PNG: `unsloth` + `parameters` text chunks;
- *  JPEG / WebP: EXIF UserComment (`parameters`, read by AUTOMATIC1111 / Forge / Civitai) + MakerNote (recipe). */
-
 export interface EmbeddedRecipe {
   recipe?: string;
   parameters?: string;
-  // ComfyUI's API-format graph (its `prompt` PNG chunk), read on import only.
   comfyPrompt?: string;
 }
 
@@ -78,7 +74,6 @@ function pngChunks(bytes: Uint8Array): Chunk[] | null {
   return null;
 }
 
-/** tEXt (Latin-1) and uncompressed iTXt (UTF-8) chunks by keyword. Compressed chunks are skipped. */
 export function pngTextChunks(bytes: Uint8Array): Record<string, string> {
   const out: Record<string, string> = {};
   for (const c of pngChunks(bytes) ?? []) {
@@ -104,8 +99,6 @@ export function pngTextChunks(bytes: Uint8Array): Record<string, string> {
   return out;
 }
 
-/** `target` with its text chunks replaced by `source`'s (copied verbatim, CRCs intact) right after
- *  IHDR. Either side unparsable: `target` unchanged. */
 export function copyPngTextChunks(source: Uint8Array, target: Bytes): Bytes {
   const from = pngChunks(source);
   const into = pngChunks(target);
@@ -134,7 +127,7 @@ export function pngRecipe(bytes: Uint8Array): EmbeddedRecipe {
   return out;
 }
 
-// EXIF is big-endian TIFF, the layout piexif writes, so AUTOMATIC1111 reads it back.
+// EXIF is big-endian TIFF as piexif writes it, so AUTOMATIC1111 reads it back.
 
 interface IfdEntry {
   tag: number;
@@ -233,8 +226,6 @@ export function buildExif(meta: EmbeddedRecipe): Bytes | null {
 const EXIF_HEADER = [0x45, 0x78, 0x69, 0x66, 0, 0];
 const JPEG_SEGMENT_MAX = 0xffff - 2;
 
-/** `jpeg` with one EXIF APP1 segment (any existing one replaced) after SOI / APP0. A segment too
- *  large for JPEG falls back to the parameters text alone, then to no EXIF. */
 export function withJpegExif(jpeg: Bytes, meta: EmbeddedRecipe): Bytes {
   if (jpeg[0] !== 0xff || jpeg[1] !== 0xd8) {
     return jpeg;
@@ -330,7 +321,7 @@ export function withWebpExif(
   } else {
     const payload = new Uint8Array(10);
     const lossless = body.find((c) => c.type === "VP8L");
-    // VP8L header: signature byte, then 14 + 14 bits of size, then the alpha_is_used bit.
+    // VP8L header: signature byte, 14+14 size bits, then alpha_is_used.
     const alpha = lossless ? (webp[lossless.data + 4] >> 4) & 1 : 0;
     payload[0] = 0x08 | (alpha ? 0x10 : 0);
     const w = width - 1;
@@ -387,7 +378,6 @@ function readTiff(tiff: Uint8Array): EmbeddedRecipe {
   };
   const ifd0 = entries(u32(4));
   const out: EmbeddedRecipe = {};
-  // ComfyUI's WebP / AVIF writers put its API graph in IFD0 Model as `prompt:{...}`.
   const model = ifd0.get(0x0110);
   if (model) {
     const text = new TextDecoder().decode(model).replace(/\0+$/, "");
@@ -408,8 +398,7 @@ function readTiff(tiff: Uint8Array): EmbeddedRecipe {
     const body = comment.subarray(8);
     if (prefix === "UNICODE\0") {
       const cv = new DataView(body.buffer, body.byteOffset, body.byteLength);
-      // piexif writes UTF-16BE, others the TIFF order: BOM, else where ASCII's zero bytes sit over the
-      // whole text (one leading U+4E00 must not decide), else TIFF order.
+      // UTF-16 order: BOM, else ASCII zero bytes across the whole text, else TIFF order.
       let start = 0;
       let be: boolean;
       if (body[0] === 0xfe && body[1] === 0xff) {
@@ -486,8 +475,7 @@ export function readEmbeddedRecipe(bytes: Uint8Array): EmbeddedRecipe {
   return tiff ? readTiff(tiff) : {};
 }
 
-/** Settings read from a file: untrusted, so every field but the prompt stays `unknown` until
- *  `recipeSettings` checks it. */
+/** Untrusted file data: fields but prompt stay unknown until recipeSettings checks them. */
 export interface ImportedRecipe {
   prompt: string;
   [key: string]: unknown;
@@ -495,12 +483,9 @@ export interface ImportedRecipe {
 
 const SIZE = /^(\d+)\s*x\s*(\d+)$/i;
 const A1111_KEY = /^([A-Za-z][\w \-/]*):\s*/;
-// An unknown label stays as written, so the import can name what it could not apply.
 const labelId = (labels: Record<string, string>, label: string) =>
   Object.keys(labels).find((id) => labels[id] === label) ?? label;
 
-/** End of a JSON object / list starting at `at` (Civitai writes `Hashes: {...}` and
- *  `Civitai resources: [...]` unquoted, commas inside), or -1 when it never closes. */
 function jsonEnd(line: string, at: number): number {
   let depth = 0;
   let inString = false;
@@ -519,8 +504,6 @@ function jsonEnd(line: string, at: number): number {
   return -1;
 }
 
-/** `Key: value, ...` pairs of AUTOMATIC1111's settings line (`re_param`, modules/infotext_utils.py:16):
- *  a quoted value is unquoted and may hold commas (`Lora hashes: "a: 1, b: 2"`); so may a JSON value. */
 export function a1111Fields(line: string): Array<[string, string]> {
   const out: Array<[string, string]> = [];
   let i = 0;
@@ -529,7 +512,6 @@ export function a1111Fields(line: string): Array<[string, string]> {
     if (i >= line.length) break;
     const key = A1111_KEY.exec(line.slice(i));
     if (!key) {
-      // Not a field (A1111's findall skips it too): resume after the next comma.
       const comma = line.indexOf(",", i);
       if (comma < 0) break;
       i = comma + 1;
@@ -559,7 +541,6 @@ export function a1111Fields(line: string): Array<[string, string]> {
   return out;
 }
 
-// Keys that identify a file or the writer and set nothing: read, never reported as not applied.
 export const A1111_INFO_KEYS: ReadonlySet<string> = new Set([
   "model hash",
   "vae hash",
@@ -572,8 +553,6 @@ export const A1111_INFO_KEYS: ReadonlySet<string> = new Set([
   "created date",
   "init image hash",
 ]);
-// The names CFG rescale (Lin et al. 2023, diffusers guidance_rescale) is written under: the
-// sd-webui-cfg-rescale extension, ComfyUI's RescaleCFG node, Forge's latent modifier field.
 const CFG_RESCALE_KEYS = new Set([
   "cfg rescale",
   "cfg rescale phi",
@@ -583,18 +562,14 @@ const CFG_RESCALE_KEYS = new Set([
   "cfgrescale",
   "latent_modifier_rescale_cfg_phi",
 ]);
-// Extra-network tags AUTOMATIC1111 strips from the prompt before encoding (`re_extra_net`,
-// modules/extra_networks.py:175); lora / lyco carry a LoRA, the rest Studio cannot load.
+// A1111 strips these tags from the prompt (modules/extra_networks.py:175).
 const EXTRA_NETWORK = /<(lora|lyco|locon|loha|lokr|hypernet):([^>]+)>/gi;
 
-/** A `<lora:name:weight>` tag: positional `name[:te[:unet]]` or named `te=` / `unet=`
- *  (extensions-builtin/Lora/extra_networks_lora.py:30-36, default weight 1). */
 export interface LoraTag {
   name: string;
   weight: number;
-  // Set when the U-Net multiplier differs from the text-encoder one: Studio has one weight.
+  // Set when U-Net and text-encoder multipliers differ; Studio has one weight.
   unet_weight?: number;
-  // DyLoRA's dimension (`<lora:name:te:unet:dyn>` / `dyn=`): Studio cannot choose one.
   dyn_dim?: number;
 }
 
@@ -667,8 +642,7 @@ const SETTINGS_KEYS = new Set([
   "schedule type",
 ]);
 
-// AUTOMATIC1111 takes the last line as settings when it has 3+ fields (infotext_utils.py:254-257);
-// a known key is also required here, so a prompt line like "style: a, mood: b, light: c" stays a prompt.
+// A known key is required so a prompt line like "style: a, mood: b, light: c" stays a prompt.
 function isSettingsLine(
   line: string,
   fields: Array<[string, string]>,
@@ -680,10 +654,9 @@ function isSettingsLine(
   );
 }
 
-/** Requires A1111's settings line, else any text would parse as a bare prompt. */
 export function pastedParameters(text: string): ImportedRecipe | null {
   const trimmed = text.trim();
-  // A dynamic-prompts prompt (`{red|blue} car`) also starts with "{", so a failed JSON parse falls through.
+  // A dynamic prompt ({red|blue} car) also starts with "{", so failed JSON falls through.
   const json = trimmed.startsWith("{") ? recipeJson(trimmed) : null;
   if (json) return json;
   const last = trimmed.replace(/\r\n?/g, "\n").split("\n").pop() ?? "";
@@ -692,7 +665,6 @@ export function pastedParameters(text: string): ImportedRecipe | null {
     : null;
 }
 
-/** A prompt-box paste that is a whole parameters block (Steps line with seed, sampler or CFG). */
 export function isGenerationParametersPaste(text: string): boolean {
   const last = text.trim().replace(/\r\n?/g, "\n").split("\n").pop() ?? "";
   const keys = new Set(a1111Fields(last).map(([k]) => k.toLowerCase()));
@@ -703,8 +675,6 @@ export function isGenerationParametersPaste(text: string): boolean {
   );
 }
 
-/** AUTOMATIC1111 / Forge / Civitai `parameters` text (modules/infotext_utils.py:234). */
-/** The unescaped A1111 attention groups in `text`: `(x)`, `(x:1.2)`, `[x]`; `\(` and `\[` are literal. */
 export function promptEmphasisGroups(text: string): string[] {
   const groups: string[] = [];
   const open: Array<{ ch: string; at: number }> = [];
@@ -749,20 +719,18 @@ export function parseA1111Parameters(text: string): ImportedRecipe | null {
     negative_prompt: negative,
   };
   if (networks.loras.length > 0) out.lora_tags = networks.loras;
-  // Kept in the prompt as written; importNotApplied names it for an engine without an A1111 parser.
   const emphasis = [
     ...promptEmphasisGroups(networks.prompt),
     ...promptEmphasisGroups(negative ?? ""),
   ];
   if (emphasis.length > 0) out.prompt_emphasis = emphasis;
-  // A1111 reads \( \) \[ \] as literal brackets; an engine without its parser keeps the backslash.
+  // A1111 reads \( \) \[ \] as literal; an engine without its parser keeps the backslash.
   const escaped = [
     ...new Set(`${networks.prompt}\n${negative ?? ""}`.match(/\\[()[\]]/g) ?? []),
   ];
   if (escaped.length > 0) out.prompt_escaped_brackets = escaped;
   const notApplied: string[] = networks.other.slice();
   const hires: Record<string, string> = {};
-  // ADetailer's own keys (adetailer/args.py), read as one Detailer pass.
   const adetailer: Record<string, string> = {};
   const adetailerLabels: Record<string, string> = {};
   let legacySchedule: string | undefined;
@@ -776,7 +744,7 @@ export function parseA1111Parameters(text: string): ImportedRecipe | null {
       out.seed = n;
     else if (key === "model" && value) out.model = value;
     else if (key === "denoising strength" && n !== undefined) out.strength = n;
-    // A1111 numbering (1 = last layer); infotext omits it at 1 (modules/processing.py:790).
+    // A1111 numbering (1 = last layer); infotext omits it at 1.
     else if (key === "clip skip" && n !== undefined && Number.isInteger(n))
       out.clip_skip = n;
     else if (CFG_RESCALE_KEYS.has(key) && n !== undefined) out.cfg_rescale = n;
@@ -796,7 +764,6 @@ export function parseA1111Parameters(text: string): ImportedRecipe | null {
       n !== undefined
     )
       out.inpaint_padding = n;
-    // `TI hashes`: the prompt names each embedding, so an installed one applies; importNotApplied names the rest.
     else if (key === "ti hashes") {
       const names: string[] = [];
       for (const item of value.split(",")) {
@@ -806,10 +773,8 @@ export function parseA1111Parameters(text: string): ImportedRecipe | null {
       if (names.length > 0) out.textual_inversions = names;
     }
     else if (key === "shift" && n !== undefined) out.shift = n;
-    // Studio's compare grid: its adapters by exact id (Hub ones too, which a prompt tag matches only locally) and
-    // the prompt enhancer it forced off.
     else if (key === "loras" && value) {
-      // CSV items: an entry whose id holds a comma or quote is written "id: weight" with "" for a quote.
+      // An entry whose id has a comma or quote is CSV-quoted, with "" for a quote.
       const items = [...value.matchAll(/\s*(?:"((?:[^"]|"")*)"|([^,]+))\s*(?:,|$)/g)].map((m) =>
         m[1] !== undefined ? m[1].replace(/""/g, '"') : (m[2] ?? "").trim(),
       );
@@ -819,12 +784,10 @@ export function parseA1111Parameters(text: string): ImportedRecipe | null {
       });
       if (loras.length > 0) out.loras = loras;
     } else if (key === "prompt enhancement" && value.toLowerCase() === "off") out.prompt_enhancement = "off";
-    // Flux's resolution-dependent shift, as Studio's compare grid writes it.
     else if (key === "base shift" && n !== undefined) out.base_shift = n;
     else if (key === "max shift" && n !== undefined) out.max_shift = n;
     else if (key === "fast cfg" && n !== undefined) out.cfg_interval_end = n;
-    // A1111 writes Emphasis only when it is not the default; "Original" is what Studio's prompt encoding does.
-    // "None" skips the parser entirely (brackets are prompt text): Studio's prompt weighting off.
+    // Emphasis "Original" matches Studio's encoding; "None" means prompt weighting off.
     else if (key === "emphasis") {
       if (value.toLowerCase() === "none") out.prompt_weighting = false;
       else if (value && value.toLowerCase() !== "original")
@@ -836,7 +799,7 @@ export function parseA1111Parameters(text: string): ImportedRecipe | null {
     }
     else if (key === "sampler") {
       out.sampler = labelId(SAMPLER_LABELS, value);
-      // Before AUTOMATIC1111 1.9 the schedule rode on the sampler name: `DPM++ 2M Karras`.
+      // Before A1111 1.9 the schedule was a sampler name suffix: DPM++ 2M Karras.
       const suffix = Object.keys(SCHEDULE_LABELS).find(
         (id) => id !== "automatic" && value.endsWith(` ${SCHEDULE_LABELS[id]}`),
       );
@@ -860,7 +823,7 @@ export function parseA1111Parameters(text: string): ImportedRecipe | null {
   }
   out.schedule_type ??= legacySchedule;
   const hadHires = Object.keys(hires).length > 0;
-  // Maps Hires upscale / steps / upscaler / CFG Scale; whatever stays in `hires` is named as not applied.
+  // Maps Hires upscale and related keys; what stays in `hires` is reported as not applied.
   if (hadHires) Object.assign(out, parseHiresInfotext(hires, typeof out.strength === "number" ? out.strength : undefined, { width: out.width, height: out.height }));
   const hiresKeys = Object.keys(hires);
   if (hiresKeys.length > 0) out.hires = hires;
@@ -868,8 +831,7 @@ export function parseA1111Parameters(text: string): ImportedRecipe | null {
   if (detailer) out.detailer = detailer;
   for (const key of detailerInfotextNotApplied(adetailer))
     notApplied.push(`${adetailerLabels[key]}: ${adetailer[key]}`);
-  // txt2img hires fix also writes a denoising strength; without it the strength means img2img,
-  // or inpaint when A1111 wrote its mask-only fields.
+  // txt2img hires fix also writes a denoising strength; without hires it means img2img or inpaint.
   if (out.strength !== undefined) {
     if (hadHires) delete out.strength;
     else
@@ -904,7 +866,6 @@ function recipeJson(text: string | undefined): ImportedRecipe | null {
   }
 }
 
-/** The richest settings the file carries: Unsloth's recipe first, else the AUTOMATIC1111 text. */
 export function importedRecipe(
   embedded: EmbeddedRecipe,
 ): ImportedRecipe | null {
@@ -922,7 +883,6 @@ export interface RecipeDefaults {
   guidance: number;
 }
 
-/** Type-checked form fields (a dropped file is untrusted); a missing seed stays null, i.e. random. */
 export interface RestorableRecipe {
   prompt: string;
   negative_prompt: string | null;
@@ -942,11 +902,10 @@ export interface RestorableRecipe {
   reference_image_count?: number;
   reference_resolution?: number;
   localized_edit?: string | null;
-  // Only "connection" matters here: those runs never sent steps, guidance or a seed.
   model_kind?: string;
   sampler?: string;
   schedule_type?: string;
-  // SDXL controls (lib/sd-controls); absent = off, except prompt_weighting (absent = on).
+  // SDXL controls; absent means off, except prompt_weighting (absent means on).
   prompt_weighting?: boolean;
   clip_skip?: number;
   cfg_rescale?: number;
@@ -956,7 +915,6 @@ export interface RestorableRecipe {
   base_shift?: number;
   max_shift?: number;
   cfg_interval_end?: number;
-  // The prompt upsampler's caption and outcome; restore decides the Enhance prompt toggle from them.
   enhanced_prompt?: string | null;
   prompt_enhancement?: "applied" | "off" | "unavailable" | "failed" | null;
   mask_blur?: number;
@@ -1018,7 +976,6 @@ export const APPLIED_RECIPE_KEYS = [
   "xy_grid",
 ] as const;
 
-/** Known but not applied: loading a model or a ControlNet image stays the user's call. */
 export const INFO_RECIPE_KEYS = [
   "model",
   "model_kind",
@@ -1043,14 +1000,12 @@ export const INFO_RECIPE_KEYS = [
   "generator",
   "schema_version",
   "prompt_weighting",
-  // The prompt names the embeddings it used, so restoring the prompt is what applies them.
   "embeddings",
 ] as const;
 
 /** Matches RECIPE_SCHEMA_VERSION in core/inference/image_gallery.py. */
 export const RECIPE_SCHEMA_VERSION = 1;
 
-/** Read from AUTOMATIC1111 text but not sent by this build. */
 export const PENDING_RECIPE_KEYS = [
   "hires",
   "lora_tags",
@@ -1066,7 +1021,6 @@ const KNOWN_RECIPE_KEYS = new Set<string>([
   ...PENDING_RECIPE_KEYS,
 ]);
 
-/** Non-empty keys this build does not know (newer Unsloth, other tools), named instead of dropped. */
 export function unknownRecipeKeys(r: ImportedRecipe): string[] {
   return Object.keys(r).filter((key) => {
     if (KNOWN_RECIPE_KEYS.has(key)) {
@@ -1082,7 +1036,7 @@ export function unknownRecipeKeys(r: ImportedRecipe): string[] {
   });
 }
 
-// STEPS_REQUEST_MAX in image-generation-defaults): recipeSettings clamps, importNotApplied says so.
+// The steps bound matches STEPS_REQUEST_MAX in image-generation-defaults.
 const RECIPE_BOUNDS = {
   steps: { lo: 1, hi: 100, label: "Steps", integer: true },
   guidance: { lo: 0, hi: 20, label: "CFG scale", integer: false },
@@ -1096,19 +1050,18 @@ const bounded = (r: ImportedRecipe, key: keyof typeof RECIPE_BOUNDS): number | u
   return clamp(b.integer ? int(r[key]) : num(r[key]), b.lo, b.hi);
 };
 
-/** `family`: the loaded model's family, when one is loaded. `parsesEmphasis`: the loaded engine reads
- *  A1111 attention syntax itself (sd.cpp's parse_prompt_attention); diffusers and MLX do not.
- *  `sdControls`: status `sd_controls`; only the controls it lacks are named. */
+/** parsesEmphasis: the engine parses A1111 attention; readsEscapes: it reads `\(` as `(`. */
 export function importNotApplied(
   r: ImportedRecipe,
   family?: string | null,
   parsesEmphasis = false,
   sdControls?: SdControlsCapability | null,
+  readsEscapes = parsesEmphasis,
 ): string[] {
   const out: string[] = [];
   const literal = literalPromptNotApplied(r, parsesEmphasis, sdControls);
   if (literal) out.push(literal);
-  // Weighting off reads brackets and escapes as typed, which an engine without the parser does too.
+  // With weighting off, brackets and escapes are read as typed.
   if (sdControls?.prompt_weighting || r.prompt_weighting === false) parsesEmphasis = true;
   if (!parsesEmphasis && Array.isArray(r.prompt_emphasis) && r.prompt_emphasis.length > 0) {
     const groups = r.prompt_emphasis.filter((g): g is string => typeof g === "string");
@@ -1117,6 +1070,7 @@ export function importNotApplied(
   } else if (!parsesEmphasis && r.prompt_weighting) out.push("prompt weighting");
   if (
     !parsesEmphasis &&
+    !readsEscapes &&
     Array.isArray(r.prompt_escaped_brackets) &&
     r.prompt_escaped_brackets.length > 0
   ) {
@@ -1131,9 +1085,7 @@ export function importNotApplied(
       out.push(`${b.label} ${raw} (clamped to ${sent})`);
   }
   const clipSkip = num(r.clip_skip);
-  // SDXL already encodes from the penultimate layer, which is what A1111 / Forge render for Clip skip
-  // 1 and 2 (Forge minimal_clip_skip=2; A1111 skips CLIP-G never, CLIP-L only with sdxl_clip_l_skip).
-  // Elsewhere Studio applies no clip skip, so anything past A1111's default 1 is not applied.
+  // SDXL already encodes the penultimate layer, so its Clip skip 1 and 2 need nothing.
   const clipMax = sdControls?.clip_skip?.max;
   if (clipSkip !== undefined && clipSkip > (family === "sdxl" ? 2 : 1)) {
     if (clipMax === undefined) out.push(`Clip skip ${clipSkip}`);
@@ -1155,7 +1107,7 @@ export function importNotApplied(
       `variation seed ${variation}${variationStrength !== undefined ? ` (strength ${variationStrength})` : ""}`,
     );
   } else if (variation === undefined && variationStrength !== undefined && variationStrength !== 0) {
-    // A strength with no seed still varies the image (A1111 then draws a random variation seed).
+    // A strength with no seed still varies the image in A1111, which draws a random seed.
     out.push(`variation strength ${variationStrength}`);
   }
   if (r.hires && typeof r.hires === "object" && !Array.isArray(r.hires)) {
@@ -1175,34 +1127,30 @@ export function importNotApplied(
   return out;
 }
 
-/** A run that turned prompt weighting off (its prompt has attention syntax) cannot be replayed literally on an
- *  engine that always parses that syntax itself (sd.cpp) and has no off switch. */
 export function literalPromptNotApplied(
   r: ImportedRecipe | { prompt_weighting?: boolean | null },
   parsesEmphasis: boolean,
   sdControls?: SdControlsCapability | null,
 ): string | null {
   return r.prompt_weighting === false && parsesEmphasis && !sdControls?.prompt_weighting
-    ? "prompt weighting off (the native sd.cpp engine always reads (word:1.2) syntax)"
+    ? "prompt weighting off (the native sd.cpp engine always reads (word:1.2) syntax for this model)"
     : null;
 }
 
-/** The variation seed restores only on a model that offers it, for text-to-image (and ControlNet):
- *  the backend refuses it for a workflow that derives its noise from a source image. */
+/** The backend refuses a variation seed for workflows that derive noise from a source image. */
 export function variationApplies(
   r: ImportedRecipe,
   sdControls?: SdControlsCapability | null,
 ): boolean {
   const strength = num(r.variation_strength);
   if (!sdControls?.variation_seed || strength === undefined || strength <= 0) return false;
-  // Out of the request's bounds (32-bit seed, strength up to 1) it would restore changed: a random seed, a clamped strength.
+  // Out-of-bounds values would restore changed (random seed, clamped strength).
   const seed = num(r.variation_seed);
   if (strength > 1 || (seed !== undefined && !(Number.isInteger(seed) && seed >= 0 && seed < 2 ** 32))) return false;
   const workflow = typeof r.workflow === "string" ? r.workflow : undefined;
   return workflow === undefined || workflow === "txt2img" || workflow === "create" || workflow === "controlnet";
 }
 
-/** How importNotApplied names a TI hashes embedding; the page re-labels the ones it matched. */
 export function textualInversionLabel(name: string): string {
   return `textual inversion ${name}`;
 }
@@ -1228,12 +1176,11 @@ const int = (v: unknown): number | undefined => {
 };
 const positive = (n: number | undefined): number | undefined =>
   n !== undefined && n > 0 ? n : undefined;
-// The request takes seeds in [0, 2^53 - 1]; anything else leaves the seed random.
 const seedOf = (v: unknown): number | null => {
   const n = int(v);
   return n !== undefined && n >= 0 ? n : null;
 };
-// `id:weight` within the request's LoraSpec bounds (id 1-512 chars, weight 0-2), else dropped.
+// Bounds follow the request's LoraSpec: id 1-512 chars, weight 0-2.
 const loraOf = (v: unknown): string[] => {
   if (typeof v !== "string") return [];
   const at = v.lastIndexOf(":");
@@ -1253,10 +1200,8 @@ const uniqueLoras = (loras: string[]): string[] => {
 const str = (v: unknown): string | undefined =>
   typeof v === "string" ? v : undefined;
 
-/** The request's adapter limit (DiffusionGenerateRequest.loras). */
 export const MAX_LORAS = 8;
 
-/** The recipe's LoRA ids recipeSettings drops for being past MAX_LORAS. */
 export function lorasOverLimit(r: ImportedRecipe): string[] {
   if (!Array.isArray(r.loras)) return [];
   return uniqueLoras(r.loras.flatMap(loraOf))
@@ -1277,7 +1222,6 @@ export function recipeSettings(
     negative_prompt: str(r.negative_prompt) ?? null,
     width: width && width > 0 ? width : d.width,
     height: height && height > 0 ? height : d.height,
-    // Clamped to the request's bounds: other tools allow more (AUTOMATIC1111 goes to 150 steps).
     steps: bounded(r, "steps") ?? d.steps,
     guidance: bounded(r, "guidance") ?? d.guidance,
     seed: seedOf(r.seed),
@@ -1289,10 +1233,10 @@ export function recipeSettings(
     loras: Array.isArray(r.loras)
       ? uniqueLoras(r.loras.flatMap(loraOf)).slice(0, MAX_LORAS)
       : [],
-    // The request takes strength in (0, 1]: 0 leaves no denoising steps, so it is not restored.
+    // The request takes strength in (0, 1].
     strength: positive(bounded(r, "strength")),
     upscale: clamp(num(r.upscale), 1, 4),
-    // The request caps reference images at 9; restore builds an array of this length.
+    // The request caps reference images at 9.
     reference_image_count: clamp(int(r.reference_image_count), 0, 9),
     reference_resolution: clamp(int(r.reference_resolution), 256, 2048),
     localized_edit: str(r.localized_edit) ?? null,
@@ -1368,7 +1312,6 @@ const loraKey = (name: string) =>
     .pop()
     ?.toLowerCase() ?? "";
 
-// The tag's whole relative path, for an exact match before falling back to the bare stem.
 const loraPathKey = (name: string) =>
   name
     .trim()
@@ -1377,8 +1320,6 @@ const loraPathKey = (name: string) =>
     .replace(/^\.\//, "")
     .toLowerCase();
 
-/** Resolve `<lora:name:weight>` tags against the installed LoRAs: the exact relative path first, else a
- *  file stem only one adapter has; returns unmatched names. */
 export function matchLoraTags(
   tags: unknown,
   available: readonly { id: string; display_name: string; source?: string }[],
@@ -1396,7 +1337,7 @@ export function matchLoraTags(
     if (typeof name !== "string" || typeof weight !== "number") continue;
     const path = loraPathKey(name);
     const key = loraKey(name);
-    // An id is unique, so its exact path decides; a display name or bare stem must name one adapter only.
+    // An exact id path decides; a display name or bare stem must match one adapter only.
     const byId = local.filter((a) => loraPathKey(a.id) === path);
     const candidates =
       byId.length > 0
@@ -1428,7 +1369,6 @@ export function matchLoraTags(
   return { loras, unmatched, notes };
 }
 
-/** The names of a recipe's `<lora:...>` tags. */
 export function loraTagNames(tags: unknown): string[] {
   if (!Array.isArray(tags)) return [];
   return (tags as unknown[])
@@ -1436,8 +1376,7 @@ export function loraTagNames(tags: unknown): string[] {
     .filter((n): n is string => typeof n === "string");
 }
 
-/** matchLoraTags against the catalog a paste can see. Without a LoRA-capable model resident the page holds
- *  no catalog, so the whole local list is fetched rather than reporting every installed adapter missing. */
+/** Without a loaded catalog, fetch all so installed adapters aren't reported missing. */
 export async function matchLoraTagsForImport<
   T extends { id: string; display_name: string; source?: string },
 >(
@@ -1470,7 +1409,6 @@ const COMFY_SAMPLERS = new Set([
   "SamplerCustomAdvanced",
 ]);
 const COMFY_MODEL_INPUTS = ["ckpt_name", "unet_name", "model_name"];
-// ComfyUI core text-encoder prompt inputs (nodes_clip_sdxl.py, nodes_sd3.py, nodes_flux.py, ...), richest first.
 const COMFY_TEXT_INPUTS = [
   "text",
   "text_g",
@@ -1481,7 +1419,6 @@ const COMFY_TEXT_INPUTS = [
   "mt5xl",
   "bert",
 ];
-// ComfyUI sampler / scheduler names (comfy/samplers.py) that have a Studio equivalent.
 const COMFY_SAMPLER_IDS: Record<string, string> = {
   euler: "euler",
   euler_ancestral: "euler_a",
@@ -1493,7 +1430,6 @@ const COMFY_SCHEDULE_IDS: Record<string, string> = {
   exponential: "exponential",
 };
 
-/** Settings from a ComfyUI API graph; wired inputs (`[id, slot]`) are followed a few hops. */
 export function parseComfyPrompt(text: string): ImportedRecipe | null {
   let graph: ComfyGraph;
   try {
@@ -1529,7 +1465,6 @@ export function parseComfyPrompt(text: string): ImportedRecipe | null {
     }
     return undefined;
   };
-  // Flux graphs put FluxGuidance between the text encoder and the sampler.
   let fluxGuidance: unknown;
   const textOf = (link: unknown): string | undefined => {
     let n = node(link);
@@ -1585,7 +1520,6 @@ export function parseComfyPrompt(text: string): ImportedRecipe | null {
   const cfg = value(inputs.cfg, ["cfg", "value"]);
   if (typeof fluxGuidance === "number") out.guidance = fluxGuidance;
   else if (typeof cfg === "number") out.guidance = cfg;
-  // denoise < 1 re-noises an encoded source: img2img at that strength.
   const denoise = value(inputs.denoise, ["denoise", "value"]);
   if (typeof denoise === "number" && denoise > 0 && denoise < 1) {
     out.strength = denoise;
@@ -1593,7 +1527,7 @@ export function parseComfyPrompt(text: string): ImportedRecipe | null {
   }
   const samplerName = value(inputs.sampler_name, ["sampler_name", "value"]);
   const scheduler = value(inputs.scheduler, ["scheduler", "value"]);
-  // Unmapped samplers stay named; normal / simple have no exact Studio schedule, so stay automatic.
+  // ComfyUI normal / simple have no exact Studio schedule, so stay automatic.
   if (typeof samplerName === "string" && samplerName)
     out.sampler = Object.hasOwn(COMFY_SAMPLER_IDS, samplerName)
       ? COMFY_SAMPLER_IDS[samplerName]

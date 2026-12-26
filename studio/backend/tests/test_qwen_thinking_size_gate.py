@@ -1,33 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Slices the inline Qwen thinking-size gate out of llama_cpp source, so control flow is tested too."""
-
-import re
-import textwrap
-from pathlib import Path
-
 import pytest
 
-_SRC = Path(__file__).resolve().parent.parent / "core" / "inference" / "llama_cpp.py"
-_START = 'mid = (model_identifier or "").lower()'
-_END = "thinking_default = False"
-
-
-def _gate_source() -> str:
-    lines = _SRC.read_text(encoding = "utf-8").splitlines()
-    start = next(i for i, line in enumerate(lines) if line.strip() == _START)
-    end = next(i for i, line in enumerate(lines[start:], start) if line.strip() == _END)
-    return textwrap.dedent("\n".join(lines[start : end + 1]))
-
-
-_GATE = compile(_gate_source(), str(_SRC), "exec")
+from core.inference.llama_cpp import _default_thinking_for_identifier
 
 
 def _thinking_default_off(model_identifier: str) -> bool:
-    scope = {"re": re, "model_identifier": model_identifier, "thinking_default": True}
-    exec(_GATE, scope)
-    return scope["thinking_default"] is False
+    return not _default_thinking_for_identifier(model_identifier)
 
 
 @pytest.mark.parametrize(
@@ -85,7 +65,6 @@ def test_other_models_are_never_gated(model_id):
     "model_id", ["Qwen3.5-4 B-GGUF", "unsloth/Qwen3.5-800M-GGUF", "unsloth/Qwen3.5-4 B"]
 )
 def test_spacing_and_millions_match_extract_model_size_b(model_id):
-    # extract_model_size_b allows \s* before the unit and M suffixes; the inline matcher must too.
     assert _thinking_default_off(model_id) is True
 
 
@@ -94,6 +73,5 @@ def test_spacing_and_millions_match_extract_model_size_b(model_id):
     ["Q4_K_M", "Q3_K_M", "IQ3_M", "UD-Q4_K_XL", "Q8_0", "BF16", "MXFP4"],
 )
 def test_quant_subdirs_never_read_as_a_size(quant):
-    # The M suffix is the risk here: a quant name is the leaf segment, so it is scanned first.
     assert _thinking_default_off(f"unsloth/Qwen3.5-35B-A3B-GGUF/{quant}") is False
     assert _thinking_default_off(f"unsloth/Qwen3.5-4B-GGUF/{quant}") is True

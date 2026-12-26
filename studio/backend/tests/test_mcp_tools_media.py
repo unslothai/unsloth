@@ -84,6 +84,12 @@ def test_an_image_input_takes_exactly_one_source(fields):
         ImageInput(**fields)
 
 
+@pytest.mark.parametrize("bad_id", ["..", ".", "", "a/b", "a?x=1", "a\n", "a" * 129])
+def test_an_image_input_rejects_invalid_gallery_id(bad_id):
+    with pytest.raises(ValidationError):
+        ImageInput(gallery_id = bad_id)
+
+
 def test_an_oversized_file_is_refused_before_it_is_read(file_spy, tmp_path):
     path = tmp_path / "mcp-input-big.png"
     path.write_bytes(PNG + b"\x00" * 2048)

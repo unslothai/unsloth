@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import { checkVramFit } from "../src/lib/vram.ts";
 
 const PICKERS = readFileSync(
@@ -19,7 +19,7 @@ const checkpointFit = new Function(
     "; return checkpointFit;",
 )(checkVramFit);
 
-// What /api/system reports on a GGUF-only Mac (no torch, so no MLX device).
+// /api/system on a GGUF-only Mac: no torch, so no MLX device.
 const CPU = { available: false, backend: "cpu", budgetKnown: true, memoryTotalGb: 0 };
 
 test("a checkpoint cannot run on a CPU backend, so its row dims", () => {
@@ -28,9 +28,7 @@ test("a checkpoint cannot run on a CPU backend, so its row dims", () => {
 });
 
 test("a checkpoint keeps its old verdicts everywhere else", () => {
-  // Still loading the inventory: no verdict yet.
   assert.equal(checkpointFit(130, { ...CPU, budgetKnown: false }, true), null);
-  // Task pickers keep their own rules.
   assert.equal(checkpointFit(130, CPU, false), null);
   const cuda = { available: true, backend: "cuda", budgetKnown: true, memoryTotalGb: 80 };
   assert.equal(checkpointFit(130, cuda, true), "exceeds");
@@ -39,7 +37,6 @@ test("a checkpoint keeps its old verdicts everywhere else", () => {
 });
 
 test("with no GPU a GGUF that fits in RAM keeps its warning but is not dimmed", () => {
-  // The verdict still reaches the row, so the RAM fallback mark shows.
   assert.doesNotMatch(PICKERS, /fit === "ram" && budget\.memoryTotalGb <= 0/);
   assert.match(
     PICKERS,

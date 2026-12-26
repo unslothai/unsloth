@@ -11,7 +11,6 @@ export type PanelWidthStore = {
   useWidth: () => {
     width: number;
     max: number;
-    /** Browser interface scale; render at width * scale. */
     scale: number;
     stored: number;
     setWidth: (value: number) => void;
@@ -19,8 +18,7 @@ export type PanelWidthStore = {
   };
 };
 
-/** Widths are layout px rendered times `scale`. The preference is stored whole and an effective
- * width derived, so narrowing the window does not lose the user's pick. */
+/** Widths are layout px, rendered times `scale`. */
 export function createPanelWidthStore({
   key,
   min,
@@ -36,7 +34,7 @@ export function createPanelWidthStore({
 }): PanelWidthStore {
   function maxWidth(): number {
     if (typeof window === "undefined") return max;
-    // The floor wins on a narrow window; collapsing is the escape.
+    // The floor wins on a narrow window.
     return Math.max(
       min,
       Math.min(max, (window.innerWidth / layoutScale()) * maxViewportFraction),
@@ -94,7 +92,7 @@ export function createPanelWidthStore({
   }
 
   function subscribe(cb: () => void) {
-    // With no subscribers there is no resize listener, so the cache may be stale; refresh first.
+    // Without subscribers the cache may be stale.
     recompute();
     listeners.add(cb);
     if (typeof window === "undefined") {
@@ -129,7 +127,6 @@ export function createPanelWidthStore({
 
   function useWidth() {
     const width = useSyncExternalStore(subscribe, () => effectiveWidth, () => fallback);
-    // For aria-valuemax.
     const panelMax = useSyncExternalStore(subscribe, () => effectiveMax, () => max);
     // Uncapped, so a capped drag can avoid lowering it.
     const preference = useSyncExternalStore(subscribe, () => storedWidth, () => fallback);

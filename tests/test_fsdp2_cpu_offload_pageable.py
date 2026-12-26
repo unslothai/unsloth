@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FSDP2Config.cpu_offload_pin_memory = False: CPU shards stay pageable and train bit for bit like pinned ones."""
-
 import os
 import subprocess
 import sys
@@ -128,3 +126,26 @@ def test_pageable_offload_trains_like_pinned(tmp_path):
     assert pageable["on_cpu"] == pinned["on_cpu"] and pageable["pinned"] == 0
     assert pageable["losses"] == pinned["losses"]
     assert res["same_weights"]
+
+
+def test_pinned_policy_requests_exact_pinned_blocks(monkeypatch):
+    native = _load_native()
+    import types
+
+    calls = []
+    fake = types.ModuleType("unsloth_zoo.gradient_checkpointing")
+    fake._maybe_enable_exact_pinned = lambda: calls.append("exact") or True
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.gradient_checkpointing", fake)
+    cuda, cpu = torch.device("cuda", 0), torch.device("cpu")
+    cfg = lambda pin: SimpleNamespace(cpu_offload_pin_memory = pin)  # noqa: E731
+    for config, device, pinned in (
+        (cfg(None), cuda, True),
+        (cfg(False), cuda, False),
+        (cfg(None), cpu, False),
+    ):
+        calls.clear()
+        assert native._cpu_offload_policy(config, device).pin_memory is pinned
+        assert calls == (["exact"] if pinned else [])
+    # An older unsloth_zoo without the helper still builds the pinned policy.
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.gradient_checkpointing", types.ModuleType("stub"))
+    assert native._cpu_offload_policy(cfg(None), cuda).pin_memory is True

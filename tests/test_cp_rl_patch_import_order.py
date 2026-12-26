@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DPO / GRPO keep their context parallel patch when unsloth.context_parallel is imported before the models."""
-
 import os
 import subprocess
 import sys
@@ -21,7 +19,7 @@ print("CP_FLAGS", [bool(getattr(t, "__unsloth_context_parallel__", False)) for t
 
 @pytest.mark.parametrize("first", ["unsloth", "unsloth.context_parallel"])
 def test_rl_trainers_get_context_parallel_patch(first, tmp_path):
-    # GPU-less CPU fallback, where unsloth's own import does not load the models before context_parallel.
+    # GPU-less fallback: unsloth does not load the models before context_parallel.
     env = {
         k: v
         for k, v in os.environ.items()

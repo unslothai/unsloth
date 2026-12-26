@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""--resume must read the latest attempt per cell, or a superseded success skips a broken cell."""
+"""--resume must read each cell's latest attempt, or a superseded success skips a broken cell."""
 
 from __future__ import annotations
 
@@ -55,8 +55,6 @@ def _keystroke(cell_id, p95):
 
 
 def _work():
-    """The real `interleave` over real cells: exactly the list `run()` iterates."""
-
     cell = Cell(cell_id = make_cell_id("10K", "A0", 0), rung = "10K", rung_tokens = 10_000, rep = 0)
     targets = [
         Target(
@@ -72,8 +70,6 @@ def _work():
 
 
 def _paths(tmp_path, sessions):
-    """Write a payload one session at a time, through the real append-mode `Recorder`."""
-
     paths = Paths.under(tmp_path / "out")
     for session_id, rows in sessions:
         rec = Recorder(paths.payload_jsonl, session_id)
@@ -84,8 +80,6 @@ def _paths(tmp_path, sessions):
 
 
 def test_a_cell_whose_latest_attempt_failed_is_not_skipped(tmp_path):
-    """The interrupted A/B: the base arm succeeded, its rerun died, the treatment arm is fine."""
-
     paths = _paths(
         tmp_path,
         [
@@ -105,8 +99,6 @@ def test_a_cell_whose_latest_attempt_failed_is_not_skipped(tmp_path):
 
 
 def test_the_pair_is_therefore_re_run_and_the_run_is_not_a_no_op(tmp_path):
-    """A resume that finds nothing to re-run would exit 0 over a rung that scores INCOMPLETE."""
-
     paths = _paths(
         tmp_path,
         [
@@ -127,8 +119,6 @@ def test_the_pair_is_therefore_re_run_and_the_run_is_not_a_no_op(tmp_path):
 
 
 def test_a_cell_completed_once_and_never_re_run_is_skipped(tmp_path):
-    """The control that passes either way: an ordinary resume still skips what it recorded."""
-
     paths = _paths(
         tmp_path,
         [
@@ -150,8 +140,6 @@ def test_a_cell_completed_once_and_never_re_run_is_skipped(tmp_path):
 
 
 def test_a_cell_that_died_and_was_then_re_run_successfully_is_skipped(tmp_path):
-    """Control: a cell that failed and was then re-run successfully is still skipped on resume."""
-
     paths = _paths(
         tmp_path,
         [
@@ -172,8 +160,7 @@ def test_a_cell_that_died_and_was_then_re_run_successfully_is_skipped(tmp_path):
 
 
 def test_a_payload_without_session_ids_still_resumes(tmp_path):
-    """The other control. A payload written before the recorder stamped sessions cannot be split
-    into attempts, and `latest_attempt_rows` keeps it whole rather than losing the run."""
+    """Payloads without session ids cannot be split into attempts, so are kept whole."""
 
     paths = Paths.under(tmp_path / "out")
     paths.payload_jsonl.parent.mkdir(parents = True, exist_ok = True)

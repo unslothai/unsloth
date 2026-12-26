@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Block CUDA graphs (UNSLOTH_BLOCK_CUDAGRAPHS=1) on a real GPU with real cudagraph trees.
-
-Fixed shape without checkpointing: replays, no copies out of the pool, weights match eager over
-gradient accumulation. Reentrant checkpointing: still copies, still matches. Checkpointed layers
-between layers that keep their activations: the recompute in backward leaves the kept layers' saved
-tensors alive. Variable lengths: graphs go off past the cap and the graph pool is released (it stayed
-reserved: +3 to 4.75 GB on a T4)."""
-
+import gc
 import importlib.util
 import os
 import sys
@@ -116,7 +109,6 @@ def _models(n = 3):
 def _step(layers, xs, opt, checkpoint):
     from torch.utils.checkpoint import checkpoint as ckpt
 
-    # checkpoint: one flag for every layer, or one per layer.
     flags = (
         tuple(checkpoint) if isinstance(checkpoint, (tuple, list)) else (checkpoint,) * len(layers)
     )
@@ -176,9 +168,9 @@ def test_fixed_shape_replays_without_pool_copies(monkeypatch):
         [64] * 6, checkpoint = False, steps = lambda s: seen.append((c.record, c.replay))
     )
     _assert_same(graphed, eager, out)
-    assert seen[-1][1] > seen[2][1], seen  # replays keep coming
-    assert seen[-1][0] == seen[2][0], seen  # and nothing re-records after warm-up
-    assert c.clones == 0  # outputs stay in the pool inside one generation
+    assert seen[-1][1] > seen[2][1], seen
+    assert seen[-1][0] == seen[2][0], seen
+    assert c.clones == 0
 
 
 def test_reentrant_checkpoint_still_copies_and_matches(monkeypatch):
@@ -189,18 +181,39 @@ def test_reentrant_checkpoint_still_copies_and_matches(monkeypatch):
 
 
 def test_checkpointed_layers_between_kept_layers_keep_saved_tensors(monkeypatch):
-    # Backward runs kept 3, recompute 2, kept 1, recompute 0: the recompute of layer 2 must not
-    # start a new tree generation while layer 1 still waits for its backward (its saved tensors
-    # would be freed: "accessing tensor output of CUDAGraphs that has been overwritten").
+    # Layer 2's recompute must not start a new tree generation while layer 1 awaits its backward.
     c = Counters(monkeypatch)
     graphed, eager, out = _train([64] * 6, checkpoint = (True, False, True, False))
     _assert_same(graphed, eager, out)
     assert c.record > 0 and c.replay > 0
-    assert not bc._CUDAGRAPH_STATE.get("kept")  # every kept layer ran its backward
+    assert not bc._CUDAGRAPH_STATE.get("kept")
+
+
+def _reserved_outside_blas():
+    # cuBLAS / hipBLASLt workspaces live per process.
+    gc.collect()
+    torch.cuda.synchronize()
+    torch._C._cuda_clearCublasWorkspaces()
+    torch.cuda.empty_cache()
+    return torch.cuda.memory_reserved()
+
+
+def _segments():
+    return [
+        (tuple(s.get("segment_pool_id", (0, 0))), s["total_size"] // 2**20, s.get("stream"))
+        for s in torch.cuda.memory_snapshot()
+    ]
+
+
+def _private_pool_mib():
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    return sum(s[1] for s in _segments() if s[0] != (0, 0))
 
 
 def test_variable_lengths_turn_graphs_off_and_release_the_pool(monkeypatch):
     monkeypatch.setattr(bc, "_CUDAGRAPH_MAX_SHAPES", 2)
+    monkeypatch.setattr(bc, "_BUCKETS_PER_OCTAVE", 0, raising = False)
     c = Counters(monkeypatch)
     records = []
 
@@ -209,19 +222,16 @@ def test_variable_lengths_turn_graphs_off_and_release_the_pool(monkeypatch):
         records.append(c.record)
 
     lengths = [256, 256, 384, 384, 512, 256, 640, 768]
-    torch.cuda.empty_cache()
-    base = torch.cuda.memory_reserved()
+    base = _reserved_outside_blas()
+    pools = _private_pool_mib()
     graphed, eager, out = _train(lengths, checkpoint = False, steps = after)
     _assert_same(graphed, eager, out)
     assert records[3] > 0, records
-    # The third distinct length (step 4) turns graphs off for good: nothing recorded afterwards.
     assert records[-1] == records[3], records
     del graphed, eager, out
-    torch.cuda.synchronize()
-    torch.cuda.empty_cache()
-    left = torch.cuda.memory_reserved() - base
-    # The graph pool is gone: what stays reserved is at most allocator slack.
-    assert left < 64 * 2**20, left / 2**20
+    assert _private_pool_mib() <= pools, _segments()
+    left = _reserved_outside_blas() - base
+    assert left < 64 * 2**20, (left / 2**20, _segments())
     state = getattr(bc, "_CUDAGRAPH_STATE", None)
     if state is not None:
         assert state["off"] == "shapes" and state["release"] == "done", state

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A cast-cache write that runs while the published pipeline renders reads block-streamed tensors from their offload
-group's host copy, never from a device destination whose upload has not landed yet."""
-
 from __future__ import annotations
 
 import json
@@ -91,7 +88,7 @@ def _assert_hit_equals(cand, reference: dict):
 
 
 def _unsampled_cast_key(cand) -> str:
-    """A float16 tensor the pre-write source comparison does not sample, so only the write itself can catch it."""
+    """A float16 weight the pre-write source check does not sample; only the write can catch it."""
     names = {n: d for n, d, _s in cand.names}
     sampled = set()
     for shard in cand.shards:
@@ -148,7 +145,6 @@ def test_layout_version_retires_entries_written_by_the_racy_reader(pipe_dir):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a CUDA device")
 def test_block_streamed_write_during_a_refill_is_bit_identical(pipe_dir, monkeypatch):
-    """Before every read each group is re-pointed to fresh NaN device tensors whose upload has not landed."""
     from diffusers.hooks import apply_group_offloading
 
     monkeypatch.setattr(CC, "_ONLOAD_WAIT_SECONDS", 0.0)
@@ -169,7 +165,7 @@ def test_block_streamed_write_during_a_refill_is_bit_identical(pipe_dir, monkeyp
             g = getattr(hook, "group", None)
             if g is not None and all(g is not x for x in groups):
                 groups.append(g)
-    # a group holding no tensors (e.g. the unmatched-modules group) keeps an empty host copy
+    # A group with no tensors (the unmatched-modules group) keeps an empty host copy.
     groups = [g for g in groups if g.cpu_param_dict]
     assert groups
 
@@ -185,8 +181,7 @@ def test_block_streamed_write_during_a_refill_is_bit_identical(pipe_dir, monkeyp
     state = {"calls": 0}
 
     def prefetch():
-        # After the sampled reads (so the write itself is what goes wrong), as the prefetcher does: `.data`
-        # re-pointed now, its upload queued behind work that has not finished.
+        # Re-pointing follows the sampled reads, so only the write meets a device copy still uploading.
         state["calls"] += 1
         if state["calls"] <= sampled:
             return
@@ -212,8 +207,6 @@ needs_swap = pytest.mark.skipif(
 
 
 class _TopGroup:
-    """diffusers' unmatched top-level group: no stream, so its cpu_param_dict stays empty."""
-
     def __init__(self, module):
         self.cpu_param_dict = {}
         self.stream = None
@@ -233,7 +226,7 @@ class _TopRegistry:
 
 
 def _onload(module):
-    """Onload keeping each Parameter / buffer object; meta stands in for a device copy the writer must not read."""
+    """Onload keeps each Parameter and buffer; meta twins stand in for device copies."""
     twins = []
     for t in [*module.parameters(), *module.buffers()]:
         twin = torch.empty_like(t, device = "meta")
@@ -272,7 +265,6 @@ def _written(cand, module, path):
 
 @pytest.fixture
 def sleeps(monkeypatch):
-    """Counted, not slept."""
     calls = []
 
     class _Time:
@@ -301,7 +293,6 @@ def test_onloaded_top_level_group_is_written_from_its_kept_host_copy(pipe_dir, t
     twins = _onload(dense)
     assert _written(cand, dense, tmp_path / "onloaded.safetensors") == want
     assert sleeps == []
-    # replaced on the host while offloaded: the live tensor is read
     _offload(twins)
     live = dense.get_parameter(_unsampled_cast_key(cand))
     live.data = live.data + 1

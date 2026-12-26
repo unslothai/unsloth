@@ -1,18 +1,21 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""bitsandbytes.functional for Unsloth's bitsandbytes stand-in: QuantState and the 4-bit / 8-bit
-blockwise (de)quantization subset transformers, PEFT and Unsloth call, on Unsloth's Triton kernels
-(torch elsewhere). Serialized states use the bitsandbytes layout, so checkpoints load either way."""
+"""Serialized states use the bitsandbytes layout, so checkpoints load in both this stand-in and bitsandbytes."""
 
+import gc
 import os
+import sys
+import time
 from typing import Any, Optional
 
 import torch
 
 from . import _quantize as _Q
-
-from .cextension import lib  # noqa: F401  (stub handles: callers probe for a native library)
+from .cextension import (
+    USE_PACKAGE,
+    lib,  # noqa: F401  (stub handles: callers probe for a native library)
+)
 from .utils import pack_dict_to_tensor, unpack_tensor_to_dict
 
 __all__ = [
@@ -25,6 +28,8 @@ __all__ = [
     "gemv_4bit",
     "get_4bit_type",
     "get_ptr",
+    "int8_vectorwise_dequant",
+    "int8_vectorwise_quant",
     "quantize_4bit",
     "quantize_blockwise",
     "quantize_fp4",
@@ -41,7 +46,7 @@ _TRITON_DEQUANT = os.environ.get("UNSLOTH_BNB_TRITON", "1") != "0"
 def get_ptr(A: Optional[torch.Tensor]):
     raise RuntimeError(
         "Unsloth: this is Unsloth's bitsandbytes stand-in, which has no native library to pass "
-        "pointers to. Install the bitsandbytes package for this code path."
+        f"pointers to. {USE_PACKAGE}"
     )
 
 
@@ -425,10 +430,13 @@ def _triton_dequant(A, absmax, quant_state, out):
         or not _Q.triton_quantize_available(A.device)
     ):
         return None
-    try:
-        from unsloth.kernels.nf4 import dequantize_nf4
-    except Exception:
-        return None
+    if _Q.LIGHT_NF4 is not None:
+        dequantize_nf4 = _Q.LIGHT_NF4.dequantize_nf4
+    else:
+        try:
+            from unsloth.kernels.nf4 import dequantize_nf4
+        except Exception:
+            return None
     if quant_state.nested:
         state2 = quant_state.state2
         code2, absmax2, offset, blocksize2 = (
@@ -490,11 +498,224 @@ def dequantize_4bit(
         raise ValueError(
             f"Blockwise 4bit dequantization only supports 16/32-bit floats, but got {quant_state.dtype}"
         )
-    result = _dequantize_4bit_impl(A, quant_state, out)
+    result = _decoded_part(A, quant_state) if out is None else None
+    if result is None:
+        result = _dequantize_4bit_impl(A, quant_state, out)
     # Callers passing the packed weight transposed ([1, n // 2]) get the output transposed back.
     if A.shape[0] == 1:
         return result.t()
     return result
+
+
+# On a CPU a 4-bit step spends most of its time decoding the same frozen weights again. Decoded ones are kept in up to a
+# quarter of the RAM that is free now (counting what they hold), read again several times a second: when free RAM shrinks,
+# kept weights go first. UNSLOTH_BNB_SHIM_CPU_CACHE=0 turns that off.
+_CPU_DENSE = {}  # key -> [reference that dies with the weight, what it was made from, a fingerprint of its packed bytes, decoded weight]
+_CPU_DENSE_USE = {"held": 0, "limit": 0, "checked": None}
+_CPU_DENSE_CHECK_SECONDS = 0.2
+_CPU_DECODED_ONCE = {}
+
+
+def _free_ram():
+    import psutil
+
+    free = psutil.virtual_memory().available
+    if sys.platform != "win32":
+        return free
+    # Windows refuses an allocation once RAM and page file are promised, also while RAM is still free.
+    import ctypes
+
+    status = (ctypes.c_uint64 * 8)()  # MEMORYSTATUSEX: 64 bytes, [4] is ullAvailPageFile
+    ctypes.cast(status, ctypes.POINTER(ctypes.c_uint32))[0] = 64
+    if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+        free = min(free, status[4])
+    return free
+
+
+def _out_of_ram(error):
+    text = str(error)
+    return "not enough memory" in text or "can't allocate memory" in text
+
+
+def _with_low_ram(decode):
+    """decode(), once more without the kept weights when the RAM is used up, else one line that says what helps."""
+    try:
+        return decode()
+    except RuntimeError as error:
+        if not _out_of_ram(error):
+            raise
+    for key in list(_CPU_DENSE):
+        _forget_cpu_dense(key)
+    try:
+        return decode()
+    except RuntimeError as error:
+        if not _out_of_ram(error):
+            raise
+        raise RuntimeError(
+            "Unsloth: this computer ran out of RAM while unpacking a 4-bit weight. Close other programs, or use a "
+            "smaller model, batch or max_seq_length. The bitsandbytes package needs less RAM without a graphics card. "
+            f"{USE_PACKAGE} ({error})"
+        ) from error
+
+
+def _cpu_dense_limit():
+    use = _CPU_DENSE_USE
+    now = time.monotonic()
+    if use["checked"] is None or now - use["checked"] >= _CPU_DENSE_CHECK_SECONDS:
+        use["checked"] = now
+        use["limit"] = 0
+        if os.environ.get("UNSLOTH_BNB_SHIM_CPU_CACHE", "1") != "0":
+            _forget_freed_weights("stop", None)
+            try:
+                use["limit"] = (_free_ram() + use["held"]) // 4
+            except Exception:
+                pass
+        for key in list(_CPU_DENSE):
+            if use["held"] <= use["limit"]:
+                break
+            _forget_cpu_dense(key)
+    return use["limit"]
+
+
+def _forget_cpu_dense(key, _ref = None):
+    entry = _CPU_DENSE.pop(key, None)
+    if entry is not None:
+        _CPU_DENSE_USE["held"] -= entry[3].nbytes
+
+
+def _cpu_dense_fits(size):
+    return _CPU_DENSE_USE["held"] + size <= _cpu_dense_limit()
+
+
+def _keep_cpu_dense(key, ref, made_from, packed, W):
+    """Keeps W while there is room, with a fingerprint of the bytes it was made from: `weight.data` hides changes."""
+    size = W.nbytes
+    if not _cpu_dense_fits(size):
+        return False
+    with torch.inference_mode(False), torch.no_grad():
+        _CPU_DENSE[key] = [ref, made_from, _fingerprint(packed), W]
+    _CPU_DENSE_USE["held"] += size
+    return True
+
+
+def _own_copy(W):
+    """The caller may write into what it gets. Copied only then, where this torch can do that."""
+    return (getattr(torch, "_lazy_clone", None) or torch.clone)(W)
+
+
+def _fingerprint(packed):
+    """One number per 8 KB, and the rest as it is. Odd factors, so no single change can cancel out. Four times faster
+    than comparing with a copy, which also took a quarter to an eighth of the decoded weight."""
+    data = packed.detach().reshape(-1)
+    if data.storage_offset() * data.element_size() % 8:
+        return (data.clone(),)
+    data = data.view(torch.uint8)
+    whole = data.numel() // 8192 * 8192
+    if not _FACTORS:
+        generator = torch.Generator().manual_seed(3407)
+        _FACTORS.append(torch.randint(-(2**62), 2**62, (1024,), generator = generator) * 2 + 1)
+    rows = data[:whole].view(torch.int64).view(-1, 1024)
+    return torch.mv(rows, _FACTORS[0]), data[whole:].clone()
+
+
+_FACTORS = []
+
+
+def _same_bytes(entry, packed):
+    return all(torch.equal(a, b) for a, b in zip(entry[2], _fingerprint(packed)))
+
+
+def _forget_freed_weights(phase, info):
+    if phase == "stop" and (info is None or info["generation"] == 2):
+        for key, entry in list(_CPU_DENSE.items()):
+            if key[0] == "part" and entry[0].expired():
+                _forget_cpu_dense(key)
+
+
+def _scales_of(quant_state):
+    if quant_state.nested:
+        return (quant_state.absmax, quant_state.state2.absmax, quant_state.offset)
+    return (quant_state.absmax,)
+
+
+def _same_scales(kept, scales):
+    return len(kept) == len(scales) and all(
+        a is b
+        or (isinstance(a, torch.Tensor) and isinstance(b, torch.Tensor) and torch.equal(a, b))
+        or (not isinstance(a, torch.Tensor) and a == b)
+        for a, b in zip(kept, scales)
+    )
+
+
+def dequantize_4bit_to_keep(weight, quant_state, dtype):
+    """What Linear4bit multiplies with, for a caller that keeps it for a while itself (Unsloth's generate on a CPU):
+    handed over if it was kept here, and never kept in both places."""
+    key = (id(quant_state), dtype)
+    entry = _CPU_DENSE.get(key)
+    if entry is not None:
+        _forget_cpu_dense(key)
+        if _still_made_from(entry, weight, quant_state):
+            return entry[3]
+    with torch.no_grad():
+        return _dequantize_4bit_impl(weight.reshape(-1, 1), quant_state).to(dtype)
+
+
+def _dense_made_from(packed, quant_state):
+    return (packed.data_ptr(), packed.numel(), quant_state.absmax.data_ptr(), quant_state.dtype)
+
+
+def _own_scales(quant_state):
+    """Copies: loading a checkpoint writes new scales into the same tensors."""
+    return tuple(x.clone() if isinstance(x, torch.Tensor) else x for x in _scales_of(quant_state))
+
+
+def _still_made_from(entry, packed, quant_state):
+    return (
+        entry[0]() is quant_state
+        and entry[1][0] == _dense_made_from(packed, quant_state)
+        and _same_scales(entry[1][1], _scales_of(quant_state))
+        and _same_bytes(entry, packed)
+    )
+
+
+def _decoded_part(A, quant_state):
+    """dequantize_4bit on a CPU: a copy of the kept decode when the same bytes come again, as the experts of a 4-bit
+    MoE do in every step, each time with a new QuantState. The first decode of a weight keeps nothing."""
+    if (
+        A.device.type != "cpu"
+        or torch.compiler.is_compiling()
+        or type(A) not in (torch.Tensor, torch.nn.Parameter)
+        or _cpu_dense_limit() <= 0
+    ):
+        return None
+    from torch.multiprocessing.reductions import StorageWeakRef
+
+    storage = A.untyped_storage()
+    key = ("part", A.data_ptr(), A.numel(), quant_state.dtype, tuple(quant_state.shape))
+    made_from = (storage._cdata, quant_state.blocksize, quant_state.quant_type)
+    scales = _scales_of(quant_state)
+    entry = _CPU_DENSE.get(key)
+    if entry is not None:
+        if (
+            not entry[0].expired()
+            and entry[1][0] == made_from
+            and _same_scales(entry[1][1], scales)
+            and _same_bytes(entry, A)
+        ):
+            return _own_copy(entry[3])
+        _forget_cpu_dense(key)
+    if _CPU_DECODED_ONCE.get(key) != made_from:
+        if len(_CPU_DECODED_ONCE) > 100_000:
+            _CPU_DECODED_ONCE.clear()
+        _CPU_DECODED_ONCE[key] = made_from
+        return None
+    with torch.inference_mode(False), torch.no_grad():
+        W = _dequantize_4bit_impl(A, quant_state)
+        scales = _own_scales(quant_state)
+        if _forget_freed_weights not in gc.callbacks:
+            gc.callbacks.append(_forget_freed_weights)
+        kept = _keep_cpu_dense(key, StorageWeakRef(storage), (made_from, scales), A, W)
+    return _own_copy(W) if kept else W
 
 
 def _dequantize_4bit_impl(
@@ -502,8 +723,15 @@ def _dequantize_4bit_impl(
     quant_state,
     out = None,
     use_triton = True,
+    reuse = False,
 ):
-    """Dequantize to quant_state.shape (no transposed-input handling)."""
+    """Dequantize to quant_state.shape (no transposed-input handling). reuse: see dequantize_4bit_blockwise."""
+    if A.device.type == "cpu" and not torch.compiler.is_compiling():
+        return _with_low_ram(lambda: _dequantize_4bit_once(A, quant_state, out, use_triton, reuse))
+    return _dequantize_4bit_once(A, quant_state, out, use_triton, reuse)
+
+
+def _dequantize_4bit_once(A, quant_state, out, use_triton, reuse):
     result = None
     try:
         if use_triton:
@@ -526,6 +754,7 @@ def _dequantize_4bit_impl(
             quant_state.shape,
             quant_state.dtype,
             code = quant_state.code,
+            reuse = reuse,
         )
         if out is not None:
             result = out.copy_(result)
@@ -570,3 +799,39 @@ def gemv_4bit(
     if out is not None:
         return out.copy_(result)
     return result
+
+
+def int8_vectorwise_quant(A: torch.Tensor, threshold = 0.0):
+    """Row-wise int8 codes and absmax of a 2-D weight, the LLM.int8 storage: (codes, SCB, None). The stand-in keeps
+    activations in 16 bit, so there is no outlier threshold."""
+    if threshold:
+        raise NotImplementedError(
+            "Unsloth: the bitsandbytes stand-in quantizes weights only, so it has no outlier threshold. "
+            + USE_PACKAGE
+        )
+    stats = A.abs().amax(dim = 1).float()
+    # Row by row as float32 would cost four bytes per weight at once.
+    codes = torch.empty(A.shape, dtype = torch.int8, device = A.device)
+    step = max(1, (1 << 24) // max(1, A.shape[1]))
+    for start in range(0, A.shape[0], step):
+        rows = A[start : start + step].float()
+        scale = 127.0 / stats[start : start + step, None]
+        # An all-zero row: 0 * inf = nan, stored as 0.
+        rows = rows.mul_(scale).round_().nan_to_num_(nan = 0.0)
+        codes[start : start + step] = rows.clamp_(-128, 127).to(torch.int8)
+    return codes, stats, None
+
+
+def int8_vectorwise_dequant(A: torch.Tensor, stats: torch.Tensor):
+    """codes * SCB / 127 in float32, as bitsandbytes."""
+    return A * stats.view(-1, 1) * 7.874015718698502e-3
+
+
+def int8_dequant_as(codes, stats, dtype):
+    """int8_vectorwise_dequant rounded once to `dtype`, without a float32 copy of the weight."""
+    scale = stats.view(-1, 1).float() * (1.0 / 127.0)
+    if codes.device.type == "cuda" and not torch.compiler.is_compiling():
+        return torch.mul(
+            codes, scale, out = torch.empty(codes.shape, dtype = dtype, device = codes.device)
+        )
+    return (codes * scale).to(dtype)

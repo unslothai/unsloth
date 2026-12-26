@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""The fused Triton NF4 dequant kernel must be byte-identical to bitsandbytes. Streams, CUDA
-graphs and torch.compile through fast_dequantize are covered in test_bnb_integration_compile.py."""
-
 import hashlib
 import os
 
@@ -100,8 +97,6 @@ def test_vocab_sized_weight_matches_bitsandbytes():
 
 
 def test_quant_state_code_is_the_kernel_table():
-    """fast_dequantize passes quant_state.code as the table; bitsandbytes' own kernel uses the
-    hardcoded csrc table, so the two must be the same fp32 values."""
     for dtype in (torch.float16, torch.bfloat16):
         _, s = _quantize((64, 64), dtype)
         csrc = torch.tensor(CSRC_NF4, dtype = torch.float32)
@@ -142,8 +137,7 @@ def test_rejects_unsupported_dtype_and_blocksize():
 
 
 def test_fma_contraction_would_be_caught():
-    """Control: a contracted fma(code2, absmax2, offset) differs from the two-rounding result
-    somewhere, so the bytes test above can tell a fused kernel from a correct one."""
+    """Control: a contracted fma must differ somewhere, or the bytes test proves nothing."""
     _, s = _quantize((4096, 4096), torch.float32)
     code2, absmax2 = s.state2.code, s.state2.absmax
     blk2 = torch.arange(s.absmax.numel(), device = "cuda") // s.state2.blocksize
@@ -156,7 +150,6 @@ def test_fma_contraction_would_be_caught():
 
 @pytest.mark.skipif(not nf4_mod._HAS_MUL_RN, reason = "already the no-mul_rn route")
 def test_hip_route_without_mul_rn_is_also_exact(monkeypatch):
-    """The HIP route (plain multiply, fp fusion disabled at launch) exercised on CUDA."""
     monkeypatch.setattr(nf4_mod, "_HAS_MUL_RN", False)
     for dtype in (torch.float32, torch.bfloat16):
         q, s = _quantize((4096, 4096), dtype, seed = 3)
@@ -165,10 +158,8 @@ def test_hip_route_without_mul_rn_is_also_exact(monkeypatch):
 
 @pytest.mark.parametrize("fp_fusion", [False, True], ids = ["fusion_off", "fusion_on"])
 def test_exact_with_fp_fusion_on_or_off(fp_fusion):
-    """Eager launches with fp fusion off; torch.compile re-emits the kernel with it on. Both must
-    keep code2 * absmax2 and + offset as two roundings (fp32 output shows a 1 ulp scale error)."""
     if fp_fusion and not nf4_mod._HAS_MUL_RN:
-        # Without libdevice.mul_rn (HIP, interpreter) the kernel never runs with fusion on.
+        # Without mul_rn (HIP, interpreter) the kernel never runs with fusion on.
         pytest.skip("no mul_rn: this route never launches with fp fusion on")
     for dtype in (torch.float32, torch.bfloat16):
         q, s = _quantize((4096, 4096), dtype, seed = 3)
@@ -192,8 +183,7 @@ def test_exact_with_fp_fusion_on_or_off(fp_fusion):
 @pytest.mark.skipif(not nf4_mod._HAS_MUL_RN, reason = "the plain multiply keeps subnormals")
 @pytest.mark.parametrize("nested", [True, False], ids = ["nested", "flat"])
 def test_subnormal_products_flush_like_bitsandbytes(nested):
-    """bitsandbytes' kernels flush subnormal products to zero, in the nested absmax decode and in
-    code * absmax; the Triton kernel must too."""
+    """bitsandbytes flushes subnormal products to zero; the Triton kernel must too."""
     q, s = _quantize((256, 1024), torch.float32, nested = nested, seed = 5)
     if nested:
         s.state2.absmax.mul_(1e-36)
@@ -222,7 +212,6 @@ def test_float_packed_storage_is_read_as_bytes(storage):
 @pytest.mark.parametrize("evict", [False, True])
 @pytest.mark.parametrize("shape", [(17, 33), (5, 4096), (1024, 4096)], ids = str)
 def test_every_launch_config_is_exact(shape, words, evict, lut_mode, monkeypatch):
-    # The per-GPU launch table only picks speed; every knob combination must stay bit-exact.
     for dtype in (torch.float16, torch.bfloat16):
         for blocksize in (64, 128):
             q, s = _quantize(shape, dtype, blocksize)
@@ -246,9 +235,7 @@ def test_every_table_config_is_exact_here(monkeypatch):
 
 
 def test_compile_cache_key_covers_the_kernel_source():
-    """Inductor's FX graph cache keys a triton_op call without the Triton source behind it: with a
-    warm cache, an edited kernel came back as the previous kernel's code. The kernel files' hashes
-    in cache_key_tag make an edited kernel a cache miss."""
+    """Inductor's FX cache ignores Triton source, so cache_key_tag must hash the kernel files."""
     if not hasattr(getattr(torch.compiler, "config", None), "cache_key_tag"):
         pytest.skip("torch has no compile cache key tag")
     tags = torch.compiler.config.cache_key_tag.split(",")
@@ -267,8 +254,6 @@ def _utils_with_kernels():
 
 @pytest.mark.parametrize("nested", [True, False], ids = ["nested", "flat"])
 def test_decode_plan_reruns_match_bitsandbytes(nested):
-    """Decode dequantizes each weight into the shared scratch buffer through a launch planned on
-    its first call. Every rerun, weights interleaved as in a decoder, stays byte-identical."""
     from unsloth.kernels import triton_launch
 
     utils = _utils_with_kernels()
@@ -278,13 +263,11 @@ def test_decode_plan_reruns_match_bitsandbytes(nested):
         for q, s in weights:
             got = utils.fast_dequantize(q.t(), s, use_global_buffer = True).t().clone()
             assert _bytes_equal(got, bnb_functional.dequantize_4bit(q, s))
-    if triton_launch._ENABLED:
+    if triton_launch._ENABLED and not triton_launch._HIP:
         assert all(getattr(s, "_unsloth_nf4_plan", None) for _, s in weights)
 
 
 def test_decode_plan_is_rebuilt_when_the_quant_state_changes():
-    """QuantState.to() swaps in new tensors and a model cast changes its dtype: the planned launch
-    would read the old absmax or write the old dtype, so it must be rebuilt."""
     utils = _utils_with_kernels()
     q, s = _quantize((512, 256), torch.bfloat16, nested = False)
     for _ in range(2):
@@ -298,9 +281,22 @@ def test_decode_plan_is_rebuilt_when_the_quant_state_changes():
     assert _bytes_equal(got, bnb_functional.dequantize_4bit(q, s))
 
 
+@pytest.mark.parametrize("field", ["offset", "code", "state2.absmax", "state2.code"])
+def test_decode_plan_is_rebuilt_when_a_nested_input_is_replaced(field):
+    utils = _utils_with_kernels()
+    q, s = _quantize((512, 256), torch.bfloat16)
+    for _ in range(2):
+        before = utils.fast_dequantize(q.t(), s, use_global_buffer = True).t().clone()
+    owner, name = (s.state2, field[7:]) if field.startswith("state2.") else (s, field)
+    setattr(owner, name, getattr(owner, name) * 2)
+    got = utils.fast_dequantize(q.t(), s, use_global_buffer = True).t().clone()
+    assert not torch.equal(got, before)
+    s._unsloth_nf4_plan = None
+    assert _bytes_equal(got, utils.fast_dequantize(q.t(), s, use_global_buffer = True).t().clone())
+
+
 def test_decode_plan_is_not_copied_or_pickled_with_the_model():
-    """The plan holds a closure and the scratch buffer: deepcopy (reference models) and pickling
-    must drop it, and the copy rebuilds its own on first use."""
+    """The plan holds a closure and the scratch buffer: deepcopy and pickle must drop it."""
     import copy
     import pickle
 

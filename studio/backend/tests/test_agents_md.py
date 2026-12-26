@@ -16,6 +16,8 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(agents_md, "workspace_root", lambda: tmp_path / "home/.unsloth/studio")
     monkeypatch.setattr(agents_md, "is_owner_context", lambda: True)
     monkeypatch.delenv("UNSLOTH_STUDIO_AGENTS_MD", raising = False)
+    monkeypatch.delenv("UNSLOTH_STUDIO_AGENTS_MD_MAX_BYTES", raising = False)
+    monkeypatch.setattr(agents_md, "_warned_truncations", set(), raising = False)
     for name in ("home/.agents", "home/.claude", "home/.unsloth/studio", "proj/sandbox", "host"):
         (tmp_path / name).mkdir(parents = True)
     return tmp_path
@@ -93,7 +95,49 @@ def test_edits_are_seen_and_size_is_capped(home):
     _write(target, "x" * (agents_md.MAX_AGENTS_MD_BYTES * 2))
     text = agents_md.agents_md_text(None)
     assert text.endswith(agents_md.TRUNCATED_NOTE)
-    assert len(text) == agents_md.MAX_AGENTS_MD_BYTES + len(agents_md.TRUNCATED_NOTE)
+    header = "# Source: ~/.unsloth/studio/AGENTS.md\n\n"
+    assert len(text) == len(header) + agents_md.MAX_AGENTS_MD_BYTES + len(agents_md.TRUNCATED_NOTE)
+
+
+def test_full_global_file_leaves_the_project_rules_in(home, caplog):
+    agents_md.write_memory(("- Finish the task.\n" * 2000)[: agents_md.MAX_AGENTS_MD_BYTES - 1])
+    _write(home / "proj/AGENTS.md", "NEVER use approach X.")
+    text = agents_md.agents_md_text(_project(home))
+    assert agents_md.TRUNCATED_NOTE not in text
+    assert text.endswith(
+        f"# Source: {(home / 'proj/AGENTS.md').as_posix()}\n\nNEVER use approach X."
+    )
+    assert not caplog.records
+
+
+def test_project_files_share_their_own_cap_and_the_cut_is_logged(home, caplog):
+    _write(home / "home/.unsloth/studio/AGENTS.md", "Be brief.")
+    _write(home / "proj/AGENTS.md", "rule\n" * agents_md.MAX_AGENTS_MD_BYTES)
+    _write(home / "proj/sandbox/AGENTS.md", "Notes: tests pass.")
+    text = agents_md.agents_md_text(_project(home))
+    assert text.startswith("# Source: ~/.unsloth/studio/AGENTS.md\n\nBe brief.\n\n")
+    assert text.endswith(agents_md.TRUNCATED_NOTE) and "Notes: tests pass." not in text
+    assert [r.levelname for r in caplog.records] == ["WARNING"]
+    assert "UNSLOTH_STUDIO_AGENTS_MD_MAX_BYTES" in caplog.text
+    agents_md.agents_md_text(_project(home))
+    assert len(caplog.records) == 1
+
+
+def test_cap_is_configurable(home, monkeypatch):
+    rules = "rule\n" * 10_000
+    _write(home / "proj/AGENTS.md", rules)
+    assert agents_md.agents_md_text(_project(home)).endswith(agents_md.TRUNCATED_NOTE)
+    monkeypatch.setenv("UNSLOTH_STUDIO_AGENTS_MD_MAX_BYTES", "65536")
+    assert agents_md.max_agents_md_bytes() == 65536
+    assert agents_md.agents_md_text(_project(home)).endswith(rules.strip())
+    assert agents_md.write_memory(rules) == rules
+    with pytest.raises(ValueError, match = "64 KiB"):
+        agents_md.write_memory("x" * 65536)
+    monkeypatch.setenv("UNSLOTH_STUDIO_AGENTS_MD_MAX_BYTES", str(10**9))
+    assert agents_md.max_agents_md_bytes() == agents_md.MAX_MEMORY_EDIT_BYTES
+    for bad in ("", "abc", "0", "-5"):
+        monkeypatch.setenv("UNSLOTH_STUDIO_AGENTS_MD_MAX_BYTES", bad)
+        assert agents_md.max_agents_md_bytes() == agents_md.MAX_AGENTS_MD_BYTES
 
 
 def test_managed_account_reads_its_workspace_never_the_host(home, monkeypatch):
@@ -237,9 +281,37 @@ def test_memory_route_reads_writes_and_needs_a_ui_session(home):
     assert too_big.status_code == 400 and "32 KiB" in too_big.json()["detail"]
     assert client.put("/chat-memory", json = {"enabled": "no"}).status_code == 422
 
+    base = saved["text"]
+    assert client.put("/chat-memory", json = {"text": "Be brief.", "base_text": base}).is_success
+    stale = client.put("/chat-memory", json = {"text": "Use pnpm.", "base_text": base})
+    assert agents_md.read_memory() == "Be brief.\n"
+    assert stale.status_code == 409
+    again = client.put("/chat-memory", json = {"text": " Be brief.\r\n", "base_text": base})
+    assert again.status_code == 200, "a repeated save is not a conflict"
+    assert client.put("/chat-memory", json = {"text": base}).json()["text"] == "I use uv.\n"
+
     via_key["value"] = True
     assert client.put("/chat-memory", json = {"text": "planted"}).status_code == 403
     assert agents_md.read_memory() == "I use uv.\n"
+
+
+def test_import_keeps_an_edit_saved_after_it_read_the_instructions(home, monkeypatch):
+    from core.external_import import setup
+
+    agents_md.write_memory("Old notes.")
+    read = agents_md.read_memory
+
+    def read_then_edit():
+        snapshot = read()
+        monkeypatch.setattr(agents_md, "read_memory", read)
+        agents_md.write_memory("New notes.")
+        return snapshot
+
+    monkeypatch.setattr(setup, "_instructions", lambda key: (home / "CLAUDE.md", "Imported."))
+    monkeypatch.setattr(agents_md, "read_memory", read_then_edit)
+    added, _, warnings = setup.import_setup("claude", instructions = True, mcp_servers = [])
+    assert read() == "New notes.\n"
+    assert not added and warnings
 
 
 def test_memory_editor_loads_a_hand_edited_file_whole_and_fails_closed(home, monkeypatch):

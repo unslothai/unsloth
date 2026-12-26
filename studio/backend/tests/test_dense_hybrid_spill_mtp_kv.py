@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Dense hybrid NextN Auto spill: q8_0 KV when it spills fewer layers, and the embedded MTP head stays on."""
-
 from __future__ import annotations
 
 import sys
@@ -20,7 +18,7 @@ from test_llama_cpp_placement import _discrete_linux_host, _pinned_host_ram  # n
 
 import core.inference.llama_cpp as lc  # noqa: E402
 
-# Qwen3.8-27B UD-Q4_K_XL on a 16 GB RTX 5060 Ti: f16 and q8_0 both hold the 32K floor only by spilling.
+# Qwen3.8-27B on 16 GB: f16 and q8_0 both hold the 32K floor only by spilling.
 _PLANS = {None: 32768, "q8_0": 32768}
 _SPILLS = {None: True, "q8_0": True}
 
@@ -44,12 +42,12 @@ def _pick(
 @pytest.mark.parametrize(
     "spill_mib, picked",
     [
-        (None, None),  # no spill sizes (every non dense-hybrid model): unchanged
-        ({None: 4300.0, "q8_0": 3500.0}, "q8_0"),  # q8_0 spills less: step
-        ({None: 4300.0, "q8_0": 4300.0}, None),  # same spill: keep f16
-        ({None: 4300.0, "q8_0": 4400.0}, None),  # more spill: keep f16
-        ({None: None, "q8_0": 3500.0}, None),  # f16 spill unknown: keep f16
-        ({None: 4300.0, "q8_0": None}, None),  # q8_0 spill unknown: keep f16
+        (None, None),  # no spill sizes (every non dense-hybrid model)
+        ({None: 4300.0, "q8_0": 3500.0}, "q8_0"),
+        ({None: 4300.0, "q8_0": 4300.0}, None),
+        ({None: 4300.0, "q8_0": 4400.0}, None),
+        ({None: None, "q8_0": 3500.0}, None),
+        ({None: 4300.0, "q8_0": None}, None),
     ],
 )
 def test_the_less_spill_step_truth_table(spill_mib, picked):
@@ -67,7 +65,6 @@ def test_the_less_spill_step_leaves_a_resident_f16_alone():
 
 
 def _hybrid_27b(tmp_path, *, moe_layers = 0):
-    """Qwen3.8-27B-like dense hybrid (GDN + attention every 4th layer) with one NextN layer, 16.4 GB of weights."""
     backend, gguf = kvstep._dense_backend(
         tmp_path,
         weights_gib = 16.4,
@@ -129,6 +126,44 @@ def test_a_spilled_dense_hybrid_steps_kv_and_keeps_mtp(tmp_path, monkeypatch):
     assert kvstep._flag(cmd, "--spec-type") == "draft-mtp", cmd
     assert kvstep._flag(cmd, "--spec-draft-n-max") == str(lc._SPILLED_DENSE_MTP_DRAFT_N_MAX), cmd
     assert backend.spec_fallback_reason is None
+
+
+@pytest.mark.parametrize(
+    "switch, supported, override, expected",
+    [
+        (None, True, None, "128"),
+        ("1", True, None, "128"),
+        ("0", True, None, None),
+        ("off", True, None, None),
+        (None, False, None, None),
+        (None, True, "64", None),
+    ],
+)
+def test_dense_mtp_prompt_width(tmp_path, monkeypatch, switch, supported, override, expected):
+    if switch is None:
+        monkeypatch.delenv("UNSLOTH_DENSE_MTP_SMALL_UBATCH", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_DENSE_MTP_SMALL_UBATCH", switch)
+    monkeypatch.setattr(
+        lc.LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 40 * 1024)
+    )
+    monkeypatch.delenv("LLAMA_ARG_SPEC_DRAFT_N_UBATCH", raising = False)
+    if override:
+        monkeypatch.setenv("LLAMA_ARG_SPEC_DRAFT_N_UBATCH", override)
+    backend, gguf = _hybrid_27b(tmp_path)
+    backend.probe_server_capabilities()["supports_spec_draft_n_ubatch"] = supported
+    monkeypatch.setattr(backend, "_mtp_draft_gpu_backend", lambda binary: "cuda")
+    cmd = kvstep.placement._launch(
+        backend,
+        gguf,
+        n_ctx = 0,
+        n_parallel = 4,
+        n_parallel_from_default = True,
+        speculative_type = "auto",
+    )["cmd"]
+    assert kvstep._flag(cmd, "--spec-draft-n-ubatch") == expected, cmd
+    assert kvstep._flag(cmd, "--spec-draft-n-max") == "1"
+    assert kvstep._flag(cmd, "--ubatch-size") is None
 
 
 def test_the_kv_step_switch_restores_the_stand_down(tmp_path, monkeypatch):

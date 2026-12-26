@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Refresh the turn-end eos cache at generate time, since the chat template is only installed then."""
-
 import sys
 from pathlib import Path
 
@@ -12,8 +10,6 @@ _BACKEND = Path(__file__).resolve().parent.parent
 if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
-# Full-stack tests: CI may lack unsloth/unsloth_zoo (ImportError) or have broken CUDA/bitsandbytes
-# (RuntimeError), so skip at module level rather than abort collection (exit 2).
 try:
     from core.inference import inference as inf_mod  # noqa: E402
     from core.inference.inference import InferenceBackend  # noqa: E402
@@ -50,7 +46,6 @@ def test_turn_end_eos_refreshed_after_generate_time_template(monkeypatch):
     backend = InferenceBackend.__new__(InferenceBackend)
     backend.active_model_name = "unsloth/qwen2.5-0.5b"
 
-    # No chat_template at load, so the cache held only the document eos.
     bare_tok = _FakeTokenizer(151643, chat_template = "", token_ids = {"<|im_end|>": 151645})
     model_info = {
         "tokenizer": bare_tok,
@@ -77,9 +72,7 @@ def test_turn_end_eos_refreshed_after_generate_time_template(monkeypatch):
 
 
 def test_turn_end_eos_refresh_preserves_load_time_ids_on_destructive_swap(monkeypatch):
-    # Regression: get_chat_template can return a remapped tokenizer (Gemma: <end_of_turn>
-    # folded onto the eos id) while generate_stream re-reads the original. Resolving on
-    # the swap yields a narrower set, so the refresh must UNION, never overwrite.
+    # The refresh must union, not overwrite: a remapped template resolves fewer ids.
     import utils.datasets as ds
 
     backend = InferenceBackend.__new__(InferenceBackend)
@@ -111,9 +104,7 @@ def test_turn_end_eos_refresh_preserves_load_time_ids_on_destructive_swap(monkey
 
 
 def test_turn_end_eos_refresh_resolves_marker_id_on_original_not_remapped(monkeypatch):
-    # Yi-style map_eos_token=True: the original carries <|im_end|> at its own id, but
-    # get_chat_template folds it onto the doc-eos id. generate_stream uses the original,
-    # so read marker strings from the mapped template but ids from the original.
+    # Marker strings come from the mapped template, ids from the original tokenizer.
     import utils.datasets as ds
 
     backend = InferenceBackend.__new__(InferenceBackend)
@@ -145,15 +136,12 @@ def test_turn_end_eos_refresh_resolves_marker_id_on_original_not_remapped(monkey
 
 
 class _FakeProcessor:
-    """Vision processor stand-in: holds chat_template and wraps the tokenizer as .tokenizer."""
-
     def __init__(self, chat_template, tokenizer):
         self.chat_template = chat_template
         self.tokenizer = tokenizer
 
 
 def test_resolve_chat_eos_reads_vision_processor_template():
-    # Vision models keep chat_template on the processor; _resolve_chat_eos reads it there.
     from types import SimpleNamespace
 
     inner_tok = _FakeTokenizer(1, chat_template = "", token_ids = {"<end_of_turn>": 107})
@@ -174,9 +162,9 @@ def test_resolve_chat_eos_reads_vision_processor_template():
 @pytest.mark.parametrize(
     ("eos_id", "template", "token_ids", "checkpoint", "expected"),
     [
-        # Gemma 4: <|tool_response> (50) is a stop no turn-end marker covers.
+        # Gemma 4: no turn-end marker covers the <|tool_response> (50) stop.
         (106, "<turn|>", {"<turn|>": 106}, [1, 106, 50], [1, 50, 106]),
-        # GLM ends a turn with the next role's token, <|user|> or <|observation|>.
+        # GLM ends a turn with the next role's token.
         (151329, "<|user|><|observation|>", {}, [151329, 151336, 151338], [151329, 151336, 151338]),
     ],
 )

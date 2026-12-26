@@ -15,7 +15,8 @@ from starlette.requests import Request
 import routes.inference as ri
 from core.inference import remote_unsloth
 from core.inference.browser_agent import BROWSER_TOOL_NAMES
-from models.inference import ChatCompletionRequest
+from core.inference.llama_keepwarm import unattended_activity
+from models.inference import ChatCompletionRequest, ChatMessage
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_external_provider_sampling_over_the_wire import _run, _Server  # noqa: E402
@@ -226,6 +227,10 @@ def test_only_an_advertising_remote_unsloth_with_ui_frames_runs_the_tools(monkey
     assert _route(monkeypatch, remote, compact_context = True) == "local"
     scoped = {"_scheduled_mcp_server_ids": frozenset({"srv-1"})}
     assert _route(monkeypatch, remote, mcp_enabled = True, private = scoped) == "local"
+    skill_scoped = {"_scheduled_skill_names": frozenset({"alpha"})}
+    assert _route(monkeypatch, remote, private = skill_scoped) == "local"
+    with unattended_activity():
+        assert _route(monkeypatch, remote) == "local"
     assert _route(monkeypatch, remote, bypass_permissions = True) == "local"
     assert _route(monkeypatch, remote, permission_mode = "full") == "local"
     assert _route(monkeypatch, remote, sandbox_level = "low") == "local"
@@ -237,6 +242,8 @@ def test_only_an_advertising_remote_unsloth_with_ui_frames_runs_the_tools(monkey
     monkeypatch.setattr(ri, "_sandbox_has_user_files", lambda session_id: False)
     assert _route(monkeypatch, remote, enabled_tools = ["python", "generate_video"]) == "local"
     assert _route(monkeypatch, remote, enabled_tools = ["python"]) == "remote"
+    # Create image's generate_image is this machine's Unsloth tools MCP server, which the peer lacks.
+    assert _route(monkeypatch, remote, mcp_enabled = True, create_image_server = "srv-1") == "local"
     monkeypatch.setattr(ri, "_memory_tool_requested", lambda payload: True)
     assert _route(monkeypatch, remote) == "local"
     for provider_type in ("custom", "llama_cpp", "vllm", "ollama"):
@@ -311,11 +318,11 @@ def test_skill_approvals_are_forwarded_like_tool_approvals():
 
 
 def test_handshake_requires_a_versioned_explicit_tools_flag():
-    assert remote_unsloth.handshake_runs_tools(HANDSHAKE)
-    assert not remote_unsloth.handshake_runs_tools({**HANDSHAKE, "protocol_version": 0})
-    assert not remote_unsloth.handshake_runs_tools({**HANDSHAKE, "object": "list"})
-    assert not remote_unsloth.handshake_runs_tools({**HANDSHAKE, "capabilities": {"tools": 1}})
-    assert not remote_unsloth.handshake_runs_tools("<html>")
+    assert remote_unsloth.handshake_problem(HANDSHAKE) is None
+    assert remote_unsloth.handshake_problem({**HANDSHAKE, "protocol_version": 0})
+    assert remote_unsloth.handshake_problem({**HANDSHAKE, "object": "list"})
+    assert remote_unsloth.handshake_problem({**HANDSHAKE, "capabilities": {"tools": 1}})
+    assert remote_unsloth.handshake_problem("<html>")
 
 
 def test_urls_accept_a_base_with_or_without_v1():
@@ -404,13 +411,13 @@ def test_files_a_remote_tool_wrote_are_fetched_from_that_remote_only_for_its_acc
 
         _run(go)
     assert got == {
-        "owner": _PNG,
+        "owner": (_PNG, False),
         "other": None,
         "missing": None,
         "unknown": None,
-        "nested": _PNG,
+        "nested": (_PNG, False),
         "escape": None,
-        "slash": _PNG,
+        "slash": (_PNG, False),
     }
     assert remote_unsloth.ran_remotely("sess-1", "owner")
     assert not remote_unsloth.ran_remotely("sess-1", "someone-else")
@@ -429,7 +436,7 @@ def test_switching_peers_mid_chat_keeps_earlier_remote_files_reachable():
                 )
 
         _run(go)
-    assert got["plot"] == _PNG
+    assert got["plot"] == (_PNG, False)
 
 
 def test_one_account_never_evicts_another_accounts_remote_sessions():
@@ -540,7 +547,7 @@ def test_a_peer_lookup_for_a_missing_sandbox_file_is_not_passed_on(monkeypatch, 
 
     async def fetch(*args):
         asked.append(args[2])
-        return b"remote"
+        return b"remote", False
 
     monkeypatch.setattr(remote_unsloth, "fetch_remote_sandbox_file", fetch)
     monkeypatch.setattr(ri, "_sandbox_dir_for", lambda session_id, create = True: str(tmp_path))
@@ -562,6 +569,35 @@ def test_a_peer_lookup_for_a_missing_sandbox_file_is_not_passed_on(monkeypatch, 
     )
     assert (plain.status_code, peer.status_code) == (200, 404)
     assert asked == ["out.csv"]
+
+
+def test_a_remote_file_is_asked_for_by_the_plain_project_id(monkeypatch, tmp_path):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    asked = []
+
+    async def fetch(_http, session_id, *_):
+        asked.append(session_id)
+        return b"remote", False
+
+    monkeypatch.setattr(remote_unsloth, "fetch_remote_sandbox_file", fetch)
+    monkeypatch.setattr(ri, "_sandbox_dir_for", lambda session_id, create = True: str(tmp_path))
+    monkeypatch.setattr(ri, "_authenticate_header_or_query", lambda *a, **k: _noop())
+    app = FastAPI()
+    app.include_router(ri.router, prefix = "/api/inference")
+    app.dependency_overrides[ri.get_current_subject] = lambda: "owner"
+    app.dependency_overrides[ri.authenticated_via_api_key] = lambda: False
+    client = TestClient(app)
+    session = {"authorization": "Bearer eyJhbGciOiJIUzI1NiJ9.session"}
+    remote_unsloth.remember_session("project-p9", "owner", "http://peer", {})
+    for at in ("@0", "@1"):
+        got = client.get(f"/api/inference/sandbox/project-p9{at}/out.csv", headers = session)
+        assert (got.status_code, got.content) == (200, b"remote")
+        link = {"session_id": f"project-p9{at}", "filename": "out.csv"}
+        made = client.post("/api/inference/sandbox-download-link", params = link, headers = session)
+        assert made.status_code == 200
+    assert asked == ["project-p9"] * 2
 
 
 async def _noop():
@@ -756,10 +792,10 @@ def test_a_peer_redirect_is_not_followed_with_our_credential():
 
         async def go() -> None:
             async with httpx.AsyncClient() as http:
-                runs = await remote_unsloth.remote_runs_tools(
+                problem = await remote_unsloth.remote_tools_problem(
                     http, server.base_url, {"Authorization": "Bearer k"}
                 )
-            assert runs is False, "a redirect must not read as a peer that runs tools"
+            assert problem, "a redirect must not read as a peer that runs tools"
 
         _run(go)
 
@@ -784,11 +820,43 @@ def test_a_probe_forgives_a_peer_that_cannot_answer_but_not_our_own_bug(monkeypa
         async def go() -> None:
             async with httpx.AsyncClient() as http:
                 try:
-                    runs = await remote_unsloth.remote_runs_tools(http, "http://x/v1", {})
-                    outcomes.append(runs)
+                    outcomes.append(
+                        await remote_unsloth.remote_tools_problem(http, "http://x/v1", {})
+                    )
                 except TypeError:
                     outcomes.append("escaped")
 
         _run(go)
 
-    assert outcomes == [False, False, False, "escaped"]
+    assert outcomes == ["unreachable", "unreachable", "unsupported", "escaped"]
+
+
+def test_deferred_learned_memory_reaches_a_relayed_peer(monkeypatch):
+    from core import chat_memory
+
+    def apply_to_request(payload, window):
+        payload.messages.insert(0, ChatMessage(role = "system", content = "personal.fact_x"))
+
+    monkeypatch.setattr(chat_memory, "apply_to_request", apply_to_request)
+    remote_unsloth._probe_cache.clear()
+    with _Server(handler = _remote_handler(HANDSHAKE)) as server:
+        payload = ChatCompletionRequest(
+            provider_type = remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE,
+            provider_base_url = server.base_url,
+            messages = [{"role": "user", "content": "hi"}],
+            model = "m",
+            stream = True,
+            enable_tools = True,
+            enabled_tools = ["python"],
+        )
+
+        async def go() -> None:
+            response = await ri._proxy_to_external_provider(
+                payload, ui_request(_CHAT_PATH, True), size_memory = True
+            )
+            await read_sse(response, [], [])
+
+        _run(go)
+        [chat] = [b for b in server.bodies if b["_path"].endswith("/chat/completions")]
+    assert chat["_headers"]["x-unsloth-events"] == "1"
+    assert chat["messages"][0]["content"] == "personal.fact_x"

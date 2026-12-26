@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DPO concatenated_forward scored from hidden states (TRL < 0.29) must match TRL's own logits path: loss, every
-metric and every gradient. CPU only: the rl_replacements helpers are lifted via ast and the zoo kernel is loaded by
-path, so neither package import (which wants a GPU) runs."""
-
 from __future__ import annotations
 
 import ast
@@ -149,14 +145,13 @@ _STOCK = {}
 
 
 def _stock_module(mod):
-    """A fresh copy of TRL's module: importing unsloth (conftest does, for its import fixes) replaces the trainer
-    classes in TRL's modules with Unsloth's generated ones, so re-execute TRL's own file under a sibling name."""
+    """Importing unsloth replaces TRL's trainer classes, so re-execute TRL's own file under a new name."""
     if mod.__name__ not in _STOCK:
         import importlib.util
 
         spec = importlib.util.spec_from_file_location(mod.__name__ + "_stock", mod.__file__)
         fresh = importlib.util.module_from_spec(spec)
-        # Registered, so datasets' dill pickles its map functions by reference, not by value with every global.
+        # Registered so dill pickles its map functions by reference, not by value with every global.
         sys.modules[spec.name] = fresh
         spec.loader.exec_module(fresh)
         _STOCK[mod.__name__] = fresh
@@ -188,7 +183,7 @@ def env():
 
 
 def _honour_hidden_states(model):
-    """What Unsloth's forward does under UNSLOTH_RETURN_HIDDEN_STATES=1: the final hidden states as ``.logits``."""
+    """Mimics Unsloth's forward under UNSLOTH_RETURN_HIDDEN_STATES=1."""
     original = model.forward
 
     def forward(*args, **kwargs):
@@ -360,7 +355,7 @@ def _run(
         dataset_num_proc = None,
         **cfg_kwargs,
     )
-    # In process: a worker pool would pickle the map function, whose globals hold torch's config module.
+    # A worker pool would pickle the map function, whose globals hold torch's config module.
     cfg.dataset_num_proc = None
     trainer = cls(
         model = model, ref_model = ref_model, args = cfg, train_dataset = _dataset(), processing_class = tok
@@ -573,7 +568,7 @@ _GLOBAL_HOOKS = {
 
 @pytest.mark.parametrize("hook", list(_GLOBAL_HOOKS))
 def test_global_module_hook_falls_back(env, hook):
-    # torch's global module hooks apply to every module: the fused path never calls the head.
+    # The fused path never calls the head, so it would skip torch's global module hooks.
     from torch.nn.modules import module as module_hooks
 
     dpo_mod, forward = env
@@ -716,7 +711,7 @@ def _kto_run(
     torch.manual_seed(0)
     model = AutoModelForCausalLM.from_pretrained(TINY, torch_dtype = torch.float32)
     if not hasattr(model, "warnings_issued"):
-        model.warnings_issued = {}  # transformers 5 dropped it; stock TRL < 0.26 still writes to it
+        model.warnings_issued = {}
     tok = AutoTokenizer.from_pretrained(TINY)
     ref_model = copy.deepcopy(model)
     with torch.no_grad():
@@ -754,7 +749,6 @@ def _kto_run(
         dataset_num_proc = None,
         **cfg_kwargs,
     )
-    # In process: a worker pool would pickle the map function, whose globals hold torch's config module.
     cfg.dataset_num_proc = None
     trainer = cls(
         model = model, ref_model = ref_model, args = cfg, train_dataset = ds, processing_class = tok
@@ -844,6 +838,55 @@ def test_stock_logps_hook_detects_overrides():
     assert hook(Patched(), "concatenated_forward", stand_ins)
 
 
+def _unsloth_wrapper(module, name):
+    import functools
+
+    path = REPO / "unsloth" / "models" / f"{module}.py"
+    tree = ast.parse(path.read_text(encoding = "utf-8"))
+    ns = {"__name__": f"unsloth.models.{module}", "functools": functools}
+    nodes = [n for n in tree.body if getattr(n, "name", None) == name]
+    exec(compile(ast.Module(body = nodes, type_ignores = []), str(path), "exec"), ns)
+    return ns[name]
+
+
+def test_stock_logps_hook_reads_through_the_sharded_reference_wrapper():
+    """Taken for a user's override, this wrapper sent KTO back to full fp32 logits."""
+    import functools
+
+    wrap = _unsloth_wrapper("fsdp2_native", "_hold_reference_root")
+    hook = _helpers()["_unsloth_stock_logps_hook"]
+    hooks = ("get_batch_logps", "get_batch_loss_metrics", "forward")
+
+    class Patched:
+        def get_batch_logps(self):
+            pass
+
+        def get_batch_loss_metrics(self):
+            return self.forward()
+
+        def forward(self):
+            return _unsloth_dpo_chunked_head(self)  # noqa: F821
+
+    class Generated(Patched):
+        pass
+
+    for name in ("get_batch_loss_metrics", "forward"):
+        setattr(Generated, name, wrap(getattr(Patched, name)))
+        assert hook(Generated(), "forward", hooks), name
+
+    class User(Generated):
+        @functools.wraps(Generated.get_batch_loss_metrics)
+        def get_batch_loss_metrics(self):
+            return super().get_batch_loss_metrics()
+
+    class WrappedUser(User):
+        pass
+
+    WrappedUser.get_batch_loss_metrics = wrap(User.get_batch_loss_metrics)
+    assert not hook(User(), "forward", hooks)
+    assert not hook(WrappedUser(), "forward", hooks)
+
+
 def test_stock_logps_hook_reads_through_the_prefix_share_wrapper():
     # The prefix-share scoping wrapper must not count as a user override (ORPO / CPO keep the chunked head).
     import functools
@@ -862,13 +905,7 @@ def test_stock_logps_hook_reads_through_the_prefix_share_wrapper():
         def concatenated_forward(self):
             return _unsloth_dpo_chunked_head  # noqa: F821  (only the name matters)
 
-    def prefix_share_wrap(function):
-        @functools.wraps(function)
-        def wrapped(self, *args, **kwargs):
-            return function(self, *args, **kwargs)
-
-        wrapped._unsloth_dpo_prefix_share = True
-        return wrapped
+    prefix_share_wrap = _unsloth_wrapper("dpo_prefix_share", "_wrap_method")
 
     class Wrapped(Patched):
         pass
@@ -881,6 +918,20 @@ def test_stock_logps_hook_reads_through_the_prefix_share_wrapper():
             pass
 
     assert not hook(UserOverride(), "concatenated_forward", hooks)
+
+    class Monkeypatched(Patched):
+        get_batch_logps = UserOverride.get_batch_logps
+        concatenated_forward = Wrapped.concatenated_forward
+
+    assert not hook(Monkeypatched(), "concatenated_forward", hooks)
+
+    class CopiesTheMarker(Wrapped):
+        @functools.wraps(Wrapped.concatenated_forward)
+        def concatenated_forward(self):
+            return super().concatenated_forward()
+
+    assert CopiesTheMarker.concatenated_forward._unsloth_dpo_prefix_share
+    assert not hook(CopiesTheMarker(), "concatenated_forward", hooks)
 
     class PlainWrapper(Patched):
         def concatenated_forward(self):

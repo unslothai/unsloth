@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Opt-in tokenizers 1.0 RC (UNSLOTH_TOKENIZERS_V1=1): plain encodes only; a backend failing the
-probe against 0.x stays on 0.x."""
 
 import contextlib
 import copy
@@ -46,8 +44,7 @@ _PROBES = (
 _v1_module = None
 _v1_tried = False
 _v1_lock = threading.Lock()
-# RC from_file deadlocks in a child forked after any RC build (encoding inherited ones is fine):
-# snapshots are keyed by JSON, refreshed before fork, and such children only reuse them.
+# Rebuilding after fork can deadlock with older release candidates.
 _MAX_SNAPSHOTS = 8
 _snapshots = {}
 _snapshots_lock = threading.Lock()
@@ -85,13 +82,12 @@ def _load_v1():
         loaded = sys.modules.get(_MODULE_NAME)
         loaded_file = os.path.realpath(getattr(loaded, "__file__", None) or "")
         if loaded is not None and any(os.path.realpath(path) == loaded_file for path in candidates):
-            # An extension initialises once per process; only tests reset the cache.
             candidates = []
             module = loaded
         elif not candidates:
             logger.warning_once(
-                f"Unsloth: {_ENV}=1 but no tokenizers release candidate was found in {directory}. "
-                f'Install it with `pip install --pre --no-deps --target {directory} "tokenizers>=1.0.0rc2"`. '
+                f"Unsloth: {_ENV}=1 but tokenizers v1 was not found in {directory}. "
+                f'Install it with `pip install --no-deps --target "{directory}" "tokenizers>=1,<2"`. '
                 "Using tokenizers 0.x."
             )
         else:
@@ -105,12 +101,19 @@ def _load_v1():
                 major = int(str(module.__version__).split(".")[0])
                 if major < 1:
                     raise ImportError(f"found tokenizers {module.__version__}, need >= 1.0")
+                if hasattr(module, "set_max_threads"):
+                    parallel = os.environ.get("TOKENIZERS_PARALLELISM", "true").lower()
+                    threads = os.environ.get("RAYON_NUM_THREADS", "")
+                    if parallel in ("", "off", "false", "f", "no", "n", "0"):
+                        module.set_max_threads(1)
+                    elif threads.isdecimal() and int(threads) > 0:
+                        module.set_max_threads(int(threads))
                 sys.modules[_MODULE_NAME] = module
             except BaseException as error:
                 if _fatal(error):
                     raise
                 logger.warning_once(
-                    f"Unsloth: could not load the tokenizers release candidate from {candidates[0]}: {error}. "
+                    f"Unsloth: could not load tokenizers v1 from {candidates[0]}: {error}. "
                     "Using tokenizers 0.x."
                 )
                 module = None
@@ -124,8 +127,6 @@ def _same(a, b):
 
 
 class _Snapshot:
-    """An RC tokenizer and a 0.x twin, both built from one backend JSON (no padding / truncation)."""
-
     __slots__ = ("v1", "reference", "lock", "option_cache", "n_special", "__weakref__")
 
     def __init__(self, v1, reference):
@@ -169,7 +170,6 @@ class _Snapshot:
             return reference.encode(text, add_special_tokens = add_special_tokens)
 
     def options(self, padding, truncation):
-        """0.x padding / truncation dicts -> RC objects; None if the RC cannot express them."""
         key = (
             None if padding is None else tuple(sorted(padding.items())),
             None if truncation is None else tuple(sorted(truncation.items())),
@@ -191,7 +191,6 @@ class _Snapshot:
                     pad_to_multiple_of = padding["pad_to_multiple_of"],
                 )
             )
-            # stride only shapes 0.x overflow, which the RC lacks and 0.x recomputes on demand.
             v1_truncation = (
                 None
                 if truncation is None
@@ -232,23 +231,43 @@ class _State:
         self.lock = threading.Lock()
 
 
-def _build_snapshot(base, text):
-    v1_module = _load_v1()
-    # The RC loads only from a file or the Hub.
+def _load_from_file(tokenizer, text):
     fd, path = tempfile.mkstemp(suffix = ".json", prefix = "unsloth_tokenizers_v1_")
     try:
         with os.fdopen(fd, "w", encoding = "utf-8") as file:
             file.write(text)
-        global _built_here
-        _built_here = True
-        v1 = v1_module.Tokenizer.from_file(path)
+        return tokenizer.from_file(path)
     finally:
         try:
             os.remove(path)
         except OSError:
             pass
+
+
+def _build_snapshot(base, text):
+    from tokenizers.pre_tokenizers import ByteLevel
+
+    global _built_here
+    added = [token.content for token in base.get_added_tokens_decoder().values()]
+    # Compilation can pick either ID for duplicate spellings (Cohere VS16, Laguna special tokens).
+    if '"ByteLevel"' in text:
+        encoder = ByteLevel(add_prefix_space = False, use_regex = False)
+        for token in ["\ufe0f", *added]:
+            if token.isascii() or base.token_to_id(token) is None:
+                continue
+            encoded = encoder.pre_tokenize_str(token)[0][0]
+            if encoded != token and base.token_to_id(encoded) is not None:
+                raise ValueError("ambiguous Unicode and byte-level token IDs")
+    tokenizer = _load_v1().Tokenizer
+    _built_here = True
+    if hasattr(tokenizer, "from_str"):
+        v1 = tokenizer.from_str(text)
+    else:
+        v1 = _load_from_file(tokenizer, text)
+    if hasattr(v1, "compile"):
+        v1 = v1.compile()
     reference = type(base).from_str(text)
-    added = [token.content for token in base.get_added_tokens_decoder().values()][:64]
+    added = added[:64]
     probes = list(_PROBES) + ["".join(added), " ".join(added) + " Hello"]
     for encode_special_tokens in (False, True):
         reference.encode_special_tokens = encode_special_tokens
@@ -288,8 +307,6 @@ def _rebuild_encoding(encoding):
 
 
 class _CompatEncoding:
-    """An RC ``Encoding``; any field the RC lacks is answered by an exact 0.x re-encode."""
-
     __slots__ = ("_v1", "_text", "_add", "_split", "_snapshot", "_padding", "_truncation", "_real")
 
     def __init__(
@@ -351,11 +368,17 @@ def _rewrap(base):
 
 
 class TokenizersV1Backend:
-    """Stands in for a ``tokenizers`` 0.x ``Tokenizer``; only plain encodes take the RC."""
-
-    __slots__ = ("_unsloth_base", "_unsloth_state", "__weakref__")
+    __slots__ = ("_unsloth_base", "_unsloth_state", "_slow_single", "__weakref__")
 
     def __init__(self, base):
+        import tokenizers
+
+        # With many added tokens, the 0.22 mutation check costs more than encoding a marker.
+        slow = (
+            tokenizers.__version__.startswith("0.22.")
+            and len(base.get_added_tokens_decoder()) > 256
+        )
+        object.__setattr__(self, "_slow_single", slow)
         object.__setattr__(self, "_unsloth_base", base)
         object.__setattr__(self, "_unsloth_state", _State())
         _live.add(self)
@@ -377,8 +400,14 @@ class TokenizersV1Backend:
         state.dirty = True
 
     def _unsloth_fingerprint(self):
+        import tokenizers
+
         base = self._unsloth_base
-        return (base.get_vocab_size(True),) + tuple(
+        if tokenizers.__version__.startswith("0.22."):
+            size = (base.get_vocab_size(False), len(base.get_added_tokens_decoder()))
+        else:
+            size = base.get_vocab_size(True)
+        return (size,) + tuple(
             None if part is None else part.__getstate__()
             for part in (base.normalizer, base.pre_tokenizer, base.post_processor, base.decoder)
         )
@@ -398,7 +427,6 @@ class TokenizersV1Backend:
         pair = None,
         add_special_tokens = True,
     ):
-        # The native method only takes real 0.x encodings.
         unwrap = lambda e: e._materialize() if isinstance(e, _CompatEncoding) else e
         return self._unsloth_base.post_process(unwrap(encoding), unwrap(pair), add_special_tokens)
 
@@ -412,13 +440,11 @@ class TokenizersV1Backend:
         state = self._unsloth_state
         if state.disabled:
             return None
-        # Catches in-place component edits and edits through other references to the backend.
         try:
             fingerprint = self._unsloth_fingerprint()
         except BaseException as error:
             if _fatal(error):
                 raise
-            # Custom Python components cannot be serialized, so the RC cannot copy them either.
             state.disabled = True
             state.snapshot = None
             return None
@@ -432,7 +458,6 @@ class TokenizersV1Backend:
             try:
                 text = base.to_str()
                 if base.padding is not None or base.truncation is not None:
-                    # Padding / truncation change per call and are passed per encode instead.
                     clone = type(base).from_str(text)
                     clone.no_padding()
                     clone.no_truncation()
@@ -480,7 +505,7 @@ class TokenizersV1Backend:
             if _fatal(error):
                 raise
             logger.warning_once(
-                f"Unsloth: this tokenizer stays on tokenizers 0.x, the release candidate cannot match it: {error}"
+                f"Unsloth: staying on tokenizers 0.x because v1 failed the compatibility check: {error}"
             )
             return None
         with _snapshots_lock:
@@ -493,7 +518,7 @@ class TokenizersV1Backend:
         base = self._unsloth_base
         split = base.encode_special_tokens
         padding, truncation = base.padding, base.truncation
-        # 0.x skips truncation when max_length cannot fit the added special tokens; the RC drops content.
+        # 0.x skips truncation when the special tokens alone exceed max_length.
         if (
             truncation is not None
             and add_special_tokens
@@ -523,17 +548,16 @@ class TokenizersV1Backend:
         ]
         if os.environ.get(_VERIFY_ENV, "0") == "1":
             for text, encoding in zip(texts, out):
-                # Against the RC encoding itself: once materialized, the wrapper reads 0.x.
                 if not _same(encoding._materialize(), encoding._v1):
-                    raise RuntimeError(
-                        f"Unsloth: tokenizers release candidate differs from 0.x on {text[:200]!r}"
-                    )
+                    raise RuntimeError(f"Unsloth: tokenizers v1 differs from 0.x on {text[:200]!r}")
         return out
 
     def _unsloth_try(self, texts, add_special_tokens, is_pretokenized, kwargs):
         if kwargs or is_pretokenized or not isinstance(texts, (list, tuple)):
             return None
         if not all(type(text) is str for text in texts):
+            return None
+        if self._slow_single and len(texts) == 1 and len(texts[0]) <= 256:
             return None
         snapshot = self._unsloth_refresh()
         return (
@@ -623,11 +647,6 @@ def _is_tokenizers_0x(backend):
 
 
 def enable_tokenizers_v1(tokenizer):
-    """Route a fast tokenizer's (or processor's inner tokenizer's) plain encodes to the RC.
-
-    Accepts a raw 0.x backend too, returning the wrapper. Returns its argument unchanged when
-    ``UNSLOTH_TOKENIZERS_V1`` is off, the RC is missing, or there is no 0.x backend; safe to repeat.
-    """
     if not tokenizers_v1_enabled() or tokenizer is None:
         return tokenizer
     if isinstance(tokenizer, TokenizersV1Backend):
@@ -658,9 +677,7 @@ def tokenizers_v1_on_return(fn):
             try:
                 enable_tokenizers_v1(result[1])
             except Exception as error:
-                logger.warning_once(
-                    f"Unsloth: could not enable the tokenizers release candidate: {error}"
-                )
+                logger.warning_once(f"Unsloth: could not enable tokenizers v1: {error}")
         return result
 
     return _wrapper

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fetches llama.cpp converter sources from unslothai release tarballs, verified by sha256 manifest."""
+"""Fetches llama.cpp converter sources from unslothai releases, sha256-verified."""
 
 from __future__ import annotations
 
@@ -10,11 +10,12 @@ import json
 import os
 import re
 import tarfile
-import tempfile
 import urllib.parse
 import urllib.request
 from pathlib import Path, PurePosixPath
 from typing import Optional
+
+from utils.staging_dir import staging_dir
 
 FORK_REPO = "unslothai/llama.cpp"
 SHA256_ASSET_NAME = "llama-prebuilt-sha256.json"
@@ -52,27 +53,41 @@ def _fetch_json(url: str):
 
 
 def _matching_fork_tag(upstream_tag: str) -> Optional[str]:
-    """Newest non-draft fork release built on ``upstream_tag`` (tags are ``<upstream>-mix-<sha>``)."""
     prefix = f"{upstream_tag}-mix-"
+    newest: Optional[dict] = None
     for page in range(1, 21):
-        releases = _fetch_json(
-            f"https://api.github.com/repos/{FORK_REPO}/releases?per_page=100&page={page}"
-        )
+        try:
+            releases = _fetch_json(
+                f"https://api.github.com/repos/{FORK_REPO}/releases?per_page=100&page={page}"
+            )
+        except Exception:
+            if newest is None:
+                raise
+            break
         if not isinstance(releases, list) or not releases:
-            return None
+            break
+        # By date: GitHub does not list one base build's releases in publish order.
         for release in releases:
-            tag = release.get("tag_name") or ""
             if (
                 not release.get("draft")
                 and not release.get("prerelease")
-                and tag.startswith(prefix)
+                and (release.get("tag_name") or "").startswith(prefix)
+                and (
+                    newest is None
+                    or (release.get("published_at") or "") > (newest.get("published_at") or "")
+                )
             ):
-                return tag
-    return None
+                newest = release
+        # Once found, stop unless a full page ends inside this build's releases, which sit together.
+        if newest and (
+            len(releases) < 100 or not (releases[-1].get("tag_name") or "").startswith(prefix)
+        ):
+            break
+    return newest["tag_name"] if newest else None
 
 
 def resolve_fork_release(repo: Optional[str], tag: Optional[str]) -> tuple[str, dict]:
-    """A fork tag is used as is; else the fork release built on that upstream tag, else the latest."""
+    """A fork tag is used as is; else the fork release for that upstream tag, else latest."""
     fork_tag: Optional[str] = None
     checksums = None
     if tag and ("-mix-" in tag or repo == FORK_REPO):
@@ -100,8 +115,7 @@ def resolve_fork_release(repo: Optional[str], tag: Optional[str]) -> tuple[str, 
 
 
 def source_artifact(checksums: dict, release_tag: str) -> tuple[str, str]:
-    """(asset name, sha256) of the release's source archive: tag-named, exact-commit
-    (``llama.cpp-source-commit-<source_commit>.tar.gz``) or upstream-tag-named, as the installer accepts."""
+    """Accepts the same source archive names as the installer."""
     artifacts = checksums.get("artifacts") or {}
     names = [source_asset_name(release_tag)]
     commit = checksums.get("source_commit")
@@ -119,7 +133,6 @@ def source_artifact(checksums: dict, release_tag: str) -> tuple[str, str]:
 
 
 def safe_extract_tar(archive: Path, destination: Path) -> None:
-    """Extract a .tar.gz refusing absolute paths, '..', links leaving ``destination``, devices."""
     base = destination.resolve()
     with tarfile.open(archive, "r:gz") as tar:
         members = tar.getmembers()
@@ -142,15 +155,14 @@ def safe_extract_tar(archive: Path, destination: Path) -> None:
 
 
 def download_converter_source(repo: Optional[str], tag: Optional[str], parent: Path) -> Path:
-    """Download, verify and publish ``parent/llama.cpp-source-<fork tag>``; returns that dir."""
     release_tag, checksums = resolve_fork_release(repo, tag)
     target = Path(parent) / f"llama.cpp-source-{release_tag}"
     if (target / "convert_lora_to_gguf.py").is_file():
         return target
     asset, expected = source_artifact(checksums, release_tag)
     Path(parent).mkdir(parents = True, exist_ok = True)
-    with tempfile.TemporaryDirectory(dir = parent, prefix = ".llama.cpp-source-") as tmp:
-        archive = Path(tmp) / asset
+    with staging_dir(parent, ".llama.cpp-source-") as tmp:
+        archive = tmp / asset
         digest = hashlib.sha256()
         with (
             _open(_asset_url(release_tag, archive.name), timeout = 300) as response,
@@ -163,7 +175,7 @@ def download_converter_source(repo: Optional[str], tag: Optional[str], parent: P
             raise RuntimeError(
                 f"{archive.name} sha256 mismatch: expected {expected}, got {digest.hexdigest()}"
             )
-        extract_dir = Path(tmp) / "extract"
+        extract_dir = tmp / "extract"
         extract_dir.mkdir()
         safe_extract_tar(archive, extract_dir)
         roots = [p for p in extract_dir.iterdir() if p.is_dir()]

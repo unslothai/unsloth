@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Audio models FastModel failed to load: SDPA-less towers (MusicGen's EnCodec, VibeVoice-ASR's
-tokenizers), AudioFlamingo3 / MusicFlamingo routing."""
-
 import pytest
 
 transformers = pytest.importorskip("transformers")
@@ -40,7 +37,6 @@ def _vibevoice_asr():
 
 
 def test_plain_sdpa_fails_on_a_tower_without_it():
-    """Without this the next test would prove nothing on a build where every tower has SDPA."""
     config, model_class = _vibevoice_asr()
     with torch.device("meta"), pytest.raises(ValueError, match = "scaled_dot_product_attention"):
         model_class._from_config(config, attn_implementation = "sdpa")
@@ -74,7 +70,6 @@ def _audio_flamingo():
 
 
 def test_audio_flamingo_has_no_image_text_omni_or_speech_class():
-    """The defect: every class the loader tried before falls through to ImageTextToText, which raises."""
     config = _audio_flamingo()
     assert resolve_model_class(IMAGE_TEXT_CLASS, config) is None
     assert _resolve_omni_auto_model(config) is None
@@ -104,7 +99,7 @@ def test_audio_lm_routing_never_takes_text_or_vision_models():
 
 
 def test_config_without_architectures_loads_its_speech_seq2seq_class():
-    """moonshine-ai/moonshine-streaming-* ship a config with no `architectures`, and no causal-LM class maps it."""
+    """These Moonshine configs ship no `architectures` and no causal-LM class maps them."""
     config_class = getattr(transformers, "MoonshineStreamingConfig", None)
     if config_class is None:
         pytest.skip("this transformers has no Moonshine Streaming")

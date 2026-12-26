@@ -1,17 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
 from .llama import *
 import os
 from .._gc_passes import collect_garbage
+from . import _decode_graphs
+from ._accelerate_onload import onload_offloaded, release_offloaded
 from ._utils import __version__
 from ._utils import move_to_device, per_layer_device, refresh_moved_layer_devices
 from unsloth_zoo.utils import _get_dtype, Version
@@ -69,9 +63,6 @@ except:
             f"to obtain the latest transformers build, then restart this session."
         )
 
-from unsloth.models._attn_mask_compat import (
-    _prepare_4d_causal_attention_mask_for_sdpa,
-)
 
 # For Pytorch 2.1.1
 try:
@@ -85,7 +76,7 @@ except:
 
 
 @applies_prefix_seg_info
-@context_parallel_attention
+@context_parallel_attention(rl = True)
 def GraniteAttention_fast_forward(
     self,
     hidden_states: torch.Tensor,
@@ -147,7 +138,9 @@ def GraniteAttention_fast_forward(
     use_varlen = attention_mask is None and seq_info is not None and not had_cache
 
     backend = (
-        SDPA if attention_mask is not None else select_attention_backend(use_varlen, dropout_p)
+        SDPA
+        if attention_mask is not None or Q.is_cpu
+        else select_attention_backend(use_varlen, dropout_p)
     )
 
     # Ulysses attends over the gathered sequence, cp size times this shard: a shard-sized window would cut it.
@@ -454,7 +447,7 @@ def GraniteModel_fast_forward_inference(
     bsz, q_len, hd = hidden_states.shape
     seq_len = past_key_values[0][0].shape[-2]
     if bsz != 1:
-        attention_mask = _prepare_4d_causal_attention_mask_for_sdpa(
+        attention_mask = _decode_graphs.step_sdpa_mask(
             attention_mask,
             (bsz, q_len),
             hidden_states,
@@ -466,8 +459,7 @@ def GraniteModel_fast_forward_inference(
     else:
         attention_mask = None
 
-    # Decode positions run past max_seq_length; the cache is only built for the rows asked for.
-    # Explicit positions can run past both: one host sync at most, here and not per layer.
+    # Decode positions can run past max_seq_length.
     rotary_seq_len = _decode_rotary_seq_len(self.model.rotary_emb, seq_len + q_len, position_ids)
     if rotary_seq_len > max(self.max_seq_length, seq_len + q_len):
         self.model.rotary_emb.extend_rope_embedding(hidden_states, rotary_seq_len + 1)
@@ -481,6 +473,7 @@ def GraniteModel_fast_forward_inference(
     for idx, decoder_layer in enumerate(self.model.layers):
         if block_swap is not None:
             block_swap.enter(idx)
+        onloaded = onload_offloaded(decoder_layer)
         layer_device, _ = per_layer_device(decoder_layer)
         hidden_states, position_ids = move_to_device(layer_device, hidden_states, position_ids)
 
@@ -505,6 +498,7 @@ def GraniteModel_fast_forward_inference(
         )
         hidden_states = fast_swiglu_inference(decoder_layer.mlp, hidden_states)
         hidden_states = torch.add(residual, hidden_states, alpha = residual_multiplier)
+        release_offloaded(onloaded)
         if block_swap is not None:
             block_swap.leave(idx)
 

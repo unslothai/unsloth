@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Unsloth's optimizer kernels write weights through raw pointers. Like an in-place torch op (torch.optim.AdamW), each
-step must bump the weight's autograd version counter, so backward through a graph saved before the step raises instead
-of silently using the stepped weight: the bitsandbytes stand-in (per weight and multi-tensor, 8-bit / 32-bit Adam, Lion,
-AdEMAMix, fused bfloat16 stochastic rounding), an installed bitsandbytes routed onto the same kernels, and the 4-bit
-AdamW. Each case also checks that the kernel path ran."""
+"""Raw-pointer kernel writes must bump autograd version counters, as in-place torch ops do."""
 
 import json
 import os
@@ -142,7 +138,7 @@ def _run(body, shim):
 def test_stand_in_steps_bump_weight_versions():
     out = _run(STAND_IN, shim = True)
     kernels = out.pop("kernels")
-    assert all(n > 0 for n in kernels.values()), kernels  # every kernel family ran
+    assert all(n > 0 for n in kernels.values()), kernels
     for case, row in out.items():
         assert row["bumped"] and row["raised"], (case, row)
     assert (

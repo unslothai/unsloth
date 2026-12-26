@@ -31,9 +31,7 @@ def _build(head):
     if head == "full":
         lm_head.weight.requires_grad_(True)
     if head == "lora":
-        with (
-            torch.no_grad()
-        ):  # nonzero lora_B, else the adapter is a no-op and lora_A gets no gradient
+        with torch.no_grad():  # nonzero lora_B, else lora_A gets no gradient
             for p in lm_head.lora_B.parameters():
                 p.normal_(0, 0.5)
     return model
@@ -80,20 +78,12 @@ def _head_grads(model):
     }
 
 
-# float32 unit roundoff and the probabilistic rounding-error constant (Higham and Mary 2019: a length-K float32
-# dot product errs by about lambda * sqrt(K) * u * sum |terms|, lambda a few units with high probability).
+# float32 unit roundoff and probabilistic rounding constant (Higham and Mary 2019).
 _U32, _LAMBDA = 2.0**-24, 8.0
 
 
 def _vocab_reduction_slack(head, grad_logits, h):
-    """Rounding the float32 gradients' reductions over the vocab may add, per element, from the float64 run.
-
-    The hidden gradient sums grad_logits[v] * W[v] (and, through LoRA, grad_logits[v] * lora_B[v]) over every
-    vocab id. Its float32 rounding scales with sum |terms|, not with the result: on a token whose terms cancel
-    (LoRA: 20x to 70x here) the error relative to the gradient grows, and how much depends on the BLAS kernel's
-    summation order (MKL_CBWR=COMPATIBLE or MKL_ENABLE_INSTRUCTIONS=SSE4_2 make it 40x worse than AVX-512).
-    A wrong slice, scale or missing LoRA term is a relative error of the gradient itself, far above this.
-    """
+    """float32 vocab-reduction rounding scales with sum |terms|, not the result, and varies with BLAS."""
     g = grad_logits.detach().abs().reshape(-1, grad_logits.shape[-1])
     x = h.detach().double().abs().reshape(-1, h.shape[-1])
     lora = "lora_A" in head._modules
@@ -105,7 +95,7 @@ def _vocab_reduction_slack(head, grad_logits, h):
         s = head.scaling["default"]
         gb = g @ B.detach().double().abs()
         hidden = hidden + s * gb @ A.detach().double().abs()
-        # lora_A.grad = scaling * (grad_logits @ lora_B)^T @ h: the same vocab-long reduction.
+        # lora_A.grad = scaling * (grad_logits @ lora_B)^T @ h, also a vocab-long reduction.
         slack["lora_A.default.weight"] = s * gb.T @ x
     slack["hidden_grad"] = hidden.reshape(h.shape)
     factor = _LAMBDA * _U32 * grad_logits.shape[-1] ** 0.5
@@ -113,11 +103,6 @@ def _vocab_reduction_slack(head, grad_logits, h):
 
 
 def _scorer_slack(head, h, t, w_logp, w_ent):
-    """Rounding slack for the scorers' gradients, from a float64 upper bound on |d loss / d logits|.
-
-    The scorers weight log p by w_logp and entropy (or mean logits) by w_ent, with or without the logit
-    transforms; the sum of the terms' absolute gradients bounds every case. Both sides there are float32.
-    """
     y0 = head(h).detach().double()
     slack = {}
     for transform in ((TEMPERATURE, SCALE, SOFTCAP), (1.0, 0.0, 0.0)):
@@ -349,7 +334,6 @@ def _case_scorers(rank, world, tmp, head):
             out["opd_logps"] = opd._hidden_state_logps(route, h, t, mask, 1.0)
     out["dpo_opd_gathers"] = tpn.VOCAB_PARALLEL_CALLS["gather"] - gathers
 
-    # teacher_model="base": the teacher's head projects with the adapter off.
     if head == "lora":
         teacher_route = opd._vocab_parallel_route(opd.AdapterOffTeacher(model))
         with torch.no_grad():
@@ -381,7 +365,6 @@ def _case_scorers(rank, world, tmp, head):
     finally:
         handle.remove()
 
-    # a dtype cast of the head's weight resolves to the head; a same-layout look-alike does not.
     from torch.distributed.tensor import distribute_tensor
 
     look_alike = distribute_tensor(
@@ -438,7 +421,6 @@ def _case_scorers(rank, world, tmp, head):
         z_tie, tie_local, tie_owned, vp_head.__dict__["_unsloth_tp_group"], 4, want
     )[4]
 
-    # Keyword calls bind like the zoo helpers' own signatures, on sharded and dense weights.
     with torch.no_grad():
         kw = preference_loss.fused_linear_token_logps(
             hidden_states = h, lm_head_weight = weight, lm_head_bias = None, labels = t, mask = mask
@@ -447,7 +429,6 @@ def _case_scorers(rank, world, tmp, head):
         dense = preference_loss.linear_mean_logits(hidden_states = h, lm_head_weight = ref_weight())
     out["keyword_calls"] = (kw, pos, dense.shape == t.shape)
 
-    # A backward pre-hook on the head also keeps GRPO and DPO on the head's own forward.
     handle = vp_head.register_full_backward_pre_hook(lambda mod, grad_output: grad_output)
     try:
         out["hooked_with_bwd_pre_hook"] = scope["_unsloth_grpo_head_hooked"](tpn._unwrap(model))
@@ -456,11 +437,10 @@ def _case_scorers(rank, world, tmp, head):
         handle.remove()
     out["explicit_fp32"] = tpn._vocab_scorer_dtype(vp_head, weight, True)
 
-    # The same cast weight twice: the second lookup hits the identity cache.
     cast = weight.detach().double()
     out["cast_twice"] = [tpn.vocab_parallel_head_for(cast) is vp_head for _ in range(2)]
 
-    # A detached trainable copy (zoo's offloaded recompute) gets its gradient through the gathered fallback.
+    # A detached trainable copy (zoo's offloaded recompute) uses the gathered fallback.
     copy = weight.detach().clone().requires_grad_(True)
     lp_copy = zoo_rl.chunked_hidden_states_selective_log_softmax(
         h, copy, t, 4, 0.0, 0.0, 0.0, 1.0, support_top_k = 5, fused_linear = False
@@ -468,7 +448,6 @@ def _case_scorers(rank, world, tmp, head):
     (grad_copy,) = torch.autograd.grad(lp_copy.float().sum(), copy)
     out["copy_grad_norm"] = float(tpn._full(grad_copy, copy).norm())
 
-    # Head LoRA dropout in training keeps GRPO on the head's own forward.
     if head == "lora":
         saved, was_training = vp_head.lora_dropout["default"], vp_head.training
         vp_head.lora_dropout["default"] = torch.nn.Dropout(0.1)
@@ -491,14 +470,13 @@ def _case_scorers(rank, world, tmp, head):
     finally:
         del os.environ["UNSLOTH_TP_VOCAB_PARALLEL_LOGPROBS"]
 
-    # The gathered fallback merges head LoRA in float32; fp32 flags resolve like the zoo's.
     out["fallback_dtype"] = tpn.vocab_parallel_full_weight(vp_head, weight.dtype).dtype
     out["fp32_flags"] = (
         tpn._vocab_fp32_head(vp_head, {"fp32_lm_head": True}),
         tpn._vocab_fp32_head(vp_head, {"fp32_lm_head": False}),
     )
 
-    # is_top1_half_logits: 1.0 and 1.001 tie once rounded to bfloat16, so target 0 is argmax there only.
+    # is_top1_half_logits: 1.0 and 1.001 tie in bfloat16, so target 0 is argmax only then.
     want = {"entropy": False, "mean_logits": False, "log_sum_sq_probs": False, "is_top1": True}
     z_half = torch.tensor([[1.0, 1.001, 0.0, -1.0]])[:, rank * width : (rank + 1) * width]
     half_local = torch.tensor([0]) - rank * width
@@ -525,7 +503,6 @@ def _case_scorers(rank, world, tmp, head):
             opd._hidden_state_logps(route, h, t, mask, 1.0),
         )
 
-    # RLOO / PPO fused_head: admitted only when asked, then scored per vocab slice.
     import unsloth.models._fused_rl_logprobs as fused_rl
 
     rl_module = sys.modules["unsloth.models.rl_replacements"]
@@ -535,7 +512,7 @@ def _case_scorers(rank, world, tmp, head):
         ("_unsloth_text_configs", lambda c: [c]),
         ("_unsloth_pref_returns_hidden_states", lambda m, x, w: x.shape[-1] == w.shape[1]),
     ):
-        if not hasattr(rl_module, name):  # the stub above
+        if not hasattr(rl_module, name):
             setattr(rl_module, name, value)
 
     out["fused_head_default"] = fused_rl.fused_head(model)[0] is vp_head
@@ -550,8 +527,6 @@ def _case_scorers(rank, world, tmp, head):
 
 
 def _case_padded_opd(rank, world, tmp):
-    """A head padded past unpadded_vocab_size, sharded by vocab rows: distillation scores normalize over the logical
-    vocabulary, not the padding rows."""
     from torch.distributed.device_mesh import init_device_mesh
 
     if "unsloth.models.rl_replacements" not in sys.modules:
@@ -581,7 +556,7 @@ def _case_padded_opd(rank, world, tmp):
         h = tpn._unwrap(ref).model(input_ids = ids).last_hidden_state[:, prompt.shape[1] - 1 : -1]
         lp = torch.log_softmax(_head(ref)(h).double()[..., :logical], -1)
         out["ref"] = lp.gather(-1, completion.unsqueeze(-1)).squeeze(-1)
-        if route is not None:  # the hidden-state route an Unsloth forward would take
+        if route is not None:
             out["route_logps"] = opd._hidden_state_logps(
                 route, h, completion, torch.ones_like(completion, dtype = torch.bool), 1.0
             )
@@ -657,7 +632,6 @@ def _case_full_weight(rank, world, tmp, head):
         got = {
             n: tpn._local(p.grad).clone() for n, p in vp.named_parameters() if p.grad is not None
         }
-        # reference: the column-major local gradient the transposed gather handed back
         model.zero_grad(set_to_none = True)
         local = merged(dtype)
         if local.requires_grad:
@@ -675,12 +649,62 @@ def _case_full_weight(rank, world, tmp, head):
     return out
 
 
+def _case_masked_rows(rank, world, tmp, head):
+    from torch.distributed.device_mesh import init_device_mesh
+
+    model = _build(head)
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))
+    tpn.apply_tensor_parallel(model, mesh["tp"], config = tpn.TPConfig(vocab_parallel_head = True))
+    lm_head = _head(model)
+    h, t, w_logp, w_ent = _inputs(model, rows = 2, cols = 6)
+    t[1, 5] = -100
+    masks = {
+        "prompt": torch.tensor(
+            [[False, False, False, True, True, True], [False, False, True, True, True, True]]
+        ),
+        "dense": torch.ones(2, 6, dtype = torch.bool),
+        "empty": torch.zeros(2, 6, dtype = torch.bool),
+    }
+    out = {}
+    for compact in ("1", "0"):
+        os.environ["UNSLOTH_TP_VOCAB_CE_COMPACT"] = compact
+        for name, mask in masks.items():
+            model.zero_grad(set_to_none = True)
+            x = h.clone().requires_grad_(True)
+            before = tpn.VOCAB_PARALLEL_CALLS["log_prob_rows"]
+            lp, ent, mean, lssp, top1 = tpn.vocab_parallel_masked_logprobs(
+                x,
+                lm_head.weight,
+                t,
+                mask = mask,
+                head = lm_head,
+                return_entropy = True,
+                return_mean_logits = True,
+                return_log_sum_sq_probs = True,
+                return_is_top1 = True,
+            )
+            ((lp * w_logp).sum() + (ent * w_ent).sum() + mean.sum() + lssp.sum()).backward()
+            out[(compact, name)] = dict(
+                rows = tpn.VOCAB_PARALLEL_CALLS["log_prob_rows"] - before,
+                values = [v.detach().clone() for v in (lp, ent, mean, lssp, top1)],
+                hidden_grad = x.grad.clone(),
+                head_grads = {
+                    n: tpn._local(p.grad).clone()
+                    for n, p in lm_head.named_parameters()
+                    if p.grad is not None
+                },
+            )
+    os.environ.pop("UNSLOTH_TP_VOCAB_CE_COMPACT", None)
+    return out
+
+
 CASES = {
     "parity": _case_parity,
     "scorers": _case_scorers,
     "padded_opd": _case_padded_opd,
     "masked_hidden": _case_masked_hidden,
     "full_weight": _case_full_weight,
+    "masked_rows": _case_masked_rows,
 }
 
 
@@ -750,7 +774,6 @@ def _close(
             actual, expected, rtol = rtol, atol = atol, msg = lambda m: f"{name}: {m}"
         )
         return
-    # per element: the usual tolerance plus the float32 rounding the element's vocab reduction may carry.
     assert actual.shape == expected.shape == slack.shape, (
         name,
         actual.shape,
@@ -859,7 +882,7 @@ def test_rl_scorers_route_a_vocab_parallel_head(head):
         if head == "lora":
             assert res["hooked_with_dropout"] is True
         assert res["hooked_kept_set_off"] is (head == "lora")
-        assert res["hooked_opt_out"] is True  # the opt-out keeps GRPO on the logits route
+        assert res["hooked_opt_out"] is True
         if head == "lora":
             assert res["fallback_dtype"] == torch.float32
         assert res["fp32_flags"] == (True, False)
@@ -907,3 +930,25 @@ def test_dense_full_weight_gathers_rows_and_keeps_grads_bitwise(head):
                 r,
             )
             assert r["n_grads"] == {"frozen": 0, "lora": 2, "full": 1}[head], (rank, dtype, r)
+
+
+@pytest.mark.parametrize("head", ["frozen", "lora", "full"])
+def test_masked_scorer_projects_only_the_kept_rows(head):
+    for rank, res in enumerate(_spawn("masked_rows", 2, head = head)):
+        # The invalid target at t[1, 5] drops out of each mask: prompt 7 -> 6, dense 12 -> 11.
+        assert res[("1", "prompt")]["rows"] == 6, res[("1", "prompt")]["rows"]
+        assert res[("0", "prompt")]["rows"] == 12
+        assert res[("1", "dense")]["rows"] == 11 and res[("1", "empty")]["rows"] == 12
+        for name in ("prompt", "dense", "empty"):
+            new, ref = res[("1", name)], res[("0", name)]
+            for i, (a, b) in enumerate(zip(new["values"], ref["values"])):
+                if a.dtype == torch.bool:
+                    assert torch.equal(a, b), (rank, name, i)
+                else:
+                    _close(a, b, f"rank {rank} {name} stat {i}", rtol = 1e-5)
+            _close(
+                new["hidden_grad"], ref["hidden_grad"], f"rank {rank} {name} hidden grad", rtol = 1e-5
+            )
+            assert new["head_grads"].keys() == ref["head_grads"].keys()
+            for n, g in ref["head_grads"].items():
+                _close(new["head_grads"][n], g, f"rank {rank} {name} {n}.grad", rtol = 1e-5)

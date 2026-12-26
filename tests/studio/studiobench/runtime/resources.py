@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Reads packaged data from a directory or a zipapp; Path(__file__) paths do not exist in a zipapp."""
+"""Path(__file__) paths do not exist in a zipapp."""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ PACKAGE = "tests.studio.studiobench"
 
 
 def read_bytes(relative: str) -> bytes:
-    """`relative` is a POSIX path under the studiobench package, e.g. `scene/dom.js`."""
     direct = Path(__file__).resolve().parents[1] / relative
     if direct.exists():
         return direct.read_bytes()
@@ -43,7 +42,6 @@ def iter_lines(relative: str):
 
 
 def writable_dir(preferred: Optional[Path] = None) -> Path:
-    """A directory for output, never inside the package: a zipapp is read-only and a checkout may be."""
     target = Path(preferred) if preferred else Path.cwd() / "studiobench-out"
     target.mkdir(parents = True, exist_ok = True)
     return target

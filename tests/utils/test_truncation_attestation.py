@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A split may set _unsloth_truncated_to instead of a scan, since reading lazy rows tokenizes them."""
-
 from __future__ import annotations
 
 import re
@@ -19,8 +17,6 @@ RL_PATH = REPO_ROOT / "unsloth" / "models" / "rl.py"
 
 
 def _load_rl_module():
-    """`unsloth.models.rl` without importing unsloth: only the pure, stdlib-only
-    helpers are needed."""
     import ast
 
     source = RL_PATH.read_text(encoding = "utf-8")
@@ -51,10 +47,6 @@ rl = _load_rl_module()
 
 
 class _Lazy:
-    """A split that rebuilds its rows on read and counts the reads: stands in for
-    `with_transform` without the `datasets` dependency, and can prove the scan
-    did not happen."""
-
     def __init__(
         self,
         n,
@@ -86,7 +78,6 @@ def test_an_attesting_split_is_believed_without_a_single_read():
 
 
 def test_a_split_attesting_a_wider_cap_is_refused():
-    """A split truncated to 4096 proves nothing about a 2048 cap; refuse it rather than scan."""
     split = _Lazy(8, width = 4096, attest = 4096)
     assert rl.pretokenized_within_cap(split, 2048) is False
     assert split.reads == 0
@@ -110,7 +101,7 @@ def test_an_overlength_unattested_split_is_still_caught():
 
 @pytest.mark.parametrize("claim", [True, False, "2048", 2048.0, None, object()])
 def test_a_non_int_claim_is_not_an_attestation(claim):
-    """True is an int and would read as cap 1; any non-int claim falls through to the scan."""
+    """True is an int and would read as cap 1."""
     split = _Lazy(4, width = 9000)
     if claim is not None:
         split._unsloth_truncated_to = claim
@@ -118,9 +109,7 @@ def test_a_non_int_claim_is_not_an_attestation(claim):
 
 
 def test_the_claim_is_read_from_the_split_itself_not_through_a_wrapper():
-    """`_CappedBase.__getattr__` forwards unknown names to the split inside, so
-    a plain `getattr` would let an inner split's guarantee answer for a wrapper
-    that carries none."""
+    """`_CappedBase.__getattr__` forwards unknown names, so plain `getattr` would read an inner claim."""
 
     class _Forwarding:
         def __init__(self, inner):
@@ -148,7 +137,7 @@ def test_splits_within_cap_honours_the_attestation_per_split():
 
 
 def _inlined_within_cap(cap):
-    """Builds _unsloth_within_cap from rl.py's codegen literals; generated trainers cannot import rl.py."""
+    """Built from rl.py's codegen literals; generated trainers cannot import rl.py."""
     source = RL_PATH.read_text(encoding = "utf-8")
     start = source.index('"    def _unsloth_within_cap(_ds):\\n"')
     end = source.index('"    def _unsloth_splits_within_cap(_ev):\\n"')
@@ -180,7 +169,6 @@ def test_the_inlined_copy_gives_the_same_verdict(attest, width, cap, expected, e
 
 
 def test_the_codegen_and_the_module_agree_on_the_attribute_name():
-    """A one-sided rename is a silent no-op: the scan would never see an attestation again."""
     source = RL_PATH.read_text(encoding = "utf-8")
     assert rl._TRUNCATION_ATTESTATION_ATTR == "_unsloth_truncated_to"
     assert (
@@ -189,7 +177,6 @@ def test_the_codegen_and_the_module_agree_on_the_attribute_name():
 
 
 def test_studio_stamps_the_attribute_this_scan_reads():
-    """Producer and consumer live in different packages; only this test ties the shared string."""
     studio = REPO_ROOT / "studio" / "backend" / "utils" / "datasets" / "online_tokenization.py"
     if not studio.exists():
         pytest.skip("studio backend not present in this checkout")
@@ -202,21 +189,30 @@ if __name__ == "__main__":
 
 
 def test_the_generated_max_length_block_is_valid_python():
-    """Parses the codegen block from source literals; a stray indent would surface only in user trainers."""
     import ast
 
-    source = RL_PATH.read_text(encoding = "utf-8")
-    start = source.index("            max_length_check = (")
-    end = source.index("            extra_args += max_length_check")
-    literals = re.findall(r'^\s*"((?:[^"\\]|\\.)*)"\s*$', source[start:end], re.MULTILINE)
-    block = "".join(literals).encode().decode("unicode_escape")
+    # () stands for the repr() of a tuple in between.
+    values = [
+        node.value
+        for node in ast.walk(ast.parse(RL_PATH.read_text(encoding = "utf-8")))
+        if isinstance(node, (ast.Assign, ast.AugAssign))
+        and ast.unparse(getattr(node, "target", None) or node.targets[0]) == "max_length_check"
+    ]
+    assert len(values) == 2
+    pieces = [
+        node
+        for value in values
+        for node in ast.walk(value)
+        if isinstance(node, ast.Call) or isinstance(getattr(node, "value", None), str)
+    ]
+    pieces.sort(key = lambda node: node.lineno)
+    block = "".join("()" if isinstance(node, ast.Call) else node.value for node in pieces)
+    assert "_unsloth_attests" in block
     # The generator emits this one indent level inside __init__.
     ast.parse(textwrap.dedent(block))
 
 
 def test_the_attestation_branch_is_present_in_the_generated_block():
-    """Pinned by name: without it a `with_transform` split loses padding-free and
-    is scanned row by row, which is the eager tokenize pass it exists to avoid."""
     source = RL_PATH.read_text(encoding = "utf-8")
     assert "_unsloth_attests" in source
     assert "not _unsloth_prep_truncates and not _unsloth_eval_packing" in source

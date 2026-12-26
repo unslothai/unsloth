@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GGUF tensor layout by placement bucket; file IO and GGUF keys live here, not in offload_planner."""
-
 from __future__ import annotations
 
 import logging
@@ -15,74 +13,60 @@ from core.inference.lookup_tables import is_per_layer_embedding
 
 logger = logging.getLogger(__name__)
 
-# Hybrid Mamba-2 archs storing head_count_kv (and on Bolt expert_used_count) per layer.
 _NEMOTRON_H_ARCHS = frozenset({"nemotron_h", "nemotron_h_moe"})
-# One uniform KV pair per attention block; Qwen 3.5 GDN blocks carry recurrent state instead.
 _UNIFORM_KV_ARCHS = frozenset({"llama", "qwen2", "qwen2moe", "qwen3", "qwen3moe"})
 _QWEN_HYBRID_ARCHS = frozenset({"qwen35", "qwen35moe"})
 _BLOCK_RE = re.compile(r"^blk\.(\d+)\.(.+)$")
 
-# Sparse experts incl. fused/chunked forms; NOT ffn_routed_*: kimi-k3 reads it every token
+# Not ffn_routed_*: kimi-k3 reads it every token.
 _MOE_EXPERT_RE = re.compile(r"^ffn_(up|gate|down|gate_up)_(exps|chexps)\.weight$")
-# Dense FFN. Fully activated: every byte crosses the bus every token.
 _DENSE_FFN_RE = re.compile(r"^ffn_(up|gate|down)\.weight$")
 
 
 @dataclass(frozen = True)
 class BlockLayout:
-    """One transformer block, split into what may and may not be spilled."""
-
     index: int
-    # ffn_*_exps (MoE) or plain ffn_* (dense). Safe to push to host RAM.
     spillable_bytes: int
-    # attention, norms, routers, shared experts, ssm: on the critical path every token, or the KV cache hangs off them.
     resident_bytes: int
 
 
 @dataclass(frozen = True)
 class ModelLayout:
-    """Everything the planner needs, and nothing about files."""
-
     arch: str = ""
     n_layers: int = 0
     n_attention_layers: int = 0
     blocks: tuple[BlockLayout, ...] = field(default_factory = tuple)
-    # Layer index n_layer_all: GPU-resident for -ngl >= 1; moves only with explicit override.
     lm_head_bytes: int = 0
     # llama.cpp pins dev_input to CPU: never VRAM, but charged to host RAM
     token_embd_bytes: int = 0
     per_layer_embd_bytes: int = 0
-    # Every tensor's bytes, excluded blocks included; the file size less its metadata.
     tensor_bytes: int = 0
-    # output_norm and friends: GPU-resident, too small to be worth spilling.
     other_resident_bytes: int = 0
     # Attention cache for ONE token at f16, across the attention layers only.
     kv_bytes_per_token_f16: int = 0
-    # Mamba conv/SSM state; context independent, and follows the layer, which -ot never moves
+    # Mamba conv/SSM state; context independent, and -ot never moves it.
     recurrent_bytes: int = 0
     n_ctx_train: int = 0
     is_moe: bool = False
-    # Offloaded MoE experts move only expert_used/expert_count per token; a dense FFN moves all of it.
     n_expert: int = 0
     n_expert_used: int = 0
-    # Trailing nextn/MTP blocks dropped; an unbounded ^blk\.\d+\. pattern would match them
+    # Trailing nextn/MTP blocks dropped; an unbounded blk pattern would match them.
     has_excluded_blocks: bool = False
-    # Dropped block bytes: --spec-type draft-mtp loads them on the target, GPU first
+    # --spec-type draft-mtp loads these on the target, GPU first.
     excluded_block_bytes: int = 0
     # SWA: per-layer cache sizes differ, so a multi-device split abstains
     has_swa: bool = False
-    # False when a needed quantity could not be read. The planner abstains.
+    # False makes the planner abstain.
     complete: bool = False
     # The loader partitions block_count + 1 slots even when it skips loading nextn weights.
     n_nextn_layers: int = 0
     attention_layers: Optional[tuple[bool, ...]] = None
     has_unplaced_tensors: bool = False
-    # Looped GGUFs: the layer row (physical layer, the -ngl unit) of each KV cache slot; empty = one slot per row.
+    # Looped GGUFs: physical layer of each KV cache slot; empty means one slot per row.
     cache_slot_rows: tuple[int, ...] = ()
 
     @property
     def n_cache_slots(self) -> int:
-        """KV cache slots: a looped GGUF has one per visit, more than its n_layers weight rows."""
         return len(self.cache_slot_rows) or self.n_layers
 
     @property
@@ -98,7 +82,7 @@ class ModelLayout:
         n_ctx: int,
         bytes_per_elem: int = 2,
     ) -> int:
-        """Attention cache at ``n_ctx``. bytes_per_elem 2 = f16, 1 = q8_0-ish."""
+        """bytes_per_elem: 2 = f16, 1 = about q8_0."""
         if self.kv_bytes_per_token_f16 <= 0 or n_ctx <= 0:
             return 0
         return self.kv_bytes_per_token_f16 * n_ctx * bytes_per_elem // 2
@@ -114,7 +98,7 @@ def _field(
         return default
     try:
         return f.contents()
-    except Exception:  # a malformed field must not take the whole load down
+    except Exception:
         return default
 
 
@@ -122,7 +106,6 @@ _SPLIT_SHARD_RE = re.compile(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
 
 
 def split_shard_paths(path: str) -> Optional[list[str]]:
-    """Every shard of the split, in order; None unless the name is llama.cpp's split pattern."""
     directory, name = os.path.split(path)
     match = _SPLIT_SHARD_RE.match(name)
     if not match:
@@ -140,8 +123,7 @@ def layout_from_gguf(
     all_shards: bool = False,
     files: Optional[Sequence[str]] = None,
 ) -> ModelLayout:
-    """Returns an incomplete layout rather than raising, so the planner abstains; all_shards reads every sibling shard, and all must be present.
-    ``files`` (with all_shards) is the exact set llama-server reads instead, ``path`` first: a split whose Engram table comes from --ple."""
+    """Never raises; may return an incomplete layout. all_shards needs every shard; files (path first) names the set."""
     try:
         import struct
 
@@ -149,7 +131,7 @@ def layout_from_gguf(
         from gguf import GGUFEndian, GGUFReader, GGUFValueType
 
         class _LayoutReader(GGUFReader):
-            # GGUFReader makes a numpy view per array element, seconds for a vocabulary; no string array is read here.
+            # GGUFReader makes a numpy view per array element, which takes seconds for a vocabulary.
             def _get_field_parts(self, orig_offs, raw_type):
                 if raw_type != GGUFValueType.ARRAY:
                     return super()._get_field_parts(orig_offs, raw_type)
@@ -192,13 +174,7 @@ def layout_from_gguf(
 
 
 def _loop_slot_rows(reader, arch: str, n_blocks: int) -> Optional[tuple[int, tuple[int, ...]]]:
-    """(physical layers, physical layer of each cache slot) for a looped GGUF, None otherwise.
-
-    llama.cpp counts -ngl / -ts in physical layers (llama_model_n_layer_weights) and keeps KV per slot. The
-    physical-layer layout (``loop.start/end/count``) stores block_count physical layers and appends the repeat
-    passes as slots n_phys + k -> start + k % span; the visit-indexed one (``loop.core_start/core_end``,
-    ``num_loops``) counts visits in block_count and stores only the physical layers.
-    """
+    """(physical layers, physical layer of each KV slot) for a looped GGUF, else None; -ngl counts physical layers."""
     visit_indexed = _field(reader, f"{arch}.loop.start") is None
     prefix = f"{arch}.loop.core_" if visit_indexed else f"{arch}.loop."
     start = _field(reader, f"{prefix}start")
@@ -229,12 +205,11 @@ def _layout_from_reader(reader) -> ModelLayout:
 
 
 def _layout_from_readers(readers, *, complete: bool = False) -> ModelLayout:
-    """One reader per file, the first carrying the metadata; ``complete`` vouches that they are
-    every file llama-server reads, whatever split.count says."""
+    """complete vouches that readers cover every file llama-server reads, whatever split.count says."""
     reader = readers[0]
-    # By name, later files winning: a --ple table overrides the one inside a single-file quant.
+    # Later files win: a --ple table overrides the one inside a single-file quant.
     tensors = list({str(t.name): t for r in readers for t in r.tensors}.values())
-    # Split GGUF: GGUFReader maps one shard, so a partial read undercounts and can OOM under --fit off; abstain unless every shard is given
+    # A partial split undercounts and can OOM under --fit off, so abstain.
     if not complete and (int(_field(reader, "split.count") or 0) or 1) != len(readers):
         return ModelLayout()
 
@@ -247,13 +222,11 @@ def _layout_from_readers(readers, *, complete: bool = False) -> ModelLayout:
         return ModelLayout()
     blocks_total = int(blocks_total)
 
-    # MTP blocks sit outside llama.cpp's target context, so the attention count excludes them.
     nextn = int(_field(reader, f"{arch}.nextn_predict_layers") or 0)
     n_layers = max(0, blocks_total - nextn)
     loop = _loop_slot_rows(reader, arch, n_layers)
 
-    # Hybrid: only 1 in full_attention_interval layers carries a KV cache, the rest are recurrent. Absent (or 0) means
-    # every layer is attention.
+    # Only 1 in full_attention_interval layers carries a KV cache; absent or 0 means all do.
     fai = int(_field(reader, f"{arch}.full_attention_interval") or 0)
     n_attention = -(-n_layers // fai) if fai > 0 else n_layers
     n_recurrent = max(0, n_layers - n_attention)
@@ -272,7 +245,6 @@ def _layout_from_readers(readers, *, complete: bool = False) -> ModelLayout:
 
     nemotron_h = arch in _NEMOTRON_H_ARCHS
     if nemotron_h and isinstance(n_kv_head, (list, tuple)):
-        # head_count_kv 0: no attention cache; recurrent layers have neither attention nor FFN.
         heads = [int(h) for h in list(n_kv_head)[:n_layers]]
         ffn = _field(reader, f"{arch}.feed_forward_length")
         ffn = (
@@ -284,7 +256,6 @@ def _layout_from_readers(readers, *, complete: bool = False) -> ModelLayout:
         n_recurrent = sum(1 for h, f in zip(heads, ffn) if h == 0 and f == 0)
         kv_per_token = sum(heads) * (int(key_len) + int(val_len)) * 2
     elif loop is not None:
-        # Rows are the physical layers; every slot carries its own cache, at its physical layer's heads.
         n_rows, slot_rows = loop
         if isinstance(n_kv_head, (list, tuple)):
             heads = [int(h) for h in n_kv_head]
@@ -300,10 +271,8 @@ def _layout_from_readers(readers, *, complete: bool = False) -> ModelLayout:
     else:
         kv_per_token = int(n_attention) * int(n_kv_head) * (int(key_len) + int(val_len)) * 2
 
-    # Full context on every layer is safe for TOTAL but cannot show which layers hold the big caches.
     has_swa = bool(_field(reader, f"{arch}.attention.sliding_window") or 0)
 
-    # Mamba conv and SSM state, one f32 copy per sequence; zero without recurrent layers.
     d_inner = int(_field(reader, f"{arch}.ssm.inner_size") or 0)
     d_state = int(_field(reader, f"{arch}.ssm.state_size") or 0)
     n_group = int(_field(reader, f"{arch}.ssm.group_count") or 0)
@@ -317,9 +286,7 @@ def _layout_from_readers(readers, *, complete: bool = False) -> ModelLayout:
     n_expert = int(_field(reader, f"{arch}.expert_count") or 0)
     n_expert_used = _field(reader, f"{arch}.expert_used_count") or 0
     if nemotron_h and isinstance(n_expert_used, (list, tuple)):
-        n_expert_used = max(
-            (int(n) for n in n_expert_used), default = 0
-        )  # per layer on Nemotron 3.5 Bolt
+        n_expert_used = max((int(n) for n in n_expert_used), default = 0)
     n_expert_used = int(n_expert_used)
     is_moe = bool(n_expert)
 
@@ -345,7 +312,6 @@ def _layout_from_readers(readers, *, complete: bool = False) -> ModelLayout:
                     attention_blocks.add(index)
                 if tail == "ssm_a":
                     recurrent_blocks.add(index)
-            # Shared experts and routers run on every token, so they are not spillable.
             spillable = _MOE_EXPERT_RE.match(tail) or (not is_moe and _DENSE_FFN_RE.match(tail))
             if spillable:
                 spill[index] = spill.get(index, 0) + nbytes
@@ -358,11 +324,10 @@ def _layout_from_readers(readers, *, complete: bool = False) -> ModelLayout:
             "output_norm.weight",
             "output.bias",
             "output_norm.bias",
-            # llama.cpp keeps one copy per layer device (TENSOR_DUPLICATED); n_rot / 2 floats each, so counting it once is close enough.
             "rope_freqs.weight",
         }:
             has_unplaced_tensors = True
-        # Before the token_embd substring below, which would otherwise swallow the per-layer table.
+        # Must precede the token_embd substring check, which would swallow the per-layer table.
         if is_per_layer_embedding(name):
             per_layer_embd += nbytes
         # token_embd_norm is a repeating-layer tensor, not a host-pinned input embedding.
@@ -378,11 +343,10 @@ def _layout_from_readers(readers, *, complete: bool = False) -> ModelLayout:
     if not spill and not resident:
         return ModelLayout()
 
-    # Tied embeddings: llama.cpp allocates a second full matrix on the output device; count it resident, else the lm_head rung credits a spill that moves nothing
+    # Tied embeddings: llama.cpp allocates a second full matrix on the output device.
     if not lm_head and token_embd:
         other_resident += token_embd
 
-    # Trailing nextn/MTP blocks are not loaded without a draft: spilling them frees nothing
     all_block_indices = set(spill) | set(resident)
     block_indices = sorted(i for i in all_block_indices if i < n_layers)
     has_excluded = any(i >= n_layers for i in all_block_indices)
@@ -459,7 +423,6 @@ def spill_pattern_for(layout: ModelLayout, indices: Optional[list[int]] = None) 
 LM_HEAD_PATTERN = r"^output\.weight$"
 
 
-# llama.cpp keeps its input layer on the host (llama_model::load_tensors: dev_input is the CPU).
 _INPUT_LAYER_TENSORS = frozenset(
     {
         "token_embd",
@@ -472,7 +435,6 @@ _INPUT_LAYER_TENSORS = frozenset(
         "mask_embd",
     }
 )
-# Encoders whose src/models/*.cpp creates no output head, so token_embd is not loaded twice.
 _HEADLESS_ARCHS = frozenset(
     {
         "bert",
@@ -485,10 +447,9 @@ _HEADLESS_ARCHS = frozenset(
         "eurobert",
     }
 )
-# common.h LLM_FFN_EXPS_REGEX / LLM_FFN_DENSE_REGEX: what -cmoe, -ncmoe and -ncffn push.
+# Copies of common.h LLM_FFN_EXPS_REGEX / LLM_FFN_DENSE_REGEX.
 FFN_EXPS_OVERRIDE = r"\.ffn_(up|down|gate|gate_up)_(ch|)exps"
 FFN_DENSE_OVERRIDE = r"\.ffn_(up|down|gate)\."
-# The expert matrices llama_moe_cache_layer_experts reads; their scales do not decide caching.
 _CACHED_EXPERT_RE = re.compile(r"^blk\.\d+\.ffn_(gate_up|gate|up|down)_exps\.weight$")
 _POSIX_CLASSES = {
     "alnum": "a-zA-Z0-9",
@@ -510,18 +471,15 @@ _POSIX_CLASSES = {
 _POSIX_CLASS_RE = re.compile(r"\[:([a-z]+):\]")
 
 
-# llama-hparams.h LLAMA_MAX_LAYERS: no model has more blocks for a count to name.
+# llama-hparams.h LLAMA_MAX_LAYERS
 _MAX_BLOCKS = 512
 
 
 def block_ffn_overrides(count: int, body: str) -> list[str]:
-    """The patterns ``--n-cpu-moe count`` (or ``--n-cpu-ffn``) pushes: blocks 0..count-1."""
     return [rf"blk\.{i}{body}" for i in range(min(max(0, int(count)), _MAX_BLOCKS))]
 
 
 def std_regex(pattern: str) -> Optional[re.Pattern]:
-    """``pattern`` compiled to match as llama.cpp's std::regex does, or None if Python cannot."""
-
     def posix(match: re.Match) -> str:
         cls = _POSIX_CLASSES.get(match.group(1))
         if cls is None:
@@ -536,13 +494,10 @@ def std_regex(pattern: str) -> Optional[re.Pattern]:
 
 @dataclass(frozen = True)
 class WeightPlacement:
-    """Where llama.cpp puts the main model's weights, per tensor."""
-
     device_bytes: int
     host_bytes: int
     # Largest block's host weights: op offload copies them into the compute buffer.
     host_staging_bytes: int
-    # False when an override is a pattern Python cannot read; it is skipped.
     resolved: bool
     duplicate_bytes: int = 0
     host_expert_bytes: int = 0
@@ -555,10 +510,7 @@ def place_weights(
     overrides: Sequence[tuple[str, bool]] = (),
     architecture: Optional[str] = None,
 ) -> Optional[WeightPlacement]:
-    """llama.cpp's placement of every main-model tensor: the first matching ``(pattern, on_host)``
-    override wins, else its layer. Layers offload from the back over the block indices present (a
-    looped GGUF names only its owners), the output layer at ``gpu_layers >= 1``; None offloads all.
-    Per-layer embedding tables are left to the lookup-table pricing. None without block tensors."""
+    """First matching override wins, else layers offload from the back; None gpu_layers offloads all."""
     blocks: dict[str, int] = {}
     for name in tensor_bytes:
         match = _BLOCK_RE.match(name)
@@ -608,7 +560,7 @@ def place_weights(
                 head_on_host = override is True or (override is None and not output_on_gpu)
                 if head_on_host and output_on_gpu:
                     head += size
-                # load_tensors reuses token_embd when the head lands in the same buffer type.
+                # load_tensors reuses token_embd within one buffer type.
                 if head_on_host != input_on_host:
                     duplicate += size
                     if head_on_host:
@@ -638,7 +590,6 @@ def place_weights(
         host_staging_bytes = max(staged.values(), default = 0),
         resolved = resolved,
         duplicate_bytes = duplicate,
-        # The cache takes a layer only when all of its experts are on the host.
         host_expert_bytes = sum(b for b, any_on_device in experts.values() if not any_on_device),
         host_head_bytes = head,
     )

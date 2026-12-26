@@ -72,7 +72,7 @@ export function useApiExampleKinds(): {
     },
     {
       id: "training",
-      label: "Training",
+      label: "Train",
       icon: TestTubeOutlineIcon,
       searchLabel: "settings.apiKeys.trainingApi.title",
     },

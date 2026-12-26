@@ -5,7 +5,6 @@ import type { ThreadRecord } from "../types";
 
 const claimed = new Set<string>();
 
-/** Once per untitled fork per page; forks open as "regular", so assistant-ui never names them. */
 export function claimUntitledForkTitle(
   record:
     | Pick<ThreadRecord, "id" | "title" | "forkedFromThreadId">
@@ -35,7 +34,7 @@ function isUntitled(title: string | undefined): boolean {
   return !title || title === "New Chat";
 }
 
-/** A chat created before its first send (files, queued send) opens as "regular", so assistant-ui never names it. */
+/** assistant-ui never names a chat opened as "regular". */
 export function noteRunStartTitle(
   threadId: string,
   item: ThreadItemTitleState,

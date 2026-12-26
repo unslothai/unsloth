@@ -12,6 +12,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { useNumberDraft } from "@/hooks/use-number-draft";
 import {
   effectiveUpscaler,
   hiresGuidanceSupported,
@@ -49,25 +50,24 @@ function NumberInput({
   integer?: boolean;
   onChange: (v: number | null) => void;
 }) {
+  const typed = useNumberDraft(value ?? "", (e) => {
+    const raw = e.target.value.trim();
+    if (raw === "") return onChange(null);
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return;
+    const bounded = Math.min(max, Math.max(min, integer ? Math.round(n) : n));
+    onChange(bounded);
+  });
   return (
     <Input
       aria-label={ariaLabel}
-      type="number"
+      {...typed}
       inputMode={integer ? "numeric" : "decimal"}
       className="h-8 w-24 text-xs"
       min={min}
       max={max}
       step={step}
       placeholder={placeholder}
-      value={value ?? ""}
-      onChange={(e) => {
-        const raw = e.target.value.trim();
-        if (raw === "") return onChange(null);
-        const n = Number(raw);
-        if (!Number.isFinite(n)) return;
-        const bounded = Math.min(max, Math.max(min, integer ? Math.round(n) : n));
-        onChange(bounded);
-      }}
     />
   );
 }

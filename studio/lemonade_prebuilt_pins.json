@@ -17,16 +17,16 @@
     }
   },
   "fastflowlm": {
-    "version": "v1.0.13",
+    "version": "v1.0.16",
     "repo": "ROCm/FastFlowLM",
     "assets": {
       "linux-x64": {
-        "name": "fastflowlm_1.0.13_linux.tar.gz",
-        "sha256": "7c2ee388f23503f323d6c21beca8401e7ef675ce700a92f2c786ca6581322a72"
+        "name": "fastflowlm_1.0.16_linux.tar.gz",
+        "sha256": "84fb349604eef0eb73f6eebad7ae168cf109f8e14b1dfb4fa44bd6fdd012b1d9"
       },
       "windows-x64": {
-        "name": "fastflowlm_1.0.13_windows_amd64.zip",
-        "sha256": "c174605585334103b912f703eb753fda37fb9257d1e7bfe40c62bcd6286517ba"
+        "name": "fastflowlm_1.0.16_windows_amd64.zip",
+        "sha256": "a0cdc96e75818cf73d3f38cf05133b949d37ddf665cd5a0378b2ae51872a6338"
       }
     }
   }

@@ -18,6 +18,8 @@ BACKEND = Path(__file__).resolve().parents[1]
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
+# Imported before any fixture patches the names it binds.
+from core.inference import diffusion as D  # noqa: E402
 from core.inference import diffusion_fp16_hosted_int8 as FH  # noqa: E402
 from core.inference import diffusion_small_host as SH  # noqa: E402
 from core.inference import diffusion_transformer_quant as tq  # noqa: E402
@@ -110,7 +112,10 @@ def test_kill_switches(host, monkeypatch, env):
     assert FH.small_host_hosted_int8_reason(_fam(), T4, base = BASE) is None
 
 
-def test_the_download_plan_stages_the_hosted_file_on_a_small_host(host):
+def test_the_download_plan_stages_the_hosted_file_on_a_small_host(host, monkeypatch):
+    from core.inference import diffusion_transformer_quant as TQ
+
+    monkeypatch.setattr(TQ, "_FAMILY_TURING_AUTO_INT8_VARIANTS", {})
     planned = FH.fp16_card_hosted_int8_planned_scheme(_fam(), T4, None, kind = "pipeline", base = BASE)
     assert planned == "int8"
     host["now"] = HIGH_RAM
@@ -133,6 +138,68 @@ def test_the_download_plan_keeps_the_dense_shards_where_auto_does(host, kw):
         FH.fp16_card_hosted_int8_planned_scheme(_fam(), T4, None, kind = "pipeline", base = BASE, **kw)
         is None
     )
+
+
+@pytest.mark.parametrize("cached", ["/hub/x.safetensors", None])
+@pytest.mark.parametrize("base", [BASE, "unsloth/Qwen-Image-2.1"])
+def test_a_small_host_keeps_its_route_over_the_turing_default(host, monkeypatch, base, cached):
+    monkeypatch.setattr(FH, "fp16_card_hosted_int8_cached", lambda *a, **k: cached)
+    assert tq.turing_auto_int8_reason(T4, "qwen-image-2.1", base = base) is not None
+    assert FH.small_host_route_first(_fam(), T4, base = base)
+    assert not FH.small_host_route_first(_fam(), L4, base = base)
+    monkeypatch.setenv(FH.FP16_CARD_HOSTED_INT8_ENV, "0")
+    assert FH.small_host_route_first(_fam(), T4, base = base)
+    host["now"] = HIGH_RAM
+    assert not FH.small_host_route_first(_fam(), T4, base = base)
+
+
+@pytest.mark.parametrize("base", ["Qwen/Qwen-Image-2.1-Turbo", "someone/Qwen-Image-2.1", "", None])
+def test_other_bases_are_not_moved_to_the_small_host_route(host, base):
+    assert not FH.small_host_route_first(_fam(), T4, base = base)
+
+
+def _auto_pick(**names):
+    import ast
+
+    tree = ast.parse(Path(D.__file__).read_text(encoding = "utf-8"))
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        for i, stmt in enumerate(body if isinstance(body, list) else ()):
+            if ast.unparse(stmt).startswith("turing_auto_int8 = turing_auto_int8_reason("):
+                assert ast.unparse(body[i + 1]).startswith("small_host_hosted = ")
+                picks = ast.Module(body = body[i : i + 2], type_ignores = [])
+                ns = {**vars(D), **names}
+                exec(compile(picks, D.__file__, "exec"), ns)
+                return ns["turing_auto_int8"], ns["small_host_hosted"]
+    raise AssertionError("AUTO pick not found in the loader")
+
+
+@pytest.mark.parametrize(
+    "ram,cached,loras,picked",
+    [
+        (STANDARD, "/hub/x.safetensors", None, "small_host"),
+        (STANDARD, None, None, None),
+        (STANDARD, "/hub/x.safetensors", [("a/b", 1.0)], None),
+        (HIGH_RAM, "/hub/x.safetensors", None, "turing"),
+        (HIGH_RAM, "/hub/x.safetensors", [("a/b", 1.0)], "turing"),
+    ],
+)
+def test_the_loader_places_a_small_host_as_before(host, monkeypatch, ram, cached, loras, picked):
+    host["now"] = ram
+    monkeypatch.setattr(FH, "fp16_card_hosted_int8_cached", lambda *a, **k: cached)
+    turing, small = _auto_pick(
+        target = T4,
+        fam = _fam(),
+        base = BASE,
+        transformer_quant = tq.TQ_AUTO,
+        kind = "pipeline",
+        memory_mode = None,
+        cpu_offload = False,
+        loras = loras,
+        hub_cache_dir = lambda: None,
+    )
+    assert (turing is not None) == (picked == "turing")
+    assert (small is not None) == (picked == "small_host")
 
 
 def test_snapshot_pricing_matches_the_small_host_decision(host, monkeypatch, tmp_path):

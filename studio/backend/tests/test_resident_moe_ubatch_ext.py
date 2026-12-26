@@ -1,0 +1,269 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+_TESTS_DIR = Path(__file__).resolve().parent
+_BACKEND_DIR = _TESTS_DIR.parent
+for _p in (str(_BACKEND_DIR), str(_TESTS_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import _launch_plan_harness as H  # noqa: E402
+import core.inference.llama_cpp as lc  # noqa: E402
+
+SWITCH = lc._RESIDENT_MOE_UBATCH_EXT_ENV
+
+
+@pytest.fixture(autouse = True)
+def _clean_env(monkeypatch):
+    for key in (SWITCH, lc._NEMOCHONK_UBATCH_ENV, lc._GEMMA4_UBATCH_ENV):
+        monkeypatch.delenv(key, raising = False)
+
+
+def test_entry_lookup_respects_switch_and_expert_floor():
+    assert lc._resident_moe_ubatch_entry("nemochonk", env = {}) is None
+    assert lc._resident_moe_ubatch_entry("gemma4", n_experts = 128, env = {}) is None
+    on_env = {SWITCH: "1"}
+    assert lc._resident_moe_ubatch_entry("nemochonk", env = on_env) == (
+        2048,
+        "NemoChonk",
+        "UNSLOTH_NEMOCHONK_UBATCH",
+    )
+    assert lc._resident_moe_ubatch_entry("gemma4", n_experts = 128, env = on_env) == (
+        2048,
+        "Gemma 4",
+        "UNSLOTH_GEMMA4_UBATCH",
+    )
+    assert lc._resident_moe_ubatch_entry("gemma4", n_experts = 0, env = on_env) is None
+    assert lc._resident_moe_ubatch_entry("gemma4", n_experts = 8, env = on_env) is None
+    assert lc._resident_moe_ubatch_entry("qwen4exp", env = {})[0] == 2048
+    assert lc._resident_moe_ubatch_entry("inkling2", env = {})[0] == 1024
+    # The Spark Windows default-on cell admits Gemma-4 MoE only, never NemoChonk.
+    assert (
+        lc._resident_moe_ubatch_entry("gemma4", n_experts = 128, env = {}, ext_default = True)[0] == 2048
+    )
+    assert lc._resident_moe_ubatch_entry("nemochonk", env = {}, ext_default = True) is None
+
+
+def test_spark_win_default_cell_needs_windows_integrated_gemma4_and_unset_switch():
+    def default(
+        arch = "gemma4",
+        n = 128,
+        shared = True,
+        env = None,
+        windows = True,
+    ):
+        return lc._resident_moe_ubatch_spark_win_default(
+            arch, n, integrated_all_shared = shared, env = {} if env is None else env, windows = windows
+        )
+
+    assert default()
+    assert not default(windows = False)  # DGX Spark Linux stays opt-in
+    assert not default(shared = False)
+    assert not default(n = 8)
+    assert not default(arch = "nemochonk")
+    assert not default(arch = "qwen4exp")
+    assert not default(env = {SWITCH: "0"})
+    # =1 is the explicit opt-in path, not the default cell.
+    assert not default(env = {SWITCH: "1"})
+
+
+def _run_harness_cells(
+    tmp_path: Path, group: str, cells: list[dict], extra_env: dict[str, str]
+) -> dict:
+    H.needs_fork()
+    models_dir = tmp_path / "models"
+    if not models_dir.exists():
+        H.materialize(str(models_dir))
+    cdir = tmp_path / f"run_{group}_{len(list(tmp_path.iterdir()))}"
+    cdir.mkdir(parents = True, exist_ok = True)
+    spec = cdir / "cells.json"
+    spec.write_text(json.dumps(cells), encoding = "utf-8")
+    env = dict(os.environ)
+    env["LAUNCH_PLAN_ENV"] = json.dumps(extra_env)
+    cmd = [
+        sys.executable,
+        str(_TESTS_DIR / "_launch_plan_harness.py"),
+        "--group",
+        group,
+        "--cells",
+        str(spec),
+        "--models",
+        str(models_dir),
+        "--workdir",
+        str(cdir),
+        "-j",
+        "1",
+    ]
+    res = subprocess.run(cmd, capture_output = True, text = True, env = env, timeout = 300)
+    assert res.returncode == 0, res.stdout[-2000:] + res.stderr[-2000:]
+    loaded = json.loads((cdir / "results.json").read_text(encoding = "utf-8"))
+    return {cid: (row, H.summary(row, str(models_dir))) for cid, row in loaded.items()}
+
+
+def test_gb10_linux_and_96gb_nemochonk_and_gemma4_ubatch_without_context_loss(tmp_path):
+    linux_cells = [
+        dict(
+            id = "cuda-linux|nemochonk_95b_a7b_q4kxl|v96|g4|r64|auto",
+            group = "cuda-linux",
+            model = "nemochonk_95b_a7b_q4kxl",
+            vram_gb = 96,
+            gen = 4,
+            ram_gb = 64,
+            profile = "auto",
+        ),
+        dict(
+            id = "cuda-linux|nemochonk_95b_a7b_q4kxl|v110|g4|r128|gb10_linux",
+            group = "cuda-linux",
+            model = "nemochonk_95b_a7b_q4kxl",
+            vram_gb = 110,
+            gen = 4,
+            ram_gb = 128,
+            profile = "gb10_linux",
+        ),
+        dict(
+            id = "cuda-linux|qwen4_35b_a3b_q4kxl|v110|g4|r128|gb10_linux",
+            group = "cuda-linux",
+            model = "qwen4_35b_a3b_q4kxl",
+            vram_gb = 110,
+            gen = 4,
+            ram_gb = 128,
+            profile = "gb10_linux",
+        ),
+        dict(
+            id = "cuda-linux|gemma4_26b_a4b_q4kxl|v110|g4|r128|gb10_linux",
+            group = "cuda-linux",
+            model = "gemma4_26b_a4b_q4kxl",
+            vram_gb = 110,
+            gen = 4,
+            ram_gb = 128,
+            profile = "gb10_linux",
+        ),
+        dict(
+            id = "cuda-linux|gemma4_26b_a4b_q4kxl|v32|g4|r32|auto",
+            group = "cuda-linux",
+            model = "gemma4_26b_a4b_q4kxl",
+            vram_gb = 32,
+            gen = 4,
+            ram_gb = 32,
+            profile = "auto",
+        ),
+        dict(
+            id = "cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r32|auto",
+            group = "cuda-linux",
+            model = "gemma4_26b_a4b_q4kxl",
+            vram_gb = 24,
+            gen = 4,
+            ram_gb = 32,
+            profile = "auto",
+        ),
+    ]
+    stock = _run_harness_cells(tmp_path, "cuda-linux", linux_cells, {})
+    for cid in (
+        "cuda-linux|nemochonk_95b_a7b_q4kxl|v96|g4|r64|auto",
+        "cuda-linux|nemochonk_95b_a7b_q4kxl|v110|g4|r128|gb10_linux",
+        "cuda-linux|qwen4_35b_a3b_q4kxl|v110|g4|r128|gb10_linux",
+    ):
+        assert "ub=-" in stock[cid][1], (cid, stock[cid][1])
+
+    forced_off = _run_harness_cells(tmp_path, "cuda-linux", linux_cells, {SWITCH: "0"})
+    for cell in linux_cells:
+        cid = cell["id"]
+        assert stock[cid][1] == forced_off[cid][1], (cid, stock[cid][1], forced_off[cid][1])
+    gb10_gemma = "cuda-linux|gemma4_26b_a4b_q4kxl|v110|g4|r128|gb10_linux"
+    assert H.flag(stock[gb10_gemma][0]["argv"], "-ub", "--ubatch-size") != "2048", stock[
+        gb10_gemma
+    ][1]
+
+    on = _run_harness_cells(tmp_path, "cuda-linux", linux_cells, {SWITCH: "1"})
+    for cid in (
+        "cuda-linux|nemochonk_95b_a7b_q4kxl|v96|g4|r64|auto",
+        "cuda-linux|nemochonk_95b_a7b_q4kxl|v110|g4|r128|gb10_linux",
+        "cuda-linux|qwen4_35b_a3b_q4kxl|v110|g4|r128|gb10_linux",
+        "cuda-linux|gemma4_26b_a4b_q4kxl|v110|g4|r128|gb10_linux",
+        "cuda-linux|gemma4_26b_a4b_q4kxl|v32|g4|r32|auto",
+    ):
+        stock_ctx = H.flag(stock[cid][0]["argv"], "-c", "--ctx-size")
+        on_ctx = H.flag(on[cid][0]["argv"], "-c", "--ctx-size")
+        on_ub = H.flag(on[cid][0]["argv"], "-ub", "--ubatch-size")
+        assert on_ctx == stock_ctx, (cid, on_ctx, stock_ctx)
+        assert on_ub in ("1024", "2048"), (cid, on[cid][1])
+
+    # 24 GB vision Gemma-4 preserves #24602 (ub=1120, --spec-draft-n-ubatch 64, c=164096).
+    assert (
+        on["cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r32|auto"][1]
+        == stock["cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r32|auto"][1]
+    )
+
+
+def test_spark_win_gemma4_default_on_and_preserves_commit_saturated_auto_ctx(tmp_path):
+    win_cells = [
+        dict(
+            id = f"cuda-win|{model}|v110|g4|r64|spark_win",
+            group = "cuda-win",
+            model = model,
+            vram_gb = 110,
+            gen = 4,
+            ram_gb = 64,
+            profile = "spark_win",
+        )
+        for model in (
+            "gemma4_26b_a4b_q4kxl",
+            "qwen4_35b_a3b_q4kxl",
+            "inkling2_mini_q4kxl",
+            "inkling2_mini_q4kxl_dspark",
+        )
+    ]
+    default = _run_harness_cells(tmp_path, "cuda-win", win_cells, {})
+    off = _run_harness_cells(tmp_path, "cuda-win", win_cells, {SWITCH: "0"})
+    on = _run_harness_cells(tmp_path, "cuda-win", win_cells, {SWITCH: "1"})
+    gemma_cid = "cuda-win|gemma4_26b_a4b_q4kxl|v110|g4|r64|spark_win"
+    for cell in win_cells:
+        cid = cell["id"]
+        assert "ub=-" in off[cid][1], (cid, off[cid][1])
+        off_ctx = H.flag(off[cid][0]["argv"], "-c", "--ctx-size")
+        assert H.flag(default[cid][0]["argv"], "-c", "--ctx-size") == off_ctx
+        assert H.flag(on[cid][0]["argv"], "-c", "--ctx-size") == off_ctx
+        if cid != gemma_cid:
+            assert default[cid][1] == off[cid][1], (cid, default[cid][1], off[cid][1])
+    for plans in (default, on):
+        assert H.flag(plans[gemma_cid][0]["argv"], "-ub", "--ubatch-size") == "2048", plans[
+            gemma_cid
+        ][1]
+    gemma_off = _run_harness_cells(
+        tmp_path, "cuda-win", [win_cells[0]], {lc._GEMMA4_UBATCH_ENV: "0"}
+    )
+    assert gemma_off[gemma_cid][1] == off[gemma_cid][1]
+    # Qwen4 and Inkling-2 saturate commit on Auto, so they stay at ubatch 512 to keep context.
+    for sat_model in ("qwen4_35b_a3b_q4kxl", "inkling2_mini_q4kxl", "inkling2_mini_q4kxl_dspark"):
+        sat_cid = f"cuda-win|{sat_model}|v110|g4|r64|spark_win"
+        assert H.flag(on[sat_cid][0]["argv"], "-ub", "--ubatch-size") is None, on[sat_cid][1]
+
+
+def test_spark_win_gemma4_raise_log_names_the_ext_switch(tmp_path, monkeypatch):
+    monkeypatch.setenv("LAUNCH_PLAN_LOG_LEVEL", "INFO")
+    cell = dict(
+        id = "cuda-win|gemma4_26b_a4b_q4kxl|v110|g4|r64|spark_win",
+        group = "cuda-win",
+        model = "gemma4_26b_a4b_q4kxl",
+        vram_gb = 110,
+        gen = 4,
+        ram_gb = 64,
+        profile = "spark_win",
+    )
+    _run_harness_cells(tmp_path, "cuda-win", [cell], {})
+    (log_path,) = tmp_path.glob("run_*/studio.log")
+    log = log_path.read_text(encoding = "utf-8")
+    assert f"admitted by default on this integrated GPU ({SWITCH}=0 turns it off)" in log, log[
+        -2000:
+    ]
+    assert "AMD APU" not in log

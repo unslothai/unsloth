@@ -95,7 +95,6 @@ GIB = 1024
 
 @pytest.fixture
 def backend(monkeypatch):
-    """The real planners on a stub card: only the memory reading, the device and the Hub probes are faked."""
     import torch
 
     from core.inference import diffusion as dmod
@@ -137,7 +136,7 @@ def backend(monkeypatch):
     b._target_for_ordinal = lambda *_a, **_k: target
     b._cache_bytes = lambda *_a, **_k: 0
     b._released_transformer_cached = lambda *_a, **_k: False
-    # The seed probe reads the Hub; the bf16-table branch is the one an unseeded default load prices.
+    # The bf16-table branch is what an unseeded default load prices.
     b._pipeline_planned_denoiser_scheme = lambda *_a, **_k: card.get("seed")
 
     def room(gib: int, seed = None) -> bool:
@@ -153,8 +152,6 @@ def backend(monkeypatch):
 
 
 def test_big_card_keeps_the_bf16_encoder_and_small_cards_do_not(backend):
-    # Qwen-Image 2512 bf16 DiT + bf16 Qwen2.5-VL-7B + VAE priced from the family table (~64 GiB with activations):
-    # 80 and 96 GiB cards hold it with the margin; smaller cards would offload, so they keep the int8 ConvRot file.
     assert backend(96) is True
     assert backend(80) is True
     assert backend(64) is False
@@ -162,8 +159,7 @@ def test_big_card_keeps_the_bf16_encoder_and_small_cards_do_not(backend):
 
 
 def test_seeded_int8_denoiser_is_priced_on_its_artifact(backend):
-    # The default G4 load seeds the hosted int8 denoiser: ~47 GiB with the bf16 encoder, so 64 GiB keeps it and a
-    # 56 GiB card, where the int8 encoder load is still resident, does not.
+    # The default G4 load seeds the hosted int8 denoiser.
     assert backend(96, "int8") is True
     assert backend(64, "int8") is True
     assert backend(56, "int8") is False
@@ -176,8 +172,7 @@ class _PlannedTe(Exception):
 
 @pytest.mark.parametrize("room, expected", [(True, None), (False, "int8")])
 def test_download_plan_stages_the_encoder_the_load_will_open(monkeypatch, room, expected):
-    # The Images page stages /images/download-plan before it loads: the plan must take the same bf16 decision as
-    # _run_load, or a fresh download fetches the unused int8 file and the load then pulls the dense encoder too.
+    # The download plan must take the same bf16 decision as _run_load, or both encoders download.
     from core.inference import diffusion as dmod
 
     b = object.__new__(dmod.DiffusionBackend)

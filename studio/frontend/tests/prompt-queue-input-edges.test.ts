@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** The drag type is matched literally: Chromium, Firefox and WebKit all report it unchanged. */
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -41,12 +39,10 @@ test("every platform's queue chord matches", () => {
 });
 
 test("the numeric keypad's Enter is the same chord", () => {
-  // NumpadEnter has key "Enter" on every engine, and the predicate reads `key`.
   assert.equal(isPromptQueueChord(key({ ctrlKey: true })), true);
 });
 
 test("Shift disqualifies the chord whatever else is held", () => {
-  // Shift+Enter must stay a newline.
   assert.equal(isPromptQueueChord(key({ ctrlKey: true, shiftKey: true })), false);
   assert.equal(isPromptQueueChord(key({ metaKey: true, shiftKey: true })), false);
   assert.equal(
@@ -71,13 +67,12 @@ test("only the Enter key is the chord, and the name is case sensitive", () => {
 });
 
 test("AltGr+Enter on a Windows layout does not queue", () => {
-  // AltGr is reported as Ctrl+Alt, so it must not queue.
   assert.equal(isPromptQueueChord(key({ ctrlKey: true, altKey: true })), false);
   assert.equal(isPromptQueueChord(key({ metaKey: true, altKey: true })), false);
 });
 
 test("an event without altKey at all still matches", () => {
-  // Some synthetic events lack the flag; absent means not held.
+  // Some synthetic events lack altKey; absent means not held.
   const bare = { key: "Enter", shiftKey: false, metaKey: false, ctrlKey: true };
   assert.equal(isPromptQueueChord(bare), true);
 });
@@ -88,7 +83,6 @@ test("a queue row's drag is recognised however the engine lists the types", () =
     isPromptQueueDragTypes(["text/plain", PROMPT_QUEUE_DRAG_TYPE]),
     true,
   );
-  // DOMStringList in WebKit, array in Chromium; both are ArrayLike, which is all the predicate needs.
   const domStringList = { length: 1, 0: PROMPT_QUEUE_DRAG_TYPE };
   assert.equal(isPromptQueueDragTypes(domStringList), true);
 });
@@ -151,7 +145,6 @@ test("the pasted-text key is stable and separates what it must", () => {
 });
 
 test("the pasted-text key survives text that looks like its own encoding", () => {
-  // The key is JSON over user input, so quotes and brackets must not collide.
   const tricky = '","x"],["t1","';
   assert.notEqual(
     pastedTextQueueKey("t1", tricky, []),
@@ -166,7 +159,7 @@ test("the pasted-text key survives text that looks like its own encoding", () =>
 test("the pasted-text key handles unicode and long prompts", () => {
   const long = "\u6f22\u5b57".repeat(5_000);
   assert.equal(pastedTextQueueKey("t1", long, []), pastedTextQueueKey("t1", long, []));
-  // Different Unicode spellings stay distinct; written as escapes since they look identical.
+  // Written as escapes since the two spellings look identical.
   const composed = "caf\u00e9";
   const decomposed = "cafe\u0301";
   assert.notEqual(

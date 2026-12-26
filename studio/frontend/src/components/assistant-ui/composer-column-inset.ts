@@ -10,12 +10,12 @@ export type ViewportBox = {
   borderRight: number;
   paddingLeft: number;
   paddingRight: number;
-  /** `scrollbar-gutter` reserves both sides. */
+  /** Gutter on both sides. */
   bothEdges: boolean;
   rtl: boolean;
 };
 
-/** Dock padding that lands on the viewport's content box; the scrollbar is measured (0 when overlay). */
+/** Matches viewport content box; overlay scrollbars measure 0. */
 export function composerColumnInset(
   viewport: ViewportBox,
   dock: { left: number; right: number },

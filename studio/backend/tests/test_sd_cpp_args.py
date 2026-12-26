@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unit tests for the sd-cli command builder: argv construction and the policy-to-flag mappings only."""
-
 from __future__ import annotations
 
 import pytest
@@ -34,7 +32,6 @@ from core.inference.sd_cpp_args import (
 
 
 def _pair(cmd: list[str], flag: str):
-    """Value following ``flag`` in ``cmd``, or None if the flag is absent."""
     return cmd[cmd.index(flag) + 1] if flag in cmd else None
 
 
@@ -43,12 +40,9 @@ def test_te_flags_by_family():
     assert text_encoder_flags_for_family("qwen-image") == ("--qwen2vl",)
     assert text_encoder_flags_for_family("flux.1") == ("--clip_l", "--t5xxl")
     assert text_encoder_flags_for_family("flux.2-klein") == ("--llm",)
-    # Not --qwen2vl: 2.1 conditions on Qwen3-VL and the qwen2vl path adds Qwen2-VL preprocessing.
+    # 2.1 conditions on Qwen3-VL; the qwen2vl path adds Qwen2-VL preprocessing.
     assert text_encoder_flags_for_family("qwen-image-2.1") == ("--llm",)
     assert text_encoder_flags_for_family("unknown") == ()
-
-
-# ── Metal text-encoder placement ────────────────────────────────────────────
 
 
 import core.inference.sd_cpp_args as _sd_cpp_args_module
@@ -58,14 +52,13 @@ _REAL_PARAVIRTUAL_PROBE = _sd_cpp_args_module.metal_is_paravirtual
 
 @pytest.fixture(autouse = True)
 def _physical_metal(monkeypatch):
-    # The paravirtual probe shells out on darwin; every test here runs as physical Apple Silicon unless it says so.
+    # The paravirtual probe shells out on darwin.
     import core.inference.sd_cpp_args as sd_cpp_args
 
     monkeypatch.setattr(sd_cpp_args, "metal_is_paravirtual", lambda: False)
-    # Commands are built for a Linux host unless a test sets the platform, so a Mac runner gets the same
-    # commands as Linux (Metal drops direct conv and adds --clip-on-cpu).
+    # Default to Linux so a Mac runner builds the same commands.
     monkeypatch.setattr("sys.platform", "linux")
-    # The real probe is cached and reads sysctl; follow the patched platform.machine() instead.
+    # The real probe is cached; follow the patched platform.machine() instead.
     import platform
 
     monkeypatch.setattr(
@@ -115,7 +108,7 @@ def test_a_metal_text_encoder_abort_latches_the_encoder_on_the_cpu(monkeypatch):
 
 
 def test_an_intel_mac_keeps_the_text_encoder_on_the_cpu(monkeypatch):
-    # Metal-mmapped weights stay file-backed only on unified memory: the Metal encoder default is Apple Silicon only.
+    # Metal-mmapped weights stay file-backed only on unified memory.
     monkeypatch.delenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", raising = False)
     monkeypatch.setattr(_sd_cpp_args_module, "apple_silicon_machine", lambda: False)
     monkeypatch.setattr("sys.platform", "darwin")
@@ -167,7 +160,6 @@ def test_metal_text_encoder_flag_reaches_both_command_builders(monkeypatch):
         port = 1234,
         offload = offload_flags("model"),
     )
-    # A low_vram policy that already puts it on the CPU keeps exactly one flag.
     assert dual.count("--clip-on-cpu") == 1
     monkeypatch.setenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", "0")
     server = build_sd_cpp_server_command(
@@ -208,14 +200,13 @@ def test_metal_text_encoder_flag_reaches_both_command_builders(monkeypatch):
 
 
 def test_paravirtual_metal_runs_the_whole_graph_on_the_cpu_backend(monkeypatch):
-    # The bundled ggml segfaults on a paravirtual Metal GPU, so a VM gets --backend cpu.
+    # The bundled ggml segfaults on a paravirtual Metal GPU.
     import core.inference.sd_cpp_args as sd_cpp_args
 
     monkeypatch.delenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", raising = False)
     monkeypatch.setattr("sys.platform", "darwin")
     monkeypatch.setattr(sd_cpp_args, "metal_is_paravirtual", lambda: True)
     assert metal_text_encoder_flags() == ["--backend", "cpu"]
-    # The encoder kill switch does not put a VM back on its GPU.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", "1")
     assert metal_text_encoder_flags() == ["--backend", "cpu"]
     monkeypatch.delenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU")
@@ -231,12 +222,10 @@ def test_paravirtual_metal_runs_the_whole_graph_on_the_cpu_backend(monkeypatch):
         assert argv[i + 1] == "cpu"
         assert argv.count("--backend") == 1
         assert "--clip-on-cpu" not in argv
-    # A low_vram policy that already offloads keeps its flags and still gets the CPU backend exactly once.
     model = build_sd_cpp_server_command(
         binary = "sd-server", files = files, host = "127.0.0.1", port = 1234, offload = offload_flags("model")
     )
     assert model.count("--backend") == 1 and model[model.index("--backend") + 1] == "cpu"
-    # An explicit --backend pin in the offload flags wins; no dangling "cpu" argument is appended.
     pinned = sd_cpp_args.metal_placement_flags(["--backend", "diffusion=MTL0,te=cpu,vae=MTL0"])
     assert pinned == []
     monkeypatch.setattr("sys.platform", "linux")
@@ -267,11 +256,8 @@ def test_paravirtual_probe_is_darwin_only_and_survives_a_missing_probe(monkeypat
     assert sd_cpp_args.metal_is_paravirtual is not probe
 
 
-# ── offload policy -> sd-cli flags ──────────────────────────────────────────
-
-
 def test_native_speed_on_apple_metal_drops_direct_conv(monkeypatch):
-    # ggml-metal's direct CONV_2D trips the GPU watchdog; flash attention stays.
+    # ggml-metal's direct CONV_2D trips the GPU watchdog.
     import core.inference.sd_cpp_args as sd_cpp_args
 
     monkeypatch.setattr("sys.platform", "darwin")
@@ -293,7 +279,6 @@ def test_native_speed_on_apple_metal_drops_direct_conv(monkeypatch):
 
 
 def test_native_speed_keeps_direct_conv_on_a_forced_cpu_backend(monkeypatch):
-    # The CPU-backend restart and an explicit --backend cpu run on the CPU, where direct conv is the profile's win.
     monkeypatch.setattr("sys.platform", "darwin")
     monkeypatch.setattr("platform.machine", lambda: "arm64")
     full = ["--diffusion-fa", "--diffusion-conv-direct"]
@@ -333,7 +318,7 @@ def test_engine_generate_keeps_direct_conv_on_a_forced_cpu_backend(monkeypatch):
 
 
 def test_native_speed_honours_an_explicit_metal_pin_on_a_paravirtual_gpu(monkeypatch):
-    # An offload --backend pin suppresses the paravirtual CPU placement, so the graph is on Metal again.
+    # An offload --backend pin suppresses the paravirtual CPU placement.
     import core.inference.sd_cpp_args as sd_cpp_args
 
     monkeypatch.setattr("sys.platform", "darwin")
@@ -369,7 +354,6 @@ def test_metal_detection_does_not_trust_the_python_architecture(monkeypatch):
     monkeypatch.setattr("platform.machine", lambda: "x86_64")
     monkeypatch.setattr(sd_cpp_args, "apple_silicon_machine", lambda: True)
     assert native_speed_flags("default") == ["--diffusion-fa"]
-    # An explicit Metal pin is Metal whatever the machine reports.
     monkeypatch.setattr(sd_cpp_args, "apple_silicon_machine", lambda: False)
     assert native_speed_flags("default", ["--backend", "diffusion=MTL0"]) == ["--diffusion-fa"]
     assert native_speed_flags("default") == ["--diffusion-fa", "--diffusion-conv-direct"]
@@ -383,11 +367,11 @@ def test_video_load_route_skips_the_video_claim_for_a_forced_cpu_h3_load():
     source = inspect.getsource(video_routes)
     guard = source.index("await asyncio.to_thread(forces_cpu_backend, device)")
     branch = source.index("if forced_cpu:", guard)
-    # Neither acquires nor releases VIDEO: an old MPS model keeps its claim until the worker tears it down.
+    # An old MPS model keeps its VIDEO claim until the worker tears it down.
     assert source[branch : source.index('elif device != "cpu":', branch)].strip() == (
         "if forced_cpu:\n            status_dict = await asyncio.to_thread(begin)"
     )
-    # ``begin`` only re-checks the Always media gate under the arbiter lock; it takes no GPU claim.
+    # begin only re-checks the media gate; it takes no GPU claim.
     begin_def = source.rindex("def begin():", 0, branch)
     assert source[begin_def : source.index("\n\n", begin_def)].strip() == (
         "def begin():\n"
@@ -397,7 +381,7 @@ def test_video_load_route_skips_the_video_claim_for_a_forced_cpu_h3_load():
 
 
 def test_partial_backend_specs_leave_the_diffusion_model_on_metal(monkeypatch):
-    # sd.cpp auto-fits unassigned modules, so te=cpu / vae=cpu alone still runs the denoiser on Metal.
+    # sd.cpp auto-fits unassigned modules, so the denoiser stays on Metal.
     monkeypatch.setattr("sys.platform", "darwin")
     monkeypatch.setattr("platform.machine", lambda: "arm64")
     fa_only = ["--diffusion-fa"]
@@ -431,7 +415,7 @@ def test_image_load_route_skips_the_diffusion_claim_for_a_forced_cpu_native_load
     source = inspect.getsource(inference_routes)
     start = source.index("off_torch = await asyncio.to_thread(off_torch_sd_cpp_device)")
     window = source[start : start + 25000]
-    # Off the event loop: the paravirtual probe can shell out to sysctl / system_profiler.
+    # The paravirtual probe can shell out, so it must run off the event loop.
     guard = window.index("await asyncio.to_thread(forces_cpu_backend, device)")
     assert window.index("activated = active_engine_name()") < guard < window.index("if needs_gpu:")
     assert "needs_gpu = False" in window[guard : guard + 200]
@@ -444,7 +428,6 @@ def test_upscale_on_paravirtual_metal_runs_on_the_cpu_backend(monkeypatch):
     monkeypatch.setattr(sd_cpp_args, "metal_is_paravirtual", lambda: True)
     cmd = build_sd_cpp_upscale_command("sd-cli", params, output_path = "/o/out.png")
     assert cmd.count("--backend") == 1 and cmd[cmd.index("--backend") + 1] == "cpu"
-    # An explicit caller --backend wins: no second, concatenated spec.
     pinned = build_sd_cpp_upscale_command(
         "sd-cli", params, output_path = "/o/out.png", extra_args = ["--backend", "MTL0"]
     )
@@ -459,7 +442,6 @@ def test_native_speed_flags():
     assert native_speed_flags(None) == []
     assert native_speed_flags("off") == []
     assert native_speed_flags("") == []
-    # conv-direct: ~9% faster CPU sampling at identical RSS.
     assert native_speed_flags("default") == ["--diffusion-fa", "--diffusion-conv-direct"]
     assert native_speed_flags("max") == ["--diffusion-fa", "--diffusion-conv-direct"]
     with pytest.raises(ValueError):
@@ -527,7 +509,7 @@ def test_offload_model_pushes_everything_to_cpu_and_tiles():
 
 
 def test_offload_can_keep_the_vae_off_the_cpu_path():
-    """H3 audio VAE asserts F16 on the CPU path, so only --vae-on-cpu is dropped under low_vram."""
+    """H3 audio VAE asserts F16 on the CPU path."""
     for policy in (OFFLOAD_MODEL, OFFLOAD_SEQUENTIAL):
         flags = offload_flags(policy, vae_on_cpu = False)
         assert "--vae-on-cpu" not in flags
@@ -957,7 +939,6 @@ def test_minimax_h3_video_command_has_all_joint_av_components():
 
 
 def test_video_build_appends_extra_args_verbatim_and_last():
-    """Video build appends extra_args verbatim and last, so --rng cuda overrides the builder's default."""
     files = SdCppModelFiles(
         diffusion_model = "/m/minimax_h3_fl2va-Q4_K_M.gguf",
         vae = "/m/video.safetensors",
@@ -1056,21 +1037,21 @@ def test_minimax_h3_video_command_refuses_an_unpairable_soundtrack():
 
 
 def test_minimax_h3_video_command_carries_the_video_flow_shift():
-    # sd.cpp derives the audio schedule against a hardcoded 3.0, so only the video shift is a flag.
+    # sd.cpp derives the audio schedule against a hardcoded 3.0.
     assert "--flow-shift" not in _h3_video_cmd()
     assert _pair(_h3_video_cmd(flow_shift = 8.5), "--flow-shift") == "8.5"
     assert _pair(_h3_video_cmd(flow_shift = 12.0), "--flow-shift") == "12"
 
 
 def test_device_backend_flags_pin_all_three_graphs():
-    # sd.cpp defaults to ordinal 0 unless told otherwise, so a selection only takes effect through --backend.
+    # sd.cpp defaults to ordinal 0, so a selection only takes effect through --backend.
     assert device_backend_flags("CUDA1") == ["--backend", "diffusion=CUDA1,te=CUDA1,vae=CUDA1"]
     assert device_backend_flags(None) == []
     assert device_backend_flags("") == []
 
 
 def test_device_backend_flags_leave_the_offloaded_modules_on_the_cpu():
-    # --clip-on-cpu / --vae-on-cpu ARE te=cpu / vae=cpu and the parser is last-wins, so pinning them would undo low_vram.
+    # --clip-on-cpu / --vae-on-cpu are te=cpu / vae=cpu, and the parser is last-wins.
     low_vram = offload_flags(OFFLOAD_MODEL)
     assert "--clip-on-cpu" in low_vram and "--vae-on-cpu" in low_vram
     assert device_backend_flags("CUDA1", low_vram) == [
@@ -1084,7 +1065,7 @@ def test_device_backend_flags_leave_the_offloaded_modules_on_the_cpu():
 
 
 def test_device_backend_flags_are_appended_not_folded_into_the_policy():
-    # The policy list must stay unchanged: a deferred install can replace the build later.
+    # A deferred install can replace the build later, so the policy list must not change.
     policy = offload_flags(OFFLOAD_GROUP)
     before = list(policy)
     device_backend_flags("CUDA1", policy)
@@ -1096,13 +1077,11 @@ def test_conv_direct_force_on_reaches_apple_metal(monkeypatch):
     monkeypatch.setattr("platform.machine", lambda: "arm64")
     monkeypatch.delenv("UNSLOTH_SD_CPP_CONV_DIRECT", raising = False)
     assert native_speed_flags("default") == ["--diffusion-fa"]
-    monkeypatch.setenv(
-        "UNSLOTH_SD_CPP_CONV_DIRECT", "1"
-    )  # an explicit force beats the Metal default
+    monkeypatch.setenv("UNSLOTH_SD_CPP_CONV_DIRECT", "1")
     assert native_speed_flags("default") == ["--diffusion-fa", "--diffusion-conv-direct"]
 
 
-# ── Metal mmap (leejet/stable-diffusion.cpp#2037) ───────────────────────────
+# Metal mmap: leejet/stable-diffusion.cpp#2037
 
 
 def _managed_install(tmp_path, tag):
@@ -1141,6 +1120,9 @@ def _all_builders(binary, extra_args = None):
 @pytest.mark.parametrize(
     "tag, expected",
     [
+        ("master-982-0518b34-u9a9d80d", True),
+        ("master-982-0518b34-ube8c516", True),
+        ("master-982-0518b34-u8eda82b", True),
         ("master-982-0518b34-ub8ee94c", True),
         ("master-982-0518b34-u22b601f", True),
         ("master-982-0518b34-ucfeb012", True),
@@ -1152,15 +1134,15 @@ def _all_builders(binary, extra_args = None):
         ("master-982-0518b34-u9213d05", True),
         ("master-982-0518b34-ub6ed0ee", True),
         ("master-982-0518b34-u6bc0f39", True),
-        ("master-982-0518b34-u9455ee1", True),  # an older pin
-        ("master-982-0518b34-u27b9ddc", True),  # an older pin
-        ("master-982-0518b34-u67cba2c", True),  # an older pin
-        ("master-982-0518b34-ueb0e729", True),  # an older pin
-        ("master-982-0518b34-uba6ac30", True),  # an older pin
-        ("master-982-0518b34-uaba3a1c", True),  # an older pin
-        ("master-982-0518b34-ud331c66", True),  # an older pin
-        ("master-968-8cd731e-ubdb47d1", True),  # the pin before it
-        ("master-951-f89d9b1-uafac7a7", True),  # an older pin
+        ("master-982-0518b34-u9455ee1", True),
+        ("master-982-0518b34-u27b9ddc", True),
+        ("master-982-0518b34-u67cba2c", True),
+        ("master-982-0518b34-ueb0e729", True),
+        ("master-982-0518b34-uba6ac30", True),
+        ("master-982-0518b34-uaba3a1c", True),
+        ("master-982-0518b34-ud331c66", True),
+        ("master-968-8cd731e-ubdb47d1", True),
+        ("master-951-f89d9b1-uafac7a7", True),
         ("master-907-500ef5f", True),  # the build that merged #2037
         ("master-906-abcdef0", False),  # --mmap there hands Metal an unaddressable CPU buffer
         ("master-813-bfbef5b-u6321a69", False),
@@ -1203,8 +1185,6 @@ def test_mmap_env_override_and_no_duplicate(monkeypatch, tmp_path):
         assert cmd.count("--mmap") == 1
 
 
-# ── CPU mmap (repack-aware builds) ──────────────────────────────────────────
-
 _REPACK_HELP = "  --mmap  whether to memory-map model (CPU: weights the CPU repacks are still loaded and repacked)\n"
 _OLD_HELP = "  --mmap  whether to memory-map model\n"
 
@@ -1224,7 +1204,7 @@ def _cpu_install(
     binary = root / "bin" / "sd-cli"
     binary.write_text("")
     (root / ".unsloth-sd-cpp-install.json").write_text(
-        json.dumps({"tag": "master-982-0518b34-ub8ee94c", "accelerator": accelerator})
+        json.dumps({"tag": "master-982-0518b34-u9a9d80d", "accelerator": accelerator})
     )
     for fn in (
         _sd_cpp_args_module._installed_sd_cpp_tag,
@@ -1243,7 +1223,7 @@ def test_cpu_mmap_on_repack_aware_cpu_builds_only(monkeypatch, tmp_path, platfor
     new = _cpu_install(tmp_path, monkeypatch, _REPACK_HELP)
     for cmd in _all_builders(new):
         assert cmd.count("--mmap") == 1
-    # The pinned build maps repackable weights and runs them unrepacked: never sent there.
+    # The pinned build maps repackable weights and runs them unrepacked.
     old = _cpu_install(tmp_path, monkeypatch, _OLD_HELP)
     assert all("--mmap" not in cmd for cmd in _all_builders(old))
     for accel in ("cuda", "vulkan", "rocm"):
@@ -1262,7 +1242,6 @@ def test_cpu_mmap_follows_an_explicit_backend(monkeypatch, tmp_path):
     assert mmap_flags(cpu, None, ["--backend", "diffusion=vulkan0"]) == []
     assert mmap_flags(cpu, ["--mmap"], None) == []
     assert mmap_flags(None, None, None) == []
-    # an unreadable / unprobeable binary fails closed
     assert (
         _cpu_install(tmp_path, monkeypatch, None)
         and mmap_flags(str(tmp_path / "missing" / "sd-cli")) == []
@@ -1324,8 +1303,8 @@ def test_quant_cublas_env_never_overrides_the_user(user_value):
         (frozenset({"Q4_K", "Q5_K"}), None),
         (frozenset({"Q8_0", "Q4_K"}), None),  # a mixed file would route its k-quants too
         (frozenset({"Q4_0"}), None),
-        (frozenset(), None),  # unquantized: nothing to route
-        (None, None),  # unknown (safetensors, unreadable)
+        (frozenset(), None),
+        (None, None),
     ],
 )
 def test_quant_cublas_env_only_for_q8_0_diffusion_ggufs(weight_types, expected):
@@ -1343,7 +1322,7 @@ def test_gguf_quantized_weight_types_reads_the_tensor_table(tmp_path):
         for tname, arr, qtype in tensors:
             if qtype is None:
                 w.add_tensor(tname, arr)
-            elif arr is None:  # gguf-py cannot quantize k-quants: write zeroed blocks of that type
+            elif arr is None:  # gguf-py cannot quantize k-quants
                 blocks = np.zeros((4, gguf.GGML_QUANT_SIZES[qtype][1]), dtype = np.uint8)
                 w.add_tensor(tname, blocks, raw_dtype = qtype)
             else:

@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Live, persisted Hugging Face cache routing for Unsloth Studio.
-
-Hugging Face reads cache environment variables at import time.  Unsloth therefore
-owns an explicit cache snapshot for each operation instead of trying to refresh
-``huggingface_hub.constants`` in the long-running API process.
-"""
+"""Unsloth Studio passes explicit cache snapshots because HF reads cache env vars at import."""
 
 from __future__ import annotations
 
@@ -25,7 +20,7 @@ from typing import Iterator, Literal, Mapping, Optional
 CACHE_HOME_SETTING_KEY = "hugging_face_cache_home"
 CACHE_HISTORY_SETTING_KEY = "hugging_face_cache_history"
 MAX_CACHE_HISTORY = 16
-# Download to folders, kept apart from the Models folder history so neither list evicts the other.
+# Download-to folders, kept apart from the Models folder history so neither list evicts the other.
 DOWNLOAD_HOMES_SETTING_KEY = "hugging_face_download_homes"
 MAX_DOWNLOAD_HOMES = 64
 
@@ -72,6 +67,10 @@ class HuggingFaceCachePaths:
         env["HF_HUB_CACHE"] = str(self.hub_cache)
         env["HF_XET_CACHE"] = str(self.xet_cache)
         env.pop("HUGGINGFACE_HUB_CACHE", None)
+        from utils.hf_xet_fallback import xet_data_patience
+
+        # Workers call unsloth_zoo directly, which reads its stall window from env.
+        env["UNSLOTH_XET_STALL_TIMEOUT"] = str(xet_data_patience())
         return env
 
 
@@ -95,7 +94,7 @@ def _environment_paths() -> Optional[HuggingFaceCachePaths]:
     default_home = _default_cache_home()
     hf_home = _canonical(explicit_home) if explicit_home else default_home
     hub = _canonical(explicit_hub) if explicit_hub else hf_home / "hub"
-    # huggingface_hub derives HF_XET_CACHE from HF_HOME, never HF_HUB_CACHE, so a hub-only override leaves chunk and shard caches in the host home.
+    # huggingface_hub derives HF_XET_CACHE from HF_HOME, never HF_HUB_CACHE.
     xet_home = hf_home if explicit_home else (_portable_cache_home() or hf_home)
     xet = _canonical(explicit_xet) if explicit_xet else xet_home / "xet"
     controlling = next(
@@ -103,7 +102,6 @@ def _environment_paths() -> Optional[HuggingFaceCachePaths]:
         for key in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "HF_HOME")
         if key in _EXPLICIT_CACHE_ENV
     )
-    # Explicit hub path is shown even when HF_HOME points elsewhere; Settings describes model downloads.
     display_home = (
         (hub.parent if explicit_hub and hub.name.lower() == "hub" else hub)
         if explicit_hub
@@ -113,7 +111,7 @@ def _environment_paths() -> Optional[HuggingFaceCachePaths]:
 
 
 def _absence_is_real(path: Path) -> bool:
-    """On Windows FileNotFoundError can mean a parent is a file, so absence needs a real directory above."""
+    """On Windows FileNotFoundError can mean a parent is a file."""
     current = os.path.dirname(os.fspath(path))
     while current:
         try:
@@ -141,8 +139,7 @@ def _stored_cache_home() -> Optional[Path]:
 
 
 def _stored_cache_home_value() -> Optional[str]:
-    # get_app_setting creates studio.db, so skip only on an observed absence (os.stat).
-    # Not Path.exists (3.14 hides EACCES/EIO) nor lstat (sqlite follows symlinks).
+    # get_app_setting creates studio.db, so skip only if os.stat finds none (not Path.exists or lstat).
     try:
         if "storage.studio_db" not in sys.modules:
             from utils.paths.storage_roots import studio_db_path
@@ -166,7 +163,7 @@ def _stored_cache_home_value() -> Optional[str]:
 
 
 def configured_cache_key() -> str:
-    """Not resolved on purpose: resolve() can block on the volume being moved off; only equality matters."""
+    """Not resolved: resolve() can block on the volume being moved off."""
     explicit = (
         _EXPLICIT_CACHE_ENV.get("HF_HUB_CACHE")
         or _EXPLICIT_CACHE_ENV.get("HUGGINGFACE_HUB_CACHE")
@@ -186,8 +183,7 @@ def configured_cache_key() -> str:
 
 
 def _portable_cache_home() -> Optional[Path]:
-    """HF cache home for a portable install, else None: normal installs keep the platform default,
-    so shared models are not re-downloaded; lazy import; storage_roots imports this module."""
+    """None unless a portable install; lazy import because storage_roots imports this module."""
     try:
         from utils.paths.storage_roots import cache_root, portable_mode
     except ImportError:
@@ -231,7 +227,7 @@ def _get_hf_cache_paths_uncached() -> HuggingFaceCachePaths:
             _canonical(xet) if xet else stored / "xet",
             "studio",
         )
-    # Ranks below env vars and Settings: portable mode is a default, not an override.
+    # Portable mode is a default: env vars and Settings outrank it.
     home = _portable_cache_home() or _default_cache_home()
     xet = _EXPLICIT_CACHE_ENV.get("HF_XET_CACHE")
     return HuggingFaceCachePaths(
@@ -243,14 +239,12 @@ def _get_hf_cache_paths_uncached() -> HuggingFaceCachePaths:
 
 
 def active_hf_hub_cache() -> str:
-    """Return the current hub cache as a string for library call kwargs."""
-
     return str(get_hf_cache_paths().hub_cache)
 
 
 @contextmanager
 def _xet_loader_barrier() -> Iterator[None]:
-    """Block while a Xet shim loader holds its process-wide env override. Never fails a spawn."""
+    """Block while a Xet shim loader holds its process-wide env override; never fails a spawn."""
     try:
         from utils.hf_xet_fallback import env_override_barrier
         barrier = env_override_barrier()
@@ -263,7 +257,7 @@ def _xet_loader_barrier() -> Iterator[None]:
 
 @contextmanager
 def child_environment_for_spawn(environment: Mapping[str, str]) -> Iterator[None]:
-    """Env must be set before spawn imports the child, since some libraries snapshot it at import."""
+    """Env must be set before spawn imports the child; some libraries snapshot it at import."""
 
     from utils.utils import hf_environment_restored_for_spawn
 
@@ -285,10 +279,8 @@ def child_environment_for_spawn(environment: Mapping[str, str]) -> Iterator[None
 
 
 def initialize_hf_cache_environment() -> HuggingFaceCachePaths:
-    """Seed import-time HF variables once during backend startup."""
-
     paths = get_hf_cache_paths()
-    # Keep an explicit HF_HOME; else credentials stay at the platform default; cache routes to the home.
+    # Keep an explicit HF_HOME; else use the platform default, where credentials stay.
     if not os.environ.get("HF_HOME", "").strip():
         os.environ["HF_HOME"] = str(_default_cache_home())
     os.environ["HF_HUB_CACHE"] = str(paths.hub_cache)
@@ -417,8 +409,7 @@ def set_hf_cache_home(cache_home: Optional[str]) -> HuggingFaceCachePaths:
 
 
 def download_cache_paths(download_dir: Optional[str]) -> HuggingFaceCachePaths:
-    """Cache paths for one download: the Models folder, or a chosen folder laid out the same way;
-    raises ValueError for a folder the Models setting would refuse."""
+    """Raises ValueError for a folder the Models setting would refuse."""
     active = get_hf_cache_paths()
     if download_dir is None or not download_dir.strip():
         return active
@@ -449,8 +440,7 @@ def paths_for_known_hub_cache(hub_cache: Path) -> HuggingFaceCachePaths:
 
 
 def remember_cache_home(cache_home: Path) -> None:
-    """Keeps a download folder among the known caches, like a previous Models folder; progress,
-    resume, delete and cached-model checks read only known caches. Idempotent."""
+    """Kept like a previous Models folder: progress, resume and delete read only known caches."""
     home = _canonical(cache_home)
     key = os.path.normcase(str(home))
     with _settings_lock:
@@ -471,22 +461,20 @@ def remember_cache_home(cache_home: Path) -> None:
 
 
 def _invalidate_cache_views() -> None:
-    # Inventory scans are cached apart from settings, so invalidate after persisting them.
+    # Inventory scans are cached apart from settings, so invalidate after persisting.
     from hub.utils.inventory_scan import invalidate_hf_cache_scans
 
     invalidate_hf_cache_scans()
-    # Partial resumability depends on the filesystem, so it is re-decided for the new root, not reused.
     from hub.utils.hf_cache_state import invalidate_partial_resumability
 
     invalidate_partial_resumability()
-    # And the inventory's remembered sizes, which are keyed by cache rather than by path.
     from utils.cache_inventory import invalidate_hf_rooted_sizes
 
     invalidate_hf_rooted_sizes()
 
 
 def effective_cache_home() -> Path:
-    """The real HF_HOME, not the display cache_home; the token, assets and datasets stay under it."""
+    """The real HF_HOME, not the display cache_home; token, assets and datasets stay under it."""
     live = (os.environ.get("HF_HOME") or "").strip()
     return _canonical(live) if live else _default_cache_home()
 
@@ -526,8 +514,7 @@ def known_hf_hub_caches() -> list[Path]:
 
 
 def known_hf_hub_cache_candidates() -> list[Path]:
-    """known_hf_hub_caches() in order, expanded but never resolved or touched (a dead mount hangs), so a caller can
-    probe each under its own budget. May hold two spellings of one directory."""
+    """Never resolves or touches paths (a dead mount hangs); may list one directory twice."""
     paths = get_hf_cache_paths()
     homes: list[Path] = []
     if paths.source != "environment":

@@ -1,37 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One flag (or one line) for every parallel axis of an unmodified training script.
+"""Translates UNSLOTH_PARALLEL into env variables before transformers / accelerate read them.
 
-    UNSLOTH_PARALLEL="tp=2,cp=2" torchrun --nproc-per-node 8 train.py     # dp 2 (filled in) x cp 2 x tp 2
-    UNSLOTH_PARALLEL="dp=2,pp=2,fsdp=1" torchrun --nproc-per-node 4 train.py
-
-    import unsloth
-    unsloth.parallelize(tp = 2, cp = 2)                                    # before from_pretrained
-
-Keys: dp, tp, pp, cp (positive integers; dp may be omitted and then fills the world), cp_backend (auto, ulysses,
-ring), fsdp (0 / 1: native FSDP2 over the data parallel ranks instead of DDP-style averaging; fsdp=N with N > 1
-is dp_shard=N), dp_shard=N / dp_replicate=N (dp with FSDP2 / DDP), pp_schedule (gpipe, 1f1b, interleaved1f1b;
-default 1f1b), pp_microbatches, pp_stages_per_rank (interleaved1f1b only, default 2; needs pp_microbatches and
-UNSLOTH_PP_KEEP_REPLICA=0, and gradient accumulation is not folded into one schedule step).
-ep=N (ep_size): expert parallel, N dividing the world size (data parallel ranks that each keep E / N of every MoE
-block's routed experts; world / N replica groups, models/ep_native.py); not with tp / pp / cp / fsdp yet. transformers' DistributedConfig names are
-accepted too (tp_size, pp_size, fsdp_size, cp_size, ep_size); efsdp is reserved and refused. The flag is parsed once, at `import unsloth`, and translated to the variables
-the existing paths read: UNSLOTH_TP_SIZE, UNSLOTH_PP_SIZE, UNSLOTH_FSDP2, UNSLOTH_PP_SCHEDULE,
-UNSLOTH_PP_MICROBATCHES, UNSLOTH_PP_STAGES_PER_RANK, UNSLOTH_CP_SIZE and UNSLOTH_CP_BACKEND. Those variables keep working on their own; a
-variable that disagrees with the flag is refused.
-
-The world splits pp x dp x cp x tp, pp outermost and tp innermost (adjacent ranks share a tensor parallel group,
-the fastest link). `root_mesh` builds that DeviceMesh once; tensor parallel takes mesh["tp"], pipeline parallel
-mesh["pp"], context parallel mesh["cp"], and data parallel gradients (FSDP2 sharding or DDP-style averaging) the
-flattened (dp, cp) mesh, because context parallel peers hold different tokens of the same rows. The data loader
-splits over dp only. Size-1 axes are left out of the mesh, so they create no process group.
-
-UNSLOTH_PARALLEL=auto (opt-in) picks DDP when the model and its training state fit on every GPU, DDP with
-offload_layers = "auto" when a LoRA load is at most half over on PCIe-linked GPUs, else native FSDP2, once
-per process at the first from_pretrained (unsloth/parallel_auto.py).
-
-Imports nothing heavy at module level: the flag is translated before transformers / accelerate read it.
+Gradients reduce over the flattened (dp, cp) mesh, since cp peers hold different tokens of the same rows; the data
+loader splits over dp only.
 """
 
 from __future__ import annotations
@@ -55,9 +28,8 @@ __all__ = [
 FLAG = "UNSLOTH_PARALLEL"
 CP_BACKENDS = ("auto", "ulysses", "ring")
 PP_SCHEDULES = ("gpipe", "1f1b", "interleaved1f1b")
-# Several stages per rank (pp x pp_stages_per_rank stages).
 _MULTI_STAGE_SCHEDULES = ("interleaved1f1b",)
-DEFAULT_PP_SCHEDULE = "1f1b"  # UNSLOTH_PP_SCHEDULE unset (layout.schedule_auto)
+DEFAULT_PP_SCHEDULE = "1f1b"
 _SIZE_KEYS = ("dp", "tp", "pp", "cp")
 _ALIASES = {
     "microbatches": "pp_microbatches",
@@ -66,7 +38,7 @@ _ALIASES = {
     "schedule": "pp_schedule",
     "backend": "cp_backend",
     "fsdp2": "fsdp",
-    # transformers' DistributedConfig names (tp_size, fsdp_size, pp_size, ep_size) and the mesh axis names.
+    # transformers' DistributedConfig names and the mesh axis names.
     "tp_size": "tp",
     "pp_size": "pp",
     "cp_size": "cp",
@@ -74,7 +46,6 @@ _ALIASES = {
     "fsdp_size": "dp_shard",
     "ep_size": "ep",
 }
-# Kept for compatibility with transformers' naming; refused until Unsloth implements them.
 _RESERVED = {
     "efsdp": "expert FSDP (efsdp) is not supported yet",
 }
@@ -90,7 +61,6 @@ _KEYS = _SIZE_KEYS + (
 )
 _TRUTHY = ("1", "true", "yes", "on")
 _FALSY = ("0", "false", "no", "off")
-# The variables each key writes, in the form the legacy readers expect.
 _LEGACY = {
     "tp": "UNSLOTH_TP_SIZE",
     "pp": "UNSLOTH_PP_SIZE",
@@ -105,8 +75,6 @@ _LEGACY = {
 
 
 class ParallelSpec(dict):
-    """The parsed flag: {key: value} for the keys given (sizes as int, fsdp as bool)."""
-
     def sizes(self):
         return {k: self.get(k, 1) for k in ("pp", "tp", "cp")}
 
@@ -131,7 +99,6 @@ def _positive(key, raw, source):
 
 
 def parse_parallel_spec(raw, source = FLAG):
-    """'dp=2,tp=2,cp=2,cp_backend=ulysses' -> ParallelSpec; ValueError naming the bad part otherwise."""
     spec = ParallelSpec()
     if raw is None or not str(raw).strip():
         return spec
@@ -197,7 +164,7 @@ def parse_parallel_spec(raw, source = FLAG):
             f"Unsloth: {source}={raw!r}: dp_shard x dp_replicate (HSDP) is not supported by {FLAG} yet; give one."
         )
     if shard is not None or replicate is not None:
-        # Together: a size-1 axis is inactive (dp_shard=1,dp_replicate=2 is plain DDP over 2 ranks).
+        # A size-1 axis is inactive: dp_shard=1,dp_replicate=2 is plain DDP over 2 ranks.
         size = (shard or 1) * (replicate or 1)
         fsdp = True if (shard or 1) > 1 else False if (replicate or 1) > 1 else None
         if "dp" in spec and spec["dp"] != size:
@@ -211,7 +178,7 @@ def parse_parallel_spec(raw, source = FLAG):
         spec["dp"] = size
         if fsdp is not None:
             spec["fsdp"] = fsdp
-    # cp_backend at cp=1 and pp_schedule / pp_microbatches at pp=1 are accepted unused (launchers write every axis).
+    # cp_backend at cp=1 and pp_schedule / pp_microbatches at pp=1 are accepted unused: launchers write every axis.
     if "pp_stages_per_rank" in spec and spec.get("pp_schedule") not in _MULTI_STAGE_SCHEDULES:
         raise ValueError(
             f"Unsloth: {source}={raw!r}: pp_stages_per_rank needs pp_schedule=interleaved1f1b (gpipe and 1f1b run "
@@ -250,7 +217,7 @@ def _legacy_value(key, environ):
 
 
 def translate(spec, environ = None):
-    """Legacy {var: value} map; ValueError on world-size or set-var conflict; env only read."""
+    """Legacy {var: value} map; ValueError on a world-size or set-variable conflict."""
     environ = os.environ if environ is None else environ
     world = _world(environ)
     sizes = spec.sizes()
@@ -270,27 +237,31 @@ def translate(spec, environ = None):
         )
     ep = spec.get("ep", 1)
     if ep > 1:
-        # Experts shard over every rank; experts are token-local, so cp shards dispatch like dp rows.
-        others = [f"{k}={v}" for k, v in sizes.items() if v > 1 and k != "cp"] + (
-            ["fsdp=1"] if spec.get("fsdp") else []
-        )
-        # The inherited legacy variables too: only the spec was checked, so an exported UNSLOTH_FSDP2=1 would
-        # shard (and sync rank 0's values into) every rank's own expert slices.
-        for key in ("tp", "pp", "fsdp"):
-            if key in spec:
-                continue  # the spec value is checked above; a disagreeing variable is refused below
-            current = _legacy_value(key, environ)
-            if current is None or current is False or (key in _SIZE_KEYS and current == 1):
-                continue
-            others.append(f"{_LEGACY[key]}={environ.get(_LEGACY[key])}")
+        # Experts are token-local, so cp shards dispatch like dp rows; with tp every rank keeps E / (ep x tp).
+        others = [f"{k}={v}" for k, v in sizes.items() if v > 1 and k not in ("cp", "tp")]
+        if sizes["tp"] > 1:
+            others += [f"both tp={sizes['tp']} and {o}" for o in _ep_tp_extra(spec, sizes, environ)]
+        if sizes["cp"] > 1 and (spec.get("fsdp") or _legacy_value("fsdp", environ)):
+            others.append(f"both cp={sizes['cp']} and fsdp=1")
+        current = None if "pp" in spec else _legacy_value("pp", environ)
+        if current is not None and current != 1:
+            others.append(f"{_LEGACY['pp']}={environ.get(_LEGACY['pp'])}")
         if others:
             raise ValueError(
                 f'Unsloth: {FLAG}="{given}": expert parallel (ep) cannot be combined with {", ".join(others)} yet.'
+                f' Instead: "ep={ep}" alone (its ranks are data parallel), "ep={ep},fsdp=1", or drop ep.'
             )
         # ep ranks share one copy of the experts (replica groups when ep < world).
         cp = sizes["cp"]  # an exported UNSLOTH_CP_SIZE that disagrees is refused below
-        dp = spec.get("dp", None if world is None else world // cp)
+        tp = sizes["tp"]
+        dp = spec.get("dp", None if world is None else world // (cp * tp))
         ranks = None if dp is None else dp * cp
+        if tp > 1 and world is not None:
+            if world % tp:
+                raise ValueError(
+                    f'Unsloth: {FLAG}="{given}": tp={tp} must divide the number of ranks (WORLD_SIZE={world}).'
+                )
+            world //= tp  # ep counts data parallel rows of tp ranks
         if (world is not None and (world % ep or (ranks is not None and ranks != world))) or (
             ranks is not None and ranks % ep
         ):
@@ -327,8 +298,7 @@ def translate(spec, environ = None):
 
 
 def apply_parallel_env(environ = None):
-    """`import unsloth` (and `parallelize`): translate UNSLOTH_PARALLEL into the legacy variables. Returns the
-    spec, or None when the flag is not set. Idempotent: a second call sees its own values and no conflict."""
+    """Translate UNSLOTH_PARALLEL into the legacy variables; idempotent. None when the flag is not set."""
     environ = os.environ if environ is None else environ
     raw = environ.get(FLAG)
     if raw is None or not str(raw).strip():
@@ -345,34 +315,65 @@ def apply_parallel_env(environ = None):
     return spec
 
 
+def _ep_tp_extra(spec, sizes, environ):
+    out = [f"cp={sizes['cp']}"] if sizes["cp"] > 1 else []
+    if spec.get("fsdp") or _legacy_value("fsdp", environ):
+        out.append("fsdp=1")
+    return out
+
+
 def refuse_ep_composition(environ = None, source = None):
-    """ValueError when UNSLOTH_EP_SIZE (set alone, or inherited beside UNSLOTH_PARALLEL) meets tp / pp /
-    UNSLOTH_FSDP2, as translate refuses ep in the spec: before any model loads. cp composes (the capability
-    registry's ep x cp cells decide the backend and model)."""
+    """ValueError when UNSLOTH_EP_SIZE meets a refused layout, before any model loads; pp does not compose with ep."""
     environ = os.environ if environ is None else environ
     ep = _legacy_value("ep", environ)
     if not isinstance(ep, int) or ep <= 1:
         return  # ep_native.ep_env_size refuses a non-integer value
     others = []
-    for key in ("tp", "pp", "fsdp"):
-        value = _legacy_value(key, environ)
-        if value is None or value is False or (key in _SIZE_KEYS and value == 1):
-            continue
-        others.append(f"{_LEGACY[key]}={environ.get(_LEGACY[key])}")
+    if (_legacy_value("pp", environ) or 1) != 1:
+        others.append(f"{_LEGACY['pp']}={environ.get(_LEGACY['pp'])}")
+    if (_legacy_value("tp", environ) or 1) != 1:
+        both = [
+            ("cp", (_legacy_value("cp", environ) or 1) != 1),
+            ("fsdp", _legacy_value("fsdp", environ)),
+        ]
+        others += [
+            f"both {_LEGACY['tp']}={environ.get(_LEGACY['tp'])} and {_LEGACY[k]}={environ.get(_LEGACY[k])}"
+            for k, on in both
+            if on
+        ]
+    if (_legacy_value("cp", environ) or 1) != 1 and _legacy_value("fsdp", environ):
+        others.append(f"both UNSLOTH_CP_SIZE={environ.get('UNSLOTH_CP_SIZE')} and UNSLOTH_FSDP2=1")
     if others:
         given = f"UNSLOTH_EP_SIZE={environ.get('UNSLOTH_EP_SIZE')}" + (
             f" ({source})" if source else ""
         )
         raise ValueError(
             f"Unsloth: {given}: expert parallel (ep) cannot be combined with {', '.join(others)} yet; "
-            "expert parallel shards the experts over data / context parallel ranks that each hold the rest of the "
-            "model. "
+            "expert parallel shards the experts over data / context parallel ranks that each run the whole rest of "
+            "the model (whole, or sharded by UNSLOTH_FSDP2=1). "
             "Unset UNSLOTH_EP_SIZE, or the other variables."
         )
 
 
+_PROCESS_GROUP_BACKENDS = {"cuda": "nccl", "xpu": "cpu:gloo,xpu:xccl"}
+
+
+def _local_accelerator(torch):
+    if (
+        os.environ.get("UNSLOTH_FORCE_CPU", "0") == "1"
+        and os.environ.get("UNSLOTH_ALLOW_CPU", "0") != "1"
+    ):
+        return None
+    if torch.cuda.is_available():
+        return "cuda"
+    xpu = getattr(torch, "xpu", None)
+    if xpu is not None and xpu.is_available():
+        return "xpu"
+    return None
+
+
 def bind_local_cuda_device(environ = None):
-    """Make cuda:LOCAL_RANK current before CUDA use, else each rank opens a context on cuda:0."""
+    """Pin LOCAL_RANK's device; otherwise every rank opens a context on device 0."""
     environ = os.environ if environ is None else environ
     try:
         world = int(environ.get("WORLD_SIZE", "1") or "1")
@@ -383,9 +384,12 @@ def bind_local_cuda_device(environ = None):
         return None
     try:
         import torch
-        if not torch.cuda.is_available() or local >= torch.cuda.device_count():
+
+        accelerator = _local_accelerator(torch)
+        backend = getattr(torch, accelerator) if accelerator is not None else None
+        if backend is None or local >= backend.device_count():
             return None
-        torch.cuda.set_device(local)
+        backend.set_device(local)
     except Exception:
         return None
     return local
@@ -425,9 +429,7 @@ def cuda_started():
 
 
 def apply_late_allocator_env(before, environ = None):
-    """Ranks > 0 start CUDA via bind_local_cuda_device before unsloth_zoo sets expandable_segments,
-    so they lacked it; re-apply the ALLOCATOR_ENV vars that changed since before, after the zoo
-    import; None if nothing changed or CUDA not started (torch reads env)."""
+    """Re-apply ALLOCATOR_ENV vars changed since before, after the zoo import: ranks > 0 start CUDA earlier."""
     environ = os.environ if environ is None else environ
     if all(environ.get(k) == before.get(k) for k in ALLOCATOR_ENV):
         return None
@@ -446,7 +448,7 @@ def apply_late_allocator_env(before, environ = None):
         if not value:
             return None
         with warnings.catch_warnings():
-            # torch 2.10+ deprecates the name (FutureWarning) but keeps it as an alias of the accelerator setter.
+            # torch 2.10+ deprecates the name (FutureWarning) but keeps it as an alias.
             warnings.simplefilter("ignore", FutureWarning)
             setter(value)
         return value
@@ -455,7 +457,6 @@ def apply_late_allocator_env(before, environ = None):
 
 
 def env_cp_size(environ = None):
-    """UNSLOTH_CP_SIZE (1 when unset); ValueError on a non-positive / non-integer value."""
     environ = os.environ if environ is None else environ
     raw = environ.get("UNSLOTH_CP_SIZE")
     if raw is None or not str(raw).strip():
@@ -464,7 +465,6 @@ def env_cp_size(environ = None):
 
 
 def env_cp_backend(environ = None):
-    """UNSLOTH_CP_BACKEND (None when unset); ValueError outside auto / ulysses / ring."""
     environ = os.environ if environ is None else environ
     raw = environ.get("UNSLOTH_CP_BACKEND")
     if raw is None or not str(raw).strip():
@@ -489,12 +489,7 @@ def parallelize(
     ep = None,
     pp_stages_per_rank = None,
 ):
-    """`UNSLOTH_PARALLEL` from Python: call after `import unsloth` and before `from_pretrained`, on every rank.
-
-        import unsloth
-        unsloth.parallelize(tp = 2, cp = 2)
-
-    Returns the resolved {legacy variable: value}. Refused once a model has been loaded under another layout."""
+    """UNSLOTH_PARALLEL from Python: call after `import unsloth`, before `from_pretrained`, on every rank."""
     parts = []
     if dp is not None:
         parts.append(f"dp={dp}")
@@ -538,8 +533,7 @@ def parallelize(
         else:
             environ[name] = value
     resolved = translate(spec, environ)
-    # An inherited UNSLOTH_EP_SIZE beside the axes this call sets: refused before anything is written, as
-    # `import unsloth` refuses it for UNSLOTH_PARALLEL.
+    # An inherited UNSLOTH_EP_SIZE that conflicts is refused before anything is written.
     refuse_ep_composition({**environ, **resolved}, f"unsloth.parallelize({raw})")
     _refuse_after_layout_read(resolved, environ)
     for name, value in prior.items():
@@ -554,7 +548,7 @@ def parallelize(
     from .nccl_env import apply_ulysses_graph_register_env
 
     if apply_ulysses_graph_register_env():
-        # Ours too: a later parallelize() without Ulysses undoes it like the layout variables.
+        # A later parallelize() without Ulysses undoes it like the layout variables.
         _SET_BY_PARALLELIZE[1].setdefault("NCCL_GRAPH_REGISTER", None)
     _reinstall_after_import()
     return resolved
@@ -564,7 +558,7 @@ def parallelize(
 _SET_BY_PARALLELIZE = [None, {}]
 
 
-# What a loaded model was built for: every setting the load, expert parallel, native FSDP2 and the pipeline read.
+# Every setting a loaded model was built for.
 _LOAD_KEYS = (
     "pp",
     "tp",
@@ -579,7 +573,7 @@ _LOAD_KEYS = (
 
 
 def layout_signature(environ = None):
-    """{key: value} of the parallel settings in `environ` (unset sizes 1, fsdp a bool, pp_* only under pp)."""
+    """Parallel settings in `environ`: unset sizes 1, fsdp a bool, pp_* only under pp."""
     environ = os.environ if environ is None else environ
     out = {}
     for key in _LOAD_KEYS:
@@ -619,11 +613,11 @@ def _refuse_after_layout_read(resolved, environ = None):
             "Unsloth: unsloth.parallelize(...) must run before from_pretrained: a model was already loaded"
             f"{f' with {layout}' if layout is not None else ''}, and this call changes {', '.join(changed)}."
         )
-    # The same layout: the one read at load stays, so a later call is still checked against it.
+    # The layout read at load stays, so a later call is still checked against it.
 
 
 def _reinstall_after_import():
-    """What `import unsloth` installs from these variables (it already ran when parallelize is called)."""
+    """Repeats what `import unsloth` installs from these variables, since it already ran."""
     import sys
 
     if "unsloth" not in sys.modules:
@@ -634,8 +628,7 @@ def _reinstall_after_import():
     install_native_fsdp2_trainer_init()
     from .models.tp_env import install_tensor_parallel_env_trainer_init
 
-    # The layout is read on first use (from_pretrained); one read before this call was refused above unless it
-    # matches, and is kept.
+    # A layout read before this call was refused above unless it matches, and is kept.
     install_tensor_parallel_env_trainer_init()
 
 
@@ -653,8 +646,7 @@ def _int_env(name):
 
 
 def _pp_stages_per_rank(schedule, microbatches):
-    """UNSLOTH_PP_STAGES_PER_RANK for `schedule` (None: one stage per rank); ValueError for what the env path cannot
-    run: a multi-stage schedule is validated for one micro-batch count and has no whole-model replica."""
+    """A multi-stage schedule is validated for one micro-batch count and has no whole-model replica."""
     v = _int_env("UNSLOTH_PP_STAGES_PER_RANK")
     if schedule not in _MULTI_STAGE_SCHEDULES:
         if v is not None and v != 1:
@@ -688,8 +680,7 @@ def _pp_stages_per_rank(schedule, microbatches):
 
 
 class ParallelLayout:
-    """world = pp x dp x cp x tp; `mesh()` builds (once) the root device mesh, initializing the process group
-    if needed. (models/tp_env.TPEnvLayout is this class.)"""
+    """world = pp x dp x cp x tp; mesh() builds the root device mesh once, initializing the process group if needed."""
 
     def __init__(
         self,
@@ -709,8 +700,7 @@ class ParallelLayout:
         self.tp, self.dp, self.world, self.fsdp2 = tp, dp, world, fsdp2
         self.ep = ep  # set only by the Trainer pre-check; read_layout keeps 1
         self.pp, self.microbatches, self.schedule = pp, microbatches, schedule
-        # UNSLOTH_PP_SCHEDULE unset: 1F1B, run as GPipe on a step with fewer micro-batches than stages (no
-        # fully masked filler rows); an explicit schedule is kept as given.
+        # UNSLOTH_PP_SCHEDULE unset: 1F1B, run as GPipe on a step with fewer micro-batches than stages.
         self.schedule_auto = schedule_auto
         self.stages_per_rank = stages_per_rank  # interleaved1f1b: stages per pp rank (None: one)
         self.cp, self.cp_backend = cp, cp_backend
@@ -729,7 +719,6 @@ class ParallelLayout:
 
     @property
     def env_vars(self):
-        """The environment variables that asked for this layout, e.g. "UNSLOTH_PP_SIZE=2 UNSLOTH_TP_SIZE=2"."""
         out = [f"UNSLOTH_PP_SIZE={self.pp}"] if self.pp > 1 else []
         if self.tp > 1:
             out.append(f"UNSLOTH_TP_SIZE={self.tp}")
@@ -750,13 +739,22 @@ class ParallelLayout:
         return [(name, size) for name, size in dims if size > 1]
 
     def check_backend(self):
-        """RuntimeError when mesh() would need NCCL (CUDA GPUs; RCCL under the same name on ROCm, no process
-        group yet) on a PyTorch build without it (native Windows): before any model loads, instead of failing in
-        init_process_group."""
         import torch
         import torch.distributed as dist
 
-        if not dist.is_available() or dist.is_initialized() or dist.is_nccl_available():
+        if not dist.is_available() or dist.is_initialized():
+            return
+        accelerator = _local_accelerator(torch)
+        if accelerator == "xpu":
+            is_xccl_available = getattr(dist, "is_xccl_available", None)
+            if is_xccl_available is not None and is_xccl_available():
+                return
+            raise RuntimeError(
+                f"Unsloth: {self.env_vars} ({self}) runs its collectives over XCCL on Intel XPU, but this "
+                "PyTorch build has no XCCL backend (torch.distributed.is_xccl_available() is False). Use a "
+                "PyTorch XPU build with XCCL (2.8 or newer), or train on one XPU."
+            )
+        if accelerator != "cuda" or dist.is_nccl_available():
             return
         rocm = getattr(torch.version, "hip", None) is not None
         if (torch.version.cuda is None and not rocm) or not torch.cuda.is_available():
@@ -776,19 +774,19 @@ class ParallelLayout:
         from torch.distributed.device_mesh import init_device_mesh
 
         self.check_backend()
-        cuda = torch.cuda.is_available()
-        if cuda:
-            torch.cuda.set_device(int(os.environ.get("LOCAL_RANK", "0")))
+        accelerator = _local_accelerator(torch)
+        if accelerator is not None:
+            getattr(torch, accelerator).set_device(int(os.environ.get("LOCAL_RANK", "0")))
         if not dist.is_initialized():
             # What the Trainer's accelerate state would create; it reuses an existing group.
             from .nccl_env import init_default_process_group
-            init_default_process_group("nccl" if cuda else "gloo")
+            init_default_process_group(_PROCESS_GROUP_BACKENDS.get(accelerator, "gloo"))
         if dist.get_world_size() != self.world:
             raise RuntimeError(
                 f"Unsloth: {self.env_vars} read WORLD_SIZE={self.world}, but the process group has "
                 f"{dist.get_world_size()} ranks."
             )
-        device = "cuda" if cuda else "cpu"
+        device = accelerator or "cpu"
         dims = self.dims or [("tp", self.tp)]
         mesh = init_device_mesh(
             device, tuple(size for _, size in dims), mesh_dim_names = tuple(name for name, _ in dims)
@@ -844,7 +842,6 @@ class ParallelLayout:
 
 
 def read_layout():
-    """The layout UNSLOTH_TP_SIZE / UNSLOTH_PP_SIZE (and UNSLOTH_CP_SIZE beside them) ask for, or None."""
     pp = _int_env("UNSLOTH_PP_SIZE") or 1
     tp = _int_env("UNSLOTH_TP_SIZE") or 1
     if pp == 1 and tp == 1:
@@ -873,9 +870,6 @@ def read_layout():
     if pp > 1:
         microbatches = _int_env("UNSLOTH_PP_MICROBATCHES")
         asked = (os.environ.get("UNSLOTH_PP_SCHEDULE") or "").strip()
-        # Default 1F1B: on 2x T4 (pp=2, 4-bit LoRA, same micro-batches) it beat GPipe by 6-12% on Llama-3.2-1B
-        # and Qwen3.5-2B / 4B and tied on Gemma-4-E2B (bound by its larger last stage), with the same losses
-        # and a lower first-stage peak.
         schedule_auto = not asked
         schedule = (asked or DEFAULT_PP_SCHEDULE).lower().replace("-", "")
         schedule = schedule.replace("_", "")
@@ -943,7 +937,6 @@ def describe_trainer_layout(
     layout = None,
     cp_manager = None,
 ):
-    """One line: mesh, schedule, micro-batches, effective batch, CP, attention, checkpointing."""
     world = _dist_value("get_world_size", 1)
     cp = cp_manager.size if cp_manager is not None else getattr(layout, "cp", 1)
     pp = getattr(layout, "pp", 1)

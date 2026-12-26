@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tools through a Python chat renderer with no template text (Qwen4 on MLX)."""
-
 from __future__ import annotations
 
 import copy
@@ -46,9 +44,7 @@ def _xml_call(name, arguments):
     return f"<tool_call>\n<function={name}>\n{parameters}</function>\n</tool_call>"
 
 
-# Mirrors encoding_qwen4.py's text render: schemas in <tools>, thoughts read from
-# reasoning_content (content always gets its own think block), calls as XML.
-# https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/main/encoding_qwen4.py
+# Mirrors https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/main/encoding_qwen4.py text render.
 class Qwen4LikeRenderer:
     chat_template = None
 

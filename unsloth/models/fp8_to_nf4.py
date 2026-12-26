@@ -1,17 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""Block-FP8 checkpoint to bnb NF4 (load_in_4bit); each FP8 tensor dequantized just before
-quantizing (bit-identical); modules_to_not_convert stay out of bitsandbytes."""
 
 import contextvars
 import copy
@@ -73,10 +61,7 @@ def requests_bnb_4bit(quantization_config) -> bool:
 
 
 def track_explicit_4bit_request(fn):
-    """Record whether the caller itself asked for 4bit: ``load_in_4bit`` defaults to True, so only a
-    passed argument is a request (a user ``quantization_config`` clears the loader's 4bit flag, so it
-    never arms). The outermost from_pretrained decides; the FastModel delegations inside it pass the
-    flag on explicitly."""
+    """load_in_4bit defaults to True, so only a passed argument counts; the outermost call decides."""
     try:
         signature = inspect.signature(fn)
     except (TypeError, ValueError):
@@ -126,8 +111,7 @@ def _quant_dict(quant) -> Optional[dict]:
 
 
 def _configs_with_quantization(config) -> list:
-    """The config objects holding a quantization_config: the root, else its text config
-    (transformers' get_hf_quantizer reads both)."""
+    """transformers' get_hf_quantizer reads both the root and the text config."""
     found = []
     if config is None:
         return found
@@ -231,14 +215,24 @@ def fp8_to_nf4_armed(config) -> bool:
     return config is not None and getattr(config, UNSLOTH_FP8_TO_NF4_ATTR, None) is not None
 
 
+def _checkpoint_expert_dtype(config, quant: dict) -> str:
+    """DeepSeek-V4 keeps expert_dtype at the top level, not in quantization_config."""
+    value = quant.get("expert_dtype")
+    if not value:
+        for holder in [config, *_configs_with_quantization(config)]:
+            value = getattr(holder, "expert_dtype", None)
+            if value:
+                break
+    return str(value or "").lower()
+
+
 def maybe_arm_fp8_to_nf4(
     config,
     load_in_4bit,
     load_in_8bit,
     verbose = True,
 ) -> bool:
-    """Arm an fp8 -> NF4 load. True means: keep load_in_4bit, the fp8 block was parked on `config`
-    and removed from it, and the load must pass this `config` to from_pretrained."""
+    """When True, the caller must pass this `config` to from_pretrained and keep load_in_4bit."""
     if not load_in_4bit or load_in_8bit or config is None:
         return False
     quant = fp8_block_quantization_config(config)
@@ -256,11 +250,11 @@ def maybe_arm_fp8_to_nf4(
                 "Loading the fp8 weights instead."
             )
         return False
-    if str(quant.get("expert_dtype") or "").lower() in _PACKED_EXPERT_DTYPES:
-        # DeepSeek-V4 / V4.1 releases: fp8 linears, experts already packed to 4 bits. The release stays the frozen
-        # base (published formats are kept: FP4 -> NF4 would round the experts twice).
+    expert_dtype = _checkpoint_expert_dtype(config, quant)
+    if expert_dtype in _PACKED_EXPERT_DTYPES:
+        # Experts are already packed to 4 bits: NF4 would round them twice.
         if verbose and explicit_4bit_requested():
-            expert_dtype = str(quant.get("expert_dtype")).upper()
+            expert_dtype = expert_dtype.upper()
             print(
                 f"Unsloth: this checkpoint already stores its experts in {expert_dtype} (4-bit) and its other "
                 "Linear layers in fp8. `load_in_4bit = True` keeps the release's own fp8 / "
@@ -392,8 +386,7 @@ def fp8_to_nf4_planner_quantization_config(config, llm_int8_skip_modules = None)
 
 
 class _LoadState:
-    """Book-keeping for the one fp8 -> NF4 load in flight. Module level, never on an op or a
-    converter: the loader deep-copies those once per target key."""
+    """Module level, never on an op or converter: the loader deep-copies those per target key."""
 
     def __init__(self, plan, dtype, headers):
         self.block = plan["weight_block_size"]
@@ -409,7 +402,9 @@ class _LoadState:
         self.scale_keys = {
             k for k in headers if k.endswith(".weight_scale_inv")
         } | self.dot_scale_keys
-        self.native_keys = self.fp8_keys | self.scale_keys
+        # `<experts>.gate_up_proj_scale_inv` of a fused stack too: a cast to 16 bit would round it.
+        self.native_keys = self.fp8_keys | {k for k in headers if k.endswith("_scale_inv")}
+        self.native_keys |= self.scale_keys
         # Refined once renaming is known: dropped MTP layers never reach a converter.
         self.expected_fp8 = set(self.fp8_keys)
         self.expected_scales = set(self.scale_keys)
@@ -452,10 +447,7 @@ def _dequantize_block_fp8(
     dtype,
     out = None,
 ):
-    """``(weight.float() * scale_per_block).to(dtype)``, element by element the same product as a
-    full expand of the scale grid, so the result is bit-identical to any dequant using that formula.
-    Ragged last blocks (dims not a multiple of the block) are supported. Works in row chunks to
-    bound the fp32 transient."""
+    """Row chunks bound the fp32 transient; ragged last blocks are supported."""
     if weight.dtype not in _FP8_DTYPES:
         raise TypeError(f"expected an fp8 weight, got {weight.dtype}")
     if weight.dim() > 2:
@@ -559,8 +551,7 @@ def _build_classes():
     from transformers.core_model_loading import ConversionOps, WeightConverter, _IdentityOp
 
     class Fp8BlockDequantizeToHalf(ConversionOps):
-        """Dequantize fp8 sources with their scales to the load dtype; drop scale entries. `stack`
-        pre-allocates the stacked output a following MergeModulelist(dim=0) accepts as is."""
+        """`stack` pre-allocates the output that MergeModulelist(dim=0) accepts as is."""
 
         def __init__(
             self,
@@ -736,9 +727,7 @@ def _build_classes():
             return _IdentityOp()
 
     class Fp8SourceConverter(WeightConverter):
-        """A WeightConverter that loads fp8 weights and their scales at their stored dtype. An
-        on-the-fly bitsandbytes load casts every source to the model dtype, which would round the
-        fp32 scales to bf16."""
+        """Loads fp8 weights and scales at their stored dtype; a bitsandbytes load would round fp32 scales to bf16."""
 
         __slots__ = ()
 
@@ -805,8 +794,7 @@ def _install_spawn_materialize_tag() -> bool:
 
 
 def _refuse_packed_scaled_weights(headers):
-    """A scaled weight stored as int8 / uint8 is packed FP4 (or another format): it would be cast
-    to bf16 as integers. Fail before loading anything."""
+    """Packed FP4 weights would be cast to bf16 as integers."""
     for key, dtype in headers.items():
         if not key.endswith((".weight_scale_inv", ".scale")):
             continue
@@ -819,8 +807,7 @@ def _refuse_packed_scaled_weights(headers):
 
 
 def _keep_fp8_embeddings(model, patterns) -> int:
-    """The checkpoint's modules_to_convert are fp8 embedding tables too large to expand (Qwen3.8's
-    51B-weight n-gram table): keep them fp8 with their per-tensor scale, as an fp8 load does."""
+    """These fp8 embedding tables are too large to expand."""
     try:
         from transformers.integrations.finegrained_fp8 import (
             FP8Embedding,
@@ -854,8 +841,7 @@ def _generalize(name: str) -> str:
 
 
 def _compress_patterns(names, others) -> list:
-    """Regexes matching every name in `names` and none in `others`: layer indices generalized
-    where that stays exact, else the exact names. Anchored, since transformers re.match()es them."""
+    """Anchored, since transformers re.match()es the patterns."""
     families = {}
     for name in sorted(names):
         families.setdefault(_generalize(name), []).append(name)
@@ -870,8 +856,6 @@ def _compress_patterns(names, others) -> list:
 
 
 def _high_precision_linears(model, headers, weight_conversions) -> tuple:
-    """nn.Linear modules whose checkpoint weight is stored in 16/32 bits (the fp8 checkpoint's
-    modules_to_not_convert), found by renaming every checkpoint key exactly as the loader will."""
     from copy import deepcopy
     from transformers import core_model_loading as cml
 
@@ -942,9 +926,12 @@ def _restore_plain_linears(model, names, dtype) -> int:
 _installed_class = None
 
 
+def _count_one(state):
+    state.dequantized += 1
+
+
 def install_fp8_to_nf4_quantizer() -> bool:
-    """Register a Bnb4BitHfQuantizer subclass for `bitsandbytes_4bit` that only differs from its
-    parent on a load whose config carries the parked fp8 block. Composes with another subclass."""
+    """The registered quantizer subclass differs from its parent only when the config carries the parked fp8 block."""
     global _installed_class
     if _transformers_supports_fp8_to_nf4() is not None:
         return False
@@ -960,12 +947,29 @@ def install_fp8_to_nf4_quantizer() -> bool:
         return _install_spawn_materialize_tag()
     if not _install_spawn_materialize_tag():
         return False
+    from ._fp8_turned_experts import decode_and_turn_op, turned_expert_sources
+
     DequantOp, SourceConverter = _build_classes()
     stack_ok = _merge_accepts_stacked_tensor()
 
     def _rebuild(conv):
         from transformers.core_model_loading import Concatenate, MergeModulelist
 
+        turned = turned_expert_sources(conv)
+        if turned is not None:
+            rebuilt = SourceConverter(
+                source_patterns = [turned + "$", turned + "_scale_inv$"],
+                target_patterns = [turned],
+                operations = [
+                    decode_and_turn_op(
+                        _STATE.block, _STATE.dtype, functools.partial(_count_one, _STATE)
+                    )
+                ],
+                force_cpu = getattr(conv, "force_cpu", False),
+            )
+            rebuilt.scope_prefix = conv.scope_prefix
+            rebuilt.base_model_prefix = conv.base_model_prefix
+            return rebuilt
         weight_sources = [p for p in conv.source_patterns if p.endswith(".weight")]
         if not weight_sources:
             return None

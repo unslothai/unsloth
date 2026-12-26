@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""SDXL prompt weighting, CLIP skip, CFG rescale and variation seeds (diffusion_sd_controls / prompt_weighting)."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -38,7 +36,7 @@ SDXL = SimpleNamespace(name = "sdxl", label = "SDXL")
 FLUX = SimpleNamespace(name = "flux.1-dev", label = "FLUX.1 dev")
 
 
-# --- parser: webui modules/prompt_parser.py parse_prompt_attention doctests, plus the escapes and BREAK ---
+# Cases from webui prompt_parser.py parse_prompt_attention doctests, plus escapes and BREAK.
 
 
 def _approx(parsed):
@@ -105,11 +103,8 @@ def test_has_prompt_syntax(text, syntax):
     assert has_prompt_syntax(text) is syntax
 
 
-# --- tokenization / chunking: webui sd_hijack_clip.tokenize_line ---
-
-
 class _WordTokenizer:
-    """One id per space-separated word; ``,`` is its own token (webui's comma_token)."""
+    """One id per space-separated word; "," is its own token (webui's comma_token)."""
 
     bos_token_id = 1
     eos_token_id = 2
@@ -175,7 +170,7 @@ class _CountingTokenizer(_WordTokenizer):
 
 
 def test_chunking_stops_reading_at_the_cap():
-    # A huge API prompt is neither tokenized nor chunked past the cap: work stays bounded, not proportional.
+    # A huge API prompt is neither tokenized nor chunked past the cap.
     tok = _CountingTokenizer(pad = 2)
     chunks = tokenize_chunks("a BREAK " * 200_000, tok)
     assert len(chunks) == MAX_CHUNKS
@@ -183,7 +178,6 @@ def test_chunking_stops_reading_at_the_cap():
     literal = _CountingTokenizer(pad = 2)
     assert len(tokenize_chunks("w " * 5_000_000, literal, weighted = False)) == MAX_CHUNKS
     assert literal.chars <= MAX_PROMPT_CHARS
-    # Words past the 32nd chunk never reach a chunk; the kept chunks are the same as for the capped text.
     words = " ".join(f"w{i}" for i in range(CHUNK_TOKENS * (MAX_CHUNKS + 5)))
     at_cap = " ".join(f"w{i}" for i in range(CHUNK_TOKENS * MAX_CHUNKS))
     assert tokenize_chunks(words, _WordTokenizer(pad = 2)) == tokenize_chunks(
@@ -198,13 +192,13 @@ def test_break_starts_a_new_chunk():
 
 
 def test_comma_backtrack_moves_the_tail_to_the_next_chunk():
-    # 70 words, a comma, then 10 more: the chunk fills mid-phrase, so webui moves the words after the comma.
+    # The chunk fills mid-phrase, so webui moves the words after the comma.
     text = " ".join(f"w{i}" for i in range(70)) + " , " + " ".join(f"x{i}" for i in range(10))
     chunks = tokenize_chunks(text, _WordTokenizer(pad = 2))
     first_ids = chunks[0][0]
     assert 3 in first_ids
     body = [t for t in first_ids[1:] if t != 2]
-    assert body[-1] == 3  # the first chunk ends at the comma
+    assert body[-1] == 3
     assert len([t for t in chunks[1][0] if t not in (1, 2)]) == 10
 
 
@@ -265,10 +259,10 @@ def test_long_plain_prompts_engage_the_chunked_encoder():
     assert exceeds_one_chunk(pipe, longer)
     assert not weighting_engaged(None, SDXL, pipe, [fits])
     assert weighting_engaged(None, SDXL, pipe, [longer])
-    # Literal mode still chunks a long prompt (webui's "None" emphasis), but not a short bracketed one.
+    # Literal mode still chunks a long prompt (webui's "None" emphasis).
     assert weighting_engaged(SdControls(prompt_weighting = False), SDXL, pipe, [longer])
     assert not weighting_engaged(SdControls(prompt_weighting = False), SDXL, pipe, ["(a:2)"])
-    # A long negative prompt alone engages it too, since both branches share one length.
+    # A long negative prompt alone engages it, since both branches share one length.
     assert weighting_engaged(None, SDXL, pipe, ["a fox", longer])
     assert not weighting_engaged(None, FLUX, pipe, [longer])
 
@@ -353,7 +347,7 @@ def test_plain_prompt_leaves_the_call_untouched():
     assert kwargs == before
 
 
-# --- variation seeds: webui modules/rng.py slerp / ImageRNG ---
+# Variation seeds follow webui modules/rng.py slerp / ImageRNG.
 
 
 def _webui_slerp(val, low, high):
@@ -406,8 +400,6 @@ def test_variation_seeds_follow_webui_subseeds():
 
 
 class _LatentPipe:
-    """prepare_latents shaped like StableDiffusionXLPipeline's."""
-
     def __init__(self):
         self.scheduler = SimpleNamespace(init_noise_sigma = 2.0)
 
@@ -455,10 +447,7 @@ def test_variation_latents_reproducible_and_restored():
     a, _, _ = draw(11, [12], 0.3)
     b, _, _ = draw(11, [12], 0.3)
     assert torch.equal(a, b) and not torch.equal(a, plain)
-    assert "prepare_latents" not in pipe.__dict__  # the class method is back
-
-
-# --- real tiny SDXL encode path vs the pipeline's own encode_prompt ---
+    assert "prepare_latents" not in pipe.__dict__
 
 
 @pytest.fixture(scope = "module")
@@ -565,10 +554,32 @@ def test_request_model_ranges():
         {"cfg_rescale": -0.1},
         {"variation_strength": 1.1},
         {"variation_seed": -1},
-        {"variation_seed": 2**32},
+        {"variation_seed": 2**53},
     ):
         with pytest.raises(ValidationError):
             DiffusionGenerateRequest(prompt = "x", **bad)
+
+
+@pytest.mark.parametrize(
+    "jobs", [{"batch_size": 4}, {"prompts": ["a"] * 4}, {"seeds": [1, 2, 3, 4]}]
+)
+def test_variation_batch_recipes_round_trip(jobs):
+    from pydantic import ValidationError
+
+    from models.inference import DiffusionGenerateRequest
+
+    def request(seed, **batch):
+        return DiffusionGenerateRequest(
+            prompt = "x", variation_seed = seed, variation_strength = 0.25, **batch
+        )
+
+    for start in (2**32 - 1, 2**53 - 4):
+        req = request(start, **jobs)
+        count = len(req.prompts or req.seeds or []) or req.batch_size
+        values = variation_seeds(req.variation_seed, count)
+        assert [request(value).variation_seed for value in values] == list(range(start, start + 4))
+    with pytest.raises(ValidationError, match = "variation_seed"):
+        request(2**53 - 3, **jobs)
 
 
 def test_route_refuses_controls_the_engine_cannot_run():
@@ -615,7 +626,6 @@ def test_route_refuses_weighting_off_on_an_engine_that_parses_attention():
     native = SdCppDiffusionBackend.__new__(SdCppDiffusionBackend)
     with pytest.raises(ValueError, match = "prompt weighting off"):
         _sd_controls_kwargs(native.generate, off)
-    # An engine that passes the prompt as plain text already renders it literally.
     assert _sd_controls_kwargs(Literal().generate, off) == {}
     assert (
         _sd_controls_kwargs(
@@ -623,6 +633,62 @@ def test_route_refuses_weighting_off_on_an_engine_that_parses_attention():
         )
         == {}
     )
+
+
+_NEW_HELP = "-p, --prompt <string>  the prompt to render (LLM text encoders read it as typed, SD_LLM_PROMPT_WEIGHTS=1 ..."
+
+
+@pytest.mark.parametrize(
+    ("family", "old", "new"),
+    [
+        ("z-image", True, False),
+        ("flux.2-klein", True, False),
+        ("flux.2-dev", True, False),
+        ("flux.3-klein", True, False),
+        ("qwen-image", True, False),
+        ("qwen-image-edit", True, False),
+        ("qwen-image-2.1", True, False),
+        ("krea-2", True, False),
+        ("flux.1", True, True),
+        ("flux.1-kontext", True, True),
+        ("moss-image", False, False),
+        ("minimax-h3-image", False, False),
+    ],
+)
+def test_native_prompt_weighting_follows_the_model_and_the_engine_build(
+    monkeypatch, family, old, new
+):
+    from core.inference import sd_cpp_backend as bk
+    from core.inference.diffusion_families import _FAMILIES
+    from routes.inference import _sd_controls_kwargs
+
+    fam = next(f for f in _FAMILIES if f.name == family)
+    off = SimpleNamespace(
+        prompt_weighting = False,
+        clip_skip = None,
+        cfg_rescale = None,
+        variation_seed = None,
+        variation_strength = None,
+    )
+    monkeypatch.delenv("SD_LLM_PROMPT_WEIGHTS", raising = False)
+    native = bk.SdCppDiffusionBackend.__new__(bk.SdCppDiffusionBackend)
+    native._state = None
+    assert native.parses_prompt_attention is True
+    for help_text, weights in (
+        ("--prompt  the prompt to render", old),
+        (None, old),
+        (_NEW_HELP, new),
+    ):
+        monkeypatch.setattr(bk, "_sd_cpp_probe_output", lambda *a, _t = help_text: _t)
+        assert bk.sd_cpp_weights_prompt(fam, "/m/sd-cli") is weights
+        native._state = SimpleNamespace(weights_prompt = weights)
+        if weights:
+            with pytest.raises(ValueError, match = "for this model"):
+                _sd_controls_kwargs(native.generate, off)
+        else:
+            assert _sd_controls_kwargs(native.generate, off) == {}
+    monkeypatch.setenv("SD_LLM_PROMPT_WEIGHTS", "1")
+    assert bk.sd_cpp_weights_prompt(fam, "/m/sd-cli") is old
 
 
 def test_infotext_names_follow_webui():
@@ -678,7 +744,7 @@ def test_long_plain_prompt_is_chunked_not_truncated(tiny_sdxl):
     kwargs = {"prompt": "a red fox, " + "snowy forest, " * 40, "negative_prompt": "blurry"}
     with torch.inference_mode():
         weighted = apply_prompt_controls(tiny_sdxl, SDXL, None, kwargs, guidance = 7.0)
-    assert weighted is False  # no weight syntax: chunked only
+    assert weighted is False
     assert "prompt" not in kwargs and kwargs["prompt_embeds"].shape[1] % 77 == 0
     assert kwargs["prompt_embeds"].shape[1] > 77
     assert kwargs["negative_prompt_embeds"].shape == kwargs["prompt_embeds"].shape
@@ -737,13 +803,8 @@ def test_chunk_count_runs_keeps_order_and_leaves_plain_batches_alone(tiny_sdxl):
     assert chunk_count_runs(None, FLUX, tiny_sdxl, jobs) == [jobs]
 
 
-# --- SD 1.x layout (one CLIP encoder, final_layer_norm after a skipped layer) ---
-
-
 @pytest.fixture(scope = "module")
 def tiny_sd15(tiny_sdxl):
-    """diffusers' SD 1.x ``StableDiffusionPipeline`` around the tiny SDXL's CLIP-L encoder: its own
-    ``encode_prompt`` (last_hidden_state, or a skipped layer plus final_layer_norm) is what is compared."""
     diffusers = pytest.importorskip("diffusers")
     return diffusers.StableDiffusionPipeline(
         vae = tiny_sdxl.vae,

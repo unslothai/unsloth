@@ -17,7 +17,6 @@ import type { ModelDefaultsPatch } from "./model-defaults-edit-policy";
 function toNumber(value: unknown): number | undefined {
   if (typeof value === "number" && Number.isFinite(value)) return value;
   if (typeof value === "string") {
-    // Do not coerce blank strings to 0.
     const trimmed = value.trim();
     if (trimmed === "") return undefined;
     const parsed = Number(trimmed);
@@ -46,8 +45,7 @@ function toStringArray(value: unknown): string[] | undefined {
   return result.length > 0 ? result : undefined;
 }
 
-// The spellings studio/backend/core/training/trainer.py accepts; a quoted "false" must mean no
-// checkpointing.
+// Mirrors trainer.py's spellings; a quoted "false" must mean no checkpointing.
 const GRADIENT_CHECKPOINTING_ALIASES = new Map<
   string,
   TrainingConfigState["gradientCheckpointing"]
@@ -74,7 +72,7 @@ function toGradientCheckpointing(
     value.trim().toLowerCase(),
   );
   if (resolved === undefined) return undefined;
-  // On Mac, map "unsloth" to "mlx" since Unsloth GC is GPU-only.
+  // Unsloth GC is GPU-only, so Mac uses mlx.
   if (
     resolved === "unsloth" &&
     usePlatformStore.getState().deviceType === "mac"
@@ -103,7 +101,7 @@ export function mapBackendModelConfigToTrainingPatch(
   const learningRate = toNumber(training?.learning_rate);
   if (learningRate !== undefined) patch.learningRate = learningRate;
 
-  // Preserve explicit null ("derive it") versus an absent or invalid value.
+  // Explicit null means derive it, unlike an absent value.
   if (Object.hasOwn(training ?? {}, "embedding_learning_rate")) {
     const raw = training?.embedding_learning_rate;
     if (raw === null) {
@@ -135,8 +133,7 @@ export function mapBackendModelConfigToTrainingPatch(
   if (warmupSteps !== undefined) {
     patch.warmupSteps = warmupSteps;
   } else {
-    // Shipped defaults (default.yaml among them) set warmup_ratio, not warmup_steps; ceil like
-    // TrainingArguments.get_warmup_steps so a small ratio still warms up.
+    // Shipped defaults set warmup_ratio; ceil like TrainingArguments.get_warmup_steps.
     const warmupRatio = toNumber(training?.warmup_ratio);
     if (warmupRatio !== undefined && maxSteps !== undefined && maxSteps > 0) {
       patch.warmupSteps = Math.ceil(warmupRatio * maxSteps);
@@ -167,7 +164,7 @@ export function mapBackendModelConfigToTrainingPatch(
     patch.offloadVramGb = budget !== undefined && budget > 0 ? budget : null;
   }
   if (Object.hasOwn(training ?? {}, "offload_vram_gb_per_device")) {
-    // Exported keyed by GPU index; the request's list form is indexed the same way.
+    // Keyed by GPU index; the request's list form is indexed the same way.
     const raw = training?.offload_vram_gb_per_device;
     const perDevice: Record<string, number | null> = {};
     for (const [index, value] of Object.entries(raw ?? {})) {
@@ -197,6 +194,12 @@ export function mapBackendModelConfigToTrainingPatch(
       patch.qatScheme = qatScheme as QatScheme;
     }
   }
+  if (Object.hasOwn(training ?? {}, "qat_distill")) {
+    const qatDistill = training?.qat_distill == null ? 0 : toNumber(training.qat_distill);
+    if (qatDistill !== undefined && qatDistill >= 0 && qatDistill <= 1) {
+      patch.qatDistill = qatDistill;
+    }
+  }
   const fullFinetuningPrecision = String(training?.full_finetuning_precision ?? "")
     .trim()
     .toLowerCase();
@@ -221,13 +224,13 @@ export function mapBackendModelConfigToTrainingPatch(
   const asyncCheckpoint = toBoolean(training?.async_checkpoint);
   if (asyncCheckpoint !== undefined) patch.asyncCheckpoint = asyncCheckpoint;
 
-  // Only patch when the config carries the key; model-switch reset lives in setSelectedModel.
+  // Patch only when the key exists; setSelectedModel handles model-switch reset.
   if (Object.hasOwn(training ?? {}, "vision_image_size")) {
     const raw = training?.vision_image_size;
     if (raw == null) {
       patch.visionImageSize = null;
     } else {
-      // Mirrors studio/backend/models/training.py:_check_vision_image_size bounds.
+      // Mirrors models/training.py:_check_vision_image_size bounds.
       const n = toNumber(raw);
       if (n !== undefined && Number.isInteger(n) && n >= 256 && n <= 2048) {
         patch.visionImageSize = n;
@@ -270,7 +273,19 @@ export function mapBackendModelConfigToTrainingPatch(
   if (lora?.use_loftq === true) patch.loraVariant = "loftq";
   else if (lora?.use_rslora === true) patch.loraVariant = "rslora";
   else if (lora?.use_dora === true) patch.loraVariant = "dora";
+  else if (lora?.use_pissa === true) patch.loraVariant = "pissa";
   else if (lora) patch.loraVariant = "lora";
+
+  // Explicit null means LoRA+ off, unlike an absent value.
+  if (Object.hasOwn(lora ?? {}, "loraplus_lr_ratio")) {
+    const raw = lora?.loraplus_lr_ratio;
+    if (raw === null) {
+      patch.loraPlusRatio = null;
+    } else {
+      const loraPlusRatio = toNumber(raw);
+      if (loraPlusRatio !== undefined) patch.loraPlusRatio = loraPlusRatio;
+    }
+  }
 
   const finetuneVisionLayers = toBoolean(lora?.finetune_vision_layers);
   if (finetuneVisionLayers !== undefined) {

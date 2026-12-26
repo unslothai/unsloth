@@ -149,6 +149,39 @@ def test_primary_success_keeps_full_provider_timeout(provider, search_clock, tim
     provider.wiki.assert_not_called()
 
 
+@pytest.mark.parametrize("mixed", [True, False])
+def test_long_extract_leaves_room_for_the_current_source(provider, mixed):
+    wiki = dict(FALLBACK_RESULT[0], body = "History of the railway. " * 350)
+    current = dict(PRIMARY_RESULT[0], body = "The green line reopens on Friday.")
+    provider.respond = lambda client, query, backend, **kw: (
+        [wiki, current] if mixed else [wiki] if backend == "wikipedia" else [current]
+    )
+    result = tools.execute_tool(
+        "web_search", {"query": "rail service"}, context_tokens = 2048, result_budget_tokens = 1024
+    )
+    assert len(provider.calls) == (1 if mixed else 2)
+    assert result.index(wiki["href"]) < result.index(current["href"])
+    assert "History of the railway" in result and current["body"] in result
+    assert len(result) <= 2048
+
+
+def test_tight_search_keeps_short_notices_before_fetch_instructions(provider):
+    notices = [
+        dict(
+            title = "Timetable",
+            href = f"https://rail.example/{i}",
+            body = f"Route {i} now travels to gate {i + 12}.",
+        )
+        for i in range(4)
+    ]
+    provider.respond = lambda *a, **kw: [dict(FALLBACK_RESULT[0], body = "History. " * 500), *notices]
+    result = tools.execute_tool(
+        "web_search", {"query": "rail timetable"}, context_tokens = 2048, result_budget_tokens = 256
+    )
+    assert all(item["body"] in result for item in notices)
+    assert "web_search" in result and len(result) <= 512
+
+
 @pytest.mark.parametrize("blocked", [False, True])
 def test_primary_late_success_is_not_replaced(provider, search_clock, blocked):
     def respond(client, query, **kwargs):
@@ -351,3 +384,184 @@ def test_blocked_tier_answer_outranks_other_tier_error(provider, failing):
     provider.wiki.return_value = []
     result = tools._web_search("query", website_policy = {"blockedDomains": ["blocked.example"]})
     assert result.startswith(tools.EMPTY_SEARCH_RESULTS[1])
+
+
+_PAGE = "https://docs.example.com/guide/install"
+_OPEN_IT = f'To open it, call web_search with {{"url": "{_PAGE}"}}.'
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _PAGE,
+        "docs.example.com/guide/install",
+        f"read {_PAGE}.",
+        f"site guide ({_PAGE}) install steps",
+    ],
+)
+@pytest.mark.parametrize("found", ["hits", "nothing", "failure"])
+def test_a_search_for_an_address_says_how_to_open_it(provider, query, found):
+    def respond(client, query, **kwargs):
+        if found == "failure":
+            raise RuntimeError("engine offline")
+        return PRIMARY_RESULT if found == "hits" else []
+
+    provider.respond = respond
+    provider.wiki.return_value = []
+    result = tools._web_search(query)
+    assert result.rstrip().endswith(_OPEN_IT)
+    assert f"did not open {_PAGE}." in result
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "how to install the package",
+        "docs.example.com",
+        "Node.js and/or Vue.js",
+        "mail someone@example.com/office",
+        "read/write speed of ssd 1.2/1.3",
+        "ftp://docs.example.com/guide",
+        "site:github.com/owner/repo crash",
+        "site:https://github.com/owner/repo crash",
+    ],
+)
+def test_other_searches_are_unchanged(provider, query):
+    assert "did not open" not in tools._web_search(query)
+
+
+@pytest.mark.parametrize(
+    "query, address",
+    [
+        (
+            "https://en.wikipedia.org/wiki/Python_(language)",
+            "https://en.wikipedia.org/wiki/Python_(language)",
+        ),
+        ("see (https://example.com/a_(b)).", "https://example.com/a_(b)"),
+        ("[guide](https://example.com/a), please", "https://example.com/a"),
+        ("**https://example.com/a**", "https://example.com/a"),
+        ("阅读https://example.com/a。然后总结", "https://example.com/a"),
+    ],
+)
+def test_the_offered_address_is_whole_and_without_its_sentence(query, address):
+    assert tools._not_opened(query, None).endswith(f'{{"url": "{address}"}}.')
+
+
+def test_a_blocked_address_is_not_offered(provider):
+    policy = {"blockedDomains": ["example.com"]}
+    provider.respond = lambda *a, **kw: [dict(PRIMARY_RESULT[0], href = "https://other.org/a")]
+    result = tools._web_search(_PAGE, website_policy = policy)
+    assert "did not open" not in result
+
+
+@pytest.mark.parametrize("empty", tools.EMPTY_SEARCH_RESULTS)
+def test_nothing_found_is_still_recognised(empty):
+    assert tools.found_nothing(empty)
+    assert tools.found_nothing(empty + tools._not_opened(_PAGE, None))
+    assert not tools.found_nothing("Title: a\nURL: b" + tools._not_opened(_PAGE, None))
+
+
+@pytest.fixture
+def folder(tmp_path, monkeypatch):
+    (tmp_path / "src").mkdir()
+    for name in ("words.py", "src/app.test.js", "README"):
+        (tmp_path / name).write_text("x")
+    monkeypatch.setattr(tools, "resolve_sandbox_workdir", lambda session_id = None: str(tmp_path))
+    return tmp_path
+
+
+@pytest.mark.parametrize(
+    "query, name",
+    [
+        ("words.py", "words.py"),
+        ("cat ./words.py", "words.py"),
+        ('content of "words.py", slugify wrap', "words.py"),
+        ("what is in src/app.test.js?", "src/app.test.js"),
+    ],
+)
+@pytest.mark.parametrize("found", ["hits", "nothing", "failure"])
+@pytest.mark.parametrize("reader", ["python", "terminal"])
+def test_a_search_for_an_own_file_says_so(
+    provider, folder, monkeypatch, query, name, found, reader
+):
+    def respond(client, query, **kwargs):
+        if found == "failure":
+            raise RuntimeError("engine offline")
+        return PRIMARY_RESULT if found == "hits" else []
+
+    monkeypatch.setattr(tools, "_posix_tools_available", lambda: True)
+    provider.respond = respond
+    provider.wiki.return_value = []
+    result = tools.execute_tool("web_search", {"query": query}, result_reader = reader)
+    assert (
+        f"\n\n{name} is a file in your working folder, and this search did not read it." in result
+    )
+    call = json.loads(result.rsplit(f"To read it, call {reader} with ", 1)[1].rstrip("."))
+    assert call == (
+        {"command": f"cat {name}"}
+        if reader == "terminal"
+        else {"code": f"print(open('{name}').read())"}
+    )
+    if found == "nothing":
+        assert tools.found_nothing(result)
+
+
+def test_a_chat_that_cannot_read_files_is_not_told_to(provider, folder):
+    assert "working folder" not in tools.execute_tool("web_search", {"query": "words.py"})
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "python slugify",
+        "other.py",
+        "github mafm/words.py",
+        "https://example.com/words.py",
+        "words.pyc",
+        "../words.py",
+        "README",
+    ],
+)
+def test_a_search_that_names_no_own_file_is_unchanged(provider, folder, query):
+    result = tools.execute_tool("web_search", {"query": query}, result_reader = "python")
+    assert "working folder" not in result
+
+
+@pytest.mark.parametrize("url", ["words.py", "./words.py", "file:///words.py"])
+def test_an_own_file_as_address_contacts_no_host(folder, monkeypatch, url):
+    monkeypatch.setattr(tools, "_fetch_page_text", lambda *a, **kw: pytest.fail("contacted a host"))
+    result = tools.execute_tool("web_search", {"url": url}, result_reader = "python")
+    assert result.startswith("Error: words.py is a file in your working folder")
+
+
+def test_a_link_out_of_the_folder_is_no_own_file(provider, folder, tmp_path_factory):
+    outside = tmp_path_factory.mktemp("outside") / "secret.txt"
+    outside.write_text("x")
+    (folder / "secret.txt").symlink_to(outside)
+    result = tools.execute_tool("web_search", {"query": "secret.txt"}, result_reader = "python")
+    assert "working folder" not in result
+
+
+@pytest.mark.parametrize("url", ["example.com/view?f=words.py", "https://example.com/#words.py"])
+def test_an_address_that_mentions_an_own_file_is_opened(folder, monkeypatch, url):
+    monkeypatch.setattr(tools, "_fetch_page_text", lambda address, **kw: f"page {address}")
+    result = tools.execute_tool("web_search", {"url": url}, result_reader = "python")
+    assert result == f"page {url}"
+
+
+def test_without_a_posix_shell_the_command_has_backslashes(folder, monkeypatch):
+    monkeypatch.setattr(tools, "_posix_tools_available", lambda: False)
+    _, read_it = tools._own_file("src/app.test.js", None, "terminal")
+    assert json.loads(read_it.split(" with ", 1)[1].rstrip(".")) == {
+        "command": "type src\\app.test.js"
+    }
+
+
+def test_a_missing_project_folder_does_not_fail_the_search(provider, monkeypatch):
+    def gone(session_id = None):
+        raise RuntimeError("the project folder is gone")
+
+    monkeypatch.setattr(tools, "resolve_sandbox_workdir", gone)
+    result = tools.execute_tool("web_search", {"query": "words.py"}, result_reader = "python")
+    assert PRIMARY_RESULT[0]["href"] in result
+    assert "working folder" not in result

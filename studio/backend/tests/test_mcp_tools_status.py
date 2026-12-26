@@ -72,6 +72,7 @@ IMAGE_EXTRAS = {
     "generation_defaults": None,
     "dimension_multiple": None,
     "max_condition_images": None,
+    "reference_resolutions": [],
     "prompt_hint": None,
 }
 VIDEO_EXTRAS = {

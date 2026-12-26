@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import type { ReactNode } from "react";
+import "@/i18n/en/surfaces";
+import { type ReactNode, useEffect } from "react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -18,8 +19,9 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { TrashIcon } from "@/lib/hugeicons-derived";
+import { Settings01Icon, TrashIcon } from "@/lib/hugeicons-derived";
 import {
   Refresh01Icon,
   Download01Icon,
@@ -40,6 +42,17 @@ import {
   downloadActionLabel,
 } from "./use-download-card-state";
 import { PlayIcon } from "@/lib/play-icon";
+
+export function useConfigureIntent(
+  intent: number | undefined,
+  configure: (() => void) | null,
+): void {
+  const ready = configure !== null;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: fires on a new intent or readiness, not each render's closure
+  useEffect(() => {
+    if (intent && configure) configure();
+  }, [intent, ready]);
+}
 
 export function DownloadCard({
   job,
@@ -94,10 +107,63 @@ export function ModelRunActionButton({
   label,
   onClick,
   loading = false,
+  onConfigure,
 }: {
   label: string;
   onClick: () => void;
   loading?: boolean;
+  onConfigure?: () => void;
+}) {
+  return (
+    <>
+      {onConfigure && (
+        <ModelConfigureActionButton disabled={loading} onClick={onConfigure} />
+      )}
+      <ModelRunButton label={label} onClick={onClick} loading={loading} />
+    </>
+  );
+}
+
+function ModelConfigureActionButton({
+  disabled,
+  onClick,
+}: {
+  disabled: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild={true}>
+        <button
+          type="button"
+          aria-label="Edit default config"
+          disabled={disabled}
+          onClick={onClick}
+          data-hub-configure-action=""
+          className="ml-1 inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_calc(6%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground disabled:cursor-wait disabled:opacity-60 dark:hover:bg-[rgb(255_255_255_/_calc(0.08*var(--contrast-wash-gain,1)))]"
+        >
+          <HugeiconsIcon
+            icon={Settings01Icon}
+            strokeWidth={1.75}
+            className="size-[calc(18px*var(--ui-space-scale,1))]"
+          />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="top" sideOffset={4}>
+        Edit default config
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+function ModelRunButton({
+  label,
+  onClick,
+  loading,
+}: {
+  label: string;
+  onClick: () => void;
+  loading: boolean;
 }) {
   return (
     <button
@@ -140,7 +206,7 @@ export function CardDeleteButton({
             e.stopPropagation();
             onClick();
           }}
-          className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-0 transition-[opacity,background-color,color] duration-150 hover:bg-rose-500/10 hover:text-rose-600 focus-visible:opacity-100 group-hover/dl:opacity-100 dark:hover:bg-rose-500/15 dark:hover:text-rose-400"
+          className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-0 transition-[opacity,background-color,color] duration-150 hover:bg-rose-500/10 hover:text-rose-600 focus-visible:opacity-100 group-hover/dl:opacity-100 pointer-coarse:opacity-100 dark:hover:bg-rose-500/15 dark:hover:text-rose-400"
         >
           <HugeiconsIcon
             icon={TrashIcon}
@@ -203,7 +269,7 @@ export function CardUpdateButton({
             e.stopPropagation();
             onClick();
           }}
-          className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-0 transition-[opacity,background-color,color] duration-150 hover:bg-amber-500/10 hover:text-amber-600 focus-visible:opacity-100 group-hover/dl:opacity-100 dark:hover:bg-amber-500/15 dark:hover:text-amber-400"
+          className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-0 transition-[opacity,background-color,color] duration-150 hover:bg-amber-500/10 hover:text-amber-600 focus-visible:opacity-100 group-hover/dl:opacity-100 pointer-coarse:opacity-100 dark:hover:bg-amber-500/15 dark:hover:text-amber-400"
         >
           <HugeiconsIcon
             icon={Refresh01Icon}
@@ -289,6 +355,7 @@ export function DeleteConfirmDialog({
   description,
   deleting,
   blocked = false,
+  confirmLabel,
   onConfirm,
 }: {
   open: boolean;
@@ -298,8 +365,10 @@ export function DeleteConfirmDialog({
   deleting: boolean;
   /** Another installed model needs these files. Confirming would 400, so do not offer it. */
   blocked?: boolean;
+  confirmLabel?: string;
   onConfirm: () => void;
 }) {
+  const t = useT();
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent size="sm">
@@ -308,7 +377,9 @@ export function DeleteConfirmDialog({
           <AlertDialogDescription>{description}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel disabled={deleting}>Cancel</AlertDialogCancel>
+          <AlertDialogCancel disabled={deleting}>
+            {t("common.cancel")}
+          </AlertDialogCancel>
           <AlertDialogAction
             variant="destructive"
             disabled={deleting || blocked}
@@ -317,7 +388,9 @@ export function DeleteConfirmDialog({
               onConfirm();
             }}
           >
-            {deleting ? "Deleting…" : "Delete"}
+            {deleting
+              ? t("composerModelPicker.hubDialogs.deleting")
+              : (confirmLabel ?? t("common.delete"))}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
@@ -340,6 +413,7 @@ export function UpdateConfirmDialog({
   updating: boolean;
   onConfirm: () => void;
 }) {
+  const t = useT();
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent size="sm">
@@ -348,7 +422,9 @@ export function UpdateConfirmDialog({
           <AlertDialogDescription>{description}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel disabled={updating}>Cancel</AlertDialogCancel>
+          <AlertDialogCancel disabled={updating}>
+            {t("common.cancel")}
+          </AlertDialogCancel>
           <AlertDialogAction
             variant="default"
             disabled={updating}
@@ -357,7 +433,7 @@ export function UpdateConfirmDialog({
               onConfirm();
             }}
           >
-            {updating ? "Updating…" : "Update"}
+            {updating ? t("composerModelPicker.hubDialogs.updating") : t("composerModelPicker.rowMenu.update")}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

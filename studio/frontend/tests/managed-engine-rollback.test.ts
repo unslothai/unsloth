@@ -2,9 +2,16 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 import assert from "node:assert/strict";
+import { register } from "node:module";
 import test from "node:test";
 import { readSrc } from "./helpers/kit.ts";
 import { engineLaunchFieldsFrom } from "../src/features/chat/lib/engine-launch-fields.ts";
+import { isGgufEngine } from "../src/lib/managed-engine.ts";
+
+register("./store-settings-resolver.mjs", import.meta.url);
+const { resolveFitMaxSeqLength, unpinnedLoadContext } = await import(
+  "../src/features/chat/presets/preset-policy.ts"
+);
 
 const applier = readSrc("features/chat/lib/apply-inference-status-to-store.ts");
 const start = applier.indexOf("    residentCheckpoint: checkpointId,");
@@ -20,11 +27,11 @@ const hydrate = (checkpointId: string, status: Record<string, unknown>) =>
   hydrateBody(checkpointId, status, engineLaunchFieldsFrom) as Record<string, unknown>;
 
 const runtime = readSrc("features/chat/hooks/use-chat-model-runtime.ts");
-const rollbackStart = runtime.indexOf("engine: stateBeforeUnload.loadedEngine,");
+const rollbackStart = runtime.indexOf("engine: rollbackState.loadedEngine,");
 const rollbackEnd = runtime.indexOf("is_lora: previousIsLora,", rollbackStart);
 assert.ok(rollbackStart >= 0 && rollbackEnd > rollbackStart);
 const rollback = new Function(
-  "stateBeforeUnload",
+  "rollbackState",
   "rollbackNativePathLease",
   "hfToken",
   "rollbackMaxSeqLength",
@@ -73,4 +80,30 @@ test("a failed switch restores the managed resident's KV cache, seed and memory 
   assert.equal(request.engine_kv_cache_dtype, "fp8");
   assert.equal(request.engine_seed, 0);
   assert.equal(request.engine_gpu_memory_utilization, 0.5);
+});
+
+test("a failed switch restores Strata with the context it was asked for, not the one Auto picked", () => {
+  const sizeStart = runtime.indexOf("const rollbackMaxSeqLength =");
+  const sizeEnd = runtime.indexOf(";\n", sizeStart);
+  assert.ok(sizeStart >= 0 && sizeEnd > sizeStart);
+  const size = new Function(
+    "rollbackState",
+    "isGgufEngine",
+    "resolveFitMaxSeqLength",
+    "unpinnedLoadContext",
+    `const GPU_LAYERS_AUTO = -1, previousIsGguf = true, previousIsMlx = false, previousMaxSeqLength = 4096;
+    const previousPin = rollbackState.loadedCustomContextLength;
+    ${runtime.slice(sizeStart, sizeEnd)};
+    return rollbackMaxSeqLength;`,
+  );
+  const rollbackSize = (loadedEngine: string, pin: number | null) =>
+    size(
+      { loadedEngine, loadedCustomContextLength: pin, loadedContextLength: pin ?? 131072 },
+      isGgufEngine,
+      resolveFitMaxSeqLength,
+      unpinnedLoadContext,
+    );
+  assert.equal(rollbackSize("strata", null), 0);
+  assert.equal(rollbackSize("strata", 1048576), 1048576);
+  assert.equal(rollbackSize("auto", null), 131072);
 });

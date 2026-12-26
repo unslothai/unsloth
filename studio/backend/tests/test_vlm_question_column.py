@@ -114,3 +114,27 @@ def test_later_question_value_is_kept_when_the_first_is_missing():
         (GENERIC_SENTENCE, answers[0]),
         (questions[1], answers[1]),
     ]
+
+
+def test_mathvista_keeps_choices_in_the_question():
+    questions = [r"Find $m\angle H$", "what is the total volume of the measuring cup?"]
+    out = _format(
+        {
+            "question": questions,
+            "question_type": ["multi_choice", "free_form"],
+            "choices": [["97", "102", "107", "122"], None],
+            "query": [
+                "Hint: Please answer the question and provide the correct option letter, "
+                "e.g., A, B, C, D, at the end.\n"
+                f"Question: {questions[0]}\nChoices:\n(A) 97\n(B) 102\n(C) 107\n(D) 122",
+                "Hint: Please answer the question requiring an integer answer and provide the "
+                f"final value, e.g., 1, 2, 3, at the end.\nQuestion: {questions[1]} (Unit: g)",
+            ],
+            "answer": ["97", "1000"],
+        }
+    )
+
+    assert [_turns(sample) for sample in out] == [
+        (questions[0] + "\nChoices:\n97\n102\n107\n122", "97"),
+        (questions[1], "1000"),
+    ]

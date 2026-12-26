@@ -161,3 +161,13 @@ test("an owner-shared OpenAI connection offers only the speech models the owner 
     [realtimeModel],
   );
 });
+
+test("a Remote Unsloth connection offers the speech models it serves (#23595)", () => {
+  assert.deepEqual(
+    modelIds({
+      providerType: "unsloth_studio",
+      models: ["Qwen3-TTS-12Hz-1.7B-CustomVoice-GGUF", "Piper-TTS-GGUF", "unsloth/Qwen3-0.6B-GGUF"],
+    }),
+    ["Qwen3-TTS-12Hz-1.7B-CustomVoice-GGUF", "Piper-TTS-GGUF"],
+  );
+});

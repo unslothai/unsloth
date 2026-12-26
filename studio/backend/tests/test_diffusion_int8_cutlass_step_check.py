@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The sustained whole-step check of the CUTLASS race winners (CPU).
-
-Drives the real deferred image-load path (``_plan_or_defer``, the deferred race units, ``_run``'s dispatch, the
-finalizer and the step check) with the timers replaced by a card model (``_Card``). The model's per-shape timings
-(short, sustained, paired) let the CUTLASS tiles win, as the race lines on the RTX 6000 Ada imply (150 Linears on
-CUTLASS after #19879). Only a whole step of every GEMM, sustained, runs at the clock a render ran at (R10: 1340 MHz on
-CUTLASS against 1480 MHz on Triton)."""
-
 from __future__ import annotations
 
 import contextlib
@@ -30,24 +22,22 @@ class _Power:
     boost_mhz: float
     # one weight shape run back to back (the race's sustained / paired timings)
     shape_mhz: dict
-    # a whole step of every int8 GEMM, sustained: all on today's path vs all on the CUTLASS tiles
+    # Clocks for a sustained whole step of every int8 GEMM.
     step_mhz: dict
 
 
 POWER = {
-    # RTX 6000 Ada, 300 W: the tiles win every per-shape timing; the whole step droops on them (tester R10)
+    # The tiles win every per-shape timing on this card, but the sustained whole step droops.
     "ada_droop": _Power(
         2505.0,
         {"today": 1480.0, "cutlass": 1470.0, "paired": 1475.0},
         {"today": 1480.0, "cutlass": 1340.0},
     ),
-    # a power-capped card where the tiles win sustained too (RTX PRO 6000 / 3090 style)
     "capped_wins": _Power(
         2100.0,
         {"today": 1800.0, "cutlass": 1780.0, "paired": 1790.0},
         {"today": 1800.0, "cutlass": 1770.0},
     ),
-    # clock-stable card (A100 style)
     "stable": _Power(
         1410.0,
         {"today": 1410.0, "cutlass": 1410.0, "paired": 1410.0},
@@ -59,7 +49,7 @@ _TILE_SPEED = {0: 0.95, 1: 0.96, 2: 0.98}
 _TILE_ROWS = {0: 128, 1: 128, 2: 256}
 
 H3I = "MiniMaxH3ImageTransformer2DModel"
-# (label, N, K, Linears, rows per call): MiniMax-H3-Image at 2048x2048 (~4100 image + text rows)
+# (label, N, K, Linears, rows per call)
 INVENTORY = (
     ("qkv", 7168, 5376, 150, 4100),
     ("out", 5376, 7168, 50, 4100),
@@ -185,8 +175,6 @@ def _clean(monkeypatch):
 
 
 class _Studio:
-    """One Studio process on a modelled card: image loads, renders, the deferred queue run in order, a disk cache."""
-
     def __init__(
         self,
         monkeypatch,
@@ -321,13 +309,11 @@ class _Studio:
         mp.setattr(torch.Tensor, "to", to_device)
 
     def _write(self, table: dict) -> None:
-        """The JSON file round trip of ``_cut_cache_write``."""
         table = json.loads(json.dumps(table))
         self.disk.clear()
         self.disk.update(table)
 
     def load(self, dit: str = H3I):
-        """``_swap_on``'s CUTLASS part for this inventory: the family switch, the step-call reset, the plan."""
         if hasattr(cut, "set_paired_rows"):
             cut.set_paired_rows(0, type(dit, (), {})())
         g8._CUT_TRITON_ON[0] = True
@@ -349,8 +335,7 @@ class _Studio:
         steps: int = 2,
         rows_at: int = 0,
     ) -> dict:
-        """One render: every Linear called once per step through ``_run``; returns the step's launches.
-        ``rows_at``: the image-row calls' row count (another resolution); 0 keeps the inventory's."""
+        """rows_at is the image-row calls' row count; 0 keeps the inventory's."""
         self.sim.launches = {"cutlass": 0, "today": 0}
         defer.render_begin()
         self.rendering = True
@@ -379,7 +364,6 @@ class _Studio:
                     )
 
     def idle(self):
-        """The deferred queue between renders, in order (a finalizer may queue the next job)."""
         while self.jobs:
             for fn in self.jobs.pop(0):
                 for _ in range(5):
@@ -393,7 +377,6 @@ def _session(
     disk: dict,
     renders: int = 2,
 ) -> tuple:
-    """Load, first render, idle (deferred race + step check), then ``renders`` renders: (studio, CUTLASS calls a step)."""
     s = _Studio(monkeypatch, card, disk)
     s.load()
     first = s.render()
@@ -403,7 +386,7 @@ def _session(
 
 
 def _small_rows_cutlass(studio: _Studio) -> int:
-    """CUTLASS calls a step below 1024 rows (the 512-row race, untouched by the step check)."""
+    """CUTLASS calls per step below 1024 rows, which the step check leaves alone."""
     entry = (g8._CUT_PLAN.get(0) or {}).get(
         g8._cut_key(5376, 5120, torch.float32, torch.bfloat16, False)
     ) or {}
@@ -411,11 +394,9 @@ def _small_rows_cutlass(studio: _Studio) -> int:
 
 
 def test_droop_card_keeps_triton_on_h3_image_rows(monkeypatch):
-    """Ada-style droop: the tiles win the race (alone and paired), the sustained whole step loses on them, so every
-    image-row Linear goes back to Triton (origin/main: 300 of 300 on CUTLASS)."""
     disk: dict = {}
     s, first, after = _session(monkeypatch, "ada_droop", disk)
-    assert first == 0  # first image: the deferred shapes run Triton
+    assert first == 0
     small = _small_rows_cutlass(s)
     assert after == [small, small], after
     assert s.sim.rounds == 6  # 3 interleaved pairs, one CUTLASS and one Triton round each
@@ -439,7 +420,6 @@ def test_the_step_check_is_idle_work_a_back_to_back_render_never_drains(monkeypa
 
 
 def test_droop_card_without_the_check_keeps_cutlass(monkeypatch):
-    """``UNSLOTH_DIFFUSION_INT8_CUTLASS_STEP_CHECK=0``: origin/main's routing, nothing timed."""
     monkeypatch.setenv("UNSLOTH_DIFFUSION_INT8_CUTLASS_STEP_CHECK", "0")
     s, _first, after = _session(monkeypatch, "ada_droop", {})
     assert after[-1] == IMAGE_LINEARS + _small_rows_cutlass(s), after
@@ -447,7 +427,6 @@ def test_droop_card_without_the_check_keeps_cutlass(monkeypatch):
 
 
 def test_stored_veto_applies_before_the_first_image(monkeypatch):
-    """The next process on that card serves Triton from the first image and times nothing."""
     disk: dict = {}
     _session(monkeypatch, "ada_droop", disk)
     s = _Studio(monkeypatch, "ada_droop", disk)
@@ -461,18 +440,16 @@ def test_stored_veto_applies_before_the_first_image(monkeypatch):
 
 
 def test_upgrade_with_a_cached_race_checks_after_the_first_image(monkeypatch):
-    """A card whose race verdicts were stored before this check (the tester's Ada after an update): the first image
-    still runs CUTLASS (no timing on a request), the check runs once it ends, and the next render runs Triton."""
     disk: dict = {}
     monkeypatch.setenv("UNSLOTH_DIFFUSION_INT8_CUTLASS_STEP_CHECK", "0")
     _session(monkeypatch, "ada_droop", disk)
     monkeypatch.delenv("UNSLOTH_DIFFUSION_INT8_CUTLASS_STEP_CHECK")
     s = _Studio(monkeypatch, "ada_droop", disk)
     s.load()
-    assert not s.jobs  # nothing queued at load
+    assert not s.jobs
     small = _small_rows_cutlass(s)
     assert s.render()["cutlass"] == IMAGE_LINEARS + small
-    assert s.sim.rounds == 0 and len(s.jobs) == 1  # queued as the first image ended
+    assert s.sim.rounds == 0 and len(s.jobs) == 1
     s.idle()
     assert s.sim.rounds == 6 and g8._CUT_STEP[0]["keep"] is False
     assert s.render()["cutlass"] == small
@@ -480,7 +457,6 @@ def test_upgrade_with_a_cached_race_checks_after_the_first_image(monkeypatch):
 
 @pytest.mark.parametrize("card", ["capped_wins", "stable"])
 def test_cards_where_cutlass_wins_sustained_keep_it(monkeypatch, card):
-    """The step check runs and keeps every winner: same routing as without it."""
     s, _first, after = _session(monkeypatch, card, {})
     assert s.sim.rounds == 6
     assert g8._CUT_STEP[0]["keep"] is True, g8._CUT_STEP[0]
@@ -490,7 +466,6 @@ def test_cards_where_cutlass_wins_sustained_keep_it(monkeypatch, card):
 
 
 def test_the_check_leaves_the_race_verdicts_alone(monkeypatch):
-    """The race cache entries are the same with and without the check (only the step table is new)."""
     on: dict = {}
     off: dict = {}
     _session(monkeypatch, "ada_droop", on)
@@ -502,7 +477,6 @@ def test_the_check_leaves_the_race_verdicts_alone(monkeypatch):
 
 
 def test_video_loads_race_at_load_and_skip_the_check(monkeypatch):
-    """Video loads do not defer (no image arm): no step check, routing as before."""
     s = _Studio(monkeypatch, "ada_droop", {}, image = False)
     s.load("MiniMaxH3VideoTransformer3DModel")
     got = s.render()
@@ -515,8 +489,6 @@ def test_video_loads_race_at_load_and_skip_the_check(monkeypatch):
 
 
 def test_a_new_row_bucket_races_after_the_render_not_inside_it(monkeypatch):
-    """A render at another resolution meets a row bucket with no verdict: it keeps the nearest slot and the bucket
-    races once it ends, through the deferred queue (origin/main raced it inside the render, before the first call)."""
     disk: dict = {}
     _session(monkeypatch, "capped_wins", disk)
     s = _Studio(monkeypatch, "capped_wins", disk)
@@ -526,7 +498,7 @@ def test_a_new_row_bucket_races_after_the_render_not_inside_it(monkeypatch):
     before = s.races["outside"]
     s.render(rows_at = 2100)  # a smaller image: 2112-row bucket, never raced
     assert s.races["in_render"] == 0
-    assert s.jobs  # queued as the render ended
+    assert s.jobs
     s.idle()
     assert s.races["outside"] > before
     key = g8._cut_key(28672, 5376, torch.float32, torch.bfloat16, False)
@@ -535,7 +507,6 @@ def test_a_new_row_bucket_races_after_the_render_not_inside_it(monkeypatch):
 
 
 def test_video_loads_keep_the_live_race_at_the_first_call(monkeypatch):
-    """Video loads do not defer: a new row bucket races at its first call, as before."""
     s = _Studio(monkeypatch, "capped_wins", {}, image = False)
     s.load("MiniMaxH3VideoTransformer3DModel")
     s.render()
@@ -547,14 +518,13 @@ def test_step_verdict_median_and_margin():
         "keep": False,
         "ratio": 1.05,
     }
-    assert cut.step_verdict([(1.009, 1.0)] * 3)["keep"] is True  # a near tie keeps the winners
+    assert cut.step_verdict([(1.009, 1.0)] * 3)["keep"] is True
     assert cut.step_verdict([(0.95, 1.0), (0.97, 1.0)])["ratio"] == 0.96
     assert cut.step_verdict([]) == {"keep": True, "ratio": None}
 
 
 def test_a_new_row_bucket_that_loses_re_records_the_graphs(monkeypatch):
-    """The render captured the nearest CUTLASS slot for the new bucket; a deferred race that picks Triton still
-    changes that route, so the next render re-records its graphs."""
+    """A deferred race picking Triton changes the captured route, so graphs must be re-recorded."""
     disk: dict = {}
     _session(monkeypatch, "capped_wins", disk)
     s = _Studio(monkeypatch, "capped_wins", disk)
@@ -579,8 +549,6 @@ def test_a_new_row_bucket_that_loses_re_records_the_graphs(monkeypatch):
 
 
 def test_a_merged_deferred_job_runs_every_finalizer(monkeypatch):
-    """The step check and a live race queued under one (card, owner) merge into one job: both finalizers run, in
-    queue order, so the live race's own step check is not dropped."""
     monkeypatch.setattr(defer, "_JOBS", {})
     monkeypatch.setattr(defer, "_STATUS", dict(defer._STATUS))
     monkeypatch.setattr(defer, "_STATE", dict(defer._STATE))
@@ -592,14 +560,12 @@ def test_a_merged_deferred_job_runs_every_finalizer(monkeypatch):
         0, [lambda: 0], None, before = lambda: 0, after = lambda: calls.append("live"), owner = "t"
     )
     job = defer._JOBS[(0, "t")]
-    assert len(job.units) == 3  # one ``before``, both units
+    assert len(job.units) == 3  # one `before`, both units
     job.after()
     assert calls == ["step", "live"]
 
 
 def test_a_render_between_step_units_still_completes_the_check(monkeypatch):
-    """A render at another already-raced resolution lands between two step units and changes what the step runs:
-    the pairs taken so far are dropped, and the units left still finish a full check on the new signature."""
     disk: dict = {}
     monkeypatch.setenv("UNSLOTH_DIFFUSION_INT8_CUTLASS_STEP_CHECK", "0")
     s0 = _Studio(monkeypatch, "ada_droop", disk)
@@ -607,7 +573,7 @@ def test_a_render_between_step_units_still_completes_the_check(monkeypatch):
     s0.render()
     s0.idle()
     s0.render(rows_at = 2100)
-    s0.idle()  # both row buckets raced and stored
+    s0.idle()
     monkeypatch.delenv("UNSLOTH_DIFFUSION_INT8_CUTLASS_STEP_CHECK")
     s = _Studio(monkeypatch, "ada_droop", disk)
     s.load()
@@ -628,8 +594,6 @@ def test_a_render_between_step_units_still_completes_the_check(monkeypatch):
 
 
 def test_another_cached_resolution_gets_its_own_step_check(monkeypatch):
-    """Both resolutions' buckets come from the race cache: after the first resolution is checked, a render at the
-    other one runs a new step signature, and that gets its own check instead of serving unchecked tiles."""
     disk: dict = {}
     monkeypatch.setenv("UNSLOTH_DIFFUSION_INT8_CUTLASS_STEP_CHECK", "0")
     s0 = _Studio(monkeypatch, "ada_droop", disk)
@@ -670,7 +634,6 @@ def test_a_live_unit_allocates_nothing_while_a_capture_records(monkeypatch):
 
 
 def test_low_driver_free_memory_backs_off_instead_of_requeueing_every_render(monkeypatch):
-    """Low driver-free memory: the step check is retried a few times and logged once, not every render."""
     s = _Studio(monkeypatch, "ada_droop", {})
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda *a, **k: (1 << 20, 48 << 30))
     lines: list = []
@@ -696,9 +659,9 @@ def test_low_driver_free_memory_backs_off_instead_of_requeueing_every_render(mon
     assert len(queue_lines) <= 1, queue_lines
     assert len(skip_lines) <= 1, skip_lines
     assert sum(1 for q in queued if q) <= g8._STEP_LOWMEM_TRIES, queued
-    assert s.sim.rounds == 0  # never timed: no verdict, the race winners stand
+    assert s.sim.rounds == 0
     assert 0 not in g8._CUT_STEP
-    assert cutlass[-1] > 0 and cutlass[-1] == max(cutlass[1:])  # CUTLASS winners keep serving
+    assert cutlass[-1] > 0 and cutlass[-1] == max(cutlass[1:])
 
 
 def test_this_suite_imports_its_own_tree():
@@ -722,7 +685,6 @@ def _veto_disk(monkeypatch):
 
 
 def test_a_vetoed_workload_does_not_veto_another_workload_sharing_a_shape(monkeypatch):
-    """Another model's step veto does not apply to a different workload sharing shape A."""
     _veto_disk(monkeypatch)
     mix_a = [(_K_A, 4096, 0, 150), (_K_B, 4096, 1, 50)]
     g8._step_store(0, mix_a, g8._step_sig(mix_a), {"keep": False, "ratio": 1.08})
@@ -732,7 +694,6 @@ def test_a_vetoed_workload_does_not_veto_another_workload_sharing_a_shape(monkey
 
 
 def test_a_vetoed_workload_whose_tiles_moved_is_not_applied(monkeypatch):
-    """The same shapes, but one of them races to another tile since: a different step, so no stored veto."""
     _veto_disk(monkeypatch)
     mix_a = [(_K_A, 4096, 0, 150), (_K_B, 4096, 1, 50)]
     g8._step_store(0, mix_a, g8._step_sig(mix_a), {"keep": False, "ratio": 1.08})
@@ -751,7 +712,6 @@ def test_the_same_vetoed_workload_is_sent_back_at_load(monkeypatch):
 
 
 def test_a_vetoed_workload_with_a_triton_shape_is_sent_back_at_load(monkeypatch):
-    """A Triton-won shape (no plan entry) still counts toward the workload match."""
     _veto_disk(monkeypatch)
     mix_a = [(_K_A, 4096, 0, 150), (_K_B, 4096, None, 50)]
     g8._step_store(0, mix_a, g8._step_sig(mix_a), {"keep": False, "ratio": 1.08})
@@ -759,18 +719,16 @@ def test_a_vetoed_workload_with_a_triton_shape_is_sent_back_at_load(monkeypatch)
     g8._CUT_DONE[0] = {_K_A, _K_B}
     assert g8._step_apply(0, None) == 1
     assert g8._CUT_PLAN[0] == {}
-    # a load that never raced shape B is another workload
     g8._CUT_PLAN[0] = {_K_A: {4096: 0}}
     g8._CUT_DONE[0] = {_K_A}
     assert g8._step_apply(0, None) == 0
 
 
 def test_other_call_proportions_are_another_workload():
-    """Reversed call proportions are a different workload."""
     a = [(_K_A, 4096, 0, 150), (_K_B, 4096, 1, 50)]
     b = [(_K_A, 4096, 0, 50), (_K_B, 4096, 1, 150)]
     assert g8._step_sig(a) != g8._step_sig(b)
-    # one more render of the same step (counts double) is the same workload
+    # doubled call counts are the same workload
     assert g8._step_sig(a) == g8._step_sig([(k_, r, t, c * 2) for k_, r, t, c in a])
 
 

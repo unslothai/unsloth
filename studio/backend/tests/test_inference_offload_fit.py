@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A chat load whose checkpoint nearly fills free VRAM asks for offload_layers = "auto" (#13388):
-Gemma 4 E2B in 4-bit is 8.1 GB, 4.4 GB of it one per-layer token table, so an 8 GB card failed outright."""
-
 from __future__ import annotations
 
 import ast
@@ -51,12 +48,11 @@ def _fit(
 def test_checkpoint_that_fills_the_card_loads_with_auto_offload():
     fit, asked = _fit(free = int(7.3 * _GiB), size = int(8.1 * _GiB))
     assert fit("unsloth/gemma-4-E2B-it", "sequential", True) == {"offload_layers": "auto"}
-    # Sized from the repo the 4-bit mapper loads, not the 16-bit name the UI sent.
+    # Sized from the repo the 4-bit mapper loads.
     assert asked == ["unsloth/gemma-4-E2B-it-bnb-4bit"]
 
 
 def test_exact_load_sizes_the_repo_it_reads():
-    # use_exact_model_name: a cached 16-bit snapshot is read as-is, so the 4-bit twin says nothing.
     fit, asked = _fit(free = int(7.3 * _GiB), size = 10 * _GiB)
     assert fit("unsloth/gemma-4-E2B-it", "sequential", True, mapped = False) == {
         "offload_layers": "auto"
@@ -73,8 +69,8 @@ def test_checkpoint_with_room_loads_as_before():
     "device_map, cuda, size",
     [
         ("unsloth_balanced", True, 9 * _GiB),  # several GPUs: the balanced planner places it
-        ("sequential", False, 9 * _GiB),  # no CUDA / ROCm card
-        ("sequential", True, None),  # size unknown: no guess
+        ("sequential", False, 9 * _GiB),
+        ("sequential", True, None),
     ],
 )
 def test_nothing_changes_where_the_guess_cannot_apply(device_map, cuda, size):
@@ -83,7 +79,7 @@ def test_nothing_changes_where_the_guess_cannot_apply(device_map, cuda, size):
 
 
 def test_sequential_over_several_visible_cards_is_left_pooled():
-    # Transformers fills every visible card in order; a one-card plan would push most of it to the host.
+    # Transformers fills visible cards in order; a one-card plan pushes most to the host.
     fit, _ = _fit(free = 7 * _GiB, size = 13 * _GiB, devices = 2)
     assert fit("m", "sequential", True) == {}
 
@@ -101,7 +97,6 @@ def _local_bytes():
 
 
 def test_partial_snapshot_is_not_sized_locally(tmp_path):
-    # An interrupted download leaves some shards: the Hub has to size the rest.
     (tmp_path / "model.safetensors.index.json").write_text(
         '{"weight_map": {"a": "model-00001-of-00002.safetensors", "b": "model-00002-of-00002.safetensors"}}',
         encoding = "utf-8",
@@ -169,10 +164,10 @@ def test_missed_guess_frees_the_failed_attempt_then_retries_with_auto():
 @pytest.mark.parametrize(
     "error, kwargs, devices",
     [
-        (ValueError(_SPILL), {"offload_layers": "auto"}, 1),  # the guess already asked for it
+        (ValueError(_SPILL), {"offload_layers": "auto"}, 1),
         (ValueError("another problem"), {}, 1),
         (RuntimeError(_SPILL), {}, 1),
-        (ValueError(_SPILL), {}, 2),  # several visible cards
+        (ValueError(_SPILL), {}, 2),
     ],
 )
 def test_fallback_leaves_other_failures_alone(error, kwargs, devices):

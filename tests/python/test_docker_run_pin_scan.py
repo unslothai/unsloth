@@ -155,8 +155,7 @@ def test_an_install_still_outranks_the_model_tier(run_mod):
 
 
 def _launch(run_mod, monkeypatch, tmp_path, nb, name):
-    """What the kernel would see at launch; the per-run marker is a temp file main()
-    deletes on the way out, so it has to be read there."""
+    """main() deletes the per-run marker on the way out, so read it during the launch."""
     src = tmp_path / f"{name}.ipynb"
     src.write_text(json.dumps(nb))
     seen = {}
@@ -251,15 +250,13 @@ def test_a_url_fetch_is_bounded(run_mod, monkeypatch):
 
 
 def test_the_stall_limit_is_separate_from_the_execution_budget(run_mod):
-    """--timeout is nbconvert's whole-notebook budget, an hour by default; reusing it
-    for the download would mean an hour of silence before the first cell."""
+    """--timeout is nbconvert's hour-long whole-notebook budget, too long for a download."""
     source = (REPO_ROOT / "docker" / "unsloth_run.py").read_text(encoding = "utf-8")
     assert "--fetch-timeout" in source
     assert run_mod.DEFAULT_FETCH_TIMEOUT < 3600
 
 
 def test_a_local_path_is_not_given_a_timeout(run_mod, tmp_path):
-    """Only the URL branch changed; a local file must still open normally."""
     path = tmp_path / "x.ipynb"
     path.write_text(
         json.dumps({"cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 5}),

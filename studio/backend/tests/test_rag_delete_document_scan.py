@@ -300,3 +300,55 @@ def test_delete_documents_batches_past_the_variable_limit(rag_conn, monkeypatch)
         assert _full_dump(conn) == _full_dump(reference)
     finally:
         reference.close()
+
+
+def test_deletes_by_rowids_remove_the_same_rows_as_a_scan(rag_conn, monkeypatch):
+    conn = rag_conn
+    monkeypatch.setattr(store, "_ID_BATCH", 4)
+    rng = random.Random(5)
+    for d in range(24):
+        _add(conn, rng, f"kb:{'ab'[d % 2]}", f"r{d}", [f"alpha {d} {i}" for i in range(d % 11)])
+    conn.execute("DELETE FROM chunks_vec WHERE chunk_id LIKE 'r8:%'")
+    rag_db.mark_vectors_dropped(conn, "r8")
+    conn.execute("DELETE FROM chunks_vec WHERE chunk_id='r10:1'")
+    conn.execute("DELETE FROM chunks_fts WHERE chunk_id='r14:1'")
+    conn.commit()
+    fts, vec = (
+        {**read(conn, "kb:a"), **read(conn, "kb:b")}
+        for read in (store.fts_rowids_by_document, store.vec_rowids_by_document)
+    )
+    # Written since the rowids were read: they now name nothing, or too little.
+    conn.execute("DELETE FROM chunks_vec WHERE chunk_id LIKE 'r16:%'")
+    for i in range(5):
+        conn.execute(
+            "INSERT INTO chunks_vec(scope, chunk_id, embedding) VALUES('kb:a', ?, ?)",
+            (f"r16:{i}", store._f32(_vec(rng))),
+        )
+    store.add_chunks(conn, "kb:a", "r18", [_chunk("alpha later", 90)], [_vec(rng)])
+    fts["r20"], vec["r4"] = fts["r21"], vec["r5"][:4]
+    reference = _copy(conn)
+    scanned = []
+    real = rag_db._delete_documents_chunks
+
+    def counted(c, ids, **kwargs):
+        scanned.extend(
+            i for i in ids if c.execute("SELECT 1 FROM chunks WHERE document_id=?", (i,)).fetchone()
+        )
+        return real(c, ids, **kwargs)
+
+    try:
+        for d in [*range(20), 20, 0, 99]:
+            doc = f"r{d}"
+            with monkeypatch.context() as patched:
+                patched.setattr(rag_db, "_delete_documents_chunks", counted)
+                store.delete_document_by_rowids(conn, doc, fts.get(doc), vec.get(doc))
+            conn.commit()
+            store.delete_document(reference, doc)
+            assert _full_dump(conn) == _full_dump(reference), doc
+        assert scanned == ["r4", "r10", "r14", "r16", "r18", "r20"]
+        conn.execute("INSERT INTO chunks_fts(chunks_fts) VALUES('integrity-check')")
+        assert store.search_lexical(conn, "kb:b", "alpha", 50) == store.search_lexical(
+            reference, "kb:b", "alpha", 50
+        )
+    finally:
+        reference.close()

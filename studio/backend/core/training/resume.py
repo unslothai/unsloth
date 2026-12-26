@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Helpers for validating resumable training outputs."""
-
 import json
 import os
 import pickletools
@@ -17,8 +15,7 @@ from typing import Callable, Optional
 from utils.paths import outputs_root, resolve_output_dir
 from utils.scan_memo import memoized, scan_memo_active
 
-# Inside scan_memo, verdicts are cached per unchanged file; resume start paths always read. Files changed
-# within the settle window are not cached: a coarse fs clock can give a same-size rewrite equal stamps.
+# Files changed within the settle window are not cached: a coarse fs clock can give a rewrite equal stamps.
 _STATE_CACHE: "OrderedDict[tuple, tuple[tuple, object]]" = OrderedDict()
 _STATE_CACHE_MAX = 4096
 _STATE_CACHE_SETTLE_NS = 2_000_000_000
@@ -62,14 +59,12 @@ def _is_under_outputs(path: Path) -> bool:
         resolved.relative_to(root)
         return True
     except (OSError, RuntimeError, ValueError):
-        # Unrecognized state-file formats are not usable resume state.
         return False
 
 
 def has_resume_state(path_value: Optional[str]) -> bool:
     if not path_value:
         return False
-    # can_resume_run and the blocked reason both ask per listing row.
     return memoized(
         ("has_resume_state", path_value),
         lambda: get_resume_checkpoint_path(path_value) is not None,
@@ -176,8 +171,7 @@ def session_eta_seconds(
 
 
 class SessionEta:
-    """Session ETA timed from the first logged step once a later one exists: the time up to that step
-    holds one-time work (dataset prep, compile, autotuning) that would otherwise be extrapolated."""
+    """ETA timed from the first logged step once a later one exists, so one-time setup work is not extrapolated."""
 
     def __init__(self) -> None:
         self.reset()
@@ -245,7 +239,6 @@ _INDEX_SHARD_SUFFIX = {
 
 
 def _valid_indexed_shard(checkpoint: Path, shard: object, expected_suffix: str) -> bool:
-    # Shard must be a relative, in-format path contained in the checkpoint dir.
     if not isinstance(shard, str) or not shard:
         return False
     if Path(shard).is_absolute() or Path(shard).suffix != expected_suffix:
@@ -281,8 +274,7 @@ def _has_model_state(path: Path) -> bool:
     return False
 
 
-# Core tp / pp / ep Trainers keep per-rank optimizer state here and skip optimizer.pt past
-# UNSLOTH_PORTABLE_RESUME_MAX_GB or with UNSLOTH_PORTABLE_RESUME=0 (unsloth/models/portable_resume.py).
+# Core tp / pp / ep Trainers keep per-rank optimizer state here and may skip optimizer.pt.
 _RANK_STATE_DIRS = ("unsloth_tp", "unsloth_ep")
 
 
@@ -291,7 +283,7 @@ _RANK_INVENTORY = "ranks.json"
 
 
 def _inventory(path: Path) -> Optional[dict]:
-    """The JSON object at `path`; None when absent. An unreadable one reads as {} (an incomplete checkpoint)."""
+    """None when absent; an unreadable one reads as {} (an incomplete checkpoint)."""
     try:
         raw = path.read_text(encoding = "utf-8")
     except FileNotFoundError:
@@ -505,7 +497,6 @@ def _resource_resume_cache_key(config: dict) -> Optional[str]:
 
 
 def resource_resume_blocker(config: dict) -> Optional[str]:
-    """resource_provenance_resume_blocker, answered once per scan_memo scope for runs with the same inputs."""
     from core.training.provenance import resource_provenance_resume_blocker
 
     key = _resource_resume_cache_key(config)
@@ -554,8 +545,7 @@ def can_resume_run(run: dict, *, resource_cache: Optional[dict[str, bool]] = Non
 
 
 def checked_resume_checkpoint(path_value):
-    """The checkpoint to hand trainer.train, re-checked right before it: transformers joins each
-    weight index name onto the folder as is, and the folder may have been edited since start."""
+    """Call right before trainer.train: transformers joins weight index names onto the folder unchecked."""
     if path_value:
         from utils.security.file_security import escaping_weight_references
         if escaping_weight_references(path_value):

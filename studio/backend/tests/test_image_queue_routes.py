@@ -8,6 +8,7 @@ from __future__ import annotations
 import sys
 import threading
 import time
+from collections import deque
 from pathlib import Path
 
 import pytest
@@ -421,6 +422,60 @@ def test_a_multi_run_generate_holds_the_queue_across_a_long_gap(client, monkeypa
         assert order == ["direct-1", "direct-2", "queued"]
 
 
+@pytest.mark.parametrize(
+    "closed", ["while it renders", "after it", "another page", "another account"]
+)
+def test_a_closed_page_only_gives_up_its_own_next_run(gated, monkeypatch, closed):
+    """The queued job starts right after the run in flight, which still finishes, instead of after the full hold."""
+    client, gates, order, _ = gated
+    monkeypatch.setattr(inference_routes, "_direct_sequences", {})
+    monkeypatch.setattr(inference_routes, "_ended_sequences", deque(maxlen = 256))
+    monkeypatch.setattr(inference_routes, "_DIRECT_RUN_SETTLE_S", 0.2)
+
+    def leave():
+        page = "other" if closed == "another page" else "mine"
+        with monkeypatch.context() as patch:
+            if closed == "another account":
+                patch.setattr(inference_routes, "current_account_id", lambda: "someone")
+            reply = client.post(
+                "/api/inference/images/generate/end-sequence",
+                headers = {"X-Unsloth-Run-Sequence": page},
+            )
+        assert reply.status_code == 204
+
+    replies = []
+    run = threading.Thread(
+        target = lambda: replies.append(
+            client.post(
+                "/api/inference/images/generate",
+                json = {"prompt": "direct"},
+                headers = {"X-Unsloth-Run-Sequence": "mine", "X-Unsloth-More-Runs": "1"},
+            )
+        )
+    )
+    run.start()
+    deadline = time.monotonic() + 5
+    while "direct" not in order and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert client.post(QUEUE, json = {"prompt": "queued"}).status_code == 200
+    _gate(gates, "queued").set()
+    if closed != "after it":
+        leave()
+    assert order == ["direct"]
+    _gate(gates, "direct").set()
+    run.join(10)
+    assert replies[0].status_code == 200 and len(replies[0].json()["images"]) == 1
+    if closed == "after it":
+        assert inference_routes._sequence_held()
+        leave()
+    if closed.startswith("another"):
+        time.sleep(1.0)
+        assert order == ["direct"]
+        return
+    _wait(client, lambda jobs: jobs[0]["status"] == "done")
+    assert order == ["direct", "queued"]
+
+
 def test_a_failed_run_marked_more_runs_does_not_hold_the_queue(client, monkeypatch):
     monkeypatch.setattr(inference_routes, "_image_queue", None)
     monkeypatch.setattr(inference_routes, "_DIRECT_RUN_SETTLE_S", 0.2)
@@ -628,3 +683,332 @@ def test_another_clients_run_does_not_release_a_sequence_hold(client, monkeypatc
         )
         _wait(client, lambda jobs: jobs[0]["status"] == "done")
         assert order == ["a1", "b1", "a2", "queued"]
+
+
+def test_a_second_account_waits_for_one_picture_not_for_the_whole_queue(gated, monkeypatch):
+    from models.inference import DiffusionGenerateRequest
+    from utils.account_context import AccountContext, arun_as
+
+    client, gates, order, _ = gated
+    monkeypatch.setattr(inference_routes.account_access, "managed_account", lambda: False)
+    monkeypatch.setattr(inference_routes.account_access, "require_live_account", lambda: None)
+    mine = [f"mine-{i}" for i in range(10)]
+    for prompt in mine:
+        assert client.post(QUEUE, json = {"prompt": prompt}).status_code == 200
+    deadline = time.monotonic() + 5
+    while order != ["mine-0"] and time.monotonic() < deadline:
+        time.sleep(0.02)
+    other = AccountContext(account_id = "second", username = "second")
+
+    async def enqueue():
+        request = DiffusionGenerateRequest(prompt = "theirs")
+        return await arun_as(other, inference_routes.enqueue_diffusion_image(request, "second"))
+
+    job = client.portal.call(enqueue)
+    assert job.status == "queued" and job.position == 0 and job.place == 1
+    assert [j["place"] for j in _jobs(client) if j["status"] == "queued"] == [0, *range(2, 10)]
+    for prompt in (*mine, "theirs"):
+        _gate(gates, prompt).set()
+    _wait(client, lambda jobs: all(j["status"] == "done" for j in jobs), timeout = 20)
+    deadline = time.monotonic() + 5
+    while "theirs" not in order and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert order.index("theirs") <= 2, order
+    assert [p for p in order if p != "theirs"] == mine
+
+
+GENERATE = "/api/inference/images/generate"
+
+
+class _TwoAccounts:
+    def __init__(self, client, monkeypatch):
+        from utils.account_context import AccountContext
+
+        for name, value in (
+            ("_direct_sequences", {}),
+            ("_ended_sequences", deque(maxlen = 256)),
+            ("_xy_grid_stops", []),
+            ("_DIRECT_RUN_SETTLE_S", 0.2),
+        ):
+            monkeypatch.setattr(inference_routes, name, value)
+        access = inference_routes.account_access
+        monkeypatch.setattr(access, "managed_account", lambda: False)
+        monkeypatch.setattr(access, "require_live_account", lambda: None)
+        self.client = client
+        self.second = AccountContext(account_id = "second", username = "second")
+        self.replies: dict[str, int] = {}
+
+    def queue(self, prompt):
+        from models.inference import DiffusionGenerateRequest
+        from utils.account_context import arun_as
+
+        async def enqueue():
+            request = DiffusionGenerateRequest(prompt = prompt)
+            return await arun_as(
+                self.second, inference_routes.enqueue_diffusion_image(request, "second")
+            )
+
+        return self.client.portal.call(enqueue)
+
+    def status(self, job):
+        return inference_routes._image_queue.get("second", job.id).status
+
+    def runs(self, prompts):
+        def send():
+            for index, prompt in enumerate(prompts):
+                headers = {"X-Unsloth-Run-Sequence": "mine"}
+                if index < len(prompts) - 1:
+                    headers["X-Unsloth-More-Runs"] = "1"
+                reply = self.client.post(GENERATE, json = {"prompt": prompt}, headers = headers)
+                self.replies[prompt] = reply.status_code
+                if reply.status_code != 200:
+                    return
+
+        thread = threading.Thread(target = send)
+        thread.start()
+        return thread
+
+
+def _until(predicate, timeout = 8.0):
+    deadline = time.monotonic() + timeout
+    while not predicate() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert predicate()
+
+
+def test_many_runs_of_one_account_let_another_accounts_queued_picture_in(gated, monkeypatch):
+    client, gates, order, _ = gated
+    two = _TwoAccounts(client, monkeypatch)
+    runs = [f"run-{i}" for i in range(6)]
+    for prompt in (*runs[1:], "theirs-0", "theirs-1"):
+        _gate(gates, prompt).set()
+    sending = two.runs(runs)
+    _until(lambda: order == ["run-0"])
+    jobs = [two.queue("theirs-0"), two.queue("theirs-1")]
+    _gate(gates, "run-0").set()
+    sending.join(20)
+    _until(lambda: all(two.status(job) == "done" for job in jobs))
+    assert order.index("theirs-0") <= 2 and order.index("theirs-1") <= 4, order
+    assert [p for p in order if p.startswith("run")] == runs
+    assert two.replies == dict.fromkeys(runs, 200)
+    assert order.index("theirs-1") - order.index("theirs-0") == 2
+
+
+def test_an_accounts_own_queue_still_waits_for_all_of_its_runs(gated, monkeypatch):
+    client, gates, order, _ = gated
+    two = _TwoAccounts(client, monkeypatch)
+    runs = ["run-0", "run-1", "run-2"]
+    for prompt in (*runs[1:], "own", "theirs"):
+        _gate(gates, prompt).set()
+    sending = two.runs(runs)
+    _until(lambda: order == ["run-0"])
+    assert client.post(QUEUE, json = {"prompt": "own"}).status_code == 200
+    two.queue("theirs")
+    _gate(gates, "run-0").set()
+    sending.join(20)
+    _until(lambda: len(order) == 5)
+    assert order.index("own") > order.index("run-2") and order.index("theirs") <= 2, order
+
+
+def test_stop_ends_a_run_that_waits_for_its_turn_and_leaves_the_other_picture(gated, monkeypatch):
+    client, gates, order, _ = gated
+    two = _TwoAccounts(client, monkeypatch)
+    for prompt in ("run-0", "run-1"):
+        _gate(gates, prompt).set()
+    hold = threading.Event()
+    real = inference_routes._run_queued_image_job
+
+    async def slow_start(job):
+        while not hold.is_set():
+            await inference_routes.asyncio.sleep(0.02)
+        return await real(job)
+
+    monkeypatch.setattr(inference_routes, "_run_queued_image_job", slow_start)
+    _gate(gates, "run-0").clear()
+    sending = two.runs(["run-0", "run-1", "run-2"])
+    _until(lambda: order == ["run-0"])
+    job = two.queue("theirs")
+    _gate(gates, "run-0").set()
+    _until(lambda: two.status(job) == "running" and inference_routes._xy_grid_stops)
+    assert client.post(f"{GENERATE}/cancel").json() == {"cancelled": True}
+    sending.join(10)
+    assert two.replies["run-2"] == 409 and "run-2" not in order
+    assert not inference_routes._direct_sequences and not inference_routes._xy_grid_stops
+    _gate(gates, "theirs").set()
+    hold.set()
+    _until(lambda: two.status(job) in ("done", "failed", "cancelled"))
+    assert order == ["run-0", "run-1", "theirs"]
+
+
+def test_a_removed_job_or_a_deleted_account_releases_the_run_that_waits_for_it(gated, monkeypatch):
+    client, gates, order, _ = gated
+    two = _TwoAccounts(client, monkeypatch)
+    busy = {"on": True}
+    job = None
+    monkeypatch.setattr(inference_routes, "_engine_rendering", lambda: busy["on"])
+    for way in ("remove", "delete"):
+        runs = [f"{way}-0", f"{way}-1"]
+        for prompt in runs:
+            _gate(gates, prompt).set()
+        queue = inference_routes._get_image_queue()
+        job = two.queue(f"theirs-{way}")
+        account = inference_routes.current_account_id()
+        client.portal.call(lambda: queue.direct_started(account))
+        sending = two.runs(runs)
+        _until(lambda: inference_routes._xy_grid_stops)
+        time.sleep(0.3)
+        assert runs[0] not in order
+        if way == "remove":
+            client.portal.call(lambda: queue.cancel("second", job.id))
+        else:
+            inference_routes.retire_account_image_jobs("second")
+        sending.join(10)
+        assert two.replies[runs[0]] == two.replies[runs[1]] == 200
+
+
+def test_the_switch_also_restores_the_hold_of_many_runs(gated, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_IMAGE_QUEUE_TURNS", "0")
+    client, gates, order, _ = gated
+    two = _TwoAccounts(client, monkeypatch)
+    runs = ["run-0", "run-1", "run-2"]
+    for prompt in (*runs[1:], "theirs"):
+        _gate(gates, prompt).set()
+    sending = two.runs(runs)
+    _until(lambda: order == ["run-0"])
+    two.queue("theirs")
+    _gate(gates, "run-0").set()
+    sending.join(20)
+    _until(lambda: len(order) == 4)
+    assert order == [*runs, "theirs"]
+
+
+def test_a_run_that_waited_starts_only_when_the_other_picture_is_finished(gated, monkeypatch):
+    """Beside another account's picture its prompt would not be enhanced (FLUX.3, MiniMax-H3-Image)."""
+    client, gates, order, _ = gated
+    two = _TwoAccounts(client, monkeypatch)
+    access = inference_routes.account_access
+    real = inference_routes._enhance_generate_prompts
+    beside: dict[str, int] = {}
+
+    async def enhance(
+        backend,
+        request,
+        probe = None,
+    ):
+        beside[request.prompt] = access.foreign_media_generations(access.current_account_id())
+        return await real(backend, request, probe)
+
+    monkeypatch.setattr(inference_routes, "_enhance_generate_prompts", enhance)
+    monkeypatch.setattr(
+        inference_routes,
+        "_engine_rendering",
+        lambda: "theirs" in order and not _gate(gates, "theirs").is_set(),
+    )
+    runs = ["run-0", "run-1", "run-2"]
+    for prompt in runs[1:]:
+        _gate(gates, prompt).set()
+    sending = two.runs(runs)
+    _until(lambda: order == ["run-0"])
+    job = two.queue("theirs")
+    _gate(gates, "run-0").set()
+    _until(lambda: "theirs" in order)
+    time.sleep(0.8)
+    _gate(gates, "theirs").set()
+    sending.join(10)
+    _until(lambda: two.status(job) == "done")
+    assert two.replies == dict.fromkeys(runs, 200)
+    assert beside == dict.fromkeys([*runs, "theirs"], 0)
+
+
+def test_a_run_refused_after_its_wait_does_not_hold_its_accounts_queue(gated, monkeypatch):
+    client, gates, order, _ = gated
+    two = _TwoAccounts(client, monkeypatch)
+    busy = {"on": True}
+    monkeypatch.setattr(inference_routes, "_engine_rendering", lambda: busy["on"])
+    queue = inference_routes._get_image_queue()
+    job = two.queue("theirs")
+    account = inference_routes.current_account_id()
+    client.portal.call(lambda: queue.direct_started(account))
+    sending = two.runs(["run"])
+    _until(lambda: inference_routes._direct_sequences)
+    monkeypatch.setattr(inference_routes, "_image_load_in_flight", lambda: True)
+    client.portal.call(lambda: queue.cancel("second", job.id))
+    sending.join(10)
+    assert two.replies["run"] == 409 and not order
+    assert not inference_routes._direct_sequences
+    busy["on"] = False
+
+
+def test_a_run_that_comes_after_the_other_picture_started_waits_for_its_end(gated, monkeypatch):
+    client, gates, order, _ = gated
+    two = _TwoAccounts(client, monkeypatch)
+    job = two.queue("theirs")
+    _until(lambda: order == ["theirs"])
+    sending = two.runs(["run"])
+    _gate(gates, "run").set()
+    _until(lambda: inference_routes._xy_grid_stops)
+    time.sleep(0.4)
+    assert inference_routes._direct_image_runs == 0
+    _gate(gates, "theirs").set()
+    sending.join(10)
+    assert two.replies == {"run": 200} and two.status(job) == "done"
+
+
+def test_an_accounts_own_running_job_does_not_make_its_run_wait(gated, monkeypatch):
+    client, gates, order, _ = gated
+    two = _TwoAccounts(client, monkeypatch)
+    assert client.post(QUEUE, json = {"prompt": "own"}).status_code == 200
+    _until(lambda: order == ["own"])
+    sending = two.runs(["run"])
+    _until(lambda: inference_routes._direct_image_runs == 1)
+    assert not inference_routes._xy_grid_stops
+    _gate(gates, "run").set()
+    _gate(gates, "own").set()
+    sending.join(10)
+    assert two.replies == {"run": 200}
+
+
+def test_no_picture_starts_while_an_admitted_run_still_checks_the_load(gated, monkeypatch):
+    client, gates, order, _ = gated
+    two = _TwoAccounts(client, monkeypatch)
+    checking, go = threading.Event(), threading.Event()
+
+    def load_in_flight():
+        checking.set()
+        go.wait(10)
+        return False
+
+    monkeypatch.setattr(inference_routes, "_image_load_in_flight", load_in_flight)
+    inference_routes._get_image_queue()
+    for prompt in ("run", "theirs"):
+        _gate(gates, prompt).set()
+    sending = two.runs(["run"])
+    assert checking.wait(5)
+    job = two.queue("theirs")
+    time.sleep(0.8)
+    early = list(order)
+    go.set()
+    sending.join(10)
+    _until(lambda: two.status(job) == "done")
+    assert not early and two.replies == {"run": 200}
+    assert order == ["run", "theirs"] and not inference_routes._direct_sequences
+
+
+@pytest.mark.parametrize("status", ["queued", "running"])
+def test_a_job_that_no_worker_will_finish_does_not_hold_a_run(gated, monkeypatch, status):
+    from core.inference.image_queue import ImageJob
+
+    client, gates, order, _ = gated
+    two = _TwoAccounts(client, monkeypatch)
+    _gate(gates, "run").set()
+    queue = inference_routes._get_image_queue()
+    client.portal.call(lambda: queue.direct_started(inference_routes.current_account_id()))
+    queue._turns._turn["second"] = -1
+    left = ImageJob(id = "left", account_id = "second", account = None, request = None, status = status)
+    queue._jobs.append(left)
+    sending = two.runs(["run"])
+    sending.join(5)
+    stuck = sending.is_alive()
+    queue._jobs.clear()
+    sending.join(5)
+    assert not stuck and two.replies == {"run": 200}

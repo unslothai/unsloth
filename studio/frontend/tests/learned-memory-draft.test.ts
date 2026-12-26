@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 test("memory editor initializes on a plain HTTP origin without randomUUID", () => {
   const source = readFileSync(

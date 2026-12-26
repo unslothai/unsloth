@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""unsloth_zoo Xet fallback shim; loaded lazily so transformers isn't pinned before the model sidecar."""
-
 from __future__ import annotations
 
 import os
+import sys
 import threading
 import time
 from contextlib import nullcontext
@@ -14,26 +13,26 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-# Mirror unsloth_zoo.hf_xet_fallback; literals avoid importing zoo/transformers.
+# Mirrors unsloth_zoo.hf_xet_fallback; literals avoid importing zoo.
 DEFAULT_GRACE_PERIOD = 10.0
 DEFAULT_HEARTBEAT_INTERVAL = 30.0
-# Xet gets 30s of no progress before HTTP retry; HTTP (last resort) keeps 180s.
+# Seconds without progress; HTTP gets longer as the last resort.
 DEFAULT_STALL_TIMEOUT = 30.0
 DEFAULT_CONNECT_TIMEOUT = 90.0
 DEFAULT_HTTP_STALL_TIMEOUT = 180.0
-# Xet worker attempts per download; finished shards are skipped on retry.
 DEFAULT_XET_ATTEMPTS = 2
+# A kill restarts the in-flight Xet file from zero, so once bytes flow wait out hf_xet's 300s read timeout.
+XET_DATA_PATIENCE = 300.0
 
 _shared: Any = None
 _shared_available: Optional[bool] = None
 _shared_import_error: Optional[BaseException] = None
-# One RLock for loading and every UNSLOTH_ZOO_DISABLE_GPU_INIT save/set/restore,
-# so interleaved restores cannot leave it set; reentrant across spawns.
+# RLock also guards GPU-init env restore, so interleaved restores cannot leave it set.
 _load_lock = threading.RLock()
 
 
 def _gpu_present() -> bool:
-    """Torch only, with no unsloth_zoo import; MPS does not count, since zoo's full init rejects it."""
+    """No unsloth_zoo import here; MPS does not count, as zoo's full init rejects it."""
     try:
         import torch
     except Exception:  # noqa: BLE001 -- no torch at all: the light path is the right one
@@ -51,7 +50,6 @@ def _gpu_present() -> bool:
 
 
 def _gate_torch_stack(reason: str) -> None:
-    """Let the torch warm finish ``import torch._dynamo`` before an ``unsloth_zoo`` import (never fatal)."""
     try:
         from utils.torch_warmup import gate_torch_stack_import
         gate_torch_stack_import(reason)
@@ -68,10 +66,7 @@ def _media_import_window(reason: str):
 
 
 def _import_light(module_name: str) -> Any:
-    """``unsloth_zoo.<name>`` from the init-free ``unsloth_zoo_downloads`` (unsloth-zoo#1752), else ``None``.
-
-    An already-loaded ``unsloth_zoo.<name>`` wins, keeping its identity (and test doubles).
-    """
+    """Prefers a loaded unsloth_zoo module, else unsloth_zoo_downloads (unsloth-zoo#1752), else None."""
     import sys as _sys
 
     module = _sys.modules.get(module_name)
@@ -91,9 +86,6 @@ def _import_light(module_name: str) -> Any:
 
 
 def _load_shared() -> bool:
-    """Import ``unsloth_zoo.hf_xet_fallback`` on demand; return True if available. Deferred so
-    importing this module at worker startup does not pull transformers in before the sidecar is
-    activated. Degrades (returns False) rather than crashing when unsloth_zoo is unavailable."""
     global _shared, _shared_available, _shared_import_error
     if _shared_available is not None:
         return _shared_available
@@ -103,7 +95,7 @@ def _load_shared() -> bool:
             if _shared_available is None:
                 _shared, _shared_available, _shared_import_error = light, True, None
             return _shared_available
-    # Outside _load_lock: a thread waiting on the warm must not hold up the env-var bookkeeping.
+    # Outside _load_lock: a thread waiting on the warm must not block env-var bookkeeping.
     _gate_torch_stack("unsloth_zoo.hf_xet_fallback import")
     with _media_import_window("unsloth_zoo.hf_xet_fallback import"):
         with _load_lock:
@@ -117,14 +109,11 @@ def _load_shared() -> bool:
                 _shared_import_error = None
                 return True
             except Exception as exc:  # noqa: BLE001 - any import failure must degrade, not crash
-                # unsloth_zoo's __init__ runs torch/GPU detection, which raises on a torch-less/GPU-less
-                # host. The download helper needs none of it, so retry via UNSLOTH_ZOO_DISABLE_GPU_INIT.
+                # Zoo's __init__ raises without torch/GPU, so retry with GPU init disabled.
                 _shared_import_error = exc
                 import os as _os
 
-                # ...but NOT on a CUDA/XPU host (see _gpu_present). That flag makes unsloth_zoo take its MLX/CPU path,
-                # injecting triton and bitsandbytes STUBS into sys.modules for the process. On a working GPU box those stubs
-                # raise from the first CUDA-only kernel, turning a healthy GPU into 500s.
+                # Not on CUDA/XPU: the flag stubs triton and bitsandbytes process-wide.
                 if _gpu_present():
                     _shared_available = False
                     import logging as _logging
@@ -176,13 +165,11 @@ _optional_modules: "dict[str, Any]" = {}
 
 
 def _reset_optional_module_cache() -> None:
-    """Forget memoised optional-module results (tests that install or remove a zoo module)."""
     with _load_lock:
         _optional_modules.clear()
 
 
 def _load_optional(module_name: str) -> Any:
-    """Newer-zoo only; the GPU-init retry matters since zoo raises NotImplementedError on CPU-only hosts."""
     import importlib
     import os as _os
 
@@ -204,19 +191,16 @@ def _load_optional(module_name: str) -> Any:
         except Exception as exc:  # noqa: BLE001 - an older/absent unsloth_zoo must degrade, not crash
             first_error = exc
 
-        # Deliberately the SAME lock _load_shared uses: interleaved save/set/restore would leave
-        # UNSLOTH_ZOO_DISABLE_GPU_INIT set for the life of the process (see _load_lock).
         with _load_lock:
             cached = _optional_modules.get(module_name, _UNTRIED)
             if cached is not _UNTRIED:
                 return cached
-            # Same rule as _load_shared: the retry's triton/bitsandbytes stubs stay in sys.modules for good.
             if _gpu_present():
                 import sys as _sys
 
-                # A zoo __init__ failing late leaves the submodules it already ran (hf_xet_tuning) in sys.modules.
+                # A late zoo __init__ failure leaves already-run submodules in sys.modules.
                 module = _sys.modules.get(module_name)
-                # Still executing in another thread: never memoise a half-built module.
+                # Never memoise a half-built module still executing in another thread.
                 if getattr(getattr(module, "__spec__", None), "_initializing", False):
                     module = None
                 if module is None:
@@ -269,8 +253,7 @@ class _EnvXetHealth:
 
 
 def _env_xet_health() -> Any:
-    """The env checks atop ``unsloth_zoo.hf_xet_health.xet_health``, for when that module cannot load: without
-    them Auto picks Xet and the worker gets ``HF_HUB_DISABLE_XET=0`` over the operator's ``1``."""
+    """Env checks for when hf_xet_health cannot load, so Auto does not override the operator's HF_HUB_DISABLE_XET."""
 
     def _on(name: str) -> bool:
         return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
@@ -294,24 +277,21 @@ def _xet_health_from(module: Any, **kwargs: Any) -> Any:
 
 
 def cached_xet_health(**kwargs: Any) -> Any:
-    """Peeks at Zoo's Xet verdict without loading it or taking _load_lock, which a slow import holds."""
+    """Never loads zoo or takes _load_lock, which a slow import holds."""
     module = _optional_modules.get("unsloth_zoo.hf_xet_health", _UNTRIED)
     return None if module is _UNTRIED else _xet_health_from(module, **kwargs)
 
 
 def xet_health(**kwargs: Any) -> Any:
-    """Loads Zoo's Xet verdict to decide a download; None means no opinion and keeps Xet."""
     module = _load_optional("unsloth_zoo.hf_xet_health")
     return _xet_health_from(module, **kwargs)
 
 
 def xet_health_is_forced(health: Any) -> bool:
-    """True only for an env override stamped source=forced (e.g. UNSLOTH_FORCE_XET), so the free-RAM gate stands down; unreadable answers False."""
     return health is not None and str(getattr(health, "source", "")) == "forced"
 
 
 def record_xet_outcome(ok: bool, reason: str = "") -> None:
-    """Record a finished Xet attempt so a repeatedly-failing machine stops starting on Xet."""
     module = _load_optional("unsloth_zoo.hf_xet_health")
     if module is None:
         return
@@ -323,7 +303,6 @@ def record_xet_outcome(ok: bool, reason: str = "") -> None:
 
 
 def xet_env_overrides() -> "dict[str, str]":
-    """RAM/CPU-derived ``HF_XET_*`` caps for a download worker's environment; ``{}`` if unavailable."""
     module = _load_optional("unsloth_zoo.hf_xet_tuning")
     if module is None:
         return {}
@@ -336,7 +315,7 @@ def xet_env_overrides() -> "dict[str, str]":
 
 
 def apply_xet_env(env: dict, cache_dir: "Optional[str]" = None) -> "Optional[dict[str, str]]":
-    """Zoo sizes HF_XET_* in env in place from total RAM, so clamp_to_available_ram must follow; returns what it wrote, or None when the zoo has no opinion."""
+    """Zoo sizes HF_XET_* from total RAM, so clamp_to_available_ram must follow."""
     module = _load_optional("unsloth_zoo.hf_xet_tuning")
     if module is None or not hasattr(module, "apply_xet_env"):
         return None
@@ -353,43 +332,38 @@ def apply_xet_env(env: dict, cache_dir: "Optional[str]" = None) -> "Optional[dic
     return clamp_to_available_ram(env, sized, cache_dir = cache_dir, module = module)
 
 
-# Share of available RAM a download may use for buffers.
 _AVAILABLE_RAM_SHARE = 4
-# Integer arithmetic converges in 1-2 passes; the bound only guards a future non-monotonic zoo.
 _CLAMP_MAX_PASSES = 3
 _BUFFER_LIMIT_KEY = "HF_XET_RECONSTRUCTION_DOWNLOAD_BUFFER_LIMIT"
 
 
 def _as_int(value: str) -> "Optional[int]":
-    """``value`` as a plain int, or None for the unit-suffixed ones ("60s") that never scale."""
     try:
         return int(str(value).strip())
     except (TypeError, ValueError):
         return None
 
 
-# Reservations cover the gap before a child allocates, counting only unmaterialized bytes.
+# Reservations cover the gap before a child allocates.
 _budget_lock = threading.RLock()
 # token -> [bytes, pid or None, monotonic stamp]
 _budget_reservations: "dict[int, list]" = {}
 _budget_token_seq = 0
-# A reservation never bound to a pid means the spawn died between sizing and Popen.
 _UNBOUND_RESERVATION_TTL = 60.0
-# Backstop against pid reuse keeping a dead reservation alive; no download worker outlives this.
+# Backstop against pid reuse keeping a dead reservation alive.
 _BOUND_RESERVATION_TTL = 12 * 60 * 60.0
-# Set by the sizing call, consumed by the spawn that follows it on the SAME thread.
+# Consumed by the spawn that follows the sizing call on the SAME thread.
 _pending_reservation = threading.local()
 
 
 def _pid_alive(pid: int) -> bool:
-    """Never os.kill(pid, 0): on Windows it terminates the process; uses process_lifetime's probe."""
+    """Never os.kill(pid, 0) on Windows: it terminates the process."""
     try:
         from utils.process_lifetime import _pid_alive as _platform_pid_alive
         return bool(_platform_pid_alive(pid))
     except Exception:  # noqa: BLE001 - fall through to the POSIX probe below
         pass
     if os.name == "nt":
-        # Assume alive: holding a reservation too long beats killing a download.
         return True
     try:
         os.kill(pid, 0)
@@ -403,7 +377,7 @@ def _pid_alive(pid: int) -> bool:
 
 
 def _worker_rss(pid: int) -> int:
-    """Physical RAM the pid already holds via psutil rss; 0 on failure, which reserves the whole promise."""
+    """A 0 on failure reserves the whole promise."""
     try:
         import psutil  # noqa: PLC0415 - optional, and only on the ledger path
         return max(0, int(psutil.Process(pid).memory_info().rss))
@@ -412,7 +386,7 @@ def _worker_rss(pid: int) -> int:
 
 
 def _live_reserved_locked() -> int:
-    """Promised bytes not yet resident; capped at the promise so resident RAM is not charged twice."""
+    """Only promised bytes not yet resident, so resident RAM is not charged twice."""
     now = time.monotonic()
     total = 0
     for token, entry in list(_budget_reservations.items()):
@@ -431,7 +405,6 @@ def _live_reserved_locked() -> int:
 
 
 def _reserve_worker_budget(nbytes: int) -> None:
-    """Holds nbytes for this thread's spawn; replaces its old hold so a retry does not stack."""
     global _budget_token_seq
     with _budget_lock:
         stale = getattr(_pending_reservation, "token", None)
@@ -444,7 +417,6 @@ def _reserve_worker_budget(nbytes: int) -> None:
 
 
 def bind_worker_budget(pid: "Optional[int]") -> None:
-    """Bind this thread's reservation to pid so it frees on exit; None drops it (spawn failed)."""
     token = getattr(_pending_reservation, "token", None)
     _pending_reservation.token = None
     if token is None:
@@ -466,7 +438,7 @@ def clamp_to_available_ram(
     cache_dir: "Optional[str]" = None,
     module: Any = None,
 ) -> "dict[str, str]":
-    """Shrinks zoo-written HF_XET_* budgets to free RAM; user-set keys survive (HF_XET_HIGH_PERFORMANCE drops the caps); bind_worker_budget ties reservation to pid."""
+    """User-set keys survive (HF_XET_HIGH_PERFORMANCE drops the caps); call bind_worker_budget after spawning."""
     if module is None:
         module = _load_optional("unsloth_zoo.hf_xet_tuning")
     overrides = getattr(module, "xet_env_overrides", None)
@@ -483,16 +455,14 @@ def clamp_to_available_ram(
             return sized
         floor = int(getattr(module, "_MIN_BUFFER_LIMIT", 1_000_000_000))
         limit = int(sized[_BUFFER_LIMIT_KEY])
-        # Reading the ledger and reserving against it is ONE decision.
         with _budget_lock:
             unclaimed = max(0, available - _live_reserved_locked())
             budget = max(floor, unclaimed // _AVAILABLE_RAM_SHARE)
             if limit <= budget:
-                # Still reserved: four unclamped workers would otherwise promise four full budgets.
+                # Still reserved: unclamped workers would otherwise each promise a full budget.
                 _reserve_worker_budget(limit)
                 return sized
 
-            # Re-ask the zoo with a synthetic RAM so all derived limits scale together.
             fraction = int(getattr(module, "_RAM_FRACTION", 8)) or 8
             synthetic = max(floor, budget * fraction)
             clamped = sized
@@ -514,7 +484,6 @@ def clamp_to_available_ram(
                 # Monotonic in total RAM, so scaling by the overshoot converges.
                 synthetic = max(floor, synthetic * budget // new_limit)
 
-            # Reduce-only: never raise a value; derived numbers are monotonic in RAM.
             written = {}
             for key, value in clamped.items():
                 if key not in sized:
@@ -547,7 +516,6 @@ def clamp_to_available_ram(
 
 
 def available_ram_bytes() -> "tuple[Optional[int], int]":
-    """Free RAM and Xet's floor; free RAM is None when unmeasurable, unlike the zoo's total-RAM check."""
     module = _load_optional("unsloth_zoo.hf_xet_tuning")
     floor = int(getattr(module, "MIN_XET_RAM_BYTES", 4_000_000_000) or 4_000_000_000)
     profile_of = getattr(module, "system_profile", None)
@@ -563,10 +531,6 @@ def available_ram_bytes() -> "tuple[Optional[int], int]":
 
 
 def xet_parallel_workers(wanted: int, cache_dir: "Optional[str]" = None) -> int:
-    """Xet downloads that may run side by side, at most ``wanted``. Each Xet child sizes its buffer from total RAM, not
-    from what its peers took, so the count keeps every child's full buffer limit plus the zoo's Xet RAM floor inside
-    free RAM net of what running downloads were promised (the ``clamp_to_available_ram`` ledger). Xet forced off
-    keeps ``wanted`` (HTTP holds no such buffers); no zoo or unmeasurable RAM answers 1."""
     wanted = max(1, int(wanted))
     if wanted == 1:
         return 1
@@ -581,7 +545,6 @@ def xet_parallel_workers(wanted: int, cache_dir: "Optional[str]" = None) -> int:
         profile = profile_of(cache_dir)
         available = int(getattr(profile, "available_ram_bytes", 0) or 0)
         limit = _as_int(dict(overrides(profile, fail_fast = True)).get(_BUFFER_LIMIT_KEY, "")) or 0
-        # A value already in the environment (the user's, or one the zoo applied) reaches the child as is.
         limit = max(limit, _as_int(os.environ.get(_BUFFER_LIMIT_KEY, "")) or 0)
         floor = int(getattr(module, "MIN_XET_RAM_BYTES", 4_000_000_000) or 4_000_000_000)
         if available <= 0 or limit <= 0:
@@ -596,7 +559,7 @@ def xet_parallel_workers(wanted: int, cache_dir: "Optional[str]" = None) -> int:
 
 
 def free_ram_pressure_reason() -> "Optional[str]":
-    """Tests the Xet RAM floor of the zoo against free RAM minus unresident promises; None keeps Xet. Capabilities probe and resolve_auto_use_xet must agree."""
+    """None keeps Xet; the capabilities probe and resolve_auto_use_xet must agree."""
     try:
         available, floor = available_ram_bytes()
         if available is not None:
@@ -615,19 +578,27 @@ def free_ram_pressure_reason() -> "Optional[str]":
 
 
 def child_should_disable_xet(config: dict) -> bool:
-    """Per-worker Xet flip; must not import unsloth_zoo or transformers, so the worker decides early."""
+    """Must not import unsloth_zoo or transformers, so the worker decides early."""
     return bool(config.get("disable_xet"))
 
 
 def is_data_phase_stall(message: str) -> bool:
-    """Whether the watchdog fired after bytes flowed; a pre-first-byte trip is not a data-phase stall."""
     return "did not start" not in (message or "")
 
 
+def xet_stall_window() -> float:
+    try:
+        value = float(os.environ.get("UNSLOTH_XET_STALL_TIMEOUT") or DEFAULT_STALL_TIMEOUT)
+    except ValueError:
+        return DEFAULT_STALL_TIMEOUT
+    return value if 0 < value < float("inf") else DEFAULT_STALL_TIMEOUT
+
+
+def xet_data_patience() -> float:
+    return max(xet_stall_window(), XET_DATA_PATIENCE)
+
+
 def xet_attempts() -> int:
-    """Xet workers a download may spend before HTTP (mirrors
-    ``unsloth_zoo.hf_xet_fallback.xet_attempts``): ``UNSLOTH_XET_ATTEMPTS``, default 2, clamped to 8;
-    junk or non-positive falls back to the default. ``1`` restores the straight-to-HTTP ladder."""
     raw = os.environ.get("UNSLOTH_XET_ATTEMPTS")
     if not raw:
         return DEFAULT_XET_ATTEMPTS
@@ -641,11 +612,11 @@ def xet_attempts() -> int:
 
 
 class _DegradedDownloadStallError(RuntimeError):
-    """Stub mirror so callers' ``except`` clauses resolve; never raised in degraded mode."""
+    """Stub so callers' except clauses resolve; never raised."""
 
 
 def _degraded_get_hf_download_state(*args: Any, **kwargs: Any) -> None:
-    return None  # unmeasurable -> the (absent) watchdog never fires
+    return None
 
 
 def _degraded_start_watchdog(
@@ -692,7 +663,6 @@ def _degraded_hf_hub_download_with_xet_fallback(
     cancel_event: "Optional[threading.Event]" = None,
     **_ignored: Any,
 ) -> str:
-    # Keep the cancellation contract: do not start or return a download once cancelled.
     if _degraded_cancelled(cancel_event):
         raise RuntimeError("Cancelled")
 
@@ -745,29 +715,26 @@ def _degraded_snapshot_download_with_xet_fallback(
     return path
 
 
-# Resolved lazily via PEP 562 so only these names trigger the heavy load; DownloadStallError identity matters for except clauses.
 _DEGRADED_ATTRS = {
     "DownloadStallError": _DegradedDownloadStallError,
     "get_hf_download_state": _degraded_get_hf_download_state,
 }
 
 
-# Nonzero while a loader sets UNSLOTH_ZOO_DISABLE_GPU_INIT; utf8_child_env strips it from children, since zoo injects triton and bitsandbytes stubs when set.
+# utf8_child_env strips the GPU-init flag from children while this is nonzero.
 _gpu_init_override_depth = 0
 
 
 def gpu_init_override_active() -> bool:
-    """Is a loader currently holding UNSLOTH_ZOO_DISABLE_GPU_INIT set for its own import?"""
     return _gpu_init_override_depth > 0
 
 
 def env_override_barrier() -> Any:
-    """Hold across a spawn so no loader is mid-override, since children inherit the live os.environ."""
+    """Hold across spawns: children inherit os.environ, maybe mid-override."""
     return _load_lock
 
 
 def _supported_kwargs(fn: Any, kwargs: "dict[str, Any]") -> "dict[str, Any]":
-    """Filters kwargs to fn's signature; uninspectable callables get them all unchanged."""
     import inspect
 
     try:
@@ -780,12 +747,12 @@ def _supported_kwargs(fn: Any, kwargs: "dict[str, Any]") -> "dict[str, Any]":
 
 
 def start_watchdog(**kwargs: Any) -> Any:
-    """Drops kwargs the zoo lacks: passing one raises TypeError into the except clause, so the watchdog never starts and stalled Xet is never retried over HTTP."""
+    """Drop unknown kwargs: a TypeError would stop the watchdog from starting."""
     impl = _shared.start_watchdog if _load_shared() else _degraded_start_watchdog
+    kwargs.setdefault("stall_timeout", xet_data_patience())
     return impl(**_supported_kwargs(impl, kwargs))
 
 
-# Annotation-only so ruff sees these in __all__ while PEP 562 still resolves them lazily.
 DownloadStallError: type
 get_hf_download_state: Any
 
@@ -798,7 +765,6 @@ def __getattr__(name: str) -> Any:
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-# Seam the public wrappers call and tests monkeypatch.
 def _shared_hf_hub_download_with_xet_fallback(*args: Any, **kwargs: Any) -> str:
     impl = (
         _shared.hf_hub_download_with_xet_fallback
@@ -829,6 +795,7 @@ __all__ = [
     "cached_xet_health",
     "is_data_phase_stall",
     "xet_attempts",
+    "xet_data_patience",
     "get_hf_download_state",
     "record_xet_outcome",
     "start_watchdog",
@@ -851,14 +818,15 @@ def _studio_prepare_for_http(
     repo_id: str,
     *,
     cache_dir: Optional[str] = None,
+    protect_recent_nonces: bool = False,
 ) -> None:
-    """Marker-aware purge before HTTP resume keeps .transport; a failure is logged, not fatal."""
     try:
         from hub.utils.download_registry import prepare_cache_for_transport
         prepare_cache_for_transport(
             repo_type,
             repo_id,
             "http",
+            protect_recent_nonces = protect_recent_nonces,
             root = Path(cache_dir) if cache_dir else None,
         )
     except Exception as exc:
@@ -870,6 +838,75 @@ def _studio_prepare_for_http(
         except ModuleNotFoundError as logger_exc:
             if logger_exc.name != "loggers":
                 raise
+
+
+class _DownloadCancellation:
+    def __init__(self, event: threading.Event):
+        self.event = event
+        self.worker = None
+        self.files = {}
+
+    def adopted(self, pid: int) -> None:
+        import psutil
+
+        self.worker = None
+        worker = psutil.Process(pid)
+        if worker.ppid() == os.getpid():
+            self.worker = worker
+
+    def wait(self, timeout: Optional[float] = None) -> bool:
+        return self.event.wait(timeout)
+
+    def is_set(self) -> bool:
+        if not self.event.is_set():
+            return False
+        worker = self.worker
+        proc_fds = os.path.isdir("/proc/self/fd")
+        if worker is None or not (proc_fds or sys.platform == "darwin"):
+            return True
+        try:
+            from hub.utils.hf_cache_state import partial_is_process_unique
+            if worker.is_running():
+                for handle in worker.open_files():
+                    path = Path(handle.path)
+                    if (
+                        not partial_is_process_unique(path.name)
+                        or getattr(handle, "mode", "w") == "r"
+                    ):
+                        continue
+                    # macOS has no fd path; the nonce name is private to the open writer.
+                    info = (
+                        os.stat(f"/proc/{worker.pid}/fd/{handle.fd}") if proc_fds else path.stat()
+                    )
+                    if worker.is_running() and info.st_ino:
+                        self.files[path] = (worker, info)
+        except Exception:
+            pass
+        return True
+
+    def cleanup(self, repo_type: str, repo_id: str, cache_dir: Optional[str]) -> None:
+        if not self.files:
+            return
+        try:
+            from hub.utils.hf_cache_state import (
+                blob_download_lock_held,
+                incomplete_blob_hash,
+                iter_destructive_repo_cache_dirs,
+            )
+            root = Path(cache_dir) if cache_dir else None
+            for entry in iter_destructive_repo_cache_dirs(repo_type, repo_id, root = root):
+                if entry.is_symlink() or (entry / "blobs").is_symlink():
+                    continue
+                for path, (worker, info) in self.files.items():
+                    if worker.is_running() or not path.parent.samefile(entry / "blobs"):
+                        continue
+                    blob = incomplete_blob_hash(path.name)
+                    if not blob or blob_download_lock_held(entry, blob):
+                        continue
+                    if os.path.samestat(info, path.lstat()):
+                        path.unlink()
+        except Exception:
+            pass
 
 
 def hf_hub_download_with_xet_fallback(
@@ -890,15 +927,13 @@ def hf_hub_download_with_xet_fallback(
     local_files_only: bool = False,
     gguf_header_delta: bool = False,
 ) -> str:
-    """local_files_only skips the fallback (an old zoo could drop it into a download); reuse_other_cache_root avoids re-downloads and 401s; gguf_header_delta opt-in."""
+    """local_files_only skips the fallback: an old zoo could start a download."""
     if cache_dir is None:
         from utils.hf_cache_settings import get_hf_cache_paths
         cache_dir = str(get_hf_cache_paths().hub_cache)
     if reuse_other_cache_root and not force_download and cache_dir is not None:
         try:
             from huggingface_hub import try_to_load_from_cache
-
-            # Only a str is a cached path; a miss is None and a known-absent file is a sentinel.
             here = try_to_load_from_cache(
                 repo_id, filename, repo_type = repo_type, revision = revision, cache_dir = cache_dir
             )
@@ -911,7 +946,7 @@ def hf_hub_download_with_xet_fallback(
         except Exception:  # noqa: BLE001 - a cache we cannot read just keeps the live root
             pass
     if local_files_only:
-        # Straight to huggingface_hub after the root switch so an offline caller reaches the import-time root; force_download is not forwarded, hub rejects the pair.
+        # force_download is not forwarded; the hub rejects it with local_files_only.
         from huggingface_hub import hf_hub_download
 
         if cancel_event is not None and cancel_event.is_set():
@@ -929,7 +964,7 @@ def hf_hub_download_with_xet_fallback(
             raise RuntimeError("Cancelled")
         return path
     if gguf_header_delta and str(filename).lower().endswith(".gguf"):
-        # A rebuilt file has the Hub's sha256, so it already is the newer blob a forced fetch wants.
+        # A rebuilt file has the Hub's sha256, so it satisfies a forced fetch too.
         try:
             from hub.utils.gguf_header_delta import prepare_media_gguf
             if prepare_media_gguf(
@@ -944,39 +979,52 @@ def hf_hub_download_with_xet_fallback(
                 force_download = False
         except Exception:  # noqa: BLE001 - an optimisation only: the normal download follows
             pass
-    # Omit rather than forward None: an older unsloth_zoo hands `interval` straight to Event.wait()
-    optional: dict[str, Any] = {}
-    if stall_timeout is not None:
-        optional["stall_timeout"] = stall_timeout
+    # Omit, not None: an older unsloth_zoo hands `interval` straight to Event.wait()
+    optional: dict[str, Any] = {
+        "stall_timeout": xet_data_patience() if stall_timeout is None else stall_timeout
+    }
     if interval is not None:
         optional["interval"] = interval
     from hub.utils.hf_tokens import call_with_anonymous_retry
+    from utils.process_lifetime import child_adopted
 
-    # The 401 comes on the metadata HEAD, before any byte is written.
-    return call_with_anonymous_retry(
-        lambda token: _shared_hf_hub_download_with_xet_fallback(
-            repo_id,
-            filename,
+    watch = _DownloadCancellation(cancel_event) if cancel_event is not None else None
+    scope = child_adopted.set(watch.adopted if watch else None)
+    try:
+        return call_with_anonymous_retry(
+            lambda token: _shared_hf_hub_download_with_xet_fallback(
+                repo_id,
+                filename,
+                token,
+                cancel_event = watch,
+                repo_type = repo_type,
+                revision = revision,
+                **optional,
+                grace_period = grace_period,
+                on_status = on_status,
+                force_download = force_download,
+                cache_dir = cache_dir,
+                prepare_for_http_fn = partial(
+                    _studio_prepare_for_http,
+                    cache_dir = cache_dir,
+                    protect_recent_nonces = True,
+                ),
+            ),
             token,
-            cancel_event = cancel_event,
-            repo_type = repo_type,
-            revision = revision,
-            **optional,
-            grace_period = grace_period,
-            on_status = on_status,
-            force_download = force_download,
-            cache_dir = cache_dir,
-            prepare_for_http_fn = partial(_studio_prepare_for_http, cache_dir = cache_dir),
-        ),
-        token,
-    )
+        )
+    except Exception:
+        if watch:
+            watch.cleanup(repo_type, repo_id, cache_dir)
+        raise
+    finally:
+        child_adopted.reset(scope)
 
 
 def snapshot_download_with_xet_fallback(repo_id: str, **kwargs: Any) -> str:
-    """Whole-repo download via the shared fallback with Unsloth's marker-aware HTTP-retry prep."""
     if kwargs.get("cache_dir") is None:
         from utils.hf_cache_settings import get_hf_cache_paths
         kwargs["cache_dir"] = str(get_hf_cache_paths().hub_cache)
+    kwargs.setdefault("stall_timeout", xet_data_patience())
     kwargs.setdefault(
         "prepare_for_http_fn",
         partial(_studio_prepare_for_http, cache_dir = kwargs["cache_dir"]),

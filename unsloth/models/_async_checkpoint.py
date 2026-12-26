@@ -8,6 +8,14 @@ import time
 
 import torch
 
+if __name__.startswith("unsloth."):
+    from unsloth._cgroup_path import cgroup_path_in_mount
+else:
+
+    def cgroup_path_in_mount(root, relative):
+        return relative
+
+
 __all__ = [
     "async_checkpoint_enabled",
     "install_async_checkpoint",
@@ -103,7 +111,7 @@ def _cgroup_headroom(proc_cgroup = "/proc/self/cgroup", root = "/sys/fs/cgroup")
             files = ("memory.limit_in_bytes", "memory.usage_in_bytes", "total_inactive_file")
         else:
             continue
-        path = parts[2].strip("/")
+        path = cgroup_path_in_mount(base, parts[2]).strip("/")
         while True:
             directory = os.path.join(base, path) if path else base
             limit = _read_int(os.path.join(directory, files[0]))
@@ -129,7 +137,9 @@ def _sharded(trainer):
         return True
     # Tensor / pipeline / expert parallel trainers replace these per instance.
     for name in ("_save_optimizer_and_scheduler", "save_model", "_save"):
-        if name in trainer.__dict__:
+        if name in trainer.__dict__ and trainer.__dict__[name] is not trainer.__dict__.get(
+            "_unsloth_layout_save"
+        ):
             return True
     model = getattr(trainer, "model", None)
     if not isinstance(model, torch.nn.Module):
@@ -396,8 +406,7 @@ def _rotate_up_to(trainer, deferral):
 
 
 def _quarantine(output_dir):
-    """get_last_checkpoint would resume from a folder without trainer_state.json; the new name
-    also keeps it out of checkpoint-* globs (save_total_limit rotation, Studio's checkpoint list)."""
+    """Rename an incomplete checkpoint folder so get_last_checkpoint and checkpoint-* globs skip it."""
     directory = os.path.normpath(os.fspath(output_dir))
     if not os.path.isdir(directory):
         return

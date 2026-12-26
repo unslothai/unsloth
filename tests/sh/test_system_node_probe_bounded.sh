@@ -1,7 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Hung probes and lingering children must not stall setup, with GNU timeout or the macOS watchdog.
 set -e
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
@@ -33,19 +32,16 @@ printf '%s\n' "$HELPER" > "$WORK/helper.sh"
 
 mkdir -p "$WORK/hang" "$WORK/stubborn" "$WORK/leak" "$WORK/good" "$WORK/notimeout" "$WORK/tools"
 printf '#!/bin/sh\nexec sleep %s\n' "$SLEEP_MARK" > "$WORK/hang/node"
-# Ignores TERM, so only the KILL after the grace period stops it (GNU timeout then exits 137).
 printf '#!/bin/sh\ntrap "" TERM\nsleep %s\n' "$SLEEP_MARK" > "$WORK/stubborn/node"
 printf '#!/bin/sh\n( sleep %s ) &\necho v24.0.0\n' "$SLEEP_MARK" > "$WORK/leak/node"
 printf '#!/bin/sh\necho v22.17.1\n' > "$WORK/good/node"
-# Stock macOS has no GNU timeout; a failing stand-in sends the probe down its watchdog branch.
+# A failing timeout stub forces the macOS watchdog branch.
 printf '#!/bin/sh\nexit 1\n' > "$WORK/notimeout/timeout"
 chmod +x "$WORK"/*/*
-# `type -P` resolves an external `true` rather than the builtin.
 for _t in bash sh mktemp head rm sleep ps cat timeout true; do
     _src=$(type -P "$_t") && ln -s "$_src" "$WORK/tools/$_t"
 done
 
-# probe <fake dir> <with|without timeout>: prints "<seconds> <version>|<output>"
 probe() {
     _p="$WORK/$1:$WORK/tools"
     [ "$2" = without ] && _p="$WORK/notimeout:$_p"

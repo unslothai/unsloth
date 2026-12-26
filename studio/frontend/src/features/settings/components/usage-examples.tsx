@@ -24,10 +24,10 @@ import {
 } from "@/features/chat";
 import { publicModelId } from "@/features/hub";
 import { isServedByLlamaCpp } from "@/features/model-picker";
+import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { useT } from "@/i18n";
 import type { TranslationKey } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
-import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { AiSpeechIcon, MessageCircleIcon } from "@/lib/hugeicons-derived";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
@@ -114,7 +114,6 @@ const VARIANTS: { id: Variant; labelKey: TranslationKey }[] = [
   { id: "advanced", labelKey: "settings.apiKeys.requestAdvanced" },
 ];
 
-// guards a restored pick against a snippet type dropped in a later release.
 const EXAMPLE_TYPE_IDS = new Set<string>([
   "curl",
   "python",
@@ -166,8 +165,7 @@ const ADV = {
   max_tokens: 1024,
 } as const;
 
-// Fallback until the backend's installed-CLI check resolves. Mirrors CODING_AGENTS in
-// studio/backend/utils/coding_agents.py.
+// Mirrors CODING_AGENTS in studio/backend/utils/coding_agents.py.
 const DEFAULT_AGENTS = [
   "claude",
   "codex",
@@ -199,7 +197,7 @@ function bodyExtraLines(variant: Variant, indent: string): string[] {
   if (variant !== "plain") {
     lines.push(`${indent}"enable_tools": true,`);
     lines.push(`${indent}"enabled_tools": [${toolsJson}],`);
-    // The permission gate only asks over X-Unsloth-Events frames these snippets do not take.
+    // These snippets can't answer the permission gate's prompts.
     lines.push(`${indent}"permission_mode": "off",`);
   }
   return lines;
@@ -331,7 +329,7 @@ function javascriptSnippet(
     options.push(`  max_tokens: ${ADV.max_tokens},`);
   }
 
-  // The JS SDK forwards unknown options into the body (Python needs extra_body).
+  // The JS SDK forwards unknown options into the body; Python needs extra_body.
   if (variant === "advanced") {
     options.push(`  top_k: ${ADV.top_k},`);
     options.push(`  min_p: ${ADV.min_p},`);
@@ -390,14 +388,10 @@ function buildSnippets(
 
 const KEY_PLACEHOLDER = "sk-unsloth-YOUR_KEY";
 const MODEL_PLACEHOLDER = "YOUR_MODEL";
-// OpenAI SDKs require an api_key value even for keyless access.
 const KEYLESS_KEY_PLACEHOLDER = "not-needed";
-// retry while /v1 has no model because downloads and loads do not update the store.
 const CATALOG_RETRY_MS = 15000;
-// keep polling after a model appears because idle unloads do not update the store.
 const CATALOG_IDLE_MS = 60000;
 
-/** The Secure HTTPS switch, shared by every example card on the tab. */
 export function useApiTunnelPref(): [boolean, (next: boolean) => void] {
   const useTunnel = useSyncExternalStore(
     subscribeUseTunnelPref,
@@ -407,7 +401,7 @@ export function useApiTunnelPref(): [boolean, (next: boolean) => void] {
   return [useTunnel, writeUseTunnelPref];
 }
 
-// match the backend path heuristic because /v1 never advertises on-disk checkpoints.
+// Mirrors the backend: /v1 never advertises on-disk checkpoints.
 function looksLikePath(id: string): boolean {
   return (
     id.startsWith("/") ||
@@ -419,11 +413,10 @@ function looksLikePath(id: string): boolean {
   );
 }
 
-// return only model ids that /v1 can resolve, or null when none are available.
 function useExampleModelName(keylessOnly: boolean): string | null {
   const checkpoint = useChatRuntimeStore((s) => s.params.checkpoint);
   const ggufVariant = useChatRuntimeStore((s) => s.activeGgufVariant);
-  // null until /v1/models answers: "not asked" must not read as "holds nothing".
+  // null until /v1/models answers: not asked is not the same as empty.
   const [catalog, setCatalog] = useState<OpenAIModel[] | null>(null);
   const [autoSwitch, setAutoSwitch] = useState(false);
   const usableCheckpoint =
@@ -437,7 +430,7 @@ function useExampleModelName(keylessOnly: boolean): string | null {
     let timeoutId: number | null = null;
 
     const update = () => {
-      // null on failure: a transient error is no evidence the server holds nothing.
+      // null on failure: an error is no evidence the server holds nothing.
       void Promise.all([
         listOpenAIModels().catch(() => null),
         loadOpenAIAutoSwitchSettings()
@@ -481,10 +474,9 @@ function useExampleModelName(keylessOnly: boolean): string | null {
         ? `${pick.id}:${pick.quant}`
         : pick.id;
     };
-    // The store keeps a checkpoint across unload and delete, so require the catalog to list it.
+    // The store keeps a checkpoint after unload/delete; check the catalog.
     const sameBase =
       catalog?.filter((m) => sameBaseModelId(m.id, checkpoint ?? "")) ?? [];
-    // Two loaded quants of the repo: the selected one, not the first listed.
     const entry =
       sameBase.find(
         (m) =>
@@ -512,7 +504,7 @@ function useExampleModelName(keylessOnly: boolean): string | null {
   ]);
 }
 
-// Only safe in the desktop app; a browser loopback URL may be a port forward.
+// Desktop only: a browser loopback URL may be a port forward.
 function canUseLocalAgentDetection(base: string): boolean {
   if (!isTauri) return false;
   try {
@@ -539,16 +531,14 @@ export function UsageExamples({
   agentsExtra?: ReactNode;
   useTunnel: boolean;
   onUseTunnelChange: (next: boolean) => void;
-  /** which routes keyless api access serves, so a placeholder is only used where it works */
   keylessScope?: KeylessApiAccessScope;
   keylessTools?: boolean;
-  /** public tunnels and Colab never accept the dummy bearer */
   keylessExposure?: KeylessApiAccessExposure | null;
 }) {
   const t = useT();
   const isOwner = useIsAccountOwner();
   const scrollTarget = useSettingsDialogStore((s) => s.scrollTarget);
-  // Refs, not ids: the API page can mount a second copy, and an id lookup found that one.
+  // Refs, not ids: the API page can mount a second copy.
   const agentsRef = useRef<HTMLDivElement | null>(null);
   const mcpRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
@@ -583,7 +573,6 @@ export function UsageExamples({
     (s) => s.setApiExampleAgent,
   );
   const setAgentsTabAgent = useSettingsPanelPrefsStore((s) => s.setAgentsAgent);
-  // read once: these seed the controls, which write back through the handlers.
   const [storedPrefs] = useState(() => useSettingsPanelPrefsStore.getState());
   const [lang, setLang] = useState<ExampleType>(
     storedPrefs.apiExampleLang &&
@@ -591,22 +580,20 @@ export function UsageExamples({
       ? (storedPrefs.apiExampleLang as ExampleType)
       : "curl",
   );
-  const [copiedUrl, setCopiedUrl] = useState(false);
-  const [copiedAgent, setCopiedAgent] = useState(false);
+  const { copied: copiedUrl, copy: copyUrl } = useCopyFeedback(1800);
+  const { copied: copiedAgent, copy: copyAgent } = useCopyFeedback(1800);
   const [agent, setAgent] = useState<string>(
     storedPrefs.apiExampleAgent ?? DEFAULT_AGENT,
   );
   const [availableAgents, setAvailableAgents] =
     useState<string[]>(DEFAULT_AGENTS);
   const [detectedAgents, setDetectedAgents] = useState<string[]>([]);
-  // set on answer, so a restored agent never validates against the defaults.
   const [agentsLoaded, setAgentsLoaded] = useState(false);
-  // Guards the detection effect from clobbering a pick the user made first.
   const agentPickedByUserRef = useRef(storedPrefs.apiExampleAgent != null);
-  // A manual pick is kept only until the model's GGUF-ness changes under it.
+  // A manual pick is kept only until the model's GGUF-ness changes.
   const clickedUnderGgufRef = useRef<boolean | null>(null);
   const origin = typeof window !== "undefined" ? window.location.origin : "";
-  // server_url is the bind address, which an SSH forward or reverse proxy does not expose.
+  // server_url is the bind address, which an SSH forward or proxy does not expose.
   const base =
     useTunnel && cloudflareUrl
       ? cloudflareUrl
@@ -616,16 +603,13 @@ export function UsageExamples({
   const [os, setOs] = useExampleOs(base);
   const localAgentDetection = canUseLocalAgentDetection(base);
   const loopbackBind = isLoopbackUrl(serverUrl);
-  // isServedByLlamaCpp owns which store fields count; a context length is not among them,
-  // since MLX reports one too.
+  // MLX reports a context length too, so it cannot signal llama.cpp.
   const activeGgufVariant = useChatRuntimeStore((s) => s.activeGgufVariant);
   const activeNativePathToken = useChatRuntimeStore(
     (s) => s.activeNativePathToken,
   );
   const loadedIsGguf = useChatRuntimeStore((s) => s.loadedIsGguf);
   const loadedIsMlx = useChatRuntimeStore((s) => s.loadedIsMlx);
-  // null when these fields do not describe the model the snippet names (before status, or under an
-  // external selection).
   const activeCheckpoint = useChatRuntimeStore((s) => s.params.checkpoint);
   const storeIsGguf: boolean | null =
     !activeCheckpoint || isExternalModelId(activeCheckpoint)
@@ -638,18 +622,15 @@ export function UsageExamples({
           checkpoint: activeCheckpoint,
         });
 
-  // Off the chat and hub pages the store never answers, so the server must; JSON because each part
-  // can be a path or a repo id.
   const storeModelKey = JSON.stringify([
     activeCheckpoint,
     activeGgufVariant,
     activeNativePathToken,
   ]);
-  // Above the derivation that checks the verdict against this model.
   const keylessBase =
     !(useTunnel && cloudflareUrl) &&
     keylessBaseEligible(base, keylessScope, keylessExposure);
-  // Only the inference scope pins a keyless caller to the loaded model; full can switch.
+  // Only the inference scope pins a keyless caller to the loaded model.
   const model = useExampleModelName(
     keylessBase && !apiKey && keylessScope === "inference",
   );
@@ -659,7 +640,7 @@ export function UsageExamples({
     resident: string | null;
     isGguf: boolean | null;
   } | null>(null);
-  // useChatModelRuntime never polls, so only this notices a swap while the tab stays focused.
+  // Only this poll notices a model swap while the tab stays focused.
   useEffect(() => {
     let cancelled = false;
     let timeoutId: number | null = null;
@@ -668,7 +649,6 @@ export function UsageExamples({
       void getInferenceStatus()
         .then((status) => {
           if (cancelled) return false;
-          // Both unknown, as the CLI gate reads them: no field, or is_gguf False with no model.
           const resident =
             status.active_model ?? status.model_identifier ?? null;
           const answer = statusGgufVerdict(
@@ -680,7 +660,6 @@ export function UsageExamples({
           return answer !== null;
         })
         .catch(() => {
-          // Keep the last answer: a failed probe is no evidence about the model.
           return false;
         })
         .then((resolved) => {
@@ -699,8 +678,7 @@ export function UsageExamples({
     };
   }, [storeModelKey]);
 
-  // status reports active_model_name raw while /v1/models uses public_model_id(), so collapse it
-  // the same way or a path-loaded model never matches.
+  // Collapse status names like public_model_id(), or path-loaded models never match.
   const isGguf: boolean | null = compatibilityFromSources(
     storeIsGguf,
     statusAnswer !== null && statusAnswer.key === storeModelKey
@@ -719,14 +697,10 @@ export function UsageExamples({
     void fetchDeviceType({ force: true });
   }, []);
 
-  // Fetch only; the auto-pick is derived below so it also reacts to model changes.
   useEffect(() => {
-    // Browser loopback URLs can be port forwards, so only the desktop app uses PATH checks.
     if (!localAgentDetection) {
       setDetectedAgents([]);
-      // An auto-pick was only verified against the backend PATH; never touch a manual pick.
       if (!agentPickedByUserRef.current) {
-        // The effect below corrects this; isGguf here would be a stale closure.
         setAgent(DEFAULT_AGENT);
       }
       return;
@@ -750,7 +724,6 @@ export function UsageExamples({
     };
   }, [localAgentDetection]);
 
-  // Drop a restored preference this build no longer offers or that cannot run the model.
   useEffect(() => {
     if (!agentPickedByUserRef.current) return;
     if (isGguf === null) return;
@@ -776,7 +749,7 @@ export function UsageExamples({
     setStoredAgent,
   ]);
 
-  // Gate on detection having answered: an empty list is a valid answer.
+  // An empty detected list is a valid answer, so gate on agentsLoaded.
   useEffect(() => {
     if (agentPickedByUserRef.current) return;
     if (isGguf === null) return;
@@ -799,23 +772,18 @@ export function UsageExamples({
     localAgentDetection,
   ]);
 
-  // The SDK dummy key is printed only for a transport the backend can admit.
   const key =
     apiKey || (keylessBase ? KEYLESS_KEY_PLACEHOLDER : KEY_PLACEHOLDER);
-  // a keyless caller gets no tools until the admin grants them
   const toolsKey =
     apiKey ||
     (keylessBase && keylessTools ? KEYLESS_KEY_PLACEHOLDER : KEY_PLACEHOLDER);
   const agentKey =
     apiKey || (keylessBase ? KEYLESS_KEY_PLACEHOLDER : KEY_PLACEHOLDER);
 
-  // Null model: nothing is servable yet, so the example names a placeholder (and the note
-  // above it says so) rather than vanishing, which left the pickers looking dead.
   const snippets = useMemo(
     () => buildSnippets(base, key, toolsKey, model ?? MODEL_PLACEHOLDER, os),
     [base, key, toolsKey, model, os],
   );
-  // Target the server the panel shows, not the :8888 default.
   const agentCommand = useMemo(
     () => buildAgentCommand(base, agentKey, os, agent),
     [base, agentKey, os, agent],
@@ -828,20 +796,6 @@ export function UsageExamples({
     : JAVASCRIPT_TYPES.has(lang)
       ? "javascript"
       : "python";
-
-  const handleCopyUrl = async () => {
-    if (cloudflareUrl && (await copyToClipboard(cloudflareUrl))) {
-      setCopiedUrl(true);
-      setTimeout(() => setCopiedUrl(false), 1800);
-    }
-  };
-
-  const handleCopyAgent = async () => {
-    if (await copyToClipboard(agentCommand)) {
-      setCopiedAgent(true);
-      setTimeout(() => setCopiedAgent(false), 1800);
-    }
-  };
 
   const [language, variant] = exampleParts(lang);
   const pickExample = (next: ExampleType) => {
@@ -860,7 +814,6 @@ export function UsageExamples({
               {t("settings.apiKeys.usageExamples")}
             </h2>
           ) : null}
-          {/* No model-auto-switch row: ModelAutoSwitchSection renders that setting just below. */}
           {cloudflareUrl ? (
             <div className="flex min-w-0 items-center justify-between gap-2 rounded-full border border-border px-4 py-2">
               <div className="flex shrink-0 items-center gap-1.5">
@@ -872,19 +825,14 @@ export function UsageExamples({
                 />
                 <span className="text-ui-11 font-medium text-foreground">
                   {t("settings.apiKeys.secureHttps")}
-                  {/* Only for a network bind not launched with --secure: its raw port stays
-                      reachable. A loopback bind (the default, and Desktop) exposes nothing. */}
                   {secure || loopbackBind ? null : (
                     <Tooltip>
                       <TooltipTrigger asChild={true}>
-                        {/* Inline on the baseline, like a glyph after the label. */}
                         <button
                           type="button"
                           className="ml-1.5 inline-flex align-baseline rounded-full text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                           aria-label={t("settings.apiKeys.secureHttpsHint")}
                         >
-                          {/* Follows the UI font size, like the SettingsRow hint
-                              this matches. */}
                           <HugeiconsIcon
                             icon={InformationCircleIcon}
                             className="size-[var(--ui-icon-size-hint)]"
@@ -900,7 +848,7 @@ export function UsageExamples({
               </div>
               <button
                 type="button"
-                onClick={handleCopyUrl}
+                onClick={() => void copyUrl(cloudflareUrl)}
                 className={cn(
                   "flex min-w-0 items-center gap-1 rounded-full px-1.5 py-1 text-ui-11 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
                   !useTunnel && "opacity-50",
@@ -963,7 +911,6 @@ export function UsageExamples({
                 {t("settings.tabs.agents")}
               </h2>
             )}
-            {/* Agents is an owner-only tab, so others get the docs. The tab reads this pref on mount. */}
             {isOwner ? (
               <button
                 type="button"
@@ -1052,7 +999,7 @@ export function UsageExamples({
             </code>
             <button
               type="button"
-              onClick={handleCopyAgent}
+              onClick={() => void copyAgent(agentCommand)}
               className="absolute top-1.5 right-2 flex size-6 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
               aria-label={t("settings.apiKeys.copySnippet")}
             >

@@ -395,8 +395,7 @@ _REPLAYS = {
 
 @pytest.mark.parametrize("policy", sorted(_REPLAYS))
 def test_replaying_a_saved_cut_is_not_reported(policy):
-    # The full history is over budget on every request after the first compaction; replaying the cut it
-    # already made evicts nothing new, so "Compacting context..." must not flash on each later turn.
+    # Replaying a saved cut evicts nothing new, so compaction must not be reported.
     reports = []
     fitted, info = _fit(
         _compacted_chat(100), lambda: reports.append(True), sticky_dropped = 4, **_REPLAYS[policy]
@@ -416,8 +415,7 @@ def test_a_replay_that_no_longer_fits_is_reported(policy):
 
 
 def test_a_new_checkpoint_past_a_saved_cut_is_reported(monkeypatch):
-    # No system message, so the checkpoint block adds one, and a block the template prices at nothing leaves the
-    # reset's own count under budget: only the eviction decision itself shows that a new epoch started.
+    # A block priced at zero leaves the count under budget.
     from core.inference import llama_cpp
 
     monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: False)

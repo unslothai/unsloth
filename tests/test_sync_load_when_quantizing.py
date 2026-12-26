@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""sync_load_when_quantizing, extracted with ast so nothing imports CUDA. No GPU needed."""
+"""Extracted with ast so nothing imports CUDA."""
 
 import ast
 import contextlib
@@ -10,6 +10,7 @@ import sys
 import types
 
 import pytest
+import torch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "_shared"))
 from transformers5_loading import require_core_model_loading  # noqa: E402
@@ -29,14 +30,17 @@ def _load_helper():
     keep = [
         node
         for node in tree.body
-        if (isinstance(node, ast.FunctionDef) and node.name == "sync_load_when_quantizing")
+        if (
+            isinstance(node, ast.FunctionDef)
+            and node.name in ("sync_load_when_quantizing", "keep_compile_settings")
+        )
         or (
             isinstance(node, ast.Assign)
             and any(getattr(t, "id", None) == "_ASYNC_LOAD_ENV" for t in node.targets)
         )
     ]
-    assert len(keep) == 2
-    namespace = {"contextlib": contextlib, "os": os}
+    assert len(keep) == 3
+    namespace = {"contextlib": contextlib, "os": os, "torch": torch}
     exec(compile(ast.Module(body = keep, type_ignores = []), "loader_utils", "exec"), namespace)
     return namespace["sync_load_when_quantizing"]
 
@@ -86,7 +90,6 @@ def test_a_caller_setting_wins(monkeypatch):
 
 
 def _calls_inside_sync_load(src, callee):
-    """Each `<callee>.from_pretrained(...)` call, paired with whether a `with` around it uses the helper."""
     tree = ast.parse(src)
     parents = {}
     for node in ast.walk(tree):
@@ -132,7 +135,7 @@ def test_every_on_the_fly_quantizing_load_runs_inside_the_helper(module, callee)
 
 
 def test_transformers_reads_the_variable_where_it_picks_the_loader():
-    # Pins the contract the helper leans on: the variable is what turns the thread pool off.
+    # The helper relies on this variable turning the thread pool off.
     core = require_core_model_loading()
     import inspect
 

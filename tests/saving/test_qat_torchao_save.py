@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""save_pretrained_torchao on QAT models (unslothai/unsloth#4980), CPU only."""
+"""See unslothai/unsloth#4980."""
 
 from __future__ import annotations
 
@@ -97,7 +97,6 @@ def test_peft_qat_config_uses_merged_module_names():
     qat_config = _int8_qat_config()
     config = _merged_torchao_config_for_peft_qat(_peft_qat_model(qat_config))
     assert config.quant_type is qat_config.base_config_and_filter_fns[0][0]
-    # Everything the QAT filter left alone, named as in the merged checkpoint.
     assert sorted(config.modules_to_not_convert) == ["embed_tokens", "layers.0.small"]
 
 
@@ -122,7 +121,6 @@ def test_peft_qat_multi_config_uses_merged_module_names(modules_to_save):
 
 
 def test_peft_qat_default_config_keys_every_linear_weight():
-    # int8-int4 shape: an Embedding entry plus a default for Linears.
     from torchao.quantization import IntxWeightOnlyConfig
     from torchao.quantization.granularity import PerAxis
 
@@ -152,7 +150,6 @@ def test_peft_qat_default_config_keys_every_linear_weight():
 
 
 def test_qat_model_accepts_torchao_config(monkeypatch, tmp_path):
-    # The QAT notebook passes torchao_config = Int4WeightOnlyConfig() to a QAT model.
     seen = {}
     monkeypatch.setattr(
         save_mod, "_unsloth_save_torchao_with_given_config", lambda **kw: seen.update(kw)
@@ -185,7 +182,6 @@ def test_peft_qat_save_reloads_with_merged_names(monkeypatch, tmp_path):
     config = seen["torchao_config"]
     assert config.quant_type is qat_config.base_config_and_filter_fns[0][0]
     assert sorted(config.modules_to_not_convert) == ["embed_tokens", "layers.0.small"]
-    # The merge reads 16-bit base layers: nothing fake-quantized or already quantized is left.
     for module in peft_model.modules():
         assert not hasattr(module, "weight_fake_quantizer")
         assert not _is_quantized(getattr(module, "weight", None))
@@ -214,7 +210,7 @@ def test_int8_int4_lora_rank_below_group_size():
     _prepare_model_for_qat(peft_model, "int8-int4")
     block = peft_model.base_model.model.layers[0]
     assert hasattr(block.q_proj.base_layer, "weight_fake_quantizer")
-    # Only the frozen base weight is fake-quantized (torchtune QATLoRALinear); adapters merge before quantization.
+    # Only the frozen base weight is fake-quantized (torchtune QATLoRALinear).
     assert not hasattr(block.q_proj.lora_A["default"], "weight_fake_quantizer")
     assert not hasattr(block.q_proj.lora_B["default"], "weight_fake_quantizer")
     lm_head = peft_model.base_model.model.lm_head
@@ -321,7 +317,7 @@ def test_phone_deployment_config_only_where_it_applies(monkeypatch, tmp_path, ca
     model._torchao_config = _int8_qat_config()
     model._torchao_config.qat_scheme = "int8-int4"
     if case != "custom_recipe":
-        # A recipe Unsloth built from the scheme name; a custom TorchAOConfig keeps only the label.
+        # Marks an Unsloth-built scheme recipe; a custom TorchAOConfig keeps only the label.
         model._torchao_config._unsloth_builtin_recipe = True
     if case == "gemma3":
         model.config.model_type = "gemma3_text"
@@ -343,7 +339,7 @@ class _TokenizerStub:
 
 
 def test_full_finetune_qat_save_reloads_quantized(tmp_path):
-    # Full finetuning converts in place; transformers 5 refused the torchao subclasses without an hf_quantizer.
+    # transformers 5 refused the converted torchao subclasses without an hf_quantizer.
     from transformers import AutoModelForCausalLM, LlamaConfig
 
     config = LlamaConfig(
@@ -376,3 +372,74 @@ def test_full_finetune_qat_save_reloads_quantized(tmp_path):
         else:
             assert torch.equal(after, before), name
     assert n_quantized == 8
+
+
+@pytest.mark.parametrize("model_cls", ["qwen2", "llama"])
+@pytest.mark.parametrize("scheme", ["int8", "cactus"])
+def test_full_finetune_qat_save_reloads_tied_embeddings(tmp_path, model_cls, scheme):
+    from transformers import AutoModelForCausalLM, LlamaConfig, Qwen2Config
+
+    if model_cls == "qwen2":
+        config = Qwen2Config(
+            vocab_size = 64,
+            hidden_size = 128,
+            intermediate_size = 256,
+            num_hidden_layers = 1,
+            num_attention_heads = 2,
+            num_key_value_heads = 2,
+            tie_word_embeddings = True,
+        )
+    else:
+        config = LlamaConfig(
+            vocab_size = 64,
+            hidden_size = 128,
+            intermediate_size = 256,
+            num_hidden_layers = 1,
+            num_attention_heads = 2,
+            num_key_value_heads = 1,
+            tie_word_embeddings = True,
+        )
+    torch.manual_seed(0)
+    model = AutoModelForCausalLM.from_config(config).to(torch.bfloat16)
+    assert model.get_input_embeddings().weight is model.get_output_embeddings().weight
+    model = _prepare_model_for_qat(model, scheme)
+    save_mod._unsloth_save_torchao_with_attached_config(model, str(tmp_path), _TokenizerStub())
+    assert model.config.tie_word_embeddings is False
+    assert getattr(model, "hf_quantizer", None) is None
+
+    reloaded = AutoModelForCausalLM.from_pretrained(str(tmp_path), dtype = torch.bfloat16)
+    assert reloaded.config.tie_word_embeddings is False
+    assert reloaded.config.quantization_config is not None
+    assert _is_quantized(reloaded.get_output_embeddings().weight)
+    assert not _is_quantized(reloaded.get_input_embeddings().weight)
+    assert torch.equal(reloaded.get_input_embeddings().weight, model.get_input_embeddings().weight)
+    assert torch.equal(
+        reloaded.get_output_embeddings().weight.dequantize(),
+        model.get_output_embeddings().weight.dequantize(),
+    )
+    x = torch.tensor([[1, 2, 3]])
+    model.eval()
+    reloaded.eval()
+    with torch.no_grad():
+        torch.testing.assert_close(reloaded(x).logits, model(x).logits, rtol = 1e-2, atol = 1e-2)
+
+
+def test_untie_config_embeddings_and_fsdp2_restore():
+    from types import SimpleNamespace
+    from unsloth.models._utils import _untie_config_embeddings
+    from unsloth.models.fsdp2_save import _module_tree_kept
+
+    class _NestedModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.config = SimpleNamespace(
+                tie_word_embeddings = False,
+                text_config = SimpleNamespace(tie_word_embeddings = True),
+            )
+
+    m = _NestedModel()
+    with _module_tree_kept(m):
+        assert _untie_config_embeddings(m.config) is True
+        assert m.config.text_config.tie_word_embeddings is False
+    assert m.config.text_config.tie_word_embeddings is True
+    assert m.config.tie_word_embeddings is False

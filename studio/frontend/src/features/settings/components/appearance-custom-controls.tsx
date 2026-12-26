@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { resetChatBackground, useBackgroundStore } from "@/features/chat-background";
+import {
+  resetChatBackground,
+  useBackgroundStore,
+  useMaterialStore,
+} from "@/features/chat-background";
 import { Button } from "@/components/ui/button";
+import { SettingsResetButton } from "./settings-reset-button";
 import {
   Command,
   CommandEmpty,
@@ -25,7 +30,11 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
-import { useChatPreferencesStore } from "@/features/chat";
+import {
+  COMPOSER_POSITION_DEFAULT,
+  isDefaultComposerPosition,
+  useChatPreferencesStore,
+} from "@/features/chat";
 import { Switch } from "@/components/ui/switch";
 import { useSliderDraft } from "@/hooks/use-slider-draft";
 import { NumericValueInput } from "@/features/model-picker/components/numeric-value-input";
@@ -38,6 +47,7 @@ import {
   Upload01Icon,
 } from "@hugeicons/core-free-icons";
 import { Folder01Icon } from "@/lib/folder-icons";
+import { onceOnDoubleClick } from "@/lib/repeated-click";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { motion, useReducedMotionConfig } from "motion/react";
 import {
@@ -55,7 +65,6 @@ import {
   type ReduceMotionSetting,
   type SentAttachmentsSetting,
   UI_FONT_SIZE_RANGE,
-  isDefaultCustomization,
   useAppearanceCustomStore,
 } from "../stores/appearance-custom-store";
 import {
@@ -68,6 +77,12 @@ import {
   usePalette,
   useTheme,
 } from "../stores/theme-store";
+import {
+  isDefaultLook,
+  rememberLook,
+  resetLook,
+} from "../appearance-theme/snapshot";
+import { forcePending } from "../lib/client-prefs-pending";
 import { COLOR_THEMES } from "../lib/color-themes";
 import {
   GLASS_ELEMENT_OUTLINE,
@@ -406,7 +421,9 @@ function FontSelect({
                       onPointerDown={(e) => e.stopPropagation()}
                       onClick={(e) => {
                         e.stopPropagation();
-                        removeImportedFont(font.name);
+                        onceOnDoubleClick(() => removeImportedFont(font.name))(
+                          e,
+                        );
                       }}
                       className="ml-auto rounded-full p-0.5 text-muted-foreground transition-colors hover:text-foreground"
                     >
@@ -1000,19 +1017,22 @@ export function ElementOutlineSliderRow() {
   const themeOutline = useThemeElementOutline(outline === null);
   const value = outline ?? themeOutline ?? GLASS_ELEMENT_OUTLINE[resolved];
   const set = (next: number) => patch({ elementOutline: next });
+  const { draft, sliderProps } = useSliderDraft(value, set, undefined, {
+    preview: true,
+    stored: outline,
+  });
   const label = t("settings.appearance.custom.elementOutline.label");
   return (
     <div className="flex w-64 items-center gap-3">
       <Slider
-        value={[value]}
+        {...sliderProps}
         min={0}
         max={100}
         step={1}
-        onValueChange={(values: number[]) => set(values[0])}
         aria-label={label}
       />
       <NumericValueInput
-        value={value}
+        value={draft ?? value}
         min={0}
         max={100}
         step={1}
@@ -1033,18 +1053,21 @@ export function ComposerOutlineSliderRow() {
   const patch = useAppearanceCustomStore((s) => s.patch);
   const value = outline ?? backgroundOutline ?? 0;
   const set = (next: number) => patch({ composerOutline: next });
+  const { draft, sliderProps } = useSliderDraft(value, set, undefined, {
+    preview: true,
+    stored: outline,
+  });
   return (
     <div className="flex w-64 items-center gap-3">
       <Slider
-        value={[value]}
+        {...sliderProps}
         min={0}
         max={100}
         step={1}
-        onValueChange={(values: number[]) => set(values[0])}
         aria-label={t("chatBackground.outline")}
       />
       <NumericValueInput
-        value={value}
+        value={draft ?? value}
         min={0}
         max={100}
         step={1}
@@ -1159,28 +1182,61 @@ export function ReduceMotionSegmented() {
 export function ResetCustomizationButton() {
   const t = useT();
   const customization = useAppearanceCustomStore((s) => s.customization);
-  const resetAll = useAppearanceCustomStore((s) => s.resetAll);
+  const { palette } = usePalette();
+  const material = useMaterialStore((s) => s.material);
   const interfaceScale = useInterfaceScaleStore((s) => s.scale);
+  const setInterfaceScale = useInterfaceScaleStore((s) => s.setScale);
   const resetInterfaceScale = useInterfaceScaleStore((s) => s.reset);
+  const composerPosition = useChatPreferencesStore(
+    (s) => s.newChatComposerPosition,
+  );
+  const setComposerPosition = useChatPreferencesStore(
+    (s) => s.setNewChatComposerPosition,
+  );
   const background = useBackgroundStore((s) => s.value);
   const pristine =
     background === null &&
-    isDefaultCustomization(customization) &&
+    isDefaultLook({ palette, customization, glass: { material } }) &&
+    isDefaultComposerPosition(composerPosition) &&
     interfaceScale === INTERFACE_SCALE_RANGE.default;
+  const reset = async () => {
+    const { before, restore } = await rememberLook();
+    const clearing = resetChatBackground();
+    resetLook();
+    // The account can hold other values than this window shows.
+    forcePending("scale", ["scale"], resetInterfaceScale);
+    forcePending("chat", ["newChatComposerPosition"], () =>
+      setComposerPosition(COMPOSER_POSITION_DEFAULT),
+    );
+    await clearing;
+    const imageKept =
+      before.background !== null &&
+      useBackgroundStore.getState().value?.blob === before.background.blob;
+    const action = {
+      label: t("settings.appearance.themeFile.undo"),
+      onClick: () => {
+        setInterfaceScale(interfaceScale);
+        setComposerPosition(composerPosition);
+        // With no image before, one added since the reset stays.
+        void restore(before, before.background !== null && !imageKept).then(
+          (ok) =>
+            ok
+              ? toast(t("settings.appearance.themeFile.undone"))
+              : toast.warning(
+                  t("settings.appearance.themeFile.undoneWithoutBackground"),
+                ),
+        );
+      },
+    };
+    if (imageKept) toast.error(t("chatBackground.storageError"), { action });
+    else toast.success(t("settings.appearance.custom.resetDone"), { action });
+  };
   return (
-    <Button
-      type="button"
-      variant="outline"
-      size="sm"
-      disabled={pristine}
-      onClick={() => {
-        void resetChatBackground();
-        resetAll();
-        resetInterfaceScale();
-      }}
-    >
-      {t("settings.appearance.custom.resetAll")}
-    </Button>
+    <SettingsResetButton
+      pristine={pristine}
+      label={t("settings.appearance.custom.resetAll")}
+      onReset={() => void reset()}
+    />
   );
 }
 

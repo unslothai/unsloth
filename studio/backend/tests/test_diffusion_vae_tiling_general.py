@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Stock tiles below the floor (tiles >= 32 latents, overlaps >= 16) go wide and edge-aligned."""
-
 from __future__ import annotations
 
 import ast
@@ -33,7 +31,6 @@ def _need(name):
 
 
 def _qwen_image():
-    """Qwen-Image / Qwen-Image-Edit / Krea-2's VAE class, 8x: stock 32-latent tiles with 8-latent blends."""
     torch.manual_seed(0)
     return _need("AutoencoderKLQwenImage")(
         base_dim = 8,
@@ -65,7 +62,6 @@ def _qwen_image_21():
 
 
 def _kl(sample_size = 1024, cls = "AutoencoderKL"):
-    """FLUX.1 / Z-Image / HiDream / Lumina / SDXL (AutoencoderKL) or FLUX.2 / Ideogram 4 (AutoencoderKLFlux2), 8x."""
     torch.manual_seed(0)
     return _need(cls)(
         in_channels = 3,
@@ -81,7 +77,6 @@ def _kl(sample_size = 1024, cls = "AutoencoderKL"):
 
 
 def _hunyuan_image():
-    """HunyuanImage-2.1's VAE, 32x: stock 12-latent (384 px) tiles with 3-latent blends."""
     torch.manual_seed(0)
     return _need("AutoencoderKLHunyuanImage")(
         in_channels = 3,
@@ -159,7 +154,6 @@ def test_wide_tiles_are_full_and_edge_aligned_for_every_floor(tile, overlap, len
 
 
 def _line_error(x, ref):
-    """Worst full-height column / full-width row mean |x - ref|: what a seam line looks like."""
     d = (x - ref).abs().mean(1)[0]
     if d.dim() == 3:
         d = d[0]
@@ -179,7 +173,6 @@ def _decode_three_ways(vae, z):
 
 @pytest.mark.parametrize("latents", [40, 64])
 def test_qwen_image_tiled_decode_has_no_seam_lines(latents):
-    """Fails before this change: the Qwen-Image VAE kept diffusers' 32-latent tiles with 8-latent blends."""
     vae = _qwen_image()
     z = torch.randn(1, 4, 1, latents, latents, generator = torch.Generator().manual_seed(1))
     untiled, stock, wide = _decode_three_ways(vae, z)
@@ -190,7 +183,6 @@ def test_qwen_image_tiled_decode_has_no_seam_lines(latents):
 
 
 def test_hunyuan_image_tiled_decode_has_no_seam_lines():
-    """32x: stock 12-latent tiles with 3-latent blends; the floor is 32-latent tiles with 16-latent overlaps."""
     vae = _hunyuan_image()
     z = torch.randn(1, 8, 40, 40, generator = torch.Generator().manual_seed(1))
     untiled, stock, wide = _decode_three_ways(vae, z)
@@ -201,7 +193,6 @@ def test_hunyuan_image_tiled_decode_has_no_seam_lines():
 
 
 def test_kl_vae_keeps_the_stock_tiles_where_they_meet_the_floor():
-    """AutoencoderKL with 512 px tiles (64 latents, 16-latent blends): bit-identical to stock on an 80-latent canvas."""
     vae = _kl(sample_size = 512)
     assert vt.stock_tiles(vae) == (64, 16)
     z = torch.randn(1, 4, 80, 80, generator = torch.Generator().manual_seed(2))
@@ -210,7 +201,6 @@ def test_kl_vae_keeps_the_stock_tiles_where_they_meet_the_floor():
 
 
 def test_kl_vae_takes_the_wide_tiles_for_an_edge_sliver():
-    """A 100-latent side leaves stock a 4-latent last tile; the wide tiles end at the edge at full size."""
     vae = _kl(sample_size = 512)
     z = torch.randn(1, 4, 100, 100, generator = torch.Generator().manual_seed(2))
     untiled, stock, wide = _decode_three_ways(vae, z)
@@ -222,8 +212,7 @@ def test_kl_vae_takes_the_wide_tiles_for_an_edge_sliver():
 
 
 def test_kl_encode_is_untouched_and_qwen_image_encode_is_wide():
-    """AutoencoderKL tiles its encode privately (``_tiled_encode``, 1024 px tiles); the Wan family routes ``_encode``
-    through ``tiled_encode`` with the stock 8-latent blends."""
+    """AutoencoderKL tiles its encode privately; the Wan family encodes through tiled_encode."""
     kl = _kl()
     assert vt.install(kl)
     assert "tiled_encode" not in kl.__dict__
@@ -291,29 +280,26 @@ def test_unreadable_geometry_keeps_the_stock_decode():
     assert vt.install(vae) is False
 
 
-# bf16 peak MiB/latent of tile area (unfused/fused); diffusers 0.41.0.dev0; worst side per VAE.
+# bf16 peak MiB per latent of tile area (ratio, unfused, fused), diffusers 0.41.0.dev0.
 _MEASURED_MIB_PER_LATENT = {
-    "AutoencoderKLQwenImage": (8, 0.270, 0.179),  # Qwen-Image / Qwen-Image-Edit / Krea-2
+    "AutoencoderKLQwenImage": (8, 0.270, 0.179),
     "AutoencoderKLQwenImage21": (
         16,
         1.650,
         0.425,
-    ),  # Qwen-Image-2.1 (the 8-latent fused side, 0.59, is never a tile)
-    "AutoencoderKLHunyuanImage": (32, 1.255, 1.255),  # HunyuanImage-2.1, no fused path
-    "AutoencoderKL": (8, 0.166, 0.086),  # FLUX.1 / Kontext / Z-Image / HiDream / Lumina 2 / SDXL
-    "AutoencoderKLFlux2": (8, 0.166, 0.086),  # FLUX.2 / Ideogram 4
+    ),  # The 8-latent fused side, 0.59, is never a tile.
+    "AutoencoderKLHunyuanImage": (32, 1.255, 1.255),
+    "AutoencoderKL": (8, 0.166, 0.086),
+    "AutoencoderKLFlux2": (8, 0.166, 0.086),
 }
 
 
 @pytest.mark.parametrize("cls", sorted(_MEASURED_MIB_PER_LATENT))
 def test_calibrated_figures_bound_the_measured_peaks_and_are_tight(cls):
-    """Not the old per-pixel scaling (6.8 MiB per latent at 32x, 5x HunyuanImage's peak; 0.43 at 8x, 2.9x
-    AutoencoderKL's): within 10% of each VAE's measured peak (Qwen-Image-2.1: #12696's 1.7), so the free VRAM buys
-    the largest tiles it really holds."""
+    """Figures must be within 10% of each measured peak; Qwen-Image-2.1 unfused is from #12696."""
     ratio, unfused, fused = _MEASURED_MIB_PER_LATENT[cls]
     assert unfused <= vt.decode_mib_per_latent(ratio, False, cls) <= 1.1 * unfused
     assert fused <= vt.decode_mib_per_latent(ratio, True, cls) <= 1.1 * fused
-    # a class not measured takes the worst VAE of its ratio
     worst = max(u for r, u, _ in _MEASURED_MIB_PER_LATENT.values() if r == ratio)
     worst_fused = max(f for r, _, f in _MEASURED_MIB_PER_LATENT.values() if r == ratio)
     assert vt.decode_mib_per_latent(ratio, False, "SomeFutureVAE") >= worst
@@ -321,9 +307,7 @@ def test_calibrated_figures_bound_the_measured_peaks_and_are_tight(cls):
 
 
 def test_calibrated_figures_other_ratios():
-    # Qwen-Image-2.1's unfused figure is #12696's
     assert vt.decode_mib_per_latent(16) == 1.7
-    # an unmeasured ratio keeps the per-pixel scaling of the 16x figure
     assert vt.decode_mib_per_latent(4) == pytest.approx(1.7 / 16)
 
 
@@ -357,7 +341,6 @@ def test_budget_uses_the_fused_figure_only_where_the_fused_kernels_are_installed
 
 
 def test_only_large_stock_tile_vaes_size_past_the_floor_from_device_free_memory(monkeypatch):
-    """AutoencoderKL and FLUX.2 grow tiles into device free memory, not the allocator's cache."""
     monkeypatch.delenv(vt.MAX_TILE_ENV)
     seen = {}
 
@@ -387,7 +370,6 @@ def test_only_large_stock_tile_vaes_size_past_the_floor_from_device_free_memory(
         "AutoencoderKLQwenImage21": True,
         "AutoencoderKLHunyuanImage": True,
     }
-    # and the floor-fit check (stock fallback) still counts the cache for every VAE
     vae = _hunyuan_image()
     assert vt.install(vae)
     seen.clear()
@@ -396,7 +378,6 @@ def test_only_large_stock_tile_vaes_size_past_the_floor_from_device_free_memory(
 
 
 def _stock_decoded(length, tile, overlap):
-    """Latents diffusers' stock loop decodes along one side (a tile every tile - overlap, the last one cut short)."""
     if length <= tile:
         return length
     return sum(min(tile, length - s) for s in range(0, length, tile - overlap))
@@ -405,9 +386,8 @@ def _stock_decoded(length, tile, overlap):
 @pytest.mark.parametrize("length", list(range(129, 420)))
 @pytest.mark.parametrize("max_area", [None, 23_200, 10**6])
 def test_large_floor_tiles_never_decode_more_than_stock(length, max_area):
-    """Large-floor tiles must never decode more latents than the stock loop, and leave no sliver."""
     if vt.stock_layout_ok((128, 32), length, length):
-        return  # no sliver: these sizes decode through the stock tiles
+        return  # These sizes decode through the stock tiles.
     th, tw = vt.choose_tiles(length, length, max_area, 128, 32, 128)
     assert th * tw <= max(max_area or 0, 128 * 128) and min(th, tw) >= vt.TILE_LATENTS
     stock_calls = len(range(0, length, 96))
@@ -425,8 +405,7 @@ def test_large_floor_tiles_never_decode_more_than_stock(length, max_area):
 
 
 def test_qwen_family_layout_ignores_the_large_stock_rule():
-    """Only a VAE whose stock tile is the floor tile takes the stock-work rule; the 32-latent floor VAEs keep #12696's
-    fewest-latents choice whatever stock tile is passed."""
+    """The 32-latent floor VAEs keep #12696's fewest-latents choice."""
     for length in (64, 100, 128, 166, 256):
         for area in (None, 1500, 4000, 10**6):
             assert vt.choose_tiles(length, length, area) == vt.choose_tiles(
@@ -440,7 +419,6 @@ def test_qwen_family_layout_ignores_the_large_stock_rule():
 @pytest.mark.parametrize("length", list(range(1, 400)))
 @pytest.mark.parametrize("max_area", [None, 0, 1024])
 def test_the_32_latent_floor_layout_is_unchanged(length, max_area):
-    """Qwen-Image, Qwen-Image-2.1 and HunyuanImage at the floor: 32-latent tiles, as #12696 picks."""
     assert vt.choose_tiles(length, length, max_area) == (min(32, length), min(32, length))
 
 
@@ -465,8 +443,6 @@ class _Log:
 
 
 def test_floor_that_cannot_fit_decodes_in_the_stock_tiles_and_says_why(monkeypatch):
-    """HunyuanImage's 32-latent floor tile peaks at ~1.3 GiB, its 12-latent stock tile at ~0.2: with less free than the
-    floor needs, OOM loses to a seam, so the decode takes the stock tiles and logs the reason (once per VAE)."""
     vae = _hunyuan_image()
     z = torch.randn(1, 8, 40, 40, generator = torch.Generator().manual_seed(1))
     stock = _decode_with(vae, z)
@@ -481,11 +457,9 @@ def test_floor_that_cannot_fit_decodes_in_the_stock_tiles_and_says_why(monkeypat
     assert _decode_with(vae, z).shape == stock.shape
     assert [k for k, _ in log.records] == ["warning", "debug"]
     assert "HunyuanImage" in log.records[0][1] and "stock tiles" in log.records[0][1]
-    # with room for the floor, the wide tiles again
     monkeypatch.setattr(vt, "_free_mib", lambda v, zz, **k: (2000.0, 1.0))
     assert vt.floor_shortfall(vae, z) is None
     assert not torch.equal(_decode_with(vae, z), stock)
-    # unknown free memory (CPU) and an explicit tile cap are never a shortfall
     monkeypatch.setattr(vt, "_free_mib", lambda v, zz, **k: None)
     assert vt.floor_shortfall(vae, z) is None
     monkeypatch.setattr(vt, "_free_mib", lambda v, zz, **k: (1.0, 1.0))
@@ -495,8 +469,7 @@ def test_floor_that_cannot_fit_decodes_in_the_stock_tiles_and_says_why(monkeypat
 
 @pytest.mark.parametrize("build", [_qwen_image, _kl, lambda: _kl(cls = "AutoencoderKLFlux2")])
 def test_no_stock_fallback_where_the_stock_tile_is_as_large(monkeypatch, build):
-    """Qwen-Image (32-latent stock tiles) and AutoencoderKL / FLUX.2 (128): the stock tiles need as much memory as the
-    floor, so a low free VRAM keeps the wide tiles (the FLUX.1 sliver fix held at 2 GiB free only after this)."""
+    """These stock tiles need as much memory as the floor, so low VRAM keeps wide tiles."""
     vae = build()
     assert vt.install(vae)
     vae._unsloth_vae_fused_installed = 3
@@ -511,7 +484,6 @@ def test_no_stock_fallback_where_the_stock_tile_is_as_large(monkeypatch, build):
 
 
 def test_floor_fit_uses_the_fused_peak_so_qwen_image_21_keeps_its_wide_floor(monkeypatch):
-    """Fused 0.43 GiB peak (not 1.7 unfused) keeps Qwen-Image-2.1 wide tiles where #12696 OOMs."""
     vae = _qwen_image_21()
     assert vt.install(vae)
     vae._unsloth_vae_fused_installed = 5
@@ -555,7 +527,6 @@ def test_oom_retries_at_the_floor_then_in_the_stock_tiles(monkeypatch):
     monkeypatch.setattr(vt, "tiled_decode", lambda *a, **k: flaky(*a, **k, fail = ("auto", 0)))
     assert torch.equal(_decode_with(vae, z), stock)
     assert calls == ["auto", 0]
-    # an error that is not an OOM propagates
     monkeypatch.setattr(
         vt, "tiled_decode", lambda *a, **k: (_ for _ in ()).throw(ValueError("bad"))
     )
@@ -564,7 +535,6 @@ def test_oom_retries_at_the_floor_then_in_the_stock_tiles(monkeypatch):
 
 
 def test_a_batch_decodes_each_row_in_a_solo_renders_tiles(monkeypatch):
-    """An unsliced batch (the OOM retry's tiled rung) decodes each row in the tiles it takes alone."""
     monkeypatch.delenv(vt.MAX_TILE_ENV)
     vae = _qwen_image_21()
     assert vt.install(vae)
@@ -601,7 +571,6 @@ def test_a_batch_decodes_each_row_in_a_solo_renders_tiles(monkeypatch):
 
 
 def _free_first_setup(monkeypatch, vae, before, after):
-    """Free VRAM reads ``before`` until the card is freed (the OOM retry's free_first, spied), then ``after``."""
     monkeypatch.delenv(vt.MAX_TILE_ENV, raising = False)
     state = {"freed": 0}
 
@@ -623,7 +592,6 @@ def _free_first_setup(monkeypatch, vae, before, after):
 
 
 def test_a_group_norm_decoder_frees_the_card_for_one_whole_map_tile(monkeypatch):
-    """HunyuanImage-2.1 (GroupNorm, no whole-map strips): freeing the card lets the whole map decode as one tile."""
     vae = _hunyuan_image()
     z = torch.randn(1, 8, 96, 96, generator = torch.Generator().manual_seed(2))
     with torch.no_grad():
@@ -654,7 +622,7 @@ def test_a_group_norm_batch_frees_the_card_where_each_row_would_alone(monkeypatc
         return (1e6 if state["freed"] else 3000.0) - out, 1.0
 
     monkeypatch.setattr(vt, "_free_mib", free)
-    # one row: 0.75 * (3000 - 144 + 13200) / 1.3 >= 96 * 96; the two-row allowance (288 MiB) falls under it
+    # One row: 0.75*(3000-144+13200)/1.3 >= 96*96; a two-row allowance (288 MiB) falls under it.
     monkeypatch.setattr(vt, "releasable_mib", lambda v, device: 13200.0)
     out = _decode_with(vae, z)
     assert state["freed"] == 1
@@ -662,8 +630,52 @@ def test_a_group_norm_batch_frees_the_card_where_each_row_would_alone(monkeypatc
     assert torch.equal(out, untiled)
 
 
+def test_retained_batch_rows_keep_later_rows_in_a_solo_renders_tiles(monkeypatch):
+    import weakref
+
+    vae = _hunyuan_image()
+    z = torch.randn(1, 8, 96, 96, generator = torch.Generator().manual_seed(5)).expand(3, -1, -1, -1)
+    with torch.no_grad():
+        solo = vae.decode(z[:1]).sample
+    assert vt.install(vae)
+    ratio = vt.compression_ratio(vae)
+    state = _free_first_setup(monkeypatch, vae, before = 3000.0, after = 16144.0)
+    held = []
+
+    def free(
+        v,
+        zz,
+        cached = True,
+    ):
+        out = 4 * 4 * zz.shape[0] * zz.shape[-2] * zz.shape[-1] * ratio * ratio / 2**20
+        kept = sum(t.numel() * t.element_size() for t in (r() for r in held) if t is not None)
+        return (16144.0 if state["freed"] else 3000.0) - out - kept / 2**20, 1.0
+
+    monkeypatch.setattr(vt, "_free_mib", free)
+    real, tiles = vt.tiled_decode, []
+
+    def spy(
+        v,
+        zz,
+        return_dict = True,
+        max_area = "auto",
+    ):
+        ret = real(v, zz, return_dict = return_dict, max_area = max_area)
+        tiles.append(vae_tiles(v))
+        held.append(weakref.ref(ret[0]))
+        return ret
+
+    monkeypatch.setattr(vt, "tiled_decode", spy)
+    out = _decode_with(vae, z)
+    assert state["freed"] == 1
+    # One row: 0.75*(16144-144)/1.3 >= 96*96; one retained ~108 MiB row would fall under it.
+    assert tiles == [(96, 96)] * 3
+    for i in range(z.shape[0]):
+        assert torch.equal(out[i : i + 1], solo)
+    assert out.device == z.device
+
+
 def test_free_first_only_where_tiles_would_split_group_norm_statistics(monkeypatch):
-    """No GroupNorm, a whole map that already fits, and the kill switch all keep the card as it is."""
     q = _qwen_image_21()
     assert vt.install(q)
     state = _free_first_setup(monkeypatch, q, before = 3000.0, after = 1e6)
@@ -705,9 +717,7 @@ def test_geometry_and_blend_weights_are_cached_per_vae(monkeypatch):
 
 
 def _image_family_vae_classes():
-    """Every image family's VAE class: the diffusers pipeline's own ``vae`` annotation, else (a modular or
-    Studio-built pipeline: FLUX.3, Anima, MOSS-Image, MiniMax-H3-Image) the pinned vae/config.json in the seam guard's
-    fixture. A family with neither is missing from the result, which the caller fails on."""
+    """A family with no readable VAE class is left out of the result, and the caller fails on it."""
     import json
     from pathlib import Path
 
@@ -731,7 +741,7 @@ def _image_family_vae_classes():
     return out
 
 
-# VAEs that tile with their own release layout instead of the rule's, with the measurement that keeps them.
+# VAEs that keep their own release tile layout, with the reason.
 OWN_TILER = {
     "AutoencoderKLMiniMaxH3Image": "the release's 256 px tiles / 64 px overlaps (its decoder works at that tile; "
     "untiled is out of distribution): test_vae_tile_geometry.SMALLER_GEOMETRY_OK, seam audit at 2048",
@@ -739,7 +749,6 @@ OWN_TILER = {
 
 
 def test_every_image_family_vae_is_covered_or_kept_stock_on_purpose():
-    """Unreadable VAEs keep stock tiles: new families need a readable VAE or KEEP_STOCK entry."""
     readable = {
         "AutoencoderKL",
         "AutoencoderKLFlux2",
@@ -759,7 +768,6 @@ def test_every_image_family_vae_is_covered_or_kept_stock_on_purpose():
 
 
 def test_load_installs_for_every_image_family():
-    """The load path installs unconditionally (the rule decides per VAE), not behind a family check."""
     from core.inference import diffusion
 
     src = textwrap.dedent(
@@ -781,9 +789,6 @@ def test_load_installs_for_every_image_family():
 
 
 def test_stock_fallback_keeps_the_fused_batched_loop_on_the_wan_family(monkeypatch):
-    """Under the wide tiles the fused VAE layer cannot take ``tiled_decode`` (they own it), so before this the stock
-    fallback (kill switch, or a floor that cannot fit) ran diffusers' one-tile-per-call loop, slower than main's
-    batched one. Now the batched loop backs the fallback, and is ``tiled_decode`` again after an uninstall."""
     from core.inference import diffusion_vae_fused as fused
 
     vae = _qwen_image_21()
@@ -810,7 +815,6 @@ def test_stock_fallback_keeps_the_fused_batched_loop_on_the_wan_family(monkeypat
     vae._unsloth_wide_stock_decode = batched
     vt.uninstall(vae)
     assert vae.__dict__.get("tiled_decode") is batched
-    # without the wide tiles the batched loop installs on ``tiled_decode`` as before
     plain = _qwen_image_21()
     assert fused.install_wan_tile_batch(plain)
     assert getattr(plain.__dict__["tiled_decode"], "_unsloth_vae_fused", False)
@@ -818,11 +822,11 @@ def test_stock_fallback_keeps_the_fused_batched_loop_on_the_wan_family(monkeypat
 
 
 def test_a_freed_card_keeps_one_retry_after_an_oom(monkeypatch):
-    """The pre-tiling free spends the OOM ladder's free; an OOM on the freed card still retries the wide tiles once."""
+    """The pre-tiling free spends the OOM ladder's free; an OOM still retries wide tiles once."""
     vae = _hunyuan_image()
     assert vt.install(vae)
     state = _free_first_setup(monkeypatch, vae, before = 3000.0, after = 3000.0)
-    monkeypatch.setattr(vt, "releasable_mib", lambda v, device: 1e6)  # the estimate overshoots
+    monkeypatch.setattr(vt, "releasable_mib", lambda v, device: 1e6)
     monkeypatch.setattr(
         vt,
         "oom_free_first",
@@ -849,8 +853,7 @@ def test_a_freed_card_keeps_one_retry_after_an_oom(monkeypatch):
 
 
 def test_no_free_first_when_the_movable_pipeline_cannot_make_room(monkeypatch):
-    """Freeing too little to fit the whole map spends the OOM ladder's free for nothing (Z-Image, 3 GiB free and 1 GiB
-    of pipeline: an OOM where the merge base decoded), so the card stays as it is."""
+    """Freeing too little to fit the whole map would waste the OOM ladder's one free."""
     h = _hunyuan_image()
     assert vt.install(h)
     state = _free_first_setup(monkeypatch, h, before = 3000.0, after = 3100.0)

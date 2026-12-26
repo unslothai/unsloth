@@ -22,6 +22,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { createNavigationNonce } from "@/lib/navigation-nonce";
+import { onceOnDoubleClick } from "@/lib/repeated-click";
 import { refreshContextUsage, useChatRuntimeStore } from "@/features/chat";
 import { listChatProjects } from "@/features/chat/api/chat-api";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
@@ -30,11 +31,14 @@ import {
   type LearnedMemory,
   requestLearnedMemory as requestMemory,
 } from "../api/learned-memory";
+import {
+  type MemoryDraft,
+  updateMemoryDrafts,
+  usePersonalizationDraftsStore,
+} from "../stores/personalization-drafts-store";
 import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 import { SettingsRow } from "./settings-row";
 import { SettingsSection } from "./settings-section";
-
-type MemoryDraft = { kind: "new" | "edit"; key: string; value: string };
 
 function newMemoryDraft(): MemoryDraft {
   return {
@@ -46,6 +50,11 @@ function newMemoryDraft(): MemoryDraft {
     value: "",
   };
 }
+
+function formatKb(bytes: number): string {
+  return (bytes / 1024).toLocaleString(undefined, { maximumFractionDigits: 1 });
+}
+
 export function LearnedMemorySection() {
   const ref = useRef<HTMLDivElement>(null);
   const scrollTarget = useSettingsDialogStore((state) => state.scrollTarget);
@@ -62,7 +71,15 @@ export function LearnedMemorySection() {
   const memoryScopeRequested = useSettingsDialogStore(
     (state) => state.memoryScopeRequested,
   );
-  const [projectId, setProjectId] = useState(memoryScopeRequested?.projectId ?? "");
+  const [draftScope] = useState(() =>
+    memoryScopeRequested
+      ? ""
+      : (Object.keys(usePersonalizationDraftsStore.getState().memories).at(-1) ??
+        ""),
+  );
+  const [projectId, setProjectId] = useState(
+    memoryScopeRequested?.projectId ?? draftScope,
+  );
   useEffect(() => {
     if (!memoryScopeRequested) return;
     setProjectId(memoryScopeRequested.projectId ?? "");
@@ -73,9 +90,15 @@ export function LearnedMemorySection() {
   >([]);
   useEffect(() => {
     void listChatProjects()
-      .then(setProjects)
+      .then((loaded) => {
+        setProjects(loaded);
+        // A draft can outlive its project.
+        if (!loaded.some((project) => project.id === draftScope)) {
+          setProjectId((id) => (id === draftScope ? "" : id));
+        }
+      })
       .catch(() => {});
-  }, []);
+  }, [draftScope]);
   return (
     <div ref={ref}>
       <SettingsSection
@@ -85,6 +108,9 @@ export function LearnedMemorySection() {
         <MemoryEditor
           key={`${projectId}:${threadId}:${incognito}`}
           projectId={projectId}
+          projectMemoryMode={
+            projects.find((project) => project.id === projectId)?.memoryMode
+          }
           threadId={incognito ? undefined : (threadId ?? undefined)}
           scopeControl={
             <Select
@@ -97,7 +123,7 @@ export function LearnedMemorySection() {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent align="end">
-                <SelectItem value="personal">Personal · all chats</SelectItem>
+                <SelectItem value="personal">Personal</SelectItem>
                 {projects.length > 0 && (
                   <SelectGroup>
                     <SelectLabel>Projects</SelectLabel>
@@ -117,14 +143,33 @@ export function LearnedMemorySection() {
   );
 }
 
+const PROJECT_SCOPE_HINTS = {
+  default:
+    "Used only in this project's chats, along with your personal memories. Good for its stack, conventions and decisions.",
+  project_only:
+    "Used only in this project's chats, which leave your personal memories out. Good for its stack, conventions and decisions.",
+  off: "Memory is off for this project, so its chats don't use these. Change it in the project's Settings tab.",
+} as const;
+
 function MemoryEditor({
   projectId,
+  projectMemoryMode = "default",
   threadId,
   scopeControl,
-}: { projectId: string; threadId?: string; scopeControl: ReactNode }) {
+}: {
+  projectId: string;
+  projectMemoryMode?: keyof typeof PROJECT_SCOPE_HINTS;
+  threadId?: string;
+  scopeControl: ReactNode;
+}) {
   const factId = useId();
   const [memory, setMemory] = useState<LearnedMemory | null>(null);
-  const [draft, setDraft] = useState(newMemoryDraft);
+  // Untouched text stays here; the store holds only what was typed.
+  const [blank, setBlank] = useState(newMemoryDraft);
+  const typed = usePersonalizationDraftsStore((state) =>
+    state.memories[projectId]?.at(-1),
+  );
+  const draft = blank.kind === "edit" ? blank : (typed ?? blank);
   const [confirmClear, setConfirmClear] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -190,17 +235,34 @@ function MemoryEditor({
       setBusy(false);
     }
   }
+  function discardDraft(discarded: MemoryDraft) {
+    updateMemoryDrafts(projectId, (drafts) =>
+      drafts.filter(
+        ({ key, value }) =>
+          key !== discarded.key || value !== discarded.value,
+      ),
+    );
+    setBlank(newMemoryDraft());
+  }
   async function saveDraft() {
     if (await save({ key: draft.key, value: draft.value })) {
-      setDraft(newMemoryDraft());
+      discardDraft(draft);
     }
   }
-  async function deleteMemory(key: string) {
-    if ((await save({ key, value: null })) && key === draft.key) {
-      setDraft(newMemoryDraft());
+  async function deleteMemories(key?: string) {
+    // Settings can reopen before this finishes; keep anything typed since.
+    const covered = usePersonalizationDraftsStore
+      .getState()
+      .memories[projectId]?.filter((other) => key === undefined || other.key === key);
+    if (await save(key === undefined ? { clear: true } : { key, value: null })) {
+      updateMemoryDrafts(projectId, (drafts) =>
+        drafts.filter((other) => !covered?.includes(other)),
+      );
+      if (key === undefined || key === blank.key) setBlank(newMemoryDraft());
     }
   }
   const count = Object.keys(memory?.entries ?? {}).length;
+  const chatProjectOff = memory?.project_mode === "off";
   return (
     <div className="flex flex-col">
       <SettingsRow
@@ -217,12 +279,18 @@ function MemoryEditor({
       {threadId && (
         <SettingsRow
           label="Memory in this chat"
-          description="Controls reading and saving facts in the current chat."
+          description={
+            chatProjectOff
+              ? "Off because this chat's project has memory turned off. Change it in the project's Settings tab."
+              : "Controls reading and saving facts in the current chat."
+          }
         >
           <Switch
             aria-label="Memory in this chat"
-            disabled={!memory?.enabled || busy}
-            checked={Boolean(memory?.enabled && memory.thread_enabled)}
+            disabled={!memory?.enabled || busy || chatProjectOff}
+            checked={Boolean(
+              memory?.enabled && memory.thread_enabled && !chatProjectOff,
+            )}
             onCheckedChange={(threadEnabled) =>
               void save({ thread_enabled: threadEnabled })
             }
@@ -233,8 +301,8 @@ function MemoryEditor({
         label="Memories for"
         description={
           projectId
-            ? "Used only in this project's chats, along with your personal memories. Good for its stack, conventions and decisions."
-            : "Used in every chat, project chats included. Good for preferences like answer style or the tools you use."
+            ? PROJECT_SCOPE_HINTS[projectMemoryMode]
+            : "Used in every chat, including project chats unless a project keeps its memory separate or turns it off. Good for preferences like answer style or the tools you use."
         }
       >
         {scopeControl}
@@ -261,7 +329,20 @@ function MemoryEditor({
               size="sm"
               disabled={busy}
               onClick={() => {
-                setDraft({ kind: "edit", key: entryKey, value: entry.value });
+                const kept = usePersonalizationDraftsStore
+                  .getState()
+                  .memories[projectId]?.find(({ key }) => key === entryKey);
+                if (kept) {
+                  updateMemoryDrafts(projectId, (drafts) => [
+                    ...drafts.filter((other) => other !== kept),
+                    kept,
+                  ]);
+                }
+                setBlank(
+                  kept
+                    ? newMemoryDraft()
+                    : { kind: "edit", key: entryKey, value: entry.value },
+                );
                 document.getElementById(factId)?.focus();
               }}
             >
@@ -271,7 +352,9 @@ function MemoryEditor({
               variant="ghost"
               size="sm"
               disabled={busy}
-              onClick={() => void deleteMemory(entryKey)}
+              onClick={onceOnDoubleClick(
+                () => void deleteMemories(entryKey),
+              )}
             >
               Delete
             </Button>
@@ -279,11 +362,13 @@ function MemoryEditor({
         ))}
       {memory && count === 0 && (
         <p className="py-3 text-xs text-muted-foreground">
-          {projectId
-            ? "No memories for this project yet. Add one below, or ask the model to remember something in one of this project's chats."
-            : "No personal memories yet. Add one below, or ask the model to remember something when memory is on."}{" "}
-          The model picks where to save: preferences go to personal, project
-          details to the project.
+          {!projectId
+            ? "No personal memories yet. Add one below, or ask the model to remember something when memory is on."
+            : projectMemoryMode === "off"
+              ? "No memories for this project yet. Its chats don't use or save memories while memory is off for the project."
+              : projectMemoryMode === "project_only"
+                ? "No memories for this project yet. Add one below, or ask the model to remember something in one of this project's chats; it saves everything here."
+                : "No memories for this project yet. Add one below, or ask the model to remember something in one of this project's chats. The model picks where to save: preferences go to personal, project details to the project."}
         </p>
       )}
       <div className="flex flex-col gap-2 py-3">
@@ -304,15 +389,20 @@ function MemoryEditor({
           }
           value={draft.value}
           disabled={!memory || busy}
-          onChange={(event) =>
-            setDraft({ ...draft, value: event.target.value })
-          }
+          onChange={(event) => {
+            const next = { ...draft, value: event.target.value };
+            updateMemoryDrafts(projectId, (drafts) => [
+              ...drafts.filter(({ key }) => key !== next.key),
+              ...(next.kind === "edit" || next.value ? [next] : []),
+            ]);
+            if (blank.kind === "edit") setBlank(newMemoryDraft());
+          }}
         />
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
           <span className="text-xs tabular-nums text-muted-foreground">
             {count} {count === 1 ? "memory" : "memories"}
             {memory && count > 0
-              ? ` · ${Math.round((memory.used_bytes / memory.max_bytes) * 100)}% full`
+              ? ` · ${formatKb(memory.used_bytes)} / ${formatKb(memory.max_bytes)} KB used`
               : ""}
           </span>
           <div className="ml-auto flex items-center gap-2">
@@ -320,7 +410,7 @@ function MemoryEditor({
               <Button
                 variant="ghost"
                 disabled={busy}
-                onClick={() => setDraft(newMemoryDraft())}
+                onClick={() => discardDraft(draft)}
               >
                 Cancel
               </Button>
@@ -380,11 +470,7 @@ function MemoryEditor({
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
-              onClick={() => {
-                void save({ clear: true }).then((saved) => {
-                  if (saved) setDraft(newMemoryDraft());
-                });
-              }}
+              onClick={() => void deleteMemories()}
             >
               Delete memories
             </AlertDialogAction>

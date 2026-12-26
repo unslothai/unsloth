@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""HF download subprocess (SIGKILL stops chunk threads); resume needs single-stream writes per file, enforced
-by HF_HUB_DISABLE_XET=1, HF_HUB_ENABLE_HF_TRANSFER=0 (http), one writer per blob, purge of unprovable
-.incomplete blobs."""
+"""HF download subprocess (killable); resume needs one writer per blob, no Xet/hf_transfer, bad partials purged."""
 
 from __future__ import annotations
 
@@ -25,12 +23,14 @@ _BACKEND = _HERE.parent.parent
 if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
-# Fresh interpreter: main.py's process-wide network injections do not survive the spawn.
+# A fresh interpreter does not inherit main.py's process-wide network injections.
 from utils.native_tls import activate_native_tls
 from utils.happy_eyeballs import activate_happy_eyeballs
+from utils.subprocess_compat import survive_refused_windows_libraries
 
 activate_native_tls()
 activate_happy_eyeballs()
+survive_refused_windows_libraries()
 
 from hub.utils.snapshot_filters import (
     SNAPSHOT_IGNORE_PATTERNS,
@@ -49,37 +49,37 @@ from hub.utils.resumable_partials import (
     restore_resumable_partials,
 )
 
-# Put huggingface_hub's 1.17 HTTP writer back: the SIGKILL then restart loop reads .incomplete for its resume offset, and 1.18+ leaves nothing to read.
+# Restores hub 1.17's HTTP writer: restart after SIGKILL resumes from .incomplete, which 1.18+ cannot.
 _PARTIALS_RESUMABLE = restore_resumable_partials()
 
-# Each file is still one sequential writer under huggingface_hub's per-blob lock, so overlapping files only hides request latency and per-connection caps.
+# Each file still has one sequential writer under the per-blob lock, so overlapping files is safe.
 _HTTP_FILE_WORKERS = 4
 
 
 def _file_workers(mode: str) -> int:
-    """``snapshot_download(max_workers=...)``. Xet stays serial: hf_xet fans out inside a file and a killed Xet file restarts from zero. HTTP overlaps only where a killed partial resumes: the stock writer up to 1.17, past it only the writer restored at import."""
+    """Xet stays serial (killed files restart from zero); HTTP overlaps only if killed partials can resume."""
     version = _hub_version()
     resumes = _PARTIALS_RESUMABLE or (bool(version) and version <= LAST_STOCK_RESUMABLE_VERSION)
     return _HTTP_FILE_WORKERS if mode == "http" and resumes else 1
 
 
-# typing.Union, not `str | bool | None`: an alias is evaluated on import and PEP 604 raises below 3.10.
+# Union, not PEP 604: this alias is evaluated on import and `|` raises below Python 3.10.
 HfTokenArg = Union[str, bool, None]
 
 
-# Bound the metadata fetch so a stalled connection fails the worker instead of hanging at 0%; the file download itself is governed by huggingface_hub's own timeout.
+# Bounds only the metadata fetch, so a stalled connection fails instead of hanging at 0%.
 _METADATA_REQUEST_TIMEOUT = 10.0
 _METADATA_RETRY_TIMEOUT = 30.0
 _METADATA_RETRY_DELAY = 1.0
 
 
 def _on_signal(signum, frame):
-    # 130 is what `classify_exit` maps to the "cancelled" job state.
+    # `classify_exit` maps 130 to the "cancelled" job state.
     sys.exit(130)
 
 
 def _lift_http_ceiling_on_modelscope() -> None:
-    """The hub refuses large HTTP transfers on the client side, for Hugging Face's storage; ModelScope's CDN serves them."""
+    """Lifts the hub's client-side HTTP size limit, which ModelScope's CDN does not need."""
     from huggingface_hub import constants
     from utils.hub_settings import MODELSCOPE, active_source
 
@@ -96,7 +96,7 @@ class _Pacer:
     def wait(self, nbytes: int) -> None:
         with self._lock:
             now = time.monotonic()
-            # A quarter second of credit, so sleep overshoot (15ms on Windows) does not erode the rate.
+            # Quarter-second credit keeps sleep overshoot (Windows) from eroding the rate.
             self._ready_at = max(self._ready_at, now - 0.25) + nbytes / self._rate
             delay = self._ready_at - now
         if delay > 0:
@@ -134,7 +134,7 @@ def _install_speed_limit() -> None:
         return
 
     pacer = _Pacer(bytes_per_second)
-    # http_get writes (and progress reads) per DOWNLOAD_CHUNK_SIZE: 10 MB stalls the bar for minutes at a low limit.
+    # http_get writes per DOWNLOAD_CHUNK_SIZE; large chunks stall the progress bar at low limits.
     constants.DOWNLOAD_CHUNK_SIZE = max(
         64 * 1024, min(constants.DOWNLOAD_CHUNK_SIZE, int(bytes_per_second // 2))
     )
@@ -172,13 +172,13 @@ def _parent_poll_seconds() -> float:
 
 
 def _protected_blob_hashes() -> frozenset[str]:
-    """Blob hashes a concurrent same-repo peer is writing (passed by the backend as a plain env list). Excluded from this worker's purge so a shared ``.incomplete`` (e.g. a bundled mmproj) is never deleted under the peer."""
+    """A concurrent same-repo peer is writing these blobs, so this worker must not purge them."""
     raw = os.environ.get("UNSLOTH_PROTECTED_BLOB_HASHES", "")
     return frozenset(h for h in raw.split(",") if h)
 
 
 def _parent_is_alive(parent_pid: int) -> bool:
-    """Probes the recorded parent PID, never getppid(), so reparenting to init still reads as dead."""
+    """Probes the recorded parent PID, not getppid(), so reparenting to init still reads as dead."""
     if sys.platform == "win32":
         import ctypes
         from ctypes import wintypes
@@ -211,7 +211,7 @@ def _parent_is_alive(parent_pid: int) -> bool:
 
 
 def _terminate_orphaned_self(heartbeat: str | None = None) -> None:
-    # Hard exit from the watchdog thread: a self-SIGTERM would be deferred while the main thread is GIL-blocked in a C socket read, and the partial resumes byte-exact with atomic marker writes.
+    # Hard exit: a self-SIGTERM is deferred while the main thread is GIL-blocked in a C socket read.
     try:
         print(
             "Parent process exited; stopping orphaned download worker.",
@@ -220,7 +220,7 @@ def _terminate_orphaned_self(heartbeat: str | None = None) -> None:
         sys.stderr.flush()
     except Exception:
         pass
-    # The parent owns heartbeat cleanup and is gone, so nobody else will remove it.
+    # The parent owns heartbeat cleanup and is gone, so remove it here.
     try:
         from hub.utils.download_heartbeat import remove
         remove(heartbeat)
@@ -252,7 +252,6 @@ def _install_parent_death_watchdog(parent_pid: int | None, heartbeat: str | None
     ).start()
 
 
-# One job per process: once the Hub has refused the token, every later read skips it.
 _REJECTED_TOKEN: str | None = None
 
 
@@ -348,22 +347,19 @@ def _write_ref(ref: Path, commit: str) -> None:
 
 
 def _pinned_revision(repo_type: RepoType, repo_id: str, commit) -> dict:
-    """Select an immutable revision without exposing an unverified snapshot through refs/main."""
+    """Pins an immutable revision so an unverified snapshot is not exposed through refs/main."""
     if not isinstance(commit, str) or not _COMMIT_SHA.fullmatch(commit):
         return {}
     return {"revision": commit}
 
 
 def _model_manifest_attestation(commit) -> dict:
-    """Date copied files only when metadata resolved an immutable revision."""
     if isinstance(commit, str) and _COMMIT_SHA.fullmatch(commit):
         return {"commit_hash": commit, "metadata_derived": True}
     return {}
 
 
-# Among cooperating workers, the latest-started verified success owns main.
-# SHA transfers leave main unchanged; native owner locks identify abandoned attempts.
-# Journal/ref writes are not a power-loss transaction and cannot coordinate external writers.
+# Among cooperating workers, latest-started verified success owns main; not power-loss or external-writer safe.
 
 
 @dataclass(frozen = True)
@@ -479,8 +475,11 @@ def _update_main_ref(
     verified: bool = False,
     on_publish = None,
     owner: str | None = None,
+    expected_files = (),
+    repo_id: str | None = None,
+    records_folders: bool = False,
 ) -> int | None:
-    """Persist one decision under the lock; no network, transfer or verification here."""
+    """No network or transfer under this lock."""
     from huggingface_hub.utils import WeakFileLock
 
     lock_dir = repo_dir.parent / ".locks" / repo_dir.name
@@ -493,12 +492,29 @@ def _update_main_ref(
             _load_main_ref_state(state_path, previous),
             lambda attempt_owner: _main_ref_owner_is_alive(lock_dir, attempt_owner),
         )
+        attempt = None
         if commit is not None:
             if owner is None:
                 raise ValueError("refs/main attempt requires a live owner")
             state, sequence = _start_main_ref(before, commit, owner)
         else:
+            attempt = dict(before.attempts).get(sequence)
             state = _finish_main_ref(before, sequence, verified)
+        if verified and attempt is not None:
+            # Before refs/main moves, so no crash leaves an older folder with no way back.
+            try:
+                from hub.utils.precision_ledger import record_verified_folders
+                record_verified_folders(
+                    repo_dir,
+                    attempt,
+                    sequence,
+                    expected_files if records_folders else (),
+                    next_sequence = state.next_sequence,
+                    previous = previous if previous != state.published_commit else None,
+                    repo_id = repo_id,
+                )
+            except Exception as e:
+                print(f"Could not record verified precision folders ({e})", file = sys.stderr)
         try:
             _write_ref(state_path, json.dumps(asdict(state)))
             if verified and previous != state.published_commit:
@@ -527,6 +543,7 @@ def _pinned_snapshot_download(
     expected_files = (),
     verify = None,
     on_publish = None,
+    records_folders: bool = False,
     **kwargs,
 ):
     """Transfer and verify outside the lock; publish and reclaim under it."""
@@ -554,8 +571,7 @@ def _pinned_snapshot_download(
                 raise OSError(
                     f"Pinned download of {repo_id} returned a snapshot other than {commit}"
                 )
-            # Legacy Hub can return an existing incomplete snapshot after metadata
-            # fails. Check before making it visible to offline repo-ID resolution.
+            # Legacy Hub can return an incomplete snapshot after metadata fails; check before publishing it.
             if expected_files:
                 from hub.utils.download_manifest import Manifest, verify_against_disk
                 manifest = Manifest(repo_type, repo_id, None, "", tuple(expected_files))
@@ -566,7 +582,26 @@ def _pinned_snapshot_download(
         except BaseException:
             _update_main_ref(repo_dir, sequence = sequence)
             raise
-        _update_main_ref(repo_dir, sequence = sequence, verified = True, on_publish = on_publish)
+        if records_folders and not expected_files:
+            # No plan: verify only checked what was on disk, so record what readers would admit.
+            from hub.utils.download_manifest import expected_files_from_snapshot_dir
+            from hub.utils.mlx_variants import admitted_main_folders
+
+            admitted = admitted_main_folders(repo_id, repo_dir, Path(path))
+            expected_files = [
+                f
+                for f in expected_files_from_snapshot_dir(Path(path))
+                if f.path.partition("/")[0] in admitted
+            ]
+        _update_main_ref(
+            repo_dir,
+            sequence = sequence,
+            verified = True,
+            on_publish = on_publish,
+            expected_files = expected_files,
+            repo_id = repo_id,
+            records_folders = records_folders,
+        )
         return path
     finally:
         owner_lock.release()
@@ -576,8 +611,7 @@ def _pinned_snapshot_download(
 def _rebuild_header_only_ggufs(
     repo_type: RepoType, repo_id: str, commit_hash, expected_files: list, hf_token: str | None
 ) -> None:
-    """Rebuild each pending image / video GGUF whose new revision changed only its header from the older snapshot's
-    copy. Chat, audio and other GGUFs keep the plain download; the gate is read only when a rebuild is possible."""
+    """Only pending image/video GGUFs with header-only changes are rebuilt from an older snapshot."""
     try:
         from hub.utils.download_manifest import expected_path_is_safe, normalized_commit_hash
         from hub.utils.gguf_header_delta import (
@@ -622,7 +656,7 @@ def _rebuild_header_only_ggufs(
 def _reuse_unchanged_files(
     repo_type: RepoType, repo_id: str, commit_hash, expected_files: list, hf_token: str | None
 ) -> list:
-    """Link files unchanged since an older snapshot into this commit; return the files still to download."""
+    """Links unchanged files from older snapshots into this commit; returns those still to download."""
     from hub.utils.snapshot_reuse import paths_in_snapshot, reuse_unchanged_snapshot_files
 
     if not expected_files or not commit_hash:
@@ -632,7 +666,7 @@ def _reuse_unchanged_files(
         repo_id,
         commit_hash,
         expected_files,
-        # Always hash locally: a Hub digest proves what the old commit served, not what is on disk now.
+        # Always hash locally: a Hub digest does not prove what is on disk now.
         protected_blob_hashes = _protected_blob_hashes(),
     )
     if result.reused:
@@ -642,7 +676,7 @@ def _reuse_unchanged_files(
             file = sys.stderr,
         )
     _rebuild_header_only_ggufs(repo_type, repo_id, commit_hash, expected_files, hf_token)
-    # Files an earlier attempt placed are skipped by snapshot_download and have no blob for the preflight to discount.
+    # Already-placed files have no blob for the preflight to discount, so drop them here.
     present = paths_in_snapshot(
         repo_type, repo_id, commit_hash, [getattr(f, "path", None) for f in expected_files]
     )
@@ -665,7 +699,7 @@ def _dataset_info_with_retry(repo_id: str, hf_token: str | None):
     )
 
 
-# Tied to drain_stderr_excerpt's 500-character head/tail window: listing every expected file would blow past it and lose the diagnostic.
+# drain_stderr_excerpt keeps 500-character head/tail windows; a longer list loses the diagnostic.
 _VERIFY_PATH_LIST_CAP = 10
 
 
@@ -684,7 +718,7 @@ def _verify_completed_download(
     *,
     metadata_unavailable: bool = False,
 ) -> None:
-    """Verify every manifest file is on disk at its declared size, exiting nonzero with a diagnostic if not. No-op when no manifest exists: the manifest write is best-effort, so absence means "verification unavailable, trust snapshot_download's exit code"."""
+    """No manifest means verification is unavailable (writing it is best-effort), so trust the exit code."""
     from hub.utils import download_manifest
 
     manifest = download_manifest.read_manifest(repo_type, repo_id, variant)
@@ -734,7 +768,7 @@ def _preflight_disk_space(
     expected_files: list,
     commit_hash: str | None = None,
 ) -> None:
-    """Fail fast when the active HF cache filesystem cannot hold what is left to download. Fail-open: any inability to size the work or read free space skips the check, so a real download is never blocked by an estimation gap."""
+    """Fail-open: if size or free space cannot be determined, never block the download."""
     from hub.utils import download_reservations
     from hub.utils.hf_cache_state import hf_cache_root
     from utils.download_capacity import download_free_bytes
@@ -1007,7 +1041,6 @@ def _download_snapshot(
     download_manifest.clear_cancel_marker("model", repo_id, None)
     if info is not None:
         ignore_patterns, expected_files = _snapshot_download_plan(info)
-        # The manifest verifies the finalized files under snapshots/, which both transports produce identically; XET's block-level dedup lives only in the chunk cache.
         download_manifest.write_manifest(
             "model",
             repo_id,
@@ -1023,7 +1056,12 @@ def _download_snapshot(
         if manifest is not None and manifest.metadata_derived:
             commit = download_manifest.normalized_commit_hash(manifest.commit_hash)
 
-    purged = prepare_cache_for_transport("model", repo_id, mode)
+    # Protects other variants' paused partials, but only when metadata gives this job its own plan.
+    own = {f.sha256 for f in expected_files if f.sha256}
+    others = _variant_blob_hashes(repo_id) - own if info is not None else frozenset()
+    purged = prepare_cache_for_transport(
+        "model", repo_id, mode, protected_blob_hashes = _protected_blob_hashes() | others
+    )
     if purged:
         print(
             f"Purged {purged} untrusted partial blob(s) for {repo_id} "
@@ -1058,6 +1096,9 @@ def _download_snapshot(
         commit,
         expected_files = expected_files,
         verify = verify,
+        # A repo with no root checkpoint fetches its precision folders whole.
+        records_folders = True,
+        on_publish = _reclaim_replaced_mlx_root(repo_id),
         repo_id = repo_id,
         token = _hf_token_arg(hf_token),
         ignore_patterns = ignore_patterns,
@@ -1080,8 +1121,96 @@ def _gguf_variant_target_plan(
         raise RuntimeError(
             f"Metadata unavailable while resolving GGUF variant '{variant}' " f"for {repo_id}"
         ) from e
-    # plan_for_variant (inside resolve_variant_plan), not .get: a repo filing every variant under one shared container qualifies every key, so a stored pin or an explicit repo:Q4_K_M missed the map and the worker exited with "No GGUF shards matching variant".
+    # Not .get: under a shared container every key is qualified, so plain pins would miss.
     return resolve_variant_plan(info.siblings, variant, repo_id)
+
+
+def _variant_reclaimer(repo_id: str, variant: str, plan, hf_token: str | None):
+    from hub.utils.mlx_variants import is_precision_folder
+
+    # BF16 or FP8 also names a GGUF quant; only a folder of non-GGUF files is a precision folder.
+    mlx_folder = is_precision_folder(variant) and not any(
+        name.lower().endswith(".gguf") for name in plan.target_filenames
+    )
+
+    def reclaim(state: _MainRefState) -> None:
+        try:
+            from hub.services.models.deletion import reclaim_replaced_gguf_variant
+            from hub.utils.snapshot_reuse import repo_cache_dir
+
+            if mlx_folder:
+                # The ledger and snapshots keep the Hub's spelling; the request may be lowercased.
+                folder = plan.target_filenames[0].split("/", 1)[0]
+                _reclaim_mlx_copies(repo_id, folder, state)
+                return
+            reclaim_replaced_gguf_variant(
+                repo_id,
+                variant,
+                plan.main_hashes,
+                hf_token,
+                hub_cache = repo_cache_dir("model", repo_id).parent,
+                protected_revisions = frozenset(
+                    [state.published_commit, *(sha for _, sha in state.attempts)]
+                ),
+                published_revision = state.published_commit,
+            )
+        except Exception as e:
+            print(
+                f"Verified update for {repo_id} [{variant}], but stale-cache "
+                f"reclaim failed ({type(e).__name__}: {e})",
+                file = sys.stderr,
+            )
+
+    return reclaim
+
+
+def _variant_blob_hashes(repo_id: str) -> frozenset[str]:
+    from hub.utils import download_manifest
+
+    hashes = set()
+    for variant, _path in download_manifest.iter_variant_manifests("model", repo_id):
+        manifest = download_manifest.read_manifest("model", repo_id, variant)
+        hashes.update(f.sha256 for f in (manifest.expected_files if manifest else ()) if f.sha256)
+    return frozenset(hashes)
+
+
+def _reclaim_replaced_mlx_root(repo_id: str):
+    from hub.utils.mlx_variants import looks_like_mlx_repo
+
+    if not looks_like_mlx_repo(repo_id):
+        return None
+
+    def reclaim(state: _MainRefState) -> None:
+        from hub.utils.precision_ledger import read_ledger
+        from hub.utils.snapshot_reuse import repo_cache_dir
+        try:
+            ledger = read_ledger(repo_cache_dir("model", repo_id))
+            # The folders this publication verified are superseded elsewhere too.
+            for folder in [
+                None,
+                *(f for f, e in ledger.items() if e["commit"] == state.published_commit),
+            ]:
+                _reclaim_mlx_copies(repo_id, folder, state)
+        except Exception as e:
+            print(
+                f"Verified update for {repo_id}, but stale-cache reclaim failed "
+                f"({type(e).__name__}: {e})",
+                file = sys.stderr,
+            )
+
+    return reclaim
+
+
+def _reclaim_mlx_copies(repo_id: str, folder: str | None, state: _MainRefState) -> None:
+    from hub.services.models.deletion import reclaim_replaced_mlx_copies
+    from hub.utils.snapshot_reuse import repo_cache_dir
+    reclaim_replaced_mlx_copies(
+        repo_id,
+        folder,
+        hub_cache = repo_cache_dir("model", repo_id).parent,
+        published_revision = state.published_commit,
+        protected_revisions = frozenset(sha for _, sha in state.attempts),
+    )
 
 
 def _download_gguf_variant(
@@ -1134,7 +1263,7 @@ def _download_gguf_variant(
             **_model_manifest_attestation(commit),
         )
     else:
-        # Metadata unreachable: resume the exact shards the original attempt recorded so snapshot_download can range over the surviving .incomplete blobs.
+        # No metadata: resume the manifest's exact shards so surviving .incomplete blobs are reused.
         manifest = download_manifest.read_manifest("model", repo_id, variant)
         if manifest is None or not manifest.expected_files:
             print(
@@ -1193,7 +1322,7 @@ def _download_gguf_variant(
             "hashes; starting without partial cache reuse.",
             file = sys.stderr,
         )
-    # Main quant blobs are owned by this variant; the shared mmproj companion has its own marker and is never purged while a concurrent peer is writing it.
+    # The shared mmproj companion is never purged while a concurrent peer is writing it.
     purged = prepare_cache_for_transport(
         "model",
         repo_id,
@@ -1215,34 +1344,14 @@ def _download_gguf_variant(
         else _reuse_unchanged_files("model", repo_id, commit, expected_files, hf_token)
     )
     _preflight_disk_space("model", repo_id, to_download, commit)
-
-    def reclaim(state: _MainRefState) -> None:
-        try:
-            from hub.services.models.deletion import reclaim_replaced_gguf_variant
-            from hub.utils.snapshot_reuse import repo_cache_dir
-            reclaim_replaced_gguf_variant(
-                repo_id,
-                variant,
-                plan.main_hashes,
-                hf_token,
-                hub_cache = repo_cache_dir("model", repo_id).parent,
-                protected_revisions = frozenset(
-                    [state.published_commit, *(sha for _, sha in state.attempts)]
-                ),
-                published_revision = state.published_commit,
-            )
-        except Exception as e:
-            print(
-                f"Verified GGUF update for {repo_id} [{variant}], but stale-cache "
-                f"reclaim failed ({type(e).__name__}: {e})",
-                file = sys.stderr,
-            )
+    from hub.utils.mlx_variants import is_precision_folder
 
     snapshot_path = _pinned_snapshot_download(
         snapshot_download,
         commit,
         expected_files = expected_files,
-        on_publish = reclaim,
+        on_publish = _variant_reclaimer(repo_id, variant, plan, hf_token),
+        records_folders = is_precision_folder(variant),
         repo_id = repo_id,
         token = _hf_token_arg(hf_token),
         allow_patterns = targets,
@@ -1266,7 +1375,7 @@ def _download_scoped_snapshot(
     mode: str,
     tqdm_class: type | None = None,
 ) -> None:
-    """Fetch exactly ``files`` from ``repo_id``, keyed under ``scope``. For consumers that read a deliberate subset of a repo (the diffusion loader skips the packaged root single, transformer/ shards and fp16 twins). Keyed apart from the repo's full snapshot so neither manifest describes the other, and the repo is not later judged partial against expectations it was never meant to meet."""
+    """Fetches only `files`, keyed by `scope` so it is never judged against the full repo's manifest."""
     from huggingface_hub import HfApi, snapshot_download
     from hub.utils.download_registry import prepare_cache_for_transport
     from hub.utils import download_manifest
@@ -1287,7 +1396,7 @@ def _download_scoped_snapshot(
     blob_hashes: frozenset[str] = frozenset()
     if info is not None:
         siblings = [s for s in info.siblings if getattr(s, "rfilename", None) in wanted]
-        # Every requested file must resolve: dropping an unmatched name would shrink the manifest to the survivors, and snapshot_download also succeeds when an allow pattern matches nothing.
+        # snapshot_download succeeds on unmatched patterns, so every requested file must resolve here.
         missing = sorted(set(wanted) - {getattr(s, "rfilename", None) for s in siblings})
         if missing:
             print(
@@ -1395,7 +1504,7 @@ def _download_dataset(
             file = sys.stderr,
         )
         info = None
-    # Cancel-marker clear and manifest write run on every transport (see _download_snapshot for XET).
+    # Cancel-marker clear and manifest write must run on every transport, including Xet.
     download_manifest.clear_cancel_marker("dataset", repo_id, None)
     if info is not None:
         expected_files = _dataset_expected_files(info)
@@ -1461,7 +1570,7 @@ def _download_dataset(
 
 
 def _force_stall_for_tests(repo_id: str, repo_type: str) -> None:
-    """Test-only fault injection: hang the Xet attempt so the stall watchdog can be exercised. Never set in production. ``unsloth_zoo.hf_xet_fallback`` has the same hook for its own spawns, but the hub worker is a different process launched a different way, so without this there is no way to hang a *real* hub download on demand. A partial has to exist and stay open: the watchdog counts only ``.incomplete`` files held open by the child it is watching."""
+    """Test-only: hangs the Xet attempt with an open partial to exercise the stall watchdog."""
     from huggingface_hub.constants import HF_HUB_CACHE
 
     blobs = os.path.join(HF_HUB_CACHE, f"{repo_type}s--" + repo_id.replace("/", "--"), "blobs")
@@ -1475,7 +1584,7 @@ def _force_stall_for_tests(repo_id: str, repo_type: str) -> None:
         pass
     print("UNSLOTH_HF_XET_FORCE_STALL: hanging the xet attempt", file = sys.stderr, flush = True)
     while True:
-        # `handle` stays referenced by this frame, which never returns, so the partial stays open.
+        # This frame never returns, so `handle` keeps the partial open.
         time.sleep(3600)
 
 
@@ -1494,7 +1603,7 @@ def _progress_class(heartbeat: str | None) -> type | None:
             return super().update(n)
 
         def update_transfer(self, n):
-            # Parallel Range chunks arrive before they are written; keep the stall watchdog armed meanwhile.
+            # Range chunks arrive before they are written; keep the stall watchdog armed.
             if n and n > 0:
                 writer.add(int(n))
 
@@ -1565,7 +1674,6 @@ def main() -> None:
     except SystemExit:
         raise
     except Exception as e:
-        # Surface a precise message rather than a generic "worker exited with code 1": huggingface_hub recommends force_download=True to recover, which our Restart maps to purging the partial via prepare_cache_for_transport.
         print(f"{type(e).__name__}: {e}", file = sys.stderr)
         sys.exit(1)
 

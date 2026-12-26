@@ -1,16 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen-Image-2.1 dense projections that read one input run as one GEMM over the row-concatenated weight:
-the SwiGLU ``gate_layer`` + ``proj`` (the single-file layout's ``gate_up``; the halves feed ``silu(gate) * value``)
-and, under compile, attention ``to_q`` + ``to_k`` + ``to_v`` (through the shared Q / K / V helper of
-``diffusion_qwenimage21_fused``). The parts become row views of the fused weight, so it costs no memory and in-place
-weight writes (LoRA fold / restore) reach both. Plain bf16 / fp16 / fp32 Linears on one resident GPU only
-(GGUF, LoRA-wrapped, hooked or offloaded layers keep the stock modules); compiled loads only.
-Native int8 layers with int8 activations (the W8A8 linear, ROCm RDNA) fuse the same way: their codes, row scales
-and biases concatenate by output row, so the fused int32 GEMM and its per-row / per-column epilogue give the parts'
-values exactly, with one rotation and one activation quant instead of two or three.
-UNSLOTH_DIFFUSION_Q21_DENSE_FUSED=0 keeps the stock projections."""
+"""Fuses Q21 projections sharing an input into one GEMM where supported; UNSLOTH_DIFFUSION_Q21_DENSE_FUSED=0: off"""
 
 from __future__ import annotations
 
@@ -56,7 +47,7 @@ def _plain_dense(lin: Any) -> bool:
 
 
 def _plain_native(lin: Any) -> bool:
-    """A native int8 Linear with int8 activations (exact to fuse: int32 accumulation, row-wise epilogue)."""
+    """Whether lin is a plain native int8 Linear with int8 activations, which fuses exactly."""
     from .diffusion_native_quant import NATIVE_INT8, is_native_linear
 
     if not is_native_linear(lin) or not getattr(lin, "act_int8", False):
@@ -86,7 +77,7 @@ def _native_compatible(parts: list) -> bool:
 
 
 def _fuse_native(parts: list) -> Any:
-    """Fused native int8 Linear; parts' buffers become row views of it. None on mismatch."""
+    """The parts' buffers become row views of the fused Linear; None on mismatch."""
     import torch
     from torch import nn
 
@@ -141,8 +132,7 @@ _PART_CODES = "_unsloth_q21_part_codes"
 
 
 def _native_intact(fused: Any, parts: tuple) -> bool:
-    """The parts still hold the row views of ``fused`` made at fusion (identity checks only: traceable, and a
-    reload or move that replaced a part's buffers declines)."""
+    """Whether parts still hold fused's row views; identity checks only (traceable), False after a reload or move."""
     views = fused.__dict__.get(_PART_CODES)
     if views is None or len(views) != len(parts):
         return False
@@ -243,8 +233,7 @@ def _fuse_qkv(attn: Any, qkv_attr: str) -> bool:
 
 
 def _release_parts(root: Any) -> None:
-    """Hand the parts' old buffers (now replaced by row views of the fused weights) back to the device: the caching
-    allocator would otherwise keep them reserved (+2.7 GiB peak device memory for a native int8 Qwen-Image-2.1)."""
+    """The caching allocator would otherwise keep the parts' replaced buffers reserved."""
     try:
         import gc
 
@@ -300,7 +289,7 @@ def install(
     logger: Any = None,
     offload_active: bool = False,
 ) -> Any:
-    """Offloaded loads stay stock: an offload hook moving the row views would copy each part beside the fused weight."""
+    """Offloaded loads stay stock: a hook moving the row views would copy each part beside the fused weight."""
     if disabled():
         uninstall(transformer)
         return {"gate_up": 0, "qkv": 0}
@@ -333,7 +322,7 @@ def uninstall(transformer: Any = None) -> None:
 
 
 def is_replica_record(key: str, value: Any) -> bool:
-    """Fused weights live outside the module tree: a deep copy (CFG replica) would duplicate them on the source card."""
+    """A deep copy (CFG replica) would duplicate the fused weights on the source card."""
     if key == _FF_ATTR:
         return True
     from .diffusion_qwenimage21_fused import _QKV_ATTR

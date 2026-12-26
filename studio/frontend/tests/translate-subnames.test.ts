@@ -7,6 +7,7 @@ import { test } from "node:test";
 import type * as Runner from "../src/features/translate/translate-runner.ts";
 import * as detect from "../src/features/translate/detect-language.ts";
 import * as names from "../src/features/translate/translate-names.ts";
+import * as overlap from "../src/features/translate/translate-overlap.ts";
 import * as subtitles from "../src/features/translate/translate-subtitles.ts";
 import * as text from "../src/features/translate/translate-text.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
@@ -51,8 +52,6 @@ test("a spelling left out of the guide still makes a shared one ambiguous", () =
 });
 
 test("a spelling left out of the guide still claims its mentions", () => {
-  // John Smith came back as Ιωάννης Σμιθ and was left out; Ioannis must not
-  // match inside it.
   const spelled = [
     { source: "John Smith Junior", target: "Τζον Σμιθ Τζούνιορ" },
     { source: "Ioannis", target: "Ιωάννης" },
@@ -100,7 +99,7 @@ async function translate(
       },
       "@/features/chat/stores/chat-runtime-store": {},
       "@/features/chat/utils/chat-title": {
-        buildTitleRequest: async (model: string) => ({
+        buildShortRequest: async (model: string) => ({
           model,
           messages: [],
           stream: true,
@@ -117,6 +116,7 @@ async function translate(
       "./models": {
         CUSTOM_TRANSLATE_MODEL: "custom",
         dedicatedTranslateModel: () => null,
+        translateModelSampling: () => null,
         translatePromptModel: () => "custom",
         translateMessages: (
           _id: string,
@@ -126,6 +126,7 @@ async function translate(
       },
       "./quant-on-disk": {},
       "./translate-names": names,
+      "./translate-overlap": overlap,
       "./translate-subtitles": subtitles,
       "./translate-text": text,
     },

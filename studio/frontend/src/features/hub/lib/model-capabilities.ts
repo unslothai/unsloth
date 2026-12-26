@@ -19,8 +19,6 @@ export interface Capability {
   label: string;
 }
 
-/** What the Hub's filter picks from. Image and video generation share the "diffusion" capability
- *  everywhere else (loading, the Images and Video pages) but are different models to look for. */
 export type HubCapabilityFilter =
   | "text"
   | "reasoning"
@@ -45,8 +43,7 @@ const VIDEO_GEN_TAGS = new Set([
   "image-to-video",
   "image-text-to-video",
 ]);
-// MiniMax-H3-Image is the image partition of the H3 release (the Images page), not a video model.
-// Cosmos3: only Nano / Edge (and -FP8) generate video; not Reasoner / Policy / Sim / Transfer.
+// Cosmos3: only Nano / Edge generate video; MiniMax-H3-Image is an image model.
 const VIDEO_GEN_ID_RE =
   /(?:^|[-_.])wan2|hunyuan[-_]?video|\bltx(?:[-_]?video|v|[-_]?\d)|minimax[-_]?h\d(?![-_.]?image)|cogvideo|mochi|skyreels|[-_]t2v\b|[-_]i2v\b|(?:^|[-_.])cosmos3[-_.](?:nano|edge)(?:[-_.]fp8)?(?![a-z0-9]|[-_.](?:reasoner|policy|sim|transfer|fp8)(?![a-z0-9]))/;
 
@@ -59,14 +56,11 @@ const NEITHER_GEN_TASKS = new Set([
   "image-to-3d",
 ]);
 
-/** A video family in the repo name (not the owner), e.g. LTX-2.3 or Wan2.2. */
 export function isVideoFamilyName(modelId: string): boolean {
   return VIDEO_GEN_ID_RE.test(modelId.toLowerCase().split("/").pop() ?? "");
 }
 
-/** Which generation an image/video model does, from its tags and name. A video signal wins: several
- *  video repos carry an image tag for their first-frame path, and the picker reads them the same
- *  way. Anything else is taken for an image model, as most are. */
+/** A video signal wins: several video repos carry an image tag for first-frame input. */
 export function generationKinds(
   tags: string[] | undefined,
   pipelineTag: string | undefined,
@@ -74,10 +68,9 @@ export function generationKinds(
 ): { image: boolean; video: boolean } {
   const tagSet = lower(tags);
   const pipeline = pipelineTag?.toLowerCase();
-  // The repo name only: "hunyuanvideo-community/HunyuanImage-2.1" is an image model.
+  // Repo name only: hunyuanvideo-community/HunyuanImage-2.1 is an image model.
   const repo = modelId.toLowerCase().split("/").pop() ?? "";
-  // Neither: the Video page takes a prompt and reference images, never a video, and the audio
-  // tasks belong to the Audio pages.
+  // The Video page never takes video input; audio tasks belong to Audio pages.
   if (
     pipeline !== undefined
       ? NEITHER_GEN_TASKS.has(pipeline)
@@ -138,7 +131,6 @@ const REASONING_TAGS = new Set([
   "step-by-step",
 ]);
 
-// Image and video generation (one "diffusion" capability; the Hub filter splits it, generationKinds).
 const DIFFUSION_TAGS = new Set([
   "diffusers",
   "diffusion",
@@ -154,8 +146,7 @@ const DIFFUSION_TAGS = new Set([
   "unconditional-image-generation",
 ]);
 
-// Text-diffusion language models (LLaDA, Dream, SDAR, DiffusionGemma, ...) are text generators that
-// can carry a bare "diffusion" tag; only an image / video tag or family name makes them image gen.
+// Text-diffusion LLMs can carry a bare "diffusion" tag but are not image gen.
 const TEXT_DIFFUSION_LM_TAGS = new Set([
   "llada",
   "llada2_moe",
@@ -167,6 +158,13 @@ const TEXT_DIFFUSION_LM_TAGS = new Set([
 ]);
 const TEXT_DIFFUSION_LM_ID_RE =
   /(?:^|[-_/])(?:llada|dream[-_]v\d|diffucoder|sdar[-_]\d|diffusiongemma|nemotron[-_]labs[-_]diffusion)/;
+
+export function isTextDiffusionLm(modelId: string, tags?: readonly string[] | null): boolean {
+  return (
+    tags?.some((tag) => TEXT_DIFFUSION_LM_TAGS.has(tag.toLowerCase())) ||
+    TEXT_DIFFUSION_LM_ID_RE.test(modelId.toLowerCase())
+  );
+}
 
 const CODE_TAGS = new Set([
   "code",
@@ -307,16 +305,13 @@ export function detectCapabilities(
     /stable[-_]?diffusion|\bsdxl\b|\bflux\b|qwen[-_]?image|hunyuan[-_]?(?:video|image)|(?:^|[-_/.])wan2|latent[-_]?consistency|[-_]lcm\b|dreamshaper/.test(
       lowerId,
     );
-  const textDiffusionLm =
-    !imageGenName &&
-    (hasAny(TEXT_DIFFUSION_LM_TAGS) || TEXT_DIFFUSION_LM_ID_RE.test(lowerId));
+  const textDiffusionLm = !imageGenName && isTextDiffusionLm(lowerId, tags);
   const imageGenTagged = textDiffusionLm
     ? [...DIFFUSION_TAGS].some(
         (tag) => tag !== "diffusion" && (tagSet.has(tag) || pipeline === tag),
       )
     : hasAny(DIFFUSION_TAGS);
   const kinds = generationKinds(tags, pipelineTag, modelId);
-  // A Diffusers audio or video-to-video pipeline makes neither, so it gets no generation pill.
   if ((imageGenTagged || imageGenName) && (kinds.image || kinds.video)) {
     out.push({
       key: "diffusion",

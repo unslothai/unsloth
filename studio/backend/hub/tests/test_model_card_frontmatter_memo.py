@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The cached-models listing parses each README's front matter once per unchanged file."""
-
 from collections import OrderedDict
 
 import yaml

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto context for NPU loads. Free RAM and config.json are pinned: no test reads this host."""
-
 from __future__ import annotations
 
 import json
@@ -18,7 +16,7 @@ from core.inference.flm_files import FlmFile, FlmModelFiles
 
 _GIB = 1024
 
-# The text fields of FastFlowLM's own config.json for each model (FastFlowLM 1.0.12 packages).
+# Text fields of FastFlowLM 1.0.12's own config.json for each model.
 _QWEN35_9B = {
     "num_hidden_layers": 32,
     "num_key_value_heads": 4,
@@ -48,7 +46,6 @@ _QWEN38_27B = {
 
 @pytest.fixture(autouse = True)
 def free_ram(monkeypatch):
-    """Pin the free-RAM reading; a test that never sets it fails if sizing reads it."""
     state = {"mib": None, "reads": 0}
 
     def _read():
@@ -92,7 +89,7 @@ QWEN38_DFLASH2 = ("qwen3.8-dflash2-27b-FLM", "qwen3.8-dflash2:27b", 18.1)
     [(_QWEN35_9B, 32768), (_QWEN36_35B, 20480), (_QWEN38_27B, 65536)],
 )
 def test_kv_counts_only_full_attention_layers_in_bf16(tmp_path, config, expected):
-    # FastFlowLM logs "a saved row costs 32 KiB" for qwen3.5:4b: 8 full-attention layers, 4 KV heads.
+    # FastFlowLM logs 32 KiB per row for qwen3.5:4b: 8 full-attention layers, 4 KV heads.
     assert nc._kv_layout(_files(tmp_path, config).folder / "config.json").full_row_bytes == expected
 
 
@@ -136,7 +133,7 @@ def test_auto_stops_at_the_models_own_limit(tmp_path, free_ram):
 
 @pytest.mark.parametrize("free_gib", [20.0, 23.9])
 def test_the_35b_on_a_32gb_laptop_is_not_sized_to_32k(tmp_path, free_ram, free_gib):
-    # Field report: 31.8 GiB visible, qwen3.6-moe-35b-a3b failed to load at 32k and loaded at 8k.
+    # Field report: with 31.8 GiB visible, this 35B failed to load at 32k but loaded at 8k.
     free_ram["mib"] = int(free_gib * _GIB)
     model = _model(*QWEN36_35B, 262144)
     plan = nc.plan_context(model, _files(tmp_path, _QWEN36_35B), None)
@@ -155,8 +152,7 @@ def test_the_35b_grows_once_the_ram_is_there(tmp_path, free_ram):
 
 
 def test_rounding_prices_the_active_allocation_for_auto_and_pins(tmp_path, free_ram, caplog):
-    # Qwen3 0.6B: 112 KiB per token. 17,408 rows would cost exactly 6,000 MiB
-    # including the prefix cache, but the active allocation jumps to 32,768.
+    # 112 KiB/token: 17,408 rows fit 6,000 MiB with prefix cache, but allocation jumps to 32,768.
     config = {
         "num_hidden_layers": 28,
         "num_attention_heads": 16,
@@ -172,7 +168,7 @@ def test_rounding_prices_the_active_allocation_for_auto_and_pins(tmp_path, free_
     assert "above the 16384 tokens" in caplog.text
 
 
-# Every chat tag whose v1.0.12 model card (or qwen3_core_backend.hpp) caps it at 32k.
+# Chat tags that v1.0.12/v1.0.16 model cards or qwen3_core_backend.hpp cap at 32k.
 @pytest.mark.parametrize(
     "tag,reported",
     [
@@ -184,6 +180,8 @@ def test_rounding_prices_the_active_allocation_for_auto_and_pins(tmp_path, free_
         ("lfm2.5-it:1.2b", 128000),
         ("lfm2.5-tk:1.2b", 128000),
         ("lfm3:1.7b", 128000),
+        # lemond reports no max for it (FastFlowLM 1.0.16).
+        ("lfm3-dspark:1.7b", None),
     ],
 )
 def test_roomy_machine_and_explicit_pin_respect_the_engine_limit(tmp_path, free_ram, tag, reported):
@@ -219,7 +217,7 @@ def test_gemma_sliding_window_stops_growing(tmp_path, free_ram, explicit_types):
 
 
 def test_gemma4_shared_layers_reuse_kv_and_global_heads_can_be_wider(tmp_path):
-    # Gemma 4 E2B: three global and twelve sliding layers own buffers; twenty reuse them.
+    # Three global and twelve sliding layers own KV buffers; twenty reuse them.
     config = {
         "model_type": "gemma4_text",
         "num_hidden_layers": 35,
@@ -298,7 +296,7 @@ def test_a_pin_that_fits_is_not_logged_and_is_capped_at_the_limit(tmp_path, free
 @pytest.mark.parametrize(
     "entry, config, total_gb, free_gib, expected, fits",
     [
-        # 24 GB window less 21.6 GB of weights and load margin leaves 2.4 GB for KV.
+        # 24 GB window less 21.6 GB weights and load margin leaves 2.4 GB for KV.
         (QWEN36_35B, _QWEN36_35B, 48, 40.0, 13312, 13680),
         # 12 GB window less 8.6 GB leaves 3.4 GB.
         (QWEN35_9B, _QWEN35_9B, 24, 18.0, 11264, 11878),
@@ -319,7 +317,6 @@ def test_windows_auto_fits_the_npu_window_not_all_free_ram(
 
 
 def test_strix_halo_linux_keeps_the_65536_ceiling(tmp_path, free_ram):
-    # Measured: Linux Strix Halo, 125 GiB, qwen3.6-moe-35b-a3b loaded at the 65,536 Auto ceiling.
     free_ram["mib"] = 110 * _GIB
     free_ram["window_gb"] = npu_memory.npu_memory_window_gb(125, "linux")
     model = _model(*QWEN36_35B, 262144)
@@ -428,8 +425,7 @@ def test_auto_reload_samples_free_ram_after_releasing_weights_and_caches(
     backend, monkeypatch, tmp_path
 ):
     model = _serve(backend, monkeypatch, tmp_path, QWEN36_35B, 262144, _QWEN36_35B)
-    # With an active 64k KV buffer and a populated prefix cache the same host has
-    # only 3.15 GiB available until Lemonade unloads this 20.6 GiB model.
+    # Only 3.15 GiB is free here until Lemonade unloads the resident 20.6 GiB model.
     monkeypatch.setattr(
         nc, "_available_mib", lambda: int((29 if backend._server.ctx is None else 3.15) * _GIB)
     )

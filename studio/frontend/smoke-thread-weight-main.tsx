@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Harness for tests/studio/playwright_thread_weight.py: the real Thread and real markdown bodies,
-// seeded via thread.import on a local runtime (only it backs export/import used by delete).
-
 import {
   hasPendingProgressiveMounts,
   holdProgressiveMounts,
@@ -34,8 +31,7 @@ import { createRoot } from "react-dom/client";
 import "./src/index.css";
 import { watchModalPointerLock } from "./src/lib/modal-pointer-lock";
 
-// Answer ForkCountBadge GETs in-page: a Playwright-side answer would add a CDP round trip per
-// assistant message inside the timed region.
+// Answer GETs in-page: a CDP round trip would skew timings.
 const realFetch = window.fetch.bind(window);
 const apiWrites: { url: string; body: string | null }[] = [];
 window.fetch = (input, init) => {
@@ -45,7 +41,7 @@ window.fetch = (input, init) => {
       apiWrites.push({ url, body: typeof init.body === "string" ? init.body : null });
     }
     return Promise.resolve(
-      new Response("{}", {
+      new Response(url.includes("/api/mcp/servers") ? "[]" : "{}", {
         status: 200,
         headers: { "content-type": "application/json" },
       }),
@@ -90,7 +86,7 @@ function assistantMarkdown(index: number): string {
   ].join("\n\n");
 }
 
-/** Plain prose reply with zero focusable controls (fenced bodies always carry a Copy button). */
+/** No focusable controls: fenced bodies would add a Copy button. */
 function plainAssistantMarkdown(index: number): string {
   return [`Reply ${index}. ${PROSE}`, CLOSING].join("\n\n");
 }
@@ -99,20 +95,9 @@ function userMarkdown(index: number): string {
   return `Prompt ${index}. ${PROSE}`;
 }
 
-/**
- * Which assistant replies are plain prose, by their ordinal among assistant messages.
- * `"all"` makes every reply plain; omitting it keeps the default fenced body everywhere, so
- * the existing weight measurements are untouched.
- */
 type SeedOptions = {
   plainAssistants?: readonly number[] | "all";
-  /**
-   * `rounds` x reasoning, tool call, answer per reply; truncation every `compactionEvery`th.
-   * `sources` adds six URL source parts after every web_search call.
-   */
   agent?: { rounds: number; compactionEvery?: number; sources?: boolean; rich?: boolean };
-  /** Each default reply also carries a numbered equation, which KaTeX counts page-wide, and
-   *  the same environments as code. */
   numbered?: boolean;
 };
 
@@ -224,7 +209,7 @@ function buildMessages(
               (options?.numbered
                 ? `\n\n$$\n\\begin{equation}E_{${index}} = mc^2\\end{equation}\n$$` +
                   "\n\n$$\n\\begin{align}f &= \\begin{cases}1\\\\0\\end{cases}\\\\ g &= 2\\end{align}\n$$" +
-                  // Examples, not math: they render verbatim and take no number.
+                  // Examples render verbatim and take no equation number.
                   "\n\n```latex\n\\begin{equation}x\\end{equation}\n```\n\nInline `\\begin{align}a\\end{align}` too."
                 : ""),
         },
@@ -233,14 +218,11 @@ function buildMessages(
   });
 }
 
-// A run would need a backend. Seeding goes through `thread.import`, which does not use this.
 const STREAM_CHUNKS = Number(
   new URLSearchParams(window.location.search).get("stream") ?? "0",
 );
-// `&sources=1`: the streamed reply follows a web_search call with six URL sources.
 const STREAM_SOURCES =
   new URLSearchParams(window.location.search).get("sources") === "1";
-// `&rounds=N`: N agent rounds (reasoning, a call, its result, text with math) stream before the reply.
 const STREAM_ROUNDS = Number(
   new URLSearchParams(window.location.search).get("rounds") ?? "0",
 );
@@ -317,7 +299,6 @@ function ThreadWeightApi({
       isRunning(): boolean {
         return aui.thread().getState().isRunning;
       },
-      /** Replace the thread with `count` messages, oldest first. */
       seed(count: number, options?: SeedOptions): void {
         aui
           .thread()
@@ -325,11 +306,11 @@ function ThreadWeightApi({
             ExportedMessageRepository.fromArray(buildMessages(count, options)),
           );
       },
-      /** Toggle the Thread while the runtime lives, like a sidebar switch; isHovering outlives it. */
+      /** isHovering outlives the Thread, as on a sidebar switch. */
       setThreadMounted(mounted: boolean): void {
         setThreadMounted(mounted);
       },
-      /** Reads the runtime flag so a leak test sees isHovering even when nothing is rendered. */
+      /** Reads the runtime flag so a leaked isHovering shows with nothing rendered. */
       hoverFlags(): { id: string; isHovering: boolean }[] {
         return aui
           .thread()
@@ -339,11 +320,9 @@ function ThreadWeightApi({
             isHovering: Boolean(message.isHovering),
           }));
       },
-      /** Cheap poll target; counts() is too heavy to poll at 500 messages. */
       messageCount(): number {
         return document.querySelectorAll("[data-role]").length;
       },
-      /** Opens the last user prompt's editor; returns its message id. */
       editLastPrompt(): string | null {
         const messages = aui.thread().getState().messages;
         for (let index = messages.length - 1; index >= 0; index -= 1) {
@@ -353,11 +332,9 @@ function ThreadWeightApi({
         }
         return null;
       },
-      /** The conversation's length, where messageCount() is how much of it is mounted. */
       threadLength(): number {
         return aui.thread().getState().messages.length;
       },
-      /** What the turn rail waits on before it renders: a full mount still under way. */
       pendingMounts(): boolean {
         return hasPendingProgressiveMounts();
       },
@@ -404,7 +381,6 @@ function ThreadWeightApi({
       viewport(): HTMLElement | null {
         return document.querySelector<HTMLElement>(".aui-thread-viewport");
       },
-      /** Non-GET /api/ calls the stub above answered. */
       apiWrites(): { url: string; body: string | null }[] {
         return apiWrites;
       },
@@ -413,7 +389,7 @@ function ThreadWeightApi({
           ".aui-composer-input",
         );
       },
-      /** Runtime's composer text; reading the textarea would just echo what the caller wrote. */
+      /** Read the runtime: the textarea only echoes the caller's write. */
       composerText(): string {
         return aui.composer().getState().text;
       },
@@ -424,7 +400,6 @@ function ThreadWeightApi({
       highlightedTokenCount(): number {
         return document.querySelectorAll("pre code span").length;
       },
-      /** An empty popover would satisfy "the menu opened", so count items. */
       openMenuItemCount(): number {
         return document.querySelectorAll(".aui-action-bar-more-item").length;
       },
@@ -434,7 +409,7 @@ function ThreadWeightApi({
         );
         return messages[messages.length - 1] ?? null;
       },
-      /** TooltipIconButton puts the name in an sr-only span, not aria-label, so match on text. */
+      /** The name is in an sr-only span, not aria-label, so match on text. */
       actionButton(label: string): HTMLButtonElement | null {
         const last = api.lastAssistantMessage();
         if (!last) return null;
@@ -452,13 +427,12 @@ function ThreadWeightApi({
   return null;
 }
 
-// Rows stay mounted for the DOM-cost checks unless ?window=1, which shows the app's real windowing.
+// Rows stay mounted for DOM-cost checks unless ?window=1.
 if (new URLSearchParams(window.location.search).get("window") !== "1") {
   holdProgressiveMounts();
 }
 
-// `?shell=1`: the ancestors the app puts around the thread (root layout + chat page), so CSS
-// anchored on them (e.g. a `:has()` on the wallpaper workspace) runs here as it does in Studio.
+// ?shell=1 adds the app's ancestors so CSS anchored on them applies.
 const SHELL = new URLSearchParams(window.location.search).get("shell") === "1";
 
 function AppShell({ children }: { children: ReactElement }): ReactElement {
@@ -480,7 +454,6 @@ function AppShell({ children }: { children: ReactElement }): ReactElement {
   );
 }
 
-// `?remote=1`: the remote thread list + attachments adapter the app uses, for the same scopes.
 const REMOTE = new URLSearchParams(window.location.search).get("remote") === "1";
 
 const MEMORY_THREAD_LIST: unstable_RemoteThreadListAdapter = {
@@ -533,7 +506,6 @@ function HarnessBody({
     <TooltipProvider>
       <AssistantRuntimeProvider runtime={runtime}>
         <ThreadWeightApi setThreadMounted={setThreadMounted} />
-        {/* Thread is flex-1 basis-0 min-h-0, so it needs a bounded flex parent to scroll. */}
         <AppShell>
           <div
             data-smoke="thread"
@@ -547,7 +519,7 @@ function HarnessBody({
   );
 }
 
-// Memory router: without one, every action bar console.warns from useNavigate, scaling with N.
+// Memory router avoids useNavigate console.warns that scale with N.
 const rootRoute = createRootRoute({ component: Harness });
 const router = createRouter({
   routeTree: rootRoute,
@@ -558,7 +530,6 @@ const root = document.getElementById("root");
 if (!root) {
   throw new Error("missing #root");
 }
-// As in main.tsx: the gate's modal lock check then times the attributes the app mirrors from the
-// body lock, not a bare inline style the modal rules no longer read.
+// Mirror the body lock to attributes, as main.tsx does; modal rules read those.
 watchModalPointerLock(document);
 createRoot(root).render(<RouterProvider router={router as unknown as never} />);

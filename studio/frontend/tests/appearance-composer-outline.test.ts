@@ -78,15 +78,16 @@ test("light glass outlines its controls by default", () => {
   assert.ok(preferences.indexOf("<ElementOutlineSliderRow />") > preferences.indexOf("<InterfaceScaleRow />"));
 });
 
-test("the composer appearance rows live only in Chat's Customization section", () => {
+test("the composer appearance rows live only in Appearance's Composer section", () => {
+  const appearance = readSrc("features/settings/tabs/appearance-tab.tsx");
   const chat = readSrc("features/settings/tabs/chat-tab.tsx");
-  const start = chat.indexOf('<SettingsSection title={t("settings.chat.groups.customization.title")}>');
+  const start = appearance.indexOf('<SettingsSection title={t("settings.appearance.composer.title")}>');
   assert.ok(start !== -1);
-  const section = chat.slice(start, chat.indexOf("</SettingsSection>", start));
+  const section = appearance.slice(start, appearance.indexOf("</SettingsSection>", start));
   for (const control of ["ComposerPositionSliderRow", "ComposerOutlineSliderRow", "ChatWidthSelect"]) {
-    assert.ok(section.includes(`<${control} />`), `${control} is in Customization`);
-    assert.ok(!readSrc("features/settings/tabs/appearance-tab.tsx").includes(control));
+    assert.ok(section.includes(`<${control} />`), `${control} is in Composer`);
+    assert.ok(!chat.includes(control));
   }
   assert.ok(chat.includes("<SentAttachmentsSelect />"));
-  assert.ok(!readSrc("features/settings/tabs/appearance-tab.tsx").includes("SentAttachmentsSelect"));
+  assert.ok(!appearance.includes("SentAttachmentsSelect"));
 });

@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import {
   SEARCH_IMAGES_MARKER,
@@ -13,10 +13,12 @@ import {
   extractListSubjects,
   extractSearchImages,
   holdBackPartialSearchImageToken,
+  imageTitleNamesSubject,
   isSearchImagesToolResult,
   missingListSubjects,
   parseSearchImagesSignature,
   placeSubjectImages,
+  placedImageTokens,
   precedingTextForMessagePart,
   rewriteSearchImageTokens,
   searchImagePath,
@@ -24,6 +26,7 @@ import {
   searchResultText,
   stripSearchImageTokens,
 } from "../src/features/chat/search-images/search-images.ts";
+import { replayTextWithoutClips } from "../src/features/chat/utils/audio-player-tag.ts";
 import { toolArgText } from "../src/components/assistant-ui/tool-arg-text.ts";
 import {
   markdownSandboxImageSrc,
@@ -380,6 +383,13 @@ test("answerTextFromParts keeps the answer and drops reasoning", () => {
   const answer = answerTextFromParts(parts);
   assert.equal(answer, "1. **Labrador Retriever:** friendly.\n\n2. **Poodle:** clever.");
   assert.deepEqual(extractListSubjects(answer), ["Labrador Retriever", "Poodle"]);
+  // A heading in reasoning is still reasoning: text parts only.
+  const withHeading = [
+    { type: "reasoning", text: "## Honda Civic\nplan" },
+    { type: "text", text: "## Honda Civic\nSporty." },
+    { type: "text", text: "## Toyota Corolla\nCalm." },
+  ];
+  assert.deepEqual(extractListSubjects(answerTextFromParts(withHeading)), []);
   assert.equal(answerTextFromParts([{ type: "reasoning", text: "x" }]), "");
 });
 
@@ -393,6 +403,7 @@ test("extractListSubjects reads the lead of each listed item", () => {
     "- **Poodle** (Standard, Miniature, Toy)",
     "### Golden Retriever",
     "4. **labrador retriever:** duplicate",
+    "5. **Beagle:** loud.",
     "5. **See https://akc.org for the full 2026 list:** not a subject",
     "6. **This is a long descriptive sentence about a dog that goes on:** no",
   ].join("\n");
@@ -401,7 +412,7 @@ test("extractListSubjects reads the lead of each listed item", () => {
     "French Bulldog",
     "German Shepherd",
     "Poodle",
-    "Golden Retriever",
+    "Beagle",
   ]);
   assert.deepEqual(extractListSubjects("1. **Only one:** thing"), []);
   assert.deepEqual(extractListSubjects("Dogs are great. Cats too."), []);
@@ -421,11 +432,31 @@ test("extractListSubjects reads the lead of each listed item", () => {
     ),
     [],
   );
+  // Headings are not entities (#23118).
   assert.deepEqual(
     extractListSubjects(
       "## Honda Civic\nSporty.\n\n## Toyota Corolla\nCalm.\n\n## Choose the Civic if\nyou want fun.",
     ),
-    ["Honda Civic", "Toyota Corolla"],
+    [],
+  );
+  assert.deepEqual(
+    extractListSubjects(
+      [
+        "## The Issue is the Harness",
+        "Agents fail because nobody can see what the last tool did.",
+        "",
+        "## Memory Is the Bottleneck",
+        "Context gets crowded out by tool transcripts.",
+        "",
+        "## What Actually Helps",
+        "Short summaries and explicit state.",
+      ].join("\n"),
+    ),
+    [],
+  );
+  assert.deepEqual(
+    extractListSubjects("## Apple\nThe company.\n\n## Samsung\nThe phone maker."),
+    [],
   );
   assert.deepEqual(
     extractListSubjects(
@@ -498,15 +529,16 @@ test("a token in a later text part prevents an earlier duplicate card", () => {
   const images = new Map([[pug.id, pug]]);
   const first = "A Pug is small.";
   const later = "Here it is.\n\n[[img:cccccccccccc]]";
-  assert.equal(placeSubjectImages(first, images, false, "", [first, later]), first);
+  const tokens = (...parts: string[]) => parts.map(placedImageTokens).join("");
+  assert.equal(placeSubjectImages(first, images, false, "", tokens(first, later)), first);
   const codeOnly = "```\n[[img:cccccccccccc]]\n```";
   assert.equal(
-    placeSubjectImages(first, images, false, "", [first, codeOnly]),
+    placeSubjectImages(first, images, false, "", tokens(first, codeOnly)),
     `${first}\n\n[[img:cccccccccccc]]`,
   );
   const unclosedFence = `${first}\n\n\`\`\``;
   assert.equal(
-    placeSubjectImages(unclosedFence, images, false, "", [unclosedFence, later]),
+    placeSubjectImages(unclosedFence, images, false, "", tokens(unclosedFence, later)),
     unclosedFence,
   );
 });
@@ -641,6 +673,20 @@ test("an on-disk image survives sanitize as a path, and is rewritten before it r
   assert.equal(sandboxFileForSrc("//img.example.com/x.png"), null);
 });
 
+test("turning the search-images setting off stops automatic placement at render time", () => {
+  const markdownSource = readSrc("components/assistant-ui/markdown-text.tsx");
+  const start = markdownSource.indexOf("const searchImagesEnabled = useChatRuntimeStore(");
+  assert.ok(start > 0, "the search-images derivation moved");
+  const gate = markdownSource.slice(start, start + 600);
+  assert.match(gate, /useChatRuntimeStore\(\s*\(state\) => state\.searchImages,?\s*\)/);
+  assert.match(gate, /allowSearchImages && searchImagesEnabled \? partsSearchImagesSignature\(message.parts\) : ""/);
+  assert.match(
+    markdownSource,
+    /searchImagesKey \? parseSearchImagesSignature\(searchImagesKey\) : EMPTY_SEARCH_IMAGES/,
+    "the off branch must reuse one empty map, not allocate per render",
+  );
+});
+
 test("extractListSubjects stays linear on a bullet padded with whitespace", () => {
   // The single-regex form backtracked catastrophically on long leading whitespace.
   const padded = `- ${" ".repeat(5000)}${"x".repeat(80)}y\n- Beagle: small`;
@@ -738,8 +784,9 @@ const sanitizeAssistantReplayJs = ts.transpileModule(
 
 const sanitizeAssistantReplayText = new Function(
   "stripSearchImageTokens",
+  "replayTextWithoutClips",
   sanitizeAssistantReplayJs,
-)(stripSearchImageTokens) as (text: string) => string;
+)(stripSearchImageTokens, replayTextWithoutClips) as (text: string) => string;
 
 test("a token from an earlier turn is unresolvable in the message that repeats it", () => {
   const earlier = [
@@ -831,6 +878,48 @@ test("the run flushes those settings after it hydrates and before it sends", () 
     adapterSource.slice(start - 6, start + 34),
     /await flushPendingChatSettings\(\);/,
   );
+});
+
+test("automatic images whose title does not name the guessed subject are dropped (#23118)", () => {
+  const reply = [
+    "4. **Rewind a conversation** — Esc twice or `/rewind` in the CLI/TUI to edit-resend.",
+    "5. **Images render inline in the terminal** (kitty, Ghostty, iTerm2, WezTerm).",
+    "6. **Smarter Group Chats** — lead-bot/auto-routing for unanswered messages.",
+  ].join("\n");
+  const subjects = extractListSubjects(reply);
+  assert.deepEqual(subjects, [
+    "Rewind a conversation",
+    "Images render inline in the terminal",
+    "Smarter Group Chats",
+  ]);
+  const hit = (subject: string, title: string) => ({ ...ENTRY, subject, title });
+  // The cards the reporter saw.
+  for (const entry of [
+    hit(subjects[0], "100 Ways to End a Conversation Politely - Sweet Lo..."),
+    hit(subjects[1], "Wave Terminal"),
+    hit(subjects[2], "Gwyneth Paltrow's New A24 Movie Finally Ends A 9..."),
+  ]) {
+    assert.equal(imageTitleNamesSubject(entry), false, entry.title);
+  }
+  for (const entry of [
+    hit("Labrador Retriever", "Labrador Retrievers - Wikipedia"),
+    hit("Poodle", "Standard Poodle Dog Breed Information"),
+    hit("iPhone 16 Pro", "Apple iPhone 16 Pro review: a small step"),
+    hit("Statue of Liberty", "The Statue of Liberty at sunset"),
+    hit("抹茶", "京都の抹茶ラテ"),
+  ]) {
+    assert.equal(imageTitleNamesSubject(entry), true, entry.title);
+  }
+  assert.equal(imageTitleNamesSubject(hit("Pug", "Pugs and kisses")), true);
+  assert.equal(imageTitleNamesSubject(hit("Beagle", "Basset Hound")), false);
+  assert.equal(imageTitleNamesSubject({ ...ENTRY, subject: undefined }), false);
+
+  const lookup = adapterSource.slice(
+    adapterSource.indexOf("const subjects = missingListSubjects("),
+    adapterSource.indexOf("toolName: \"web_search\","),
+  );
+  assert.ok(lookup.length > 0, "the automatic lookup moved");
+  assert.match(lookup, /data\.images\.filter\(isSearchImageEntry\)\.filter\(imageTitleNamesSubject\)/);
 });
 
 test("the automatic lookup reads this run's approval level, not the open chat's", () => {

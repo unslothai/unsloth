@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""save_method='lora' must reach the adapter save, not a 16bit merge; None must mean safetensors."""
-
 from __future__ import annotations
 
 import ast
@@ -35,29 +33,32 @@ def _function_source(name: str) -> str:
     raise AssertionError(f"{name} not found in unsloth/save.py")
 
 
+def _no_adapter_to_move_aside(save_directory):
+    config = os.path.join(os.fspath(save_directory), "adapter_config.json")
+    assert not os.path.isfile(
+        config
+    ), f"a fixture left an adapter in the merged destination: {config}"
+    return None
+
+
 def _load(*names, **env):
-    """Exec the named top-level functions against `env` and return the namespace."""
-    # save.py imports this from models.mistral_format (#12144) and calls it on every merge and
-    # GGUF path; none of these fixtures is a Mistral-format view, so it never refuses here.
     namespace = {
         "raise_if_merging_mistral_format_view": lambda model, save_method: None,
-        # Same for the Inkling 2 merge refusal: no fixture is an Inkling 2 model.
         "raise_if_merging_inkling2": lambda model, save_method: None,
+        "raise_if_merging_nemochonk": lambda model, save_method: None,
         "is_inkling2_config": lambda config: False,
         "lora_relative_to_original_base": lambda model: contextlib.nullcontext(),
-        # Unmerges FSDP2 streamed layers when a save raises; these fixtures never stream.
         "_unmerge_flags_on_error": lambda streamed: contextlib.nullcontext(),
         "nullcontext": contextlib.nullcontext,
-        # _cast_state_dict_16bit always keeps the fp32 decay names (A_log / dt_bias) by regex.
         "re": re,
         # unsloth_save_model frees the training-time NF4 dequant cache first (#18285); none here.
         "_release_nf4_dequant_cache": lambda: None,
-        # Full saves add bare Params4bit quant state (fused 4-bit experts); none in these fixtures.
         "PeftModel": type("PeftModel", (), {}),
         "_save_bare_params4bit_quant_state": lambda model: contextlib.nullcontext(),
         "_with_bare_params4bit_state_dict": lambda model, original, args, kwargs: (args, kwargs),
-        # FSDP2 adapter saves leave inference mode for DTensor params (#21419); no fixture is sharded.
         "_dtensor_state_dict_outside_inference_mode": lambda model: contextlib.nullcontext(),
+        "_move_aside_lora_adapter": _no_adapter_to_move_aside,
+        "_refuse_merged_4bit_on_quantized_base": lambda model: None,
         **env,
     }
     for name in names:
@@ -70,7 +71,6 @@ def _load(*names, **env):
     [(None, True), (True, True), (False, False)],
 )
 def test_none_means_the_safetensors_default(value, expected):
-    """`None` is the documented override, so it must not fall through as falsy."""
     namespace = _load("_normalize_safe_serialization")
     assert namespace["_normalize_safe_serialization"](value) is expected
 
@@ -93,13 +93,12 @@ def test_none_means_the_safetensors_default(value, expected):
     ],
 )
 def test_the_adapter_save_method_is_spelled_the_same_way_everywhere(value, expected):
-    """None and other non-strings must answer False, not raise; Studio passes None for whisper."""
+    """Studio passes None for whisper."""
     namespace = _load("_is_adapter_save_method")
     assert namespace["_is_adapter_save_method"](value) is expected
 
 
 def test_push_keywords_this_transformers_cannot_take_are_dropped():
-    """transformers 5 removed `use_temp_dir` and `safe_serialization` from push_to_hub."""
     warnings_seen = []
     namespace = _load(
         "_filter_push_to_hub_kwargs",
@@ -135,7 +134,6 @@ def test_push_keywords_this_transformers_cannot_take_are_dropped():
 
 
 def test_a_dropped_pickle_request_is_reported():
-    """`safe_serialization = False` asked for a pickle and will not get one: say so."""
     warnings_seen = []
     namespace = _load(
         "_filter_push_to_hub_kwargs",
@@ -154,7 +152,6 @@ def test_a_dropped_pickle_request_is_reported():
 
 
 def test_a_var_keyword_signature_keeps_everything():
-    """peft's own wrappers take **kwargs, so nothing may be filtered out of them."""
     namespace = _load(
         "_filter_push_to_hub_kwargs", logger = types.SimpleNamespace(warning_once = lambda m: None)
     )
@@ -167,7 +164,6 @@ def test_a_var_keyword_signature_keeps_everything():
 
 
 def test_an_unreadable_callable_is_left_alone():
-    """An object with no readable signature forwards unchanged, which is what main did."""
     namespace = _load(
         "_filter_push_to_hub_kwargs", logger = types.SimpleNamespace(warning_once = lambda m: None)
     )
@@ -176,8 +172,6 @@ def test_an_unreadable_callable_is_left_alone():
 
 
 class _PeftModel:
-    """Stands in for `peft.PeftModel`; the branch under test is an isinstance check."""
-
     def __init__(self):
         self.config = types.SimpleNamespace(_name_or_path = "base/model", model_type = "llama")
         self.saved = []
@@ -190,8 +184,7 @@ class _PeftModel:
 
 
 class _FullModel:
-    """A model with no adapter. Deliberately NOT a subclass of the PeftModel stand-in, so
-    the isinstance check the branch turns on answers False here."""
+    """Must not subclass the PeftModel stand-in."""
 
     def __init__(self):
         self.config = types.SimpleNamespace(_name_or_path = "base/model", model_type = "llama")
@@ -204,8 +197,6 @@ class _FullModel:
         self.saved.append((directory, kwargs))
 
 
-# Run as real code: each decides how a save is routed or refused. Everything else is stubbed;
-# test_every_helper_the_generic_save_calls_is_loaded_or_stubbed keeps both lists complete.
 _GENERIC_SAVE_REAL_HELPERS = (
     "_normalize_safe_serialization",
     "_is_adapter_save_method",
@@ -215,13 +206,11 @@ _GENERIC_SAVE_REAL_HELPERS = (
     "_cast_state_dict_16bit",
     "_requests_float32",
     "_stamp_saved_config_float32",
-    # A non-Gemma model leaves the merged config.json alone.
     "_gemma_rope_the_zoo_export_drops",
     "_write_trained_gemma_rope",
     "_is_main_rank",
     "_merge_base_resolver",
     "_merge_reads_live_4bit_base",
-    # Inkling 2 merged_16bit routing; _gguf_packed_stub reports no fixture as packed.
     "_inkling2_writer_saves",
 )
 _GENERIC_SAVE_STUBBED_HELPERS = frozenset(
@@ -234,25 +223,24 @@ _GENERIC_SAVE_STUBBED_HELPERS = frozenset(
         "_qwen3_5_vlm_state_dict_for_save",
         "_determine_username",
         "unsloth_save_model",
-        # Trained MTP head hooks: no head is attached in these fixtures.
+        "_move_aside_lora_adapter",
+        "_refuse_merged_4bit_on_quantized_base",
         "_refuse_mtp_variant",
         "_attached_mtp_head",
         "_internal_mtp_save",
+        "_gguf_dense_load_saveable",
         "_stitch_mtp_head",
         "_mtp_head_tensor_names",
         "_unmerge_flags_on_error",
-        # LFM3-Audio config rewrite: no LFM3-Audio checkpoint in these fixtures.
         "_release_layout_for_merged_save",
         "_push_lfm3_audio_release_config",
         "_left_padding_side",
-        # Shard-wise cast: these fixtures hold no real tensors, so the eager cast runs.
         "_restamp_index_total_size",
         # Decorator factory; _load strips decorators.
         "_model_parallel_refuses_save",
-        # Separately trained lm_head: these fixtures train no vocab layers.
         "_untied_trained_vocab",
         "_untie_merged_checkpoint",
-        # GGUF-packed dense write: _gguf_packed_stub reports no fixture as packed.
+        "_place_gguf_output",
         "_shard_bytes",
     }
 )
@@ -263,8 +251,6 @@ def _not_reached(*args, **kwargs):
 
 
 def _gguf_packed_stub():
-    """unsloth.models.gguf_packed, imported lazily by the save: no fixture holds GGUF-packed weights, so the
-    merge resolves its base as it always has and the dense writer is never reached."""
     module = types.ModuleType("unsloth.models.gguf_packed")
     module.is_gguf_packed_model = lambda model: False
     module.write_gguf_dense_base = _not_reached
@@ -281,12 +267,10 @@ def _routing_environment(monkeypatch, model, **overrides):
     zoo.merge_and_overwrite_lora = lambda *args, **kwargs: calls["merge"].append(kwargs)
     monkeypatch.setitem(sys.modules, "unsloth_zoo.saving_utils", zoo)
     monkeypatch.setitem(sys.modules, "unsloth.models.gguf_packed", _gguf_packed_stub())
-    # The Inkling 2 writer is reached only where a test reports an Inkling 2 config and passes its own.
     overrides.setdefault("save_inkling2_merged_16bit", _not_reached)
 
     namespace = _load(
         *_GENERIC_SAVE_REAL_HELPERS,
-        # Called by _gemma_rope_the_zoo_export_drops, not by the save itself.
         "_gemma_live_linear_rope",
         "_collect_garbage",
         "unsloth_generic_save",
@@ -309,13 +293,15 @@ def _routing_environment(monkeypatch, model, **overrides):
         _refuse_mtp_variant = lambda model, variant: None,
         _attached_mtp_head = lambda model: None,
         _internal_mtp_save = contextlib.nullcontext,
+        _gguf_dense_load_saveable = contextlib.nullcontext,
         _stitch_mtp_head = lambda model, directory: None,
         _mtp_head_tensor_names = lambda model: [],
         _untied_trained_vocab = lambda model: None,
         _untie_merged_checkpoint = _not_reached,
+        _place_gguf_output = _not_reached,
         _release_layout_for_merged_save = lambda model, directory, method: False,
         _push_lfm3_audio_release_config = lambda model, save_directory, token = None: False,
-        _left_padding_side = lambda tokenizer: contextlib.nullcontext(),
+        _left_padding_side = lambda tokenizer, model = None: contextlib.nullcontext(),
         _restamp_index_total_size = _not_reached,
         _CastShardsOnWrite = _not_reached,
         ExitStack = contextlib.ExitStack,
@@ -341,21 +327,18 @@ def _routing_environment(monkeypatch, model, **overrides):
 
 @pytest.mark.parametrize("spelling", ["lora", "LoRA", " lora "])
 def test_an_adapter_save_never_reaches_the_merge(monkeypatch, tmp_path, spelling):
-    """The defect: "lora" matched no branch inside the merge and was merged anyway."""
     model = _PeftModel()
     generic_save, calls = _routing_environment(monkeypatch, model)
     generic_save(model, None, save_directory = str(tmp_path), save_method = spelling)
     assert calls["merge"] == [], "save_method='lora' must not call merge_and_overwrite_lora"
     assert len(calls["adapter"]) == 1
-    # Canonical spelling: unsloth_save_model turns " lora " into "_lora_" and rejects it.
+    # unsloth_save_model turns " lora " into "_lora_" and rejects it.
     assert calls["adapter"][0]["save_method"] == "lora"
     assert calls["adapter"][0]["save_directory"] == str(tmp_path)
-    # The base is only needed to merge against, so nothing is downloaded for it.
     assert calls["prewarm"] == []
 
 
 def test_the_adapter_save_method_the_router_forwards_is_one_unsloth_save_model_accepts():
-    """Forward the canonical spelling: unsloth_save_model rejects a padded ' lora ' value."""
     source = Path(_SAVE_PY).read_text(encoding = "utf-8")
     tree = ast.parse(source)
 
@@ -396,7 +379,6 @@ def test_the_adapter_save_method_the_router_forwards_is_one_unsloth_save_model_a
     "save_method", ["merged_16bit", "mxfp4", "merged_4bit_forced", "forced_merged_4bit"]
 )
 def test_every_other_method_still_merges(monkeypatch, tmp_path, save_method):
-    """The merge is what changed for exactly one value of save_method and no other."""
     model = _PeftModel()
     generic_save, calls = _routing_environment(monkeypatch, model)
     generic_save(model, None, save_directory = str(tmp_path), save_method = save_method)
@@ -410,7 +392,7 @@ def test_every_other_method_still_merges(monkeypatch, tmp_path, save_method):
 
 @pytest.mark.parametrize("is_main_process", [True, False])
 def test_only_the_writing_rank_runs_the_inkling2_writer(monkeypatch, tmp_path, is_main_process):
-    """The Inkling 2 writer has no rank guard: a DDP rank with is_main_process=False must not run it."""
+    """The Inkling 2 writer has no rank guard."""
     written = []
     writer = lambda *args, **kwargs: written.append(args)
     model = _PeftModel()
@@ -467,7 +449,7 @@ def test_only_the_writing_rank_runs_the_inkling2_writer(monkeypatch, tmp_path, i
 def test_a_respelled_merge_method_reaches_the_merge_canonically(
     monkeypatch, tmp_path, spelling, canonical
 ):
-    """The merge writes config.json only for the exact string, so a respelling saved no config."""
+    """The merge writes config.json only for the exact save_method string."""
     model = _PeftModel()
     generic_save, calls = _routing_environment(monkeypatch, model)
     generic_save(model, None, save_directory = str(tmp_path), save_method = spelling)
@@ -485,8 +467,7 @@ def test_a_respelled_merge_method_reaches_the_merge_canonically(
 )
 @pytest.mark.parametrize("by_keyword", [True, False])
 def test_the_fsdp2_gather_placement_reads_the_canonical_method(spelling, canonical, by_keyword):
-    """FSDP2 picks where gathered weights live before unsloth_generic_save canonicalizes, so a
-    respelled merged_4bit offloaded the LoRA operands its in-place merge needs on the GPU."""
+    """FSDP2 places gathered weights before unsloth_generic_save canonicalizes save_method."""
     ns = _load("_merged_save_method", "_fsdp2_merged_offload")
     args, kwargs = ((), {"save_method": spelling}) if by_keyword else (("d", None, spelling), {})
     assert ns["_merged_save_method"](args, kwargs) == canonical
@@ -525,7 +506,6 @@ def test_a_respelled_in_place_merge_is_refused_under_tensor_parallel(spelling):
 
 @pytest.mark.parametrize("spelling", ["Merged_4bit", "merged-4bit", " MERGED 4BIT "])
 def test_unsloth_save_model_guards_a_respelled_merged_4bit(spelling):
-    """unsloth_save_model checked the guard before lowercasing, then merged into 4bit anyway."""
     save_model = _load(
         "unsloth_save_model",
         "_inkling2_writer_saves",
@@ -555,7 +535,6 @@ def test_a_respelled_merged_4bit_still_hits_the_accuracy_guard(monkeypatch, tmp_
     ["merged_16bti", "merged_4bit_gguf", "lora_16bit", "4bit", "", None, 17],
 )
 def test_an_unknown_save_method_is_refused_before_the_full_save(monkeypatch, tmp_path, save_method):
-    """A full fine-tune wrote itself for ANY save_method, however mistyped."""
     model = _FullModel()
     generic_save, calls = _routing_environment(monkeypatch, model)
     with pytest.raises(RuntimeError, match = "must select"):
@@ -569,7 +548,6 @@ def test_an_unknown_save_method_is_refused_before_the_full_save(monkeypatch, tmp
     ["merged_16bti", "merged_4bit_gguf", "fp8", "nvfp4", "int8", None],
 )
 def test_an_unknown_save_method_never_reaches_the_merge(monkeypatch, tmp_path, save_method):
-    """The zoo merge wrote 16-bit weights without config.json for a method it did not know."""
     model = _PeftModel()
     generic_save, calls = _routing_environment(monkeypatch, model)
     with pytest.raises(RuntimeError, match = "must select"):
@@ -579,7 +557,6 @@ def test_an_unknown_save_method_never_reaches_the_merge(monkeypatch, tmp_path, s
 
 @pytest.mark.parametrize("model_kind", ["peft", "full"])
 def test_an_unknown_save_method_is_refused_before_a_hub_push(monkeypatch, tmp_path, model_kind):
-    """The revision route creates the Hub repo first, so the check must run before it."""
     model = _PeftModel() if model_kind == "peft" else _FullModel()
     generic_save, calls = _routing_environment(monkeypatch, model)
     with pytest.raises(RuntimeError, match = "must select"):
@@ -608,7 +585,6 @@ def test_every_real_save_method_still_writes_a_full_finetune(monkeypatch, tmp_pa
 
 
 def test_unsloth_save_model_accepts_the_zoo_spelling_of_a_forced_4bit_merge(monkeypatch, tmp_path):
-    """unsloth_zoo's own error tells users to pass `forced_merged_4bit`."""
     namespace, _ = _adapter_save_environment(monkeypatch)
     model = _AdapterModel(lambda sink: (lambda **kwargs: sink.append(kwargs)))
     namespace["unsloth_save_model"](model, None, str(tmp_path), save_method = "forced_merged_4bit")
@@ -629,7 +605,7 @@ def test_unsloth_save_model_still_rejects_an_unknown_save_method(monkeypatch, tm
 def test_modelscope_base_is_fetched_only_when_the_merge_reads_one(
     monkeypatch, tmp_path, save_method, from_modelscope
 ):
-    """#3726: an in-place 4bit merge folds into the loaded weights, so it downloads no 16bit base."""
+    """#3726"""
     monkeypatch.setenv("UNSLOTH_USE_MODELSCOPE", "1")
     model = _PeftModel()
     generic_save, calls = _routing_environment(monkeypatch, model)
@@ -645,7 +621,6 @@ def test_modelscope_base_is_fetched_only_when_the_merge_reads_one(
 
 
 def test_a_model_with_no_adapter_is_unchanged(monkeypatch, tmp_path):
-    """A full fine-tune asked for "lora" has no adapter, so it writes itself, as before."""
     model = _FullModel()
     generic_save, calls = _routing_environment(monkeypatch, model)
     generic_save(model, None, save_directory = str(tmp_path), save_method = "lora")
@@ -654,7 +629,6 @@ def test_a_model_with_no_adapter_is_unchanged(monkeypatch, tmp_path):
 
 
 def test_none_is_normalised_before_the_merge_is_reached(monkeypatch, tmp_path):
-    """Whatever the writer, `None` must have become `True` by the time it is forwarded."""
     model = _PeftModel()
     generic_save, calls = _routing_environment(monkeypatch, model)
     generic_save(
@@ -680,7 +654,7 @@ def _adapter_save_environment(monkeypatch):
 
     monkeypatch.setattr(huggingface_hub, "whoami", lambda token = None: {"name": "owner"})
 
-    # Stubbed, not importorskip'd, so this file still gates the cross-platform runners, which ship no peft.
+    # Stubbed, not importorskip'd: cross-platform runners ship no peft but must run this file.
     if "peft" not in sys.modules:
         peft = types.ModuleType("peft")
         peft.PeftModelForCausalLM = type("PeftModelForCausalLM", (), {})
@@ -712,10 +686,10 @@ def _adapter_save_environment(monkeypatch):
         ),
         fast_save_pickle = lambda *args, **kwargs: None,
         clean_gpu_cache = lambda: None,
-        # Trained MTP head hooks: no head is attached in these fixtures.
         _refuse_mtp_variant = lambda model, variant: None,
         _attached_mtp_head = lambda model: None,
         _internal_mtp_save = contextlib.nullcontext,
+        _gguf_dense_load_saveable = contextlib.nullcontext,
         _save_mtp_head_beside_saved_adapters = lambda model, directory, started: None,
         time = types.SimpleNamespace(time = lambda: 0.0),
         _stitch_mtp_head = lambda model, directory: None,
@@ -734,7 +708,7 @@ class _AdapterModel:
         pass
 
     def push_to_hub(self, **kwargs):
-        # `getattr(model, "original_push_to_hub", model.push_to_hub)` evaluates its default eagerly.
+        # The getattr default `model.push_to_hub` is evaluated eagerly, so it must exist.
         raise AssertionError("the unpatched push_to_hub must not be the one called")
 
     def save_pretrained(self, **kwargs):
@@ -742,7 +716,6 @@ class _AdapterModel:
 
 
 def test_the_adapter_save_forwards_a_real_safe_serialization(monkeypatch, tmp_path):
-    """`None` must not reach `save_pretrained`, and the bookkeeping must not either."""
     namespace, _ = _adapter_save_environment(monkeypatch)
     model = _AdapterModel(lambda sink: (lambda **kwargs: sink.append(kwargs)))
     namespace["unsloth_save_model"](
@@ -761,7 +734,6 @@ def test_the_adapter_save_forwards_a_real_safe_serialization(monkeypatch, tmp_pa
 
 
 def test_an_adapter_push_survives_a_transformers_that_dropped_the_keywords(monkeypatch, tmp_path):
-    """transformers 5's push_to_hub has no use_temp_dir, so the adapter push must not pass it."""
     namespace, uploads = _adapter_save_environment(monkeypatch)
 
     def transformers_5_signature(sink):
@@ -805,12 +777,10 @@ def test_an_adapter_push_survives_a_transformers_that_dropped_the_keywords(monke
     assert model.pushed[0]["repo_id"] == "owner/model"
     assert "unsloth" in model.pushed[0]["tags"]
     assert len(uploads) == 1
-    # An adapter push goes straight to the Hub, so nothing is written locally.
     assert model.saved == []
 
 
 def test_an_adapter_push_still_passes_every_keyword_a_transformers_4_accepts(monkeypatch, tmp_path):
-    """The filter must subtract only what the installed signature cannot take."""
     namespace, _ = _adapter_save_environment(monkeypatch)
 
     def transformers_4_signature(sink):
@@ -853,7 +823,7 @@ def test_an_adapter_push_still_passes_every_keyword_a_transformers_4_accepts(mon
 
 
 def test_the_model_save_pretrained_wrapper_rewrites_only_none():
-    """`model.save_pretrained(..., safe_serialization = None)` is the call in #1792."""
+    """#1792"""
     namespace = _load(
         "unsloth_model_save_pretrained",
         "_normalize_safe_serialization",
@@ -880,23 +850,20 @@ def test_the_model_save_pretrained_wrapper_rewrites_only_none():
 
 
 def test_the_wrapper_is_installed_on_models_and_is_idempotent():
-    """A second `patch_saving_functions` must not wrap the wrapper."""
     source = _function_source("patch_saving_functions")
     assert "model.original_model_save_pretrained = model.save_pretrained" in source
     assert '!= "unsloth_model_save_pretrained"' in source
-    # A distinct attribute name, so the tokenizer wrapper above is not shadowed.
     assert "original_save_pretrained" in source and "original_model_save_pretrained" in source
 
 
 def test_the_generated_push_to_hub_normalises_none():
-    """`unsloth_push_to_hub` is built from a source template, so gate it as source."""
+    """unsloth_push_to_hub is built from a source template."""
     source = _function_source("patch_saving_functions")
     assert 'arguments["safe_serialization"] is None' in source
     assert 'arguments["safe_serialization"] = True' in source
 
 
 def test_the_documented_advice_no_longer_tells_anyone_to_pass_none_for_a_pickle():
-    """The warning used to say "to force safe_serialization, set it to None"."""
     assert "To force `safe_serialization`, set it to `None` instead." not in _SOURCE
     assert "`safe_serialization` defaults to safetensors" in _SOURCE
 
@@ -912,7 +879,6 @@ def _sentence_transformer_source():
 
 
 def _modules_branch_save_pretrained_merged(tree):
-    """The second _save_pretrained_merged forwards save_method to auto_model, so it inherits 'lora'."""
     found = [
         node
         for node in ast.walk(tree)
@@ -933,7 +899,6 @@ def _modules_branch_save_pretrained_merged(tree):
 
 
 def test_sentence_transformer_merge_refuses_the_adapter_save_method():
-    """lora' here leaves a SentenceTransformer dir with no model, so the merge branch must refuse it."""
     _, tree = _sentence_transformer_source()
     node = _modules_branch_save_pretrained_merged(tree)
     guards = [
@@ -959,14 +924,13 @@ def test_sentence_transformer_merge_refuses_the_adapter_save_method():
 
 
 def test_sentence_transformer_shares_the_router_definition_of_lora():
-    """One definition of the spellings, so the two files cannot drift apart."""
     source, _ = _sentence_transformer_source()
     assert "_is_adapter_save_method" in source
     assert "from ..save import" in source
 
 
 def test_the_lora_docstring_does_not_promise_an_adapter_only_directory():
-    """Adapter saves may write tokenizer files too; the guarantee is no base-model weights."""
+    """Adapter saves may write tokenizer files too."""
     import re
     from pathlib import Path
 
@@ -985,7 +949,6 @@ def test_the_lora_docstring_does_not_promise_an_adapter_only_directory():
 
 @pytest.mark.parametrize("spelling", ["lora", "LoRA", " lora ", "  LORA", "lora\t", " Lora "])
 def test_the_sentence_transformer_normaliser_keeps_whitespace_aliases_recognisable(spelling):
-    """_normalize_save_method must not turn an accepted spelling like ' lora ' into a rejected one."""
     from unsloth.models.sentence_transformer import _normalize_save_method
     from unsloth.save import _is_adapter_save_method
 
@@ -1002,7 +965,6 @@ def test_the_sentence_transformer_normaliser_keeps_whitespace_aliases_recognisab
         ("merged_16bit", "merged_16bit"),
         (" MERGED 16BIT ", "merged_16bit"),
         ("merged 16bit", "merged_16bit"),
-        # NEGATIVE CONTROL: Studio passes None for whisper; unrelated methods are not rewritten.
         (None, None),
         ("fp8", "fp8"),
     ],
@@ -1013,25 +975,26 @@ def test_the_sentence_transformer_normaliser_is_otherwise_unchanged(spelling, ex
 
 
 def test_the_docstrings_describe_none_as_the_stronger_safetensors_request():
-    """None forces safetensors via _force_safe_serialization; it is not a synonym for the default True."""
     from pathlib import Path
 
-    save_py = Path(__file__).resolve().parents[2] / "unsloth" / "save.py"
-    source = save_py.read_text(encoding = "utf-8")
+    from unsloth import save as save_module
+
+    source = Path(save_module.__file__).read_text(encoding = "utf-8")
 
     assert (
         "`None` is accepted and means the same thing" not in source
     ), "a docstring still equates None with the default True"
-    assert (
-        source.count("`None` is stronger than the default") == 4
-    ), "all four save_method docstrings have to describe None the same way"
+    for name in ("save_pretrained_merged", "push_to_hub_merged"):
+        language = getattr(save_module, f"unsloth_{name}").__doc__
+        assert "`None` is stronger than the default" in language, name
+        # Generic variants have no few-CPU pickle downgrade for `None` to beat.
+        generic = getattr(save_module, f"unsloth_generic_{name}").__doc__
+        assert "`None` means the same" in generic, name
     assert "elif safe_serialization and (n_cpus <= 2) and not _keeps_mtp_head:" in source
     assert "if _force_safe_serialization:" in source
 
 
 def _wrapped_model_save_pretrained(original):
-    """The shipped `unsloth_model_save_pretrained`, bound to a stub whose
-    `original_model_save_pretrained` is `original`. Executed, not read."""
     import ast
     import inspect
     import textwrap
@@ -1056,9 +1019,7 @@ def _wrapped_model_save_pretrained(original):
 
 
 def test_a_positional_none_is_normalised_on_a_peft_style_signature():
-    """`PeftModel.save_pretrained` takes safe_serialization as its SECOND positional
-    parameter, so `model.save_pretrained(directory, None)` is the same request as the
-    keyword form and used to reach peft as a falsy value, writing adapter_model.bin."""
+    """safe_serialization is PeftModel.save_pretrained's second positional parameter."""
     seen = {}
 
     def peft_like(
@@ -1077,9 +1038,7 @@ def test_a_positional_none_is_normalised_on_a_peft_style_signature():
 
 
 def test_a_positional_second_argument_that_is_not_safe_serialization_is_untouched():
-    """NEGATIVE CONTROL, and the reason the position cannot be assumed:
-    `PreTrainedModel.save_pretrained`'s second parameter is `is_main_process`, so
-    rewriting index 1 would corrupt an ordinary transformers call."""
+    """PreTrainedModel.save_pretrained's second parameter is is_main_process."""
     seen = {}
 
     def transformers_like(
@@ -1098,7 +1057,6 @@ def test_a_positional_second_argument_that_is_not_safe_serialization_is_untouche
 
 
 def test_an_explicit_positional_false_still_writes_a_pickle():
-    """NEGATIVE CONTROL: only None is rewritten. False is a request, not the default."""
     seen = {}
 
     def peft_like(
@@ -1113,7 +1071,6 @@ def test_an_explicit_positional_false_still_writes_a_pickle():
 
 
 def test_an_unreadable_signature_forwards_the_call_unchanged():
-    """A builtin or C callable has no readable signature; that must not break the save."""
     seen = {}
 
     class _NoSignature:
@@ -1135,8 +1092,7 @@ def _global_loads(code):
 
 
 def test_every_global_the_generic_save_reads_is_in_the_harness(monkeypatch):
-    """A module-level import or constant added to save.py (#20022's ExitStack) is a NameError in every routing
-    test at once; the helper check above sees only calls to save.py's own functions. Name it instead."""
+    """#20022"""
     save, _ = _routing_environment(monkeypatch, None)
     missing = sorted(
         {
@@ -1151,8 +1107,6 @@ def test_every_global_the_generic_save_reads_is_in_the_harness(monkeypatch):
 
 
 def test_every_helper_the_generic_save_calls_is_loaded_or_stubbed():
-    """A helper added to unsloth_generic_save and missing here surfaces as a NameError in every
-    routing test at once (#11526's _refuse_unsaveable_text_core did). Name it instead."""
     top_level = {node.name for node in _TREE.body if isinstance(node, ast.FunctionDef)}
     generic_save = next(
         node
@@ -1177,7 +1131,7 @@ def test_every_helper_the_generic_save_calls_is_loaded_or_stubbed():
 
 
 class GemmaFixedRotaryEmbedding:
-    """Named as unsloth's Gemma rotary: `scaling_factor` is set only when it applied linear RoPE."""
+    """Named like unsloth's Gemma rotary; scaling_factor is set only with linear RoPE."""
 
 
 def _gemma_model(scaling_factor = None):
@@ -1185,7 +1139,6 @@ def _gemma_model(scaling_factor = None):
     model.config = types.SimpleNamespace(
         _name_or_path = "base/gemma",
         model_type = "gemma",
-        # What the loader leaves on the in-memory config past the native window.
         rope_scaling = {"type": "linear", "factor": 2.0},
         max_position_embeddings = 16384,
     )
@@ -1196,7 +1149,6 @@ def _gemma_model(scaling_factor = None):
     return model
 
 
-# config.json as a zoo export without the RoPE carry-over writes it: the base checkpoint's.
 _BASE_GEMMA_CONFIGS = {
     "transformers4": {"model_type": "gemma", "max_position_embeddings": 8192, "rope_scaling": None},
     "transformers5": {
@@ -1223,8 +1175,6 @@ def _merge_writing(base_config, carries_rope = False):
 def test_a_merged_gemma_keeps_the_linear_rope_it_trained_with_on_an_older_zoo(
     monkeypatch, tmp_path, layout
 ):
-    """Gemma / Gemma 2 apply the loader's linear RoPE past the native window; an unsloth_zoo
-    without the RoPE carry-over writes the base config, so the merge reloaded unscaled."""
     model = _gemma_model(scaling_factor = 2.0)
     generic_save, calls = _routing_environment(monkeypatch, model)
     _merge_writing(_BASE_GEMMA_CONFIGS[layout])
@@ -1234,7 +1184,6 @@ def test_a_merged_gemma_keeps_the_linear_rope_it_trained_with_on_an_older_zoo(
     assert saved[key]["rope_type"] == "linear" and saved[key]["factor"] == 2.0
     assert saved["max_position_embeddings"] == 16384
     if layout == "transformers5":
-        # transformers 5 reads rope_theta from rope_parameters.
         assert saved[key]["rope_theta"] == 10000.0
 
 
@@ -1244,7 +1193,6 @@ def test_a_merged_gemma_keeps_the_linear_rope_it_trained_with_on_an_older_zoo(
 def test_a_merged_gemma_config_is_left_alone_when_nothing_was_dropped(
     monkeypatch, tmp_path, scaling_factor, carries_rope
 ):
-    """An unscaled rotary trained unscaled, and a newer zoo writes the trained RoPE itself."""
     model = _gemma_model(scaling_factor = scaling_factor)
     generic_save, calls = _routing_environment(monkeypatch, model)
     _merge_writing(_BASE_GEMMA_CONFIGS["transformers5"], carries_rope = carries_rope)
@@ -1257,8 +1205,6 @@ def test_a_merged_gemma_config_is_left_alone_when_nothing_was_dropped(
 def test_a_merged_upload_of_a_scaled_gemma_on_an_older_zoo_is_refused_before_merging(
     monkeypatch, tmp_path
 ):
-    """The streamed upload leaves no local config.json to fix, so refuse rather than upload a
-    model whose RoPE differs from the trained one."""
     model = _gemma_model(scaling_factor = 2.0)
     generic_save, calls = _routing_environment(monkeypatch, model)
     with pytest.raises(RuntimeError, match = "linear RoPE scaling"):

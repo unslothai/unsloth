@@ -1,11 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""PyTorch-native attention routing: GQA never forces SDPA's math kernel, cuDNN-over-varlen only
-where it was measured, and native is preferred over xformers where it is at least as fast."""
 
 import pytest
 import torch
 from torch.nn.attention import SDPBackend
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 import unsloth  # noqa: F401
 from unsloth.utils import attention_dispatch as ad
@@ -21,7 +19,6 @@ CUDNN = int(SDPBackend.CUDNN_ATTENTION)
 
 @pytest.fixture
 def fake_choice(monkeypatch):
-    """Make torch._fused_sdp_choice answer from a table keyed on (gqa, mask)."""
     table = {}
 
     def choice(
@@ -44,10 +41,10 @@ def fake_choice(monkeypatch):
 @pytest.mark.parametrize(
     "gqa_choice, mha_choice, expect",
     [
-        (FLASH, FLASH, True),  # flash takes GQA: no K/V copy
-        (CUDNN, CUDNN, True),  # cuDNN takes GQA
+        (FLASH, FLASH, True),
+        (CUDNN, CUDNN, True),
         (MATH, EFFICIENT, False),  # GQA would leave only math: expand K/V instead
-        (MATH, MATH, True),  # math either way: let math broadcast
+        (MATH, MATH, True),
         (MATH, -1, True),  # unknown: unchanged behaviour
     ],
 )
@@ -100,9 +97,7 @@ def _dense(monkeypatch, dtype, mask):
 
 
 def _gqa_falls_to_math(Q, K, masked):
-    # Expand K/V only where GQA leaves math (or nothing) while the expanded call has a faster kernel:
-    # before torch 2.14 the memory-efficient kernel rejects GQA, so masked fp32 GQA had only math.
-    # Torch 2.4 has no enable_gqa at all: dispatch always expands K/V there.
+    # Expand K/V if there is no enable_gqa, or GQA gets only math or nothing and expanding gets a faster kernel.
     if not ad.SDPA_HAS_GQA:
         return True
     mask = (
@@ -119,7 +114,7 @@ def _gqa_falls_to_math(Q, K, masked):
                     Q, k, k, attn_mask = mask, is_causal = not masked, enable_gqa = gqa
                 )
             )
-        except RuntimeError:  # no enabled backend takes this call
+        except RuntimeError:
             return None
 
     gqa = choice(K, True)
@@ -149,7 +144,6 @@ def test_oracle_expects_expansion_without_enable_gqa(monkeypatch):
 
 @needs_cuda
 def test_fp32_masked_gqa_expands_instead_of_math(monkeypatch):
-    # fp32 (DoRA) with a padding mask: flash cannot run; expand K/V only where GQA would leave math.
     out, seen, (Q, K, V, mask) = _dense(monkeypatch, torch.float32, True)
     assert seen == ([(8, False)] if _gqa_falls_to_math(Q, K, True) else [(2, True)])
     with torch.nn.attention.sdpa_kernel([SDPBackend.MATH]):
@@ -178,13 +172,12 @@ def test_bf16_causal_gqa_keeps_flash_gqa(monkeypatch):
     [((10, 0), False), ((10, 3), False), ((9, 0), True), ((12, 0), True), ((8, 0), True)],
 )
 def test_cudnn_over_varlen_only_on_the_measured_arch(monkeypatch, capability, expect_varlen):
-    # Mean segment length 1767: cuDNN per segment won on B200 but is 2.2x+ slower on H100.
+    # At mean segment length 1767, cuDNN per segment beats varlen on B200 but is much slower on H100.
     monkeypatch.setattr(ad, "_sdpa_backend_state", lambda *a: (True, CUDNN))
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: capability)
     lengths = (1500, 2000, 1800)
     Q = torch.zeros(1, 4, sum(lengths), 64, dtype = torch.bfloat16)
     assert ad._torch_varlen_beats_segments(Q, Q, lengths, 1, True) is expect_varlen
-    # Short documents still go to varlen everywhere.
     short = (300, 700, 24)
     Q = torch.zeros(1, 4, sum(short), 64, dtype = torch.bfloat16)
     assert ad._torch_varlen_beats_segments(Q, Q, short, 1, True) is True
@@ -197,9 +190,9 @@ def test_cudnn_over_varlen_only_on_the_measured_arch(monkeypatch, capability, ex
         (((9, 0), (9, 0)), True, None, True),
         (((12, 0),), True, None, True),
         (((7, 5),), True, None, False),  # T4: xformers' block-diagonal kernel is faster
-        (((8, 6), (7, 5)), True, None, False),  # mixed host keeps xformers for the old card
+        (((8, 6), (7, 5)), True, None, False),
         (((8, 0),), False, None, False),  # torch 2.10 / 2.11: no varlen kernel
-        (((9, 0),), True, "7.0", False),  # ROCm unchanged
+        (((9, 0),), True, "7.0", False),
         ((), True, None, False),
     ],
 )
@@ -215,12 +208,10 @@ def test_select_prefers_native_over_xformers(monkeypatch, use_varlen):
     monkeypatch.setattr(ad, "HAS_XFORMERS", True)
     monkeypatch.setattr(ad, "_NATIVE_BEATS_XFORMERS", True)
     monkeypatch.setattr(ad, "_SDPA_PACKED_SEGMENTS", True)
-    # Packed route prefers torch's kernels; dense calls keep xformers (block-diagonal causal_mask,
-    # no KV-cache expansion on fp32 decode).
+    # Dense calls keep xformers: block-diagonal causal_mask, no KV-cache expansion on fp32 decode.
     assert ad.select_attention_backend(use_varlen) == (ad.SDPA if use_varlen else ad.XFORMERS)
     monkeypatch.setattr(ad, "_NATIVE_BEATS_XFORMERS", False)
     assert ad.select_attention_backend(use_varlen) == ad.XFORMERS
-    # FlashAttention installed: unchanged.
     monkeypatch.setattr(ad, "HAS_FLASH_ATTENTION", True)
     monkeypatch.setattr(ad, "_NATIVE_BEATS_XFORMERS", True)
     assert ad.select_attention_backend(use_varlen) == (
@@ -230,7 +221,6 @@ def test_select_prefers_native_over_xformers(monkeypatch, use_varlen):
 
 @needs_cuda
 def test_windowed_packed_runs_expand_where_gqa_would_force_math(monkeypatch):
-    # fp32 packed segments with a sliding window: the windowed run carries a mask.
     seen = []
     real = ad.scaled_dot_product_attention
 
@@ -255,8 +245,6 @@ def test_windowed_packed_runs_expand_where_gqa_would_force_math(monkeypatch):
 
 
 def test_gqa_probe_failure_still_learns_the_expanded_choice(monkeypatch):
-    """No enabled backend takes GQA (torch raises): expand K/V when the expanded call has one."""
-
     def choice(
         q,
         k,
@@ -304,7 +292,7 @@ def test_packed_segments_opt_out_keeps_xformers_for_packed_calls(monkeypatch):
 def test_sentence_unpadding_keeps_xformers_when_training_prefers_native(monkeypatch):
     from unsloth.models import _sentence_transformer_unpadding as unpad
 
-    # Read at call time from unsloth.utils.packing; xformers itself is not needed for the routing.
+    # _XFormersBidirectionalMask is read from unsloth.utils.packing at call time.
     monkeypatch.setattr(packing, "_XFormersBidirectionalMask", object())
     monkeypatch.setattr(ad, "_ring_attention_active", lambda: False)
     monkeypatch.setattr(ad, "HAS_FLASH_ATTENTION", False)
@@ -313,7 +301,6 @@ def test_sentence_unpadding_keeps_xformers_when_training_prefers_native(monkeypa
     monkeypatch.setattr(ad, "_SDPA_PACKED_SEGMENTS", True)
     assert ad.select_attention_backend(use_varlen = True) == ad.SDPA
     assert unpad._unpadding_backend() == ad.XFORMERS
-    # No xformers either: unpadding stays off rather than padding silently on an unsupported path.
     monkeypatch.setattr(ad, "HAS_XFORMERS", False)
     assert unpad._unpadding_backend() is None
 
@@ -321,9 +308,9 @@ def test_sentence_unpadding_keeps_xformers_when_training_prefers_native(monkeypa
 @pytest.mark.parametrize(
     "needs_grad, dropout_p, expect",
     [
-        (False, 0.0, True),  # inference: flash takes GQA
+        (False, 0.0, True),
         (True, 0.0, False),  # training: only math takes GQA, mem-efficient takes expanded K/V
-        (False, 0.1, False),  # dropout: same
+        (False, 0.1, False),
     ],
 )
 def test_gqa_probe_carries_grad_and_dropout(monkeypatch, needs_grad, dropout_p, expect):
@@ -371,7 +358,7 @@ def test_takes_gqa_reads_requires_grad_and_dropout(monkeypatch):
 
 
 def test_probe_matches_single_query_decode(monkeypatch):
-    """A decode call (q_len 1) is probed with q_len 1: cuDNN rejects single-query dropout."""
+    """cuDNN rejects single-query dropout, so decode must be probed with q_len 1."""
     from torch.nn.attention import SDPBackend
 
     MATH, EFFICIENT, CUDNN = (
@@ -408,7 +395,7 @@ def test_probe_matches_single_query_decode(monkeypatch):
 
 
 def test_probe_cache_follows_deterministic_mode(monkeypatch):
-    """cuDNN SDPA is ineligible under strict deterministic mode, so a cached answer must not carry over."""
+    """cuDNN SDPA is ineligible under strict deterministic mode."""
     from torch.nn.attention import SDPBackend
 
     MATH, EFFICIENT, CUDNN = (
@@ -444,7 +431,7 @@ def test_probe_cache_follows_deterministic_mode(monkeypatch):
 
 
 def test_probe_matches_singleton_key_length(monkeypatch):
-    """A one-token prefill (q_len == kv_len == 1) is probed with K/V length 1: cuDNN rejects it."""
+    """cuDNN rejects K/V length 1, so the probe must use the real length."""
     from torch.nn.attention import SDPBackend
 
     MATH, EFFICIENT, CUDNN = (
@@ -481,7 +468,6 @@ def test_probe_matches_singleton_key_length(monkeypatch):
 
 
 def test_packed_dropout_keeps_xformers(monkeypatch):
-    """Torch varlen takes no dropout: a packed call with dropout keeps xformers' single launch."""
     monkeypatch.setattr(ad, "_ring_attention_active", lambda: False)
     monkeypatch.setattr(ad, "HAS_FLASH_ATTENTION", False)
     monkeypatch.setattr(ad, "HAS_XFORMERS", True)
@@ -493,7 +479,6 @@ def test_packed_dropout_keeps_xformers(monkeypatch):
 
 
 def test_packed_runs_are_probed_with_their_own_lengths(monkeypatch):
-    """A one-token run is probed as one token, not with the whole row's length."""
     seen = []
 
     def takes_gqa(

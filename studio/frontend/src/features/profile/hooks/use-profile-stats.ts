@@ -16,7 +16,7 @@ export function useProfileStats(): ProfileStatsState {
   const [stats, setStats] = useState<ProfileStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  // A refresh aborts the in-flight request so a slow first load cannot overwrite the newer one.
+  // Abort so a slow first load cannot overwrite a newer one.
   const abortRef = useRef<AbortController | null>(null);
 
   const load = useCallback(async () => {
@@ -42,7 +42,6 @@ export function useProfileStats(): ProfileStatsState {
     return () => abortRef.current?.abort();
   }, [load]);
 
-  // Tokens move while backgrounded, so a watcher is needed; reopen needs none (not force-mounted).
   useEffect(() => subscribeResidentStatusRefresh(load), [load]);
 
   const reload = useCallback(() => {

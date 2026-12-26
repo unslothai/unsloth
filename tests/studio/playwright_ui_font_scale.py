@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Font scale regression: text scales by size/16 while the root size and layout stay fixed."""
-
 import os
 import re
 import sys
@@ -25,7 +23,7 @@ PW = os.environ["STUDIO_PW"]
 ART = Path(os.environ.get("PW_ART_DIR", "logs/playwright_fontscale"))
 ART.mkdir(parents = True, exist_ok = True)
 
-# Read the range from the store: the default size has already moved once (16 -> 15).
+# Read the range from the store, because the default size can change.
 _STORE = (
     Path(__file__).resolve().parents[2]
     / "studio/frontend/src/features/settings/stores/appearance-custom-store.ts"
@@ -55,7 +53,7 @@ def settled_scroll_top(
     quiet_ms = 200,
     timeout_ms = 5_000,
 ):
-    """Poll scrollTop until it holds for quiet_ms; a read right after keypress is mid-scroll."""
+    """A scrollTop read right after a keypress is mid-scroll."""
     last = page.evaluate(SCROLL_TOP_JS)
     quiet_since = time.monotonic()
     deadline = time.monotonic() + timeout_ms / 1000
@@ -152,7 +150,6 @@ def set_input(page, label, value):
 
 
 def wait_for_app(page):
-    """The signed-in shell is up once the sidebar's "New chat" (what measure() samples) is."""
     page.wait_for_function(
         """() => [...document.querySelectorAll("span, h2, label, p")].some(
             (e) => e.textContent.trim() === "New chat")""",
@@ -161,7 +158,6 @@ def wait_for_app(page):
 
 
 def wait_for_no_dialog(page):
-    """Escape has closed the settings dialog (best-effort, as the fixed pause it replaces was)."""
     try:
         page.get_by_role("dialog").first.wait_for(state = "hidden", timeout = 10_000)
     except PWTimeout:
@@ -169,7 +165,7 @@ def wait_for_no_dialog(page):
 
 
 def open_appearance(page):
-    # The shortcut can fire before the key handler is wired, so retry while waiting on the dialog.
+    # The shortcut can fire before the key handler is wired, so retry.
     dialog = page.get_by_role("dialog")
     for attempt in range(10):
         page.keyboard.press("Meta+," if attempt % 2 else "Control+,")
@@ -263,7 +259,7 @@ def main():
         except PWTimeout:
             fail(f"select viewport not scrollable: {page.evaluate(VIEWPORT_STATE_JS)}")
 
-        # Radix moves focus into the listbox after opening, so early presses can scroll nothing.
+        # Radix focuses the listbox after opening, so early presses can scroll nothing.
         kb_top = 0
         for _ in range(40):
             page.keyboard.press("ArrowDown")
@@ -274,7 +270,6 @@ def main():
         if not kb_top > 0:
             fail(f"keyboard did not scroll the select viewport after 40 presses: {kb_top}")
 
-        # The keyboard read lands mid-scroll and comes in low; let it settle first.
         kb_top = settled_scroll_top(page)
         if not kb_top > 0:
             fail(f"select viewport returned to the top once the keyboard scroll settled: {kb_top}")

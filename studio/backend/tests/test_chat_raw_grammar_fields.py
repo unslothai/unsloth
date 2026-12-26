@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A top-level llama-server ``grammar`` / ``json_schema`` on /v1/chat/completions must reach
-llama-server on GGUF, and be refused where it cannot be applied, never silently dropped."""
+"""Top-level grammar fields are never silently dropped."""
 
 from __future__ import annotations
 
@@ -208,7 +207,7 @@ def test_external_provider_refuses_the_constraint(monkeypatch, field, value):
 
 
 @pytest.mark.parametrize("field, value", [("grammar", _GRAMMAR), ("json_schema", _SCHEMA)])
-def test_non_gguf_backend_refuses_the_constraint(monkeypatch, field, value):
+def test_transformers_backend_refuses_the_constraint(monkeypatch, field, value):
     from .test_sf_client_tools_passthrough import _ScriptedBackend, _call, _fixed
 
     backend = _ScriptedBackend(_fixed("unconstrained"))
@@ -218,6 +217,74 @@ def test_non_gguf_backend_refuses_the_constraint(monkeypatch, field, value):
     assert caught.value.status_code == 400
     assert caught.value.detail["error"]["param"] == field
     assert backend.calls == []
+
+
+def _require_mlx_grammar_engine():
+    from core.inference import grammar_constraint
+    if not grammar_constraint.LLGUIDANCE_AVAILABLE:
+        pytest.skip("MLX constrained decoding needs llguidance.mlx, which did not import here")
+
+
+def _mlx_call(monkeypatch, **fields):
+    from .test_sf_client_tools_passthrough import _ScriptedBackend, _call, _fixed
+
+    _require_mlx_grammar_engine()
+    backend = _ScriptedBackend(_fixed(fields.pop("_reply", "yes")))
+    backend.models["sf-model"]["is_mlx"] = True
+    _call(_payload(**fields), monkeypatch, backend)
+    return backend
+
+
+_schema_format = lambda schema: {"type": "json_schema", "json_schema": {"schema": schema}}
+
+
+@pytest.mark.parametrize(
+    "fields, response_format",
+    [
+        ({"grammar": _GRAMMAR}, {"type": "grammar", "grammar": _GRAMMAR}),
+        ({"json_schema": _SCHEMA}, _schema_format(_SCHEMA)),
+        ({"json_schema": {}}, _schema_format({"type": "object"})),
+    ],
+)
+def test_mlx_backend_constrains_with_the_constraint(monkeypatch, fields, response_format):
+    assert _mlx_call(monkeypatch, **fields).calls[0]["response_format"] == response_format
+
+
+@pytest.mark.parametrize(
+    "fields, param",
+    [
+        ({"grammar": "root ::= undefined_rule"}, "grammar"),
+        ({"grammar": 'root ::= r1_x\nx ::= "a"'}, "grammar"),
+        ({"grammar": 'root ::= "\ud800"'}, "grammar"),
+        ({"response_format": {"type": "grammar", "grammar": _GRAMMAR}}, "response_format"),
+        ({"enable_tools": True, "json_schema": _SCHEMA}, "json_schema"),
+    ],
+)
+def test_mlx_backend_refuses_what_it_cannot_express(monkeypatch, fields, param):
+    with pytest.raises(HTTPException) as caught:
+        _mlx_call(monkeypatch, **fields)
+    assert (caught.value.status_code, caught.value.detail["error"]["param"]) == (400, param)
+
+
+def test_a_generation_refusal_names_the_field_sent(monkeypatch):
+    from core.inference.orchestrator import GenStreamError
+    error = GenStreamError("Error: response_format x", public = True, openai_param = "response_format")
+    with pytest.raises(HTTPException, match = "'Error: grammar x'"):
+        _mlx_call(monkeypatch, grammar = _GRAMMAR, _reply = error)
+
+
+def test_a_guided_continuation_keeps_a_leading_think_in_its_document(monkeypatch):
+    from .test_sf_client_tools_passthrough import _ScriptedBackend, _call, _fixed, _json_body
+
+    _require_mlx_grammar_engine()
+    backend = _ScriptedBackend(_fixed('<think>a</think>"}'))
+    backend.models["sf-model"]["is_mlx"] = True
+    turn = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": '{"v":"'}]
+    payload = ChatCompletionRequest(
+        model = "m", messages = turn, json_schema = {}, continue_final_message = True
+    )
+    reply = _json_body(_call(payload, monkeypatch, backend, supports_reasoning = True))
+    assert reply["choices"][0]["message"]["content"] == '<think>a</think>"}'
 
 
 def test_npu_refuses_the_constraint():

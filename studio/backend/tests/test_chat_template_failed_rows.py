@@ -46,6 +46,43 @@ def _mixed_dataset():
     )
 
 
+@pytest.mark.parametrize("reject_system", [False, True])
+def test_native_chat_batch_matches_individual_rows(monkeypatch, reject_system):
+    from tokenizers import Tokenizer, models
+    from transformers import PreTrainedTokenizerBase, PreTrainedTokenizerFast
+
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object = Tokenizer(models.WordLevel({"</s>": 0})), eos_token = "</s>"
+    )
+    tokenizer.chat_template = (
+        "{% if messages[0].role == 'system' %}{{ raise_exception('unsupported') }}{% endif %}"
+        if reject_system
+        else ""
+    ) + "<bos>{% for m in messages %}{{ m.role }} {{ m.content }}{% endfor %}"
+    dataset = _mixed_dataset()
+    original = PreTrainedTokenizerBase.apply_chat_template
+    calls = []
+
+    def record(self, conversation, **kwargs):
+        calls.append(isinstance(conversation[0], list))
+        return original(self, conversation, **kwargs)
+
+    monkeypatch.setattr(PreTrainedTokenizerBase, "apply_chat_template", record)
+    monkeypatch.setattr(utils.hardware, "dataset_map_num_proc", lambda *_: None)
+    result = apply_chat_template_to_dataset(
+        _dataset_info(dataset), tokenizer, add_eos_token = True, remove_bos_prefix = True
+    )
+    assert result["success"]
+    assert calls[0]
+    assert (len(calls) == 1) == (not reject_system)
+    expected = [
+        original(tokenizer, convo, tokenize = False).removeprefix("<bos>") + "</s>"
+        for convo in dataset["messages"]
+        if not reject_system or convo[0]["role"] != "system"
+    ]
+    assert list(result["dataset"]["text"]) == expected
+
+
 @pytest.mark.parametrize("num_proc", [None, 2])
 def test_rows_whose_template_raised_are_dropped_and_counted(monkeypatch, num_proc):
     monkeypatch.setattr(utils.hardware, "dataset_map_num_proc", lambda *_a, **_k: num_proc)

@@ -1,13 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
 from .llama import *
 from .llama import (
@@ -18,6 +10,8 @@ from .llama import (
     _gqa_decode_values,
     _LazyDeviceScratch,
 )
+from . import _decode_graphs
+from ._accelerate_onload import onload_offloaded, release_offloaded
 from ._utils import __version__
 from ._utils import move_to_device, per_layer_device, refresh_moved_layer_devices
 from unsloth_zoo.hf_utils import dtype_from_config
@@ -25,6 +19,7 @@ from unsloth_zoo.utils import _get_dtype, Version
 from ..utils.packing import get_packed_info_from_kwargs
 from ..context_parallel import get_cp_manager
 from ..utils.attention_dispatch import (
+    SDPA,
     AttentionConfig,
     AttentionContext,
     context_parallel_attention,
@@ -54,9 +49,6 @@ except:
             f"to obtain the latest transformers build, then restart this session."
         )
 
-from unsloth.models._attn_mask_compat import (
-    _prepare_4d_causal_attention_mask_for_sdpa,
-)
 
 # For Pytorch 2.1.1
 try:
@@ -86,7 +78,7 @@ def fast_layernorm_inference(
 
 # QK norm in Cohere.
 @applies_prefix_seg_info
-@context_parallel_attention
+@context_parallel_attention(rl = True)
 def CohereAttention_fast_forward(
     self,
     hidden_states: torch.Tensor,
@@ -161,7 +153,7 @@ def CohereAttention_fast_forward(
     past_key_value = (K, V) if use_cache else None
 
     use_varlen = seq_info is not None and not had_cache
-    backend = select_attention_backend(use_varlen)
+    backend = SDPA if Q.is_cpu else select_attention_backend(use_varlen)
     attention_config = AttentionConfig(
         backend = backend,
         n_kv_heads = n_kv_heads,
@@ -440,12 +432,14 @@ def CohereModel_fast_forward_inference(
     past_key_values,
     position_ids,
     attention_mask = None,
+    **kwargs,
 ):
     norm_weight = self.model.layers[0].input_layernorm.weight
     out_weights = _LazyDeviceScratch(
         DEVICE_COUNT,
         # Shape only: under FSDP2 block streaming this is still a DTensor; empty_like would copy that.
         lambda device: torch.empty(norm_weight.shape, dtype = torch.float32, device = device),
+        self.model.layers,
     )
     input_ids = input_ids[:, : self.max_seq_length]
     hidden_states = self.model.embed_tokens(input_ids)
@@ -453,7 +447,7 @@ def CohereModel_fast_forward_inference(
     bsz, q_len, hd = hidden_states.shape
     seq_len = past_key_values[0][0].shape[-2]
     if bsz != 1:
-        attention_mask = _prepare_4d_causal_attention_mask_for_sdpa(
+        attention_mask = _decode_graphs.step_sdpa_mask(
             attention_mask,
             (bsz, q_len),
             hidden_states,
@@ -478,6 +472,7 @@ def CohereModel_fast_forward_inference(
     for idx, decoder_layer in enumerate(self.model.layers):
         if block_swap is not None:
             block_swap.enter(idx)
+        onloaded = onload_offloaded(decoder_layer)
         layer_device, device_index = per_layer_device(decoder_layer)
         hidden_states, position_ids = move_to_device(layer_device, hidden_states, position_ids)
         residual = hidden_states
@@ -498,6 +493,7 @@ def CohereModel_fast_forward_inference(
         residual += hidden_states_attention
         residual += hidden_states_mlp
         hidden_states = residual
+        release_offloaded(onloaded)
         if block_swap is not None:
             block_swap.leave(idx)
 

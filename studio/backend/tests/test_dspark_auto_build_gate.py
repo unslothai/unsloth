@@ -87,10 +87,15 @@ def test_explicit_dspark_is_not_an_auto_decision(monkeypatch):
     assert calls == []
 
 
-@pytest.mark.parametrize("build", [None, RuntimeError("--version failed")])
-def test_auto_skips_dspark_when_the_build_probe_fails(monkeypatch, build):
-    won, _ = _gate(monkeypatch, backends = {"cuda"}, build = build)
+def test_auto_skips_dspark_when_the_build_probe_raises(monkeypatch):
+    won, _ = _gate(monkeypatch, backends = {"cuda"}, build = RuntimeError("--version failed"))
     assert won is False
+
+
+def test_auto_treats_an_unknown_build_as_current(monkeypatch):
+    won, calls = _gate(monkeypatch, backends = {"cuda"}, build = None)
+    assert won is True
+    assert calls == ["/fake/llama-server"]
 
 
 def test_explicit_dspark_still_emits_draft_dspark_on_a_pre_fix_cuda_build(monkeypatch, tmp_path):

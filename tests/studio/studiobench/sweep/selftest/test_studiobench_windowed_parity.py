@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windowed arms mount less DOM by design, so the digest must refuse such pairs, not fail them."""
-
 from __future__ import annotations
 
 import sys
@@ -53,7 +51,6 @@ def _row(action: str, capture: dict, **expect) -> dict:
 def test_a_windowed_capture_is_detected_from_its_own_numbers():
     assert P.windowed_mount(_capture(6, 18)) is True
     assert P.windowed_mount(_capture(18, 18)) is False
-    # An old payload carries neither number and is treated as a full mount.
     assert P.windowed_mount({"parity_attempted": True, "digest": "d"}) is False
 
 
@@ -74,7 +71,6 @@ def test_not_applicable_is_not_folded_into_a_pass_or_a_fail():
 
 
 def test_two_full_mounts_are_still_compared_exactly_as_before():
-    """Two full mounts compare exactly as before: same digest is MATCH, different is DIFFER."""
     same = P.compare(_capture(18, 18, "x"), _capture(18, 18, "x"))
     assert same["verdict"] == P.MATCH
     differ = P.compare(_capture(18, 18, "x"), _capture(18, 18, "y"))
@@ -83,7 +79,6 @@ def test_two_full_mounts_are_still_compared_exactly_as_before():
 
 
 def test_unequal_mounted_counts_are_reported_even_without_a_declared_total():
-    """Unequal mounted message counts are a DIFFER, not inapplicable, even with no declared total."""
     got = P.compare(_capture(18, 18, "b"), _capture(12, 12, "t"))
     assert got["verdict"] == P.DIFFER
     assert "different numbers of messages" in got["reason"]
@@ -91,7 +86,6 @@ def test_unequal_mounted_counts_are_reported_even_without_a_declared_total():
 
 
 def test_a_refused_pair_is_not_evidence_of_stability_either():
-    """`derive_unstable` counts observations. A pair the digest could not answer is not one."""
     derived = P.derive_unstable([("select_text", {"verdict": P.NOT_APPLICABLE})] * 4)
     assert derived["select_text"]["observations"] == 0
     assert derived["select_text"]["unstable"] is False
@@ -108,7 +102,6 @@ def test_the_scroll_extent_invariant_passes_a_virtualizer_that_sizes_its_spacers
 
 
 def test_the_scroll_extent_invariant_fails_a_virtualizer_that_simply_drops_rows():
-    """A scrollbar too short for its thread is a user-visible defect that windowing invites."""
     base = _row("select_text", _capture(18, 18), selected_chars = 100, visible_chars = 100)
     treat = _row("select_text", _capture(6, 18), selected_chars = 100, visible_chars = 100)
     treat["census"]["viewport_scroll_height"] = 3_300
@@ -139,8 +132,6 @@ def _copy_row(
 
 
 def test_clipboard_truncation_is_reported_as_a_broken_invariant_not_as_noise():
-    """A windowed thread whose copy path still reads the DOM loses conversation. That is data
-    loss, and the report has to say so rather than file it under 'expected difference'."""
     base = _copy_row(_capture(18, 18), clipboard = 200_000, selected = 200_000, mounted = 18)
     treat = _copy_row(_capture(6, 18), clipboard = 66_000, selected = 66_000, mounted = 6)
     got = B.compare_behaviour(base, treat)
@@ -149,7 +140,7 @@ def test_clipboard_truncation_is_reported_as_a_broken_invariant_not_as_noise():
 
 
 def test_the_alarm_goes_quiet_when_the_copy_reads_the_store_and_not_before():
-    """The alarm goes quiet only when copy reads the message store, not on the selected character count."""
+    """Copy must read the message store; the selected character count may still shrink."""
     base = _copy_row(_capture(18, 18), clipboard = 200_000, selected = 200_000, mounted = 18)
     treat = _copy_row(_capture(6, 18), clipboard = 200_000, selected = 66_000, mounted = 6)
     got = B.compare_behaviour(base, treat)
@@ -162,7 +153,6 @@ def test_the_alarm_goes_quiet_when_the_copy_reads_the_store_and_not_before():
 
 
 def test_an_unreadable_clipboard_is_never_a_pass():
-    """The one invariant where "we could not tell" must not look like "it was fine"."""
     base = _copy_row(_capture(18, 18), clipboard = 200_000, selected = 200_000, mounted = 18)
     treat = _copy_row(
         _capture(6, 18),
@@ -225,7 +215,7 @@ def _reopen_row(
     after = 18,
     ready = True,
 ):
-    """A timed-out reopen: ran stays true, reopen_ms is null, and both counts equal the declared total."""
+    """A timed-out reopen: ran stays true, reopen_ms is null, both counts equal the declared total."""
     row = _row(
         "thread_reopen",
         _capture(mounted, 18),
@@ -265,7 +255,6 @@ def test_a_reopen_that_never_became_ready_is_not_a_passed_invariant():
 
 
 def test_a_reopen_that_lost_messages_is_still_broken_when_the_gate_also_refused_it():
-    """A reopen that lost messages stays BROKEN even when the readiness gate also refused it."""
     base = _reopen_row(18)
     treat = _reopen_row(6, after = 6, ready = False)
     got = B.compare_behaviour(base, treat)
@@ -274,8 +263,6 @@ def test_a_reopen_that_lost_messages_is_still_broken_when_the_gate_also_refused_
 
 
 def test_a_finished_rebuild_with_matching_counts_still_holds():
-    """The control. A check that never passes is as useless as one that never fails: a thread that
-    really did come back, past the same readiness gate that admitted the cell, still counts."""
     got = B.compare_behaviour(_reopen_row(18), _reopen_row(6))
     assert got["verdict"] == P.MATCH, got
     checks = {c["invariant"]: c for c in got["checks"]}
@@ -283,7 +270,6 @@ def test_a_finished_rebuild_with_matching_counts_still_holds():
 
 
 def test_an_old_payload_that_records_no_rebuild_evidence_is_not_a_pass():
-    """Pre-readiness-gate rows carry no rebuild evidence and must not count as a held invariant."""
     base = _reopen_row(18)
     treat = _reopen_row(6)
     for row in (base, treat):
@@ -294,7 +280,7 @@ def test_an_old_payload_that_records_no_rebuild_evidence_is_not_a_pass():
 
 
 def test_a_timed_out_rebuild_leaves_the_behavioural_run_with_no_verdict(tmp_path, capsys):
-    """Behaviour mode must match `report`: a directional failure outranks 'could not tell', so exit 1."""
+    """Behaviour mode must match `report`: a directional failure outranks 'could not tell'."""
     import json
 
     from studiobench.sweep import ui_parity as U
@@ -317,7 +303,7 @@ def test_a_timed_out_rebuild_leaves_the_behavioural_run_with_no_verdict(tmp_path
 
 
 def test_an_action_with_no_declared_invariant_is_unchecked_and_not_a_pass():
-    """Scroll extent is a property of the thread, so it must not carry an undeclared action to a pass."""
+    """Scroll extent is a thread property, so it must not pass an action with no declared invariant."""
     base = _row("model_change", _capture(18, 18))
     treat = _row("model_change", _capture(6, 18))
     got = B.compare_behaviour(base, treat)
@@ -328,8 +314,6 @@ def test_an_action_with_no_declared_invariant_is_unchecked_and_not_a_pass():
 
 
 def test_a_broken_scroll_extent_still_fails_an_action_with_no_invariant_of_its_own():
-    """Not voting for a pass is not the same as not voting at all. A scrollbar that lies is a
-    defect wherever it is observed."""
     base = _row("model_change", _capture(18, 18))
     treat = _row("model_change", _capture(6, 18))
     treat["census"]["viewport_scroll_height"] = 100
@@ -348,7 +332,6 @@ def test_an_action_that_did_not_run_is_not_scored_at_all():
 
 
 def test_every_named_first_to_break_action_has_an_invariant():
-    """Each first-to-break action needs an invariant; a missing one reads as clean."""
     for action in (
         "select_all_copy",
         "select_text",
@@ -360,7 +343,6 @@ def test_every_named_first_to_break_action_has_an_invariant():
 
 
 def test_two_full_mounts_of_different_lengths_is_a_difference_not_an_excuse():
-    """Two full mounts of different lengths are a real user-visible difference, not NOT_APPLICABLE."""
     base = _capture(mounted = 18, total = 18)
     treat = _capture(mounted = 17, total = 17)
     assert P.windowed_mount(base) is False and P.windowed_mount(treat) is False
@@ -371,7 +353,6 @@ def test_two_full_mounts_of_different_lengths_is_a_difference_not_an_excuse():
 
 
 def test_a_windowed_pair_is_still_refused_rather_than_failed():
-    """The fix must not turn the intended case red. A genuine window is still NOT_APPLICABLE."""
     got = P.compare(_capture(mounted = 18, total = 18), _capture(mounted = 9, total = 18))
     assert got["verdict"] == P.NOT_APPLICABLE, got
     assert "mounts a WINDOW" in got["reason"]
@@ -383,7 +364,6 @@ def test_equal_full_mounts_are_compared_as_before():
 
 
 def test_behavioural_scoring_that_validated_nothing_is_not_a_pass(tmp_path, capsys):
-    """Scoring that validated nothing (`matched` zero, `broken` empty) must not read as a pass."""
     from studiobench.sweep import ui_parity as U
 
     shard = tmp_path / "payload.jsonl"
@@ -404,9 +384,6 @@ def test_behavioural_scoring_that_validated_nothing_is_not_a_pass(tmp_path, caps
 
 
 def _scroll_extent_broken_pair(cell_suffix = "rep0"):
-    """A `select_text` pair whose declared invariant is BROKEN: the windowed arm's scrollbar says
-    the thread is a third of its real length. `compare_behaviour` returns BROKEN, so this pair
-    lands in `broken` and NOT in `matched`."""
     rows = []
     for side, mounted, scroll in (("base", 18, 10_000), ("treatment", 6, 3_300)):
         row = _row(
@@ -424,7 +401,6 @@ def _scroll_extent_broken_pair(cell_suffix = "rep0"):
 def test_a_run_whose_every_invariant_BROKE_does_not_also_claim_it_compared_nothing(
     tmp_path, capsys
 ):
-    """An all-broken run must not also print that nothing was compared; the exit code stays 1."""
     from studiobench.sweep import ui_parity as U
 
     shard = _write(tmp_path, "all_broken", _scroll_extent_broken_pair())
@@ -442,7 +418,6 @@ def test_a_run_whose_every_invariant_BROKE_does_not_also_claim_it_compared_nothi
 def test_the_no_verdict_banner_still_fires_when_a_build_DIFFERENCE_is_the_only_failure(
     tmp_path, capsys
 ):
-    """The no-verdict banner must still print when a build difference is the only failure."""
     from studiobench.sweep import ui_parity as U
 
     rows = []
@@ -459,7 +434,6 @@ def test_the_no_verdict_banner_still_fires_when_a_build_DIFFERENCE_is_the_only_f
 
 
 def test_the_observation_cost_is_not_charged_to_the_action_budget():
-    """The budget deadline is read when the measured window closes, so observation cost is not charged."""
     import inspect
 
     from studiobench.scene import schedule as S
@@ -482,28 +456,24 @@ def _styled(elements: int, digest: str = "s") -> dict:
 
 
 def test_a_style_probe_that_matched_no_elements_does_not_report_a_match():
-    """Empty probes have equal digests, so a style probe matching no elements must be NOT_COMPARABLE."""
+    """Empty probes have equal digests."""
     verdict, reason = P.compare_styles(_styled(0), _styled(0))
     assert verdict == P.NOT_COMPARABLE, (verdict, reason)
     assert "matched no elements" in reason
 
 
 def test_one_arm_scanning_nothing_is_also_not_a_difference_to_report():
-    """One arm scanning nothing is a broken probe, not a build difference: NOT_COMPARABLE."""
     verdict, _reason = P.compare_styles(_styled(0), _styled(12))
     assert verdict == P.NOT_COMPARABLE
 
 
 def test_a_probe_that_actually_looked_still_matches_and_still_differs():
-    """The control must not swallow the readings it exists to protect."""
     assert P.compare_styles(_styled(12, "a"), _styled(12, "a"))[0] == P.MATCH
     assert P.compare_styles(_styled(12, "a"), _styled(12, "b"))[0] == P.DIFFER
 
 
 def test_the_passing_digest_verdict_states_what_it_did_not_look_at():
-    """A PARITY OK line that reads as "the UI is unchanged" is a claim the instrument cannot
-    support: run against a real sidebar-drag change the thread digest returned 0 of 34, and so did
-    its null. The limitation is printed next to the verdict, not left in a source comment."""
+    """The thread digest is blind to sidebar and layout changes, so the verdict must say so."""
     import inspect
 
     from studiobench.sweep import ui_parity as U
@@ -514,8 +484,6 @@ def test_the_passing_digest_verdict_states_what_it_did_not_look_at():
 
 
 def test_a_truncated_clipboard_still_fails():
-    """The defect the invariant was written for. The windowed arm copies only what it mounted, so
-    the clipboard is the visible fraction of the conversation and the rest is gone."""
     base = _copy_row(_capture(18, 18), clipboard = 200_000, selected = 200_000, mounted = 18)
     treat = _copy_row(_capture(6, 18), clipboard = 122_000, selected = 66_000, mounted = 6)
     got = B.compare_behaviour(base, treat)
@@ -525,7 +493,7 @@ def test_a_truncated_clipboard_still_fails():
 
 
 def test_a_clipboard_that_carries_far_MORE_than_the_thread_also_fails():
-    """A clipboard holding far more than the thread must fail too; a lower bound alone passes it."""
+    """A lower bound alone would pass a clipboard holding far more than the thread."""
     base = _copy_row(_capture(18, 18), clipboard = 193_937, selected = 194_992, mounted = 18)
     treat = _copy_row(_capture(9, 18), clipboard = 420_911, selected = 118_089, mounted = 9)
     got = B.compare_behaviour(base, treat)
@@ -536,7 +504,7 @@ def test_a_clipboard_that_carries_far_MORE_than_the_thread_also_fails():
 
 
 def test_markdown_source_against_rendered_text_is_not_treated_as_a_difference():
-    """Rendered DOM text and markdown source differ in form, so the two clipboards must not be compared."""
+    """Rendered DOM text and markdown source differ in form, so the clipboards must not be compared."""
     base = _copy_row(_capture(18, 18), clipboard = 193_937, selected = 194_992, mounted = 18)
     treat = _copy_row(_capture(9, 18), clipboard = 197_800, selected = 118_089, mounted = 9)
     got = B.compare_behaviour(base, treat)
@@ -545,7 +513,6 @@ def test_markdown_source_against_rendered_text_is_not_treated_as_a_difference():
 
 
 def test_without_a_fully_mounted_arm_there_is_no_reference_and_no_verdict():
-    """With no fully mounted arm there is no reference, so no verdict; the gap is reported, not guessed."""
     base = _copy_row(_capture(9, 18), clipboard = 190_000, selected = 118_000, mounted = 9)
     treat = _copy_row(_capture(9, 18), clipboard = 190_000, selected = 118_000, mounted = 9)
     got = B.compare_behaviour(base, treat)
@@ -562,7 +529,7 @@ def _visible_shard(
     rung = "r100K",
     reps = 2,
 ):
-    """Two reps by default, because a noise floor entry needs repeated readings at one rung."""
+    """Two reps, because a noise floor entry needs repeated readings at one rung."""
     import json
 
     rows = []
@@ -612,7 +579,6 @@ def test_an_action_that_differs_against_an_identical_build_is_not_counted_agains
 
 
 def test_a_real_visible_difference_outside_the_floor_still_fails(tmp_path):
-    """The floor must not pass everything: an action the null never saw differ still fails."""
     from studiobench.sweep import ui_parity as U
 
     null = _visible_shard(tmp_path, "null2", differ_actions = {"b"})
@@ -621,7 +587,6 @@ def test_a_real_visible_difference_outside_the_floor_still_fails(tmp_path):
 
 
 def test_noise_at_one_rung_does_not_silence_a_regression_at_another(tmp_path, capsys):
-    """A noise floor from one rung does not apply to another, so it cannot silence a regression there."""
     from studiobench.sweep import ui_parity as U
 
     both = ("model_change", "keystroke")
@@ -646,7 +611,6 @@ def test_noise_at_one_rung_does_not_silence_a_regression_at_another(tmp_path, ca
 
 
 def test_a_floor_derived_from_a_single_pair_is_not_a_floor(tmp_path):
-    """One occurrence is not evidence: a floor derived from a single differing pair is not a floor."""
     from studiobench.sweep import ui_parity as U
 
     thin = _visible_shard(tmp_path, "null_thin", differ_actions = {"a"}, reps = 1)
@@ -664,7 +628,6 @@ def test_an_unfloored_visible_run_says_so(tmp_path, capsys):
 
 
 def test_the_noise_floor_cannot_silence_an_arm_that_lost_the_thread(tmp_path, capsys):
-    """Noise-floor filtering must not hide an arm that lost the thread; a real loss is not jitter."""
     import json
 
     from studiobench.sweep import ui_parity as U
@@ -725,7 +688,6 @@ def _visible(
     digested,
     digest = "same",
 ):
-    """A visible-region capture that SAW `ever` and could still digest `digested` at capture time."""
     return {
         "visible_attempted": True,
         "ever_visible": sorted(ever),
@@ -767,7 +729,6 @@ def _action(
 
 
 def test_a_style_regression_survives_a_structural_refusal(tmp_path, capsys):
-    """A structural refusal must not discard the independent computed-style verdict on the same pair."""
     from studiobench.sweep import ui_parity as U
 
     base = _capture(mounted = 4, total = 4)
@@ -787,7 +748,6 @@ def test_a_style_regression_survives_a_structural_refusal(tmp_path, capsys):
 
 
 def test_a_visible_message_that_could_not_be_digested_is_printed_and_not_counted(tmp_path, capsys):
-    """A visible message that could not be digested is printed as uncompared, never counted as a match."""
     from studiobench.sweep import ui_parity as U
 
     rows = []
@@ -806,7 +766,6 @@ def test_a_visible_message_that_could_not_be_digested_is_printed_and_not_counted
 
 
 def test_a_run_where_nothing_could_be_digested_carries_no_visible_verdict(tmp_path, capsys):
-    """If every pair carries a residue, none was digested: no verdict, exit 2, not 0."""
     from studiobench.sweep import ui_parity as U
 
     rows = [
@@ -864,7 +823,6 @@ def _declared_windowed_shard(
 
 
 def test_a_declared_windowed_run_that_measured_nothing_is_still_windowed(tmp_path):
-    """A declared windowed run that measured nothing stays windowed; the declaration decides then."""
     from studiobench.sweep import ui_parity as U
 
     shard = _declared_windowed_shard(tmp_path, "declared")
@@ -875,8 +833,6 @@ def test_a_declared_windowed_run_that_measured_nothing_is_still_windowed(tmp_pat
 
 
 def test_an_unmeasured_windowed_run_does_not_exit_zero(tmp_path, capsys):
-    """The consequence, end to end through `main`. Nothing was measured, so no mode has a verdict
-    and the run must say so rather than report a structural pass."""
     from studiobench.sweep import ui_parity as U
 
     _declared_windowed_shard(tmp_path, "declared_main")
@@ -888,7 +844,6 @@ def test_an_unmeasured_windowed_run_does_not_exit_zero(tmp_path, capsys):
 
 
 def test_a_payload_whose_captures_all_failed_is_not_a_structural_pass(tmp_path, capsys):
-    """A payload whose captures all failed must not print a structural pass, since no pair was compared."""
     from studiobench.sweep import ui_parity as U
 
     rows = [
@@ -903,7 +858,6 @@ def test_a_payload_whose_captures_all_failed_is_not_a_structural_pass(tmp_path, 
 
 
 def _copy_expect(*, clipboard, selected, mounted):
-    """The `select_all_copy` observations its behavioural invariant is scored on."""
     return {
         "selected_chars": selected,
         "clipboard_chars": clipboard,
@@ -916,7 +870,7 @@ def _copy_expect(*, clipboard, selected, mounted):
 
 
 def _mixed_rung_shard(tmp_path, name):
-    """A fully mounted 1K rung beside a clean windowed 100K rung, so only the 1K digest can fail it."""
+    """A mounted 1K rung beside a clean windowed 100K rung, so only the 1K digest can fail it."""
     rows = [
         {
             "row_type": "gate",
@@ -954,7 +908,6 @@ def _mixed_rung_shard(tmp_path, name):
 
 
 def test_two_rungs_of_one_payload_are_two_pairs_and_not_one(tmp_path):
-    """The pair key must include the rung, or `r1K.base.rep0` and `r100K.base.rep0` overwrite each other."""
     from studiobench.sweep import ui_parity as U
 
     shard = _mixed_rung_shard(tmp_path, "mixed_keys")
@@ -968,7 +921,6 @@ def test_two_rungs_of_one_payload_are_two_pairs_and_not_one(tmp_path):
 def test_the_windowed_large_rung_does_not_suppress_the_digest_on_the_mounted_small_one(
     tmp_path, capsys
 ):
-    """Modes are decided per pair, so a windowed rung cannot hide the digest of a mounted rung."""
     from studiobench.sweep import ui_parity as U
 
     shard = _mixed_rung_shard(tmp_path, "mixed")
@@ -988,8 +940,6 @@ def test_the_windowed_large_rung_does_not_suppress_the_digest_on_the_mounted_sma
 
 
 def test_the_exit_status_combines_every_mode_that_ran(tmp_path, capsys):
-    """Any mode's failure fails the run. The windowed rung passes its own two modes here and the
-    fully mounted rung fails the digest, so the combined status is the failure."""
     from studiobench.sweep import ui_parity as U
 
     _mixed_rung_shard(tmp_path, "combined")
@@ -1000,9 +950,7 @@ def test_the_exit_status_combines_every_mode_that_ran(tmp_path, capsys):
 
 
 def test_an_arm_declared_windowed_is_still_digested_where_it_mounted_everything(tmp_path):
-    """The declaration is a FALLBACK and never an override. `--windowed-arm treatment` is a
-    statement about the arm, not about every rung it ran: at 1K it mounts the whole thread, the
-    capture proves it, and that pair is owed a structural digest like any other."""
+    """`--windowed-arm` is a fallback, never an override of what a capture proves."""
     from studiobench.sweep import ui_parity as U
 
     rows = [
@@ -1027,7 +975,6 @@ def _one_sided_shard(
     gate = True,
     cell_row = False,
 ):
-    """One arm recorded at the large rung; the run's own declaration is the only evidence of windowing."""
     rows = []
     if gate:
         rows.append(
@@ -1070,7 +1017,6 @@ def _one_sided_shard(
 
 
 def test_a_declared_windowed_arm_with_no_row_is_not_scored_structurally(tmp_path):
-    """A declared arm that emitted no action row must still be checked, not classed structural."""
     from studiobench.sweep import ui_parity as U
 
     shard = _one_sided_shard(tmp_path, "one_sided")
@@ -1084,9 +1030,7 @@ def test_a_declared_windowed_arm_with_no_row_is_not_scored_structurally(tmp_path
 
 
 def test_a_windowed_cell_row_declares_the_arm_even_when_that_arm_has_no_action_row(tmp_path):
-    """The other declaration, and the one that needs the missing arm's cell id to be derived at
-    all: a run without `--windowed-arm` whose treatment cell was admitted by the WINDOWED readiness
-    gate records that on the cell row, under a cell id no surviving row carries."""
+    """The missing treatment arm's cell id must be derived; no surviving row carries it."""
     from studiobench.sweep import ui_parity as U
 
     shard = _one_sided_shard(tmp_path, "one_sided_cell", gate = False, cell_row = True)
@@ -1101,7 +1045,6 @@ def test_a_windowed_cell_row_declares_the_arm_even_when_that_arm_has_no_action_r
 def test_a_missing_windowed_arm_does_not_exit_zero_on_the_strength_of_the_other_rung(
     tmp_path, capsys
 ):
-    """A missing windowed arm must not exit 0 on the strength of another rung's matches."""
     from studiobench.sweep import ui_parity as U
 
     _one_sided_shard(tmp_path, "one_sided_main")
@@ -1113,7 +1056,6 @@ def test_a_missing_windowed_arm_does_not_exit_zero_on_the_strength_of_the_other_
 
 
 def test_a_pair_missing_an_arm_with_no_declaration_anywhere_is_still_structural(tmp_path):
-    """With no declaration anywhere, a pair missing one arm stays structural and is refused there."""
     from studiobench.sweep import ui_parity as U
 
     shard = _one_sided_shard(tmp_path, "one_sided_undeclared", gate = False)
@@ -1125,7 +1067,6 @@ def test_a_pair_missing_an_arm_with_no_declaration_anywhere_is_still_structural(
 
 
 def test_a_capture_that_saw_no_thread_at_all_falls_back_on_the_declaration(tmp_path):
-    """A capture that saw no messages cannot show a window, so it falls back on the declaration."""
     from studiobench.sweep import ui_parity as U
 
     lost = {
@@ -1143,9 +1084,6 @@ def test_a_capture_that_saw_no_thread_at_all_falls_back_on_the_declaration(tmp_p
     assert all(mode == U.WINDOWED for mode, _why in U.decide_modes([shard]).values())
 
 
-# A cell that failed its completeness gate carries no UI verdict, as for performance scoring.
-
-
 def _completeness_gate(
     cell_id,
     passed,
@@ -1161,7 +1099,6 @@ def _completeness_gate(
 
 
 def _matching_pair(cell_suffix = "rep0", ordinals = (17, 18)):
-    """One action, both arms, identical inside the viewport: the pair that used to carry the run."""
     out = []
     for side in ("base", "treatment"):
         out.append(
@@ -1176,8 +1113,7 @@ def _matching_pair(cell_suffix = "rep0", ordinals = (17, 18)):
 
 
 def test_a_cell_that_lost_messages_gets_no_visible_pass(tmp_path, capsys):
-    """THE FALSE GREEN. The arm's own gate says it is missing the middle of the conversation and
-    the visible region matched anyway, because the visible region is the end of the thread."""
+    """False green: the thread's end can match visibly while the middle of the conversation is lost."""
     from studiobench.sweep import ui_parity as U
 
     rows = [_completeness_gate("r100K.treatment.rep0", False)] + _matching_pair()
@@ -1190,9 +1126,6 @@ def test_a_cell_that_lost_messages_gets_no_visible_pass(tmp_path, capsys):
 
 
 def _held_invariant_pair(cell_suffix = "rep0"):
-    """A `select_text` pair whose declared invariant HOLDS: the windowed arm selected the same
-    characters and sized its spacers, so `compare_behaviour` returns MATCH. This is the shape a
-    store that kept its first page and its last one still produces."""
     out = []
     for side, mounted in (("base", 18), ("treatment", 6)):
         row = _row(
@@ -1207,7 +1140,6 @@ def _held_invariant_pair(cell_suffix = "rep0"):
 
 
 def test_a_cell_that_lost_messages_gets_no_behavioural_pass_either(tmp_path, capsys):
-    """A cell that lost messages gets no behavioural pass; invariants replace the digest."""
     from studiobench.sweep import ui_parity as U
 
     rows = [_completeness_gate("r100K.treatment.rep0", False)] + _held_invariant_pair()
@@ -1234,7 +1166,6 @@ def _follow_gate(
 
 
 def test_a_cell_that_stopped_following_the_stream_gets_no_behavioural_pass(tmp_path, capsys):
-    """A cell that stopped following the stream is invalidated, as `thread_complete` already does."""
     from studiobench.sweep import ui_parity as U
 
     rows = [_follow_gate("r100K.treatment.rep0", False)] + _held_invariant_pair()
@@ -1247,7 +1178,6 @@ def test_a_cell_that_stopped_following_the_stream_gets_no_behavioural_pass(tmp_p
 
 
 def test_a_cell_that_kept_following_the_stream_still_scores(tmp_path, capsys):
-    """The positive control: the same pair, gate passed, is scored exactly as before."""
     from studiobench.sweep import ui_parity as U
 
     rows = [_follow_gate("r100K.treatment.rep0", True)] + _held_invariant_pair()
@@ -1259,7 +1189,6 @@ def test_a_cell_that_kept_following_the_stream_still_scores(tmp_path, capsys):
 
 
 def test_a_complete_cell_still_earns_its_behavioural_pass(tmp_path, capsys):
-    """The positive control for the test above: the same pair, gate passed, still scores."""
     from studiobench.sweep import ui_parity as U
 
     rows = [_completeness_gate("r100K.treatment.rep0", True)] + _held_invariant_pair()
@@ -1271,7 +1200,6 @@ def test_a_complete_cell_still_earns_its_behavioural_pass(tmp_path, capsys):
 
 
 def test_a_cell_whose_completeness_gate_PASSED_is_scored_exactly_as_before(tmp_path, capsys):
-    """A passing completeness gate must still score: a refusal on every cell measures nothing."""
     from studiobench.sweep import ui_parity as U
 
     rows = [_completeness_gate("r100K.treatment.rep0", True)] + _matching_pair()
@@ -1283,8 +1211,6 @@ def test_a_cell_whose_completeness_gate_PASSED_is_scored_exactly_as_before(tmp_p
 
 
 def test_only_the_cell_that_failed_is_refused(tmp_path, capsys):
-    """Attribution. The gate names its cell, so a rep that lost messages must not silence the rep
-    beside it -- that would be the mirror defect, a whole payload lost to one bad cell."""
     from studiobench.sweep import ui_parity as U
 
     rows = [_completeness_gate("r100K.treatment.rep0", False)]
@@ -1299,7 +1225,6 @@ def test_only_the_cell_that_failed_is_refused(tmp_path, capsys):
 
 
 def _legacy_capture(digest):
-    """Captures lacking mount fields have no measurement, so their pairs fall back on the declaration."""
     return {
         "parity_attempted": True,
         "root_kind": "thread",
@@ -1314,8 +1239,6 @@ def _legacy_capture(digest):
 
 
 def _two_run_glob(tmp_path):
-    """Two SEPARATE runs under one glob: `sb_win` was launched with `--windowed-arm treatment`,
-    `sb_old` was an ordinary A/B from an older checkout whose treatment arm has a DOM regression."""
     win = [
         {
             "row_type": "gate",
@@ -1353,12 +1276,11 @@ def _two_run_glob(tmp_path):
 
 
 def _modes_by_shard_action(decided):
-    """{(shard, action): mode}, so an assertion does not have to spell the whole pair key."""
+    """{(shard, action): mode}"""
     return {(key[0], key[-1]): mode for key, (mode, _why) in decided.items()}
 
 
 def test_a_windowed_declaration_does_not_leak_into_another_run_under_one_glob(tmp_path, capsys):
-    """Declarations are per shard, so a `--windowed-arm` row in one run cannot leak into another."""
     from studiobench.sweep import ui_parity as U
 
     _two_run_glob(tmp_path)
@@ -1374,8 +1296,6 @@ def test_a_windowed_declaration_does_not_leak_into_another_run_under_one_glob(tm
 
 
 def test_the_declaration_still_decides_the_run_that_made_it(tmp_path):
-    """The positive control for the scoping above: a run's own declaration must still reach its own
-    unmeasured pairs, which is the whole reason the fallback exists."""
     from studiobench.sweep import ui_parity as U
 
     shard = _declared_windowed_shard(tmp_path, "still_declared")
@@ -1401,7 +1321,7 @@ def _tiered_visible_shard(
     windowed,
     corpus = "",
 ):
-    """Records the film tier in run_meta, and omits the corpus hash by default, like old payloads."""
+    """Omits the corpus hash by default, like old payloads."""
     import json
 
     rows = [{"row_type": "run_meta", "tier": tier}]
@@ -1432,7 +1352,6 @@ def _tiered_visible_shard(
 
 
 def test_a_visible_floor_from_another_film_tier_is_not_applied(tmp_path, capsys):
-    """A floor from another film tier must not apply: fast-tier `copy_markdown` differs against itself."""
     from studiobench.sweep import ui_parity as U
 
     null = _tiered_visible_shard(tmp_path, "null_fast", "fast", {"copy_markdown"}, windowed = False)
@@ -1449,8 +1368,6 @@ def test_a_visible_floor_from_another_film_tier_is_not_applied(tmp_path, capsys)
 
 
 def test_a_visible_floor_from_the_SAME_tier_still_applies(tmp_path, capsys):
-    """The positive control, and the verdict this must not change: a null control shot on the same
-    film still silences the action it measured differing against itself."""
     from studiobench.sweep import ui_parity as U
 
     null = _tiered_visible_shard(
@@ -1465,7 +1382,6 @@ def test_a_visible_floor_from_the_SAME_tier_still_applies(tmp_path, capsys):
 
 
 def test_a_visible_floor_from_another_corpus_is_not_applied(tmp_path, capsys):
-    """A floor from another corpus describes a thread this payload never rendered, so it must not apply."""
     from studiobench.sweep import ui_parity as U
 
     null = _tiered_visible_shard(
@@ -1485,8 +1401,6 @@ def test_a_visible_floor_from_another_corpus_is_not_applied(tmp_path, capsys):
 
 
 def test_a_visible_floor_from_the_SAME_corpus_still_applies(tmp_path, capsys):
-    """The positive control for the corpus axis: a null control recorded against the same thread
-    still silences the action it measured differing against itself."""
     from studiobench.sweep import ui_parity as U
 
     null = _tiered_visible_shard(
@@ -1548,15 +1462,12 @@ def _resumed_completeness_shard(tmp_path, name, *, retry_passes):
 
 
 def test_a_successful_resume_clears_the_dead_attempts_completeness_failure(tmp_path):
-    """A dead attempt's gate row must not outlive it, or a re-measured retry is wrongly refused."""
     from studiobench.sweep import ui_parity as U
-
     shard = _resumed_completeness_shard(tmp_path, "resumed_ok", retry_passes = True)
     assert U.incomplete_cells([shard / "payload.jsonl"]) == {}
 
 
 def test_a_resume_that_failed_again_is_still_refused(tmp_path):
-    """A resume whose retry also failed is still refused when scoped to the surviving attempt."""
     from studiobench.sweep import ui_parity as U
 
     shard = _resumed_completeness_shard(tmp_path, "resumed_bad", retry_passes = False)
@@ -1572,7 +1483,6 @@ def _windowed_only_shard(
     pairs = 1,
     differ = False,
 ):
-    """Every pair is a windowed mount, which `--mode auto` detects from the capture, not a declaration."""
     rows = []
     for i in range(pairs):
         action = f"select_text{i}" if i else "select_text"
@@ -1597,7 +1507,6 @@ def _windowed_shard_visible_only_on_one(
     *,
     pairs = 4,
 ):
-    """Every pair has a behavioural invariant, but only the first has a visible-region capture to read."""
     rows = []
     for i in range(pairs):
         for side in ("base", "treatment"):
@@ -1615,7 +1524,6 @@ def _windowed_shard_visible_only_on_one(
 
 
 def test_behavioural_coverage_does_not_stand_in_for_visible_coverage(tmp_path, capsys):
-    """Behavioural coverage must not stand in for visible coverage when the coverage floor is counted."""
     from studiobench.sweep import ui_parity as U
 
     _windowed_shard_visible_only_on_one(tmp_path, "winsub", pairs = 4)
@@ -1627,7 +1535,6 @@ def test_behavioural_coverage_does_not_stand_in_for_visible_coverage(tmp_path, c
 
 
 def test_a_pair_behavioural_mode_declares_no_invariant_for_is_not_a_shortfall(tmp_path, capsys):
-    """A pair with no behavioural invariant is UNCHECKED, not a shortfall, so it cannot fail the floor."""
     from studiobench.sweep import ui_parity as U
 
     _windowed_only_shard(tmp_path, "winunchecked", pairs = 4)
@@ -1639,7 +1546,6 @@ def test_a_pair_behavioural_mode_declares_no_invariant_for_is_not_a_shortfall(tm
 
 
 def test_the_coverage_floor_applies_to_a_run_with_no_fully_mounted_pair(tmp_path, capsys):
-    """`--min-compared` must apply to a run with no fully mounted pair, not only the structural loop."""
     from studiobench.sweep import ui_parity as U
 
     _windowed_only_shard(tmp_path, "winonly", pairs = 1)
@@ -1651,7 +1557,7 @@ def test_the_coverage_floor_applies_to_a_run_with_no_fully_mounted_pair(tmp_path
 
 
 def test_the_coverage_floor_passes_a_windowed_run_that_compared_enough(tmp_path, capsys):
-    """Positive control: a floor set beneath what the run compared must give 0, or `return 3` passes."""
+    """The floor sits below what was compared, so an unconditional `return 3` fails."""
     from studiobench.sweep import ui_parity as U
 
     _windowed_only_shard(tmp_path, "winenough", pairs = 4)
@@ -1662,7 +1568,6 @@ def test_the_coverage_floor_passes_a_windowed_run_that_compared_enough(tmp_path,
 
 
 def test_the_behaviour_policy_prints_the_coverage_band_it_actually_enforces(tmp_path, capsys):
-    """The printed policy must state the live clipboard coverage band, derived from the constants."""
     from studiobench.sweep import ui_parity as U
 
     band = P.behaviour_policy(B.MIN_CLIPBOARD_COVERAGE, B.MAX_CLIPBOARD_COVERAGE)
@@ -1680,9 +1585,7 @@ def test_the_behaviour_policy_prints_the_coverage_band_it_actually_enforces(tmp_
 
 
 def test_the_coverage_floor_is_applied_under_forced_visible_and_behaviour_modes(tmp_path, capsys):
-    """`--mode visible` and `--mode behaviour` empty the structural set, so the floor must still apply."""
     from studiobench.sweep import ui_parity as U
-
     _mixed_rung_shard(tmp_path, "forced")
     for mode in ("visible", "behaviour"):
         code = U.main([str(tmp_path / "forced"), "--mode", mode, "--min-compared", "50"])
@@ -1692,7 +1595,6 @@ def test_the_coverage_floor_is_applied_under_forced_visible_and_behaviour_modes(
 
 
 def test_the_coverage_floor_sums_the_windowed_and_structural_halves(tmp_path, capsys):
-    """The floor sums the windowed and structural halves of a run, and an auto pair still counts once."""
     from studiobench.sweep import ui_parity as U
 
     _mixed_rung_shard(tmp_path, "sums")
@@ -1709,7 +1611,6 @@ def test_the_coverage_floor_sums_the_windowed_and_structural_halves(tmp_path, ca
 
 
 def test_the_coverage_floor_is_checked_per_payload_pattern(tmp_path, capsys):
-    """The coverage floor is per film, not pooled: one film must not carry another over it."""
     from studiobench.sweep import ui_parity as U
 
     _windowed_only_shard(tmp_path, "filmA", pairs = 2)
@@ -1723,8 +1624,6 @@ def test_the_coverage_floor_is_checked_per_payload_pattern(tmp_path, capsys):
 
 
 def test_a_floor_each_film_clears_on_its_own_still_passes(tmp_path, capsys):
-    """Per-pattern floors must not fail every multi-payload run: two 2-pair films each clear a floor
-    of 2."""
     from studiobench.sweep import ui_parity as U
 
     _windowed_only_shard(tmp_path, "filmA", pairs = 2)
@@ -1736,7 +1635,6 @@ def test_a_floor_each_film_clears_on_its_own_still_passes(tmp_path, capsys):
 
 
 def test_an_assertion_that_failed_on_one_arm_fails_the_windowed_verdict(tmp_path, capsys):
-    """An assertion that fails on one arm only is a build difference and must fail the windowed verdict."""
     from studiobench.sweep import ui_parity as U
 
     rows = []
@@ -1772,7 +1670,6 @@ def test_an_assertion_that_failed_on_one_arm_fails_the_windowed_verdict(tmp_path
 
 
 def test_an_assertion_that_failed_on_BOTH_arms_is_not_a_build_difference(tmp_path, capsys):
-    """Failing on both arms means the fixture cannot reach the state, not that the builds differ."""
     from studiobench.sweep import ui_parity as U
 
     rows = []
@@ -1807,7 +1704,6 @@ def test_an_assertion_that_failed_on_BOTH_arms_is_not_a_build_difference(tmp_pat
 def test_an_action_that_could_not_be_performed_on_one_arm_fails_the_windowed_verdict(
     tmp_path, capsys
 ):
-    """An action that runs on one arm but cannot be performed on the other is a regression."""
     from studiobench.sweep import ui_parity as U
 
     rows = []
@@ -1842,7 +1738,7 @@ def test_an_action_that_could_not_be_performed_on_one_arm_fails_the_windowed_ver
 
 
 def test_a_slot_the_runner_arrived_too_late_for_is_still_not_a_build_difference(tmp_path, capsys):
-    """A missed slot is machine speed, not a build difference: misses correlate through the runner."""
+    """A missed slot is machine speed, not a build difference."""
     from studiobench.sweep import ui_parity as U
 
     rows = []

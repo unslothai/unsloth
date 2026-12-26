@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""hc_pre (model.py:959-962) must not keep an FP32 copy of the bf16 hyper-connection stream for backward:
-only x (alive anyway) and pre_mix are saved, and outputs and grads stay bitwise equal to the upcast math."""
-
 import pytest
 
 torch = pytest.importorskip("torch")

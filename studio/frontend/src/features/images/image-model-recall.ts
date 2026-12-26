@@ -8,22 +8,19 @@ export interface RememberedImageModel {
   kind: "gguf" | "single_file" | "pipeline";
   filename?: string;
   familyOverride?: string;
-  // Supplied text-encoder / VAE files: status names only basenames, so a recall must carry the paths.
+  // Status names only basenames, so a recall must carry the paths.
   textEncoderFiles?: string[];
   vaeFile?: string;
 }
 
 const KEY = "unsloth:images:last-model";
 
-// Retired full copies of the gated FLUX.3 repos. They stay on the Hub for existing links, but Studio's copy of those
-// files lives in the -FP8 repos, so a pick naming one loads the base it copies (as the backend redirects it), and the
-// remembered model matches the status the load reports. The root model.safetensors is that base's bf16 transformer.
+// Retired FLUX.3 copies load the base they copy, as the backend redirects them.
 const RETIRED_FULL_COPIES: Record<string, string> = {
   "unsloth/flux-3-image-klein": "black-forest-labs/flux-3-image-klein",
   "unsloth/flux-3-image-klein-base": "black-forest-labs/flux-3-image-klein-base",
 };
 
-// ``.../models--unsloth--flux-3-image-klein/snapshots/<sha>`` -> the repo id it is a snapshot of ("" otherwise).
 function retiredSnapshotRepo(path: string): string {
   const match = /(?:^|[\\/])models--unsloth--(flux-3-image-klein(?:-base)?)[\\/]snapshots[\\/][^\\/]+[\\/]?$/i.exec(
     path.trim(),
@@ -31,7 +28,6 @@ function retiredSnapshotRepo(path: string): string {
   return match ? `unsloth/${match[1].toLowerCase()}` : "";
 }
 
-/** A retired copy pick (its id or a snapshot): the backend loads it from disk when complete, else through its base. */
 export function isRetiredCopySnapshot(pick: { repoId: string; displayRepoId?: string }): boolean {
   return Boolean(retiredCopyOf(pick));
 }
@@ -43,17 +39,16 @@ function retiredCopyOf(pick: { repoId: string; displayRepoId?: string }): string
   return RETIRED_FULL_COPIES[display] ? display : retiredSnapshotRepo(pick.repoId);
 }
 
-/** A retired snapshot that loaded through its base, as that base (else the pick), so Reapply and recall match the status. */
 export function retiredSnapshotAsLoaded<T extends RememberedImageModel & { displayRepoId?: string; baseRepo?: string }>(
   pick: T,
   status: Parameters<typeof matchesRememberedModel>[1],
 ): T {
   if (!isRetiredCopySnapshot(pick) || matchesRememberedModel(pick, status)) return pick;
-  // A complete snapshot's root model.safetensors pick loads as the snapshot's own pipeline.
+  // A complete snapshot's root model.safetensors pick loads as its own pipeline.
   const { filename: _filename, baseRepo: _base, ...asPipeline } = { ...pick, kind: "pipeline" as const };
   if (matchesRememberedModel(asPipeline as T, status)) return asPipeline as T;
   const copy = retiredCopyOf(pick);
-  // A redirect loads another checkpoint, whose base the backend infers (handleLoad drops it the same way).
+  // A redirect loads another checkpoint, so drop baseRepo for the backend to infer.
   const { baseRepo: _baseRepo, ...rest } = pick;
   const asBase = redirectRetiredImagePick({ ...rest, repoId: copy } as T);
   return asBase.repoId !== copy && matchesRememberedModel(asBase, status) ? asBase : pick;
@@ -73,7 +68,7 @@ export function redirectRetiredImagePick<
   if (!base) return pick;
   const { displayRepoId: _display, ...rest } = pick;
   if (pick.kind === "pipeline") return { ...rest, repoId: base } as T;
-  // Supplied encoder / VAE files make it a different build, which the backend leaves on the copy too.
+  // Supplied encoder/VAE files make another build, which the backend keeps on the copy.
   const components = (pick.textEncoderFiles?.length ?? 0) > 0 || Boolean(pick.vaeFile);
   if (pick.kind === "single_file" && pick.filename === "model.safetensors" && !components) {
     const { filename: _filename, textEncoderFiles: _te, vaeFile: _vae, ...model } = rest;
@@ -127,7 +122,6 @@ export function rememberImageModel(model: RememberedImageModel): void {
 export type ImageModelKey = Pick<RememberedImageModel, "repoId" | "kind" | "filename">;
 export type ImageComponentFiles = Pick<RememberedImageModel, "textEncoderFiles" | "vaeFile">;
 
-// Encoder / VAE paths each model last loaded with, most recent last.
 const COMPONENTS_KEY = "unsloth:images:component-files";
 const COMPONENTS_CAP = 50;
 
@@ -177,7 +171,7 @@ const sameEncoders = (a: ImageComponentFiles, b: ImageComponentFiles): boolean =
 const sameVae = (a: ImageComponentFiles, b: ImageComponentFiles): boolean =>
   cleanComponentFiles(a).vaeFile === cleanComponentFiles(b).vaeFile;
 
-/** Advanced-field files a load of `model` sends: a field still holding `owner`'s value is not a user edit, so the model's saved file replaces it. */
+/** A field still holding `owner`'s value is not a user edit. */
 export function componentFilesForModel(
   typed: ImageComponentFiles,
   owner: ImageComponentFiles,
@@ -197,12 +191,10 @@ export function componentFilesForModel(
   };
 }
 
-/** A recalled model's files: its per-model entry, else the last-model slot's. */
 export function recalledComponentFiles(model: RememberedImageModel): ImageComponentFiles {
   return readImageComponents(model) ?? cleanComponentFiles(model);
 }
 
-/** Seed the remembered model's files on page open, migrating the last-model slot into the map. */
 export function seedImageComponents(model: RememberedImageModel): ImageComponentFiles {
   const saved = readImageComponents(model);
   if (saved) return saved;
@@ -211,7 +203,6 @@ export function seedImageComponents(model: RememberedImageModel): ImageComponent
   return slot;
 }
 
-/** Forget a model's saved files when its resident build uses others; native (sd_cpp) builds keep the entry. */
 export function forgetStaleImageComponents(
   model: ImageModelKey,
   status: { engine?: string | null; component_files?: Record<string, string> | null },
@@ -222,7 +213,6 @@ export function forgetStaleImageComponents(
     rememberImageComponents(model, engagedComponentFiles(saved, status.component_files));
 }
 
-/** The part of `files` the resident build still engages, encoders and VAE judged separately. */
 function engagedComponentFiles(
   files: ImageComponentFiles,
   componentFiles: Record<string, string> | null | undefined,
@@ -237,7 +227,6 @@ function engagedComponentFiles(
   });
 }
 
-/** Forget the resident model's saved files (and the slot's, if it names that model) when its build does not use them. */
 export function forgetStaleResidentComponents(status: {
   loaded: boolean;
   repo_id?: string | null;
@@ -265,7 +254,6 @@ export function forgetStaleResidentComponents(status: {
   return next;
 }
 
-/** First loaded status: drop the remembered model's files its resident build no longer uses; returns the trimmed model or null. */
 export function reconcileRememberedComponents<T extends ImageModelKey & ImageComponentFiles>(
   model: T,
   status: {
@@ -280,7 +268,6 @@ export function reconcileRememberedComponents<T extends ImageModelKey & ImageCom
   const saved = status.loaded && matchesRememberedModel(model, status) ? readImageComponents(model) : null;
   if (!saved) return null;
   forgetStaleImageComponents(model, status);
-  // What the build still engages (one part when a reload changed only the other), or nothing.
   const kept = readImageComponents(model) ?? {};
   if (sameComponentFiles(kept, saved)) return null;
   const slot = readImageModel();
@@ -292,7 +279,6 @@ export function reconcileRememberedComponents<T extends ImageModelKey & ImageCom
   return { ...rest, ...kept };
 }
 
-/** Record a finished load's files: a page-started load stores its request; a resumed one keeps or forgets the entry by the build. */
 export function rememberLoadedImageComponents(
   load: ImageModelKey & { fieldFiles?: ImageComponentFiles },
   status: { engine?: string | null; component_files?: Record<string, string> | null },
@@ -305,7 +291,6 @@ export function rememberLoadedImageComponents(
   return load.fieldFiles;
 }
 
-/** Per-field owner after a load: that load only while the field shows its file; field-ignoring loads (pipelines) leave ownership. */
 export function componentFieldsOwnerAfterLoad(
   shown: ImageComponentFiles,
   loaded: ImageComponentFiles,
@@ -319,7 +304,6 @@ export function componentFieldsOwnerAfterLoad(
   });
 }
 
-/** Fields after a load recovered on reopen: untouched fields take the recovered files, edits stay. */
 export function recoveredComponentFields(
   shown: ImageComponentFiles,
   owner: ImageComponentFiles,
@@ -339,7 +323,6 @@ export function recoveredComponentFields(
   };
 }
 
-/** Store the paths a load succeeded with; a load with none forgets the model's entry. */
 export function rememberImageComponents(model: ImageModelKey, files: ImageComponentFiles): void {
   const key = componentsKey(model);
   const clean = cleanComponentFiles(files);
@@ -371,7 +354,6 @@ export function matchesRememberedModel(
 
 const basename = (path: string): string => path.split(/[\\/]/).pop() ?? path;
 
-/** Whether the resident build's component files (basenames, from status) are the remembered paths. */
 export function componentFilesMatch(
   model: Pick<RememberedImageModel, "textEncoderFiles" | "vaeFile">,
   componentFiles: Record<string, string> | null | undefined,
@@ -386,7 +368,7 @@ export function componentFilesMatch(
   );
 }
 
-// The pending load and its requested paths: the backend load outlives a page reload and status gives only basenames.
+// The backend load outlives a page reload, and status gives only basenames.
 const PENDING_KEY = "unsloth:images:pending-load";
 
 export type PendingImageLoad = RememberedImageModel & { displayRepoId?: string; baseRepo?: string; fieldFiles?: ImageComponentFiles };
@@ -418,7 +400,6 @@ function readPendingImageLoad(): PendingImageLoad | null {
   }
 }
 
-/** The descriptor a finished load reconciles with, consuming the pending one if the resident build is that load. */
 export function finishedLoadTarget<T extends ImageModelKey & { fieldFiles?: ImageComponentFiles }>(
   current: T | null,
   status: Parameters<typeof matchesRememberedModel>[1] & Parameters<typeof forgetStaleImageComponents>[1],
@@ -426,7 +407,7 @@ export function finishedLoadTarget<T extends ImageModelKey & { fieldFiles?: Imag
   const stored = readPendingImageLoad();
   clearPendingImageLoad();
   if (current?.fieldFiles) return current;
-  // A retired snapshot is published as what it loaded as (its base, or its own pipeline for a root pick).
+  // A retired snapshot is published as what it loaded as.
   const pending = stored ? retiredSnapshotAsLoaded(stored, status) : stored;
   if (
     pending &&

@@ -60,9 +60,7 @@ fn is_disk_full_text(text: &str) -> bool {
     }
 }
 
-/// install.sh (`_set_disk_full_suffix`) and install.ps1 append this to their
-/// `[TAURI:ERROR_DEFAULT]` message when the studio home has under 64 MiB free.
-/// It is the installers' own English text, so it is the same on every OS.
+/// install.sh and install.ps1 append this English phrase on low disk space; keep them in sync.
 const INSTALLER_DISK_FULL_PHRASE: &str = "so the disk is full";
 
 fn generic_failure_message(code: i32) -> String {
@@ -99,7 +97,6 @@ fn failure_message(context: &InstallFailureContext, code: i32, script: &Path) ->
     context.message(code)
 }
 
-/// AMSI verdicts arrive as a parse error over the whole script before its first line runs.
 /// Match the stable error id, never the localized message text.
 const AMSI_MALWARE_ERROR_ID: &str = "ScriptContainedMaliciousContent";
 const AMSI_ADMIN_BLOCK_ERROR_ID: &str = "ScriptHasAdminBlockedContent";
@@ -107,8 +104,7 @@ const AMSI_ADMIN_BLOCK_ERROR_ID: &str = "ScriptHasAdminBlockedContent";
 /// Only the VALUE of a `FullyQualifiedErrorId` field is a verdict; a mere mention is not.
 const POWERSHELL_ERROR_ID_FIELD: &str = "FullyQualifiedErrorId";
 
-/// A block on install.ps1 lands before any step; one in setup.ps1 lands after installs, and
-/// `[TAURI:STEP]` divides them. Claim only that no step ran, never that it is a false positive.
+/// A setup.ps1 block lands after installs; only before `[TAURI:STEP]` can we claim no step ran.
 const AMSI_MALWARE_GUIDANCE_PRE_START: &str = "Security software blocked the installer before it \
      started, so no installation steps ran; only diagnostic logs may have been written. This is \
      usually a false positive: reinstall from an official Unsloth package, and if an unmodified \
@@ -204,14 +200,8 @@ struct InstallFailureContext {
     unpaired_clears: HashMap<(String, InstallOutputStream), usize>,
     started: bool,
     output_tail: VecDeque<InstallOutputLine>,
-    /// The disk-full line from this stream, kept even after the 8-line tail has
-    /// moved on. uv follows "No space left on device" with a dependency footer
-    /// whose last line is only the package that was unpacking (`sounddevice`),
-    /// and that footer is what the summary would otherwise show. Cleared with
-    /// the stream so a later step does not inherit it.
+    /// Kept past the output tail, since uv's footer ends on a package name; cleared with the stream.
     disk_full_line: Option<(InstallOutputStream, String)>,
-    /// True when `explicit_error` was taken from `disk_full_line`. This is the
-    /// flag the UI trusts; it does not re-read OS error numbers.
     disk_full: bool,
     /// True when `default_error` is the installer's own low-space diagnosis.
     default_disk_full: bool,
@@ -316,8 +306,7 @@ impl InstallFailureContext {
     }
 
     fn clear_failure(&mut self, stream: InstallOutputStream, message: &str) {
-        // Clear-TauriInstallError writes each clear to BOTH streams, read by independent threads; pair
-        // twins by (opposite stream, message) so a late twin cannot discard a real block.
+        // Each clear goes to both streams; pairing opposite-stream twins stops a late one discarding a real block.
         let other = stream.other();
         let twin = match self.unpaired_clears.get_mut(&(message.to_owned(), other)) {
             Some(count) if *count > 0 => {
@@ -388,8 +377,6 @@ impl InstallFailureContext {
         text
     }
 
-    /// Whether the failure `message` reports is a full disk: a disk-full output line
-    /// became the error, or the installer's low-space default is what gets shown.
     fn reports_disk_full(&self) -> bool {
         self.disk_full
             || (self.explicit_error.is_none()
@@ -419,8 +406,7 @@ fn is_elevation_request(code: i32, packages: &[String]) -> bool {
     code == 2 && !packages.is_empty()
 }
 
-/// PowerShell 5.1 applies RemoteSigned differently to `\\?\` verbatim paths, which
-/// `canonicalize` returns, so convert the two lossless forms before `-File`.
+/// PowerShell 5.1 applies RemoteSigned differently to the `\\?\` paths that `canonicalize` returns.
 #[cfg(windows)]
 fn powershell_script_path(path: &Path) -> PathBuf {
     use std::ffi::OsString;
@@ -621,8 +607,7 @@ fn spawn_script(
     install.intentional_stop = false;
     install.needed_packages.clear();
 
-    // Scripts need a writable cwd and always want ~/.unsloth. No Windows-directory rejection:
-    // install.ps1 detects a SYSTEM profile itself.
+    // No Windows-directory rejection: install.ps1 detects a SYSTEM profile itself.
     let work_dir = crate::process::install_working_dir(dirs::home_dir())?;
 
     #[cfg(unix)]
@@ -646,10 +631,7 @@ fn spawn_script(
     #[cfg(target_os = "linux")]
     crate::process::scrub_appimage_python_env(&mut cmd);
 
-    // install.sh and install.ps1 reject inherited custom roots under --tauri, so scrub them and
-    // pass only the chosen root with its flag; this hand-applied spawn sits outside
-    // apply_managed_cli_context, and setup.sh reads whatever is exported even though it assigns
-    // UNSLOTH_HOME.
+    // Scrub inherited custom roots: the installers reject them under --tauri, and setup.sh reads exports.
     for name in crate::process::MANAGED_CHILD_SCRUBBED_ENV {
         cmd.env_remove(name);
     }
@@ -735,8 +717,7 @@ fn stream_output(
                     Ok(_) => {
                         let text = String::from_utf8_lossy(trim_line_endings(&buf)).into_owned();
                         diagnostics::append_phase_line(&attempt_clone.handle, "stdout", &text);
-                        // Per-dependency lines are noise, not forwarded. install.sh sends them on stderr
-                        // and install.ps1 on stdout, so both filter.
+                        // install.sh sends per-dependency lines on stderr and install.ps1 on stdout, so both readers filter.
                         if install_watchdog::note_progress(&watch_clone, &text) {
                             info!("[install][stdout] {}", text);
                             continue;
@@ -897,8 +878,7 @@ pub fn run_install(
     run_install_with_event_mode(app, state, diagnostics, InstallEventMode::Full, None, env)
 }
 
-/// `upgrade_torch` (Settings' manual repair) lets the installer move to the newest supported
-/// PyTorch; the startup auto-repair passes false and keeps it.
+/// `upgrade_torch` (manual repair) allows a newer PyTorch; startup auto-repair keeps the current one.
 pub(crate) fn run_install_for_repair(
     app: AppHandle,
     state: InstallState,
@@ -915,8 +895,7 @@ pub(crate) fn run_install_for_repair(
         InstallerEnv {
             upgrade_torch,
             skip_long_paths: false,
-            // The installers read the mode from the environment only; the manual repair is the
-            // user asking for PyTorch back (its dialog says so).
+            // The manual repair is the user asking for PyTorch back, so it never sets no_torch.
             no_torch: !upgrade_torch
                 && crate::studio_home::studio_root().is_some_and(|root| recorded_no_torch(&root)),
         },
@@ -930,9 +909,7 @@ struct InstallerEnv {
     no_torch: bool,
 }
 
-/// Whether the managed venv under `root` was installed GGUF-only. Mirrors
-/// install_manifest.recorded_no_torch: the manifest key wins, the marker answers only when
-/// the manifest is missing (an interrupted pass) or predates the key.
+/// Mirrors install_manifest.recorded_no_torch: the manifest key wins over the marker file.
 fn recorded_no_torch(root: &Path) -> bool {
     let venv = root.join("unsloth_studio");
     let recorded = std::fs::read_to_string(venv.join("unsloth_install_manifest.json"))
@@ -942,9 +919,6 @@ fn recorded_no_torch(root: &Path) -> bool {
     recorded.unwrap_or_else(|| venv.join(".unsloth-no-torch").is_file())
 }
 
-/// Extra environment for the installer child. UNSLOTH_TORCH_UPGRADE=1 is install.sh's and
-/// install.ps1's opt-out from keeping an existing install's torch release.
-/// UNSLOTH_SKIP_LONG_PATHS=1: Long Paths declined on the startup screen, so setup.ps1 skips its UAC.
 fn installer_env(env: InstallerEnv) -> Vec<(&'static str, &'static str)> {
     let mut vars = Vec::new();
     if env.upgrade_torch {
@@ -1037,8 +1011,10 @@ fn run_install_with_event_mode(
     );
 
     let result = wait_for_exit(&state, &watch, &app, event_mode);
-    for handle in threads {
-        let _ = handle.join();
+    if !crate::process::join_output_readers(threads, crate::process::OUTPUT_DRAIN_GRACE) {
+        let note = "Install output stayed open after the installer exited (a leftover child holds it); continuing";
+        warn!("[install] {note}");
+        diagnostics::append_phase_line(&attempt.handle, "meta", note);
     }
 
     match result {
@@ -1263,8 +1239,6 @@ pub fn stop_install(state: &InstallState) -> Result<(), String> {
 #[cfg(target_os = "linux")]
 const APT_GET: &str = "/usr/bin/apt-get";
 
-/// Install apt system packages with elevated permissions (Linux only).
-/// Uses `elevated-command` crate for native auth dialog.
 #[cfg(target_os = "linux")]
 pub fn install_system_packages(
     packages: &[String],
@@ -1304,8 +1278,7 @@ pub fn install_system_packages(
         }
     }
 
-    // install.sh reports Debian package names, so do not pass them to dnf, zypper or pacman where
-    // names differ; show a support boundary instead of an elevation flow likely to fail.
+    // install.sh reports Debian package names, which may differ on dnf, zypper or pacman.
     if !Path::new(APT_GET).exists() {
         let msg = "Automatic system package installation is supported on apt-based Linux distributions (Ubuntu/Debian) only. Install the missing dependencies with your package manager and retry."
             .to_string();
@@ -2061,8 +2034,6 @@ mod tests {
         let mut context = InstallFailureContext::default();
         context.observe_stderr("  ╰─▶ failed to create file");
         context.observe_stderr(cause);
-        // Longer than FAILURE_CONTEXT_LINES, which is what hid the cause: uv's
-        // help footer ends on the package name that was being unpacked.
         for _ in 0..FAILURE_CONTEXT_LINES {
             context.observe_stderr("        depends on `unsloth-zoo` which depends on `mlx-audio`");
         }

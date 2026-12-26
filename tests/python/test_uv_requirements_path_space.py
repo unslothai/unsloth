@@ -1,20 +1,5 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""Every uv `-r` in install.ps1 must use the space-safe helper, since uv splits paths on whitespace."""
 
 from __future__ import annotations
 
@@ -31,7 +16,6 @@ HELPER = "Get-UvSafeRequirementsPath"
 
 
 def _code_lines(text: str) -> list[str]:
-    """Drop whole-line comments so a commented example never satisfies an assertion."""
     return [line for line in text.splitlines() if not line.lstrip().startswith("#")]
 
 
@@ -74,7 +58,6 @@ def test_every_uv_requirements_flag_uses_a_sanitised_path():
 
 
 def test_a_copy_is_removed_but_the_users_own_file_is_not():
-    """The helper may return a copy; only a copy may be deleted."""
     text = INSTALL_PS1.read_text(encoding = "utf-8")
     body = text[text.index(f"function {HELPER}") :]
     body = body[: body.index("\n    function ")]
@@ -95,7 +78,6 @@ def test_a_copy_is_removed_but_the_users_own_file_is_not():
 
 
 def test_the_helper_behaviour_suite_runs():
-    """Runs the PowerShell helper test under pytest so the CPU job executes it, including fallbacks."""
     import shutil
 
     import pytest
@@ -117,7 +99,7 @@ def test_the_helper_behaviour_suite_runs():
 
 
 def test_an_8dot3_alias_is_only_used_once_it_resolves():
-    """`GetShortPathName` can return an 8.3 alias the volume never created, so it must exist before use."""
+    """GetShortPathName can return an 8.3 alias the volume never created."""
     text = INSTALL_PS1.read_text(encoding = "utf-8")
     body = text[text.index(f"function {HELPER}") :]
     body = body[: body.index("\n    function ")]
@@ -133,7 +115,6 @@ def test_an_8dot3_alias_is_only_used_once_it_resolves():
 
 
 def test_get_uv_safe_path_queries_the_filesystem_safely():
-    """Test-Path needs `-ErrorAction SilentlyContinue`, since Stop throws on ACL-denied directories."""
     guard = r"Test-Path -LiteralPath \$short\b[^)]*-ErrorAction SilentlyContinue\)"
     for path in (INSTALL_PS1, REPO_ROOT / "studio" / "setup.ps1"):
         text = path.read_text(encoding = "utf-8")

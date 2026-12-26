@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Native Windows background pins pack into power-of-two slabs instead of one rounded torch pin per tensor (CPU)."""
-
 import os
 import sys
 import types
@@ -20,8 +18,6 @@ def _pow2(n):
 
 
 class _Pins:
-    """Counts host bytes the pinned allocator would hand out: per-tensor pins round up, slabs are powers of two."""
-
     def __init__(self, monkeypatch):
         self.per_tensor = 0
         self.per_tensor_calls = 0
@@ -47,7 +43,6 @@ class _Pins:
 
 
 def _groups(n_groups = 4):
-    # Wan-like block shapes: 3 x (3072 x 3072) + 2 x (3072 x 1000) bf16 + a bias; per-tensor pow2 wastes ~60%
     torch.manual_seed(0)
     groups, params = [], []
     for _ in range(n_groups):
@@ -95,7 +90,7 @@ def test_windows_background_pin_takes_about_the_weight_bytes(monkeypatch):
     pins, groups, params, before, pinner = _pin(monkeypatch, "win32")
     payload = _payload(params)
     assert pins.per_tensor_calls == 0
-    # slabs: the tail shrinks to the largest power of two under what is left, so waste stays a few percent
+    # The tail slab shrinks to the largest power of two that fits, so waste stays small.
     assert pins.total <= payload * 1.05, (pins.total, payload)
     assert pinner.pinned == payload
 
@@ -151,7 +146,7 @@ def test_a_tensor_subclass_keeps_its_own_pin(monkeypatch):
 
 
 def _tied_net():
-    # 3 x 18 MiB linears plus an embedding tied into two submodules (UMT5's shared / embed_tokens): 6 + 2 x 16 MiB
+    # An embedding is tied into two submodules, like UMT5's shared / embed_tokens.
     net = torch.nn.Module()
     net.lins = torch.nn.ModuleList(torch.nn.Linear(3072, 3072, bias = False) for _ in range(3))
     net.shared = torch.nn.Embedding(4096, 2048)
@@ -197,7 +192,7 @@ def test_a_gguf_weight_is_priced_at_its_own_power_of_two_pin(monkeypatch):
 
 
 def test_the_video_pin_plan_reads_the_slab_price_on_windows(monkeypatch):
-    # 7000 + 8000 MiB priced per tensor misses a 13000 MiB budget; packed (4400 + 5000) every module pins
+    # 7000 + 8000 MiB priced per tensor misses a 13000 MiB budget; packed, every module pins.
     tests_dir = os.path.dirname(os.path.abspath(__file__))
     if tests_dir not in sys.path:
         sys.path.insert(0, tests_dir)
@@ -211,3 +206,110 @@ def test_the_video_pin_plan_reads_the_slab_price_on_windows(monkeypatch):
         monkeypatch, sizes, 13_000, stream_text_encoders = True, background_pin = True
     )
     assert deferred == ["transformer", "text_encoder", "text_encoder_2"], (usage, deferred)
+
+
+def _gguf_groups(n = 6):
+    q = pytest.importorskip("gguf").GGMLQuantizationType
+    cls = pytest.importorskip("diffusers.quantizers.gguf.utils").GGUFParameter
+    g = torch.Generator().manual_seed(0)
+    groups, weights = [], []
+    for _ in range(n):
+        cpu = {}
+        for quant, cols in ((q.Q4_K, 144 * 12), (q.Q8_0, 34 * 96)):
+            raw = torch.randint(0, 256, (384, cols), dtype = torch.uint8, generator = g)
+            w = cls(raw, requires_grad = False, quant_type = quant)
+            cpu[w] = w.data
+            weights.append(w)
+        norm = torch.nn.Parameter(
+            torch.randn(3072, generator = g).to(torch.bfloat16), requires_grad = False
+        )
+        cpu[norm] = norm.data
+        groups.append(types.SimpleNamespace(cpu_param_dict = cpu))
+    return groups, weights, cls
+
+
+def _run_gguf_pin(monkeypatch, platform, env):
+    groups, weights, cls = _gguf_groups()
+    before = {
+        id(w): (w.as_tensor().clone(), w.quant_type, tuple(w.quant_shape), tuple(w.shape))
+        for w in weights
+    }
+    monkeypatch.setattr(mem.sys, "platform", platform)
+    monkeypatch.delenv(mem.BACKGROUND_PIN_SLABS_ENV, raising = False)
+    monkeypatch.delenv(arena_mod.PIN_ARENA_ENV, raising = False)
+    if env is None:
+        monkeypatch.delenv(mem.BACKGROUND_GGUF_SLABS_ENV, raising = False)
+    else:
+        monkeypatch.setenv(mem.BACKGROUND_GGUF_SLABS_ENV, env)
+    monkeypatch.setattr(mem, "_bump_placement_epoch", lambda: None)
+    pins = _Pins(monkeypatch)
+    worker = mem._GroupPinner(None, groups, torch.device("cpu"))
+    worker._run()
+    return groups, weights, cls, before, pins, worker
+
+
+@pytest.mark.parametrize("env", [None, "1"])
+def test_windows_gguf_background_pins_pack_bytes_and_keep_quant_metadata(monkeypatch, env):
+    dequantize_gguf_tensor = pytest.importorskip(
+        "diffusers.quantizers.gguf.utils"
+    ).dequantize_gguf_tensor
+
+    groups, weights, cls, before, pins, worker = _run_gguf_pin(monkeypatch, "win32", env)
+    payload = sum(w.nbytes for w in weights)
+    assert worker.gguf_arena is not None
+    assert worker.pinned == payload + 6 * 3072 * 2
+    per_weight = sum(_pow2(w.nbytes) for w in weights)
+    assert worker.gguf_arena.reserved_bytes < per_weight
+    assert pins.per_tensor_calls == 0
+    offsets = []
+    for group in groups:
+        for w in [t for t in group.cpu_param_dict if type(t) is cls]:
+            host = group.cpu_param_dict[w]
+            raw, quant, quant_shape, shape = before[id(w)]
+            assert type(host) is cls
+            assert (
+                host.quant_type == quant
+                and tuple(host.quant_shape) == quant_shape
+                and tuple(host.shape) == shape
+            )
+            assert host.dtype == torch.uint8 and not host.requires_grad
+            assert torch.equal(host.as_tensor(), raw)
+            assert w.data_ptr() == host.data_ptr()
+            ref = dequantize_gguf_tensor(cls(raw.clone(), requires_grad = False, quant_type = quant))
+            got = dequantize_gguf_tensor(w)
+            assert got.shape == ref.shape and torch.equal(
+                got.view(torch.uint8), ref.view(torch.uint8)
+            )
+            offsets.append(host.storage_offset())
+    assert any(o > 0 for o in offsets)
+
+
+def test_windows_gguf_slabs_off_switch_restores_per_weight_pins(monkeypatch):
+    groups, weights, cls, before, pins, worker = _run_gguf_pin(monkeypatch, "win32", "0")
+    assert worker.gguf_arena is None
+    assert pins.per_tensor_calls == len(weights)
+    assert pins.per_tensor == sum(_pow2(w.nbytes) for w in weights)
+    for group in groups:
+        for w in [t for t in group.cpu_param_dict if type(t) is cls]:
+            host = group.cpu_param_dict[w]
+            assert host.quant_type == before[id(w)][1] and torch.equal(
+                host.as_tensor(), before[id(w)][0]
+            )
+
+
+def test_gguf_pins_off_windows_stay_per_tensor(monkeypatch):
+    groups, weights, cls, before, pins, worker = _run_gguf_pin(monkeypatch, "linux", None)
+    assert worker.arena is None and worker.gguf_arena is None
+    assert pins.slabs == 0
+    assert pins.per_tensor_calls == len(weights) + len(groups)
+
+
+def test_windows_gguf_slabs_need_a_saving(monkeypatch):
+    groups, weights, cls = _gguf_groups()
+    monkeypatch.setattr(mem.sys, "platform", "win32")
+    monkeypatch.delenv(mem.BACKGROUND_GGUF_SLABS_ENV, raising = False)
+    one = types.SimpleNamespace(cpu_param_dict = {weights[0]: weights[0].data})
+    assert mem._background_gguf_arena([one]) is None
+    assert mem._background_gguf_arena(groups) is not None
+    groups[0].cpu_param_dict[weights[1]].quant_type = None
+    assert mem._background_gguf_arena(groups) is None

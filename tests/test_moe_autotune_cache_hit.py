@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The on-disk MoE autotune cache stores device_capability through JSON, which turns the
-(major, minor) tuple into a list. load_cached_config compared that list to the live tuple,
-so every lookup looked like a device change: the entry was deleted and autotuning re-ran on
-every process. A saved config must now be reused, and a real capability change must still
-invalidate it."""
-
 import importlib
 import json
 import os
@@ -26,7 +20,6 @@ MOE_DIR = ROOT / "unsloth" / "kernels" / "moe"
 
 @pytest.fixture
 def ac(monkeypatch, tmp_path):
-    # Import autotune_cache without running unsloth/__init__.py (needs a GPU).
     for name, path in (
         ("unsloth", ROOT / "unsloth"),
         ("unsloth.kernels", ROOT / "unsloth" / "kernels"),
@@ -38,7 +31,6 @@ def ac(monkeypatch, tmp_path):
     for name in list(sys.modules):
         if name.startswith("unsloth.kernels.moe."):
             monkeypatch.delitem(sys.modules, name)
-    # The cache lives under ~/.cache/unsloth/moe_autotune: point ~ at a scratch dir.
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.delenv("UNSLOTH_MOE_DISABLE_AUTOTUNE", raising = False)
@@ -46,7 +38,6 @@ def ac(monkeypatch, tmp_path):
     module = importlib.import_module("unsloth.kernels.moe.autotune_cache")
     # Ample SMEM so the load-time refit keeps tuned tiles as saved.
     monkeypatch.setattr(module, "_device_smem_per_block", lambda: 1 << 20)
-    # One mocked H100: the cache key carries the GPU model, so pin it rather than read the host's card.
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     monkeypatch.setattr(module, "_device_model", lambda index: H100_MODEL)
     module.clear_cache()
@@ -67,8 +58,6 @@ def _tuned_configs():
         KernelConfigBackward_dX,
         KernelConfigForward,
     )
-
-    # Distinct from both the heuristic and the default tiles.
     return (
         KernelConfigForward(
             BLOCK_SIZE_M = 64, BLOCK_SIZE_N = 256, BLOCK_SIZE_K = 128, num_warps = 4, num_stages = 3
@@ -98,9 +87,8 @@ def test_saved_config_is_reused_across_processes(ac, monkeypatch):
     ac.save_cached_config(key, *tuned)
     cache_file = ac._get_cache_file_path(key)
     with open(cache_file, encoding = "utf-8") as f:
-        assert json.load(f)["device_capability"] == [9, 0]  # JSON has no tuples
+        assert json.load(f)["device_capability"] == [9, 0]
 
-    # A new process: empty in-memory cache, autotuning must not run.
     ac.clear_cache()
     monkeypatch.setattr(ac, "_run_moe_autotuning", _no_autotune)
     configs = ac.get_or_autotune_moe_kernels(dtype = torch.bfloat16, **DIMS)

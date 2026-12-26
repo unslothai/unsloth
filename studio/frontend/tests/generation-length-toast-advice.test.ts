@@ -41,11 +41,12 @@ const { createReasoningOnlyLengthCheck, GenerationLengthError, offersKvCacheHint
     cap: number | null;
     contextLength: number | null;
     kvCacheHint?: boolean;
+    local?: boolean;
   }) => LengthCheck;
   GenerationLengthError: new (cause: string) => Error & { stopCause: string };
   offersKvCacheHint: (isGguf: boolean | null, kv: string | null) => boolean;
 }>(new URL("../src/features/chat/api/chat-api.ts", import.meta.url), {
-  "./skill-load-event": { skillLoadCardEvent: () => ({}) },
+  "./chat-generation-api": { normalizeChatGenerationChunkPayload: (frame: unknown) => frame },
   "./thread-read-cache.ts": {},
   "@/features/auth": { authFetch: async () => new Response(null) },
   "@/lib/format-fastapi-error": { formatApiErrorBody: () => null },
@@ -104,6 +105,24 @@ test("the two remedies really are different text, so passing it through matters"
   assert.doesNotMatch(chatApi, NO_UNLIMITED_CLAIM);
   assert.match(chatApi, HIDDEN_WINDOW_REMEDY);
   assert.match(chatApi, BOTH_REMEDIES);
+});
+
+test("only a saved local checkpoint can resume a reasoning-only length stop", () => {
+  for (const local of [true, false]) {
+    const check = createReasoningOnlyLengthCheck({ cap: null, contextLength: 2048, local });
+    check.observe({ choices: [{ delta: { reasoning_content: "Check the subtotal" } }] });
+    check.observe({ choices: [{ finish_reason: "length" }], reasoning_checkpoint: true });
+    if (local) assert.doesNotThrow(check.throwIfReasoningOnlyLength);
+    else assert.throws(check.throwIfReasoningOnlyLength, GenerationLengthError);
+  }
+});
+
+test("a thought Studio ended for repeating is not reported as out of tokens", () => {
+  const check = createReasoningOnlyLengthCheck({ cap: null, contextLength: 262144, local: true });
+  check.observe({ choices: [{ delta: { reasoning_content: "again and again" } }] });
+  check.observe({ choices: [], repeating: true });
+  check.observe({ choices: [{ finish_reason: "length" }] });
+  assert.doesNotThrow(check.throwIfReasoningOnlyLength);
 });
 
 test("thinking that runs out of Max Tokens throws the Max Tokens advice", () => {

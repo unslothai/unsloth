@@ -1,23 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Memory planning for NVIDIA Nemotron 3.5 Bolt and Super (arch nemotron_h_moe).
-
-Measured on llama.cpp b11642 + ggml-org#30520 against Studio's estimates:
-
-- The offload layout raised on the per-layer ``head_count_kv`` array and, past that,
-  would have charged all 88 layers a KV cache and no Mamba state.
-- The embedded NextN head (2987 MiB on Super UD-IQ2_XXS) is never loaded without
-  ``--spec-type draft-mtp``, but the context fit priced it anyway.
-- The routed experts run in ``moe_latent_size`` (1024), not n_embd (4096), so Super's
-  compute width was over-priced; Bolt's per-layer ``expert_used_count`` was read as
-  missing, which dropped the expert term and left Bolt's compute 6 MiB short.
-- The DSpark draft context re-reserves a flat 528.5 MiB block graph that the drafter
-  compute estimate missed, leaving Bolt + DSpark 177-332 MiB short.
-
-Every other architecture must price exactly as before.
-"""
-
 from __future__ import annotations
 
 import sys
@@ -103,7 +86,7 @@ def test_nemotron_layout_charges_kv_only_to_attention_layers():
     assert layout.complete
     assert layout.n_attention_layers == 2
     assert layout.kv_bytes_per_token_f16 == (2 + 2) * (128 + 128) * 2
-    # Layers 0, 3, 6 carry neither attention nor an FFN: the Mamba layers.
+    # Layers 0, 3, 6 are the Mamba layers.
     assert layout.recurrent_bytes == _recurrent_bytes(3)
     assert layout.n_expert_used == 9
 
@@ -118,9 +101,7 @@ def test_nemotron_layout_leaves_the_nextn_block_out_of_the_trunk():
 
 
 def test_per_layer_kv_heads_on_other_archs_still_abstain():
-    """Other archs still raise, and layout_from_gguf turns that into an abstention."""
     from core.inference.offload_layout import _layout_from_reader
-
     fields = _nemotron_fields(arch = "jamba")
     with pytest.raises(TypeError):
         _layout_from_reader(_StubReader(fields, _tensors(8)))
@@ -173,7 +154,6 @@ def test_latent_moe_width_uses_the_latent_size():
     )
     latent = _backend(moe_latent_size = 1024, **common)._compute_activation_width()
     assert latent == 22 * (2 * 1024 + 3 * 2688) + 3 * 5376
-    # No latent key: the formula every other MoE arch gets, unchanged.
     plain = _backend(**common)._compute_activation_width()
     assert plain == 22 * (2 * 4096 + 3 * 2688) + 3 * 5376
 
@@ -231,7 +211,7 @@ def _nextn_gguf(tmp_path, arch, nextn):
         kv,
         [
             ("token_embd.weight", 256),
-            # Untied head: a tied one is priced twice on GPU offload (#19824), skewing weights_bytes.
+            # Untied head: a tied one is priced twice on GPU offload (#19824).
             ("output.weight", 256),
             ("blk.0.attn_norm.weight", 64),
             ("blk.1.ffn_up_exps.weight", 512),
@@ -402,7 +382,7 @@ def test_dflash_draft_compute_is_floored(architecture, floored):
         assert got == unfloored
 
 
-# Draft graph + target verify graph a DFlash drafter adds, measured on llama.cpp b11642 (MiB).
+# Draft plus target verify graph a DFlash drafter adds, llama.cpp b11642 (MiB).
 _DFLASH_MEASURED_COMPUTE_MIB = {
     "Bolt DSpark, block 8": 528.5 + 44.0,
     "Bolt LiLiCorr, block 8, SWA 1024": 307.0 + 60.1,
@@ -411,7 +391,7 @@ _DFLASH_MEASURED_COMPUTE_MIB = {
 
 @pytest.mark.parametrize("drafter", sorted(_DFLASH_MEASURED_COMPUTE_MIB))
 def test_dflash_compute_reserve_covers_the_measurement_without_double_counting(drafter):
-    """Floors together must cover the 572 MiB measurement; charging it again overpriced Bolt + LiLiCorr."""
+    """Charging the measured memory twice overpriced Bolt + LiLiCorr."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     reserve = (
@@ -481,11 +461,10 @@ def nextn_estimate(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("extras, n_cpu_moe", [(["-ot", "exps=CPU"], None), ([], 4)])
 def test_a_skipped_nextn_block_keeps_the_expert_placement(nextn_estimate, extras, n_cpu_moe):
-    """MTP off: the tensor table still matched the file with the skipped NextN block's bytes in it,
-    so on a real model (block far above the header slack) the experts on the CPU went unplaced."""
+    """With MTP off, skipped NextN bytes in the tensor table once left CPU experts unplaced."""
     placed, _ = nextn_estimate(extras, n_cpu_moe)
     assert not placed.placement_unmodelled
-    # 16 MiB of trunk experts go to the host; one block's 4 MiB is staged back for prompt processing.
+    # 16 MiB of trunk experts go to the host; 4 MiB is staged back for prompt processing.
     assert nextn_estimate()[0].gpu_bytes - placed.gpu_bytes == 12 * MIB
 
 

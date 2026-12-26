@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** The labelled grid image: layout after AUTOMATIC1111's images.draw_grid_annotations (font size (w + h) / 25,
- *  row labels in a left band 3/4 of a cell wide, column labels above, margin between cells), plus the Z value as a
- *  title band. Layout is pure (tests pass a fake text measure); drawing needs a 2D canvas. */
-
 export type MeasureText = (text: string, fontSize: number) => number;
 
 export interface GridLayoutInput {
@@ -39,8 +35,7 @@ export interface GridLayout {
   title: TextBlock | null;
 }
 
-// Chromium / Safari refuse a canvas side above 16384 px. The area is held to a memory budget well under their 2^28
-// ceiling: 32 Mpx is 128 MiB of RGBA backing store, before the PNG encode, which mobile browsers can still allocate.
+// Browsers refuse canvas sides above 16384 px; the 32 Mpx area cap keeps memory mobile-safe.
 export const MAX_CANVAS_SIDE = 16384;
 export const MAX_CANVAS_PIXELS = 32 * 1024 * 1024;
 
@@ -78,8 +73,7 @@ function layoutAt(input: GridLayoutInput, cellWidth: number, cellHeight: number,
   const hasTitle = legend && Boolean(input.title);
   const padLeft = hasRow ? Math.floor((cellWidth * 3) / 4) : 0;
   const gridWidth = cols * cellWidth + (cols - 1) * margin;
-  // A label band is never taller than a cell, so shrinking the cells always shrinks the grid (an overlong label
-  // is cut with an ellipsis instead of growing the canvas past its limits).
+  // A label band is never taller than a cell, so shrinking cells always shrinks the grid.
   const maxLines = Math.max(1, Math.floor(cellHeight / lineHeight));
   const colLines = hasCol ? input.colLabels.map((t) => clampLines(wrapText(t, cellWidth - gap, fontSize, measure), maxLines)) : [];
   const rowLines = hasRow ? input.rowLabels.map((t) => clampLines(wrapText(t, padLeft - gap, fontSize, measure), maxLines)) : [];
@@ -119,13 +113,11 @@ const fitScale = (layout: GridLayout): number =>
     Math.sqrt(MAX_CANVAS_PIXELS / (layout.width * layout.height)),
   );
 
-/** Cells shrink (never grow) until the whole grid fits a browser canvas and the pixel budget. Narrower cells rewrap
- *  their labels onto more lines, so each shrunk layout is checked again until it fits. */
+/** Narrower cells rewrap labels onto more lines, so each shrunk layout is rechecked. */
 export function gridLayout(input: GridLayoutInput, measure: MeasureText): GridLayout {
   let layout = layoutAt(input, input.cellWidth, input.cellHeight, measure, 1);
   let s = 1;
   for (let i = 0; i < 40 && fitScale(layout) < 1; i++) {
-    // A little under, so the re-derived label bands are less likely to push it back over.
     s *= fitScale(layout) * 0.98;
     layout = layoutAt(
       input,
@@ -135,14 +127,12 @@ export function gridLayout(input: GridLayoutInput, measure: MeasureText): GridLa
       s,
     );
   }
-  // Cannot happen with bounded label bands; refused here rather than failing inside canvas allocation.
   if (fitScale(layout) < 1) throw new Error(`the grid is too large to draw (${layout.width}x${layout.height})`);
   return layout;
 }
 
 const FONT = 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
 
-/** Draw the grid; `images[i]` null = a cell that did not run (stopped or failed), drawn as a grey placeholder. */
 export function drawGrid(
   ctx: CanvasRenderingContext2D,
   layout: GridLayout,
@@ -179,8 +169,7 @@ export function drawGrid(
   }
 }
 
-/** Decode and draw cells strictly one after another, so at most one decoded cell exists at a time. A cell that is
- *  missing or fails to decode keeps the placeholder already drawn. */
+/** Decode one cell at a time to bound decoded memory. */
 export async function drawCellsInTurn<R, B>(
   records: ReadonlyArray<R | null>,
   load: (record: R, index: number) => Promise<B>,
@@ -218,7 +207,6 @@ function crc32(bytes: Uint8Array): number {
   return (c ^ 0xffffffff) >>> 0;
 }
 
-/** `png` with an uncompressed iTXt chunk (UTF-8, so any prompt survives) right after IHDR. Not a PNG: unchanged. */
 export function withPngText(png: Uint8Array, keyword: string, text: string): Uint8Array {
   const SIG = [137, 80, 78, 71, 13, 10, 26, 10];
   if (png.length < 33 || SIG.some((b, i) => png[i] !== b)) return png;
@@ -240,8 +228,7 @@ export function withPngText(png: Uint8Array, keyword: string, text: string): Uin
 
 const quote = (v: string) => (/[,:"\n]/.test(v) ? JSON.stringify(v) : v);
 
-/** A1111-style `parameters` for the grid: the shared recipe, then `Script: X/Y/Z plot` and each axis's type and
- *  values (A1111 xyz_grid.py Script.run, the grid infotext). */
+/** A1111 grid infotext format (xyz_grid.py Script.run). */
 export function gridInfotext(input: {
   prompt: string;
   negativePrompt?: string;

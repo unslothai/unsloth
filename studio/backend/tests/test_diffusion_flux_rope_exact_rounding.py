@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.2 RoPE kernel (also FLUX.3 eager and ROCm fused): inline ``mul.rn`` / ``add.rn`` on NVIDIA, plain ops on
-ROCm and the interpreter. Why: see the comment above ``_mul_rn``."""
-
 from __future__ import annotations
 
 import ast
@@ -96,14 +93,12 @@ def test_rope_branch_rounds_each_product_and_sum():
     branch = _rn_if(fn)
     assert {t.id for s in branch.body for t in s.targets} == targets
     assert {t.id for s in branch.orelse for t in s.targets} == targets
-    # NVIDIA branch: two rounded products and one rounded sum per output, no bare float add / mul
     ops = _float_ops(branch.body)
     assert not [o for o in ops if isinstance(o.op, ast.Add)]
     assert not [o for o in ops if isinstance(o.op, ast.Mult)]
     calls = _calls(branch.body)
     assert calls.count("_add_rn") == len(targets)
     assert calls.count("_mul_rn") == 2 * len(targets)
-    # ROCm / interpreter branch: the plain expression, as before
     assert not {"_add_rn", "_mul_rn"} & set(_calls(branch.orelse))
     src = ast.get_source_segment(
         Path(module.__file__).read_text(encoding = "utf-8"), _func(module, builder)
@@ -155,7 +150,6 @@ def _flux2_jit(triton):
     "x_dtype,freq_dtype", [("fp16", "fp16"), ("fp16", "fp32"), ("fp32", "fp32"), ("fp32", "bf16")]
 )
 def test_flux2_rope_sass_has_no_fma_on_blackwell(arch, x_dtype, freq_dtype, cuda_torch):
-    """The kernel the NVIDIA launch builds has no FMA at all: two products and a sum, each rounded."""
     triton, GPUTarget, ASTSource, cuobjdump = _triton_sass_tools()
     kernel = _flux2_jit(triton)
     consts = {"HALF": 64, "BLOCK": 2048}
@@ -193,7 +187,6 @@ def test_flux2_rope_sass_has_no_fma_on_blackwell(arch, x_dtype, freq_dtype, cuda
 
 
 def test_interpreter_runs_the_plain_branch_bitwise():
-    """Under TRITON_INTERPRET=1 the kernel takes the plain branch (no inline PTX) and still matches stock."""
     pytest.importorskip("triton")
     code = textwrap.dedent(
         """
@@ -219,7 +212,8 @@ def test_interpreter_runs_the_plain_branch_bitwise():
         print("OK")
         """
     )
-    env = dict(os.environ, TRITON_INTERPRET = "1", PYTHONPATH = str(_BACKEND))
+    path = os.pathsep.join([str(_BACKEND), *sys.path])
+    env = dict(os.environ, TRITON_INTERPRET = "1", PYTHONPATH = path)
     proc = subprocess.run(
         [sys.executable, "-c", code], capture_output = True, text = True, env = env, cwd = str(_BACKEND)
     )

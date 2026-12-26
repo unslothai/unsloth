@@ -170,8 +170,7 @@ function toSortTime(value: string | number | null | undefined): number {
   return Number.isNaN(parsed) ? 0 : parsed;
 }
 
-// Safari and Firefox block window.open after an await, so open a blank tab synchronously.
-// The Tauri webview has no window.open and uses the OS opener.
+// Safari and Firefox block window.open after an await, so open the tab first.
 async function openResolvedUrl(
   resolve: () => Promise<string | null>,
 ): Promise<void> {
@@ -543,8 +542,6 @@ export function UploadedFilesView() {
               key={row.key}
               className="group flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border/40 px-1 py-2.5 text-sm last:border-0 sm:flex-nowrap"
             >
-              {/* Clicking the file jumps to its chat; files without one
-                open directly. */}
               <button
                 type="button"
                 onClick={() =>
@@ -560,8 +557,7 @@ export function UploadedFilesView() {
                 </span>
                 <span className="flex min-w-0 flex-1 flex-col">
                   <span className="flex min-w-0 items-center gap-2">
-                    {/* Floor keeps the name visible when the chip and fixed
-                      columns squeeze the cell at narrow widths. */}
+                    {/* Floor keeps the name visible at narrow widths. */}
                     <span className="min-w-[calc(3.5rem*var(--ui-space-scale,1))] truncate underline-offset-2 group-hover/name:underline">
                       {row.name}
                     </span>

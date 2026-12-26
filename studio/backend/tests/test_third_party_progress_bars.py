@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Quieting tqdm must keep Hub upload progress, the datasets bar the UI reads, and explicit opt-ins."""
-
 from __future__ import annotations
 
 import subprocess
@@ -34,7 +32,6 @@ def test_the_default_is_installed_and_marked(monkeypatch):
 
 
 def test_verbose_leaves_the_bars_alone(monkeypatch):
-    # --verbose is inherited by workers, so setting it here would keep them quiet anyway.
     monkeypatch.setattr(log_config, "_BARS_RESTORED", False)
     monkeypatch.delenv(_HUB, raising = False)
     monkeypatch.setenv("UNSLOTH_STUDIO_ACCESS_LOG_DEDUP_MS", "0")
@@ -48,7 +45,7 @@ def test_verbose_leaves_the_bars_alone(monkeypatch):
 
 
 def test_hugging_face_false_spellings_are_honored(monkeypatch):
-    # The Hub reads only 1/ON/YES/TRUE as true, so "off" and "no" ask to keep bars.
+    # The Hub reads only 1/ON/YES/TRUE as true, so "off" and "no" keep bars.
     monkeypatch.setattr(log_config, "_BARS_RESTORED", False)
     monkeypatch.delenv("UNSLOTH_STUDIO_ACCESS_LOG_DEDUP_MS", raising = False)
     monkeypatch.delenv("UNSLOTH_STUDIO_ACCESS_LOG_POLL_DEDUP_MS", raising = False)
@@ -61,7 +58,7 @@ def test_hugging_face_false_spellings_are_honored(monkeypatch):
 
 
 def test_the_hub_is_not_imported_just_to_quiet_it():
-    # Importing the Hub just to quiet it would cache the base env's copy, not the sidecar's.
+    # Importing the Hub to quiet it would cache the base env's copy, not the sidecar's.
     code = (
         "import sys; sys.path.insert(0, %r)\n"
         "import os\n"
@@ -172,14 +169,12 @@ def test_trainer_summary_metrics_are_republished():
 
 
 def test_setup_time_is_never_reported_as_throughput():
-    # The first line has no rate (it covers imports and load); the second measures training.
     text = (_BACKEND / "core/training/training.py").read_text(encoding = "utf-8")
     assert "The first logged line reports no throughput on purpose" in text
     assert "_progress_run_resumed" not in text
 
 
 def test_the_early_dataset_branches_are_covered():
-    # Raw-text and audio-VLM branches return early, so the suppression must come before them.
     text = (_BACKEND / "core/training/trainer.py").read_text(encoding = "utf-8")
     quiet_at = text.index("quiet_third_party_progress_bars()")
     assert quiet_at < text.index("# ========== AUDIO MODELS: custom preprocessing ==========")
@@ -187,7 +182,6 @@ def test_the_early_dataset_branches_are_covered():
 
 
 def test_the_dataset_load_itself_is_covered():
-    # load_dataset() draws its own bars, so suppression must precede the first load.
     text = (_BACKEND / "core/training/trainer.py").read_text(encoding = "utf-8")
     body = text[text.index("    def load_and_format_dataset(") :]
     assert body.index("quiet_third_party_progress_bars()") < body.index("= load_dataset(")
@@ -248,7 +242,6 @@ def test_embedding_runs_republish_the_trainer_summary():
 
 
 def test_evaluation_progress_survives_the_dropped_bar():
-    # The eval bar was the only sign evaluation moved; it must be republished as status.
     text = (_BACKEND / "core/training/trainer.py").read_text(encoding = "utf-8")
     assert "def on_prediction_step(" in text
     assert '"evaluating"' in text
@@ -256,7 +249,7 @@ def test_evaluation_progress_survives_the_dropped_bar():
 
 
 def test_evaluation_progress_is_throttled_and_counts():
-    """Checks the on_prediction_step throttle in isolation, since importing the trainer pulls in torch."""
+    """Copies the throttle, since importing the trainer pulls in torch."""
 
     def report(
         seen,
@@ -284,7 +277,7 @@ def test_evaluation_hands_the_status_back_to_training():
 
 
 def test_the_training_worker_keeps_its_bars_countable():
-    # Precede setup_logging: the Hub reads its env var once, and disabled bars never register.
+    # Must precede setup_logging: the Hub reads its env var once.
     text = (_BACKEND / "core/training/worker.py").read_text(encoding = "utf-8")
     assert text.index("keep_progress_bars_countable()") < text.index(
         'service_name = "unsloth-studio-training-worker"'
@@ -298,7 +291,7 @@ def test_bars_stay_registered_once_the_worker_takes_them_back(monkeypatch, capfd
     from tqdm.auto import tqdm as base_tqdm
     from tqdm.std import tqdm as std_tqdm
 
-    # The redirect patches the shared tqdm class, so put it back for the other tests.
+    # The redirect patches the shared tqdm class, so restore it for other tests.
     monkeypatch.setattr(std_tqdm, "__init__", std_tqdm.__init__)
     monkeypatch.setattr(std_tqdm, "_unsloth_every_output_silenced", False, raising = False)
 
@@ -306,7 +299,6 @@ def test_bars_stay_registered_once_the_worker_takes_them_back(monkeypatch, capfd
     import os
 
     assert _HUB not in os.environ
-    # A later quieting call must not undo it; the poller would go blind.
     log_config.quiet_third_party_progress_bars()
     assert _HUB not in os.environ
 

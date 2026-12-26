@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A failed cached auto-load must not fall through to a Hub download of an unrelated default model."""
-
 import json
 import os
 import shutil
@@ -30,7 +28,7 @@ WAIT_GATE = _source_path("studio/frontend/src/features/chat/lib/server-model-wai
 
 
 def _wait_gate_source() -> str:
-    """The gate module with its two ponyfill imports dropped; PONYFILLS supplies those."""
+    """PONYFILLS supplies the two dropped imports."""
     gate = "\n".join(
         line
         for line in WAIT_GATE.read_text(encoding = "utf-8").splitlines()
@@ -48,12 +46,16 @@ def _wait_gate_source() -> str:
     return gate
 
 
-# Inlined, not copied: it builds the llama-server half of the /load payload these scenarios assert on.
+# Inlined, not copied: it builds the llama-server half of the /load payload asserted on.
 LOAD_REQUEST = _source_path("studio/frontend/src/features/chat/lib/load-request.ts")
+# Must be inlined ahead of load-request.ts, whose llamaServerLoadFields calls it.
+MANAGED_ENGINE = _source_path("studio/frontend/src/lib/managed-engine.ts")
 
 
 def _load_request_source() -> str:
-    """The load-request module with its imports dropped; PREAMBLE supplies serverTuningLoadPayload."""
+    managed_engine = MANAGED_ENGINE.read_text(encoding = "utf-8")
+    assert "export function ggufOnManagedEngine(" in managed_engine
+    assert not re.search(r"^import ", managed_engine, re.M)
     source = "\n".join(
         line
         for line in LOAD_REQUEST.read_text(encoding = "utf-8").splitlines()
@@ -62,17 +64,15 @@ def _load_request_source() -> str:
         )
     )
     assert "export function llamaServerLoadFields(" in source
-    return source
+    return managed_engine + "\n" + source
 
 
-# Inlined, not stubbed: auto-load admits another cache's snapshot rows by this picker rule.
 LOCAL_PATH = _source_path("studio/frontend/src/lib/local-path.ts")
 LOCAL_CACHE_SNAPSHOT = _source_path(
     "studio/frontend/src/features/model-picker/inventory/local-cache-snapshot.ts"
 )
 
 
-# Inlined, not stubbed: the fallback toast and the record gate are what #18002 scenarios assert on.
 AUTO_LOAD_REMEMBERED = _source_path(
     "studio/frontend/src/features/chat/utils/auto-load-remembered.ts"
 )
@@ -85,7 +85,6 @@ def _auto_load_remembered_source() -> str:
 
 
 def _local_cache_snapshot_source() -> str:
-    """looksLikeLocalPath and isOtherCacheSnapshot, as shipped."""
     path_source = "\n".join(
         line
         for line in LOCAL_PATH.read_text(encoding = "utf-8").splitlines()
@@ -103,15 +102,13 @@ def _local_cache_snapshot_source() -> str:
     return path_source + "\n" + match.group(0)
 
 
-# Inlined, not stubbed: every Chat only MLX gate in auto-load asks this rule, and a hand copy
-# drifted once already (it ignored the mlx_inference argument added in #19040).
+# Inlined, not stubbed: a hand copy of this MLX rule drifted once (#19040).
 PER_MODEL_CONFIG = _source_path(
     "studio/frontend/src/features/model-picker/model-config/per-model-config.ts"
 )
 
 
 def _is_served_by_mlx_source() -> str:
-    """NO_MLX_REASONS and isServedByMlx, as shipped."""
     source = PER_MODEL_CONFIG.read_text(encoding = "utf-8")
     parts = []
     for pattern, what in (
@@ -124,8 +121,40 @@ def _is_served_by_mlx_source() -> str:
     return "\n".join(parts)
 
 
-# Short so no scenario waits out the real 30s cap; the shipped value is asserted in
-# tests/studio/test_chat_mount_cli_load_adoption.py.
+MODEL_OVERRIDES = _source_path("studio/frontend/src/features/model-picker/api/model-overrides.ts")
+
+
+def _resolve_pick_config_source() -> str:
+    source = MODEL_OVERRIDES.read_text(encoding = "utf-8")
+    parts = ["const PICK_OVERRIDE_TIMEOUT_MS = 50;\n"]
+    for name in ("presentOverride", "resolvePickConfig"):
+        match = re.search(
+            rf"^(?:export )?(?:async )?function {name}\(.*?^}}\n", source, re.S | re.M
+        )
+        assert match, f"{name} is no longer a top-level function in model-overrides.ts"
+        parts.append(match.group(0))
+    return "\n".join(parts)
+
+
+CHAT_LIB = _source_path("studio/frontend/src/features/chat/lib")
+
+
+def _loaded_model_state_source() -> str:
+    parts = []
+    for module, name in (
+        ("apply-inference-status-to-store.ts", "loadedModelState"),
+        ("apply-inference-status-to-store.ts", "committedReasoningBudget"),
+        ("apply-inference-status-to-store.ts", "engineParamsFrom"),
+        ("engine-launch-fields.ts", "engineLaunchFieldsFrom"),
+    ):
+        source = (CHAT_LIB / module).read_text(encoding = "utf-8")
+        match = re.search(rf"^export function {name}\(.*?^}}\n", source, re.S | re.M)
+        assert match, f"{name} is no longer a top-level function in {module}"
+        parts.append(match.group(0))
+    return "\n".join(parts)
+
+
+# Shortened cap; test_chat_mount_cli_load_adoption.py asserts the shipped value.
 PONYFILLS = """
 export function disposableTimeoutSignal(_ms: number) {
   const controller = new AbortController();
@@ -161,7 +190,6 @@ DEFAULT_MODEL = "unsloth/gemma-4-E2B-it-GGUF"
 GEMMA_REPO = "unsloth/gemma-4-26B-A4B-it-qat-GGUF"
 LOCAL_GGUF_PATH = "/home/john-doe/models/qwen3-1.7b-instruct-q4_k_m.gguf"
 
-# Stubs for autoLoadSmallestModel's imports; scenarios supply inventory and /validate, /load replies.
 PREAMBLE = """
 type LastLocalModelKind = "gguf" | "model";
 type GgufVariantDetail = {
@@ -206,13 +234,15 @@ export type Scenario = {
   // Which backend the host serves with, and what the record holds: both decide the ask.
   platform?: { deviceType: string; chatOnlyReason: string | null };
   config?: Record<string, unknown>;
+  // The model's saved settings on the server: a row, a failure, or a lookup that never answers.
+  serverRow?: Record<string, unknown> | "throw" | "hang";
 };
 
 // The stored-arguments hydration the auto-load runs before it calls /load. Neutral
 // here on purpose: these scenarios are about the failure gate, not about which flags
 // a model launches with, and a stub that invented some would change the /load payload
-// every scenario asserts on. fetchLoadExtraArgs answers "nothing stored", which is
-// what a fresh install has, and the sanitizer is identity so a scenario that does set
+// every scenario asserts on. Without a serverRow, fetchLoadExtraArgs answers "nothing stored",
+// as on a fresh install, and the sanitizer is identity so a scenario that does set
 // llamaExtraArgs still sends exactly what it set.
 export async function loadManagedLlamaFlags(): Promise<any> {
   return null;
@@ -222,7 +252,29 @@ export async function fetchLoadExtraArgs(
   _aliasId?: string | null,
   _variant?: string | null,
 ): Promise<{ tokens: string[]; explicit: boolean }> {
-  return { tokens: [], explicit: false };
+  const row = SCENARIO.serverRow;
+  const tokens = typeof row === "object" ? row.llama_extra_args : undefined;
+  return { tokens: (tokens as string[]) ?? [], explicit: tokens !== undefined };
+}
+async function fetchLoadModelOverride(): Promise<any> {
+  const row = SCENARIO.serverRow;
+  if (row === "throw") throw new Error("overrides unavailable");
+  if (row === "hang") return new Promise(() => {});
+  return row ?? null;
+}
+const DEFAULT_PER_MODEL_CONFIG = {};
+function fromApiOverride(row: any, base: any): any {
+  return {
+    ...base,
+    customContextLength: row.custom_context_length ?? null,
+    kvCacheDtype: row.kv_cache_dtype ?? null,
+    disableVision: row.disable_vision ?? false,
+  };
+}
+// Only the cache type shadows here; tests/shadowed-launch-flags.test.ts covers the real table.
+export function dropShadowedExtraArgs(tokens: readonly string[], config: any): string[] {
+  const at = config.kvCacheDtype ? tokens.indexOf("--cache-type-k") : -1;
+  return tokens.filter((_, index) => at < 0 || (index !== at && index !== at + 1));
 }
 export function sanitizeStoredExtraArgs(
   tokens: readonly string[],
@@ -251,6 +303,10 @@ export function recommendedValuesForPick(
 ): any {
   return null;
 }
+export function recommendedSampling(_inference: any, defaults: any): any {
+  return defaults;
+}
+const DEFAULT_INFERENCE_PARAMS = {};
 export function resolveQwenThinkingParams(
   _checkpoint: string,
   _thinkingOn: boolean,
@@ -670,6 +726,10 @@ function reconcileTensorSplit(..._a: any[]) { return null; }
 function saveSpeculativeType(_x: any) {}
 function persistGpuMemoryModeOnLoad(..._a: any[]) {}
 function reasoningCapsFromLoad(_x: any) { return {}; }
+function noteLoadedModelReasoningMode(..._a: any[]) {}
+function pinnedReasoningEnabled(_x: any) { return null; }
+function reasoningDefaultOnLoad(_id: any, supports: boolean) { return supports; }
+function resolveReasoningEnabledOnLoad(_x: any) { return false; }
 function resolveToolsEnabledOnLoad(_x: any) { return {}; }
 function loadedGpuMemoryFields(_x: any) { return {}; }
 function resolveLoadedSpeculativeSettings(_x: any) { return {}; }
@@ -877,6 +937,9 @@ async function loadModel(payload: any) {
     gguf_variant: payload.gguf_variant ?? null,
     // GGUF and self-sizing sources send 0; a Transformers one the safetensors length.
     max_seq_length: payload.max_seq_length ?? null,
+    cache_type_kv: payload.cache_type_kv ?? null,
+    disable_vision: payload.disable_vision ?? false,
+    llama_extra_args: payload.llama_extra_args ?? null,
     rejected: result instanceof Error,
   });
   if (result instanceof Error) throw result;
@@ -1006,7 +1069,6 @@ def _require_node():
 
 
 def _build_harness(run_dir: Path):
-    """Slice autoLoadSmallestModel and its helpers verbatim out of the adapter."""
     lines = ADAPTER.read_text(encoding = "utf-8").splitlines()
     start = next(
         (i for i, line in enumerate(lines) if line.startswith("const MAX_AUTO_LOAD_ATTEMPTS")),
@@ -1016,7 +1078,7 @@ def _build_harness(run_dir: Path):
         (
             i
             for i, line in enumerate(lines)
-            if line.startswith("export function createOpenAIStreamAdapter")
+            if line.startswith("async function deepResearchRunSettings(")
         ),
         None,
     )
@@ -1025,16 +1087,13 @@ def _build_harness(run_dir: Path):
     ), "could not locate the auto-load region in chat-adapter.ts"
     body = "\n".join(lines[start:end])
     assert "async function autoLoadSmallestModel" in body
-    # Every import the sliced region uses must exist in the preamble, or the ReferenceError is
-    # swallowed as a failed load and surfaces as a misleading wrong-model assertion.
+    # A preamble missing an import fails silently as a failed load and a wrong-model assertion.
     imported = set()
     source = "\n".join(lines)
-    # Default and namespace imports bind names too.
     for match in re.finditer(
         r"^import\s+(?:\*\s+as\s+)?([A-Za-z_$][\w$]*)\s*(?:,|from)", source, re.M
     ):
         imported.add(match.group(1))
-    # The optional prefix handles mixed `import def, { named } from`.
     for match in re.finditer(
         r"^import\s+(?:[A-Za-z_$][\w$]*\s*,\s*)?\{([^}]*)\}\s+from", source, re.M
     ):
@@ -1046,7 +1105,6 @@ def _build_harness(run_dir: Path):
             name = spec.split(" as ")[-1].strip()
             if name:
                 imported.add(name)
-    # Any mention, not just a call; comments are stripped first.
     code = re.sub(r"/\*.*?\*/", "", body, flags = re.S)
     code = re.sub(r"//[^\n]*", "", code)
     preamble = (
@@ -1057,6 +1115,8 @@ def _build_harness(run_dir: Path):
         + _local_cache_snapshot_source()
         + _is_served_by_mlx_source()
         + _auto_load_remembered_source()
+        + _resolve_pick_config_source()
+        + _loaded_model_state_source()
     )
     missing = sorted(
         name
@@ -1096,7 +1156,6 @@ def _run(
     TEMP.mkdir(parents = True, exist_ok = True)
     run_dir = Path(tempfile.mkdtemp(prefix = "run", dir = TEMP))
     _build_harness(run_dir)
-    # The real send path always supplies an abort signal.
     entry = (
         "resolveQueuedEmptyLocalModel(signal)"
         if queued
@@ -1173,8 +1232,6 @@ def _downloads_started(out: dict) -> list[str]:
 
 
 def test_failed_cached_load_does_not_download_the_default_model():
-    """The reported case: the only cached repo enumerates fine but its load OOMs, so auto-load stops
-    there rather than fetch a model the user never asked for."""
     out = _run(
         "scenario({ ggufRepos: [GEMMA], variants: { [GEMMA.repo_id]: GEMMA_VARIANTS },"
         " load: (p) => p.model_path === GEMMA.repo_id ? new Error(OOM) : LOADED(p) })"
@@ -1202,7 +1259,6 @@ def test_failed_cached_load_surfaces_the_backend_reason():
 
 
 def test_load_rejection_without_a_message_still_names_the_model():
-    """Old backends and non-Error throws carry no detail; still name the model, not the default."""
     out = _run(
         "scenario({ ggufRepos: [GEMMA], variants: { [GEMMA.repo_id]: GEMMA_VARIANTS },"
         " load: () => new Error('') })"
@@ -1215,7 +1271,6 @@ def test_load_rejection_without_a_message_still_names_the_model():
 
 
 def test_empty_device_still_downloads_the_default_model():
-    """Nothing cached means nothing failed, so the download path is untouched."""
     out = _run("scenario({})")
 
     assert _loaded_paths(out) == [DEFAULT_MODEL]
@@ -1227,7 +1282,6 @@ def test_empty_device_still_downloads_the_default_model():
 
 
 def test_enumeration_failure_still_downloads_the_default_model():
-    """A repo whose variants cannot be listed never reached /load, so it keeps falling through."""
     out = _run("scenario({ ggufRepos: [GEMMA], variants: { [GEMMA.repo_id]: 'throw' } })")
 
     assert _loaded_paths(out) == [DEFAULT_MODEL]
@@ -1235,7 +1289,6 @@ def test_enumeration_failure_still_downloads_the_default_model():
 
 
 def test_consent_gated_candidate_still_downloads_the_default_model():
-    """trust_remote_code / security review block before the load: a deferral, not a failure."""
     out = _run(
         "scenario({ ggufRepos: [GEMMA], variants: { [GEMMA.repo_id]: GEMMA_VARIANTS },"
         " validate: (p) => p.model_path === GEMMA.repo_id"
@@ -1248,7 +1301,6 @@ def test_consent_gated_candidate_still_downloads_the_default_model():
 
 
 def test_attempt_cap_still_gates_the_default_download():
-    """Four broken repos: the sweep tries smaller candidates, stops at three, never reaches the Hub."""
     out = _run(
         "scenario({ ggufRepos: [1, 2, 3, 4].map((i) => ({ ...GEMMA, repo_id: `r${i}`,"
         " load_id: `r${i}`, size_bytes: i })),"
@@ -1261,7 +1313,6 @@ def test_attempt_cap_still_gates_the_default_download():
 
 
 def test_a_later_cached_model_can_still_load_after_an_earlier_failure():
-    """One broken repo must not veto a working one; the failure toast is only for an empty sweep."""
     out = _run(
         "scenario({ ggufRepos: [1, 2].map((i) => ({ ...GEMMA, repo_id: `r${i}`,"
         " load_id: `r${i}`, size_bytes: i })),"
@@ -1275,7 +1326,6 @@ def test_a_later_cached_model_can_still_load_after_an_earlier_failure():
 
 
 def test_reported_failure_is_flagged_so_callers_drop_the_generic_advice():
-    """Both send paths toast a generic "No model loaded" on loaded: false, burying the detailed one."""
     out = _run(
         "scenario({ ggufRepos: [GEMMA], variants: { [GEMMA.repo_id]: GEMMA_VARIANTS },"
         " load: () => new Error(OOM) })"
@@ -1286,15 +1336,12 @@ def test_reported_failure_is_flagged_so_callers_drop_the_generic_advice():
 
 
 def test_empty_device_does_not_flag_a_reported_failure():
-    """Nothing was attempted, so the callers must keep their generic advice."""
     out = _run("scenario({ ggufRepos: [], models: [] })")
 
     assert out["result"].get("loadFailureReported") is not True
 
 
 def test_a_resume_only_cached_row_is_skipped_so_the_default_still_downloads():
-    """An interrupted download leaves a partial / can_chat=false row for resume and delete; sweeping
-    it anyway would let its rejection suppress the default download."""
     out = _run(
         "scenario({ modelRepos: [{ repo_id: 'org/half', load_id: 'org/half',"
         " size_bytes: 1, partial: true, capabilities: { can_chat: false } }],"
@@ -1308,7 +1355,6 @@ def test_a_resume_only_cached_row_is_skipped_so_the_default_still_downloads():
 
 
 def test_a_can_chat_false_cached_row_is_skipped_on_its_own():
-    """The two fields are set independently, so can_chat alone must be enough to skip a row."""
     out = _run(
         "scenario({ ggufRepos: [{ ...GEMMA, capabilities: { can_chat: false } }],"
         " variants: { [GEMMA.repo_id]: GEMMA_VARIANTS },"
@@ -1320,7 +1366,6 @@ def test_a_can_chat_false_cached_row_is_skipped_on_its_own():
 
 
 def test_the_last_used_model_is_skipped_when_its_row_went_partial():
-    """The last-used shortcut reads the same rows, so a cancelled update must not spend an attempt."""
     out = _run(
         "scenario({ ggufRepos: [{ ...GEMMA, partial: true }],"
         " variants: { [GEMMA.repo_id]: GEMMA_VARIANTS },"
@@ -1333,8 +1378,6 @@ def test_the_last_used_model_is_skipped_when_its_row_went_partial():
 
 
 def test_a_complete_cached_row_is_still_attempted():
-    """Guard on the filter: a healthy row is still swept, and an older backend omitting the fields
-    keeps its behaviour."""
     out = _run(
         "scenario({ ggufRepos: [{ ...GEMMA, partial: false, capabilities: { can_chat: true } }],"
         " variants: { [GEMMA.repo_id]: GEMMA_VARIANTS } })"
@@ -1345,8 +1388,6 @@ def test_a_complete_cached_row_is_still_attempted():
 
 
 def test_a_rejected_validation_does_not_download_the_default_model():
-    """A cached candidate can be refused by /validate rather than /load. The sweep's catches are
-    bare, so an unrecorded rejection reads as an empty device and fetches an unasked-for model."""
     out = _run(
         "scenario({ ggufRepos: [GEMMA], variants: { [GEMMA.repo_id]: GEMMA_VARIANTS },"
         " validate: (p) => p.model_path === GEMMA.repo_id"
@@ -1362,7 +1403,6 @@ def test_a_rejected_validation_does_not_download_the_default_model():
 
 
 def test_a_rejected_validation_still_lets_a_later_cached_model_load():
-    """Control for the test above: recording must not end the sweep; only a declined dialog does."""
     out = _run(
         "scenario({ ggufRepos: [1, 2].map((i) => ({ ...GEMMA, repo_id: `r${i}`,"
         " load_id: `r${i}`, size_bytes: i })),"
@@ -1378,8 +1418,6 @@ def test_a_rejected_validation_still_lets_a_later_cached_model_load():
 
 # #7374: a model already on disk must be found before anything is fetched.
 def test_an_indexed_local_gguf_loads_instead_of_downloading_the_default():
-    """The reported bug. The user has a GGUF in their models dir, but the cascade
-    only read the two managed-cache lists, so Send fetched a model instead."""
     out = _run("scenario({ localModels: [LOCAL_GGUF] })")
 
     assert _loaded_paths(out) == [LOCAL_GGUF_PATH]
@@ -1388,7 +1426,6 @@ def test_an_indexed_local_gguf_loads_instead_of_downloading_the_default():
 
 
 def test_a_local_model_wins_over_the_default_even_when_the_cache_is_empty():
-    """An empty managed cache is not an empty device."""
     out = _run("scenario({ ggufRepos: [], modelRepos: [], localModels: [LOCAL_GGUF] })")
 
     assert DEFAULT_MODEL not in _loaded_paths(out)
@@ -1396,7 +1433,6 @@ def test_a_local_model_wins_over_the_default_even_when_the_cache_is_empty():
 
 
 def test_the_smallest_on_device_model_wins_across_inventories():
-    """Cached and local rows compete in one size-ordered cascade, not one list and then the other."""
     out = _run(
         "scenario({ ggufRepos: [GEMMA], variants: { [GEMMA.repo_id]: GEMMA_VARIANTS },"
         " localModels: [LOCAL_GGUF] })"
@@ -1410,8 +1446,6 @@ def test_the_smallest_on_device_model_wins_across_inventories():
     ["ggufRepos", "modelRepos", "localModels"],
 )
 def test_an_inventory_failure_never_reads_as_an_empty_device(inventory):
-    """Both cached lookups used to be wrapped in `.catch(() => [])`, so one flaky
-    request looked exactly like "this user has no models" and started a download."""
     out = _run(f"scenario({{ {inventory}: 'throw' }})")
 
     assert _downloads_started(out) == []
@@ -1421,8 +1455,6 @@ def test_an_inventory_failure_never_reads_as_an_empty_device(inventory):
 
 @pytest.mark.parametrize("broken", ["ggufRepos", "modelRepos", "localModels"])
 def test_one_broken_inventory_still_loads_a_model_another_one_found(broken):
-    """A failure is one unknown source, not a verdict on the other two; Promise.all rejected the
-    whole batch and discarded lists already received, leaving a loadable model unused."""
     holder = "localModels" if broken != "localModels" else "ggufRepos"
     rows = "[LOCAL_GGUF]" if holder == "localModels" else "[GEMMA]"
     extra = "" if holder == "localModels" else ", variants: { [GEMMA.repo_id]: GEMMA_VARIANTS }"
@@ -1434,7 +1466,6 @@ def test_one_broken_inventory_still_loads_a_model_another_one_found(broken):
 
 
 def test_a_local_row_the_picker_would_hide_is_never_auto_loaded():
-    """A background pick must be something the user could have picked themselves."""
     hidden = (
         "{ ...LOCAL_GGUF, capabilities: { can_chat: false } },"
         " { ...LOCAL_GGUF, id: 'p', load_id: 'p', path: 'p', partial: true },"
@@ -1449,7 +1480,6 @@ def test_a_local_row_the_picker_would_hide_is_never_auto_loaded():
 
 
 def test_the_remembered_local_model_is_tried_before_a_smaller_one():
-    """Re-picking the model the user actually ran beats re-picking the smallest."""
     out = _run(
         "scenario({ localModels: [LOCAL_GGUF,"
         " { ...LOCAL_GGUF, id: 'tiny', load_id: 'tiny', path: 'tiny', size_bytes: 1 }],"
@@ -1459,7 +1489,56 @@ def test_the_remembered_local_model_is_tried_before_a_smaller_one():
     assert _loaded_paths(out) == [LOCAL_GGUF_PATH]
 
 
-# #18002: a stand-in for a last used model that failed must say so and must not replace it.
+SAVED_ROW = "{ custom_context_length: 32768, kv_cache_dtype: 'q8_0', disable_vision: true }"
+LOCAL_COPY = "{ customContextLength: 4096, kvCacheDtype: 'f16' }"
+
+
+@pytest.mark.parametrize(
+    "local, server, sent",
+    [
+        ("undefined", SAVED_ROW, (32768, "q8_0", True)),
+        (LOCAL_COPY, SAVED_ROW, (32768, "q8_0", True)),
+        (LOCAL_COPY, "undefined", (4096, "f16", False)),
+        (LOCAL_COPY, "'throw'", (4096, "f16", False)),
+        (LOCAL_COPY, "'hang'", (4096, "f16", False)),
+    ],
+    ids = ["new browser", "old local copy", "nothing on the server", "lookup fails", "lookup hangs"],
+)
+def test_the_last_used_model_loads_with_its_server_saved_settings(local, server, sent):
+    out = _run(
+        "scenario({ localModels: [LOCAL_GGUF],"
+        " lastLoaded: { id: LOCAL_GGUF.load_id, kind: 'gguf', ggufVariant: null },"
+        f" config: {local}, serverRow: {server} }})"
+    )
+
+    [load] = [event for event in out["events"] if event["kind"] == "loadModel"]
+    assert load["model_path"] == LOCAL_GGUF_PATH
+    assert (load["max_seq_length"], load["cache_type_kv"], load["disable_vision"]) == sent
+
+
+@pytest.mark.parametrize(
+    "saved, sent",
+    [
+        ("['--cache-type-k', 'f16', '--top-k', '5']", ["--top-k", "5"]),
+        ("['--cache-type-k', 'f16']", []),
+        ("[]", []),
+        ("undefined", None),
+    ],
+    ids = ["one flag left", "every flag shadowed", "cleared", "never saved"],
+)
+def test_saved_launch_flags_a_setting_replaces_are_cleared_not_omitted(saved, sent):
+    """An omitted list makes /load bring back the flags of the model's previous launch."""
+    out = _run(
+        "scenario({ localModels: [LOCAL_GGUF],"
+        " lastLoaded: { id: LOCAL_GGUF.load_id, kind: 'gguf', ggufVariant: null },"
+        f" serverRow: {{ kv_cache_dtype: 'q8_0', llama_extra_args: {saved} }} }})"
+    )
+
+    [load] = [event for event in out["events"] if event["kind"] == "loadModel"]
+    assert load["llama_extra_args"] == sent
+
+
+# #18002: a fallback for a failed last-used model must say so and not replace it.
 def test_a_failed_last_used_model_is_kept_and_named_on_the_fallback():
     out = _run(
         "scenario({ ggufRepos: [1, 2].map((i) => ({ ...GEMMA, repo_id: `r${i}`,"
@@ -1483,7 +1562,6 @@ def test_a_failed_last_used_model_is_kept_and_named_on_the_fallback():
 
 
 def test_a_last_used_model_that_loads_is_still_recorded_without_a_warning():
-    """Control for the test above: the healthy path keeps its plain success and record."""
     out = _run(
         "scenario({ ggufRepos: [1, 2].map((i) => ({ ...GEMMA, repo_id: `r${i}`,"
         " load_id: `r${i}`, size_bytes: i })),"
@@ -1622,8 +1700,6 @@ def test_without_a_last_used_model_a_fallback_is_recorded_as_before():
 
 
 def test_the_default_model_is_fetched_through_the_download_manager():
-    """Not inline inside /api/inference/load: the manager owns the transfer, so
-    it gets a panel entry, progress, and a Cancel that stops it."""
     out = _run("scenario({})")
 
     assert _downloads_started(out) == [DEFAULT_MODEL]
@@ -1644,7 +1720,6 @@ def test_cancelling_the_first_download_loads_nothing_and_says_what_to_do():
 
 
 def test_a_failed_first_download_never_reaches_the_load():
-    """A dead transfer must not be handed to /load as if the file were there."""
     for behaviour in ("failed", "error", "busy", "conflict"):
         out = _run(f"scenario({{ download: () => '{behaviour}' }})")
         assert _loaded_paths(out) == [], behaviour
@@ -1652,8 +1727,6 @@ def test_a_failed_first_download_never_reaches_the_load():
 
 
 def test_the_first_download_toast_explains_rather_than_alarms():
-    """The old copy read as a warning about the user's machine and named a raw
-    repo id and quant."""
     out = _run("scenario({})")
 
     messages = [event["msg"] for event in _toasts(out, "toast.message")]
@@ -1669,8 +1742,6 @@ def test_the_first_download_toast_explains_rather_than_alarms():
 
 
 def test_a_chat_only_install_never_auto_loads_a_format_it_cannot_run():
-    """On chat-only builds the picker shows GGUF (and MLX on a Mac) only, so a
-    background pick must not spend an attempt on a safetensors row."""
     safetensors = (
         "{ ...LOCAL_GGUF, id: 'st', load_id: 'st', path: '/models/st',"
         " model_format: 'safetensors' }"
@@ -1698,11 +1769,10 @@ _TAGGED_MLX = "FluidVoice-Labs/Qwen3.5-9B-4bit"
 
 @pytest.mark.parametrize(
     "repo_id, extra",
-    # The second is MLX by its card alone, as the Downloaded picker reads it.
+    # The second is MLX by its card alone.
     [(_QWEN_MLX, ""), (_TAGGED_MLX, ", tags: ['mlx']"), (_TAGGED_MLX, ", library_name: 'mlx'")],
 )
 def test_a_chat_only_mac_that_serves_mlx_auto_loads_its_cached_mlx_repo(repo_id, extra):
-    """Its only model is a cached MLX repo, so it loads instead of downloading the default GGUF."""
     repo = f"{{ repo_id: '{repo_id}', load_id: '{repo_id}', size_bytes: 1{extra} }}"
     out = _run(
         f"scenario({{ chatOnly: true, deviceType: 'mac', mlxInference: true, modelRepos: [{repo}] }})"
@@ -1712,8 +1782,6 @@ def test_a_chat_only_mac_that_serves_mlx_auto_loads_its_cached_mlx_repo(repo_id,
 
 @pytest.mark.parametrize("mlx_inference, loads_it", [("true", True), ("false", False)])
 def test_a_chat_only_mac_auto_loads_an_omlx_folder_with_a_plain_name(mlx_inference, loads_it):
-    """The Hub marks an oMLX folder MLX by its source; a plain name must not send auto-load to the
-    default GGUF download instead."""
     omlx = (
         "{ ...LOCAL_GGUF, id: 'Qwen3-8B-4bit', display_name: 'Qwen3-8B-4bit',"
         " load_id: '/omlx/Qwen3-8B-4bit', path: '/omlx/Qwen3-8B-4bit',"
@@ -1735,8 +1803,6 @@ def test_a_chat_only_mac_without_mlx_skips_its_cached_mlx_repo():
 
 
 def test_an_image_generation_row_is_never_auto_loaded_for_chat():
-    """Diffusion rows carry an image or video task while can_chat stays true on file format alone;
-    the picker routes them to Images on click, so a background load must skip them."""
     for task in ("text-to-image", "text-to-video", "image-diffusion-unsupported"):
         rows = (
             f"{{ ...LOCAL_GGUF, id: 'img', load_id: 'img', path: 'img', task: '{task}',"
@@ -1748,13 +1814,11 @@ def test_an_image_generation_row_is_never_auto_loaded_for_chat():
 
 
 def test_a_chat_row_with_no_task_tag_still_auto_loads():
-    """Control for the gate above: the backend leaves task null for chat LLMs."""
     out = _run("scenario({ localModels: [{ ...LOCAL_GGUF, task: null }] })")
     assert _loaded_paths(out) == [LOCAL_GGUF_PATH]
 
 
 def test_a_failed_quant_falls_through_to_the_next_one_in_the_same_repo():
-    """One corrupt quant must not cost a repo that holds a valid one."""
     variants = (
         "{ variants: ["
         "{ quant: 'Q2_K', filename: 'm-Q2_K.gguf', downloaded: true, size_bytes: 100 },"
@@ -1775,7 +1839,6 @@ def test_a_failed_quant_falls_through_to_the_next_one_in_the_same_repo():
 
 
 def test_the_variant_retry_still_respects_the_attempt_cap():
-    """Guard on the loop above: a repo of broken quants must not spin."""
     variants = (
         "{ variants: [1,2,3,4,5,6].map((i) => ({ quant: `Q${i}`,"
         " filename: `m-Q${i}.gguf`, downloaded: true, size_bytes: i })) }"
@@ -1790,8 +1853,6 @@ def test_the_variant_retry_still_respects_the_attempt_cap():
 
 
 def test_cached_inventory_lookups_carry_the_run_abort_signal():
-    """Both are raw fetches with no timeout of their own, so a stall would hold
-    the model-loading lease open after the user stops the send."""
     out = _run("scenario({})")
     for kind in ("listCachedGguf", "listCachedModels"):
         [call] = [event for event in out["events"] if event["kind"] == kind]
@@ -1799,8 +1860,6 @@ def test_cached_inventory_lookups_carry_the_run_abort_signal():
 
 
 def test_cancel_during_the_download_preflight_still_stops_it():
-    """requestStart runs transport preflights before the job exists and cancel
-    no-ops on a missing key, so the first Cancel click was swallowed."""
     out = _run("scenario({ cancelDuringStart: true })")
 
     assert [event["kind"] for event in out["events"]].count("download.cancel") >= 1
@@ -1817,8 +1876,6 @@ def test_the_download_toast_carries_a_cancel_action():
 
 
 def test_remembered_posix_paths_match_case_sensitively():
-    """Two local models on Linux can differ only by path casing; folding them
-    marks both as the remembered one and can auto-load the wrong model."""
     rows = (
         "{ ...LOCAL_GGUF, id: '/models/Foo.gguf', load_id: '/models/Foo.gguf',"
         " path: '/models/Foo.gguf', size_bytes: 200 },"
@@ -1835,9 +1892,6 @@ def test_remembered_posix_paths_match_case_sensitively():
 
 
 def test_a_mixed_cached_repo_is_attempted_once_not_twice():
-    """A repo holding both GGUF and safetensors appears in both cached lists,
-    but the backend resolves one load target to one model, so keeping both rows
-    spends a second attempt on the same files."""
     out = _run(
         "scenario({ ggufRepos: [GEMMA],"
         " modelRepos: [{ repo_id: GEMMA.repo_id, load_id: GEMMA.load_id, size_bytes: 15800000000 }],"
@@ -1852,7 +1906,6 @@ def test_a_mixed_cached_repo_is_attempted_once_not_twice():
 
 
 def test_a_mixed_cached_repo_still_loads_through_its_gguf_row():
-    """Control: deduping must not drop the repo altogether."""
     out = _run(
         "scenario({ ggufRepos: [GEMMA],"
         " modelRepos: [{ repo_id: GEMMA.repo_id, load_id: GEMMA.load_id, size_bytes: 1 }],"
@@ -1863,7 +1916,6 @@ def test_a_mixed_cached_repo_still_loads_through_its_gguf_row():
 
 
 def test_distinct_repos_are_not_collapsed_by_the_dedupe():
-    """Guard on the key: only a shared load target may collapse."""
     out = _run(
         "scenario({ ggufRepos: [1, 2].map((i) => ({ ...GEMMA, repo_id: `r${i}`,"
         " load_id: `r${i}`, size_bytes: i })),"
@@ -1874,7 +1926,6 @@ def test_distinct_repos_are_not_collapsed_by_the_dedupe():
 
 
 def test_variant_scans_carry_the_run_abort_signal():
-    """Bounded by their own timeout, but a stopped send should not wait it out."""
     out = _run("scenario({ ggufRepos: [GEMMA], variants: { [GEMMA.repo_id]: GEMMA_VARIANTS } })")
     scans = [event for event in out["events"] if event["kind"] == "listGgufVariants"]
     assert scans, "no variant scan ran"
@@ -1882,8 +1933,6 @@ def test_variant_scans_carry_the_run_abort_signal():
 
 
 def test_a_failed_path_does_not_mark_a_case_distinct_sibling_as_tried():
-    """On Linux /models/Foo.gguf and /models/foo.gguf are two models, so folding
-    the tried-candidate key let one failure suppress the other."""
     rows = (
         "{ ...LOCAL_GGUF, id: '/models/Foo.gguf', load_id: '/models/Foo.gguf',"
         " path: '/models/Foo.gguf', size_bytes: 1 },"
@@ -1901,8 +1950,6 @@ def test_a_failed_path_does_not_mark_a_case_distinct_sibling_as_tried():
 
 
 def test_the_default_variant_lookup_carries_the_run_abort_signal():
-    """Bounded by its own 30s timeout, but a stopped send should not hold the
-    model-loading lease waiting it out before the download even starts."""
     out = _run("scenario({})")
     [lookup] = [
         event
@@ -1913,8 +1960,6 @@ def test_the_default_variant_lookup_carries_the_run_abort_signal():
 
 
 def test_a_download_that_survives_a_failed_cancel_is_not_loaded():
-    """cancelJob can fail and the transfer keep running, but the user asked for
-    it to stop, so the bytes that arrive anyway must not reach a load."""
     out = _run("scenario({ cancelDuringStart: true, cancelFails: true })")
 
     assert _loaded_paths(out) == []
@@ -1922,7 +1967,6 @@ def test_a_download_that_survives_a_failed_cancel_is_not_loaded():
 
 
 def test_a_failed_cancel_does_not_latch_the_toast_action_off():
-    """The retry latch must clear once the request settles, or every later Cancel click is swallowed."""
     src = (WORKDIR / "studio/frontend/src/features/chat/api/chat-adapter.ts").read_text(
         encoding = "utf-8"
     )
@@ -1934,9 +1978,7 @@ def test_a_failed_cancel_does_not_latch_the_toast_action_off():
 
 
 def test_an_expired_token_is_prepared_before_the_managed_start():
-    """startJob sends the stored token raw, with none of the recovery
-    validateModel and loadModel get, so an expired one would fail the download
-    of a public repo the lookup just read anonymously."""
+    """startJob sends the stored token raw, so an expired one would fail a public download."""
     out = _run("scenario({})")
     kinds = [event["kind"] for event in out["events"]]
     assert "prepareHfToken" in kinds
@@ -1951,7 +1993,6 @@ def test_declining_the_token_dialog_starts_no_download():
 
 
 def test_the_token_is_not_prepared_when_the_default_is_already_on_disk():
-    """Nothing to download means nothing to prompt about."""
     downloaded = (
         "{ variants: [{ quant: 'UD-Q4_K_XL', filename: 'm-UD-Q4_K_XL.gguf',"
         " downloaded: true, size_bytes: 100 }] }"
@@ -1964,8 +2005,6 @@ def test_the_token_is_not_prepared_when_the_default_is_already_on_disk():
 
 
 def test_a_cached_image_repo_is_never_auto_loaded_for_chat():
-    """Cached diffusion repos report can_chat true on file format alone, and
-    carry their Images/Video task on the row."""
     for task in ("text-to-image", "text-to-video", "image-diffusion-unsupported"):
         out = _run(
             f"scenario({{ ggufRepos: [{{ ...GEMMA, repo_id: 'img', load_id: 'img',"
@@ -1976,8 +2015,7 @@ def test_a_cached_image_repo_is_never_auto_loaded_for_chat():
 
 
 def test_a_cached_text_generation_repo_still_auto_loads():
-    """Chat GGUFs are tagged text-generation, not null, so the gate must be a
-    list of image/video tasks rather than "has a task"."""
+    """Chat GGUFs are tagged text-generation, so the gate must list image/video tasks."""
     out = _run(
         "scenario({ ggufRepos: [{ ...GEMMA, task: 'text-generation' }],"
         " variants: { [GEMMA.repo_id]: GEMMA_VARIANTS } })"
@@ -1986,15 +2024,14 @@ def test_a_cached_text_generation_repo_still_auto_loads():
 
 
 def test_a_provisional_mac_platform_does_not_hide_a_remote_backends_models():
-    """Before the probe lands chatOnly is a browser guess: a Mac browser on a
-    remote Linux Unsloth would hide every local safetensors model."""
+    """Before the platform probe lands, chatOnly is only a browser guess."""
     safetensors = (
         "{ ...LOCAL_GGUF, id: 'st', load_id: 'st', path: '/models/st',"
         " model_format: 'safetensors' }"
     )
     out = _run(
-        f"scenario({{ chatOnly: true, deviceType: 'mac', platformFetched: false,"
-        f" localModels: [{safetensors}] }})"
+        f"scenario({{ chatOnly: true, deviceType: 'mac', mlxInference: false,"
+        f" detectedChatOnly: false, platformFetched: false, localModels: [{safetensors}] }})"
     )
 
     assert _loaded_paths(out) == ["st"]
@@ -2002,7 +2039,6 @@ def test_a_provisional_mac_platform_does_not_hide_a_remote_backends_models():
 
 
 def test_a_server_reported_chat_only_platform_still_gates():
-    """Control: once the backend has answered, the gate applies."""
     safetensors = (
         "{ ...LOCAL_GGUF, id: 'st', load_id: 'st', path: '/models/st',"
         " model_format: 'safetensors' }"
@@ -2014,8 +2050,6 @@ def test_a_server_reported_chat_only_platform_still_gates():
 
 
 def test_the_default_is_validated_before_its_download_starts():
-    """Active training or the GPU placement guard can refuse the default, and
-    learning that after several gigabytes costs a long wait for nothing."""
     out = _run(
         "scenario({ validate: () => ({ requires_trust_remote_code: false,"
         " requires_security_review: false, requires_transformers_upgrade: true }) })"
@@ -2027,7 +2061,6 @@ def test_the_default_is_validated_before_its_download_starts():
 
 
 def test_a_cleared_default_still_downloads_and_loads():
-    """Control: the preflight must not block the normal path."""
     out = _run("scenario({})")
     kinds = [event["kind"] for event in out["events"]]
     assert kinds.index("download.start") < kinds.index("loadModel")
@@ -2035,8 +2068,6 @@ def test_a_cleared_default_still_downloads_and_loads():
 
 
 def test_a_chat_only_backend_skips_cached_non_gguf_rows():
-    """The picker hides cached non-GGUF rows outright in chat-only mode, so the
-    cascade must not auto-select a format the UI calls unrunnable."""
     out = _run(
         "scenario({ chatOnly: true, platformFetched: true,"
         " modelRepos: [{ repo_id: 'org/st', load_id: 'org/st', size_bytes: 1 }] })"
@@ -2046,7 +2077,6 @@ def test_a_chat_only_backend_skips_cached_non_gguf_rows():
 
 
 def test_a_full_install_still_uses_cached_non_gguf_rows():
-    """Control for the gate above."""
     out = _run(
         "scenario({ chatOnly: false,"
         " modelRepos: [{ repo_id: 'org/st', load_id: 'org/st', size_bytes: 1 }] })"
@@ -2055,17 +2085,25 @@ def test_a_full_install_still_uses_cached_non_gguf_rows():
 
 
 def test_a_provisional_platform_does_not_hide_cached_non_gguf_rows():
-    """Before the probe lands the chatOnly flag is a browser guess."""
     out = _run(
-        "scenario({ chatOnly: true, platformFetched: false,"
+        "scenario({ chatOnly: true, detectedChatOnly: false, platformFetched: false,"
         " modelRepos: [{ repo_id: 'org/st', load_id: 'org/st', size_bytes: 1 }] })"
     )
+    assert [e for e in out["events"] if e["kind"] == "detectHardware"] == [
+        {"kind": "detectHardware"}
+    ]
     assert _loaded_paths(out) == ["org/st"]
 
 
+def test_a_provisional_platform_that_measures_chat_only_loads_the_default_gguf():
+    out = _run(
+        "scenario({ chatOnly: true, detectedChatOnly: true, platformFetched: false,"
+        " modelRepos: [{ repo_id: 'org/st', load_id: 'org/st', size_bytes: 1 }] })"
+    )
+    assert _loaded_paths(out) == [DEFAULT_MODEL]
+
+
 def test_a_deferred_hardware_verdict_does_not_hide_cached_non_gguf_rows():
-    """Deferred detection reports a provisional chat_only, not a measurement: autoload measures it
-    first, and a host that turns out to have a GPU backend still loads the cached non-GGUF repo."""
     out = _run(
         "scenario({ chatOnly: true, detectedChatOnly: false, platformFetched: true,"
         " detectionDeferred: true,"
@@ -2078,8 +2116,6 @@ def test_a_deferred_hardware_verdict_does_not_hide_cached_non_gguf_rows():
 
 
 def test_a_deferred_verdict_on_a_chat_only_host_falls_back_to_the_default_gguf():
-    """Measured chat-only: the cached non-GGUF repo is skipped and the default GGUF loads, as when
-    detection ran at startup, instead of a refused load ending the autoload with an error."""
     out = _run(
         "scenario({ chatOnly: true, detectedChatOnly: true, platformFetched: true,"
         " detectionDeferred: true,"
@@ -2094,8 +2130,6 @@ def test_a_deferred_verdict_on_a_chat_only_host_falls_back_to_the_default_gguf()
 
 
 def test_a_deferred_verdict_that_outlasts_the_health_wait_is_still_awaited():
-    """On a busy host detection outlasts the health read's own wait: autoload keeps reading until the
-    verdict lands instead of trying the cached non-GGUF repo on the still-unknown one."""
     out = _run(
         "scenario({ chatOnly: true, detectedChatOnly: true, detectionReads: 3,"
         " platformFetched: true, detectionDeferred: true,"
@@ -2124,7 +2158,6 @@ def test_a_stalled_health_read_does_not_outlive_a_stopped_send():
 
 
 def test_a_deferred_verdict_with_only_gguf_cached_does_not_detect_hardware():
-    """A GGUF-only cache runs anywhere, so autoload keeps the idle path free of the hardware probe."""
     out = _run(
         "scenario({ chatOnly: true, platformFetched: true, detectionDeferred: true,"
         " ggufRepos: [{ repo_id: 'org/g-GGUF', size_bytes: 1 }] })"
@@ -2133,8 +2166,7 @@ def test_a_deferred_verdict_with_only_gguf_cached_does_not_detect_hardware():
 
 
 def test_a_cached_adapter_repo_is_never_auto_loaded():
-    """A cached LoRA has no weights of its own: /load fetches the base from the Hub when uncached,
-    which is why the local twin is dropped too; the size order would put it first."""
+    """A cached LoRA has no weights of its own; /load may fetch its base from the Hub."""
     out = _run(
         "scenario({ modelRepos: [{ repo_id: 'org/lora', load_id: 'org/lora',"
         " size_bytes: 40000000, model_format: 'adapter',"
@@ -2146,7 +2178,6 @@ def test_a_cached_adapter_repo_is_never_auto_loaded():
 
 
 def test_a_cached_safetensors_repo_is_still_auto_loaded():
-    """Control for the gate above: only the adapter format is dropped."""
     out = _run(
         "scenario({ modelRepos: [{ repo_id: 'org/base', load_id: 'org/base',"
         " size_bytes: 40000000, model_format: 'safetensors',"
@@ -2159,7 +2190,6 @@ def test_a_cached_safetensors_repo_is_still_auto_loaded():
 
 @pytest.mark.parametrize("broken", ["ggufRepos", "modelRepos"])
 def test_an_hf_cache_row_is_used_when_the_cached_lookup_fails(broken):
-    """hf_cache rows are the only evidence left when the cached list fails, so they must not be dropped."""
     row = "{ ...LOCAL_GGUF, source: 'hf_cache' }"
     out = _run(f"scenario({{ {broken}: 'throw', localModels: [{row}] }})")
 
@@ -2168,8 +2198,6 @@ def test_an_hf_cache_row_is_used_when_the_cached_lookup_fails(broken):
 
 
 def test_an_hf_cache_row_stays_excluded_when_both_lookups_answer():
-    """Control: with the cached lists healthy the row is a duplicate of what they
-    already report, so autoload keeps skipping it."""
     row = "{ ...LOCAL_GGUF, source: 'hf_cache' }"
     out = _run(f"scenario({{ localModels: [{row}] }})")
 
@@ -2178,8 +2206,6 @@ def test_an_hf_cache_row_stays_excluded_when_both_lookups_answer():
 
 
 def test_an_admitted_hf_cache_row_is_not_attempted_twice():
-    """The surviving cached list may name the same model as the admitted hf_cache row, so the
-    load-target dedupe must collapse them or the pair spends two of three attempts on one model."""
     row = (
         "{ ...LOCAL_GGUF, source: 'hf_cache', load_id: 'org/dup', path: 'org/dup', id: 'org/dup' }"
     )
@@ -2194,9 +2220,6 @@ def test_an_admitted_hf_cache_row_is_not_attempted_twice():
 
 
 def test_a_safetensors_twin_survives_a_gguf_row_with_no_loadable_quant():
-    """Dedupe keeps the GGUF row because the backend probes GGUF first, but when
-    that repo resolves no quant -- every variant big-endian, say -- the twin was
-    already discarded and a full inventory fell through to the default."""
     out = _run(
         "scenario({ ggufRepos: [{ ...GEMMA, repo_id: 'org/both', load_id: 'org/both' }],"
         " variants: { 'org/both': [{ quant: 'Q4_K_M',"
@@ -2210,7 +2233,6 @@ def test_a_safetensors_twin_survives_a_gguf_row_with_no_loadable_quant():
 
 
 def test_a_legacy_gguf_row_without_model_format_loads_as_gguf():
-    """An older backend omits model_format, so the builder must fall back to the .gguf suffix."""
     row = "{ ...LOCAL_GGUF, model_format: undefined }"
     out = _run(f"scenario({{ localModels: [{row}] }})")
 
@@ -2221,7 +2243,7 @@ def test_a_legacy_gguf_row_without_model_format_loads_as_gguf():
 
 @pytest.mark.parametrize("fmt", ["'unknown'", "undefined"])
 def test_an_unclassified_local_row_is_never_auto_loaded(fmt):
-    """Unclassified rows are refused, since one may be a pickle checkpoint that a denylist let through."""
+    """An unclassified row may be a pickle checkpoint that a denylist let through."""
     row = f"{{ ...LOCAL_GGUF, id: 'x', load_id: '/models/x', path: '/models/x', model_format: {fmt} }}"
     out = _run(f"scenario({{ localModels: [{row}] }})")
 
@@ -2237,7 +2259,6 @@ Date.now = () => realNow() + (nowCalls++ === 0 ? 0 : 600_001);
 
 
 def test_send_retries_status_then_waits_for_and_adopts_the_cli_model():
-    """Send retries status, waits for the CLI load, and adopts its model."""
     out = _run(
         "scenario({ statusFailures: 1, serverLoading: ['org/slow-model-GGUF'],"
         " serverLoadingClearsAfter: 2,"
@@ -2255,7 +2276,6 @@ def test_send_retries_status_then_waits_for_and_adopts_the_cli_model():
 
 
 def test_a_load_still_in_flight_at_the_cap_refuses_instead_of_auto_loading():
-    """The wait cap must not release auto-load over a running CLI load."""
     out = _run(
         "scenario({ serverLoading: ['org/slow-model-GGUF'],"
         " ggufRepos: [GEMMA], variants: { [GEMMA.repo_id]: GEMMA_VARIANTS } })",
@@ -2270,7 +2290,6 @@ def test_a_load_still_in_flight_at_the_cap_refuses_instead_of_auto_loading():
 
 
 def test_an_idle_server_still_auto_loads():
-    """An idle server still reaches automatic loading."""
     out = _run("scenario({ ggufRepos: [GEMMA], variants: { [GEMMA.repo_id]: GEMMA_VARIANTS } })")
 
     assert _loaded_paths(out) == [GEMMA_REPO]
@@ -2279,7 +2298,6 @@ def test_an_idle_server_still_auto_loads():
 
 
 def test_a_status_endpoint_that_never_answers_refuses_rather_than_guessing():
-    """An unavailable status endpoint must not be treated as idle."""
     out = _run(
         "scenario({ statusFailures: 99, ggufRepos: [GEMMA],"
         " variants: { [GEMMA.repo_id]: GEMMA_VARIANTS } })"
@@ -2295,8 +2313,6 @@ def test_a_status_endpoint_that_never_answers_refuses_rather_than_guessing():
 
 
 def test_a_queued_turn_binds_the_incoming_model_not_the_one_being_replaced():
-    """During a replacement the status names the resident model and the incoming one at
-    once, and only the incoming one is what this turn will actually run against."""
     out = _run(
         "scenario({ visibleCheckpoint: EXTERNAL, serverResident: 'org/outgoing-GGUF',"
         " serverLoading: ['org/slow-model-GGUF'], serverLoadingClearsAfter: 2,"
@@ -2311,7 +2327,6 @@ def test_a_queued_turn_binds_the_incoming_model_not_the_one_being_replaced():
 
 
 def test_a_queued_turn_refuses_rather_than_auto_loading_over_a_cli_load():
-    """The wait cap must not release the queued sweep over a running CLI load either."""
     out = _run(
         "scenario({ visibleCheckpoint: EXTERNAL, serverLoading: ['org/slow-model-GGUF'],"
         " ggufRepos: [GEMMA], variants: { [GEMMA.repo_id]: GEMMA_VARIANTS } })",
@@ -2352,8 +2367,6 @@ def test_a_queued_turn_on_an_empty_idle_server_still_auto_loads():
 
 
 def test_an_unpinned_mlx_candidate_is_loaded_at_the_window_the_backend_resolved():
-    """The auto-load runs unwatched, so its request is what an MLX model is left serving;
-    the app default there loaded every model at 4096."""
     out = _run("scenario({ modelRepos: [QWEN], platform: MAC, load: SERVED(262144) })")
     [load] = [e for e in out["events"] if e["kind"] == "loadModel"]
     assert load["model_path"] == "unsloth/Qwen3.5-4B"
@@ -2366,9 +2379,6 @@ def test_an_unpinned_mlx_candidate_is_loaded_at_the_window_the_backend_resolved(
 
 
 def test_a_pinned_mlx_candidate_is_loaded_at_its_pin_and_keeps_it():
-    """The rules are proved apart; this is the only proof the auto-load threads them: the
-    record's pin into the request, and the retained pin back. Dropping either leaves a
-    pinned model asking for 0, or forgetting its pin on reload."""
     out = _run(
         "scenario({ modelRepos: [QWEN], platform: MAC,"
         " config: { customContextLength: 8192 }, load: SERVED(8192) })"
@@ -2378,7 +2388,7 @@ def test_a_pinned_mlx_candidate_is_loaded_at_its_pin_and_keeps_it():
     assert out["store"]["customContextLength"] == 8192
     assert out["store"]["loadedCustomContextLength"] == 8192
     assert out["store"]["maxSeqLength"] == 8192
-    # A pre-move record holds the pin in the other field; the write-back moves it.
+    # A pre-move record holds the pin in maxSeqLength; the write-back moves it.
     legacy = _run(
         "scenario({ modelRepos: [QWEN], platform: MAC,"
         " config: { maxSeqLength: 8192 }, load: SERVED(8192) })"

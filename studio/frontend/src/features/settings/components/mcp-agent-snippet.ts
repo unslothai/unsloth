@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// pure builders keep each agent's MCP setup format testable in Node.
-
 import { type AgentCommandOs, quoteShellArg } from "./agent-command.ts";
 
 export const MCP_SERVER_NAME = "unsloth-studio";
 export const MCP_API_KEY_ENV = "UNSLOTH_API_KEY";
 
-// only command-based agents need Unix and PowerShell variants.
 export const MCP_SHELL_AGENT_IDS: ReadonlySet<string> = new Set([
   "claude",
   "codex",
@@ -16,13 +13,10 @@ export const MCP_SHELL_AGENT_IDS: ReadonlySet<string> = new Set([
 
 export type McpSnippet = {
   text: string;
-  /** set for agents configured by a file the user edits */
   configPath: string | null;
-  /** the text reads UNSLOTH_API_KEY, so it has to be set before the agent starts */
   readsKeyEnv: boolean;
 };
 
-/** `<origin>/mcp/` for any Studio base, or null when the base is not a URL. */
 export function mcpEndpointUrl(base: string | null | undefined): string | null {
   if (!base) {
     return null;
@@ -32,14 +26,13 @@ export function mcpEndpointUrl(base: string | null | undefined): string | null {
     if (url.protocol !== "http:" && url.protocol !== "https:") {
       return null;
     }
-    // Studio answers the bare /mcp with a redirect that clients may not follow on a POST.
+    // Studio redirects bare /mcp; clients may not follow that on POST.
     return `${url.origin}/mcp/`;
   } catch {
     return null;
   }
 }
 
-// JSON strings are valid YAML double-quoted scalars and TOML basic strings.
 const quoted = (value: string): string => JSON.stringify(value);
 
 function claudeSnippet(
@@ -53,7 +46,7 @@ function claudeSnippet(
 }
 
 function codexSnippet(url: string, os: AgentCommandOs): string {
-  // Codex only takes the name of an environment variable, never the key itself.
+  // Codex takes only the env var name, never the key.
   return [
     `codex mcp add ${MCP_SERVER_NAME} --url ${quoteShellArg(url, os)} --bearer-token-env-var ${MCP_API_KEY_ENV}`,
     `# Optional, for long jobs, in ~/.codex/config.toml under [mcp_servers.${MCP_SERVER_NAME}]:`,
@@ -95,8 +88,9 @@ function openclawSnippet(url: string, apiKey: string | null): string {
       servers: {
         [MCP_SERVER_NAME]: {
           url,
-          // url servers otherwise default to SSE.
+          // url servers default to SSE.
           transport: "streamable-http",
+          requestTimeoutMs: 300000,
           headers: {
             Authorization: `Bearer ${apiKey ?? `\${${MCP_API_KEY_ENV}}`}`,
           },
@@ -108,12 +102,12 @@ function openclawSnippet(url: string, apiKey: string | null): string {
 }
 
 function vibeSnippet(url: string): string {
-  // Vibe's static auth reads the key from a named variable only.
   return [
     "[[mcp_servers]]",
     'name = "unsloth_studio"',
     'transport = "streamable-http"',
     `url = ${quoted(url)}`,
+    "tool_timeout_sec = 300",
     "",
     "[mcp_servers.auth]",
     'type = "static"',
@@ -124,7 +118,7 @@ function vibeSnippet(url: string): string {
 }
 
 function dshSnippet(url: string, apiKey: string | null): string {
-  // dsh lacks ${VAR} substitution, so !!js evaluates the template.
+  // dsh lacks ${VAR} substitution.
   const authorization = apiKey
     ? quoted(`Bearer ${apiKey}`)
     : `!!js '\`Bearer \${process.env.${MCP_API_KEY_ENV}}\`'`;
@@ -161,14 +155,13 @@ const CONFIG_PATHS: Record<string, string> = {
   dsh: "~/.dsh/cordis.patch.yml",
 };
 
-// these read the key from UNSLOTH_API_KEY even when the caller passes one.
+// These read the key from UNSLOTH_API_KEY even when one is passed.
 const ENV_ONLY_AGENT_IDS: ReadonlySet<string> = new Set(["codex", "vibe"]);
 
 export function hasMcpSnippet(agentId: string): boolean {
   return BUILDERS.has(agentId);
 }
 
-/** returns setup for a known agent and valid base URL, with a literal key only when provided. */
 export function buildMcpSnippet(
   agentId: string,
   base: string | null | undefined,

@@ -9,6 +9,7 @@ export type RunConfigImport = {
   changes: Partial<PerModelConfig>;
   model?: string;
   ggufVariant?: string;
+  format?: "mlx";
 };
 
 export type RunConfigRequest = {

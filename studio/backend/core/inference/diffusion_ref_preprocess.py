@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GPU FLUX.2 edit-ref preprocessing, byte-identical to CPU; install(pipe) patches the processor,
-gated by a per-device Pillow probe in warm(pipe) after placement (lazily for unseen devices);
-NVIDIA CUDA only (kernel not validated on ROCm); UNSLOTH_DIFFUSION_GPU_REF_PREPROCESS=0 disables
-it."""
+"""GPU FLUX.2 edit-ref preprocessing, byte-identical to CPU; NVIDIA CUDA only, as ROCm is unvalidated."""
 
 from __future__ import annotations
 
@@ -72,8 +69,7 @@ _PILLOW_ORDER: dict = {}
 
 
 def _pillow_vertical_first(src_w: int, src_h: int, w: int, h: int) -> bool:
-    """Pillow >= 13 runs the vertical pass first when the height shrinks by more than twice the width (Resample.c
-    `horizontal_first`); older Pillow always runs horizontal first. Which one is installed is read once from Pillow."""
+    """Pillow >= 13 goes vertical first when height shrinks over twice as much as width (Resample.c)."""
     if not ((src_h - h) > 0 and (src_h - h) > (src_w - w) * 2):
         return False
     adaptive = _PILLOW_ORDER.get("adaptive")
@@ -128,9 +124,11 @@ def _gpu_preprocess(
             raise ValueError("reference image too large for the GPU resize's 32-bit offsets")
     host = torch.from_numpy(np.asarray(src, dtype = np.uint8))
     device = torch.device(device)
+    from .host_pinning import host_pinning_allowed
+
     px = (
         host.pin_memory().to(device, non_blocking = True)
-        if device.type == "cuda"
+        if device.type == "cuda" and host_pinning_allowed(device)
         else host.to(device)
     )
     if isinstance(image, DeferredResize):
@@ -244,9 +242,7 @@ def _probed(
 
 
 def warm(pipe: Any, logger: Any = None) -> Optional[bool]:
-    """Run the device probe at load, after placement, so the first edit request skips the Triton compile.
-
-    None when the pipe has no installed GPU reference preprocess or no CUDA execution device yet."""
+    """Call after placement: the first edit skips the Triton compile."""
     proc = getattr(pipe, "image_processor", None)
     stock = getattr(proc, _STOCK, None) if proc is not None else None
     if stock is None or not enabled() or not _config_ok(proc):

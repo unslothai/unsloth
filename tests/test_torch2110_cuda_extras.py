@@ -1,23 +1,11 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """CUDA extras must pin the torch trio to the +cuXXX build; xformers does not pin torch itself."""
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -38,14 +26,31 @@ _TORCH212_TRIO = {
     "torch2121": {"torch": "2.12.1", "torchvision": "0.27.1", "torchaudio": "2.11.0"},
     "torch2130": {"torch": "2.13.0", "torchvision": "0.28.0", "torchaudio": "2.11.0"},
     "torch2140": {"torch": "2.14.0", "torchvision": "0.29.0", "torchaudio": "2.11.0"},
+    "torch2141": {"torch": "2.14.1", "torchvision": "0.29.1", "torchaudio": "2.11.0"},
 }
 _TORCH212_CUDA = ("cu126", "cu130")
+# CUDA 13.2+: {(cuda, series): (torch, torchvision, torchaudio)}, local builds included.
+_CUDA132_TRIO = {
+    ("cu132", "torch2130"): ("2.13.0+cu132", "0.28.0+cu132", "2.11.1+cu132"),
+    ("cu132", "torch2140"): ("2.14.0+cu132", "0.29.0+cu132", "2.11.1+cu132"),
+    ("cu132", "torch2141"): ("2.14.1+cu132", "0.29.1+cu132", "2.11.1+cu132"),
+    ("cu132", "torch2150"): ("2.15.0+cu132", "0.29.2+cu132", "2.11.1+cu132"),
+    ("cu132", "torch2160"): ("2.16.0+cu132", "0.29.2+cu132", "2.11.1+cu132"),
+    ("cu134", "torch2150"): ("2.15.0+cu134", "0.29.2+cu134", "2.11.1+cu134"),
+    ("cu134", "torch2160"): ("2.16.0+cu134", "0.29.2+cu134", "2.11.1+cu134"),
+    # The cu135 index lists the cu134 torchvision; torchaudio comes from PyPI.
+    ("cu135", "torch2160"): ("2.16.0+cu135", "0.29.2+cu134", "2.11.1"),
+}
 
 
 def _extras() -> dict[str, list[str]]:
     with open(PYPROJECT, "rb") as f:
         data = tomllib.load(f)
     return data["project"]["optional-dependencies"]
+
+
+# Windows runs on Unsloth's own kernels.
+BITSANDBYTES = "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'"
 
 
 def _extra(name: str) -> list[str]:
@@ -102,11 +107,7 @@ def test_cuda12_torch2110_pins_matching_local_build(cuda: str):
 @pytest.mark.parametrize("variant", ["", "ampere-"])
 def test_torch2110_wrapper_references_matching_leaf(cuda: str, variant: str):
     specs = _extra(f"{cuda}-{variant}torch2110")
-    assert specs == [
-        "unsloth[huggingface]",
-        "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
-        f"unsloth[{cuda}onlytorch2110]",
-    ]
+    assert specs == ["unsloth[huggingface]", BITSANDBYTES, f"unsloth[{cuda}onlytorch2110]"]
 
 
 @pytest.mark.parametrize("cuda", _TORCH212_CUDA)
@@ -129,11 +130,35 @@ def test_cuda12_torch212_pins_matching_local_build(cuda: str, series: str):
 @pytest.mark.parametrize("variant", ["", "ampere-"])
 def test_torch212_wrapper_references_matching_leaf(cuda: str, series: str, variant: str):
     specs = _extra(f"{cuda}-{variant}{series}")
-    assert specs == [
-        "unsloth[huggingface]",
-        "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
-        f"unsloth[{cuda}only{series}]",
-    ]
+    assert specs == ["unsloth[huggingface]", BITSANDBYTES, f"unsloth[{cuda}only{series}]"]
+
+
+@pytest.mark.parametrize("cuda, series", sorted(_CUDA132_TRIO))
+def test_cuda132_extras_pin_builds_that_exist(cuda: str, series: str):
+    reqs = _reqs(_extra(f"{cuda}only{series}"))
+    for pkg, want in zip(_TORCH_TRIO, _CUDA132_TRIO[cuda, series]):
+        (req,) = reqs[pkg]
+        assert str(req.specifier) == f"=={want}"
+        assert req.marker is None, f"the {pkg} pin must apply on every machine"
+    # 0.0.36 needs an mslk built for the same torch; the CUDA 13.0 build of 0.0.35 loads with every CUDA 13 torch.
+    _assert_xformers_035(reqs["xformers"], "cu130", f"{cuda}only{series}")
+    assert all(r.url for r in reqs["xformers"]), "PyPI's xformers 0.0.35 is built for CUDA 12"
+    assert "mslk" not in reqs
+    for variant in ("", "ampere-"):
+        assert _extra(f"{cuda}-{variant}{series}") == [
+            "unsloth[huggingface]",
+            BITSANDBYTES,
+            f"unsloth[{cuda}only{series}]",
+        ]
+
+
+def test_no_cuda132_extras_without_wheels():
+    found = set()
+    for name in _extras():
+        m = re.fullmatch(r"(cu13[2-9])only(torch\d+)", name)
+        if m:
+            found.add(m.groups())
+    assert found == set(_CUDA132_TRIO)
 
 
 @pytest.mark.parametrize("series", sorted(_TORCH212_TRIO))
@@ -152,12 +177,6 @@ def test_auto_install_maps_torch212_to_defined_extras(series: str):
     for cuda in _TORCH212_CUDA:
         for variant in ("", "-ampere"):
             assert f"cu{cuda[2:]}{variant}-{series}" in names
-
-
-def test_auto_install_rejects_cuda128_on_torch212():
-    # cu128 tops out at torch 2.11, so 2.12 there must fail rather than name a missing extra.
-    source = AUTO_INSTALL.read_text(encoding = "utf-8")
-    assert 'if v >= V(\'2.12.0\') and cuda not in ("12.6", "13.0")' in source
 
 
 def _run_auto_install(torch_version: str, cuda: str, capsys) -> str:
@@ -188,6 +207,8 @@ def _run_auto_install(torch_version: str, cuda: str, capsys) -> str:
         ("2.12.1", "torch2121"),
         ("2.13.0+cu126", "torch2130"),
         ("2.14.0+cu130", "torch2140"),
+        ("2.14.1+cu130", "torch2141"),
+        ("2.14.1", "torch2141"),
     ],
 )
 @pytest.mark.parametrize("cuda", ["12.6", "13.0"])
@@ -196,6 +217,52 @@ def test_auto_install_selects_series(torch_version: str, series: str, cuda: str,
     tag = cuda.replace(".", "")
     assert f'"unsloth[cu{tag}-{series}] @' in out
     assert f"--extra-index-url https://download.pytorch.org/whl/cu{tag}" in out
+
+
+@pytest.mark.parametrize("cuda, series", sorted(_CUDA132_TRIO))
+@pytest.mark.parametrize("local", [True, False])
+def test_auto_install_selects_cuda132_series(cuda: str, series: str, local: bool, capsys):
+    version = _CUDA132_TRIO[cuda, series][0]
+    version = version if local else version.split("+")[0]
+    out = _run_auto_install(version, f"{cuda[2:4]}.{cuda[4]}", capsys)
+    assert f'"unsloth[{cuda}-{series}] @' in out
+    assert f"--extra-index-url https://download.pytorch.org/whl/{cuda}" in out
+
+
+@pytest.mark.parametrize(
+    "torch_version, cuda, want",
+    [
+        # cu128 tops out at torch 2.11; 2.15 dropped cu126 / cu130.
+        ("2.12.1", "12.8", "12.6 or 13.0"),
+        ("2.12.1", "13.2", "12.6 or 13.0"),
+        ("2.13.0", "12.8", "12.6, 13.0 or 13.2"),
+        ("2.14.0", "12.8", "12.6, 13.0 or 13.2"),
+        ("2.14.1", "12.8", "12.6, 13.0 or 13.2"),
+        ("2.14.1", "13.4", "12.6, 13.0 or 13.2"),
+        ("2.15.0", "12.6", "13.2 or 13.4"),
+        ("2.15.0", "13.0", "13.2 or 13.4"),
+        ("2.15.0", "13.5", "13.2 or 13.4"),
+        ("2.16.0", "13.0", "13.2, 13.4 or 13.5"),
+    ],
+)
+def test_auto_install_names_the_cuda_versions_a_torch_ships_for(torch_version, cuda, want, capsys):
+    with pytest.raises(RuntimeError, match = f"requires CUDA {re.escape(want)}!"):
+        _run_auto_install(torch_version, cuda, capsys)
+
+
+@pytest.mark.parametrize(
+    "torch_version, cuda",
+    [
+        ("2.5.1", "13.2"),
+        ("2.6.0", "13.5"),
+        ("2.9.1", "13.2"),
+        ("2.11.0", "13.2"),
+        ("2.16.0", "13.3"),
+    ],
+)
+def test_auto_install_rejects_cuda_without_wheels(torch_version: str, cuda: str, capsys):
+    with pytest.raises(RuntimeError, match = "CUDA"):
+        _run_auto_install(torch_version, cuda, capsys)
 
 
 @pytest.mark.parametrize(
@@ -224,8 +291,9 @@ def test_auto_install_selects_torch27_series(torch_version: str, cuda: str, seri
     [
         ("2.12.2", "not supported"),
         ("2.13.1", "not supported"),
-        ("2.14.1", "too new"),
-        ("2.15.0", "too new"),
+        ("2.14.2", "not supported"),
+        ("2.15.1", "not supported"),
+        ("2.16.1", "too new"),
     ],
 )
 def test_auto_install_rejects_unpinned_versions(torch_version: str, message: str, capsys):
@@ -235,17 +303,18 @@ def test_auto_install_rejects_unpinned_versions(torch_version: str, message: str
 
 @pytest.mark.parametrize(
     "torch_version",
-    ["2.13.0rc1", "2.13.0a0+git1234", "2.14.0rc2+cu130", "2.13.0+git1234", "2.14.0+cu130.custom"],
+    [
+        "2.13.0rc1",
+        "2.13.0a0+git1234",
+        "2.14.0rc2+cu130",
+        "2.13.0+git1234",
+        "2.14.0+cu130.custom",
+        "2.16.0rc3+cu135",
+    ],
 )
 def test_auto_install_rejects_nonstable_torch213_plus(torch_version: str, capsys):
     with pytest.raises(RuntimeError, match = "pre-release or custom build"):
         _run_auto_install(torch_version, "13.0", capsys)
-
-
-@pytest.mark.parametrize("torch_version", ["2.13.0", "2.14.0"])
-def test_auto_install_rejects_cuda128_on_torch213_plus(torch_version: str, capsys):
-    with pytest.raises(RuntimeError, match = "requires CUDA 12.6 or 13.0"):
-        _run_auto_install(torch_version, "12.8", capsys)
 
 
 @pytest.mark.parametrize("cuda", ["cu126", "cu128", "cu130"])

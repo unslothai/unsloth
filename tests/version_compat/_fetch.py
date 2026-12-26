@@ -1,40 +1,54 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Shared helpers for version-compat suites: GitHub raw fetch + AST symbol lookup with regex fallback."""
 
 from __future__ import annotations
 
 import ast
 import functools
+import http.client
 import os
 import re
+import time
 import urllib.error
 import urllib.request
 
 import pytest
 
+# IncompleteRead (a body cut short) is not an OSError, hence the HTTPException.
+NETWORK_ERRORS = (OSError, http.client.HTTPException)
+
+
+def read_url(request, timeout: float) -> bytes:
+    """Timeouts and unreachable hosts are not retried, so an outage costs one wait per file."""
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(request, timeout = timeout) as r:
+                return r.read()
+        except (http.client.HTTPException, ConnectionError, urllib.error.HTTPError) as e:
+            if attempt == 2 or (isinstance(e, urllib.error.HTTPError) and e.code < 500):
+                raise
+        time.sleep(attempt + 1)
+
 
 @functools.lru_cache(maxsize = None)
 def fetch_text(repo: str, ref: str, path: str) -> str | None:
-    """Fetch a file from GitHub raw. None on 404; skips on transient network errors."""
+    """None on 404; skips on transient network errors."""
     url = f"https://raw.githubusercontent.com/{repo}/{ref}/{path}"
     req = urllib.request.Request(url)
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
     if token:
         req.add_header("Authorization", f"Bearer {token}")
     try:
-        with urllib.request.urlopen(req, timeout = 15) as r:
-            return r.read().decode("utf-8", errors = "replace")
+        return read_url(req, 15).decode("utf-8", errors = "replace")
     except urllib.error.HTTPError as e:
         if e.code == 404:
             return None
         pytest.skip(f"GitHub fetch failed ({e.code}) for {url}")
-    except (urllib.error.URLError, TimeoutError) as e:
+    except NETWORK_ERRORS as e:
         pytest.skip(f"GitHub fetch failed ({e}) for {url}")
 
 
 def first_match(repo: str, ref: str, paths: list[str]) -> tuple[str, str] | None:
-    """Return (path, src) for the first existing candidate path, else None."""
     for p in paths:
         src = fetch_text(repo, ref, p)
         if src is not None:
@@ -124,7 +138,6 @@ def _re_function_params(src: str, name: str) -> tuple[str, ...] | None:
 
 
 def is_bound(src: str, name: str) -> bool:
-    """True if `name` is bound at module scope (def/class/assign/import-as)."""
     tree = _parse(src)
     if tree is None:
         return _re_is_bound(src, name)
@@ -136,7 +149,6 @@ def has_def(
     name: str,
     kind: str = "any",
 ) -> bool:
-    """`class name` / `def name` at any depth; with kind="any" also any module binding."""
     tree = _parse(src)
     if tree is None:
         return _re_has_def(src, name, kind)
@@ -160,7 +172,6 @@ def function_params(
     *,
     cls: str | None = None,
 ) -> tuple[str, ...] | None:
-    """Param names of the first `def name(...)`; scoped to `class cls:` if given. None if absent."""
     tree = _parse(src)
     if tree is None:
         if cls is not None:

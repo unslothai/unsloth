@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import os
@@ -55,13 +56,11 @@ _TOKENIZER_CONFIG_PATHS = ("tokenizer_config.json", "LLM/tokenizer_config.json")
 _JINJA_TEMPLATE_PATHS = ("chat_template.jinja", "LLM/chat_template.jinja")
 _PROCESSOR_TEMPLATE_PATHS = ("chat_template.json", "LLM/chat_template.json")
 
-# Cap sidecar reads so a hostile metadata file cannot exhaust memory; the extracted
-# template is still bounded by MAX_CHAT_TEMPLATE_BYTES downstream.
+# Caps sidecar reads so a hostile metadata file cannot exhaust memory.
 MAX_TEMPLATE_METADATA_BYTES = 4 * 1024 * 1024
 
 
 def _read_bounded_text(path: Path, limit: int) -> Optional[str]:
-    """Read at most `limit` bytes of UTF-8 text; None if larger or unreadable."""
     try:
         with path.open("rb") as f:
             data = f.read(limit + 1)
@@ -76,7 +75,7 @@ def _read_bounded_text(path: Path, limit: int) -> Optional[str]:
 
 
 def _leaf_inside_allowlist(path: Path, allow_roots: Optional[list[Path]]) -> bool:
-    # Blocks symlinked children escaping the validated directory; None means a trusted caller.
+    # Blocks symlinked children escaping the directory; None means a trusted caller.
     return allow_roots is None or _is_path_inside_allowlist(path, allow_roots)
 
 
@@ -84,7 +83,7 @@ def validate_chat_template(template: str) -> ValidateChatTemplateResponse:
     text = (template or "").strip()
     if not text:
         return ValidateChatTemplateResponse(valid = True, error = None)
-    # Jinja is optional (GGUF-only installs); must not crash startup.
+    # Jinja is optional (GGUF-only installs).
     try:
         from jinja2 import TemplateError
         from jinja2.ext import Extension
@@ -159,14 +158,12 @@ def _chat_template_from_jinja_file(
 
 
 def _chat_template_from_processor_payload(payload: object) -> Optional[str]:
-    # chat_template.json may be a bare string or a {name: template} map, not only tokenizer_config.
     if isinstance(payload, str):
         return payload if payload.strip() else None
     template = _chat_template_from_tokenizer_config(payload)  # type: ignore[arg-type]
     if template:
         return template
     if isinstance(payload, dict):
-        # Named-template map: prefer default, else the first non-empty entry, as tokenizer-config does.
         default = payload.get("default")
         if isinstance(default, str) and default.strip():
             return default
@@ -252,7 +249,7 @@ def _iter_ggufs(dir_path: Path) -> list[Path]:
 def _variant_matches(relative_path: str, needle: str) -> bool:
     from hub.utils.gguf import gguf_variant_family, gguf_variant_key
 
-    # Own key first: a bare quant label names every checkpoint at one quant and cannot pick.
+    # Own key first: a bare quant label cannot pick among checkpoints at one quant.
     if gguf_variant_key(relative_path).lower() == needle or relative_path.lower() == needle:
         return True
     # custom folders key a second same-quant build by its file family (#13926)
@@ -346,7 +343,6 @@ def read_default_chat_template(
                 logger.debug("Refused chat template read outside allowed folders: %s", name)
                 return None
             if name.lower().endswith(".gguf"):
-                # Prefer a sidecar next to the GGUF over its embedded template, matching tokenizer-first precedence.
                 sidecar = _chat_template_from_tokenizer_dir(target.parent, allow_roots)
                 if sidecar:
                     return sidecar
@@ -361,12 +357,12 @@ def read_default_chat_template(
 
     resolved = resolve_cached_repo_id_case(name)
 
-    # Walk locally, then authorize: the walk returns a raw template for a private repo without asking the Hub, so a denied caller goes there.
+    # The local walk returns a private repo's raw template unchecked, so authorize it afterwards.
     cached_template = None
     try:
         # Precedence is per-snapshot: a sidecar must not override a newer revision.
         for snapshot in iter_snapshots_preferring_whole(resolved, gguf_variant):
-            # Tool sandboxes can write the Hub cache: read nothing a link leads to outside the cache root.
+            # Tool sandboxes can write the Hub cache: follow no link outside the cache root.
             cache_root = snapshot.parent.parent.parent
             cached_template = _chat_template_from_dir(snapshot, gguf_variant, [cache_root])
             if cached_template:
@@ -378,16 +374,31 @@ def read_default_chat_template(
         return cached_template
 
     if hf_env_offline() and not cache_reads_authorized(hf_token, repo_id = resolved):
-        # Offline hf_hub_download serves the cache without checking the credential, so the fallback would return a template the walk refused.
+        # Offline, hf_hub_download serves the cache without checking the credential.
         return None
 
     try:
         from huggingface_hub import HfApi, hf_hub_download
 
         _api = HfApi(token = hf_token)
+        template_files = (
+            *_JINJA_TEMPLATE_PATHS,
+            *_TOKENIZER_CONFIG_PATHS,
+            *_PROCESSOR_TEMPLATE_PATHS,
+        )
+
+        @functools.cache
+        def _remote_sizes() -> dict:
+            # cache keeps no exception, so after a failed lookup the next file asks again.
+            return {
+                info.path: getattr(info, "size", None)
+                for info in _api.get_paths_info(
+                    resolved, list(template_files), repo_type = "model", token = hf_token
+                )
+            }
 
         def _this_file_is_cached(rel: str) -> bool:
-            """Check THIS file at this revision, not the repo dir: a weights-only snapshot must not pass. Errors fail closed."""
+            """Checks this file, not the repo dir; errors count as cached so the gate fails closed."""
             try:
                 from huggingface_hub import try_to_load_from_cache
 
@@ -402,29 +413,25 @@ def read_default_chat_template(
                 return True
 
         def _remote_worth_downloading(rel: str) -> bool:
-            # hf_hub_download returns the cached pointer for any failed head call, 403 included, so a successful metadata lookup proves nothing.
+            # hf_hub_download serves cache on any failed head call, even 403, so a good metadata lookup proves nothing.
             if cached_read_refused(
                 hf_token,
                 repo_id = resolved,
                 is_cached = lambda: _this_file_is_cached(rel),
             ):
                 return False
-            # Reuse the size lookup to skip absent or oversized files.
             try:
-                infos = _api.get_paths_info(resolved, [rel], repo_type = "model", token = hf_token)
+                remote = _remote_sizes()
             except Exception:
                 # Nothing cached to serve: let the Hub enforce its own access.
                 return True
-            matched = [info for info in infos if getattr(info, "path", None) == rel]
-            if not matched:
+            if rel not in remote:
                 return False
-            size = getattr(matched[0], "size", None)
+            size = remote[rel]
             return not (isinstance(size, int) and size > MAX_TEMPLATE_METADATA_BYTES)
 
         def _this_file_was_already_here(rel: str) -> bool:
-            """``_this_file_is_cached`` asks the same question and answers True when it cannot
-            tell, which is right for a gate and wrong here: not knowing must RECORD, since an
-            unrecorded credentialed fetch is what hands a private repo to a tokenless caller."""
+            """Errors must mean "not cached": an unrecorded token fetch exposes private repos to tokenless callers."""
             try:
                 from huggingface_hub import try_to_load_from_cache
                 return isinstance(
@@ -440,7 +447,7 @@ def read_default_chat_template(
             if not _remote_worth_downloading(rel):
                 return None
             try:
-                # Record only real fetches (a cached return proves nothing about the token); record around the call, not before.
+                # Record only real fetches, and record around the call, not before.
                 recording = (
                     recording_a_request_token_fetch(hf_token, resolved, "model")
                     if not _this_file_was_already_here(rel)
@@ -454,7 +461,7 @@ def read_default_chat_template(
                         token = hf_token,
                         cache_dir = cache_dir,
                     )
-                # The returned path can be an entry already in the cache, so it gets the same rule as the walk.
+                # The returned path may be an existing cache entry, so check its links too.
                 if not _leaf_inside_allowlist(Path(path), [Path(cache_dir)]):
                     return None
                 return _read_bounded_text(Path(path), MAX_TEMPLATE_METADATA_BYTES)
@@ -465,7 +472,6 @@ def read_default_chat_template(
             template = _download_text(rel)
             if not template or not template.strip():
                 continue
-            # Over-cap Jinja sidecar is dropped since it must fit the response cap; large JSON still extracts under the metadata cap.
             if len(template.encode("utf-8")) > MAX_CHAT_TEMPLATE_BYTES:
                 continue
             return template

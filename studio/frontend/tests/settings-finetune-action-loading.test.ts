@@ -7,7 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 const SRC = fileURLToPath(new URL("../src", import.meta.url));
 const DATA_TAB = path.join(SRC, "features/settings/tabs/import-export-tab.tsx");
@@ -28,7 +28,6 @@ async function* walk(dir: string): AsyncGenerator<string> {
   }
 }
 
-/** Static import/export specifiers; dynamic import() is a call and is not collected. */
 const staticSpecifiers = (file: string, text: string): string[] => {
   const parsed = ts.createSourceFile(
     file,
@@ -51,10 +50,11 @@ const staticSpecifiers = (file: string, text: string): string[] => {
 };
 
 test("no module statically imports the fine-tuning workflow", async () => {
-  // Parsed, not line-scanned: a multi-line import hides its specifier on the closing line.
+  // Parsed, because a multi-line import hides its specifier from a line scan.
   const offenders: string[] = [];
   for await (const file of walk(SRC)) {
     const text = await readFile(file, "utf8");
+    if (!RECIPE_MODULE.test(text)) continue;
     for (const specifier of staticSpecifiers(file, text)) {
       if (RECIPE_MODULE.test(specifier))
         offenders.push(`${path.relative(SRC, file)}: ${specifier}`);

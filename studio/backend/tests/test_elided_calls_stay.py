@@ -1,0 +1,209 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""A call shown with its arguments elided is still in the prompt: not archived, not counted as dropped."""
+
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import pytest
+
+from core.inference import llama_cpp, tools
+from core.inference.context_window import (
+    Shortened,
+    compact_completed_tool_arguments,
+    evicted_messages,
+)
+from core.rag import conversation_archive
+from state import tool_policy
+from test_llama_cpp_tool_loop import _done, _finish, _make_backend, _sse, _tool_call_sse
+from test_turn_record import loop
+
+_CODE = "# inspect the records\n" * 200
+
+
+def _exchange(call_id, code, result):
+    function = {"name": "python", "arguments": json.dumps({"code": code})}
+    return [
+        {
+            "role": "assistant",
+            "tool_calls": [{"id": call_id, "type": "function", "function": function}],
+        },
+        {"role": "tool", "name": "python", "tool_call_id": call_id, "content": result},
+    ]
+
+
+def _history(old = "old "):
+    return [
+        {"role": "user", "content": old * 900},
+        {"role": "assistant", "content": "old answer"},
+        {"role": "user", "content": "Inspect the source."},
+        *_exchange("one", _CODE, "Three records."),
+        {"role": "assistant", "content": "There are three."},
+        {"role": "user", "content": "List them."},
+    ]
+
+
+def test_an_elided_call_is_not_taken_for_dropped():
+    branch = _history()
+    shown, count = compact_completed_tool_arguments(branch)
+    assert count == 1 and shown[3] is not branch[3]
+    assert evicted_messages(branch, shown) == [] == evicted_messages(shown, branch)
+    # The two oldest left, the elided call did not.
+    boundary = llama_cpp._boundary_metadata(shown[2:], branch)
+    assert boundary["boundary_messages"] == 2
+    assert boundary["boundary_anchor"] == llama_cpp._anchor_text(branch[2])
+
+
+def test_the_notes_of_a_dropped_long_call_stand_for_no_message():
+    calls = [_exchange(f"n{n}", f"# step {n}\n{_CODE}", f"step {n} done") for n in range(6)]
+    record, prompts, resets = loop("Inspect the source.", calls)
+    notes = [message for prompt in prompts for message in prompt if record.owns(message)]
+    assert resets and notes and not any(isinstance(message, Shortened) for message in notes)
+
+
+def _count(messages, *_args, **_kwargs):
+    return 300 + sum(len(json.dumps(m)) // 4 for m in messages)
+
+
+def _loop(monkeypatch, streams, messages, window, result, **kwargs):
+    archived, payloads = [], []
+    monkeypatch.setattr(llama_cpp, "_can_reset_epoch", lambda *_a, **_k: True)
+    monkeypatch.setattr(llama_cpp, "_search_recall", lambda *_a, **_k: None)
+    answers = {"enabled": True, "can_archive": False, "reachable": True, "note_branch": None}
+    for name, answer in answers.items():
+        monkeypatch.setattr(conversation_archive, name, lambda *_a, answer = answer, **_k: answer)
+    monkeypatch.setattr(
+        conversation_archive,
+        "archive_turns",
+        lambda _id, gone, **_k: archived.append(list(gone)) or 1,
+    )
+    monkeypatch.setattr(tools, "execute_tool", lambda *_a, **_k: result)
+    backend = _make_backend(monkeypatch, streams, payloads)
+    backend._effective_context_length, backend._supports_tools = window, True
+    monkeypatch.setattr(backend, "count_chat_tokens", _count)
+    events = list(
+        backend.generate_chat_completion_with_tools(
+            messages = messages,
+            tools = [tools.PYTHON_TOOL],
+            context_overflow = "truncate_oldest",
+            thread_id = "t",
+            max_tool_iterations = 12,
+            **kwargs,
+        )
+    )
+    return archived, payloads, events
+
+
+def _code(messages):
+    calls = [c for m in messages for c in m.get("tool_calls") or ()]
+    return {c["id"]: json.loads(c["function"]["arguments"])["code"] for c in calls}
+
+
+def _round(*codes, thought = ""):
+    calls = [
+        _tool_call_sse("python", {"code": code}, call_id, index = index)
+        for index, (call_id, code) in enumerate(codes)
+    ]
+    thoughts = [_sse({"reasoning_content": thought})] if thought else []
+    return [*thoughts, *calls, _finish("tool_calls"), _done()]
+
+
+_ANSWER = [_sse({"content": "Done."}), _done()]
+# Leaves no room even without the older turns, so the older calls are elided.
+_LARGE = _round(("large", "# inspect the records\n" * 480))
+
+
+@pytest.mark.parametrize("policy", ["rolling", "checkpoint"])
+def test_a_call_elided_in_an_earlier_turn_keeps_its_place(monkeypatch, policy):
+    streams = [_LARGE, *(_round((f"new-{n}", f"print({n})")) for n in range(8)), _ANSWER]
+    archived, payloads, _ = _loop(
+        monkeypatch, streams, _history(), 4096, "record\n" * 250, context_policy = policy
+    )
+    assert any(len(_code(p["messages"]).get("one", _CODE)) < 200 for p in payloads), "never elided"
+    assert next(_code(gone)["one"] for gone in archived if "one" in _code(gone)) == _CODE
+
+
+def test_the_saved_boundary_does_not_count_an_elided_call(monkeypatch):
+    streams = [_LARGE, *(_round((f"new-{n}", f"print({n})")) for n in range(8)), _ANSWER]
+    history = _history()
+    _, payloads, events = _loop(
+        monkeypatch, streams, history, 4096, "record\n" * 100, context_policy = "rolling"
+    )
+    assert len(_code(payloads[-1]["messages"])["one"]) < 200, "never elided"
+    (cut,) = [
+        e for e in events if e.get("type") == "context_truncated" and "boundary_messages" in e
+    ]
+    # One more, and the next message drops the whole turn of that call, four messages that fit.
+    assert cut["boundary_messages"] == cut["dropped_messages"] == 2
+    assert cut["boundary_anchor"] == llama_cpp._anchor_text(history[2])
+
+
+@pytest.mark.parametrize("policy", ["rolling", "checkpoint"])
+@pytest.mark.parametrize("window", [4608, 5120, 6144])
+def test_every_call_of_a_batch_is_archived_whole(monkeypatch, window, policy):
+    batch = [(f"new-{n}", f"{_CODE}# {n}") for n in range(3)]
+    streams = [_round(*batch), *(_round((f"last-{n}", f"print({n})")) for n in range(5)), _ANSWER]
+    archived, payloads, _ = _loop(
+        monkeypatch,
+        streams,
+        [{"role": "user", "content": "Extract all."}],
+        window,
+        "Records.\n" * 250,
+        context_policy = policy,
+    )
+    assert len(_code(payloads[1]["messages"])["new-0"]) < 200, "never elided"
+    saved = {}
+    for gone in archived:
+        for call_id, code in _code(gone).items():
+            saved.setdefault(call_id, code)
+    assert {call_id: saved.get(call_id) for call_id, _ in batch} == dict(batch)
+
+
+def test_a_batch_after_a_long_thought_is_archived_whole_and_once(monkeypatch):
+    thought = " ".join(f"step{n}" for n in range(1000))
+    batch = [(f"new-{n}", f"print({n})") for n in range(3)]
+    streams = [
+        _round(*batch, thought = thought),
+        *(_round((f"last-{n}", f"print({n})")) for n in range(5)),
+        _ANSWER,
+    ]
+    archived, payloads, _ = _loop(
+        monkeypatch,
+        streams,
+        [{"role": "user", "content": "Extract all."}],
+        4608,
+        "Records.\n" * 250,
+        context_policy = "checkpoint",
+    )
+    (shown,) = [m for m in payloads[1]["messages"] if m.get("tool_calls")]
+    assert len(shown.get("reasoning_content") or "") < 700, "never cut"
+    assert [call["id"] for call in shown["tool_calls"]] == [call_id for call_id, _ in batch]
+    whole = [m for gone in archived for m in gone if m.get("reasoning_content") == thought]
+    assert whole, "archived as cut"
+    assert [call["id"] for call in whole[0]["tool_calls"]] == [call_id for call_id, _ in batch]
+
+
+def test_the_notes_after_a_reset_show_a_declined_long_call_in_short(monkeypatch):
+    verdicts = iter(["allow", "allow", "deny"])
+    monkeypatch.setattr(tool_policy, "needs_tool_confirmation", lambda **_k: True)
+    monkeypatch.setattr(llama_cpp, "wait_tool_decision", lambda *_a, **_k: next(verdicts, "allow"))
+    streams = [_round((f"new-{n}", _CODE if n == 2 else f"print({n})")) for n in range(6)]
+    _, payloads, _ = _loop(
+        monkeypatch,
+        [*streams, _ANSWER],
+        [{"role": "user", "content": "Extract all."}],
+        4096,
+        "record 17 of the set\n" * 102,
+        context_policy = "checkpoint",
+        confirm_tool_calls = True,
+        session_id = "s",
+    )
+    sent = payloads[-1]["messages"]
+    code = _code(sent)
+    assert "new-0" not in code, "never reset"
+    assert "refused before it ran" in code["new-2"] and _CODE not in code["new-2"]
+    assert any("did not run" in str(m.get("content")) for m in sent if m["role"] == "tool")

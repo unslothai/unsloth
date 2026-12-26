@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Lifts code out of install.ps1 and setup.ps1 for pwsh tests, which cannot import each other."""
-
 from __future__ import annotations
 
 import pathlib
@@ -40,7 +38,6 @@ CORP_INDEX = "https://pypi.corp.test/simple"
 
 
 def _script(*lines: str) -> str:
-    """The lines of a PowerShell snippet, joined the way pwsh -Command wants them."""
     return "\n".join(lines)
 
 
@@ -49,7 +46,7 @@ def _ps(
     timeout = 120,
     **kwargs,
 ):
-    """Use run_pwsh, not subprocess.run: xdist workers would share one PowerShell startup cache and crash"""
+    """run_pwsh avoids crashes from xdist workers sharing a PowerShell startup cache."""
     return run_pwsh(
         [PWSH, "-NoProfile", "-NonInteractive", "-Command", script],
         capture_output = True,
@@ -64,25 +61,21 @@ def _ps_ok(
     timeout = 120,
     **kwargs,
 ):
-    """Same, but fail the test with PowerShell's own stderr when it does not exit 0."""
     done = _ps(script, timeout = timeout, **kwargs)
     assert done.returncode == 0, done.stderr
     return done
 
 
 def _ps_last(script, **kwargs) -> str:
-    """Asserts success and returns the last output line: a PowerShell prelude can print before the
-    answer."""
+    """A PowerShell prelude can print before the answer."""
     return _ps_ok(script, **kwargs).stdout.strip().splitlines()[-1]
 
 
 def _ps_kv(script, **kwargs) -> dict:
-    """A snippet whose Write-Outputs are NAME=value lines, read back as a dict."""
     return dict(l.split("=", 1) for l in _ps_ok(script, **kwargs).stdout.splitlines() if "=" in l)
 
 
 def _function_source(text: str, name: str) -> str:
-    """Extract a PowerShell function by matching balanced braces."""
     match = re.search(rf"(?im)^[ \t]*function[ \t]+{re.escape(name)}\b", text)
     assert match, f"{name} is not defined in setup.ps1"
     start = text.index("{", match.start())
@@ -98,18 +91,16 @@ def _function_source(text: str, name: str) -> str:
 
 
 def functions(text: str, *names: str) -> str:
-    """PowerShell does not hoist, so a body's helper functions are lifted along with it."""
     return "\n".join(_function_source(text, name) for name in names)
 
 
 def _ps_function(path: pathlib.Path, name: str) -> str:
-    """A function body by SCRIPT PATH, for the tests that parametrize over the two files."""
     src = {INSTALL_PS1: INSTALL_SRC, SETUP_PS1: SETUP_SRC}.get(path)
     return _function_source(src if src is not None else path.read_text(encoding = "utf-8"), name)
 
 
 def _ps_copies(name: str) -> tuple:
-    """install.ps1 and setup.ps1 cannot dot-source each other, so each keeps a copy that is pinned equal."""
+    """install.ps1 and setup.ps1 cannot dot-source each other, so their copies are pinned equal."""
 
     def normalized(source: str) -> str:
         lines = [
@@ -130,7 +121,6 @@ def slice_between(
     *,
     include_end = False,
 ) -> str:
-    """Slices the live script, so a copy in the test cannot keep passing after the original changes."""
     start = src.index(start_marker)
     end = src.index(end_marker, start)
     return src[start : end + len(end_marker)] if include_end else src[start:end]
@@ -140,7 +130,6 @@ SUBSTEP_NOOP = "function substep { param($m, $c) }"
 
 
 def substep_collector(var: str = "Messages") -> str:
-    """substep, collected into $script:<var> so a test can assert on what was said."""
     return _script(
         f"$script:{var} = @()",
         f"function substep {{ param($m, $c) $script:{var} += $m }}",
@@ -158,7 +147,6 @@ JOIN_URL_RETURNS_PATH = "function Join-UrlPath { param($Base, $Path) return $Pat
 
 
 def invoke_restmethod(body: str) -> str:
-    """Invoke-RestMethod serving one synthetic PEP 503 page, so the probes are offline."""
     return (
         "function Invoke-RestMethod { param([Parameter(ValueFromRemainingArguments=$true)]$a) "
         f"return @'\n{body}\n'@ }}"
@@ -194,7 +182,6 @@ UV_ONLY_INDEX_ENV = (
 
 
 def clear_env(names) -> str:
-    """Remove every one of `names` from the environment the lifted block will read."""
     listed = ",".join(f"'{name}'" for name in names)
     return f'foreach ($n in {listed}) {{ Remove-Item "Env:$n" -ErrorAction SilentlyContinue }}'
 
@@ -206,6 +193,13 @@ MARKER_FUNCS = functions(
     "Test-WoaPersistableIndex",
     "Save-WoaTorchIndexMarker",
     "Get-WoaTorchIndexMarker",
+)
+
+# Lifted, not copied: without it the probe runs uncapped.
+TORCH_CEILING = next(
+    line.strip()
+    for line in INSTALL_SRC.splitlines()
+    if line.strip().startswith("$script:WoaTorchCeiling =")
 )
 
 PYARROW_FLOOR = '$script:WoaPyarrowFloor = "21.0.0"'
@@ -228,7 +222,6 @@ def pyarrow_source_script(
     preamble: tuple = (),
     tail: tuple = ("Write-Output ('[' + (Get-WoaPyarrowSource -PythonMinor '3.13') + ']')",),
 ) -> str:
-    """Get-WoaPyarrowSource with network stubbed; wheelhouse is a PowerShell expression."""
     return _script(
         SUBSTEP_NOOP,
         JOIN_URL_RETURNS_BASE,
@@ -251,9 +244,9 @@ def native_probe_script(
     lifts: tuple = (),
     outputs: tuple = (),
 ) -> str:
-    """Stubbed-host run of Initialize-WoaNativeCudaTorch; outputs are read back between NATIVE and MSG."""
     return _script(
         "$SkipTorch = $false",
+        TORCH_CEILING,
         substep_collector(),
         "function Get-HostMachineArch { 'arm64' }",
         "function Get-WoaAbiTag { param($PythonMinor, $FreeThreaded) 'cp313' }",

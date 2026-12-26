@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Metal VAE direct conv is the default on Apple Silicon for the families whose VAE was measured there (the FLUX.2 VAE,
-the FLUX.1 ``ae`` and the Qwen-Image-2.1 VAE), in every speed mode. ``UNSLOTH_SD_CPP_METAL_VAE_CONV_DIRECT=0`` turns it
-off. CUDA, Vulkan, ROCm, CPU, Intel Macs, macOS VMs and every other family keep their argv."""
+"""Metal VAE direct conv is on by default on Apple Silicon for the measured VAE families."""
 
 from __future__ import annotations
 
@@ -31,11 +29,10 @@ _HELP = (
     "  --diffusion-conv-direct   deprecated; use --conv-direct auto,diffusion=on,controlnet=on\n"
     "  --conv-direct             on|off|auto or diffusion/vae/controlnet assignments (default: auto)\n"
 )
-GEMM_TAG = "master-982-0518b34-ub8ee94c"
+GEMM_TAG = "master-982-0518b34-u9a9d80d"
 SCALAR_TAG = "master-982-0518b34-u27b9ddc"
 _ENV = "UNSLOTH_SD_CPP_METAL_VAE_CONV_DIRECT"
 _VAE_ON = ["--conv-direct", "off,vae=on"]
-# The two VAE files the default covers: FLUX.2 (measured on an M5 Max) and FLUX.1 ``ae`` (Z-Image, FLUX.1, Kontext).
 _MEASURED_VAES = {
     ("black-forest-labs/FLUX.2-dev", "vae/diffusion_pytorch_model.safetensors"),
     ("black-forest-labs/FLUX.1-schnell", "ae.safetensors"),
@@ -122,7 +119,6 @@ def test_metal_default_speed_off_gets_vae_direct_conv(tmp_path, monkeypatch, spe
         native_speed_flags(speed, ["--clip-on-cpu"], None, binary, metal_vae_conv_direct = True)
         == _VAE_ON
     )
-    # A family outside the measured VAEs keeps the old argv (no conv flag at all).
     assert native_speed_flags(speed, [], "metal", binary) == []
     server = _server_cmd(_binary(tmp_path, GEMM_TAG, "sd-server"), "metal", speed, True)
     assert _pair(server, "--conv-direct") == "off,vae=on" and server.count("--conv-direct") == 1
@@ -256,7 +252,6 @@ def test_families_on_the_default_share_a_measured_vae():
 def test_backend_start_kwargs_follow_the_family(monkeypatch):
     from core.inference.sd_cpp_backend import _family_start_kwargs
 
-    # Off macOS the kwargs stay exactly as before.
     for repo in ("unsloth/FLUX.2-klein-4B-GGUF", "unsloth/Z-Image-Turbo-GGUF"):
         assert _family_start_kwargs(detect_family(repo)) == {}
     monkeypatch.setattr("sys.platform", "darwin")

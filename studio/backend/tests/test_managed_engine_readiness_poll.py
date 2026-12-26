@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The vLLM / SGLang readiness poll scans port ownership only once something accepts on the port."""
-
 import os
 import socket
 import sys
@@ -28,9 +26,9 @@ def _engine(
     status = 200,
     limit = 1.5,
 ):
-    """Engine whose child never binds. ``owned``: None = real ownership check, else successive answers."""
+    """owned: None uses the real ownership check, else it gives successive answers."""
     events, errors, holder = [], [], []
-    # vLLM / SGLang write a per-attempt log under the Studio home; keep it out of the real one.
+    # Keep the per-attempt engine log out of the real Studio home.
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
     monkeypatch.setattr(managed_engine, "engine_lease", lambda _: nullcontext())
     monkeypatch.setattr(
@@ -45,9 +43,7 @@ def _engine(
             server.bind(("127.0.0.1", args[-1]))
             server.listen()
             holder.append(server)
-        # Ends when stop() closes its stdin, like the WSL guest runner. The real
-        # _wsl_command always hands back the wsl.exe environment as a dict, which
-        # _start_once extends in place (WSL_UTF8 when it captures engine logs).
+        # _start_once extends the env dict in place; the child exits when stop() closes its stdin.
         return [sys.executable, "-c", "import sys; sys.stdin.read()"], dict(os.environ)
 
     monkeypatch.setattr(engine, "_wsl_command", launch)
@@ -151,7 +147,6 @@ def test_a_listener_not_owned_by_our_child_is_still_refused(monkeypatch, tmp_pat
 
 @pytest.mark.parametrize("windows,ready", [(True, True), (False, False)])
 def test_windows_unnamed_owner_rule_is_unchanged(monkeypatch, tmp_path, windows, ready):
-    """A listener whose owner psutil cannot name: Windows still probes it, Linux/macOS still refuse."""
     import psutil
 
     monkeypatch.setattr(llama_cpp, "_socket_owner_is_always_named", lambda: windows)
@@ -176,7 +171,7 @@ def test_windows_unnamed_owner_rule_is_unchanged(monkeypatch, tmp_path, windows,
 
 
 def test_port_accepts_refuses_a_bound_socket_that_is_not_listening_yet():
-    # vLLM's create_server_socket binds before the model load and listens only after it.
+    # vLLM binds before the model load and listens only after it.
     with socket.socket() as reserved:
         reserved.bind(("127.0.0.1", 0))
         port = reserved.getsockname()[1]

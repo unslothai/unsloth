@@ -8,6 +8,11 @@ import { useMaterialStore } from "@/features/chat-background/material";
 // eslint-disable-next-line no-restricted-imports
 import { startChatBackgroundSync } from "@/features/chat-background/sync";
 // eslint-disable-next-line no-restricted-imports
+import {
+  CHARACTER_PREFERENCE_DEFAULTS,
+  useCharacterPreferences,
+} from "@/features/characters/preferences-store";
+// eslint-disable-next-line no-restricted-imports
 import { useChatPreferencesStore } from "@/features/chat/stores/chat-preferences-store";
 // eslint-disable-next-line no-restricted-imports
 import { useGlobalSystemPromptStore } from "@/features/chat/stores/global-system-prompt-store";
@@ -73,16 +78,19 @@ export function prefsFromRemote(remote: Prefs, defaults: Prefs): Prefs {
 }
 
 const LOCAL_BROWSER_PREFS = new Set(["chatSide", "dockWidth"]);
-// The notification needs this browser's permission; the files panel is layout state.
 const LOCAL_CHAT_PREFS = new Set(["notifyWhenReplyFinishes", "filesPanelCollapsed"]);
-// Whether native vibrancy worked and whether this route is in scope belong to this window.
 const LOCAL_MATERIAL = new Set(["nativeFailed", "here"]);
+// Only exampleDialogue syncs: scheduled runs read it on the server.
+const LOCAL_CHARACTER_PREFS = new Set(
+  Object.keys(CHARACTER_PREFERENCE_DEFAULTS).filter((key) => key !== "exampleDialogue"),
+);
 
 type Section = {
   field: keyof ClientPreferencesChanges;
   fallback: unknown;
   read: () => unknown;
   apply: (remote: unknown) => void;
+  afterLoad?: (remote: unknown) => void;
   subscribe: (listener: () => void) => () => void;
 };
 
@@ -100,6 +108,7 @@ function storeSection<S extends object>(
   field: Section["field"],
   store: PersistedStore<S>,
   skip?: ReadonlySet<string>,
+  afterLoad?: Section["afterLoad"],
 ): Section {
   const fallback = prefsOf(store.getInitialState(), skip);
   return {
@@ -107,7 +116,7 @@ function storeSection<S extends object>(
     fallback,
     read: () => prefsOf(store.getState(), skip),
     apply: (remote) => {
-      // merge() resets absent fields to defaults; a field the record lacks keeps this browser's value.
+      // merge() resets absent fields, so fill those from this browser's values.
       const saved = {
         ...prefsOf(store.getState(), skip),
         ...prefsFromRemote(remote as Prefs, fallback),
@@ -116,6 +125,7 @@ function storeSection<S extends object>(
         store.persist.getOptions().merge?.(saved, store.getState()) ?? saved;
       store.setState(prefsOf(next, skip) as Partial<S>);
     },
+    afterLoad,
     subscribe: store.subscribe,
   };
 }
@@ -132,7 +142,9 @@ function sections(): Record<keyof Pending, Section> {
     },
     browser: storeSection("browser", useBrowserPrefsStore, LOCAL_BROWSER_PREFS),
     chat: storeSection("chat", useChatPreferencesStore, LOCAL_CHAT_PREFS),
-    plusMenu: storeSection("plusMenu", usePlusMenuPrefsStore),
+    plusMenu: storeSection("plusMenu", usePlusMenuPrefsStore, undefined, (remote) =>
+      usePlusMenuPrefsStore.getState().upgradeSyncedLayout(remote),
+    ),
     material: storeSection("material", useMaterialStore, LOCAL_MATERIAL),
     timeFormat: {
       field: "timeFormat",
@@ -152,6 +164,7 @@ function sections(): Record<keyof Pending, Section> {
       "globalSystemPrompt",
       useGlobalSystemPromptStore,
     ),
+    characters: storeSection("characters", useCharacterPreferences, LOCAL_CHARACTER_PREFS),
   };
 }
 
@@ -167,7 +180,6 @@ function changedFields(prev: unknown, next: unknown): PendingFields {
   );
 }
 
-// With Glass on, style always equals material, so the two are sent and kept together.
 function withStyle(fields: PendingFields, next: unknown): PendingFields {
   return fields !== true &&
     fields.includes("material") &&
@@ -191,13 +203,14 @@ export function startClientPreferencesSync(): () => void {
   const touched = readPending();
   let edits = 0;
   const touch = (section: keyof Pending, fields: PendingFields = true) => {
+    // A menu record without its layout stamp is reset on the next load.
+    if (section === "plusMenu") fields = addPending(fields, ["layout"]);
     touched[section] = addPending(touched[section], fields);
     edits++;
     markPending([section], fields);
   };
 
   const account = localStorage.getItem(BROWSER_ACCOUNT_KEY);
-  // Another tab's switch clears these keys and a queued request outlives this one's: neither is this account's.
   const switched = () => accountTransitionPending() || !sameBrowserAccount(account);
 
   let saving: Promise<void> = Promise.resolve();
@@ -236,7 +249,6 @@ export function startClientPreferencesSync(): () => void {
     last[section] = all[section].read();
     return all[section].subscribe(() => {
       const next = all[section].read();
-      // A reset or theme still sends its fields when this window already had those values.
       const forced = forcedFields(section);
       if (applying || (!forced && same(next, last[section]))) return;
       if (switched()) return;
@@ -254,7 +266,6 @@ export function startClientPreferencesSync(): () => void {
       if (cancelled || switched()) return;
       loaded = true;
       applying = true;
-      // Another window of this account may have marked fields since this one started.
       const shared = readPending();
       for (const section of PENDING_SECTIONS) {
         const value = remote[all[section].field];
@@ -275,16 +286,18 @@ export function startClientPreferencesSync(): () => void {
       applying = false;
       for (const section of PENDING_SECTIONS) {
         const value = remote[all[section].field];
+        if (value != null && touched[section] !== true) all[section].afterLoad?.(value);
+      }
+      for (const section of PENDING_SECTIONS) {
+        const value = remote[all[section].field];
         const local = last[section];
         const fallback = all[section].fallback;
         if (value == null) {
           if (!same(local, fallback)) touch(section);
         } else if (isPrefs(value) && isPrefs(local) && isPrefs(fallback)) {
-          // A choice the record lacks is sent once; a later edit sends only its own field.
           const missing = Object.keys(local).filter(
             (key) => value[key] == null && !same(local[key], fallback[key]),
           );
-          // The record never holds a Glass style without its material.
           if (
             section === "material" &&
             missing.includes("style") &&

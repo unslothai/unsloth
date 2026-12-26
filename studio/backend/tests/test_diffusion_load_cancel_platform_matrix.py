@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Load cancel across OS and device axes, simulated on one host; proves logic, not real hardware."""
-
 import importlib.util
 import sys
 import threading
@@ -12,11 +10,13 @@ import pytest
 
 from core.inference.diffusion import DiffusionBackend
 
-# Loaded by path because the test directory is not a package.
 _SIBLING = "test_diffusion_backend"
 if _SIBLING in sys.modules:
     _backend_tests = sys.modules[_SIBLING]
 else:
+    # The sibling imports its helpers top-level when not loaded as a package module.
+    if str(Path(__file__).parent) not in sys.path:
+        sys.path.insert(0, str(Path(__file__).parent))
     _spec = importlib.util.spec_from_file_location(
         _SIBLING, Path(__file__).with_name(f"{_SIBLING}.py")
     )
@@ -26,25 +26,23 @@ else:
 
 fake_runtime = _backend_tests.fake_runtime
 
-# (sys.platform, platform.system(), platform.release() marker)
 OS_CELLS = {
     "windows": ("win32", "Windows", "10.0.22631"),
     "linux": ("linux", "Linux", "6.8.0-45-generic"),
-    # WSL is indistinguishable from Linux except for this release marker.
+    # WSL differs from Linux only by this release marker.
     "wsl": ("linux", "Linux", "5.15.153.1-microsoft-standard-WSL2"),
     "macos": ("darwin", "Darwin", "24.1.0"),
 }
 
-# (device string handed to the loader, dtype attribute name on the fake torch)
 VENDOR_CELLS = {
     "nvidia": ("cuda:0", "bfloat16"),
-    "amd": ("cuda:0", "float16"),  # ROCm reports through the CUDA device string
+    "amd": ("cuda:0", "float16"),
     "xpu": ("xpu:0", "bfloat16"),
     "mps": ("mps", "float16"),
     "cpu": ("cpu", "float32"),
 }
 
-# Only reachable cells: no CUDA/ROCm/XPU on macOS, no Metal anywhere else.
+# Only reachable cells: no CUDA/ROCm/XPU on macOS, no Metal elsewhere.
 CELLS = [
     (os_key, vendor)
     for os_key in OS_CELLS
@@ -55,7 +53,6 @@ CELLS = [
 
 @pytest.fixture
 def cell(request, monkeypatch, fake_runtime):  # noqa: F811
-    """Place the process in one [OS, vendor] cell and hand back a backend pinned to it."""
     import platform as platform_mod
     import sys
 
@@ -84,7 +81,6 @@ def test_an_eject_cancels_the_load_that_was_already_in_flight(cell, tmp_path):
     (tmp_path / "model.gguf").write_bytes(b"weights")
     token = backend._load_token
     backend.unload()
-    # The eject bumped the epoch the worker carries, so the worker is cancelled.
     with pytest.raises(RuntimeError, match = "cancelled"):
         backend.load_pipeline(
             str(tmp_path),
@@ -105,7 +101,6 @@ def test_a_load_arriving_during_an_eject_queues_and_then_runs(cell, tmp_path, mo
     monkeypatch.setattr(backend, "_run_load", lambda **kwargs: dispatched.set())
 
     def hold_pipeline_lock():
-        # Stands in for the multi-minute constructor or denoise the eject must wait for.
         with backend._lock:
             held.set()
             release.wait(10)

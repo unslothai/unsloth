@@ -11,12 +11,12 @@ const VRAM_BUDGET_LOCK_EVENT = "unsloth-vram-budget-lock";
 
 export type VramBudgetSettings = {
   fraction: number;
-  /** False when inherited from UNSLOTH_VRAM_FRACTION or the default. */
   isStored: boolean;
   defaultFraction: number;
   minFraction: number;
   maxFraction: number;
   reloadRequired: boolean;
+  moeReserveMib: number | null;
 };
 
 type ApiVramBudgetSettings = {
@@ -31,14 +31,14 @@ type ApiVramBudgetSettings = {
   max_fraction: number;
   // biome-ignore lint/style/useNamingConvention: API schema
   reload_required: boolean;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  moe_reserve_mib?: number | null;
 };
 
 let inFlightVramBudget: Promise<VramBudgetSettings> | null = null;
 
-// Held here because the row unmounts on Run and on the Advanced toggle.
 let stagedVramBudgetFraction: number | null = null;
 
-// Tells a re-staged failed retry apart from a newer edit.
 let stagedVramBudgetSequence = 0;
 let retryVramBudgetSequence = -1;
 
@@ -51,30 +51,25 @@ export function hasStagedVramBudgetSave() {
   return stagedVramBudgetFraction !== null;
 }
 
-/** Drop a re-staged retry before a load, or teardown would flush it and race the load. */
 export function dropVramBudgetRetry() {
   if (stagedVramBudgetSequence === retryVramBudgetSequence) {
     stagedVramBudgetFraction = null;
   }
 }
 
-/** Null when nothing is staged, so callers keep their synchronous path. */
 export function flushVramBudgetSave(): Promise<VramBudgetSettings> | null {
   const fraction = stagedVramBudgetFraction;
   stagedVramBudgetFraction = null;
   return fraction === null ? null : updateVramBudgetSettings(fraction);
 }
 
-/** A staged fraction or a debounced PUT still in flight; the chain swallows rejections. */
 export function settleVramBudgetSave(): Promise<unknown> | null {
-  // The newest write, not the swallowing chain; writes settle in order, so it covers all of them.
   return (
     flushVramBudgetSave() ??
     (vramBudgetWritesOpen > 0 ? vramBudgetNewestWrite : null)
   );
 }
 
-// Locks the control while a load waits on the budget, so an edit cannot race the load request.
 let vramBudgetLocked = false;
 
 export function setVramBudgetLocked(locked: boolean) {
@@ -114,10 +109,10 @@ function fromApi(settings: ApiVramBudgetSettings): VramBudgetSettings {
     minFraction: settings.min_fraction,
     maxFraction: settings.max_fraction,
     reloadRequired: settings.reload_required,
+    moeReserveMib: settings.moe_reserve_mib ?? null,
   };
 }
 
-// No cache: reloadRequired goes stale on any load or swap.
 function publishVramBudget(settings: VramBudgetSettings) {
   window.dispatchEvent(
     new CustomEvent(VRAM_BUDGET_EVENT, { detail: settings }),
@@ -136,24 +131,19 @@ async function fetchVramBudgetSettings(): Promise<VramBudgetSettings> {
   return fromApi(await res.json());
 }
 
-/** Always refetches with shared concurrent calls; null when the endpoint is absent. */
 export async function loadVramBudgetSettings(
   options: { force?: boolean; rethrow?: boolean } = {},
 ): Promise<VramBudgetSettings | null> {
-  // Read behind open writes, or a remount could GET the old fraction before the PUT commits.
   const pendingWrites =
     vramBudgetWritesOpen > 0 ? vramBudgetWriteChain : Promise.resolve();
-  // A save issued while this GET is in the air can publish first; this answer must not repaint it.
   const generationAtRead = vramBudgetWriteGeneration;
   if (options.force) {
-    // A read started before a load finished describes the replaced child, so do not share it.
     inFlightVramBudget = null;
   }
   if (!inFlightVramBudget) {
     const read: Promise<VramBudgetSettings> = pendingWrites
       .then(fetchVramBudgetSettings)
       .then((settings) => {
-        // Refuse a displaced or overtaken answer; the caller applies the return value by hand.
         if (
           inFlightVramBudget !== read ||
           generationAtRead !== vramBudgetWriteGeneration
@@ -163,7 +153,6 @@ export async function loadVramBudgetSettings(
         return publishVramBudget(settings);
       })
       .finally(() => {
-        // Identity-checked so a forced read's handle is not dropped.
         if (inFlightVramBudget === read) {
           inFlightVramBudget = null;
         }
@@ -173,7 +162,6 @@ export async function loadVramBudgetSettings(
   try {
     return await inFlightVramBudget;
   } catch (error) {
-    // Null means "no usable answer"; `rethrow` is for the caller deciding whether to skip a save.
     if (options.rethrow) {
       throw error;
     }
@@ -197,13 +185,11 @@ async function putVramBudget(
   return fromApi(await res.json());
 }
 
-// Chain writes and let only the newest generation publish, so an older edit cannot win.
 let vramBudgetWriteChain: Promise<unknown> = Promise.resolve();
 let vramBudgetNewestWrite: Promise<unknown> = Promise.resolve();
 let vramBudgetWriteGeneration = 0;
 let vramBudgetWritesOpen = 0;
 
-/** `null` clears the stored budget so the env var or the default applies. */
 export function updateVramBudgetSettings(
   fraction: number | null,
 ): Promise<VramBudgetSettings> {
@@ -218,7 +204,6 @@ export function updateVramBudgetSettings(
     .finally(() => {
       vramBudgetWritesOpen -= 1;
     });
-  // The chain must survive a rejection, or one failed save strands all later ones.
   vramBudgetWriteChain = write.catch(() => undefined);
   vramBudgetNewestWrite = write;
   return write.then(

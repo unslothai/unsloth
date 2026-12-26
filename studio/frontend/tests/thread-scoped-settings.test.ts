@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// PATCH /api/chat/threads/{id} is extra="forbid" with range limits; pin what may be sent.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -17,10 +15,10 @@ import {
 test("a full snapshot survives the round trip", () => {
   const settings = sanitizeThreadScopedSettings({
     reasoningEnabled: true,
+    codexFastMode: true,
     reasoningEffort: "high",
     toolsEnabled: true,
     codeToolsEnabled: false,
-    imageToolsEnabled: false,
     webFetchToolsEnabled: true,
     deepResearchEnabled: false,
     mcpEnabledForChat: false,
@@ -35,10 +33,10 @@ test("a full snapshot survives the round trip", () => {
 
   assert.deepEqual(settings, {
     reasoningEnabled: true,
+    codexFastMode: true,
     reasoningEffort: "high",
     toolsEnabled: true,
     codeToolsEnabled: false,
-    imageToolsEnabled: false,
     webFetchToolsEnabled: true,
     deepResearchEnabled: false,
     mcpEnabledForChat: false,
@@ -53,7 +51,7 @@ test("a full snapshot survives the round trip", () => {
 });
 
 test("full access is dropped rather than stored on the thread", () => {
-  // It disables the sandbox, so it is re-accepted through the warning dialog each session.
+  // Full access disables the sandbox, so it is re-accepted each session.
   assert.deepEqual(
     sanitizeThreadScopedSettings({ permissionMode: "full" }),
     {},
@@ -97,7 +95,6 @@ test("settings that describe the installation stay out of the snapshot", () => {
     sanitizeThreadScopedSettings({
       gpuMemoryMode: "manual",
       showCanvasMenuItem: true,
-      // Canvas mode is gone; a chat saved with it on restores without it.
       artifactsEnabled: true,
       ragOcrScanned: true,
     }),
@@ -181,7 +178,7 @@ test("a sampling value outside the slider range is dropped", () => {
   );
 });
 
-// -1 disables top-k and many defaults resolve to it, so it must be kept.
+// -1 disables top-k and must be kept.
 test("the disabled top-k value is kept, and it is the floor", () => {
   assert.deepEqual(sanitizeThreadScopedSettings({ topK: -1 }), { topK: -1 });
   assert.deepEqual(sanitizeThreadScopedSettings({ topK: -2 }), {});
@@ -197,7 +194,6 @@ test("a non-string prompt is dropped rather than coerced", () => {
   });
 });
 
-// Context belongs to the loaded model, not the conversation.
 test("the context and the model are not per-chat", () => {
   for (const key of ["maxSeqLength", "maxTokens", "checkpoint"]) {
     assert.equal(isThreadScopedSettingKey(key), false, key);
@@ -206,4 +202,22 @@ test("the context and the model are not per-chat", () => {
     sanitizeThreadScopedSettings({ maxTokens: 4096, checkpoint: "some/model" }),
     {},
   );
+});
+
+test("a chat keeps explicit connector selections, including an empty selection", () => {
+  for (const ids of [[], ["one", "two"]]) {
+    const saved = { mcpChatServerIds: ids };
+    assert.deepEqual(sanitizeThreadScopedSettings(saved), saved);
+  }
+  assert.deepEqual(sanitizeThreadScopedSettings({ mcpChatServerIds: false }), {});
+});
+
+test("oversized saved app lists and image turns respect the inference scope limit", async () => {
+  const { boundedMcpServerIds } = await import("../src/features/chat/utils/thread-scoped-settings.ts");
+  const apps = Array.from({ length: 64 }, (_, i) => String(i));
+  const oversized = ["x".repeat(257), apps[0], ...apps, "image"];
+  assert.deepEqual(sanitizeThreadScopedSettings({ mcpChatServerIds: oversized }).mcpChatServerIds, apps);
+  assert.deepEqual(boundedMcpServerIds(oversized, "image"), [...apps.slice(0, 63), "image"]);
+  assert.deepEqual(boundedMcpServerIds([...apps, "other"], "excluded"), apps);
+  assert.deepEqual(boundedMcpServerIds([], "excluded"), []);
 });

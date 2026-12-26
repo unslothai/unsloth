@@ -121,54 +121,57 @@ def unload_loaded_model(token: str) -> None:
         api("/api/inference/unload", {"model_path": loaded}, token = token)
 
 
-def open_dialog(page):
-    page.get_by_role("button", name = "MCP servers").click()
+def open_apps_page(page):
+    page.get_by_role("button", name = "MCP servers", exact = True).click()
     page.get_by_role("menuitem", name = "Manage MCP servers").press("Enter")
-    dialog = page.get_by_role("dialog", name = "MCP Servers")
-    expect(dialog).to_be_visible()
-    return dialog
+    expect(page.locator("[data-connectors-page]")).to_be_visible(timeout = 15_000)
 
 
-def row_for(dialog, name: str):
-    row = dialog.locator("li").filter(has_text = name)
-    expect(row).to_have_count(1)
-    return row
+def close_settings(page) -> None:
+    page.keyboard.press("Escape")
+    expect(page.locator("[data-settings-dialog]")).to_have_count(0)
 
 
-def fill_arguments(dialog, arguments: list[str]) -> None:
-    for index, argument in enumerate(arguments, start = 1):
-        dialog.get_by_role("button", name = "Add argument").click()
-        dialog.get_by_role("textbox", name = f"Argument {index}", exact = True).fill(argument)
+def row_for(page, name: str):
+    return page.locator("[data-connector-server]").filter(has_text = name)
 
 
-def fill_environment(dialog, values: dict[str, str]) -> None:
-    for key, value in values.items():
-        dialog.get_by_role("button", name = "Add variable").click()
-        keys = dialog.get_by_placeholder("Variable name")
-        vals = dialog.get_by_placeholder("Variable value")
-        keys.nth(keys.count() - 1).fill(key)
-        vals.nth(vals.count() - 1).fill(value)
+def open_app(page, name: str):
+    row_for(page, name).get_by_role("button", name = f"Open {name}").click()
+    detail = page.locator("[data-connector-detail]")
+    expect(detail).to_contain_text(name)
+    return detail
 
 
-def assert_arguments(dialog, expected: list[str]) -> None:
-    inputs = dialog.locator('[aria-label^="Argument "]')
+def open_form(page, name: str):
+    detail = open_app(page, name)
+    detail.get_by_role("button", name = "Edit", exact = True).click()
+    form = page.locator("[data-server-form]")
+    expect(form).to_be_visible()
+    return form
+
+
+def back_to_list(page) -> None:
+    page.get_by_role("button", name = "Back", exact = True).first.click()
+
+
+def open_add(page, option: str) -> None:
+    page.locator("[data-add-menu]").click()
+    page.get_by_role("menuitem", name = option).click()
+    expect(page.locator("[data-add-dialog]")).to_be_visible()
+
+
+def paste(page, text: str) -> None:
+    open_add(page, "Add MCP server")
+    page.get_by_role("textbox", name = "Link, command or config").fill(text)
+    page.locator("[data-add-read]").click()
+
+
+def assert_arguments(form, expected: list[str]) -> None:
+    inputs = form.locator('[aria-label^="Argument "]')
     expect(inputs).to_have_count(len(expected))
     for index, value in enumerate(expected):
         expect(inputs.nth(index)).to_have_value(value)
-
-
-def screenshot(dialog, name: str) -> None:
-    dialog.screenshot(path = str(ART / f"{name}-{BROWSER}.png"))
-
-
-def delay_real_response(seconds: float):
-    def handler(route):
-        response = route.fetch()
-        # The delay is the fixture: it keeps the loading state on screen to assert.
-        time.sleep(seconds)
-        route.fulfill(response = response)
-
-    return handler
 
 
 def hold_next_request(page, pattern: str) -> list:
@@ -186,21 +189,69 @@ def release_request(page, held: list) -> None:
     held[0].continue_()
 
 
-def run(page, launch_log: Path, fixture: Path) -> None:
+def mcp_preset(page, name: str = "Unsloth Docs"):
+    # While a toggle moves the row, the old and new copies can both be in the DOM.
+    item = page.get_by_role("menuitem", name = name).locator("visible=true").first
+    if item.count() == 0:
+        page.get_by_role("menuitem", name = "More").click()
+    return item
+
+
+def check_connector_sign_in(page, token: str) -> None:
+    step("Sign in opens the connector without disabling it for chat")
+    server = api(
+        "/api/mcp/servers/",
+        {
+            "display_name": "Playwright OAuth",
+            "url": "https://example.invalid/mcp",
+            "use_oauth": True,
+            "oauth_flow": "web",
+            "is_enabled": True,
+        },
+        token,
+    )
+    server_id = server["id"]
+    # Leaving the page sends the apps picked last, which would undo the PUT below: leave it first.
+    with page.expect_response(
+        lambda r: r.url.endswith("/api/chat/settings") and r.request.method == "GET"
+    ):
+        page.goto(BASE + "/chat", wait_until = "domcontentloaded")
+    api(
+        "/api/chat/settings",
+        {"mcpEnabledForChat": True, "mcpChatServerIds": []},
+        token,
+        method = "PUT",
+    )
+    try:
+        page.goto(BASE + "/chat", wait_until = "domcontentloaded")
+        page.get_by_role("button", name = "Tools and attachments").first.click(timeout = 30_000)
+        item = page.locator(f'[data-mcp-row="{server_id}"]')
+        expect(item).to_contain_text("Signed out", timeout = 15_000)
+        item.click()
+        expect(item).to_contain_text("Sign in", timeout = 15_000)
+        expect(item).not_to_contain_text("Signed out")
+        servers = api("/api/mcp/servers/", token = token, method = "GET")
+        assert next(row for row in servers if row["id"] == server_id)["is_enabled"]
+        item.click()
+        detail = page.locator(f'[data-connector-detail="{server_id}"]')
+        expect(detail.locator("[data-connector-sign-in-button]")).to_be_visible(timeout = 15_000)
+        servers = api("/api/mcp/servers/", token = token, method = "GET")
+        assert next(row for row in servers if row["id"] == server_id)["is_enabled"]
+    finally:
+        api(f"/api/mcp/servers/{server_id}", token = token, method = "DELETE")
+
+
+def run(page, launch_log: Path, fixture: Path, token: str) -> None:
     step("open /chat with the seeded session")
     page.goto(BASE + "/hub", wait_until = "domcontentloaded")
     page.goto(BASE + "/chat", wait_until = "domcontentloaded")
-    page.get_by_role("button", name = "MCP servers").or_(
+    page.get_by_role("button", name = "MCP servers", exact = True).or_(
         page.locator("#password, #new-password")
     ).first.wait_for(state = "visible", timeout = 30_000)
     if page.url.startswith(BASE + "/login") or page.url.startswith(BASE + "/change-password"):
         raise AssertionError(f"not authenticated: {page.url}")
 
-    step("create a stdio server with awkward arguments")
-    dialog = open_dialog(page)
-    dialog.get_by_role("button", name = "Add server").click()
-    dialog.locator("#mcp-display-name").fill("Playwright argument echo")
-    dialog.locator("#mcp-url").fill(MCP_PYTHON)
+    step("paste a config with awkward arguments")
     arguments = [
         str(fixture),
         "--flag",
@@ -212,124 +263,107 @@ def run(page, launch_log: Path, fixture: Path) -> None:
         "https://example.com/value?q=a%20b",
         "  keep outer spaces  ",
     ]
-    fill_arguments(dialog, arguments)
-    environment = {
-        "UNSLOTH_MCP_ARGUMENT_MARKER": "playwright create",
-        "UNSLOTH_MCP_ARGUMENT_LOG": str(launch_log),
-    }
-    fill_environment(dialog, environment)
-    screenshot(dialog, "fixed-create-filled")
 
-    dialog.get_by_role("button", name = "Test connection").click()
-    expect(page.get_by_text("Connected (1 tool)")).to_be_visible(timeout = 30_000)
-    dialog.get_by_role("button", name = "Add server").click()
-    row = row_for(dialog, "Playwright argument echo")
-    expect(row).to_contain_text("--flag")
+    def config(name: str, args: list[str], marker: str) -> str:
+        environment = {
+            "UNSLOTH_MCP_ARGUMENT_MARKER": marker,
+            "UNSLOTH_MCP_ARGUMENT_LOG": str(launch_log),
+        }
+        entry = {"command": MCP_PYTHON, "args": args, "env": environment}
+        return json.dumps({"mcpServers": {name: entry}})
 
-    step("edit hydrates the arguments, with a loading state")
-    page.route("**/api/mcp/servers/stdio/decode", delay_real_response(1.5))
-    row.get_by_role("button", name = "Edit server").click(no_wait_after = True)
-    loading = dialog.get_by_text("Reading local command…", exact = True)
-    expect(loading).to_be_visible()
-    screenshot(dialog, "fixed-edit-loading")
-    page.unroute("**/api/mcp/servers/stdio/decode")
-    expect(loading).to_be_hidden(timeout = 10_000)
-    assert_arguments(dialog, arguments)
-    screenshot(dialog, "fixed-edit-hydrated")
+    open_apps_page(page)
+    paste(page, config("Playwright argument echo", arguments, "playwright create"))
+    card = page.locator('[data-add-draft="Playwright argument echo"]')
+    expect(card).to_contain_text("Runs on this computer")
+    assert not launch_log.exists()
+    card.locator("[data-add-submit]").click()
+    detail = page.locator("[data-connector-detail]")
+    expect(detail).to_be_visible(timeout = 30_000)
+    expect(detail.locator("[data-connector-tool]")).to_have_count(1, timeout = 30_000)
 
-    dialog.get_by_role("button", name = "Cancel").click()
-    dialog.get_by_role("button", name = "Close").click()
     step("arguments persist across a reload and an edit")
     page.reload(wait_until = "domcontentloaded")
-    dialog = open_dialog(page)
-    row = row_for(dialog, "Playwright argument echo")
-    row.get_by_role("button", name = "Edit server").click()
-    assert_arguments(dialog, arguments)
-
+    open_apps_page(page)
+    form = open_form(page, "Playwright argument echo")
+    assert_arguments(form, arguments)
     edited = [str(fixture), "second", "", "first", "a&b", "x|y", "%TOKEN%"]
-    inputs = dialog.locator('[aria-label^="Argument "]')
+    inputs = form.locator('[aria-label^="Argument "]')
     while inputs.count() > len(edited):
-        dialog.get_by_role("button", name = f"Remove argument {inputs.count()}").click()
+        form.get_by_role("button", name = f"Remove argument {inputs.count()}").click()
     for index, value in enumerate(edited):
-        dialog.get_by_role("textbox", name = f"Argument {index + 1}", exact = True).fill(value)
-    dialog.get_by_placeholder("Variable value").first.fill("playwright edited")
-    dialog.get_by_role("button", name = "Save changes").click()
-    expect(page.get_by_text("MCP server updated")).to_be_visible()
-    row = row_for(dialog, "Playwright argument echo")
-    row.get_by_role("button", name = "Edit server").click()
-    assert_arguments(dialog, edited)
-    screenshot(dialog, "fixed-edit-persisted")
+        form.get_by_role("textbox", name = f"Argument {index + 1}", exact = True).fill(value)
+    marker = form.get_by_placeholder("Variable value").first
+    expect(marker).to_have_attribute("type", "password")
+    marker.fill("playwright edited")
+    form.get_by_role("button", name = "Save", exact = True).click()
+    expect(detail).to_be_visible(timeout = 30_000)
+    detail.get_by_role("button", name = "Edit", exact = True).click()
+    assert_arguments(form, edited)
+    form.get_by_role("button", name = "Cancel").click()
 
-    step("refresh relaunches once and locks the row while it runs")
-    dialog.get_by_role("button", name = "Cancel").click()
-    row = row_for(dialog, "Playwright argument echo")
-    launches_before_refresh = len(launch_log.read_text(encoding = "utf-8").splitlines())
+    step("one check launches the program once")
+    check = detail.get_by_role("button", name = "Check connection")
+    expect(check).to_be_enabled(timeout = 30_000)
+    launches = len(launch_log.read_text(encoding = "utf-8").splitlines())
     held_refresh = hold_next_request(page, "**/api/mcp/servers/*/refresh")
-    row.get_by_role("button", name = "Refresh tools").click(no_wait_after = True)
-    expect(row.get_by_role("switch", name = "Enable server")).to_be_disabled()
-    expect(row.get_by_role("button", name = "Refresh tools")).to_be_disabled()
-    expect(row.get_by_role("button", name = "Edit server")).to_be_disabled()
-    expect(row.get_by_role("button", name = "Delete server")).to_be_disabled()
-    expect(dialog.get_by_role("button", name = "Close")).to_have_count(0)
-    screenshot(dialog, "fixed-row-busy")
+    check.click(no_wait_after = True)
+    expect(check).to_be_disabled()
     release_request(page, held_refresh)
-    expect(page.get_by_text('Refreshed "Playwright argument echo" (1 tool)')).to_be_visible(
-        timeout = 30_000
-    )
-    launches_after_refresh = len(launch_log.read_text(encoding = "utf-8").splitlines())
-    assert launches_after_refresh == launches_before_refresh + 1
+    expect(check).to_be_enabled(timeout = 30_000)
+    assert len(launch_log.read_text(encoding = "utf-8").splitlines()) == launches + 1
 
-    step("import a config while the dialog and composer show it busy")
-    imported = {
-        "mcpServers": {
-            "Playwright imported echo": {
-                "command": MCP_PYTHON,
-                "args": [str(fixture), "imported", "", "with spaces", 'say "hello"'],
-                "env": {
-                    "UNSLOTH_MCP_ARGUMENT_MARKER": "playwright import",
-                    "UNSLOTH_MCP_ARGUMENT_LOG": str(launch_log),
-                },
-            }
-        }
-    }
-    held_import = hold_next_request(page, "**/api/mcp/servers/import")
-    dialog.locator('input[type="file"]').set_input_files(
+    step("a permission is chosen for the app and for one tool")
+    detail.get_by_role("combobox", name = "Permission").click()
+    page.get_by_role("option", name = "Always ask").click()
+    tool = detail.locator("[data-connector-tool]").first
+    expect(tool.get_by_role("combobox")).to_have_text("Ask")
+    tool.get_by_role("combobox").click()
+    page.get_by_role("option", name = "Allow", exact = True).click()
+    expect(tool.get_by_role("combobox")).to_have_text("Allow")
+
+    def saved_permissions() -> list:
+        rows = api("/api/mcp/servers/", token = token, method = "GET")
+        saved = {row["display_name"]: row["tool_permissions"] for row in rows}
+        return sorted(saved["Playwright argument echo"].values())
+
+    wait_until(
+        lambda: saved_permissions() == ["allow", "ask"],
+        timeout_s = 10,
+        what = "both choices to be saved",
+        interval_s = 0.2,
+        page = page,
+    )
+    back_to_list(page)
+
+    step("a config file is read like a paste")
+    imported_arguments = ["imported", "", "with spaces", 'say "hello"']
+    open_add(page, "Import a file")
+    page.locator('[data-add-box] input[type="file"]').set_input_files(
         {
             "name": "mcp-config.json",
             "mimeType": "application/json",
-            "buffer": json.dumps(imported).encode(),
+            "buffer": config(
+                "Playwright imported echo", [str(fixture), *imported_arguments], "playwright import"
+            ).encode(),
         }
     )
-    expect(dialog.get_by_role("button", name = "Import")).to_be_disabled()
-    expect(dialog.get_by_role("button", name = "Add server")).to_be_disabled()
-    dialog.get_by_role("button", name = "Close").click()
-    composer = page.get_by_role("button", name = "MCP servers")
-    composer.click()
-    expect(page.get_by_role("menuitem", name = "Unsloth Docs")).to_be_disabled()
-    page.get_by_role("menu").screenshot(
-        path = str(ART / f"fixed-composer-import-reconciliation-busy-{BROWSER}.png")
-    )
-    page.keyboard.press("Escape")
-    dialog = open_dialog(page)
-    expect(dialog.get_by_role("button", name = "Import")).to_be_disabled()
-    expect(dialog.get_by_role("button", name = "Add server")).to_be_disabled()
-    screenshot(dialog, "fixed-import-reopened-busy")
-    release_request(page, held_import)
-    expect(dialog.get_by_role("button", name = "Import")).to_be_enabled(timeout = 10_000)
-    imported_row = row_for(dialog, "Playwright imported echo")
-    imported_row.get_by_role("button", name = "Edit server").click()
-    assert_arguments(dialog, [str(fixture), "imported", "", "with spaces", 'say "hello"'])
-    dialog.get_by_role("button", name = "Test connection").click()
-    expect(page.get_by_text("Connected (1 tool)")).to_be_visible(timeout = 30_000)
-    dialog.get_by_role("button", name = "Cancel").click()
-    imported_row = row_for(dialog, "Playwright imported echo")
-    imported_row.get_by_role("button", name = "Refresh tools").click()
-    expect(page.get_by_text('Refreshed "Playwright imported echo" (1 tool)')).to_be_visible(
-        timeout = 30_000
-    )
+    page.locator('[data-add-draft="Playwright imported echo"] [data-add-submit]').click()
+    expect(detail).to_contain_text("Playwright imported echo", timeout = 30_000)
+    detail.get_by_role("button", name = "Edit", exact = True).click()
+    assert_arguments(form, [str(fixture), *imported_arguments])
+    form.get_by_role("button", name = "Cancel").click()
+    back_to_list(page)
 
-    step("a failed decode keeps the form, and switching transport clears credentials")
-    row = row_for(dialog, "Playwright argument echo")
+    step("a program that is not there says so and is not saved")
+    paste(page, "no-such-program-for-playwright --serve")
+    card = page.locator("[data-add-draft]")
+    card.locator("[data-add-submit]").click()
+    expect(card.get_by_role("alert")).to_contain_text("Could not find", timeout = 30_000)
+    card.get_by_role("button", name = "Cancel").click()
+    page.keyboard.press("Escape")
+
+    step("a failed decode is shown instead of an empty form that could be saved")
     page.route(
         "**/api/mcp/servers/stdio/decode",
         lambda route: route.fulfill(
@@ -339,55 +373,16 @@ def run(page, launch_log: Path, fixture: Path) -> None:
         ),
         times = 1,
     )
-    row.get_by_role("button", name = "Edit server").click()
-    expect(dialog.get_by_role("alert")).to_contain_text("forced decode failure")
-    expect(dialog.locator("#mcp-url")).not_to_have_value("")
-    screenshot(dialog, "fixed-edit-error")
-    dialog.get_by_role("button", name = "Retry").click()
-    assert_arguments(dialog, edited)
-
-    expect(dialog.get_by_placeholder("Variable name")).to_have_count(2)
-    dialog.locator("#mcp-url").fill("https://example.com/mcp")
-    expect(dialog.get_by_text("Custom headers", exact = True)).to_be_visible()
-    expect(dialog.get_by_placeholder("Header name")).to_have_count(0)
-    dialog.get_by_role("button", name = "Add header").click()
-    dialog.get_by_placeholder("Header name").fill("Authorization")
-    dialog.get_by_placeholder("Header value").fill("Bearer remote-secret")
-    oauth = dialog.get_by_role("switch", name = "Use OAuth sign-in")
-    oauth.click()
-    expect(oauth).to_be_checked()
-    address = dialog.locator("#mcp-url")
-    address.fill("")
-    address.press_sequentially("https://example.org/mcp")
-    expect(dialog.get_by_placeholder("Header name")).to_have_count(1)
-    expect(dialog.get_by_placeholder("Header name")).to_have_value("Authorization")
-    expect(oauth).to_be_checked()
-    screenshot(dialog, "fixed-http-typing-preserves-credentials")
-    address.fill("https:/")
-    expect(dialog.get_by_role("button", name = "Save changes")).to_be_disabled()
-    expect(dialog.get_by_role("button", name = "Test connection")).to_be_disabled()
-    screenshot(dialog, "fixed-partial-http-save-disabled")
-    address.fill("http")
-    expect(dialog.get_by_role("button", name = "Save changes")).to_be_disabled()
-    expect(dialog.get_by_role("button", name = "Test connection")).to_be_disabled()
-    screenshot(dialog, "fixed-ambiguous-http-save-disabled")
-    address.blur()
-    expect(dialog.get_by_text("Environment variables", exact = True)).to_be_visible()
-    expect(dialog.get_by_placeholder("Variable name")).to_have_count(0)
-    expect(dialog.get_by_role("switch", name = "Use OAuth sign-in")).to_have_count(0)
-    screenshot(dialog, "fixed-ambiguous-http-command-clears-credentials")
-    dialog.locator("#mcp-url").fill(MCP_PYTHON)
-    expect(dialog.get_by_text("Environment variables", exact = True)).to_be_visible()
-    expect(dialog.get_by_placeholder("Variable name")).to_have_count(0)
-    screenshot(dialog, "fixed-transport-credentials-cleared")
-    dialog.get_by_role("button", name = "Cancel").click()
+    form = open_form(page, "Playwright argument echo")
+    expect(form.get_by_role("alert")).to_contain_text("forced decode failure")
+    expect(form.get_by_role("button", name = "Save", exact = True)).to_be_disabled()
+    close_settings(page)
 
     step("the composer preset waits for a refresh and recovers from a list error")
-    dialog.get_by_role("button", name = "Close").click()
-    composer = page.get_by_role("button", name = "MCP servers")
+    composer = page.get_by_role("button", name = "MCP servers", exact = True)
     expect(composer).to_be_visible()
     composer.click()
-    preset = page.get_by_role("menuitem", name = "Unsloth Docs")
+    preset = mcp_preset(page)
     expect(preset).to_be_enabled()
     # Let a menu-triggered list refresh go out first, so the held GET is the preset's own.
     page.wait_for_timeout(250)
@@ -415,17 +410,20 @@ def run(page, launch_log: Path, fixture: Path) -> None:
     while (not held_list or writes.count("POST") != 1) and time.monotonic() < deadline:
         page.wait_for_timeout(50)
     assert held_list and writes.count("POST") == 1
-    page.get_by_role("menu").screenshot(
+    page.get_by_role("menu").first.screenshot(
         path = str(ART / f"fixed-composer-preset-waits-for-refresh-{BROWSER}.png")
     )
     release_request(page, held_list)
     page.unroute("**/api/mcp/servers/", hold_first_list)
-    expect(preset).to_be_enabled(timeout = 10_000)
-    preset.click()
-    # A "nothing more may happen" window: the second click must add one PUT and no POST.
-    page.wait_for_timeout(500)
-    assert writes.count("POST") == 1
-    assert writes.count("PUT") == 1
+    expect(mcp_preset(page)).to_be_enabled(timeout = 10_000)
+    expect(mcp_preset(page).locator("svg")).to_have_count(1)
+    mcp_preset(page).click()
+    expect(mcp_preset(page).locator("svg")).to_have_count(0)
+    servers = api("/api/mcp/servers/", token = token, method = "GET")
+    assert [row["is_enabled"] for row in servers if row["display_name"] == "Unsloth Docs"] == [True]
+
+    page.keyboard.press("Escape")
+    expect(preset).to_be_hidden()
     failed_list = []
 
     def fail_next_list(route):
@@ -436,41 +434,38 @@ def run(page, launch_log: Path, fixture: Path) -> None:
             route.continue_()
 
     page.route("**/api/mcp/servers/", fail_next_list)
-    preset.click()
-    deadline = time.monotonic() + 10
-    while (not failed_list or writes.count("PUT") != 2) and time.monotonic() < deadline:
-        page.wait_for_timeout(50)
-    assert failed_list and writes.count("PUT") == 2
-    expect(preset).to_be_enabled()
-    page.get_by_role("menu").screenshot(
+    with page.expect_response(lambda r: r.url.endswith("/api/mcp/servers/") and r.status == 503):
+        composer.click()
+    expect(mcp_preset(page)).to_be_disabled()
+    page.keyboard.press("Escape")
+    expect(preset).to_be_hidden()
+    composer.click()
+    expect(mcp_preset(page)).to_be_enabled()
+    expect(mcp_preset(page).locator("svg")).to_have_count(0)
+    mcp_preset(page).click()
+    expect(mcp_preset(page).locator("svg")).to_have_count(1)
+    assert writes == ["POST"]
+    page.get_by_role("menu").first.screenshot(
         path = str(ART / f"fixed-composer-recovers-after-refresh-error-{BROWSER}.png")
     )
     page.unroute("**/api/mcp/servers/", fail_next_list)
-    page.get_by_role("menuitem", name = "Manage MCP servers").press("Enter")
-    dialog = page.get_by_role("dialog", name = "MCP Servers")
-    expect(dialog).to_be_visible()
-    expect(dialog.locator("li").filter(has_text = "Unsloth Docs")).to_have_count(1)
-    screenshot(dialog, "fixed-composer-preset-no-duplicate")
+    page.keyboard.press("Escape")
+    open_apps_page(page)
+    expect(row_for(page, "Unsloth Docs")).to_have_count(1, timeout = 15_000)
 
-    step("leaving the route closes a pending delete confirmation")
-    row = row_for(dialog, "Playwright argument echo")
-    row.get_by_role("button", name = "Delete server").click()
-    expect(page.get_by_role("alertdialog", name = "Delete MCP server")).to_be_visible()
-    page.goto(BASE + "/hub", wait_until = "domcontentloaded")
-    expect(page).to_have_url(BASE + "/hub")
-    expect(page.get_by_role("alertdialog", name = "Delete MCP server")).to_have_count(0)
-    page.screenshot(path = str(ART / f"fixed-delete-route-closed-{BROWSER}.png"))
+    step("remove asks first")
+    detail = open_app(page, "Playwright argument echo")
+    detail.get_by_role("button", name = "Remove app").click()
+    page.get_by_role("alertdialog").get_by_role("button", name = "Delete").click()
+    expect(row_for(page, "Playwright argument echo")).to_have_count(0, timeout = 15_000)
 
     records = [json.loads(line) for line in launch_log.read_text(encoding = "utf-8").splitlines()]
-    expected_runs = [record for record in records if record["marker"] == "playwright edited"]
-    assert expected_runs
-    assert all(record["arguments"] == edited[1:] for record in expected_runs)
-    imported_runs = [record for record in records if record["marker"] == "playwright import"]
-    assert imported_runs
-    assert all(
-        record["arguments"] == ["imported", "", "with spaces", 'say "hello"']
-        for record in imported_runs
-    )
+    for marker, expected in (
+        ("playwright edited", edited[1:]),
+        ("playwright import", imported_arguments),
+    ):
+        runs = [record["arguments"] for record in records if record["marker"] == marker]
+        assert runs and all(run == expected for run in runs)
 
 
 def main() -> int:
@@ -519,7 +514,8 @@ def main() -> int:
         page = context.new_page()
         page.set_default_timeout(15_000)
         try:
-            run(page, launch_log, fixture)
+            run(page, launch_log, fixture, session["access_token"])
+            check_connector_sign_in(page, session["access_token"])
         finally:
             page.screenshot(path = str(ART / f"fixed-final-{BROWSER}.png"), full_page = True)
             context.close()

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { SegmentedPill } from "@/components/segmented-control";
 import { Button } from "@/components/ui/button";
 import { ArrowRightIcon } from "lucide-react";
@@ -34,15 +35,16 @@ import {
   Brain03Icon,
   Cursor02Icon,
   Download01Icon,
+  ImageIcon,
   LayoutTwoColumnIcon,
   LibrariesIcon,
   MagicWand01Icon,
+  MaskTheater02Icon,
   McpServerIcon,
   Scroll01Icon,
   Telescope02Icon,
-  MaskTheater02Icon,
 } from "@hugeicons/core-free-icons";
-import { BookmarkIcon, FileSearchIcon } from "@/lib/hugeicons-derived";
+import { AssistantIcon, BookmarkIcon, FileSearchIcon } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
 import { CursorInWindowIcon } from "@/lib/browser-use-icon";
@@ -60,16 +62,15 @@ import {
   toolResultLimitChoices,
   updateToolResultLimit,
 } from "../api/tool-result-limit";
-import {
-  ChatWidthSelect,
-  ComposerOutlineSliderRow,
-  ComposerPositionSliderRow,
-  SentAttachmentsSelect,
-} from "../components/appearance-custom-controls";
-import { ChatMenuOrderList } from "../components/chat-menu-order-list";
+import { SentAttachmentsSelect } from "../components/appearance-custom-controls";
+import { ChatMenuOrderList, PlusMenuLookRows } from "../components/chat-menu-order-list";
 import { FirstTokenTimeoutRow } from "../components/first-token-timeout-row";
 import { GenerationStatsUpdatesRow } from "../components/generation-stats-updates-row";
+import { IgpuCarveoutTipRow } from "../components/igpu-carveout-tip-row";
+import { SettingsResetButton } from "../components/settings-reset-button";
 import { SettingsRow } from "../components/settings-row";
+import { AutoCompactControl } from "@/features/chat/components/auto-compact-control";
+import { effectiveAutoCompactPercent } from "@/features/chat/utils/auto-compaction";
 import {
   ComposerFormatRows,
   RichTextPasteRow,
@@ -82,14 +83,24 @@ import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 
 // Off the startup bundle: the settings chunk loads eagerly, this section only when the Chat tab opens.
 
-// Adjustable "+" menu items shown in settings; the list shows them in the user's order. Icons mirror
-// the ones used in the composer + menu itself.
 const PLUS_MENU_ICON_CLASS = "size-[calc(18px*var(--ui-space-scale,1))]";
 const PLUS_MENU_SETTINGS: {
   id: PlusMenuItemId;
   labelKey: TranslationKey;
   icon: ReactNode;
 }[] = [
+
+  {
+    id: "createImage",
+    labelKey: "settings.chat.menu.createImage",
+    icon: (
+      <HugeiconsIcon
+        icon={ImageIcon}
+        strokeWidth={2}
+        className={PLUS_MENU_ICON_CLASS}
+      />
+    ),
+  },
   {
     id: "deepResearch",
     labelKey: "settings.chat.menu.deepResearch",
@@ -206,6 +217,16 @@ const PLUS_MENU_SETTINGS: {
     ),
   },
   {
+    id: "connectedApps",
+    labelKey: "settings.chat.menu.connectedApps",
+    icon: null,
+  },
+  {
+    id: "skillList",
+    labelKey: "settings.chat.menu.skillList",
+    icon: null,
+  },
+  {
     id: "projects",
     labelKey: "shell.navigation.projects",
     icon: (
@@ -220,6 +241,11 @@ const PLUS_MENU_SETTINGS: {
     id: "characters",
     labelKey: "characters.plusMenu",
     icon: <HugeiconsIcon icon={MaskTheater02Icon} strokeWidth={2} className={PLUS_MENU_ICON_CLASS} />,
+  },
+  {
+    id: "assistants",
+    labelKey: "characters.plusMenuAssistant",
+    icon: <HugeiconsIcon icon={AssistantIcon} strokeWidth={2} className={PLUS_MENU_ICON_CLASS} />,
   },
 ];
 
@@ -341,7 +367,7 @@ export function ChatTab() {
   const navigate = useNavigate();
   const resetPlusMenu = usePlusMenuPrefsStore((state) => state.resetMenu);
   const plusMenuPristine = usePlusMenuPrefsStore((state) =>
-    plusMenuAtDefaults(state.pins, state.order),
+    plusMenuAtDefaults(state.pins, state.order, state),
   );
   const chatMenuRef = useRef<HTMLElement | null>(null);
   const scrollTarget = useSettingsDialogStore((s) => s.scrollTarget);
@@ -354,6 +380,12 @@ export function ChatTab() {
     });
     return () => window.cancelAnimationFrame(frame);
   }, [consumeScrollTarget, scrollTarget]);
+  const temporaryChatByDefault = useChatPreferencesStore(
+    (state) => state.temporaryChatByDefault,
+  );
+  const setTemporaryChatByDefault = useChatPreferencesStore(
+    (state) => state.setTemporaryChatByDefault,
+  );
   const autoTitle = useChatRuntimeStore((state) => state.autoTitle);
   const setAutoTitle = useChatRuntimeStore((state) => state.setAutoTitle);
   const projectAttachmentTarget = useChatRuntimeStore(
@@ -370,6 +402,12 @@ export function ChatTab() {
   );
   const autoCompactEnabled = useChatRuntimeStore(
     (state) => state.autoCompactEnabled,
+  );
+  const autoCompactPercent = useChatRuntimeStore(
+    (state) => state.autoCompactPercent,
+  );
+  const setAutoCompactPercent = useChatRuntimeStore(
+    (state) => state.setAutoCompactPercent,
   );
   const setAutoCompactEnabled = useChatRuntimeStore(
     (state) => state.setAutoCompactEnabled,
@@ -412,12 +450,6 @@ export function ChatTab() {
   );
   const setPickerExpandLoaded = useChatRuntimeStore(
     (state) => state.setPickerExpandLoaded,
-  );
-  const pickerMonochromeIcons = useChatRuntimeStore(
-    (state) => state.pickerMonochromeIcons,
-  );
-  const setPickerMonochromeIcons = useChatRuntimeStore(
-    (state) => state.setPickerMonochromeIcons,
   );
   const fitOnDeviceOnly = useChatRuntimeStore((state) => state.fitOnDeviceOnly);
   const setFitOnDeviceOnly = useChatRuntimeStore(
@@ -489,6 +521,12 @@ export function ChatTab() {
   );
   const setFoldToolActivityIntoThinking = useChatPreferencesStore(
     (state) => state.setFoldToolActivityIntoThinking,
+  );
+  const followUpQuestions = useChatPreferencesStore(
+    (state) => state.followUpQuestions,
+  );
+  const setFollowUpQuestions = useChatPreferencesStore(
+    (state) => state.setFollowUpQuestions,
   );
   // Fold cannot coexist with always expanded; the stored fold preference is kept so it comes back.
   const foldBlockedByAlwaysExpanded = toolVisibility === "expanded";
@@ -618,36 +656,6 @@ export function ChatTab() {
         <GenerationStatsUpdatesRow />
       </SettingsSection>
 
-      <SettingsSection title={t("settings.chat.groups.customization.title")}>
-        <SettingsRow
-          label={t("settings.appearance.custom.chatWidth.label")}
-          description={t("settings.appearance.custom.chatWidth.description")}
-        >
-          <ChatWidthSelect />
-        </SettingsRow>
-        <SettingsRow
-          label={t("settings.chat.composerPosition")}
-          description={t("settings.chat.composerPositionDescription")}
-        >
-          <ComposerPositionSliderRow />
-        </SettingsRow>
-        <SettingsRow label={t("chatBackground.outline")}>
-          <ComposerOutlineSliderRow />
-        </SettingsRow>
-        <SettingsRow
-          label={t("settings.chat.modelSelection.pickerMonochromeIcons")}
-          description={t(
-            "settings.chat.modelSelection.pickerMonochromeIconsDescription",
-          )}
-        >
-          <Switch
-            aria-label={t("settings.chat.modelSelection.pickerMonochromeIcons")}
-            checked={pickerMonochromeIcons}
-            onCheckedChange={setPickerMonochromeIcons}
-          />
-        </SettingsRow>
-      </SettingsSection>
-
       <SettingsSection title={t("settings.general.chatDefaults")}>
         <SettingsRow
           label={t("settings.chat.pastedTextThreshold")}
@@ -744,6 +752,17 @@ export function ChatTab() {
           />
         </SettingsRow>
         <SettingsRow
+          label={t("settings.chat.temporaryByDefault")}
+          description={t("settings.chat.temporaryByDefaultDescription")}
+          hint={t("settings.chat.temporaryByDefaultHint")}
+        >
+          <Switch
+            aria-label={t("settings.chat.temporaryByDefault")}
+            checked={temporaryChatByDefault}
+            onCheckedChange={setTemporaryChatByDefault}
+          />
+        </SettingsRow>
+        <SettingsRow
           label={t("settings.general.autoTitleNewChats")}
           description={t("settings.general.autoTitleNewChatsDescription")}
         >
@@ -764,6 +783,24 @@ export function ChatTab() {
             onCheckedChange={setAutoCompactEnabled}
           />
         </SettingsRow>
+        {autoCompactEnabled ? (
+          <SettingsRow
+            label={t("settings.chat.autoCompactAt")}
+            description={t("settings.chat.autoCompactAtDescription")}
+          >
+            <AutoCompactControl
+              id="settings-auto-compact-at"
+              className="w-64"
+              showLabel={false}
+              value={effectiveAutoCompactPercent(autoCompactPercent)}
+              inherited={undefined}
+              inheritedLabel={t("context.autoCompact.auto")}
+              onChange={(percent, final) => {
+                if (final) setAutoCompactPercent(percent ?? 0);
+              }}
+            />
+          </SettingsRow>
+        ) : null}
       </SettingsSection>
 
       <SettingsSection title={t("settings.chat.groups.replies.title")}>
@@ -879,6 +916,16 @@ export function ChatTab() {
           />
         </SettingsRow>
         <SettingsRow
+          label={t("settings.chat.tools.followUpQuestions")}
+          description={t("settings.chat.tools.followUpQuestionsDescription")}
+        >
+          <Switch
+            aria-label={t("settings.chat.tools.followUpQuestions")}
+            checked={followUpQuestions}
+            onCheckedChange={setFollowUpQuestions}
+          />
+        </SettingsRow>
+        <SettingsRow
           label={t("settings.chat.webSearch.images")}
           description={t("settings.chat.webSearch.imagesDescription")}
         >
@@ -950,6 +997,7 @@ export function ChatTab() {
       </SettingsSection>
 
       <SettingsSection title={t("settings.chat.modelSelection.title")}>
+        {!isOwner ? <IgpuCarveoutTipRow /> : null}
         <SettingsRow
           label={t("settings.chat.modelSelection.showMemoryBar")}
           description={t(
@@ -1011,7 +1059,17 @@ export function ChatTab() {
         ref={chatMenuRef}
         title={t("settings.chat.groups.menu.title")}
         description={t("settings.chat.menu.description")}
+        actionAlign="center"
+        action={
+          <SettingsResetButton
+            size="sm"
+            pristine={plusMenuPristine}
+            label={t("settings.chat.menu.reset")}
+            onReset={resetPlusMenu}
+          />
+        }
       >
+        <PlusMenuLookRows />
         <div className="pt-3">
           <ChatMenuOrderList
           items={Object.fromEntries(
@@ -1019,23 +1077,10 @@ export function ChatTab() {
               item.id,
               { label: t(item.labelKey), icon: item.icon },
             ]),
-          ) as Record<PlusMenuItemId, { label: string; icon: ReactNode }>}
+          ) as Partial<Record<PlusMenuItemId, { label: string; icon: ReactNode }>>}
           />
         </div>
       </SettingsSection>
-
-      {/* Same footer as Appearance: a rule, then the reset on the right. */}
-      <div className="flex justify-end border-t border-border/60 pt-4">
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={plusMenuPristine}
-          onClick={resetPlusMenu}
-        >
-          {t("settings.chat.menu.reset")}
-        </Button>
-      </div>
     </div>
   );
 }

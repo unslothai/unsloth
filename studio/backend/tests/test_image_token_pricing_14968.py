@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Images are charged, not dropped, when a local GGUF chat is fitted and its tool results sized (#14968)."""
-
 import base64
 import contextlib
 import io
@@ -53,7 +51,6 @@ def test_an_image_becomes_a_stand_in_of_its_price():
 
     assert priced["content"][0] == {"type": "text", "text": "look"}
     assert priced["content"][1] == {"type": "text", "text": " the" * 7}
-    # The request keeps the real image.
     assert message["content"][1]["type"] == "image_url"
 
 
@@ -132,7 +129,7 @@ def test_an_unreadable_image_or_unknown_projector_is_charged_the_ceiling():
 
 
 def test_a_gemma3_image_is_priced_at_its_fixed_cost_whatever_its_size():
-    # llama-server charged 258 for every size on Gemma 3 4B; the 4224 ceiling would be 16x that.
+    # llama-server charges Gemma 3 a fixed 258 per image, whatever its size.
     backend = _backend(projector = "gemma3")
 
     for size in ((1920, 1080), (64, 64)):
@@ -156,7 +153,6 @@ def test_a_text_only_model_is_charged_nothing():
 
 
 def _screenshot_chat(rounds: int) -> list[dict]:
-    """The report's shape: one message with ten screenshots, then a long tool loop."""
     screenshot = _png(1920, 1080)
     messages: list[dict] = [
         {"role": "system", "content": "You are helpful."},
@@ -219,9 +215,8 @@ def test_screenshots_that_outgrow_the_reply_reserve_now_trigger_compaction():
     _, unpriced = _fit(messages, backend, priced = False)
     fitted, priced = _fit(messages, backend, priced = True)
 
-    # Text alone (~46k) is under the 49k prompt budget, so the old count kept everything.
+    # Text alone (~46k) is under the 49k prompt budget.
     assert unpriced is None
-    # With the images (~21.7k) charged, older tool rounds go and the screenshots stay.
     assert priced and priced["dropped_messages"] > 0
     assert any(
         isinstance(m.get("content"), list) and m["content"][-1].get("type") == "image_url"
@@ -243,7 +238,7 @@ def test_the_backend_counts_images_through_its_own_helpers(monkeypatch):
 
 
 def test_image_min_tokens_charges_the_ceiling():
-    # mtmd upscales a 256 px image to at least 1024 embeddings under --image-min-tokens 1024.
+    # mtmd upscales small images to at least --image-min-tokens embeddings.
     backend = _backend(extra_args = ["--image-min-tokens", "1024"])
 
     price = llama_cpp._image_token_price(backend, _image(_png(256, 256)))
@@ -252,7 +247,7 @@ def test_image_min_tokens_charges_the_ceiling():
 
 
 def test_a_tall_screenshot_is_never_priced_below_its_patch_grid():
-    # 720 px is 22.5 merged patches; mtmd can round it up to 23, so the price must too.
+    # 720 px is 22.5 merged patches; mtmd can round up to 23, so the price must too.
     price = llama_cpp._image_token_price(_backend(), _image(_png(720, 3200)))
 
     assert price == 23 * 100 + llama_cpp._IMAGE_WRAPPER_TOKENS
@@ -301,8 +296,7 @@ def test_the_prompt_offset_prices_images_like_the_fit_it_is_taken_from():
     src = inspect.getsource(llama_cpp.LlamaCppBackend.generate_chat_completion_with_tools)
     offset = src.split("_prompt_token_offset = int(", 1)[1].split("if truncation:", 1)[0]
 
-    # The fit's count charges images, so the estimate subtracted from it must too, or the
-    # fallback that adds the offset back charges every retained image twice.
+    # The fit charges images, so the offset estimate must too, or retained images are charged twice.
     assert "_estimate_countable_message" in offset
     assert "without_unpriced_media" not in offset
 
@@ -332,3 +326,35 @@ def test_the_server_count_is_cached_and_given_up_on_when_unsupported(monkeypatch
     status[0] = 404
     assert backend.image_tokens(96, 64) is None and backend.image_tokens(128, 64) is None
     assert len(posts) == 4
+
+
+@pytest.mark.parametrize(
+    ("price", "part"),
+    [
+        (
+            lambda backend, data: backend.audio_tokens(data, "wav"),
+            {"type": "input_audio", "input_audio": {"data": "QUJD", "format": "wav"}},
+        ),
+        (
+            lambda backend, data: backend.video_tokens(data),
+            {"type": "input_video", "input_video": {"data": "QUJD"}},
+        ),
+    ],
+    ids = ["audio", "video"],
+)
+def test_a_clip_is_priced_at_what_the_server_adds_for_it(monkeypatch, price, part):
+    backend, status, bodies = llama_cpp.LlamaCppBackend(), [200], []
+
+    def post(url, json):
+        bodies.append(json["messages"][0]["content"])
+        reply = {"input_tokens": 20 + 221 * (len(json["messages"][0]["content"]) - 1)}
+        return types.SimpleNamespace(status_code = status[0], json = lambda: reply)
+
+    client = contextlib.nullcontext(types.SimpleNamespace(post = post))
+    monkeypatch.setattr(llama_cpp.httpx, "Client", lambda **_kwargs: client)
+    assert price(backend, "QUJD") == 221
+    assert bodies[-1][-1] == part
+    status[0] = 404
+    assert price(backend, "REVG") is None
+    sent = len(bodies)
+    assert price(backend, "QUJD") == 221 and len(bodies) == sent

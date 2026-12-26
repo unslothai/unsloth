@@ -34,6 +34,7 @@ import {
   PinOffIcon,
   PlusSignIcon,
   Refresh01Icon,
+  UndoIcon,
   VolumeHighIcon,
   VolumeMute02Icon,
 } from "@hugeicons/core-free-icons";
@@ -42,7 +43,7 @@ import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
 import { type ComponentType, Fragment, type ReactNode } from "react";
 import { hostOf } from "./address";
-import { callNative, useNativeBrowser } from "./native-support";
+import { callNative, reopenClosedTab, useNativeBrowser } from "./native-support";
 import { nativeAction, hasNativeView } from "./native-view";
 import { type PinnedPage, usePinnedPagesStore } from "./pinned-pages-store";
 import { type BrowserTab, chatTabs, currentEntry, useBrowserStore } from "./store";
@@ -115,7 +116,9 @@ export function pinTab(tab: BrowserTab, title: string): void {
 export function unpinPage(pinnedId: string): void {
   usePinnedPagesStore.getState().unpin(pinnedId);
   const store = useBrowserStore.getState();
-  for (const tab of store.tabs) if (tab.pinnedId === pinnedId) store.setTabPinned(tab.id, null);
+  for (const tab of [...store.tabs, ...store.closed.map((item) => item.tab)]) {
+    if (tab.pinnedId === pinnedId) store.setTabPinned(tab.id, null);
+  }
 }
 
 export function renameTabTo(tab: BrowserTab | undefined, pinned: PinnedPage | undefined, title: string): void {
@@ -137,7 +140,7 @@ type Navigate = ReturnType<typeof useNavigate>;
 
 function forkToChat(navigate: Navigate, source: { tab?: BrowserTab; url: string }, temporary: boolean): void {
   resetToNewChat();
-  if (temporary) useChatRuntimeStore.getState().setIncognito(true);
+  useChatRuntimeStore.getState().setIncognito(temporary);
   void navigate({ to: "/chat", search: { new: crypto.randomUUID() } }).then(() => {
     // After the switch has closed the panel for the chat that was open.
     requestAnimationFrame(() =>
@@ -189,6 +192,7 @@ export function TabMenuItems({
   const t = useT();
   const navigate = useNavigate();
   const tabs = useBrowserStore(useShallow(chatTabs));
+  const canReopen = useBrowserStore((state) => state.closed.some((item) => item.tab.chat === state.chat));
   const url = (tab && tabAddress(tab)) ?? pinned?.url ?? null;
   const pinnedId = pinned?.id ?? tab?.pinnedId ?? null;
   const index = tab ? tabs.findIndex((other) => other.id === tab.id) : -1;
@@ -292,6 +296,11 @@ export function TabMenuItems({
       strip && tab && index >= 0 && index < tabs.length - 1 ? (
         <Row key="closeRight" P={P} icon={Cancel01Icon} onSelect={() => store.closeTabsToRight(tab.id)}>
           {t("browser.tabMenu.closeRight")}
+        </Row>
+      ) : null,
+      strip && canReopen ? (
+        <Row key="reopenClosed" P={P} icon={UndoIcon} onSelect={reopenClosedTab}>
+          {t("settings.keyboardShortcuts.actions.reopenBrowserTab.label")}
         </Row>
       ) : null,
     ],

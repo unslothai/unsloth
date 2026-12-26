@@ -18,6 +18,8 @@ from core.inference.llama_cpp import LlamaCppBackend
 from utils import gpu_memory_events
 from utils.hardware import gpu_query, nvidia
 
+from ._stub_unsloth import stubbed_unsloth
+
 _FAKE = r"""#!{python}
 import json, os, sys, time
 state = json.load(open({state!r}))
@@ -406,11 +408,12 @@ def test_display_after_a_load_reads_afresh_inside_the_ttl(smi, monkeypatch):
 
 
 def test_studio_load_unload_and_training_methods_invalidate():
-    from core.inference import diffusion, inference, orchestrator, video
-    from core.inference import native_audio, sd_cpp_backend
-    from core.rag import embed_llama_server
-    from core.inference import stt_registry
-    from core.training import diffusion_training_service, training
+    with stubbed_unsloth():
+        from core.inference import diffusion, inference, orchestrator, video
+        from core.inference import native_audio, sd_cpp_backend
+        from core.rag import embed_llama_server
+        from core.inference import stt_registry
+        from core.training import diffusion_training_service, training
 
     methods = [
         LlamaCppBackend.load_model,
@@ -515,8 +518,6 @@ def test_a_child_the_kernel_cannot_reap_does_not_hold_the_caller(monkeypatch):
     monkeypatch.delenv("UNSLOTH_GPU_QUERY_CACHE", raising = False)
     monkeypatch.setenv("UNSLOTH_NVIDIA_LIBRARY_PROBE", "0")
     calls = []
-    # Held until the test is done rather than for a flat 12 s: the worker stays stuck for as long
-    # as the caller is being measured, and teardown does not then wait the sleep out.
     released = threading.Event()
 
     def unreapable(argv, **kwargs):
@@ -525,8 +526,7 @@ def test_a_child_the_kernel_cannot_reap_does_not_hold_the_caller(monkeypatch):
         raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
 
     monkeypatch.setattr(subprocess, "run", unreapable)
-    # The caller's 5 s budget shrunk to 0.5 s: the bound under test is "timeout + 1 s reap grace,
-    # never the child's 12 s", and it holds at any timeout, so the test need not spend 2 x 6 s.
+    # The bound is timeout + 1 s reap grace, never the child's 12 s.
     monkeypatch.setattr(gpu_query, "run_nvidia_smi", _with_timeout(gpu_query.run_nvidia_smi, 0.5))
     try:
         for _ in range(2):

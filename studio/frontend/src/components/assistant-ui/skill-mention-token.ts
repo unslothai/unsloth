@@ -3,7 +3,7 @@
 
 export type MentionToken = { start: number; end: number; query: string };
 
-// The @name token around the caret; accepting replaces all of it, not just up to the caret.
+// Spans the whole @name, also past the caret.
 export function mentionTokenAt(text: string, caret: number): MentionToken | null {
   const prefix = text.slice(0, caret);
   const match = /(?:^|\s)@([a-z0-9-]*)$/i.exec(prefix);
@@ -24,6 +24,15 @@ export function replaceMentionToken(
   };
 }
 
+export function skillMentionText(current: string, name: string): string {
+  return withWord(current, `@${name}`);
+}
+
+export function withWord(current: string, word: string): string {
+  const gap = current && !/\s$/.test(current) ? " " : "";
+  return `${current}${gap}${word} `;
+}
+
 type MentionSkill = {
   name: string;
   description: string;
@@ -39,18 +48,19 @@ export function mentionableSkills<T extends MentionSkill>(skills: readonly T[]):
   );
 }
 
-// preserve catalog order within the name-prefix, name-substring, and description-match tiers.
+// Preserves catalog order within each tier.
 export function rankMentionSkills<T extends MentionSkill>(
   skills: readonly T[],
   query: string,
   limit: number,
 ): T[] {
   const needle = query.toLowerCase();
+  const compact = needle.replace(/[^\p{L}\p{N}]+/gu, "");
   const tiers: T[][] = [[], [], []];
   for (const skill of skills) {
     const name = skill.name.toLowerCase();
     if (name.startsWith(needle)) tiers[0].push(skill);
-    else if (name.includes(needle)) tiers[1].push(skill);
+    else if (name.includes(needle) || (compact && name.replace(/-/g, "").includes(compact))) tiers[1].push(skill);
     else if (skill.description.toLowerCase().includes(needle)) tiers[2].push(skill);
   }
   return tiers.flat().slice(0, limit);

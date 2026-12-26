@@ -1,10 +1,6 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Behavioural test for the $nameArchTable GPU-name -> gfx inference in install.ps1 and
-# studio/setup.ps1 on the Radeon AI PRO R9700 (gfx1201), whose name has neither 9070 nor 9080.
-# Uses PowerShell's own -match, the engine that ships.
-# Run: pwsh -NoProfile -File tests/studio/test_amd_name_arch_r9700.ps1
 
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path ([System.IO.Path]::Combine($PSScriptRoot, "..", ".."))).Path
@@ -15,7 +11,7 @@ function Check($name, $cond) {
     else { Write-Host "  FAIL  $name" -ForegroundColor Red; $script:failures++ }
 }
 
-# Slices the shipped `$nameArchTable = @( ... )` literal on balanced parens.
+# Slices the $nameArchTable = @( ... ) literal on balanced parens.
 function Get-NameArchTableSource($path) {
     # CRLF normalised, or every source-text match below silently misses.
     $src = (Get-Content -Raw $path) -replace "`r`n", "`n"
@@ -31,13 +27,11 @@ function Get-NameArchTableSource($path) {
     throw "$path : unterminated `$nameArchTable"
 }
 
-# First match wins, as in both installers.
 function Resolve-Arch($table, $name) {
     foreach ($row in $table) { if ($name -match $row.P) { return $row.A } }
     return $null
 }
 
-# The card as its reporters name it, plus the spellings WMI and amd-smi vary between.
 $r9700Names = @(
     "AMD Radeon AI PRO R9700",
     "AMD Radeon(TM) AI PRO R9700",
@@ -45,8 +39,7 @@ $r9700Names = @(
     "AMD Radeon AI PRO R9700 32GB"
 )
 
-# Neighbour names must keep their rows. The pattern is "R9700", not "9700", so the 2002
-# ATI Radeon 9700 PRO is not handed RDNA 4 wheels.
+# The pattern is R9700, not 9700, so the ATI Radeon 9700 PRO gets no RDNA 4 wheels.
 $otherNames = @(
     @{ N = "AMD Radeon RX 9070 XT";        A = "gfx1201" },
     @{ N = "AMD Radeon RX 9070 GRE";       A = "gfx1201" },
@@ -96,7 +89,7 @@ foreach ($file in @("install.ps1", "studio/setup.ps1")) {
     $tableSrc = Get-NameArchTableSource $path
     $nameArchTable = $null
     Invoke-Expression ("`$nameArchTable = " + $tableSrc.Substring($tableSrc.IndexOf("@(")))
-    # Guard against a vacuous pass: an empty slice resolves everything to $null.
+    # An empty slice would pass vacuously.
     Check "the shipped nameArchTable was found and parsed" ($nameArchTable -and $nameArchTable.Count -ge 12)
     Check "every parsed row has a pattern and an arch" (@($nameArchTable | Where-Object { -not $_.P -or -not $_.A }).Count -eq 0)
 
@@ -109,7 +102,6 @@ foreach ($file in @("install.ps1", "studio/setup.ps1")) {
         else { Check "'$($row.N)' -> $($row.A)" ($got -eq $row.A) }
     }
 
-    # Must be on the gfx1201 arm itself, or a later row could shadow it.
     $gfx1201Rows = @($nameArchTable | Where-Object { $_.A -eq "gfx1201" })
     Check "exactly one gfx1201 arm" ($gfx1201Rows.Count -eq 1)
     Check "the gfx1201 arm carries R9700" ($gfx1201Rows[0].P -match "R9700")

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The --parallel aliases (default 4, 1..64) must stay a subset of the backend denylist."""
-
 from __future__ import annotations
 
 import contextlib
@@ -21,13 +19,11 @@ if str(_REPO_ROOT) not in sys.path:
 
 
 def _load_run_command():
-    """Import studio without starting the server; backend imports are lazy inside run()."""
     from unsloth_cli.commands import studio as _studio
     return _studio
 
 
 def test_parallel_option_is_registered():
-    """The `--parallel` flag (with aliases) must be on the `run` command."""
     studio_mod = _load_run_command()
     import inspect
 
@@ -46,7 +42,6 @@ def test_parallel_option_is_registered():
 
 
 def test_context_length_alias_is_registered():
-    """`--context-length` is an operator-facing alias for --max-seq-length."""
     studio_mod = _load_run_command()
     import inspect
 
@@ -58,7 +53,6 @@ def test_context_length_alias_is_registered():
 
 
 def test_gpu_memory_mode_option_is_registered_with_auto_default():
-    """The GPU placement policy is a first-class model option."""
     studio_mod = _load_run_command()
     import inspect
 
@@ -86,7 +80,6 @@ def test_speculative_options_are_registered():
 
 
 def test_parallel_default_is_four():
-    """Default must stay at 4 so plain `unsloth studio run` is unchanged."""
     studio_mod = _load_run_command()
     import inspect
 
@@ -97,7 +90,6 @@ def test_parallel_default_is_four():
 
 
 def test_parallel_range_guards_are_set():
-    """Range guards: 1 <= N <= 64. Outside this is a hard reject."""
     studio_mod = _load_run_command()
     import inspect
 
@@ -108,7 +100,6 @@ def test_parallel_range_guards_are_set():
 
 
 def test_parallel_help_describes_the_shared_kv_cache():
-    """Multi-slot launches add --kv-unified; builds lacking it run one slot (load_model), never ctx/N."""
     studio_mod = _load_run_command()
     import inspect
 
@@ -125,7 +116,7 @@ def test_typer_parallel_aliases_are_subset_of_backend_denylist():
     import inspect
     import importlib.util
 
-    # Load llama_server_args.py directly to avoid the backend's full runtime chain.
+    # Load the file directly to avoid the backend's full runtime chain.
     lsa_path = (
         Path(__file__).resolve().parents[2]
         / "studio"
@@ -259,7 +250,6 @@ _BASE = ["--model", "unsloth/Qwen3-1.7B-GGUF"]
     [("--parallel", "8"), ("--n-parallel", "16"), ("-np", "32")],
 )
 def test_reexec_forwards_parallel_all_aliases(monkeypatch, flag, value):
-    """Every alias the user can type must reach the re-exec'd child."""
     result, captured = _invoke_run(monkeypatch, _BASE + [flag, value])
     assert (
         len(captured) == 1
@@ -284,7 +274,6 @@ def test_reexec_hands_off_start_api_key_marker_out_of_band(monkeypatch, platform
 
 
 def test_reexeced_child_consumes_start_api_key_marker_env(monkeypatch):
-    """A supported child consumes the handoff before starting descendants."""
     studio_mod = _load_run_command()
     monkeypatch.setenv(studio_mod._START_API_KEY_MARKER_ENV, "1")
 
@@ -346,7 +335,6 @@ def test_in_venv_child_reports_bound_port_before_start_api_key(
 
 
 def test_run_default_sets_tool_call_env(monkeypatch):
-    """Plain run enables healing and nudging via the inherited env, set before the re-exec."""
     studio_mod = _load_run_command()
     monkeypatch.delenv("UNSLOTH_DISABLE_TOOL_CALL_HEALING", raising = False)
     monkeypatch.delenv("UNSLOTH_TOOL_CALL_NUDGE", raising = False)
@@ -356,7 +344,6 @@ def test_run_default_sets_tool_call_env(monkeypatch):
 
 
 def test_run_disable_flags_set_tool_call_env(monkeypatch):
-    """`--disable-tool-call-healing --disable-tool-call-nudging` flips both env vars."""
     studio_mod = _load_run_command()
     monkeypatch.delenv("UNSLOTH_DISABLE_TOOL_CALL_HEALING", raising = False)
     monkeypatch.delenv("UNSLOTH_TOOL_CALL_NUDGE", raising = False)
@@ -370,7 +357,6 @@ def test_run_disable_flags_set_tool_call_env(monkeypatch):
 
 @pytest.mark.parametrize("inherited", ["0", "false", "False", "no", ""])
 def test_run_omitted_flag_respects_inherited_env(monkeypatch, inherited):
-    """Omitted flag keeps a value the parent set (e.g. unsloth start) instead of resetting it."""
     studio_mod = _load_run_command()
     monkeypatch.setenv("UNSLOTH_TOOL_CALL_NUDGE", inherited)
     monkeypatch.delenv("UNSLOTH_DISABLE_TOOL_CALL_HEALING", raising = False)
@@ -389,8 +375,6 @@ _SAMPLING_ENV_SUFFIXES = (
 
 
 def test_run_sampling_flags_set_env(monkeypatch):
-    """`--temperature`/`--top-k` write UNSLOTH_SAMPLING_* (a hard override the backend applies);
-    an omitted sampling flag leaves its env unset so the per-model recommendation stays."""
     studio_mod = _load_run_command()
     for _v in _SAMPLING_ENV_SUFFIXES:
         monkeypatch.delenv(f"UNSLOTH_SAMPLING_{_v}", raising = False)
@@ -401,7 +385,6 @@ def test_run_sampling_flags_set_env(monkeypatch):
 
 
 def test_run_no_sampling_flags_leaves_env_unset(monkeypatch):
-    """Plain `unsloth run` writes no UNSLOTH_SAMPLING_*; the server keeps the recommendation."""
     studio_mod = _load_run_command()
     for _v in _SAMPLING_ENV_SUFFIXES:
         monkeypatch.delenv(f"UNSLOTH_SAMPLING_{_v}", raising = False)
@@ -410,14 +393,12 @@ def test_run_no_sampling_flags_leaves_env_unset(monkeypatch):
 
 
 def test_run_rejects_out_of_range_sampling_flag(monkeypatch):
-    """typer enforces the documented ranges before a value can reach the server."""
     result, _captured = _invoke_run(monkeypatch, _BASE + ["--temperature", "9"])
     assert result.exit_code != 0
 
 
 @pytest.mark.parametrize("platform", ["linux", "darwin", "win32"])
 def test_reexec_argv_is_consistent_across_platforms(monkeypatch, platform):
-    """Linux/Darwin (execvp) and Windows (Popen) must build the same argv."""
     result, captured = _invoke_run(monkeypatch, _BASE + ["--parallel", "12"], platform = platform)
     assert len(captured) == 1
     expected_kind = "popen" if platform == "win32" else "execvp"
@@ -428,9 +409,7 @@ def test_reexec_argv_is_consistent_across_platforms(monkeypatch, platform):
 
 
 def test_reexec_np_is_first_class_alias(monkeypatch):
-    """`-np` must reach the child as --parallel <N>. Pre-PR Click
-    clustered `-np 8` as `-p 8` (port=8) + stray `-n`; also pin that
-    --port is no longer collateral damage."""
+    """Click would cluster `-np 8` as `-p 8` (port) plus a stray `-n`."""
     result, captured = _invoke_run(monkeypatch, _BASE + ["-np", "8"])
     assert len(captured) == 1
     argv = captured[0]["argv"]
@@ -441,7 +420,6 @@ def test_reexec_np_is_first_class_alias(monkeypatch):
 
 
 def test_reexec_forwards_context_length_alias(monkeypatch):
-    """Alias should normalize to the existing child --max-seq-length flag."""
     result, captured = _invoke_run(monkeypatch, _BASE + ["--context-length", "8192"])
     assert len(captured) == 1, result.output
     argv = captured[0]["argv"]
@@ -450,7 +428,6 @@ def test_reexec_forwards_context_length_alias(monkeypatch):
 
 
 def test_reexec_forwards_manual_gpu_memory_mode(monkeypatch):
-    """An explicit manual policy must survive the Unsloth venv re-exec."""
     result, captured = _invoke_run(
         monkeypatch,
         _BASE + ["--gpu-memory-mode", "manual"],
@@ -499,6 +476,63 @@ def test_bad_engine_parallelism_or_gpus_is_refused_before_reexec(monkeypatch, ex
     assert message in result.output
 
 
+_STRATA_REPO = "unsloth/Qwen4-35B-A3B-GGUF"
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        ["--model", f"{_STRATA_REPO}:UD-Q4_K_XL"],
+        ["--model", _STRATA_REPO, "--gguf-variant", "UD-Q4_K_XL"],
+    ],
+)
+def test_strata_takes_a_gguf_variant_either_way(monkeypatch, model):
+    result, captured = _invoke_run(monkeypatch, model + ["--engine", "strata"])
+    assert len(captured) == 1, result.output
+    argv = captured[0]["argv"]
+    assert _value_after(argv, "--model") == _STRATA_REPO, argv
+    assert _value_after(argv, "--gguf-variant") == "UD-Q4_K_XL", argv
+    assert _value_after(argv, "--engine") == "strata", argv
+    assert _value_after(argv, "--engine-precision") == "auto", argv
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        (["-fa", "on"], "does not use llama-server flags."),
+        (["--engram", "Q8_0"], "does not use --engram."),
+        (["--engine-precision", "fp8"], "does not use --engine-precision."),
+        (["--engine-parallelism", "data"], "does not use --engine-parallelism."),
+        (["--parallel", "8"], "does not use --parallel."),
+        (["--speculative-type", "off"], "does not use --speculative-type."),
+        (["--spec-draft-n-max", "5"], "does not use --spec-draft-n-max."),
+        (["--tensor-parallel"], "does not use --tensor-parallel."),
+        (["--gpu-memory-mode", "manual"], "does not use --gpu-memory-mode."),
+    ],
+)
+def test_strata_refuses_options_it_does_not_use(monkeypatch, extra, message):
+    result, captured = _invoke_run(
+        monkeypatch, ["--model", f"{_STRATA_REPO}:UD-Q4_K_XL", "--engine", "strata"] + extra
+    )
+    assert result.exit_code == 2 and not captured
+    assert f"Error: --engine strata {message}" in result.output
+
+
+@pytest.mark.parametrize("engine", ["vllm", "sglang"])
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--model", f"{_STRATA_REPO}:UD-Q4_K_XL"],
+        ["--model", _STRATA_REPO, "--gguf-variant", "UD-Q4_K_XL"],
+        ["--model", "unsloth/Qwen3-8B", "-fa", "on"],
+    ],
+)
+def test_safetensors_engines_still_refuse_gguf_and_llama_server_flags(monkeypatch, engine, extra):
+    result, captured = _invoke_run(monkeypatch, extra + ["--engine", engine])
+    assert result.exit_code == 2 and not captured
+    assert f"--engine {engine} serves safetensors checkpoints" in result.output
+
+
 def test_reexec_forwards_speculative_options(monkeypatch):
     result, captured = _invoke_run(
         monkeypatch,
@@ -511,7 +545,6 @@ def test_reexec_forwards_speculative_options(monkeypatch):
 
 
 def test_reexec_forwards_dflash_speculative_type(monkeypatch):
-    """Typer validates the option against SpeculativeType; a mode missing from it fails early."""
     result, captured = _invoke_run(
         monkeypatch,
         _BASE + ["--speculative-type", "dflash"],
@@ -568,7 +601,6 @@ def test_run_rejects_invalid_gpu_memory_mode(monkeypatch):
     ],
 )
 def test_load_model_http_payload_for_gpu_memory_mode(monkeypatch, mode, expected):
-    """Manual plus untouched layer and context settings matches the UI payload."""
     studio_mod = _load_run_command()
     captured = {}
 
@@ -700,8 +732,7 @@ def test_load_model_http_payload_for_dspark(monkeypatch):
 
 
 def test_load_model_http_fails_on_a_deferred_error(monkeypatch):
-    """A slow load commits its 200 and pads the body, so a late failure arrives in-band and must
-    still raise the RuntimeError run reports, not a successful load."""
+    """A slow load commits its 200 early, so a late failure arrives in the padded body."""
     studio_mod = _load_run_command()
 
     def urlopen(request, timeout):
@@ -728,7 +759,6 @@ def test_load_model_http_fails_on_a_deferred_error(monkeypatch):
 
 @pytest.mark.parametrize("body", [b"", b"   ", b'  {"status": "loa', b"{}"])
 def test_load_model_http_rejects_a_truncated_padded_body(monkeypatch, body):
-    """A 200 the load never finished under must fail like any other load failure."""
     studio_mod = _load_run_command()
 
     monkeypatch.setattr(studio_mod, "_direct_urlopen", lambda request, timeout: BytesIO(body))
@@ -745,10 +775,8 @@ def test_load_model_http_rejects_a_truncated_padded_body(monkeypatch, body):
 
 
 def test_reexec_mixed_parallel_with_passthrough(monkeypatch):
-    """--parallel + llama-server pass-through flags must all reach the child."""
     result, captured = _invoke_run(
         monkeypatch,
-        # --top-k is a first-class sampling flag now; --seed / --temp still pass through.
         _BASE + ["--parallel", "8", "--seed", "42", "--temp", "0.7"],
     )
     assert len(captured) == 1
@@ -783,8 +811,7 @@ def test_context_length_banner_line_omits_unknown_values(value):
     ],
 )
 def test_reexec_forwards_load_in_4bit_in_both_directions(monkeypatch, user_flag, expected_in_child):
-    """Re-exec must forward the chosen polarity or the typer default, so a default flip on one layer
-    cannot silently invert behaviour for users who never typed the flag."""
+    """A default flip on one layer must not invert behaviour for users who never typed the flag."""
     extras = [user_flag] if user_flag else []
     result, captured = _invoke_run(monkeypatch, _BASE + extras)
     assert len(captured) == 1
@@ -808,9 +835,7 @@ def _types_module(name):
 
 
 def test_studio_default_rejects_parallel_when_subcommand_invoked():
-    """`unsloth studio --parallel 8 run ...` would silently drop the 8
-    (typer doesn't forward parent options to subcommands). The
-    callback rejects with exit 2 and points at the subcommand flag."""
+    """typer does not forward parent options to subcommands, so the callback rejects them."""
     studio_mod = _load_run_command()
     import typer as _typer
 
@@ -831,9 +856,6 @@ def test_studio_default_rejects_parallel_when_subcommand_invoked():
 
 
 def test_studio_default_rejects_api_only_when_subcommand_invoked():
-    """`unsloth studio --api-only run ...` would silently serve the UI (the
-    parent's --api-only never reaches run). The callback rejects with exit 2
-    and points at the subcommand flag."""
     studio_mod = _load_run_command()
     import typer as _typer
 
@@ -854,7 +876,6 @@ def test_studio_default_rejects_api_only_when_subcommand_invoked():
 
 
 def test_studio_default_default_parallel_with_subcommand_does_not_error():
-    """Omitting --parallel on the group must not block subcommands; its default 1 is benign."""
     studio_mod = _load_run_command()
     import typer as _typer
 
@@ -866,9 +887,6 @@ def test_studio_default_default_parallel_with_subcommand_does_not_error():
 
 
 def test_studio_default_exposes_parallel_option():
-    """Plain `unsloth studio` exposes --parallel too so the API-only
-    path can raise concurrency without going through the denied
-    pass-through. Default stays at 1 (pre-PR); `run` keeps its 4."""
     studio_mod = _load_run_command()
     import inspect
 
@@ -891,14 +909,12 @@ def test_studio_default_exposes_parallel_option():
 def test_in_venv_path_passes_parallel_to_run_server(
     monkeypatch, tmp_path, value, stub_tool_policy_state
 ):
-    """In-venv path must forward --parallel to
-    run_server(llama_parallel_slots=N), not the old hardcoded 4."""
     studio_mod = _load_run_command()
 
     # A real directory: the launch gate creates STUDIO_HOME and locks inside it.
     fake_venv = tmp_path / "studio" / "venv" / "unsloth_studio"
     monkeypatch.setattr(sys, "prefix", str(fake_venv))
-    # Pin STUDIO_HOME so sys.prefix.startswith() picks the in-venv branch.
+    # Pin STUDIO_HOME so the in-venv branch is taken.
     monkeypatch.setattr(studio_mod, "STUDIO_HOME", fake_venv.parent)
 
     from unsloth_cli import _tool_policy as _tp_mod
@@ -956,7 +972,6 @@ def test_api_only_option_is_registered():
     ],
 )
 def test_reexec_forwards_api_only(monkeypatch, extra, present):
-    """`--api-only` (and only when typed) must reach the re-exec'd child."""
     result, captured = _invoke_run(monkeypatch, _BASE + extra)
     assert len(captured) == 1, result.output
     argv = captured[0]["argv"]
@@ -964,9 +979,7 @@ def test_reexec_forwards_api_only(monkeypatch, extra, present):
 
 
 def test_secure_api_only_is_refused_before_any_reexec(monkeypatch, tmp_path):
-    """`--secure --api-only` used to re-exec; the pre-exposure gate now refuses
-    it, because api-only has no login page and the bootstrap deadline does not
-    apply, so the seeded password could never be changed."""
+    """api-only has no login page or bootstrap deadline, so the seeded password could never change."""
     studio_mod = _load_run_command()
     monkeypatch.setattr(studio_mod, "STUDIO_HOME", tmp_path)
 
@@ -982,10 +995,8 @@ def test_secure_api_only_is_refused_before_any_reexec(monkeypatch, tmp_path):
 def test_in_venv_path_passes_api_only_to_run_server(
     monkeypatch, tmp_path, extra, expected, stub_tool_policy_state
 ):
-    """In-venv path must forward --api-only to run_server(api_only=...)."""
     studio_mod = _load_run_command()
 
-    # A real directory: the launch gate creates STUDIO_HOME and locks inside it.
     fake_venv = tmp_path / "studio" / "venv" / "unsloth_studio"
     monkeypatch.setattr(sys, "prefix", str(fake_venv))
     monkeypatch.setattr(studio_mod, "STUDIO_HOME", fake_venv.parent)

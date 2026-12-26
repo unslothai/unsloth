@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Growth exponents are fitted within one session only; cross-session drift fakes them."""
-
 from __future__ import annotations
 
 import math
@@ -15,11 +13,9 @@ from . import CellFailure
 
 @dataclass(frozen = True)
 class Point:
-    """One rung of one series, tagged with the session that produced it."""
-
     length: float
     value: float
-    session: str  # opaque session identity; fits refuse to mix these
+    session: str
     rung: str = ""
 
 
@@ -73,7 +69,7 @@ def fit_loglog(
     seed: int = 20260819,
     min_points: int = 3,
 ) -> Fit:
-    """Drops zero and negative values instead of flooring them, which would invent a data point."""
+    """Drop zero and negative values; flooring them would invent data points."""
     sessions = {p.session for p in points}
     if len(sessions) > 1:
         raise CellFailure(
@@ -126,8 +122,6 @@ def fit_loglog(
 
 @dataclass
 class FrameGrowth:
-    """One call frame's cost and growth across a ladder, plus its severity."""
-
     frame_label: str
     frame_key: tuple[str, str, int, int]
     points: list[Point] = field(default_factory = list)
@@ -153,7 +147,7 @@ class FrameGrowth:
 
 
 def severity(self_ms_at_max: float, b_frame: float, b_task: float) -> float:
-    """Clamped at zero: a frame growing more slowly than total task time cannot be why the curve bends."""
+    """Clamped: a frame growing slower than total task time cannot be why the curve bends."""
     return self_ms_at_max * max(0.0, b_frame - b_task)
 
 
@@ -165,7 +159,6 @@ def rank_frames(
     bootstrap: int = 2000,
     min_points: int = 3,
 ) -> tuple[list[FrameGrowth], dict[str, Any]]:
-    """Unfittable frames come back with reasons, since silently omitting them would overstate coverage."""
     task_fit = fit_loglog(task_total_points, bootstrap = bootstrap, min_points = min_points)
     rows: list[FrameGrowth] = []
     skipped: dict[str, str] = {}
@@ -197,7 +190,6 @@ def rank_frames(
 
 
 def growth_is_superlinear(fit: Fit, *, margin: float = 0.15) -> bool:
-    """Uses the bootstrap lower bound when present, so a noisy exponent is not read as superlinear."""
     if fit.b_ci is not None:
         return fit.b_ci[0] > 1.0
     return fit.b > 1.0 + margin
@@ -206,7 +198,7 @@ def growth_is_superlinear(fit: Fit, *, margin: float = 0.15) -> bool:
 def collect_series(
     per_rung: Iterable[tuple[str, float, dict[tuple[str, str, int, int], float]]], session: str
 ) -> dict[tuple[str, str, int, int], list[Point]]:
-    """A frame absent at a rung adds no point rather than a zero, which would tilt exponents upward."""
+    """An absent frame adds no point, since a zero would tilt exponents upward."""
     out: dict[tuple[str, str, int, int], list[Point]] = {}
     for rung, length, table in per_rung:
         for key, value in table.items():

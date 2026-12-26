@@ -8,6 +8,7 @@ import { InfoHint } from "@/components/ui/info-hint";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { ParamSlider } from "@/features/chat";
+import { normalizeTypedNumber } from "@/lib/typed-number";
 
 import {
   DETAILER_DEFAULTS,
@@ -73,7 +74,7 @@ function OptionalNumberInput({
   const [text, setText] = useState(value === null ? "" : String(value));
   useEffect(() => {
     setText((current) => {
-      const n = current.trim() === "" ? null : Number(current);
+      const n = current.trim() === "" ? null : Number(normalizeTypedNumber(current));
       return n === value ? current : value === null ? "" : String(value);
     });
   }, [value]);
@@ -87,7 +88,7 @@ function OptionalNumberInput({
       onChange={(e) => {
         setText(e.target.value);
         const raw = e.target.value.trim();
-        const n = Number(raw);
+        const n = Number(normalizeTypedNumber(raw));
         onChange(raw === "" || !Number.isFinite(n) || n < 0 ? null : n);
       }}
     />
@@ -256,7 +257,7 @@ export function DetailerField({
               value={options.steps === null ? "" : String(options.steps)}
               onChange={(e) => {
                 const raw = e.target.value.trim();
-                const n = Number(raw);
+                const n = Number(normalizeTypedNumber(raw, true));
                 set("steps", raw === "" || !Number.isFinite(n) || n < 1 ? null : Math.round(n));
               }}
             />

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Merged QAT-LoRA on packed MoE expert stacks: with qat_lora_merged = True every training forward computes
-Q(W + delta) per stack with straight-through LoRA gradients, the residual follows the optimizer, state dicts hold W,
-and the LoRA export writes Q(W + delta) (CPU, tiny gpt-oss)."""
-
 import importlib.util
 
 import pytest
@@ -13,7 +9,7 @@ import torch
 
 @pytest.fixture(autouse = True)
 def _roomy_host(monkeypatch):
-    # The runner's own free RAM must not decide placement here; see tests/_roomy_host.py.
+    # The runner's free RAM must not decide placement; see tests/_roomy_host.py.
     from tests._roomy_host import pin_roomy_host
     pin_roomy_host(monkeypatch)
 
@@ -71,7 +67,6 @@ def _state(experts, name):
 
 
 def _q_of_merge(experts, wrappers, downloaded):
-    """Q(W + delta) from first principles: the stack's own quantizer on the unrounded W plus the adapter's delta."""
     from unsloth.models.qat_expert_stacks import _quantize_stack
 
     out = {}
@@ -89,7 +84,6 @@ def _x():
 
 
 def _reference(mlp, experts, stacks, x):
-    """The experts forward on `stacks`, with no adapter anywhere: the wrapper chain bypassed."""
     wrapper = mlp.experts
     saved = {n: experts._parameters[n] for n in stacks}
     try:
@@ -120,13 +114,13 @@ def test_every_training_forward_path_computes_q_of_the_merge(monkeypatch):
         for name, w in wrappers.items():  # the compiled path folds the registered parameter
             folded = moe_utils._moe_lora_folded_weight(w, experts._parameters[name], ["default"])
             torch.testing.assert_close(folded, qm[name], atol = 1e-6, rtol = 0)
-            assert (qm[name] - downloaded[name]).abs().max() > 1e-3  # Q moved the merge
+            assert (qm[name] - downloaded[name]).abs().max() > 1e-3
     torch.testing.assert_close(default, reference, atol = 1e-5, rtol = 1e-5)
     torch.testing.assert_close(peft_fold, reference, atol = 1e-5, rtol = 1e-5)
 
 
 def test_lora_gradients_are_the_straight_through_ones():
-    """dA, dB: the plain LoRA gradients of the forward on Q(M) + (delta - delta.detach()); dX through Q(M)."""
+    """dA, dB are LoRA gradients of Q(M) + (delta - delta.detach()); dX goes through Q(M)."""
     model, wrappers, downloaded, experts = _merged_model()
     model.train()
     mlp = model.base_model.model.model.layers[0].mlp
@@ -167,7 +161,7 @@ def test_an_optimizer_step_refreshes_the_residual_without_touching_the_old_one()
     opt.step()
     opt.zero_grad()
     with torch.no_grad():
-        mlp(x)  # the next forward recomputes R for the updated adapter
+        mlp(x)
     qm = _q_of_merge(experts, wrappers, downloaded)
     for name, w in wrappers.items():
         R = experts._parameters[name]
@@ -183,8 +177,7 @@ def test_an_optimizer_step_refreshes_the_residual_without_touching_the_old_one()
 
 
 def test_a_refresh_under_inference_mode_still_trains_afterwards():
-    """The first forward after a step runs under inference_mode (generation): the residual it builds is a normal
-    tensor, so the next training forward can save it for backward."""
+    """A residual built under inference_mode must be a normal tensor so backward can save it."""
     model, wrappers, downloaded, experts = _merged_model()
     model.train()
     mlp = model.base_model.model.model.layers[0].mlp
@@ -204,7 +197,7 @@ def test_a_refresh_under_inference_mode_still_trains_afterwards():
 
 
 def test_distillation_refuses_merged_expert_stacks_before_changing_them():
-    """QAT distillation scores against the 16-bit base, which merged expert stacks replace: refused up front."""
+    """QAT distillation scores against the 16-bit base, which merged expert stacks replace."""
     from unsloth.models._qat_lora_merged_experts import _PLAN
     from unsloth.models._utils import _prepare_model_for_qat
 
@@ -254,7 +247,6 @@ def test_the_state_dict_holds_the_unrounded_weights_and_a_load_refreshes_both():
         ]
         assert torch.equal(sd[key], downloaded[name])
         assert not torch.equal(experts._parameters[name].detach(), downloaded[name])
-    # Load other unrounded weights: the master follows, and R is recomputed from it.
     new = {k: (v * 1.5 if k.endswith(STACKS) else v) for k, v in sd.items()}
     model.load_state_dict(new)
     for name, w in wrappers.items():
@@ -270,7 +262,6 @@ def test_the_state_dict_holds_the_unrounded_weights_and_a_load_refreshes_both():
 
 
 def test_the_export_writes_q_of_the_merge():
-    """The zoo merge with the statistics the export builds: W + delta replaced by the trained Q(W + delta)."""
     from unsloth_zoo import saving_utils as SU
 
     model, wrappers, downloaded, experts = _merged_model()
@@ -289,7 +280,7 @@ def test_the_export_writes_q_of_the_merge():
             downloaded[name].clone(), stats[name], torch.float32, is_transposed = True
         )
         assert torch.equal(exported.cpu(), qm[name])
-        # Trained forward = residual + delta, within float32 rounding of the export. Zoo merge may use GPU (.cpu()).
+        # The zoo merge may run on GPU, hence .cpu().
         delta = wrappers[name].get_delta_weight("default").detach()
         torch.testing.assert_close(
             (experts._parameters[name].detach() + delta).cpu(), exported.cpu(), atol = 1e-6, rtol = 0
@@ -336,7 +327,7 @@ def test_a_checkpoint_layout_it_cannot_match_stops_the_export():
         SU._merge_moe_fused_gate_up_expert(
             shuffled.contiguous(), stats["gate_up_proj"], torch.float32, is_transposed = True
         )
-    # Raised, not recorded as a skipped expert (which would write the checkpoint weight unmerged).
+    # Must raise: recording a skipped expert would write the checkpoint weight unmerged.
     assert SU._MOE_MERGE_STATE.get("applied") == before.get("applied")
     assert SU._MOE_MERGE_STATE.get("fallback") == before.get("fallback")
 
@@ -414,7 +405,7 @@ def test_a_refresh_never_forms_the_whole_delta(monkeypatch, dtype):
     peft_cls = type(wrappers["down_proj"])
     monkeypatch.setattr(peft_cls, "get_delta_weight", whole)
     monkeypatch.setattr(M, "_sliceable_delta", lambda w: True, raising = False)
-    for chunk in (1, M._CHUNK):  # one expert per chunk, then the default
+    for chunk in (1, M._CHUNK):
         monkeypatch.setattr(M, "_CHUNK", chunk)
         for name in STACKS:
             st = _state(experts, name)
@@ -472,7 +463,7 @@ def test_unsupported_states_are_refused():
 def _two_adapter_model():
     import peft
 
-    # The second adapter sits on the expert stacks only: q_proj keeps one adapter, which merged mode trains.
+    # The second adapter is on expert stacks only, so q_proj keeps one adapter that merged mode can train.
     model = _peft(_gpt_oss())
     model.add_adapter(
         "second",
@@ -502,7 +493,6 @@ def test_stacks_the_recipe_leaves_unquantized_are_not_refused(monkeypatch):
     from unsloth.models._qat_lora_merged_experts import _PLAN
     from unsloth.models._utils import _prepare_model_for_qat
 
-    # No recipe takes the experts: their adapters stay as they are, so their states are never refused.
     monkeypatch.setattr(stacks, "_linear_weight_quantizer", lambda *args, **kwargs: None)
     model = _prepare_model_for_qat(_two_adapter_model(), "int4", lora_merged = True)
     experts = model.base_model.model.model.layers[0].mlp.experts.get_base_layer()
@@ -524,8 +514,6 @@ def test_without_merged_mode_the_stacks_are_rounded_in_place_as_before():
 
 
 def test_lora_states_peft_would_build_by_hand_are_refused():
-    """PEFT's own ParamWrapper refuses dropout, DoRA and lora_bias at construction; a wrapper changed afterwards is
-    still refused here rather than trained on a merge it does not compute."""
     from unsloth.models._qat_lora_merged_experts import merged_expert_stack_refusal
 
     model = _peft(_gpt_oss())
@@ -553,8 +541,7 @@ def test_lora_states_peft_would_build_by_hand_are_refused():
 
 
 def test_an_optimizer_that_writes_through_raw_storage_still_refreshes_the_residual():
-    """bitsandbytes 8-bit optimizers update the factors in place without bumping their _version: the step count
-    keys the residual too."""
+    """bitsandbytes 8-bit optimizers update in place without bumping _version."""
 
     class RawSGD(torch.optim.Optimizer):
         def __init__(self, params):
@@ -587,8 +574,6 @@ def test_an_optimizer_that_writes_through_raw_storage_still_refreshes_the_residu
 
 
 def test_merging_right_after_an_optimizer_step_merges_the_updated_adapter():
-    """merge_adapter() / merge_and_unload() before the next forward: the merged stack is Q(W + delta_new), not
-    R_old + delta_new."""
     for unload in (False, True):
         model, wrappers, downloaded, experts = _merged_model()
         model.train()
@@ -608,8 +593,27 @@ def test_merging_right_after_an_optimizer_step_merges_the_updated_adapter():
             )
 
 
+def test_a_light_lora_in_16_bit_merges_to_q_of_the_merge(monkeypatch):
+    """The rounding by chance that keeps a light LoRA elsewhere would move these stacks off their trained grid."""
+    from unsloth.models import lora_merge
+
+    monkeypatch.delenv("UNSLOTH_MERGE_ROUNDING", raising = False)
+    lora_merge.patch_peft_lora_merge()
+    build = _gpt_oss
+    monkeypatch.setitem(globals(), "_gpt_oss", lambda seed = 0: build(seed).to(torch.bfloat16))
+    model, wrappers, _, experts = _merged_model()
+    with torch.no_grad():
+        for w in wrappers.values():
+            w.lora_B["default"].weight.mul_(0.002)
+    trained = {name: _state(experts, name).quantized("default").clone() for name in wrappers}
+    model.merge_and_unload()
+    for name, weight in trained.items():
+        assert experts._parameters[name].dtype == torch.bfloat16
+        assert (experts._parameters[name] != weight).float().mean() < 0.02
+
+
 def test_an_export_with_the_adapter_disabled_follows_adapter_updates():
-    """The export merges the adapter even while it is disabled; its cached Q(W + delta) must follow the adapter."""
+    """The export merges the adapter even while it is disabled."""
     from unsloth.models._qat_lora_merged_experts import MERGED_WEIGHT_HOOK
 
     model, wrappers, downloaded, experts = _merged_model()
@@ -627,7 +631,6 @@ def test_an_export_with_the_adapter_disabled_follows_adapter_updates():
 
 
 def test_an_adapter_named_base_trains_on_q_of_the_merge():
-    """The base-only state must not be keyed by a name an adapter can have."""
     import peft
     from unsloth.models._utils import _prepare_model_for_qat
     from unsloth.models.qat_expert_stacks import _quantize_stack
@@ -665,9 +668,7 @@ def test_merging_while_the_adapter_is_disabled_still_merges_q_of_the_merge():
     qm = _q_of_merge(experts, wrappers, downloaded)
     with model.disable_adapter():
         with torch.no_grad():
-            model.base_model.model.model.layers[0].mlp(
-                _x()
-            )  # the forward installs Q(W) for the disabled adapter
+            model.base_model.model.model.layers[0].mlp(_x())
         model.merge_and_unload()
     for name in wrappers:
         torch.testing.assert_close(experts._parameters[name].detach(), qm[name], atol = 1e-6, rtol = 0)
@@ -690,6 +691,19 @@ def test_unloading_without_merging_restores_the_rounded_base():
         assert torch.equal(v, experts._parameters[k.rsplit(".", 1)[1]].detach())
 
 
+def test_merge_and_unload_releases_the_master_and_lets_a_new_adapter_merge():
+    from unsloth.models._qat_lora_merged_experts import _MASTER, _PLAN, MERGED_WEIGHT_HOOK
+
+    model, wrappers, downloaded, experts = _merged_model()
+    qm = _q_of_merge(experts, wrappers, downloaded)
+    model.merge_and_unload()
+    for name in wrappers:
+        torch.testing.assert_close(experts._parameters[name].detach(), qm[name], atol = 1e-6, rtol = 0)
+        assert _MASTER + name not in experts._buffers and _MASTER + name not in experts.__dict__
+    assert not experts.__dict__.get(_PLAN)
+    assert MERGED_WEIGHT_HOOK not in experts.__dict__
+
+
 def test_the_export_cache_is_bounded_across_the_model_and_released():
     from unsloth.models import _qat_lora_merged_experts as M
     from unsloth.models.qat_expert_stacks import release_export_caches
@@ -700,14 +714,13 @@ def test_the_export_cache_is_bounded_across_the_model_and_released():
         hook = owner.__dict__[M.MERGED_WEIGHT_HOOK]
         for name in ws:
             hook._stack(_state(owner, name))
-    assert len(M._EXPORT_CACHE) == 2  # four stacks asked for, two kept in total
+    assert len(M._EXPORT_CACHE) == 2
     release_export_caches()
     assert not M._EXPORT_CACHE
 
 
 def test_a_refresh_inside_autocast_builds_the_same_residual():
-    """A mixed-precision forward refreshes R inside autocast; the export forms Q(W + delta) outside it. Both must use
-    the same delta."""
+    """The export forms Q(W + delta) outside autocast, so a refresh inside it must use the same delta."""
     model, wrappers, downloaded, experts = _merged_model()
     mlp = model.base_model.model.model.layers[0].mlp
     with torch.no_grad():

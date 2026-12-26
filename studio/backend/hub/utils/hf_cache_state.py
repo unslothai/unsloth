@@ -12,6 +12,7 @@ import sys
 from pathlib import Path, PureWindowsPath
 from typing import Iterable, Iterator, Optional
 
+from utils.checkpoint_config import mistral_release_config
 from utils.scan_memo import memoized
 
 
@@ -20,7 +21,7 @@ EXIT_CANCELLED = 130
 TRANSPORT_HTTP = "http"
 TRANSPORT_XET = "xet"
 VALID_TRANSPORTS = frozenset({TRANSPORT_HTTP, TRANSPORT_XET})
-# A request preference, deliberately NOT in VALID_TRANSPORTS: the on-disk .transport marker must keep naming the writer that produced a partial, or a resume picks the wrong strategy.
+# Not in VALID_TRANSPORTS: the on-disk .transport marker must name the writer of a partial.
 TRANSPORT_AUTO = "auto"
 VALID_TRANSPORT_MODES = frozenset({TRANSPORT_HTTP, TRANSPORT_XET, TRANSPORT_AUTO})
 TRANSPORT_MARKER_NAME = ".transport"
@@ -31,7 +32,6 @@ _PROCESS_UNIQUE_PARTIAL_RE = re.compile(
 
 
 def incomplete_blob_hash(name: str) -> Optional[str]:
-    """Return the logical HF blob hash represented by a partial filename. huggingface_hub historically wrote ``<etag>.incomplete``; version 1.18 changed the writer to a process-unique ``<etag>.<8 hex>.incomplete`` path before atomically moving it into place. Hub etags used as cache blob names are Git SHA-1 or LFS SHA-256 hex digests, which lets us remove the nonce without mis-parsing an arbitrary legacy filename containing a dot."""
     if not name.endswith(INCOMPLETE_SUFFIX):
         return None
     stem = name[: -len(INCOMPLETE_SUFFIX)]
@@ -41,15 +41,14 @@ def incomplete_blob_hash(name: str) -> Optional[str]:
     return process_unique.group("blob_hash") if process_unique else stem
 
 
-# The last huggingface_hub line whose partials a later attempt can append to.
 _LAST_RESUMABLE_PARTIAL_VERSION = (1, 17)
 
-# huggingface_hub writes to a partial continuously, so anything still advancing has a live writer, possibly a client in another process no registry here can see.
+# A partial still advancing has a live writer, maybe in another process that no registry here can see.
 ABANDONED_PARTIAL_SECONDS = 120
 
 
 def hf_partials_are_resumable(hub_cache: Optional[str] = None) -> bool:
-    """Whether an interrupted download leaves bytes the next attempt can reuse. Up to 1.17 huggingface_hub appended to a shared ``<etag>.incomplete`` and restarted from its length over a Range request; 1.18 moved the writer to a process-unique ``<etag>.<nonce>.incomplete``, opened ``"wb"`` and unlinked in a ``finally`` (huggingface/huggingface_hub#4228), so an interrupted file is refetched from zero and whatever partial survives a hard kill can never be read again. An unreadable version answers True: not knowing which writer is installed is not grounds for deleting bytes that may still be resumable. On 1.18+ this also asks whether the download worker will put the 1.17 writer back (:mod:`hub.utils.resumable_partials`), since a restored resumer makes partials reusable again; that half turns on the filesystem the partial is on, so *hub_cache* names the root being asked about, because Unsloth remembers several and they need not lock alike, and without it a selected cache on a network mount would condemn a local cache's partials to the abandoned-partial sweep. Omitting it asks about the cache in force, which is where a new download lands. Deliberately not cached here: the verdict is a fact about a filesystem, not about a path, so a result keyed on the path alone survives a remount at the same name and outlives a momentary failure to probe. The expensive part, the lock probe, is cached in :mod:`hub.utils.resumable_partials` against the mounted device instead, and a probe that could not run raises rather than answering, so nothing remembers a bad moment."""
+    """Can partials be resumed? hub 1.18+ can't unless the worker restores the old writer; unknown version: True."""
     try:
         from huggingface_hub import __version__ as hf_version
     except Exception:  # noqa: BLE001 - an unimportable hub is the caller's problem, not ours
@@ -71,7 +70,6 @@ def hf_partials_are_resumable(hub_cache: Optional[str] = None) -> bool:
         try:
             return can_restore_partials(hub_cache)
         except _ProbeUnavailable:
-            # Nothing was shown, so nothing is promised -- and nothing is remembered either.
             return False
     except Exception:  # noqa: BLE001 - no restoration is just the stock answer
         from loggers import get_logger
@@ -83,7 +81,6 @@ def hf_partials_are_resumable(hub_cache: Optional[str] = None) -> bool:
 
 
 def invalidate_partial_resumability() -> None:
-    """Re-decide resumability, for when the cache moves to another filesystem. The verdict depends on whether ``flock`` excludes a second writer where the partial lands, so it cannot be carried over from the old root."""
     try:
         from hub.utils.resumable_partials import invalidate_probe_cache
         invalidate_probe_cache()
@@ -92,17 +89,16 @@ def invalidate_partial_resumability() -> None:
 
 
 def partial_is_process_unique(name: str) -> bool:
-    """Whether a partial filename carries the 1.18+ per-process nonce."""
     if not name.endswith(INCOMPLETE_SUFFIX):
         return False
     return _PROCESS_UNIQUE_PARTIAL_RE.fullmatch(name[: -len(INCOMPLETE_SUFFIX)]) is not None
 
 
 def blob_download_lock_held(entry: Path, blob_hash: str) -> bool:
-    """Whether some process holds huggingface_hub's per-blob download lock right now. hf takes ``<hub cache>/.locks/<repo dir>/<etag>.lock`` for the whole of a file download, so a lock we cannot take means a live writer, including a client in another process that no peer registry here can see. It answers False when the lock cannot be probed at all, since upstream calls the lock best-effort and some filesystems grant it to everyone; callers pair it with a staleness check rather than trusting it alone."""
+    """Also False if the lock cannot be probed, so callers must pair this with a staleness check."""
     lock_path = entry.parent / ".locks" / entry.name / f"{blob_hash}.lock"
     if not lock_path.exists():
-        # hf creates the lock file before taking the lock, so no file means no writer; it is also the answer for a SoftFileLock, whose file IS the lock.
+        # No lock file means no writer; a SoftFileLock's file is the lock itself.
         return False
     try:
         from filelock import FileLock, Timeout
@@ -114,19 +110,18 @@ def blob_download_lock_held(entry: Path, blob_hash: str) -> bool:
     except Timeout:
         return True
     except Exception:  # noqa: BLE001 - deliberately broad, see below
-        # A filesystem without flock raises NotImplementedError, which upstream answers by retrying as a SoftFileLock; retrying is pointless for a PROBE, since we only reach here because the file exists. What matters is that the exception does not escape: a wrong "free" deletes a live writer's file.
+        # Any probe error means "held": a wrong "free" deletes a live writer's file.
         return True
 
 
 def partial_is_resumable(name: str, hub_cache: Optional[Path | str] = None) -> bool:
-    """Whether any later attempt could append to this particular partial. Two conditions, and the layout half matters on its own: a nonce partial is private to the process that created it, so even a legacy writer will not reopen it, and that combination is reachable whenever caches are shared across environments, which this repo's own pins produce (Python 3.10+ takes hub >= 1.23, older takes 0.36.2, one cache between them). *hub_cache* is the root the partial lives under; callers walking more than one cache must pass it, since the answer is partly a property of that root's filesystem."""
+    """A nonce partial is never reopened, even by a legacy writer sharing the cache."""
     if partial_is_process_unique(name):
         return False
     return hf_partials_are_resumable(str(hub_cache) if hub_cache is not None else None)
 
 
 def _safe_is_dir(path: Path, scan_errors: Optional[list] = None) -> bool:
-    """``Path.is_dir()`` returning False instead of raising when the path or a parent is unreadable (e.g. a restricted ``~/.cache/huggingface/hub``), so cache enumeration skips that root rather than 500ing. ``scan_errors`` collects the swallowed error: a caller that only wants the dirs does not care, but "we could not even stat the root" and "the root is not there" are different answers to a hydrating job, and the first is not evidence the cache was deleted. os.stat, not Path.is_dir(): as of 3.14 is_dir() answers False for EVERY OSError instead of raising some and suppressing others, so the handler below could never see a permission or network-mount failure and the root was recorded as a measured absence."""
     try:
         return stat_module.S_ISDIR(os.stat(path).st_mode)
     except (FileNotFoundError, NotADirectoryError):
@@ -175,7 +170,7 @@ def hf_cache_roots(scan_errors: Optional[list] = None) -> list[Path]:
         try:
             key = str(path.resolve())
         except OSError as exc:
-            # A root that stats but will not resolve is a root we could not read, not one that is gone: dropping it silently let the progress scan answer "measured, no cache", which retires a download whose files may be intact.
+            # An unresolvable root is unreadable, not gone; record it or downloads may be wrongly retired.
             if scan_errors is not None:
                 scan_errors.append(exc)
             return
@@ -221,12 +216,11 @@ def _blob_dir_is_partial(blobs_dir: Path) -> bool:
 
 
 def blob_bytes_present(path: Path) -> int:
-    """Sparse-aware on-disk size: XET/``hf_transfer`` ``.incomplete`` partials report a full ``st_size`` while only some blocks are allocated, so prefer ``st_blocks``, falling back to ``st_size`` where it is unreported (Windows, some network filesystems)."""
     st = path.stat()
     blocks = getattr(st, "st_blocks", None)
     if blocks is not None and blocks > 0:
         return min(blocks * 512, st.st_size)
-    # A present zero is not a missing field: a parallel writer that sets the partial to its final length before its first chunk lands sits exactly here, and a mount that never populates st_blocks looks the same, so confirm the emptiness directly before believing st_size.
+    # st_blocks 0 can be a preallocated file or a mount not reporting blocks; confirm emptiness.
     if blocks == 0 and _holds_no_data(path):
         return 0
     if sys.platform == "win32":
@@ -237,7 +231,6 @@ def blob_bytes_present(path: Path) -> int:
 
 
 def _holds_no_data(path: Path) -> bool:
-    """Whether the file has no allocated extent anywhere, asked of the kernel rather than inferred. ``SEEK_DATA`` past the end of the last extent is ENXIO, so a file with nothing written raises on the very first seek; every other answer, an unsupported seek or an unreadable path, leaves the caller's size fallback in charge."""
     seek_data = getattr(os, "SEEK_DATA", None)
     if seek_data is None:
         return False
@@ -255,7 +248,6 @@ def _holds_no_data(path: Path) -> bool:
 
 
 def _windows_allocated_size(path: Path) -> Optional[int]:
-    """Best-effort allocated-byte count for sparse files on Windows."""
     if sys.platform != "win32":
         return None
     try:
@@ -281,7 +273,7 @@ def _windows_allocated_size(path: Path) -> Optional[int]:
 
 
 def snapshot_selection_key(snapshot: Path) -> tuple[float, str]:
-    """The one ordering every snapshot selector uses: mtime, then resolved path. mtime alone is not a total order, and each selector broke ties by its own iteration order (frozenset vs iterdir), so the inventory row and the variant picker could name different snapshots. The path breaks ties identically."""
+    """mtime alone can tie; every selector must break ties by path alike."""
     try:
         mtime = snapshot.stat().st_mtime
     except OSError:
@@ -293,7 +285,6 @@ def snapshot_selection_key(snapshot: Path) -> tuple[float, str]:
 
 
 def latest_snapshot_dir(repo_dir: Path) -> Optional[Path]:
-    """Newest immediate child of ``repo_dir/snapshots``, or None. mtime is the signal huggingface_hub's from_pretrained resolves to; ties fall to ``snapshot_selection_key`` so every caller names the same directory."""
     return memoized(
         ("latest_snapshot_dir", os.fspath(repo_dir)), lambda: _latest_snapshot_dir(repo_dir)
     )
@@ -310,6 +301,10 @@ def _latest_snapshot_dir(repo_dir: Path) -> Optional[Path]:
         return max(snapshots, key = snapshot_selection_key)
     except OSError:
         return None
+
+
+def is_leftover_ref_temp(name: str) -> bool:
+    return re.search(r"\.[0-9a-f]{8}\.tmp$", name) is not None
 
 
 def ref_snapshot_dir(repo_dir: Path, ref: str = "main") -> Optional[Path]:
@@ -377,7 +372,6 @@ def validated_repo_cache_path(
         return None
 
 
-# repo_folder_name builds these; cached private datasets and spaces hold readable bytes like models.
 _CACHE_REPO_TYPES = ("model", "dataset", "space")
 
 
@@ -391,7 +385,6 @@ def cached_repo_ref_for_path(path: Path | str) -> Optional[tuple[str, str]]:
     resolved_roots: Optional[list] = None
 
     def roots() -> list:
-        # Resolve lazily, once: ordinary local paths match no prefix, so eager stat calls are wasted.
         nonlocal resolved_roots
         if resolved_roots is None:
             resolved_roots = []
@@ -410,7 +403,6 @@ def cached_repo_ref_for_path(path: Path | str) -> Optional[tuple[str, str]]:
             prefix = f"{repo_type}s--"
             if not lowered.startswith(prefix) or len(name) <= len(prefix):
                 continue
-            # "--" is forbidden in a repo id (validate_repo_id rejects it), so this is unambiguous.
             ref = (name[len(prefix) :].replace("--", "/"), repo_type)
             if any(same_existing_path(candidate.parent, root) for root in roots()):
                 return ref
@@ -421,7 +413,6 @@ def cached_repo_ref_for_path(path: Path | str) -> Optional[tuple[str, str]]:
 
 
 def cached_repo_id_for_path(path: Path | str, repo_type: str = "model") -> Optional[str]:
-    """The *repo_type*-restricted view of :func:`cached_repo_ref_for_path`."""
     ref = cached_repo_ref_for_path(path)
     if ref is None or ref[1] != repo_type:
         return None
@@ -429,7 +420,7 @@ def cached_repo_id_for_path(path: Path | str, repo_type: str = "model") -> Optio
 
 
 def _is_repo_boilerplate(path: Path) -> bool:
-    """A denylist of files no loader reads; unrecognised names count as content and are refused."""
+    """Denylist: unrecognised names count as content."""
     name = path.name
     if name in (".gitattributes", ".gitignore", ".gitmodules"):
         return True
@@ -438,12 +429,18 @@ def _is_repo_boilerplate(path: Path) -> bool:
     return path.suffix.lower() in (".md", ".txt")
 
 
+def _holds_any(snapshot: Path, names: tuple[str, ...]) -> bool:
+    return any((snapshot / name).is_file() for name in names) or (
+        "config.json" in names and bool(mistral_release_config(snapshot))
+    )
+
+
 def repo_cache_has_usable_snapshot(
     repo_type: str,
     repo_id: str,
     metadata_filenames: tuple[str, ...] = (),
 ) -> bool:
-    """Needs a loadable snapshot, not just a repo dir; an unlistable directory counts as usable."""
+    """An unlistable directory counts as usable."""
     scan_errors: list = []
     for repo_dir in iter_repo_cache_dirs(repo_type, repo_id, scan_errors = scan_errors):
         snapshots = repo_dir / "snapshots"
@@ -452,7 +449,7 @@ def repo_cache_has_usable_snapshot(
         except OSError:
             return True
         if not metadata_filenames:
-            # Any file at any depth counts, never an extension allowlist; empty or README-only is partial.
+            # Never use an extension allowlist; empty or README-only is partial.
             for revision in revisions:
                 if revision.is_file():
                     return True
@@ -465,7 +462,7 @@ def repo_cache_has_usable_snapshot(
                     return True
             continue
         for revision in revisions:
-            if any((revision / name).is_file() for name in metadata_filenames):
+            if _holds_any(revision, metadata_filenames):
                 return True
     return bool(scan_errors)
 
@@ -484,13 +481,12 @@ def latest_snapshot_from_cache_path(
     try:
 
         def has_metadata(path: Path) -> bool:
-            # required_groups is an AND of ORs: "loadable" means metadata alone or weights alone is not enough.
             for group in required_groups:
-                if not any((path / name).is_file() for name in group):
+                if not _holds_any(path, group):
                     return False
             if not metadata_filenames:
                 return True
-            return any((path / name).is_file() for name in metadata_filenames)
+            return _holds_any(path, metadata_filenames)
 
         snapshots = (repo_dir / "snapshots").resolve(strict = True)
         if not same_existing_path(snapshots.parent, repo_dir) or not snapshots.is_dir():
@@ -524,7 +520,7 @@ def latest_snapshot_from_cache_path(
 
 
 def snapshot_has_broken_symlinks(snapshot: Path) -> bool:
-    """Whether ``snapshot`` links to a blob that is not finalized. Scoped to one snapshot on purpose: a ``.incomplete`` blob under ``blobs/`` belongs to whichever revision or scoped file set is fetching it, and the cache is shared, so its presence says nothing about the revision being validated, whereas a link this snapshot owns whose target is not there yet does. Windows hydrates the cache with copies rather than links, so there is nothing to dangle: a half-fetched file is simply absent, which the payload inventory catches instead."""
+    """Checks this snapshot's links only: shared blobs/ partials may belong to another revision."""
     try:
         for entry in snapshot.rglob("*"):
             if entry.is_symlink() and not entry.exists():
@@ -541,19 +537,23 @@ def _repo_dir_has_broken_snapshot_symlinks(repo_dir: Path) -> bool:
     return snapshot_has_broken_symlinks(latest)
 
 
+def _names_matching(base: Path, folded_target: str) -> list[str]:
+    """Compare strings: building a Path per entry is too slow for large caches."""
+    return [name for name in os.listdir(base) if name.lower() == folded_target]
+
+
 def iter_repo_cache_dirs(
     repo_type: str,
     repo_id: str,
     *,
     scan_errors: Optional[list] = None,
 ) -> Iterator[Path]:
-    """Cache dirs for this repo, skipping a root that cannot be listed. ``scan_errors`` collects those skips: suppressing them is right for every caller that only wants the dirs, but hydration reads "no dirs" as "the cache was wiped and this persisted job can be retired", and a root that raised EACCES or EIO is not evidence of that. A caller that passes a list can tell the two apart."""
+    """scan_errors lets hydration tell an unreadable root from a wiped cache."""
     target = target_dir_name(repo_type, repo_id)
     for root in hf_cache_roots(scan_errors = scan_errors):
         try:
-            for entry in root.iterdir():
-                if entry.name.lower() == target:
-                    yield entry
+            for name in _names_matching(root, target):
+                yield root / name
         except OSError as exc:
             if scan_errors is not None:
                 scan_errors.append(exc)
@@ -575,7 +575,7 @@ def iter_destructive_repo_cache_dirs(
         bases = hf_cache_roots()
     for base in bases:
         try:
-            entries = [entry for entry in base.iterdir() if entry.name.lower() == folded_target]
+            entries = [base / name for name in _names_matching(base, folded_target)]
         except OSError:
             continue
         matched_names = resolve_destructive_case_matches(
@@ -601,9 +601,8 @@ def iter_active_repo_cache_dirs(
         return
     target = target_dir_name(repo_type, repo_id)
     try:
-        for entry in root.iterdir():
-            if entry.name.lower() == target:
-                yield entry
+        for name in _names_matching(root, target):
+            yield root / name
     except OSError as exc:
         if scan_errors is not None:
             scan_errors.append(exc)
@@ -618,14 +617,13 @@ def preferred_repo_cache_dirs(
     active_root: Optional[Path] = None,
     scan_errors: Optional[list] = None,
 ) -> list[Path]:
-    # iter_active_repo_cache_dirs already matches case-insensitively, so the canonical name below is only ever a placeholder for a repo dir that is not there yet.
     active_entries = list(
         iter_active_repo_cache_dirs(repo_type, repo_id, root = active_root, scan_errors = scan_errors)
     )
     if active_entries:
         return active_entries
     if force_active:
-        # A running or cancelling job writes into the active root and nowhere else, so its progress may only be read from there: hf_cache_root returns None for a root not yet created, and falling through would read a previous cache's completed copy as this run's progress.
+        # A running or cancelling job writes only to the active root; reading others could show an old copy as progress.
         root = hf_cache_root(root = active_root) or active_root or _configured_hub_cache()
         if root is not None:
             canonical = repo_cache_dir_name(repo_type, repo_id)
@@ -634,7 +632,6 @@ def preferred_repo_cache_dirs(
 
 
 def _configured_hub_cache() -> Optional[Path]:
-    # Path()-wrapped: the setting is typed Path, but a caller handing back a str would turn `root / name` into a TypeError that surfaces as an empty progress reading.
     try:
         from utils.hf_cache_settings import get_hf_cache_paths
         configured = get_hf_cache_paths().hub_cache
@@ -732,11 +729,20 @@ def purge_repo_cache_dirs(
 
 
 def scoped_delete_root(repo_type: str, repo_id: str, cache_path: Optional[str]) -> Optional[Path]:
-    """Resolve the single cache root a delete of this repo may touch. Returns the active hub cache when *cache_path* is falsy, the owning cache root when *cache_path* points inside a known cache, or ``None`` when *cache_path* is set but not inside any known cache (caller should reject). This keeps a delete of one inventory row from removing copies in other, previously selected caches."""
+    """None means cache_path is outside every known cache; the caller should reject."""
+    from utils.account_context import is_owner_context
     from utils.hf_cache_settings import get_hf_cache_paths
+    from utils.paths.path_utils import is_network_or_device_path
+    from utils.paths.storage_roots import share_outside_account
 
     if not cache_path:
         return Path(get_hf_cache_paths().hub_cache).resolve(strict = False)
+    if (
+        not is_owner_context()
+        and is_network_or_device_path(cache_path)
+        and share_outside_account(cache_path, *hf_cache_roots())
+    ):
+        return None
     try:
         resolved = Path(cache_path).expanduser().resolve(strict = False)
     except (OSError, RuntimeError, ValueError):
@@ -760,7 +766,6 @@ def scoped_delete_root(repo_type: str, repo_id: str, cache_path: Optional[str]) 
 def resolve_delete_target_root(
     repo_type: str, repo_id: str, cache_path: Optional[str], owner_roots
 ) -> Optional[Path]:
-    """Pick the single cache root a delete of this repo should target. An explicit *cache_path* wins (``None`` when it is not a known cache, so the caller can reject it). Otherwise prefer the active cache when it holds a copy, else the sole cache that does, so a model that lives only in a previously selected cache stays deletable while other caches are untouched."""
     if cache_path:
         return scoped_delete_root(repo_type, repo_id, cache_path)
     from utils.hf_cache_settings import get_hf_cache_paths
@@ -775,12 +780,11 @@ def resolve_delete_target_root(
 
 
 def with_load_subdirs(model_name: str, names: tuple[str, ...]) -> tuple[str, ...]:
-    """Extend snapshot filenames with the subdirectories a load actually reads. Spark-TTS / BiCodec keep the trainable model under ``<snapshot>/LLM``, so such a snapshot carries no root-level ``config.json`` and no root-level weights, and every cache probe that decides "is this snapshot usable" has to agree on that, or the snapshot resolves in one place and is rejected in the next: the start preflight, the worker's revalidation and the provenance attester each get their own answer. Detection can raise offline or for a gated repo, so a failure degrades to root-only. Asked offline on purpose: every caller here is deciding whether a cache already on disk is usable, which was pure filesystem work before this helper existed, and letting it reach the hub would put a network round trip, with no timeout, in front of local snapshot resolution. The subdir layout is a property of the cached snapshot, so the local answer is the correct one here."""
+    """Spark-TTS / BiCodec load from <snapshot>/LLM; all usability probes must agree."""
     try:
         from utils.security import security_load_subdirs
         subdirs = security_load_subdirs(model_name, local_files_only = True)
     except Exception:
-        # Degrading to root-only is fail-closed at every caller, but a real cache permission or corruption fault then reaches the user as "your cached model isn't cached" with no clue why.
         from loggers import get_logger
         get_logger(__name__).debug(
             "Load-subdir detection failed for %s; using root only.",

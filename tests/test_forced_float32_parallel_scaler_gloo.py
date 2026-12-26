@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Forced float32 GradScaler (made after tp / pp Trainer setup) must unscale DTensor + local grads and agree on
-found_inf over ranks. gloo CPU world of 2; the CUDA scaler is swapped for a CPU one."""
-
 import ast
 import builtins
 import math
@@ -32,7 +29,6 @@ _FORCED_INIT = 2.0**8
 
 
 def _free_globals(source):
-    """Names a function (nested functions included) reads from module globals."""
     import symtable
 
     found, stack = set(), [symtable.symtable(source, "<extracted>", "exec")]
@@ -47,7 +43,6 @@ def _free_globals(source):
 
 
 def _forced_scaler_fn():
-    """Load the forced scaler functions without importing unsloth."""
     tree = ast.parse(_UTILS.read_text(encoding = "utf-8"))
     names = (
         "_unsloth_forced_float32_init_scale",
@@ -64,7 +59,7 @@ def _forced_scaler_fn():
         "__name__": "unsloth.models._utils",
         "__package__": "unsloth.models",
     }
-    # A helper these functions start calling must be added above, not surface as a NameError on a rank.
+    # A helper these call must be listed above, or a rank hits NameError.
     missing = (
         set().union(*(_free_globals(ast.unparse(n)) for n in nodes))
         - set(ns)
@@ -217,7 +212,7 @@ _IDS = ["no_inf", "one_rank_inf", "every_rank_inf"]
 def test_tp_forced_scaler_unscales_dtensor_and_agrees_on_skip(ranks, inf_rank):
     for res in ranks:
         got = res["tp", inf_rank]
-        assert not isinstance(got, str), got  # main: "got mixed torch.Tensor and DTensor"
+        assert not isinstance(got, str), got
         assert got["init"] == _FORCED_INIT, got["init"]  # divided by dp, never tp
         assert got["unscaled"] == (True, True), got["unscaled"]
         expected = 3.0 if inf_rank is None else 2.0

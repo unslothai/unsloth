@@ -1,0 +1,21 @@
+[
+  ["Tongyi-MAI/Z-Image-Turbo", "Tongyi-MAI/Z-Image-Turbo"],
+  ["unsloth/Z-Image-Turbo-GGUF/gguf/z.gguf", "unsloth/Z-Image-Turbo-GGUF/gguf/z.gguf"],
+  ["", ""],
+  ["/", ""],
+  ["/models/Z-Image-Turbo", "Z-Image-Turbo"],
+  ["/models/Z-Image-Turbo/", "Z-Image-Turbo"],
+  ["~/edited/Z-Image-Turbo", "Z-Image-Turbo"],
+  ["./models/Z-Image-Turbo", "Z-Image-Turbo"],
+  ["/models/Z-Image-Turbo/transformer", "Z-Image-Turbo/transformer"],
+  ["/models/Z-Image-Turbo/unet/fp8/z.sft", "Z-Image-Turbo/unet/fp8/z.sft"],
+  ["/models/Z-Image-Turbo/int8/model.safetensors", "Z-Image-Turbo/int8/model.safetensors"],
+  ["/models/Z-Image-Turbo/UD-Q4_K_M/z.gguf", "Z-Image-Turbo/UD-Q4_K_M/z.gguf"],
+  ["D:\\photo editing\\Z-Image-Turbo\\", "Z-Image-Turbo"],
+  ["D:\\m\\Z-Image-Turbo\\gguf\\z.gguf", "Z-Image-Turbo/gguf/z.gguf"],
+  ["\\\\nas\\share\\Z-Image-Turbo", "Z-Image-Turbo"],
+  ["/c/models--Tongyi-MAI--Z-Image-Turbo/snapshots/abc123", "Tongyi-MAI/Z-Image-Turbo"],
+  ["C:\\hf\\models--Tongyi-MAI--Z-Image-Turbo\\snapshots\\abc123\\transformer", "Tongyi-MAI/Z-Image-Turbo/transformer"],
+  ["/transformer", "transformer"],
+  ["/z.gguf", "z.gguf"]
+]

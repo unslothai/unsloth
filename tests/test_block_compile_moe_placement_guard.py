@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""Mixed MoE expert placement under block compile: each layer's checkpoint recompute must run the
-compiled entry its forward ran (#21369). CPU, Dynamo + aot_eager."""
-
 import copy
 import importlib.util
 import os
@@ -21,7 +18,7 @@ _PATH = os.path.join(os.path.dirname(__file__), "..", "unsloth", "models", "_blo
 
 @pytest.fixture(autouse = True)
 def _env(monkeypatch):
-    # The CPU CI shards export UNSLOTH_COMPILE_DISABLE=1, which turns block compile off before any layer is seen.
+    # CI CPU shards export UNSLOTH_COMPILE_DISABLE=1, which turns block compile off.
     for key in ("UNSLOTH_BLOCK_MOE", "UNSLOTH_BLOCK_COMPILE", "UNSLOTH_COMPILE_DISABLE"):
         monkeypatch.delenv(key, raising = False)
     torch._dynamo.reset()
@@ -68,8 +65,6 @@ class ToyLayer(nn.Module):
 
 
 class FlatLayer(nn.Module):
-    """Experts held by the layer itself (Gemma4TextDecoderLayer's layout)."""
-
     def __init__(self):
         super().__init__()
         self.pre = nn.Linear(16, 16)
@@ -92,8 +87,6 @@ class DeepBlock(nn.Module):
 
 
 class DeepLayer(nn.Module):
-    """Experts two modules below the layer."""
-
     def __init__(self):
         super().__init__()
         self.pre = nn.Linear(16, 16)
@@ -129,12 +122,10 @@ def test_outside_layer_gets_its_own_block_class(monkeypatch):
     sub = type(outside.mlp)
     assert sub is not ToyMoeBlock and issubclass(sub, ToyMoeBlock)
     assert sub.__name__ == "ToyMoeBlock"
-    assert type(outside2.mlp) is sub  # one subclass per block class
+    assert type(outside2.mlp) is sub
     assert outside.mlp.experts._unsloth_block_outside
-    # The experts and the layer keep their classes; parameters are untouched.
     assert type(outside.mlp.experts) is ToyExperts and type(outside) is ToyLayer
     assert list(outside.state_dict()) == list(inside.state_dict())
-    # Idempotent: a second decision (gradient checkpointing toggled) does not stack subclasses.
     outside.__dict__["_unsloth_block_moe_done"] = False
     _move_out(M, monkeypatch, outside)
     assert type(outside.mlp) is sub
@@ -147,7 +138,7 @@ def test_outside_block_pickles_and_copies(monkeypatch):
     _move_out(M, monkeypatch, layer)
     clone = copy.deepcopy(layer.mlp)
     assert type(clone) is type(layer.mlp)
-    # torch.compiler.disable's wrapper is not picklable: pickle the block's own state.
+    # torch.compiler.disable's wrapper is not picklable.
     del layer.mlp.experts.__dict__["forward"]
     restored = pickle.loads(pickle.dumps(layer.mlp))
     assert type(restored) is type(layer.mlp)
@@ -164,17 +155,13 @@ def test_flat_and_deep_layouts_split_the_layers_child(monkeypatch):
     assert flat.experts._unsloth_block_outside
     deep = DeepLayer()
     _move_out(M, monkeypatch, deep)
-    # The layer's own child is the one its graph breaks at: that one is split.
     assert type(deep.mlp) is not DeepBlock and isinstance(deep.mlp, DeepBlock)
     assert type(deep.mlp.inner) is ToyMoeBlock
 
 
 @pytest.mark.parametrize("layer_cls", [ToyLayer, FlatLayer, DeepLayer])
 def test_mixed_placement_recompute_matches_forward(monkeypatch, layer_cls):
-    """Layer 0 keeps its experts in the graph, layer 1 runs them outside. A new sequence length
-    recompiles; layer 1's newer entry stops at the call into the child holding the experts, and
-    layer 0's recompute must not take it (it would save other tensors than layer 0's forward:
-    CheckpointError)."""
+    """A newer entry from the split layer must not serve layer 0's recompute (CheckpointError)."""
     M = _load()
     torch.manual_seed(0)
     layers = [layer_cls(), layer_cls()]
@@ -186,7 +173,6 @@ def test_mixed_placement_recompute_matches_forward(monkeypatch, layer_cls):
 
 @pytest.mark.parametrize("layer_cls", [ToyLayer, FlatLayer, DeepLayer])
 def test_mixed_placement_without_split_class_is_the_bug(monkeypatch, layer_cls):
-    """Control: the same run with the placement hidden from the guards raises the CheckpointError."""
     M = _load()
     monkeypatch.setattr(M, "_mark_outside_block", lambda layer, name: None)
     torch.manual_seed(0)
@@ -197,7 +183,6 @@ def test_mixed_placement_without_split_class_is_the_bug(monkeypatch, layer_cls):
 
 
 def test_outside_class_unpickles_in_a_fresh_interpreter(tmp_path):
-    """The subclass is made on first placement; a new process rebuilds it from its name on load."""
     M = _load()
     layer = nn.Linear(4, 4)
     layer.__class__ = M._outside_block_class(nn.Linear)
@@ -219,9 +204,7 @@ def test_outside_class_unpickles_in_a_fresh_interpreter(tmp_path):
 
 
 def test_split_raises_the_shared_cache_limit_before_torch_2_13(monkeypatch):
-    """torch < 2.13 has one recompile limit per code object, sized 4 per layer kind at install. A
-    placement split doubles each kind's entries (a 2-kind hybrid MoE such as Qwen4 hit 8 / 8 on its
-    second length and fell back to eager), so the split raises the limit to 8 per kind."""
+    """torch < 2.13 has one recompile limit per code object; a placement split doubles each kind's entries."""
     transformers = pytest.importorskip("transformers")
     base = transformers.modeling_layers.GradientCheckpointingLayer
     M = _load()
@@ -290,8 +273,6 @@ def _counted_compile(monkeypatch):
 
 
 def _run_variants(layer, variants, thread):
-    """One guard per tag value: each variant compiles a new frame until the recompile limit."""
-
     def run():
         for index in range(variants):
             layer.tag = "a" * (index + 1)
@@ -323,9 +304,7 @@ def _run_variants(layer, variants, thread):
 
 @pytest.mark.parametrize("moe", [True, False])
 def test_torch_2_12_region_limit_follows_a_later_hybrid_on_another_thread(monkeypatch, moe):
-    """torch 2.12 keeps Dynamo config per context: a reentrant checkpoint's recompute on the CUDA autograd thread
-    sees the default 8, not a global raise. The class region was wrapped by the first model, so its limit must
-    follow the kinds a later hybrid model of the same class adds (2 kinds, split-ready for MoE)."""
+    """torch 2.12: the autograd thread sees Dynamo's default limit, so the class region's limit must follow."""
     if not _torch_2_12_limits():
         pytest.skip(
             reason = "torch 2.12 only: per-context Dynamo config with a per-call recompile_limit"
@@ -375,7 +354,6 @@ def test_torch_2_12_region_limit_follows_a_later_hybrid_on_another_thread(monkey
         model.model = text
         return model
 
-    # One-kind model first installs the class region, then a hybrid of the same class.
     assert M.patch_block_compile(build([False, False])) == ["HybridDecoderLayer"]
     hybrid = build([False, True, False, True])
     M.patch_block_compile(hybrid)
@@ -389,7 +367,6 @@ def test_torch_2_12_region_limit_follows_a_later_hybrid_on_another_thread(monkey
 
 
 def test_torch_2_12_recompile_limit_raised_after_install_is_kept(monkeypatch):
-    """A Dynamo recompile_limit the user raises after the class is wrapped still applies to the region."""
     M = _load()
     monkeypatch.setattr(M, "_mark_seq_dynamic", lambda *a, **k: None)
     monkeypatch.setattr(M, "_mark_batch_dynamic", lambda *a, **k: None)

@@ -26,7 +26,7 @@ from utils.hf_dataset_options import (
 from utils.training_runs import normalize_project_name
 
 
-# ASCII integer, optional single sign. Rejects "++512" and Unicode digits that pass str.isdigit().
+# Rejects "++512" and Unicode digits that pass str.isdigit().
 _INT_RE = re.compile(r"[+-]?[0-9]+")
 _HF_DATASET_ID_SEGMENT_RE = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9._-]*[A-Za-z0-9_])?")
 TRAINING_REQUEST_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:-]*$"
@@ -36,7 +36,7 @@ _MAX_BATCH_SIZE = 4096
 _MAX_GRAD_ACCUM = 4096
 _MAX_STEPS = 1_000_000
 _MAX_EPOCHS = 1000
-# 2M is a sanity cap; host RAM runs out long before this.
+# Sanity cap only; host RAM runs out long before this.
 _MAX_SEQ_LENGTH = 2_000_000
 _MAX_LR_VALUE = 1.0
 _MAX_LORA_R = 16_384
@@ -74,7 +74,6 @@ class S3Config(BaseModel):
 
     @model_validator(mode = "after")
     def _check_credentials(self) -> "S3Config":
-        # Require either IAM role auth or a full key pair so credentials are never half-configured.
         if not self.use_iam_role and not (self.access_key_id and self.secret_access_key):
             raise ValueError(
                 "s3_config requires either use_iam_role=True or both "
@@ -84,8 +83,6 @@ class S3Config(BaseModel):
 
 
 def _parse_lr(v: Any) -> float:
-    """Parse learning_rate as a positive float strictly below _MAX_LR_VALUE."""
-    # mode="before" sees bools (not 1/0) for a precise error.
     if v is None:
         raise ValueError("learning_rate is required")
     if isinstance(v, bool):
@@ -104,14 +101,13 @@ def _parse_lr(v: Any) -> float:
 
 
 def _resolve_inventory_handles(values):
-    """Resume replays a referenced history payload, so the entries come back as handles."""
     if not isinstance(values, (list, tuple)):
         return values
     return [_resolve_inventory_handle(item) if isinstance(item, str) else item for item in values]
 
 
 def _unquote_pasted_path(value):
-    """Windows "Copy as path" quotes the path; quoted, it never exists and reads as an untrusted repo id."""
+    """Windows "Copy as path" quotes the path; quoted, it reads as an untrusted repo id."""
     if isinstance(value, str):
         text = value.strip()
         if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
@@ -120,7 +116,7 @@ def _unquote_pasted_path(value):
 
 
 def _resolve_inventory_handle(value: str) -> str:
-    """Lazy: `models.inference` is large and the CLI imports this module without needing it."""
+    """Lazy import: the CLI imports this module without needing the large models.inference."""
     try:
         from models.inference import resolve_inventory_handle
     except Exception:  # noqa: BLE001 -- a resolver that cannot import must not fail a run
@@ -136,7 +132,8 @@ class DrafterTrainingConfig(BaseModel):
     """Optional speculative-decoding drafter trained after the fine-tune (omitted or disabled = off)."""
 
     enabled: bool = False
-    strategy: Literal["auto", "mtp", "eagle3"] = "auto"
+    # "dspark": Qwen3 targets, llama.cpp only; "auto" never picks it.
+    strategy: Literal["auto", "mtp", "eagle3", "dspark"] = "auto"
     data_source: Literal["dataset", "regenerate"] = "dataset"
     max_examples: int = Field(2000, ge = 16, le = 100000)
     epochs: float = Field(1.0, ge = 0.1, le = 20)
@@ -154,7 +151,6 @@ class DrafterTrainingConfig(BaseModel):
 def _check_cache_local_path(v: Optional[str]) -> Optional[str]:
     if v is None:
         return v
-    # Resolve the handle first so checks below run on the path.
     v = _resolve_inventory_handle(v.strip())
     if not v:
         return None
@@ -167,13 +163,238 @@ def _check_cache_local_path(v: Optional[str]) -> Optional[str]:
     return v
 
 
+_XML_TAG_PATTERN = r"^[A-Za-z][A-Za-z0-9_.-]{0,31}$"
+GRPO_DEFAULT_LEARNING_RATE = "5e-6"
+
+
+class GRPORewardSpec(BaseModel):
+    """One built-in GRPO reward; the request never carries code. Unused parameters are ignored."""
+
+    model_config = ConfigDict(extra = "forbid")
+
+    type: Literal["exact_match", "numeric_match", "regex_match", "length_penalty", "xml_format"] = (
+        Field(
+            ...,
+            description = "exact_match / numeric_match compare with the answer column; regex_match checks a "
+            "pattern; length_penalty penalizes long completions; xml_format rewards <think>...</think><answer>...</answer>",
+        )
+    )
+    weight: float = Field(
+        1.0, ge = -100, le = 100, allow_inf_nan = False, description = "Weight in the summed reward"
+    )
+    extract: Literal["auto", "full", "xml_answer", "boxed", "hash", "last_line", "last_number"] = (
+        Field(
+            "auto",
+            description = "exact_match / numeric_match: which part of the completion is the answer. auto takes "
+            "<answer>...</answer>, then \\boxed{...}, then the text after ####, else the whole completion",
+        )
+    )
+    case_sensitive: bool = Field(False, description = "exact_match: compare case-sensitively")
+    tolerance: float = Field(
+        1e-6, ge = 0, le = 1e12, allow_inf_nan = False, description = "numeric_match: absolute tolerance"
+    )
+    pattern: Optional[str] = Field(
+        None, max_length = 1000, description = "regex_match: the regular expression (Python syntax)"
+    )
+    full_match: bool = Field(False, description = "regex_match: the whole completion must match")
+    target_chars: int = Field(
+        1000,
+        ge = 1,
+        le = 1_000_000,
+        description = "length_penalty: completions longer than this many characters are penalized, down to -1 at twice it",
+    )
+    think_tag: str = Field(
+        "think", pattern = _XML_TAG_PATTERN, description = "xml_format: reasoning tag"
+    )
+    answer_tag: Optional[str] = Field(
+        "answer",
+        pattern = _XML_TAG_PATTERN,
+        description = "xml_format: answer tag; null checks the reasoning tag only",
+    )
+
+    @field_validator("weight", "tolerance", mode = "before")
+    @classmethod
+    def _reject_boolean_numbers(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("must be a number, not a boolean")
+        return value
+
+
+class GRPOSettings(BaseModel):
+    """GRPO (reinforcement learning with group-relative rewards). Optional fields left unset keep Unsloth's defaults."""
+
+    model_config = ConfigDict(extra = "forbid")
+
+    prompt_column: Optional[str] = Field(
+        None,
+        max_length = 256,
+        description = "Dataset column holding the prompt (text or chat messages). Unset picks prompt / question / "
+        "problem / query / input / instruction / messages. With Alpaca text columns, auto uses "
+        "instruction and input together for an output reference.",
+    )
+    answer_column: Optional[str] = Field(
+        None,
+        max_length = 256,
+        description = "Dataset column holding the reference answer for exact_match / numeric_match. Unset picks "
+        "answer / solution / final_answer / target / output / label, then ground_truth, also inside reward_model, "
+        "then completion next to prompt",
+    )
+    system_prompt: Optional[str] = Field(
+        None, max_length = 8000, description = "System message put before every prompt"
+    )
+    num_generations: int = Field(
+        4, ge = 2, le = 64, description = "Completions sampled per prompt (the group)"
+    )
+    max_prompt_length: Optional[int] = Field(
+        None,
+        ge = 8,
+        le = 131072,
+        description = "Prompt tokens kept; unset uses max_seq_length minus max_completion_length",
+    )
+    max_completion_length: int = Field(
+        256, ge = 8, le = 131072, description = "Tokens generated per completion"
+    )
+    temperature: float = Field(
+        1.0, gt = 0, le = 4, allow_inf_nan = False, description = "Sampling temperature"
+    )
+    beta: Optional[float] = Field(
+        None,
+        ge = 0,
+        le = 10,
+        allow_inf_nan = False,
+        description = "KL coefficient; unset keeps Unsloth's default",
+    )
+    loss_type: Optional[Literal["grpo", "bnpo", "dr_grpo", "dapo"]] = Field(
+        None, description = "GRPO loss variant; unset keeps Unsloth's default (dapo)"
+    )
+    importance_sampling_correction: Optional[bool] = Field(
+        None,
+        description = "vLLM importance sampling correction; unset keeps Unsloth's default (on, token-level "
+        "truncated). Only used with use_vllm",
+    )
+    use_vllm: bool = Field(
+        False,
+        description = "Generate with vLLM (fast_inference); needs vLLM installed. Off uses Hugging Face generate",
+    )
+    vllm_gpu_memory_utilization: Optional[float] = Field(
+        None,
+        gt = 0.05,
+        lt = 0.96,
+        allow_inf_nan = False,
+        description = "Share of GPU memory vLLM reserves when use_vllm is on; unset keeps Unsloth's default",
+    )
+    kl_cap: Optional[Literal["clamp", "linear", "none"]] = Field(
+        None,
+        description = "How the k3 KL penalty is capped (UNSLOTH_GRPO_KL_CAP): clamp caps it, linear continues it "
+        "past the cap by its tangent, none keeps TRL's. Unset keeps the environment's or Unsloth's default (clamp)",
+    )
+    rewards: List[GRPORewardSpec] = Field(
+        ..., min_length = 1, max_length = 8, description = "Built-in rewards, summed with their weights"
+    )
+
+    @field_validator("prompt_column", "answer_column", "system_prompt", mode = "before")
+    @classmethod
+    def _blank_is_unset(cls, value: Any) -> Any:
+        return value.strip() or None if isinstance(value, str) else value
+
+    @field_validator("kl_cap", mode = "before")
+    @classmethod
+    def _kl_cap_lower(cls, value: Any) -> Any:
+        return value.strip().lower() or None if isinstance(value, str) else value
+
+    @field_validator("num_generations", "max_completion_length", "max_prompt_length", mode = "before")
+    @classmethod
+    def _reject_boolean_ints(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("must be an integer, not a boolean")
+        return value
+
+
+PREFERENCE_METHODS = ("dpo", "orpo", "kto")
+PREFERENCE_TRAINING_TYPES = {"DPO": "dpo", "ORPO": "orpo", "KTO": "kto"}
+
+
+class PreferenceSettings(BaseModel):
+    """DPO / ORPO / KTO on paired (or, for KTO, labelled) responses. Unset optional fields keep TRL's defaults
+    and auto-detect the dataset columns."""
+
+    model_config = ConfigDict(extra = "forbid")
+
+    prompt_column: Optional[str] = Field(
+        None,
+        max_length = 256,
+        description = "Column holding the prompt (text or chat messages). Unset picks prompt / question / "
+        "instruction / query / input, or the shared turns of chat-message chosen / rejected values",
+    )
+    chosen_column: Optional[str] = Field(
+        None, max_length = 256, description = "DPO / ORPO (and paired KTO): the preferred response"
+    )
+    rejected_column: Optional[str] = Field(
+        None, max_length = 256, description = "DPO / ORPO (and paired KTO): the dispreferred response"
+    )
+    completion_column: Optional[str] = Field(
+        None, max_length = 256, description = "KTO: the response, with a true / false label column"
+    )
+    label_column: Optional[str] = Field(
+        None, max_length = 256, description = "KTO: true marks a desirable completion"
+    )
+    system_prompt: Optional[str] = Field(
+        None, max_length = 8000, description = "System message put before every prompt"
+    )
+    beta: Optional[float] = Field(
+        None,
+        gt = 0,
+        le = 10,
+        allow_inf_nan = False,
+        description = "DPO / KTO: strength of the pull towards the reference model; ORPO: weight of the "
+        "odds-ratio term. Unset keeps TRL's default (0.1)",
+    )
+    loss_type: Optional[Literal["sigmoid", "ipo", "hinge", "kto", "apo_zero_unpaired"]] = Field(
+        None,
+        description = "DPO: sigmoid / ipo / hinge; KTO: kto / apo_zero_unpaired. Unset keeps TRL's default",
+    )
+    desirable_weight: Optional[float] = Field(
+        None, gt = 0, le = 100, allow_inf_nan = False, description = "KTO: weight of desirable rows"
+    )
+    undesirable_weight: Optional[float] = Field(
+        None, gt = 0, le = 100, allow_inf_nan = False, description = "KTO: weight of undesirable rows"
+    )
+    max_prompt_length: Optional[int] = Field(
+        None,
+        ge = 8,
+        le = 131072,
+        description = "Prompt tokens kept where the installed TRL supports it; unset uses half of max_seq_length",
+    )
+
+    @field_validator(
+        "prompt_column",
+        "chosen_column",
+        "rejected_column",
+        "completion_column",
+        "label_column",
+        "system_prompt",
+        mode = "before",
+    )
+    @classmethod
+    def _blank_is_unset(cls, value: Any) -> Any:
+        return value.strip() or None if isinstance(value, str) else value
+
+    @field_validator(
+        "beta", "desirable_weight", "undesirable_weight", "max_prompt_length", mode = "before"
+    )
+    @classmethod
+    def _reject_booleans(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("must be a number, not a boolean")
+        return value
+
+
 class TrainingStartRequest(BaseModel):
     """Request schema for starting training"""
 
     model_name: str = Field(
         ..., description = "Model identifier (e.g., 'unsloth/llama-3-8b-bnb-4bit')"
     )
-    # The same identity the picker was shown; see `resolve_inventory_handle`.
     _resolve_the_handle = field_validator("model_name")(_resolve_inventory_handle)
     project_name: Optional[str] = Field(
         None,
@@ -189,8 +410,43 @@ class TrainingStartRequest(BaseModel):
     )
     training_type: Literal["LoRA/QLoRA", "Full Finetuning", "Continued Pretraining"] = Field(
         ...,
-        description = "Training type: 'LoRA/QLoRA', 'Full Finetuning', or 'Continued Pretraining'",
+        description = "Training type: 'LoRA/QLoRA', 'Full Finetuning', or 'Continued Pretraining'. 'GRPO', "
+        "'DPO', 'ORPO' and 'KTO' are also accepted: each is LoRA/QLoRA with that rl_method",
     )
+    rl_method: Optional[Literal["grpo", "dpo", "orpo", "kto"]] = Field(
+        None,
+        description = "Reinforcement learning or preference objective trained on a LoRA adapter instead of "
+        "supervised fine-tuning; grpo needs the grpo settings, dpo / orpo / kto take the optional preference settings",
+    )
+    grpo: Optional[GRPOSettings] = Field(None, description = "GRPO settings, with rl_method 'grpo'")
+    preference: Optional[PreferenceSettings] = Field(
+        None, description = "DPO / ORPO / KTO settings, with rl_method 'dpo', 'orpo' or 'kto'"
+    )
+
+    @model_validator(mode = "before")
+    @classmethod
+    def _grpo_training_type(cls, data: Any) -> Any:
+        # The API names GRPO as a training type; internally it is a LoRA run with an RL objective.
+        if isinstance(data, dict) and data.get("training_type") == "GRPO":
+            data = dict(data)
+            if data.get("rl_method") not in (None, "grpo"):
+                raise ValueError(
+                    "training_type 'GRPO' conflicts with rl_method " + repr(data.get("rl_method"))
+                )
+            data["training_type"] = "LoRA/QLoRA"
+            data["rl_method"] = "grpo"
+        elif isinstance(data, dict) and data.get("training_type") in PREFERENCE_TRAINING_TYPES:
+            data = dict(data)
+            method = PREFERENCE_TRAINING_TYPES[data["training_type"]]
+            if data.get("rl_method") not in (None, method):
+                raise ValueError(
+                    f"training_type {data['training_type']!r} conflicts with rl_method "
+                    + repr(data.get("rl_method"))
+                )
+            data["training_type"] = "LoRA/QLoRA"
+            data["rl_method"] = method
+        return data
+
     hf_token: Optional[str] = Field(None, description = "HuggingFace token")
     load_in_4bit: bool = Field(True, description = "Load model in 4-bit quantization")
     max_seq_length: int = Field(2048, description = "Maximum sequence length")
@@ -268,7 +524,7 @@ class TrainingStartRequest(BaseModel):
     )
     drafter: Optional[DrafterTrainingConfig] = Field(
         None,
-        description = "Train a speculative-decoding drafter (MTP head or EAGLE-3) after the fine-tune",
+        description = "Train a speculative-decoding drafter (MTP head, EAGLE-3 or DSpark) after the fine-tune",
     )
     dataset_slice_start: Optional[int] = Field(
         None,
@@ -286,7 +542,6 @@ class TrainingStartRequest(BaseModel):
     @model_validator(mode = "before")
     @classmethod
     def _compat_split(cls, values: Any) -> Any:
-        """Accept legacy 'split' field as alias for 'train_split'."""
         if isinstance(values, dict) and "split" in values:
             values.setdefault("train_split", values.pop("split"))
         return values
@@ -303,10 +558,17 @@ class TrainingStartRequest(BaseModel):
             raise ValueError("early_stopping_patience must be a number, not a boolean")
         return value
 
+    @field_validator("loraplus_lr_ratio", mode = "before")
+    @classmethod
+    def _reject_boolean_loraplus(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("loraplus_lr_ratio must be a number, not a boolean")
+        return value
+
     @field_validator("eval_steps", mode = "before")
     @classmethod
     def _normalize_eval_steps(cls, value: Any) -> Any:
-        # float is not strict, so `"eval_steps": true` would arrive as 1.0, a cadence of every step.
+        # float is not strict, so `"eval_steps": true` would arrive as 1.0, evaluating every step.
         if isinstance(value, bool):
             raise ValueError("eval_steps must be a number, not a boolean")
         # JSON 1e309 coerces to inf; store as disabled so config_json has no `Infinity`.
@@ -314,7 +576,6 @@ class TrainingStartRequest(BaseModel):
             if not math.isfinite(float(value)):
                 return 0.0
         except OverflowError:
-            # float() refuses a JSON int too large to represent: same unusable cadence as inf.
             return 0.0
         except (TypeError, ValueError):
             pass
@@ -323,7 +584,7 @@ class TrainingStartRequest(BaseModel):
     # After-validators run in definition order; keep these order-independent.
     @model_validator(mode = "after")
     def _validate_dataset_slice(self) -> "TrainingStartRequest":
-        # start == end is intentionally allowed (a deliberate single-row slice); the trainer warns.
+        # start == end is intentionally allowed: a deliberate single-row slice.
         if (
             self.dataset_slice_start is not None
             and self.dataset_slice_end is not None
@@ -445,7 +706,6 @@ class TrainingStartRequest(BaseModel):
     @field_validator("vision_image_size", mode = "before")
     @classmethod
     def _check_vision_image_size(cls, v: Any) -> Optional[int]:
-        # mode="before" sees True/False as bool (not 1/0) for a precise error.
         if v is None:
             return v
         if isinstance(v, bool):
@@ -570,7 +830,7 @@ class TrainingStartRequest(BaseModel):
     save_total_limit: int = Field(
         2, ge = 0, le = 100, description = "How many checkpoints to keep; 0 keeps every one"
     )
-    # NaN clears _check_weight_decay's 0..10 range check (every comparison with it is False), so it is refused here.
+    # NaN passes the 0..10 range check, so it is refused here.
     weight_decay: float = Field(0.001, allow_inf_nan = False, description = "Weight decay")
     # Reject inf too: JSON 1e309 parses to inf, which passes ge=0 but never binds the clip.
     max_grad_norm: Optional[float] = Field(
@@ -581,9 +841,15 @@ class TrainingStartRequest(BaseModel):
             "Global gradient norm clipping threshold. Unset keeps the training "
             "backend's own default; 0 turns global-norm clipping off, which on "
             "MLX leaves per-parameter clipping in force unless max_grad_leaf_norm "
-            "is also 0. Honored on MLX; the CUDA path trains with its own fixed "
-            "thresholds."
+            "is also 0."
         ),
+    )
+    # Unset keeps each optimizer's own default (MLX Lion's beta2 is 0.99, not AdamW's 0.999).
+    adam_beta1: Optional[float] = Field(
+        None, ge = 0, lt = 1, allow_inf_nan = False, description = "AdamW beta1"
+    )
+    adam_beta2: Optional[float] = Field(
+        None, ge = 0, lt = 1, allow_inf_nan = False, description = "AdamW beta2"
     )
     max_grad_value: Optional[float] = Field(
         None,
@@ -611,7 +877,7 @@ class TrainingStartRequest(BaseModel):
             "back to the incoming activation dtype."
         ),
     )
-    # numpy's range (transformers.set_seed): out of it, the run only fails after the model loads.
+    # numpy's seed range: outside it, the run only fails after the model loads.
     random_seed: int = Field(
         3407,
         ge = 0,
@@ -630,6 +896,15 @@ class TrainingStartRequest(BaseModel):
         lt = 1.0,
         description = "Separate learning rate for embedding matrices (CPT). "
         "Must be in (0, 1). Should be 2-10x smaller than the main learning rate.",
+    )
+
+    loraplus_lr_ratio: Optional[float] = Field(
+        None,
+        gt = 0,
+        le = 1024,
+        allow_inf_nan = False,
+        description = "LoRA+ learning rate ratio: the LoRA B matrices train at learning_rate times this "
+        "(16 is the LoRA+ paper's choice). Unset or null turns LoRA+ off.",
     )
 
     use_lora: bool = Field(True, description = "Use LoRA (derived from training_type)")
@@ -756,9 +1031,42 @@ class TrainingStartRequest(BaseModel):
             "is slower per step; Unsloth ignores it on other GPUs and loads. Off by default"
         ),
     )
+    block_cuda_graphs: Literal["auto", "on", "off"] = Field(
+        "auto",
+        description = (
+            "CUDA graphs for compiled decoder blocks during training (UNSLOTH_BLOCK_CUDAGRAPHS). 'auto' "
+            "leaves it to Unsloth (graphs turn on per run where they were measured faster), 'on' forces "
+            "them, 'off' keeps compiled blocks without graphs"
+        ),
+    )
+    label_smoothing_factor: Optional[float] = Field(
+        None,
+        ge = 0,
+        lt = 1,
+        allow_inf_nan = False,
+        description = (
+            "Label smoothing epsilon for the supervised loss (TrainingArguments.label_smoothing_factor). "
+            "Unsloth applies it through its fused cross entropy. Unset or 0 is off"
+        ),
+    )
+    neftune_noise_alpha: Optional[float] = Field(
+        None,
+        ge = 0,
+        le = 100,
+        allow_inf_nan = False,
+        description = (
+            "NEFTune: scale of the uniform noise added to input embeddings while training "
+            "(TrainingArguments.neftune_noise_alpha; 5 is the paper's usual value). Unset or 0 is off"
+        ),
+    )
     use_rslora: bool = Field(False, description = "Use RSLoRA")
     use_loftq: bool = Field(False, description = "Use LoftQ")
     use_dora: bool = Field(False, description = "Use DoRA")
+    use_pissa: bool = Field(
+        False,
+        description = "Initialize LoRA with PiSSA (the base weights' top singular vectors); the base "
+        "becomes the residual, so it needs a 16-bit (not 4-bit) model",
+    )
     train_on_completions: bool = Field(
         True, description = "Train on assistant completions where supported"
     )
@@ -796,7 +1104,7 @@ class TrainingStartRequest(BaseModel):
     resume_from_checkpoint: Optional[str] = Field(
         None, description = "Saved training output directory to resume from"
     )
-    # The history detail hands out a handle for the resumable directory; Resume sends it back.
+    # The history detail hands out a handle for the resume directory; Resume sends it back.
     _resolve_the_resume_handle = field_validator("resume_from_checkpoint")(
         _resolve_inventory_handle
     )
@@ -848,7 +1156,7 @@ class TrainingStartRequest(BaseModel):
     @field_validator("target_modules", mode = "before")
     @classmethod
     def _normalize_target_modules(cls, value: Any) -> Any:
-        # Sanitized non-LoRA history stores the unused value as null; treat it as an omitted list.
+        # Sanitized non-LoRA history stores null; treat it as an omitted list.
         return [] if value is None else value
 
     @model_validator(mode = "after")
@@ -883,7 +1191,6 @@ class TrainingStartRequest(BaseModel):
 
     @model_validator(mode = "after")
     def _check_steps_or_epochs(self) -> "TrainingStartRequest":
-        # Each accepts 0 as "use the other"; both 0 means nothing to train.
         if (self.max_steps is None or self.max_steps == 0) and self.num_epochs == 0:
             raise ValueError("Either num_epochs or max_steps must be > 0; both cannot be 0.")
         return self
@@ -963,27 +1270,106 @@ class TrainingStartRequest(BaseModel):
 
     @model_validator(mode = "after")
     def _validate_lora_variant_flags(self) -> "TrainingStartRequest":
-        # Direct API, YAML or CLI callers bypass the frontend, so reject variant flag conflicts early.
         active = [
             name
             for name, enabled in (
                 ("use_rslora", self.use_rslora),
                 ("use_loftq", self.use_loftq),
                 ("use_dora", self.use_dora),
+                ("use_pissa", getattr(self, "use_pissa", False)),
             )
             if enabled
         ]
         if len(active) > 1:
             raise ValueError(
                 f"Only one LoRA variant may be enabled at a time; got {active}. "
-                "use_rslora, use_loftq, and use_dora are mutually exclusive."
+                "use_rslora, use_loftq, use_dora, and use_pissa are mutually exclusive."
             )
+        if getattr(self, "loraplus_lr_ratio", None) is not None:
+            active.append("loraplus_lr_ratio")
         # getattr: model_construct() leaves required fields unset and this still runs.
         if getattr(self, "training_type", None) == "Full Finetuning" and active:
             raise ValueError(
                 f"{active[0]} requires an adapter method (LoRA/QLoRA or "
                 "Continued Pretraining); it has no effect under Full Finetuning."
             )
+        return self
+
+    @model_validator(mode = "after")
+    def _validate_rl_method(self) -> "TrainingStartRequest":
+        rl_method = getattr(self, "rl_method", None)
+        grpo = getattr(self, "grpo", None)
+        preference = getattr(self, "preference", None)
+        if rl_method != "grpo" and grpo is not None:
+            raise ValueError("grpo settings need rl_method 'grpo' (or training_type 'GRPO').")
+        if rl_method not in PREFERENCE_METHODS and preference is not None:
+            raise ValueError("preference settings need rl_method 'dpo', 'orpo' or 'kto'.")
+        if rl_method is None:
+            return self
+        if rl_method in PREFERENCE_METHODS:
+            return self._validate_preference_method(rl_method, preference)
+        if grpo is None:
+            raise ValueError(
+                "rl_method 'grpo' needs the grpo settings, with at least one reward in grpo.rewards."
+            )
+        if getattr(self, "training_type", None) != "LoRA/QLoRA":
+            raise ValueError(
+                "GRPO trains a LoRA adapter: use training_type 'GRPO' (or 'LoRA/QLoRA' with rl_method "
+                "'grpo'), not Full Finetuning or Continued Pretraining."
+            )
+        self.packing = False
+        self.train_on_completions = False
+        if "learning_rate" not in self.model_fields_set:
+            # From Unsloth's GRPO notebooks; the SFT default 2e-4 is far too high for policy gradients.
+            self.learning_rate = GRPO_DEFAULT_LEARNING_RATE
+        return self
+
+    def _validate_preference_method(
+        self, rl_method: str, preference: Optional[PreferenceSettings]
+    ) -> "TrainingStartRequest":
+        label = rl_method.upper()
+        if getattr(self, "training_type", None) != "LoRA/QLoRA":
+            raise ValueError(
+                f"{label} in Studio trains a LoRA adapter (the reference model is the base with the adapter "
+                f"turned off): use training_type {label!r} (or 'LoRA/QLoRA' with rl_method {rl_method!r}), "
+                "not Full Finetuning or Continued Pretraining."
+            )
+        if preference is None:
+            preference = PreferenceSettings()
+            self.preference = preference
+        loss_type = preference.loss_type
+        if loss_type is not None:
+            allowed = {"dpo": ("sigmoid", "ipo", "hinge"), "kto": ("kto", "apo_zero_unpaired")}.get(
+                rl_method, ()
+            )
+            if loss_type not in allowed:
+                raise ValueError(
+                    f"preference.loss_type {loss_type!r} is not a {label} loss"
+                    + (
+                        f"; use one of: {', '.join(allowed)}."
+                        if allowed
+                        else "; ORPO has a single loss."
+                    )
+                )
+        if rl_method != "kto" and (
+            preference.desirable_weight is not None or preference.undesirable_weight is not None
+        ):
+            raise ValueError(
+                "preference.desirable_weight and undesirable_weight apply only to KTO."
+            )
+        if rl_method != "kto" and (
+            preference.completion_column is not None or preference.label_column is not None
+        ):
+            raise ValueError(
+                "preference.completion_column and label_column apply only to KTO; DPO and ORPO read "
+                "chosen_column and rejected_column."
+            )
+        # Paired rows are tokenized by TRL: no packing, no completion masking.
+        self.packing = False
+        self.train_on_completions = False
+        if "learning_rate" not in self.model_fields_set:
+            # Unsloth's DPO/ORPO/KTO notebooks use 5e-6 to 8e-6; the SFT default 2e-4 overshoots.
+            self.learning_rate = GRPO_DEFAULT_LEARNING_RATE
         return self
 
     @model_validator(mode = "after")
@@ -1002,7 +1388,7 @@ class ParallelPlanRequest(BaseModel):
     """POST /api/train/parallel/plan body."""
 
     model_name: str = Field(..., max_length = 512)
-    # A GGUF selection is sized from the GGUF /start would train, as /start reads these.
+    # A GGUF selection is sized from the GGUF that /start would train.
     model_format: Optional[ModelFormat] = None
     model_local_path: Optional[str] = None
     gguf_variant: Optional[str] = Field(None, max_length = 512)
@@ -1046,7 +1432,7 @@ class TokenPreviewRequest(BaseModel):
 
     model_name: str = Field(..., min_length = 1)
     model_type: Optional[str] = None
-    # A GGUF selection previews with the GGUF's own tokenizer, the file /start would train.
+    # A GGUF selection previews with the tokenizer of the GGUF that /start would train.
     model_format: Optional[ModelFormat] = None
     model_local_path: Optional[str] = None
     model_known_cached: bool = False
@@ -1065,7 +1451,7 @@ class TokenPreviewRequest(BaseModel):
     num_samples: int = Field(3, ge = 1, le = 8)
     seed: int = 0
     text: Optional[str] = Field(None, max_length = 200_000)
-    # The dataset's format from an earlier preview, so typed text gets the template and markers it would.
+    # Format from an earlier preview, so typed text gets the same template and markers as the dataset.
     final_format: Optional[str] = None
     alpaca_serialization: Optional[Literal["legacy", "native"]] = None
 
@@ -1198,6 +1584,12 @@ class TrainingProgress(BaseModel):
     memory_peaks: Optional[TrainingMemoryPeaks] = Field(
         None, description = "Memory peaks of the training process so far"
     )
+    rl_metrics: Optional[Dict[str, Any]] = Field(
+        None,
+        description = "GRPO runs: reward, reward_std, kl, completion_length and per-reward means "
+        "(rewards) from the latest logged step. DPO / ORPO / KTO runs: chosen_reward, rejected_reward, "
+        "reward_margin, reward_accuracy (and kl, log_odds_ratio, nll_loss where the method logs them)",
+    )
 
 
 class TrainingRunSummary(BaseModel):
@@ -1218,19 +1610,19 @@ class TrainingRunSummary(BaseModel):
     duration_seconds: Optional[float] = None
     error_message: Optional[str] = None
     loss_sparkline: Optional[List[float]] = None
-    # Peaks of the process that trained the run, in bytes (see TrainingMemoryPeaks); None on older runs.
+    # In bytes, from the process that trained the run; None on older runs.
     gpu_peak_allocated_bytes: Optional[int] = None
     gpu_peak_reserved_bytes: Optional[int] = None
     host_peak_rss_bytes: Optional[int] = None
     host_peak_commit_bytes: Optional[int] = None
     can_resume: bool = False
-    # Why resume is unavailable when the reason is the recorded resource provenance rather than the checkpoint itself.
+    # Set when recorded resource provenance, not the checkpoint itself, blocks resume.
     resume_blocked_reason: Optional[str] = None
     resumed_later: bool = False
     artifacts_available: bool = False
     has_preview_model: bool = False
     preview_ref: Optional[str] = None
-    # HMAC capability token for the `/p/{preview_ref}` share link, appended as `?k=`; None when not previewable.
+    # HMAC token for the `/p/{preview_ref}` link, appended as `?k=`; None when not previewable.
     preview_sig: Optional[str] = None
 
 
@@ -1263,6 +1655,8 @@ class TrainingRunMetrics(BaseModel):
     eval_step_history: List[int] = Field(default_factory = list)
     final_epoch: Optional[float] = None
     final_num_tokens: Optional[int] = None
+    # GRPO/RL only: one point per logged step; empty for SFT runs.
+    rl_history: List[Dict[str, Any]] = Field(default_factory = list)
 
 
 class TrainingRunDetailResponse(BaseModel):
@@ -1293,7 +1687,7 @@ class DiffusionTrainingStartRequest(BaseModel):
     model_config = ConfigDict(protected_namespaces = ())
 
     base_model: str = Field(..., description = "HF repo id or local path to a trainable base")
-    # Unresolved, family detection and `_assert_trusted_base_model` read `ref:...` as a Hub id.
+    # Unresolved, family detection and the trust check read `ref:...` as a Hub id.
     _unquote_the_base = field_validator("base_model", mode = "before")(_unquote_pasted_path)
     _resolve_the_base_handle = field_validator("base_model")(_resolve_inventory_handle)
     data_dir: str = Field(..., description = "Folder of training images (+ captions)")
@@ -1320,15 +1714,15 @@ class DiffusionTrainingStartRequest(BaseModel):
             "ceil(N / (batch x grad_accum)) optimizer steps over the N-image dataset"
         ),
     )
-    # Upper bound too: JSON 1e309 becomes inf and passes gt-only; values >= 1.0 diverge, and an inf rate would evict residents.
+    # lt too: JSON 1e309 becomes inf and passes gt; an inf rate would evict residents.
     learning_rate: float = Field(1e-4, gt = 0, lt = 1.0)
     train_batch_size: int = Field(1, ge = 1, le = 64)
     gradient_accumulation_steps: int = Field(1, ge = 1, le = 256)
     lora_rank: int = Field(16, ge = 1, le = 320)
     lora_alpha: Optional[int] = Field(None, ge = 1, le = 640, description = "Defaults to lora_rank")
-    # lt 1: dropout p=1.0 zeroes the LoRA branch and saves an untrained adapter.
+    # lt 1: dropout 1.0 zeroes the LoRA branch and saves an untrained adapter.
     lora_dropout: float = Field(0.0, ge = 0.0, lt = 1.0)
-    # Mirrors DiffusionLoraConfig knobs so set values are not silently dropped; defaults are SDXL's.
+    # Mirrors DiffusionLoraConfig so set values are not silently dropped; defaults are SDXL's.
     lora_target_modules: List[str] = Field(
         default_factory = lambda: ["to_k", "to_q", "to_v", "to_out.0"],
         description = "U-Net modules to attach LoRA to",
@@ -1340,7 +1734,7 @@ class DiffusionTrainingStartRequest(BaseModel):
         allow_inf_nan = False,
         description = "Gradient clipping max-norm; 0 disables clipping",
     )
-    # Bounded to what torch.manual_seed accepts: an out-of-range value passes preflight, evicts residents, then dies in the trainer.
+    # torch.manual_seed's range: otherwise it dies in the trainer after evicting residents.
     seed: int = Field(42, ge = -(2**63), le = 2**64 - 1)
     mixed_precision: Literal["bf16", "fp16", "no"] = Field("bf16")
     # Finite: inf gamma collapses min-SNR weights to 1.0.
@@ -1430,7 +1824,7 @@ class DiffusionTrainingStartRequest(BaseModel):
             "train_batch_size is per GPU. Falls back to one GPU with a warning when the host cannot."
         ),
     )
-    # DiT-only lever: undeclared, model_dump() silently dropped it. Defaults match DiffusionLoraConfig.
+    # Defaults match DiffusionLoraConfig; model_dump() silently drops undeclared fields.
     ema_decay: float = Field(
         0.0, ge = 0.0, lt = 1.0, description = "EMA of the LoRA weights; 0 disables it"
     )
@@ -1498,7 +1892,7 @@ class DiffusionTrainingStartRequest(BaseModel):
             "checkpoint at step 11 with train_steps=500 trains steps 12..500."
         ),
     )
-    # Diffusion Resume replays `checkpoint_path` or the output dir; both answer as references.
+    # Resume accepts checkpoint_path or the output dir; both resolve as inventory references.
     _resolve_the_resume_handle = field_validator("resume_from_checkpoint")(
         _resolve_inventory_handle
     )
@@ -1532,7 +1926,7 @@ class DiffusionMetricHistory(BaseModel):
     loss: List[float] = Field(default_factory = list)
     lr: List[Optional[float]] = Field(default_factory = list)
     grad_norm: List[Optional[float]] = Field(default_factory = list)
-    # Null for all families but MiniMax-H3; the chart uses that to decide whether to draw split curves.
+    # Null except for MiniMax-H3; the chart uses this to decide on split curves.
     video_loss: List[Optional[float]] = Field(default_factory = list)
     audio_loss: List[Optional[float]] = Field(default_factory = list)
 
@@ -1578,9 +1972,8 @@ class DiffusionTrainingStatusResponse(BaseModel):
     loss: Optional[float] = None
     avg_loss: Optional[float] = None
     learning_rate: Optional[float] = None
-    # Total pre-clip gradient norm from the last optimizer step (health signal the UI charts).
+    # Pre-clip, from the last optimizer step.
     grad_norm: Optional[float] = None
-    # The combined loss can hold steady while one modality degrades, so these are reported apart.
     video_loss: Optional[float] = None
     audio_loss: Optional[float] = None
     num_images: Optional[int] = None
@@ -1591,28 +1984,23 @@ class DiffusionTrainingStatusResponse(BaseModel):
     download_progress: Optional[DiffusionTrainingDownloadProgress] = None
     output_dir: Optional[str] = None
     lora_path: Optional[str] = None
-    # The second, EMA-averaged adapter written in the run's ema subdir when ema_decay was enabled.
     ema_path: Optional[str] = None
-    # Catalog mirror path plus the family, base model and trigger, so the UI can deploy the adapter.
     catalog_path: Optional[str] = None
     family: Optional[str] = None
     base_model: Optional[str] = None
     instance_prompt: Optional[str] = None
-    # Live throughput + peak VRAM (from the trainer's progress events).
     samples_per_second: Optional[float] = None
     peak_memory_gb: Optional[float] = None
-    # Peaks of the trainer process itself, same shape and units as the LLM status's memory_peaks.
+    # Trainer process peaks, same shape and units as the LLM status's memory_peaks.
     memory_peaks: Optional[TrainingMemoryPeaks] = None
-    # What block_swap resolved to once the base loaded: swapped_blocks, total_blocks, host_gib, pinned_gib.
+    # Keys: swapped_blocks, total_blocks, host_gib, pinned_gib.
     block_swap: Optional[Dict[str, float]] = None
-    # Newest bundle and step, why it could not be written (Resume tooltip), and where a resume started.
     checkpoint_path: Optional[str] = None
     checkpoint_step: Optional[int] = None
     resume_blocked_reason: Optional[str] = None
     resumed_from_step: Optional[int] = None
     started_at: Optional[float] = None
     updated_at: Optional[float] = None
-    # Bounded step/loss/lr history for the live loss + LR charts.
     metric_history: Optional[DiffusionMetricHistory] = None
     samples: List[DiffusionSampleImage] = Field(default_factory = list)
 
@@ -1630,24 +2018,22 @@ class DiffusionTrainingRunSummary(BaseModel):
     step: int = 0
     total_steps: int = 0
     avg_loss: Optional[float] = None
-    # Whether this run left an adapter on disk (full completion or stop-and-save).
     saved: bool = False
     catalog_path: Optional[str] = None
     instance_prompt: Optional[str] = None
     started_at: Optional[float] = None
     ended_at: Optional[float] = None
-    # The run's adapter directory, which is also what a Resume replays as resume_from_checkpoint.
+    # Adapter directory; Resume also replays it as resume_from_checkpoint.
     output_dir: Optional[str] = None
-    # Re-derived from disk at read time, so deleting checkpoints removes the action.
+    # Re-derived from disk at read time.
     can_resume: bool = False
     checkpoint_step: Optional[int] = None
-    # The exact bundle a resume would continue, not whatever is newest in a folder two runs share.
+    # The exact bundle to resume, not the newest in a folder two runs may share.
     checkpoint_path: Optional[str] = None
     resume_blocked_reason: Optional[str] = None
-    # Lineage: the run this one continued, and the step it picked up from.
     resumed_from_job_id: Optional[str] = None
     resumed_from_step: Optional[int] = None
-    # Peaks of the process that trained the run, in bytes (see TrainingMemoryPeaks); None on older runs.
+    # Bytes, from the training process; None on older runs.
     gpu_peak_allocated_bytes: Optional[int] = None
     gpu_peak_reserved_bytes: Optional[int] = None
     host_peak_rss_bytes: Optional[int] = None
@@ -1678,7 +2064,7 @@ class DiffusionDatasetSummary(BaseModel):
     name: str
     path: str
     image_count: int
-    # Clips for video-trained families; default 0 keeps older payloads and image-only callers valid.
+    # Default 0 keeps older payloads and image-only callers valid.
     clip_count: int = 0
     caption_count: int
 
@@ -1691,36 +2077,33 @@ class DiffusionTrainableFamily(BaseModel):
     default_base: str
     base_repos: List[str] = Field(default_factory = list)
     defaults: dict = Field(default_factory = dict)
-    # {steps, items, batch_size}: the step count a sweep measured for this family and the dataset size it ran on, so
-    # the panel scales it to the user's set; null where no step sweep exists (the generic hint applies).
+    # {steps, items, batch_size} from a step sweep, scaled by the panel; null without a sweep.
     step_guidance: Optional[dict] = None
     vram_note: str = ""
-    # vram_note's facts as fields. Empty when this host cannot train the family.
+    # Empty when this host cannot train the family.
     params: str = ""
     qlora_vram_gb: Optional[int] = None
     gated: bool = False
     note: str = ""
-    # base_precision modes this machine supports; empty means no selector, e.g. SDXL.
+    # base_precision modes this machine supports; empty means no selector.
     precision_modes: List[str] = Field(default_factory = list)
     recommended_precision: str = "nf4"
     supports_compile: bool = False
-    # block_swap is refused outside the DiT trainer and without bf16, so the panel offers it only here.
+    # block_swap is refused outside the DiT trainer and without bf16.
     supports_block_swap: bool = False
-    # save_steps is refused for checkpointless families; True keeps old payloads.
+    # Default True keeps old payloads valid.
     supports_checkpoints: bool = True
     supports_samples: bool = False
     supports_bucketing: bool = True
     is_video: bool = False
-    # 1 for a family whose forward covers one packed sequence: a value above the cap is refused rather
-    # than clamped, and declaring it here is what stops Pydantic dropping it from the response.
+    # Larger values are refused, not clamped; undeclared, Pydantic drops this from the response.
     max_train_batch_size: Optional[int] = None
-    # LoRA previews on this repo, not the training base (Krea trains on Raw, runs on Turbo).
+    # LoRA previews run on this repo, not the training base.
     deploy_base: Optional[str] = None
     # maps each training base, including public mirrors, to its inference base.
     deploy_bases: Dict[str, str] = Field(default_factory = dict)
-    # Must be declared or Pydantic drops it and Deploy to Create loses the Klein Base adapter on Klein.
+    # Must be declared, or Pydantic drops it and Klein loses the Klein Base adapter on Deploy.
     lora_families: Optional[List[str]] = None
-    # overlays checkpoint-specific parameter and VRAM guidance on family defaults.
     base_specs: Dict[str, dict] = Field(default_factory = dict)
 
 
@@ -1757,7 +2140,7 @@ class DiffusionDatasetImageRecord(BaseModel):
     filename: str
     caption: Optional[str] = None
     caption_source: Literal["sidecar", "metadata", "none"] = "none"
-    # Clips are listed but have no pixel dimensions and the labeling grid skips them; default is image.
+    # Clips have no pixel dimensions, and the labeling grid skips them.
     kind: Literal["image", "clip"] = "image"
     width: int
     height: int

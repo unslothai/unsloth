@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Per-conversation chat settings, snapshotted onto the thread and reapplied on reopen.
-
 import { normalizeSavedMinP } from "../lib/min-p-policy.ts";
 import type {
   PermissionMode,
@@ -18,8 +16,21 @@ import {
   sanitizeRagSource,
 } from "./mirrored-chat-settings.ts";
 
-/** Never "full": a chat's Full access is the separate `fullAccess` flag. */
 export type ThreadPermissionMode = Exclude<PermissionMode, "full">;
+
+// Both inference APIs accept up to 64 server IDs of at most 256 characters.
+export const MAX_CHAT_MCP_SERVERS = 64;
+
+export function boundedMcpServerIds(ids: readonly unknown[], imageServer?: string | null): string[] {
+  const valid = ids.filter((id): id is string => typeof id === "string" && id.length <= 256);
+  const unique = [...new Set(valid)];
+  if (unique.length <= MAX_CHAT_MCP_SERVERS) return unique;
+  const limited = unique.slice(0, MAX_CHAT_MCP_SERVERS);
+  if (imageServer && unique.includes(imageServer) && !limited.includes(imageServer)) {
+    limited[MAX_CHAT_MCP_SERVERS - 1] = imageServer;
+  }
+  return limited;
+}
 
 export const THREAD_SAMPLING_EDIT_MARKERS = {
   temperature: "temperatureEdited",
@@ -29,27 +40,29 @@ export const THREAD_SAMPLING_EDIT_MARKERS = {
   presencePenalty: "presencePenaltyEdited",
 } as const;
 
-type ThreadSamplingEditMarker =
-  (typeof THREAD_SAMPLING_EDIT_MARKERS)[keyof typeof THREAD_SAMPLING_EDIT_MARKERS];
-const samplingEditMarkerKeys = Object.values(THREAD_SAMPLING_EDIT_MARKERS);
-const samplingEditMarkers: ReadonlySet<string> = new Set(samplingEditMarkerKeys);
+const editMarkerKeys = [
+  ...Object.values(THREAD_SAMPLING_EDIT_MARKERS),
+  "researchOverTools",
+] as const;
+type ThreadEditMarker = (typeof editMarkerKeys)[number];
+const editMarkers: ReadonlySet<string> = new Set(editMarkerKeys);
 
-export function isThreadSamplingEditMarker(key: string): key is ThreadSamplingEditMarker {
-  return samplingEditMarkers.has(key);
+export function isThreadEditMarker(key: string): key is ThreadEditMarker {
+  return editMarkers.has(key);
 }
 
 export interface ThreadScopedSettings
-  extends Partial<Record<ThreadSamplingEditMarker, boolean>> {
+  extends Partial<Record<ThreadEditMarker, boolean>> {
+  codexFastMode?: boolean;
   reasoningEnabled?: boolean;
   reasoningEffort?: ReasoningEffort;
   toolsEnabled?: boolean;
   codeToolsEnabled?: boolean;
-  imageToolsEnabled?: boolean;
   webFetchToolsEnabled?: boolean;
   deepResearchEnabled?: boolean;
   mcpEnabledForChat?: boolean;
+  mcpChatServerIds?: string[];
   permissionMode?: ThreadPermissionMode;
-  /** Full access granted to this chat. Not a store field: the store reads and writes it itself. */
   fullAccess?: boolean;
   ragEnabled?: boolean;
   ragSource?: RagSource;
@@ -64,10 +77,10 @@ export interface ThreadScopedSettings
   minPMode?: MinPMode;
   repetitionPenalty?: number;
   presencePenalty?: number;
-  /** null is the cleared pin, and is the only thread-scoped value that is not undefined. */
   seed?: number | null;
   systemPrompt?: string;
   systemVariables?: string;
+  autoCompactPercent?: number | null;
 }
 
 export const THREAD_SCOPED_PARAM_KEYS = [
@@ -96,10 +109,10 @@ export function isThreadScopedParamKey(
 }
 
 const THREAD_SCOPED_BOOLEAN_KEYS = [
+  "codexFastMode",
   "reasoningEnabled",
   "toolsEnabled",
   "codeToolsEnabled",
-  "imageToolsEnabled",
   "webFetchToolsEnabled",
   "deepResearchEnabled",
   "mcpEnabledForChat",
@@ -116,13 +129,13 @@ const THREAD_SCOPED_ENUM_VALUES = {
   Record<keyof ThreadScopedSettings, readonly string[]>
 >;
 
-// Bounds match the ge/le PATCH /api/chat/threads/{id} enforces.
+// Bounds match PATCH /api/chat/threads/{id}.
 const THREAD_SCOPED_NUMBER_BOUNDS = {
   ragTopK: { min: 1, max: 50, integer: true },
   ragAutoInjectMinScore: { min: 0, max: 1, integer: false },
   temperature: { min: 0, max: 2, integer: false },
   topP: { min: 0, max: 1, integer: false },
-  // -1 disables top-k and is what default.yaml resolves to, so the floor is -1, not 0.
+  // -1 disables top-k and is what default.yaml resolves to, so the floor is -1.
   topK: { min: -1, max: 100, integer: true },
   minP: { min: 0, max: 1, integer: false },
   repetitionPenalty: { min: 1, max: 2, integer: false },
@@ -135,13 +148,16 @@ const THREAD_SCOPED_NUMBER_BOUNDS = {
   >
 >;
 
-// Not length-capped: truncating a prompt would silently change what the chat runs with.
+const AUTO_COMPACT_PERCENT_BOUNDS = { min: 10, max: 100, integer: true } as const;
+
+// Not length-capped: truncating a prompt would change what the chat runs with.
 const THREAD_SCOPED_STRING_KEYS = [
   "systemPrompt",
   "systemVariables",
 ] as const satisfies readonly (keyof ThreadScopedSettings)[];
 
 export const THREAD_SCOPED_SETTING_KEYS = [
+  "mcpChatServerIds",
   ...THREAD_SCOPED_STRING_KEYS,
   ...THREAD_SCOPED_BOOLEAN_KEYS,
   ...(Object.keys(
@@ -166,7 +182,7 @@ export function isThreadScopedSettingKey(
   return THREAD_SCOPED_SETTING_KEY_SET.has(key);
 }
 
-// Not stored globally: it would turn one chat's permission level into every browser's default.
+// Storing it globally would make one chat's permission level every browser's default.
 const THREAD_DERIVED_SETTING_KEYS: ReadonlySet<string> = new Set([
   "confirmToolCalls",
 ]);
@@ -174,12 +190,11 @@ const THREAD_DERIVED_SETTING_KEYS: ReadonlySet<string> = new Set([
 export function isThreadOwnedSettingKey(key: string): boolean {
   return (
     THREAD_SCOPED_SETTING_KEY_SET.has(key) ||
-    isThreadSamplingEditMarker(key) ||
+    isThreadEditMarker(key) ||
     THREAD_DERIVED_SETTING_KEYS.has(key)
   );
 }
 
-// Derived from permissionMode, so they must travel with it (codeToolsOn reads the last).
 const PERMISSION_MIRROR_KEYS = [
   "confirmToolCalls",
   "bypassPermissions",
@@ -187,7 +202,6 @@ const PERMISSION_MIRROR_KEYS = [
   "codeToolsDeclinedUnderFullAccess",
 ] as const;
 
-/** `live` with `own`'s thread-scoped settings and permission mirrors; the model fields stay live. */
 export function withRunThreadScopedSettings<T extends { params: object }>(
   live: T,
   own: T,
@@ -201,6 +215,9 @@ export function withRunThreadScopedSettings<T extends { params: object }>(
     else next[key] = source[key];
   }
   for (const key of PERMISSION_MIRROR_KEYS) next[key] = source[key];
+  for (const key of ["chatAutoCompactPercent", "chatAutoCompactThreadId", "pillsUnderResearch"]) {
+    if (key in source) next[key] = source[key];
+  }
   return next as T;
 }
 
@@ -214,7 +231,7 @@ export function sanitizeThreadScopedSettings(
   for (const key of THREAD_SCOPED_BOOLEAN_KEYS) {
     if (typeof value[key] === "boolean") target[key] = value[key];
   }
-  for (const key of samplingEditMarkerKeys) {
+  for (const key of editMarkerKeys) {
     if (typeof value[key] === "boolean") target[key] = value[key];
   }
   for (const [key, allowed] of Object.entries(THREAD_SCOPED_ENUM_VALUES)) {
@@ -233,7 +250,15 @@ export function sanitizeThreadScopedSettings(
   for (const key of THREAD_SCOPED_STRING_KEYS) {
     if (typeof value[key] === "string") target[key] = value[key];
   }
+  if (Array.isArray(value.mcpChatServerIds)) {
+    settings.mcpChatServerIds = boundedMcpServerIds(value.mcpChatServerIds);
+  }
   if (value.seed === null) settings.seed = null;
+  if (value.autoCompactPercent === null) settings.autoCompactPercent = null;
+  else {
+    const percent = sanitizeBoundedNumber(value.autoCompactPercent, AUTO_COMPACT_PERCENT_BOUNDS);
+    if (percent !== undefined) settings.autoCompactPercent = percent;
+  }
   if (typeof value.fullAccess === "boolean") settings.fullAccess = value.fullAccess;
   const ragSource = sanitizeRagSource(value.ragSource);
   if (ragSource) settings.ragSource = ragSource;
@@ -246,7 +271,7 @@ export function hasThreadScopedSettings(
   if (!settings) return false;
   return (
     THREAD_SCOPED_SETTING_KEYS.some((key) => settings[key] !== undefined) ||
-    samplingEditMarkerKeys.some((key) => settings[key] !== undefined)
+    editMarkerKeys.some((key) => settings[key] !== undefined)
   );
 }
 

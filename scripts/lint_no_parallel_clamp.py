@@ -41,19 +41,16 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SCAN_DIR = REPO_ROOT / "studio" / "backend"
 
-# The same slot count travels under these names, so a clamp on any of them reduces user slots.
 SLOT_NAMES = frozenset({"n_parallel", "_n_parallel", "llama_parallel_slots"})
 ALLOW_MARKER = "# allow-slot-clamp:"
 SKIP_PARTS = frozenset({"tests", ".venv", "venv", "build", "dist", "node_modules", "__pycache__"})
 
 
 def _is_slot_target(node: ast.AST) -> bool:
-    """A bare `n_parallel`, not `self._n_parallel` or `d["n_parallel"]`."""
     return isinstance(node, ast.Name) and node.id in SLOT_NAMES
 
 
 def _restores_a_saved_count(value: ast.AST) -> bool:
-    """`n_parallel = _mtp_clamped_slots`: only a clamp saves a pre-clamp count."""
     return isinstance(value, ast.Name) and value.id.endswith("_clamped_slots")
 
 
@@ -62,8 +59,6 @@ def _is_one(node: ast.AST) -> bool:
 
 
 def _forces_one(value: ast.AST) -> bool:
-    """A clamp spelled as an expression rather than a literal: `min(n_parallel, 1)`
-    or `1 if mtp else n_parallel`. Both pin the count to 1 on some path."""
     if isinstance(value, ast.IfExp):
         return _is_one(value.body) or _is_one(value.orelse)
     return (
@@ -75,9 +70,6 @@ def _forces_one(value: ast.AST) -> bool:
 
 
 def _target_value_pairs(node: ast.AST) -> list[tuple[ast.AST, ast.AST]]:
-    """(target, value) per assignment, flattening the two spellings a clamp can hide in:
-    AnnAssign, and tuple unpacking, which load_model already uses for the VRAM fit.
-    An unpairable right-hand side says nothing about the value, so it is skipped."""
     if isinstance(node, ast.AnnAssign):
         return [(node.target, node.value)] if node.value is not None else []
     if not isinstance(node, ast.Assign):
@@ -113,7 +105,6 @@ def _findings_for_tree(
                     what = "pinned to a single slot by an expression"
                 else:
                     continue
-                # Formatter moves the marker into wrapped parens; any spanned line counts.
                 span = lines[node.lineno - 1 : (node.end_lineno or node.lineno)]
                 if any(ALLOW_MARKER in line for line in span):
                     continue
@@ -122,7 +113,6 @@ def _findings_for_tree(
 
 
 def scan_source(source: str, filename: str) -> list[tuple[str, int, str]]:
-    """(file, line, reason) per finding. Unparseable files are left to compileall."""
     try:
         tree = ast.parse(source, filename = filename)
     except SyntaxError:
@@ -147,7 +137,6 @@ def scan_paths(root: Path) -> tuple[list[tuple[str, int, str]], int]:
 
 
 _SELF_TEST_CASES: tuple[tuple[str, int], ...] = (
-    # (source, expected finding count)
     ("def load():\n    n_parallel = 1\n", 1),
     ("def load():\n    n_parallel: int = 1\n", 1),
     ("def load():\n    n_parallel: int = 1  # allow-slot-clamp: ok\n", 0),
@@ -178,7 +167,7 @@ _SELF_TEST_CASES: tuple[tuple[str, int], ...] = (
     ("def load(x):\n    n_parallel = max(1, x)\n", 0),
     ("def load(s):\n    n_parallel = getattr(s, 'llama_parallel_slots', 1)\n", 0),
     ("def load(r):\n    n_parallel = r.n_parallel\n", 0),
-    ("n_parallel = 1\n", 0),  # module scope is configuration, not a launch decision
+    ("n_parallel = 1\n", 0),
 )
 
 

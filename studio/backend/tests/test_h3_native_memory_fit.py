@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 native (sd.cpp) memory fit: the Vulkan GTT pool, the host RAM floor, and the failure text."""
-
 from __future__ import annotations
 
 import pytest
@@ -22,7 +20,7 @@ from core.inference.video_minimax_h3 import (
 from utils.host_memory import cgroup_swap_allowance_bytes
 
 GIB = 1024**3
-# The published unsloth/MiniMax-H3-GGUF sizes: Q4_K denoiser, Q4_K_M encoder, video + audio VAE.
+# Published unsloth/MiniMax-H3-GGUF sizes: Q4_K denoiser, Q4_K_M encoder, video + audio VAE.
 Q4 = dict(dit_bytes = int(10.64 * GIB), te_bytes = int(16.97 * GIB), vae_bytes = int(5.41 * GIB))
 AUTO = ("--offload-to-cpu", "--diffusion-fa", "--max-vram", "-1")
 LOW_VRAM = (
@@ -33,7 +31,7 @@ LOW_VRAM = (
     "--max-vram",
     "-1",
 )
-# A 48 GiB host: TTM's default pages_limit is half of RAM.
+# TTM's default pages_limit is half of RAM.
 GTT_48 = 24 * GIB
 
 
@@ -110,17 +108,18 @@ def test_a_resident_render_is_not_judged():
 def test_a_host_without_room_for_the_weights_is_refused_naming_q2():
     fit = _fit(AUTO, "auto", accelerator = "cuda", host = 30 * GIB)
     assert "system RAM" in fit.refusal and "Q2_K" in fit.refusal
+    # Auto keeps the quality floor: it names Q2_K but does not step down to it.
+    assert "choose Q2_K in the model's quant list" in fit.refusal
 
 
-# Denoiser 10, encoder 4, VAEs 2 GiB: 12 GiB pinned with the encoder on the CPU, 15 with sd-cli's overhead.
+# 12 GiB pinned with the encoder on the CPU, 15 with sd-cli's overhead.
 SMALL = dict(dit_bytes = 10 * GIB, te_bytes = 4 * GIB, vae_bytes = 2 * GIB)
-# Denoiser 10, encoder 17, VAEs 5 GiB: 15 GiB pinned with the encoder on the CPU, 32 with it on the GPU.
+# 15 GiB pinned with the encoder on the CPU, 32 with it on the GPU.
 BIG_TE = dict(dit_bytes = 10 * GIB, te_bytes = 17 * GIB, vae_bytes = 5 * GIB)
 
 
 def test_swap_never_covers_the_pinned_set():
-    """Page-locked host buffers cannot be swapped: 15 GiB locked against 12 GiB of RAM is refused however much swap
-    the cgroup allows."""
+    """Page-locked host buffers cannot be swapped."""
     fit = _fit(LOW_VRAM, "low_vram", accelerator = "cuda", host = 12 * GIB, swap = 500 * GIB, sizes = SMALL)
     assert "cannot be swapped" in fit.refusal and "12.0 GiB of RAM" in fit.refusal
 
@@ -143,15 +142,12 @@ def test_without_swap_the_whole_set_must_fit_ram():
 
 
 def test_the_16gb_card_48gb_host_decision_is_unchanged():
-    """About 42 GiB of a 48 GB host available, no swap, 23.4 GiB of GTT: the encoder still moves for GTT."""
     fit = _fit(AUTO, "auto", gtt = int(23.4 * GIB), host = 42 * GIB, swap = 0)
     assert fit.flags == AUTO + ("--clip-on-cpu",) and "GTT" in fit.note
 
 
 def test_a_uma_card_reserves_its_pinned_weights_from_the_device_budget():
-    """gfx1151 with a 0.5 GiB carve-out and 22.5 GiB of GTT free: sd.cpp reads that free memory at startup, before it
-    pins the denoiser and VAEs in the same pool, so --max-vram -1 planned one segment and the 864x480x124 render
-    failed its capacity check. Reserving the pinned set leaves the budget the compute buffer really has."""
+    """Reserving the pinned set stops --max-vram -1 budgeting memory sd.cpp has yet to pin."""
     spill = h3_native_compute_bytes(864, 480, 124) - (GIB // 2)
     fit = _fit(AUTO, "auto", gtt = int(22.5 * GIB), spill = spill, host = 100 * GIB, uma = True)
     assert fit.refusal is None
@@ -164,8 +160,7 @@ def test_a_uma_card_reserves_its_pinned_weights_from_the_device_budget():
         fit.max_vram,
         "--clip-on-cpu",
     )
-    assert fit.max_vram == "-17.05"  # measured: sd.cpp budgeted 5.73 GiB and rendered 864x480x124
-    # Measured with the same reserve: 20 GiB free leaves no room for the compute buffer, 30 GiB renders 1344x768x124.
+    assert fit.max_vram == "-17.05"
     assert _fit(AUTO, "auto", gtt = 20 * GIB, spill = spill, host = 100 * GIB, uma = True).refusal
     spill = h3_native_compute_bytes(1344, 768, 124) - (GIB // 2)
     fit = _fit(AUTO, "auto", gtt = int(22.5 * GIB), spill = spill, host = 100 * GIB, uma = True)
@@ -180,7 +175,6 @@ def test_an_explicit_mode_on_a_uma_card_keeps_its_placement_and_gets_the_reserve
 
 
 def test_a_uma_card_without_a_gtt_reading_keeps_max_vram_minus_one():
-    """Windows has no amdgpu sysfs, so no GTT reading: the reserve stays off and the committed -1 is kept."""
     fit = _fit(AUTO, "auto", gtt = None, host = 100 * GIB, uma = True)
     assert fit.refusal is None and fit.max_vram is None and fit.flags == AUTO
 
@@ -191,7 +185,7 @@ def test_a_discrete_card_keeps_max_vram_minus_one():
 
 
 def test_the_compute_estimate_covers_the_measured_buffers():
-    """sd-cli's minimax_h3 compute buffer on gfx1151: 5175.60 MB at 864x480x124, 10595.71 MB at 1344x768x124."""
+    """sd-cli's measured minimax_h3 compute buffers on gfx1151."""
     assert 5175.60 * 2**20 <= h3_native_compute_bytes(864, 480, 124) <= 6 * GIB
     assert 10595.71 * 2**20 <= h3_native_compute_bytes(1344, 768, 124) <= 11 * GIB
 
@@ -236,21 +230,17 @@ def test_the_gtt_reading_subtracts_what_is_already_used(tmp_path):
 def test_the_gtt_reading_follows_the_selected_card(tmp_path):
     _card(tmp_path, "card0", "0000:03:00.0", total = 24 * GIB, used = 1 * GIB)
     _card(tmp_path, "card1", "0000:c5:00.0", total = 24 * GIB, used = 20 * GIB)  # the APU
-    # TTM's page limit is shared, so the APU's 20 GiB counts against the selected card's pool too.
+    # TTM's page limit is shared, so another card's GTT use counts against this pool.
     assert amdgpu_gtt_free_bytes("0000:03:00", sysfs_root = str(tmp_path)) == 3 * GIB
     assert amdgpu_gtt_free_bytes("0000:03:00.0", sysfs_root = str(tmp_path)) == 3 * GIB
-    # Unknown slot: the smallest pool, less what every card uses.
     assert amdgpu_gtt_free_bytes(sysfs_root = str(tmp_path)) == 3 * GIB
-    # A slot that is no amdgpu card (an NVIDIA or Intel device) has no pool.
     assert amdgpu_gtt_free_bytes("0000:81:00", sysfs_root = str(tmp_path)) is None
 
 
 def test_gtt_used_on_another_amd_card_shrinks_the_selected_cards_pool(tmp_path):
-    """APU plus discrete card: TTM's page limit is one pool, so the APU's GTT use is not free for the dGPU."""
     _card(tmp_path, "card0", "0000:03:00.0", total = 24 * GIB, used = 2 * GIB)
     _card(tmp_path, "card1", "0000:c5:00.0", total = 24 * GIB, used = 12 * GIB)
     assert amdgpu_gtt_free_bytes("0000:03:00", sysfs_root = str(tmp_path)) == 10 * GIB
-    # Only the selected card at work: the per-device bound still applies.
     (tmp_path / "class" / "drm" / "card1" / "device" / "mem_info_gtt_used").write_text(
         "0\n", encoding = "utf-8"
     )
@@ -263,7 +253,6 @@ def test_the_vram_reading_takes_the_selected_card_or_the_only_one(tmp_path):
     _card(tmp_path, "card1", "0000:c5:00.0", total = 24 * GIB, vram = (GIB // 2, GIB // 4))
     assert amdgpu_vram_free_bytes("0000:c5:00", sysfs_root = str(tmp_path)) == GIB // 4
     assert amdgpu_vram_free_bytes("0000:03:00.0", sysfs_root = str(tmp_path)) == 15 * GIB
-    # Two cards and no selection: which one sd.cpp renders on is unknown.
     assert amdgpu_vram_free_bytes(sysfs_root = str(tmp_path)) is None
     assert amdgpu_vram_free_bytes("0000:81:00", sysfs_root = str(tmp_path)) is None
 
@@ -407,7 +396,6 @@ def test_the_radv_failure_reads_as_memory_with_the_settings_that_help():
 
 
 def test_sd_cpps_segment_capacity_failure_reads_as_memory():
-    """sd.cpp's graph-cut executor reports a device it cannot fit this way, without any generic OOM wording."""
     tail = (
         "sd-cli exited 1. Last output:\n"
         "[W] model manager cannot make enough memory available on Vulkan0: need 5687.60 MB device / 5175.60 MB "
@@ -426,8 +414,7 @@ def test_sd_cpps_segment_capacity_failure_reads_as_memory():
     )
 
 
-# sd.cpp's model manager logs this when one eviction pass falls short, then recovers: renders that complete print it
-# (gfx1151, 864x480x124 with the pinned reserve: rc 0, a full video, two of these lines in its log).
+# sd.cpp logs this when one eviction pass falls short; the render may still recover and complete.
 _RECOVERED_CAPACITY_WARNING = (
     "[W] model manager cannot make enough memory available on Vulkan0: need 1038.05 MB device / 5701.21 MB "
     "budget, available 17290.44 MB device / 5690.66 MB budget --- model_manager.cpp:1944\n"
@@ -435,7 +422,6 @@ _RECOVERED_CAPACITY_WARNING = (
 
 
 def test_a_recovered_capacity_warning_is_not_a_capacity_failure():
-    """Only the failing [E] line is capacity; build failures stay recorded, unrelated crashes not memory."""
     assert not sd_cpp_backend.output_shows_capacity_failure(_RECOVERED_CAPACITY_WARNING)
     build_failure = (
         "sd-cli exited 1. Last output:\n"
@@ -488,13 +474,10 @@ _ENFORCING_CHILD = {
 @pytest.mark.parametrize(
     "swappiness, expected",
     [
-        # The child sets no limit: its value is irrelevant; the enforcing parent reports none.
         ({"memory/p/c/memory.swappiness": "0"}, 10 * GIB),
-        # The enforcing parent's 0 governs its own limit reclaim whatever the child says.
         ({"memory/p/memory.swappiness": "0"}, 0),
         ({"memory/p/c/memory.swappiness": "60", "memory/p/memory.swappiness": "0"}, 0),
         ({"memory/p/c/memory.swappiness": "60", "memory/p/memory.swappiness": "60"}, 10 * GIB),
-        # The process's own cgroup counts once it enforces.
         ({**_ENFORCING_CHILD, "memory/p/c/memory.swappiness": "0"}, 0),
         ({**_ENFORCING_CHILD, "memory/p/c/memory.swappiness": "60"}, 10 * GIB),
     ],
@@ -502,11 +485,10 @@ _ENFORCING_CHILD = {
 def test_cgroup_v1_swappiness_zero_on_an_enforcing_level_admits_no_swap(
     tmp_path, swappiness, expected
 ):
-    """https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v1/memory.html#swappiness: 0 keeps a level's limit
-    reclaim from swapping. Any level with a finite limit counts; one without a limit reclaims nothing."""
+    """Swappiness 0 stops limit reclaim swapping, only at levels with a finite limit (https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v1/memory.html#swappiness)."""
     (tmp_path / "cg" / "memory" / "p" / "c").mkdir(parents = True)
     paths = _cgroup(tmp_path, {**_V1_SWAP_ROOM, **swappiness}, proc = "4:memory:/p/c\n")
-    # RAM room 20 GiB, RAM+swap room 30 GiB: 10 GiB of swap unless swappiness forbids it.
+    # RAM room 20 GiB, RAM+swap room 30 GiB.
     assert cgroup_swap_allowance_bytes(64 * GIB, **paths) == expected
 
 
@@ -517,8 +499,6 @@ def test_cgroup_v1_swappiness_zero_on_an_enforcing_level_admits_no_swap(
 def test_cgroup_v1_swappiness_zero_on_a_namespaced_root_counts_when_it_enforces(
     tmp_path, limit, expected
 ):
-    """A v1 container sees its own cgroup as the mount root (/proc/self/cgroup reads "/"); its swappiness 0 counts
-    once that root enforces a limit, while an unlimited host root's value stays irrelevant."""
     files = {
         "memory/memory.limit_in_bytes": limit,
         "memory/memory.usage_in_bytes": str(10 * GIB),
@@ -541,8 +521,7 @@ def test_the_kill_switch_turns_off_the_per_render_overhead_guard(monkeypatch):
 
 
 def test_nested_cgroup_v1_pairs_the_tightest_combined_and_ram_headroom(tmp_path):
-    """Child: 2 GiB RAM room, 12 GiB RAM+swap room. Parent: 20 GiB RAM room, 21 GiB RAM+swap room. The process can
-    use min(12, 21) - min(2, 20) = 10 GiB of swap; per-level differences would say min(10, 1) = 1."""
+    """Swap is min(RAM+swap rooms) - min(RAM rooms), not the minimum of per-level differences."""
     paths = _cgroup(
         tmp_path,
         {
@@ -575,7 +554,6 @@ def test_cgroup_v1_ram_only_levels_still_bound_the_ram_side(tmp_path):
         },
         proc = "4:memory:/p/c\n",
     )
-    # RAM room min(3, 15) = 3 GiB, combined room 19 GiB: 16 GiB of swap.
     assert cgroup_swap_allowance_bytes(64 * GIB, **paths) == 16 * GIB
 
 
@@ -616,8 +594,7 @@ def test_unreadable_membership_without_any_limit_keeps_host_swap(tmp_path):
 
 
 def test_cgroup_v1_swap_is_measured_against_the_ram_the_fit_actually_budgets(tmp_path):
-    """40 GiB cgroup RAM room, 70 GiB RAM+swap room, but only 25 GiB MemAvailable: the fit budgets 25 GiB of RAM, so
-    45 GiB of swap brings the charge to the 70 GiB the memsw limit allows (not 30 + 25 = 55)."""
+    """Swap is measured against the RAM the fit budgets, up to the memsw limit."""
     paths = _cgroup(
         tmp_path,
         {
@@ -662,8 +639,6 @@ def test_cgroup_v1_memsw_headroom_fails_closed_and_is_absent_without_a_limit(tmp
 
 
 def test_ram_is_capped_by_the_v1_memsw_headroom(monkeypatch):
-    """80 GiB of RAM room but only 5 GiB RAM+swap room (the process swapped a lot): RAM and swap together may not
-    exceed the 5 GiB the cgroup can still charge."""
     from core.inference import video_minimax_h3
     from utils import host_memory
 
@@ -699,7 +674,7 @@ def test_an_unreadable_gtt_use_is_reported(tmp_path):
     _card(tmp_path, "card0", "0000:03:00.0", total = 24 * GIB)
     _card(tmp_path, "card1", "0000:c5:00.0", total = 24 * GIB, used = 1 * GIB)
     assert amdgpu_gtt_used_unknown("0000:03:00", sysfs_root = str(tmp_path)) is True
-    # The shared pool includes card0's unreadable use, so even the readable card's answer is unknown.
+    # The shared pool includes card0's unreadable use.
     assert amdgpu_gtt_used_unknown("0000:c5:00", sysfs_root = str(tmp_path)) is True
     assert amdgpu_gtt_used_unknown(sysfs_root = str(tmp_path)) is True
     dev = tmp_path / "class" / "drm" / "card1" / "device"
@@ -790,13 +765,12 @@ def test_a_server_start_is_fitted_and_started_with_the_fitted_flags(fake_server)
 
     slot.get(("--offload-to-cpu",), (), pre_spawn = fit)
     assert calls == [1] and fake_server.started == [("--offload-to-cpu", "--clip-on-cpu")]
-    # The live server is reused with no new fit.
     slot.get(("--offload-to-cpu", "--clip-on-cpu"), (), pre_spawn = fit)
     assert calls == [1] and len(fake_server.started) == 1
 
 
 def test_a_server_that_stopped_after_the_snapshot_is_fitted_again_and_can_be_refused(fake_server):
-    """alive_signature() said reuse, but the server exited before get(): the start is fitted, and refused."""
+    """alive_signature() said reuse, but the server exited before get()."""
     from core.inference.video_minimax_h3 import H3NativeMemoryRefusal, H3NativeServerSlot
 
     slot = H3NativeServerSlot("/x/sd-server", object())
@@ -822,8 +796,7 @@ def test_a_refused_server_start_is_not_turned_into_a_disabled_slot():
 
 
 def test_cgroup_v1_usage_leaves_out_the_inactive_file_cache(tmp_path):
-    """https://docs.kernel.org/admin-guide/cgroup-v1/memory.html: usage counts page cache the kernel reclaims
-    first; total_inactive_file is subtracted, as for RAM."""
+    """total_inactive_file is subtracted from usage, as for RAM (https://docs.kernel.org/admin-guide/cgroup-v1/memory.html)."""
     from utils.host_memory import cgroup_v1_memsw_headroom_bytes
 
     paths = _cgroup(
@@ -838,7 +811,7 @@ def test_cgroup_v1_usage_leaves_out_the_inactive_file_cache(tmp_path):
         proc = "4:memory:/x\n",
     )
     assert cgroup_v1_memsw_headroom_bytes(**paths) == 22 * GIB
-    # RAM room 22 GiB (32 - (30 - 20)), RAM+swap room 22 GiB: no swap beyond the RAM.
+    # RAM room is 32 - (30 - 20): inactive file cache does not count as used.
     assert cgroup_swap_allowance_bytes(100 * GIB, **paths) == 0
     assert cgroup_swap_allowance_bytes(100 * GIB, **paths, ram_budget = 10 * GIB) == 12 * GIB
 
@@ -858,8 +831,6 @@ def _fit_unknown_use(flags, mode, *, gtt):
 
 @pytest.mark.parametrize("mode", ["auto", "balanced", "fast"])
 def test_unknown_gtt_use_fails_closed_unless_the_user_chose_low_vram(mode):
-    """A 24 GiB pool whose use cannot be read may have 12 GiB taken elsewhere: neither the 33 GiB set nor the 16 GiB
-    one is placed on it automatically. Low VRAM is the user's explicit choice and still runs."""
     fit = _fit_unknown_use(AUTO, mode, gtt = 24 * GIB)
     assert fit.flags == AUTO
     assert "could not read how much" in fit.refusal and "Low VRAM" in fit.refusal
@@ -884,7 +855,6 @@ def test_a_transiently_unreadable_listing_keeps_the_last_good_one(tmp_path, monk
         "vulkan",
         "AMD Radeon RX 7800 XT (RADV NAVI32)",
     )
-    # A replaced binary is never answered from the old listing.
     binary.write_bytes(b"replaced build")
     os.utime(binary, ns = (1, 1))
     assert sd_cpp_backend.sd_cpp_listed_device(str(binary), probe = False) == (None, None)
@@ -907,6 +877,17 @@ def test_the_fallback_reason_names_the_missing_rocm_libraries(monkeypatch):
     reason = sd_cpp_backend.accelerator_fallback_reason("rocm")
     assert "libhipblas.so.3" in reason and "ROCm 7" in reason
     assert "diffusion-accelerator-fallback" in sd_cpp_backend.ACCELERATOR_FALLBACK_CLEAR_HINT
+
+
+def test_the_fallback_reason_does_not_send_a_rocm_10_host_to_rocm_7(monkeypatch):
+    monkeypatch.setattr(sd_cpp_backend, "_rocm_missing_memo", (["libhipblas.so.3"],))
+    monkeypatch.setattr(sd_cpp_backend.sys, "platform", "linux")
+    monkeypatch.setattr(sd_cpp_backend.os, "name", "posix")
+    assert "10.x" in sd_cpp_backend.accelerator_fallback_reason("rocm")
+    monkeypatch.setattr(sd_cpp_backend, "_rocm_missing_memo", (None,))
+    assert "10.x" in sd_cpp_backend.accelerator_fallback_reason("rocm")
+    monkeypatch.setattr(sd_cpp_backend.os, "name", "nt")
+    assert "10.x" in sd_cpp_backend.accelerator_fallback_reason("rocm")
 
 
 def test_an_unaskable_rocm_runtime_is_not_read_as_loading(monkeypatch):

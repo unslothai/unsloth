@@ -178,7 +178,7 @@ def test_a_chinese_japanese_korean_or_russian_text_file_is_read_in_its_own_encod
     "code_page, text",
     [
         ("cp1250", "Zamówienie zostało wysłane w środę. Proszę potwierdzić odbiór.\n"),
-        # Read in cp1252 its only letter is "ê", which is French; "wzros³y" gives it away.
+        # cp1252 sees only the French "ê" as a letter here; "wzros³y" gives it away.
         ("cp1250", "Ceny wzrosły w zeszłym miesiącu, więc firma ograniczyła zużycie.\n"),
         # "ü" is no Polish letter, yet "odby³o" still gives the cp1252 reading away.
         ("cp1250", "Spotkanie z dr. Müllerem odbyło się w środę i zostało nagrane.\n"),
@@ -211,7 +211,7 @@ def test_an_ansi_file_on_a_central_european_turkish_or_baltic_windows_is_read_in
         "La pièce a été expédiée à Lyon.\n",
         # cp1257 leaves "œ" (0x9C) undefined; without it, "ö" alone would pass for Estonian.
         "This is Björk's œuvre.\n",
-        # Exponents between one-letter names read as "xły" in cp1250, but they sit in no word.
+        # Exponents between one-letter names read as "xły" in cp1250, but sit in no word.
         "# Factoring\nThe polynomial x³y + x³z factors to x³(y + z).\n",
         "# Trig\nWe have sin³x + cos³x, and log³n grows slowly.\n",
         "NºCliente,NºFactura,1ªFecha\n1,2,3\n",
@@ -231,7 +231,6 @@ def test_a_western_ansi_file_still_reads_as_windows_1252_on_a_central_european_w
         ("win32", 1254, "cp1254"),
         ("win32", 1257, "cp1257"),
         ("win32", 1252, "cp1252"),
-        # Cyrillic, Greek and East Asian files are told apart by their bytes, before this fallback.
         ("win32", 1251, "cp1252"),
         ("win32", 932, "cp1252"),
         ("win32", 65001, "cp1252"),

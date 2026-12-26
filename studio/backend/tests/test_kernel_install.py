@@ -185,6 +185,26 @@ def test_no_published_wheel_installs_nothing(capsys):
     assert "using the torch fallback" in capsys.readouterr().out
 
 
+_ROCM = {**_env("2.11.0+rocm7.13.0", ""), "hip_version": "7.13"}
+
+
+def test_rocm_mamba_ssm_names_the_source_build_not_a_torch_fallback(capsys):
+    assert (
+        kernel_install.install_kernel("mamba_ssm", _ROCM, run = _Runner([]), exists = lambda url: False)
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "no prebuilt mamba_ssm for torch 2.11.0+rocm7.13.0" in out
+    assert "hipcc" in out and "Nemotron-H" in out
+    assert "; using the torch fallback" not in out
+
+
+def test_rocm_causal_conv1d_keeps_the_torch_fallback_line(capsys):
+    kernel_install.install_kernel("causal_conv1d", _ROCM, run = _Runner([]), exists = lambda url: False)
+    out = capsys.readouterr().out
+    assert "using the torch fallback" in out and "hipcc" not in out
+
+
 def test_pip_reinstalls_the_matched_wheel_without_deps(uv):
     uv(False)
     run = _Runner([False, True])
@@ -426,8 +446,6 @@ def test_mamba_ssm_is_skipped_on_sm75_with_an_old_triton(monkeypatch, capsys, tr
     [("3.4.0", True), ("3.6.0+git1a2b3c", True), ("3.3.1", False), (None, False)],
 )
 def test_triton_is_read_from_the_module(uv, monkeypatch, triton, installs):
-    """pytorch-triton and other providers ship the `triton` import under another
-    distribution name, so the version comes from `triton.__version__`."""
     uv(False)
     monkeypatch.delenv("UNSLOTH_MAMBA_PRE_AMPERE_FAST", raising = False)
     run = _Runner([False, True], capability = "7 5", triton = triton)
@@ -498,8 +516,7 @@ def test_causal_conv1d_still_installs_below_sm80(uv):
     [("None", False), ("7 0", False), ("9 0", True)],
 )
 def test_mamba_ssm_needs_a_visible_sm80_gpu(uv, monkeypatch, capability, installs):
-    # No visible GPU or a pre-Ampere one skips. Linux, so Windows' triton-windows gate (its own
-    # test) does not answer first.
+    # Linux, so the Windows triton-windows gate does not answer first.
     uv(False)
     monkeypatch.setattr(kernel_install.sys, "platform", "linux")
     monkeypatch.setattr(kernel_install, "_triton_version", lambda run: (3, 3))
@@ -1041,15 +1058,14 @@ def test_install_wheel_never_falls_back_to_pip_under_uv_offline(monkeypatch):
 
 
 def _process_gone(pid):
-    """True once pid exits or is a zombie; a zombie still answers kill(0), so its /proc state is
-    read too; a ProcessLookupError mid-read also means gone."""
+    """A zombie still answers kill(0), so its /proc state is read too."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return True
     try:
         with open(f"/proc/{pid}/stat") as stat:
-            return stat.read().split()[2] == "Z"
+            return stat.read().split()[2] in ("Z", "X", "x")
     except (FileNotFoundError, ProcessLookupError):
         return True
 

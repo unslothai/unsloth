@@ -5,9 +5,12 @@
 
 import asyncio
 import hashlib
+import importlib.util
+import inspect
 import ipaddress
 import json
 import re
+import sys
 import time
 import uuid
 from contextlib import closing
@@ -17,7 +20,7 @@ from urllib.parse import urlsplit
 
 import httpx
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from auth.authentication import (
     authenticated_via_api_key,
@@ -39,9 +42,13 @@ from core.inference.key_exchange import (
 from core.inference.openai_realtime_speech import (
     OPENAI_SPEECH_MODEL_MAX_SPEEDS,
     is_direct_openai_speech_provider,
+    openai_speech_voices,
 )
 from core.inference.providers import (
+    CLAUDE_AGENT_OFF,
     answers_decisions_only,
+    claude_agent_available,
+    claude_agent_enabled,
     get_base_url,
     get_connectable_provider_info,
     get_provider_info,
@@ -59,6 +66,7 @@ from core.inference.external_provider import (
 )
 
 from core.inference import openai_codex_auth, openai_codex_client
+from core.inference.claude_agent import claude_agent_status
 from routes import github_copilot_auth
 from core.inference.model_catalog_snapshot import MODEL_CATALOG_CONTEXTS
 from core.inference.provider_model_capabilities import (
@@ -80,6 +88,7 @@ from models.providers import (
     ProviderRegistryEntry,
     ProviderSpeechModelInfo,
     ProviderTestRequest,
+    ProviderVoiceInfo,
     ProviderTestResult,
     ProviderUpdate,
     normalize_provider_extra_headers,
@@ -248,6 +257,7 @@ def _provider_response(row: dict, *, hide_headers: bool = False) -> ProviderResp
         manual_models = row.get("manual_models") or [],
         max_output_tokens = row.get("max_output_tokens"),
         auto_compact_tokens = row.get("auto_compact_tokens"),
+        first_token_timeout_minutes = row.get("first_token_timeout_minutes"),
         auto_compact_percent = row.get("auto_compact_percent"),
         auto_compact_percent_by_model = row.get("auto_compact_percent_by_model") or {},
         compaction_mode = (
@@ -257,6 +267,7 @@ def _provider_response(row: dict, *, hide_headers: bool = False) -> ProviderResp
         ),
         shared = bool(row.get("shared")),
         request_usage = bool(row.get("request_usage")),
+        remote_tools_only = bool(row.get("remote_tools_only")),
         shared_by_owner = bool(row.get("shared_by_owner")),
         created_at = row["created_at"],
         updated_at = row["updated_at"],
@@ -272,7 +283,7 @@ def _validate_share_request(
         return
     if account_access.managed_account():
         raise HTTPException(
-            status_code = 403, detail = "Only the installation owner can share connections."
+            status_code = 403, detail = "Only the installation owner can share providers."
         )
     if provider_type in ("openai_codex", "github_copilot"):
         raise HTTPException(
@@ -283,6 +294,8 @@ def _validate_share_request(
                 else "A Copilot subscription connection cannot be shared."
             ),
         )
+    if provider_type == "claude_agent":
+        raise HTTPException(status_code = 400, detail = "A Claude Agent provider cannot be shared.")
     if providers_db.base_url_carries_credential(base_url):
         # Other accounts are shown the base URL, so a credential inside it would be shared too.
         raise HTTPException(
@@ -413,6 +426,53 @@ async def get_pricing_snapshot(current_subject: str = Depends(get_current_subjec
     return pricing_snapshot()
 
 
+def _require_claude_agent_access(via_api_key: bool) -> None:
+    require_ui_session(via_api_key)
+    if account_access.managed_account():
+        raise HTTPException(
+            status_code = 403, detail = "Claude Agent is available only to the installation owner."
+        )
+    if not claude_agent_enabled():
+        raise HTTPException(status_code = 403, detail = CLAUDE_AGENT_OFF)
+
+
+async def _claude_agent_status_with_sdk() -> dict:
+    status = await claude_agent_status()
+    return {
+        **status,
+        "sdk_missing": importlib.util.find_spec("claude_agent_sdk") is None,
+        "host_os": "windows" if sys.platform == "win32" else "unix",
+    }
+
+
+async def _owner_claude_agent_status(via_api_key: bool) -> dict:
+    _require_claude_agent_access(via_api_key)
+    return await _claude_agent_status_with_sdk()
+
+
+@router.get("/claude-agent/status")
+async def get_claude_agent_status(
+    _current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    return await _owner_claude_agent_status(via_api_key)
+
+
+@router.post("/claude-agent/install-sdk")
+async def install_claude_agent_sdk(
+    _current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    _require_claude_agent_access(via_api_key)
+    from utils import claude_agent_runtime
+
+    try:
+        await asyncio.to_thread(claude_agent_runtime.ensure_claude_agent_sdk)
+    except claude_agent_runtime.ClaudeAgentSdkUnavailable as exc:
+        raise HTTPException(status_code = 503, detail = str(exc)) from None
+    return await _claude_agent_status_with_sdk()
+
+
 # FastAPI offloads sync reads; mutations stay on-loop to preserve atomic sequences.
 @router.get("/", response_model = list[ProviderResponse])
 def list_provider_configs(
@@ -422,10 +482,12 @@ def list_provider_configs(
     """List all saved provider configurations."""
     rows = providers_db.list_providers()
     responses = [_provider_response(row, hide_headers = via_api_key) for row in rows]
+    hide_claude_agent = not claude_agent_available()
     return [
         response
         for response in responses
-        if not (
+        if not (hide_claude_agent and response.provider_type == "claude_agent")
+        and not (
             response.provider_type == "github_copilot"
             and response.auth_status == "disconnected"
             and not response.models
@@ -443,6 +505,11 @@ async def create_provider_config(
     """Create a saved provider configuration and optional encrypted API key."""
 
     require_ui_session(via_api_key)
+    if payload.provider_type == "claude_agent":
+        _require_claude_agent_access(via_api_key)
+        payload = payload.model_copy(
+            update = {"base_url": None, "encrypted_api_key": None, "extra_headers": {}}
+        )
     info = get_connectable_provider_info(payload.provider_type)
     if info is None:
         raise HTTPException(
@@ -474,8 +541,7 @@ async def create_provider_config(
 
     base_url = payload.base_url or info["base_url"]
     _validate_share_request(payload.shared, payload.provider_type, base_url)
-    # An empty base URL stays allowed (custom/vLLM entries carry none until the
-    # user fills one in); anything present is checked before a key is decrypted.
+    # An empty base URL is allowed; any other is validated before a key is decrypted.
     if base_url:
         try:
             base_url = await asyncio.to_thread(validate_provider_base_url, base_url)
@@ -502,7 +568,9 @@ async def create_provider_config(
             extra_headers = payload.extra_headers,
             shared = payload.shared,
             request_usage = payload.request_usage,
+            remote_tools_only = payload.remote_tools_only,
             auto_compact_tokens = payload.auto_compact_tokens,
+            first_token_timeout_minutes = payload.first_token_timeout_minutes,
             compaction_mode = payload.compaction_mode,
             auto_compact_percent = payload.auto_compact_percent,
             auto_compact_percent_by_model = payload.auto_compact_percent_by_model,
@@ -530,6 +598,18 @@ async def update_provider_config(
 
     require_ui_session(via_api_key)
     existing = _own_provider_or_error(provider_id)
+    if existing["provider_type"] == "claude_agent":
+        _require_claude_agent_access(via_api_key)
+        ignored = {"base_url", "encrypted_api_key", "clear_api_key", "extra_headers"}
+        payload = payload.model_copy(
+            update = {
+                "base_url": None,
+                "encrypted_api_key": None,
+                "clear_api_key": False,
+                "extra_headers": None,
+            }
+        )
+        payload.model_fields_set.difference_update(ignored)
     _validate_share_request(
         payload.shared if payload.shared is not None else existing.get("shared"),
         existing["provider_type"],
@@ -608,6 +688,7 @@ async def update_provider_config(
         "manual_models",
         "max_output_tokens",
         "auto_compact_tokens",
+        "first_token_timeout_minutes",
         "auto_compact_percent",
         "auto_compact_percent_by_model",
         "compaction_mode",
@@ -616,6 +697,7 @@ async def update_provider_config(
         "extra_headers",
         "shared",
         "request_usage",
+        "remote_tools_only",
     }
     metadata_requested = bool(payload.model_fields_set & metadata_fields)
 
@@ -658,11 +740,14 @@ async def update_provider_config(
             api_type = payload.api_type,
             shared = payload.shared,
             request_usage = payload.request_usage,
+            remote_tools_only = payload.remote_tools_only,
         )
         if max_output_tokens_requested:
             metadata_updates["max_output_tokens"] = payload.max_output_tokens
         if "auto_compact_tokens" in payload.model_fields_set:
             metadata_updates["auto_compact_tokens"] = payload.auto_compact_tokens
+        if "first_token_timeout_minutes" in payload.model_fields_set:
+            metadata_updates["first_token_timeout_minutes"] = payload.first_token_timeout_minutes
         if "compaction_mode" in payload.model_fields_set:
             metadata_updates["compaction_mode"] = payload.compaction_mode
         if "auto_compact_percent" in payload.model_fields_set:
@@ -690,6 +775,7 @@ async def update_provider_config(
         manual_models = existing.get("manual_models") or [],
         max_output_tokens = existing.get("max_output_tokens"),
         auto_compact_tokens = existing.get("auto_compact_tokens"),
+        first_token_timeout_minutes = existing.get("first_token_timeout_minutes"),
         auto_compact_percent = existing.get("auto_compact_percent"),
         auto_compact_percent_by_model = existing.get("auto_compact_percent_by_model") or {},
         compaction_mode = existing.get("compaction_mode"),
@@ -698,11 +784,12 @@ async def update_provider_config(
         extra_headers = existing.get("extra_headers") or {},
         shared = bool(existing.get("shared")),
         request_usage = bool(existing.get("request_usage")),
+        remote_tools_only = bool(existing.get("remote_tools_only")),
     )
 
     def _current_matches(current: dict, field: str, written) -> bool:
         """Does the row still hold what this request wrote into that column?"""
-        if field in ("is_enabled", "shared", "request_usage"):
+        if field in ("is_enabled", "shared", "request_usage", "remote_tools_only"):
             return bool(current.get(field)) == bool(written)
         return current.get(field) == written
 
@@ -721,6 +808,7 @@ async def update_provider_config(
             if written is None and field not in {
                 "max_output_tokens",
                 "auto_compact_tokens",
+                "first_token_timeout_minutes",
                 "auto_compact_percent",
                 "auto_compact_percent_by_model",
                 "compaction_mode",
@@ -913,9 +1001,7 @@ def _bind_saved_provider_target(payload):
         and "api_type" in payload.model_fields_set
     ):
         update["api_type"] = payload.api_type
-    # Pinning the saved endpoint keeps a saved credential off other hosts; a keyless row has none to protect, so an
-    # edited base URL is used as sent.
-    # Another account's row is always pinned: whether its key is saved is itself a read that can fail.
+    # Pin the saved endpoint so a saved or another account's key never reaches another host.
     if (
         not payload.base_url
         or own is None
@@ -944,9 +1030,7 @@ async def _test_custom_provider_connectivity(
     api_type: str = "chat_completions",
     base_url: str = "",
 ) -> ProviderTestResult:
-    """Probe a custom OpenAI-compatible endpoint without assuming /chat/completions. TTS-only gateways such as
-    Kokoro expose ``/models`` and ``/audio/speech`` but not ``/chat/completions``. Try those first, then fall
-    back to a chat probe."""
+    """Try /models first: TTS-only gateways such as Kokoro lack /chat/completions."""
     model_id = (model_id or "").strip()
     models_error: Exception | None = None
     models = None
@@ -1234,6 +1318,15 @@ async def test_provider(
             detail = f"Unknown provider type: {payload.provider_type}",
         )
 
+    if payload.provider_type == "claude_agent":
+        status = await _owner_claude_agent_status(via_api_key)
+        if not status["ready"]:
+            return ProviderTestResult(success = False, message = status["message"])
+        return ProviderTestResult(
+            success = True,
+            message = f"Signed in ({status['account']}), Claude Code {status['version']}.",
+        )
+
     if payload.provider_type == "github_copilot":
         api_key = await github_copilot_auth.resolve_access(
             payload.provider_id,
@@ -1294,7 +1387,7 @@ async def test_provider(
         except Exception:
             return ProviderTestResult(
                 success = False,
-                message = "Connection failed. Ask the owner to check this connection.",
+                message = "Connection failed. Ask the owner to check this provider.",
                 models_count = None,
             )
         finally:
@@ -1595,6 +1688,8 @@ async def _list_model_capabilities(payload: ProviderModelsRequest, via_api_key: 
         timeout = 15.0,
     )
     try:
+        if payload.provider_type in ("llama_cpp", "vllm", "unsloth_studio"):
+            return await client.served_model_capabilities()
         models = await client.list_models()
     except Exception as exc:
         raise log_and_http_error(
@@ -1607,7 +1702,8 @@ async def _list_model_capabilities(payload: ProviderModelsRequest, via_api_key: 
     finally:
         await client.close()
     capabilities = provider_model_capabilities(payload.provider_type, models)
-    if capabilities:
+    # A self-hosted server can restart with other levels, so a Custom answer is not kept.
+    if capabilities and payload.provider_type != "custom":
         now = time.monotonic()
         for key in [
             key
@@ -1625,6 +1721,37 @@ def _model_capability_names(model: dict) -> Optional[list[str]]:
     if not isinstance(values, list):
         return None
     return [name for name in values if isinstance(name, str) and name]
+
+
+def _model_field(model, key: str):
+    return model.get(key) if isinstance(model, dict) else getattr(model, key, None)
+
+
+async def _claude_agent_model_infos() -> list[ProviderModelInfo]:
+    from core.inference import claude_agent
+
+    lister = getattr(claude_agent, "claude_agent_models", None)
+    if lister is None:
+        return []
+    models = lister()
+    if inspect.isawaitable(models):
+        models = await models
+    infos = []
+    for model in models or []:
+        model_id = model if isinstance(model, str) else _model_field(model, "id")
+        if not isinstance(model_id, str) or not model_id:
+            continue
+        display_name = None if isinstance(model, str) else _model_field(model, "display_name")
+        context_window = None if isinstance(model, str) else _model_field(model, "context_window")
+        infos.append(
+            ProviderModelInfo(
+                id = model_id,
+                display_name = display_name or model_id,
+                context_length = context_window if isinstance(context_window, int) else None,
+                owned_by = "anthropic",
+            )
+        )
+    return infos
 
 
 def _ollama_embedding_only(model: dict) -> bool:
@@ -1695,6 +1822,38 @@ async def load_served_window(
         return {"context_length": None}
 
 
+async def chat_served_window(provider_id: str, model: str, thread_id: str, request: Request):
+    from routes.inference import _request_may_use_saved_provider_key
+
+    row = await asyncio.to_thread(providers_db.get_provider, provider_id)
+    if row is None or row["provider_type"] not in _SERVED_WINDOW_PROVIDERS:
+        return None
+    api_key, headers = "", None
+    if _request_may_use_saved_provider_key(request):
+        async with provider_config_guard(
+            row["id"], shared_by_owner = bool(row.get("shared_by_owner"))
+        ):
+            row = await asyncio.to_thread(providers_db.get_provider, provider_id)
+            if row is None or row["provider_type"] not in _SERVED_WINDOW_PROVIDERS:
+                return None
+            api_key = await asyncio.to_thread(credential_secrets.get_provider_api_key, row["id"])
+        headers = row.get("extra_headers")
+    try:
+        client = await asyncio.to_thread(
+            ExternalProviderClient,
+            provider_type = row["provider_type"],
+            base_url = row["base_url"],
+            api_key = api_key or "",
+            api_type = row.get("api_type", "chat_completions"),
+            **({"extra_headers": headers} if headers else {}),
+        )
+    except ValueError:
+        return None
+    if headers:
+        client.set_header_context(thread_id, model)
+    return await client.served_context_window(model)
+
+
 def _listed_display_name(model: dict) -> str:
     """The provider's own name (Anthropic ``display_name``, Gemini ``displayName``), else the id."""
     name = model.get("display_name")
@@ -1721,6 +1880,12 @@ async def list_provider_models(
             status_code = 400,
             detail = f"Unknown provider type: {payload.provider_type}",
         )
+
+    if payload.provider_type == "claude_agent":
+        _require_claude_agent_access(via_api_key)
+        listed = await _claude_agent_model_infos()
+        if listed:
+            return [m for m in listed if shared_models is None or m.id in shared_models]
 
     if payload.provider_type == "github_copilot":
         api_key = await github_copilot_auth.resolve_access(
@@ -1938,6 +2103,54 @@ async def list_openai_speech_models(
             shutdown_date = shutdown_date.isoformat() if shutdown_date else None,
         )
     return list(speech.values())
+
+
+@router.get("/{provider_id}/voices", response_model = list[ProviderVoiceInfo])
+async def list_connection_voices(
+    provider_id: str,
+    model: Optional[str] = Query(None, max_length = 1000),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    require_ui_session(via_api_key)
+    config = await asyncio.to_thread(providers_db.get_provider, provider_id)
+    if config is None:
+        raise HTTPException(status_code = 404, detail = "Connection not found.")
+    if not config["is_enabled"]:
+        raise HTTPException(status_code = 400, detail = "Connection is disabled.")
+    base_url = config["base_url"] or get_base_url(config["provider_type"]) or ""
+    if is_direct_openai_speech_provider(config["provider_type"], base_url):
+        voices = openai_speech_voices((model or "").strip())
+        return [ProviderVoiceInfo(id = voice, name = voice) for voice in voices]
+    if not base_url:
+        return []
+    try:
+        base_url = await asyncio.to_thread(validate_provider_base_url, base_url)
+    except ValueError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from None
+
+    model = (model or "").strip() or None
+    account_access.require_connection_model_allowed(config, model)
+    shared = bool(config.get("shared_by_owner"))
+    async with provider_config_guard(provider_id, shared_by_owner = shared):
+        # Keep the saved key and extra headers bound to the checked endpoint across edits.
+        api_key = await asyncio.to_thread(resolve_provider_api_key_or_400, provider_id, None)
+        if await asyncio.to_thread(providers_db.get_provider, provider_id) != config:
+            raise HTTPException(status_code = 409, detail = "Connection changed. Try again.")
+    client = await asyncio.to_thread(
+        ExternalProviderClient,
+        provider_type = config["provider_type"],
+        base_url = base_url,
+        api_key = api_key,
+        extra_headers = config.get("extra_headers"),
+        timeout = _PROVIDER_CONNECTIVITY_TIMEOUT_SECONDS,
+    )
+    try:
+        voices = await client.list_voices(model, require_clone = shared)
+    finally:
+        await client.close()
+    if await asyncio.to_thread(providers_db.get_provider, provider_id) != config:
+        raise HTTPException(status_code = 409, detail = "Connection changed. Try again.")
+    return [ProviderVoiceInfo(**voice) for voice in voices]
 
 
 router.include_router(github_copilot_auth.router)

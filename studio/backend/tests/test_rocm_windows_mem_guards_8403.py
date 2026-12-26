@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""On Windows ROCm, mem_get_info's free does not track residency, so the memory guards go blind."""
-
 from __future__ import annotations
 
 import sys
@@ -33,8 +31,6 @@ def _fake_torch(
     reserved_bytes = 0,
     allocated_bytes = None,
 ):
-    """A fake torch whose driver free reading can disagree with allocator accounting."""
-
     class _Props:
         def __init__(self):
             self.name = "AMD Radeon RX 7900 XTX"
@@ -60,29 +56,25 @@ def _fake_torch(
 
 @pytest.fixture
 def win_rocm(monkeypatch):
-    """Windows ROCm, as the hardware module's own sentinel predicate reads it."""
     monkeypatch.setattr(hw, "IS_ROCM", True)
     monkeypatch.setattr(hw.sys, "platform", "win32")
     return monkeypatch
 
 
 class _Target:
-    """The minimal shape snapshot_device_memory() reads off a diffusion state."""
-
     device = "cuda"
     backend = "diffusers"
 
 
 def test_activation_guard_fires_on_a_full_card_that_reports_itself_empty(win_rocm, monkeypatch):
-    """On Windows WDDM spills to host RAM rather than raising, so the guard must fire on a full card."""
     _shared_setup_1(monkeypatch)
 
     memory = dm.snapshot_device_memory(_Target())
     assert memory.free_mib == 4 * 1024
 
-    message = dm.image_activation_shortfall_message(
+    message = dm.image_activation_verdict(
         device_memory = memory, width = 1536, height = 1536, family = "sdxl"
-    )
+    ).message
     assert message is not None
     with pytest.raises(dm.ImageActivationShortfallError):
         dm.raise_on_image_activation_shortfall(
@@ -91,21 +83,17 @@ def test_activation_guard_fires_on_a_full_card_that_reports_itself_empty(win_roc
 
 
 def test_activation_guard_still_silent_at_the_default_resolution(win_rocm, monkeypatch):
-    """The correction must not turn the guard into a nuisance: a request at or
-    below what the load itself budgeted is exempt by the `needed <= planned` arm,
-    which the tighter free reading does not touch."""
     _shared_setup_1(monkeypatch)
     memory = dm.snapshot_device_memory(_Target())
     assert (
-        dm.image_activation_shortfall_message(
+        dm.image_activation_verdict(
             device_memory = memory, width = 1024, height = 1024, family = "sdxl"
-        )
+        ).message
         is None
     )
 
 
 def test_linux_rocm_reading_is_untouched(monkeypatch):
-    """Control: off Windows the driver's free reading stays, so Linux ROCm is unchanged."""
     monkeypatch.setattr(hw, "IS_ROCM", True)
     monkeypatch.setattr(hw.sys, "platform", "linux")
     monkeypatch.setitem(
@@ -117,7 +105,6 @@ def test_linux_rocm_reading_is_untouched(monkeypatch):
 
 
 def test_windows_nvidia_reading_is_untouched(monkeypatch):
-    """The cap is ROCm-gated: CUDA's free reading is trustworthy on Windows."""
     monkeypatch.setattr(hw, "IS_ROCM", False)
     monkeypatch.setattr(hw.sys, "platform", "win32")
     monkeypatch.setitem(
@@ -129,7 +116,6 @@ def test_windows_nvidia_reading_is_untouched(monkeypatch):
 
 
 def test_memory_plan_budget_sees_the_corrected_free(win_rocm, monkeypatch):
-    """Planning budgets from the corrected free value, not the sentinel that reports the card empty."""
     _shared_setup_1(monkeypatch)
     memory = dm.settled_snapshot_device_memory(_Target(), attempts = 1)
     assert memory.free_mib == 4 * 1024
@@ -137,7 +123,6 @@ def test_memory_plan_budget_sees_the_corrected_free(win_rocm, monkeypatch):
 
 
 def test_reclaimable_snapshot_credits_the_cache_back(win_rocm, monkeypatch):
-    """The cap uses RESERVED, and reclaimable cache is credited back, so free is total minus allocated."""
     monkeypatch.setitem(
         sys.modules,
         "torch",
@@ -184,7 +169,6 @@ def test_trusted_mem_get_info_is_a_no_op_without_the_sentinel(monkeypatch):
 
 
 def test_trusted_mem_get_info_falls_back_when_the_allocator_cannot_answer(win_rocm, monkeypatch):
-    """With no allocator accounting, the driver figure stands rather than a fabricated zero."""
     torch_mod = _fake_torch(16 * GiB, free_bytes = 16 * GiB)
 
     def _boom(i = None):
@@ -196,7 +180,6 @@ def test_trusted_mem_get_info_falls_back_when_the_allocator_cannot_answer(win_ro
 
 
 def test_trusted_mem_get_info_accepts_an_explicit_device_and_module(win_rocm, monkeypatch):
-    """Slot fitting passes an ordinal, video preflight a module; both call shapes must work."""
     torch_mod = _fake_torch(16 * GiB, free_bytes = 16 * GiB, reserved_bytes = 4 * GiB)
     monkeypatch.setitem(sys.modules, "torch", torch_mod)
     assert hw.trusted_mem_get_info(0) == (12 * GiB, 16 * GiB)

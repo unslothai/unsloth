@@ -104,7 +104,7 @@ test("temperature turns amber at 80 C and red at 90 C", () => {
   assert.equal(temperatureLevel(79.9), "ok");
   assert.equal(temperatureLevel(80), "warm");
   assert.equal(temperatureLevel(90), "hot");
-  assert.equal(formatTemperature(61.4), "61°C");
+  assert.equal(formatTemperature(61.4, "C"), "61°C");
   assert.equal(formatPower(312.5, 1000), "313 / 1000 W");
   assert.equal(formatPower(80, null), "80 W");
 });

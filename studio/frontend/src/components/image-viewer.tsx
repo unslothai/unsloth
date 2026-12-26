@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { ModalDragStrip } from "@/components/tauri/modal-drag-strip";
 import { Spinner } from "@/components/ui/spinner";
 import {
   Tooltip,
@@ -23,6 +24,7 @@ import {
   PlusSignIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
+import { useRouterState } from "@tanstack/react-router";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { create } from "zustand";
@@ -32,10 +34,9 @@ export type ViewerImage = {
   title: string;
   fileName: string | ((contentType: string) => string);
   load: () => Promise<Blob>;
-  /** Shown as is when `load` fails, e.g. a remote image whose host doesn't allow CORS reads. */
+  /** Shown when load fails, e.g. for a remote host that blocks CORS reads. */
   fallbackUrl?: string;
   source?: string;
-  /** At fit size a click on the picture closes the viewer, as for a portrait; zoomed in, it stays. */
   closeOnClick?: boolean;
 };
 
@@ -59,7 +60,6 @@ export const useImageViewerStore = create<ImageViewerState>((set, get) => ({
       index: Math.min(Math.max(index, 0), images.length - 1),
       open: true,
     }),
-  // The body unmounts on close, so the images (and the blobs their loaders hold) can go too.
   close: () => set({ images: [], index: 0, open: false }),
   step: (delta) => {
     const { images, index } = get();
@@ -68,7 +68,7 @@ export const useImageViewerStore = create<ImageViewerState>((set, get) => ({
   },
 }));
 
-// A sign-out leaves the app mounted: the viewer must not keep showing, or holding, the last account's images.
+// Sign-out leaves the app mounted, so drop the last account's images.
 if (typeof window !== "undefined") {
   window.addEventListener(AUTH_SESSION_CLEARED_EVENT, () =>
     useImageViewerStore.setState({ images: [], index: 0, open: false }),
@@ -112,7 +112,12 @@ function RoundButton({
           <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-5" />
         </button>
       </TooltipTrigger>
-      <TooltipContent side="bottom" className="tooltip-compact">
+      {/* An open tooltip is the top layer, so it gets Escape instead of the dialog. */}
+      <TooltipContent
+        side="bottom"
+        className="tooltip-compact"
+        onEscapeKeyDown={() => useImageViewerStore.getState().close()}
+      >
         {label}
       </TooltipContent>
     </Tooltip>
@@ -171,7 +176,12 @@ function ViewerBody() {
   const index = useImageViewerStore((state) => state.index);
   const { close, step } = useImageViewerStore.getState();
   const image = images[index];
-  const loaded = useImageBlob(image);
+  const fetched = useImageBlob(image);
+  const [brokenUrl, setBrokenUrl] = useState<string | null>(null);
+  const loaded: Loaded | null =
+    fetched && "url" in fetched && fetched.url === brokenUrl
+      ? { key: fetched.key, failed: true }
+      : fetched;
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [natural, setNatural] = useState<{
     key: string;
@@ -196,6 +206,13 @@ function ViewerBody() {
   });
   const fitted = Boolean(zoom?.fit && image && zoom.key === image.key);
   const closesOnClick = fitted && image?.closeOnClick === true;
+  // Anything above the viewer can open another page; the viewer would cover it.
+  const pathname = useRouterState({ select: (state) => state.location.pathname });
+  const [openedOn] = useState(pathname);
+  useEffect(() => {
+    if (pathname !== openedOn) close();
+  }, [pathname, openedOn, close]);
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: refit only when fit mode or the image's size changes
   useEffect(() => {
     const stage = stageRef.current;
@@ -253,6 +270,7 @@ function ViewerBody() {
 
   return (
     <>
+      <ModalDragStrip />
       <DialogPrimitive.Title className="sr-only">
         {image?.title || t("imageViewer.title")}
       </DialogPrimitive.Title>
@@ -261,7 +279,7 @@ function ViewerBody() {
       </DialogPrimitive.Description>
       <div
         ref={stageRef}
-        className="absolute inset-x-[calc(6rem*var(--ui-space-scale,1))] top-[calc(5.5rem*var(--ui-space-scale,1))] bottom-[calc(6rem*var(--ui-space-scale,1))] flex overflow-auto"
+        className="absolute inset-x-[calc(6rem*var(--ui-space-scale,1))] top-[calc(5.5rem*var(--ui-space-scale,1)+var(--studio-window-chrome-top,0px))] bottom-[calc(6rem*var(--ui-space-scale,1))] flex overflow-auto"
         onClick={(event) => event.target === event.currentTarget && close()}
       >
         {loaded && "failed" in loaded ? (
@@ -281,6 +299,7 @@ function ViewerBody() {
                 height: event.currentTarget.naturalHeight || 1,
               })
             }
+            onError={() => setBrokenUrl(loaded.url)}
             onClick={() => closesOnClick && close()}
             className={cn(
               "m-auto max-w-none rounded-lg shadow-2xl",
@@ -297,7 +316,7 @@ function ViewerBody() {
           <Spinner className="m-auto size-7 text-white" />
         )}
       </div>
-      <div className="absolute top-4 right-4 flex items-center gap-3">
+      <div className="absolute top-[calc(1rem+var(--studio-window-chrome-top,0px))] right-4 flex items-center gap-3">
         {image?.source ? (
           <RoundButton
             label={t("imageViewer.openSource")}
@@ -374,6 +393,8 @@ function ViewerBody() {
 
 export function ImageViewer() {
   const open = useImageViewerStore((state) => state.open);
+  const openerRef = useRef<HTMLElement | null>(null);
+  const openerRingRef = useRef(false);
   return (
     <DialogPrimitive.Root
       open={open}
@@ -382,7 +403,33 @@ export function ImageViewer() {
       <DialogPrimitive.Portal>
         {/* No backdrop blur: it would redraw with the streaming chat. */}
         <DialogPrimitive.Overlay className="data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 fixed inset-0 z-50 bg-black/80 duration-150" />
-        <DialogPrimitive.Content className="data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 fixed inset-0 z-50 outline-none duration-150">
+        <DialogPrimitive.Content
+          className="data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 fixed inset-0 z-50 outline-none duration-150"
+          onOpenAutoFocus={() => {
+            openerRef.current = document.activeElement as HTMLElement | null;
+            openerRingRef.current = openerRef.current?.matches(":focus-visible") ?? false;
+          }}
+          // Radix returns focus only to a Dialog.Trigger, and the viewer has none.
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            if (document.activeElement === document.body)
+              openerRef.current?.focus({
+                preventScroll: true,
+                focusVisible: openerRingRef.current,
+              } as FocusOptions);
+            openerRef.current = null;
+          }}
+          onInteractOutside={(event) => {
+            // These render above the viewer, so using them must not close it, except toast actions.
+            const target = event.target as Element | null;
+            if (
+              target?.closest?.("[data-window-chrome], [data-sonner-toaster], [data-overlay-rail], [data-floating-panel]") &&
+              !target.closest("[data-sonner-toast] [data-action]")
+            ) {
+              event.preventDefault();
+            }
+          }}
+        >
           {open ? <ViewerBody /> : null}
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>

@@ -1,20 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""OpenCode: ``opencode*.db`` in its data folder. 1.2+ keeps ``session``/``message``/``part``;
-2.x moved to ``session_v2``/``session_message``/``session_part`` and copies the old rows over.
-The JSON tree from before 1.2 is not read."""
+"""The JSON tree from before 1.2 is not read."""
 
 from __future__ import annotations
 
 import json
-import os
 import re
 import sqlite3
 from pathlib import Path
 
 from core.external_import import (
     NO_FOLDER,
+    Machine,
     Source,
     SourceProject,
     Transcript,
@@ -23,6 +21,7 @@ from core.external_import import (
     folder_name,
     project_root,
     read_only_db,
+    respelled,
     stable_id,
     table_names,
     title_from,
@@ -34,9 +33,8 @@ _PLACEHOLDER_TITLE = re.compile(r"^(?:New|Child) session - \d{4}-\d{2}-\d{2}T")
 _V2 = "session_v2"
 
 
-def _locate() -> Path:
-    data = (os.environ.get("XDG_DATA_HOME") or "").strip()
-    return (Path(data).expanduser() if data else Path.home() / ".local" / "share") / "opencode"
+def _locate(machine: Machine) -> Path:
+    return machine.xdg_data / "opencode"
 
 
 def _databases(home: Path) -> list[Path]:
@@ -80,6 +78,8 @@ def list_projects(home: Path) -> list[SourceProject]:
         if slug not in projects:
             projects[slug] = SourceProject(slug, folder_name(folder) if folder else NO_FOLDER, [])
         projects[slug].sessions.append(db / session_id)
+        if earlier := respelled(str(row["directory"] or ""), folder):
+            projects[slug].moved_from[db / session_id] = earlier
     return list(projects.values())
 
 

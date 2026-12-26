@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Frontend PR gate. biome is non-blocking until its backlog reaches zero.
-
 name: Frontend CI
 
 on:
@@ -15,6 +13,7 @@ on:
       - 'tests/studio/test_frontend_dep_removal.py'
 
       - 'tests/studio/playwright_strip_ansi_smoke.py'
+      - 'tests/studio/playwright_slide_text.py'
       - 'tests/studio/playwright_composer_icons.py'
       - 'tests/studio/playwright_composer_tool_status.py'
       - 'tests/studio/playwright_chat_query.py'
@@ -35,10 +34,14 @@ on:
       - 'tests/studio/playwright_data_settings.py'
       - 'tests/studio/playwright_keyboard_shortcuts.py'
       - 'tests/studio/playwright_find_in_page.py'
+      - 'tests/studio/playwright_slide_tables.py'
       - 'tests/studio/playwright_project_folders.py'
       - 'tests/studio/playwright_server_source_folders.py'
       - 'tests/studio/playwright_browser_agent_select.py'
       - 'tests/studio/playwright_browser_agent_read.py'
+      - 'tests/studio/playwright_browser_agent_names.py'
+      - 'tests/studio/playwright_browser_agent_enter.py'
+      - 'tests/studio/playwright_browser_agent_targets.py'
       - 'tests/studio/playwright_tool_activity.py'
       - 'tests/studio/playwright_stream_pacing.py'
       - 'tests/studio/playwright_code_block_flicker.py'
@@ -79,7 +82,6 @@ on:
       - 'tests/studio/test_playwright_server_lifecycle.py'
       - 'scripts/sync_allow_scripts_pins.py'
       - 'tests/studio/test_sync_allow_scripts_pins.py'
-      # Both jobs run this script before installing dependencies.
       - 'scripts/lockfile_supply_chain_audit.py'
       - '.github/workflows/studio-frontend-ci.yml'
       - '.github/scripts/retry-with-apt-lock.sh'
@@ -90,6 +92,7 @@ on:
       - 'scripts/check_frontend_dep_removal.py'
       - 'tests/studio/test_frontend_dep_removal.py'
       - 'tests/studio/playwright_strip_ansi_smoke.py'
+      - 'tests/studio/playwright_slide_text.py'
       - 'tests/studio/playwright_composer_icons.py'
       - 'tests/studio/playwright_composer_tool_status.py'
       - 'tests/studio/playwright_chat_query.py'
@@ -110,10 +113,14 @@ on:
       - 'tests/studio/playwright_data_settings.py'
       - 'tests/studio/playwright_keyboard_shortcuts.py'
       - 'tests/studio/playwright_find_in_page.py'
+      - 'tests/studio/playwright_slide_tables.py'
       - 'tests/studio/playwright_project_folders.py'
       - 'tests/studio/playwright_server_source_folders.py'
       - 'tests/studio/playwright_browser_agent_select.py'
       - 'tests/studio/playwright_browser_agent_read.py'
+      - 'tests/studio/playwright_browser_agent_names.py'
+      - 'tests/studio/playwright_browser_agent_enter.py'
+      - 'tests/studio/playwright_browser_agent_targets.py'
       - 'tests/studio/playwright_tool_activity.py'
       - 'tests/studio/playwright_stream_pacing.py'
       - 'tests/studio/playwright_code_block_flicker.py'
@@ -162,7 +169,6 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  # PRs run latest-only; on main running runs are never killed (see studio-backend-ci.yml).
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -175,8 +181,8 @@ jobs:
     env:
       # A release published mid-run puts an update card over the controls the scripts click.
       UNSLOTH_DISABLE_UPDATE_CHECK: '1'
-    # Must stay above the browser install step's own 33m bound so the step timeout fires first.
-    timeout-minutes: 40
+    # Slow runners can reach the last browser checks 39 minutes into the job.
+    timeout-minutes: 50
     defaults:
       run:
         working-directory: studio/frontend
@@ -223,7 +229,6 @@ jobs:
           python3 scripts/sync_allow_scripts_pins.py --check
 
       - name: Lockfile must agree with package.json (npm ci is strict)
-        # --strict-allow-scripts: any unreviewed install script hard-fails the job.
         run: npm ci --strict-allow-scripts --no-fund --no-audit
 
       - name: npm ci must not have modified the working tree
@@ -235,8 +240,7 @@ jobs:
             exit 1
           fi
 
-      # Runs first to fail typing regressions within minutes; it checks the 200-turn over 40-turn
-      # chat ratio, not timing; slow runners pass.
+      # The long-chat typing gate checks the 200-turn over 40-turn ratio, not timing, so slow runners pass.
       - name: Chromium for the long-chat typing gate
         working-directory: ${{ github.workspace }}
         shell: bash
@@ -250,13 +254,7 @@ jobs:
             bash .github/scripts/retry-with-apt-lock.sh python3 -m playwright install-deps chromium
           fi
 
-      # Also runs the area matrix (Linux only, tests/studio/_area_matrix.py): the real chat page from
-      # the same build with its API answered in-process, every interactive area (menus, dialogs,
-      # pickers, panes, sidebar, message controls, typing, scrolling) under the default appearance and
-      # every appearance mode, at 40 and 200 turns. Fails when an area restyles more as the chat grows
-      # or a mode makes an area cost over 4x the default, and when a popup trigger is not measured.
-      # First, a static lint of the built CSS fails on a new non-subject :has() rule (`X:has(...) Y`),
-      # which restyles the whole thread whenever an ancestor of it changes (tests/studio/_has_lint.py).
+      # This gate also fails on a new non-subject :has() (`X:has(...) Y`): an ancestor change restyles the thread.
       - name: Browser gate for long-chat typing cost
         working-directory: ${{ github.workspace }}
         shell: bash
@@ -271,11 +269,7 @@ jobs:
         run: npm run typecheck
 
       - name: Typecheck through bun check
-        # `npm run typecheck` uses `bun check` when a Bun that has it is on PATH. Runners ship no
-        # Bun, so the step above only proves the tsc path; UNSLOTH_TYPECHECK=bun forbids a silent
-        # fallback to tsc here. Pinned binary, SHA-256 verified before it runs (value from the
-        # release's SHASUMS256.txt). Bun 1.4.3 is the first release with `bun check`; it was
-        # admitted before the usual 7-day release-age wait, by explicit maintainer decision.
+        # UNSLOTH_TYPECHECK=bun forbids a silent fallback to tsc; Bun 1.4.3 is the first release with `bun check`.
         run: |
           set -euo pipefail
           BUN_VERSION="1.4.3"
@@ -289,10 +283,7 @@ jobs:
           unzip -q "$RUNNER_TEMP/bun.zip" -d "$RUNNER_TEMP/bun"
           PATH="$RUNNER_TEMP/bun/bun-linux-x64:$PATH" UNSLOTH_TYPECHECK=bun npm run typecheck
 
-      # Unit tests and the dependency-removal scan need neither a browser nor the build, so they run
-      # in the background, alongside the build and the render/structure browser groups below;
-      # "Collect the background lanes" waits for both, prints their logs and fails on either. The
-      # browser checks that measure frames, stalls or pacing run only after that wait.
+      # Browser checks that measure frames, stalls or pacing must run only after these lanes are collected.
       - name: Start unit tests and the dependency-removal check in the background
         id: lanes
         working-directory: ${{ github.workspace }}
@@ -317,7 +308,7 @@ jobs:
           cd studio/frontend
           timeout --kill-after=30s 20m npm test
           SH
-          # Pull requests only. Fetch the base commit with an explicit refspec so origin/<base> exists.
+          # The explicit refspec makes origin/<base> exist.
           if [ -n "$BASE_REF" ]; then
             git fetch --no-tags --depth=1 origin "$BASE_REF:refs/remotes/origin/$BASE_REF"
             start_lane dependency_removal <<'SH'
@@ -358,12 +349,10 @@ jobs:
             exit 1
           fi
 
-      # Entry chunk plus everything Vite preloads before first paint.
       - name: Startup bundle budget
         run: npm run bundle:check
 
       # Smokes go last: a red smoke would otherwise skip the build gates.
-      # No --with-deps: download the engine, probe launch, and run apt only if libraries are missing.
       - name: Pin the Playwright version so the browser cache has a key
         id: pw
         working-directory: ${{ github.workspace }}
@@ -406,7 +395,6 @@ jobs:
               python3 -m playwright install chromium
           fi
 
-          # Probe whether the system libraries are actually missing before running apt.
           probe() {
             python3 - "$@" <<'PY'
           import sys
@@ -431,7 +419,6 @@ jobs:
             echo "::notice::skipped playwright install-deps; the runner image already has the libraries"
           else
             echo "system libraries are missing, installing them"
-            # Reuse last run's .debs; apt re-fetches any that do not match its index.
             if [ -d "${{ github.workspace }}/.apt-archives" ]; then
               sudo cp "${{ github.workspace }}"/.apt-archives/*.deb /var/cache/apt/archives/ 2>/dev/null || true
               echo "seeded $(ls "${{ github.workspace }}"/.apt-archives/*.deb 2>/dev/null | wc -l) cached .deb files"
@@ -441,7 +428,6 @@ jobs:
             mkdir -p "${{ github.workspace }}/.apt-archives"
             sudo cp /var/cache/apt/archives/*.deb "${{ github.workspace }}/.apt-archives/" 2>/dev/null || true
             sudo chown -R "$(id -u):$(id -g)" "${{ github.workspace }}/.apt-archives" || true
-            # Fail loudly here rather than as an opaque per-test timeout later.
             probe chromium
           fi
 
@@ -462,7 +448,6 @@ jobs:
           path: ${{ github.workspace }}/.apt-archives
           key: ${{ steps.apt-cache.outputs.cache-primary-key }}
 
-      # Imports the harnesses (hence playwright), so it sits after the install.
       - name: Dev-server lifecycle tests
         working-directory: ${{ github.workspace }}
         run: |
@@ -486,16 +471,13 @@ jobs:
         timeout-minutes: 2
         run: python3 tests/studio/playwright_composer_tool_status.py
 
-      # Render/DOM checks need only the page to settle, not timings; two groups run in turn beside
-      # the lanes, each under timeout(1) with --kill-after outlasting the harness stop so Vite is
-      # not orphaned; frame/pacing serial after lanes.
+      # The --kill-after of each check outlasts the harness stop so Vite is not orphaned.
       - name: Browser render and structure checks (two groups, one after the other)
         working-directory: ${{ github.workspace }}
         timeout-minutes: 25
         run: |
           mkdir -p logs
-          # For the pinned chat persistence check's in-process API.
-          # fastapi held at Studio's pin: an unpinned one resolves to PyPI's newest (0.165.1 + opentelemetry-api 1.46 500s).
+          # For the pinned chat persistence check's in-process API. Keep Studio's pin: PyPI's newest fastapi returned 500s.
           python3 -m pip install fastapi httpx pyjwt argon2-cffi cryptography huggingface_hub python-multipart structlog \
             -c <(grep -E '^(fastapi|uvicorn)==' studio/backend/requirements/studio.txt)
           group_pids=()
@@ -542,11 +524,7 @@ jobs:
             trap 'exit 143' TERM
             # Default cache: fixture and pinned-chat servers cannot repoint it; run serially.
             unset VITE_TEST_CACHE_DIR
-            # Structure, not timings: a long thread mounts only the rows near the reader, and
-            # scrolling, jumping, copying and a streamed reply must not show it.
             run_check thread_window 10m python3 tests/studio/playwright_thread_window.py
-            # Render counts, not timings: a search keystroke or a quant probe answer in the model
-            # picker's On Device tab must not re-render every row, and the rows must still navigate.
             run_check model_picker_renders 8m python3 tests/studio/playwright_model_picker_renders.py
             run_check titlebar_blur 5m python3 tests/studio/playwright_titlebar_blur.py
             run_check library_suggested_order 5m python3 tests/studio/playwright_library_suggested_order.py
@@ -559,8 +537,7 @@ jobs:
             exit "$group_failed"
           ) > logs/playwright-render-a.log 2>&1 &
           group_pids+=("$!")
-          # One browser at a time: both groups at once, beside the background lanes, overloaded the
-          # 4 vCPUs (30 s Playwright timeouts); the lanes still overlap, which is the saving.
+          # One group at a time: both at once beside the background lanes overloaded the 4 vCPUs.
           a_rc=0
           wait "${group_pids[0]}" || a_rc=$?
           group_pids=()
@@ -574,18 +551,18 @@ jobs:
             run_check editor_preview_eof 4m python3 tests/studio/playwright_editor_preview_eof.py
             run_check mcp_app_bridge 10m env PW_BROWSER=chromium \
               python3 tests/studio/playwright_mcp_app_bridge_smoke.py
-            # Lost responses, spent grants, old backends: saved folder must match the choice.
             run_check project_folders 10m python3 tests/studio/playwright_project_folders.py \
               --out "$RUNNER_TEMP/project-folders"
             run_check browser_agent_select 5m python3 tests/studio/playwright_browser_agent_select.py
             run_check server_source_folders 10m env SMOKE_OUT="$RUNNER_TEMP/server-source-folders" \
               python3 tests/studio/playwright_server_source_folders.py
             run_check browser_agent_read 5m python3 tests/studio/playwright_browser_agent_read.py
+            run_check browser_agent_names 5m python3 tests/studio/playwright_browser_agent_names.py
+            run_check browser_agent_enter 5m python3 tests/studio/playwright_browser_agent_enter.py
+            run_check browser_agent_targets 5m python3 tests/studio/playwright_browser_agent_targets.py
             run_check long_chat_renders 5m python3 tests/studio/playwright_long_chat_renders.py
-            # A drag step moves one node; the other nodes of the graph must not re-render.
             run_check recipe_drag_renders 5m python3 tests/studio/playwright_recipe_drag_renders.py
-            # Render counts, not timings: a thumbnail arriving or a page appending to the Images or
-            # Video strip must not re-render every card's menu, and a card's own menu must delete it.
+            # A new thumbnail must not re-render every card's menu, and a card's own menu must delete it.
             run_check gallery_strip_renders 8m python3 tests/studio/playwright_gallery_strip_renders.py
             run_check tool_activity 10m env PW_ENGINE=chromium \
               python3 tests/studio/playwright_tool_activity.py --json
@@ -635,7 +612,6 @@ jobs:
               cp "$LANES/$name.log" "logs/playwright-lane-$name.log" 2>/dev/null || true
             done
           }
-          # A step timeout or a cancel still prints whatever the lanes had written.
           trap 'trap "" INT TERM; show; exit 143' TERM
           trap 'trap "" INT TERM; show; exit 130' INT
           for name in $(cat "$LANES/names"); do
@@ -661,22 +637,18 @@ jobs:
         timeout-minutes: 5
         run: python3 tests/studio/playwright_message_timing_card.py
 
-      # The page mounts one still-modal menu as a control.
       - name: Browser checks for the non-modal dropdown wrapper
         working-directory: ${{ github.workspace }}
         run: python3 tests/studio/playwright_nonmodal_menus.py
 
-      # Step bound is the smaller one, leaving 25 min for earlier steps; a job timeout cancels and
-      # skips the failure-only upload, so a hung check leaves no log.
+      # A job timeout skips the failure-only upload, so bound this step separately.
       - name: Browser smoke groups for data settings and frontend controls
         working-directory: ${{ github.workspace }}
         timeout-minutes: 15
         run: |
           mkdir -p logs
           group_pids=()
-          # Groups write to files, so logs reach the step only here, on every exit. A cancel is
-          # SIGINT, then SIGTERM ~7.5 s later, then SIGKILL: ignore the second signal so cleanup is
-          # not cut short, then print logs before waiting on teardown, which may outlast SIGKILL.
+          # A cancel sends SIGINT, SIGTERM, then SIGKILL: ignore the second signal and print logs before waiting.
           cleanup() {
             trap '' INT TERM
             for pid in "${group_pids[@]}"; do
@@ -731,9 +703,11 @@ jobs:
               PW_OUT=logs/settings_tabs_blocked_report.json \
               python3 tests/studio/playwright_settings_tabs.py
             run_check find_in_page python3 tests/studio/playwright_find_in_page.py
+            run_check slide_tables python3 tests/studio/playwright_slide_tables.py
             run_check keyboard_shortcuts python3 tests/studio/playwright_keyboard_shortcuts.py
             run_check strip_ansi env PW_BROWSER=chromium \
               python3 tests/studio/playwright_strip_ansi_smoke.py
+            run_check slide_text python3 tests/studio/playwright_slide_text.py
             # --kill-after outlasts the harness's 20 s stop so its Vite server is not orphaned.
             run_check composer_icons timeout --kill-after=30s 180s \
               python3 tests/studio/playwright_composer_icons.py chromium
@@ -758,17 +732,14 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: python3 tests/studio/playwright_research_freeze.py
 
-      # A gate, not a measurement: released and streamdown variants are positive controls that MUST
-      # flicker, since neither collapsing means the detector stopped seeing. Chromium only on a PR,
-      # the engine whose content-visibility fallback the index.css override exists for.
+      # The released and streamdown variants are positive controls that must flicker.
       - name: Browser smoke for code block flicker
         working-directory: ${{ github.workspace }}
         env:
           SMOKE_FLICKER_ENGINES: chromium
         run: python3 tests/studio/playwright_code_block_flicker.py
 
-      # Two small sizes and one Chromium repeat render each content kind; the full run is too slow
-      # for PRs.
+      # Reduced sizes and one Chromium repeat: the full run is too slow for PRs.
       - name: Browser smoke for heavy-thread interaction cost
         working-directory: ${{ github.workspace }}
         env:
@@ -778,16 +749,11 @@ jobs:
           PW_ART_DIR: logs/playwright_heavy_thread
         run: python3 tests/studio/playwright_heavy_thread.py
 
-      # A failure means the click that dismissed a menu also reached the control under it.
       - name: Browser check for non-modal menu dismissal
         working-directory: ${{ github.workspace }}
         run: python3 tests/studio/probe_dismiss_guard.py --label ci --engine chromium
 
-      # Reports, does not gate, for now. The budgets inside are calibrated on a
-      # developer machine, and this measures a CPU-bound render on a shared runner
-      # under 6x throttling, so a budget set from one box is a flake waiting to
-      # happen. Tighten it from observed runs here and drop continue-on-error, the
-      # way the startup profile did.
+      # Reports, does not gate: budgets come from a developer machine and would flake on a shared runner.
       - name: Browser smoke for chat stream pacing
         id: stream_pacing
         working-directory: ${{ github.workspace }}
@@ -815,7 +781,6 @@ jobs:
         run: npm run biome:check
 
       - name: Upload built dist
-        # Failures only: keeping ~35MB per green run made artifacts the second-largest family, ~3.5GB.
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
@@ -823,14 +788,9 @@ jobs:
           path: studio/frontend/dist
           retention-days: 1
 
-  # WebKit leg of the long-chat gate (tests/studio/_webkit_leg.py), in parallel with the build job so
-  # its WebKit install and run stay off that job's critical path. Times opening and closing the
-  # browser pane, Settings, shortcuts, palette, composer menu, sidebar and a thread scroll at 1 and 150
-  # turns in Playwright WebKit with a macOS and a Linux user agent (Safari, the macOS app, the Linux
-  # desktop app): fails when the long chat is over 2.5x the short one and over 200 ms, or has a frame
-  # over 250 ms and over 2.5x the short chat's, beyond the known costs pinned in that file.
-  webkit:
-    name: Long-chat gate (WebKit)
+  # The WebKit and Firefox legs run one after the other because both time the page.
+  webkit-firefox:
+    name: Long-chat gates (WebKit, Firefox)
     runs-on: ubuntu-latest
     env:
       UNSLOTH_DISABLE_UPDATE_CHECK: '1'
@@ -865,7 +825,7 @@ jobs:
       - name: Install dependencies
         run: npm ci --strict-allow-scripts --no-fund --no-audit
 
-      - name: WebKit for the long-chat gate
+      - name: WebKit and Firefox for the long-chat gates
         working-directory: ${{ github.workspace }}
         shell: bash
         timeout-minutes: 10
@@ -873,12 +833,13 @@ jobs:
           APT_ACQUIRE_RETRIES: '0'
         run: |
           python3 -m pip install 'playwright>=1.45,<2'
-          python3 -m playwright install webkit
-          if ! python3 -c "from playwright.sync_api import sync_playwright as s; p = s().start(); p.webkit.launch().close(); p.stop()"; then
-            bash .github/scripts/retry-with-apt-lock.sh python3 -m playwright install-deps webkit
+          python3 -m playwright install webkit firefox
+          if ! python3 -c "from playwright.sync_api import sync_playwright as s; p = s().start(); p.webkit.launch().close(); p.firefox.launch().close(); p.stop()"; then
+            bash .github/scripts/retry-with-apt-lock.sh python3 -m playwright install-deps webkit firefox
           fi
 
       - name: Long-chat production build
+        id: build
         run: npx vite build --config vite.long-thread.config.ts
 
       - name: Browser gate for long-chat cost in WebKit
@@ -889,65 +850,9 @@ jobs:
           LONG_THREAD_WEBKIT: '1'
         run: python3 tests/studio/_webkit_leg.py
 
-  # Firefox leg of the long-chat gate (tests/studio/_firefox_leg.py: the WebKit leg's timing in
-  # Playwright Firefox), in parallel like the WebKit job. Times opening and closing Settings, the
-  # composer and tools menus, chat options, the palette, search, the browser pane and typing at 1 and
-  # 150 turns, default look and Liquid 3D: fails when the long chat is over 2.5x the short one and over
-  # 200 ms, or has a frame over 250 ms and over 2.5x the short chat's (a dialog or menu used to cost
-  # Firefox about 250 ms more at 150 turns, which the Chromium and WebKit legs could not see).
-  firefox:
-    name: Long-chat gate (Firefox)
-    runs-on: ubuntu-latest
-    env:
-      UNSLOTH_DISABLE_UPDATE_CHECK: '1'
-    timeout-minutes: 40
-    defaults:
-      run:
-        working-directory: studio/frontend
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
-        with:
-          node-version: '22'
-
-      - name: Upgrade npm to 11.x (allowScripts enforcement)
-        working-directory: ${{ github.workspace }}
-        run: |
-          npm install -g npm@^11 --no-fund --no-audit
-          V=$(npm -v)
-          case "$V" in
-            11.1[6-9].*|11.[2-9][0-9].*|1[2-9].*) echo "npm $V has allowScripts" ;;
-            *) echo "::error::npm $V lacks allowScripts (need >=11.16)"; exit 1 ;;
-          esac
-
-      # Must run BEFORE npm ci, where a compromised tarball's install scripts run.
-      - name: Lockfile supply-chain audit (pre-install scan)
-        working-directory: ${{ github.workspace }}
-        run: python3 scripts/lockfile_supply_chain_audit.py
-
-      - name: Install dependencies
-        run: npm ci --strict-allow-scripts --no-fund --no-audit
-
-      - name: Firefox for the long-chat gate
-        working-directory: ${{ github.workspace }}
-        shell: bash
-        timeout-minutes: 10
-        env:
-          APT_ACQUIRE_RETRIES: '0'
-        run: |
-          python3 -m pip install 'playwright>=1.45,<2'
-          python3 -m playwright install firefox
-          if ! python3 -c "from playwright.sync_api import sync_playwright as s; p = s().start(); p.firefox.launch().close(); p.stop()"; then
-            bash .github/scripts/retry-with-apt-lock.sh python3 -m playwright install-deps firefox
-          fi
-
-      - name: Long-chat production build
-        run: npx vite build --config vite.long-thread.config.ts
-
+      # Its own verdict: a red WebKit leg must not hide this one.
       - name: Browser gate for long-chat cost in Firefox
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         working-directory: ${{ github.workspace }}
         shell: bash
         timeout-minutes: 20
@@ -1013,8 +918,7 @@ jobs:
         env:
           EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          # Use the merge ref's first parent; pull_request.base.sha would charge the PR with later
-          # main merges.
+          # Use the merge ref's first parent; pull_request.base.sha would charge the PR with later main merges.
           BASE_SHA="$EVENT_BASE_SHA"
           if [ "$(git cat-file -p HEAD | grep -c '^parent ')" = 2 ]; then
             BASE_SHA=$(git cat-file -p HEAD | awk '$1 == "parent" {print $2; exit}')
@@ -1039,7 +943,6 @@ jobs:
     env:
       # A release published mid-run puts an update card over the controls the scripts click.
       UNSLOTH_DISABLE_UPDATE_CHECK: '1'
-    # The steps measured ~15m30s, so 15 always cut off the Firefox step.
     timeout-minutes: 30
     defaults:
       run:
@@ -1066,9 +969,7 @@ jobs:
       # --ignore-scripts: a platform gate, so no install scripts run at all.
       - run: npm ci --ignore-scripts --no-fund --no-audit
 
-      # Runs first in every frontend lane so a long-chat typing regression fails within minutes;
-      # ratio, not timing: selector matching per keystroke, 200-turn over 40-turn chat, plus :has()
-      # budget; slow runners pass.
+      # The long-chat typing gate checks the 200-turn over 40-turn ratio, not timing, so slow runners pass.
       - name: Chromium for the long-chat typing gate
         working-directory: ${{ github.workspace }}
         shell: bash

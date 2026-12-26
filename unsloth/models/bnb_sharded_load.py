@@ -1,14 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Pre-quantized bitsandbytes 4-bit under sharded loading: each rank fills only the packed bytes and
-QuantState stats it keeps (stats are 1/64 of the bytes)"""
-
 from __future__ import annotations
 
 import contextlib
+import functools
+import sys
 
 import torch
+
+from ._missing_weights import no_missing_weight_check
 
 __all__ = [
     "bnb4_quantization",
@@ -40,18 +41,52 @@ _STAT_SUFFIXES = (
     "quant_state.bitsandbytes__nf4",
     "quant_state.bitsandbytes__fp4",
 )
+# F4 packs two values into one element of its last dimension.
 _SAFETENSORS_DTYPES = {
-    "U8": torch.uint8,
-    "I8": torch.int8,
-    "I16": torch.int16,
-    "I32": torch.int32,
-    "I64": torch.int64,
-    "BOOL": torch.bool,
-    "F16": torch.float16,
-    "BF16": torch.bfloat16,
-    "F32": torch.float32,
-    "F64": torch.float64,
+    name: getattr(torch, attr)
+    for name, attr in {
+        "BOOL": "bool",
+        "U8": "uint8",
+        "I8": "int8",
+        "U16": "uint16",
+        "I16": "int16",
+        "U32": "uint32",
+        "I32": "int32",
+        "U64": "uint64",
+        "I64": "int64",
+        "F4": "float4_e2m1fn_x2",
+        "F8_E4M3": "float8_e4m3fn",
+        "F8_E5M2": "float8_e5m2",
+        "F8_E4M3FNUZ": "float8_e4m3fnuz",
+        "F8_E5M2FNUZ": "float8_e5m2fnuz",
+        "F8_E8M0": "float8_e8m0fnu",
+        "F16": "float16",
+        "BF16": "bfloat16",
+        "F32": "float32",
+        "F64": "float64",
+        "C64": "complex64",
+    }.items()
+    if hasattr(torch, attr)
 }
+
+
+def stored_dtype(view, key):
+    """The torch dtype of a checkpoint tensor (a safetensors slice)."""
+    name = view.get_dtype()
+    if name not in _SAFETENSORS_DTYPES:
+        raise ValueError(
+            f"Unsloth: checkpoint tensor '{key}' is stored as {name}, which torch {torch.__version__} cannot read. "
+            "Update torch, or use a copy of the model in 16-bit or bitsandbytes 4-bit."
+        )
+    return _SAFETENSORS_DTYPES[name]
+
+
+def stored_shape(view):
+    """The shape torch gives that tensor: F4 holds two values per element."""
+    shape = tuple(view.get_shape())
+    return (*shape[:-1], shape[-1] // 2) if view.get_dtype() == "F4" else shape
+
+
 _LOAD_ONLY_KWARGS = (
     "cache_dir",
     "force_download",
@@ -176,7 +211,8 @@ def _no_missing_key_init():
         PreTrainedModel._initialize_missing_keys = lambda self, *args, **kwargs: None
     transformers.logging.set_verbosity_error()
     try:
-        yield
+        with no_missing_weight_check():
+            yield
     finally:
         transformers.logging.set_verbosity(verbosity)
         if original is not None:
@@ -190,15 +226,69 @@ def meta_state_dict(reader):
         if key in packed or any(key.endswith("." + s) for s in _STAT_SUFFIXES):
             continue
         view = reader._open(key).get_slice(key)
-        out[key] = torch.empty(
-            tuple(view.get_shape()), dtype = _SAFETENSORS_DTYPES[view.get_dtype()], device = "meta"
-        )
+        out[key] = torch.empty(stored_shape(view), dtype = stored_dtype(view, key), device = "meta")
     return out
 
 
-def prequantized_skeleton(original, cls, name, args, kwargs, config, state_dict):
-    """The transformers model on meta for a pre-quantized checkpoint; state_dict tensors get their
-    parameter dtype; 4-bit weights stay unloaded"""
+@contextlib.contextmanager
+def _skeleton_tables():
+    """Conversions transformers runs on the CPU must stay on meta: the skeleton has no weight data."""
+    zoo_tables = sys.modules.get("unsloth_zoo.frozen_table_store")
+    listed = getattr(zoo_tables, "iter_frozen_table_modules", None)
+    try:
+        from transformers import core_model_loading as loading
+    except ImportError:  # transformers 4.x loads a state_dict without conversions
+        loading = None
+    spawn = getattr(loading, "spawn_materialize", None)
+
+    @functools.wraps(spawn or _skeleton_tables)
+    def stay_on_meta(
+        thread_pool,
+        tensor,
+        device = None,
+        *args,
+        **kwargs,
+    ):
+        if isinstance(tensor, torch.Tensor) and tensor.is_meta:
+            device = "meta"
+        return spawn(thread_pool, tensor, device, *args, **kwargs)
+
+    if listed is not None:
+        zoo_tables.iter_frozen_table_modules = lambda model: iter(())
+    if spawn is not None:
+        loading.spawn_materialize = stay_on_meta
+    try:
+        yield
+    finally:
+        if listed is not None:
+            zoo_tables.iter_frozen_table_modules = listed
+        if spawn is not None:
+            loading.spawn_materialize = spawn
+
+
+def _bind_frozen_tables(model, files):
+    """Bind the streamed lookup tables the skeleton build left out to their rows in the checkpoint."""
+    zoo_tables = sys.modules.get("unsloth_zoo.frozen_table_store")
+    if zoo_tables is None or not any(
+        not m.is_bound for _, m in zoo_tables.iter_frozen_table_modules(model)
+    ):
+        return
+    zoo_tables.bind_frozen_tables(
+        model, sorted(set(files)), quantizer = getattr(model, "hf_quantizer", None)
+    )
+
+
+def prequantized_skeleton(
+    original,
+    cls,
+    name,
+    args,
+    kwargs,
+    config,
+    state_dict,
+    files = (),
+):
+    """state_dict tensors get their parameter dtype; 4-bit weights stay unloaded."""
     kwargs = {
         k: v
         for k, v in kwargs.items()
@@ -214,11 +304,12 @@ def prequantized_skeleton(original, cls, name, args, kwargs, config, state_dict)
         )
     }
     kwargs = meta_load_kwargs(kwargs)
-    with torch.random.fork_rng(devices = []), _no_missing_key_init():
+    with torch.random.fork_rng(devices = []), _no_missing_key_init(), _skeleton_tables():
         loaded = original(
             cls, None, *args, config = config, state_dict = state_dict, device_map = "meta", **kwargs
         )
     model = loaded[0] if isinstance(loaded, tuple) else loaded
+    _bind_frozen_tables(model, files)
     model.name_or_path = name
     model.config._name_or_path = name
     if callable(getattr(model, "can_generate", None)) and model.can_generate():
@@ -272,8 +363,9 @@ class QuantReads:
         for k in self.stat_keys(key):
             if k.rsplit(".", 1)[-1] in skip:
                 view = self.reader._open(k).get_slice(k)
-                dtype = _SAFETENSORS_DTYPES[view.get_dtype()]
-                out[k] = torch.zeros((), dtype = dtype, device = device).expand(tuple(view.get_shape()))
+                out[k] = torch.zeros((), dtype = stored_dtype(view, k), device = device).expand(
+                    stored_shape(view)
+                )
             else:
                 out[k] = self.reader.full(k)
         return out
@@ -283,7 +375,7 @@ class QuantReads:
         return bnb.functional.QuantState.from_dict(qs_dict = self.stats(key), device = device)
 
     def packed_dtype(self, key):
-        return _SAFETENSORS_DTYPES[self.reader._open(key).get_slice(key).get_dtype()]
+        return stored_dtype(self.reader._open(key).get_slice(key), key)
 
     def _param(self, data, stats, module, device):
         import bitsandbytes as bnb

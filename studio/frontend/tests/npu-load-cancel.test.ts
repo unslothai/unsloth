@@ -30,7 +30,7 @@ test("a cancel during the status read does not adopt the cancelled model", () =>
   const afterStatus = npuLoad.slice(npuLoad.indexOf("await getInferenceStatus();"));
   assert.ok(
     afterStatus.indexOf("if (signal.aborted) return;") <
-      afterStatus.indexOf("setCheckpoint(modelPath, null)"),
+      afterStatus.indexOf("setCheckpoint(modelPath, null, { pickedInChat })"),
   );
 });
 

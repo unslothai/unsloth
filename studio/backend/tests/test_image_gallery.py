@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unit tests for the disk-backed image gallery: PNG-embedded recipe round-trips,
-listing order, safe id handling, and delete/clear."""
-
 from __future__ import annotations
 
 import base64
@@ -645,8 +642,7 @@ def _recipe_keys_written() -> set[str]:
 
 
 def test_every_recipe_key_is_known_to_the_image_import():
-    # Adding a setting to the recipe without teaching "Load settings from an image" about it would
-    # make the import report a current image's own setting as unsupported.
+    # A recipe setting the image import does not know is reported as unsupported.
     import re
     from pathlib import Path
 

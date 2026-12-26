@@ -6,9 +6,13 @@ import json
 import os
 import stat
 
-from .mcp_images import SENTINEL, _png_data_url
+from .mcp_images import SENTINEL, _png_data_url, image_file_name
 
 MAX_FILE_BYTES = 12 * 1024 * 1024
+_ATTACHED_HINT = (
+    " If you meant a picture attached to a message, it is not a file: you already see it in that "
+    "message, so answer from it."
+)
 
 VIEW_IMAGE_TOOL = {
     "type": "function",
@@ -41,7 +45,12 @@ def _strip_habit_prefix(path: str, root: str) -> str:
         pass
     for prefix in _MISSING_PATH_PREFIXES:
         if path == prefix or path.startswith(prefix + "/"):
-            return path[len(prefix) :].lstrip("/") or "."
+            inner = path[len(prefix) :].lstrip("/\\") or "."
+            # Isolated python has a private /tmp, so its shim can remap a prefix that exists out here.
+            only_in_workdir = not os.path.lexists(path) and os.path.lexists(
+                os.path.join(root, inner)
+            )
+            return inner if only_in_workdir or not os.path.exists(prefix) else path
     return path
 
 
@@ -54,12 +63,16 @@ def view_image(
         return "Error: 'path' must be a non-empty string."
     if cancel_event is not None and cancel_event.is_set():
         return "Error: image viewing was cancelled."
+    from utils.paths.path_utils import is_share_outside
+
     root = os.path.realpath(workdir)
+    if is_share_outside(path, workdir, root, pathmod = os.path):
+        return "Error: image is outside this conversation's working directory." + _ATTACHED_HINT
     try:
         path = _strip_habit_prefix(path, root)
         target = os.path.realpath(os.path.join(root, path))
         if os.path.commonpath([root, target]) != root:
-            return "Error: image is outside this conversation's working directory."
+            return "Error: image is outside this conversation's working directory." + _ATTACHED_HINT
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         flags |= getattr(os, "O_BINARY", 0)
         if os.open in os.supports_dir_fd:
@@ -99,15 +112,19 @@ def view_image(
         if len(raw) > MAX_FILE_BYTES:
             return "Error: image exceeds the 12 MiB file limit."
     except (OSError, ValueError):
-        return "Error: could not read the image file inside this conversation's working directory."
+        return (
+            "Error: could not read the image file inside this conversation's working directory."
+            + _ATTACHED_HINT
+        )
     if cancel_event is not None and cancel_event.is_set():
         return "Error: image viewing was cancelled."
     url = _png_data_url(base64.b64encode(raw).decode("ascii"))
     if url is None:
         return "Error: file is not a supported image or exceeds the 40 megapixel limit."
+    name = image_file_name(path)
     return (
-        "Opened image."
+        f"Opened {name}."
         + "\n"
         + SENTINEL
-        + json.dumps([{"data": url.split(",", 1)[1], "mimeType": "image/png"}])
+        + json.dumps([{"data": url.split(",", 1)[1], "mimeType": "image/png", "name": name}])
     )

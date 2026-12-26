@@ -19,7 +19,7 @@ import {
   findTargetsVersion,
   subscribeFindTargets,
 } from "../lib/find-targets.ts";
-import { isFindScopeBackgrounded } from "../lib/find-backgrounded.ts";
+import { isFindHosted, isFindScopeBackgrounded } from "../lib/find-backgrounded.ts";
 import {
   resolveDismissiblePortalSurfaces,
   resolveFindScope,
@@ -27,7 +27,6 @@ import {
 export type FindBarProps = {
   query: string;
   setQuery: (query: string) => void;
-  /** What it searches: the chat (null), or a find target's id. */
   scope: string | null;
   setScope: (scope: string | null) => void;
   close: () => void;
@@ -77,6 +76,8 @@ function useTargetFind(target: FindTarget | undefined, query: string) {
   return {
     count: result.count,
     active: result.active,
+    capped: result.capped === true,
+    truncated: result.truncated === true,
     next: () => target?.step(1),
     previous: () => target?.step(-1),
   };
@@ -101,16 +102,17 @@ export default function FindBar({
   const queryPending = query !== settledQuery;
   useSyncExternalStore(subscribeFindTargets, findTargetsVersion);
   const targets = availableFindTargets();
+  const hosted = isFindHosted();
   const target = scope === null ? undefined : targets.find((candidate) => candidate.id === scope);
   useEffect(() => {
     if (scope !== null && !findTarget(scope)?.available()) setScope(null);
   });
   const chat = useFindInPage(target ? "" : settledQuery, queryPending);
   const page = useTargetFind(target, settledQuery);
-  // A target that can only step (a native page) reports no count; its walk stays open.
+  // A native page reports no count; keep its walk open.
   const pageCount = page.count ?? (settledQuery ? 1 : 0);
   const { count, active, capped, truncated, next, previous } = target
-    ? { ...page, count: pageCount, capped: false, truncated: false }
+    ? { ...page, count: pageCount }
     : chat;
   const uncounted = target !== undefined && page.count === null;
 
@@ -171,12 +173,12 @@ export default function FindBar({
     queryPending,
     settledQuery,
   ]);
-  // Declared above the focus effect so it reads `activeElement` before the field takes it.
+  // Must stay above the focus effect, to read activeElement first.
   const barRef = useRef<HTMLDivElement>(null);
   const originRef = useRef<HTMLElement | null>(null);
   useEffect(() => {
     const active = document.activeElement as HTMLElement | null;
-    // StrictMode replays this effect, so take the first answer and never the bar's own input.
+    // StrictMode replays this: keep the first non-bar focus.
     if (
       originRef.current === null &&
       active !== null &&
@@ -193,7 +195,7 @@ export default function FindBar({
     };
   }, []);
 
-  // Capture on window so closing the bar cannot trigger another Escape action.
+  // Capture phase, so closing the bar triggers no other Escape action.
   useEffect(() => {
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || isImeComposing(event)) return;
@@ -217,15 +219,13 @@ export default function FindBar({
   }, [focusToken, restoreSelection]);
 
   const searching = query.length > 0;
-  // A pending query has no count yet; `stepWhenSettled` queues the press until it arrives.
   const canStep = searching && (count > 0 || queryPending);
   const counter =
     searching && !queryPending && !uncounted
-      ? `${count === 0 ? 0 : active + 1}/${count}${capped ? "+" : ""}`
+      ? `${count === 0 ? 0 : active + 1}/${count}${capped || (target && truncated) ? "+" : ""}`
       : "";
 
   return (
-    // `data-find-skip` keeps the bar out of its own index.
     <div
       ref={barRef}
       data-find-skip=""
@@ -248,7 +248,7 @@ export default function FindBar({
         onChange={(event) => setQuery(event.target.value)}
         onKeyDown={(event) => {
           if (event.key === "Enter") {
-            // An IME candidate commit Enter arrives here too and must not walk.
+            // IME commit Enter must not walk.
             if (isImeComposing(event.nativeEvent)) return;
             event.preventDefault();
             stepWhenSettled(event.shiftKey ? -1 : 1);
@@ -264,7 +264,7 @@ export default function FindBar({
       />
       <span
         aria-live="polite"
-        title={truncated ? t("shell.find.truncated") : undefined}
+        title={truncated ? t(target ? "library.preview.documentTruncated" : "shell.find.truncated") : undefined}
         className={cn(
           "min-w-12 shrink-0 pr-3 text-right text-muted-foreground text-sm tabular-nums",
           truncated && "cursor-help underline decoration-dotted",
@@ -296,7 +296,7 @@ export default function FindBar({
       >
         <ArrowDownIcon strokeWidth={1.75} className="size-[calc(18px*var(--ui-space-scale,1))]" />
       </Button>
-      {targets.length > 0
+      {targets.length > 0 && !hosted
         ? [null, ...targets.map((candidate) => candidate.id)].map((id) => {
             const label = t(id === null ? "shell.find.searchChat" : "shell.find.searchBrowser");
             const selected = scope === id;
@@ -325,7 +325,7 @@ export default function FindBar({
             );
           })
         : null}
-      {targets.length > 0 ? <span aria-hidden={true} className="mx-1 h-5 w-px shrink-0 bg-border" /> : null}
+      {targets.length > 0 && !hosted ? <span aria-hidden={true} className="mx-1 h-5 w-px shrink-0 bg-border" /> : null}
       <Button
         variant="ghost"
         size="icon"

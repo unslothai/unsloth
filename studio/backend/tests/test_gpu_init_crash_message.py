@@ -104,9 +104,7 @@ def _run_cpu_fallback_load(
     gpu_memory = None,
     staged_env = None,
 ):
-    """``stall_launches``: 0-based launch indexes whose child stays alive while the
-    health wait reports a startup stall (a hung driver rather than a crash), ended
-    the way ``stall_kind`` says (``no_progress`` or ``ceiling``)."""
+    """stall_launches: 0-based launch indexes that stall instead of crashing."""
     if platform is not None:
         monkeypatch.setattr(llama_cpp.sys, "platform", platform)
 
@@ -185,6 +183,9 @@ def _run_cpu_fallback_load(
             return None
 
     def _popen(cmd, **kwargs):
+        # Hardware probes must not consume a scripted server launch.
+        if cmd[0] not in ("/fake/llama-server", "/staged/llama-server"):
+            raise FileNotFoundError(cmd[0])
         index = len(launches)
         launches.append((list(cmd), dict(kwargs["env"])))
         return _Process(returncodes[index])
@@ -955,6 +956,18 @@ def test_confirmed_projector_signal_retry_keeps_gpu_init_diagnosis(monkeypatch, 
         )
 
 
+def test_a_vision_load_out_of_windows_commit_is_not_a_driver_crash(monkeypatch, tmp_path):
+    with pytest.raises(RuntimeError, match = "Windows ran out of virtual memory"):
+        _run_cpu_fallback_load(
+            monkeypatch,
+            tmp_path,
+            returncodes = [0xC0000017] * 6,
+            mmproj_from_argv = True,
+            cpu_fallback_available = False,
+            platform = "win32",
+        )
+
+
 def test_an_unexpanded_studio_home_keeps_runner_files_in_the_real_home(monkeypatch, tmp_path):
     """A systemd EnvironmentFile or docker env passes "~/x" verbatim; nothing may land in "./~"."""
     from utils import debug_log_sources
@@ -1295,6 +1308,8 @@ def test_terminal_signal_with_explicit_child_placement_does_not_replay(
             return None
 
     def _popen(cmd, **kwargs):
+        if cmd[0] not in ("/fake/llama-server", "/staged/llama-server"):
+            raise FileNotFoundError(cmd[0])
         launches.append((list(cmd), dict(kwargs["env"])))
         return _SignalProcess()
 

@@ -7,18 +7,23 @@ deps are lazy so importing never fails on a missing one."""
 from __future__ import annotations
 
 import codecs
+import contextlib
 import functools
+import io
 import logging
 import os
+import posixpath
 import re
 import secrets
 import struct
 import sys
 import threading
+import zipfile
+from bisect import bisect_right
 from dataclasses import dataclass
 from html.parser import HTMLParser
 
-from . import config
+from . import config, pdf_worker
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +40,39 @@ def mupdf_serialized(fn):
     return locked
 
 
+def mupdf_isolated(failed = None, seconds: float | None = None):
+    def isolate(fn):
+        serialized = mupdf_serialized(fn)
+
+        @functools.wraps(fn)
+        def isolated(*args, **kwargs):
+            if pdf_worker.here():
+                return serialized(*args, **kwargs)
+            try:
+                return pdf_worker.call(isolated, args, kwargs, seconds)
+            except pdf_worker.PdfStopped as exc:
+                if failed is None:
+                    raise
+                logger.warning("%s: %s", fn.__name__, exc)
+                return failed(*args)
+
+        return isolated
+
+    return isolate
+
+
+def _without_stopped_pages(read, failed):
+    skip: frozenset[int] = frozenset()
+    while True:
+        try:
+            return read(skip)
+        except pdf_worker.PdfStopped as exc:
+            logger.warning("left out: %s", exc)
+            if exc.page is None or exc.page in skip or len(skip) == 3:
+                return failed
+            skip |= {exc.page}
+
+
 @dataclass(frozen = True)
 class Page:
     """A unit of extracted text. ``page_number`` is 1-based (None if N/A)."""
@@ -47,8 +85,6 @@ class Page:
 
 @dataclass(frozen = True)
 class ParsedImage:
-    """A raster image embedded in a document (PDF only)."""
-
     image_bytes: bytes
     page_number: int | None
     xref: int
@@ -69,10 +105,9 @@ _HTML_BLOCK_TAGS = frozenset(
     " td text textarea th title tr ul xmp".split()
 )
 _HTML_PRE_TAGS = frozenset(("listing", "plaintext", "pre", "textarea", "xmp"))
-# atomic inline boxes separate neighbouring text without breaking the line
 _HTML_BOX_TAGS = frozenset(("button", "img", "input", "select"))
 _HTML_ROW_GROUPS = frozenset(("thead", "tbody", "tfoot"))
-_HTML_RAW_TEXT = frozenset("iframe noembed noframes textarea title xmp".split())
+_HTML_RAW_TEXT = frozenset("iframe noembed noframes plaintext textarea title xmp".split())
 _HTML_LIST_TAGS = frozenset(("dir", "menu", "ol", "ul"))
 _HTML_LIST_FORMATS = {
     "1": "decimal",
@@ -85,7 +120,7 @@ _HTML_TABLE_DEPTH = 32
 _HTML_VOID_TAGS = frozenset(
     "area base br col embed hr img input link meta param source track wbr".split()
 )
-# includes the SVG / MathML integration points, whose HTML children keep their own scope
+# Includes SVG/MathML integration points, whose HTML children keep their own scope.
 _HTML_P_SCOPE = frozenset(
     "annotation-xml applet button caption desc foreignobject html marquee mi mn mo ms mtext"
     " object select table td template th title".split()
@@ -128,6 +163,20 @@ _HTML_IMPLIED_BY = {
 }
 # other optional-end elements have no tracked end, so a hidden one would swallow the rest
 _HTML_HIDDEN_IGNORED = frozenset("body colgroup head html optgroup rb rp rt rtc".split())
+_HTML_PAGE_MARKER_TAGS = frozenset(("a", "div", "p", "span"))
+_HTML_PAGE_LABEL_TAGS = frozenset(
+    "a abbr b bdi bdo cite code del dfn em font i img ins kbd mark q s samp small span"
+    " strong sub sup time u var wbr".split()
+)
+_HTML_PAGE_BREAK = {"epub:type": "pagebreak", "role": "doc-pagebreak"}
+_HTML_PAGE_NUMBER = re.compile(r"(?:page\s+)?\d+", re.IGNORECASE)
+# Not <canvas>: its fallback content shows when scripting is off.
+_HTML_UNRENDERED = frozenset(("audio", "video"))
+# MathML <semantics> draws its first child; later annotations are alternate encodings.
+_MATH_ANNOTATIONS = frozenset(("annotation", "annotation-xml"))
+# inside these, a MathML or SVG parent's children parse as HTML again
+_MATH_HTML_POINTS = frozenset("foreignobject mi mn mo ms mtext".split())
+_MATH_HTML_ENCODINGS = frozenset(("text/html", "application/xhtml+xml"))
 
 
 class _HtmlPre(str):
@@ -161,7 +210,7 @@ def _html_span(attrs, name: str, limit: int) -> int:
 
 
 def _html_hidden(tag: str, attrs) -> bool:
-    # any value but until-found (still searchable) hides the subtree; CSS is not evaluated
+    # until-found stays searchable, so it is not hidden; CSS is not evaluated.
     for name, value in attrs:
         if name == "hidden":
             return (
@@ -173,17 +222,19 @@ def _html_hidden(tag: str, attrs) -> bool:
 
 
 class _Stripper(HTMLParser):
-    """collect visible text, one line per block element."""
-
     def __init__(self, span_budget: int = 0) -> None:
         super().__init__()
         self._skip = 0
         self._hidden_at: int | None = None
         self._open_tags: list[str] = []
         self._tag_positions: dict[str, list[int]] = {}
+        # stack index of each open MathML <semantics> -> whether its first child has started
+        self._semantics_started: dict[int, bool] = {}
+        self._html_annotation_positions: list[int] = []
         self._pre = 0
         self._templates: list[bool] = []
         self._line: list[str] = []
+        self._page_marker: tuple[int, list[str], int] | None = None
         self.out: list[str] = []
         self._tables: list[_HtmlTable] = []
         self._span_budget = span_budget
@@ -264,7 +315,7 @@ class _Stripper(HTMLParser):
         cell: list[str] = []
         rowspan = _html_span(attrs, "rowspan", 65534)
         colspan = _html_span(attrs, "colspan", 1000)
-        # each spanned slot adds an empty field, so stop when fields outnumber input characters.
+        # Each spanned slot adds an empty field; stop when fields outnumber input characters.
         self._span_budget -= len(row) - start + colspan - 1
         if self._span_budget < 0:
             rowspan = colspan = 1
@@ -308,9 +359,42 @@ class _Stripper(HTMLParser):
         if text.strip():
             self.out.append(_HtmlPre(text) if self._pre else text)
 
+    def _mathml_start(self) -> int | None:
+        math = self._tag_positions.get("math")
+        if not math:
+            return None
+        boundary = max(
+            (
+                positions[-1]
+                for point in _MATH_HTML_POINTS
+                if (positions := self._tag_positions.get(point))
+            ),
+            default = -1,
+        )
+        if self._html_annotation_positions:
+            boundary = max(boundary, self._html_annotation_positions[-1])
+        return math[bisect_right(math, boundary)] if math[-1] > boundary else None
+
+    def _track_mathml(self, tag: str, attrs, index: int) -> None:
+        if tag == "semantics" and self._mathml_start() is not None:
+            self._semantics_started[index] = False
+        elif (
+            tag == "annotation-xml"
+            and (dict(attrs).get("encoding") or "").lower() in _MATH_HTML_ENCODINGS
+            and self._mathml_start() is not None
+        ):
+            self._html_annotation_positions.append(index)
+
     def _pop_tags(self, index: int) -> None:
         while len(self._open_tags) > index:
-            self._tag_positions[self._open_tags.pop()].pop()
+            tag = self._open_tags.pop()
+            self._tag_positions[tag].pop()
+            if self._semantics_started and tag == "semantics":
+                self._semantics_started.pop(len(self._open_tags), None)
+        while self._html_annotation_positions and self._html_annotation_positions[-1] >= index:
+            self._html_annotation_positions.pop()
+        if self._page_marker is not None and self._page_marker[0] >= index:
+            self._page_marker = None
         if self._hidden_at is not None and self._hidden_at >= index:
             self._hidden_at = None
 
@@ -331,22 +415,53 @@ class _Stripper(HTMLParser):
         if index == len(self._open_tags):
             return
         if preserve_boundary and (self._hidden_at is None or index < self._hidden_at):
-            self.handle_endtag(self._open_tags[index])
+            self.handle_endtag(self._open_tags[index], explicit = False)
         else:
             self._pop_tags(index)
 
     def handle_starttag(self, tag, attrs):
-        # markup inside raw text is literal text, even where older HTMLParsers parse it
-        hidden = _html_hidden(tag, attrs) and not any(
-            self._tag_positions.get(raw) for raw in _HTML_RAW_TEXT
-        )
+        if self._tag_positions.get("math") and not self._skip:
+            from ..inference._html_to_md import _FOREIGN_HTML_BREAKOUT_START_TAGS
+            if (
+                tag in _FOREIGN_HTML_BREAKOUT_START_TAGS
+                or (tag == "font" and any(n in ("color", "face", "size") for n, _ in attrs))
+            ) and not any(self._tag_positions.get(raw) for raw in _HTML_RAW_TEXT):
+                start = self._mathml_start()
+                if start is not None:
+                    # leaving foreign content closes all MathML up to the HTML integration point
+                    self._pop_tags(start)
+        in_ruby = tag in ("rb", "rp", "rt", "rtc") and bool(self._tag_positions.get("ruby"))
+        if in_ruby:
+            closes = ("rb", "rp", "rt", "rtc") if tag in ("rb", "rtc") else ("rb", "rp", "rt")
+            while self._open_tags[-1] in closes:
+                self._pop_tags(len(self._open_tags) - 1)
+        alternate = False
+        if self._semantics_started:
+            parent = len(self._open_tags) - 1
+            if parent in self._semantics_started:
+                alternate = tag in _MATH_ANNOTATIONS and self._semantics_started[parent]
+                self._semantics_started[parent] = True
+        # Markup inside raw text is literal, even where older HTMLParsers parse it.
+        hidden = (
+            _html_hidden(tag, attrs)
+            or (in_ruby and tag != "rb")
+            or tag in _HTML_UNRENDERED
+            or alternate
+        ) and not any(self._tag_positions.get(raw) for raw in _HTML_RAW_TEXT)
         self._close_implied(tag, self._hidden_at is not None or hidden)
         if tag not in _HTML_VOID_TAGS:
             index = len(self._open_tags)
             self._tag_positions.setdefault(tag, []).append(index)
             self._open_tags.append(tag)
+            if tag in _MATH_ANNOTATIONS or tag == "semantics":
+                self._track_mathml(tag, attrs, index)
             if hidden and self._hidden_at is None:
                 self._hidden_at = index
+        if self._page_marker is not None:
+            # a browser ends an open <a> at the next <a>, even a hidden one
+            nested_link = tag == "a" and len(self._tag_positions["a"]) > 1
+            if tag not in _HTML_PAGE_LABEL_TAGS or nested_link:
+                self._page_marker = None
         if self._hidden_at is not None or hidden:
             if tag in _HTML_RAW_TEXT:
                 # older HTMLParser versions parse these as markup, so hidden tags inside could end the scope
@@ -370,7 +485,7 @@ class _Stripper(HTMLParser):
             self._tables[-1].spans = []
         elif tag in _HTML_BLOCK_TAGS and not self._skip:
             self._flush()
-            # each nesting level copies lines into its parent, so deeply nested tables read as plain blocks
+            # Nested tables copy lines into parents, so too-deep ones read as plain blocks.
             if tag == "table" and (self._deep or len(self._tables) >= _HTML_TABLE_DEPTH):
                 self._deep += 1
             elif tag == "table":
@@ -396,14 +511,14 @@ class _Stripper(HTMLParser):
         elif tag in _HTML_BOX_TAGS and not self._skip and not self._pre:
             self._line.append(" ")
         elif tag == "tspan" and not self._skip and any(k in ("x", "y") for k, _ in attrs):
-            # absolute x/y coordinates start a separate SVG text label or line
+            # Absolute x/y starts a separate SVG text label or line.
             self._flush()
         elif tag == "sup" and not self._skip:
             from ..inference._html_to_md import _MAX_SUP_DEPTH, _note_reference
 
             while self._sups and self._sups[-1][0] >= index:
                 self._sups.pop()
-            # a footnote link around or inside the sup (Pandoc, Python-Markdown, GitHub) is a reference
+            # A footnote link around or inside the sup makes it a reference.
             anchor = self._anchor
             linked = (
                 anchor is not None
@@ -417,6 +532,15 @@ class _Stripper(HTMLParser):
             self._anchor = (index, self._line, len(self._line))
             for sup in self._sups:
                 sup[3] = True
+        if self._page_marker is None and tag in _HTML_PAGE_MARKER_TAGS and attrs and not self._skip:
+            for name, value in attrs:
+                if value and name in _HTML_PAGE_BREAK and _HTML_PAGE_BREAK[name] in value.split():
+                    if not (
+                        self._tag_positions.get("plaintext")
+                        or any(self._tag_positions.get(raw) for raw in _HTML_RAW_TEXT)
+                    ):
+                        self._page_marker = (index, self._line, len(self._line))
+                    break
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
@@ -426,11 +550,18 @@ class _Stripper(HTMLParser):
         if tag not in _HTML_VOID_TAGS or not _html_hidden(tag, attrs):
             self.handle_endtag(tag)
 
-    def handle_endtag(self, tag):
+    def handle_endtag(
+        self,
+        tag,
+        *,
+        explicit = True,
+    ):
         positions = self._tag_positions.get(tag)
         if positions:
             index = positions[-1]
             muted = self._hidden_at is not None and index >= self._hidden_at
+            if explicit and (marker := self._page_marker) is not None and marker[0] == index:
+                self._drop_page_number(marker[1], marker[2])
             self._pop_tags(index)
             if muted:
                 return
@@ -478,11 +609,21 @@ class _Stripper(HTMLParser):
             if line is self._line and not linked:
                 _raise_superscript(line, start)
 
+    def _drop_page_number(self, line: list[str], start: int) -> None:
+        if line is not self._line:
+            return
+        text = "".join(line[start:])
+        if _HTML_PAGE_NUMBER.fullmatch(text.strip()):
+            # Whitespace in the marker may be the only separator between words.
+            line[start:] = [text[: len(text) - len(text.lstrip())] + text[len(text.rstrip()) :]]
+
     def handle_data(self, data):
         if not self._skip and self._hidden_at is None:
             if self._label and data.strip():
                 self._line.append(self._label)
                 self._label = None
+                if self._page_marker is not None and self._page_marker[1] is self._line:
+                    self._page_marker = (self._page_marker[0], self._line, len(self._line))
             self._line.append(data)
 
     def close(self):
@@ -499,6 +640,9 @@ class _Stripper(HTMLParser):
 
 
 def _html(raw: str) -> list[Page]:
+    from ..inference._html_to_md import _place_streamed_parts
+
+    raw = _place_streamed_parts(raw)
     parser = _Stripper(len(raw))
     parser.feed(raw)
     parser.close()
@@ -507,8 +651,7 @@ def _html(raw: str) -> list[Page]:
     return [_page(text, 1)]
 
 
-# pymupdf4llm can corrupt positioned RTL and Indic glyphs; use logical-order
-# get_text() at unslothai/unsloth#5351 thresholds
+# pymupdf4llm can corrupt RTL/Indic glyphs; thresholds from unslothai/unsloth#5351.
 _SHAPED_PRESENTATION_FORMS = re.compile("[\ufb1d-\ufdff\ufe70-\ufefc]")
 _PDF_FALLBACK_MIN_BAD_GLYPHS = 5
 _PDF_FALLBACK_BAD_GLYPH_RATIO = 0.0005
@@ -517,8 +660,7 @@ _PDF_INCOMPLETE_MIN_LETTERS = 200
 
 
 def _markdown_corrupted(text: str) -> bool:
-    """True when pymupdf4llm mangled glyphs: shaped RTL forms or U+FFFD above a small floor and
-    ratio, so a lone legitimate shaped glyph does not force the fallback."""
+    """The floor and ratio keep one legitimate shaped glyph from forcing the fallback."""
     if not text:
         return False
     threshold = max(_PDF_FALLBACK_MIN_BAD_GLYPHS, _PDF_FALLBACK_BAD_GLYPH_RATIO * len(text))
@@ -527,8 +669,7 @@ def _markdown_corrupted(text: str) -> bool:
 
 
 def _markdown_incomplete(markdown: str, plain: str) -> bool:
-    """True when ``markdown`` holds far fewer letters than the raw ``get_text`` layer -- a
-    coarse guard for heavy-RTL pages pymupdf4llm silently drops without shaped glyphs."""
+    """Catches heavy-RTL pages pymupdf4llm silently drops without shaped glyphs."""
     plain_letters = sum(1 for c in plain if c.isalnum())
     if plain_letters < _PDF_INCOMPLETE_MIN_LETTERS:
         return False
@@ -536,12 +677,12 @@ def _markdown_incomplete(markdown: str, plain: str) -> bool:
     return markdown_letters < _PDF_INCOMPLETE_RATIO * plain_letters
 
 
-# JPEG2000 decodes at ~45 ms per megapixel; a logo stays far below this, a 300 dpi scan far above.
+# A logo stays far below this pixel count, a 300 dpi scan far above.
 _SCAN_IMAGE_MIN_PIXELS = 1_000_000
 
 
 def _image_covers_a_corner(doc, number: int) -> bool:
-    """True when a scan-sized image covers a corner pymupdf4llm samples, since that render holds the GIL."""
+    """pymupdf4llm's render of a scan-sized image in a sampled corner holds the GIL."""
     try:
         import fitz
 
@@ -564,14 +705,13 @@ def _image_covers_a_corner(doc, number: int) -> bool:
     return any(box.intersects(corner) for box in boxes for corner in corners)
 
 
-# PyMuPDF releases whose lines_strict table finder _no_lined_table_possible was checked against.
+# PyMuPDF releases _no_lined_table_possible was checked against for lines_strict.
 _TABLE_GUARD_PYMUPDF = ("1.27.2.3", "1.28.2")
 _TABLE_SNAP = 3  # pymupdf.table.DEFAULT_SNAP_TOLERANCE
 _TABLE_GUARD_MAX_RECTS = 1000
 
 
 def _table_guard_enabled(pymupdf4llm) -> bool:
-    """Legacy pymupdf4llm on a checked PyMuPDF, no layout analyzer."""
     try:
         import inspect
 
@@ -629,10 +769,21 @@ def _graphics_bboxes(rects: list) -> list:
     return boxes
 
 
+def _drawn_edges(item) -> list[tuple]:
+    if item[0] == "l":
+        return [item[1:3]]
+    if item[0] == "re":
+        x0, y0, x1, y1 = item[1]
+        ul, ur, ll, lr = (x0, y0), (x1, y0), (x0, y1), (x1, y1)
+    elif item[0] == "qu":
+        ul, ur, ll, lr = item[1]
+    else:
+        return []
+    return [(ul, ll), (ll, lr), (lr, ur), (ur, ul)]
+
+
 def _no_lined_table_possible(page) -> bool:
-    """True when find_tables(strategy="lines_strict") provably keeps no 2x2+ table: that needs
-    3+ vertical and 3+ horizontal base edges (length >= 1) from l/re/qu items of non-large-fill
-    paths plus cluster borders; this counts an upper bound of each."""
+    """Must stay an upper bound: lines_strict needs 3+ vertical and 3+ horizontal edges for a 2x2 table."""
     if page.rotation != 0:
         return False
     v = h = 0
@@ -652,18 +803,8 @@ def _no_lined_table_possible(page) -> bool:
         rects.append(path["rect"])
         items = path["items"]
         for item in items:
-            if item[0] == "l":
-                line(item[1], item[2])
-            elif item[0] == "re":
-                rx0, ry0, rx1, ry1 = item[1]
-                if abs(ry1 - ry0) >= 1:
-                    v += 2
-                if abs(rx1 - rx0) >= 1:
-                    h += 2
-            elif item[0] == "qu":
-                ul, ur, ll, lr = item[1]
-                for a, b in ((ul, ll), (ll, lr), (lr, ur), (ur, ul)):
-                    line(a, b)
+            for a, b in _drawn_edges(item):
+                line(a, b)
         if path.get("closePath", True) and items and items[0][0] == "l" and items[-1][0] == "l":
             line(items[-1][2], items[0][1])
         if v >= 3 and h >= 3:
@@ -686,7 +827,6 @@ def _skips_table_search(doc, number: int) -> bool:
 
 
 def _pdf_markdown_skipping_tables(pymupdf4llm, doc, indices, calls, kwargs) -> list | None:
-    """The plain path's to_markdown calls, each split into table-search and no-search pages."""
     # Bake as to_markdown would, so the guard sees the same page.
     if doc.is_form_pdf or (doc.is_pdf and doc.has_annots()):
         doc.bake()
@@ -716,16 +856,62 @@ def _pdf_markdown_skipping_tables(pymupdf4llm, doc, indices, calls, kwargs) -> l
     return [by_page[i] for i in indices]
 
 
-def _pdf_markdown(doc, pages: range | None = None) -> list[str] | None:
-    """Per-page Markdown via pymupdf4llm (index i is page i+1); None when unavailable or misaligned,
-    so the caller falls back to plain PyMuPDF text."""
+# The pymupdf4llm release _text_on_drawings_kept was checked against.
+_DRAWINGS_PYMUPDF4LLM = "0.3.4"
+
+
+# pymupdf4llm takes close shapes, like highlights, for a picture and drops their text.
+@contextlib.contextmanager
+def _text_on_drawings_kept():
+    try:
+        from pymupdf4llm import VERSION
+        from pymupdf4llm.helpers import pymupdf_rag
+    except Exception:
+        VERSION = None
+    if VERSION != _DRAWINGS_PYMUPDF4LLM:
+        yield
+        return
+    is_significant = pymupdf_rag.is_significant
+    pymupdf_rag.is_significant = lambda box, paths: False
+    try:
+        yield
+    finally:
+        pymupdf_rag.is_significant = is_significant
+
+
+# Table finding takes seconds per 10,000 drawings; pages over this are read without tables.
+_MAX_PAGE_DRAWINGS = 100_000
+
+
+def _too_many_drawings(doc, number: int) -> bool:
+    try:
+        drawings = sum("path" in entry[0] for entry in doc[number].get_bboxlog())
+    except Exception:  # noqa: BLE001 - an unreadable page is reported by its reader
+        return False
+    if drawings > _MAX_PAGE_DRAWINGS:
+        logger.warning("Page %d has %d drawings: read without tables", number + 1, drawings)
+    return drawings > _MAX_PAGE_DRAWINGS
+
+
+@_text_on_drawings_kept()
+def _pdf_markdown(
+    doc,
+    pages: range | None = None,
+    plain: frozenset[int] = frozenset(),
+) -> list[str] | None:
+    """None when unavailable or misaligned; the caller then uses plain PyMuPDF text."""
     try:
         import pymupdf4llm
     except Exception:
         return None
     try:
         kwargs = {"page_chunks": True, "show_progress": False, "ignore_images": True}
-        indices = list(range(doc.page_count) if pages is None else pages)
+        wanted = list(range(doc.page_count) if pages is None else pages)
+        indices = [i for i in wanted if i + 1 not in plain and not _too_many_drawings(doc, i)]
+        if len(indices) < len(wanted):
+            pages = indices
+        if not indices:
+            return [""] * len(wanted)
         scans = {i for i in indices if _image_covers_a_corner(doc, i)}
         if _table_guard_enabled(pymupdf4llm):
             calls = [(indices, True)]
@@ -742,8 +928,7 @@ def _pdf_markdown(doc, pages: range | None = None) -> list[str] | None:
                 kwargs["pages"] = indices
             chunks = pymupdf4llm.to_markdown(doc, **kwargs)
         else:
-            # Background detection only where it is cheap. Each call still builds its header
-            # table from the whole (baked) document, so both halves agree on heading levels.
+            # Each call builds headers from the whole baked document, so heading levels agree.
             by_page = {}
             for group, detect in (
                 ([i for i in indices if i not in scans], True),
@@ -759,10 +944,10 @@ def _pdf_markdown(doc, pages: range | None = None) -> list[str] | None:
     except Exception:  # noqa: BLE001 - never let Markdown extraction break ingestion
         logger.warning("pymupdf4llm extraction failed; using plain text", exc_info = True)
         return None
-    expected_pages = doc.page_count if pages is None else len(pages)
-    if not isinstance(chunks, list) or len(chunks) != expected_pages:
+    if not isinstance(chunks, list) or len(chunks) != len(indices):
         return None
-    return [str(c.get("text") or "") for c in chunks]
+    texts = {i: str(c.get("text") or "") for i, c in zip(indices, chunks)}
+    return [texts.get(i, "") for i in wanted]
 
 
 def _pdf_form_field_lines(page) -> list[str]:
@@ -787,7 +972,7 @@ def _pdf_form_field_lines(page) -> list[str]:
             if isinstance(part, str)
         )
         radio = widget.field_type == fitz.PDF_WIDGET_TYPE_RADIOBUTTON
-        # Kids of one field share its /V; the widget's own /AS says which kid is ticked.
+        # Kids of one field share /V; the widget's own /AS says which is ticked.
         unchecked = (radio or widget.field_type == fitz.PDF_WIDGET_TYPE_CHECKBOX) and (
             value == "Off" or page.parent.xref_get_key(widget.xref, "AS") == ("name", "/Off")
         )
@@ -801,7 +986,7 @@ def _pdf_form_field_lines(page) -> list[str]:
         )
         if not widget.field_name or not value.strip() or unchecked or password or hidden:
             continue
-        # A radio widget's /TU tooltip names one option, not the group's selected value.
+        # A radio widget's /TU tooltip names one option, not the group's value.
         tooltip = "" if radio else " ".join((widget.field_label or "").split())
         label = tooltip or widget.field_name
         if tooltip and len(tooltip_owners[tooltip]) > 1:
@@ -810,11 +995,435 @@ def _pdf_form_field_lines(page) -> list[str]:
     return list(fields.values())
 
 
-@mupdf_serialized
+# The pymupdf4llm release _lines_beside_tables_kept was checked against.
+_TABLE_LINES_PYMUPDF4LLM = "0.3.4"
+
+
+def _covered(box, areas) -> bool:
+    x0, y0, x1, y1 = box
+    for area, share in areas:
+        width, height = min(x1, area[2]) - max(x0, area[0]), min(y1, area[3]) - max(y0, area[1])
+        if width > 0 and height > 0 and width * height > (x1 - x0) * (y1 - y0) * share:
+            return True
+    return False
+
+
+def _spans_outside_cells(textpage, tables, boxes) -> dict[tuple[int, int], list[dict]]:
+    import fitz
+
+    # A cell prints characters it half covers; an external header prints all it touches.
+    cells = [(cell, 0.5) for t in tables for cell in t.cells]
+    cells += [(cell, 0) for t in tables if t.header.external for cell in t.header.cells if cell]
+    boxes = [(box, 0.5) for box in boxes]
+    outside = {}
+    for block_no, block in enumerate(textpage.extractRAWDICT()["blocks"]):
+        for line_no, line in enumerate(block.get("lines", ())):
+            near = [cell for cell in cells if _covered(line["bbox"], [(cell[0], 0)])]
+            if not near:
+                continue
+            words, in_cells = [], False
+            for span in line["spans"]:
+                chars, text, held = span.pop("chars"), "", False
+                for char in chars:
+                    # Later letters of a ligature have no width and go with its first.
+                    if char["bbox"][0] < char["bbox"][2]:
+                        held = _covered(char["bbox"], near)
+                    in_cells |= held and not char["c"].isspace()
+                    text += " " if held else char["c"]
+                for match in re.finditer(r"\S+", text):
+                    rects = [fitz.Rect(char["bbox"]) for char in chars[slice(*match.span())]]
+                    words.append((span, match.group(), functools.reduce(fitz.Rect.__or__, rects)))
+            if in_cells:
+                # Words left between two cells are scraps; keep only what lies past the table.
+                words = [word for word in words if not _covered(word[2], boxes)]
+            spans = []
+            for span, text, box in words:
+                if spans and spans[-1]["origin"] == span["origin"]:
+                    spans[-1]["text"] += f" {text}"
+                    spans[-1]["bbox"] |= box
+                else:
+                    spans.append({**span, "text": text, "bbox": box})
+            outside[block_no, line_no] = spans
+    return outside
+
+
+_MONEY = "[$\u00a2-\u00a5\u058f\u060b\u09f2\u09f3\u0e3f\u17db\u20a0-\u20c0\ufdfc\uff04\uffe0\uffe1\uffe5\uffe6]"
+_CURRENCY = rf"(?:{_MONEY}|EUR|USD|GBP|CHF|SEK|NOK|DKK|PLN|R\$|kr\.?|Fr\.?|zł)"
+_AMOUNT = re.compile(
+    rf"\(?[-+\u2212]?\s*(?:{_CURRENCY}\s*)?[-+\u2212]?[0-9]{{1,3}}(?:[ ,.\u00a0]?[0-9]{{3}})*"
+    rf"(?:[.,](?:[0-9]{{1,2}}|[-\u2013]{{1,2}}))?(?:\s*{_CURRENCY})?\)?[-*+]?"
+)
+_PRICE_RANGE = re.compile(
+    rf"({_MONEY})\s*[0-9]+(?:[.,][0-9]{{1,2}})?\s*[-–—]\s*\1\s*[0-9]+(?:[.,][0-9]{{1,2}})?"
+)
+_ITEM_HEADER = re.compile(r"item(?:\s*(?:#|no\.?|id|code))?|sku|id|code", re.IGNORECASE)
+_GROUPED = re.compile(r"(?<=[0-9])[ ,.\u00a0](?=[0-9]{3}(?![0-9]))")
+_NOT_GIVEN = re.compile(r"n/?a", re.IGNORECASE)
+_DASHES = "-\u2010\u2011\u2012\u2013\u2014\u2015"
+_RTL_TEXT = re.compile(r"[\u0590-\u08ff\ufb1d-\ufdfb\ufe70-\ufefc]")
+
+
+def _number(text: str) -> float:
+    text = _GROUPED.sub("", text)
+    try:
+        return float(
+            re.sub("[^0-9.-]", "", re.sub("[\u2212\u2013]", "-", text.replace(",", ".", 1)))
+        )
+    except ValueError:
+        return float("nan")
+
+
+@dataclass(eq = False)
+class _PdfLine:
+    key: tuple[int, int]
+    text: str
+    left: float
+    right: float
+    y: float
+    em: float
+    spans: list[dict]
+    area: int
+    kind: str = ""
+
+
+def _extent(lines: list[_PdfLine]) -> tuple[float, float]:
+    return min(l.left for l in lines), max(l.right for l in lines)
+
+
+def _meets(line: _PdfLine, extent: tuple[float, float]) -> bool:
+    return line.left < extent[1] and line.right > extent[0]
+
+
+def _flat_rules(page) -> list[list[float]]:
+    rules = []
+    for path in page.get_cdrawings():
+        for item in path["items"]:
+            edges = _drawn_edges(item)
+            heights = [y for edge in edges for _, y in edge]
+            if len(edges) == 4 and path["type"] == "f" and max(heights) - min(heights) > 3:
+                continue
+            rules += [
+                [(ay + by) / 2, min(ax, bx), max(ax, bx)]
+                for (ax, ay), (bx, by) in edges
+                if abs(by - ay) <= 3 and ax != bx
+            ]
+    joined = []
+    for at, left, right in sorted(rules):
+        if joined and joined[-1][0] == at and left <= joined[-1][2] + 3:
+            joined[-1][2] = max(joined[-1][2], right)
+        else:
+            joined.append([at, left, right])
+    return joined
+
+
+def _amounts_beside_names(
+    blocks: list[dict],
+    area_of,
+    flat = (),
+) -> dict[tuple[int, int], list[_PdfLine]]:
+    """Amounts drawn as a list beside names, keyed by the name's line; rules mirror amountsBesideNames in pdf-text.ts."""
+    lines, runs = [], [[]]
+    for block_no, block in enumerate(blocks):
+        for line_no, line in enumerate(block.get("lines", ())):
+            spans = [span for span in line["spans"] if span["text"].strip()]
+            area = area_of((block_no, line_no), spans[-1]["bbox"]) if spans else None
+            if area is None:
+                continue
+            text = "".join(span["text"] for span in line["spans"]).strip()
+            if _RTL_TEXT.search(text):
+                return {}
+            l = _PdfLine(
+                (block_no, line_no),
+                text,
+                spans[0]["bbox"][0],
+                max(span["bbox"][2] for span in spans),
+                spans[0]["origin"][1],
+                spans[0]["size"],
+                spans,
+                area,
+            )
+            lines.append(l)
+            if line["dir"][0] > 0.999:
+                if _AMOUNT.fullmatch(text) or _PRICE_RANGE.fullmatch(text):
+                    l.kind = "amount"
+                elif sum(map(str.isalpha, text)) > 1 and not _NOT_GIVEN.fullmatch(text):
+                    l.kind = "name"
+            above = runs[-1][-1] if runs[-1] else None
+            if l.kind != "amount" or not (
+                above
+                and l.y > above.y
+                and min(
+                    abs(l.left - above.left),
+                    abs(l.right - above.right),
+                    abs(l.left - above.left + l.right - above.right) / 2,
+                )
+                < l.em * 0.3
+            ):
+                runs.append([])
+            if l.kind == "amount":
+                runs[-1].append(l)
+    lists = [run for run in runs if len(run) > 2]
+    if not lists:
+        return {}
+
+    by_height = sorted(lines, key = lambda l: l.y)
+    heights = [l.y for l in by_height]
+
+    def row_of(l, reach):
+        start = bisect_right(heights, l.y - l.em * reach)
+        stop = bisect_right(heights, l.y + l.em * reach)
+        return [] if stop - start > 200 else sorted(by_height[start:stop], key = lambda l: l.left)
+
+    def is_before(a, b):
+        return a.right <= b.left + b.em * 0.3
+
+    def names_before(l, row):
+        names = [other for other in row if other.kind == "name" and is_before(other, l)]
+        if not names:
+            return []
+        column = max(names, key = lambda name: name.right)
+        return sorted(
+            (name for name in names if name.right > column.left), key = lambda name: abs(name.y - l.y)
+        )
+
+    def is_apart(l, name, row):
+        across = [rule for rule in flat if rule[1] <= l.left and rule[2] >= l.right]
+        over = next((rule for rule in reversed(across) if rule[0] < l.y), None)
+        under = next((rule for rule in across if rule[0] >= l.y), None)
+        return all(
+            rule
+            and (rule[1] > name.left or rule[2] < name.right)
+            and any(o is not l and o.left >= rule[1] and o.right <= rule[2] for o in row)
+            for rule in (over, under)
+        )
+
+    def place(l):
+        row = row_of(l, 0.4)
+        name = next(iter(names_before(l, row)), None)
+        if name and any(
+            other.y != name.y
+            and other.kind == "name"
+            and other.left < name.right
+            and other.right > name.left
+            and abs(other.y - l.y) - abs(name.y - l.y) < l.em * 0.3
+            for other in row_of(l, 0.8)
+        ):
+            name = None
+        if name and is_apart(l, name, row):
+            name = None
+        last_price = next((i for i in reversed(range(len(row))) if row[i].kind == "amount"), 0)
+        return (
+            name,
+            next((other for other in row if other is not l and is_before(l, other)), None),
+            row[last_price : last_price + 2],
+        )
+
+    places = {l: place(l) for l in lines if l.kind == "amount"}
+    first = sum(
+        (not name and next_ is not None and next_.kind == "name") - (name is not None and not next_)
+        for name, next_, _ in places.values()
+    )
+
+    def is_list_of_names(amounts):
+        names = [places[l][0] for l in amounts]
+        if not all(names):
+            return False
+        top = amounts[0]
+        if all(l.text.isdigit() for l in amounts) and any(
+            h.y < top.y and _meets(h, (top.left, top.right)) and _ITEM_HEADER.fullmatch(h.text)
+            for h in row_of(top, 2.5)
+        ):
+            return False
+        rise = [(l.y - name.y) / l.em for l, name in zip(amounts, names)]
+        is_even = max(rise) - min(rise) < 0.4 and all(
+            abs(b - a) < 0.2 for a, b in zip(rise, rise[1:])
+        )
+        if not is_even and any(abs(r) > 0.3 for r in rise):
+            return False
+        if not re.search(_MONEY, amounts[0].text):
+            value = [_number(l.text) for l in amounts]
+            step = value[1] - value[0]
+            if step and all(abs(b - a - step) < 1e-6 for a, b in zip(value, value[1:])):
+                return False
+            if len({l.text for l in amounts}) == len(amounts) and all(
+                re.fullmatch("0*10*", re.sub("[^0-9]", "", l.text)) for l in amounts
+            ):
+                return False
+        leads = ends_in_name = prose = 0
+        for l, name in zip(amounts, names):
+            _, next_, last = places[l]
+            if [other.kind for other in last] == ["amount", "name"]:
+                before, end = last
+                ends_in_name += first >= 0 or end.left - before.right < before.left - name.right
+            if re.fullmatch("[0-9]+", l.text) and next_ and next_.kind == "name":
+                leads += next_.left - l.right < l.em * 4
+            prose += next(filter(str.isalnum, name.text)).islower()
+        return (
+            leads * 2 < len(amounts)
+            and ends_in_name * 2 < len(amounts)
+            and prose * 3 < len(amounts)
+        )
+
+    kept = {id(amounts): amounts for amounts in lists if is_list_of_names(amounts)}
+    listed = {l for amounts in kept.values() for l in amounts}
+    lists_of = {}
+    for amounts in kept.values():
+        for l in amounts:
+            lists_of.setdefault(places[l][0], []).append(amounts)
+    unsure = [
+        name
+        for l in (lines if kept else ())
+        if l.kind != "name"
+        and l not in listed
+        and (_NOT_GIVEN.fullmatch(l.text) or any(c.isnumeric() or c in _DASHES for c in l.text))
+        for name in names_before(l, row_of(l, 0.8))
+        if abs(name.y - l.y) < name.em * 0.8
+    ]
+    for amounts in kept.values():
+        x = _extent(amounts)
+        row = _extent([*amounts, *(places[l][0] for l in amounts)])
+        steps = sorted(below.y - l.y for l, below in zip(amounts, amounts[1:]))
+        reach = steps[len(steps) // 2] * 1.9
+        top, bottom, em = amounts[0].y - reach, amounts[-1].y + reach, amounts[0].em
+        near = by_height[bisect_right(heights, top - em) : bisect_right(heights, bottom + em)]
+        near = [l for l in near if l in places and places[l][0]]
+        priced = {places[l][0] for l in near if _meets(l, x)}
+        alone = [
+            places[l][0]
+            for l in near
+            if top < l.y < bottom and places[l][0] not in priced and _meets(places[l][0], row)
+        ]
+        if alone:
+            unsure += [*alone, *(places[l][0] for l in amounts)]
+    last_of = {}
+    for l in sorted(listed, key = lambda l: l.left):
+        name = places[l][0]
+        if name in last_of and l.area < last_of[name].area:
+            unsure.append(name)
+        last_of[name] = l
+    while unsure:
+        for amounts in lists_of.get(unsure.pop(), ()):
+            if kept.pop(id(amounts), None):
+                unsure += [places[l][0] for l in amounts]
+    moved = {}
+    for amounts in kept.values():
+        for l in amounts:
+            moved.setdefault(places[l][0], []).append(l)
+    return {name.key: sorted(amounts, key = lambda l: l.left) for name, amounts in moved.items()}
+
+
+# pymupdf4llm drops every line touching a table, though the table prints only its cells.
+@contextlib.contextmanager
+def _lines_beside_tables_kept():
+    try:
+        from pymupdf4llm import VERSION
+        from pymupdf4llm.helpers import pymupdf_rag
+    except Exception:
+        VERSION = None
+    if VERSION != _TABLE_LINES_PYMUPDF4LLM:
+        yield
+        return
+    parameters, get_raw_lines = pymupdf_rag.Parameters, pymupdf_rag.get_raw_lines
+    column_boxes, outside_bbox, page = pymupdf_rag.column_boxes, pymupdf_rag.outside_bbox, None
+
+    class PageParameters(parameters):
+        def __init__(self):
+            nonlocal page
+            page = self
+            self.outside_cells, self.printed, self.amounts = None, set(), None
+            self.text_boxes = None
+
+    def recorded_boxes(*args, **kwargs):
+        page.text_boxes = column_boxes(*args, **kwargs)
+        return page.text_boxes
+
+    def area_of(key, box):
+        if key in page.outside_cells:
+            return None
+        areas = [box] if page.text_boxes is None else page.text_boxes
+        return next((n for n, area in enumerate(areas) if _covered(box, [(area, 0.8)])), None)
+
+    def lines_beside_tables(textpage, *, clip, **kwargs):
+        if page.outside_cells is None:
+            page.outside_cells = (
+                _spans_outside_cells(textpage, page.tabs, page.tab_rects0) if page.tabs else {}
+            )
+        blocks = textpage.extractDICT()["blocks"]
+        if page.amounts is None:
+            page.amounts = _amounts_beside_names(blocks, area_of)
+            if page.amounts and (flat := _flat_rules(page.page)):
+                page.amounts = _amounts_beside_names(blocks, area_of, flat)
+        for (block, line), spans in page.outside_cells.items():
+            blocks[block]["lines"][line]["spans"] = [dict(span) for span in spans]
+        for (block, line), amounts in page.amounts.items():
+            spans = [s for s in blocks[block]["lines"][line]["spans"] if s["text"].strip()]
+            left, top, right, bottom = spans[-1]["bbox"]
+            for n, amount in enumerate(amounts):
+                blocks[amount.key[0]]["lines"][amount.key[1]]["spans"] = []
+                x = (left + right) / 2 + n * 0.01
+                moved = [{**span, "bbox": (x, top, x + 0.01, bottom)} for span in amount.spans]
+                moved[0]["text"] = f" {moved[0]['text']}"
+                spans += moved
+            blocks[block]["lines"][line]["spans"] = spans
+        blocks = [b for b in blocks if b["type"] == 0 and not pymupdf_rag.bbox_is_empty(b["bbox"])]
+        lines = get_raw_lines(blocks = blocks, clip = clip, **kwargs)
+        if not page.tabs:
+            return lines
+        for line in lines:
+            rect = line[0]
+            for table in page.tab_rects0:
+                if outside_bbox(rect, table):
+                    continue
+                if rect.y0 + rect.y1 <= 2 * table.y0:
+                    rect = rect & (rect.x0, rect.y0, rect.x1, table.y0)
+                else:
+                    rect = rect + (0, table.y1 - rect.y0, 0, max(0, table.y1 + 1 - rect.y1))
+            if rect is line[0] or not all(
+                outside_bbox(rect, box) for box in (*page.tab_rects0, *page.img_rects)
+            ):
+                continue
+            # Text areas overlap around a table, so two of them can hold the same line.
+            keys = [(s["block"], s["line"], s["bbox"].x0) for s in line[1]]
+            spans = [s for s, key in zip(line[1], keys) if key not in page.printed]
+            if any(char.isalnum() for span in spans for char in span["text"]):
+                line[:] = rect, spans
+                page.printed.update(keys)
+        return lines
+
+    pymupdf_rag.Parameters, pymupdf_rag.get_raw_lines = PageParameters, lines_beside_tables
+    pymupdf_rag.column_boxes = recorded_boxes
+    try:
+        yield
+    finally:
+        pymupdf_rag.Parameters, pymupdf_rag.get_raw_lines = parameters, get_raw_lines
+        pymupdf_rag.column_boxes = column_boxes
+
+
 def _pdf(
     source: str | bytes,
     want_images: bool,
     max_pages: int | None = None,
+    first_page: int = 0,
+) -> tuple[list[Page], list[ParsedImage], int]:
+    plain: frozenset[int] = frozenset()
+    while True:
+        try:
+            return _read_pdf(source, want_images, max_pages, first_page, plain)
+        except pdf_worker.PdfStopped as exc:
+            if plain is None or exc.page in plain:
+                raise
+            logger.warning("read again as plain text: %s", exc)
+            plain = None if exc.page is None or len(plain) == 3 else plain | {exc.page}
+
+
+@mupdf_isolated()
+@_lines_beside_tables_kept()
+def _read_pdf(
+    source: str | bytes,
+    want_images: bool,
+    max_pages: int | None,
+    first_page: int,
+    plain: frozenset[int] | None,
 ) -> tuple[list[Page], list[ParsedImage], int]:
     import fitz
 
@@ -827,14 +1436,16 @@ def _pdf(
         if doc.needs_pass:
             raise ValueError("encrypted PDF requires a password")
         total_pages = doc.page_count
-        page_numbers = range(total_pages if max_pages is None else min(total_pages, max_pages))
+        page_numbers = range(total_pages)[first_page:][:max_pages]
         # Read before pymupdf4llm, which bakes the widgets into page content.
         form_fields = (
             {n: _pdf_form_field_lines(doc[n]) for n in page_numbers} if doc.is_form_pdf else {}
         )
-        if not config.PDF_MARKDOWN:
+        if not config.PDF_MARKDOWN or plain is None:
             md = None
-        elif max_pages is None:
+        elif plain:
+            md = _pdf_markdown(doc, page_numbers, plain)
+        elif max_pages is None and not first_page:
             md = _pdf_markdown(doc)
         else:
             md = _pdf_markdown(doc, page_numbers)
@@ -842,7 +1453,6 @@ def _pdf(
             page = doc[page_number]
             plain = page.get_text("text") or ""
             candidate = md[i] if md else ""
-            # Prefer Markdown; use PyMuPDF text if Markdown is empty, mangles RTL/Indic, or loses most text.
             if (
                 candidate
                 and not _markdown_corrupted(candidate)
@@ -851,7 +1461,7 @@ def _pdf(
                 text = candidate
             else:
                 text = plain
-            # Scan detection uses the PDF, not Markdown: Markdown placeholders appear even without a text layer.
+            # Scan detection uses the PDF: Markdown placeholders appear even without a text layer.
             images_on_page = page.get_image_info()
             needs_ocr = bool(images_on_page) and not plain.strip()
             for info in images_on_page:
@@ -894,17 +1504,21 @@ def _pdf(
     return pages, images, total_pages
 
 
-def parse_pdf_bytes(data: bytes, *, max_pages: int | None = None) -> tuple[list[Page], int]:
-    """Returns capped pages plus the full page count, so a max_pages cut differs from a short PDF."""
-    pages, _images, total_pages = _pdf(data, want_images = False, max_pages = max_pages)
+def parse_pdf_bytes(
+    data: bytes,
+    *,
+    max_pages: int | None = None,
+    first_page: int = 0,
+) -> tuple[list[Page], int]:
+    pages, _images, total_pages = _pdf(
+        data, want_images = False, max_pages = max_pages, first_page = first_page
+    )
     return pages, total_pages
 
 
-@mupdf_serialized
+@mupdf_isolated()
 def mupdf_document_text(path: str) -> str:
-    """Paragraph text of a reflowable e-book only MuPDF reads (.mobi, .fb2)."""
     import pymupdf
-
     with pymupdf.open(path) as doc:
         # A tall page keeps paragraphs from splitting at page breaks.
         doc.layout(width = 1000, height = 100000, fontsize = 11)
@@ -918,7 +1532,6 @@ def mupdf_document_text(path: str) -> str:
 
 
 def _merge_rects(boxes: list) -> list:
-    """Union overlapping rectangles (largest-first) into figure regions."""
     import pymupdf
 
     rects = [pymupdf.Rect(b) for b in boxes]
@@ -942,8 +1555,6 @@ def _figure_boxes(
     min_area_frac: float = 0.04,
     min_side: float = 40.0,
 ) -> list:
-    """Qualifying figure-region rectangles on a page: cluster vector drawings + raster
-    placements, merge overlaps, keep the page-spanning ones (area/side filtered)."""
     boxes: list = []
     try:
         boxes.extend(info["bbox"] for info in page.get_image_info())
@@ -967,7 +1578,6 @@ def _figure_boxes(
     return keep
 
 
-@mupdf_serialized
 def pages_with_figures(
     path: str,
     *,
@@ -976,8 +1586,18 @@ def pages_with_figures(
     min_side: float = 40.0,
     exclude_pages: set[int] | None = None,
 ) -> list[int]:
-    """1-based pages with a figure region, for tiling; exclude_pages, already OCR'd whole, are skipped."""
+    """Returns 1-based pages; exclude_pages are those already OCR'd whole."""
     exclude = exclude_pages or set()
+    return _without_stopped_pages(
+        lambda skip: _find_figure_pages(path, max_pages, min_area_frac, min_side, exclude | skip),
+        [],
+    )
+
+
+@mupdf_isolated()
+def _find_figure_pages(
+    path: str, max_pages: int, min_area_frac: float, min_side: float, exclude: set[int]
+) -> list[int]:
     try:
         import pymupdf
     except Exception:
@@ -991,7 +1611,10 @@ def pages_with_figures(
         for i, page in enumerate(doc):
             if (i + 1) in exclude:
                 continue
-            if _figure_boxes(page, min_area_frac = min_area_frac, min_side = min_side):
+            # A map or a plan is one figure.
+            if _too_many_drawings(doc, i) or _figure_boxes(
+                page, min_area_frac = min_area_frac, min_side = min_side
+            ):
                 pages.append(i + 1)
                 if len(pages) >= max_pages:
                     break
@@ -1000,7 +1623,13 @@ def pages_with_figures(
         doc.close()
 
 
-@mupdf_serialized
+def fitting_dpi(rect, dpi: int) -> int:
+    pixels = rect.width * rect.height * (dpi / 72) ** 2
+    if pixels <= config.IMAGE_MAX_PIXELS:
+        return dpi
+    return max(1, int(dpi * (config.IMAGE_MAX_PIXELS / pixels) ** 0.5))
+
+
 def render_pdf_figure_tiles(
     path: str,
     page_numbers,
@@ -1012,11 +1641,35 @@ def render_pdf_figure_tiles(
     fullpage: bool = True,
     max_tiles: int = 24,
 ) -> list[ParsedImage]:
-    """Renders figure pages as overlapping high-DPI tiles (plus an optional full page), each a
-    ParsedImage keyed by page number; any failure yields []."""
     wanted = [int(n) for n in page_numbers]
     if not wanted:
         return []
+    return _without_stopped_pages(
+        lambda skip: _render_figure_tiles(
+            path,
+            [n for n in wanted if n not in skip],
+            dpi,
+            rows,
+            cols,
+            overlap,
+            fullpage,
+            max_tiles,
+        ),
+        [],
+    )
+
+
+@mupdf_isolated()
+def _render_figure_tiles(
+    path: str,
+    wanted: list[int],
+    dpi: int,
+    rows: int,
+    cols: int,
+    overlap: float,
+    fullpage: bool,
+    max_tiles: int,
+) -> list[ParsedImage]:
     rows, cols = max(1, int(rows)), max(1, int(cols))
     try:
         import pymupdf
@@ -1049,7 +1702,7 @@ def render_pdf_figure_tiles(
                     )
             for index, clip in enumerate(clips):
                 try:
-                    pix = page.get_pixmap(dpi = dpi, clip = clip)
+                    pix = page.get_pixmap(dpi = fitting_dpi(clip, dpi), clip = clip)
                     is_full_page = fullpage and index == 0
                     out.append(
                         ParsedImage(
@@ -1070,17 +1723,26 @@ def render_pdf_figure_tiles(
         doc.close()
 
 
-@mupdf_serialized
+_RENDER_BATCH = 20
+
+
 def render_pdf_pages(
     path: str,
     page_numbers,
     *,
     dpi: int = 150,
 ) -> dict[int, bytes]:
-    """Renders whole 1-based pages to PNG for scanned-page OCR; failures skip the page, never raise."""
-    wanted = {int(n) for n in page_numbers}
-    if not wanted:
-        return {}
+    wanted = sorted({int(n) for n in page_numbers})
+    out: dict[int, bytes] = {}
+    # Batched: a long scan's pictures together would reach the reader's memory limit.
+    for start in range(0, len(wanted), _RENDER_BATCH):
+        part = set(wanted[start : start + _RENDER_BATCH])
+        out |= _without_stopped_pages(lambda skip: _render_pages(path, part - skip, dpi), {})
+    return out
+
+
+@mupdf_isolated()
+def _render_pages(path: str, wanted: set[int], dpi: int) -> dict[int, bytes]:
     try:
         import pymupdf
     except Exception:
@@ -1091,10 +1753,10 @@ def render_pdf_pages(
         return {}
     out: dict[int, bytes] = {}
     try:
-        # Loads only the wanted pages: Translate renders one page per call.
         for num in sorted(n for n in wanted if 1 <= n <= doc.page_count):
             try:
-                pix = doc[num - 1].get_pixmap(dpi = dpi)
+                page = doc[num - 1]
+                pix = page.get_pixmap(dpi = fitting_dpi(page.rect, dpi))
                 out[num] = pix.tobytes("png")
             except Exception:
                 continue
@@ -1104,12 +1766,14 @@ def render_pdf_pages(
 
 
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-_MC_FALLBACK = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
+_W14 = "{http://schemas.microsoft.com/office/word/2010/wordml}"
+_MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
 _M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
 _DOCX_MATH = frozenset((_M + "oMathPara", _M + "oMath"))
 # Runs not shown as body text; text boxes are read as blocks of their own.
+_DOCX_BOX = _W + "txbxContent"
 _DOCX_SKIP_RUNS_UNDER = frozenset(
-    (_W + "del", _W + "moveFrom", _W + "rt", _W + "txbxContent", _MC_FALLBACK)
+    (_W + "del", _W + "moveFrom", _W + "rt", _W + "txbxContent", _MC + "Fallback")
 )
 _DOCX_SKIP_RUNS_OR_MATH = _DOCX_SKIP_RUNS_UNDER | _DOCX_MATH
 _DOCX_MATH_ROWS = {
@@ -1118,7 +1782,7 @@ _DOCX_MATH_ROWS = {
     "m": ("mr", " \\\\ "),
     "mr": ("e", " & "),
 }
-# Symbol-font characters from 0x20, as mammoth (the + attachment reader) maps them.
+# Symbol-font characters from 0x20, as mammoth maps them.
 _DOCX_SYMBOL_FONTS = {
     "symbol": (
         " !∀#∃%&∍()*+,−./0123456789:;<=>?"
@@ -1168,12 +1832,15 @@ _DOCX_SYMBOL_FONTS = {
 }
 
 
+def _docx_on(flag, ns = _W) -> bool:
+    return flag is not None and flag.get(ns + "val", "true") not in ("0", "false", "off")
+
+
 def _docx_placeholder(element) -> bool:
     # An unfilled content control holds Word's prompt ("Click or tap here to enter text."), not a value.
     if element.tag != _W + "sdt":
         return False
-    flag = element.find(_W + "sdtPr/" + _W + "showingPlcHdr")
-    return flag is not None and flag.get(_W + "val", "true") not in ("0", "false", "off")
+    return _docx_on(element.find(_W + "sdtPr/" + _W + "showingPlcHdr"))
 
 
 def _docx_inside(element, stop, tags) -> bool:
@@ -1185,8 +1852,74 @@ def _docx_inside(element, stop, tags) -> bool:
     return False
 
 
+def _docx_outside(element, wanted, tags):
+    """Does not enter tags: else paragraphs around text boxes each reread every box inside."""
+    stack = [iter(element)]
+    while stack:
+        node = next(stack[-1], None)
+        if node is None:
+            stack.pop()
+            continue
+        if node.tag in wanted:
+            yield node
+        if node.tag not in tags and not _docx_placeholder(node):
+            stack.append(iter(node))
+
+
+def _docx_keep_written_prompts(body) -> None:
+    for props in list(body.iter(_W + "sdtPr")):
+        flag = props.find(_W + "showingPlcHdr")
+        part = props.find(f"{_W}placeholder/{_W}docPart")
+        # Word's own prompts all come from building blocks with this name.
+        stock = part is not None and part.get(_W + "val", "").startswith("DefaultPlaceholder")
+        if flag is not None and not stock:
+            props.remove(flag)
+
+
+def _docx_write_checkboxes(body) -> None:
+    from docx.oxml import OxmlElement
+    for box in list(body.iter(_W14 + "checkbox")):
+        props = box.getparent()
+        run = next(props.getparent().iterfind(f"{_W}sdtContent//{_W}r"), None)
+        if run is None:
+            continue
+        shown = _docx_run_text(run).strip()
+        # The control names its two glyphs; "X" can be one. Other letters are a label.
+        glyphs = {(state.get(_W14 + "val") or "").upper() for state in box}
+        own = len(shown) == 1 and f"{ord(shown):04X}" in glyphs
+        if not own and any(map(str.isalnum, shown)):
+            continue
+        for child in [child for child in run if child.tag != _W + "rPr"]:
+            run.remove(child)
+        text = OxmlElement("w:t")
+        text.text = "☒" if _docx_on(box.find(_W14 + "checked"), _W14) else "☐"
+        run.append(text)
+        prompt = props.find(_W + "showingPlcHdr")
+        if prompt is not None:
+            props.remove(prompt)
+
+
+def _docx_join_deleted_marks(body) -> None:
+    run_on: dict = {}
+    for p in list(body.iter(_W + "p")):
+        content = run_on.pop(p, [])
+        props = p.find(_W + "pPr")
+        if props is not None and props.find(f"{_W}rPr/{_W}del") is not None:
+            blocks = p.itersiblings(_W + "p", _W + "tbl", _W + "sdt", _W + "customXml")
+            following = next(blocks, None)
+            if following is not None and following.tag == _W + "p":
+                # The same list all along: a long chain moves each run once.
+                content.extend(child for child in p if child is not props)
+                run_on[following] = content
+                p.getparent().remove(p)
+                continue
+        if content:
+            at = 0 if props is None else p.index(props) + 1
+            p[at:at] = content
+
+
 def _docx_unwrap_table_controls(body) -> None:
-    # python-docx skips w:tr / w:tc wrapped in content controls (cover pages, repeating sections).
+    # python-docx skips w:tr / w:tc wrapped in content controls.
     for wrapper in list(body.iter(_W + "sdt", _W + "customXml")):
         parent = wrapper.getparent()
         if parent is None or parent.tag not in (_W + "tbl", _W + "tr"):
@@ -1194,29 +1927,24 @@ def _docx_unwrap_table_controls(body) -> None:
         content = wrapper.find(_W + "sdtContent") if wrapper.tag == _W + "sdt" else wrapper
         keep = (_W + "tr", _W + "tc", _W + "sdt", _W + "customXml")
         placeholder = _docx_placeholder(wrapper)
-        idx = parent.index(wrapper)
-        for i, child in enumerate(
-            [c for c in (content if content is not None else ()) if c.tag in keep]
-        ):
-            if placeholder:  # keep the cells so columns line up, drop the prompt text
+        for child in [c for c in (content if content is not None else ()) if c.tag in keep]:
+            if placeholder:  # Keep the cells so columns line up.
                 for tc in child.iter(_W + "tc"):
                     for el in [e for e in tc if e.tag != _W + "tcPr"]:
                         tc.remove(el)
-            parent.insert(idx + i, child)
+            wrapper.addprevious(child)  # by position, a long table would take quadratic time
         parent.remove(wrapper)
 
 
 def _docx_blocks(element, parent):
-    """Paragraphs and tables in document order, including content controls and text boxes."""
     from docx.table import Table
     from docx.text.paragraph import Paragraph
-
     for child in element:
         if child.tag == _W + "p":
             yield Paragraph(child, parent)
-            for box in child.iter(_W + "txbxContent"):
+            if next(child.iter(_DOCX_BOX), None) is not None:
                 # Nested boxes are read with their outer box; fallback copies repeat the real one.
-                if not _docx_inside(box, child, _DOCX_SKIP_RUNS_UNDER):
+                for box in _docx_outside(child, (_DOCX_BOX,), _DOCX_SKIP_RUNS_UNDER):
                     yield from _docx_blocks(box, parent)
         elif child.tag == _W + "tbl":
             yield Table(child, parent)
@@ -1226,7 +1954,7 @@ def _docx_blocks(element, parent):
 
 
 def _docx_math_text(element) -> str:
-    # Mirrored by docxMathText in the frontend's attachment-content.ts.
+    # Mirrored by docxMathText in the frontend's office-math.ts; slides pass ElementTree nodes.
     tag = element.tag
     if tag in _DOCX_SKIP_RUNS_UNDER or _docx_placeholder(element):
         return ""
@@ -1285,13 +2013,13 @@ def _docx_math_text(element) -> str:
     if name == "d":
         return (
             prop("begChr", "(")
-            + prop("sepChr", "|").join(_docx_math_text(e) for e in element.iterchildren(_M + "e"))
+            + prop("sepChr", "|").join(_docx_math_text(e) for e in element.findall(_M + "e"))
             + prop("endChr", ")")
         )
     if name in _DOCX_MATH_ROWS:
         child, sep = _DOCX_MATH_ROWS[name]
-        return sep.join(_docx_math_text(c) for c in element.iterchildren(_M + child))
-    return "".join(_docx_math_text(child) for child in element.iterchildren("*"))
+        return sep.join(_docx_math_text(c) for c in element.findall(_M + child))
+    return "".join(_docx_math_text(child) for child in element.findall("*"))
 
 
 def _docx_checkbox(field) -> str:
@@ -1301,8 +2029,7 @@ def _docx_checkbox(field) -> str:
     flag = box.find(_W + "checked")
     if flag is None:
         flag = box.find(_W + "default")
-    ticked = flag is not None and flag.get(_W + "val", "true") not in ("0", "false", "off")
-    return "☒" if ticked else "☐"
+    return "☒" if _docx_on(flag) else "☐"
 
 
 def _docx_symbol(sym) -> str:
@@ -1321,22 +2048,31 @@ _docx_xpath = threading.local()
 
 
 def _docx_run_text(run) -> str:
-    # Per thread: run.xpath() recompiles per call; lxml locks an evaluator shared across threads.
+    # Per thread: run.xpath() recompiles per call; lxml locks a shared evaluator.
     parts = getattr(_docx_xpath, "run_parts", None)
     if parts is None:
         from lxml import etree
         parts = _docx_xpath.run_parts = etree.XPath(
-            "w:br | w:cr | w:noBreakHyphen | w:ptab | w:t | w:tab | w:fldChar | w:sym",
-            namespaces = {"w": _W[1:-1]},
+            "w:br | w:cr | w:noBreakHyphen | w:ptab | w:t | w:tab | w:fldChar | w:sym | w:rPr/w:vanish"
+            # An emoji: Word keeps its text only in the copy for older versions.
+            " | mc:AlternateContent/mc:Fallback/w:t",
+            namespaces = {"w": _W[1:-1], "mc": _MC[1:-1]},
         )
-    return "".join(
-        _docx_checkbox(e)
-        if e.tag == _W + "fldChar"
-        else _docx_symbol(e)
-        if e.tag == _W + "sym"
-        else str(e)
-        for e in parts(run)
-    )
+    text = []
+    for part in parts(run):
+        if part.tag == _W + "vanish":
+            if part.get(_W + "val", "true") in ("1", "true", "on"):
+                return ""
+        elif part.tag == _W + "fldChar":
+            text.append(_docx_checkbox(part))
+        elif part.tag == _W + "sym":
+            text.append(_docx_symbol(part))
+        elif part.tag == _W + "br":
+            # str() drops page and column breaks, joining the words around them.
+            text.append("\n")
+        else:
+            text.append(str(part))
+    return "".join(text)
 
 
 _DOCX_LEADING_SPACE = re.compile(r"\s")
@@ -1355,13 +2091,15 @@ def _docx_superscripts(p) -> list:
 
 
 def _docx_paragraph_text(paragraph) -> str:
-    """Paragraph.text skips runs wrapped in w:ins, w:sdt, w:fldSimple, w:smartTag, and equations."""
+    """Paragraph.text skips runs in w:ins, w:sdt, w:fldSimple, w:smartTag, and equations."""
     p = paragraph._p
-    nodes = (
-        node
-        for node in p.iter(_W + "r", *_DOCX_MATH)
-        if not _docx_inside(node, p, _DOCX_SKIP_RUNS_OR_MATH)
-    )
+    wanted = (_W + "r", *_DOCX_MATH)
+    if next(p.iter(_DOCX_BOX), None) is None:
+        nodes = (
+            node for node in p.iter(*wanted) if not _docx_inside(node, p, _DOCX_SKIP_RUNS_OR_MATH)
+        )
+    else:
+        nodes = _docx_outside(p, wanted, _DOCX_SKIP_RUNS_OR_MATH)
     superscripts = _docx_superscripts(p)
     if not superscripts:
         return "".join(
@@ -1375,7 +2113,7 @@ def _docx_paragraph_text(paragraph) -> str:
     raised = None
 
     def raise_from(start: int) -> None:
-        # Word whitespace is content, not layout: a group opening with a space, tab or break is no exponent
+        # A group opening with Word whitespace (content, not layout) is no exponent.
         if not _DOCX_LEADING_SPACE.match("".join(parts[start:])):
             _raise_superscript(parts, start)
 
@@ -1402,22 +2140,25 @@ def _docx_int(value) -> int:
         return 0
 
 
+def _docx_related(document, reltype):
+    from docx.oxml import parse_xml
+
+    part = next(
+        (
+            r.target_part
+            for r in document.part.rels.values()
+            if r.reltype == reltype and not r.is_external
+        ),
+        None,
+    )
+    if part is None:
+        return None
+    return part.element if hasattr(part, "element") else parse_xml(part.blob)
+
+
 def _docx_number_lists(document) -> None:
     from docx.opc.constants import RELATIONSHIP_TYPE as RT
-    from docx.oxml import OxmlElement, parse_xml
-
-    def related(reltype):
-        part = next(
-            (
-                r.target_part
-                for r in document.part.rels.values()
-                if r.reltype == reltype and not r.is_external
-            ),
-            None,
-        )
-        if part is None:
-            return None
-        return part.element if hasattr(part, "element") else parse_xml(part.blob)
+    from docx.oxml import OxmlElement
 
     def val(node, name):
         child = None if node is None else node.find(_W + name)
@@ -1429,10 +2170,10 @@ def _docx_number_lists(document) -> None:
             by_level.setdefault(node.get(_W + "ilvl"), node)
         return by_level
 
-    numbering = related(RT.NUMBERING)
+    numbering = _docx_related(document, RT.NUMBERING)
     if numbering is None:
         return
-    styles = related(RT.STYLES)
+    styles = _docx_related(document, RT.STYLES)
     style_by_id = {
         style.get(_W + "styleId"): style
         for style in (() if styles is None else styles.iterchildren(_W + "style"))
@@ -1451,7 +2192,7 @@ def _docx_number_lists(document) -> None:
 
     style_nums = {}
 
-    # numId and ilvl inherit through basedOn independently, like any other paragraph property.
+    # numId and ilvl inherit through basedOn independently.
     def style_num(
         style_id,
         name,
@@ -1548,7 +2289,7 @@ def _docx_number_lists(document) -> None:
         lvl, _, fmt, _, legal, text = levels[ilvl]
         if lvl is None:
             return None
-        # Word shares counters across instances of one abstract; a startOverride restarts them once.
+        # Word shares counters across one abstract's instances; a startOverride restarts once.
         counts = counters.setdefault(abstract_id, [None] * 9)
         if abstract_id in restart_after_break:
             restartable.add(abstract_id)
@@ -1618,7 +2359,7 @@ _DOCX_GRID_TAGS = (_W + "gridSpan", _W + "gridBefore", _W + "gridAfter")
 
 
 def _docx_row_grid_elements(tr):
-    """This row's own gridBefore / gridAfter / gridSpan, not those of rows in nested tables."""
+    """Skips rows of nested tables."""
     for child in tr:
         if child.tag == _W + "trPr":
             yield from (el for el in child if el.tag in _DOCX_GRID_TAGS)
@@ -1629,56 +2370,73 @@ def _docx_row_grid_elements(tr):
 
 
 def _docx_clamp_grid(tbl) -> None:
-    """Clamp declared grid widths in place, so a few bytes of XML cannot expand into a giant row."""
-    # iter() still reaches nested tables' rows, but each row only spends its own declarations.
-    for tr in tbl.iter(_W + "tr"):
+    """A few bytes of XML must not become a giant row; python-docx will not stop it."""
+    for tr in tbl.tr_lst:
         budget = _DOCX_GRID_MAX
         for el in _docx_row_grid_elements(tr):
-            try:
-                value = int(el.get(_W + "val"))
-            except (TypeError, ValueError):
-                continue
             floor = 1 if el.tag == _W + "gridSpan" else 0
-            clamped = min(value, max(budget, floor))
-            if clamped != value:
-                el.set(_W + "val", str(clamped))
-            budget = max(0, budget - max(clamped, 0))
+            clamped = max(floor, min(_docx_int(el.get(_W + "val")), budget))
+            el.set(_W + "val", str(clamped))
+            budget = max(0, budget - clamped)
 
 
-def _docx_table_rows(table) -> list[str]:
-    """Cells joined by pipes, aligned to the layout grid; the locator splits anchors on pipes."""
+def _docx_vertical_merge(tc) -> str | None:
+    node = tc.find(f"{_W}tcPr/{_W}vMerge")
+    value = None if node is None else node.get(_W + "val", "continue")
+    return value if value in ("restart", "continue") else None
+
+
+def _docx_table_rows(table, budget) -> list[str]:
+    """The locator splits anchors on pipes."""
     from docx.table import Table
     from docx.text.paragraph import Paragraph
 
     _docx_clamp_grid(table._tbl)
     rows: list[str] = []
-    seen: set = set()
+    merged_above: set[tuple[int, int]] = set()
     for row in table.rows:
         cells: list[str] = [""] * getattr(row, "grid_cols_before", 0)
         trailing: list[str] = []
-        for cell in row.cells:
-            # Merged cells share one <w:tc>: emit text once, then placeholders to keep alignment.
-            if cell._tc in seen:
-                cells.append("")
-                continue
-            seen.add(cell._tc)
-            # Text before a nested table is the aligned field; the table and anything after it flatten below.
+        merged: set[tuple[int, int]] = set()
+        # Not row.cells: it raises if a vertically merged cell has none lined up above.
+        for tc in row._tr.tc_lst:
+            # Text before a nested table is the aligned field; the rest flattens below.
             field: list[str] = []
             after_table = False
-            for item in _docx_blocks(cell._tc, cell):
+            columns = (len(cells), tc.grid_span)
+            merge = _docx_vertical_merge(tc)
+            if merge:
+                merged.add(columns)
+            # Word shows only a merge's top cell; text in cells below is hidden.
+            hidden = merge == "continue" and columns in merged_above
+            for item in () if hidden else _docx_blocks(tc, table):
                 if isinstance(item, Table):
                     after_table = True
-                    trailing.extend(_docx_table_rows(item))
+                    trailing.extend(_docx_table_rows(item, budget))
                 elif isinstance(item, Paragraph):
                     text = " ".join(_docx_paragraph_text(item).split())
                     if text:
                         (trailing if after_table else field).append(text)
-            cells.append(" ".join(field))  # empty cells kept so columns line up
+            cells.extend([" ".join(field), *[""] * (tc.grid_span - 1)])
+        merged_above = merged
         cells.extend([""] * getattr(row, "grid_cols_after", 0))
+        budget.widen(len(cells))
         if any(c.strip() for c in cells):
             rows.append(" | ".join(cells))
         rows.extend(trailing)
     return rows
+
+
+def _docx_flat_text(element, document, budget) -> str:
+    from docx.table import Table
+
+    texts: list[str] = []
+    for block in _docx_blocks(element, document):
+        if isinstance(block, Table):
+            texts.extend(_docx_table_rows(block, budget))
+        else:
+            texts.append(" ".join(_docx_paragraph_text(block).split()))
+    return " ".join(t for t in texts if t)
 
 
 _WORD_EXTS = frozenset((".docx", ".docm", ".dotx", ".dotm"))
@@ -1687,9 +2445,67 @@ _WORD_MAIN_TYPES = (
     "application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml",
     "application/vnd.ms-word.template.macroEnabledTemplate.main+xml",
 )
+_WORD_LINKS = ("styles", "numbering", "footnotes", "endnotes")
+# Of the root element: a document's text may quote the namespace.
+_STRICT_WORD_ROOT = re.compile(rb"[^<]*(?:<[?!][^>]*>\s*)*<[^>]*http://purl\.oclc\.org/ooxml/")
+_STRICT_WORD_NS = re.compile(
+    rb"""(=\s*["'])http://purl\.oclc\.org/ooxml/(wordprocessingml|officeDocument)/(main|math|relationships)\b"""
+)
 
 
-def _open_word(path: str):
+def _readable_word_copy(path: str, comments: bool = False) -> io.BytesIO:
+    """python-docx unpacks every part and refuses ISO Strict or broken links."""
+    from xml.sax.saxutils import quoteattr
+
+    from docx.opc.oxml import parse_xml, serialize_part_xml
+
+    from .office_formats import _Archive
+
+    office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+    copy = io.BytesIO()
+    part = ""
+    followed = []
+    with _Archive(path) as source, zipfile.ZipFile(copy, "w") as target:
+        types = parse_xml(source.markup("[Content_Types].xml"))
+        for kinds in (("officeDocument",), (*_WORD_LINKS, "comments") if comments else _WORD_LINKS):
+            links = {}
+            for link_id, kind, name in source.relationships(part):
+                kind = kind.rpartition("/")[2]
+                if kind in kinds and source.has(name):
+                    links.setdefault(kind, (link_id, name))
+            folder, _, base = part.rpartition("/")
+            target.writestr(
+                f"{folder}/_rels/{base}.rels".lstrip("/"),
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                + "".join(
+                    f"<Relationship Id={quoteattr(link_id)} Type={quoteattr(office + kind)} Target={quoteattr('/' + name)}/>"
+                    for kind, (link_id, name) in links.items()
+                )
+                + "</Relationships>",
+            )
+            for name in dict.fromkeys(name for _, name in links.values()):
+                data = source.markup(name)
+                if _STRICT_WORD_ROOT.match(data):
+                    data = _STRICT_WORD_NS.sub(
+                        rb"\1http://schemas.openxmlformats.org/\2/2006/\3", data
+                    )
+                target.writestr(name, data)
+                followed.append(name)
+                part = name
+            if not links:
+                break
+        for extension in {posixpath.splitext(name)[1][1:] for name in followed} - {""}:
+            default = types.makeelement(
+                types.tag.replace("}Types", "}Default"),
+                {"Extension": extension, "ContentType": "application/xml"},
+            )
+            types.insert(0, default)  # first, so the file's own default wins
+        target.writestr("[Content_Types].xml", serialize_part_xml(types))
+    copy.seek(0)
+    return copy
+
+
+def _open_word(path: str, comments: bool = False):
     # docx.Document() rejects the macro and template main parts.
     import docx  # noqa: F401  (registers the part types)
     from docx.opc.constants import CONTENT_TYPE as CT
@@ -1699,7 +2515,7 @@ def _open_word(path: str):
 
     for content_type in _WORD_MAIN_TYPES:
         PartFactory.part_type_for.setdefault(content_type, DocumentPart)
-    part = Package.open(path).main_document_part
+    part = Package.open(_readable_word_copy(path, comments)).main_document_part
     if part.content_type not in (CT.WML_DOCUMENT_MAIN, *_WORD_MAIN_TYPES):
         raise ValueError(
             f"file '{os.path.basename(path)}' is not a Word file, content type is '{part.content_type}'"
@@ -1707,27 +2523,82 @@ def _open_word(path: str):
     return part.document
 
 
-def _docx(path: str) -> list[Page]:
+def _docx(path: str, written_prompts: bool = False) -> list[Page]:
     from docx.table import Table
     from docx.text.paragraph import Paragraph
 
+    from .office_formats import _Budget
+
     document = _open_word(path)
+    budget = _Budget()
     lines: list[str] = []
+    if written_prompts:
+        _docx_keep_written_prompts(document.element.body)
+    _docx_write_checkboxes(document.element.body)
     _docx_unwrap_table_controls(document.element.body)
+    _docx_join_deleted_marks(document.element.body)
     try:
         _docx_number_lists(document)
     except Exception as exc:
         logger.warning("Could not number lists in %s: %s", os.path.basename(path), exc)
-    label_notes = _docx_mark_notes(document)
-    # Walk body content in document order: paragraphs alone drop tables entirely.
+    label_notes = _docx_mark_notes(document, budget)
     for block in _docx_blocks(document.element.body, document):
         if isinstance(block, Paragraph):
             text = _docx_paragraph_text(block)
             if text.strip():
                 lines.append(text)
         elif isinstance(block, Table):
-            lines.extend(_docx_table_rows(block))
+            lines.extend(_docx_table_rows(block, budget))
     return [_page(label_notes("\n".join(lines)), None)]
+
+
+_MAX_COMMENTED_CHARS = 200
+
+
+def word_comments(path: str) -> list[Page]:
+    from docx.opc.constants import RELATIONSHIP_TYPE as RT
+
+    from .office_formats import _Budget
+
+    try:
+        document = _open_word(path, comments = True)
+        comments = _docx_related(document, RT.COMMENTS)
+    except Exception as exc:
+        logger.warning("Could not read the comments in %s: %s", os.path.basename(path), exc)
+        return []
+    if comments is None:
+        return []
+    budget = _Budget()
+    body = document.element.body
+    _docx_keep_written_prompts(body)
+    hidden = _DOCX_SKIP_RUNS_UNDER - {_W + "txbxContent"}
+    start, end = _W + "commentRangeStart", _W + "commentRangeEnd"
+    quotes: dict[str, str] = {}
+    active: set[str] = set()
+    for node in body.iter(start, end, _W + "p", _W + "r", _M + "t"):
+        if node.tag == start:
+            active.add(node.get(_W + "id"))
+        elif node.tag == end:
+            active.discard(node.get(_W + "id"))
+        elif active and not _docx_inside(node, body, hidden):
+            text = " " if node.tag == _W + "p" else _docx_math_text(node)
+            for comment_id in tuple(active) if text else ():
+                quotes[comment_id] = quotes.get(comment_id, "") + text
+                if len(quotes[comment_id]) > _MAX_COMMENTED_CHARS:
+                    active.discard(comment_id)
+    lines = []
+    for comment in comments.iterchildren(_W + "comment"):
+        text = _docx_flat_text(comment, document, budget)
+        if not text:
+            continue
+        author = (comment.get(_W + "author") or "").strip()
+        quote = " ".join(quotes.get(comment.get(_W + "id"), "").split())
+        if len(quote) > _MAX_COMMENTED_CHARS:
+            quote = f"{quote[:_MAX_COMMENTED_CHARS]}…"
+        by = f" by {author}" if author else ""
+        on = f' on "{quote}"' if quote else ""
+        lines.append(f"[Comment{by}{on}: {text}]")
+    return [_page("\n".join(["Comments", *lines]), None)] if lines else []
 
 
 def _roman(n: int) -> str:
@@ -1765,38 +2636,23 @@ def _list_number(n: int, fmt: str | None) -> str:
     return text if lower else text.upper()
 
 
-def _docx_mark_notes(document):
-    """Sentinels after body note references; the returned function labels the surviving ones (1, 2 / i, ii) and appends the notes."""
+def _docx_mark_notes(document, budget):
     from docx.opc.constants import RELATIONSHIP_TYPE as RT
-    from docx.oxml import OxmlElement, parse_xml
-    from docx.table import Table
+    from docx.oxml import OxmlElement
 
     kinds = []
     for kind, reltype, label in (
         ("footnote", RT.FOOTNOTES, str),
         ("endnote", RT.ENDNOTES, _roman),
     ):
-        part = next(
-            (
-                r.target_part
-                for r in document.part.rels.values()
-                if r.reltype == reltype and not r.is_external
-            ),
-            None,
-        )
-        if part is None:
+        notes = _docx_related(document, reltype)
+        if notes is None:
             continue
         bodies: dict[str, str] = {}
-        for note in parse_xml(part.blob).iterchildren(_W + kind):
+        for note in notes.iterchildren(_W + kind):
             if note.get(_W + "type", "normal") != "normal":
                 continue
-            texts = []
-            for block in _docx_blocks(note, document):
-                if isinstance(block, Table):
-                    texts.extend(_docx_table_rows(block))
-                else:
-                    texts.append(" ".join(_docx_paragraph_text(block).split()))
-            bodies[note.get(_W + "id")] = " ".join(t for t in texts if t)
+            bodies[note.get(_W + "id")] = _docx_flat_text(note, document, budget)
         if bodies:
             kinds.append((kind, label, bodies))
     if not kinds:
@@ -1855,7 +2711,7 @@ _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0e-\x1f\x7f-\x9f]")
 
 
 def _declared_charset(data: bytes) -> str | None:
-    # Lazy: tools is heavy, and only HTML that is not UTF-8 gets here.
+    # Lazy import: tools is heavy.
     from ..inference.tools import _META_CHARSET_SCAN_BYTES, _sniff_meta_charset
     return _sniff_meta_charset(data[:_META_CHARSET_SCAN_BYTES], "text/html")
 
@@ -1864,8 +2720,7 @@ def _alphabets(*languages: str) -> tuple[frozenset[str], ...]:
     return tuple(frozenset(letters + letters.upper()) for letters in languages)
 
 
-# Accented letters of the languages each Latin-script Windows "ANSI" code page serves. Files in
-# the non-Latin code pages (Cyrillic, Greek, East Asian) are told apart by their bytes instead.
+# Accented letters per Latin-script Windows code page; non-Latin ones are told apart by bytes.
 _LATIN_ALPHABETS = {
     "cp1252": _alphabets(
         "äöüßé",  # German
@@ -1946,14 +2801,12 @@ _WORD_END = re.compile(rb"[A-Za-z]+\Z")
 
 
 def _after_math_function(data: bytes, pos: int) -> bool:
-    """Whether the byte at pos is a power after a function name, as in "sin³x"."""
     window = data[max(0, pos - 7) : pos]
     word = _WORD_END.search(window)
     return word is not None and len(word[0]) < 7 and word[0].lower() in _MATH_FUNCTIONS
 
 
 def _spells_one_language(high: set[int], code_page: str) -> bool:
-    """Whether the accented letters, read in this code page, all belong to one of its languages."""
     # No editor saves a byte its code page leaves undefined (cp1257 has no 0x9C, cp1252's "œ").
     try:
         bytes(high).decode(code_page)
@@ -1964,7 +2817,6 @@ def _spells_one_language(high: set[int], code_page: str) -> bool:
 
 
 def _in_machine_code_page(data: bytes, code_page: str) -> bool:
-    """Whether a Latin file reads as one of this code page's languages, not one of cp1252's."""
     high = set(data.translate(None, _ASCII_BYTES))
     try:
         bytes(high).decode(code_page)
@@ -2031,7 +2883,7 @@ def _decode_text(data: bytes, *, html: bool = False) -> str:
         return text
     high = len(data) - len(data.translate(None, _HIGH_BYTES))
     letters = len(data) - len(data.translate(None, _ASCII_LETTERS))
-    # A Latin-alphabet text never has half as many accented letters as plain ones; a few bytes say nothing.
+    # A Latin-alphabet text never has half as many accented letters as plain ones.
     if high >= 8 and 2 * high > letters:
         from charset_normalizer import from_bytes
 
@@ -2050,7 +2902,7 @@ def _decode_text(data: bytes, *, html: bool = False) -> str:
         match = results.best()
         if match is not None:
             guess = str(match)
-            # Ties are ambiguous; need high-byte words, not lone accents; unpaired CJK bytes mean katakana.
+            # Ties are ambiguous; unpaired CJK bytes mean katakana.
             tied = any(
                 other is not match
                 and (other.chaos, other.coherence) == (match.chaos, match.coherence)
@@ -2073,9 +2925,7 @@ def _decode_text(data: bytes, *, html: bool = False) -> str:
 
 
 def parse(path: str, *, want_images: bool = False):
-    """Parse a file into pages by extension. Returns ``list[Page]``, or
-    ``(list[Page], list[ParsedImage])`` when ``want_images=True`` (only PDFs yield
-    images). Raises ValueError on unsupported ext."""
+    """Returns list[Page], or (list[Page], list[ParsedImage]) with want_images; only PDFs yield images."""
     ext = os.path.splitext(path)[1].lower()
 
     if ext == ".pdf":
@@ -2099,7 +2949,7 @@ def parse(path: str, *, want_images: bool = False):
         is_html = ext in (".html", ".htm")
         with open(path, "rb") as f:
             raw = _decode_text(f.read(), html = is_html)
-        # NUL never appears in source text; catches binaries under source extensions.
+        # NUL never appears in source text.
         if ext in config.SOURCE_TEXT_EXTS and "\x00" in raw:
             raise ValueError(f"unsupported binary content in text file: {os.path.basename(path)}")
         # Universal newlines, as text-mode open() gave: the chunker splits on "\n\n".
@@ -2108,6 +2958,13 @@ def parse(path: str, *, want_images: bool = False):
         return (pages, []) if want_images else pages
 
     raise ValueError(f"unsupported file type: {ext}")
+
+
+def parse_for_chat(path: str) -> list[Page]:
+    """parse(), plus a Word file's comments and author-written prompts, which only chat should see."""
+    if os.path.splitext(path)[1].lower() not in _WORD_EXTS:
+        return parse(path)
+    return _docx(path, written_prompts = True) + word_comments(path)
 
 
 _OFFICE_TEMPLATE_EXTS = {".dot": ".doc", ".pot": ".ppt"}
@@ -2153,5 +3010,4 @@ def _office_document(path: str, ext: str) -> list[Page]:
 
 
 def parse_text(text: str) -> list[Page]:
-    """Wrap already-extracted text as a single Page (tests / in-memory ingest)."""
     return [_page(text, None)]

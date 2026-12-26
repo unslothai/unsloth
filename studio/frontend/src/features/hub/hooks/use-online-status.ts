@@ -48,7 +48,7 @@ function subscribeOnlineStatus(onStoreChange: () => void): () => void {
   };
 }
 
-/** Legacy boolean view; prefer useHubAvailability(), which distinguishes backoff from reachable. */
+/** Prefer useHubAvailability(), which detects backoff. */
 export function useOnlineStatus(): boolean {
   return useSyncExternalStore(
     subscribeOnlineStatus,
@@ -78,7 +78,7 @@ function getServerFailureSnapshot(): HubFailure | null {
   return null;
 }
 
-/** The failure outlives the backoff and clears only on success. */
+/** `failure` clears only on success. */
 export function useHubAvailability(): HubAvailability {
   const phase = useSyncExternalStore(
     subscribeOnlineStatus,

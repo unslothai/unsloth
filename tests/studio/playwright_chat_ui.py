@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Comprehensive Unsloth chat UI test, run locally + in CI."""
-
 import json
 import os
 import re
@@ -57,13 +55,13 @@ PERMISSION_ONLY = os.environ.get("STUDIO_UI_PERMISSION_ONLY", "0") == "1"
 PLAYWRIGHT_BROWSER = os.environ.get("STUDIO_PLAYWRIGHT_BROWSER", "chromium").lower()
 PLAYWRIGHT_CHANNEL = os.environ.get("STUDIO_PLAYWRIGHT_CHANNEL") or None
 
-# Emulates 4 vCPU boxes (rapid-submit bug needs 4x/8x); off unless set, Chromium only.
+# Chromium only; the rapid-submit bug needs 4x/8x throttling.
 CPU_THROTTLE = float(os.environ.get("STUDIO_UI_CPU_THROTTLE", "0") or 0)
 
 FETCH_TIMEOUT_MS = int(os.environ.get("STUDIO_UI_FETCH_TIMEOUT_MS", "30000"))
 LOAD_FETCH_TIMEOUT_MS = int(os.environ.get("STUDIO_UI_LOAD_TIMEOUT_MS", "180000"))
 
-# Must outlast the longest single wait; all candidates are env vars, so take the max of all three.
+# Must outlast the longest single wait; all three candidates are env-configurable.
 _WALL_FLOOR_S = 720.0
 _LONGEST_WAIT_S = max(
     (TURN_TIMEOUT_MS / 1000) * 2,
@@ -76,7 +74,6 @@ WALL_TIMEOUT_S = float(
         max(_WALL_FLOOR_S, _LONGEST_WAIT_S + 120),
     )
 )
-# Off by default; set by callers that size an outer bound around this process.
 TOTAL_TIMEOUT_S = float(os.environ.get("STUDIO_UI_TOTAL_TIMEOUT_S", "0")) or None
 
 _SLOW_LANE = max(1.0, TURN_TIMEOUT_MS / 180_000)
@@ -90,7 +87,7 @@ _watchdog = None
 
 
 def wall_kick():
-    """Restart the budget. Call after a bounded wait, or the next inherits its leftover."""
+    """Call after a bounded wait, or the next inherits its leftover budget."""
     if _watchdog is not None:
         _watchdog.kick()
 
@@ -112,7 +109,6 @@ def fail(m):
 
 
 def apply_cpu_throttle(ctx, page):
-    """Throttle this page, if the option is set. No-op otherwise."""
     if CPU_THROTTLE <= 1:
         return page
     ctx.new_cdp_session(page).send("Emulation.setCPUThrottlingRate", {"rate": CPU_THROTTLE})
@@ -121,7 +117,7 @@ def apply_cpu_throttle(ctx, page):
 
 
 def new_throttled_page(ctx):
-    """CPU throttle is scoped to the page target, so every page must come from here to stay throttled."""
+    """CPU throttle is per page target, so every page must come from here."""
     page = ctx.new_page()
     page.set_default_timeout(60_000)
     apply_cpu_throttle(ctx, page)
@@ -129,15 +125,7 @@ def new_throttled_page(ctx):
 
 
 def close_page_without_waiting(ctx, page) -> None:
-    """Close a page without waiting on its renderer, on Chromium; page.close() elsewhere.
-
-    page.close() returns only once the page reports itself closed, and has no timeout. On the
-    Windows lane it has sat out a whole 540 s step budget on the persisted-monitor reset, the
-    last line printed being "closing the stale page". Attaching a CDP session, reading the
-    target id and Target.closeTarget are all answered by the browser process, so none of them
-    waits on a busy or throttled renderer, and closeTarget returns as soon as the close is
-    queued. Requests the page sends before it is gone are the caller's to discount.
-    """
+    """On Chromium, close via the browser process: page.close() has no timeout and can hang on Windows."""
     if PLAYWRIGHT_BROWSER == "chromium":
         try:
             target = ctx.new_cdp_session(page).send("Target.getTargetInfo")["targetInfo"][
@@ -153,7 +141,7 @@ def close_page_without_waiting(ctx, page) -> None:
 
 
 def recover_or_replace_page(page, ctx, **kwargs):
-    """Emulation.setCPUThrottlingRate is per page target, so a replacement page must be throttled again."""
+    """CPU throttling is per page target, so a replacement page needs it again."""
     replacement = _robust_recover_or_replace_page(page, ctx, **kwargs)
     if replacement is not page:
         apply_cpu_throttle(ctx, replacement)
@@ -197,7 +185,6 @@ def expected_default_model():
 
 
 def soft_fail(m):
-    """Hard fail in STRICT mode, info-warn otherwise."""
     if STRICT:
         fail(m)
     info(f"WARN (strict-off): {m}")
@@ -225,9 +212,7 @@ def wait_for_settled_shell(
     fallback_budget_s = 30.0,
     missing_pill_s = 5.0,
 ):
-    """Waits for the composer and pill to stay up together for settle_s; a route fallback is waited
-    out up to fallback_budget_s, then raises a boot failure; a booted shell missing the pill for
-    missing_pill_s raises ShellMissingControl, which callers must not retry."""
+    """Callers must not retry ShellMissingControl: the shell booted without the permission pill."""
     pill = page.locator(PERMISSION_PILL).first
     fallback = page.get_by_text(ROUTE_FALLBACK_TEXT, exact = True)
     deadline = time.monotonic() + fallback_budget_s
@@ -264,9 +249,9 @@ def wait_for_settled_shell(
 
 def check_skills_command_draft(page, draft_key):
     composer = page.get_by_label("Message input", exact = True)
-    dialog = page.get_by_role("dialog", name = "Skills", exact = True)
+    dialog = page.locator("[data-connectors-page]")
     user_messages = page.locator('[data-role="user"]')
-    expect(composer).to_be_visible()
+    expect(composer).to_be_visible(timeout = 30_000)
     expect(user_messages).to_have_count(0)
     composer.fill("/skills")
     wait_until(
@@ -276,7 +261,7 @@ def check_skills_command_draft(page, draft_key):
         page = page,
     )
 
-    # Read at dialog mount so a slow browser can't let the next autosave hide a stale draft.
+    # Read at dialog mount so the next autosave cannot hide a stale draft.
     page.evaluate(
         """(key) => {
             window.draftAtSkillsOpen = new Promise(resolve => {
@@ -296,7 +281,7 @@ def check_skills_command_draft(page, draft_key):
     expect(user_messages).to_have_count(0)
     saved_at_open = page.evaluate("window.draftAtSkillsOpen")
     page.reload(wait_until = "domcontentloaded")
-    expect(composer).to_be_visible()
+    expect(composer).to_be_visible(timeout = 30_000)
     assert (
         saved_at_open is None
     ), f"{draft_key} still contained {saved_at_open!r} when Skills opened"
@@ -305,7 +290,6 @@ def check_skills_command_draft(page, draft_key):
 
 
 def exercise_permission_mode_controls(page, shoot):
-    """Exercise labels, migration, persistence, confirmation, and focus."""
     step("permission levels: labels, persistence, confirmation, and focus")
     pill = page.locator(PERMISSION_PILL).first
     expect(pill).to_be_visible()
@@ -350,7 +334,6 @@ def exercise_permission_mode_controls(page, shoot):
         item.click()
 
     def pick_sandbox_level(menu, current, target):
-        # The "Sandbox <level>" chip in the permission menu opens a level picker beside the menu.
         chip = menu.get_by_role("menuitem", name = re.compile(r"^Sandbox"))
         expect(chip).to_contain_text(current)
         chip.click()
@@ -394,7 +377,7 @@ def exercise_permission_mode_controls(page, shoot):
             legacy_value,
         )
 
-    # The level is an installation setting; refuse the hydrating GET so each run opens like a first browser.
+    # Refuse the hydrating GET so each run opens like a first browser.
     def refuse_settings_hydration(route):
         if route.request.method == "GET":
             route.fulfill(
@@ -405,7 +388,7 @@ def exercise_permission_mode_controls(page, shoot):
         else:
             route.continue_()
 
-    # Wait for the pill, not networkidle (it hangs); reload once only if the shell never boots.
+    # Wait for the pill, not networkidle, which hangs.
     def _boot_state():
         try:
             return page.evaluate(
@@ -436,19 +419,7 @@ def exercise_permission_mode_controls(page, shoot):
             "WARN the app did not boot on the first reload and did on the second; see the state above"
         )
 
-    # choose() only drives THIS tab.
-    # The mirror to /api/chat/settings is a 400ms trailing-edge debounce (SETTINGS_DEBOUNCE_MS, chat-runtime-store.ts)
-    # whose only early flush is the beforeunload keepalive, so the pill turning over proves the click landed locally,
-    # not that the installation stored it.
-    # Measured on webkit, timed from the choose() below: choose returns at t+238ms, set_legacy_confirm at t+248ms, and
-    # the reload starts there.
-    # The debounce would not have fired until ~t+630ms, so the only PUT that goes out at all is the beforeunload
-    # keepalive at t+252ms, and the reloaded page's hydrating GET arrives at t+697ms.
-    # The assertion after the reload was therefore never testing the level this step chose. It was betting that an
-    # unload-time keepalive beats a hydrating GET by 445ms of loopback, on every engine, every run.
-    #
-    # So: wait for the level to actually be ON the installation before reloading and asserting on it. Assert what was
-    # achieved, not what was commanded.
+    # choose() only changes this tab; wait for the server to store the level before reloading.
     def expect_server_mode(
         expected,
         timeout_ms = 15_000,
@@ -509,7 +480,7 @@ def exercise_permission_mode_controls(page, shoot):
     page.set_viewport_size({"width": compact_width, "height": 844})
     expect(pill).to_be_visible()
 
-    # set_viewport_size returns before layout responds, and the pill is already visible at its old width.
+    # set_viewport_size returns before layout responds, so poll until the pill fits.
     def fits_compact(box) -> bool:
         return box is not None and box["x"] >= 0 and box["x"] + box["width"] <= compact_width
 
@@ -522,7 +493,7 @@ def exercise_permission_mode_controls(page, shoot):
         fail(f"permission pill is clipped in compact layout: {box!r}")
     page.set_viewport_size({"width": 1280, "height": 900})
 
-    # Legacy migration: true -> ask, false -> off, absent -> auto; a stored level would win, hence the refused GET.
+    # A stored level would win over legacy migration, hence the refused GET.
     migration_cases = (
         ("true", "Ask for approval"),
         ("false", "Run automatically"),
@@ -554,7 +525,7 @@ def exercise_permission_mode_controls(page, shoot):
     if stored != "off":
         fail(f"Run automatically persisted {stored!r}, expected 'off'")
 
-    # Find the dialog by its alert-dialog slots, not its wording, which has been rewritten before.
+    # Match the dialog by slots, not by wording, which changes.
     choose("Full access")
     dialog = page.get_by_role("alertdialog")
     expect(dialog).to_be_visible()
@@ -585,8 +556,6 @@ def exercise_permission_mode_controls(page, shoot):
     reload_and_wait_for_pill()
     expect_mode("Full access")
 
-    # Without a sandbox: Run automatically applies at once, the Sandbox chip reads Low, and picking
-    # High in its level picker opens the install popup, whose "Use Low sandbox" keeps Low.
     choose("Approve for me")
     expect_mode("Approve for me")
     # Must land on the install first, or the reload hydrates the previous "off" back.
@@ -598,8 +567,7 @@ def exercise_permission_mode_controls(page, shoot):
     expect_mode("Run automatically")
     if page.get_by_role("alertdialog").count() != 0:
         fail("picking Run automatically without a sandbox opened a dialog")
-    # Reopening the menu straight after a pick races its close; a reload also proves the level persisted.
-    # Landed on the install first, or the reload hydrates the previous "auto" back.
+    # Reload: reopening the menu right after a pick races its close.
     expect_server_mode("off")
     reload_and_wait_for_pill()
     expect_mode("Run automatically")
@@ -631,7 +599,6 @@ def exercise_permission_mode_controls(page, shoot):
     expect_server_mode("low", key = "sandboxLevel")
     sandbox_answer["ready"] = True
     reload_and_wait_for_pill()
-    # With a working sandbox picking High applies it at once, and it stays High for the next browser's run.
     pick_sandbox_level(open_menu(), current = "Low", target = "High")
     if page.get_by_role("alertdialog").count() != 0:
         fail("picking High with a working sandbox opened the setup popup")
@@ -643,7 +610,7 @@ def exercise_permission_mode_controls(page, shoot):
     expect_mode("Approve for me")
     expect_server_mode("auto")
     shoot("04-permission-levels")
-    # Left in place the route disables this page's HTTP cache and wedged sign-out on Windows.
+    # Left in place, the route disables HTTP cache and wedged sign-out on Windows.
     page.unroute("**/api/sandbox/capability*", answer_sandbox_capability)
 
 
@@ -661,7 +628,6 @@ def login_via_api(pw):
         return exc.code
 
 
-# Opening a chat awaits four requests in a row; 300-700 ms on a shared Windows runner.
 RECENTS_LOAD_TIMEOUT_MS = 20_000
 
 
@@ -671,7 +637,6 @@ def open_recent_thread_with_our_prompts(
     shoot,
     our_thread_id = "",
 ):
-    """Opens this run's Recents chat by id or title, and requires it to show our turns, not another's."""
     wanted = [" ".join(p.lower().split()) for p in sent_prompts]
     threads = page.locator('[data-testid="recent-thread"]')
     try:
@@ -705,7 +670,7 @@ def open_recent_thread_with_our_prompts(
         )
 
     def landed(thread_id, before, before_thread):
-        """Ours, other or None; a turn identical to before is stale unless its row was open."""
+        """A turn identical to before is stale unless its row was open."""
         try:
             handle = page.wait_for_function(
                 """([threadId, wanted, before, beforeThread]) => {
@@ -785,7 +750,6 @@ def parse_rgb(s):
 
 
 def exercise_floating_monitor_geometry(page):
-    """Exercise content, drag, edge resize, and viewport geometry."""
     monitor = page.get_by_test_id("floating-monitor")
     monitor.wait_for(state = "visible", timeout = 10_000)
     monitor_handle = page.get_by_test_id("floating-monitor-drag-handle")
@@ -958,12 +922,11 @@ def exercise_floating_monitor_geometry(page):
         ),
     )
 
-    # At the resting corner the right and bottom edges have no room, so an outward drag changes nothing.
+    # At the resting corner an outward drag is blocked on the right and bottom.
     _, blocked_box = resize_monitor_by(40, 40)
     expect_close(blocked_box["width"], initial_box["width"], "blocked width")
     expect_close(blocked_box["height"], initial_box["height"], "blocked height")
 
-    # The left edge grows the card leftward while it stays pinned to the corner.
     _, left_grown = resize_monitor_by(-60, 0, edge = "w")
     expect_close(left_grown["width"], initial_box["width"] + 60, "left edge width")
     expect_close(
@@ -977,7 +940,6 @@ def exercise_floating_monitor_geometry(page):
         "left edge keeps bottom inset",
     )
     content_fits("left edge resize")
-    # Double-click on a handle restores the default width at the same corner.
     start_x, start_y = resize_handle_center("w")
     page.mouse.dblclick(start_x, start_y)
     wait_for_settled(monitor)
@@ -1021,10 +983,7 @@ def exercise_floating_monitor_geometry(page):
     page.set_viewport_size(narrow_viewport)
     wait_for_box("narrow viewport", lambda box: is_inside(box, narrow_viewport))
     page.set_viewport_size(viewport)
-    # The panel is anchored to the right edge here, so the restore moves it from the narrow viewport's spot back to
-    # the right. That spot is inside the restored viewport too, so is_inside alone can pass a frame before the
-    # layout catches up. A drag grabbed then starts at left 0 and ends at left 0, so the horizontal axis keeps its
-    # right-edge anchor, and the resize below snaps the panel back right with only 260 px of room to grow.
+    # Settle first: is_inside can pass before layout re-anchors the panel, breaking the next drag.
     wait_for_settled(monitor)
     wait_for_box("viewport restore", lambda box: is_inside(box, viewport))
 
@@ -1078,7 +1037,7 @@ with sync_playwright() as p:
     elif PLAYWRIGHT_CHANNEL:
         fail("STUDIO_PLAYWRIGHT_CHANNEL requires chromium")
     if CPU_THROTTLE > 1 and PLAYWRIGHT_BROWSER != "chromium":
-        # new_cdp_session is Chromium only; refuse here instead of an opaque mid-run CDP error.
+        # new_cdp_session is Chromium only; fail early.
         fail(f"STUDIO_UI_CPU_THROTTLE requires chromium, not {PLAYWRIGHT_BROWSER}")
     browser = browser_type.launch(**launch_kwargs)
     ctx = browser.new_context(
@@ -1088,8 +1047,7 @@ with sync_playwright() as p:
     )
     install_view_transition_killer(ctx)
     system_requests: list[str] = []
-    # Pages closed without waiting (close_page_without_waiting) can still send a request or two while the
-    # browser tears them down; those are not the page the monitor steps observe.
+    # Pages closed without waiting may still send requests; those must not be counted.
     stale_pages: set = set()
 
     def _count_system_request(request) -> None:
@@ -1099,7 +1057,7 @@ with sync_playwright() as p:
             if request.frame.page in stale_pages:
                 return
         except Exception:
-            pass  # no frame (a worker): counted, as before
+            pass
         system_requests.append(request.url)
 
     ctx.on("request", _count_system_request)
@@ -1130,7 +1088,6 @@ with sync_playwright() as p:
     )
 
     def shoot(name):
-        # Screenshots are diagnostic only; their webfont wait can be slow on macOS.
         _n[0] += 1
         try:
             page.screenshot(
@@ -1142,9 +1099,8 @@ with sync_playwright() as p:
         except Exception as _shoot_err:
             info(f"WARN: screenshot {name} failed: {_shoot_err}")
 
-    # 1. Change-password through the UI ("Setup your account").
     step("change-password through UI (Setup your account)", NO_STEP_CEILING)
-    # A late bootstrap poll can rerender the page and drop #new-password, so retry with a fresh page.
+    # A late bootstrap poll can rerender and drop #new-password, so retry on a fresh page.
     form_err: Exception | None = None
     for _form_attempt in range(3):
         # Bare print() progress does not reset the wall budget.
@@ -1157,11 +1113,11 @@ with sync_playwright() as p:
                 pass
             pw_field = page.locator("#new-password")
             pw_field.wait_for(state = "visible", timeout = 60_000)
-            # Do NOT shoot() here: the screenshot's font wait can let a background poll detach the form.
+            # Do NOT shoot() here: the font wait can let a background poll detach the form.
             pw_field.fill(NEW, timeout = 60_000)
             page.fill("#confirm-password", NEW, timeout = 60_000)
             shoot("01-change-password-filled")
-            # Wait for the POST together with the click so ERR_NO_BUFFER_SPACE surfaces now.
+            # Wait for the POST with the click so ERR_NO_BUFFER_SPACE surfaces now.
             status, _ = click_and_wait_for_response(
                 page,
                 url_substr = "/api/auth/change-password",
@@ -1201,7 +1157,6 @@ with sync_playwright() as p:
             except Exception:
                 pass
             if _form_attempt < 2:
-                # ERR_NO_BUFFER_SPACE needs the OS to recover socket buffers.
                 if "ERR_NO_BUFFER_SPACE" in str(e):
                     backoff_s = 5 if _form_attempt == 0 else 15
                     print(
@@ -1219,7 +1174,6 @@ with sync_playwright() as p:
     if form_err is not None:
         raise form_err
 
-    # 2. Chat surface mounts.
     step("wait for composer to mount", NO_STEP_CEILING)
     # On macOS racing into wait_for() after the login->chat rebuild can crash the renderer.
     try:
@@ -1237,7 +1191,7 @@ with sync_playwright() as p:
             last_err = None
             break
         except ShellMissingControl:
-            # The shell booted and is missing a control: a product defect, not a boot failure. No second render.
+            # A missing control is a product defect, not a boot failure, so no retry.
             raise
         except Exception as e:
             last_err = e
@@ -1306,7 +1260,6 @@ with sync_playwright() as p:
                 draft_page, "chat-draft:latest" if shared else "chat-draft:__new__"
             )
 
-    # The frontend stores the bearer under "unsloth_auth_token" (auth/session.ts).
     token = robust_evaluate(
         page,
         "() => localStorage.getItem('unsloth_auth_token')",
@@ -1382,7 +1335,6 @@ with sync_playwright() as p:
         info(f"model selector button text: {sel_text!r}")
         shoot("03b-default-model-button")
 
-    # 3. Trigger model load via the endpoint the picker uses.
     step("load GGUF via /api/inference/load (uses session cookie)", MODEL_STEP_BUDGET_S)
     # AbortSignal-bounded: macOS has wedged on this fetch.
     load_resp = evaluate_fetch(
@@ -1407,12 +1359,10 @@ with sync_playwright() as p:
         fail(f"/api/inference/load returned {load_resp['status']}: {load_resp.get('body')!r}")
     info(f"loaded model: {(load_resp['body'] or {}).get('display_name')}")
 
-    # Model state is cached in zustand; reload so the composer sees the loaded model.
     page.reload()
     composer = page.locator('textarea[aria-label="Message input"]')
     composer.wait_for(state = "visible", timeout = 60_000)
 
-    # 3b. Model picker typeahead (no download).
     step("model picker: open + drive search bar")
     picker_btn = page.locator('[data-tour="chat-model-selector"]').first
     if picker_btn.count() == 0:
@@ -1424,8 +1374,7 @@ with sync_playwright() as p:
     if picker_btn.count() == 0:
         soft_fail("model picker button not found")
     else:
-        # Open only once the selector names the loaded model: opened before the reload's residency check
-        # lands, the picker shows its search, then collapses under the typing and fill() times out.
+        # Open only after the selector names the model, or the residency check collapses the picker.
         try:
             wait_until(
                 lambda: "select model" not in (picker_btn.inner_text() or "select model").lower(),
@@ -1437,10 +1386,9 @@ with sync_playwright() as p:
         except TimeoutError as exc:
             info(f"WARN {exc}")
         picker_btn.click()
-        # The model loaded above opens the picker collapsed to its own row.
         if expand_collapsed_model_picker(page):
             info("model picker opened collapsed; expanded it")
-        # Visible only: an attached but hidden search field takes the fill below to its 60 s timeout.
+        # Visible only: a hidden search field would make fill() time out.
         search = wait_for_first(
             page.get_by_placeholder(re.compile(r"Search.*models?", re.I)).locator("visible=true"),
             timeout_ms = 10_000,
@@ -1449,7 +1397,7 @@ with sync_playwright() as p:
         if search is None:
             soft_fail("model picker search input not found")
         else:
-            # The two queries must show different text, or an ignored-input regression passes silently.
+            # The two queries must show different text, or ignored input passes silently.
             def picker_visible_text():
                 return robust_evaluate(
                     page,
@@ -1503,8 +1451,7 @@ with sync_playwright() as p:
         except Exception:
             pass
 
-    # 4. A follow-up 100 ms after a send must queue behind it; without a synchronous per-thread
-    # reservation it cancels the first turn. 4b. Five chat turns.
+    # A follow-up must queue; without a synchronous per-thread reservation it cancels the first turn.
     prompts = [
         "Reply with exactly: hello",
         "What is 1+1? Reply with the digit only.",
@@ -1514,7 +1461,6 @@ with sync_playwright() as p:
     ]
 
     def _bubble_count():
-        """Total [data-role='assistant'] elements (empty or not)."""
         return robust_evaluate(
             page,
             """() => {
@@ -1544,9 +1490,9 @@ with sync_playwright() as p:
             )
         wall_kick()
 
-        # An empty assistant reply is legitimate (gemma-3-270m at temp 0), so only count bubbles.
+        # An empty reply is legitimate, so only count bubbles.
         bubbles_before = _bubble_count()
-        # The update banners are fixed toasts that can cover Send; snooze them.
+        # Update banner toasts can cover Send.
         for prefix in ("llama", "web"):
             snooze_btn = page.locator(f'[data-testid="{prefix}-update-snooze-button"]')
             if snooze_btn.count():
@@ -1574,7 +1520,6 @@ with sync_playwright() as p:
         )
         wall_kick()
 
-        # Stop may never appear if the model finishes before it paints.
         try:
             page.wait_for_selector(
                 'button[aria-label="Stop generating"]',
@@ -1597,8 +1542,7 @@ with sync_playwright() as p:
     step("rapid submit: 100 ms follow-up queues behind the first turn", MODEL_STEP_BUDGET_S)
     rapid_bubbles_before = _bubble_count()
     composer_form = page.locator('form:has(textarea[aria-label="Message input"])').first
-    # The follow-up runs in the page: a sync route handler blocks this thread, so a wrapped fetch sends
-    # the follow-up and holds the response itself, keeping the first turn provably running.
+    # Hold the response in the page: a sync route handler would block this thread.
     page.evaluate(
         """(args) => {
             const [secondPrompt, holdMs] = args;
@@ -1739,7 +1683,7 @@ with sync_playwright() as p:
     if state["error"]:
         shoot("04-rapid-submit-no-composer")
         fail(f"could not send the follow-up: {state['error']}")
-    # Only demand the interception when no queue formed, so an unheld run cannot pass silently.
+    # Demand interception only when no queue formed, so an unheld run cannot pass.
     if not state["queueSeen"] and not state["intercepted"]:
         fail(
             "the first turn's request was never seen, so it was never held, "
@@ -1791,12 +1735,11 @@ with sync_playwright() as p:
             f"statuses={statuses}; 4xx/5xx={len(bad)}"
         )
 
-    # 5. Regenerate the last assistant turn.
     step("regenerate last assistant turn", MODEL_STEP_BUDGET_S)
     last_assistant = page.locator('[data-role="assistant"]').last
     last_assistant.hover()
     wait_for_first(last_assistant.locator(".aui-assistant-action-bar-root"), timeout_ms = 10_000)
-    # Exclude disabled controls: the picker's disabled "Reload model" button also matches and sorts first.
+    # The picker's disabled "Reload model" button also matches and sorts first.
     regen_btn = (
         page.get_by_role(
             "button",
@@ -1818,17 +1761,15 @@ with sync_playwright() as p:
         shoot("05-after-regenerate")
         info("regenerate completed")
     else:
-        # TODO: add a data-testid to the reload button; the tooltip-text locator is fragile.
         info("WARN regenerate button not visible (known-fragile locator, skipped)")
 
-    # 6. Two more turns after regenerate.
     extra = ["Reply with: yes", "Reply with: no"]
     for j, p_ in enumerate(extra, start = 1):
         step(f"extra turn {j}: {p_!r}", MODEL_STEP_BUDGET_S)
         before_count = len(page.locator('[data-role="assistant"]').all())
         send_and_wait(p_, before_count + 1)
     shoot("06-after-extra-turns")
-    # By id, so Recents reopens THIS chat and not one an earlier run left with the same prompts.
+    # By id, so Recents reopens this chat, not an earlier run's.
     our_thread_id = (
         robust_evaluate(
             page,
@@ -1841,12 +1782,8 @@ with sync_playwright() as p:
     )
     info(f"this run's chat: {our_thread_id or 'no thread id on the page'}")
 
-    # ─────────────────────────────────────────────────────
-    # Toggle aria-labels flip Disable X / Enable X with state (shared-composer.tsx).
-    # ─────────────────────────────────────────────────────
     step("composer toggle buttons (Thinking / Web search / Tools)")
     for feature in ("thinking", "web search", "tools"):
-        # Match whichever of "Disable X" / "Enable X" is rendered.
         toggle = page.locator(
             f'button[aria-label="Disable {feature}"], button[aria-label="Enable {feature}"]'
         ).first
@@ -1884,7 +1821,6 @@ with sync_playwright() as p:
             pass
     shoot("07-toggles-cycled")
 
-    # 8. Configuration sheet.
     cfg_open = page.locator('button[aria-label="Open configuration"]').first
     if cfg_open.count() > 0:
         step("Configuration sheet: drive Temperature + Top P + extras")
@@ -1918,7 +1854,6 @@ with sync_playwright() as p:
             pass
 
     def read_chat_typography():
-        """Read message typography after a user-driven theme transition."""
         return robust_evaluate(
             page,
             """() => {
@@ -1973,7 +1908,6 @@ with sync_playwright() as p:
         if typography["actualRenderLinux"] != typography["isDesktopLinux"]:
             fail(f"desktop Linux detection mismatch: {typography!r}")
         is_dark = typography["isDark"]
-        # Tracking is authored in em, so assert em and take the size from the element.
         expected_em = 0.02 if is_dark else 0.01
         if typography["isDesktopLinux"] and not typography["usesBaselineTypography"]:
             expected_weight = "350" if is_dark else "390"
@@ -1991,7 +1925,7 @@ with sync_playwright() as p:
             if len(actual["fontSize"]) != 1:
                 fail(f"chat font size {label}/{role}: not uniform, got {actual['fontSize']!r}")
             font_size = float(actual["fontSize"][0].removesuffix("px"))
-            # Pin the token: a range across every preference would admit the neighbouring tokens.
+            # Pin the token: a range would admit neighbouring tokens.
             try:
                 ui_font_scale = float(typography.get("uiFontScale") or "1")
             except ValueError:
@@ -2017,7 +1951,6 @@ with sync_playwright() as p:
                     f"{font_size}px = {expected_spacing:g}px, got {actual['letterSpacing']!r}"
                 )
 
-    # 9. Theme toggle cycles + computed background check.
     acct = page.locator('button[aria-label$=" account menu"]').first
     if acct.count() > 0:
         step("theme toggle x3 with computed-color assertion")
@@ -2074,7 +2007,6 @@ with sync_playwright() as p:
             was_dark = robust_evaluate(
                 page, "() => document.documentElement.classList.contains('dark')"
             )
-            # Small CI viewports can push the item off-screen, so fall back to scroll, then evaluate() click.
             click_err = None
             for click_attempt in range(3):
                 try:
@@ -2094,7 +2026,7 @@ with sync_playwright() as p:
                 page.keyboard.press("Escape")
                 soft_fail(f"theme cycle {cycle + 1}: theme menuitem click failed ({click_err!r})")
                 break
-            # The .dark class is the ground truth. Wait for CSS transitions too: font-weight animates.
+            # Wait for CSS transitions too, because font-weight animates.
             try:
                 page.wait_for_function(
                     """([wasDark]) => {
@@ -2139,7 +2071,7 @@ with sync_playwright() as p:
             typography_states.append(typography)
             shoot(f"10-theme-cycle-{cycle + 1}")
             info(f"  cycle {cycle + 1}: dark={bg['isDark']} body bg={bg['bg']!r}")
-            # The theme item keeps the menu open on purpose; close it or the next cycle's first click is wasted.
+            # The theme item keeps the menu open on purpose, so close it.
             page.keyboard.press("Escape")
             wait_menu_closed(5_000)
         rgbs = [parse_rgb(o["bg"]) for o in observed if parse_rgb(o["bg"])]
@@ -2147,7 +2079,7 @@ with sync_playwright() as p:
         dark_seen = any(max(r) < 60 for r in rgbs)
         if len(observed) < 3:
             soft_fail(f"theme toggle ran only {len(observed)} cycle(s), expected 3")
-        # Not strict on both polarities: prefers-color-scheme with the "system" default can collapse them.
+        # Not strict: prefers-color-scheme with the "system" default can collapse both polarities.
         if light_seen and dark_seen:
             info("OK light + dark computed background colors observed")
         else:
@@ -2168,7 +2100,6 @@ with sync_playwright() as p:
     else:
         soft_fail("chat typography requires the account-menu theme control")
 
-    # 10. Sidebar nav.
     def click_nav(label, expected_url_pat = None):
         # The tooltip-derived accessible name can be empty on macOS with a collapsed sidebar.
         candidates = [
@@ -2198,14 +2129,14 @@ with sync_playwright() as p:
             soft_fail(f"nav '{label}' not found")
             return False
         url_before = page.url
-        # force=True: the post-toggle view transition can briefly report <html> as topmost.
+        # force=True: a view transition can briefly report <html> as topmost.
         try:
             click_forced(btn, timeout = 5_000)
         except Exception as exc:
             soft_fail(f"nav '{label}' click failed: {exc!r}")
             return False
         if expected_url_pat:
-            # Wait for a URL different from before the click, since the pattern alone may already match.
+            # The URL must also differ, since the pattern may already match.
             try:
                 page.wait_for_url(
                     lambda u: u != url_before and re.search(expected_url_pat, u) is not None,
@@ -2227,7 +2158,7 @@ with sync_playwright() as p:
     if plus_btn.count() > 0:
         click_forced(plus_btn)
         compare_items = page.get_by_role("menuitem", name = re.compile(r"Compare chat", re.I))
-        # The menu renders items together, so once any item exists Compare's absence is real.
+        # Menu items render together, so once any exists, Compare's absence is real.
         wait_for_first(page.get_by_role("menuitem"), timeout_ms = 5_000)
         compare_item = compare_items.first
         if compare_item.count() == 0:
@@ -2300,10 +2231,8 @@ with sync_playwright() as p:
         else:
             page.keyboard.press("Escape")
 
-    # 11b. Recipes tab.
     step("Recipes tab: cards render + click first card")
     page.goto(f"{BASE}/data-recipes")
-    # The recipe list is read from IndexedDB after the route renders.
     wait_for_first(page.locator('[data-tour="recipes-new"]'), timeout_ms = 15_000)
     try:
         expect(page.locator("main").get_by_text("Loading recipes", exact = True)).to_have_count(
@@ -2320,7 +2249,7 @@ with sync_playwright() as p:
             headings.first.scroll_into_view_if_needed()
             list_url = page.url
             headings.first.click()
-            # Wait for the recipe URL: the list page's <main> would satisfy a settle check too early.
+            # The list page's <main> would satisfy a settle check too early.
             try:
                 page.wait_for_url(
                     lambda u: u != list_url and re.search(r"/data-recipes/[^/?#]+", u) is not None,
@@ -2337,7 +2266,6 @@ with sync_playwright() as p:
     composer = page.locator('textarea[aria-label="Message input"]')
     composer.wait_for(state = "visible", timeout = 60_000)
 
-    # 11c. Recents: reopen the thread persisted above.
     step("Recents: click previous chat in sidebar")
     open_recent_thread_with_our_prompts(
         page,
@@ -2349,16 +2277,14 @@ with sync_playwright() as p:
     composer = page.locator('textarea[aria-label="Message input"]')
     composer.wait_for(state = "visible", timeout = 60_000)
 
-    # 12. Attachment button reachable (model is text-only).
     step("attachment widget reachable")
     attach = page.locator('button[aria-label="Add Attachment"]').first
     if attach.count() > 0:
-        # Only hover: clicking blocks on the native file dialog.
+        # Only hover: a click blocks on the native file dialog.
         attach.hover()
         wait_for_first(page.get_by_role("tooltip"), timeout_ms = 5_000)
         shoot("16-attachment-hover")
 
-    # 13. Reload + session survives.
     step("reload + session survives")
     page.reload()
     composer.wait_for(state = "visible", timeout = 60_000)
@@ -2366,7 +2292,6 @@ with sync_playwright() as p:
         fail(f"unexpected redirect to /login after reload: {page.url}")
     shoot("17-after-reload")
 
-    # 14. /api/health stays healthy.
     health = evaluate_fetch(
         page,
         f"{BASE}/api/health",
@@ -2377,7 +2302,6 @@ with sync_playwright() as p:
     if health["status"] != 200:
         fail(f"/api/health returned {health['status']}")
 
-    # 15. Negative-auth after UI rotation.
     step("post-rotation auth check (after UI change-password)")
     if (s_old := login_via_api(OLD)) != 401:
         fail(f"old bootstrap pw should be 401, got {s_old}")
@@ -2385,7 +2309,7 @@ with sync_playwright() as p:
         fail(f"rotated pw should be 200, got {s_new}")
     info("OK old=401, new=200")
 
-    # 16. Out-of-band rotation via curl must revoke refresh tokens, so /api/auth/refresh fails too.
+    # Rotation via curl must revoke refresh tokens too.
     step("rotate password via subprocess(curl) -- the 'terminal' path")
     login_proc = subprocess.run(
         [
@@ -2485,11 +2409,8 @@ with sync_playwright() as p:
         "(refresh token revoked) -- old studio session can no longer renew"
     )
 
-    # 17. Persisted monitor auth boundary, then shutdown. Own step: page.evaluate has no timeout here.
     step("persisted monitor: reset the browser session and open a fresh page")
-    # Fresh page after CLI rotation, in the SAME context (keeps the init script); nothing runs in
-    # the stale page, whose evaluate can wedge with no timeout; storage writes go via a parked
-    # same-origin page; each call announces itself first
+    # Run nothing in the stale page: its evaluate can wedge with no timeout.
     stale_pages.add(page)
     info("closing the stale page")
     try:
@@ -2525,7 +2446,7 @@ with sync_playwright() as p:
 
     step("persisted monitor stays dormant on /login and resumes after auth", NO_STEP_CEILING)
     _tolerated_nav = ("ERR_ABORTED", "interrupted by another navigation")
-    # A slow runner can time out this navigation with the server healthy, so retry the whole sequence.
+    # A slow runner can time out this navigation, so retry the whole sequence.
     wait_for_health(BASE, timeout = 30.0, info = info)
     relogin_err: Exception | None = None
     for _relogin_attempt in range(3):
@@ -2539,7 +2460,7 @@ with sync_playwright() as p:
             pw_field = page.locator("#password")
             pw_field.wait_for(state = "visible", timeout = 60_000)
             page.keyboard.press("Control+,")
-            # No /api/system request may go out while /login is up; 5.5 s spans more than one monitor poll.
+            # 5.5 s spans more than one monitor poll.
             try:
                 wait_until(
                     lambda: len(system_requests) != login_system_request_count,
@@ -2595,7 +2516,6 @@ with sync_playwright() as p:
             except Exception:
                 pass
             if _relogin_attempt < 2:
-                # ERR_NO_BUFFER_SPACE needs the OS to recover socket buffers.
                 if "ERR_NO_BUFFER_SPACE" in str(e):
                     backoff_s = 5 if _relogin_attempt == 0 else 15
                     print(
@@ -2611,13 +2531,13 @@ with sync_playwright() as p:
                     default_timeout_ms = 60_000,
                     info = lambda m: print(f"[ui]   recovery: {m}", flush = True),
                 )
-                # A replacement page loses the pageerror/console listeners; re-attach them.
+                # A replacement page loses the listeners; re-attach them.
                 if page is not old_page:
                     page.on("pageerror", lambda e: page_errors.append(str(e)))
                     page.on("console", _on_console)
     if relogin_err is not None:
         raise relogin_err
-    # Outside the retry: re-goto /login after tokens are set would redirect to /chat and mask a slow mount.
+    # Outside the retry: re-goto /login with tokens set redirects and masks a slow mount.
     composer = page.locator('textarea[aria-label="Message input"]')
     composer.wait_for(state = "visible", timeout = 60_000)
     monitor_deadline = time.time() + 10
@@ -2681,9 +2601,7 @@ with sync_playwright() as p:
         except urllib.error.URLError as exc:
             info(f"OK /api/health unreachable: {exc!r}")
 
-    # The port closes as soon as shutdown starts; the process stays up while it stops its children
-    # (llama-server: up to 5 s SIGTERM + 5 s SIGKILL). When CI names the server (STUDIO_PID from
-    # boot-studio-api-only.sh), the cleanup must also finish: a closed port alone no longer shows it.
+    # With STUDIO_PID set, require process exit too: the port closes before child cleanup ends.
     studio_pid = os.environ.get("STUDIO_PID", "").strip()
     if studio_pid.isdigit() and os.name != "nt":  # Windows os.kill(pid, 0) would terminate it
         t0 = time.time()
@@ -2693,7 +2611,7 @@ with sync_playwright() as p:
                 if Path("/proc/self").exists():  # Linux: exited but not yet reaped is done
                     try:
                         stat = Path(f"/proc/{studio_pid}/stat").read_text(encoding = "utf-8")
-                    except FileNotFoundError:  # reaped between the probe and the read
+                    except FileNotFoundError:
                         raise ProcessLookupError from None
                     if stat.rsplit(")", 1)[1].split()[0] == "Z":
                         raise ProcessLookupError
@@ -2703,14 +2621,12 @@ with sync_playwright() as p:
                 )
                 break
             except PermissionError:
-                break  # not ours to signal: nothing to check
+                break
             time.sleep(0.5)
         else:
             fail(f"server process {studio_pid} still running 60s after Shutdown closed its port")
 
-    # Some pageerrors are benign: chat-completions 422s (network-layer bubble-up, not a JS bug; per-turn flow already
-    # validates each turn) and fetch failures after Shutdown (server is dead by design). Full list in
-    # `_playwright_robust.BENIGN_PAGE_ERROR_PATTERNS`.
+    # Benign: chat-completions 422s and post-Shutdown fetch failures; see BENIGN_PAGE_ERROR_PATTERNS.
     real_errors = [e for e in page_errors if not is_benign_page_error(e)]
     real_console_errors = [e for e in console_errors if not is_benign_console_error(e)]
     if page_errors:

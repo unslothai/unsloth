@@ -21,14 +21,13 @@ import uuid
 from pathlib import Path
 from typing import Any, Optional
 
-# UNSLOTH_DIFFUSION_COMPILE_CACHE: auto (default) | 0 | 1; 1 also re-saves on a hit.
-# _DIR root, _SAVE=0 load-only, _SYNC=1 save inline, _MAX_GB budget (default 20, 0 = no eviction).
+# MODE: auto (default) | 0 | 1; 1 also re-saves on a hit. SAVE=0 is load-only; MAX_GB=0 disables eviction.
 _ENV_MODE = "UNSLOTH_DIFFUSION_COMPILE_CACHE"
 _ENV_DIR = "UNSLOTH_DIFFUSION_COMPILE_CACHE_DIR"
 _ENV_SAVE = "UNSLOTH_DIFFUSION_COMPILE_CACHE_SAVE"
 _ENV_SYNC = "UNSLOTH_DIFFUSION_COMPILE_CACHE_SYNC"
 _ENV_MAX_GB = "UNSLOTH_DIFFUSION_COMPILE_CACHE_MAX_GB"
-# "0": keep torch's process-wide artifact collector, so each bundle also carries earlier models' artifacts.
+# "0" keeps torch's process-wide artifact collector, so bundles also carry earlier models' artifacts.
 _ENV_ISOLATE = "UNSLOTH_DIFFUSION_COMPILE_CACHE_ISOLATE"
 _DEFAULT_MAX_GB = 20.0
 
@@ -39,7 +38,6 @@ _MANIFEST_NAME = "manifest.json"
 _BUNDLE_NAME = "cache.bin"
 _BUNDLE_PREFIX = "bundle-"
 _BUNDLE_SUFFIX = ".bin"
-# What _atomic_write names its in-progress file, as a suffix: ".<final name>.<random>.tmp".
 _TEMP_SUFFIX = ".tmp"
 _FORMAT_VERSION = 1
 
@@ -59,7 +57,7 @@ def _bundle_name(digest: str) -> str:
 
 
 def _manifest_bundle(cdir: Path, manifest: dict[str, Any]) -> Path:
-    """The bundle file a manifest names. Absent "bundle" means a pre-content-addressing manifest."""
+    """An absent "bundle" means a manifest from before content addressing."""
     name = str(manifest.get("bundle") or _BUNDLE_NAME)
     # Defence against a manifest naming something outside its own directory.
     return cdir / Path(name).name
@@ -74,7 +72,6 @@ def _read_manifest(path: Path) -> Optional[dict[str, Any]]:
 
 
 def cache_mode() -> str:
-    """``off`` | ``auto`` | ``on`` from the environment. ``auto`` is the default."""
     raw = (os.environ.get(_ENV_MODE) or "auto").strip().lower()
     if raw in ("0", "off", "false", "no"):
         return "off"
@@ -88,7 +85,6 @@ def _save_enabled(mode: str) -> bool:
         return False
     if mode == "on":
         return True
-    # Default auto saves (no saved bundle, no warm restart); SAVE env: "0" load-only, "1" on.
     return (os.environ.get(_ENV_SAVE) or "").strip().lower() not in ("0", "off", "false", "no")
 
 
@@ -118,7 +114,7 @@ def _toolchain_path_unparseable(value: str) -> bool:
 
 
 def _parseable_cache_fallback(key: str, intended: str) -> str | None:
-    """storage_roots' fallback, or None when studio/backend is not on sys.path (no safe dir)."""
+    """None when studio/backend is not on sys.path (no safe directory)."""
     try:
         from utils.paths.storage_roots import parseable_cache_fallback
     except ImportError:
@@ -127,8 +123,7 @@ def _parseable_cache_fallback(key: str, intended: str) -> str | None:
 
 
 def _default_root() -> Path:
-    """Resolved per call, not a module constant: this module is imported before startup sets
-    UNSLOTH_STUDIO_HOME, which storage_roots reads."""
+    """Resolved per call: this module is imported before startup sets UNSLOTH_STUDIO_HOME."""
     try:
         from utils.paths.storage_roots import cache_root as studio_cache_root
     except ImportError:
@@ -137,12 +132,10 @@ def _default_root() -> Path:
 
 
 def sync_saves() -> bool:
-    """Whether ``save_async`` must write inline instead of handing off to the worker."""
     return (os.environ.get(_ENV_SYNC) or "").strip().lower() in ("1", "on", "true", "yes")
 
 
 def cache_root() -> Path:
-    """The root every bundle, manifest and inductor artifact is WRITTEN under."""
     root = os.environ.get(_ENV_DIR)
     if root:
         return Path(root)
@@ -150,13 +143,11 @@ def cache_root() -> Path:
 
 
 def legacy_cache_root() -> Optional[Path]:
-    """Read-only pre-relocation root for reads; never a write root, so an upgrade does not pin home."""
+    """Pre-relocation root, for reads only; never write under it."""
     if os.environ.get(_ENV_DIR) or _portable_mode():
         return None
-    # Equal when storage_roots is unavailable and the default IS the legacy root.
     if _LEGACY_ROOT == _default_root():
         return None
-    # Instance-level wrap of pipe.encode_prompt: dies with the pipe, never mutates the class; no-op (False) if env knob unset, no encode_prompt, or setup fails.
     try:
         if not _LEGACY_ROOT.exists():
             return None
@@ -182,7 +173,6 @@ def _diffusers_version() -> Optional[str]:
 
 
 def environment_fingerprint() -> dict[str, Any]:
-    """Hard portability fields; any change invalidates a bundle, mirroring torch's inductor cache key."""
     fp: dict[str, Any] = {
         "format": _FORMAT_VERSION,
         "torch": None,
@@ -213,8 +203,7 @@ def environment_fingerprint() -> dict[str, Any]:
     try:
         import torch  # noqa: PLC0415
 
-        # Read on its own: a failure above (seen on a Windows torch 2.10 wheel) must not drop the fp8 dispatcher's tag,
-        # or a bundle compiled without the dispatcher would be reused with it.
+        # Read on its own: a failure above must not drop the fp8 dispatcher's tag from the key.
         tag = getattr(getattr(torch, "compiler", None), "config", None)
         tag = getattr(tag, "cache_key_tag", None)
         if isinstance(tag, str) and tag:
@@ -224,8 +213,7 @@ def environment_fingerprint() -> dict[str, Any]:
     return fp
 
 
-# Switches that change the traced graph after begin() (swaps in apply_speed_optims / first forward), so the tree can't
-# show them. name -> default ("raw" = value-carrying). Keyed only off default; runtime-only knobs are excluded.
+# Switches that change the traced graph after begin(); name -> default, keyed only when off default.
 _GRAPH_SWITCHES = {
     "UNSLOTH_DIFFUSION_INT8_GEMM": "auto",
     "UNSLOTH_DIFFUSION_INT8_GEMM_CONVROT": "on",
@@ -254,11 +242,9 @@ _GRAPH_SWITCHES = {
     "UNSLOTH_DIFFUSION_FP8_TRITON_GEMM": "on",
     "UNSLOTH_DIFFUSION_TF32": "on",
     "UNSLOTH_DIFFUSION_FP8_UNIT_SCALE_MIN_ROWS": "rows:256",
-    # Keyed against the card's unset default (auto on sm_100-class, else off); a bare "0" protects step 0, not off.
+    # Keyed against the card's unset default; a bare "0" protects step 0, it does not mean off.
     "UNSLOTH_NVFP4_PROTECT_STEPS": "protect",
-    # Read by run_speed_layer's installs and patch stages (pre_int8 / pre_compile) or at the first trace. "flag:on":
-    # only 0 / off / false / no turn it off; "flag:off": only 1 / on / true / yes turn it on; "tri:auto": off words,
-    # on words plus "force", else auto. "none" is not an off word for these readers.
+    # "flag:" and "tri:" mirror their readers' words: "none" is not an off word, "force" counts only for tri.
     "UNSLOTH_DIFFUSION_MERGED_QUANT_LINEARS": "tri:auto",
     "UNSLOTH_DIFFUSION_SHARED_FP8_ACT_QUANT": "flag:on",
     "UNSLOTH_DIFFUSION_FLUX_CONVROT_FUSED": "flag:on",
@@ -274,6 +260,7 @@ _GRAPH_SWITCHES = {
     "UNSLOTH_DIFFUSION_MOSS_SHARED_QKV": "flag:on",
     "UNSLOTH_DIFFUSION_MOSS_SITU_FUSED": "tri:auto",
     "UNSLOTH_DIFFUSION_MOSS_QK_ROPE": "flag:off",
+    "UNSLOTH_DIFFUSION_KREA2_SHARED_ROTQ": "flag:on",
     "UNSLOTH_DIFFUSION_INT8_MLP_FAST_ACT_QUANT": "flag:on",
     "UNSLOTH_DIFFUSION_INT8_SWIGLU_STREAMED": "flag:on",
     "UNSLOTH_DIFFUSION_INT8_ROTQUANT_H16": "tri:auto",
@@ -284,7 +271,7 @@ _GRAPH_SWITCHES = {
     "UNSLOTH_NATIVE_INT8_ROTQ": "flag:on",
     "UNSLOTH_NATIVE_INT8_GEMM": "flag:on",
     "UNSLOTH_DIFFUSION_SLICE_IDENTITY_FIX": "flag:on",
-    # The patch registry's per-patch kill switch turns off the same swap as the module's own switch.
+    # The registry's per-patch kill switch turns off the same swap as the module's own switch.
     "UNSLOTH_DIFFUSION_PATCH_EAGER_FUSIONS": "flag:on",
     "UNSLOTH_DIFFUSION_PATCH_ARCH_FUSIONS": "flag:on",
     "UNSLOTH_DIFFUSION_PATCH_FLUX2_ROPE": "flag:on",
@@ -310,7 +297,6 @@ def _switch_value(name: str, default: str) -> Optional[str]:
     if not raw:
         return None
     if default.startswith("rows:"):
-        # A row threshold keys on the value the reader uses (max(1, int)); junk falls back to the default there.
         try:
             rows = str(max(1, int(raw)))
         except ValueError:
@@ -356,7 +342,7 @@ def graph_switches() -> dict[str, str]:
 
 
 def _tensor_signature(tensor: Any, depth: int = 0) -> str:
-    """``Cls/dtype(inner...)``: what a traced op dispatches on, never shapes or values."""
+    """What a traced op dispatches on, never shapes or values."""
     head = f"{type(tensor).__name__}/{getattr(tensor, 'dtype', None)}"
     if depth > 2:
         return head
@@ -399,7 +385,6 @@ def _tensor_signature(tensor: Any, depth: int = 0) -> str:
 
 
 def _weight_signature(module: Any, weight: Any) -> str:
-    """Scale dtype (fp32 hosted vs bf16 runtime) and W8A8 vs weight-only both land here."""
     parts = [type(module).__name__, _tensor_signature(weight)]
     group = getattr(module, "convrot_groupsize", None)
     if group is not None:
@@ -423,7 +408,7 @@ def _weight_signature(module: Any, weight: Any) -> str:
 
 
 def _stored_weight(module: Any) -> tuple[Any, bool]:
-    """The stored weight, never a ``weight`` property: native layers dequantize the whole matrix on each read."""
+    """Never reads a weight property: native layers dequantize the whole matrix on each read."""
     d = getattr(module, "__dict__", None) or {}
     for store in ("_parameters", "_buffers"):
         weight = (d.get(store) or {}).get("weight")
@@ -440,8 +425,8 @@ def _adapter_path(name: str) -> bool:
 
 
 def graph_variant(transformer: Any, *, skip_adapters: bool = False) -> dict[str, Any]:
-    """No weight hashing; stable across processes, distinct per quant variant; never raises."""
-    # skip_adapters: describe the base build (PEFT adapter modules ignored), for the learned-peak key.
+    """Must be stable across processes and distinct per quant variant; never raises."""
+    # skip_adapters ignores PEFT adapter modules, for the learned-peak key.
     variant: dict[str, Any] = {}
     try:
         import torch  # noqa: PLC0415
@@ -496,7 +481,6 @@ def model_fingerprint(
     shape_bucket: Any = None,
     reduction_filter: bool = False,
 ) -> dict[str, Any]:
-    """Model-graph key: the transformer class and its repeated blocks (what gets compiled)."""
     blocks = list(getattr(transformer, "_repeated_blocks", []) or [])
     if not blocks and transformer is not None:
         from .diffusion_regional_compile import verified_repeated_blocks
@@ -520,7 +504,7 @@ def model_fingerprint(
         },
         "shape_bucket": shape_bucket,
     }
-    # INT8 and INT8-ConvRot share "int8" but compile different graphs. Quantized layouts only: dense / GGUF keys hold.
+    # INT8 and INT8-ConvRot share "int8" but compile different graphs; dense and GGUF keys must not change.
     if str(quant) != "gguf" and transformer is not None:
         variant = graph_variant(transformer)
         if quant is not None or _has_quantized_layout(variant):
@@ -554,12 +538,7 @@ def cache_key(env_fp: dict[str, Any], model_fp: dict[str, Any]) -> str:
 
 @dataclasses.dataclass
 class CacheContext:
-    """Per-load cache state carried between ``begin`` and ``save``/``restore``.
-
-    ``shapes`` tracks the (width, height, batch) tuples whose STATIC-compile artifacts the
-    bundle covers (persisted in the manifest). A dynamic compile reuses one artifact; a
-    static compile produces NEW artifacts per shape, so the caller registers each shape
-    and clears ``saved`` on a new one so the next ``save`` rewrites the enriched set."""
+    """shapes holds the (width, height, batch) tuples whose static-compile artifacts the bundle covers."""
 
     key: str
     dir: Path
@@ -633,7 +612,7 @@ def begin(
         forwards = _module_forwards(transformer),
     )
 
-    # Same reason as restore(): the previous load's save reads the inductor dir that is about to be repointed.
+    # The previous load's save reads the inductor dir that is about to be repointed.
     drained = wait_for_saves()
     if not drained:
         _warn(
@@ -646,7 +625,6 @@ def begin(
     try:
         cdir.mkdir(parents = True, exist_ok = True)
         inductor_dir = str(cdir / "inductor")
-        # Startup applies the same test before pinning TORCHINDUCTOR_CACHE_DIR.
         if _toolchain_path_unparseable(inductor_dir):
             # Keeping the shared fallback would serialise it into every bundle; isolate per cdir.
             isolated = _parseable_cache_fallback("TORCHINDUCTOR_CACHE_DIR", inductor_dir)
@@ -699,13 +677,11 @@ def begin(
     if pair_present:
         ctx.hit = _try_load(ctx, logger)
     if not ctx.hit:
-        # An install that predates the relocation may still hold this key under the old root.
         ctx.hit = _load_from_legacy(ctx, logger)
     if not ctx.hit:
         _info(logger, f"compile-cache: no bundle for key {key} (will compile locally)")
     elif mode != "on":
-        # Loaded artifacts == on-disk artifacts, so nothing to save. A new static-compile shape
-        # re-dirties via register_shape; mode "on" keeps saving.
+        # Loaded artifacts match those on disk; register_shape re-dirties on a new static shape.
         ctx.saved = True
     # A hit never saves, so an over-budget cache would otherwise never shrink.
     if _save_enabled(mode):
@@ -720,7 +696,6 @@ def _load_from_legacy(ctx: CacheContext, logger: Any) -> bool:
         return False
     ldir = root / ctx.key
     manifest_path = ldir / _MANIFEST_NAME
-    # Manifest commits the live legacy bundle; a pre-content-addressing one names cache.bin.
     published = _read_manifest(manifest_path)
     if published is None:
         return False
@@ -729,15 +704,13 @@ def _load_from_legacy(ctx: CacheContext, logger: Any) -> bool:
         if not bundle.exists():
             return False
     except OSError:
-        # Same reason as legacy_cache_root: a pair we cannot even stat is a miss.
         return False
     if not _try_load(ctx, logger, bundle = bundle, manifest_path = manifest_path):
         return False
     if _save_enabled(ctx.mode):
         try:
             ctx.dir.mkdir(parents = True, exist_ok = True)
-            # Copied manifest names the migrated bundle, not ctx.bundle unless legacy predates
-            # content addressing; publish like begin(), naming the live bundle in the write root.
+            # The copied manifest names the migrated bundle, which may differ from ctx.bundle.
             migrated = _manifest_bundle(ctx.dir, published)
             _atomic_copy(bundle, migrated)
             # Bundle first: a manifest without one reads as a miss, not an unservable hit.
@@ -766,9 +739,7 @@ def register_shape(ctx: Optional[CacheContext], shape: Any, *, static: bool) -> 
 
 
 def mark_recompiled(ctx: Optional[CacheContext]) -> None:
-    """A render compiled new graphs for a shape the bundle already covers (automatic dynamic re-specialises on the
-    first new text length, keyed by nothing ``register_shape`` sees), so the bundle on disk lacks them: clear
-    ``saved`` so the next ``save`` rewrites it. Never raises."""
+    """Call when a render compiled new graphs for a covered shape, so the next save rewrites the bundle."""
     if ctx is None:
         return
     try:
@@ -786,7 +757,6 @@ def _try_load(
     bundle: Optional[Path] = None,
     manifest_path: Optional[Path] = None,
 ) -> bool:
-    """Validate and load a bundle pair, defaulting to the context's own (write-root) one."""
     bundle = bundle if bundle is not None else ctx.bundle
     manifest_path = manifest_path if manifest_path is not None else ctx.manifest_path
     try:
@@ -795,12 +765,10 @@ def _try_load(
         _warn(logger, f"compile-cache: unreadable manifest: {exc}")
         return False
 
-    # json.loads may return [] or null; a bad entry must be a miss.
     if not isinstance(manifest, dict):
         _warn(logger, "compile-cache: manifest is not an object; ignoring")
         return False
 
-    # Exact-match guard (defence in depth: torch also validates internally on load).
     if manifest.get("env") != ctx.env_fp or manifest.get("model") != ctx.model_fp:
         _warn(logger, "compile-cache: fingerprint mismatch; falling back to local compile")
         return False
@@ -811,7 +779,7 @@ def _try_load(
         _warn(logger, f"compile-cache: cannot read bundle: {exc}")
         return False
 
-    # Integrity check (corruption / truncation; not a security signature).
+    # Detects corruption; not a security signature.
     digest = hashlib.sha256(data).hexdigest()
     if manifest.get("sha256") and manifest["sha256"] != digest:
         _warn(logger, "compile-cache: bundle checksum mismatch; ignoring")
@@ -837,7 +805,7 @@ def _try_load(
 
 
 def _atomic_write(path: Path, data: bytes) -> None:
-    """Temp file in the same directory plus os.replace, so a killed save never exposes a partial file."""
+    """A same-directory temp file plus os.replace, so a killed save never exposes a partial file."""
     tmp: Optional[str] = None
     try:
         fd, tmp = tempfile.mkstemp(
@@ -858,7 +826,6 @@ def _atomic_write(path: Path, data: bytes) -> None:
 
 
 def _atomic_copy(src: Path, dst: Path) -> None:
-    """Copy via a same-directory temp file and os.replace, so a torn migrated manifest is never visible."""
     tmp: Optional[str] = None
     try:
         fd, tmp = tempfile.mkstemp(dir = str(dst.parent), prefix = f".{dst.name}.", suffix = _TEMP_SUFFIX)
@@ -888,7 +855,7 @@ def _collect_superseded(cdir: Path, logger: Any) -> list[str]:
             if not (
                 name == _BUNDLE_NAME
                 or (name.startswith(_BUNDLE_PREFIX) and name.endswith(_BUNDLE_SUFFIX))
-                # A killed save leaves a temp file (can be GB); the grace window never takes an in-flight write
+                # A killed save leaves a temp file; the grace window spares in-flight writes.
                 or (name.startswith(".") and name.endswith(_TEMP_SUFFIX))
             ):
                 continue
@@ -898,7 +865,6 @@ def _collect_superseded(cdir: Path, logger: Any) -> list[str]:
                 path.unlink()
                 removed.append(name)
             except OSError:
-                # Another process got there first, or it is busy on Windows. Next save tries again.
                 continue
     except Exception as exc:  # noqa: BLE001 - housekeeping must never fail a save
         _warn(logger, f"compile-cache: could not collect superseded bundles: {exc}")
@@ -918,7 +884,7 @@ def _isolation_off() -> bool:
 
 
 def _module_forwards(transformer: Any) -> frozenset:
-    """``forward`` codes of ``transformer``'s module classes; Dynamo shares compiled code per code object."""
+    """Dynamo shares compiled code per code object, so models are matched by forward code."""
     codes = set()
     try:
         modules = transformer.modules() if callable(getattr(transformer, "modules", None)) else ()
@@ -954,7 +920,7 @@ _RESUME_RE = re.compile(r"torch_dynamo_resume_in_(.+)_at_\d+")
 
 
 def _serves(code: Any, forwards: Any) -> bool:
-    """``code`` is one of ``forwards`` or a graph-break resume function of one (matched by name and file)."""
+    """Also matches graph-break resume functions of a forward, by name and file."""
     if code in forwards:
         return True
     name = code.co_name
@@ -967,7 +933,6 @@ def _serves(code: Any, forwards: Any) -> bool:
 
 
 def _still_compiled(collection: "_Collection") -> bool:
-    """Dynamo still holds an entry compiled during ``collection``."""
     try:
         from torch._dynamo.eval_frame import _debug_get_cache_entry_list  # noqa: PLC0415
         ids = {id(c) for c in collection.compiled}
@@ -982,7 +947,7 @@ def _still_compiled(collection: "_Collection") -> bool:
 
 @dataclasses.dataclass
 class _Collection:
-    """Artifacts torch collected between two resets, kept while Dynamo can still run what was compiled then."""
+    """Kept while Dynamo can still run what was compiled in it."""
 
     data: bytes
     codes: frozenset
@@ -996,13 +961,12 @@ _collections: list[_Collection] = []
 # the open collection: Dynamo's entries at its start, and the forwards it serves
 _collecting_since: Optional[dict[int, tuple[Any, tuple]]] = None
 _collecting_forwards: set = set()
-# past this the collector just keeps accumulating, as torch does
+# Past this the collector keeps accumulating, as torch does.
 _COLLECTIONS_MAX_BYTES = 2 << 30
 
 
 def _fresh_collector(logger: Any, forwards: frozenset = frozenset()) -> bool:
-    """Reset torch's artifact collector so this model's bundle holds its own artifacts. A Dynamo in-memory hit
-    records nothing, so the previous collection is kept for ``save`` to add back; skipped while another bundle is live."""
+    """A Dynamo in-memory hit records nothing, so the previous collection is kept for save to add back."""
     global _collecting_since
     with _collections_lock:
         _collecting_forwards.update(forwards)
@@ -1035,7 +999,7 @@ def _fresh_collector(logger: Any, forwards: frozenset = frozenset()) -> bool:
             return False
         with _collections_lock:
             since = _collecting_since if _collecting_since is not None else {}
-            # by identity: a reset then recompile keeps the count; ``since`` keeps the ids alive
+            # By identity: a reset then recompile keeps the count; since keeps the ids alive.
             new = {}
             for key, (code, compiled) in entries.items():
                 before = {id(c) for c in since.get(key, (None, ()))[1]}
@@ -1077,7 +1041,6 @@ def _fresh_collector(logger: Any, forwards: frozenset = frozenset()) -> bool:
 def _with_reused_collections(
     ctx: CacheContext, data: Optional[bytes], logger: Any
 ) -> Optional[bytes]:
-    """``data`` plus each kept collection ``ctx``'s model may run, merged; None when there is nothing."""
     with _collections_lock:
         reused = [
             c.data
@@ -1091,7 +1054,7 @@ def _with_reused_collections(
 
 
 def _merge_groups(bundles: list[bytes], logger: Any) -> Optional[bytes]:
-    """Serialized collections, oldest first, as one bundle."""
+    """Bundles must be ordered oldest first."""
     try:
         from torch.compiler._cache import (  # noqa: PLC0415
             CacheArtifactManager,
@@ -1116,8 +1079,7 @@ def _merge_groups(bundles: list[bytes], logger: Any) -> Optional[bytes]:
 
 
 def _one_group_per_type(data: bytes, logger: Any) -> bytes:
-    """One ``(type, artifacts)`` group per type: torch appends a group per save and loads them with ``dict(...)``,
-    so a re-saved bundle kept only the newest group of each type."""
+    """torch loads groups with dict(...), so a re-saved bundle would keep only the newest group of each type."""
     try:
         from torch.compiler._cache import (  # noqa: PLC0415
             CacheArtifactManager,
@@ -1126,14 +1088,11 @@ def _one_group_per_type(data: bytes, logger: Any) -> bytes:
         )
         from torch.utils._appending_byte_serializer import AppendingByteSerializer  # noqa: PLC0415
     except ImportError:
-        # torch 2.7 writes one flat artifact list and loads it without dict(), so there is nothing to merge
         return data
     try:
         CacheArtifactManager._ensure_cache_artifacts_registered()
         groups = AppendingByteSerializer.to_list(data, deserialize_fn = _deserialize_single_cache)
-        # Dedupe on (key, content) only: Inductor / AOT entries sharing a key are distinct guarded candidates
-        # (stored under a content hash), and a repeat moves to its latest position so a single-slot type
-        # (autotune) still applies its newest bytes last, as torch's in-order load would.
+        # Entries sharing a key can be distinct candidates; a repeat moves last so the newest autotune bytes win.
         merged: dict[str, dict] = {}
         for kind, artifacts in groups:
             bucket = merged.setdefault(kind, {})
@@ -1160,7 +1119,6 @@ def _one_group_per_type(data: bytes, logger: Any) -> bytes:
 
 
 def _write_bundle(ctx: CacheContext, logger: Any) -> bool:
-    """The save itself. Runs on the caller's thread (``save``) or the worker (``save_async``)."""
     if not _save_enabled(ctx.mode) or ctx.saved:
         return False
     # Snapshot before collecting: the request thread may add to the set.
@@ -1190,11 +1148,9 @@ def _write_bundle(ctx: CacheContext, logger: Any) -> bool:
             "created": time.time(),
             "bytes": len(data),
             "sha256": digest,
-            # Content-addressed bundle: the old pair stays whole until the manifest commits.
             "bundle": bundle.name,
             "env": ctx.env_fp,
             "model": ctx.model_fp,
-            # Static-compile shape coverage (register_shape); unused by dynamic compiles.
             "shapes": shapes,
         }
         # Bundle then manifest: the manifest is the single commit point.
@@ -1208,7 +1164,7 @@ def _write_bundle(ctx: CacheContext, logger: Any) -> bool:
         _collect_superseded(ctx.dir, logger)
         evict(logger = logger)
         with _dirty_lock:
-            # Per-slot layout codes for _flatten/_unflatten (leading int64 tensor): -1 None, -2 a bare tensor, n >= 0 a list of n tensors
+            # A shape registered during this save must keep the context dirty.
             if ctx.dirty_seq == seq:
                 ctx.saved = True
         _info(logger, f"compile-cache: saved bundle ({len(data)} bytes) for key {ctx.key}")
@@ -1219,20 +1175,17 @@ def _write_bundle(ctx: CacheContext, logger: Any) -> bool:
 
 
 def save(ctx: Optional[CacheContext], *, logger: Any = None) -> bool:
-    """Synchronous bundle write; no-op unless the context is dirty, since a bundle hit starts clean."""
     if ctx is None:
         return False
     return _write_bundle(ctx, logger)
 
 
-# Single daemon worker serialises all saves.
 _dirty_lock = threading.RLock()
 _worker_cv = threading.Condition(threading.Lock())
 _worker_thread: Optional[threading.Thread] = None
 _worker_queue: list[tuple[CacheContext, Any]] = []
 _worker_active: Optional[CacheContext] = None
 
-# ~150x the worst measured save (0.19 s / 71 MB on B200); longer looks wedged.
 _SAVE_JOIN_TIMEOUT = 30.0
 
 
@@ -1265,7 +1218,7 @@ def _start_worker_locked() -> None:
 
 
 def save_async(ctx: Optional[CacheContext], *, logger: Any = None) -> bool:
-    """Queue save on the worker; an in-flight save is re-queued since it cannot include later shapes."""
+    """An in-flight save is re-queued, since it may not include later shapes."""
     if ctx is None:
         return False
     note_use(ctx)
@@ -1287,7 +1240,6 @@ def save_async(ctx: Optional[CacheContext], *, logger: Any = None) -> bool:
 
 
 def wait_for_saves(timeout: float = _SAVE_JOIN_TIMEOUT) -> bool:
-    """Block until the worker is idle. True if it drained, False on timeout."""
     deadline = time.monotonic() + timeout
     with _worker_cv:
         while _worker_queue or _worker_active is not None:
@@ -1299,7 +1251,7 @@ def wait_for_saves(timeout: float = _SAVE_JOIN_TIMEOUT) -> bool:
 
 
 def restore(ctx: Optional[CacheContext], *, logger: Any = None) -> None:
-    """Restore ``TORCHINDUCTOR_CACHE_DIR`` to its pre-load value. Call on unload."""
+    """Call on unload."""
     if ctx is None:
         return
     _unregister_live(ctx.dir)
@@ -1340,7 +1292,7 @@ def _unregister_live(cdir: Path) -> None:
 
 
 def note_use(ctx: Optional[CacheContext]) -> None:
-    """Throttled touch keeping ``ctx``'s key out of other processes' eviction; call before a render too."""
+    """Keeps this key out of other processes' eviction; call before a render too."""
     if ctx is not None and time.time() - ctx.last_touch > _TOUCH_INTERVAL_SECONDS:
         _touch_last_used(ctx)
 
@@ -1402,7 +1354,7 @@ def _is_tombstone(path: Path) -> bool:
 
 
 def _remove_key_dir(path: Path) -> Optional[int]:
-    """Atomic rename then delete, so a concurrent open sees a clean miss. Returns bytes left, None if not taken."""
+    """Renames first so a concurrent open sees a clean miss; returns bytes left, or None if not taken."""
     tomb = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}{_TOMBSTONE_SUFFIX}")
     try:
         os.rename(path, tomb)
@@ -1433,7 +1385,7 @@ def evict(
     max_bytes: Optional[int] = None,
     logger: Any = None,
 ) -> list[str]:
-    """Delete LRU keys until the root fits its budget (a target: live and recent keys are spared). Never raises."""
+    """The budget is a target: live and recently used keys are spared."""
     removed: list[str] = []
     try:
         root = root if root is not None else cache_root()

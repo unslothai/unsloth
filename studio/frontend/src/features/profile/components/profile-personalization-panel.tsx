@@ -2,27 +2,31 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { publicAssetUrl } from "@/components/mascot-img";
-import { SegmentedPill } from "@/components/segmented-control";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
+  Dialog,
+  DialogContent,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
 import { getAuthToken } from "@/features/auth";
+import {
+  imeOwnsInputKeydown,
+  inputImeHandlers,
+  newInputImeState,
+} from "@/features/chat/utils/composer-preferences";
 import { cn } from "@/lib/utils";
 import { useT } from "@/i18n";
 import { toastError, toastSuccess } from "@/shared/toast";
-import { TrashIcon } from "@/lib/hugeicons-derived";
 import {
   Edit03Icon,
   ImageIcon,
-  Upload01Icon,
+  PlusSignIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { SLOTH_AVATARS } from "../sloth-avatars";
 import { loginDisplayName } from "../hooks/use-effective-profile";
 import { decodeJwtSubject } from "../utils/jwt-subject";
@@ -31,11 +35,15 @@ import {
   PROFILE_TEXT_MAX_LENGTH,
   useUserProfileStore,
 } from "../stores/user-profile-store";
+import { AvatarShapeToggle } from "./avatar-shape-toggle";
 import { UserAvatar } from "./user-avatar";
 
 const PROFILE_STORAGE_KEY = "unsloth_user_profile";
 const SLOTH_NAME = /^large\s+/i;
 const PNG_SUFFIX = /\.png$/i;
+const TILE =
+  "relative flex aspect-square items-center justify-center overflow-hidden rounded-[22%] bg-muted transition-colors hover:bg-nav-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+const SELECTED = "ring-2 ring-ring-strong ring-inset";
 
 function readPersistedProfile(): {
   displayName: string;
@@ -71,7 +79,6 @@ function readPersistedProfile(): {
 
 export function ProfilePersonalizationPanel() {
   const t = useT();
-  const pillId = useId();
   const displayName = useUserProfileStore((s) => s.displayName);
   const nickname = useUserProfileStore((s) => s.nickname);
   const avatarDataUrl = useUserProfileStore((s) => s.avatarDataUrl);
@@ -85,6 +92,16 @@ export function ProfilePersonalizationPanel() {
   const [draftName, setDraftName] = useState(displayName);
   const [draftNickname, setDraftNickname] = useState(nickname);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [editingName, setEditingName] = useState(false);
+  // Set by a cancel so the field's unmount blur doesn't save the discarded draft.
+  const nameEditCancelled = useRef(false);
+  const nameImeRef = useRef(newInputImeState());
+  const nameIme = inputImeHandlers(nameImeRef.current);
+  const cancelNameEdit = () => {
+    nameEditCancelled.current = true;
+    setDraftName(displayName);
+    setEditingName(false);
+  };
   const fileInputRef = useRef<HTMLInputElement>(null);
   const lastDisplayNameRef = useRef(displayName);
   const lastNicknameRef = useRef(nickname);
@@ -175,8 +192,7 @@ export function ProfilePersonalizationPanel() {
     }
   };
 
-  // The avatar store write re-renders widely, so mark the pick locally first and commit next frame.
-  // Boxed because null is a valid pick.
+  // Avatar store writes re-render widely, so mark the pick locally first and commit next frame.
   const [pendingAvatar, setPendingAvatar] = useState<{
     value: string | null;
   } | null>(null);
@@ -187,6 +203,9 @@ export function ProfilePersonalizationPanel() {
       setPendingAvatar(null);
     }
   }, [avatarDataUrl, pendingAvatar]);
+
+  const slothUrls = SLOTH_AVATARS.map((path) => publicAssetUrl(path));
+  const uploaded = shownAvatar !== null && !slothUrls.includes(shownAvatar) ? shownAvatar : null;
 
   const pickAvatarValue = (value: string | null) => {
     setImageError(null);
@@ -211,11 +230,15 @@ export function ProfilePersonalizationPanel() {
         <div className="relative shrink-0">
           <button
             type="button"
-            onClick={() => fileInputRef.current?.click()}
+            onClick={() => setPickerOpen(true)}
             aria-label={t("settings.profile.changePicture")}
             className={cn(
               "group relative grid overflow-hidden focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-              avatarShape === "rounded" ? "rounded-[22%]" : "rounded-full",
+              avatarShape === "rounded"
+                ? "rounded-[22%]"
+                : avatarShape === "none" && shownAvatar
+                  ? "rounded-none"
+                  : "rounded-full",
             )}
           >
             <UserAvatar
@@ -233,8 +256,8 @@ export function ProfilePersonalizationPanel() {
             </span>
           </button>
 
-          <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
-            <PopoverTrigger asChild={true}>
+          <Dialog open={pickerOpen} onOpenChange={setPickerOpen}>
+            <DialogTrigger asChild={true}>
               <button
                 type="button"
                 aria-label={t("settings.profile.pictureOptions")}
@@ -247,119 +270,142 @@ export function ProfilePersonalizationPanel() {
                   strokeWidth={2}
                 />
               </button>
-            </PopoverTrigger>
-            <PopoverContent
-              align="start"
-              sideOffset={10}
-              className="w-[calc(320px*var(--ui-space-scale,1))] gap-4 p-4"
+            </DialogTrigger>
+            <DialogContent
+              className="max-h-[85vh] w-[calc(460px*var(--ui-space-scale,1))] max-w-[calc(100vw-2rem)] gap-0 overflow-y-auto overscroll-contain rounded-[28px] p-7 pt-10 [--scroll-radius:28px] [scrollbar-width:none]! [&::-webkit-scrollbar]:w-0! [&::-webkit-scrollbar]:hidden"
+              data-profile-avatar-picker=""
+              // Radix takes Escape first; while renaming it must only cancel the edit.
+              onEscapeKeyDown={(e) => {
+                if (!editingName) return;
+                e.preventDefault();
+                // An IME's Escape dismisses its candidate list, not the rename.
+                if (e.isComposing || e.keyCode === 229) return;
+                cancelNameEdit();
+              }}
             >
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-ui-11 font-medium uppercase tracking-wide text-muted-foreground">
-                  {t("settings.profile.avatarShape")}
-                </span>
-                <div className="hub-tab-toggle flex h-8 shrink-0 items-center rounded-full">
-                  {(["circle", "rounded"] as const).map((shape) => (
-                    <button
-                      key={shape}
-                      type="button"
-                      onClick={() => setAvatarShape(shape)}
-                      aria-pressed={avatarShape === shape}
-                      className={cn(
-                        "relative inline-flex h-8 items-center justify-center rounded-full px-3.5 text-ui-13 font-medium transition-colors",
-                        avatarShape === shape
-                          ? "text-foreground"
-                          : "text-muted-foreground hover:text-foreground",
-                      )}
-                    >
-                      {avatarShape === shape && (
-                        <SegmentedPill group={`${pillId}-avatar-shape`} />
-                      )}
-                      {shape === "circle"
-                        ? t("settings.profile.avatarShapeCircle")
-                        : t("settings.profile.avatarShapeRounded")}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="w-fit gap-2 rounded-full text-sm"
-                >
-                  <HugeiconsIcon
-                    icon={Upload01Icon}
-                    className="size-4"
-                    strokeWidth={2}
+              <DialogTitle className="sr-only">
+                {t("settings.profile.pictureOptions")}
+              </DialogTitle>
+              <div className="flex flex-col items-center">
+                <UserAvatar
+                  name={previewName}
+                  imageUrl={shownAvatar}
+                  size="lg"
+                  className="size-24 text-[calc(2.4rem*var(--ui-font-scale,1))]"
+                />
+                {editingName ? (
+                  <input
+                    // biome-ignore lint/a11y/noAutofocus: the field opens because the user clicked the name.
+                    autoFocus={true}
+                    value={draftName}
+                    placeholder={loginName || "Unsloth"}
+                    maxLength={PROFILE_TEXT_MAX_LENGTH}
+                    aria-label={t("settings.profile.displayName")}
+                    onChange={(e) => setDraftName(e.target.value)}
+                    {...nameIme}
+                    onBlur={() => {
+                      nameIme.onBlur();
+                      if (nameEditCancelled.current) return;
+                      saveName();
+                      setEditingName(false);
+                    }}
+                    onKeyDown={(e) => {
+                      // Enter that confirms an IME candidate stays in the field.
+                      if (imeOwnsInputKeydown(e, nameImeRef.current)) return;
+                      if (e.key === "Enter") e.currentTarget.blur();
+                    }}
+                    className="mt-4 w-full border-0 bg-transparent p-0 text-center font-heading text-ui-30 font-semibold tracking-[-0.02em] caret-foreground shadow-none outline-none ring-0 placeholder:text-muted-foreground focus:outline-none focus-visible:ring-0"
                   />
-                  {t("settings.profile.uploadPhoto")}
-                </Button>
-                <Button
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      nameEditCancelled.current = false;
+                      setEditingName(true);
+                    }}
+                    title={t("settings.profile.displayName")}
+                    className="mt-4 max-w-full cursor-text truncate rounded-full px-3 font-heading text-ui-30 font-semibold tracking-[-0.02em] transition-colors hover:bg-nav-surface-hover"
+                  >
+                    {previewName}
+                  </button>
+                )}
+                <AvatarShapeToggle
+                  className="mt-4"
+                  label={t("settings.profile.avatarShape")}
+                  value={avatarShape}
+                  onChange={setAvatarShape}
+                  options={[
+                    { value: "none", label: t("settings.profile.avatarShapeNone") },
+                    { value: "circle", label: t("settings.profile.avatarShapeCircle") },
+                    { value: "rounded", label: t("settings.profile.avatarShapeRounded") },
+                  ]}
+                />
+              </div>
+              <div className="mt-8 grid grid-cols-5 gap-2.5">
+                <button
                   type="button"
-                  variant="ghost"
+                  onClick={() => fileInputRef.current?.click()}
+                  aria-label={t("settings.profile.uploadPhoto")}
+                  title={t("settings.profile.uploadPhoto")}
+                  className={cn(TILE, "text-muted-foreground")}
+                >
+                  <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.5} className="size-8" />
+                </button>
+                <button
+                  type="button"
                   onClick={() => pickAvatarValue(null)}
-                  disabled={shownAvatar === null}
+                  aria-pressed={shownAvatar === null}
                   aria-label={t("settings.profile.removePhoto")}
                   title={t("settings.profile.removePhoto")}
-                  className="size-9 shrink-0 rounded-full p-0 text-muted-foreground"
+                  className={cn(TILE, shownAvatar === null && SELECTED)}
                 >
-                  <HugeiconsIcon
-                    icon={TrashIcon}
-                    className="size-4"
-                    strokeWidth={2}
+                  <UserAvatar
+                    name={previewName}
+                    imageUrl={null}
+                    size="lg"
+                    shape="circle"
+                    className="size-[62%] text-[calc(1.25rem*var(--ui-font-scale,1))]"
                   />
-                </Button>
+                </button>
+                {uploaded ? (
+                  <button
+                    type="button"
+                    onClick={() => pickAvatarValue(uploaded)}
+                    aria-pressed={true}
+                    className={cn(TILE, SELECTED)}
+                  >
+                    <img src={uploaded} alt="" className="size-[78%] rounded-[18%] object-cover" />
+                  </button>
+                ) : null}
+                {SLOTH_AVATARS.map((path) => {
+                  const url = publicAssetUrl(path);
+                  const selected = shownAvatar === url;
+                  const label =
+                    path
+                      .split("/")
+                      .pop()
+                      ?.replace(PNG_SUFFIX, "")
+                      .replace(SLOTH_NAME, "")
+                      .trim() ?? "sloth";
+                  return (
+                    <button
+                      key={path}
+                      type="button"
+                      onClick={() => pickAvatarValue(url)}
+                      aria-pressed={selected}
+                      aria-label={label}
+                      title={label}
+                      className={cn(TILE, selected && SELECTED)}
+                    >
+                      <img src={url} alt="" loading="lazy" className="size-[82%] object-contain" />
+                    </button>
+                  );
+                })}
               </div>
-
-              <div className="flex flex-col gap-2">
-                <span className="text-ui-11 font-medium uppercase tracking-wide text-muted-foreground">
-                  {t("settings.profile.chooseSloth")}
-                </span>
-                <div className="grid grid-cols-7 gap-2 max-[400px]:grid-cols-6">
-                  {SLOTH_AVATARS.map((path) => {
-                    const url = publicAssetUrl(path);
-                    const selected = shownAvatar === url;
-                    const label =
-                      path
-                        .split("/")
-                        .pop()
-                        ?.replace(PNG_SUFFIX, "")
-                        .replace(SLOTH_NAME, "")
-                        .trim() ?? "sloth";
-                    return (
-                      <button
-                        key={path}
-                        type="button"
-                        onClick={() => pickAvatarValue(url)}
-                        aria-pressed={selected}
-                        aria-label={label}
-                        title={label}
-                        className={cn(
-                          // No transition: animating the ring makes the old selection border linger.
-                          "relative aspect-square overflow-hidden rounded-full bg-muted ring-1 ring-border hover:ring-ring focus-visible:outline-none focus-visible:ring-ring",
-                          selected &&
-                            "ring-2 ring-ring-strong hover:ring-ring-strong",
-                        )}
-                      >
-                        <img
-                          src={url}
-                          alt=""
-                          loading="lazy"
-                          className="size-full object-cover"
-                        />
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </PopoverContent>
-          </Popover>
+            </DialogContent>
+          </Dialog>
         </div>
 
-        {/* Name fields sit beside the picture. These are not SettingsRows, so
-            data-settings-label is set by hand for settings search. */}
         <div className="flex min-w-0 flex-1 flex-col gap-3">
           <div
             data-settings-label={t("settings.profile.displayName")}

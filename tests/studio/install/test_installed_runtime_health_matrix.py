@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A tree the health probe calls broken must never be one _existing_install_runs keeps."""
-
 import importlib.util
 import json
 import os
@@ -88,7 +86,7 @@ _SHARED_PAYLOAD = {
         "libggml-base.so",
         "libggml-cpu.so",
         "libmtmd.so",
-        # Loaded by DT_NEEDED; required_runtime_files drops them for shapes that do not owe them.
+        # Loaded by DT_NEEDED; required_runtime_files drops them where not owed.
         "libllama-server-impl.so",
         "libllama-quantize-impl.so",
     ],
@@ -128,7 +126,7 @@ _PUBLISHED_PAYLOAD = {
 }
 _CUDART_TRIO = ("cudart64_13.dll", "cublas64_13.dll", "cublasLt64_13.dll")
 
-# llama.cpp#23462 split entry code out between b9279 and b9283; older Windows archives lack the impl dll.
+# llama.cpp#23462 split out the impl dll by b9283; older Windows archives lack it.
 _IMPL_SPLIT_BUILD = 9283
 
 
@@ -143,8 +141,6 @@ def _runtime_dir(install_dir: Path, host: HostInfo) -> Path:
         else install_dir / "build" / "bin"
     )
 
-
-# Shipped marker shapes, oldest first, trimmed to the keys the health path reads.
 
 S1 = {
     "requested_tag": "b6099",
@@ -188,7 +184,6 @@ S10 = {**S9, "gfx_target": None, "mapped_targets": []}
 S11 = {**S10, "supported_sms": ["80", "86", "89", "90"]}
 S12 = {**S11, "runtime_asset": None}
 
-# From a real install_llama_prebuilt.py run; past the impl split, so it owes llama-server-impl.dll.
 S12_REAL = {
     "requested_tag": "latest",
     "tag": "b10698",
@@ -244,7 +239,7 @@ _ASSET_TOKEN = {
 
 
 def shape_with_backend(shape: dict, backend: str) -> dict:
-    """Old shapes get no backend key, since no real install recorded one; only the asset name changes."""
+    """Old shapes get no backend key, since no real install recorded one."""
     marker = {**shape, "asset": _ASSET_TOKEN[backend]}
     if "backend" in shape:
         marker["backend"] = backend
@@ -252,7 +247,6 @@ def shape_with_backend(shape: dict, backend: str) -> dict:
 
 
 def required_runtime_files(platform: str, backend: str, marker: dict) -> list[str]:
-    """Files a shape owes, stated apart from module tables; a backend not built there adds none."""
     source = marker.get("source")
     files = list(_SHARED_PAYLOAD[platform])
     if platform == "windows" and source not in {"published", "upstream"}:
@@ -264,7 +258,7 @@ def required_runtime_files(platform: str, backend: str, marker: dict) -> list[st
             files.remove("llama-server-impl.dll")
             files.remove("llama-quantize-impl.dll")
         files.append("llama-server.exe")
-    # Published/upstream Linux bundles owe both impl .so; source builds and pre-split archives ship neither.
+    # Only published/upstream Linux bundles from the split build on owe both impl .so.
     if platform == "linux":
         build = ILP._release_build_number(marker.get("tag"))
         owed = source in {"published", "upstream"} and (build is None or build >= _IMPL_SPLIT_BUILD)
@@ -294,7 +288,6 @@ def build_tree(
     binaries: bool = True,
     runtime_dir: bool = True,
 ) -> Path:
-    """Writes a complete tree for both probe and keep decision; marker None writes none, str verbatim."""
     platform = _platform_of(host)
     ext = ".exe" if host.is_windows else ""
     runtime = _runtime_dir(root, host)
@@ -345,8 +338,6 @@ CELL_IDS = [cell[0] for cell in CELLS]
 def test_a_complete_install_of_every_shipped_shape_is_healthy_everywhere(
     tmp_path, cell, host, backend, shape
 ):
-    """The backwards-compatibility half: a wrong ``(False, ...)`` on any shape sends every user
-    carrying it into a repair on next launch."""
     marker = shape_with_backend(shape, backend)
     root = build_tree(tmp_path / "llama.cpp", host = host, marker = marker, backend = backend)
     assert ILP.installed_runtime_health(root, host = host) == (True, ""), cell
@@ -354,8 +345,6 @@ def test_a_complete_install_of_every_shipped_shape_is_healthy_everywhere(
 
 @pytest.mark.parametrize(("cell", "host", "backend", "shape"), CELLS, ids = CELL_IDS)
 def test_removing_any_single_required_file_is_reported_broken(tmp_path, cell, host, backend, shape):
-    """One file at a time, the shape quarantine leaves: the tree is otherwise whole, so a
-    check that only looks at the directory or the marker would pass it."""
     marker = shape_with_backend(shape, backend)
     platform = _platform_of(host)
     ext = ".exe" if host.is_windows else ""
@@ -381,7 +370,7 @@ def test_removing_any_single_required_file_is_reported_broken(tmp_path, cell, ho
 
 @pytest.mark.parametrize(("cell", "host", "backend", "shape"), CELLS, ids = CELL_IDS)
 def test_a_broken_tree_is_never_one_the_repair_would_keep(tmp_path, cell, host, backend, shape):
-    """A tree the probe rejects must never be kept by _existing_install_runs, or repair loops forever."""
+    """A rejected tree must never be kept by _existing_install_runs, or repair loops."""
     marker = shape_with_backend(shape, backend)
     platform = _platform_of(host)
     ext = ".exe" if host.is_windows else ""
@@ -403,7 +392,6 @@ def test_a_broken_tree_is_never_one_the_repair_would_keep(tmp_path, cell, host, 
             (_runtime_dir(root, host) / str(victim)).unlink()
         verdict = ILP.installed_runtime_health(root, host = host)
         if label == "healthy":
-            # The positive control, without which the implication below holds for free.
             assert verdict == (True, ""), cell
             assert ILP._existing_install_runs(root, host) is True, cell
             continue
@@ -419,8 +407,6 @@ def test_a_broken_tree_is_never_one_the_repair_would_keep(tmp_path, cell, host, 
 def test_the_structural_damage_cases_are_broken_and_never_kept(
     tmp_path, cell, host, backend, shape
 ):
-    """The three ways a tree loses more than a file, on every cell: the runtime directory is
-    gone, the marker is gone, the marker is unreadable."""
     marker = shape_with_backend(shape, backend)
 
     without_dir = build_tree(
@@ -445,7 +431,7 @@ def test_the_structural_damage_cases_are_broken_and_never_kept(
     )
     assert ILP.installed_runtime_health(without_marker, host = host) is None, cell
 
-    # An unreadable marker is graded on its tree; a complete tree stays healthy so repair cannot loop.
+    # An unreadable marker is graded on its tree, so repair cannot loop.
     corrupt = build_tree(
         tmp_path / "corrupt-marker",
         host = host,
@@ -470,9 +456,6 @@ def test_the_structural_damage_cases_are_broken_and_never_kept(
 
 
 def test_removing_a_file_this_install_kind_does_not_owe_stays_healthy(tmp_path):
-    """Over-strictness is the loop direction, so the deliberately-not-required files are
-    asserted too: the diffusion visual server outside a published Vulkan install, and
-    llama-server-impl.dll on a Windows archive built before the upstream impl split."""
     cuda = shape_with_backend(S12, "cuda")
     root = build_tree(tmp_path / "cuda", host = LINUX, marker = cuda, backend = "cuda")
     (_runtime_dir(root, LINUX) / "llama-diffusion-gemma-visual-server").unlink()
@@ -495,7 +478,6 @@ def test_removing_a_file_this_install_kind_does_not_owe_stays_healthy(tmp_path):
 
 
 def test_the_split_dylibs_are_owed_on_a_post_split_macos_bundle(tmp_path):
-    """Post-split macOS bundles owe the -impl dylibs: without them dyld cannot start llama-server."""
     post = build_tree(
         tmp_path / "post",
         host = MACOS_ARM64,
@@ -513,13 +495,11 @@ def test_the_split_dylibs_are_owed_on_a_post_split_macos_bundle(tmp_path):
     pre = build_tree(
         tmp_path / "pre",
         host = MACOS_ARM64,
-        marker = shape_with_backend(S1, "metal"),  # upstream b6099, before build 9283
+        marker = shape_with_backend(S1, "metal"),
         backend = "metal",
     )
     assert ILP.installed_runtime_health(pre, host = MACOS_ARM64) == (True, "")
 
-
-# platform_only_host() probes no hardware, so the verdict must not move with the GPU.
 
 GPU_HOSTS = [
     ("no-gpu", {}),
@@ -538,8 +518,6 @@ GPU_HOSTS = [
     ids = [h[0] for h in HOSTS],
 )
 def test_the_verdict_does_not_move_with_the_detected_gpu(tmp_path, host_id, host, backend):
-    """Same tree, six hardware stories, one verdict. Asserted healthy and gutted, so a check
-    that silently relaxed on, say, an Intel host is caught."""
     marker = shape_with_backend(S12, backend)
     healthy = build_tree(tmp_path / "healthy", host = host, marker = marker, backend = backend)
     gutted = build_tree(tmp_path / "gutted", host = host, marker = marker, backend = backend)
@@ -555,9 +533,6 @@ def test_the_verdict_does_not_move_with_the_detected_gpu(tmp_path, host_id, host
     assert gutted_verdicts == {
         (False, "llama_runtime_payload_incomplete")
     }, f"{host_id}-{backend}: {gutted_verdicts}"
-
-
-# Payload groups name libraries only, so check both entrypoint binaries too.
 
 
 @pytest.mark.parametrize(
@@ -581,15 +556,13 @@ def test_a_missing_entrypoint_is_caught_with_a_complete_library_payload(
     ok, reason = ILP.installed_runtime_health(root, host = host)
     assert ok is False
     if host.is_windows and "server" in missing:
-        # llama-server.exe is itself in the Windows shared payload, so the payload check
-        # answers first.
+        # llama-server.exe is in the Windows shared payload, so the payload check answers first.
         assert reason == "llama_runtime_payload_incomplete"
     else:
         assert reason == "llama_runtime_binaries_missing"
 
 
 def test_an_install_dir_reached_through_a_symlink_is_judged_the_same(tmp_path):
-    """Installs move, and a symlink at the old path is how users keep the launcher working."""
     real = build_tree(tmp_path / "real", host = LINUX, marker = S12, backend = "cuda")
     link = tmp_path / "link"
     link.symlink_to(real, target_is_directory = True)
@@ -597,8 +570,6 @@ def test_an_install_dir_reached_through_a_symlink_is_judged_the_same(tmp_path):
 
 
 def test_a_runtime_path_that_is_a_file_is_broken_not_an_exception(tmp_path):
-    """A truncated extract can leave build/bin as a regular file, and globbing a
-    non-directory must not raise on the launch path."""
     root = tmp_path / "llama.cpp"
     (root / "build").mkdir(parents = True)
     (root / "build" / "bin").write_text("not a directory", encoding = "utf-8")
@@ -610,8 +581,6 @@ def test_a_runtime_path_that_is_a_file_is_broken_not_an_exception(tmp_path):
 @pytest.mark.skipif(WINDOWS_HOST, reason = "chmod cannot clear read permission on Windows")
 @pytest.mark.skipif(ROOT_USER, reason = "root reads a 000 file regardless of its mode")
 def test_a_marker_the_process_cannot_read_is_graded_on_its_tree(tmp_path):
-    """Permission denied is one more way a marker stops parsing, so it lands in the same arm as
-    a truncated one: the tree is real and is graded rather than called not installed."""
     root = build_tree(tmp_path / "llama.cpp", host = LINUX, marker = S12, backend = "cuda")
     marker_path = root / "UNSLOTH_PREBUILT_INFO.json"
     os.chmod(marker_path, 0o000)
@@ -640,9 +609,6 @@ def test_a_marker_the_process_cannot_read_is_graded_on_its_tree(tmp_path):
     ],
 )
 def test_a_marker_that_is_not_an_object_never_raises_and_never_loops(tmp_path, body):
-    """Valid JSON that is not an object and invalid JSON both read as "no marker" through
-    load_prebuilt_metadata. The empty object is a marker, and it names no backend, so it owes
-    the payload every install kind on the platform shares."""
     root = build_tree(tmp_path / "llama.cpp", host = LINUX, marker = body, backend = "cuda")
     verdict = ILP.installed_runtime_health(root, host = LINUX)
     assert verdict in (None, (True, ""))
@@ -651,8 +617,6 @@ def test_a_marker_that_is_not_an_object_never_raises_and_never_loops(tmp_path, b
 
 
 def test_a_tree_full_of_unrelated_files_is_still_answered_fast(tmp_path):
-    """On the launch path, so timed as well as checked: the payload check globs the runtime
-    directory once per group, and a user's also holds every model shard they dropped in it."""
     root = build_tree(tmp_path / "llama.cpp", host = LINUX, marker = S12, backend = "cuda")
     runtime = _runtime_dir(root, LINUX)
     for index in range(2000):
@@ -671,8 +635,6 @@ def test_a_tree_full_of_unrelated_files_is_still_answered_fast(tmp_path):
     ids = ["spaces", "unicode-latin", "unicode-cjk", "trailing-dot"],
 )
 def test_an_awkward_install_path_is_judged_normally(tmp_path, name):
-    """Default install roots sit under the user's home, so a path handled as anything other
-    than a Path would fail at launch for those users only."""
     root = build_tree(tmp_path / name / "llama.cpp", host = LINUX, marker = S12, backend = "cuda")
     assert ILP.installed_runtime_health(root, host = LINUX) == (True, "")
     (_runtime_dir(root, LINUX) / "libggml.so").unlink()
@@ -683,8 +645,6 @@ def test_an_awkward_install_path_is_judged_normally(tmp_path, name):
 
 
 def test_a_very_deep_install_path_is_judged_normally(tmp_path):
-    """A deep root is the cheapest way to keep paths off string arithmetic; on Windows it is
-    also where a non-extended path stops resolving."""
     deep = tmp_path
     for index in range(40):
         deep = deep / f"level{index}"
@@ -693,8 +653,6 @@ def test_a_very_deep_install_path_is_judged_normally(tmp_path):
 
 
 def test_the_probe_never_executes_anything_it_finds(tmp_path, monkeypatch):
-    """Preflight runs every launch, so it only looks and never executes what it finds (setup scripts
-    own the exec probes); it is at most as strict as the keep path."""
     root = build_tree(tmp_path / "llama.cpp", host = LINUX, marker = S12, backend = "cuda")
 
     def refuse(*args, **kwargs):

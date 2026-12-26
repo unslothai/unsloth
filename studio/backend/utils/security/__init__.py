@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""trust_remote_code boundary: trusted_org gates auto-enable; remote_code_scan lists what would run;
-explicit consent required before retrying with it enabled; detection reads raw config."""
-
 from utils.security.consent import (  # noqa: F401
     RemoteCodeDecision,
     evaluate_remote_code_consent,
@@ -63,7 +60,7 @@ def preflight_remote_code_consent(
     trusted_org = None,
     subject = None,
 ) -> "RemoteCodeDecision":
-    """Consent preflight for the dialog; defaults trust_remote_code to True so the scan runs."""
+    """Defaults trust_remote_code to True so the scan runs."""
     return evaluate_remote_code_consent(
         model_name,
         hf_token,
@@ -95,6 +92,6 @@ def preflight_remote_code_consent_for_targets(
 
 
 def should_block_remote_code(result: "ScanResult") -> bool:
-    """Advisory: recommend blocking CRITICAL or HIGH findings; callers still need consent."""
+    """Advisory only; callers still need consent."""
     sev = result.max_severity
     return sev in (CRITICAL, HIGH)

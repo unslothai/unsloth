@@ -46,16 +46,23 @@ test("Chat defaults holds the minor composer rows, Share drafts and Plain text c
   assert.doesNotMatch(defaults, /isOwner/, "the owner limits sit in Replies");
 });
 
-test("Composer keeps behavior and formatting; Customization holds layout and the picker's icon style", () => {
+test("Composer keeps behavior and formatting; Appearance holds layout, then the model picker's size and icon style", () => {
   const settings = section("composerSettings.title");
   assert.match(settings, /<ComposerSettings embedded=\{true\} \/>/);
   assert.deepEqual(labels(settings), ["settings.chat.autoScroll"]);
   assert.match(settings, /<GenerationStatsUpdatesRow \/>\s*$/, "scrolling and reply stats sit in Composer");
-  assert.deepEqual(labels(section("settings.chat.groups.customization.title")), [
+  assert.ok(!tab.includes("settings.chat.groups.customization.title"), "layout rows live in Appearance");
+  const appearance = readSrc("features/settings/tabs/appearance-tab.tsx");
+  const composerStart = appearance.indexOf('<SettingsSection title={t("settings.appearance.composer.title")}>');
+  assert.ok(composerStart !== -1 && composerStart < appearance.indexOf('<SettingsSection title={t("settings.appearance.code.title")}>'), "Composer sits just above Code");
+  assert.deepEqual(labels(appearance.slice(composerStart, appearance.indexOf("</SettingsSection>", composerStart))), [
     "settings.appearance.custom.chatWidth.label",
     "settings.chat.composerPosition",
-    "settings.chat.modelSelection.pickerMonochromeIcons",
   ]);
+  assert.match(
+    appearance.slice(composerStart),
+    /^<SettingsSection[^]*?<\/SettingsSection>\s*<ModelPickerSizeSection \/>\s*<SettingsSection title=\{t\("settings\.appearance\.code\.title"\)\}>/,
+  );
   assert.deepEqual(composerLabels(composerBody("ComposerSettings")), [
     "composerSettings.sendShortcut",
     "composerSettings.followUp",
@@ -94,8 +101,10 @@ test("Conversations keeps per-chat setup and compaction", () => {
       "settings.chat.rememberParamsPerModel",
       "settings.chat.currentDate.label",
       "settings.chat.projectAttachments",
+      "settings.chat.temporaryByDefault",
       "settings.general.autoTitleNewChats",
       "settings.chat.autoCompact",
+      "settings.chat.autoCompactAt",
     ],
   );
 });
@@ -119,6 +128,7 @@ test("Thinking and tools groups the visibility rows out of Display", () => {
       "settings.chat.thinking.visibility",
       "settings.chat.tools.visibility",
       "settings.chat.tools.foldIntoThinking",
+      "settings.chat.tools.followUpQuestions",
       "settings.chat.webSearch.images",
     ],
   );
@@ -160,53 +170,46 @@ test("sections run composer, defaults, conversations, replies, thinking and tool
   }
 });
 
-test("section-level resets use the Appearance reset: an outline small button, greyed out with nothing to undo", () => {
+test("page and section resets sit beside their title and only appear once something changed", () => {
+  const button = readSrc("features/settings/components/settings-reset-button.tsx");
+  assert.match(button, /if \(pristine\) return null;/);
+  assert.match(button, /<Button\s+type="button"\s+variant="outline"/);
+
+  const header = (source: string) =>
+    source.slice(source.indexOf("<header"), source.indexOf("</header>"));
+  const appearanceTab = readSrc("features/settings/tabs/appearance-tab.tsx");
+  assert.match(header(appearanceTab), /<ResetCustomizationButton \/>/);
   const appearance = readSrc(
     "features/settings/components/appearance-custom-controls.tsx",
   );
-  const resetAll = appearance.slice(
-    appearance.indexOf("export function ResetCustomizationButton"),
-  );
   assert.match(
-    resetAll,
-    /variant="outline"\s+size="sm"\s+disabled=\{pristine\}/,
+    appearance.slice(appearance.indexOf("export function ResetCustomizationButton")),
+    /<SettingsResetButton\s+pristine=\{pristine\}/,
   );
-
-  const menu = tab.slice(tab.indexOf('{t("settings.chat.groups.menu.title")}'));
+  const characters = readSrc("features/settings/tabs/characters-tab.tsx");
   assert.match(
-    menu,
-    /<Button\s+type="button"\s+variant="outline"\s+size="sm"\s+disabled=\{plusMenuPristine\}\s+onClick=\{resetPlusMenu\}\s*>\s*\{t\("settings\.chat\.menu\.reset"\)\}/,
+    header(characters),
+    /<SettingsResetButton\s+pristine=\{pristine\}\s+label=\{t\("settings\.characters\.reset"\)\}/,
   );
-  assert.match(tab, /plusMenuAtDefaults\(state\.pins, state\.order\)/);
-
-  const shortcuts = readSrc(
-    "features/settings/tabs/keyboard-shortcuts-tab.tsx",
-  );
-  // Appearance's footer: a full-width rule above, the button on the right, after the last section.
-  const RULED_FOOTER =
-    /className="(?:mt-auto )?flex justify-end border-t border-border\/60 pt-4">\s+<(?:Button|ResetCustomizationButton)\b/;
+  const shortcuts = readSrc("features/settings/tabs/keyboard-shortcuts-tab.tsx");
   assert.match(
-    readSrc("features/settings/tabs/appearance-tab.tsx"),
-    RULED_FOOTER,
-  );
-  assert.match(tab, RULED_FOOTER);
-  assert.match(shortcuts, RULED_FOOTER);
-  assert.ok(
-    tab.lastIndexOf("</SettingsSection>") <
-      tab.indexOf('t("settings.chat.menu.reset")'),
-    "the Chat menu reset sits below the last section, like Appearance's",
-  );
-  const footer = shortcuts.slice(
-    shortcuts.lastIndexOf(
-      "<Button",
-      shortcuts.indexOf('t("settings.keyboardShortcuts.resetAll")'),
-    ),
-  );
-  assert.match(
-    footer,
-    /^<Button\s+type="button"\s+variant="outline"\s+size="sm"\s+disabled=/,
+    header(shortcuts),
+    /<SettingsResetButton\s+pristine=\{pristine\}\s+label=\{t\("settings\.keyboardShortcuts\.resetAll"\)\}/,
   );
   assert.doesNotMatch(shortcuts, /variant="dark"/);
+
+  // The Chat menu reset only resets that section, so it sits beside the section's heading.
+  const menu = tab.slice(tab.indexOf('title={t("settings.chat.groups.menu.title")}'));
+  assert.match(
+    menu,
+    /^title=\{t\("settings\.chat\.groups\.menu\.title"\)\}\s+description=\{t\("settings\.chat\.menu\.description"\)\}\s+actionAlign="center"\s+action=\{\s*<SettingsResetButton\s+size="sm"\s+pristine=\{plusMenuPristine\}/,
+  );
+  assert.match(tab, /plusMenuAtDefaults\(state\.pins, state\.order, state\)/);
+
+  // No page keeps the old ruled footer.
+  for (const source of [appearanceTab, tab, shortcuts, characters]) {
+    assert.doesNotMatch(source, /flex justify-end border-t border-border\/60 pt-4/);
+  }
 
   for (const [file, key] of [
     ["features/settings/tabs/browser-tab.tsx", "browser.downloadLocationReset"],
@@ -228,4 +231,12 @@ test("the draft preview switch reads as the preview it turns on, over the stored
   const rows = composerBody("ComposerFormatRows");
   assert.match(rows, /checked=\{!prefs\.plainTextComposer\}/);
   assert.match(rows, /onCheckedChange=\{\(on\) => prefs\.setPlainTextComposer\(!on\)\}/);
+});
+
+test("managed accounts can restore the GPU memory tip without access to System", () => {
+  assert.match(
+    section("settings.chat.modelSelection.title"),
+    /\{!isOwner \? <IgpuCarveoutTipRow \/> : null\}/,
+  );
+  assert.match(readSrc("features/settings/tabs/resources-tab.tsx"), /<IgpuCarveoutTipRow \/>/);
 });

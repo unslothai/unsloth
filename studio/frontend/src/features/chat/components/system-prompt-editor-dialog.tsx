@@ -18,31 +18,32 @@ import { cn } from "@/lib/utils";
 import { BracesIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useId, useRef, useState } from "react";
+import { getPromptVariablesError } from "../utils/prompt-variables";
 
 const PROMPT_VARIABLE_PATTERN = /{{\s*[a-zA-Z_$][a-zA-Z0-9_$.-]*\s*}}/;
-
-function getPromptVariablesError(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    return null;
-  }
-  try {
-    const parsed = JSON.parse(trimmed) as unknown;
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return null;
-    }
-  } catch {
-    return 'Use valid JSON, for example { "env": "staging" }.';
-  }
-  return "Variables must be a JSON object.";
-}
 
 export type SystemPromptEditorValue = {
   systemPrompt: string;
   systemVariables: string;
 };
 
-export type SystemPromptEditorDraft = SystemPromptEditorValue & { clearDefault?: boolean };
+export type SystemPromptEditorDraft = Partial<SystemPromptEditorValue> & {
+  clearDefault?: boolean;
+  over?: SystemPromptEditorValue;
+};
+
+function draftOver(
+  draft: SystemPromptEditorDraft | null | undefined,
+  saved: SystemPromptEditorValue,
+): SystemPromptEditorDraft | null | undefined {
+  const over = draft?.over;
+  if (!over) return draft;
+  return {
+    clearDefault: draft.clearDefault,
+    systemPrompt: over.systemPrompt === saved.systemPrompt ? draft.systemPrompt : undefined,
+    systemVariables: over.systemVariables === saved.systemVariables ? draft.systemVariables : undefined,
+  };
+}
 
 type SystemPromptEditorDialogProps = SystemPromptEditorValue & {
   open: boolean;
@@ -51,9 +52,9 @@ type SystemPromptEditorDialogProps = SystemPromptEditorValue & {
   clearLabel?: string;
   canClearDefault?: boolean;
   saveDisabled?: boolean;
-  /** An unsaved edit held by the caller, so it survives the body remounting. */
   draft?: SystemPromptEditorDraft | null;
-  onDraftChange?: (draft: SystemPromptEditorDraft) => void;
+  onDraftChange?: (draft: SystemPromptEditorDraft | null) => void;
+  onDiscard?: () => void;
   title: string;
   description: string;
   helperText: string;
@@ -63,8 +64,10 @@ export function SystemPromptEditorDialog({
   open,
   onOpenChange,
   onSave,
+  onDiscard,
   ...bodyProps
 }: SystemPromptEditorDialogProps) {
+  const { onDraftChange } = bodyProps;
   const [saving, setSaving] = useState(false);
   const openSession = useRef(0);
   useEffect(() => {
@@ -78,6 +81,7 @@ export function SystemPromptEditorDialog({
     setSaving(true);
     try {
       await onSave(value, clearDefault);
+      onDraftChange?.(null);
       if (openSession.current === session) onOpenChange(false);
     } catch (error) {
       toast.error("Couldn’t save the system prompt", {
@@ -90,12 +94,15 @@ export function SystemPromptEditorDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="corner-squircle dialog-soft-surface sm:max-w-3xl">
-        {/* Content remounts on every open, so the drafts start from the saved value. */}
         <SystemPromptEditorBody
           {...bodyProps}
           saving={saving}
           onSave={save}
-          onClose={() => onOpenChange(false)}
+          onCancel={() => {
+            if (onDiscard) onDiscard();
+            else onDraftChange?.(null);
+            onOpenChange(false);
+          }}
         />
       </DialogContent>
     </Dialog>
@@ -110,16 +117,17 @@ function SystemPromptEditorBody({
   canClearDefault,
   saveDisabled,
   saving,
-  draft,
+  draft: heldDraft,
   onDraftChange,
-  onClose,
+  onCancel,
   title,
   description,
   helperText,
-}: Omit<SystemPromptEditorDialogProps, "open" | "onOpenChange"> & {
-  onClose: () => void;
+}: Omit<SystemPromptEditorDialogProps, "open" | "onOpenChange" | "onDiscard"> & {
+  onCancel: () => void;
   saving: boolean;
 }) {
+  const [draft] = useState(() => draftOver(heldDraft, { systemPrompt, systemVariables }));
   const [promptDraft, setPromptState] = useState(
     draft?.systemPrompt ?? systemPrompt,
   );
@@ -130,14 +138,23 @@ function SystemPromptEditorBody({
   const [clearDefault, setClearDefault] = useState(draft?.clearDefault);
   // Clear includes an inherited default. An ordinary edit stays in the chat unless opted in.
   const includeNewChats = Boolean(canClearDefault && (clearDefault ?? Boolean(promptDraft)));
+  // What the window opened on: an untouched field must not be kept when the saved one changes behind it.
+  const [opened] = useState({ systemPrompt, systemVariables });
+  const keepDraft = (prompt: string, variables: string, includeDefault = clearDefault) =>
+    onDraftChange?.({
+      systemPrompt: prompt === opened.systemPrompt ? undefined : prompt,
+      systemVariables: variables === opened.systemVariables ? undefined : variables,
+      clearDefault: includeDefault,
+      over: opened,
+    });
   const setPromptDraft = (value: string, includeDefault = clearDefault) => {
     setClearDefault(includeDefault);
     setPromptState(value);
-    onDraftChange?.({ systemPrompt: value, systemVariables: variablesDraft, clearDefault: includeDefault });
+    keepDraft(value, variablesDraft, includeDefault);
   };
   const setVariablesDraft = (value: string) => {
     setVariablesState(value);
-    onDraftChange?.({ systemPrompt: promptDraft, systemVariables: value, clearDefault });
+    keepDraft(promptDraft, value);
   };
   const [variablesOpen, setVariablesOpen] = useState(
     () =>
@@ -252,8 +269,7 @@ function SystemPromptEditorBody({
             )}
           </div>
         ) : null}
-        {/* Squircle on the wrapper: Chrome leaves a scroll area's own
-            corners square. */}
+        {/* Squircle on the wrapper: Chrome leaves a scroll area's own corners square. */}
         <div className="corner-squircle overflow-hidden rounded-xl border border-border transition-colors focus-within:border-ring dark:border-transparent dark:focus-within:border-transparent">
           <Textarea
             value={promptDraft}
@@ -295,7 +311,7 @@ function SystemPromptEditorBody({
           )}
         </div>
         <div className="ml-auto flex gap-2">
-          <Button type="button" variant="ghost" onClick={onClose}>
+          <Button type="button" variant="ghost" onClick={onCancel}>
             Cancel
           </Button>
           <Button

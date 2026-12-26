@@ -1,20 +1,5 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""The smoke's hardcoded tab list must match the dialog's, or a new settings page ships untested."""
 
 from __future__ import annotations
 
@@ -28,7 +13,6 @@ DIALOG = ROOT / "studio" / "frontend" / "src" / "features" / "settings" / "setti
 
 
 def _smoke_tabs() -> list[str]:
-    """The TABS list literal the smoke drives."""
     text = SMOKE.read_text(encoding = "utf-8")
     block = re.search(r"^TABS = \[(.*?)^\]", text, re.S | re.M)
     assert block, "could not find the TABS list in playwright_settings_tabs.py"
@@ -36,9 +20,8 @@ def _smoke_tabs() -> list[str]:
 
 
 def _dialog_tabs() -> list[str]:
-    """The tab ids the dialog renders, in declaration order."""
     text = DIALOG.read_text(encoding = "utf-8")
-    # Scope to the tab array first: `id:` appears on other objects in this file.
+    # Scope to the tab array: `id:` appears on other objects too.
     block = re.search(r"SETTINGS_TABS[^=]*=\s*\[(.*?)^\]", text, re.S | re.M)
     region = block.group(1) if block else text
     return re.findall(r'\bid:\s*"([a-z0-9-]+)"', region)
@@ -64,7 +47,7 @@ def test_the_smoke_does_not_drive_a_tab_that_no_longer_exists() -> None:
 
 
 def test_the_chunk_fail_tab_is_one_the_dialog_has() -> None:
-    """PW_CHUNK_FAIL in the workflow names the blocked tab; a tab rename would leave nothing blocked."""
+    """PW_CHUNK_FAIL names the blocked tab; after a rename nothing would be blocked."""
     workflow = (ROOT / ".github" / "workflows" / "studio-frontend-ci.yml").read_text(
         encoding = "utf-8"
     )
@@ -79,7 +62,6 @@ def test_the_chunk_fail_tab_is_one_the_dialog_has() -> None:
 
 
 def test_the_nav_assertion_is_not_hardcoded() -> None:
-    """A literal count here is what made a new settings page look like a regression."""
     text = SMOKE.read_text(encoding = "utf-8")
     assert 'state["nav"] != nav_before' in text, (
         "the blocked-panel check must compare the nav against the size measured "
@@ -92,6 +74,5 @@ def test_the_nav_assertion_is_not_hardcoded() -> None:
 
 
 def test_the_guard_reads_both_files() -> None:
-    """Neither list may be empty, or every assertion above passes vacuously."""
     assert len(_smoke_tabs()) >= 5, _smoke_tabs()
     assert len(_dialog_tabs()) >= 5, _dialog_tabs()

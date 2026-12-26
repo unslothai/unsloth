@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""gfx1151 training: contiguous q/k/v at or over the token floor. CPU tensors stand in for the card (index None)."""
-
 import sys
 from types import SimpleNamespace
 
@@ -39,7 +37,6 @@ def _fake_cards(
     version = "2.11.0+rocm7.13.0",
     hip = None,
 ):
-    """An AMD SDK wheel by default: ``version.hip`` unset, the ROCm tag only in ``__version__``."""
     monkeypatch.setattr(torch.version, "hip", hip, raising = False)
     monkeypatch.setattr(torch, "__version__", version, raising = False)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
@@ -85,7 +82,7 @@ def test_tag_only_rocm_wheel_installs_on_gfx1151_only(registry, monkeypatch):
     wrapped = registry[AttentionBackendName.NATIVE]
     assert wrapped is not native and wrapped.__wrapped__ is native
     assert da._ROCM_CONTIGUOUS_QKV_TRAIN == {1: da.ROCM_CONTIGUOUS_QKV_TRAIN_MIN_TOKENS}
-    assert da.install_rocm_contiguous_qkv_training() == (1,)  # idempotent: one wrapper
+    assert da.install_rocm_contiguous_qkv_training() == (1,)
     assert registry[AttentionBackendName.NATIVE] is wrapped
     da.uninstall_rocm_contiguous_qkv_training((1,))
     assert da._ROCM_CONTIGUOUS_QKV_TRAIN == {}
@@ -164,7 +161,7 @@ def test_wrapper_hands_sdpa_contiguous_qkv_with_identical_outputs_and_grads(regi
         assert torch.equal(out, ref)
         assert all(torch.equal(a, b) for a, b in zip(grads, ref_grads))
     run(wrapped, 63)
-    assert seen.pop() == (False, False, False)  # under the floor: untouched
+    assert seen.pop() == (False, False, False)
 
 
 def test_inference_kv_gate_still_copies_only_kv(registry, monkeypatch):

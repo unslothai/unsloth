@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Waits for unrelated work to drain or refuses; arbiter handoff would cancel video or chat streams."""
-
 from __future__ import annotations
 
 import asyncio
@@ -23,12 +21,10 @@ POLL_S = 0.2
 
 
 def backend_for(owner: str) -> Any:
-    """The live backend object for *owner*, resolved on each call rather than cached."""
     if owner == DIFFUSION:
         from core.inference.diffusion_engine_router import get_active_diffusion_engine
         return get_active_diffusion_engine()
     from core.inference.video import get_video_backend
-
     return get_video_backend()
 
 
@@ -37,7 +33,6 @@ def other_owner(owner: str) -> str:
 
 
 def load_takes_the_gpu() -> bool:
-    """Whether this load takes the GPU; a CPU-only device releases ownership and must not wait on chat"""
     try:
         from core.inference.diffusion_device import resolve_diffusion_device_target
         return resolve_diffusion_device_target().device != "cpu"
@@ -46,37 +41,34 @@ def load_takes_the_gpu() -> bool:
 
 
 def chat_busy(count_pending: bool = True) -> bool:
-    """With count_pending False, requests queued behind the held gate are not counted (not yet started)"""
     try:
         from core.inference.llama_keepwarm import other_inference_request_count
     except Exception:  # noqa: BLE001 -- no chat stack means no chat work
         return False
     try:
-        # chat's counter covers media requests too, and none of those is using chat
+        # Chat's counter covers media requests too, and none of those is using chat.
         parked = switcher_count()
         counted = other_inference_request_count(
             current_request_counted = True, include_pending = count_pending
         )
         from core.inference.load_policy import parent_chat_counted
 
-        # The chat of a tools call waits on this switch; that chat is never its own blocker.
+        # A tools call's chat waits on this switch, so it must not block it.
         if parent_chat_counted():
             counted -= 1
-        # counted once, since a request parked on a switch lock is a waiter inside its own switch
+        # Parked requests are counted once: a request parked on a switch lock is a waiter inside its own switch.
         return max(0, counted - max(0, parked - 1)) > 0
     except Exception:  # noqa: BLE001
         return False
 
 
 def backend_busy(backend: Any) -> bool:
-    """One off-loop read of whether a load or generation is running. Mirrors media_keepwarm."""
     if backend.loading_repo_ids():
         return True
     return bool((backend.generate_progress() or {}).get("active"))
 
 
 def other_backend_busy(owner: str) -> bool:
-    """Imported lazily, so an unopened other media page does not pull torch in just to answer."""
     import sys
 
     other = other_owner(owner)
@@ -107,7 +99,6 @@ async def drain(
     """Queued waiters are discounted, else two requests for one absent model each wait the other out."""
     from core.inference.media_keepwarm import other_request_count
 
-    # device configuration is resolved once, not on every poll: that cost ~150 round-trips a switch
     cross_owner = await asyncio.to_thread(load_takes_the_gpu)
     while True:
         if cross_owner:
@@ -115,7 +106,6 @@ async def drain(
                 raise_if_other_accounts_active()
             except GpuBusyForAnotherAccountError as exc:
                 raise busy(kind, openai_errors, retry_after = exc.retry_after) from exc
-        # this request is itself tracked and itself a waiter, so it counts as neither
         others = other_request_count(
             owner, current_request_counted = True, count_pending = count_pending
         )

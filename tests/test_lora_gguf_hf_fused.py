@@ -254,17 +254,18 @@ def _qwen35_lora():
     return tensors
 
 
-def test_qwen35_keeps_the_split_lora_and_writes_the_fused_one_beside_it(tmp_path):
+@pytest.mark.parametrize("arch", ("qwen35", "qwen35moe"))
+def test_qwen35_keeps_the_split_lora_and_writes_the_fused_one_beside_it(tmp_path, arch):
     model = _qwen35_model()
     model.model.language_model.layers[0].linear_attn.in_proj_b = _Lora(_HEADS)
     model.model.language_model.layers[0].linear_attn.in_proj_a = _Lora(_HEADS)
-    assert gguf_packed._hf_fused_rows(model, "qwen35") == {
+    assert gguf_packed._hf_fused_rows(model, arch) == {
         "blk.0.attn_qkv_gate.weight": [_QKV, _Z],
         "blk.0.ssm_beta_alpha.weight": [_HEADS, _HEADS],
     }
     path = tmp_path / "Qwen3.5-9B-lora-f16.gguf"
     halves = _qwen35_lora()
-    _write(path, halves, arch = "qwen35")
+    _write(path, halves, arch = arch)
     assert gguf_packed.fuse_hf_lora_gguf_halves(str(path), model) == 0
     assert set(_read(path)[0]) == set(halves)
     assert gguf_packed.fuse_hf_lora_gguf_halves(str(path), model, sibling = True) == 2

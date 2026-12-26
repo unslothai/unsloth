@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Loads _CastShardsOnWrite from save.py with ast: importing unsloth.save needs a GPU."""
-
 import ast
 from pathlib import Path
 

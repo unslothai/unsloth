@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// An Engram table that is not on disk downloads through the download manager, like a fresh pick,
-// instead of inside the load request where it has no Downloads entry or retry ladder.
-
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -58,9 +55,8 @@ test("the chat stages a non-ready table and loads once that download completes",
   const decision = stage.slice(0, stage.indexOf("if (store.modelLoading)"));
   assert.match(decision, /let wantManagerStaging = wantsDownloadManagerStaging\(selection\)/);
   assert.match(decision, /wantManagerStaging = await engramSwitchNeedsDownload\(selection\)/);
-  // The completed download reloads without probing again, so a stale listing cannot loop it.
+  // No second probe after the download, so a stale listing cannot loop it.
   assert.match(page, /stageOrLoad\(\{ \.\.\.pending\.selection, isDownloaded: true, engramStaged: true \}\)/);
-  // The staged job names the table, so the manager fetches it instead of the quant's own.
   assert.match(page, /engramPrecision: stagedEngramPrecision\(pending\.selection\)/);
 });
 
@@ -77,7 +73,7 @@ test("an adopt-only open never probes, and a pick superseded during the probe st
   assert.match(after, /stagePickRef\.current !== stagePick/);
   assert.match(after, /readModelLoadEpochs\(\)\.intent !== intentBefore/);
   assert.match(after, /userPickCountRef\.current !== userPicksBefore/);
-  // A reselect of the loaded model returns early but still counts as a pick.
+  // A reselect returns early but still counts as a pick.
   assert.match(page, /if \(!meta\?\.adoptOnly\) userPickCountRef\.current \+= 1;\s*if \(!value\) return;/);
   assert.match(after, /return;/);
 });

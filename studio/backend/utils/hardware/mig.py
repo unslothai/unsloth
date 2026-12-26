@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""R570+ MIG: CUDA device ordinals (one per GPU instance) joined to NVML slice memory by UUID."""
 
 import json
 import os
@@ -15,7 +14,7 @@ from utils.child_stdio import utf8_child_env
 from utils.native_path_leases import child_env_without_native_path_secret
 from utils.subprocess_compat import windows_hidden_subprocess_kwargs
 
-# key -> (monotonic time, rows, state); state "rows", "legacy" (old rule) or "failed" (rows keep identities, zero memory).
+# key -> (monotonic time, rows, state); "failed" rows keep identities, zero memory.
 _cache = {}
 _flights = {}
 _flights_lock = threading.Lock()
@@ -27,13 +26,30 @@ _ENV = "UNSLOTH_MIG_CUDA_DEVICES"
 
 
 def possible() -> bool:
-    """MIG needs bare-metal Linux with the NVIDIA kernel driver (not WSL); elsewhere nothing starts."""
     return sys.platform == "linux" and os.path.isfile("/proc/driver/nvidia/version")
 
 
+# (static generation, whether the last answered listing showed no MIG)
+_smi_ids_answer = None
+
+
+def smi_ids_name_cuda_cards() -> bool:
+    """Whether each nvidia-smi id is one whole CUDA device (not under MIG); a failed listing keeps a no-MIG answer."""
+    global _smi_ids_answer
+    if sys.platform != "linux":
+        return True
+    gen = gpu_query._static_gen
+    instances = nvidia.get_mig_gpu_indices_or_none()
+    mode = nvidia.get_mig_mode_gpu_indices_or_none()
+    answer = not (instances or mode or visible_devices() is not None)
+    if answer and (instances is None or mode is None):
+        return _smi_ids_answer == (gen, True)
+    _smi_ids_answer = (gen, answer)
+    return answer
+
+
 def rows_from_payload(payload):
-    """None = legacy/unknown; [] = CUDA confirmed an empty set. Uses CUDA's UUIDs, not MIG row
-    counts: several CIs share a GI, and containers may expose only some."""
+    """None = legacy/unknown, [] = confirmed empty."""
     if not isinstance(payload, dict) or payload.get("source") != "nvml":
         return None
     match = re.match(r"(\d+)\.", str(payload.get("driver_version") or ""))
@@ -56,7 +72,7 @@ def rows_from_payload(payload):
         key = str(device.get("uuid", ""))[-36:].lower()
         row = by_uuid.get(key)
         if row is None or key in seen:
-            return None  # never guess an ordinal-to-UUID mapping
+            return None
         seen.add(key)
         rows.append(
             {
@@ -69,8 +85,7 @@ def rows_from_payload(payload):
 
 
 def _mig_instances(listing):
-    """Cards with MIG instances from the cached ``nvidia-smi -L``. Only ``listing`` callers (GGUF
-    placement) may always relist; others list once per hardware generation, then reuse the answer."""
+    """Only listing callers may always relist; others list once per hardware generation."""
     if listing:
         return nvidia.get_mig_gpu_indices_or_none()
     cached = nvidia._mig_cached()
@@ -83,7 +98,7 @@ def _mig_instances(listing):
 
 
 def visible_devices(*, fresh = False, listing = False):
-    """R570+ MIG rows from a bounded out-of-process probe, or None (old rule). ``fresh`` for memory."""
+    """None means the old rule applies; pass fresh for current memory."""
     if not possible() or os.environ.get("UNSLOTH_NVIDIA_LIBRARY_PROBE", "1") == "0":
         return None
     raw = os.environ.get("CUDA_VISIBLE_DEVICES")
@@ -94,7 +109,6 @@ def visible_devices(*, fresh = False, listing = False):
     hit = _cached_answer(key, fresh)
     if hit is not _MISS:
         return hit
-    # Single flight per key.
     with _flights_lock:
         flight = _flights.get(key)
         leader = flight is None
@@ -140,7 +154,6 @@ def _cached_answer(key, fresh):
 
 
 def _probe():
-    """(rows, answered). ``answered`` is False when the probe child gave no NVML answer."""
     try:
         from utils.prebuilt.update_flow import find_installer_script
 
@@ -162,7 +175,7 @@ def _probe():
         if result.returncode != 0:
             return None, False
         payload = json.loads(result.stdout)
-        # Only NVML answers; an R570+ MIG payload without ``cuda_devices`` has not answered either.
+        # An R570+ MIG payload without cuda_devices has not answered either.
         answered = isinstance(payload, dict) and payload.get("source") == "nvml"
         if answered and not isinstance(payload.get("cuda_devices"), list):
             match = re.match(r"(\d+)\.", str(payload.get("driver_version") or ""))
@@ -206,7 +219,6 @@ def _refresh(key, raw):
 
 
 def _inherited_uuids():
-    """The parent's map if made under this process's mask and order, else None."""
     try:
         data = json.loads(os.environ.get(_ENV) or "null")
         if data["key"] != [
@@ -220,14 +232,12 @@ def _inherited_uuids():
 
 
 def mask_for(gpu_ids):
-    """CUDA_VISIBLE_DEVICES pinning these ids on an R570+ MIG host, else None. Reads only the
-    published map, never probes."""
+    """Uses the published map, never probes."""
     by_id = _inherited_uuids()
     return None if by_id is None else _pin(by_id, gpu_ids)
 
 
 def rows_for(gpu_ids):
-    """MIG rows for these ids in order, None off R570+ MIG; ValueError outside the visible set."""
     rows = visible_devices(fresh = True)
     if rows is None:
         return None

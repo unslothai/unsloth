@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Compiled NF4 Linear4bit hits the AOT autograd cache warm, matches eager _NF4Linear, and misses
-after a kernel file or version change."""
-
 import json
 import math
 import os

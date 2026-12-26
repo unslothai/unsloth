@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Does a detached reader's view slide while a long thread widens above it? Prints only; not a gate."""
+"""Probe: does a detached reader's view slide as a long thread widens above? Not a gate."""
 
 from __future__ import annotations
 
@@ -46,7 +46,7 @@ def info(message: str) -> None:
     print(f"[anchor] {message}", flush = True)
 
 
-# Returns once the first row paints so the caller can scroll while widening is in flight.
+# Returns at first row paint so the caller can scroll while widening is in flight.
 REOPEN_JS = """
 async () => {
   const api = window.__heavyThread;
@@ -170,8 +170,7 @@ def main() -> int:
                 if opened is None:
                     info("fixture did not land")
                     return 1
-                # A real wheel over a message: a synthetic event dispatched on the viewport never detaches, since
-                # innerScrollWillConsumeUpward(e.target) then answers about the viewport itself.
+                # Use a real wheel over a message: a synthetic event on the viewport never detaches.
                 if not opened["widenedBeforeScroll"]:
                     info("no widening landed before the scroll; the fixture is not long enough")
                     return 1

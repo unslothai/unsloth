@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL 0.22 to 0.27 RLOO: _move_model_to_vllm must reach TRL's own vLLM engine (use_vllm = True,
-fast_inference = False), and return early for the fast_inference engine that shares the weights.
-
-The generic trainer patcher rewrote every `load_weights(...)` / `model_executor.driver_worker` line
-to `pass`, exempting only GRPO and Online DPO, so RLOO with a colocated TRL engine sampled every
-rollout from the initial checkpoint without an error. TRL 0.28+ RLOO syncs via VLLMGeneration."""
+"""TRL 0.22 to 0.27 RLOO must sync TRL's own vLLM engine, or rollouts use the initial checkpoint."""
 
 import textwrap
 import types
@@ -213,8 +208,7 @@ def test_fast_inference_shared_weights_skips_sync():
 
 
 def test_rloo_generated_trainer_defines_grpo_update_sampling_params():
-    # patch_functions rewrites TRL 0.22 to 0.27 RLOO's `SamplingParams(**generation_kwargs)` into a call
-    # to grpo_update_SamplingParams; the generated RLOO trainer must define it (NameError at the first rollout).
+    # patch_functions makes TRL 0.22-0.27 RLOO call grpo_update_SamplingParams; the trainer must define it.
     import inspect
 
     from unsloth.models.rl_replacements import RL_PRE_ITEMS, grpo_update_SamplingParams

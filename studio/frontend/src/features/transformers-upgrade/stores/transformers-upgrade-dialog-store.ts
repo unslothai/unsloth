@@ -15,7 +15,6 @@ import type {
 
 type Resolver = (installed: boolean) => void;
 
-// One in-flight consent; a new request resolves any prior pending one as declined.
 let pendingResolver: Resolver | null = null;
 
 const AUTO_INSTALL_TOAST_ID = "transformers-auto-install";
@@ -26,21 +25,16 @@ interface TransformersUpgradeDialogStore {
   upgrade: TransformersUpgradeInfo | null;
   phase: TransformersUpgradePhase;
   errorMessage: string | null;
-  /** Why an automatic install fell back to asking (scan not clean, offline, ...). */
   autoInstallNotice: string | null;
-  /** The package scan flagged the release: the dialog offers no install. */
   installBlocked: boolean;
   trustRemoteCodeFallback: boolean;
-  /** Without the user's "stop N chats" answer the install 409s and Retry can never succeed. */
+  /** Without it, running chats 409 the install. */
   forceCancelActive: boolean;
-  /** The install unloads the previous model; the custom-code fallback leaves it loaded. */
   installRan: boolean;
-  /** Completed installs this session. The sidecar overlay changes every later answer, so caches
-   * key on this. Survives `resolve`. */
+  /** Survives resolve; caches key on it. */
   sidecarGeneration: number;
-  /** Includes a swap that failed after the unload: callers must roll back on a later cancel. */
+  /** Includes swaps failing after unload: callers must roll back on cancel. */
   serverUnloadedChat: boolean;
-  /** Read-and-clear so each waiter consumes the signal exactly once. */
   consumeServerUnloadedChat: () => boolean;
   requestConsent: (
     modelName: string,
@@ -50,7 +44,6 @@ interface TransformersUpgradeDialogStore {
       forceCancelActive?: boolean;
     },
   ) => Promise<boolean>;
-  /** `auto` runs with the dialog closed; anything short of success opens it. */
   install: (options?: { auto?: boolean }) => Promise<void>;
   resolve: (installed: boolean) => void;
 }
@@ -78,7 +71,6 @@ export const useTransformersUpgradeDialogStore =
         );
         const auto = canAutoInstallUpgrade(upgrade, trustRemoteCodeFallback);
         set({
-          // A scanned PyPI release installs behind a notice; the dialog opens only if it must.
           open: !auto,
           modelName,
           upgrade,
@@ -112,7 +104,6 @@ export const useTransformersUpgradeDialogStore =
         });
       }
       const current = () => pendingResolver === requestResolver;
-      // Anything short of success shows the dialog, with the reason.
       const fail = (state: Partial<TransformersUpgradeDialogStore>) => {
         if (auto) toast.dismiss(AUTO_INSTALL_TOAST_ID);
         if (current()) set({ open: true, phase: "error", ...state });
@@ -124,7 +115,7 @@ export const useTransformersUpgradeDialogStore =
           forceCancelActive,
           auto,
         );
-        // Latch before the resolver-identity guard: a superseded install may still have unloaded chat.
+        // Latch first: a superseded install may still have unloaded chat.
         if (result.model_unloaded) {
           set({ serverUnloadedChat: true });
         }
@@ -145,7 +136,7 @@ export const useTransformersUpgradeDialogStore =
           });
         }
         if (current()) {
-          // serverUnloadedChat is never reset here: a retry after unload reports false.
+          // Never reset serverUnloadedChat here: a retry after unload reports false.
           set({
             installRan: true,
             sidecarGeneration: get().sidecarGeneration + 1,
@@ -155,7 +146,6 @@ export const useTransformersUpgradeDialogStore =
         return;
       }
       if (result.requires_consent) {
-        // The scan was not clean (or could not run): ask, as before this was automatic.
         if (auto) toast.dismiss(AUTO_INSTALL_TOAST_ID);
         if (current()) {
           set({
@@ -168,8 +158,6 @@ export const useTransformersUpgradeDialogStore =
         }
         return;
       }
-      // The swap may have unloaded chat before failing; a version mismatch also names a release Retry
-      // can use.
       const latest = get().upgrade;
       fail({
         errorMessage: result.message || "Failed to install transformers.",

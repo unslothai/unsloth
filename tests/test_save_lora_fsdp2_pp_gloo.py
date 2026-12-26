@@ -1,23 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""`model.save_lora(dir)` (models/_utils.py save_lora_adapter, the GRPO notebook save) on two gloo CPU ranks.
-
-Every rank makes the call, as a notebook script under torchrun does, after a few training steps:
-- native FSDP2 (fully_shard): the LoRA shards are gathered and rank 0 writes the 1-GPU adapter. Before, every
-  rank handed its DTensor shards to save_pretrained and wrote them into the same directory.
-- pipeline parallel (UNSLOTH_PP_SIZE=2, two stages): every stage's adapter is gathered and rank 0 writes it.
-  Before, each stage wrote its own half of the adapter into the same directory.
-The written adapter is loaded into a one-process model and must equal the trained LoRA weights exactly.
-"""
-
 import multiprocessing
 import os
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    from real_accelerator import hide_accelerators
+    hide_accelerators()
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -60,20 +51,19 @@ def _lora_config():
 
 
 def _reload(ckpt, directory):
-    """The saved adapter on a one-process model: {parameter name: tensor} of its LoRA weights."""
     from peft import PeftModel
     from transformers import AutoModelForCausalLM
 
     base = AutoModelForCausalLM.from_pretrained(
         ckpt, torch_dtype = torch.float32, attn_implementation = "eager"
     )
-    # gloo / CPU: say so, rather than let PEFT read the device off a probe the CUDA spoof patches.
+    # Pass the device, or PEFT reads it off a probe the CUDA spoof patches.
     model = PeftModel.from_pretrained(base, directory, torch_device = "cpu")
     return {n: p.detach().clone() for n, p in model.named_parameters() if "lora_" in n}
 
 
 def _gathered_trainable(model):
-    """Every rank's trainable LoRA tensors, merged by name (collective); whole tensors on the CPU."""
+    """Collective: every rank must call this."""
     import torch.distributed as dist
 
     local = {}

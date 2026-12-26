@@ -1,15 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """Keep compressed-tensors INT4/INT8 packed for LoRA; UNSLOTH_COMPRESSED_TENSORS_INT4=nf4 requantizes."""
 
@@ -194,7 +184,8 @@ class Int4PackedLinear(nn.Linear):
     def _apply(self, fn, *args, **kwargs):
         # Casts skip packed words, scales and zero points (fp32 scale stays exact); moves still apply.
         try:
-            probe = fn(torch.empty(0, dtype = torch.bfloat16))
+            current = self.__dict__.get("_int4_dtype") or torch.bfloat16
+            probe = fn(torch.empty(0, dtype = current))
             dtype, device = probe.dtype, probe.device
         except Exception:
             dtype = device = None
@@ -232,9 +223,6 @@ def make_int4_packed_linear(
     dtype,
     device = "meta",
 ):
-    """``Int4PackedLinear`` shell for ``module`` whose parameters take the checkpoint tensors as-is.
-
-    ``shapes`` maps suffix (``weight_packed`` ...) to ``(shape, torch dtype)`` read from the header."""
     new = Int4PackedLinear.__new__(Int4PackedLinear)
     nn.Module.__init__(new)
     new.in_features = module.in_features
@@ -288,8 +276,7 @@ def finalize_int4_packed_linears(model, dtype = None) -> int:
 
 
 def save_packed_with_checkpoint_config(model, quantization_config) -> None:
-    """A full save writes the packed tensors as loaded, so it must carry the checkpoint's compressed-tensors config
-    (not the runtime bitsandbytes one) for the directory to reload through this route."""
+    """A full save writes the packed tensors as loaded, so it must carry the checkpoint's quantization config."""
     original = model.save_pretrained
     packed = [(name, m) for name, m in model.named_modules() if isinstance(m, Int4PackedLinear)]
 
@@ -359,14 +346,20 @@ def _swap_class(module, cls):
         module._old_forward = types.MethodType(cls.forward, module)
 
 
-def _densify(module):
+def _densify(module, stash_packed = True):
     weight = module.dequantize_weight()
     saved = {
         name: module._parameters.pop(name)
         for name in list(module._parameters)
         if name.startswith("weight_")
     }
-    module.__dict__[_PACKED_STATE] = saved
+    if stash_packed:
+        module.__dict__[_PACKED_STATE] = saved
+    else:
+        # Drop, not stash, the kernel launchers: they cannot be deep-copied, and PEFT deep-copies the module.
+        module.__dict__.pop("_int4_quant_state", None)
+        module.__dict__.pop("_int4_layout", None)
+        module._buffers.pop("weight_shape", None)
     _swap_class(module, nn.Linear)
     module.weight = nn.Parameter(weight, requires_grad = False)
 
@@ -442,7 +435,35 @@ def patch_peft_merge_for_int4_packed_linears() -> bool:
             return original_save(self, *args, **kwargs)
 
     PeftModel.save_pretrained = save_pretrained
+    _patch_peft_dequantize_for_int4_packed_linears()
     return True
+
+
+def _patch_peft_dequantize_for_int4_packed_linears():
+    # PEFT's dequantize_module_weight lacks packed int4 and DoRA imports it by name: wrap both bindings.
+    try:
+        from peft.utils import integrations as peft_integrations
+        from peft.tuners.lora import dora as peft_dora
+    except Exception:
+        return
+    for owner in (peft_integrations, peft_dora):
+        original = getattr(owner, "dequantize_module_weight", None)
+        if original is None or getattr(original, "_unsloth_int4_patched", False):
+            continue
+
+        @functools.wraps(original)
+        def dequantize_module_weight(
+            module,
+            *args,
+            _original = original,
+            **kwargs,
+        ):
+            if isinstance(module, Int4PackedLinear):
+                return module.dequantize_weight()
+            return _original(module, *args, **kwargs)
+
+        dequantize_module_weight._unsloth_int4_patched = True
+        owner.dequantize_module_weight = dequantize_module_weight
 
 
 patch_peft_merge_for_int4_packed_linears()

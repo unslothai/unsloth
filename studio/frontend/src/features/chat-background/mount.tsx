@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { LazyImportBoundary } from "@/components/lazy-import-boundary";
 import { lazy, Suspense } from "react";
 import { useAppliedMaterial } from "./material";
 import { inScope } from "./model";
@@ -32,13 +33,17 @@ export function ChatBackground({
 	if (!shown)
 		// Glass still needs a ready canvas on any route where no image shows.
 		return backdrop && ready && material !== "solid" && material !== "macos" ? (
-			<Suspense fallback={null}>
-				<Backdrop />
-			</Suspense>
+			<LazyImportBoundary fallback={null}>
+				<Suspense fallback={null}>
+					<Backdrop />
+				</Suspense>
+			</LazyImportBoundary>
 		) : null;
 	return (
-		<Suspense fallback={null}>
-			<Renderer active={active} />
-		</Suspense>
+		<LazyImportBoundary fallback={null}>
+			<Suspense fallback={null}>
+				<Renderer active={active} />
+			</Suspense>
+		</LazyImportBoundary>
 	);
 }

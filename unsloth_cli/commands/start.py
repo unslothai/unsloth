@@ -7,6 +7,7 @@ import atexit
 import base64
 import contextlib
 import errno
+import fnmatch
 import functools
 import hashlib
 import http.client
@@ -33,11 +34,13 @@ import click
 import typer
 from typer.core import TyperCommand
 
+from studio.backend.utils import claude_desktop as _claude_desktop
 from studio.backend.utils.coding_agents import (
     deepseek_harness_executables_on_path,
     is_deepseek_harness_executable,
 )
 from unsloth_cli._inference import (
+    SpeculativeType,
     _USER_AGENT,
     _studio_token,
     ensure_studio_backend_path,
@@ -62,14 +65,15 @@ start_app = typer.Typer(
 _CODEX_PROFILE = "unsloth_api"
 _CODEX_LEAN_PROFILE = "unsloth_api_lean"
 _CODEX_ENV_KEY = "UNSLOTH_STUDIO_AUTH_TOKEN"
-# Codex treats an SSE stream with no bytes for this long as lost, cancels it and reconnects. Its default is 300000 (5 minutes), measured against the WHOLE quiet period, and llama-server sends nothing at all while it processes the prompt. A local CPU host chews through a prompt at low tens of tokens a second and Codex's own preamble is several thousand tokens before the user has typed anything: 16.1 tok/s measured on a 2-core box means ~460s of silence for a ~7300-token first turn, so the default trips before the first token exists. The reconnect is worse than the wait, because llama-server hands the retry a different parallel slot whose KV cache shares no prefix, so each attempt restarts prompt processing from zero and the five retries can never converge. Observed as a request completing in exactly 300056ms with `Reconnecting... 1/5` and no turn ever finishing. 20 minutes here, sized to be longer than a slow local first turn rather than to any server-side budget: nothing here bounds generation, and a genuinely dead stream is still caught, just later.
+# llama-server sends nothing while processing a prompt, which can outlast Codex's 5 minute default.
 _CODEX_STREAM_IDLE_TIMEOUT_MS = 1_200_000
 _HERMES_ENV_KEY = "UNSLOTH_API_KEY"
 # Not "unsloth": Hermes strips a `<provider>/` prefix, so unsloth/<repo> stops matching model.default.
 _HERMES_PROVIDER = "unsloth-studio"
 _HERMES_LEGACY_PROVIDER = "unsloth"
 _HERMES_MCP_MANIFEST = "unsloth_mcp_servers.json"
-# Skip the installer's interactive setup wizard: `unsloth start hermes` runs this hint unattended and then writes its own session-scoped Hermes config, so the wizard's global API-key/model prompts would block the launch and point the user at a different provider than the one Unsloth just configured. Both installers expose a skip flag: `-SkipSetup` (PowerShell) and `--skip-setup` (POSIX, passed to the piped script via `bash -s --`). Pin both the fetched script and the repository checkout it performs to the same full commit so a later change to either upstream branch cannot silently replace code that Unsloth executes with the user's privileges.
+_HERMES_USER_FILES = ("memories", "skills", "SOUL.md")
+# Pin script and checkout to one commit so upstream cannot swap the code; skip the wizard, its prompts block.
 _HERMES_INSTALL_COMMIT = "f1af945f6c576eccb126fa955edc9be258b33020"
 _HERMES_INSTALL_BASE = (
     "https://raw.githubusercontent.com/NousResearch/hermes-agent/"
@@ -83,24 +87,27 @@ _HERMES_POSIX_INSTALL_HINT = (
     f"curl -fsSL {_HERMES_INSTALL_BASE}/install.sh | bash -s --"
     f" --skip-setup --commit {_HERMES_INSTALL_COMMIT}"
 )
-# Hermes refuses to initialize when the model window is under 64,000 tokens; its error message points at the model.context_length / auxiliary.compression overrides in config.yaml. write_hermes_config claims this value for smaller windows and scales the compaction threshold back down to the real window.
+# Hermes refuses to initialize when the model window is under 64,000 tokens.
 _HERMES_MIN_CONTEXT = 65536
 _DSH_PROVIDER = "unsloth"
 _DSH_ENV_KEY = "UNSLOTH_API_KEY"
 _DSH_PATCH_FILE = "unsloth.patch.yml"
 _DSH_PACKAGE = "@deepseek-ai/dsh@latest"
-# dsh picks its sandbox+approval preset from DSH_PERMISSION_MODE via ??, so omitting it would inherit a danger-full-access exported in the parent shell, and "" is not unset to ??. Pin the mode in both directions instead of only setting it for --yolo.
+# Always pin the mode: if omitted, dsh inherits DSH_PERMISSION_MODE from the parent shell.
 _DSH_SAFE_PERMISSION_MODE = "workspace-write"
 _DSH_YOLO_PERMISSION_MODE = "danger-full-access"
-# dsh's pi-ai provider sends max_tokens = contextWindow - its prompt estimate - 4,096 (pi-ai CONTEXT_SAFETY_TOKENS), floored at 1, and dsh's own instructions and tools are about 6,500 tokens: at 8,192 every reply is cut after one token (#14315).
+# dsh reserves 4,096 tokens plus its own prompt, so at 8,192 replies are cut after one token (#14315).
 _DSH_MIN_CONTEXT = 16384
-# First request of a stock install (system prompt + tool schemas) before any user text, measured on Claude Code 2.1 and OpenCode 1.19 / 2.1. MCP servers and project instructions add to it.
-_CLAUDE_PROMPT_TOKENS = 16_000
+# Tokens in a stock install's first request, before user text, MCP servers or project instructions.
+_CLAUDE_PROMPT_TOKENS = _claude_desktop.PROMPT_TOKENS
 _CLAUDE_LEAN_TOOLS = ("Bash", "Read", "Edit", "Write")
 # The measured stock project prompt with these tools was about 4,000 tokens.
 _CLAUDE_LEAN_PROMPT_TOKENS = 4_500
+# Auto mode's command check sends about 31.5k tokens plus the transcript and denies on overflow.
+_CLAUDE_AUTO_MODE_TOKENS = 40_000
 _OPENCODE_PROMPT_TOKENS = 7_500
 _OPENCODE_V2_PROMPT_TOKENS = 5_500
+_VIBE_PROMPT_TOKENS = 11_000
 _PI_PROVIDER = "unsloth"
 _SUBAGENT_NAME = "unsloth"
 _SUBAGENT_DESCRIPTION = (
@@ -121,7 +128,6 @@ _SUBAGENT_AUTO_ROUTE_DESCRIPTION = _AUTO_ROUTE_DESCRIPTION.format(
         "are blocked"
     )
 )
-# Without tools of its own the parent cannot check a small model's answer except by asking for the evidence.
 _AUTO_ROUTE_VERIFY = (
     " It is a small local model and can be wrong: ask it for the raw command output behind an "
     "answer you rely on, such as a search that found nothing or an edit, and say so if you "
@@ -145,7 +151,7 @@ _OPENCODE_AUTO_ROUTE_PLAN_DESCRIPTION = (
     "bash tools are blocked. Give it the complete question in one message."
 )
 _OPENCODE_HIDDEN_TOOLS = ("grep", "glob", "list", "lsp")
-# OpenCode's free tier refuses a request without read or bash, so on V1 the route plugin blocks their calls instead of a permission rule removing them.
+# OpenCode's free tier refuses requests without read or bash, so on V1 the plugin blocks their calls.
 _OPENCODE_ROUTED_TOOLS = ("read", "bash")
 _OPENCODE_ROUTE_PLUGIN = "unsloth-auto-route.js"
 _SUBAGENT_AUTO_ROUTE_INSTRUCTIONS = (
@@ -170,6 +176,17 @@ _SUBAGENT_PLAN_INSTRUCTIONS = (
     "task with read-only tools, produce a concrete plan or answer, and return a concise result "
     "to the parent agent. Do not modify files."
 )
+# Beside the task, not in the system prompt: small models otherwise reread the file forever.
+_SUBAGENT_READ_ONLY_NOTE = (
+    "You can only read and search files here. You cannot edit files or run commands, so do not try. "
+    "If the task needs an edit or a command, read each file once, then answer with the exact change "
+    "or command for the parent agent to make."
+)
+_SUBAGENT_REFUSED_NOTE = (
+    "Nobody can approve a command here, so some are refused. When one is refused, do not try another "
+    "way to run it: finish the rest of the task, then answer and name the command the parent agent "
+    "should run."
+)
 _CLAUDE_SUBAGENT_MCP_MODULE = "unsloth_cli.claude_subagent_mcp"
 _CLAUDE_SUBAGENT_SETTINGS_ENV = "UNSLOTH_CLAUDE_SUBAGENT_SETTINGS"
 _CLAUDE_SUBAGENT_AUTO_ROUTE_ENV = "UNSLOTH_CLAUDE_SUBAGENT_AUTO_ROUTE"
@@ -192,10 +209,8 @@ _CODEX_SUBAGENT_TOOL_DESCRIPTION = (
     "requests. Other subagent requests may use the built-in tools normally."
 )
 _CODEX_SUBAGENT_ROUTING_INSTRUCTIONS = (
-    "When the user asks to spawn an Unsloth agent or local agent, you must call the "
-    "spawn_local_agent MCP tool once with the complete task. Do not answer, simulate the "
-    "result, call wait, or use a built-in subagent before calling the tool. Use built-in "
-    "subagents for other delegation requests."
+    "When asked for an Unsloth or local agent, call spawn_local_agent once with the complete "
+    "task. Wait for the call to finish before answering. Use built-in subagents for other delegation."
 )
 _CODEX_AUTO_ROUTE_TOOL_DESCRIPTION = (
     _AUTO_ROUTE_DESCRIPTION.format(blocked = "your own shell is disabled") + _AUTO_ROUTE_CHECK
@@ -219,29 +234,18 @@ _PI_USER_VERBATIM_SETTINGS = ("npmCommand",)
 _PI_USER_RESOURCES_MANIFEST = ".unsloth-user-resources.json"
 _PI_USER_PROVIDER_FILES = ("auth.json", "models-store.json")
 _PI_USER_PROVIDERS_MANIFEST = ".unsloth-user-providers.json"
-# OpenCode selects a model by "<providerID>/<modelID>". Use a dedicated id to avoid colliding with a user's providers; provider filters are set in the launch-time overlay.
+# A dedicated id avoids colliding with a user's own providers.
 _OPENCODE_PROVIDER = "unsloth-studio"
 # OpenCode sends min(limit.output, this) as max_tokens unless the env var below raises it.
 _OPENCODE_OUTPUT_TOKEN_MAX = 32_000
-_CLAUDE_COMPACT_OUTPUT_RESERVE = 20_000
-# Claude Code 2.1.307-2.1.309 compact one token past window - min(max output, 20k) - 3k, in the TUI and -p alike.
-_CLAUDE_COMPACT_BUFFER = 3_000
-# claude 2.1 ignores a smaller CLAUDE_CODE_AUTO_COMPACT_WINDOW and warns about it on every launch.
-_CLAUDE_MIN_AUTO_COMPACT_WINDOW = 100_000
-# Headroom in case the agent's token estimate runs low: 10% of the window, capped at 32_768.
-_CLAUDE_COMPACT_HEADROOM_MAX = 32_768
-
-
-def claude_autocompact_pct(window: int) -> str:
-    headroom = min(window // 10, _CLAUDE_COMPACT_HEADROOM_MAX)
-    return str((window - headroom) * 100 // window)
+claude_autocompact_pct = _claude_desktop.claude_autocompact_pct
 
 
 _OPENCODE_OUTPUT_TOKEN_MAX_ENV = "OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX"
 _VIBE_PROVIDER = "unsloth-studio"
 _VIBE_MODEL_ALIAS = "unsloth"
 _VIBE_ENV_KEY = "UNSLOTH_API_KEY"
-# Both installers put binaries in ~/.local/bin; Vibe's exits 1 and uv's leaves the shell PATH stale when it is missing.
+# Without ~/.local/bin on PATH, Vibe's installer exits 1 and uv's leaves the shell PATH stale.
 _VIBE_POSIX_INSTALL_HINT = (
     'curl -LsSf https://mistral.ai/vibe/install.sh | PATH="$HOME/.local/bin:$PATH" bash'
 )
@@ -253,9 +257,41 @@ _PROVIDER_HEADER = f"[model_providers.{_CODEX_PROFILE}]"
 _PASSTHROUGH = {"allow_extra_args": True, "ignore_unknown_options": True}
 
 
-class _PassthroughCommand(TyperCommand):
-    """Preserve the option separator when forwarding arguments to an agent."""
+def _take_tool_profile(ctx: click.Context) -> Optional[str]:
+    args = ctx.args
+    end = args.index("--") if "--" in args else len(args)
+    selection = None
+    for index, arg in enumerate(args[:end]):
+        name, equals, profile = arg.partition("=")
+        if name != "--tools":
+            continue
+        if not equals and index + 1 < end:
+            profile = args[index + 1]
+        if profile not in ("auto", "minimal", "coding"):
+            continue
+        if ctx.info_name not in ("claude", "pi") or any(
+            ctx.params.get(flag) for flag in ("app", "as_subagent", "auto_route")
+        ):
+            _fail("Use tool profiles only with local Claude Code or Pi CLI sessions.")
+        if selection:
+            _fail("Choose only one --tools profile.")
+        selection = (index, 1 if equals else 2, profile)
+    if selection:
+        index, count, profile = selection
+        del args[index : index + count]
+        before = args[: args.index("--") if "--" in args else len(args)]
+        native = {"--tools"}
+        if ctx.info_name == "pi":
+            native.update(("-t", "--no-tools", "-nt", "--no-builtin-tools", "-nbt"))
+        if any(flag.partition("=")[0] in native for flag in before):
+            return None
+        if ctx.params.get("lean"):
+            _fail("Choose either --lean or a --tools profile.")
+        return profile
+    return None
 
+
+class _PassthroughCommand(TyperCommand):
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
         raw_args = list(args)
         try:
@@ -273,6 +309,9 @@ class _PassthroughCommand(TyperCommand):
     def invoke(self, ctx: click.Context):
         global _agent_ctx
         _agent_ctx = ctx
+        ctx.meta["tool_profile"] = _take_tool_profile(ctx)
+        if profiles := os.getenv("UNSLOTH_AGENT_PROFILES"):
+            _apply_agent_profile(ctx, Path(profiles))
         ctx.meta["unsloth_raw_args"] = list(ctx.args)
         return super().invoke(ctx)
 
@@ -295,11 +334,32 @@ _CLAUDE_ENV_UNSET = (
     "CLAUDE_CODE_USE_MANTLE",
 )
 _CODEX_ENV_UNSET = ("OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN")
-# Unset all three: OpenClaw tries CODEX_API_KEY before OPENAI_API_KEY, and CODEX_ACCESS_TOKEN reaches its exec tool and the codex CLI.
+# OpenClaw tries CODEX_API_KEY before OPENAI_API_KEY; CODEX_ACCESS_TOKEN reaches its exec tool and codex CLI.
 _OPENCLAW_ENV_UNSET = ("OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN")
 _OPENCLAW_PROFILE_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}", re.IGNORECASE)
+_OPENCLAW_APPROVAL_PLUGIN = "unsloth-exec-approval"
+_OPENCLAW_APPROVAL_PLUGIN_SOURCE = """export default {
+  id: "unsloth-exec-approval",
+  name: "Unsloth exec approval",
+  description: "Ask before each shell command unless unsloth start openclaw runs with --yolo.",
+  register(api) {
+    api.on(
+      "before_tool_call",
+      (event) => ({
+        requireApproval: {
+          title: "Run shell command",
+          description: String(event.params?.command ?? ""),
+          severity: "warning",
+          allowedDecisions: ["allow-once", "deny"],
+          timeoutMs: 600000,
+        },
+      }),
+      { matcher: ["exec"] },
+    );
+  },
+};
+"""
 
-# Shared by every agent command; only the config/env/command differ. Help is grouped into rich panels so `--help` reads as Model / Server / Session instead of one long unaligned list.
 _PANEL_MODEL = "Model"
 _PANEL_SERVER = "Server"
 _PANEL_SAMPLING = "Sampling"
@@ -352,7 +412,82 @@ _GPU_MEMORY_MODE_OPTION = typer.Option(
     ),
 )
 
-# Server knobs. Tool flags only configure a server `unsloth start` auto-starts (--serve); reasoning rides in the agent's own config where it can.
+
+def _check_gpus(value: Optional[str]) -> Optional[str]:
+    from unsloth_cli.commands.studio import _parse_gpu_ids
+
+    if value is None:
+        return None
+    try:
+        ids = _parse_gpu_ids(value)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from None
+    return ",".join(map(str, ids)) if ids else ""
+
+
+_GPUS_OPTION = typer.Option(
+    None,
+    "--gpus",
+    callback = _check_gpus,
+    rich_help_panel = _PANEL_MODEL,
+    help = "Comma-separated GPU indices to load the model on, for example 0,1. Default: "
+    "automatic selection.",
+)
+_PARALLEL_OPTION = typer.Option(
+    None,
+    "--parallel",
+    min = 1,
+    max = 64,
+    rich_help_panel = _PANEL_MODEL,
+    help = "Parallel decode slots; they share one KV cache of the full context. Default: "
+    "the server's.",
+)
+_SPECULATIVE_TYPE_OPTION = typer.Option(
+    None,
+    "--speculative-type",
+    rich_help_panel = _PANEL_MODEL,
+    help = "Speculative decoding mode for GGUF models. Default: unset (Unsloth auto).",
+)
+_SPEC_DRAFT_N_MAX_OPTION = typer.Option(
+    None,
+    "--spec-draft-n-max",
+    min = 1,
+    max = 16,
+    rich_help_panel = _PANEL_MODEL,
+    help = "Maximum draft tokens per step for MTP or DSpark (1..16).",
+)
+_ENGRAM_OPTION = typer.Option(
+    None,
+    "--engram",
+    rich_help_panel = _PANEL_MODEL,
+    help = "Engram table precision (e.g. Q8_0) for a GGUF quant of a repo that publishes "
+    "standalone tables. Needs --gguf-variant or --model repo:QUANT.",
+)
+_EngineChoice = Literal["auto", "vllm", "sglang"]
+_EnginePrecision = Literal["auto", "bf16", "fp16", "int4", "int8", "fp8"]
+_EngineParallelism = Literal["tensor", "pipeline", "data"]
+_ENGINE_OPTION = typer.Option(
+    None,
+    "--engine",
+    rich_help_panel = _PANEL_MODEL,
+    help = "Serve a safetensors model with vLLM or SGLang instead of Unsloth Studio's default "
+    "backend. The engine must already be installed (Settings > Inference engines).",
+)
+_ENGINE_PRECISION_OPTION = typer.Option(
+    None,
+    "--engine-precision",
+    rich_help_panel = _PANEL_MODEL,
+    help = "Weight precision for --engine vllm/sglang (auto keeps the checkpoint's).",
+)
+_ENGINE_PARALLELISM_OPTION = typer.Option(
+    None,
+    "--engine-parallelism",
+    rich_help_panel = _PANEL_MODEL,
+    help = "How --engine vllm/sglang uses several GPUs: tensor splits each layer, pipeline "
+    "splits the layers, data runs one replica per GPU.",
+)
+
+# Tool flags only configure a server that `unsloth start` auto-starts.
 _SERVE_OPTION = typer.Option(
     True,
     "--serve/--no-serve",
@@ -400,10 +535,11 @@ _REASONING_EFFORT_OPTION = typer.Option(
         "unset, which keeps the template's level."
     ),
 )
-# Sampling overrides ride in the agent's own config, so only this session uses them; one the agent cannot send pins the auto-started server instead. Default unset means the model's recommended sampling is used.
+# Sampling rides in the agent's config; what an agent cannot send pins the auto-started server.
 _TEMPERATURE_OPTION = typer.Option(
     None,
     "--temperature",
+    "--temp",
     min = 0.0,
     max = 2.0,
     rich_help_panel = _PANEL_SAMPLING,
@@ -461,7 +597,6 @@ _MAX_TOKENS_OPTION = typer.Option(
     ),
 )
 
-# Agent-session knobs.
 _KEY_OPTION = typer.Option(
     None,
     "--api-key",
@@ -477,7 +612,6 @@ _LAUNCH_OPTION = typer.Option(
     rich_help_panel = _PANEL_SESSION,
     help = "--no-launch prints the env and command instead (remote shells, WSL).",
 )
-# One normalized "run tools without prompting" switch. Each agent spells this differently and it is easy to forget which is which, so accept every spelling and route to the agent's own mechanism in _yolo_command_flags / the config writers.
 _YOLO_OPTION = typer.Option(
     False,
     "--yolo",
@@ -512,11 +646,24 @@ _LEAN_OPTION = typer.Option(
         "Codex uses shorter instructions and fewer optional tools."
     ),
 )
+_OPENCLAW_SUBAGENT_POLICY = typer.Option(
+    None,
+    "--subagent-policy",
+    rich_help_panel = _PANEL_SESSION,
+    help = "Limit OpenClaw worker actions to read and ls, or deny all actions. The parent can still send file contents in messages.",
+)
 _AS_SUBAGENT_OPTION = typer.Option(
     False,
     "--as-subagent",
     rich_help_panel = _PANEL_SESSION,
     help = "Keep the coding agent's current model and add Unsloth as a local subagent.",
+)
+_SUBAGENT_SANDBOX_OPTION = typer.Option(
+    None,
+    "--subagent-sandbox",
+    rich_help_panel = _PANEL_SESSION,
+    help = "Local worker permissions. --as-subagent defaults to read-only. --auto-route permits "
+    "workspace edits. Claude enforces this through its tool permissions.",
 )
 _SHARE_PROVIDERS_OPTION = typer.Option(
     False,
@@ -553,13 +700,22 @@ _CODEX_APP_OPTION = typer.Option(
         "provider's models at a time)."
     ),
 )
+_CLAUDE_APP_OPTION = typer.Option(
+    False,
+    "--app",
+    rich_help_panel = _PANEL_SESSION,
+    help = (
+        "Switch the Claude Desktop app to Unsloth instead of starting Claude Code, open it, "
+        "and switch it back when this command exits or Unsloth stops."
+    ),
+)
 
-# Per-agent CLI flag for "run tools without prompting". OpenCode (native --auto is command-scoped, handled below) and OpenClaw (config-only) are absent from this prefix map.
+# OpenCode and OpenClaw are absent: OpenCode's --auto is command-scoped and OpenClaw is config-only.
 _YOLO_COMMAND_FLAGS = {
     "claude": ["--dangerously-skip-permissions"],
     "codex": ["--dangerously-bypass-approvals-and-sandbox"],
     "hermes": ["--yolo"],
-    # Pi never prompts per tool call; its only approval gate is project trust, so -a (trust project resources) is the closest "do not ask me" equivalent.
+    # Pi never prompts per tool call; its only approval gate is project trust.
     "pi": ["--approve"],
     "vibe": ["--auto-approve"],
     "antigravity": ["--dangerously-skip-permissions"],
@@ -567,11 +723,10 @@ _YOLO_COMMAND_FLAGS = {
 
 
 def _yolo_command_flags(agent: str, yolo: bool) -> list:
-    # .get so a config-based agent (or a typo) yields no flag instead of a KeyError.
     return _YOLO_COMMAND_FLAGS.get(agent, []) if yolo else []
 
 
-# Subcommands that reject --auto (OpenCode exposes it only on the default TUI and `run`), so `opencode serve --auto` is never emitted. Includes console/generate, hidden from `opencode --help` but still registered. Unknown first positionals are TUI paths and get --auto.
+# Subcommands that reject --auto; console and generate are hidden from `opencode --help` but registered.
 _OPENCODE_NON_AUTO_SUBCOMMANDS = frozenset(
     "completion acp mcp attach debug providers auth agent upgrade uninstall serve web "
     "models stats export import github pr session plugin plug db console generate".split()
@@ -587,8 +742,51 @@ _OPENCODE_GLOBAL_VALUE_OPTIONS = frozenset(
     "--log-level --port --hostname --mdns-domain --cors --server --completions --cpu-profile".split()
 )
 _OPENCODE_NATIVE_AUTO_MIN_VERSION = (1, 17, 12)
+_OPENCODE_V2_ACTIONS = {
+    "write": "edit",
+    "patch": "edit",
+    "apply_patch": "edit",
+    "bash": "shell",
+    "task": "subagent",
+}
+# A top-level edit rule overrides these agents' own deny, so it is restated here.
+_OPENCODE_READ_ONLY_AGENTS = {
+    "plan": {
+        "*": "deny",
+        ".opencode/plans/*.md": "allow",
+        "*/opencode/plans/*.md": "allow",
+        "~/.opencode/plan/*": "allow",
+    },
+    # "**" marks the rule as ours, the "*" after it hides the edit tools.
+    "explore": {"**": "deny", "*": "deny"},
+}
 
 
+_probed_versions: dict = {}
+
+
+def _remember_version(probe):
+    @functools.wraps(probe)
+    def version(executable: str):
+        try:
+            resolved = os.path.realpath(executable)
+            stat = os.stat(resolved)
+        except (OSError, TypeError, ValueError):
+            return probe(executable)
+        # The unresolved path too: version managers link every tool to one shim.
+        key = (probe.__name__, executable, resolved, stat.st_mtime_ns, stat.st_size)
+        if key in _probed_versions:
+            return _probed_versions[key]
+        found = probe(executable)
+        # A failed probe (None, or Claude's "too old" (0,)) may work next time.
+        if found and len(found) == 3:
+            _probed_versions[key] = found
+        return found
+
+    return version
+
+
+@_remember_version
 def _opencode_version(executable: str) -> Optional[tuple[int, int, int]]:
     try:
         output = subprocess.check_output(
@@ -610,7 +808,7 @@ def _opencode_command() -> tuple[str, bool]:
     resolved_v2 = _which_with_install_dirs("opencode2")
     if resolved_v2:
         return resolved_v2, True
-    # Distro packages (Arch extra, opencode-beta) ship V2 as plain `opencode`, which rejects V1's --model flag.
+    # Some distro packages ship V2 as plain `opencode`, which rejects V1's --model flag.
     resolved = _which_with_install_dirs("opencode")
     version = _opencode_version(resolved) if resolved else None
     return "opencode", bool(version) and version[0] >= 2
@@ -621,14 +819,13 @@ def _opencode_supports_native_auto(command: str = "opencode") -> bool:
         return True
     executable = _which_with_install_dirs(command)
     if executable is None:
-        # No local binary: a --no-launch recipe may run elsewhere, and _run installs the current release on launch, so either way assume native --auto is available.
+        # Without a local binary, assume a current release: the recipe may run elsewhere or _run installs it.
         return True
     version = _opencode_version(executable)
     return bool(version) and version >= _OPENCODE_NATIVE_AUTO_MIN_VERSION
 
 
 def _opencode_subcommand(args: list[str]) -> tuple[Optional[str], Optional[int]]:
-    """Return an explicit OpenCode subcommand and its index after global options."""
     index = 0
     while index < len(args):
         arg = args[index]
@@ -643,7 +840,7 @@ def _opencode_subcommand(args: list[str]) -> tuple[Optional[str], Optional[int]]
         if any(arg.startswith(f"{option}=") for option in _OPENCODE_GLOBAL_VALUE_OPTIONS):
             index += 1
             continue
-        # A non-global option (--session) is a TUI flag; stop before its value is mistaken for a subcommand.
+        # A non-global option is a TUI flag; stop before its value is mistaken for a subcommand.
         if arg.startswith("-"):
             return None, None
         return arg, index
@@ -656,7 +853,6 @@ def _opencode_native_auto_args(
     *,
     v2: bool = False,
 ) -> tuple[list[str], bool]:
-    """Add OpenCode's native --auto when the selected command supports it."""
     routed = list(args)
     if not yolo:
         return routed, False
@@ -666,7 +862,7 @@ def _opencode_native_auto_args(
     if not v2 and subcommand in _OPENCODE_NON_AUTO_SUBCOMMANDS:
         return routed, False
     separator = routed.index("--") if "--" in routed else len(routed)
-    # --mini's runMini TUI forces auto=false and never forwards --auto, so appending it is useless; fall back to the config permission block so --yolo still auto-approves.
+    # The --mini TUI ignores --auto, so --yolo falls back to the config permission block.
     if any(arg == "--mini" or arg.startswith("--mini=") for arg in routed[:separator]):
         return routed, False
     if "--auto" not in routed[:separator]:
@@ -730,7 +926,6 @@ def _npm_install_hint(
 
 
 def _hermes_resume_oneshot_args(args: list[str]) -> list[str]:
-    """Route resumed one-shot prompts through Hermes' session-aware chat command."""
     has_resume = any(
         arg in ("--resume", "-r", "--continue", "-c")
         or arg.startswith(("--resume=", "--continue="))
@@ -745,7 +940,7 @@ def _hermes_resume_oneshot_args(args: list[str]) -> list[str]:
         if arg in ("-z", "--oneshot"):
             rewritten[index] = "-q"
         elif len(arg) > 2 and arg.startswith("-z"):
-            # argparse accepts attached short-option values (`-zPROMPT` and `-z=PROMPT`); preserve the value byte-for-byte when switching to -q.
+            # argparse accepts attached values (`-zPROMPT`, `-z=PROMPT`); keep the value unchanged.
             rewritten[index] = f"-q{arg[2:]}"
         elif arg.startswith("--oneshot="):
             rewritten[index] = f"--query={arg.partition('=')[2]}"
@@ -755,7 +950,7 @@ def _hermes_resume_oneshot_args(args: list[str]) -> list[str]:
             raise typer.BadParameter(
                 "Hermes cannot resume a one-shot session with --usage-file; remove that option."
             )
-        # `chat -Q -q` is the only mode that can resume a session, but it does not inherit hermes' one-shot approval semantics: `-z` itself sets HERMES_YOLO_MODE=1 and HERMES_ACCEPT_HOOKS=1 for the call, because a one-shot has no user at the terminal to answer a prompt. Re-add the equivalent flags so a resumed `-z` keeps behaving like a plain `-z` instead of stalling on an approval nobody can answer. This is parity with the flag the user already typed, not the --yolo option: a resumed INTERACTIVE session still prompts as usual.
+        # Hermes' `-z` implies yolo and accepted hooks, but `chat -Q -q` does not, so add both flags.
         prefix = ["chat", "-Q"]
         if "--yolo" not in rewritten:
             prefix.append("--yolo")
@@ -787,25 +982,30 @@ def _dsh_command(args: list[str], patch: Optional[str] = None) -> list[str]:
     else:
         command = ["dsh", "web", *args]
     if patch is not None and command[1] not in _DSH_NO_PROFILE_ARGS:
-        # dsh name expands to --profile name only when the name comes first, so put the overlay after a bare name and before any leading option.
+        # dsh expands a bare profile name only when it comes first, so the overlay goes after it.
         at = 1 if command[1].startswith("-") else 2
         command[at:at] = ["--patch", patch]
     return command
 
 
 class LoadOptions(NamedTuple):
-    """Model-load knobs forwarded to /api/inference/load when --model triggers a load."""
-
     gguf_variant: Optional[str] = None
     max_seq_length: int = 0
     load_in_4bit: bool = True
     tensor_parallel: bool = False
     gpu_memory_mode: Optional[Literal["auto", "manual"]] = None
-    # Names the user actually typed: --context-length 0 equals the declared default yet is a reset the server must hear. Appended last to keep positional callers working.
+    # Options the user typed: an explicit --context-length 0 is a reset. Keep after the positional fields.
     supplied: frozenset = frozenset()
+    gpus: Optional[str] = None
+    parallel: Optional[int] = None
+    speculative_type: Optional[str] = None
+    spec_draft_n_max: Optional[int] = None
+    engram: Optional[str] = None
+    engine: Optional[str] = None
+    engine_precision: Optional[str] = None
+    engine_parallelism: Optional[str] = None
 
     def overrides(self) -> frozenset:
-        """Fields that must reach the load: typed explicitly, or differing from default."""
         differing = {
             name
             for name, default in (
@@ -814,6 +1014,7 @@ class LoadOptions(NamedTuple):
                 ("load_in_4bit", True),
                 ("tensor_parallel", False),
                 ("gpu_memory_mode", None),
+                *((name, None) for name in _RUN_LOAD_PARAMS),
             )
             if getattr(self, name) != default
         }
@@ -821,17 +1022,28 @@ class LoadOptions(NamedTuple):
         return frozenset(differing) | frozenset(self.supplied)
 
 
+_RUN_LOAD_PARAMS = (
+    "gpus",
+    "parallel",
+    "speculative_type",
+    "spec_draft_n_max",
+    "engram",
+    "engine",
+    "engine_precision",
+    "engine_parallelism",
+)
 _LOAD_OPTION_PARAMS = (
     "gguf_variant",
     "max_seq_length",
     "load_in_4bit",
     "tensor_parallel",
     "gpu_memory_mode",
+    *_RUN_LOAD_PARAMS,
 )
 
 
 def _supplied_load_params(ctx) -> frozenset:
-    """Which load knobs Click saw on the command line. The context must be PASSED IN: Typer invokes callbacks with no active click context, so click.get_current_context() is None. Unaskable gives an empty set, and `overrides()` falls back to comparing values."""
+    """Pass the context in: Typer invokes callbacks with no active click context."""
     getter = getattr(ctx, "get_parameter_source", None)
     if getter is None:
         return frozenset()
@@ -841,29 +1053,20 @@ def _supplied_load_params(ctx) -> frozenset:
             source = getter(name)
         except Exception:
             continue
-        # By member NAME, not identity or ordering: Typer vendors its own click, so this is typer._click's ParameterSource, and click 8.3 reordered the IntEnum.
+        # By name: Typer vendors its own click, and click 8.3 reordered the ParameterSource IntEnum.
         if getattr(source, "name", None) == "COMMANDLINE":
             supplied.add(name)
     return frozenset(supplied)
 
 
-def _load_options(
-    ctx, gguf_variant, max_seq_length, load_in_4bit, tensor_parallel, gpu_memory_mode
-) -> LoadOptions:
-    """Build LoadOptions for an agent command, recording what was typed."""
-    return LoadOptions(
-        gguf_variant,
-        max_seq_length,
-        load_in_4bit,
-        tensor_parallel,
-        gpu_memory_mode,
-        _supplied_load_params(ctx),
-    )
+def _load_options(ctx) -> LoadOptions:
+    values = {
+        name: ctx.params[name] for name in _LOAD_OPTION_PARAMS if ctx.params.get(name) is not None
+    }
+    return LoadOptions(**values, supplied = _supplied_load_params(ctx))
 
 
 class ServerOptions(NamedTuple):
-    """Start flags: carried fields ride in the agent's requests; the rest configure an auto-started server."""
-
     enable_tools: Optional[bool] = None
     tool_call_healing: Optional[bool] = None
     tool_call_nudging: Optional[bool] = None
@@ -912,8 +1115,86 @@ _SAMPLING_FIELDS = (
 _REASONING_FIELDS = frozenset({"reasoning", "reasoning_effort"})
 _ALL_REQUEST_FIELDS = frozenset(_SAMPLING_FIELDS) | _REASONING_FIELDS
 _REQUEST_BODY_KEYS = (*_SAMPLING_FIELDS, "enable_thinking", "reasoning_effort")
+
+
+def _apply_agent_profile(ctx, path):
+    from fnmatch import fnmatchcase
+
+    model, _ = _consume_positional_model(ctx.params.get("model"), ctx.args)
+    if not model or model.startswith(_CONNECTION_MODEL_PREFIX):
+        return
+    repo, quant = _split_repo_variant(model)
+    selectors = dict(
+        agent = ctx.info_name,
+        model = repo,
+        quant = ctx.params.get("gguf_variant") or quant,
+        engine = ctx.params.get("engine"),
+        hardware = os.getenv("UNSLOTH_AGENT_HARDWARE"),
+        task = os.getenv("UNSLOTH_AGENT_TASK"),
+    )
+    config = _read_json_object(path)
+    if not config or config.get("version") != 1 or not isinstance(config.get("profiles"), list):
+        _fail("UNSLOTH_AGENT_PROFILES must point to a version 1 JSON file with a profiles list.")
+    allowed = _ALL_REQUEST_FIELDS | {
+        "max_tokens",
+        "parallel",
+        "speculative_type",
+        "spec_draft_n_max",
+        "tool_call_healing",
+        "tool_call_nudging",
+    }
+    params = {p.name: p for p in ctx.command.params if p.name in allowed}
+    for i, rule in enumerate(config["profiles"], 1):
+        match = rule.get("match") if isinstance(rule, dict) else None
+        if (
+            not isinstance(match, dict)
+            or not match.get("model")
+            or not all(key in selectors and isinstance(value, str) for key, value in match.items())
+        ):
+            _fail(f"Invalid agent profile match at rule {i}.")
+        if not all(
+            selectors[k] and fnmatchcase(selectors[k].casefold(), v.casefold())
+            for k, v in match.items()
+        ):
+            continue
+        options = rule.get("options")
+        if not isinstance(options, dict) or not options or options.keys() - params.keys():
+            _fail(f"Invalid or unsupported options for {ctx.info_name} at agent profile {i}.")
+        applied = []
+        for name, value in options.items():
+            if ctx.get_parameter_source(name).name != "DEFAULT":
+                continue
+            if (
+                type(value) not in (float, int, str, bool)
+                or isinstance(value, float)
+                and not math.isfinite(value)
+            ):
+                _fail(f"Invalid value for {name} in agent profile {i}.")
+            converted = params[name].process_value(ctx, value)
+            if isinstance(converted, float) and not math.isfinite(converted):
+                _fail(f"Invalid value for {name} in agent profile {i}.")
+            ctx.params[name] = converted
+            applied.append(name)
+        if applied:
+            typer.echo(
+                f"Using agent profile {i} for {ctx.info_name} ({', '.join(applied)}).", err = True
+            )
+        return
+
+
 _STUDIO_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "max", "xhigh")
 _CODEX_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
+
+
+def _server_options(ctx, carried: frozenset) -> ServerOptions:
+    return ServerOptions(
+        carried = carried,
+        **{name: ctx.params[name] for name in ServerOptions._fields if name in ctx.params},
+    )
+
+
+def _model_window(model: dict) -> Optional[int]:
+    return model.get("context_length") or model.get("max_context_length")
 
 
 def _codex_reasoning_effort(
@@ -941,7 +1222,7 @@ def _merge_request_body(container: dict, key: str, body: dict) -> None:
 
 
 def _split_repo_variant(model: str) -> tuple:
-    """Split ``org/name:QUANT`` into ``("org/name", "QUANT")``. ``unsloth run`` and llama.cpp accept ``--model org/name:QUANT`` as shorthand for ``--model org/name --gguf-variant QUANT``, so mirror that here and a ``:variant`` suffix resolves against the already-loaded ``org/name`` (which the loaded listing shows without the suffix) instead of trying to load a repo id containing ``:``, which Hugging Face rejects and which would evict a model another session is using. Local paths, Windows drive letters and ids without a ``:`` pass through unchanged."""
+    """Split `org/name:QUANT`, the shorthand `unsloth run` and llama.cpp accept, into (repo, variant)."""
     s = (model or "").strip()
     if not s or s.startswith(("/", "./", "../", "~")) or s == ".":
         return s, None
@@ -956,7 +1237,7 @@ def _split_repo_variant(model: str) -> tuple:
 
 
 def _looks_like_model(token: str) -> bool:
-    """True for a bare `org/name(:variant)` hub id that is not a flag or a local path. Reuses `_is_hub_model_id`, so a relative dir like `owner/repo` that actually exists is left for the agent instead of being taken as a model; a non-existent `org/name` is treated as a hub id."""
+    """True for a hub id that is not a flag; an existing local `owner/repo` directory is left for the agent."""
     if not token or token.startswith("-") or " " in token:
         return False
     repo, _ = _split_repo_variant(token)
@@ -964,7 +1245,7 @@ def _looks_like_model(token: str) -> bool:
 
 
 def _consume_positional_model(model: Optional[str], args: list) -> tuple:
-    """Route a leading `org/name` positional to --model when --model was not given. Only the FIRST token is considered so an option value like `--profile owner/repo` is never stolen, and only when --model is absent so an explicit --model always wins. Returns (model, remaining_args) with the consumed token removed from the passthrough."""
+    """Only the first token is considered, so an option value like `--profile owner/repo` is never stolen."""
     args = list(args)
     if model or not args or not _looks_like_model(args[0]):
         return model, args
@@ -972,7 +1253,6 @@ def _consume_positional_model(model: Optional[str], args: list) -> tuple:
 
 
 def _display_model_spec(model: str, variant: Optional[str]) -> str:
-    """Return a user-facing model name that includes the selected GGUF variant."""
     repo, inline_variant = _split_repo_variant(model)
     selected_variant = variant or inline_variant
     return f"{repo}:{selected_variant}" if selected_variant else model
@@ -988,6 +1268,10 @@ def _model_status(
     return _http_json("GET", f"{base}/api/inference/status{query}", key)
 
 
+def _subagent_entry(base, key, entry, model, gguf_variant):
+    return {**entry, "id": _subagent_model_id(base, key, entry, model, gguf_variant)}
+
+
 def _subagent_model_id(
     base: str,
     key: str,
@@ -995,7 +1279,8 @@ def _subagent_model_id(
     requested_model: Optional[str],
     requested_variant: Optional[str],
 ) -> str:
-    """Return an API model id that preserves the selected GGUF variant. Coding-agent model definitions outlive the initial load, so if Unsloth later unloads the model a bare repository id may resolve to a different cached quant; include the explicit or currently loaded variant so an automatic reload selects the same weights."""
+    if entry.get("connection"):
+        return entry["id"]
     model_id = str(entry["id"])
     _, inline_variant = _split_repo_variant(requested_model or "")
     variant = requested_variant or inline_variant
@@ -1020,8 +1305,12 @@ def _subagent_model_id(
             pass
     if variant and _is_hub_model_id(model_id):
         return _display_model_spec(model_id, str(variant))
+    # Already pinned to the quant that runs, which a low-disk fallback can make differ from the one asked for.
+    repo, pinned = _split_repo_variant(model_id)
+    if variant and pinned and _is_hub_model_id(repo):
+        return model_id
     if variant:
-        # A path load is advertised as a bare basename with no ":variant" channel, so the quant cannot be recorded and a later reload picks for itself.
+        # A path load is advertised as a bare basename, so the quant cannot be recorded.
         typer.echo(
             f"Warning: {model_id} loaded from a path, so the subagent config cannot "
             f"pin the {variant} quant; a reload may choose a different one. Load the "
@@ -1051,13 +1340,15 @@ def _reject_auto_route(agent: str, args: list) -> None:
 def _http_error_detail(exc: urllib.error.HTTPError) -> str:
     try:
         body = json.loads(exc.read().decode())
-        return body.get("detail") or body["error"]["message"]
+        detail = body.get("detail")
+        if isinstance(detail, dict):
+            detail = detail.get("message")
+        return detail or body["error"]["message"]
     except Exception:
         return str(exc)
 
 
 def _fail_request(exc: Exception, error: str) -> NoReturn:
-    """Fail with `error` plus whatever the server or the transport gave as a reason."""
     if isinstance(exc, urllib.error.HTTPError):
         _fail(f"{error}: {_http_error_detail(exc)}")
     _fail(f"{error}: {getattr(exc, 'reason', None) or exc}")
@@ -1086,7 +1377,7 @@ def _http_json(
         # No redirects: a 3xx would leak this bearer token to an unvetted base.
         with urlopen_no_redirect(request, timeout = timeout) as response:
             body = json.loads(response.read().decode() or "{}")
-        # A padded /load or /unload commits its 200 early, so a late failure arrives in-band; raise it as the HTTPError handled below.
+        # A padded /load or /unload commits its 200 early, so a late failure arrives in the body.
         return raise_for_deferred_error(url, body)
     except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as exc:
         if error is None:
@@ -1094,18 +1385,20 @@ def _http_json(
         _fail_request(exc, error)
 
 
-# A server that WE auto-started (never one we merely found). Kept at module scope so failure paths and the atexit backstop can tear it down without threading a handle through all six agent commands. Only one agent runs per process, so one slot is enough.
+# Only a server we started, never one we found; module scope lets failure paths and atexit tear it down.
 _auto_served_server: Optional[subprocess.Popen] = None
 # Caps time since the download last advanced, not total elapsed.
 _SERVER_START_TIMEOUT_S = 900
+_SERVER_POLL_INTERVAL_S = 2.0
+_SERVER_LOG_CHECK_INTERVAL_S = 0.1
 _DOWNLOAD_POLL_INTERVAL_S = 1.0
-# Ceiling on the doubling back-off the progress reader uses after a polling error.
 _DOWNLOAD_POLL_MAX_BACKOFF_S = 60.0
-# How often the progress reader re-lists the repos a load announced; each listed repo costs a cache scan per poll.
+# Each listed repo costs a cache scan per poll.
 _LOAD_DOWNLOAD_LIST_INTERVAL_S = 5.0
 _START_API_KEY_PREFIX = "UNSLOTH_START_API_KEY: "
 _START_PORT_PREFIX = "UNSLOTH_START_PORT: "
 _START_API_KEY_MARKER_ENV = "_UNSLOTH_START_API_KEY_MARKER"
+_START_TOOLS_DEFAULT_ENV = "_UNSLOTH_START_TOOLS_DEFAULT"
 
 
 def _format_download_bytes(value: int) -> str:
@@ -1130,8 +1423,6 @@ def _format_download_eta(seconds: float) -> str:
 
 
 class _DownloadProgressDisplay:
-    """Render download progress without making redirected output noisy."""
-
     def __init__(self) -> None:
         self._samples: list[tuple[float, int]] = []
         self._shown = False
@@ -1147,7 +1438,7 @@ class _DownloadProgressDisplay:
         source: Optional[str] = None,
     ) -> None:
         if source != self._source:
-            # A new repo is a new transfer; else redirected output (prints only on a rising bucket) stays silent for a base that starts after the adapter finished.
+            # A new repo is a new transfer; a stale bucket would keep redirected output silent.
             self._source = source
             self._samples.clear()
             self._last_expected = 0
@@ -1160,7 +1451,7 @@ class _DownloadProgressDisplay:
         fraction = float(progress.get("progress") or 0)
         if downloaded <= 0:
             return
-        # A fully cached snapshot can report 99% with no incomplete bytes; that is not a transfer, so do not show it as a download.
+        # A fully cached snapshot can report 99% with no incomplete bytes; that is not a download.
         if completed >= downloaded > 0:
             return
 
@@ -1216,7 +1507,6 @@ class _DownloadProgressDisplay:
         self._last_line_length = 0
 
     def complete(self) -> None:
-        """Finish a displayed transfer after the model load confirms success."""
         if not self._shown:
             return
         downloaded = self._samples[-1][1] if self._samples else 0
@@ -1235,13 +1525,19 @@ def _normalized_variant(value: object) -> str:
 
 
 class _ModelDownloadProgress:
-    """Best-effort polling of the model download endpoints."""
-
-    def __init__(self, base: str, key: str, model: str, variant: Optional[str]) -> None:
+    def __init__(
+        self,
+        base: str,
+        key: str,
+        model: str,
+        variant: Optional[str],
+        engram: Optional[str] = None,
+    ) -> None:
         self._base = base
         self._key = key
         self._model = model
         self._variant = variant or ""
+        self._engram = engram or ""
         self._expected_bytes = 0
         self._downloaded_bytes = 0
         self._failures = 0
@@ -1267,7 +1563,7 @@ class _ModelDownloadProgress:
         self._configured = True
         if self._disabled:
             return
-        # GGUF repos need the selected quant's size; the repo endpoint totals every quant. Resolve the variant first, otherwise show bytes only.
+        # The repo endpoint totals every quant, so GGUF repos need the selected quant's size.
         if self._is_gguf():
             try:
                 params = urlencode({"repo_id": self._model})
@@ -1330,9 +1626,14 @@ class _ModelDownloadProgress:
         gguf: bool = False,
     ) -> dict:
         if gguf:
-            params = urlencode(
-                {"repo_id": repo, "variant": self._variant, "expected_bytes": self._expected_bytes}
-            )
+            query = {
+                "repo_id": repo,
+                "variant": self._variant,
+                "expected_bytes": self._expected_bytes,
+            }
+            if self._engram:
+                query["engram_precision"] = self._engram
+            params = urlencode(query)
             url = f"{self._base}{self._progress_prefix}/gguf-download-progress?{params}"
         else:
             params = urlencode({"repo_id": repo})
@@ -1369,7 +1670,7 @@ class _ModelDownloadProgress:
                     <= int(item.get("completed_bytes") or 0)
                 ):
                     self._finished[repo] = item
-            # The line follows whichever repo grew most; a repo first seen already large (a cached base) has not grown.
+            # The line follows the repo that grew most; one first seen already large (a cached base) has not grown.
             growth = 0
             for repo, item in readings.items():
                 current = max(0, int(item.get("downloaded_bytes") or 0))
@@ -1384,7 +1685,7 @@ class _ModelDownloadProgress:
             if active in readings:
                 self._display.update(readings[active], active)
         except Exception:
-            # downloaded_bytes drives _start_studio_server liveness: back off on failure but never stop probing, or the download it protects dies.
+            # _start_studio_server times out if downloaded_bytes stalls: back off on failure but never stop probing.
             self._failures += 1
             self._retry_at = time.monotonic() + min(
                 2.0**self._failures, _DOWNLOAD_POLL_MAX_BACKOFF_S
@@ -1404,7 +1705,6 @@ class _ModelDownloadProgress:
 def _load_model_with_progress(
     base: str, key: str, model: str, load: LoadOptions, payload: dict
 ) -> dict:
-    """Run the blocking load request while polling its download progress."""
     load_url = f"{base}/api/inference/load"
     result: list[tuple[bool, object]] = []
     done = threading.Event()
@@ -1426,7 +1726,7 @@ def _load_model_with_progress(
             done.set()
 
     threading.Thread(target = _load, name = "unsloth-model-load", daemon = True).start()
-    progress = _ModelDownloadProgress(base, key, model, load.gguf_variant)
+    progress = _ModelDownloadProgress(base, key, model, load.gguf_variant, load.engram)
     loading_announced = False
     try:
         while not done.wait(_DOWNLOAD_POLL_INTERVAL_S):
@@ -1437,7 +1737,7 @@ def _load_model_with_progress(
         ok, value = result[0]
         if not ok:
             assert isinstance(value, BaseException)
-            # A pad-only or half-written body fails `_http_json`'s json.loads: report the padded 200 that never completed, not a JSON error from the API.
+            # A pad-only or half-written body fails json.loads: report the padded 200 that never completed.
             if isinstance(value, ValueError):
                 require_completed_padded_body(load_url, None)
             raise value
@@ -1468,17 +1768,45 @@ def _log_tail(path: Path, lines: int = 20) -> str:
     return "\n".join(_read_log(path).splitlines()[-lines:])
 
 
+class _StartLogWatch:
+    _MARKERS = (b"sk-unsloth-", b"Model loaded:")
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self._offset = 0
+        self._partial = b""
+
+    def _marker_arrived(self) -> bool:
+        try:
+            with open(self._path, "rb") as log:
+                log.seek(self._offset)
+                new = log.read()
+        except OSError:
+            return False
+        self._offset += len(new)
+        # Whole lines only (a key can be half written); a progress bar is one endless line, so keep its end.
+        lines, _, partial = (self._partial + new).rpartition(b"\n")
+        self._partial = partial[-4096:]
+        return any(marker in lines for marker in self._MARKERS)
+
+    def wait(self, server) -> None:
+        until = time.monotonic() + _SERVER_POLL_INTERVAL_S
+        while time.monotonic() < until:
+            time.sleep(_SERVER_LOG_CHECK_INTERVAL_S)
+            if server.poll() is not None or self._marker_arrived():
+                return
+
+
 def _redacted_log_tail(path: Path, lines: int = 20) -> str:
     """Tail with minted keys removed; only for tails shown on the terminal."""
     return re.sub(r"sk-unsloth-\S+", "sk-unsloth-[redacted]", _log_tail(path, lines))
 
 
 def _shutdown_server(server: Optional[subprocess.Popen]) -> None:
-    # Idempotent teardown of a server WE started, plus its own children (llama-server, cloudflared). A no-op once the process is already gone.
     if server is None or server.poll() is not None:
         return
     if os.name == "nt":
-        # terminate()/kill() reach only the parent `unsloth run`; taskkill /T walks the whole tree so the llama-server child does not keep the port and GPU.
+        # terminate()/kill() reach only the parent; taskkill /T also ends llama-server, which holds the port and GPU.
         try:
             subprocess.run(
                 ["taskkill", "/PID", str(server.pid), "/T", "/F"],
@@ -1526,15 +1854,14 @@ def _start_studio_server(
     load: LoadOptions,
     server: ServerOptions = ServerOptions(),
 ) -> tuple:
-    """Spawn `unsloth run` for `model`, wait until it is fully ready, and return (base, server)."""
     global _auto_served_server
-    # This interpreter, not the `unsloth` on PATH: that can be missing, another install, or on Windows the denied unsloth.exe (#8490).
-    # Local import: unsloth_cli.commands.studio imports at package init after this module, so a top-level import would be circular.
+    # This interpreter, as `unsloth` on PATH may be missing or another install; the local import avoids a cycle.
     from unsloth_cli.commands.studio import _managed_cli_argv
 
     launch_head = _managed_cli_argv(Path(sys.executable))
     parsed = urlparse(base)
-    # Tools default off means passthrough mode (relay the agent's own tools); --no-cloudflare means loopback only, no tunnel. Mirrors .github/scripts/serve-unsloth-run.sh. Healing/nudging travel via the child env below (version-agnostic) rather than new run flags that an older re-exec'd run could mistake for llama-server args.
+    # Mirrors .github/scripts/serve-unsloth-run.sh.
+    # Healing and nudging travel via env: an older run could mistake new flags for llama-server args.
     command = [
         *launch_head,
         "run",
@@ -1557,23 +1884,29 @@ def _start_studio_server(
         command += ["--tensor-parallel"]
     if load.gpu_memory_mode is not None:
         command += ["--gpu-memory-mode", load.gpu_memory_mode]
+    for name in _RUN_LOAD_PARAMS:
+        if getattr(load, name) is not None:
+            command += ["--" + name.replace("_", "-"), str(getattr(load, name))]
 
     log_path = Path(tempfile.gettempdir()) / f"unsloth-start-server-{os.getpid()}.log"
     typer.echo("Starting Unsloth server")
     typer.echo(f"Model: {_display_model_spec(model, load.gguf_variant)}")
     typer.echo(f"Server log: {log_path}")
-    # 0600: the `unsloth run` banner in this log carries the minted sk-unsloth- key, and the tempdir is world-traversable. Unlink first so a stale looser-mode file (pid reuse) cannot survive with its old permissions.
+    # 0600 because the log carries the minted key; unlink first so a stale file cannot keep looser permissions.
     log_path.unlink(missing_ok = True)
     log = os.fdopen(os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb")
-    # Own session/process group so a mid-session Ctrl+C (cancel a turn) does not reach the server. It survives a successful agent session; torn down on startup/launch failure.
+    # The server gets its own session/process group so Ctrl+C in the agent does not reach it.
     child_env = os.environ.copy()
-    # Current llama-server versions read this documented env equivalent of --reasoning. Older managed versions ignore an unknown env variable instead of failing startup on an unknown passthrough CLI flag. An omitted start option follows the model template.
+    # Older llama-server versions ignore an unknown env variable but fail on an unknown CLI flag.
     child_env["LLAMA_ARG_REASONING"] = server.reasoning or "auto"
-    # Always written, like the line above: an inherited value would otherwise pin a level the omitted flag promises to leave alone. 'default' is llama.cpp's own sentinel for "keep the chat template's level".
+    # Always written, or an inherited value would pin a level; 'default' keeps the chat template's level.
     child_env["LLAMA_ARG_REASONING_EFFORT"] = server.reasoning_effort or "default"
-    # Pass the marker via env so an older launcher ignores it instead of treating an unknown CLI flag as a llama-server arg; new launchers preserve it across re-exec.
+    # Passed via env because an older launcher would treat an unknown CLI flag as a llama-server arg.
     child_env[_START_API_KEY_MARKER_ENV] = "1"
-    # Convey healing/nudging through the env; `unsloth run` reads these when its own flags are omitted, so this works even if run re-execs into an older Unsloth venv. Only write when the operator set the flag explicitly; otherwise keep whatever they already exported (child_env is a copy of os.environ), falling back to the start defaults (healing on, nudging on) when nothing was inherited.
+    # Tools off by default only, so agent web search runs; an older run ignores this.
+    if server.enable_tools is None:
+        child_env[_START_TOOLS_DEFAULT_ENV] = "1"
+    # Env also works if run re-execs into an older venv; without an explicit flag, an inherited value wins.
     if server.tool_call_healing is not None:
         child_env["UNSLOTH_DISABLE_TOOL_CALL_HEALING"] = "0" if server.tool_call_healing else "1"
     elif "UNSLOTH_DISABLE_TOOL_CALL_HEALING" not in child_env:
@@ -1582,7 +1915,7 @@ def _start_studio_server(
         child_env["UNSLOTH_TOOL_CALL_NUDGE"] = "1" if server.tool_call_nudging else "0"
     elif "UNSLOTH_TOOL_CALL_NUDGE" not in child_env:
         child_env["UNSLOTH_TOOL_CALL_NUDGE"] = "1"
-    # Forward any sampling pin via the env; `unsloth run` reads UNSLOTH_SAMPLING_* and the backend resolver applies it as a hard override. Only set fields the operator specified.
+    # `unsloth run` reads UNSLOTH_SAMPLING_* and the backend applies them as hard overrides.
     for _sampling_name in _SAMPLING_FIELDS:
         _sampling_env = f"UNSLOTH_SAMPLING_{_sampling_name.upper()}"
         _sampling_value = getattr(server, _sampling_name)
@@ -1612,6 +1945,7 @@ def _start_studio_server(
     downloaded_bytes = 0
     early_key_seen = False
     port_followed = False
+    log_watch = _StartLogWatch(log_path)
     try:
         while time.monotonic() < deadline:
             if server.poll() is not None:
@@ -1643,24 +1977,24 @@ def _start_studio_server(
                         marker.group(1),
                         model,
                         load.gguf_variant,
+                        load.engram,
                     )
             if progress is not None:
                 progress.poll()
-            # The cap measures time since bytes last arrived; log growth does not count (health polls and
-            # heartbeats keep it growing while nothing loads).
+            # The cap runs from the last byte growth; log growth does not count, as polls and heartbeats feed the log.
             bytes_now = progress.downloaded_bytes if progress is not None else 0
             if bytes_now > downloaded_bytes:
                 deadline = time.monotonic() + _SERVER_START_TIMEOUT_S
             downloaded_bytes = bytes_now
-            # New children emit an early key marker, so wait for the Model loaded banner; older ones print the key only after load.
+            # Children with an early key marker need the Model loaded banner; older ones print the key only after load.
             ready_signal = "Model loaded:" in tail if early_key_seen else "sk-unsloth-" in tail
-            if _studio_healthy(base) and ready_signal:
+            if ready_signal and _studio_healthy(base):
                 if progress is not None:
                     progress.complete()
                     progress.close()
                     progress = None
                 return base, server
-            time.sleep(2.0)
+            log_watch.wait(server)
     finally:
         if progress is not None:
             progress.close()
@@ -1672,10 +2006,10 @@ def _start_studio_server(
 
 
 def _effective_base(base: str, port: Optional[int] = None) -> str:
-    # `unsloth run` binds to `parsed.port or 8888` and serves at the root, so normalize UNSLOTH_STUDIO_URL to plain scheme://host:port. A portless http://127.0.0.1 would otherwise launch on 8888 but poll port 80, and a path like /studio would poll /studio/api/health (404), either way hitting the startup timeout. IPv6 literals stay bracketed.
+    # `unsloth run` serves at the root on port 8888 by default, so drop any path and fill in the port.
     parsed = urlparse(base)
     host = parsed.hostname or "127.0.0.1"
-    if ":" in host:  # bare IPv6 literal (urlparse strips the brackets)
+    if ":" in host:  # bare IPv6 literal: urlparse strips the brackets
         host = f"[{host}]"
     return f"{parsed.scheme or 'http'}://{host}:{port or parsed.port or 8888}"
 
@@ -1694,7 +2028,7 @@ def _require_studio(
         unpinned = frozenset(name for name in sent if getattr(server_options, name) is not None),
         **dict.fromkeys(sent),
     )
-    # What the agent cannot send itself only reaches the env of a server WE launch, which then applies it to every client.
+    # What the agent cannot send itself is applied by a server WE launch to every client.
     _pinned = [
         "--" + _name.replace("_", "-")
         for _name in _SAMPLING_FIELDS
@@ -1754,7 +2088,7 @@ def _require_studio(
             )
         return base, None
     expected = os.environ.get("UNSLOTH_STUDIO_URL", "http://127.0.0.1:8888").rstrip("/")
-    # Auto-start a local server only for an interactive launch with a model to serve, and only for a plain-HTTP loopback target: never stand in for an explicit remote UNSLOTH_STUDIO_URL, and never for an https:// one, since `unsloth run` serves plain HTTP and the health poll against https would spin until the startup timeout.
+    # Never stand in for a remote or https:// URL: `unsloth run` serves plain HTTP, so an https poll would hang.
     if (
         serve
         and launch
@@ -1762,7 +2096,7 @@ def _require_studio(
         and is_loopback_url(expected)
         and urlparse(expected).scheme == "http"
     ):
-        # Normalize to the port unsloth run actually binds, so the health poll and the returned base hit the same server we launch, not a portless :80.
+        # The health poll must hit the port `unsloth run` binds, not a portless :80.
         expected = _effective_base(expected)
         load = load or LoadOptions()
         _server_wide = _pinned + [pin for pin in _reasoning_pins if pin != "--reasoning auto"]
@@ -1784,7 +2118,7 @@ def _require_studio(
                 "the server this command starts drops those pins for every client.",
                 err = True,
             )
-        # Leave a bare GGUF repo's variant unset: the server's own quant preference already picks the best available (UD-Q4_K_XL for Unsloth uploads, else Q4_K_M) and falls back when that exact quant is missing, which forcing a fixed variant here would break.
+        # Leave a bare GGUF repo's variant unset: the server picks the best quant and falls back if it is missing.
         return _start_studio_server(expected, model, load, server_options)
     if not model:
         hint = " Pass --model to have it start one for you, or start one with"
@@ -1816,7 +2150,7 @@ def _read_cache(cache: Path) -> dict:
 
 
 def _server_buckets(servers: dict, base: str) -> dict:
-    # Normalise a server's entry to {"saved": [...], "minted": [...]}, tolerating a corrupt or legacy value (a bare string or list is treated as minted, behind the handshake).
+    # A legacy bare list counts as minted, so its keys stay behind the identity check.
     entry = servers.get(base) if isinstance(servers, dict) else None
     if isinstance(entry, list):
         return {"saved": [], "minted": [k for k in entry if isinstance(k, str)]}
@@ -1831,12 +2165,12 @@ def _server_buckets(servers: dict, base: str) -> dict:
 
 
 def _cached_keys(cache: Path, base: str, source: str) -> list:
-    # Keys are scoped per server. `source` splits user-supplied --api-key keys ("saved", trusted for that base) from auto-minted ones ("minted", replayed only after the identity check). Legacy unscoped caches are ignored.
+    # "saved" keys are user-supplied and trusted for that base; "minted" ones need the identity check first.
     return _server_buckets(_read_cache(cache).get("servers", {}), base)[source]
 
 
 def _write_private_json(path: Path, data: dict) -> None:
-    # O_CREAT with 0o600 so a file holding an API key is never world-readable, even briefly (existing files keep whatever perms the user set).
+    # 0o600 applies only on creation: a new key file is never world-readable, an existing file keeps its perms.
     path.parent.mkdir(parents = True, exist_ok = True, mode = 0o700)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as handle:
@@ -1851,7 +2185,7 @@ def _write_private_text(path: Path, text: str) -> None:
 
 
 def _read_json_object(path: Path) -> Optional[dict]:
-    # {} when missing, None when it cannot be parsed as an object, so the caller leaves a user-managed file untouched rather than clobbering it.
+    # {} when missing, None when unparseable, so the caller leaves a user-managed file untouched.
     if not path.exists():
         return {}
     try:
@@ -1881,7 +2215,6 @@ def _remember_key(cache: Path, base: str, key: str, source: str) -> None:
     if servers.get(base) == new_entry:
         return
     servers[base] = new_entry
-    # Collapse legacy unscoped fields.
     data.pop("keys", None)
     data.pop("key", None)
     try:
@@ -1895,22 +2228,21 @@ def _loaded_models_response(
     key: str,
     timeout = 30,
 ) -> dict:
-    """Raw listing of resident models, enough for startup and key checks; unlike /v1/models it skips
-    disk and media discovery, which can outlast the deadline on a slow scan folder."""
+    """Unlike /v1/models, this skips disk and media discovery, which can outlast the deadline on a slow folder."""
     try:
         answer = _http_json("GET", f"{base}/api/inference/loaded-models", key, timeout = timeout)
         if isinstance(answer.get("data"), list):
             return answer
-        # Older Studio returns 200 with error JSON for unknown /api paths; no data list means no route, not an empty one that hides a loaded model.
+        # Older Studio returns 200 with error JSON for unknown /api paths, so no data list means no route.
     except urllib.error.HTTPError as exc:
         if exc.code != 404:
             raise
-    # Fall back, but never on an auth or server error; older Studios still answer /v1/models.
+    # Older Studios still answer /v1/models; never fall back on an auth or server error.
     return _http_json("GET", f"{base}/v1/models", key, timeout = timeout)
 
 
 def _key_accepted(base: str, key: str) -> bool:
-    # Only a genuine auth rejection (401/403) means "this key is bad, skip it and try the next cached key or mint a fresh one". A 5xx or a network blip is a server-side outage, not a bad key: fail with a clean message instead of silently discarding a working key and minting extras against a struggling server.
+    # Only 401/403 means a bad key; a 5xx or network error must not discard a working key and mint extras.
     try:
         _loaded_models_response(base, key)
         return True
@@ -1940,15 +2272,15 @@ def _agent_api_key(
         if not auto_started or _key_accepted(base, explicit):
             _remember_key(cache, base, explicit, "saved")
             return explicit
-        # The server was auto-started for this run, so an exported UNSLOTH_API_KEY meant for some other server must not fail the launch: the loopback mint path below is guaranteed to work. An explicit key the fresh server accepts is still honored above.
+        # An exported UNSLOTH_API_KEY meant for another server must not fail an auto-started launch.
 
-    # Replay a key the user saved for THIS EXACT server first (scoped per base, so it only goes back there, including a remote or SSH-tunnelled Unsloth whose secret the local handshake cannot match). Skip ones the server rejects.
+    # Saved keys are scoped per base, so they may go to a remote server the identity check cannot verify.
     for key in [] if minted_only else _cached_keys(cache, base, "saved"):
         if _key_accepted(base, key):
             _remember_key(cache, base, key, "saved")
             return key
 
-    # Beyond here we auto-mint or replay an auto-minted key. find_studio_server() trusts a base after only a health check, so both are limited to a loopback server we can cryptographically confirm is ours.
+    # find_studio_server() only health-checks, so mint or replay minted keys only on a verified loopback server.
     if not is_loopback_url(base):
         _fail(
             f"No saved API key for {base} and automatic minting only runs against "
@@ -1964,7 +2296,6 @@ def _agent_api_key(
             "UNSLOTH_API_KEY."
         )
 
-    # Identity verified: replay a previously auto-minted key, else mint a new one.
     token = _studio_token()
     if token is None:
         _fail(
@@ -2032,7 +2363,7 @@ def _is_hub_model_id(value: object) -> bool:
         return False
     if len(text) >= 2 and text[1] == ":" and text[0].isalpha():
         return False
-    # A hub id is exactly "namespace/name" over a restricted charset. Anything with extra path segments (a server-side relative path such as models/Llama/Foo.gguf on a remote Unsloth) is not a hub id and must not be casefold-matched against a differently cased path on a case-sensitive filesystem. This is host independent, unlike the existence probe below which cannot see a path that only exists on the server.
+    # More than two segments is a server-side path, which must not be casefold-matched.
     parts = text.split("/")
     if len(parts) != 2:
         return False
@@ -2047,7 +2378,7 @@ def _is_hub_model_id(value: object) -> bool:
 
 
 def _is_model_path(value: str) -> bool:
-    """Mirrors core.inference.model_ids._looks_like_path: a repo id is exactly ``org/model``, and anything else with a separator, drive, prefix or .gguf is a path. Deliberately not named _looks_like_path: that name is taken further down by the WSLENV classifier, which only matches absolute paths and would shadow this one."""
+    """Mirrors core.inference.model_ids._looks_like_path; that name is taken by the WSLENV classifier below."""
     if value.lower().endswith(".gguf"):
         return True
     if value.startswith(("/", "\\", "./", "../", ".\\", "..\\", "~")):
@@ -2058,7 +2389,7 @@ def _is_model_path(value: str) -> bool:
 
 
 def _public_model_id(value: Optional[str]) -> Optional[str]:
-    """The id Unsloth advertises for a model loaded by path. The loaded listing never echoes a host path: it reports the file or directory name with any .gguf suffix stripped (core.inference.model_ids.public_model_id), so a path we asked to load has to be matched by that name too."""
+    """The loaded listing reports a path by its basename without .gguf (core.inference.model_ids.public_model_id)."""
     if not value or not _is_model_path(value):
         return None
     name = os.path.basename(value.replace("\\", "/").rstrip("/"))
@@ -2100,7 +2431,7 @@ def _model_id_matches(
 ) -> bool:
     if actual == requested:
         return True
-    # Case-insensitive matching is only safe when the local existence probe in _is_hub_model_id is authoritative, i.e. against a loopback Unsloth on this host. Against a remote Unsloth a two-segment string is indistinguishable from a server-side relative path (Models/Foo vs models/foo), so casefolding it could attach to the wrong model on a case-sensitive server; defer to an exact match there and let the load endpoint resolve the requested path.
+    # On a remote Unsloth, a two-segment id may be a case-sensitive server path, so casefolding is unsafe.
     if not allow_casefold:
         return False
     if not (_is_hub_model_id(actual) and _is_hub_model_id(requested)):
@@ -2113,11 +2444,21 @@ def _inference_status(
     key: str,
     model_id: Optional[str] = None,
 ) -> dict:
-    """Runtime state of the resident model. {} means "cannot prove anything" (older server), never "nothing is set"."""
+    """{} means "cannot prove anything" (older server), never "nothing is set"."""
     try:
         return _model_status(base, key, model_id)
     except Exception:
         return {}
+
+
+def _server_default_slots(base: str, key: str) -> Optional[int]:
+    try:
+        catalog = _http_json("GET", f"{base}/api/inference/llama-flags?managed_only=true", key)
+        if catalog.get("parallel_slots_clamped"):
+            return None
+        return int(catalog["default_parallel_slots"])
+    except Exception:
+        return None
 
 
 _OTHER_ACCOUNT_RESIDENT = (
@@ -2128,9 +2469,9 @@ _OTHER_ACCOUNT_RESIDENT = (
 
 
 def _resident_load_target(models: list, status: dict, allow_casefold: bool):
-    """(identifier to post, id it is advertised as) for the running model. The loaded listing shows only the sanitized basename while _same_loaded_identifier compares resident paths exactly, so the load must carry the identifier status reports."""
+    """Return (identifier to post, advertised id); the server compares resident paths exactly."""
     if status.get("is_diffusion"):
-        # An image runtime answers with an active_model like any other, but it cannot serve chat: targeting it would tear down the diffusion server and then point the agent at a model that can never answer it.
+        # Targeting an image runtime would tear it down for a model that cannot serve chat.
         _fail(
             "Unsloth is serving an image model, which cannot serve chat, so there are no "
             "settings to apply. Re-run with --model naming the chat model to load."
@@ -2148,7 +2489,7 @@ def _resident_load_target(models: list, status: dict, allow_casefold: bool):
             None,
         )
     if entry is None and not status:
-        # Only when there is no status at all (older server). A status that ANSWERED with active_model null is stating there is no chat resident. Listing ORDER is not evidence either: a loaded speech sidecar is listed like any other resident model, so the first entry can be one. Answer only when the catalog is unambiguous.
+        # Without status (older server), listing order proves nothing: a loaded speech sidecar may come first.
         loaded = [m for m in models if m.get("loaded") is not False]
         if len(loaded) == 1:
             entry = loaded[0]
@@ -2162,7 +2503,7 @@ def _resident_load_target(models: list, status: dict, allow_casefold: bool):
         if status.get("yours") is False:
             _fail(_OTHER_ACCOUNT_RESIDENT)
         if status:
-            # Status answered and named no chat model. Returning empty here would drop the knobs silently, which is the bug this path exists to fix.
+            # Returning empty here would silently drop the requested settings.
             _fail(
                 "No chat model is currently loaded, so there are no settings to apply. "
                 "Re-run with --model naming the model to load."
@@ -2175,7 +2516,7 @@ def _resident_load_target(models: list, status: dict, allow_casefold: bool):
             identifier = identifier[: -len(quant) - 1]
     if identifier:
         return identifier, public_id
-    # A native path lease redacts the internal path; inventing one from the basename would address the wrong file, so only a hub id can be posted back.
+    # A native path lease redacts the path, and guessing from the basename could address the wrong file.
     if _is_hub_model_id(public_id):
         return public_id, public_id
     _fail(
@@ -2184,7 +2525,7 @@ def _resident_load_target(models: list, status: dict, allow_casefold: bool):
     )
 
 
-# /api/inference/status field to the /api/inference/load field that reproduces it. The "requested_" values are what the load was INVOKED with, which is what has to be resent; the bare names are the resolved ones and would pin a value the user never chose.
+# Status field -> load field. "requested_" values are what the load was invoked with; bare names are resolved.
 _RESIDENT_RUNTIME_FIELDS = {
     "cache_type_kv": "cache_type_kv",
     "chat_template_override": "chat_template_override",
@@ -2198,13 +2539,12 @@ _RESIDENT_RUNTIME_FIELDS = {
     "spec_draft_n_max": "spec_draft_n_max",
     "requested_reasoning_budget": "reasoning_budget",
     "requested_reasoning_budget_message": "reasoning_budget_message",
-    # The applied value is null when the runtime refused the request.
-    # Scheme and width together; a bare width reads back as mx.quantize, so TurboQuant would reload as it. The width stays for servers without mlx_kv_quant.
+    # A bare width reloads TurboQuant as mx.quantize; it stays for servers without mlx_kv_quant.
     "mlx_kv_quant_requested": "mlx_kv_quant",
     "mlx_kv_bits_requested": "mlx_kv_bits",
-    # LoadRequest defaults this to True, so omitting it would reload a full-precision model in 4-bit. Null on GGUF, which has no such setting.
+    # LoadRequest defaults this to True, so omitting it would reload a full-precision model in 4-bit.
     "load_in_4bit": "load_in_4bit",
-    # Same trap: max_seq_length defaults to 0, which _gguf_request_intent copies into n_ctx, so changing another knob would reset a custom context to automatic.
+    # max_seq_length defaults to 0, so omitting it would reset a custom context to automatic.
     "requested_context_length": "max_seq_length",
     "requested_gpu_ids": "gpu_ids",
     "requested_parallel_slots": "n_parallel",
@@ -2215,11 +2555,21 @@ _RESIDENT_RUNTIME_FIELDS = {
     "requested_cache_ram": "cache_ram",
     "requested_spec_draft_cache_type": "spec_draft_cache_type",
     "requested_llama_extra_args": "llama_extra_args",
+    "engram_precision": "engram_precision",
 }
+_RESIDENT_ENGINE_FIELDS = (
+    "engine_precision",
+    "engine_parallelism",
+    "engine_kv_cache_dtype",
+    "engine_seed",
+    "engine_gpu_memory_utilization",
+    "engine_mtp",
+    "engine_parallel_requests",
+)
 
 
 def _resident_runtime_payload(status: dict, payload: dict) -> dict:
-    """The resident's own settings for knobs this load did not name. None means "never set" for every one of these, so it is dropped rather than sent: omitting a field is what lets the server inherit, while sending null would pin the absence. An explicit empty list is kept, since that is a real "launch with none"."""
+    """Resident settings this load did not name; None is dropped so the server inherits, an empty list is kept."""
     if not status:
         return {}
     carried = {}
@@ -2235,6 +2585,22 @@ def _resident_runtime_payload(status: dict, payload: dict) -> dict:
         requested = (offload.get(part) or {}).get("requested")
         if load_field not in payload and requested is not None:
             carried[load_field] = requested
+    engine = status.get("engine")
+    if engine not in (None, "auto") and payload.get("engine", engine) == engine:
+        for field in ("engine", *_RESIDENT_ENGINE_FIELDS):
+            if field not in payload and status.get(field) is not None:
+                carried[field] = status[field]
+    elif engine not in (None, "auto"):
+        carried.pop("load_in_4bit", None)
+    if "gpu_ids" in payload and payload["gpu_ids"] != status.get("requested_gpu_ids"):
+        carried.pop("tensor_split", None)
+    if (
+        "gpu_ids" in carried
+        and len(carried["gpu_ids"]) < 2
+        and payload.get("engine_parallelism", "tensor") != "tensor"
+        and status.get("engine_parallelism", "tensor") == "tensor"
+    ):
+        carried.pop("gpu_ids")
     return carried
 
 
@@ -2252,7 +2618,7 @@ def _resident_serves_variant(status: dict, wanted: Optional[str]) -> bool:
     return str(resident).strip().lower() == str(wanted).strip().lower()
 
 
-# Carried field -> strip_shadowing_flags groups a sent copy makes the server strip from inherited extras.
+# Carried field -> strip_shadowing_flags groups the server strips from inherited extras when it is sent.
 _EXTRAS_SHADOW_GROUPS = {
     "max_seq_length": ("strip_context",),
     "cache_type_kv": ("strip_cache",),
@@ -2276,7 +2642,7 @@ _EXTRAS_SHADOW_GROUPS = {
 
 
 def _fields_extras_override(extras, carried: dict) -> set:
-    """The carried fields one of ``extras`` overrides; all of them when the flags cannot be read here."""
+    """The carried fields that `extras` overrides; all of them when the flags cannot be read here."""
     if not extras:
         return set()
     try:
@@ -2293,10 +2659,24 @@ def _fields_extras_override(extras, carried: dict) -> set:
     overridden = {
         name for name in carried if present.intersection(_EXTRAS_SHADOW_GROUPS.get(name, ()))
     }
-    # Left home, "off" reloads as auto; stripping a disabled drafter's tuning flags changes nothing.
+    # If "off" is not sent, the server reloads speculative_type as auto.
     if carried.get("speculative_type") == "off" and not selects_spec_type(extras):
         overridden.discard("speculative_type")
     return overridden
+
+
+def _without_spec_flags(extras: list, payload: dict) -> list:
+    if not ({"speculative_type", "spec_draft_n_max"} & set(payload)):
+        return extras
+    try:
+        ensure_studio_backend_path(seed_cache_env = False)
+        from core.inference.llama_server_args import strip_shadowing_flags
+    except ImportError:
+        return extras
+    off = dict.fromkeys(
+        (group for groups in _EXTRAS_SHADOW_GROUPS.values() for group in groups), False
+    )
+    return strip_shadowing_flags(extras, **{**off, "strip_spec": True})
 
 
 def _selects_device(extras) -> bool:
@@ -2318,36 +2698,90 @@ def _selects_device(extras) -> bool:
     ) != list(extras)
 
 
-def _resident_reload_payload(status: dict, payload: dict) -> dict:
+def _resident_reload_payload(
+    status: dict,
+    payload: dict,
+    default_slots: Optional[int] = None,
+) -> dict:
     carried = _resident_runtime_payload(status, payload)
     # A sent gpu_ids makes the server drop the caller's own --device / --main-gpu (_strip_device_extra_args).
     if "gpu_ids" in carried and _selects_device(payload.get("llama_extra_args")):
         carried.pop("gpu_ids")
         carried.pop("tensor_split", None)
-    # Extras are inherited server-side and shadow-stripped against sent fields, so a carried field would strip its group's flags.
+    # The server strips inherited extras shadowed by sent fields, so drop carried fields the extras override.
     for name in _fields_extras_override(status.get("requested_llama_extra_args"), carried):
         carried.pop(name, None)
     carried.pop("llama_extra_args", None)
-    # Outside manual, status reports the planner's emitted ratio, not the request (LlamaCppBackend.tensor_split); sending it pins an Auto split and reloads.
+    return _without_planner_choices(carried, payload, default_slots, mlx = status.get("is_mlx"))
+
+
+def _without_planner_choices(
+    carried: dict,
+    payload: dict,
+    default_slots: Optional[int],
+    *,
+    mlx: bool = False,
+) -> dict:
+    # Outside manual mode, status reports the planner's tensor_split; sending it would pin an Auto split.
     if {**payload, **carried}.get("gpu_memory_mode") != "manual":
         carried.pop("tensor_split", None)
-    # Status cannot say whether the slot count was the default, and a sent count stops Auto cutting slots to keep a drafter (n_parallel_from_default).
-    carried.pop("n_parallel", None)
+    if not mlx and (default_slots is None or carried.get("n_parallel") == default_slots):
+        carried.pop("n_parallel", None)
     return carried
 
 
+def _gpu_id_list(gpus: Optional[str]) -> Optional[list]:
+    return [int(part) for part in gpus.split(",")] if gpus else None
+
+
+def _engine_request(load: LoadOptions) -> dict:
+    engine = load.engine or "auto"
+    if engine == "auto":
+        return {"engine": "auto"}
+    return {
+        "engine": engine,
+        "engine_precision": load.engine_precision or "auto",
+        "engine_parallelism": load.engine_parallelism or "tensor",
+    }
+
+
+def _run_load_payload(load: LoadOptions, overrides: frozenset) -> dict:
+    payload = {}
+    if "gpus" in overrides:
+        payload["gpu_ids"] = _gpu_id_list(load.gpus)
+    if "parallel" in overrides and load.parallel is not None:
+        payload["n_parallel"] = load.parallel
+    for name in ("speculative_type", "spec_draft_n_max"):
+        if name in overrides and getattr(load, name) is not None:
+            payload[name] = getattr(load, name)
+    if "engram" in overrides:
+        payload["engram_precision"] = load.engram or ""
+    if "engine" in overrides:
+        payload.update(_engine_request(load))
+    return payload
+
+
+def _dedupe_keeps_old_gpus(status: dict, load: LoadOptions, overrides: frozenset) -> bool:
+    if "gpus" not in overrides or not status or status.get("is_gguf") or status.get("is_mlx"):
+        return False
+    if status.get("engine") not in (None, "auto"):
+        return False
+    pick = _gpu_id_list(load.gpus)
+    placed = status.get("gpu_ids")
+    return pick != status.get("requested_gpu_ids") and not (placed and pick == placed)
+
+
 def _names_another_quant(status: dict, load: LoadOptions) -> bool:
-    """Whether the load asks for a different quant than the resident runs: another checkpoint, with saved settings of its own."""
     return bool(load.gguf_variant and _resident_variant(status)) and not _resident_serves_variant(
         status, load.gguf_variant
     )
 
 
 def _load_settings_differ(status: dict, load: LoadOptions, overrides: frozenset) -> bool:
-    """Whether applying these settings can restart the resident. Unproven equality counts as a difference: a silent restart is worse than a spurious warning."""
+    """Unproven equality counts as a difference: a silent restart is worse than a spurious warning."""
     if not status:
         return True
-    # _runtime_matches_intent rejects an identical intent while a spec probe, a DFlash drafter or a changed speculative binary is waiting to be retried, so the server reloads regardless of what the CLI asked for. Equality of the overrides is then no proof of a no-op, and claiming one would skip the gate and the warning.
+    # While one of these retries is pending, the server reloads even for an identical intent.
     if any(
         status.get(field)
         for field in (
@@ -2359,7 +2793,7 @@ def _load_settings_differ(status: dict, load: LoadOptions, overrides: frozenset)
         return True
     for name in overrides:
         if name == "gguf_variant":
-            # Casefold, not _normalized_variant, which strips separators: a mistyped Q4KM would read as equal here yet still really reload on the server. The preload gate below already compares this way, and the two have to agree.
+            # Do not use _normalized_variant: it strips separators, so a mistyped Q4KM would read as equal but reload.
             if not _resident_serves_variant(status, load.gguf_variant):
                 return True
         elif name == "max_seq_length":
@@ -2368,7 +2802,7 @@ def _load_settings_differ(status: dict, load: LoadOptions, overrides: frozenset)
             if resident is None or int(resident) != int(load.max_seq_length):
                 return True
         elif name == "load_in_4bit":
-            # GGUF has no 4-bit setting and reports null, which would read as "differs" and warn about an unload the server is not going to perform.
+            # GGUF has no 4-bit setting and reports null, which would read as a difference.
             if status.get("is_gguf"):
                 continue
             resident = status.get("load_in_4bit")
@@ -2378,7 +2812,7 @@ def _load_settings_differ(status: dict, load: LoadOptions, overrides: frozenset)
             # llama.cpp only. The standard load never forwards it, so a restart would apply nothing.
             if not status.get("is_gguf"):
                 continue
-            # The architecture gate can normalize a tensor request to layer mode and say so, so asking for it AGAIN is the request already applied, not a difference, and the backend dedupes exactly this state. Asking to turn it OFF is the opposite: the backend keeps the tensor intent behind that fallback and does not read a bare false as an explicit drop (the UI sends false routinely), so only a real reload can clear it.
+            # The arch gate already applied a tensor request as layer mode, so asking again is not a difference.
             if status.get("tensor_parallel_dropped_by_arch_gate"):
                 if load.tensor_parallel:
                     continue
@@ -2388,12 +2822,29 @@ def _load_settings_differ(status: dict, load: LoadOptions, overrides: frozenset)
         elif name == "gpu_memory_mode":
             if not status.get("is_gguf"):
                 continue
-            # A paravirtual host pins every placement request to the same runtime, and a CPU fallback is preserved across reloads by _preserve_cpu_fallback_intent, so in both cases the raw mode cannot tell two requests apart. resident-config-match.ts skips placement on exactly these two for the same reason.
+            # Paravirtual hosts and CPU fallbacks pin placement, so the raw mode cannot tell two requests apart.
             if status.get("gpu_placement_paravirtual") or status.get("cpu_fallback_reason"):
                 continue
             if status.get("gpu_memory_mode") != load.gpu_memory_mode:
                 return True
-            # Manual to manual is a real no-op: the payload only sends the implicit gpu_layers = -1 when switching INTO manual, so a resident already pinned to a layer count keeps it through the round-trip and nothing changes.
+            # Manual to manual is a no-op: a resident pinned to a layer count keeps it.
+        # Exact equality on purpose: predicting the server's reuse rules could miss a reload and skip the gates.
+        elif name == "gpus":
+            if status.get("requested_gpu_ids") != _gpu_id_list(load.gpus):
+                return True
+        elif name == "parallel":
+            if status.get("requested_parallel_slots") != load.parallel:
+                return True
+        elif name in ("speculative_type", "spec_draft_n_max"):
+            if status.get(name) != getattr(load, name):
+                return True
+        elif name == "engram":
+            resident = status.get("engram_precision") or ""
+            if str(resident).casefold() != str(load.engram or "").casefold():
+                return True
+        elif name == "engine":
+            if any(status.get(field) != value for field, value in _engine_request(load).items()):
+                return True
     return False
 
 
@@ -2403,7 +2854,7 @@ def _pin_loaded_quant(
     variant: str,
     gguf: bool = False,
 ) -> dict:
-    """A bare repo id reaches whichever of its loaded quants was used last, so name the chosen one."""
+    """A bare repo id reaches whichever loaded quant was used last, so name the chosen one."""
     model_id = str(entry.get("id") or "")
     if not model_id or model_id.casefold().endswith(f":{variant}".casefold()):
         return entry
@@ -2418,11 +2869,11 @@ def _pin_loaded_quant(
     sibling = any(str(m.get("id") or "").casefold().startswith(prefix) for m in loaded)
     # Pinned up front too: a sibling loaded later would take the agent's bare id mid-session.
     alone = gguf and _is_hub_model_id(model_id)
-    return {**entry, "id": pinned} if sibling or alone else entry
+    return {**entry, "id": pinned, "quant": variant} if sibling or alone else entry
 
 
 def _status_is_for(model_id: object, status: dict, allow_casefold: bool) -> bool:
-    """Whether ``status`` describes ``model_id``, which may name its quant as ``repo:QUANT``."""
+    """Whether status describes model_id, which may name its quant as repo:QUANT."""
     quant = status.get("gguf_variant")
     names = [status.get("active_model"), status.get("model_identifier")]
     names += [f"{name}:{quant}" for name in names if name and quant]
@@ -2431,15 +2882,55 @@ def _status_is_for(model_id: object, status: dict, allow_casefold: bool) -> bool
     )
 
 
-def _pin_served_quant(base: str, key: str, entry: dict, variant: str) -> dict:
+def _pin_served_quant(
+    base: str,
+    key: str,
+    entry: dict,
+    variant: Optional[str],
+    asked: bool = True,
+) -> dict:
     # A low-disk fallback can serve another quant than the one asked for: pin what runs.
-    named = _inference_status(base, key, f"{entry.get('id')}:{variant}")
-    # An unmatched scoped read answers with another model's status.
-    ours = _model_id_matches(named.get("active_model"), entry.get("id"), allow_casefold = True)
-    if not ours or str(named.get("gguf_variant") or "").casefold() != variant.casefold():
+    named = _inference_status(base, key, f"{entry.get('id')}:{variant}") if variant else {}
+
+    def ours(status: dict) -> bool:
+        # An unmatched scoped read answers with another model's status.
+        return _model_id_matches(status.get("active_model"), entry.get("id"), allow_casefold = True)
+
+    # The asked spelling is kept: an OpenCode session saved under it looks its id up exactly.
+    served = variant
+    fallback = (
+        not ours(named)
+        or str(named.get("gguf_variant") or "").casefold() != str(variant).casefold()
+    )
+    if fallback:
         named = _inference_status(base, key, entry["id"])
-        variant = named.get("gguf_variant") or variant
-    return _pin_loaded_quant(entry, _loaded_models(base, key), variant, bool(named.get("is_gguf")))
+        if named.get("active_model") and not ours(named):
+            named = {}
+        if not variant and not (ours(named) and named.get("is_gguf")):
+            return entry
+    if asked:
+        models = _loaded_models(base, key)
+    else:
+        try:
+            models = _loaded_models_response(base, key).get("data", [])
+        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError):
+            # A pin nobody asked for is not worth failing the attach over.
+            return entry
+    if fallback:
+        # The entry's own quant describes only its slot; a loaded row named for the asked quant serves that one.
+        pinned = f"{entry.get('id')}:{variant}".casefold()
+        if variant and any(
+            str(m.get("id") or "").casefold() == pinned and m.get("loaded") is not False
+            for m in models
+        ):
+            served = variant
+        else:
+            served = named.get("gguf_variant") or entry.get("quant") or variant
+    if not served:
+        return entry
+    # Studio lists a quant only for a GGUF.
+    gguf = bool(named.get("is_gguf") or entry.get("quant"))
+    return _pin_loaded_quant(entry, models, served, gguf)
 
 
 def _resolve_model(
@@ -2453,23 +2944,28 @@ def _resolve_model(
 ) -> dict:
     models = _loaded_models(base, key)
     load_requested = False
-    # Only casefold-match ids against a loopback Unsloth, where _is_hub_model_id's local existence probe can actually reject a server-side path; see the note there.
+    # Casefold only on loopback, where _is_hub_model_id's local existence probe can reject a server-side path.
     allow_casefold = is_loopback_url(base)
-    # The loaded listing carries the active GGUF variant only while that quant reference still resolves, and never the runtime load settings, so an id match alone can hide the wrong quant (Q8_0 serving while the user asked for UD-Q4_K_XL). When the user passed any explicit load knob, defer to /api/inference/load: the server's already-loaded dedup answers "already_loaded" without reloading when the variant AND settings match, so a second session running the same command still attaches without evicting the first.
+    # An id match alone can hide the wrong quant or settings, so explicit load knobs defer to the server's dedup.
     overrides = load.overrides()
     load_has_overrides = bool(overrides)
-    # Inferred-attach path only: `requested` becomes the resident's internal identifier (possibly a server path), so this is the id to show and to match on.
+    # Inferred attach only: requested may be a server path, so show and match on this id.
     attach_public_id = None
     status_snapshot = None
-    # Whether the inferred settings can restart the resident. Computed once: the preload gate, the warning, the consent refusal and force_reload must all agree, and asking twice against a snapshot taken at different times is how they drift apart.
+    # Computed once: the preload gate, warning, consent refusal and force_reload must all agree.
     inferred_differs = False
+    inferred_forces = False
     same_checkpoint = True
     if requested is None and load_has_overrides and infer_resident:
         status_snapshot = _inference_status(base, key)
         requested, attach_public_id = _resident_load_target(models, status_snapshot, allow_casefold)
         inferred_differs = _load_settings_differ(status_snapshot, load, overrides)
+        original = overrides - frozenset(_RUN_LOAD_PARAMS)
+        inferred_forces = (
+            bool(original) and _load_settings_differ(status_snapshot, load, original)
+        ) or _dedupe_keeps_old_gpus(status_snapshot, load, overrides)
         same_checkpoint = not _names_another_quant(status_snapshot, load)
-        # preload_check deliberately survives: it is the only gate before the load evicts the shared model (_require_gguf_for_codex runs after _connect returns). An older server answers this listing from the full catalog, which also carries cached-but-unloaded entries (loaded == False); matching one would skip /api/inference/load and leave the agent pointed at a model that is not resident, so only attach to an entry that is actually loaded.
+        # Keep preload_check: it is the only gate before the load evicts the shared model.
     ollama_id = _ollama_public_model_id(requested) if requested else None
     loaded_match = next(
         (
@@ -2489,9 +2985,9 @@ def _resolve_model(
         if attach_public_id is None and loaded_match is not None:
             # A full load resets omitted settings, so read the named resident's own slot to carry them.
             status_snapshot = _inference_status(base, key, loaded_match["id"])
-            # The listing shows a local checkpoint by basename, so ./foo matches a resident old/foo: inherit only from the checkpoint this load resolves to.
+            # The listing shows local checkpoints by basename, so ./foo can match a resident old/foo.
             wanted_path = os.path.abspath(os.path.expanduser(requested))
-            # A snapshot naming another model (replaced since the listing, or a server ignoring ?model=) describes nothing of this one.
+            # A snapshot naming another model (replaced since, or a server ignoring ?model=) says nothing of this one.
             same_checkpoint = _model_id_matches(
                 status_snapshot.get("active_model"),
                 loaded_match["id"],
@@ -2506,10 +3002,9 @@ def _resolve_model(
                 )
             )
             same_checkpoint = same_checkpoint and not _names_another_quant(status_snapshot, load)
-        # Only here is an evicting load certain: the gate must not reject a request the resident model already satisfies (a path-loaded GGUF shown as a bare basename can collide with a non-GGUF unsloth/<name>).
         # A load of a model already served replaces it in its own slot, which may not be the primary.
         active = loaded_match or next((m for m in models if m.get("loaded") is not False), None)
-        # On the inferred path the target came from status, so catalog order can name a different entry (a speech sidecar listed first). Using it would make the survivor probe below report the wrong model as still serving.
+        # Catalog order can name a different entry (a speech sidecar listed first), so match the inferred target.
         if attach_public_id is not None:
             active = next(
                 (
@@ -2523,9 +3018,8 @@ def _resolve_model(
                 None,
             ) or {"id": attach_public_id}
         if preload_check is not None:
-            # An explicit knob forces match to None so the server's disk-free dedupe can answer already_loaded; gating it would reject a second session for the model already serving, whose file may have moved. Only the quant is checked below: any other run knob changes the runtime intent, a real reload nothing dedupes.
+            # Any run knob other than the quant changes the runtime intent, a real reload nothing dedupes.
             other_overrides = bool(overrides - {"gguf_variant"})
-            # Match public path IDs before deciding whether to rerun the gate.
             wanted_ids = {requested} | _public_model_ids(requested)
             resident_serves_request = not other_overrides and any(
                 m.get("loaded") is not False
@@ -2535,10 +3029,10 @@ def _resolve_model(
                 )
                 for m in models
             )
-            # A proven no-op evicts nothing, so the gate has nothing to protect, and running it would reject an attach the disk-free already-loaded path can still serve (a direct .gguf the server has mapped but that has since moved).
+            # A proven no-op evicts nothing, and gating it would reject a mapped .gguf whose file has since moved.
             if attach_public_id is not None and not inferred_differs:
                 resident_serves_request = True
-            # The loaded listing shows only the basename, so confirm a path request against the identifier the server loaded, else /new/foo.gguf reads as resident because /old/foo.gguf is.
+            # The listing shows only the basename, so /new/foo.gguf would read as resident because /old/foo.gguf is.
             if resident_serves_request and _is_model_path(requested):
                 try:
                     status = _model_status(base, key, requested)
@@ -2559,7 +3053,7 @@ def _resolve_model(
                     status = _model_status(base, key, requested)
                 except Exception:
                     status = {}
-                # Casefold, not _normalized_variant, which strips separators: a mistyped Q4KM would skip the gate here yet still really reload on the server.
+                # Do not use _normalized_variant: it strips separators, so a mistyped Q4KM would skip this gate yet reload.
                 resident_serves_request = _resident_serves_variant(status, load.gguf_variant)
             if not resident_serves_request:
                 preload_check(base, key, requested, load.gguf_variant)
@@ -2568,7 +3062,7 @@ def _resolve_model(
         # Public IDs can collide and status hides paths: wait for the load result.
         switch_unknown = False
         if attach_public_id is not None:
-            # An inferred attach never switches model, so the comparison below would misreport a switch and print the server's path.
+            # An inferred attach never switches model; the comparison below would misreport one and print a server path.
             if inferred_differs:
                 typer.echo(f"Applying new load settings to {attach_public_id}.")
                 typer.echo("This unloads the current model for every attached session.")
@@ -2588,7 +3082,7 @@ def _resolve_model(
                 typer.echo("This unloads the current model for every attached session.")
                 announced_switch = True
         elif active_id and load.gguf_variant:
-            # Same repo id but an explicit quant still replaces the resident weights; the loaded listing does not carry a variant for every resident model, so ask the status endpoint.
+            # An explicit quant can replace the resident weights, and the listing may lack the variant, so ask status.
             try:
                 status = _model_status(base, key, active_id)
             except Exception:
@@ -2631,12 +3125,12 @@ def _resolve_model(
             typer.echo(
                 "This unloads it for every attached session, unless it is the same model and quant."
             )
-        # Mirror `unsloth run`'s load knobs; keep the default payload as just model_path so a bare `--model` load is unchanged. Membership decides, not truthiness: a reset like --context-length 0 equals the default yet must be sent.
+        # Membership decides, not truthiness: --context-length 0 equals the default yet must be sent.
         payload = {"model_path": requested}
         if "gguf_variant" in overrides and load.gguf_variant:
             direct_file = attach_public_id is not None and str(requested).lower().endswith(".gguf")
             if direct_file:
-                # from_identifier consults a variant only for a DIRECTORY, so a DIFFERENT quant cannot be selected: posting one would reload the very same file and label it with a quant that does not describe its weights. Restating the one already running asks for no change, so drop the inapplicable field and let the other overrides through.
+                # A direct .gguf cannot switch quant: posting another would reload the same file under a wrong label.
                 resident_variant = status_snapshot.get("gguf_variant")
                 same = (
                     bool(resident_variant)
@@ -2654,7 +3148,7 @@ def _resolve_model(
         elif attach_public_id is not None and (
             status_snapshot.get("is_gguf") or status_snapshot.get("is_mlx")
         ):
-            # Re-send the running quant: a repo id carries none, so from_identifier would auto-pick (GGUF_QUANT_PREFERENCE, UD-Q4_K_XL first) and changing only the context would evict a chosen Q8_0 to download a different quant. Skip a .gguf path, which loads as itself; the server gates on the same suffix.
+            # Re-send the running quant, or the server would auto-pick one and could evict a chosen Q8_0.
             resident_variant = status_snapshot.get("gguf_variant")
             if resident_variant and not str(requested).lower().endswith(".gguf"):
                 payload["gguf_variant"] = resident_variant
@@ -2672,7 +3166,7 @@ def _resolve_model(
             payload["tensor_parallel"] = load.tensor_parallel
         if "gpu_memory_mode" in overrides and load.gpu_memory_mode is not None:
             payload["gpu_memory_mode"] = load.gpu_memory_mode
-            # -1 means "pick the layers", which is right when the user is switching INTO manual, but on an inferred attach to a resident already in manual it would throw away the layer count it was pinned to. Leave it for the round-trip.
+            # -1 means "pick the layers", which would discard the layer count of a resident already in manual.
             already_manual = (
                 same_checkpoint
                 and bool(status_snapshot)
@@ -2680,31 +3174,59 @@ def _resolve_model(
             )
             if load.gpu_memory_mode == "manual" and not already_manual:
                 payload["gpu_layers"] = -1
+        payload.update(_run_load_payload(load, overrides))
         if (
             attach_public_id is not None
             and inferred_differs
             and status_snapshot.get("requires_trust_remote_code")
         ):
-            # The reload cannot reproduce the consent: the payload has no trust_remote_code and no approval fingerprint, and the standard backend tears the worker down BEFORE the replacement is accepted, so a rejected custom-code load leaves nothing resident. Refuse while the model is still serving; naming it with --model goes through the normal consent path.
+            # The reload cannot reproduce trust_remote_code consent and may unload before rejecting, so refuse here.
             _fail(
                 f"'{attach_public_id}' was loaded with trust_remote_code, which an attach "
                 "cannot re-authorize. Re-run with --model naming it to apply these settings."
             )
         if attach_public_id is not None or loaded_match is not None:
-            # A resident reload is a full load, not a PATCH: carry the knobs the user did not name, or changing the context alone drops their KV dtype, slot count, batch sizes and GPU placement.
+            # A resident reload is a full load, not a PATCH: carry the knobs the user did not name.
+            default_slots = (
+                _server_default_slots(base, key)
+                if same_checkpoint
+                and (
+                    "n_parallel" in payload
+                    or status_snapshot.get("requested_parallel_slots") is not None
+                )
+                else None
+            )
             if not same_checkpoint:
                 carried = {}
             elif attach_public_id is None:
-                carried = _resident_reload_payload(status_snapshot, payload)
+                carried = _resident_reload_payload(status_snapshot, payload, default_slots)
             else:
-                carried = _resident_runtime_payload(status_snapshot, payload)
+                carried = _without_planner_choices(
+                    _resident_runtime_payload(status_snapshot, payload),
+                    payload,
+                    default_slots,
+                    mlx = status_snapshot.get("is_mlx"),
+                )
+                # Sent extras are not shadow-stripped, so a carried --spec-type would override the mode.
+                if carried.get("llama_extra_args"):
+                    carried["llama_extra_args"] = _without_spec_flags(
+                        carried["llama_extra_args"], payload
+                    )
             payload.update(carried)
-            # The server cannot tell an explicit `--context-length 0` reset from the 0 that every UI load sends, so it treats 0 as "no preference" and would answer already_loaded. Say outright that this one is a reload, but only when status PROVED a difference: on an older server _load_settings_differ cannot tell, and forcing there would evict on every attach.
-            if attach_public_id is not None and status_snapshot and inferred_differs:
+            if "parallel" in overrides and payload.get("n_parallel") == default_slots:
+                payload.pop("n_parallel", None)
+            # Force only differences status proved; older servers can't tell, so forcing would evict on every attach.
+            if status_snapshot and (
+                inferred_forces
+                if attach_public_id is not None
+                else _dedupe_keeps_old_gpus(status_snapshot, load, overrides)
+            ):
                 payload["force_reload"] = True
         if not same_checkpoint or (attach_public_id is None and loaded_match is None):
             # Nothing of this checkpoint is resident to carry from; named fields still win.
             payload["use_saved_settings"] = True
+            if payload.get("engine") == "auto":
+                payload.setdefault("load_in_4bit", load.load_in_4bit)
         # Both picker flows can outlive the server state they observed before prompting.
         if require_idle:
             if not _picker_server_is_idle(base, key):
@@ -2713,7 +3235,7 @@ def _resolve_model(
         try:
             loaded = _load_model_with_progress(base, key, requested, load, payload)
         except Exception:
-            # The warning above promised an unload; if the server refused the load before evicting anything, say so. Not BaseException: Ctrl+C must stay immediate, without a probe or a survivor claim.
+            # Not BaseException: Ctrl+C must stay immediate, without a probe or a survivor claim.
             if announced_switch and _model_still_loaded(base, key, active_id):
                 typer.echo(f"Nothing was unloaded; {active_id} is still serving.", err = True)
             # Report an unannounced eviction only if the listing confirms it.
@@ -2727,7 +3249,7 @@ def _resolve_model(
         elif switch_unknown:
             typer.echo(f"Loaded {requested} in place of {active_id}.")
             typer.echo("This unloaded the previous model for every attached session.")
-        # Match public IDs and load-response names, since the listing may omit paths; keep attach_public_id for inferred opaque IDs.
+        # The listing may omit paths, so also match public IDs and load-response names.
         wanted = ({requested, attach_public_id} - {None}) | _public_model_ids(requested)
         if isinstance(loaded, dict):
             wanted |= {loaded.get("model"), loaded.get("display_name")} - {None}
@@ -2748,7 +3270,7 @@ def _resolve_model(
             typer.echo(f"Reusing loaded model: {_display_model_spec(requested, load.gguf_variant)}")
         return match
     if requested:
-        # We asked Unsloth to load it and it did not surface as loaded; do not silently hand back an unrelated loaded model.
+        # The requested model did not surface as loaded; do not silently return an unrelated one.
         _fail(
             f"Unsloth didn't report '{requested}' as loaded. Double-check the model "
             "id, or load it from the model dropdown in the UI."
@@ -2820,7 +3342,7 @@ _DRAFTER_DIR_KINDS = ("mtp", "dspark")
 
 
 def _is_auxiliary_gguf(filename: str) -> bool:
-    # Mirrors detect_gguf_model_remote (hub.utils.gguf.is_mtp_drafter_path): projectors, separate-file drafters and big-endian builds are not loadable weights. Drafters match by basename prefix or exact parent dir, never substring, since the kind names double as family names and Qwen3.6-...-DFlash-Q4_K_M.gguf IS the model. Only the root-level trailing -be form is filtered; the fuller quant-aware check would over-reject here.
+    # Mirrors detect_gguf_model_remote; drafters never match by substring: Qwen3.6-...-DFlash is a real model.
     p = filename.lower().replace("\\", "/")
     parts = [segment for segment in p.split("/") if segment]
     if not parts:
@@ -2837,21 +3359,21 @@ def _is_auxiliary_gguf(filename: str) -> bool:
 
 
 def _direct_gguf_is_companion(path: str) -> bool:
-    """Whether the server refuses this .gguf path as a model in its own right. A strict subset of detect_gguf_model / gguf_variants._direct_gguf_loads: projector and drafter prefixes read off the basename, companion-only folders off the immediate parent, the same context the server reads, so nothing loadable is refused here. Big-endian is left out on purpose: that check needs quant context the CLI cannot mirror."""
+    """Whether the server refuses this .gguf as a model; a strict subset of its checks, omitting big-endian."""
     parts = [segment for segment in path.replace("\\", "/").split("/") if segment]
     if not parts:
         return False
     name = parts[-1].lower()
     if not name.endswith(".gguf"):
         return False
-    # Root-independent refusals only: name prefixes read the basename alone, so they mean the same under any model root. A drafter FOLDER does not.
+    # Name prefixes mean the same under any model root; a drafter folder does not.
     if "mmproj" in name:
         return True
     return any(name.startswith(f"{kind}-") for kind in _DRAFTER_KINDS)
 
 
 def _path_syntax_is_native(path: str) -> bool:
-    """Whether *path* is spelled the way this OS spells paths. A Windows path read from WSL, or a POSIX one read from Windows, parses into something this process cannot judge (``C:\\models\\m.gguf`` has parent ``.`` here), so its absence locally says nothing about the server's disk."""
+    """Whether path is spelled the OS's way; if not, its absence locally says nothing about the server's disk."""
     windows_drive = len(path) >= 2 and path[1] == ":" and path[0].isalpha()
     if os.name == "nt":
         return True
@@ -2859,7 +3381,7 @@ def _path_syntax_is_native(path: str) -> bool:
 
 
 def _direct_gguf_companion_is_uncertain(path: str) -> bool:
-    """Whether only the server can say if this path is a companion. detect_gguf_model reads drafter folders relative to the registered model root, so ``/models/MTP/foo-Q8_0.gguf`` is refused or loaded depending on where that root sits, a question only the server can answer since this process does not know its roots."""
+    """Drafter folders are read relative to the model root, which only the server knows."""
     parts = [segment for segment in path.replace("\\", "/").split("/") if segment]
     return any(segment.lower() in _DRAFTER_DIR_KINDS for segment in parts[:-1])
 
@@ -2884,7 +3406,7 @@ _BIG_ENDIAN_FILENAME_RE = re.compile(r"(^|[-_])be(?:[._-]|$)", re.IGNORECASE)
 
 
 def _direct_gguf_is_big_endian(path: str) -> bool:
-    """Mirrors hub.utils.gguf.is_big_endian_gguf_path over the same one-parent context detect_gguf_model reads; change in lockstep. A quant-named parent exempts a bare -be basename (that file loads); a be marker at or after a basename quant does not."""
+    """Mirrors hub.utils.gguf.is_big_endian_gguf_path; change in lockstep."""
     norm = path.replace("\\", "/").rstrip("/")
     parts = [segment for segment in norm.split("/") if segment]
     name = parts[-1]
@@ -2917,14 +3439,14 @@ def _direct_gguf_is_big_endian(path: str) -> bool:
     return False
 
 
-# Mirrors gguf_variants._DIRECT_SPLIT_RE / the load path's _GGUF_SPLIT_FILE_RE; change in lockstep. Five digits exactly: a shorter -001-of-002 name loads as an ordinary file.
+# Mirrors gguf_variants._DIRECT_SPLIT_RE and _GGUF_SPLIT_FILE_RE in lockstep; exactly five digits.
 _DIRECT_SPLIT_FILE_RE = re.compile(
     r"^(?P<stem>.+)-(?P<index>\d{5})-of-(?P<total>\d{5})$", re.IGNORECASE
 )
 
 
 def _direct_gguf_file_is_ready(path: str) -> bool:
-    """Whether a CLI-visible direct .gguf file can actually serve a load. Mirrors the backend's completeness rules: zero bytes is an interrupted copy, and a split needs every sibling index present and non-empty. Unknowable reports ready, so a path this process cannot judge never blocks the load."""
+    """Mirrors the backend's completeness rules; a path this process cannot judge reports ready."""
 
     def _split_set_complete(candidate: Path) -> Optional[bool]:
         match = _DIRECT_SPLIT_FILE_RE.match(candidate.name.rsplit(".", 1)[0])
@@ -2951,7 +3473,7 @@ def _direct_gguf_file_is_ready(path: str) -> bool:
 
     try:
         p = Path(os.path.expanduser(path))
-        # A broken symlink is visible here, and the .gguf suffix alone still makes it a load, which fails after teardown.
+        # A broken symlink still counts as a load by its .gguf suffix, and fails only after teardown.
         if p.is_symlink() and not p.exists():
             return False
         if not p.is_file():
@@ -2961,7 +3483,7 @@ def _direct_gguf_file_is_ready(path: str) -> bool:
         whole = _split_set_complete(p)
         if whole is not False:
             return True
-        # Mirror _local_gguf_load_path: an incomplete nominal set still loads when the shard is a symlink whose target sits with the full set.
+        # Mirrors _local_gguf_load_path: a symlinked shard loads when its target sits with the full set.
         if p.is_symlink():
             target = p.resolve()
             return _split_set_complete(target) is not False
@@ -2975,7 +3497,7 @@ def _answer_offers_variant(
     variant: str,
     strict: bool = False,
 ) -> bool:
-    """Whether a live variants answer can resolve *variant* to a file. Mirrors llama.cpp's resolution, case-insensitively: quant label first, then the whole-token filename fallback, which is as loose as it gets since a separator-differing label resolves to nothing there either. A row missing both fields cannot be disproven, so it vouches. ``strict`` drops the filename-token tier: the LOCAL resolver takes only exact labels, so a local answer must not vouch for a shorter token (Q4 inside model-Q4_K_M.gguf) the load would never resolve."""
+    """Mirrors llama.cpp's variant resolution; strict drops the filename-token tier for local answers."""
     wanted = str(variant).strip().lower()
     if not wanted:
         return True
@@ -2996,7 +3518,7 @@ def _answer_offers_variant(
             if wanted in (label, re.sub(r"-[0-9]+(?:\.[0-9]+)?bpw$", "", label)):
                 return True
         if isinstance(filename, str):
-            # Local resolver also takes the exact shard-stripped stem, full relative spelling only, never a nested file's bare basename.
+            # The local resolver also takes the exact shard-stripped relative stem, never a nested file's bare basename.
             stem = re.sub(r"-\d{3,}-of-\d{3,}$", "", filename.rsplit(".", 1)[0]).lower()
             if wanted == stem:
                 return True
@@ -3046,7 +3568,6 @@ def _refuse_npu_model(model: Optional[str]) -> None:
     npu_path = npu_model_path(model)
     if npu_path:
         model_id = npu_path.split(":", 1)[1]
-        # Unchecked, `lemonade:<id>` was split into a GGUF lookup for a repo named "lemonade".
         _fail(
             f"{model_id} is an AMD NPU model. `unsloth start` runs coding agents on GGUF models; "
             f"chat with {model_id} in Unsloth Studio or with `unsloth chat {model_id}`."
@@ -3124,11 +3645,7 @@ def _preflight_agent_gguf(
     launch: bool = True,
     gguf_variant: Optional[str] = None,
 ) -> None:
-    # Hub-listing preflight for the auto-start path only: with a server running, identifiers
-    # resolve against its cwd/cache/token, so _attach_gguf_check asks the server instead.
-    # Only a complete listing with no .gguf files rejects; unknown defers to the
-    # post-connect check. Mirrors _require_studio's auto-start condition, so with no start
-    # possible its "no running server" error comes first, without a hub probe.
+    # Auto-start only: a running server resolves names against its own cwd, cache and token.
     _refuse_npu_model(model)
     if not (serve and launch and model):
         return
@@ -3167,11 +3684,10 @@ def _attach_gguf_check(
     model: Optional[str],
     variant: Optional[str] = None,
 ) -> None:
-    # Ask the server before the load evicts the resident model: only a live empty list is definitive; any error, older servers included, defers.
+    # Ask before the load evicts the resident model; only a live answer is definitive, errors defer.
     if not model:
         return
     repo, inline_variant = _split_repo_variant(model)
-    # `--model repo:QUANT` is split before the gate runs, so the caller passes the quant on.
     variant = variant or inline_variant
     # A .gguf filesystem path is GGUF by definition; only the hub-id shape owner/name.gguf is probed.
     bare_missing_gguf = False
@@ -3190,7 +3706,7 @@ def _attach_gguf_check(
             and "\\" not in repo
         )
     ):
-        # Refuse companion or big-endian builds by name: otherwise load falls to transformers and unloads llama-server before failing.
+        # Refuse by name: the load would fall to transformers and unload llama-server before failing.
         refused = _direct_gguf_is_companion(repo) or _direct_gguf_is_big_endian(repo)
         if refused:
             _fail_agent_needs_gguf(agent, repo)
@@ -3198,8 +3714,7 @@ def _attach_gguf_check(
         uncertain = _direct_gguf_companion_is_uncertain(repo)
         # A direct file loads as itself; a matching sibling is never substituted.
         if not refused and not uncertain:
-            # Only when this machine shares the server's filesystem, confirmed by identity (loopback may be an SSH or container forward), else defer.
-            # Otherwise an incomplete file loads and llama-server finds bytes missing only after teardown.
+            # Loopback may be an SSH or container forward, so confirm identity before reading local files.
             if is_loopback_url(base) and verify_studio_identity(base):
                 # A .gguf-NAMED DIRECTORY is scanned, not loaded, so the suffix proves nothing.
                 try:
@@ -3207,7 +3722,7 @@ def _attach_gguf_check(
                 except OSError:
                     is_gguf_dir = False
                 if not is_gguf_dir:
-                    # On loopback this reads the server's filesystem: a name missing from a listable dir is missing for the load too; unreadable parent defers.
+                    # A name missing from a listable directory is missing for the load too; an unreadable parent defers.
                     try:
                         probe = Path(os.path.expanduser(repo))
                         missing = (
@@ -3229,12 +3744,10 @@ def _attach_gguf_check(
                             f"{repo} is incomplete (zero bytes or a split missing shards); "
                             f"re-download or re-copy it before pointing {agent.label} at it."
                         )
-                    # Settle here only a spelling this OS can judge: a WSL-read Windows path would vouch for an unchecked file; explicit variant goes to probe.
+                    # A Windows path read from WSL cannot be judged here, and an explicit variant still needs the probe.
                     if not variant and _path_syntax_is_native(repo):
                         return
-            # Do not read a remote server's filesystem; the load treats the .gguf suffix as authoritative, so ask the server. Errors still defer.
-    # Check the raw name first, as the load does; fall back to unsloth/<name> only when the raw name errors.
-    # A live answer settles the raw id; otherwise a non-GGUF directory in the server's cwd would pass the gate and evict.
+    # Try the raw name first, as the load does; use unsloth/<name> only when the raw name errors.
     candidates = [repo]
     if "/" not in repo and (not _is_model_path(repo) or bare_missing_gguf):
         candidates.append(f"unsloth/{repo}")
@@ -3260,7 +3773,6 @@ def _attach_gguf_check(
             and not info["resolved_locally"]
         ):
             continue
-        # Server answer from the load resolver settles the round, even empty: a root-blind lister can miss a file the load still finds.
         # MLX precision folders download on load, so the downloaded-only allow-list does not apply.
         if (
             isinstance(variants, list)
@@ -3274,7 +3786,7 @@ def _attach_gguf_check(
             return
         if isinstance(variants, list) and isinstance(info, dict):
             offered = info.get("loadable_variants")
-            # No allow-list means a direct file, which loads as itself whatever the quant, so the variantless verdict decides.
+            # No allow-list means a direct file, which loads as itself whatever the quant.
             if variant and offered is None and isinstance(info.get("loadable"), bool):
                 if not info["loadable"]:
                     _fail_agent_needs_gguf(agent, candidate)
@@ -3293,8 +3805,7 @@ def _attach_gguf_check(
                     _refuse_non_gguf(agent, candidate, base, key, variant)
                 return
         if isinstance(variants, list) and variants:
-            # llama.cpp kills the resident model before resolving the quant, so settle it here; local answers take exact labels only.
-            # owner/name.gguf is exempt like a direct file, since a remote answer judged local would face local-only rules.
+            # llama.cpp kills the resident model before resolving the quant, so settle it here.
             hub_shaped = (
                 candidate.count("/") == 1
                 and not candidate.startswith(("/", ".", "~"))
@@ -3312,7 +3823,7 @@ def _attach_gguf_check(
                     f"{candidate} has only incomplete GGUF weights on the server; "
                     f"finish or re-copy the download before pointing {agent.label} at it."
                 )
-            # Variantless local load reads only the top level, so subdirectory-only rows need the variant; else it evicts for a load finding nothing.
+            # A variantless local load reads only the top level, so subdirectory-only rows need a variant.
             if (
                 local_answer
                 and not variant
@@ -3340,7 +3851,7 @@ def _attach_gguf_check(
                 _fail_gguf_variant_missing(candidate, variant, variants)
             return
         if isinstance(variants, list):
-            # Explicit local syntax resolves locally on every server version, so its live empty answer settles the load; deferring would let the same GGUF-less directory go down the transformers path and evict. Only marker-less names keep deferring: older servers read them as hub ids, and a local hit may be a server-side model from the server's cwd, unless it reports resolved_locally. A bare foo.gguf naming no local file is only the canonicalized spelling, so it settles nothing until the canonical form has answered too.
+            # Older servers read names without a path marker as hub ids, so a local hit defers unless resolved_locally.
             if bare_missing_gguf and candidate != candidates[-1]:
                 continue
             if not _is_model_path(repo) and not info.get("resolved_locally"):
@@ -3353,8 +3864,20 @@ def _attach_gguf_check(
             return
 
 
+# Mirrors the backend's ServerEngine.formats == ("gguf",).
+_GGUF_ONLY_ENGINES = frozenset({"strata"})
+
+
+def _managed_engine_serves_gguf(status: dict) -> bool:
+    # Studio serves /v1/messages and /v1/responses from a managed engine through chat, as for MLX.
+    engine = status.get("engine")
+    if not isinstance(engine, str) or engine == "auto":
+        return False
+    return engine in _GGUF_ONLY_ENGINES or bool(status.get("gguf_variant"))
+
+
 def _require_gguf_for_agent(agent: _GgufAgent, base: str, key: str, model_id: str) -> None:
-    # Only a definite "no" rejects: the callers wrap this in `except BaseException: _shutdown_auto_served()`, so guessing kills a server that may have just loaded a GGUF.
+    # Only a definite "no" rejects: callers shut down the auto-served server on any exception.
     try:
         status = _model_status(base, key, model_id)
     except urllib.error.HTTPError:
@@ -3366,10 +3889,10 @@ def _require_gguf_for_agent(agent: _GgufAgent, base: str, key: str, model_id: st
     if not isinstance(status, dict):
         return
     is_gguf = status.get("is_gguf")
-    # InferenceStatusResponse declares is_gguf non-optional under a response_model, so a current server always sends it. Absent means "not that endpoint", never "non-GGUF".
-    if is_gguf is None or is_gguf or status.get("is_mlx"):
+    # Current servers always send is_gguf; absent means a different endpoint, not a non-GGUF model.
+    if is_gguf is None or is_gguf or status.get("is_mlx") or _managed_engine_serves_gguf(status):
         return
-    # is_gguf carries a False default, so an idle server answers False while naming no model. The request that follows gets the server's own "No GGUF model loaded" anyway.
+    # is_gguf defaults to False, so an idle server answers False while naming no model.
     if not (status.get("active_model") or status.get("model_identifier")):
         return
     _fail_agent_needs_gguf(agent, model_id)
@@ -3378,10 +3901,19 @@ def _require_gguf_for_agent(agent: _GgufAgent, base: str, key: str, model_id: st
 _DYNAMIC_SECTIONS_FLAG = "--exclude-dynamic-system-prompt-sections"
 
 
+def _claude_auto_mode_overflows(local_env: Optional[dict], user: Optional[dict] = None) -> bool:
+    permissions = (user or {}).get("permissions", {})
+    if not isinstance(permissions, dict) or {"defaultMode", "disableAutoMode"} & permissions.keys():
+        return False
+    window = int((local_env or {}).get("CLAUDE_CODE_MAX_CONTEXT_TOKENS") or 0)
+    return 0 < window < _CLAUDE_AUTO_MODE_TOKENS
+
+
 def _claude_settings_overlay(
     model_id: str,
     local_env: Optional[dict] = None,
     user: Optional[dict] = None,
+    keep_auto_mode: bool = False,
 ) -> str:
     # Command-tier pins beat user/project settings, which Claude applies after the process env.
     settings_env = {name: "" for name in _CLAUDE_ENV_UNSET}
@@ -3392,15 +3924,16 @@ def _claude_settings_overlay(
             "CLAUDE_CODE_SUBAGENT_MODEL": "inherit",
         }
     )
-    return json.dumps(
-        {
-            **(user or {}),
-            "env": {**(user or {}).get("env", {}), **settings_env},
-            "availableModels": [model_id],
-            # A user's apiKeyHelper would still run and send its cloud key to Unsloth as x-api-key.
-            "apiKeyHelper": "",
-        }
-    )
+    overlay = {
+        **(user or {}),
+        "env": {**(user or {}).get("env", {}), **settings_env},
+        "availableModels": [model_id],
+        # A user's apiKeyHelper would still run and send its cloud key to Unsloth as x-api-key.
+        "apiKeyHelper": "",
+    }
+    if not keep_auto_mode and _claude_auto_mode_overflows(local_env, user):
+        overlay["permissions"] = {**overlay.get("permissions", {}), "disableAutoMode": "disable"}
+    return json.dumps(overlay)
 
 
 def _forwarded_claude_settings(args: list) -> tuple:
@@ -3437,8 +3970,9 @@ def _write_claude_settings(
     model_id: str,
     local_env: dict,
     user: Optional[dict] = None,
+    keep_auto_mode: bool = False,
 ) -> Path:
-    overlay = _claude_settings_overlay(model_id, local_env, user)
+    overlay = _claude_settings_overlay(model_id, local_env, user, keep_auto_mode)
     digest = hashlib.sha256(overlay.encode("utf-8")).hexdigest()[:16]
     settings = path / f"settings-{digest}.json"
     _write_private_text(settings, overlay)
@@ -3446,10 +3980,13 @@ def _write_claude_settings(
 
 
 def _claude_version() -> Optional[tuple]:
-    # None means no local `claude` (a --no-launch printout for another machine; assume a current build). An unparseable version is treated as too old for the new flags.
+    # None means no local claude; an unparseable version counts as too old for the new flags.
     executable = _which_with_install_dirs("claude")
-    if executable is None:
-        return None
+    return None if executable is None else _claude_executable_version(executable)
+
+
+@_remember_version
+def _claude_executable_version(executable: str) -> tuple:
     try:
         result = subprocess.run(
             [executable, "--version"],
@@ -3460,7 +3997,7 @@ def _claude_version() -> Optional[tuple]:
             timeout = 10,
             env = _probe_env(),
         )
-        # Pull the X.Y.Z out of the output rather than assuming it is the first token: claude prints it first today ("2.1.98 (Claude Code)"), but a format change should not silently drop the optimization flags. No match falls through to "too old", same as an unparseable version.
+        # Search for X.Y.Z anywhere, so an output format change does not silently drop the flags.
         match = re.search(r"(\d+)\.(\d+)\.(\d+)", result.stdout)
         return tuple(int(part) for part in match.groups()) if match else (0,)
     except Exception:
@@ -3468,7 +4005,7 @@ def _claude_version() -> Optional[tuple]:
 
 
 def _claude_flags(model_id: str, settings: Optional[str] = None) -> list:
-    # KV-cache-preserving flags: move per-session context out of the system prompt and pass the session overlay. claude < 2.1.98 rejects the dynamic-sections flag but already supports --settings; no local binary means a printout for another machine, so assume a current build.
+    # claude < 2.1.98 rejects the dynamic-sections flag; with no local binary, assume a current build.
     version = _claude_version()
     settings_flags = ["--settings", settings or _claude_settings_overlay(model_id)]
     if version is not None and version < (2, 1, 98):
@@ -3476,20 +4013,26 @@ def _claude_flags(model_id: str, settings: Optional[str] = None) -> list:
     return [_DYNAMIC_SECTIONS_FLAG, *settings_flags]
 
 
-def _claude_forwarded_tools(args: list[str]) -> Optional[list[str]]:
+def _claude_forwarded_tools(args: list[str], *, denied = False) -> Optional[list[str]]:
+    flags = ("--disallowedTools", "--disallowed-tools") if denied else ("--tools",)
     tools = None
     for index, arg in enumerate(args):
         if arg == "--":
             break
-        if arg.startswith("--tools="):
-            tools = arg.partition("=")[2].replace(",", " ").split()
-        elif arg == "--tools":
+        if arg.partition("=")[0] not in flags:
+            continue
+        if "=" in arg:
+            values = [arg.partition("=")[2]]
+        else:
             values = []
             for value in args[index + 1 :]:
                 if value.startswith("-"):
                     break
-                values.extend(value.replace(",", " ").split())
-            tools = values
+                values.append(value)
+        if denied:
+            tools = (tools or []) + re.split(r"[,\s]+(?![^()]*\))", " ".join(values))
+        else:
+            tools = " ".join(values).replace(",", " ").split()
     return tools
 
 
@@ -3532,32 +4075,19 @@ def _claude_local_env(
     entry: dict,
     extra_body: Optional[dict] = None,
 ) -> dict:
-    """Build the local endpoint, cache, display, and compaction environment."""
     model_id = entry["id"]
     env = {
         "ANTHROPIC_BASE_URL": base,
         "ANTHROPIC_AUTH_TOKEN": key,
         "ANTHROPIC_MODEL": model_id,
-        "CLAUDE_CODE_ATTRIBUTION_HEADER": "0",
-        # Per-tool countdown reminders change the system prefix on local models.
-        "CLAUDE_CODE_TOTAL_TOKENS_REMINDER": "off",
+        **_claude_desktop.CACHE_ENV,
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
         "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS": "1",
         "CLAUDE_CODE_NO_FLICKER": "1",
     }
-    window = entry.get("context_length") or entry.get("max_context_length")
+    window = _model_window(entry)
     if window:
-        # claude assumes 200k for a model id it does not recognize, and clamps AUTO_COMPACT_WINDOW to [100k, that]. MAX_CONTEXT_TOKENS sets the window itself.
-        env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] = str(int(window))
-        # Blank, not omitted, below the floor so an inherited value cannot apply; MAX_CONTEXT_TOKENS still bounds compaction there.
-        env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = (
-            str(int(window)) if int(window) >= _CLAUDE_MIN_AUTO_COMPACT_WINDOW else ""
-        )
-        env["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] = claude_autocompact_pct(int(window))
-        # claude reserves min(max output, 20k) + 3k before compacting, so its 32k default output would take 20k of a 32k window; above 20k the cap gains no room.
-        output = opencode_output_limit(int(window))
-        if output < _CLAUDE_COMPACT_OUTPUT_RESERVE:
-            env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = str(output)
+        env.update(_claude_desktop.context_env(int(window)))
     if extra_body:
         env["CLAUDE_CODE_EXTRA_BODY"] = json.dumps(extra_body)
     return env
@@ -3600,7 +4130,7 @@ def _merge_codex_config(
     return text + _codex_provider_table(base, key)
 
 
-# Keep custom-model behavior aligned with Codex's own unknown-model fallback. This Apache-2.0 prompt is copied from openai/codex rust-v0.144.0 models-manager/prompt.md.
+# Copied from openai/codex rust-v0.144.0 models-manager/prompt.md (Apache-2.0), its unknown-model fallback.
 _CODEX_FALLBACK_PROMPT = Path(__file__).parent.parent / "codex_fallback_prompt.md"
 _CODEX_LEAN_PROMPT = Path(__file__).parent.parent / "codex_lean_prompt.md"
 _CODEX_MODEL_CATALOG_MIN_VERSION = (0, 110, 0)
@@ -3609,11 +4139,12 @@ _CODEX_PROFILE_FILE_MIN_VERSION = (0, 134, 0)
 _CODEX_LEAN_MIN_VERSION = (0, 147, 0)
 _CODEX_PATCH_LINE_ENDINGS_MIN_VERSION = (0, 148, 0)
 _CODEX_AGENTS_ENABLED_MIN_VERSION = (0, 173, 0)
-# Older Codex sends no reasoning for a model without reasoning summaries, and older Pi has no samplingParams.
+# Older Codex sends no reasoning for a model without reasoning summaries; older Pi has no samplingParams.
 _CODEX_REASONING_REQUEST_MIN_VERSION = (0, 145, 0)
 _PI_SAMPLING_PARAMS_MIN_VERSION = (0, 84, 0)
 
 
+@_remember_version
 def _codex_executable_version(executable: str) -> Optional[tuple[int, int, int]]:
     try:
         output = subprocess.check_output(
@@ -3632,7 +4163,7 @@ def _codex_executable_version(executable: str) -> Optional[tuple[int, int, int]]
 
 
 def _codex_update_hint(executable: str) -> Optional[str]:
-    # Update the copy that resolves: a new one in ~/.local/bin sits behind an older one earlier on PATH, so an unknown install gets None.
+    # Update the copy that resolves on PATH: a new install elsewhere could sit behind it, so unknown installs get None.
     if any(part in ("Cellar", "Caskroom") for part in Path(os.path.realpath(executable)).parts):
         return "brew upgrade codex"
     directory = Path(executable).parent
@@ -3676,9 +4207,8 @@ def _codex_model_catalog(
     *,
     lean: bool = False,
 ) -> dict:
-    """Return conservative metadata for an Unsloth model unknown to Codex's built-in catalog."""
     model_id = model["id"]
-    window = model.get("context_length") or model.get("max_context_length")
+    window = _model_window(model)
     prompt = _CODEX_LEAN_PROMPT if lean else _CODEX_FALLBACK_PROMPT
     entry = {
         "slug": model_id,
@@ -3716,7 +4246,7 @@ _TOML_STRING = re.compile(r'"(?:[^"\\]|\\.)*"|\'[^\']*\'')
 
 
 def _toml_table_path(chunk: str) -> Optional[tuple]:
-    """Key path of the [table] or [[array]] header opening chunk, whatever its quoting or comment."""
+    """Key path of the [table] or [[array]] header opening chunk, else None."""
     line = chunk.lstrip(" \t")
     if not line.startswith("["):
         return None
@@ -3817,8 +4347,7 @@ _CODEX_MCP_MANIFEST = "unsloth_mcp_servers.json"
 
 
 def _codex_mcp_server(chunk: str) -> Optional[tuple]:
-    # The server a [mcp_servers.NAME...] table belongs to: owning NAME owns its subtables. A bare
-    # [mcp_servers] table can mix servers from two homes, so it is never owned as a whole.
+    # A bare [mcp_servers] table can mix servers from two homes, so it is never owned as a whole.
     path = _toml_table_path(chunk)
     return path[:2] if path and len(path) > 1 and path[0] == "mcp_servers" else None
 
@@ -4033,6 +4562,7 @@ def write_codex_config(
     *,
     lean: bool = False,
     recipe: bool = False,
+    app_server: bool = False,
 ) -> str:
     profile_name = _CODEX_LEAN_PROFILE if lean else _CODEX_PROFILE
     prompt = _CODEX_LEAN_PROMPT if lean else _CODEX_FALLBACK_PROMPT
@@ -4042,17 +4572,17 @@ def write_codex_config(
     home.mkdir(parents = True, exist_ok = True)
 
     config = home / "config.toml"
-    existing = config.read_text(encoding = "utf-8") if config.exists() else ""
-    merged = _merge_codex_config(existing, base)
-    if keep_mcp_servers:
-        source = _codex_user_home(home)
-        merged = _with_user_codex_mcp_servers(merged, home, source)
-        _link_codex_user_files(home, source)
-    if merged != existing:
-        config.write_text(merged, encoding = "utf-8")
-        typer.echo(f"Updated {config}")
+    if not app_server:
+        existing = config.read_text(encoding = "utf-8") if config.exists() else ""
+        merged = _merge_codex_config(existing, base)
+        if keep_mcp_servers:
+            source = _codex_user_home(home)
+            merged = _with_user_codex_mcp_servers(merged, home, source)
+            _link_codex_user_files(home, source)
+        if merged != existing:
+            config.write_text(merged, encoding = "utf-8")
+            typer.echo(f"Updated {config}")
 
-    # oss_provider here too: codex --oss picks the provider from it, and the profile layer must beat a user-set value ("ollama") in config.toml.
     profile_text = (
         f'oss_provider = "{_CODEX_PROFILE}"\n'
         f'model_provider = "{_CODEX_PROFILE}"\n'
@@ -4069,10 +4599,10 @@ def write_codex_config(
         if not catalog.exists() or catalog.read_text(encoding = "utf-8") != catalog_text:
             catalog.write_text(catalog_text, encoding = "utf-8")
             typer.echo(f"Updated {catalog}")
-        # Resolve relative to the profile file. This also survives WSL launching a Windows Codex binary, where a Linux absolute path inside TOML would not be usable.
+        # Relative to the profile file: a Linux absolute path would not work for a Windows Codex launched from WSL.
         profile_text += f"model_catalog_json = {json.dumps(catalog.name)}\n"
 
-    window = model.get("context_length") or model.get("max_context_length")
+    window = _model_window(model)
     if window:
         profile_text += f"model_context_window = {int(window)}\n"
     if lean:
@@ -4089,11 +4619,66 @@ def write_codex_config(
             settings["model_providers"].pop(_CODEX_PROFILE, None)
         if settings:
             profile_text += _codex_profile_settings(settings, _toml_loads()(profile_text))
-    profile = home / f"{profile_name}.config.toml"
+    # Codex app-server rejects --profile. Its separate home takes the settings at top level.
+    if app_server:
+        profile_text += "\n" + _codex_provider_table(base)
+    profile = config if app_server else home / f"{profile_name}.config.toml"
     if not profile.exists() or profile.read_text(encoding = "utf-8") != profile_text:
         profile.write_text(profile_text, encoding = "utf-8")
         typer.echo(f"Updated {profile}")
     return profile_name
+
+
+def _worker_sandbox(agent, args, requested, as_subagent, auto_route, yolo):
+    if not as_subagent:
+        if requested:
+            _fail("--subagent-sandbox requires --as-subagent or --auto-route.")
+        return None
+    args = args[: args.index("--")] if "--" in args else args
+    mode = requested or ("bypass" if yolo else "workspace-write" if auto_route else "read-only")
+    if mode == "read-only":
+        return mode
+    if agent == "claude":
+        for i, arg in enumerate(args):
+            if arg.partition("=")[0] == "--permission-mode":
+                value = arg.partition("=")[2] or (args[i + 1] if i + 1 < len(args) else "")
+                if value not in ("acceptEdits", "bypassPermissions"):
+                    return "read-only"
+                if value == "acceptEdits":
+                    mode = "workspace-write"
+    else:
+        for i, arg in enumerate(args):
+            if arg in ("-s", "--sandbox", "-c", "--config") and i + 1 < len(args):
+                arg = args[i + 1]
+            elif arg.startswith(("-s", "-c")):
+                arg = arg[2:].lstrip("=")
+            elif arg.startswith(("--sandbox=", "--config=")):
+                arg = arg.partition("=")[2]
+            else:
+                continue
+            value = re.sub(r"^sandbox_mode\s*=\s*", "", arg).strip("'\"")
+            if value == "read-only":
+                return "read-only"
+            if value == "workspace-write":
+                mode = value
+        home = _codex_source_home()
+        config = home / "config.toml"
+        settings = {}
+        if config.exists():
+            loads = _toml_loads()
+            if not loads:
+                return "read-only"
+            try:
+                settings = loads(config.read_text(encoding = "utf-8-sig"))
+            except (OSError, ValueError):
+                return "read-only"
+        profile = _forwarded_codex_profile(args)[0] or settings.get("profile")
+        if profile:
+            settings.update(settings.get("profiles", {}).get(profile, {}))
+            settings.update(_codex_user_profile(home, profile))
+        if settings.get("sandbox_mode") == "read-only":
+            return "read-only"
+    return mode
 
 
 def write_codex_subagent_bridge(
@@ -4103,6 +4688,7 @@ def write_codex_subagent_bridge(
     home: Path,
     *,
     yolo: bool,
+    sandbox: str = "read-only",
     reasoning_effort: Optional[str] = None,
     auto_route: bool = False,
 ) -> Path:
@@ -4116,6 +4702,7 @@ def write_codex_subagent_bridge(
             "api_key": key,
             "codex_home": str(child_home),
             "bypass_permissions": yolo,
+            "sandbox": sandbox,
             **({"auto_route": True} if auto_route else {}),
         },
     )
@@ -4123,7 +4710,6 @@ def write_codex_subagent_bridge(
 
 
 def _wsl_windows_user_profile(executable: str, app: str = "Codex") -> Path:
-    """Return the Windows user profile as a path accessible from WSL."""
     profile = os.environ.get("USERPROFILE", "").strip()
     if not profile:
         try:
@@ -4187,7 +4773,6 @@ def _codex_source_home(*, ignore_configured: bool = False) -> Path:
 
 
 def _is_junction(path: Path) -> bool:
-    # Path.is_junction() was added in Python 3.12.
     if hasattr(path, "is_junction"):
         return path.is_junction()
     try:
@@ -4246,7 +4831,7 @@ def _link_codex_entry(source: Path, target: Path) -> bool:
     except OSError:
         pass
     if source.is_file():
-        # Only auth.json: Codex rewrites it in place, but a SQLite db under a second name keeps its own WAL and corrupts (sqlite.org/howtocorrupt.html 2.6).
+        # Only auth.json: a hard-linked SQLite db keeps its own WAL and corrupts (sqlite.org/howtocorrupt.html 2.6).
         if source.name == "auth.json":
             with contextlib.suppress(OSError):
                 os.link(source, target)
@@ -4349,7 +4934,7 @@ def write_codex_parent_overlay(overlay: Path, auto_route: bool = False) -> Path:
             if isinstance(name, str) and name not in {"", ".", ".."} and Path(name).name == name:
                 _remove_overlay_entry(overlay / name)
     else:
-        # A reused overlay must never mix credentials, config, or plugins from two different Codex homes. Legacy overlays have no manifest, so rebuild them once.
+        # A reused overlay must never mix credentials, config or plugins from two different Codex homes.
         for target in list(overlay.iterdir()):
             _remove_overlay_entry(target)
 
@@ -4405,7 +4990,6 @@ def write_codex_parent_overlay(overlay: Path, auto_route: bool = False) -> Path:
 
 
 def _agent_config_path(path: Path, command: list) -> str:
-    """Translate a generated config path when a Windows agent runs through WSL."""
     return _wsl_windows_path(path) if _wsl_windows_executable(command) else str(path)
 
 
@@ -4483,7 +5067,7 @@ def _opencode_subagent_inline_config(
                 provider for provider in disabled if provider != _OPENCODE_PROVIDER
             ]
 
-    # Keep an inherited inline allowlist usable by the local provider. V2 turns these filters into policies where global/project rules still intentionally outrank this content; the message at launch makes that boundary explicit.
+    # In V2, global/project rules still intentionally outrank these inline provider filters.
     merge_provider_filters(inline)
     effective = inline
 
@@ -4563,7 +5147,7 @@ def _opencode_subagent_inline_config(
             **dict.fromkeys(denied, "deny"),
             "task": {"*": "deny", _OPENCODE_PLAN_SUBAGENT_NAME: "allow"},
         }
-        # An agent's own permission outranks the global one, so restrict by name every agent a user can be in (an @mention skips the task rule).
+        # An agent's own permission outranks the global one, so restrict every agent a user can be in by name.
         agents = _subdict(inline, "agent")
         configured = effective.get("agent")
         names = {
@@ -4619,7 +5203,7 @@ print(json.dumps({"hookSpecificOutput": {
 }}))
 sys.exit(0)
 """
-# PowerShell is the shell on Windows without Git Bash, Monitor runs commands too, and Agent (Task before Claude Code 2) would hand the same work to a cloud subagent.
+# Monitor runs commands too, and Agent (Task before Claude Code 2) would hand the work to a cloud subagent.
 _CLAUDE_ROUTE_GATE_MATCHER = "Read|Grep|Glob|Bash|PowerShell|Monitor|NotebookRead|Agent|Task"
 
 
@@ -4637,18 +5221,22 @@ def _claude_hook(gate: Path, exec_form: bool = True) -> dict:
         }
     return {
         "type": "command",
-        # Run through runpy rather than handing the path to the interpreter: a missing gate is then an ordinary traceback (exit 1, fails open) instead of exit 2, which Claude treats as a blocking error and would deny the tool in every mode. The path is base64'd because this string goes through a shell: a temp root holding $(..) or a backtick expands under sh, %VAR% under cmd, and the gate then silently fails open. base64's alphabet has no metacharacter in either.
+        # runpy makes a missing gate exit 1 (fails open), not 2 (blocks the tool); base64 stops shell expansion.
         "command": (
             f'"{sys.executable}" -c '
             f'"import base64,runpy; runpy.run_path('
             f"base64.b64decode('{_b64_path(gate)}').decode())\""
         ),
-        # A hook with no timeout stalls the parent for as long as it hangs; measured unbounded past 400s.
+        # A hook with no timeout stalls the parent for as long as it hangs.
         "timeout": 10,
     }
 
 
-def write_claude_subagent_plugin(path: Path, server_env: dict) -> Path:
+def write_claude_subagent_plugin(
+    path: Path,
+    server_env: dict,
+    permissions = None,
+) -> Path:
     """Write a session plugin that exposes the local Claude child through MCP."""
     plugin = path / "unsloth-local-agent"
     command = sys.executable
@@ -4667,7 +5255,8 @@ def write_claude_subagent_plugin(path: Path, server_env: dict) -> Path:
         local_env = _claude_local_env(base, key, entry)
         if "CLAUDE_CODE_EXTRA_BODY" in server_env:
             local_env["CLAUDE_CODE_EXTRA_BODY"] = server_env["CLAUDE_CODE_EXTRA_BODY"]
-        settings = _write_claude_settings(plugin, model_id, local_env)
+        user = {"permissions": permissions} if permissions else None
+        settings = _write_claude_settings(plugin, model_id, local_env, user)
         mcp_env[_CLAUDE_SUBAGENT_SETTINGS_ENV] = str(settings)
     if _wsl_windows_executable(["claude"]):
         command = "wsl.exe"
@@ -4712,7 +5301,7 @@ def write_claude_subagent_plugin(path: Path, server_env: dict) -> Path:
             }
         },
     )
-    # Claude already refuses the editing tool in plan mode, since it advertises readOnlyHint false. This PreToolUse hook replaces that dead end with a reason naming the read-only tool to call instead. Skipped under the WSL bridge, where the gate is a Linux path but the hook would run beside the Windows claude.
+    # No gate hooks under the WSL bridge: gates are Linux paths but hooks would run beside the Windows claude.
     gate = plugin / "hooks" / "plan_gate.py"
     route_gate = plugin / "hooks" / "route_gate.py"
     # A persisted plugin dir may still hold gates, or a failure left by an earlier session.
@@ -4809,19 +5398,19 @@ def _wsl_windows_path(path: Path) -> str:
 
 
 def _looks_like_path(value: str) -> bool:
-    # A var only wants the WSLENV /p flag if its value is a filesystem path: an absolute POSIX path (/...), a UNC path (\\\\...), or a drive-qualified Windows path (C:...). Scalar knobs such as a numeric context window must pass through untranslated, so they get no flag.
+    # Only filesystem paths may get the WSLENV /p flag; scalar values must pass through untranslated.
     return bool(value) and (value.startswith(("/", "\\")) or (len(value) >= 2 and value[1] == ":"))
 
 
 def _wsl_bridge_names(env: dict, unset_env: tuple) -> tuple:
-    # Build the WSLENV share list for a Windows shim reached from WSL. Path-valued vars get /p so WSLENV translates them to the Windows path the /mnt shim can actually open; a cleared var carries no value to translate.
+    # /p makes WSLENV translate a path for the Windows shim; a cleared var has no value to translate.
     names = [name + ("/p" if _looks_like_path(value) else "") for name, value in env.items()]
     names.extend(unset_env)
     return tuple(dict.fromkeys(names))
 
 
 def _merge_wslenv(current: str, names: tuple) -> str:
-    # Index WSLENV entries by bare var name, preserving first-seen order. The vars we bridge are applied last so our entry wins: a user's pre-existing unflagged "HOME" is upgraded to "HOME/p" rather than left as-is, since WSLENV ignores a duplicate name and a bare entry would leave the path untranslated for a Windows shim.
+    # Our names go last to win: WSLENV ignores duplicates, and a bare user entry would leave a path untranslated.
     ordered = []
     by_name = {}
     for entry in (*current.split(":"), *names):
@@ -4835,7 +5424,7 @@ def _merge_wslenv(current: str, names: tuple) -> str:
 
 
 def _powershell_quote(arg: str) -> str:
-    # PowerShell reads single-quoted strings literally (an embedded ' is doubled), so JSON args such as `--settings {"env":...}` survive intact. list2cmdline's backslash-escaped double quotes are cmd.exe syntax and PowerShell mis-parses them.
+    # list2cmdline's backslash-escaped double quotes are cmd.exe syntax, which PowerShell mis-parses.
     if arg and re.fullmatch(r"[A-Za-z0-9_./:=+-]+", arg):
         return arg
     return "'" + arg.replace("'", "''") + "'"
@@ -4869,7 +5458,7 @@ def _print_env(
         typer.echo(
             f"export WSLENV={shlex.quote(_merge_wslenv(os.environ.get('WSLENV', ''), wsl_env_bridge))}"
         )
-    # The final line is a SELF-CONTAINED one-liner (inline env, VAR=... cmd) rather than a bare command. People copy just the last line, and a bare `codex`/`claude` would then run against their real ~/.codex or Anthropic credentials with zero isolation, for example inheriting a pre-existing damaged ~/.codex state DB and blaming the recipe. Inline assignments scope every var, and empty-string the conflicting ones, to this single invocation, so a partial copy behaves the same as pasting the whole block.
+    # People copy just this last line, so it sets all env inline; a bare command would use their real config.
     inline = [f"{name}=" for name in unset_env]
     inline += [f"{name}={shlex.quote(value)}" for name, value in env.items()]
     inline += [f'{name}="$PWD"' for name in cwd_env]
@@ -4881,7 +5470,7 @@ def _print_env(
 
 
 def _refresh_windows_path() -> None:
-    # Merge Windows registry PATH hives after the current process PATH so a freshly installed agent is visible without changing existing precedence.
+    # Registry entries go after the current PATH so existing precedence is unchanged.
     if os.name != "nt":
         return
     try:
@@ -4954,7 +5543,7 @@ def _managed_node_tools() -> Optional[tuple[Path, Path, bool]]:
 
 
 def _augment_path_with_install_dirs() -> None:
-    # Add known install dirs to PATH so a freshly installed agent resolves without a new shell. User dirs are appended (existing tools keep precedence); a preferred managed Node is prepended so Node-backed shims use it. Only user dirs need a home, so a missing home must not drop the managed Node, or a shim fails on `env node` under a bare container UID.
+    # A missing home must not drop the managed Node, or its shims fail on `env node`.
     try:
         home = Path.home()
     except (RuntimeError, OSError):
@@ -4972,7 +5561,7 @@ def _augment_path_with_install_dirs() -> None:
         candidates.append(managed_node[0].parent)
     current = os.environ.get("PATH")
     if current is None:
-        # PATH unset: shutil.which() and exec*p* fall back to os.defpath (/bin:/usr/bin), so keep that default instead of collapsing to just the install dirs, which would hide a system-installed agent and strip the launched child's normal PATH. An explicitly empty PATH is left as-is: like shutil.which, it means "search nothing", not os.defpath.
+        # PATH unset means os.defpath to shutil.which() and exec*p*; an empty PATH means search nothing.
         current = os.defpath
     preferred_node = (
         str(managed_node[0].parent) if managed_node is not None and managed_node[2] else None
@@ -4996,7 +5585,7 @@ def _augment_path_with_install_dirs() -> None:
 
 
 def _probe_env(**extra: str) -> dict:
-    """Environment for probes that RUN a resolved shim. _which_with_install_dirs restores PATH before returning, so a shim backed by Unsloth's managed Node would not find that node when executed."""
+    """Environment for probes that run a resolved shim, which may need the managed Node on PATH."""
     original = os.environ.get("PATH")
     _augment_path_with_install_dirs()
     env = os.environ.copy()
@@ -5009,7 +5598,7 @@ def _probe_env(**extra: str) -> dict:
 
 
 def _prefer_windows_cmd_sibling(executable: Optional[str]) -> Optional[str]:
-    """Prefer the sibling .cmd when Windows resolved an extensionless npm/pnpm shim. cmd-shim writes ``to``, ``to.cmd`` and ``to.ps1``, and shutil.which can return the extensionless POSIX shim, which CreateProcess rejects with WinError 193. Measured on windows-latest: 3.12.0 probes the bare name before PATHEXT (gh-109590) and 3.12.1 onwards do not, and a PATHEXT holding "." reaches the same place on any version. Substituted only when the file opens with a shebang, so a real PE keeps priority over a stale wrapper beside it; matched on not-a-Windows-suffix so a dotted bin name is caught too."""
+    """On Windows, shutil.which may return npm's extensionless shim, which CreateProcess rejects (gh-109590)."""
     if executable is None or os.name != "nt":
         return executable
     if Path(executable).suffix.lower() in {".exe", ".com", ".cmd", ".bat", ".ps1"}:
@@ -5026,11 +5615,11 @@ def _prefer_windows_cmd_sibling(executable: Optional[str]) -> Optional[str]:
 
 
 def _which_with_install_dirs(name: str) -> Optional[str]:
-    # Probe lookup also searches agent install dirs so it matches _launch(); else flags reach an older build it rejects; PATH is restored.
+    # Must search the same install dirs as _launch(), else flags may reach an older build that rejects them.
     original = os.environ.get("PATH")
     _augment_path_with_install_dirs()
     try:
-        # Callers spawn this result directly, so the shim rescue is needed here too, not only in _resolved_launch_command.
+        # Callers spawn this result directly, so the shim rescue is needed here too.
         return _prefer_windows_cmd_sibling(shutil.which(name))
     finally:
         if original is None:
@@ -5057,13 +5646,11 @@ def _which_deepseek_harness_with_install_dirs() -> Optional[str]:
 
 
 def _install_source(install_hint: str) -> Optional[str]:
-    """The first http(s) URL an install hint fetches, or None (e.g. an npm install)."""
     match = re.search(r"https?://[^\s'\")]+", install_hint)
     return match.group(0) if match else None
 
 
 def _pinned_raw_github_commit(source: str) -> Optional[str]:
-    """Return the immutable full commit in a raw GitHub URL, if present."""
     match = re.match(
         r"^https://raw\.githubusercontent\.com/[^/]+/[^/]+/([0-9a-f]{40})/",
         source,
@@ -5077,7 +5664,6 @@ _PI_MIN_NODE = (22, 19, 0)
 
 
 def _node_version() -> Optional[tuple]:
-    """Version of the `node` a launched npm shim resolves (`#!/usr/bin/env node`), or None."""
     node = _which_with_install_dirs("node")
     if node is None:
         return None
@@ -5146,7 +5732,7 @@ def _install_command(install_hint: str) -> tuple[list[str], Optional[dict]]:
             "then re-run."
         )
     env = dict(os.environ)
-    # dirname, not Path().parent: Path picks its flavour from os.name, which the tests override. Empty means npm is a bare name; prepending "" would put the cwd on PATH.
+    # dirname, not Path().parent: tests override os.name. An empty dirname must not put the cwd on PATH.
     npm_dir = os.path.dirname(npm)
     current_path = env.get("PATH", "")
     if npm_dir:
@@ -5174,11 +5760,11 @@ def _install_agent(
     *,
     update: bool = False,
 ) -> Optional[str]:
-    # Missing agent under --launch: offer to run its documented install command, then re-resolve it on PATH. Consent-based, and a non-interactive stdin cannot answer the prompt, so both the no-TTY and declined cases return None and let the caller print the hint and exit.
+    # A non-interactive stdin cannot answer the prompt: return None so the caller prints the hint.
     if not sys.stdin.isatty():
         return None
     typer.echo(f"`{name}` is {'too old' if update else 'not installed'}.")
-    # Make the supply-chain risk explicit before the prompt: these are the vendors' own installers (curl | bash, irm | iex, npm), run with the user's privileges, and nothing checks a signature or hash on the fetched content. Naming the source turns a blind "yes" into informed consent.
+    # These vendor installers run unverified with the user's privileges, so name the source before consent.
     source = _install_source(install_hint)
     if source:
         pinned_commit = _pinned_raw_github_commit(source)
@@ -5207,6 +5793,8 @@ def _install_agent(
     install_command, install_env = _install_command(install_hint)
     try:
         result = subprocess.run(install_command, env = install_env)
+        # An updated npm shim can keep its size and time.
+        _probed_versions.clear()
     except OSError as exc:
         _fail(
             f"Could not run the install command: {exc}. "
@@ -5222,7 +5810,7 @@ def _install_agent(
                 "  Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned"
             )
         _fail(message)
-    # Resolve the freshly installed agent without a shell restart: pull registry PATH (Windows) plus well-known install dirs the installer may not have added to PATH.
+    # The installer may not have added its dir to PATH, or only to the Windows registry PATH.
     _refresh_windows_path()
     _augment_path_with_install_dirs()
     executable = shutil.which(name)
@@ -5280,7 +5868,7 @@ def _wsl_shim_env(
     wsl_env_bridge = _wsl_bridge_names(env, unset_env)
     if not wsl_env_bridge and not cwd_env:
         return env, ()
-    # Bridge PWD via WSLENV (PWD/p) so the Windows shim finds its project root from the live cwd, not a stale inherited Linux PWD. Do not freeze env["PWD"]: a --no-launch recipe must translate the live PWD when run, not when generated; _launch overrides it. cwd_env values likewise resolve at execution time and are always filesystem paths.
+    # Do not freeze env["PWD"]: a --no-launch recipe must translate the live PWD when run, not when generated.
     return env, tuple(dict.fromkeys((*wsl_env_bridge, *(f"{name}/p" for name in cwd_env), "PWD/p")))
 
 
@@ -5405,11 +5993,10 @@ def _resolved_launch_command(
     arguments: list,
     environment: Optional[dict] = None,
 ) -> list:
-    """Return an argv that preserves arguments through standard Windows npm shims."""
-    # _launch resolves with raw shutil.which, so rescue here too; the sibling then enters the parser below.
+    # _launch resolves with raw shutil.which, so the shim rescue is needed here too.
     executable = _prefer_windows_cmd_sibling(executable)
     if os.name == "nt" and Path(executable).suffix.lower() in {".cmd", ".bat"}:
-        # cmd.exe treats CR/LF inside `%*` as command separators, and Windows PowerShell's native-command bridge also rewrites embedded quotes. Match complete cmd-shim templates so custom wrappers keep their setup behavior.
+        # cmd.exe splits `%*` at CR/LF, so bypass npm shims; full template matches leave custom wrappers alone.
         with contextlib.suppress(OSError, UnicodeError, IndexError):
             shim = Path(executable)
             contents = shim.read_text(encoding = "utf-8").replace("\r\n", "\n").strip()
@@ -5454,14 +6041,12 @@ def _launch(
     unset_env: tuple = (),
     cwd_env: tuple = (),
 ) -> int:
-    # Resolve well-known install dirs (~/.local/bin) first, so an already-installed agent not yet on PATH is found instead of prompting a needless reinstall.
     _augment_path_with_install_dirs()
     executable = _resolve_or_install_agent(command[0], install_hint, shutil.which)
     env, wsl_env_bridge = _wsl_shim_env(command, env, unset_env, cwd_env)
     env = {**env, **{name: os.getcwd() for name in cwd_env}}
     child_env = dict(os.environ)
     if wsl_env_bridge:
-        # Override stale inherited PWD with the real cwd so the shim resolves the project root.
         env = {**env, "PWD": os.getcwd()}
         child_env["WSLENV"] = _merge_wslenv(child_env.get("WSLENV", ""), wsl_env_bridge)
         for name in unset_env:
@@ -5471,16 +6056,14 @@ def _launch(
             child_env.pop(name, None)
     child_env.update(env)
     if os.name != "nt" and not wsl_env_bridge:
-        # Keep POSIX child processes from seeing a stale inherited PWD when subprocess cwd was changed by the caller. Some Node CLIs use PWD for project-root discovery instead of process.cwd().
         child_env["PWD"] = os.getcwd()
-    # Ctrl+C cancels a turn inside the agent; do not let it kill this wrapper. A no-op handler, not SIG_IGN: exec preserves an ignored signal but resets a caught one.
+    # A no-op handler, not SIG_IGN: exec preserves an ignored signal but resets a caught one.
     previous = signal.signal(signal.SIGINT, lambda *_: None)
     try:
         launch_command = _resolved_launch_command(executable, command[1:], child_env)
         code = subprocess.run(launch_command, env = child_env).returncode
     finally:
         signal.signal(signal.SIGINT, previous)
-    # Negative returncode means killed by signal N; shells expect 128+N.
     return code if code >= 0 else 128 - code
 
 
@@ -5488,7 +6071,7 @@ _CONNECTION_MODEL_PREFIX = "external::"
 
 
 def _connection_entry(base: str, key: str, model: Optional[str]) -> Optional[dict]:
-    # Studio names a Connection model external::<connection id>::<url-encoded model>; a bare name counts when one enabled Connection lists it and no loaded model has it.
+    # Connection models: external::<id>::<model>; a bare name needs one Connection listing it and no loaded match.
     if not model:
         return None
     explicit = model.startswith(_CONNECTION_MODEL_PREFIX)
@@ -5502,17 +6085,18 @@ def _connection_entry(base: str, key: str, model: Optional[str]) -> Optional[dic
     try:
         providers = _http_json("GET", f"{base}/api/providers/", key)
     except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as exc:
-        # A 4xx is an older server or a key without Connections; anything else must not fall
-        # through to a load that could evict the resident model.
+        # Only a 4xx may continue; after other errors a later load could evict the resident model.
         if explicit or not (isinstance(exc, urllib.error.HTTPError) and exc.code < 500):
-            _fail_request(exc, "Couldn't list Connections")
+            _fail_request(exc, "Couldn't list model providers")
         return None
     enabled = [p for p in providers or [] if isinstance(p, dict) and p.get("is_enabled")]
     if explicit:
         provider_id = model[len(_CONNECTION_MODEL_PREFIX) :].partition("::")[0]
         matches = [p for p in enabled if p.get("id") == provider_id]
         if not matches:
-            _fail(f"No enabled Connection {provider_id!r} on {base}. Check Settings → Connections.")
+            _fail(
+                f"No enabled Connection {provider_id!r} on {base}. Check Settings → Model providers."
+            )
     else:
         matches = [p for p in enabled if model in (p.get("models") or [])]
         if not matches:
@@ -5522,6 +6106,9 @@ def _connection_entry(base: str, key: str, model: Optional[str]) -> Optional[dic
         _fail(
             f"{model} is on a ChatGPT subscription Connection, which only the Unsloth chat can use."
         )
+    usable = [p for p in usable if p.get("provider_type") != "claude_agent"]
+    if not usable:
+        _fail(f"{model} is on a Claude Agent Connection, which only the Unsloth chat can use.")
     if explicit:
         return {"id": model, "connection": usable[0].get("display_name") or usable[0]["id"]}
     ids = [f"{_CONNECTION_MODEL_PREFIX}{p['id']}::{quote(model, safe = '')}" for p in usable]
@@ -5547,7 +6134,6 @@ def _served_window(base: str, key: str, model_id: str) -> Optional[int]:
 
 
 def _can_ask_for_model() -> bool:
-    # A piped stdin cannot answer, and a captured stdout would hide the list.
     return sys.stdin.isatty() and sys.stdout.isatty()
 
 
@@ -5662,7 +6248,6 @@ def _pick_model_to_auto_start(
 ) -> Optional[tuple[str, LoadOptions]]:
     if not (serve and launch and _can_ask_for_model()):
         return None
-    # Mirrors _require_studio's auto-start gate.
     expected = os.environ.get("UNSLOTH_STUDIO_URL", "http://127.0.0.1:8888").rstrip("/")
     if not is_loopback_url(expected) or urlparse(expected).scheme != "http":
         return None
@@ -5771,7 +6356,6 @@ def _connect(
             local_model_picked = True
     requested = model
     explicit_connection = bool(model) and model.startswith(_CONNECTION_MODEL_PREFIX)
-    # `--model org/name:QUANT` is shorthand for `--model org/name --gguf-variant QUANT`. Split it before we match or serve so the attach path resolves against the already-loaded `org/name` (listed without the suffix) instead of reloading a `:`-suffixed repo id, which Unsloth rejects and which would evict a model another session is using.
     unsplit = None
     if model and not explicit_connection:
         repo, variant = _split_repo_variant(model)
@@ -5786,6 +6370,13 @@ def _connect(
                     f":{variant} in --model.",
                     err = True,
                 )
+    from unsloth_cli.commands.studio import _load_option_conflict
+
+    conflict = _load_option_conflict(
+        load.engine or "auto", load.engine_parallelism or "tensor", load.gguf_variant, load.engram
+    )
+    if conflict:
+        _fail(conflict)
     base, server = _require_studio(
         model,
         load,
@@ -5865,19 +6456,26 @@ def _connect(
                     err = True,
                 )
             return base, key, connection
-        # A server we just started has exactly the requested model loaded, so resolve to whatever it is serving instead of re-matching the raw --model string. Only an attach can still trigger an evicting load, so _resolve_model gets the pre-load check and runs it only when that load is imminent.
         entry = _resolve_model(
             base,
             key,
             None if server is not None else model,
             load,
             preload_check = None if server is not None else preload_check,
-            # That server was started FROM these knobs, so inferring a target here would reload what was just loaded.
             infer_resident = server is None,
             require_idle = local_model_picked and server is None,
         )
-        if load.gguf_variant:
-            entry = _pin_served_quant(base, key, entry, load.gguf_variant)
+        # Pinned whether or not the quant was named, so a resumed session finds the same id.
+        pinned = _pin_served_quant(
+            base,
+            key,
+            entry,
+            load.gguf_variant or entry.get("quant"),
+            asked = bool(load.gguf_variant),
+        )
+        # Unless --gguf-variant names it, keep a folder-qualified quant out of the id: --continue cannot split it.
+        if load.gguf_variant or "/" not in str(pinned.get("quant") or ""):
+            entry = pinned
         status = _inference_status(base, key, entry["id"]) if model else {}
         # A GGUF can be active while the resolved entry is another resident model.
         if status.get("memory_warning") and _status_is_for(
@@ -5915,7 +6513,7 @@ def _run(
     clear_screen: bool = False,
     cwd_env: tuple = (),
 ) -> None:
-    # Some agents (Pi) render inline from wherever the cursor sits: their first paint assumes a clean screen rather than clearing or entering the alternate screen themselves. Hand them one so the session does not start mid-scroll under our connection output. click.clear() is cross-platform and a no-op when stdout is not a terminal, so transcripts and --no-launch recipes stay intact.
+    # Some agents (Pi) paint inline from the cursor and assume a clean screen.
     if launch and clear_screen:
         click.clear()
     typer.echo(f"Unsloth ready at {base} · model {entry['id']}")
@@ -5932,7 +6530,8 @@ def _run(
             typer.echo(f"Unsloth is still running at {base}.")
             typer.echo("Stop it with: unsloth studio stop")
         return
-    _remember_start(base, entry)
+    if command[:2] != ["codex", "app-server"]:
+        _remember_start(base, entry)
     try:
         code = _launch(
             command,
@@ -6017,6 +6616,8 @@ def _remember_start(base: str, entry: dict) -> None:
     )
     subagent = ctx.params.get("as_subagent") or ctx.params.get("auto_route")
     args = _typed_options(ctx)
+    if ctx.meta.get("tool_profile"):
+        args += ["--tools", ctx.meta["tool_profile"]]
     if agent == "codex":
         # The user's profile is merged into ours on every launch, so --continue must pass it again.
         profile, _ = _forwarded_codex_profile(getattr(ctx, "args", []))
@@ -6037,7 +6638,7 @@ def _remember_start(base: str, entry: dict) -> None:
         "kept": bool(
             ctx.params.get("persist")
             or agent in _OWN_HOME_AGENTS
-            or (agent == "pi" and subagent)
+            or (agent in ("pi", "dsh", "openclaw") and subagent)
             or (agent == "codex" and subagent and (_codex_source_home() / "sessions").is_dir())
         ),
         "server": base,
@@ -6048,6 +6649,19 @@ def _remember_start(base: str, entry: dict) -> None:
         _write_private_json(_last_start_path(), last)
     except OSError:
         pass
+
+
+@start_app.command("doctor")
+def doctor(
+    agent: Optional[str] = typer.Argument(None),
+    as_json: bool = typer.Option(False, "--json", help = "Print machine-readable diagnostics."),
+    check_tools: bool = typer.Option(
+        False, "--check-tools", help = "Request one synthetic tool call without executing it."
+    ),
+):
+    """Check installed clients and the active Studio model without starting an agent."""
+    from .agent_doctor import inspect_agent
+    inspect_agent(agent, as_json, check_tools)
 
 
 @start_app.callback(invoke_without_command = True)
@@ -6106,35 +6720,32 @@ def _start_group(
 
 @contextlib.contextmanager
 def _temporary_agent_config(prefix: str):
-    # Nothing else prunes Unsloth's auth tree, so reuse the locked session helper: the next launch reclaims homes left by a killed wrapper, and the lock spares live sessions.
+    # The locked session helper lets the next launch reclaim homes left by a killed wrapper.
     temp_root = _agents_config_root() / ".tmp"
     with contextlib.ExitStack() as stack:
         try:
             temp_root.mkdir(parents = True, exist_ok = True, mode = 0o700)
             path = stack.enter_context(_short_ephemeral_session(temp_root, prefix))
         except OSError:
-            # Attaching to a remote or running Unsloth needs no local auth tree, so it may be absent or unwritable. Fall back to the system temp dir, as before: no reclamation there, but the OS prunes it.
+            # Attaching to a running Unsloth needs no local auth tree, so it may be absent or unwritable.
             path = Path(tempfile.mkdtemp(prefix = prefix))
             stack.callback(shutil.rmtree, path, ignore_errors = True)
         yield path
 
 
-# codex-subagent nests CODEX_HOME under <home>/parent, so it needs the short root too.
-_CODEX_SHORT_HOME_AGENTS = ("codex", "codex-subagent")
+_CODEX_SHORT_HOME_AGENTS = ("codex", "codex-subagent", "codex-app-server")
 
 
 def _ephemeral_session_parent(agent: str) -> Optional[Path]:
-    """Return a non-system-temp parent when an agent needs one."""
     if os.name != "nt" or agent not in _CODEX_SHORT_HOME_AGENTS:
         return None
-    # Codex creates a deeply nested curated-plugin checkout below CODEX_HOME. A normal %TEMP%\\unsloth-codex-* home can exceed legacy Windows path limits during startup, and Codex also refuses to create its PATH helpers below the system temp directory. Keep the throwaway home short but still private to the current user; _session_config removes it on exit.
+    # Long %TEMP% homes can exceed Windows path limits, and Codex refuses PATH helpers under system temp.
     root = Path.home() / ".unsloth" / ".tmp"
     root.mkdir(parents = True, exist_ok = True, mode = 0o700)
     return root
 
 
 def _ephemeral_session_prefix(agent: str, parent: Optional[Path]) -> str:
-    """Return the platform-specific prefix for an ephemeral agent home."""
     if agent in _CODEX_SHORT_HOME_AGENTS and parent is not None:
         return "u-codex-"
     return f"unsloth-{agent}-"
@@ -6142,7 +6753,6 @@ def _ephemeral_session_prefix(agent: str, parent: Optional[Path]) -> str:
 
 @contextlib.contextmanager
 def _locked_file(path: Path, blocking: bool = True):
-    """Yield whether an advisory lock was acquired for the first byte of path."""
     handle = path.open("a+b")
     acquired = False
     try:
@@ -6164,7 +6774,7 @@ def _locked_file(path: Path, blocking: bool = True):
                         raise
                     if not blocking:
                         break
-                    # LK_LOCK gives up after roughly ten seconds. Poll LK_NBLCK instead so a large stale plugin checkout cannot make a concurrent launch fail just because cleanup takes longer.
+                    # LK_LOCK gives up after about ten seconds, so poll LK_NBLCK to outlast a slow cleanup.
                     time.sleep(0.05)
         else:
             import fcntl
@@ -6186,7 +6796,6 @@ def _locked_file(path: Path, blocking: bool = True):
 
 
 def _reclaim_stale_ephemeral_sessions(parent: Path, prefix: str) -> None:
-    """Remove abandoned session homes while preserving locked live sessions."""
     for path in parent.glob(f"{prefix}*"):
         if not path.is_dir():
             continue
@@ -6195,14 +6804,13 @@ def _reclaim_stale_ephemeral_sessions(parent: Path, prefix: str) -> None:
             modified = active_lock.stat().st_mtime if active_lock.exists() else path.stat().st_mtime
         except FileNotFoundError:
             continue
-        # The wrapper owns the advisory lock, not the Codex child. If only the wrapper is killed, its child may still be using CODEX_HOME; give that process a full day to finish before treating the unlocked home as stale.
+        # If only the wrapper is killed, its Codex child may still use this unlocked home, hence the grace period.
         if time.time() - modified < _CODEX_EPHEMERAL_STALE_SECONDS:
             continue
         try:
             with _locked_file(active_lock, blocking = False) as stale:
                 pass
         except FileNotFoundError:
-            # A normally exiting session may have removed itself after the glob.
             continue
         if stale:
             shutil.rmtree(path, ignore_errors = True)
@@ -6217,14 +6825,13 @@ def _refresh_ephemeral_session_marker(path: Path, stop: threading.Event) -> None
 
 @contextlib.contextmanager
 def _short_ephemeral_session(parent: Path, prefix: str = "u-codex-"):
-    """Create a session home whose lock makes crash cleanup concurrency-safe."""
     path = None
     active_lock = contextlib.ExitStack()
     heartbeat_stop = None
     heartbeat = None
     try:
         with _locked_file(parent / ".cleanup.lock") as cleanup_lock:
-            if not cleanup_lock:  # The blocking acquisition should always succeed.
+            if not cleanup_lock:
                 raise RuntimeError(f"Could not lock ephemeral session root: {parent}")
             _reclaim_stale_ephemeral_sessions(parent, prefix)
             path = Path(tempfile.mkdtemp(prefix = prefix, dir = parent))
@@ -6247,9 +6854,9 @@ def _short_ephemeral_session(parent: Path, prefix: str = "u-codex-"):
             heartbeat.join(timeout = 1)
         try:
             with _locked_file(parent / ".cleanup.lock") as cleanup_lock:
-                if not cleanup_lock:  # The blocking acquisition should always succeed.
+                if not cleanup_lock:
                     raise RuntimeError(f"Could not lock ephemeral session root: {parent}")
-                # Release the live marker only after deletion is serialized with startup scavenging, so no scanner can race this rmtree.
+                # Release the live marker only under the cleanup lock, so no scanner can race this rmtree.
                 active_lock.close()
                 if path is not None:
                     shutil.rmtree(path, ignore_errors = True)
@@ -6263,9 +6870,9 @@ def _session_config(
     launch: bool,
     persist: bool = False,
 ):
-    """Yield a private directory for an agent's session config (never the user's own). launch (the default) uses an ephemeral temp dir removed after the agent process exits, so nothing persists; no-launch uses a stable Unsloth-owned dir, since the printed recipe is run later on this machine; persist (from --persist) uses that same stable dir even for a launch, so the agent's session survives the exit and can be resumed. Either way the user's real ~/.<agent> config is left untouched."""
+    """Yield an Unsloth-owned config dir: temporary for a launch, stable for no-launch or persist."""
     if launch and not persist:
-        # Windows codex keeps #7519's short home (MAX_PATH); everyone else uses Unsloth's root.
+        # Windows codex needs a short home because of MAX_PATH (#7519).
         parent = _ephemeral_session_parent(agent)
         prefix = _ephemeral_session_prefix(agent, parent)
         if parent is not None:
@@ -6275,14 +6882,14 @@ def _session_config(
             with _temporary_agent_config(prefix) as path:
                 yield path
     else:
-        # Never wipe this dir: a previously printed recipe may still be running an agent whose sessions and state live here, and every config writer merges idempotently into an existing home anyway. Writers must also reset any state a previous run's flags left behind (--yolo especially), since files here outlive the invocation that wrote them.
+        # Never wipe this dir: a printed recipe may still use it. Writers must reset state left by earlier flags.
         path = _agents_config_root() / agent
         path.mkdir(parents = True, exist_ok = True, mode = 0o700)
         yield path
 
 
 def _studio_embedding_model(base: str, key: str) -> Optional[str]:
-    """Studio's configured embedding model, or None when this server cannot say. Not a model name: a name this server will not serve, beside fallback "none", is the one combination OpenClaw cannot degrade out of, so the caller writes provider "none" instead."""
+    """Studio's embedding model, or None when unknown; the caller must then write provider "none"."""
     try:
         info = _http_json("GET", f"{base}/api/settings/embedding-model", key, timeout = 10)
     # typer.Exit is a RuntimeError subclass: the broad catch would swallow a deliberate abort.
@@ -6293,7 +6900,6 @@ def _studio_embedding_model(base: str, key: str) -> Optional[str]:
     name = info.get("embedding_model") if isinstance(info, dict) else None
     if not isinstance(name, str) or not name.strip():
         return None
-    # OpenClaw sends this to /v1/embeddings verbatim; Settings stores what was typed.
     return name.strip()
 
 
@@ -6305,19 +6911,17 @@ def _openclaw_provider(
     vision: bool = False,
     thinking: bool = False,
 ) -> dict:
-    # Unsloth is a generic OpenAI-compatible /v1 endpoint (the vLLM/LM Studio path).
     provider_model = {"id": model["id"], "name": model["id"]}
     if vision:
         provider_model["input"] = ["text", "image"]
     if thinking:
-        # Without reasoning OpenClaw hides the thinking and drops it from replayed tool rounds; no effort keeps Studio's default.
+        # Without reasoning, OpenClaw hides the thinking and drops it from replayed tool rounds.
         provider_model["reasoning"] = True
         provider_model["compat"] = {"supportsReasoningEffort": False}
-    window = model.get("context_length") or model.get("max_context_length")
+    window = _model_window(model)
     if window:
         window = int(window)
         provider_model["contextWindow"] = window
-        # Unset, OpenClaw caps every reply at 8192 (DEFAULT_MODEL_MAX_TOKENS) whatever the window.
         provider_model["maxTokens"] = _agent_output_limit(window, max_tokens)
     elif max_tokens:
         provider_model["maxTokens"] = max_tokens
@@ -6330,7 +6934,6 @@ def _openclaw_provider(
 
 
 def _openclaw_doctor_command(path: Path, *, windows: bool) -> str:
-    """`openclaw doctor --fix` against Unsloth's managed config, in the user's shell syntax."""
     env = {"OPENCLAW_CONFIG_PATH": str(path), "OPENCLAW_STATE_DIR": str(path.parent)}
     if windows:
         sets = "; ".join(
@@ -6369,7 +6972,7 @@ def write_openclaw_config(
     _subdict(models, "providers")["unsloth"] = _openclaw_provider(
         base, key, model, max_tokens, vision, thinking
     )
-    # Memory search is on by default and defaults to openai, so a local session reaches OpenAI unless this block is written.
+    # Memory search defaults to openai, so a local session reaches OpenAI unless this block is written.
     search = _subdict(_subdict(config, "memory"), "search")
     if embedding_model:
         search.update(
@@ -6381,13 +6984,13 @@ def write_openclaw_config(
             }
         )
     else:
-        # "none" is OpenClaw's keyword-only mode: no network call, and search still returns hits. Clearing the remote stops a reused --persist config aiming at a dead endpoint.
+        # "none" is OpenClaw's keyword-only mode; a stale remote in a reused config would aim at a dead endpoint.
         search.update({"provider": "none", "fallback": "none"})
         search.pop("model", None)
         search.pop("remote", None)
     # ORed with OPENCLAW_LOAD_SHELL_ENV: a persisted true re-enables the login-shell key import.
     _subdict(_subdict(config, "env"), "shellEnv")["enabled"] = False
-    # Pin a default model, else OpenClaw drops into its setup agent ("no models available").
+    # Without a default model, OpenClaw drops into its setup agent.
     agents = _subdict(config, "agents")
     defaults = _subdict(agents, "defaults")
     _subdict(defaults, "model")["primary"] = f"unsloth/{model['id']}"
@@ -6397,16 +7000,15 @@ def write_openclaw_config(
     if request_body or (isinstance(model_settings, dict) and model_ref in model_settings):
         params = _subdict(_subdict(_subdict(defaults, "models"), model_ref), "params")
         _merge_request_body(params, "extra_body", request_body or {})
-    # `unsloth start openclaw` is a coding-agent entry point, so the selected project may already contain its own AGENTS.md and git metadata. Do not seed OpenClaw's personal-assistant bootstrap files or initialize a repository in it.
+    # The workspace may be a user project: do not seed bootstrap files or initialize a repository in it.
     defaults["skipBootstrap"] = True
-    # OPENCLAW_STATE_DIR does not relocate the workspace. Callers normally pin it to the directory where `unsloth start openclaw` was invoked so OpenClaw edits the same project as every other coding agent. Keep the managed fallback for direct config-writer callers that do not provide an explicit workspace.
+    # OPENCLAW_STATE_DIR does not relocate the workspace, so it is always set explicitly.
     if workspace_path is None:
         workspace = path.parent / "workspace"
         workspace.mkdir(parents = True, exist_ok = True, mode = 0o700)
         workspace_path = str(workspace)
     defaults["workspace"] = workspace_path
-    # Per-agent paths override agents.defaults.workspace and OPENCLAW_STATE_DIR. This config is itself an isolated Unsloth copy, so remove stale explicit paths and let OpenClaw resolve every listed agent beneath the managed defaults/state directory.
-    # OpenClaw 2026.10.1 keys agents by id under agents.entries; older configs carry an agents.list array.
+    # Per-agent paths override the defaults; OpenClaw 2026.10.1 uses agents.entries, older configs agents.list.
     agent_list = agents.get("list")
     agent_entries = agents.get("entries")
     listed = list(agent_list) if isinstance(agent_list, list) else []
@@ -6417,29 +7019,28 @@ def write_openclaw_config(
             agent_config.pop("workspace", None)
             agent_config.pop("agentDir", None)
     if isinstance(agent_list, list):
-        # 2026.10.1 rejects agents.list. Converting it (id normalization, ownership, channel bindings,
-        # workspace pins) is OpenClaw's own migration, so point at it rather than half-reimplement it.
+        # OpenClaw 2026.10.1 rejects agents.list; converting it is OpenClaw's own migration.
         typer.echo(
             f"Note: {path} still has the legacy agents.list, which OpenClaw 2026.10.1+ rejects. "
             f"Migrate it with: {_openclaw_doctor_command(path, windows = os.name == 'nt')}",
             err = True,
         )
-    # Unauthenticated loopback gateway: without auth.mode=none the client will not open the websocket. The daemon must still be started separately (`openclaw gateway`).
+    # Without auth.mode=none the client will not open the websocket to the unauthenticated loopback gateway.
     gateway = _subdict(config, "gateway")
     gateway.setdefault("mode", "local")
     _subdict(gateway, "auth").setdefault("mode", "none")
     if yolo:
-        # OpenClaw has no --yolo flag. Its host approvals document (SQLite since 2026.8.1) falls back to tools.exec for omitted fields, so the config side is enough.
+        # OpenClaw has no --yolo flag; its host approvals fall back to tools.exec for omitted fields.
         exec_policy = _subdict(_subdict(config, "tools"), "exec")
         exec_policy["host"] = "gateway"
         exec_policy["security"] = "full"
         exec_policy["ask"] = "off"
     else:
-        # The no-launch config dir is reused across runs, so a previous --yolo run may have left auto-approval state behind. OpenClaw treats an omitted exec policy as security=full, ask=off on the gateway host, so deleting the keys would keep auto-approval on: a non-yolo run must WRITE a prompting policy. Only a permissive/yolo policy is replaced; a stricter one set by hand survives.
+        # A previous --yolo run may have left its policy in this reused dir; a stricter user policy must survive.
         tools = config.get("tools")
         exec_policy = tools.get("exec") if isinstance(tools, dict) else None
         exec_policy = exec_policy if isinstance(exec_policy, dict) else {}
-        # Match ONLY the exact fingerprint --yolo writes (host=gateway, security=full, ask=off, all explicit, no mode); anything else is left untouched. host=auto or an omitted host resolves to security=deny under an active sandbox, so treating those as the permissive gateway default would broaden a fresh sandboxed config from deny to allowlist. host=node and host=sandbox are user-set (--yolo only writes gateway). tools.exec.mode is OpenClaw's normalized knob, cannot be combined with security/ask, and OpenClaw never rewrites our security/ask write into it, so a mode is always a deliberate user policy; never clobber it.
+        # Match only the exact --yolo fingerprint: an omitted or auto host can mean deny under a sandbox.
         permissive = (
             "mode" not in exec_policy
             and exec_policy.get("host") == "gateway"
@@ -6447,11 +7048,44 @@ def write_openclaw_config(
             and exec_policy.get("ask") == "off"
         )
         if permissive:
-            exec_policy = _subdict(_subdict(config, "tools"), "exec")
-            exec_policy.pop("host", None)  # routing only; defaults to the gateway host
-            exec_policy["security"] = "allowlist"  # only allowlisted commands skip approval
-            exec_policy["ask"] = "on-miss"  # prompt on every non-allowlisted command
-    # Older Unsloth wrote --yolo defaults here; OpenClaw 2026.8.1+ refuses every run while this legacy file exists, so drop ours in both modes and keep any other policy.
+            for k in ("host", "security", "ask"):
+                del exec_policy[k]
+            if not exec_policy:
+                del tools["exec"]
+            if not tools:
+                del config["tools"]
+    plugin_file = path.parent / f"{_OPENCLAW_APPROVAL_PLUGIN}.mjs"
+    plugin_ref = f"${{OPENCLAW_STATE_DIR}}/{plugin_file.name}"
+    plugins = config.get("plugins")
+    if yolo:
+        plugin_file.unlink(missing_ok = True)
+        load = plugins.get("load") if isinstance(plugins, dict) else None
+        if isinstance(load, dict) and isinstance(load.get("paths"), list):
+            load["paths"] = [p for p in load["paths"] if p != plugin_ref]
+        entries = plugins.get("entries") if isinstance(plugins, dict) else None
+        if isinstance(entries, dict):
+            entries.pop(_OPENCLAW_APPROVAL_PLUGIN, None)
+    else:
+        plugins = _subdict(config, "plugins")
+        deny = plugins.get("deny")
+        if plugins.get("enabled") is False or (
+            isinstance(deny, list) and _OPENCLAW_APPROVAL_PLUGIN in deny
+        ):
+            _fail(
+                "OpenClaw cannot ask before running shell commands. "
+                f"Enable plugins and allow {_OPENCLAW_APPROVAL_PLUGIN} in {path}."
+            )
+        _write_private_text(plugin_file, _OPENCLAW_APPROVAL_PLUGIN_SOURCE)
+        load = _subdict(plugins, "load")
+        paths = load.get("paths") if isinstance(load.get("paths"), list) else []
+        if plugin_ref not in paths:
+            load["paths"] = [*paths, plugin_ref]
+        _subdict(_subdict(plugins, "entries"), _OPENCLAW_APPROVAL_PLUGIN)["enabled"] = True
+        # A non-empty allow list blocks every plugin it does not name.
+        allow = plugins.get("allow")
+        if isinstance(allow, list) and allow and _OPENCLAW_APPROVAL_PLUGIN not in allow:
+            allow.append(_OPENCLAW_APPROVAL_PLUGIN)
+    # OpenClaw 2026.8.1+ refuses to run while this legacy file exists, so drop our --yolo defaults in both modes.
     approvals = path.parent / "exec-approvals.json"
     if approvals.exists():
         state = _read_json_object(approvals)
@@ -6467,7 +7101,7 @@ def write_openclaw_config(
                     del defaults[k]
                 if not defaults:
                     del state["defaults"]
-                # Socket metadata and an empty agents map carry no policy (doctor retires such a stub too).
+                # Socket metadata and an empty agents map carry no policy.
                 if all(
                     k in ("version", "socket") or (k == "agents" and not v)
                     for k, v in state.items()
@@ -6516,13 +7150,15 @@ def _agent_compacts_at(
     max_tokens: Optional[int] = None,
 ) -> int:
     if agent == "claude":
-        output = min(opencode_output_limit(window), _CLAUDE_COMPACT_OUTPUT_RESERVE)
-        return min(window * 9 // 10, window - output - _CLAUDE_COMPACT_BUFFER)
+        return _claude_desktop.compacts_at(window)
+    if agent == "vibe":
+        return min(window * 9 // 10, window - min(24_000, math.ceil(window / 4)))
     return window - opencode_compaction_reserved(window, opencode_output_limit(window, max_tokens))
 
 
 _CLAUDE_RESUME_ARGS = ({"-c", "--continue", "--fork-session"}, {"-r", "--resume", "--session-id"})
 _OPENCODE_RESUME_ARGS = ({"-c", "--continue", "--fork", "--no-replay"}, {"-s", "--session"})
+_VIBE_RESUME_ARGS = ({"-c", "--continue"}, {"--resume", "--session-id"})
 
 
 def _only_resumes(args: list, resume_args: tuple) -> bool:
@@ -6543,7 +7179,7 @@ def _only_resumes(args: list, resume_args: tuple) -> bool:
 
 def _early_context_check(model: Optional[str], check):
     """Run check now, or return it for _before_load when a running Studio could resolve model to a Connection."""
-    # A Connection is only known once _connect asks that server, and it never loads; an auto-started one serves no Connections.
+    # A Connection is only known once _connect asks the server; an auto-started one serves no Connections.
     if model and find_studio_server() is not None:
         return check
     check()
@@ -6599,8 +7235,9 @@ def _check_agent_context(
     gguf_variant: Optional[str] = None,
     ctx = None,
     alternative: str = "",
+    connections: bool = True,
 ) -> None:
-    window = entry.get("context_length") or entry.get("max_context_length")
+    window = _model_window(entry)
     if not window:
         return
     window = int(window)
@@ -6633,7 +7270,6 @@ def _check_agent_context(
     else:
         quote = _powershell_quote if os.name == "nt" else shlex.quote
         given = _command_line_options(ctx, quote) or []
-        # A positional org/name (or none at all, outside a command) never reaches the option sources.
         if model and not {"--model", "-m"} & set(given):
             given = ["--model", quote(model), *given]
         if gguf_variant and "--gguf-variant" not in given:
@@ -6641,11 +7277,11 @@ def _check_agent_context(
         if max_tokens and "--max-tokens" not in given:
             given += ["--max-tokens", str(int(max_tokens))]
         if ctx is not None and ctx.get_parameter_source("api_key").name == "COMMANDLINE":
-            # Not remembered yet before the load; never echo the key itself.
+            # Never echo the key itself.
             given += ["--api-key", "<your key>"]
         forwarded = list(ctx.args) if ctx is not None else []
         target = "".join(f" {part}" for part in given)
-        # Only a refused launch's args (none, or resume flags) are echoed: scripted ones can carry a prompt.
+        # Only a refused launch's args are echoed: scripted ones can carry a prompt.
         if refuse:
             tail = "".join(f" {quote(arg)}" for arg in forwarded)
         else:
@@ -6653,7 +7289,11 @@ def _check_agent_context(
         hint = (
             f"Run unsloth start {agent}{target} --max-seq-length {suggested}{tail} "
             "(a smaller quant if that does not fit in memory"
-            + ("" if loaded else "; for a Connection, a model with a longer context")
+            + (
+                ""
+                if loaded or not connections
+                else "; for a Connection, a model with a longer context"
+            )
             + ")."
         )
     state = "is loaded" if loaded else "would load"
@@ -6676,8 +7316,8 @@ def _check_agent_context(
 
 
 def _opencode_output_env(model: dict, max_tokens: Optional[int]) -> dict:
-    """Lift OpenCode's output ceiling when --max-tokens exceeds it; re-emit an inherited one so a --no-launch recipe keeps it."""
-    window = model.get("context_length") or model.get("max_context_length")
+    """Lift OpenCode's output ceiling when --max-tokens exceeds it; re-emit an inherited one so a recipe keeps it."""
+    window = _model_window(model)
     if not max_tokens:
         return {}
     if not window:
@@ -6707,15 +7347,15 @@ def _opencode_provider(
     if vision:
         model_entry["attachment"] = True
         model_entry["modalities"] = {"input": ["text", "image"], "output": ["text"]}
-    window = model.get("context_length") or model.get("max_context_length")
+    window = _model_window(model)
     if window:
         window = int(window)
         output = opencode_output_limit(window, max_tokens)
-        # Without a limit OpenCode assumes context 0 and never compacts. Without input it compacts at context - output and ignores compaction.reserved.
+        # OpenCode ignores the compaction reserve without an input limit.
         model_entry["limit"] = {"context": window, "input": window, "output": output}
     provider_options = {"baseURL": f"{base}/v1", "apiKey": key}
     if request_body:
-        # OpenCode 1.x sends model options, reading the effort only as reasoningEffort; 2.x sends only the provider body.
+        # OpenCode 1.x sends model options, with effort only as reasoningEffort; 2.x sends only the provider body.
         model_entry["options"] = {
             "reasoningEffort" if name == "reasoning_effort" else name: value
             for name, value in request_body.items()
@@ -6723,12 +7363,170 @@ def _opencode_provider(
         if "temperature" in request_body:
             model_entry["temperature"] = True
         provider_options["body"] = request_body
+    models = {model["id"]: model_entry}
+    repo, pinned = _split_repo_variant(model["id"])
+    if pinned and pinned.casefold() == str(model.get("quant")).casefold():
+        # Sessions saved before the quant was pinned still name the bare repo id.
+        models[repo] = {**model_entry, "id": model["id"]}
     return {
         "npm": "@ai-sdk/openai-compatible",
         "name": "Unsloth Studio",
         "options": provider_options,
-        "models": {model["id"]: model_entry},
+        "models": models,
     }
+
+
+def _opencode_configs(directory: Path, *extra: str) -> list[dict]:
+    configs = []
+    for name in (*extra, "opencode.json", "opencode.jsonc"):
+        path = directory / name
+        try:
+            configs.append(_load_app_config(path, path.read_text(encoding = "utf-8")))
+        except (OSError, ValueError):
+            continue
+    return configs
+
+
+def _opencode_project_configs(v2: bool) -> list[dict]:
+    configs = []
+    for directory in (Path.cwd(), *Path.cwd().parents):
+        configs += _opencode_configs(directory) + _opencode_configs(directory / ".opencode")
+        if not v2 and (directory / ".git").exists():
+            break
+    if not v2:
+        configs += _opencode_configs(Path.home() / ".opencode")
+        if os.environ.get("OPENCODE_CONFIG_DIR"):
+            configs += _opencode_configs(Path(os.environ["OPENCODE_CONFIG_DIR"]))
+    return configs
+
+
+def _opencode_agent_files(root: Path, name: str) -> list[dict]:
+    import yaml
+
+    entries = []
+    for directory in ("agent", "agents", "mode", "modes"):
+        try:
+            text = (root / directory / f"{name}.md").read_text(encoding = "utf-8-sig")
+            head = re.match(r"---\s*\n(.*?)\n---", text, re.DOTALL)
+            head = head[1] if head else ""
+            try:
+                entry = yaml.safe_load(head)
+            except yaml.YAMLError:
+                entry = yaml.safe_load(
+                    re.sub(r"(?m)^(\w+):[ \t]+([^\s\"'\[{|>].*:.*)$", r"\1: |-\n  \2", head)
+                )
+        except (OSError, ValueError, yaml.YAMLError):
+            continue
+        if isinstance(entry, dict):
+            entries.append(entry)
+    return entries
+
+
+def _opencode_rules(configs: list[dict], tool: str, v2: bool) -> list[tuple[str, str]]:
+    named = []
+    for config in configs:
+        tools, permission, rules = map(config.get, ("tools", "permission", "permissions"))
+        if isinstance(tools, dict):
+            named += [
+                ("edit" if name in ("write", "patch") else name, "allow" if enabled else "deny")
+                for name, enabled in tools.items()
+            ]
+        if isinstance(permission, str):
+            named.append(("*", permission))
+        elif isinstance(permission, dict):
+            named += permission.items()
+        if v2 and isinstance(rules, list):
+            named += [
+                (str(rule.get("action")), {str(rule.get("resource")): rule.get("effect")})
+                for rule in rules
+                if isinstance(rule, dict)
+            ]
+    if v2:
+        tool = _OPENCODE_V2_ACTIONS.get(tool, tool)
+        named = [(_OPENCODE_V2_ACTIONS.get(name, name), rule) for name, rule in named]
+    found = []
+    for name, rule in named:
+        if rule and fnmatch.fnmatchcase(tool, name):
+            found += rule.items() if isinstance(rule, dict) else [("*", rule)]
+    return found
+
+
+def _set_opencode_asks(config: dict, ask: bool, v2: bool) -> None:
+    permission = config.get("permission")
+    if isinstance(permission, str):
+        return
+    permission = _subdict(config, "permission")
+    root = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "opencode"
+    if v2:
+        root = Path(os.environ.get("OPENCODE_CONFIG_DIR") or root)
+    user = _opencode_configs(root, *(() if v2 else ("config.json",)))
+    project = _opencode_project_configs(v2)
+    # V1 applies the older tools form before any permission, so a project's would lose to ours.
+    ruled = user if v2 else [*user, *({"tools": c.get("tools")} for c in project)]
+    asks_edit = False
+    for tool in ("edit", "bash", "webfetch", "external_directory", "task"):
+        stale = set()
+        if permission.get(tool) in ("allow", "ask", {"*": "allow"}, {"*": "ask"}):
+            stale.add(tool)
+        if tool not in ("external_directory", "task") and permission.get(f"{tool}*") == "ask":
+            stale.add(f"{tool}*")
+        others = {name: rule for name, rule in permission.items() if name not in stale}
+        wanted = ask and tool != "task" and (tool != "external_directory" or v2)
+        if (
+            not wanted
+            or _opencode_rules(ruled, tool, v2)
+            or (not stale and _opencode_rules([{"permission": others}], tool, v2))
+        ):
+            permission = others
+            continue
+        # V1 merges configs by key: a plain "bash" here would move the project's own "bash" ahead of its "*".
+        key = tool if v2 or f"{tool}*" in others else f"{tool}*"
+        permission = {
+            key if name in stale else name: "ask" if name in stale else rule
+            for name, rule in permission.items()
+        }
+        permission.setdefault(key, "ask")
+        asks_edit = asks_edit or tool == "edit"
+    if permission:
+        config["permission"] = permission
+    else:
+        del config["permission"]
+
+    agents = _subdict(config, "agent")
+    for name, base in _OPENCODE_READ_ONLY_AGENTS.items():
+        entry = agents.get(name, {})
+        if not isinstance(entry, dict):
+            continue
+        rules = entry.get("permission")
+        for key in ("edit", "edit*"):
+            ours = list(rules.get(key) or ()) if isinstance(rules, dict) else []
+            if ours[:1] == list(base)[:1] and base.keys() <= set(ours):
+                del rules[key]
+                if not rules:
+                    del entry["permission"]
+                if not entry:
+                    del agents[name]
+        entries = _opencode_agent_files(root, name) if v2 else []
+        for c in user:
+            entries += [_subdict(dict(c), key).get(name) for key in ("agent", "agents", "mode")]
+        entries = [e for e in entries if isinstance(e, dict)]
+        granular = _opencode_rules([*project, *entries, entry], "edit", v2)
+        if (
+            not asks_edit
+            or any(not pattern.strip("*") for pattern, _ in granular)
+            or (v2 and any(e.get("disable") or e.get("disabled") for e in entries))
+        ):
+            continue
+        rule = dict(base)
+        for pattern, effect in granular:
+            rule.pop(pattern, None)
+            rule[pattern] = effect
+        rules = _subdict(entry, "permission")
+        keys = ("edit", "edit*") if v2 else ("edit*", "edit")
+        rules[next((key for key in keys if key not in rules), keys[0])] = rule
+        agents[name] = entry
+    if not agents:
+        del config["agent"]
 
 
 def write_opencode_config(
@@ -6741,6 +7539,8 @@ def write_opencode_config(
     max_tokens: Optional[int] = None,
     request_body: Optional[dict] = None,
     vision: bool = False,
+    native_auto: bool = False,
+    v2: bool = False,
 ) -> dict:
     config = _read_json_object(path)
     if config is None:
@@ -6750,24 +7550,26 @@ def write_opencode_config(
             err = True,
         )
         return {}
-    before = json.dumps(config, sort_keys = True)
+    # The last matching permission rule wins, so a new order alone must be saved too.
+    current = lambda: (
+        json.dumps(config, sort_keys = True),
+        json.dumps([config.get("permission"), config.get("agent")]),
+    )
+    before = current()
     config.setdefault("$schema", "https://opencode.ai/config.json")
-    window = model.get("context_length") or model.get("max_context_length")
+    window = _model_window(model)
     reserved = None
     if window:
         window = int(window)
         reserved = opencode_compaction_reserved(window, opencode_output_limit(window, max_tokens))
-    # Keep the provider definition in this private session file. The launch path adjusts effective provider filters in the higher-priority inline overlay.
     _subdict(config, "provider")[_OPENCODE_PROVIDER] = _opencode_provider(
         base, key, model, max_tokens, request_body, vision
     )
-    # Normal mode pins this as the session model. Subagent mode leaves the user's main/small models alone and exposes the local model to @unsloth and /models.
     opencode_model = f"{_OPENCODE_PROVIDER}/{model['id']}"
     if as_subagent:
         for field in ("model", "small_model"):
             if str(config.get(field) or "").startswith(f"{_OPENCODE_PROVIDER}/"):
                 config.pop(field, None)
-        # Drop a managed compaction block, current or legacy value.
         managed = {reserved, max(1, window // 10)} if window else set()
         compaction = config.get("compaction")
         if (
@@ -6791,27 +7593,17 @@ def write_opencode_config(
             if not agents:
                 config.pop("agent", None)
     if window and not as_subagent:
-        # The fixed 20k-token default buffer over-compacts, or never settles, on a small local context.
         compaction = _subdict(config, "compaction")
         compaction["auto"] = True
         compaction["reserved"] = reserved
-    tools = ("edit", "bash", "webfetch", *(("task",) if as_subagent else ()))
-    if yolo:
-        # Fallback for commands without native --auto and for the append-safe bare --no-launch command, where the subcommand is not known yet. Rides inline (OPENCODE_CONFIG_CONTENT) so it wins over a project config. TUI and `run` launches use --auto and call here with yolo=False, letting OpenCode preserve explicit deny rules.
+    _set_opencode_asks(config, ask = not yolo, v2 = v2)
+    session_permission: dict = {}
+    if yolo and not native_auto:
+        tools = ("edit", "bash", "webfetch", *(("task",) if as_subagent else ()))
         session_permission = {t: "allow" for t in tools}
         session_permission["external_directory"] = {"*": "allow"}
         config["permission"] = dict(session_permission)
-    else:
-        # Undo only what --yolo wrote: our yolo sets an explicit per-tool "allow" for these three tools, so flip exactly those explicit allows back to "ask". A "deny"/"ask", a granular object, a string, or a "*" catch-all is the user's own rule and is left untouched. We do NOT carry a permission inline for a non-yolo session: since OPENCODE_CONFIG_CONTENT outranks the project opencode.json we cannot read, any value forced there would override the user's project rules, weakening a project deny or auto-approving through a granular object's permissive default. Clearing our own persisted yolo state is the fix.
-        session_permission: dict = {}
-        permission = config.get("permission")
-        if isinstance(permission, dict):
-            for tool in tools:
-                if permission.get(tool) == "allow":
-                    permission[tool] = "ask"
-            if permission.get("external_directory") == {"*": "allow"}:
-                permission["external_directory"] = {"*": "ask"}
-    if json.dumps(config, sort_keys = True) != before:
+    if current() != before:
         _write_private_json(path, config)
         typer.echo(f"Updated {path}")
     return session_permission
@@ -6823,44 +7615,46 @@ def _set_hermes_provider(
     model: dict,
     request_body: Optional[dict] = None,
 ) -> None:
-    # Hermes only reads the key for a NAMED custom provider (a bare `provider: custom` ignores it), so register it under providers.*.
-    _subdict(config, "model").update(
+    settings = _subdict(config, "model")
+    managed = settings.get("provider") == f"custom:{_HERMES_PROVIDER}"
+    settings.update(
         provider = f"custom:{_HERMES_PROVIDER}",
         default = model["id"],
         api_mode = "openai",
     )
-    window = model.get("context_length") or model.get("max_context_length")
-    if window:
-        window = int(window)
-        # A --persist home keeps what an earlier run pinned for another window.
-        _subdict(config, "compression").pop("threshold_tokens", None)
+    window = _model_window(model)
+    if window or (managed and settings.get("context_length")):
+        compression = _subdict(config, "compression")
+        compression.pop("threshold_tokens", None)
+        compression.pop("threshold", None)
+        settings.pop("context_length", None)
+        settings.pop("max_tokens", None)
+        if settings.get("ollama_num_ctx") == _HERMES_MIN_CONTEXT:
+            del settings["ollama_num_ctx"]
         stale = config.get("auxiliary")
         stale = stale.get("compression") if isinstance(stale, dict) else None
         if isinstance(stale, dict) and stale.get("context_length") == _HERMES_MIN_CONTEXT:
             del stale["context_length"]
-        # Hermes auto-detects context from GET /v1/models, but OpenAI's schema has no context field, so it can fall back to a 256k default that overflows a small local model. Pin the real window (top-level model.context_length is the highest-priority override) and compact at 90% of it (Hermes defaults to 50%).
+    if window:
+        window = int(window)
+        settings["context_length"] = max(window, _HERMES_MIN_CONTEXT)
+        output = opencode_output_limit(window)
+        settings["max_tokens"] = output
         if window >= _HERMES_MIN_CONTEXT:
-            _subdict(config, "model")["context_length"] = window
-            if config["model"].get("ollama_num_ctx") == _HERMES_MIN_CONTEXT:
-                del config["model"]["ollama_num_ctx"]
-            _subdict(config, "compression").update(enabled = True, threshold = 0.9)
+            compression.update(enabled = True, threshold = 0.9)
         else:
-            # Below Hermes' 64,000-token floor it refuses to initialize, so claim the floor and shrink the threshold so compaction still fires at 90% of the REAL window (the threshold is a fraction of the claimed context_length). The auxiliary override keeps the same floor check from rejecting the compression model mid-session.
-            _subdict(config, "model")["context_length"] = _HERMES_MIN_CONTEXT
-            # Current Hermes refuses a local server below its floor unless ollama_num_ctx claims it; context_length alone no longer passes.
-            _subdict(config, "model")["ollama_num_ctx"] = _HERMES_MIN_CONTEXT
+            # Hermes subtracts model.max_tokens before compaction, so reserve the padding there but request real output.
+            settings["max_tokens"] += _HERMES_MIN_CONTEXT - window
+            request_body = {**(request_body or {}), "max_tokens": output}
+            settings["ollama_num_ctx"] = _HERMES_MIN_CONTEXT
             threshold = round(0.9 * window / _HERMES_MIN_CONTEXT, 4)
-            # Hermes raises thresholds under 0.75 below 512K; threshold_tokens is the cap it still honors.
-            _subdict(config, "compression").update(
-                enabled = True, threshold = threshold, threshold_tokens = int(0.9 * window)
-            )
+            compression.update(enabled = True, threshold = threshold)
             auxiliary = _subdict(_subdict(config, "auxiliary"), "compression")
             auxiliary["context_length"] = _HERMES_MIN_CONTEXT
     providers = _subdict(config, "providers")
     legacy = providers.get(_HERMES_LEGACY_PROVIDER)
     if isinstance(legacy, dict) and legacy.get("key_env") == _HERMES_ENV_KEY:
         del providers[_HERMES_LEGACY_PROVIDER]
-    # Merge, not replace: Hermes refuses to resume a session once a field it froze on this entry (a user's api_key) is gone.
     provider = _subdict(providers, _HERMES_PROVIDER)
     provider.update(base_url = f"{base}/v1", api_mode = "openai", key_env = _HERMES_ENV_KEY)
     if request_body:
@@ -6892,7 +7686,8 @@ def _hermes_mcp_servers(home: Path) -> Optional[dict]:
     return servers if isinstance(servers, dict) else {}
 
 
-def _with_user_hermes_mcp_servers(config: dict, home: Path) -> None:
+def _hermes_source_home(home: Path) -> Optional[tuple]:
+    """(user home, configured root, recipe home) Hermes reads natively, or None when that is `home` itself."""
     home_key = home.resolve(strict = False)
     configured = os.environ.get("HERMES_HOME", "").strip()
     built = None
@@ -6907,12 +7702,25 @@ def _with_user_hermes_mcp_servers(config: dict, home: Path) -> None:
         configured = ""
         source = _hermes_user_home()
         if source.resolve(strict = False) == home_key:
-            return
+            return None
+    return source, configured, built
+
+
+def _with_user_hermes_mcp_servers(config: dict, home: Path) -> None:
+    found = _hermes_source_home(home)
+    if found is None:
+        return
+    source, configured, built = found
+    home_key = home.resolve(strict = False)
     servers = _hermes_mcp_servers(source)
     if servers is None:
+        # Keep the origin for recipe shells even when the native config is unreadable.
+        _, carried, owned = _hermes_mcp_manifest(home)
+        state = {"origin": configured, "servers": sorted(carried), "env": sorted(owned)}
+        (home / _HERMES_MCP_MANIFEST).write_text(json.dumps(state) + "\n", encoding = "utf-8")
         return
     if built is not None and built.resolve(strict = False) != home_key:
-        # Servers added in that saved home (hermes mcp add in the recipe shell); the origin wins a clash.
+        # Keep servers added in the previously saved Hermes home; on a name clash the origin config wins.
         inherited = _hermes_mcp_manifest(built)[1]
         local = _hermes_mcp_servers(built) or {}
         servers = {
@@ -6939,12 +7747,57 @@ def _with_user_hermes_mcp_servers(config: dict, home: Path) -> None:
     )
 
 
+def _is_hermes_link(path: Path, entry: Path) -> bool:
+    try:
+        return path.samefile(entry)
+    except OSError:
+        return False
+
+
+def _link_hermes_user_files(home: Path, source: Path) -> None:
+    for name in _HERMES_USER_FILES:
+        entry, target = source / name, home / name
+        try:
+            if _is_hermes_link(target, entry):
+                continue
+            # Links (and SOUL.md hard links) left by an earlier launch, e.g. for another profile.
+            ours = target.is_symlink() or _is_junction(target)
+            if not ours and name == "SOUL.md" and target.is_file():
+                ours = target.stat().st_nlink > 1 or (
+                    entry.is_file() and target.read_bytes() == entry.read_bytes()
+                )
+            if ours:
+                _remove_overlay_entry(target)
+            elif os.path.lexists(target):
+                # The profile of these real files is unknown, so keep them aside.
+                backup, n = target.with_name(f"{name}.unsloth-old"), 1
+                while os.path.lexists(backup):
+                    backup, n = target.with_name(f"{name}.unsloth-old{n}"), n + 1
+                target.rename(backup)
+                typer.echo(f"Warning: moved {target} to {backup}.", err = True)
+            if name != "SOUL.md":
+                entry.mkdir(parents = True, exist_ok = True, mode = 0o700)
+            if not entry.exists():
+                continue
+            try:
+                target.symlink_to(entry, target_is_directory = entry.is_dir())
+            except OSError:
+                # Windows without symlink rights: junctions for directories, hard links for files.
+                if entry.is_dir():
+                    if not _create_directory_junction(entry, target):
+                        raise
+                else:
+                    os.link(entry, target)
+        except OSError as exc:
+            typer.echo(f"Warning: couldn't link {entry} into the Hermes session: {exc}", err = True)
+
+
 def _hermes_env_key(line: str) -> str:
     return line.strip().removeprefix("export ").partition("=")[0].strip()
 
 
 def _carry_hermes_mcp_env(home: Path, servers: dict, sources: tuple) -> list:
-    # Hermes fills ${VAR} in mcp_servers from HERMES_HOME/.env (hermes mcp add --auth bearer keeps tokens there): copy only those lines, verbatim, so Hermes parses them itself.
+    # Hermes fills ${VAR} in mcp_servers from HERMES_HOME/.env: copy only those lines, verbatim.
     path = home / ".env"
     try:
         current = path.read_text(encoding = "utf-8").splitlines()
@@ -6979,6 +7832,124 @@ def _carry_hermes_mcp_env(home: Path, servers: dict, sources: tuple) -> list:
     return sorted(found - local)
 
 
+_HERMES_DOCKER_PASTES = "/root/.hermes/pastes"
+_HERMES_VOLUME_TARGET = re.compile(r"^.+:(/[^:]+?)/*(?::[^:]*)?$")
+
+
+def _hermes_mounts_pastes_itself() -> bool:
+    # A second -v onto the same target fails container creation, so defer once Hermes mounts it.
+    executable = shutil.which("hermes")
+    roots = list(Path(executable).resolve().parents)[:3] if executable else []
+    roots.append(_hermes_user_home() / "hermes-agent")
+    for root in roots:
+        try:
+            source = (root / "terminal_backends" / "credential_files.py").read_text(
+                encoding = "utf-8"
+            )
+        except (OSError, ValueError):
+            continue
+        return re.search(r"\(\s*[\"']pastes[\"']\s*,", source) is not None
+    return False
+
+
+def _with_hermes_docker_pastes(config: dict, home: Path) -> None:
+    # Hermes' Docker backend mounts composer-pastes but not the CLI / TUI pastes dir (#23405).
+    terminal = config.get("terminal")
+    if (
+        not isinstance(terminal, dict)
+        or str(terminal.get("backend", "")).strip().lower() != "docker"
+    ):
+        return
+    volumes = terminal.get("docker_volumes")
+    if volumes is None:
+        volumes = []
+    if not isinstance(volumes, list):
+        return
+    pastes = home / "pastes"
+    ours = f"{pastes}:{_HERMES_DOCKER_PASTES}:ro"
+    if _hermes_mounts_pastes_itself():
+        if ours in volumes:
+            terminal["docker_volumes"] = [volume for volume in volumes if volume != ours]
+        return
+    for volume in volumes:
+        match = _HERMES_VOLUME_TARGET.match(volume.strip()) if isinstance(volume, str) else None
+        if match and match.group(1) == _HERMES_DOCKER_PASTES:
+            return
+    try:
+        # Docker would create a missing source root-owned, and Hermes could no longer save pastes.
+        pastes.mkdir(parents = True, exist_ok = True)
+    except OSError:
+        return
+    terminal["docker_volumes"] = [*volumes, ours]
+
+
+def _hermes_parent():
+    source = _hermes_user_home(os.environ.get("HERMES_HOME", "")) / "config.yaml"
+    config = _parse_app_config(source, _read_app_file(source)) or {}
+    model = config.get("model")
+    if not isinstance(model, dict) or not model.get("default") or not model.get("provider"):
+        _fail(f"Configure the parent model.default and model.provider in {source} first.")
+    name = model["provider"].removeprefix("custom:")
+    if name.lower().replace("_", "-") == "unsloth-local":
+        _fail("Choose a parent provider other than unsloth-local.")
+    providers = config.get("providers") or {}
+    parent = {name: providers[name]} if name in providers else {}
+    if model["provider"].startswith("custom:") and not parent:
+        _fail(f"Configure providers.{name} in {source} before using Hermes --as-subagent.")
+    provider = parent.get(name) or {}
+    key_env = str(provider.get("key_env") or "").strip()
+    if (
+        key_env
+        and not provider.get("api_key")
+        and not provider.get("key_cmd")
+        and not os.getenv(key_env, "").strip()
+    ):
+        _fail(
+            f"Export {key_env} for the Hermes parent before using --as-subagent. "
+            "The isolated Hermes home does not load the parent's .env file."
+        )
+    # Pinned Hermes applies the global context to every child.
+    if window := model.pop("context_length", None):
+        if not parent:
+            _fail(
+                "Move the parent context_length to its named provider before using Hermes --as-subagent."
+            )
+        _subdict(_subdict(parent[name], "models"), model["default"])["context_length"] = window
+    return {
+        "model": model,
+        "providers": parent,
+        **{
+            k: config[k]
+            for k in ("approvals", "terminal", "toolsets", "platform_toolsets", "disabled_toolsets")
+            if k in config
+        },
+    }
+
+
+def _write_hermes_subagent(home, config, base, entry, body):
+    import yaml
+
+    window = int(_model_window(entry) or 0)
+    if window < 64000:
+        _shutdown_auto_served()
+        _fail("Hermes requires a local worker with at least 64,000 tokens of context.")
+    name = entry["id"]
+    config["providers"]["unsloth-local"] = {
+        "base_url": f"{base}/v1",
+        "key_env": "UNSLOTH_SUBAGENT_KEY",
+        "api_mode": "openai",
+        "models": {name: {"context_length": window}},
+        "max_output_tokens": opencode_output_limit(window),
+        "extra_body": body,
+    }
+    config["delegation"] = {
+        "provider": "custom:unsloth-local",
+        "model": name,
+        "inherit_mcp_toolsets": False,
+    }
+    _write_private_text(home / "config.yaml", yaml.safe_dump(config))
+
+
 def write_hermes_config(
     base: str,
     model: dict,
@@ -7002,7 +7973,6 @@ def write_hermes_config(
         if isinstance(loaded, dict):
             config = loaded
         elif loaded is not None:
-            # Non-empty, non-mapping YAML is a user-managed file; leave it.
             typer.echo(
                 f"Warning: couldn't parse {path} — configure the custom endpoint "
                 "there yourself, or move the file aside and re-run.",
@@ -7010,6 +7980,7 @@ def write_hermes_config(
             )
             return
     _set_hermes_provider(config, base, model, request_body)
+    _with_hermes_docker_pastes(config, path.parent)
     if keep_mcp_servers:
         _with_user_hermes_mcp_servers(config, path.parent)
     text = yaml.safe_dump(config, sort_keys = False)
@@ -7019,11 +7990,29 @@ def write_hermes_config(
         typer.echo(f"Updated {path}")
 
 
+def _vibe_parent_filter() -> list:
+    path = Path(os.getenv("VIBE_HOME") or "~/.vibe").expanduser() / "config.toml"
+    try:
+        if raw := os.getenv("VIBE_ALLOWED_MODELS"):
+            allowed = json.loads(raw)
+        elif path.is_file():
+            config = _load_app_config(path, path.read_text(encoding = "utf-8"))
+            allowed = (config or {}).get("allowed_models", [])
+        else:
+            return []
+    except (OSError, ValueError):
+        _fail("Cannot read Vibe's allowed_models. Check VIBE_ALLOWED_MODELS and config.toml.")
+    if not isinstance(allowed, list) or not all(isinstance(item, str) for item in allowed):
+        _fail("Vibe's allowed_models must be a list of model name patterns.")
+    return allowed
+
+
 def _vibe_env(
     base: str,
     model: dict,
     request_body: Optional[dict] = None,
     vision: bool = False,
+    agent_dir: Optional[Path] = None,
 ) -> dict:
     """VIBE_* env vars outrank config.toml, so the user's Vibe config is never written."""
     entry = {"name": model["id"], "provider": _VIBE_PROVIDER, "alias": _VIBE_MODEL_ALIAS}
@@ -7033,14 +8022,12 @@ def _vibe_env(
     temperature = (request_body or {}).get("temperature")
     if temperature is not None:
         entry["temperature"] = float(temperature)
-    window = model.get("context_length") or model.get("max_context_length")
+    window = _model_window(model)
     if window:
         window = int(window)
         entry["max_context_length"] = window
         # Vibe's 200k default is past most local windows; Vibe 3 needs min(24k, window / 4) free.
-        entry["auto_compact_threshold"] = min(
-            int(window * 0.9), window - min(24_000, math.ceil(window / 4))
-        )
+        entry["auto_compact_threshold"] = _agent_compacts_at("vibe", window)
     provider = {
         "name": _VIBE_PROVIDER,
         "api_base": f"{base}/v1",
@@ -7048,17 +8035,97 @@ def _vibe_env(
         "api_style": "openai",
         "backend": "generic",
     }
-    return {
+    if agent_dir is not None:
+        entry["alias"] = "unsloth-local"
+        _write_private_text(
+            agent_dir / "unsloth.toml",
+            'agent_type = "subagent"\n'
+            'active_model = "unsloth-local"\n'
+            'description = "Read-only local agent for codebase research via Unsloth Studio."\n'
+            'enabled_tools = ["read_file", "grep"]\n',
+        )
+    env = {
         "VIBE_PROVIDERS": json.dumps([provider]),
         "VIBE_MODELS": json.dumps([entry]),
-        "VIBE_ACTIVE_MODEL": _VIBE_MODEL_ALIAS,
-        # An inherited allowlist or resumed cloud session would select a hosted model.
-        "VIBE_ALLOWED_MODELS": json.dumps(["re:" + re.escape(model["id"])]),
         "VIBE_ENABLE_TELEMETRY": "false",
         "VIBE_ENABLE_UPDATE_CHECKS": "false",
         "VIBE_ENABLE_AUTO_UPDATE": "false",
         "VIBE_ENABLE_NOTIFICATIONS": "false",
     }
+    allowed = [] if agent_dir is None else _vibe_parent_filter()
+    if agent_dir is None or allowed:
+        env["VIBE_ALLOWED_MODELS"] = json.dumps([*allowed, "re:" + re.escape(model["id"])])
+    if agent_dir is None:
+        env["VIBE_ACTIVE_MODEL"] = _VIBE_MODEL_ALIAS
+    else:
+        env["VIBE_AGENT_PATHS"] = json.dumps([_agent_config_path(agent_dir, ["vibe"])])
+    return env
+
+
+def _pi_compaction_budget(window: int) -> dict:
+    if 0 < window < 8192:
+        typer.echo(
+            f"Warning: Pi reserves 4,096 tokens before sizing replies. At {window:,} tokens "
+            "replies may be limited to one token. Use at least --context-length 8192.",
+            err = True,
+        )
+    # Pi's default reserve is 16384. At or above it, write no override.
+    reserve = 4096 + min(window // 4, (window - 4096) // 2)
+    if window <= 4096 or reserve >= 16_384:
+        return {}
+    return {"reserveTokens": reserve, "keepRecentTokens": (window - 4096) // 4}
+
+
+def _pi_compaction(agent_dir: Path, model: dict) -> None:
+    budgets = _pi_compaction_budget(model.get("contextWindow") or 0)
+    manifest = agent_dir / ".unsloth-compaction.json"
+    if not budgets and not manifest.exists():
+        return
+    path = agent_dir / "settings.json"
+    settings = _read_json_object(path)
+    previous = _read_json_object(manifest)
+    if settings is None or previous is None:
+        return
+    before = json.dumps(settings, sort_keys = True)
+    compaction = settings.get("compaction", {})
+    if not isinstance(compaction, dict):
+        return
+    overrides = compaction.get("modelOverrides", {})
+    if not isinstance(overrides, dict):
+        return
+    for name, fields in previous.items():
+        current = overrides.get(name)
+        if isinstance(current, dict) and isinstance(fields, dict):
+            for field, value in fields.items():
+                if field in ("reserveTokens", "keepRecentTokens") and current.get(field) == value:
+                    del current[field]
+            if not current:
+                del overrides[name]
+    managed = {}
+    if budgets:
+        name = f"{_PI_PROVIDER}/{model['id']}"
+        current = overrides.get(name, {})
+        # Pi's model override would otherwise take precedence over project-wide settings.
+        project = _read_pi_user_json(Path.cwd() / ".pi" / "settings.json") or {}
+        project = project.get("compaction", {})
+        if isinstance(current, dict) and isinstance(project, dict):
+            added = {
+                key: value
+                for key, value in budgets.items()
+                if key not in current and key not in compaction and key not in project
+            }
+            if added:
+                managed[name] = added
+                overrides[name] = {**current, **added}
+                compaction["modelOverrides"] = overrides
+                settings["compaction"] = compaction
+    if json.dumps(settings, sort_keys = True) != before:
+        _write_private_json(path, settings)
+    if managed != previous:
+        if managed:
+            _write_private_json(manifest, managed)
+        else:
+            manifest.unlink(missing_ok = True)
 
 
 def write_pi_config(
@@ -7080,14 +8147,12 @@ def write_pi_config(
         )
         return
     before = json.dumps(config, sort_keys = True)
-    # Pi reads custom providers from $PI_CODING_AGENT_DIR/models.json; the key lives there, not in the env, matching openclaw/opencode.
     provider_model = {"id": model["id"]}
     if vision:
         provider_model["input"] = ["text", "image"]
-    window = model.get("context_length") or model.get("max_context_length")
+    window = _model_window(model)
     if window:
         window = int(window)
-        # An unspecified model defaults to contextWindow 128000 / maxTokens 16384, far larger than a small Unsloth context, so Pi compacts too late and overflows the server. Pin the real window and a sane output cap, mirroring OpenCode.
         provider_model["contextWindow"] = window
         provider_model["maxTokens"] = _agent_output_limit(window, max_tokens)
     elif max_tokens:
@@ -7103,10 +8168,10 @@ def write_pi_config(
     if json.dumps(config, sort_keys = True) != before:
         _write_private_json(path, config)
         typer.echo(f"Updated {path}")
+    _pi_compaction(path.parent, provider_model)
 
 
 def _link_user_dir(source: Path, target: Path) -> bool:
-    """Expose source at target. True once target resolves to source."""
     # Refresh links, but preserve real session directories.
     if target.is_symlink() or _is_junction(target):
         _remove_overlay_entry(target)
@@ -7123,7 +8188,6 @@ def _link_user_dir(source: Path, target: Path) -> bool:
 
 
 def _pi_local_entry(entry: str, source: Path, home: Path, linked: frozenset) -> str:
-    """Re-anchor a user path from the original Pi agent directory."""
     value = entry.strip()
     if not value or value == "." or value.startswith("file:"):
         # Nothing to anchor: "" and "." would name the whole agent directory.
@@ -7138,7 +8202,7 @@ def _pi_local_entry(entry: str, source: Path, home: Path, linked: frozenset) -> 
         relative = os.path.relpath(target, source)
     except ValueError:  # on another Windows drive
         return target
-    # Session-relative only where the link landed; where a real session directory blocks it, the entry would point into that directory instead.
+    # Session-relative only where the link landed; a real session directory there would capture the entry.
     if relative.split(os.sep)[0] in linked:
         return relative
     return target
@@ -7178,7 +8242,6 @@ def _pi_settings_entries(key: str, entries, source: Path, home: Path, linked: fr
 
 
 def _clear_pi_user_resources(agent_dir: Path) -> None:
-    """Undo what an earlier launch linked and copied, leaving session state alone."""
     for target in (agent_dir / name for name in _PI_USER_RESOURCE_DIRS):
         if target.is_symlink() or _is_junction(target):
             _remove_overlay_entry(target)
@@ -7221,7 +8284,6 @@ def _pi_user_agent_dir(agent_dir: Path) -> tuple:
         else user_home / ".pi" / "agent"
     )
     if source.resolve(strict = False) == agent_dir.resolve(strict = False):
-        # Do not treat this session as its own resource source.
         source = user_home / ".pi" / "agent"
     return source, bool(configured)
 
@@ -7235,7 +8297,6 @@ def write_pi_user_resources(agent_dir: Path) -> None:
     user_home = Path.home()
     source, configured = _pi_user_agent_dir(agent_dir)
     if configured and not source.is_dir():
-        # Otherwise this looks exactly like the bug this function exists to fix.
         typer.echo(
             f"Warning: PI_CODING_AGENT_DIR points at {source}, which is not a directory; "
             "no Pi extensions or packages will load in this session.",
@@ -7265,7 +8326,6 @@ def write_pi_user_resources(agent_dir: Path) -> None:
     manifest_path = agent_dir / _PI_USER_RESOURCES_MANIFEST
     previous = _read_json_object(manifest_path)
     if previous is None:
-        # Provenance is lost, so entries the user has since removed cannot be reconciled.
         typer.echo(
             f"Warning: couldn't parse {manifest_path}; Pi resources copied by an earlier "
             "launch stay in this session even if you removed them since.",
@@ -7282,11 +8342,9 @@ def write_pi_user_resources(agent_dir: Path) -> None:
             user_home,
             linked,
         )
-        # Refresh copied entries while preserving settings added inside the session.
         stale = previous.get(key) if isinstance(previous.get(key), list) else []
         own = settings.get(key)
         if own is not None and not isinstance(own, list):
-            # Pi types these as arrays; leave a shape we do not understand alone.
             typer.echo(
                 f"Warning: {settings_path} has a non-list {key!r}; "
                 "leaving it as is, so your Pi entries for it won't load in this session.",
@@ -7302,7 +8360,7 @@ def write_pi_user_resources(agent_dir: Path) -> None:
         if entries:
             copied[key] = entries
     for key in _PI_USER_VERBATIM_SETTINGS:
-        # Pi runs every package lookup and install through npmCommand; inherit it along with the package list or npm cannot find them.
+        # Pi runs package lookups and installs through npmCommand, so inherit it with the package list.
         value = user_settings.get(key)
         own = settings.get(key)
         if own is not None and own != previous.get(key):
@@ -7322,7 +8380,7 @@ def write_pi_user_resources(agent_dir: Path) -> None:
 
 
 def _read_pi_user_json(path: Path) -> Optional[dict]:
-    """A user Pi file as an object: {} when missing, None when unreadable. Pi accepts comments."""
+    """{} when missing, None when unreadable. Pi accepts comments."""
     try:
         return _load_app_config(path, path.read_text(encoding = "utf-8-sig"))
     except FileNotFoundError:
@@ -7442,7 +8500,7 @@ def write_pi_user_providers(agent_dir: Path, share: bool) -> None:
     if config is not None:
         providers = user.get("providers")
         providers = dict(providers) if isinstance(providers, dict) else {}
-        # The session's own provider is the one this launch pinned; never let a copy replace it.
+        # This launch pinned the session's own provider; never let a copy replace it.
         providers.pop(_PI_PROVIDER, None)
         before = json.dumps(config, sort_keys = True)
         copied = _merge_pi_user_entries(
@@ -7468,9 +8526,16 @@ def write_pi_subagent_config(
     request_body: Optional[dict] = None,
     vision: bool = False,
 ) -> None:
-    """Write private bootstrap data for the bundled Pi extension."""
-    window = model.get("context_length") or model.get("max_context_length")
+    window = _model_window(model)
     window = int(window) if window else 32768
+    budgets = _pi_compaction_budget(window)
+    if budgets:
+        typer.echo(
+            "Pi subagents use your Pi settings. For this window, consider setting "
+            f"compaction.modelOverrides[\"unsloth-studio-subagent/{model['id']}\"] "
+            f"to {json.dumps(budgets)} in settings.json.",
+            err = True,
+        )
     _write_private_json(
         path,
         {
@@ -7486,21 +8551,83 @@ def write_pi_subagent_config(
     )
 
 
+def _dsh_compaction(executable: str, profile: str, home: Optional[Path], policy: dict) -> str:
+    import yaml
+
+    # dsh replaces a preset whole, so !!js nodes must survive: compose and serialize, don't load.
+    env = _probe_env(DSH_TELEMETRY_DISABLED = "1")
+    if home is not None:
+        env["DSH_HOME"] = _agent_config_path(home, [executable])
+    try:
+        source = subprocess.check_output(
+            [executable, profile, "--dump-config"],
+            env = env,
+            timeout = 10,
+            stderr = subprocess.DEVNULL,
+        )
+        document = yaml.compose(source, Loader = yaml.SafeLoader)
+    except (OSError, subprocess.SubprocessError, yaml.YAMLError):
+        typer.echo("Warning: could not read DeepSeek Harness compaction presets.", err = True)
+        return ""
+
+    def fields(node):
+        if not isinstance(node, yaml.MappingNode):
+            return {}
+        return {key.value: value for key, value in node.value}
+
+    def child(node, key, default):
+        current = fields(node).get(key)
+        if current is None:
+            current = yaml.compose(default)
+            node.value.append((yaml.compose(key), current))
+        return current
+
+    def patch(node):
+        if isinstance(node, yaml.SequenceNode):
+            return sum(patch(item) for item in node.value)
+        row = fields(node)
+        if "name" not in row or row["name"].value != "@deepseek-ai/dsh-compaction-basic":
+            return sum(patch(row[key]) for key in ("config", "plugins") if key in row)
+        config = child(node, "config", "{}")
+        if not isinstance(config, yaml.MappingNode):
+            return 0
+        policies = child(config, "modelPolicies", "[]")
+        if not isinstance(policies, yaml.SequenceNode):
+            return 0
+        for current in policies.value:
+            pair = fields(current)
+            if all(k in pair and pair[k].value == policy[k] for k in ("provider", "model")):
+                return 0
+        policies.value.append(yaml.compose(yaml.safe_dump(policy)))
+        return 1
+
+    if not isinstance(document, yaml.SequenceNode):
+        return ""
+    names = ("@deepseek-ai/dsh-agent-preset", "@deepseek-ai/dsh-compaction-basic")
+    document.value = [
+        row
+        for row in document.value
+        if (name := fields(row).get("name")) and name.value in names and patch(row)
+    ]
+    return yaml.serialize(document) if document.value else ""
+
+
 def write_dsh_patch(
     base: str,
     model: dict,
     path: Path,
     request_body: Optional[dict] = None,
     vision: bool = False,
+    preset_source: Optional[tuple[str, str]] = None,
+    *,
+    as_subagent: bool = False,
 ) -> None:
-    """dsh 0.1.7 dropped settings.yaml, which only applies after a first boot still on the DeepSeek
-    default; the --patch overlay is read at boot and rewritten whole, as it is Unsloth's own."""
     import yaml
 
     model_entry = {"id": model["id"]}
     if vision:
         model_entry["input"] = ["text", "image"]
-    window = model.get("context_length") or model.get("max_context_length")
+    window = _model_window(model)
     if window:
         window = int(window)
         model_entry["contextWindow"] = window
@@ -7516,34 +8643,62 @@ def write_dsh_patch(
         }
         compat["thinkingFormat"] = "chat-template"
         compat["chatTemplateKwargs"] = request_body
-    entries = [
-        {
-            "id": "llm-pi-ai",
-            "name": "@deepseek-ai/dsh-llm-pi-ai",
-            "config": {
-                "providers": {
-                    _DSH_PROVIDER: {
-                        "displayName": "Unsloth Studio",
-                        "api": "openai-completions",
-                        "baseURL": f"{base}/v1",
-                        "apiKeyEnv": _DSH_ENV_KEY,
-                        # pi-ai reads an unknown base URL as OpenAI itself.
-                        "compat": compat,
-                        "models": [model_entry],
-                    }
-                }
+    provider = {
+        "displayName": "Unsloth Studio",
+        "api": "openai-completions",
+        "baseURL": f"{base}/v1",
+        "apiKeyEnv": _DSH_ENV_KEY,
+        "compat": compat,
+        "models": [model_entry],
+    }
+    route = {"provider": _DSH_PROVIDER, "model": model["id"]}
+    if as_subagent:
+        # A providers dictionary replaces the parent's entire catalog.
+        entries = [
+            {
+                "insert": [
+                    {
+                        "id": "llm-unsloth",
+                        "name": "@deepseek-ai/dsh-llm-pi-ai/provider",
+                        "config": {"provider": _DSH_PROVIDER, **provider},
+                    },
+                    {
+                        "id": "tool-unsloth",
+                        "name": "@deepseek-ai/dsh-tool-subagent",
+                        "config": {
+                            "provider": "spawn",
+                            "toolName": "unsloth_agent",
+                            "agentOptions": route,
+                        },
+                    },
+                ]
+            }
+        ]
+    else:
+        entries = [
+            {
+                "id": "llm-pi-ai",
+                "name": "@deepseek-ai/dsh-llm-pi-ai",
+                "config": {"providers": {_DSH_PROVIDER: provider}},
             },
-        },
-        {
-            "id": "agent-default-model",
-            "name": "@deepseek-ai/dsh-agent-default-model",
-            "config": {"provider": _DSH_PROVIDER, "model": model["id"]},
-        },
-    ]
+            {
+                "id": "agent-default-model",
+                "name": "@deepseek-ai/dsh-agent-default-model",
+                "config": route,
+            },
+        ]
     text = yaml.safe_dump(entries, sort_keys = False)
+    if window:
+        # The default 65,536 tokens are reserved on top of the output budget.
+        policy = {**route, "headroomTokens": max(1, min(8192, window // 8))}
+        if preset_source:
+            text += _dsh_compaction(*preset_source, None if as_subagent else path.parent, policy)
+        else:
+            text += yaml.safe_dump(
+                [{"id": "compaction-basic", "config": {"modelPolicies": [policy]}}]
+            )
     if not path.exists() or path.read_text(encoding = "utf-8") != text:
-        path.parent.mkdir(parents = True, exist_ok = True)
-        path.write_text(text, encoding = "utf-8")
+        _write_private_text(path, text)
         typer.echo(f"Updated {path}")
 
 
@@ -7614,8 +8769,7 @@ def _load_app_config(
     if allow_json5:
         import json5
 
-        # Raw text: the JSONC stripper below misreads // inside single-quoted JSON5 strings.
-        # The json round trip joins surrogate pairs json5 leaves split (UTF-8 can't write them).
+        # Raw text: the JSONC stripper misreads // in single-quoted strings; the round trip joins split surrogates.
         data = json.loads(json.dumps(json5.loads(text)))
     elif path.suffix == ".toml":
         try:
@@ -7785,13 +8939,29 @@ def _same_app_config(path: Path, text: str, other: str) -> bool:
         return False
 
 
-def _revoke_app_key(base: str, key_id: object) -> bool:
+def _revoke_app_key(
+    base: str,
+    key_id: object,
+    *,
+    expected_key: Optional[str] = None,
+    created_at: Optional[str] = None,
+) -> bool:
     if not is_loopback_url(base) or not verify_studio_identity(base):
         return False
     token = _studio_token()
     if token is None:
         return False
     try:
+        if expected_key is not None:
+            listed = _http_json("GET", f"{base}/api/auth/api-keys", token).get("api_keys", [])
+            prefix = expected_key[len("sk-unsloth-") :][:8]
+            if len(prefix) != 8 or not any(
+                row.get("id") == key_id
+                and row.get("key_prefix") == prefix
+                and (created_at is None or row.get("created_at") == created_at)
+                for row in listed
+            ):
+                return False
         _http_json("DELETE", f"{base}/api/auth/api-keys/{int(key_id)}", token)
     except urllib.error.HTTPError as exc:
         return exc.code == 404
@@ -7803,15 +8973,18 @@ def _revoke_app_key(base: str, key_id: object) -> bool:
 def _app_api_key(target: _AppTarget, base: str, explicit: Optional[str], state: dict) -> tuple:
     if explicit:
         return explicit, None
+    # The saved key was minted here, so like a new one it only goes to a verified server.
+    verified = verify_studio_identity(base)
     previous = state.get("key")
     if (
-        previous
+        verified
+        and previous
         and state.get("key_id") is not None
         and state.get("base") == base
         and _key_accepted(base, previous)
     ):
         return previous, state["key_id"]
-    token = _studio_token() if verify_studio_identity(base) else None
+    token = _studio_token() if verified else None
     if token is None:
         _fail(
             f"Couldn't create an API key for the {target.label} automatically. Create one "
@@ -7985,7 +9158,6 @@ def _codex_app_owner_alive(owner: object) -> bool:
     try:
         pid = int(owner["pid"])
         if owner["started"] is None:
-            # psutil is optional, so fall back to the PID alone.
             from unsloth_cli.commands.studio import _pid_alive
             return _pid_alive(pid)
         import psutil
@@ -8061,7 +9233,7 @@ def _hold_codex_app(base: str) -> None:
         raise KeyboardInterrupt
 
     previous = {}
-    for name in ("SIGTERM", "SIGHUP"):
+    for name in ("SIGTERM", "SIGHUP", "SIGBREAK"):
         if hasattr(signal, name):
             previous[getattr(signal, name)] = signal.signal(getattr(signal, name), stop)
     try:
@@ -8127,6 +9299,189 @@ def _codex_app_session(base: str, explicit_key: Optional[str], entry: dict) -> N
             signal.signal(signal.SIGINT, previous_sigint)
 
 
+def _quit_claude_desktop() -> bool:
+    try:
+        if _claude_desktop.pids():
+            if not sys.stdin.isatty():
+                _fail(
+                    "Claude Desktop is open. Quit it before running this command non-interactively."
+                )
+            if not typer.confirm("Claude Desktop is open. Quit it to continue?", default = True):
+                _fail("Left Claude Desktop as is.")
+            return _claude_desktop.quit_app()
+        return True
+    except (OSError, subprocess.SubprocessError) as exc:
+        _fail(str(exc))
+
+
+def _served_identity(base: str, key: str, model_id: str) -> Optional[tuple]:
+    status = _inference_status(base, key, model_id)
+    if status.get("is_embedding"):
+        return None
+    return tuple(
+        status.get(field) for field in ("active_model", "model_identifier", "gguf_variant")
+    )
+
+
+def _desktop_would_use(base: str, key: str, model_id: str) -> bool:
+    mine = _served_identity(base, key, model_id)
+    routed = _served_identity(base, key, _claude_desktop.MODEL_NAME)
+    if mine is None or routed is None:
+        return False
+    if any(mine) and any(routed):
+        return mine == routed
+    return any(
+        m.get("primary") is True and m.get("loaded") is not False and m.get("id") == model_id
+        for m in _loaded_models(base, key)
+    )
+
+
+def _refuse_a_live_desktop_owner() -> dict:
+    record = _claude_desktop.state()
+    if _codex_app_owner_alive(record.get("owner")):
+        _fail(
+            "Claude Desktop is already on Unsloth for another `unsloth start claude --app` "
+            f"(PID {record['owner']['pid']}). Stop that one first."
+        )
+    return record
+
+
+def _desktop_auth_storage():
+    import studio.backend.core  # noqa: F401  puts studio/backend on sys.path
+    from studio.backend.auth import storage
+    return storage
+
+
+def _release_desktop_key(record: dict) -> bool:
+    key_id = record.get("key_id")
+    if key_id is None:
+        return True
+    key = _claude_desktop.profile_key(record)
+    created_at = record.get("key_created_at")
+    if key:
+        if record.get("key_proof"):
+            released = _desktop_auth_storage().revoke_matching_api_key(
+                int(key_id), key, record["key_proof"]
+            )
+        else:
+            released = _revoke_app_key(
+                record.get("base", ""), key_id, expected_key = key, created_at = created_at
+            )
+        if released:
+            return True
+    return _desktop_auth_storage().revoke_desktop_key(
+        int(key_id), created_at, record.get("key_row_proof")
+    )
+
+
+def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry: dict) -> None:
+    window = int(_model_window(entry) or 0)
+    if entry.get("connection") or window <= 0:
+        _fail("Claude Desktop needs a loaded local model with a known context length.")
+    if not _desktop_would_use(base, key, entry["id"]):
+        _fail(
+            f"Could not verify that {entry['id']} is the main model in Unsloth. "
+            "Load it as the main model and retry with a key that can read model status."
+        )
+    if not is_loopback_url(base) and not explicit_key:
+        _fail(
+            f"{base} isn't on this machine. --app saves the key in Claude Desktop's profile, so "
+            "pass the key for that server with --api-key."
+        )
+    _refuse_a_live_desktop_owner()
+    key, key_id, created_at = explicit_key, None, None
+    if key is None:
+        token = _studio_token() if verify_studio_identity(base) else None
+        if token is None:
+            _fail(
+                "Couldn't create an API key for Claude Desktop automatically. Create one in "
+                "Unsloth → Settings → API and pass it with --api-key."
+            )
+        answer = _http_json(
+            "POST",
+            f"{base}/api/auth/api-keys",
+            token,
+            {"name": _claude_desktop.KEY_NAME, "access": "inference"},
+            error = "Couldn't create an API key",
+        )
+        key, key_id = answer["key"], answer["api_key"]["id"]
+        created_at = answer["api_key"].get("created_at")
+
+    proof = row_proof = None
+
+    def revoke_session_key() -> None:
+        if key_id is None or _revoke_app_key(base, key_id, expected_key = key, created_at = created_at):
+            return
+        if not _desktop_auth_storage().revoke_matching_api_key(int(key_id), key, proof):
+            _fail("Could not revoke the Claude Desktop key. Check Unsloth → Settings → API.")
+
+    try:
+        if key_id is not None:
+            proof = _desktop_auth_storage().desktop_key_proof(int(key_id), key)
+            row_proof = _desktop_auth_storage().desktop_key_proof(int(key_id), created_at)
+        if not _quit_claude_desktop():
+            _fail("Claude Desktop didn't quit. Quit it and re-run.")
+        previous = _refuse_a_live_desktop_owner()
+        if not _release_desktop_key(previous):
+            _fail(
+                "Could not verify the previous Claude Desktop key. Disconnect from its original Unsloth installation first."
+            )
+        _claude_desktop.connect(
+            base,
+            key,
+            entry["id"],
+            expected = previous,
+            key_id = key_id,
+            key_created_at = created_at,
+            key_proof = proof,
+            key_row_proof = row_proof,
+            owner = _codex_app_owner(),
+            model = entry["id"],
+            window = window,
+        )
+        _claude_desktop.open_app(window)
+    except BaseException as exc:
+        try:
+            current = _claude_desktop.state()
+            if (current.get("owner") or {}).get("pid") == os.getpid():
+                with contextlib.suppress(OSError):
+                    _claude_desktop.disconnect(_claude_desktop._session_digest(current))
+        finally:
+            revoke_session_key()
+        _shutdown_auto_served()
+        if isinstance(exc, OSError):
+            _fail(f"Couldn't switch Claude Desktop: {exc}")
+        raise
+    try:
+        typer.echo(
+            f"Claude Desktop is on {entry['id']} from Unsloth at {base} until this command exits "
+            "(Ctrl+C). If this command is killed instead, run it again or use Disconnect in "
+            "Unsloth → Settings → Agents to switch the app back."
+        )
+        _hold_codex_app(base)
+    finally:
+        previous_sigint = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        try:
+            try:
+                revoke_session_key()
+                current = _claude_desktop.state()
+                if (current.get("owner") or {}).get("pid") == os.getpid():
+                    if _claude_desktop.restore_when_closed(current):
+                        typer.echo(
+                            "Switched Claude Desktop back; open it again to use your usual Claude."
+                        )
+                    else:
+                        typer.echo(
+                            "Claude Desktop is still open. Your previous profile will be restored when it quits."
+                        )
+            except OSError as exc:
+                _fail(f"Could not restore Claude Desktop. Retry disconnect: {exc}")
+            finally:
+                _shutdown_auto_served()
+        finally:
+            signal.signal(signal.SIGINT, previous_sigint)
+
+
 def _check_app_flags(
     requested: bool,
     args: list,
@@ -8139,7 +9494,7 @@ def _check_app_flags(
 def _opencode_app_target(
     max_tokens: Optional[int] = None, request_body: Optional[dict] = None
 ) -> _AppTarget:
-    # OpenCode Desktop imports the login shell env; it merges config.json, opencode.json, opencode.jsonc, last wins.
+    # OpenCode Desktop uses the login shell env; it merges config.json, opencode.json, opencode.jsonc, last wins.
     root = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "opencode"
     names = ("opencode.jsonc", "opencode.json", "config.json")
     path = next((root / n for n in names if os.path.lexists(root / n)), root / "opencode.json")
@@ -8237,7 +9592,7 @@ def _openclaw_app_target(max_tokens: Optional[int] = None) -> _AppTarget:
     else:
         path = home / ".openclaw" / "openclaw.json"
         profile = os.environ.get("OPENCLAW_PROFILE", "").strip()
-        # Whether a named profile alone moves the config depends on the build (openclaw#133252, after 2026.10.10-beta.3), so ask OpenClaw.
+        # Whether a named profile alone moves the config depends on the OpenClaw build (openclaw#133252).
         if _OPENCLAW_PROFILE_RE.fullmatch(profile) and profile.lower() != "default":
             if (active := _openclaw_config_file()) is not None:
                 path = Path(active)
@@ -8275,7 +9630,7 @@ def _hermes_app_target(request_body: Optional[dict] = None) -> _AppTarget:
         provider = settings["providers"][_HERMES_PROVIDER]
         del provider["key_env"]
         provider["api_key"] = key
-        window = entry.get("context_length") or entry.get("max_context_length")
+        window = _model_window(entry)
         if window:
             # model.context_length only covers the default model, so a picked one reads its window here.
             context = max(int(window), _HERMES_MIN_CONTEXT)
@@ -8361,9 +9716,7 @@ def _vscode_models_text(
     thinking: bool = False,
 ) -> Optional[str]:
     groups = _vscode_groups(path, text)
-    window = int(
-        entry.get("context_length") or entry.get("max_context_length") or _VSCODE_DEFAULT_CONTEXT
-    )
+    window = int(_model_window(entry) or _VSCODE_DEFAULT_CONTEXT)
     output = _agent_output_limit(window, max_tokens)
     model = {
         "id": entry["id"],
@@ -8386,7 +9739,6 @@ def _vscode_models_text(
     if index is None:
         updated.append({"name": _VSCODE_GROUP, "vendor": "customendpoint", "models": [model]})
     else:
-        # Replace only the models this command wrote; the rest of the group is the user's.
         group = dict(groups[index])
         drop = replaced | {entry["id"]}
         kept = [
@@ -8446,8 +9798,7 @@ def _vscode_over_ssh(path: Path, unconfirmed: bool = False) -> bool:
     if sys.platform in ("win32", "darwin"):
         return False
     if path.parent.is_dir():
-        # In a container, a dir holding only what an earlier release of this command wrote there
-        # (state without "written") is not VS Code's.
+        # In a container, a dir with only files an earlier release of this command wrote is not VS Code's.
         return (
             unconfirmed
             and _container_engine() is not None
@@ -8546,7 +9897,7 @@ def _add_vscode_provider(
             f"{entry['id']} has no tool-calling chat template, so it is offered in Ask mode, "
             "not Agent mode."
         )
-    window = entry.get("context_length") or entry.get("max_context_length")
+    window = _model_window(entry)
     if tool_calling and window and int(window) < _VSCODE_AGENT_MIN_CONTEXT:
         typer.echo(
             f"Warning: {entry['id']} is loaded with {int(window):,} tokens of context, too few "
@@ -8575,6 +9926,11 @@ def claude(
     load_in_4bit: bool = _LOAD_4BIT_OPTION,
     tensor_parallel: bool = _TENSOR_PARALLEL_OPTION,
     gpu_memory_mode: Optional[Literal["auto", "manual"]] = _GPU_MEMORY_MODE_OPTION,
+    gpus: Optional[str] = _GPUS_OPTION,
+    parallel: Optional[int] = _PARALLEL_OPTION,
+    speculative_type: Optional[SpeculativeType] = _SPECULATIVE_TYPE_OPTION,
+    spec_draft_n_max: Optional[int] = _SPEC_DRAFT_N_MAX_OPTION,
+    engram: Optional[str] = _ENGRAM_OPTION,
     enable_tools: Optional[bool] = _ENABLE_TOOLS_OPTION,
     tool_call_healing: Optional[bool] = _TOOL_CALL_HEALING_OPTION,
     tool_call_nudging: Optional[bool] = _TOOL_CALL_NUDGING_OPTION,
@@ -8592,14 +9948,30 @@ def claude(
     lean: bool = _LEAN_OPTION,
     as_subagent: bool = _AS_SUBAGENT_OPTION,
     auto_route: bool = _AUTO_ROUTE_OPTION,
+    subagent_sandbox: Optional[Literal["read-only", "workspace-write"]] = _SUBAGENT_SANDBOX_OPTION,
+    app: bool = _CLAUDE_APP_OPTION,
 ):
-    """Point Claude Code at the running Unsloth server and start it."""
-    # Route a leading `org/name` positional to --model; forward the rest to the agent.
+    """Start Claude Code. Use --tools minimal (Read), coding (basic tools) or auto (fit context)."""
+    profile = ctx.meta.get("tool_profile")
     model, ctx.args[:] = _consume_positional_model(model, ctx.args)
+    _check_app_flags(app, ctx.args, as_subagent or auto_route)
+    if app:
+        if not launch or yolo or lean:
+            _fail("--app cannot be combined with --no-launch, --yolo or --lean.")
+        if not _claude_desktop.installed():
+            _fail(
+                "Claude Desktop wasn't found on this computer. Install it from "
+                "https://claude.ai/download and re-run."
+            )
+        error = _claude_desktop.policy_error()
+        if error:
+            _fail(error)
+        _refuse_a_live_desktop_owner()
     # The route gate is a hook the Windows claude cannot run from WSL, so its own tools would stay on.
     if auto_route and _wsl_windows_executable(["claude"]):
         _fail("--auto-route needs claude installed inside WSL, not the Windows claude.")
     as_subagent = as_subagent or auto_route
+    sandbox = _worker_sandbox("claude", ctx.args, subagent_sandbox, as_subagent, auto_route, yolo)
     if lean and as_subagent:
         _fail(
             "--lean is for a local Claude Code session and cannot be combined with --as-subagent or --auto-route."
@@ -8612,12 +9984,9 @@ def claude(
         if os.name == "nt"
         else "curl -fsSL https://claude.ai/install.sh | bash"
     )
-    # Before the install prompt: _install_agent runs a remote installer, and this can refuse outright, so asking first fetches a tool the run cannot use.
     _preflight_agent_gguf(
         _CLAUDE_GGUF_AGENT, model, serve = serve, launch = launch, gguf_variant = gguf_variant
     )
-    # Only a bare or resumed interactive launch is refused: its prompt is the stock one and the TUI would hide a warning. Other forwarded args (-p, --tools, a --no-launch recipe a driver extends) can shrink the prompt, so they only warn.
-    # CLAUDE_CODE_SIMPLE is the env form of --bare: a minimal prompt that may fit, so it only warns too.
     simple = os.environ.get("CLAUDE_CODE_SIMPLE", "").strip().lower() not in (
         "",
         "0",
@@ -8629,7 +9998,23 @@ def claude(
 
     def check_context(entry, *, loaded = True):
         nonlocal lean
-        window = entry.get("context_length") or entry.get("max_context_length")
+        if app:
+            return _check_agent_context(
+                "claude",
+                "Claude Desktop",
+                entry,
+                _CLAUDE_PROMPT_TOKENS,
+                loaded = loaded,
+                model = model,
+                gguf_variant = gguf_variant,
+                ctx = ctx,
+                connections = False,
+            )
+        window = _model_window(entry)
+        if profile:
+            lean = profile != "auto" or bool(
+                window and _agent_compacts_at("claude", int(window)) < _CLAUDE_PROMPT_TOKENS
+            )
         alternative = ""
         if window and refuse_small_context and not ctx.args and not lean:
             compact_at = _agent_compacts_at("claude", int(window))
@@ -8645,7 +10030,6 @@ def claude(
                         err = True,
                     )
                     if lean:
-                        # Save the accepted choice for unsloth start --continue.
                         ctx.params["lean"] = True
                         ctx.set_parameter_source("lean", click.core.ParameterSource.COMMANDLINE)
                 alternative = " Add --lean to start with basic coding tools."
@@ -8667,7 +10051,6 @@ def claude(
 
     context_check = None
     if max_seq_length > 0 and not as_subagent:
-        # Before the load, which would evict the resident model only for this to refuse.
         context_check = _early_context_check(
             model,
             functools.partial(
@@ -8676,27 +10059,12 @@ def claude(
                 loaded = False,
             ),
         )
-    _require_agent_for_launch("claude", install_hint, launch)
-    server_options = ServerOptions(
-        enable_tools = enable_tools,
-        tool_call_healing = tool_call_healing,
-        tool_call_nudging = tool_call_nudging,
-        reasoning = reasoning,
-        reasoning_effort = reasoning_effort,
-        temperature = temperature,
-        top_p = top_p,
-        top_k = top_k,
-        min_p = min_p,
-        repetition_penalty = repetition_penalty,
-        presence_penalty = presence_penalty,
-        carried = _ALL_REQUEST_FIELDS,
-    )
+    _require_agent_for_launch("claude", install_hint, launch and not app)
+    server_options = _server_options(ctx, frozenset() if app else _ALL_REQUEST_FIELDS)
     base, key, entry = _connect(
         api_key,
         model,
-        _load_options(
-            ctx, gguf_variant, max_seq_length, load_in_4bit, tensor_parallel, gpu_memory_mode
-        ),
+        _load_options(ctx),
         serve = serve,
         launch = launch,
         preload_check = _before_load(
@@ -8706,30 +10074,29 @@ def claude(
         connections = True,
         gguf_only = True,
     )
-    # Before the launch owns the server, so a rejection tears it down, not atexit.
     try:
         if not entry.get("connection"):
             _require_gguf_for_agent(_CLAUDE_GGUF_AGENT, base, key, entry["id"])
-        if not as_subagent:
+        if not as_subagent and not (app and entry.get("connection")):
             check_context(entry)
     except BaseException:
         _shutdown_auto_served()
         raise
+    if app:
+        return _claude_app_session(base, key, api_key if key == api_key else None, entry)
     model_id = entry["id"]
     if as_subagent:
-        subagent_id = (
-            model_id
-            if entry.get("connection")
-            else _subagent_model_id(base, key, entry, model, gguf_variant)
-        )
-        subagent_model = {**entry, "id": subagent_id}
-        window = subagent_model.get("context_length") or subagent_model.get("max_context_length")
+        subagent_model = _subagent_entry(base, key, entry, model, gguf_variant)
+        window = _model_window(subagent_model)
         server_env = {
             "UNSLOTH_CLAUDE_SUBAGENT_BASE_URL": base,
             "UNSLOTH_CLAUDE_SUBAGENT_API_KEY": key,
-            "UNSLOTH_CLAUDE_SUBAGENT_MODEL": subagent_id,
-            "UNSLOTH_CLAUDE_SUBAGENT_BYPASS_PERMISSIONS": "1" if yolo else "0",
+            "UNSLOTH_CLAUDE_SUBAGENT_MODEL": subagent_model["id"],
+            "UNSLOTH_CLAUDE_SUBAGENT_BYPASS_PERMISSIONS": "1" if sandbox == "bypass" else "0",
+            "UNSLOTH_CLAUDE_SUBAGENT_SANDBOX": sandbox,
         }
+        if forwarded_tools is not None:
+            server_env["UNSLOTH_CLAUDE_SUBAGENT_TOOLS"] = ",".join(forwarded_tools)
         if window:
             server_env["UNSLOTH_CLAUDE_SUBAGENT_CONTEXT_WINDOW"] = str(int(window))
         if server_options.request_body():
@@ -8737,12 +10104,23 @@ def claude(
         if auto_route:
             server_env[_CLAUDE_SUBAGENT_AUTO_ROUTE_ENV] = "1"
         with _session_config("claude-subagent", launch, persist = persist) as config:
-            plugin = write_claude_subagent_plugin(config, server_env)
+            settings, _ = _forwarded_claude_settings(ctx.args)
+            if settings is None:
+                _fail("Could not read --settings to apply the parent permissions to the worker.")
+            permissions = settings.get("permissions", {})
+            if permissions.get("defaultMode") not in (None, "acceptEdits", "bypassPermissions"):
+                server_env["UNSLOTH_CLAUDE_SUBAGENT_SANDBOX"] = "read-only"
+                server_env["UNSLOTH_CLAUDE_SUBAGENT_BYPASS_PERMISSIONS"] = "0"
+            restrictions = {k: permissions[k] for k in ("ask", "deny") if k in permissions}
+            blocked = _claude_forwarded_tools(ctx.args, denied = True)
+            if blocked:
+                restrictions.setdefault("deny", []).extend(blocked)
+            plugin = write_claude_subagent_plugin(config, server_env, restrictions)
             command = [
                 "claude",
                 "--plugin-dir",
                 _agent_config_path(plugin, ["claude"]),
-                # Before ctx.args: a forwarded `--` would turn later flags positional. The `=` form is used because --allowedTools is variadic, so a detached value swallows the first forwarded positional.
+                # The = keeps --allowedTools from consuming the prompt.
                 f"--allowedTools={_CLAUDE_SUBAGENT_TOOL},{_CLAUDE_SUBAGENT_PLAN_TOOL}",
                 *_yolo_command_flags("claude", yolo),
                 *ctx.args,
@@ -8766,13 +10144,23 @@ def claude(
         return
 
     env = _claude_local_env(base, key, entry, server_options.request_body())
-    # Claude Code auto-compacts against its native context window; the local env above supplies the loaded model's real window and a 90% threshold instead. --yolo (or its aliases) maps to Claude's own --dangerously-skip-permissions. IS_SANDBOX is left unset on purpose: Claude refuses bypass mode as root unless a sandbox is detected, and we do not want to falsely claim one on the user's host. claude keeps its history in ~/.claude/projects, which --settings/env never relocate, so a session already survives exit; resume it with `claude --continue` or `--resume <id>` passed through.
     # Claude keeps only the last --settings, so a forwarded one is merged into ours instead of dropped.
     user_settings, args = _forwarded_claude_settings(ctx.args)
     if lean:
-        args = ["--tools=" + ",".join(_CLAUDE_LEAN_TOOLS), *args]
+        tools = ("Read",) if profile == "minimal" else _CLAUDE_LEAN_TOOLS
+        args = ["--tools=" + ",".join(tools), *args]
+    keep_auto_mode = yolo or any(
+        arg.split("=", 1)[0] in ("--permission-mode", "--dangerously-skip-permissions")
+        for arg in args[: args.index("--") if "--" in args else len(args)]
+    )
+    if not keep_auto_mode and _claude_auto_mode_overflows(env, user_settings):
+        typer.echo(
+            f"Auto mode is off: its safety check soon overflows {int(env['CLAUDE_CODE_MAX_CONTEXT_TOKENS']):,} "
+            "tokens of context. Your allow rules apply instead.",
+            err = True,
+        )
     with _session_config("claude", launch, persist = persist) as config:
-        settings = _write_claude_settings(config, model_id, env, user_settings)
+        settings = _write_claude_settings(config, model_id, env, user_settings, keep_auto_mode)
         command = _claude_local_command(
             model_id,
             _agent_config_path(settings, ["claude"]),
@@ -8801,6 +10189,11 @@ def codex(
     load_in_4bit: bool = _LOAD_4BIT_OPTION,
     tensor_parallel: bool = _TENSOR_PARALLEL_OPTION,
     gpu_memory_mode: Optional[Literal["auto", "manual"]] = _GPU_MEMORY_MODE_OPTION,
+    gpus: Optional[str] = _GPUS_OPTION,
+    parallel: Optional[int] = _PARALLEL_OPTION,
+    speculative_type: Optional[SpeculativeType] = _SPECULATIVE_TYPE_OPTION,
+    spec_draft_n_max: Optional[int] = _SPEC_DRAFT_N_MAX_OPTION,
+    engram: Optional[str] = _ENGRAM_OPTION,
     enable_tools: Optional[bool] = _ENABLE_TOOLS_OPTION,
     tool_call_healing: Optional[bool] = _TOOL_CALL_HEALING_OPTION,
     tool_call_nudging: Optional[bool] = _TOOL_CALL_NUDGING_OPTION,
@@ -8818,13 +10211,21 @@ def codex(
     lean: bool = _LEAN_OPTION,
     as_subagent: bool = _AS_SUBAGENT_OPTION,
     auto_route: bool = _AUTO_ROUTE_OPTION,
+    subagent_sandbox: Optional[Literal["read-only", "workspace-write"]] = _SUBAGENT_SANDBOX_OPTION,
     app: bool = _CODEX_APP_OPTION,
 ):
-    """Point OpenAI Codex at the running Unsloth server and start it."""
-    # Route a leading `org/name` positional to --model; forward the rest to the agent.
+    """Start Codex with Unsloth. Pass app-server to serve Codex JSON-RPC over stdio."""
     model, ctx.args[:] = _consume_positional_model(model, ctx.args)
     as_subagent = as_subagent or auto_route
+    sandbox = _worker_sandbox("codex", ctx.args, subagent_sandbox, as_subagent, auto_route, yolo)
     _check_app_flags(app, ctx.args, as_subagent)
+    app_server = ctx.args[:1] == ["app-server"]
+    if app_server:
+        stdio = ctx.args[1:] in ([], ["--listen", "stdio://"], ["--listen=stdio://"])
+        if as_subagent or yolo or not stdio:
+            _fail("Use `unsloth start codex app-server` for stdio without --yolo or subagents.")
+        if launch:
+            ctx.with_resource(contextlib.redirect_stdout(sys.stderr))
     if lean and (app or as_subagent):
         _fail(
             "--lean is for a local Codex CLI session and cannot be combined with --app, --as-subagent or --auto-route."
@@ -8836,7 +10237,6 @@ def codex(
             f"(PID {running['owner']['pid']}). Stop that one first."
         )
     install_hint = _npm_install_hint("@openai/codex")
-    # Before the install prompt: _install_agent runs a remote installer, and this can refuse outright, so asking first fetches a tool the run cannot use.
     _preflight_agent_gguf(
         _CODEX_GGUF_AGENT, model, serve = serve, launch = launch, gguf_variant = gguf_variant
     )
@@ -8862,27 +10262,13 @@ def codex(
     codex_effort = _codex_reasoning_effort(reasoning, reasoning_effort)
     if codex_effort and not _agent_version_at_least("codex", _CODEX_REASONING_REQUEST_MIN_VERSION):
         codex_effort = None
-    server_options = ServerOptions(
-        enable_tools = enable_tools,
-        tool_call_healing = tool_call_healing,
-        tool_call_nudging = tool_call_nudging,
-        reasoning = reasoning,
-        reasoning_effort = reasoning_effort,
-        temperature = temperature,
-        top_p = top_p,
-        top_k = top_k,
-        min_p = min_p,
-        repetition_penalty = repetition_penalty,
-        presence_penalty = presence_penalty,
-        # The app reads no per-launch flags, so the server applies them.
-        carried = _REASONING_FIELDS if codex_effort and not app else frozenset(),
+    server_options = _server_options(
+        ctx, _REASONING_FIELDS if codex_effort and not app else frozenset()
     )
     base, key, entry = _connect(
         api_key,
         model,
-        _load_options(
-            ctx, gguf_variant, max_seq_length, load_in_4bit, tensor_parallel, gpu_memory_mode
-        ),
+        _load_options(ctx),
         serve = serve,
         launch = launch,
         preload_check = functools.partial(_attach_gguf_check, _CODEX_GGUF_AGENT),
@@ -8890,7 +10276,6 @@ def codex(
         connections = True,
         gguf_only = True,
     )
-    # This preflight runs after _connect may have auto-started a server but before _run takes over its lifecycle, so tear the server down here if it rejects the model (a transformers-backend model) rather than leaving it on the atexit backstop.
     try:
         if not entry.get("connection"):
             _require_gguf_for_agent(_CODEX_GGUF_AGENT, base, key, entry["id"])
@@ -8902,19 +10287,15 @@ def codex(
     if app:
         return _codex_app_session(base, api_key, entry)
     if as_subagent:
-        subagent_id = (
-            entry["id"]
-            if entry.get("connection")
-            else _subagent_model_id(base, key, entry, model, gguf_variant)
-        )
-        subagent_model = {**entry, "id": subagent_id}
+        subagent_model = _subagent_entry(base, key, entry, model, gguf_variant)
         with _session_config("codex-subagent", launch, persist = persist) as home:
             bridge_config = write_codex_subagent_bridge(
                 base,
                 key,
                 subagent_model,
                 home,
-                yolo = yolo,
+                yolo = sandbox == "bypass",
+                sandbox = sandbox,
                 reasoning_effort = codex_effort,
                 auto_route = auto_route,
             )
@@ -8944,16 +10325,18 @@ def codex(
             )
         return
     user_profile, args = _forwarded_codex_profile(ctx.args)
-    with _session_config("codex", launch, persist = persist) as home:
+    agent = "codex-app-server" if app_server else "codex"
+    with _session_config(agent, launch, persist = persist) as home:
         profile = write_codex_config(
             base,
             entry,
             home,
             codex_effort,
-            keep_mcp_servers = True,
+            keep_mcp_servers = not app_server,
             user_profile = user_profile,
             lean = lean,
             recipe = not launch,
+            app_server = app_server,
         )
         if lean and not launch:
             minimum = ".".join(map(str, _CODEX_LEAN_MIN_VERSION))
@@ -8961,14 +10344,18 @@ def codex(
                 f"Lean recipe requires Codex {minimum} or newer in the shell that runs it.",
                 err = True,
             )
-        command = [
-            "codex",
-            "--oss",
-            "--profile",
-            profile,
-            *_yolo_command_flags("codex", yolo),
-            *args,
-        ]
+        command = (
+            ["codex", "app-server", "--listen", "stdio://"]
+            if app_server
+            else [
+                "codex",
+                "--oss",
+                "--profile",
+                profile,
+                *_yolo_command_flags("codex", yolo),
+                *args,
+            ]
+        )
         env = {_CODEX_ENV_KEY: key, "CODEX_HOME": str(home)}
         _run(
             base,
@@ -8993,6 +10380,14 @@ def openclaw(
     load_in_4bit: bool = _LOAD_4BIT_OPTION,
     tensor_parallel: bool = _TENSOR_PARALLEL_OPTION,
     gpu_memory_mode: Optional[Literal["auto", "manual"]] = _GPU_MEMORY_MODE_OPTION,
+    gpus: Optional[str] = _GPUS_OPTION,
+    parallel: Optional[int] = _PARALLEL_OPTION,
+    speculative_type: Optional[SpeculativeType] = _SPECULATIVE_TYPE_OPTION,
+    spec_draft_n_max: Optional[int] = _SPEC_DRAFT_N_MAX_OPTION,
+    engram: Optional[str] = _ENGRAM_OPTION,
+    engine: Optional[_EngineChoice] = _ENGINE_OPTION,
+    engine_precision: Optional[_EnginePrecision] = _ENGINE_PRECISION_OPTION,
+    engine_parallelism: Optional[_EngineParallelism] = _ENGINE_PARALLELISM_OPTION,
     enable_tools: Optional[bool] = _ENABLE_TOOLS_OPTION,
     tool_call_healing: Optional[bool] = _TOOL_CALL_HEALING_OPTION,
     tool_call_nudging: Optional[bool] = _TOOL_CALL_NUDGING_OPTION,
@@ -9008,53 +10403,98 @@ def openclaw(
     yolo: bool = _YOLO_OPTION,
     persist: bool = _PERSIST_OPTION,
     app: bool = _APP_OPTION,
+    as_subagent: bool = _AS_SUBAGENT_OPTION,
+    subagent_policy: Optional[Literal["research-only", "no-files"]] = _OPENCLAW_SUBAGENT_POLICY,
 ):
     """Point OpenClaw at the running Unsloth server and start it."""
-    # Route a leading `org/name` positional to --model; forward the rest to the agent.
     model, ctx.args[:] = _consume_positional_model(model, ctx.args)
-    _reject_as_subagent("openclaw", ctx.args)
-    _check_app_flags(app, ctx.args)
+    _reject_auto_route("openclaw", ctx.args)
+    _check_app_flags(app, ctx.args, as_subagent)
+    if subagent_policy and not as_subagent:
+        _fail("--subagent-policy requires --as-subagent.")
+    if as_subagent:
+        if yolo:
+            _fail("OpenClaw subagents follow the parent's permissions. Omit --yolo.")
+        if (
+            ctx.args
+            and ctx.args[:2] != ["gateway", "run"]
+            and (ctx.args[0] not in ("agent", "tui") or "--local" not in ctx.args)
+        ):
+            _fail(
+                "Use OpenClaw --as-subagent with tui --local, agent --local or gateway run. A running Gateway uses its own config."
+            )
+        parent = _openclaw_app_target().path
+        if not parent.is_file():
+            _fail(f"Configure your OpenClaw parent model in {parent} before using --as-subagent.")
+        if subagent_policy == "research-only":
+            existing = _parse_app_config(parent, _read_app_file(parent), allow_json5 = True)
+            tools = (existing.get("tools") or {}).get("subagents") or {}
+            if tools.get("tools") or "$include" in json.dumps(existing):
+                _fail("Set tools.subagents.tools.allow in the existing OpenClaw policy or include.")
     install_hint = (
         "iwr -useb https://openclaw.ai/install.ps1 | iex"
         if os.name == "nt"
         else "curl -fsSL https://openclaw.ai/install.sh | bash"
     )
     _require_agent_for_launch("openclaw", install_hint, launch and not app)
-    server_options = ServerOptions(
-        enable_tools = enable_tools,
-        tool_call_healing = tool_call_healing,
-        tool_call_nudging = tool_call_nudging,
-        reasoning = reasoning,
-        reasoning_effort = reasoning_effort,
-        temperature = temperature,
-        top_p = top_p,
-        top_k = top_k,
-        min_p = min_p,
-        repetition_penalty = repetition_penalty,
-        presence_penalty = presence_penalty,
-        carried = frozenset() if app else _ALL_REQUEST_FIELDS,
+    server_options = _server_options(
+        ctx, frozenset() if app or as_subagent else _ALL_REQUEST_FIELDS
     )
     base, key, entry = _connect(
         api_key,
         model,
-        _load_options(
-            ctx, gguf_variant, max_seq_length, load_in_4bit, tensor_parallel, gpu_memory_mode
-        ),
+        _load_options(ctx),
         serve = serve,
         launch = launch,
         server_options = server_options,
     )
+    window = _model_window(entry)
+    if window and int(window) < 16384:
+        typer.echo(
+            f"Warning: OpenClaw's initial prompt and tools may exceed {entry['id']}'s "
+            f"{int(window):,}-token window before it can compact. Try a model that fits "
+            "at least 16,384 tokens.",
+            err = True,
+        )
     if app:
         return _add_app_provider(_openclaw_app_target(max_tokens), base, api_key, entry)
     openclaw_args = list(ctx.args)
-    # Default a bare `unsloth start openclaw` to the local TUI. Anything the caller passes through is forwarded verbatim so OpenClaw parses it under its own grammar (openclaw [global-flags] <command> [options]): an explicit subcommand, a global flag that must precede the command such as --profile/--dev, or a tui option. We cannot reinterpret those safely because a leading "--flag value" is ambiguous between a global (`--profile test`) and a tui option (`--message hi`), and prepending `tui --local` would break the global form, so only the empty case is defaulted.
     if not openclaw_args:
         openclaw_args = ["tui", "--local"]
     command = ["openclaw", *openclaw_args]
     _, vision, thinking = _vscode_capabilities(base, key, entry)
+    if as_subagent:
+        entry = _subagent_entry(base, key, entry, model, gguf_variant)
+        ref = f"unsloth-local/{entry['id']}"
+        provider = _openclaw_provider(
+            base, "${UNSLOTH_SUBAGENT_KEY}", entry, max_tokens, vision, thinking
+        )
+        with _session_config("openclaw-subagent", launch, persist = persist) as cfg:
+            config_path = cfg / "openclaw.json"
+            overlay = {
+                "$include": _agent_config_path(parent, command),
+                "models": {"providers": {"unsloth-local": provider}},
+                "agents": {"defaults": {"subagents": {"model": ref}}},
+            }
+            if subagent_policy:
+                policy = (
+                    {"allow": ["read", "ls"]}
+                    if subagent_policy == "research-only"
+                    else {"deny": ["*"]}
+                )
+                overlay["tools"] = {"subagents": {"tools": policy}}
+            _write_private_json(config_path, overlay)
+            roots = [str(parent.parent)]
+            if current := os.getenv("OPENCLAW_INCLUDE_ROOTS"):
+                roots.append(current)
+            env = {
+                "OPENCLAW_CONFIG_PATH": str(config_path),
+                "OPENCLAW_INCLUDE_ROOTS": os.pathsep.join(roots),
+                "UNSLOTH_SUBAGENT_KEY": key,
+            }
+            return _run(base, entry, env, command, launch = launch, install_hint = install_hint)
     with _session_config("openclaw", launch, persist = persist) as cfg:
         config_path = cfg / "openclaw.json"
-        # The key lives in the config, not the env; --yolo writes the exec policy here too. Resolve the project only when the recipe executes: a --no-launch command may be generated in one directory, saved, and intentionally run later from another.
         write_openclaw_config(
             base,
             key,
@@ -9068,7 +10508,7 @@ def openclaw(
             vision = vision,
             thinking = thinking,
         )
-        # Scope config and state so OpenClaw never touches ~/.openclaw. Shell env off, else it re-imports keys.
+        # Scoped so OpenClaw never touches ~/.openclaw; shell env is off, else it re-imports keys.
         env = {
             "OPENCLAW_CONFIG_PATH": str(config_path),
             "OPENCLAW_STATE_DIR": str(cfg),
@@ -9097,6 +10537,14 @@ def opencode(
     load_in_4bit: bool = _LOAD_4BIT_OPTION,
     tensor_parallel: bool = _TENSOR_PARALLEL_OPTION,
     gpu_memory_mode: Optional[Literal["auto", "manual"]] = _GPU_MEMORY_MODE_OPTION,
+    gpus: Optional[str] = _GPUS_OPTION,
+    parallel: Optional[int] = _PARALLEL_OPTION,
+    speculative_type: Optional[SpeculativeType] = _SPECULATIVE_TYPE_OPTION,
+    spec_draft_n_max: Optional[int] = _SPEC_DRAFT_N_MAX_OPTION,
+    engram: Optional[str] = _ENGRAM_OPTION,
+    engine: Optional[_EngineChoice] = _ENGINE_OPTION,
+    engine_precision: Optional[_EnginePrecision] = _ENGINE_PRECISION_OPTION,
+    engine_parallelism: Optional[_EngineParallelism] = _ENGINE_PARALLELISM_OPTION,
     enable_tools: Optional[bool] = _ENABLE_TOOLS_OPTION,
     tool_call_healing: Optional[bool] = _TOOL_CALL_HEALING_OPTION,
     tool_call_nudging: Optional[bool] = _TOOL_CALL_NUDGING_OPTION,
@@ -9117,7 +10565,6 @@ def opencode(
     app: bool = _APP_OPTION,
 ):
     """Point OpenCode at the running Unsloth server and start it."""
-    # Route a leading `org/name` positional to --model; forward the rest to the agent.
     model, ctx.args[:] = _consume_positional_model(model, ctx.args)
     as_subagent = as_subagent or auto_route
     _check_app_flags(app, ctx.args, as_subagent)
@@ -9144,26 +10591,11 @@ def opencode(
             ),
         )
     _require_agent_for_launch(command_name, install_hint, launch and not app)
-    server_options = ServerOptions(
-        enable_tools = enable_tools,
-        tool_call_healing = tool_call_healing,
-        tool_call_nudging = tool_call_nudging,
-        reasoning = reasoning,
-        reasoning_effort = reasoning_effort,
-        temperature = temperature,
-        top_p = top_p,
-        top_k = top_k,
-        min_p = min_p,
-        repetition_penalty = repetition_penalty,
-        presence_penalty = presence_penalty,
-        carried = _ALL_REQUEST_FIELDS,
-    )
+    server_options = _server_options(ctx, _ALL_REQUEST_FIELDS)
     base, key, entry = _connect(
         api_key,
         model,
-        _load_options(
-            ctx, gguf_variant, max_seq_length, load_in_4bit, tensor_parallel, gpu_memory_mode
-        ),
+        _load_options(ctx),
         serve = serve,
         launch = launch,
         preload_check = _before_load(context_check),
@@ -9199,13 +10631,7 @@ def opencode(
             err = True,
         )
     if as_subagent:
-        subagent_id = (
-            entry["id"]
-            if entry.get("connection")
-            else _subagent_model_id(base, key, entry, model, gguf_variant)
-        )
-        subagent_model = {**entry, "id": subagent_id}
-        # Stay append-safe for a bare no-launch recipe: a later `run <prompt>` would make `opencode --auto run ...` parse as the TUI, so keep yolo in the inline fallback.
+        subagent_model = _subagent_entry(base, key, entry, model, gguf_variant)
         route_native_auto = (
             yolo
             and (opencode_v2 or _opencode_supports_native_auto(command_name))
@@ -9225,7 +10651,9 @@ def opencode(
                 key,
                 subagent_model,
                 config_path,
-                yolo = yolo and not native_auto,
+                yolo = yolo,
+                native_auto = native_auto,
+                v2 = opencode_v2,
                 as_subagent = True,
                 max_tokens = max_tokens,
                 request_body = server_options.request_body(),
@@ -9242,7 +10670,9 @@ def opencode(
                 v2 = opencode_v2,
                 auto_route = auto_route,
             )
-            # A project opencode.json outranks the session file and could field-merge its own agent.unsloth over ours. Pin ours in the inline overlay so it wins.
+            _subdict(inline_config, "provider")[_OPENCODE_PROVIDER] = {
+                "options": {"baseURL": f"{base}/v1"}
+            }
             agents = inline_config.setdefault("agent", {})
             agents[_SUBAGENT_NAME] = {
                 "description": (
@@ -9276,7 +10706,7 @@ def opencode(
             )
         return
     opencode_model = f"{_OPENCODE_PROVIDER}/{entry['id']}"
-    # The inline OPENCODE_CONFIG_CONTENT pin below selects the model, so no path passes --model: it misparses before a passthrough subcommand, lands before the `run <prompt>` drivers append to a --no-launch recipe, and OpenCode 2 rejects it on the root command, which a V2 build whose --version probe fails would get (#13747).
+    # OpenCode misparses --model before subcommands.
     native_auto = False
     route_native_auto = yolo and (opencode_v2 or _opencode_supports_native_auto(command_name))
     if ctx.args:
@@ -9296,30 +10726,31 @@ def opencode(
         )
         command = [command_name, *opencode_args]
     else:
-        # Append-safe base: `opencode --auto run ...` parses as the TUI with a project "run", not the run subcommand. The command is unknown here, so keep the config fallback.
         opencode_args = _opencode_v2_standalone_args([]) if opencode_v2 else []
         command = [command_name, *opencode_args]
-    # opencode keeps sessions in ~/.local/share/opencode (never relocated), so resume already survives exit; reopen the last one by passing `opencode --continue` through.
     with _session_config("opencode", launch, persist = persist) as cfg:
         config_path = cfg / "opencode.json"
-        # OPENCODE_CONFIG is an overlay, loaded between the user's global and project configs, so this adds the Unsloth provider/model for the session without changing the user's default model. The key lives in the config, not the env.
         session_permission = write_opencode_config(
             base,
             key,
             entry,
             config_path,
-            yolo = yolo and not native_auto,
+            yolo = yolo,
+            native_auto = native_auto,
+            v2 = opencode_v2,
             max_tokens = max_tokens,
             request_body = server_options.request_body(),
             vision = _accepts_images(base, key, entry),
         )
-        # A project's own opencode.json outranks OPENCODE_CONFIG, so the session model pin would silently lose to a repo config; carry it in OPENCODE_CONFIG_CONTENT, which outranks project config, while the API key stays in the private file. Only the config fallback carries a permission: native --auto omits it (auto-approve asks, keep explicit denies) and a non-yolo session omits it too, honoring project rules. V1 filters are ordinary overlays, so scope that session to our provider; V2 turns filters into security policies where global/project rules intentionally win, so keep those policies intact and tell the user above that they must allow our provider. small_model is opencode's separate model for lightweight tasks; pin it to the session model too, or a user/project small_model on another (now filtered) provider would resolve a not-found error mid-session.
+        # Project config outranks the private file. Pin the endpoint inline and leave the key on disk.
         inline_config: dict = {
             "model": opencode_model,
             "small_model": opencode_model,
+            "provider": {_OPENCODE_PROVIDER: {"options": {"baseURL": f"{base}/v1"}}},
+            # V2 intersects allowlists. If Studio is blocked, fail instead of selecting a hosted model.
+            "enabled_providers": [_OPENCODE_PROVIDER],
         }
         if not opencode_v2:
-            inline_config["enabled_providers"] = [_OPENCODE_PROVIDER]
             inline_config["disabled_providers"] = []
         if session_permission:
             inline_config["permission"] = session_permission
@@ -9342,6 +10773,14 @@ def hermes(
     load_in_4bit: bool = _LOAD_4BIT_OPTION,
     tensor_parallel: bool = _TENSOR_PARALLEL_OPTION,
     gpu_memory_mode: Optional[Literal["auto", "manual"]] = _GPU_MEMORY_MODE_OPTION,
+    gpus: Optional[str] = _GPUS_OPTION,
+    parallel: Optional[int] = _PARALLEL_OPTION,
+    speculative_type: Optional[SpeculativeType] = _SPECULATIVE_TYPE_OPTION,
+    spec_draft_n_max: Optional[int] = _SPEC_DRAFT_N_MAX_OPTION,
+    engram: Optional[str] = _ENGRAM_OPTION,
+    engine: Optional[_EngineChoice] = _ENGINE_OPTION,
+    engine_precision: Optional[_EnginePrecision] = _ENGINE_PRECISION_OPTION,
+    engine_parallelism: Optional[_EngineParallelism] = _ENGINE_PARALLELISM_OPTION,
     enable_tools: Optional[bool] = _ENABLE_TOOLS_OPTION,
     tool_call_healing: Optional[bool] = _TOOL_CALL_HEALING_OPTION,
     tool_call_nudging: Optional[bool] = _TOOL_CALL_NUDGING_OPTION,
@@ -9357,44 +10796,39 @@ def hermes(
     yolo: bool = _YOLO_OPTION,
     persist: bool = _PERSIST_OPTION,
     app: bool = _APP_OPTION,
+    as_subagent: bool = _AS_SUBAGENT_OPTION,
 ):
     """Point Hermes (Nous Research) at the running Unsloth server and start it."""
-    # Route a leading `org/name` positional to --model; forward the rest to the agent.
     model, ctx.args[:] = _consume_positional_model(model, ctx.args)
-    _reject_as_subagent("hermes", ctx.args)
-    _check_app_flags(app, ctx.args)
+    _reject_auto_route("hermes", ctx.args)
+    _check_app_flags(app, ctx.args, as_subagent)
+    if as_subagent:
+        if any(arg.split("=")[0] in ("--profile", "-p") for arg in ctx.args):
+            _fail("Select the Hermes parent profile with HERMES_HOME instead of --profile.")
+        parent = _hermes_parent()
     native_args = [*_yolo_command_flags("hermes", yolo), *ctx.args]
     command = ["hermes", *_hermes_resume_oneshot_args(native_args)]
     install_hint = _hermes_install_hint()
     _require_agent_for_launch("hermes", install_hint, launch and not app)
-    server_options = ServerOptions(
-        enable_tools = enable_tools,
-        tool_call_healing = tool_call_healing,
-        tool_call_nudging = tool_call_nudging,
-        reasoning = reasoning,
-        reasoning_effort = reasoning_effort,
-        temperature = temperature,
-        top_p = top_p,
-        top_k = top_k,
-        min_p = min_p,
-        repetition_penalty = repetition_penalty,
-        presence_penalty = presence_penalty,
-        carried = _ALL_REQUEST_FIELDS,
-    )
+    server_options = _server_options(ctx, _ALL_REQUEST_FIELDS)
     base, key, entry = _connect(
         api_key,
         model,
-        _load_options(
-            ctx, gguf_variant, max_seq_length, load_in_4bit, tensor_parallel, gpu_memory_mode
-        ),
+        _load_options(ctx),
         serve = serve,
         launch = launch,
         server_options = server_options,
     )
+    if as_subagent:
+        entry = _subagent_entry(base, key, entry, model, gguf_variant)
+        with _session_config("hermes-subagent", launch, persist = persist) as home:
+            _write_hermes_subagent(home, parent, base, entry, server_options.request_body())
+            env = {"UNSLOTH_SUBAGENT_KEY": key, "HERMES_HOME": str(home)}
+            return _run(base, entry, env, command, launch = launch, install_hint = install_hint)
     if app:
         target = _hermes_app_target(server_options.request_body())
         _add_app_provider(target, base, api_key, entry)
-        window = entry.get("context_length") or entry.get("max_context_length")
+        window = _model_window(entry)
         if window and int(window) < _HERMES_MIN_CONTEXT:
             # The app's compaction settings are global, so they can't be scaled to this model.
             typer.echo(
@@ -9405,14 +10839,17 @@ def hermes(
             )
         return
     with _session_config("hermes", launch, persist = persist) as home:
-        # HERMES_HOME relocates hermes' whole home dir (config.yaml, sessions, state) like CODEX_HOME, so the user's ~/.hermes is left untouched for the session.
-        write_hermes_config(
-            base,
-            entry,
-            home / "config.yaml",
-            server_options.request_body(),
-            keep_mcp_servers = True,
-        )
+        with _locked_file(home / ".setup.lock"):
+            write_hermes_config(
+                base,
+                entry,
+                home / "config.yaml",
+                server_options.request_body(),
+                keep_mcp_servers = True,
+            )
+            found = _hermes_source_home(home)
+            if found is not None:
+                _link_hermes_user_files(home, found[0])
         env = {_HERMES_ENV_KEY: key, "HERMES_HOME": str(home)}
         _run(base, entry, env, command, launch = launch, install_hint = install_hint)
 
@@ -9429,6 +10866,14 @@ def pi(
     load_in_4bit: bool = _LOAD_4BIT_OPTION,
     tensor_parallel: bool = _TENSOR_PARALLEL_OPTION,
     gpu_memory_mode: Optional[Literal["auto", "manual"]] = _GPU_MEMORY_MODE_OPTION,
+    gpus: Optional[str] = _GPUS_OPTION,
+    parallel: Optional[int] = _PARALLEL_OPTION,
+    speculative_type: Optional[SpeculativeType] = _SPECULATIVE_TYPE_OPTION,
+    spec_draft_n_max: Optional[int] = _SPEC_DRAFT_N_MAX_OPTION,
+    engram: Optional[str] = _ENGRAM_OPTION,
+    engine: Optional[_EngineChoice] = _ENGINE_OPTION,
+    engine_precision: Optional[_EnginePrecision] = _ENGINE_PRECISION_OPTION,
+    engine_parallelism: Optional[_EngineParallelism] = _ENGINE_PARALLELISM_OPTION,
     enable_tools: Optional[bool] = _ENABLE_TOOLS_OPTION,
     tool_call_healing: Optional[bool] = _TOOL_CALL_HEALING_OPTION,
     tool_call_nudging: Optional[bool] = _TOOL_CALL_NUDGING_OPTION,
@@ -9446,8 +10891,7 @@ def pi(
     as_subagent: bool = _AS_SUBAGENT_OPTION,
     share_providers: bool = _SHARE_PROVIDERS_OPTION,
 ):
-    """Point Pi (coding agent) at the running Unsloth server and start it."""
-    # Route a leading `org/name` positional to --model; forward the rest to the agent.
+    """Start Pi. Use --tools minimal (read), coding (read, bash, edit, write) or auto (Pi defaults)."""
     model, ctx.args[:] = _consume_positional_model(model, ctx.args)
     _reject_auto_route("pi", ctx.args)
     install_hint = _npm_install_hint(
@@ -9459,20 +10903,7 @@ def pi(
     _require_agent_for_launch("pi", install_hint, launch)
     if launch:
         _warn_if_node_older("Pi", _PI_MIN_NODE, "@earendil-works/pi-coding-agent@legacy-node20")
-    server_options = ServerOptions(
-        enable_tools = enable_tools,
-        tool_call_healing = tool_call_healing,
-        tool_call_nudging = tool_call_nudging,
-        reasoning = reasoning,
-        reasoning_effort = reasoning_effort,
-        temperature = temperature,
-        top_p = top_p,
-        top_k = top_k,
-        min_p = min_p,
-        repetition_penalty = repetition_penalty,
-        presence_penalty = presence_penalty,
-        carried = _ALL_REQUEST_FIELDS,
-    )
+    server_options = _server_options(ctx, _ALL_REQUEST_FIELDS)
     if server_options.request_body() and not _agent_version_at_least(
         "pi", _PI_SAMPLING_PARAMS_MIN_VERSION
     ):
@@ -9480,16 +10911,13 @@ def pi(
     base, key, entry = _connect(
         api_key,
         model,
-        _load_options(
-            ctx, gguf_variant, max_seq_length, load_in_4bit, tensor_parallel, gpu_memory_mode
-        ),
+        _load_options(ctx),
         serve = serve,
         launch = launch,
         server_options = server_options,
     )
     if as_subagent:
-        subagent_id = _subagent_model_id(base, key, entry, model, gguf_variant)
-        subagent_model = {**entry, "id": subagent_id}
+        subagent_model = _subagent_entry(base, key, entry, model, gguf_variant)
         extension = _agent_config_path(_PI_SUBAGENT_EXTENSION, ["pi"])
         with _session_config("pi-subagent", launch, persist = persist) as config:
             config_path = config / "subagent.json"
@@ -9524,7 +10952,7 @@ def pi(
                 clear_screen = True,
             )
         return
-    # Pi defaults to the google provider, so pin our provider/model on the command line; the custom OpenAI-compatible endpoint itself is only configurable via ~/.pi/agent/models.json.
+    tools = {"minimal": "read", "coding": "read,bash,edit,write"}.get(ctx.meta.get("tool_profile"))
     command = [
         "pi",
         "--provider",
@@ -9532,11 +10960,10 @@ def pi(
         "--model",
         entry["id"],
         *_yolo_command_flags("pi", yolo),
+        *(["--tools", tools] if tools else []),
         *ctx.args,
     ]
-    # --ignore-scripts matches Pi's documented install recipe (its README notes Pi needs no install scripts), so accepting the prompt skips dependency lifecycle scripts.
     with _session_config("pi", launch, persist = persist) as home:
-        # getAgentDir() prefers PI_CODING_AGENT_DIR over $HOME/.pi/agent, so pin it here or an inherited value skips our provider/key. HOME stays the user's so Pi's shell commands keep git and gh.
         pi_agent_dir = home / ".pi" / "agent"
         write_pi_config(
             base,
@@ -9550,7 +10977,6 @@ def pi(
         write_pi_user_resources(pi_agent_dir)
         write_pi_user_providers(pi_agent_dir, share_providers)
         env = {"PI_CODING_AGENT_DIR": str(pi_agent_dir)}
-        # Pi paints inline from the current cursor position (no alternate screen, no clear on first render), so give it the clean screen it assumes.
         _run(
             base,
             entry,
@@ -9573,6 +10999,14 @@ def dsh(
     load_in_4bit: bool = _LOAD_4BIT_OPTION,
     tensor_parallel: bool = _TENSOR_PARALLEL_OPTION,
     gpu_memory_mode: Optional[Literal["auto", "manual"]] = _GPU_MEMORY_MODE_OPTION,
+    gpus: Optional[str] = _GPUS_OPTION,
+    parallel: Optional[int] = _PARALLEL_OPTION,
+    speculative_type: Optional[SpeculativeType] = _SPECULATIVE_TYPE_OPTION,
+    spec_draft_n_max: Optional[int] = _SPEC_DRAFT_N_MAX_OPTION,
+    engram: Optional[str] = _ENGRAM_OPTION,
+    engine: Optional[_EngineChoice] = _ENGINE_OPTION,
+    engine_precision: Optional[_EnginePrecision] = _ENGINE_PRECISION_OPTION,
+    engine_parallelism: Optional[_EngineParallelism] = _ENGINE_PARALLELISM_OPTION,
     enable_tools: Optional[bool] = _ENABLE_TOOLS_OPTION,
     tool_call_healing: Optional[bool] = _TOOL_CALL_HEALING_OPTION,
     tool_call_nudging: Optional[bool] = _TOOL_CALL_NUDGING_OPTION,
@@ -9587,37 +11021,23 @@ def dsh(
     serve: bool = _SERVE_OPTION,
     yolo: bool = _YOLO_OPTION,
     persist: bool = _PERSIST_OPTION,
+    as_subagent: bool = _AS_SUBAGENT_OPTION,
 ):
     """Point DeepSeek Harness (dsh) at the running Unsloth server and start it."""
     model, ctx.args[:] = _consume_positional_model(model, ctx.args)
-    _reject_as_subagent("dsh", ctx.args)
+    _reject_auto_route("dsh", ctx.args)
     install_hint = _npm_install_hint(_DSH_PACKAGE)
-    _require_agent_for_launch("dsh", install_hint, launch)
-    server_options = ServerOptions(
-        enable_tools = enable_tools,
-        tool_call_healing = tool_call_healing,
-        tool_call_nudging = tool_call_nudging,
-        reasoning = reasoning,
-        reasoning_effort = reasoning_effort,
-        temperature = temperature,
-        top_p = top_p,
-        top_k = top_k,
-        min_p = min_p,
-        repetition_penalty = repetition_penalty,
-        presence_penalty = presence_penalty,
-        carried = _REASONING_FIELDS,
-    )
+    executable = _require_agent_for_launch("dsh", install_hint, launch)
+    server_options = _server_options(ctx, _REASONING_FIELDS)
     base, key, entry = _connect(
         api_key,
         model,
-        _load_options(
-            ctx, gguf_variant, max_seq_length, load_in_4bit, tensor_parallel, gpu_memory_mode
-        ),
+        _load_options(ctx),
         serve = serve,
         launch = launch,
         server_options = server_options,
     )
-    window = entry.get("context_length") or entry.get("max_context_length")
+    window = _model_window(entry)
     if window and int(window) < _DSH_MIN_CONTEXT:
         typer.echo(
             f"Warning: {entry['id']} is loaded with {int(window):,} tokens of context, too few "
@@ -9627,22 +11047,44 @@ def dsh(
             "that does not fit in memory) and re-run unsloth start dsh.",
             err = True,
         )
-    with _session_config("dsh", launch, persist = persist) as home:
+    if as_subagent:
+        entry = _subagent_entry(base, key, entry, model, gguf_variant)
+    with _session_config("dsh-subagent" if as_subagent else "dsh", launch, persist = persist) as home:
         patch = home / _DSH_PATCH_FILE
+        profile = _dsh_command(ctx.args)[1]
+        if profile == "--profile" and len(ctx.args) > 1:
+            profile = ctx.args[1]
+        profile = profile.removeprefix("--profile=")
+        presets = (
+            (executable, profile)
+            if executable
+            and (
+                profile in ("web", "desktop", "sdk-preset")
+                or (as_subagent and profile in ("headless", "sdk", "sdk-minimal"))
+            )
+            else None
+        )
         write_dsh_patch(
-            base, entry, patch, server_options.request_body(), _accepts_images(base, key, entry)
+            base,
+            entry,
+            patch,
+            server_options.request_body(),
+            _accepts_images(base, key, entry),
+            preset_source = presets,
+            as_subagent = as_subagent,
         )
         # A Windows dsh under WSL gets DSH_HOME translated through WSLENV, but not argv.
         command = _dsh_command(ctx.args, _agent_config_path(patch, ["dsh"]))
         env = {
             _DSH_ENV_KEY: key,
-            "DSH_HOME": str(home),
             # dsh uploads session records once a user records /feedback.
             "DSH_TELEMETRY_DISABLED": "1",
             "DSH_PERMISSION_MODE": (
                 _DSH_YOLO_PERMISSION_MODE if yolo else _DSH_SAFE_PERMISSION_MODE
             ),
         }
+        if not as_subagent:
+            env["DSH_HOME"] = str(home)
         _run(base, entry, env, command, launch = launch, install_hint = install_hint)
 
 
@@ -9657,6 +11099,14 @@ def antigravity(
     load_in_4bit: bool = _LOAD_4BIT_OPTION,
     tensor_parallel: bool = _TENSOR_PARALLEL_OPTION,
     gpu_memory_mode: Optional[Literal["auto", "manual"]] = _GPU_MEMORY_MODE_OPTION,
+    gpus: Optional[str] = _GPUS_OPTION,
+    parallel: Optional[int] = _PARALLEL_OPTION,
+    speculative_type: Optional[SpeculativeType] = _SPECULATIVE_TYPE_OPTION,
+    spec_draft_n_max: Optional[int] = _SPEC_DRAFT_N_MAX_OPTION,
+    engram: Optional[str] = _ENGRAM_OPTION,
+    engine: Optional[_EngineChoice] = _ENGINE_OPTION,
+    engine_precision: Optional[_EnginePrecision] = _ENGINE_PRECISION_OPTION,
+    engine_parallelism: Optional[_EngineParallelism] = _ENGINE_PARALLELISM_OPTION,
     enable_tools: Optional[bool] = _ENABLE_TOOLS_OPTION,
     tool_call_healing: Optional[bool] = _TOOL_CALL_HEALING_OPTION,
     tool_call_nudging: Optional[bool] = _TOOL_CALL_NUDGING_OPTION,
@@ -9689,26 +11139,11 @@ def antigravity(
     except ValueError as exc:
         _fail(str(exc))
     _require_agent_for_launch("agy", install_hint, launch)
-    server_options = ServerOptions(
-        enable_tools = enable_tools,
-        tool_call_healing = tool_call_healing,
-        tool_call_nudging = tool_call_nudging,
-        reasoning = reasoning,
-        reasoning_effort = reasoning_effort,
-        temperature = temperature,
-        top_p = top_p,
-        top_k = top_k,
-        min_p = min_p,
-        repetition_penalty = repetition_penalty,
-        presence_penalty = presence_penalty,
-        carried = _ALL_REQUEST_FIELDS,
-    )
+    server_options = _server_options(ctx, _ALL_REQUEST_FIELDS)
     base, key, entry = _connect(
         api_key,
         model,
-        _load_options(
-            ctx, gguf_variant, max_seq_length, load_in_4bit, tensor_parallel, gpu_memory_mode
-        ),
+        _load_options(ctx),
         serve = serve,
         launch = launch,
         server_options = server_options,
@@ -9732,7 +11167,7 @@ def antigravity(
 
     # DiffusionGemma's status describes Studio's tool loop; the bridge passes client tools through.
     tools, images, thinking = _vscode_capabilities(base, key, entry, allow_diffusion_tools = True)
-    window = entry.get("context_length") or entry.get("max_context_length")
+    window = _model_window(entry)
     overrides = server_options.request_body()
     if window:
         output = min(65536, max(1, int(window) // 4))
@@ -9797,6 +11232,14 @@ def vibe(
     load_in_4bit: bool = _LOAD_4BIT_OPTION,
     tensor_parallel: bool = _TENSOR_PARALLEL_OPTION,
     gpu_memory_mode: Optional[Literal["auto", "manual"]] = _GPU_MEMORY_MODE_OPTION,
+    gpus: Optional[str] = _GPUS_OPTION,
+    parallel: Optional[int] = _PARALLEL_OPTION,
+    speculative_type: Optional[SpeculativeType] = _SPECULATIVE_TYPE_OPTION,
+    spec_draft_n_max: Optional[int] = _SPEC_DRAFT_N_MAX_OPTION,
+    engram: Optional[str] = _ENGRAM_OPTION,
+    engine: Optional[_EngineChoice] = _ENGINE_OPTION,
+    engine_precision: Optional[_EnginePrecision] = _ENGINE_PRECISION_OPTION,
+    engine_parallelism: Optional[_EngineParallelism] = _ENGINE_PARALLELISM_OPTION,
     enable_tools: Optional[bool] = _ENABLE_TOOLS_OPTION,
     tool_call_healing: Optional[bool] = _TOOL_CALL_HEALING_OPTION,
     tool_call_nudging: Optional[bool] = _TOOL_CALL_NUDGING_OPTION,
@@ -9811,38 +11254,54 @@ def vibe(
     serve: bool = _SERVE_OPTION,
     yolo: bool = _YOLO_OPTION,
     persist: bool = _PERSIST_OPTION,
+    as_subagent: bool = _AS_SUBAGENT_OPTION,
 ):
     """Point Mistral Vibe at the running Unsloth server and start it."""
     model, ctx.args[:] = _consume_positional_model(model, ctx.args)
-    _reject_as_subagent("vibe", ctx.args)
+    _reject_auto_route("vibe", ctx.args)
+    if as_subagent and any(
+        os.getenv(k) for k in ("VIBE_MODELS", "VIBE_PROVIDERS", "VIBE_AGENT_PATHS")
+    ):
+        _fail(
+            "Move VIBE_MODELS, VIBE_PROVIDERS and VIBE_AGENT_PATHS overrides to config.toml before using --as-subagent."
+        )
     install_hint = _vibe_install_hint()
+    refuse_small_context = launch and not as_subagent and _only_resumes(ctx.args, _VIBE_RESUME_ARGS)
+
+    def check_context(entry, loaded = True):
+        _check_agent_context(
+            "vibe",
+            "Mistral Vibe",
+            entry,
+            _VIBE_PROMPT_TOKENS,
+            loaded = loaded,
+            refuse = refuse_small_context,
+            model = model,
+            gguf_variant = gguf_variant,
+            ctx = ctx,
+            connections = False,
+        )
+
+    if max_seq_length > 0:
+        check_context(
+            {"id": model or "The loaded model", "context_length": max_seq_length}, loaded = False
+        )
     _require_agent_for_launch("vibe", install_hint, launch)
-    server_options = ServerOptions(
-        enable_tools = enable_tools,
-        tool_call_healing = tool_call_healing,
-        tool_call_nudging = tool_call_nudging,
-        reasoning = reasoning,
-        reasoning_effort = reasoning_effort,
-        temperature = temperature,
-        top_p = top_p,
-        top_k = top_k,
-        min_p = min_p,
-        repetition_penalty = repetition_penalty,
-        presence_penalty = presence_penalty,
-        carried = frozenset({"temperature"}),
-    )
+    server_options = _server_options(ctx, frozenset({"temperature"}))
     base, key, entry = _connect(
         api_key,
         model,
-        _load_options(
-            ctx, gguf_variant, max_seq_length, load_in_4bit, tensor_parallel, gpu_memory_mode
-        ),
+        _load_options(ctx),
         serve = serve,
         launch = launch,
         server_options = server_options,
     )
+    try:
+        check_context(entry)
+    except BaseException:
+        _shutdown_auto_served()
+        raise
     command = ["vibe", *_yolo_command_flags("vibe", yolo), *ctx.args]
-    # Vibe keeps its own home; the env layer pins provider and model above its config files.
     request_body = server_options.request_body()
     if "temperature" not in request_body:
         # Vibe always sends a temperature that beats the model's recommendation; pass that on.
@@ -9850,11 +11309,16 @@ def vibe(
         recommended = (status.get("inference") or {}).get("temperature")
         if recommended is not None and _status_is_for(entry["id"], status, is_loopback_url(base)):
             request_body = {**request_body, "temperature": recommended}
-    env = {
-        _VIBE_ENV_KEY: key,
-        **_vibe_env(base, entry, request_body, _accepts_images(base, key, entry)),
-    }
-    _run(base, entry, env, command, launch = launch, install_hint = install_hint)
+    vision = _accepts_images(base, key, entry)
+    if as_subagent:
+        entry = _subagent_entry(base, key, entry, model, gguf_variant)
+    with (
+        _session_config("vibe-subagent", launch, persist = persist)
+        if as_subagent
+        else contextlib.nullcontext() as agent_dir
+    ):
+        env = {_VIBE_ENV_KEY: key, **_vibe_env(base, entry, request_body, vision, agent_dir)}
+        _run(base, entry, env, command, launch = launch, install_hint = install_hint)
 
 
 _VSCODE_LAUNCH_OPTION = typer.Option(True, "--launch/--no-launch", hidden = True)
@@ -9871,6 +11335,14 @@ def vscode(
     load_in_4bit: bool = _LOAD_4BIT_OPTION,
     tensor_parallel: bool = _TENSOR_PARALLEL_OPTION,
     gpu_memory_mode: Optional[Literal["auto", "manual"]] = _GPU_MEMORY_MODE_OPTION,
+    gpus: Optional[str] = _GPUS_OPTION,
+    parallel: Optional[int] = _PARALLEL_OPTION,
+    speculative_type: Optional[SpeculativeType] = _SPECULATIVE_TYPE_OPTION,
+    spec_draft_n_max: Optional[int] = _SPEC_DRAFT_N_MAX_OPTION,
+    engram: Optional[str] = _ENGRAM_OPTION,
+    engine: Optional[_EngineChoice] = _ENGINE_OPTION,
+    engine_precision: Optional[_EnginePrecision] = _ENGINE_PRECISION_OPTION,
+    engine_parallelism: Optional[_EngineParallelism] = _ENGINE_PARALLELISM_OPTION,
     enable_tools: Optional[bool] = _ENABLE_TOOLS_OPTION,
     tool_call_healing: Optional[bool] = _TOOL_CALL_HEALING_OPTION,
     tool_call_nudging: Optional[bool] = _TOOL_CALL_NUDGING_OPTION,
@@ -9889,25 +11361,11 @@ def vscode(
     model, ctx.args[:] = _consume_positional_model(model, ctx.args)
     if ctx.args:
         _fail("unsloth start vscode only edits VS Code's settings, so it takes no extra arguments.")
-    server_options = ServerOptions(
-        enable_tools = enable_tools,
-        tool_call_healing = tool_call_healing,
-        tool_call_nudging = tool_call_nudging,
-        reasoning = reasoning,
-        reasoning_effort = reasoning_effort,
-        temperature = temperature,
-        top_p = top_p,
-        top_k = top_k,
-        min_p = min_p,
-        repetition_penalty = repetition_penalty,
-        presence_penalty = presence_penalty,
-    )
+    server_options = _server_options(ctx, frozenset())
     base, key, entry = _connect(
         api_key,
         model,
-        _load_options(
-            ctx, gguf_variant, max_seq_length, load_in_4bit, tensor_parallel, gpu_memory_mode
-        ),
+        _load_options(ctx),
         serve = serve,
         launch = launch,
         server_options = server_options,

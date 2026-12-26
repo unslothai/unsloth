@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// useAuiState selectors run on every store notification, so building a data URL there copies
-// the whole clip per streamed token.
+// useAuiState selectors run on every store notification; a data URL there copies the clip.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -55,7 +54,6 @@ test("the attachment selector does not rebuild the audio payload per run", () =>
   assert.equal(Object.is(first.audio, state.attachment.content[0].audio), true);
 });
 
-/** Radix renders DialogContent only once open, so the audio data URL is built there. */
 test("the audio data URL is built in the dialog, not on every attachment tile", () => {
   const hook = readSrc("components/assistant-ui/use-attachment-source.ts");
   assert.doesNotMatch(
@@ -141,7 +139,7 @@ test("the attachment selector still resolves text and image attachments", () => 
   assert.equal(image.audio, undefined);
 });
 
-// ComposerPrimitive.Attachments keys providers by index, so previews must reset on identity.
+// ComposerPrimitive.Attachments keys by index, so previews must reset on identity.
 test("attachment previews reset when an index is reused for another attachment", () => {
   const attachment = readSrc("components/assistant-ui/attachment.tsx");
   const ui = attachment.slice(
@@ -162,45 +160,38 @@ test("attachment previews reset when an index is reused for another attachment",
   );
 });
 
-// The composer clears itself before awaiting send(), and nothing surfaces attachmentAddError,
-// so refusal must happen at add with a toast.
-test("the pdf and docx adapters refuse an oversized file at add, with a toast", () => {
+// The composer clears before send() and hides attachmentAddError: refuse at add.
+test("the pdf adapter refuses an oversized file at add, with a toast, and a failed docx read toasts", () => {
   const provider = readSrc("features/chat/runtime-provider.tsx");
+  const bodyOf = (name: string) => {
+    const start = provider.indexOf(`class ${name}`);
+    assert.notEqual(start, -1, `${name} not found`);
+    return provider.slice(start, provider.indexOf("\n}", start));
+  };
+  const inOrder = (body: string, ...parts: string[]) => {
+    let at = -1;
+    for (const part of parts) {
+      const next = body.indexOf(part, at + 1);
+      assert.notEqual(next, -1, `missing or out of order: ${part}`);
+      at = next;
+    }
+  };
 
-  for (const [adapter, call, toast] of [
-    [
-      "PDFAttachmentAdapter",
-      'getDocumentAttachmentSizeError(file, "PDF")',
-      "toast.error(sizeError)",
-    ],
-    [
-      "DocxAttachmentAdapter",
-      "await getDocxAttachmentError(file)",
-      "toast.error(error)",
-    ],
-  ]) {
-    const start = provider.indexOf(`class ${adapter}`);
-    assert.notEqual(start, -1, `${adapter} not found`);
-    const body = provider.slice(start, provider.indexOf("\n}", start));
-    const guard = body.indexOf(call);
-    assert.notEqual(
-      guard,
-      -1,
-      `${adapter} never applies the document size ceiling`,
-    );
-    assert.equal(
-      guard > body.indexOf("add({ file }") &&
-        guard < body.indexOf("async send("),
-      true,
-      `${adapter} accepts a file past the ceiling and only fails at send`,
-    );
-    const toasted = body.indexOf(toast);
-    assert.equal(
-      toasted > guard && toasted < body.indexOf("async send("),
-      true,
-      `${adapter} refuses an oversized file without telling the user`,
-    );
-  }
+  inOrder(
+    bodyOf("PDFAttachmentAdapter"),
+    "async *add({",
+    'getDocumentAttachmentSizeError(file, "PDF")',
+    "toast.error(sizeError)",
+    "async send(",
+  );
+  inOrder(
+    bodyOf("DocxAttachmentAdapter extends ReadDocumentAdapter"),
+    "async read(file",
+    "extractDocxAttachmentText(file)",
+    "throw new Error(",
+  );
+  inOrder(bodyOf("ReadDocumentAdapter"), "add({ file }", "addWhileReading(file, this.texts, () => this.read(file))");
+  inOrder(readSrc("features/chat/add-while-reading.ts"), "await reading", "catch (cause)", "toast.error(failure.message)");
 });
 
 test("the shared ceiling refuses an oversized document and passes a normal one", () => {
@@ -211,8 +202,8 @@ test("the shared ceiling refuses an oversized document and passes a normal one",
   );
   assert.doesNotThrow(() =>
     assertDocumentAttachmentSize(
-      { name: "ok.docx", size: 64 * 1024 } as File,
-      "DOCX",
+      { name: "ok.pptx", size: 64 * 1024 } as File,
+      "PPTX",
     ),
   );
 });

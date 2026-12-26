@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""16-bit VAE decode safety net: a non-finite decode from finite latents is redone (and stays) fp32; GPUs without
-tensor cores decode/encode in fp32 from the start. Weights stay stored in 16 bits.
-UNSLOTH_DIFFUSION_VAE_FP32: auto (default) | 1 = always fp32 | 0 = off (stock 16-bit decode, no retry)."""
+"""Non-finite 16-bit VAE decode of finite latents is redone in fp32; UNSLOTH_DIFFUSION_VAE_FP32=0 turns it off."""
 
 from __future__ import annotations
 
@@ -29,7 +27,7 @@ NONFINITE_LATENTS_MESSAGE = (
     "of this model."
 )
 
-# TU116/TU117 lack tensor cores but report capability 7.5 like RTX 20xx / T4, so only the name tells them apart.
+# TU116/TU117 lack tensor cores but report capability 7.5 like RTX 20xx, so match the name.
 _NO_TENSOR_CORE_NAME = re.compile(
     r"\bGTX\s*16\d\d\b|\bMX\s*[45]\d0\b|\b(?:Quadro\s+)?T(?:400|500|550|600|1000|1200|2000)\b",
     re.IGNORECASE,
@@ -101,7 +99,7 @@ def _cast_floats(
         return type(obj)(_cast_floats(v, dtype, depth + 1) for v in obj)
     if isinstance(
         obj, dict
-    ):  # diffusers BaseOutput is an OrderedDict that mirrors its fields as attributes
+    ):  # diffusers BaseOutput is a dict that mirrors its fields as attributes
         for k in list(obj.keys()):
             v = _cast_floats(obj[k], dtype, depth + 1)
             obj[k] = v
@@ -127,14 +125,13 @@ def install_finite_decode(
     target: Any,
     logger: Any = None,
 ) -> Optional[str]:
-    """Returns the mode engaged ("fp32" or "retry"), None when not installed."""
     mode = vae_fp32_mode()
     vae = getattr(pipe, "vae", None)
     if mode == MODE_OFF or vae is None:
         return None
     if getattr(vae, _MARK, None):
         return getattr(vae, _MARK)
-    # The SDXL fp16 decode and the video half decode carry their own non-finite fallback.
+    # The SDXL fp16 and video half decodes carry their own non-finite fallback.
     if getattr(vae, "_unsloth_fp16_decode", False) or getattr(vae, "_unsloth_half_decode", False):
         return None
     decode, encode = getattr(vae, "decode", None), getattr(vae, "encode", None)
@@ -157,7 +154,7 @@ def install_finite_decode(
         if isinstance(m, torch.nn.Module)
     ] or None
     state = {"fp32": always}
-    # Decode compile goes in this slot: the check stays eager (no graph break) and outlives a fallback.
+    # Decode compile goes in this slot: the check stays eager and outlives a fallback.
     slot = types.SimpleNamespace(decode = decode)
 
     def _fp32_decode(z: Any, *args: Any, **kwargs: Any) -> Any:
@@ -169,7 +166,7 @@ def install_finite_decode(
     def finite_decode(z: Any, *args: Any, **kwargs: Any) -> Any:
         if not torch.is_tensor(z) or not z.is_floating_point() or z.device.type == "meta":
             return slot.decode(z, *args, **kwargs)
-        # Read per call: the VAE may be cast to its 16-bit dtype after this layer is installed.
+        # Read per call: the VAE may be cast to 16-bit after this layer is installed.
         if _first_dtype(vae) not in half:
             return slot.decode(z, *args, **kwargs)
         if state["fp32"]:

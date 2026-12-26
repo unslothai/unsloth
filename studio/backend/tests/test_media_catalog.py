@@ -14,7 +14,7 @@ from utils.api_errors import install_api_error_handlers
 
 @pytest.fixture
 def selectable(monkeypatch):
-    # Selectability needs diffusers; the registry decides the rows here.
+    # Selectability needs diffusers, so it is faked.
     hidden = set()
 
     def pick(fam):
@@ -44,7 +44,6 @@ def test_every_selectable_family_is_a_row_sized_from_its_registry(selectable):
     for row in videos:
         assert row["size_bytes"] == round(sum(sizes[row["family"]]) * 1e9)
     assert {"id", "kind", "family", "display_name", "size_bytes", "low_vram"} == set(rows[0])
-    # Images first, then videos, each in registry order.
     kinds = [row["kind"] for row in rows]
     assert kinds == sorted(kinds)
 
@@ -69,13 +68,46 @@ def test_mirror_ids_resolve_back_to_their_family(selectable):
         assert detect(row["id"]).name == row["family"], row["id"]
 
 
-def test_apple_silicon_drops_the_video_families_it_cannot_run(selectable):
-    everywhere = {(r["family"], r["id"]) for r in _rows() if r["kind"] == "video"}
+def test_apple_silicon_drops_the_video_pipelines_it_cannot_run_but_keeps_their_gguf(selectable):
+    everywhere = {(r["family"], r["id"], r["low_vram"]) for r in _rows() if r["kind"] == "video"}
     on_mps = media_catalog.media_catalog_payload(device = "mps").models
     dropped = {fam.name for fam in video_families._FAMILIES if fam.modular_workflow}
-    assert dropped and {(r.family, r.id) for r in on_mps if r.kind == "video"} == {
-        row for row in everywhere if row[0] not in dropped
+    assert dropped and {(r.family, r.id, r.low_vram) for r in on_mps if r.kind == "video"} == {
+        row for row in everywhere if row[0] not in dropped or row[2]
     }
+
+
+def test_minimax_h3_video_gguf_is_listed_on_apple_silicon(selectable):
+    # The Mac load refusal for the H3 pipeline points at this GGUF.
+    def h3(device):
+        return [
+            (r.id, r.low_vram)
+            for r in media_catalog.media_catalog_payload(device = device).models
+            if r.kind == "video" and r.family == "minimax-h3"
+        ]
+
+    assert h3("mps") == [("unsloth/MiniMax-H3-GGUF", True)]
+    for device in (None, "cuda", "cpu", "xpu"):
+        assert h3(device) == [("unsloth/MiniMax-H3", False), ("unsloth/MiniMax-H3-GGUF", True)]
+    selectable.add("minimax-h3")
+    assert h3("mps") == [] and h3("cuda") == []
+
+
+def test_devices_that_run_every_video_pipeline_keep_the_same_video_rows(selectable):
+    for device in (None, "cuda", "cuda:1", "cpu", "xpu", ""):
+        videos = [
+            (r.family, r.id, r.low_vram)
+            for r in media_catalog.media_catalog_payload(device = device).models
+            if r.kind == "video"
+        ]
+        expected = []
+        for fam in video_families.pipeline_available_video_families(device = device):
+            expected.append(
+                (fam.name, diffusion_families.mirror_repo(fam.base_repo) or fam.base_repo, False)
+            )
+            if fam.gguf_repo:
+                expected.append((fam.name, fam.gguf_repo, True))
+        assert videos == expected, device
 
 
 H3 = "minimax-h3-image"
@@ -111,7 +143,10 @@ def test_only_the_cuda_only_family_changes_off_cuda(selectable):
         models = media_catalog.media_catalog_payload(device).models
         return [r.id for r in models if r.kind == "image" and not r.low_vram]
 
-    assert set(base_rows("cuda")) - set(base_rows("mps")) == {"MiniMaxAI/MiniMax-H3-Image"}
+    # Ideogram 4.6 is CUDA-only because its vendored pipeline was measured there only (#23504).
+    cuda_only = {fam.base_repo for fam in diffusion_families._FAMILIES if fam.pipeline_cuda_only}
+    assert cuda_only == {"MiniMaxAI/MiniMax-H3-Image", "ideogram-ai/Ideogram-4.6-dev"}
+    assert set(base_rows("cuda")) - set(base_rows("mps")) == cuda_only
     image_ggufs = [
         (r.id, r.family)
         for r in media_catalog.media_catalog_payload("cuda").models

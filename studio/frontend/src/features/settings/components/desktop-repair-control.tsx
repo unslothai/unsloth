@@ -18,15 +18,11 @@ import { type ReactElement, useState } from "react";
 import { repairRecommendationText } from "./repair-recommendation";
 import { SettingsRow } from "./settings-row";
 
-/**
- * Reruns the bundled installer: `studio update` reuses the environment, so only this re-selects
- * the PyTorch index (e.g. to fix a CPU-only wheel). Desktop-only, and hidden for an external
- * backend, where the refusal would arrive after the shell switched to the repair screen.
- */
+/** Only this re-selects the PyTorch index; `studio update` reuses the environment. */
 export function DesktopRepairControl(): ReactElement | null {
   const t = useT();
   const repair = useTauriRepairController();
-  // Not useFullInstallUpgrade(): a Mac the MLX wheels skip still gets PyTorch, only not Train.
+  // A Mac the MLX wheels skip still gets PyTorch, only not Train.
   const upgradesToFull = usePlatformStore(
     (s) => s.chatOnlyReason === "no_torch" && s.isChatOnly() && !s.capabilitiesUnknown(),
   );
@@ -82,7 +78,6 @@ export function DesktopRepairControl(): ReactElement | null {
             </Button>
             <Button
               onClick={() => {
-                // Close first, or the dialog would sit on top of the repairing screen.
                 setConfirmOpen(false);
                 void repair.repairInstall();
               }}

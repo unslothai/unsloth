@@ -146,10 +146,14 @@ export function EditorMcpSetup({ editorId, servers, onBusyChange, onClose }: {
       } else {
         const updated = await updateEditorMcp(editorId, { ...settings, is_enabled: action === "enable", consent });
         if (!mounted.current) return;
-        if (updated.is_enabled) useChatRuntimeStore.getState().setMcpEnabledForChat(true);
         setConfig(updated);
+        if (updated.is_enabled && updated.server_id &&
+            !useChatRuntimeStore.getState().includeMcpServer(updated.server_id)) {
+          setMessage("Settings saved. Uncheck another app to use this one in this chat.");
+          return;
+        }
         setMessage(updated.is_enabled
-          ? `${copy.name} MCP enabled for this chat.`
+          ? `${copy.name} MCP enabled, and MCP is on in this chat. In other chats, turn on MCP from the + menu.`
           : `Settings saved; ${copy.name} is disabled.`);
       }
     } catch (err) {
@@ -204,7 +208,7 @@ export function EditorMcpSetup({ editorId, servers, onBusyChange, onClose }: {
           <Button size="sm" variant="outline" disabled={locked} onClick={() => openInstallGuide(copy.guide, onClose)}>Guide to Install</Button>
         </div>
       )}
-      {duplicate && <p className="text-xs leading-relaxed text-amber-600">A custom {copy.name} server also exists. Disable it in Manage MCP servers if you prefer Unsloth’s managed setup.</p>}
+      {duplicate && <p className="text-xs leading-relaxed text-amber-600">A custom {copy.name} server also exists. Turn it off in Settings &gt; Apps &amp; skills if you prefer Unsloth’s managed setup.</p>}
       {copy.sandboxWarning && (
         <p
           id={`${editorId}-mcp-sandbox-warning`}

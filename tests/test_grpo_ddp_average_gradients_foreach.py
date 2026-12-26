@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO's manual DDP gradient average copies each bucket back with one fused copy.
-
-``_unsloth_average_gradients`` is lifted from ``unsloth/models/rl.py`` with ``ast`` so the test stays
-CPU-only; collectives are stubbed (a 2-rank all_reduce of identical grads is a SUM of two copies).
-"""
-
 import ast
 from pathlib import Path
 from types import SimpleNamespace
@@ -59,8 +53,7 @@ def _model(shapes, dtype = torch.float32):
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_bucket_copy_back_is_fused_and_exact(two_identical_ranks, monkeypatch, dtype):
     average = _load()
-    # LoRA-like: many small A / B tensors that share a bucket, one non-contiguous gradient, and one that is
-    # contiguous but strided (1, 1) because of a size-1 dim.
+    # The size-1 dim makes one gradient contiguous but with strides (1, 1).
     ddp = _model([(4, 16), (16, 4), (4, 32), (32, 4), (8,), (1, 8)], dtype)
     ddp.module.params[1].grad = torch.randn(4, 16, dtype = dtype).t()
     ddp.module.params[5].grad = torch.randn(8, 1, dtype = dtype).t()
@@ -81,7 +74,6 @@ def test_bucket_copy_back_is_fused_and_exact(two_identical_ranks, monkeypatch, d
     average(ddp)
     assert calls == [len(before) - 2]
     for p, g in zip(ddp.module.params, before):
-        # SUM of two identical ranks then div by 2 gives the gradient back bit for bit.
         assert torch.equal(p.grad, g)
 
 

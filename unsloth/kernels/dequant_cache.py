@@ -1,49 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""VRAM-budgeted cache of dequantized frozen NF4 LoRA base weights.
-
-Under Unsloth gradient checkpointing a frozen NF4 linear is dequantized three times per micro-batch
-(no-grad forward, checkpoint replay, backward). The decode is deterministic, so keeping the 16-bit copy
-of as many weights as fit in otherwise idle VRAM is exact and removes those decodes.
-
-UNSLOTH_NF4_DEQUANT_CACHE:
-  auto (default) / 1   on, sized from free memory at every optimizer step (below), only inside a Trainer.train()
-                       whose callbacks all come from transformers / TRL / PEFT / accelerate / Unsloth; off while
-                       a vLLM engine runs in this process (fast_inference, TRL colocate, standby), several ranks
-                       share a GPU or another process uses it. vLLM merely imported does not count.
-  0 / off              off: every call site runs its original code.
-  <float>              on, at most that many GiB per device (also with vLLM loaded, another process on the GPU
-                       or user callbacks).
-Budget (the zoo moe_expert_cache design), measured at the safe point after each optimizer step, when the
-step's activations are freed: room = free + reserved-unused - 2 * transient - margin, with transient the
-largest step peak above the resident memory seen so far and margin max(1 GiB, 5% of the card). The allocator's
-peak is only read, never reset or patched. After the cache shrinks, a peak that has not risen since may still
-hold the freed cache: after a plain clear the last measured transient is kept (the cache refills); after a size
-drop or memory pressure the conservative peak - current bound is used until a new peak is measured. Free memory is
-also capped by torch.cuda.set_per_process_memory_fraction. Nothing is cached before the first optimizer step, and
-nothing outside transformers' Trainer.train(), so inference, evaluation-only runs and custom loops are untouched.
-Between optimizer steps only the trainer's own code and its callbacks run: auto mode requires every callback to
-come from a known library (user callbacks may allocate anything there), and drops the cache before evaluation.
-Safety: the budget only covers steps no larger than those already measured, so the cache is dropped (until the
-next safe point) when it is needed for anything else:
-  * a model call with more tokens or a longer sequence than any measured before the last safe point (a longer
-    batch, a larger evaluation or generation batch), seen by a forward pre-hook before the model allocates
-    anything (embeddings, attention masks); also any LoRA matmul with more rows than measured;
-  * Trainer.evaluate() / predict(), for_inference() and saving; the end of Trainer.train() also returns it to
-    the driver;
-  * auto mode only: another process holding more than the margin on the device, or growing by more than it.
-Weights are only admitted while room is left; every 8th hit re-reads free memory and drops the oldest entries
-while it is under the margin (and admits nothing more until the next safe point); an out-of-memory error while
-admitting drops the cache for the rest of the process. Entries die with their packed weight
-(storage weak reference, also swept after every gc collection), on any in-place change to it (version
-counter), at the end of SFTTrainer.train(), in for_inference() and before saving, and are never served on
-another stream or during CUDA graph capture.
-Only the LoRA kernels' own matmul sites read the cache, so the dense tensor never reaches other code. Eager
-they take the cached tensor; traced (per-block compile) they call an opaque op that does the lookup and the
-same GEMM, so the compiled graph does not depend on what is cached and nothing recompiles."""
-
 import collections
+import contextlib
+import gc
 import os
 import sys
 import threading
@@ -97,8 +57,7 @@ def gguf_explicit(raw):
     return parse_mode(raw) is not None and (raw or "").strip().lower() not in ("", "auto")
 
 
-# "auto" admits GGUF packed Linears only on the reference decode: with the zoo kernels the dense cache measured ~7%
-# slower and +6.8 GB peak (Qwen3-4B Q4_K_M, A100). An explicit on / byte cap admits them on any decode.
+# "auto" admits GGUF only on the reference decode: the dense cache is slower than zoo kernels.
 _GGUF_EXPLICIT = gguf_explicit(os.environ.get("UNSLOTH_NF4_DEQUANT_CACHE"))
 
 
@@ -113,7 +72,7 @@ _CACHE = collections.OrderedDict()
 _SHARED = set()
 _BUDGET = {}  # device index -> bytes the cache may hold (set at safe points only)
 _TRANSIENT = {}  # device index -> largest step peak above the resident memory seen so far
-_SEEN = set()  # device indices with eligible lookups
+_SEEN = set()
 _CALLS = collections.Counter()  # device index -> lookups since the last memory check
 _HELD = collections.Counter()  # device index -> bytes cached
 _DISABLED = False  # set for good after an out-of-memory error while anything was cached
@@ -126,11 +85,10 @@ _ACTIVE = 0  # Trainer.train() calls running: nothing is cached outside them
 _CHECKED = set()
 _SHAPE_SEEN = [0, 0]  # most tokens / longest sequence of a model input before the last safe point
 _SHAPE_NEW = [0, 0]  # the same since the last safe point
-# Largest padded attention mask (batch x length^2 elements) before and since the last safe point;
-# built before any LoRA op; a joint bound since max batch and max length may differ.
+# Largest padded attention mask (batch x length^2 elements) before and since the last safe point.
 _PADDED_SEEN = [0]
 _PADDED_NEW = [0]
-_HOOKS = []  # forward pre-hooks on the trained model, removed when training ends
+_HOOKS = []
 _PRE_RAN = [0]  # eager runs of the model pre-hook since the last safe point
 _EVALUATING = [
     0
@@ -159,8 +117,7 @@ def _owner_ref(W):
 def _same_owner(owner, W):
     if owner is _owner(W):
         return True
-    # A compiled backward passes the saved weight as Inductor's reinterpret_tensor (no _base, not a Parameter):
-    # the cached weight's alias if that Parameter still sits at this address with the same size.
+    # A compiled backward passes the weight as Inductor's reinterpret_tensor: no _base, not a Parameter.
     return (
         isinstance(owner, torch.nn.Parameter)
         and not isinstance(_owner(W), torch.nn.Parameter)
@@ -175,12 +132,12 @@ def _dead(entry):
 
 
 def _version(t):
-    # Inference tensors carry no version counter (and cannot be written in place outside inference mode).
+    # Inference tensors carry no version counter.
     return None if t.is_inference() else t._version
 
 
 def _offset_key(offset):
-    # A nested state's offset may be a Python scalar (_unpack_quant_state accepts it): key it by value.
+    # A nested state's offset may be a Python scalar: key it by value.
     if offset is None:
         return None
     if isinstance(offset, torch.Tensor):
@@ -193,8 +150,7 @@ def _scales_key(
     absmax2 = None,
     offset = None,
 ):
-    """Address and version of scale tensors (absmax, absmax2, offset): replacing or in-place writes
-    change it; host reads only; versions read alone so inference tensors don't hide writes."""
+    """Address and version of the scale tensors: replacing them or writing in place changes it."""
     if absmax2 is None and offset is None:
         return (absmax.data_ptr(), _version(absmax))
     return (
@@ -209,7 +165,7 @@ def _raw_stream(index):
     try:
         return torch._C._cuda_getCurrentRawStream(index)
     except Exception:
-        return None  # not a CUDA device (the bookkeeping unit tests run on CPU tensors)
+        return None
 
 
 def _nbytes(dense):
@@ -228,6 +184,9 @@ def _put(key, entry):
         _HELD[old[4].device.index] -= _nbytes(old[4])
     _CACHE[key] = entry
     _HELD[entry[4].device.index] += _nbytes(entry[4])
+    # After the insert, so a clear from a finalizer in between cannot leave an entry without its sweep.
+    if _sweep_after_gc not in gc.callbacks:
+        gc.callbacks.append(_sweep_after_gc)
 
 
 def _pop(key):
@@ -242,11 +201,13 @@ def cached_count():
 
 
 def clear_dequant_cache(oom = False, release = False):
-    """Drop cached weights and budgets; release=True also returns freed blocks to the driver."""
+    """release=True also returns freed blocks to the driver."""
     with _lock:
         held = bool(_CACHE)
         shrunk = [index for index, size in _HELD.items() if size > 0]
         _CACHE.clear()
+        with contextlib.suppress(ValueError):
+            gc.callbacks.remove(_sweep_after_gc)
         _SHARED.clear()
         _HELD.clear()
         _BUDGET.clear()
@@ -276,7 +237,6 @@ def _drop_device(index, reason):
 
 
 def _fraction(index):
-    """The caching allocator's set_per_process_memory_fraction for the device (1.0 when unset)."""
     get = getattr(torch.cuda, "get_per_process_memory_fraction", None)
     if get is not None:
         try:
@@ -323,8 +283,7 @@ _SHRINK_UNSAFE = set()  # device indices whose last shrink was a size drop or me
 
 
 def _note_shrink(index, kind):
-    """Until the peak rises, peak - current counts freed cache; after a plain clear the last
-    transient still holds; size drops or pressure stay conservative"""
+    """Until the peak rises past the one at the shrink, peak - current still counts freed cache."""
     measured = _usable(index)
     peak = measured[2].get("allocated_bytes.all.peak", 0) if measured is not None else float("inf")
     _SHRINK_PEAK[index] = peak
@@ -340,7 +299,6 @@ def _mark_growth(index):
 
 
 def _usable(index):
-    """(memory that can still be allocated on the device, total) or None."""
     try:
         free, total = torch.cuda.mem_get_info(index)
         stats = torch.cuda.memory_stats(index)
@@ -349,7 +307,7 @@ def _usable(index):
         usable = free + max(unused, 0)
         fraction = _fraction(index)
         if fraction < 1.0:
-            # Allocator caps at fraction of total, free or not; margin is a share of that cap.
+            # The allocator caps at this fraction of total, whatever is free.
             total = int(fraction * total)
             usable = min(usable, total - allocated)
         return usable, total, stats
@@ -358,7 +316,6 @@ def _usable(index):
 
 
 def _foreign_bytes(index):
-    """Device memory held outside this process's caching allocator (other processes, CUDA contexts)."""
     try:
         free, total = torch.cuda.mem_get_info(index)
         return max(total - free - torch.cuda.memory_reserved(index), 0)
@@ -367,8 +324,7 @@ def _foreign_bytes(index):
 
 
 def vllm_engine_loaded():
-    """True while an in-process vLLM engine has initialized its distributed world, or standby is requested:
-    its memory comes and goes, so memory-sized defaults stay off. Importing vllm alone (unsloth's import probe) is not enough."""
+    """Importing vllm is not enough: only an initialized in-process engine or requested standby counts."""
     if os.environ.get("UNSLOTH_VLLM_STANDBY", "0") == "1":
         return True
     state = sys.modules.get("vllm.distributed.parallel_state")
@@ -415,9 +371,8 @@ def _checkpoint_skip_pending():
 
 
 def _on_optimizer_step(optimizer, args, kwargs):
-    """Safe point: the step's activations are freed; size every device's budget from what is free now."""
-    # Host-side bookkeeping: a compiled optimizer step must not trace it (torch.cuda.device_count and
-    # mem_get_info return ints, a graph break per step); the next eager step sizes the budget.
+    """Safe point: the step's activations are freed, so budgets are sized from what is free now."""
+    # A compiled optimizer step must not trace this: mem_get_info returns ints, a graph break per step.
     if _MODE is None or _DISABLED or not _SEEN or torch.compiler.is_compiling():
         return
     if not _ACTIVE or (_MODE == "auto" and not _auto_allowed()):
@@ -426,7 +381,7 @@ def _on_optimizer_step(optimizer, args, kwargs):
             clear_dequant_cache(release = True)
         return
     if _checkpoint_skip_pending() and STATS["gc_skip_wait"] < _GC_SKIP_WAIT_MAX:
-        # Auto plan's kept activations not measured yet; capped at _GC_SKIP_WAIT_MAX so it cannot stay off.
+        # Auto plan's kept activations are not measured yet; capped so the cache cannot stay off.
         with _lock:
             for index in list(_SEEN):
                 if _cached_bytes(index):
@@ -461,8 +416,7 @@ def _on_optimizer_step(optimizer, args, kwargs):
                 continue
             usable, total, stats = measured
             if _MODE == "auto":
-                # Another process on this GPU (a kept chat model, a server) may grow into what the cache
-                # takes: stay off while one holds more than the margin, or once one grew by more than it.
+                # Another process on this GPU may grow into what the cache takes.
                 foreign = _foreign_bytes(index)
                 first = _FOREIGN.setdefault(index, foreign)
                 if foreign > _margin(total) or foreign - first > _margin(total):
@@ -479,14 +433,13 @@ def _on_optimizer_step(optimizer, args, kwargs):
             peak = stats.get("allocated_bytes.all.peak", 0)
             shrink_peak = _SHRINK_PEAK.get(index)
             if shrink_peak is None or peak > shrink_peak:
-                # No shrink since the last measurement, or a new peak after it: peak - current is real activation
-                # memory (conservative). The allocator's peak is only read, never reset.
+                # No shrink since the last measurement, or a new peak after it: peak - current is real activation memory.
                 transient = max(_TRANSIENT.get(index, 0), peak - allocated)
                 _TRANSIENT[index] = transient
                 _SHRINK_PEAK.pop(index, None)
                 _SHRINK_UNSAFE.discard(index)
             elif index in _SHRINK_UNSAFE:
-                # Stale peak after size drop or pressure bounds unknown transient; no refill.
+                # Stale peak after a size drop or pressure: it bounds the unknown transient.
                 transient = max(_TRANSIENT.get(index, 0), peak - allocated)
                 STATS["stale_peak_bound"] += 1
             else:
@@ -523,11 +476,6 @@ def _sweep_after_gc(phase, info):
         STATS["bytes"] = _cached_bytes()
 
 
-import gc as _gc  # noqa: E402
-
-_gc.callbacks.append(_sweep_after_gc)
-
-
 def _guard(index):
     """Every _CHECK_EVERY hits: drop the oldest cached weights while free memory is under the margin."""
     _CALLS[index] += 1
@@ -535,7 +483,6 @@ def _guard(index):
         return
     _CALLS[index] = 0
     try:
-        # The driver's free memory alone is cheap; only when it is short count the allocator's unused cache too.
         # Under a per-process memory fraction the driver's free memory does not bound the allocator.
         free, total = torch.cuda.mem_get_info(index)
         if free >= _margin(total) and _fraction(index) >= 1.0:
@@ -569,8 +516,7 @@ def _eligible(W, quant_state_dtype):
 
 
 def _graph_pool_stream(index, stream):
-    """True on the device's cudagraph tree stream: its warmup allocates into the tree's private pool, which must
-    hold only graph outputs ("Detected N tensor(s) in the cudagraph pool not tracked as outputs")."""
+    """The cudagraph tree stream's warmup allocates into a private pool that must hold only graph outputs."""
     trees = sys.modules.get("torch._inductor.cudagraph_trees")
     if trees is None or stream is None:
         return False
@@ -596,30 +542,25 @@ def _lookup(
     offset = None,
     need = None,
 ):
-    """Dense [N, K] for the packed W (or its .t() view), from the cache or decode(); decode(fresh) returns the
-    oriented result of fast_dequantize. Returns the oriented tensor like fast_dequantize. rows: the matmul's
-    row count (tokens), which sizes the step's activations. absmax2 / offset: nested quantization's scales."""
+    """rows: the matmul's row count (tokens); absmax2 / offset: nested quantization's scales."""
     index = W.device.index
     if rows > _ROWS_NEW.get(index, 0) and not _EVALUATING[0]:
         _ROWS_NEW[index] = rows
     if not _CACHE and _BUDGET.get(index, 0) <= 0:
         _SEEN.add(index)
-        # A larger training step while the cache is empty (after evaluation or a clear).
         if rows > _ROWS_SEEN.get(index, 0) and index in _SHRINK_PEAK and not _EVALUATING[0]:
             _mark_growth(index)
-        return decode(False)  # nothing cached and no budget (before the first optimizer step)
+        return decode(False)
     if rows > _ROWS_SEEN.get(index, 0):
-        # More tokens than any step the budget was measured on: its activations may need what the cache holds.
+        # Larger than any measured step: its activations may need what the cache holds.
         _drop_device(index, "rows_drops")
         return decode(False)
     if W.is_inference():
-        return decode(False)  # no version counter to tell an in place reload: never cached
-    # Hit path kept short: it runs for every frozen linear, three times per micro-batch.
+        return decode(False)  # no version counter to tell an in-place reload
     entry = _CACHE.get((W.data_ptr(), dtype))
     scales = None if absmax is None else _scales_key(absmax, absmax2, offset)
     if entry is not None:
         _guard(index)
-        # New quant state or in-place scales (absmax, absmax2, offset) mean another weight.
         if (
             entry[1] == W._version
             and entry[2] == scales
@@ -670,10 +611,9 @@ def _miss(
         STATS["misses"] += 1
         budget = _BUDGET.get(index, 0)
         if budget <= 0 or (entry is not None and key in _CACHE):
-            return decode(False)  # no budget, or cached for another stream
+            return decode(False)
         if index not in _CHECKED:
-            # Once per step, at first admission, not per weight: memory taken since the safe point
-            # shrinks the budget, so the reserve (2 x transient + margin) stays usable.
+            # Once per step: memory taken since the safe point shrinks the budget, so the reserve stays usable.
             _CHECKED.add(index)
             measured = _usable(index)
             if measured is None:
@@ -684,7 +624,7 @@ def _miss(
             budget = max(min(budget, _cached_bytes(index) + usable - reserve), 0)
             _BUDGET[index] = budget
         if need is None:
-            # Two NF4 values per packed byte; float quant storage (FSDP2 QLoRA) packs several bytes per element.
+            # Two NF4 values per packed byte; float quant storage (FSDP2) packs several bytes per element.
             need = W.numel() * W.element_size() * 2 * (torch.finfo(dtype).bits // 8)
         ref = _storage_ref(W) if _cached_bytes(index) + need <= budget else None
         if ref is None:
@@ -719,7 +659,6 @@ def _miss(
 
 
 def _is_bnb_nf4(quant_state):
-    # bitsandbytes' QuantState class (not the legacy list form, not FP8 / INT4 / packed states), NF4 only.
     cls = type(quant_state)
     return (
         cls.__name__ == "QuantState"
@@ -729,7 +668,7 @@ def _is_bnb_nf4(quant_state):
 
 
 def rows_of(X):
-    """Matmul rows (tokens) of X; 0 while tracing, since a shape test on a SymInt adds a guard."""
+    """0 while tracing: a shape test on a SymInt adds a guard."""
     if torch.compiler.is_compiling():
         return 0
     return X.numel() // X.shape[-1] if X.dim() > 1 and X.shape[-1] else X.numel()
@@ -742,8 +681,7 @@ def dequantize(
     dtype = None,
     rows = 0,
 ):
-    """fast_dequantize(W, quant_state, ...) for the LoRA kernels' matmul sites, from the cache when it
-    holds W. Eager only; callers must not write into the result. rows: rows_of(X) of the matmul."""
+    """Eager only; callers must not write into the result."""
     from .utils import fast_dequantize
 
     if (
@@ -772,8 +710,7 @@ def dequantize(
     )
 
 
-# ----------------------------------------------------------------------------------------------------------
-# Opaque so Inductor cannot reuse dense weight buffers; grad-off CUDA, cheaper than custom_op.
+# The nf4_* ops are opaque so Inductor cannot reuse the dense weight buffers.
 
 
 def _parts(quant_state):
@@ -805,8 +742,7 @@ def _dense_from_parts(
 
 
 def traced_route(W, quant_state):
-    """True when a traced (Dynamo) caller should use the nf4_* ops below for this weight. Decided from
-    the module constant and the quant state type only, so it adds no guards that change during a run."""
+    """True when a traced (Dynamo) caller should use the nf4_* ops; adds no guards that change during a run."""
     if not _HAS_OPS or _MODE is None or quant_state is None or not _is_bnb_nf4(quant_state):
         return False
     from . import utils as _U
@@ -828,7 +764,7 @@ def traced_route(W, quant_state):
 
 
 def _out_features(W, shape):
-    # X @ dense(W).t(): dense(W) is [N, K] for the packed weight and [K, N] for its .t() view.
+    # dense(W) is [N, K] for the packed weight and [K, N] for its .t() view.
     return shape[1] if W.shape[0] == 1 else shape[0]
 
 
@@ -840,7 +776,7 @@ def _matmul_impl(
     )
     if XA is None:
         if Wd.dtype != X.dtype:
-            # nf4_matmul cast X to the autocast dtype, as autocast casts both matmul operands: Wd too.
+            # Autocast casts both matmul operands and nf4_matmul already cast X.
             Wd = Wd.to(X.dtype)
         return torch.matmul(X, Wd.t())
     if _lora_first_addmm is None:
@@ -855,7 +791,7 @@ def _addmm_impl(
         W, absmax, code2, absmax2, offset, code, blocksize, blocksize2, shape, dtype, X.shape[0]
     )
     if Wd.dtype != out.dtype:
-        # NF4 decodes to the quant state's dtype, and in-place addmm_ needs matching dtypes (autocast skips it).
+        # In-place addmm_ needs matching dtypes; autocast skips it.
         Wd = Wd.to(out.dtype)
     out.addmm_(X, Wd.t())
 
@@ -866,9 +802,7 @@ try:
     if hasattr(torch.ops.unsloth, "nf4_cached_matmul") and hasattr(
         torch.ops.unsloth, "nf4_cached_addmm_"
     ):
-        _HAS_OPS = (
-            True  # a re-executed module: the first definition (and its library) stays registered
-        )
+        _HAS_OPS = True  # a re-executed module: the first definition stays registered
     else:
         _LIB = torch.library.Library("unsloth", "FRAGMENT")
         _PARTS_SCHEMA = (
@@ -928,14 +862,12 @@ def nf4_matmul(
     Bt = None,
     alpha = 1.0,
 ):
-    """Traced X @ fast_dequantize(W).t() (XA None) or _lora_first_addmm(X, dense.t(), XA, Bt, alpha)."""
     if X.dim() != 2:
         shape = X.shape
         out = nf4_matmul(X.reshape(-1, shape[-1]), W, quant_state, XA, Bt, alpha)
         return out.view(*shape[:-1], out.shape[-1])
     if XA is None:
-        # Autocast skips opaque ops, so cast X to the autocast dtype here (an fp16 X under bf16
-        # autocast overflowed in fp16); the lora-first form is already opaque and uncast too.
+        # Autocast skips opaque ops, so X is cast here.
         device = X.device.type
         if torch.is_autocast_enabled(device) and X.dtype in _AUTOCAST_FLOATS:
             dtype = torch.get_autocast_dtype(device)
@@ -945,16 +877,12 @@ def nf4_matmul(
 
 
 def nf4_addmm_(out, X, W, quant_state):
-    """Traced out.addmm_(X, fast_dequantize(W).t()); returns out."""
     torch.ops.unsloth.nf4_cached_addmm_(out, X, W, *_parts(quant_state))
     return out
 
 
 def nf4_lora_first(X, W, quant_state, XA, Bt, alpha):
     return nf4_matmul(X, W, quant_state, XA, Bt, alpha)
-
-
-# Opaque ops: a compiled block's graph is the same whether or not a weight is cached.
 
 
 def _gguf_bytes(shape, dtype):
@@ -983,7 +911,7 @@ def _gguf_lookup(packed, ggml_type, shape, dtype, inverse, rows):
     return _lookup(
         packed,
         None,
-        # None when not admitted: the caller keeps the packed kernels instead of a dense decode per call.
+        # None when not admitted: the caller keeps the packed kernels.
         lambda fresh: (
             _effective_weight(packed, ggml_type, shape, dtype, inverse, gguf_eager_ops())
             if fresh
@@ -995,7 +923,32 @@ def _gguf_lookup(packed, ggml_type, shape, dtype, inverse, rows):
     )
 
 
+try:
+    from unsloth_zoo import kept_outputs as _KEPT
+except Exception:
+    _KEPT = None
+
+# Not unsloth_zoo's LINEARS, which stays set after any offloaded load.
+KEEPING = [False]
+
+
+def keeps_linear(inputs):
+    return KEEPING[0] and inputs >= _KEPT.LINEAR_MIN_INPUTS and GGUF_OPS_SYMBOLIC
+
+
 def _gguf_mm_impl(x, packed, ggml_type, shape, inverse, bias, transposed):
+    if transposed or not KEEPING[0]:
+        return _gguf_mm(x, packed, ggml_type, shape, inverse, bias, transposed)
+    kind = _KEPT.linear_kind(shape[0], shape[1])
+    kept = _KEPT.take(kind, [(x.shape[0], shape[0])], x.dtype)
+    if kept is not None:
+        return kept[0].read()
+    y = _gguf_mm(x, packed, ggml_type, shape, inverse, bias, transposed)
+    _KEPT.keep(kind, [y])
+    return y
+
+
+def _gguf_mm(x, packed, ggml_type, shape, inverse, bias, transposed):
     if _gguf_cacheable(packed, x.dtype):
         W = _gguf_lookup(packed, ggml_type, shape, x.dtype, inverse, x.shape[0])
         if W is not None:
@@ -1024,6 +977,7 @@ def _gguf_mm_setup(ctx, inputs, output):
     ctx.save_for_backward(packed, inverse)
     ctx.ggml_type, ctx.shape, ctx.transposed = ggml_type, list(shape), transposed
     ctx.bias_grad = bias is not None and bias.requires_grad
+    ctx.bias_rows = bias is not None and bias.dim() == 2
 
 
 def _gguf_mm_backward(ctx, grad):
@@ -1035,12 +989,12 @@ def _gguf_mm_backward(ctx, grad):
             grad.contiguous(), packed, ctx.ggml_type, ctx.shape, inverse, None, not ctx.transposed
         )
     if ctx.bias_grad:
-        grad_bias = grad.sum(0)
+        grad_bias = grad if ctx.bias_rows else grad.sum(0)
     return grad_x, None, None, None, None, grad_bias, None
 
 
 _HAS_GGUF_OPS = False
-# The ops take the ggml type as a SymInt and dX through autograd: a compiled block can run every type mix in one graph.
+# The ops take the ggml type as a SymInt, so one compiled graph can run every type mix.
 GGUF_OPS_SYMBOLIC = False
 try:
     if hasattr(torch.ops.unsloth, "gguf_cached_mm") and hasattr(
@@ -1084,7 +1038,7 @@ except Exception:
 
 
 def _gguf_admits(reference):
-    """reference: gguf_ops() is the torch reference decode (callers pass it: no import while tracing)."""
+    """reference: whether gguf_ops() is the torch reference decode; callers pass it to avoid imports in tracing."""
     return _MODE is not None and (_GGUF_EXPLICIT or reference)
 
 
@@ -1101,14 +1055,12 @@ def _end_train():
         except Exception:
             pass
     clear_dequant_cache(release = True)
-    # The next train() may run another model or other data on these devices: what this run measured does not
-    # size it, so a stale peak keeps the conservative bound until that run measures a new one.
+    # The next train() may run another model, so this run's measurements do not size it.
     for index in list(_SHRINK_PEAK):
         _mark_growth(index)
 
 
 def _input_shape(args, kwargs):
-    """(tokens, sequence length) of a causal LM call, from input_ids or inputs_embeds."""
     x = kwargs.get("input_ids")
     embeds = x is None
     if embeds:
@@ -1125,7 +1077,7 @@ def _input_shape(args, kwargs):
 
 
 def _padded(kwargs):
-    """A 2D attention mask with any zero: the forward may build a dense 4D mask before the first LoRA matmul."""
+    """With a zero in the mask the forward may build a dense 4D mask before the first LoRA matmul."""
     mask = kwargs.get("attention_mask")
     if not isinstance(mask, torch.Tensor) or mask.dim() != 2 or mask.numel() == 0:
         return False
@@ -1138,15 +1090,13 @@ def _padded(kwargs):
 def _model_pre_hook(module, args, kwargs):
     # Runs before the call allocates; a call bigger than any measured step drops the cache.
     if torch.compiler.is_compiling():
-        # A whole-model torch.compile would trace this bookkeeping (graph breaks, guards); LoRA ops
-        # check rows eagerly, and the safe point gives no budget as this never ran eagerly.
+        # A whole-model torch.compile would trace this bookkeeping (graph breaks, guards).
         return
     _PRE_RAN[0] += 1
     shape = _input_shape(args, kwargs)
     if shape is None:
         return
     tokens, length = shape
-    # Only training calls widen the budget; eval or generation (module in eval mode) does not.
     if module is None or getattr(module, "training", True):
         if tokens > _SHAPE_NEW[0]:
             _SHAPE_NEW[0] = tokens
@@ -1160,7 +1110,6 @@ def _model_pre_hook(module, args, kwargs):
             for index in list(_BUDGET):
                 _drop_device(index, "shape_drops")
         if module is None or getattr(module, "training", True):
-            # Cache empty: stale peak, not a smaller transient, sizes budget until remeasured.
             for index in list(_SHRINK_PEAK):
                 _mark_growth(index)
 
@@ -1171,8 +1120,7 @@ _KNOWN_CALLBACK_PACKAGES = frozenset(
 
 
 def _user_callbacks(callbacks):
-    """Callbacks defined outside the libraries whose between-step code is known not to allocate GPU memory
-    (their generation goes through for_inference, their evaluation through Trainer.evaluate)."""
+    """Callbacks outside the known libraries may allocate GPU memory between steps."""
     return [
         c for c in callbacks if type(c).__module__.split(".")[0] not in _KNOWN_CALLBACK_PACKAGES
     ]
@@ -1198,7 +1146,7 @@ def _has_nf4_weights(model):
 def _make_callback():
     from transformers.trainer_callback import TrainerCallback
     class UnslothDequantCacheScope(TrainerCallback):
-        handler = None  # weak reference to the CallbackHandler holding this instance
+        handler = None
 
         def on_train_begin(self, args, state, control, **kwargs):
             global _ACTIVE
@@ -1206,14 +1154,13 @@ def _make_callback():
             if handler is None:
                 _ACTIVE = 0  # cannot see the other callbacks
             elif _MODE == "auto" and _user_callbacks(handler.callbacks):
-                # A user callback runs between optimizer steps and may allocate anything there.
                 _ACTIVE = 0
                 STATS["user_callbacks_off"] += 1
             else:
                 _ACTIVE = 1
             model = kwargs.get("model")
             if _ACTIVE and isinstance(model, torch.nn.Module) and not _has_nf4_weights(model):
-                # Nothing to cache: no pre-hook (its padded-mask check reads the mask on the host every forward).
+                # Nothing to cache: the pre-hook would read the mask on the host every forward.
                 _ACTIVE = 0
             if _ACTIVE and isinstance(model, torch.nn.Module) and not _HOOKS:
                 try:
@@ -1225,7 +1172,7 @@ def _make_callback():
 
         def on_step_end(self, args, state, control, **kwargs):
             if control.should_evaluate:
-                clear_dequant_cache()  # evaluation follows this step: no budget until the next safe point
+                clear_dequant_cache()  # evaluation follows: no budget until the next safe point
 
         def on_epoch_end(self, args, state, control, **kwargs):
             if control.should_evaluate:

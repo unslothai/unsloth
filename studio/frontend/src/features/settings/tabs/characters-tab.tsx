@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { Button } from "@/components/ui/button";
+import "@/i18n/en/surfaces";
 import {
   Select,
   SelectContent,
@@ -13,6 +13,7 @@ import { Switch } from "@/components/ui/switch";
 import { ClampedNumberInput } from "@/features/characters/components/clamped-number-input";
 import { readSort, type SortKey, writeSort } from "@/features/characters/library-filters";
 import {
+  CHARACTER_PREFERENCE_DEFAULTS,
   type CharacterPreferenceValues,
   LORE_BUDGET_RANGE,
   LORE_SCAN_DEPTH_RANGE,
@@ -20,6 +21,7 @@ import {
 } from "@/features/characters/preferences-store";
 import { type TranslationKey, useT } from "@/i18n";
 import { useState } from "react";
+import { SettingsResetButton } from "../components/settings-reset-button";
 import { SettingsRow } from "../components/settings-row";
 import { SettingsSection } from "../components/settings-section";
 
@@ -56,6 +58,9 @@ const CHOICES: Record<ChoiceKey, [string, TranslationKey][]> = {
 export function CharactersTab() {
   const t = useT();
   const prefs = useCharacterPreferences();
+  const pristine = (
+    Object.keys(CHARACTER_PREFERENCE_DEFAULTS) as (keyof typeof CHARACTER_PREFERENCE_DEFAULTS)[]
+  ).every((key) => prefs[key] === CHARACTER_PREFERENCE_DEFAULTS[key]);
   const [sort, setSort] = useState<SortKey>(readSort);
 
   const choice = (key: ChoiceKey, label: TranslationKey, description: TranslationKey) => (
@@ -109,8 +114,13 @@ export function CharactersTab() {
 
   return (
     <div className="settings-page">
-      <header className="flex flex-col gap-1">
-        <h1 className="text-xl font-semibold font-heading">{t("settings.tabs.characters")}</h1>
+      <header className="flex items-start justify-between gap-4">
+        <h1 className="min-w-0 text-xl font-semibold font-heading">{t("settings.tabs.characters")}</h1>
+        <SettingsResetButton
+          pristine={pristine}
+          label={t("settings.characters.reset")}
+          onReset={prefs.reset}
+        />
       </header>
 
       <SettingsSection title={t("settings.characters.librarySection")}>
@@ -161,12 +171,6 @@ export function CharactersTab() {
         {choice("replyOrder", "settings.characters.replyOrder", "settings.characters.replyOrderDescription")}
         {toggle("allowSelfReplies", "settings.characters.selfReplies", "settings.characters.selfRepliesDescription")}
       </SettingsSection>
-
-      <div className="flex justify-end">
-        <Button variant="outline" size="sm" onClick={prefs.reset}>
-          {t("settings.characters.reset")}
-        </Button>
-      </div>
     </div>
   );
 }

@@ -85,7 +85,6 @@ def _tiny_moe(experts):
 
 
 def _scenario(rank, world, scenario):
-    """Per-rank differences the plan vote must catch before any module changes, and mixed re-entry."""
     from torch.distributed.device_mesh import init_device_mesh
 
     from unsloth_models_loader import load_models_module
@@ -95,7 +94,6 @@ def _scenario(rank, world, scenario):
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("ep",))["ep"]
     os.environ["UNSLOTH_EP_ONE_EXPERT_SHARD"] = "1"
     if scenario == "per_rank":
-        # Same model, same mesh; one rank keeps the legacy two local experts per rank.
         os.environ["UNSLOTH_EP_ONE_EXPERT_SHARD"] = "0" if rank == 1 else "1"
     model = _tiny_moe(2 if scenario == "per_rank" else 4)
     blocks = tpn.moe_blocks_with_experts(model)
@@ -231,7 +229,7 @@ def _refused_unchanged(scenario, needle, **kwargs):
 
 
 def test_ep_apply_refuses_different_experts_per_rank_on_every_rank():
-    # UNSLOTH_EP_ONE_EXPERT_SHARD set on one rank only: 1 vs 2 experts per rank would leave expert 1 unowned.
+    # Set on one rank only, 1 vs 2 experts per rank would leave expert 1 unowned.
     _refused_unchanged("per_rank", "different expert layout")
 
 

@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/*
- * No descendant-argument :has() on an ancestor of the thread (Chromium re-walks the whole thread
- * per insertion); child has-[>...] is cheap; other ancestors are guarded by the perf ladder.
- */
+/* No descendant :has() on a thread ancestor: Chromium re-walks the thread on each insertion. */
 
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import postcss from "postcss";
 import selectorParser from "postcss-selector-parser";
 
@@ -32,10 +29,7 @@ const stringLiterals = (source: ts.SourceFile): string[] => {
   return out;
 };
 
-/*
- * has-[>[x]] is child (cheap); has-[[x]], has-data-*, has-aria-*, group-has-* are descendant.
- * Match on the class token so `has-[>...]` is not misread by a substring test.
- */
+/* has-[>x] matches children (cheap); has-[x], has-data-*, has-aria-* and group-has-* match descendants. */
 const descendantHasUtilities = (className: string): string[] =>
   className
     .split(/\s+/)
@@ -60,7 +54,6 @@ test("the sidebar wrapper, an ancestor of the whole app, has no descendant-argum
     [],
     `sidebar-wrapper className carries a descendant-argument :has(): ${wrappers[0]}`,
   );
-  // The rule must remain in child form; dropping it would change the inset sidebar.
   assert.ok(
     wrappers[0].includes("has-[>[data-variant=inset]]:bg-sidebar"),
     `sidebar-wrapper lost the inset background rule: ${wrappers[0]}`,
@@ -100,18 +93,15 @@ test("index.css has no descendant-argument :has() on the panels that hold the th
   assert.deepEqual(offenders, [], `descendant-argument :has() on a thread ancestor: ${offenders.join(" | ")}`);
 });
 
-// Elements that hold the whole thread: a descendant :has() on any of them re-walks every message.
 const THREAD_ANCESTORS = [
   ["attribute", "data-wallpaper-workspace"],
   ["attribute", "data-chat-content-root"],
-  // Same element as the workspace on Windows non-chat pages, where the chat stays mounted.
   ["attribute", "data-windows-wallpaper-page"],
   ["class", "aui-thread-viewport"],
 ] as const;
 
 type Node = selectorParser.Node;
 
-// The compound (run of simple selectors between combinators) that `node` sits in.
 const compoundOf = (node: Node): Node[] => {
   const parts = node.parent?.nodes ?? [];
   const at = parts.indexOf(node as never);

@@ -1,16 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_GRPO_TRUNCATED_SUPPORT=1 must only score over truncated sets while every scored policy is the sampler.
-
-Each scoring call rebuilds its own top_k / top_p / min_p kept set from the logits it sees and always keeps the
-scored token. That set is the sampler's only while the scored weights are the rollout weights. A reference model
-(beta != 0) or a stale old policy (TRL computes old logps when gradient_accumulation_steps is not a multiple of
-steps_per_generation * num_iterations) keeps a different set, so an excluded token gets a denominator that
-depends on which token is scored: the implied probabilities no longer sum to 1 and the PPO ratio / KL are wrong.
-Runs the shipped binding block of ``_get_per_token_logps_and_entropies`` on a stub trainer.
-"""
-
 from __future__ import annotations
 
 import ast
@@ -59,8 +49,7 @@ def _sources():
         stmts = getattr(node, field, None)
         if not isinstance(stmts, list):
             continue
-        # Anchored on the try that binds _support_kwargs: an earlier try in the same body also
-        # imports grpo_truncated_support_kwargs (the UNSLOTH_GRPO_LOGPROB_RECOMPUTE scorer pick).
+        # Anchor on the try binding _support_kwargs: an earlier try imports the same helper.
         starts = [
             i
             for i, s in enumerate(stmts)
@@ -94,6 +83,7 @@ def _bind(monkeypatch, trainer):
 
     ns = {
         "self": trainer,
+        "_sampling_support": None,
         "chunked_hidden_states_selective_log_softmax": chunked_hidden_states_selective_log_softmax,
         "chunked_selective_log_softmax": chunked_selective_log_softmax,
     }
@@ -149,20 +139,18 @@ def test_on_policy_without_reference_scores_over_the_kept_set(monkeypatch, train
 )
 def test_policies_with_their_own_kept_set_score_the_full_vocabulary(monkeypatch, trainer, reason):
     ns, messages = _bind(monkeypatch, trainer)
-    # Left unbound: the zoo loss then refuses the support kwargs too, since old / ref logps exist and
-    # the trainer is not marked, so every policy is normalised over the full vocabulary.
+    # Unbound kwargs make the zoo loss normalise every policy over the full vocabulary.
     assert ns["chunked_selective_log_softmax"]() == {}
     assert ns["chunked_hidden_states_selective_log_softmax"]() == {}
     assert not getattr(trainer, "_unsloth_truncated_support_scored", False)
     assert len(messages) == 1 and reason in messages[0]
-    # The zoo's own refusal ("needs an unsloth build ...") would be misleading here: already explained.
     assert trainer._unsloth_truncated_support_refused is True
     _, messages = _bind(monkeypatch, trainer)
     assert not messages
 
 
 def test_refusals_do_not_claim_the_variable_was_set(monkeypatch):
-    # The zoo's automatic kept set fires refusals with the variable unset: never claim "=1" was set.
+    # The zoo's automatic kept set refuses with the variable unset: never claim "=1" was set.
     monkeypatch.delenv("UNSLOTH_GRPO_TRUNCATED_SUPPORT", raising = False)
     _, messages = _bind(monkeypatch, _trainer(beta = 0.04))
     refuse = _refuse_helper(monkeypatch, _SUPPORT)
@@ -185,7 +173,6 @@ def test_refusals_do_not_claim_the_variable_was_set(monkeypatch):
 
 
 def _own_support_logps(logits, index, top_k):
-    """The per-policy rule: each policy's own top-k set, plus the scored token."""
     kth = torch.topk(logits, top_k, dim = -1).values[:, -1:]
     keep = logits >= kth
     keep = keep.scatter(-1, index.unsqueeze(-1), True)
@@ -194,11 +181,9 @@ def _own_support_logps(logits, index, top_k):
 
 
 def test_own_support_scoring_is_not_a_distribution_when_supports_differ():
-    """Per-policy top-2 sets excluding a sampled token make implied probabilities sum above 1."""
     new = torch.tensor([[0.0, 1.0, 2.0]])
     implied = torch.cat([_own_support_logps(new, torch.tensor([i]), 2) for i in range(3)]).exp()
     assert implied.sum().item() > 1.08
-    # Same policy as the sampler: the scored token is always inside the set, so it is a distribution.
     sampler = torch.tensor([[2.0, 1.0, 0.0]])
     on_policy = torch.cat(
         [_own_support_logps(sampler, torch.tensor([i]), 2) for i in range(2)]
@@ -249,8 +234,7 @@ def _refuse_helper(monkeypatch, support):
 
 
 def test_efficient_path_refuses_the_kept_set_for_an_unsynced_sampler(monkeypatch):
-    # compute_efficient (beta = 0, vLLM) never reaches the scoring gate: the zoo loss scores the
-    # current policy, so the refusal has to be recorded on the trainer before returning.
+    # compute_efficient (beta = 0, vLLM) skips the scoring gate, so record the refusal on the trainer.
     refuse = _refuse_helper(monkeypatch, _SUPPORT)
     trainer = _trainer()
     trainer._unsloth_vllm_sync_skip = True
@@ -260,7 +244,6 @@ def test_efficient_path_refuses_the_kept_set_for_an_unsynced_sampler(monkeypatch
         refuse(trainer)
     assert trainer._unsloth_truncated_support_refused is True
     assert len(caught) == 1 and "sync" in str(caught[0].message)
-    # Synced sampler: the kept set is the sampler's, nothing is refused.
     trainer = _trainer()
     refuse(trainer)
     assert not getattr(trainer, "_unsloth_truncated_support_refused", False)

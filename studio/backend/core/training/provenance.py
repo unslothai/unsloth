@@ -965,8 +965,7 @@ def exact_resume_resource_requirements(config: dict[str, Any]) -> tuple[bool, bo
 
 
 def local_model_resume_expectation(config: dict[str, Any]) -> Optional[dict[str, Any]]:
-    """Base of a stored run whose model is a local folder (a continued adapter); checked once
-    loaded, since pinning it as load target would load the bare base."""
+    """Expected base of a stored run whose model is a local folder; checked once the model is loaded."""
     from utils.paths import is_local_path
 
     if not is_local_path(str(config.get("model_name") or "")):

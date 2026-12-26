@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""CPU training fallback: `import unsloth` with no accelerator loads the CPU backend; a GPU host never does."""
 
 from __future__ import annotations
 
@@ -17,7 +16,7 @@ _ROOT = Path(__file__).resolve().parents[1]
 _INIT = _ROOT / "unsloth" / "__init__.py"
 _GPU_INIT = _ROOT / "unsloth" / "_gpu_init.py"
 
-# Modules the CPU backend must never load: GPU kernels, compiled model patches, the GPU bootstrap.
+# The CPU backend must never load these: GPU kernels, model patches, GPU bootstrap.
 _GPU_ONLY = (
     "unsloth._gpu_init",
     "unsloth.models",
@@ -40,7 +39,7 @@ print("PROBE " + json.dumps({
     "fast": [c.__name__ for c in unsloth.FastLanguageModel.__mro__],
     "modules": mods,
     "trainer_file": getattr(sys.modules.get("unsloth.trainer"), "__file__", None),
-    "dataprep": [n for n in ("load_ebook_dataset", "RawTextDataLoader", "TextPreprocessor") if hasattr(unsloth, n)],
+    "dataprep": [n for n in ("load_ebook_dataset", "RawTextDataLoader", "TextPreprocessor", "load_pretokenized_dataset") if hasattr(unsloth, n)],
 }))
 """
 
@@ -101,8 +100,12 @@ def test_no_accelerator_loads_the_cpu_backend():
     assert (
         probe["trainer_file"] is None
     ), "unsloth.trainer must be the CPU shim, not unsloth/trainer.py"
-    # The dataprep helpers the GPU backend exports, without loading synthetic.py.
-    assert probe["dataprep"] == ["load_ebook_dataset", "RawTextDataLoader", "TextPreprocessor"]
+    assert probe["dataprep"] == [
+        "load_ebook_dataset",
+        "RawTextDataLoader",
+        "TextPreprocessor",
+        "load_pretokenized_dataset",
+    ]
 
 
 _PICKLE_PROBE = r"""
@@ -164,7 +167,6 @@ print("PROBE " + json.dumps({"device_type": unsloth.DEVICE_TYPE, "conversations"
 
 @pytest.mark.skipif(not _zoo_has_cpu_backend(), reason = "unsloth_zoo without the CPU backend")
 def test_cpu_backend_exports_to_sharegpt():
-    """`from unsloth import to_sharegpt` works on the CPU backend as it does on GPU and MLX."""
     pytest.importorskip("torch")
     pytest.importorskip("datasets")
     env = {
@@ -209,7 +211,6 @@ def test_gpu_host_never_loads_the_cpu_backend():
 
 
 def test_cpu_handoff_sits_before_any_gpu_setup():
-    """_gpu_init raises the handoff right after `import unsloth_zoo` and before `import torch`."""
     tree = ast.parse(_GPU_INIT.read_text(encoding = "utf-8"))
     raises = [
         n
@@ -257,9 +258,7 @@ def test_cpu_init_only_reached_from_the_handoff():
 
 
 def test_cpu_backend_query_only_reads_an_already_imported_zoo(monkeypatch):
-    """unsloth.device_type asks zoo about the CPU backend without importing it: an import from there
-    reorders zoo's own initialisation under harnesses that preload device_type (CUDA spoof in the
-    test suite), which sent Qwen3.5's linear attention down the Triton path on CPU runners."""
+    """Never import zoo here: it reorders zoo's init under harnesses that preload device_type."""
     import builtins
     import types
 
@@ -292,9 +291,7 @@ def test_cpu_backend_query_only_reads_an_already_imported_zoo(monkeypatch):
 
 @pytest.mark.parametrize("entry", ["studio/backend/main.py", "studio/backend/run.py"])
 def test_studio_processes_opt_out_of_the_cpu_backend_by_default(entry):
-    """Both Studio entry points opt out of the CPU training backend at module level, before anything can
-    import unsloth, and spawned workers inherit it. Only a training worker on a host Studio itself trains on
-    CPU opts back in (studio/backend/core/training/worker.py sets UNSLOTH_FORCE_CPU=1)."""
+    """Only a CPU training worker opts back in (core/training/worker.py sets UNSLOTH_FORCE_CPU=1)."""
     tree = ast.parse((_ROOT / entry).read_text(encoding = "utf-8"))
     opt_out = first_unsloth_import = None
     for node in tree.body:
@@ -335,8 +332,7 @@ print("PROBE " + json.dumps({"device_type": unsloth.DEVICE_TYPE, "error": error}
 
 @pytest.mark.skipif(not _zoo_has_cpu_backend(), reason = "unsloth_zoo without the CPU backend")
 def test_cpu_backend_imports_without_trl():
-    """trl is not a default dependency on Apple Silicon: `import unsloth` on the CPU backend still works,
-    and only building a trainer asks for it."""
+    """trl is not a default dependency on Apple Silicon."""
     pytest.importorskip("torch")
     env = {
         k: v
@@ -346,7 +342,7 @@ def test_cpu_backend_imports_without_trl():
     env.update(
         {
             "UNSLOTH_FORCE_CPU": "1",
-            # Keeps an Apple Silicon host off the MLX backend, as in the test above.
+            # Keeps an Apple Silicon host off the MLX backend.
             "UNSLOTH_FORCE_GPU_PATH": "1",
             "PYTHONPATH": os.pathsep.join(filter(None, [str(_ROOT), env.get("PYTHONPATH")])),
         }
@@ -429,7 +425,7 @@ print("PROBE " + json.dumps({"decoded": tokenizer.decode(ids)}))
 
 @pytest.mark.skipif(not _zoo_has_cpu_backend(), reason = "unsloth_zoo without the CPU backend")
 def test_cpu_load_keeps_spaces_of_a_byte_level_tokenizer(tmp_path):
-    """A byte-level BPE declaring LlamaTokenizerFast (DeepSeek-Coder): transformers v5 loses its spaces and newlines."""
+    """transformers v5 loses spaces and newlines of a byte-level BPE declaring LlamaTokenizerFast."""
     pytest.importorskip("torch")
     transformers = pytest.importorskip("transformers")
     from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
@@ -464,7 +460,7 @@ def test_cpu_load_keeps_spaces_of_a_byte_level_tokenizer(tmp_path):
     env.update(
         {
             "UNSLOTH_FORCE_CPU": "1",
-            # Keeps an Apple Silicon host off the MLX backend, as in the test above.
+            # Keeps an Apple Silicon host off the MLX backend.
             "UNSLOTH_FORCE_GPU_PATH": "1",
             "PYTHONPATH": os.pathsep.join(filter(None, [str(_ROOT), env.get("PYTHONPATH")])),
         }
@@ -482,3 +478,107 @@ def test_cpu_load_keeps_spaces_of_a_byte_level_tokenizer(tmp_path):
     )
     assert probe is not None, out.stderr[-3000:]
     assert probe["decoded"] == text
+
+
+_ADD_NEW_TOKENS_PROBE = r"""
+import json
+import unsloth
+from unsloth import add_new_tokens
+import torch
+from tokenizers import Tokenizer, models, pre_tokenizers
+from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
+
+vocab = {t: i for i, t in enumerate(["<unk>", "<s>", "</s>", "hello", "world"])}
+raw = Tokenizer(models.WordLevel(vocab, unk_token = "<unk>"))
+raw.pre_tokenizer = pre_tokenizers.Whitespace()
+tok = PreTrainedTokenizerFast(tokenizer_object = raw, unk_token = "<unk>", bos_token = "<s>", eos_token = "</s>")
+torch.manual_seed(0)
+model = LlamaForCausalLM(LlamaConfig(
+    vocab_size = len(vocab), hidden_size = 16, intermediate_size = 32, num_hidden_layers = 1,
+    num_attention_heads = 2, num_key_value_heads = 2, tie_word_embeddings = False,
+))
+add_new_tokens(model, tok, new_tokens = ["<NEW_A>", "<NEW_B>"])
+print("PROBE " + json.dumps({
+    "device_type": unsloth.DEVICE_TYPE,
+    "exported": unsloth.add_new_tokens is add_new_tokens,
+    "tokenizer_len": len(tok),
+    "embed_rows": model.get_input_embeddings().weight.shape[0],
+    "head_rows": model.get_output_embeddings().weight.shape[0],
+    "new_ids": tok.convert_tokens_to_ids(["<NEW_A>", "<NEW_B>"]),
+}))
+"""
+
+
+@pytest.mark.skipif(not _zoo_has_cpu_backend(), reason = "unsloth_zoo without the CPU backend")
+def test_cpu_backend_exports_add_new_tokens():
+    pytest.importorskip("torch")
+    pytest.importorskip("tokenizers")
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("UNSLOTH_ALLOW_CPU", "UNSLOTH_DISABLE_CPU_FALLBACK")
+    }
+    env.update(
+        {
+            "UNSLOTH_FORCE_CPU": "1",
+            "UNSLOTH_FORCE_GPU_PATH": "1",
+            "PYTHONPATH": os.pathsep.join(filter(None, [str(_ROOT), env.get("PYTHONPATH")])),
+        }
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", _ADD_NEW_TOKENS_PROBE],
+        capture_output = True,
+        text = True,
+        env = env,
+        timeout = 1200,
+    )
+    probe = next(
+        (json.loads(line[6:]) for line in out.stdout.splitlines() if line.startswith("PROBE ")),
+        None,
+    )
+    assert probe is not None, out.stderr[-3000:]
+    assert probe["device_type"] == "cpu"
+    assert probe["exported"]
+    assert probe["tokenizer_len"] == 7
+    assert probe["embed_rows"] == probe["head_rows"] == 7
+    assert probe["new_ids"] == [5, 6]
+
+
+_AUDIO_PROBE = r"""
+import io, sys, wave
+import torch
+
+real = torch.ops.load_library
+
+def load(path):
+    if "torchcodec" in str(path):
+        raise OSError(f"Could not load this library: {path}")
+    return real(path)
+
+torch.ops.load_library = load
+import unsloth
+assert "unsloth._cpu_init" in sys.modules
+from datasets import Audio, Dataset
+
+wav = io.BytesIO()
+with wave.open(wav, "wb") as out:
+    out.setparams((1, 2, 16000, 0, "NONE", ""))
+    out.writeframes(bytes(3200))
+rows = Dataset.from_dict({"audio": [{"path": "a.wav", "bytes": wav.getvalue()}]})
+print("SAMPLES", len(rows.cast_column("audio", Audio())[0]["audio"]["array"]))
+"""
+
+
+@pytest.mark.skipif(not _zoo_has_cpu_backend(), reason = "unsloth_zoo without the CPU backend")
+def test_cpu_backend_decodes_audio_when_torchcodec_cannot_load():
+    pytest.importorskip("soundfile")
+    pytest.importorskip("torchcodec")
+    env = {
+        **os.environ,
+        "UNSLOTH_FORCE_CPU": "1",
+        "PYTHONPATH": os.pathsep.join(filter(None, [str(_ROOT), os.environ.get("PYTHONPATH")])),
+    }
+    out = subprocess.run(
+        [sys.executable, "-c", _AUDIO_PROBE], capture_output = True, text = True, env = env, timeout = 1200
+    )
+    assert "SAMPLES 1600" in out.stdout, out.stderr[-3000:]

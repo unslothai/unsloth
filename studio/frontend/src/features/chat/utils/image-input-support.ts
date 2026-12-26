@@ -17,6 +17,8 @@ function textOnlyMmprojUnavailableReason(
   return `${label}'s vision projector failed to start, so Unsloth reloaded it in text-only mode. Free memory or update Unsloth, then reload the model before attaching images.`;
 }
 
+export class ImageInputUnavailableError extends Error {}
+
 export function getImageInputUnavailableReason({
   activeModel,
   isExternalModel,
@@ -30,13 +32,12 @@ export function getImageInputUnavailableReason({
 }: {
   activeModel?: ChatModelSummary;
   isExternalModel: boolean;
-  // null/undefined means unknown (default-allow); external models are not in runtime.models[].
+  // null/undefined means vision support is unknown, so images are allowed.
   externalSupportsVision?: boolean | null;
   externalModelLabel?: string | null;
   loadedIsMultimodal: boolean;
   modelLoaded: boolean;
   loadError?: string | null;
-  // Vision was switched off by the user, not missing a projector.
   visionDisabledByUser?: boolean | null;
   mmprojFallbackReason?: MmprojFallbackReason | null;
 }): string | null {
@@ -71,7 +72,7 @@ export function getImageInputUnavailableReason({
     return fallbackReason;
   }
 
-  // loadedIsMultimodal covers vision or audio; block only when activeModel confirms audio-only.
+  // loadedIsMultimodal includes audio; block only confirmed audio-only.
   if (loadedIsMultimodal) {
     const isAudioOnly =
       Boolean(activeModel?.isAudio || activeModel?.hasAudioInput) &&
@@ -93,8 +94,7 @@ export function getImageInputUnavailableReason({
   );
 }
 
-/** Owners of the gate's running-flag pulse, which settles compare-mode waiters on refusal.
- *  Fresh per pulse: siblings share the "__default" key and clearing is by owner. */
+/** Fresh owner per pulse: clearing is by owner and siblings share a key. */
 const imageGateRunOwners = new WeakSet<() => void>();
 
 export function createImageGateRunOwner(): () => void {
@@ -103,7 +103,6 @@ export function createImageGateRunOwner(): () => void {
   return owner;
 }
 
-/** An empty owner list is a legacy run and is taken at face value. */
 export function isImageGateRunOnly(
   owners: readonly { owner: () => void }[] | undefined,
 ): boolean {

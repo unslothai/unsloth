@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { Button } from "@/components/ui/button";
 import { useNativeFileDrop } from "@/features/native-intents";
 import { useT } from "@/i18n";
@@ -18,9 +19,11 @@ export function PortraitPicker({
   avatar,
   previewUrl,
   onChange,
+  emoji,
 }: {
   original: Character | null;
   name: string;
+  emoji?: string;
   avatar: AvatarChoice;
   previewUrl: string | null;
   onChange: (avatar: AvatarChoice) => void;
@@ -47,10 +50,10 @@ export function PortraitPicker({
         {...drop.dragHandlers}
       >
         <Portrait
-          subject={{ id: original?.id, name: name || "?", hasAvatar, avatarRev: original?.avatarRev ?? 0 }}
+          subject={{ id: original?.id, name: name || "?", hasAvatar, avatarRev: original?.avatarRev ?? 0, assistant: { emoji } }}
           imageUrl={previewUrl ?? (avatar === "remove" ? null : undefined)}
           variant="card"
-          className="aspect-[2/3] w-full"
+          className={emoji === undefined ? "aspect-[2/3] w-full" : "aspect-square w-full"}
         />
         <button
           type="button"

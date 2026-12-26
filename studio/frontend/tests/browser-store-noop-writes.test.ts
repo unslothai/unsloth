@@ -63,3 +63,17 @@ test("bookmark actions that change nothing do not rewrite stored bookmarks", () 
   assert.deepEqual(writes, []);
   assert.equal(data.get("unsloth_browser_bookmarks:b1"), stored);
 });
+
+test("a late title renames its visit without adding one, and a site's icon goes with its last visit", () => {
+  const store = useBrowserHistoryStore.getState();
+  const now = () => useBrowserHistoryStore.getState();
+  store.clearHistory();
+  for (const path of ["x", "y"]) store.recordVisit(`https://a.example/${path}`, path);
+  assert.deepEqual([store.retitleVisit("https://a.example/y#part", "New"), store.retitleVisit("https://b.example/", "B")], [true, false]);
+  assert.deepEqual(now().history.map((visit) => visit.title), ["New", "x"]);
+  store.recordIcon("a.example", "https://a.example/i.png");
+  for (const [visit, left] of now().history.map((visit, index) => [visit, 1 - index] as const)) {
+    store.removeVisit(visit.id);
+    assert.equal(Object.keys(now().icons).length, left);
+  }
+});

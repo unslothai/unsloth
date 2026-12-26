@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A chat-only (no-torch) install with a ROCm llama.cpp sizes and shows its AMD card from
-llama-server's own --list-devices (#22093): the amd-smi and torch arms both need ROCm torch."""
+"""No-torch ROCm installs size the AMD card from llama-server --list-devices (#22093)."""
 
 import sys
 from types import SimpleNamespace
@@ -26,7 +25,7 @@ MASK_ENV = (
 
 @pytest.fixture
 def chat_only_rocm_host(monkeypatch):
-    """Windows ROCm prebuilt, no torch, no nvidia-smi / NVML, no mask; returns the list-devices calls."""
+    """Returns the list-devices calls."""
     from utils.hardware import gpu_query, mig
 
     monkeypatch.setitem(sys.modules, "torch", None)  # `import torch` raises ImportError
@@ -138,7 +137,22 @@ def test_an_apu_only_listing_is_cached_so_polls_do_not_respawn(chat_only_rocm_ho
 @pytest.mark.parametrize(
     "name", ["HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"]
 )
-def test_a_visibility_mask_keeps_the_old_unsized_plan(chat_only_rocm_host, monkeypatch, name):
+def test_a_numeric_visibility_mask_sizes_the_card_it_shows(chat_only_rocm_host, monkeypatch, name):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv(name, "0")
+    assert LlamaCppBackend._get_gpu_memory(BINARY) == [(0, 16152, 16304)]
+    assert chat_only_rocm_host["calls"] == [BINARY]
+
+
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+@pytest.mark.parametrize(
+    "name", ["HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"]
+)
+def test_the_masked_inventory_kill_switch_keeps_the_old_unsized_plan(
+    chat_only_rocm_host, monkeypatch, name, platform
+):
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setenv("UNSLOTH_HIP_MASKED_INVENTORY", "off")
     monkeypatch.setenv(name, "0")
     assert LlamaCppBackend._get_gpu_memory(BINARY) == []
     assert chat_only_rocm_host["calls"] == []
@@ -184,3 +198,243 @@ def test_a_failed_or_foreign_listing_reads_as_no_device(chat_only_rocm_host, mon
     )
     assert LlamaCppBackend.hip_device_inventory(BINARY) == []
     assert llama_cpp._hip_inventory_cache == {}
+
+
+GIB = 1024**3
+R9700 = "AMD Radeon AI PRO R9700 (32624 MiB, 32400 MiB free)"
+
+
+def _windows_usage(
+    monkeypatch,
+    records,
+    useds,
+    util = None,
+    temp = None,
+):
+    """``records``: DirectX names by LUID. ``useds``: Dedicated Usage by LUID, absent = no counter."""
+    import utils.hardware.hardware as hw
+
+    monkeypatch.setattr(hw, "sys", SimpleNamespace(platform = "win32"))
+    monkeypatch.setattr(hw, "get_device", lambda: hw.DeviceType.CPU)
+    monkeypatch.setattr(hw, "_installed_llama_backend", lambda: "rocm")
+    monkeypatch.setattr(
+        hw,
+        "_windows_amd_adapter_records_by_luid",
+        lambda *_a, **_k: {luid: {"name": name} for luid, name in records.items()},
+    )
+    monkeypatch.setattr(
+        hw, "_rocm_windows_adapter_memory_bytes", lambda luid, names: useds.get(luid)
+    )
+    monkeypatch.setattr(hw, "_rocm_windows_perf_counter_gpu_util_pct", (util or {}).get)
+    monkeypatch.setattr(hw, "_rocm_windows_d3dkmt_temperature_c", (temp or {}).get)
+    return hw.get_cross_vendor_inference_gpu_info()
+
+
+@pytest.mark.parametrize(
+    "records, useds",
+    [
+        ({0x42: "AMD Radeon(TM) RX 9070 XT"}, {0x42: 4 * GIB}),
+        # An iGPU that llama-server does not list.
+        (
+            {0x42: "AMD Radeon RX 9070 XT", 0x7: "AMD Radeon(TM) Graphics"},
+            {0x42: 4 * GIB, 0x7: GIB},
+        ),
+        # The record of a removed card.
+        ({0x10: "AMD Radeon RX 9070 XT", 0x42: "AMD Radeon RX 9070 XT"}, {0x42: 4 * GIB}),
+    ],
+)
+def test_windows_usage_load_and_temperature_without_torch(
+    chat_only_rocm_host, monkeypatch, records, useds
+):
+    info = _windows_usage(
+        monkeypatch, records, useds, util = {0x42: 82.5}, temp = {0x10: 99.0, 0x42: 61.0, 0x7: 45.0}
+    )
+    [card] = info["devices"]
+    assert card["vram_used_gb"] == 4.0
+    assert card["vram_free_gb"] == 11.92
+    assert card["vram_utilization_pct"] == 25.1
+    assert card["gpu_utilization_pct"] == 82.5
+    assert card["temperature_c"] == 61.0
+    assert info["vram_used_gb_aggregate"] == 4.0
+
+
+@pytest.mark.parametrize(
+    "records, useds",
+    [
+        ({}, {}),
+        ({0x42: "AMD Radeon RX 9070 XT"}, {}),
+        # A mask hides one of two cards of the same model.
+        (
+            {0x10: "AMD Radeon RX 9070 XT", 0x42: "AMD Radeon RX 9070 XT"},
+            {0x10: GIB, 0x42: 4 * GIB},
+        ),
+        ({0x42: "AMD Radeon RX 9070 XT"}, {0x42: 20 * GIB}),
+    ],
+)
+def test_windows_usage_that_cannot_be_matched_stays_unknown(
+    chat_only_rocm_host, monkeypatch, records, useds
+):
+    info = _windows_usage(monkeypatch, records, useds)
+    [card] = info["devices"]
+    assert card["memory_total_gb"] == 15.92
+    assert card["vram_used_gb"] is None
+    assert info["vram_used_gb_aggregate"] is None
+
+
+def test_two_cards_of_the_same_model_only_get_a_total(chat_only_rocm_host, monkeypatch):
+    chat_only_rocm_host["rows"] = [("ROCm0", R9700), ("ROCm1", R9700)]
+    info = _windows_usage(
+        monkeypatch,
+        {0x10: "AMD Radeon AI PRO R9700", 0x20: "AMD Radeon AI PRO R9700"},
+        {0x10: 20 * GIB, 0x20: 2 * GIB},
+        util = {0x10: 90.0, 0x20: 1.0},
+    )
+    for card in info["devices"]:
+        assert card["vram_used_gb"] is None
+        assert "gpu_utilization_pct" not in card
+    assert info["vram_used_gb_aggregate"] == 22.0
+
+
+def test_a_card_filled_to_the_last_mib_still_reads(chat_only_rocm_host, monkeypatch):
+    info = _windows_usage(
+        monkeypatch, {0x42: "AMD Radeon RX 9070 XT"}, {0x42: 16304 * 1024**2 - 4096}
+    )
+    [card] = info["devices"]
+    assert (card["vram_used_gb"], card["vram_free_gb"]) == (15.92, 0.0)
+
+
+def test_a_pc_with_other_makes_reads_only_the_amd_card(chat_only_rocm_host, monkeypatch):
+    import utils.hardware.hardware as hw
+    from test_rocm_windows_vram_7072 import _fake_winreg
+
+    cards = [
+        (0x10DE, 0x1, "NVIDIA GeForce RTX 4090"),
+        (0x8086, 0x2, "Intel(R) UHD Graphics"),
+        (0x1002, 0x3, "AMD Radeon(TM) Graphics"),
+        (0x1002, 0x4, "AMD Radeon RX 9070 XT"),
+        (0x1002, 0x5, "AMD Radeon RX 9070 XT"),  # removed: no counter
+    ]
+    registry = {
+        f"{{{luid}}}": {"VendorId": vendor, "AdapterLuid": luid, "Description": name}
+        for vendor, luid, name in cards
+    }
+    asked = []
+
+    def samples(*counters, instance = "*"):
+        asked.append((counters, instance))
+        return [(instance, float(4 * GIB))] if "_0x00000004*" in instance else []
+
+    monkeypatch.setitem(sys.modules, "winreg", _fake_winreg(registry))
+    monkeypatch.setattr(hw, "sys", SimpleNamespace(platform = "win32"))
+    monkeypatch.setattr(hw, "platform", SimpleNamespace(system = lambda: "Windows"))
+    monkeypatch.setattr(hw, "get_device", lambda: hw.DeviceType.CUDA)
+    monkeypatch.setattr(hw, "IS_ROCM", False)
+    monkeypatch.setattr(hw, "_installed_llama_backend", lambda: "rocm")
+    monkeypatch.setattr(hw, "_windows_gpu_memory_samples", samples)
+    monkeypatch.setattr(hw, "_rocm_windows_perf_counter_gpu_util_pct", {0x4: 50.0}.get)
+    monkeypatch.setattr(hw, "_rocm_windows_d3dkmt_temperature_c", {0x4: 60.0}.get)
+    [card] = hw.get_cross_vendor_inference_gpu_info()["devices"]
+    assert (card["vram_used_gb"], card["gpu_utilization_pct"], card["temperature_c"]) == (
+        4.0,
+        50.0,
+        60.0,
+    )
+    assert asked == [
+        (("Dedicated Usage",), "*luid_0x00000000_0x00000004*"),
+        (("Dedicated Usage",), "*luid_0x00000000_0x00000005*"),
+    ]
+
+
+def test_two_different_cards_each_get_their_own_usage(chat_only_rocm_host, monkeypatch):
+    chat_only_rocm_host["rows"] = [
+        ("ROCm0", "AMD Radeon RX 5700 XT (8176 MiB, 8000 MiB free)"),
+        ("ROCm1", "AMD Radeon RX6500 XT (4080 MiB, 4000 MiB free)"),
+    ]
+    info = _windows_usage(
+        monkeypatch,
+        {0x1: "AMD Radeon RX 6500 XT", 0x2: "AMD Radeon RX 5700 XT"},
+        {0x1: GIB, 0x2: 3 * GIB},
+        util = {0x1: 0.0, 0x2: 9.0},
+    )
+    assert [(d["vram_used_gb"], d["gpu_utilization_pct"]) for d in info["devices"]] == [
+        (3.0, 9.0),
+        (1.0, 0.0),
+    ]
+    assert info["vram_used_gb_aggregate"] == 4.0
+
+
+NO_GPU = {"gpu_name": None, "vram_total_gb": None, "vram_free_gb": None}
+
+
+def _hardware_body(
+    monkeypatch,
+    include_details,
+    summary = NO_GPU,
+    visible = (),
+):
+    import utils.audio_cpp_update as audio_cpp_update
+    import utils.hardware as hardware
+    import utils.llama_cpp_update as llama_cpp_update
+
+    visible_info = {"available": bool(visible), "devices": list(visible)}
+    monkeypatch.setattr(main, "get_backend_visible_gpu_info", lambda: visible_info)
+    monkeypatch.setattr(hardware, "get_gpu_summary", lambda: dict(summary))
+    for name in ("get_package_versions", "export_capability", "video_capability"):
+        monkeypatch.setattr(hardware, name, dict)
+    monkeypatch.setattr(llama_cpp_update, "get_installed_llama_version", lambda: None)
+    monkeypatch.setattr(audio_cpp_update, "get_installed_audio_cpp_version", lambda: None)
+    return main.get_hardware_info(include_details = include_details, current_subject = "test")
+
+
+@pytest.mark.parametrize("include_details", [False, True])
+def test_the_hardware_endpoint_names_the_rocm_card(
+    chat_only_rocm_host, monkeypatch, include_details
+):
+    import utils.hardware.hardware as hw
+
+    monkeypatch.setattr(hw, "get_device", lambda: hw.DeviceType.CPU)
+    monkeypatch.setattr(hw, "_installed_llama_backend", lambda: "rocm")
+    monkeypatch.setattr(main, "_system_gpu_cache", None)
+    body = _hardware_body(monkeypatch, include_details)
+    assert body["gpu"] == {
+        "gpu_name": "AMD Radeon RX 9070 XT",
+        "vram_total_gb": 15.92,
+        "vram_free_gb": None,
+    }
+    if include_details:
+        assert [g["name"] for g in body["gpus"]] == ["AMD Radeon RX 9070 XT"]
+
+
+def _inventory(monkeypatch, *devices):
+    monkeypatch.setattr(
+        main, "_get_cached_system_gpu_info", lambda _logger: ({}, {"devices": list(devices)})
+    )
+
+
+def test_the_hardware_endpoint_skips_cards_that_borrow_ram(monkeypatch):
+    igpu = {
+        "name": "AMD Radeon 780M",
+        "memory_total_gb": 48.0,
+        "shared_memory": True,
+        "visible_ordinal": 0,
+    }
+    card = {"name": "AMD Radeon RX 7600", "memory_total_gb": 8.0, "visible_ordinal": 1}
+    _inventory(monkeypatch, igpu)
+    body = _hardware_body(monkeypatch, True)
+    assert (body["gpu"], body["gpus"]) == (NO_GPU, [])
+    _inventory(monkeypatch, igpu, card)
+    body = _hardware_body(monkeypatch, True)
+    assert body["gpu"]["gpu_name"] == "AMD Radeon RX 7600"
+    assert [g["name"] for g in body["gpus"]] == ["AMD Radeon RX 7600"]
+
+
+def test_the_hardware_endpoint_keeps_the_torch_answer(monkeypatch):
+    monkeypatch.setattr(
+        main, "_get_cached_system_gpu_info", lambda _logger: pytest.fail("torch sees the GPU")
+    )
+    summary = {"gpu_name": "RTX 4090", "vram_total_gb": 24.0, "vram_free_gb": 20.0}
+    body = _hardware_body(
+        monkeypatch, True, summary, [{"name": "RTX 4090", "memory_total_gb": 24.0}]
+    )
+    assert body["gpu"] == summary
+    assert [g["name"] for g in body["gpus"]] == ["RTX 4090"]

@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
+import { enText } from "./helpers/en-text.ts";
+
 const read = (path: string) =>
   readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8");
 
@@ -16,8 +18,19 @@ test("any failure without its own copy reads as unreachable, with the ModelScope
     states.match(
       /case "unknown":\s*default:\s*break;\s*\}([\s\S]*?)\n\}/,
     )?.[1] ?? "";
-  assert.match(fallback, /title: `Can't reach \$\{hub\}`/);
-  assert.match(fallback, /try ModelScope instead/);
+  assert.match(
+    fallback,
+    /title: translate\("composerModelPicker\.hubFailure\.unreachable", \{ hub \}\)/,
+  );
+  assert.equal(
+    enText("composerModelPicker.hubFailure.unreachable", { hub: "X" }),
+    "Can't reach X",
+  );
+  assert.match(fallback, /"composerModelPicker\.hubFailure\.unreachableModelScope"/);
+  assert.match(
+    enText("composerModelPicker.hubFailure.unreachableModelScope"),
+    /try ModelScope instead/,
+  );
   assert.doesNotMatch(states, /(shown|failure) && !offlineLike/);
   assert.equal(
     states.match(/!offlineLike && !tokenRejected \? <UseModelScopeButton \/>/g)

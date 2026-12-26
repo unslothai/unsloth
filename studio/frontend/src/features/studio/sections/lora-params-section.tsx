@@ -7,6 +7,7 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
+import { Input } from "@/components/ui/input";
 import { usePlatformStore } from "@/config/env";
 import {
   getUiTargetModules,
@@ -23,7 +24,7 @@ import { isAdapterMethod } from "@/types/training";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { ParamsSliderRow } from "./params-section-controls";
+import { ParamsRow, ParamsSliderRow } from "./params-section-controls";
 import { selectableOptionStateClassName } from "./params-section-styles";
 
 export function LoraParamsSection(): ReactElement | null {
@@ -33,12 +34,14 @@ export function LoraParamsSection(): ReactElement | null {
     useShallow((state) => ({
       trainingMethod: state.trainingMethod,
       isDecision: state.modelType === "decision",
+      isEmbedding: state.isEmbeddingModel || state.modelType === "embeddings",
       isVisionModel: state.isVisionModel,
       isDatasetImage: state.isDatasetImage,
       loraRank: state.loraRank,
       loraAlpha: state.loraAlpha,
       loraDropout: state.loraDropout,
       loraVariant: state.loraVariant,
+      loraPlusRatio: state.loraPlusRatio,
       finetuneVisionLayers: state.finetuneVisionLayers,
       finetuneLanguageLayers: state.finetuneLanguageLayers,
       finetuneAttentionModules: state.finetuneAttentionModules,
@@ -48,6 +51,7 @@ export function LoraParamsSection(): ReactElement | null {
       setLoraAlpha: state.setLoraAlpha,
       setLoraDropout: state.setLoraDropout,
       setLoraVariant: state.setLoraVariant,
+      setLoraPlusRatio: state.setLoraPlusRatio,
       setFinetuneVisionLayers: state.setFinetuneVisionLayers,
       setFinetuneLanguageLayers: state.setFinetuneLanguageLayers,
       setFinetuneAttentionModules: state.setFinetuneAttentionModules,
@@ -140,8 +144,27 @@ export function LoraParamsSection(): ReactElement | null {
             min={0}
             max={0.5}
             step={0.01}
-            format={(value) => value.toFixed(2)}
           />
+          {!store.isDecision && !store.isEmbedding && deviceType !== "mac" && (
+            <ParamsRow
+              label={t("studio.params.loraPlusRatio")}
+              tooltip={t("studio.params.loraPlusRatioTooltip")}
+            >
+              <Input
+                type="number"
+                step="1"
+                min="0"
+                max="1024"
+                placeholder="-"
+                value={store.loraPlusRatio ?? ""}
+                onChange={(event) => {
+                  const raw = event.target.value.trim();
+                  store.setLoraPlusRatio(raw === "" ? null : Number(raw));
+                }}
+                className="w-28 font-mono"
+              />
+            </ParamsRow>
+          )}
 
           {showVisionLora && (
             <div className="flex flex-col gap-2 pt-1">
@@ -247,36 +270,52 @@ export function LoraParamsSection(): ReactElement | null {
                     label: "DoRA",
                     desc: t("studio.params.weightDecomposed"),
                   },
+                  {
+                    value: "pissa",
+                    label: "PiSSA",
+                    desc: t("studio.params.pissaInit"),
+                  },
                 ] as const
-              ).map((option) => {
-                const unsupportedOnMlx =
-                  !isTrainingLoraVariantSupportedOnDevice(
-                    option.value,
-                    store.trainingMethod,
-                    deviceType,
+              )
+                .filter(
+                  (option) => option.value !== "pissa" || !store.isEmbedding,
+                )
+                .map((option) => {
+                  const unsupportedOnMlx =
+                    !isTrainingLoraVariantSupportedOnDevice(
+                      option.value,
+                      store.trainingMethod,
+                      deviceType,
+                    );
+                  const needsVisionOff =
+                    option.value === "dora" && doraNeedsVisionOff;
+                  const needs16bit =
+                    option.value === "pissa" &&
+                    store.trainingMethod === "qlora";
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      disabled={
+                        unsupportedOnMlx || needsVisionOff || needs16bit
+                      }
+                      aria-pressed={store.loraVariant === option.value}
+                      onClick={() => store.setLoraVariant(option.value)}
+                      className={`flex-1 corner-squircle rounded-md border px-3 py-2 text-left transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 ${selectableOptionStateClassName(store.loraVariant === option.value)}`}
+                    >
+                      <p className="text-xs font-medium">{option.label}</p>
+                      <p className="text-ui-10 text-muted-foreground">
+                        {unsupportedOnMlx
+                          ? t("studio.params.notSupportedAppleSilicon")
+                          : needsVisionOff
+                            ? t("studio.params.doraNeedsVisionLayersOff")
+                            : needs16bit
+                              ? t("studio.params.pissaNeeds16bit")
+                              : option.desc}
+                      </p>
+                    </button>
                   );
-                const needsVisionOff =
-                  option.value === "dora" && doraNeedsVisionOff;
-                return (
-                  <button
-                    key={option.value}
-                    type="button"
-                    disabled={unsupportedOnMlx || needsVisionOff}
-                    aria-pressed={store.loraVariant === option.value}
-                    onClick={() => store.setLoraVariant(option.value)}
-                    className={`flex-1 corner-squircle rounded-md border px-3 py-2 text-left transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 ${selectableOptionStateClassName(store.loraVariant === option.value)}`}
-                  >
-                    <p className="text-xs font-medium">{option.label}</p>
-                    <p className="text-ui-10 text-muted-foreground">
-                      {unsupportedOnMlx
-                        ? t("studio.params.notSupportedAppleSilicon")
-                        : needsVisionOff
-                          ? t("studio.params.doraNeedsVisionLayersOff")
-                          : option.desc}
-                    </p>
-                  </button>
-                );
-              })}
+                })}
             </div>
           )}
         </div>

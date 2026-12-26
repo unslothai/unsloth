@@ -21,7 +21,6 @@ function isAuxNode(node: Node): boolean {
   return node.type === "aux";
 }
 
-/** Fit targets without notes and aux nodes, falling back to all nodes if none remain. */
 export function getFitViewTargetNodes(nodes: Node[]): Node[] {
   const primary = nodes.filter(
     (node) => !(isMarkdownNoteNode(node) || isAuxNode(node)),
@@ -29,7 +28,7 @@ export function getFitViewTargetNodes(nodes: Node[]): Node[] {
   return primary.length > 0 ? primary : nodes;
 }
 
-/** All fitView call sites go through this so zoom, padding and filtering stay consistent. */
+/** All fitView calls go through this. */
 export function buildFitViewOptions(
   nodes: Node[],
   overrides?: Partial<FitViewOptions>,

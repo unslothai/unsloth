@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A leader that leaves before the call lets its followers coalesce again; a member stopped just before the call is
-not rendered; the idle path stays a direct dispatch."""
-
 from __future__ import annotations
 
 import asyncio
@@ -77,7 +74,7 @@ def test_a_leader_cancelled_while_waiting_lets_its_followers_render_as_one_call(
 
 
 def test_a_follower_stopped_just_before_the_call_is_not_rendered(monkeypatch):
-    # Followers would only notice a stop on their next tick: make that tick never come before the call.
+    # Followers notice a stop only on their next tick; make that tick never precede the call.
     monkeypatch.setattr(batching, "POLL_S", 30.0)
     rendering = {"on": True}
     stopped = {"b": False}

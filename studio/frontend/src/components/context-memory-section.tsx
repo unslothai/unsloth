@@ -1,196 +1,165 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { DisclosureSummary } from "@/components/context-summary";
-import { Switch } from "@/components/ui/switch";
 import type { ContextMemorySnapshot } from "@/features/settings/api/learned-memory";
 import { useT } from "@/i18n";
-import { useEffect, useState } from "react";
+import { cn } from "@/lib/utils";
+import { ArrowRight02Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { type ReactNode, useEffect, useState } from "react";
 
-const scopeLabels = {
-  personal: "context.memoryPersonal",
-  project: "context.memoryProject",
+const SHOWN_FACTS = 4;
+const OFF_REASONS = {
+  settings_disabled: "context.memorySettingsDisabled",
+  project_disabled: "context.memoryProjectDisabled",
+  thread_disabled: "context.memoryThreadDisabled",
 } as const;
+const ROW = "px-3 py-2";
 
-/** Reads only while expanded; `load` must be referentially stable. */
 export function ContextMemorySection({
   title,
   load,
-  onEnabledChange,
-  disabled = false,
+  onManage,
   refreshKey,
+  control,
 }: {
   title?: string;
   load: () => Promise<ContextMemorySnapshot>;
-  onEnabledChange?: (enabled: boolean) => Promise<void>;
-  disabled?: boolean;
+  onManage?: () => void;
   refreshKey?: string | number | boolean;
+  control?: ReactNode;
 }) {
   const t = useT();
-  const [open, setOpen] = useState(false);
   const [snapshot, setSnapshot] = useState<ContextMemorySnapshot | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
-  const [revision, setRevision] = useState(0);
+  const [showAll, setShowAll] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
-    if (!open) return;
     let live = true;
-    setRefreshing(true);
     setError("");
     void load().then(
       (memory) => {
-        if (live) {
-          setSnapshot(memory);
-          setRefreshing(false);
-        }
+        if (live) setSnapshot(memory);
       },
       (cause: unknown) => {
         if (live) {
           setError(cause instanceof Error ? cause.message : String(cause));
-          setRefreshing(false);
         }
       },
     );
     return () => {
       live = false;
     };
-  }, [load, open, revision, refreshKey]);
-  const unavailableReason =
-    snapshot?.status === "settings_disabled"
-      ? t("context.memorySettingsDisabled")
-      : snapshot?.status === "missing_thread"
-        ? t("context.memoryUnsaved")
+  }, [load, refreshKey]);
+  const status = snapshot?.status;
+  const offReason =
+    status && status in OFF_REASONS
+      ? OFF_REASONS[status as keyof typeof OFF_REASONS]
+      : undefined;
+  const savedHere = new Set(
+    snapshot?.saved_here.map(({ scope, key }) => `${scope}.${key}`),
+  );
+  const facts = (status === "enabled" ? (snapshot?.facts ?? []) : [])
+    .map((fact) => ({ ...fact, id: `${fact.scope}.${fact.key}` }))
+    .sort((a, b) => Number(savedHere.has(b.id)) - Number(savedHere.has(a.id)));
+  const shown =
+    showAll || facts.length <= SHOWN_FACTS + 1
+      ? facts
+      : facts.slice(0, SHOWN_FACTS);
+  const note = offReason
+    ? t(offReason)
+    : status === "missing_thread"
+      ? t("context.memoryUnsaved")
+      : status === "enabled" && !facts.length && !snapshot?.omitted
+        ? t("context.memoryNone")
         : undefined;
-  const controlDisabled =
-    disabled || saving || refreshing || !!unavailableReason;
-  const memoryLabel = t("context.memoryLabel");
-
-  async function toggle(enabled: boolean) {
-    if (!onEnabledChange || controlDisabled) return;
-    setSaving(true);
-    setError("");
-    try {
-      await onEnabledChange(enabled);
-      setRefreshing(true);
-      setRevision((old) => old + 1);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setSaving(false);
-    }
-  }
   return (
-    <details
-      className="border-t border-border/60 pt-2.5"
-      onToggle={(event) => setOpen(event.currentTarget.open)}
-    >
-      <DisclosureSummary className="text-ui-13 font-normal leading-5">
-        {title ?? t("context.memoryFacts")}
-      </DisclosureSummary>
-      {open && (
-        <div className="mt-2 grid gap-2 text-ui-13 leading-5">
+    <div className="relative border-t border-border/60 pt-2.5">
+      {control && (
+        <div className="absolute end-0 top-2.5 flex h-lh -translate-y-[0.5px] items-center text-ui-13 leading-5">
+          {control}
+        </div>
+      )}
+      <details>
+        <DisclosureSummary
+          className={cn("text-ui-13 font-normal leading-5", control && "me-10")}
+          value={status === "enabled" ? facts.length : undefined}
+        >
+          {title ?? t("context.memoryFacts")}
+        </DisclosureSummary>
+        <div className="mt-2 divide-y divide-border/60 overflow-hidden rounded-lg bg-muted/50 text-ui-13 leading-5">
           {error && (
-            <p role="alert" className="text-xs text-destructive">
+            <p role="alert" className={`${ROW} text-xs text-destructive`}>
               {error}
             </p>
           )}
           {!snapshot && !error && (
-            <p role="status" className="text-xs text-muted-foreground">
+            <p role="status" className={`${ROW} text-xs text-muted-foreground`}>
               {t("common.loading")}
             </p>
           )}
-          {snapshot && (
-            <>
-              {onEnabledChange && (
-                <label className="flex items-center justify-between gap-3">
-                  {memoryLabel}
-                  <Switch
-                    aria-label={memoryLabel}
-                    checked={snapshot.status === "enabled"}
-                    aria-disabled={controlDisabled}
-                    className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
-                    onCheckedChange={(value) => void toggle(value)}
-                  />
-                </label>
-              )}
-              {!onEnabledChange && snapshot.status === "thread_disabled" && (
-                <p className="text-xs text-muted-foreground">
-                  {t("context.memoryThreadDisabled")}
-                </p>
-              )}
-              {unavailableReason && (
-                <p className="text-xs text-muted-foreground">
-                  {unavailableReason}
-                </p>
-              )}
-              {snapshot.status === "enabled" && (
-                <>
-                  {(["personal", "project"] as const).map((scope) => {
-                    const facts = snapshot.facts.filter(
-                      (fact) => fact.scope === scope,
-                    );
-                    return (
-                      facts.length > 0 && (
-                        <div key={scope}>
-                          <h3 className="text-xs font-medium">
-                            {t(scopeLabels[scope])}
-                          </h3>
-                          <ul className="mt-1 list-disc space-y-1 ps-4">
-                            {facts.map(({ key, value }) => (
-                              <li
-                                key={key}
-                                className="whitespace-pre-wrap break-words"
-                              >
-                                {value}
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      )
-                    );
-                  })}
-                  <details className="border-t border-border/50 pt-2">
-                    <DisclosureSummary className="text-xs font-medium">
-                      {t("context.memorySavedHere", {
-                        count: snapshot.saved_here.length,
-                      })}
-                    </DisclosureSummary>
-                    {snapshot.saved_here.length ? (
-                      <ul className="mt-2 space-y-2">
-                        {snapshot.saved_here.map((fact) => (
-                          <li
-                            key={fact.scope + "." + fact.key}
-                            className="break-words"
-                          >
-                            <span className="me-2 text-xs text-muted-foreground">
-                              {t(scopeLabels[fact.scope])}
-                            </span>
-                            {fact.value}
-                          </li>
-                        ))}
-                      </ul>
-                    ) : (
-                      <p className="mt-2 text-xs text-muted-foreground">
-                        {t("context.memoryNoneSavedHere")}
+          {note && (
+            <p className={`${ROW} text-xs text-muted-foreground`}>{note}</p>
+          )}
+          {shown.length > 0 && (
+            <ul className="divide-y divide-border/60">
+              {shown.map((fact) => {
+                const tags = [
+                  ...(fact.scope === "project"
+                    ? [t("context.memoryProject")]
+                    : []),
+                  ...(savedHere.has(fact.id)
+                    ? [t("context.memorySavedHere")]
+                    : []),
+                ];
+                return (
+                  <li key={fact.id} className={ROW}>
+                    <p
+                      dir="auto"
+                      title={fact.value}
+                      className="line-clamp-3 whitespace-pre-wrap break-words"
+                    >
+                      {fact.value}
+                    </p>
+                    {tags.length > 0 && (
+                      <p className="text-ui-11 leading-4 text-muted-foreground">
+                        {tags.join(" · ")}
                       </p>
                     )}
-                  </details>
-                  {!snapshot.facts.length && !snapshot.omitted && (
-                    <p className="text-xs text-muted-foreground">
-                      {t("context.memoryNone")}
-                    </p>
-                  )}
-                  {!!snapshot.omitted && (
-                    <p className="text-xs text-muted-foreground">
-                      {t("context.memoryOmitted", { count: snapshot.omitted })}
-                    </p>
-                  )}
-                </>
-              )}
-            </>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {shown.length < facts.length && (
+            <button
+              type="button"
+              className={`${ROW} w-full text-start text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:text-foreground focus-visible:outline-none`}
+              onClick={() => setShowAll(true)}
+            >
+              {t("context.memoryShowAll", { count: facts.length })}
+            </button>
+          )}
+          {!!snapshot?.omitted && (
+            <p className={`${ROW} text-xs text-muted-foreground`}>
+              {t("context.memoryOmitted", { count: snapshot.omitted })}
+            </p>
+          )}
+          {onManage && (
+            <button
+              type="button"
+              className={`${ROW} flex w-full items-center justify-between gap-2 text-start text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:bg-muted focus-visible:text-foreground focus-visible:outline-none`}
+              onClick={onManage}
+            >
+              {t("context.memoryManage")}
+              <HugeiconsIcon
+                icon={ArrowRight02Icon}
+                strokeWidth={1.75}
+                className="size-3.5 shrink-0 rtl:-scale-x-100"
+              />
+            </button>
           )}
         </div>
-      )}
-    </details>
+      </details>
+    </div>
   );
 }

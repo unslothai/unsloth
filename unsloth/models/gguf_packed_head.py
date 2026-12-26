@@ -1,16 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """Untied GGUF output head kept as its blocks, decoded one vocabulary chunk at a time; tied heads stay dense."""
 
@@ -147,7 +136,8 @@ class UnslothGGUFOutputHead(_gp.UnslothGGUFLinear):
         if torch.is_grad_enabled() and x.requires_grad:
             return _PackedHeadLinear.apply(x, self)
         with torch.no_grad():
-            return _chunked_logits(self, x)
+            y = _gp._token_in_one_launch(self, x, None)
+            return _chunked_logits(self, x) if y is None else y
 
 
 def keep_head_packed(model, module, name, output_embeddings, weight_scale):
@@ -223,7 +213,36 @@ def patch_peft_for_packed_output_head():
             return original(lora_config, adapter_name, target, *args, **kwargs)
 
         _create_new_module._unsloth_packed_head = True
+        _create_new_module.__wrapped__ = original
         LoraModel._create_new_module = staticmethod(_create_new_module)
+    try:
+        from peft.utils.other import TrainableTokensWrapper
+    except Exception:
+        TrainableTokensWrapper = None
+    if TrainableTokensWrapper is not None:
+        tt_wrap_init = TrainableTokensWrapper.__init__
+        if not getattr(tt_wrap_init, "_unsloth_packed_head", False):
+
+            def _tt_wrap_init(self, module_to_save, *args, **kwargs):
+                densify_packed_output_head(module_to_save)
+                return tt_wrap_init(self, module_to_save, *args, **kwargs)
+
+            _tt_wrap_init._unsloth_packed_head = True
+            TrainableTokensWrapper.__init__ = _tt_wrap_init
+    try:
+        from peft.tuners.trainable_tokens.layer import TrainableTokensLayer
+    except Exception:
+        TrainableTokensLayer = None
+    if TrainableTokensLayer is not None:
+        tt_layer_init = TrainableTokensLayer.__init__
+        if not getattr(tt_layer_init, "_unsloth_packed_head", False):
+
+            def _tt_layer_init(self, base_layer, *args, **kwargs):
+                densify_packed_output_head(base_layer)
+                return tt_layer_init(self, base_layer, *args, **kwargs)
+
+            _tt_layer_init._unsloth_packed_head = True
+            TrainableTokensLayer.__init__ = _tt_layer_init
     return True
 
 

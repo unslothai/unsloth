@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Use npm ci for committed lockfiles: npm install rewrites the lock when package.json drifts."""
+"""npm install rewrites the lock when package.json drifts."""
 
 import re
 from pathlib import Path
@@ -9,7 +9,7 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[2]
 LOCKED_DIRS = ("studio", "studio/frontend", "studio/backend/core/data_recipe/oxc-validator")
-# `npm install` survives only as the no-lockfile fallback and the global bun install.
+# `npm install` stays only for the no-lockfile fallback and global bun.
 _BARE_INSTALL = re.compile(r"\bnpm\s+install\b(?!\s+-g\b)")
 
 
@@ -68,7 +68,7 @@ def test_bun_is_not_provisioned_when_npm_ci_will_run():
 
 
 def test_bun_is_not_provisioned_without_a_frontend_build():
-    # Node provisioned only for the OXC validator (every Desktop install/update) must not fetch bun.
+    # Node installed only for the OXC validator must not fetch bun.
     sh = _read("studio/setup.sh")
     build_branch = sh.index('elif [ "$_NEED_FRONTEND_BUILD" = false ]; then')
     assert build_branch < sh.index("npm install -g bun")

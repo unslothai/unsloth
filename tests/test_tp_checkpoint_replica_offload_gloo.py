@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tensor parallel Trainer checkpoints (gloo CPU, 2 ranks):
-
-- a persistent for_inference replica in at save / resume time is released first (as pipeline parallel does), so
-  the 1-GPU optimizer.pt holds every state and a resume restores the shards the optimizer steps;
-- an optimizer state kept host-backed by UNSLOTH_OFFLOAD_OPTIMIZER_STATE is gathered from the parameter's
-  device (NCCL gathers device tensors only; mocked here by a parameter on the meta device), and a resume on
-  another layout puts the loaded state back on the host."""
-
 import multiprocessing
 import os
 
@@ -56,9 +48,7 @@ def _case_replica(rank, world, tmp):
     opt.step()
     trainer, out = _trainer(model, opt, rank), {}
 
-    tp_replica.tp_for_inference(
-        model
-    )  # a callback's FastLanguageModel.for_inference before the save
+    tp_replica.tp_for_inference(model)
     out["replica_in"] = tp_replica.replica_active(model)
     ckpt = os.path.join(tmp, "ckpt")
     tpn._tp_save_optimizer_and_scheduler(trainer, ckpt)
@@ -80,10 +70,8 @@ def _case_replica(rank, world, tmp):
     with torch.no_grad():
         for n, p in model.named_parameters():
             if p.requires_grad:
-                _local(p).add_(1.0)  # weight drift the resume must undo
-    tp_replica.tp_for_inference(
-        model
-    )  # train, for_inference, generate, then trainer.train(resume_from_checkpoint)
+                _local(p).add_(1.0)
+    tp_replica.tp_for_inference(model)
     tpn._tp_load_from_checkpoint(trainer, ckpt)
     out["released_by_load"] = not tp_replica.replica_active(model)
     out["resume_err"] = max(
@@ -113,15 +101,12 @@ class _Offloader:
         self.calls.append("finish")
 
     def load_on_host(self, load, state_dict):
-        # What offload_optimizer_state attaches (#20026): run the given loader, then put the state back on
-        # the host, as the real offloader's _load_on_host ends.
         result = load(state_dict)
         self.finish(self.offload())
         return result
 
 
 def _offloader_reads(path):
-    """Attributes unsloth code reads off `optimizer._unsloth_state_offloader`, e.g. `load_on_host`."""
     reads = set()
     for node in ast.walk(ast.parse(path.read_text(encoding = "utf-8"))):
         if (
@@ -142,8 +127,7 @@ def _offloader_reads(path):
 
 
 def test_the_fake_offloader_has_what_portable_resume_reads():
-    """A fake missing an attribute portable_resume looks up turns the offload path into a silent no-op (the fake
-    lacked load_on_host after #20026, so the offload case saw no calls at all). Name the missing one instead."""
+    """A fake missing an attribute makes the offload path a silent no-op."""
     path = pathlib.Path(__file__).resolve().parents[1] / "unsloth" / "models" / "portable_resume.py"
     reads = _offloader_reads(path)
     assert "load_on_host" in reads, reads
@@ -157,8 +141,7 @@ def _case_offload(rank, world, tmp):
     DTensor, Shard = tpn._dtensor_api()[0], tpn._dtensor_api()[3]
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))
     out = {}
-    # A parameter shard on another device than the state's host-backed shard: the gather must see the
-    # parameter's device (on GPU that is the NCCL device; here the meta device stands in for it).
+    # The gather must see the parameter's device; meta stands in for the NCCL device.
     shape, local_shape = (2 * world, 3), (2, 3)
     p = DTensor.from_local(
         torch.empty(local_shape, device = "meta"),
@@ -189,7 +172,7 @@ def _case_offload(rank, world, tmp):
         tpn._full = real_full
     out["gather_device"] = seen
 
-    # A resume on another layout loads through the optimizer class method: the offloader must run after it.
+    # The offloader must run after the optimizer class method loads on another layout.
     model = torch.nn.Linear(3, 2)
     inner = torch.optim.AdamW(model.parameters(), lr = 1e-3)
     offloader = _Offloader()
@@ -235,6 +218,7 @@ def _worker(rank, world, port, case, tmp):
     )
     try:
         torch.save(CASES[case](rank, world, tmp), os.path.join(tmp, f"result_{rank}.pt"))
+        dist.barrier()  # a rank that leaves first can cut off a joining peer
     finally:
         dist.destroy_process_group()
 
@@ -267,7 +251,6 @@ def test_tp_checkpoint_releases_the_inference_replica():
         assert res["trainables_count"][0] == res["trainables_count"][1], res
         assert res["resume_err"] == 0.0, res
         if rank == 0:
-            # Every optimizer state in the 1-GPU file (main wrote 0: the replica's tensors matched none).
             assert res["portable_states"] == res["optimizer_states"] > 0, res
 
 

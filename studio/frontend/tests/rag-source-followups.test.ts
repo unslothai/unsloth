@@ -130,6 +130,7 @@ test("a picked folder past the cap keeps the first files and counts the rest", (
 function queueHarness() {
   const slots: unknown[] = [];
   const effects: Array<() => void> = [];
+  const cleanups: Array<() => void> = [];
   const toasts: string[] = [];
   let cursor = 0;
   const react = {
@@ -149,13 +150,16 @@ function queueHarness() {
       ];
     },
     useCallback: (fn: unknown) => fn,
-    useEffect(effect: () => void, deps: unknown[]) {
+    useEffect(effect: () => void | (() => void), deps: unknown[]) {
       const index = cursor++;
       const previous = slots[index] as unknown[] | undefined;
       if (previous && deps.every((dep, i) => Object.is(dep, previous[i])))
         return;
       slots[index] = deps;
-      effects.push(effect);
+      effects.push(() => {
+        const cleanup = effect();
+        if (cleanup) cleanups.push(cleanup);
+      });
     },
   };
   const { useUploadQueue } = loadWithStubs<{
@@ -185,6 +189,9 @@ function queueHarness() {
       const result = useUploadQueue((items) => ran.push(items), busy, key);
       for (const effect of effects.splice(0)) effect();
       return result;
+    },
+    unmount() {
+      for (const cleanup of cleanups.splice(0)) cleanup();
     },
   };
 }
@@ -219,6 +226,15 @@ test("a drop that resolves after a switch is not added to the new destination", 
   assert.ok(app.toasts.some((message) => message.includes("not added")));
   app.render(false, "p2").enqueue(["b"]);
   assert.deepEqual(app.ran, [["b"]]);
+});
+
+test("files still queued when the page is closed are reported", () => {
+  const app = queueHarness();
+  app.render(true, "p1").enqueue(["b", "c"]);
+  app.toasts.length = 0;
+  app.unmount();
+  assert.deepEqual(app.ran, []);
+  assert.deepEqual(app.toasts, ["2 queued files were not added"]);
 });
 
 test("files queued for one project are not added to the next", () => {

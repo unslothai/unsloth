@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-<#
-    Fast-* wrappers are advanced PowerShell functions. Short flags such as pip's
-    `-d` can bind to common parameters such as `-Debug` instead of reaching pip.
-    These tests require long flags at call sites and verify `--dest` is forwarded.
-#>
+<# Short flags like `-d` can bind to common parameters such as `-Debug` in Fast-* wrappers. #>
 
 BeforeAll {
     . (Join-Path $PSScriptRoot 'Get-FunctionSource.ps1')

@@ -115,7 +115,10 @@ def test_txt2img_returns_ids_urls_and_inline_images(monkeypatch):
         ]
     }
     content = result["content"]
-    assert json.loads(content[0]["text"]) == result["structuredContent"]
+    assert json.loads(content[0]["text"])["images"] == [
+        {key: value for key, value in image.items() if value is not None}
+        for image in result["structuredContent"]["images"]
+    ]
     assert [c["type"] for c in content[1:]] == ["image", "image", "resource_link"]
     assert base64.b64decode(content[1]["data"]) == PNG
     assert content[1]["mimeType"] == "image/png"
@@ -178,6 +181,12 @@ def test_upscale_without_init_image_keeps_its_own_refusal(monkeypatch):
     [
         {"workflow": "reference", "init_image": PNG_URL, "reference_images": [PNG_URL]},
         {"init_image": PNG_URL, "reference_images": [PNG_URL, PNG_URL]},
+        {
+            "workflow": "reference",
+            "init_image": PNG_URL,
+            "reference_images": [PNG_URL],
+            "reference_resolution": 512,
+        },
         {"workflow": "outpaint", "init_image": PNG_URL, "mask_image": PNG_URL},
         {"init_image": PNG_URL, "mask_image": PNG_URL},
         {"workflow": "edit", "init_image": PNG_URL},

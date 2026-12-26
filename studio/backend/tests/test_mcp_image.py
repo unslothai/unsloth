@@ -732,3 +732,16 @@ def test_gguf_loop_gates_and_forwards_the_image_like_the_other_loops():
         "decision.as_assistant_tool_call()"
     )
     assert "kwargs['mcp_image'] = image_share['image']" in statements
+
+
+def test_disabled_image_tool_does_not_enable_attachments(mapped_server):
+    from routes import mcp_servers as routes_mcp
+    mcp_servers_db.update_server("srv1", {"disabled_tools_json": '["lookup"]'})
+    for cached in (None, [LOOKUP]):
+        if cached is None:
+            mcp_client.invalidate_tool_cache("srv1")
+        else:
+            mcp_client.cache_tools("srv1", cached)
+        assert not routes_mcp._row_to_response(
+            mcp_servers_db.get_server("srv1")
+        ).image_mappings_active

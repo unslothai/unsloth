@@ -1,0 +1,518 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+# Root tests that read studio/ or scan the whole repo belong in studio-cross-tests-ci.yml.
+
+# A PR runs only the test files it can affect, using the nightly's record of what each runs.
+
+name: Core repo tests CI
+
+on:
+  pull_request:
+    paths:
+      - 'unsloth/**'
+      - 'unsloth_cli/**'
+      - 'tests/**'
+      # Backend CI's; no shard here reads them.
+      - '!tests/studio/**'
+      - 'docker/**'
+      - 'scripts/**'
+      - '*.py'
+      - 'pyproject.toml'
+      - 'build.sh'
+      - 'README.md'
+      - '.gitattributes'
+      - '.gitignore'
+      - '.pre-commit-config.yaml'
+      - 'studio/backend/requirements/**'
+      - 'install.sh'
+      - 'install.ps1'
+      - 'studio/setup.sh'
+      - 'studio/setup.ps1'
+      - 'studio/__init__.py'
+      - 'studio/install_manifest.py'
+      - 'studio/launchd/**'
+      - 'studio/systemd/**'
+      - 'studio/backend/vendor/laya/**'
+      - 'studio/backend/utils/bnb_stand_in.py'
+      - 'studio/backend/utils/datasets/online_tokenization.py'
+      - 'studio/backend/utils/hardware/hardware.py'
+      - 'studio/backend/utils/subprocess_compat.py'
+      # Tests here read workflows, actions and their scripts.
+      - '.github/**'
+  push:
+    branches: [main]
+    paths:
+      - 'unsloth/**'
+      - 'unsloth_cli/**'
+      - 'tests/**'
+      # Backend CI's; no shard here reads them.
+      - '!tests/studio/**'
+      - 'docker/**'
+      - 'scripts/**'
+      - '*.py'
+      - 'pyproject.toml'
+      - 'build.sh'
+      - 'README.md'
+      - '.gitattributes'
+      - '.gitignore'
+      - '.pre-commit-config.yaml'
+      - 'studio/backend/requirements/**'
+      - 'install.sh'
+      - 'install.ps1'
+      - 'studio/setup.sh'
+      - 'studio/setup.ps1'
+      - 'studio/__init__.py'
+      - 'studio/install_manifest.py'
+      - 'studio/launchd/**'
+      - 'studio/systemd/**'
+      - 'studio/backend/vendor/laya/**'
+      - 'studio/backend/utils/bnb_stand_in.py'
+      - 'studio/backend/utils/datasets/online_tokenization.py'
+      - 'studio/backend/utils/hardware/hardware.py'
+      - 'studio/backend/utils/subprocess_compat.py'
+      # Tests here read workflows, actions and their scripts.
+      - '.github/**'
+  schedule:
+    - cron: '23 5 * * *'
+  workflow_dispatch:
+
+concurrency:
+  # Same contract as studio-backend-ci.yml: on a PR a new push cancels the old run; on main a
+  # running run finishes and only the newest pending one is kept
+  # (tests/studio/test_main_runs_survive_merge_bursts.py).
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  core-plan:
+    name: What this pull request can affect
+    if: github.event_name != 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      all: ${{ steps.plan.outputs.all }}
+      jobs: ${{ steps.plan.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # The merge commit and its base parent.
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Newest record of a full run
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: core-ran.json.gz
+          key: core-ran-none
+          restore-keys: core-ran-
+
+      - name: Test files and jobs (on a pull request; else the jobs that record all of them)
+        id: plan
+        run: python3 .github/scripts/distributed_ci_plan.py plan "$GITHUB_EVENT_NAME" core-ran.json.gz core >> "$GITHUB_OUTPUT"
+
+  core-repo-tests:
+    name: Repo tests (CPU, ${{ matrix.shard }})
+    needs: core-plan
+    # Also when the plan was skipped (not a pull request) or failed.
+    if: ${{ !cancelled() && needs.core-plan.outputs.all != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env: &shard_env
+      PYTEST_ADDOPTS: ${{ startsWith(matrix.shard, 'record-') && '-p ran_record' || '' }}
+    strategy:
+      # `rest` is tests/ minus the other roots, so new files land in exactly one shard.
+      fail-fast: false
+      matrix:
+        include:
+          # test_ggu*[!o]o.py brings back test_gguf_packed_offload_auto.py.
+          - shard: saving
+            selection: >-
+              tests/test_ggu*[!o].py
+              tests/test_ggu*[!o]o.py
+              tests/test_ge*.py
+              tests/test_grp*[!o].py
+              tests/test_re*[!o].py
+              tests/saving
+              tests/utils
+              --ignore=tests/saving/gpt-oss-merge
+              --ignore=tests/saving/language_models
+              --ignore=tests/saving/non_peft
+              --ignore=tests/saving/text_to_speech_models
+              --ignore=tests/saving/vision_models
+              --ignore=tests/saving/test_unsloth_save.py
+              --ignore=tests/utils/test_qat.py
+              tests/python/test_adapter_probe_no_exist.py
+              tests/python/test_audio_processor_load.py
+              tests/python/test_bitsandbytes_kernel_readiness.py
+              tests/python/test_block_compile_ddp_no_split.py
+              tests/python/test_change_system_message.py
+              tests/python/test_chat_template_tool_calls_none.py
+              tests/python/test_chatml_bos_parity.py
+              tests/python/test_construct_chat_template_validation.py
+              tests/python/test_cpo_processor_text_tokenizer.py
+              tests/python/test_docker_single_compile_worker_options.py
+              tests/python/test_dpo_vision_model_detection.py
+              tests/python/test_dpo_vision_processor_passthrough.py
+              tests/python/test_fast_language_model_text_only.py
+              tests/python/test_fast_model_config_passthrough.py
+              tests/python/test_fast_sentence_transformer_lora_seed.py
+              tests/python/test_feature_extractor_only_checkpoints.py
+              tests/python/test_flat_adamw8bit.py
+              tests/python/test_flat_adamw8bit_eligibility.py
+              tests/python/test_fused_linear_bco.py
+              tests/python/test_fused_linear_dpo_compute_loss.py
+              tests/python/test_fused_linear_grpo_scorer_parity.py
+              tests/python/test_fused_linear_kto_compute_loss.py
+              tests/python/test_fused_linear_online_dpo.py
+              tests/python/test_fused_linear_trl_routes.py
+              tests/python/test_fused_linear_xpo_nash_md.py
+              tests/python/test_gemma3n_4bit_altup_skip.py
+              tests/python/test_gemma4_base_bos_token.py
+              tests/python/test_get_chat_template_escaping.py
+              tests/python/test_get_chat_template_sharegpt_mapping.py
+              tests/python/test_get_lora_parameters_bias_fp8_block_size.py
+              tests/python/test_get_lora_parameters_fp8_block_size.py
+              tests/python/test_get_lora_parameters_fsdp2_quant_state.py
+              tests/python/test_gkd_chunked_jsd.py
+              tests/python/test_gkd_frozen_teacher_placement.py
+              tests/python/test_gkd_fused_linear_jsd.py
+              tests/python/test_gkd_generated_token_count.py
+              tests/python/test_gkd_liger_objective.py
+              tests/python/test_gpt_oss_final_return_token.py
+              tests/python/test_gptoss_harmony_developer_block.py
+              tests/python/test_gpu_init_ldconfig_guard.py
+              tests/python/test_grpo_ddp_gradient_sync.py
+              tests/python/test_grpo_ddp_model_config.py
+              tests/python/test_grpo_head_hooks.py
+              tests/python/test_grpo_hidden_states_pre_head.py
+              tests/python/test_grpo_logit_transform_fallback.py
+              tests/python/test_grpo_logit_transform_families.py
+              tests/python/test_grpo_update_sampling_params.py
+              tests/python/test_import_without_bitsandbytes.py
+              tests/python/test_load_probe_memo.py
+              tests/python/test_mistral_template_parity.py
+              tests/python/test_mistral_tools_chat_template.py
+              tests/python/test_mlx_public_trainer_api.py
+              tests/python/test_moonshine_4bit_head_skip.py
+              tests/python/test_new_mapper_cache_fork.py
+              tests/python/test_online_dpo_mm_token_type_ids.py
+              tests/python/test_opd_hidden_state_scoring.py
+              tests/python/test_orpo_processor_text_tokenizer.py
+              tests/python/test_pad_row_kept_when_emitted.py
+              tests/python/test_pad_token_fix.py
+              tests/python/test_patch_trl_rl_trainers_defensive.py
+              tests/python/test_peft_non_generative_heads.py
+              tests/python/test_phi3_template_eos.py
+              tests/python/test_plain_trainer_ddp_gc.py
+              tests/python/test_preference_chunked_compile.py
+              tests/python/test_preference_chunked_logprobs.py
+              tests/python/test_quantization_config_remap.py
+              tests/python/test_qwen3_asr_package_layout.py
+              tests/python/test_qwen3_template_null_content.py
+              tests/python/test_qwen4_4bit_hyper_connection_skip.py
+              tests/python/test_remove_special_tokens_no_bos.py
+              tests/python/test_resolve_revision_once.py
+              tests/python/test_revision_forwarding.py
+              tests/python/test_rl_compile_versions_scope.py
+              tests/python/test_rl_config_pickling.py
+              tests/python/test_rocm_bf16_capability.py
+              tests/python/test_sentence_transformer_config_kwargs.py
+              tests/python/test_sentence_transformer_ddp_gc.py
+              tests/python/test_sentence_transformer_fsdp2_save.py
+              tests/python/test_sentence_transformer_full_finetuning_dtype.py
+              tests/python/test_sentence_transformer_merged_pair_loss.py
+              tests/python/test_sentence_transformer_unpadding.py
+              tests/python/test_text_only_remote_composite.py
+              tests/python/test_to_sharegpt_optional_none.py
+              tests/python/test_v100_fullft_precision.py
+              tests/python/test_vision_lora_targeting.py
+              tests/python/test_wavlm_4bit_attention_skip.py
+          - shard: rest
+            selection: >-
+              tests/
+              --ignore=tests/studio
+              --ignore=tests/python
+              --ignore=tests/qlora
+              --ignore=tests/saving
+              --ignore=tests/utils
+              --ignore=tests/sh
+              --ignore=tests/vllm_compat
+              --ignore=tests/version_compat
+              --ignore=tests/diffusion
+              --ignore=tests/kaggle
+              --ignore=tests/security
+              --ignore-glob=tests/test_[dimsu]*.py
+              --ignore-glob=tests/test_cpu*.py
+              --ignore-glob=tests/test_gc_skip_auto_dist_c*.py
+              --ignore-glob=tests/test_ge*.py
+              --ignore-glob=tests/test_gra*.py
+              --ignore-glob=tests/test_grp*.py
+              --ignore-glob=tests/test_re*.py
+              --ignore-glob=tests/test_to*.py
+              --ignore-glob=tests/test_w*.py
+              --ignore-glob=tests/test_y*.py
+              --ignore-glob=tests/test_layer_major_ga*.py
+              --ignore-glob=tests/test_bnb*.py
+              --ignore-glob=tests/test_qat*.py
+              --ignore-glob=tests/test_fle*.py
+              --ignore-glob=tests/test_off*.py
+              --ignore-glob=tests/test_pef*.py
+              --ignore-glob=tests/test_lor*.py
+              --ignore-glob=tests/test_pyt*.py
+              --ignore-glob=tests/test_fsdp2*.py
+              --ignore-glob=tests/test_ggu*.py
+              --ignore-glob=tests/test_aut*.py
+              --ignore-glob=tests/test_fp8*.py
+              --ignore-glob=tests/test_ada*.py
+              --ignore-glob=tests/test_[!f]*gloo*.py
+              --ignore-glob=tests/test_f[!s]*gloo*.py
+              --ignore=tests/test_cgroup_path.py
+              --ignore=tests/test_ci_backend_pytest_shards.py
+              --ignore=tests/test_cli_chat_compare_precision.py
+              --ignore=tests/test_cli_chat_keeps_prompt_whitespace.py
+              --ignore=tests/test_cli_export_unpacking.py
+              --ignore=tests/test_compressed_export_gpu_release.py
+              --ignore=tests/test_formatter_fixed_point.py
+              --ignore=tests/test_lint_no_parallel_clamp.py
+              --ignore=tests/test_nf4_hybrid_experts_only.py
+              --ignore=tests/test_ollama_hermes3_tulu3_template.py
+              --ignore=tests/test_profile_startup_gate.py
+              --ignore=tests/test_runtime_text_encoding.py
+              --ignore=tests/test_version_single_source.py
+              --ignore=tests/test_xdist_group_check.py
+          - shard: rest-3
+            selection: >-
+              tests/diffusion
+              tests/kaggle
+              tests/test_cpu*.py
+              tests/test_dp*.py
+              tests/test_gra*.py
+              tests/test_m[!u]*.py
+              tests/test_sh*.py
+              tests/test_to*.py
+              tests/test_w*.py
+              tests/test_y*.py
+              --deselect tests/test_model_registry.py::test_model_registration
+              --deselect tests/test_model_registry.py::test_all_model_registration
+              --deselect tests/kaggle/test_studio_gpu_harness.py
+              --deselect tests/kaggle/test_studio_tabs.py
+              --deselect tests/test_cpu_backend_init.py
+              --deselect tests/test_managed_tools_master_root.py
+              --deselect tests/test_torch_config_guard.py
+              --deselect tests/test_windows_no_sentencepiece.py
+          # Gloo files starting with d, i, m, s or u run here, the rest in distributed-cpu-ci.yml (tests/test_ci_repo_cpu_shards.py).
+          # The slow multi-process gloo files go first, so light files fill the other workers meanwhile.
+          - shard: rest-2
+            selection: >-
+              tests/test_[iu]*.py
+              tests/test_d[!p]*.py
+              tests/security
+              tests/test_s[!h]*.py
+              tests/test_aut*[!o].py
+              tests/test_fp8*[!o].py
+              tests/test_ada*[!o].py
+              --deselect tests/test_dataset_audio_playlists.py
+              --deselect tests/test_datasets_audio_fallback.py
+              --deselect tests/test_decision_gguf.py
+              --deselect tests/test_deliberate_crashes_suppress_cores.py
+              --deselect tests/test_installer_elevation_report.py
+              --deselect tests/test_installer_interactive_prompts.py
+              --deselect tests/test_installer_profile_hardening.py
+              --deselect tests/test_installer_shortcut_icons.py
+              --deselect tests/test_installer_system32_guard.py
+              --deselect tests/test_safetensors_dtype_names.py
+              --deselect tests/test_setup_master_root.py
+              --deselect tests/test_source_read_encoding.py
+              --deselect tests/test_stale_kernel_hint.py
+              --deselect tests/test_studio_install_workspace_guard.py
+              --deselect tests/test_studio_root_resilience.py
+              --deselect tests/test_studio_shutdown_thread_wait.py
+              --deselect tests/test_unsloth_home_root_agreement.py
+          # File roots only: pytest merges a file root into an overlapping directory root and may ignore it.
+          - shard: rest-4
+            selection: >-
+              tests/test_mu*.py
+              tests/test_layer_major_ga*.py
+              tests/test_bnb*.py
+              tests/test_qat*.py
+              tests/test_fle*.py
+              tests/test_off*[!o].py
+              tests/test_pef*.py
+              tests/test_lor*[!o].py
+              tests/test_gc_skip_auto_dist_c*.py
+              tests/test_pyt*.py
+    steps: &shard_steps
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+
+      # No pip cache: uv installs without reading it.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: '22'
+
+      - name: Install uv (the installer of the next step)
+        run: pip install uv
+
+      - name: Install deps (shared shape with backend pytest job)
+        env:
+          # unsafe-best-match picks across both indexes as pip's --extra-index-url does.
+          UV_INDEX_STRATEGY: unsafe-best-match
+          UV_COMPILE_BYTECODE: '1'
+          UV_LINK_MODE: copy
+          UV_CACHE_DIR: ${{ runner.temp }}/uv-cache
+          # No uv.toml or user config may add an index or change how it resolves.
+          UV_NO_CONFIG: '1'
+        run: |
+          python -m pip install --upgrade pip
+          uv pip install --system -r studio/backend/requirements/studio.txt
+          uv pip install --system \
+            python-multipart aiofiles sqlalchemy cryptography psutil \
+            pyyaml jinja2 mammoth unpdf requests typer \
+            'numpy<3' 'pytest<9.2' pytest-asyncio pytest-xdist pytest-timeout httpx
+          # pytest<9.2: see the first install step. pytest-timeout names a hung test instead of a `cancelled` job.
+          # torchvision: unsloth_zoo.vision_utils imports it at module scope.
+          uv pip install --system --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
+            'torch>=2.4,<2.15' 'torchvision<0.30' 'torchaudio<2.12'
+          # sentence-transformers rides the transformers pin so it cannot raise the ceiling, and
+          # makes tests/test_st_modules_json_trust_gate.py run instead of skip.
+          uv pip install --system 'transformers>=4.51,<=5.27.1' sentence-transformers
+          # bitsandbytes: hard import in unsloth/models/_utils.py; recent versions import on CPU.
+          uv pip install --system 'bitsandbytes>=0.45'
+          # zoo from git main (needed by the conftest preload), with deps so triton is installed.
+          for attempt in 1 2 3; do
+            if uv pip install --system "unsloth_zoo @ git+https://github.com/unslothai/unsloth-zoo"; then
+              break
+            fi
+            [ "$attempt" -eq 3 ] && { echo "::error::unsloth_zoo install failed after 3 attempts"; exit 1; }
+            sleep $((5 * attempt))
+          done
+          uv pip install --system -e . --no-deps
+
+      # ruff-unsloth is read from .pre-commit-config.yaml so test_run_ruff_format_jobs.py does not skip.
+      - name: Install the pinned ruff-unsloth (formatter fixed-point guard)
+        run: |
+          python -c 'import sys; sys.path.insert(0, "scripts"); import run_ruff_format as r; print("\n".join(r.pinned_requirements(r.CONFIG.read_text(encoding = "utf-8"))))' > "$RUNNER_TEMP/ruff-unsloth.txt"
+          if [ ! -s "$RUNNER_TEMP/ruff-unsloth.txt" ]; then
+            echo "::error::.pre-commit-config.yaml no longer pins ruff-unsloth for ruff-format-with-kwargs"
+            exit 1
+          fi
+          # pip does not retry the release asset's 504s, which come in bursts lasting minutes.
+          for attempt in 1 2 3 4 5 6; do
+            if pip install -r "$RUNNER_TEMP/ruff-unsloth.txt"; then
+              break
+            fi
+            [ "$attempt" -eq 6 ] && { echo "::error::ruff-unsloth install failed after 6 attempts"; exit 1; }
+            sleep $((10 << (attempt - 1)))
+          done
+
+      - name: Record what each test file runs
+        if: startsWith(matrix.shard, 'record-')
+        run: |
+          site="$(python -c 'import site; print(site.getsitepackages()[0])')"
+          cp tests/_shared/ran_record.py "$site/"
+          echo "import ran_record; ran_record.start('/tmp/unsloth_ran', '$GITHUB_WORKSPACE')" > "$site/zz_ran_record.pth"
+
+      - name: Repo tests (CPU, auto-discovered)
+        if: ${{ !matrix.files }}
+        env:
+          # Some tests import modules from studio/.
+          PYTHONPATH: ${{ github.workspace }}/studio
+          UNSLOTH_COMPILE_DISABLE: '1'
+        # The outer timeout must fire before the job cap. --timeout-method=thread: see the backend shards.
+        run: |
+          timeout --signal=INT --kill-after=60 2100 \
+          python -m pytest ${{ matrix.selection }} -q -rs --tb=short -n ${{ matrix.workers || 4 }} --dist loadgroup --max-worker-restart=0 --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
+            -m 'not server and not e2e'
+
+      # Some tests depend on their neighbours, which differ here from the full shards.
+      - name: Repo tests (CPU, each file in a process of its own)
+        if: matrix.files
+        env:
+          # Some tests import modules from studio/.
+          PYTHONPATH: ${{ github.workspace }}/studio
+          UNSLOTH_COMPILE_DISABLE: '1'
+        # The outer timeout must fire before the job cap. --timeout-method=thread: see the backend shards.
+        run: |
+          timeout --signal=INT --kill-after=60 2100 \
+          python tests/_shared/file_processes.py ${{ matrix.files }} -- -q -rs --tb=short --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
+            -m 'not server and not e2e' ${{ matrix.deselect }}
+
+      - name: Pack the record
+        if: ${{ !cancelled() && startsWith(matrix.shard, 'record-') }}
+        run: |
+          mkdir -p /tmp/unsloth_ran /tmp/unsloth_ran_packed
+          python -S tests/_shared/ran_record.py pack /tmp/unsloth_ran main "" "/tmp/unsloth_ran_packed/${{ matrix.shard }}.json.gz"
+
+      - name: Hand the record to the job that joins them
+        if: ${{ !cancelled() && startsWith(matrix.shard, 'record-') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ran-${{ matrix.shard }}
+          path: /tmp/unsloth_ran_packed
+          retention-days: 1
+
+      - name: Why a failure here might already be fixed on the base branch
+        if: failure() && github.event_name == 'pull_request'
+        uses: ./.github/actions/merge-ref-age
+
+  affected-core-repo-tests:
+    name: Repo tests (CPU, ${{ matrix.shard }})
+    needs: core-plan
+    if: ${{ needs.core-plan.outputs.all == 'false' && needs.core-plan.outputs.jobs != '[]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env: *shard_env
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.core-plan.outputs.jobs || '[]') }}
+    steps: *shard_steps
+
+  # One process per file: in a shared one, a once-per-process function is seen for the first file only.
+  record-core-repo-tests:
+    name: Repo tests (CPU, ${{ matrix.shard }})
+    needs: core-plan
+    if: ${{ github.event_name != 'pull_request' && needs.core-plan.outputs.jobs != '[]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env: *shard_env
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.core-plan.outputs.jobs || '[]') }}
+    steps: *shard_steps
+
+  # Joins the shards' records for the pull requests that follow (a pull request reads only main's caches).
+  core-record:
+    name: Record what each test runs
+    needs: record-core-repo-tests
+    if: ${{ !cancelled() && needs.record-core-repo-tests.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: ran-*
+          path: ran
+
+      - name: Join the shards' records
+        run: python3 .github/scripts/distributed_ci_plan.py merge ran core-ran.json.gz
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        if: github.ref == 'refs/heads/main'
+        with:
+          path: core-ran.json.gz
+          key: core-ran-${{ github.run_id }}-${{ github.run_attempt }}

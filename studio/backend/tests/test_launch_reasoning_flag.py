@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Emit --reasoning only when help lists it; older builds exit on it, so the gate fails closed."""
-
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
+import threading
+import time
 import types
 from pathlib import Path
 
@@ -80,7 +81,6 @@ def _probe(
     returncode = 0,
     stream = "stdout",
 ):
-    """The real probe against a stubbed ``llama-server --help``."""
     binary = tmp_path / "llama-server"
     binary.write_text("")
     completed = subprocess.CompletedProcess(
@@ -99,7 +99,6 @@ class TestTheProbeReadsTheFlagAndNotItsNamesakes:
         assert _probe(tmp_path, monkeypatch, MODERN_HELP)["supports_reasoning_flag"] is True
 
     def test_a_build_with_only_the_namesakes_does_not(self, tmp_path, monkeypatch):
-        """--reasoning-format / -budget / -preserve all contain the string."""
         assert _probe(tmp_path, monkeypatch, OLD_HELP)["supports_reasoning_flag"] is False
 
     @pytest.mark.parametrize(
@@ -119,7 +118,7 @@ class TestTheProbeReadsTheFlagAndNotItsNamesakes:
         assert _probe(tmp_path, monkeypatch, **kwargs)["supports_reasoning_flag"] is False
 
     def test_a_parsed_catalogue_counts_even_on_a_nonzero_exit(self, tmp_path, monkeypatch):
-        """Like sibling flags, a nonzero exit after full help counts; doubt goes in *_probe_inconclusive."""
+        """A nonzero exit after full help still counts; doubt goes in *_probe_inconclusive."""
         caps = _probe(tmp_path, monkeypatch, MODERN_HELP, returncode = 1)
         assert caps["supports_reasoning_flag"] == caps["supports_reasoning_budget"] is True
         assert caps["reasoning_budget_probe_inconclusive"] is True
@@ -134,8 +133,6 @@ class TestTheProbeReadsTheFlagAndNotItsNamesakes:
 
 
 class TestOnlyTheDeprecatedKeyMoves:
-    """The kwargs channel keeps carrying every key that has no flag of its own."""
-
     def test_thinking_on_becomes_the_flag_and_nothing_else_is_emitted(self):
         assert _build_launch_reasoning_args(MODERN_CAPS, {"enable_thinking": True}) == [
             "--reasoning",
@@ -193,7 +190,7 @@ class TestOnlyTheDeprecatedKeyMoves:
         "caps", [MODERN_CAPS, OLD_CAPS, {}], ids = ["modern", "old-build", "nothing-known"]
     )
     def test_an_empty_dict_still_goes_out_as_main_sends_it(self, caps):
-        """With nothing moved, the empty kwargs argument must still be appended, as main does."""
+        """The empty kwargs argument must still be appended, as main does."""
         assert _build_launch_reasoning_args(caps, {}) == ["--chat-template-kwargs", "{}"]
 
 
@@ -240,10 +237,12 @@ def _launched(
     gguf_template = None,
     extra_args = None,
 ):
-    """The backend and argv the real ``load_model`` builds on one host, for one vintage."""
     platform, is_wsl = OSES[os_label]
     monkeypatch.setattr(llama_cpp.sys, "platform", platform, raising = False)
     monkeypatch.setattr(llama_cpp, "_is_wsl", lambda: is_wsl, raising = False)
+    if not hasattr(os, "uname"):
+        machine = types.SimpleNamespace(machine = "x86_64")
+        monkeypatch.setattr(os, "uname", lambda: machine, raising = False)
     monkeypatch.setitem(
         sys.modules,
         "torch",
@@ -273,7 +272,6 @@ def _launched(
 
 
 def _embed_template(backend, template, model_identifier):
-    """What the real header read leaves behind for a GGUF that embeds ``template``."""
     backend._chat_template = template
     flags = llama_cpp.detect_reasoning_flags(template, model_identifier)
     backend._supports_reasoning = flags["supports_reasoning"]
@@ -292,10 +290,11 @@ def _no_inherited_reasoning(monkeypatch):
     monkeypatch.delenv("LLAMA_ARG_REASONING", raising = False)
     monkeypatch.delenv("LLAMA_ARG_REASONING_EFFORT", raising = False)
     monkeypatch.delenv("LLAMA_ARG_REASONING_PRESERVE", raising = False)
+    monkeypatch.delenv("LLAMA_ARG_CHAT_TEMPLATE", raising = False)
+    monkeypatch.delenv("LLAMA_ARG_CHAT_TEMPLATE_FILE", raising = False)
 
 
 def _reasoning_slice(cmd: list[str]) -> list[str]:
-    """Just the reasoning arguments, in order, out of the whole command line."""
     out: list[str] = []
     i = 0
     while i < len(cmd):
@@ -311,8 +310,6 @@ _HOSTS = [(o, v) for o in OSES for v in VENDORS]
 
 
 class TestTheRealLaunchOnEveryHost:
-    """Reasoning args must not vary by OS or device, so this drives the real load_model command."""
-
     @pytest.mark.parametrize("os_label,vendor", _HOSTS)
     def test_a_modern_build_gets_the_flag_and_keeps_the_preserve_kwarg(
         self, tmp_path, monkeypatch, os_label, vendor
@@ -494,7 +491,6 @@ class TestAnInheritedReasoningModeIsHonoured:
 
 
 QWEN38 = "unsloth/Qwen3.8-27B-GGUF"
-# Replays history reasoning per its own preserve_thinking default, as Qwen3.8's template does.
 _HISTORY_TEMPLATE = (
     "{% if enable_thinking %}<think>{% endif %}{% for m in messages %}"
     "{% if PRESERVE %}{{ m.reasoning_content }}{% endif %}{{ m.content }}{% endfor %}"
@@ -506,20 +502,73 @@ DROPS_TEMPLATE = _HISTORY_TEMPLATE.replace("PRESERVE", "preserve_thinking|defaul
 
 
 class TestThePreserveThinkingLaunchDefault:
-    """The launch-time preserve_thinking kwarg beats --[no-]reasoning-preserve inside
-    llama-server, so the kwarg itself must follow the user's flag and template (#15115)."""
+    """The preserve_thinking kwarg beats --[no-]reasoning-preserve, so it must follow flag and template (#15115)."""
 
     def _preserve(self, tmp_path, monkeypatch, **kwargs):
         kwargs.setdefault("model_identifier", QWEN38)
-        backend, cmd = _launched(
-            tmp_path, monkeypatch, os_label = "linux", vendor = "nvidia", modern = True, **kwargs
-        )
+        kwargs.setdefault("os_label", "linux")
+        backend, cmd = _launched(tmp_path, monkeypatch, vendor = "nvidia", modern = True, **kwargs)
         kwargs_json = json.loads(_reasoning_slice(cmd)[3])
         assert kwargs_json["preserve_thinking"] is backend.preserve_thinking_default
         return backend.preserve_thinking_default
 
-    def test_qwen38_keeps_its_on_default_with_its_own_template(self, tmp_path, monkeypatch):
-        assert self._preserve(tmp_path, monkeypatch, template = None, gguf_template = THINKING_TEMPLATE)
+    @pytest.mark.parametrize("os_label", list(OSES))
+    @pytest.mark.parametrize("model_identifier", [QWEN38, "test"])
+    def test_a_models_own_template_decides_whatever_its_name(
+        self, tmp_path, monkeypatch, model_identifier, os_label
+    ):
+        for template, kept in (
+            (KEEPS_TEMPLATE, True),
+            (DROPS_TEMPLATE, True),
+            (THINKING_TEMPLATE, False),
+        ):
+            assert (
+                self._preserve(
+                    tmp_path,
+                    monkeypatch,
+                    template = None,
+                    gguf_template = template,
+                    model_identifier = model_identifier,
+                    os_label = os_label,
+                )
+                is kept
+            )
+
+    @pytest.mark.parametrize("name", ["gemma-4.jinja", "gemma-4-edge.jinja"])
+    def test_one_that_keeps_only_the_thoughts_of_calls_stays_off(self, tmp_path, monkeypatch, name):
+        from core.inference.chat_templates import load_bundled_chat_template
+        assert not self._preserve(
+            tmp_path,
+            monkeypatch,
+            template = load_bundled_chat_template(name),
+            model_identifier = "unsloth/gemma-4-E2B-it-GGUF",
+        )
+
+    @pytest.mark.parametrize(
+        "always, override, told",
+        [
+            (KEEPS_TEMPLATE, False, True),
+            # llama.cpp keeps them unless it is told not to, so a request without the field still has them.
+            (THINKING_TEMPLATE, False, None),
+            (DROPS_TEMPLATE, True, False),
+        ],
+    )
+    def test_what_a_template_that_always_thinks_is_launched_with(
+        self, tmp_path, monkeypatch, always, override, told
+    ):
+        always = "<think></think>" + always.replace("enable_thinking", "false")
+        backend, cmd = _launched(
+            tmp_path,
+            monkeypatch,
+            os_label = "linux",
+            vendor = "nvidia",
+            modern = True,
+            **({"template": always} if override else {"template": None, "gguf_template": always}),
+        )
+        assert backend.reasoning_always_on and backend.preserve_thinking_default is bool(told)
+        sent = _reasoning_slice(cmd)
+        assert "--reasoning" not in cmd and bool(sent) is (told is not None)
+        assert not sent or json.loads(sent[1]) == {"preserve_thinking": told}
 
     def test_an_override_defaulting_off_turns_the_qwen38_default_off(self, tmp_path, monkeypatch):
         assert not self._preserve(tmp_path, monkeypatch, template = DROPS_TEMPLATE)
@@ -541,9 +590,32 @@ class TestThePreserveThinkingLaunchDefault:
             tmp_path,
             monkeypatch,
             template = None,
-            gguf_template = THINKING_TEMPLATE,
+            gguf_template = KEEPS_TEMPLATE,
             extra_args = [flag],
         )
+
+    @pytest.mark.parametrize(
+        "template, extra_args, added",
+        [
+            (DROPS_TEMPLATE, [], True),
+            (KEEPS_TEMPLATE, [], False),
+            (DROPS_TEMPLATE, ["--reasoning-preserve"], False),
+            ("<think></think>" + DROPS_TEMPLATE.replace("enable_thinking", "false"), [], False),
+        ],
+    )
+    def test_whose_default_it_is_is_known(self, tmp_path, monkeypatch, template, extra_args, added):
+        backend, _ = _launched(
+            tmp_path,
+            monkeypatch,
+            os_label = "linux",
+            vendor = "nvidia",
+            modern = True,
+            template = None,
+            gguf_template = template,
+            extra_args = extra_args,
+        )
+        assert backend.preserve_thinking_default
+        assert backend._adds_earlier_thoughts is added
 
     def test_reasoning_preserve_turns_it_on_for_an_override(self, tmp_path, monkeypatch):
         assert self._preserve(
@@ -559,7 +631,7 @@ class TestThePreserveThinkingLaunchDefault:
             tmp_path,
             monkeypatch,
             template = None,
-            gguf_template = THINKING_TEMPLATE,
+            gguf_template = KEEPS_TEMPLATE,
             extra_args = ["--reasoning-preserve", "--no-reasoning-preserve"],
         )
 
@@ -582,9 +654,58 @@ class TestThePreserveThinkingLaunchDefault:
             tmp_path,
             monkeypatch,
             template = None,
-            gguf_template = THINKING_TEMPLATE,
+            gguf_template = KEEPS_TEMPLATE,
             extra_args = ["--reasoning-preserve"],
         )
+
+    @pytest.mark.parametrize("given", ["file", "inline", "env file", "env"])
+    @pytest.mark.parametrize("model_keeps", [True, False])
+    def test_the_users_own_template_decides(self, tmp_path, monkeypatch, given, model_keeps):
+        model, own = (KEEPS_TEMPLATE, DROPS_TEMPLATE)[:: 1 if model_keeps else -1]
+        path = tmp_path / "own.jinja"
+        path.write_text(own, encoding = "utf-8")
+        extra_args = {
+            "file": ["--chat-template", model, "--chat-template-file", str(path)],
+            "inline": [f"--chat-template={own}"],
+        }.get(given)
+        if given == "env file":
+            monkeypatch.setenv("LLAMA_ARG_CHAT_TEMPLATE_FILE", str(path))
+        elif given == "env":
+            monkeypatch.setenv("LLAMA_ARG_CHAT_TEMPLATE", own)
+        kept = self._preserve(
+            tmp_path, monkeypatch, template = None, gguf_template = model, extra_args = extra_args
+        )
+        assert kept is not model_keeps
+
+    def test_an_unreadable_template_file_gets_the_off_default(self, tmp_path, monkeypatch):
+        assert not self._preserve(
+            tmp_path,
+            monkeypatch,
+            template = None,
+            gguf_template = KEEPS_TEMPLATE,
+            extra_args = ["--chat-template-file", str(tmp_path / "missing.jinja")],
+        )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "{% set r = range(99999) %}{% for a in r %}{% for b in r %}{% endfor %}{% endfor %}",
+        "{{ 9 ** (9 ** 9) }}",
+    ],
+)
+def test_a_template_that_never_finishes_does_not_hold_up_the_load(body):
+    from core.inference.chat_template_helpers import render_template_probe
+
+    with pytest.raises((TimeoutError, ValueError)):
+        render_template_probe(body, timeout = 0.2)
+    for _ in range(100):
+        if not any(t.name == "chat-template-probe" for t in threading.enumerate()):
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail("the render is still running")
+    assert render_template_probe("{{ 2 ** 3 }}{{ x }}", x = "y") == "8y"
 
 
 class TestInheritedExtrasTreatBothSpellingsAlike:

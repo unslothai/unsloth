@@ -166,3 +166,20 @@ def test_deepseek_history_keeps_reasoning_for_tool_continuations():
     result = _build_external_messages([message], False, provider_type = "deepseek")
     assert result[0]["reasoning_content"] == "prior thought"
     assert result[0]["tool_calls"][0]["function"]["name"] == "lookup"
+
+
+@pytest.mark.parametrize(
+    "base_url, replays",
+    [
+        ("https://api.deepseek.com", True),
+        ("https://API.deepseek.com/v1", True),
+        ("https://api.deepseek.com.example.com/v1", False),
+        ("https://gateway.example.com/api.deepseek.com/v1", False),
+    ],
+)
+def test_custom_connection_to_deepseek_replays_reasoning(base_url, replays):
+    message = ChatMessage(role = "assistant", content = "answer", reasoning_content = "prior thought")
+    [sent] = _build_external_messages([message], False, provider_type = "custom", base_url = base_url)
+    assert sent.get("reasoning_content") == ("prior thought" if replays else None)
+    client = ExternalProviderClient(provider_type = "custom", base_url = base_url, api_key = "")
+    assert OAICompatTransport(client, model = "deepseek-flash").preserves_reasoning is replays

@@ -16,8 +16,8 @@ import {
   quoteDepth,
   quoteState,
 } from "./markdown-list-columns.ts";
+import type { TextEdit } from "./text-edits.ts";
 
-/** matches currency bodies after `$`, including separators, decimals, and K/M/B suffixes. */
 const CURRENCY_REGEX = /\d+(?:,\d{3})*(?:\.\d+)?[KMBkmb]?(?:\s|$|[^a-zA-Z\d])/y;
 
 const HEADING_LINE_RE = / {0,3}#{1,6}(?=[ \t\r\n]|$)/y;
@@ -25,11 +25,8 @@ const TABLE_ROW_RE = /[ \t]*\|/y;
 const BLOCK_BREAK_RE =
   /\n[ \t\r]*(?:\n|#{1,6}(?=[ \t\r\n])|[>|]|[-*+][ \t]|1[.)][ \t]|```|~~~|(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,}|=+[ \t]*)(?=\r?(?:\n|$)))/;
 
-/** matches prose-like `$NAME ... $word` spans without math symbols. */
-// non-ASCII letters and CJK punctuation are prose (KaTeX rejects them in math mode).
 const VARIABLE_PROSE_RE =
   /^(?!\w+\s+$)(?:[A-Za-z]{2,}\w*|_\w+|\{[A-Za-z_]\w*\})[\w\s.,;:!?'"()/`|&<>=*\-\p{L}\p{M}\u3000-\u303f\uff00-\uff65]*(?:[\s/:,.;|<>=\-\u3000-\u303f\uff00-\uff65]|[^\P{L}\p{ASCII}]|[\s(]["'(`])$/u;
-// VARIABLE_PROSE_RE backtracks ~cubically: longer spans, or any past the per-message budget, stay math.
 const MAX_VARIABLE_PROSE_SPAN = 128;
 const VARIABLE_PROSE_BUDGET = 2048;
 const NEW_TOKEN_RE = /[\w{\\]/;
@@ -194,8 +191,6 @@ function isShellPromptMarker(text: string, at: number): boolean {
   ) {
     return false;
   }
-  // spaced inline math (`$ x = 3 $`) closes within its paragraph; a prompt does not.
-  // A `$` opening a later line is the next prompt, so the closer pattern skips it.
   const rest = text.slice(at + 1, at + 1 + MAX_SHELL_EXPANSION_SPAN);
   const blank = BLANK_LINE_RE.exec(rest);
   return !SPACED_MATH_CLOSER_RE.test(blank ? rest.slice(0, blank.index) : rest);
@@ -454,7 +449,6 @@ function enclosingMarkdownEmphasisOpener(
     ) {
       return opener;
     }
-    // lastIndexOf clamps a negative start to 0, which would return the same opener forever.
     if (opener === 0) break;
     opener = text.lastIndexOf(token, opener - 1);
   }
@@ -497,7 +491,6 @@ function startsLegacyArithmetic(
   return quoteState > 0 || hasShellCommandPrefix(text, numericOffset);
 }
 
-/** valid Bash expansion starts after `$`, disambiguated from prose punctuation and closing quotes. */
 function startsShellExpansion(
   text: string,
   at: number,
@@ -650,7 +643,6 @@ function encodeMarkdownLiteral(text: string): string {
   for (const char of text) encoded += `&#${char.codePointAt(0)};`;
   return encoded;
 }
-// an entity stays literal in Markdown without showing an escape slash in raw HTML.
 const VARIABLE_DOLLAR = "&#36;";
 
 /** merges ascending spans; overlaps merge and non-ascending spans drop. */
@@ -679,10 +671,11 @@ function mergeRegions(
 }
 
 const FENCE_LINE_RE = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)$/;
+// Blanks between markers need one reading: a space either marker could take doubles the time per marker.
 const FENCE_CANDIDATE_RE =
-  /(^|\r\n|\n|\r)((?:(?: {0,3}>[ \t]?)|(?:[ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]+))*[ \t]*)(`{3,}|~{3,})([^\r\n]*)/g;
+  /(^|\r\n|\n|\r)((?: {0,3}>(?:(?:\t {0,3}| {0,4})>)*)?(?:[ \t]*(?:[-+*]|\d{1,9}[.)])(?=[ \t])(?:[ \t]+>(?:(?:\t {0,3}| {0,4})>)*)?)*[ \t]*)(`{3,}|~{3,})([^\r\n]*)/g;
 const INDENTED_CODE_CANDIDATE_RE =
-  /(^|\r\n|\n|\r)(?: {0,3}>[ \t]?)*(?:(?: {4}| {0,3}\t)| {0,3}(?:[-+*]|\d{1,9}[.)])(?: {5,}|[ \t]*\t[ \t]*))/g;
+  /(^|\r\n|\n|\r)(?: {0,3}>(?:(?:\t {0,3}| {0,4})>)*[ \t]?)?(?:(?: {4}| {0,3}\t)| {0,3}(?:[-+*]|\d{1,9}[.)])(?: {5,}|[ \t]*\t[ \t]*))/g;
 const BLOCK_LINE_RE =
   /^ {0,3}(?:#{1,6}([ \t]|$)|(?:\*[ \t]*){3,}$|(?:-[ \t]*){3,}$|(?:_[ \t]*){3,}$|>|=+[ \t]*$)/;
 const LINK_DEFINITION_RE = /^ {0,3}\[(?:[^\[\]\\]|\\.)+\]:/;
@@ -708,7 +701,6 @@ function columnWidth(prefix: string): number {
   return width;
 }
 
-/** Skip the mask rebuild unless a backtick sits outside code; otherwise codeSpans finds nothing. */
 function normalizedMarkdownOffsets(content: string): {
   text: string;
   offsets: number[];
@@ -733,7 +725,6 @@ function findInlineCodeRegions(
   content: string,
   blockRegions: Array<[number, number]>,
 ): Array<[number, number]> {
-  // Skip the O(n) rebuild when no backtick lies outside a block; streaming calls this per frame.
   let spanTickOutsideBlock = false;
   for (
     let index = content.indexOf("`");
@@ -961,7 +952,6 @@ export function findCodeBlockRegions(content: string): Array<[number, number]> {
   const blocks = mergeRegions(fenced, indented);
   const inline = findInlineCodeRegions(content, blocks);
 
-  // merge overlaps so binary search does not miss a containing inline span.
   return mergeRegions(blocks, inline);
 }
 
@@ -978,13 +968,11 @@ function findLinkDestinationRegions(content: string): Array<[number, number]> {
   let match: RegExpExecArray | null;
   LINK_DEST_RE.lastIndex = 0;
   while ((match = LINK_DEST_RE.exec(content)) !== null) {
-    // escaped separators make searches unsafe; use the `d` flag's bounds.
     regions.push(match.indices![1]!);
   }
   return regions;
 }
 
-// raw-text element bodies do not decode character references.
 const RAW_TEXT_ELEMENT_RE =
   /<(script|style|xmp|iframe|noembed|noframes)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi;
 
@@ -1006,7 +994,6 @@ function findAutolinkRegions(content: string): Array<[number, number]> {
   return regions;
 }
 
-/** `isInRegion` for ascending positions: amortised O(1) per query. */
 function regionCursor(
   regions: Array<[number, number]>,
 ): (position: number) => boolean {
@@ -1042,10 +1029,8 @@ const CURRENCY_BODY_RE = /^\d+(?:,\d{3})*(?:\.\d+)?[KMBkmb]?$/;
 
 const BARE_NUMBER_RE = /^\d+(?:,\d{3})*(?:\.\d+)?$/;
 
-/** these characters almost always indicate real LaTeX. */
 const LATEX_CHAR_RE = /[\\^_{}]/;
 
-/** math operators excluding `^` and `_`, which LATEX_CHAR_RE checks first. */
 const MATH_OP_RE = /[=+\-<>/*]/;
 
 /** Includes `-` and `/` from ranges like `$5-$10`. */
@@ -1057,13 +1042,6 @@ const LONE_LETTER_RE = /(?<![a-zA-Z])[a-zA-Z](?![a-zA-Z])/;
 const SIMPLE_MATH_RE =
   /^(?:\d+(?:,\d{3})*(?:\.\d+)?|[a-zA-Z])(?:\s*[=+\-<>/*]\s*(?:\d+(?:,\d{3})*(?:\.\d+)?|[a-zA-Z]))+$/;
 
-/**
- *   - `$30^\circ$`  -> math (LaTeX chars)
- *   - `$x$`         -> math (single non-currency token)
- *   - `$90 - x$`    -> math (math op + lone variable)
- *   - `$5 to $10`   -> NOT math (multi-token prose)
- *   - `$1,000$`     -> NOT math (single currency-like token)
- */
 function looksLikeMathBody(body: string): boolean {
   if (LATEX_CHAR_RE.test(body)) return true;
   const trimmed = body.trim().replace(TRAIL_PUNCT_RE, "");
@@ -1075,11 +1053,15 @@ function looksLikeMathBody(body: string): boolean {
   return LONE_LETTER_RE.test(trimmed);
 }
 
-/** accepts bold-wrapped spans to preserve prose-shaped math and bare numbers unless the closer starts a shell parameter. */
+function looksLikeMathOpener(content: string, i: number): boolean {
+  return /[\s([*_]/.test(content[i - 1]) && /[\p{L}\p{N}({\\+-]/u.test(content[i + 1] ?? "");
+}
+
+/** Accepts bold-wrapped spans and bare numbers unless the closer starts a shell parameter. */
 function hasInlineMathCloser(
   content: string,
   offset: number,
-  mathRegions: Array<[number, number]>,
+  protectedAt: (position: number) => boolean,
   shellQuoteStates: Map<number, number>,
   legacyArithmeticCloses: Int32Array | undefined,
   isStreaming: boolean,
@@ -1091,13 +1073,26 @@ function hasInlineMathCloser(
     if (c === "\n") return false;
     if (c !== "$") continue;
     if (content[i - 1] === "\\") continue;
-    // generated `\(...\)` openers cannot close currency spans because they would consume the price as math.
-    if (isInRegion(i, mathRegions)) return false;
+    // Generated `\(...\)` openers cannot close currency spans because they would consume the price as math.
+    if (protectedAt(i)) return false;
     if (content[i + 1] === "$") {
       i++;
       continue;
     }
-    // a digit after `$` likely starts another currency token, so keep scanning.
+    // A new formula after a price needs its own closer, unlike the unit in "$2 \pi $kg".
+    if (looksLikeMathOpener(content, i)) {
+      let end = content.indexOf("$", i + 1);
+      while (end !== -1 && end <= i + maxSpan && content[end - 1] === "\\") {
+        end = content.indexOf("$", end + 1);
+      }
+      if (
+        end > i + 1 && end <= i + maxSpan && !protectedAt(end) &&
+        content[end + 1] !== "$" && !looksLikeMathOpener(content, end) &&
+        !/\s$|\n/.test(content.slice(i + 1, end))
+      ) {
+        return false;
+      }
+    }
     if (/\d/.test(content[i + 1] ?? "")) {
       continue;
     }
@@ -1132,7 +1127,6 @@ function hasInlineMathCloser(
   return false;
 }
 
-// remark-math closes an open span at the next single `$`, escaped or not, within the block.
 function findInlineMathCloser(
   content: string,
   offset: number,
@@ -1146,7 +1140,6 @@ function findInlineMathCloser(
     i = content.indexOf("$", i + 1);
   }
   if (i === -1) return -1;
-  // hot path: only multi-line spans can cross a block break or leave a heading.
   const multiline = lineEnd !== -1 && lineEnd < i;
   if (multiline) {
     if (BLOCK_BREAK_RE.test(content.slice(offset + 1, i))) return -1;
@@ -1170,12 +1163,11 @@ function findInlineMathCloser(
 const CONVERT_LATEX_DELIM_RE =
   /(?<!\\)\\\[([\s\S]{0,4096}?)\\\]|(?<!\\)\\\(([\s\S]{0,4096}?)\\\)/g;
 
-/**
- * Bodies are trimmed (remark-math will not open on `$ `), display fences go on their own lines,
- * code spans are skipped, and a space separates adjacent `$` so spans cannot fuse. Returns the
- * produced ranges so the currency pass skips them.
- */
-function convertLatexDelimiters(content: string): {
+/** Adds a space between adjacent `$` so spans cannot fuse; the currency pass skips the returned ranges. */
+function convertLatexDelimiters(
+  content: string,
+  edits: TextEdit[],
+): {
   text: string;
   mathRegions: Array<[number, number]>;
 } {
@@ -1187,18 +1179,17 @@ function convertLatexDelimiters(content: string): {
   const linkRegions = findLinkDestinationRegions(content);
   const inSkipZone = (pos: number) =>
     isInRegion(pos, codeRegions) || isInRegion(pos, linkRegions);
-  // Ascending and non-overlapping by construction, so no sort is needed.
   const mathRegions: Array<[number, number]> = [];
-  // An array, not `+=`: reading a growing string's tail flattens its rope each time (O(n^2)).
   const parts: string[] = [];
   let offset = 0;
   let lastChar = "";
   let last = 0;
-  const append = (chunk: string): number => {
+  const append = (chunk: string, source: number): number => {
     if (!chunk) return offset;
     if (lastChar === "$" && chunk.startsWith("$")) {
       parts.push(" ");
       offset += 1;
+      edits.push([source, source, 1]);
     }
     const start = offset;
     parts.push(chunk);
@@ -1210,18 +1201,17 @@ function convertLatexDelimiters(content: string): {
   CONVERT_LATEX_DELIM_RE.lastIndex = 0;
   while ((match = CONVERT_LATEX_DELIM_RE.exec(content)) !== null) {
     const matchEnd = match.index + match[0].length;
-    // Resume right after this opener, so a real span this match straddled is still found.
     if (inSkipZone(match.index) || inSkipZone(matchEnd - 1)) {
       CONVERT_LATEX_DELIM_RE.lastIndex = match.index + 1;
       continue;
     }
     const isDisplay = match[1] !== undefined;
     const body = (isDisplay ? match[1] : match[2]).trim();
-    // A bare `$$` would open a stray display block.
+    // An empty body would leave a bare `$$`, which opens a stray display block.
     if (!body) {
       continue;
     }
-    append(content.slice(last, match.index));
+    append(content.slice(last, match.index), last);
     let wrapped: string;
     if (isDisplay) {
       // Keep a whitespace-prefixed opener's indent so `$$` stays inside a list item.
@@ -1234,24 +1224,32 @@ function convertLatexDelimiters(content: string): {
     } else {
       wrapped = `$${body}$`;
     }
-    const start = append(wrapped);
+    const start = append(wrapped, match.index);
     mathRegions.push([start, offset]);
+    edits.push([match.index, matchEnd, wrapped.length]);
     last = matchEnd;
   }
-  append(content.slice(last));
+  append(content.slice(last), last);
   return { text: parts.join(""), mathRegions };
 }
 
-/** converts bracketed LaTeX and protects currency or shell variables from single-dollar math. */
-export function preprocessLaTeX(content: string, isStreaming = false): string {
-  const { text, mathRegions } = convertLatexDelimiters(content);
+export function preprocessLaTeX(
+  content: string,
+  isStreaming = false,
+  passes?: TextEdit[][],
+): string {
+  const delimiterEdits: TextEdit[] = [];
+  const dollarEdits: TextEdit[] = [];
+  passes?.push(delimiterEdits, dollarEdits);
+  const { text, mathRegions } = convertLatexDelimiters(content, delimiterEdits);
 
   if (!text.includes("$")) return text;
 
   let proseBudget = VARIABLE_PROSE_BUDGET;
   const codeRegions = findCodeBlockRegions(text);
+  const destinations = findLinkDestinationRegions(text);
   const linkRegions = mergeRegions(
-    findLinkDestinationRegions(text),
+    destinations,
     text.includes("<") || text.includes("://") || text.includes("www.")
       ? findAutolinkRegions(text)
       : [],
@@ -1267,13 +1265,16 @@ export function preprocessLaTeX(content: string, isStreaming = false): string {
   const inLink = regionCursor(linkRegions);
   const inMath = regionCursor(mathRegions);
   const inRawText = regionCursor(rawTextRegions);
+  // Autolinks can extend past the closing dollar of a URL inside \text{...}.
+  const protectedAt = (position: number) =>
+    isInRegion(position, mathRegions) || isInRegion(position, codeRegions) ||
+    isInRegion(position, destinations) || isInRegion(position, rawTextRegions);
   let closer = -1;
   let lineStart = 0;
   let nextNewline = text.indexOf("\n");
   let tableRow: boolean | null = null;
 
   const rewrite = (offset: number): string => {
-    // evaluate all cursors so each advances past `offset`.
     const code = inCode(offset);
     const link = inLink(offset);
     const math = inMath(offset);
@@ -1281,7 +1282,6 @@ export function preprocessLaTeX(content: string, isStreaming = false): string {
     if (code || link || rawText) {
       return "$";
     }
-    // preserve converted numeric math to avoid currency re-escaping
     if (math) {
       return "$";
     }
@@ -1296,7 +1296,7 @@ export function preprocessLaTeX(content: string, isStreaming = false): string {
       !hasInlineMathCloser(
         text,
         offset,
-        mathRegions,
+        protectedAt,
         shellQuoteStates,
         legacyArithmeticCloses,
         isStreaming,
@@ -1327,7 +1327,6 @@ export function preprocessLaTeX(content: string, isStreaming = false): string {
       !currency &&
       next !== -1 &&
       startsLikeVariable(text, offset + 1) &&
-      // a closer at the end of a streaming reply may still be followed by a name.
       (next + 1 === text.length
         ? isStreaming
         : NEW_TOKEN_RE.test(text[next + 1])) &&
@@ -1341,10 +1340,14 @@ export function preprocessLaTeX(content: string, isStreaming = false): string {
     return "$";
   };
 
-  // a single `$`: not escaped, not part of `$$`. A plain scan, since a regex replace
-  // callback per dollar dominated the streaming re-render cost.
+  // A plain scan on purpose: a regex callback was too slow while streaming.
   const parts: string[] = [];
   let last = 0;
+  const replace = (start: number, end: number, out: string) => {
+    parts.push(text.slice(last, start), out);
+    dollarEdits.push([start, end, out.length]);
+    last = end;
+  };
   for (
     let offset = text.indexOf("$");
     offset !== -1;
@@ -1369,11 +1372,7 @@ export function preprocessLaTeX(content: string, isStreaming = false): string {
       !inRawText(offset)
     ) {
       const end = shellExpansionEnd(text, offset);
-      parts.push(
-        text.slice(last, offset),
-        encodeMarkdownLiteral(text.slice(offset, end)),
-      );
-      last = end;
+      replace(offset, end, encodeMarkdownLiteral(text.slice(offset, end)));
       offset = end - 1;
       continue;
     }
@@ -1386,15 +1385,14 @@ export function preprocessLaTeX(content: string, isStreaming = false): string {
         (marker === 42 || marker === 95) &&
         hasShellCommandPrefix(text, offset - 1)
       ) {
-        parts.push(
-          text.slice(last, offset - 1),
-          encodeMarkdownLiteral(text[offset - 1]),
-          out,
+        replace(
+          offset - 1,
+          offset + 1,
+          encodeMarkdownLiteral(text[offset - 1]) + out,
         );
       } else {
-        parts.push(text.slice(last, offset), out);
+        replace(offset, offset + 1, out);
       }
-      last = offset + 1;
     }
   }
   if (last === 0) return text;

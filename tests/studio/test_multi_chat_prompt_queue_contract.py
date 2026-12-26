@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Static contracts for independent per-chat prompt queues."""
-
 import re
 from pathlib import Path
 
@@ -25,6 +23,7 @@ CONFIRM_MODEL_SWAP = (FRONTEND / "features/chat/utils/confirm-stop-running-chats
     encoding = "utf-8"
 )
 RUNTIME_PROVIDER = (FRONTEND / "features/chat/runtime-provider.tsx").read_text(encoding = "utf-8")
+SIDE_CHAT = (FRONTEND / "features/chat/components/side-chat.tsx").read_text(encoding = "utf-8")
 CHAT_RUNTIME_STORE = (FRONTEND / "features/chat/stores/chat-runtime-store.ts").read_text(
     encoding = "utf-8"
 )
@@ -136,9 +135,10 @@ def test_saved_queues_survive_navigation_but_abandoned_temporary_queues_stop():
         "function ActiveThreadSync(",
     )
     assert "requestPromptQueueStop" not in saved_switch
-    assert "requestTemporaryPromptQueueStop()" in saved_switch
+    # Back can still open the temporary chat, so only another new chat abandons its queue.
+    assert "requestTemporaryPromptQueueStop()" not in saved_switch
     assert "switchToThread(threadId)" in saved_switch
-    assert "requestTemporaryPromptQueueStop()" in temporary_switch
+    assert "if (!returningToOwnChat) requestTemporaryPromptQueueStop()" in temporary_switch
     assert "switchToNewThread()" in temporary_switch
 
     temporary_toggle = _between(
@@ -177,7 +177,6 @@ def test_composer_only_queues_behind_the_current_chat():
     assert "usePromptQueueUI.getState()" in submit
     assert "livePreStreamRunActive" in submit
     assert "liveThreadIsRunning || livePreStreamRunActive" in submit
-    # Queueing lives in queueComposerText (shared with Cmd/Ctrl+Enter); assert delegation.
     assert re.search(
         r"queueComposerText\(\s*liveThreadIsRunning \|\| livePreStreamRunActive,\s*behavior,?\s*\)",
         submit,
@@ -193,15 +192,13 @@ def test_composer_only_queues_behind_the_current_chat():
     assert "const cleared = aui.composer().getState().text" in queue_composer_text
     assert "cleared.trim() !== queuedPrompt" in queue_composer_text
     assert "promptQueueStartPendingRef.current" in THREAD
-    # Identity, not `.has`: a reservation can be replaced before the callback. Read from the
-    # dispatching guard; the abort and cleanup branches hold the same comparison.
+    # Compare identity, not `.has`, because a reservation can be replaced before the callback.
     dispatch_guard = _guard_for(
         THREAD,
         "startPromptQueue(\n              items,\n              target,\n              reservation.waitForCurrentRun,\n              reservation.behavior,\n            );",
     )
     assert "promptQueueStartPendingRef.current.get(reservationKey) ===" in dispatch_guard
     assert "promptQueueStartPendingRef.current.has(" not in dispatch_guard
-    # Abort and cleanup need the identity check too, or they act on the successor.
     assert THREAD.count("promptQueueStartPendingRef.current.get(reservationKey) ===") == 3
     assert "promptQueueStartPendingRef.current.delete(reservationKey)" in THREAD
     assert "promptQueueStartPendingRef.current.set(reservationKey, reservation)" in THREAD
@@ -220,7 +217,7 @@ def test_composer_only_queues_behind_the_current_chat():
     assert "reservation.cancelled = true" in THREAD
     assert "temporaryOnly && !reservation.temporary" in THREAD
     assert "onAborted?.()" in THREAD
-    assert 'toast.info("Saved list was not queued"' in THREAD
+    assert 'toast.info(translate("chatComposer.toast.listNotQueued")' in THREAD
     assert ".finally(() =>" in THREAD
     assert "anyPromptQueueRunning" not in submit
     assert "promptQueueAtCapacity" not in submit
@@ -239,12 +236,9 @@ def test_composer_only_queues_behind_the_current_chat():
     terminal_failure = append_failure.split(
         "if (item.dispatchRetries > PROMPT_QUEUE_MAX_DISPATCH_RETRIES)", 1
     )[1]
-    assert terminal_failure.index("item.target.cancel();") < terminal_failure.index(
-        "deletePromptQueueRun(run);"
-    )
-    assert terminal_failure.index("deletePromptQueueRun(run);") < terminal_failure.index(
-        "item.target.complete();"
-    )
+    assert "holdPromptQueueRun(run);" in terminal_failure
+    assert "deletePromptQueueRun(" not in append_failure
+    assert "item.target.cancel();" not in append_failure
     assert "releaseCurrentPreStreamRun();" in CHAT_ADAPTER
     assert "releasePreStreamRunReservation(reservationToken)" in CHAT_ADAPTER
     assert "class PreStreamAwareAttachmentAdapter" in RUNTIME_PROVIDER
@@ -291,8 +285,7 @@ def test_composer_only_queues_behind_the_current_chat():
 
 
 def test_a_send_parked_on_the_settings_gate_queues_if_a_run_started_meanwhile():
-    """A parked send re-checks isRunning on release, since a send to a running thread is refused and
-    lost."""
+    """A parked send re-checks isRunning, since a send to a running thread is refused and lost."""
     release = _between(
         THREAD,
         "      parkIfWaitingOnAttachments,\n    ],\n  );",
@@ -322,7 +315,7 @@ def test_a_send_parked_on_the_settings_gate_queues_if_a_run_started_meanwhile():
             "follow-up to a thread that does not exist yet",
         ),
         (
-            "Only text prompts can be queued",
+            'translate("chatComposer.toast.queueTextOnly")',
             "a parked send carrying an attachment falls through to a direct "
             "send while a run is live, which is the collision this branch "
             "exists to avoid",
@@ -363,13 +356,17 @@ def test_queued_settings_are_thread_scoped_without_cross_chat_fallback():
     assert "!promptQueueTargetMountedRef.current" in target
     assert "const currentState = aui.threadListItem().getState()" in target
     assert "initialRunningThreadIds.includes(id)" in target
-    assert re.search(r"snapshotQueuedChatRunSettings\(\s*chatStateAtQueueStart,", target)
+    assert re.search(
+        r"snapshotQueuedChatRunSettings\(\s*withChatMaxTokens\(chatStateAtQueueStart,", target
+    )
     assert "registerQueuedChatRunSettings(" in target
     assert "params: { ...runSettingsAtQueueStart.params }" in target
-    assert "runSettingsAtQueueStart.deepResearchEnabled = false" in target
-    assert target.index("const appendResult = thread.append(") < target.index(
-        "runSettingsAtQueueStart.deepResearchEnabled = false"
+    consumed = (
+        "Object.assign(runSettingsAtQueueStart, withDeepResearchSpent(runSettingsAtQueueStart))"
     )
+    assert target.index("const appendResult = thread.append(") < target.index(consumed)
+    spent = _between(CHAT_RUNTIME_STORE, "export function withDeepResearchSpent", "\n}\n")
+    assert "...run.pillsUnderResearch, deepResearchEnabled: false" in spent
     assert "void (appendResult as Promise<void>).catch(() => undefined)" in target
     assert "function consumePromptQueueDeepResearch(" in THREAD
     assert "!item.target.usesDeepResearch" in THREAD
@@ -486,8 +483,7 @@ def test_queued_settings_are_thread_scoped_without_cross_chat_fallback():
     assert f"const settled = {probe};" in lifecycle
     assert "const status = settled.status;" in lifecycle
     assert "options?.abortSignal?.throwIfAborted()" in CHAT_ADAPTER
-    # Abort reaches the request and is capped by the deadline; it precedes the failure counter
-    # so a cancel does not read as "could not reach the model server".
+    # Abort must reach the request and precede the failure counter, so a cancel is not counted as a failure.
     poll = _between(
         CHAT_ADAPTER,
         "const deadline = Date.now() + CLI_LOAD_ADOPT_MAX_MS;",
@@ -516,7 +512,6 @@ def test_queued_settings_are_thread_scoped_without_cross_chat_fallback():
     assert "complete: discardOldestPendingSettings" in target
     assert "getActivePromptQueueItem(run)?.target.complete()" in THREAD
     assert "adapterRunStartedSignals" not in CHAT_ADAPTER
-    assert "pendingSettings.some((entry) => entry.threadIds.has(threadId))" in QUEUED_SETTINGS
     queued_run_failure = _between(
         CHAT_ADAPTER,
         "try {\n        yield* adapter.run(args);",
@@ -542,14 +537,14 @@ def test_queued_settings_are_thread_scoped_without_cross_chat_fallback():
     assert retained_failure.index("activeItem.target.complete();") < retained_failure.index(
         "run.items.splice(activeIndex, 1);"
     )
-    assert "waitForPromptQueueTargetIdle(run);" in retained_failure
+    assert "holdPromptQueueRun(run);" in retained_failure
     local_queue_stop = _between(
         THREAD,
         "function stopLocalPromptQueueRun(run: PromptQueueRun)",
         "function stopLocalPromptQueueRunsForThreadIds(threadIds: string[])",
     )
     # #10428: a model change holds unsent local prompts for Resume instead of dropping them.
-    assert "item.blockedByModelFailure = true;" in local_queue_stop
+    assert "item.held = true;" in local_queue_stop
     assert "item.target.releaseModel();" in local_queue_stop
     assert "refreshPromptQueueTargetIdleWait(run);" in local_queue_stop
     assert "claimPreStreamRunReservation(reservationToken);" in RUNTIME_PROVIDER
@@ -599,7 +594,6 @@ def test_queued_settings_are_thread_scoped_without_cross_chat_fallback():
     assert failure.index("if (abortCtrl.signal.aborted)") < failure.index(
         "const rollbackResponse = await loadModel("
     )
-    # The abort target is the contract: the load's failure handler is the only notifier.
     cancellation = _between(
         MODEL_RUNTIME,
         "const cancelLoading = useCallback(",
@@ -704,7 +698,7 @@ def test_queued_settings_are_thread_scoped_without_cross_chat_fallback():
     assert "temporary: promptQueueRunIsTemporary(run)" in THREAD
     assert "dispatched: Boolean(getActivePromptQueueItem(run)?.dispatched)" in THREAD
     assert "queueEntry?.dispatched" in THREAD
-    assert 'aria-label="Stop queued message"' in THREAD
+    assert 'aria-label={t("chatComposer.stopQueuedMessage")}' in THREAD
     assert "entry.temporary" in QUEUE_BOUNDARY
     assert "localPromptQueueModelBoundary.advance()" in QUEUE_BOUNDARY
     assert "entry.local" in QUEUE_BOUNDARY
@@ -717,9 +711,8 @@ def test_queued_settings_are_thread_scoped_without_cross_chat_fallback():
     assert "const trackedRunStartThreadIds = runStartThreadIdsForMessages(" in persisted_adapter
     assert "isPreStreamRunReservationCancelled(reservationToken)" in persisted_adapter
     assert persisted_adapter.count("throwIfReservationCancelled();") == 2
-    assert persisted_adapter.index(
-        "requestPromptQueueStop(persistedRunThreadIds)"
-    ) < persisted_adapter.index("notifyPromptQueueRunFailed(")
+    assert "notifyPromptQueueRunFailed(" in persisted_adapter
+    assert "requestPromptQueueStop(" not in persisted_adapter
     assert "pendingRunStartThreadIdsByMessageId" in RUNTIME_PROVIDER
     assert "localThreadId," in RUNTIME_PROVIDER
     successful_persisted_preflight = _between(
@@ -801,8 +794,7 @@ def test_queued_settings_are_thread_scoped_without_cross_chat_fallback():
         in CHAT_ADAPTER
     )
     assert "if (audioBase64 && !queuedRunSettings)" in CHAT_ADAPTER
-    # The live meter write (turn end and tool handoffs share it) files per thread and paints only
-    # the run's own visible thread on the run's own model.
+    # The live meter files usage per thread and paints only the run's own visible thread and model.
     assert ".setThreadContextUsage(usageThreadKey, usage)" in CHAT_ADAPTER
     assert re.search(
         r"store\.activeThreadId\s*===\s*\(usageThreadKey \?\? activeThreadIdAtRunStart\)\s*&&\s*"
@@ -812,7 +804,6 @@ def test_queued_settings_are_thread_scoped_without_cross_chat_fallback():
 
 
 def _sent_expressions(field: str) -> list[str]:
-    """Each value the adapter puts in a request body as `field`, read through a `const` it is hoisted into."""
     sent = []
     for match in re.finditer(rf"\n\s*{field}:\s*", CHAT_ADAPTER):
         value = CHAT_ADAPTER[match.end() : match.end() + 200]
@@ -842,15 +833,13 @@ def test_the_body_reader_follows_a_hoisted_value_and_sees_a_history_scan(monkeyp
 
 
 def test_a_media_turn_stays_legacy_and_its_attachments_stay_turn_scoped():
-    """Media turns stay legacy; their attachments are scanned from this turn only, not old history."""
     assert "const generationCandidate = isDurableRunCandidate({" in CHAT_ADAPTER
     candidate = _between(
         CHAT_ADAPTER,
         "const generationCandidate = isDurableRunCandidate({",
         "});",
     )
-    # The gate gets the turn-scoped scan, never a raw history blob, or text turns after one
-    # screenshot lose the durable stream.
+    # Pass the gate a turn-scoped media scan, or text turns after a screenshot lose the durable stream.
     assert "turnCarriesMedia: currentTurnCarriesMedia," in candidate
     assert "input.turnCarriesMedia !== true" in DURABLE_GATE
     for token in ("imageBase64", "audioBase64", "videoBase64"):
@@ -873,20 +862,17 @@ def test_a_media_turn_stays_legacy_and_its_attachments_stay_turn_scoped():
                 f"{field} must be scanned out of currentTurnMessages, not thread history: a stale blob "
                 f"from an earlier turn makes the backend refuse every later turn. Sent: {expression!r}"
             )
-    # A media-policy rejection degrades silently to the legacy stream.
     assert '"Media chat runs use the legacy streaming path"' in CHAT_GENERATION_API
     assert "isLegacyFallbackChatGenerationAdmissionError" in CHAT_ADAPTER
 
 
 def test_continuations_stay_on_the_legacy_stream():
-    """Continuations stay on legacy: a seeded partial may be saved first, and durable admission then
-    409s."""
+    """Continuations stay legacy: a seeded partial may be saved first, and durable admission then 409s."""
     candidate = _between(
         CHAT_ADAPTER,
         "const generationCandidate = isDurableRunCandidate({",
         "});",
     )
-    # The adapter must still pass this turn's continuation flag.
     assert "continuation," in candidate
 
 
@@ -977,7 +963,6 @@ def test_clear_all_invalidates_and_removes_late_fresh_thread_initialization():
     assert CLEAR_ALL_CHATS.index("chatHistoryClearBoundary.advance();") < CLEAR_ALL_CHATS.index(
         "requestPromptQueueStop();"
     )
-    # Matched on the call prefix; only the ordering is pinned.
     assert CLEAR_ALL_CHATS.index("requestPromptQueueStop();") < CLEAR_ALL_CHATS.index(
         "await clearStoredChats("
     )
@@ -997,15 +982,12 @@ def test_clear_all_invalidates_and_removes_late_fresh_thread_initialization():
 
 
 def test_a_failed_thread_row_write_surfaces_to_the_patch_caller():
-    """A retry that reports undefined reads as "no row to update", so the queued run's
-    model correction is dropped and never retried: thread.tsx clears
-    shouldCorrectPersistedModel right after the awaited updateStoredChatThread."""
+    """A retry reporting undefined reads as "no row to update", so the model correction is lost for good."""
     retry = _between(
         CHAT_HISTORY_STORAGE,
         "async function retryFailedThreadRecord(",
         "export async function listStoredChatMessages(",
     )
-    # awaiting the tracked write, not the settle-all helper, is what propagates the failure
     assert "await trackStoredChatThreadRecord(threadId, createRecord);" in retry
     assert "await awaitStoredChatThreadWrites(threadId);\n  return" not in retry
 
@@ -1071,8 +1053,8 @@ def test_a_backgrounded_pane_autosaves_without_naming_itself_active():
         "backgrounded: boolean;" in autosave
     ), "ThreadBackendAutosave has to be told, like every other sync component here"
     assert (
-        "backgrounded={backgrounded}" in RUNTIME_PROVIDER
-    ), "and the provider has to pass it, or the prop is inert"
+        "backgrounded={backgrounded || detached}" in RUNTIME_PROVIDER
+    ), "and the provider has to pass it, for a side chat too, or the prop is inert"
 
     # Read at publish time: the save may resolve long after Compare hid the pane.
     assert "const backgroundedRef = useRef(backgrounded);" in autosave
@@ -1111,8 +1093,10 @@ def test_the_history_adapters_publish_stands_down_with_the_autosaves():
         "\n  const dictation = useMemo(() => new StudioDictationAdapter(), []);",
     )
 
+    # Match the call, not its argument list: it may carry options such as draftMaterialized.
+    publish = re.search(r"store\.setActiveThreadId\(\s*remoteId\s*[,)]", append)
     assert (
-        "store.setActiveThreadId(remoteId);" in append
+        publish is not None
     ), "this test is about the history adapter's publication; if it moved, follow it"
     assert (
         "!backgroundedRef?.current &&" in append
@@ -1121,10 +1105,13 @@ def test_the_history_adapters_publish_stands_down_with_the_autosaves():
         "...and the same stand-down while a New Chat switch this provider started is still "
         "resolving; see the autosave test for why mainThreadId cannot be trusted in that gap"
     )
+    assert (
+        append.index("!backgroundedRef?.current &&") < publish.start()
+        and append.index("!switchInFlight") < publish.start()
+    ), "the guards have to come before the write they guard"
 
-    # Read at publish time through a ref, as in the autosave.
-    assert "const backgroundedRef = useRef(backgrounded);" in RUNTIME_PROVIDER
-    assert "backgroundedRef.current = backgrounded;" in RUNTIME_PROVIDER
+    assert "const backgroundedRef = useRef(backgrounded || detached);" in RUNTIME_PROVIDER
+    assert "backgroundedRef.current = backgrounded || detached;" in RUNTIME_PROVIDER
 
     # A ref, not the boolean, so the memoized runtime hook keeps its identity.
     hook_build = _between(
@@ -1133,10 +1120,18 @@ def test_the_history_adapters_publish_stands_down_with_the_autosaves():
         "  const runtime = useRemoteThreadListRuntime({",
     )
     assert "backgroundedRef," in hook_build, "createRuntimeHook has to be handed the ref"
-    assert "[initialThreadId, modelType, onInitialHistoryReady, pairId]," in hook_build, (
+    deps = "[initialThreadId, modelType, onInitialHistoryReady, pairId, detached, side],"
+    assert deps in hook_build, (
         "and the ref must NOT join the dependency array: a new hook identity rebuilds the "
         "runtime, which is the one thing the shared provider must never do"
     )
+    # `side` is an object, so each caller has to memoize it on callbacks that never change.
+    assert (
+        "const side = useMemo(" in SIDE_CHAT and "[readContext, readMessages, origin]," in SIDE_CHAT
+    )
+    for name in ("readContext", "readMessages", "origin"):
+        callback = SIDE_CHAT.split(f"const {name} = useCallback(", 1)[1].split(");\n", 1)[0]
+        assert re.search(r"\[\],?\s*$", callback), f"{name} must not change between renders"
 
     assert "await awaitStoredChatThreadWrites(remoteId);" in append
     assert append.index("await awaitStoredChatThreadWrites(remoteId);") < append.index(

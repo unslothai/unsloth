@@ -12,6 +12,7 @@ import {
   groupForRepoId,
   pickDefaultArtifact,
 } from "../src/features/model-picker/components/model-selector/model-catalog.ts";
+import { curatedPickerFit } from "../src/features/model-picker/components/model-selector/media-picker-fit.ts";
 
 const H3 = "MiniMaxAI/MiniMax-H3";
 const h3Group = groupForRepoId(H3, VIDEO_CATALOG);
@@ -91,6 +92,68 @@ test("GGUF stays the fallback when RAM, VRAM or streaming cannot fit", () => {
       isDownloaded: notDownloaded,
     });
     assert.equal(pick.format, "gguf", JSON.stringify(c));
+  }
+});
+
+test("a 12 GB card takes the INT8 row once the backend reports its tier, unless the GGUF is already there", () => {
+  const budget = {
+    ...HOSTS.card12,
+    systemRamGb: 54,
+    quantisedStreaming: true,
+    extraOffloadFitTiers: {
+      "minimaxai/minimax-h3": [
+        { gpuGb: 14, systemRamGb: 38, requiresQuantisedStreaming: true },
+        { gpuGb: 11.5, systemRamGb: 38, requiresQuantisedStreaming: true },
+      ],
+    },
+  };
+  for (const gpuGb of [12, 11.99, 11.94]) {
+    assert.equal(
+      pickDefaultArtifact(h3, { ...budget, gpuGb, isDownloaded: notDownloaded })
+        .format,
+      "bf16",
+      String(gpuGb),
+    );
+  }
+  assert.equal(curatedArtifactFitsDevice(H3, VIDEO_CATALOG, budget), true);
+  const row = curatedPickerFit(H3, VIDEO_CATALOG, budget);
+  assert.equal(row?.status, "offload");
+  assert.equal(row && "ramGb" in row ? row.ramGb : undefined, 38);
+  const before = { ...budget, extraOffloadFitTiers: EXTRA };
+  assert.equal(curatedPickerFit(H3, VIDEO_CATALOG, before)?.status, "exceeds");
+  const hasGguf = (id: string) => id === "unsloth/MiniMax-H3-GGUF";
+  for (const other of [
+    { isDownloaded: hasGguf },
+    { isDownloaded: notDownloaded, systemRamGb: 28 },
+    { isDownloaded: notDownloaded, gpuGb: 8 },
+    { isDownloaded: notDownloaded, quantisedStreaming: false },
+  ]) {
+    assert.equal(
+      pickDefaultArtifact(h3, { ...budget, ...other }).format,
+      "gguf",
+      JSON.stringify(other),
+    );
+  }
+});
+
+test("with the 7.5 GiB tier 8 and 10 GB cards pick INT8, unless the GGUF is already there", () => {
+  const extraOffloadFitTiers = {
+    "minimaxai/minimax-h3": [
+      { gpuGb: 7.5, systemRamGb: 38, requiresQuantisedStreaming: true },
+    ],
+  };
+  for (const gpuGb of [7.99, 10]) {
+    const budget = {
+      gpuGb,
+      systemRamGb: 54,
+      quantisedStreaming: true,
+      extraOffloadFitTiers,
+    };
+    const pick = (isDownloaded: (id: string) => boolean) =>
+      pickDefaultArtifact(h3, { ...budget, isDownloaded }).format;
+    assert.equal(pick(notDownloaded), "bf16", String(gpuGb));
+    assert.equal(pick((id) => id === "unsloth/MiniMax-H3-GGUF"), "gguf");
+    assert.equal(curatedArtifactFitsDevice(H3, VIDEO_CATALOG, budget), true);
   }
 });
 

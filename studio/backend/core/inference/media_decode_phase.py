@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Detect when a diffusion pipeline enters its denoise loop, and when it leaves it for the decoder."""
-
 from __future__ import annotations
 
 import contextlib
 from typing import Any
+
+from .stop_pacing import StopRequested
 
 DECODE_ATTRS = ("vae", "audio_vae")
 
@@ -17,7 +17,6 @@ def decode_phase(
     on_decode: Any,
     attrs: "tuple[str, ...]" = DECODE_ATTRS,
 ):
-    """Calls on_decode once at decoder entry; it must not raise; host position may trail queued kernels"""
     fired = {"done": False}
     restore: list = []
 
@@ -28,9 +27,7 @@ def decode_phase(
                 on_decode()
             return original(*args, **kwargs)
 
-        _decode.__wrapped__ = (
-            original  # the decode stack stays walkable (diffusion_vae_oom checks its scope)
-        )
+        _decode.__wrapped__ = original
         return _decode
 
     for name in attrs:
@@ -52,15 +49,18 @@ def decode_phase(
                 if had_own:
                     owner.decode = original
                 else:
-                    # A parked bound method would be a reference cycle back to the module.
                     del owner.decode
             except Exception:  # noqa: BLE001 -- cleanup is best-effort
                 pass
 
 
 @contextlib.contextmanager
-def denoise_phase(pipe: Any, on_denoise: Any):
-    """Call on_denoise once at loop entry, where diffusers opens self.progress_bar; host-side."""
+def denoise_phase(
+    pipe: Any,
+    on_denoise: Any = None,
+    *,
+    before_loop: Any = None,
+):
     original = getattr(pipe, "progress_bar", None)
     if not callable(original):
         yield
@@ -69,10 +69,14 @@ def denoise_phase(pipe: Any, on_denoise: Any):
     had_own = "progress_bar" in getattr(pipe, "__dict__", {})
 
     def _progress_bar(*args: Any, **kwargs: Any) -> Any:
-        if not fired["done"]:
+        if before_loop is not None:
+            before_loop()
+        if on_denoise is not None and not fired["done"]:
             fired["done"] = True
             try:
                 on_denoise()
+            except StopRequested:
+                raise
             except Exception:  # noqa: BLE001 -- a phase label must never fail a render
                 pass
         return original(*args, **kwargs)

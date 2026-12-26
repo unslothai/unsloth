@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A paused run keeps its PromptQueueUIEntry, so every reader of "an entry exists"
-had to learn about `paused`. These pin those places and the two dispatch races."""
+"""A paused run keeps its PromptQueueUIEntry, so "an entry exists" readers must check `paused`."""
 
 from pathlib import Path
 
@@ -31,6 +30,9 @@ def test_a_paused_queue_is_not_a_running_chat_in_the_stop_dialog():
 def test_resume_clears_the_stale_running_edge_so_it_cannot_skip_a_prompt():
     resume = THREAD.split("function resumePromptQueueRun(threadIds?: string[])", 1)[1]
     resume = resume.split("function stopPromptQueueRun", 1)[0]
+    assert "unpausePromptQueueRun(run)" in resume
+    resume = THREAD.split("function unpausePromptQueueRun(run: PromptQueueRun)", 1)[1]
+    resume = resume.split("function resumePromptQueueRun", 1)[0]
     assert "run.prevStoreRunning = false" in resume
     assert "run.waitingForTargetIdle = false" in resume
     assert "clearPromptQueueRetryTimer(run)" in resume

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""EXIF orientation on the image-conditioned decode path, so the mask and the upload agree."""
-
 from __future__ import annotations
 
 import base64
@@ -44,7 +42,6 @@ def _phone_photo_data_url(
     *,
     xmp_orientation: int | None = None,
 ) -> str:
-    """A landscape JPEG tagged for rotated display; ``orientation = None`` writes no EXIF tag."""
     img = _quadrant_image(width, height)
     extra = {}
     if orientation is not None:
@@ -63,7 +60,6 @@ def _raw_profile_png_data_url(
     width: int = 300,
     height: int = 100,
 ) -> str:
-    """PNG with orientation only in ImageMagick's tEXt profile, the EXIF block as wrapped hex."""
     from PIL import PngImagePlugin
 
     img = _quadrant_image(width, height)
@@ -90,7 +86,6 @@ def _quadrants(img) -> list:
 
 
 def _mask_data_url(width: int, height: int) -> str:
-    """The inpaint mask as the canvas emits it: PNG, sized from the preview's natural size."""
     buf = io.BytesIO()
     PIL.new("L", (width, height), 255).save(buf, format = "PNG")
     return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
@@ -112,14 +107,14 @@ def test_an_image_without_an_orientation_tag_is_untouched():
 
 
 def test_an_xmp_only_orientation_is_ignored_the_way_the_browser_ignores_it():
-    # getexif() falls back to XMP's tiff:Orientation when EXIF carries none; browsers do not.
+    # getexif() falls back to XMP's tiff:Orientation when EXIF has none; browsers do not.
     img = decode_b64_image(_phone_photo_data_url(300, 100, None, xmp_orientation = 6))
     assert img.size == (300, 100)
     assert _quadrants(img) == ["red", "green", "blue", "yellow"]
 
 
 def test_a_real_exif_orientation_outranks_a_disagreeing_xmp_packet():
-    # They must DISAGREE, or a decoder letting XMP win would pass; 6 and 8 turn opposite ways.
+    # The tags must disagree, or a decoder letting XMP win would pass.
     img = decode_b64_image(_phone_photo_data_url(300, 100, 6, xmp_orientation = 8))
     assert img.size == (100, 300)
     assert _quadrants(img) == _AS_DISPLAYED[6][1]
@@ -164,7 +159,7 @@ def test_a_real_exif_orientation_still_applies_to_a_png():
     assert _quadrants(decoded) == _AS_DISPLAYED[6][1]
 
 
-# Expected orientations come from the tag definitions, never Pillow (it would agree with a bug).
+# Expected orientations come from the tag definitions; Pillow would agree with a bug.
 _AS_DISPLAYED = {
     1: ((300, 100), ["red", "green", "blue", "yellow"]),
     2: ((300, 100), ["green", "red", "yellow", "blue"]),
@@ -201,7 +196,6 @@ def test_no_orientation_survives_the_decode_to_be_applied_twice():
 
 
 def test_a_webp_orientation_is_skipped_the_way_chromium_skips_it():
-    # Conforming (its EXIF chunk holds the TIFF stream directly), so this pins Chromium's policy.
     buf = io.BytesIO()
     img = _quadrant_image(300, 100)
     exif = img.getexif()
@@ -215,7 +209,6 @@ def test_a_webp_orientation_is_skipped_the_way_chromium_skips_it():
 
 
 def test_an_oversized_image_is_refused_before_its_pixels_are_read(monkeypatch):
-    # Both bounds are symmetric, so only refusing to load at all separates the two orders.
     data = _phone_photo_data_url(300, 100, 6)  # built BEFORE the patch: save() loads too
     loads: list[int] = []
 
@@ -227,3 +220,48 @@ def test_an_oversized_image_is_refused_before_its_pixels_are_read(monkeypatch):
     with pytest.raises(ValueError, match = "too large"):
         decode_b64_image(data, max_side = 200)
     assert loads == []
+
+
+@pytest.mark.parametrize("kind", ["webp", "xmp", "profile", "jpeg"])
+def test_h3_upload_orientation_reaches_both_encoders_and_enhancer(monkeypatch, kind):
+    from collections import OrderedDict
+
+    pytest.importorskip("torch")
+    from core.inference import (
+        diffusion_minimax_h3_image as h3,
+        h3_image_prompt_enhancer as enhancer,
+    )
+    from core.inference.diffusion_conditioning import decode_condition_images
+    from core.inference.diffusion_families import detect_family
+
+    if kind == "webp":
+        from PIL import features
+
+        if not features.check("webp"):
+            pytest.skip(reason = "Pillow was built without the WebP codec this case encodes with")
+        buf = io.BytesIO()
+        exif = PIL.Exif()
+        exif[0x0112] = 6
+        _quadrant_image(128, 96).save(buf, format = "WEBP", exif = exif, lossless = True)
+        upload = "data:image/webp;base64," + base64.b64encode(buf.getvalue()).decode()
+    elif kind == "profile":
+        upload = _raw_profile_png_data_url(6, 128, 96)
+    elif kind == "xmp":
+        upload = _phone_photo_data_url(128, 96, None, xmp_orientation = 6)
+    else:
+        upload = _phone_photo_data_url(128, 96, 6)
+
+    monkeypatch.delenv("UNSLOTH_H3_IMAGE_UPLOAD_ORIENTATION", raising = False)
+    monkeypatch.setattr(h3, "_PREPARED_PICTURES", OrderedDict())
+    monkeypatch.setattr(h3, "H3_IMAGE_REFERENCE_SHORT_EDGE", (96, 96))
+    monkeypatch.setattr(h3, "H3_IMAGE_VISION_SHORT_EDGE", (96, 96))
+    monkeypatch.setattr(enhancer, "REFERENCE_MEGAPIXELS", 128 * 96 / 1024**2)
+    family = detect_family("MiniMaxAI/MiniMax-H3-Image")
+    images = decode_condition_images(family, upload, [upload])
+    expected = (96, 128) if kind == "jpeg" else (128, 96)
+    assert images[0].size == expected
+    vae, vision = h3.MiniMaxH3ImagePipeline.prepare_references(images, source_resize = False)
+    caption = PIL.open(io.BytesIO(enhancer.prepare_references([upload])[0]))
+    for picture in [*vae, *vision, caption]:
+        assert picture.size == expected
+        assert picture.tobytes() == images[0].tobytes()

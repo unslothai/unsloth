@@ -20,7 +20,7 @@ _DOCUMENT_OVERVIEW = re.compile(
     re.IGNORECASE,
 )
 _DOCUMENT_OVERVIEW_EXCLUSION = re.compile(
-    r"(?:[.!?;\n]\s*|\band\s+)(?:please\s+)?"
+    r"(?:[.!?;]\s*|\n[^\S\n]*|\band\s+)(?:please\s+)?"
     r"(?:ignore|exclude|omit|skip|leave out|do not (?:include|cover))\b"
     r"|\b(?:except|excluding|other than)\b",
     re.IGNORECASE,

@@ -155,7 +155,7 @@ def test_kill_switches_and_row_cap(N, live_env, monkeypatch):
         N._nvfp4_matmul_fwd(x, packed, scale, gs)
         return N._GEMV_CALLS["fwd"] - before
 
-    assert ran(X[:8]) == 1 and ran(X) == 0  # 9 rows: past the cap
+    assert ran(X[:8]) == 1 and ran(X) == 0
     monkeypatch.setenv("UNSLOTH_NVFP4_GEMV", "2")
     live_env()
     assert ran(X[:2]) == 1 and ran(X[:3]) == 0
@@ -248,7 +248,6 @@ def test_compiled_linear_has_no_graph_break(N):
 
 
 def test_config_table_is_consistent(N):
-    # At most two compiled variants per GPU; the buckets cover every row up to the cap.
     assert set(N._GEMV_ROW_CAP) <= set(N._GEMV_CFG)
     for capability, buckets in list(N._GEMV_CFG.items()) + [(None, N._GEMV_DEFAULT)]:
         assert len(buckets) <= 2
@@ -258,7 +257,7 @@ def test_config_table_is_consistent(N):
             assert R in (1, 2, 4, 8) and BK % 16 == 0 and warps in (2, 4, 8)
 
 
-# Tile shapes are not arch specific: every shipped config runs here, not only the one tuned for this GPU.
+# Tile shapes are not arch specific: every shipped config runs here.
 @pytest.mark.parametrize("M", [1, 3, 8])
 @pytest.mark.parametrize("N_out, K", [(200, 336), (1024, 2048)])
 def test_every_table_config_matches_the_fp64_oracle(N, live_env, monkeypatch, M, N_out, K):
@@ -279,7 +278,7 @@ def test_every_table_config_matches_the_fp64_oracle(N, live_env, monkeypatch, M,
 @pytest.mark.parametrize("dtype", _dtypes())
 @pytest.mark.parametrize("M", [1, 2, 4])
 def test_negative_view_reads_its_logical_values(N, dtype, M):
-    # A negative view (neg bit, unit stride: torch._neg_view, conj().imag) must not be read by its storage.
+    # A negative view (neg bit, unit stride) must not be read by its storage.
     packed, scale, gs = _random_nvfp4(64, 256, seed = M)
     base = torch.randn(M, 256, device = "cuda", dtype = dtype, requires_grad = True)
     X = torch._neg_view(base.detach()).requires_grad_()
@@ -295,7 +294,7 @@ def test_negative_view_reads_its_logical_values(N, dtype, M):
 
 @pytest.mark.parametrize("gemv", ["8", "0"])
 def test_bf16_linear_matches_the_fp64_oracle_on_every_gpu(N, live_env, monkeypatch, gemv):
-    # bf16 on any card, GEMV or dense route: on T4 with Triton < 3.3 neither may emit a bf16 conversion.
+    # On T4 with Triton < 3.3 neither route may emit a bf16 conversion.
     monkeypatch.setenv("UNSLOTH_NVFP4_GEMV", gemv)
     live_env()
     packed, scale, gs = _random_nvfp4(96, 512, seed = 3)
@@ -317,7 +316,7 @@ def test_bf16_linear_matches_the_fp64_oracle_on_every_gpu(N, live_env, monkeypat
 
 
 def test_launch_refused_by_the_driver_falls_back_to_main_route(N, live_env, monkeypatch):
-    # CUDA 701 refuses the launch before anything ran: keep main's route for this tile.
+    # CUDA 701 refuses the launch before anything runs, so this tile falls back.
     packed, scale, gs = _random_nvfp4(128, 256)
     X = torch.randn(2, 256, device = "cuda", dtype = torch.float16)
     real = N._nvfp4_gemv_rows_kernel
@@ -356,8 +355,8 @@ def test_failed_launch_keeps_the_gemv_for_other_dtypes_and_tiles(N, live_env, mo
     N._nvfp4_matmul_fwd(X8, packed, scale, gs)
     assert not N._gemv_ok(X8, packed, scale, gs)
     monkeypatch.setattr(N, "_nvfp4_gemv_rows_kernel", real)
-    _gemv(N, X1, packed, scale, gs)  # another tile of the same dtype still runs
-    if torch.cuda.get_device_capability() >= (8, 0):  # and so does the other dtype
+    _gemv(N, X1, packed, scale, gs)
+    if torch.cuda.get_device_capability() >= (8, 0):
         _gemv(N, X8.bfloat16(), packed, scale, gs)
 
 
@@ -410,7 +409,7 @@ def test_failed_launch_keeps_the_gemv_for_another_global_scale_dtype(N, live_env
 
 @pytest.mark.parametrize("which", ["scale", "global_scale"])
 def test_bf16_scales_decode_and_route_on_every_gpu(N, live_env, monkeypatch, which):
-    # On T4 with Triton < 3.3 a bf16 scale cannot be read by either kernel: the dense decode widens it, the GEMV declines.
+    # On T4 with Triton < 3.3 neither kernel reads a bf16 scale: decode widens it, GEMV declines.
     packed, scale, gs = _random_nvfp4(96, 512, seed = 5, scale_dtype = torch.float32)
     bf_scale, bf_gs = (scale.bfloat16(), gs) if which == "scale" else (scale, gs.bfloat16())
     W = N.nvfp4_dequantize(packed, bf_scale.float(), bf_gs.float(), torch.float32)

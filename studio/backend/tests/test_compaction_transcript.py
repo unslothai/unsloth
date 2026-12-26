@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every compacted request writes the chat's whole branch as a transcript in its sandbox folder and
-names it in the <carried_forward> block, next to search_conversation."""
-
 from __future__ import annotations
 
 import os
@@ -60,7 +57,7 @@ def test_the_block_names_the_transcript_beside_the_search(sandbox):
 
     system = linked[0]["content"]
     assert compaction_transcript.mention(path) in system
-    assert system.index("search_conversation") < system.index(path) < system.index("- Use the 2024")
+    assert system.index("search_conversation") < system.index(path) < system.index("Use the 2024")
 
 
 def test_the_link_is_not_carried_into_the_next_epoch_as_an_instruction(sandbox):
@@ -101,6 +98,68 @@ def test_a_cut_thought_is_labelled_with_its_closing_marker(sandbox, monkeypatch)
     assert "(thinking, stopped by the context window)" in text
     assert text.count("Step 12 needs the ledger first") == 1
     assert "Step 12 needs the ledger first\n</think>" in text
+
+
+def test_cut_location_survives_refit(sandbox, monkeypatch):
+    monkeypatch.setattr(cut_thought, "_persisted", lambda _: True)
+    prefix = "Total:\n" + "猫" * 2500
+    raw = "   " + prefix + " 12345  "
+    assert cut_thought.mark(THREAD, prefix, "\n</think>", original = raw)
+    assert cut_thought.take(THREAD).thought == prefix
+    path = sandbox / f"transcript-{THREAD}.md"
+    for messages in (_branch(), [{"role": "assistant", "reasoning_content": prefix}]):
+        ref = compaction_transcript.write(THREAD, messages, locate_cut = True)
+        assert f"{path} (lines 5-6" in ref and f"offset {len(raw) - 1024}" in ref
+        text = path.read_text(encoding = "utf-8")
+        assert text.count(prefix) == 1
+        assert "\n".join(text.splitlines()[4:6]) == raw
+    assert cut_thought.mark(THREAD, prefix, original = prefix + " 67890", continuing = True)
+    monkeypatch.setattr(
+        compaction_transcript, "path_for", lambda _: str(sandbox / "missing" / "a.md")
+    )
+    assert compaction_transcript.write(THREAD, _branch(), locate_cut = True) is None
+
+
+def test_detokenized_prefix_can_differ_from_the_original(sandbox, monkeypatch):
+    monkeypatch.setattr(cut_thought, "_persisted", lambda _: True)
+    assert cut_thought.mark(THREAD, "total �", original = "total €12")
+    assert cut_thought.take(THREAD).thought == "total �"
+    compaction_transcript.write(THREAD, [{"role": "assistant", "reasoning_content": "total �"}])
+    text = (sandbox / f"transcript-{THREAD}.md").read_text(encoding = "utf-8")
+    assert "total €12" in text and "�" not in text
+
+
+def test_recovery_follows_progress_but_stops_a_cycle(monkeypatch):
+    monkeypatch.setattr(cut_thought, "_persisted", lambda _: True)
+    assert not cut_thought.mark(THREAD, "no prior cut", continuing = True)
+    for i in range(5):
+        assert cut_thought.mark(THREAD, f"step {i}", continuing = i > 0)
+        assert cut_thought.take(THREAD).thought == f"step {i}"
+    assert not cut_thought.mark(THREAD, "step   2", continuing = True)
+    assert cut_thought.take(THREAD) is None
+    assert cut_thought.mark(THREAD, "step 2")
+
+
+def test_automatic_recall_is_not_copied_into_the_transcript(sandbox):
+    copy = "Use the 2024 dataset for every chart."
+    recall = [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "conv_recall_1",
+                    "function": {"name": "search_conversation", "arguments": "{}"},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "conv_recall_1", "content": copy},
+    ]
+
+    compaction_transcript.write(THREAD, [*_branch(), *recall, *recall])
+
+    text = (sandbox / f"transcript-{THREAD}.md").read_text()
+    assert text.count(copy) == 1 and "search_conversation" not in text
 
 
 def test_tool_calls_and_their_results_are_in_the_transcript(sandbox):

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 keeps its quantised denoiser on a small card: the fit picks resident, pinned or streamed."""
-
 from __future__ import annotations
 
 import copy
@@ -43,8 +41,7 @@ def _precision(vid, fam, tq, te_scheme, free_gb, monkeypatch):
     )
 
 
-# (free GB, conditioner, request) -> (engaged denoiser, tier). Denoiser 20.3 GB quantised / 66.3 GB,
-# conditioner 27.2 GB int8 / 66.7 GB dense, VAEs 11.1 GB, plus activation headroom.
+# (free GB, conditioner, request) -> (denoiser, tier); GB: denoiser 20.3/66.3, conditioner 27.2/66.7.
 _LADDER = {
     (24, "int8", "auto"): ("int8", "stream"),
     (32, "int8", "auto"): ("int8", "stream"),
@@ -140,8 +137,7 @@ def test_speed_off_and_unreadable_cards_keep_their_placements():
 
 
 def test_the_quantised_denoiser_is_sized_on_its_payload_not_its_logical_shape():
-    """A torchao weight reports the bf16 shape through numel / element_size, which priced the
-    20.3 GB hosted denoiser at ~40 GB and pushed a card that could pin it onto the streamed tier."""
+    """torchao weights report the bf16 shape, so numel * element_size overprices them."""
     from core.inference.diffusion_prequant import tensor_payload_bytes
 
     class _Inner:
@@ -194,8 +190,7 @@ def test_a_32gb_card_is_admitted_with_the_streamed_quantised_denoiser():
 
 
 def test_the_host_floor_counts_the_pinned_staging_copy_of_a_streamed_denoiser():
-    """Group offloading stages the streamed denoiser in pinned host memory beside the copy it was
-    built as: measured 80.2 GB peak host RSS against the 64.5 GB a single count asks for."""
+    """Group offloading keeps a pinned host copy of a streamed denoiser beside the built one."""
     from core.inference.video_minimax_h3 import estimate_h3_diffusers_host_ram_gb
 
     single = estimate_h3_diffusers_host_ram_gb(33.5, text_encoder_gb = 27.2, transformer_gb = 20.3)
@@ -231,10 +226,7 @@ def test_the_generate_preflight_reads_the_streamed_fact_off_the_state():
     assert (
         source.count('transformer_streamed = bool(getattr(state, "denoiser_streamed", False))') == 1
     )
-    assert (
-        source.count('transformer_streamed = bool(getattr(state, "denoiser_host_copy", False))')
-        == 1
-    )
+    assert source.count('getattr(state, "denoiser_host_copy", False)') == 1
     load = inspect.getsource(vid)
     assert 'denoiser_host_copy = denoiser_streamed == "stream"' in load
 
@@ -318,7 +310,6 @@ def _stream(module, stream_prequantized_module):
 @pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs CUDA")
 @pytest.mark.parametrize("grad_mode", ["inference_mode", "no_grad"])
 def test_a_streamed_torchao_denoiser_matches_the_resident_one_bit_for_bit(monkeypatch, grad_mode):
-    """Studio renders under inference_mode, and under no_grad where a torchao denoiser streams."""
     pytest.importorskip("diffusers")
     pytest.importorskip("torchao")
     monkeypatch.undo()
@@ -405,8 +396,6 @@ def test_a_hosted_denoiser_left_trainable_by_its_load_still_streams(monkeypatch)
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs CUDA")
 def test_a_v1_int8_denoiser_that_cannot_be_rebuilt_moves_synchronously_and_exactly(monkeypatch):
-    """The fallback when the Int8Tensor rebuild declines: synchronous copies, same values as the
-    resident v1 module, including under inference_mode (the first thing it used to fail on)."""
     pytest.importorskip("diffusers")
     pytest.importorskip("torchao")
     monkeypatch.undo()
@@ -442,8 +431,7 @@ def test_a_v1_int8_denoiser_that_cannot_be_rebuilt_moves_synchronously_and_exact
 
 
 def test_a_streamed_torchao_render_runs_under_no_grad_and_the_rest_keep_inference_mode():
-    """torchao's aliasing check fails a weight move under inference_mode, and a streamed denoiser
-    moves weights inside the render; the image loader switches for the same reason."""
+    """torchao's aliasing check fails a weight move under inference_mode."""
     import inspect
 
     from core.inference import video as vid
@@ -453,7 +441,7 @@ def test_a_streamed_torchao_render_runs_under_no_grad_and_the_rest_keep_inferenc
         'if state.transformer_quant and getattr(state, "denoiser_streamed", False)\n'
         "                    else torch.inference_mode()"
     ) in source
-    # The denoise loop enters grad_ctx with its other contexts; read the with-items, not one spelling of them.
+    # Read the with-items, not one spelling of them.
     import ast
     import textwrap
 
@@ -466,7 +454,7 @@ def test_a_streamed_torchao_render_runs_under_no_grad_and_the_rest_keep_inferenc
 
 
 def test_a_failed_streaming_setup_raises_instead_of_pinning(monkeypatch):
-    """Streaming is only chosen when pinning does not fit, so a failed setup must not fall back to pinning."""
+    """Streaming is chosen only when pinning does not fit, so a failed setup must not pin."""
     pytest.importorskip("diffusers")
     import diffusers.hooks
     import core.inference.diffusion_prequant as prequant
@@ -489,7 +477,6 @@ def test_a_failed_streaming_setup_raises_instead_of_pinning(monkeypatch):
 def test_the_stream_mode_says_whether_a_full_pinned_host_copy_exists(
     monkeypatch, pin_all, expected
 ):
-    """The host floor doubles the denoiser only for a full up-front pin; lazy pinning holds one group at a time."""
     pytest.importorskip("diffusers")
     from torchao.quantization import quantize_
 

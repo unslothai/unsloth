@@ -338,8 +338,7 @@ test("a failed grammar load releases pending callbacks before retry", async () =
 });
 
 test("a transiently failed grammar load is retried under the same cache key", async () => {
-  // A failed load must not leave its entry behind: browsers re-fetch failed modules
-  // (whatwg/html#10327), so the same key is asked again.
+  // Same key is retried (whatwg/html#10327).
   const light: { name: string; settings: unknown } = {
     name: "transient-light",
     settings: 42,

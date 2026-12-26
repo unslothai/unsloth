@@ -423,7 +423,8 @@ def test_merged_export_push_stages_the_clean_save_where_there_is_room(
     )
 
     assert success is True, message
-    staging_parent = Path(seen["folder"]).resolve().parent
+    # The upload is a subfolder of the staging folder.
+    staging_parent = Path(seen["folder"]).resolve().parents[1]
     if roomier == "export":
         assert staging_parent == export_parent
     else:
@@ -1189,8 +1190,6 @@ def test_lora_gguf_export_push_to_a_reused_folder_does_not_upload_its_leftovers(
 
 
 def _reap_pruned(backend, monkeypatch):
-    # As apply_reap leaves it: the pruning key and the kept experts on the loaded model. The stub
-    # core.export package of this harness gets the real reap module the export imports.
     spec = importlib.util.spec_from_file_location(
         "core.export.reap", Path(__file__).resolve().parents[1] / "core/export/reap.py"
     )
@@ -1277,8 +1276,7 @@ def test_base_and_adapter_exports_after_a_reap_merge_of_a_lora_load(tmp_path, mo
 
 @pytest.mark.parametrize("method", ["merged", "base"])
 def test_hub_uploads_delete_a_reap_report_left_in_a_reused_repo(tmp_path, monkeypatch, method):
-    # upload_folder never removes remote files; one it uploads in the same commit is kept, so a
-    # pruned export keeps its new report and any other export drops an old one.
+    # upload_folder never removes remote files, so stale reap reports must be deleted.
     calls: list[str] = []
     seen: dict = {}
     backend = _non_mlx_backend(
@@ -1479,8 +1477,7 @@ def _reexport(backend, export_dir, extra_save):
 
 
 def test_reexport_uploads_the_shard_index_huggingface_hub_kept(tmp_path, monkeypatch):
-    # unsloth_zoo fetches a Hub base's index with hf_hub_download(local_dir = export folder):
-    # one an earlier export fetched at this commit is kept as is, yet belongs to this save.
+    # An index an earlier export fetched at this commit is kept as is, yet belongs to this save.
     from huggingface_hub import hf_hub_download
     from huggingface_hub._local_folder import write_download_metadata
 

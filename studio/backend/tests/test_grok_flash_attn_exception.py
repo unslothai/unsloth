@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Grok is priced without flash attention; answering on would publish a context the child cannot hold."""
+"""Grok is priced without flash attention, or the child cannot hold the context."""
 
 from __future__ import annotations
 
@@ -53,7 +53,6 @@ class TestTheRule:
 
     @pytest.mark.parametrize("architecture", [None, "", "qwen3", "llama", "grok2", "deepseek2"])
     def test_every_other_architecture_keeps_the_managed_default(self, architecture):
-        """One architecture, not a new default: an unread header keeps the managed on."""
         assert _architecture_forces_flash_attn_off(architecture) is False
         assert _planned_flash_attn_state(architecture = architecture) is True
 
@@ -61,7 +60,7 @@ class TestTheRule:
 class TestNothingPutsItBack:
     @pytest.mark.parametrize("v_type", ["q8_0", "q4_0", "q5_1", "iq4_nl"])
     def test_a_quantized_v_cache_does_not(self, v_type):
-        """The quantized-V upgrade sits below the Grok branch, so it never runs on Grok."""
+        """The quantized-V upgrade sits below the Grok branch."""
         assert (
             _planned_flash_attn_state(planned_cache_types = ("f16", v_type), architecture = "grok")
             is False
@@ -92,7 +91,7 @@ class TestNothingPutsItBack:
         )
 
     def test_the_reserve_wrapper_keeps_it_off(self):
-        """Flash attention stays off even in tensor mode, where planned is returned unread."""
+        """In tensor mode, planned is returned unread."""
         for tensor_parallel in (False, True):
             planned = _planned_flash_attn_state(
                 ["-fa", "on"],
@@ -128,8 +127,6 @@ def _states_seen(tmp_path, architecture: str, method: str, **load_kwargs):
 
 
 class TestTheLoadPricesGrokWithoutIt:
-    """Grok gets neither upgrade, even when a quantized V under a tensor split asks for both."""
-
     def test_the_kv_cache_is_priced_without_it(self, tmp_path):
         seen = _states_seen(
             tmp_path,
@@ -146,7 +143,7 @@ class TestTheLoadPricesGrokWithoutIt:
         )
 
     def test_the_same_load_on_another_architecture_is_priced_with_it(self, tmp_path):
-        """The control arm: without it the test above passes on an always-False resolver."""
+        """Control arm: an always-False resolver would pass the Grok test."""
         seen = _states_seen(
             tmp_path,
             "qwen3",
@@ -158,8 +155,7 @@ class TestTheLoadPricesGrokWithoutIt:
         assert all(state is True for state in seen)
 
     def test_the_compute_buffer_is_priced_without_it(self, tmp_path):
-        """The KQ mask is f16 with flash attention and f32 without, so the compute reserve
-        moves with the state the KV cache does."""
+        """The KQ mask is f16 with flash attention, f32 without."""
         seen = _states_seen(
             tmp_path,
             "grok",
@@ -185,7 +181,6 @@ class TestTheLoadPricesGrokWithoutIt:
         assert all(state is True for state in seen)
 
     def test_the_padded_cache_actually_costs_more(self, tmp_path):
-        """Reachability: the two states must price differently, or the above assert nothing."""
         backend, _ = _grok_backend(tmp_path, "grok")
         on = backend._estimate_kv_cache_bytes(NATIVE, "q8_0", flash_attn = True)
         off = backend._estimate_kv_cache_bytes(NATIVE, "q8_0", flash_attn = False)
@@ -209,7 +204,7 @@ def _calls_to(source: str, name: str) -> list[ast.Call]:
 
 
 class TestEverySeamHandsTheArchitectureOver:
-    """Checked by AST, since a string match passes on a comment and fails on a reflow."""
+    """AST, since a string match passes on a comment and fails on a reflow."""
 
     def test_the_loader_does(self):
         source = inspect.getsource(inspect.unwrap(LlamaCppBackend.load_model))
@@ -232,7 +227,7 @@ class TestEverySeamHandsTheArchitectureOver:
             assert "architecture" in {kw.arg for kw in call.keywords if kw.arg}
 
     def test_the_kv_cache_estimate_route_does(self):
-        """Read from the file: importing the route drags the whole app in."""
+        """Read from file: importing the route drags the whole app in."""
         source = (Path(_BACKEND_DIR) / "routes" / "models.py").read_text(encoding = "utf-8")
         calls = _calls_to(source, "_planned_flash_attn_state")
         assert calls, "the kv-cache-estimate route no longer resolves an attention plan"
@@ -241,8 +236,6 @@ class TestEverySeamHandsTheArchitectureOver:
 
 
 class TestOneStateNotTwo:
-    """Deriving the state twice lets compute buffers be priced from their own reading."""
-
     def test_both_sizing_seams_price_the_one_resolved_state(self):
         source = inspect.getsource(inspect.unwrap(LlamaCppBackend.load_model))
         for method in ("_estimate_kv_cache_bytes", "_compute_buffer_ctx_bytes"):
@@ -260,9 +253,7 @@ class TestOneStateNotTwo:
                 )
 
     def test_there_is_only_one_resolver(self):
-        """A duplicate carrying only some of the rules is worse than none."""
         import core.inference.llama_cpp as llama_cpp
-
         resolvers = sorted(
             name
             for name in dir(llama_cpp)

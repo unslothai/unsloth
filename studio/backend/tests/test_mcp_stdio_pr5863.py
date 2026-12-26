@@ -1,4 +1,4 @@
-"""Verification tests for stdio MCP server support."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import os
 import sys
@@ -14,7 +14,7 @@ from utils import host_policy
 def _reset_db(tmp_path, monkeypatch):
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     monkeypatch.setattr(mcp_servers_db, "_schema_ready", set())
-    # The tool cache is process-global and keyed by id, so clear it to stop warm-cache probe skips.
+    # The tool cache is process-global and keyed by id; clearing it stops warm-cache probe skips.
     mcp_client.invalidate_tool_cache()
 
 
@@ -28,8 +28,7 @@ def _disable(monkeypatch):
 
 @pytest.fixture(autouse = True)
 def _isolate_stdio_env():
-    # The loopback default mutates os.environ and a module flag monkeypatch can't roll back,
-    # and stdio_mcp_enabled() reads the tool policy; snapshot and restore all three.
+    # The loopback default mutates os.environ and a module flag monkeypatch can't roll back.
 
     from state import tool_policy
 
@@ -67,8 +66,6 @@ class _FakeResult:
 
 
 class _RecordingClient:
-    """Stand-in for fastmcp.Client; records that the transport was opened."""
-
     def __init__(self, url, headers, use_oauth, recorder):
         recorder.append({"url": url, "headers": headers, "use_oauth": use_oauth})
 
@@ -92,7 +89,6 @@ class _RecordingClient:
 
 @pytest.fixture
 def transport(monkeypatch):
-    """Patch mcp_client._client with a recorder; an empty list means stdio never reached."""
     recorder = []
     monkeypatch.setattr(
         mcp_client,
@@ -163,7 +159,7 @@ def test_parse_unclosed_quote_raises_valueerror():
 
 
 def test_parse_windows_strips_wrapping_quotes(monkeypatch):
-    # posix=False keeps backslash paths and wrapping quotes, so a matched pair is stripped.
+    # posix=False keeps wrapping quotes, so a matched pair is stripped.
     monkeypatch.setattr(sys, "platform", "win32")
     parts = mcp_client.parse_stdio_command(r'"C:\Program Files\node\node.exe" server.js')
     assert parts[0] == r"C:\Program Files\node\node.exe"
@@ -267,7 +263,6 @@ def test_explicit_enable_survives_network_bind(monkeypatch):
 
 
 def test_loopback_default_not_inherited_by_later_public_bind(monkeypatch):
-    # A later 0.0.0.0 launch must drop the loopback auto-enable, not inherit it as an opt-in.
     _disable(monkeypatch)
     host_policy.apply_stdio_mcp_loopback_default("127.0.0.1")
     assert mcp_client.stdio_mcp_enabled() is True
@@ -292,7 +287,6 @@ def test_remote_access_suspends_only_automatic_stdio_default(monkeypatch):
 
 @pytest.mark.parametrize("second_host", ["127.0.0.1", "0.0.0.0"])
 def test_force_disable_after_auto_default_in_same_process(monkeypatch, second_host):
-    # An explicit =0 set between launches must win for both loopback and public binds.
     _disable(monkeypatch)
     host_policy.apply_stdio_mcp_loopback_default("127.0.0.1")
     assert mcp_client.stdio_mcp_enabled() is True
@@ -321,7 +315,7 @@ def test_disable_tools_overrides_loopback_default(monkeypatch):
 
 
 def test_explicit_env_opt_in_survives_external_default_policy(monkeypatch):
-    # Tool policy is False here by the external-host default, so the explicit env opt-in wins.
+    # Tool policy False is the external-host default, so the explicit env opt-in wins.
 
     from state import tool_policy
 

@@ -8,7 +8,7 @@ import { registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
 
-// constants.ts only: transport-preference.ts reaches lib/toast, a .tsx barrel Node cannot load.
+// transport-preference.ts reaches a .tsx barrel Node cannot load.
 const {
   DEFAULT_TRANSPORT_MODE,
   RESOLVED_TRANSPORTS,
@@ -19,12 +19,10 @@ const {
 } = await import("../src/features/hub/download-manager/constants.ts");
 
 test("auto is the default transport preference", () => {
-  // The backend picks per machine (RAM, hf_xet build, recent Xet failures).
   assert.equal(DEFAULT_TRANSPORT_MODE, TRANSPORT.AUTO);
 });
 
 test("auto is a preference, not a transport a download can run on", () => {
-  // Only "xet"/"http" reach a .transport marker, which records the writer a resume must match.
   assert.ok(TRANSPORT_MODES.includes(TRANSPORT.AUTO));
   assert.ok(!RESOLVED_TRANSPORTS.includes(TRANSPORT.AUTO as never));
   assert.ok(isResolvedTransport("xet"));
@@ -33,7 +31,6 @@ test("auto is a preference, not a transport a download can run on", () => {
 });
 
 test("every previously stored preference is still valid", () => {
-  // A pinned transport is kept; only an unset value falls through to the install setting.
   assert.ok(isTransportMode("http"));
   assert.ok(isTransportMode("xet"));
   assert.ok(isTransportMode("auto"));

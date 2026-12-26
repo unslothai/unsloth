@@ -6,6 +6,8 @@
 import asyncio
 import inspect
 import threading
+import time
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -21,7 +23,7 @@ import core.inference.orchestrator as orchestrator
 import routes.inference as inf
 from auth import policy
 from auth.authentication import get_current_subject
-from core.inference import gpu_arbiter
+from core.inference import gpu_arbiter, gpu_residency
 from core.inference.llama_cpp import GpuMemoryShortError
 from hub.services.models import deletion
 from models.inference import (
@@ -89,7 +91,24 @@ def backends(monkeypatch):
     monkeypatch.setattr(inf, "_raise_if_sidecar_swap_in_progress", lambda: None)
     monkeypatch.setattr(multi_model_settings, "get_multi_model_enabled", lambda: True)
     monkeypatch.setattr(model_slots, "stuck", [])
+    monkeypatch.setattr(model_slots, "_claimed", [])
+    monkeypatch.setattr(model_slots, "_saving", [])
     return primary, extra
+
+
+@pytest.fixture
+def kept_saves(monkeypatch):
+    saves = []
+
+    def saver(account = None, _cancelled = None):
+        def save(slot):
+            mid = slot in model_slots.stuck and slot not in model_slots.slots and model_slots.busy()
+            saves.append((slot, account, mid and not slot.generations))
+
+        return save
+
+    monkeypatch.setattr("core.inference.chat_swap_kv.kept_kv_saver", saver)
+    return saves
 
 
 def _routed(requested):
@@ -133,6 +152,32 @@ def _serving(info):
 _MUSIC, _SPEECH = {"audio_music": {"modes": []}}, {"is_audio": True, "audio_type": "csm"}
 
 
+def test_kept_mlx_chat_speaker_serves_read_aloud_and_unnamed_speech(backends):
+    info = {
+        "is_audio": False,
+        "is_mlx": True,
+        "audio_type": "audio_vlm",
+        "speaks": True,
+        "audio_options": [{"name": "voice", "values": ["female", "male"]}],
+    }
+    speaker = model_slots.ExtraSlot(FakeLlama(), _serving(info), "owner")
+    model_slots.slots[:] = [speaker]
+
+    async def route():
+        await inf._route_to_kept_audio_model("speak")
+        return model_slots.routed_slot.get()
+
+    assert asyncio.run(route()) is None
+    assert "audio_workflows" not in inf._openai_model_objects()[-1]
+    info["audio_workflows"] = ["speak"]
+    assert asyncio.run(route()) is speaker
+    entry = inf._openai_model_objects()[-1]
+    assert entry["id"] == "org/Audio"
+    assert "task" not in entry
+    assert entry["audio_workflows"] == ["speak"]
+    assert entry["audio_voices"] == ["female", "male"]
+
+
 @pytest.mark.parametrize(
     "workflow, primary, kept",
     [
@@ -152,6 +197,36 @@ def test_omitted_audio_model_routes_to_the_kept_one(backends, monkeypatch, workf
 
     want = orchestrator._inference_backend if primary else model_slots.slots[-1].orchestrator
     assert asyncio.run(run()) is want
+
+
+@pytest.mark.parametrize(
+    "workflow, info",
+    [
+        (None, _SPEECH),
+        ("music", _MUSIC),
+        ("separate", {"is_audio": True, "audio_workflows": ["separate"]}),
+    ],
+)
+def test_kept_audio_does_not_wait_for_a_crashed_chat_primary(backends, monkeypatch, workflow, info):
+    primary, _ = backends
+    primary.is_loaded = False
+    primary.crash_reload_model = primary.model_identifier
+    kept = model_slots.ExtraSlot(FakeLlama(), _serving(info), "owner")
+    model_slots.slots[:] = [kept]
+    monkeypatch.setattr(inf, "_CRASH_RELOAD_WAIT_S", 0)
+
+    async def run():
+        await inf._maybe_auto_switch_model(
+            inf._RELOAD_ONLY_MODEL,
+            object(),
+            "owner",
+            claim_resident = False,
+            require_speech = workflow != "separate",
+            require_audio_workflow = workflow,
+        )
+        return inf.get_inference_backend()
+
+    assert asyncio.run(run()) is kept.orchestrator
 
 
 def test_loaded_models_lists_every_backend(backends):
@@ -190,7 +265,7 @@ def test_a_load_picks_its_slot(backends):
     assert _selected(alongside) is None
 
 
-def test_alongside_is_off_until_settings_turns_it_on(backends, monkeypatch):
+def test_alongside_is_off_until_settings_turns_it_on(backends, monkeypatch, kept_saves):
     _, extra = backends
     monkeypatch.setattr(multi_model_settings, "get_multi_model_enabled", lambda: False)
     served = LoadRequest(model_path = "org/B-GGUF", gguf_variant = "Q8_0", alongside = True)
@@ -201,6 +276,21 @@ def test_alongside_is_off_until_settings_turns_it_on(backends, monkeypatch):
     extra.refs -= 1
     assert _selected(LoadRequest(model_path = "org/D-GGUF")) is None
     assert model_slots.slots == [] and not extra.llama.is_active
+    assert kept_saves == [(extra, inf.current_account_id(), True)]
+
+
+def test_a_chat_load_saves_and_drops_the_kept_models_it_claimed(backends, kept_saves, monkeypatch):
+    _, extra = backends
+
+    def free_for(*args, **kwargs):
+        gpu_residency.kept_to_save.get().extend(model_slots.claim_to_save([extra]))
+        raise RuntimeError(f"failed; priced until its teardown: {model_slots.holds_vram()}")
+
+    monkeypatch.setattr("core.inference.gpu_residency.free_for", free_for)
+    with pytest.raises(RuntimeError, match = "teardown: True"):
+        asyncio.run(inf._free_for_chat(GpuMemoryShortError("short", gpu_indices = (0,)), []))
+    assert kept_saves == [(extra, inf.current_account_id(), True)] and not extra.llama.is_loaded
+    assert model_slots.stuck == model_slots._claimed == []
 
 
 def test_a_kept_model_with_no_gpu_layers_does_not_hold_the_gpu(backends):
@@ -246,7 +336,36 @@ def test_turning_the_setting_off_saves_first_and_unloads_after_the_reply(backend
     assert model_slots.slots == [] and model_slots.stuck == [extra] and model_slots.holds_vram()
 
 
-def test_unload_drops_only_the_named_extra_slot(backends, monkeypatch):
+@pytest.mark.parametrize("handoff", [False, True])
+def test_a_kept_model_stays_when_the_load_evicting_it_is_cancelled_mid_save(
+    backends, monkeypatch, handoff
+):
+    from core.inference import chat_swap_kv
+
+    _, extra = backends
+    cancelled = threading.Event()
+
+    def save(_should_abort):
+        cancelled.set()
+        if handoff:
+            model_slots.unload_extra_models(strict = True)
+        return {"gguf": "b", "dir": "", "slots": []}
+
+    stashed = []
+    monkeypatch.setattr("core.inference.llama_keepwarm.stash_unload_kv", stashed.append)
+    monkeypatch.setattr(chat_swap_kv, "_keep_kv", lambda origin: True)
+    monkeypatch.setattr(chat_swap_kv, "_chat_saver", lambda: (("b", None, "b"), save))
+    saver = chat_swap_kv.kept_kv_saver(extra.account, cancelled.is_set)
+
+    dropped = model_slots.evict_these([extra], saver)
+
+    assert dropped == ([extra] if handoff else [])
+    assert model_slots.slots == ([] if handoff else [extra])
+    assert extra.llama.is_loaded is not handoff
+    assert stashed == model_slots.stuck == model_slots._saving == []
+
+
+def test_unload_drops_only_the_named_extra_slot(backends, monkeypatch, kept_saves):
     primary, extra = backends
     _hold_chat_claim(monkeypatch)
     released, release = [], inf.release_chat_gpu_claim
@@ -255,6 +374,7 @@ def test_unload_drops_only_the_named_extra_slot(backends, monkeypatch):
     assert response.status == "unloaded"
     assert primary.is_loaded and not extra.llama.is_loaded and model_slots.slots == []
     assert released == [False] and gpu_arbiter.current_owner() == gpu_arbiter.CHAT
+    assert kept_saves == [(extra, inf.current_account_id(), True)]
 
 
 def test_a_failed_llama_unload_still_cleans_the_orchestrator(backends):
@@ -641,8 +761,9 @@ def _short_load_fakes(monkeypatch, errors):
     return seen
 
 
+@pytest.mark.parametrize("cancel", [False, True])
 def test_idle_kept_models_go_with_the_active_one_when_only_together_they_make_room(
-    backends, monkeypatch
+    backends, monkeypatch, cancel
 ):
     # B and C alone free 12 of the 14 GB D is short; with A they cover it.
     primary, extra = backends
@@ -652,10 +773,24 @@ def test_idle_kept_models_go_with_the_active_one_when_only_together_they_make_ro
     other = _slot("org/C-GGUF", last_used = 2.0)
     other.llama._planned_vram_mib = {0: 6000}
     model_slots.slots.append(other)
+    saves = []
+
+    async def save(*, mlx, counted, cancelled):
+        saves.append((mlx, counted, inf.routed_slot.get(), primary.is_loaded))
+        for attempt in list(inf._pending_load_attempts.values()) if cancel else ():
+            attempt.cancel_event.set()
+        assert cancelled() is cancel
+
+    monkeypatch.setattr("core.inference.chat_swap_kv.save_chat_kv_before_unload", save)
     monkeypatch.setattr(inf, "_unload_primary", lambda: primary.unload_model())
     _short_load_fakes(monkeypatch, [GpuMemoryShortError("short", short_mib = 14000)])
     request = LoadRequest(model_path = "org/D-GGUF", alongside = True)
-    response = asyncio.run(inf.load_model_gated(request, None, "s"))
+    with pytest.raises(HTTPException) if cancel else nullcontext():
+        response = asyncio.run(inf.load_model_gated(request, None, "s"))
+    assert saves == [(False, False, None, True), (True, False, None, True)]
+    if cancel:
+        assert model_slots.slots == [extra, other] and primary.is_loaded
+        return
     assert response.evicted == ["org/B-GGUF", "org/C-GGUF", "org/A-GGUF"]
     assert model_slots.slots == [] and not extra.llama.is_active and not other.llama.is_active
     assert primary.model_identifier == "org/D-GGUF"
@@ -1853,10 +1988,17 @@ def test_a_managed_engine_load_never_lands_in_a_kept_slot(backends):
     assert _selected(kept.model_copy(update = {"alongside": True})) is None
 
 
-def test_a_managed_engine_load_refuses_while_a_kept_model_generates(backends):
+def test_a_managed_engine_load_refuses_while_a_kept_model_generates(backends, kept_saves):
     _, extra = backends
     generating = threading.Event()
     extra.generations.add(generating)
+
+    def reply():
+        generating.wait(10)
+        time.sleep(0.1)
+        extra.generations.discard(generating)
+
+    threading.Thread(target = reply, daemon = True).start()
     request = LoadRequest(model_path = "org/C", engine = "vllm")
     with pytest.raises(HTTPException) as excinfo:
         inf._gate_kept_models(request, cancel = False)
@@ -1866,13 +2008,14 @@ def test_a_managed_engine_load_refuses_while_a_kept_model_generates(backends):
     assert not generating.is_set() and model_slots.slots == [extra]
     asyncio.run(inf._retire_kept_models(forced))
     assert generating.is_set() and model_slots.slots == [] and not extra.llama.is_active
+    assert kept_saves == [(extra, inf.current_account_id(), True)]
 
 
 def test_kept_models_go_only_once_nothing_can_reject_a_managed_load():
     source = inspect.getsource(inf._load_model_impl)
     gate = source.index("_gate_kept_models(request, cancel = False)")
     primary_cancel = source.index("on_reload_confirmed(cancel = True)", gate)
-    retire = source.index("await _retire_kept_models(request)", primary_cancel)
+    retire = source.index("await _retire_kept_models(request, save_scope[", primary_cancel)
     assert source.index("_reject_unsupported_managed_kind(request, config)") < gate
     assert source.index("account_access.require_idle_other_accounts()") < gate < retire
 
@@ -2327,3 +2470,313 @@ def test_long_narration_is_budgeted_against_the_kept_speech_model_not_the_chat_p
 def test_reads_and_unloads_route_without_counting_as_use(route):
     source = inspect.getsource(getattr(inf, route))
     assert "_route_to_extra_slot(" in source and "touch = False)" in source
+
+
+def test_a_gguf_loaded_beside_an_npu_model_takes_its_own_slot(backends, monkeypatch):
+    primary, extra = backends
+    primary.unload_model()
+    npu = SimpleNamespace(is_loaded = True, loaded_model = _npu_model(), resident = lambda: None)
+    monkeypatch.setattr(npu_backend, "peek_npu_backend", lambda: npu)
+    beside = _selected(LoadRequest(model_path = "org/C-GGUF", alongside = True))
+    assert beside is not None and beside is not extra
+    assert _selected(LoadRequest(model_path = "org/C-GGUF")) is None
+
+
+class _LoadableNpu:
+    def __init__(self, model):
+        self.model, self.is_loaded, self.loaded_model = model, False, None
+
+    def resident(self):
+        if not self.is_loaded:
+            return None
+        return npu_backend.NpuResident(
+            model = self.model,
+            context_length = 4096,
+            requested_context_length = None,
+            base_url = "http://127.0.0.1:1",
+            api_key = "key",
+        )
+
+    def loadable_model(self, model_id):
+        return self.model
+
+    def load(self, model_id, ctx):
+        self.is_loaded, self.loaded_model = True, self.model
+
+    def cancel_load(self, model_id):
+        return False
+
+
+def _load_npu_beside(monkeypatch, *, alongside):
+    from hub.services.models import account_access
+
+    npu = _LoadableNpu(_npu_model())
+    monkeypatch.setattr(npu_backend, "get_npu_backend", lambda: npu)
+    monkeypatch.setattr(npu_backend, "peek_npu_backend", lambda: npu)
+    monkeypatch.setattr(multi_model_settings, "get_multi_model_mode", lambda: "always")
+    monkeypatch.setattr(account_access, "_resident_accounts", {})
+    monkeypatch.setattr(inf, "release_chat_gpu_claim", lambda: True)
+    unloaded = []
+
+    async def _unload_gpu(llama):
+        if llama.is_loaded:
+            unloaded.append(llama.model_identifier)
+            llama.unload_model()
+
+    async def _drained(**kwargs):
+        return None
+
+    monkeypatch.setattr(inf, "_unload_llama_before_standard_load", _unload_gpu)
+    monkeypatch.setattr(inf, "_wait_for_model_switch_idle", _drained)
+    request = LoadRequest(model_path = npu.model.model_path, alongside = alongside)
+    load = inf._load_npu_model(
+        request, current_request_counted = False, on_reload_confirmed = None, load_cancel_event = None
+    )
+    return npu, unloaded, load
+
+
+def test_an_npu_load_keeps_the_gguf_it_displaces_loaded_beside_it(backends, monkeypatch):
+    # #23749: the NPU load was refused under Always, or unloaded the GGUF under fit.
+    primary, extra = backends
+    npu, unloaded, load = _load_npu_beside(monkeypatch, alongside = True)
+    assert asyncio.run(load).status == "loaded"
+    assert unloaded == [] and primary.is_loaded and npu.is_loaded
+    assert inf._llama_cpp_backend is not primary and not inf._llama_cpp_backend.is_active
+    kept = model_slots.slots[-1]
+    assert kept is not extra and kept.llama is primary and primary._owns_pidfile is False
+
+    async def route(model):
+        slot = await inf._route_to_extra_slot(model)
+        return slot, inf._resident_npu_model()
+
+    assert asyncio.run(route("org/A-GGUF")) == (kept, None)
+    assert asyncio.run(route("qwen3-0.6b-FLM")) == (None, npu.model)
+
+
+def test_an_npu_load_not_asked_to_keep_models_still_replaces_the_gguf(backends, monkeypatch):
+    primary, _ = backends
+    npu, unloaded, load = _load_npu_beside(monkeypatch, alongside = False)
+    with pytest.raises(Exception):
+        asyncio.run(load)
+    assert inf._llama_cpp_backend is primary and primary.is_loaded and not npu.is_loaded
+
+
+@pytest.mark.parametrize("available_gb, kept", [(64.0, True), (1.0, False)])
+def test_when_they_fit_keeps_the_gguf_only_while_ram_holds_the_npu_model(
+    backends, monkeypatch, available_gb, kept
+):
+    import psutil
+
+    primary, _ = backends
+    monkeypatch.setattr(multi_model_settings, "get_multi_model_mode", lambda: "fit")
+    monkeypatch.setattr(
+        psutil, "virtual_memory", lambda: SimpleNamespace(available = available_gb * 1024**3)
+    )
+    request = LoadRequest(model_path = "lemonade:qwen3-0.6b-FLM", alongside = True)
+    assert inf._primary_stays_beside_npu(request, _npu_model(size_gb = 4.0)) is kept
+    monkeypatch.setattr(multi_model_settings, "get_multi_model_mode", lambda: "off")
+    assert inf._primary_stays_beside_npu(request, _npu_model()) is False
+
+
+@pytest.mark.parametrize("variant", ["Q4_K_M", "Q8_0"])
+def test_pick_is_rechecked_under_the_load_gate(backends, monkeypatch, variant):
+    async def current(subject):
+        return InferenceStatusResponse(model_identifier = "org/A-GGUF", gguf_variant = variant)
+
+    monkeypatch.setattr(inf, "get_status", current)
+    load = AsyncMock(return_value = "loaded")
+    monkeypatch.setattr(inf, "_run_tracked_load_model_impl", load)
+    request = LoadRequest(model_path = "org/A-GGUF", expected_resident = ("org/A-GGUF", "Q4_K_M"))
+    if variant == "Q4_K_M":
+        assert asyncio.run(inf.load_model_gated(request, None, "bob")) == "loaded"
+    else:
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(inf.load_model_gated(request, None, "bob"))
+        assert exc.value.status_code == 409
+        load.assert_not_awaited()
+
+
+def test_picker_rejects_a_now_hidden_resident(backends, monkeypatch):
+    async def hidden(subject):
+        return inf.account_access.hidden_chat_status_response()
+
+    monkeypatch.setattr(inf, "get_status", hidden)
+    load = AsyncMock()
+    monkeypatch.setattr(inf, "_run_tracked_load_model_impl", load)
+    request = LoadRequest(model_path = "org/B", expected_resident = ("org/A", None))
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(inf.load_model_gated(request, None, "bob"))
+    assert exc.value.status_code == 409
+    load.assert_not_awaited()
+
+
+def test_native_picker_rechecks_the_load_id_under_the_gate(backends, monkeypatch):
+    async def current(subject):
+        return InferenceStatusResponse(
+            active_model = "native.gguf", native_load_id = "load-B", is_gguf = True, gguf_variant = "Q4_K_M"
+        )
+
+    monkeypatch.setattr(inf, "get_status", current)
+    load = AsyncMock(return_value = "loaded")
+    monkeypatch.setattr(inf, "_run_tracked_load_model_impl", load)
+    request = LoadRequest(model_path = "org/B", expected_resident = ("load-A", "Q4_K_M"))
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(inf.load_model_gated(request, None, "bob"))
+    assert exc.value.status_code == 409
+    load.assert_not_awaited()
+    request.expected_resident = ("load-B", "Q4_K_M")
+    assert asyncio.run(inf.load_model_gated(request, None, "bob")) == "loaded"
+
+
+def test_native_turn_admission_pins_the_selected_load(backends, monkeypatch):
+    from fastapi import Request
+    from models.inference import ChatCompletionRequest
+
+    primary, _ = backends
+    primary._native_grant_backed = True
+    primary._native_load_id = "load-B"
+    request = Request({"type": "http", "path": "/v1/chat/completions", "headers": []})
+    payload = ChatCompletionRequest(
+        messages = [{"role": "user", "content": "Hi"}], stream = True, expected_native_load_id = "load-A"
+    )
+    seen = []
+
+    async def produce(*args, **kwargs):
+        seen.append(active_generations.count())
+        return "reply"
+
+    monkeypatch.setattr(inf, "produce_openai_chat_completions", produce)
+    before = active_generations.count()
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(inf.openai_chat_completions(payload, request, "owner"))
+    assert exc.value.status_code == 409
+    assert not seen
+    primary._native_load_id = "load-A"
+    assert asyncio.run(inf.openai_chat_completions(payload, request, "owner")) == "reply"
+    assert seen == [before + 1]
+    assert active_generations.count() == before
+
+
+def test_guard_uses_kept_slot_only_while_primary_is_empty(backends, monkeypatch):
+    primary, extra = backends
+    primary.unload_model()
+
+    async def slot_status(subject):
+        llama = inf.get_llama_cpp_backend()
+        if not llama.is_loaded:
+            return InferenceStatusResponse()
+        return InferenceStatusResponse(
+            active_model = llama.model_identifier,
+            model_identifier = llama.model_identifier,
+            is_gguf = True,
+            gguf_variant = llama.hf_variant,
+        )
+
+    monkeypatch.setattr(inf, "_slot_status", slot_status)
+    load = AsyncMock(return_value = "loaded")
+    monkeypatch.setattr(inf, "_run_tracked_load_model_impl", load)
+    request = LoadRequest(
+        model_path = "org/B-GGUF", gguf_variant = "Q8_0", expected_resident = ("org/B-GGUF", "Q8_0")
+    )
+    assert asyncio.run(inf.load_model_gated(request, None, "bob")) == "loaded"
+    primary.is_loaded = primary.is_active = True
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(inf.load_model_gated(request, None, "bob"))
+    assert exc.value.status_code == 409
+    load.assert_awaited_once()
+
+
+def test_native_picker_turn_keeps_the_selected_extra_slot(backends, monkeypatch):
+    from fastapi import Request
+    from models.inference import ChatCompletionRequest
+
+    primary, extra = backends
+    primary.unload_model()
+    extra.llama._native_grant_backed = True
+    extra.llama._native_load_id = "kept-load"
+    request = Request({"type": "http", "path": "/v1/chat/completions", "headers": []})
+    payload = ChatCompletionRequest(
+        messages = [{"role": "user", "content": "Hi"}],
+        stream = True,
+        expected_native_load_id = "kept-load",
+    )
+
+    producer = None
+
+    async def produce(*args, **kwargs):
+        nonlocal producer
+        event = request.state.generation_cancel_event
+        assert extra.refs > 0
+        assert event in extra.generations
+        assert extra not in model_slots.eviction_victims(None, 1)
+        with pytest.raises(HTTPException):
+            inf._raise_or_cancel_slot_generations(extra, force = False)
+        producer = inf._TrackedCancel(event)
+        producer.__enter__()
+        return inf.get_llama_cpp_backend()
+
+    monkeypatch.setattr(inf, "produce_openai_chat_completions", produce)
+    assert asyncio.run(inf.openai_chat_completions(payload, request, "owner")) is extra.llama
+    try:
+        assert extra.refs == 0
+        assert request.state.generation_cancel_event in extra.generations
+    finally:
+        producer.__exit__(None, None, None)
+    assert not extra.generations
+    inf.disable_openai_auto_switch_for_request(request.scope)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(inf.openai_chat_completions(payload, request, "owner"))
+    assert exc.value.status_code == 409
+
+
+def test_status_round_trips_local_build_keys_with_nested_variants(backends, monkeypatch, tmp_path):
+    primary, extra = backends
+    primary.unload_model()
+    folder = str(tmp_path / "weights")
+    variants = ["distilled/model-Q4_K_M", "instruct/model-Q4_K_M"]
+    extra.llama = FakeLlama(folder, variants[0])
+    twin = model_slots.ExtraSlot(FakeLlama(folder, variants[1]), FakeOrchestrator(), "owner")
+    model_slots.slots.append(twin)
+
+    async def slot_status(subject):
+        llama = inf.get_llama_cpp_backend()
+        if not llama.is_loaded:
+            return InferenceStatusResponse()
+        return InferenceStatusResponse(
+            active_model = "weights",
+            model_identifier = folder,
+            is_gguf = True,
+            gguf_variant = llama.hf_variant,
+        )
+
+    monkeypatch.setattr(inf, "_slot_status", slot_status)
+    keys = asyncio.run(inf.get_status("s")).serving_checkpoints
+    assert keys == [f"{folder}:{variant}" for variant in variants]
+    for key, variant, slot in zip(keys, variants, [extra, twin]):
+        status = asyncio.run(inf.get_status("s", model = key))
+        assert status.model_identifier == key
+        assert status.gguf_variant == variant
+        assert _routed(key)[0] is slot
+        assert _selected(LoadRequest(model_path = folder, gguf_variant = variant)) is slot
+    assert _routed(f"{folder}:unknown/model-Q4_K_M")[0] is None
+
+
+def test_status_reads_embedding_detection_once_per_file():
+    from routes import inference
+
+    class Backend:
+        calls = 0
+        _gguf_path = "/m/a.gguf"
+
+        @property
+        def is_embedding_gguf(self):
+            Backend.calls += 1
+            return self._gguf_path.endswith("embed.gguf")
+
+    backend = Backend()
+    assert inference._status_is_embedding(backend) is False
+    assert inference._status_is_embedding(backend) is False
+    assert Backend.calls == 1
+    backend._gguf_path = "/m/embed.gguf"
+    assert inference._status_is_embedding(backend) is True
+    assert Backend.calls == 2

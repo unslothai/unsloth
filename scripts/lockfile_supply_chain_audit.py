@@ -17,7 +17,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 NPM_IOC_STRINGS: tuple[str, ...] = (
-    # Shai-Hulud TanStack wave -- May 11, 2026 (GHSA-g7cv-rxg3-hmpx).
+    # Shai-Hulud TanStack wave, May 11 2026.
     "router_init.js",
     "tanstack_runner.js",
     "router_runtime.js",
@@ -42,7 +42,7 @@ NPM_IOC_STRINGS: tuple[str, ...] = (
 
 # Hard pin-blocks for publicly confirmed malicious versions; keep in sync with scripts/scan_npm_packages.py.
 BLOCKED_NPM_VERSIONS: dict[str, set[str]] = {
-    # GHSA-g7cv-rxg3-hmpx -- TanStack May-11 2026 (84 versions).
+    # TanStack May-11 2026 (84 versions).
     "@tanstack/arktype-adapter": {"1.166.12", "1.166.15"},
     "@tanstack/eslint-plugin-router": {"1.161.9", "1.161.12"},
     "@tanstack/eslint-plugin-start": {"0.0.4", "0.0.7"},
@@ -222,8 +222,7 @@ BLOCKED_NPM_VERSIONS: dict[str, set[str]] = {
     # Mini Shai-Hulud May-12 wave: @taskflow-corp/cli + @tolka/cli (Aikido enumeration).
     "@taskflow-corp/cli": {"0.1.24", "0.1.25", "0.1.26", "0.1.27", "0.1.28", "0.1.29"},
     "@tolka/cli": {"1.0.2", "1.0.3", "1.0.4", "1.0.5", "1.0.6"},
-    # Mini Shai-Hulud May-12 wave: @ml-toolkit-ts/* + @mesadev/* + @dirigible-ai/sdk + @supersurkhet/*
-    # (Aikido enumeration).
+    # Mini Shai-Hulud May-12 wave (Aikido enumeration).
     "@dirigible-ai/sdk": {"0.6.2", "0.6.3"},
     "@mesadev/rest": {"0.28.3"},
     "@mesadev/saguaro": {"0.4.22"},
@@ -258,7 +257,7 @@ NPM_REGISTRY_PREFIXES_ALLOWED: tuple[str, ...] = (NPM_REGISTRY_PREFIX,)
 CARGO_REGISTRY_SOURCE = "registry+https://github.com/rust-lang/crates.io-index"
 
 
-# Cargo non-registry source allowlist of `(crate_name, exact_source_string)`, both matched verbatim so bumping a pinned SHA forces a re-review. Empty since the Tauri shell dropped its only git dependency, `fix-path-env` (unsloth#12678).
+# Exact source strings, so bumping a pinned SHA forces a re-review.
 CARGO_SOURCE_ALLOWLIST: tuple[tuple[str, str], ...] = ()
 
 
@@ -280,7 +279,7 @@ class Finding:
 
 
 def _gha_escape(text: str) -> str:
-    """Escape a string for a GH Actions `::warning::`/`::error::` message: GH Actions truncates at the first newline unless newline and carriage return are escaped as `%0A`/`%0D`, and `%` must be replaced first to avoid double-encoding the rest."""
+    """Escape % first, or the other escapes are double-encoded."""
     return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
 

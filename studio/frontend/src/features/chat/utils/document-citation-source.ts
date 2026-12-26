@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { escapeMarkdownDestination } from "./conversation-markdown.ts";
+
 export function isSafeNavigableSourceUrl(raw: unknown): string {
   if (typeof raw !== "string") return "";
   const value = raw.trim();
@@ -8,12 +10,19 @@ export function isSafeNavigableSourceUrl(raw: unknown): string {
   try {
     const parsed = new URL(value);
     if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-      // The parsed form: `https:evil.example` or a tab inside `https:\t//` parse as absolute, but the raw string
-      // has no `://`, so openLink would treat it as relative and let it replace Studio's own page.
+      // Parsed href: openLink treats a raw `https:x`, lacking `://`, as relative.
       return parsed.href;
     }
   } catch {}
   return "";
+}
+
+export function webLinkMarkdown(rawUrl: unknown, label?: string): string {
+  const url = isSafeNavigableSourceUrl(rawUrl);
+  if (!url) return "";
+  // An unescaped | would end a table cell.
+  const address = escapeMarkdownDestination(url).replaceAll("|", "%7C");
+  return `[${label || new URL(url).hostname.replace(/^www\./, "")}](<${address}>)`;
 }
 
 export function documentCitationToSource(
@@ -90,7 +99,7 @@ export function parseSourcesFromResult(raw: string): {
     const urlMatch = block.match(/URL:\s*(.+)/);
     const snippetMatch = block.match(/Snippet:\s*(.+)/);
     if (titleMatch && urlMatch) {
-      // Attacker-controllable: a non-http(s) URL must not reach the Sources panel <a href>.
+      // Untrusted URL: only http(s) may reach an <a href>.
       const url = isSafeNavigableSourceUrl(urlMatch[1]);
       if (!url) continue;
       const snippet = snippetMatch?.[1]?.trim();

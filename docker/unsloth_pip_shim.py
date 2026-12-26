@@ -2,21 +2,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""pip / uv shim for the Unsloth Docker notebook environment.
-
-Sits ahead of the real tools on PATH so a notebook `!pip install` cell cannot clobber
-the baked cu128 stack: `transformers==X` is recorded for the unsloth_nb_compat sidecar
-instead of installed, other _KEEP packages are skipped WHEN THEY ARE ACTUALLY BAKED
-IN, everything else passes through. The real tools are invoked by absolute path, so
-there is no recursion.
-"""
-
 import os, re, sys, tempfile
 
 REAL = {"pip": "/opt/unsloth-venv/bin/pip", "uv": "/opt/unsloth-venv/bin/uv"}
 MARKER = os.environ.get("UNSLOTH_NB_TF_MARKER", "/tmp/unsloth_nb/requested_transformers")
 
-# Kept: packages whose swap breaks the tested stack (ABI/CUDA-matched wheels, patched libs).
+# Packages whose swap breaks the tested stack (ABI/CUDA-matched wheels, patched libs).
 _KEEP = {
     "torch",
     "torchvision",
@@ -129,6 +120,7 @@ _VALUE_FLAGS = {
     "--requirements-from-script",
     "--uploaded-prior-to",
     "--output-format",
+    "--tls-ca-store",
 }
 _REQ_FILE_FLAGS = {"-r", "--requirement", "--requirements"}
 _CONSTRAINT_FILE_FLAGS = {"-c", "--constraint", "--constraints"}
@@ -138,9 +130,7 @@ _UPGRADE_PKG_FLAGS = {"-P", "--upgrade-package", "--reinstall-package"}
 _ATTACHED_SHORT_FLAGS = {"-r", "-c", "-e", "-P"}
 # these rebuild baked deps; the kept target still installs once they are dropped
 _REINSTALL_FLAGS = {"--force-reinstall", "--ignore-installed", "-I", "--reinstall", "--exact"}
-# Dropped with their value; eager would upgrade every dep of a kept target.
-# Hidden aliases of the flags above (absent from --help; the selfcheck reads pip's option
-# table). --python-preference is an undocumented uv global.
+# Hidden aliases absent from --help; --python-preference is an undocumented uv global.
 _ALIAS_VALUE_FLAGS = {
     "--default-timeout",
     "--local-log",
@@ -155,7 +145,7 @@ _VALUE_FLAGS |= _ALIAS_VALUE_FLAGS
 
 _DROP_VALUE_FLAGS = {"--upgrade-strategy"}
 
-# These ARE the install target; without them the shim sees no target, no-ops and prints "ok".
+# These are install targets; without them the shim sees none, no-ops and prints "ok".
 _TARGET_VALUE_FLAGS = {"--group", "--upgrade-group", "--requirements-from-script"}
 
 
@@ -178,20 +168,7 @@ def _norm_name(name):
 
 
 def _base_site_packages():
-    """site-packages of the venv that owns the REAL pip/uv, or [] if it cannot be
-    located.
-
-    Every scan below MUST be scoped to this rather than to sys.path. When a notebook
-    activates a transformers sidecar, unsloth_nb_compat and unsloth_run PREPEND that
-    sidecar to PYTHONPATH, and the sidecars are built with `uv pip install --target`,
-    so each one ships a real transformers-X.dist-info. A bare distributions() walks
-    sys.path in order and therefore reports the SIDECAR's transformers first, which
-    would pin the sidecar version into the protected constraints and let the resolver
-    move the shared base install to it.
-
-    The venv that owns the REAL pip is the authoritative answer. purelib is the
-    fallback and is safe for the same reason: it derives from sys.prefix, which
-    PYTHONPATH cannot influence, so it can never name a sidecar."""
+    """Scans must use this, not sys.path, where an active sidecar would report its own transformers."""
     import glob
 
     venv = os.path.dirname(os.path.dirname(REAL["pip"]))
@@ -212,14 +189,13 @@ _INSTALLED_NAMES = []
 
 
 def _installed_names():
-    """PEP 503 names, cached (importlib.metadata rescans sys.path); None if the scan fails."""
     if not _INSTALLED_NAMES:
         try:
             from importlib.metadata import distributions
 
             scope = _base_site_packages()
             if not scope:
-                # Unknown base: None makes _is_installed assume baked, the stricter answer.
+                # Unknown base: _is_installed then assumes baked, the stricter answer.
                 raise RuntimeError("base site-packages not found")
             found = set()
             for dist in distributions(path = scope):
@@ -236,16 +212,7 @@ def _installed_names():
 
 
 def _is_protected(name):
-    """True when `name` is a baked package that is REALLY installed. Every drop
-    decision goes through here so the three call sites cannot drift apart.
-
-    An absent package is nothing to protect, and dropping it turned a recovery
-    install into a silent success: the Dockerfile lets the torchcodec bake and the
-    non-amd64 vLLM bake fail on purpose, so a notebook `pip install vllm` printed
-    "kept baked versions, skipped: vllm" over an image that had no vLLM at all, and
-    the GRPO fast_inference path stayed broken. Forwarding instead either installs it
-    under the protected constraints or fails loudly, and both beat a false success.
-    An unreadable metadata scan keeps the old, stricter answer."""
+    """Protected if installed or if metadata is unreadable; dropping an absent package would report a false success."""
     if name is None:
         return False
     if not (name in _KEEP or name.startswith(_KEEP_PREFIX)):
@@ -254,14 +221,13 @@ def _is_protected(name):
 
 
 def _is_installed(name):
-    """True if name is in this venv, or if the scan failed (assume baked is the safe answer)."""
+    """A failed scan counts as installed, since assuming baked is the safe answer."""
     present = _installed_names()
     return present is None or name in present
 
 
 def _sdist_name(basename):
-    """Name from a `{name}-{version}.ext` basename, split at the first hyphen before a
-    digit so legacy hyphenated names resolve too."""
+    """Split at the first hyphen before a digit so legacy hyphenated names resolve too."""
     low = basename.lower()
     stem = None
     for ext in _ARCHIVE_EXTS:
@@ -336,7 +302,6 @@ def _canon(token):
 
 
 def _local_project_name(token):
-    """Name pip/uv builds for a local dir (basename if installable); None if metadata-less."""
     # Resolve from uv's --directory, not our cwd, or the project is misclassified as unknown.
     path = _resolve_read_path(token.split("#", 1)[0])
     if not os.path.isdir(path):
@@ -370,8 +335,7 @@ def _local_project_name(token):
 
 
 def _marker_is_false(token):
-    """True when the PEP 508 marker fails here: pip and uv skip such a requirement, so it must not
-    reach the sidecar marker file; without packaging, or on a parse error, nothing is vetoed."""
+    """True when the PEP 508 marker fails here; False on a parse error or without packaging."""
     try:
         from packaging.requirements import Requirement
         req = Requirement(token)
@@ -404,16 +368,6 @@ _EXTRAS_RE = re.compile(
 
 
 def _extras_only_target(token):
-    """`name[extras]` when `token` asks for EXTRAS of a baked package, else None.
-
-    pip and uv treat `pkg[extra]` against an already-satisfied `pkg` as "add the
-    optional dependencies", not "replace pkg", so dropping the whole token loses
-    every package the extra pulls in and still prints ok: `pip install
-    "datasets[audio]"` became a no-op and the notebook died later on the missing
-    decoder. The version specifier is dropped along with the rest of the
-    requirement and _protected_constraints_file() pins the baked version, so what
-    is forwarded can only ADD. A direct reference (`pkg[extra] @ url`) or a path
-    IS a replacement request, so those keep being dropped."""
     if "://" in token or token.startswith((".", "/", "-")) or os.sep in token:
         return None
     m = _EXTRAS_RE.match(token.strip())
@@ -439,8 +393,6 @@ def _classify_flag_target(spec):
 
 
 def _parse_flag_line(stripped, flags):
-    """(flag, target_or_None, inline_comment_or_None) for a `<flag> <target>`
-    requirements-file line, in any of the forms pip accepts, else (None, None, None)."""
     body, sep, comment = stripped.partition(" #")
     body = body.rstrip()
     comment = ("#" + comment) if sep else None
@@ -458,8 +410,7 @@ def _parse_flag_line(stripped, flags):
 
 
 def _rewrite_include(line, stripped, src_dir, depth):
-    """Returns (new_line, changed, recorded, dropped) for a nested -r/-c include; relative paths are
-    absolutised since pip resolves them from the file being read, not our /tmp copy."""
+    """Absolutise relative paths: pip resolves them from the file being read, not our /tmp copy."""
     flag, raw_target, comment = _parse_flag_line(
         stripped, ("-r", "--requirement", "-c", "--constraint")
     )
@@ -513,16 +464,12 @@ def _logical_lines(lines):
 # Base for relative -r/-c paths of the real tool; None is our cwd (pip), main() sets it for uv.
 _WORKING_DIR = None
 
-# Set for `pip uninstall`, where `pkg[extra]` names pkg itself rather than extras to add.
+# For `pip uninstall`, `pkg[extra]` names pkg itself rather than extras to add.
 _UNINSTALLING = False
 
 
 def _uv_working_dir(tool, argv):
-    """The directory uv will change to before resolving a relative requirements
-    path, or None. `--directory` is a uv GLOBAL, so it is accepted in every
-    position: before `pip`, between `pip` and `install`, and after `install`. uv
-    rejects it more than once ("cannot be used multiple times"), so the first hit
-    is the only hit, and it overrides UV_WORKING_DIR. pip has no equivalent."""
+    """uv accepts the global --directory in every position, and it overrides UV_WORKING_DIR."""
     if tool != "uv":
         return None
     for n, tok in enumerate(argv):
@@ -534,22 +481,21 @@ def _uv_working_dir(tool, argv):
 
 
 def _resolve_read_path(path):
-    """Resolve relative requirements paths against the real tool's working dir; our cwd would
-    silently forward an unfiltered file uv installs without recording its transformers pin."""
+    """Resolve against the real tool's working dir; using our cwd could forward an unfiltered file."""
     if not _WORKING_DIR or os.path.isabs(path):
         return path
     return os.path.join(_WORKING_DIR, path)
 
 
 def _filter_requirements_file(path, _depth = 0):
-    """Strip protected pins from a -r file and includes; returns (path, transformers pin, dropped)."""
+    """Returns (path, transformers pin, dropped)."""
     read_path = _resolve_read_path(path)
     try:
         # utf-8-sig: a BOM would hide a protected pin on line 1.
         with open(read_path, encoding = "utf-8-sig") as f:
             lines = f.readlines()
     except OSError:
-        # Forward the caller's path (not resolved): uv resolves it, pip has no working dir.
+        # Forward the caller's unresolved path: uv resolves it, pip has no working dir.
         return path, None, []
     src_dir = os.path.dirname(os.path.abspath(read_path))
     out, dropped, recorded, changed = [], [], None, False
@@ -584,7 +530,6 @@ def _filter_requirements_file(path, _depth = 0):
             dropped.extend(inc_drp)
             continue
         spec = stripped.split(" #", 1)[0].strip()
-        # the per-requirement options a joined `--hash` block carries are noise here
         report = spec.split(" --", 1)[0].strip()
         classified = _expand_env_refs(spec)
         name = _canon(classified)
@@ -634,20 +579,7 @@ def _filter_requirements_file(path, _depth = 0):
 
 
 def _protected_constraints_file():
-    """Temp constraints file pinning every INSTALLED protected package, or None when
-    the environment has none to pin. Argument filtering does not constrain the
-    RESOLVER: a kept package declaring `torch==99.0` would replace the baked torch,
-    and pinning makes that fail loudly. `_extras_only_target` leans on the same pin --
-    it forwards `torch[opt]` with the version specifier stripped precisely because the
-    pin holds the baked version, so an unconstrained forward can REPLACE rather than
-    only ADD.
-
-    So a failure to build the file fails CLOSED, exactly as _filter_requirements_file
-    already does for the same mkstemp error: swallowing it returned None, which the
-    caller cannot tell apart from "nothing to protect", and the install then ran with
-    the whole protection silently off. Only a wholesale failure aborts; one dist whose
-    metadata cannot be read is skipped, since a half-removed `.dist-info` left by an
-    interrupted install is ordinary and must not block every later install."""
+    """None means nothing to pin; a failed scan aborts, but a single unreadable dist is only skipped."""
     try:
         from importlib.metadata import distributions
 
@@ -688,19 +620,7 @@ def _protected_constraints_file():
 
 
 def _selfcheck_value_flags():
-    """Assert every value-taking flag the REAL pip/uv accept is classified, else the
-    scanner misreads a flag's VALUE as an install target and forwards the install
-    unfiltered. Run at image build time.
-
-    pip is INTROSPECTED, not scraped. Its --help prints one spelling per option, so
-    seven hidden aliases (--default-timeout among them) were invisible to the old
-    scrape while the check still reported OK -- a false success guarding the guard.
-    optparse knows all of them.
-
-    uv is a binary with no such table, so it is scraped at all three levels rather
-    than just `uv pip install`, and the globals it accepts but documents nowhere are
-    probed directly. A level we cannot inspect is a FAILURE, never a pass.
-    """
+    """Build-time check: an unclassified value flag would make the scanner take its value as a target."""
     import subprocess
 
     known = _VALUE_FLAGS | _DROP_VALUE_FLAGS
@@ -781,17 +701,7 @@ def _selfcheck_value_flags():
 
 
 def _expand_short_clusters(argv):
-    """Split `-qr reqs.txt` into `-q -r reqs.txt`, which is what both real tools see.
-
-    A cluster reached no handler at all: only `tok[:2]` is tested against the
-    attached-value flags, the exact-token comparisons never match, and the fallback
-    keeps any unrecognised `-...` verbatim. So `pip install -qr reqs.txt` forwarded the
-    ORIGINAL requirements file, unfiltered and with nothing recorded, and `-I` hid
-    inside a cluster the same way and escaped the reinstall handling.
-
-    A value-taking short flag consumes the REST of the cluster as its attached value,
-    or the next argv token when it ends the cluster, exactly as getopt does.
-    """
+    """Split `-qr reqs.txt` into `-q -r reqs.txt`; an unsplit cluster would bypass filtering."""
     shorts = {f for f in _VALUE_FLAGS if len(f) == 2 and f[0] == "-" and f[1] != "-"}
     shorts |= _ATTACHED_SHORT_FLAGS
     out = []
@@ -804,7 +714,7 @@ def _expand_short_clusters(argv):
             flag = "-" + tok[i]
             rest = tok[i + 1 :]
             if flag in shorts:
-                out.append(flag + rest)  # attached value, or bare when rest is empty
+                out.append(flag + rest)
                 break
             out.append(flag)
             i += 1
@@ -814,22 +724,7 @@ def _expand_short_clusters(argv):
 
 
 def _install_index(tool, argv):
-    """Index of the install SUBCOMMAND, or None when this is not a package install.
-
-    pip's command path is `pip [opts] install`, but uv's is `uv [opts] pip [opts]
-    install`, and uv has other subcommands ending in `install`. A bare
-    argv.index("install") matched those too, which was not merely a wasted rewrite:
-    `uv python install 3.13` and `uv tool install ruff` got the protected
-    `--constraint` appended, which neither accepts, and `uv tool install transformers`
-    was filtered down to nothing and reported ok, installing NO tool at all.
-
-    So match the command path POSITIONALLY: `install` for pip, `pip install` for uv.
-    Finding it needs option VALUES skipped, not just options -- `uv pip --directory
-    /tmp install torch` is valid (uv lists --directory under Global options), and
-    treating `/tmp` as the subcommand loses the command entirely, which is the worst
-    outcome available here: the install runs unfiltered and unconstrained, free to
-    replace the baked torch/CUDA stack. _VALUE_FLAGS is the same set the tail scanner
-    uses and _selfcheck_value_flags() holds it to the real CLIs at build time."""
+    """Match the command path by position: `uv tool install`/`uv python install` must not be filtered."""
     return _subcommand_index(tool, argv, "install")
 
 
@@ -845,7 +740,7 @@ def _subcommand_index(tool, argv, sub):
 
 
 def _uninstall_file(path, dropped):
-    """Filtered path, or None when nothing is left: pip errors on an empty file."""
+    """None when nothing is left: pip errors on an empty file."""
     filtered, _, drp = _filter_requirements_file(path)
     dropped.extend(drp)
     if filtered == path:
@@ -921,8 +816,6 @@ def _uninstall(tool, argv, i):
 
 
 def _positionals(argv):
-    """Returns (index, token) per positional, skipping options and values; a bare value flag eats
-    the next token, not --flag=value; build-time _selfcheck_value_flags() checks _VALUE_FLAGS."""
     out = []
     skip = False
     for i, tok in enumerate(argv):
@@ -946,20 +839,15 @@ _DEST_DIR_FLAGS = {"--target", "-t", "--prefix"}
 # --root is a relocation prefix, not a destination: `--root /` still writes the venv.
 _DEST_ROOT_FLAGS = {"--root"}
 _DEST_PYTHON_FLAGS = {"--python", "-p"}
-# Per tool: pip honours PIP_TARGET/PREFIX/ROOT/PYTHON, uv only UV_PYTHON. A bypass granted
-# on a variable the tool ignores would install unfiltered.
-# --group (PEP 735) and --requirements-from-script (PEP 723) supply targets the shim
-# cannot read. --upgrade-group is rejected by both tools.
+# --group (PEP 735) and --requirements-from-script (PEP 723) supply targets the shim cannot read.
 _UNINSPECTABLE_TARGET_FLAGS = {"--group", "--requirements-from-script"}
 _PIP_TARGET_ENV = {"PIP_REQUIREMENT": "-r", "PIP_EDITABLE": "-e"}
 _DEST_DIR_ENV = {"pip": ("PIP_TARGET", "PIP_PREFIX"), "uv": ()}
-# PIP_ROOT is --root's env spelling: it relocates, not a destination; resolve it the same way.
 _DEST_ROOT_ENV = {"pip": ("PIP_ROOT",), "uv": ()}
 _DEST_PYTHON_ENV = {"pip": ("PIP_PYTHON",), "uv": ("UV_PYTHON",)}
 
 
 def _flag_values(argv, flags):
-    """Values for flags in split, --flag=value and attached-short spellings both tools accept."""
     out, want = [], False
     for tok in argv:
         if want:
@@ -980,17 +868,11 @@ def _flag_values(argv, flags):
 
 
 def _base_venv_root():
-    """The venv that owns the REAL pip/uv, i.e. the one this shim exists to guard."""
     return os.path.realpath(os.path.dirname(os.path.dirname(REAL["pip"])))
 
 
 def _relocated_under_root(root, path):
-    """Where `path` ends up once pip re-anchors it under `--root <root>`.
-
-    pip keeps the whole absolute path and hangs it beneath the root, so `--root /`
-    yields `path` itself and anything else lands outside the venv. Anchored on the
-    venv ROOT rather than on site-packages so it agrees with _inside_base_venv even
-    when the two are derived differently."""
+    """pip keeps the whole absolute path beneath --root, so `--root /` yields `path` itself."""
     _drive, rest = os.path.splitdrive(path)
     return os.path.join(root, rest.lstrip(os.sep))
 
@@ -1002,24 +884,13 @@ def _inside_base_venv(path):
 
 
 def _installs_elsewhere(tool, argv):
-    """True when this install is aimed at an environment that is NOT the baked venv.
-
-    Every reason to filter is about protecting that venv, so filtering an install
-    bound for somewhere else drops the packages the caller actually asked for and
-    then reports success having installed nothing.
-
-    Deliberately conservative: only a destination we can positively resolve OUTSIDE
-    the venv counts. A bare `--python python3` or `--python 3.12` may well name the
-    baked interpreter, so it keeps the protective behaviour. Environment variables
-    count only for the tool that actually reads them; a flag is left unscoped because
-    a tool that does not accept one fails loudly on it rather than silently."""
+    """True only for a destination resolved outside the baked venv; a bare `--python 3.12` stays protected."""
     # pip uninstall lacks --target/--prefix/--root; their env vars leave it on the baked venv.
     dest_env = not (tool == "pip" and _subcommand_index(tool, argv, "uninstall") is not None)
     dirs = _flag_values(argv, _DEST_DIR_FLAGS)
     dirs += [os.environ[v] for v in _DEST_DIR_ENV[tool] if dest_env and os.environ.get(v)]
     roots = _flag_values(argv, _DEST_ROOT_FLAGS)
     roots += [os.environ[v] for v in _DEST_ROOT_ENV[tool] if dest_env and os.environ.get(v)]
-    # A root re-anchors the venv's own paths, so resolve where each lands, not the root value.
     dirs += [_relocated_under_root(r, _base_venv_root()) for r in roots]
     if any(not _inside_base_venv(d) for d in dirs):
         return True
@@ -1041,8 +912,7 @@ def main():
         os.execv(REAL[tool], [REAL[tool]] + argv)
         return
 
-    # Before the sync refusal as well: `uv pip sync --python <other>` only uninstalls
-    # from that other environment, so there is no baked stack for it to strip.
+    # Runs before the sync refusal: syncing another environment cannot strip the baked stack.
     if _installs_elsewhere(tool, argv):
         os.execv(REAL[tool], [REAL[tool]] + argv)
         return
@@ -1069,7 +939,6 @@ def main():
         os.execv(REAL[tool], [REAL[tool]] + argv)
         return
 
-    # After the install and destination checks; a bare mention or other-venv group is skipped.
     if _flag_values(argv, _UNINSPECTABLE_TARGET_FLAGS):
         raise SystemExit(
             "[unsloth-nb] refusing an install whose targets this shim cannot read: "
@@ -1083,8 +952,7 @@ def main():
             "same requirements with `-r <file>`, which IS filtered."
         )
 
-    # pip reads PIP_<OPTION> for every option, so fold PIP_REQUIREMENT etc. into argv for
-    # filtering and clear them from the child. uv has no env form for --requirements.
+    # Fold PIP_REQUIREMENT etc. into argv so they are filtered, and clear them from the child's environment.
     env_tail = []
     child_env = None
     if tool == "pip":
@@ -1190,7 +1058,7 @@ def main():
                 keep_args.append(_sflag)
                 keep_args.append(_c_path)
                 dropped.extend(_c_drp)
-            else:  # -e / -P
+            else:
                 _action, _ver = _classify_flag_target(_sval)
                 if _action == "drop":
                     if _ver and not recorded:
@@ -1206,7 +1074,6 @@ def main():
             dropped.append(tok)
             continue
         if tok in _VALUE_FLAGS:
-            # hold -e/-P back so skip_next emits or drops the pair together
             if tok not in _EDITABLE_FLAGS and tok not in _UPGRADE_PKG_FLAGS:
                 keep_args.append(tok)
             skip_next = True
@@ -1222,7 +1089,6 @@ def main():
             v = _version_pin(tok)
             if v:
                 recorded = v
-            # Like the protected branch: drop only the pin, which the sidecar replaces.
             extras = _extras_only_target(tok) if _is_installed("transformers") else None
             if extras is not None:
                 keep_args.append(extras)
@@ -1253,7 +1119,6 @@ def main():
             with open(MARKER, "w") as f:
                 f.write(recorded)
         except OSError as exc:
-            # Warn, do not abort or claim success: the baked transformers version will be used.
             print(
                 f"[unsloth-nb] WARNING: could not record the requested "
                 f"transformers=={recorded} at {MARKER} ({exc}); the sidecar will NOT "
@@ -1268,7 +1133,6 @@ def main():
     if dropped:
         print("[unsloth-nb] kept baked versions, skipped: " + " ".join(dropped))
 
-    # only baked packages left: no-op rather than exec a bare install that fails
     if not has_target:
         print("[unsloth-nb] nothing to install after keeping the baked stack; ok.")
         return

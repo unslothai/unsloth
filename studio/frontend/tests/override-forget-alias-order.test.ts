@@ -28,7 +28,7 @@ test("a forget and a later save under another alias reach the server in order", 
   const releases: (() => void)[] = [];
   setAuthFetchHandler(async (_input, init) => {
     const body = JSON.parse(String(init?.body ?? "{}"));
-    // Hold each request until released, so arrival order is what the client chose.
+    // Held requests let the test choose arrival order.
     await new Promise<void>((resolve) => releases.push(resolve));
     arrived.push(
       body.remove ? `forget ${body.model_id}` : `save ${body.model_id}`,
@@ -43,7 +43,7 @@ test("a forget and a later save under another alias reach the server in order", 
     const forget = putModelOverride(REPO, "Q4_K_M", null);
     const later = putModelOverride(SNAPSHOT, "Q4_K_M", save);
     await new Promise((resolve) => setTimeout(resolve, 0));
-    // Only the forget may be on the wire; the alias save waits behind it.
+    // The alias save waits behind the forget.
     assert.equal(releases.length, 1);
     releases.shift()?.();
     await forget;

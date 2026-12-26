@@ -31,6 +31,7 @@ import { OPEN_LEARNING_RECIPES_ON_ARRIVAL_KEY } from "@/lib/navigation-intents";
 import { toastError } from "@/shared/toast";
 import { Album02Icon, TrashIcon } from "@/lib/hugeicons-derived";
 import {
+  AiImageIcon,
   BookOpen01Icon,
   CodeIcon,
   CookBookIcon,
@@ -196,6 +197,22 @@ const TEMPLATE_CARDS: TemplateCard[] = [
     ],
     learningRecipeId: "books-and-documents",
   },
+  {
+    title: "Product Photos",
+    description:
+      "One generated product photo per row from a local image model, with sampled subjects and styles.",
+    icon: AiImageIcon,
+    difficulty: "Starter",
+    learningBadges: ["AI Image", "Category", "Prompting"],
+    surfaceClassName:
+      "from-fuchsia-500/15 via-pink-500/5 to-transparent dark:from-fuchsia-400/20 dark:via-pink-400/10 dark:to-fuchsia-950/16",
+    shineColor: [
+      "rgb(217 70 239 / 0.45)",
+      "rgb(236 72 153 / 0.4)",
+      "rgb(232 121 249 / 0.45)",
+    ],
+    learningRecipeId: "product-photos",
+  },
 ];
 
 const LEARNING_RECIPE_BY_ID = new Map(
@@ -237,7 +254,7 @@ function LearningRecipeCards({
   loadingTemplateId: string | null;
 }): ReactElement {
   return (
-    <div className="grid w-full gap-4 sm:grid-cols-2 xl:grid-cols-3 4xl:grid-cols-4">
+    <div className="grid w-full gap-4 sm:grid-cols-2 xl:grid-cols-3 4xl:grid-cols-[repeat(auto-fill,minmax(max(18rem,19%),1fr))]">
       {TEMPLATE_CARDS.map((template) => {
         const learningRecipe = template.learningRecipeId
           ? LEARNING_RECIPE_BY_ID.get(template.learningRecipeId)
@@ -435,14 +452,14 @@ export function DataRecipesPage(): ReactElement {
 
   return (
     <div className="min-h-[calc(100dvh-var(--studio-titlebar-height,0px))] bg-background">
-      <main className="mx-auto w-full max-w-7xl 3xl:max-w-[calc(1440px*var(--ui-space-scale,1))] 4xl:max-w-[calc(1760px*var(--ui-space-scale,1))] px-5 py-8 max-sm:px-4 sm:px-9">
+      <main className="mx-auto w-full max-w-7xl 3xl:page-wide page-top px-5 pb-8 max-sm:px-4 sm:px-9">
         <GuidedTour {...tour.tourProps} />
-        <div className="flex items-center justify-between gap-4">
-          <div>
-            <h1 className="text-ui-30 font-semibold leading-[1.04] tracking-[-0.028em] text-foreground sm:text-ui-34">
+        <div className="flex flex-wrap items-center justify-between gap-x-4">
+          <div className="max-sm:contents">
+            <h1 className="page-title">
               Data Recipes
             </h1>
-            <p className="mt-0.5 text-sm text-muted-foreground">
+            <p className="mt-0.5 max-sm:order-last max-sm:basis-full max-sm:pt-1 text-sm text-muted-foreground">
               Create and manage local recipe workflows.
             </p>
           </div>

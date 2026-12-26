@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The vLLM importance sampling correction is on by default, with token-level truncated importance sampling.
-
-TRL's default vllm_importance_sampling_mode = "sequence_mask" weights every token of a completion by
-the product of its token ratios. Unsloth's vLLM logprobs are renormalised over the min_p / top_p kept
-set while the trainer scores the full vocabulary, so each token ratio sits below 1 and the product
-decays with length. Unsloth resolves an unset mode to "token_truncate"; an explicit mode is kept. The
-correction itself defaults on (as in TRL): colocated vLLM and the trainer score the same weights
-differently, so even num_iterations = 1 rollouts are slightly off-policy."""
+"""Sequence-mask IS weights decay with length: vLLM logprobs are renormalised over the min_p / top_p set."""
 
 from __future__ import annotations
 
@@ -82,7 +75,6 @@ def _is_weights(
     length,
     clip_max = 3.0,
 ):
-    """Mean flat_is_ratio and normalised ESS via unsloth_zoo.rl_replacements.grpo_compute_loss."""
     import unsloth_zoo.rl_replacements as rr
 
     rows = len(length)
@@ -121,7 +113,7 @@ def _is_weights(
 
 
 def test_default_keeps_signal_where_sequence_mask_decays():
-    """The measured gap: -0.035 nats per token (trainer below vLLM) on 30-300 token completions."""
+    """-0.035 is in nats per token, trainer below vLLM."""
     lengths = [30, 60, 100, 150, 300]
     seq_w, seq_ess = _is_weights("sequence_mask", -0.035, lengths)
     tok_w, tok_ess = _is_weights("token_truncate", -0.035, lengths)

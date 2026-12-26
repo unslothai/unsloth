@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""The About tab must render a runtime row for Intel XPU, since hardware.py emits versions["xpu"]."""
 
+import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _en_catalog import en_string  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 HARDWARE = REPO / "studio/backend/utils/hardware/hardware.py"
@@ -20,7 +22,6 @@ def test_hardware_info_declares_and_maps_xpu():
     src = HOOK.read_text(encoding = "utf-8")
     assert "xpu: string | null;" in src, "HardwareInfo must declare xpu"
     assert "xpu: data?.versions?.xpu ?? null," in src, "xpu must be mapped from the API response"
-    # The default must carry the key too, or the first render is `undefined` and the row flickers.
     assert src.count("xpu: null,") >= 1
 
 
@@ -32,7 +33,6 @@ def test_about_tab_renders_the_xpu_runtime_row():
 
 
 def test_about_tab_shows_every_runtime_not_just_the_first():
-    # hardware.py can report both cuda and xpu, so the picker must collect, not return the first.
     src = ABOUT.read_text(encoding = "utf-8")
     assert "acceleratorRuntimes" in src, "the runtime picker must return all matches"
     assert src.count("rows.push(") == 3, "cuda, rocm and xpu must each be pushed"
@@ -42,9 +42,8 @@ def test_about_tab_shows_every_runtime_not_just_the_first():
 
 
 def test_the_xpu_label_resolves_in_every_locale():
-    # Only en (the fallback) must carry the key; check-parity.ts allows partial overlays.
-    assert 'xpu: "XPU",' in (LOCALES / "en.ts").read_text(encoding = "utf-8")
-    # check-parity.ts rejects keys absent from en; this catches a disagreeing value.
+    # Only en, the fallback, must carry the key.
+    assert en_string("settings.about.xpu") == "XPU"
     wrong = [
         p.name
         for p in sorted(LOCALES.glob("*.ts"))

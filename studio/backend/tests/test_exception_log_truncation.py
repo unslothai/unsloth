@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cap one log record: keep the traceback head and tail, and drop the middle with a count."""
-
 from __future__ import annotations
 
 import sys
@@ -35,7 +33,6 @@ def test_head_and_tail_survive():
 
 
 def test_the_error_field_is_capped_too():
-    # request_failed logs str(exc) under "error" as well as the traceback
     text = "ERR_HEAD" + ("x" * 4_000_000) + "ERR_TAIL"
     out = log_config.truncate_exception({"error": text})["error"]
     assert len(out) < log_config._MAX_ERROR_CHARS + 200, len(out)
@@ -70,7 +67,7 @@ def test_processor_signature_matches_structlog():
 
 
 def test_redaction_runs_before_truncation():
-    # redact_native_paths replaces exact strings, so truncating first could leave half a path
+    # Redaction matches exact strings, so truncating first could leave half a path.
     text = (_BACKEND / "loggers/config.py").read_text(encoding = "utf-8")
     order = text.index("filter_sensitive_data,\n"), text.index("_truncate_exception_processor,\n")
     assert order[0] < order[1], "filter_sensitive_data must come first in the chain"
@@ -89,7 +86,7 @@ def test_a_normal_event_name_is_untouched():
 
 
 def test_positional_arguments_are_capped():
-    # positional_args are stringified by the renderer with nothing to bound them
+    # The renderer stringifies positional_args without bound.
     out = log_config.truncate_exception(
         {"event": "stream error: %s", "positional_args": (Exception("x" * 4_000_000),)}
     )

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows converting loads and integrated NVIDIA loads use pread instead of mmap. A ROCm integrated GPU (unified memory)
-uses pread only when the load would pressure host memory: pread costs it ~6% load time and saves ~40% peak RSS.
-UNSLOTH_SAFETENSORS_PREAD=auto (default) | pread (=1) | mmap (=0)."""
+"""pread instead of mmap for some Windows and integrated-GPU loads; UNSLOTH_SAFETENSORS_PREAD=auto|pread|mmap"""
 
 from __future__ import annotations
 
@@ -20,7 +18,7 @@ PREAD_ENV = "UNSLOTH_SAFETENSORS_PREAD"
 MEMINFO = "/proc/meminfo"
 FADVISE_ENV = "UNSLOTH_SAFETENSORS_FADVISE"
 GiB = 1 << 30
-# ROCm iGPU: pread when MemAvailable - checkpoint bytes < max(16 GiB, 25% RAM) (gfx1151 mmap peak RSS 30.3 vs 17.5 GiB)
+# ROCm iGPU: pread if the load would leave available memory below the larger of this floor and RAM fraction.
 PRESSURE_FLOOR_BYTES = 16 * GiB
 PRESSURE_FRACTION = 0.25
 
@@ -29,10 +27,8 @@ _depth = 0
 _original: Any = None
 _diffusers_original: dict[Any, Any] = {}
 _DIFFUSERS_LOADERS = ("diffusers.models.model_loading_utils", "diffusers.models.modeling_utils")
-# per load thread, so concurrent media loads never share rules: (target dtype or None = fp32-only video rule, kept dirs,
-# every shard, diffusers shards too[, memory-pressure gate of a ROCm integrated GPU])
+# Per load thread: (target dtype or None for fp32-only, kept dirs, every shard, diffusers too[, gate])
 _local = threading.local()
-# diagnostics only
 fadvise_calls = 0
 last_reader_decision: Optional[dict[str, Any]] = None
 
@@ -41,8 +37,19 @@ def _active_rules() -> tuple[tuple[Any, ...], ...]:
     return getattr(_local, "rules", ())
 
 
+@contextlib.contextmanager
+def folders_stay_mapped(names: Iterable[str]) -> Iterator[None]:
+    """Shards in these component folders stay memory-mapped whatever the reader of this thread's load picks: ``pread``
+    gives private memory, right for weights that go on to the GPU and wrong for ones that stay in their file."""
+    previous = getattr(_local, "mapped", frozenset())
+    _local.mapped = previous | frozenset(names)
+    try:
+        yield
+    finally:
+        _local.mapped = previous
+
+
 def reader_mode() -> str:
-    """``UNSLOTH_SAFETENSORS_PREAD``: "pread" (1/on/true/yes/pread), "mmap" (0/off/false/no/mmap), else "auto"."""
     value = (os.environ.get(PREAD_ENV) or "").strip().lower()
     if value in ("0", "off", "false", "no", "mmap"):
         return "mmap"
@@ -52,7 +59,6 @@ def reader_mode() -> str:
 
 
 def pread_wanted(integrated_cuda: bool = False) -> bool:
-    """Env wins; else Windows or an integrated NVIDIA target (DGX Spark 19.6 s mmap vs 0.84 s pread)."""
     mode = reader_mode()
     if mode != "auto":
         return mode == "pread"
@@ -97,18 +103,17 @@ def _system_memory() -> Optional[tuple[int, int]]:
 
 
 def checkpoint_bytes(shard: Any) -> int:
-    """Bytes of every ``.safetensors`` file in the checkpoint holding ``shard``: the snapshot root (the dir with
-    ``model_index.json`` above a component dir) or the shard's own dir. Variants count too (errs towards pread)."""
+    """Bytes of all .safetensors in the snapshot root or shard dir; variants count too, erring towards pread."""
     from pathlib import Path
 
     path = Path(shard)
     root = path.parent
     patterns = ["*.safetensors"]
-    if (root.parent / "model_index.json").exists():
+    if any(
+        (root.parent / index).exists() for index in ("model_index.json", "modular_model_index.json")
+    ):
         root = root.parent
-        patterns.append(
-            "*/*.safetensors"
-        )  # component dirs, one level: never a walk of an arbitrary tree
+        patterns.append("*/*.safetensors")
     total = 0
     try:
         for f in (f for pattern in patterns for f in root.glob(pattern)):
@@ -124,12 +129,13 @@ def checkpoint_bytes(shard: Any) -> int:
 def pressure_decision(
     load_bytes: int, memory: Optional[tuple[int, int]] = None
 ) -> tuple[bool, str]:
-    """(use pread, reason) for a ROCm integrated GPU under ``auto``: pread when MemAvailable minus the bytes this load
-    maps is under max(16 GiB, 25% of RAM)."""
     memory = host_memory() if memory is None else memory
     if memory is None:
         return False, "host memory unreadable"
     available, total = memory
+    from . import card_room_ahead
+
+    available += card_room_ahead.held_bytes()  # taken early for this very load
     headroom = max(PRESSURE_FLOOR_BYTES, int(total * PRESSURE_FRACTION))
     left = available - int(load_bytes)
     numbers = f"available {available / GiB:.1f} GiB - load {load_bytes / GiB:.1f} GiB = {left / GiB:.1f} GiB"
@@ -139,8 +145,6 @@ def pressure_decision(
 
 
 class _PressureGate:
-    """A ROCm integrated GPU scope's reader, decided once at its first shard (that load's checkpoint size)."""
-
     def __init__(self) -> None:
         self.pread: Optional[bool] = None
 
@@ -170,7 +174,7 @@ class _PressureGate:
 
 
 def _rule_reads_all(rule: tuple, path: Any) -> tuple[bool, bool]:
-    """(every shard, diffusers shards too) for one rule; a pressure gate grants both only when it picks pread."""
+    """(every shard, diffusers too) for one rule; a pressure gate grants both only when it picks pread."""
     _, _, every, wide = rule[:4]
     gate = rule[4] if len(rule) > 4 else None
     if gate is not None and not (every and wide) and gate.decide(path):
@@ -179,7 +183,6 @@ def _rule_reads_all(rule: tuple, path: Any) -> tuple[bool, bool]:
 
 
 def _drop_wanted(path: Any) -> bool:
-    """Drop read tensors' pages: only under a pressure gate that picked pread (unless UNSLOTH_SAFETENSORS_FADVISE=0)."""
     value = (os.environ.get(FADVISE_ENV) or "").strip().lower()
     if value in ("0", "off", "false", "no") or not hasattr(os, "posix_fadvise"):
         return False
@@ -187,7 +190,7 @@ def _drop_wanted(path: Any) -> bool:
 
 
 def _supports_backend(safe_open: Any) -> bool:
-    # safetensors < 0.8 has no backend keyword (TypeError); wrappers drop __text_signature__, so read the innermost.
+    # safetensors < 0.8 has no backend keyword; wrappers drop __text_signature__, so read the innermost.
     fn = safe_open
     for _ in range(8):
         inner = getattr(fn, "__wrapped__", None)
@@ -198,7 +201,6 @@ def _supports_backend(safe_open: Any) -> bool:
 
 
 def pread_available() -> bool:
-    """Whether a scope opened now routes shards through ``pread`` (Windows, safetensors >= 0.8, not disabled)."""
     if not pread_wanted():
         return False
     try:
@@ -209,15 +211,16 @@ def pread_available() -> bool:
 
 
 def _backend_for(filename: Any, diffusers: bool = False) -> Optional[str]:
-    """ "pread", "keep" (a component the small-host route loads at its stored dtype) or None (caller's default).
-    Diffusers shards use ``pread`` only under an integrated-CUDA rule."""
+    """ "keep" marks a component the small-host route loads at its stored dtype."""
     from pathlib import Path
 
     from .diffusion_small_host import _safetensors_bytes_by_dtype
 
     path = Path(filename)
     rules = _active_rules()
-    if any(path.parent.name in rule[1] for rule in rules):
+    if path.parent.name in getattr(_local, "mapped", ()) or any(
+        path.parent.name in rule[1] for rule in rules
+    ):
         return "keep"
     if diffusers:
         return "pread" if any(all(_rule_reads_all(rule, path)) for rule in rules) else None
@@ -231,7 +234,7 @@ def _backend_for(filename: Any, diffusers: bool = False) -> Optional[str]:
         if every:
             return "pread"
         if len(rule) > 4 and rule[4] is not None and sys.platform != "win32":
-            # a ROCm integrated GPU's gate picked mmap: final for this rule (Windows keeps its commit rule below)
+            # The ROCm gate picked mmap, which is final for this rule; Windows keeps its commit rule.
             continue
         if to is None and stored.get("float32", 0) * 2 > sum(stored.values()):
             return "pread"
@@ -255,17 +258,16 @@ def _core_pread_below(safe_open: Any) -> bool:
 def _with_pread(safe_open: Any) -> Any:
     @functools.wraps(safe_open)
     def pread_safe_open(filename: Any, *args: Any, **kwargs: Any) -> Any:
-        # transformers 5.13 - 5.16 pass backend="mmap" explicitly; 5.17 already picks pread on Windows (#48341).
+        # transformers 5.13 - 5.16 pass backend="mmap" explicitly.
         if not _active_rules():
             return safe_open(filename, *args, **kwargs)
         choice = _backend_for(filename)
         if choice == "pread" and kwargs.get("backend") in (None, "mmap"):
             kwargs["backend"] = "pread"
         elif choice == "keep" and kwargs.get("backend") == "pread":
-            # transformers >= 5.17 asks for pread on Windows itself; the small-host route needs this shard paged
+            # transformers >= 5.17 asks for pread on Windows; the small-host route needs mmap
             kwargs["backend"] = "mmap"
         if choice != "pread" and _core_pread_below(safe_open):
-            # this scope decides inside a media load, over unsloth's patch too
             kwargs["_unsloth_keep_mmap"] = True
         return safe_open(filename, *args, **kwargs)
 
@@ -325,12 +327,10 @@ def _with_pread_state_dict(load_state_dict: Any) -> Any:
 
 
 def _tensor_spans(filename: Any) -> dict[str, tuple[int, int]]:
-    """Absolute (offset, length) of every tensor's bytes, from the safetensors header."""
     from .diffusion_component_sizes import MAX_HEADER_BYTES
 
     with open(filename, "rb") as fh:
         (size,) = struct.unpack("<Q", fh.read(8))
-        # The length is file-supplied: bound it before reading, so a corrupt shard falls back to safe_open's own check.
         if size > MAX_HEADER_BYTES or 8 + size > os.fstat(fh.fileno()).st_size:
             raise ValueError(f"{filename}: safetensors header length {size} is out of range")
         header = json.loads(fh.read(size))
@@ -345,8 +345,7 @@ def _tensor_spans(filename: Any) -> dict[str, tuple[int, int]]:
 
 
 def _read_dropping_pages(safe_open: Any, filename: str, location: str) -> dict[str, Any]:
-    """Each tensor through ``pread``, then POSIX_FADV_DONTNEED on its clean file pages: a cold load does not leave the
-    checkpoint cached in the pool the GPU shares (gfx1151: 28.5 -> 15.4 GiB cached). An unreadable header keeps them."""
+    """Drops clean file pages so a cold load does not leave the checkpoint cached in the GPU's shared pool."""
     global fadvise_calls
     fd = None
     try:
@@ -372,27 +371,43 @@ def _read_dropping_pages(safe_open: Any, filename: str, location: str) -> dict[s
     return out
 
 
+def _import_diffusers_loaders() -> None:
+    """A scope entered before the diffusers loaders are imported reads its shards via mmap."""
+    import importlib
+    for name in _DIFFUSERS_LOADERS:
+        try:
+            importlib.import_module(name)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def _install_diffusers() -> None:
-    # under _lock, first scope only: diffusers already imported (a media load), safetensors with the backend keyword
+    # caller holds _lock
     try:
         from safetensors import safe_open
         if not _supports_backend(safe_open):
             return
     except Exception:  # noqa: BLE001
         return
+    ours = {id(wrapper): original for original, wrapper in _diffusers_original.values()}
     for name in _DIFFUSERS_LOADERS:
         module = sys.modules.get(name)
         current = getattr(module, "load_state_dict", None)
-        if module is None or not callable(current):
+        if module is None or module in _diffusers_original or not callable(current):
             continue
-        _diffusers_original[module] = current
-        module.load_state_dict = _with_pread_state_dict(current)
+        # imported inside a scope, it copied its sibling's wrapper
+        original = ours.get(id(current), current)
+        wrapper = _with_pread_state_dict(original)
+        _diffusers_original[module] = (original, wrapper)
+        module.load_state_dict = wrapper
 
 
 def _restore_diffusers() -> None:
-    for module, original in _diffusers_original.items():
-        if getattr(getattr(module, "load_state_dict", None), "__wrapped__", None) is original:
-            module.load_state_dict = original
+    ours = {id(wrapper): original for original, wrapper in _diffusers_original.values()}
+    for module in {*_diffusers_original, *map(sys.modules.get, _DIFFUSERS_LOADERS)}:
+        current = getattr(module, "load_state_dict", None)
+        if id(current) in ours:
+            module.load_state_dict = ours[id(current)]
     _diffusers_original.clear()
 
 
@@ -404,20 +419,15 @@ def pread_safetensors(
     integrated_cuda: bool = False,
     integrated_rocm: bool = False,
 ) -> Iterator[bool]:
-    """Route ``transformers.modeling_utils.safe_open`` of fp32 shards, and with ``convert_to`` of every shard stored in
-    another dtype outside the ``keep`` component dirs, through ``pread``; yields whether it did. ``every_shard`` reads
-    same-dtype shards through ``pread`` too: on an integrated GPU the device copy is host commit, and a mapped shard
-    stays charged until its last tensor has moved. ``integrated_cuda`` implies ``every_shard`` on any OS and covers
-    diffusers shards too. ``integrated_rocm`` does the same only when the load would pressure host memory (decided at
-    its first shard; ``UNSLOTH_SAFETENSORS_PREAD=pread`` forces it), else the shards stay mapped. Nests; a concurrent
-    load in another thread only gets the same bytes through another backend."""
+    """Route transformers (and on integrated GPUs diffusers) shard reads through pread; yields whether it did."""
     global _depth, _original
     installed = False
     previous_rules = None
-    # a ROCm integrated GPU installs the scope under auto too; its gate picks the reader at the first shard
     if pread_wanted(integrated_cuda) or (integrated_rocm and reader_mode() == "auto"):
         try:
             import transformers.modeling_utils as modeling_utils
+            if integrated_cuda or integrated_rocm:
+                _import_diffusers_loaders()
             with _lock:
                 current = getattr(modeling_utils, "safe_open", None)
                 if _depth:
@@ -425,9 +435,9 @@ def pread_safetensors(
                 elif current is not None and _supports_backend(current):
                     _original = current
                     modeling_utils.safe_open = _with_pread(current)
-                    _install_diffusers()
                     installed = True
                 if installed:
+                    _install_diffusers()
                     _depth += 1
         except Exception:  # noqa: BLE001 - the mmap backend still loads wherever commit allows
             installed = False

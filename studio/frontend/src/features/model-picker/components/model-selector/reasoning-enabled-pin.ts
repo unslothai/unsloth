@@ -35,6 +35,28 @@ export function persistReasoningEnabled(
   }
 }
 
+// Mirrors llama_cpp.py: Qwen3.5/3.6 at 9B or below default Think off.
+export function reasoningDefaultOnLoad(
+  modelId: string,
+  supportsReasoning: boolean,
+): boolean {
+  if (!supportsReasoning) return false;
+  const mid = modelId.toLowerCase();
+  if (!mid.includes("qwen3.5") && !mid.includes("qwen3.6")) return true;
+  const sizeRe = /(?:^|[-_.])(\d+\.?\d*)\s*([bm])(?:$|[-_.])/;
+  const sizeMatch = mid
+    .replace(/\\/g, "/")
+    .split("/")
+    .reduceRight<RegExpMatchArray | null>(
+      (found, seg) => found ?? seg.match(sizeRe),
+      null,
+    );
+  if (!sizeMatch) return true;
+  const size = parseFloat(sizeMatch[1]);
+  const sizeB = sizeMatch[2] === "m" ? size / 1000 : size;
+  return sizeB > 9;
+}
+
 export function resolveReasoningEnabledOnLoad(options: {
   reasoningAlwaysOn: boolean;
   supportsReasoning: boolean;
@@ -47,7 +69,7 @@ export function resolveReasoningEnabledOnLoad(options: {
   if (options.reasoningAlwaysOn) return true;
   if (!options.supportsReasoning) return options.reasoningDefault;
   if (!options.supportsReasoningOff) return true;
-  // Not the pin: a chat switch restores its value without writing it.
+  // On a same-model reload the previous value beats the pin: a chat switch restores without writing the pin.
   if (options.reloadingSameModel) return options.previousEnabled;
   if (options.pinned !== null) return options.pinned;
   return options.reasoningDefault;

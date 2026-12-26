@@ -11,13 +11,10 @@ const DIALOG = await readFile(
 );
 const DIALOG_UI = await readFile(new URL("../src/components/ui/dialog.tsx", import.meta.url), "utf8");
 
-test("the Skills list and editor scroll on the dialog's right edge", () => {
+test("the skill editor scrolls on the dialog's right edge", () => {
   assert.match(DIALOG_UI, /rounded-3xl px-7 pt-8 pb-7/);
   const scrollers = [...DIALOG.matchAll(/className="hover-scrollbar [^"]*"/g)].map((m) => m[0]);
-  assert.equal(scrollers.length, 2);
-  for (const scroller of scrollers) {
-    assert.match(scroller, / -mr-7 /);
-    assert.match(scroller, / pr-7 /);
-    assert.doesNotMatch(scroller, / pr-1 /);
-  }
+  assert.equal(scrollers.length, 1);
+  assert.match(scrollers[0], / -mr-7 /);
+  assert.match(scrollers[0], / pr-7 /);
 });

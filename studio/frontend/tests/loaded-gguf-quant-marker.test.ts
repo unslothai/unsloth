@@ -56,12 +56,10 @@ test("a loaded row is selected, picked and ejected by its checkpoint, not its la
 });
 
 test("settings opened from a loaded row use the same key as other entry points", () => {
-  // A cached HF snapshot by its repo id, still loading the snapshot.
   assert.match(
     picker,
     /const snapshotRepoId = cachedRepoConfigId\(checkpoint, quant\);[\s\S]*?\[snapshotRepoId, \{ \.\.\.selectMeta, source: "hub", loadId: checkpoint \}\]/,
   );
-  // A standalone .gguf by its bare path.
   assert.match(
     picker,
     /isStandaloneGgufPath\(checkpoint\)\s*\?\s*\{ \.\.\.selectMeta, ggufVariant: undefined, isGguf: true \}\s*:\s*selectMeta/,
@@ -104,7 +102,6 @@ test("a loaded hub GGUF row opens its quant list, so quants downloaded after the
 });
 
 test("a model loaded by path keeps its row menu, and a cached download pins and reveals as its repo", () => {
-  // The menu hides with no items, so a path load once lost it with only one model loaded.
   const start = picker.indexOf("const renderLoadedRow = (");
   const loadedRow = picker.slice(start, picker.indexOf("const renderConnectedModelRow", start));
   assert.match(

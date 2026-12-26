@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A GGUF run is planned from the GGUF it trains: its packed size read from the header, on the Train page's
-POST /api/train/parallel/plan and on /start's plan step alike."""
-
 from __future__ import annotations
 
 import types
@@ -76,7 +73,6 @@ def _host():
 
 @pytest.fixture
 def no_hf_size(monkeypatch):
-    """The repo-id estimate a GGUF has no safetensors / config.json for: unknown, and never a Hub call."""
     monkeypatch.setattr(hw, "estimate_required_model_memory_gb", lambda *a, **k: (None, {}))
 
     def _no_config(*a, **k):
@@ -86,7 +82,6 @@ def no_hf_size(monkeypatch):
 
 
 def test_gguf_packed_sizes_follow_the_packed_load(gguf_dir):
-    """Quantized block tensors at their file bytes, F32 at its own size, embeddings / lm_head dequantized."""
     sizes = parallel_plan.gguf_packed_sizes(str(gguf_dir / "tiny-Q8_0.gguf"))
     q8_block = HIDDEN * HIDDEN // 32 * 34
     assert sizes["held_bytes"] == 2 * VOCAB * HIDDEN * 2 + q8_block + HIDDEN * 4
@@ -95,7 +90,6 @@ def test_gguf_packed_sizes_follow_the_packed_load(gguf_dir):
 
 
 def test_gguf_packed_sizes_charge_what_the_load_makes_dense(tmp_path):
-    """As Core's gguf_layer_bytes: mixed-type gate / up expert stacks and 2-D weights with an F32 .scale."""
     base = parallel_plan.gguf_packed_sizes(str(_write_gguf(tmp_path / "base.gguf")))
     experts = (
         ("blk.0.ffn_gate_exps.weight", (4, HIDDEN, HIDDEN), Q8),
@@ -219,7 +213,7 @@ def test_a_frozen_table_off_the_gpu_is_not_planned_as_gpu_memory(
     monkeypatch.setenv("UNSLOTH_FROZEN_TABLE", "gpu")
     assert parallel_plan.gguf_packed_sizes(str(path))["held_bytes"] == rest + table_bytes
 
-    # auto keeps a table up to 256 MiB on the GPU, and plans a larger one off it.
+    # auto keeps a table up to 256 MiB on the GPU.
     monkeypatch.setenv("UNSLOTH_FROZEN_TABLE", "auto")
     assert parallel_plan.gguf_packed_sizes(str(path))["held_bytes"] == rest + table_bytes
     monkeypatch.setattr(parallel_plan, "_SMALL_TABLE_BYTES", table_bytes - 1)
@@ -274,7 +268,7 @@ def test_the_frozen_table_list_matches_cores_gguf_load_hooks():
 
 
 def test_auto_places_each_deepseek_engram_store_by_its_own_slice(tmp_path, monkeypatch):
-    # Core binds one store per engram layer; auto sizes each slice, not the whole tensor.
+    # Core binds one store per engram layer, so auto sizes each slice.
     monkeypatch.setattr(parallel_plan, "_GGUF_SIZES", {})
     monkeypatch.setenv("UNSLOTH_FROZEN_TABLE", "auto")
     path = tmp_path / "deepseek41-Q8_0.gguf"
@@ -300,10 +294,63 @@ def test_auto_places_each_deepseek_engram_store_by_its_own_slice(tmp_path, monke
     rest = VOCAB * HIDDEN * 2 + HIDDEN * q8_row
     layer0, layer1 = 2 * VOCAB * q8_row, 6 * VOCAB * q8_row
 
-    # Both slices fit under the threshold while the whole tensor does not: both stores sit on the GPU.
+    # Each slice fits under the threshold; the whole tensor does not.
     monkeypatch.setattr(parallel_plan, "_SMALL_TABLE_BYTES", layer1)
     assert parallel_plan.gguf_packed_sizes(str(path))["held_bytes"] == rest + layer0 + layer1
-    # Only the smaller slice fits.
     monkeypatch.setattr(parallel_plan, "_SMALL_TABLE_BYTES", layer1 - 1)
     monkeypatch.setattr(parallel_plan, "_GGUF_SIZES", {})
     assert parallel_plan.gguf_packed_sizes(str(path))["held_bytes"] == rest + layer0
+
+
+def _write_moe_gguf(
+    path,
+    architecture = "qwen35moe",
+    experts = 8,
+):
+    writer = gguf.GGUFWriter(str(path), architecture)
+    writer.add_block_count(2)
+    writer.add_embedding_length(256)
+    rng = np.random.default_rng(0)
+
+    def add(name, *shape):
+        data = rng.standard_normal(shape).astype(np.float32)
+        writer.add_tensor(name, gguf.quants.quantize(data, Q8), raw_dtype = Q8)
+
+    add("token_embd.weight", 512, 256)
+    for i in range(2):
+        add(f"blk.{i}.attn_q.weight", 256, 256)
+        for name, shape in (("gate", (512, 256)), ("up", (512, 256)), ("down", (256, 512))):
+            add(f"blk.{i}.ffn_{name}_exps.weight", experts, *shape)
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    return path
+
+
+@pytest.mark.parametrize("architecture, family", [
+    ("qwen3moe", "qwen3_moe"), ("qwen35moe", "qwen3_5_moe"), ("qwen4exp", "qwen4_exp"), ("gemma4", "gemma4"), ("dbrx", ""),
+])  # fmt: skip
+def test_a_packed_moe_gguf_may_train_expert_parallel(tmp_path, monkeypatch, architecture, family):
+    path = _write_moe_gguf(tmp_path / "moe-Q8_0.gguf", architecture)
+    sizes = parallel_plan.gguf_packed_sizes(str(path))
+    # Two blocks x three stacks of 8 experts, Q8_0 at 34 bytes per 32 values.
+    assert sizes["experts"] == 8 and sizes["expert_bytes"] == 2 * 3 * 8 * 512 * 256 * 34 // 32
+    facts = parallel_plan.model_facts("me/moe", gguf_file = str(path))
+    assert facts["family"] == family and bool(facts.get("gguf")) == bool(family), facts
+    facts.update(required_gb = 26.5)
+    if family:
+        facts.update(expert_gb = 15.5)
+    cards = [{"index": i, "name": "RTX 3090", "total_gb": 23.6, "free_gb": 23.2} for i in range(2)]
+    host = {
+        "platform": "linux", "device": "cuda", "distributed_backend": "nccl", "multi_process_reason": None,
+        "gpus": cards, "core": dict.fromkeys(("ddp", "fsdp2", "tp", "pp", "cp", "ep"), True), "torch": (2, 14),
+        "sm": 8, "transformers": (5, 27), "host_available_gb": 64.0,
+    }  # fmt: skip
+    plan = parallel_plan.plan({"parallel_mode": "auto", "gguf_file": str(path)}, host, facts)
+    assert (plan["mode"] == "ep") == bool(family), plan
+    # 18.75 GB per card with half of the experts: a card with less free is not EP, on either card.
+    for short in ((18.0, 18.0), (23.2, 18.0), (18.0, 23.2)):
+        host["gpus"] = [dict(card, free_gb = free) for card, free in zip(cards, short)]
+        plan = parallel_plan.plan({"parallel_mode": "auto", "gguf_file": str(path)}, host, facts)
+        assert plan["mode"] != "ep", (short, plan)

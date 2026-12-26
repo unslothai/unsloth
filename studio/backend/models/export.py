@@ -8,6 +8,8 @@ from pathlib import Path, PureWindowsPath
 from pydantic import BaseModel, Field, field_validator
 from typing import Annotated, List, Optional, Literal, Dict, Any, Union
 
+from models.inference import resolve_inventory_handle
+
 
 def _validate_save_directory(value: str) -> str:
     """Validate save_directory — allows absolute paths (user may want a different drive)."""
@@ -37,6 +39,8 @@ class LoadCheckpointRequest(BaseModel):
     """Request for loading a checkpoint into the export backend."""
 
     checkpoint_path: str = Field(..., description = "Path to the checkpoint directory")
+    # An API key is shown a run's folder as `ref:...`; see `resolve_inventory_handle`.
+    _resolve_the_handle = field_validator("checkpoint_path")(resolve_inventory_handle)
     max_seq_length: int = Field(
         2048,
         ge = 128,
@@ -63,6 +67,11 @@ class LoadCheckpointRequest(BaseModel):
     hf_token: Optional[str] = Field(
         None,
         description = "Hugging Face token used to scan/load gated checkpoints and their base models.",
+    )
+    adapter_only: bool = Field(
+        False,
+        description = "Only LoRA exports follow: a plain LoRA then loads without its base model's weights. "
+        "/api/export/run sets it by itself.",
     )
     op_id: Optional[str] = Field(
         None,
@@ -280,11 +289,20 @@ class ExportCommonOptions(BaseModel):
         description = "Export only while this checkpoint is still the loaded one. A client that loads and then "
         "exports in two calls sends it so another load in between is refused instead of exported.",
     )
+    _resolve_the_checkpoint_handle = field_validator("expected_checkpoint")(
+        resolve_inventory_handle
+    )
     op_id: Optional[str] = Field(
         None,
         max_length = 128,
         description = "Caller's id for this operation; POST /api/export/cancel with it as expected_op_id stops only it.",
     )
+
+
+# compressed_method that exports a QAT run's checkpoint in its trained scheme.
+QAT_EXPORT_METHOD = "qat"
+# REAP merges the adapter into the base, which leaves no LoRA for the QAT export to re-apply QAT to.
+_QAT_REAP_REFUSAL = "The trained QAT scheme export cannot be combined with REAP expert pruning."
 
 
 class ExportMergedModelRequest(ExportCommonOptions):
@@ -305,7 +323,9 @@ class ExportMergedModelRequest(ExportCommonOptions):
         description = "Optional quantized-export alias. Either a compressed-tensors scheme "
         "(e.g. 'fp8', 'fp8_static', 'w8a8', 'w4a16', 'mxfp4', 'mxfp8', 'nvfp4' - NVIDIA only) "
         "from unsloth.save COMPRESSED_EXPORT_SCHEMES, or a portable torchao alias "
-        "('torchao_fp8', 'torchao_int8') from TORCHAO_EXPORT_SCHEMES that needs no NVIDIA GPU. "
+        "('torchao_fp8', 'torchao_int8') from TORCHAO_EXPORT_SCHEMES that needs no NVIDIA GPU, "
+        "or 'qat': a LoRA checkpoint of a Studio QAT run, quantized with torchao in the scheme it "
+        "trained with (written to '<save_directory>-torchao'). "
         "When set, it overrides format_type. Lets the export UI expose the full set of formats "
         "beyond the quick buttons.",
     )
@@ -317,6 +337,13 @@ class ExportMergedModelRequest(ExportCommonOptions):
     reap: Optional[ReapOptions] = Field(
         None, description = "Prune MoE experts with REAP before exporting (off when omitted)."
     )
+
+    @field_validator("reap")
+    @classmethod
+    def _qat_without_reap(cls, reap, info):
+        if reap is not None and info.data.get("compressed_method") == QAT_EXPORT_METHOD:
+            raise ValueError(_QAT_REAP_REFUSAL)
+        return reap
 
 
 class ExportBaseModelRequest(ExportCommonOptions):
@@ -335,6 +362,9 @@ class ExportGGUFRequest(BaseModel):
         max_length = 4096,
         description = "Export only while this checkpoint is still the loaded one. A client that loads and then "
         "exports in two calls sends it so another load in between is refused instead of exported.",
+    )
+    _resolve_the_checkpoint_handle = field_validator("expected_checkpoint")(
+        resolve_inventory_handle
     )
     op_id: Optional[str] = Field(
         None,
@@ -411,6 +441,7 @@ class ConvertQ4NXRequest(BaseModel):
         "its config.json and tokenizer files.",
     )
     hf_token: Optional[str] = Field(None, description = "Hugging Face token for gated repos")
+    _resolve_the_handles = field_validator("gguf_path", "base_model")(resolve_inventory_handle)
 
 
 class ExportDiffusionLoRARequest(BaseModel):
@@ -468,6 +499,16 @@ class ExportRunRequest(BaseModel):
         None,
         description = "Returned unchanged in the run's status, so a page that reloads can label the run.",
     )
+
+    @field_validator("gguf")
+    @classmethod
+    def _qat_without_reap(cls, gguf, info):
+        merged = info.data.get("merged") or []
+        if getattr(gguf, "reap", None) is not None and any(
+            b.compressed_method == QAT_EXPORT_METHOD for b in merged
+        ):
+            raise ValueError(_QAT_REAP_REFUSAL)
+        return gguf
 
 
 class LlmCompressorExportProbeResponse(BaseModel):

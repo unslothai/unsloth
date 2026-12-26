@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""Q-GaLore weight_quant: the projected update is added to a bf16 saved weight, then stochastically rounded to
-INT8. Summing in bf16 first rounds away any update below a bf16 ulp, so a quarter-code update is never promoted
-(the expected rate is 25%). The step must form decayed weight + update in fp32 for the code decision while the
-scales, zeros and dequantized weight stay bf16 and the per-parameter seeding stays deterministic."""
+"""Summing in bf16 drops sub-ulp updates, so the INT8 code decision needs an fp32 sum."""
 
 import importlib.util
 import os
@@ -104,7 +101,7 @@ def test_requant_codes_are_deterministic_per_parameter():
 
 @pytest.mark.skipif(not _adamw_mod._HAS_BNB, reason = "bitsandbytes is required")
 def test_weight_decay_is_applied_before_the_update():
-    # lr * wd = 1e-2 * 0.05 shrinks 128 codes by 0.064 of a code; with +0.25 the expected rate is ~0.186.
+    # lr * wd shrinks 128 by 0.064 codes, so the expected rate is ~0.186.
     weight = _step_once(weight_decay = 0.05)
     rate = (weight._q_data[:, 2:] == 129).float().mean().item()
     assert 0.16 < rate < 0.21, rate
@@ -118,7 +115,6 @@ def test_deterministic_requant_unchanged():
 
 @pytest.mark.skipif(not _adamw_mod._HAS_BNB, reason = "bitsandbytes is required")
 def test_failed_fp32_copy_restores_the_low_rank_swap(monkeypatch):
-    """An OOM allocating the fp32 sum must leave the weight, gradient and weight decay as before the step."""
     original = torch.Tensor.float
 
     def oom(self, *args, **kwargs):

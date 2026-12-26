@@ -511,6 +511,35 @@ def test_tool_is_unavailable_while_another_chat_model_is_kept_loaded(monkeypatch
     assert media_chat_tools.offered_media_chat_tools({"generate_image"}) == []
 
 
+def test_explicit_image_status_respects_extra_chat_slots_and_admin_override(monkeypatch):
+    from types import SimpleNamespace
+    from core.inference import diffusion_engine_router, model_slots
+    from routes import inference
+    from utils import openai_auto_switch_settings
+
+    monkeypatch.delenv(swap.SWAP_ENV, raising = False)
+    monkeypatch.setattr(openai_auto_switch_settings, "_cached_setting", lambda *_: False)
+    monkeypatch.setattr(inference, "_loads_anything", lambda: True)
+    monkeypatch.setattr(inference.account_access, "resident_hidden", lambda *a: False)
+    monkeypatch.setattr(inference, "get_llama_cpp_backend", lambda: SimpleNamespace(is_loaded = True))
+    engine = SimpleNamespace(status = lambda: {"loaded": False})
+    monkeypatch.setattr(diffusion_engine_router, "get_active_diffusion_engine", lambda: engine)
+    monkeypatch.setattr(model_slots, "slots", [])
+
+    def available(**kwargs):
+        return asyncio.run(inference.diffusion_status("u", False, **kwargs)).chat_swap_available
+
+    assert not available()
+    assert available(explicit_image = True)
+    model_slots.slots.append(model_slots.ExtraSlot(None, None, "unsloth"))
+    assert not available(explicit_image = True)
+    with pytest.raises(swap.SwapUnavailable, match = "other chat models"):
+        asyncio.run(swap.StudioChat("u").snapshot())
+    model_slots.slots.clear()
+    monkeypatch.setenv(swap.SWAP_ENV, "0")
+    assert not available(explicit_image = True)
+
+
 def test_tool_offered_when_swap_can_load_default(monkeypatch):
     monkeypatch.setattr(media_chat_tools, "media_chat_status", lambda task: None)
     monkeypatch.setattr(swap, "chat_can_swap", lambda: False)
@@ -945,6 +974,25 @@ def test_transformers_reload_preserves_inherited_precision(monkeypatch):
     assert swap._transformers_load.launch.max_seq_length == 8192
 
 
+def test_transformers_recipe_drops_one_shot_admission_checks(monkeypatch):
+    from types import SimpleNamespace
+    from models.inference import LoadRequest, LoadResponse
+    from routes import inference
+
+    backend = SimpleNamespace(active_model_name = "text", models = {"text": {}}, _proc = object())
+    monkeypatch.setattr(inference, "_peek_inference_backend", lambda: backend)
+    monkeypatch.setattr(swap, "_transformers_load", None)
+    request = LoadRequest(model_path = "text", expected_resident = ("old", None), require_idle = True)
+    response = LoadResponse(status = "loaded", model = "text", display_name = "Text", inference = {})
+
+    swap.remember_transformers_load(request, response, True)
+
+    launch = swap._transformers_load.launch
+    assert launch.expected_resident is None
+    assert launch.require_idle is False
+    assert launch.model_path == "text"
+
+
 def test_image_swap_gate_is_not_a_chat_load_for_its_own_admission():
     from core.inference.gpu_residency import chat_load_in_flight
     async def check():
@@ -967,24 +1015,30 @@ def test_image_swap_gate_is_not_a_chat_load_for_its_own_admission():
 def test_transformers_swap_reuses_only_the_loading_accounts_latest_token(monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
-    from core.inference import gpu_arbiter
+    from core.inference import gpu_arbiter, llama_keepwarm
     from models.inference import LoadRequest, LoadResponse
     from routes import inference
     from utils.account_context import AccountContext, arun_as
 
     backend = SimpleNamespace(active_model_name = "text", models = {"text": {}}, _proc = object())
+    backend.models["text"].update(
+        is_mlx = True, mlx_preserve_dtype = True, max_seq_length_requested = 4096
+    )
+    backend.save_prompt_cache_for_resume = lambda abort: {"engine": "mlx"}
+    monkeypatch.setattr(llama_keepwarm, "_set_kv_resume", (stashed := []).append)
     monkeypatch.setattr(inference, "_peek_inference_backend", lambda: backend)
     monkeypatch.setattr(
         inference, "get_llama_cpp_backend", lambda: SimpleNamespace(is_loaded = False)
     )
     monkeypatch.setattr(swap, "_transformers_load", None)
     monkeypatch.setattr(gpu_arbiter, "owner_account", lambda owner: None)
-    reload = AsyncMock()
+    reload = AsyncMock(side_effect = lambda *a, **k: stashed.append("load"))
     monkeypatch.setattr(inference, "load_model_gated", reload)
     token = "one-off-test-token"
     replacement = "replacement-test-token"
-    request = LoadRequest(model_path = "text", hf_token = token)
+    request = LoadRequest(model_path = "text", hf_token = token, n_parallel = 2)
     response = LoadResponse(status = "loaded", model = "text", display_name = "Text", inference = {})
+    response.is_mlx = True
     swap.remember_transformers_load(request, response, True)
     already_loaded = response.model_copy(update = {"status": "already_loaded"})
     chat = swap.StudioChat(OWNER.username)
@@ -994,7 +1048,10 @@ def test_transformers_swap_reuses_only_the_loading_accounts_latest_token(monkeyp
         snap = await chat.snapshot()
         assert snap.launch.hf_token is None
         assert token not in repr(snap)
-        await chat.reload(snap, None)
+        await chat.reload(snap, await chat.save_kv(snap, lambda: False))
+        assert stashed == [{"engine": "mlx", "origin": "swap", "identity": ("text",)}, "load"]
+        assert reload.await_args.args[0].mlx_preserve_dtype
+        assert reload.await_args.args[0].max_seq_length == 4096
         assert reload.await_args.args[0].hf_token == token
         assert await arun_as(other, chat.snapshot()) is None
         with pytest.raises(swap.SwapUnavailable):

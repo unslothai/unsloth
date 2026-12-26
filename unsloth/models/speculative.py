@@ -1,15 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """Train a model's native MTP head so merged / GGUF exports carry a head matching the fine-tune."""
 
@@ -72,15 +62,21 @@ def get_mtp_head(
     random_init = False,
     dtype = None,
 ):
-    """Attach the native MTP head to model from source (default: loaded checkpoint) or from random
-    weights with random_init; dtype defaults to float32."""
     import torch
+
+    from ._compute_device import compute_device
 
     if source is None and not random_init:
         from ..save import _attached_mtp_head
         attached = _attached_mtp_head(model)
         if attached is not None:
-            return attached if dtype is None else attached.to(dtype = dtype)
+            if dtype is None:
+                return attached
+            # A plain .to(dtype) would round the fp32 rope frequencies and MoE router biases build_mtp_head keeps.
+            from unsloth_zoo.speculative import mtp
+
+            cast = getattr(mtp, "cast_mtp_head", None)
+            return cast(attached, dtype) if cast is not None else attached.to(dtype = dtype)
     speculative = _zoo_speculative()
     from unsloth_zoo.speculative.mtp import build_mtp_head, load_mtp_state_dict
 
@@ -110,7 +106,7 @@ def get_mtp_head(
         # `files` are local cache paths; never write them into a folder that may be pushed.
         info = {k: v for k, v in info.items() if k != "files"}
         info.update(source = source, revision = revision)
-    device = parts["embed_tokens"].weight.device
+    device = compute_device(parts["embed_tokens"], model)
     extra = {}
     if family != "qwen3_5":
         extra = dict(
@@ -188,8 +184,7 @@ def _fresh_adapter_dirs(
     started,
     selected = None,
 ):
-    """(name, folder) adapters this save wrote. PEFT: `default` in "", others in `<name>/`;
-    transformers' `add_adapter`: only the active adapter, in ""."""
+    """PEFT saves `default` at the root, others in `<name>/`; transformers only the active one."""
     config = getattr(model, "peft_config", None)
     if _is_transformers_native_peft(model):
         active = _active_adapters(model) or {"default"}
@@ -247,6 +242,18 @@ def _save_head_beside_fresh_adapters(
     return files
 
 
+def _push_repo_id(save_directory, kwargs):
+    """The repo transformers pushes to: `repo_id`, else the folder name under the token's user."""
+    repo_id = kwargs.get("repo_id") or str(save_directory).rstrip(os.sep).split(os.sep)[-1]
+    if "/" not in repo_id:
+        try:
+            from huggingface_hub import whoami
+            repo_id = f"{whoami(token = kwargs.get('token'))['name']}/{repo_id}"
+        except Exception:
+            pass
+    return repo_id
+
+
 def _wrap_save_pretrained(model):
     original = model.save_pretrained
     if getattr(original, "_unsloth_saves_mtp_head", False):
@@ -257,6 +264,7 @@ def _wrap_save_pretrained(model):
         from ..save import (
             _INTERNAL_MTP_SAVE,
             _refuse_mtp_variant,
+            _refuse_private_push_to_public_repo,
             _stitch_mtp_head,
         )
 
@@ -272,6 +280,11 @@ def _wrap_save_pretrained(model):
         push = bool(kwargs.get("push_to_hub")) and _takes_push_to_hub(original)
         if not internal:
             _refuse_mtp_variant(model, kwargs.get("variant"))
+            if push and kwargs.get("private"):
+                # transformers' create_repo(private = True) keeps an existing public repo public.
+                _refuse_private_push_to_public_repo(
+                    _push_repo_id(save_directory, kwargs), True, token = kwargs.get("token")
+                )
             if push and kwargs.get("create_pr"):
                 # transformers opens the PR and keeps its ref; a second upload would open another.
                 raise ValueError(
@@ -293,8 +306,7 @@ def _wrap_save_pretrained(model):
             # transformers uploaded the folder before the head existed; send the head files after it.
             from huggingface_hub import HfApi
             HfApi(token = kwargs.get("token")).upload_folder(
-                repo_id = kwargs.get("repo_id")
-                or str(save_directory).rstrip(os.sep).split(os.sep)[-1],
+                repo_id = _push_repo_id(save_directory, kwargs),
                 folder_path = save_directory,
                 allow_patterns = files,
                 commit_message = "Add the trained MTP head",

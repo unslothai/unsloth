@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image load progress and fetch sources, CPU only with stubbed Hub listings and loaders.
-
-The old empty plan read ``downloading 0/0``; the plan now lists the files the H3 loader reads."""
-
 from __future__ import annotations
 
 import sys
@@ -46,7 +42,7 @@ LISTINGS = {
         _sib("vae/diffusion_pytorch_model.safetensors", 2 * GB),
         _sib("tokenizer/tokenizer.json", 7 * 10**6),
         _sib("processor/tokenizer.json", 7 * 10**6),
-        # Never read by the H3 loader: the bundled encoder, the converted copies, the card assets.
+        # The H3 loader never reads these.
         _sib("text_encoder/model-00001-of-00014.safetensors", 5 * GB),
         _sib("transformer_diffusers/diffusion_pytorch_model-00001-of-00012.safetensors", 5 * GB),
         _sib("assets/showcase_hero.jpg", 10**6),
@@ -80,7 +76,7 @@ DENSE_FILES = {
 
 @pytest.fixture
 def hub(monkeypatch):
-    """Stubbed Hub listing + an empty cache that ``cached`` fills, keyed (repo, file) -> bytes on disk."""
+    """Stubbed Hub listing and a cache that `cached` fills: (repo, file) -> bytes on disk."""
     from core.inference import diffusion as d
     from core.inference import diffusion_families as df
     from core.inference import video_minimax_h3_te as te
@@ -116,8 +112,7 @@ def _run_h3_load(
     during = None,
     **load_kwargs,
 ):
-    """Drives the real ``_run_load`` H3-Image branch with ``load_pipeline`` stubbed: returns the progress
-    ``load_progress`` reported while the (stub) loader ran, after ``during(backend, token)``."""
+    """Runs the real _run_load with load_pipeline stubbed; returns the progress seen while it ran."""
     from core.inference import diffusion as d
 
     backend = d.DiffusionBackend()
@@ -151,12 +146,11 @@ def test_uncached_load_reports_real_bytes_to_download(hub, monkeypatch):
     seen = _run_h3_load(monkeypatch)
     p = seen["progress"]
     want = sum(s.size for s in LISTINGS[BASE] if s.rfilename in DENSE_FILES)
-    want += 20 * GB + 1474  # hosted int8 encoder + the H3 encoder config
+    want += 20 * GB + 1474  # hosted int8 encoder + H3 encoder config
     assert p["phase"] == "downloading"
     assert p["bytes_total"] == want, p
     assert p["bytes_downloaded"] == 0 and p["fraction"] == 0.0
     planned = {(r, n) for r, n, _s in seen["loading"].planned_files}
-    # Never the bundled encoder, the converted copies or the card assets.
     assert not any(
         n.startswith(("text_encoder/model", "transformer_diffusers/", "assets/"))
         for r, n in planned
@@ -191,8 +185,7 @@ def test_hosted_dit_plan_counts_the_hosted_file_not_the_shards(hub, monkeypatch)
 
 
 def test_loader_dit_switch_replans_the_bar(hub, monkeypatch):
-    """The plan priced the hosted int8 DiT, the loader reads the bf16 shards (hosted file missing at load time):
-    the loader's announcement re-plans, so the bar does not wait forever for a file that never comes."""
+    """The loader's announcement must re-plan, or the bar waits for a file that never comes."""
 
     def during(backend, token):
         backend._h3_image_dit_source_hook(token)(None)
@@ -218,9 +211,6 @@ def test_progress_plan_never_lists_a_minimaxai_encoder(hub, monkeypatch):
     seen = _run_h3_load(monkeypatch)
     repos = {r for r, _n, _s in seen["loading"].planned_files}
     assert TE_MIRROR in repos and TE_UPSTREAM not in repos
-
-
-# -- encoder fetch source ------------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("scheme", ["int8", None])
@@ -299,7 +289,7 @@ def test_download_plan_encoder_files_come_from_the_mirror(hub, quant):
 
 
 def test_encoder_files_carry_blob_keys_for_resumed_downloads(hub, monkeypatch):
-    # Without keys a resumed encoder .incomplete counted only the bytes landed after the load started.
+    # Without keys, a resumed .incomplete counts only the bytes landed after the load started.
     keys = _run_h3_load(monkeypatch)["loading"].planned_blob_keys
     int8_name = LISTINGS[TE_INT8_REPO][0].rfilename
     assert keys.get((TE_INT8_REPO.lower(), int8_name))
@@ -330,7 +320,7 @@ def test_encoder_fetch_repo_keeps_an_upstream_cached_in_the_loaders_cache_dir(
 
 
 def test_deferred_encoder_leaves_the_plan(hub, monkeypatch):
-    # Short host memory: the loader fetches the encoder on the first prompt, so this load never downloads it.
+    # A deferred encoder that is not on disk is fetched by the first prompt.
     def during(backend, token):
         backend._h3_image_te_source_hook(token)("deferred")
 
@@ -341,6 +331,20 @@ def test_deferred_encoder_leaves_the_plan(hub, monkeypatch):
     assert seen["progress"]["bytes_total"] == want
 
 
+def test_staged_encoder_stays_in_the_plan(hub, monkeypatch):
+    # The total must not shrink when the loader defers an already fetched encoder.
+    hub.cached[(TE_INT8_REPO, LISTINGS[TE_INT8_REPO][0].rfilename)] = 20 * GB
+    hub.cached[(TE_MIRROR, "text_encoder/config.json")] = 1474
+
+    def during(backend, token):
+        backend._h3_image_te_source_hook(token)("deferred")
+
+    assert (
+        _run_h3_load(monkeypatch, during = during)["progress"]
+        == (_run_h3_load(monkeypatch)["progress"])
+    )
+
+
 def test_loader_announces_a_deferred_encoder(monkeypatch):
     import inspect
 
@@ -349,13 +353,12 @@ def test_loader_announces_a_deferred_encoder(monkeypatch):
     src = inspect.getsource(h3i.load_minimax_h3_image_pipeline)
     assert "on_te_source" in inspect.signature(h3i.load_minimax_h3_image_pipeline).parameters
     assert '_announce_te("deferred")' in src
-    # The bf16 fallback is announced inside the check that admits it, before the bf16 fetch.
+    # The bf16 fallback must be announced before the bf16 fetch.
     fits = src[src.index("def _bf16_fits") :][:600]
     assert '_announce_te("bf16")' in fits, fits
 
 
 def test_int8_encoder_fallback_replans_to_the_bf16_encoder(hub, monkeypatch):
-    # The hosted int8 encoder failed and the loader fetches the released bf16 one: the bar counts those shards.
     def during(backend, token):
         backend._h3_image_te_source_hook(token)("bf16")
 

@@ -29,7 +29,6 @@ from studio_mcp.media import (
 from studio_mcp.outputs import ImageItem, ImageResult
 from studio_mcp.tools import WRITES, integer, number, opt_text, present, route_json
 
-# The route takes 128 MiB of base64 across every image in one request.
 MAX_REQUEST_IMAGE_BYTES = 128 * 1024 * 1024 * 3 // 4
 
 
@@ -112,7 +111,6 @@ async def _image_fields(
     workflow: Optional[str] = None,
     upscale: Optional[float] = None,
 ) -> dict[str, Any]:
-    # Before any resolve_image: a gallery_id input calls a route.
     if init_image is None and (workflow == "reference" or reference_images):
         raise ToolError(
             "Reference needs init_image: pass the hero as init_image plus reference_images."
@@ -181,6 +179,14 @@ async def generate_image(
     mask_image: Optional[ImageInput] = None,
     reference_images: Annotated[Optional[list[ImageInput]], Field(max_length = 9)] = None,
     workflow: Optional[Literal["edit", "reference", "outpaint"]] = None,
+    reference_resolution: Annotated[
+        Optional[int],
+        Field(
+            description = "Resolution every input image of an edit or reference is resized to, whatever its own size; "
+            "one of studio_status image.reference_resolutions. Lower uses less memory per image and keeps less detail. "
+            "An edit with no width and height also renders at this resolution: pass both to keep the output size."
+        ),
+    ] = None,
     strength: Optional[float] = None,
     upscale: Optional[float] = None,
     allow_oversized: bool = False,
@@ -208,6 +214,7 @@ async def generate_image(
     ``workflow`` "reference" draws a new image from the hero in init_image plus ``reference_images``; it needs init_image.
     ``workflow`` "outpaint" fills a padded init_image under its mask_image; it needs both.
     studio_status image.workflows lists what the loaded model runs, and init_image plus reference_images hold at most image.max_condition_images images.
+    If a call with input images runs out of memory, pass fewer of them or a lower ``reference_resolution``.
     ``seeds`` or ``prompts`` (one per image, prompts for plain text-to-image only) make a batch in one call; give both with the same length.
     A refusal on memory grounds can be overridden with ``allow_oversized``.
     Progress is reported while it runs."""
@@ -232,6 +239,7 @@ async def generate_image(
             prompts = prompts,
             batch_size = batch_size,
             workflow = workflow,
+            reference_resolution = reference_resolution,
             strength = strength,
             upscale = upscale,
         )

@@ -1,8 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { formatGiB, temperatureLevel } from "@/components/monitor-details";
+import {
+  formatGiB,
+  formatTemperature,
+  temperatureLevel,
+  temperatureSuffix,
+  temperatureValue,
+} from "@/components/monitor-details";
 import type { GpuDevice } from "@/hooks/use-system";
+import { UNSLOTH_LLAMA_CPP_NAME } from "@/lib/llama-cpp-name";
+import type { TemperatureUnit } from "@/lib/temperature-unit";
 import { cn } from "@/lib/utils";
 import {
   Layers01Icon,
@@ -59,6 +67,7 @@ export function sensorWidgets({
   counters,
   samples,
   windowMs,
+  temperatureUnit,
 }: {
   energy: Readonly<Record<string, number>>;
   devices: readonly GpuDevice[];
@@ -66,6 +75,7 @@ export function sensorWidgets({
   counters: LiveCounters | null;
   samples: readonly MonitorSample[];
   windowMs: number;
+  temperatureUnit: TemperatureUnit;
 }): MonitorWidget[] {
   const cards: MonitorWidget[] = [];
   const many = devices.length > 1;
@@ -80,8 +90,12 @@ export function sensorWidgets({
           testId="monitor-cpu-temperature"
           icon={TemperatureIcon}
           title="CPU temperature"
-          value={cpuTemp == null ? "–" : String(Math.round(cpuTemp))}
-          unit="°C"
+          value={
+            cpuTemp == null
+              ? "–"
+              : String(temperatureValue(cpuTemp, temperatureUnit))
+          }
+          unit={temperatureSuffix(temperatureUnit)}
           caption={
             <span className={temperatureTone(cpuTemp)}>
               {counters?.cpu.name ?? "Processor"}
@@ -101,7 +115,7 @@ export function sensorWidgets({
                 },
               ]}
               formatValue={(value) =>
-                value == null ? "–" : `${Math.round(value)}°C`
+                value == null ? "–" : formatTemperature(value, temperatureUnit)
               }
             />
           }
@@ -127,8 +141,12 @@ export function sensorWidgets({
             testId="monitor-gpu-temperature"
             icon={TemperatureIcon}
             title={`${name} temperature`}
-            value={temperature == null ? "–" : String(Math.round(temperature))}
-            unit="°C"
+            value={
+              temperature == null
+                ? "–"
+                : String(temperatureValue(temperature, temperatureUnit))
+            }
+            unit={temperatureSuffix(temperatureUnit)}
             caption={
               <span className={temperatureTone(temperature)}>
                 {device.name ?? "GPU"}
@@ -144,7 +162,7 @@ export function sensorWidgets({
                   { label: "Temperature", color: COLORS.warm, values: temps },
                 ]}
                 formatValue={(value) =>
-                  value == null ? "–" : `${Math.round(value)}°C`
+                  value == null ? "–" : formatTemperature(value, temperatureUnit)
                 }
               />
             }
@@ -332,8 +350,8 @@ export function ModelsTable({
 }: { rows: readonly ModelRow[] }): ReactElement {
   const headers = [
     "Model",
-    "Active",
-    "Queued",
+    "In flight",
+    "Unknown phase",
     "Requests",
     "Latest tok/s",
     "Average tok/s",
@@ -382,7 +400,7 @@ export function ModelsTable({
                   {row.running}
                 </td>
                 <td className="px-3 py-2 text-right text-muted-foreground">
-                  {row.queued}
+                  {row.unknownPhase}
                 </td>
                 <td className="px-3 py-2 text-right text-foreground">
                   {row.requests}
@@ -446,7 +464,7 @@ export function SystemSection({
           : null,
     },
     { label: "Studio", value: software?.studio },
-    { label: "llama.cpp", value: software?.llama_cpp },
+    { label: UNSLOTH_LLAMA_CPP_NAME, value: software?.llama_cpp },
     { label: "NVIDIA driver", value: software?.nvidia_driver },
     { label: "CUDA", value: software?.cuda },
     { label: "ROCm", value: software?.rocm },

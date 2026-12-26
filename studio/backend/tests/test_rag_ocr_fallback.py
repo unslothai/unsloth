@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Scanned-PDF OCR fallback: a PDF page with no text layer is rendered and transcribed
-by the vision model during ingestion, so image-only PDFs become searchable. The vision
-call is stubbed, so no model is needed."""
+"""Scanned-PDF OCR fallback at ingestion; the vision call is stubbed."""
 
 import pymupdf
+import pytest
 
 from core.rag import captioner, ingestion, parsers, store, tool
 
@@ -150,10 +149,11 @@ def test_scanned_pdf_is_ocred_into_chunks(rag_conn, stub_embeddings, monkeypatch
     assert "zebra-42" in text
 
 
+@pytest.mark.parametrize("caption_limit", [0, 4])
 def test_scanned_page_past_ocr_cap_is_still_captioned(
-    rag_conn, stub_embeddings, monkeypatch, tmp_path
+    rag_conn, stub_embeddings, monkeypatch, tmp_path, caption_limit
 ):
-    # OCR is capped to one page; figure captioning must still cover page 2.
+    monkeypatch.setattr(captioner.config, "CAPTION_MAX_PAGES", caption_limit)
     monkeypatch.setattr(captioner.config, "OCR_SCANNED", True)
     monkeypatch.setattr(captioner.config, "OCR_MAX_PAGES", 1)
     monkeypatch.setattr(captioner.config, "CAPTION_IMAGES", True)

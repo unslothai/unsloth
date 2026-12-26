@@ -67,8 +67,7 @@ test("the quant list's Vision badge and relay follow the picker's capability sco
 });
 
 test("collapsed, pinned and sole-quant rows hide has_vision outside a vision scope too", () => {
-  // Only the expander honoured the scope, so a one-quant audio row still drew Vision.
-  const rowStart = pickers.indexOf("function ModelRow(");
+  const rowStart = pickers.indexOf("function ModelRowView(");
   const row = pickers.slice(rowStart, pickers.indexOf("\nfunction ", rowStart + 10));
   assert.match(
     row,

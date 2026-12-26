@@ -28,6 +28,7 @@ import { useT } from "@/i18n";
 import { getCachedModelPath, revealCachedModel } from "@/features/chat";
 import {
   formatFootprintBytes,
+  pinCoversId,
   pinKey,
   usePinnedModelsStore,
 } from "@/features/model-picker";
@@ -48,8 +49,8 @@ import {
   HelpCircleIcon,
   InformationCircleIcon,
   MoreVerticalIcon,
-  PinIcon,
-  PinOffIcon,
+  StarIcon,
+  StarOffIcon,
 } from "@hugeicons/core-free-icons";
 import { Folder01Icon } from "@/lib/folder-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
@@ -101,6 +102,7 @@ import {
   DeleteConfirmDialog,
   DownloadCard,
   ModelRunActionButton,
+  useConfigureIntent,
   UpdateConfirmDialog,
 } from "./download-card";
 import {
@@ -111,10 +113,16 @@ import {
   isScopedLiveVariant,
 } from "./gguf-live-variant-states";
 import {
+  ActiveGgufDownloadStrip,
   GgufDownloadStatusCard,
   GgufDownloadingFallbackCard,
 } from "./gguf-status-cards";
-import { DeleteImpactSummary, useDeleteImpact } from "./delete-impact";
+import {
+  DeleteImpactSummary,
+  deleteConfirmGate,
+  listedDependents,
+  useDeleteImpact,
+} from "./delete-impact";
 import { useDeleteConfirmAction } from "./use-delete-confirm-action";
 import { useDownloadCardState } from "./use-download-card-state";
 import { useGgufVariantFetchState } from "./use-gguf-variant-fetch-state";
@@ -254,7 +262,9 @@ export function QuantBadge({
       <TooltipContent side="top" sideOffset={4}>
         {fit === "marginal" && unifiedBudget
           ? t("picker.unifiedTightFitHint")
-          : meta.tooltip}
+          : fit === "oom" && unifiedBudget
+            ? t("picker.unifiedTooLargeHint")
+            : meta.tooltip}
         {lookupTableBytes > 0 && (
           <span className="mt-1 block text-muted-foreground">
             Lookup tables: {formatFootprintBytes(lookupTableBytes)}
@@ -281,6 +291,17 @@ interface GgufVariantMenuItem {
 }
 
 /** Model plus uncached companion size, with the breakdown on hover; on disk, only what Run still fetches. */
+function runSelection(variant: GgufVariantDetail): HubModelRunSelection {
+  return {
+    ggufVariant: variant.quant,
+    ggufFilename: variant.filename,
+    expectedBytes:
+      variant.download_size_bytes && variant.download_size_bytes > 0
+        ? variant.download_size_bytes
+        : variant.size_bytes,
+  };
+}
+
 function GgufVariantSizeLabel({
   label,
   footprint,
@@ -409,7 +430,10 @@ export function QuantOptionsMenu({
 }) {
   const pinnedKeys = usePinnedModelsStore((s) => s.pinned);
   const togglePinned = usePinnedModelsStore((s) => s.togglePinned);
-  const pinned = pinnedKeys.includes(pinKey(repoId, quant));
+  const toggleRepoPinned = usePinnedModelsStore((s) => s.toggleRepoPinned);
+  const pinned = quant
+    ? pinnedKeys.includes(pinKey(repoId, quant))
+    : pinCoversId(pinnedKeys, repoId);
   const deviceType = usePlatformStore((s) => s.deviceType);
   const revealLabel =
     deviceType === "mac" ? "Reveal in Finder" : "Reveal in Folder";
@@ -467,15 +491,19 @@ export function QuantOptionsMenu({
           <DropdownMenuItem
             onSelect={(e) => {
               e.stopPropagation();
-              togglePinned(repoId, quant);
+              if (quant) {
+                togglePinned(repoId, quant);
+              } else {
+                toggleRepoPinned(repoId);
+              }
             }}
           >
             <HugeiconsIcon
-              icon={pinned ? PinOffIcon : PinIcon}
+              icon={pinned ? StarOffIcon : StarIcon}
               strokeWidth={1.75}
               className="size-icon"
             />
-            <span>{pinned ? "Unpin" : "Pin"}</span>
+            <span>{pinned ? "Remove favorite" : "Favorite"}</span>
           </DropdownMenuItem>
         )}
         {downloaded && (
@@ -604,11 +632,6 @@ const GgufVariantMenuRow = memo(function GgufVariantMenuRow({
             "hover:bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)] dark:hover:bg-[color-mix(in_srgb,var(--accent)_55%,transparent)]",
       )}
     >
-      {/* Status (On device / Partial) sits beside the quant on the
-          left so the model's identity reads as one unit; only the size pins
-          right. No per-row "GGUF" tag: every row here is a GGUF quant and the
-          trigger already labels it, so repeating it only stole the room the
-          quant label needs (it would otherwise truncate to "q…"). */}
       <span className="flex min-w-0 flex-1 items-center gap-2">
         <QuantBadge
           quant={item.label}
@@ -686,6 +709,8 @@ export function GgufDownloadCard({
   preferLocalCache = false,
   isPartial = false,
   onRun,
+  onConfigure,
+  configureIntent,
   runPending = false,
   onChange,
   showMemoryBar = true,
@@ -707,10 +732,11 @@ export function GgufDownloadCard({
   preferLocalCache?: boolean;
   isPartial?: boolean;
   onRun?: (selection: HubModelRunSelection) => void;
+  onConfigure?: (selection: HubModelRunSelection) => void;
+  configureIntent?: number;
   runPending?: boolean;
   onChange?: () => void;
-  /** False for diffusion/audio/video GGUFs, which use a different planner; the llama.cpp
-   *  estimator would give a confident wrong verdict. */
+  /** False for diffusion/audio/video GGUFs: the llama.cpp estimate would be wrong. */
   showMemoryBar?: boolean;
   mediaPage?: MediaStudioPage;
 }) {
@@ -731,6 +757,8 @@ export function GgufDownloadCard({
     repoId: string;
     quant: string | null;
     userPicked?: boolean;
+    /** Picked by a download found running, not by the user. */
+    adopted?: boolean;
     preferredFile?: string | null;
 
     preferredFileIntent?: number;
@@ -740,16 +768,17 @@ export function GgufDownloadCard({
         ggufFilenamesMatch(variant.filename, preferredFile),
       )?.quant ?? null)
     : null;
-  const selectedQuantOverride =
+  const overrideFromState =
     selectedQuantState.repoId === repoId &&
     ggufSelectionOverrideMatchesIntent(
       preferredFile,
       preferredFileIntent,
       selectedQuantState.preferredFile,
       selectedQuantState.preferredFileIntent,
-    )
-      ? selectedQuantState.quant
-      : preferredQuant;
+    );
+  const selectedQuantOverride = overrideFromState
+    ? selectedQuantState.quant
+    : preferredQuant;
   const [open, setOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
   const [updateTarget, setUpdateTarget] = useState<string | null>(null);
@@ -804,8 +833,13 @@ export function GgufDownloadCard({
         : v,
     );
   }, [completedVariantKeys, liveVariantStates, rawSortedVariants]);
+  // An adopted download yields to quants already on disk; its progress shows below.
+  const adoptedOverOnDevice =
+    overrideFromState &&
+    selectedQuantState.adopted === true &&
+    sortedVariants?.some((v) => v.downloaded && !v.partial) === true;
   const selectedQuant =
-    (selectedQuantOverride
+    (selectedQuantOverride && !adoptedOverOnDevice
       ? sortedVariants?.find((v) =>
           ggufVariantsMatch(v.quant, selectedQuantOverride),
         )?.quant
@@ -876,7 +910,7 @@ export function GgufDownloadCard({
           setSelectedQuantState((prev) =>
             prev.repoId === repoId && prev.userPicked
               ? prev
-              : { repoId, quant: active.variant },
+              : { repoId, quant: active.variant, adopted: true },
           );
         }
       },
@@ -1019,6 +1053,8 @@ export function GgufDownloadCard({
           deleteTargetVariant?.cache_path ??
           cachePath ??
           undefined,
+        false,
+        listedDependents(deleteImpact),
       );
     },
     successMessage: () =>
@@ -1040,8 +1076,7 @@ export function GgufDownloadCard({
   const updateTargetLabel = updateTargetVariant
     ? ggufVariantDisplayLabel(updateTargetVariant)
     : updateTarget;
-  // Run as a managed download so it gets normal progress and cancel. Only changed blobs are
-  // pulled, so the cached version stays runnable until the new one lands.
+  // Only changed blobs are pulled, so the cached version stays runnable meanwhile.
   const handleConfirmUpdate = useCallback(() => {
     if (!updateTarget) return;
     const variant = updateTarget;
@@ -1091,6 +1126,12 @@ export function GgufDownloadCard({
     !cancelling &&
     !downloadAction.starting &&
     !isLoadingThisModel;
+  useConfigureIntent(
+    configureIntent,
+    showRunAction && onConfigure && selected
+      ? () => onConfigure(runSelection(selected))
+      : null,
+  );
 
   // Keep progress visible when the variant list is unavailable, so remounts do not hide it.
   if (progress && variantListUnavailable) {
@@ -1131,6 +1172,8 @@ export function GgufDownloadCard({
         job={job}
         tone="danger"
         message={error ?? "No GGUF quantizations found in this repository."}
+        actionLabel={error ? "Reload" : undefined}
+        onAction={error ? () => void refresh() : undefined}
       />
     );
   }
@@ -1150,7 +1193,7 @@ export function GgufDownloadCard({
               }}
               title="Delete quantization?"
               deleting={deleting}
-              blocked={(deleteImpact?.blocked_by.length ?? 0) > 0}
+              {...deleteConfirmGate(deleteImpact)}
               onConfirm={() => void runDelete()}
               description={
                 <>
@@ -1304,8 +1347,7 @@ export function GgufDownloadCard({
           </PopoverContent>
         </Popover>
 
-        {/* Options only resolve managed HF-cache repos, so skip local paths;
-            they also only apply to quants actually on disk. */}
+        {/* Options resolve only managed HF-cache repos and quants on disk. */}
         {selected &&
           Boolean(selected.downloaded || selected.partial) &&
           !/^([/\\~.]|[A-Za-z]:)/.test(repoId) && (
@@ -1322,7 +1364,6 @@ export function GgufDownloadCard({
                 !runPending
               }
               onDelete={(q) => q && handleDeleteVariant(q)}
-              showPin={false}
               buttonClassName="ml-0.5 size-7"
               iconClassName="size-4"
             />
@@ -1411,21 +1452,19 @@ export function GgufDownloadCard({
           <ModelRunActionButton
             label={`Configure and run ${repoId} ${selectedLabel ?? selected.quant}`}
             loading={runPending}
-            onClick={() =>
-              onRun({
-                ggufVariant: selected.quant,
-                ggufFilename: selected.filename,
-                expectedBytes:
-                  selected.download_size_bytes &&
-                  selected.download_size_bytes > 0
-                    ? selected.download_size_bytes
-                    : selected.size_bytes,
-              })
+            onClick={() => onRun(runSelection(selected))}
+            onConfigure={
+              onConfigure
+                ? () => onConfigure(runSelection(selected))
+                : undefined
             }
           />
         )}
       </DownloadCard>
       {assets.dialog}
+      {!downloadingThisVariant && !hubPlan && (
+        <ActiveGgufDownloadStrip repoId={repoId} />
+      )}
       {selected?.downloaded && showMemoryBar ? (
         <ModelMemoryBarFor
           repoId={repoId}

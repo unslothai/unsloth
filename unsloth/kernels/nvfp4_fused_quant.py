@@ -441,9 +441,7 @@ def nvfp4_fused_fake_quant_enabled() -> bool:
 
 
 def nvfp4_fake_quantize_fused(w, per_tensor_scale = None):
-    """`NVFP4Tensor.to_nvfp4(w, per_tensor_scale = s).dequantize(w.dtype)` in one pass for a 2-D (N, K) or 3-D
-    (E, N, K) bf16 / fp32 tensor (any strides; output contiguous). `per_tensor_scale`: one value, or one per
-    expert ((E,), (E, 1, 1)). Bit-identical to torchao; None when the kernel cannot take the input."""
+    """One-pass torchao NVFP4 fake quantize, bit-identical; None when the kernel cannot take the input."""
     if (
         triton is None
         or torch.compiler.is_compiling()  # first: Dynamo cannot trace the checks below or the launch

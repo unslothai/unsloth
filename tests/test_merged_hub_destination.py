@@ -123,7 +123,6 @@ def saving(monkeypatch, tmp_path):
             records["repos"].append(kwargs)
 
         def repo_info(self, **kwargs):
-            # Visibility of an already existing repo; None means it is not known to be public.
             return SimpleNamespace(private = records.get("existing_repo_private"))
 
         def create_branch(self, **kwargs):
@@ -147,10 +146,10 @@ def saving(monkeypatch, tmp_path):
             records["uploads"].append({**kwargs, "files": files, "token": self.token})
             if records.get("fail_upload"):
                 raise OSError("upload failed")
-            # A real CommitInfo's `pr_url` is the only place the pull request's address exists.
             return records.get("commit_info", "commit-info")
 
     env = dict(
+        IS_KAGGLE_ENVIRONMENT = False,
         os = os,
         json = json,
         sys = sys,
@@ -173,26 +172,30 @@ def saving(monkeypatch, tmp_path):
         _prewarm_base_model_hub_cache = lambda *args, **kwargs: None,
         get_model_name = lambda name: name,
         _merge_base_model_name = lambda name, load_in_4bit = True: name,
+        _gpt_oss_mxfp4_method = lambda model, method, token: None,
         _normalize_compressed_method = lambda method: None,
         _normalize_torchao_method = lambda method: None,
         _is_qwen3_5_vlm = lambda model: False,
-        # Trained MTP head hooks: no head is attached in these fixtures.
         _refuse_mtp_variant = lambda model, variant: None,
         _attached_mtp_head = lambda model: None,
         _internal_mtp_save = contextlib.nullcontext,
+        _gguf_dense_load_saveable = contextlib.nullcontext,
         _stitch_mtp_head = lambda model, directory: None,
         _mtp_head_tensor_names = lambda model: [],
-        # Separately trained lm_head: these fixtures train no vocab layers.
         _untied_trained_vocab = lambda model: None,
+        # A merged save moves an earlier adapter out of its destination (#23847).
+        _move_aside_lora_adapter = _no_adapter_to_move_aside,
+        _refuse_merged_4bit_on_quantized_base = lambda model: None,
         raise_if_merging_mistral_format_view = lambda model, save_method: None,
         raise_if_merging_inkling2 = lambda model, save_method: None,
+        raise_if_merging_nemochonk = lambda model, save_method: None,
         is_inkling2_config = lambda config: False,
+        is_lora_server = lambda save_method: save_method == "lora_server",
         lora_relative_to_original_base = lambda model: contextlib.nullcontext(),
         _unmerge_flags_on_error = lambda streamed: contextlib.nullcontext(),
         nullcontext = contextlib.nullcontext,
         ExitStack = contextlib.ExitStack,
         logger = SimpleNamespace(warning_once = lambda *args: None),
-        # save_method="lora" hands off to the adapter save; record the handover.
         unsloth_save_model = lambda *args, **kwargs: (
             records["adapter_saves"].append({"args": args, "kwargs": kwargs}),
             (kwargs.get("save_directory"), None),
@@ -202,7 +205,7 @@ def saving(monkeypatch, tmp_path):
         "_push_merged_to_hub_revision",
         "unsloth_generic_save",
         "unsloth_generic_push_to_hub_merged",
-        # Real code, not stubs: tests below assert on what these two decide.
+        # Real code, not stubs: tests assert on what these decide.
         "_normalize_safe_serialization",
         "_is_adapter_save_method",
         "_honours_safe_serialization",
@@ -210,17 +213,17 @@ def saving(monkeypatch, tmp_path):
         "_refuse_unsaveable_text_core",
         "_assert_merge_has_adapter_layers",
         "_cast_state_dict_16bit",
+        "_in_ram",
+        "_temporary_merge_parent",
         "_requests_float32",
         "_collect_garbage",
-        # Real code: a non-LFM3-Audio save leaves config.json alone and pushes nothing extra.
         "_base_config_dicts",
         "_restore_lfm3_audio_release_config",
         "_release_layout_for_merged_save",
         "_push_lfm3_audio_release_config",
-        # Real code: a private push into an existing public repo is refused before any upload.
         "_refuse_private_push_to_public_repo",
         "_left_padding_side",
-        # Real code: a non-Gemma model leaves the merged config.json alone.
+        "_never_generates",
         "_gemma_live_linear_rope",
         "_gemma_rope_the_zoo_export_drops",
         "_write_trained_gemma_rope",
@@ -232,7 +235,6 @@ def saving(monkeypatch, tmp_path):
     nodes = []
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and node.name in names:
-            # Source order already defines _normalize_safe_serialization first; only decorators go.
             node.decorator_list = []
             nodes.append(node)
         elif isinstance(node, ast.Assign) and any(
@@ -249,16 +251,23 @@ def saving(monkeypatch, tmp_path):
     code = compile(ast.fix_missing_locations(module), str(source), "exec")
     exec(code, env)
     env["_left_padding_side"] = contextlib.contextmanager(env["_left_padding_side"])
-    # Standard-library modules save.py imports at module level are the real ones there too, so they are bound
-    # as is (a helper starting to use `re` is not a new dependency to stub).
+    # save.py's module-level stdlib imports are bound as the real modules.
     for name, module in _stdlib_imports(tree).items():
         env.setdefault(name, module)
-    # A save.py helper these functions start calling would otherwise fail as a bare NameError deep in
-    # some test. Names only reached on branches the tests never take stay unstubbed on purpose.
+    # Unextracted save.py helpers would fail as bare NameError; untaken branches stay unstubbed on purpose.
     for name in _loaded_globals(code):
         if name not in env and not hasattr(builtins, name):
             env[name] = _NotExtracted(name)
     return env, records, artifacts
+
+
+def _no_adapter_to_move_aside(save_directory):
+    """Stub for _move_aside_lora_adapter (#23847), whose relative import cannot run in this namespace."""
+    config = os.path.join(os.fspath(save_directory), "adapter_config.json")
+    assert not os.path.isfile(
+        config
+    ), f"a fixture left an adapter in the merged destination: {config}"
+    return None
 
 
 class _NotExtracted:
@@ -278,7 +287,7 @@ class _NotExtracted:
         self._fail()
 
 
-# `sys.stdlib_module_names` is 3.10+; the fallback names the standard-library modules save.py imports.
+# `sys.stdlib_module_names` is 3.10+; the fallback names save.py's stdlib imports.
 _STDLIB_MODULES = getattr(
     sys,
     "stdlib_module_names",
@@ -290,7 +299,6 @@ _STDLIB_MODULES = getattr(
 
 
 def _stdlib_imports(tree):
-    """`import X` / `import X as Y` at save.py's top level whose X is a standard-library module."""
     import importlib
 
     bound = {}
@@ -308,16 +316,13 @@ def test_the_fixture_binds_save_py_stdlib_imports_but_not_third_party_ones(savin
     env, _, _ = saving
     import re
 
-    # A stdlib module save.py imports is the real module, so a helper may start using it.
     assert env["re"] is re
-    # A third-party import is never bound for free: torch stays the fixture's stub.
     assert isinstance(env["torch"], SimpleNamespace)
     assert "torch" not in _stdlib_imports(ast.parse("import torch\nimport re as regex\n"))
     assert _stdlib_imports(ast.parse("import torch\nimport re as regex\n")) == {"regex": re}
 
 
 def _loaded_globals(code):
-    """Every global name the code object, or any function nested in it, reads."""
     names = {
         i.argval for i in dis.get_instructions(code) if i.opname in ("LOAD_GLOBAL", "LOAD_NAME")
     }
@@ -729,7 +734,7 @@ def test_default_full_finetune_push_uploads_16bit_safetensors(monkeypatch):
     assert {tensor.dtype for tensor in commits[0]["model.safetensors"].values()} == {target}
     assert next(model.parameters()).dtype == torch.float32
 
-    # unsloth#5186: `dtype = float32` writes float32 tensors and config from a 16-bit model.
+    # unsloth#5186: `dtype = float32` writes float32 tensors from a 16-bit model.
     commits.clear()
     model = model.to(torch.bfloat16)
     save.unsloth_generic_push_to_hub_merged(
@@ -742,7 +747,6 @@ def test_default_full_finetune_push_uploads_16bit_safetensors(monkeypatch):
 
 
 def test_the_push_names_the_destination_and_not_the_staging_folder(saving, capsys):
-    """Name the requested repository, not the temp staging folder, which is deleted moments later."""
     env, records, _ = saving
     env["unsloth_generic_push_to_hub_merged"](FullModel(), "owner/model", token = "fixture")
     printed = capsys.readouterr().out
@@ -756,7 +760,6 @@ def test_the_push_names_the_destination_and_not_the_staging_folder(saving, capsy
         ({}, "https://huggingface.co/owner/model"),
         ({"revision": "my-branch"}, "https://huggingface.co/owner/model/tree/my-branch"),
         ({"revision": "refs/pr/3"}, "https://huggingface.co/owner/model/discussions/3"),
-        # A fresh pull request: the repository page can hold no model files at all.
         ({"create_pr": True}, "https://huggingface.co/owner/model/discussions"),
         (
             {"create_pr": True, "revision": "my-branch"},
@@ -765,7 +768,6 @@ def test_the_push_names_the_destination_and_not_the_staging_folder(saving, capsy
     ],
 )
 def test_the_printed_destination_is_where_the_files_landed(saving, capsys, kwargs, expected):
-    """A branch or pull-request upload does not appear on the repository page."""
     env, records, _ = saving
     env["unsloth_generic_push_to_hub_merged"](FullModel(), "owner/model", token = "fixture", **kwargs)
     printed = capsys.readouterr().out
@@ -773,7 +775,6 @@ def test_the_printed_destination_is_where_the_files_landed(saving, capsys, kwarg
 
 
 def test_the_pull_requests_own_url_is_preferred_when_the_hub_returns_one(saving, capsys):
-    """`CommitInfo.pr_url` names the exact pull request; nothing local can reconstruct it."""
     env, records, _ = saving
     records["commit_info"] = SimpleNamespace(
         pr_url = "https://huggingface.co/owner/model/discussions/7"
@@ -792,8 +793,6 @@ def test_a_pickle_request_this_transformers_cannot_honour_is_reported(saving):
     env["logger"] = SimpleNamespace(warning_once = lambda message, *a, **kw: said.append(message))
 
     class NoSafeSerialization(FullModel):
-        """transformers 5's shape: named parameters, but nothing that honours the request."""
-
         def save_pretrained(
             self,
             directory,
@@ -813,8 +812,7 @@ def test_a_pickle_request_this_transformers_cannot_honour_is_reported(saving):
             super().save_pretrained(directory)
 
     class Patched(FullModel):
-        """`patch_saving_functions` wraps the real method in a passthrough that tells us nothing,
-        and keeps the original, which is what has to be probed."""
+        """`patch_saving_functions` hides the real method, so the kept original must be probed."""
 
         def save_pretrained(self, *args, **kwargs):
             FullModel.save_pretrained(self, args[0])
@@ -824,7 +822,7 @@ def test_a_pickle_request_this_transformers_cannot_honour_is_reported(saving):
     honours = env["_honours_safe_serialization"]
     assert honours(NoSafeSerialization().save_pretrained) is False
     assert honours(HonoursIt().save_pretrained) is True
-    # Cannot tell, so it must not warn: a wrong warning is worse than none.
+    # Cannot tell, so it must not warn.
     assert honours(Patched().save_pretrained) is True
 
     def push(model, **kwargs):
@@ -839,7 +837,6 @@ def test_a_pickle_request_this_transformers_cannot_honour_is_reported(saving):
 
 
 def test_merged_dtype_reaches_the_streaming_merger(saving):
-    """unsloth#5186: `dtype` reaches the zoo merge as `output_dtype`; the default stays None."""
     env, records, _ = saving
     env["unsloth_generic_push_to_hub_merged"](PeftModel(), "owner/model", token = "fixture")
     assert records["merges"][-1]["output_dtype"] is None
@@ -852,7 +849,6 @@ def test_merged_dtype_reaches_the_streaming_merger(saving):
 
 
 def test_merged_dtype_refuses_an_older_zoo(saving):
-    """An older unsloth_zoo ignores `output_dtype` and writes the base dtype, so refuse."""
     env, records, _ = saving
     prewarmed = []
     env["_prewarm_base_model_hub_cache"] = lambda *args, **kwargs: prewarmed.append(args)
@@ -860,12 +856,10 @@ def test_merged_dtype_refuses_an_older_zoo(saving):
         env["unsloth_generic_push_to_hub_merged"](
             PeftModel(), "owner/model", token = "fixture", dtype = "float32"
         )
-    # Refused before the base model is downloaded into the Hub cache.
     assert records["merges"] == [] and prewarmed == []
 
 
 def test_adapter_push_against_a_local_reap_base_uploads_nothing(saving, tmp_path):
-    # reap_prune(..., save_directory) then LoRA: the adapter's base is a folder only this machine has.
     env, records, _ = saving
     model = PeftModel()
     model._unsloth_reap_report = {"model.layers.0.mlp": [0, 2]}
@@ -876,7 +870,6 @@ def test_adapter_push_against_a_local_reap_base_uploads_nothing(saving, tmp_path
 
 
 def test_adapter_push_against_a_moved_local_reap_base_uploads_nothing(saving, tmp_path):
-    # The pruned base folder was moved or deleted after LoRA setup: the adapter still names it.
     env, records, _ = saving
     model = PeftModel()
     model._unsloth_reap_report = {"model.layers.0.mlp": [0, 2]}
@@ -887,8 +880,7 @@ def test_adapter_push_against_a_moved_local_reap_base_uploads_nothing(saving, tm
 
 
 def test_adapter_push_after_reloading_a_local_reap_checkpoint_uploads_nothing(saving, tmp_path):
-    # reap_prune(..., save_directory) then a fresh process loads that folder: no in-process marker,
-    # but the provenance file reap_prune wrote there marks the adapter's base as a local REAP model.
+    # A fresh process has no REAP marker; reap_prune's provenance file identifies the base.
     env, records, _ = saving
     (tmp_path / "unsloth_reap.json").write_text('{"kept_experts": {}}')
     model = PeftModel()
@@ -914,7 +906,7 @@ def test_adapter_push_on_an_ordinary_local_base_is_not_refused(saving, tmp_path)
 
 @pytest.mark.parametrize("kind", ["compressed", "torchao"])
 def test_in_memory_reap_is_refused_before_quantized_export_dispatch(saving, kind):
-    # Those export helpers install their runtime and create the Hub repo before any nested save runs.
+    # Export helpers create the Hub repo before any nested save runs.
     env, records, _ = saving
     called = []
     if kind == "compressed":

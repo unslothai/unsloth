@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""A failed git ls-remote is lost in a pipe under bash -e, so ref=main gets published unfrozen."""
+"""A failed git ls-remote is lost in a pipe under bash -e, publishing an unfrozen ref=main."""
 
 from __future__ import annotations
 
@@ -108,8 +108,7 @@ def test_an_unreachable_remote_never_emits_a_mutable_ref(steps: dict, step_id: s
     assert res.returncode != 0
 
 
-# Llama tag step: `bash -e` without pipefail takes sed's status, and `tag=latest`
-# is re-resolved by every consumer, so it is not a pin.
+# `bash -e` lacks pipefail, and `tag=latest` is re-resolved by consumers, so it is no pin.
 
 
 @pytest.fixture(scope = "module")
@@ -351,8 +350,7 @@ def test_a_present_zoo_tag_is_mirrored(steps: dict, tmp_path: Path):
     assert emitted.strip() == f"ref={ZOO_TAG_SHA}", emitted
 
 
-# v0.1.911-beta and v0.1.912-beta were annotated: the steps froze the tag object's
-# sha, uv refused it ("does not match precise commit"), and neither image shipped.
+# uv refuses an annotated tag object's sha as a commit, which stopped images shipping.
 
 RELEASE_TAG = "v0.1.911-beta"
 RELEASE_COMMIT = "4" * 40
@@ -443,8 +441,7 @@ def _raw_index(children = ARCH_DIGESTS) -> str:
     return '{\\"manifests\\":[' + inner + "]}"
 
 
-# With provenance/SBOM each arch pushes an OCI index whose children get flattened
-# into the published index, so the per-arch digest never appears there.
+# With provenance/SBOM the merged index lists each arch index's children, not its digest.
 PER_ARCH_CHILDREN = {
     ARCH_DIGESTS[0]: ("a1" * 32, "a2" * 32),
     ARCH_DIGESTS[1]: ("c1" * 32, "c2" * 32),
@@ -453,8 +450,6 @@ FLATTENED = tuple(h for pair in PER_ARCH_CHILDREN.values() for h in pair)
 
 
 def _raw_case(merged_children) -> str:
-    """A `case` over the ref for `inspect --raw`: per-arch index digests answer with
-    their own children, anything else is the merged index."""
     arms = "".join(
         f'    *@sha256:{h}) printf "{_raw_index(kids)}" ;;\n'
         for h, kids in PER_ARCH_CHILDREN.items()
@@ -529,7 +524,6 @@ def test_the_digest_export_still_works_without_a_handle_tag(
 
 @pytest.mark.skipif(shutil.which("jq") is None, reason = "needs jq")
 def test_the_digest_export_refuses_another_runs_manifest(manifest_digest_step: str, tmp_path: Path):
-    """Even under this run's own name, a manifest without the per-arch digests this run pushed must fail rather than hand build-studio another run's base."""
     bin_dir = tmp_path / "bin"
     _docker_stub(
         bin_dir,
@@ -554,8 +548,6 @@ def test_the_digest_export_refuses_another_runs_manifest(manifest_digest_step: s
 def test_the_digest_export_accepts_the_flattened_per_arch_indexes(
     manifest_digest_step: str, tmp_path: Path
 ):
-    """The merged index carries the children of each per-arch index, not the index digests the
-    artifact files are named after; rejecting that shape skipped the Studio build."""
     bin_dir = tmp_path / "bin"
     _docker_stub(
         bin_dir,

@@ -164,3 +164,51 @@ def test_triton_stub_never_reaches_other_importers():
         out.stdout[-2000:],
         out.stderr[-4000:],
     )
+
+
+_LAUNCH = textwrap.dedent("""
+    import torch
+    import unsloth  # noqa: F401
+    from unsloth_zoo.stubs import triton_stub
+    from unsloth.kernels.rms_layernorm import _fast_rms_layernorm_untraced, fast_rms_layernorm
+
+    # The wrapped jit lives only while `import unsloth` runs.
+    assert triton_stub.jit(len) is len
+    norm = torch.nn.RMSNorm(16, eps = 1e-6)
+    X = torch.randn(2, 3, 16)
+    # A tensor on the CPU needs no Triton.
+    assert torch.allclose(fast_rms_layernorm(norm, X), norm(X), atol = 1e-5)
+    try:
+        _fast_rms_layernorm_untraced(X, norm.weight, norm.eps, False)
+    except RuntimeError as error:
+        message = str(error)
+        assert "triton-windows" in message and "_rms_layernorm_forward" in message, message
+    else:
+        raise AssertionError("a Triton kernel launched without Triton")
+    print("NO_TRITON_LAUNCH_OK")
+""")
+
+
+def test_kernel_launch_without_triton_names_the_package_to_install():
+    try:
+        import unsloth_zoo.stubs.triton_stub  # noqa: F401
+    except ImportError:
+        pytest.skip("unsloth_zoo has no triton stub")
+    import unsloth_zoo
+
+    if getattr(unsloth_zoo, "DEVICE_TYPE", None) == "mlx":
+        pytest.skip("Apple Silicon / MLX stubs Triton for every importer by design")
+    # Before: "'function' object is not subscriptable" on the first forward (AMD Windows without triton-windows).
+    env = dict(os.environ, CUDA_VISIBLE_DEVICES = "", UNSLOTH_ALLOW_CPU = "1")
+    env.pop("UNSLOTH_ZOO_DISABLE_GPU_INIT", None)
+    out = subprocess.run(
+        [sys.executable, "-c", _NO_TRITON + _LAUNCH],
+        env = env,
+        capture_output = True,
+        text = True,
+        timeout = 900,
+    )
+    assert out.returncode == 0 and "NO_TRITON_LAUNCH_OK" in out.stdout, (
+        out.stdout[-2000:],
+        out.stderr[-4000:],
+    )

@@ -13,11 +13,17 @@ import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toastError } from "@/shared/toast";
 import { TrashIcon } from "@/lib/hugeicons-derived";
+import { normalizeTypedNumber } from "@/lib/typed-number";
 import {
   PlusSignIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useEffect, useMemo, useRef, useState } from "react";
+import {
+  argumentsAreBlank,
+  decodeMcpStdioCommand,
+  looksLikeCommandLine,
+} from "@/features/chat";
 import { listMcpTools } from "../../api";
 import { ChipInput } from "@/components/chip-input";
 import { CollapsibleSectionTriggerButton } from "../shared/collapsible-section-trigger";
@@ -71,6 +77,7 @@ function McpServerCard({
   open,
   onOpenChange,
   onUpdateProviderAt,
+  onSplitProviderCommand,
   onRemoveProvider,
   onAddProviderArg,
   onUpdateProviderArg,
@@ -89,6 +96,7 @@ function McpServerCard({
     index: number,
     patch: Partial<LlmMcpProviderConfig>,
   ) => void;
+  onSplitProviderCommand: (provider: LlmMcpProviderConfig) => void;
   onRemoveProvider: (index: number) => void;
   onAddProviderArg: (index: number) => void;
   onUpdateProviderArg: (index: number, argIndex: number, value: string) => void;
@@ -212,6 +220,23 @@ function McpServerCard({
                     onUpdateProviderAt(index, { command: event.target.value })
                   }
                 />
+                {looksLikeCommandLine(provider.command ?? "") &&
+                  argumentsAreBlank(provider.args) && (
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-xs text-muted-foreground">
+                        Pasted a full command line?
+                      </span>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        className="shrink-0"
+                        onClick={() => onSplitProviderCommand(provider)}
+                      >
+                        Split into arguments
+                      </Button>
+                    </div>
+                  )}
               </div>
 
               <div className="space-y-2">
@@ -375,6 +400,10 @@ export function ToolProfileDialog({
   const [duplicateTools, setDuplicateTools] = useState<Record<string, string[]>>({});
   const [openProviders, setOpenProviders] = useState<Record<string, boolean>>({});
   const previousProviderSignatureRef = useRef<string | null>(null);
+  const providersRef = useRef(providers);
+  useEffect(() => {
+    providersRef.current = providers;
+  }, [providers]);
 
   const providerSignature = useMemo(
     () =>
@@ -486,6 +515,33 @@ export function ToolProfileDialog({
     ]);
   }
 
+  async function splitProviderCommand(
+    target: LlmMcpProviderConfig,
+  ): Promise<void> {
+    const command = target.command ?? "";
+    try {
+      const decoded = await decodeMcpStdioCommand(command);
+      updateProviders(
+        providersRef.current.map((provider) =>
+          provider.id === target.id &&
+          provider.command === command &&
+          argumentsAreBlank(provider.args)
+            ? {
+                ...provider,
+                command: decoded.command,
+                args: decoded.arguments ?? [],
+              }
+            : provider,
+        ),
+      );
+    } catch (error) {
+      toastError(
+        "Couldn't split the command",
+        error instanceof Error ? error.message : "Check quoting and try again.",
+      );
+    }
+  }
+
   function addProviderArg(providerIndex: number): void {
     mutateProviderAt(providerIndex, (provider) => ({
       args: [...(provider.args ?? []), ""],
@@ -551,7 +607,7 @@ export function ToolProfileDialog({
 
     setLoadingTools(true);
     try {
-      const timeoutRaw = config.timeout_sec?.trim();
+      const timeoutRaw = normalizeTypedNumber(config.timeout_sec ?? "");
       const timeoutSec =
         timeoutRaw && Number.isFinite(Number(timeoutRaw))
           ? Number(timeoutRaw)
@@ -838,6 +894,9 @@ export function ToolProfileDialog({
                   }))
                 }
                 onUpdateProviderAt={updateProviderAt}
+                onSplitProviderCommand={(target) => {
+                  void splitProviderCommand(target);
+                }}
                 onRemoveProvider={removeProvider}
                 onAddProviderArg={addProviderArg}
                 onUpdateProviderArg={updateProviderArg}

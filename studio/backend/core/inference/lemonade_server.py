@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Private Lemonade serving FastFlowLM on AMD NPU over authenticated loopback; no torch or
-transformers imports; FLM_MODEL_PATH stops other FLM installs deleting models"""
+"""Must not import torch or transformers."""
 
 from __future__ import annotations
 
@@ -48,27 +47,28 @@ _CONFIG_OVERRIDES: dict[str, Any] = {
     "auto_check_model_updates": False,
     "auto_update_models": False,
     "log_file": "disabled",
-    # backend_output() raises it over /internal/set, which persists; a crash must not leave debug.
+    # backend_output() persists debug through /internal/set; a crash must not leave it on.
     "log_level": "info",
     "host": "127.0.0.1",
     "max_loaded_models": 1,
 }
 
 
-# The freed port can be taken before lemond binds it; only a collision exit is retried.
+# The freed port can be taken before lemond binds it.
 _START_ATTEMPTS = 3
+_READY_POLL_S = 0.05
+# Windows retries a refused loopback connect every 0.5 s: asking again finds a new listener sooner.
+_CONNECT_WAIT_S = 0.05
 _PORT_TAKEN = re.compile(
     r"address already in use|eaddrinuse|only one usage of each socket address|errno 98\b|errno 48\b"
-    # A localized Windows message still carries the code; never a bare 10048, which can be a port.
-    r"|(?:winerror|errno|error)\s*:?\s*10048\b",
+    # Never a bare 10048, which can be a port. 10013: the holder has the wildcard address on Windows.
+    r"|(?:winerror|errno|error)\s*:?\s*100(?:48|13)\b",
     re.IGNORECASE,
 )
 
 
-# lemond's "<date> <time> [Info] (Router) <message>"; backend output is tagged Process. Anchored:
-# chat content can carry the same text further in.
+# Anchored: chat content can carry the same text further in.
 _LEMOND_LINE = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+ \[(\w+)\] \(([^)]*)\) ")
-# lemond's own line once /internal/set has taken effect.
 _BACK_AT_INFO = re.compile(r"Logging configuration updated \(level=info\b")
 _ANSI_COLOR = re.compile(r"\x1b\[[0-9;]*m")
 
@@ -78,7 +78,7 @@ class LemonadeUnavailable(RuntimeError):
 
 
 def _kill_with_the_parent() -> None:
-    """Use SIGKILL, not SIGTERM: under SIGTERM a loaded NPU model kept the device held for seconds."""
+    """prctl 1 is PR_SET_PDEATHSIG; SIGTERM left the NPU device held for seconds."""
     import ctypes
     import signal
 
@@ -114,7 +114,7 @@ class LemonadeServer:
         self.cache_dir = Path(cache_dir)
         self.config_dir = Path(config_dir)
         self.flm_model_dir = Path(flm_model_dir)
-        # FastFlowLM's model_list.json with Studio's converted model added; None keeps FastFlowLM's.
+        # None keeps FastFlowLM's own model_list.json.
         self.flm_config_path = Path(flm_config_path) if flm_config_path else None
         self.flm_binary = flm_binary
         self.port: Optional[int] = None
@@ -128,7 +128,6 @@ class LemonadeServer:
         self._windows: weakref.WeakSet[OutputWindow] = weakref.WeakSet()
         self._load_window: Optional[OutputWindow] = None
         self._record_kept = True
-        # Set once a load is over, until lemond is seen back at info.
         self._filter_until: Optional[float] = None
         self._drain_thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
@@ -155,9 +154,7 @@ class LemonadeServer:
             return self._lines_seen
 
     def open_window(self) -> "OutputWindow":
-        """A mark for one request. lemond's lines carry no request id, so a window that overlaps
-        another request's is ``shared`` and its output can't be pinned on either. Released when
-        the caller drops it."""
+        """lemond's lines carry no request id, so overlapping windows are shared and pinned on neither."""
         with self._tail_lock:
             window = OutputWindow(self, self._lines_seen)
             others = list(self._windows)
@@ -169,7 +166,6 @@ class LemonadeServer:
 
     @contextmanager
     def _other_operation(self):
-        """Keep overlapping loads and chats from claiming this operation's console output."""
         window = self.open_window()
         try:
             yield
@@ -183,8 +179,7 @@ class LemonadeServer:
         lines: int = 40,
         settle: float = 0.5,
     ) -> list[str]:
-        """What lemond printed after ``mark``, at most ``lines``. It logs a failure just before
-        answering, so this waits up to ``settle`` seconds for the drain to go quiet."""
+        """lemond logs a failure just before answering, so wait up to settle seconds for the drain."""
         now = time.monotonic()
         deadline = now + settle
         quiet_for = min(0.2, settle)
@@ -195,7 +190,6 @@ class LemonadeServer:
             if self._lines_seen != seen:
                 seen = self._lines_seen
                 changed = time.monotonic()
-            # Nothing yet means the drain may still be behind: keep waiting to the deadline.
             elif seen > mark and time.monotonic() - changed >= quiet_for:
                 break
         # One snapshot: a line drained between the two reads would shift the window.
@@ -206,10 +200,7 @@ class LemonadeServer:
 
     @contextmanager
     def backend_output(self, window: OutputWindow):
-        """Keep the backend's own output (FastFlowLM's reason for a failed load) while this is open.
-        lemond only relays it for a backend started at debug, where lemond also logs chat content,
-        and flm prints part of every prompt, so both stay off outside a load, and a load that
-        overlaps a chat (``window`` is shared) goes without."""
+        """Debug keeps a failed load's cause but also logs chat content and prompts, so it is on only for a load."""
         if window.shared:
             yield
             return
@@ -220,9 +211,9 @@ class LemonadeServer:
         try:
             yield
         finally:
-            # A dead lemond prints no chat; its pipe may still hold flm's reason, so keep capturing.
+            # A dead lemond's pipe may still hold flm's reason, so keep capturing.
             if self.is_alive():
-                # No deadline until the request is back: it can outlast one, with lemond at debug.
+                # No deadline until the request is back: lemond may still be at debug.
                 self._filter_until = float("inf")
                 self._load_window = None
                 if self._set_log_level("info") or not self.is_alive():
@@ -242,7 +233,7 @@ class LemonadeServer:
         until = self._filter_until
         if window is None and until is None:
             return own
-        # Chat joined or debug may linger: lemond's own info+ lines only (debug runs onto untagged lines).
+        # Debug output runs onto untagged lines, so keep only lemond's own info+ lines.
         back = bool(match) and own and _BACK_AT_INFO.search(line)
         if until is not None and (back or time.monotonic() > until):
             self._filter_until = None
@@ -291,7 +282,6 @@ class LemonadeServer:
         tmp.replace(path)
 
     def start(self, timeout: float = 60.0) -> None:
-        """Start lemond and wait for authenticated /v1/health to confirm readiness and ownership."""
         with self._lock:
             if self.is_alive():
                 return
@@ -329,14 +319,13 @@ class LemonadeServer:
                 raise error
 
     def _start_once(self, timeout: float) -> bool:
-        """Spawn lemond on a fresh port and wait for it; False (with the child gone) if it never got ready."""
         port = self._find_free_port()
         api_key = secrets.token_urlsafe(32)
         env = child_env_without_native_path_secret()
         try:
             from utils.hf_cache_settings import get_hf_cache_paths
 
-            # lemond pulls ONNX models into HF_HUB_CACHE: follow a Models folder changed since startup.
+            # HF_HUB_CACHE may have changed since startup.
             env = get_hf_cache_paths().child_env(env)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Could not read the Hugging Face cache setting for lemond: %s", exc)
@@ -349,7 +338,6 @@ class LemonadeServer:
             env["LEMONADE_FLM_NPU_BIN"] = str(self.flm_binary)
         if self.flm_config_path is not None:
             env["FLM_CONFIG_PATH"] = str(self.flm_config_path)
-        # flm_host.py stands in for lemond where it would be refused; it runs on Studio's Python.
         launcher = (
             [sys.executable, str(self.binary)]
             if self.binary.suffix == ".py"
@@ -406,9 +394,8 @@ class LemonadeServer:
         )
         self._drain_thread.start()
         if not self._wait_ready(timeout):
-            # Before the kill, which would replace a real exit status with its own signal.
+            # The kill would replace a real exit status with its own signal.
             self.last_returncode = proc.poll()
-            # After the kill, which joins the drain thread, so the tail has the last lines.
             self._kill_locked()
             return False
         return True
@@ -441,8 +428,6 @@ class LemonadeServer:
         return handle
 
     def note(self, message: str) -> None:
-        """A line of Unsloth Studio's own in the Lemonade log, in lemond's format, so the file reads
-        on its own: what was asked of Lemonade and how it ended."""
         stamp = time.strftime("%Y-%m-%d %H:%M:%S")
         self._write_log(f"{stamp} [Info] (Unsloth Studio) {message}")
 
@@ -485,16 +470,28 @@ class LemonadeServer:
         if log_file is None:
             return
         with self._log_lock:
-            # A restart may already have opened the next file; only close this one.
+            # A restart may already have opened the next file.
             if self._log_file is log_file:
                 self._log_file = None
             log_file.close()
 
     def _wait_ready(self, timeout: float) -> bool:
+        from core.inference.llama_cpp import LlamaCppBackend
+        from core.inference.managed_engine import _port_accepts
+
         deadline = time.monotonic() + timeout
+        owned = False
         while time.monotonic() < deadline:
             if not self.is_alive() or self._stop_requested.is_set():
                 return False
+            # The port was free until lemond bound it: send the key only to our own listener.
+            owned = owned or (
+                _port_accepts(self.base_url, timeout = _CONNECT_WAIT_S)
+                and LlamaCppBackend._health_listener_is_ours(self._process, self.port)
+            )
+            if not owned:
+                time.sleep(_READY_POLL_S)
+                continue
             try:
                 response = self._client.get(
                     f"{self.base_url}/v1/health", headers = self.headers(), timeout = 2.0
@@ -503,7 +500,7 @@ class LemonadeServer:
                     return True
             except (*_TRANSPORT_ERRORS, httpx.TimeoutException):
                 pass
-            time.sleep(0.25)
+            time.sleep(_READY_POLL_S)
         return False
 
     def request(
@@ -517,7 +514,7 @@ class LemonadeServer:
         if not self.is_alive():
             raise LemonadeUnavailable("The NPU runtime is not running.")
         try:
-            # The load owns its window; of the reads only a catalog listing makes lemond print.
+            # The load has its own window; among reads, only a catalog listing makes lemond print.
             other = path != "/v1/load" and (
                 method == "POST" or path.partition("?")[0] == "/v1/models"
             )
@@ -546,7 +543,6 @@ class LemonadeServer:
         json_body: dict,
         timeout: float = 3600.0,
     ):
-        """``httpx.Client.stream`` against lemond, for server-sent progress."""
         if not self.is_alive():
             raise LemonadeUnavailable("The NPU runtime is not running.")
         with (
@@ -562,7 +558,6 @@ class LemonadeServer:
             yield response
 
     def stop(self) -> None:
-        """Unload, then stop lemond and every process under it. Idempotent."""
         self._stop_requested.set()
         with self._lock:
             if self.is_alive():

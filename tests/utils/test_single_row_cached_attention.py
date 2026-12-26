@@ -1,18 +1,5 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import ast
 import builtins
@@ -45,8 +32,6 @@ class _IdentityRope:
 
 
 def _decode_graphs_module(source):
-    """The real decode buffer helpers, by file path: importing unsloth needs an accelerator. Its
-    top level is torch and the standard library only. Graph replay is CUDA-only, so it is off."""
     spec = importlib.util.spec_from_file_location(
         "_unsloth_decode_graphs_cpu", source.with_name("_decode_graphs.py")
     )
@@ -80,21 +65,20 @@ def decoder(request):
         "torch_nn_functional_softmax": F.softmax,
         "scaled_dot_product_attention": F.scaled_dot_product_attention,
         "SDPA_HAS_GQA": True,
-        # The fused decode kernels are CUDA-only; on CPU they decline and the unfused path runs.
+        # CUDA-only kernels decline, so the unfused path runs.
         "decode_rope_inplace": lambda *args, **kwargs: False,
         "decode_qk_norm_rope": lambda *args, **kwargs: None,
-        # The cache and scratch buffers come from the real helpers; only the captured path is out.
         "_decode_graphs": _decode_graphs_module(source),
         "_decode_attention_core": _captured_attention_only,
         "_decode_attention_span": _captured_attention_only,
-        # Batched grouped-decode gate: the real helpers below, no measured rule off CUDA (SDPA).
+        # Batched grouped-decode gate: no measured rule off CUDA (SDPA).
         "re": re,
         "GROUPED_DECODE": "auto",
         "GROUPED_DECODE_CALLS": [0],
         "_GROUPED_DECODE_MIN_TOKENS": {},
         "_grouped_decode_rules": {},
     }
-    # The decode paths share llama.py's grouped KV helpers (qwen3 imports them from there).
+    # qwen3 imports the grouped KV helpers from llama.py.
     llama_source = source.with_name("llama.py")
     helpers = [
         node
@@ -136,7 +120,7 @@ def decoder(request):
 @pytest.mark.parametrize("groups", [1, 2])
 @pytest.mark.parametrize("batch_size", [1, 2])
 @pytest.mark.parametrize("sliding_window", [None, 2])
-# "1": batch 2 also reads the KV heads in place (the grouped route), not SDPA.
+# "1": batch 2 also takes the grouped route, reading KV heads in place.
 @pytest.mark.parametrize("grouped", ["auto", "1"])
 def test_single_row_cached_attention_masks(
     decoder, mask_kind, groups, batch_size, sliding_window, grouped, monkeypatch

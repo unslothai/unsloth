@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Integrated GPUs skip pinned host memory (VRAM is RAM); unclassifiable devices count as discrete"""
+"""Integrated GPUs skip pinned host memory (VRAM is host RAM); unclassifiable devices count as discrete."""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ def _classify(torch: Any, index: int) -> Optional[bool]:
 
 
 def device_integrated_status(device: Any = None) -> Optional[bool]:
-    """True integrated, False discrete, None unknown (no GPU, a non-CUDA device, an unreadable property). Never raises."""
+    """None means unknown; never raises."""
     try:
         import torch
 
@@ -58,12 +58,10 @@ def device_integrated_status(device: Any = None) -> Optional[bool]:
 
 
 def device_is_integrated(device: Any = None) -> bool:
-    """Never raises: no GPU, a non-CUDA device or an unreadable property answers False (discrete)."""
     return device_integrated_status(device) is True
 
 
 def xpu_is_integrated() -> bool:
-    """Whether the current XPU is a Core Ultra Arc iGPU, by PCI id. Never raises."""
     try:
         import torch
 
@@ -79,7 +77,6 @@ def xpu_is_integrated() -> bool:
 
 
 def cuda_is_integrated(device: Any = None) -> bool:
-    """Integrated NVIDIA GPU (DGX Spark, Jetson); False on ROCm (APUs classified apart) and on any error."""
     try:
         import torch
 
@@ -93,7 +90,6 @@ def cuda_is_integrated(device: Any = None) -> bool:
 
 
 def rocm_is_integrated(device: Any = None) -> bool:
-    """ROCm integrated GPU (Strix Halo / gfx1151 and other APUs: VRAM is host RAM); False on CUDA and on any error."""
     try:
         import torch
 
@@ -118,8 +114,44 @@ def reset_cache() -> None:
 _get_last_error: Any = None
 
 
+def _loaded_windows_modules(prefix: str) -> list:
+    try:
+        import ctypes
+        import ctypes.wintypes as wt
+        import os
+
+        k32 = ctypes.WinDLL("kernel32")
+        psapi = ctypes.WinDLL("psapi")
+        k32.GetCurrentProcess.restype = wt.HANDLE
+        psapi.EnumProcessModules.argtypes = [
+            wt.HANDLE,
+            ctypes.POINTER(wt.HMODULE),
+            wt.DWORD,
+            ctypes.POINTER(wt.DWORD),
+        ]
+        psapi.EnumProcessModules.restype = wt.BOOL
+        k32.GetModuleFileNameW.argtypes = [wt.HMODULE, wt.LPWSTR, wt.DWORD]
+        k32.GetModuleFileNameW.restype = wt.DWORD
+        mods = (wt.HMODULE * 4096)()
+        needed = wt.DWORD()
+        if not psapi.EnumProcessModules(
+            k32.GetCurrentProcess(), mods, ctypes.sizeof(mods), ctypes.byref(needed)
+        ):
+            return []
+        found = []
+        for i in range(min(len(mods), needed.value // ctypes.sizeof(wt.HMODULE))):
+            buf = ctypes.create_unicode_buffer(1024)
+            if not k32.GetModuleFileNameW(mods[i], buf, 1024):
+                continue
+            name = os.path.basename(buf.value).lower()
+            if name.startswith(prefix) and name.endswith(".dll") and buf.value not in found:
+                found.append(buf.value)
+        return found
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def _resolve_get_last_error() -> Any:
-    """``cudaGetLastError`` (``hipGetLastError`` on ROCm) of the runtime torch already loaded."""
     import ctypes
     import sys
 
@@ -131,11 +163,13 @@ def _resolve_get_last_error() -> Any:
         import glob
         import os
 
-        # torch's wheels ship the runtime DLL next to torch's own; loading it again returns the mapped module
+        # The mapped runtime goes first: ROCm SDK and split CUDA wheels keep it outside torch\lib.
+        prefix = "amdhip64" if hip else "cudart64_"
         pattern = "amdhip64*.dll" if hip else "cudart64_*.dll"
-        for path in sorted(
+        paths = _loaded_windows_modules(prefix) + sorted(
             glob.glob(os.path.join(os.path.dirname(torch.__file__), "lib", pattern))
-        ):
+        )
+        for path in paths:
             fn = getattr(ctypes.CDLL(path), sym, None)
             if fn is not None:
                 return fn
@@ -162,13 +196,11 @@ def _resolve_get_last_error() -> Any:
         fn = getattr(ctypes.CDLL(path), sym, None)
         if fn is not None:
             return fn
-    # no /proc (or a static runtime): torch usually loads the runtime globally
     return getattr(ctypes.CDLL(None), sym, None)
 
 
 def consume_cuda_error() -> None:
-    """Clear this thread's pending CUDA / HIP runtime error after a handled failure (a refused
-    ``cudaHostRegister``): left pending, the thread's next kernel launch raises it. Never raises."""
+    """Clears this thread's pending CUDA/HIP error, which its next kernel launch would raise; never raises."""
     global _get_last_error
     try:
         if _get_last_error is None:

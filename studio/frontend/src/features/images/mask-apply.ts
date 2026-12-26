@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Draw a "Mask from text" result into a painter's native-resolution white-on-black layer and rebuild its overlay, so
-// the mask stays editable with the same brush. Shared by the inpaint MaskCanvas and LocalizedEditCanvas.
-
 import { MASK_OVERLAY_RGBA, tintMaskPixels } from "./lib/mask-from-text.ts";
 
 function loadMaskImage(src: string): Promise<HTMLImageElement> {
@@ -15,10 +12,7 @@ function loadMaskImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
-/** Replace (or, with ``additive``, union) ``layer`` with the mask at ``dataUrl``, scaled to the layer's size, then
- *  repaint ``display`` from the layer in the ``overlay`` colour. Resolves to the layer as a PNG data URL, or null if
- *  either canvas has no 2D context or ``isCurrent`` says the request went stale (Clear, a new source or a newer mask)
- *  while the image decoded: the canvases are reused, so a stale result never touches them. */
+/** Returns null, canvases untouched, if stale or without a 2D context. */
 export async function applyMaskToLayer({
   layer,
   display,
@@ -47,7 +41,6 @@ export async function applyMaskToLayer({
     lctx.fillStyle = "#000";
     lctx.fillRect(0, 0, w, h);
   }
-  // White on black either way: "lighten" keeps whatever is already white, so additive is a union.
   lctx.globalCompositeOperation = "lighten";
   lctx.imageSmoothingEnabled = true;
   lctx.drawImage(img, 0, 0, w, h);

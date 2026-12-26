@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Flags sync once per optimizer step, never per module. Under reentrant checkpointing, backward
-covers only the non-checkpointed parts; compiled regions report at their boundary.
-"""
+"""Under reentrant checkpointing, backward checks cover only the non-checkpointed parts."""
 
 import os
 
@@ -46,6 +44,8 @@ def _first_tensor(output):
 
 
 def _nonfinite_flag(tensor):
+    if callable(getattr(tensor, "to_local", None)):
+        tensor = tensor.to_local()  # DTensor: this rank's shard, no collective
     if not tensor.is_floating_point() or tensor.numel() == 0:
         return None
     with torch.no_grad():
@@ -104,7 +104,13 @@ class NonFiniteTracker:
             if flag is None:
                 return
             self.forward_events.append((name, is_leaf, flag))
-            if self.check_backward and not is_leaf and tensor.requires_grad:
+            # A grad hook registered while traced breaks fullgraph before torch 2.11 and HF models' compiles after.
+            if (
+                self.check_backward
+                and not is_leaf
+                and tensor.requires_grad
+                and not torch.compiler.is_compiling()
+            ):
                 events = self.backward_events
 
                 def grad_hook(grad):
@@ -161,8 +167,11 @@ class NonFiniteTracker:
         self.report = report
         leaf = f" (first leaf: {report['leaf']})" if report["leaf"] else ""
         what = "output" if report["phase"] == "forward" else "output gradient"
+        rank = ""
+        if torch.distributed.is_available() and torch.distributed.is_initialized():
+            rank = f" (rank {torch.distributed.get_rank()})"
         message = (
-            f"Unsloth: step {step}: first non-finite {what} (NaN/Inf) came from "
+            f"Unsloth: step {step}{rank}: first non-finite {what} (NaN/Inf) came from "
             f"`{report['module']}`{leaf}. Set {_ENV}=0 to turn this check off."
         )
         if self.mode == "raise":

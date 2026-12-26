@@ -33,9 +33,8 @@ function fakeServer(respond: (call: Call) => number) {
   return { calls, authFetch, flush };
 }
 
-test("a run saved many times sends one write in flight and then only the newest", async () => {
-  const server = fakeServer(() => 204);
-  const { saveRecipeExecution } = loadWithStubs<{
+function loadSave(authFetch: unknown) {
+  return loadWithStubs<{
     saveRecipeExecution: (record: Record<string, unknown>) => Promise<void>;
   }>(
     new URL(
@@ -43,12 +42,18 @@ test("a run saved many times sends one write in flight and then only the newest"
       import.meta.url,
     ),
     {
-      "@/features/auth": {
-        authFetch: server.authFetch,
-        getAuthSessionEpoch: () => 1,
+      "@/features/auth": { authFetch, getAuthSessionEpoch: () => 1 },
+      "../executions/execution-helpers": {
+        isExecutionInProgress: (status: string) =>
+          ["pending", "running", "active", "cancelling"].includes(status),
       },
     },
-  );
+  ).saveRecipeExecution;
+}
+
+test("a run saved many times sends one write in flight and then only the newest", async () => {
+  const server = fakeServer(() => 204);
+  const saveRecipeExecution = loadSave(server.authFetch);
 
   const save = (done: number) =>
     saveRecipeExecution({ id: "e1", recipeId: "r1", done });
@@ -76,20 +81,7 @@ test("a run saved many times sends one write in flight and then only the newest"
 test("every coalesced caller hears about the failed write that carried its record", async () => {
   let status = 204;
   const server = fakeServer(() => status);
-  const { saveRecipeExecution } = loadWithStubs<{
-    saveRecipeExecution: (record: Record<string, unknown>) => Promise<void>;
-  }>(
-    new URL(
-      "../src/features/recipe-studio/data/executions-db.ts",
-      import.meta.url,
-    ),
-    {
-      "@/features/auth": {
-        authFetch: server.authFetch,
-        getAuthSessionEpoch: () => 1,
-      },
-    },
-  );
+  const saveRecipeExecution = loadSave(server.authFetch);
   const first = saveRecipeExecution({ id: "e1", recipeId: "r1", done: 1 });
   const later = [2, 3].map((done) =>
     saveRecipeExecution({ id: "e1", recipeId: "r1", done }),
@@ -107,20 +99,7 @@ test("every coalesced caller hears about the failed write that carried its recor
 test("a transient failure retries the newest snapshot instead of dropping it", async () => {
   const statuses = [503, 204];
   const server = fakeServer(() => statuses.shift() ?? 204);
-  const { saveRecipeExecution } = loadWithStubs<{
-    saveRecipeExecution: (record: Record<string, unknown>) => Promise<void>;
-  }>(
-    new URL(
-      "../src/features/recipe-studio/data/executions-db.ts",
-      import.meta.url,
-    ),
-    {
-      "@/features/auth": {
-        authFetch: server.authFetch,
-        getAuthSessionEpoch: () => 1,
-      },
-    },
-  );
+  const saveRecipeExecution = loadSave(server.authFetch);
   const saved = saveRecipeExecution({ id: "e1", recipeId: "r1", done: 9 });
   await server.flush();
   await new Promise((r) => setTimeout(r, 1100));
@@ -130,6 +109,69 @@ test("a transient failure retries the newest snapshot instead of dropping it", a
     server.calls.map((c) => (c.body as { done: number }).done),
     [9, 9],
   );
+});
+
+test("a run in progress is written every few seconds, news about it at once", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+  const written: { at: number; status: string; lastEventId: number }[] = [];
+  const saveRecipeExecution = loadSave((_url: string, init: RequestInit) => {
+    const { status, lastEventId } = JSON.parse(String(init.body));
+    written.push({ at: Date.now() - 1_000_000, status, lastEventId });
+    return Promise.resolve(new Response(null, { status: 204 }));
+  });
+  const saves: Promise<void>[] = [];
+  const save = (lastEventId: number, more = {}) =>
+    saves.push(
+      saveRecipeExecution({
+        id: "e1",
+        recipeId: "r1",
+        jobId: "j1",
+        status: "active",
+        error: null,
+        lastEventId,
+        ...more,
+      }),
+    );
+  const pass = async (ms: number) => {
+    t.mock.timers.tick(ms);
+    await new Promise((r) => setImmediate(r));
+  };
+
+  // A log line every 100 ms for 12 s.
+  for (let line = 0; line < 120; line += 1) {
+    save(line);
+    await pass(100);
+  }
+  assert.deepEqual(
+    written.map((w) => [w.at, w.lastEventId]),
+    [
+      [0, 0],
+      [5000, 49],
+      [10000, 99],
+    ],
+  );
+
+  // Then silence: the newest line is still written.
+  await pass(3000);
+  assert.equal(written.at(-1)?.lastEventId, 119);
+
+  written.length = 0;
+  save(120);
+  await pass(0);
+  assert.equal(written.length, 0);
+  save(121, { status: "cancelling" });
+  await pass(0);
+  save(122, { status: "cancelling", error: "Connection lost." });
+  await pass(0);
+  save(123, { status: "completed" });
+  await pass(0);
+  save(124, { status: "completed", analysis: {} });
+  await pass(0);
+  assert.deepEqual(
+    written.map((w) => w.lastEventId),
+    [121, 122, 123, 124],
+  );
+  await Promise.all(saves);
 });
 
 test("legacy import isolates a rejected record, keeps the rest, and runs once", async () => {

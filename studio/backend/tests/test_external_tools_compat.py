@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Upgrade-skew guards: registry payload and schema, no sqlite migration, opt-in response_format."""
-
 import asyncio
 import json
 import sqlite3
@@ -67,7 +65,7 @@ LEGACY_REGISTRY_KEYS = frozenset(
 
 
 def test_registry_default_still_hides_self_hosted_presets():
-    """Self-hosted presets stay hidden by default, since old bundles ignore the hidden field."""
+    """Old bundles ignore the hidden field, so these presets stay hidden by default."""
     types = {entry["provider_type"] for entry in list_available_providers()}
     for preset in SELF_HOSTED_PRESETS:
         assert preset not in types, (
@@ -78,7 +76,6 @@ def test_registry_default_still_hides_self_hosted_presets():
 
 
 def test_registry_include_hidden_returns_presets_flagged():
-    """``include_hidden=true`` is how a bundle that *does* know asks."""
     entries = {
         entry["provider_type"]: entry for entry in list_available_providers(include_hidden = True)
     }
@@ -89,14 +86,12 @@ def test_registry_include_hidden_returns_presets_flagged():
 
 
 def test_hidden_flag_matches_the_registry_source_of_truth():
-    """Every row's ``hidden`` mirrors the registry, so the UI filter is total."""
     for entry in list_available_providers(include_hidden = True):
         expected = bool(PROVIDER_REGISTRY[entry["provider_type"]].get("hidden"))
         assert entry["hidden"] is expected
 
 
 def test_visible_rows_are_identical_with_and_without_include_hidden():
-    """Asking for hidden rows must not perturb the rows the old bundle reads."""
     default_rows = list_available_providers()
     widened = {
         entry["provider_type"]: entry for entry in list_available_providers(include_hidden = True)
@@ -106,7 +101,7 @@ def test_visible_rows_are_identical_with_and_without_include_hidden():
 
 
 def test_registry_default_hides_oauth_providers_from_legacy_clients():
-    """v0.1.701-beta sends a bare request and renders every row as an API-key form (#8722)."""
+    """v0.1.701-beta renders every row of a bare request as an API-key form (#8722)."""
     types = {entry["provider_type"] for entry in list_available_providers()}
     assert "openai_codex" not in types
 
@@ -174,14 +169,12 @@ def test_registry_endpoint_requires_oauth_client_capability(query, expects_oauth
 
 
 def test_registry_rows_keep_every_pre_change_key():
-    """Additive only. A cached bundle reads these keys off every row."""
     for entry in list_available_providers(include_hidden = True):
         missing = LEGACY_REGISTRY_KEYS - set(entry)
         assert not missing, f"{entry['provider_type']} lost legacy keys {missing}"
 
 
 def test_registry_entry_schema_tolerates_a_pre_change_payload():
-    """Missing supports_studio_tools defaults to False, so an old backend degrades closed."""
     from models.providers import ProviderRegistryEntry
 
     legacy_payload = {
@@ -206,7 +199,6 @@ def test_anthropic_is_studio_tools_capable():
 
 
 def test_openai_codex_keeps_the_capability_it_already_had():
-    """The pre-change behaviour is a strict subset of the new one."""
     assert provider_runs_local_tools("openai_codex") is True
 
 
@@ -217,7 +209,6 @@ def test_self_hosted_presets_run_studio_tools(provider_type):
 
 @pytest.mark.parametrize("provider_type", [None, "", "not_a_provider", "  "])
 def test_unknown_provider_types_degrade_closed(provider_type):
-    """An unrecognised type must never arm the loop."""
     assert provider_runs_local_tools(provider_type) is False
 
 
@@ -227,7 +218,6 @@ def test_capability_flag_agrees_with_the_registry_entry():
 
 
 def test_llm_providers_schema_gains_no_column():
-    """llm_providers gains no column; the capability is derived at read time, not stored."""
     from storage import providers_db
 
     conn = sqlite3.connect(":memory:")
@@ -248,7 +238,6 @@ def test_llm_providers_schema_gains_no_column():
         "models_json",
         "available_models_json",
     }
-    # the capability must stay registry-derived; a column would need a migration
     assert not [
         column
         for column in columns
@@ -257,7 +246,7 @@ def test_llm_providers_schema_gains_no_column():
 
 
 def test_response_format_is_omitted_when_the_caller_does_not_ask(monkeypatch):
-    """response_format stays absent unless asked; TGI and older LM Studio reject the text default."""
+    """TGI and older LM Studio reject the default text response_format."""
     captured: dict = {}
     _mock_http_client(monkeypatch, _capturing_handler(captured))
 
@@ -283,7 +272,6 @@ def test_response_format_is_omitted_when_the_caller_does_not_ask(monkeypatch):
 
 
 def test_response_format_is_forwarded_verbatim_when_requested(monkeypatch):
-    """Structured-output requests used to be dropped silently on this path."""
     captured: dict = {}
     _mock_http_client(monkeypatch, _capturing_handler(captured))
 
@@ -310,7 +298,6 @@ def test_response_format_is_forwarded_verbatim_when_requested(monkeypatch):
 
 
 def test_gemini_translates_response_format_to_a_response_mime_type(monkeypatch):
-    """Gemini maps response_format to a generationConfig MIME type, or the planner parses prose."""
     captured: dict = {}
     _mock_http_client(monkeypatch, _capturing_handler(captured))
 
@@ -337,7 +324,7 @@ def test_gemini_translates_response_format_to_a_response_mime_type(monkeypatch):
 
 
 def test_gemini_skips_the_json_mime_type_when_tools_are_sent(monkeypatch):
-    """Gemini 400s on "Function calling with a response mime type ... unsupported"."""
+    """Gemini 400s on function calling with a response mime type."""
     captured: dict = {}
     _mock_http_client(monkeypatch, _capturing_handler(captured))
 
@@ -393,7 +380,6 @@ def test_gemini_skips_the_json_mime_type_when_tools_are_sent(monkeypatch):
 def test_openai_responses_translates_response_format_to_text_format(
     monkeypatch, response_format, expected
 ):
-    """/v1/responses carries structured output on ``text.format``, never response_format."""
     captured: dict = {}
     _mock_http_client(monkeypatch, _capturing_handler(captured))
 
@@ -418,7 +404,6 @@ def test_openai_responses_translates_response_format_to_text_format(
 
 
 def test_a_non_scalar_provider_type_is_not_a_registry_lookup_crash():
-    """The value arrives straight from a request body; dict.get would TypeError."""
     assert provider_runs_local_tools(["vllm"]) is False
     assert provider_runs_local_tools({"provider": "vllm"}) is False
     assert provider_runs_local_tools(None) is False

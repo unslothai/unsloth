@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unit tests for the Model Memory residency settings.
-
-Pins what the toggles promise: which llama-server flags reach the subprocess,
-and that residency vetoes the idle-unload TTL without destroying the stored one.
-"""
-
 from __future__ import annotations
 
 import importlib.util
@@ -34,12 +28,7 @@ strip_shadowing_flags = _lsa.strip_shadowing_flags
 
 @pytest.fixture
 def policy(monkeypatch):
-    """Run the policy under a given toggle pair.
-
-    The policy imports the settings module lazily, so patch that module.
-    """
     import utils.model_memory_settings as mm
-
     def run(
         keep_resident: bool,
         no_ram_reserve: bool,
@@ -81,7 +70,6 @@ class TestFlagPolicy:
         assert out == ["--temp", "0.7"]
 
     def test_load_mode_is_stripped_from_extras(self, policy):
-        # A user --load-mode would override the managed one, and mlock mode is a RAM reservation.
         _, out = policy(
             True, False, ["--load-mode", "none", "--temp", "0.7"], supports_load_mode = True
         )
@@ -197,10 +185,6 @@ class TestPersistence:
 
 
 class TestMemlockLimit:
-    """mlock cannot exceed RLIMIT_MEMLOCK. Linux commonly defaults to 8 MB,
-    where llama.cpp warns and carries on, so residency silently does nothing.
-    The settings response reports the cap so the UI can say so."""
-
     def test_unlimited_reports_none(self, monkeypatch):
         import resource
         import utils.model_memory_settings as mm
@@ -240,8 +224,7 @@ class TestMemlockLimit:
 
 
 class TestMemoryEnv:
-    """llama.cpp reads LLAMA_ARG_MLOCK / _MMAP / _LOAD_MODE before argv, so
-    stripping the tokens alone leaves an inherited value in force."""
+    """llama.cpp reads LLAMA_ARG_* before argv, so stripping argv tokens leaves inherited values in force."""
 
     @pytest.fixture
     def toggles(self, monkeypatch):
@@ -284,15 +267,12 @@ class TestMemoryEnv:
         ],
     )
     def test_a_non_reserving_loader_choice_survives(self, toggles, var, value):
-        """The settings own the reservation, not the loader, exactly as on the
-        argv side where --load-mode dio is kept."""
         toggles(False, True)
         env = {var: value, "PATH": "/usr/bin"}
         assert scrub_memory_env(env) == []
         assert env == {var: value, "PATH": "/usr/bin"}
 
     def test_a_kept_choice_really_does_satisfy_no_reserve(self, toggles):
-        """Otherwise keeping it would just make the reload hint fire forever."""
         toggles(False, True)
         for env in (
             {"LLAMA_ARG_DIO": "1"},
@@ -316,8 +296,6 @@ class TestMemoryEnv:
 
 
 class TestEffectiveMemoryState:
-    """What the child really runs with: env defaults, argv last-wins on top."""
-
     @pytest.mark.parametrize(
         ("argv", "env", "expected"),
         [
@@ -335,7 +313,7 @@ class TestEffectiveMemoryState:
             # argv beats env, matching llama.cpp.
             (["--load-mode", "mmap"], {"LLAMA_ARG_MLOCK": "1"}, (False, False)),
             (["--mlock", "--load-mode", "mmap"], {}, (False, False)),
-            # --no-mmap selects the whole "none" mode, so it clears the mlock (measured).
+            # --no-mmap selects the whole "none" mode, so it clears an earlier mlock.
             (["--mlock", "--no-mmap"], {}, (False, True)),
             (["--no-mmap", "--mlock"], {}, (True, True)),
             (["--mlock", "--mmap"], {}, (False, False)),
@@ -352,9 +330,6 @@ class TestEffectiveMemoryState:
 
 
 class TestReloadRequired:
-    """The reload hint must reflect the launched state, not only what Unsloth
-    emitted, so a user-supplied --mlock / --no-mmap counts too."""
-
     @staticmethod
     def _required(
         keep,
@@ -409,9 +384,7 @@ class TestReloadRequired:
         )
 
     def test_a_save_during_startup_still_asks_for_a_reload(self, monkeypatch):
-        """The child is spawned and committed to its flags well before the
-        health check flips is_loaded; keying on that reported no reload while
-        the process was already coming up on the pre-save placement."""
+        """The child is committed to its flags well before the health check flips is_loaded."""
         assert (
             self._required(False, True, (True, False), monkeypatch, is_loaded = False, is_active = True)
             is True
@@ -440,9 +413,7 @@ class TestReloadRequired:
 
 
 class TestManagedFlagIsNotReset:
-    """Measured against llama.cpp: ANY trailing mmap-family or load-mode flag
-    resets the whole load mode, so a user preset after the managed flag would
-    silently drop the mlock."""
+    """Any trailing mmap-family or load-mode flag resets llama.cpp's whole load mode, dropping mlock."""
 
     @pytest.mark.parametrize("load_mode", [True, False])
     @pytest.mark.parametrize(
@@ -472,16 +443,11 @@ class TestManagedFlagIsNotReset:
         assert extras == ["--temp", "0.7"], extras
 
     def test_affirmative_mmap_survives_when_nothing_is_managed(self, policy):
-        """--mmap is not a reservation, so no-reserve leaves it alone."""
         _, extras = policy(False, True, ["--mmap", "--temp", "0.7"])
         assert extras == ["--mmap", "--temp", "0.7"]
 
 
 class TestDuplicateLoadComparator:
-    """Toggling a setting changes only the launch flags, so the load intent is
-    unchanged and the already-loaded fast path would otherwise reuse the
-    process and never apply the setting."""
-
     @pytest.mark.parametrize(
         ("launched", "policy_active", "keep", "no_res", "satisfied"),
         [
@@ -513,8 +479,6 @@ class TestDuplicateLoadComparator:
 
 class TestCapabilityProbeFallback:
     def test_load_mode_flag_survives_a_failed_probe(self, monkeypatch):
-        """A timed-out or broken --help probe must fall back conservatively,
-        not raise UnboundLocalError and block the load."""
         from core.inference.llama_cpp import LlamaCppBackend
 
         import subprocess
@@ -529,8 +493,6 @@ class TestCapabilityProbeFallback:
         assert caps.get("supports_load_mode") is False
 
     def test_an_ungoverned_process_never_asks_for_a_reload(self, monkeypatch):
-        """A diffusion GGUF has no llama-server load-mode, so nothing about it
-        can contradict the settings."""
         import routes.inference
         import routes.settings as rs
         import utils.model_memory_settings as mm
@@ -547,10 +509,6 @@ class TestCapabilityProbeFallback:
 
 
 class TestCacheInvalidationRace:
-    """A read that began before a write must not refill the memo cache with the
-    value it already fetched: the new setting would appear to revert for the
-    rest of the TTL, and a load could launch flags contradicting it."""
-
     def test_stale_fill_is_dropped(self, monkeypatch):
         import utils.model_memory_settings as mm
 
@@ -606,10 +564,6 @@ class TestCacheInvalidationRace:
 
 
 class TestHostResidencyGate:
-    """mlock pins host RAM. When the weights are fully offloaded to a discrete
-    GPU there is nothing in host RAM worth pinning, so asking for it would
-    reserve RAM for a copy that is not there."""
-
     def test_discrete_full_offload_does_not_page_lock(self, policy):
         managed, out = policy(
             True,
@@ -654,9 +608,6 @@ class TestHostResidencyGate:
 
 
 class TestRacingReadReturnsTheNewValue:
-    """The load path uses the returned value directly, so a read that raced a
-    write must not hand back the pre-write setting."""
-
     def test_a_read_invalidated_mid_flight_is_retried(self, monkeypatch):
         import utils.model_memory_settings as mm
 
@@ -730,10 +681,6 @@ class TestRacingReadReturnsTheNewValue:
 
 
 class TestMlockApplicability:
-    """A launch that deliberately skips mlock (full offload to a discrete GPU)
-    still satisfies residency. Demanding the flag would ask for a reload no
-    relaunch could satisfy, and would reject every duplicate load forever."""
-
     def test_a_skipped_mlock_satisfies_keep_resident(self, monkeypatch):
         import utils.model_memory_settings as mm
 
@@ -755,8 +702,6 @@ class TestMlockApplicability:
         assert memory_state_satisfies_settings(pinned, True) is True
 
     def test_applicability_does_not_override_no_ram_reserve(self, monkeypatch):
-        """no-reserve still wins: a pinned process must be relaunched even where
-        mlock would not have been applicable."""
         import utils.model_memory_settings as mm
 
         monkeypatch.setattr(mm, "get_keep_resident", lambda: True)
@@ -781,7 +726,6 @@ class TestMlockApplicability:
         assert memory_state_satisfies_settings(None, True, False) is True
 
     def test_the_default_keeps_the_old_meaning(self, monkeypatch):
-        """Callers that never pass the flag behave exactly as before."""
         import utils.model_memory_settings as mm
 
         monkeypatch.setattr(mm, "get_keep_resident", lambda: True)
@@ -791,9 +735,6 @@ class TestMlockApplicability:
 
 
 class TestFullOffloadDetection:
-    """``fully_gpu_offloaded`` is set only by the auto branch, so the mlock gate
-    has to derive manual mode and a user -ngl for itself."""
-
     @staticmethod
     def _backend(n_layers, n_cpu_moe = 0):
         from core.inference.llama_cpp import LlamaCppBackend
@@ -843,7 +784,6 @@ class TestFullOffloadDetection:
             assert self._check(32, "auto", None, ["-ngl", "99", flag, "x"]) is False
 
     def test_every_unknown_answers_no(self):
-        # Missing count/extras or unparseable -ngl keeps page-locking, never guesses full offload.
         assert self._check(None, "manual", 33) is False
         assert self._check(0, "manual", 33) is False
         assert self._check(32, "auto", None, None) is False
@@ -855,8 +795,6 @@ class TestFullOffloadDetection:
         assert self._check(32, "manual", -1, []) is False
 
     def test_the_manual_branch_really_does_not_set_fully_gpu_offloaded(self):
-        """Pins the premise. If a later change starts setting it there, this
-        test fails and the derived check can be simplified away."""
         from core.inference.llama_cpp import LlamaCppBackend
         import ast
         import inspect
@@ -887,9 +825,7 @@ class TestFullOffloadDetection:
 
 
 class TestNegativeDirectIoIsARamReservation:
-    """Upstream maps -ndio / --no-direct-io to mode `none`, like --no-mmap, so
-    they hold a full host buffer. Calling them non-reserving let no-reserve
-    leave one in the argv and still report the process compliant."""
+    """Upstream maps -ndio / --no-direct-io to mode `none`, which holds a full host buffer."""
 
     @pytest.mark.parametrize("flag", ["--no-direct-io", "-ndio", "--no_direct_io"])
     def test_the_negative_spellings_reserve_ram(self, flag):
@@ -925,10 +861,6 @@ class TestNegativeDirectIoIsARamReservation:
 
 
 class TestEnvVarsAssignTheWholeMode:
-    """Each var runs its flag's handler, so it assigns the whole mode and a
-    later one wins. Treating LLAMA_ARG_MMAP as a reserves_ram bit left mlock
-    standing, so residency read an unlocked child as already satisfied."""
-
     @pytest.mark.parametrize(
         ("env", "expected"),
         [
@@ -966,10 +898,6 @@ class TestEnvVarsAssignTheWholeMode:
 
 
 class TestMlockActiveReflectsWhatWillActuallyBePassed:
-    """mlock_active drives the ulimit -l warning. Taking it from the toggles
-    alone tells a discrete-GPU user to raise a limit nothing consults, since
-    the gate suppresses the lock there."""
-
     @staticmethod
     def _response(keep, no_res, backend, monkeypatch):
         import routes.inference
@@ -1049,9 +977,6 @@ class TestMlockActiveReflectsWhatWillActuallyBePassed:
 
 
 class TestHostMemoryGate:
-    """The full gate, not just the layer count: CPU-placement extras and
-    unified-memory devices both keep weights in pageable host RAM."""
-
     @staticmethod
     def _gate(
         monkeypatch,
@@ -1103,9 +1028,6 @@ class TestHostMemoryGate:
 
     @pytest.mark.parametrize("flag", ["-ncmoe", "--n-cpu-moe", "-cmoe", "--cpu-moe"])
     def test_cpu_moe_extras_survive_an_auto_full_offload(self, monkeypatch, flag):
-        """The auto branch sets fully_gpu_offloaded, but an extra that pins
-        experts on the CPU still leaves weights in RAM, so it must not be
-        short-circuited past."""
         assert self._gate(monkeypatch, fully_gpu_offloaded = True, extra_args = [flag, "4"]) is True
 
     def test_a_tensor_override_survives_an_auto_full_offload(self, monkeypatch):
@@ -1123,21 +1045,17 @@ class TestHostMemoryGate:
     def test_a_pass_through_ngl_beats_the_auto_full_offload_prediction(
         self, monkeypatch, flag, count
     ):
-        """Auto keeps the user's -ngl and appends it after ours, and llama.cpp is
-        last-wins, so the prediction is void and the weights are in RAM."""
+        """Auto appends the user's -ngl after ours and llama.cpp is last-wins, so weights are in RAM."""
         assert self._gate(monkeypatch, fully_gpu_offloaded = True, extra_args = [flag, count]) is True
 
     @pytest.mark.parametrize("extras", [["--fit", "on"], ["--fit=on"], ["-fit", "1"]])
     def test_a_pass_through_fit_on_beats_the_auto_full_offload_prediction(
         self, monkeypatch, extras
     ):
-        """--fit on re-enables the fitter, which may leave a prefix on the CPU."""
         assert self._gate(monkeypatch, fully_gpu_offloaded = True, extra_args = extras) is True
 
     @pytest.mark.parametrize("extras", [["--fit", "off"], ["-fit", "off"], ["--fit=off"]])
     def test_a_pass_through_fit_off_leaves_the_prediction_alone(self, monkeypatch, extras):
-        """It restates what we already pass, and a disabled fitter cannot move
-        anything to the CPU, so pinning here is the redundant host copy."""
         assert self._gate(monkeypatch, fully_gpu_offloaded = True, extra_args = extras) is False
 
     def test_the_fit_value_is_last_wins(self, monkeypatch):
@@ -1147,8 +1065,7 @@ class TestHostMemoryGate:
         assert self._gate(monkeypatch, fully_gpu_offloaded = True, extra_args = off_last) is False
 
     def test_a_pass_through_full_offload_still_skips_the_lock(self, monkeypatch):
-        """The guard must not over-fire: -ngl above the block count is a real
-        full offload, so page-locking a redundant host copy stays skipped."""
+        """-ngl above the block count is a real full offload."""
         assert self._gate(monkeypatch, fully_gpu_offloaded = True, extra_args = ["-ngl", "33"]) is False
 
     def test_apple_silicon_is_always_host_resident(self, monkeypatch):
@@ -1158,8 +1075,7 @@ class TestHostMemoryGate:
         assert self._gate(monkeypatch, fully_gpu_offloaded = True, amd = True) is True
 
     def test_a_vulkan_igpu_is_host_resident(self, monkeypatch):
-        """An iGPU's reported VRAM is shared system RAM, which the repo already
-        accounts for in the fit, so a full offload there is still pageable."""
+        """An iGPU's reported VRAM is shared system RAM."""
         assert (
             self._gate(
                 monkeypatch,
@@ -1182,7 +1098,6 @@ class TestHostMemoryGate:
         )
 
     def test_the_igpu_probe_is_not_consulted_off_vulkan(self, monkeypatch):
-        """A CUDA install must not pay for the probe subprocess."""
         assert (
             self._gate(
                 monkeypatch,
@@ -1208,8 +1123,6 @@ class TestVulkanIgpuDetection:
         assert self._probe(monkeypatch, rows)("bin", None) is True
 
     def test_a_mixed_set_still_has_host_weights(self, monkeypatch):
-        """A split puts part of the model on the iGPU, whose VRAM is system RAM,
-        so those pages are as evictable as if it were the only device."""
         rows = [
             {"index": 0, "is_igpu": True, "type_known": True},
             {"index": 1, "is_igpu": False, "type_known": True},
@@ -1246,11 +1159,7 @@ class TestVulkanIgpuDetection:
 
 
 class TestLegacyNegativeEnvAliases:
-    """Upstream rewrites LLAMA_ARG_<NAME> to LLAMA_ARG_NO_<NAME> for any option
-    with a negative form and, if that var EXISTS, forces the value falsey before
-    reading the affirmative one (common/arg.cpp get_value_from_env). Confirmed
-    against the shipped binary: NO_MMAP and NO_DIO fire their handler's
-    deprecation warning even at "0", and NO_MLOCK does nothing."""
+    """common/arg.cpp: if LLAMA_ARG_NO_<NAME> merely exists, the option is forced falsey."""
 
     @pytest.mark.parametrize("name", ["LLAMA_ARG_NO_MMAP", "LLAMA_ARG_NO_DIO"])
     @pytest.mark.parametrize("value", ["1", "0", "", "false", "anything"])
@@ -1298,9 +1207,6 @@ class TestLegacyNegativeEnvAliases:
 
 
 class TestNonReservingLoadModesSurvive:
-    """No-reserve vetoes the reservation, not the loader: dio and mmap hold no
-    full host copy, so a DirectIO preset must not silently become mmap."""
-
     @pytest.mark.parametrize("value", ["dio", "mmap"])
     def test_a_non_reserving_mode_is_kept(self, policy, value):
         _managed, out = policy(False, True, ["--load-mode", value, "--temp", "0.7"])
@@ -1332,14 +1238,10 @@ class TestNonReservingLoadModesSurvive:
         assert out == ["--load-mode"]
 
     def test_the_kept_mode_actually_satisfies_no_reserve(self, policy):
-        """The point of keeping it: the resolver must agree it reserves nothing,
-        or the reload hint would fire forever."""
         _managed, out = policy(False, True, ["--load-mode", "dio"])
         assert resolve_effective_memory_state(out, {}) == (False, False)
 
     def test_keep_resident_still_strips_every_mode(self, policy):
-        """The mlock branch is unchanged: a trailing mode of ANY value resets
-        the whole thing and would drop the managed lock."""
         managed, out = policy(True, False, ["--load-mode", "dio"], supports_load_mode = True)
         assert managed == ["--load-mode", "mmap+mlock"]
         assert out == []
@@ -1369,8 +1271,7 @@ def _install_backend(monkeypatch, backend, *, keep, no_res):
 
 
 class TestPreSpawnWindow:
-    """The placement is fixed before Popen assigns _process, so is_active alone
-    still leaves a window where a save reports no reload."""
+    """The placement is fixed before Popen assigns _process, so is_active alone misses a window."""
 
     def test_a_save_before_the_child_spawns_still_asks_for_a_reload(self, monkeypatch):
         import routes.settings as rs
@@ -1404,9 +1305,6 @@ class TestPreSpawnWindow:
 
 
 class TestMlockActiveReporting:
-    """mlock_active drives the ulimit -l warning, so it has to describe the lock
-    that was actually taken once something is running."""
-
     def test_with_nothing_loaded_it_reports_the_intent(self, monkeypatch):
         import routes.settings as rs
 
@@ -1416,8 +1314,6 @@ class TestMlockActiveReporting:
         assert body.memlock_limit_bytes == mm_settings.memlock_limit_bytes()
 
     def test_a_diffusion_runner_reports_no_lock(self, monkeypatch):
-        """It has no load-mode, so it never received a lock flag and warning
-        about ulimit -l would be noise."""
         import routes.settings as rs
 
         backend = _fake_backend(is_active = True, is_loaded = True, _memory_state = None)
@@ -1449,8 +1345,6 @@ class TestMlockActiveReporting:
         assert body.memlock_limit_bytes == mm_settings.memlock_limit_bytes()
 
     def test_a_users_own_mlock_counts_as_a_real_lock(self, monkeypatch):
-        """Keep resident on, full discrete offload so Unsloth emits nothing, but
-        the user typed --mlock: the child IS locked, so say so."""
         import routes.settings as rs
 
         backend = _fake_backend(
@@ -1471,16 +1365,9 @@ class TestMlockActiveReporting:
 
 
 class TestFitOnRetryReArmsResidency:
-    """The --fit on fallback fires exactly when the full-offload prediction that
-    suppressed the lock turns out to be wrong, so the retry must re-apply it."""
-
     @staticmethod
     def _retry_argv(original, *, supports_load_mode = True):
-        """What the fallback builds: flip --fit, then append the managed flag.
-
-        Appending (rather than inserting before the extras) is measured against
-        the binary in the simulation suite: the last --load-mode wins.
-        """
+        """Appending is deliberate: the last --load-mode wins."""
         run = list(original)
         if "--fit" in run:
             run[run.index("--fit") + 1] = "on"
@@ -1508,7 +1395,6 @@ class TestFitOnRetryReArmsResidency:
         assert resolve_effective_memory_state(retry, {}) == (True, False)
 
     def test_the_re_armed_launch_satisfies_residency(self, monkeypatch):
-        """Without this the retry would nag for a reload that cannot help."""
         import utils.model_memory_settings as mm
 
         monkeypatch.setattr(mm, "get_keep_resident", lambda: True)
@@ -1524,10 +1410,7 @@ class TestFitOnRetryReArmsResidency:
 
 
 class TestTheRetryCanReadTheGate:
-    """The re-arm above runs inside _spawn_and_wait but assigns
-    _mem_host_resident, which is a load_model local. Without a nonlocal that
-    assignment makes it local to _spawn_and_wait, so reading it first is an
-    UnboundLocalError and the --fit on retry raises instead of retrying."""
+    """Without a nonlocal, assigning _mem_host_resident in _spawn_and_wait raises UnboundLocalError on read."""
 
     @staticmethod
     def _load_model_ast():
@@ -1564,8 +1447,7 @@ class TestTheRetryCanReadTheGate:
 
 
 class TestInheritedCpuPlacement:
-    """The child inherits these, so they outlive stripping the equivalent
-    flags and keep weights in host RAM whatever the layer count says."""
+    """The child inherits these env vars, so they outlive stripping the equivalent flags."""
 
     @pytest.mark.parametrize(
         "env,expected",
@@ -1587,7 +1469,6 @@ class TestInheritedCpuPlacement:
         assert _env_places_tensors_on_cpu(env) is expected
 
     def test_it_is_the_same_predicate_the_pipeline_check_uses(self):
-        """Shared, so the two cannot drift apart."""
         import inspect
 
         from core.inference.llama_cpp import _pipeline_parallel_disabled_by_args
@@ -1621,9 +1502,6 @@ class TestInheritedCpuPlacement:
 
 
 class TestCpuMoeCountIsParsed:
-    """A CPU-MoE count places nothing at zero, which the env side already knew.
-    Presence alone would page-lock an all-GPU load for a no-op flag."""
-
     @pytest.mark.parametrize(
         ("extras", "expected"),
         [
@@ -1703,10 +1581,6 @@ class TestCpuMoeCountIsParsed:
 
 
 class TestManualModeIgnoresClearedEnv:
-    """Manual mode strips its placement vars from the child env, so the gate
-    must not pin for a setting the child is never going to see. It reads the
-    reconciled env, built with the same helper the launch uses."""
-
     @staticmethod
     def _child_env(parent, gpu_memory_mode):
         from core.inference.llama_cpp import LlamaCppBackend
@@ -1741,8 +1615,7 @@ class TestManualModeIgnoresClearedEnv:
         )
 
     def test_override_tensor_is_not_cleared_by_manual_mode(self, monkeypatch):
-        """It is absent from _MANUAL_PLACEMENT_ENV_VARS, so it DOES reach the
-        child and must keep counting even in manual mode."""
+        """LLAMA_ARG_OVERRIDE_TENSOR is not cleared by manual mode, so it DOES reach the child."""
         from core.inference.llama_cpp import LlamaCppBackend
 
         assert "LLAMA_ARG_OVERRIDE_TENSOR" not in LlamaCppBackend._MANUAL_PLACEMENT_ENV_VARS
@@ -1757,11 +1630,6 @@ class TestManualModeIgnoresClearedEnv:
 
 
 class TestADefaultLaunchRecordsItsApplicability:
-    """_memory_mlock_applicable is recorded from the gate, and a later "keep
-    resident" save is compared against it. Skipping the gate when no lock was on
-    the table recorded the placeholder True, so enabling the toggle on a discrete
-    full offload demanded a reload and relaunched identical argv."""
-
     def test_the_gate_is_not_skipped_when_should_mlock_is_false(self):
         import ast
 
@@ -1837,14 +1705,10 @@ class TestADefaultLaunchRecordsItsApplicability:
 
 
 class TestPairedWritesAreInvalidatedTogether:
-    """The write commits both keys in one transaction, so a reader must never
-    observe a combination that was never stored. Invalidating key by key let a
-    load read the new keep_resident against a cached old no_ram_reserve and emit
-    --mlock for a launch the user had just told not to reserve RAM."""
+    """Both keys commit in one transaction, so readers must never see a never-stored combination."""
 
     def test_a_paired_write_invalidates_once_for_both_keys(self, monkeypatch):
-        """Deterministic: the timing window itself is only a few instructions, so
-        pin the contract instead of racing for it."""
+        """The race window is only a few instructions, so pin the contract instead of racing for it."""
         import utils.model_memory_settings as mm
 
         store: dict = {}
@@ -1894,11 +1758,6 @@ class TestPairedWritesAreInvalidatedTogether:
 
 
 class TestThePolicyReadsOneSnapshot:
-    """apply_model_memory_policy decided stripping and locking from separate
-    reads, so a save landing between them produced a launch for a pair that was
-    never stored: no strip for the new no-reserve, and no lock either, leaving a
-    saved --mlock in the extras."""
-
     def test_a_save_between_the_two_reads_is_not_observable(self, monkeypatch):
         import utils.model_memory_settings as mm
 
@@ -1955,14 +1814,8 @@ class TestThePolicyReadsOneSnapshot:
 
 
 class TestTheGateDoesNotOverFire:
-    """Pinning where the weights are all on a discrete GPU is the redundant host
-    copy this gate exists to avoid, so the two ways it could over-fire are
-    pinned here: a zero CPU-MoE count, and the ROCm APU probe under Vulkan."""
-
     @pytest.mark.parametrize("flag", ["--n-cpu-moe", "-ncmoe"])
     def test_a_zero_cpu_moe_count_places_nothing(self, monkeypatch, flag):
-        """_args_place_tensors_on_cpu already treats 0 as a no-op; the offload
-        proof used flag presence, so the count flipped an all-GPU launch."""
         assert TestHostMemoryGate._gate(monkeypatch, extra_args = ["-ngl", "-1", flag, "0"]) is False
 
     @pytest.mark.parametrize("extras", [["-cmoe"], ["--n-cpu-moe", "4"], ["-ot", "exps=CPU"]])
@@ -1970,8 +1823,7 @@ class TestTheGateDoesNotOverFire:
         assert TestHostMemoryGate._gate(monkeypatch, extra_args = ["-ngl", "-1", *extras]) is True
 
     def test_the_rocm_apu_probe_is_not_consulted_under_vulkan(self, monkeypatch):
-        """gpu_indices are Vulkan ordinals there, which the ROCm helper would
-        read as physical ids and answer for a different device."""
+        """Under Vulkan, gpu_indices are Vulkan ordinals, which the ROCm helper would read as physical ids."""
         assert (
             TestHostMemoryGate._gate(
                 monkeypatch,
@@ -1988,12 +1840,10 @@ class TestTheGateDoesNotOverFire:
 
 
 class TestResidencyDoesNotBlockReload:
-    """Residency stops UNLOADS, not reloads. A model the idle loop already freed
-    must still come back on the next request, and then stay resident."""
+    """Residency stops UNLOADS, not reloads."""
 
     @pytest.fixture
     def idle_env(self, monkeypatch):
-        """Standalone UNSLOTH_MODEL_IDLE_TTL with auto-switch off."""
         import utils.model_memory_settings as mm
         import utils.openai_auto_switch_settings as aus
 
@@ -2020,8 +1870,6 @@ class TestResidencyDoesNotBlockReload:
         assert aus.idle_unload_is_configured() is True
 
     def test_an_automatic_load_may_still_run_under_residency(self, idle_env):
-        """The regression: this gated on the effective TTL, so enabling residency
-        made the next request 400 instead of reloading the freed model."""
         import routes.inference as ri
 
         idle_env(False)
@@ -2030,8 +1878,6 @@ class TestResidencyDoesNotBlockReload:
         assert ri._automatic_model_load_may_run() is True
 
     def test_turning_idle_unload_off_still_disables_the_reload_path(self, monkeypatch):
-        """The converse: no TTL and no auto-switch means no automatic load, with
-        or without residency, so this is not just always-true."""
         import utils.model_memory_settings as mm
         import utils.openai_auto_switch_settings as aus
 
@@ -2045,8 +1891,6 @@ class TestResidencyDoesNotBlockReload:
             assert ri._automatic_model_load_may_run() is False
 
     def test_a_stored_ttl_still_needs_auto_switch_on(self, monkeypatch):
-        """The configured reader keeps the same auto-switch gating as the
-        effective one, so swapping it in changes nothing but the veto."""
         import utils.model_memory_settings as mm
         import utils.openai_auto_switch_settings as aus
 
@@ -2061,7 +1905,6 @@ class TestResidencyDoesNotBlockReload:
         assert aus.get_auto_unload_idle_seconds() == 300
 
     def test_the_two_readers_agree_except_on_residency(self, monkeypatch):
-        """Pins the substitution itself across the whole input space."""
         import utils.model_memory_settings as mm
         import utils.openai_auto_switch_settings as aus
 
@@ -2088,10 +1931,6 @@ class TestResidencyDoesNotBlockReload:
 
 
 class TestACpuDevicePinIsHostResident:
-    """--device cpu/none leaves llama.cpp nowhere to offload to, so the model
-    stays in host RAM whatever the layer count predicted. Unlike a silent
-    fallback this is knowable before launch, so the gate can just read it."""
-
     @pytest.mark.parametrize(
         "extras",
         [
@@ -2135,8 +1974,7 @@ class TestACpuDevicePinIsHostResident:
         )
 
     def test_argv_wins_over_the_env_pin(self, monkeypatch):
-        """llama.cpp applies the env first and argv after, so a GPU pin in the
-        extras overrides an inherited LLAMA_ARG_DEVICE=none."""
+        """llama.cpp applies env first and argv after, so argv wins."""
         assert (
             TestHostMemoryGate._gate(
                 monkeypatch,
@@ -2149,10 +1987,7 @@ class TestACpuDevicePinIsHostResident:
 
 
 class TestAGpuIdsPinOverridesADeviceFlag:
-    """gpu_ids owns placement: the launch drops the device flags from argv and
-    the env twin, so the child really is on the GPU. Classifying on the raw
-    extras would pin a redundant host copy for a --device the child never sees.
-    Built with the same helpers the launch uses, so the two cannot drift."""
+    """With gpu_ids, the launch drops device flags from argv and env, so classify the stripped ones."""
 
     @staticmethod
     def _child(extra_args, env, gpu_ids):
@@ -2198,7 +2033,6 @@ class TestAGpuIdsPinOverridesADeviceFlag:
         )
 
     def test_a_pin_leaves_the_other_placement_extras_alone(self, monkeypatch):
-        """Only the device family is stripped, so -ot still forces host residency."""
         extra_args, _env = self._child(
             ["--device", "cpu", "-ot", r"\.ffn_.*=CPU"], None, gpu_ids = [0]
         )
@@ -2209,8 +2043,6 @@ class TestAGpuIdsPinOverridesADeviceFlag:
         )
 
     def test_the_launch_really_sanitizes_before_classifying(self):
-        """Source check: the gate call must receive the stripped extras and env,
-        so this cannot regress into reading the raw ones again."""
         from core.inference.llama_cpp import LlamaCppBackend
         import inspect
 
@@ -2225,16 +2057,11 @@ class TestAGpuIdsPinOverridesADeviceFlag:
 
 
 class TestFitOffRetryDropsTheLock:
-    """The mirror of TestFitOnRetryReArmsResidency. --fit off leaves -ngl at its
-    default, which llama.cpp resolves to every layer (llama-model.cpp:
-    n_gpu_layers < 0 -> n_layer_all + 1), so a lock taken for the fitted attempt
-    would reserve a full host copy of a fully offloaded model."""
+    """--fit off leaves -ngl at default, which llama.cpp resolves to every layer (llama-model.cpp)."""
 
     @staticmethod
     def _retry_argv(original, managed, *, drops):
-        """What the fallback builds: append --fit off, then drop the managed run."""
         from core.inference.llama_cpp import _without_subsequence
-
         run = [*original, "--fit", "off"]
         return _without_subsequence(run, managed) if drops else run
 
@@ -2267,8 +2094,6 @@ class TestFitOffRetryDropsTheLock:
         assert resolve_effective_memory_state(retry, {}) == (True, False)
 
     def test_the_dropped_launch_does_not_demand_a_reload(self, monkeypatch):
-        """mlock_applicable goes False with the lock, so a later residency save
-        is not compared against a lock this launch deliberately dropped."""
         import utils.model_memory_settings as mm
 
         monkeypatch.setattr(mm, "get_keep_resident", lambda: True)
@@ -2280,8 +2105,6 @@ class TestFitOffRetryDropsTheLock:
         assert memory_state_satisfies_settings(state, True, False) is True
 
     def test_the_launch_really_reclassifies_the_fit_off_retry(self):
-        """Source check: the branch must re-ask the gate and clear the
-        bookkeeping, so it cannot drift back to reusing the fitted verdict."""
         from core.inference.llama_cpp import LlamaCppBackend
         import inspect
 
@@ -2304,10 +2127,6 @@ class TestFitOffRetryDropsTheLock:
 
 
 class TestFitOffRetryClearsPolicyActivity:
-    """Dropping the lock can leave the child identical to an unmanaged launch.
-    Keeping policy_active set from the first attempt then makes turning the
-    toggles off demand a reload that would relaunch the very same argv."""
-
     @staticmethod
     def _satisfied(monkeypatch, *, policy_active):
         import utils.model_memory_settings as mm
@@ -2320,12 +2139,9 @@ class TestFitOffRetryClearsPolicyActivity:
         assert self._satisfied(monkeypatch, policy_active = False) is True
 
     def test_a_still_touched_child_is_relaunched(self, monkeypatch):
-        """A scrub or a strip survives the drop, so that one must still reload."""
         assert self._satisfied(monkeypatch, policy_active = True) is False
 
     def test_the_launch_recomputes_activity_without_the_managed_flag(self):
-        """Source check: the retry must reuse the non-managed half of the launch
-        expression, not leave the first attempt's verdict standing."""
         from core.inference.llama_cpp import LlamaCppBackend
         import inspect
 
@@ -2345,10 +2161,6 @@ class TestFitOffRetryClearsPolicyActivity:
 
 
 class TestNoDeadMemoryBookkeeping:
-    """Every _memory_* marker the launch records is read by something. A
-    write-only one silently goes stale on the retry paths, which is how the
-    fit-off retry's activity marker was missed."""
-
     def test_the_launch_records_nothing_unread(self):
         import ast
 
@@ -2392,9 +2204,7 @@ class TestNoDeadMemoryBookkeeping:
 
 
 class TestAnActiveFitterVoidsTheAllLayersVerdict:
-    """-ngl -1 IS llama.cpp's default, so common/fit.cpp does not abort on it
-    (it aborts only on a count the user really set) and the fitter is free to
-    move layers back to the CPU. A concrete count stands, so only -1 is gated."""
+    """-ngl -1 is llama.cpp's default, so the fitter (common/fit.cpp) may still move layers to CPU."""
 
     @staticmethod
     def _all_on_gpu(monkeypatch, extras, *, fit_active):
@@ -2426,9 +2236,6 @@ class TestAnActiveFitterVoidsTheAllLayersVerdict:
 
 
 class TestTheEffectiveFitterState:
-    """fit_is_enabled_in answers for the extras; this answers for the child, so
-    Unsloth's own --fit counts and llama.cpp's ON default is respected."""
-
     @pytest.mark.parametrize(
         ("args", "env", "expected"),
         [
@@ -2450,8 +2257,7 @@ class TestTheEffectiveFitterState:
         assert _lsa.fit_is_effectively_on(args, env) is expected
 
     def test_the_launch_asks_over_the_whole_command(self):
-        """Source check: Unsloth emits its own --fit into cmd, so reading the
-        extras alone would miss it."""
+        """Unsloth emits its own --fit into cmd, so reading the extras alone would miss it."""
         from core.inference.llama_cpp import LlamaCppBackend
         import inspect
 
@@ -2536,7 +2342,7 @@ def _dio(
     no_reserve = True,
     keep = False,
 ):
-    """``(policy_emitted, effective)`` through the real policy chain."""
+    """Returns (policy_emitted, effective)."""
     return _lsa.resolve_launch_load_mode(
         extras or [],
         supports_load_mode = supports,
@@ -2549,10 +2355,7 @@ def _dio(
 
 
 class TestTheDioPolicy:
-    """The whole feature: on Windows, a confirmed full offload under no-reserve
-    streams instead of mapping, because Windows keeps the GGUF mapping resident
-    after offload (unmap_fragment is a no-op there, #9033). Everything else keeps
-    llama.cpp's default."""
+    """Windows keeps the GGUF mapped after offload (unmap_fragment is a no-op there, #9033)."""
 
     @pytest.fixture(autouse = True)
     def _win(self, monkeypatch):
@@ -2574,8 +2377,6 @@ class TestTheDioPolicy:
         assert _dio(**kwargs) == (False, False)
 
     def test_host_residency_reaches_the_branch_as_an_unconfirmed_offload(self):
-        """The launch hands host residency to the confirmation, so the two cannot
-        disagree; the policy takes the confirmation and does not re-derive it."""
         from core.inference.llama_cpp import LlamaCppBackend
         import inspect
 
@@ -2602,8 +2403,7 @@ class TestTheDioPolicy:
         ],
     )
     def test_an_inherited_loader_choice_wins(self, env):
-        """no-reserve owns the RESERVATION, not the loader, so these survive the
-        scrub, and argv beats the environment in llama.cpp."""
+        """no-reserve owns the reservation, not the loader, so these survive the scrub."""
         assert _lsa.scrub_memory_env(dict(env), (False, True)) == []
         emitted, effective = _dio(env = env)
         assert emitted is False
@@ -2618,7 +2418,6 @@ class TestTheDioPolicy:
         assert _dio(requested = "mmap") == (True, False)
 
     def test_a_per_model_reserving_mode_is_dropped_and_dio_stands(self):
-        """no-reserve vetoes none/mlock/mmap+mlock, so they cannot shadow it."""
         for mode in ("none", "mlock", "mmap+mlock"):
             assert _dio(requested = mode) == (True, True)
 
@@ -2630,10 +2429,7 @@ class TestTheDioPolicy:
 
     @pytest.mark.parametrize("how", ["requested", "extras", "env"])
     def test_a_user_dio_streams_without_the_policy_emitting(self, how):
-        """The two halves are different questions. Conflating them made a retry
-        append a redundant pair and mark the launch active, and with both toggles
-        off `not policy_active` then fails forever: an endless reload of a healthy
-        child. The user's own dio streams; the policy contributed nothing."""
+        """Emitted and effective differ: conflating them caused an endless reload of a healthy child."""
         kw = {"no_reserve": False}
         if how == "requested":
             kw["requested"] = "dio"
@@ -2646,9 +2442,7 @@ class TestTheDioPolicy:
 
 
 class TestTheReloadComparator:
-    """mmap and dio are both "no full host copy", so the reservation bits alone
-    cannot tell them apart. The launch records both what it runs and what a
-    relaunch under no-reserve would run; the difference is the whole question."""
+    """mmap and dio both reserve no full host copy, so reservation bits cannot tell them apart."""
 
     @staticmethod
     def _no_reserve(monkeypatch, on = True):
@@ -2671,8 +2465,6 @@ class TestTheReloadComparator:
         assert memory_state_satisfies_settings((False, False), True, False, True, True)
 
     def test_a_child_a_relaunch_would_not_change_is_satisfied(self, monkeypatch):
-        """Linux, a legacy build, an explicit mmap: reloading resolves to the same
-        loader, so demanding it would be a notice that never clears."""
         self._no_reserve(monkeypatch)
         assert memory_state_satisfies_settings((False, False), False, True, False, False)
 
@@ -2685,17 +2477,13 @@ class TestTheReloadComparator:
         assert not memory_state_satisfies_settings((False, True), True, False, True, True)
 
     def test_a_shadowed_pair_is_not_policy_activity(self, monkeypatch):
-        """With the toggle off, a child whose only mark was an inert pair is equal
-        to an unmanaged one and must not be torn down."""
         self._no_reserve(monkeypatch, on = False)
         assert memory_state_satisfies_settings((False, False), False, False)
 
 
 class TestTheLaunchAsksTheSameQuestionTwice:
     def test_the_applicability_comes_from_the_policy_chain(self):
-        """Not hand-assembled: the env view and the surviving extras are scrubbed
-        and stripped BY the settings, so a hypothetical built from the live ones
-        answers for the wrong toggle. That was the root of six review rounds."""
+        """The env view and extras depend on the toggles, so hypotheticals must come from the policy chain."""
         from core.inference.llama_cpp import LlamaCppBackend
         import inspect
 
@@ -2714,10 +2502,7 @@ class TestTheLaunchAsksTheSameQuestionTwice:
 
 
 class TestTheLaunchWithdrawsTheDio:
-    """The pair is chosen for a confirmed full offload. Under dio llama.cpp does
-    not map the file (use_mmap covers mmap / mmap+mlock / auto only), so every
-    rung that hands the placement back must take it with it, or the layers left
-    on the CPU are allocated buffers instead of a pageable mapping."""
+    """Under dio llama.cpp does not map the file, so rungs returning layers to CPU must strip the pair."""
 
     @staticmethod
     def _src():
@@ -2733,26 +2518,21 @@ class TestTheLaunchWithdrawsTheDio:
             self._src(),
             inspect.getsource(LlamaCppBackend._prepare_cpu_fallback_launch),
         )
-        # --fit retry, arch-crash retry, arch gate here; CPU replay in the builder. The gate also
-        # strips, or a narrowed set keeps the pair.
+        # Counts cover the --fit retry, arch-crash retry and arch gate, plus the CPU replay in the builder.
         assert launch.count("self._drop_managed_dio(") == 3
         assert replay.count("self._drop_managed_dio(") == 1
         assert launch.count("clear_record = False") == 1
         assert replay.count("clear_record = False") == 1
 
     def test_the_projector_retry_does_not(self):
-        """It moves the PROJECTOR, and clip.cpp loads that through its own ifstream
-        with no use_mmap or load_mode to consult (mtmd_context_params has neither),
-        so the pair says nothing about it and the weights are still offloaded."""
+        """clip.cpp loads the projector with its own ifstream, so the dio pair does not apply to it."""
         arm = self._src()
         arm = arm[: arm.index('"-mmproj-cpu"')]
         arm = arm[arm.rindex("_with_mmproj_offload_disabled") :]
         assert "_drop_managed_dio" not in arm
 
     def test_the_arch_retry_re_asks_instead_of_dropping(self):
-        """It only narrows visibility and keeps the all-layer --fit off command, so
-        a surviving discrete GPU can still be a confirmed full offload. Dropping
-        unconditionally left a healthy child on mmap with applicability cleared."""
+        """The arch retry can still be a full offload on a discrete GPU, so it must re-ask."""
         src = self._src()
         arm = src[src.index("_arch_dio, _arch_applicable, _arch_active =") :]
         arm = arm[: arm.index("self._record_memory_state(cmd, env)")]
@@ -2788,13 +2568,8 @@ class TestTheLaunchWithdrawsTheDio:
 
 
 class TestThePlacementProbes:
-    """Two ways to mistake a placement, both of which handed DirectIO to weights
-    that really sit in host RAM or withheld it from weights that do not."""
-
     def test_an_unanswered_vulkan_probe_declines(self, monkeypatch):
-        """_vulkan_targets_are_igpus folds "probe failed" into "not an iGPU",
-        which is safe where it only skips a page-lock and wrong here: an iGPU's
-        VRAM is system RAM."""
+        """A failed Vulkan probe reads as "not iGPU", but an iGPU's VRAM is system RAM."""
         from core.inference.llama_cpp import LlamaCppBackend
 
         def boom(binary = None):
@@ -2822,8 +2597,6 @@ class TestThePlacementProbes:
         assert LlamaCppBackend._vulkan_offload_is_discrete("llama-server", [1])
 
     def test_the_probe_is_never_gated_on_the_toggle(self):
-        """Gating it made the recorded placement mean "we did not look", which is
-        not the same as "not applicable"."""
         from core.inference.llama_cpp import LlamaCppBackend
         import inspect
 
@@ -2833,12 +2606,6 @@ class TestThePlacementProbes:
 
 
 class TestEveryDeviceSetChangeReAsks:
-    """A rung that changes the effective device set changes the placement, and the
-    pair is a question about placement. Each rung used to ask a SUBSET of what the
-    launch asks, and every missing piece became its own review round: a partial
-    offload getting the pair, a narrowed set never gaining it, a redundant pair
-    recorded as activity. They now share one decision."""
-
     @staticmethod
     def _src():
         from core.inference.llama_cpp import LlamaCppBackend
@@ -2862,8 +2629,6 @@ class TestEveryDeviceSetChangeReAsks:
         )
 
     def test_the_decision_re_runs_the_placement_check(self):
-        """Backend and probe discreteness are not a full offload: the fitter may
-        still leave layers on the CPU, where dio buffers them."""
         src = self._src()
         arm = src[src.index("def _dio_decision_for(") :]
         arm = arm[: arm.index("return pair,")]
@@ -2886,8 +2651,6 @@ class TestEveryDeviceSetChangeReAsks:
         assert "_for((False,False),_off_view)" in flat
 
     def test_the_reactive_gate_can_gain_the_pair_not_only_lose_it(self):
-        """Narrowing onto the surviving discrete card can gain a full offload the
-        original set (with an unsupported APU in it) never had."""
         src = self._src()
         arm = src[src.index("_arch_dio, _arch_applicable, _arch_active = _dio_decision_for") :]
         arm = arm[: arm.index("self._record_memory_state(cmd, env)")]
@@ -2895,8 +2658,6 @@ class TestEveryDeviceSetChangeReAsks:
         assert "cmd = [*cmd, *_arch_dio]" in arm
 
     def test_no_rung_sets_activity_unconditionally(self):
-        """A pair redundant with a loader the user picked changes nothing a
-        relaunch could undo, so appending it is not activity."""
         src = self._src()
         # Each dio rung ORs its answer in; a fourth OR is the mlock re-arm.
         for marker in ("_gate_active", "_retry_active", "_arch_active"):
@@ -2904,12 +2665,7 @@ class TestEveryDeviceSetChangeReAsks:
 
 
 class TestTheVulkanProbeMemoIsScopedToThePlacement:
-    """Several placement decisions in one launch want the same rows and each probe
-    is a subprocess behind a 15s timeout. The memo is armed only around that work
-    and is THREAD-LOCAL: system-info polling reaches the same probe from other
-    threads at any time and needs live free/used VRAM, and the load call also spans
-    the Hub download, so rows taken before it would price a fit against VRAM that
-    has since been allocated."""
+    """The probe memo is thread-local and armed only around placement, so other callers get live VRAM."""
 
     @staticmethod
     def _count_probes(
@@ -2932,8 +2688,6 @@ class TestTheVulkanProbeMemoIsScopedToThePlacement:
         return calls
 
     def test_outside_a_load_every_ask_is_live(self, monkeypatch):
-        """Stale rows here would report free/used VRAM captured before llama-server
-        allocated, and a transient empty result would stick indefinitely."""
         import core.inference.llama_cpp as m
 
         calls = self._count_probes(monkeypatch, m)
@@ -2943,10 +2697,7 @@ class TestTheVulkanProbeMemoIsScopedToThePlacement:
 
 
 class TestTheBackendPathIsEvidenceOnlyWhenItHoldsAPlugin:
-    """_binary_ships_no_gpu_backend answering False means "I cannot say it ships
-    none", not "it ships one": it returns False for a static layout, an unreadable
-    directory, and any nonempty GGML_BACKEND_PATH. Reading that as a positive is
-    the fail-open this check exists to prevent."""
+    """False from _binary_ships_no_gpu_backend means "cannot say", not that the build ships a backend."""
 
     @staticmethod
     def _no_verdict(monkeypatch):
@@ -2960,10 +2711,6 @@ class TestTheBackendPathIsEvidenceOnlyWhenItHoldsAPlugin:
 
 class TestTheSnapshotCarriesTheDioTokens:
     def test_the_flags_round_trip_with_the_base_command(self):
-        """The fit-off retry can append the pair to its OWN run_cmd and record it
-        while `cmd` never carried one; the fallback respawning `cmd` then read that
-        stale record as "already has it" and could not append what its own devices
-        confirm."""
         from core.inference.llama_cpp import LlamaCppBackend
         import inspect
 
@@ -2975,17 +2722,12 @@ class TestTheSnapshotCarriesTheDioTokens:
 
 
 class TestASaveDuringPlacementIsAnswered:
-    """The marker makes the route see a pending launch, but `_memory_state` is None
-    until the flags resolve and the comparator reads None as "not governed". What
-    the child is committed to from the snapshot onwards is the toggle pair, so the
-    route answers from that."""
-
     def test_the_launch_publishes_what_it_is_committed_to(self):
         from core.inference.llama_cpp import LlamaCppBackend
         import inspect
 
         src = "".join(inspect.getsource(LlamaCppBackend.load_model).split())
-        # Capture and publication are ONE act: no window, no ordering to get wrong.
+        # Capture and publication must be one act, leaving no window between them.
         assert (
             'capture_model_memory_settings(lambdapair:setattr(self,"_memory_pending_launch",pair))'
             in src
@@ -3021,10 +2763,7 @@ class TestASaveDuringPlacementIsAnswered:
 
 
 class TestTheMarkerIsReleasedWithTheLoadLock:
-    """A token assigned at decorator entry was installed before the call had the
-    lock, so a merely queued load stole ownership. `_serial_load_scope` already
-    solves this shape for the fraction marker: release on the way out of the LOCK,
-    because a queued load arms its own the instant it takes it."""
+    """The marker is released on lock exit, because a queued load publishes its own once it takes the lock."""
 
     def test_the_scope_releases_it(self):
         from core.inference.llama_cpp import LlamaCppBackend
@@ -3044,7 +2783,6 @@ class TestTheMarkerIsReleasedWithTheLoadLock:
         assert "_memory_pending_token" not in inspect.getsource(m.LlamaCppBackend.load_model)
 
     def test_the_publish_is_inside_the_lock(self):
-        """Releasing on lock-exit is only correct if the publish is inside it."""
         from core.inference.llama_cpp import LlamaCppBackend
         import inspect
 
@@ -3055,10 +2793,6 @@ class TestTheMarkerIsReleasedWithTheLoadLock:
 
 
 class TestAReplacementLoadIsNotAnsweredByTheOldChild:
-    """Replacing a model kills the old process without clearing its `_memory_state`,
-    so a save during the new launch's probe was compared against a placement that
-    belongs to a child already gone."""
-
     def test_the_pending_snapshot_wins_over_a_stale_state(self, monkeypatch):
         import routes.settings as rs
         import utils.model_memory_settings as mm
@@ -3084,9 +2818,7 @@ class TestAReplacementLoadIsNotAnsweredByTheOldChild:
 
 
 class TestAllThreeCudaFamiliesAreRequired:
-    """ggml-cuda imports cublas64, which imports cublasLt64; LoadLibrary returns
-    NULL unless all three resolve. Same set REAL_UPSTREAM_CUDART_BUNDLE pins in
-    test_windows_gpu_detection_mock.py."""
+    """ggml-cuda needs cublas64, cublasLt64 and cudart; keep in step with test_windows_gpu_detection_mock.py."""
 
     @staticmethod
     def _cuda_build(tmp_path):
@@ -3097,10 +2829,6 @@ class TestAllThreeCudaFamiliesAreRequired:
 
 
 class TestARetryKeepsThePlacementWindowOpen:
-    """The marker is dropped after Popen because is_active covers it, but a crashed
-    child is not active either, and the retry rungs redo the placement work and
-    spawn from the SAME captured settings."""
-
     def test_a_failed_attempt_re_arms_it(self):
         from core.inference.llama_cpp import LlamaCppBackend
         import inspect
@@ -3120,9 +2848,7 @@ class TestARetryKeepsThePlacementWindowOpen:
 
 
 class TestThePendingCompareIsByEffect:
-    """no-reserve wins over keep-resident for every loader flag, so flipping
-    residency while no-reserve is on changes nothing the child launches with. Only
-    the idle-unload veto moves, and the loop re-reads that each poll."""
+    """no-reserve wins over keep-resident for loader flags; residency then only moves the idle-unload veto."""
 
     @pytest.mark.parametrize(
         "live,pending,reload_required",
@@ -3157,9 +2883,7 @@ class TestThePendingCompareIsByEffect:
 
 
 class TestNoNestedHelperIsUsedBeforeItsDef:
-    """A nested `def` in `load_model` binds the name as a local, so a call above it
-    raises UnboundLocalError at runtime rather than failing import or lint. That
-    shipped once and aborted every full-offload launch."""
+    """A nested def binds a local in load_model, so calling above it raises UnboundLocalError."""
 
     def test_every_nested_def_precedes_its_calls(self):
         import ast
@@ -3168,35 +2892,62 @@ class TestNoNestedHelperIsUsedBeforeItsDef:
 
         src = inspect.getsource(LlamaCppBackend.load_model)
         tree = ast.parse(inspect.cleandoc("\n".join(src.splitlines()[1:])))
-        fn = tree.body[0]
+        offenders = self._early_calls(tree.body[0])
+        assert not offenders, "UnboundLocalError at runtime: " + "; ".join(offenders)
 
-        defined_at = {}
+    @staticmethod
+    def _early_calls(fn):
+        import ast
+
+        helpers = []
+        definitions = {}
+        first_use = {}
         for node in ast.walk(fn):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node is not fn:
-                defined_at.setdefault(node.name, node.lineno)
+                helpers.append(node)
+                definitions.setdefault(node.name, node)
+            elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                first_use[node.id] = min(node.lineno, first_use.get(node.id, node.lineno))
 
         offenders = []
         for node in ast.walk(fn):
             if (
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Name)
-                and node.func.id in defined_at
-                and node.lineno < defined_at[node.func.id]
+                and node.func.id in definitions
+                and node.lineno < definitions[node.func.id].lineno
             ):
+                target = definitions[node.func.id]
+                # A plain helper body is deferred until the helper is used. Defaults run immediately.
+                if any(
+                    not helper.decorator_list
+                    and helper.end_lineno < target.lineno
+                    and first_use.get(helper.name, 0) > target.end_lineno
+                    and any(node in ast.walk(stmt) for stmt in helper.body)
+                    for helper in helpers
+                ):
+                    continue
                 offenders.append(
-                    f"{node.func.id} called at {node.lineno}, defined at "
-                    f"{defined_at[node.func.id]}"
+                    f"{node.func.id} called at {node.lineno}, defined at {target.lineno}"
                 )
-        assert not offenders, "UnboundLocalError at runtime: " + "; ".join(offenders)
+        return offenders
+
+    @pytest.mark.parametrize(
+        "before, early",
+        [
+            ("later()\ndef wrapper(): pass", True),
+            ("def wrapper(): return later()", False),
+            ("def wrapper(): return later()\nwrapper()", True),
+            ("def wrapper(x = later()): return x", True),
+        ],
+    )
+    def test_forward_calls_in_helpers(self, before, early):
+        import ast
+        tree = ast.parse(before + "\ndef later(): return 1\nwrapper()")
+        assert bool(self._early_calls(tree)) is early
 
 
 class TestThePendingWindowHasNoGaps:
-    """Three ways the window closed early: the publish order, the spawn caller's
-    unconditional clear, and the outer recovery rungs. The first is closed by
-    construction now. Two attributes held one fact between them, so every writer had
-    to order its stores and the reader had to mirror that; one attribute (None, or
-    the pair) is assigned atomically, leaving no ordering to assert."""
-
     def test_the_two_attribute_marker_is_gone(self):
         import inspect
         import routes.settings as rs
@@ -3215,7 +2966,6 @@ class TestThePendingWindowHasNoGaps:
         import inspect
         import routes.settings as rs
 
-        # module-level function, so its source already sits at column 0
         tree = ast.parse(inspect.getsource(rs._active_launch_placement))
         reads = [
             node
@@ -3237,8 +2987,6 @@ class TestThePendingWindowHasNoGaps:
             assert line.endswith("= _mem_settings") or line.endswith("= None"), line
 
     def test_the_spawn_caller_clears_only_on_success(self):
-        """An unconditional clear undid the in-spawn re-arm and left the outer
-        recovery rungs respawning from the captured settings unmarked."""
         import inspect
         from core.inference.llama_cpp import LlamaCppBackend
 
@@ -3256,11 +3004,6 @@ class TestThePendingWindowHasNoGaps:
 
 
 class TestOneLaunchReadsOneSettingsSnapshot:
-    """`load_model` captures the pair once and decides the argv from it, so every
-    consumer inside the launch must read that snapshot. The child-environment scrub
-    read the live settings, so a save landing mid-launch gave the process flags from
-    one pair and an environment scrubbed under the other."""
-
     def test_no_scrub_in_load_model_reads_the_live_settings(self):
         import ast
         import inspect
@@ -3314,10 +3057,6 @@ class TestOneLaunchReadsOneSettingsSnapshot:
 
 
 class TestOnlyALoadablePluginCountsAsAGpuBackend:
-    """A disabled backend leaves `ggml-cuda.dll.bak` behind, which is precisely when
-    the build ships none. A prefix match read those as a backend, so a CPU-only install
-    could be confirmed for full offload and take DirectIO over host-resident weights."""
-
     LOADABLE = (
         "ggml-cuda.dll",
         "ggml-vulkan.dll",
@@ -3348,10 +3087,6 @@ class TestOnlyALoadablePluginCountsAsAGpuBackend:
 
 
 class TestRecoveryRungsReadTheLaunchSnapshot:
-    """Every rung of one launch decides from the pair that launch captured. The fit-on
-    and arch-crash recoveries called live `should_mlock()` and passed no `settings`, so
-    a save mid-launch gave the retry toggles the rest of the launch never saw."""
-
     def test_load_model_never_calls_the_live_mlock_helper(self):
         import inspect
         from core.inference.llama_cpp import LlamaCppBackend
@@ -3386,13 +3121,6 @@ class TestRecoveryRungsReadTheLaunchSnapshot:
 
 
 class TestAnyInstalledGpuPluginMustBeLoadable:
-    """A CUDA-only runtime check was the single fail-OPEN path into
-    `_mem_gpu_offload_confirmed`. `ggml-hip.dll` present with `amdhip64*.dll` absent
-    loads no more than a CUDA build without cudart: llama.cpp reports no devices and
-    keeps the weights on the CPU, while the host inventory still lists the card. The
-    launch was then confirmed for full offload and given managed DirectIO, trading a
-    pageable mapping for a model-sized allocated buffer."""
-
     def _install(self, tmp_path, plugin, runtime_names):
         (tmp_path / plugin).write_text("")
         libs = tmp_path / "libs"
@@ -3418,25 +3146,16 @@ _LIST_DEVICES_VULKAN = (
 
 
 class TestTheBuildsOwnDeviceListIsTheEvidence:
-    """The confirmation used to be six filename checks standing in for one question:
-    will the child place the weights on a discrete GPU. Each was a proxy that a build
-    enumerating nothing could still satisfy. `--list-devices` is the loader's own
-    verdict, so a missing runtime, a disabled plugin, a wrong-vendor plugin and a
-    GGML_BACKEND_PATH plugin all resolve without reading a filename."""
-
     def test_it_parses_a_real_gpu_listing(self):
         from core.inference.llama_cpp import _parse_listed_devices
         assert _parse_listed_devices(_LIST_DEVICES_GPU) == ["CUDA0", "CUDA1"]
 
     def test_the_init_noise_above_the_header_is_not_a_device(self):
-        """`  Device 0: ...` is indented and has a colon, so only the header keeps it out."""
         from core.inference.llama_cpp import _parse_listed_devices
         assert "Device" not in "".join(_parse_listed_devices(_LIST_DEVICES_GPU))
 
     @pytest.mark.parametrize("text", [_LIST_DEVICES_NONE, _LIST_DEVICES_BARE])
     def test_both_renderings_of_no_devices_are_an_answer(self, text):
-        """Different builds print `(none)` or nothing at all. Both mean zero devices,
-        which is a real answer and must not collapse into "could not tell"."""
         from core.inference.llama_cpp import _parse_listed_devices
         assert _parse_listed_devices(text) == []
 
@@ -3444,7 +3163,6 @@ class TestTheBuildsOwnDeviceListIsTheEvidence:
         "text", ["", None, "error: unknown argument --list-devices\n", "garbage\n"]
     )
     def test_no_header_is_no_answer(self, text):
-        """An older build that rejects the flag is not evidence of having no devices."""
         from core.inference.llama_cpp import _parse_listed_devices
         assert _parse_listed_devices(text) is None
 
@@ -3479,8 +3197,6 @@ class TestOnlyEnumeratedDevicesConfirmAnOffload:
         assert self._confirm(monkeypatch, ["CUDA0"]) is True
 
     def test_a_build_reporting_no_devices_declines(self, monkeypatch):
-        """The CUDA-without-cudart, HIP-without-amdhip64, disabled-plugin and
-        wrong-vendor cases all arrive here as an empty list."""
         assert self._confirm(monkeypatch, []) is False
 
     def test_an_unanswered_probe_declines(self, monkeypatch):
@@ -3490,8 +3206,6 @@ class TestOnlyEnumeratedDevicesConfirmAnOffload:
         assert self._confirm(monkeypatch, ["CUDA0"], host_resident = True) is False
 
     def test_a_platform_that_cannot_use_dio_never_probes(self, monkeypatch):
-        """Off Windows no answer can reach a flag, now or after a later save, so the
-        subprocess is not worth spawning."""
         from core.inference.llama_cpp import LlamaCppBackend
 
         def _boom(
@@ -3510,7 +3224,6 @@ class TestOnlyEnumeratedDevicesConfirmAnOffload:
         assert self._confirm(monkeypatch, ["CPU"]) is False
 
     def test_a_pinned_device_the_build_never_listed_declines(self, monkeypatch):
-        """The stale-pin case: the host reports a card the child cannot open."""
         assert self._confirm(monkeypatch, ["CUDA0"], gpu_indices = [1]) is False
 
     def test_every_pinned_device_must_be_listed(self, monkeypatch):
@@ -3518,8 +3231,6 @@ class TestOnlyEnumeratedDevicesConfirmAnOffload:
         assert self._confirm(monkeypatch, ["CUDA0", "CUDA1"], gpu_indices = [0, 1]) is True
 
     def test_a_vulkan_target_still_needs_the_discreteness_probe(self, monkeypatch):
-        """--list-devices does not say whether the VRAM is carved out of system RAM,
-        and an iGPU full offload is still host-backed."""
         assert self._confirm(monkeypatch, ["Vulkan0"], discrete = False) is False
         assert self._confirm(monkeypatch, ["Vulkan0"], discrete = True) is True
 
@@ -3527,10 +3238,7 @@ class TestOnlyEnumeratedDevicesConfirmAnOffload:
         assert self._confirm(monkeypatch, ["CUDA0"], discrete = False) is True
 
     def test_an_external_vulkan_plugin_names_itself_like_any_other(self):
-        """What the plugin-root scan was approximating: the build lists the device it
-        loaded, wherever the plugin came from."""
         from core.inference.llama_cpp import LlamaCppBackend, _parse_listed_devices
-
         devices = _parse_listed_devices(_LIST_DEVICES_VULKAN)
         assert LlamaCppBackend._devices_are_vulkan(devices, None) is True
 
@@ -3555,7 +3263,6 @@ class TestTheDeviceListIsProbedOncePerLoad:
             m._LOAD_PROBE_STATE.rows = None
 
     def test_an_unanswered_probe_is_memoised_too(self, monkeypatch):
-        """Otherwise a build that hangs on the flag pays the timeout once per rung."""
         import core.inference.llama_cpp as m
 
         calls = []
@@ -3574,9 +3281,7 @@ class TestTheDeviceListIsProbedOncePerLoad:
             m._LOAD_PROBE_STATE.rows = None
 
     def test_the_two_probes_do_not_share_a_slot(self, monkeypatch):
-        """One memo, two kinds: the device list and the Vulkan discreteness rows."""
         import core.inference.llama_cpp as m
-
         m._arm_load_probe_memo()
         try:
             m._load_probe_memo_put("devices", "b", ["CUDA0"])
@@ -3620,9 +3325,6 @@ class TestTheDeviceListIsProbedOncePerLoad:
 
 
 class TestTheLaunchPublishesItsPlacementWindow:
-    """Kept from the class that also held the old CUDA-runtime checks: the window
-    itself is still real, the filename checks that shared the class are not."""
-
     def test_the_snapshot_is_published_before_any_placement_work(self):
         import inspect
         from core.inference.llama_cpp import LlamaCppBackend
@@ -3634,10 +3336,6 @@ class TestTheLaunchPublishesItsPlacementWindow:
 
 
 class TestTheCaptureAndThePublicationAreOneAct:
-    """A launch is committed to the pair from the moment it READS it, so publishing
-    afterwards, however soon, left a window where a save was answered from a state in
-    which the launch did not exist yet."""
-
     def _mod(self):
         import utils.model_memory_settings as mm
         return mm
@@ -3651,8 +3349,6 @@ class TestTheCaptureAndThePublicationAreOneAct:
         assert seen[-1] == (True, False)
 
     def test_a_save_inside_the_window_republishes_the_newer_pair(self, monkeypatch):
-        """The write bumps a generation, which is how this module already detects a
-        save racing a read."""
         mm = self._mod()
         pairs = [(True, False), (False, True), (False, True)]
         gens = [(0, 0), (0, 1), (0, 1), (0, 1), (0, 1)]
@@ -3673,7 +3369,6 @@ class TestTheCaptureAndThePublicationAreOneAct:
         assert len(seen) == 1
 
     def test_a_write_storm_still_terminates(self, monkeypatch):
-        """Bounded like the read it mirrors, so a pathological writer cannot spin."""
         mm = self._mod()
         counter = iter(range(10_000))
         monkeypatch.setattr(mm, "get_model_memory_settings", lambda: (True, True))
@@ -3684,9 +3379,7 @@ class TestTheCaptureAndThePublicationAreOneAct:
 
 
 class TestTheProbeSeesWhatTheChildWillSee:
-    """On Windows the CUDA runtime comes from the managed venv, and only
-    `_llama_server_env_for_binary` puts it on PATH. Probing the raw environment
-    reported no devices for installs whose child loads CUDA perfectly."""
+    """On Windows only _llama_server_env_for_binary puts the venv's CUDA runtime on PATH."""
 
     def test_the_probe_builds_the_child_env(self, monkeypatch):
         import core.inference.llama_cpp as m
@@ -3707,8 +3400,6 @@ class TestTheProbeSeesWhatTheChildWillSee:
         assert seen["env"]["PATH"] == "/venv/torch/lib"
 
     def test_the_callers_placement_removals_are_replayed(self, monkeypatch):
-        """A manual-mode or gpu_ids load hides devices from the child on purpose, so
-        the probe must not see them either -- while keeping the native paths."""
         import core.inference.llama_cpp as m
 
         monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
@@ -3745,9 +3436,7 @@ class TestTheProbeSeesWhatTheChildWillSee:
 
 
 class TestOnlyAClassifiableDeviceConfirms:
-    """`--list-devices` proves a device is LIVE, not discrete. A SYCL or OpenCL build
-    on an integrated Intel GPU enumerates `SYCL0` happily, and nothing here can tell
-    its VRAM is system RAM."""
+    """--list-devices proves a device is live, not discrete."""
 
     def _confirm(
         self,
@@ -3781,13 +3470,10 @@ class TestOnlyAClassifiableDeviceConfirms:
 
     @pytest.mark.parametrize("device", ["ROCm0", "HIP0"])
     def test_an_amd_device_nothing_classified_declines(self, monkeypatch, device):
-        """The empty set means "no APU here" OR "no ROCm torch to ask", and only the
-        first is a fact about the hardware. There is no Windows ROCm wheel, so on the
-        one platform this runs on the second is the usual case."""
+        """An empty APU set can mean no ROCm torch to ask, the usual case on Windows."""
         assert self._confirm(monkeypatch, [device], rocm_classified = False) is False
 
     def test_cuda_does_not_need_the_rocm_classifier(self, monkeypatch):
-        """It has its own upstream answer, so the AMD gate must not narrow it."""
         assert self._confirm(monkeypatch, ["CUDA0"], rocm_classified = False) is True
 
     @pytest.mark.parametrize("device", ["SYCL0", "OpenCL0", "MUSA0", "CANN0", "Metal0"])
@@ -3811,10 +3497,6 @@ class TestOnlyAClassifiableDeviceConfirms:
 
 
 class TestEverySelectedBackendMustBeClassifiable:
-    """A multi-backend build can enumerate a discrete Vulkan device beside an
-    unclassifiable SYCL one. Returning whichever kind was found first confirmed a set
-    that still had weights on an integrated GPU."""
-
     def _confirm(
         self,
         monkeypatch,
@@ -3849,10 +3531,6 @@ class TestEverySelectedBackendMustBeClassifiable:
 
 
 class TestTheDeviceMemoFollowsVisibility:
-    """The child enumerates what the environment lets it see, so the memo is keyed on
-    that too. Keyed on the binary alone, a rung that masks an unsupported adapter kept
-    the original set's failure and could never gain DirectIO."""
-
     def test_a_changed_mask_re_probes(self, monkeypatch):
         import core.inference.llama_cpp as m
 
@@ -3904,10 +3582,6 @@ class TestTheDeviceMemoFollowsVisibility:
 
 
 class TestANarrowingRungProbesItsOwnVisibility:
-    """`_mem_env` is the snapshot from before the gate, so probing with it reused the
-    unnarrowed set's verdict. Keying the memo on visibility only helps if the rung
-    actually passes the narrowed environment in."""
-
     def test_every_rung_passes_the_child_environment(self):
         import ast
         import inspect
@@ -3915,8 +3589,7 @@ class TestANarrowingRungProbesItsOwnVisibility:
 
         from core.inference.llama_cpp import LlamaCppBackend
 
-        # The rungs are the _dio_decision_for calls; other helpers may take child_env too
-        # (#22366's idle clock watch does), so count the rungs, not the keyword.
+        # Count _dio_decision_for calls, since other helpers may take child_env too (#22366).
         tree = ast.parse(textwrap.dedent(inspect.getsource(LlamaCppBackend.load_model)))
         rungs = [
             node
@@ -3952,9 +3625,7 @@ class TestANarrowingRungProbesItsOwnVisibility:
 
 
 class TestTheStripNeverEatsAUserAuthoredPair:
-    """The record says a managed pair exists somewhere, not that it is in THIS argv.
-    A rung that strips a copy keeps the record for `cmd`, so an argv built from that
-    copy matched again and removed the user's own `--load-mode dio`."""
+    """The dio record does not mean this argv holds the managed pair; it may be the user's own."""
 
     def _backend(self):
         from core.inference.llama_cpp import LlamaCppBackend
@@ -4001,10 +3672,6 @@ class TestTheStripNeverEatsAUserAuthoredPair:
 
 
 class TestTheProbeSeesTheNarrowedVisibility:
-    """Removals alone left a narrowing rung's new mask out of the probe, so it
-    re-enumerated the original adapter set and repeated the failure the narrowing
-    existed to clear."""
-
     def test_a_new_mask_reaches_the_probe(self, monkeypatch):
         import core.inference.llama_cpp as m
 
@@ -4046,9 +3713,6 @@ class TestTheProbeSeesTheNarrowedVisibility:
 
 
 class TestLivenessCountsOrdinalsNotIds:
-    """A multi-backend build can enumerate one ordinal twice, as CUDA0 and Vulkan0.
-    Counting ids rejected a pinned launch whose devices were all live."""
-
     def test_one_ordinal_under_two_backends_is_still_covered(self):
         from core.inference.llama_cpp import LlamaCppBackend as B
         assert B._offload_devices_are_live(["CUDA0", "Vulkan0"], [0]) is True
@@ -4063,9 +3727,7 @@ class TestLivenessCountsOrdinalsNotIds:
 
 
 class TestAPassThroughDeviceOverrideDecidesPlacement:
-    """`--device` is appended last and decides where the child really puts the
-    weights, so confirming against the auto-selected ordinals could emit DirectIO for
-    a host-backed device the user pinned."""
+    """`--device` is appended last and decides where the child puts the weights."""
 
     def _confirm(
         self,
@@ -4127,10 +3789,6 @@ class TestAPassThroughDeviceOverrideDecidesPlacement:
 
 
 class TestOneEffectiveDeviceSetFeedsEveryConsumer:
-    """The host-residency verdict and the confirmation have to be about the SAME
-    devices. Resolved apart, an override onto a unified-memory APU was priced against
-    the discrete card it replaced, and DirectIO went to weights in host RAM."""
-
     def _resolve(
         self,
         monkeypatch,
@@ -4181,10 +3839,7 @@ class TestOneEffectiveDeviceSetFeedsEveryConsumer:
 
 
 class TestTheSnapshotIsRetakenAfterEveryCmdMutation:
-    """The arch-crash retry restores `_mem_policy_for_cmd` over `cmd`. Any site that
-    adds or removes the managed pair on `cmd` has to retake it first, or the retry
-    appends a second pair after an addition, or believes an absent one is still there
-    after a removal."""
+    """The arch-crash retry restores _mem_policy_for_cmd, so retake it after changing the pair on cmd."""
 
     def _src(self):
         import inspect
@@ -4203,9 +3858,6 @@ class TestTheSnapshotIsRetakenAfterEveryCmdMutation:
         assert gate.count("_mem_policy_for_cmd = _snapshot_policy_for_cmd()") == 2
 
     def test_every_mutation_before_the_restore_retakes_it(self):
-        """A `_record_memory_state(cmd, ...)` means `cmd` changed meaning. Only the
-        mutations BEFORE the arch-crash restore matter; the ones inside the retry run
-        after the snapshot has been consumed and have nothing left to feed."""
         src = self._src()
         lines = [ln.strip() for ln in src.splitlines()]
         restore = next(i for i, ln in enumerate(lines) if ln.endswith("= _mem_policy_for_cmd"))
@@ -4221,9 +3873,7 @@ class TestTheSnapshotIsRetakenAfterEveryCmdMutation:
 
 
 class TestMaskedDevicesCompareInCompactSpace:
-    """A visibility mask reindexes survivors from 0, so the adapter this launch calls
-    physical 1 is `CUDA0` to the child. Comparing physical against compact rejected a
-    narrowed launch that was fully offloaded, the opposite of the narrowing's purpose."""
+    """A visibility mask reindexes surviving devices from 0 in the child."""
 
     def test_a_survivor_is_translated_to_its_compact_ordinal(self):
         from core.inference.llama_cpp import LlamaCppBackend as B
@@ -4244,8 +3894,6 @@ class TestMaskedDevicesCompareInCompactSpace:
         assert B._compact_ordinals([1], {"CUDA_VISIBLE_DEVICES": "GPU-abc"}) == [1]
 
     def test_a_masked_survivor_now_reads_as_live(self, monkeypatch):
-        """The end-to-end shape of the bug: mask keeps physical 1, the child reports
-        CUDA0, and the launch must still see its pinned device as enumerated."""
         from core.inference.llama_cpp import LlamaCppBackend as B
 
         monkeypatch.setattr(
@@ -4261,10 +3909,7 @@ class TestMaskedDevicesCompareInCompactSpace:
 
 
 class TestSplitModeNoneFollowsTheMainGpu:
-    """llama.cpp keeps only `devices[main_gpu]`, and `--main-gpu` can name a device
-    OUTSIDE the automatic plan, so it replaces the selection rather than narrowing it.
-    Confirming the plan's discrete card while the child used a shared-memory iGPU is
-    exactly the case DirectIO must not take."""
+    """With split mode none, --main-gpu can pick a device outside the plan, replacing the selection."""
 
     def _eff(
         self,
@@ -4296,16 +3941,12 @@ class TestSplitModeNoneFollowsTheMainGpu:
         ) == [1]
 
     def test_without_split_mode_none_it_is_not_a_replacement(self, monkeypatch):
-        """With a layer split the weights spread over the whole selection, so the plan
-        is still what to check."""
         assert self._eff(monkeypatch, [0], ["--main-gpu", "1"]) == [0]
 
     def test_an_unparsable_main_gpu_leaves_the_plan(self, monkeypatch):
         assert self._eff(monkeypatch, [0], ["--split-mode", "none", "--main-gpu", "nope"]) == [0]
 
     def test_the_redirected_device_is_what_gets_classified(self, monkeypatch):
-        """The whole point: a Vulkan iGPU target must reach the Vulkan probe rather
-        than being confirmed off the plan's CUDA card."""
         from core.inference.llama_cpp import LlamaCppBackend as B
 
         monkeypatch.setattr(
@@ -4333,7 +3974,6 @@ class TestSplitModeNoneFollowsTheMainGpu:
         )
 
     def test_a_main_gpu_override_is_also_gated(self, monkeypatch):
-        """Off the DirectIO path nothing is resolved, so no behaviour changes."""
         from core.inference.llama_cpp import LlamaCppBackend as B
         assert B._effective_gpu_selection(
             "llama-server", {}, [0], ["--split-mode", "none", "--main-gpu", "1"], False
@@ -4341,10 +3981,7 @@ class TestSplitModeNoneFollowsTheMainGpu:
 
 
 class TestVulkanOrdinalsAreAlreadyCompact:
-    """ggml passes GGML_VK_VISIBLE_DEVICES through and enumerates what survives, so a
-    Vulkan ordinal is already compact, the same thing `_run_vulkan_probe` documents
-    about its own rows. Translating one again pointed the residency and discreteness
-    checks at a different probe row."""
+    """Vulkan ordinals are already compact under GGML_VK_VISIBLE_DEVICES; do not translate them."""
 
     def test_a_vulkan_launch_is_not_translated(self):
         from core.inference.llama_cpp import LlamaCppBackend as B
@@ -4371,9 +4008,7 @@ class TestVulkanOrdinalsAreAlreadyCompact:
 
 
 class TestAnUnreadDeviceTypeIsNotDiscreteEvidence:
-    """The probe reports all-False when the type query fails, so "not integrated" and
-    "could not read the type" shared a value. That default is right for the page-lock
-    caller and wrong for a loader choice."""
+    """A failed device-type query reports all-False, which must not count as discrete here."""
 
     def _rows(self, monkeypatch, rows):
         from core.inference.llama_cpp import LlamaCppBackend as B
@@ -4404,8 +4039,6 @@ class TestAnUnreadDeviceTypeIsNotDiscreteEvidence:
         assert self._rows(monkeypatch, [{"index": 0, "is_igpu": True, "type_known": True}]) is False
 
     def test_an_older_probe_without_the_column_reads_as_unknown(self):
-        """A staged probe predating the column cannot tell the two apart, so it
-        declines rather than being trusted."""
         from core.inference.llama_cpp import LlamaCppBackend as B
 
         assert B._vulkan_offload_is_discrete.__doc__
@@ -4422,10 +4055,6 @@ class TestAnUnreadDeviceTypeIsNotDiscreteEvidence:
 
 
 class TestThePerModelPairIsUserAuthoredToo:
-    """A per-model `dio` selection is the user's choice as much as a hand-typed flag.
-    Counting only the extras, a rung that stripped a COPY left the per-model pair
-    behind and the next strip took that one instead."""
-
     def test_the_launch_records_the_per_model_pair(self):
         import inspect
         from core.inference.llama_cpp import LlamaCppBackend
@@ -4450,10 +4079,6 @@ class TestThePerModelPairIsUserAuthoredToo:
 
 
 class TestResidencyWithdrawsTheNoReserveDio:
-    """A no-reserve launch's managed DirectIO has to go when no-reserve does: with
-    residency on and no-reserve off the policy emits a page-lock or nothing, never
-    dio, so a streaming child contradicts the new settings."""
-
     def _satisfied(
         self,
         monkeypatch,
@@ -4480,9 +4105,6 @@ class TestResidencyWithdrawsTheNoReserveDio:
         )
 
     def test_the_aggregate_activity_bit_is_not_what_decides(self, monkeypatch):
-        """A scrubbed env var or a vetoed extra also sets `policy_active`, so a user's
-        own dio beside an inherited LLAMA_ARG_MLOCK matched it and every relaunch
-        produced the same child and set it again, leaving reload_required stuck on."""
         assert (
             self._satisfied(
                 monkeypatch,
@@ -4501,7 +4123,6 @@ class TestResidencyWithdrawsTheNoReserveDio:
         )
 
     def test_a_user_authored_dio_does_not(self, monkeypatch):
-        """Theirs to keep; the policy never touched this child."""
         assert (
             self._satisfied(monkeypatch, direct_io = True, dio_applicable = True, policy_active = False)
             is True
@@ -4528,9 +4149,7 @@ class TestResidencyWithdrawsTheNoReserveDio:
 
 
 class TestTheSelectionCarriesBothOrdinalSpaces:
-    """The consumers need the SAME selection in DIFFERENT spaces, and collapsing them
-    broke one or the other: `_amd_apu_wants_unified_memory` is documented to take
-    physical ids, while `--list-devices` reports the child's compact ordinals."""
+    """_amd_apu_wants_unified_memory takes physical ids; --list-devices reports compact ordinals."""
 
     def _sel(
         self,
@@ -4552,7 +4171,6 @@ class TestTheSelectionCarriesBothOrdinalSpaces:
         )
 
     def test_a_mask_splits_the_two_spaces(self, monkeypatch):
-        """Physical APU 1 exposed as compact 0: residency must still classify 1."""
         physical, compact = self._sel(monkeypatch, [1], {"CUDA_VISIBLE_DEVICES": "1"})
         assert physical == [1]
         assert compact == [0]
@@ -4562,7 +4180,6 @@ class TestTheSelectionCarriesBothOrdinalSpaces:
         assert physical == compact == [1]
 
     def test_a_device_override_is_mapped_back_to_physical(self, monkeypatch):
-        """`--device` names compact ids, so the physical form is the derived one."""
         physical, compact = self._sel(
             monkeypatch,
             [0],
@@ -4574,8 +4191,7 @@ class TestTheSelectionCarriesBothOrdinalSpaces:
         assert physical == [3]
 
     def test_main_gpu_is_compact_and_maps_back_to_physical(self, monkeypatch):
-        """`--main-gpu` indexes the child's FILTERED list, so with one masked survivor
-        `--main-gpu 0` is physical 1."""
+        """`--main-gpu` indexes the child's filtered device list."""
         physical, compact = self._sel(
             monkeypatch,
             [0],
@@ -4615,10 +4231,6 @@ class TestTheSelectionCarriesBothOrdinalSpaces:
 
 
 class TestTheVulkanProbeMustCoverItsOwnTargets:
-    """`gpu_indices` carries ordinals from every selected backend, but the probe
-    reports Vulkan rows. Passing all of them let a CUDA target's 0 satisfy Vulkan row
-    0 and leave the real Vulkan device unprobed but treated as discrete."""
-
     def _confirm(self, monkeypatch, devices, rows):
         from core.inference.llama_cpp import LlamaCppBackend as B
 
@@ -4631,8 +4243,6 @@ class TestTheVulkanProbeMustCoverItsOwnTargets:
         return B._gpu_offload_confirmed("llama-server", {}, None, False, True)
 
     def test_a_cuda_ordinal_cannot_satisfy_a_vulkan_row(self, monkeypatch):
-        """Selected CUDA0 and Vulkan1, probe holds only Vulkan0: the Vulkan target is
-        unprobed, so this must decline."""
         assert (
             self._confirm(
                 monkeypatch,
@@ -4675,11 +4285,6 @@ class TestTheVulkanProbeMustCoverItsOwnTargets:
 
 
 class TestAForcedProbeKeepsMlockConservative:
-    """The probe is forced for the DirectIO decision even when the page-lock question
-    would not have run it. An unreadable Vulkan probe answers "not an iGPU", which
-    turned host residency off and recorded the lock as inapplicable, and the
-    comparator then excused a missing lock on weights that may be host-backed."""
-
     def test_an_unanswered_probe_keeps_the_lock_applicable(self):
         import inspect
         from core.inference.llama_cpp import LlamaCppBackend

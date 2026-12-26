@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Compiled multi-row NF4 GEMV with a dynamic decode batch. The rows-per-program count is a Triton constexpr
-picked from the batch size; under torch.compile with a symbolic batch that pinned the graph to one batch size,
-so mark_dynamic raised ConstraintViolationError and dynamic=True compiled a graph per batch size. A symbolic
-batch now launches one row per program (the batch stays a runtime argument; callers passing max_rows, the
-bitsandbytes stand-in, get programs of that many rows with the last group masked); a static one keeps the
-dequantize-once tile."""
+"""A symbolic batch must not be pinned by the constexpr rows-per-program count."""
 
 import pytest
 import torch
@@ -84,7 +79,6 @@ def test_dynamic_true_reuses_one_graph_across_batch_sizes():
 
 
 def test_static_batch_keeps_its_rows_per_program():
-    # A static batch is already one graph per batch size: it keeps the dequantize-once tile, matching eager.
     torch._dynamo.reset()
     args, W = _weights(torch.bfloat16)
     fn = _fn(args)

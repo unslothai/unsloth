@@ -346,6 +346,44 @@ def test_export_keeps_levels_and_uses_inter_frames(tmp_path, codec, pix_fmt):
     assert inter > 0
 
 
+def test_native_h3_raw_export_uses_reference_color(tmp_path, monkeypatch):
+    import io
+
+    av = pytest.importorskip("av")
+    from core.inference.video_minimax_h3 import transcode_video_to_mp4
+
+    # Unambiguous BT.709 luma levels for red, green and blue (limited range).
+    bars = np.repeat(np.eye(3, dtype = np.uint8) * 255, 64, axis = 0)
+    rgb = np.tile(bars[None], (96, 1, 1))
+    src = tmp_path / "color.avi"
+    samples = np.arange(32_000) * (440 * 2 * np.pi / 32_000)
+    stereo = np.stack([np.sin(samples), np.cos(samples)], axis = -1).astype(np.float32)
+    _write_avi(src, "rawvideo", "bgr24", [rgb] * 24, stereo.reshape(1, -1))
+
+    def inspect(data):
+        with av.open(io.BytesIO(data)) as container:
+            codec = container.streams.video[0].codec_context
+            tags = (codec.color_primaries, codec.color_trc, codec.colorspace, codec.color_range)
+            frames = list(container.decode(video = 0))
+            luma = frames[0].to_ndarray(format = "yuv420p")[48, [32, 96, 160]]
+            times = [f.pts * f.time_base for f in frames]
+        with av.open(io.BytesIO(data)) as container:
+            audio = [bytes(p) for p in container.demux(audio = 0) if p.size]
+        return tags, luma, times, audio
+
+    monkeypatch.delenv("UNSLOTH_H3_NATIVE_REFERENCE_COLOR", raising = False)
+    other = inspect(transcode_video_to_mp4(src, fps = 24))
+    tags, luma, times, audio = inspect(transcode_video_to_mp4(src, fps = 24, h3 = True))
+    assert tags == (1, 13, 1, 1)
+    np.testing.assert_allclose(luma, [63, 173, 32], atol = 2)
+    assert len(times) == 24 and times == other[2]
+    assert audio and audio == other[3]
+    monkeypatch.setenv("UNSLOTH_H3_NATIVE_REFERENCE_COLOR", "0")
+    legacy = inspect(transcode_video_to_mp4(src, fps = 24, h3 = True))
+    assert legacy[0] == other[0] and legacy[0] != tags
+    np.testing.assert_array_equal(legacy[1], other[1])
+
+
 def test_export_survives_nan_float_audio(tmp_path):
     import io
 

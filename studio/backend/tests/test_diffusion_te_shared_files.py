@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Hosted pre-quantized text encoders shared across image families.
-
-Equivalence groups let byte-identical encoders share one hosted file; FLUX.2 klein 9B resolves its own (Qwen3-8B)
-files rather than the family base's Qwen3-4B ones; HiDream's T5 loads FLUX.1's file under another component name; the
-int8 ConvRot loader takes text-only Qwen3 and T5 encoders; a missing hosted file falls back to the dense encoder.
-"""
-
 from __future__ import annotations
 
 import json
@@ -41,7 +34,6 @@ def _fam(name):
 @pytest.mark.parametrize(
     "name, base, component, repo, filename",
     [
-        # every Qwen2.5-VL-7B release shares Qwen-Image's file
         ("qwen-image-edit", "Qwen/Qwen-Image-Edit", "text_encoder", "unsloth/Qwen-Image-FP8", None),
         (
             "qwen-image-edit",
@@ -64,7 +56,6 @@ def _fam(name):
             "unsloth/Qwen-Image-FP8",
             None,
         ),
-        # every FLUX.1 release shares schnell's T5
         (
             "flux.1-kontext",
             "black-forest-labs/FLUX.1-Kontext-dev",
@@ -72,7 +63,7 @@ def _fam(name):
             "unsloth/FLUX.1-schnell-FP8",
             None,
         ),
-        # HiDream's text_encoder_3 is the same T5, under another slot, for every distillation
+        # HiDream's text_encoder_3 is the same T5 as FLUX.1's.
         (
             "hidream-i1",
             "HiDream-ai/HiDream-I1-Dev",
@@ -87,7 +78,7 @@ def _fam(name):
             "unsloth/FLUX.1-schnell-FP8",
             "FLUX.1-schnell-text_encoder_2-FP8.safetensors",
         ),
-        # klein: the base and distilled repos of each size share their encoder; the sizes never share
+        # klein base and distilled share an encoder per size; sizes never share.
         (
             "flux.2-klein",
             "black-forest-labs/FLUX.2-klein-base-4B",
@@ -109,7 +100,6 @@ def _fam(name):
             "unsloth/FLUX.2-klein-9B-FP8",
             "FLUX.2-klein-9B-text_encoder-INT8-ConvRot.safetensors",
         ),
-        # the ungated mirror of a gated base is the same encoder
         (
             "flux.2-klein",
             "unsloth/FLUX.2-klein-9B",
@@ -146,7 +136,6 @@ def test_klein_9b_int8_falls_back_to_its_own_fp8_file_never_the_4b_one(rows_publ
     )["text_encoder"]
     assert four.location == "unsloth/FLUX.2-klein-4B-FP8"
     assert four.fallback_filenames[0] == "FLUX.2-klein-4B-text_encoder-FP8.safetensors"
-    # explicit fp8 on the 9B: its own file
     fp8 = tpq.te_prequant_sources_for_base(
         fam, "black-forest-labs/FLUX.2-klein-base-9B", te_quant_mode = "fp8", target = CUDA_BF16
     )["text_encoder"]
@@ -164,7 +153,6 @@ def test_klein_9b_int8_falls_back_to_its_own_fp8_file_never_the_4b_one(rows_publ
         ("z-image", "black-forest-labs/FLUX.2-klein-4B"),
         # Qwen-Image-2.1 is Qwen3-VL-8B
         ("qwen-image-edit", "Qwen/Qwen-Image-2.1"),
-        # an unknown finetune keeps its own dense encoder
         ("flux.2-klein", "someone/FLUX.2-klein-9B-finetune"),
         ("qwen-image-edit", "someone/Qwen-Image-Edit-finetune"),
     ],
@@ -193,8 +181,7 @@ def test_equivalence_groups_hold_the_byte_identical_encoders():
 
 
 def test_a_missing_hosted_file_falls_back_to_the_dense_encoder(monkeypatch):
-    """A default nobody asked for must never fail the load: no file -> no injected encoder, and the caller assembles
-    the dense one (dense weights were kept because nothing resolved on the Hub)."""
+    """A default nobody asked for must never fail the load."""
     calls = []
 
     def fake_load(base, component, source, **kwargs):
@@ -222,11 +209,7 @@ def test_klein_reads_hidden_states_only_so_its_qwen3_head_is_trimmed():
 
     assert family_trims_lm_head("flux.2-klein")
     assert class_trims_lm_head("Qwen3ForCausalLM")
-    # SDXL's CLIPs have no head and the family is not opted in
     assert not family_trims_lm_head("sdxl")
-
-
-# ── loading: HiDream's T5 from FLUX.1's text_encoder_2 file ──────────────────
 
 
 def test_hosted_component_name_is_what_the_checkpoint_is_validated_against():
@@ -242,13 +225,10 @@ def test_hosted_component_name_is_what_the_checkpoint_is_validated_against():
         },
     }
     assert tpq._validate_checkpoint(ckpt, "fp8", src.component, "HiDream-ai/HiDream-I1-Full", None)
-    # without the row's component the same file is refused for text_encoder_3
     assert not tpq._validate_checkpoint(
         ckpt, "fp8", "text_encoder_3", "HiDream-ai/HiDream-I1-Full", None
     )
-    # and the T5 row never leaks into a slot it does not name
     assert tpq.resolve_te_prequant_source(_fam("hidream-i1"), "text_encoder_2", "fp8") is None
-    # FLUX.1's own row is unchanged (no hosted-component override)
     assert tpq.resolve_te_prequant_source(_fam("flux.1"), "text_encoder_2", "fp8").component is None
 
 
@@ -264,9 +244,6 @@ def test_a_four_element_row_is_read_everywhere_a_row_is_unpacked():
     bases, _schemes, te = prequant_repo_role(_fam("flux.2-klein"), "unsloth/FLUX.2-klein-9B-FP8")
     assert te == ("fp8",)
     assert bases == ("black-forest-labs/FLUX.2-klein-9B",)
-
-
-# ── loading: a text-only Qwen3 int8 ConvRot file (klein) ──────────────────────
 
 
 def _qwen3_config(tied):
@@ -287,7 +264,6 @@ def _qwen3_config(tied):
 
 
 def _int8_file(tmp_path, encoder, config):
-    """scripts/build_te_int8_convrot_checkpoint.py's layout, built with its own regex."""
     import importlib.util
     from pathlib import Path
 
@@ -383,11 +359,8 @@ def test_klein_int8_file_has_the_fp8_file_behind_it(rows_published):
     assert source.fallback_filenames[0] == "FLUX.2-klein-4B-text_encoder-FP8.safetensors"
 
 
-# ── loading: a T5 int8 ConvRot file (FLUX.1, HiDream text_encoder_3) ──────────
-
-
 def test_t5_int8_convrot_file_loads_with_its_tied_embedding_and_tracks_dense(tmp_path, monkeypatch):
-    """T5EncoderModel has no head and ties encoder.embed_tokens to shared; every projection, wo included, is int8."""
+    """T5 ties encoder.embed_tokens to shared; every projection, wo included, is int8."""
     import transformers
     from safetensors.torch import save_file
     from transformers import T5Config, T5EncoderModel
@@ -452,7 +425,6 @@ def test_t5_int8_convrot_file_loads_with_its_tied_embedding_and_tracks_dense(tmp
     monkeypatch.setenv(ALLOW_LOCAL_PREQUANT_PATH_ENV, str(tmp_path))
     monkeypatch.setattr(transformers.AutoConfig, "from_pretrained", lambda *_a, **_k: config())
     failures: list = []
-    # Loaded into HiDream's text_encoder_3 slot from a file built as FLUX.1's text_encoder_2.
     encoder = tpq.load_prequant_text_encoder(
         "HiDream-ai/HiDream-I1-Full",
         "text_encoder_3",
@@ -472,7 +444,7 @@ def test_t5_int8_convrot_file_loads_with_its_tied_embedding_and_tracks_dense(tmp
 
 
 def test_int8_leaves_the_small_companion_encoders_bf16(monkeypatch):
-    """FLUX.1's CLIP-L next to its hosted int8 T5: never cast in place (a runtime-only conversion), reported applied."""
+    """FLUX.1's CLIP-L must never be cast in place next to the hosted int8 T5."""
     import core.inference.diffusion_precision as prec
 
     monkeypatch.setattr(prec, "te_quant_supported", lambda *a, **k: True)

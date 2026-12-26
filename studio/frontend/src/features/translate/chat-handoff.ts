@@ -3,6 +3,7 @@
 
 import { useChatArtifactsStore } from "@/features/chat/artifacts/store";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { newChatsStartTemporary } from "@/features/chat/utils/temporary-chat-default";
 import {
   type TranslateHistoryEntry,
   buildChatHandoff,
@@ -25,8 +26,8 @@ export function chatAboutTranslations(
   const runtime = useChatRuntimeStore.getState();
   runtime.setActiveThreadId(null);
   runtime.setActiveProjectId(null);
-  runtime.setIncognito(false);
-  // Staged once the new chat is up: opening one empties the message box, staged text included.
+  runtime.setIncognito(newChatsStartTemporary());
+  // Stage after navigating: a new chat empties the box.
   void navigate({ to: "/chat", search: { new: crypto.randomUUID() } }).then(
     () => useChatArtifactsStore.getState().stageFixPrompt(handoff),
   );

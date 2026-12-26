@@ -241,3 +241,77 @@ def test_internal_and_revoked_keys_keep_their_access():
 def _key_id_of(username):
     _raw, row = storage.create_api_key(username = username, name = "mine")
     return row["id"]
+
+
+@pytest.mark.usefixtures("owner_auth")
+@pytest.mark.parametrize(
+    "extra, status",
+    [
+        ({"voice": "af_heart"}, 200),
+        ({"provider_id": "conn-1", "model": "kokoro"}, 403),
+        ({"voice": "voice1"}, 403),
+        ({"voice": {"id": "voice1"}}, 403),
+        ({"reference": {"input_id": "input1"}}, 403),
+    ],
+)
+def test_an_inference_key_speaks_only_with_built_in_voices(monkeypatch, extra, status):
+    from core.inference import audio_voices
+    from routes import inference
+
+    calls = []
+
+    async def _generate(text, payload, request, subject, **kwargs):
+        calls.append(text)
+        return b"RIFF", 24000, "kokoro", "kokoro"
+
+    monkeypatch.setattr(inference, "_generate_tts_wav", _generate)
+    monkeypatch.setattr(inference, "_persist_tts_clip", lambda *args: None)
+    monkeypatch.setattr(audio_voices, "get", lambda voice_id: voice_id == "voice1")
+    app = FastAPI()
+    app.include_router(inference.router, prefix = "/v1")
+    response = TestClient(app).post(
+        "/v1/audio/speech",
+        json = {"input": "hi", "response_format": "wav", **extra},
+        headers = _key("inference"),
+    )
+    assert response.status_code == status, response.text
+    assert len(calls) == (status == 200)
+
+
+@pytest.mark.usefixtures("owner_auth")
+@pytest.mark.parametrize("access, switches", [("inference", False), ("inference_switch", True)])
+def test_only_an_opted_in_inference_key_may_switch_models(access, switches):
+    from core.inference import providers
+
+    app = FastAPI()
+
+    @app.post("/v1/chat/completions")
+    async def handler(_subject: str = Depends(authentication.get_current_subject)):
+        return lp.may_switch_chat_model(), providers._inference_key_caller()
+
+    headers = _key(access)
+    # The custom provider guard, like every other inference only limit, still sees an inference key.
+    assert TestClient(app).post("/v1/chat/completions", headers = headers).json() == [switches, True]
+    for method, path in ALLOWED:
+        body = _app().request(method, path, headers = headers).json()
+        assert (body["policy"], body["tools_off"]) == ("never", True)
+    for method, path in REFUSED:
+        assert _app().request(method, path, headers = headers).status_code == 403
+
+
+@pytest.mark.usefixtures("owner_auth")
+def test_model_switching_is_stored_listed_and_removed():
+    app = FastAPI()
+    app.include_router(auth_routes.router, prefix = "/api/auth")
+    client, admin = TestClient(app), _key()
+    made = client.post(
+        "/api/auth/api-keys", json = {"name": "k", "access": "inference_switch"}, headers = admin
+    ).json()
+    assert made["api_key"]["access"] == "inference_switch"
+    path = f"/api/auth/api-keys/{made['api_key']['id']}"
+    for access in ("inference", "inference_switch", "inference_switch"):
+        assert client.patch(path, json = {"access": access}, headers = admin).json()["access"] == access
+        listed = client.get("/api/auth/api-keys", headers = admin).json()["api_keys"]
+        assert {k["id"]: k["access"] for k in listed}[made["api_key"]["id"]] == access
+    own = {"Authorization": f"Bearer {made['key']}"}
+    assert client.patch(path, json = {"access": "full"}, headers = own).status_code == 403

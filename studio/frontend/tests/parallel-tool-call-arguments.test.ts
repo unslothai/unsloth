@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Id-less index-based deltas reuse one slot; the call boundary is the end of a top-level
-// JSON object, not a name change.
+// Id-less index deltas reuse one slot; a call ends with its top-level JSON object, not a name change.
 
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import {
   createBoundaryScan,
@@ -134,8 +133,7 @@ test("arguments that are not one JSON object fall back rather than replay", () =
   assert.equal(toolCallReplayArguments(undefined, undefined), "{}");
 });
 
-// chat-adapter.ts cannot be imported, so lift the real loop: a re-implementation would pass
-// while the adapter stays broken.
+// chat-adapter.ts cannot be imported, so lift the real loop rather than re-implement it.
 const adapterSource = readSrc("features/chat/api/chat-adapter.ts");
 
 function liftBetween(what: string, from: string, to: string): string {
@@ -205,10 +203,7 @@ interface LoopPart {
   extra_content?: unknown;
 }
 
-/**
- * `mintPartIds`: accumulation tests use identity ids; card tests use the shipped
- * `<backend id>:<uuid>` mint, under which mismatched halves actually fail to match.
- */
+/** `mintPartIds` uses the shipped `<backend id>:<uuid>` mint, so mismatched halves fail to match. */
 function makeStream(mintPartIds = false): {
   feed: (batch: DeltaCall[], finished?: boolean) => boolean;
   parts: LoopPart[];
@@ -422,8 +417,7 @@ test("an id stamped on a later fragment still claims its own slot", () => {
 });
 
 test("a fragment repeating the slot's id continues that call", () => {
-  // llama-server grows the name across deltas, so opening a call here gives
-  // two cards one id.
+  // llama-server grows the name across deltas; a new call would give two cards one id.
   const parts = run([
     [{ id: "call_a", index: 0, function: { name: "web", arguments: '{"q":"x"}' } }],
     [{ id: "call_a", index: 0, function: { name: "web_search" } }],
@@ -533,8 +527,7 @@ test("an opening delta after a closed call does not claim it", () => {
 });
 
 test("a name held for the next call grows across deltas", () => {
-  // OpenAI streams "web" then "_search"; llama-server resends "web" then
-  // "web_search". Last-write-wins opens the call as "_search".
+  // OpenAI streams "web" then "_search"; llama-server resends "web" then "web_search".
   for (const fragments of [
     ["web", "_search"],
     ["web", "web_search"],
@@ -714,8 +707,7 @@ test("an argument fragment that is not a string does not abort the stream", () =
 });
 
 test("a fragment that does not open an object does not open a call", () => {
-  // A next call begins with its own "{"; forking on anything else made a stray
-  // scalar suffix run the tool twice.
+  // A next call opens with its own "{"; forking on a stray scalar ran the tool twice.
   const parts = run([
     [{ index: 0, function: { name: "q", arguments: '{"query":"a"}' } }],
     [{ index: 0, function: { name: "q", arguments: '"b"' } }],
@@ -1466,8 +1458,7 @@ test("the marker is only recognised by the text that proves it", () => {
 });
 
 test("an empty _raw is an argument, not the marker", () => {
-  // Both writers are guarded on non-empty text, so `{ _raw: "" }` beside an
-  // empty argsText is a real argument. Equality alone read it as the marker.
+  // Both writers skip empty text, so `{ _raw: "" }` with empty argsText is a real argument.
   assert.equal(toolCallReplayArguments("", { _raw: "" }), '{"_raw":""}');
   assert.equal(toolCallReplayArguments(undefined, { _raw: "" }), '{"_raw":""}');
 });

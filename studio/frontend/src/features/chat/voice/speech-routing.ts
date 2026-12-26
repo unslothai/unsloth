@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Per-message voice for read aloud; unset fields fall back to Settings → Voice. */
 export interface SpeechVoiceOverride {
   engine?: "system" | "studio" | "custom";
   studioModel?: string;
@@ -9,6 +8,9 @@ export interface SpeechVoiceOverride {
   studioVoiceId?: string;
   systemVoiceURI?: string;
   providerVoice?: string;
+  providerId?: string;
+  providerModel?: string;
+  providerInstructions?: string;
   rate?: number;
   pitch?: number;
 }
@@ -22,7 +24,6 @@ type SpeechRouter = (text: string) => RoutedSpeech | null;
 
 const routers = new Set<SpeechRouter>();
 
-/** Lets read aloud pick the speaker's voice: the speech adapter only gets the message text. */
 export function registerSpeechRouter(router: SpeechRouter): () => void {
   routers.add(router);
   return () => {
@@ -30,7 +31,6 @@ export function registerSpeechRouter(router: SpeechRouter): () => void {
   };
 }
 
-/** The first router that recognises the text decides its voice and what is spoken. */
 export function routeSpeech(text: string): RoutedSpeech | null {
   for (const router of routers) {
     const routed = router(text);
@@ -41,7 +41,7 @@ export function routeSpeech(text: string): RoutedSpeech | null {
 
 let automatic = false;
 
-/** Auto read may not load a model; speak() is called synchronously, so the flag covers that call. */
+/** Auto read may not load a model; the flag covers only the synchronous speak(). */
 export function speakAutomatically(speak: () => void): void {
   automatic = true;
   try {
@@ -55,7 +55,6 @@ export function speechIsAutomatic(): boolean {
   return automatic;
 }
 
-// Chats that read each finished reply aloud even with the global Read replies aloud off.
 const autoReadThreads = new Set<string>();
 
 export function setThreadAutoRead(threadId: string): () => void {

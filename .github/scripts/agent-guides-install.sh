@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-# Install one agent CLI for the Local Agent Guides CI; recipes mirror start.py's install_hint.
-# Usage: agent-guides-install.sh <agent>
 set -uo pipefail
 
 AGENT="${1:?usage: agent-guides-install.sh <agent>}"
@@ -28,8 +26,7 @@ npm_retry() {
   return 1
 }
 
-# A `?--flag` option is optional and passed only while the installer still parses it as a case label;
-# vendors treat unknown options as fatal.
+# Vendors treat unknown options as fatal, so `?--flag` is passed only if the installer still parses it.
 installer_args() {
   local script="$1"; shift
   local arg flag
@@ -85,19 +82,12 @@ case "$AGENT" in
   opencode)
     case "${OPENCODE_CHANNEL:-stable}" in
       stable) package="opencode-ai" ;;
-      v2)
-        package="@opencode-ai/cli@beta"
-        if latest_bin="$(npm view @opencode-ai/cli@latest bin --json 2>>"$LOG")" \
-            && grep -q '"opencode2"' <<<"$latest_bin"; then
-          package="@opencode-ai/cli@latest"
-        fi
-        ;;
+      v2) package="@opencode/cli" ;;
       *) install_fail "unknown OpenCode channel '${OPENCODE_CHANNEL}'" ;;
     esac
     npm_retry "$package" || install_fail "npm install -g $package failed"
     ;;
   openclaw)
-    # Prefer npm in CI; fall back to the start.py curl installer.
     if ! npm_retry "openclaw@latest"; then
       curl_bash "https://openclaw.ai/install.sh" || install_fail "openclaw install failed (npm + curl)"
       echo "$HOME/.local/bin" >> "$GITHUB_PATH"

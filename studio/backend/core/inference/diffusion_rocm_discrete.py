@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Discrete ROCm (RDNA) cards: measured activation tables, AUTO int8 and the native int8 seed, per measured family.
-
-Torch-free at import; ``UNSLOTH_ROCM_DISCRETE_AUTO_INT8=0`` turns all of it off."""
+"""Torch-free at import."""
 
 from __future__ import annotations
 
@@ -12,9 +10,13 @@ from typing import Any, Optional
 
 ROCM_DISCRETE_AUTO_INT8_ENV = "UNSLOTH_ROCM_DISCRETE_AUTO_INT8"
 
-# Measured on a discrete RDNA card (RX 9060 XT); widen only per measurement.
-ROCM_DISCRETE_MEASURED_FAMILIES = frozenset({"flux.3-klein", "flux.3-klein-base"})
-# The measured pair, plus qwen-image-2.1: its 1024^2 peak (8136 MiB, R9700) fits the table's untiled-decode column.
+# Measured on RX 9060 XT.
+ROCM_DISCRETE_MEASURED_FAMILIES = frozenset({"flux.3-klein", "flux.3-klein-base", "z-image"})
+# Measured on one chip only (Krea-2: R9700).
+ROCM_DISCRETE_ARCH_FAMILIES: dict[str, frozenset[str]] = {"krea-2": frozenset({"gfx1201"})}
+# Z-Image-Turbo's int8 pictures were further from bf16 with a LoRA than without.
+ROCM_DISCRETE_LORA_KEEPS_BF16 = frozenset({"z-image"})
+# qwen-image-2.1's 1024^2 peak fits the table's untiled-decode column.
 ROCM_CALIBRATED_FAMILIES = ROCM_DISCRETE_MEASURED_FAMILIES | frozenset({"qwen-image-2.1"})
 
 
@@ -27,6 +29,22 @@ def _family_name(family: Any) -> str:
     return str(getattr(family, "name", family) or "").strip().lower()
 
 
+def rocm_discrete_int8_family(family: Any, target: Any) -> bool:
+    name = _family_name(family)
+    if name in ROCM_DISCRETE_MEASURED_FAMILIES:
+        return True
+    archs = ROCM_DISCRETE_ARCH_FAMILIES.get(name)
+    if not archs:
+        return False
+    try:
+        import torch
+
+        from .rocm_bf16 import _device_gfx_arch
+        return _device_gfx_arch(torch, getattr(target, "ordinal", None)) in archs
+    except Exception:  # noqa: BLE001 - an unreadable card keeps bf16
+        return False
+
+
 def _rocm_target(target: Any) -> bool:
     return (
         getattr(target, "device", None) == "cuda"
@@ -36,8 +54,11 @@ def _rocm_target(target: Any) -> bool:
 
 
 def _card_discrete(target: Any) -> bool:
-    """True only for a card positively classified discrete (not an APU); unreadable is False."""
     try:
+        from .diffusion_memory import apu_pool_is_card
+
+        if apu_pool_is_card():
+            return True
         from .diffusion_layer_split_plan import _rocm_card_unified
 
         ordinal = getattr(target, "ordinal", None)
@@ -50,7 +71,7 @@ def _card_discrete(target: Any) -> bool:
 
 
 def rocm_calibrated_activation_ok(family: Any, target: Any) -> bool:
-    """Whether the measured activation table may price this discrete ROCm card (the caller checks SDPA)."""
+    """The caller checks SDPA."""
     if not rocm_discrete_enabled() or not _rocm_target(target):
         return False
     if _family_name(family) not in ROCM_CALIBRATED_FAMILIES:
@@ -74,7 +95,7 @@ def rocm_discrete_auto_int8_reason(
         if not rocm_discrete_enabled() or not _rocm_target(target):
             return None
         name = _family_name(family)
-        if name not in ROCM_DISCRETE_MEASURED_FAMILIES:
+        if not rocm_discrete_int8_family(name, target):
             return None
         from .diffusion_memory import plan_keeps_transformer_resident
         from .diffusion_transformer_quant import TQ_INT8, native_quant_scheme
@@ -97,7 +118,7 @@ def rocm_discrete_auto_int8_reason(
         return None
 
 
-# Raw whole-render peak (MiB above resident weights, margin not yet applied): Qwen-Image-2.1-Turbo, 1024^2, R9700.
+# MiB above resident weights, margin not applied: 1024^2, R9700.
 _ROCM_NATIVE_INT8_PEAK_MIB: dict[str, int] = {"qwen-image-2.1": 8136}
 _ROCM_NATIVE_INT8_SPEED_MODES = frozenset({"default"})
 

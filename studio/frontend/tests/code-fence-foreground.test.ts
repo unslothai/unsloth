@@ -7,7 +7,7 @@ import { runInNewContext } from "node:vm";
 import type { HighlightResult } from "@streamdown/code";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import { fenceLineForeground } from "../src/components/assistant-ui/code-fence-foreground.ts";
 import {
   isBlankLine,
@@ -133,6 +133,15 @@ test("font styles and token backgrounds retain their spans", () => {
   assert.match(html, /font-weight:bold/);
   assert.match(html, /--sdm-tbg:#ff0000/);
   assert.match(html, /--shiki-dark-bg:#ff0000/);
+});
+
+test("an italic comment keeps its own span and the rest of its line still shares one color", () => {
+  const italic = { color: "#A0A1A7", "--shiki-dark": "#7F848E", "--shiki-light-font-style": "italic", "--shiki-dark-font-style": "italic" };
+  const line = [token("a"), token("b"), token("# why", undefined, undefined, { htmlStyle: italic })];
+  assert.deepEqual(fenceLineForeground(line)?.inherited, [true, true, false]);
+  const html = render(line);
+  assert.equal(spanCount(html), 2);
+  assert.match(html, /--shiki-light-font-style:italic/);
 });
 
 test("attributes and unrecognized styles leave line inheritance unchanged", () => {

@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Early int8 probe warm-up: started with the load, joined before timing, reused at the swap. CPU only."""
-
 from __future__ import annotations
 
 import ast
+import sys
 import threading
+import time
 import types
 from pathlib import Path
 
@@ -59,7 +59,7 @@ def test_the_early_warm_up_runs_on_its_own_thread_and_the_swap_reuses_it(monkeyp
     gate = threading.Event()
     calls = _record(monkeypatch, gate)
     assert gemm.start_early_probe_prewarm(0, rotated = True, producer = True)
-    assert not gemm.start_early_probe_prewarm(0, rotated = True, producer = True)  # one per card
+    assert not gemm.start_early_probe_prewarm(0, rotated = True, producer = True)
     gate.set()
     gemm.join_early_probe_prewarm()
     assert calls == [(0, True, True, 2, "unsloth-probe-prewarm-early")]
@@ -96,12 +96,11 @@ def test_switches_and_non_cuda_cards_start_nothing(monkeypatch):
 
 
 def _rdna(monkeypatch, gate = None):
-    """ROCm host with the RDNA parity probe stubbed: records (device, thread name)."""
     import core.inference.diffusion_native_w8a8_rdna as rdna
 
     seen = []
 
-    def prepare(device = None):
+    def prepare(device = None, stop = None):
         if gate is not None:
             assert gate.wait(10)
         seen.append((str(device), threading.current_thread().name))
@@ -114,17 +113,17 @@ def _rdna(monkeypatch, gate = None):
 
 
 def test_rocm_runs_the_rdna_parity_probe_early_on_its_own_thread(monkeypatch):
-    # gfx1151: the W8A8 kernels' parity probe (cold Triton compiles) runs beside the reads, joined before timing
+    # The RDNA parity probe (cold Triton compiles) runs beside the reads, joined before timing.
     calls = _record(monkeypatch)
     gate = threading.Event()
     seen = _rdna(monkeypatch, gate)
     assert gemm.start_early_probe_prewarm(1, rotated = True, producer = True)
-    assert not gemm.start_early_probe_prewarm(1, rotated = True, producer = True)  # one per card
+    assert not gemm.start_early_probe_prewarm(1, rotated = True, producer = True)
     gate.set()
     gemm.join_early_probe_prewarm(1)
     assert seen == [("cuda:1", "unsloth-rdna-parity-early")]
-    assert calls == []  # the CUDA warm-up never runs on ROCm
-    assert not gemm.start_early_probe_prewarm(1, rotated = True, producer = True)  # done: not again
+    assert calls == []
+    assert not gemm.start_early_probe_prewarm(1, rotated = True, producer = True)
 
 
 def test_rocm_early_parity_switches(monkeypatch):
@@ -138,6 +137,159 @@ def test_rocm_early_parity_switches(monkeypatch):
     assert not gemm.start_early_probe_prewarm(0, rotated = True, producer = True)
     gemm.join_early_probe_prewarm()
     assert seen == []
+
+
+def test_rocm_first_start_builds_the_attention_check_beside_the_parity_probe(monkeypatch):
+    import core.inference.diffusion_int8_attention as attention
+    import core.inference.diffusion_native_w8a8_rdna as rdna
+
+    built, gate = [], threading.Event()
+
+    def prebuild(index, heads, head_dim, stop):
+        built.append((index, heads, head_dim, threading.current_thread().name))
+        gate.set()
+
+    seen = _rdna(monkeypatch, gate)  # the parity probe waits for the build: both must run at once
+    monkeypatch.setattr(attention, "prebuild_check_kernels", prebuild)
+    monkeypatch.setattr(rdna, "first_start", lambda device: True)
+    assert gemm.start_early_probe_prewarm(0, rotated = True, producer = False, attention = (32, 128))
+    gemm.join_early_probe_prewarm(0)
+    assert built == [(0, 32, 128, "unsloth-int8-attention-early")]
+    assert seen == [("cuda:0", "unsloth-rdna-parity-early")]
+    # A returning start has the results on disk.
+    monkeypatch.setattr(rdna, "first_start", lambda device: False)
+    monkeypatch.setattr(gemm, "_EARLY_DONE", {})
+    assert gemm.start_early_probe_prewarm(0, rotated = True, producer = False, attention = (32, 128))
+    gemm.join_early_probe_prewarm(0)
+    assert len(built) == 1 and len(seen) == 2
+
+
+def test_no_thread_uses_the_card_before_the_bitsandbytes_library_is_loaded(monkeypatch, tmp_path):
+    """Loaded beside the first launches, bitsandbytes' library and those launches waited for each other for good."""
+    import core.inference.diffusion_int8_attention as attention
+    import core.inference.diffusion_native_w8a8_rdna as rdna
+
+    order = []
+    monkeypatch.setattr(gemm, "_test_order", order, raising = False)
+    (tmp_path / "bitsandbytes.py").write_text(
+        "import time\n"
+        "from core.inference import diffusion_int8_gemm as gemm\n"
+        "time.sleep(0.2)\n"
+        "gemm._test_order.append('library')\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    for name in [n for n in sys.modules if n.split(".")[0] == "bitsandbytes"]:
+        monkeypatch.delitem(sys.modules, name)
+    # Windows: Unsloth's stand-in answers for bitsandbytes before any folder is searched.
+    finders = [f for f in sys.meta_path if not getattr(f, "_unsloth_bnb_shim", False)]
+    monkeypatch.setattr(sys, "meta_path", finders)
+    _rdna(monkeypatch)
+    monkeypatch.setattr(rdna, "first_start", lambda device: True)
+    monkeypatch.setattr(rdna, "prepare", lambda *a: order.append("probe"))
+    monkeypatch.setattr(attention, "prebuild_check_kernels", lambda *a: order.append("builds"))
+    try:
+        assert gemm.start_early_probe_prewarm(0, rotated = True, producer = False, attention = (32, 128))
+        gemm.join_early_probe_prewarm(0)
+    finally:
+        sys.modules.pop("bitsandbytes", None)
+    assert order[0] == "library" and sorted(order[1:]) == ["builds", "probe"]
+
+
+def test_the_join_waits_for_the_attention_builds(monkeypatch):
+    import core.inference.diffusion_int8_attention as attention
+    import core.inference.diffusion_native_w8a8_rdna as rdna
+
+    done = []
+    _rdna(monkeypatch)
+    monkeypatch.setattr(rdna, "first_start", lambda device: True)
+    monkeypatch.setattr(
+        attention, "prebuild_check_kernels", lambda *a: (time.sleep(0.3), done.append(a))
+    )
+    assert gemm.start_early_probe_prewarm(0, rotated = True, producer = False, attention = (24, 128))
+    gemm.join_early_probe_prewarm(0)
+    assert [d[:3] for d in done] == [(0, 24, 128)]  # no timed check may run beside a build
+
+
+def test_a_stop_skips_the_builds_that_have_not_started(monkeypatch):
+    import core.inference.diffusion_native_w8a8_rdna as rdna
+
+    stops, started = [], threading.Event()
+
+    def prepare(device = None, stop = None):
+        stops.append(stop)
+        started.set()
+        assert stop.wait(10)  # a join alone would wait here
+        return False
+
+    _rdna(monkeypatch)
+    monkeypatch.setattr(rdna, "prepare", prepare)
+    assert gemm.start_early_probe_prewarm(0, rotated = True, producer = False)
+    assert started.wait(10)
+    gemm.stop_early_probe_prewarm()
+    assert not gemm._EARLY_PREWARM and not gemm._EARLY_STOP and 0 not in gemm._EARLY_DONE
+    assert gemm.start_early_probe_prewarm(0, rotated = True, producer = False)
+    gemm.stop_early_probe_prewarm()
+    assert len(stops) == 2 and stops[0] is not stops[1]
+
+
+@pytest.mark.parametrize("arch", ["gfx1151", "gfx1201"])
+def test_a_first_start_is_asked_for_before_the_plan(monkeypatch, arch):
+    """On RDNA, Qwen-Image-2.1 int8 starts the builds before the plan's compile probe."""
+    from core.inference import diffusion as D
+    from core.inference import diffusion_int8_attention_dispatch as dispatch
+    from core.inference import diffusion_transformer_quant as tq
+    from core.inference import rocm_bf16
+    from core.inference.diffusion_families import detect_family
+
+    monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda t, i = None: arch)
+    monkeypatch.setattr(tq, "_rocm_cuda", lambda target: True)
+    monkeypatch.setattr(tq, "native_quant_host", lambda target: True)
+    monkeypatch.setattr(tq, "rocm_rdna_w8a8_ready", lambda ordinal = None: True)
+    monkeypatch.setattr(tq, "native_quant_scheme", lambda *a, **k: tq.TQ_INT8)
+
+    def probe(target):
+        raise AssertionError("the compile probe belongs to the plan")
+
+    monkeypatch.setattr(tq, "_rdna_compile_tier_proven", probe)
+    qwen, target = (
+        detect_family("Qwen/Qwen-Image-2.1"),
+        types.SimpleNamespace(device = "cuda", ordinal = 0),
+    )
+    assert D._rdna_int8_planned(qwen, {}, target)
+    assert D._rdna_int8_planned(qwen, {"transformer_quant": "int8"}, target)
+    for off in (
+        {"transformer_quant": "none"},
+        {"speed_mode": "off"},
+        {"cpu_offload": True},
+        {"loras": [{"path": "x", "scale": 1.0}]},
+    ):
+        assert not D._rdna_int8_planned(qwen, off, target), off
+    assert not D._rdna_int8_planned(detect_family("stabilityai/sdxl-turbo"), {}, target)
+    monkeypatch.setattr(D.sys, "platform", "linux")
+    assert D._first_start_attention(qwen, 0) == (32, 128)
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_INT8_ATTENTION_KERNEL", "0")
+    assert D._first_start_attention(qwen, 0) is None
+    assert set(dispatch.FIRST_START_ATTENTION) <= {
+        c for v in dispatch.ROCM_AUTO_DITS.values() for c in v
+    }
+
+
+def test_the_attention_shapes_match_the_models(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)  # diffusers asks at import
+    from core.inference import diffusion_int8_attention_dispatch as dispatch
+
+    diffusers = pytest.importorskip("diffusers")
+    import inspect
+
+    for name, (heads, head_dim) in dispatch.FIRST_START_ATTENTION.items():
+        cls = getattr(diffusers, name, None)
+        if cls is None or isinstance(cls, types.ModuleType):
+            continue
+        args = inspect.signature(cls.__init__).parameters
+        assert (args["num_attention_heads"].default, args["attention_head_dim"].default) == (
+            heads,
+            head_dim,
+        )
 
 
 def test_a_card_with_saved_verdicts_compiles_nothing_early(monkeypatch):
@@ -214,7 +366,7 @@ def test_joining_never_blocks_inside_tracing_or_capture(monkeypatch):
     calls = _record(monkeypatch, gate)
     assert gemm.start_early_probe_prewarm(0, rotated = True, producer = False)
     monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
-    gemm.join_early_probe_prewarm()  # returns at once, the thread is still waiting on the gate
+    gemm.join_early_probe_prewarm()
     assert 0 in gemm._EARLY_PREWARM and calls == []
     monkeypatch.setattr(torch.compiler, "is_compiling", lambda: False)
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: True)
@@ -227,7 +379,7 @@ def test_joining_never_blocks_inside_tracing_or_capture(monkeypatch):
 
 
 def test_a_joiner_racing_the_start_waits_for_the_warm_up(monkeypatch):
-    # A joiner that runs between publishing the entry and ``start()`` must still wait for the worker.
+    # A joiner between publishing the entry and start() must still wait for the worker.
     calls = _record(monkeypatch)
     base = threading.Thread
     seen = {}

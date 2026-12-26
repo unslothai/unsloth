@@ -13,19 +13,18 @@ from peft import LoraConfig, PeftModel, get_peft_model
 from peft.utils.other import ModulesToSaveWrapper
 
 
+_NAMES = {"_unfreeze_modules_to_save", "_match_promoted_copies", "_cast_inputs_to_weight_dtype"}
+
+
 def _load_helper():
-    """Exec the helper from source: importing llama.py would pull hardware probes."""
+    """Exec the helpers from source: importing llama.py would pull hardware probes."""
     root = pathlib.Path(__file__).resolve().parents[1]
     src = (root / "unsloth" / "models" / "llama.py").read_text(encoding = "utf-8")
-    fn = next(
-        node
-        for node in ast.parse(src).body
-        if isinstance(node, ast.FunctionDef) and node.name == "_unfreeze_modules_to_save"
-    )
+    fns = [n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name in _NAMES]
     ns = {"torch": torch, "ModulesToSaveWrapper": ModulesToSaveWrapper}
     exec(
         compile(
-            ast.fix_missing_locations(ast.Module(body = [fn], type_ignores = [])), "<llama>", "exec"
+            ast.fix_missing_locations(ast.Module(body = fns, type_ignores = [])), "<llama>", "exec"
         ),
         ns,
     )
@@ -114,3 +113,101 @@ def test_idempotent_and_skips_disabled_adapters():
     with model.disable_adapter():
         unfreeze(model)
         assert not any("modules_to_save" in n for n in _trainable(model))
+
+
+def _scoring_model(task_type):
+    from transformers import (
+        LlamaConfig,
+        LlamaForSequenceClassification,
+        LlamaForTokenClassification,
+    )
+
+    model_class = {
+        "SEQ_CLS": LlamaForSequenceClassification,
+        "TOKEN_CLS": LlamaForTokenClassification,
+    }
+
+    torch.manual_seed(0)
+    config = LlamaConfig(
+        hidden_size = 16,
+        intermediate_size = 32,
+        num_hidden_layers = 1,
+        num_attention_heads = 2,
+        num_key_value_heads = 2,
+        vocab_size = 32,
+        num_labels = 1,
+        pad_token_id = 0,
+    )
+    base = model_class[task_type](config).to(torch.float16).eval()
+    return base, get_peft_model(
+        base, LoraConfig(task_type = task_type, r = 4, target_modules = ["q_proj"])
+    )
+
+
+@pytest.mark.parametrize("task_type", ["SEQ_CLS", "TOKEN_CLS"])
+def test_float16_scoring_model_runs_without_autocast(tmp_path, task_type):
+    ids = torch.arange(1, 9).view(2, 4)
+    _, model = _scoring_model(task_type)
+    with torch.no_grad():
+        expected = model(input_ids = ids).logits
+    _freeze_like_kbit_prep(model)
+    unfreeze(model)
+    unfreeze(model)
+    head = model.base_model.model.score.modules_to_save["default"]
+    assert head.weight.dtype == torch.float32
+    with torch.no_grad():
+        scores = model(input_ids = ids).logits
+    assert scores.dtype == torch.float32 and len(head._forward_pre_hooks) == 1
+    torch.testing.assert_close(scores, expected.float(), atol = 1e-3, rtol = 1e-3)
+
+    model.save_pretrained(tmp_path)
+    reloaded = PeftModel.from_pretrained(_scoring_model(task_type)[0], tmp_path, torch_device = "cpu")
+    unfreeze(reloaded)
+    with torch.no_grad():
+        assert torch.equal(reloaded.eval()(input_ids = ids).logits, scores)
+
+
+@pytest.mark.parametrize("task_type", ["SEQ_CLS", "TOKEN_CLS"])
+def test_float16_scoring_model_runs_without_autocast_through_fastmodel(monkeypatch, task_type):
+    from transformers import Trainer
+    from unsloth.models.vision import FastBaseModel
+
+    def _fast_inner_training_loop(*args, **kwargs):
+        raise AssertionError("no training here")
+
+    monkeypatch.setattr(Trainer, "_inner_training_loop", _fast_inner_training_loop)
+    ids = torch.arange(1, 9).view(2, 4)
+    _, model = _scoring_model(task_type)
+    with torch.no_grad():
+        expected = model(input_ids = ids).logits
+    for _ in range(2):
+        model = FastBaseModel.post_patch_model(model, use_gradient_checkpointing = False)
+    head = model.base_model.model.score.modules_to_save["default"]
+    assert head.weight.dtype == torch.float32 and head.weight.requires_grad
+    with torch.no_grad():
+        scores = model.eval()(input_ids = ids).logits
+    assert scores.dtype == torch.float32 and len(head._forward_pre_hooks) == 1
+    torch.testing.assert_close(scores, expected.float(), atol = 1e-3, rtol = 1e-3)
+
+
+def test_language_model_heads_get_no_hook():
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    config = LlamaConfig(
+        hidden_size = 16,
+        intermediate_size = 32,
+        num_hidden_layers = 1,
+        num_attention_heads = 2,
+        num_key_value_heads = 2,
+        vocab_size = 32,
+    )
+    model = get_peft_model(
+        LlamaForCausalLM(config).to(torch.float16),
+        LoraConfig(r = 4, target_modules = ["q_proj"], modules_to_save = ["embed_tokens", "lm_head"]),
+    )
+    unfreeze(model)
+    saved = [m for m in model.modules() if isinstance(m, ModulesToSaveWrapper)]
+    assert len(saved) == 2
+    for module in saved:
+        copy = module.modules_to_save["default"]
+        assert copy.weight.dtype == torch.float32 and not copy._forward_pre_hooks

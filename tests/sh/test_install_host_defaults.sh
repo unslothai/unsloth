@@ -1,9 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Installers and README must not show a wildcard bind (0.0.0.0) as the DEFAULT launch command.
-# Nothing here keys on README headings or comment prose; flag spellings are read from the
-# typer.Option in unsloth_cli/commands/studio.py, and every window asserts it closed.
+# The default launch command must not bind a wildcard host (0.0.0.0).
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -25,7 +23,6 @@ assert_ge() {
     fi
 }
 
-# One shared probe for the README and installer halves so they cannot drift.
 PROBE="$(mktemp)"
 trap 'rm -f "$PROBE"' EXIT INT TERM
 cat > "$PROBE" << 'PROBE_PY'
@@ -215,7 +212,7 @@ echo ""
 echo "=== host option spellings (derived from the CLI) ==="
 
 _host_flags=$(python3 "$PROBE" flags "$STUDIO_CLI")
-# Canary: a renamed option would otherwise leave every negative assertion matching nothing.
+# Canary: a renamed option would leave every negative assertion matching nothing.
 assert_contains \
     "host flags: the studio CLI declares a long --host option" \
     "$_host_flags" "--"
@@ -224,7 +221,7 @@ echo "  (derived: $(printf '%s' "$_host_flags" | tr '\n' ' '))"
 echo ""
 echo "=== the detector, against fixtures ==="
 
-# Every negative assertion passes when the detector sees nothing, so pin both directions.
+# Negative assertions pass when the detector sees nothing, so pin both directions.
 assert_detects() {
     _label="$1"; _line="$2"; _want="$3"
     _hits=$(printf '%s\n' "$_line" | python3 "$PROBE" scan "$STUDIO_CLI")
@@ -248,7 +245,7 @@ assert_detects "inline env assignment prefix"       "PW='x' unsloth studio -H 0.
 assert_detects "the prefixed shape from #9654"      "UNSLOTH_STUDIO_PASSWORD='x' unsloth studio --host=0.0.0.0" detected
 assert_detects "indented inside a fenced block"     '    unsloth studio -H 0.0.0.0'                detected
 assert_detects "quoted inside a printf"             'printf "%s" "unsloth studio -p 1 -H 0.0.0.0"' detected
-# The fixture is the literal text a launcher script CONTAINS, so the `$` must not expand.
+# The `$` is literal launcher script text and must not expand.
 # shellcheck disable=SC2016
 assert_detects "launched through a variable"        'exec "$UNSLOTH_EXE" studio -H 0.0.0.0'        detected
 assert_detects "wildcard with a port suffix"        'unsloth studio -H 0.0.0.0:8888'               detected
@@ -265,10 +262,6 @@ assert_detects "a trailing comment naming it"       'unsloth studio  # add -H 0.
 assert_detects "a path, not the subcommand"         'unsloth-studio-launcher -H 0.0.0.0'           ignored
 assert_detects "an empty window"                    ''                                             ignored
 
-# Windows are cut from the file's own structure, never from comments or prose.
-
-# Heredoc redirecting into $2, opener through terminator; want=delim returns the terminator.
-# Both come from the same matched line. Continuations are joined only until the heredoc opens.
 _heredoc_window() {
     awk -v q="\"'" -v target="$2" -v want="${3:-body}" '
     !delim {
@@ -320,8 +313,7 @@ _window_close() { printf '%s\n' "$1" | tail -n 1 | sed 's/^[[:space:]]*//; s/[[:
 echo ""
 echo "=== install.sh launcher template ==="
 
-# One helper for start and delimiter: a separate delimiter grep once matched nothing on a
-# split redirect and collapsed the window to a few lines.
+# One helper for start and delimiter: a separate delimiter grep once matched nothing on a split redirect.
 _launcher_delim=$(_heredoc_window "$INSTALL_SH" '_css_launcher' delim)
 _launcher=$(_heredoc_window "$INSTALL_SH" '_css_launcher' body)
 assert_ge \
@@ -340,7 +332,6 @@ assert_no_wildcard_bind \
 echo ""
 echo "=== install.sh end-of-install block ==="
 
-# Anchored on the `if` itself; `_SKIP_AUTOSTART` renames are caught by the prompt canary.
 _end=$(_shell_if_block "$INSTALL_SH" '^if .*_SKIP_AUTOSTART.*; then$')
 # "read" alone also matches "readable" and "_can_read_tty".
 assert_contains \
@@ -370,10 +361,8 @@ assert_no_wildcard_bind \
 echo ""
 echo "=== studio/setup.sh launch hint ==="
 
-# Deliberately not windowed: the `_LLAMA_ONLY` header opens three blocks in setup.sh. Its
-# opt-in text is prose without `studio`, so reading the whole file does not trip.
+# Not windowed: the `_LLAMA_ONLY` header opens three blocks in setup.sh.
 _setup_all=$(cat "$SETUP_SH")
-# Canary: a file that stopped mentioning studio would satisfy the assertion below.
 assert_contains \
     "studio/setup.sh: the footer still prints a launch hint" \
     "$_setup_all" "unsloth studio -p 8888"
@@ -384,8 +373,7 @@ assert_no_wildcard_bind \
 echo ""
 echo "=== the installers, whole file ==="
 
-# Whole-file checks cannot be narrowed by an edit. If they fire, rephrase the opt-in prose
-# rather than deleting them.
+# If these fire, rephrase the opt-in prose rather than deleting the checks.
 assert_no_wildcard_bind \
     "install.sh: no launch command anywhere in the file binds a wildcard host" \
     "$(cat "$INSTALL_SH")"
@@ -402,7 +390,6 @@ assert_contains \
     "README: the structural probe reported its facts" \
     "$_readme_facts" "commands"
 
-# Canaries: an empty parse would let the negative assertion pass vacuously.
 assert_eq \
     "README: every fenced code block is terminated" \
     "balanced" "$(probe_fact fences)"
@@ -413,7 +400,6 @@ assert_ge \
     "README: the README shows at least two studio launch commands" \
     "$(probe_fact commands)" 2
 
-# The first command in document order is the primary one, wherever it moved.
 assert_eq \
     "README: the primary launch command binds no wildcard host" \
     "no" "$(probe_fact primary_binds_wildcard)"

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A tee keeps only the last carriage-return frame; lines without one are written at once."""
-
 import io
 import json
 
@@ -60,13 +58,11 @@ def test_several_bars_in_one_chunk_collapse_per_line():
 
 
 def test_unterminated_prompt_after_a_bar_is_not_withheld():
-    # A prompt with no newline must still reach the file, on its own line.
     log, _console = _tee(["\rbar 40%", "Start Unsloth Studio now? [Y/n]: "])
     assert log == "bar 40%\nStart Unsloth Studio now? [Y/n]: "
 
 
 def test_record_after_a_held_frame_stays_parseable():
-    # A structlog record arriving mid-redraw must still be one JSON line.
     log, _console = _tee(["\rLoading weights:  47%", '{"event": "model_loaded"}\n'])
     lines = log.splitlines()
     assert lines == ["Loading weights:  47%", '{"event": "model_loaded"}']
@@ -98,7 +94,7 @@ def test_file_failure_never_reaches_the_console():
 
 
 def test_a_crlf_line_keeps_its_payload():
-    # "\r\n" is one terminator; on Windows every relayed child line arrives in this shape.
+    # On Windows every relayed child line ends in CRLF.
     log, _console = _tee(["Hardware detected: NVIDIA GeForce RTX 4090\r\n"])
     assert log == "Hardware detected: NVIDIA GeForce RTX 4090\n"
 
@@ -121,13 +117,13 @@ def test_a_crlf_record_stays_one_json_object():
 
 
 def test_a_bar_signing_off_with_a_bare_cr_keeps_its_last_frame():
-    # tqdm's close() can leave the terminator on the same write as the final frame.
+    # tqdm's close() can write the terminator with the final frame.
     log, _console = _tee(["Map:  50%\rMap: 100%\r\n"])
     assert log == "Map: 100%\n"
 
 
 def test_an_all_blank_line_never_writes_a_carriage_return():
-    # The handle adds the platform newline, so a surviving \r would become \r\r\n on Windows.
+    # A surviving \r would become \r\r on Windows.
     for chunk in ("\r\n", "\r\r\r\n", "   \r   \n"):
         log, _console = _tee([chunk])
         assert "\r" not in log, repr(chunk)
@@ -141,7 +137,7 @@ def test_a_zero_length_write_does_not_glue_a_frame_onto_the_next_record():
 
 
 def test_the_collapse_matches_the_desktop_reader():
-    """Same collapse rule as collapse_progress_frames in src-tauri/src/process.rs, so both sinks match."""
+    """Must match collapse_progress_frames in src-tauri/src/process.rs."""
     cases = {
         "plain line": "plain line",
         "a\rb\rc": "c",

@@ -66,7 +66,7 @@ def _responses_sse(events: list[dict]) -> bytes:
     return ("\n".join(chunks) + "\n").encode("utf-8")
 
 
-def _capture_responses_body(monkeypatch, model: str) -> dict:
+def _capture_responses_body(monkeypatch, model: str, **fields) -> dict:
     """Outbound /v1/responses body, including ChatCompletionRequest's default sampling fields."""
     captured: dict = {}
 
@@ -90,12 +90,27 @@ def _capture_responses_body(monkeypatch, model: str) -> dict:
             max_tokens = 32,
             enable_thinking = None,
             reasoning_effort = None,
+            **fields,
         ):
             pass
         await client.close()
 
     _drive(run())
     return captured["body"]
+
+
+def test_a_pinned_function_with_an_invalid_name_adds_no_hosted_tools(monkeypatch):
+    """OpenAI refuses the name; dropping the pin instead would offer tools it bills for."""
+    body = _capture_responses_body(
+        monkeypatch,
+        "gpt-5.5",
+        tools = [{"type": "function", "function": {"name": "ping"}}],
+        tool_choice = {"type": "function", "function": {"name": 123}},
+        enabled_tools = ["web_search", "code_execution", "image_generation"],
+    )
+    no_arguments = {"type": "object", "properties": {}, "additionalProperties": False}
+    assert body["tools"] == [{"type": "function", "name": "ping", "parameters": no_arguments}]
+    assert body["tool_choice"] == {"type": "function", "name": 123}
 
 
 def test_responses_request_body_uses_input_and_instructions(monkeypatch):
@@ -188,6 +203,21 @@ def test_responses_sends_extended_cache_retention_only_where_supported(monkeypat
     ):
         body = _capture_responses_body(monkeypatch, model)
         assert "prompt_cache_retention" not in body, (model, body)
+
+
+def test_responses_rate_limit_in_an_open_stream_stays_named(monkeypatch):
+    """Translate reads the name at the end; the tool loop retries the 502."""
+    failure = {
+        "type": "response.failed",
+        "response": {"error": {"code": "rate_limit_exceeded", "message": "Try again in 1.2s."}},
+    }
+    _mock_http_client(
+        monkeypatch, lambda request: httpx.Response(200, content = _responses_sse([failure]))
+    )
+    line = next(line for line in _drive(run()) if '"error"' in line)
+    error = json.loads(line[len("data:") :])["error"]
+    assert error["message"] == "Try again in 1.2s. (rate_limit_exceeded)"
+    assert error["code"] == "502"
 
 
 def test_responses_failed_without_details_has_actionable_fallback(monkeypatch):
@@ -445,9 +475,6 @@ def test_responses_function_call_output_translates_to_delta_tool_calls(monkeypat
 
 
 def test_responses_parallel_function_calls_get_distinct_indices(monkeypatch):
-    """Parallel function_call items must get distinct delta.tool_calls[].index slots, or index-keyed
-    clients merge the second call into the first."""
-
     def handler(request: httpx.Request) -> httpx.Response:
         events = [
             {"type": "response.created"},
@@ -531,7 +558,27 @@ def test_responses_parallel_function_calls_get_distinct_indices(monkeypatch):
     assert indices == [0, 1], indices
 
 
-def test_responses_follow_up_tool_result_uses_function_call_output_items(monkeypatch):
+_TOOL_TEXT = {"type": "text", "text": "sunny"}
+_TOOL_IMAGE = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+
+
+@pytest.mark.parametrize(
+    ("content", "output"),
+    [
+        ("sunny", "sunny"),
+        ([_TOOL_TEXT, _TOOL_TEXT], "sunnysunny"),
+        (
+            [_TOOL_TEXT, _TOOL_IMAGE],
+            [
+                {"type": "input_text", "text": "sunny"},
+                {"type": "input_image", "image_url": "data:image/png;base64,AAAA"},
+            ],
+        ),
+    ],
+)
+def test_responses_follow_up_tool_result_uses_function_call_output_items(
+    monkeypatch, content, output
+):
     """A follow-up turn must send tool history as function_call and function_call_output input items."""
     captured: dict = {}
 
@@ -573,7 +620,7 @@ def test_responses_follow_up_tool_result_uses_function_call_output_items(monkeyp
                     {
                         "role": "tool",
                         "tool_call_id": "call_xyz",
-                        "content": "sunny",
+                        "content": content,
                     },
                     {"role": "user", "content": "thanks"},
                 ],
@@ -598,14 +645,39 @@ def test_responses_follow_up_tool_result_uses_function_call_output_items(monkeyp
     assert fc["arguments"] == '{"city":"SF"}'
     fco = next(it for it in items if it.get("type") == "function_call_output")
     assert fco["call_id"] == "call_xyz"
-    assert fco["output"] == "sunny"
+    assert fco["output"] == output
 
 
-def test_responses_response_incomplete_maps_to_length_finish_reason(monkeypatch):
+@pytest.mark.parametrize(
+    "end_event",
+    [
+        {"type": "response.incomplete", "response": {}},
+        {"type": "response.incomplete", "response": {"status": None}},
+        {"type": "response.completed", "response": {"status": "incomplete"}},
+    ],
+)
+@pytest.mark.parametrize(
+    "output_event",
+    [
+        {"type": "response.output_text.delta", "delta": "partial"},
+        {
+            "type": "response.output_item.done",
+            "item": {"type": "function_call", "call_id": "c1", "name": "f", "arguments": "{}"},
+        },
+    ],
+    ids = ["text", "tool_call"],
+)
+@pytest.mark.parametrize(
+    "details, expected",
+    [({}, "length"), ({"incomplete_details": {"reason": "content_filter"}}, "content_filter")],
+)
+def test_responses_response_incomplete_maps_to_cut_off_finish_reason(
+    monkeypatch, end_event, output_event, details, expected
+):
     def handler(request: httpx.Request) -> httpx.Response:
         events = [
-            {"type": "response.output_text.delta", "delta": "partial"},
-            {"type": "response.incomplete", "response": {}},
+            output_event,
+            {**end_event, "response": {**end_event["response"], **details}},
         ]
         return httpx.Response(
             200,
@@ -637,7 +709,7 @@ def test_responses_response_incomplete_maps_to_length_finish_reason(monkeypatch)
         for line in lines
         if line.startswith("data:") and line[len("data:") :].strip() not in ("", "[DONE]")
     ]
-    assert "length" in finish_reasons
+    assert [reason for reason in finish_reasons if reason] == [expected]
 
 
 def test_responses_reasoning_effort_included_when_requested(monkeypatch):

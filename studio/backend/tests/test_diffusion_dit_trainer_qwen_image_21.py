@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU tests for the Qwen-Image-2.1 DiT LoRA trainer family: a random QwenImage21Transformer2DModel built from a
-config for the offline checks, and hf-internal-testing/tiny-qwenimage21-pipe (skipped when unreachable) to prove the
-trainer's conditioning and forward reproduce what QwenImage21Pipeline itself feeds the transformer."""
-
 from __future__ import annotations
 
 import json
@@ -69,7 +65,6 @@ def _classes():
 
 
 def _tiny_transformer(seed = 0):
-    """The real block layout (single-stream, block-causal, causal_condition) at toy width."""
     _, T = _classes()
     torch.manual_seed(seed)
     return T(
@@ -104,7 +99,7 @@ def _adapted(seed = 0, rank = 4):
 
 @pytest.fixture
 def tiny_pipe_dir():
-    """Function-scoped so the tests' allow_network marker applies (as in test_diffusion_qwenimage21_large_render)."""
+    """Function-scoped so the tests' allow_network marker applies."""
     _classes()
     from huggingface_hub import snapshot_download
 
@@ -112,9 +107,6 @@ def tiny_pipe_dir():
         return snapshot_download(TINY_PIPE)
     except Exception as exc:  # noqa: BLE001 -- offline CI
         pytest.skip(f"{TINY_PIPE} unavailable: {exc}")
-
-
-# --- registration -------------------------------------------------------------------------------------------------
 
 
 def test_spec_is_registered_bf16_only_and_routes_to_the_dit_trainer():
@@ -135,7 +127,6 @@ def test_family_is_trainable_on_21_and_deploys_on_turbo():
     assert TURBO not in fam.train_base_repos
     assert fam.deploy_base_for(BASE) == TURBO
     assert resolve_trainable_family(BASE, None) == FAMILY
-    # The v1 20B family keeps its own trainer spec.
     assert detect_family("Qwen/Qwen-Image").name == "qwen-image"
 
 
@@ -144,10 +135,10 @@ def test_train_ui_pairs_both_training_ids_with_a_loadable_turbo_pipeline():
 
     info = next(i for i in family_train_infos() if i["name"] == FAMILY)
     assert info["default_base"] == BASE and info["label"] == "Qwen-Image-2.1"
-    # The mirror id pairs with upstream Turbo: Turbo's unsloth mirror is its prequant artifact repo, not a pipeline pick.
+    # Turbo's unsloth mirror holds prequant artifacts, so the mirror base deploys to upstream Turbo.
     assert info["deploy_bases"] == {BASE: TURBO, "unsloth/Qwen-Image-2.1": TURBO}
     assert info["supports_samples"] and info["max_train_batch_size"] is None
-    # info["note"] is blanked on a host without a training GPU, so read the spec the panel shows.
+    # info["note"] is blanked on a host without a training GPU, so read the spec.
     from core.training.diffusion_train_common import _FAMILY_TRAIN_SPECS
 
     assert _FAMILY_TRAIN_SPECS[FAMILY]["note"] == "Trains on Qwen-Image-2.1, runs on 2.1 or Turbo."
@@ -164,7 +155,6 @@ def test_defaults_sit_on_the_32_grid_and_off_grid_resolutions_are_refused(tmp_pa
 
 def test_sampling_follows_the_pipeline_defaults():
     s = sample_inference_settings(FAMILY, BASE)
-    # Qwen-Image-2.1 samples without CFG (true_cfg_scale 1.0); Studio runs 25 steps, Turbo 8.
     assert (s.steps, s.uses_cfg) == (25, False)
     assert sample_inference_settings(FAMILY, TURBO).steps == 8
 
@@ -186,13 +176,10 @@ def test_trained_adapters_are_offered_on_both_engines():
             )
             is None
         )
-    # The token is exact to 2.1: the v1 20B family keeps its sd.cpp refusal.
+    # Qwen-Image-Layered shares the name and keeps its sd.cpp refusal.
     assert lora_unavailable_reason(
-        engine = "sd_cpp", family = "qwen-image", model_kind = "gguf", transformer_quant = None
+        engine = "sd_cpp", family = "qwen-image-layered", model_kind = "gguf", transformer_quant = None
     )
-
-
-# --- LoRA targets -------------------------------------------------------------------------------------------------
 
 
 def test_targets_adapt_every_block_attention_and_mlp_linear_and_nothing_else():
@@ -215,16 +202,12 @@ def test_targets_adapt_every_block_attention_and_mlp_linear_and_nothing_else():
         )
     }
     assert adapted == expected
-    # Every Linear in a block is covered; the shared modulation / txt_in / img_in / proj_out are not.
     block_linears = {
         n
         for n, m in _tiny_transformer().named_modules()
         if isinstance(m, torch.nn.Linear) and n.startswith("transformer_blocks.")
     }
     assert block_linears == expected
-
-
-# --- conditioning + forward ---------------------------------------------------------------------------------------
 
 
 def test_latent_shape_and_pixels_follow_the_rgba_16x_vae():
@@ -275,7 +258,6 @@ def test_mixed_caption_lengths_run_unpadded_and_match_one_sample_at_a_time():
 
 @pytest.mark.allow_network
 def test_encode_and_forward_reproduce_the_pipelines_transformer_call(tiny_pipe_dir):
-    """Run QwenImage21Pipeline, capture what it hands the transformer, and check the trainer builds the same call."""
     Pipe, _ = _classes()
     pipe = Pipe.from_pretrained(tiny_pipe_dir, torch_dtype = torch.float32)
     calls = []
@@ -340,9 +322,6 @@ def test_latents_normalise_like_the_pipeline_and_decode_inverts_them(tiny_pipe_d
     assert img.shape == (1, 3, 32, 32)
 
 
-# --- sigma schedule -----------------------------------------------------------------------------------------------
-
-
 def test_auto_shift_uses_the_pipelines_resolution_dependent_mu():
     _classes()
     from diffusers import FlowMatchEulerDiscreteScheduler
@@ -353,20 +332,15 @@ def test_auto_shift_uses_the_pipelines_resolution_dependent_mu():
     mu = dit._qwen21_training_mu(sched.config, cfg)
     assert mu == pytest.approx(calculate_shift(48 * 48, 256, 8192, 0.5, 0.9))
     table = _training_sigma_table(sched, "auto", mu)
-    # Same mechanism set_timesteps applies at inference: exponential time shift at mu, then the terminal stretch.
     ref = FlowMatchEulerDiscreteScheduler.from_config(SCHEDULER_CONFIG)
     ref.set_timesteps(sigmas = sched.sigmas.numpy().tolist(), mu = mu)
     assert torch.allclose(table, ref.sigmas[:-1].to(table.dtype), atol = 1e-6)
     assert float(table[-1]) == pytest.approx(0.02, abs = 1e-6)
-    # A larger canvas shifts harder, as the pipeline does.
     big = dit._qwen21_training_mu(sched.config, type("Cfg", (), {"resolution": 1024})())
     assert big > mu
-    # Without a family mu the pin stays max_shift (every other dynamic-shift family).
+    # Without a family mu, the shift is pinned at max_shift.
     pinned = _training_sigma_table(sched, "auto")
     assert not torch.allclose(pinned, table)
-
-
-# --- training + save + reload -------------------------------------------------------------------------------------
 
 
 def test_loss_falls_on_a_fixed_batch():
@@ -402,7 +376,7 @@ def test_saved_lora_has_diffusers_keys_and_reloads_at_the_trained_strength(tmp_p
 
     Pipe, _ = _classes()
     trained = _adapted(rank = 4)
-    # alpha != rank: the metadata must carry the scale, or the loader assumes alpha == rank.
+    # alpha != rank: without the scale in metadata, the loader assumes alpha == rank.
     trained.peft_config["default"].lora_alpha = 8
     for m in trained.modules():
         if hasattr(m, "scaling") and "default" in getattr(m, "scaling", {}):
@@ -446,8 +420,6 @@ def test_saved_lora_has_diffusers_keys_and_reloads_at_the_trained_strength(tmp_p
 def test_end_to_end_run_trains_saves_and_the_pipeline_loads_the_adapter(
     tiny_pipe_dir, tmp_path, monkeypatch
 ):
-    """The whole run_dit_lora_training loop on the tiny pipe: caption cache, latent cache, mixed caption lengths in a
-    batch, sample rounds, save, catalog publish; then QwenImage21Pipeline.load_lora_weights changes the render."""
     from PIL import Image
 
     Pipe, _ = _classes()
@@ -462,7 +434,7 @@ def test_end_to_end_run_trains_saves_and_the_pipeline_loads_the_adapter(
     catalog = tmp_path / "catalog"
     catalog.mkdir()
     monkeypatch.setattr("core.inference.diffusion_lora.loras_dir", lambda: catalog)
-    # CPU host: no nf4 / bf16 autocast, and unsloth_zoo refuses to import without an accelerator.
+    # On a CPU host unsloth_zoo refuses to import without an accelerator.
     monkeypatch.setattr(dit, "_resolve_base_precision", lambda cfg, spec, device: "bf16")
     monkeypatch.setattr(dit, "_assert_trusted_base_model", lambda *a, **k: None)
     monkeypatch.setitem(sys.modules, "unsloth_zoo", None)
@@ -514,9 +486,6 @@ def test_end_to_end_run_trains_saves_and_the_pipeline_loads_the_adapter(
     assert not torch.allclose(base, with_lora)
 
 
-# --- caption caching drops the text encoder lm_head ---------------------------------------------------------------
-
-
 def _load_conditioners(pipe_dir):
     import types
     cfg = types.SimpleNamespace(base_model = pipe_dir, hf_token = None)
@@ -525,8 +494,7 @@ def _load_conditioners(pipe_dir):
 
 @pytest.fixture
 def local_qwen21_conditioner_dir(tmp_path, monkeypatch):
-    """A Qwen-Image-2.1 conditioner checkpoint (untied Qwen3-VL encoder, byte-level tokenizer, toy VAE, no
-    transformer) built and saved locally, so the lm_head trim test needs no Hub access and can never skip for it."""
+    """Built locally so the lm_head trim test needs no Hub access."""
     pipe_cls, _ = _classes()
     try:
         from diffusers import AutoencoderKLQwenImage21, FlowMatchEulerDiscreteScheduler
@@ -605,8 +573,6 @@ def local_qwen21_conditioner_dir(tmp_path, monkeypatch):
 def test_caption_cache_drops_the_lm_head_and_keeps_the_embeds(
     local_qwen21_conditioner_dir, monkeypatch
 ):
-    """The trainer's conditioner load drops the untied Qwen3-VL lm_head; the cached caption embeds are bit-identical
-    to the full encoder's, and UNSLOTH_TE_KEEP_LM_HEAD=1 keeps the head. Runs on a locally built checkpoint."""
     from core.inference.diffusion_text_encoder_trim import KEEP_LM_HEAD_ENV, is_trimmed
 
     tiny_pipe_dir = local_qwen21_conditioner_dir

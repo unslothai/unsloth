@@ -1,24 +1,27 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keeps standing instructions past filler turns; opt-in via ROLLING_INSTRUCTION_PIN_GROUPS (0 = off)"""
-
 from __future__ import annotations
 
 import os
 import re
 
-from core.inference.context_window import estimate_messages_tokens_dense, group_turns
+from core.inference.context_window import (
+    _without_named_lines,
+    estimate_messages_tokens_dense,
+    goes_on_from_notes,
+    newest_users_group,
+    window_groups,
+)
+from core.inference.mcp_images import _is_image_turn_note
 from utils.current_date_prompt_settings import strip_current_date_update_note
 
-# 80 chars: a typed paragraph is an instruction. No keyword heuristics users trip by accident.
 INSTRUCTION_MIN_CHARS = int(os.environ.get("ROLLING_INSTRUCTION_MIN_CHARS", "80"))
 PIN_GROUPS = int(os.environ.get("ROLLING_INSTRUCTION_PIN_GROUPS", "0"))
 PIN_MAX_TOKENS = int(os.environ.get("ROLLING_INSTRUCTION_PIN_MAX_TOKENS", "1024"))
 # Cap the pin at this share of the prompt budget, so it stays a minority on small models too.
 PIN_MAX_FRACTION = float(os.environ.get("ROLLING_INSTRUCTION_PIN_MAX_FRACTION", "0.10"))
 
-# A pure REJECT list: it can only stop something being treated as an instruction, never promote one.
 _CONTINUATIONS = frozenset(
     {
         "continue",
@@ -55,7 +58,7 @@ _CONTINUATIONS = frozenset(
         "then",
     }
 )
-# Keyboards autocorrect "..." to U+2026, so match the ellipsis characters too.
+# Keyboards autocorrect "..." to U+2026.
 _PUNCTUATION = re.compile(r"[\s\.,!\?;:\-–—\u2025\u2026]+")
 
 # Words that cannot name a request's subject. Negation left out, as in store._ARCHIVE_STOPWORDS.
@@ -70,23 +73,30 @@ what when where which while who whom whose why will with would you your yours
 """.split()
 )
 
+UNSPACED = (
+    "\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af"
+)
+LATIN = "A-Za-z\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u02c1\u1e00-\u1eff"
+
 
 def _text_of(message: dict) -> str:
-    # without Studio's date note: it pads a short first turn past the bar and is no instruction.
-    content = message.get("content")
+    # The date note and named lines would pad a short turn past the bar.
+    content = _without_named_lines(message.get("content"))
     if isinstance(content, str):
         return strip_current_date_update_note(content)
     if isinstance(content, list):
         parts = []
         for part in content:
             if isinstance(part, dict) and isinstance(part.get("text"), str):
-                parts.append(part["text"])
+                # Studio's lines beside a tool's pictures hold file names, not the user's words.
+                if not _is_image_turn_note(part["text"]):
+                    parts.append(part["text"])
         return strip_current_date_update_note("\n".join(parts))
     return ""
 
 
 def _has_non_text_part(message: dict) -> bool:
-    """An upload is never filler: a one-word message with an image is a real request."""
+    """A one-word message with an image is a real request."""
     content = message.get("content")
     if not isinstance(content, list):
         return False
@@ -96,8 +106,7 @@ def _has_non_text_part(message: dict) -> bool:
 
 
 def is_substantive(message: dict, *, min_chars: int = INSTRUCTION_MIN_CHARS) -> bool:
-    """Whether a user message is an instruction rather than a nudge to keep going."""
-    if message.get("role") != "user":
+    if message.get("role") != "user" or goes_on_from_notes(message):
         return False
     if _has_non_text_part(message):
         return True
@@ -127,7 +136,7 @@ def last_substantive_instruction(
 
 
 def is_thin_query(text: str, *, min_chars: int = INSTRUCTION_MIN_CHARS) -> bool:
-    """Thin = names nothing searchable, not short; word count spends the lone top_k 1 slot on an anchor."""
+    """Thin means it names nothing searchable, not that it is short."""
     stripped = (text or "").strip()
     if not stripped:
         return True
@@ -136,7 +145,6 @@ def is_thin_query(text: str, *, min_chars: int = INSTRUCTION_MIN_CHARS) -> bool:
     normalised = _PUNCTUATION.sub(" ", stripped.lower()).strip()
     if normalised in _CONTINUATIONS:
         return True
-    # Short AND anaphoric: "what is ZQXVARA123?" names something and stays the query.
     words = normalised.split()
     if not words:
         return True
@@ -144,7 +152,6 @@ def is_thin_query(text: str, *, min_chars: int = INSTRUCTION_MIN_CHARS) -> bool:
 
 
 def _protected_cost(turns: list[list[dict]], index: int) -> int:
-    """Charges the pinned group and its reply, since that is what is kept; not a trailing tool exchange."""
     return estimate_messages_tokens_dense(turns[index])
 
 
@@ -156,7 +163,7 @@ def pinned_instruction_ids(
     max_tokens: int = PIN_MAX_TOKENS,
     prompt_target: int | None = None,
 ) -> set[int]:
-    """Oversized instructions (over max_tokens) are skipped whole, so they cannot starve the window."""
+    """Instructions over max_tokens are skipped whole."""
     if groups <= 0 or not messages:
         return set()
     ceiling = max_tokens
@@ -165,16 +172,9 @@ def pinned_instruction_ids(
     if ceiling <= 0:
         return set()
 
-    turns = group_turns(messages)
-    # The window already protects the newest user group, and recall replaces that dict anyway.
-    newest_user = next(
-        (
-            index
-            for index in range(len(turns) - 1, -1, -1)
-            if any(m.get("role") == "user" for m in turns[index])
-        ),
-        None,
-    )
+    turns = window_groups(messages)
+    # The window already protects the newest user group.
+    newest_user = newest_users_group(turns)
 
     pinned: set[int] = set()
     spent = 0

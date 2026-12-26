@@ -1,40 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Full finetuning that would run out of memory: step the optimizer inside backward.
-
-A standard step keeps every gradient until optimizer.step(), so full finetuning needs the weights, a gradient
-per weight and the optimizer state at once. When the planner predicts that this does not fit but the step
-fits without the stored gradients, each weight is stepped by the user's own optimizer as soon as its gradient
-is accumulated (a post-accumulate-grad hook), and the gradient is freed right away. AdamW / adamw_8bit / paged
-optimizers keep their math, state, LR schedule, bfloat16 stochastic rounding and checkpoint format.
-
-max_grad_norm clips by the global norm, which is only known once every gradient has arrived, after most weights
-were stepped. So it is estimated while gradients arrive: this step's sum of squares so far, scaled by how much of
-the previous step's total the same tensors held. The estimate is never below the norm seen so far, converges to
-the exact norm as the last gradients arrive, and is exact for the weights stepped at optimizer.step() (tied and
-reused ones). The first step (no previous step yet) measures the norm with a gradient-only pass first.
-UNSLOTH_AUTO_FIT_CLIP = exact measures every step that way (a second forward and backward per step), = lagged uses
-the previous step's norm, = per_tensor clips each tensor by its own norm.
-While the global norm stays under max_grad_norm the result is bitwise the standard step.
-
-When even that does not fit, LOMO's update is used instead: plain SGD stepped the same way, with no optimizer
-state. This changes the optimizer.
-
-Engages for full finetuning without an fp16 GradScaler, either in one process with gradient_accumulation_steps = 1
-(more micro-batches must keep their gradients), or under FSDP2 (Unsloth's native FSDP2 or accelerate's FSDP2
-plugin, torch 2.5+), where each rank steps its shards right after their reduce-scatter and gradient accumulation
-works too (the hooks run on the synchronized micro-batch only); the planner then budgets one rank. DDP, FSDP1,
-DeepSpeed, tensor / pipeline / context parallelism, HSDP and FSDP2 CPU offload are refused.
-With UNSLOTH_CPU_OPTIMIZER_STEP=1 (optimizers/cpu_offload_step.py) in one process, the planner leaves a step that
-would not fit to that CPU step instead when it is predicted to fit (it keeps no gradient of its weights on the GPU,
-with gradient accumulation too), so the user's AdamW is kept rather than LOMO's update.
-UNSLOTH_AUTO_FIT_OPTIMIZER = 0 turns it off; = in_backward or = lomo forces a tier where it is eligible, = adalomo
-uses lomo-optim's AdaLomo.
-
-Also re-sizes lomo-optim AdaLomo's factored state for parameters with more than two dimensions (depthwise
-convolutions, fused experts), which it sizes as if they were matrices and then fails on the first step.
-"""
+"""When full finetuning does not fit, step the optimizer inside backward (one process or native FSDP2)."""
 
 import contextlib
 import json
@@ -66,7 +33,6 @@ _CLIP_MODES = ("estimate", "exact", "lagged", "per_tensor")
 
 
 def auto_fit_mode():
-    """'auto' (default), 'off', or a forced tier: 'in_backward', 'lomo', 'adalomo'."""
     value = os.environ.get(_ENV, "").strip().lower()
     if value in _OFF:
         return "off"
@@ -76,7 +42,6 @@ def auto_fit_mode():
 
 
 def clip_mode():
-    """How the in-backward step applies max_grad_norm: 'estimate' (default), 'exact', 'lagged' or 'per_tensor'."""
     value = os.environ.get(_CLIP_ENV, "").strip().lower()
     if value in _CLIP_MODES:
         return value
@@ -91,14 +56,13 @@ def clip_mode():
 
 
 def _optim_name(args):
-    """TrainingArguments.optim as its string value (an OptimizerNames enum prints as `OptimizerNames.ADAMW_BNB`)."""
+    """An OptimizerNames enum prints as `OptimizerNames.ADAMW_BNB`, so read its value."""
     optim = getattr(args, "optim", "") or ""
     return str(getattr(optim, "value", optim))
 
 
 def updates_in_backward(trainer):
-    """True when this trainer's optimizer changes the weights inside every backward (LOMO, AdaLomo, the
-    *_layerwise optimizers, or the in-backward tier), so micro-batches cannot be split or regrouped."""
+    """True when weights change inside every backward, so micro-batches cannot be split or regrouped."""
     if getattr(trainer, _MARK, False):
         return True
     optim = _optim_name(getattr(trainer, "args", None)).lower()
@@ -127,8 +91,7 @@ def _bnb_kind(optimizer):
     )
 
 
-# torch optimizers whose step touches each parameter on its own (state keyed by the parameter, no
-# cross-parameter reduction), so stepping one parameter's group is the same update.
+# Each keeps state per parameter with no cross-parameter reduction, so stepping one alone is the same update.
 _TORCH_PER_PARAM = (
     "Adam",
     "AdamW",
@@ -151,10 +114,8 @@ def _step_kind(optimizer):
     cls = type(optimizer)
     if cls.__module__.startswith("torch.optim") and cls.__name__ in _TORCH_PER_PARAM:
         return "torch"
-    # transformers' Adafactor (optim="adafactor") factors each weight on its own as well.
     if cls.__module__.startswith("transformers.") and cls.__name__ == "Adafactor":
         return "torch"
-    # torchao low-bit Adam / AdamW and Unsloth's AdamW4bit keep per-weight state.
     if cls.__module__.startswith("torchao.optim") and cls.__name__ in _TORCHAO_PER_PARAM:
         return "torch"
     if getattr(cls, "_unsloth_per_weight_step", False) is True:
@@ -180,16 +141,14 @@ def _compiling():
 
 
 def _in_block_trial():
-    """Unsloth's compiled decoder blocks run one throwaway grad-mode forward on their first call (the trial that
-    checks the compiled region); it makes no gradient, so it is not a second use of the block's weights."""
+    """A compiled block's first-call trial forward makes no gradient, so it is not a second use of its weights."""
     module = sys.modules.get("unsloth.models._block_compile")
     flag = getattr(module, "_IN_TRIAL", None) if module is not None else None
     return bool(flag[0]) if isinstance(flag, list) and flag else False
 
 
 def _norms(grads):
-    """float32 L2 norm of each gradient (float64 for float64 gradients), in one multi-tensor launch where torch
-    has it."""
+    """L2 norms in float32 (float64 for all if any gradient is float64), in one multi-tensor launch if possible."""
     dtype = torch.float64 if any(g.dtype == torch.float64 for g in grads) else torch.float32
     foreach_norm = getattr(torch, "_foreach_norm", None)
     if foreach_norm is not None:
@@ -201,8 +160,7 @@ def _norms(grads):
 
 
 def _queue_callback(callback):
-    """Run `callback` when the current backward graph task ends (a reentrant checkpoint's inner backward is its
-    own task, so with Unsloth's checkpointing that is once per decoder layer). False when it cannot be queued."""
+    """Run `callback` when the current backward graph task ends (a reentrant checkpoint's inner backward is its own)."""
     engine = getattr(getattr(torch.autograd, "Variable", None), "_execution_engine", None)
     queue = getattr(engine, "queue_callback", None)
     if queue is None:
@@ -216,7 +174,7 @@ def _queue_callback(callback):
 
 @contextlib.contextmanager
 def _no_global_step_hooks():
-    """Global optimizer step hooks mean 'once per training step': the outer step fires them, not each weight."""
+    """Global optimizer step hooks mean once per training step: the outer step fires them, not each weight."""
     import torch.optim.optimizer as module
 
     names = ("_global_optimizer_pre_hooks", "_global_optimizer_post_hooks")
@@ -242,8 +200,7 @@ def _sync(p):
 
 
 def _local(t):
-    """The local shard of a DTensor (FSDP2's sharded parameters and gradients), else the tensor itself. Norms and
-    clipping read local shards: a DTensor norm launches its own collective per tensor."""
+    """Norms and clipping read local shards: a DTensor norm launches its own collective per tensor."""
     local = getattr(t, "_local_tensor", None)
     return local if isinstance(local, torch.Tensor) else t
 
@@ -253,9 +210,7 @@ def _is_dtensor(t):
 
 
 def _fsdp_calls_grad_hooks():
-    """Whether this torch's FSDP2 runs a sharded parameter's post-accumulate-grad hooks once its reduce-scattered
-    gradient is assigned (foreach_reduce, torch 2.5+; torch 2.4's fully_shard does not). Decided by version, not by
-    reading torch's source: a refactor that moves the hook call into a helper keeps the behaviour."""
+    """torch 2.5+ FSDP2 runs post-accumulate-grad hooks on sharded parameters after the reduce-scatter."""
     try:
         major, minor = (int(x) for x in torch.__version__.split(".")[:2])
         return (major, minor) >= (2, 5)
@@ -264,11 +219,7 @@ def _fsdp_calls_grad_hooks():
 
 
 def _fsdp_layout(model):
-    """FSDP2 parameter groups of a fully_shard model, in no particular order: (lists of sharded params, the shard
-    process group). FSDP2 reduce-scatters each group's gradients together and then runs the hooks of its sharded
-    params in order, on the post-reduce stream (the root group's inside the root's post-backward final callback).
-    Refused: HSDP (a replicate dimension: the post-reduce stream is the all-reduce stream and the norm needs the
-    replicate group too), an FSDP2 all-reduce hook, CPU offload (gradients land on the host), several groups."""
+    """Sharded params per FSDP2 group, in the order their hooks run, and the shard process group."""
     groups, pgs = [], []
     seen = set()
     for module in model.modules() if model is not None else ():
@@ -308,33 +259,7 @@ _ACTIVE = weakref.WeakValueDictionary()  # id(param) -> the InBackwardOptimizer 
 
 
 class InBackwardOptimizer(torch.optim.Optimizer):
-    """Steps `optimizer` inside backward from post-accumulate-grad hooks, then frees those gradients.
-
-    Ready gradients are stepped together when the backward graph task that produced them ends (with reentrant
-    checkpointing, after each block's backward) or once they reach `batch_bytes`, so the optimizer, the norms and
-    the clipping run as a few multi-tensor launches per block instead of several per weight; each weight's update
-    is the one the standard step makes. Shares the wrapped optimizer's param_groups and state (the LR scheduler,
-    bfloat16 stochastic rounding, bitsandbytes overrides and checkpoints see the optimizer the Trainer built).
-    step() only steps weights whose gradient did not pass through a hook. `batch_bytes` = 0 steps each weight on its
-    own as soon as its gradient is ready.
-
-    `max_grad_norm` > 0 clips by the global norm (`clip`: see clip_mode). A batch stepped before every gradient has
-    arrived uses an estimate: S, this step's sum of squared norms so far, times T / P, where T is the previous
-    step's total and P the previous step's sum over the same tensors. It is never below sqrt(S) (so never clips
-    less than the norm already seen implies), is exact when the gradients keep their relative sizes, and is the
-    exact norm for everything stepped by flush() at optimizer.step(). Under `measuring()` the hooks only measure (no step, gradients
-    freed), so the next pass can clip with the exact norm; the first step does that when `calibrate` is set.
-
-    FSDP2 (`fully_shard`, torch 2.5+; pass `model`): FSDP2 runs a sharded parameter's post-accumulate-grad hooks after
-    it assigns the reduce-scattered (averaged) gradient shard, on the post-reduce stream. Each FSDP2 group is one
-    batch, stepped at the hook of its last sharded parameter, on that stream, with the gradients freed
-    stream-safely. Norms read local shards; one all-reduce per group (on the device, no host sync) sums the squared
-    norms over the shard group, so every clip mode sees the full gradients' norms. Parameters replaced after this
-    optimizer was built (accelerate shards the model after Trainer.create_optimizer) get their hooks at the next
-    armed() / measuring(). `sync_gate` (e.g. `lambda: accelerator.sync_gradients`) makes a hook on a micro-batch
-    that does not step leave the gradient to accumulate (FSDP2 under no_sync runs no hooks until the synchronized
-    micro-batch; reducing every micro-batch runs them each time). Under compiled autograd FSDP2 skips the hooks,
-    and step() steps every gradient."""
+    """Steps `optimizer` from post-accumulate-grad hooks, sharing its param_groups and state, then frees the gradients."""
 
     def __init__(
         self,
@@ -354,9 +279,7 @@ class InBackwardOptimizer(torch.optim.Optimizer):
         self.clip = clip if clip in _CLIP_MODES else clip_mode()
         # Measure the first step's norm with a gradient-only pass (the trainer path runs it).
         self.calibrate = True
-        # Gradient accumulation under FSDP2, where a step cannot be measured twice: keep the gradients until
-        # optimizer.step() (exact clipping) on the first step ("first") or every step ("all"). The earlier
-        # micro-batches' gradients are held anyway, so this costs no peak memory.
+        # "first" / "all": under FSDP2 accumulation, keep the first / every step's gradients until optimizer.step().
         self.defer = None
         self._measuring = False
         self._known_sq = None  # this step's exact squared norm, from a measuring pass
@@ -391,13 +314,14 @@ class InBackwardOptimizer(torch.optim.Optimizer):
         self._pending_ids = set()
         self._pending_bytes = 0
         self._queued = set()
+        self._dropped_ids = set()
         groups = list(optimizer.param_groups)
         state = optimizer.state
         # Optimizer.__init__ re-adds the same group dicts through the forwarding properties below.
         super().__init__(groups, optimizer.defaults)
         optimizer.state = state
         if batch_bytes is None:
-            # The largest weight's gradient (the planner budgets it alive next to the one being stepped).
+            # The planner budgets the largest weight's gradient alive next to the one being stepped.
             batch_bytes = max(
                 (p.numel() * p.element_size() for g in groups for p in g["params"]), default = 0
             )
@@ -408,7 +332,6 @@ class InBackwardOptimizer(torch.optim.Optimizer):
         return frozenset(id(p) for g in self.param_groups for p in g["params"] if p.requires_grad)
 
     def _attach(self, model):
-        """Hooks on the current parameters, the reuse watch on `model`, and the FSDP2 layout when they are sharded."""
         for handle in self._handles:
             handle.remove()
         self._handles = []
@@ -458,7 +381,7 @@ class InBackwardOptimizer(torch.optim.Optimizer):
             if ids:
                 self._fsdp_last.add(ids[-1])
         unmanaged = [p for p in trainable if id(p) not in managed]
-        # (native FSDP2 also keeps float32 weights such as A_log / dt_bias as Replicate DTensors, averaged the same way)
+        # native FSDP2 keeps some float32 weights as Replicate DTensors, averaged over ranks after backward
         stray = [
             p
             for p in unmanaged
@@ -469,8 +392,7 @@ class InBackwardOptimizer(torch.optim.Optimizer):
                 "Unsloth: stepping the optimizer inside backward under FSDP2 needs every trainable parameter in a "
                 "fully_shard group (an unsharded one is averaged over ranks only after backward)."
             )
-        # Native FSDP2 keeps a few small trainable weights whole (float32 norms) and averages their gradients over
-        # the ranks when their backward ends: they are stepped at optimizer.step(), after that average.
+        # Native FSDP2 keeps these weights whole and averages their gradients after backward: step at optimizer.step().
         self._replicated = {id(p) for p in unmanaged}
         self._pg = pg
         self._fsdp = True
@@ -481,7 +403,7 @@ class InBackwardOptimizer(torch.optim.Optimizer):
             self._world = 1
 
     def _all_reduce(self, t):
-        """Sum over the FSDP2 shard group, on the device (no host sync). Every rank calls it for the same batches."""
+        """Every rank must call this for the same batches; it sums on the device without a host sync."""
         if not self._fsdp or self._pg is None:
             return t
         import torch.distributed as dist
@@ -491,7 +413,7 @@ class InBackwardOptimizer(torch.optim.Optimizer):
         dist.all_reduce(t, op = dist.ReduceOp.SUM, group = self._pg)
         return t
 
-    # Forwarded, so the wrapper and the wrapped optimizer can never disagree (load_state_dict replaces both).
+    # Forwarded so wrapper and wrapped optimizer cannot disagree: load_state_dict replaces both.
     @property
     def param_groups(self):
         return self.optimizer.param_groups
@@ -514,9 +436,7 @@ class InBackwardOptimizer(torch.optim.Optimizer):
     def load_state_dict(self, state_dict):
         self._where = None
         if isinstance(self.optimizer, torch.optim.SGD) and isinstance(state_dict, dict):
-            # A checkpoint of another optimizer (AdamW): SGD without momentum keeps no state, so do not load
-            # its moments onto the GPU, and keep SGD's own group options (momentum, dampening, ...), taking only
-            # the saved learning rate and weight decay.
+            # For another optimizer's checkpoint, SGD drops its moments and takes only learning rate and weight decay.
             keep = {"momentum_buffer"}
             state = {
                 k: {n: v for n, v in s.items() if n in keep}
@@ -557,11 +477,10 @@ class InBackwardOptimizer(torch.optim.Optimizer):
         self._pending_ids = set()
         self._pending_bytes = 0
         self._queued = set()
+        self._dropped_ids = set()
 
     def _abort(self):
-        """An exception ended this step (an OOM in a batch's update, a step hook raising): the weights stepped so
-        far stay stepped, and its bookkeeping is dropped, so the next backward starts clean, as after step().
-        Gradients not stepped yet stay in .grad, as with any torch optimizer whose step raised."""
+        """After an exception, stepped weights stay stepped; bookkeeping is dropped so the next backward starts clean."""
         self._known_sq = None
         self._reset()
 
@@ -592,15 +511,7 @@ class InBackwardOptimizer(torch.optim.Optimizer):
                 self._handles.append(p.register_post_accumulate_grad_hook(hook))
 
     def _watch_reuse(self, model):
-        """Count module calls during the forward (not the checkpoint recompute inside backward). A weight is reused
-        when a module that owns it ran more than once in total (a tied embedding and head), or any module containing
-        it ran more than once (a looped block, even when the weight is read functionally, as Inkling-2's loop
-        convolutions are). Under reentrant checkpointing such a weight gets one gradient per call, so it is stepped
-        at optimizer.step() instead. A weight the model reaches through several modules (tied, shared) always is.
-
-        Calls inside a compiled region are not counted (the hook compiles to nothing, so it does not split the
-        graph; they run within one call of an eager parent, which is counted), nor are Unsloth's first-call block
-        trials, which make no gradient."""
+        """Count module calls in the forward: under reentrant checkpointing a reused weight gets one gradient per call."""
         mine = {id(p) for group in self.param_groups for p in group["params"]}
         self._names = {id(p): n for n, p in model.named_parameters() if id(p) in mine}
         paths = {}
@@ -662,15 +573,12 @@ class InBackwardOptimizer(torch.optim.Optimizer):
         previous = self._armed
         if not previous:
             self._refresh()
-            # One armed region is one micro-batch (Unsloth arms each training_step): a module is reused when it runs
-            # twice within it, not when gradient accumulation runs the next micro-batch.
+            # One armed region is one micro-batch: gradient accumulation must not count as module reuse.
             self._calls = {}
         self._armed = True
         try:
             yield self
         except BaseException:
-            # The weights stepped so far stay stepped; the next step starts clean, without this step's
-            # measured norm (see _abort).
             self._abort()
             raise
         finally:
@@ -678,8 +586,7 @@ class InBackwardOptimizer(torch.optim.Optimizer):
 
     @contextlib.contextmanager
     def measuring(self):
-        """Hooks only measure: each gradient's norm is recorded and the gradient freed, nothing is stepped. On exit
-        the step's exact norm is kept for the stepping pass that follows."""
+        """Hooks only record norms and free gradients; the exact norm is kept for the stepping pass that follows."""
         previous = self._armed
         if not previous:
             self._refresh()
@@ -712,7 +619,6 @@ class InBackwardOptimizer(torch.optim.Optimizer):
                     self._known_sq = None
 
     def wants_measure(self):
-        """True when the next training step should run a measuring pass first."""
         if self.max_grad_norm <= 0 or self.clip == "per_tensor" or self.defer is not None:
             return False
         return self.clip == "exact" or (self.calibrate and self._prev_total is None)
@@ -738,7 +644,6 @@ class InBackwardOptimizer(torch.optim.Optimizer):
         )
 
     def _ready(self, p):
-        """p's gradient is accumulated: queue it for the batch this graph task steps."""
         grad = p.grad
         if grad is None or self._locate(p) is None:
             return
@@ -757,8 +662,7 @@ class InBackwardOptimizer(torch.optim.Optimizer):
         local = _local(grad)
         nbytes = local.numel() * local.element_size()
         if self._fsdp:
-            # FSDP2 runs a group's hooks back to back after its reduce-scatter: the last one steps the batch. Never
-            # split by size: shard sizes differ across ranks, and every rank must all-reduce the same batches.
+            # Never split by size: shard sizes differ across ranks, and every rank must all-reduce the same batches.
             self._pending.append(p)
             self._pending_ids.add(id(p))
             self._pending_bytes += nbytes
@@ -806,25 +710,28 @@ class InBackwardOptimizer(torch.optim.Optimizer):
         self._step_params(pending)
 
     def _step_params(self, params):
-        """Step these weights with their gradients now (each by its own update), then free the gradients."""
         params = [p for p in params if p.grad is not None and self._locate(p) is not None]
         if not params:
             return
         if self._measuring:
             self._account(params)
+            self._dropped_ids.clear()
             self._free_grads(params)
             return
         for p in params:
             if id(p) in self._done:
                 raise self._second_gradient(p)
-        self._clip(self._account(params))
+        info = self._account(params)
+        if self._dropped_ids:
+            params = [p for p in params if id(p) not in self._dropped_ids]
+            self._dropped_ids.clear()
+            if not params:
+                return
+        self._clip(info)
         self._step_only(params)
 
     def _account(self, params):
-        """Each gradient's float32 norm (one multi-tensor launch per device), added to this step's running sum of
-        squares and recorded for the next step's estimate. Under FSDP2 the squares of the local shards are summed over
-        the shard group in one all-reduce per batch (with the previous step's squares of the same tensors), so
-        everything below sees the full gradients. Returns {device: (local grads, norms, squares)}."""
+        """Under FSDP2 one all-reduce per batch sums the shards' squares. Returns {device: (local grads, norms, squares)}."""
         by_device = {}
         for p in params:
             by_device.setdefault(_local(p.grad).device, []).append(p)
@@ -841,7 +748,7 @@ class InBackwardOptimizer(torch.optim.Optimizer):
             sq = norms * norms
             key = str(norms.device)
             if self._replicated and any(id(p) in self._replicated for p in group):
-                # A whole weight's gradient is the same on every rank: each counts 1 / world of it in the sums below.
+                # A replicated weight's gradient is the same on every rank: each counts 1 / world of it in the sums.
                 share = [1.0 / self._world if id(p) in self._replicated else 1.0 for p in group]
                 sq = sq * torch.tensor(share, dtype = sq.dtype, device = sq.device)
             parts = sq.unbind(0)
@@ -849,21 +756,63 @@ class InBackwardOptimizer(torch.optim.Optimizer):
                 self._cur_sq[id(p)] = (
                     q  # this rank's share: the next step's P is reduced the same way
                 )
-            # The previous step's squares of these tensors (a tensor new this step counts as unchanged).
-            previous = (
+            # A tensor new this step counts as unchanged.
+            prev_vec = (
                 torch.stack(
                     [self._prev_sq.get(id(p), q).to(sq.device) for p, q in zip(group, parts)]
-                ).sum()
+                )
                 if estimate
                 else None
             )
+            previous = prev_vec.sum() if prev_vec is not None else None
             if self._fsdp:
-                both = torch.cat(
-                    [sq, previous.reshape(1) if previous is not None else sq.new_zeros(1)]
-                )
-                both = self._all_reduce(both)
-                sq, previous = both[:-1], (both[-1] if previous is not None else None)
-                norms = sq.sqrt()
+                # This batch steps before _finish_unused_vote (end of backward), so vote here.
+                fsdp2 = sys.modules.get("unsloth.models.fsdp2_native")
+                take = getattr(fsdp2, "_take_unused_pending", None)
+                flags, local_unused = take(group) if callable(take) else (None, False)
+                if flags is not None:
+                    n = len(group)
+                    flag_t = torch.tensor(flags, dtype = sq.dtype, device = sq.device)
+                    if prev_vec is not None:
+                        both = torch.cat([sq, prev_vec, flag_t])
+                    else:
+                        both = torch.cat([sq, sq.new_zeros(1), flag_t])
+                    both = self._all_reduce(both)
+                    fsdp2.FSDP2_UNUSED_VOTES[0] += 1
+                    sq = both[:n]
+                    if prev_vec is not None:
+                        prev_reduced = both[n : 2 * n]
+                        used_flags = both[2 * n :]
+                    else:
+                        prev_reduced = None
+                        used_flags = both[n + 1 :]
+                    dropped = (
+                        {i for i, v in enumerate(used_flags.tolist()) if v == 0.0}
+                        if local_unused
+                        else set()
+                    )
+                    if dropped:
+                        for i in dropped:
+                            group[i].grad = None
+                            self._cur_sq.pop(id(group[i]), None)
+                            self._dropped_ids.add(id(group[i]))
+                        fsdp2.FSDP2_UNUSED_SKIPPED[0] += len(dropped)
+                        keep = [i for i in range(n) if i not in dropped]
+                        if not keep:
+                            continue
+                        grads = [grads[i] for i in keep]
+                        sq = sq[keep]
+                        previous = prev_reduced[keep].sum() if prev_reduced is not None else None
+                    else:
+                        previous = prev_reduced.sum() if prev_reduced is not None else None
+                    norms = sq.sqrt()
+                else:
+                    both = torch.cat(
+                        [sq, previous.reshape(1) if previous is not None else sq.new_zeros(1)]
+                    )
+                    both = self._all_reduce(both)
+                    sq, previous = both[:-1], (both[-1] if previous is not None else None)
+                    norms = sq.sqrt()
             square = sq.sum()
             self._norm_sq[key] = square if key not in self._norm_sq else self._norm_sq[key] + square
             if previous is not None:
@@ -885,8 +834,7 @@ class InBackwardOptimizer(torch.optim.Optimizer):
         info,
         final = False,
     ):
-        """Scale the gradients in `info` by torch.nn.utils.clip_grad_norm_'s coefficient max / (norm + 1e-6), at most 1,
-        with the global norm this step will have (`final`: every gradient of the step is accounted, so it is exact)."""
+        """clip_grad_norm_'s coefficient max / (norm + 1e-6), at most 1; `final`: the global norm is exact."""
         max_norm = self.max_grad_norm
         if max_norm <= 0:
             return
@@ -901,21 +849,26 @@ class InBackwardOptimizer(torch.optim.Optimizer):
             elif final or self._prev_total is None:
                 total = seen
             elif self.clip == "lagged":
-                total = torch.maximum(seen, self._prev_total.to(norms.device))
+                # A non-finite previous norm (float32 squares overflowed) is no reference.
+                prev_total = self._prev_total.to(norms.device)
+                total = torch.where(
+                    torch.isfinite(prev_total), torch.maximum(seen, prev_total), seen
+                )
             else:
-                # (exact without a measuring pass, as when the step cannot be repeated, estimates the same way)
+                # "exact" without a measuring pass estimates the same way as "estimate".
                 prev_seen = sum(
                     (v.to(norms.device) for v in self._prev_seen.values()), torch.zeros_like(seen)
                 )
                 ratio = self._prev_total.to(norms.device) / prev_seen.clamp_min(1e-30)
-                total = torch.where(prev_seen > 0, torch.maximum(seen, seen * ratio), seen)
+                # A non-finite ratio (inf / inf) falls back to seen.
+                usable = (prev_seen > 0) & torch.isfinite(ratio)
+                total = torch.where(usable, torch.maximum(seen, seen * ratio), seen)
             coef = torch.clamp(max_norm / (total.sqrt() + 1e-6), max = 1.0)
             per_tensor = False
             try:
                 torch._foreach_mul_(grads, coef)
             except (TypeError, RuntimeError):
-                # Mixed dtypes (or an OOM): retried per tensor below, once the handler and its traceback (which
-                # holds the frames' tensors) are gone, so the in-place retry does not run under that memory.
+                # Retried outside the handler: its traceback holds the frames' tensors.
                 per_tensor = True
             if per_tensor:
                 for g in grads:
@@ -929,14 +882,12 @@ class InBackwardOptimizer(torch.optim.Optimizer):
                     self._step_bitsandbytes(gi, pi, p)
             else:
                 self._step_torch(params)
-        # Only once they are stepped: a step that raises leaves no weight marked as stepped.
+        # Marked after stepping: a step that raises leaves no weight marked as stepped.
         self._done.update(id(p) for p in params)
         self._free_grads(params)
 
     def _free_grads(self, params):
-        """Drop the gradients. Under FSDP2 they were allocated on the reduce-scatter stream (or cast on the post-reduce
-        stream) and read on the current one: recording it keeps the allocator from handing the block to the next
-        reduce-scatter before the update has read it (a no-op when the streams are the same)."""
+        """record_stream keeps FSDP2's reduce-scatter stream from reusing the block before the update has read it."""
         stream = None
         for p in params:
             grad = p.grad
@@ -963,8 +914,7 @@ class InBackwardOptimizer(torch.optim.Optimizer):
             base.param_groups = groups
 
     def _step_bitsandbytes(self, gi, pi, p):
-        # bitsandbytes' own step body for one weight, with its real (group, index): GlobalOptimManager
-        # overrides (32-bit embedding state) are keyed by those indices.
+        # GlobalOptimManager overrides (32-bit embedding state) are keyed by the real (group, index).
         base = self.optimizer
         if not getattr(base, "initialized", False):
             base.check_overrides()
@@ -976,9 +926,7 @@ class InBackwardOptimizer(torch.optim.Optimizer):
             base.init_state(group, p, gi, pi)
         base.prefetch_state(p)
         base.update_step(group, p, gi, pi)
-        # bitsandbytes' step syncs the device after every weight. Inside backward that would drain the queued
-        # backward kernels once per weight; its kernels run on the current stream, so only paged state (async
-        # page prefetches) needs it. UNSLOTH_BNB_OPTIMIZER_SYNC=1 (read at each step) keeps it for every weight.
+        # A sync per weight would drain the queued backward kernels; only paged state (async prefetches) needs it.
         if (
             getattr(base, "is_paged", False)
             or os.environ.get("UNSLOTH_BNB_OPTIMIZER_SYNC", "0") == "1"
@@ -986,9 +934,7 @@ class InBackwardOptimizer(torch.optim.Optimizer):
             _sync(p)
 
     def flush(self):
-        """Step the weights left for the end: the last batch, reused ones, and gradients that reached .grad
-        without a hook. Every gradient of the step is known by now, so these are clipped with the exact norm.
-        An exception aborts the step (see _abort)."""
+        """Step the weights left for the end, clipped with the exact norm. An exception aborts the step."""
         late, deferred = self.late_steps, self.deferred_steps
         try:
             self._flush()
@@ -1006,7 +952,7 @@ class InBackwardOptimizer(torch.optim.Optimizer):
                 if p.grad is None or id(p) in waiting:
                     continue
                 if id(p) in self._done:
-                    raise self._second_gradient(p)  # the hook already stepped it: a second gradient
+                    raise self._second_gradient(p)
                 if self._reused(p) or id(p) in self._replicated:
                     self.deferred_steps += 1
                 else:
@@ -1014,9 +960,14 @@ class InBackwardOptimizer(torch.optim.Optimizer):
                 left.append(p)
         if not left:
             return
-        self._clip(self._account(left), final = True)
-        # In batches of at most batch_bytes: a multi-tensor step's temporaries span its whole batch, and the
-        # planner budgets them for one batch.
+        info = self._account(left)
+        if self._dropped_ids:
+            left = [p for p in left if id(p) not in self._dropped_ids]
+            self._dropped_ids.clear()
+            if not left:
+                return
+        self._clip(info, final = True)
+        # Batched: a multi-tensor step's temporaries span its whole batch, and the planner budgets one batch.
         batch, size = [], 0
         for p in left:
             local = _local(p.grad)
@@ -1050,7 +1001,6 @@ class InBackwardOptimizer(torch.optim.Optimizer):
         self.hook_steps += len(self._done)
         total = self._total_sq()
         if total is not None:
-            # This step's norms are the next step's reference for the estimate.
             self._prev_sq, self._prev_total = self._cur_sq, total.detach()
         self._known_sq = None
         self._reset()
@@ -1058,7 +1008,7 @@ class InBackwardOptimizer(torch.optim.Optimizer):
 
 
 def _state_size():
-    """optimizers/state_size.py (by path when this module was loaded without its package, as tests do)."""
+    """Loaded by path when this module was loaded without its package, as tests do."""
     if __package__:
         from . import state_size
         return state_size
@@ -1082,7 +1032,6 @@ def _bitsandbytes_embedding_ids(model):
 
 
 def _optimizer_label(optim_name, optimizer_cls):
-    """optim name + class name, lowercased; a class from bitsandbytes gets a "bnb" marker (priced as its state)."""
     torchao = _state_size().torchao_layout_name(optimizer_cls)
     if torchao is not None:
         return torchao
@@ -1102,7 +1051,7 @@ def _state_bytes(
     world = 1,
     options = None,
 ):
-    """GPU bytes the optimizer state takes for `params` (paged state can live in host RAM: counted as 0)."""
+    """GPU bytes of the optimizer state for `params` (paged state can live in host RAM: counted as 0)."""
     label = _optimizer_label(optim_name, optimizer_cls)
     if "lomo" in label or "sgd" in label or "adafactor" in label:
         return 0
@@ -1113,7 +1062,6 @@ def _state_bytes(
         )
     if "paged" in label:
         return sum(p.numel() * 8 for p in params if p.numel() < 1e5)
-    # Unsloth Muon / 4-bit AdamW and torchao low-bit AdamW: their own state layouts (optimizers/state_size.py).
     total_state_bytes = state_size.total_state_bytes
     for known in (
         "muon",
@@ -1138,6 +1086,10 @@ def _state_bytes(
         return total
     if "bnb" in label or "32bit" in label:
         return sum(p.numel() * 8 for p in params)
+    # AdamWBF16 keeps float32 exp_avg / exp_avg_sq for bfloat16 weights.
+    moment_dtype = getattr(optimizer_cls, "_unsloth_moment_dtype", None)
+    if isinstance(moment_dtype, torch.dtype):
+        return sum(p.numel() * moment_dtype.itemsize * 2 for p in params)
     if "adam" in label:
         # torch Adam / AdamW keep exp_avg and exp_avg_sq in the parameter's dtype.
         return sum(p.numel() * p.element_size() * 2 for p in params)
@@ -1159,8 +1111,7 @@ def _seq_and_batch(trainer, model):
 
 
 def _activation_bytes(model, seq, batch):
-    """Checkpointed activations + float32 logits rows, as unsloth_zoo.block_swap.estimate_training_reserve_bytes
-    counts them (its margins are added once in plan_auto_fit)."""
+    """Must count as unsloth_zoo.block_swap.estimate_training_reserve_bytes does, without its margins."""
     config = getattr(model, "config", None)
     try:
         from unsloth_zoo.block_swap import (
@@ -1204,9 +1155,7 @@ def _loop_layer_ids(model):
 
 
 def _reused_bytes(model, params):
-    """Gradients the in-backward step keeps until optimizer.step() that the model's structure shows: weights shared
-    by several modules or several paths (tied embeddings, shared blocks) and a looped model's loop layers. Reuse
-    that only the forward shows is deferred as well, but is not budgeted here."""
+    """Counts only reuse the model's structure shows; reuse only the forward shows is deferred but not budgeted."""
     mine = {id(p): p for p in params}
     reused = {}
     seen = {}
@@ -1243,11 +1192,7 @@ def plan_auto_fit(
     optimizer_cls = None,
     cpu_owned = None,
 ):
-    """Memory prediction for one training step (bytes beyond what is allocated now).
-
-    Returns a dict with `standard`, `in_backward`, `lomo` (bytes each needs), `usable`, and the parts. Under FSDP2
-    everything is per rank: weights, gradients and optimizer state are 1 / world of the full sizes, and each rank
-    also holds one or two gathered (unsharded) blocks while it computes."""
+    """Predicted bytes one training step needs beyond what is allocated now; per rank under FSDP2."""
     args = getattr(trainer, "args", None)
     params = _trainable(model)
     kind, _ = _distributed(trainer, model)
@@ -1267,10 +1212,7 @@ def plan_auto_fit(
         _state_bytes(optim_name, optimizer_cls, params, model, priced_args, world, options) // world
     )
     label = _optimizer_label(optim_name, optimizer_cls)
-    # Measured on Llama-3.2-3B and Qwen3-0.6B / Qwen3-4B full finetuning (adamw_8bit, Unsloth checkpointing):
-    # the standard step peaks at gradients + state + about the activations. torch's foreach AdamW (without the
-    # bfloat16 one-pass kernel) also holds a moment-sized temporary over the whole tensor list.
-    # bitsandbytes steps weight by weight, so any layout it prices (ademamix, lion_32bit) has no foreach temporary.
+    # Without the bfloat16 one-pass kernel, torch's foreach AdamW holds a moment-sized temporary over all tensors.
     bnb = _state_size().bnb_layout(label) is not None
     per_weight = (
         bnb
@@ -1281,16 +1223,14 @@ def plan_auto_fit(
         or "4bit" in label
         or "fp8" in label  # torchao low-bit Adam steps weight by weight
         or "muon" in label
+        # AdamWBF16: a one-pass update kernel per weight batch, never a moment-sized temporary.
+        or isinstance(getattr(optimizer_cls, "_unsloth_moment_dtype", None), torch.dtype)
         or _sr_on(params)
     )
     step_temp = 0 if per_weight else states // 2
     if "muon" in label:
         step_temp = _state_size().muon_workspace_bytes(params, model, priced_args, options, world)
-    # In backward: the batch of ready gradients being stepped (at most the largest weight's size) and the
-    # gradient that arrived while it waited. A multi-tensor update without a one-pass kernel (torch foreach
-    # AdamW on float32 weights, or with stochastic rounding off) also holds a moment-sized temporary over that
-    # batch. The largest weight (the embedding) is stepped last, once activations are freed, so it overlaps them.
-    # The SGD tier (LOMO's update) keeps no state but steps a float32 copy of a weight and its gradient.
+    # The batch being stepped plus the gradients that arrived meanwhile; LOMO also steps float32 copies.
     live = (
         largest_bytes * 2 + (0 if per_weight else largest_bytes) + (step_temp if per_weight else 0)
     )
@@ -1298,21 +1238,18 @@ def plan_auto_fit(
     seq, batch = _seq_and_batch(trainer, model)
     activations = _activation_bytes(model, seq, batch)
     margin = activations // 16 + (256 << 20)  # split allocator blocks + a fixed safety margin
-    # Reused weights (tied, shared, looped) keep their gradient until the step in both in-backward tiers.
+    # Reused weights keep their gradient until the step in both in-backward tiers.
     deferred = _reused_bytes(model, params) // world
     resident = 0
     if world > 1:
         resident, transient = _fsdp_gathered(trainer, model)
         activations += transient
-        # Each FSDP2 group is one batch (never split by size): its local gradient shards are alive together, and
-        # a multi-tensor update spans the whole group.
+        # Each FSDP2 group is one batch, never split by size: its local gradient shards are alive together.
         group = max(_fsdp_group_bytes(model), default = 0) // world
         group_numel = max(_fsdp_group_bytes(model, numel = True), default = 0) // world
         live = max(live, group * 2 + (0 if per_weight else group))
         live_lomo = max(live_lomo, group * 2 + group_numel * 8)
-    # Gradient accumulation under FSDP2: the hooks step on the synchronized micro-batch only, so the earlier
-    # micro-batches' gradients are held in every tier: as shards when every micro-batch is reduce-scattered, else
-    # (no_sync) as FSDP2's whole, unsharded accumulators.
+    # FSDP2 hooks step on the synchronized micro-batch only; under no_sync the held gradients are unsharded.
     held = held_standard = 0
     accumulation = int(getattr(args, "gradient_accumulation_steps", 1) or 1)
     if world > 1 and accumulation > 1:
@@ -1323,11 +1260,7 @@ def plan_auto_fit(
     standard = grads + states + held_standard + resident + max(activations, step_temp) + margin
     in_backward = states + deferred + held + resident + max(activations, live) + margin
     lomo = deferred + held + resident + max(activations, live_lomo) + margin
-    # UNSLOTH_CPU_OPTIMIZER_STEP (one process): the weights it steps (contiguous bfloat16, at least 4096 elements,
-    # not reused) keep only a gradient on its way to the host; every other weight keeps its gradient and state on the
-    # GPU. Without gradient accumulation offload the owned gradients of the earlier micro-batches stay on the GPU
-    # beside the activations; with max_grad_norm at GA 1 the first step holds them for the exact norm.
-    # cpu_owned: the weights the CPU step selected once the optimizer exists (its groups' options decide too).
+    # Unowned weights keep gradient and state on GPU; with clipping at GA 1 the first step holds owned gradients.
     owned = (
         list(cpu_owned)
         if cpu_owned is not None
@@ -1378,8 +1311,7 @@ def _cpu_ga_offload_mode():
 
 
 def _cpu_step_owned(model, params):
-    """The weights UNSLOTH_CPU_OPTIMIZER_STEP steps on the host (its _select_owned rule, before the optimizer exists:
-    the group's Adam kind is checked once it does)."""
+    """Must match cpu_offload_step's _select_owned rule; the group's Adam kind is checked later."""
     shared = set()
     keep = lambda owned: owned
     try:
@@ -1405,15 +1337,13 @@ def _cpu_step_host_bytes(
     owned = None,
     ga_offload = False,
 ):
-    """Host RAM the CPU step pins per owned weight: bfloat16 master and gradient, and moments that are float32 only
-    when they fit (cpu_offload_step._moment_dtype), so they never push the step out of RAM. ga_offload: plus the
-    pinned bfloat16 staging ring the micro-batch gradients pass through."""
+    """Host RAM the CPU step pins: bfloat16 master and gradient, moments, and the ring with ga_offload."""
     owned = owned if owned is not None else _cpu_step_owned(model, _trainable(model))
     numel = sum(p.numel() for p in owned)
     try:
         from .cpu_offload_step import _moment_dtype, _slot_dtype, _zoo_sr, moment_bytes
         dtype = _moment_dtype(_zoo_sr(), numel)
-        # per weight: 4-bit falls back to 8-bit on a weight not a whole number of its blocks
+        # 4-bit falls back to 8-bit on a weight not a whole number of its blocks.
         moments = sum(p.numel() * moment_bytes(_slot_dtype(p.shape, dtype)) for p in owned)
     except Exception:
         moments = 4 * numel
@@ -1434,9 +1364,7 @@ def _cpu_step_tier(
     blocker,
     owned = None,
 ):
-    """('cpu_step', message) when UNSLOTH_CPU_OPTIMIZER_STEP=1, one process, full finetuning, the standard step is
-    predicted not to fit and the CPU step is: that step (installed at create_scheduler) keeps the optimizer. owned:
-    the weights it actually selected, to check the plan again once the optimizer exists."""
+    """owned: the weights the CPU step selected, to check the plan again once the optimizer exists."""
     try:
         from .cpu_offload_step import cpu_optimizer_step_enabled
     except Exception:
@@ -1500,7 +1428,7 @@ def _sr_on(params):
 
 
 def _fsdp_reduces_every_micro_batch(trainer, model):
-    """Under gradient accumulation: Unsloth's native FSDP2 GA mode "each", or accelerate's sync_each_batch."""
+    """True for Unsloth's native FSDP2 GA mode "each" or accelerate's sync_each_batch."""
     if _is_native_fsdp2(model):
         try:
             from ..models.fsdp2_native import _ga_mode
@@ -1513,8 +1441,7 @@ def _fsdp_reduces_every_micro_batch(trainer, model):
 
 
 def _fsdp_group_bytes(model, numel = False):
-    """Full size of each FSDP2 group's trainable weights in their storage dtype (or element counts): the shard
-    groups are FSDP2's own once sharded, else the decoder blocks plus the root group (everything else)."""
+    """Full (unsharded) size of each FSDP2 group's trainable weights, in bytes or element counts."""
     size = (lambda p: p.numel()) if numel else (lambda p: p.numel() * p.element_size())
     if any(_is_dtensor(p) for p in model.parameters()):
         try:
@@ -1534,12 +1461,7 @@ def _fsdp_group_bytes(model, numel = False):
 
 
 def _fsdp_gathered(trainer, model):
-    """(resident, transient) bytes of whole (gathered) weights FSDP2 keeps on each rank while computing.
-
-    The root group (weights outside the decoder blocks: embeddings, final norm, an untied head) is never resharded
-    after the forward, so it stays whole for the whole step; so do blocks that do not reshard after the forward
-    (reshard_after_forward = False: Unsloth's native fit layout, UNSLOTH_FSDP2_RESHARD_AFTER_FORWARD=0, accelerate's
-    plugin option). Blocks that reshard are whole one at a time, plus the next one prefetched."""
+    """(resident, transient) gathered bytes per rank; FSDP2 never reshards the root group after the forward."""
 
     def full_bytes(params, dtype = None):
         return sum(
@@ -1588,7 +1510,6 @@ def _fsdp_gathered(trainer, model):
 
 
 def _fsdp_blocks(model):
-    """The repeated decoder blocks (FSDP2 shards one unit per block)."""
     import re
 
     blocks = set()
@@ -1618,8 +1539,7 @@ def _usable_bytes(params, world = 1):
         free, _ = torch.cuda.mem_get_info(device)
         free = int(free)
     if world > 1:
-        # Weights not sharded yet (accelerate's FSDP2 shards them after the optimizer is built): 1 / world of them
-        # stays on this GPU. Whole on this GPU now: the rest is freed; still on the host: the shard is still to come.
+        # Weights not sharded yet: 1 / world of them stays on this GPU; those on the host are still to come.
         whole = sum(
             p.numel() * p.element_size() for p in params if not _is_dtensor(p) and p.is_cuda
         )
@@ -1632,9 +1552,7 @@ def _usable_bytes(params, world = 1):
 
 
 def _min_over_ranks(value, device):
-    """The smallest value over the ranks: every FSDP2 rank must pick the same tier (an in-backward rank runs
-    all-reduces a standard one never joins, and AdamW and SGD shards would train differently). A failed all_reduce
-    raises: falling back to this rank's own value would let the ranks pick different tiers and hang later."""
+    """Every FSDP2 rank must pick the same tier; a failed all_reduce raises, or ranks could hang later."""
     try:
         import torch.distributed as dist
         if not (dist.is_available() and dist.is_initialized()) or dist.get_world_size() <= 1:
@@ -1669,7 +1587,7 @@ def _single_process(trainer):
     ):
         return False
     try:
-        # FSDP / DeepSpeed plugins and Unsloth's native FSDP2, as the fused 8-bit AdamW checks them.
+        # Also covers FSDP / DeepSpeed plugins and Unsloth's native FSDP2.
         from .flat_adamw8bit import _distributed_wrapper
         if _distributed_wrapper(trainer):
             return False
@@ -1711,8 +1629,7 @@ def _env_size(name):
 
 
 def _distributed(trainer, model):
-    """(None, None) for one process; ("fsdp2", None) for FSDP2 sharding the in-backward step supports (Unsloth's
-    native FSDP2 or accelerate's FSDP2 plugin); (None, why) when refused."""
+    """(None, None): one process; ("fsdp2", None): accelerate's or native FSDP2; (None, why): refused."""
     if _single_process(trainer):
         return None, None
     args = getattr(trainer, "args", None)
@@ -1725,6 +1642,14 @@ def _distributed(trainer, model):
     ):
         if _env_size(name) > 1:
             return None, f"{what} ({name})"
+    # SFTConfig(context_parallel_size = N) alone leaves accelerate's cp_size = 1 under FSDP2.
+    manager = trainer.__dict__.get("_context_parallel_manager")
+    for size in (getattr(manager, "size", 1), getattr(args, "context_parallel_size", 1)):
+        try:
+            if int(size or 1) > 1:
+                return None, "context parallelism"
+        except (TypeError, ValueError):
+            pass
     accelerator = getattr(trainer, "accelerator", None)
     if accelerator is not None and accelerator.__dict__.get("_unsloth_pp_stage") is not None:
         return None, "pipeline parallelism"
@@ -1802,7 +1727,7 @@ def _blocker(
     forced,
     accumulation_ok = False,
 ):
-    """Why neither tier may engage for this trainer (None: eligible). accumulation_ok: ignore GA > 1."""
+    """Why neither tier may engage (None: eligible); accumulation_ok ignores GA > 1."""
     args = getattr(trainer, "args", None)
     kind, why = _distributed(trainer, model)
     if why is not None:
@@ -1812,7 +1737,7 @@ def _blocker(
         and int(getattr(args, "gradient_accumulation_steps", 1) or 1) != 1
         and kind != "fsdp2"
     ):
-        # Under FSDP2 the hooks run only on the synchronized micro-batch (no_sync) or are gated to it.
+        # Under FSDP2 the hooks step only on the synchronized micro-batch.
         return "gradient_accumulation_steps > 1 (every micro-batch's gradient must be kept until the step)"
     if getattr(args, "fp16", False) or _scaler_active(trainer):
         return "fp16 mixed precision (the GradScaler skips whole steps on overflow)"
@@ -1871,9 +1796,7 @@ def _lomo_available():
 
 
 def _builds_model_optimizer(trainer):
-    """True when Trainer.create_optimizer builds the optimizer (so optim = 'adalomo' gets the model). Grouped
-    learning rates (embedding_learning_rate, loraplus_lr_ratio) and custom create_optimizer overrides build
-    parameter groups instead."""
+    """False for grouped learning rates and custom create_optimizer overrides, which build parameter groups."""
     args = getattr(trainer, "args", None)
     if getattr(args, "embedding_learning_rate", None) is not None:
         return False
@@ -1900,8 +1823,7 @@ def _decide(
     mode,
     cpu_step = True,
 ):
-    """(tier, message): tier is None, 'in_backward', 'sgd' (LOMO's update), 'adalomo' or 'cpu_step' (left to
-    UNSLOTH_CPU_OPTIMIZER_STEP)."""
+    """(tier, message); tier 'sgd' is LOMO's update, 'cpu_step' is left to UNSLOTH_CPU_OPTIMIZER_STEP."""
     forced = mode in _FORCED
     blocker = _blocker(trainer, model, forced)
     args = getattr(trainer, "args", None)
@@ -1972,11 +1894,7 @@ def _decide(
 
 
 def fix_adalomo_state(optimizer):
-    """lomo-optim AdaLomo sizes its factored second moment as rows = shape[0], cols = shape[1] for any weight
-    with more than one dimension, on the default CUDA device. A 3-D weight (a depthwise Conv1d [C, 1, k], fused
-    experts [E, out, in]) then fails on its first update with `output with shape [C] doesn't match the
-    broadcast shape [C, C]`. Re-size it the way Adafactor factors (rows shape[:-1], cols shape[:-2] + shape[-1:]),
-    on the weight's device; 2-D weights keep exactly their state. Returns the number of tensors re-sized."""
+    """lomo-optim AdaLomo sizes its factored state wrongly for weights above 2-D; re-size it as Adafactor does."""
     optimizer = _unwrap(optimizer)
     if type(optimizer).__name__ != "AdaLomo" or getattr(optimizer, "zero3_enabled", False):
         return 0
@@ -2057,8 +1975,7 @@ _GENERATING = (
 
 
 def _can_repeat_step(trainer):
-    """True when training_step can run twice on the same inputs with the same result: its inputs are not generated
-    inside the step (GRPO / RLOO sample completions in _prepare_inputs, online trainers in training_step)."""
+    """False when the step generates its own inputs (GRPO / RLOO, online trainers): a repeat would differ."""
     try:
         from transformers import Trainer
     except Exception:
@@ -2075,9 +1992,7 @@ _BUFFER_COPY_BYTES = 256 << 20
 
 
 def _snapshot_buffers(model):
-    """Snapshot buffers and their RoPE cache metadata: a forward can update buffers in place (BatchNorm's
-    running statistics) or rebind them. Inference tensors are skipped: they cannot be updated in place. Copies are kept up to _BUFFER_COPY_BYTES in total (LLM buffers are a few
-    MB: rotary frequencies, masks)."""
+    """Inference tensors and buffers past _BUFFER_COPY_BYTES in total are not copied."""
     out, budget = [], _BUFFER_COPY_BYTES
     if model is None:
         return out
@@ -2110,13 +2025,13 @@ def _snapshot_buffers(model):
 
 
 def _restore_buffers(saved):
-    """Put every buffer back as it was. False when one changed in place without a copy to restore it from."""
+    """False when a buffer changed in place without a copy to restore it from."""
     complete = True
     for module, name, buffer, version, copy, cache in saved:
         if module._buffers.get(name) is not buffer:
             module._buffers[name] = buffer
         if copy is not None:
-            # Always: batch_norm updates its running statistics inside the kernel, without bumping _version.
+            # Always: batch_norm updates its running statistics without bumping _version.
             with torch.no_grad():
                 buffer.copy_(copy)
         elif version is not None and buffer._version != version:
@@ -2131,9 +2046,7 @@ def _restore_buffers(saved):
 
 @contextlib.contextmanager
 def _repeatable(trainer, model):
-    """Run a training step that must leave no trace: the same random state afterwards (dropout draws the same
-    masks in the real pass), the model's buffers (running statistics) and the trainer's counters and logged
-    metrics unchanged. Yields a list that holds False after the pass when a buffer could not be restored."""
+    """Leaves RNG state, buffers, counters and metrics unchanged; yields [False] if a buffer was not restored."""
     devices = (
         sorted({p.device.index or 0 for p in model.parameters() if p.device.type == "cuda"})
         if model is not None
@@ -2145,7 +2058,7 @@ def _repeatable(trainer, model):
     buffers = _snapshot_buffers(model)
     restored = [True]
     metrics = trainer.__dict__.get("_metrics")
-    # TRL's {mode: defaultdict(list)}: the dicts themselves are kept (and their types), only their contents restored.
+    # TRL's {mode: defaultdict(list)}: keep the dict objects and types, restore only their contents.
     saved = None
     if isinstance(metrics, dict):
         saved = {
@@ -2181,10 +2094,7 @@ def _repeatable(trainer, model):
 
 
 def _fresh_views(obj):
-    """The same inputs as new tensor objects sharing their storage: torch.compile marks dynamic dimensions on the
-    tensors a pass sees, and the real pass must see its inputs as they were, or every compiled graph recompiles once.
-    detach(), not view(): a view keeps `_base`, and a dynamic-shape graph compiled on it guards on
-    `L['x']._base.size()`, which fails on the real pass's base tensors and recompiles every graph once."""
+    """detach(), not view(): a view keeps `_base`, and torch.compile guards on it would recompile every graph."""
     if isinstance(obj, torch.Tensor):
         # An input that requires grad keeps its autograd link (a view): detaching it would change the backward.
         return obj.view(obj.shape) if obj.requires_grad else obj.detach()
@@ -2209,8 +2119,7 @@ def _arm_training_step(trainer, wrapper):
         int(getattr(getattr(trainer, "args", None), "gradient_accumulation_steps", 1) or 1) > 1
     )
     if accumulates and wrapper.max_grad_norm > 0 and wrapper.clip != "per_tensor":
-        # FSDP2 with gradient accumulation: the first step (or every step for exact) is stepped at
-        # optimizer.step() with the exact norm; the gradients of the earlier micro-batches are held anyway.
+        # FSDP2 with gradient accumulation: defer to optimizer.step() for the exact norm.
         wrapper.calibrate = False
         wrapper.defer = "all" if wrapper.clip == "exact" else "first"
         repeatable = False
@@ -2228,8 +2137,7 @@ def _arm_training_step(trainer, wrapper):
         if opt is None:
             return original(*args, **kwargs)
         if repeatable and opt.wants_measure():
-            # A gradient-only pass (the class's training_step, below instance-level wrappers that count batches):
-            # it measures the exact global norm, steps nothing and frees each gradient as it arrives.
+            # Measures the exact global norm only; the class's method skips instance wrappers that count batches.
             owner = trainer_ref()
             model = args[0] if args else kwargs.get("model")
             with _repeatable(owner, model) as restored, opt.measuring():
@@ -2239,8 +2147,7 @@ def _arm_training_step(trainer, wrapper):
                     **{k: v if k == "model" else _fresh_views(v) for k, v in kwargs.items()},
                 )
             if not restored[0]:
-                # A buffer larger than the copy budget changed in the forward: it now holds two updates for this
-                # batch. Do not measure again; later steps estimate the norm.
+                # A buffer too large to copy changed in the forward and now holds two updates for this batch: stop measuring.
                 opt.calibrate = False
                 if opt.clip == "exact":
                     opt.clip = "estimate"
@@ -2258,8 +2165,7 @@ def _arm_training_step(trainer, wrapper):
 
 
 def _sgd_from(optimizer):
-    """LOMO's update as torch SGD over the same parameter groups (learning rates, weight decay): with no momentum
-    SGD's p -= lr * (g + wd * p) is LOMO's p * (1 - lr * wd) - lr * g."""
+    """Without momentum, SGD's p -= lr * (g + wd * p) is LOMO's p * (1 - lr * wd) - lr * g."""
     groups = []
     for group in optimizer.param_groups:
         keep = {k: group[k] for k in ("lr", "weight_decay", "initial_lr") if k in group}
@@ -2334,8 +2240,7 @@ def _resume_dir(trainer):
 
 
 def _recorded_tier(trainer):
-    """(tier recorded in the checkpoint being resumed, resuming?). A checkpoint without the file was trained with
-    the standard step."""
+    """(tier, resuming?); a checkpoint without the file was trained with the standard step."""
     folder = _resume_dir(trainer)
     if not folder:
         return None, False
@@ -2403,8 +2308,7 @@ def _install_tier_record(trainer):
 
 
 def install_auto_fit_optimizer(trainer):
-    """Wrap this trainer's create_optimizer (idempotent; transformers 4.x reaches it through
-    create_optimizer_and_scheduler, 5.x calls it directly). Returns True when installed."""
+    """Idempotent; transformers 4.x reaches create_optimizer via create_optimizer_and_scheduler, 5.x directly."""
     if getattr(trainer, _INSTALLED, False):
         return True
     original = getattr(trainer, "create_optimizer", None)
@@ -2417,7 +2321,7 @@ def install_auto_fit_optimizer(trainer):
             result = original(*args, **kwargs)
             fix_adalomo_state(getattr(trainer, "optimizer", None) or result)
             return result
-        _drop_previous(trainer)  # a new optimizer for this trainer (another train() / model_init)
+        _drop_previous(trainer)
         mode = auto_fit_mode()
         tier, message = (None, None) if mode == "off" else _decide(trainer, model, mode)
         tier, message = _keep_family_on_resume(trainer, model, mode, tier, message)
@@ -2445,7 +2349,7 @@ def install_auto_fit_optimizer(trainer):
                 if optimizer is not None and cpu_step_blocker(trainer, optimizer) is None
                 else []
             )
-            # Planned on the weights' shapes; the optimizer's groups decide what it really owns: plan again on that.
+            # The plan used the weights' shapes; plan again on what the optimizer's groups really own.
             checked = (
                 _cpu_step_tier(trainer, model, _blocker(trainer, model, False), owned = owned)
                 if owned

@@ -12,6 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from ._sparse_file import extend_sparse
+
 _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
@@ -43,7 +45,7 @@ def _sparse(path: Path, header: bytes, size: int) -> str:
     path.parent.mkdir(parents = True, exist_ok = True)
     with path.open("wb") as f:
         f.write(header)
-        f.truncate(size)
+        extend_sparse(f, size)
     return str(path)
 
 
@@ -347,6 +349,21 @@ class TestListing:
             "Q8_0": True,
             "IQ4_NL": True,
         }
+
+    @pytest.mark.parametrize("refused", [False, True])
+    def test_deletable_honours_the_cache_read_boundary(self, repo, monkeypatch, refused):
+        from hub.services.models import gguf_variants as gv
+
+        repo(_table("Q8_0"))
+        from utils import hf_cache_settings
+
+        root = hf_cache_settings.get_hf_cache_paths().hub_cache
+        snap = next((root / "models--unsloth--Qwen4-35B-A3B-GGUF" / "snapshots").iterdir())
+        monkeypatch.setattr(et, "repo_snapshots", lambda repo_id: [snap])
+        monkeypatch.setattr(gv, "hub_cached_read_refused", lambda *a, **k: refused)
+        response = asyncio.run(gv.get_gguf_variants_response(REPO))
+        deletable = {t.precision: t.deletable for t in response.engram_tables}
+        assert deletable == {"Q8_0": not refused, "IQ4_NL": False}
 
     def test_a_quant_only_half_on_disk_lends_no_table(self, repo):
         from hub.services.models import gguf_variants as gv

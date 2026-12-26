@@ -22,7 +22,6 @@ const PASTED_TEXT_NAME_SCAN_CHARS = 256;
 const PASTED_TEXT_NAME_TOTAL_SCAN_CHARS = 64 * 1024;
 const PASTED_TEXT_FALLBACK_NAME = "Pasted text";
 const PASTED_TEXT_TAG = "pasted_text";
-export const PASTED_TEXT_PREVIEW_MAX_CHARS = 100_000;
 const ATTACHMENT_SAMPLE_CHARS = 512;
 const UNSAFE_NAME_CHARS = /[\\/:*?"<>|\p{Cc}]/gu;
 
@@ -42,7 +41,6 @@ type PlainPasteKeyEvent = {
   readonly altKey: boolean;
 };
 
-/** Follows the physical key, not the layout or Option-produced character. */
 const V_KEY_CODE = 86;
 
 let macPlatform: boolean | null = null;
@@ -56,7 +54,6 @@ function isMacPlatform(): boolean {
   return macPlatform;
 }
 
-/** Opt-Shift-Cmd-V on macOS (its Edit menu chord), Ctrl+Shift+V elsewhere. */
 export function isPlainPasteChord(
   event: PlainPasteKeyEvent,
   mac: boolean = isMacPlatform(),
@@ -71,11 +68,10 @@ export function isPlainPasteChord(
   if (!event.altKey && typed.length === 1 && typed >= "a" && typed <= "z") {
     return typed === "v";
   }
-  // No letter (Option rewrote it): either `code` or `keyCode` saying V is enough.
   return event.code === "KeyV" || event.keyCode === V_KEY_CODE;
 }
 
-/** Must expire: on macOS Shift-Cmd-V may paste nothing, and the next paste has no keydown. */
+/** Must expire: macOS Shift-Cmd-V may paste nothing, and the next paste has no keydown. */
 export const PLAIN_PASTE_GESTURE_MS = 1000;
 
 export function plainPasteStillCounts(chordAt: number, now: number): boolean {
@@ -95,6 +91,10 @@ export function shouldAttachPastedText(
   return text.length >= minChars;
 }
 
+const NAMES_SOMETHING = /[\p{L}\p{N}]/u;
+const FENCE_LINE = /^\s*(?:```|~~~)/;
+const LINE_MARKER = /^\s*(?:#{1,6}|>|[-*+])\s+/;
+
 function firstTextLine(text: string): string {
   const limit = Math.min(text.length, PASTED_TEXT_NAME_TOTAL_SCAN_CHARS);
   let start = 0;
@@ -105,11 +105,17 @@ function firstTextLine(text: string): string {
       start + PASTED_TEXT_NAME_SCAN_CHARS,
     );
     const line = text.slice(start, stop);
-    if (line.trim().length > 0) return line;
+    if (NAMES_SOMETHING.test(line) && !FENCE_LINE.test(line)) {
+      return line.replace(LINE_MARKER, "");
+    }
     if (end === -1) return "";
     start = end + 1;
   }
   return "";
+}
+
+export function pastedTextTitle(text: string): string {
+  return firstTextLine(text).replace(/[\s\p{Cc}]+/gu, " ").trim();
 }
 
 export function pastedTextFileName(text: string): string {
@@ -129,10 +135,13 @@ export function pastedTextFileName(text: string): string {
   return `${snippet.length > 0 ? snippet : PASTED_TEXT_FALLBACK_NAME}.txt`;
 }
 
-export function createPastedTextFile(text: string): File {
+export function createPastedTextFile(
+  text: string,
+  lastModified = Date.now(),
+): File {
   const file = new File([text], pastedTextFileName(text), {
     type: PASTED_TEXT_MIME,
-    lastModified: Date.now(),
+    lastModified,
   });
   pastedTextFiles.add(file);
   pastedTextByFile.set(file, text);
@@ -145,6 +154,139 @@ export function isPastedTextFile(file: File | undefined): boolean {
 
 export function pastedTextOf(file: File | undefined): string | undefined {
   return file === undefined ? undefined : pastedTextByFile.get(file);
+}
+
+const MAX_DRAFT_PASTE_CHARS = 250_000;
+
+export function draftPasteOf(
+  file: File | undefined,
+  queryChat = false,
+): string | undefined {
+  const text = pastedTextOf(file);
+  return text !== undefined &&
+    (queryChat || text.length <= MAX_DRAFT_PASTE_CHARS)
+    ? text
+    : undefined;
+}
+
+const PASTED_TEXT_OPENING_CHARS = 8 * 1024;
+
+export function pastedTextOpening(
+  file: File | undefined,
+  sentText: string | undefined,
+): string {
+  const text = pastedTextOf(file);
+  if (text !== undefined) return text.slice(0, PASTED_TEXT_OPENING_CHARS);
+  return attachmentContentSample(sentText ?? "", PASTED_TEXT_OPENING_CHARS);
+}
+
+export type ComposerPaste = { id: string; file: File; text: string };
+
+export function composerPastes(
+  attachments: readonly { readonly id: string }[],
+): ComposerPaste[] {
+  return attachments.flatMap((attachment) => {
+    const file = (attachment as { file?: File }).file;
+    const text = pastedTextOf(file);
+    return file === undefined || text === undefined
+      ? []
+      : [{ id: attachment.id, file, text }];
+  });
+}
+
+export function draftWithPastes(
+  text: string,
+  pastes: readonly ComposerPaste[],
+): string {
+  if (pastes.length === 0) return text;
+  return [text, ...pastes.map((paste) => paste.text)]
+    .filter((part) => part.trim().length > 0)
+    .join("\n\n");
+}
+
+const MIN_INLINE_PASTE_CHARS = 80;
+const INLINE_PASTE_EDGE_CHARS = 40;
+const MAX_INLINE_PASTES = 20;
+const inlinePastes: string[] = [];
+let composerCopy = "";
+
+const inlinePasteText = (text: string) => text.replace(/\r\n?/g, "\n").replace(/^\s*\n/, "").trimEnd();
+
+export function noteComposerCopy({ value, selectionStart, selectionEnd }: HTMLTextAreaElement): void {
+  if (selectionStart !== selectionEnd) composerCopy = inlinePasteText(value.slice(selectionStart, selectionEnd));
+}
+
+/** Below the chip size a paste lands in the message text, where only this list tells it from typing. */
+export function rememberInlinePaste(text: string): void {
+  const paste = inlinePasteText(text);
+  if (paste.trimStart().length < MIN_INLINE_PASTE_CHARS || paste === composerCopy) return;
+  inlinePastes.push(paste);
+  if (inlinePastes.length > MAX_INLINE_PASTES) inlinePastes.shift();
+}
+
+export type DraftPart = { text: string; pasted: boolean };
+
+export function isTypedPart({ text, pasted }: DraftPart): boolean {
+  return !pasted && /\p{L}/u.test(text);
+}
+
+function occurrences(text: string, part: string, from = 0): number[] {
+  const found: number[] = [];
+  for (let at = text.indexOf(part, from); at >= 0; at = text.indexOf(part, at + 1)) found.push(at);
+  return found;
+}
+
+export function splitInlinePastes(text: string): DraftPart[] {
+  const found: { start: number; end: number }[] = [];
+  for (const paste of new Set(inlinePastes)) {
+    const body = paste.trimStart();
+    const head = body.slice(0, INLINE_PASTE_EDGE_CHARS);
+    const tail = body.slice(-INLINE_PASTE_EDGE_CHARS);
+    const [copies, heads, tails] = [body, head, tail].map((part) => occurrences(text, part));
+    // Either end can repeat inside the paste: an edited one reaches over as many as it had, not into the next paste.
+    const headCount = occurrences(body, head).length;
+    const tailCount = occurrences(body, tail, head.length).length;
+    let end = 0;
+    for (const [index, at] of heads.entries()) {
+      if (at < end) continue;
+      if (text.startsWith(body, at)) {
+        end = at + body.length;
+      } else {
+        const next = Math.min(heads[index + headCount] ?? text.length, copies.find((copy) => copy > at) ?? text.length);
+        const last = tails
+          .filter((tailAt) => tailAt >= at + head.length && tailAt < next)
+          .slice(0, tailCount)
+          .at(-1);
+        if (last === undefined) continue;
+        end = last + tail.length;
+      }
+      let start = at;
+      while (at - start < paste.length - body.length && /[^\S\n]/.test(text.charAt(start - 1))) start--;
+      found.push({ start, end });
+    }
+  }
+  const merged: typeof found = [];
+  for (const range of found.sort((a, b) => a.start - b.start)) {
+    const previous = merged.at(-1);
+    if (previous && range.start < previous.end) previous.end = Math.max(previous.end, range.end);
+    else merged.push(range);
+  }
+  const parts: DraftPart[] = [];
+  let at = 0;
+  for (const [index, range] of merged.entries()) {
+    let { start, end } = range;
+    const open = /(?:^|\n)([^\S\n]*(`{3,}|~{3,})[^\n]*\n\s*)$/.exec(text.slice(at, start));
+    const close = /^\s*\n[^\S\n]*(`{3,}|~{3,})[^\S\n]*(?=\n|$)/.exec(text.slice(end, merged[index + 1]?.start));
+    if (open && close && open[2][0] === close[1][0]) {
+      start -= open[1].length;
+      end += close[0].length;
+    }
+    if (start > at) parts.push({ text: text.slice(at, start), pasted: false });
+    parts.push({ text: text.slice(start, end), pasted: true });
+    at = end;
+  }
+  if (at < text.length) parts.push({ text: text.slice(at), pasted: false });
+  return parts;
 }
 
 /** The tag and size are the only paste markers that survive a reload. */
@@ -192,19 +334,6 @@ function attachmentBodyRange(content: string): { start: number; end: number } {
     end: content.endsWith(closing)
       ? Math.max(content.length - closing.length, headerEnd + 1)
       : content.length,
-  };
-}
-
-export function pastedTextContentPreview(content: string): {
-  text: string;
-  remaining: number;
-} {
-  const { start, end } = attachmentBodyRange(content);
-  const length = end - start;
-  const taken = Math.min(length, PASTED_TEXT_PREVIEW_MAX_CHARS);
-  return {
-    text: content.slice(start, start + taken),
-    remaining: length - taken,
   };
 }
 
@@ -268,12 +397,13 @@ function clipboardText(clipboardData: DataTransfer): string {
   }
 }
 
-/** Attaches an oversized text paste. True means the caller must not paste. */
+/** True means the caller must not paste. */
 export function pasteLongTextAsFile(
   event: ClipboardTextPasteEvent,
   addFile: (file: File) => void | Promise<void>,
   onError?: () => void,
   minChars?: number,
+  asMarkdown?: () => string | null,
 ): boolean {
   if (event.defaultPrevented) return false;
   const { clipboardData } = event;
@@ -281,7 +411,7 @@ export function pasteLongTextAsFile(
   if (clipboardHasFileEntries(clipboardData)) return false;
   if (clipboardAdvertisesFiles(clipboardData)) return false;
 
-  const text = clipboardText(clipboardData);
+  const text = asMarkdown?.() ?? clipboardText(clipboardData);
   if (!shouldAttachPastedText(text, minChars)) return false;
 
   let file: File;
@@ -295,19 +425,7 @@ export function pasteLongTextAsFile(
   try {
     void Promise.resolve(addFile(file)).catch(() => onError?.());
   } catch {
-    // addFile can throw synchronously before returning a promise.
     onError?.();
   }
   return true;
-}
-
-export function pastedTextPreview(text: string): {
-  text: string;
-  remaining: number;
-} {
-  const remaining = Math.max(text.length - PASTED_TEXT_PREVIEW_MAX_CHARS, 0);
-  return {
-    text: remaining > 0 ? text.slice(0, PASTED_TEXT_PREVIEW_MAX_CHARS) : text,
-    remaining,
-  };
 }

@@ -1,16 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 generate with partial block residency.
-
-When the whole gather does not fit, "auto" used to stream every decoder block (one blocking all-gather
-per block per decoded token). It now keeps the longest prefix of blocks that fits on every rank gathered
-for the whole call and streams only the rest. Checks: the plan picks the largest prefix every rank can
-hold (and the old all-or-nothing answer with UNSLOTH_FSDP2_GENERATE_RESIDENT=0); on a gloo world of 2
-greedy tokens equal one process while only the streamed blocks are gathered per step. The plan comes
-from one fixed-length MIN agreement in every mode, so ranks with different caps, a bad cap on one rank,
-or a forced count all pick the same blocks (gloo worlds of 2 below)."""
-
 import multiprocessing
 import os
 
@@ -58,7 +48,7 @@ def _plan(
     prefetch = 0,
     offload = False,
 ):
-    """Fake CUDA world; other_free = peer's free memory; votes: elementwise MIN, equal lengths"""
+    """Fake CUDA world: other_free is the peer's free memory; votes take elementwise MIN."""
     import torch.distributed as dist
 
     net = _Net(blocks)
@@ -112,16 +102,14 @@ def _plan(
 
 def test_plan_whole_gather_when_it_fits(monkeypatch):
     monkeypatch.delenv("UNSLOTH_FSDP2_GENERATE_RESIDENT", raising = False)
-    # root 300 + 6 x 100 + one 300 buffer + 1 GiB scratch
     assert _plan(monkeypatch, free = 4 * GIB) == (False, 0)
 
 
 def test_plan_keeps_the_prefix_that_fits(monkeypatch):
     monkeypatch.delenv("UNSLOTH_FSDP2_GENERATE_RESIDENT", raising = False)
-    # k resident needs 300 + 100 k + 200 (two streamed buffers) MiB + 1 GiB; 1024 + 850 fits k = 3.
+    # k resident needs 300 + 100k + 200 (two streamed buffers) MiB + 1 GiB.
     stream, resident = _plan(monkeypatch, free = GIB + 850 * MIB)
     assert stream is True and resident == 3
-    # Nothing beyond the root and two buffers fits: every block streams (the old answer).
     assert _plan(monkeypatch, free = GIB + 520 * MIB) == (True, 0)
 
 
@@ -129,8 +117,8 @@ def test_plan_resident_zero_restores_all_or_nothing(monkeypatch):
     monkeypatch.setenv("UNSLOTH_FSDP2_GENERATE_RESIDENT", "0")
     assert _plan(monkeypatch, free = GIB + 850 * MIB) == (True, 0)
     monkeypatch.setenv("UNSLOTH_FSDP2_GENERATE_RESIDENT", "2")
-    assert _plan(monkeypatch, free = GIB + 850 * MIB) == (True, 2)  # capped by the override
-    # A bad value warns and keeps nothing resident instead of raising (peers would wait).
+    assert _plan(monkeypatch, free = GIB + 850 * MIB) == (True, 2)
+    # A bad value must warn, not raise, or peers would wait.
     for bad in ("-1", "abc"):
         monkeypatch.setenv("UNSLOTH_FSDP2_GENERATE_RESIDENT", bad)
         with pytest.warns(UserWarning):
@@ -140,27 +128,25 @@ def test_plan_resident_zero_restores_all_or_nothing(monkeypatch):
 def test_plan_without_request_estimate_keeps_nothing_resident(monkeypatch):
     monkeypatch.delenv("UNSLOTH_FSDP2_GENERATE_RESIDENT", raising = False)
     assert _plan(monkeypatch, free = GIB + 850 * MIB, request_bytes = None) == (True, 0)
-    monkeypatch.setenv("UNSLOTH_FSDP2_GENERATE_RESIDENT", "2")  # an explicit cap still applies
+    monkeypatch.setenv("UNSLOTH_FSDP2_GENERATE_RESIDENT", "2")
     assert _plan(monkeypatch, free = GIB + 850 * MIB, request_bytes = None) == (True, 2)
 
 
 def test_plan_budgets_the_request_workspace(monkeypatch):
     monkeypatch.delenv("UNSLOTH_FSDP2_GENERATE_RESIDENT", raising = False)
-    # 3 fit with the 1 GiB floor; a 1.5 GiB KV / workspace estimate leaves room for 0.
     assert _plan(monkeypatch, free = GIB + 850 * MIB, request_bytes = GIB // 2)[1] == 3
     assert _plan(monkeypatch, free = GIB + 850 * MIB, request_bytes = GIB + GIB // 2) == (True, 0)
 
 
 def test_plan_budgets_the_forward_prefetch_lookahead(monkeypatch):
     monkeypatch.delenv("UNSLOTH_FSDP2_GENERATE_RESIDENT", raising = False)
-    # Prefetch depth 2: k resident needs 300 + 100 k + 4 x 100 MiB + 1 GiB, so 1 fits, not 3.
+    # Prefetch depth 2: k resident needs 300 + 100k + 4 x 100 MiB + 1 GiB.
     assert _plan(monkeypatch, free = GIB + 850 * MIB, prefetch = 2) == (True, 1)
 
 
 def test_plan_budgets_the_upfront_gather_peak(monkeypatch):
     monkeypatch.delenv("UNSLOTH_FSDP2_GENERATE_RESIDENT", raising = False)
-    # A 500 MiB tail gather peaks at 2 x 500 + root + k blocks (not decode's 300 + 500 + 100 k +
-    # 200); free 1 GiB + 1650 MiB allows 3 blocks, decode alone would allow 5.
+    # A 500 MiB tail gather peaks at 2 x 500 + root + k blocks.
     assert _plan(monkeypatch, free = GIB + 1650 * MIB, tail = 500 * MIB) == (True, 3)
 
 
@@ -187,17 +173,15 @@ def test_request_estimate_reads_the_generate_call():
     )
     ids = torch.zeros(3, 10, dtype = torch.long)
     got = F._generate_request_bytes(model, (), {"input_ids": ids, "max_new_tokens": 90})
-    # Decode allocator rows: 512 past the 10-token prompt + 1, rounded to 768, + one 512 increment.
+    # Decode rows: past prompt 10 + 512 + 1, rounded to 768, plus one 512 increment.
     kv = 4 * 3 * (768 + 512) * (2 * 2 * 16 + 4) * 2
     act = 3 * 10 * (4 * 64 + 3 * 128) * 2
     assert got == int(1.25 * (kv + act + 2 * 3 * 1000 * 4))
-    # More return sequences scale the batch; an unknown length gives no estimate.
     more = F._generate_request_bytes(
         model, (ids,), {"max_new_tokens": 90, "num_return_sequences": 2}
     )
     assert more > got
     assert F._generate_request_bytes(model, (ids,), {}) is None
-    # generate(input_ids, generation_config) passes the config positionally.
     positional = types.SimpleNamespace(
         max_new_tokens = 8192, return_dict_in_generate = True, output_scores = True
     )
@@ -208,7 +192,6 @@ def test_request_estimate_reads_the_generate_call():
 
 
 def test_request_estimate_counts_retained_outputs_and_cached_history():
-    """Scores, logits and cache history count; unsized outputs and unreadable caches give None."""
     config = types.SimpleNamespace(
         num_hidden_layers = 2, hidden_size = 64, num_attention_heads = 4, num_key_value_heads = 2,
         head_dim = 16, intermediate_size = 128, vocab_size = 50000, torch_dtype = torch.bfloat16,
@@ -220,9 +203,8 @@ def test_request_estimate_counts_retained_outputs_and_cached_history():
         model, (ids,), {"max_new_tokens": 1000, "return_dict_in_generate": True,
                         "output_scores": True, "output_logits": True},
     )  # fmt: skip
-    # Two fp32 [batch, vocab] tensors per generated token, times the 1.25 margin.
+    # Two fp32 [batch, vocab] tensors per new token, times the 1.25 margin.
     assert abs(kept - base - 1.25 * 2 * 1000 * 2 * 50000 * 4) <= 1
-    # Without return_dict_in_generate nothing is retained.
     assert (
         F._generate_request_bytes(model, (ids,), {"max_new_tokens": 1000, "output_scores": True})
         == base
@@ -257,7 +239,6 @@ def test_request_estimate_counts_retained_outputs_and_cached_history():
 
 
 def test_request_estimate_max_length_ignores_cached_history():
-    """Suffix calls are capped at max_length - len(input_ids), so cached tokens do not count."""
     config = types.SimpleNamespace(
         num_hidden_layers = 2, hidden_size = 64, num_attention_heads = 4, num_key_value_heads = 2,
         head_dim = 16, intermediate_size = 128, vocab_size = 1000, torch_dtype = torch.bfloat16,
@@ -277,7 +258,6 @@ def test_request_estimate_max_length_ignores_cached_history():
 
 
 def test_request_estimate_sizes_prefill_from_inputs_embeds():
-    """Uncached first step prefills from inputs_embeds: 4096 embedding rows size the prompt."""
     config = types.SimpleNamespace(
         num_hidden_layers = 2, hidden_size = 64, num_attention_heads = 4, num_key_value_heads = 2,
         head_dim = 16, intermediate_size = 128, vocab_size = 1000, torch_dtype = torch.bfloat16,
@@ -301,7 +281,6 @@ def test_request_estimate_sizes_prefill_from_inputs_embeds():
 
 
 def test_request_estimate_declines_uncached_generation():
-    """use_cache=False re-forwards the growing sequence each step, so no estimate is given."""
     config = types.SimpleNamespace(
         num_hidden_layers = 2, hidden_size = 64, num_attention_heads = 4, num_key_value_heads = 2,
         head_dim = 16, intermediate_size = 128, vocab_size = 1000, torch_dtype = torch.bfloat16,
@@ -320,7 +299,6 @@ def test_request_estimate_declines_uncached_generation():
 
 
 def test_request_estimate_counts_dense_padding_mask():
-    """Padding keeps a dense [batch, 1, prompt, keys] SDPA mask; all-ones masks add nothing."""
     config = types.SimpleNamespace(
         num_hidden_layers = 2, hidden_size = 64, num_attention_heads = 4, num_key_value_heads = 2,
         head_dim = 16, intermediate_size = 128, vocab_size = 1000, torch_dtype = torch.bfloat16,
@@ -349,9 +327,6 @@ def _qwen_like(**extra):
 
 
 def test_request_estimate_counts_prefill_logits_scores_and_experts():
-    """Prefill work the request itself selects: full prompt logits (explicit logits_to_keep=0, a tensor
-    of positions, or a model that cannot slice logits), eager attention's score matrices (also forced by
-    output_attentions) and MoE routed copies. Media inputs run a tower that is not sized: None."""
     model = _qwen_like()
     prompt = 4096
     ids = torch.zeros(1, prompt, dtype = torch.long)
@@ -392,7 +367,6 @@ def test_request_estimate_counts_prefill_logits_scores_and_experts():
 
 
 def test_plan_full_prompt_logits_keep_fewer_blocks_resident(monkeypatch):
-    """A long logits_to_keep=0 request must not spend its own logits memory on resident blocks."""
     monkeypatch.delenv("UNSLOTH_FSDP2_GENERATE_RESIDENT", raising = False)
     model = _qwen_like()
     ids = torch.zeros(1, 4096, dtype = torch.long)
@@ -405,7 +379,6 @@ def test_plan_full_prompt_logits_keep_fewer_blocks_resident(monkeypatch):
 
 
 def _decode_allocated_bytes(config, batch, prompt, new_tokens):
-    """Bytes alloc_decode_buffers (eager) + resize_decode_buffers really hold on CPU for one call."""
     from unsloth.models import _decode_graphs as G
 
     heads, kv_heads, head_dim = (
@@ -431,10 +404,7 @@ def _decode_allocated_bytes(config, batch, prompt, new_tokens):
 
 @pytest.mark.parametrize("prompt,new_tokens", [(16, 4), (40, 600), (300, 1200)])
 def test_request_estimate_covers_the_decode_allocator(monkeypatch, prompt, new_tokens):
-    """A short generation with a large batch: the decode allocator still holds KV_CACHE_INCREMENT rows
-    past the prompt in every layer (and grows by it), far more than batch x (prompt + max_new_tokens).
-    The estimate covers what alloc_decode_buffers really allocates, so the planner keeps fewer blocks
-    resident than a prompt + max_new_tokens estimate would."""
+    """The decode allocator holds KV_CACHE_INCREMENT rows past the prompt in every layer."""
     config = types.SimpleNamespace(
         num_hidden_layers = 2,
         hidden_size = 256,
@@ -453,8 +423,6 @@ def test_request_estimate_covers_the_decode_allocator(monkeypatch, prompt, new_t
 
     if (prompt, new_tokens) != (16, 4):
         return
-    # Scaled to a real model (32 layers, batch 64, 32 x 128 heads): the cache alone is GiBs, while
-    # the old prompt + max_new_tokens estimate stayed near the 1 GiB floor.
     big = types.SimpleNamespace(**{**vars(config), "num_hidden_layers": 32, "num_attention_heads": 32,
                                     "num_key_value_heads": 32, "head_dim": 128, "hidden_size": 4096,
                                     "intermediate_size": 11008})  # fmt: skip
@@ -500,8 +468,7 @@ def _llama2_7b(fast_path):
 
 
 def test_request_estimate_counts_prefill_and_paged_cache_on_the_fast_path():
-    """Fast decode copies the prefill cache to a paged cache on step one, while generate still holds
-    the prefill one: Llama-2-7B, batch 1, 8192 tokens, ~4 GiB prefill, ~4.25 GiB paged."""
+    """Fast decode holds the prefill cache and its paged copy at once."""
     from unsloth.models import _decode_graphs as G
 
     batch, prompt, new = 1, 8192, 4
@@ -514,7 +481,6 @@ def test_request_estimate_counts_prefill_and_paged_cache_on_the_fast_path():
     assert prefill_cache == 4 * GIB
     fast = F._generate_request_bytes(_llama2_7b(True), (ids,), call)
     assert fast >= prefill_cache + paged, (fast / GIB, (prefill_cache + paged) / GIB)
-    # A model off the fast path (HF decode) keeps one cache: the paged size alone covers it.
     hf = F._generate_request_bytes(_llama2_7b(False), (ids,), call)
     assert hf < prefill_cache + paged
     # A marker on an inner module (PEFT / FSDP wrapper roots) counts as well.
@@ -542,7 +508,6 @@ def test_offloaded_stream_does_not_advertise_device_weights():
 
 def test_plan_every_rank_picks_the_same_prefix(monkeypatch):
     monkeypatch.delenv("UNSLOTH_FSDP2_GENERATE_RESIDENT", raising = False)
-    # This rank could hold 5 blocks, the other only 2: both must keep 2.
     assert _plan(monkeypatch, free = GIB + 1050 * MIB, other_free = GIB + 720 * MIB) == (True, 2)
 
 
@@ -562,10 +527,6 @@ def test_block_mode_resident_override(monkeypatch):
 
 
 def test_generate_keeps_resident_prefix_gathered(monkeypatch):
-    """gloo world of 2, UNSLOTH_FSDP2_GENERATE_GATHER=block + 3 of 6 blocks resident: greedy tokens equal
-    one process (HF generate and a decode loop that reads weights directly), the 3 resident blocks stay
-    gathered (peak at least root + 3 blocks, which pure streaming never reaches) and only the other 3
-    stream (peak below root + 3 + 2 blocks)."""
     pytest.importorskip("transformers")
     from test_fsdp2_native_generate_streams_blocks_gloo import _reference, _run
 
@@ -580,9 +541,6 @@ def test_generate_keeps_resident_prefix_gathered(monkeypatch):
             assert got["peak"] >= got["root"] + 3 * got["block"], (rank, name, got)
             assert got["peak"] <= got["root"] + 5 * got["block"], (rank, name, got)
             assert got["peak"] < got["total"], (rank, name, got)
-
-
-# Real gloo collectives (2 ranks): divergence shows as a mismatch, error or hang, not a mock.
 
 
 def _dist_env(rank, world, port, extra):
@@ -603,8 +561,6 @@ def _dist_env(rank, world, port, extra):
 
 
 def _plan_worker(rank, world, port, out, case):
-    """_generate_gather_plan on fake units (root 300 MiB + 6 x 100 MiB blocks) under a real gloo
-    world. case: {"env": [rank 0 env, rank 1 env], "device": str, "free": bytes}."""
     _dist_env(rank, world, port, case["env"][rank])
     import datetime
 
@@ -681,7 +637,6 @@ def _resident(value):
 
 
 def test_auto_ranks_with_different_caps_agree_on_one_plan():
-    """Auto, caps 0 and 3 with room for 3 blocks: one fixed-length vote, so both keep 0."""
     env = [
         {"UNSLOTH_FSDP2_GENERATE_GATHER": "auto", **_resident("0")},
         {"UNSLOTH_FSDP2_GENERATE_GATHER": "auto", **_resident("3")},
@@ -693,7 +648,6 @@ def test_auto_ranks_with_different_caps_agree_on_one_plan():
 
 
 def test_block_mode_ranks_agree_on_the_resident_count():
-    """Forced block, RESIDENT 2 vs 4 across ranks: both keep 2, or weight all-gathers diverge."""
     env = [
         {"UNSLOTH_FSDP2_GENERATE_GATHER": "block", **_resident("2")},
         {"UNSLOTH_FSDP2_GENERATE_GATHER": "block", **_resident("4")},
@@ -706,7 +660,6 @@ def test_block_mode_ranks_agree_on_the_resident_count():
 
 @pytest.mark.parametrize("mode, device", [("block", "cpu"), ("auto", "cuda:0")])
 def test_bad_resident_cap_on_one_rank_does_not_strand_peers(mode, device):
-    """One rank has RESIDENT=abc: no rank raises, both stream every block (the bad rank votes 0)."""
     env = [
         {"UNSLOTH_FSDP2_GENERATE_GATHER": mode, **_resident("abc")},
         {"UNSLOTH_FSDP2_GENERATE_GATHER": mode, **_resident("2")},
@@ -718,9 +671,7 @@ def test_bad_resident_cap_on_one_rank_does_not_strand_peers(mode, device):
 
 
 def _generate_worker(rank, world, port, out, case):
-    """Real FSDP2 (CPU, gloo) _LoopNet with 6 block units, forced block + RESIDENT=case["resident"]:
-    records whether generate entered the eager (no CUDA graphs) scope, and each layer's published
-    execution device at generate entry (a stale cuda:0 tag is planted first)."""
+    """A stale cuda:0 device tag is planted before generate."""
     _dist_env(
         rank,
         world,
@@ -785,7 +736,6 @@ def _loop_reference():
 
 
 def test_block_mode_with_every_block_resident_keeps_cuda_graphs():
-    """Forced block, all 6 resident: nothing streams, so no eager scope; CUDA graphs stay on."""
     want = _loop_reference()
     for rank, r in _spawn(_generate_worker, {"resident": "6"}).items():
         assert "error" not in r, (rank, r)
@@ -794,11 +744,10 @@ def test_block_mode_with_every_block_resident_keeps_cuda_graphs():
 
 
 def test_resident_blocks_publish_their_execution_device():
-    """Forced block, 2 of 6 resident: they republish their device over the stale cuda:0 tag."""
     want = _loop_reference()
     for rank, r in _spawn(_generate_worker, {"resident": "2"}).items():
         assert "error" not in r, (rank, r)
         assert r["tokens"] == want, (rank, r, want)
         assert r["eager"] == [True], (rank, r)
         assert r["devices"][:2] == ["cpu", "cpu"], (rank, r)
-        assert r["devices"][2:] == ["cuda:0"] * 4, (rank, r)  # streamed: published on enter
+        assert r["devices"][2:] == ["cuda:0"] * 4, (rank, r)

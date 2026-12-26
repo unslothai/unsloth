@@ -357,11 +357,12 @@ def test_a_ratio_with_q_galore_is_refused():
     assert args.loraplus_lr_ratio is None
 
 
-def test_a_ratio_set_after_construction_with_q_galore_is_refused():
+def test_a_ratio_set_after_construction_with_q_galore_is_refused(monkeypatch):
     torch = pytest.importorskip("torch")
     model = torch.nn.Linear(4, 4)
     trainer = _trainer(model, q_galore_config = _q_galore_config())
-    trainer._create_q_galore_optimizer = lambda *a, **k: "q-galore"
+    # create_optimizer calls it on the class, not on the trainer.
+    monkeypatch.setattr(UnslothTrainer, "_create_q_galore_optimizer", lambda *a, **k: "q-galore")
     assert UnslothTrainer.create_optimizer(trainer, model) == "q-galore"
     trainer.args.loraplus_lr_ratio = 16
     with pytest.raises(ValueError, match = "q_galore_config"):

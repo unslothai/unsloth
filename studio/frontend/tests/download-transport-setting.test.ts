@@ -135,8 +135,6 @@ test("the untranslated health reason is not folded into a translated sentence", 
 });
 
 test("the health reason shows only when Auto falls back to HTTPS", () => {
-  // On Xet the reason is the health cache's bookkeeping ("Xet download succeeded"), which read
-  // as a stray status line under the toggle.
   assert.match(
     ROW,
     /const statusReason =\s*!speedLimited &&\s*mode === "auto" && settings\?\.autoResolvesTo === "http"/,

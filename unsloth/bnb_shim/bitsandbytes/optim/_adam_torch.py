@@ -1,23 +1,24 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""bitsandbytes' Adam / AdamW updates in plain torch (CPU tensors, GPUs without Triton, a failed
-Triton launch). Same algorithm and state layout as the Triton kernels in
-unsloth/kernels/adam8bit_blockwise.py, with IEEE float32 ops instead of bitsandbytes' fast-math
-ones, so a value can differ from bitsandbytes in the last bit (and a code sitting on a midpoint
-by one step). `compute_dtype=torch.float64` evaluates the same update in float64 (the oracle the
-tests compare both against). Decoupled weight decay applies before the step unless
-UNSLOTH_BNB_DECAY_AFTER_STEP=1 (bitsandbytes <= 0.50's order), as in the Triton kernels."""
+"""bitsandbytes' Adam in torch; keep algorithm and state layout as in kernels/adam8bit_blockwise.py."""
 
 import os
 
 import torch
 
-__all__ = ["adam_8bit_blockwise_torch", "adam_32bit_torch", "quantize_2d_torch"]
+__all__ = [
+    "adam_8bit_blockwise_torch",
+    "adam_8bit_many_torch",
+    "adam_32bit_torch",
+    "quantize_2d_torch",
+]
 
 BLOCKSIZE = 256
 # Blocks per chunk, bounding the float temporaries on large weights.
 _CHUNK_BLOCKS = 1 << 14
+# Max elements of small weights stepped as one, since per-weight launches cost more than the maths.
+_MANY = 1 << 20
 
 
 def _scalars(step, lr, beta1, beta2, weight_decay, dtype, device):
@@ -32,29 +33,19 @@ def _scalars(step, lr, beta1, beta2, weight_decay, dtype, device):
     return beta1, beta2, correction2, step_size, decay
 
 
+def _boundaries(code, signed):
+    """x takes the number of boundaries below it; an exact midpoint goes to the even code, as in bitsandbytes."""
+    upper = torch.cat((code[1:-1], code.new_ones(1)))  # its search starts with 1.0 as the upper end
+    middle = (code[:-1] + upper) * 0.5
+    below = torch.nextafter(middle, middle.new_full((), -float("inf")))
+    odd = torch.arange(middle.numel(), device = code.device) % 2 == 1
+    return torch.where(odd, below, middle)
+
+
 def quantize_2d_torch(code, x, signed):
-    """bitsandbytes' quantize_2D: binary search over the sorted 256-entry code, nearer side by
-    midpoint. Returns int64 codes."""
-    pivot = torch.full(x.shape, 127, dtype = torch.long, device = x.device)
-    upper_pivot = torch.full_like(pivot, 255)
-    lower_pivot = torch.zeros_like(pivot)
-    lower = torch.full_like(x, -1.0 if signed else 0.0)
-    upper = torch.ones_like(x)
-    val = code[pivot]
-    for k in range(7):
-        up = x > val
-        lower_pivot = torch.where(up, pivot, lower_pivot)
-        lower = torch.where(up, val, lower)
-        upper_pivot = torch.where(up, upper_pivot, pivot)
-        upper = torch.where(up, upper, val)
-        pivot = torch.where(up, pivot + (64 >> k), pivot - (64 >> k))
-        val = code[pivot]
-    up = x > val
-    return torch.where(
-        up,
-        torch.where(x > (upper + val) * 0.5, upper_pivot, pivot),
-        torch.where(x < (lower + val) * 0.5, lower_pivot, pivot),
-    )
+    """Nearest entry of the sorted 256-entry code by midpoint, as int64; NaN gives 0."""
+    q = torch.bucketize(x.contiguous(), _boundaries(code, signed))
+    return q.masked_fill_(torch.isnan(x), 0)
 
 
 def decay_first():
@@ -104,8 +95,7 @@ def adam_8bit_blockwise_torch(
     v_floor = False,
     decay_before = None,
 ):
-    """bitsandbytes optimizer_update_8bit_blockwise("adam", ...) in place. v_floor: a positive second
-    moment keeps a nonzero code, as the Triton kernels' V_FLOOR (8-bit embedding state)."""
+    """In place; v_floor: a positive second moment keeps a nonzero code, as the Triton kernels' V_FLOOR."""
     n = p.numel()
     if n == 0:
         return
@@ -169,6 +159,54 @@ def adam_8bit_blockwise_torch(
         flat_2[lo:hi] = q2.reshape(-1)[:valid].to(torch.uint8)
 
 
+def _side_by_side(tensors, pads, value):
+    """Pads each tensor to whole blocks, as adam_8bit_blockwise_torch does."""
+    first = tensors[0]
+    fill = first.new_full((BLOCKSIZE,), value)
+    parts = []
+    for t, pad in zip(tensors, pads):
+        parts.append(t.reshape(-1))
+        if pad:
+            parts.append(fill[:pad])
+    return torch.cat(parts)
+
+
+@torch.no_grad()
+def adam_8bit_many_torch(
+    members,
+    *scalars,
+    v_floor = False,
+):
+    """members: (p, g, state1, state2, qmap1, qmap2, absmax1, absmax2), all of one device, dtype and code."""
+    while members:
+        count = total = 0
+        while count < len(members) and (not count or total + members[count][0].numel() <= _MANY):
+            total += members[count][0].numel()
+            count += 1
+        part, members = members[:count], members[count:]
+        if count == 1:
+            adam_8bit_blockwise_torch(*part[0], *scalars, v_floor = v_floor)
+            continue
+        p, g, state1, state2, qmap1, qmap2, absmax1, absmax2 = zip(*part)
+        pads = [-t.numel() % BLOCKSIZE for t in p]
+        flat = [
+            _side_by_side(p, pads, 0),
+            _side_by_side(g, pads, 0),
+            _side_by_side(state1, pads, 128),
+            _side_by_side(state2, pads, 0),
+        ]
+        absmaxes = [torch.cat([a.reshape(-1) for a in absmax]) for absmax in (absmax1, absmax2)]
+        adam_8bit_blockwise_torch(*flat, qmap1[0], qmap2[0], *absmaxes, *scalars, v_floor = v_floor)
+        sizes = [n for t, pad in zip(p, pads) for n in ((t.numel(), pad) if pad else (t.numel(),))]
+        keep = [k for pad in pads for k in ((True, False) if pad else (True,))]
+        for home, new in ((p, flat[0]), (state1, flat[2]), (state2, flat[3])):
+            new = [t for t, k in zip(new.split(sizes), keep) if k]
+            torch._foreach_copy_([t.view(-1) for t in home], new)
+        blocks = [a.numel() for a in absmax1]
+        for home, new in ((absmax1, absmaxes[0]), (absmax2, absmaxes[1])):
+            torch._foreach_copy_([t.view(-1) for t in home], new.split(blocks))
+
+
 @torch.no_grad()
 def adam_32bit_torch(
     p,
@@ -187,8 +225,7 @@ def adam_32bit_torch(
     round_g = False,
     decay_before = None,
 ):
-    """bitsandbytes optimizer_update_32bit("adam", ...) in place (no skip_zeros). update_scale: a 0-d
-    tensor multiplying the step size; round_g rounds the scaled gradient to its dtype (bnb 32-bit kernel)."""
+    """In place; update_scale: 0-d step size multiplier; round_g: round the scaled gradient to its dtype."""
     if p.numel() == 0:
         return
     cd = compute_dtype

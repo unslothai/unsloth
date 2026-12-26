@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Stall and frame-time curves over thread content size; measures only and never gates on timing."""
-
 from __future__ import annotations
 
 import json
@@ -22,7 +20,7 @@ from _playwright_robust import (  # noqa: E402
 )
 
 PORT = int(os.environ.get("SMOKE_PORT", "5215"))
-# rstrip("/"): a trailing slash makes the anchored /api/ route regex never match, hitting live HTTP.
+# A trailing slash would stop the /api/ route regex matching, hitting live HTTP.
 _EXTERNAL = os.environ.get("SMOKE_BASE_URL", "").strip().rstrip("/")
 BASE = _EXTERNAL or f"http://127.0.0.1:{PORT}"
 OWNS_SERVER = not _EXTERNAL
@@ -30,7 +28,7 @@ LABEL = os.environ.get("SMOKE_LABEL", "tree")
 OUT = Path(os.environ.get("PW_ART_DIR", "logs/playwright-heavy-thread"))
 OUT.mkdir(parents = True, exist_ok = True)
 
-# Sorted: the growth check reads the first and last entries as smallest and largest.
+# Sorted: the growth check takes first and last as smallest and largest.
 SIZES = sorted(
     int(n) for n in os.environ.get("SMOKE_HEAVY_CHARS", "25000,100000,300000").split(",")
 )
@@ -39,9 +37,8 @@ ENGINES = [
     for e in os.environ.get("SMOKE_HEAVY_ENGINES", "chromium,webkit,firefox").split(",")
     if e.strip()
 ]
-# Median, because the first repetition is systematically slowest (cold Shiki cache, cold layout).
 REPEATS = int(os.environ.get("SMOKE_HEAVY_REPEATS", "3"))
-# Throttling is CDP-only, so enabling it makes the chromium column incomparable.
+# Throttling is CDP-only, so it makes the chromium column incomparable.
 CPU_THROTTLE_RATE = float(os.environ.get("SMOKE_CPU_THROTTLE", "1"))
 
 KEYSTROKES = int(os.environ.get("SMOKE_KEYSTROKES", "5"))
@@ -50,14 +47,13 @@ SCROLL_STEP_PX = int(os.environ.get("SMOKE_SCROLL_STEP_PX", "400"))
 SEED_TIMEOUT_MS = int(os.environ.get("SMOKE_SEED_TIMEOUT_MS", "300000"))
 ACTION_TIMEOUT_MS = int(os.environ.get("SMOKE_ACTION_TIMEOUT_MS", "120000"))
 SETTLE_TIMEOUT_MS = int(os.environ.get("SMOKE_SETTLE_TIMEOUT_MS", "120000"))
-# Four 250ms polls: a gate releasing after one lull released mid-rebuild. Not charged to the action.
+# A gate releasing after one lull released mid-rebuild.
 HIGHLIGHT_GRACE_MS = int(os.environ.get("SMOKE_HIGHLIGHT_GRACE_MS", "1000"))
-# Counting tokens is O(nodes), so per frame it would cost time inside the timed region.
+# Counting tokens is O(nodes), so per frame it would cost timed-region time.
 HIGHLIGHT_PROBE_MS = int(os.environ.get("SMOKE_HIGHLIGHT_PROBE_MS", "100"))
 ACTIONS = ("keystroke", "scroll", "jump", "menu", "delete", "reopen")
 
-# The rAF wrapper counts, it does not pump: a fixed timer would destroy time-to-paint numbers.
-# Harness waits use the unwrapped reference so __rafCount counts only page frames.
+# The rAF wrapper only counts; pumping on a timer would ruin time-to-paint numbers.
 RECORDER_INIT = """
 (() => {
   const nativeRaf = window.requestAnimationFrame.bind(window);
@@ -272,8 +268,6 @@ def info(message: str) -> None:
     print(f"[heavy-thread] {message}", flush = True)
 
 
-# In-page actions bracket themselves with __hv.begin()/__hv.end(), excluding CDP round trips.
-
 # Resolved on the second rAF, the frame that painted the character.
 KEYSTROKE_JS = """
 async (count) => {
@@ -355,7 +349,6 @@ async ([steps, stepPx, settleMs]) => {
 }
 """
 
-# Wheel gestures are nearly free once laid out, so also time the jump to an unpainted region.
 JUMP_JS = """
 async (settleMs) => {
   const api = window.__heavyThread;
@@ -391,8 +384,7 @@ async (settleMs) => {
 }
 """
 
-# The trigger opens on pointerdown; element.click() leaves the menu shut and reads zero.
-# The window's scans are a fixed count, measured at ~0.08% of the number at both sizes.
+# The trigger opens on pointerdown; element.click() leaves the menu shut.
 MENU_JS = """
 async (timeoutMs) => {
   const api = window.__heavyThread;
@@ -456,8 +448,6 @@ async (timeoutMs) => {
 }
 """
 
-# Delete is an action-bar button again since 13615 (12735 had moved it to the More menu); it is
-# found before the clock starts, so the window holds only the message leaving.
 DELETE_JS = """
 async (timeoutMs) => {
   const api = window.__heavyThread;
@@ -486,8 +476,6 @@ async (timeoutMs) => {
 }
 """
 
-# Reopen rebuilds the whole Thread subtree. Completed tool cards remount collapsed as in the app;
-# measured at ~0.45% of the tree at both sizes, so leaving them shut does not move the ratio.
 REOPEN_JS = """
 async ([timeoutMs, settleMs, graceMs, probeEveryMs]) => {
   const api = window.__heavyThread;
@@ -543,7 +531,7 @@ async ([timeoutMs, settleMs, graceMs, probeEveryMs]) => {
 }
 """
 
-# Two rAFs take at least two vsyncs (~33ms), so the floor is recorded per cell and subtracted.
+# Two rAFs take at least two vsyncs, so the floor is recorded per cell and subtracted.
 PAINT_FLOOR_JS = """
 async (samples) => {
   const values = [];
@@ -560,7 +548,7 @@ async (samples) => {
 
 
 def median(values: list[float | None]) -> float | None:
-    """A missing repetition makes the median None; dropping it would hide a broken action."""
+    """A missing repetition makes the median None, so a broken action is not hidden."""
     if not values or any(v is None for v in values):
         return None
     ordered = sorted(values)
@@ -578,7 +566,6 @@ def cdp_metrics(cdp) -> dict[str, float]:
 
 
 def cdp_counters(before: dict[str, float], after: dict[str, float]) -> dict[str, float | None]:
-    """CHROMIUM-ONLY. Empty dicts off Chromium, and every consumer prints `-` for that."""
     if not before or not after:
         return {
             "layout_count": None,
@@ -601,9 +588,7 @@ def cdp_counters(before: dict[str, float], after: dict[str, float]) -> dict[str,
 
 
 def long_task_summary(page) -> dict[str, float | None]:
-    """CHROMIUM-ONLY. `supported` is the point: without it, an engine with no Long Tasks API
-    reports zero jank in exactly the same shape as an engine that had none."""
-    # PerformanceObserver delivers on a later task; yield once or the tail long task is dropped.
+    # PerformanceObserver delivers on a later task; yield or the tail long task is dropped.
     got = page.evaluate(
         """async () => {
             await new Promise((r) => setTimeout(r, 0));
@@ -625,7 +610,7 @@ def reset_long_tasks(page) -> None:
 
 
 def wait_for_highlighting_settled(page, timeout_ms: int) -> None:
-    """Requires five stable reads: two adjacent reads land in a lull between async Shiki batches."""
+    """Five stable reads: adjacent reads can land in a lull between async Shiki batches."""
     page.evaluate("() => { window.__hvTokens = undefined; }")
     page.wait_for_function(
         """() => {
@@ -642,7 +627,6 @@ def wait_for_highlighting_settled(page, timeout_ms: int) -> None:
 
 
 def run_action(page, cdp, name: str, script: str, arg) -> dict:
-    """One action, with the portable recorder inside it and the CDP counters bracketing it."""
     reset_long_tasks(page)
     before = cdp_metrics(cdp)
     raw = page.evaluate(script, arg)
@@ -657,13 +641,12 @@ def run_action(page, cdp, name: str, script: str, arg) -> dict:
     return out
 
 
-# Gate on codeExecutionPanes, not collapsibleOutputs: Radix keeps the content element in the tree
-# while the card is shut, so that count is satisfied by closed cards.
+# Not collapsibleOutputs: Radix keeps that element while shut.
 EXPANDED_PANES_GATE_JS = "(n) => window.__heavyThread.counts().codeExecutionPanes >= n"
 
 
 def build_fixture(page) -> None:
-    """Expand tool panes before waiting on the highlighter; expanding mounts new unhighlighted code."""
+    """Expand tool panes before the highlighter wait; expanding mounts unhighlighted code."""
     expanded = page.evaluate("() => window.__heavyThread.expandTools()")
     if expanded:
         page.wait_for_function(
@@ -675,9 +658,7 @@ def build_fixture(page) -> None:
 
 
 def one_repetition(page, cdp) -> dict[str, dict]:
-    """The five scripted actions, once, in the order a user meets them."""
     rep: dict[str, dict] = {}
-    # The previous repetition re-opened and deleted, so wait for re-highlighting before measuring.
     build_fixture(page)
     rep["keystroke"] = run_action(page, cdp, "keystroke", KEYSTROKE_JS, KEYSTROKES)
     rep["scroll"] = run_action(
@@ -689,7 +670,7 @@ def one_repetition(page, cdp) -> dict[str, dict]:
     )
     rep["jump"] = run_action(page, cdp, "jump", JUMP_JS, SETTLE_TIMEOUT_MS)
 
-    # behavior "instant": the viewport is scroll-smooth and an animation would leak into the menu counters.
+    # "instant": a smooth-scroll animation would leak into the menu counters.
     page.evaluate(
         """() => { const m = window.__heavyThread.lastAssistantMessage();
             if (m) m.scrollIntoView({ block: "center", behavior: "instant" }); }"""
@@ -709,7 +690,6 @@ def one_repetition(page, cdp) -> dict[str, dict]:
     page.locator('[data-role="assistant"]').last.hover(timeout = ACTION_TIMEOUT_MS)
     rep["delete"] = run_action(page, cdp, "delete", DELETE_JS, SETTLE_TIMEOUT_MS)
 
-    # The delete is permanent in the runtime, so restore before the next repetition, untimed.
     restored = page.evaluate("() => window.__heavyThread.restore()")
     page.wait_for_function(
         "(n) => window.__heavyThread.messageCount() >= n",
@@ -739,8 +719,6 @@ HEADLINE = {
 
 
 def summarise(reps: list[dict[str, dict]]) -> dict[str, dict]:
-    """Median across repetitions, per action, per metric. Medians because the first repetition is
-    systematically the slowest and a mean would carry it into every cell."""
     out: dict[str, dict] = {}
     for action in ACTIONS:
         rows = [r[action] for r in reps if action in r]
@@ -751,7 +729,7 @@ def summarise(reps: list[dict[str, dict]]) -> dict[str, dict]:
         numeric_keys = set()
         for row in rows:
             for key, value in row.items():
-                # Keep None values so `menu["openMs"] is None` reports a never-opened menu instead of KeyError.
+                # Keep None so a never-opened menu reports openMs None, not KeyError.
                 if value is None or (
                     isinstance(value, (int, float)) and not isinstance(value, bool)
                 ):
@@ -767,14 +745,12 @@ def summarise(reps: list[dict[str, dict]]) -> dict[str, dict]:
 
 
 def measure_cell(context, engine: str, size: int) -> dict:
-    """Seed a fresh page to `size` characters of content and run the action set REPEATS times."""
     page = context.new_page()
     result: dict = {"chars_requested": size, "engine": engine}
-    # startswith, not `"/api/" in url`: vite serves source modules under paths like /src/.../api/.
+    # startswith, because vite serves source modules under paths like /src/.../api/.
     api_prefix = f"{BASE}/api/"
     stray_requests: list[str] = []
     console_warnings: list[str] = []
-    # Errors kept separate from warnings: the warning allowance is only for Gecko scroll-anchoring notices.
     console_errors: list[str] = []
     page.on(
         "request",
@@ -807,14 +783,12 @@ def measure_cell(context, engine: str, size: int) -> dict:
             arg = plan["messages"],
             timeout = SEED_TIMEOUT_MS,
         )
-        # Radix unmounts collapsed content, so open the tool cards before the census.
         result["tool_triggers_expanded"] = page.evaluate("() => window.__heavyThread.expandTools()")
         page.wait_for_function(
             EXPANDED_PANES_GATE_JS,
             arg = max(1, result["tool_triggers_expanded"]),
             timeout = SEED_TIMEOUT_MS,
         )
-        # A <pre> exists before Shiki highlights it, so wait for the token count to stop moving.
         wait_for_highlighting_settled(page, SEED_TIMEOUT_MS)
         result["counts"] = page.evaluate("window.__heavyThread.counts()")
         result["viewport"] = page.evaluate("window.__heavyThread.viewportMetrics()")
@@ -879,18 +853,17 @@ def run() -> dict:
             results["by_engine"][engine] = {"version": browser.version, "by_size": {}}
             context = browser.new_context(viewport = {"width": 1440, "height": 900})
             context.add_init_script(RECORDER_INIT)
-            # Anchored at the origin so it cannot swallow vite module URLs under src/features/**/api/.
+            # Anchored at the origin so it cannot swallow vite module URLs under /api/ dirs.
             context.route(
                 re.compile(rf"^{re.escape(BASE)}/api/"),
                 lambda route: route.fulfill(
                     status = 200,
                     content_type = "application/json",
-                    body = "{}",
+                    body = "[]" if "/api/mcp/servers" in route.request.url else "{}",
                 ),
             )
             for size in SIZES:
                 info(f"measuring {engine} at {size} chars")
-                # A crashed cell is recorded and the run continues; harness_failures still reports it.
                 try:
                     cell = measure_cell(context, engine, size)
                 except Exception as exc:  # noqa: BLE001 - the message is the whole point
@@ -906,13 +879,12 @@ def run() -> dict:
     return results
 
 
-# CHROMIUM-ONLY rows name it so `-` never reads as zero; all metrics must be listed here.
+# CHROMIUM-ONLY rows say so, so `-` never reads as zero.
 def _action(action: str, key: str):
     return lambda r: r["actions"][action][key]
 
 
 def _floor_from(action: str, key: str):
-    """A `floored` that is measured per row rather than declared once for every action."""
     return lambda r: (r.get("actions", {}).get(action) or {}).get(key) or 0
 
 
@@ -1034,7 +1006,6 @@ TABLE_ROWS = TABLE_ROWS + (
 
 
 def print_table(results: dict) -> None:
-    """Every recorded metric, printed, one column per (engine, size)."""
     columns = [(engine, str(size)) for engine in results["engines"] for size in results["sizes"]]
     rows = []
     for name, pick in TABLE_ROWS:
@@ -1056,62 +1027,51 @@ def print_table(results: dict) -> None:
         info(name.ljust(label_width) + "".join(cell.rjust(cell_width) for cell in cells))
 
 
-# Exactly one double-rAF in `reopen ms` is observation: the check right after openThread() always sees
-# the unmounted tree. Further waits are real progressive-mount latency, so the floor stays constant.
+# One double-rAF in `reopen ms` is observation; further waits are real mount latency.
 REOPEN_OBSERVATION_FLOOR = 1
-# Reopen's window holds two terminal observation waits, one per loop.
 WALL_FLOOR_OVERRIDES = {"reopen": 1 + REOPEN_OBSERVATION_FLOOR}
 
 
 def _wall_floor(action: str):
-    """The floor for `<action> wall ms`: the measured window count, unless the action overrides it
-    because part of that count is application work rather than instrument idle."""
     override = WALL_FLOOR_OVERRIDES.get(action)
     return _floor_from(action, "paint_waits") if override is None else override
 
 
-# The third field is how many double-rAF waits the metric spans; each carries a ~33ms floor.
+# Third field: double-rAF waits counted in the metric, each with a ~33ms floor.
 GROWTH_AXES = tuple(
     [(f"{a} longest stall ms", _action(a, "longest_stall_ms"), 0) for a in ACTIONS]
     + [(f"{a} worst frame ms", _action(a, "worst_frame_ms"), 0) for a in ACTIONS]
     + [(f"{a} frames over 33ms", _action(a, "frames_over_33"), 0) for a in ACTIONS]
-    # Wall floors are read from the row since each window crosses a different number of waits.
     + [(f"{a} wall ms", _action(a, "wall_ms"), _wall_floor(a)) for a in ACTIONS]
     + [
-        # Axes measured from `__hv.startedAt` take the measured paint_waits; ones from a later mark keep a
-        # declared count. Scroll's waits come from a loop, so they must be counted at runtime.
+        # Only axes timed from `__hv.startedAt` may use measured paint_waits.
         ("keystroke median ms", _action("keystroke", "median_sample_ms"), 1),
         ("scroll gesture ms", _action("scroll", "gestureMs"), _floor_from("scroll", "paint_waits")),
         ("scroll settle ms", _action("scroll", "settleMs"), _floor_from("scroll", "paint_waits")),
         # NOT paint_waits: paintedMs starts after begin() and spans one wait.
         ("jump painted ms", _action("jump", "paintedMs"), 1),
         ("jump settle ms", _action("jump", "settleMs"), _floor_from("jump", "paint_waits")),
-        # Also NOT paint_waits: MENU_JS awaits no paint; its two floors come from settle() on entry.
+        # NOT paint_waits: MENU_JS awaits no paint; its two floors come from settle() on entry.
         ("menu open+close ms", _action("menu", "open_close_ms"), 2),
         ("delete ms", _action("delete", "ms"), 1),
-        # Observation floor only; see REOPEN_OBSERVATION_FLOOR.
         ("reopen ms", _action("reopen", "ms"), REOPEN_OBSERVATION_FLOOR),
     ]
 )
-# At or below this ratio the axis did not respond to twelve times the content.
 DISCRIMINATION_RATIO = float(os.environ.get("SMOKE_DISCRIMINATION_RATIO", "1.5"))
-# Counters starting at zero have no ratio; one or two dropped frames is idle-machine noise.
+# Counters starting at zero have no ratio; one or two dropped frames is noise.
 ZERO_BASED_MIN_RISE = int(os.environ.get("SMOKE_ZERO_BASED_MIN_RISE", "5"))
-# Counts are stated, not inferred: only `frames over 33ms` is a count; all other axes are ms.
 COUNTER_AXES = frozenset(f"{a} frames over 33ms" for a in ACTIONS)
-# Covers Gecko's two scroll-anchoring notices; per-message warnings would be far above it.
+# Allows for Gecko's two scroll-anchoring notices.
 CONSOLE_WARNING_ALLOWANCE = int(os.environ.get("SMOKE_CONSOLE_WARNING_ALLOWANCE", "4"))
 
 
 def resolve_floor(floored, row: dict) -> float:
-    """Resolves a callable floor to a number, since a function in the JSON report breaks json.dumps."""
     # NOT int(): a median over even repetitions can be 1.5 waits.
     value = floored(row) if callable(floored) else floored
     return value if isinstance(value, (int, float)) else 0
 
 
 def growth(cells: dict, pick, floored, sizes: list[int]) -> tuple[float | None, float | None]:
-    """floored counts the double-rAF waits in each metric; each adds a ~33ms vsync floor to subtract."""
     try:
         rows = (cells[str(sizes[0])], cells[str(sizes[-1])])
         values = []
@@ -1129,7 +1089,6 @@ def growth(cells: dict, pick, floored, sizes: list[int]) -> tuple[float | None, 
 
 
 def report_growth(results: dict) -> dict[str, dict[str, dict]]:
-    """Per engine, per axis: the value at the smallest and largest size and their ratio."""
     report: dict[str, dict[str, dict]] = {}
     for engine in results["engines"]:
         cells = results["by_engine"][engine]["by_size"]
@@ -1150,7 +1109,7 @@ def report_growth(results: dict) -> dict[str, dict[str, dict]]:
                 }
                 continue
             if small <= 0:
-                # A count that rises from 0 discriminates; a floored timing at or below zero has no room to move.
+                # A count rising from 0 discriminates; a floored timing at or below zero cannot.
                 if floored:
                     per_axis[name] = {
                         "small": small,
@@ -1161,7 +1120,6 @@ def report_growth(results: dict) -> dict[str, dict[str, dict]]:
                         "floored": floor_counts,
                     }
                     continue
-                # One incidental dropped frame must not mark a counter axis as discriminating.
                 if name not in COUNTER_AXES:
                     per_axis[name] = {
                         "small": small,
@@ -1195,7 +1153,6 @@ def report_growth(results: dict) -> dict[str, dict[str, dict]]:
                 }
                 continue
             ratio = round(large / small, 2)
-            # Noise floor for counters regardless of baseline: 1 -> 2 is a ratio of 2.0 about one frame.
             noisy_counter = name in COUNTER_AXES and large < ZERO_BASED_MIN_RISE
             per_axis[name] = {
                 "small": small,
@@ -1238,12 +1195,12 @@ def print_growth(results: dict, report: dict) -> None:
             )
 
 
-# Declared double-rAF floor vs reported waits; a lower bound, as extra waits are real commits.
+# Reported waits are a lower bound on the floor, as extra waits are real commits.
 FLOOR_COUNTERS = {"reopen ms": ("reopen", "paintWaits")}
 
 
 def declared_floor(axis_name: str) -> int | None:
-    """Matches the axis name exactly: a prefix would let reopen ms pick up reopen settle ms's floor."""
+    """Exact match: a prefix could pick up another axis's floor."""
     for name, _pick, floored in GROWTH_AXES:
         if name == axis_name:
             return floored
@@ -1251,7 +1208,6 @@ def declared_floor(axis_name: str) -> int | None:
 
 
 def floor_declaration_problems(results: dict) -> list[str]:
-    """Axes that subtract more double-rAF floors than the action actually waited out."""
     problems: list[str] = []
     for engine in results["engines"]:
         for size in results["sizes"]:
@@ -1260,7 +1216,6 @@ def floor_declaration_problems(results: dict) -> list[str]:
                 continue
             for axis_name, (action, counter) in FLOOR_COUNTERS.items():
                 measured = row.get("actions", {}).get(action) or {}
-                # Already reported by harness_failures; do not add a second failure for one cause.
                 if not measured.get("ran", True):
                     continue
                 observed = measured.get(counter)
@@ -1270,7 +1225,6 @@ def floor_declaration_problems(results: dict) -> list[str]:
                         f"paint floor subtracted from '{axis_name}' is unverified"
                     )
                     continue
-                # Resolve against this row so row-read floors are verified as what will be subtracted.
                 declared = resolve_floor(declared_floor(axis_name), row)
                 if observed >= declared:
                     continue
@@ -1283,7 +1237,6 @@ def floor_declaration_problems(results: dict) -> list[str]:
 
 
 def harness_failures(results: dict, report: dict) -> list[str]:
-    """Only ways this harness can measure nothing; no performance budgets here."""
     failures: list[str] = list(floor_declaration_problems(results))
     for engine in results["engines"]:
         for size in results["sizes"]:
@@ -1304,8 +1257,7 @@ def harness_failures(results: dict, report: dict) -> list[str]:
                     f"during the measured actions; the timings include a round trip per "
                     f"request. Endpoints: {named}"
                 )
-            # Absolute warning cap, not a growth check: Firefox emits two scroll-anchoring notices only at larger
-            # sizes. Errors get no allowance: one inside a timed interaction invalidates its timing.
+            # Absolute cap: Firefox warns about scroll anchoring at larger sizes.
             for phase, count, first in (
                 ("seeding", row.get("seed_console_errors", 0), row.get("first_seed_error", "-")),
                 (
@@ -1336,7 +1288,7 @@ def harness_failures(results: dict, report: dict) -> list[str]:
                     f"{where} rendered {counts['messages']} of {plan['messages']} messages; the "
                     "seed did not land"
                 )
-            # Renderer silently drops some data URLs (non-PNG/JPEG/GIF/WebP); check every kind.
+            # The renderer silently drops some data URLs, so check every kind.
             for key, per_cycle in plan["expectedPerCycle"].items():
                 want = per_cycle * plan["cycles"]
                 if counts.get(key, 0) < want:
@@ -1347,7 +1299,7 @@ def harness_failures(results: dict, report: dict) -> list[str]:
                     )
             if counts.get("highlightedTokens", 0) <= 0:
                 failures.append(f"{where} highlighted nothing; Shiki never ran")
-            # Deferral is expected; a mounted, non-deferred, unhighlighted fence in a settled thread is not.
+            # Deferred fences are expected; mounted, unhighlighted, non-deferred ones are not.
             stuck = counts.get("unhighlightedMountedFences", 0)
             if stuck:
                 failures.append(
@@ -1365,7 +1317,6 @@ def harness_failures(results: dict, report: dict) -> list[str]:
             for name in ACTIONS:
                 if not actions[name].get("ran"):
                     failures.append(f"{where} could not run the {name} action at all")
-            # A null settle time means the settle loop timed out, not "unsupported".
             for name in ("scroll", "jump", "reopen"):
                 settling = actions[name]
                 if settling.get("ran") and settling.get("settleMs") is None:
@@ -1376,14 +1327,13 @@ def harness_failures(results: dict, report: dict) -> list[str]:
                     )
             keystroke = actions["keystroke"]
             if keystroke.get("ran"):
-                # Only the runtime's copy proves the keystroke reached React; domText is what the harness wrote.
+                # Only runtimeText proves the keystroke reached React.
                 if keystroke["runtimeText"] != keystroke["domText"]:
                     failures.append(
                         f"{where} typed {keystroke['domText']!r} into the DOM but the runtime "
                         f"holds {keystroke['runtimeText']!r}; the keystroke never reached the "
                         "composer state"
                     )
-                # Sitting on the paint floor is a finding, not a failure: the character paints on the next frame.
             scroll = actions["scroll"]
             if scroll.get("ran") and scroll["scrolledPx"] < SCROLL_STEPS * SCROLL_STEP_PX * 0.9:
                 failures.append(
@@ -1393,7 +1343,6 @@ def harness_failures(results: dict, report: dict) -> list[str]:
                 )
             jumped = actions["jump"]
             if jumped.get("ran"):
-                # The jump is deliberately bottom to top at every size; it must have arrived.
                 if jumped["landedAt"] > 1:
                     failures.append(
                         f"{where} jumped to the top of the thread and landed at "
@@ -1436,7 +1385,7 @@ def harness_failures(results: dict, report: dict) -> list[str]:
                         "of a thread that never left"
                     )
 
-        # Modal and non-modal menus cost very different amounts, so sizes must not mix them.
+        # Modal and non-modal menu costs differ, so sizes must not mix them.
         layers = {
             results["by_engine"][engine]["by_size"][str(size)]
             .get("actions", {})
@@ -1451,7 +1400,6 @@ def harness_failures(results: dict, report: dict) -> list[str]:
                 "sizes; the columns are not measuring the same mechanism"
             )
 
-    # Discrimination, not a budget: equal cost at all sizes means the page was never driven.
     if len(results["sizes"]) >= 2:
         for engine, per_axis in report.items():
             if not any(row["discriminated"] for row in per_axis.values()):

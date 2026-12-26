@@ -1,0 +1,382 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import platform as host_platform
+import types
+
+import psutil
+import pytest
+
+import core.inference.video as v
+import utils.hardware as hardware
+from core.inference import (
+    diffusion_probe_cache,
+    gpu_arbiter,
+    gpu_residency,
+    host_pinning,
+    sd_cpp_args,
+    sd_cpp_backend,
+    sd_cpp_engine,
+)
+from core.inference import video_minimax_h3 as h3
+from core.inference.sd_cpp_args import SD_CPP_MMAP_ENV
+from .test_video_backend import _plan_api, _PlanSibling
+from .test_video_routes import (  # noqa: F401 -- fixtures
+    _healthy_diffusers,
+    _pin_video_fetch_to_the_named_repo,
+    client,
+)
+from utils import host_memory
+
+from ._sparse_file import extend_sparse
+
+GIB = 1024**3
+REPO = "unsloth/MiniMax-H3-GGUF"
+Q3 = "minimax_h3_fl2va_pruned-UD-Q3_K_XL.gguf"
+Q2 = "minimax_h3_fl2va_pruned-Q2_K.gguf"
+FILES = {
+    Q3: 9_558_675_552,
+    Q2: 6_724_190_304,
+    h3.H3_QWEN_Q4: 18_217_408_864,
+    h3.H3_QWEN_Q2: 13_102_161_024,
+    h3.H3_VIDEO_VAE: 5_350_000_000,
+    h3.H3_AUDIO_VAE: 463_719_464,
+}
+
+
+@pytest.fixture
+def host(monkeypatch):
+    monkeypatch.delenv(h3.H3_NATIVE_FIT_ENV, raising = False)
+    monkeypatch.setenv(SD_CPP_MMAP_ENV, "0")
+    _plan_api(monkeypatch, {REPO: [_PlanSibling(n, s) for n, s in FILES.items()]})
+    monkeypatch.setattr(gpu_residency, "_cached_pick", lambda repo, name: None)
+    monkeypatch.setattr(sd_cpp_backend, "preferred_accelerator", lambda a, card = None: a)
+    monkeypatch.setattr(sd_cpp_backend, "selected_card_identity", lambda ordinal: None)
+    monkeypatch.setattr(h3, "h3_process_held_host_bytes", lambda: GIB)
+    monkeypatch.setattr(psutil.Process, "children", lambda self, recursive = False: [])
+
+    def _set(
+        *,
+        backend = "cuda",
+        total = 31.2,
+        available = 27.0,
+        swap = 0.0,
+        cards = (8,),
+        loaded = False,
+        binary = None,
+        managed = False,
+        listing = None,
+        platform = ("Linux", "x86_64"),
+    ):
+        target = types.SimpleNamespace(
+            backend = backend, device = {"rocm": "cuda"}.get(backend, backend), dtype = None
+        )
+        monkeypatch.setattr(v, "resolve_diffusion_device_target", lambda *a, **k: target)
+        monkeypatch.setattr(host_memory, "host_ram_capacity_mib", lambda: int(total * 1024))
+        monkeypatch.setattr(
+            psutil, "swap_memory", lambda: types.SimpleNamespace(total = int(swap * GIB))
+        )
+        monkeypatch.setattr(
+            h3, "h3_native_host_budgets", lambda: (int(available * GIB), int(swap * GIB))
+        )
+        monkeypatch.setattr(
+            hardware,
+            "get_visible_gpu_utilization",
+            lambda **k: {"devices": [{"vram_total_gb": c} for c in cards]},
+        )
+        monkeypatch.setattr(gpu_arbiter, "residents", dict)
+        monkeypatch.setattr(gpu_arbiter, "_chat_occupied", lambda: loaded)
+        monkeypatch.setattr(gpu_arbiter, "_media_occupied", lambda owner: False)
+        monkeypatch.setattr(sd_cpp_engine, "find_sd_cpp_binary", lambda: binary)
+        monkeypatch.setattr(sd_cpp_engine, "is_managed_binary", lambda b: managed)
+        monkeypatch.setattr(sd_cpp_backend, "_sd_cpp_probe_output", lambda *a: listing)
+        monkeypatch.setattr(host_platform, "system", lambda: platform[0])
+        monkeypatch.setattr(host_platform, "machine", lambda: platform[1])
+        monkeypatch.setattr(sd_cpp_backend, "_sd_cpp_host_system", lambda: platform[0])
+
+    _set()
+    return _set
+
+
+def _plan(name = Q3, **kwargs):
+    return v.VideoBackend().download_plan(
+        REPO, gguf_filename = name, family_override = "minimax-h3", model_kind = "gguf", **kwargs
+    )
+
+
+def test_the_plan_names_the_quant_that_fits_and_keeps_its_sizes(host):
+    plan = _plan()
+    reason = plan["incompatible_reason"]
+    assert "34.3 GiB" in reason and "Q2_K" in reason and "26.9 GiB" in reason
+    assert plan["total_bytes"] == sum(
+        FILES[n] for n in (Q3, h3.H3_QWEN_Q4, h3.H3_VIDEO_VAE, h3.H3_AUDIO_VAE)
+    )
+    assert "incompatible_reason" not in _plan(Q2)
+
+
+def test_auto_switch_and_training_plans_are_not_judged(host):
+    assert "incompatible_reason" not in _plan(memory_verdict = False)
+    assert "incompatible_reason" not in _plan(allow_device_probe = False)
+
+
+@pytest.mark.parametrize(
+    "setup, memory_mode",
+    [
+        (dict(cards = (48,)), None),  # Auto renders resident: nothing is held in system RAM
+        (dict(cards = (16, 16)), None),  # the text encoder may sit on the second card
+        (dict(cards = ()), None),  # unreadable card
+        (dict(cards = (None,)), None),
+        (dict(), "fast"),  # no offload, no host rule
+        (dict(swap = 8.0), None),
+        (dict(total = 47.0, available = 40.0), None),
+        (dict(total = 47.0, available = 10.0, loaded = True), None),  # comes back with the eviction
+        (dict(binary = "/opt/mine/sd-cli"), None),  # SD_CLI_PATH may be a CPU build
+        # Installed but finds no GPU, or cannot say: the loader renders on the CPU.
+        (dict(binary = "/m/sd-cli", managed = True, listing = "CPU\tRyzen\n"), None),
+        (dict(binary = "/m/sd-cli", managed = True), None),
+        # No CUDA build exists for arm64.
+        (dict(platform = ("Linux", "aarch64")), None),
+        (dict(platform = ("Windows", "ARM64")), None),
+        (dict(backend = "cpu"), None),
+        (dict(backend = "xpu"), None),
+        # Locked pages exceed RAM, but these builds may keep them pageable.
+        (dict(backend = "rocm", total = 15.5, available = 13.0, swap = 24.0), None),
+        (
+            dict(
+                backend = "mps", platform = ("Darwin", "arm64"), total = 16.0, available = 12.0, swap = 24.0
+            ),
+            None,
+        ),
+    ],
+)
+def test_a_load_that_can_work_goes_on(host, setup, memory_mode):
+    host(**setup)
+    assert v.h3_gguf_host_shortfall(REPO, Q3, memory_mode = memory_mode) is None
+
+
+@pytest.mark.parametrize(
+    "setup, memory_mode",
+    [
+        (dict(), None),
+        (dict(binary = "/m/sd-cli", managed = True, listing = "CUDA0\tRTX 4070\n"), None),
+        (dict(platform = ("Windows", "AMD64")), None),
+        (dict(cards = (48,)), "low_vram"),  # an explicit offload mode never goes resident
+        (dict(swap = 4.0), None),
+        (dict(loaded = True), None),
+        (dict(total = 15.5, available = 13.0, swap = 24.0), None),  # locked pages cannot be swapped
+        (dict(total = 15.5, available = 13.0, cards = (16, 16)), None),
+        (dict(backend = "rocm"), None),
+        (dict(backend = "mps", platform = ("Darwin", "arm64")), None),
+    ],
+)
+def test_a_host_that_can_never_hold_it_is_refused(host, setup, memory_mode):
+    host(**setup)
+    assert v.h3_gguf_host_shortfall(REPO, Q3, memory_mode = memory_mode)
+
+
+def test_the_kill_switch_and_a_failed_reading_let_the_load_go_on(host, monkeypatch):
+    monkeypatch.setenv(h3.H3_NATIVE_FIT_ENV, "0")
+    assert v.h3_gguf_host_shortfall(REPO, Q3) is None
+    monkeypatch.delenv(h3.H3_NATIVE_FIT_ENV)
+    assert v.h3_gguf_host_shortfall(REPO, Q3)
+    monkeypatch.setattr(host_memory, "host_ram_capacity_mib", lambda: 1 / 0)
+    assert v.h3_gguf_host_shortfall(REPO, Q3) is None
+
+
+def test_the_hub_is_asked_once_and_never_for_cached_or_offline_files(host, monkeypatch, tmp_path):
+    asked = []
+
+    class _Api:
+        def model_info(self, repo_id, **kwargs):
+            asked.append(repo_id)
+            return types.SimpleNamespace(siblings = [_PlanSibling(n, s) for n, s in FILES.items()])
+
+    monkeypatch.setattr("huggingface_hub.HfApi", lambda *a, **k: _Api())
+    assert v.h3_gguf_host_shortfall(REPO, Q3) and len(asked) == 1
+    # Offline or unasked loads: an uncached file has no size, so nothing is refused.
+    assert v.h3_gguf_host_shortfall(REPO, Q3, local_files_only = True) is None
+
+    def cached(repo, name):
+        path = tmp_path / name.replace("/", "_")
+        with open(path, "wb") as f:
+            extend_sparse(f, FILES[name])
+        return str(path)
+
+    monkeypatch.setattr(gpu_residency, "_cached_pick", cached)
+    assert v.h3_gguf_host_shortfall(REPO, Q3) and v.h3_gguf_host_shortfall(REPO, Q2) is None
+    assert len(asked) == 1
+
+
+def test_the_load_route_refuses_before_the_eviction(host, client, monkeypatch):  # noqa: F811
+    backend = v.get_video_backend()
+    monkeypatch.setattr(
+        backend, "validate_load_request", lambda *a, **k: v.detect_video_family(REPO)
+    )
+    monkeypatch.setattr(v, "assert_video_precision_available", lambda *a, **k: None)
+    taken = []
+
+    def acquire(
+        owner,
+        register = None,
+        **kwargs,
+    ):
+        taken.append(owner)
+        return register()
+
+    monkeypatch.setattr(gpu_arbiter, "acquire_for", acquire)
+    monkeypatch.setattr(
+        "core.inference.diffusion_compat.assert_pick_is_not_speech", lambda *a: None
+    )
+    body = {"model_path": REPO, "gguf_filename": Q3, "model_kind": "gguf"}
+    refused = client.post("/api/inference/video/load", json = body)
+    assert refused.status_code == 409 and "Q2_K" in refused.json()["detail"]
+    assert not taken and not backend.last_load_kwargs
+    accepted = client.post("/api/inference/video/load", json = {**body, "gguf_filename": Q2})
+    assert accepted.status_code == 200, accepted.text
+    assert backend.last_load_kwargs["gguf_filename"] == Q2
+
+
+def test_a_build_that_maps_weights_from_disk_is_not_refused(host, monkeypatch):
+    monkeypatch.delenv(SD_CPP_MMAP_ENV)
+    monkeypatch.setattr("sys.platform", "linux")
+    host(total = 15.5, available = 11.0)
+    plan = _plan()
+    assert "incompatible_reason" not in plan and "12.0 GiB" in plan["memory_notice"]
+    assert v.h3_gguf_host_shortfall(REPO, Q3) is None
+    for room in (dict(cards = (48,)), dict(total = 47.0, available = 40.0)):
+        host(**{"total": 15.5, "available": 11.0, **room})
+        assert "memory_notice" not in _plan()
+    host(total = 15.5, available = 1.5)
+    assert v.h3_gguf_host_shortfall(REPO, Q3)
+
+
+@pytest.mark.parametrize("shares_ram, refused", [(False, False), (True, True), (None, True)])
+def test_a_radeon_with_its_own_memory_is_not_refused(host, monkeypatch, shares_ram, refused):
+    monkeypatch.delenv(SD_CPP_MMAP_ENV)
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setattr(host_pinning, "device_integrated_status", lambda device = None: shares_ram)
+    host(backend = "rocm", total = 31.2, available = 27.0)
+    plan = _plan()
+    assert ("incompatible_reason" in plan) == refused
+    assert ("from the disk" in plan.get("memory_notice", "")) != refused
+    assert bool(v.h3_gguf_host_shortfall(REPO, Q3)) == refused
+
+
+@pytest.mark.parametrize(
+    "visible_gib, driver_gib, shares_ram, answer",
+    [
+        ((16,), 16, True, "refused"),
+        ((16,), 48, True, None),  # the chip's GPU may also use RAM: Auto renders resident
+        ((16,), 16, False, "from disk"),
+        ((48,), 48, False, None),  # Auto renders resident
+        ((16, 16), 16, False, None),
+        ((), 0, False, None),
+    ],
+)
+def test_a_radeon_only_torch_can_read_is_judged_too(
+    host, monkeypatch, visible_gib, driver_gib, shares_ram, answer
+):
+    """Windows, or a visibility mask on Linux: no reading without torch."""
+    import torch
+    from utils.hardware import hardware as hw
+
+    monkeypatch.delenv(SD_CPP_MMAP_ENV)
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setattr(host_pinning, "device_integrated_status", lambda device = None: shares_ram)
+    monkeypatch.setattr(hw, "IS_ROCM", True)
+    monkeypatch.setattr(hw, "_torch_get_device_module", lambda: (torch.cuda, "cuda"))
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda i: (0, driver_gib * GIB))
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: len(visible_gib))
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda i: types.SimpleNamespace(
+            name = "Radeon",
+            total_memory = visible_gib[i] * GIB,
+            gcnArchName = "gfx1151" if shares_ram else "gfx1200",
+        ),
+    )
+    host(backend = "rocm", total = 31.2, available = 27.0, cards = ())
+    fit = v.h3_gguf_host_fit(REPO, Q3)
+    got = fit and ("refused" if fit.refusal else "from disk" if "--mmap" in fit.flags else "other")
+    assert got == answer
+    # Room for every file: torch is not asked.
+    monkeypatch.setattr(host_pinning, "device_integrated_status", lambda device = None: 1 / 0)
+    host(backend = "rocm", total = 47.0, available = 40.0, cards = ())
+    assert v.h3_gguf_host_fit(REPO, Q3) is None
+
+
+@pytest.mark.parametrize("shares_ram, maps", [(False, True), (True, False), (None, False)])
+def test_the_advice_names_the_gguf_on_a_radeon_with_its_own_memory(monkeypatch, shares_ram, maps):
+    import torch
+
+    monkeypatch.delenv(SD_CPP_MMAP_ENV, raising = False)
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setattr(torch.version, "cuda", None)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(sd_cpp_engine, "find_sd_cpp_binary", lambda: None)
+    monkeypatch.setattr(sd_cpp_args, "_runs_on_apple_metal", lambda *a, **k: False)
+    monkeypatch.setattr(host_pinning, "device_integrated_status", lambda device = None: shares_ram)
+    assert h3._h3_gguf_maps_from_disk(12 * GIB) is maps
+
+
+def _mac(host, total, available, **room):
+    host(backend = "mps", platform = ("Darwin", "arm64"), total = total, available = available, **room)
+
+
+@pytest.fixture
+def mac(host, monkeypatch):
+    monkeypatch.delenv(SD_CPP_MMAP_ENV)
+    monkeypatch.setattr(sd_cpp_args, "_runs_on_apple_metal", lambda *a, **k: True)
+
+    def _chip(name):
+        monkeypatch.setattr(diffusion_probe_cache, "_mac_read", lambda argv, timeout = 5.0: name)
+
+    _chip("Apple M5 Max")
+    return _chip
+
+
+@pytest.mark.parametrize("total, available", [(16, 10.5), (24, 17), (32, 25), (36, 29)])
+def test_a_mac_short_of_ram_reads_the_weights_from_disk(host, mac, total, available):
+    _mac(host, total, available)
+    for mode in (None, "balanced"):
+        plan = _plan(memory_mode = mode)
+        assert "incompatible_reason" not in plan
+        assert f"{available + 1:.1f} GiB of RAM is available" in plan["memory_notice"]
+        assert v.h3_gguf_host_shortfall(REPO, Q3, memory_mode = mode) is None
+
+
+def test_a_mac_below_the_floor_is_refused_before_the_download(host, mac, monkeypatch):
+    _mac(host, 16, 8.5)
+    assert "needs about 10.0 GiB of free memory on a Mac" in _plan()["incompatible_reason"]
+    assert v.h3_gguf_host_shortfall(REPO, Q3)
+    monkeypatch.setenv(SD_CPP_MMAP_ENV, "0")
+    _mac(host, 36, 29)
+    assert "34.3 GiB" in _plan()["incompatible_reason"]
+
+
+def test_a_mac_build_of_an_older_pin_counts_as_the_one_the_load_installs(host, mac, monkeypatch):
+    _mac(host, 24, 17, binary = "/managed/sd-cli", managed = True)
+    assert v.h3_gguf_host_shortfall(REPO, Q3)
+    monkeypatch.setattr(sd_cpp_backend, "_pin_moved", lambda *a: True)
+    assert v.h3_gguf_host_shortfall(REPO, Q3) is None
+
+
+def test_a_slow_mac_is_told_before_the_download_how_long_a_clip_takes(host, mac, monkeypatch):
+    _mac(host, 48, 42)
+    for chip in ("Apple M5 Max", "Apple M4 Max", "Apple M3 Ultra", "Apple M5 Pro", "Apple M9", ""):
+        mac(chip)
+        assert "memory_notice" not in _plan()
+    for chip in ("Apple M4", "Apple M4 Pro", "Apple M1 Max", "Apple M5"):
+        mac(chip)
+        assert "an hour or more" in _plan()["memory_notice"] and chip in _plan()["memory_notice"]
+    _mac(host, 24, 17)
+    mac("Apple M4")
+    notice = _plan()["memory_notice"]
+    assert "from the disk" in notice and "an hour or more" in notice
+    _mac(host, 48, 42)
+    monkeypatch.setattr(
+        "core.inference.diffusion.DiffusionBackend._hub_file_is_loadable",
+        staticmethod(lambda *a, **k: True),
+    )
+    assert "memory_notice" not in _plan()

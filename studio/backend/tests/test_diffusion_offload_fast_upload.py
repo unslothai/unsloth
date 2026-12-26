@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Whole-component offload onloads pinned weights one chunk at a time, not one tensor at a time.
-
-The offload chain empties the device cache between components, so a per-tensor onload pays one cudaMalloc per
-weight (and one cudaFree on the way out). Under host load that ran at 57-120 MiB/s instead of the link's 50 GiB/s.
-CPU tests fake the pinning and onload to ``meta``: a per-chunk onload leaves every weight a view of one shared
-allocation, a per-tensor onload gives every weight its own.
-"""
-
 from __future__ import annotations
 
 import sys
@@ -50,7 +42,6 @@ def _pipe(device, *names):
 
 @pytest.fixture
 def fake_pin(monkeypatch):
-    """Pinning without CUDA: plain host chunks, small enough that one module spans several."""
     real_empty = torch.empty
     device_allocs: list = []
 
@@ -93,7 +84,7 @@ def test_pinning_records_the_chunk_layout(fake_pin):
 
 
 def test_a_device_that_cannot_back_host_parameters_takes_the_stock_copy(fake_pin):
-    # meta tensors cannot be set as a CPU Parameter's data; the stock move hands back new Parameters there.
+    # meta tensors cannot be set as a CPU Parameter's data.
     pipe = _pipe("meta", "transformer")
     pipe.enable_model_cpu_offload()
     dm.keep_cpu_weights_on_offload(pipe)
@@ -125,12 +116,12 @@ def test_the_re_enable_keeps_the_device_cache_only_once_chunks_are_in_use(monkey
     pipe = types.SimpleNamespace(components = {"transformer": lin})
     with dm._keep_device_cache(pipe):
         module.empty_device_cache("cuda")
-    assert calls == [("cuda",)]  # nothing pinned yet: the stock empty_cache runs
+    assert calls == [("cuda",)]
     lin.__dict__[dm._KEEP_ATTR] = {"pin_layout": [object()]}
     with dm._keep_device_cache(pipe):
         module.empty_device_cache("cuda")
     assert calls == [("cuda",)]
-    module.empty_device_cache("cuda")  # restored on exit
+    module.empty_device_cache("cuda")
     assert len(calls) == 2
     monkeypatch.setenv(dm.OFFLOAD_FAST_UPLOAD_ENV, "0")
     with dm._keep_device_cache(pipe):
@@ -184,7 +175,7 @@ def test_chunk_onload_is_bit_identical_and_stops_allocating(monkeypatch, mode):
     pipe = _pipe("cuda", "text_encoder", "transformer")
     pipe.enable_model_cpu_offload()
     dm.keep_cpu_weights_on_offload(pipe)
-    assert torch.equal(_render(pipe, x, ctx), ref)  # the first render pins
+    assert torch.equal(_render(pipe, x, ctx), ref)
     layouts = {n: m.__dict__[dm._KEEP_ATTR]["pin_layout"] for n, m in pipe.components.items()}
     assert all(1 < len(layout) < N_LAYERS * 2 for layout in layouts.values())
     seen = []
@@ -199,9 +190,8 @@ def test_chunk_onload_is_bit_identical_and_stops_allocating(monkeypatch, mode):
     allocs = _device_allocs()
     for _ in range(3):
         assert torch.equal(_render(pipe, x, ctx), ref)
-    # Onloaded weights are views of one allocation per chunk (per tensor would be one storage per weight) ...
     assert [len(s) for s in seen] == [len(layouts["text_encoder"]), len(layouts["transformer"])] * 3
-    # ... and the chunks come back out of the caching allocator: no cudaMalloc per swap.
+    # The chunks must come from the caching allocator, with no cudaMalloc per swap.
     assert _device_allocs() - allocs <= 2
     host = pipe.transformer.__dict__[dm._KEEP_ATTR]["host"]
     assert all(
@@ -267,10 +257,10 @@ def test_overlapping_re_enables_restore_the_real_device_cache(monkeypatch):
     first, second = dm._keep_device_cache(pipe), dm._keep_device_cache(pipe)
     first.__enter__()
     second.__enter__()
-    first.__exit__(None, None, None)  # the first out must not end the second's patch ...
+    first.__exit__(None, None, None)
     module.empty_device_cache("cuda")
     assert calls == []
-    second.__exit__(None, None, None)  # ... nor may the last out leave a no-op behind
+    second.__exit__(None, None, None)
     assert module.empty_device_cache is original
 
 
@@ -291,7 +281,7 @@ def test_a_replaced_weight_leaves_no_stale_hole_in_the_chunk_upload(fake_pin):
     assert copied < max(start + view.nbytes for _, start, view in entries)
     assert copied <= sum(-(-v.nbytes // dm._PIN_ALIGN) * dm._PIN_ALIGN for v in live)
     params = dict(module.named_parameters())
-    assert params[last].data_ptr() != host[last].data_ptr()  # re-pointed at the device chunk
+    assert params[last].data_ptr() != host[last].data_ptr()
     for name, _, _ in entries[1:]:
         assert torch.equal(params[name].detach(), expect[name])
 
@@ -308,15 +298,14 @@ def test_an_instance_level_mover_is_kept_and_used(fake_pin):
         calls.append(args)
         return stock(module, *args, **kwargs)
 
-    module.__dict__["to"] = mover  # e.g. a stable arena's placement
+    module.__dict__["to"] = mover
     _onload(pipe)
-    assert module.__dict__[dm._KEEP_ATTR]["pin_layout"]  # the chunk path was armed ...
-    assert calls  # ... yet the onload went through the installed mover
+    assert module.__dict__[dm._KEEP_ATTR]["pin_layout"]
+    assert calls
     assert module.__dict__.get("to") is mover
 
 
 def test_tensors_left_out_of_the_layout_are_not_uploaded_with_the_chunk(fake_pin):
-    # A torchao wrapper weight is pinned into the chunk but left out of its entries (the stock module.to moves it).
     module = _stack()
     host = {n: p.data for n, p in module.named_parameters()}
     owner = dict(module.named_parameters())
@@ -345,8 +334,7 @@ def _layout_chunk_ptrs(module):
 def test_a_dtype_change_releases_the_obsolete_pinned_chunks(
     fake_pin, monkeypatch, fast_upload, cast_on
 ):
-    # The SDXL fp32 VAE decode casts an offloaded component and back: its kept weights are new host tensors, so the
-    # chunks pinned for the old ones must not stay referenced by the layout (fast upload on or off).
+    # A cast makes new host tensors, so the layout must not keep the old chunks referenced.
     monkeypatch.setenv(dm.OFFLOAD_FAST_UPLOAD_ENV, fast_upload)
     pipe = _pipe("cpu", "transformer")
     pipe.enable_model_cpu_offload()
@@ -355,11 +343,11 @@ def test_a_dtype_change_releases_the_obsolete_pinned_chunks(
     old = _layout_chunk_ptrs(module)
     assert old
     if cast_on == "device":
-        module.half()  # cast while onloaded: the offload brings back new host tensors
+        module.half()
         module._hf_hook.init_hook(module)
     else:
         module._hf_hook.init_hook(module)
-        module.half()  # cast while offloaded: the next onload finds new host tensors
+        module.half()
         _onload(pipe)
     assert not old & _layout_chunk_ptrs(module)
     state = module.__dict__[dm._KEEP_ATTR]
@@ -383,7 +371,6 @@ def test_a_replaced_weight_drops_out_of_the_layout_and_the_rest_stays(fake_pin):
 
 
 def _quantised(scheme, n = N_LAYERS):
-    """A Linear stack with torchao int8 / fp8 wrapper weights (Studio's quantised denoisers under low_vram)."""
     quant = pytest.importorskip("torchao.quantization")
     torch.manual_seed(0)
     module = torch.nn.Sequential(
@@ -421,7 +408,6 @@ def test_wrapper_weights_ride_the_chunk_and_are_rebuilt_over_its_slices(fake_pin
     assert dm._pin_host_weights(module, host, layout = layout) > 0
     listed = [(name, view) for _, entries in layout for name, _, view in entries]
     for name in expect:
-        # one layout entry per inner tensor, each at the pinned inner tensor the host weight now reads
         views = [view for n, view in listed if n == name]
         assert sorted(v.data_ptr() for v in views) == sorted(
             x.data_ptr() for _, x in dm._wrapper_inner(host[name])
@@ -433,9 +419,7 @@ def test_wrapper_weights_ride_the_chunk_and_are_rebuilt_over_its_slices(fake_pin
     chunk_ptrs = {buf.data_ptr() for buf, _ in layout}
     for name, inner in expect.items():
         p = dict(module.named_parameters())[name]
-        assert id(p) == ids[name] and type(p) is type(
-            host[name]
-        )  # swapped in place, same Parameter object
+        assert id(p) == ids[name] and type(p) is type(host[name])
         now = dict(dm._wrapper_inner(p.data))
         assert set(now) == set(inner)
         for attr, x in now.items():
@@ -460,16 +444,14 @@ def test_a_wrapper_with_an_inner_tensor_outside_the_layout_takes_the_stock_copy(
     layout: list = []
     assert dm._pin_host_weights(module, host, layout = layout) > 0
     name = "0.weight"
-    drop = dm._wrapper_inner(host[name])[1][1]  # its scale
+    drop = dm._wrapper_inner(host[name])[1][1]
     trimmed = [
         (buf, [e for e in entries if not (e[0] == name and e[2].data_ptr() == drop.data_ptr())])
         for buf, entries in layout
     ]
     before = [x.data_ptr() for _, x in dm._wrapper_inner(module[0].weight.data)]
     dm._upload_pinned_chunks(module, trimmed, host, owner, {}, torch.device("cpu"))
-    assert [
-        x.data_ptr() for _, x in dm._wrapper_inner(module[0].weight.data)
-    ] == before  # left on the host
+    assert [x.data_ptr() for _, x in dm._wrapper_inner(module[0].weight.data)] == before
     assert [x.data_ptr() for _, x in dm._wrapper_inner(module[1].weight.data)] != [
         x.data_ptr() for _, x in dm._wrapper_inner(host["1.weight"])
     ]
@@ -477,7 +459,7 @@ def test_a_wrapper_with_an_inner_tensor_outside_the_layout_takes_the_stock_copy(
 
 @pytest.mark.parametrize("scheme", ["int8", "fp8"])
 def test_the_layout_prune_keeps_unchanged_wrapper_weights_and_drops_replaced_ones(fake_pin, scheme):
-    # A wrapper weight's entries are its inner tensors: the prune must match those, not the wrapper itself.
+    # A wrapper weight's entries are its inner tensors, so the prune must match those.
     module = _quantised(scheme)
     host = {n: p.data for n, p in module.named_parameters()}
     layout: list = []
@@ -488,7 +470,6 @@ def test_the_layout_prune_keeps_unchanged_wrapper_weights_and_drops_replaced_one
     assert wrapped
     dm._prune_pin_layout(layout, host, {})
     assert [name for _, entries in layout for name, _, _ in entries] == names
-    # a dequantised (dtype-changed) or re-quantised weight is a new host tensor: its entries go, the rest stay
     host["0.weight"] = host["0.weight"].dequantize()
     host["1.weight"] = _quantised(scheme, n = 2)[1].weight.data
     dm._prune_pin_layout(layout, host, {})
@@ -510,7 +491,7 @@ def _quantised_pipe(scheme):
 @cuda
 @pytest.mark.parametrize("scheme", ["int8", "fp8"])
 def test_quantised_chunk_onload_is_bit_identical_and_skips_the_per_tensor_copy(monkeypatch, scheme):
-    # no_grad only: torchao weights cannot move under inference_mode, so Studio renders offloaded quant under no_grad.
+    # torchao weights cannot move under inference_mode, so this uses no_grad.
     monkeypatch.setenv(dm.OFFLOAD_PIN_ENV, "1")
     monkeypatch.setattr(dm, "_PIN_CHUNK_BYTES", 4096)
     if scheme == "fp8" and torch.cuda.get_device_capability() < (8, 9):
@@ -523,7 +504,7 @@ def test_quantised_chunk_onload_is_bit_identical_and_skips_the_per_tensor_copy(m
     pipe = _quantised_pipe(scheme)
     pipe.enable_model_cpu_offload()
     dm.keep_cpu_weights_on_offload(pipe)
-    assert torch.equal(_render(pipe, x, ctx), ref)  # the first render pins
+    assert torch.equal(_render(pipe, x, ctx), ref)
     module = pipe.transformer
     layout = module.__dict__[dm._KEEP_ATTR]["pin_layout"]
     assert layout
@@ -544,11 +525,8 @@ def test_quantised_chunk_onload_is_bit_identical_and_skips_the_per_tensor_copy(m
     allocs = _device_allocs()
     for _ in range(3):
         assert torch.equal(_render(pipe, x, ctx), ref)
-    # every inner tensor is a slice of one of the chunk allocations (per tensor: one storage each) ...
     assert all(len(s) <= len(layout) for s in seen) and len(seen) == 3
-    # ... the chunks come back out of the caching allocator ...
     assert _device_allocs() - allocs <= 2
-    # ... and every offload re-points the weights at their pinned host tensors
     host = module.__dict__[dm._KEEP_ATTR]["host"]
     for n, p in module.named_parameters():
         assert p.device.type == "cpu" and dm._tensor_ptr(p.data) == dm._tensor_ptr(host[n])

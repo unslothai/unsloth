@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Layer split of one denoiser across cards (core/inference/diffusion_layer_split.py), CPU only.
-
-The planner runs on real module sizes. The boundary is exercised with the blocks assigned to ``cuda:0`` / ``cuda:1``
-while their weights stay on the CPU: the cross-card copy is replaced by a recorder, which checks where every block's
-inputs and outputs would go without a second card."""
+"""Runs on CPU: cards are only assigned, and a recorder replaces the cross-card copy."""
 
 from __future__ import annotations
 
@@ -253,7 +249,7 @@ def test_off_switch_refuses(monkeypatch):
 
 
 class _Recorder:
-    """Stands in for the cross-card copies: records (what, device) and leaves the CPU tensors where they are."""
+    """Records cross-card copies as (what, device) and leaves tensors on the CPU."""
 
     def __init__(
         self,
@@ -319,7 +315,7 @@ def test_lazy_routing_moves_only_at_card_and_list_boundaries(monkeypatch):
     assert torch.equal(out, reference)
     assert rec.out_moves == ["cuda:1", "cuda:0", "cuda:0"]
     assert split.lazy_calls == 1 and split.eager_calls == 0
-    assert not split.lazy_now  # reset after the forward
+    assert not split.lazy_now
 
 
 def test_eager_routing_with_a_residual_kwarg(monkeypatch):
@@ -408,9 +404,7 @@ def test_a_split_denoiser_is_freed_without_the_cycle_collector(monkeypatch):
     gc.disable()
     try:
         del dit, pipe
-        assert all(
-            r() is None for r in refs
-        )  # the blocks' weights go with the pipeline, as on one card
+        assert all(r() is None for r in refs)
     finally:
         gc.enable()
 
@@ -584,7 +578,7 @@ def test_generic_undo_split_removes_a_layer_split(monkeypatch):
 
 
 def test_eager_calls_keep_no_copy_across_blocks(monkeypatch):
-    # inference tensors carry no version: an eager call must not reuse an earlier block's copy; a lazy call shares one per card
+    # Inference tensors carry no version: eager calls must not reuse an earlier block's copy.
     class InPlaceDiT(FakeDiT):
         def forward(
             self,

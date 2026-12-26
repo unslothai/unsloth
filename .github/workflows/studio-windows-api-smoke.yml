@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Windows counterpart to studio-api-smoke.yml (same studio_api_smoke.py), plus the Windows update
-# smoke: install.ps1 must pick the prebuilt llama.cpp, two updates must report it validated, the
-# server must still boot, and uninstall.ps1 must leave nothing behind. One install serves both
-# phases, as studio-mac-ui-smoke.yml does on macOS.
-
 name: Windows Unsloth API + Update CI
 
 on:
@@ -28,11 +23,9 @@ on:
       - '.github/actions/uv-cache-restore/action.yml'
       - '.github/actions/uv-cache-save/action.yml'
       - 'pyproject.toml'
-      # Named, not globbed: the rest of tests/studio is never run here.
       - 'tests/studio/studio_api_smoke.py'
       # Reached by the installers this workflow triggers on.
       - 'studio/nvidia_probe.py'
-      # Update phase: the uninstall round-trip and the PowerShell unit tests it runs.
       - 'scripts/uninstall.ps1'
       - 'tests/studio/test_uninstall_*.ps1'
       - 'tests/studio/test_psmodulepath_normalization.ps1'
@@ -72,7 +65,6 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  # Latest-only on PR; on main cancel-in-progress is false, so running runs are never killed.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -83,7 +75,6 @@ jobs:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: Unsloth API, Auth & Updating Tests
     runs-on: windows-latest
-    # The two jobs it replaces were 30 minutes each; one install is shared.
     timeout-minutes: 45
     defaults:
       run:
@@ -102,7 +93,6 @@ jobs:
         with:
           persist-credentials: false
 
-      # Background unit steps (read-only checkout): failures fail the job, not the API phase.
       - name: uninstall.ps1 unit tests (argument guard, dual-install icon preserve)
         id: ps-uninstall-units
         background: true
@@ -120,7 +110,7 @@ jobs:
         shell: pwsh
         run: pwsh -NoProfile -File tests/studio/test_psmodulepath_normalization.ps1
 
-      # powershell.exe covers Windows PowerShell 5.1, which differs from pwsh 7 on native stderr.
+      # powershell.exe is Windows PowerShell 5.1, which differs from pwsh 7 on native stderr.
       - name: uninstall.ps1 argument guard under Windows PowerShell 5.1
         id: ps51-uninstall-guard
         background: true
@@ -139,7 +129,6 @@ jobs:
 
       - name: Pre-install Windows tweaks (npm 11 + Defender exclusions)
         shell: pwsh
-        # npm >= 11 and Defender exclusions, which the install needs on the Windows image.
         run: |
           $ProgressPreference = 'SilentlyContinue'
           Write-Host "npm version before upgrade: $(npm -v)"
@@ -160,8 +149,6 @@ jobs:
             }
           }
 
-      # The dist key hashes the paths setup.ps1 checks before rebuilding (see
-      # .github/actions/frontend-dist-restore). install.ps1 preserves the exported UV_CACHE_DIR.
       - name: Restore the uv download cache
         id: uv-cache
         uses: ./.github/actions/uv-cache-restore
@@ -203,7 +190,6 @@ jobs:
 
       - name: Assert install.ps1 used the Windows llama.cpp prebuilt
         run: |
-          # Check the filesystem, not a marker from a particular process.
           LLAMA_DIR=~/.unsloth/llama.cpp
           INFO="$LLAMA_DIR/UNSLOTH_PREBUILT_INFO.json"
           BIN="$LLAMA_DIR/build/bin/Release/llama-server.exe"
@@ -237,14 +223,11 @@ jobs:
           fi
           cygpath -w "$SHIM_DIR" >> "$GITHUB_PATH"
 
-      # `wait:` takes no `if:` (the workflow is rejected), so units are collected here after the
-      # shared setup and before either phase; a failed unit test fails this step but not the API
-      # steps, which use !cancelled().
+      # `wait:` rejects `if:`, so units are collected here; a failure does not skip the !cancelled() API steps.
       - name: Collect the PowerShell unit tests
         wait: [ps-uninstall-units, ps-modulepath-units, ps51-uninstall-guard]
 
-      # API-phase fixture: after the shared install, so a failed download costs only the API phase;
-      # cross-OS key: the hf-cache tree is byte-identical on every OS.
+      # Cross-OS key: the hf-cache tree is byte-identical on every OS.
       - name: Restore HF_HOME for ${{ env.GGUF_REPO }}
         id: cache-hf
         if: ${{ !cancelled() && steps.shim.outcome == 'success' }}
@@ -262,7 +245,7 @@ jobs:
         # Also on the silent restore-failure mode above.
         if: ${{ !cancelled() && steps.shim.outcome == 'success' && (steps.cache-hf.outputs.cache-hit != 'true' || steps.cache-hf.outcome != 'success') }}
         env:
-          # Withheld on PR: this step runs checked-out PR code; public GGUF still downloads.
+          # Withheld on PR: this step runs checked-out PR code.
           HF_TOKEN: ${{ github.event_name != 'pull_request' && secrets.HF_TOKEN || '' }}
         run: |
           python -m pip install --upgrade huggingface_hub
@@ -319,24 +302,19 @@ jobs:
           BASE_URL: http://127.0.0.1:18895
         run: python tests/studio/studio_api_smoke.py
 
-      # The update phase reuses this install, and uninstall.ps1 must delete every file, so leftover
-      # llama-server.exe or studio processes after a bash kill are stopped here or fail.
       - name: Stop API-phase Unsloth
         id: api_stop
         if: always()
         shell: pwsh
         run: |
-          # The PID goes to bash as an argument, never into its source.
-          if ($env:STUDIO_PID -match '^[0-9]+$') { & bash -c 'kill "$1" 2>/dev/null || true' _ $env:STUDIO_PID }
-          Start-Sleep -Seconds 2
-          # Matches anything run from ~/.unsloth on a path boundary, not ~/.unsloth-backup.
+          # Never `bash -c kill $STUDIO_PID` here: that has killed this very shell (exit 143).
           $root = (Join-Path $env:USERPROFILE '.unsloth').TrimEnd('\', '/')
           function Get-UnslothProcess {
             Get-Process -ErrorAction SilentlyContinue |
               Where-Object { $_.Path -and ($_.Path -ieq $root -or $_.Path -ilike "$root\*") }
           }
           Get-UnslothProcess | ForEach-Object {
-            Write-Host "stopping leftover $($_.ProcessName) (pid $($_.Id)): $($_.Path)"
+            Write-Host "stopping $($_.ProcessName) (pid $($_.Id)): $($_.Path)"
             Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
           }
           Start-Sleep -Seconds 2
@@ -362,20 +340,17 @@ jobs:
             logs/studio.log
           retention-days: 7
 
-      # ---------------------------------------------------------------
-      # Update phase, on the same install. It must stay after the API phase: uninstall is last.
-      # ---------------------------------------------------------------
+      # The update phase must stay after the API phase: uninstall is last.
       - name: First update should be a no-op (prebuilt already validated)
         id: update_first
         # Runs even if the API phase failed; needs green PowerShell units and a clean API stop.
         if: ${{ !cancelled() && steps.install_unsloth.outcome == 'success' && steps.shim.outcome == 'success' && steps.api_stop.outcome == 'success' && steps.ps-uninstall-units.outcome == 'success' && steps.ps-modulepath-units.outcome == 'success' && steps.ps51-uninstall-guard.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Withheld on PR: this step runs checked-out PR code; public GGUF still downloads.
+          # Withheld on PR: this step runs checked-out PR code.
           HF_TOKEN: ${{ github.event_name != 'pull_request' && secrets.HF_TOKEN || '' }}
         run: |
           set -o pipefail
-          # Timestamps go to the step log only; logs/update.log is unchanged.
           unsloth studio update --local 2>&1 \
             | tee logs/update.log \
             | while IFS= read -r line || [ -n "$line" ]; do
@@ -420,11 +395,10 @@ jobs:
         if: ${{ !cancelled() && steps.update_gguf_only.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Withheld on PR: this step runs checked-out PR code; public GGUF still downloads.
+          # Withheld on PR: this step runs checked-out PR code.
           HF_TOKEN: ${{ github.event_name != 'pull_request' && secrets.HF_TOKEN || '' }}
         run: |
           set -o pipefail
-          # Timestamps go to the step log only; logs/update2.log is unchanged.
           unsloth studio update --local 2>&1 \
             | tee logs/update2.log \
             | while IFS= read -r line || [ -n "$line" ]; do
@@ -464,8 +438,7 @@ jobs:
           echo "post-update Unsloth /api/health OK"
 
       - name: Uninstall and verify clean
-        # Round-trip scripts/uninstall.ps1 to catch new install locations it misses. Last: it is
-        # destructive, and it runs even when an update step failed.
+        # Last because it is destructive; it runs even when an update step failed.
         if: ${{ !cancelled() && steps.install_unsloth.outcome == 'success' }}
         shell: pwsh
         run: |

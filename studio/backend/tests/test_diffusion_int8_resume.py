@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Resuming an int8 LoRA keeps the frozen-base kernel its bundle trained on, through real bundles and the real resume
-preflight: a bundle written before base_precision_effective / base_int8_kernel existed trained torchao weight-only and
-must resume weight-only (trainer gate and block swap alike), not switch to the W8A8 default."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -45,7 +41,7 @@ def _identity(**overrides) -> dc.CheckpointIdentity:
 
 @pytest.fixture(autouse = True)
 def _healthy_diffusers(healthy_diffusers):
-    """The resume preflight asserts the family's pipeline class; these tests are about the int8 kernel."""
+    """The resume preflight asserts the family's pipeline class."""
 
 
 @pytest.fixture
@@ -66,8 +62,7 @@ def _write_bundle(
     identity: dc.CheckpointIdentity,
     drop: tuple = (),
 ) -> Path:
-    """A real bundle (adapter tensor, AdamW state, LR schedule, sampler, RNG streams); ``drop`` removes identity
-    fields from the written manifest, as a bundle from before those fields existed has them."""
+    """drop removes manifest identity fields, mimicking bundles written without them."""
     torch.manual_seed(0)
     model = torch.nn.Linear(4, 4, bias = False)
     opt = torch.optim.AdamW(model.parameters(), lr = 1e-3)
@@ -135,7 +130,7 @@ def test_an_int8_resume_keeps_the_kernel_its_bundle_trained_on(
     if kernel is not None:
         saved = dc.with_int8_kernel(saved, kernel == "w8a8")
     _write_bundle(run_dir, saved, drop)
-    # The real resume preflight accepts the bundle for an int8 run identity (missing fields are not mismatches).
+    # Missing identity fields are not mismatches.
     incoming = dataclasses.replace(
         _identity(), base_precision_effective = None, base_int8_kernel = None
     )
@@ -144,13 +139,12 @@ def test_an_int8_resume_keeps_the_kernel_its_bundle_trained_on(
     assert dc.recorded_int8_resume_kernel(str(run_dir)) == ("w8a8" if want_w8a8 else "weight-only")
     cfg = _resume_cfg(run_dir)
     assert dit._int8_w8a8(cfg) is want_w8a8, case
-    # Block swap reads the same decision: a weight-only bundle does not stream as W8A8.
+    # Block swap must not stream a weight-only bundle as W8A8.
     assert bs.swap_lowp_mode("int8", cfg) == ("int8_w8a8" if want_w8a8 else None)
     err = bs.block_swap_error("auto", "int8", "cuda", True, cfg = cfg)
     assert (err is None) is want_w8a8
     if not want_w8a8:
         assert "weight-only" in err
-    # The identity the run then records matches the bundle's kernel, so validation accepts it.
     ran = dc.with_int8_kernel(
         dataclasses.replace(_identity(), base_precision_effective = "int8"), want_w8a8
     )

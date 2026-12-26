@@ -95,3 +95,61 @@ def test_relative_pythonpath_resolves_against_the_callers_cwd(env, monkeypatch):
     monkeypatch.setenv("PYTHONPATH", "vendor")
     assert save.install_llm_compressor() == (None, None)
     assert pip_calls == []
+
+
+def _pip_that_moves_pillow(
+    monkeypatch,
+    root,
+    pip_calls,
+    before,
+    after,
+    fail = False,
+):
+    installed = {"pillow": before}
+
+    def check_call(cmd, *a, **k):
+        pip_calls.append(cmd)
+        wanted = cmd[-1]
+        if wanted.startswith("pillow=="):
+            if fail:
+                raise subprocess.CalledProcessError(1, cmd)
+            installed["pillow"] = wanted.partition("==")[2]
+        else:
+            installed["pillow"] = after
+            _write_fake(root)
+
+    monkeypatch.setattr(save.subprocess, "check_call", check_call)
+    monkeypatch.setattr(save, "_pillow_version", lambda: installed["pillow"])
+    return installed
+
+
+@pytest.mark.parametrize(
+    "before, after, restored",
+    [
+        ("13.0.0", "12.2.0", True),
+        ("12.3.0", "12.2.0", True),
+        ("12.10.0", "12.2.0", True),
+        ("13.0.0", "13.0.0", False),
+        ("12.2.0", "13.0.0", False),
+        (None, "12.2.0", False),
+    ],
+)
+def test_an_older_pillow_is_never_left_behind(env, monkeypatch, before, after, restored):
+    root, pip_calls = env
+    installed = _pip_that_moves_pillow(monkeypatch, root, pip_calls, before, after)
+    assert save.install_llm_compressor() == (None, None)
+    assert installed["pillow"] == (before if restored else after)
+    assert len(pip_calls) == (2 if restored else 1)
+    if restored:
+        installer = pip_calls[0][: pip_calls[0].index("install") + 1]
+        assert pip_calls[1][: len(installer)] == installer
+        assert pip_calls[1][-2:] == ["--no-deps", f"pillow=={before}"]
+
+
+def test_the_export_goes_on_when_pillow_cannot_be_put_back(env, monkeypatch):
+    root, pip_calls = env
+    warned = []
+    monkeypatch.setattr(save.logger, "warning", warned.append)
+    _pip_that_moves_pillow(monkeypatch, root, pip_calls, "13.0.0", "12.2.0", fail = True)
+    assert save.install_llm_compressor() == (None, None)
+    assert len(warned) == 1 and "pillow==13.0.0" in warned[0]

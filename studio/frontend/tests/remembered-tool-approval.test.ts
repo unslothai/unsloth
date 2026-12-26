@@ -23,7 +23,9 @@ function harness(overrides: Partial<Confirmation> = {}) {
         threadId: "chat-a", toolName: "python", ...overrides,
       },
     } as Runtime["toolConfirmations"],
-    alwaysAllowToolsBySession: new Map([["project:chat-a", new Set(["python", "computer"])]]),
+    alwaysAllowToolsBySession: new Map([
+      ["project:chat-a", new Map([["python", ""], ["computer", ""], ["mcp__srv__whoami", "conn-a"]])],
+    ]),
     chatFullAccessGrants: {} as Runtime["chatFullAccessGrants"],
     clearToolConfirmation: (id: string) => { delete runtime.toolConfirmations[id]; },
   };
@@ -75,6 +77,18 @@ test("a different chat, unmatched tool, unscoped call, or consent-only tool stay
     await apply();
     assert.deepEqual(requests, [], JSON.stringify(overrides));
     assert.equal(runtime.toolConfirmations.call.rememberedApproval, undefined);
+  }
+});
+
+test("an app's grant answers only while the app keeps the connection it was given on", async () => {
+  for (const [mcpConnection, expected] of [
+    ["conn-a", [["project", "approval-a", "allow"]]],
+    ["conn-b", []],
+    [undefined, []],
+  ] as const) {
+    const { apply, requests } = harness({ toolName: "mcp__srv__whoami", mcpConnection });
+    void apply();
+    assert.deepEqual(requests, expected, String(mcpConnection));
   }
 });
 

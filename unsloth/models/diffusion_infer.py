@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Diffusion fast-path helpers: in-loop cancel, throttled frames, active-block head, regional compile."""
-
 import contextlib
 import functools
 import os
@@ -30,16 +28,11 @@ __all__ = [
 
 
 class DiffusionGenerationCancelled(RuntimeError):
-    """Raised out of generate_text when stop_callback() returned True mid-generation."""
+    """stop_callback() returned True mid-generation."""
 
 
 class Progress:
-    """Cancellation checks and canvas frames for one generate_text call.
-
-    ``check()`` raises DiffusionGenerationCancelled once stop_callback() returns True. ``frame(...)`` hands
-    on_frame a host copy of the generated region at most once per ``interval`` seconds (always when
-    ``force``): the device copy is queued non-blocking into a pinned buffer and delivered on the next call,
-    so the sampler never waits on it."""
+    """Cancellation checks and throttled canvas frames; a frame is delivered on the next call unless `force`."""
 
     def __init__(self, on_frame, stop_callback, interval, mask_id, budget):
         self.on_frame = on_frame
@@ -78,7 +71,6 @@ class Progress:
         generated,
         force = False,
     ):
-        """``generated`` is the first row's generated region ([L] or [1, L]); padding past the budget is cut."""
         if self.on_frame is None or self.closed:
             return
         self._flush(wait = force)
@@ -91,7 +83,7 @@ class Progress:
         if row.device.type != "cuda":
             self._emit(meta, row.tolist())
             return
-        # A one-row id snapshot: pinned host buffer + event, so the GPU never waits for the host.
+        # Pinned host buffer and event, so the GPU never waits for the host.
         buffer = torch.empty(row.shape, dtype = row.dtype, pin_memory = True)
         with torch.cuda.device(
             row.device
@@ -124,7 +116,7 @@ _CAPTURE_LOCKS = {}
 
 
 def side_stream(device):
-    """One side stream per device, reused: fresh streams make cuBLAS workspace memory grow."""
+    """One side stream per device: fresh streams make cuBLAS workspace memory grow."""
     device = torch.device(device)
     index = device.index if device.index is not None else torch.cuda.current_device()
     stream = _SIDE_STREAMS.get(index)
@@ -141,7 +133,7 @@ def capture_lock(device):
 
 
 def drop_on_move(module, attr):
-    """Drop module.<attr> on each move or cast: a plain attribute is not moved and pins the old device."""
+    """A plain attribute is not moved with the module and pins the old device."""
     cls = type(module)
     attrs = cls.__dict__.get("_unsloth_drop_on_apply")
     if attrs is None:
@@ -164,8 +156,7 @@ def graphs_disabled():
 
 
 def host_synced_moe(base):
-    """True if an MoE expert loop copies counts to the host: it cannot be captured, so graphs are
-    skipped; a failed capture can leave the CUDA RNG unusable on some torch versions."""
+    """True if an MoE expert loop copies counts to the host, so it cannot be captured as a CUDA graph."""
     for module in base.modules():
         experts = getattr(module, "experts", None)
         if isinstance(experts, torch.nn.ModuleList) and len(experts):
@@ -176,11 +167,7 @@ def host_synced_moe(base):
 
 
 class GraphedForward:
-    """The backbone's eager forward captured into a CUDA Graph per input shape and replayed every step.
-
-    Same kernels as eager, so the same numbers, without per-kernel launch overhead or a dynamo trace: a new
-    canvas length costs two warm-up forwards and one capture. A forward that syncs with the host (an expert
-    loop over ``torch.where``) cannot be captured: the first failure turns graphs off for this call."""
+    """One CUDA Graph per input shape; kernels and numbers match eager."""
 
     def __init__(
         self,
@@ -192,12 +179,11 @@ class GraphedForward:
         self.max_graphs = max_graphs
         self.graphs = {}
         self.pool = None
-        # Remembered on the model, so later calls skip straight to eager instead of re-trying the capture.
         self.owner = owner
         self.failed = None if owner is None else owner.__dict__.get("_unsloth_graph_capture_failed")
 
     def _capture(self, x):
-        # The model's GPU, not whichever device is current: capture and warm-up streams live on one device.
+        # The model's GPU, not the current device: capture and warm-up streams live on one device.
         with capture_lock(x.device), torch.cuda.device(x.device):
             static_x = x.clone()
             stream = side_stream(x.device)
@@ -211,7 +197,10 @@ class GraphedForward:
             if self.pool is None:
                 self.pool = torch.cuda.graph_pool_handle()
             graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(graph, pool = self.pool, stream = stream):
+            # thread_local: the default mode also refuses every other thread's allocations and copies.
+            with torch.cuda.graph(
+                graph, pool = self.pool, stream = stream, capture_error_mode = "thread_local"
+            ):
                 static_out = self.function(static_x)
         return graph, static_x, static_out
 
@@ -227,9 +216,9 @@ class GraphedForward:
                 # stop_callback's forward hook fired during warm-up / capture: not a capture failure.
                 self.graphs.clear()
                 raise
-            except Exception as error:  # capture-unsafe forward: eager from here on
+            except Exception as error:
                 self.failed = f"{type(error).__name__}: {error}"[:300]
-                # Out of memory is transient (a shared card, a long canvas): eager for this call only.
+                # Out of memory is transient: eager for this call only.
                 if self.owner is not None and not isinstance(error, torch.cuda.OutOfMemoryError):
                     self.owner.__dict__["_unsloth_graph_capture_failed"] = self.failed
                 self.graphs.clear()
@@ -237,7 +226,7 @@ class GraphedForward:
                 return self.function(x)
             while len(self.graphs) >= self.max_graphs:
                 self.graphs.pop(next(iter(self.graphs)))
-        self.graphs[key] = entry  # most recently used last
+        self.graphs[key] = entry
         graph, static_x, static_out = entry
         static_x.copy_(x)
         with torch.cuda.device(x.device):
@@ -246,12 +235,7 @@ class GraphedForward:
 
 
 class BlockHead:
-    """Runs the backbone over the full canvas but projects only the requested rows to the vocabulary.
-
-    With a plain nn.Linear head the model returns final hidden states and ``logits(x, start, end)`` applies the
-    head to ``hidden[:, start:end]`` only: no [B, L, V] tensor. Any other head (tied, scaled, LoRA, quantized)
-    keeps the model's own logits and slices them, so the result is the same either way. ``graphs`` replays the
-    backbone from CUDA Graphs (``GraphedForward``)."""
+    """Projects only the requested rows, so a plain nn.Linear head builds no [B, L, V] tensor."""
 
     def __init__(
         self,
@@ -275,7 +259,7 @@ class BlockHead:
 
     def logits(self, x, start, end):
         if self.cuda_graphs:
-            # Each step reuses the compiled graphs' output buffers; the previous step's outputs are dead by now.
+            # The previous step's outputs are dead by now, so each step may reuse the graphs' output buffers.
             torch.compiler.cudagraph_mark_step_begin()
         out = self.graphed(x) if self.graphed is not None else self._forward(x)
         out = out[:, start:end]
@@ -283,10 +267,7 @@ class BlockHead:
 
 
 def resolve_compile(compile, device):
-    """How the backbone runs on this device. "auto" / True: eager kernels replayed from CUDA Graphs ("graphs",
-    same numbers as eager); False / None, or anything off CUDA: plain eager. Other strings pick torch.compile:
-    "cudagraphs" (dynamo backend, eager numerics, re-traced per canvas length) or an inductor mode such as
-    "default" / "reduce-overhead" (fused kernels, so greedy output can drift from eager)."""
+    """ "cudagraphs" keeps eager numerics; inductor modes fuse kernels, so greedy output can drift from eager."""
     if compile is None or compile is False or device.type != "cuda":
         return None
     if compile is True or compile in ("auto", "graphs"):
@@ -296,7 +277,7 @@ def resolve_compile(compile, device):
 
 @contextlib.contextmanager
 def inference_compile(base, mode):
-    """Compiles decoder layers for one generate call, then restores them so training never runs graphs."""
+    """Restores the layers afterwards so training never runs compiled graphs."""
     if mode is None or mode == "graphs":
         yield 0
         return
@@ -307,7 +288,6 @@ def inference_compile(base, mode):
             cache = layer.__dict__.setdefault("_unsloth_infer_compiled", {})
             if mode not in cache:
                 if mode == "cudagraphs":
-                    # Eager kernels replayed from CUDA Graphs: no inductor fusion, so eager numerics.
                     options = {"backend": "cudagraphs", "dynamic": False}
                 else:
                     options = {"mode": None if mode == "default" else mode, "dynamic": True}

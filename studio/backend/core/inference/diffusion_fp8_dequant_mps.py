@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Apple MPS one-pass widen for ``dequant_rows``: one Metal kernel, bitwise equal to the torch MPS path (same
-float32 table, one float32 multiply, one rounding on store). A first-use self-check against torch on every code
-byte gates it; a mismatch or launch failure keeps the torch loop for the process."""
+"""One Metal kernel for dequant_rows, bitwise equal to the torch MPS path; a self-check gates it."""
 
 from __future__ import annotations
 
@@ -101,7 +99,7 @@ def _suffix(dtype: Any) -> Optional[str]:
 
 
 def _table(fmt: Optional[str], device: Any) -> Any:
-    """float32 value of every code byte: the fp8 table the MPS torch path indexes, or the int8 values."""
+    """float32 value of every code byte, indexed by the byte as uint8."""
     import torch
 
     key = (fmt, str(device))
@@ -168,7 +166,7 @@ def _reference(codes: Any, table: Any, scale: Any, dtype: Any) -> Any:
 
 
 def _self_check() -> Optional[str]:
-    """Every code byte, every table, every output dtype, scales that round, overflow and go subnormal."""
+    """Scales cover rounding, overflow and subnormal results."""
     import torch
 
     device = torch.device("mps")
@@ -205,6 +203,30 @@ def _self_check() -> Optional[str]:
     return None
 
 
+def _is_oom(exc: BaseException) -> bool:
+    import torch
+    oom = getattr(torch, "OutOfMemoryError", None)
+    return (oom is not None and isinstance(exc, oom)) or "out of memory" in str(exc).lower()
+
+
+def _modes() -> bool:
+    """True when a torch function / dispatch mode other than DeviceContext is active: it can't see the shader write."""
+    import torch
+
+    depth = getattr(torch._C, "_len_torch_dispatch_stack", None)
+    if depth is not None and depth():
+        return True
+    on = getattr(torch._C, "_is_torch_function_mode_enabled", None)
+    if on is None or not on():
+        return False
+    try:
+        from torch.overrides import _get_current_function_mode_stack
+        from torch.utils._device import DeviceContext
+        return any(type(m) is not DeviceContext for m in _get_current_function_mode_stack())
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def _library() -> Any:
     if _LIB[2]:
         return _LIB[0]
@@ -217,6 +239,10 @@ def _library() -> Any:
             _LIB[0] = torch.mps.compile_shader(METAL_SRC)
             why = _self_check()
         except Exception as exc:  # noqa: BLE001 - no compiler / no MPS: the torch loop
+            if _is_oom(exc):
+                # transient OOM: stay unresolved so a later call retries
+                _LIB[0] = None
+                raise
             why = f"{type(exc).__name__}: {exc}"
         if why is not None:
             _LIB[0] = None
@@ -227,8 +253,7 @@ def _library() -> Any:
 
 
 def eligible(codes: Any, dtype: Any, fmt: Optional[str]) -> bool:
-    """MPS only, one-byte codes the kernel decodes (stored fp8 bits as uint8, or int8), a contiguous 2-D layer
-    whose rows are a multiple of 4 wide, an output dtype the kernel stores. Does not compile anything."""
+    """MPS only: contiguous 2-D one-byte codes, cols % 4 == 0, storable output dtype. Compiles nothing."""
     import torch
 
     if _FAILED[0] or disabled():
@@ -247,10 +272,17 @@ def eligible(codes: Any, dtype: Any, fmt: Optional[str]) -> bool:
 
 
 def widen(codes: Any, scale: Any, dtype: Any, fmt: Optional[str]) -> Optional[Any]:
-    """The widened layer, or None when the kernel declines (the caller keeps the torch loop)."""
+    """None when the kernel declines (the caller keeps the torch loop)."""
     import torch
 
     if not eligible(codes, dtype, fmt):
+        return None
+    if (
+        torch.jit.is_tracing()
+        or type(codes) is not torch.Tensor
+        or type(scale) is not torch.Tensor
+        or _modes()
+    ):
         return None
     try:
         if torch.is_grad_enabled() and scale.requires_grad:
@@ -264,8 +296,7 @@ def widen(codes: Any, scale: Any, dtype: Any, fmt: Optional[str]) -> Optional[An
             codes, _table(fmt, codes.device), scale.to(torch.float32).contiguous(), dtype
         )
     except Exception as exc:  # noqa: BLE001 - one failure latches the torch loop for the process
-        oom = getattr(torch, "OutOfMemoryError", None)
-        if (oom is not None and isinstance(exc, oom)) or "out of memory" in str(exc).lower():
+        if _is_oom(exc):
             raise
         _FAILED[0] = True
         _log().warning(

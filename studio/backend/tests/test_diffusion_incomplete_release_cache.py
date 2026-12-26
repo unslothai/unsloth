@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Incomplete release caches are priced from the family bf16 table (CPU only)."""
-
 from __future__ import annotations
 
 import json
@@ -19,6 +17,8 @@ from core.inference.diffusion_families import (
 )
 from core.inference.diffusion_memory import OFFLOAD_NONE, DeviceMemory
 
+from ._sparse_file import extend_sparse
+
 MIRROR = "unsloth/FLUX.1-dev"
 UPSTREAM = "black-forest-labs/FLUX.1-dev"
 FINETUNE = "someone/flux-dev-finetune"
@@ -34,7 +34,6 @@ _MODELS = {
 
 
 def _safetensors(path: Path, mib: int) -> None:
-    """A valid one-tensor safetensors file of about ``mib`` MiB."""
     numel = mib * MIB // 2
     header = json.dumps(
         {"w": {"dtype": "BF16", "shape": [numel], "data_offsets": [0, numel * 2]}}
@@ -43,7 +42,7 @@ def _safetensors(path: Path, mib: int) -> None:
     path.parent.mkdir(parents = True, exist_ok = True)
     with open(path, "wb") as fh:
         fh.write(len(header).to_bytes(8, "little") + header)
-        fh.truncate(8 + len(header) + numel * 2)
+        extend_sparse(fh, 8 + len(header) + numel * 2)
 
 
 def _snapshot(
@@ -125,7 +124,6 @@ def test_fixture_snapshots_read_as_complete_and_incomplete(l4):
 
 @pytest.mark.parametrize("repo_id", [MIRROR, UPSTREAM])
 def test_text_encoders_only_cache_prices_the_release_from_its_table(l4, repo_id):
-    """A cache holding only the text encoders must not price the pipeline at the encoders."""
     _snapshot(l4.hub, repo_id, ("text_encoder", "text_encoder_2"), mib = 64)
     plan = _plan(l4.target, repo_id)
     assert plan.estimates["model_dense_mib"] >= _table_total_mib(), plan.estimates
@@ -141,7 +139,6 @@ def test_an_empty_cache_prices_the_release_from_its_table(l4):
 
 
 def test_a_complete_cache_keeps_its_own_bytes(l4):
-    """A load whose cache already holds every component plans exactly from those bytes, as before."""
     _snapshot(l4.hub, MIRROR, tuple(_MODELS), mib = 4)
     plan = _plan(l4.target, MIRROR)
     assert plan.estimates["model_dense_mib"] < 64, plan.estimates

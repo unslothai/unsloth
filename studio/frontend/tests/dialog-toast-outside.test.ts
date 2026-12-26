@@ -8,6 +8,7 @@ import {
   loadWithStubs,
   stubJsxRuntime,
 } from "./helpers/module-stubs.ts";
+import { enText } from "./helpers/en-text.ts";
 
 type OutsideEvent = {
   target: { closest: (selector: string) => unknown };
@@ -42,7 +43,7 @@ function outsideEvent(ancestor: string | null): OutsideEvent {
   };
 }
 
-test("an interaction on a toast or a corner card does not dismiss the dialog under it", () => {
+test("an interaction on a toast, a corner card or the titlebar does not dismiss the dialog under it", () => {
   const { DialogContent } = loadWithStubs<{
     DialogContent: (props: {
       onInteractOutside: (event: OutsideEvent) => void;
@@ -57,7 +58,9 @@ test("an interaction on a toast or a corner card does not dismiss the dialog und
       Dialog: new Proxy({}, { get: (_, part) => `Dialog.${String(part)}` }),
     },
     "@/components/app-readiness": { AppPortalGate: "AppPortalGate" },
+    "@/components/tauri/modal-drag-strip": { ModalDragStrip: "ModalDragStrip" },
     "@/components/ui/button": { Button: "Button" },
+    "@/i18n": { useT: () => enText },
     "@/components/ui/dropdown-glow": {
       DropdownGlowContext: { Provider: "Provider" },
       dialogDropdownGlow: () => null,
@@ -85,18 +88,21 @@ test("an interaction on a toast or a corner card does not dismiss the dialog und
 
   const onToast = outsideEvent("[data-sonner-toaster]");
   const onRail = outsideEvent("[data-overlay-rail]");
+  const onTitlebar = outsideEvent("[data-window-chrome]");
   const elsewhere = outsideEvent(null);
   onInteractOutside(onToast);
   onInteractOutside(onRail);
+  onInteractOutside(onTitlebar);
   onInteractOutside(elsewhere);
 
   assert.equal(onToast.defaultPrevented, true, "a toast click closed the dialog");
   assert.equal(onRail.defaultPrevented, true, "a Downloads card click closed the dialog");
+  assert.equal(onTitlebar.defaultPrevented, true, "moving the window closed the dialog");
   assert.equal(elsewhere.defaultPrevented, false, "a real outside click must still dismiss");
-  assert.deepEqual(seen, [onToast, onRail, elsewhere], "the caller's handler was dropped");
+  assert.deepEqual(seen, [onToast, onRail, onTitlebar, elsewhere], "the caller's handler was dropped");
 });
 
-test("an interaction on a toast or a corner card does not dismiss the sheet under it", () => {
+test("an interaction on a toast, a corner card or the titlebar does not dismiss the sheet under it", () => {
   const { SheetContent } = loadWithStubs<{
     SheetContent: (props: {
       onInteractOutside: (event: OutsideEvent) => void;
@@ -109,7 +115,9 @@ test("an interaction on a toast or a corner card does not dismiss the sheet unde
       Dialog: new Proxy({}, { get: (_, part) => `Dialog.${String(part)}` }),
     },
     "@/components/app-readiness": { AppPortalGate: "AppPortalGate" },
+    "@/components/tauri/modal-drag-strip": { ModalDragStrip: "ModalDragStrip" },
     "@/components/ui/button": { Button: "Button" },
+    "@/i18n": { useT: () => enText },
     "@/components/ui/dropdown-glow": {
       DropdownGlowContext: { Provider: "Provider" },
       dialogDropdownGlow: () => null,
@@ -143,13 +151,16 @@ test("an interaction on a toast or a corner card does not dismiss the sheet unde
 
   const onToast = outsideEvent("[data-sonner-toaster]");
   const onRail = outsideEvent("[data-overlay-rail]");
+  const onTitlebar = outsideEvent("[data-window-chrome]");
   const elsewhere = outsideEvent(null);
   onInteractOutside(onToast);
   onInteractOutside(onRail);
+  onInteractOutside(onTitlebar);
   onInteractOutside(elsewhere);
 
   assert.equal(onToast.defaultPrevented, true, "a toast click closed the sheet");
   assert.equal(onRail.defaultPrevented, true, "a Downloads card click closed the sheet");
+  assert.equal(onTitlebar.defaultPrevented, true, "moving the window closed the sheet");
   assert.equal(elsewhere.defaultPrevented, false, "a real outside click must still dismiss");
-  assert.deepEqual(seen, [onToast, onRail, elsewhere], "the caller's handler was dropped");
+  assert.deepEqual(seen, [onToast, onRail, onTitlebar, elsewhere], "the caller's handler was dropped");
 });

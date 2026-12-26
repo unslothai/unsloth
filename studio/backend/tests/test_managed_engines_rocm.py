@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""vLLM on AMD GPUs: the ROCm profile, its support checks and its launch environment."""
-
 import json
 import sys
 import threading
@@ -20,11 +18,14 @@ _LINUX = pytest.mark.skipif(sys.platform != "linux", reason = "local engine host
 @pytest.fixture
 def rocm(monkeypatch):
     monkeypatch.setattr(install, "gpu_platform", lambda: "rocm")
+    from utils.hardware import hardware
+
+    # A run that hides its GPUs sets every mask, which Unsloth refuses as stacked.
+    monkeypatch.setattr(hardware, "_rocm_visibility_masks_are_stacked", lambda: False)
 
 
 @pytest.fixture
 def amd_host(rocm, monkeypatch, tmp_path):
-    """A Linux host with ROCm 7.2.1 in /opt/rocm and one gfx1151."""
     if sys.platform != "linux":
         pytest.skip("local engine host is Linux only")
     monkeypatch.setattr(install.platform, "system", lambda: "Linux")
@@ -38,7 +39,7 @@ def amd_host(rocm, monkeypatch, tmp_path):
         (tmp_path / "lib" / soname).touch()
     monkeypatch.setattr(install.os, "access", lambda *_: True)
     monkeypatch.delenv("CC", raising = False)
-    monkeypatch.setattr(install.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(install.shutil, "which", lambda name, **_: f"/usr/bin/{name}")
     from utils.hardware import amd
 
     targets = {"value": ["gfx1151"]}
@@ -51,14 +52,19 @@ def amd_host(rocm, monkeypatch, tmp_path):
     return SimpleNamespace(rocm = tmp_path, targets = targets, libraries = libraries, arches = arches)
 
 
-def test_amd_host_installs_vllms_rocm_build(rocm):
+@pytest.fixture
+def rocm72(rocm, monkeypatch):
+    monkeypatch.setattr(install, "rocm_version", lambda: (7, 2))
+
+
+def test_amd_host_installs_vllms_rocm_build(rocm72):
     chosen = install.profile("vllm")
     pins = install._pins("vllm")
     assert chosen["lock"] == "vllm-linux-rocm723" and chosen["cuda"] is None
     assert chosen["python"] == (3, 12)
     assert pins["vllm"][0] == "0.30.0+rocm723"
     assert pins["torch"][0].split("+")[0] == chosen["torch"]
-    # TorchAO serves INT8 and FP8; the ROCm build has no bitsandbytes quantization to use.
+    # The ROCm build has no bitsandbytes quantization to use.
     assert "torchao" in pins and "bitsandbytes" not in pins
     assert "int4" not in chosen["precisions"] and not chosen["bitsandbytes"]
     assert "--python-platform x86_64-manylinux_2_39" in install.requirements("vllm").read_text()
@@ -69,6 +75,44 @@ def test_amd_host_installs_vllms_rocm_build(rocm):
         "--extra-index-url",
         chosen["index"],
     ]
+
+
+def test_amd_host_without_rocm_7_installs_the_rocm_10_build(rocm, monkeypatch):
+    monkeypatch.setattr(install, "rocm_version", lambda: None)
+    chosen = install.profile("vllm")
+    pins = install._pins("vllm")
+    assert chosen["lock"] == "vllm-linux-rocm100" and chosen["rocm"] is None
+    assert chosen["python"] == (3, 12) and chosen["glibc"] == (2, 35)
+    assert pins["vllm"][0] == "0.34.0+rocm100"
+    assert pins["torch"][0] == "2.13.0+rocm10.0.0" and chosen["torch"] == "2.13.0"
+    assert {"rocm", "rocm-sdk-core", "rocm-sdk-libraries"} <= pins.keys()
+    assert "torchao" in pins and "bitsandbytes" not in pins
+    assert "--python-platform x86_64-manylinux_2_35" in install.requirements("vllm").read_text()
+    assert install._compat_file("vllm").get("sizes"), "regenerate with engine_compat.py"
+    assert install._index_arguments("vllm")[-1] == "https://wheels.vllm.ai/rocm/0.34.0/rocm100"
+    smoke = install._smoke_source("vllm")
+    assert "assert torch.version.hip" in smoke and "'2.13.0'" in smoke
+
+
+def test_rocm_10_build_compiles_only_amds_rocm_sdist(rocm, monkeypatch):
+    monkeypatch.setattr(install, "rocm_version", lambda: None)
+    arguments = install._build_arguments("vllm")
+    wheels = arguments[arguments.index("--only-binary") + 1].split(",")
+    assert "rocm" not in wheels and set(wheels) == install._pins("vllm").keys() - {"rocm"}
+    assert "--require-build-hashes" in arguments
+    build = Path(arguments[arguments.index("--build-constraints") + 1])
+    assert build.name == "vllm-linux-rocm100.build.txt"
+    assert "setuptools==" in build.read_text() and "--hash=sha256:" in build.read_text()
+    monkeypatch.setattr(install, "rocm_version", lambda: (7, 2))
+    assert install._build_arguments("vllm") == ["--only-binary", ":all:"]
+
+
+def test_wsl_keeps_the_build_for_the_guests_rocm_7(rocm, monkeypatch):
+    from core.inference import wsl_host
+
+    monkeypatch.setattr(wsl_host, "active", lambda: True)
+    monkeypatch.setattr(install, "rocm_version", lambda: pytest.fail("read the host's /opt/rocm"))
+    assert install.profile("vllm")["lock"] == "vllm-linux-rocm723"
 
 
 def test_nvidia_host_keeps_the_cuda_profile(monkeypatch):
@@ -82,15 +126,18 @@ def test_nvidia_host_keeps_the_cuda_profile(monkeypatch):
 
 @_LINUX
 def test_rocm_engine_never_shares_studios_torch(rocm, monkeypatch):
-    # Studio's own ROCm torch comes from AMD's per-arch index, another build than vLLM's.
+    # Studio's ROCm torch is from AMD's per-arch index, another build than vLLM's.
     monkeypatch.setattr(install, "_studio_packages", lambda: {"torch": "2.11.0+rocm7.13.0"})
     plan = install.install_plan("vllm")
     assert not plan["shared"] and not plan["provided"]
-    assert install.download_bytes("vllm") == sum(install._compat_file("vllm")["sizes"].values())
+    sizes = install._compat_file("vllm")["sizes"].values()
+    assert install.download_bytes("vllm") == sum(size or 0 for size in sizes)
 
 
-def test_rocm_engine_stays_isolated_even_when_studio_matches_its_lock(rocm, monkeypatch):
-    # The ROCm torch loads /opt/rocm, so Studio's packages never stand in, even with identical builds.
+@pytest.mark.parametrize("host", [(7, 2), None])
+def test_rocm_engine_stays_isolated_even_when_studio_matches_its_lock(rocm, monkeypatch, host):
+    monkeypatch.setattr(install, "rocm_version", lambda: host)
+    # The ROCm torch loads /opt/rocm, so Studio's packages never stand in.
     pins = {name: version for name, (version, _) in install._pins("vllm").items()}
     monkeypatch.setattr(install, "_studio_packages", lambda: dict(pins))
     monkeypatch.setattr(install, "_torch_runtime", lambda: {"torch"})
@@ -104,7 +151,10 @@ def test_windows_uses_installed_build_metadata_before_hardware_detection(monkeyp
     from core import _torchao_stub
     from utils.hardware import hardware
 
+    from core.inference import wsl_host
+
     monkeypatch.setattr(install.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(wsl_host, "active", lambda: True)
     monkeypatch.setattr(hardware, "IS_ROCM", False)
     monkeypatch.setattr(hardware, "DETECTION_COMPLETE", threading.Event())
     monkeypatch.delitem(install.sys.modules, "torch", raising = False)
@@ -116,7 +166,7 @@ def test_windows_uses_installed_build_metadata_before_hardware_detection(monkeyp
     assert install.profile("vllm")["lock"] == "vllm-linux-rocm723"
 
 
-def test_rocm_smoke_imports_the_hip_torch(rocm):
+def test_rocm_smoke_imports_the_hip_torch(rocm72):
     smoke = install._smoke_source("vllm")
     assert "assert torch.version.hip" in smoke and "import torchao" in smoke
     assert "bitsandbytes" not in smoke and "'2.12.0'" in smoke
@@ -124,22 +174,33 @@ def test_rocm_smoke_imports_the_hip_torch(rocm):
 
 
 @pytest.mark.parametrize(
-    ("version", "reason"),
+    ("version", "lock"),
     [
-        (None, "Requires ROCm 7.2 or a newer 7.x release installed in /opt/rocm."),
-        ("6.4.1", "Requires ROCm 7.2 or a newer 7.x release installed in /opt/rocm (found 6.4)."),
-        ("7.1.0", "Requires ROCm 7.2 or a newer 7.x release installed in /opt/rocm (found 7.1)."),
-        ("8.0.0", "Requires ROCm 7.2 or a newer 7.x release installed in /opt/rocm (found 8.0)."),
-        ("7.2.1", None),
-        ("7.13.0", None),
+        (None, "vllm-linux-rocm100"),
+        ("6.4.1", "vllm-linux-rocm100"),
+        ("7.1.0", "vllm-linux-rocm100"),
+        ("8.0.0", "vllm-linux-rocm100"),
+        ("10.1.0", "vllm-linux-rocm100"),
+        ("7.2.1", "vllm-linux-rocm723"),
+        ("7.13.0", "vllm-linux-rocm723"),
     ],
 )
-def test_amd_support_needs_a_rocm_7_runtime(amd_host, version, reason):
+def test_amd_host_rocm_picks_the_build(amd_host, version, lock):
     if version is None:
         (amd_host.rocm / ".info" / "version").unlink()
     else:
         (amd_host.rocm / ".info" / "version").write_text(version)
-    assert install.support_reason("vllm", wait = False) == reason
+    assert install.profile("vllm")["lock"] == lock
+    assert install.support_reason("vllm", wait = False) is None
+
+
+def test_rocm_10_build_needs_nothing_from_opt_rocm(amd_host):
+    (amd_host.rocm / ".info" / "version").unlink()
+    for soname in install.ROCM_LIBRARIES:
+        (amd_host.rocm / "lib" / soname).unlink()
+    amd_host.libraries.clear()
+    assert install.profile("vllm")["lock"] == "vllm-linux-rocm100"
+    assert install.support_reason("vllm", wait = False) is None
 
 
 def test_amd_support_checks_the_selected_gpus_architecture(amd_host):
@@ -152,7 +213,7 @@ def test_amd_support_checks_the_selected_gpus_architecture(amd_host):
 
 
 def test_amd_support_names_the_libraries_vllms_torch_links(amd_host):
-    # A ROCm install from rocm-libs alone lacks the profiler libraries; torch's import would fail.
+    # A rocm-libs-only install lacks the profiler libraries that torch imports.
     for soname in ("librocprofiler-sdk.so.1", "libhsa-amd-aqlprofile64.so.1"):
         (amd_host.rocm / "lib" / soname).unlink()
     assert install.support_reason("vllm", wait = False) == (
@@ -167,14 +228,14 @@ def test_amd_support_names_the_libraries_vllms_torch_links(amd_host):
         "Requires libmpi.so.40, libmpi_cxx.so.40, libnuma.so.1, which vLLM's AMD build links. "
         "On Ubuntu: sudo apt install libopenmpi3t64 libnuma1"
     )
-    # ROCm's own directory counts: the engine's torch finds it through its RUNPATH.
+    # The engine's torch finds ROCm's own directory through its RUNPATH.
     (amd_host.rocm / "lib" / "libnuma.so.1").touch()
     amd_host.libraries.update(("libmpi.so.40", "libmpi_cxx.so.40"))
     assert install.support_reason("vllm", wait = False) is None
 
 
 def test_amd_support_ignores_libraries_only_ld_library_path_provides(monkeypatch, tmp_path):
-    # The engine starts without the caller's LD_LIBRARY_PATH, so only the system loader counts.
+    # The engine starts without the caller's LD_LIBRARY_PATH.
     from utils.hardware import amd
 
     custom = tmp_path / "openmpi"
@@ -189,7 +250,7 @@ def test_amd_support_ignores_libraries_only_ld_library_path_provides(monkeypatch
         assert not amd._a_bare_soname_resolves(soname, with_ld_library_path = False)
     monkeypatch.setattr(amd, "_system_library_dirs", lambda: [str(custom)])
     assert amd._a_bare_soname_resolves("libnuma.so.1", with_ld_library_path = False)
-    # A host whose loader cache cannot be read proves nothing; the engine needs positive proof.
+    # An unreadable loader cache proves nothing; the engine needs positive proof.
     monkeypatch.setattr(amd, "_system_library_dirs", lambda: [])
     monkeypatch.setattr(amd, "_ld_cache_sonames", lambda: None)
     assert amd._a_bare_soname_resolves("libnuma.so.1")
@@ -199,7 +260,7 @@ def test_amd_support_ignores_libraries_only_ld_library_path_provides(monkeypatch
 
 
 def test_amd_support_needs_a_c_compiler(amd_host, monkeypatch):
-    # Triton builds its HIP driver module with it the first time the engine compiles a kernel.
+    # Triton needs a C compiler to build its HIP driver module.
     monkeypatch.setattr(install.shutil, "which", lambda name: None)
     assert "C compiler" in install.support_reason("vllm", wait = False)
     monkeypatch.setenv("CC", "/opt/cc")
@@ -207,19 +268,18 @@ def test_amd_support_needs_a_c_compiler(amd_host, monkeypatch):
 
 
 def test_amd_support_reads_the_target_the_gpu_presents(amd_host):
-    # gfx1102 overridden to gfx1100 via HSA_OVERRIDE_GFX_VERSION is accepted; the kernel's target is a fallback.
     amd_host.targets["value"] = ["gfx1102"]
     assert install.support_reason("vllm", 0).endswith("(found gfx1102).")
     amd_host.arches.update({0: "gfx1100"})
     assert install.support_reason("vllm", 0) is None
     amd_host.targets["value"] = ["gfx1102", "gfx1030"]
     assert install.support_reason("vllm", 1).endswith("(found gfx1030).")
-    # A GPU nothing names is left to vLLM, which refuses one it has no kernels for.
+    # vLLM itself refuses an unnamed GPU it has no kernels for.
     assert install.support_reason("vllm", 2) is None
 
 
 def test_rocm_environment_uses_a_managed_python_with_headers(rocm):
-    # Ubuntu's python3.12 has no Python.h without python3.12-dev, and Triton compiles against it.
+    # Ubuntu's python3.12 lacks Python.h without python3.12-dev; Triton needs it.
     assert install._venv_python_args("vllm") == [
         "--python",
         "3.12",
@@ -240,10 +300,16 @@ def test_amd_support_reports_an_unopenable_kfd_and_old_glibc(amd_host, monkeypat
     assert "/dev/kfd" in install.support_reason("vllm", wait = False)
     monkeypatch.setattr(install.platform, "libc_ver", lambda: ("glibc", "2.35"))
     assert install.support_reason("vllm", wait = False) == "vLLM requires glibc 2.39 or newer."
+    # The ROCm 10 build is manylinux_2_35, so Ubuntu 22.04 qualifies without ROCm 7.2.
+    (amd_host.rocm / ".info" / "version").unlink()
+    monkeypatch.setattr(install.os, "access", lambda *_: True)
+    assert install.support_reason("vllm", wait = False) is None
+    monkeypatch.setattr(install.platform, "libc_ver", lambda: ("glibc", "2.34"))
+    assert install.support_reason("vllm", wait = False) == "vLLM requires glibc 2.35 or newer."
 
 
 def test_amd_support_needs_a_render_node_as_well_as_kfd(amd_host, monkeypatch):
-    # A container given --device /dev/kfd without /dev/dri opens KFD and initialises no GPU.
+    # --device /dev/kfd without /dev/dri opens KFD but initialises no GPU.
     from utils.hardware import amd
 
     monkeypatch.setattr(amd, "amd_closed_nodes_block_the_runtime", lambda **_: True)
@@ -261,7 +327,7 @@ def test_amd_support_needs_a_render_node_as_well_as_kfd(amd_host, monkeypatch):
 
 
 def test_sdk_rocm_torch_still_maps_each_gpu_to_its_target(monkeypatch):
-    # AMD's SDK / Radeon wheels leave torch.version.hip unset and carry "rocm" in the version.
+    # AMD's SDK wheels leave torch.version.hip unset and put "rocm" in the version.
     from utils.hardware import hardware
 
     props = {0: SimpleNamespace(gcnArchName = "gfx1100"), 1: SimpleNamespace(gcnArchName = "gfx1030")}
@@ -364,7 +430,7 @@ def test_status_lists_the_precisions_the_build_loads(amd_host, monkeypatch, tmp_
 def test_engine_port_stays_below_the_limit_when_the_os_offers_high_ports(
     monkeypatch, real_engine_free_port
 ):
-    # Windows ephemeral ports start at 49152; past 55535 every OS-chosen port was refused.
+    # Windows ephemeral ports start at 49152, so ports past 55535 must not be refused.
     taken = {30001}
 
     class Socket:
@@ -396,7 +462,7 @@ def test_engine_port_stays_below_the_limit_when_the_os_offers_high_ports(
 
 @_LINUX
 def test_rocm_mask_follows_an_inherited_rocr_mask(monkeypatch):
-    # HIP numbers what ROCr left visible: under ROCR_VISIBLE_DEVICES=2,1 physical GPU 1 is HIP 1.
+    # HIP numbers only what ROCr left visible.
     monkeypatch.delenv("HIP_VISIBLE_DEVICES", raising = False)
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
     monkeypatch.setenv("ROCR_VISIBLE_DEVICES", "2,1")
@@ -442,7 +508,7 @@ def test_amd_refuses_4_bit_before_unloading(rocm, monkeypatch):
 
 
 def test_amd_refuses_a_gpu_device_ordinal_mask(rocm, monkeypatch):
-    # HIP applies its mask after GPU_DEVICE_ORDINAL, so a selected id could reach another card.
+    # HIP applies its mask after GPU_DEVICE_ORDINAL, so an id could reach another card.
     from models.inference import LoadRequest
     from core.inference import wsl_host
 
@@ -458,7 +524,7 @@ def test_amd_refuses_a_gpu_device_ordinal_mask(rocm, monkeypatch):
     with pytest.raises(ValueError, match = "GPU_DEVICE_ORDINAL"):
         managed_engine.validate_load("vllm", request)
     monkeypatch.delenv("GPU_DEVICE_ORDINAL")
-    # ROCR_VISIBLE_DEVICES=2,0 under HIP_VISIBLE_DEVICES=1 is physical GPU 0 to Studio's torch.
+    # ROCR 2,0 under HIP 1 is physical GPU 0 to Studio's torch.
     from utils.hardware import hardware
 
     monkeypatch.setattr(hardware, "_rocm_visibility_masks_are_stacked", lambda: True)
@@ -467,7 +533,6 @@ def test_amd_refuses_a_gpu_device_ordinal_mask(rocm, monkeypatch):
     monkeypatch.setattr(hardware, "_rocm_visibility_masks_are_stacked", lambda: False)
     assert managed_engine.validate_load("vllm", request) == [1]
     monkeypatch.setattr(hardware, "_rocm_visibility_masks_are_stacked", lambda: True)
-    # The NVIDIA profile never reads it.
     monkeypatch.setattr(install, "gpu_platform", lambda: "cuda")
     monkeypatch.setattr(install, "_studio_packages", lambda: {})
     info["profile_digest"] = install.profile_digest("vllm")
@@ -487,7 +552,6 @@ def test_a_rollback_never_crosses_gpu_platforms(rocm, monkeypatch, tmp_path):
     for directory in ("env-cuda", "env-rocm"):
         (tmp_path / "vllm" / directory / "bin").mkdir(parents = True)
         (tmp_path / "vllm" / directory / "bin" / "python").touch()
-    # A CUDA environment from before the NVIDIA card was swapped for an AMD one, then updated.
     cuda = {"directory": "env-cuda", "version": "0.30.0", "profile_digest": "cuda"}
     marker = tmp_path / "vllm" / "active.json"
     marker.write_text(
@@ -504,7 +568,6 @@ def test_a_rollback_never_crosses_gpu_platforms(rocm, monkeypatch, tmp_path):
     assert install.status("vllm")["can_rollback"] is False
     with pytest.raises(RuntimeError, match = "another GPU platform"):
         install.rollback("vllm")
-    # One restored before the swap is neither ready nor loaded, so the resident model stays.
     request = LoadRequest(model_path = "m", engine = "vllm")
     marker.write_text(json.dumps({**cuda, "restored": True}))
     assert install.status("vllm")["restored"] is False
@@ -533,7 +596,7 @@ def test_amd_refuses_bitsandbytes_checkpoints_and_skips_nvidia_smi(rocm, monkeyp
 
 
 def test_amd_refuses_quantizations_vllms_rocm_build_cannot_load(rocm, monkeypatch, tmp_path):
-    # Measured on gfx1151: these fail at engine start, after the resident model was released.
+    # These quantizations fail at engine start, after the resident model is released.
     config = SimpleNamespace(is_local = True, path = str(tmp_path))
 
     def scheme(
@@ -559,7 +622,6 @@ def test_amd_refuses_quantizations_vllms_rocm_build_cannot_load(rocm, monkeypatc
     for quant in ({"quant_method": "awq"}, scheme("int", 8), scheme("int", 4, activations = False)):
         (tmp_path / "config.json").write_text(json.dumps({"quantization_config": quant}))
         managed_engine.validate_model(config, engine = "vllm")
-    # NVIDIA keeps every format.
     monkeypatch.setattr(install, "gpu_platform", lambda: "cuda")
     monkeypatch.setattr(install, "_studio_packages", lambda: {})
     for quant in refused:
@@ -648,7 +710,7 @@ def test_rocm_engine_sees_one_device_mask_and_its_own_memory_budget(monkeypatch,
         assert not thread.is_alive() and not errors
         assert httpx.get(engine.base_url, trust_env = False).text == "1|1"
         assert measured == [(str(folder), "1", "1")]
-        # (60000 - max(3072, 6% of 65536)) / 65536, the most a ROCm card can give.
+        # (60000 - max(3072, 6% of 65536)) / 65536
         assert budgets == [0.855]
     finally:
         assert engine.stop()
@@ -657,7 +719,7 @@ def test_rocm_engine_sees_one_device_mask_and_its_own_memory_budget(monkeypatch,
 
 @_LINUX
 def test_a_startup_timeout_names_where_the_engine_stalled(monkeypatch, tmp_path):
-    # vLLM hangs after "JIT kernel warmup" on an oversized memory budget; the error must say so.
+    # vLLM hangs after "JIT kernel warmup" on an oversized memory budget.
     import os
 
     monkeypatch.setattr(install, "engine_root", lambda: tmp_path)
@@ -681,5 +743,5 @@ def test_a_startup_timeout_names_where_the_engine_stalled(monkeypatch, tmp_path)
 
 
 def test_startup_allows_a_long_silent_first_compile():
-    # Measured on gfx1151: a block-FP8 27B compiled for over 17 minutes without printing a line.
+    # A first compile can stay silent for over 17 minutes.
     assert managed_engine.STARTUP_STALL_S >= 3600

@@ -1,30 +1,36 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An explicit int8 image pick on a ROCm RDNA card reads the family's hosted int8 ConvRot DiT as native W8A8 Linears.
-
-CUDA seeds that file as torchao tensors. ROCm has no torchao path (``native_quant_host``), so the planner kept the dense
-bf16 shards and the loader quantised them at load into the native W8A8 ConvRot build. The hosted file holds exactly
-that build (same layers, same g256 rotation, per-row int8 codes and float32 scales), so the same Linears are read from
-it instead (``diffusion_native_hosted.load_native_from_hosted``, which refuses any file that is not that build).
-
-Only a load whose runtime build would be W8A8 qualifies, since the hosted file is W8A8 only: an explicit int8 request on
-the compiled RDNA tier (``rdna_explicit_int8_reason``) for a family whose explicit or AUTO table measured W8A8
-(``rdna_explicit_w8a8`` / ``rdna_auto_w8a8``), or with ``UNSLOTH_NATIVE_INT8_ACT=1``; off Linux, with no compiled tier,
-the eager RDNA Triton W8A8 tier (``rdna_eager_w8a8_reason``), which reads only this file and never quantises at load. AUTO is never changed and
-weight-only families keep the dense shards. Only the target card's measured archs take the route
-(``ROCM_IMAGE_HOSTED_INT8_ARCHS``, gfx1151): other RDNA3 / RDNA4 cards keep the at-load build. Kill switch
-``UNSLOTH_ROCM_IMAGE_HOSTED_INT8=0``; ``UNSLOTH_NATIVE_INT8_ACT=0`` also keeps the old path. Torch-free at import."""
+"""The hosted file is W8A8 only, so only loads whose runtime build is W8A8 qualify."""
 
 from __future__ import annotations
 
 import os
 from typing import Any, Optional
 
-ROCM_IMAGE_HOSTED_INT8_ENV = "UNSLOTH_ROCM_IMAGE_HOSTED_INT8"
+from .diffusion_load_stop import raise_if_load_stopped
 
-# Hosted W8A8 measured only on gfx1151; other gfx11xx/gfx12xx cards keep the at-load build.
+ROCM_IMAGE_HOSTED_INT8_ENV = "UNSLOTH_ROCM_IMAGE_HOSTED_INT8"
+# ``0`` keeps arch-free rdna_auto_w8a8 families on the dense at-load AUTO build.
+ROCM_IMAGE_HOSTED_INT8_AUTO_ENV = "UNSLOTH_ROCM_IMAGE_HOSTED_INT8_AUTO"
+ROCM_QWEN21_DISCRETE_HOSTED_INT8_ENV = "UNSLOTH_ROCM_QWEN21_DISCRETE_HOSTED_INT8"
+
 ROCM_IMAGE_HOSTED_INT8_ARCHS = frozenset({"gfx1151"})
+_QWEN21_FAMILY_NAME = "qwen-image-2.1"
+ROCM_HOSTED_INT8_EXTRA_ARCHS: dict[str, frozenset[str]] = {
+    _QWEN21_FAMILY_NAME: frozenset({"gfx1200", "gfx1201"}),
+    # Not the 32 GB gfx1201 (R9700): its first image after a start was slower than with bf16.
+    "flux.3-klein": frozenset({"gfx1200"}),
+}
+# On 16 GB cards the bf16 DiT cannot stay resident, so AUTO would build the slower weight-only int8.
+ROCM_HOSTED_INT8_SMALL_CARD_ARCHS: dict[str, frozenset[str]] = {
+    "flux.3-klein": frozenset({"gfx1201"}),
+}
+ROCM_HOSTED_INT8_SMALL_CARD_GIB = 20
+# Only for an int8 the user picked: AUTO keeps bf16 there for its faster first image.
+ROCM_HOSTED_INT8_PICKED_ARCHS: dict[str, frozenset[str]] = {
+    "flux.3-klein": frozenset({"gfx1201"}),
+}
 
 
 def rocm_image_hosted_int8_enabled() -> bool:
@@ -32,17 +38,55 @@ def rocm_image_hosted_int8_enabled() -> bool:
     return raw not in ("0", "off", "false", "no")
 
 
-def _target_arch_measured(target: Any) -> bool:
-    """Whether ``target``'s own card (its ordinal, not the current device) is a measured arch. Never raises."""
+def rocm_image_hosted_int8_auto_enabled() -> bool:
+    raw = (os.environ.get(ROCM_IMAGE_HOSTED_INT8_AUTO_ENV) or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
+def rocm_qwen21_discrete_hosted_int8_enabled() -> bool:
+    raw = (os.environ.get(ROCM_QWEN21_DISCRETE_HOSTED_INT8_ENV) or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
+def rocm_hosted_int8_archs_for(family_name: Optional[str] = None) -> frozenset[str]:
+    name = str(family_name or "").strip().lower()
+    if name == _QWEN21_FAMILY_NAME and not rocm_qwen21_discrete_hosted_int8_enabled():
+        return ROCM_IMAGE_HOSTED_INT8_ARCHS
+    return ROCM_IMAGE_HOSTED_INT8_ARCHS | ROCM_HOSTED_INT8_EXTRA_ARCHS.get(name, frozenset())
+
+
+def rocm_hosted_int8_card_measured(
+    torch: Any,
+    arch: str,
+    ordinal: Optional[int],
+    family_name: Optional[str],
+    *,
+    picked: bool = False,
+) -> bool:
+    if arch in rocm_hosted_int8_archs_for(family_name):
+        return True
+    name = str(family_name or "").strip().lower()
+    if picked and arch in ROCM_HOSTED_INT8_PICKED_ARCHS.get(name, frozenset()):
+        return True
+    if arch not in ROCM_HOSTED_INT8_SMALL_CARD_ARCHS.get(name, frozenset()):
+        return False
+    index = torch.cuda.current_device() if ordinal is None else ordinal
+    total = int(torch.cuda.get_device_properties(index).total_memory)
+    return 0 < total < ROCM_HOSTED_INT8_SMALL_CARD_GIB * 2**30
+
+
+def _target_arch_measured(target: Any, family_name: Optional[str] = None) -> bool:
+    """Uses the target's ordinal; counts user-picked int8 archs, so AUTO must ask rdna_auto_w8a8_reason first."""
     try:
         import torch
 
         from .rocm_bf16 import _device_gfx_arch
-        return (
-            _device_gfx_arch(torch, getattr(target, "ordinal", None))
-            in ROCM_IMAGE_HOSTED_INT8_ARCHS
+
+        ordinal = getattr(target, "ordinal", None)
+        return rocm_hosted_int8_card_measured(
+            torch, _device_gfx_arch(torch, ordinal), ordinal, family_name, picked = True
         )
-    except Exception:  # noqa: BLE001 - an unreadable arch keeps the dense shards
+    except Exception:  # noqa: BLE001 - an unreadable card keeps the dense shards
         return False
 
 
@@ -73,13 +117,11 @@ def rocm_image_hosted_int8_family_ok(fam: Any) -> bool:
 
 
 def _is_convrot_safetensors(name: Any) -> bool:
-    # The torchao-layout ConvRot build only: not a plain / pickled int8 file, nor its alternate-layout twin.
+    # Torchao-layout ConvRot only, not its alternate-layout twin.
     return str(name or "").lower().endswith("-convrot.safetensors")
 
 
 def rocm_convrot_source(source: Any) -> Any:
-    """``source`` narrowed to its int8 ConvRot safetensors names, or None; shared by planner and
-    loader so a plain-only mirror cannot split them. Never raises."""
     try:
         if getattr(source, "kind", None) != "repo":
             return None
@@ -101,10 +143,7 @@ def rocm_convrot_source(source: Any) -> Any:
 
 
 def rocm_native_read_scope(target: Any, scheme: Optional[str]) -> Any:
-    """``native_convrot_read`` for an int8 seed on a ROCm card (no torchao dense path: the hosted file is read by the
-    native reader), inactive for every other target or scheme. Never raises."""
     from .diffusion_prequant import native_convrot_read
-
     try:
         from .diffusion_transformer_quant import (
             TQ_INT8,
@@ -131,8 +170,6 @@ def _compile_answer_known(target: Any) -> bool:
 
 
 def rocm_image_hosted_int8_reason(fam: Any, requested: Optional[str], target: Any) -> Optional[str]:
-    """Reason an explicit int8 request on this ROCm RDNA card reads the hosted ConvRot DiT as native
-    W8A8, else None; callers still need a resident compiling-tier pipeline. Never raises."""
     try:
         if fam is None or not rocm_image_hosted_int8_enabled():
             return None
@@ -151,8 +188,7 @@ def rocm_image_hosted_int8_reason(fam: Any, requested: Optional[str], target: An
         name = getattr(fam, "name", None)
         if not rocm_image_hosted_int8_family_ok(fam):
             return None
-        # An unprobed card tries the eager tier first: asking the compiled one would run the compile probe on an
-        # eager load (speed_mode eager). Linux never takes the eager tier, so it still asks the compiled one.
+        # On an unprobed card ask the eager tier first: the compiled one would run the compile probe.
         known = _compile_answer_known(target)
         compiled = known and rdna_explicit_int8_reason(target, name) is not None
         eager = None if compiled else rdna_eager_w8a8_reason(target, name)
@@ -160,7 +196,7 @@ def rocm_image_hosted_int8_reason(fam: Any, requested: Optional[str], target: An
             compiled = rdna_explicit_int8_reason(target, name) is not None
         if not compiled and eager is None:
             return None
-        if not _target_arch_measured(target):
+        if not _target_arch_measured(target, name):
             return None
         if not compiled:
             return eager
@@ -187,10 +223,7 @@ def load_rocm_hosted_transformer(
     config_source: Optional[str] = None,
     tag: str = "diffusion.rocm_hosted_int8",
 ) -> Any:
-    """The native W8A8 denoiser read from ``source``'s hosted int8 ConvRot file, or None (the caller restores the
-    dense shards). ``compute_dtype``: see ``load_native_from_hosted`` (float16 on an fp16-only CUDA card).
-    ``config_source``: where the transformer config is read (default ``base_repo``). Raises only an allocation
-    failure."""
+    """None: the caller restores the dense shards. Raises only an allocation failure."""
     try:
         from .diffusion_families import pinned_revision_kwargs
         from .diffusion_native_cache import native_spec
@@ -259,6 +292,7 @@ def load_rocm_hosted_transformer(
             pass
         return module
     except Exception as exc:  # noqa: BLE001 - a hosted problem keeps the dense build
+        raise_if_load_stopped()
         from .diffusion_native_hosted import raise_if_allocation_failure
 
         raise_if_allocation_failure(exc)

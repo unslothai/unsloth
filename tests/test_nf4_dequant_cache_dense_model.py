@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The NF4 dequant cache's Trainer scope must cost a model without NF4 weights nothing: no forward pre-hook,
-so no host read of the attention mask on every forward. NF4 models keep the hook. CPU only."""
+"""The NF4 dequant cache must add no forward pre-hook to a model without NF4 weights."""
 
 from types import SimpleNamespace
 
@@ -94,5 +93,5 @@ def test_nf4_model_keeps_the_pre_hook(callback, where):
         model.proj.__dict__["quant_state"] = quant_state  # FSDP2: the gathered Parameter dropped it
     callback.on_train_begin(None, None, SimpleNamespace(), model = model)
     assert len(dc._HOOKS) == 1 and dc._ACTIVE == 1
-    assert _forward_host_reads(model) == 1  # the padded-mask check
+    assert _forward_host_reads(model) == 1
     assert dc._PRE_RAN[0] == 1

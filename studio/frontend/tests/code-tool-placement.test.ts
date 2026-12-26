@@ -1,20 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Where the Tools pill runs code.
-//
-// Before Unsloth's tool loop reached the general external providers, only
-// openai_codex carried studio_tools, so `codeToolsEnabled` on an OpenAI,
-// Anthropic or Gemini connection fell through to the hosted branch and sent
-// `code_execution` -- the model's code ran in the PROVIDER's sandbox. Now that
-// those providers take the Unsloth branch, the same stored pill would send
-// ["python", "terminal"] and run the model's code on the USER's machine. The
-// toggle is persisted (unsloth_chat_code_tools_enabled), so nobody re-consents:
-// the trust boundary moves during an update, with nothing in the composer or
-// the stream saying so.
-//
-// The rule this file pins: a connection that has its own sandbox keeps it.
-// Unsloth's local python/terminal are for connections that have none.
+// A connection with its own sandbox keeps it; code must not silently move to the user's machine.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -83,7 +70,6 @@ test("a provider with no sandbox uses Unsloth's own tools", () => {
 });
 
 test("edit_file is local-only, never a stand-in for a hosted sandbox", () => {
-  // edit_file must not creep into the hosted branch just because the Tools pill turns it on.
   for (const hosted of [true, false]) {
     const names = selectCodeToolNames({
       codeToolsEnabled: true,
@@ -153,10 +139,6 @@ test("response details record Code from the placement, local or hosted", () => {
     /\(supportsStudioToolsForThisTurn &&\s*studioLocalCodeTools\.length > 0\)/,
   );
 });
-
-// ── Whether the pill is offered at all ─────────────────────────────
-
-// The Unsloth-tools flag offered it even where nothing runs, sending enable_tools: false.
 
 test("a model with its provider's sandbox can run code", () => {
   assert.equal(
@@ -228,6 +210,8 @@ test("the tool-calls-paused notice counts only tools Unsloth runs, not the provi
   const off = {
     toolsEnabled: false,
     codeToolsEnabled: false,
+    mcpEnabledForChat: false,
+    enabledMcpServers: 0,
     deepResearchEnabled: false,
     external: true,
     supportsStudioTools: true,
@@ -251,6 +235,11 @@ test("the tool-calls-paused notice counts only tools Unsloth runs, not the provi
     false,
   );
   assert.equal(selectedToolsRunInStudio(off), false);
+  assert.equal(selectedToolsRunInStudio({ ...off, mcpEnabledForChat: true }), false);
+  const mcpOnly = { ...off, mcpEnabledForChat: true, enabledMcpServers: 1 };
+  assert.equal(selectedToolsRunInStudio(mcpOnly), true);
+  assert.equal(selectedToolsRunInStudio({ ...mcpOnly, external: false, supportsStudioTools: false }), true);
+  assert.equal(selectedToolsRunInStudio({ ...mcpOnly, supportsStudioTools: false }), false);
 });
 
 test("both the single and the compare composer show the tool-calls-paused notice", () => {
@@ -261,6 +250,11 @@ test("both the single and the compare composer show the tool-calls-paused notice
   );
   assert.match(
     readSrc("features/chat/tool-calls-paused-notice.tsx"),
-    /checkpoints\.some\(\(checkpoint\) =>\s+selectedToolsRunInStudio\(\{ \.\.\.s, params: \{ \.\.\.s\.params, checkpoint \} \}\)/,
+    /checkpoints\.some\(\(checkpoint\) =>\s+selectedToolsRunInStudio\(\{ \.\.\.s, enabledMcpServers, params: \{ \.\.\.s\.params, checkpoint \} \}\)/,
+  );
+  assert.match(readSrc("features/chat/tool-calls-paused-notice.tsx"), /useEnabledMcpServersStore\(\(s\) => s\.count\)/);
+  assert.match(
+    readSrc("features/chat/mcp-composer-button.tsx"),
+    /if \(serversLoaded\) \{\s*useEnabledMcpServersStore\.setState\(\{\s*count: enabledCount,/,
   );
 });

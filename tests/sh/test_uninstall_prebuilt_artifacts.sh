@@ -1,8 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# uninstall.sh must remove the prebuilt siblings and their .install.lock files, since one stray
-# lock makes the final `rmdir ~/.unsloth` fail. Runs the real uninstaller on a fixture HOME.
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -10,7 +8,7 @@ UNINSTALL_SH="$SCRIPT_DIR/../../scripts/uninstall.sh"
 PASS=0
 FAIL=0
 
-# Skip on WSL: the real uninstaller reaches host state outside the fixture HOME there.
+# The real uninstaller reaches host state outside the fixture on WSL.
 if grep -qi microsoft /proc/version 2>/dev/null; then
     echo "  SKIP: WSL -- the uninstall body reaches Windows-side state outside the fixture"
     exit 0
@@ -20,7 +18,7 @@ _TMP_ROOT=$(mktemp -d)
 trap 'rm -rf "$_TMP_ROOT"' EXIT
 
 unset UNSLOTH_STUDIO_HOME STUDIO_HOME UNSLOTH_UNINSTALL_ROCM
-# audio.cpp's link farm sits beside the HF hub cache these name; the default is under HOME.
+# audio.cpp's link farm sits beside the HF hub cache these name.
 unset HF_HUB_CACHE HUGGINGFACE_HUB_CACHE HF_HOME XDG_CACHE_HOME
 TMPDIR="$_TMP_ROOT/tmp"
 export TMPDIR
@@ -45,7 +43,7 @@ assert_kept() {
     fi
 }
 
-# Explicit mktemp template: BSD mktemp without one implies -t and lands outside _TMP_ROOT.
+# BSD mktemp without a template implies -t and lands outside _TMP_ROOT.
 make_home() {
     FIXTURE_HOME=$(mktemp -d "$_TMP_ROOT/home.XXXXXX")
     mkdir -p "$FIXTURE_HOME/.unsloth/studio/unsloth_studio/bin" \
@@ -59,6 +57,7 @@ make_home() {
              "$TMPDIR/unsloth-audiocpp-home-not-this-user" \
              "$FIXTURE_HOME/.unsloth/.cache" \
              "$FIXTURE_HOME/.unsloth/.staging" \
+             "$FIXTURE_HOME/.unsloth/.backend-cache/llama.cpp.cpu/build/bin" \
              "$FIXTURE_HOME/.local/share/unsloth" \
              "$FIXTURE_HOME/.local/bin"
     : > "$FIXTURE_HOME/.unsloth/studio/unsloth_studio/bin/unsloth"
@@ -75,7 +74,7 @@ make_home() {
     : > "$FIXTURE_HOME/.unsloth/.whisper.cpp.install.lock"
     : > "$FIXTURE_HOME/.unsloth/.audio.cpp.install.lock"
     : > "$FIXTURE_HOME/.unsloth/.audio.cpp.install.lock.stale.4242"
-    # Abandoned locks are renamed, not deleted, so they accumulate across interrupted runs.
+    # Abandoned locks are renamed, not deleted, so they accumulate.
     : > "$FIXTURE_HOME/.unsloth/.node.install.lock.stale.12345"
     : > "$FIXTURE_HOME/.unsloth/.llama.cpp.install.lock.stale.6789"
     ln -s "$FIXTURE_HOME/.unsloth/studio/unsloth_studio/bin/unsloth" \
@@ -95,6 +94,7 @@ assert_gone "whisper.cpp prebuilt"      "$FIXTURE_HOME/.unsloth/whisper.cpp"
 assert_gone "audio.cpp prebuilt"        "$FIXTURE_HOME/.unsloth/audio.cpp"
 assert_gone "prebuilt cache"           "$FIXTURE_HOME/.unsloth/.cache"
 assert_gone "staging dir"               "$FIXTURE_HOME/.unsloth/.staging"
+assert_gone "parked llama.cpp builds"   "$FIXTURE_HOME/.unsloth/.backend-cache"
 assert_gone "llama.cpp install lock"    "$FIXTURE_HOME/.unsloth/.llama.cpp.install.lock"
 assert_gone "node install lock"         "$FIXTURE_HOME/.unsloth/.node.install.lock"
 assert_gone "whisper.cpp install lock"  "$FIXTURE_HOME/.unsloth/.whisper.cpp.install.lock"
@@ -111,8 +111,7 @@ assert_gone "CLI shim"                  "$FIXTURE_HOME/.local/bin/unsloth"
 
 echo "=== user content under ~/.unsloth is never removed ==="
 
-# rmdir refuses a non-empty directory, which is what protects user files. The
-# uninstaller must still clear its own artifacts around them.
+# rmdir refusing non-empty directories is what protects user files.
 make_home
 mkdir -p "$FIXTURE_HOME/.unsloth/my-own-models"
 : > "$FIXTURE_HOME/.unsloth/my-own-models/keep-me.gguf"

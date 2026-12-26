@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Mixed-generation multi-GPU hosts: the attention backend follows the device Q lives on, not
-device 0, and homogeneous hosts never consult the per-device table."""
+"""Attention backend follows Q's device, not device 0."""
 
 from types import SimpleNamespace
 

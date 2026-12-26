@@ -1,0 +1,61 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0 */
+
+/* Keeps shadows unclipped. */
+.library-pick-scroll {
+	margin-left: calc(-6px * var(--ui-space-scale, 1));
+	margin-right: calc(-24px * var(--ui-space-scale, 1));
+}
+/* !important beats the Windows scrollbar-width rule. */
+.library-pick-list {
+	padding-left: calc(6px * var(--ui-space-scale, 1));
+	padding-top: calc(4px * var(--ui-space-scale, 1));
+	padding-right: calc(24px * var(--ui-space-scale, 1));
+	padding-bottom: calc(4px * var(--ui-space-scale, 1));
+	scrollbar-width: none !important;
+}
+.library-pick-list::-webkit-scrollbar {
+	display: none;
+}
+
+.library-pick [data-slot="input-group"] svg {
+	width: calc(18px * var(--ui-space-scale, 1));
+	height: calc(18px * var(--ui-space-scale, 1));
+	opacity: 0.6;
+}
+
+.library-pick-fade {
+	position: absolute;
+	left: 0;
+	right: calc(24px * var(--ui-space-scale, 1));
+	height: calc(28px * var(--ui-space-scale, 1));
+	pointer-events: none;
+	opacity: 0;
+	transition: opacity 160ms ease-out;
+}
+.library-pick-fade[data-edge="top"] {
+	top: 0;
+	background: linear-gradient(to bottom, var(--background), transparent);
+}
+.library-pick-fade[data-edge="bottom"] {
+	bottom: 0;
+	background: linear-gradient(to top, var(--background), transparent);
+}
+.library-pick-list[data-fade-top] ~ .library-pick-fade[data-edge="top"],
+.library-pick-list[data-fade-bottom] ~ .library-pick-fade[data-edge="bottom"] {
+	opacity: 1;
+}
+
+.library-pick-thumb {
+	right: calc(4px * var(--ui-space-scale, 1));
+	width: calc(7px * var(--ui-space-scale, 1));
+	background: oklch(0.5 0 0 / 0.4);
+}
+.dark .library-pick-thumb {
+	background: oklch(0.72 0 0 / 0.4);
+}
+
+.library-pick-footer {
+	margin-top: calc(-14px * var(--ui-space-scale, 1));
+	padding-block: 0 calc(22px * var(--ui-space-scale, 1));
+}

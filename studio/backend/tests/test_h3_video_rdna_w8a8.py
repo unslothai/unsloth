@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 (video) int8 on ROCm RDNA (``video_minimax_h3_rdna``): the hosted INT8-ConvRot denoiser read with plain
-safetensors as native W8A8 Linears, the explicit-int8 preflight on a measured RDNA card (was an HTTP 409), the kill
-switches, Auto's int8 pick on a measured RDNA card (opt-out UNSLOTH_H3_VIDEO_RDNA_AUTO=0), and NVIDIA / other
-families untouched. CPU only: the card, the ROCm build and the RDNA kernel probe are
-faked, the denoiser is the tiny random H3 video one and the hosted file is written here in the hosted layout (curve
-AdaLN, ConvRot codes, bf16 [out, 1] row scales, no zero points, float32 embedders / heads)."""
-
 from __future__ import annotations
 
 import ast
@@ -44,12 +37,13 @@ KILL_ENVS = (
     "UNSLOTH_ROCM_IMAGE_HOSTED_INT8",
     "UNSLOTH_DIFFUSION_INT8_CONVROT",
 )
+GFX1201_ENV = "UNSLOTH_H3_VIDEO_RDNA_GFX1201"
 H3 = SimpleNamespace(name = "minimax-h3", modular_workflow = "fl2va", label = "MiniMax-H3")
 
 
 @pytest.fixture(autouse = True)
 def _env(monkeypatch):
-    for env in KILL_ENVS:
+    for env in KILL_ENVS + (GFX1201_ENV, R.H3_VIDEO_RDNA_AUTO_ENV):
         monkeypatch.delenv(env, raising = False)
 
 
@@ -65,7 +59,6 @@ def _fake_rocm(
     probe = True,
     calls = None,
 ):
-    """A ROCm build with one card of ``arch`` whose RDNA kernel probe answers ``probe``."""
     import core._torchao_stub as stub
 
     monkeypatch.setattr(torch.version, "hip", "7.2.0", raising = False)
@@ -95,9 +88,6 @@ def _fake_nvidia(monkeypatch, cap = (8, 9)):
     monkeypatch.setattr(rdna, "prepare", lambda device = None: pytest.fail("RDNA probe on NVIDIA"))
 
 
-# -- the route's reason and kill switches --
-
-
 def test_the_reason_on_a_measured_rdna_card(monkeypatch):
     calls: list = []
     _fake_rocm(monkeypatch, calls = calls)
@@ -121,7 +111,7 @@ def test_only_an_explicit_int8_takes_the_route(monkeypatch, requested):
     assert V._h3_video_rdna_int8_reason(H3, _target(), requested) is None
 
 
-@pytest.mark.parametrize("arch", ["gfx1100", "gfx1201", "gfx942"])
+@pytest.mark.parametrize("arch", ["gfx1100", "gfx1200", "gfx942"])
 def test_unmeasured_archs_keep_the_old_answer(monkeypatch, arch):
     _fake_rocm(monkeypatch, arch = arch)
     assert R.rdna_h3_video_w8a8_reason(H3, _target(), "int8") is None
@@ -154,9 +144,6 @@ def test_a_raising_probe_reads_as_no_reason(monkeypatch):
     assert R.rdna_h3_video_w8a8_reason(H3, _target(), "int8") is None
 
 
-# -- preflight: an explicit int8 H3 video load on ROCm --
-
-
 def _preflight(target, quant = "int8"):
     return V._assert_video_precision_for_target(
         H3, target, model_kind = "pipeline", transformer_quant = quant, text_encoder_quant = None
@@ -184,7 +171,6 @@ def test_preflight_on_an_unmeasured_rocm_card_still_refuses(monkeypatch):
 
 
 def test_preflight_on_nvidia_is_unchanged(monkeypatch):
-    """The CUDA answer comes from the torchao rule, before and after: the RDNA route is never asked."""
     _fake_nvidia(monkeypatch)
     asked: list = []
     monkeypatch.setattr(
@@ -197,9 +183,6 @@ def test_preflight_on_nvidia_is_unchanged(monkeypatch):
     with pytest.raises(RuntimeError):
         _preflight(_target())
     assert asked == []
-
-
-# -- the loader takes the route only for an explicit int8 on the RDNA card --
 
 
 def _h3_load_tree():
@@ -222,7 +205,7 @@ def test_the_h3_loader_reads_the_hosted_file_natively_only_under_the_reason():
         and any(isinstance(t, ast.Name) and t.id == "rdna_reason" for t in n.targets)
     )
     text = ast.unparse(reason.value)
-    # an explicit pick, or Auto's RDNA pick (below), and the load-time ask runs the kernel probe
+    # The load-time ask runs the kernel probe.
     assert "auto_fallback_scheme is None" in text
     assert "_h3_video_rdna_int8_reason(fam, umem_target, scheme, probe=True)" in text
     branch = next(
@@ -232,14 +215,10 @@ def test_the_h3_loader_reads_the_hosted_file_natively_only_under_the_reason():
     )
     body = ast.unparse(branch)
     assert "load_h3_video_rdna_transformer(" in ast.unparse(branch.body)
-    # the torchao build stays the other branch, unchanged
     assert "load_prequantized_transformer(" in ast.unparse(branch.orelse)
     assert "subfolder=denoiser_component" in body
-    # built on the host like the torchao seed: H3's placement (resident, pinned or streamed) moves it once
+    # Built on the host: H3's placement moves it once.
     assert "device='cpu'" in ast.unparse(branch.body)
-
-
-# -- the hosted file read as native W8A8 Linears --
 
 
 def _hadamard(group):
@@ -266,8 +245,7 @@ def _write_hosted(
     zero = None,
     seed = 0,
 ):
-    """The tiny H3 video denoiser as the hosted INT8-ConvRot file: codes in the rotated basis, bf16 [out, 1] scales,
-    curve AdaLN, float32 embedders / heads / audio projections, bf16 elsewhere, Studio's unsloth_metadata."""
+    """Writes the tiny H3 video denoiser in the hosted INT8-ConvRot layout."""
     import _minimax_h3_image_tiny as itiny
     import _minimax_h3_video_tiny as tiny
     from safetensors.torch import save_file
@@ -383,7 +361,7 @@ def test_the_hosted_file_reads_as_native_w8a8_linears(monkeypatch, release, tmp_
     model, resolved = _read(monkeypatch, release, path)
     assert model is not None
     assert model._unsloth_runtime_quant == "int8" and model._unsloth_prequant_path == str(path)
-    # only the ConvRot safetensors build is fetched, inside the native-read scope (the Windows torchao stub)
+    # Fetched inside the native-read scope (the Windows torchao stub).
     ((src, scoped),) = resolved
     assert src.filename == "MiniMax-H3-INT8-ConvRot.safetensors" and src.fallback_filenames == ()
     assert scoped is True
@@ -396,12 +374,12 @@ def test_the_hosted_file_reads_as_native_w8a8_linears(monkeypatch, release, tmp_
     assert rotated
     for fqn, (codes, scale, _bias) in ref.items():
         m = modules[fqn]
-        # every quantised Linear, the conditioning path included, as the torchao build runs it
+        # Includes the conditioning path, as in the torchao build.
         assert type(m).__name__ == "NativeWeightOnlyLinear"
         assert m.act_int8 and m.rot_group == (GROUP if fqn in rotated else 0)
-        assert torch.equal(m.weight_q, codes)  # the stored codes, nothing quantised at load
+        assert torch.equal(m.weight_q, codes)
         assert torch.equal(m.weight_scale.view(torch.float32), scale)
-    # what the file keeps dense keeps its stored precision; the curve AdaLN is installed
+    # Dense tensors keep their stored precision.
     assert model.proj_in.weight.dtype == torch.float32
     assert model.audio_proj_in.weight.dtype == torch.float32
     assert model.transformer_blocks[0].adaln_proj.linear.weight.dtype == torch.float32
@@ -458,12 +436,20 @@ def test_a_lora_side_branch_attaches_to_the_native_linears(monkeypatch, release,
         },
         str(lora),
     )
+    # Each read of a native layer's weight rebuilds all of it, so LoRA attach must not read.
+    reads, rebuild = [], type(attn.to_q).dequantized_weight
+    monkeypatch.setattr(
+        type(attn.to_q),
+        "dequantized_weight",
+        lambda self, dtype: reads.append(1) or rebuild(self, dtype),
+    )
     assert video_lora.attach_side_branch_(model, [(str(lora), 0.5)], family = "minimax-h3") == 3
+    assert not reads
+    assert attn.to_q.lora_A[video_lora.SIDE_BRANCH_ADAPTER].weight.dtype == torch.bfloat16
     out = attn.to_q.out_features
     for i, n in enumerate(("to_q", "to_k", "to_v")):
         layer = getattr(attn, n)
         assert type(layer.get_base_layer()).__name__ == "NativeWeightOnlyLinear"
-        # the stored codes are never rewritten
         assert torch.equal(
             layer.get_base_layer().weight_q, ref[f"transformer_blocks.0.attn.{n}"][0]
         )
@@ -527,9 +513,6 @@ def test_the_reference_partition_reads_its_own_config(monkeypatch, release, tmp_
     assert asked == [(str(release), "transformer_ref")]
 
 
-# -- the download plan: under the torchao stub the route still stages the hosted file, not the 66 GB dense shards --
-
-
 def _verified(monkeypatch, *, restricted):
     calls: list = []
     backend = V.VideoBackend.__new__(V.VideoBackend)
@@ -562,7 +545,7 @@ def test_the_plan_stages_the_convrot_file_without_torchao_on_the_route(monkeypat
     _fake_rocm(monkeypatch, calls = (probes := []))
     ok, calls = _verified(monkeypatch, restricted = False)
     assert ok is True
-    # only the ConvRot safetensors name counts, as for the other torchao-free native reads
+    # Only the ConvRot safetensors name counts.
     (readable,) = calls
     assert readable("MiniMax-H3-INT8-ConvRot.safetensors") and not readable(
         "MiniMax-H3-INT8-ConvRot.pt"
@@ -600,7 +583,7 @@ def _sources(monkeypatch):
 
 
 def test_the_planned_and_fetched_source_drops_the_pickle_twin_on_the_route(monkeypatch):
-    # a verified cached .pt twin would otherwise be fetched, then the RDNA read downloads the safetensors unplanned
+    # A cached .pt twin would be fetched, then RDNA downloads the safetensors unplanned.
     _fake_rocm(monkeypatch)
     (src,) = _sources(monkeypatch)
     assert list(prequant.candidate_filenames_of(src)) == ["MiniMax-H3-INT8-ConvRot.safetensors"]
@@ -610,9 +593,6 @@ def test_off_the_route_the_planned_source_keeps_its_pickle_twin(monkeypatch):
     _fake_nvidia(monkeypatch)
     (src,) = _sources(monkeypatch)
     assert "MiniMax-H3-INT8-ConvRot.pt" in prequant.candidate_filenames_of(src)
-
-
-# -- Auto (an unset precision) on a measured RDNA card takes the route; everywhere else Auto's rules are unchanged --
 
 
 def _auto(monkeypatch, *, torchao_ok):
@@ -647,7 +627,6 @@ def test_auto_takes_int8_on_a_measured_rdna_card_without_torchao(monkeypatch):
 def test_the_auto_opt_out_and_kill_switches_keep_autos_old_answer(monkeypatch, env):
     _fake_rocm(monkeypatch)
     monkeypatch.setenv(env, "0")
-    # the old rules: no torchao reader, no hosted int8 for Auto
     assert _auto(monkeypatch, torchao_ok = False) is None
     assert R.rdna_h3_video_auto_reason(H3, _target()) is None
 
@@ -674,3 +653,43 @@ def test_the_h3_loader_reads_natively_for_autos_rdna_pick():
     )
     text = ast.unparse(reason.value)
     assert "_h3_video_rdna_auto_reason(fam, umem_target, dtype) is not None" in text
+
+
+def test_gfx1201_reads_the_hosted_denoiser_on_the_rdna_kernels(monkeypatch):
+    calls: list = []
+    _fake_rocm(monkeypatch, arch = "gfx1201", calls = calls)
+    assert R.rdna_h3_video_w8a8_reason(H3, _target(1), "int8") == R.RDNA_H3_VIDEO_W8A8_REASON
+    assert [str(c) for c in calls] == ["cuda:1"]  # The parity probe still gates the load.
+    assert (
+        V._h3_video_rdna_auto_reason(H3, _target(), torch.bfloat16) == R.RDNA_H3_VIDEO_AUTO_REASON
+    )
+    assert (
+        V._h3_video_rdna_int8_reason(H3, _target(), "int8", probe = True)
+        == R.RDNA_H3_VIDEO_W8A8_REASON
+    )
+    # Windows: no torchao reader
+    assert _auto(monkeypatch, torchao_ok = False) == "int8"
+    _preflight(_target())
+
+
+def test_the_gfx1201_kill_switch_restores_the_old_answers(monkeypatch):
+    calls: list = []
+    _fake_rocm(monkeypatch, arch = "gfx1201", calls = calls)
+    monkeypatch.setenv(GFX1201_ENV, "0")
+    assert R.rdna_h3_video_w8a8_reason(H3, _target(), "int8") is None
+    assert V._h3_video_rdna_auto_reason(H3, _target(), torch.bfloat16) is None
+    assert _auto(monkeypatch, torchao_ok = False) is None
+    assert _auto(monkeypatch, torchao_ok = True) == "int8"
+    with pytest.raises(RuntimeError, match = "NVIDIA tensor-core paths"):
+        _preflight(_target())
+    assert calls == []
+    # gfx1151 does not read the switch
+    _fake_rocm(monkeypatch, arch = "gfx1151")
+    assert R.rdna_h3_video_w8a8_reason(H3, _target(), "int8") == R.RDNA_H3_VIDEO_W8A8_REASON
+
+
+def test_gfx1201_still_needs_the_parity_probe_and_bf16(monkeypatch):
+    _fake_rocm(monkeypatch, arch = "gfx1201", probe = False)
+    assert R.rdna_h3_video_w8a8_reason(H3, _target(), "int8") is None
+    _fake_rocm(monkeypatch, arch = "gfx1201")
+    assert R.rdna_h3_video_w8a8_reason(H3, _target(dtype = torch.float16), "int8") is None

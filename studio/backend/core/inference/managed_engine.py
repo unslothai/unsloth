@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""HTTP server lifecycle for optional inference engines."""
-
 from __future__ import annotations
 
+import functools
 import json
 import hashlib
 import os
@@ -24,6 +23,7 @@ import httpx
 
 from utils.debug_log_sources import MANAGED_ENGINE_LOG_FAMILIES
 from utils.hardware.hardware import resolve_requested_gpu_ids
+from utils.rocm_blas_env import strip_torch_blas_env
 
 from .engine_install import (
     ENGINE_NAMES,
@@ -37,8 +37,13 @@ from .engine_install import (
     stale,
     support_reason,
 )
-from .engine_specs import SERVER_ENGINES, Launch, model_format
-from .chat_template_helpers import INLINE_THOUGHT_PAIRS, compile_runtime_chat_template
+from .engine_specs import SERVER_ENGINES, STACK_ENGINES, Launch, model_format
+from .chat_template_helpers import (
+    INLINE_THOUGHT_PAIRS,
+    THOUGHT_PROBE_TOOL,
+    compile_runtime_chat_template,
+    drops_thinking_after_tool_result,
+)
 from .managed_engine_log import ManagedEngineLog
 from .engine_adapters import (
     ADAPTERS,
@@ -79,8 +84,7 @@ _CA_BUNDLE_VARIABLES = ("SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "
 
 
 def _point_tls_at_studio_ca_bundle(child_env: dict[str, str]) -> None:
-    """Engines verify TLS with Studio's current certifi unless the user chose a bundle: their
-    hash-pinned venvs keep an old certifi (2026.7.22 still trusts the revoked emSign roots)."""
+    """The engines' hash-pinned venvs keep an old certifi that still trusts revoked roots."""
     if any(child_env.get(name) for name in _CA_BUNDLE_VARIABLES):
         return
     try:
@@ -122,6 +126,63 @@ def _mig_cards() -> set[int] | None:
         return None
 
 
+def _windows_amd_adapter_names() -> list[str] | None:
+    if sys.platform != "win32":
+        return None
+    script = (
+        "$ErrorActionPreference='Stop';"
+        "(Get-CimInstance Win32_VideoController"
+        " | Where-Object { $_.PNPDeviceID -match 'VEN_1002&DEV_' }"
+        ' | Select-Object -ExpandProperty Name) -join "`n"'
+    )
+    try:
+        done = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output = True,
+            text = True,
+            encoding = "utf-8",
+            errors = "replace",
+            timeout = 10,
+            **windows_hidden_subprocess_kwargs(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    return [line.strip() for line in done.stdout.splitlines() if line.strip()]
+
+
+def _windows_rows_matching_hip() -> dict[int, bool] | None:
+    """{GPU id: is discrete} where Windows and HIP name the same card; None unless only some do."""
+    names = _windows_amd_adapter_names()
+    if not names or len(names) < 2:
+        return None
+    from utils.hardware import hardware
+
+    def key(name):
+        return hardware._normalize_adapter_name(str(name or ""))
+
+    try:
+        devices = hardware.get_backend_visible_gpu_info().get("devices") or []
+        usable = {
+            int(device["index"])
+            for device in devices
+            if not 0 <= int(device["index"]) < len(names)
+            or key(names[int(device["index"])]) == key(device.get("name"))
+        }
+    except Exception:
+        return None
+    discrete = {
+        int(d["index"])
+        for d in devices
+        if not d.get("unified_memory") and not d.get("shared_memory")
+    }
+    # Only integrated ids left (or none): steering there turns a discrete default into a failing load.
+    if not usable & discrete or len(usable) == len(devices):
+        return None
+    return {gpu_id: gpu_id in discrete for gpu_id in usable}
+
+
 def _card_numbers(name: str, platform: str, gpu_ids: list[int]) -> list[int]:
     """Studio's GPU ids as the card numbers an engine that masks itself puts in its own mask."""
     from utils.hardware import hardware
@@ -161,10 +222,31 @@ def validate_load(engine: str, request) -> list[int]:
         reason = support_reason(engine)
         if reason:
             raise ValueError(reason)
-    # The engine's CUDA_VISIBLE_DEVICES replaces Studio's, so an omitted selection is the first GPU Studio sees.
-    gpu_ids = resolve_requested_gpu_ids(gpu_ids) if gpu_ids else resolve_requested_gpu_ids(None)[:1]
+    if gpu_ids:
+        gpu_ids = resolve_requested_gpu_ids(gpu_ids)
+    else:
+        gpu_ids = resolve_requested_gpu_ids(None)
+        if (
+            engine not in STACK_ENGINES
+            or getattr(request, "engine_parallelism", "tensor") == "tensor"
+        ):
+            gpu_ids = gpu_ids[:1]
     if not gpu_ids:
         raise ValueError("Unsloth has no GPU it can assign to this engine.")
+    server = SERVER_ENGINES.get(engine)
+    if server is not None and server.sets_device_mask and profile(engine)["platform"] == "rocm":
+        # Before the support checks below, so they read the card the engine will run on.
+        usable = _windows_rows_matching_hip()
+        if usable and not request.gpu_ids:
+            picks = [i for i in resolve_requested_gpu_ids(None) if i in usable]
+            gpu_ids = sorted(picks, key = lambda i: not usable[i])[:1] or gpu_ids
+        elif usable and not usable.keys() >= set(gpu_ids):
+            refused = next(gpu_id for gpu_id in gpu_ids if gpu_id not in usable)
+            raise ValueError(
+                f"{server.name} cannot run on GPU {refused} on this PC: Windows lists the AMD "
+                f"GPUs in a different order than ROCm, and {server.name} would start on "
+                f"another one. Select GPU {', '.join(str(i) for i in sorted(usable))}."
+            )
     from . import wsl_host
 
     if len(gpu_ids) > 1 and wsl_host.active() and profile(engine)["platform"] == "rocm":
@@ -174,8 +256,7 @@ def validate_load(engine: str, request) -> list[int]:
     if not wsl_host.active() and profile(engine)["platform"] == "rocm":
         from utils.hardware.hardware import _rocm_visibility_masks_are_stacked
 
-        # HIP renumbers devices after GPU_DEVICE_ORDINAL, and a HIP mask over a ROCr mask indexes
-        # what ROCr left: either way the engine's own mask could name another card.
+        # HIP renumbers devices under these masks, so the engine's own mask could name another card.
         if os.environ.get("GPU_DEVICE_ORDINAL", "").strip():
             mask = "GPU_DEVICE_ORDINAL set"
         elif _rocm_visibility_masks_are_stacked():
@@ -193,7 +274,6 @@ def validate_load(engine: str, request) -> list[int]:
         reason = support_reason(engine, checked)
         if reason:
             raise ValueError(f"GPU {gpu_id}: {reason}")
-    server = SERVER_ENGINES.get(engine)
     if server is not None and server.sets_device_mask:
         # Refused here, before the resident model is unloaded.
         _card_numbers(server.name, profile(engine)["platform"], gpu_ids)
@@ -230,7 +310,7 @@ def validate_load(engine: str, request) -> list[int]:
         return gpu_ids
     from .engine_adapters import _release_at_least
 
-    # Refused here, before the resident model is unloaded, not when the engine command is built.
+    # Refused here, before the resident model is unloaded.
     precision = getattr(request, "engine_precision", "auto")
     loadable = profile(engine)["precisions"]
     if precision not in loadable:
@@ -253,8 +333,6 @@ def validate_load(engine: str, request) -> list[int]:
 
 
 def _model_chat_template(config, hf_token = None):
-    """Read the same template files native tokenizers use, without loading weights."""
-
     def read(name):
         if config.is_local:
             path = Path(config.path) / name
@@ -295,6 +373,9 @@ def served_template_options(options, template, identifier) -> dict:
         options["reasoning_flags"] = detect_reasoning_flags(
             template, identifier, log_source = "managed engine"
         )
+        if not options.get("reasoning_parser"):
+            # Without a parser the engine refuses the field, so it must not be on by default.
+            options["reasoning_flags"]["preserve_thinking_default"] = False
     return options
 
 
@@ -312,6 +393,11 @@ def _hub_gguf_filename(config, hf_token) -> str:
     if len(matches) == 1:
         return matches[0]
     raise ValueError("That quantization is not in this GGUF repository.")
+
+
+def _quant_method(quant) -> str:
+    method = quant.get("quant_method") if isinstance(quant, dict) else None
+    return method.strip().lower() if isinstance(method, str) else ""
 
 
 def _validate_server_model(server, config, hf_token) -> dict:
@@ -333,8 +419,7 @@ def _validate_server_model(server, config, hf_token) -> dict:
             quant = metadata.get("quantization_config") or (
                 text_config.get("quantization_config") if isinstance(text_config, dict) else None
             )
-            method = quant.get("quant_method") if isinstance(quant, dict) else None
-            found = method if method in ("exl3", "gptq", "awq") else "safetensors"
+            found = _quant_method(quant) or "safetensors"
     if getattr(config, "is_gguf", False):
         found = "gguf"
     if found not in server.formats:
@@ -387,10 +472,18 @@ def validate_model(
     kv_cache_dtype = "auto",
     seed = None,
     gpu_memory_utilization = None,
+    mtp = "auto",
+    parallel_requests = None,
 ) -> dict:
     """Check plain metadata before releasing the previous resident model."""
     if engine in SERVER_ENGINES:
-        return _validate_server_model(SERVER_ENGINES[engine], config, hf_token)
+        options = _validate_server_model(SERVER_ENGINES[engine], config, hf_token)
+        if engine == "strata":
+            # Always sent: Strata keeps an earlier Off unless told auto.
+            options["mtp"] = mtp
+            if parallel_requests is not None:
+                options["parallel_requests"] = parallel_requests
+        return options
     if config.is_local:
         path = Path(config.path) / "config.json"
     else:
@@ -402,6 +495,10 @@ def validate_model(
         or metadata.get("text_config", {}).get("quantization_config")
         or {}
     )
+    if _quant_method(quant) == "exl3":
+        raise ValueError(
+            f"{ENGINE_NAMES[engine]} cannot load EXL3 checkpoints. Choose ExLlamaV3 for this model."
+        )
     if quant and precision != "auto":
         raise ValueError(
             "This checkpoint is already quantized. Choose Model default to use its stored precision."
@@ -435,7 +532,8 @@ def validate_model(
             "Select one GPU, use Replicas, or load an unquantized checkpoint with 4-bit precision."
         )
     template = _model_chat_template(config, hf_token)
-    reasoning_parser = reasoning_parser_for_template(template, engine)
+    identifier = getattr(config, "identifier", None) or str(config.path)
+    reasoning_parser = reasoning_parser_for_template(template, engine, identifier)
     options = {
         "tool_parser": tool_parser_for_template(template, engine),
         "precision": precision,
@@ -451,7 +549,7 @@ def validate_model(
         or (engine == "vllm" and precision == "int4" and parallelism != "pipeline")
         else "auto",
     }
-    # Unset options stay out of the dict, so a default load keeps today's argv and cache key.
+    # Unset options stay out of the dict, so a default load keeps its argv and cache key.
     if kv_cache_dtype != "auto":
         options["kv_cache_dtype"] = kv_cache_dtype
     if seed is not None:
@@ -470,9 +568,9 @@ def validate_model(
         options["reasoning_flags"] = detect_reasoning_flags(
             template,
             # The detector reads DeepSeek's `thinking` toggle off the id; a renamed local directory loses it.
-            f"deepseek {config.identifier}"
+            f"deepseek {identifier}"
             if reasoning_parser in ("deepseek_v3", "deepseek-v3")
-            else config.identifier,
+            else identifier,
             log_source = "managed engine",
         )
     if (precision == "fp8" or kv_cache_dtype == "fp8") and profile(engine)["platform"] == "cuda":
@@ -499,7 +597,7 @@ def validate_model(
             # Eager TorchAO FP8 on Ampere: Triton cannot compile its casts, SGLang online FP8 is invalid.
             options["disable_cuda_graph"] = any(cap < 8.9 for cap in caps)
         if kv_cache_dtype == "fp8" and any(cap < 8.0 for cap in caps):
-            # vLLM 0.30 refuses it at startup on Turing ("native FP8 requires SM89+"); Ampere runs it.
+            # vLLM 0.30 refuses an FP8 KV cache at startup on Turing; Ampere runs it.
             raise ValueError(
                 "An FP8 KV cache needs an Ampere or newer NVIDIA GPU. "
                 "Choose Model default for KV cache on this GPU."
@@ -532,8 +630,7 @@ def validate_model(
 
 
 def _deep_gemm_unloadable(environment: str) -> bool:
-    """vLLM bundles DeepGEMM's _C for one CPython only; a mismatch still reads as present, so
-    Hopper/Blackwell warmup crashes even bf16 models (vllm-project/vllm#41849)."""
+    """vLLM's DeepGEMM _C fits one CPython only; a mismatch crashes Hopper/Blackwell warmup (vllm-project/vllm#41849)."""
     for site in Path(environment).glob("lib/python3.*/site-packages"):
         if (site / "deep_gemm").is_dir():
             return False
@@ -554,8 +651,7 @@ _DEVICE_MEMORY = (
 
 
 def _memory_line(output: str) -> list:
-    """The probe's JSON out of everything the engine's imports print: wsl.exe returns stderr with
-    stdout, and torch can warn there after the measurement."""
+    """wsl.exe returns stderr with stdout, and torch can warn there after the measurement."""
     for line in reversed(output.splitlines()):
         if line.startswith("[["):
             return json.loads(line)
@@ -563,9 +659,7 @@ def _memory_line(output: str) -> list:
 
 
 def _wsl_amd_usable_mib(gpu_ids) -> list[tuple[float, bool]] | None:
-    """Returns (MiB, is an APU) per selected AMD GPU for what it can allocate through WSL, or None
-    when Windows cannot say; a discrete card keeps its dedicated memory, but an APU adds 80% of
-    host RAM available now, since DXG allocations past host capacity hang rather than fail."""
+    """(MiB, is an APU) per GPU, or None; DXG allocations past host capacity hang rather than fail."""
     try:
         import psutil
         import torch
@@ -633,8 +727,7 @@ def _engine_memory_rows(
             if not match:
                 raise ValueError("Could not read the memory of the WSL environment")
             caps = [(int(match.group(1)) / 1024, True)] * len(rows)
-        # A discrete card's cap is its whole dedicated memory; what is already allocated in HIP's
-        # pool comes off it. An APU's cap is read from what the host has available now.
+        # A discrete card's cap is its whole dedicated memory, so what HIP already allocated comes off it.
         rows = [
             (total, max(0.0, min(free, cap if unified else cap - (total - free))))
             for (total, free), (cap, unified) in zip(rows, caps)
@@ -643,9 +736,7 @@ def _engine_memory_rows(
 
 
 def _rocm_visibility(env: dict, gpu_ids) -> dict:
-    """The child's device mask on ROCm. vLLM refuses a HIP_VISIBLE_DEVICES that differs from
-    CUDA_VISIBLE_DEVICES, and HIP numbers devices after an inherited ROCR_VISIBLE_DEVICES, so the
-    physical ids become ordinals into that list, or the ROCr mask goes when they cannot."""
+    """vLLM refuses differing HIP and CUDA masks, and HIP numbers devices after ROCR_VISIBLE_DEVICES."""
     from utils.hardware.hardware import _rocr_relative_visibility
 
     physical = ",".join(str(i) for i in gpu_ids)
@@ -665,9 +756,7 @@ _UNCACHED_OPTIONS = frozenset(
 
 
 def _free_port(limit: int | None = _PORT_LIMIT) -> int:
-    """A free local port no higher than ``limit`` (None: any). Windows hands out ephemeral ports in
-    sequence from 49152, so once its counter passes the limit the OS never offers a low enough
-    one; free ports below it are then tried at random."""
+    """Windows hands out ephemeral ports in sequence, so past the limit only random tries find a lower one."""
     limit = limit or 65535
     for attempt in range(100):
         with socket.socket() as sock:
@@ -683,7 +772,7 @@ def _free_port(limit: int | None = _PORT_LIMIT) -> int:
 
 
 def _port_accepts(base_url: str, timeout: float = 2) -> bool:
-    """True if ``base_url``'s port accepts a TCP connect. Sends nothing, so a squatter learns no key."""
+    """Sends nothing, so a process squatting on the port learns no key."""
     from urllib.parse import urlsplit
 
     target = urlsplit(base_url)
@@ -697,8 +786,9 @@ def _port_accepts(base_url: str, timeout: float = 2) -> bool:
 # Measures engine silence, not total startup: a first load can compile unlogged for tens of minutes.
 STARTUP_STALL_S = 3600
 STARTUP_LIMIT_S = 4 * 3600
+UNSIZED_READY_S = 60
 
-# vLLM 0.30 on hybrid models when its default max_num_seqs outruns the KV budget (Qwen3.8 NVFP4 on 32 GB, #8861).
+# vLLM 0.30 error on hybrid models when its default max_num_seqs outruns the KV budget (#8861).
 _MAMBA_SEQ_LIMIT = re.compile(
     r"max_num_seqs \((\d+)\) exceeds available Mamba cache blocks \((\d+)\)"
 )
@@ -719,8 +809,7 @@ class _EngineExited(RuntimeError):
 
 
 def _token_file_token(env, *, for_log = False) -> str | None:
-    """The `hf auth login` token a local engine would read from its inherited HF_HOME; the WSL
-    guest gets its own HF_HOME, so the token has to cross over. Anonymous loads keep none."""
+    """The WSL guest gets its own HF_HOME, so the `hf auth login` token has to cross over."""
     if (env.get("HF_HUB_DISABLE_IMPLICIT_TOKEN") or "").upper() in ("1", "ON", "YES", "TRUE"):
         return None
     home = env.get("HF_HOME") or os.path.join(
@@ -797,6 +886,28 @@ def _rendered_thought_closers(
     )
 
 
+@functools.lru_cache(maxsize = 16)
+def template_drops_thinking_after_tool_result(template: str) -> bool:
+    def render(messages, thinking, add_generation_prompt):
+        for call in (call for message in messages for call in message.get("tool_calls", ())):
+            # Templates read an object, which llama.cpp parses the string into.
+            call["function"]["arguments"] = json.loads(call["function"]["arguments"])
+        try:
+            return compile_runtime_chat_template(template).render(
+                messages = messages,
+                tools = [THOUGHT_PROBE_TOOL],
+                add_generation_prompt = add_generation_prompt,
+                bos_token = "",
+                eos_token = "",
+                enable_thinking = thinking,
+                thinking = thinking,
+            )
+        except Exception:
+            return None
+
+    return drops_thinking_after_tool_result(render)
+
+
 def chat_template_kwargs_for_probe(body: dict) -> dict:
     kwargs = dict(body.get("chat_template_kwargs") or {})
     if body.get("reasoning_effort") is not None:
@@ -805,9 +916,7 @@ def chat_template_kwargs_for_probe(body: dict) -> dict:
 
 
 def sglang_prefill(message: dict, opens_thought: bool) -> dict:
-    """SGLang drops the trailing assistant turn, renders a fresh generation prompt and appends only
-    its string content, so a separately sent thought must travel in that content. Without one the
-    content goes as is: where the prompt opens <think>, SGLang's raw text already holds any close."""
+    """SGLang appends only the trailing assistant turn's string content to the prompt, so a thought must be in it."""
     content = message.get("content")
     if isinstance(content, list):
         content = "".join(part.get("text") or "" for part in content if isinstance(part, dict))
@@ -848,6 +957,7 @@ class ManagedEngine:
         self._tail = deque(maxlen = 200)
         self._mamba_blocks = None
         self._last_output = time.monotonic()
+        self._unsized_since = None
         self.base_url = ""
         self.reasoning_parser = None
         self.opens_thought = False
@@ -914,11 +1024,9 @@ class ManagedEngine:
             )
 
     def _drafter_retry(self, model, model_path, options) -> bool:
-        """A failed vLLM start that passed a drafter's --speculative-config is retried without it."""
         if self.engine != "vllm" or (options or {}).get("no_speculative_config"):
             return False
         from core.inference.engine_adapters import vllm_speculative_args
-
         return bool(vllm_speculative_args(model_path or model))
 
     def _start_seq_limited(
@@ -991,14 +1099,22 @@ class ManagedEngine:
                 port = _free_port(_PORT_LIMIT if self.engine == "sglang" else None)
                 self.base_url = f"http://127.0.0.1:{port}"
                 if self.engine == "sglang" and model_path and ":" in model:
-                    # SGLang reserves colons for LoRA aliases. Keep the real path separate.
+                    # SGLang reserves colons for LoRA aliases.
                     model = "unsloth-local-" + hashlib.sha256(model.encode()).hexdigest()[:16]
-                self.model, self.context = model, context or 4096
+                picks = self.server is not None and self.server.picks_context
+                self.model, self.context = model, context or (0 if picks else 4096)
                 self.reasoning_parser = (options or {}).get("reasoning_parser")
                 self.opens_thought = bool((options or {}).get("opens_thought"))
                 self.thought_template = (options or {}).get("thought_template")
                 stdin = None
                 cwd = None
+                if sys.platform.startswith("linux"):
+                    from core._linux_cc import ensure_linux_c_compiler
+
+                    ensure_linux_c_compiler(warn = False)
+                    env = {k: v for k, v in env.items() if k != "CC"}
+                    if cc := os.environ.get("CC"):
+                        env["CC"] = cc
                 if self.server is not None:
                     command, child_env, cwd = self._server_command(
                         info, env, gpu_ids, options, model, model_path, port, cancel_event
@@ -1123,6 +1239,7 @@ class ManagedEngine:
                 self.stop()
                 raise
         started = self._last_output = time.monotonic()
+        self._unsized_since = None
         from core.inference.llama_cpp import LlamaCppBackend
 
         try:
@@ -1202,6 +1319,17 @@ class ManagedEngine:
             health = None
         if not self.server.ready(health, get):
             return False
+        if not self.context:
+            self.context = self.server.served_context(health, get)
+            if not self.context:
+                # Loaded but silent about its window: fail after UNSIZED_READY_S, not at the hour-long stall limit.
+                self._unsized_since = self._unsized_since or time.monotonic()
+                if time.monotonic() - self._unsized_since > UNSIZED_READY_S:
+                    raise RuntimeError(
+                        f"{self.server.name} loaded the model but did not report its context "
+                        "window. Set a Context Length and load again."
+                    )
+                return False
         props = get("/props")
         template = props.get("chat_template") if isinstance(props, dict) else None
         self.served_template = template if isinstance(template, str) and template.strip() else None
@@ -1233,6 +1361,7 @@ class ManagedEngine:
         hub_cache = None
         model_data_dir = None
         if self.engine == "strata":
+            strip_torch_blas_env(child_env)
             from .engine_strata import STRATA_CACHE_DIR, qwen4_catalog_build
             from utils.hf_cache_settings import get_hf_cache_paths
 
@@ -1325,8 +1454,7 @@ class ManagedEngine:
     def _wsl_command(
         self, info, env, gpu_ids, options, trust_remote_code, model, model_path, port
     ) -> tuple[list[str], dict]:
-        """The engine inside Studio's WSL distro: only the variables it needs cross over, since
-        Studio's Windows paths mean nothing there; the token crosses through WSLENV, not argv."""
+        """Only needed variables cross into WSL; the token crosses through WSLENV, not argv."""
         from . import wsl_host
         from hub.utils.hf_tokens import _HF_TOKEN_ENV_KEYS
 
@@ -1562,7 +1690,6 @@ class ManagedEngine:
         return fields
 
     def continue_final_message(self, body: dict) -> None:
-        """Resume the trailing assistant turn of ``body["messages"]`` in place."""
         body.update(CONTINUATION_FIELDS)
         if self.engine == "sglang" and body.get("messages"):
             *head, last = body["messages"]
@@ -1652,8 +1779,7 @@ class ManagedEngine:
             kwargs.get("reasoning_effort"),
             kwargs.get("preserve_thinking"),
         )
-        # /tokenize takes template controls only in chat_template_kwargs; /chat/completions moves the
-        # top-level effort there itself, and turns thinking on for it unless told otherwise.
+        # /tokenize takes template controls only in chat_template_kwargs; /chat/completions moves effort there itself.
         effort = fields.pop("reasoning_effort", None)
         if effort is not None:
             template_kwargs = fields["chat_template_kwargs"]
@@ -1675,6 +1801,10 @@ class ManagedEngine:
             self.continue_final_message(body)
         return self._tokenize(body), self.model
 
+    @property
+    def prompt_progress(self) -> bool:
+        return self.server is not None and self.server.prompt_progress
+
     def generate(
         self,
         *,
@@ -1682,6 +1812,7 @@ class ManagedEngine:
         system_prompt = "",
         cancel_event = None,
         stats_holder = None,
+        perf_callback = None,
         **params,
     ):
         if params.get("tools") or params.get("use_adapter") is not None:
@@ -1751,6 +1882,8 @@ class ManagedEngine:
             "stream": True,
             "stream_options": {"include_usage": True},
         }
+        if perf_callback is not None and self.prompt_progress:
+            payload["return_progress"] = True
         if system_prompt:
             payload["messages"] = [{"role": "system", "content": system_prompt}, *messages]
         for key in (
@@ -1788,6 +1921,7 @@ class ManagedEngine:
             self.continue_final_message(payload)
         from .engine_transport import stream_chat_events
         from .external_provider import StudioTimingClock
+        from .llama_cpp import _report_live_llama_timings
 
         def cancelled():
             return self._cancel.is_set() or (cancel_event is not None and cancel_event.is_set())
@@ -1796,6 +1930,8 @@ class ManagedEngine:
         clock = StudioTimingClock()
         engine_timed = False
         for event in stream_chat_events(self.base_url, self.headers, payload, cancelled):
+            if isinstance(event.get("prompt_progress"), dict):
+                _report_live_llama_timings(perf_callback, event)
             if stats_holder is not None:
                 if isinstance(event.get("timings"), dict):
                     engine_timed = True

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The Images Detailer (face fix) pass: FaceDetailer's crop / enlarge / feather / paste math, ADetailer's prompt and
-infotext rules, the per-detection seeds, the recipe record, and the gating that refuses a model with no inpaint path
-or a missing SAM 3. The inpaint render and SAM 3 are fakes here; the real ones run in the GPU end-to-end script."""
+"""The inpaint render and SAM 3 are fakes; the GPU end-to-end script runs the real ones."""
 
 from __future__ import annotations
 
@@ -31,22 +29,18 @@ def test_request_defaults_match_the_module():
 
 
 def test_crop_region_is_the_box_times_crop_factor_about_its_centre():
-    # 100x80 box at (400, 300): 300x240 crop centred on (450, 340).
     assert det.crop_region(1024, 1024, (400, 300, 500, 380), 3.0) == (300, 220, 600, 460)
 
 
 def test_crop_region_is_shifted_back_inside_the_image():
-    # Near the top-left corner the crop keeps its size and starts at 0 (normalize_region).
     assert det.crop_region(1024, 768, (10, 5, 110, 85), 3.0) == (0, 0, 300, 240)
     assert det.crop_region(1024, 768, (950, 700, 1020, 760), 3.0) == (814, 588, 1024, 768)
     assert det.crop_region(200, 100, (50, 20, 150, 80), 3.0) == (0, 0, 200, 100)
 
 
 def test_upscale_puts_the_box_short_side_at_guide_size():
-    # 100x80 box in a 300x240 crop: 512 / 80 = 6.4 -> 1920x1536, capped at 1024 on the long side.
     upscale, w, h = det.upscaled_size(100, 80, 300, 240, 512, "bbox", 1024)
     assert (w, h) == (1024, 819) and upscale == pytest.approx(6.4 * 1024 / 1920)
-    # A loose cap: the box's short side lands on guide_size.
     upscale, w, h = det.upscaled_size(100, 80, 300, 240, 512, "bbox", 4096)
     assert upscale == pytest.approx(6.4) and (w, h) == (1920, 1536)
     upscale, w, h = det.upscaled_size(100, 80, 300, 240, 512, "crop_region", 4096)
@@ -54,13 +48,11 @@ def test_upscale_puts_the_box_short_side_at_guide_size():
 
 
 def test_a_big_target_renders_at_its_own_size():
-    # force_inpaint: factor <= 1 never shrinks the crop.
     assert det.upscaled_size(600, 600, 1000, 1000, 512, "bbox", 1024) == (1.0, 1000, 1000)
 
 
 def test_max_size_caps_the_enlargement_but_never_shrinks_a_large_crop():
-    """FaceDetailer parity (Impact-Pack core.enhance_detail, force_inpaint): when the capped factor is at or below 1,
-    the crop renders at its own size, so a 2048 px crop with a large face is not shrunk to max_size."""
+    """Impact-Pack core.enhance_detail parity: a factor at or below 1 keeps the crop size."""
     assert det.upscaled_size(800, 800, 2048, 2048, 512, "bbox", 1024) == (1.0, 2048, 2048)
 
 
@@ -187,8 +179,6 @@ def _face(
 
 
 class _FakeInpaint:
-    """Paints the masked area with a seed-derived colour, as an inpaint would; records calls."""
-
     def __init__(self):
         self.calls = []
 
@@ -223,7 +213,6 @@ def test_pass_changes_only_inside_the_feathered_masks():
         inpaint = fake,
     )
     before, after = np.array(image), np.array(out.image)
-    # Where each feathered paste mask can reach: the dilated mask, blurred, inside its crop.
     reach = np.zeros(before.shape[:2], bool)
     for d in detections:
         x1, y1, x2, y2 = det.crop_region(256, 192, d.box, settings.crop_factor)
@@ -234,7 +223,6 @@ def test_pass_changes_only_inside_the_feathered_masks():
     changed = (before != after).any(axis = 2)
     assert changed.any()
     assert not changed[~reach].any()
-    # Sequential seeds, the image's prompts, sizes on the 16 px grid, the enlarged box short side near guide_size.
     assert [c["seed"] for c in fake.calls] == [100, 101]
     assert all(c["prompt"] == "two people" and c["negative"] == "blurry" for c in fake.calls)
     for call in fake.calls:
@@ -268,7 +256,6 @@ def test_pass_is_deterministic():
 
 
 def test_later_detections_see_earlier_results():
-    """Overlapping crops: the second crop is read from the image the first paste left (Impact-Pack re-crops)."""
     image = _scene()
     seen = []
 
@@ -305,7 +292,7 @@ def test_small_skipped_and_empty_detections():
         negative_prompt = None,
         inpaint = fake,
     )
-    # Undersized boxes are dropped before indexing (Impact-Pack's detectors); an empty mask still takes its index.
+    # Undersized boxes are dropped before indexing; an empty mask still takes its index.
     assert [c["seed"] for c in fake.calls] == [10]
     assert fake.calls[0]["prompt"] == "b"
     assert out.record["skipped"] == 2 and out.record["detections"][0]["prompt"] == "b"
@@ -342,7 +329,7 @@ def test_an_inpaint_on_another_build_of_the_same_repo_is_discarded(monkeypatch):
     image = _scene()
 
     def _generate(**kwargs):
-        # Another tab reloaded the same repo with a different GGUF file while SAM 3 ran.
+        # Another tab may reload the same repo with another GGUF while SAM 3 runs.
         return {"images": [_scene(64, 64)], "repo_id": "org/m", "gguf_filename": "q8.gguf"}
 
     result = {"images": [image], "seeds": [1], "repo_id": "org/m", "gguf_filename": "q4.gguf"}
@@ -368,6 +355,16 @@ def test_same_build_compares_every_build_field():
         assert not det.same_build(
             {**base, "transformer_quant": None}, {**base, "transformer_quant": None, key: value}
         )
+
+
+def test_same_build_skips_engine_precision_tags_only_within_one_routed_load():
+    mlx = {"repo_id": "r", "gguf_filename": "a", "text_encoder_quant": "mlx_int8", "routed_load": 3}
+    crop = {**mlx, "text_encoder_quant": None}
+    assert det.same_build(mlx, crop)
+    assert not det.same_build(mlx, {**crop, "routed_load": 4})
+    assert not det.same_build(mlx, {**crop, "gguf_filename": "b"})
+    direct = {k: v for k, v in crop.items() if k != "routed_load"}
+    assert not det.same_build(mlx, {**direct, "transformer_quant": "int8"})
 
 
 def test_detection_holds_the_engine_generation_slot(monkeypatch):
@@ -462,7 +459,7 @@ def test_detection_waiting_for_the_slot_honours_stop(monkeypatch):
     from core.inference import diffusion_segment
 
     lock = threading.Lock()
-    lock.acquire()  # a queued render denoises
+    lock.acquire()
     monkeypatch.setattr(
         router, "get_active_diffusion_engine", lambda: types.SimpleNamespace(_generate_lock = lock)
     )
@@ -717,7 +714,7 @@ def test_detect_builds_full_size_instance_masks(monkeypatch):
         "threshold": 0.3,
         "instance_masks": True,
     }
-    # Kept at SAM 3's resolution until the detection is processed, then expanded to the image's size.
+    # Mask stays at SAM 3's resolution until full_mask expands it.
     assert found[0][0].mask is None
     mask = found[0][0].full_mask(192, 256)
     assert mask.shape == (192, 256) and mask.dtype == bool
@@ -755,7 +752,6 @@ def _many_detections_segmenter(count, calls):
 
 
 def test_detection_keeps_only_the_pass_cap_and_no_full_size_masks(monkeypatch):
-    """16 targets x 20 detections is 320 masks; only the first MAX_DETECTIONS are kept, none expanded yet."""
     pytest.importorskip("torch")
     from core.inference import diffusion_segment
 
@@ -795,7 +791,6 @@ def test_detail_result_records_what_detection_dropped(monkeypatch):
 
 
 def test_stop_during_detection_skips_the_remaining_images(monkeypatch):
-    """Stop pressed while SAM 3 runs on a batch: no further image is segmented and no inpaint runs."""
     pytest.importorskip("torch")
     from core.inference import diffusion_segment
 
@@ -805,7 +800,7 @@ def test_stop_during_detection_skips_the_remaining_images(monkeypatch):
 
     def _segment(*a, **k):
         out = real_segment(*a, **k)
-        assert det.cancel_active() is True  # Stop arrives during the first image's detection
+        assert det.cancel_active() is True
         return out
 
     segmenter.segment = _segment
@@ -944,7 +939,6 @@ def test_request_without_detailer_is_unchanged():
 
 
 def test_stop_between_two_inpaints_ends_the_pass(monkeypatch):
-    """Stop pressed while no denoise runs (between two face inpaints): the next detection is not inpainted."""
     _patch_detect(
         monkeypatch,
         [[_face((40, 30, 80, 80)), _face((150, 60, 200, 120))], [_face((150, 60, 200, 120))]],
@@ -956,7 +950,6 @@ def test_stop_between_two_inpaints_ends_the_pass(monkeypatch):
         import io
 
         calls.append(kwargs["seed"])
-        # The first inpaint finishes, then the user presses Stop before the second starts.
         assert det.cancel_active() is True
         crop = Image.open(io.BytesIO(base64.b64decode(kwargs["init_image"].split(",", 1)[1])))
         return {"images": [crop.convert("RGB")]}
@@ -1004,8 +997,7 @@ def test_cancel_route_stops_a_detailer_pass(monkeypatch):
 
 
 def test_route_runs_the_pass_on_a_display_id_load_and_stays_in_flight(monkeypatch, tmp_path):
-    """A load shown under a display id (a local snapshot under its Hub id) is the same model, and generate-progress
-    / liveness stay active from the end of the render through the Detailer and the persist."""
+    """Generate progress and liveness stay active through the Detailer and persist."""
     import asyncio
 
     from core.inference import diffusion_engine_router as router
@@ -1065,7 +1057,6 @@ def test_cancel_stops_only_the_callers_pass(monkeypatch):
 
     def _generate(**kwargs):
         calls.append(kwargs["seed"])
-        # Another account presses Stop: this account's pass carries on.
         assert det.cancel_active("someone-else") is False
         return {"images": [_crop_back(kwargs)]}
 
@@ -1111,7 +1102,7 @@ def test_stop_after_the_last_inpaint_returns_keeps_the_render(monkeypatch):
 
     def _generate(**kwargs):
         out = {"images": [_crop_back(kwargs).point(lambda v: 255 - v)]}
-        assert det.cancel_active() is True  # Stop lands while the patch is still being composited
+        assert det.cancel_active() is True
         return out
 
     result = {"images": [render], "seeds": [1]}
@@ -1340,7 +1331,7 @@ def test_schedulable_steps_closed_form_matches_the_search_over_a_sweep():
 
 
 def test_schedulable_steps_is_bounded_for_a_tiny_denoise():
-    # The count-up search would loop 10M times here; the closed form must not depend on 1 / denoise.
+    # The closed form must not depend on 1 / denoise, unlike the count-up search.
     import sys
 
     lines = [0]
@@ -1408,7 +1399,6 @@ def test_a_template_inheriting_the_negative_saves_it_resolved(
     assert seen == expected_seen
     saved = result["detailer"][0]["negative_prompt"]
     assert saved == expected_saved
-    # Restored with no main negative (the base recorded none), the saved template expands the same.
     assert det.detection_prompt(saved, "", 0) == expected_seen[0]
 
 
@@ -1449,7 +1439,6 @@ def test_a_kept_crop_reconciles_the_recorded_placement(monkeypatch, crop, expect
 
 
 def test_a_queued_jobs_ticket_reaches_its_detailer_pass(monkeypatch):
-    """Stopping one queued job ends its Detailer pass without cancelling anyone else's."""
     from core.inference.generation_ticket import GenerationTicket, generation_ticket
 
     seen = []

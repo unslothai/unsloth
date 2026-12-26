@@ -1,15 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-"""FastDiffusionModel: unpatched HF text-diffusion models; outputs bit-identical to transformers."""
 
+from .._lora_init_seed import seed_default_lora_init
 import os
 import re
 import torch
@@ -49,7 +41,6 @@ __all__ = [
     "is_diffusion_model_type",
 ]
 
-# transformers model_type strings routed to this slow path.
 DIFFUSION_MODEL_TYPES = ("diffusion_gemma", "diffusion_gemma4")
 
 # The fused 3D MoE experts are not nn.Linear, so PEFT LoRA cannot target them.
@@ -63,12 +54,11 @@ DIFFUSION_LORA_TARGETS = [
     "down_proj",
 ]
 
-# The vision tower uses a custom Linear with the same suffix names; exclude it so only the text path is wrapped.
+# The vision tower's custom Linear shares these suffix names; exclude it so only the text path is wrapped.
 DIFFUSION_LORA_EXCLUDE = r".*(vision_tower|embed_vision).*"
 
 
 def is_diffusion_model_type(model_types):
-    """model_types: str or iterable -> True if any is a known diffusion model_type."""
     if isinstance(model_types, str):
         model_types = (model_types,)
     known = DIFFUSION_MODEL_TYPES + diffusion_model_types()
@@ -76,8 +66,7 @@ def is_diffusion_model_type(model_types):
 
 
 def is_diffusion_model(model):
-    """True for a text-diffusion model: loaded through FastDiffusionModel, or with a config a DiffusionProfile
-    matches. PEFT / DDP wrapped or not."""
+    """True for a text-diffusion model, PEFT / DDP wrapped or not."""
     if model is None:
         return False
     base = unwrap_diffusion_model(model)
@@ -110,8 +99,7 @@ def _ensure_pad_token(model, tokenizer):
 
 
 def _refuse_tied_lora_merge(model):
-    """DiffusionGemma's encoder and decoder layers share one base tensor but get separate adapters, so a merge
-    adds both deltas to both. Refuse it instead of writing a silently wrong checkpoint."""
+    """The encoder and decoder share base weights but not adapters, so a merge adds both deltas to both."""
     owners = {}
     for name, module in model.named_modules():
         weight = getattr(getattr(module, "base_layer", None), "weight", None)
@@ -166,9 +154,7 @@ def _load_diffusion_config(
     local_files_only,
     cache_dir = None,
 ):
-    """Load the config, aliasing the legacy ``diffusion_gemma`` model_type to the ``diffusion_gemma4``
-    classes current transformers ships. AutoConfig raises on the legacy type; catch that, rewrite the
-    type/arch names in-memory, and rebuild."""
+    """AutoConfig raises on the legacy `diffusion_gemma` type, so alias it to `diffusion_gemma4` in memory."""
     try:
         return AutoConfig.from_pretrained(
             model_name,
@@ -209,8 +195,6 @@ def _load_diffusion_config(
 
 
 class FastDiffusionModel:
-    """transformers-only slow path for text-diffusion models."""
-
     @staticmethod
     def from_pretrained(
         model_name = "google/diffusiongemma-26B-A4B-it",
@@ -222,7 +206,6 @@ class FastDiffusionModel:
         full_finetuning = False,
         token = None,
         device_map = "auto",
-        # Planner hints for device_map = "unsloth"; see resolve_unsloth_device_map.
         device_map_planner_kwargs = None,
         trust_remote_code = False,
         attn_implementation = None,  # family default: eager for DiffusionGemma (reference golden logits)
@@ -230,18 +213,17 @@ class FastDiffusionModel:
         return_tokenizer = True,
         **kwargs,
     ):
-        # Read before dtype is normalized: the trainer keeps float32 on a GPU without bf16 only if it was asked for.
+        # Read before dtype is normalized: without bf16 the trainer keeps float32 only if it was asked for.
         user_float32 = _requested_float32(dtype)
         SUPPORTS_BFLOAT16 = is_bfloat16_supported()
         if dtype is None:
             dtype = torch.float16 if not SUPPORTS_BFLOAT16 else torch.bfloat16
-        # XPU runs an explicit bf16 request (emulated if need be), as before the native-bf16 probe.
+        # XPU runs an explicit bf16 request, emulated if need be.
         elif dtype == torch.bfloat16 and not SUPPORTS_BFLOAT16 and not xpu_keeps_explicit_bf16():
             logger.warning_once("Device does not support bfloat16. Will change to float16.")
             dtype = torch.float16
         assert dtype in (torch.float16, torch.bfloat16, torch.float32)
 
-        # Honor an explicit local_files_only; else fall back to the offline env vars.
         local_files_only = kwargs.pop("local_files_only", None)
         if local_files_only is None:
             local_files_only = (
@@ -312,7 +294,7 @@ class FastDiffusionModel:
         else:
             model_cls = _resolve_diffusion_model_class(config)
 
-        # No subfolder: the pipeline loads every component; narrowing would leave unet, vae and text_encoder to Xet
+        # Narrowing to a subfolder would leave unet, vae and text_encoder to Xet.
         maybe_prefetch_hf_snapshot(
             model_name,
             token = token,
@@ -322,15 +304,10 @@ class FastDiffusionModel:
             fast_inference = False,
             force_download = kwargs.get("force_download", False),
             use_safetensors = kwargs.get("use_safetensors"),
-            # Forward the variant (e.g. "fp16") so the warm keeps variant weights.
             variant = kwargs.get("variant"),
         )
 
-        # Optional bitsandbytes quant: the MoE experts (3D Parameters) are not nn.Linear so bnb skips
-        # them, and lm_head/embeddings stay full precision. Before the plan, since the skip list becomes
-        # modules_to_not_convert and sizing those at 4 bits while they load in compute dtype OOMs a tight
-        # map.
-        # A caller's own quantization_config (NF4 vs FP4, skip modules, non-bnb quantizers) wins.
+        # Set before the device plan, which must size lm_head/embeddings at full precision.
         qcfg = kwargs.get("quantization_config")
         if qcfg is None and (load_in_4bit or load_in_8bit):
             from transformers import BitsAndBytesConfig
@@ -349,11 +326,10 @@ class FastDiffusionModel:
             else:
                 qcfg = BitsAndBytesConfig(load_in_8bit = True)
 
-        # As in llama.py and vision.py: an unresolved "unsloth" device raises in transformers.
+        # An unresolved "unsloth" device raises in transformers.
         device_map = requested_device_map(device_map)
         if is_automatic_device_map(device_map):
-            # Under torchrun / accelerate launch each rank loads one whole model on its own device, as
-            # FastLanguageModel / FastModel do: "auto" would spread every rank over all the visible cards.
+            # Under torchrun / accelerate launch, "auto" would spread every rank over all the visible cards.
             distributed_device_map, is_dist = prepare_device_map()
             if is_dist:
                 device_map = distributed_device_map
@@ -371,7 +347,7 @@ class FastDiffusionModel:
                 device_map_planner_kwargs,
                 kwargs,
             ),
-            # local_files_only was popped from kwargs above, so planner_hub_kwargs gets the resolved value, not the raw mapping.
+            # local_files_only was popped from kwargs above, so pass the resolved value.
             **planner_hub_kwargs(
                 {
                     "cache_dir": cache_dir,
@@ -383,7 +359,6 @@ class FastDiffusionModel:
             token = token,
             trust_remote_code = trust_remote_code,
             revision = revision,
-            # The dtype the load below uses, which overrides the checkpoint's own.
             **add_dtype_kwargs(dtype),
             **planner_quantization_kwargs(
                 load_in_4bit = load_in_4bit,
@@ -405,7 +380,6 @@ class FastDiffusionModel:
         # Match the load's weight format to the warm (None/auto already matches).
         if kwargs.get("use_safetensors") is not None:
             load_kwargs["use_safetensors"] = kwargs["use_safetensors"]
-        # Forward the variant to the real load so it reads the warmed variant weights.
         if kwargs.get("variant") is not None:
             load_kwargs["variant"] = kwargs["variant"]
 
@@ -463,12 +437,12 @@ class FastDiffusionModel:
                 profile.prepare_model(unwrap_diffusion_model(model), None)
             return _mark_requested_float32(model, user_float32), None
 
-        # Prefer the processor (chat template), else a bare tokenizer, returned as tokenizer.
+        # Prefer the processor (chat template), else a bare tokenizer.
         tokenizer_source, tokenizer_revision = model_name, revision
         if adapter_name is not None:
             from transformers.utils import cached_file
 
-            # A local directory or a Hub repo; the adapter's own tokenizer carries its chat template / tokens.
+            # The adapter's own tokenizer carries its chat template / tokens.
             try:
                 saved = cached_file(
                     adapter_name,
@@ -510,6 +484,7 @@ class FastDiffusionModel:
         return _mark_requested_float32(model, user_float32), tokenizer
 
     @staticmethod
+    @seed_default_lora_init
     def get_peft_model(
         model,
         r = 16,
@@ -518,15 +493,16 @@ class FastDiffusionModel:
         lora_dropout = 0.0,
         bias = "none",
         use_gradient_checkpointing = True,
-        random_state = 3407,
+        # None keeps the caller's RNG (#14327); pass an int for a fixed LoRA init.
+        random_state = None,
         task_type = None,
         **kwargs,
     ):
-        """Attach a PEFT LoRA to the diffusion backbone (attention + dense MLP). No fused kernels."""
+        """Attach a PEFT LoRA to the diffusion backbone."""
         if getattr(model, "_unsloth_full_finetuning", False):
             print("Unsloth: Full finetuning is enabled, so .get_peft_model has no effect")
             return model
-        # Refuse what this transformers-only path cannot honour instead of silently training plain LoRA.
+        # Refuse what this path cannot honour instead of silently training plain LoRA.
         if kwargs.get("use_dora"):
             raise ValueError(
                 "Unsloth: DoRA is not supported for text-diffusion models yet. Use use_dora = False."
@@ -558,7 +534,6 @@ class FastDiffusionModel:
                 profile.lora_target_modules if profile is not None else DIFFUSION_LORA_TARGETS
             )
 
-        # Unsloth-only layer / offload options do not apply to this path: say so rather than drop them silently.
         ignored = sorted(
             k
             for k in (
@@ -587,7 +562,6 @@ class FastDiffusionModel:
             use_rslora = bool(kwargs.get("use_rslora", False)),
             **{k: v for k, v in kwargs.items() if k in ("modules_to_save", "init_lora_weights")},
         )
-        # Exclude the vision tower's custom (non-Linear) modules that share suffix names.
         default_exclude = None
         if profile is not None and profile.lora_exclude_modules is not None:
             default_exclude = profile.lora_exclude_modules
@@ -652,7 +626,7 @@ class FastDiffusionModel:
         stop_callback = None,
         **kwargs,
     ):
-        """One completion as text via the family's diffusion sampler (see diffusion_samplers.generate_text)."""
+        """One completion as text via the family's diffusion sampler."""
         from .diffusion_samplers import generate_text
         return generate_text(
             model,

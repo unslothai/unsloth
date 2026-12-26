@@ -1,0 +1,7 @@
+# Not installed with Studio: backend/core/inference/science_packages.py adds them when something needs them. Windows
+# takes the newest versions that Smart App Control accepts instead.
+scikit-learn==1.7.1; sys_platform != "win32" and python_version < "3.14"
+scikit-learn==1.7.2; sys_platform != "win32" and python_version >= "3.14"
+librosa==0.11.0; sys_platform != "win32"
+scipy<2,>=1.11.0; sys_platform != "win32"
+numba>=0.60.0; sys_platform != "win32"

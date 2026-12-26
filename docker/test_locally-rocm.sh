@@ -111,9 +111,6 @@ fi
 
 ok "pre-flight done"
 
-# ============================================================================
-# Block 2: build
-# ============================================================================
 if [[ $SKIP_BUILD -eq 1 ]]; then
     warn "skipping build (--skip-build); expecting $TAG to exist"
 else
@@ -132,7 +129,6 @@ else
     BUILD_LOG="$LOG_DIR/build.log"
     echo "  log:           $BUILD_LOG"
 
-    # Through build.sh: it freezes the git refs so a rerun cannot reuse a stale install layer.
     IMAGE_NAME="${TAG%%:*}" TAG="${TAG#*:}" ROCM_VERSION="$ROCM_VERSION" \
         TORCH_INDEX_URL="$TORCH_INDEX_URL" ROCM_GFX="$ROCM_GFX" \
         bash "$BUILD_SH" --rocm 2>&1 | tee "$BUILD_LOG"
@@ -149,9 +145,6 @@ else
     ok "built $TAG"
 fi
 
-# ============================================================================
-# Block 3a: smoke test
-# ============================================================================
 banner "Block 3a: smoke test (5-step LoRA on Llama-3.2-1B)"
 SMOKE_LOG="$LOG_DIR/smoke.log"
 echo "  log: $SMOKE_LOG"
@@ -167,9 +160,6 @@ if ! grep -q "all checks passed" "$SMOKE_LOG"; then
 fi
 ok "smoke test passed"
 
-# ============================================================================
-# Block 3b: gpt-oss-20B fine-tuning notebook
-# ============================================================================
 if [[ $SKIP_NOTEBOOK -eq 1 ]]; then
     warn "skipping gpt-oss-20B notebook (--skip-notebook)"
 else
@@ -248,7 +238,6 @@ INNER
         -v "$HOST_RUN_DIR:/workspace/host" \
         -v "$HOME/.cache/huggingface:/workspace/.cache/huggingface" \
         "${HF_ARGS[@]}" \
-        -e HF_HUB_ENABLE_HF_TRANSFER=1 \
         "$TAG" \
         bash /workspace/host/run_notebook.sh 2>&1 | tee "$GPT_LOG"
     rc=${PIPESTATUS[0]}
@@ -258,8 +247,6 @@ INNER
     ok "gpt-oss-20B notebook completed"
 fi
 
-# ============================================================================
-# ============================================================================
 banner "summary"
 echo "  image:    $TAG"
 echo "  log dir:  $LOG_DIR"

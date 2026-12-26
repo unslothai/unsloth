@@ -11,6 +11,7 @@ import platform
 import re
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 from .engine_specs import Command, INSTALLED_MARKER, Launch, ServerEngine, register
@@ -58,43 +59,31 @@ def _cli(env_path: Path) -> list[Path]:
     return [current / "python" / "python.exe", current / "strata.py"]
 
 
-# Pins and canonical names from Strata 0.2.28's qwen4_family.gguf_files.
-_QWEN4_SHARDS = {
-    "UD-Q4_K_XL": (
-        24_719_106_144,
-        "c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8",
-    ),
-    "UD-IQ4_XS": (
-        20_516_282_464,
-        "513d029c8c267ee07c9d6742dd9958629bb73d4046604524ce3a6734b813120c",
-    ),
-    "UD-IQ3_XXS": (
-        17_214_963_808,
-        "5dd9d1b30830d9573649aa1d2d2e5a6533e2f6c8eba27bd6e042c6a2adb50ecb",
-    ),
-}
-_TABLE = (
-    "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
-    11_520_258_240,
-    "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
-)
-_READER = (
-    "mmproj-BF16.gguf",
-    902_822_144,
-    "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e",
-)
+_QWEN4_BUILDS = ("UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS")
+_TABLE = "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf"
+_READER = "mmproj-BF16.gguf"
 _FAMILY = "qwen4-35b-a3b"
 STRATA_CACHE_DIR = ".unsloth-strata"
+QWEN4_REPO = "unsloth/Qwen4-35B-A3B-GGUF"
 
 
 def qwen4_catalog_build(model, gguf_file):
     """Only the official Hub selection may be resolved through Strata's signed catalog."""
-    if model != "unsloth/Qwen4-35B-A3B-GGUF":
+    if not isinstance(model, str) or model.lower() != QWEN4_REPO.lower():
         return None
-    for build in _QWEN4_SHARDS:
+    for build in _QWEN4_BUILDS:
         if gguf_file == f"{build}/Qwen4-35B-A3B-{build}-00001-of-00002.gguf":
             return build
     return None
+
+
+def is_qwen4_catalog_selection(model, variant) -> bool:
+    return (
+        isinstance(model, str)
+        and model.lower() == QWEN4_REPO.lower()
+        and isinstance(variant, str)
+        and variant.upper() in _QWEN4_BUILDS
+    )
 
 
 def _saved_data_dir(env_path: Path) -> Path | None:
@@ -138,6 +127,21 @@ def has_install_model_data(env_path: Path) -> bool:
         return True
 
 
+def _auto_drafts(gpu_ids: list) -> bool:
+    # Strata's auto leaves the draft layer off below 6 GiB (qwen4_fit.mtp_auto_on and setup.effective_vram_gb).
+    from utils.hardware import nvidia
+    from .engine_install import gpu_platform
+
+    if gpu_platform() != "cuda":
+        return True
+    for row in nvidia.get_visible_gpu_utilization(list(gpu_ids))["devices"]:
+        free = row.get("vram_free_bytes")
+        usable = row.get("vram_total_gb") if free is None else free / 1024**3
+        if usable is not None and usable < 6:
+            return False
+    return True
+
+
 def _prepared_in(data: Path, env_path: Path, build: str) -> bool:
     # A prepared profile can outlive its download.
     profile = env_path / "share/strata/install" / f"strata-{_FAMILY}-{build.lower()}.json"
@@ -160,9 +164,9 @@ def _has_legacy_model(
     try:
         if build:
             # shared: another build's files count too, the table and reader serve every build.
-            builds = list(_QWEN4_SHARDS) if shared else [build]
+            builds = list(_QWEN4_BUILDS) if shared else [build]
             names = [f"Qwen4-35B-A3B-{b}-00001-of-00002.gguf" for b in builds]
-            names += [_TABLE[0], _READER[0]] if shared else []
+            names += [_TABLE, _READER] if shared else []
             folder = models / _FAMILY
             suffixes = ("", ".part") if partial else ("",)
             if any((folder / (n + s)).is_file() for n in names for s in suffixes):
@@ -173,68 +177,211 @@ def _has_legacy_model(
         return False
 
 
-def _link_catalog_file(source: Path, dest: Path, size: int, digest: str, cancelled) -> None:
-    try:
-        if dest.exists() or dest.with_name(dest.name + ".part").exists():
-            return
-        if not source.is_file() or source.stat().st_size != size:
-            return
-        source = source.resolve(strict = True)
-        # Fail before hashing tens of GB where hard links cannot work (exFAT, across drives).
-        probe = dest.with_name(dest.name + ".unsloth-link")
-        dest.parent.mkdir(parents = True, exist_ok = True)
-        probe.unlink(missing_ok = True)
-        os.link(source, probe)
-        probe.unlink()
-        with source.open("rb") as f:
-            sha = hashlib.sha256()
-            for chunk in iter(lambda: f.read(4 * 1024 * 1024), b""):
-                if cancelled is not None and cancelled():
-                    raise RuntimeError("Model load cancelled")
-                sha.update(chunk)
-        if sha.hexdigest() == digest:
-            os.link(source, dest)  # never overwrites
-    except FileExistsError:
-        pass
-    except OSError as exc:
-        logging.getLogger(__name__).warning(
-            "Unable to reuse cached Strata file %s (%s). Catalog setup may download it.",
-            dest.name,
-            type(exc).__name__,
-        )
-
-
-def _reuse_catalog_files(launch: Launch, gguf_file: str, build: str, data: Path) -> bool:
-    from hub.utils.gguf import iter_hf_cache_snapshots
+def _complete_copy(snapshot: Path, gguf_file: str, build: str) -> bool:
     from hub.utils.gguf_sources import cached_gguf_source_partial
 
-    folder = data / "models" / _FAMILY
-    model = launch.served_name
-    reused = False
-    for snapshot in iter_hf_cache_snapshots(model, root = launch.hub_cache):
-        first = snapshot / gguf_file
-        second = first.with_name(first.name.replace("-00001-of-", "-00002-of-"))
+    first = snapshot / gguf_file
+    second = first.with_name(first.name.replace("-00001-of-", "-00002-of-"))
+    try:
+        return (
+            first.is_file()
+            and second.is_file()
+            and not cached_gguf_source_partial(QWEN4_REPO, build, snapshot)
+        )
+    except OSError:
+        return False
+
+
+def _other_cached_copy(launch: Launch, gguf_file: str, build: str) -> Path | None:
+    from core.inference.model_cache_search import find_in_hub_caches
+    from hub.utils.gguf import iter_hf_cache_snapshots
+
+    tried = {os.path.normcase(os.path.realpath(launch.hub_cache))}
+
+    def complete_copies(hub_cache: Path) -> list[Path] | None:
+        key = os.path.normcase(os.path.realpath(hub_cache))
+        if key in tried:
+            return None
+        tried.add(key)
+        snapshots = iter_hf_cache_snapshots(QWEN4_REPO, root = hub_cache)
+        return [s for s in snapshots if _complete_copy(s, gguf_file, build)] or None
+
+    # The Hub check stays outside the search, whose time-bounded probe would drop a copy while the Hub is slow.
+    while True:
         try:
-            if (
-                first.stat().st_size != _QWEN4_SHARDS[build][0]
-                or second.stat().st_size != _TABLE[1]
-                or cached_gguf_source_partial(model, build, snapshot)
-            ):
-                continue
-        except OSError:
+            copies = find_in_hub_caches(QWEN4_REPO, complete_copies)
+        except Exception as exc:  # noqa: BLE001 - the active cache still counts
+            logging.getLogger(__name__).debug("Strata cache search failed: %s", exc)
+            return None
+        if not copies:
+            return None
+        accepted = next((s for s in copies if _whole_on_the_hub(s, gguf_file)), None)
+        if accepted is not None:
+            return accepted
+
+
+def _place(source: Path, dest: Path) -> None:
+    if dest.exists() and os.path.samefile(dest, source):
+        return
+    temporary = dest.with_name(dest.name + ".unsloth-link")
+    temporary.unlink(missing_ok = True)
+    try:
+        temporary.symlink_to(source)
+    except OSError:
+        # Windows symlinks need a privilege; hard links do not, but need the same volume.
+        os.link(source, temporary)
+    try:
+        os.replace(temporary, dest)
+    except OSError:
+        temporary.unlink(missing_ok = True)
+        raise
+
+
+_SOURCES = ".unsloth-sources.json"
+# Serialises link-folder edits between a load and the background pruner.
+_LINKS_LOCK = threading.Lock()
+
+
+def _recorded_sources(folder: Path) -> dict:
+    try:
+        sources = json.loads((folder / _SOURCES).read_text(encoding = "utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(sources, dict):
+        return {}
+    # Plain file names only, so a damaged record can never name a path outside the folder.
+    return {
+        name: source
+        for name, source in sources.items()
+        if isinstance(name, str) and isinstance(source, str) and name == Path(name).name
+    }
+
+
+def _write_sources(folder: Path, sources: dict) -> None:
+    # Renamed into place, so a link planted at the record is replaced, never written through.
+    record = folder / _SOURCES
+    if not sources:
+        record.unlink(missing_ok = True)
+        return
+    temporary = folder / f"{_SOURCES}.tmp"
+    temporary.unlink(missing_ok = True)
+    temporary.write_text(json.dumps(sources), encoding = "utf-8")
+    os.replace(temporary, record)
+
+
+def _remove_placed(folder: Path, names) -> set:
+    from .audio_cpp_files import _unlink_link
+
+    removed = set()
+    for name in names:
+        if name in ("", ".", "..", _SOURCES):
             continue
-        _link_catalog_file(first, folder / first.name, *_QWEN4_SHARDS[build], launch.cancelled)
-        _link_catalog_file(second, folder / _TABLE[0], *_TABLE[1:], launch.cancelled)
-        for parent in (snapshot, first.parent):
-            _link_catalog_file(
-                parent / _READER[0], folder / _READER[0], *_READER[1:], launch.cancelled
-            )
-        have_first = (folder / first.name).is_file()
-        have_table = (folder / _TABLE[0]).is_file()
-        if have_first and have_table and (folder / _READER[0]).is_file():
-            return True
-        reused = reused or have_first or have_table
-    return reused
+        _unlink_link(folder / name)
+        if not os.path.lexists(folder / name):
+            removed.add(name)
+    return removed
+
+
+def prune_cached_build_links(hub_cache: Path, keep: str | None = None) -> None:
+    """Prunes links to deleted cache files (a hard link keeps the model on disk); never follows a link."""
+    from .audio_cpp_files import _is_link
+
+    root = hub_cache / STRATA_CACHE_DIR / "files"
+    try:
+        if _is_link(root) or not root.is_dir():
+            return
+        for folder in root.iterdir():
+            if folder.name == keep or _is_link(folder) or not folder.is_dir():
+                continue
+            sources = _recorded_sources(folder)
+            # Probed unlocked (a stalled mount blocks here); a load may relink the folder meanwhile.
+            if not sources or all(_source_exists(source) for source in sources.values()):
+                continue
+            with _LINKS_LOCK:
+                current = _recorded_sources(folder)
+                stale = {n for n, s in sources.items() if current.get(n) == s}
+                removed = _remove_placed(folder, stale)
+                _write_sources(folder, {n: s for n, s in current.items() if n not in removed})
+                if next(folder.iterdir(), None) is None:
+                    folder.rmdir()
+    except OSError as exc:
+        logging.getLogger(__name__).debug("Strata link pruning failed: %s", exc)
+
+
+def _source_exists(source: str) -> bool:
+    return Path(source).is_file()
+
+
+def _whole_on_the_hub(snapshot: Path, gguf_file: str) -> bool:
+    from .llama_cpp import _cached_candidate_matches_revision_size
+
+    second = gguf_file.replace("-00001-of-", "-00002-of-")
+    candidate = (str(snapshot / gguf_file), gguf_file, [second], snapshot)
+    return _cached_candidate_matches_revision_size(QWEN4_REPO, candidate, None)
+
+
+def _cached_build(launch: Launch, gguf_file: str, build: str) -> Path | None:
+    """Strata accepts a complete GGUF whose SHA-256 differs from its catalog's, so none is checked here."""
+    from hub.utils.gguf import iter_hf_cache_snapshots
+    from .audio_cpp_files import _is_link, _unlink_link
+
+    snapshots = (
+        s
+        for s in iter_hf_cache_snapshots(QWEN4_REPO, root = launch.hub_cache)
+        if _complete_copy(s, gguf_file, build)
+    )
+    snapshot = next((s for s in snapshots if _whole_on_the_hub(s, gguf_file)), None)
+    snapshot = snapshot or _other_cached_copy(launch, gguf_file, build)
+    if snapshot is None:
+        return None
+    first = snapshot / gguf_file
+    second = first.with_name(first.name.replace("-00001-of-", "-00002-of-"))
+    # The reader must sit beside the shards and is unchanged across revisions, so older copies serve.
+    siblings = sorted(p for p in snapshot.parent.iterdir() if p != snapshot)
+    reader = next(
+        (
+            s / name
+            for s in (snapshot, *siblings)
+            for name in (_READER, "mmproj-F16.gguf", "mmproj-F32.gguf")
+            if (s / name).is_file()
+        ),
+        None,
+    )
+    files = [path for path in (first, second, reader) if path is not None]
+    folder = launch.hub_cache / STRATA_CACHE_DIR / "files" / build
+    try:
+        wanted = {path.name: str(path.resolve(strict = True)) for path in files}
+        with _LINKS_LOCK:
+            for path in (folder.parent, folder):
+                if _is_link(path):
+                    _unlink_link(path)
+                    if _is_link(path):
+                        raise OSError(f"cannot remove the link at {path.name}")
+            folder.mkdir(parents = True, exist_ok = True)
+            recorded = _recorded_sources(folder)
+            removed = _remove_placed(folder, set(recorded) - set(wanted))
+            placed = {name: source for name, source in recorded.items() if name not in removed}
+            new = set()
+            try:
+                for name, source in wanted.items():
+                    _place(Path(source), folder / name)
+                    if name not in placed:
+                        new.add(name)
+                    placed[name] = source
+            finally:
+                try:
+                    _write_sources(folder, placed)
+                except OSError:
+                    # Unrecorded links would never be pruned, so remove this call's own.
+                    _remove_placed(folder, new)
+                    raise
+            return folder
+    except OSError as exc:
+        logging.getLogger(__name__).warning(
+            "Unable to link the cached Strata files (%s). Strata downloads the build.",
+            type(exc).__name__,
+        )
+        return None
 
 
 def _count_message(message: dict) -> dict:
@@ -286,8 +433,10 @@ class Strata(ServerEngine):
     exact_token_count = True
     # --gpu takes nvidia-smi rows (KFD order on AMD), and Strata masks its engine to them.
     sets_device_mask = True
+    picks_context = True
     stop_timeout = 60.0
     fingerprint = ("/health", lambda body: body.get("service") == "strata")
+    prompt_progress = True
 
     def install_reason(self) -> str | None:
         from importlib.util import find_spec
@@ -385,7 +534,6 @@ class Strata(ServerEngine):
         # Older Linux launches passed no --data-dir, so Strata used its saved setting.
         legacy = original if windows else saved or original
         catalog = build and not launch.model_path
-        # Links must live on the cache's volume; they outlive the HF snapshot they came from.
         linked = launch.hub_cache / STRATA_CACHE_DIR if catalog and launch.hub_cache else None
         current_roots = (
             (legacy, saved, original, linked) if catalog else (legacy, launch.model_data_dir)
@@ -414,12 +562,30 @@ class Strata(ServerEngine):
             None,
         )
         data = keep or launch.model_data_dir or legacy
+        mtp = launch.options.get("mtp")
         if catalog:
             model_args = ["--family", _FAMILY, "--model", build]
-            if linked is not None and _reuse_catalog_files(
-                launch, gguf_file, build, keep or linked
-            ):
+            shard = Path("models") / _FAMILY / Path(gguf_file).name
+            has_build = any(
+                (d / shard).is_file() or (d / f"{shard}.part").is_file() for d, _ in roots
+            )
+            cached = (
+                None if has_build or linked is None else _cached_build(launch, gguf_file, build)
+            )
+            if linked is not None:
+                # Off the load path: a source on a stalled network mount blocks its probe.
+                threading.Thread(
+                    target = prune_cached_build_links,
+                    args = (launch.hub_cache, build if cached else None),
+                    daemon = True,
+                ).start()
+            if cached is not None:
+                model_args += ["--model-path", cached / Path(gguf_file).name]
                 data = keep or linked
+                # Strata's auto skips a prepared draft layer; Studio resolves auto only while it is missing.
+                layer = data / "models" / _FAMILY / "prepared" / build / "mtp-rt" / "dense.bin"
+                if mtp == "auto" and not layer.is_file():
+                    mtp = "on" if _auto_drafts(launch.gpu_ids) else mtp
         else:
             model_args = ["--model-path", launch.model_path]
         return Command(
@@ -435,8 +601,7 @@ class Strata(ServerEngine):
                 "--feed",
                 f"{_RELEASES}/v{self.version}/strata-feed.json",
                 *model_args,
-                "--context",
-                launch.context,
+                *(["--context", launch.context] if launch.context else []),
                 "--port",
                 launch.port,
                 "--gpu",
@@ -449,6 +614,12 @@ class Strata(ServerEngine):
                 "STRATA_API_KEY",
                 "--yes",
                 "--no-tui",
+                *(["--mtp", mtp] if mtp else []),
+                *(
+                    ["--parallel", launch.options["parallel_requests"]]
+                    if "parallel_requests" in launch.options
+                    else []
+                ),
             ],
             env = {**env, "STRATA_API_KEY": launch.key, "PYTHONIOENCODING": "utf-8"},
         )
@@ -486,6 +657,10 @@ class Strata(ServerEngine):
         return (
             isinstance(health, dict) and health.get("status") == "ok" and bool(health.get("loaded"))
         )
+
+    def served_context(self, health, get) -> int:
+        context = health.get("max_context") if isinstance(health, dict) else None
+        return context if type(context) is int and context > 0 else 0
 
     def count_tokens(self, post, model, body) -> int:
         # Strata's Anthropic-shaped endpoint takes the system prompt as a field.

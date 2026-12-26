@@ -3,6 +3,7 @@
 
 """Masked-diffusion recipes reproduce each family's published loss code on the same batch and seed."""
 
+import copy
 import os
 import re
 from types import SimpleNamespace
@@ -18,8 +19,6 @@ PAD_ID = 5
 
 
 class _Bidirectional(torch.nn.Module):
-    """Every position sees the whole row, so a wrong mask or fill changes every logit."""
-
     def __init__(self, mask_token_id = MASK_ID):
         super().__init__()
         torch.manual_seed(0)
@@ -103,8 +102,7 @@ def _llada_reference(
     return torch.sum(token_loss / answer_lengths[masked_indices]) / input_ids.shape[0]
 
 
-# Dream src/trainer/fsdp_sft_trainer.py _compute_loss_and_backward + src/diffllm/gen_utils.q_sample,
-# with the default config (time_reweighting "original", no token reweighting, treat_eos_as_one off).
+# Dream src/trainer/fsdp_sft_trainer.py loss + src/diffllm/gen_utils.q_sample, default config.
 def _dream_reference(model, input_ids, loss_mask, mask_id):
     t = torch.rand((input_ids.shape[0],), dtype = torch.float)
     u = torch.rand_like(input_ids, dtype = torch.float)
@@ -118,8 +116,7 @@ def _dream_reference(model, input_ids, loss_mask, mask_id):
     return torch.sum(loss) / torch.sum(t_mask)
 
 
-# Nemotron-Labs-Diffusion modeling_nemotron_labs_diffusion.py forward_process + bidirectional loss branch;
-# the (sum, count) pair it returns is divided by the trainer, as global_loss_avg does on one rank.
+# Nemotron-Labs-Diffusion forward_process + bidirectional loss; the trainer divides (sum, count).
 def _nemotron_reference(
     model,
     input_ids,
@@ -547,7 +544,7 @@ print("TINY_OK", trainer.diffusion_profile.name, round(first, 4), round(last, 4)
 """
 
 
-# Real remote code, tiny random weights: UNSLOTH_DIFFUSION_TINY_DIR/<name> built from the published config and code.
+# UNSLOTH_DIFFUSION_TINY_DIR/<name>: tiny random weights built from the published config and code.
 _TINY = os.environ.get("UNSLOTH_DIFFUSION_TINY_DIR")
 
 
@@ -592,7 +589,7 @@ def test_hidden_state_loss_matches_dense_logits(name):
     fused_loss, _ = _ours(name, fused, inputs, 3)
     dense_loss, _ = _ours(name, dense, inputs, 3)
     assert fusable_head(fused, fused) is fused.head
-    assert "forward" not in vars(fused.head)  # the swap is undone
+    assert "forward" not in vars(fused.head)
     torch.testing.assert_close(fused_loss, dense_loss, rtol = 1e-6, atol = 1e-6)
     fused_loss.backward()
     dense_loss.backward()
@@ -793,3 +790,88 @@ def test_sharded_wrappers_keep_the_dense_route():
         outer = type(wrapper, (torch.nn.Module,), {})()
         outer.module = model
         assert fusable_head(outer, model) is None
+
+
+def test_every_evaluation_scores_the_same_noise(tmp_path):
+    datasets = pytest.importorskip("datasets")
+    from tokenizers import Tokenizer, models
+    from transformers import PreTrainedTokenizerFast, Qwen3Config, Qwen3ForCausalLM
+    from unsloth.models.diffusion_trainer import DiffusionConfig, DiffusionTrainer
+
+    config = Qwen3Config(
+        vocab_size = VOCAB,
+        hidden_size = 16,
+        intermediate_size = 32,
+        num_hidden_layers = 1,
+        num_attention_heads = 2,
+        num_key_value_heads = 2,
+        head_dim = 8,
+        eos_token_id = EOS_ID,
+    )
+    config.architectures, config.mask_token_id = ["LLaDAModelLM"], MASK_ID
+    vocab = {f"w{i}": i for i in range(VOCAB)}
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object = Tokenizer(models.WordLevel(vocab, unk_token = "w0")),
+        pad_token = f"w{PAD_ID}",
+        eos_token = f"w{EOS_ID}",
+    )
+    row = list(range(10, 26))
+    rows = datasets.Dataset.from_list([{"input_ids": row, "labels": row}] * 4)
+
+    def make_trainer(**evaluation):
+        torch.manual_seed(0)
+        return DiffusionTrainer(
+            model = Qwen3ForCausalLM(copy.deepcopy(config)),  # the trainer sets its pad token
+            processing_class = tokenizer,
+            train_dataset = rows,
+            eval_dataset = rows,
+            args = DiffusionConfig(
+                output_dir = str(tmp_path),
+                max_steps = 3,
+                learning_rate = 1e-2,
+                save_strategy = "no",
+                use_cpu = True,
+                bf16 = False,
+                fp16 = False,
+                report_to = "none",
+                remove_unused_columns = False,
+                dataset_kwargs = {"skip_prepare_dataset": True},
+                **evaluation,
+            ),
+        )
+
+    # Persistent workers draw from the random stream in the first evaluation only.
+    trainer = make_trainer(dataloader_num_workers = 1, dataloader_persistent_workers = True)
+    training_noise = torch.get_rng_state()
+    losses = {trainer.evaluate()["eval_loss"] for _ in range(3)}
+    assert len(losses) == 1  # nothing was trained in between
+    trainer.predict(rows)
+    assert torch.equal(torch.get_rng_state(), training_noise)
+
+    trained = []
+    for evaluation in ({}, dict(eval_strategy = "steps", eval_steps = 1, eval_on_start = True)):
+        trainer = make_trainer(**evaluation)
+        trainer.train()
+        trained.append(torch.cat([p.detach().flatten() for p in trainer.model.parameters()]))
+    assert torch.equal(*trained)  # evaluating does not change the training
+
+
+def test_evaluation_keeps_the_stream_of_every_data_parallel_card(monkeypatch):
+    import contextlib
+    from unsloth.models.diffusion_trainer import DiffusionTrainer
+
+    forked = []
+
+    @contextlib.contextmanager
+    def fork_rng(devices, device_type):
+        forked.extend(devices)
+        yield
+
+    monkeypatch.setattr(torch.random, "fork_rng", fork_rng)
+    monkeypatch.setattr(torch, "manual_seed", lambda seed: None)
+    monkeypatch.setattr(DiffusionTrainer.__bases__[0], "evaluation_loop", lambda self: None)
+    trainer = DiffusionTrainer.__new__(DiffusionTrainer)
+    trainer.model = torch.nn.Linear(2, 2)
+    trainer.args = SimpleNamespace(device = torch.device("cuda:0"), n_gpu = 2, seed = 0)
+    trainer.evaluation_loop()
+    assert {str(d) for d in forked} == {"cuda:0", "cuda:1"}

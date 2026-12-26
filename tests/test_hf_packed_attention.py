@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Packed rows on the transformers modeling path run varlen attention, and nothing else changes."""
 
 import contextlib
 import gc
@@ -10,7 +9,7 @@ import weakref
 
 import pytest
 import torch
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 from unsloth.utils import hf_packed_attention as hpa
 
@@ -25,7 +24,6 @@ def _hf_window_mask(
     window,
     device = "cpu",
 ):
-    """The mask transformers builds for a packed row on a sliding layer: its own mask functions."""
     from transformers.masking_utils import (
         and_masks,
         find_packed_sequence_indices,
@@ -93,7 +91,6 @@ def test_windowed_mask_is_recognised_only_with_its_window(window):
     lengths = [2, 7, 130, 4]
     mask, cu, total = _hf_window_mask(lengths, window), _cu(lengths), sum(lengths)
     assert hpa._mask_is_block_causal(mask, cu, total, window)
-    # One off either way, or no window at all, is a different band for the 130-token document.
     for wrong in (window - 1 or None, window + 1, None):
         hpa._MASK_CHECK.clear()
         assert not hpa._mask_is_block_causal(mask, cu, total, wrong)
@@ -118,7 +115,6 @@ def test_sliding_and_full_layers_keep_their_own_verdicts():
     assert hpa._mask_is_block_causal(full, cu, 15)
     assert hpa._mask_is_block_causal(sliding, cu, 15, 3)
     assert hpa.HF_PACKED_ATTENTION_STATS["mask_checks"] == checks
-    # The same mask object asked about another window is checked, not answered from the cache.
     assert not hpa._mask_is_block_causal(full, cu, 15, 3)
 
 
@@ -126,7 +122,6 @@ def test_mask_verdict_is_cached_per_mask_object():
     lengths = [4, 4]
     mask, cu = _block_causal(lengths), _cu(lengths)
     assert hpa._mask_is_block_causal(mask, cu, 8)
-    # Same object: the cached verdict stands. A new object is checked again.
     assert hpa._mask_is_block_causal(mask, cu, 8)
     other = torch.ones(8, 8, dtype = torch.bool).tril()[None, None]
     assert not hpa._mask_is_block_causal(other, cu, 8)
@@ -161,7 +156,6 @@ def test_unpacked_calls_go_straight_through(monkeypatch):
 
 
 _CUDA = pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA device")
-# torch varlen is never used on ROCm (_torch_varlen returns None there).
 _TORCH_VARLEN_HOST = pytest.mark.skipif(
     torch.version.hip is not None, reason = "torch varlen is off on ROCm"
 )
@@ -194,7 +188,6 @@ _TORCH_VARLEN_HOST = pytest.mark.skipif(
     ],
 )
 def test_packed_calls_that_varlen_cannot_express_fall_back(monkeypatch, why):
-    """Each reason alone sends the call to the wrapped sdpa; "none" is the control that takes varlen."""
     from unsloth.utils.attention_dispatch import HAS_FLASH_ATTENTION, HAS_XFORMERS
 
     if not (HAS_FLASH_ATTENTION or HAS_XFORMERS or hpa._torch_varlen(torch.device("cuda", 0))):
@@ -208,10 +201,8 @@ def test_packed_calls_that_varlen_cannot_express_fall_back(monkeypatch, why):
     kwargs = {"packed_seq_lengths": torch.tensor(lengths, dtype = torch.int32)}
     dropout, mask, v_width = 0.0, _block_causal(lengths, "cuda"), D
     if why == "window_inside_documents":
-        # Both documents fit the window, so the band is the plain block-causal mask.
         module.sliding_window = 4
     elif why == "sliding_wrong_window":
-        # The layer says 2, the mask has no band.
         module.sliding_window = 2
     elif why == "zero_window":
         kwargs["sliding_window"] = 0
@@ -289,8 +280,7 @@ def _plain_sdpa(
     is_causal = None,
     **kwargs,
 ):
-    # Not transformers' sdpa_attention_forward: compiling that after importing unsloth trips a Dynamo
-    # guard bug on torch <= 2.13, with or without this wrapper.
+    # Plain sdpa: compiling transformers' own after importing unsloth trips a Dynamo bug on torch <= 2.13.
     out = torch.nn.functional.scaled_dot_product_attention(q, k, v, attn_mask = mask, scale = scaling)
     return out.transpose(1, 2), None
 
@@ -368,9 +358,8 @@ def test_install_forwards_router_sentinels_and_runs_once(monkeypatch):
     assert hpa.enable_hf_packed_attention()
     installed = mapping["sdpa"]
     assert installed is hpa._sdpa_packed_varlen and hpa._ORIG_SDPA[0] is router
-    # A zoo router re-running on the next load sees its own sentinel and leaves the chain alone.
+    # A zoo router re-running on the next load sees its own sentinel.
     assert getattr(installed, "_unsloth_gemma4_flash", False)
-    # A router stacked above later never gets wrapped a second time.
     monkeypatch.setitem(mapping, "sdpa", router)
     assert hpa.enable_hf_packed_attention()
     assert mapping["sdpa"] is router and hpa._ORIG_SDPA[0] is router
@@ -387,7 +376,7 @@ def test_rocm_keeps_windowed_rows_off_flash_attn(monkeypatch, window):
     dispatched = []
     monkeypatch.delenv("UNSLOTH_HF_PACKED_VARLEN", raising = False)
     monkeypatch.setattr(torch.version, "hip", "6.4")
-    # Torch varlen off (failed self-check), so rows reach flash-attn.
+    # Torch varlen off, so rows reach flash-attn.
     monkeypatch.setattr(hpa, "_TORCH_VARLEN", [None])
     monkeypatch.setattr(ad, "select_attention_backend", lambda use_varlen = False: ad.FLASH_VARLEN)
     monkeypatch.setattr(ad, "run_attention", lambda **kwargs: dispatched.append(1) or kwargs["Q"])
@@ -420,8 +409,6 @@ def _block_flag(
 
 @pytest.mark.parametrize("in_block,leaves", [(True, True), (True, None), (False, True)])
 def test_packed_rows_leave_a_compiled_block_for_the_eager_wrapper(monkeypatch, in_block, leaves):
-    """Inside an Unsloth compiled block a packed call the predicate sends out runs the wrapper
-    eagerly (one graph break); CPU rows and a user's own compile keep sdpa in the graph."""
     hpa._ORIG_SDPA[0] = _plain_sdpa
     monkeypatch.delenv("UNSLOTH_HF_PACKED_VARLEN", raising = False)
     _block_flag(monkeypatch, in_block, leaves)
@@ -447,7 +434,6 @@ def test_packed_rows_leave_a_compiled_block_for_the_eager_wrapper(monkeypatch, i
     else:
         assert hpa.HF_PACKED_ATTENTION_STATS == before
         assert breaks == 0
-    # Unpacked rows stay in the graph either way.
     torch._dynamo.reset()
     torch._dynamo.utils.counters.clear()
     plain = torch.compile(
@@ -479,8 +465,7 @@ def test_compiled_block_keeps_rows_on_torch_with_cheap_cudnn_plans(monkeypatch):
 
 
 def test_compiled_block_verdict_is_computed_eagerly_while_tracing(monkeypatch):
-    """The probe runs real tensors once per key; traced instead (an lru_cache wrapper is traced
-    through __wrapped__) it saw fake tensors and kept every row in the graph."""
+    """A traced probe (lru_cache is traced through __wrapped__) sees fake tensors."""
     calls = []
 
     def probe(*key):
@@ -503,8 +488,6 @@ def test_compiled_block_verdict_is_computed_eagerly_while_tracing(monkeypatch):
 @_CUDA
 @_TORCH_VARLEN_HOST
 def test_packed_rows_in_a_compiled_block_take_varlen(monkeypatch):
-    """Real predicate, evaluated while tracing: it must agree with the eager verdict, and a row it
-    sends out takes the varlen kernel."""
     if hpa._torch_varlen(torch.device("cuda", 0)) is None:
         pytest.skip(
             reason = "varlen kernel needs torch's varlen_attn with window_size (CUDA torch >= 2.11)"
@@ -530,14 +513,14 @@ def test_packed_rows_in_a_compiled_block_take_varlen(monkeypatch):
         )[0],
     )
     for t, dims in ((q, (2,)), (k, (2,)), (v, (2,)), (mask, (2, 3))):
-        torch._dynamo.mark_dynamic(t, dims)  # as _block_compile marks the sequence
+        torch._dynamo.mark_dynamic(t, dims)
     before = hpa.HF_PACKED_ATTENTION_STATS["fast"]
     fast = fn(q, k, v)
     expected = hpa._leaves_block_probe("cuda", 0, torch.bfloat16, D, None)
     assert hpa._LEAVES_BLOCK[("cuda", 0, torch.bfloat16, D, None)] is expected
     assert hpa.HF_PACKED_ATTENTION_STATS["fast"] == before + int(expected)
     if hpa._SLOW_CUDNN_PLANS and torch.cuda.get_device_capability(0)[0] == 10:
-        assert expected  # the case this exists for: SM100 picks cuDNN for the dense mask
+        assert expected  # SM100 picks cuDNN for the dense mask
     ref, _ = sdpa_attention_forward(module, q, k, v, mask, scaling = 0.11)
     torch.testing.assert_close(fast.float(), ref.float(), atol = 2e-2, rtol = 2e-2)
 
@@ -601,7 +584,6 @@ def test_new_lengths_tensor_with_a_cached_mask_is_checked_again():
     lengths = [3, 3]
     mask = _block_causal(lengths)
     assert hpa._mask_is_block_causal(mask, _cu(lengths), 6)
-    # A different cu_seqlens object must not be compared elementwise against the cached one.
     assert hpa._mask_is_block_causal(mask, _cu(lengths), 6)
 
 
@@ -641,8 +623,6 @@ def test_compiling_leaves_the_counters_alone(monkeypatch):
 @_CUDA
 @pytest.mark.parametrize("mode", ["training_no_grad", "eval_grad", "eval_no_grad"])
 def test_int32_guard_follows_training_or_grad_mode(monkeypatch, mode):
-    """A reentrant checkpoint's no_grad forward (training) and its recompute both fall back; a pure
-    no_grad eval forward allocates no backward buffer and keeps varlen."""
     import unsloth.utils.attention_dispatch as ad
 
     seen, orig = _calls()
@@ -682,7 +662,6 @@ def test_int32_safe_groups_split_at_document_boundaries(monkeypatch):
         if following is not None:
             assert following[0] == end and following[2] == stop
     assert len(groups) > 1
-    # One document alone past the limit cannot be split.
     assert hpa._int32_safe_groups([37, 300], 8, 64) is None
 
 
@@ -690,8 +669,6 @@ def test_int32_safe_groups_split_at_document_boundaries(monkeypatch):
 @pytest.mark.parametrize("window", [None, 4])
 @pytest.mark.parametrize("route", ["torch", "dispatch"])
 def test_int32_guard_splits_documents_instead_of_the_dense_fallback(monkeypatch, route, window):
-    """A row past the varlen backward's int32 limit runs the kernel per group of documents, and the
-    output and gradients are the unsplit kernel's; SDPA over the dense mask is never reached."""
     import unsloth.utils.attention_dispatch as ad
 
     if route == "torch" and hpa._torch_varlen(torch.device("cuda", 0)) is None:
@@ -700,7 +677,7 @@ def test_int32_guard_splits_documents_instead_of_the_dense_fallback(monkeypatch,
         if not (ad.HAS_FLASH_ATTENTION or ad.HAS_XFORMERS):
             pytest.skip("needs xformers or flash-attn")
         monkeypatch.setattr(hpa, "_torch_varlen", lambda device: None)
-        # Where torch's packed kernels beat xformers the dispatcher picks sdpa: pin the varlen one.
+        # The dispatcher may pick sdpa over xformers, so pin the varlen backend.
         backend = ad.FLASH_VARLEN if ad.HAS_FLASH_ATTENTION else ad.XFORMERS
         monkeypatch.setattr(ad, "select_attention_backend", lambda **kwargs: backend)
 
@@ -744,13 +721,11 @@ def test_int32_guard_splits_documents_instead_of_the_dense_fallback(monkeypatch,
         if torch.version.hip is None:
             torch.testing.assert_close(a, b, atol = 0, rtol = 0)
         else:
-            # ROCm AOTriton bf16 rounding varies per launch shape: self-check tolerance, not bit equality.
+            # ROCm AOTriton bf16 rounding varies per launch shape, so no bit equality.
             assert (a.float() - b.float()).abs().max() <= 0.02 * b.float().abs().max() + 1e-3
 
 
 def test_block_varlen_kwargs_sends_rows_past_int32_to_the_eager_wrapper(monkeypatch):
-    """The traced kernel cannot split a row, so the eager wrapper (which can) runs it; a document that
-    alone overflows keeps the previous dense path."""
     import unsloth.utils.attention_dispatch as ad
 
     hpa._ORIG_SDPA[0] = _plain_sdpa
@@ -843,7 +818,6 @@ def test_torch_varlen_kill_switch(monkeypatch):
 @_TORCH_VARLEN_HOST
 @pytest.mark.parametrize("policy", ["math_only", "flash_disabled", "math_first", "deterministic"])
 def test_an_sdpa_policy_keeps_every_varlen_kernel_off(monkeypatch, policy):
-    """The wrapped sdpa runs, not torch varlen nor the xformers / flash-attn dispatch; outside, varlen runs."""
     import contextlib
     from torch.nn.attention import SDPBackend, sdpa_kernel
     from unsloth.utils import attention_dispatch as ad
@@ -901,7 +875,6 @@ def test_an_sdpa_policy_keeps_every_varlen_kernel_off(monkeypatch, policy):
 @_CUDA
 @pytest.mark.parametrize("window", [None, 4])
 def test_tiny_mistral_packed_row_matches_the_masked_path(monkeypatch, window):
-    """A real sliding-window decoder: packed logits and grads with the wrapper equal the wrapped sdpa."""
     transformers = pytest.importorskip("transformers")
     from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
     from unsloth.utils.attention_dispatch import HAS_FLASH_ATTENTION, HAS_XFORMERS
@@ -912,7 +885,7 @@ def test_tiny_mistral_packed_row_matches_the_masked_path(monkeypatch, window):
     monkeypatch.delenv("UNSLOTH_HF_PACKED_VARLEN", raising = False)
     from transformers.integrations.sdpa_attention import sdpa_attention_forward
 
-    # transformers' own entry: an earlier test can leave the installed wrapper in the mapping.
+    # An earlier test can leave the installed wrapper in the mapping.
     monkeypatch.setitem(ALL_ATTENTION_FUNCTIONS, "sdpa", sdpa_attention_forward)
     assert hpa.enable_hf_packed_attention()
     torch.manual_seed(0)
@@ -951,7 +924,6 @@ def test_tiny_mistral_packed_row_matches_the_masked_path(monkeypatch, window):
         torch.testing.assert_close(a, b, atol = 3e-2, rtol = 5e-2)
 
 
-# Gemma-4 global layers: head_dim 512, past every flash kernel, take SDPA's efficient kernel over cu_seqlens.
 def _efficient_varlen_op() -> bool:
     try:
         forward = torch.ops.aten._efficient_attention_forward.default._schema
@@ -998,7 +970,6 @@ def _wide_inputs(
 @pytest.mark.parametrize("window", [None, 5])
 @pytest.mark.parametrize("n_kv", [8, 2, 1])
 def test_wide_heads_match_sdpa_over_the_dense_mask(_efficient_fresh, n_kv, window):
-    """Output and dQ / dK / dV equal transformers' sdpa over the real mask, Gemma-4 scaling 1.0."""
     from transformers.integrations.sdpa_attention import sdpa_attention_forward
 
     hpa._ORIG_SDPA[0] = sdpa_attention_forward
@@ -1032,7 +1003,6 @@ def test_wide_heads_match_sdpa_over_the_dense_mask(_efficient_fresh, n_kv, windo
 @_CUDA
 @_EFFICIENT_HOST
 def test_wide_heads_keep_documents_apart(_efficient_fresh):
-    """Each document of the packed row equals that document attended alone."""
     from transformers.integrations.sdpa_attention import sdpa_attention_forward
 
     hpa._ORIG_SDPA[0] = sdpa_attention_forward
@@ -1080,7 +1050,6 @@ def test_wide_heads_keep_documents_apart(_efficient_fresh):
     ],
 )
 def test_wide_heads_fall_back_to_the_wrapped_sdpa(_efficient_fresh, monkeypatch, why):
-    """Each reason alone sends a head_dim 512 call to the wrapped sdpa; "none" is the control."""
     import contextlib
     from torch.nn.attention import SDPBackend, sdpa_kernel
 
@@ -1184,7 +1153,7 @@ def test_the_efficient_kill_switch_is_read_on_every_call(_efficient_fresh, monke
 def test_a_non_contiguous_head_dim_is_copied_not_refused(_efficient_fresh):
     cu = torch.tensor([0, 5, 12], device = "cuda", dtype = torch.int32)
     base = torch.randn(1, 4, 12, 1024, device = "cuda", dtype = torch.bfloat16)
-    q = base[..., ::2]  # head dim 512 with stride 2
+    q = base[..., ::2]
     assert q.stride(-1) == 2
     out = hpa._efficient_varlen(q, q, q, cu, 7, 512**-0.5, None)
     ref = hpa._efficient_varlen(
@@ -1225,7 +1194,7 @@ def test_a_cuda_fault_in_the_efficient_kernel_is_not_a_refusal(_efficient_fresh,
 def test_a_shape_the_flash_impl_refuses_takes_the_efficient_kernel(
     _efficient_fresh, monkeypatch, backend
 ):
-    """FA4 on sm100 lacks hd256 + window: without flash-attn / xformers it takes the efficient kernel."""
+    """FA4 on sm100 lacks hd256 + window."""
     from transformers.integrations.sdpa_attention import sdpa_attention_forward
     from unsloth.utils import attention_dispatch as ad
     from unsloth.utils import flash_impl
@@ -1298,7 +1267,6 @@ def test_wide_heads_under_reentrant_checkpoint(_efficient_fresh):
 @_CUDA
 @_EFFICIENT_HOST
 def test_wide_heads_leave_a_compiled_caller_alone(_efficient_fresh):
-    """Under fullgraph compile the wrapper returns the wrapped sdpa: no graph break, no counters."""
     hpa._ORIG_SDPA[0] = _plain_sdpa
     lengths = [3, 5]
     module = types.SimpleNamespace(is_causal = True, num_key_value_groups = 1, training = False)
@@ -1320,7 +1288,6 @@ def test_wide_heads_leave_a_compiled_caller_alone(_efficient_fresh):
 @_EFFICIENT_HOST
 @pytest.mark.parametrize("k_eq_v", [False, True])
 def test_tiny_gemma4_packed_row_matches_each_document(_efficient_fresh, monkeypatch, k_eq_v):
-    """Gemma4 global_head_dim 512: efficient kernel; logits / grads match sdpa and each doc alone."""
     transformers = pytest.importorskip("transformers")
     if not hasattr(transformers, "Gemma4TextConfig"):
         pytest.skip("this transformers has no Gemma 4")
@@ -1329,7 +1296,7 @@ def test_tiny_gemma4_packed_row_matches_each_document(_efficient_fresh, monkeypa
     hpa._ORIG_SDPA[0] = None
     from transformers.integrations.sdpa_attention import sdpa_attention_forward
 
-    # transformers' own entry: an earlier test can leave the installed wrapper in the mapping.
+    # An earlier test can leave the installed wrapper in the mapping.
     monkeypatch.setitem(ALL_ATTENTION_FUNCTIONS, "sdpa", sdpa_attention_forward)
     assert hpa.enable_hf_packed_attention()
     torch.manual_seed(0)
@@ -1372,7 +1339,7 @@ def test_tiny_gemma4_packed_row_matches_each_document(_efficient_fresh, monkeypa
     fast_logits, fast_grads = run()
     stats = hpa.HF_PACKED_ATTENTION_STATS
     assert stats["efficient"] == before["efficient"] + 1
-    # Without torch varlen (torch 2.10 and older) the windowed sliding layer may have no varlen route.
+    # Without torch varlen (torch <= 2.10) the windowed layer may have no varlen route.
     assert stats["fast"] + stats["fallback"] == before["fast"] + before["fallback"] + 2
     if hpa._torch_varlen(ids.device) is not None:
         assert stats["fast"] == before["fast"] + 2
@@ -1392,8 +1359,7 @@ def test_tiny_gemma4_packed_row_matches_each_document(_efficient_fresh, monkeypa
 
 
 def _varlen_meta(result):
-    """(cu_seqlens, longest document) from block_varlen_kwargs: the longest document travels as the
-    length of a dynamic carrier tensor, so a new longest document does not recompile the block."""
+    """The longest document is the carrier's length, so a new one does not recompile."""
     cu_seqlens, carrier = result
     assert isinstance(carrier, torch.Tensor) and carrier.dim() == 1
     return cu_seqlens, carrier.shape[0]
@@ -1414,7 +1380,6 @@ def _block_layer(
     "case", ["cpu", "unpacked", "eager_impl", "bad_window", "no_attention", "disabled"]
 )
 def test_block_varlen_kwargs_refusals_keep_the_dense_path(monkeypatch, case):
-    """Every refusal leaves the compiled block on its previous path (SDPA over the dense mask)."""
     hpa._ORIG_SDPA[0] = _plain_sdpa
     monkeypatch.delenv("UNSLOTH_HF_PACKED_VARLEN", raising = False)
     lengths = [3, 3]
@@ -1422,7 +1387,7 @@ def test_block_varlen_kwargs_refusals_keep_the_dense_path(monkeypatch, case):
     kwargs = {"packed_seq_lengths": torch.tensor(lengths), "attention_mask": _block_causal(lengths)}
     layer = _block_layer()
     if case == "cpu":
-        pass  # hidden states on CPU
+        pass
     else:
         monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda self: True))
     if case == "unpacked":
@@ -1465,13 +1430,11 @@ def test_block_varlen_kwargs_prepares_metadata_and_checks_the_mask(monkeypatch):
     before = hpa.HF_PACKED_ATTENTION_STATS["compiled"]
     assert _varlen_meta(hpa.block_varlen_kwargs(_block_layer(), hidden, kwargs)) == (cu, 5)
     assert hpa.HF_PACKED_ATTENTION_STATS["compiled"] == before + 1
-    # A mask that is not this block-causal one (one causal span over both documents) is refused.
     kwargs["attention_mask"] = _block_causal([8])
     assert hpa.block_varlen_kwargs(_block_layer(), hidden, kwargs) is None
 
 
 def test_block_varlen_kwargs_rechecks_a_mask_edited_in_place(monkeypatch):
-    """The per-forward cache keys on tensor versions: a mask edited in place is checked again."""
     hpa._ORIG_SDPA[0] = _plain_sdpa
     monkeypatch.delenv("UNSLOTH_HF_PACKED_VARLEN", raising = False)
     monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda self: True))
@@ -1488,12 +1451,11 @@ def test_block_varlen_kwargs_rechecks_a_mask_edited_in_place(monkeypatch):
     mask = _block_causal(lengths)
     kwargs = {"packed_seq_lengths": torch.tensor(lengths), "attention_mask": mask}
     assert _varlen_meta(hpa.block_varlen_kwargs(_block_layer(), hidden, kwargs)) == (cu, 5)
-    mask[..., 4, 0] = True  # the second document now sees the first
+    mask[..., 4, 0] = True
     assert hpa.block_varlen_kwargs(_block_layer(), hidden, kwargs) is None
 
 
 def test_block_varlen_kwargs_does_not_serve_inference_metadata_to_training(monkeypatch):
-    """inference_mode forward then a training forward on the same batch: fresh cu_seqlens."""
     hpa._ORIG_SDPA[0] = _plain_sdpa
     monkeypatch.delenv("UNSLOTH_HF_PACKED_VARLEN", raising = False)
     monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda self: True))
@@ -1519,7 +1481,6 @@ def test_block_varlen_kwargs_does_not_serve_inference_metadata_to_training(monke
 
 
 def test_block_varlen_kwargs_survives_a_collected_mask_then_none(monkeypatch):
-    """Same lengths, the cached mask collected, then a call without a mask: refused, not a crash."""
     hpa._ORIG_SDPA[0] = _plain_sdpa
     monkeypatch.delenv("UNSLOTH_HF_PACKED_VARLEN", raising = False)
     monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda self: True))
@@ -1539,8 +1500,6 @@ def test_block_varlen_kwargs_survives_a_collected_mask_then_none(monkeypatch):
 
 
 def test_block_varlen_kwargs_honours_the_sdpa_policy_each_step(monkeypatch):
-    """Deterministic mode / a math-only sdpa_kernel is read per step, not cached with the hardware
-    verdict: while it asks for SDPA the block keeps the dense path, and the fast path returns after."""
     hpa._ORIG_SDPA[0] = _plain_sdpa
     monkeypatch.delenv("UNSLOTH_HF_PACKED_VARLEN", raising = False)
     monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda self: True))
@@ -1557,7 +1516,6 @@ def test_block_varlen_kwargs_honours_the_sdpa_policy_each_step(monkeypatch):
     hidden = torch.randn(1, 8, 8)
     for wants_sdpa in (True, False):
         policy[0] = wants_sdpa
-        # A new step: new lengths and mask objects.
         kwargs = {
             "packed_seq_lengths": torch.tensor(lengths),
             "attention_mask": _block_causal(lengths),
@@ -1567,7 +1525,6 @@ def test_block_varlen_kwargs_honours_the_sdpa_policy_each_step(monkeypatch):
 
 
 def test_block_varlen_kwargs_rechecks_the_sdpa_policy_on_reused_tensors(monkeypatch):
-    """A cache hit must still refuse cached metadata once the sdpa policy flips."""
     hpa._ORIG_SDPA[0] = _plain_sdpa
     monkeypatch.delenv("UNSLOTH_HF_PACKED_VARLEN", raising = False)
     monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda self: True))
@@ -1594,9 +1551,7 @@ def test_block_varlen_kwargs_rechecks_the_sdpa_policy_on_reused_tensors(monkeypa
 
 
 def test_traced_block_varlen_compiles_once_for_every_longest_document(monkeypatch):
-    """The longest document reaches the traced varlen call as a dynamic carrier length: as a Python int
-    it was guarded on, so each new longest document recompiled every block (FastModel Qwen3 packing,
-    B200: "kwargs['_unsloth_block_varlen'][1] == 23")."""
+    """As a Python int, the longest document is guarded on and recompiles every block."""
     from torch._dynamo.testing import CompileCounter
 
     hpa._ORIG_SDPA[0] = _plain_sdpa
@@ -1632,7 +1587,6 @@ def test_traced_block_varlen_compiles_once_for_every_longest_document(monkeypatc
         )
         assert varlen is not None
         q = torch.randn(1, 4, total, 16)
-        # As the block compiler marks them (_mark_seq_dynamic / _mark_packed_dynamic).
         torch._dynamo.maybe_mark_dynamic(q, 2)
         torch._dynamo.maybe_mark_dynamic(mask, 2)
         torch._dynamo.maybe_mark_dynamic(mask, 3)
@@ -1645,8 +1599,6 @@ def test_traced_block_varlen_compiles_once_for_every_longest_document(monkeypatc
 
 @pytest.mark.parametrize("in_graph", [True, False])
 def test_traced_block_varlen_call_stays_in_the_graph(monkeypatch, in_graph):
-    """With prepared metadata the traced wrapper calls the varlen op without a graph break; when the
-    op cannot take the shape it keeps the wrapped sdpa, and the private kwarg never reaches it."""
     seen = {}
 
     def orig(module, q, k, v, mask, **kwargs):
@@ -1655,7 +1607,7 @@ def test_traced_block_varlen_call_stays_in_the_graph(monkeypatch, in_graph):
 
     hpa._ORIG_SDPA[0] = orig
     monkeypatch.delenv("UNSLOTH_HF_PACKED_VARLEN", raising = False)
-    # Fake tensors keep their real (CPU) device here; the GPU test below covers the real checks.
+    # Fake tensors keep their real (CPU) device here, so the device checks are patched out.
     monkeypatch.setattr(hpa, "_static_window", lambda *args: None)
     monkeypatch.setattr(hpa, "_varlen_in_graph", lambda *args: in_graph)
     monkeypatch.setattr(
@@ -1688,7 +1640,6 @@ def test_traced_block_varlen_call_stays_in_the_graph(monkeypatch, in_graph):
 
 @pytest.mark.parametrize("in_graph", [True, False])
 def test_traced_packed_probes_take_symbolic_head_dims(monkeypatch, in_graph):
-    """dynamic = True head sizes reach the probes as plain ints; the sequence dim stays dynamic."""
     from torch._dynamo.testing import CompileCounter
 
     keys = []
@@ -1739,7 +1690,7 @@ def test_traced_packed_probes_take_symbolic_head_dims(monkeypatch, in_graph):
         fullgraph = True,
         dynamic = True,
     )
-    # Segment counts and lengths avoid the head sizes (4, 2, 16): duck sizing would tie them.
+    # Counts and lengths avoid head sizes (4, 2, 16): duck sizing would tie them.
     for lengths in ([2, 2, 2], [2, 5, 4, 1, 1], [7, 1, 1, 6, 2, 3]):
         T = sum(lengths)
         q = torch.randn(1, 4, T, 16)
@@ -1762,8 +1713,7 @@ def test_traced_packed_probes_take_symbolic_head_dims(monkeypatch, in_graph):
 
 
 def test_shared_forward_with_mixed_head_dims_compiles(monkeypatch):
-    """Gemma4-style mixed head_dim: allow_unspec_int_on_nn_module (set by unsloth_zoo) makes
-    self.head_dim symbolic even with dynamic = None; the probes must still get plain ints."""
+    """unsloth_zoo's allow_unspec_int_on_nn_module makes head_dim symbolic even with dynamic = None."""
     from torch._dynamo.testing import CompileCounter
 
     if not hasattr(torch._dynamo.config, "allow_unspec_int_on_nn_module"):
@@ -1838,16 +1788,13 @@ def test_shared_forward_with_mixed_head_dims_compiles(monkeypatch):
 @_TORCH_VARLEN_HOST
 @pytest.mark.parametrize("window", [None, 4])
 def test_block_varlen_runs_inside_the_graph_and_matches_dense_sdpa(monkeypatch, window):
-    """Real op, compiled fullgraph with the sequence dim dynamic like _block_compile: no graph break,
-    one graph across segment layouts after the first change, forward and backward match SDPA."""
     if hpa._torch_varlen(torch.device("cuda", 0)) is None:
         pytest.skip(
             reason = "varlen kernel needs torch's varlen_attn with window_size (CUDA torch >= 2.11)"
         )
     from transformers.integrations.sdpa_attention import sdpa_attention_forward
 
-    # Engagement without a Python side effect (Dynamo would guard on a counter): the dense fallback
-    # fails the test, so every layout below ran the in-graph kernel.
+    # A counter would be guarded on by Dynamo, so a raising dense fallback proves engagement.
     def _dense(*args, **kwargs):
         raise AssertionError("packed row fell back to SDPA over the dense mask")
 
@@ -1898,13 +1845,12 @@ def test_block_varlen_runs_inside_the_graph_and_matches_dense_sdpa(monkeypatch, 
         for g, r in zip(got, ref):
             torch.testing.assert_close(g.float(), r.float(), atol = 3e-2, rtol = 3e-2)
     assert sum(torch._dynamo.utils.counters["graph_break"].values()) == 0
-    # max_seqlen specializes once, then is dynamic: at most two graphs for four layouts.
+    # max_seqlen specializes once, then is dynamic.
     assert torch._dynamo.utils.counters["stats"]["unique_graphs"] <= 2
 
 
 @pytest.mark.parametrize("mode", ["no_grad", "inference_mode"])
 def test_varlen_in_graph_probe_runs_its_backward_with_grad_enabled(monkeypatch, mode):
-    """Probe under no_grad must still run and check a backward (verdict is cached for all modes)."""
     seen = []
 
     def torch_varlen(device):
@@ -1915,12 +1861,12 @@ def test_varlen_in_graph_probe_runs_its_backward_with_grad_enabled(monkeypatch, 
     context = torch.no_grad() if mode == "no_grad" else torch.inference_mode()
     with context:
         assert hpa._varlen_in_graph_probe(0, torch.bfloat16, 64, 8, 2, None) is False
-        assert torch.is_grad_enabled() is False  # the caller's mode is restored
+        assert torch.is_grad_enabled() is False
     assert seen == [(True, False)]
 
 
 class _RecordTensors(torch.overrides.TorchFunctionMode):
-    """Weak references to every tensor a probe makes; factory calls land on the CPU."""
+    """Factory calls land on the CPU."""
 
     def __init__(self):
         super().__init__()
@@ -1958,14 +1904,13 @@ class _BackwardFails(torch.autograd.Function):
 
 
 def test_varlen_in_graph_probe_frees_its_graph_when_backward_fails(monkeypatch):
-    """A probe pack hook returning its input saves an output on its own node, a cycle gc cannot break:
-    an aborted probe backward kept the whole probe graph alive for the rest of the run."""
+    """A pack hook returning its input makes a cycle gc cannot break if the probe backward aborts."""
     from unsloth.utils import flash_impl
 
     monkeypatch.setattr(hpa, "_torch_varlen", lambda device: object())
     monkeypatch.setattr(hpa, "_hip_window_ok", lambda device, window: True)
     monkeypatch.setattr(flash_impl, "flash_impl_allows", lambda *args: True)
-    # sigmoid saves its own output for backward, like the flash kernel's out / logsumexp.
+    # sigmoid saves its own output for backward, like the flash kernel does.
     monkeypatch.setattr(
         hpa,
         "_flash_varlen",
@@ -1979,7 +1924,6 @@ def test_varlen_in_graph_probe_frees_its_graph_when_backward_fails(monkeypatch):
 
 
 def test_hip_varlen_match_frees_its_comparison_graph(monkeypatch):
-    """ROCm check: the error terms are built from grad-tracked outputs and never backpropagated."""
     monkeypatch.setattr(hpa, "_TORCH_VARLEN", [object()])
 
     def matching(q, k, v, cu_seqlens, longest, scale, window):
@@ -1998,14 +1942,12 @@ def test_hip_varlen_match_frees_its_comparison_graph(monkeypatch):
 
 @pytest.mark.parametrize("compiled", [False, True])
 def test_varlen_in_graph_probe_inside_a_nonreentrant_checkpoint(monkeypatch, compiled):
-    """First trace inside a non-reentrant checkpoint (VLMs under DDP): the probe's own backward must
-    not go through the checkpoint's saved-tensor hooks, and the outer backward must still recompute."""
+    """The probe's backward must bypass the non-reentrant checkpoint's saved-tensor hooks."""
     from torch.utils.checkpoint import checkpoint
 
     seen = []
 
     def torch_varlen(device):
-        # Stands in for the probe's kernel forward and backward (CUDA only).
         try:
             q = torch.zeros(4, 4, requires_grad = True)
             (q @ q).sin().sum().backward()
@@ -2036,7 +1978,6 @@ def test_varlen_in_graph_probe_inside_a_nonreentrant_checkpoint(monkeypatch, com
 @_TORCH_VARLEN_HOST
 @pytest.mark.parametrize("mode", ["no_grad", "inference_mode"])
 def test_varlen_in_graph_verdict_does_not_depend_on_the_first_grad_mode(monkeypatch, mode):
-    """Real probe under no_grad / inference_mode caches the grad-enabled answer."""
     if hpa._torch_varlen(torch.device("cuda", 0)) is None:
         pytest.skip(
             reason = "varlen kernel needs torch's varlen_attn with window_size (CUDA torch >= 2.11)"
@@ -2055,7 +1996,6 @@ def test_varlen_in_graph_verdict_does_not_depend_on_the_first_grad_mode(monkeypa
 @_CUDA
 @_TORCH_VARLEN_HOST
 def test_reentrant_checkpoint_first_trace_keeps_the_block_varlen_path(monkeypatch):
-    """First compiled inside a reentrant checkpoint: forward and recompute both run varlen."""
     if hpa._torch_varlen(torch.device("cuda", 0)) is None:
         pytest.skip(
             reason = "varlen kernel needs torch's varlen_attn with window_size (CUDA torch >= 2.11)"
@@ -2101,7 +2041,7 @@ def test_reentrant_checkpoint_first_trace_keeps_the_block_varlen_path(monkeypatc
     grad = torch.randn_like(out)
     out.backward(grad)  # reentrant checkpoint refuses autograd.grad
     got = (q.grad, k.grad, v.grad)
-    # Math reference: the dense-mask backend sdpa picks can change with earlier tests in this file.
+    # Math reference: sdpa's dense-mask backend can change with earlier tests in this file.
     with torch.nn.attention.sdpa_kernel(torch.nn.attention.SDPBackend.MATH):
         ref_out, _ = sdpa_attention_forward(module, q, k, v, mask, scaling = 0.11)
     ref = torch.autograd.grad(ref_out, (q, k, v), grad)
@@ -2146,7 +2086,6 @@ def _dtype_seen():
 def test_packed_fp32_rows_under_autocast_run_in_the_autocast_dtype(
     monkeypatch, case, autocast, dtype, packed, expected
 ):
-    """Packed fp32 Q / K / V under autocast reach the varlen checks in the dtype SDPA runs in."""
     seen, orig = _dtype_seen()
     hpa._ORIG_SDPA[0] = orig
     monkeypatch.delenv("UNSLOTH_HF_PACKED_VARLEN", raising = False)
@@ -2271,7 +2210,6 @@ def _flash_from(fn):
 
 @pytest.mark.parametrize("kind", ["exact", "leaky", "raises"])
 def test_rocm_varlen_needs_a_matching_self_check(monkeypatch, kind):
-    """ROCm builds use torch's flash varlen only when it matches per-document attention, fwd and bwd."""
     fn = _fake_varlen(leak = kind == "leaky")
     if kind == "raises":
 
@@ -2293,7 +2231,6 @@ def test_rocm_varlen_needs_a_matching_self_check(monkeypatch, kind):
 
 
 def test_rocm_window_check_is_separate(monkeypatch):
-    """A build whose windowed rows leak keeps windowless rows on varlen and windowed rows on sdpa."""
     exact = _fake_varlen()
 
     def no_window(
@@ -2318,10 +2255,7 @@ def test_rocm_window_check_is_separate(monkeypatch):
 
 
 def _flash_like_op(real_lse_rank):
-    """aten._flash_attention_forward stand-in: (out, logsumexp, ...) whose logsumexp rank differs
-    between real and fake tensors, as ROCm's varlen does against the op's fake kernel."""
     from torch._subclasses.fake_tensor import FakeTensor
-
     def op(query, key, value, *args, **kwargs):
         heads, total = query.shape[1], query.shape[0]
         fake = isinstance(query, FakeTensor)
@@ -2336,8 +2270,6 @@ def _flash_like_op(real_lse_rank):
 def test_flash_meta_check_catches_a_logsumexp_rank_the_fake_kernel_does_not_promise(
     real_rank, expected
 ):
-    """Compiled blocks assert the op's outputs against its fake kernel; a build whose real logsumexp
-    has another rank (ROCm varlen) must keep the eager wrapper instead of failing in the graph."""
     query = torch.zeros(1, 4, 16, 8)
     key = torch.zeros(1, 2, 16, 8)
     cu_seqlens = torch.tensor([0, 7, 16], dtype = torch.int32)
@@ -2346,7 +2278,6 @@ def test_flash_meta_check_catches_a_logsumexp_rank_the_fake_kernel_does_not_prom
 
 
 def test_varlen_in_graph_probe_refuses_when_the_fake_kernel_disagrees(monkeypatch):
-    """The probe's eager forward and backward pass, but the meta check fails: no in-graph varlen."""
     import unsloth.utils.flash_impl as flash_impl
 
     monkeypatch.setattr(hpa, "_torch_varlen", lambda device: object())

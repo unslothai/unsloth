@@ -3,12 +3,29 @@
 
 import { Spinner } from "@/components/ui/spinner";
 import { useT } from "@/i18n";
+import { type FindTextIndex, indexPieces } from "@/features/find-in-page/lib/find-text-index";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type RefObject,
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Document, Page, pdfjs, usePageContext } from "react-pdf";
 import "react-pdf/dist/Page/TextLayer.css";
+import { pdfDataOptions } from "@/lib/pdf-data";
+import { pdfPassword } from "@/lib/pdf-passwords";
+import { type FileText, pause, useFileText } from "./file-text";
 import type { PageTarget } from "./kind";
+import { type FilePlace, type ListPlace, offsetOfPlace, useListPlace, usePlaceReport } from "./list-place";
 import { queueParse } from "./parse-queue";
+import { PageBox } from "./page-box";
+import { type LinkedPdf, PdfLinks } from "./pdf-links";
+import { PdfPasswordForm } from "./pdf-password-form";
 import { usePdfWorker } from "./use-pdf-worker";
 import { useWidth } from "./use-width";
 
@@ -23,7 +40,7 @@ const EDGE = 24;
 const MAX_CANVAS_PIXELS = 32 * 1024 * 1024;
 const MAX_CANVAS_SIDE = 16384;
 // PDF.js skips larger images before decoding; a 600dpi letter/A4 scan still fits.
-const PDF_OPTIONS = { maxImageSize: 64 * 1024 * 1024 };
+const PDF_OPTIONS = { maxImageSize: 64 * 1024 * 1024, ...pdfDataOptions() };
 const MIN_PIXEL_RATIO = 0.1;
 const MAX_TEXT_ITEMS = 20_000;
 const MAX_PAGE_OPERATIONS = 1_000_000;
@@ -34,10 +51,49 @@ type PdfDocument = {
   getPage(page: number): Promise<{
     getViewport(options: { scale: number }): { width: number; height: number };
     streamTextContent(): ReadableStream<{ items: unknown[] }>;
+    getTextContent(): Promise<{ items: unknown[] }>;
   }>;
 };
 
+const pageTexts = new WeakMap<object, Map<number, Promise<string>>>();
+
+function pageText(pdf: PdfDocument, index: number): Promise<string> {
+  const known = pageTexts.get(pdf) ?? new Map<number, Promise<string>>();
+  pageTexts.set(pdf, known);
+  let text = known.get(index);
+  if (!text) {
+    text = pdf
+      .getPage(index + 1)
+      .then((page) => page.getTextContent())
+      .then(({ items }) =>
+        (items as { str?: string; hasEOL?: boolean }[]).map(({ str = "", hasEOL }) => (hasEOL ? `${str}\n` : str)).join(""),
+      )
+      .catch(() => "");
+    known.set(index, text);
+  }
+  return text;
+}
+
+function indexTextLayer(page: Element): FindTextIndex {
+  const layer = page.querySelector(".textLayer");
+  if (!layer) return indexPieces([]);
+  const pieces: { node: Text | null; data: string }[] = [];
+  const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node instanceof Text) pieces.push({ node, data: node.data });
+    else if (node.nodeName === "BR") pieces.push({ node: null, data: "\n" });
+  }
+  return indexPieces(pieces);
+}
+
 const overflowed = new WeakMap<object, Set<number>>();
+
+const shapes = new WeakMap<object, Map<number, number>>();
+function shapesOf(pdf: object): Map<number, number> {
+  const known = shapes.get(pdf) ?? new Map<number, number>();
+  shapes.set(pdf, known);
+  return known;
+}
 const PageOverflow = createContext<() => void>(() => {});
 
 function PdfCanvas() {
@@ -87,7 +143,19 @@ function PdfCanvas() {
   return <canvas ref={canvasRef} className="block select-none" />;
 }
 
-function PdfPage({ pdf, index, width, aspect }: { pdf: PdfDocument; index: number; width: number; aspect: number }) {
+function PdfPage({
+  pdf,
+  index,
+  width,
+  aspect,
+  onGoTo,
+}: {
+  pdf: PdfDocument;
+  index: number;
+  width: number;
+  aspect: number;
+  onGoTo?: (page: number) => void;
+}) {
   const t = useT();
   const [own, setOwn] = useState<{ index: number; aspect: number } | null>(null);
   useEffect(() => {
@@ -95,6 +163,7 @@ function PdfPage({ pdf, index, width, aspect }: { pdf: PdfDocument; index: numbe
     pdf.getPage(index + 1).then(
       (page) => {
         const viewport = page.getViewport({ scale: 1 });
+        shapesOf(pdf).set(index, viewport.height / viewport.width);
         if (live) setOwn({ index, aspect: viewport.height / viewport.width });
       },
       () => live && setOwn({ index, aspect: Number.NaN }),
@@ -103,8 +172,11 @@ function PdfPage({ pdf, index, width, aspect }: { pdf: PdfDocument; index: numbe
       live = false;
     };
   }, [pdf, index]);
+  // A thumbnail's text cannot be selected, and laying out a dense page's text stops the app for seconds.
+  const readable = onGoTo !== undefined;
   const [selectable, setSelectable] = useState<number | null>(null);
   useEffect(() => {
+    if (!readable) return;
     let live = true;
     let reader: ReadableStreamDefaultReader<{ items: unknown[] }> | undefined;
     void (async () => {
@@ -121,7 +193,7 @@ function PdfPage({ pdf, index, width, aspect }: { pdf: PdfDocument; index: numbe
     return () => {
       live = false;
     };
-  }, [pdf, index]);
+  }, [pdf, index, readable]);
   const [tooLong, setTooLong] = useState<number | null>(null);
   const markOverflow = useCallback(() => {
     const pages = overflowed.get(pdf) ?? new Set<number>();
@@ -156,6 +228,7 @@ function PdfPage({ pdf, index, width, aspect }: { pdf: PdfDocument; index: numbe
         renderTextLayer={selectable === index}
         loading={<div style={{ height }} />}
       />
+      {onGoTo ? <PdfLinks pdf={pdf as unknown as LinkedPdf} index={index} height={height} onGoTo={onGoTo} /> : null}
     </PageOverflow.Provider>
   );
 }
@@ -166,31 +239,77 @@ function PdfPages({
   width,
   aspect,
   scrollElement,
+  place,
   target,
   onApplied,
+  onPage,
 }: {
   pdf: PdfDocument;
   pages: number;
   width: number;
   aspect: number;
   scrollElement: HTMLElement | null;
+  place: RefObject<ListPlace | null>;
   target?: PageTarget;
   onApplied?: (target: PageTarget) => void;
+  onPage?: (page: number) => void;
 }) {
+  const sizeOf = (index: number) => width * Math.max(aspect, shapesOf(pdf).get(index) ?? 0) + PAGE_GAP;
   // eslint-disable-next-line react-hooks/incompatible-library
   const virtualizer = useVirtualizer({
     count: pages,
     getScrollElement: () => scrollElement,
-    estimateSize: () => width * aspect + PAGE_GAP,
+    estimateSize: sizeOf,
+    initialOffset: () => offsetOfPlace(place.current, EDGE, sizeOf),
     paddingStart: EDGE,
     paddingEnd: EDGE - PAGE_GAP,
     overscan: 2,
   });
+  useListPlace(virtualizer, scrollElement, place);
   useEffect(() => {
     if (!target) return;
     virtualizer.scrollToIndex(Math.max(0, Math.min(target.page, pages) - 1), { align: "start" });
     onApplied?.(target);
   }, [target, pages, virtualizer, onApplied]);
+  const goTo = useCallback(
+    (page: number) => virtualizer.scrollToIndex(page - 1, { align: "start" }),
+    [virtualizer],
+  );
+  useEffect(() => {
+    if (!scrollElement || !onPage) return;
+    const tell = () => {
+      const at = virtualizer.getVirtualItemForOffset(scrollElement.scrollTop + scrollElement.clientHeight / 3);
+      if (at) onPage(at.index + 1);
+    };
+    tell();
+    scrollElement.addEventListener("scroll", tell, { passive: true });
+    return () => scrollElement.removeEventListener("scroll", tell);
+  }, [scrollElement, virtualizer, onPage]);
+  const searched = onPage !== undefined;
+  const text = useMemo(
+    (): FileText | null =>
+      searched
+        ? {
+            file: pdf,
+            container: () => scrollElement,
+            read: async (visit, signal) => {
+              for (let index = 0; index < pages && !signal.aborted; index++) {
+                const page = await pageText(pdf, index);
+                if (signal.aborted) return;
+                if (page) visit(String(index), page);
+                if (index % 20 === 19 && !(await pause(signal))) return;
+              }
+            },
+            drawn: () =>
+              [...(scrollElement?.querySelectorAll<HTMLElement>("[data-index]") ?? [])].map((element) => [element.dataset.index ?? "", element]),
+            show: (item) => goTo(Number(item) + 1),
+            ahead: (item) => Number(item) >= (virtualizer.getVirtualItemForOffset(scrollElement?.scrollTop ?? 0)?.index ?? 0),
+            index: indexTextLayer,
+          }
+        : null,
+    [searched, pdf, pages, scrollElement, virtualizer, goTo],
+  );
+  useFileText(text);
   return (
     <div className="relative mx-auto" style={{ width, height: virtualizer.getTotalSize() }}>
       {virtualizer.getVirtualItems().map((item) => (
@@ -201,8 +320,8 @@ function PdfPages({
           className="absolute top-0 left-0 w-full"
           style={{ transform: `translateY(${item.start}px)`, paddingBottom: PAGE_GAP }}
         >
-          <div className="bg-white shadow-sm ring-1 ring-black/5" style={{ minHeight: width * aspect }}>
-            <PdfPage pdf={pdf} index={item.index} width={width} aspect={aspect} />
+          <div className="relative bg-white shadow-sm ring-1 ring-black/5" style={{ minHeight: width * aspect }}>
+            <PdfPage pdf={pdf} index={item.index} width={width} aspect={aspect} onGoTo={searched ? goTo : undefined} />
           </div>
         </div>
       ))}
@@ -243,6 +362,8 @@ export default function PdfView({
   firstPageOnly = false,
   pageTarget,
   onPageTargetDone,
+  startAt,
+  onPlace,
 }: {
   file: Blob;
   scale: number;
@@ -250,6 +371,8 @@ export default function PdfView({
   pageTarget?: PageTarget;
   /** The reader moved on from the target: its owner can drop it so a remount doesn't replay it. */
   onPageTargetDone?: () => void;
+  startAt?: FilePlace;
+  onPlace?: (place: FilePlace) => void;
 }) {
   const t = useT();
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
@@ -258,12 +381,19 @@ export default function PdfView({
   const [pages, setPages] = useState(0);
   const [aspect, setAspect] = useState(1.294);
   const [failed, setFailed] = useState<Blob | null>(null);
+  const [locked, setLocked] = useState<{ file: Blob; wrong: boolean; answer: (password: string) => void } | null>(null);
+  const asking = locked?.file === file ? locked : null;
+  const place = useRef<ListPlace | null>(startAt?.list ?? null);
+  usePlaceReport(container, () => place.current && { list: place.current }, onPlace);
+  const [page, setPage] = useState(1);
   const width = Math.max(200, Math.min(available, MAX_PAGE_WIDTH)) * scale;
   const slot = useParseSlot(firstPageOnly, file);
   const pdfWorker = usePdfWorker(slot.ready && failed !== file);
-  const options = useMemo(() => (pdfWorker ? { ...PDF_OPTIONS, worker: pdfWorker.worker } : null), [pdfWorker]);
-  // Held until the reader scrolls after it was shown, so the remounts as the width and page size
-  // settle land on it too, and input while the document loads doesn't drop it.
+  const options = useMemo(
+    () => (pdfWorker ? { ...PDF_OPTIONS, ...pdfWorker.options, worker: pdfWorker.worker } : null),
+    [pdfWorker],
+  );
+  // Kept until the reader scrolls after it shows, so remounts land on it and input during loading keeps it.
   const [pending, setPending] = useState(pageTarget);
   const applied = useRef<PageTarget | undefined>(undefined);
   const onApplied = useCallback((target: PageTarget) => {
@@ -274,6 +404,7 @@ export default function PdfView({
     setAsked(pageTarget);
     if (pageTarget) setPending(pageTarget);
   }
+  const goTo = useCallback((next: number) => setPending({ page: next }), []);
   const release = pending
     ? () => {
         if (applied.current !== pending) return;
@@ -286,7 +417,7 @@ export default function PdfView({
     return <p className="m-auto text-sm text-muted-foreground">{t("library.preview.cannotPreview")}</p>;
   }
   if (!slot.ready || !options) return <div className="size-full bg-muted/60" />;
-  return (
+  const view = (
     <div
       ref={setContainer}
       className="size-full overflow-auto bg-muted/60"
@@ -298,6 +429,16 @@ export default function PdfView({
       <Document
         file={file}
         options={options}
+        onPassword={(answer, reason) => {
+          const wrong = reason === pdfjs.PasswordResponses.INCORRECT_PASSWORD;
+          void pdfPassword(file).then((password) => {
+            if (password && !wrong) answer(password);
+            else if (firstPageOnly) {
+              slot.release();
+              setFailed(file);
+            } else setLocked({ file, wrong, answer });
+          });
+        }}
         onLoadSuccess={(document) => {
           pdfWorker?.loaded.add(document);
           slot.release();
@@ -312,7 +453,23 @@ export default function PdfView({
           slot.release();
           setFailed(file);
         }}
-        loading={<Spinner className="mx-auto mt-24 size-6" />}
+        loading={
+          asking ? (
+            <PdfPasswordForm
+              file={file}
+              wrong={asking.wrong}
+              onSubmit={() =>
+                void pdfPassword(file).then((password) => {
+                  setLocked(null);
+                  if (password) asking.answer(password);
+                })
+              }
+              className="pt-24"
+            />
+          ) : (
+            <Spinner className="mx-auto mt-24 size-6" />
+          )
+        }
       >
         {available > 0 && pdf && (
           <PdfPages
@@ -322,14 +479,23 @@ export default function PdfView({
             width={width}
             aspect={aspect}
             scrollElement={container}
+            place={place}
             target={firstPageOnly ? undefined : pending}
             onApplied={onApplied}
+            onPage={firstPageOnly ? undefined : setPage}
           />
         )}
         {available > 0 && pdf && !firstPageOnly && pages > MAX_PDF_PAGES && (
           <p className="pb-6 text-center text-ui-12 text-muted-foreground">{t("library.preview.documentTruncated")}</p>
         )}
       </Document>
+    </div>
+  );
+  if (firstPageOnly) return view;
+  return (
+    <div className="group/pdf relative size-full">
+      {view}
+      {pdf && pages > 1 ? <PageBox page={page} pages={Math.min(pages, MAX_PDF_PAGES)} scroller={container} onGoTo={goTo} /> : null}
     </div>
   );
 }

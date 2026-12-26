@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Curated seeds the listing does not return need catalog fallbacks for metadata and search.
-
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import { detectCapabilities } from "../src/features/model-picker/components/model-selector/model-capabilities.ts";
 import {
@@ -34,8 +32,6 @@ const H3_BF16 = "MiniMaxAI/MiniMax-H3";
 const LTX_GGUF = "unsloth/LTX-2.3-GGUF";
 const WAN_BF16 = "Wan-AI/Wan2.2-TI2V-5B-Diffusers";
 
-// ── search: a downloaded curated row stays findable ───────────────────────────
-
 test("a bundled folder is searched on the folder name its row shows", () => {
   const folders = AUDIO_CPP_MODELS.filter((model) => isAudioCppFolderId(model.id));
   const hits = (query: string) =>
@@ -49,11 +45,9 @@ test("a bundled folder is searched on the folder name its row shows", () => {
   assert.deepEqual(hits("gguf"), []);
   assert.deepEqual(hits("GGUF"), []);
   assert.equal(hits("kokoro").length, 1);
-  // The full name the row shows, and its tail, still find it.
   assert.equal(hits("Kokoro-82M-GGUF").length, 1);
   assert.equal(hits("82M-GGUF").length, 1);
   assert.equal(hits("kokoro 82m gguf").length, 1);
-  // A capability the name does not show is findable by what it does.
   for (const query of ["multi-speaker", "dialogue", "podcast"]) {
     assert.deepEqual(
       hits(query).map((model) => audioCppDisplayName(model.id)),
@@ -74,7 +68,7 @@ test("any other row is searched on its aliases and label", () => {
 test("a seed the listing pool dropped is still searchable", () => {
   // recommendedIds drops downloaded models, but Recommended still paints them from seeds.
   const seeds = [H3_GGUF, LTX_GGUF];
-  const listing = [LTX_GGUF, "unsloth/Wan2.2-TI2V-5B-GGUF"]; // H3 downloaded -> dropped
+  const listing = [LTX_GGUF, "unsloth/Wan2.2-TI2V-5B-GGUF"];
   assert.deepEqual(searchableRecommendedIds(seeds, listing), [
     H3_GGUF,
     LTX_GGUF,
@@ -91,7 +85,7 @@ test("seeds come first and no id is listed twice", () => {
 });
 
 test("a listing row that only differs in case does not duplicate its seed", () => {
-  // The HF cache lowercases repo ids, so the two pools can disagree on casing.
+  // The HF cache lowercases repo ids.
   const out = searchableRecommendedIds([H3_GGUF], ["unsloth/minimax-h3-gguf"]);
   assert.deepEqual(out, [H3_GGUF]);
 });
@@ -107,7 +101,7 @@ test("a curated GGUF carries the param count its id cannot spell", () => {
 });
 
 test("the curated param count is the artifact's own, not the group's", () => {
-  // The BF16 pipeline bundles encoder and VAEs, so it must not borrow the denoiser's count.
+  // The BF16 pipeline bundles encoder and VAEs, so it has no denoiser count.
   assert.equal(curatedTotalParamsFor(H3_BF16, VIDEO_CATALOG), undefined);
   assert.equal(curatedTotalParamsFor(LTX_GGUF, VIDEO_CATALOG), 21_005_004_544);
 });
@@ -128,7 +122,7 @@ test("curated capabilities claim nothing they were not given, beyond the scope",
     imageGen: false,
     videoGen: true,
   });
-  // A group declaring no capabilities still answers from its scope; undefined is for unknown ids.
+  // undefined is only for unknown ids; a group without capabilities answers from scope.
   assert.deepEqual(curatedCapabilitiesFor(WAN_BF16, VIDEO_CATALOG), {
     vision: false,
     reasoning: false,
@@ -146,7 +140,6 @@ test("an image group reports image generation, not video", () => {
 });
 
 test("every video group whose description says audio declares the capability", () => {
-  // Catches a family that sets the description but forgets the glyph flag.
   for (const group of VIDEO_CATALOG) {
     const saysAudio = /\baudio\b/i.test(group.description);
     assert.equal(
@@ -158,7 +151,7 @@ test("every video group whose description says audio declares the capability", (
 });
 
 test("the curated param count is what makes a curated row sizable in search", () => {
-  // Search hides unsized rows while Recommended judges the seed, so both need the fallback.
+  // Search hides unsized rows while Recommended judges the seed.
   const gpu = {
     available: true,
     memoryTotalGb: 80,
@@ -233,7 +226,7 @@ test("row meta falls back to the curated seeds", () => {
 });
 
 test("a family name is not read out of a longer word", () => {
-  // Family stems run into version digits, so only a following word must not match.
+  // Family stems may run into version digits, but not into words.
   for (const id of [
     "org/fluxion-7b",
     "org/pixartful-7b",
@@ -252,7 +245,6 @@ test("a family name is not read out of a longer word", () => {
 });
 
 test("every pipeline tag the Video picker lists reads as video generation", () => {
-  // A row the glyph calls video must route to the Video page, not a chat load.
   const tags = declarationText("VIDEO_GEN_TASKS").match(/"([^"]+)"/g) ?? [];
   assert.ok(tags.length > 0, "no tags parsed out of VIDEO_GEN_TASKS");
   for (const quoted of tags) {
@@ -266,7 +258,6 @@ test("every pipeline tag the Video picker lists reads as video generation", () =
 });
 
 test("every pipeline tag the Images picker lists reads as image generation", () => {
-  // Detected tags cannot be a subset of the picker's filter tags, or listed rows lack glyphs.
   const tags = declarationText("IMAGE_GEN_TASKS").match(/"([^"]+)"/g) ?? [];
   assert.ok(tags.length > 0, "no tags parsed out of IMAGE_GEN_TASKS");
   for (const quoted of tags) {
@@ -282,22 +273,21 @@ test("every pipeline tag the Images picker lists reads as image generation", () 
 for (const declaration of ["recommendedMeta", "recommendedVramMap"]) {
   test(`${declaration} asks the catalog about a curated pipeline`, () => {
     const text = declarationText(declaration);
-    // estimateLoadingVram assumes a 4-bit-quantizable LM and misreads the 30 GB Wan pipeline as 5.9 GB.
+    // estimateLoadingVram assumes a 4-bit-quantizable LM and misreads diffusion pipelines.
     const curatedAt = text.indexOf("catalogFit(");
     const estimatorAt = text.indexOf("estimateLoadingVram");
     assert.ok(curatedAt >= 0, `${declaration} ignores the curated fit`);
     assert.ok(estimatorAt >= 0, `${declaration} no longer estimates VRAM at all`);
     assert.ok(curatedAt < estimatorAt, "the QLoRA estimator runs first");
-    // A task load uses one device and torch's inventory, so the budget must go through loadScopedGpu.
+    // A task load uses one device and torch's inventory.
     assert.match(
       text,
-      /artifactBudget\(loadScopedGpu\(gpu, Boolean\(task\)\)\)|rowGpu = loadScopedGpu\(gpu, Boolean\(task\)\);[\s\S]{0,400}artifactBudget\(rowGpu\)/,
+      /rowGpu = gpuFor\((r\.)?id\);[\s\S]*artifactBudget\(rowGpu\)/,
     );
   });
 }
 
 test("every list that judges a row against the device asks the same helper", () => {
-  // One verdict for all readers, or a filter calls a row a fit while the badge says OOM.
   assert.match(
     declarationText("catalogFit"),
     /curatedPickerFit\(id, catalog, budget\)/,
@@ -316,7 +306,6 @@ test("GGUF rows keep the inference backend's budget", () => {
     declarationText("recommendedMeta"),
     /ggufRowFit\(sizeBytes, rowInferenceGpu, r\.id\)/,
   );
-  // Use the inventory of the runtime that places the row, not its file format.
   assert.match(
     declarationText("recommendedMeta"),
     /rowInferenceGpu = diffusionLoad\n\s*\? rowGpu\n\s*: loadScopedGpu\(inferenceGpu, Boolean\(task\)\)/,

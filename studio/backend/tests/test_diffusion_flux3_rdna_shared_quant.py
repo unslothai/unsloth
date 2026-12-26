@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 explicit int8 on ROCm RDNA: native W8A8 Linears share one rotation + act quant per block
-(``diffusion_int8_gemm.shared_rotq_linears`` under ``diffusion_flux_convrot_fused``), bit-identical to each Linear's own
-forward, and the explicit request picks W8A8 for the measured family only. CPU: the RDNA kernels are replaced by their
-eager references (``reference_rotq`` / ``reference_mm``), counted per call."""
-
 from __future__ import annotations
 
 import sys
@@ -29,7 +24,6 @@ import core.inference.rocm_bf16 as rocm_bf16
 
 @pytest.fixture()
 def rdna_cpu(monkeypatch):
-    """Native int8 Linears engage the RDNA path on CPU; the kernels are the eager references, counted."""
     calls = {"rotq": 0, "mm": 0}
 
     def rotq(x2, group):
@@ -43,7 +37,7 @@ def rdna_cpu(monkeypatch):
     monkeypatch.setattr(
         rdna, "_STATE", {"devices": {}, "on": {None: True}, "broken": None, "rotq": rotq, "mm": mm}
     )
-    # A ROCm host probes its card here and would install the real ops over the counted references.
+    # A ROCm host would otherwise install the real ops over the counted references.
     monkeypatch.setattr(rdna, "prepare", lambda device = None: True)
     cls = nq.native_linear_class()
     monkeypatch.setattr(cls, "_rdna_on", lambda self, x: bool(self._rdna))
@@ -198,10 +192,17 @@ def _target(device = "cuda", dtype = None):
 
 @pytest.mark.parametrize(
     "arch, engaged",
-    [("gfx1151", True), ("gfx1100", False), ("gfx1101", False), ("gfx1201", False), ("", False)],
+    [
+        ("gfx1151", True),
+        ("gfx1100", False),
+        ("gfx1101", False),
+        ("gfx1201", True),
+        ("gfx1200", True),
+        ("", False),
+    ],
 )
 def test_explicit_w8a8_runs_on_the_measured_archs_only(rocm, monkeypatch, arch, engaged):
-    # The RDNA W8A8 kernels accept every gfx11xx / gfx12xx card; the explicit W8A8 rows were measured on gfx1151 only.
+    # RDNA W8A8 kernels accept all gfx11xx / gfx12xx; explicit W8A8 only on measured archs.
     asked: list = []
 
     def gfx_arch(_torch, ordinal):
@@ -211,7 +212,6 @@ def test_explicit_w8a8_runs_on_the_measured_archs_only(rocm, monkeypatch, arch, 
     monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", gfx_arch)
     card = types.SimpleNamespace(device = "cuda", dtype = torch.bfloat16, ordinal = 1)
     assert (tq.rdna_explicit_w8a8_reason(card, "flux.3-klein") is not None) is engaged
-    # the weight-only explicit int8 tier itself is unchanged on every RDNA arch
     assert tq.rdna_explicit_int8_reason(card, "flux.3-klein") is not None
     assert asked == [1]
 
@@ -232,7 +232,8 @@ def test_explicit_w8a8_ships_for_the_measured_families_only():
         "krea-2",
         "z-image",
     }
-    assert "flux.3-klein" not in tq._FAMILY_RDNA_AUTO_W8A8
+    # Klein's AUTO row is for measured archs only.
+    assert "flux.3-klein" in tq.RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY
     assert "flux.3-klein-base" not in tq._FAMILY_RDNA_AUTO_W8A8
     assert "ltx-2.5" not in tq._FAMILY_RDNA_AUTO_W8A8
 
@@ -260,7 +261,7 @@ def test_explicit_w8a8_reason_follows_the_explicit_compile_gates(rocm, monkeypat
     monkeypatch.setattr(tq, "rocm_rdna_w8a8_ready", lambda *_a: False)
     assert tq.rdna_explicit_w8a8_reason(_target(), "flux.3-klein") is None
     monkeypatch.setattr(tq, "rocm_rdna_w8a8_ready", lambda *_a: True)
-    # Windows ROCm: the regional compile probe decides (a failed probe keeps the eager weight-only path).
+    # On Windows ROCm the regional compile probe decides.
     from core.inference import diffusion_rocm_compile as rc
 
     monkeypatch.setattr(tq._sys, "platform", "win32")
@@ -279,8 +280,12 @@ def test_explicit_w8a8_reason_is_rocm_only(monkeypatch):
 
 
 def test_load_path_asks_for_the_explicit_w8a8_table():
-    """The act_int8 decision at load reads ``rdna_explicit_w8a8_reason`` for an explicit int8 request."""
     src = (_BACKEND / "core" / "inference" / "diffusion.py").read_text(encoding = "utf-8")
-    i = src.index('"act_int8": native_scheme == TQ_INT8')
-    block = src[i : src.index("if native_scheme is not None", i)]
+    i = src.index('"act_int8": _native_build_act_int8(')
+    assert (
+        "rdna_explicit_int8 = rdna_explicit_int8"
+        in src[i : src.index("if native_scheme is not None", i)]
+    )
+    i = src.index("def _native_build_act_int8(")
+    block = src[i : src.index("\ndef ", i + 1)]
     assert "rdna_explicit_int8 is not None" in block and "rdna_explicit_w8a8_reason(" in block

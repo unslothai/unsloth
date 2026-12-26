@@ -5,6 +5,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 import { readSrc } from "./helpers/kit.ts";
 import { DEFAULT_ENGINE_LAUNCH_FIELDS } from "../src/features/chat/lib/engine-launch-fields.ts";
 import { engineDisplayName } from "../src/lib/managed-engine.ts";
@@ -72,7 +73,7 @@ const paneDecisionBody = new AsyncFunction(
   "deps",
   `const { sel, compareModelDisplayName, confirmManagedEngineIfNeeded, validateModel, panePayload,
      throwIfCompareCancelled, compareSignal, ownConfig, reconcilePersistedGpuIds,
-     DEFAULT_ENGINE_LAUNCH_FIELDS, engineDisplayName } = deps;
+     DEFAULT_ENGINE_LAUNCH_FIELDS, engineDisplayName, translate } = deps;
    let paneEngineFields = { engine: paneEngine };
    ${composer.slice(paneStart, paneEnd)}
    return paneEngineFields;`,
@@ -89,6 +90,7 @@ async function paneDecision(
   const asked: unknown[] = [];
   let revalidated = 0;
   const fields = await paneDecisionBody(paneEngine, validation, {
+    translate: enText,
     sel,
     compareModelDisplayName: (id: string) => id.split("/").pop() ?? id,
     confirmManagedEngineIfNeeded: async (model: string, offer: unknown) => {

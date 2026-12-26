@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Frozen-prefix skip on a looped stack (recurrent-depth models such as Ouro run `self.layers` several
-times per forward). The second pass through the frozen prefix is fed by the trainable upper layers, so
-it must keep its graph: the upper adapters' gradients must match the skip turned off. CPU, tiny Llama."""
+"""A looped stack's second pass over the frozen prefix is fed by trainable layers and needs its graph."""
 
 import importlib.util
 import pathlib
@@ -105,12 +103,11 @@ def test_looped_stack_keeps_upper_adapter_gradients(monkeypatch, loops):
     before = fp.FROZEN_PREFIX_STATS["forwards"]
     model = _model(loops, install = True)
     loss, grads = _step(model)
-    assert fp.FROZEN_PREFIX_STATS["forwards"] == before + 1  # the skip engaged
+    assert fp.FROZEN_PREFIX_STATS["forwards"] == before + 1
     assert torch.equal(loss, ref_loss)
     assert grads.keys() == ref_grads.keys() and grads
     for name, grad in grads.items():
         torch.testing.assert_close(grad, ref_grads[name], rtol = 1e-5, atol = 1e-7, msg = name)
-    # The forward left the layers as it found them.
     layers = model.base_model.model.model.layers
     assert all(layer.gradient_checkpointing for layer in layers)
     assert not any(layer._forward_pre_hooks or layer._forward_hooks for layer in layers)

@@ -1,4 +1,4 @@
-"""A duplicate gemma-2b-bnb-4bit key made the base model resolve to the instruct model."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import os
 

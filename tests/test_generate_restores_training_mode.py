@@ -26,7 +26,6 @@ def _lift(
         "functools": functools,
         "FastBaseModel": types.SimpleNamespace(for_training = for_training),
         "generation_checkpointing_mode": _lift_mode(),
-        # The full for_training path; the targeted eval restore has its own tests below.
         "eval_generate_state": eval_state,
         "restore_eval_generate_state": eval_restore,
         "keep_gguf_int8_codes": _keep_codes,
@@ -215,8 +214,7 @@ def test_real_for_inference_then_for_training_round_trip():
 
 
 def test_eval_then_generate_then_train_keeps_checkpointing():
-    """An eval callback: model.eval(), generate(), then the trainer's model.train(). Checkpointing and use_cache come
-    back after generate, while the modules stay in eval mode until the trainer flips them."""
+    """After generate, checkpointing and use_cache return, but modules stay in eval until the trainer flips them."""
     calls = []
     wrapped = _lift(_for_training(calls))
 
@@ -231,16 +229,16 @@ def test_eval_then_generate_then_train_keeps_checkpointing():
     assert wrapped(generate)(model) == "tokens"
     assert calls == ["unsloth"]
     training, checkpointing = _state(model)
-    assert not any(training)  # still in eval, as the callback left it
+    assert not any(training)
     assert checkpointing == ["unsloth", "unsloth"]
-    model.train()  # what the trainer's next training_step does
+    model.train()
     assert _state(model) == ([True] * len(training), ["unsloth", "unsloth"])
 
 
 def test_eval_generate_without_checkpointing_is_left_alone():
     calls = []
     wrapped = _lift(_for_training(calls))
-    model = _Model().eval()  # no layer checkpoints
+    model = _Model().eval()
 
     def generate(self, *args, **kwargs):
         _for_inference(self)
@@ -302,8 +300,6 @@ def test_real_eval_then_generate_then_train_round_trip():
 
 
 def test_pure_inference_generate_does_not_walk_the_modules(monkeypatch):
-    """Chat loops and eval sweeps call generate() many times: once the flag holders are known, a model without
-    checkpointing is answered from them, with no walk over every module."""
     calls = []
     wrapped = _lift(_for_training(calls))
     model = _Model().eval()
@@ -332,8 +328,6 @@ def test_pure_inference_generate_does_not_walk_the_modules(monkeypatch):
 
 
 def test_a_training_model_confirms_no_checkpointing_on_every_module():
-    """The cached holders said no checkpointing but a module gained the flag since: a training generate walks again
-    rather than hand back the wrong mode."""
     calls = []
     wrapped = _lift(_for_training(calls))
     model = _Model().train()
@@ -350,8 +344,6 @@ def test_a_training_model_confirms_no_checkpointing_on_every_module():
 
 
 def test_a_block_swapped_after_priming_is_read_not_the_detached_one():
-    """Offload or a user replacing a decoder block after the holders were cached: the new block's flag counts, the
-    detached block's does not."""
     mode = _lift_mode()
     model = _Model()
     assert mode(model) is False
@@ -361,14 +353,13 @@ def test_a_block_swapped_after_priming_is_read_not_the_detached_one():
     assert mode(model) == "unsloth"
     detached = model.layers[0]
     model.layers[0] = _Layer()
-    detached.gradient_checkpointing = True  # a module no longer in the model must not count
+    detached.gradient_checkpointing = True
     model.layers[1].gradient_checkpointing = False
     assert mode(model) is False
 
 
 def test_a_replaced_container_is_noticed():
-    """A container above the flag holders swapped (a wrapper rebuilt the layer list): the cached paths lead to other
-    modules now, so the holders are found again."""
+    """Swapping a container above the flag holders makes the cached paths lead to other modules."""
     mode = _lift_mode()
     model = _Model()
     assert mode(model) is False
@@ -379,8 +370,6 @@ def test_a_replaced_container_is_noticed():
 
 
 def test_unrelated_module_changes_keep_the_cache(monkeypatch):
-    """Adapters injected next to the holders (get_peft_model, or a decode step that sets submodules) leave the holder
-    paths intact: no walk."""
     mode = _lift_mode()
     model = _Model()
     assert mode(model) is False
@@ -416,8 +405,6 @@ def test_the_cache_lives_on_the_model_generate_is_bound_to():
 
 
 def test_eval_generate_restores_only_what_training_needs():
-    """With a cheap state available, an eval-mode generate puts back that state (no full for_training, which costs an
-    eval-callback generate loop about 25 ms a call) and keeps the GGUF int8 codes through the generate."""
     calls, restored = [], []
     wrapped = _lift(
         _for_training(calls),
@@ -437,7 +424,7 @@ def test_eval_generate_restores_only_what_training_needs():
 
     assert wrapped(generate)(model) == "tokens"
     assert calls == [] and restored == [("state", False)] and _KEPT == [True]
-    # Kept decode graphs on the model: they make way for training at its next train(), not after this generate.
+    # Kept decode graphs are released at the model's next train(), not after this generate.
     _DEFERRED.clear()
     model.__dict__["_unsloth_generic_decode_graphs"] = object()
     restored.clear()
@@ -446,7 +433,6 @@ def test_eval_generate_restores_only_what_training_needs():
 
 
 def test_kept_decode_graphs_are_released_at_the_next_train_only(monkeypatch):
-    """An eval loop keeps its decode graphs between generates; the trainer's model.train() frees them once."""
     try:
         import unsloth.models.vision as vision
     except Exception as e:
@@ -465,18 +451,16 @@ def test_kept_decode_graphs_are_released_at_the_next_train_only(monkeypatch):
 
     model, other = Tiny(), Tiny()
     vision._release_decode_graphs_on_train(model)
-    model.eval()  # train(False): nothing yet
-    other.train()  # another model: nothing
+    model.eval()
+    other.train()
     assert released == []
     model.train()
     model.train()
-    assert released == [model]  # once
+    assert released == [model]
     assert all(m.training for m in model.modules())
 
 
 def test_real_eval_generate_state_round_trip():
-    """The real eval_generate_state / restore_eval_generate_state around the real FastBaseModel.for_inference on a
-    tiny Llama: checkpointing on, use_cache off, no generation flag, the tokenizer's padding side back, eval kept."""
     try:
         from unsloth.models.vision import FastBaseModel
         from unsloth.models._utils import eval_generate_state, restore_eval_generate_state
@@ -525,8 +509,7 @@ def test_parallel_or_fp8_models_take_the_full_restore():
 
 
 def test_llama_eval_generate_keeps_held_decode_graphs():
-    """The FastLlamaModel path keeps an eval-mode generate's decode graphs (HELD) for the loop's next generate, as
-    before the eval restore existed; the training forward's release_if_training frees them when training resumes."""
+    """FastLlamaModel keeps decode graphs after eval generate; release_if_training frees them in training."""
     llama = open(os.path.join(os.path.dirname(VISION), "llama.py"), encoding = "utf-8").read()
     assert "restore_eval_generate_state(self, eval_state, release_decode = False)" in llama
     assert "restore_eval_generate_state(self, eval_state)\n" not in llama
@@ -534,8 +517,6 @@ def test_llama_eval_generate_keeps_held_decode_graphs():
 
 
 def test_real_eval_generate_state_keeps_mixed_module_modes():
-    """A child left in training mode under an eval root (dropout on for sampling) is in training mode again after
-    the targeted restore, as the full restore's mode snapshot left it."""
     try:
         from unsloth.models.vision import FastBaseModel
         from unsloth.models._utils import eval_generate_state, restore_eval_generate_state
@@ -563,8 +544,7 @@ def test_real_eval_generate_state_keeps_mixed_module_modes():
 
 
 def test_eval_generate_state_offloads_gguf_packed_blocks_again(monkeypatch):
-    """A GGUF int8 model: for_inference under keep_gguf_int8_codes brings the offloaded packed blocks back beside the
-    codes; the targeted restore runs prepare_gguf_int8, which offloads them again, as for_training did."""
+    """for_inference restores offloaded GGUF int8 blocks; prepare_gguf_int8 must offload them again."""
     try:
         import unsloth.models._utils as utils
         import unsloth.models.gguf_packed as gguf_packed

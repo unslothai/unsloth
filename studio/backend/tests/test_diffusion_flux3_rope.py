@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fused FLUX.3 RoPE: gating, kill switch, clean restore, bit-identical to stock (CUDA / ROCm tests)."""
-
 from __future__ import annotations
 
 import ast
@@ -35,6 +33,8 @@ class _Flux3Like:
 @pytest.fixture(autouse = True)
 def _restore(monkeypatch):
     monkeypatch.delenv(fr.FLUX3_FUSED_ROPE_ENV, raising = False)
+    # the ROCm path also reads the shared switch: a host setting must not decide these tests
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_FUSED_ROPE", raising = False)
     fr.uninstall()
     yield
     fr.uninstall()
@@ -132,6 +132,26 @@ def test_kill_switch_after_install_restores_on_next_load(fake_kernel, monkeypatc
 def test_no_triton_keeps_stock(monkeypatch):
     monkeypatch.setattr(fr, "_kernel", lambda: None)
     assert not fr.install_for_pipe(_Flux3Like(), "cuda")
+
+
+def test_triton_stub_without_jit_keeps_stock(monkeypatch):
+    import sys
+    import types
+
+    from core.inference import diffusion_flux2_rope
+
+    stub = types.ModuleType("triton")
+    stub.language = types.ModuleType("triton.language")
+    monkeypatch.setitem(sys.modules, "triton", stub)
+    monkeypatch.setitem(sys.modules, "triton.language", stub.language)
+    monkeypatch.setattr(torch.version, "hip", "6.4", raising = False)
+    diffusion_flux2_rope._kernel.cache_clear()
+    try:
+        assert fr._kernel() is None
+        assert not fr.install_for_pipe(_Flux3Like(), "cuda")
+    finally:
+        diffusion_flux2_rope._kernel.cache_clear()
+    assert fmod.apply_rotary_emb is stock_rope
 
 
 def test_install_is_idempotent_and_uninstall_restores(fake_kernel):
@@ -251,6 +271,145 @@ def test_a_failed_launch_disables_the_fused_path_for_the_load(monkeypatch):
     assert len(calls) == 2
 
 
+@pytest.mark.parametrize(
+    "exc",
+    [
+        torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 64.00 MiB"),
+        RuntimeError("HIP out of memory. Tried to allocate 64.00 MiB"),
+        RuntimeError("Triton Error [HIP]: an illegal memory access was encountered"),
+    ],
+    ids = ["torch_oom", "hip_oom_text", "sticky_illegal_address"],
+)
+def test_launch_oom_and_sticky_errors_propagate_and_keep_fusion(monkeypatch, exc):
+    calls = []
+
+    def failing_launch(x, cos, sin):
+        calls.append(1)
+        raise exc
+
+    monkeypatch.setattr(fr, "_kernel", lambda: failing_launch)
+    monkeypatch.setattr(fr, "_eligible", lambda *a, **k: True)
+    monkeypatch.setattr(torch.version, "hip", "6.4", raising = False)
+    assert fr.install_for_pipe(_Flux3Like(), "cuda")
+    x = torch.randn(1, 6, 2, 8)
+    freqs = _freqs(6, 8)
+    with pytest.raises(type(exc)):
+        fmod.apply_rotary_emb(x, freqs, sequence_dim = 1)
+    assert not fr._FAILED[0]
+    with pytest.raises(type(exc)):
+        fmod.apply_rotary_emb(x, freqs, sequence_dim = 1)
+    assert len(calls) == 2
+
+
+def test_a_failed_launch_clears_the_pending_device_error(monkeypatch):
+    from core.inference import host_pinning
+
+    cleared = []
+    monkeypatch.setattr(host_pinning, "consume_cuda_error", lambda: cleared.append(1))
+
+    def failing_launch(x, cos, sin):
+        raise RuntimeError("Triton Error [HIP]: invalid device function")
+
+    monkeypatch.setattr(fr, "_kernel", lambda: failing_launch)
+    monkeypatch.setattr(fr, "_eligible", lambda *a, **k: True)
+    monkeypatch.setattr(torch.version, "hip", "6.4", raising = False)
+    assert fr.install_for_pipe(_Flux3Like(), "cuda")
+    x = torch.randn(1, 6, 2, 8)
+    freqs = _freqs(6, 8)
+    assert torch.equal(
+        fmod.apply_rotary_emb(x, freqs, sequence_dim = 1), stock_rope(x, freqs, sequence_dim = 1)
+    )
+    assert cleared == [1] and fr._FAILED[0]
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        RuntimeError("HIP error: hipErrorOutOfMemory"),
+        RuntimeError("hipErrorOutOfMemory"),
+        RuntimeError("Triton Error [HIP]:  Code: 2, Messsage: out of memory"),
+    ],
+    ids = ["hip_error_bare", "bare", "triton_code_2"],
+)
+def test_hip_allocation_refusal_propagates_clears_the_error_and_keeps_fusion(monkeypatch, exc):
+    from core.inference import host_pinning
+
+    cleared = []
+    monkeypatch.setattr(host_pinning, "consume_cuda_error", lambda: cleared.append(1))
+    calls = []
+
+    def refusing_launch(x, cos, sin):
+        calls.append(1)
+        raise exc
+
+    monkeypatch.setattr(fr, "_kernel", lambda: refusing_launch)
+    monkeypatch.setattr(fr, "_eligible", lambda *a, **k: True)
+    monkeypatch.setattr(torch.version, "hip", "6.4", raising = False)
+    assert fr.install_for_pipe(_Flux3Like(), "cuda")
+    x = torch.randn(1, 6, 2, 8)
+    freqs = _freqs(6, 8)
+    # stock would allocate more: the caller's memory recovery owns the retry
+    for _ in range(2):
+        with pytest.raises(RuntimeError):
+            fmod.apply_rotary_emb(x, freqs, sequence_dim = 1)
+    assert not fr._FAILED[0] and len(calls) == 2
+    assert cleared == [1, 1], "the retry would raise the refusal still pending on the device"
+
+
+def test_hip_refusal_in_module_load_reloads_the_shared_kernel(monkeypatch):
+    import types
+    from unittest import mock
+
+    from core.inference import diffusion_flux2_rope, host_pinning
+    from core.inference.triton_closure_globals import _kernels_in
+
+    tc = pytest.importorskip("triton.compiler.compiler")
+    real_launch = diffusion_flux2_rope._kernel()
+    if real_launch is None:
+        pytest.skip(
+            "Triton not installed: no FLUX.2 _rope_fwd kernel to put a half-loaded CompiledKernel in"
+        )
+    rope = [k for k in _kernels_in(real_launch, set()) if k.fn.__name__ == "_rope_fwd"]
+    assert len(rope) == 1
+    monkeypatch.setattr(host_pinning, "consume_cuda_error", lambda: None)
+    # Real CompiledKernel, first load refused: Triton assigns the launcher before load_binary.
+    err = RuntimeError("Triton Error [HIP]:  Code: 2, Messsage: out of memory")
+    kernel = object.__new__(tc.CompiledKernel)
+    kernel._run = kernel.module = kernel.function = None
+    kernel.metadata = types.SimpleNamespace(shared = 0, tmem_size = None, num_warps = 1, warp_size = 32)
+    kernel.metadata_group, kernel.hash = {}, "hash"
+    kernel.src, kernel.name, kernel.kernel = None, "fake", b""
+    loader = mock.Mock(side_effect = [err, (1, 2, 0, 0, 1024)])
+    driver = types.SimpleNamespace(
+        get_current_device = lambda: 0,
+        launcher_cls = lambda *a: lambda function: function,
+        utils = types.SimpleNamespace(load_binary = loader, unload_module = lambda m: None),
+        get_current_target = lambda: types.SimpleNamespace(warp_size = 32),
+    )
+    monkeypatch.setattr(tc, "driver", types.SimpleNamespace(active = driver))
+    monkeypatch.setattr(tc, "max_shared_mem", lambda *_: 65536, raising = False)
+    monkeypatch.setattr(rope[0], "device_caches", {0: ({"key": kernel}, None, None, None, None)})
+
+    def launch(x, cos, sin):
+        if kernel.run(kernel.function) is None:
+            raise RuntimeError("Triton Error [HIP]: invalid device function")
+        _ = real_launch  # the shared FLUX.2 kernel this launcher drives
+        return x.clone()
+
+    monkeypatch.setattr(fr, "_kernel", lambda: launch)
+    monkeypatch.setattr(fr, "_eligible", lambda *a, **k: True)
+    monkeypatch.setattr(torch.version, "hip", "6.4", raising = False)
+    assert fr.install_for_pipe(_Flux3Like(), "cuda")
+    x = torch.randn(1, 6, 2, 8)
+    freqs = _freqs(6, 8)
+    with pytest.raises(RuntimeError, match = "out of memory"):
+        fmod.apply_rotary_emb(x, freqs, sequence_dim = 1)
+    # the retry loads the module again rather than launching the cached launcher with function=None
+    assert torch.equal(fmod.apply_rotary_emb(x, freqs, sequence_dim = 1), x)
+    assert loader.call_count == 2 and not fr._FAILED[0]
+    kernel.module = None
+
+
 @needs_cuda
 @pytest.mark.parametrize(
     "shape,x_dtype,freq_dtype",
@@ -321,7 +480,6 @@ def _tiny_flux3_case():
 
 @needs_cuda
 def test_whole_denoiser_forward_bit_identical():
-    """Every FLUX.3 attention (mode blocks with a reference image, single blocks, CFG batch of 2): same output bits."""
     model, kw = _tiny_flux3_case()
     with torch.no_grad():
         ref = model(**kw)[0]
@@ -334,7 +492,7 @@ def test_whole_denoiser_forward_bit_identical():
 
 @needs_cuda
 def test_attention_processor_bit_identical():
-    """A bf16 FLUX.3 attention (bf16 norm weights on the fp32 Q / K, as a real load has): same output bits."""
+    """bf16 norm weights on the fp32 Q / K, as a real load has."""
     attn = (
         fmod.Flux3Attention(query_dim = 3072, heads = 24, dim_head = 128)
         .to("cuda", torch.bfloat16)
@@ -357,7 +515,7 @@ def test_attention_processor_bit_identical():
 
 @needs_cuda
 def test_compiled_attention_has_no_graph_break():
-    """Studio compiles FLUX.3 blocks from the 3rd render: the patch must trace as stock, never split the block."""
+    """Studio compiles FLUX.3 blocks: the patch must trace as stock, never split the block."""
     attn = fmod.Flux3Attention(query_dim = 64, heads = 2, dim_head = 32).to("cuda", torch.bfloat16).eval()
     hs = torch.randn(1, 40, 64, device = "cuda", dtype = torch.bfloat16)
     freqs = _freqs(40, 32, "cuda")

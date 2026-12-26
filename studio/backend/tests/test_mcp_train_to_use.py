@@ -11,7 +11,17 @@ import pytest
 from hub.utils.host_paths import cache_reference, resolve_host_path_reference
 from studio_mcp import checkpoints, trained_models
 
-from .mcp_harness import OUT, RUN_CHECKPOINTS, bodies, make_caller, run_tool, sequence
+from .mcp_harness import (
+    OUT,
+    RUN_CHECKPOINTS,
+    bodies,
+    fake_studio,
+    make_caller,
+    run_tool,
+    sequence,
+    session,
+    slow,
+)
 
 EXPORTS = "/srv/unsloth/exports"
 LORAS = {
@@ -326,3 +336,31 @@ def test_a_plain_load_of_the_same_name_forgets_the_trained_one():
     assert trained_models.loaded_ref(caller, "gpt2") == "ref:abc"
     trained_models.forget_load(caller, "gpt2")
     assert trained_models.loaded_ref(caller, "gpt2") == "gpt2"
+
+
+@pytest.mark.parametrize(
+    "tool, args",
+    [("cancel", {"kind": "load"}), ("unload_model", {"model": "qwen-GGUF"})],
+)
+def test_an_export_still_loading_is_stopped_by_its_own_load_id(monkeypatch, tool, args):
+    # The status names a loading export by its file, never by the ref: handle it was sent under.
+    listed = {"loading": ["qwen-Q8_0"], "loaded": [], "serving": [], "serving_checkpoints": []}
+    load, unload = ("POST", "/api/inference/load"), ("POST", "/api/inference/unload")
+    routes = _routes()
+    routes[load] = slow({"status": "loaded"}, 5)
+    routes[("GET", "/api/inference/status")] = listed
+    routes[unload] = {"status": "unloaded", "model": "qwen-GGUF"}
+    studio = fake_studio(routes)
+    with session(monkeypatch, studio) as call:
+        early = call("load_model", {"export": "qwen-GGUF", "wait_s": 1})["structuredContent"]
+        if tool == "cancel":
+            args = {**args, "id": early["job_id"]}
+        stopped = call(tool, args)["structuredContent"]
+        assert stopped["cancelled" if tool == "cancel" else "unloaded"] is True
+        job = call("get_job", {"kind": "load", "id": early["job_id"]})["structuredContent"]
+    assert job["status"] == "cancelled"
+    (sent,) = [json.loads(c[3]) for c in studio.state.calls if c[1] == load[1]]
+    assert bodies(studio, unload[1])[0] == {
+        "model_path": sent["model_path"],
+        "cancel_load_request_id": sent["load_request_id"],
+    }

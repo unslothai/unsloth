@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""vision.py's non-reentrant offloaded checkpoint gives each model its own zoo offloader."""
-
 import ast, contextlib, functools, gc, importlib.util, os, weakref
 import pytest
 import torch
@@ -56,8 +54,6 @@ def _labelling_offloader(
     made,
     stream_mode = True,
 ):
-    """Zoo offloader on CPU tensors (CPU plays the device); labels each record with the model packing it."""
-
     class Offloader(G.NonReentrantActivationOffloader):
         def __init__(self):
             super().__init__(stream_mode = stream_mode)
@@ -107,7 +103,6 @@ def _labelling_offloader(
 
 
 def _vision_ns(G, **overrides):
-    """vision.py's module-level offload helpers, bound to the real zoo."""
     src = open(VISION, encoding = "utf-8").read()
     ns = {
         "torch": torch,
@@ -135,8 +130,7 @@ def _vision_nonre_checkpoint(
     ns = None,
     **overrides,
 ):
-    """post_patch_model's _nonre_checkpoint (DDP vision models, DeepSeek-V4.1) for `model`, offloading.
-    Pass one `ns` for several loads: vision.py's module state, and the one global checkpoint, are shared."""
+    """Pass one `ns` for several loads: vision.py's module state is shared."""
     if ns is None:
         ns, src = _vision_ns(G, **overrides)
     else:
@@ -194,8 +188,6 @@ class _Layer(torch.nn.Module):  # plain nn.Module, as OPTDecoderLayer on transfo
 
 
 class _Backbone(torch.nn.Module):
-    """A pre-GradientCheckpointingLayer decoder stack: it checkpoints layer.__call__ itself."""
-
     def __init__(self, width, layers):
         super().__init__()
         self.layers = torch.nn.ModuleList(_Layer(width) for _ in range(layers))
@@ -209,8 +201,6 @@ class _Backbone(torch.nn.Module):
 
 
 class _VLM(torch.nn.Module):
-    """A ForConditionalGeneration-shaped model: the checkpointed layers live in `.model`."""
-
     def __init__(self, width, layers, seed):
         super().__init__()
         torch.manual_seed(seed)
@@ -227,8 +217,6 @@ class _OPTModel(torch.nn.Module):
 
 
 class _OldOPTForCausalLM(torch.nn.Module):
-    """transformers 4.52 OPTForCausalLM: plain nn.Module layers, and forward calls self.model.decoder(...)."""
-
     def __init__(self, width, layers, seed):
         super().__init__()
         torch.manual_seed(seed)
@@ -239,7 +227,7 @@ class _OldOPTForCausalLM(torch.nn.Module):
 
 
 class _BypassingVLM(_VLM):
-    """Calls the stack's .forward() directly (as PEFT 0.18 does one level up): its hooks never fire."""
+    """Calls .forward() directly, as PEFT 0.18 does, so the stack's hooks never fire."""
 
     def forward(self, h):
         return self.model.forward(h)
@@ -260,7 +248,6 @@ def _input(seed, *shape):
 @pytest.mark.parametrize("stream_mode", [False, True], ids = ["default", "unsloth_stream"])
 @pytest.mark.parametrize("keep_last", ["0", "1"])
 def test_interleaved_models_use_their_own_offloaders(G, monkeypatch, keep_last, stream_mode):
-    # Two models trained in one process: forward A, forward B, then B's backward before A's.
     monkeypatch.setenv("UNSLOTH_GC_STREAM_KEEP_LAST", keep_last)
     phase, labels, made = ["A"], weakref.WeakKeyDictionary(), []
     monkeypatch.setattr(
@@ -385,8 +372,6 @@ def _install_checkpoint(model, checkpoint):
 @pytest.mark.parametrize("arch", ["llama", "opt"])
 @pytest.mark.parametrize("peft_wrapped", [False, True])
 def test_owner_forward_hook_fires_under_peft(G, monkeypatch, peft_wrapped, arch):
-    # post_patch_model runs on the bare model and again on the PEFT model; both must own the
-    # module every forward calls through its hooks (PEFT's BaseTuner calls .forward() directly).
     phase, labels, made = ["A"], weakref.WeakKeyDictionary(), []
     monkeypatch.setattr(
         G, "_new_activation_offloader", _labelling_offloader(G, phase, labels, made)
@@ -404,7 +389,7 @@ def test_owner_forward_hook_fires_under_peft(G, monkeypatch, peft_wrapped, arch)
     _install_checkpoint(model, checkpoint)
     ids = torch.randint(0, 64, (2, 6))
     lengths = []
-    for _ in range(4):  # discarded forwards: no backward (e.g. a skipped non-finite loss)
+    for _ in range(4):
         loss = model(input_ids = ids, labels = ids).loss
         del loss
         (offloader,) = made
@@ -423,7 +408,7 @@ def _discarded_forward_lengths(
     n = 4,
 ):
     lengths = []
-    for _ in range(n):  # discarded forwards: no backward (e.g. a skipped non-finite loss)
+    for _ in range(n):
         out = run(model)
         del out
         lengths.append([len(o.order) for o in made])
@@ -431,8 +416,7 @@ def _discarded_forward_lengths(
 
 
 def test_reenable_after_another_load_keeps_its_own_offloader(G, monkeypatch):
-    # Load A, load B (the global checkpoint is now B's), then A.gradient_checkpointing_enable() as Trainer
-    # does: A's layers get the one global function and must still use A's offloader.
+    # Re-enabling checkpointing on A gives B's global function; A needs its own offloader.
     phase, labels, made = ["A"], weakref.WeakKeyDictionary(), []
     monkeypatch.setattr(
         G, "_new_activation_offloader", _labelling_offloader(G, phase, labels, made)
@@ -460,8 +444,6 @@ def test_reenable_after_another_load_keeps_its_own_offloader(G, monkeypatch):
 
 @pytest.mark.parametrize("hide_gc_layer", [False, True])
 def test_plain_module_layers_called_through_decoder(G, monkeypatch, hide_gc_layer):
-    # transformers 4.52.4 OPT: OPTDecoderLayer is a plain nn.Module and OPTForCausalLM.forward calls
-    # self.model.decoder(...), never self.model.
     phase, labels, made = ["A"], weakref.WeakKeyDictionary(), []
     monkeypatch.setattr(
         G, "_new_activation_offloader", _labelling_offloader(G, phase, labels, made)
@@ -482,7 +464,7 @@ def test_plain_module_layers_called_through_decoder(G, monkeypatch, hide_gc_laye
         run = lambda m: m(x).sum()
     ns, _ = _vision_ns(G)
     _install_checkpoint(model, _vision_nonre_checkpoint(G, model, ns))
-    run(model).backward()  # forward 1: the decoder is watched from here on, if it was not already
+    run(model).backward()
     lengths = _discarded_forward_lengths(model, made, run)
     assert lengths == [lengths[0]] * 4, lengths
     owned = G._OWNED_OFFLOADERS.get(decoder)
@@ -492,8 +474,7 @@ def test_plain_module_layers_called_through_decoder(G, monkeypatch, hide_gc_laye
 
 
 def test_owner_not_called_as_module_uses_the_shared_offloader(G, monkeypatch):
-    # An owner whose forward pre-hook never fires cannot mark forwards: the shared offloader's
-    # dead-record reset must stay in charge, else discarded forwards pile up.
+    # Without a forward pre-hook, the shared offloader's dead-record reset must stay in charge.
     phase, labels, made = ["A"], weakref.WeakKeyDictionary(), []
     monkeypatch.setattr(
         G, "_new_activation_offloader", _labelling_offloader(G, phase, labels, made)
@@ -523,3 +504,20 @@ def test_unresolvable_checkpoint_function_uses_the_shared_offloader(G, monkeypat
     model(x).sum().backward()
     assert made == [G.NONREENTRANT_OFFLOADER]
     assert G._OWNED_OFFLOADERS.get(model.model) is None
+
+
+def test_checkpointed_layer_from_every_partial_form(G):
+    # GradientCheckpointingLayer passes partial(super().__call__) <= 5.18, partial(forward, layer) on 5.27.
+    find = _vision_ns(G)[0]["_gc_checkpointed_module"]
+    layer, other = _Layer(4), _Layer(4)
+    assert find(functools.partial(_Layer.forward, layer, extra = 1)) is layer
+    assert find(functools.partial(functools.partial(_Layer.forward, layer), extra = 1)) is layer
+    assert find(functools.partial(layer.__call__, extra = 1)) is layer
+    assert find(functools.partial(layer.forward, other)) is layer
+    assert find(functools.partial(layer, other)) is layer
+    assert find(layer) is layer
+    assert find(functools.partial(max, 1)) is None
+    keyword_call = getattr(G, "_KeywordArgumentCall", None)
+    if keyword_call is not None:
+        wrapped = keyword_call(functools.partial(_Layer.forward, layer), ("h",), {})
+        assert find(wrapped) is layer

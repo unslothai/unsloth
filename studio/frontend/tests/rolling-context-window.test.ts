@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 import {
   type ContextTruncation,
   compactionBoundary,
@@ -47,7 +48,7 @@ test("durable replay persists context-truncation metadata", () => {
 });
 
 test("the compaction notice follows the boundary, not the accumulated drops", () => {
-  // Recording drops (12) instead of the boundary (4) would silence the next real advances.
+  // Recording drops, not the boundary, would silence later advances.
   assert.equal(
     compactionBoundary({ dropped_messages: 12, boundary_messages: 4, fits: true }),
     4,
@@ -61,7 +62,6 @@ test("the compaction notice follows the boundary, not the accumulated drops", ()
 });
 
 test("a shortened prompt still counts as a compaction, whatever fits says", () => {
-  // A fit with fits:false still evicted turns, so the notice must fire.
   assert.equal(promptWasShortened({ dropped_messages: 2, fits: false }), true);
   assert.equal(promptWasShortened({ dropped_messages: 0, fits: false }), false);
   assert.equal(promptWasShortened(undefined), false);
@@ -141,7 +141,7 @@ test("the notice and the toast read the same predicate as the boundary", () => {
 });
 
 test("the compaction boundary takes the latest value, never the sum", () => {
-  // dropped_messages includes tool messages, so summing it overshoots; boundary is absolute.
+  // dropped_messages includes tool messages; boundary is absolute.
   const combined = mergeContextTruncation(
     mergeContextTruncation(undefined, {
       dropped_messages: 4,
@@ -180,6 +180,16 @@ test("tool-loop truncation metadata accumulates across stream events", () => {
   });
 });
 
+test("a fit that only left out thoughts does not rename the policy of the cut", () => {
+  const rolling = { dropped_messages: 2, boundary_messages: 2, fits: true };
+  const reset = { ...rolling, checkpoint: true };
+  const thoughts = { ...reset, dropped_messages: 0 };
+  assert.ok(!("checkpoint" in mergeContextTruncation(rolling, thoughts)));
+  assert.ok(!("checkpoint" in mergeContextTruncation(thoughts, rolling)));
+  assert.equal(mergeContextTruncation(reset, thoughts).checkpoint, true);
+  assert.equal(mergeContextTruncation(thoughts, thoughts).checkpoint, true);
+});
+
 test("compaction counts accumulate and stay absent on a plain rolling window", () => {
   const plain = mergeContextTruncation(
     { dropped_messages: 1, fits: true },
@@ -197,21 +207,19 @@ test("compaction counts accumulate and stay absent on a plain rolling window", (
 });
 
 test("the compaction notice renders from persisted metadata, not from a message", () => {
-  // Read off metadata.custom so it can never become part of the conversation.
+  // metadata.custom keeps it out of the conversation.
   assert.match(DERIVED, /\.custom\.contextTruncation/);
   assert.match(THREAD, /<CompactionDivider truncation=\{truncation\} \/>/);
   assert.match(THREAD, /compactionToolCallDividers\(thread\.messages\)/);
-  assert.match(THREAD, /ToolGroup: ToolGroupThenCompaction,/);
+  assert.match(THREAD, /ToolGroup: settledRound\(ToolGroupThenCompaction\),/);
   assert.match(COMPACTION_DIVIDER, /Context compacted/);
 });
 
 test("the compaction notice uses the shared boundary/checkpoint predicate", () => {
-  // Replayed fits stay quiet; a new boundary or checkpoint is a new compaction.
   assert.match(THREAD, /compactionDividerRows\(thread\.messages\)\.get\(message\.id\)/);
   assert.match(DERIVED, /const notices = compactionNoticeMessageIds\(messages\)/);
   assert.match(DERIVED, /shouldShowCompactionNotice\(value, previousDropped\)/);
-  // Walked in order, not against the preceding message: turns between two moves report
-  // the same count and must not reset the baseline.
+  // Walk in order: turns between moves repeat the count and must not reset the baseline.
   assert.match(DERIVED, /for \(const message of messages\)/);
 });
 
@@ -238,7 +246,7 @@ test("one notice per compaction, and silence on the turns in between", () => {
 });
 
 test("a boundary that goes BACKWARDS does not re-announce", () => {
-  // After a rollback the baseline must not be dragged down.
+  // A rollback must not drag the baseline down.
   assert.deepStrictEqual(noticeTurns([52, 20, 20, 20]), [0]);
 });
 
@@ -248,15 +256,13 @@ test("the context meter counts exactly the compaction notices the thread renders
     /compactionDividerCount\(thread\.messages\)/,
   );
   assert.match(RUNTIME_PROVIDER, /<CompactionCountRegistrar onCountChange=/);
-  // Project views show the meter for a chat started on the landing page too.
   assert.match(CHAT_PAGE, /onCompactionCountChange=\{handleCompactionCountChange\}/);
   assert.match(CHAT_PAGE, /compactionCount=\{compactionCount\}/);
-  // A chat that never compacted keeps the tooltip it had.
   assert.match(CONTEXT_USAGE_BAR, /\(input\.compactionCount \?\? 0\) > 0 && \(/);
-  assert.match(CONTEXT_USAGE_BAR, />Compactions</);
+  assert.match(CONTEXT_USAGE_BAR, /\{t\("chatExtras\.contextUsage\.compactions"\)\}/);
+  assert.equal(enText("chatExtras.contextUsage.compactions"), "Compactions");
 });
 
-/** The source of one function, by brace matching from its declaration. */
 const functionBody = (source: string, name: string): string => {
   const start = source.indexOf(`function ${name}(`);
   if (start < 0) return "";
@@ -275,9 +281,7 @@ const functionBody = (source: string, name: string): string => {
 test("the notice is a NOTICE, never part of the conversation", () => {
   const exporter = readSrc("features/chat/utils/conversation-markdown-export.ts");
 
-  // 1. Nothing that builds a request may read the key it renders from. Bounded to the
-  //    function bodies: slicing to end-of-file also catches the streaming handler,
-  //    which reads contextTruncation legitimately on the way IN.
+  // Bounded to function bodies: the streaming handler legitimately reads contextTruncation.
   for (const name of ["toOpenAIMessages", "serializeAssistantReplayMessages"]) {
     const body = functionBody(CHAT_ADAPTER, name);
     assert.ok(body.length > 0, `${name} not found`);
@@ -287,12 +291,10 @@ test("the notice is a NOTICE, never part of the conversation", () => {
     );
   }
 
-  // 2. Nor may the user-facing export, which is the other way text leaves a thread.
   assert.ok(!exporter.includes("contextTruncation"));
   assert.ok(!exporter.includes("compacted"));
 
-  // 3. Drawn in the row slot, beside the message rather than inside it, so an edit cannot
-  //    save it back as message text.
+  // Drawn beside the message, so an edit cannot save it as message text.
   assert.match(THREAD, /<CompactionRowDivider \/>\s*\{body\}/);
 });
 
@@ -334,7 +336,7 @@ test("the too-long advice depends on WHICH part does not fit", () => {
 });
 
 test("a fits:false diagnosis is not a compaction", () => {
-  // The fitter returned the original messages, and toasting would burn the once-per-thread flag.
+  // A failed fit's toast would burn the once-per-thread flag.
   assert.match(CHAT_ADAPTER, /const reallyCompacted = promptWasShortened\(/);
   assert.equal(promptWasShortened({ dropped_messages: 0, fits: false }), false);
 });

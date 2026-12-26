@@ -1,16 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Turns text tool calls into structured ones for declared tools only, response side; never deletes
-unmatched output; response_format requests untouched; auto_heal_tool_calls false and
-UNSLOTH_DISABLE_TOOL_CALL_HEALING=1 opt out"""
+"""Structures text tool calls (declared tools only); off: auto_heal_tool_calls=false, UNSLOTH_DISABLE_TOOL_CALL_HEALING=1"""
 
 import bisect
+import hashlib
 import json
 import os
 import re
 import uuid
 from collections.abc import Mapping
+from functools import partial
 from typing import Any, Callable, NamedTuple, Optional
 
 from core.inference.chat_template_helpers import (
@@ -38,16 +38,18 @@ from core.tool_healing import (
     _MISTRAL_BRACKET_RE,
     _THINK_OPEN_RE,
     _THINK_TAG_RE,
-    parse_tool_calls_from_text,
+    parse_tool_calls_from_text as _parse_text,
 )
 
-# Only formats this parser can promote, narrower than TOOL_XML_SIGNALS: a loop-only marker would buffer a streamed call as prose unpromoted.
+parse_tool_calls_from_text = partial(_parse_text, client_calls = True)
+
+# A loop-only marker here would buffer a streamed call as prose without promoting it.
 _HEAL_SIGNALS = (
     "<tool_call>",
     "<|tool_call>",
     "<function=",
     "[TOOL_CALLS]",
-    # TML Inkling native call marker (leaks as text when the server-side parser misses a narration-then-call turn).
+    # TML Inkling native call marker, which leaks as text when the server-side parser misses a call.
     "<|content_invoke_tool_json|>",
 )
 
@@ -56,9 +58,7 @@ def _has_heal_signal(text: str) -> bool:
     return any(s in text for s in _HEAL_SIGNALS)
 
 
-# Read once at import (same convention as the other UNSLOTH_* switches).
 _HEALING_DISABLED = os.environ.get("UNSLOTH_DISABLE_TOOL_CALL_HEALING", "0") == "1"
-# Nudging is opt-in: per-request nudge_tool_calls=true or UNSLOTH_TOOL_CALL_NUDGE=1 by default.
 _NUDGE_DEFAULT = os.environ.get("UNSLOTH_TOOL_CALL_NUDGE", "0") == "1"
 
 
@@ -73,7 +73,7 @@ def nudge_enabled(request_flag: Optional[bool], *, response_format: Any = None) 
 
 
 _MAX_SIGNAL_LEN = max(len(s) for s in _HEAL_SIGNALS)
-# Hold limit: a suspected tool block longer than this is declared a false alarm and flushed as text, bounding memory on a rambling model.
+# A suspected tool block longer than this is flushed as text, bounding memory.
 _MAX_HOLD_CHARS = 64 * 1024
 # Each closer a native block fails to parse at costs a reparse of the whole block.
 _MAX_NATIVE_CLOSERS = 16
@@ -86,7 +86,7 @@ def heal_gate(
     *,
     response_format: Any = None,
 ) -> Optional[set]:
-    """Declared tool names, the promotion allowlist so healing never invents a tool; none under tool_choice none or a constraining response_format."""
+    """Declared tool names that may be promoted, so healing never invents a tool; None disables healing."""
     if _HEALING_DISABLED or auto_heal is False:
         return None
     if tool_choice == "none":
@@ -147,24 +147,80 @@ def _string_arg_key_from_schema(schema: Any) -> Optional[str]:
     return key
 
 
+def _matches_schema(
+    value,
+    schema,
+    depth = 0,
+):
+    """Check local argument shapes without fetching references or running client regexes."""
+    if not isinstance(schema, dict):
+        return schema is not False
+    if depth > 32:
+        return False
+    types = schema.get("type")
+    kind = {
+        bool: "boolean",
+        int: "integer",
+        float: "number",
+        str: "string",
+        dict: "object",
+        list: "array",
+        type(None): "null",
+    }.get(type(value))
+    if kind == "number" and value.is_integer():
+        kind = "integer"
+    if types is not None and not (value is None and schema.get("nullable") is True):
+        types = types if isinstance(types, list) else [types]
+        if kind not in types and not (kind == "integer" and "number" in types):
+            return False
+    if isinstance(schema.get("enum"), list) and value not in schema["enum"]:
+        return False
+    if "const" in schema and value != schema["const"]:
+        return False
+    if isinstance(value, dict):
+        required = schema.get("required")
+        if isinstance(required, list) and any(
+            isinstance(k, str) and k not in value for k in required
+        ):
+            return False
+        props = schema.get("properties")
+        props = props if isinstance(props, dict) else {}
+        extra = None if "patternProperties" in schema else schema.get("additionalProperties")
+        return all(_matches_schema(v, props.get(k, extra), depth + 1) for k, v in value.items())
+    if isinstance(value, list):
+        prefix = schema.get("prefixItems")
+        prefix = prefix if isinstance(prefix, list) else []
+        return all(
+            _matches_schema(v, prefix[i] if i < len(prefix) else schema.get("items"), depth + 1)
+            for i, v in enumerate(value)
+        )
+    return True
+
+
 def _coerce_promoted_arguments(
     raw_args: Any, tool_name: str, tool_schemas: Optional[dict]
 ) -> Optional[dict]:
-    """Promoted args are typed to the schema; XML arrives as raw strings and truncation is healed here."""
+    """XML arguments arrive as raw strings, so they are typed to the schema here."""
     parameters = (tool_schemas or {}).get(tool_name)
     properties = parameters.get("properties") if isinstance(parameters, Mapping) else None
     parsed = raw_args
-    if isinstance(raw_args, str):
+    for _ in range(2):
+        if not isinstance(parsed, str):
+            break
         try:
-            parsed = json.loads(raw_args)
-        except (json.JSONDecodeError, ValueError):
-            parsed = raw_args
+            parsed = json.loads(parsed)
+        except RecursionError:
+            return None
+        except ValueError:
+            break
     if isinstance(parsed, Mapping):
-        return coerce_arguments_by_schema(parsed, properties, repair = True)
-    if isinstance(raw_args, str):
-        if tool_schemas is not None:
-            key = _string_arg_key_from_schema(tool_schemas.get(tool_name))
-            return {key: raw_args} if key else None
+        args = coerce_arguments_by_schema(parsed, properties, repair = True)
+        return args if _matches_schema(args, parameters) else None
+    if tool_schemas is not None:
+        if not isinstance(raw_args, str) or isinstance(parsed, list):
+            return None
+        key = _string_arg_key_from_schema(parameters)
+        return {key: raw_args} if key and _matches_schema({key: raw_args}, parameters) else None
     coerced = coerce_tool_arguments(raw_args, heal = True, tool_name = tool_name)
     return coerced.arguments
 
@@ -180,7 +236,7 @@ def _promote(
     for call in calls:
         function = call.get("function") if isinstance(call, dict) else None
         name = function.get("name") if isinstance(function, dict) else None
-        if name not in allowed_tools:
+        if not isinstance(name, str) or name not in allowed_tools:
             continue
         arguments = _coerce_promoted_arguments(function.get("arguments"), name, tool_schemas)
         if arguments is None:
@@ -199,8 +255,7 @@ def _promote(
 
 
 class NativeToolFormat(NamedTuple):
-    """A model's own tool-call block format. llama-server parses these itself, but an in-process
-    model's output reaches the client healer raw; as there, only the template's format is healed."""
+    """A model's own tool-call block format: llama-server parses it, but in-process output reaches the healer raw."""
 
     open: str
     close: str
@@ -338,8 +393,7 @@ _FORCED_CALL_OPENERS = {
 
 
 def forced_call_prefix(names: Optional[set], *templates: Any) -> str:
-    """Opening of the model's own call markup for a forced tool_choice (in-process engines have no
-    grammar to force one); empty unless every template body with a call format agrees on it."""
+    """Opening of the model's call markup for a forced tool_choice; empty unless templates with a format agree."""
     from core.inference.engine_adapters import tool_parser_for_template
 
     parsers = {
@@ -355,7 +409,6 @@ def forced_call_prefix(names: Optional[set], *templates: Any) -> str:
 
 
 def native_tool_format(*templates: Any) -> Optional[NativeToolFormat]:
-    """The block format the model's chat template writes tool calls in, if it is one of these."""
     bodies = [body for template in templates for body in _template_strings(template)]
     for marker, fmt in _NATIVE_TOOL_FORMATS:
         if any(marker in body for body in bodies):
@@ -435,8 +488,7 @@ def _heal_native_text(
     allow_incomplete: bool,
     start: int = 0,
 ) -> Optional[tuple[list, dict]]:
-    """Events for ``text[start:]`` with every block promoted, and each call's source; None keeps the
-    text. All or nothing: other-format markup outside the blocks could quote a block that would run."""
+    """All or nothing: other-format markup outside the blocks could quote a block that would run."""
     blocks: list = []
     # Markup quoted in a leading JSON answer is data, as on the generic path.
     lead = len(text) - len(text.lstrip())
@@ -551,6 +603,15 @@ def heal_openai_message_events(
     return events
 
 
+def client_tool_call_id(call_id: str) -> str:
+    """Generated call_N ids restart every reply; a client must not see one reused in a conversation."""
+    return (
+        f"call_{uuid.uuid4().hex}"
+        if call_id.startswith("call_") and call_id[5:].isdigit()
+        else call_id
+    )
+
+
 def has_separate_reasoning(fields: dict) -> bool:
     return isinstance(fields.get("reasoning_content"), str) or isinstance(
         fields.get("reasoning"), str
@@ -624,7 +685,7 @@ def _inside_open_wrapper(buffer: str, start: int) -> bool:
     return False
 
 
-# A strict parse needs a JSON/Gemma close tag or </function>; else only a balanced Mistral/rehearsal bracket call parses.
+# A strict parse needs one of these close tags, or else a balanced Mistral or rehearsal bracket call.
 _STRICT_CLOSE_TOKENS = ("</tool_call>", "<|end_message|>", "<tool_call|>", "</function>")
 _CALLS_TAG = "[TOOL_CALLS]"
 _ARGS_TAG = "[ARGS]"
@@ -637,7 +698,7 @@ _BRACKET_SKIP_RE = re.compile(r'[^"\[\]{}]*')
 
 
 def _resume_json_span(text: str, state: list) -> Optional[int]:
-    """``_balanced_json_span`` resumed from ``state`` (i, depth, in_string, escape) over appended text."""
+    """Resumes _balanced_json_span from state (i, depth, in_string, escape) over appended text."""
     i, depth, in_string, escape = state
     n = len(text)
     while i < n:
@@ -667,7 +728,7 @@ def _resume_json_span(text: str, state: list) -> Optional[int]:
 
 
 def _resume_bracket_end(text: str, state: list) -> Optional[int]:
-    """``_balanced_bracket_end`` resumed from ``state`` (i, depth, in_string); a string escape at EOF waits."""
+    """Resumes _balanced_bracket_end from state; a string escape at the end of the text waits for more."""
     i, depth, in_string, _escape = state
     n = len(text)
     while i < n:
@@ -701,9 +762,7 @@ def _resume_bracket_end(text: str, state: list) -> Optional[int]:
 
 
 class _StrictParseGate:
-    """Per-healer scan of a held, append-only buffer: False only when a strict parse of it is provably empty.
-
-    Each chunk scans only the appended text; any buffer that does not extend the last one starts over."""
+    """False only when a strict parse of the held, append-only buffer is provably empty."""
 
     __slots__ = ("_buf", "_closer", "_calls", "_args", "_scans", "_brace_close", "_any_close")
 
@@ -722,7 +781,6 @@ class _StrictParseGate:
         self._any_close = -1
 
     def release(self) -> None:
-        """Drop the scan once the healer lets go of its held text."""
         if self._buf:
             self._reset()
 
@@ -753,7 +811,7 @@ class _StrictParseGate:
         brace_close = self._brace_close
         any_close = max(buffer.rfind("]", prev_len), brace_close, self._any_close)
         self._any_close = any_close
-        # Openers _iter_bracket_spans would scan; regexes rerun since a tail match can still change.
+        # Regexes rerun because a match at the tail can still change.
         opens = []
         calls = self._calls
         for pos in calls[: bisect.bisect_right(calls, any_close)]:
@@ -787,7 +845,6 @@ def _partial_signal_suffix(
     signals: tuple = _HEAL_SIGNALS,
     longest: int = _MAX_SIGNAL_LEN,
 ) -> int:
-    """Length of the longest buffer suffix that is a proper prefix of a signal."""
     for length in range(min(len(buffer), longest - 1), 0, -1):
         tail = buffer[-length:]
         if any(signal.startswith(tail) for signal in signals):
@@ -796,16 +853,7 @@ def _partial_signal_suffix(
 
 
 class StreamToolCallHealer:
-    """Buffer-and-repair state machine for streamed passthrough content.
-
-    ``feed(text)`` / ``finalize()`` yield ``("text", str)`` events for content
-    to relay and ``("tool_call", dict)`` events carrying an OpenAI-shaped call
-    (string ``function.arguments``). Normal prose is forwarded immediately; only
-    a trailing partial-signal window (< max signal length) or a suspected tool
-    block is ever withheld, so streaming latency stays bounded. A false alarm
-    (the buffer can no longer become a parseable declared call) flushes the held
-    text verbatim.
-    """
+    """Withholds only a trailing partial signal or a suspected tool block; a false alarm is flushed verbatim."""
 
     def __init__(
         self,
@@ -828,7 +876,7 @@ class StreamToolCallHealer:
         # Promotion is destructive; keep spans so a discarded call can return the model's words.
         self._promoted_spans: dict[str, str] = {}
         self._strict_gate = _StrictParseGate()
-        # Structured delta.tool_calls upstream: grammar mode already works, so healing goes dormant.
+        # Set once upstream sends structured delta.tool_calls, so healing stops.
         self.dormant = False
 
     @property
@@ -933,7 +981,7 @@ class StreamToolCallHealer:
                 and _closed_signal_span(self._buffer) is None
             ):
                 parsed, spans = [], []
-            # Qwen3.5's <function=...> closes inside a still-open <tool_call>; promoting it now would relay the wrapper as text.
+            # Qwen3.5's <function=...> closes inside an open <tool_call>; promoting it would relay the wrapper as text.
             if (
                 parsed
                 and len(self._buffer) <= _MAX_HOLD_CHARS
@@ -958,7 +1006,7 @@ class StreamToolCallHealer:
             pos = 0
             run_end = spans[0][1]
             for order, (call, (start, end)) in enumerate(zip(parsed, spans)):
-                # Stop at the first gap or incomplete trailing block, so it re-holds and does not flush text early.
+                # Stop at the first gap, so what follows is held again and not flushed early.
                 if order and start != run_end:
                     break
                 promoted = _promote(
@@ -968,7 +1016,6 @@ class StreamToolCallHealer:
                     tool_schemas = self._tool_schemas,
                 )
                 if promoted:
-                    # Flush any leading text, then drop the promoted markup span.
                     if self._buffer[pos:start]:
                         events.append(("text", self._buffer[pos:start]))
                     events.append(("tool_call", promoted[0]))
@@ -979,12 +1026,11 @@ class StreamToolCallHealer:
                     events.append(("text", self._buffer[pos:end]))
                 pos = end
                 run_end = end
-            # Everything past the drained run (later blocks) stays and is rescanned.
             self._buffer = self._buffer[run_end:]
             self._holding = False
 
     def finalize(self, promote: bool = True) -> list:
-        """Keeps event order; only promoted call markup is dropped and all other residue flushes as text."""
+        """Only promoted call markup is dropped; all other residue is flushed as text."""
         if self._think is not None:
             lead, self._think = self._feed_gated(self._think.flush()), None
             return lead + self.finalize(promote)
@@ -1057,7 +1103,6 @@ def _first_choice_message(data: Any) -> Optional[dict]:
 
 
 def _last_assistant_text(data: Any) -> str:
-    """First-choice assistant content of a non-streaming chat response, or ''."""
     message = _first_choice_message(data)
     content = message.get("content") if message else None
     return content if isinstance(content, str) else ""
@@ -1068,7 +1113,6 @@ def _heal_would_promote(
     allowed_tools: set,
     tools: Optional[list] = None,
 ) -> bool:
-    """Whether ``heal_openai_message`` would promote at least one call."""
     parsed = parse_tool_calls_from_text(text, allow_incomplete = True)
     tool_schemas = _tool_schemas_by_name(tools) if tools is not None else None
     return bool(_promote(parsed, allowed_tools, tool_schemas = tool_schemas))
@@ -1083,36 +1127,114 @@ def response_has_promotable_calls(
     message = _first_choice_message(data)
     if not message:
         return False
+    if data["choices"][0].get("finish_reason") == "length":
+        return False
     tool_calls = message.get("tool_calls")
     if tool_calls:
-        # ALL structured calls must be declared: one hallucinated name would reach the client.
-        return all(
-            isinstance(tc, dict)
-            and isinstance(tc.get("function"), dict)
-            and tc["function"].get("name") in allowed_tools
-            for tc in tool_calls
-        )
+        schemas = _tool_schemas_by_name(tools)
+        for tc in tool_calls:
+            fn = tc.get("function") if isinstance(tc, dict) else None
+            name = fn.get("name") if isinstance(fn, dict) else None
+            if not isinstance(name, str) or name not in allowed_tools:
+                return False
+            try:
+                args = json.loads(fn.get("arguments"))
+            except (TypeError, ValueError, RecursionError):
+                return False
+            if not isinstance(args, dict) or not _matches_schema(args, schemas.get(name)):
+                return False
+        return True
     text = message.get("content")
     if not isinstance(text, str):
         return False
     return _heal_would_promote(text, allowed_tools, tools)
 
 
+_REPEAT_HINT = "The last two identical tool calls returned the same result. Use that result or try a different approach. Repeat only if new information is expected."
+
+
+def discourage_tool_loop(messages, tools, auto_heal, response_format):
+    if repeated_tool_result(messages) and heal_gate(
+        auto_heal, tools, response_format = response_format
+    ):
+        return [*messages, {"role": "user", "content": _REPEAT_HINT}]
+    return messages
+
+
+def repeated_tool_result(messages):
+    if len(messages) < 4:
+        return False
+    previous = None
+    for assistant, result in (messages[-4:-2], messages[-2:]):
+        if assistant.get("role") != "assistant" or result.get("role") != "tool":
+            return False
+        calls = assistant.get("tool_calls")
+        if not isinstance(calls, list) or len(calls) != 1 or not isinstance(calls[0], dict):
+            return False
+        call = calls[0]
+        if not call.get("id") or call["id"] != result.get("tool_call_id"):
+            return False
+        fn = call.get("function")
+        output = result.get("content")
+        if not isinstance(fn, dict) or not fn.get("name") or not isinstance(output, str):
+            return False
+        args = fn.get("arguments")
+        try:
+            if isinstance(args, str):
+                args = json.loads(args)
+            if not isinstance(args, dict):
+                return False
+            signature = (
+                fn["name"],
+                json.dumps(args, sort_keys = True),
+                hashlib.sha256(output.encode("utf-8", "surrogatepass")).digest(),
+            )
+        except (ValueError, TypeError, RecursionError):
+            return False
+        if previous is not None and signature != previous:
+            return False
+        previous = signature
+    return True
+
+
+_ACTION = r"(?:run|execute|edit|fix|write|create|update|read|check|inspect|search|look up|test|build|install)"
+
+
 def nudge_should_retry(
     data: Any,
     allowed_tools: Optional[set],
     tools: Optional[list] = None,
+    *,
+    messages = None,
 ) -> bool:
-    """Retry only when text has a tool signal that healing did not promote; clean prose never retries."""
     if not allowed_tools:
         return False
     message = _first_choice_message(data)
     if not message or message.get("tool_calls"):
         return False
     text = message.get("content")
-    if not isinstance(text, str) or not _has_heal_signal(text):
+    if not isinstance(text, str) or data["choices"][0].get("finish_reason") not in (None, "stop"):
         return False
-    return not _heal_would_promote(text, allowed_tools, tools)
+    if messages and (messages[-1].get("content") == _REPEAT_HINT or repeated_tool_result(messages)):
+        return False
+    if messages and messages[-1].get("role") == "user":
+        request = messages[-1].get("content")
+        if isinstance(request, str) and re.search(
+            r"\b(?:plan|explain|describe|without|don['’]t|do not|only)\b", request, re.I
+        ):
+            return False
+    if _has_heal_signal(text):
+        return not _heal_would_promote(text, allowed_tools, tools)
+    if not messages or messages[-1].get("role") != "user":
+        return False
+    request = messages[-1].get("content")
+    return bool(
+        isinstance(request, str)
+        and re.match(rf"\s*(?:please\s+)?{_ACTION}\b", request, re.I)
+        and re.fullmatch(
+            rf"(?:I(?:['’]ll| will)|Let me)\s+{_ACTION}\b[^.!?\n]{{0,180}}\.?", text.strip(), re.I
+        )
+    )
 
 
 def nudge_messages(data: Any, allowed_tools: set) -> list:
@@ -1249,14 +1371,11 @@ class OpenAIChunkHealer:
             else:
                 if self._single_call and self.call_index >= 1:
                     continue
-                call_id = value["id"]
-                if call_id.startswith("call_") and call_id[5:].isdigit():
-                    call_id = f"call_{uuid.uuid4().hex}"
                 delta = {
                     "tool_calls": [
                         {
                             "index": self.call_index,
-                            "id": call_id,
+                            "id": client_tool_call_id(value["id"]),
                             "type": "function",
                             "function": value["function"],
                         }

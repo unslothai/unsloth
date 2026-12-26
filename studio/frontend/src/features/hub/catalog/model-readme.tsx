@@ -7,6 +7,7 @@ import { useOnlineStatus } from "@/features/hub/hooks/use-online-status";
 import { LruMap } from "@/features/hub/lib/lru-map";
 import { isHuggingFaceOffline } from "@/features/hub/lib/network";
 import { fingerprintToken } from "@/features/hub/lib/token-fingerprint";
+import { cjk } from "@/lib/cjk-emphasis";
 import { withLiteralUnknownTags } from "@/lib/markdown-data-images";
 import {
   type MarkdownPluginNeeds,
@@ -43,6 +44,10 @@ import {
   stripFrontmatter,
 } from "../lib/hf-readme";
 import { useHubPageUrl } from "../lib/hub-page-url";
+import {
+  rehypeReadmeAnchors,
+  scrollToReadmeAnchor,
+} from "../lib/readme-anchors";
 import { rehypeReadmeUrls } from "../lib/rehype-readme-urls";
 import { badgeRowsRef } from "../lib/badge-rows";
 
@@ -155,6 +160,7 @@ const PROSE = cn(
   "[&_audio]:my-1 [&_audio]:max-w-full [&_audio]:h-9 [&_audio]:align-middle",
   "[&_video]:my-2 [&_video]:max-w-full [&_video]:rounded-lg",
   "[&_hr]:my-4 [&_hr]:border-border/40",
+  "[&_[id]]:scroll-mt-16",
 );
 
 function ReadmeLink({
@@ -184,6 +190,22 @@ function ReadmeLink({
       >
         {children}
       </span>
+    );
+  }
+  if (rawHref.startsWith("#")) {
+    return (
+      <a
+        {...props}
+        href={rawHref}
+        className={className}
+        title={title}
+        onClick={(event) => {
+          event.preventDefault();
+          scrollToReadmeAnchor(event.currentTarget, rawHref);
+        }}
+      >
+        {children}
+      </a>
     );
   }
   return (
@@ -349,7 +371,7 @@ async function loadReadmeFromCache({
 }
 
 function loadPlugins(needs: MarkdownPluginNeeds): ReadmePlugins {
-  const plugins: ReadmePlugins = { code: codePlugin };
+  const plugins: ReadmePlugins = { cjk, code: codePlugin };
   if (needs.math) plugins.math = streamdownMath;
   if (needs.mermaid) plugins.mermaid = streamdownMermaid;
   return plugins;
@@ -425,8 +447,11 @@ export function ModelReadme({
       withLiteralUnknownTags(
         README_ALLOWED_TAGS,
         current.baseUrl
-          ? [[rehypeReadmeUrls, { baseUrl: current.baseUrl }]]
-          : [],
+          ? [
+              rehypeReadmeAnchors,
+              [rehypeReadmeUrls, { baseUrl: current.baseUrl }],
+            ]
+          : [rehypeReadmeAnchors],
         { dataImages: true },
       ),
     [current.baseUrl],

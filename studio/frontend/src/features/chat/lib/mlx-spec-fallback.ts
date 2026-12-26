@@ -8,9 +8,7 @@ const MLX_DRAFTER_LABELS: Record<string, string> = {
   eagle3: "EAGLE-3",
 };
 
-/** Copy for an MLX load's spec_fallback_reason, or null for a code MLX does not report. Several
- *  backend paths share each code, so the copy states only what every one of them implies, and the
- *  outcome follows what runs: the reason can name a drafter passed over while another attached. */
+/** Backend paths share reason codes; state only what all imply. */
 export function mlxSpecFallbackMessage(
   reason: string,
   drafterKind: string | null,

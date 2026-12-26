@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import {
   imeOwnsInputKeydown,
   inputImeHandlers,
@@ -26,7 +26,7 @@ function folderInputAttrs() {
     if (
       ts.isJsxSelfClosingElement(node) &&
       node.tagName.getText(source) === "Input" &&
-      node.attributes.getText(source).includes("commitFolderDialog()")
+      node.attributes.getText(source).includes("commitFolderDialog(draft)")
     ) {
       matches.push(node.attributes);
     }
@@ -65,6 +65,7 @@ function fixture() {
   const onKey = compile(keyAttr.initializer.expression!.getText(source), {
     imeOwnsInputKeydown,
     folderImeRef,
+    draft: "Folder",
     commitFolderDialog: () => effects.push("submit"),
   }) as (event: object) => void;
   let now = 1000;

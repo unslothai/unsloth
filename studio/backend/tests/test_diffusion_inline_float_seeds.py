@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Image first-render compile float seeds (CPU, ``aot_eager``): a load that compiles inside its first render (no
-background compile) pre-seeds the SymFloat specialisations its key learned, so a returning load traces once."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -96,7 +93,6 @@ def _net(dynamic = True) -> Net:
 
 
 def _first_render(seed_dir, x):
-    """One load's first compiled render as generate() runs it: seed at the denoise entry, keep at the decode."""
     net = _net()
     state = _state(net, seed_dir)
     seeds = dmod.DiffusionBackend()._inline_float_seeds(state)
@@ -114,7 +110,7 @@ def test_load_state_carries_the_seeder():
 def test_returning_load_traces_its_first_render_once_into_the_same_output(tmp_path, restarts):
     x = torch.randn(2, 5, 16)
     first, out_first = _first_render(tmp_path, x)
-    assert restarts["n"] >= 1  # a first-ever load still learns through the restart, as on main
+    assert restarts["n"] >= 1  # A first-ever load still learns through the restart.
     saved = json.loads((tmp_path / bg.FLOAT_SEEDS_FILE).read_text(encoding = "utf-8"))
     assert saved["names"] and first.float_seeds == 0
 
@@ -127,7 +123,6 @@ def test_returning_load_traces_its_first_render_once_into_the_same_output(tmp_pa
 
 
 def test_seeds_file_is_the_background_compiles(tmp_path):
-    """Same key dir and file as the deferred tier's background compile, so either path seeds the other."""
     x = torch.randn(2, 5, 16)
     _first_render(tmp_path, x)
     saved = json.loads((tmp_path / bg.FLOAT_SEEDS_FILE).read_text(encoding = "utf-8"))
@@ -143,7 +138,7 @@ def test_one_seeder_per_load_until_it_kept(tmp_path):
     seeds.seed()
     seeds.keep()
     assert backend._inline_float_seeds(state) is None
-    assert seeds.modules == []  # the DiTs are not held past the keep
+    assert seeds.modules == []
 
 
 @pytest.mark.parametrize(
@@ -168,7 +163,7 @@ def test_no_inline_seeds(tmp_path, monkeypatch, case):
 
 
 def test_deferred_tier_is_asked_again_once_it_compiles(tmp_path):
-    """Renders 1-2 of the deferred tier run eager; the render that engages an inline compile still seeds."""
+    """The deferred tier's renders 1-2 run eager; the render that compiles inline still seeds."""
     backend = dmod.DiffusionBackend()
     state = _state(Net(), tmp_path, speed_optims = ())
     assert backend._inline_float_seeds(state) is None

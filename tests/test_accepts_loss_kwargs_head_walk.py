@@ -1,18 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """Under LoRA the accepts_loss_kwargs walk must reach the loss head, not the backbone."""
 
 import os
@@ -1066,8 +1053,7 @@ def test_a_compiled_wrapper_keeps_the_value_and_its_marker_together(ns, mods):
 def test_each_forward_is_parsed_once_across_steps(ns, mods, monkeypatch):
     import inspect
 
-    # _get_batch_samples walks this chain every step; re-reading and re-parsing the source each time
-    # cost milliseconds of host time per step.
+    # Walked every step: must not re-parse source.
     head = mods.NativeForConditionalGeneration()
     peft = mods.PeftModelForCausalLM(head)
     first = [type(m).__name__ for m in ns["_loss_kwargs_chain"](peft)]

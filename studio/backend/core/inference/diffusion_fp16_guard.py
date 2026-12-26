@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keeps bf16 DiTs in float16 on fp16-only cards by pre-scaling; hooks run at call time so a later
-LoRA or quantized Linear sees the same rescale; UNSLOTH_STUDIO_FP16_GUARD=0 disables."""
+"""Keeps bf16 DiTs in float16 on fp16-only cards by pre-scaling; UNSLOTH_STUDIO_FP16_GUARD=0 disables."""
 
 from __future__ import annotations
 
@@ -14,19 +13,17 @@ FP16_GUARD_ENV = "UNSLOTH_STUDIO_FP16_GUARD"
 _MARK = "_unsloth_fp16_guard"
 _FP16_MAX = 65504.0
 
-# recipe -> (attention, ffn) scale, powers of two (exact in float16); None = finite in plain float16, no patch.
+# recipe -> (attention, ffn) scale, powers of two (exact in float16); None = no patch needed.
 RECIPES: dict[str, Optional[tuple[float, float]]] = {
     "native": None,
     "rescale_post_norm": (16.0, 128.0),
-    # FLUX.3 residual reaches ~1e7: whole stream at 1/1024, LayerNorm eps by 1/1024^2.
+    # FLUX.3 residual reaches ~1e7, so the whole stream is scaled.
     "rescale_residual": (1024.0, 1024.0),
-    # Undistilled Z-Image (bf16 L4, 1024px, CFG 3): to_k 1.2e6, attention to_out 2.9e6, FFN w2 5.3e7, so (16, 128)
-    # overflows to inf in the first noise_refiner block and the image decodes NaN. Selected per checkpoint below.
+    # Undistilled Z-Image overflows (16, 128) to inf and decodes NaN.
     "rescale_post_norm_wide": (256.0, 4096.0),
 }
 
-# recipe -> (wider recipe, ffn_norm1 weight std above which a checkpoint needs it). The std of layers[n-2].ffn_norm1
-# separates the Z-Image checkpoints (fp16-safe below 0.42): Turbo 0.350, the undistilled base 0.565.
+# recipe -> (wider recipe, std of layers[n-2].ffn_norm1.weight from which a checkpoint needs it).
 _HEADROOM: dict[str, tuple[str, float]] = {"rescale_post_norm": ("rescale_post_norm_wide", 0.42)}
 
 
@@ -41,7 +38,7 @@ def family_fp16_guard(fam: Any) -> Optional[str]:
     return recipe if isinstance(recipe, str) and recipe in RECIPES else None
 
 
-# Checked before the dtype is chosen: a diffusers release that restructures the block keeps the float32 promotion.
+# A diffusers release that restructures the block keeps the float32 promotion.
 _RECIPE_TOKENS: dict[str, tuple[str, ...]] = {
     "rescale_post_norm": (
         "self.attention_norm2(",
@@ -74,7 +71,7 @@ def _recipe_supported(fam: Any, recipe: str) -> bool:
         return False
     key = (cls_name, recipe)
     if key not in _SUPPORTED:
-        # Runs from dtype resolution, ahead of load_pipeline's own guard: `import diffusers` imports torch._dynamo.
+        # Runs ahead of load_pipeline's own guard: `import diffusers` imports torch._dynamo.
         try:
             from loggers import get_logger
             from utils.torch_warmup import close_dynamo_import_window
@@ -95,8 +92,6 @@ def _recipe_supported(fam: Any, recipe: str) -> bool:
 
 
 def fp16_promotes_to_fp32(fam: Any) -> bool:
-    """True when a resolved float16 must be promoted to float32 for this family: fp16-incompatible with no usable
-    guard (none declared, the kill switch is set, or the installed diffusers block no longer matches the recipe)."""
     if fam is None or not getattr(fam, "fp16_incompatible", False):
         return False
     recipe = family_fp16_guard(fam)
@@ -148,7 +143,7 @@ def _attention_post_hook(module, args, output):
 
 def _make_ffn_forward(inv: float, finite_out: bool = False):
     if finite_out:
-        # Wide recipe: a stray w2 overflow saturates before ffn_norm2 instead of turning the whole token NaN.
+        # A stray w2 overflow saturates before ffn_norm2 instead of turning the whole token NaN.
         def forward(self, x):
             import torch.nn.functional as F
             return _finite(self.w2(_finite(F.silu(self.w1(x)) * (self.w3(x) * inv))))
@@ -163,7 +158,6 @@ def _make_ffn_forward(inv: float, finite_out: bool = False):
 
 
 def _norm1_weight_std(root: Any) -> Optional[float]:
-    """Std of layers[n-2].ffn_norm1.weight (Turbo 0.350, base 0.565), or None when the model has no such norm."""
     try:
         layers = getattr(root, "layers", None)
         if layers is None or len(layers) < 2:
@@ -177,7 +171,6 @@ def _norm1_weight_std(root: Any) -> Optional[float]:
 
 
 def resolve_checkpoint_recipe(root: Any, recipe: Optional[str]) -> Optional[str]:
-    """The declared recipe, widened when this checkpoint's activations need more fp16 headroom."""
     wide = _HEADROOM.get(recipe) if recipe is not None else None
     if wide is None:
         return recipe
@@ -234,7 +227,6 @@ def _bias_free(*linears: Any) -> bool:
 
 
 def _residual_block_sites(block: Any) -> Optional[tuple[Any, ...]]:
-    """(norm, attn, act_fn) of a FLUX.3 mode / joint block, whose residual update is gate * (attn + ff)."""
     norm, attn, ff = (getattr(block, n, None) for n in ("norm", "attn", "ff"))
     if norm is None or attn is None or ff is None:
         return None
@@ -258,7 +250,6 @@ def _residual_block_sites(block: Any) -> Optional[tuple[Any, ...]]:
 
 
 def _residual_entries(root: Any) -> Optional[list]:
-    """Modules that write the residual stream from the inputs (text and per-mode image projections)."""
     ctx = getattr(root, "context_embedder", None)
     xs = getattr(root, "x_embedders", None)
     if ctx is None or xs is None or not callable(getattr(xs, "values", None)):
@@ -347,8 +338,7 @@ def _install_rescale_post_norm(
         _scale_eps(ffn_norm2, f_inv * f_inv)
         norm1 = getattr(block, "attention_norm1", None) if finite_out else None
         if norm1 is not None:
-            # Wide recipe: scale attention_norm1's output, ahead of the adaLN multiply (scale_msa reaches 5.4e4 in
-            # the base checkpoint, so norm1(x) * scale_msa itself overflows before an attention pre-hook sees it).
+            # Scale before the adaLN multiply: norm1(x) * scale_msa itself can overflow in the base checkpoint.
             scale_in = norm1.register_forward_hook(_scale_output_hook(a_inv))
         else:
             scale_in = attn.register_forward_pre_hook(_attention_pre_hook(a_inv), with_kwargs = True)
@@ -365,8 +355,7 @@ def install_fp16_guard(
     dtype: Any,
     logger: Any = None,
 ) -> int:
-    """Install ``recipe`` on every matching block under ``root`` when ``dtype`` is float16. Returns the number of
-    guarded blocks (0 = not engaged). Idempotent."""
+    """Returns the number of guarded blocks (0 = not engaged). Idempotent."""
     if root is None or recipe not in RECIPES or not _is_fp16(dtype) or fp16_guard_disabled():
         return 0
     scales = RECIPES[recipe]
@@ -405,7 +394,6 @@ def install_fp16_guard(
 
 
 def remove_fp16_guard(root: Any) -> int:
-    """Undo ``install_fp16_guard`` on ``root`` (eps restored, hooks and forward overrides dropped)."""
     removed = 0
     if root is None:
         return 0

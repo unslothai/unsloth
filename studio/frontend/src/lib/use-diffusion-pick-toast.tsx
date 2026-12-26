@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 
 import { ModelLoadDescription } from "@/features/chat";
 import { MODEL_LOAD_TOAST_CLASSNAMES } from "@/features/chat/components/model-load-status";
-import { formatBytes, type StagedDownloadProgress } from "@/features/hub";
+import { formatBytes, formatDownloadBytes, type StagedDownloadProgress } from "@/features/hub";
 import {
   createPickToast,
   type PickToast,
@@ -13,18 +13,22 @@ import {
   type PickToastProgress,
 } from "@/lib/diffusion-pick-toast";
 
+function progressSize(bytes: number): string {
+  return bytes > 0 ? formatDownloadBytes(bytes) : formatBytes(bytes);
+}
+
 function describePick(phase: PickToastPhase, progress: PickToastProgress | null, modelName?: string) {
   if (phase === "downloading") {
     return (
       <ModelLoadDescription
         title={modelName ? `Downloading ${modelName}…` : "Downloading model…"}
-        message="The model loads once its files are downloaded."
+        message="Track progress in Downloads."
         progressPercent={
           progress ? (progress.downloadedBytes / progress.totalBytes) * 100 : null
         }
         progressLabel={
           progress
-            ? `${formatBytes(progress.downloadedBytes)} of ${formatBytes(progress.totalBytes)}`
+            ? `${progressSize(progress.downloadedBytes)} of ${progressSize(progress.totalBytes)}`
             : null
         }
       />

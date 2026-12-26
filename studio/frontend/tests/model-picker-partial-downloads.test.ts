@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Partials are listed so they can be deleted, but never loaded.
-
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -40,7 +38,6 @@ const CHAT_ADAPTER = read("../src/features/chat/api/chat-adapter.ts");
 const MODELS_TABLE = read("../src/features/hub/catalog/models-table.tsx");
 
 test("the picker inventory lists partial snapshots instead of dropping them", () => {
-  // Live downloads stay hidden: the Downloads panel owns them.
   assert.ok(!INVENTORY.includes("isCompleteCachedRow"), "old filter is gone");
   assert.match(
     INVENTORY,
@@ -58,11 +55,15 @@ test("the picker inventory lists partial snapshots instead of dropping them", ()
 });
 
 test("the flag survives the mapping, or no row downstream could tell", () => {
-  assert.equal(
-    INVENTORY.split("partial: row.partial,").length - 1,
-    2,
-    "carried onto both cached repo shapes",
-  );
+  for (const mapper of ["toCachedGgufRepo", "toCachedModelRepo", "toLocalModelInfo"]) {
+    const start = INVENTORY.indexOf(`function ${mapper}(`);
+    assert.ok(start >= 0, mapper);
+    assert.match(
+      INVENTORY.slice(start, INVENTORY.indexOf("\n}", start)),
+      /partial: row\.partial,/,
+      `${mapper} carries the partial flag`,
+    );
+  }
 });
 
 test("a partial is marked the way the Hub marks one", () => {
@@ -83,7 +84,6 @@ test("a partial is marked the way the Hub marks one", () => {
 });
 
 test("the mark promises a resume only when the transport can give one", () => {
-  // A restart-only partial refetches every byte, so the picker must not say "resume".
   const start = PICKERS.indexOf("function PartialBadge(");
   const badge = PICKERS.slice(start, PICKERS.indexOf("\n}", start));
   assert.ok(badge.includes("{ resumable }: { resumable?: boolean }"));
@@ -95,7 +95,7 @@ test("the mark promises a resume only when the transport can give one", () => {
     badge.includes('"Partial download. Select to continue it, or delete it."'),
     "and the other branch neither promises nor forbids reusing the bytes",
   );
-  // False is not "restart": GGUF repo rows and old backends report false too.
+  // False is not "restart": GGUF repo rows and old backends report it too.
   assert.ok(!badge.includes("starts over"));
   assert.ok(!badge.includes("resumable === false"));
   const chatApi = read("../src/features/chat/api/chat-api.ts");
@@ -120,7 +120,6 @@ test("the mark promises a resume only when the transport can give one", () => {
     PICKERS.split("partialResumable={c.partial_resumable}").length - 1,
     2,
   );
-  // /api/models/gguf-variants has no partial_resumable, so none is claimed there.
   assert.ok(!PICKERS.includes("partialResumable={variant."));
   const chatVariant = read("../src/features/chat/types/api.ts");
   const detail = chatVariant.slice(
@@ -157,7 +156,7 @@ test("complete and partial are alternatives, never both dots on one row", () => 
 });
 
 test("selecting a picker partial opens its download instead of claiming the weights", () => {
-  // isDownloaded true would send a torn snapshot straight to the load path.
+  // isDownloaded true would send a torn snapshot to the load path.
   assert.ok(
     PICKERS.includes("isDownloaded: !isPartial,"),
     "the pick reports what is actually on disk",
@@ -355,7 +354,6 @@ test("Hub selections preserve download completeness and continuation state", () 
 });
 
 test("listing a partial never makes it auto-loadable", () => {
-  // This guard is what makes listing partials safe.
   assert.match(
     CHAT_ADAPTER,
     /function isChattableCachedRepo\([\s\S]*?repo\.partial !== true/,
@@ -367,7 +365,6 @@ test("listing a partial never makes it auto-loadable", () => {
 });
 
 test("a partial GGUF repo carries its own menu, not an empty gutter", () => {
-  // A partial repo has no complete quant row, so its own row must offer delete and reveal.
   const start = PICKERS.indexOf("const DownloadedGgufDeviceRow");
   const row = PICKERS.slice(start, PICKERS.indexOf("\n});", start));
   assert.ok(row.includes("const isPartialRepo = c.partial === true;"));
@@ -429,7 +426,6 @@ test("a partial pick carries no load identity", () => {
     /isDownloaded: routeSearch\.loadId\n?\s*\? true/,
     "a routed loadId is still read as downloaded",
   );
-  // And the route still forwards whatever the pick gives it.
   assert.ok(PICKERS.includes("audioPickSearch(id, { ...meta, task: pickedTask })"));
   assert.match(
     read("../src/features/audio/route-search.ts"),
@@ -438,7 +434,7 @@ test("a partial pick carries no load identity", () => {
 });
 
 test("configure carries the same rule, because Run replays its metadata", () => {
-  // onRun spreads this meta back into a select, so a stray loadId would reach the load path.
+  // onRun replays this meta as a select, so a stray loadId would reach the load path.
   assert.equal(
     PICKERS.split("actions.get().configure(c.repo_id, selectMeta)").length - 1,
     1,
@@ -453,7 +449,6 @@ test("configure carries the same rule, because Run replays its metadata", () => 
 });
 
 test("a partial row keeps its buttons on screen instead of hiding them behind hover", () => {
-  // A partial cannot load, so its menu is the only affordance and must stay visible.
   assert.ok(
     PICKERS.includes(
       'const ROW_ACTIONS_PINNED_CLASS = cn(ROW_ACTIONS_CLASS, "opacity-100");',
@@ -481,7 +476,7 @@ test("a partial row keeps its buttons on screen instead of hiding them behind ho
 });
 
 test("a partial never reaches the complete-download lookup", () => {
-  // downloadedSet decides isDownloaded on search picks, so partials must stay out of it.
+  // downloadedSet decides isDownloaded on search picks, so partials stay out.
   const start = PICKERS.indexOf("const downloadedSet = useMemo(");
   assert.ok(start > 0, "downloadedSet exists");
   const set = PICKERS.slice(start, PICKERS.indexOf("const partialSet", start));
@@ -512,13 +507,12 @@ test("Hub rows can still tell a partial apart from an absent model", () => {
     3,
     "Recommended, its filtered twin, and the typed search list alike",
   );
-  // The mark yields to a complete alias, which is what the click then loads.
+  // The mark yields to a complete alias, which is what the click loads.
   const partialRow = PICKERS.slice(PICKERS.indexOf("const isPartialRow = useCallback("));
   assert.match(
     partialRow.slice(0, partialRow.indexOf("[cachedIdFor, partialSet]")),
     /cachedIdFor\(id\) === null && partialSet\.has\(id\.toLowerCase\(\)\)/,
   );
-  // The typed list renders from searchRowIds, not the curated ids.
   const search = PICKERS.slice(PICKERS.indexOf("searchRowIds.map((id) => {"));
   assert.ok(
     search
@@ -534,7 +528,7 @@ test("Hub rows can still tell a partial apart from an absent model", () => {
 });
 
 test("an id with a complete copy is never also marked partial", () => {
-  // The cache keys by repo and format, so one id can be both complete and partial.
+  // The cache keys by repo and format, so one id can be complete and partial.
   assert.ok(
     PICKERS.includes(
       "partialSetFromRows([...cachedGguf, ...cachedModels], (c) => c.repo_id)",
@@ -562,7 +556,6 @@ test("an id with a complete copy is never also marked partial", () => {
 });
 
 test("a partial alone does not open the picker on the On Device tab", () => {
-  // A host with only a cancelled download has nothing to load, so it must not pick that tab.
   const start = PICKERS.indexOf("export function hasDownloadedModels()");
   assert.ok(start > 0, "hasDownloadedModels exists");
   const body = PICKERS.slice(start, PICKERS.indexOf("\n}", start));
@@ -578,13 +571,12 @@ test("a torn quant inside the expander keeps its own menu", () => {
     /const variantHasMenu = \(v: GgufVariantDetail\): boolean =>\n\s*\(v\.downloaded === true \|\| v\.partial === true\) &&\n\s*Boolean\(\n\s*allowPin \|\|/,
     "the menu follows disk, not completeness",
   );
-  // Pinning an unloadable quant would put a dead row at the top of the list.
+  // Pinning an unloadable quant would put a dead row at the top.
   assert.match(
     PICKERS,
     /pin=\{\n\s*allowPin && v\.downloaded\n\s*\? \{/,
     "pin stays for complete quants only",
   );
-  // Settings follow loadability: only a local folder short a shard has nothing to configure.
   assert.ok(PICKERS.includes("{!unusableLocal && onConfigure && ("));
 });
 
@@ -596,7 +588,7 @@ test("a torn quant is labelled, not left looking undownloaded", () => {
 });
 
 test("the expander still lists torn quants, which is where resume lives", () => {
-  // Resume is per quant, so if this filter drops partials there is no resume path.
+  // Resume is per quant, so filtering out partials removes the resume path.
   const vis = read(
     "../src/features/model-picker/components/model-selector/variant-visibility.ts",
   );
@@ -615,8 +607,7 @@ test("the stale reason for hiding partials is gone from the picker", () => {
 });
 
 test("a GGUF's borrowed companion base is not offered as a picker row", () => {
-  // The base repo holds a VAE / text encoder and no denoiser. Listed as a partial, a click reads it
-  // as a torn download and fetches the full dense denoiser instead of loading anything.
+  // A companion base has no denoiser; listed as partial, a click would fetch the full one.
   const start = INVENTORY.indexOf("const cachedModels = useMemo(");
   assert.ok(start > 0);
   const filter = INVENTORY.slice(start, INVENTORY.indexOf(".map(", start));

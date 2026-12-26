@@ -1,13 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Shared diffusion LoRA helpers and family registry; pure helpers avoid torch, so tests need no GPU."""
-
 from __future__ import annotations
 
 import json
 import math
 import os
+import sys
 import random
 import re
 import time
@@ -33,6 +32,7 @@ from core.inference.diffusion_families import (
 from core.inference.diffusion_torchao_patches import install_torchao_int_mm_patch
 from core.inference.video_families import _FAMILIES as _VIDEO_REGISTRY
 from core.inference.video_families import detect_video_family, supported_video_family_names
+from utils.bnb_stand_in import install_bnb_stand_in
 from utils.paths.path_utils import drop_appledouble_metadata, is_appledouble_metadata
 
 from core.training.diffusion_caption_files import (
@@ -42,19 +42,18 @@ from core.training.diffusion_caption_files import (
 )
 from core.training.diffusion_samples import SAMPLE_FAMILIES, validate_sample_settings
 
-# The trainers run in a spawned child that imports diffusers itself, so the inference-side install does not carry
-# over. Both import this module first.
+# The trainers run in a spawned child, so the inference-side install does not carry over.
 install_xformers_windows_rocm_stub()
 hide_xformers_built_for_another_torch()
 install_torchao_windows_rocm_stub()
 alias_torchao_fqn_to_config()
-# Same child: the DiT trainer's int8 base-weight quantisation goes through torchao.
 install_torchao_int_mm_patch()
+# Windows: the nf4 base and a resumed 8-bit optimizer without the bitsandbytes package.
+install_bnb_stand_in()
 
-# Attention projections shared by SDXL and DiTs (diffusers/kohya); families may override.
 DEFAULT_LORA_TARGETS: tuple[str, ...] = ("to_k", "to_q", "to_v", "to_out.0")
 
-# piecewise_constant excluded: it needs a step_rules string the trainers never pass; accepting it would free GPU residents, then crash in the child.
+# piecewise_constant is excluded: it needs a step_rules string the trainers never pass.
 _LR_SCHEDULERS: frozenset[str] = frozenset(
     {
         "linear",
@@ -85,19 +84,16 @@ _FORCE_BF16_FAMILIES: frozenset[str] = frozenset(
     }
 )
 
-# ``VideoFamily.trainable``; every name in it MUST resolve through get_trainer, and a video base outside it is refused
-# by name.
+# Every name here must resolve through get_trainer.
 TRAINABLE_VIDEO_FAMILIES: frozenset[str] = frozenset(f.name for f in _VIDEO_REGISTRY if f.trainable)
 
-# flow_shift defaults to auto to reproduce inference sigmas; dynamic-shift schedulers and MiniMax-H3 otherwise train unshifted.
+# flow_shift defaults to auto for these families to reproduce inference sigmas.
 AUTO_FLOW_SHIFT_FAMILIES: frozenset[str] = frozenset(
     {"qwen-image", "qwen-image-2.1", "ltx-2", "ltx-2.5", "minimax-h3"}
 )
 
-# Video latents are allocated on the family's spatial compression grid, so a training resolution off that grid
-# silently changes the latent geometry. LTX-2: 32x VAE; Wan2.2-TI2V-5B: 16x VAE x 2x2 patch.
+# A training resolution off the VAE's spatial compression grid silently changes the latent geometry.
 _VIDEO_RESOLUTION_MULTIPLE = 32
-# Image families whose latent grid is coarser than the generic multiple-of-8 check.
 _IMAGE_RESOLUTION_MULTIPLE: dict[str, int] = {
     "qwen-image-2.1": 32,
     "flux.3-klein-base": 16,
@@ -108,23 +104,21 @@ _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 # diffusers' canonical single-file LoRA name, so load_lora_weights(dir) finds it.
 DEFAULT_LORA_FILENAME = "pytorch_lora_weights.safetensors"
 
-# Rejected by name for a clear error instead of a mid-run crash.
 _NON_TRAINABLE_RESIDUAL_TOKENS = frozenset({"sd3", "pixart", "sana", "lumina", "cogview"})
 _NON_TRAINABLE_RESIDUAL_PHRASES = ("stable-diffusion-3", "hunyuan-dit")
 
 EventCb = Callable[[dict[str, Any]], None]
-# Falsy = keep going; truthy = stop (True, or a dict that may carry save=False to cancel without saving a partial adapter).
+# Falsy = keep going; truthy = stop (a dict with save=False cancels without saving a partial adapter).
 StopCb = Callable[[], Any]
 
 
 def _all_trainable_family_names() -> tuple[str, ...]:
-    """Kept separate so video checkpoints never route to the image pipeline; this view unions both."""
     video = tuple(n for n in supported_video_family_names() if n in TRAINABLE_VIDEO_FAMILIES)
     return tuple(trainable_family_names()) + video
 
 
 def _trainable_family_spec(name: str) -> Any:
-    """Searches both registries; detect_family alone misses video families, which callers would skip."""
+    """detect_family alone misses video families."""
     from core.inference.diffusion_families import detect_family
 
     key = str(name or "").strip().lower()
@@ -135,7 +129,7 @@ def _trainable_family_spec(name: str) -> Any:
 
 
 def _refuse_untrainable_video_family(name: str) -> None:
-    """Refuses untrainable video families by name; otherwise they fall through to the SDXL trainer."""
+    """Untrainable video families would otherwise fall through to the SDXL trainer."""
     trainable = ", ".join(sorted(TRAINABLE_VIDEO_FAMILIES))
     raise ValueError(
         f"'{name}' is a video model Unsloth can't train yet. Video LoRA training currently "
@@ -144,7 +138,7 @@ def _refuse_untrainable_video_family(name: str) -> None:
 
 
 def _component_only_repos() -> dict[str, tuple[str, str, str]]:
-    """Component-only repos from registry tables, not names; video prequant repos read apart from the image table; a registered base never appears."""
+    """Repos that hold only a component; a registered base never appears."""
     from core.inference.diffusion_families import detect_family
     from core.inference.video_families import detect_video_family
 
@@ -180,7 +174,7 @@ def _component_only_repos() -> dict[str, tuple[str, str, str]]:
 
 
 def _refuse_component_only_repo(base_model: str) -> None:
-    """Refused in the preflight, before GPU residents are freed; a component repo cannot be a base."""
+    """Runs in the preflight, before GPU residents are freed."""
     hit = _component_only_repos().get(str(base_model or "").strip().lower())
     if hit is None:
         return
@@ -193,7 +187,6 @@ def _refuse_component_only_repo(base_model: str) -> None:
 
 
 def _trainable_hint() -> str:
-    """Hint listing trainable families; SDXL is always named so it stays actionable."""
     names = ", ".join(_all_trainable_family_names()) or "sdxl"
     return (
         f"Trainable families right now: {names} "
@@ -203,7 +196,7 @@ def _trainable_hint() -> str:
 
 
 def _assert_family_pipeline_available(fam: Any) -> None:
-    """Asserts the pipeline class exists before GPU residents are freed; probe family_probe_class, not fam.pipeline_class (generic on modular families)."""
+    """Probe family_probe_class: fam.pipeline_class is generic on modular families."""
     from core.inference.diffusion_families import (
         assert_pipeline_class_available,
         family_probe_class,
@@ -212,13 +205,12 @@ def _assert_family_pipeline_available(fam: Any) -> None:
 
 
 def training_pipeline_import_error(resolved_family: str) -> Optional[str]:
-    """Strict, unlike inference: the child shares this interpreter, so a failed import is final; return the message so the route maps it to a 400."""
+    """Strict, unlike inference: the child shares this interpreter, so a failed import is final."""
     from core.inference.diffusion_families import (
         assert_pipeline_class_available,
         family_probe_class,
     )
 
-    # Video families are invisible to detect_family; returning None defers the strict gate to the child.
     fam = _trainable_family_spec(resolved_family)
     if fam is None:
         return None
@@ -243,19 +235,8 @@ def resolve_trainable_family(base_model: str, model_family: Optional[str] = None
 
 
 def _resolve_trainable_family(base_model: str, model_family: Optional[str] = None) -> str:
-    """Resolve the trainer family for a base model, or raise ValueError with a clear reason.
-    Positive resolution, before anything is downloaded: a ``.gguf`` name can never be a training
-    base; an explicit ``model_family`` must name a registry family, and that family must be
-    trainable; otherwise the family is detected from the base-model name, and a KNOWN but
-    non-trainable family is rejected; a name resolving to no registry family but matching a known
-    non-trainable architecture (SD3 / PixArt / ...) is rejected; a resolved family whose pipeline
-    class the installed diffusers lacks is rejected, so an environment too old for the pick fails
-    here rather than in the child, after the GPU residents are gone; and an unclassifiable custom
-    name/path falls through to the SDXL trainer (backwards compatible -- a wrong pick still fails
-    cleanly later in from_pretrained). No pipeline assert on that last path: there is no family
-    spec to read a class off, and SDXL's pipeline predates every diffusers in play."""
+    """Raises before anything is downloaded; an unclassifiable name falls through to the SDXL trainer."""
     name = str(base_model or "").strip().lower()
-    # GGUF (.gguf or *-GGUF repo) is inference-only, so training refuses it; modular_model_index.json also counts as a local base.
     local = Path(base_model).expanduser() if base_model else None
     is_local_diffusers = bool(
         local
@@ -268,15 +249,14 @@ def _resolve_trainable_family(base_model: str, model_family: Optional[str] = Non
             f"'{base_model}' is a GGUF checkpoint/repo, which can't be a training base "
             f"(training needs the full diffusers model). {_trainable_hint()}"
         )
-    # A component checkpoint is never a base, whatever family the name matches; must precede every family branch, including an explicit model_family override.
+    # Must precede every family branch, including an explicit model_family override.
     _refuse_component_only_repo(base_model)
-    # Like component-only refusal: the family is trainable, but the loader cannot open this repo.
+    # The family is trainable, but the loader cannot open this repo.
     _refuse_ltx23_training_base(base_model)
     if model_family and str(model_family).strip():
         key = str(model_family).strip().lower()
         fam = detect_family("", override = key)
         if fam is None:
-            # Not an image family: it may still name a VIDEO family, which lives in its own registry.
             vid = detect_video_family("", override = key)
             if vid is not None:
                 if vid.name not in TRAINABLE_VIDEO_FAMILIES:
@@ -300,7 +280,7 @@ def _resolve_trainable_family(base_model: str, model_family: Optional[str] = Non
         _assert_family_pipeline_available(fam)
         return fam.name
 
-    # Checked here rather than first so an image repo the picker already claims keeps its existing route.
+    # Checked after the image families so an image repo they claim keeps its route.
     vid = detect_video_family(base_model)
     if vid is None and is_local_diffusers:
         from core.inference.video_families import local_cosmos3_pipeline_family
@@ -328,18 +308,17 @@ def _resolve_trainable_family(base_model: str, model_family: Optional[str] = Non
         raise ValueError(
             f"'{base_model}' looks like a {hit} model, which isn't trainable. {_trainable_hint()}"
         )
-    # Unknown custom name / local path: default to the SDXL trainer (unchanged behaviour).
     return "sdxl"
 
 
 def repo_is_prequantized(base_model: str) -> bool:
-    """Name heuristic: a bnb-4bit repo is already quantized, so it serves nf4 only, not dense precisions."""
+    """Name heuristic: a prequantized repo serves nf4 only."""
     name = str(base_model or "").lower()
     return "bnb-4bit" in name or "-4bit" in name or "int4" in name or "nf4" in name
 
 
 def _module_is_torchao_stub(module: Any) -> bool:
-    """Detects the Windows-ROCm torchao stub via its _unsloth_stub sentinel; find_spec alone cannot tell."""
+    """find_spec alone cannot tell the Windows-ROCm torchao stub from the real package."""
     if module is None:
         return False
     sentinel = getattr(module, "_unsloth_stub", None)
@@ -353,38 +332,26 @@ def _module_is_torchao_stub(module: Any) -> bool:
 
 
 def has_functional_torchao() -> bool:
-    """Needs a functional import, not find_spec: the ROCm stub passes find_spec yet quantizes nothing. Never raises."""
+    """Needs a functional import: the ROCm stub passes find_spec yet quantizes nothing. Never raises."""
     try:
         import importlib
 
         quant = importlib.import_module("torchao.quantization")
         if _module_is_torchao_stub(quant):
             return False
-        # The symbols the int8 path actually imports must exist on the real module.
         return hasattr(quant, "Int8WeightOnlyConfig") and hasattr(quant, "quantize_")
     except Exception:  # noqa: BLE001 -- torchao absent / broken build -> treat as unavailable
         return False
 
 
 def mxfp8_training_offered(capability: tuple) -> bool:
-    """Whether the Train tab offers base_precision='mxfp8': datacenter Blackwell (sm100 / sm103) only. On an sm120
-    card (RTX PRO 6000 / RTX 50) torchao's MXFP8 linear does engage, but it re-casts the frozen weight and the
-    activations to MX blocks on every step and keeps bf16 weight storage, so it trails frozen fp8 (offered there) in
-    speed and memory, and bf16 too at 512 px (FLUX.2 klein 4B LoRA: 0.087 s/step vs fp8 0.064, bf16 0.081).
-    An explicit mxfp8 request still runs on sm100+; this only decides what is advertised."""
+    """Datacenter Blackwell only: on sm120 mxfp8 trails fp8; an explicit request still runs on sm100+."""
     major = int(capability[0]) if capability else 0
     return major == 10
 
 
 def train_precision_modes() -> tuple[list[str], str]:
-    """(supported base_precision modes, recommended pick) for the current machine: nf4 always works;
-    bf16/auto need a bf16-capable CUDA GPU (Ampere+); int8/mxfp8 additionally need a
-    FUNCTIONAL torchao (their explicit paths import it with no fallback, and the Windows-ROCm
-    stub only looks installed). fp8 needs sm89+ (torch's own _scaled_mm); mxfp8 is offered on datacenter
-    Blackwell only (``mxfp8_training_offered``). The dense modes all train in bf16 compute, which the DiT
-    trainer requires, so a non-bf16 CUDA GPU (T4/V100/RTX 20xx) is offered only nf4 -- otherwise
-    /info would advertise a start that evicts resident models and then fails the trainer's bf16
-    guard. Never raises."""
+    """(modes, recommended pick); dense modes need bf16 compute, so a non-bf16 GPU gets nf4 only."""
     modes = ["nf4"]
     recommended = "nf4"
     try:
@@ -409,7 +376,7 @@ def train_precision_modes() -> tuple[list[str], str]:
 
 
 def get_trainer(family: str) -> Callable[..., str]:
-    """Return trainer for family, imported lazily to avoid heavy imports and import cycles."""
+    """Imported lazily to avoid heavy imports and import cycles."""
     key = (family or "sdxl").strip().lower()
     if key == "sdxl":
         from core.training.diffusion_lora_trainer import run_diffusion_lora_training
@@ -417,11 +384,10 @@ def get_trainer(family: str) -> Callable[..., str]:
     if key in _DIT_TRAIN_FAMILIES:
         from core.training.diffusion_dit_trainer import run_dit_lora_training
         return run_dit_lora_training
-    # MiniMax-H3 denoises video and audio jointly on coupled schedules, so it fits no _FamilySpec seam.
+    # MiniMax-H3 denoises video and audio jointly, so it fits no _FamilySpec seam.
     if key == "minimax-h3":
         from core.training.diffusion_h3_trainer import run_h3_lora_training
         return run_h3_lora_training
-    # MiniMax-H3-Image: native layout, per-step distilled heads, AdaLN table (diffusion_h3_image_trainer).
     if key == "minimax-h3-image":
         from core.training.diffusion_h3_image_trainer import run_h3_image_lora_training
         return run_h3_image_lora_training
@@ -454,7 +420,7 @@ FAMILY_TRAIN_DEFAULTS: dict[str, dict[str, Any]] = {
         "lr_warmup_steps": 20,
     },
     "z-image": {"lora_rank": 16, "learning_rate": 1e-4, "resolution": 768},
-    # The Krea 2 authors' recommended starting point (their DreamBooth defaults): rank/alpha 32, lr 3e-4, 512px.
+    # The Krea 2 authors' DreamBooth defaults.
     "krea-2": {"lora_rank": 32, "learning_rate": 3e-4, "resolution": 512},
     # Published MOSS LoRA recipe: rank 32 / lr 1e-4 at 512, rank 16 at 1024.
     "moss-image": {
@@ -464,7 +430,7 @@ FAMILY_TRAIN_DEFAULTS: dict[str, dict[str, Any]] = {
         "lr_scheduler": "constant_with_warmup",
         "lr_warmup_steps": 20,
     },
-    # Upstream FLUX.2 DreamBooth uses rank 16 / lr 1e-4; uniform timestep draws need a warmup ramp.
+    # Upstream FLUX.2 DreamBooth rank and lr; uniform timestep draws need a warmup ramp.
     "flux.2-klein": {
         "lora_rank": 16,
         "learning_rate": 1e-4,
@@ -479,7 +445,7 @@ FAMILY_TRAIN_DEFAULTS: dict[str, dict[str, Any]] = {
         "lr_scheduler": "constant_with_warmup",
         "lr_warmup_steps": 20,
     },
-    # Reference rank 32 / lr 1e-4; a sweep found rank 16 or lr 2e-4 drift unrelated prompts more.
+    # A sweep found rank 16 or lr 2e-4 drift unrelated prompts more.
     "flux.3-klein-base": {
         "lora_rank": 32,
         "learning_rate": 1e-4,
@@ -519,8 +485,7 @@ FAMILY_TRAIN_DEFAULTS: dict[str, dict[str, Any]] = {
         "lr_warmup_steps": 20,
         "train_batch_size": 1,
     },
-    # resolution is the canvas AREA as a side; rotary grid is canvas-normalised, so a 1 MP adapter carries to 4 MP.
-    # lr 5e-5 x 150 steps won a G4 sweep (lowest drift on unrelated prompts).
+    # resolution is the canvas area expressed as a square's side.
     "minimax-h3-image": {
         "lora_rank": 32,
         "learning_rate": 5e-5,
@@ -534,29 +499,22 @@ FAMILY_TRAIN_DEFAULTS: dict[str, dict[str, Any]] = {
 
 
 def train_defaults(family: str) -> dict[str, Any]:
-    """Recommended starting hyperparameters for ``family`` (empty if unknown)."""
     return dict(FAMILY_TRAIN_DEFAULTS.get((family or "").strip().lower(), {}))
 
 
-# Step counts a training sweep measured per family, with the dataset size it ran on, so the Train UI can scale the
-# recommendation to the user's set (same passes per item). Only families with a step sweep are listed; the rest keep
-# the generic hint. minimax-h3-image: lr {5e-5, 1e-4} x steps {150, 300} on 18 tarot images (G4), 5e-5 x 150 had
-# the lowest drift on unrelated prompts at LoRA weight 1.0 (FAMILY_TRAIN_DEFAULTS above).
+# Step counts are paired with the dataset size so the UI can scale them to the user's set.
 FAMILY_STEP_GUIDANCE: dict[str, dict[str, Any]] = {
     "minimax-h3-image": {"steps": 150, "items": 18, "batch_size": 1},
 }
 
 
 def step_guidance(family: str) -> Optional[dict[str, Any]]:
-    """The measured step count for ``family`` and the dataset size it was measured on, or None when no sweep exists."""
     found = FAMILY_STEP_GUIDANCE.get((family or "").strip().lower())
     return dict(found) if found else None
 
 
-# Display labels (the registries' ``label``) + a short VRAM/access note per trainable family, surfaced by the Train UI
-# so users pick a base with realistic expectations.
 _FAMILY_LABELS = {fam.name: fam.label for fam in (*_IMAGE_REGISTRY, *_VIDEO_REGISTRY) if fam.label}
-# params is the transformer size (SDXL is not quoted that way); note is the rest.
+# params is the transformer size.
 _FAMILY_TRAIN_SPECS: dict[str, dict[str, Any]] = {
     "sdxl": {"params": "", "qlora_vram_gb": 12, "gated": False, "note": "The lightest option."},
     "flux.1": {"params": "12B", "qlora_vram_gb": 16, "gated": True, "note": ""},
@@ -566,7 +524,7 @@ _FAMILY_TRAIN_SPECS: dict[str, dict[str, Any]] = {
         "gated": False,
         "note": "The heaviest option.",
     },
-    # The Qwen3-VL-8B encoder (17.5 GB bf16) runs once to cache the captions and is freed before the DiT loads.
+    # The Qwen3-VL-8B encoder caches the captions and is freed before the DiT loads.
     "qwen-image-2.1": {
         "params": "7B",
         "qlora_vram_gb": 20,
@@ -588,14 +546,13 @@ _FAMILY_TRAIN_SPECS: dict[str, dict[str, Any]] = {
     },
     "flux.2-klein": {"params": "4B", "qlora_vram_gb": 10, "gated": False, "note": ""},
     "flux.2-dev": {"params": "32B", "qlora_vram_gb": 28, "gated": True, "note": ""},
-    # Encoder freed before the DiT loads: nf4 peaks at 6.9 GB, bf16 13.1 GB (768 px, rank 32).
     "flux.3-klein-base": {
         "params": "5.6B",
         "qlora_vram_gb": 12,
         "gated": False,
         "note": "Trains on FLUX.3 Klein Base, runs on Klein or Base.",
     },
-    # Run peak (34.8 GB on B200) includes the resident Gemma3-12B conditioner.
+    # qlora_vram_gb includes the resident Gemma3-12B conditioner.
     "ltx-2": {
         "params": "19B",
         "qlora_vram_gb": 36,
@@ -609,21 +566,20 @@ _FAMILY_TRAIN_SPECS: dict[str, dict[str, Any]] = {
         "note": "Video: trains a style LoRA on still images, so it learns the look, not motion; runs on the Video "
         "page's distilled model.",
     },
-    # Measured on a B200 (nf4, 704px, rank 32): run peaks at 11.6 GB during the one-time UMT5-XXL encode.
+    # The peak comes from the one-time UMT5-XXL encode.
     "wan2.2-ti2v-5b": {
         "params": "5B",
         "qlora_vram_gb": 12,
         "gated": False,
         "note": "Video: trains a style LoRA on still images. Trained on stills it learns the look, not motion.",
     },
-    # Loop peaks ~44 GB, but 20-step runs hit 77.76 GB with Qwen3-VL resident; 72 GB cards OOM.
+    # 72 GB cards run out of memory with Qwen3-VL resident.
     "minimax-h3": {
         "params": "31B",
         "qlora_vram_gb": 80,
         "gated": False,
         "note": "Video with sound: trains on clips that have a soundtrack.",
     },
-    # Peaks (rank 32, ~1 MP): bf16 45.5 GB, int8 24.3 GB.
     "minimax-h3-image": {
         "params": "33B",
         "qlora_vram_gb": 32,
@@ -635,7 +591,7 @@ _FAMILY_TRAIN_SPECS: dict[str, dict[str, Any]] = {
 _BASE_TRAIN_SPECS: dict[str, dict[str, Any]] = {
     "black-forest-labs/flux.2-klein-base-9b": {
         "params": "9B",
-        # The bf16 text encoder alone is 16.4 GB, so leave room for VAE and runtime rather than the 4B floor.
+        # The bf16 text encoder alone is 16.4 GB.
         "qlora_vram_gb": 18,
     },
 }
@@ -643,7 +599,7 @@ _GATED_NOTE = "Gated: needs its license and your HF token."
 
 
 def _family_vram_note(name: str, overrides: Optional[dict[str, Any]] = None) -> str:
-    """The one-line note, rebuilt from the spec for clients that predate the chip fields."""
+    """For clients that predate the chip fields."""
     spec = _FAMILY_TRAIN_SPECS.get(name)
     if not spec:
         return ""
@@ -654,7 +610,7 @@ def _family_vram_note(name: str, overrides: Optional[dict[str, Any]] = None) -> 
     return " ".join([head, *tail])
 
 
-# Flow-matching DiT families (diffusion_dit_trainer) need bf16 on CUDA; SDXL has its own path.
+# Flow-matching DiT families need bf16 on CUDA.
 _DIT_TRAIN_FAMILIES = frozenset(
     {
         "flux.1",
@@ -676,7 +632,7 @@ _FLOW_TRAIN_FAMILIES = _DIT_TRAIN_FAMILIES | {"minimax-h3", "minimax-h3-image"}
 
 
 def effective_mixed_precision(cfg: Any) -> str:
-    """Precision the trainer actually runs in; pre-Ampere bf16 becomes fp16, so checkpoints record that."""
+    """Precision the trainer actually runs in; checkpoints record it."""
     import torch  # noqa: PLC0415 -- keep the import list light for the training subprocess
 
     requested = str(getattr(cfg, "mixed_precision", "") or "")
@@ -694,7 +650,7 @@ def effective_mixed_precision(cfg: Any) -> str:
 
 
 def native_bf16_supported() -> bool:
-    """Checks NVIDIA compute capability >= 8 (torch counts emulated bf16 pre-Ampere); ROCm by gfx arch. Never raises."""
+    """NVIDIA needs compute capability >= 8: torch counts emulated bf16 on older cards."""
     try:
         import torch
 
@@ -710,9 +666,7 @@ def native_bf16_supported() -> bool:
 
 
 def flow_bf16_trainable() -> bool:
-    """Whether the bf16-only flow trainers (DiT, MiniMax-H3; no fp16 path) may run on this GPU. ROCm targets
-    without native bf16 (RDNA2-and-older / Vega) still run bf16 through fp32 emulation, slowly, so they stay
-    admitted as before the arch gate; only pre-Ampere NVIDIA and ``UNSLOTH_STUDIO_ROCM_BF16=0`` are refused. Never raises."""
+    """ROCm without native bf16 stays admitted via slow fp32 emulation unless UNSLOTH_STUDIO_ROCM_BF16=0."""
     if native_bf16_supported():
         return True
     try:
@@ -728,14 +682,13 @@ def flow_bf16_trainable() -> bool:
         return False
 
 
-# DiT families with a validated fp16 path on non-bf16 CUDA cards; others keep the bf16 refusal.
+# DiT families with a validated fp16 path on CUDA cards without bf16.
 DIT_FP16_TRAIN_FAMILIES: frozenset[str] = frozenset({"flux.2-klein", "z-image", "wan2.2-ti2v-5b"})
 # "0" disables the fallback; "force" uses it on bf16 cards too (parity checks only).
 DIT_FP16_ENV = "UNSLOTH_STUDIO_DIT_FP16"
 
 
 def dit_fp16_fallback(resolved_family: str) -> bool:
-    """Supported family on an NVIDIA GPU without native bf16 (or env ``force``); ROCm excluded. Never raises."""
     if (resolved_family or "").strip().lower() not in DIT_FP16_TRAIN_FAMILIES:
         return False
     mode = os.environ.get(DIT_FP16_ENV, "").strip().lower()
@@ -753,15 +706,27 @@ def dit_fp16_fallback(resolved_family: str) -> bool:
         return False
 
 
-# Measured on a T4 (sm75, nf4). Z-Image fails the checkpoint recompute check ("aten._to_copy.default encountered during
-# backward but not found in storage"); Wan2.2 TI2V-5B is unmeasured.
+# Z-Image fails the checkpoint recompute check under compile; Wan2.2 TI2V-5B is unmeasured.
 DIT_FP16_COMPILE_FAMILIES: frozenset[str] = frozenset({"flux.2-klein"})
 DIT_FP16_COMPILE_ENV = "UNSLOTH_STUDIO_DIT_FP16_COMPILE"
 DIT_FP16_COMPILE_MIN_CAPABILITY = (7, 5)
 
 
+def _triton_has_nvidia_backend() -> bool:
+    try:
+        import triton  # noqa: PLC0415
+    except Exception:  # noqa: BLE001
+        return False
+    if not callable(getattr(triton, "jit", None)):
+        return False
+    try:
+        from triton.backends import backends  # noqa: PLC0415
+    except Exception:  # noqa: BLE001 -- older Triton has no registry
+        return True
+    return "nvidia" in backends
+
+
 def dit_fp16_compile_ok(resolved_family: str) -> bool:
-    """Measured family on an sm75+ CUDA card, unless the kill switch is set; ``_should_compile`` decides. Never raises."""
     if (resolved_family or "").strip().lower() not in DIT_FP16_COMPILE_FAMILIES:
         return False
     if os.environ.get(DIT_FP16_COMPILE_ENV, "").strip().lower() in ("0", "off", "false", "no"):
@@ -773,10 +738,12 @@ def dit_fp16_compile_ok(resolved_family: str) -> bool:
             return False
         if tuple(torch.cuda.get_device_capability())[:2] < DIT_FP16_COMPILE_MIN_CAPABILITY:
             return False
-        # Windows without Triton / MSVC headers: a missing compiler kills step 1 past suppress_errors.
+        # On Windows a missing compiler kills step 1 despite suppress_errors.
         from core.inference.diffusion_speed import torch_compile_runtime_available
 
-        return bool(torch_compile_runtime_available())
+        if not torch_compile_runtime_available():
+            return False
+        return sys.platform != "win32" or _triton_has_nvidia_backend()
     except Exception:  # noqa: BLE001 -- an unanswerable probe keeps the eager path
         return False
 
@@ -789,7 +756,6 @@ def dit_fp16_dense_reason(mode: str) -> str:
 
 
 def resolve_train_device() -> str:
-    """CUDA first, then XPU, else CPU; a probe that raises must fall through rather than kill the run."""
     import torch  # noqa: PLC0415 -- keep the import list light for the training subprocess
 
     def _probe(module) -> bool:
@@ -807,7 +773,7 @@ def resolve_train_device() -> str:
 
 
 def xpu_native_bf16_probe() -> Optional[bool]:
-    """Ask with including_emulation=False (default says True for every XPU); None means unknown, never False, which would refuse hosts. Never raises."""
+    """None means unknown, never False, which would refuse hosts; the default call says True for every XPU."""
     import torch  # noqa: PLC0415
 
     fn = getattr(getattr(torch, "xpu", None), "is_bf16_supported", None)
@@ -816,7 +782,7 @@ def xpu_native_bf16_probe() -> Optional[bool]:
     try:
         return bool(fn(including_emulation = False)) or _xpu_is_known_bf16_part(torch)
     except TypeError:
-        # A torch predating the including_emulation parameter: its answer is the only one there is.
+        # Older torch has no including_emulation parameter.
         try:
             return bool(fn())
         except Exception:  # noqa: BLE001 -- unprobeable
@@ -826,32 +792,26 @@ def xpu_native_bf16_probe() -> Optional[bool]:
 
 
 def _xpu_is_known_bf16_part(torch) -> bool:
-    """Whether the current XPU is an Arc / Data Center part, read from its PCI id. Never raises.
-
-    The SYCL runtime answers ``has_bfloat16_conversions`` through libocloc (the intel-ocloc
-    package, which the torch-xpu wheels do not ship), so without it the strict probe is False on
-    every device, BMG and PVC included; with it, True on every device. The PCI id does not depend
-    on the install."""
+    """Without intel-ocloc the strict bf16 probe is False on every XPU, so read the PCI id."""
     try:
         props = torch.xpu.get_device_properties()
         device_id = getattr(props, "device_id", None)
         if isinstance(device_id, int) and device_id > 0:
             from utils.hardware.hardware import _is_intel_xpu_pci_id
             return _is_intel_xpu_pci_id(device_id)
-        # A torch without device_id: the marketing name is the only signal left.
+        # Older torch has no device_id.
         return bool(re.search(r"\bArc\b|Data Center GPU", str(getattr(props, "name", "") or "")))
     except Exception:  # noqa: BLE001 -- unprobeable keeps the strict answer
         return False
 
 
 def native_bf16_supported_xpu() -> bool:
-    """``xpu_native_bf16_probe`` collapsed for the trainer child, which runs ON the device: there an
-    unprobeable capability is a refusal, matching ``native_bf16_supported`` on the CUDA side."""
+    """For the trainer child: an unprobeable capability is a refusal."""
     return xpu_native_bf16_probe() is True
 
 
 def bf16_unsupported_reason(resolved_family: str) -> Optional[str]:
-    """Covers every flow-matching trainer, not just DiT, so the route fails before evicting residents; CPU-only and SDXL exempt. Never raises."""
+    """Lets the start route fail before evicting resident models."""
     if (resolved_family or "").strip().lower() not in _FLOW_TRAIN_FAMILIES:
         return None
     try:
@@ -863,7 +823,7 @@ def bf16_unsupported_reason(resolved_family: str) -> Optional[str]:
                 "This trainer requires a bfloat16-capable GPU (Ampere or newer); this CUDA "
                 "device does not support bf16. Train the DiT families on a newer GPU."
             )
-        # Reject an emulation-only XPU before eviction; an unprobeable one is left to the child.
+        # An unprobeable XPU (None) is left to the child.
         if resolve_train_device() == "xpu" and xpu_native_bf16_probe() is False:
             return (
                 "This trainer requires a bfloat16-capable GPU; this XPU device does not "
@@ -875,19 +835,12 @@ def bf16_unsupported_reason(resolved_family: str) -> Optional[str]:
 
 
 def dit_accelerator_missing_reason(resolved_family: str) -> Optional[str]:
-    """Reason a DiT family cannot train on this host at all, else None. Never raises. nf4 is not a
-    CPU fallback: the 4-bit base load goes through diffusers' bitsandbytes quantizer, which needs
-    the model on CUDA or XPU. Without this gate such a host accepts the default nf4 start, evicts
-    the resident Images pipeline, downloads the text encoders, and only then dies in the child.
-    Apple MPS is not enough: resolve_train_device trains there on the CPU, and the quantizer
-    refuses a CPU device_map. SDXL keeps its own fp32-on-CPU path; MiniMax-H3 is covered too,
-    since it loads its denoiser through the same quantizer."""
+    """nf4 is no CPU fallback: the bitsandbytes quantizer needs the model on CUDA or XPU."""
     if (resolved_family or "").strip().lower() not in _FLOW_TRAIN_FAMILIES:
         return None
     try:
         import torch
         def probe(owner: Any) -> bool:
-            # Probe each accelerator separately: torch.mps.is_available() needs torch 2.5+.
             try:
                 fn = getattr(owner, "is_available", None)
                 return bool(fn()) if callable(fn) else False
@@ -906,9 +859,7 @@ def dit_accelerator_missing_reason(resolved_family: str) -> Optional[str]:
 
 
 def bitsandbytes_optimizer_supported() -> bool:
-    """False only on Intel XPU, where bitsandbytes 8-bit updates route to Triton and assert
-    (construction succeeds, so try/except misses it); keyed on get_device(), NOT
-    torch.xpu.is_available()."""
+    """On Intel XPU bitsandbytes 8-bit optimizers construct fine but assert at step()."""
     try:
         from utils.hardware import DeviceType, get_device
         return get_device() != DeviceType.XPU
@@ -921,7 +872,7 @@ def _is_bnb_8bit_optimizer_key(name: Optional[str]) -> bool:
 
 
 def recorded_optimizer_class(cfg: Any, identity: Any) -> Optional[str]:
-    """Optimizer class of the bundle being resumed, else None; never raises (restore_resume_state reports errors)."""
+    """Never raises: restore_resume_state reports the errors."""
     if not getattr(cfg, "resume_from_checkpoint", None):
         return None
     try:
@@ -936,7 +887,6 @@ def recorded_optimizer_class(cfg: Any, identity: Any) -> Optional[str]:
 
 
 def resume_steps_left(cfg: Any, identity: Any) -> int:
-    """Optimizer steps this process will run: the target minus the resumed bundle's step; the target when unknown."""
     if not getattr(cfg, "resume_from_checkpoint", None):
         return cfg.train_steps
     try:
@@ -950,7 +900,7 @@ def resume_steps_left(cfg: Any, identity: Any) -> int:
 
 
 class TrainingPeakMemory:
-    """Training-only peak: ``pause`` banks it before a preview round, ``resume`` resets after, so VAE decode is excluded."""
+    """Training-only peak: call pause before a preview round and resume after it."""
 
     def __init__(self, device: str):
         self.device = device
@@ -977,12 +927,12 @@ def _accelerator_memory_module(device: str) -> Any:
 
 
 def reset_training_peak_memory(device: str) -> None:
-    """Start the reported peak at the loop: the load / encode peak is higher and not the training cost."""
+    """The load and encode peak is higher and is not the training cost."""
     module = _accelerator_memory_module(device)
     if module is not None:
         try:
             if device == "cuda":
-                # The run record's process peak covers load and previews, so keep it across the reset.
+                # The run record's process peak must survive this reset.
                 from utils.process_memory_peaks import bank_gpu_peaks
                 bank_gpu_peaks()
             module.reset_peak_memory_stats()
@@ -991,7 +941,7 @@ def reset_training_peak_memory(device: str) -> None:
 
 
 def training_peak_memory_gb(device: str) -> float:
-    """Peak allocated GB since reset_training_peak_memory on CUDA / XPU; 0.0 where unmeasured (reported as None)."""
+    """0.0 means unmeasured."""
     module = _accelerator_memory_module(device)
     if module is None:
         return 0.0
@@ -1006,7 +956,7 @@ GC_EVERY_N_ENV = "UNSLOTH_DIFFUSION_GC_EVERY_N"
 
 
 def enable_diffusion_gradient_checkpointing(model: Any, mode: Optional[str] = None) -> str:
-    """ "plain" checkpoints every block, "partial" every Nth; selective / CPU-offloaded were slower or diverged under regional compile."""
+    """plain checkpoints every block, partial every Nth block."""
     mode = (mode or os.environ.get(GC_MODE_ENV, "") or "plain").strip().lower()
     every_n = 1
     if mode == "partial":
@@ -1034,7 +984,7 @@ def make_lora_optimizer(
     lr: float,
     resume_optimizer_class: Optional[str] = None,
 ) -> Any:
-    """torch AdamW (AdamW8bit step() syncs per parameter); AdamW8bit only to resume its own bundle, never on XPU (dies at step())."""
+    """AdamW8bit is used only to resume its own bundle: its step() syncs per parameter."""
     import torch
 
     if os.environ.get("UNSLOTH_DIFFUSION_FP32_OPTIM", "") in ("1", "true"):
@@ -1058,34 +1008,22 @@ def training_precision_preflight_error(
     base_precision: str,
     cfg: Any = None,
 ) -> Optional[str]:
-    """Reason the requested DiT precision cannot run on this host, else None -- checked by the start
-    route BEFORE evicting resident GPU workloads (the trainer's own checks fire only in the
-    child, after eviction). Every gate mirrors one in _resolve_base_precision, so a doomed run is
-    rejected before teardown: the bf16-GPU requirement; no accelerator at all (which covers nf4
-    too); the dense precisions needing CUDA; the torchao precisions against a ROCm build, which
-    clears the stub test and hands the sm100 floor an AMD gfx version; explicit int8 needing a
-    FUNCTIONAL torchao; explicit fp8/mxfp8 against the Windows-ROCm stub; explicit fp8 needing
-    sm89+ and mxfp8 Blackwell. Add a gate there, add it here. ``cfg`` judges a resume on its checkpoint's int8
-    kernel; omitted = fresh run. Never raises."""
+    """Runs before eviction; every gate mirrors one in _resolve_base_precision, so keep them in sync."""
     reason = bf16_unsupported_reason(resolved_family)
     if reason:
         return reason
-    # No accelerator at all: every DiT precision is out, nf4 included.
     reason = dit_accelerator_missing_reason(resolved_family)
     if reason:
         return reason
     fam = (resolved_family or "").strip().lower()
     mode = (base_precision or "").strip().lower()
-    # The W8A8 int8 base (the default; UNSLOTH_DIFFUSION_INT8_TRAIN=weight-only opts out) computes in fp16 too, as
-    # the trainer allows.
+    # The W8A8 int8 base computes in fp16 too, so it is allowed on cards without bf16.
     from core.training.diffusion_block_swap import int8_w8a8_for_run
 
     w8a8 = mode == "int8" and int8_w8a8_for_run(cfg)
     if mode in ("bf16", "int8", "fp8", "mxfp8") and not w8a8 and dit_fp16_fallback(fam):
         return dit_fp16_dense_reason(mode)
     if w8a8 and dit_fp16_fallback(fam):
-        # The trainer refuses W8A8 on an fp16 card whose int8 GEMM probe fails (sm70 has no int8 tensor cores);
-        # refuse here so residents are not evicted first.
         try:
             import torch
             cap = torch.cuda.get_device_capability() if torch.cuda.is_available() else None
@@ -1103,13 +1041,12 @@ def training_precision_preflight_error(
         from core.inference.diffusion_vae_finite import lacks_tensor_cores
 
         if cap is not None and lacks_tensor_cores(name, cap):
-            # GTX 16xx: sm75 without tensor cores, so the capability check alone lets it through.
+            # GTX 16xx is sm75 without tensor cores.
             return (
                 f"int8 W8A8 needs int8 tensor cores, which {name} (sm{cap[0]}{cap[1]}) does not have; use "
                 "base_precision='nf4' or 'auto'."
             )
     if fam in _FLOW_TRAIN_FAMILIES and mode in ("bf16", "int8", "fp8", "mxfp8"):
-        # Dense precisions need CUDA; reject here so residents are not evicted first.
         try:
             import torch
             has_cuda = torch.cuda.is_available()
@@ -1120,7 +1057,6 @@ def training_precision_preflight_error(
                 f"base_precision={mode!r} needs a CUDA GPU; this host has none. "
                 "Use base_precision='nf4' or 'auto'."
             )
-        # Reject before eviction; _resolve_base_precision repeats this in the child.
         from core.training.diffusion_block_swap import rocm_w8a8_train_opt_in
 
         # Only the DiT trainer builds the W8A8 base; H3's int8 is torchao weight-only.
@@ -1132,7 +1068,7 @@ def training_precision_preflight_error(
                 f"base_precision={mode!r} is a torchao NVIDIA tensor-core path (int8 sm_80+, fp8 "
                 "sm_89+, mxfp8 sm_100+) and this is a ROCm/AMD GPU. Use 'nf4', 'bf16', or 'auto'."
             )
-        # The fp16 path's W8A8 base runs torch._int_mm and never falls back to torchao (the trainer raises instead).
+        # The fp16 path's W8A8 base runs torch._int_mm and never falls back to torchao.
         if (
             mode == "int8"
             and not (w8a8 and dit_fp16_fallback(fam))
@@ -1143,14 +1079,12 @@ def training_precision_preflight_error(
                 "base_precision='int8' needs a functional torchao install; this host's torchao is "
                 "missing or the non-functional Windows-ROCm stub. Use 'nf4', 'bf16', or 'auto'."
             )
-        # Mirrors the child's fp8/mxfp8 stub guard so a doomed run is refused before eviction. Not
-        # has_functional_torchao(): that probes int8's symbols.
+        # Not has_functional_torchao(): that probes int8's symbols.
         if mode in ("fp8", "mxfp8") and is_stubbed("torchao"):
             return (
                 f"base_precision={mode!r} is not available on this host: torchao is the "
                 "non-functional Windows-ROCm stub. Use 'nf4', 'bf16', or 'auto'."
             )
-        # mxfp8 needs sm100+, fp8 needs sm89+; checked here so a stale client fails before eviction.
         if mode == "fp8":
             try:
                 import torch
@@ -1219,7 +1153,7 @@ def _training_mirror_access_specs(repo: str, note: str = "") -> dict[str, dict[s
 
 
 def family_train_infos() -> list[dict[str, Any]]:
-    """Lists both registries; drops a family whose pipeline class is missing, since start refuses it."""
+    """Drops a family whose pipeline class is missing, since start refuses it."""
     from core.inference.diffusion_families import (
         family_pipeline_available,
         mirror_hosts_artifacts,
@@ -1240,17 +1174,16 @@ def family_train_infos() -> list[dict[str, Any]]:
         fam = _trainable_family_spec(name)
         if fam is None or not family_pipeline_available(fam):
             continue
-        # A video family carries no train_base_repos/deploy_base_repo: its own base repo is the one training base.
+        # A video family has no train_base_repos, so its base repo is the training base.
         repos = list(getattr(fam, "train_base_repos", ()) or ()) or [fam.base_repo]
-        # Use _FLOW_TRAIN_FAMILIES: H3 also supports base_precision.
+        # Not _DIT_TRAIN_FAMILIES: H3 also supports base_precision.
         is_dit = name in _FLOW_TRAIN_FAMILIES
-        # Non-bf16 CUDA fails all DiT preflights, so offer no precision; drop schemes the bar holds back.
         dit_block = (
             bf16_unsupported_reason(name) or dit_accelerator_missing_reason(name)
             if is_dit
             else None
         )
-        # H3 compiles under the auto rule; the panel control stays DiT / SDXL only.
+        # H3 compiles under the auto rule without a panel control.
         supports_compile = (
             bool(not dit_block)
             and name in _DIT_TRAIN_FAMILIES
@@ -1282,11 +1215,11 @@ def family_train_infos() -> list[dict[str, Any]]:
         default_facts = base_specs.get(repos[0], {})
         for training_repo, inference_repo in getattr(fam, "deploy_base_repos", ()):
             deploy_bases[training_repo] = inference_repo
-            # Mirror-id bases pair like vendor ids; return the inference mirror so Deploy stays ungated.
+            # Return the inference mirror so Deploy stays ungated.
             training_mirror = mirror_repo(training_repo)
             if training_mirror:
                 inference_mirror = mirror_repo(inference_repo)
-                # An artifact mirror (unsloth/Qwen-Image-2.1-Turbo-FP8) is a prequant repo, not a pipeline pick.
+                # An artifact mirror is a prequant repo, not a pipeline pick.
                 if inference_mirror and mirror_hosts_artifacts(inference_mirror):
                     inference_mirror = None
                 deploy_bases[training_mirror] = inference_mirror or inference_repo
@@ -1299,7 +1232,7 @@ def family_train_infos() -> list[dict[str, Any]]:
                 "defaults": train_defaults(name),
                 "step_guidance": step_guidance(name),
                 "vram_note": dit_block or _family_vram_note(name, default_facts),
-                # Dropped on a dit_block, since vram_note then carries the reason.
+                # With a dit_block, vram_note carries the reason.
                 "params": "" if dit_block else spec.get("params", ""),
                 "qlora_vram_gb": None if dit_block else spec.get("qlora_vram_gb"),
                 "gated": False
@@ -1308,30 +1241,23 @@ def family_train_infos() -> list[dict[str, Any]]:
                 "note": "" if dit_block else default_facts.get("note", spec.get("note", "")),
                 "precision_modes": fam_modes,
                 "recommended_precision": "nf4" if (not is_dit or dit_block) else dit_recommended,
-                # Compile: SDXL and DiT trainers, except where the GPU lacks bf16 or the trainer cannot compile.
                 "supports_compile": supports_compile or name == "sdxl",
-                # The DiT trainer streams a bf16 base's blocks from host RAM; block_swap is refused elsewhere.
+                # Only the DiT trainer streams a bf16 base's blocks from host RAM.
                 "supports_block_swap": bool(
                     name in _DIT_TRAIN_FAMILIES
                     and "bf16" in fam_modes
                     and not dit_fp16_fallback(name)
                 ),
-                # save_steps is refused for checkpointless families, so hide the control.
                 "supports_checkpoints": name not in CHECKPOINTLESS_FAMILIES,
-                # sample_every is refused elsewhere, so the panel offers "Sample every" only where it runs.
                 "supports_samples": name in SAMPLE_FAMILIES,
                 "supports_bucketing": name not in UNBUCKETED_FAMILIES,
-                # The images loader refuses video bases, so the panel offers no Deploy to Create for these.
+                # The images loader refuses video bases, so the panel offers no Deploy to Create.
                 "is_video": name in TRAINABLE_VIDEO_FAMILIES,
-                # Batch > 1 is refused for SINGLE_SEQUENCE_FAMILIES; cap it or Start fails.
                 "max_train_batch_size": 1 if name in SINGLE_SEQUENCE_FAMILIES else None,
-                # Krea trains on Raw but previews adapters on Turbo; None elsewhere (and never for a video family).
+                # Krea trains on Raw but previews adapters on Turbo.
                 "deploy_base": getattr(fam, "deploy_base_repo", None),
-                # Families with several train/deploy pairs cannot use the scalar above.
                 "deploy_bases": deploy_bases,
-                # Every family the trained adapter loads on (FLUX.3 Klein Base deploys on the distilled family).
                 "lora_families": lora_run_families(name),
-                # Dropped on a dit_block so the hardware reason in vram_note is shown instead.
                 "base_specs": {} if dit_block else base_specs,
             }
         )
@@ -1340,17 +1266,14 @@ def family_train_infos() -> list[dict[str, Any]]:
 
 @dataclass
 class DiffusionLoraConfig:
-    """Everything a diffusion LoRA training run needs. Only ``base_model`` / ``data_dir`` /
-    ``output_dir`` are required; the rest have sensible defaults."""
-
     base_model: str
     data_dir: str
     output_dir: str
-    # Caption for images lacking their own; required when the dataset has no captions.jsonl or sidecars.
+    # Required when the dataset has no captions.jsonl or sidecars.
     instance_prompt: Optional[str] = None
     resolution: int = 1024
     train_steps: int = 500
-    # 0 = disabled (train for train_steps). Above 0 it overrides train_steps with num_epochs full passes.
+    # Above 0 it overrides train_steps with this many full passes.
     num_epochs: int = 0
     learning_rate: float = 1e-4
     train_batch_size: int = 1
@@ -1367,59 +1290,53 @@ class DiffusionLoraConfig:
     lr_scheduler: str = "constant"
     lr_warmup_steps: int = 0
     center_crop: bool = False
-    # Off by default: flipping mirrors text, logos and one-sided features in half the samples.
+    # Flipping mirrors text, logos and one-sided features.
     random_flip: bool = False
     bucketing: Optional[bool] = None
     caption_column: str = "text"
     adapter_name: str = "default"
     hf_token: Optional[str] = None
-    # normalized() sets a byte-identical mirror to load; base_model stays canonical for resume.
+    # Set by normalized(): byte-identical mirror to load; base_model stays canonical for resume.
     fetch_base_model: Optional[str] = None
-    # cache_variants crop/flip draws are frozen per image; the per-step VAE sampling noise is preserved.
+    # Crop and flip draws are frozen per image; VAE sampling noise stays per step.
     cache_latents: bool = True
     cache_variants: int = 4
-    # Persistent latent stats and caption embeddings, keyed by hash; a warm cache skips VAE and text encoders.
-    # None (or blank) = the default directory (diffusion_train_extras.effective_cond_cache_dir); "off" disables it.
+    # None or blank uses the default cache directory; "off" disables it.
     cond_cache_dir: Optional[str] = None
-    # DiT LoRA EMA decay; 0.0 disables; otherwise a warmup-ramped EMA is exported under ema/.
+    # DiT only: 0.0 disables; otherwise a warmup-ramped EMA adapter is exported under ema/.
     ema_decay: float = 0.0
-    # Regional torch.compile of blocks: off, on, or auto (auto only for dense, non-bitsandbytes bases).
+    # off, on, or auto (auto compiles only dense, non-bitsandbytes bases).
     compile_transformer: str = "auto"
-    # TF32 matmuls + cudnn autotuning for the run. Near-lossless; disable for strict bit-reproducibility A/Bs.
+    # Also turns on cudnn autotuning; disable for strict bit-reproducibility.
     enable_tf32: bool = True
-    # "nf4" | "bf16" | "int8" | "fp8" | "auto"; non-nf4 needs a dense base.
+    # Anything but nf4 needs a dense base repo.
     base_precision: str = "nf4"
-    # bf16 only: "auto" (as few blocks as fit) or N repeated blocks kept in host RAM and streamed per step; "off" or
-    # 0 none. "" (the default) takes UNSLOTH_DIT_BLOCK_SWAP, so an explicit "off" overrides the server's env.
+    # bf16 only: auto, off or N blocks streamed from host RAM; blank takes UNSLOTH_DIT_BLOCK_SWAP.
     block_swap: str = ""
-    # DiT families on CUDA: data-parallel over this many identical visible GPUs, one process each (diffusion_ddp);
-    # train_batch_size is per GPU. 1 (the default) is the single-device run.
+    # Data-parallel on CUDA for DiT families; train_batch_size is per GPU.
     num_gpus: int = 1
-    # None: model's own schedule ("auto" for AUTO_FLOW_SHIFT_FAMILIES); a number is the effective shift on unshifted u.
+    # None uses the model's own schedule, or auto for AUTO_FLOW_SHIFT_FAMILIES.
     flow_shift: Optional[Any] = None
-    # Per-sample chance of using an empty prompt instead of the caption (CFG dropout); 0.0 disables.
+    # Per-sample chance of training on an empty prompt.
     cfg_dropout: float = 0.0
-    # Per-sample loss weight by timestep: none is unweighted MSE, bell is Gaussian normalized to mean 1.
+    # none is unweighted MSE; bell is a Gaussian over timesteps normalized to mean 1.
     weighting_scheme: str = "none"
-    # How often to emit a progress event (in optimizer steps).
+    # In optimizer steps.
     log_every: int = 1
-    # 0 writes no periodic checkpoints; stop-and-save writes one, so Resume stays available.
+    # 0 writes no periodic checkpoints; stop-and-save still writes one.
     save_steps: int = 0
-    # How many bundles to keep during training; 0 also archives every bundle after completion.
+    # 0 keeps every checkpoint.
     save_total_limit: int = 2
-    # 0 disables. Not part of the resume identity: previews never touch the training math.
+    # 0 disables; not part of the resume identity.
     sample_every: int = 0
     # Empty uses the instance prompt, else the first caption.
     sample_prompts: tuple[str, ...] = ()
-    # The run's output_dir, or one of its checkpoint-<N> directories; the start route resolves and validates it before
-    # the trainer spawns.
+    # The run's output_dir or one of its checkpoint-<N> directories.
     resume_from_checkpoint: Optional[str] = None
-    # Family override; None detects from base_model; normalized() sets resolved_family to the trainer.
     model_family: Optional[str] = None
     resolved_family: str = "sdxl"
 
     def normalized(self) -> "DiffusionLoraConfig":
-        """Returns a validated copy and raises ValueError on an untrainable request; coerces string and blank inputs from the Unsloth config path."""
         resolved_family = resolve_trainable_family(self.base_model, self.model_family)
         if self.train_steps < 1:
             raise ValueError("train_steps must be >= 1")
@@ -1443,7 +1360,6 @@ class DiffusionLoraConfig:
             )
         if self.resolution < 64 or self.resolution % 8 != 0:
             raise ValueError("resolution must be a multiple of 8 and >= 64")
-        # Video VAEs compress 32x, so off-grid sizes silently change latent geometry; refuse before eviction.
         if (
             resolved_family in TRAINABLE_VIDEO_FAMILIES
             and self.resolution % _VIDEO_RESOLUTION_MULTIPLE != 0
@@ -1453,7 +1369,7 @@ class DiffusionLoraConfig:
                 f"{_VIDEO_RESOLUTION_MULTIPLE} (its VAE compresses space by that factor); "
                 f"got {self.resolution}."
             )
-        # Qwen-Image-2.1 latents are 16x and its image slots cover 2x2 latent tokens, so a canvas edge must be 32-aligned.
+        # Qwen-Image-2.1 needs 32: 16x latents and image slots of 2x2 latent tokens.
         multiple = _IMAGE_RESOLUTION_MULTIPLE.get(resolved_family)
         if multiple and self.resolution % multiple != 0:
             raise ValueError(
@@ -1462,10 +1378,9 @@ class DiffusionLoraConfig:
             )
         if self.mixed_precision not in ("bf16", "fp16", "no"):
             raise ValueError("mixed_precision must be one of bf16 / fp16 / no")
-        # torch.manual_seed only accepts int64/uint64; catch wider values before eviction.
+        # torch.manual_seed accepts only int64/uint64 values.
         if not -(2**63) <= int(self.seed) <= 2**64 - 1:
             raise ValueError("seed must fit in torch's 64-bit range")
-        # Refuse fp16 for a bf16-only DiT family up front, before evicting resident models.
         if self.mixed_precision == "fp16" and resolved_family in _FORCE_BF16_FAMILIES:
             raise ValueError(
                 f"'{resolved_family}' LoRA training requires bf16: fp16 overflows its fp32 "
@@ -1476,7 +1391,7 @@ class DiffusionLoraConfig:
                 f"lr_scheduler must be one of {', '.join(sorted(_LR_SCHEDULERS))}; "
                 f"got {self.lr_scheduler!r}"
             )
-        # Do not rewrite the scheduler: it is checkpoint identity, and rewriting it makes legacy (constant, warmup > 0) runs unresumable.
+        # Do not rewrite lr_scheduler: it is checkpoint identity, and a rewrite makes legacy warmup runs unresumable.
         try:
             lr_warmup_steps = int(self.lr_warmup_steps or 0)
         except (TypeError, ValueError) as exc:
@@ -1505,7 +1420,6 @@ class DiffusionLoraConfig:
             if self.resume_from_checkpoint is not None
             else ""
         ) or None
-        # H3 has no resume bundle, so accepting resume silently started fresh and overwrote the outputs.
         if resolved_family in CHECKPOINTLESS_FAMILIES:
             if resume_from_checkpoint:
                 raise ValueError(
@@ -1528,7 +1442,7 @@ class DiffusionLoraConfig:
         sample_every, sample_prompts = validate_sample_settings(
             self.sample_every, self.sample_prompts, resolved_family
         )
-        # Blank or unset means the default persistent cache (never cwd); an off value ("off", "none", ...) disables it.
+        # Blank means the default persistent cache, never cwd.
         cond_cache_dir = (
             str(self.cond_cache_dir).strip() if self.cond_cache_dir is not None else ""
         ) or None
@@ -1542,7 +1456,6 @@ class DiffusionLoraConfig:
         base_precision = str(self.base_precision or "nf4").strip().lower()
         if base_precision not in ("nf4", "bf16", "int8", "fp8", "mxfp8", "auto"):
             raise ValueError("base_precision must be one of nf4 / bf16 / int8 / fp8 / mxfp8 / auto")
-        # base_precision is DiT-only: dense-mode gates skip other families; mode-name check runs for all.
         if resolved_family != "sdxl" and base_precision in ("bf16", "int8", "fp8", "mxfp8"):
             if repo_is_prequantized(self.base_model):
                 raise ValueError(
@@ -1555,7 +1468,6 @@ class DiffusionLoraConfig:
                     f"base_precision={base_precision!r} trains in bf16 compute; set "
                     f"mixed_precision to bf16."
                 )
-            # H3 shares linears across modalities, so the measured fp8 module filter does not apply.
             if resolved_family == "minimax-h3" and base_precision in ("fp8", "mxfp8"):
                 raise ValueError(
                     f"base_precision={base_precision!r} is not supported for minimax-h3: its "
@@ -1599,7 +1511,6 @@ class DiffusionLoraConfig:
         weighting_scheme = str(self.weighting_scheme or "none").strip().lower()
         if weighting_scheme not in ("none", "bell"):
             raise ValueError("weighting_scheme must be one of none / bell")
-        # Gamma <= 0 zeroes or inverts the min-SNR weight and silently trains a bad loss; None disables.
         if self.snr_gamma is not None and float(self.snr_gamma) <= 0:
             raise ValueError("snr_gamma must be > 0, or null to disable min-SNR weighting")
         # learning_rate can arrive as a string from the Unsloth config path.
@@ -1663,10 +1574,7 @@ def resolve_train_steps(
     n_images: int,
     image_paths: Optional[list[str]] = None,
 ) -> int:
-    """The effective optimizer-step count for a run. When ``cfg.num_epochs`` is set (> 0), one epoch
-    is one full pass over the dataset in optimizer steps -- ceil(ceil(N / batch) / grad_accum) --
-    so the run is ``num_epochs`` such passes, capped at 100000. Bucketed runs (``image_paths``)
-    count batches per bucket: a bucket pads its last batch within itself. With ``num_epochs == 0`` the explicit ``cfg.train_steps`` is used unchanged."""
+    """An epoch is counted in optimizer steps; each bucket pads its own last batch."""
     if cfg.num_epochs > 0:
         batch = max(1, cfg.train_batch_size)
         batches = math.ceil(n_images / batch)
@@ -1679,13 +1587,7 @@ def resolve_train_steps(
 
 
 class PermutationBatchSampler:
-    """Yields batch indices as consecutive slices of a reshuffled permutation of ``range(n)``, so
-    every index is visited exactly once per cycle before any repeats -- an epoch-style full pass
-    instead of the with-replacement draw that leaves part of a small dataset unseen at low step
-    counts. When a cycle is exhausted the order is reshuffled from the run's own ``rng`` so the
-    index stream stays seed-deterministic and each cycle differs. Both trainers share this so the
-    SDXL ``_next_batch`` path and the DiT per-sample draw select indices the same way; step count
-    and batch shapes are unchanged."""
+    """Visits every index once per cycle; reshuffles from the run's rng to stay seed-deterministic."""
 
     def __init__(self, n: int, rng: random.Random) -> None:
         if n <= 0:
@@ -1701,7 +1603,6 @@ class PermutationBatchSampler:
         self._pos = 0
 
     def next_batch(self, k: int) -> list[int]:
-        # k may exceed n; the permutation refills across cycles so exactly k indices return.
         out: list[int] = []
         while len(out) < k:
             if self._pos >= len(self._order):
@@ -1716,7 +1617,7 @@ class PermutationBatchSampler:
         return {"n": self._n, "order": list(self._order), "pos": int(self._pos)}
 
     def load_state_dict(self, state: Optional[dict[str, Any]]) -> bool:
-        """True when restored; False for a different dataset size, since ignoring that silently reorders and skips images."""
+        """False for a different dataset size: ignoring that would silently reorder and skip images."""
         if not isinstance(state, dict) or int(state.get("n") or 0) != self._n:
             return False
         order = state.get("order")
@@ -1726,7 +1627,6 @@ class PermutationBatchSampler:
             restored = [int(i) for i in order]
         except (TypeError, ValueError):
             return False
-        # Duplicate or short saved orders would reshuffle early or repeat images; reject them.
         if restored and sorted(restored) != list(range(self._n)):
             return False
         self._order = restored
@@ -1734,7 +1634,7 @@ class PermutationBatchSampler:
             pos = int(state.get("pos") or 0)
         except (TypeError, ValueError):
             return False
-        # Out-of-range positions mean a damaged manifest; clamping re-serves or ends cycles.
+        # Clamping an out-of-range position would re-serve images or end the cycle early.
         if not 0 <= pos <= len(self._order):
             return False
         self._pos = pos
@@ -1748,21 +1648,18 @@ def discover_image_caption_pairs(
     caption_column: str = "text",
     verify_images: bool = False,
 ) -> list[tuple[str, str]]:
-    """Caption priority: sidecar, then metadata row, then instance_prompt; uncaptioned images skipped; must match routes.training._image_record."""
+    """Caption priority must match routes.training._image_record."""
     root = Path(data_dir).expanduser()
     if not root.is_dir():
         raise FileNotFoundError(f"data_dir is not a directory: {data_dir}")
 
-    # The caption lookup resolves to the caption's own companion, which exists, so the pair reads as a real one.
     images = drop_appledouble_metadata(
         sorted(p for p in root.iterdir() if p.is_file() and p.suffix.lower() in _IMAGE_EXTS)
     )
 
-    # 1. metadata.jsonl / captions.jsonl (either name accepted).
     meta_caption: dict[str, str] = {}
     for meta_path in metadata_caption_files(root):
-        # Skip a bad upload (invalid UTF-8 or non-object JSON) so the instance_prompt fallback still applies.
-        # split("\n"), not splitlines(): JSON keeps U+2028, U+2029 and U+0085 raw inside a string.
+        # Not splitlines(): JSON may keep U+2028, U+2029 and U+0085 raw inside a string.
         try:
             meta_lines = meta_path.read_text(encoding = "utf-8").split("\n")
         except (OSError, UnicodeError):
@@ -1779,7 +1676,6 @@ def discover_image_caption_pairs(
                 continue
             key = row.get("file_name") or row.get("image") or row.get("file")
             value = row.get(caption_column)
-            # A JSON null is "no caption", not the string "None".
             if key and value is not None:
                 meta_caption[str(key)] = str(value)
 
@@ -1795,19 +1691,16 @@ def discover_image_caption_pairs(
             try:
                 caption = sidecar.read_text(encoding = "utf-8").strip()
             except (OSError, UnicodeError):
-                # Unreadable reads as the empty tombstone: instance_prompt fallback, not a 500.
                 caption = ""
-        # Metadata keyed by basename or as_posix path (Windows-safe); a sidecar, even empty, wins.
         if not sidecar_present:
             caption = meta_caption.get(img.name) or meta_caption.get(
                 img.relative_to(root).as_posix()
             )
-        # 3. dreambooth instance prompt for any image still without a caption.
         if not caption and instance_prompt:
             caption = instance_prompt
         if caption:
             if verify_images:
-                # Reject a corrupt image now, before the start route frees GPU models.
+                # Reject a corrupt image before the start route frees GPU models.
                 try:
                     from PIL import Image
                     with Image.open(img) as _probe:
@@ -1829,21 +1722,20 @@ def discover_image_caption_pairs(
 
 # Shared config has save_steps/resume_from_checkpoint; loops without them must raise, not ignore.
 CHECKPOINTLESS_FAMILIES: frozenset[str] = frozenset({"minimax-h3", "minimax-h3-image"})
-# MiniMax-H3-Image trains each picture on its own canvas (batch 1), so there is nothing to bucket.
 UNBUCKETED_FAMILIES: frozenset[str] = frozenset({"minimax-h3", "minimax-h3-image"})
 
 # Batch is pure replication: layout, rotary grid and timesteps come from one clip and its caption.
 SINGLE_SEQUENCE_FAMILIES: frozenset[str] = frozenset({"minimax-h3", "minimax-h3-image"})
 
-# Families loaded via ModularPipeline (modular_model_index.json, no model_index.json); the trainer and start route must share this set.
+# Families loaded via ModularPipeline; the trainer and start route must share this set.
 MODULAR_BASE_FAMILIES: frozenset[str] = frozenset({"minimax-h3", "flux.3-klein-base"})
 
-# MiniMax-H3 canvas multiple: a 16x VAE compression and a 2x patch.
+# 16x VAE compression times a 2x patch.
 _H3_CANVAS_MULTIPLE = 32
 
 
 def h3_train_unsupported_reason(cfg: Any) -> Optional[str]:
-    """Returns MiniMax-H3 refusal or None; never raises; config-only, checked before eviction."""
+    """Refusal text or None; config-only, so it can run before eviction."""
     family = (getattr(cfg, "resolved_family", "") or "").strip().lower()
     if family == "minimax-h3-image":
         return h3_image_train_unsupported_reason(cfg)
@@ -1884,8 +1776,6 @@ def h3_train_unsupported_reason(cfg: Any) -> Optional[str]:
 
 
 def h3_image_train_unsupported_reason(cfg: Any) -> Optional[str]:
-    """The MiniMax-H3-Image refusals: the loop's fixed bf16 compute, the 32 px canvas grid, no unconditional branch,
-    one packed sequence per step, and only the bf16 / int8 bases."""
     if cfg.mixed_precision != "bf16":
         return (
             "MiniMax-H3-Image LoRA training requires bf16: the checkpoint keeps its patch projection and output heads "
@@ -1920,7 +1810,7 @@ def h3_image_train_unsupported_reason(cfg: Any) -> Optional[str]:
     return None
 
 
-# Normalised, not refused: several are request defaults, refusing would 422 every untouched request.
+# Normalised, not refused: several are request defaults, so refusing would 422 untouched requests.
 _H3_FIXED_RECIPE: dict[str, Any] = {
     "center_crop": True,
     "random_flip": False,
@@ -1932,12 +1822,7 @@ _H3_FIXED_RECIPE: dict[str, Any] = {
 
 
 def train_recipe_overrides(cfg: Any) -> dict[str, Any]:
-    """The fields whose REQUESTED value this family's loop replaces, mapped to what it runs. Shared
-    for the same reason ``h3_train_unsupported_reason`` is: the trainer applies these in the
-    CHILD, while the run record is written by the PARENT from the config handed to
-    ``service.start``. Normalising in the trainer alone therefore fixed what ran and left
-    Previous Runs describing cropping, flipping and min-SNR weighting that never happened. The
-    other flow-matching families drop only min-SNR; SDXL honours all of them."""
+    """Shared by the trainer child and the parent's run record, so the record matches what ran."""
     family = (getattr(cfg, "resolved_family", "") or "").strip().lower()
     if family == "minimax-h3":
         return dict(_H3_FIXED_RECIPE)
@@ -1960,7 +1845,7 @@ def train_recipe_overrides(cfg: Any) -> dict[str, Any]:
     return {}
 
 
-# LTX-2 is deliberately not here: it trains a style LoRA FROM still images, so it keeps the image discovery.
+# LTX-2 is deliberately absent: it trains a style LoRA from still images.
 CLIP_TRAINED_FAMILIES: frozenset[str] = frozenset({"minimax-h3"})
 
 
@@ -1972,7 +1857,6 @@ def discover_training_pairs(
     caption_column: str = "text",
     verify_images: bool = False,
 ) -> list[tuple[str, str]]:
-    """Uses the family's own discovery (clips for MiniMax-H3), so the preflight matches the trainer."""
     if str(resolved_family or "").strip().lower() in CLIP_TRAINED_FAMILIES:
         from core.training.diffusion_h3_clips import discover_clip_caption_pairs
         return discover_clip_caption_pairs(
@@ -1987,7 +1871,6 @@ def discover_training_pairs(
 
 
 def training_fetch_repo(cfg: Any) -> Optional[str]:
-    """The repository the trainer downloads: DiT families load the resolved mirror, others the base model."""
     family = (getattr(cfg, "resolved_family", None) or "sdxl").strip().lower()
     if family in _DIT_TRAIN_FAMILIES:
         return getattr(cfg, "fetch_base_model", None) or cfg.base_model
@@ -2007,12 +1890,7 @@ def _plan_cache_variants(
     seed: int,
     crop_room: Optional[list[tuple[int, int]]] = None,
 ) -> list[list[tuple[float, float, bool]]]:
-    """Seed-deterministic crop/flip plan for the latent cache: per image, up to ``cache_variants``
-    draws of (u_left, u_top, flip) with the crop as unit fractions the loader maps onto its
-    integer crop range. Uses its own rng stream so the training loop's draws are untouched.
-    Center-crop / no-flip collapse duplicate variants, so callers encode each distinct variant
-    exactly once. ``crop_room``: per-image (x, y) crop slack; an axis with none pins its fraction.
-    Pure (no torch) for CPU unit tests."""
+    """Crop/flip plan for the latent cache: (u_left, u_top, flip) per variant, from its own rng stream."""
     crop_rng = random.Random(seed)
     plan: list[list[tuple[float, float, bool]]] = []
     for i in range(max(0, num_images)):
@@ -2033,7 +1911,7 @@ def _plan_cache_variants(
 
 
 def resolve_bucketing(cfg: "DiffusionLoraConfig") -> "DiffusionLoraConfig":
-    """Settle an unset ``bucketing``: the bundle's recorded value on a resume (pre-field runs stay square)."""
+    """On a resume, an unset bucketing takes the bundle's recorded value."""
     if cfg.bucketing is not None:
         return cfg
     if not cfg.resume_from_checkpoint:
@@ -2046,7 +1924,7 @@ def resolve_bucketing(cfg: "DiffusionLoraConfig") -> "DiffusionLoraConfig":
 def plan_image_canvases(
     cfg: "DiffusionLoraConfig", image_paths: list[str]
 ) -> tuple[Optional[list[tuple[int, int]]], Optional[list[tuple[int, int]]]]:
-    """Per-image (w, h) canvas and (x, y) crop slack, or (None, None) when unbucketed. Headers only."""
+    """Per-image (w, h) canvas and (x, y) crop slack, or (None, None) when unbucketed."""
     if not cfg.bucketing:
         return None, None
     from core.training.diffusion_train_extras import (
@@ -2077,17 +1955,15 @@ def bucket_groups(canvases: list[tuple[int, int]]) -> dict[tuple[int, int], list
     return groups
 
 
-# Fp32 posteriors per image and variant can exhaust pinned RAM; over budget, encode per step.
-_LATENT_CACHE_BUDGET_BYTES = 4 * 1024**3  # 4 GiB
+# Fp32 posteriors per image and variant can exhaust pinned RAM.
+_LATENT_CACHE_BUDGET_BYTES = 4 * 1024**3
 
 # Cache builders return this when over budget, so the VAE stays resident; None is a stop.
 LATENT_CACHE_OVER_BUDGET: Any = object()
 
 
 def _latent_cache_forced() -> bool:
-    """The user explicitly forced the latent cache on, bypassing the size gate. The explicit opt-in
-    counterpart to ``UNSLOTH_DIFFUSION_NO_LATENT_CACHE``; only the automatic default is
-    size-gated, so an explicit choice is honoured verbatim in either direction."""
+    """Forces the latent cache on, bypassing the size gate."""
     return os.environ.get("UNSLOTH_DIFFUSION_FORCE_LATENT_CACHE", "") in ("1", "true")
 
 
@@ -2096,25 +1972,19 @@ def _latent_cache_over_budget(
     total_variants: int,
     budget_bytes: Optional[int] = None,
 ) -> bool:
-    """True when total_variants x per_variant_bytes exceeds the budget; per-variant bytes are measured from a real encoded latent."""
     if budget_bytes is None:
         budget_bytes = _LATENT_CACHE_BUDGET_BYTES
     return per_variant_bytes * max(0, total_variants) > budget_bytes
 
 
-# Cards where cuDNN SDPA fwd+bwd matched fp32 as closely as flash / mem-eff at DiT training shapes:
-# A100 (sm80), L4 (sm89), RTX PRO 6000 (sm120), on torch 2.10 and 2.14.
-_MASKED_CUDNN_CAPS = frozenset({(8, 0), (8, 9), (12, 0)})
+# Cards where cuDNN SDPA fwd+bwd was as close to fp32 as flash / mem-eff at DiT training shapes.
+_MASKED_CUDNN_CAPS = frozenset({(8, 0), (8, 6), (8, 9), (9, 0), (12, 0)})
 _MASKED_CUDNN_MIN_TORCH = (2, 10)
+_MASKED_CUDNN_CAP_MIN_TORCH = {(8, 6): (2, 14), (9, 0): (2, 14)}
 
 
 def _masked_cudnn_priority(torch, device: Any = None) -> Optional[list]:
-    """SDPA priority flash > cuDNN > mem-eff > rest, or None to keep cuDNN off.
-
-    Flash takes no mask, so a masked call (Krea-2 text padding, LTX-2, Qwen-Image) falls to mem-eff, which
-    cuDNN beats on fwd+bwd 1.4-1.6x on A100, 2.0-2.1x on L4 and 3.0-3.6x on RTX PRO 6000. Unmasked calls stay
-    on flash, which beats cuDNN there. Unmeasured cards (sm90 / sm100, where the FLUX crash was) keep cuDNN off.
-    ``UNSLOTH_DIFFUSION_TRAIN_CUDNN_SDPA=0`` restores the old behaviour."""
+    """Flash takes no mask, so masked calls would fall to mem-eff, which is slower than cuDNN on these cards."""
     if os.environ.get("UNSLOTH_DIFFUSION_TRAIN_CUDNN_SDPA", "").strip().lower() in (
         "0",
         "false",
@@ -2134,7 +2004,10 @@ def _masked_cudnn_priority(torch, device: Any = None) -> Optional[list]:
         # the training card, not whichever card is current
         dev = torch.device(device) if device is not None else None
         index = dev.index if dev is not None and dev.type == "cuda" else None
-        if tuple(torch.cuda.get_device_capability(index)) not in _MASKED_CUDNN_CAPS:
+        cap = tuple(torch.cuda.get_device_capability(index))
+        if cap not in _MASKED_CUDNN_CAPS:
+            return None
+        if major_minor < _MASKED_CUDNN_CAP_MIN_TORCH.get(cap, _MASKED_CUDNN_MIN_TORCH):
             return None
         from torch.nn.attention import SDPBackend
 
@@ -2154,7 +2027,7 @@ _SDPA_CACHE_TAG = "|unsloth_train_sdpa=flash,cudnn,efficient"
 
 
 def _tag_compile_cache(torch, snap: dict) -> None:
-    """Compile caches key on the graph, not SDPA priority; a cache key tag keeps the two apart."""
+    """Compile caches key on the graph, not SDPA priority; the tag keeps them apart."""
     cconfig = getattr(getattr(torch, "compiler", None), "config", None)
     if cconfig is None or not hasattr(cconfig, "cache_key_tag"):
         return
@@ -2170,15 +2043,12 @@ _deterministic_logged = False
 
 
 def deterministic_requested() -> bool:
-    """UNSLOTH_DIFFUSION_TRAIN_DETERMINISTIC=1: bitwise reproducible same-seed runs, at a speed cost."""
     raw = (os.environ.get(DETERMINISTIC_ENV) or "").strip().lower()
     return raw in ("1", "on", "true", "yes")
 
 
 def _apply_deterministic(torch, snap: dict) -> None:
-    """Strict torch.use_deterministic_algorithms (flash attention's backward is non-deterministic otherwise, so
-    LoRA weights differ across processes even with the forward pinned). Every DDP rank inherits the env and
-    applies it in its own process. Snapshot into ``snap`` for _restore_perf_flags."""
+    """Flash attention's backward is non-deterministic without this."""
     global _deterministic_logged
     snap["deterministic"] = (
         bool(torch.are_deterministic_algorithms_enabled()),
@@ -2233,14 +2103,13 @@ def _apply_perf_flags(
             torch.backends.cudnn.allow_tf32 = True
             torch.set_float32_matmul_precision("high")
         else:
-            # Strict-fp32 A/B mode: clear flags explicitly (cudnn TF32 defaults ON).
+            # Clear the flags explicitly: cudnn TF32 defaults on.
             torch.backends.cuda.matmul.allow_tf32 = False
             torch.backends.cudnn.allow_tf32 = False
             torch.set_float32_matmul_precision("highest")
         if cudnn_benchmark:
             torch.backends.cudnn.benchmark = True
-        # cuDNN SDPA training is broken for FLUX shapes on torch 2.10 + cu130 (B200); pin flash/mem-eff,
-        # except on the measured cards, where masked attention moves from mem-eff to cuDNN (see below).
+        # cuDNN SDPA training breaks on FLUX shapes (torch 2.10 + cu130, B200): keep it off except on measured cards.
         cuda_backends = getattr(torch.backends, "cuda", None)
         if cuda_backends is not None and hasattr(cuda_backends, "enable_cudnn_sdp"):
             try:
@@ -2267,8 +2136,7 @@ def _apply_perf_flags(
 
 
 def _restore_perf_flags(snap: Optional[dict]) -> None:
-    """Undo ``_apply_perf_flags`` (the trainer subprocess is disposable, but in-process callers --
-    tests, notebooks -- must not inherit mutated globals)."""
+    """In-process callers must not inherit mutated globals."""
     if not snap:
         return
     from core.inference.diffusion_speed import restore_backend_flags
@@ -2290,7 +2158,7 @@ def _restore_perf_flags(snap: Optional[dict]) -> None:
             torch._C._set_sdp_priority_order(snap["sdp_priority"])
         if snap.get("cache_key_tag") is not None:
             torch.compiler.config.cache_key_tag = snap["cache_key_tag"]
-        # Restore cudnn SDPA state; None means the flag was unreadable at apply time and was left alone.
+        # None means the flag was unreadable at apply time and was left alone.
         cuda_backends = getattr(torch.backends, "cuda", None)
         if (
             snap.get("cudnn_sdp") is not None
@@ -2309,22 +2177,19 @@ _TRAIN_EXTRA_TRUSTED_REPOS = frozenset(
         "black-forest-labs/flux.2-klein-4b",
         "black-forest-labs/flux.2-klein-base-4b",
         "black-forest-labs/flux.2-klein-base-9b",
-        # A video family, so the image-side inference allowlist never covered it; safetensors-only, no remote code.
         "lightricks/ltx-2",
         "lightricks/ltx-2.5-diffusers",
-        # MiniMax-H3's official base, for the same reason: safetensors-only, no remote code.
         "minimaxai/minimax-h3",
         "wan-ai/wan2.2-ti2v-5b-diffusers",
     }
 )
 
-# LTX-2.3 repos are single-file checkpoints the trainer cannot load; refuse before eviction.
+# Single-file checkpoints the trainer cannot load; refuse before eviction.
 _LTX23_TRAIN_UNSUPPORTED = ("lightricks/ltx-2.3", "lightricks/ltx-2.3-fp8")
 _LTX25_SINGLE_FILE_TRAIN_UNSUPPORTED = ("lightricks/ltx-2.5",)
 
 
 def _refuse_ltx23_training_base(base_model: str) -> None:
-    """Raise for an LTX-2.3 base: the family routing accepts it, the training loader cannot."""
     if str(base_model or "").strip().lower() in _LTX25_SINGLE_FILE_TRAIN_UNSUPPORTED:
         raise ValueError(
             f"'{base_model}' ships LTX-2.5 as single-file checkpoints, which cannot be a training base: the "
@@ -2340,8 +2205,7 @@ def _refuse_ltx23_training_base(base_model: str) -> None:
     )
 
 
-# Components a family's local base may omit because the trainer loads them from elsewhere (MiniMax-H3-Image conditions
-# on MiniMax-H3's Qwen3-VL, fetched as Studio's hosted int8 copy).
+# Components a local base may omit because the trainer loads them from elsewhere.
 _LOCAL_BASE_EXCLUDED_COMPONENTS: dict[str, tuple[str, ...]] = {
     "minimax-h3-image": ("text_encoder",)
 }
@@ -2353,7 +2217,7 @@ def _assert_trusted_base_model(
     allow_modular: bool = False,
     family: Optional[str] = None,
 ) -> None:
-    """Checked before from_pretrained so untrusted repos (possible pickle weights) are never fetched; allow_modular takes a MiniMax-H3 modular dir."""
+    """Call before from_pretrained so untrusted repos (possible pickle weights) are never fetched."""
     from core.inference.diffusion import _assert_local_base_is_pipeline, _is_trusted_diffusion_repo
 
     trusted = (
@@ -2365,8 +2229,7 @@ def _assert_trusted_base_model(
             f"Refusing to train from untrusted base model '{base_model}'. Use a local path or "
             f"a trusted repo (an unsloth/* repo or an official base)."
         )
-    # An existing LOCAL base is loaded as a full pipeline, which needs an index; reject a non-pipeline local dir
-    # before /diffusion/start frees the GPU models.
+    # Reject a non-pipeline local dir before /diffusion/start frees the GPU models.
     try:
         _assert_local_base_is_pipeline(
             base_model,
@@ -2389,7 +2252,6 @@ def _assert_trusted_base_model(
 
 
 _SINGLE_FILE_SUFFIXES = (".safetensors", ".ckpt", ".gguf")
-# LoRA weights, not a base: a trained Studio / diffusers LoRA folder holds pytorch_lora_weights.safetensors.
 _LORA_WEIGHT_NAMES = ("pytorch_lora_weights.safetensors", "adapter_model.safetensors")
 _NOT_A_CHECKPOINT_FOLDER = (
     "model_index.json",
@@ -2400,7 +2262,6 @@ _NOT_A_CHECKPOINT_FOLDER = (
 
 
 def _single_file_shape(base_model: str) -> Optional[str]:
-    """file' or 'folder' (holds one) for a local single-file base, else None; wording only."""
     try:
         path = Path(str(base_model or "").strip()).expanduser()
         if path.is_file():
@@ -2424,7 +2285,6 @@ def _is_checkpoint_name(path: Path) -> bool:
     )
 
 
-# One writer and one reader for BOTH trainers, so an SDXL and a DiT run resume from the same bundle shape.
 def trainable_state_dict(model: Any) -> dict[str, Any]:
     """Exactly the tensors the optimizer holds moments for, not the peft export, so resume is bit-exact."""
     return {name: p.detach() for name, p in model.named_parameters() if p.requires_grad}
@@ -2453,7 +2313,6 @@ def load_trainable_state_dict(model: Any, state: Optional[dict[str, Any]]) -> in
                 )
             p.copy_(saved.to(device = p.device, dtype = p.dtype))
             restored += 1
-    # Check both directions: a strict-subset adapter must not pass.
     unsaved = sorted(trainable - set(state))
     unknown = sorted(set(state) - trainable)
     if unsaved or unknown:
@@ -2471,7 +2330,7 @@ def load_trainable_state_dict(model: Any, state: Optional[dict[str, Any]]) -> in
 
 
 def _json_safe_progress(progress: Optional[dict[str, Any]]) -> dict[str, Any]:
-    """Drops NaN/inf progress values: json.dumps emits NaN/Infinity, which strict JSON readers reject."""
+    """json.dumps emits NaN/Infinity, which strict JSON readers reject."""
     out: dict[str, Any] = {}
     for key, value in (progress or {}).items():
         if isinstance(value, float) and not math.isfinite(value):
@@ -2496,7 +2355,7 @@ def write_resume_checkpoint(
     discard_existing: bool = False,
     preexisting: Optional[Any] = None,
 ) -> tuple[Optional[str], Optional[str]]:
-    """Never raises: returns (path, error) instead of losing a healthy run; discard_existing on the first write so older bundles cannot outrank it."""
+    """Never raises; pass discard_existing on the first write so older bundles cannot outrank it."""
     from core.training.diffusion_checkpoint import capture_rng_state, save_checkpoint
     try:
         path = save_checkpoint(
@@ -2514,12 +2373,11 @@ def write_resume_checkpoint(
             progress = _json_safe_progress(progress),
             save_total_limit = int(cfg.save_total_limit or 0),
             discard_existing = discard_existing,
-            # Identifies this bundle so a same-step shortcut skips only our own re-save, not another run's.
+            # Lets a same-step shortcut skip only our own re-save, not another run's.
             source_checkpoint = getattr(cfg, "resume_from_checkpoint", None),
-            # Bundles predating this run are never pruned to make room for its own; a branched resume used to delete them irreversibly.
+            # Bundles predating this run are never pruned to make room for its own.
             preexisting = preexisting,
         )
-        # Reported per save: a later crash keeps resumable state; a failed write stays blocked.
         _emit(on_event, "checkpoint_saved", checkpoint_path = path, step = step)
         return path, None
     except Exception as exc:  # noqa: BLE001 -- reported, never fatal to the run
@@ -2529,7 +2387,7 @@ def write_resume_checkpoint(
 
 
 def _reapply_lr_schedule(optimizer: Any, lr_scheduler: Any) -> None:
-    """Recompute lr from the live schedule: scheduler resume restores only the position; LambdaLR only, since chainable schedulers would double-step."""
+    """Recompute lr: scheduler resume restores only the position. LambdaLR only: chainable ones would double-step."""
     try:
         import torch
 
@@ -2561,7 +2419,6 @@ def restore_resume_state(
     sampler: Any = None,
     rng_streams: Optional[dict[str, Any]] = None,
 ) -> Any:
-    """Re-runs the full preflight in the child rather than trusting the start route's check."""
     if not cfg.resume_from_checkpoint:
         return None
     from core.training.diffusion_checkpoint import (
@@ -2579,11 +2436,10 @@ def restore_resume_state(
     load_trainable_state_dict(model, ckpt.tensors("adapter"))
     optimizer_state = ckpt.torch_state("optimizer")
     if optimizer_state is not None:
-        # Foreign moments (AdamW8bit vs torch AdamW) load cleanly, then the first step dies on a bare KeyError.
+        # Foreign moments (AdamW8bit vs torch AdamW) load cleanly, then the first step dies on a KeyError.
         saved_optimizer = ckpt.optimizer_class
         live_optimizer = optimizer_key(optimizer)
         if not saved_optimizer:
-            # No optimizer class: a hand-edited bundle; foreign moments die after eviction.
             raise ResumeError(
                 "This checkpoint does not record which optimizer wrote its state, so its "
                 "moments cannot be safely restored. Resume from an earlier checkpoint, or "
@@ -2595,7 +2451,7 @@ def restore_resume_state(
                 f"machine builds {live_optimizer}. Install the same optimizer backend (or unset "
                 f"UNSLOTH_DIFFUSION_FP32_OPTIM) to continue this run."
             )
-        # Optimizer state is keyed by position, the adapter by name; verify the order matches.
+        # Optimizer state is keyed by position, the adapter by name.
         saved_names = ckpt.optimizer_param_names
         live_names = list(trainable_state_dict(model))
         if saved_names is not None and saved_names != live_names:
@@ -2604,7 +2460,7 @@ def restore_resume_state(
                 "than this build produces, so its moments cannot be matched to this run's "
                 "tensors. Start a new run, or resume on the version that wrote it."
             )
-        # Checkpoint lr wins (HF Trainer semantics); the fused/foreach kernel choice stays this host's.
+        # Checkpoint lr wins (HF Trainer semantics); the fused/foreach choice stays this host's.
         kernels = [
             {k: g[k] for k in _OPTIMIZER_KERNEL_KEYS if k in g} for g in optimizer.param_groups
         ]
@@ -2621,7 +2477,6 @@ def restore_resume_state(
         for group, kept in zip(optimizer.param_groups, kernels):
             group.update(kept)
     elif optimizer is not None:
-        # Bundles always hold optimizer state; without it Adam's moments restart from zero.
         raise ResumeError(
             "This checkpoint carries no optimizer state, so the run cannot be continued from "
             "it: the moments would restart from zero at the resumed step. Start a new run."
@@ -2631,13 +2486,11 @@ def restore_resume_state(
         lr_scheduler.load_state_dict(scheduler_state)
         _reapply_lr_schedule(optimizer, lr_scheduler)
     elif lr_scheduler is not None:
-        # A fresh LambdaLR at step 0 would re-warm the learning rate the restored optimizer already moved past.
         raise ResumeError(
             "This checkpoint carries no learning-rate scheduler state, so the schedule would "
             "restart from step 0. Start a new run."
         )
     if sampler is not None and not sampler.load_state_dict(ckpt.sampler_state):
-        # Image bundles always hold sampler state; without it images silently skip or repeat.
         raise ResumeError(
             "This checkpoint's dataset sampler state is missing or unreadable, so the image "
             "order cannot be continued. Start a new run."
@@ -2665,7 +2518,7 @@ def restore_resume_state(
         checkpoint_path = str(path),
         step = step,
         total_steps = cfg.train_steps,
-        # Identity, not path: another run can overwrite the same slot, so a path alone is not lineage.
+        # Another run can overwrite the same slot, so a path alone is not lineage.
         source_created_at = ckpt.manifest.get("created_at"),
     )
     return ckpt
@@ -2676,8 +2529,7 @@ def _publish_to_lora_catalog(
     cfg: DiffusionLoraConfig,
     steps: Optional[int] = None,
 ) -> Optional[str]:
-    """Mirror into loras/diffusion, which the Images LoRA picker and the Video load's ``loras`` both read; the
-    sidecar's family keeps a video adapter out of every image family's list."""
+    """The sidecar's family keeps a video adapter out of every image family's list."""
     try:
         import shutil
 
@@ -2691,7 +2543,7 @@ def _publish_to_lora_catalog(
         alias = sanitize_alias(base)
         src_resolved = Path(lora_path).resolve()
         dest = loras_dir() / f"{alias}.safetensors"
-        # A retrain with the same adapter name must not clobber a prior mirror: pick the next free numeric suffix.
+        # A retrain with the same adapter name must not clobber a prior mirror.
         if dest.exists() and dest.resolve() != src_resolved:
             n = 2
             while True:
@@ -2709,7 +2561,6 @@ def _publish_to_lora_catalog(
 
 
 def lora_run_families(family: Optional[str]) -> list[str]:
-    """Families a LoRA trained on ``family`` loads on: its own plus its ``deploy_base_repos`` targets'."""
     name = str(family or "").strip()
     out = [name]
     try:
@@ -2729,7 +2580,7 @@ def _write_lora_sidecar(
     cfg: DiffusionLoraConfig,
     steps: Optional[int] = None,
 ) -> None:
-    """Records the step reached, not the configured train_steps, so a stopped run is not overstated."""
+    """Records the step reached, so a stopped run is not overstated."""
     meta = {
         "family": cfg.resolved_family,
         "families": lora_run_families(cfg.resolved_family),
@@ -2741,17 +2592,15 @@ def _write_lora_sidecar(
         "trigger_prompt": cfg.instance_prompt,
         "created_at": time.time(),
         "source": "studio-trained",
-        # diffusion_lora.LORA_SIDECAR_KIND: marks the adapter as an image LoRA wherever it is copied.
+        # Must match diffusion_lora.LORA_SIDECAR_KIND.
         "kind": "diffusion-lora",
     }
     sidecar_path.write_text(json.dumps(meta, indent = 2), encoding = "utf-8")
 
 
-# Maps generic Unsloth payload keys to DiffusionLoraConfig fields so one request shape drives both.
 _CONFIG_ALIASES = {
     "model_name": "base_model",
     "max_steps": "train_steps",
-    # Identity alias so the epochs override is threaded through explicitly.
     "num_epochs": "num_epochs",
     "batch_size": "train_batch_size",
     "lora_r": "lora_rank",
@@ -2762,36 +2611,28 @@ _CONFIG_ALIASES = {
 
 
 def _coerce_gradient_checkpointing(value: Any) -> bool:
-    """Unsloth sends gradient_checkpointing as a string ("none" / "true" / "unsloth"); the disable
-    words are False, anything else truthy is True. A real bool passes through."""
     if isinstance(value, str):
         return value.strip().lower() not in ("", "none", "false", "0", "no", "off")
     return bool(value)
 
 
 def _coerce_bool(value: Any) -> bool:
-    """Coerce a flag that may arrive as a string through the generic Unsloth config path (e.g.
-    "false" / "0" / "off"). A non-empty string like "false" is otherwise truthy, so an opt-out
-    would silently no-op. A real bool passes through."""
+    """The string "false" is truthy, so an opt-out would silently no-op."""
     if isinstance(value, str):
         return value.strip().lower() not in ("", "none", "false", "0", "no", "off")
     return bool(value)
 
 
 def _config_from_dict(config: dict) -> DiffusionLoraConfig:
-    """Build a DiffusionLoraConfig from a plain dict. Unknown keys are ignored so a richer request
-    payload (UI form) does not break construction; a small set of generic Unsloth training keys
-    are aliased onto the diffusion field names, and string flags are coerced."""
     valid = DiffusionLoraConfig.__dataclass_fields__.keys()
     kwargs: dict[str, Any] = {}
-    # Aliases first (lowest priority); a canonical key present in the payload overrides.
     for src, dst in _CONFIG_ALIASES.items():
         if src in config and config[src] is not None and dst in valid:
             kwargs[dst] = config[src]
     for k, v in config.items():
         if k in valid:
             kwargs[k] = v
-    # max_steps 0 is the epoch-mode sentinel; normalized() rejects train_steps < 1 before resolve_train_steps applies num_epochs.
+    # max_steps 0 means epoch mode, but normalized() rejects train_steps < 1.
     try:
         _num_epochs = int(kwargs.get("num_epochs") or 0)
     except (TypeError, ValueError):

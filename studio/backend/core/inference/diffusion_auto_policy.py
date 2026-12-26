@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Decision layer for the diffusion loader: estimates dense int8/fp8 transformer footprints from a
-per-family bf16 size table before download, so the dense fast path is weighed before GGUF-size
-planning. Builds the resolved record (engaged value, provenance, reason); no torch import."""
+"""Decision layer for the diffusion load: dense int8/fp8 footprints; no torch import."""
 
 from __future__ import annotations
 
@@ -14,9 +12,8 @@ from typing import Any, Optional
 
 from .diffusion_fp16_variant import is_fp16_twin, shadowed_twins
 
-_MIB_PER_GB = 1000.0**3 / (1024.0 * 1024.0)  # component sizes below are decimal GB
+_MIB_PER_GB = 1000.0**3 / (1024.0 * 1024.0)  # Component sizes below are in decimal GB.
 
-# Steady torchao-quantised size relative to bf16, measured on live loads.
 _QUANT_STEADY_FACTOR: dict[str, float] = {
     "int8": 0.55,
     "fp8": 0.55,
@@ -24,7 +21,7 @@ _QUANT_STEADY_FACTOR: dict[str, float] = {
     "nvfp4": 0.33,
 }
 
-# Measured policy residency over bf16 + ~0.04 slack; 0.33 would keep a non-fitting model resident.
+# Measured residency over bf16 plus slack; 0.33 would keep a non-fitting model resident.
 _POLICY_STEADY_FACTOR: dict[str, float] = {
     "zimg_rg76_v1": 0.50,
     "flux_r420_v1": 0.45,
@@ -35,7 +32,6 @@ _POLICY_STEADY_FACTOR: dict[str, float] = {
 
 
 def policy_steady_factor(family: Any, base_repo: Optional[str] = None) -> Optional[float]:
-    """The NVFP4 POLICY steady factor for ``(family, base_repo)``, or None. Never raises."""
     from .diffusion_nvfp4_flag import nvfp4_diffusion_enabled
 
     if not nvfp4_diffusion_enabled():
@@ -48,52 +44,41 @@ def policy_steady_factor(family: Any, base_repo: Optional[str] = None) -> Option
     return None if policy is None else _POLICY_STEADY_FACTOR.get(policy.policy_id)
 
 
-# bf16-resident sizes in decimal GB from HF metadata, not download size (Z-Image-Turbo ships fp32).
+# bf16-resident decimal GB (transformer, text encoders, VAE), not download size.
 _FAMILY_BF16_GB: dict[str, tuple[float, float, float]] = {
     "flux.1": (23.8, 9.8, 0.2),
     "flux.1-kontext": (23.8, 9.8, 0.2),
     "flux.2-klein": (7.8, 8.0, 0.2),
-    # FLUX.3 Image Klein: 5.55B DiT (11.1 GB bf16) + Qwen3-VL-4B (8.9 GB) + the FLUX.2 VAE (stored fp32, 0.17 GB
-    # bf16). From the black-forest-labs/flux-3-image-klein component folders; the base shares the architecture.
     "flux.3-klein": (11.1, 8.9, 0.2),
-    # MiniMax-H3-Image: its loader plans placement itself; this row only sizes the hosted pre-quantized DiT.
+    # MiniMax-H3 plans its own placement; this row only sizes the hosted pre-quantized DiT.
     "minimax-h3-image": (66.2, 66.7, 2.3),
     "flux.3-klein-base": (11.1, 8.9, 0.2),
     "flux.2-dev": (64.5, 48.0, 0.4),
     "qwen-image": (40.9, 16.6, 0.3),
     "qwen-image-edit": (40.9, 16.6, 0.3),
-    # Same DiT and Qwen2.5-VL 7B encoder; the RGBA VAE is 0.25 GB.
     "qwen-image-layered": (40.9, 16.6, 0.3),
-    # A different architecture, not a refreshed Qwen-Image: 32 single-stream blocks against 60
-    # dual-stream ones, so the DiT is 14.2 GB rather than 40.9, while the Qwen3-VL 8B encoder is
-    # LARGER than Qwen-Image's Qwen2.5-VL 7B. Ships bf16, so resident equals on-disk. Read off the
-    # Hub sibling metadata for Qwen/Qwen-Image-2.1: transformer 14.23, text_encoder 17.53, vae 1.35.
     "qwen-image-2.1": (14.2, 17.5, 1.4),
     "z-image": (12.3, 8.0, 0.2),
     "krea-2": (26.3, 8.9, 0.5),
-    # MOSS-Image: 5.08B DiT + headless Qwen3.5-9B + fp32 FLUX.2 VAE (MOSS-Image-SFT index metadata).
     "moss-image": (10.2, 15.9, 0.3),
-    # Ships fp32 (10.4 + 10.5 + 0.3 GB of shards); bf16-resident is half.
+    # Ships fp32; bf16-resident is half.
     "lumina-2": (5.2, 5.2, 0.2),
-    # 17B dual-stream DiT (32.5 GB bf16 on disk) + Qwen2.5-VL 15.5 GB + ByT5 0.8 GB.
     "hunyuanimage-2.1": (32.5, 16.3, 0.8),
-    # HiDream bf16 sizes: 17B MoE DiT, four text encoders incl. Llama-3.1-8B from an open mirror.
+    # Includes four text encoders.
     "hidream-i1": (34.2, 28.8, 0.2),
-    # Ideogram: two ~9.3B DiTs both resident; the vendor stores raw float8, so sizes double at bf16.
+    # Two DiTs resident; stored float8, so bf16 doubles the size.
     "ideogram-4": (37.2, 16.3, 0.2),
+    "ideogram-4.6": (18.6, 16.3, 0.2),
 }
 
-# Hub DOWNLOAD bytes relative to the bf16-resident sizes above, for families whose published checkpoints are not
-# stored at bf16. The free-disk gate needs what lands in the HF cache, which differs by 2x in either direction here.
-# From HF metadata: z-image and lumina-2 publish fp32 (2.00x), ideogram-4 publishes fp8 (0.50x). Anything absent ships
-# bf16 and downloads what it occupies (measured 0.99-1.07x).
+# Hub download bytes over bf16-resident bytes, for the free-disk gate; absent means bf16.
 _FAMILY_HUB_DOWNLOAD_FACTOR: dict[str, float] = {
     "z-image": 2.0,
     "lumina-2": 2.0,
     "ideogram-4": 0.5,
 }
 
-# Z-Image base ships bf16, unlike the fp32 Turbo the family factor targets.
+# Z-Image base ships bf16, unlike the fp32 Turbo.
 _BASE_REPO_HUB_DOWNLOAD_FACTOR: dict[str, float] = {
     "tongyi-mai/z-image": 1.0,
 }
@@ -107,7 +92,9 @@ _BASE_RESIDENT_FACTORS: dict = {
     "tongyi-mai/z-image": (1.0, 1.0),
     "alpha-vllm/lumina-image-2.0": (2.0, 2.0),
     "ideogram-ai/ideogram-4-fp8": (0.5, 0.5),
-    # SDXL defaults are fp32 (12.9 GB vs 6.5 GB loaded), unet/ is a companion: both factors halve. fp16 twins price 1:1.
+    # DiT and text encoder (both fp8) widen to bf16 at load.
+    "ideogram-ai/ideogram-4.6-dev-fp8": (0.5, 0.54),
+    # SDXL ships fp32 (unet/ is a companion), so both factors are 2; fp16 twins price 1:1.
     "stabilityai/stable-diffusion-xl-base-1.0": (2.0, 2.0),
     "stabilityai/sdxl-turbo": (2.0, 2.0),
 }
@@ -121,7 +108,6 @@ def resident_bytes_from_declared(
     extra_bf16_bytes: int = 0,
     dtype_scale: float = 1.0,
 ) -> Optional[int]:
-    """Prequant bytes add unchanged; extra_bf16 widens when float32; unknown families priced 1:1."""
     denoiser_factor, companion_factor = _BASE_RESIDENT_FACTORS.get(
         _base_key(base_repo) if base_repo else "", (1.0, 1.0)
     )
@@ -166,11 +152,10 @@ def companion_bytes_from_declared(
     *,
     dtype_scale: float = 1.0,
 ) -> Optional[int]:
-    """Non-denoiser (text encoder, VAE) share of ``resident_bytes_from_declared``; None when none declared."""
+    """text encoder and VAE bytes."""
     _denoiser_factor, companion_factor = _BASE_RESIDENT_FACTORS.get(
         _base_key(base_repo) if base_repo else "", (1.0, 1.0)
     )
-    # An SDXL-style UNet is a denoiser too.
     declared_files = list(declared_files or ())
     shadowed = shadowed_twins(path for path, _size in declared_files)
     kept = [
@@ -194,14 +179,12 @@ def _base_key(base_repo: Optional[str]) -> str:
 
 
 def hub_download_factor(fam: Any, base_repo: Optional[str] = None) -> float:
-    """Download bytes per bf16-resident byte for this pick, defaulting to 1.0."""
     override = _BASE_REPO_HUB_DOWNLOAD_FACTOR.get(_base_key(base_repo)) if base_repo else None
     if override is not None:
         return override
     return _FAMILY_HUB_DOWNLOAD_FACTOR.get(getattr(fam, "name", None), 1.0)
 
 
-# klein 9B variants need per-id overrides (2.3x the family default).
 _BASE_REPO_BF16_GB: dict[str, tuple[float, float, float]] = {
     "black-forest-labs/flux.2-klein-9b": (18.2, 16.4, 0.2),
     "black-forest-labs/flux.2-klein-base-9b": (18.2, 16.4, 0.2),
@@ -210,7 +193,6 @@ _BASE_REPO_BF16_GB: dict[str, tuple[float, float, float]] = {
 
 
 def base_repo_bf16_components_gb(base_repo: Optional[str]) -> Optional[tuple[float, float, float]]:
-    """Per-base override only, with no family fallback, so callers can tell whether this base was named."""
     if not base_repo:
         return None
     return _BASE_REPO_BF16_GB.get(_base_key(base_repo))
@@ -219,7 +201,7 @@ def base_repo_bf16_components_gb(base_repo: Optional[str]) -> Optional[tuple[flo
 def family_bf16_components_gb(
     fam: Any, base_repo: Optional[str] = None
 ) -> Optional[tuple[float, float, float]]:
-    """Transformer, text encoder, VAE bf16 sizes in GB; None when the family is missing from the table."""
+    """Transformer, text encoder, VAE bf16 sizes in GB; None when no size is known for them."""
     override = base_repo_bf16_components_gb(base_repo)
     if override is not None:
         return override
@@ -229,14 +211,6 @@ def family_bf16_components_gb(
 
 @dataclass(frozen = True)
 class DenseQuantEstimate:
-    """Footprint estimate for one dense transformer-quant candidate.
-
-    ``transient_transformer_mib`` is the build peak (dense bf16 when quantising on the fly, or the
-    quantised size when a prequant checkpoint loads via meta). ``steady_transformer_mib`` is what
-    stays resident for generation. ``download_transformer_mib`` is what the base-repo transformer
-    costs on DISK, which is not the same number whenever the checkpoint publishes something other
-    than bf16 (see ``hub_download_factor``)."""
-
     scheme: str
     steady_transformer_mib: int
     transient_transformer_mib: int
@@ -285,13 +259,11 @@ def estimate_dense_quant(
         companions_mib = companions,
         prequant = prequant_available,
         download_transformer_mib = int(transformer_gb * hub_factor * _MIB_PER_GB),
-        # Text-encoder half of the companions conversion; companions minus this leaves just the VAE.
         text_encoders_mib = int(text_encoders_gb * _MIB_PER_GB),
     )
 
 
 def _hf_cache_free_mib() -> Optional[int]:
-    """Free MiB on the filesystem holding the HF model cache (None when unprobeable)."""
     try:
         import shutil
 
@@ -313,7 +285,7 @@ def _hf_cache_free_mib() -> Optional[int]:
 def _has_usable_prequant(
     fam: Any, scheme: str, prequant_path: Optional[str], base_repo: Optional[str]
 ) -> bool:
-    """Whether a hosted or operator-supplied prequant checkpoint for ``scheme`` is usable; False on failure."""
+    """Is a prequant checkpoint for the scheme usable?"""
     try:
         from .diffusion_prequant import usable_prequant_source
         return (
@@ -334,7 +306,6 @@ def resolve_dense_quant_candidate(
     force_dense: bool = False,
     logger: Optional[logging.Logger] = None,
 ) -> Optional[DenseQuantEstimate]:
-    """None means no basis to re-plan, so the loader keeps today's behaviour for unlisted families."""
     from .diffusion_transformer_quant import (
         dense_transformer_supported,
         normalize_transformer_quant,
@@ -358,21 +329,18 @@ def resolve_dense_quant_candidate(
         return None
     prequant_available = False
     prequant_cached = False
-    # force_dense skips the prequant shortcut (e.g. a LoRA bake), so size the candidate as dense.
     if not force_dense:
         try:
             from .diffusion_prequant import prequant_checkpoint_cached, usable_prequant_source
 
-            # usable_: a local override counts only if allowlisted AND present.
             src = usable_prequant_source(
                 fam, scheme, path_override = prequant_path, base_repo = base_repo
             )
             prequant_available = src is not None
             if src is not None and getattr(src, "kind", None) == "path":
-                # Local overrides download nothing, so the space gate does not apply.
                 prequant_cached = True
             elif src is not None:
-                # Pin the active cache root, else a moved cache reads as uncached; import from utils (no cycle).
+                # Pin the active cache root, else a moved cache reads as uncached.
                 from utils.hf_cache_settings import active_hf_hub_cache
                 prequant_cached = prequant_checkpoint_cached(src, cache_dir = active_hf_hub_cache())
         except Exception:  # noqa: BLE001 -- prequant probing must never sink the candidate
@@ -391,9 +359,7 @@ def resolve_dense_quant_candidate(
             estimate.companions_mib,
             prequant_available,
         )
-    # A cached prequant downloads nothing, so skip the space gate.
     if estimate is not None and not (estimate.prequant and prequant_cached):
-        # Distinct unreplayed weight placements a block may see before giving up (address churn from streaming or disk offload); each costs one eager call
         needed_mib = (
             estimate.steady_transformer_mib
             if estimate.prequant
@@ -413,12 +379,11 @@ def resolve_dense_quant_candidate(
     return estimate
 
 
-# Explicit precision fails closed; UNSLOTH_DIFFUSION_ALLOW_PRECISION_FALLBACK restores fallback.
+# Explicit precision fails closed unless this env var allows fallback.
 _PRECISION_FALLBACK_ENV = "UNSLOTH_DIFFUSION_ALLOW_PRECISION_FALLBACK"
 
 
 def precision_fallback_allowed() -> bool:
-    """Whether a declined EXPLICIT precision request may fall back silently (opt-in)."""
     value = str(os.environ.get(_PRECISION_FALLBACK_ENV, "")).strip().lower()
     return value in ("1", "true", "yes", "on")
 
@@ -431,9 +396,9 @@ def precision_refusal_message(
     off_label: str,
     auto_available: bool = True,
 ) -> str:
-    """Refusal for a declined precision; text_encoder_quant has no auto mode, so Auto is never suggested."""
+    """text_encoder_quant has no auto mode, so never suggest Auto for it."""
     remedy = (
-        "Choose Auto to let the backend pick the fastest precision this host can run, "
+        "Set Precision (Advanced settings) to Auto to let the backend pick the fastest one this host can run, "
         f"or {off_label}."
         if auto_available
         else f"{off_label[:1].upper()}{off_label[1:]}."
@@ -441,15 +406,12 @@ def precision_refusal_message(
     return f"{control}='{requested}' could not be used: {reason}. {remedy}"
 
 
-# applied: honored or no ask; fell_back: declined, other engaged; unsupported: cannot run here.
-RESOLVED_APPLIED = "applied"  # the ask was honored (or there was no ask)
-RESOLVED_FELL_BACK = "fell_back"  # an explicit ask was declined and something ELSE engaged
-RESOLVED_UNSUPPORTED = "unsupported"  # an explicit ask cannot run on this host / model at all
+RESOLVED_APPLIED = "applied"
+RESOLVED_FELL_BACK = "fell_back"
+RESOLVED_UNSUPPORTED = "unsupported"
 
-# Requests that mean "do not engage this control", so an "off" engagement HONORS them.
 _RESOLVED_OFF_VALUES = frozenset({"", "none", "off", "false", "0"})
 
-# memory_mode and attention_backend use different request/engaged vocabularies.
 _RESOLVED_COMPARABLE = frozenset({"transformer_quant", "text_encoder_quant"})
 
 
@@ -461,14 +423,13 @@ def _resolved_norm(value: Any) -> str:
 
 
 def _resolved_values_match(explicit: Any, engaged: Any) -> bool:
-    """Whether ``engaged`` is what ``explicit`` asked for (cpu_offload compares as a boolean)."""
     if isinstance(explicit, bool) or isinstance(engaged, bool):
         return bool(explicit) == bool(engaged)
     return _resolved_norm(explicit) == _resolved_norm(engaged)
 
 
 def build_resolved_record(controls: dict[str, tuple]) -> dict[str, dict[str, Any]]:
-    """Per-control record of requested vs engaged value from (explicit, engaged, reason[, status]) tuples."""
+    """controls values are (explicit, engaged, reason[, status]) tuples."""
     record: dict[str, dict[str, Any]] = {}
     for name, entry in controls.items():
         explicit, engaged, reason = entry[0], entry[1], entry[2]
@@ -477,7 +438,6 @@ def build_resolved_record(controls: dict[str, tuple]) -> dict[str, dict[str, Any
             isinstance(explicit, str) and explicit.strip().lower() in ("", "auto")
         )
         if left_to_backend:
-            # The backend chose it, so there is nothing to decline: this is the "Auto: X" badge.
             status = RESOLVED_APPLIED
         elif status is None:
             status = (
@@ -523,7 +483,7 @@ def format_generation_for_log(
     images = result.get("images") or ()
     size = getattr(images[0], "size", None) if images else None
     if not isinstance(size, tuple):
-        size = None  # a latent tensor (Hires fix base pass) has no pixel size
+        size = None
     fields = {
         "engine": engine,
         "workflow": result.get("workflow"),

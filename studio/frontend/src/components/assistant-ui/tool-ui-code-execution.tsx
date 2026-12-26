@@ -24,14 +24,10 @@ import { useToolActivityOpen } from "./use-tool-activity-open";
 import { ScrollPane } from "./scroll-pane";
 import { CopyBtn } from "./tool-code-cell";
 
-/**
- * Backend collapses Anthropic's code_execution sub-tools into `arguments.kind`: bash
- * `{ command }` or text_editor `{ command: view|create|str_replace, path, ... }`; `result` is
- * preformatted text.
- */
+/** Backend folds code_execution sub-tools into `arguments.kind`; `result` is preformatted text. */
 interface CodeExecutionArgs {
   kind?: "bash" | "text_editor";
-  // Straight off the wire: the model, not the schema, decides the JSON type.
+  // The model, not the schema, decides the JSON type.
   command?: unknown;
   path?: unknown;
 }
@@ -122,22 +118,27 @@ const CodeExecutionToolUIImpl: ToolCallMessagePartComponent = ({
     completedLabel = commandLabel ? `Ran \`${commandLabel}\`` : "Ran command";
   }
 
-  // Collapse once prose resumes after the call (like WebSearchToolUI).
   const hasText = useAuiState(({ message }) =>
     partsHaveNonEmptyText(message.content),
   );
-  // What is being approved lives inside the content, while Allow/Deny render outside it.
+  // Approval details are inside the content; Allow/Deny render outside it.
   const awaitingApproval = useToolAwaitingApproval(toolCallId);
   const [open, setOpen] = useToolActivityOpen(isRunning, hasText);
 
   return (
     <ToolFallbackRoot
+      data-chat-tool-call={toolCallId}
       open={open}
       onOpenChange={setOpen}
       awaitingApproval={awaitingApproval}
     >
       <ToolFallbackTrigger
         toolName={isRunning ? runningLabel : completedLabel}
+        unapprovedName={
+          kind === "text_editor"
+            ? path ? `File operation · ${path}` : "File operation"
+            : commandLabel ? `Command · \`${commandLabel}\`` : "Command"
+        }
         status={status}
         icon={Icon}
       />

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""NVIDIA ModelOpt FP8 transformers (nvidia/Cosmos3-Nano-FP8, nvidia/Cosmos3-Edge-FP8): the header scan, the
-refusals, and the loader over a tiny checkpoint written in the published key layout (random tensors, real configs
-shrunk). The layout fixture is the real shard index of each repo at its pinned revision."""
-
 from __future__ import annotations
 
 import copy
@@ -34,7 +30,6 @@ _CALIB = (".weight_quantizer._amax", ".weight_quantizer._scale", ".input_quantiz
 
 
 def _tiny_config(repo: str) -> dict:
-    """The real transformer config shrunk (2 layers, 64 wide); every flag that shapes the key layout kept."""
     cfg = copy.deepcopy(_LAYOUT[repo]["transformer_config"])
     for k in [k for k in cfg if k.startswith("_")]:
         del cfg[k]
@@ -71,8 +66,7 @@ def _write_checkpoint(
     shards: int = 2,
     mutate = None,
 ) -> tuple[Path, dict, dict]:
-    """A diffusers pipeline folder whose transformer is a tiny ModelOpt FP8 checkpoint in ``repo``'s key layout.
-    Returns (root, dequantized reference state, static input scales)."""
+    """Returns (root, dequantized reference state, static input scales)."""
     torch.manual_seed(0)
     cfg = _tiny_config(repo)
     model = Cosmos3OmniTransformer.from_config(cfg)
@@ -159,7 +153,6 @@ def test_the_scan_finds_every_quantized_linear_and_none_the_config_excludes(tmp_
         "lm_head",
     ):
         assert stem not in scan.layers
-    # both MoT paths are quantized
     assert any(".mlp_moe_gen." in s for s in scan.layers) and any(".mlp." in s for s in scan.layers)
     assert scan.resident_bytes(True) < scan.resident_bytes(False)
 
@@ -263,7 +256,6 @@ def test_a_scale_that_disagrees_with_its_calibrated_amax_is_refused(tmp_path):
 
 
 def _stock_bf16(tmp_path: Path, repo: str, reference: dict):
-    """The bf16 sibling as a stock ``from_pretrained`` loads it: the dequantized weights, same config."""
     folder = tmp_path / "bf16" / "transformer"
     folder.mkdir(parents = True)
     save_file(
@@ -288,7 +280,7 @@ def test_dequant_rebuilds_the_bf16_model_a_stock_load_of_the_same_weights_gives(
     for key in theirs:
         assert ours[key].dtype == theirs[key].dtype, key
         assert torch.equal(ours[key], theirs[key]), key
-    # time_embedder stays fp32 as diffusers keeps it; every unquantized module is still a plain Linear
+    # time_embedder stays fp32, as diffusers keeps it.
     assert model.time_embedder.linear_1.weight.dtype == torch.float32
     assert isinstance(model.proj_in, torch.nn.Linear) and isinstance(model.lm_head, torch.nn.Linear)
     for buf_name, buf in model.named_buffers():
@@ -298,7 +290,6 @@ def test_dequant_rebuilds_the_bf16_model_a_stock_load_of_the_same_weights_gives(
 
 
 def _w8a8_reference(x, w, s_x, act):
-    """The exact emulation: the same e4m3 activation codes (static scale, or per-row dynamic) times the same weights."""
     xb = x.to(torch.bfloat16).float()
     if act == "dynamic":
         s_x = xb.abs().amax(dim = -1, keepdim = True).clamp(min = 1e-12) / 448
@@ -315,7 +306,7 @@ def test_the_w8a8_linears_match_the_dequantized_reference_within_fp8_tolerance(
     scan = mo.scan_modelopt_fp8(root)
     cls = mo.fp8_linear_class()
     policy = model._unsloth_modelopt_step_policy
-    # the checkpoint's policy: reasoner path W8A16 always, generation path W8A8 between the first / last 3 steps
+    # The reasoner path is always W8A16; generation is W8A8 except in the first and last 3 steps.
     assert (policy.first_steps, policy.last_steps, policy.reasoner_a16) == (3, 3, True)
     with model.cache_context("cond", step_index = 10, num_inference_steps = 20):
         assert policy.generation_a16 is False
@@ -328,12 +319,12 @@ def test_the_w8a8_linears_match_the_dequantized_reference_within_fp8_tolerance(
         w = ref[stem + ".weight"]
         assert torch.equal(layer.dequantized_weight(torch.float32), w), stem
         s_x = scales[stem]
-        # activations inside the calibrated range (the static scale covers their amax)
+        # The static scale covers the amax of these activations.
         x = (torch.rand(3, 5, cols) * 2 - 1) * s_x * 400
         y = layer(x.to(torch.bfloat16)).float()
         dense = x.to(torch.bfloat16).float() @ w.T
         if layer.path == "reasoner":
-            # W8A16: bitwise diffusers' Cosmos3 ``_w8a16_linear`` (codes widened, times the scale, both in bf16)
+            # W8A16 must match diffusers' Cosmos3 _w8a16_linear bitwise.
             codes = layer.weight_q.view(torch.float8_e4m3fn)
             scale = layer.weight_scale.view(torch.float32).to(torch.bfloat16)
             reference = torch.nn.functional.linear(
@@ -344,7 +335,7 @@ def test_the_w8a8_linears_match_the_dequantized_reference_within_fp8_tolerance(
         else:
             exact = _w8a8_reference(x, w, s_x, runtime)
             assert torch.allclose(y, exact, rtol = 2e-2, atol = 1e-2 * exact.abs().max().item()), stem
-            # against unquantized activations: within e4m3's activation rounding (3 mantissa bits)
+            # The tolerance allows for e4m3's activation rounding (3 mantissa bits).
             rel = (y - dense).norm() / dense.norm()
             assert rel < 0.06, (stem, float(rel))
         seen[layer.path] += 1
@@ -354,7 +345,7 @@ def test_the_w8a8_linears_match_the_dequantized_reference_within_fp8_tolerance(
         calls["gemm"] == 0 and calls["a16"] == seen["reasoner"]
     )  # CPU: emulated, never _scaled_mm
     assert getattr(model, "_unsloth_runtime_quant", None) == "fp8"
-    # a module-wide cast (offload hooks, pipeline .to) never widens the codes or rounds the scales
+    # A module-wide cast must never widen the codes or round the scales.
     layer = model.get_submodule(next(iter(scan.layers)))
     before = layer.dequantized_weight(torch.float32)
     model.to(torch.float16)
@@ -392,9 +383,6 @@ def test_the_step_policy_runs_the_first_and_last_three_steps_w8a16(tmp_path, ste
 def test_each_linear_runs_the_policy_of_the_token_stream_the_processor_feeds_it(
     tmp_path, repo, step
 ):
-    """Drive a real decoder layer with text (und) and video (gen) streams of different lengths, record which stream
-    reaches every quantized Linear through diffusers' own Cosmos3 processor, and check a middle step quantizes exactly
-    the video stream's Linears while every text Linear stays W8A16 (the checkpoint's ``reasoner: a16``)."""
     root, _ref, _scales = _write_checkpoint(tmp_path, repo)
     model = mo.load_modelopt_fp8_transformer(
         Cosmos3OmniTransformer, root, runtime = mo.RUNTIME_STATIC
@@ -431,13 +419,11 @@ def test_each_linear_runs_the_policy_of_the_token_stream_the_processor_feeds_it(
         layer(und, gen, rotary)
     for hook in hooks:
         hook.remove()
-    # every quantized Linear in the layer ran, on exactly one stream, and the loader names that stream
     assert len(stream) == len(hooks) and set(stream.values()) == {"reasoner", "generation"}
     for n, path in stream.items():
         assert mo.linear_path(n) == path, (n, path)
         module = model.get_submodule(n)
         assert module.path == path, n
-        # a middle step: the video stream W8A8, the text stream W8A16
         a16 = path == "reasoner" or step < 3 or step >= 17
         assert module.a16_calls == int(a16), (n, step)
     attention = {n.rsplit(".", 1)[-1]: p for n, p in stream.items() if ".self_attn." in n}
@@ -498,8 +484,7 @@ def test_the_stored_runtime_keeps_fp8_codes_and_widens_to_the_reference(tmp_path
 def test_a_lora_bakes_exactly_into_the_dequantized_runtime_and_the_fp8_ones_refuse_it(
     tmp_path, runtime
 ):
-    """A LoRA load runs the dequantized runtime (video.py picks it whenever adapters bake): there the delta lands on
-    the dequantized weights exactly as on a bf16 denoiser; the fp8 runtimes hold codes, refused with the reason."""
+    """video.py picks the dequantized runtime whenever adapters bake."""
     if runtime == "stored":
         pytest.importorskip("core.inference.diffusion_native_quant")
     from safetensors.torch import save_file as save
@@ -559,11 +544,10 @@ def test_runtime_choice_follows_the_card(monkeypatch):
     assert mo.modelopt_runtime(None, keep = False) == mo.RUNTIME_DEQUANT
     monkeypatch.setenv(mo.ACT_SCALE_ENV, "dynamic")
     assert mo.modelopt_runtime(None) == mo.RUNTIME_DYNAMIC
-    # no rowwise GEMM on this card: the static one still runs
     monkeypatch.setattr(mo, "fp8_gemm_runs", gemms(True, False))
     assert mo.modelopt_runtime(None) == mo.RUNTIME_STATIC
     monkeypatch.delenv(mo.ACT_SCALE_ENV)
-    # no fp8 GEMM (A100 / T4): weight-only, stored where Studio's fp8 rules keep codes, else dequantized at load
+    # Without an fp8 GEMM, codes stay stored only where Studio's fp8 rules keep them.
     monkeypatch.setattr(mo, "fp8_gemm_runs", gemms(False, False))
     assert mo.modelopt_runtime(None, fp8_storage = True) == mo.RUNTIME_STORED
     assert mo.modelopt_runtime(None, fp8_backend = "native") == mo.RUNTIME_STORED
@@ -575,8 +559,7 @@ def test_runtime_choice_follows_the_card(monkeypatch):
     [("2.9.0+cu130", None, False), ("2.9.0+rocm7.1", "7.1.0", True), ("2.9.0+rocm7.1", None, True)],
 )
 def test_rocm_builds_never_probe_the_fp8_gemm(monkeypatch, version, hip, rocm):
-    """ROCm, including the AMD SDK / Radeon wheels that leave ``torch.version.hip`` unset, stays off the CUDA fp8
-    GEMM (weight-only fp8 there); a CUDA build probes the card."""
+    """AMD SDK / Radeon ROCm wheels leave torch.version.hip unset."""
     import types
 
     probed: list = []

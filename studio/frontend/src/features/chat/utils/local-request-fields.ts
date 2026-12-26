@@ -4,14 +4,24 @@
 import { isServedByLlamaCpp } from "@/features/model-picker/model-config/per-model-config";
 import { isNpuModelId } from "@/features/npu";
 import type { useChatRuntimeStore } from "../stores/chat-runtime-store";
-import { ggufCompactionRequestFields } from "./auto-compaction";
+import {
+  ggufCompactionRequestFields,
+  localAutoCompactPercent,
+} from "./auto-compaction";
+
+export {
+  chatAutoCompactPercent,
+  localAutoCompactPercent,
+  modelAutoCompactPercent,
+} from "./auto-compaction";
 
 type ChatRuntimeState = ReturnType<typeof useChatRuntimeStore.getState>;
 
-/** The compaction fields a local completion sends for the loaded model; rolling for character chats. */
+/** Rolling compaction is for character chats. */
 export function localCompactionFields(
   state: ChatRuntimeState,
   rolling: boolean,
+  threadId: string | null | undefined = state.activeThreadId,
 ): ReturnType<typeof ggufCompactionRequestFields> {
   return ggufCompactionRequestFields({
     isGguf: isServedByLlamaCpp({
@@ -23,8 +33,10 @@ export function localCompactionFields(
     isMlx: state.loadedIsMlx === true,
     isManagedEngine: state.loadedEngine !== "auto",
     isNpu: isNpuModelId(state.params.checkpoint),
+    isTransformers: state.loadedIsGguf === false && state.loadedIsMlx === false,
     autoCompactEnabled: state.autoCompactEnabled,
     rolling,
+    percent: localAutoCompactPercent(state, threadId),
   });
 }
 

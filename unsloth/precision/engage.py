@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Engagement: proof that a requested low-precision path really ran (strict mode: UNSLOTH_STRICT_ENGAGE=1)."""
+"""Proof that a requested low-precision path really ran (strict mode: UNSLOTH_STRICT_ENGAGE=1)."""
 
 from __future__ import annotations
 
@@ -61,7 +61,7 @@ def require(
     count: int,
     why: str = "",
 ) -> bool:
-    """True when engaged. Count 0 under strict mode raises EngagementError; otherwise returns False."""
+    """Count 0 raises under strict mode, otherwise returns False."""
     if count > 0:
         return True
     if strict_engage():
@@ -73,13 +73,10 @@ def require(
     return False
 
 
-# aten ops that run a low-precision GEMM (names resolved lazily: absent ops are skipped).
+# Resolved lazily: absent aten ops are skipped.
 LOWP_GEMM_OPS = ("_scaled_mm", "_scaled_mm_v2", "_scaled_grouped_mm", "_scaled_grouped_mm_v2")
 
-# Opaque custom ops that run a low-precision GEMM inside: dispatch sees only the outer op, so each call counts
-# once at its boundary. Matched by qualified name, so a namespace that never loaded (no fbgemm) costs nothing.
-# Dequantize-then-matmul ops (mxfp4_bounded_dense_matmul, fp8 weight dequant, fp8_block_gemv, which upcasts
-# the weight before its dot) are not low-precision GEMMs.
+# Dequantize-then-matmul ops are left out: they are not low-precision GEMMs.
 LOWP_GEMM_CUSTOM_OPS = (
     "unsloth::nvfp4_qat_linear",
     "unsloth::fp8_block_matmul_triton",
@@ -90,7 +87,9 @@ LOWP_GEMM_CUSTOM_OPS = (
     "unsloth::fp8_lora_first",
     "unsloth::fp8_lora_accum",
     "unsloth::int8_lora_mm",
+    "unsloth::int8_lora_mm_lora",
     "unsloth::int8_lora_dgrad",
+    "unsloth::int8_lora_dgrad_lora",
     "unsloth_zoo::mxfp4_ogs_moe",
     "fbgemm::f8f8bf16",
     "fbgemm::f8f8bf16_tensorwise",
@@ -99,14 +98,11 @@ LOWP_GEMM_CUSTOM_OPS = (
     "fbgemm::f8f8bf16_cublas",
 )
 
-# Versioned dispatch names (compile caches key on the op name) counted under their public key, so the keys,
-# LOWP_GEMM_CUSTOM_OPS and the counter dict stay the same across schema bumps.
+# Versioned dispatch names are counted under their public key, which stays stable across schema bumps.
 _LOWP_GEMM_DISPATCH_ALIASES = {"unsloth::nvfp4_qat_linear_v2": "unsloth::nvfp4_qat_linear"}
 
 
-# Per thread, like torch's dispatch-mode stack: the counters open on this thread, and the ids of those already
-# inside a counted GEMM (a GEMM that delegates to another counted launcher or op, torchao block matmul ->
-# Triton, counts once at its outer boundary). Eager launchers that bypass dispatch report via note_lowp_gemm.
+# Per thread, like torch's dispatch-mode stack; a GEMM delegating to another counts once, at the outer one.
 _STATE = threading.local()
 
 
@@ -128,8 +124,7 @@ _EAGER_UNDER_COUNTER_WARNED = False
 
 
 def _warn_eager_under_counter(torch):
-    # torch < 2.9 has no TorchDispatchMode.ignore_compile_internals: Dynamo skips compiled code while any
-    # user dispatch mode is active, so counting would silently swap the compiled path for eager.
+    # Before torch 2.9, Dynamo skips compiled code while any user dispatch mode is active.
     global _EAGER_UNDER_COUNTER_WARNED
     if _EAGER_UNDER_COUNTER_WARNED:
         return
@@ -143,7 +138,7 @@ def _warn_eager_under_counter(torch):
 
 
 def note_lowp_gemm(name):
-    """Count a GEMM per open counter unless nested; ids go to release_lowp_gemm after the call."""
+    """Pass the returned ids to release_lowp_gemm after the call."""
     inside = _inside()
     entered = [id(counts) for counts in _active() if id(counts) not in inside]
     for counts in _active():
@@ -159,9 +154,7 @@ def release_lowp_gemm(entered):
 
 @contextlib.contextmanager
 def count_lowp_gemms():
-    """Count low-precision GEMM dispatches: `with count_lowp_gemms() as c: ...; c['_scaled_mm']`, and
-    `c['unsloth::nvfp4_qat_linear']` for opaque custom ops (LOWP_GEMM_CUSTOM_OPS). On torch < 2.9, compiled
-    callables run eagerly inside the counter (warned once)."""
+    """On torch < 2.9, compiled callables run eagerly inside the counter."""
     import torch
     from torch.utils._python_dispatch import TorchDispatchMode
 
@@ -180,7 +173,7 @@ def count_lowp_gemms():
     counts = {key: 0 for key in names.values()}
 
     class _Counter(TorchDispatchMode):
-        # Skip Dynamo tracing (a plain mode breaks fullgraph); torch < 2.9 ignores this hook (warned above).
+        # A plain mode breaks fullgraph; torch < 2.9 ignores this hook.
         @classmethod
         def ignore_compile_internals(cls):
             return True

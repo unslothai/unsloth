@@ -8,6 +8,8 @@ import {
   formatApiErrorBody,
   readFastApiError,
 } from "@/lib/format-fastapi-error";
+import { readLimitedBlob } from "@/lib/read-limited-blob";
+import { PADDED_REPLY_HEADER, readPaddedReply } from "@/lib/padded-reply";
 import type { AudioCatalogResponse } from "./audio-catalog-rows";
 import type { ConnectionSpeechModel } from "./speak-connection-models";
 import {
@@ -38,9 +40,9 @@ export interface GenerateAudioResponse {
   audio: GeneratedAudio;
   clip_id?: string | null;
   choices: { finish_reason: string }[];
-  /** The seed the take used; null when the model takes none. */
+  /** Null when the model takes no seed. */
   seed?: number | null;
-  /** Option names the model doesn't take, so they weren't sent. */
+  /** Not sent, because the model doesn't take them. */
   ignored_options?: string[];
 }
 
@@ -51,7 +53,7 @@ export interface GenerateAudioOptions {
   audio_instructions?: string;
   audio_language?: string;
   seed?: number;
-  /** A GGUF audio model's own options by name, from its status `audio_options` schema. */
+  /** A GGUF audio model's own options; keys come from its status `audio_options` schema. */
   audio_options?: Record<string, boolean | number | string>;
   signal?: AbortSignal;
 }
@@ -81,13 +83,12 @@ export async function getAudioDownloadPlan(
   return parseJson<AudioDownloadPlan>(response);
 }
 
-/** Every audio.cpp model the backend can place: umbrella folders plus Community repos. */
 export async function fetchAudioCatalog(): Promise<AudioCatalogResponse> {
   const response = await authFetch("/api/inference/audio/catalog");
   return parseJson<AudioCatalogResponse>(response);
 }
 
-// The speech model kept beside the chat model (routing id, status name); null when it is the active one.
+// The speech model kept beside the chat model; null when it is the active one.
 let audioSlotModel: string | null = null;
 let audioSlotLabel: string | null = null;
 
@@ -107,10 +108,6 @@ export function audioSlotRoutingId(
     : null;
 }
 
-export function isAudioSlotModel(model: string | null | undefined): boolean {
-  return audioSlotRoutingId(model) !== null;
-}
-
 function withAudioSlotModel<T extends object>(body: T): T {
   return audioSlotModel ? { ...body, model: audioSlotModel } : body;
 }
@@ -122,7 +119,7 @@ export async function generateAudio(
   const { signal, ...sampling } = options;
   const response = await authFetch("/api/inference/audio/generate", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...PADDED_REPLY_HEADER },
     body: JSON.stringify(
       withAudioSlotModel({
         messages: [{ role: "user", content: text }],
@@ -132,7 +129,7 @@ export async function generateAudio(
     ),
     signal,
   });
-  return parseJson<GenerateAudioResponse>(response);
+  return parseJson<GenerateAudioResponse>(await readPaddedReply(response));
 }
 
 export interface AudioGalleryClip {
@@ -147,7 +144,7 @@ export interface AudioGalleryClip {
   pinned?: boolean;
   archived?: boolean;
   order_at?: number | null;
-  /** The Audio workflow that made the clip. Older servers omit it; read it through clipWorkflow. */
+  /** Older servers omit it; read it through clipWorkflow. */
   workflow?: string | null;
   reference_name?: string | null;
   source_clip_id?: string | null;
@@ -280,16 +277,33 @@ export async function clearAudioGallery(
   return body.removed;
 }
 
+export async function fetchAudioPeaks(
+  fileUrl: string,
+  signal?: AbortSignal,
+): Promise<number[]> {
+  const response = await authFetch(`${fileUrl}?peaks=true`, { signal });
+  return (await parseJson<{ peaks: number[] }>(response)).peaks;
+}
+
 export async function fetchClipBlob(url: string): Promise<Blob> {
   const response = await authFetch(url);
   if (!response.ok) throw new Error(await readFastApiError(response));
   return response.blob();
 }
 
-/** Let the media element buffer and seek without downloading the entire WAV first. */
-export async function fetchGalleryAudioSignedUrl(id: string): Promise<string> {
+export function fetchGalleryAudioSignedUrl(id: string): Promise<string> {
+  return fetchAudioSignedUrl(
+    `/api/inference/audio/gallery/${encodeURIComponent(id)}/file`,
+  );
+}
+
+export async function fetchAudioSignedUrl(
+  fileUrl: string,
+  signal?: AbortSignal,
+): Promise<string> {
   const response = await authFetch(
-    `/api/inference/audio/gallery/${encodeURIComponent(id)}/signed-url`,
+    fileUrl.replace(/\/file$/, "/signed-url"),
+    { signal },
   );
   const body = await parseJson<{ url?: string }>(response);
   if (!body.url) throw new Error("The server returned no audio link.");
@@ -341,7 +355,7 @@ export async function deleteTranscript(id?: string): Promise<void> {
   );
 }
 
-/** Carries the status so callers can tell an expired upload (404) from a refusal, and `detail` with its `code`. */
+/** The status tells an expired upload (404) from a refusal. */
 export class AudioApiError extends Error {
   readonly status: number;
   readonly code?: string;
@@ -383,7 +397,7 @@ interface AudioInputRecord {
   expires_at: string;
 }
 
-/** XHR is the only browser API with upload progress; the caller retries a 401 via authFetch to refresh the token. */
+/** XHR gives upload progress; the caller retries a 401 via authFetch. */
 function uploadWithProgress(
   url: string,
   blob: Blob,
@@ -391,7 +405,7 @@ function uploadWithProgress(
   signal?: AbortSignal,
 ): Promise<{ status: number; body: unknown }> {
   return new Promise((resolve, reject) => {
-    // Same fence as authFetch: mid-switch, this tab's file would be stored under the next account.
+    // Same fence as authFetch: mid-switch, the file would be stored under the next account.
     if (accountTransitionPending()) {
       reject(new Error("Another tab is switching accounts; this tab will reload."));
       return;
@@ -457,7 +471,7 @@ export async function uploadAudioInput(
   return parseAudioJson<AudioInputRecord>(response);
 }
 
-/** Upload alive unless 404. GET, not HEAD: FastAPI answers HEAD with 405. */
+/** GET, not HEAD: FastAPI answers HEAD with 405. */
 export async function audioInputAlive(inputId: string): Promise<boolean> {
   try {
     const response = await authFetch(
@@ -471,15 +485,34 @@ export async function audioInputAlive(inputId: string): Promise<boolean> {
   }
 }
 
-export async function fetchAudioBlob(
+async function audioFileResponse(
   url: string,
   signal?: AbortSignal,
-): Promise<Blob> {
+): Promise<Response> {
   const response = await authFetch(url, { signal });
   if (!response.ok) {
     throw new AudioApiError(await readFastApiError(response), response.status);
   }
-  return response.blob();
+  return response;
+}
+
+export async function fetchAudioBlob(
+  url: string,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  return (await audioFileResponse(url, signal)).blob();
+}
+
+export async function fetchAudioBlobWithin(
+  url: string,
+  maxBytes: number,
+  signal?: AbortSignal,
+): Promise<Blob | null> {
+  const response = await audioFileResponse(url, signal);
+  const length = Number(response.headers.get("content-length"));
+  return length > 0 && length <= maxBytes
+    ? response.blob()
+    : readLimitedBlob(response, maxBytes);
 }
 
 interface TranscribeInputResponse {
@@ -531,11 +564,11 @@ export async function runAudio(
 ): Promise<AudioRunResponse> {
   const response = await authFetch("/api/inference/audio/run", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...PADDED_REPLY_HEADER },
     body: JSON.stringify(withAudioSlotModel(buildAudioRunBody(request))),
     signal,
   });
-  return parseAudioJson<AudioRunResponse>(response);
+  return parseAudioJson<AudioRunResponse>(await readPaddedReply(response));
 }
 
 export async function runSpeechOnConnection(
@@ -551,7 +584,7 @@ export async function runSpeechOnConnection(
 ): Promise<AudioRunResponse> {
   const response = await authFetch("/api/inference/audio/run", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...PADDED_REPLY_HEADER },
     body: JSON.stringify({
       workflow: "speak",
       text: request.text,
@@ -563,7 +596,7 @@ export async function runSpeechOnConnection(
     }),
     signal,
   });
-  return parseAudioJson<AudioRunResponse>(response);
+  return parseAudioJson<AudioRunResponse>(await readPaddedReply(response));
 }
 
 export async function fetchOpenAISpeechModels(
@@ -573,6 +606,22 @@ export async function fetchOpenAISpeechModels(
     `/api/providers/${encodeURIComponent(providerId)}/speech-models`,
   );
   return parseJson<ConnectionSpeechModel[]>(response);
+}
+
+export interface ConnectionVoice {
+  id: string;
+  name: string;
+}
+
+export async function fetchConnectionVoices(
+  providerId: string,
+  model = "",
+): Promise<ConnectionVoice[]> {
+  const query = model ? `?model=${encodeURIComponent(model)}` : "";
+  const response = await authFetch(
+    `/api/providers/${encodeURIComponent(providerId)}/voices${query}`,
+  );
+  return parseJson<ConnectionVoice[]>(response);
 }
 
 export interface AudioVoice {

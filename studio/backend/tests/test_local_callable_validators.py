@@ -337,8 +337,7 @@ def test_the_worker_exits_when_its_caller_is_killed(tmp_path):
 def test_a_large_batch_costs_the_worker_about_what_it_costs_one_shot(monkeypatch):
     import time
 
-    # A JSON line carries no raw newline until its end, so rescanning the buffer per stdin chunk
-    # was quadratic: 18x one-shot for 32 MB, past the deadline on slower hosts.
+    # Rescanning the buffer for a newline on every stdin chunk was quadratic.
     batch = (
         "js",
         "syntax",
@@ -353,3 +352,46 @@ def test_a_large_batch_costs_the_worker_about_what_it_costs_one_shot(monkeypatch
         assert _run_batch(batch) == expected
     assert launches == {"popen": 1, "run": 0}
     assert all(result["is_valid"] for result in expected)
+
+
+def test_oxc_validator_checks_every_target_column(monkeypatch):
+    import pandas as pd
+
+    batches = []
+
+    def fake_oxc_batch(*, node_lang, validation_mode, code_shape, code_values):
+        batches.append(list(code_values))
+        return [
+            {
+                "is_valid": "BAD" not in code,
+                "error_count": 1 if "BAD" in code else 0,
+                "error_message": "syntax error" if "BAD" in code else "",
+                "severity": "error" if "BAD" in code else None,
+                "code": None,
+                "labels": [],
+                "codeframe": None,
+                "warning_count": 0,
+            }
+            for code in code_values
+        ]
+
+    monkeypatch.setattr(validators, "_run_oxc_batch", fake_oxc_batch)
+    validator = validators._build_oxc_validation_function("javascript", "syntax", "auto")
+    df = pd.DataFrame(
+        {
+            "frontend_code": ["const a = 1;", "const b = 2;", "BAD first"],
+            "backend_code": ["const c = 3;", "BAD second", "const d = 4;"],
+        }
+    )
+
+    result = validator(df)
+
+    assert result["is_valid"].tolist() == [True, False, False]
+    assert result["error_message"].iloc[0] == ""
+    assert result["error_message"].iloc[1] == "backend_code: syntax error"
+    assert result["error_message"].iloc[2] == "frontend_code: syntax error"
+    # Row 2 already failed on frontend_code, so only rows 0 and 1 are sent for backend_code.
+    assert batches == [
+        ["const a = 1;", "const b = 2;", "BAD first"],
+        ["const c = 3;", "BAD second"],
+    ]

@@ -31,7 +31,9 @@ export function buildDialogOptions(configList: NodeConfig[]): DialogOptions {
       continue;
     }
     if (config.kind === "model_config") {
-      modelConfigAliases.push(config.name);
+      if (config.generation !== "image") {
+        modelConfigAliases.push(config.name);
+      }
       continue;
     }
     if (config.kind === "model_provider") {

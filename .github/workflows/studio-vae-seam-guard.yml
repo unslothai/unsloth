@@ -8,6 +8,16 @@ name: Studio VAE seam guard
 on:
   pull_request:
     paths:
+      - 'studio/backend/vendor/diffusers_minimax_h3_image/**'
+      - 'studio/backend/tests/test_video_minimax_h3_vae.py'
+      - 'studio/backend/tests/test_video_batch_decode_cancel.py'
+      - 'studio/backend/tests/test_video_batch.py'
+      - 'studio/backend/tests/test_h3_encode_stop.py'
+      - 'studio/backend/tests/test_h3_te_stop.py'
+      - 'studio/backend/tests/test_diffusion_te_int8_fp32.py'
+      - 'studio/backend/tests/test_diffusion_te_int8_convrot.py'
+      - 'studio/backend/vendor/diffusers_ideogram4_6/**'
+      - 'studio/backend/tests/test_diffusion_ideogram4_6.py'
       - 'studio/backend/core/inference/**'
       - 'studio/backend/requirements/diffusers-*.txt'
       - 'studio/backend/requirements/studio.txt'
@@ -20,10 +30,24 @@ on:
       - 'studio/backend/tests/test_diffusion_tp2.py'
       - 'studio/backend/tests/test_diffusion_tp2_qwen21_auto.py'
       - 'studio/backend/tests/test_diffusion_digest_gates.py'
+      - 'studio/backend/tests/test_video_vae_seamfree_tiles.py'
+      - 'studio/backend/tests/test_vae_seam_matrix.py'
+      - 'studio/backend/tests/_seam_cells.py'
+      - 'studio/backend/tests/_seam_harness.py'
       - '.github/workflows/studio-vae-seam-guard.yml'
   push:
     branches: [main]
     paths:
+      - 'studio/backend/vendor/diffusers_minimax_h3_image/**'
+      - 'studio/backend/tests/test_video_minimax_h3_vae.py'
+      - 'studio/backend/tests/test_video_batch_decode_cancel.py'
+      - 'studio/backend/tests/test_video_batch.py'
+      - 'studio/backend/tests/test_h3_encode_stop.py'
+      - 'studio/backend/tests/test_h3_te_stop.py'
+      - 'studio/backend/tests/test_diffusion_te_int8_fp32.py'
+      - 'studio/backend/tests/test_diffusion_te_int8_convrot.py'
+      - 'studio/backend/vendor/diffusers_ideogram4_6/**'
+      - 'studio/backend/tests/test_diffusion_ideogram4_6.py'
       - 'studio/backend/core/inference/**'
       - 'studio/backend/requirements/diffusers-*.txt'
       - 'studio/backend/requirements/studio.txt'
@@ -36,6 +60,10 @@ on:
       - 'studio/backend/tests/test_diffusion_tp2.py'
       - 'studio/backend/tests/test_diffusion_tp2_qwen21_auto.py'
       - 'studio/backend/tests/test_diffusion_digest_gates.py'
+      - 'studio/backend/tests/test_video_vae_seamfree_tiles.py'
+      - 'studio/backend/tests/test_vae_seam_matrix.py'
+      - 'studio/backend/tests/_seam_cells.py'
+      - 'studio/backend/tests/_seam_harness.py'
       - '.github/workflows/studio-vae-seam-guard.yml'
   workflow_dispatch:
 
@@ -43,14 +71,13 @@ permissions:
   contents: read
 
 concurrency:
-  # Superseded PR pushes are cancelled; on main a running run finishes and a burst runs the tip (see studio-backend-ci.yml).
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   seam-guard:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -64,9 +91,8 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
-            'torch>=2.4,<2.11'
+            'torch>=2.4,<2.15'
           pip install -r studio/backend/requirements/studio.txt
-          # As Studio installs it: the release, then the main commit only while that line is uncommented.
           pip install -r studio/backend/requirements/diffusers-pin.txt
           if grep -Eq '^[[:space:]]*[^#[:space:]]' studio/backend/requirements/diffusers-main.txt; then
             pip install -r studio/backend/requirements/diffusers-main.txt
@@ -77,10 +103,17 @@ jobs:
         working-directory: studio/backend
         run: python -m pytest tests/test_vae_tile_geometry.py -q -rxXs --tb=short --timeout=600
 
-      # The image-family coverage rule and the FLUX.2-class whole-map decode need diffusers too.
       - name: Tiling rule coverage and whole-map decode
         working-directory: studio/backend
         run: python -m pytest tests/test_diffusion_vae_tiling_general.py tests/test_diffusion_vae_full_map.py -q -rxXs --tb=short --timeout=600
+
+      - name: VAE seam matrix (fast)
+        working-directory: studio/backend
+        run: python -m pytest tests/test_vae_seam_matrix.py -q -rxXs --tb=short --timeout=900 -o addopts= -m 'not slow'
+
+      - name: Video VAE tiles have no seam lines
+        working-directory: studio/backend
+        run: python -m pytest tests/test_video_vae_seamfree_tiles.py -q -rxXs --tb=short --timeout=900
 
       - name: Digest-gated fast paths match the pinned diffusers
         working-directory: studio/backend
@@ -88,12 +121,17 @@ jobs:
           UNSLOTH_DIGEST_GATES_REQUIRE: '1'
         run: python -m pytest tests/test_diffusion_digest_gates.py -q -rxXs --tb=short --timeout=900
 
-      # Backend CI has no diffusers, so the auto-optimizer parity fixture is checked here.
       - name: Diffusion auto-optimizer parity
         working-directory: studio/backend
         run: python -m pytest tests/test_diffusion_autoopt_parity.py -q -rxXs --tb=short --timeout=600
 
-      # Backend CI lacks diffusers, so the TP-2 suite runs here; last, so PEFT installs after the other steps.
+      - name: MiniMax-H3-Image VAE reuses the fast ViT decoder blocks
+        working-directory: studio/backend
+        env:
+          UNSLOTH_H3_IMAGE_VAE_REQUIRE: '1'
+        run: python -m pytest tests/test_video_minimax_h3_vae.py -k test_h3_image_2d_vit_decoder_reuses_fast_block_stack_and_matches_stock -q -rxXs --tb=short --timeout=600
+
+      # Runs late, so its PEFT install does not affect the steps above.
       - name: Tensor-parallel denoiser on real Qwen-Image-2.1 blocks
         working-directory: studio/backend
         env:
@@ -101,3 +139,68 @@ jobs:
         run: |
           python -m pip install "$(grep -m1 -E '^peft==' requirements/extras-no-deps.txt)"
           python -m pytest tests/test_diffusion_tp2.py tests/test_diffusion_tp2_qwen21_auto.py -q -rxXs --tb=short --timeout=600
+
+      # Runs late, so its transformers and accelerate installs move no earlier step.
+      - name: Ideogram 4.6 vendored classes, fp8 conversion and layerwise text encoder
+        working-directory: studio/backend
+        env:
+          UNSLOTH_IDEOGRAM46_REQUIRE: '1'
+        run: |
+          python -m pip install "$(grep -m1 -E '^transformers==' requirements/extras-no-deps.txt | cut -d';' -f1)" \
+            "$(grep -m1 -E '^accelerate' requirements/no-torch-runtime.txt)"
+          python -m pytest tests/test_diffusion_ideogram4_6.py -q -rxXs --tb=short --timeout=600
+
+      # peft pulls a kernels that transformers 5.5.4's hub_kernels refuses at import, so restore Studio's pin.
+      - name: Video batch skips decoding clips stopped mid-denoise
+        working-directory: studio/backend
+        env:
+          UNSLOTH_VIDEO_BATCH_DECODE_REQUIRE: '1'
+        run: |
+          python -m pip install --no-deps "$(grep -m1 -E '^kernels==' requirements/extras-no-deps.txt)"
+          python -m pytest tests/test_video_batch_decode_cancel.py -q -rxXs --tb=short --timeout=600
+
+      # Last: diffusers' group offloading needs the accelerate the Ideogram step installs.
+      - name: MiniMax-H3 Stop during prompt and reference encoding
+        working-directory: studio/backend
+        run: python -m pytest tests/test_h3_encode_stop.py tests/test_h3_te_stop.py -q -rxXs --tb=short --timeout=600
+
+      - name: Float32 int8 text encoder keeps its bf16 weights stored
+        working-directory: studio/backend
+        env:
+          UNSLOTH_TE_INT8_FP32_TEST_REQUIRE: '1'
+        run: python -m pytest tests/test_diffusion_te_int8_fp32.py -k test_a_float32_encoder_keeps_its_bf16 -q -rxXs --tb=short --timeout=600
+
+  seam-matrix-full:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies (CPU only)
+        run: |
+          python -m pip install --upgrade pip
+          pip install --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
+            'torch>=2.4,<2.15'
+          pip install -r studio/backend/requirements/studio.txt
+          pip install -r studio/backend/requirements/diffusers-pin.txt
+          if grep -Eq '^[[:space:]]*[^#[:space:]]' studio/backend/requirements/diffusers-main.txt; then
+            pip install -r studio/backend/requirements/diffusers-main.txt
+          fi
+          pip install pytest pytest-timeout
+
+      - name: VAE seam matrix (slow cells, shard ${{ matrix.shard }} of 6)
+        working-directory: studio/backend
+        env:
+          SEAM_SHARD: ${{ matrix.shard }}/6
+        run: python -m pytest tests/test_vae_seam_matrix.py -q -rxXs --tb=short --timeout=1800 -o addopts= -m slow

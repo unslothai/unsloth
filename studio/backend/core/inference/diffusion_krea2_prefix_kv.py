@@ -1,19 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Krea 2 block attention over the valid key prefix, with no mask.
-
-The text trim puts each row's pads first (``[pad | valid text | image]``; text rows all sit at the rotary origin), so
-blocks run ``attention(q, k[:, start:], v[:, start:])`` mask-free: same math, and flash / the INT8 route can take it.
-The start lives in a CPU tensor an opaque custom op reads (one compiled graph for every prompt). A non-zero start is
-never CUDA-graph recorded (the graph key hook raises = run eager). Unplanned calls (CFG-stacked batches, deepcopy
-replicas whose root hooks never run) read the plan off their own mask; grad calls run the stock processor.
-``UNSLOTH_DIFFUSION_KREA2_PREFIX_KV=0`` turns it off.
-
-With the text trim on the start is non-zero for nearly every prompt, so graphs would never record yet arming them
-still sizes the placement (every offloaded block streamed): the denoiser is marked graph-unsafe instead.
-``UNSLOTH_DIFFUSION_KREA2_PREFIX_GRAPHS=1`` arms them as before.
-"""
+"""The text trim puts each row's pads first, so maskless attention over k[:, start:] is the same math."""
 
 from __future__ import annotations
 
@@ -23,11 +11,15 @@ import weakref
 from typing import Any, Optional
 
 PREFIX_ENV = "UNSLOTH_DIFFUSION_KREA2_PREFIX_KV"
-# auto: only auto's cuDNN pick moves to native flash, on FLASH_FASTER_CAPABILITIES cards; explicit backends stay.
+# Backend auto: only its cuDNN pick moves to native flash, on FLASH_FASTER_CAPABILITIES cards.
 BACKEND_ENV = "UNSLOTH_DIFFUSION_KREA2_PREFIX_KV_BACKEND"
+SHARED_ROTQ_ENV = "UNSLOTH_DIFFUSION_KREA2_SHARED_ROTQ"
 CLASS_NAME = "Krea2Transformer2DModel"
 STARTS_ATTR = "_unsloth_krea2_kv_starts"
 _INSTALLED_ATTR = "_unsloth_krea2_prefix_kv"
+_SWIGLU_SHARED_ATTR = "_unsloth_krea2_shared_rotq"
+_SWIGLU_INT8_ATTR = "_unsloth_krea2_shared_int8"
+_SWIGLU_MARK = "__unsloth_krea2_shared_rotq__"
 _OP_NAME = "unsloth_studio::krea2_prefix_attention"
 MAX_ROWS = 64
 _OFF = ("0", "off", "false", "no")
@@ -43,11 +35,55 @@ GRAPH_UNSAFE_REASON = (
     "Krea 2 prefix K/V attention with the text trim: the key start is per prompt and non-zero for nearly every "
     "prompt, so a whole-step graph would decline every call"
 )
-_STATE: dict = {"op": None, "proc_cls": None}
+_STATE: dict = {"op": None, "proc_cls": None, "swiglu_stock": None}
 
 
 def enabled() -> bool:
     return (os.environ.get(PREFIX_ENV) or "").strip().lower() not in _OFF
+
+
+def _rocm_torch() -> bool:
+    try:
+        import torch
+
+        from .rocm_bf16 import is_rocm_torch
+        return bool(is_rocm_torch(torch))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def shared_rotq_enabled() -> bool:
+    if (os.environ.get(SHARED_ROTQ_ENV) or "").strip().lower() in _OFF:
+        return False
+    return _rocm_torch()
+
+
+def cuda_shared_rotq_enabled() -> bool:
+    """On NVIDIA, q / k / v / gate and the MLP's gate / up share one rotation, bit for bit."""
+    if (os.environ.get(SHARED_ROTQ_ENV) or "").strip().lower() in _OFF:
+        return False
+    return not _rocm_torch()
+
+
+def _has_rotated_linear(transformer: Any) -> bool:
+    from .diffusion_convrot import is_rotated_linear
+    return any(is_rotated_linear(m) or getattr(m, "rot_group", 0) for m in transformer.modules())
+
+
+def cuda_shared_swiglu_ok(cls: Any) -> bool:
+    if not cuda_shared_rotq_enabled():
+        return False
+    forward = cls.__dict__.get("forward")
+    if getattr(forward, _SWIGLU_MARK, False):
+        return True
+    from .diffusion_autoopt.patches import body_has
+
+    return body_has(forward, "self.down(F.silu(self.gate(hidden_states)) * self.up(hidden_states))")
+
+
+def _shared_rotq_candidate(module: Any, gemm: Any) -> bool:
+    """RDNA native W8A8 rotated Linears only, never a swapped CUDA ConvRot Linear."""
+    return bool(gemm.rdna_native_rotated(module))
 
 
 def prefix_graphs_wanted() -> bool:
@@ -83,7 +119,7 @@ def _dead() -> None:
 
 
 class _Slot:
-    """Per-transformer state. A deep copy (CFG replica) is never planned: its root hooks do not run."""
+    """A deep copy (CFG replica) is never planned: its root hooks do not run."""
 
     __slots__ = ("starts", "proc", "owner", "planned", "__weakref__")
 
@@ -124,7 +160,7 @@ def _slot_of(starts: Any) -> Optional[_Slot]:
 class PlanNotRecordable(RuntimeError):
     """Graph-key hook raise for a non-zero key start: the CUDA graph layers then run the call eager."""
 
-    # diffusion_cuda_graph.GRAPH_DECLINE_ATTR: the status and log name this decline, not a non-tensor argument.
+    # Read through diffusion_cuda_graph.GRAPH_DECLINE_ATTR.
     graph_decline = (
         "declined by Krea 2 prefix K/V attention (the per-prompt key start is read on the host, "
         "a CUDA graph would freeze it)"
@@ -140,7 +176,7 @@ def plan_key(transformer: Any) -> tuple:
 
 
 def _flash_runs(device: Any, dtype: Any) -> bool:
-    """Whether flash SDPA runs here (PyTorch Windows 2.10-2.14 ship without it); never probed under graph capture."""
+    """PyTorch Windows 2.10-2.14 ship without flash SDPA; never probed under graph capture."""
     import torch
 
     index = device.index if device.index is not None else torch.cuda.current_device()
@@ -212,7 +248,7 @@ def _dispatch() -> Any:
 
 
 def mask_plan(mask: Any, batch: int) -> Optional[list]:
-    """Each row's key start when its masked keys are exactly a leading run, else None. One host read per mask."""
+    """Each row's key start when its masked keys are exactly a leading run, else None."""
     import torch
 
     held = _MASK_MEMO.get(id(mask))
@@ -332,7 +368,11 @@ def processor_cls() -> Any:
         Krea2AttnProcessor,
         apply_rotary_emb,
     )
+    from . import diffusion_int8_gemm as _gemm
+    from . import diffusion_small_host as _small_host
+    from .diffusion_zimage_fused import _lora_base
 
+    _gemm.resolve_peft_forward()
     op = _op()
 
     class Krea2PrefixKVAttnProcessor(Krea2AttnProcessor):
@@ -354,10 +394,29 @@ def processor_cls() -> Any:
             ):
                 # the op has no autograd formula
                 return super().__call__(attn, hidden_states, attention_mask, image_rotary_emb)
-            query = attn.to_q(hidden_states).unflatten(-1, (attn.num_heads, attn.head_dim))
-            key = attn.to_k(hidden_states).unflatten(-1, (attn.num_kv_heads, attn.head_dim))
-            value = attn.to_v(hidden_states).unflatten(-1, (attn.num_kv_heads, attn.head_dim))
-            gate = attn.to_gate(hidden_states)
+            qkvg = None
+            if getattr(self, "_unsloth_shared_cuda", False) or (
+                getattr(self, "_unsloth_shared_rotq", False)
+                and _shared_rotq_candidate(_lora_base(attn.to_q), _gemm)
+            ):
+                qkvg = _gemm.shared_rotq_linears(
+                    hidden_states, (attn.to_q, attn.to_k, attn.to_v, attn.to_gate)
+                )
+            if qkvg is None:
+                qkvg = _small_host.shared_int8_linears(
+                    hidden_states, (attn.to_q, attn.to_k, attn.to_v, attn.to_gate)
+                )
+            if qkvg is not None:
+                query = qkvg[0].unflatten(-1, (attn.num_heads, attn.head_dim))
+                key = qkvg[1].unflatten(-1, (attn.num_kv_heads, attn.head_dim))
+                value = qkvg[2].unflatten(-1, (attn.num_kv_heads, attn.head_dim))
+                gate = qkvg[3]
+                del qkvg  # otherwise the projections stay alive through attention
+            else:
+                query = attn.to_q(hidden_states).unflatten(-1, (attn.num_heads, attn.head_dim))
+                key = attn.to_k(hidden_states).unflatten(-1, (attn.num_kv_heads, attn.head_dim))
+                value = attn.to_v(hidden_states).unflatten(-1, (attn.num_kv_heads, attn.head_dim))
+                gate = attn.to_gate(hidden_states)
             query = attn.norm_q(query)
             key = attn.norm_k(key)
             if image_rotary_emb is not None:
@@ -380,12 +439,97 @@ def _wants_grad(attn: Any, hidden_states: Any) -> bool:
     return bool(hidden_states.requires_grad) or any(p.requires_grad for p in attn.parameters())
 
 
+def _make_swiglu_forward(stock: Any) -> Any:
+    import functools
+    import torch
+    import torch.nn.functional as F
+
+    from . import diffusion_int8_gemm as _gemm
+    from . import diffusion_small_host as _small_host
+    from .diffusion_zimage_fused import _lora_base
+
+    _gemm.resolve_peft_forward()
+
+    def forward(self, hidden_states):
+        if self.__dict__.get(_SWIGLU_INT8_ATTR, False) and not torch.is_grad_enabled():
+            pair = _small_host.shared_int8_linears(hidden_states, (self.gate, self.up))
+            if pair is not None:
+                # in place: pair is fresh, and del frees it before down runs
+                hidden_states = F.silu(pair[0], inplace = True).mul_(pair[1])
+                del pair
+                return self.down(hidden_states)
+        if (
+            self.__dict__.get(_SWIGLU_SHARED_ATTR, False)
+            and not torch.is_grad_enabled()
+            and _shared_rotq_candidate(_lora_base(self.gate), _gemm)
+        ):
+            pair = _gemm.shared_rotq_linears(hidden_states, (self.gate, self.up))
+            if pair is not None:
+                return self.down(F.silu(pair[0]) * pair[1])
+        return stock(self, hidden_states)
+
+    functools.update_wrapper(
+        forward, stock, assigned = ("__name__", "__qualname__", "__doc__"), updated = ()
+    )
+    setattr(forward, _SWIGLU_MARK, True)
+    return forward
+
+
+def _patch_swiglu(logger: Any = None) -> bool:
+    try:
+        from diffusers.models.transformers import transformer_krea2
+        cls = transformer_krea2.Krea2SwiGLU
+    except Exception:  # noqa: BLE001
+        return False
+    current = cls.__dict__.get("forward")
+    if getattr(current, _SWIGLU_MARK, False):
+        return True
+    from .diffusion_autoopt.patches import body_has
+
+    if not body_has(current, "self.gate(hidden_states)", "self.up(hidden_states)", "self.down("):
+        if logger is not None:
+            logger.info("diffusion.krea2: stock Krea2SwiGLU kept (forward body differs)")
+        return False
+    _STATE["swiglu_stock"] = current
+    cls.forward = _make_swiglu_forward(current)
+    return True
+
+
+def share_small_host_int8(transformer: Any, logger: Any = None) -> int:
+    if type(transformer).__name__ != CLASS_NAME or not _patch_swiglu(logger):
+        return 0
+    blocks = [b.ff for b in transformer.transformer_blocks if getattr(b, "ff", None) is not None]
+    for ff in blocks:
+        ff.__dict__[_SWIGLU_INT8_ATTR] = True
+    return len(blocks)
+
+
+def uninstall_swiglu_shared(transformer: Any = None) -> None:
+    stock = _STATE.get("swiglu_stock")
+    if stock is not None:
+        try:
+            from diffusers.models.transformers import transformer_krea2
+
+            cls = transformer_krea2.Krea2SwiGLU
+            if getattr(cls.__dict__.get("forward"), _SWIGLU_MARK, False):
+                cls.forward = stock
+            _STATE["swiglu_stock"] = None
+        except Exception:  # noqa: BLE001
+            pass
+    if transformer is not None:
+        for blk in getattr(transformer, "transformer_blocks", []):
+            ff = getattr(blk, "ff", None)
+            if ff is not None:
+                ff.__dict__.pop(_SWIGLU_SHARED_ATTR, None)
+                ff.__dict__.pop(_SWIGLU_INT8_ATTR, None)
+
+
 def installed(transformer: Any) -> bool:
     return bool(getattr(transformer, "__dict__", {}).get(_INSTALLED_ATTR))
 
 
 def install(transformer: Any, logger: Any = None) -> int:
-    """Swap the main-block processors (before the attention backend / INT8 route); returns how many."""
+    """Call before the attention backend / INT8 route."""
     if type(transformer).__name__ != CLASS_NAME or not enabled():
         return 0
     if installed(transformer):
@@ -394,6 +538,9 @@ def install(transformer: Any, logger: Any = None) -> int:
         cls = processor_cls()
         starts = new_starts()
         slot = _Slot(starts, None, transformer, True)
+        shared_rotq = shared_rotq_enabled()
+        shared_cuda = cuda_shared_rotq_enabled() and _has_rotated_linear(transformer)
+        swiglu_ok = shared_rotq and _patch_swiglu(logger)
         n = 0
         for blk in getattr(transformer, "transformer_blocks", []):
             attn = getattr(blk, "attn", None)
@@ -405,12 +552,20 @@ def install(transformer: Any, logger: Any = None) -> int:
             new._parallel_config = getattr(proc, "_parallel_config", None)
             new._unsloth_starts = starts
             new._unsloth_slot = slot
+            new._unsloth_shared_rotq = shared_rotq
+            new._unsloth_shared_cuda = shared_cuda
             if not n:
                 slot.proc = weakref.ref(new)
             attn.processor = new
             # the INT8 route needs ``heads``
             if not hasattr(attn, "heads"):
                 attn.heads = attn.num_heads
+            ff = getattr(blk, "ff", None)
+            if ff is not None:
+                if swiglu_ok:
+                    ff.__dict__[_SWIGLU_SHARED_ATTR] = True
+                else:
+                    ff.__dict__.pop(_SWIGLU_SHARED_ATTR, None)
             n += 1
         if not n:
             return 0

@@ -40,8 +40,7 @@ require_basename() {
   fi
 }
 
-# Runs before the launcher-hygiene checks, which a bundle with no runtime also fails misleadingly.
-# Report every missing component, not just the first.
+# Report all missing components, not only one.
 missing_components=()
 required_components=()
 for component in \

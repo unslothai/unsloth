@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { enText } from "./helpers/en-text.ts";
 import { atDefaultUiScale } from "./helpers/kit.ts";
 
 function read(path: string): string {
@@ -53,14 +54,13 @@ test("the download glyph is gone from the picker entirely", () => {
 });
 
 test("the scoped badge column reserves the wider on-device marker", () => {
-  // Video fits a 26px pill, 4px gap and 14px marker; narrower would shift columns.
+  // 26px pill + 4px gap + 14px marker; narrower shifts columns.
   assert.ok(PICKERS.includes('badgeMid: "min-w-min min-[560px]:w-[44px]"'));
 });
 
 test("the unscoped badge column is sized per list, not to the union of both", () => {
   assert.ok(PICKERS.includes('badgeDevice: "min-w-min min-[560px]:w-[26px]"'));
   assert.ok(PICKERS.includes('badgeWide: "min-w-min min-[560px]:w-[44px]"'));
-  // The partial mark sits with the name so it does not widen one row's badge slot.
   const gguf = PICKERS.slice(PICKERS.indexOf("const DownloadedGgufDeviceRow"));
   const row = gguf.slice(0, gguf.indexOf("\n});"));
   assert.ok(row.includes('alignMeta="device"'));
@@ -82,7 +82,7 @@ test("the unscoped badge column is sized per list, not to the union of both", ()
 });
 
 test("a row's leading dot starts where its section label does", () => {
-  // Dot centred in a 14px target: 10 - (14 - 5) / 2 = 5.5px aligns it with labels.
+  // 10 - (14 - 5) / 2 = 5.5px centres the dot under section labels.
   assert.match(PICKERS, /py-1\.5 pl-\[5\.5px\] pr-2 text-left text-sm/);
   const label = PICKERS.slice(
     PICKERS.indexOf("flex items-center justify-between gap-1 px-2.5"),
@@ -96,7 +96,7 @@ test("a row's leading dot starts where its section label does", () => {
 });
 
 test("the parameter and size columns are sized to the ink they hold", () => {
-  // compactBytes writes no space, so the widest size ("128GB") is 29.5px.
+  // The widest size, "128GB" with no space, is 29.5px.
   assert.ok(PICKERS.includes('size: "min-w-min min-[560px]:w-[3.2em]"'));
   assert.match(
     PICKERS,
@@ -105,7 +105,7 @@ test("the parameter and size columns are sized to the ink they hold", () => {
 });
 
 test("the parameter column is fixed, so the quant column cannot drift row to row", () => {
-  // 4.4em holds the widest param label at text-ui-10 so rows stay aligned.
+  // 4.4em holds the widest param label at text-ui-10.
   assert.ok(PICKERS.includes('param: "min-w-min min-[560px]:w-[4.4em]"'));
   assert.ok(PICKERS.includes('paramWide: "min-w-min min-[560px]:w-[5.2em]"'));
 });
@@ -115,10 +115,8 @@ test("the parameter chip leads its column, so the modality gap is the cluster's 
     PICKERS,
     /alignMeta === "hub"\n\s*\? cn\("justify-end", META_COLUMN\.paramWide\)\n\s*: cn\("justify-start", META_COLUMN\.param\)/,
   );
-  // Local rows share the downloaded rows' button and shell: same inset, full-width hover.
   assert.match(PICKERS, /downloadedRowButtonClassName =\s*"bg-transparent pr-1/);
   assert.equal(PICKERS.split('className="pr-1"').length - 1, 0);
-  // Custom folder, LM Studio and models-directory rows share one row component and its menu.
   assert.equal(PICKERS.match(/renderLocalDeviceRow\(\s*m,/g)?.length ?? 0, 3);
   const local = PICKERS.slice(PICKERS.indexOf("const LocalModelDeviceRow = memo("));
   assert.match(
@@ -135,7 +133,6 @@ test("the quant chip is flush right in its slot, so the chips read as one column
 });
 
 test("the quant chip rides in the meta cluster, not on the end of the name", () => {
-  // One items-center rule in the meta cluster aligns chips structurally.
   const meta = PICKERS.slice(
     PICKERS.indexOf('"ml-auto flex shrink-0 items-center"'),
   );
@@ -220,7 +217,6 @@ test("chat and the Hub answer the fit question with one formula", () => {
     "recommended-fit has no 0.7 budget left",
   );
   assert.ok(!PICKERS.includes("* 0.7"), "pickers has no 0.7 budget left");
-  // Media GGUFs use the diffusion planner's lower budget; boundaries tested in model-catalog.check.ts.
   assert.ok(CATALOG.includes("export function classifyMediaGgufFit("));
   assert.match(
     PICKERS,
@@ -234,7 +230,7 @@ test("chat and the Hub answer the fit question with one formula", () => {
     "no task-wide media rule",
   );
   assert.ok(RECOMMENDED.includes("mediaLoad: opts.diffusionLoad"));
-  // Diffusion loads are torch, so rule and device source follow the runtime, not file format.
+  // Diffusion loads are torch: rule and device source follow runtime, not file format.
   assert.ok(
     RECOMMENDED.includes(
       "opts.diffusionLoad || !opts.isGguf ? opts.gpu : opts.inferenceGpu",
@@ -261,13 +257,12 @@ test("chat and the Hub answer the fit question with one formula", () => {
     "and none takes its probe state either",
   );
   assert.equal(
-    PICKERS.split("gpuGb={expanderGpuGb}").length - 1,
+    PICKERS.match(/gpuGb=\{mediaGpuGb\((entry\.id|entry\.repoId|c\.repo_id|id)\) \?\? expanderGpuGb\}/g)?.length,
     6,
     "four expanders and the two quant rows beside them",
   );
-  // The memoized On Device rows' two expanders take the same figure through one props object.
   assert.ok(PICKERS.includes("gpuGb: expanderGpuGb,"));
-  assert.equal(PICKERS.split("gpuGb={expander.gpuGb}").length - 1, 2);
+  assert.equal(PICKERS.split(" ?? expander.gpuGb}").length - 1, 2);
   assert.ok(
     HUB_CARD.includes(
       "const showFitInfo = !mediaRuntime && (Boolean(gpuGb) || Boolean(systemRamGb));",
@@ -284,10 +279,9 @@ test("chat and the Hub answer the fit question with one formula", () => {
     4,
     "every task-scoped expander",
   );
-  // And the memoized On Device rows' expanders, through their shared props object.
   assert.equal(PICKERS.split("diffusionLoad={expander.diffusionLoad}").length - 1, 2);
   assert.match(PICKERS, /useMemo<DeviceRowExpanderProps>\(\s*\(\) => \(\{\s*diffusionLoad,/);
-  // On a host pool drop the RAM tier, or the APU window is counted with the RAM it maps.
+  // A host pool drops the RAM tier, else APU memory counts twice.
   assert.ok(PICKERS.includes("function mediaRamBudgetGb("));
   assert.ok(
     PICKERS.includes("return hostPooled ? 0 : systemRamGb;"),
@@ -301,7 +295,6 @@ test("chat and the Hub answer the fit question with one formula", () => {
   assert.ok(PICKERS.includes("budgetFraction,"));
   assert.ok(HUB_PAGE.includes("useVramBudgetFraction()"));
   assert.ok(RECOMMENDED.includes("budgetFraction?: number;"));
-  // Both surfaces must count cards, or badges diverge above the default budget on multi-GPU.
   assert.ok(HUB_PAGE.includes("gpuCount: source.deviceCount"));
   assert.ok(HUB_PAGE.includes("gpuCount: inferenceGpu.deviceCount"));
   assert.equal(
@@ -309,14 +302,29 @@ test("chat and the Hub answer the fit question with one formula", () => {
     2,
     "both Hub fit gates",
   );
-  assert.ok(
-    HUB_PAGE.includes("mediaRow || !result.isGguf ? gpu : inferenceGpu,"),
+  const sourceExpression = HUB_PAGE.match(
+    /const source = loadScopedGpu\(([^;]+),\s*mediaRow,?\s*\);/,
+  )?.[1];
+  assert.ok(sourceExpression, "the Hub fit gate picks no device");
+  const hubSource = new Function(
+    "mediaRow",
+    "result",
+    "mediaGpu",
+    "gpu",
+    "inferenceGpu",
+    "withMediaLoadRam",
+    `return (${sourceExpression});`,
   );
+  const hubSourceOf = (mediaRow: boolean, isGguf: boolean) =>
+    hubSource(mediaRow, { isGguf }, "load card", "torch", "gguf", (g: string) => `${g}+freed`);
+  assert.equal(hubSourceOf(false, true), "gguf");
+  assert.equal(hubSourceOf(false, false), "torch");
+  assert.equal(hubSourceOf(true, true), "load card+freed");
+  assert.equal(hubSourceOf(true, false), "load card+freed");
   assert.ok(HUB_PAGE.includes("mediaLoad: mediaRow,"));
   assert.ok(
-    HUB_PAGE.includes("studioPageForTask(result.pipelineTag) !== undefined"),
+    /const page = studioPageForTask\(result\.pipelineTag\);\s*const mediaRow = page !== undefined;/.test(HUB_PAGE),
   );
-  // The count narrows with the capacity so both describe the same inventory.
   assert.ok(RECOMMENDED.includes("deviceCount: 1,"), "scoped to one device");
   assert.ok(PICKERS.includes("gpuCount: source.deviceCount"));
   assert.ok(
@@ -343,7 +351,7 @@ test("chat and the Hub answer the fit question with one formula", () => {
     7,
     "and that is every expander there is",
   );
-  // Pass raw devices to gpuSharedHostMemoryGb; pre-folding undercounted multi-socket hosts.
+  // Pre-folding the devices undercounted multi-socket hosts.
   assert.ok(
     GPU_INFO.includes("gpuSharedHostMemoryGb(runnable)"),
     "the RAM tier folds unified in, on the raw devices",
@@ -360,37 +368,36 @@ test("each fit verdict is an info mark that explains itself", () => {
   assert.ok(PICKERS_AND_VERDICTS.includes("icon={InformationCircleIcon}"));
   assert.ok(PICKERS_AND_VERDICTS.includes("marginal: MIGHT_FIT"));
   assert.ok(PICKERS_AND_VERDICTS.includes("partial: OFFLOADS"));
-  // llama-server never refuses on size (--fit offloads), so all over-budget GGUFs say offloads.
+  // llama-server --fit offloads rather than refusing on size.
   assert.ok(PICKERS_AND_VERDICTS.includes("oom: OFFLOADS"));
-  // A torch pipeline has no --fit, so that one keeps a refusal.
   assert.ok(PICKERS_AND_VERDICTS.includes("exceeds: WONT_FIT"));
-  assert.ok(
-    PICKERS_AND_VERDICTS.includes(
-      "hint: \"Estimated memory exceeds this device's usable capacity. Try a smaller model or free memory.\"",
-    ),
+  assert.ok(PICKERS_AND_VERDICTS.includes('hintKey: "composerModelPicker.fit.wontFitHint"'));
+  assert.equal(
+    enText("composerModelPicker.fit.wontFitHint"),
+    "Estimated memory exceeds this device's usable capacity. Try a smaller model or free memory.",
   );
   assert.ok(!PICKERS_AND_VERDICTS.includes("Larger than your VRAM and system RAM together"));
-  // `tight` comes from checkVramFit's torch estimate that still fits the card.
   assert.ok(PICKERS_AND_VERDICTS.includes("tight: DEVICE_TIGHT"));
-  assert.ok(
-    PICKERS_AND_VERDICTS.includes(
-      'hint: "Uses nearly all your VRAM, with little headroom for anything else."',
-    ),
+  assert.ok(PICKERS_AND_VERDICTS.includes('hintKey: "composerModelPicker.fit.tightFitHint"'));
+  assert.equal(
+    enText("composerModelPicker.fit.tightFitHint"),
+    "Uses nearly all your VRAM, with little headroom for anything else.",
   );
-  assert.ok(
-    PICKERS_AND_VERDICTS.includes(
-      'hint: "Model may not fit but still works with offloading. Expect slower inference."',
-    ),
+  assert.ok(PICKERS_AND_VERDICTS.includes('hintKey: "composerModelPicker.fit.offloadsHint"'));
+  assert.equal(
+    enText("composerModelPicker.fit.offloadsHint"),
+    "Model may not fit but still works with offloading. Expect slower inference.",
   );
   assert.ok(
     HUB_CARD.includes(
       '"Model may not fit but still works with offloading. Expect slower inference."',
     ),
   );
-  // Marginal always takes --fit even on an idle card, so it must not promise a resident load.
+  // Marginal always takes --fit, so it must not promise a resident load.
   const mightFitHint =
     "Larger than your VRAM Budget allows, so part of it offloads even on an idle GPU. It is still smaller than the card, so raising the budget can keep it resident.";
-  assert.ok(PICKERS_AND_VERDICTS.includes(mightFitHint));
+  assert.ok(PICKERS_AND_VERDICTS.includes('hintKey: "composerModelPicker.fit.overBudgetHint"'));
+  assert.equal(enText("composerModelPicker.fit.overBudgetHint"), mightFitHint);
   assert.ok(HUB_CARD.includes(mightFitHint));
   assert.ok(
     !PICKERS_AND_VERDICTS.includes("If other apps are using VRAM"),
@@ -410,13 +417,15 @@ test("each fit verdict is an info mark that explains itself", () => {
     "partial and oom both",
   );
 
-  assert.ok(PICKERS_AND_VERDICTS.includes('label: "Over budget"'));
-  assert.ok(PICKERS_AND_VERDICTS.includes('label: "Does not fit"'));
-  // Torch inference raises on any CPU/disk offload (raise_if_offloaded), so exceeds won't load.
-  assert.ok(
-    PICKERS_AND_VERDICTS.includes(
-      "hint: \"Estimated memory exceeds this device's usable capacity. Try a smaller model or free memory.\"",
-    ),
+  assert.ok(PICKERS_AND_VERDICTS.includes('labelKey: "composerModelPicker.fit.overBudget"'));
+  assert.ok(PICKERS_AND_VERDICTS.includes('labelKey: "composerModelPicker.fit.doesNotFit"'));
+  assert.equal(enText("composerModelPicker.fit.overBudget"), "Over budget");
+  assert.equal(enText("composerModelPicker.fit.doesNotFit"), "Does not fit");
+  // Torch inference raises on any CPU/disk offload.
+  assert.ok(PICKERS_AND_VERDICTS.includes('hintKey: "composerModelPicker.fit.wontFitHint"'));
+  assert.equal(
+    enText("composerModelPicker.fit.wontFitHint"),
+    "Estimated memory exceeds this device's usable capacity. Try a smaller model or free memory.",
   );
   assert.ok(PICKERS_AND_VERDICTS.includes("aria-label={verdict.label}"));
   assert.ok(
@@ -464,7 +473,6 @@ test("a diffusion model uses its load device's shared-pool verdict", () => {
 });
 
 test("the row tooltip reports the figure the verdict was reached with", () => {
-  // The media rule scores raw size, so it keeps the raw number.
   assert.ok(PICKERS.includes("requiredGgufMemoryGb(sizeBytes)"));
   assert.match(
     PICKERS,
@@ -503,13 +511,12 @@ test("every select-model surface shares that one badge", () => {
 });
 
 test("list header actions end where a hovered row's action does", () => {
-  // Row actions sit inside a pill inset by unrailedRowPadding (9px, 8px under titlebar).
   assert.match(
     CSS,
     /\.sidebar-row-action \{\n\t\t@apply absolute top-0 bottom-0 right-0[^;]*pr-0\.75 /,
   );
   const label = CSS.slice(CSS.indexOf(".sidebar-sticky-label {"));
-  // pl: unrailedRowPadding + a row's pl-3, so labels start where row content does.
+  // pl is unrailedRowPadding plus a row's pl-3.
   assert.match(label.slice(0, 500), /pl-\[18px\] pr-\[9px\] /);
 
   assert.ok(

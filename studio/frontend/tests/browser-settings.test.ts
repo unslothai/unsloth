@@ -1223,3 +1223,11 @@ test("file toolbars keep a Downloads button registered, and a hidden panel close
   // The popover is portaled out of the panel, so it would stay up over the next page.
   assert.match(read("downloads-button.tsx"), /if \(!visible && mode !== "closed"\) \{\s*setMode\("closed"\);/);
 });
+
+test("ad blocking is on by default, and turning it off is remembered", async () => {
+  assert.equal(useBrowserPrefsStore.getState().blockAds, true);
+  useBrowserPrefsStore.getState().setBlockAds(false);
+  const saved = JSON.parse(localStorage.getItem(useBrowserPrefsStore.persist.getOptions().name!) ?? "{}");
+  assert.equal(saved.state.blockAds, false);
+  useBrowserPrefsStore.getState().setBlockAds(true);
+});

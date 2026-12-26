@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Merged QAT-LoRA on MoE expert stacks under expert parallel (gloo CPU, 2 ranks, tiny gpt-oss): its whole-stack
-master buffer cannot be sharded, so get_peft_model's "auto" mode falls back to base-only QAT (and expert parallel
-shards the stacks, matching one process), while qat_lora_mode = "merged" refuses before changing any stack."""
 
 import multiprocessing
 import os
@@ -10,7 +7,9 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # gloo ranks stay on CPU
+    from real_accelerator import hide_accelerators
+
+    hide_accelerators()
     os.environ.setdefault("UNSLOTH_ALLOW_CPU", "1")
     os.environ.setdefault("UNSLOTH_IS_PRESENT", "1")
 
@@ -66,7 +65,6 @@ def _torchao_config():
 
 
 def _prepare(qes, model, mode):
-    """_prepare_model_for_qat's expert stack step: "auto" falls back to base-only where merged cannot apply."""
     ao = _torchao_config()
     merged = mode == "merged" or (
         mode == "auto" and qes.merged_expert_stacks_refusal(model, ao) is None
@@ -75,8 +73,7 @@ def _prepare(qes, model, mode):
 
 
 def _masters(model, prefix):
-    """Merged QAT-LoRA masters, a non-persistent buffer beside a GPU stack or a host copy in the module's
-    __dict__ (UNSLOTH_QAT_LORA_MASTER=auto keeps a CPU stack's master on the host)."""
+    """UNSLOTH_QAT_LORA_MASTER=auto keeps a CPU stack's master in __dict__, not in a buffer."""
     return [
         f"{name}.{key}" if name else key
         for name, module in model.named_modules()
@@ -93,10 +90,14 @@ def _case(rank, world, tmp, mode):
     epn = load_models_module("ep_native")
     qes = load_models_module("qat_expert_stacks")
     out = {"file": epn.__file__}
+    from _roomy_host import pin_roomy_host
+
+    # A busy runner below unsloth_zoo's system reserve would refuse the small host masters.
+    pin_roomy_host(types.SimpleNamespace(setattr = setattr))
     x = torch.tensor([[3, 17, 42, 99, 5, 7]])
     os.environ["UNSLOTH_EP_SIZE"] = "1"
     ref = _model()
-    _prepare(qes, ref, "auto")  # one process: merged QAT-LoRA
+    _prepare(qes, ref, "auto")
     prefix = load_models_module("_qat_lora_merged_experts")._MASTER
     out["ref_merged"] = bool(_masters(ref, prefix))
     os.environ["UNSLOTH_EP_SIZE"] = str(world)
@@ -119,7 +120,7 @@ def _case(rank, world, tmp, mode):
     )
     base = _model()
     os.environ["UNSLOTH_EP_SIZE"] = "1"
-    _prepare(qes, base, "base")  # one process, base-only QAT
+    _prepare(qes, base, "base")
     with torch.no_grad():
         model.train(), base.train()
         out["max_diff"] = float((model(x).logits - base(x).logits).abs().max())
@@ -190,11 +191,11 @@ def test_auto_mode_trains_base_only_qat_under_expert_parallel():
     results = _spawn("_case", mode = "auto")
     _ok(results)
     for r in results:
-        assert r["ref_merged"], results  # without expert parallel "auto" is merged QAT-LoRA
+        assert r["ref_merged"], results
         assert "apply" not in r and "prepare" not in r, results
         assert r["masters"] == [], results
-        assert r["local"][0] == 2, results  # 2 of the 4 experts per rank
-        assert r["max_diff"] < 1e-5, results  # matches one process with base-only QAT
+        assert r["local"][0] == 2, results
+        assert r["max_diff"] < 1e-5, results
 
 
 def test_merged_mode_refuses_before_changing_any_stack():

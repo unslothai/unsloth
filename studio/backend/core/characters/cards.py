@@ -41,9 +41,19 @@ MAX_SHORT_CHARS = 200
 MAX_GREETINGS = 64
 MAX_TAGS = 64
 MAX_TAG_CHARS = 100
-# Where a character's read-aloud voice lives; it names this install's saved voices, so cards never carry it.
+# Names this install's saved voices, so cards never carry it.
 VOICE_EXTENSION = "unsloth_voice"
-# Every stored avatar is decoded once on import; this bounds what a browser will later decode.
+# Part of the card's definition, so exports keep it.
+ASSISTANT_EXTENSION = "unsloth_assistant"
+MAX_ASSISTANT_STARTERS = 8
+MAX_STARTER_CHARS = 500
+MAX_EMOJI_CHARS = 16
+MAX_CONTEXT_MESSAGES = 200
+REASONING_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max")
+# Names this install's models and connections, so never exported either.
+MODEL_EXTENSION = "unsloth_model"
+LOCAL_EXTENSIONS = (VOICE_EXTENSION, MODEL_EXTENSION)
+# Bounds what a browser will later decode.
 MAX_AVATAR_PIXELS = MAX_IMAGE_PIXELS
 _AVATAR_FORMATS = {
     "PNG": "image/png",
@@ -101,7 +111,6 @@ def json_loads(text: str):
     except json.JSONDecodeError:
         raise
     except (ValueError, RecursionError) as exc:
-        # A 5000-digit integer or JSON nested thousands deep.
         raise CardError(
             "The card's JSON is nested too deeply or has a number too long to read."
         ) from exc
@@ -119,8 +128,6 @@ class ParsedCard:
 
 
 def checked_avatar(data: Optional[bytes]) -> Optional[tuple[bytes, str]]:
-    """The avatar as stored and its type: a PNG, JPEG, WebP or GIF that decodes within the pixel limit,
-    PNG text chunks removed. None for anything else, including a decompression bomb."""
     media_type = sniff_image_type(data) if data else None
     if media_type is None:
         return None
@@ -171,7 +178,7 @@ def _decode_card_text(raw: bytes) -> Optional[dict]:
 
 
 def read_png_card(data: bytes) -> tuple[Optional[dict], list[str]]:
-    """The card JSON in a PNG (ccv3 over chara) and which card chunks it held."""
+    """ccv3 takes precedence over chara."""
     if not data.startswith(PNG_SIGNATURE):
         raise CardError("Not a PNG file.")
     found: dict[str, dict] = {}
@@ -245,7 +252,6 @@ def read_charx(data: bytes) -> tuple[dict, Optional[bytes]]:
         ValueError,
         OSError,
     ) as exc:
-        # Encrypted entries, unknown compression, or a damaged directory (negative seek, non-UTF-8 name).
         raise CardError("This CHARX archive could not be read.") from exc
 
 
@@ -266,7 +272,10 @@ def _icon_uris(card: dict) -> list[str]:
 
 
 def _read_member(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> bytes:
-    # Streamed to the declared size: ZipFile.read inflates the whole member before it checks that size.
+    # LZMA/BZIP2 decoders allocate what the member asks for, before any limit applies.
+    if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+        raise CardError("The CHARX archive must use stored or deflated entries.")
+    # Streamed to the declared size: ZipFile.read inflates the whole member before checking it.
     with archive.open(info) as member:
         return member.read(info.file_size)
 
@@ -351,8 +360,67 @@ def _string_list(
     return out
 
 
+def assistant_config(extensions: Any) -> Optional[dict]:
+    value = extensions.get(ASSISTANT_EXTENSION) if isinstance(extensions, dict) else None
+    if not isinstance(value, dict):
+        return None
+    emoji = _text(value.get("emoji"), None).strip() if isinstance(value.get("emoji"), str) else ""
+    starters = value.get("starters")
+    out: dict[str, Any] = {
+        "emoji": emoji[:MAX_EMOJI_CHARS],
+        "starters": _string_list(starters, MAX_ASSISTANT_STARTERS, MAX_STARTER_CHARS)
+        if isinstance(starters, list)
+        else [],
+    }
+    for key, low, high in (
+        ("temperature", 0, 2),
+        ("topP", 0, 1),
+        ("minP", 0, 1),
+        ("repetitionPenalty", 1, 2),
+        ("presencePenalty", 0, 2),
+    ):
+        number = value.get(key)
+        if (
+            isinstance(number, (int, float))
+            and not isinstance(number, bool)
+            # Bounds first: math.isfinite overflows on a huge JSON integer.
+            and low <= number <= high
+            and math.isfinite(number)
+        ):
+            out[key] = float(number)
+    top_k = value.get("topK")
+    if isinstance(top_k, int) and not isinstance(top_k, bool) and -1 <= top_k <= 100:
+        out["topK"] = top_k
+    count = value.get("contextMessages")
+    if (
+        isinstance(count, int)
+        and not isinstance(count, bool)
+        and 1 <= count <= MAX_CONTEXT_MESSAGES
+    ):
+        out["contextMessages"] = count
+    for key in ("webSearch", "webFetch", "deepResearch", "codeTools", "mcpTools", "thinking"):
+        if isinstance(value.get(key), bool):
+            out[key] = value[key]
+    servers = value.get("mcpServers")
+    if isinstance(servers, list):
+        out["mcpServers"] = [s.strip()[:256] for s in servers if isinstance(s, str) and s.strip()][
+            :64
+        ]
+    if value.get("thinkingEffort") in REASONING_EFFORTS:
+        out["thinkingEffort"] = value["thinkingEffort"]
+    for key, limit in (
+        ("knowledgeBaseId", 256),
+        ("replyLanguage", MAX_SHORT_CHARS),
+        ("preferredModel", 1000),
+    ):
+        text = value.get(key)
+        if isinstance(text, str) and text.strip():
+            out[key] = text.strip()[:limit]
+    return out
+
+
 def card_data(card: dict) -> tuple[dict, str]:
-    """The card's data object and its spec; a V1 card is its own data."""
+    """A V1 card is its own data."""
     spec = str(card.get("spec") or "")
     data = card.get("data")
     if spec in ("chara_card_v2", "chara_card_v3") and isinstance(data, dict):
@@ -380,7 +448,6 @@ def normalize_card(
     fallback_name: str = "",
     warnings: Optional[list[str]] = None,
 ) -> dict[str, Any]:
-    """The editable fields; anything cut to fit a limit is noted in *warnings*."""
     if not isinstance(card, dict):
         raise CardError("Not a character card.")
     data, _spec = card_data(card)
@@ -416,7 +483,7 @@ def normalize_card(
             "This file is not a character card: it has a name but no description, personality, scenario or greeting."
         )
     extensions = data.get("extensions") if isinstance(data.get("extensions"), dict) else {}
-    extensions = {k: v for k, v in extensions.items() if k != VOICE_EXTENSION}
+    extensions = {k: v for k, v in extensions.items() if k not in LOCAL_EXTENSIONS}
     talkativeness = extensions.get("talkativeness", card.get("talkativeness", 0.5))
     try:
         talkativeness = float(talkativeness)
@@ -500,7 +567,6 @@ def _as_list(value: Any) -> list:
 
 
 def normalize_book(book: dict) -> dict:
-    """Keeps the book as the spec shapes it, with entries made consistent for the prompt builder."""
     entries_in = book.get("entries")
     if isinstance(entries_in, dict):  # SillyTavern world files key entries by uid.
         entries_in = list(entries_in.values())
@@ -513,8 +579,7 @@ def normalize_book(book: dict) -> dict:
         position = raw_position
         if position not in ("before_char", "after_char"):
             position = "after_char" if position in (1, "1") else "before_char"
-        # SillyTavern's placement: 0 before, 1 after the character, 4 at a depth. Cards keep it in
-        # extensions, world files at the top level.
+        # SillyTavern position: 0 before, 1 after character, 4 at depth. Cards keep it in extensions, world files top-level.
         ext_position = ext.get("position", raw_position if type(raw_position) is int else None)
         if ext_position == 4 or raw_position == "at_depth":
             position = "at_depth"
@@ -556,7 +621,7 @@ def normalize_book(book: dict) -> dict:
     return {
         **book,
         "name": _text(book.get("name"))[:200],
-        # 0 = not set by the book: the prompt builder then uses the Settings > Characters default.
+        # 0 = unset by the book; the prompt builder then uses the Settings > Characters default.
         "scan_depth": max(0, _int(book.get("scan_depth"), 0)),
         "token_budget": max(0, _int(book.get("token_budget"), 0)),
         "recursive_scanning": bool(book.get("recursive_scanning")),
@@ -592,7 +657,6 @@ def parse_card_file(data: bytes, filename: str = "") -> ParsedCard:
         source_format = "charx"
         warnings = []
         if avatar is None and checked_avatar(data):
-            # No icon asset: the cover image in front of the archive is the avatar.
             avatar = to_png(data)
         if avatar is None and _icon_uris(card):
             warnings.append("The picture could not be read, so the character has none.")
@@ -643,7 +707,10 @@ def _overlay(character: dict, data: dict) -> dict:
     data["tags"] = list(character.get("tags") or [])
     extensions = dict(data["extensions"]) if isinstance(data.get("extensions"), dict) else {}
     extensions.update(character.get("extensions") or {})
-    extensions.pop(VOICE_EXTENSION, None)
+    for key in LOCAL_EXTENSIONS:
+        extensions.pop(key, None)
+    if ASSISTANT_EXTENSION not in (character.get("extensions") or {}):
+        extensions.pop(ASSISTANT_EXTENSION, None)
     extensions["talkativeness"] = character.get("talkativeness", 0.5)
     extensions["fav"] = bool(character.get("favorite"))
     if character.get("depthPrompt"):
@@ -663,7 +730,7 @@ _EXT_POSITION = {"before_char": 0, "after_char": 1, "at_depth": 4}
 
 
 def export_book(book: dict) -> dict:
-    """The book with each entry's edits also in SillyTavern's extensions, which importers read first."""
+    """Edits also go into SillyTavern's extensions, which importers read first."""
     entries = []
     for entry in book.get("entries") or []:
         if not isinstance(entry, dict):
@@ -744,5 +811,4 @@ def export_png(character: dict, avatar: Optional[bytes]) -> bytes:
     try:
         return embed_card_in_png(to_png(avatar, character.get("name") or ""), chunks)
     except CardError:
-        # A damaged avatar (a truncated PNG) still exports, on a plain placeholder.
         return embed_card_in_png(to_png(None, character.get("name") or ""), chunks)

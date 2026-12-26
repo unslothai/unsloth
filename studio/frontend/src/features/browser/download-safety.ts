@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Files that run code always ask before downloading, whatever a site's answer or the setting.
-
 import policy from "./dangerous-file-types.json" with { type: "json" };
 
 const DANGEROUS = new Set<string>(policy.extensions);
@@ -11,11 +9,10 @@ const DANGEROUS = new Set<string>(policy.extensions);
 const MAX_NAME_BYTES = 240;
 const utf8 = new TextEncoder();
 const byteLength = (text: string) => utf8.encode(text).length;
-// Saved with a leading "_" (native_file_dialogs.rs WINDOWS_DEVICE_NAMES).
+// Windows device names are saved with a leading "_" (native_file_dialogs.rs).
 const DEVICE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 
-/** The name the desktop app saves it under (native_file_dialogs.rs `safe_download_name`): past 240 bytes it
- *  keeps an extension of at most 32 bytes, else cuts the end, so a long tail can leave `.exe` last. */
+/** Mirrors native_file_dialogs.rs `safe_download_name`. */
 function savedAs(name: string): string {
   const shift = DEVICE.test(name.split(".")[0].trimEnd()) ? 1 : 0;
   if (byteLength(name) + shift <= MAX_NAME_BYTES) return name;
@@ -36,7 +33,7 @@ function runsCode(name: string): boolean {
   const base = name.replace(/[. ]+$/, "");
   const dot = base.lastIndexOf(".");
   if (dot < 0) return false;
-  // A bare `.exe` still runs as one. Windows compares names upper-cased, so `.m\u017fi` (long s) is `.MSI`.
+  // A bare `.exe` runs, and `.m\u017fi` upper-cases to `.MSI`.
   const extension = base.slice(dot + 1);
   return DANGEROUS.has(extension.toLowerCase()) || DANGEROUS.has(extension.toUpperCase().toLowerCase());
 }
@@ -76,7 +73,9 @@ const COMMON_TYPES: Record<string, string> = {
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
   "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
   "image/png": "png",
+  "image/apng": "apng",
   "image/jpeg": "jpg",
+  "image/jpg": "jpg",
   "image/gif": "gif",
   "image/webp": "webp",
   "image/avif": "avif",
@@ -129,17 +128,12 @@ export function withTypeExtension(name: string, contentType: string, includeComm
   return extension && !/\.[^./\\]+$/.test(stem) ? `${stem || "download"}.${extension}` : name;
 }
 
-/** As the desktop app cleans a name before the cut: controls, bidi controls and reserved characters become
- *  one-byte "_", trailing dots and spaces go. */
 function cleaned(name: string): string {
   return name
     .replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069/\\:*?"<>|]/g, "_")
     .replace(/[. ]+$/, "");
 }
 
-/** Whether `name` runs code when opened, judged as the OS will (Windows drops trailing dots and spaces),
- *  both as given and as the desktop app shortens it. Its last path part and the whole name (separators as
- *  "_") are both judged: which one the app saves depends on where the name came from. */
 export function isDangerousDownload(name: string): boolean {
   const base = name.slice(Math.max(name.lastIndexOf("/"), name.lastIndexOf("\\")) + 1);
   return runsCode(base) || [base, name].some((candidate) => runsCode(savedAs(cleaned(candidate))));

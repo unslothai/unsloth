@@ -73,3 +73,16 @@ def test_other_engines_ignore_timestamps(client, transcriptions, engine):
     assert response.status_code == 200, response.text
     assert "timestamps" not in transcriptions[0]
     assert "segments" not in response.json()
+
+
+@pytest.mark.parametrize("engine", ["mtmd", "gguf"])
+def test_the_vocabulary_header_reaches_only_qwen(client, transcriptions, engine):
+    response = client.post(
+        "/raw",
+        params = {"engine": engine, "model": "small"},
+        headers = {ri.STT_VOCABULARY_HEADER: "Unsloth%2C%20%E6%97%A5%E6%9C%AC"},
+        content = b"a",
+    )
+    assert response.status_code == 200, response.text
+    expected = "Vocabulary: Unsloth, 日本." if engine == "mtmd" else None
+    assert transcriptions[0].get("prompt") == expected

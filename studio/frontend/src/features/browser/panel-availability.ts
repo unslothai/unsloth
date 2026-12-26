@@ -3,7 +3,6 @@
 
 import { useSyncExternalStore } from "react";
 
-// Whether a chat is on screen to show the browser panel beside it; the chat sets it.
 let panelAvailable = false;
 const listeners = new Set<() => void>();
 
@@ -17,14 +16,23 @@ export function browserPanelAvailable(): boolean {
   return panelAvailable;
 }
 
-// The chat whose browser is on screen, as the browser store names it; the store sets it.
+let viewsAvailable = false;
+
+export function setPanelViewsAvailable(available: boolean): void {
+  viewsAvailable = available;
+}
+
+export function panelViewsAvailable(): boolean {
+  return viewsAvailable || panelAvailable;
+}
+
 let shownChat = "new";
 
 export function setShownBrowserChat(chat: string): void {
   shownChat = chat;
 }
 
-/** A new chat's run reads this when it starts, so its actions stay in that chat after a switch. */
+/** A new chat's run reads this at start to pin its chat. */
 export function shownBrowserChat(): string {
   return shownChat;
 }

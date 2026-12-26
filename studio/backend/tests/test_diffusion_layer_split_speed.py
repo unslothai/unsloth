@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Speed paths on a layer split denoiser, CPU only: per-card block graphs, the step cache across cards, and the int8
-GEMM swap per card. The split is placed with the weights left on the CPU (``_move_weights`` stubbed); where a card
-must be read off a weight, the test names it."""
+"""Split weights stay on CPU (_move_weights stubbed); tests name the card where needed."""
 
 from __future__ import annotations
 
@@ -771,3 +769,27 @@ def test_zimage_real_rope_probes_every_card_of_a_split(monkeypatch):
     assert out["zimage_rope_cards"] == (0, 1)
     monkeypatch.setattr(zf, "_FUSION", {})
     assert zf.probe_split_cards((0, 1)) == ()  # no install probed a card: the patch is not in use
+
+
+def test_a_segment_only_split_still_counts_as_holding_graphs_for_the_oom_retry(monkeypatch):
+    from core.inference import diffusion as diff
+
+    monkeypatch.setattr(cg, "_RETIRED_POOLS", [0, 0])
+    block = nn.Identity()
+    shared = bg._Shared(0, None)
+    handle = bg.BlockGraphSet(block, shared)
+    graphs = [bg.BlockGraph(block, block.forward, shared) for _ in range(2)]
+    handle.graphs.extend(graphs)
+    seg = bg.SegmentGraph(graphs, shared)
+    handle.segments.append(seg)
+    entry = bg._SegEntry()
+    entry.graph, entry.outputs, entry.slots, entry.pool = object(), None, (), None
+    seg.cache[("layout",)] = entry
+    assert not handle.cache
+    held = cg.holds_any_graph((handle,))
+    assert held, "a live segment graph is a held graph"
+    cg.reset_all((handle,))
+    assert not seg.cache and not cg.holds_any_graph((handle,))
+    assert diff._retry_single_after_graph_oom(
+        True, 1, graphs_held = held, retried = False, split_blocked = False
+    )

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// WebView2 persists a deny with no settings UI, so Allow resets it first (best effort).
-
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { register } from "node:module";
@@ -75,7 +73,7 @@ test("a browser tab calls no command", async () => {
 test("a runtime without the permission API does not break the request", async () => {
   const { module, control } = await load({ tauri: true, mode: "rejects" });
 
-  // Must not reject: the caller goes on to getUserMedia, which may still prompt.
+  // Must not reject: the caller goes on to getUserMedia, which may prompt.
   await module.resetMicrophonePermission();
 
   assert.equal(control.calls.length, 1);

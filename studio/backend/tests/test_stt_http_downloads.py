@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -309,8 +310,10 @@ def test_mtmd_progress_counts_only_its_two_exact_files(tmp_path):
         stt_sidecar._SelectedHubFile(spec.mmproj_file, 20, "mmproj"),
     )
     state._total_bytes = 100
+    state._repo = spec.repo
+    state._thread = threading.current_thread()
 
-    assert state._downloaded_bytes() == 95
+    assert state.status()["bytes_done"] == 95
 
 
 def test_mtmd_run_holds_one_owner_and_one_cache_through_final_lookup(monkeypatch, tmp_path):
@@ -433,6 +436,7 @@ def test_ggml_metadata_revision_pins_progress_worker_and_cached_lookup(monkeypat
 
     state = stt_ggml_sidecar._GgmlDownloadState()
     state._model_id = model_id
+    state._thread = threading.current_thread()
     state._hub_cache = tmp_path
     monkeypatch.setattr(
         stt_ggml_sidecar,
@@ -461,7 +465,7 @@ def test_ggml_metadata_revision_pins_progress_worker_and_cached_lookup(monkeypat
     ):
         observed["args"] = args
         observed["hub_cache"] = hub_cache
-        observed["progress"] = state._downloaded_bytes()
+        observed["progress"] = state.status()["bytes_done"]
         observed["mutable_main"] = revision_b
         return Process()
 

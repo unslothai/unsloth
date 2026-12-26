@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""What an MLX load would occupy, priced before anything is loaded."""
-
 from __future__ import annotations
 
 import contextlib
@@ -19,6 +17,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from loggers import get_logger
+from utils.checkpoint_config import read_checkpoint_config
 
 logger = get_logger(__name__)
 
@@ -53,9 +52,9 @@ _COMPUTE_BASE_BYTES = int(0.64 * 1024**3)
 
 _RECURRENT_DTYPE_SIZE = 4
 
-# Score copies an unfused call holds; Metal measured 1.01-1.13 (mlx 0.32.4), NAX d512 tails 1.32 (in the fixed charge).
+# Score copies an unfused call holds, measured on Metal.
 _SCORE_LIVE = 1.13
-# A TurboQuant prefill holds the whole cache dequantized to float32 and cast to the query dtype; measured.
+# A TurboQuant prefill holds the cache dequantized to float32 plus a cast to the query dtype.
 _TURBOQUANT_DEQUANT_BYTES = 10
 
 _WIDTH_NAMES = {"float64": "f64", "float32": "f32", "bfloat16": "bf16", "float16": "f16"}
@@ -67,8 +66,6 @@ _MAX_SAFETENSORS_HEADER = 100_000_000
 
 @dataclass(frozen = True)
 class MlxTurboQuant:
-    """A TurboQuant cache of ``bits`` per element, passed where an ``mx.quantize`` width goes."""
-
     bits: float
 
 
@@ -86,23 +83,19 @@ class MlxMemoryBreakdown:
     kv_on_gpu: bool = True
     n_parallel: int = 1
     gpu_layers: Optional[int] = None
-    # The fractions of the PLE tables / routed experts the load reads from disk; None for none.
+    # Fractions of the PLE tables / routed experts read from disk; None for none.
     ple_offload: Optional[float] = None
     expert_offload: Optional[float] = None
     offloadable: tuple = ()
 
 
 def _snapshot_config(model_dir: str) -> Optional[dict]:
-    path = os.path.join(model_dir, "config.json")
     try:
-        with open(path, "r", encoding = "utf-8") as handle:
-            config = json.load(handle)
+        config = read_checkpoint_config(model_dir)
     except Exception as exc:
-        logger.debug("MLX estimate could not read %s: %s", path, exc)
+        logger.debug("MLX estimate could not read the config of %s: %s", model_dir, exc)
         return None
-    if not isinstance(config, dict):
-        return None
-    return _as_the_loader_reads_it(config)
+    return None if config is None else _as_the_loader_reads_it(config)
 
 
 def _as_the_loader_reads_it(config: dict) -> dict:
@@ -156,7 +149,6 @@ def mlx_shard_files(
     *,
     vision: Optional[bool] = None,
 ) -> list:
-    """The shards the package that would load this model actually reads."""
     names = [
         (os.path.basename(path), path)
         for path in glob.glob(os.path.join(model_dir, "*.safetensors"))
@@ -215,7 +207,6 @@ def _checkpoint_tensors(model_dir: str, config: Optional[dict], dtype):
 
 
 def _resident_bytes(model_dir: str, config: dict, quantize: bool) -> int:
-    """Parameter bytes the load leaves resident, at the width it holds them."""
     import contextlib
     import inspect
     import io
@@ -226,7 +217,7 @@ def _resident_bytes(model_dir: str, config: dict, quantize: bool) -> int:
         _resolve_mlx_quantization_spec,
     )
 
-    # Chat loads quantize embeddings with the rest; an older unsloth_zoo keeps them full width.
+    # An older unsloth_zoo keeps embeddings full width.
     embeddings = (
         {"quantize_embeddings": True}
         if "quantize_embeddings" in inspect.signature(_resolve_mlx_quantization_spec).parameters
@@ -293,7 +284,6 @@ def mlx_weight_bytes(
     config: Optional[dict] = None,
     load_in_4bit: bool = False,
 ) -> int:
-    """Weight bytes an MLX load would leave resident."""
     shards = _shard_bytes(model_dir, config)
     if not config:
         return shards
@@ -316,7 +306,7 @@ def _mapped(
 
 
 def _maps_engram(config: dict) -> bool:
-    # mlx-vlm offloads Engram for every deepseek_v41 load, whatever the config says of its layers.
+    # mlx-vlm offloads Engram for every deepseek_v41 load, whatever the config says.
     return "deepseek_v41" in (
         config.get("model_type"),
         (config.get("text_config") or {}).get("model_type"),
@@ -350,8 +340,7 @@ def _safetensors_header(shard: str) -> dict:
 
 def mlx_saved_16bit_dtype(model_dir: str, *, vision: bool) -> Optional[str]:
     try:
-        with open(os.path.join(model_dir, "config.json"), encoding = "utf-8") as handle:
-            config = json.load(handle)
+        config = read_checkpoint_config(model_dir)
         text_config = config.get("text_config") or {}
         if any(
             section.get(key)
@@ -383,7 +372,7 @@ def _runtime_dtype():
 
 
 def _generation_settings(config: dict) -> tuple:
-    """``(prefill chunk, kv group size)`` a load of this model runs at."""
+    """Returns (prefill chunk, kv group size)."""
     try:
         from core.inference.mlx_inference import MLX_KV_GROUP_SIZE, mlx_prefill_chunk
     except Exception as exc:
@@ -398,7 +387,7 @@ def _generation_settings(config: dict) -> tuple:
     )
 
 
-# The route a sizing prices when the load overrides the config's own: a speculative text load goes through mlx-vlm.
+# Overrides the config's route: a speculative text load goes through mlx-vlm.
 _ROUTE_VISION: contextvars.ContextVar = contextvars.ContextVar("mlx_route_vision", default = None)
 
 
@@ -427,13 +416,13 @@ def _on_route(vision: Optional[bool]):
         _ROUTE_VISION.reset(token)
 
 
-# Set where the load passes unsloth_zoo's drop_vision_weights, which never reads the vision modules.
+# Set where the load passes unsloth_zoo's drop_vision_weights.
 _DROPS_VISION: contextvars.ContextVar = contextvars.ContextVar("mlx_drops_vision", default = False)
 
 
 @contextlib.contextmanager
 def mlx_dropping_vision(config, disable_vision: bool):
-    """Price loads inside as Vision off leaves them: vision weights unread, unless it takes audio."""
+    """Price loads inside with vision weights unread when Vision is off; audio-input models still keep them."""
     from utils.audio_tokens import is_audio_input_type
 
     drops = (
@@ -449,7 +438,7 @@ def mlx_dropping_vision(config, disable_vision: bool):
         _DROPS_VISION.reset(token)
 
 
-# The prompt cache, in MiB, the load was asked for; None leaves the default share of memory.
+# Requested prompt cache in MiB; None leaves the default share of memory.
 _PROMPT_CACHE_MIB: contextvars.ContextVar = contextvars.ContextVar(
     "mlx_prompt_cache_mib", default = None
 )
@@ -476,17 +465,17 @@ def _unread_vision(model) -> set:
 
 
 def _unread_vision_bytes(model_dir: str, config: dict) -> int:
-    """Stored bytes of a pre-quantized checkpoint's tensors a vision-dropping load never reads."""
     if not (_DROPS_VISION.get() and _builds_on_mlx_vlm(config)):
         return 0
     try:
         model = _whole_model(config, _runtime_dtype())
+        tensors = _checkpoint_tensors(model_dir, config, None)
+        # Before detaching: a sanitize that drops vision tensors when the model has no tower would hide them.
+        if hasattr(model, "sanitize"):
+            tensors = model.sanitize(tensors)
         unread = _unread_vision(model)
         if not unread:
             return 0
-        tensors = _checkpoint_tensors(model_dir, config, None)
-        if hasattr(model, "sanitize"):
-            tensors = model.sanitize(tensors)
     except Exception as exc:
         logger.debug("MLX estimate keeps the vision weights of %s: %s", model_dir, exc)
         return 0
@@ -494,8 +483,7 @@ def _unread_vision_bytes(model_dir: str, config: dict) -> int:
 
 
 def _builds_on_mlx_vlm(config: dict) -> bool:
-    """Whether mlx-vlm builds the weights: on a vision route, or for a text model unsloth_zoo builds
-    there because mlx-lm cannot; that one is still served as text."""
+    """True on a vision route, or for a text model mlx-lm cannot build, which is still served as text."""
     from core.inference.mlx_model_support import install_mlx_model_aliases
 
     install_mlx_model_aliases()
@@ -523,7 +511,6 @@ def _builds_on_mlx_vlm(config: dict) -> bool:
 
 
 def _routes_to_diffusion(config: dict) -> bool:
-    """Whether mlx-vlm would divert this load to a diffusion generator."""
     try:
         from mlx_vlm.generate.diffusion import is_diffusion_model
         from mlx_vlm.utils import get_model_and_args
@@ -540,11 +527,21 @@ def _routes_to_diffusion(config: dict) -> bool:
 
 
 def _declines_to_chunk(model_class, model) -> bool:
-    """Whether this model's runtime feeds the whole prompt to a single step."""
-    return bool(
-        getattr(model_class, "no_chunked_prefill", False)
-        or getattr(model, "no_chunked_prefill", False)
-    )
+    if getattr(model_class, "no_chunked_prefill", False) or getattr(
+        model, "no_chunked_prefill", False
+    ):
+        return True
+    if _DROPS_VISION.get():
+        return False
+    # mlx-vlm >= 0.8.5 Gemma 3 prefills image prompts whole.
+    for host in (model, getattr(model, "language_model", None)):
+        policy = getattr(host, "chunked_prefill_policy", None)
+        try:
+            if callable(policy) and policy(prefill_kwargs = {"has_image_tokens": True}) is False:
+                return True
+        except Exception:
+            continue
+    return False
 
 
 def _tower_needs_parent(arch) -> bool:
@@ -569,7 +566,7 @@ def _tower_needs_parent(arch) -> bool:
 
 
 def _loader_config(arch, config: dict):
-    """Config resolved as the loader does (``from_dict`` leaves nested sub-configs as dicts)."""
+    """from_dict leaves nested sub-configs as dicts, so resolve them as the loader does."""
     from mlx_vlm.utils import update_module_configs
 
     config = dict(config)
@@ -611,10 +608,7 @@ def _weightless_class(base: type) -> type:
 
 
 def _weightless(model):
-    """``model`` with each floating matrix a zero-stride broadcast of one row (one matrix per stack), so a forward
-    that evaluates anyway (a Metal kernel's first-use ``.item()``) holds activations, not a random checkpoint copy
-    (Qwen4-35B: ~107 GB). Shapes, dtypes, ``nbytes`` and integer buffers are kept. Embeddings change class so exact-type
-    fast paths (the fused n-gram gather reads shards through ``memoryview``) fall back to MLX's strided gather."""
+    """Broadcast stand-in weights, so a forward that evaluates anyway does not materialize a full checkpoint."""
     import mlx.core as mx
     import mlx.nn as nn
     from mlx.utils import tree_flatten, tree_unflatten
@@ -625,7 +619,6 @@ def _weightless(model):
     shared = {}
 
     def stand_in(shape, dtype):
-        # A matrix of a stack (experts), whose gathered matmuls bind it without a contiguous copy; else a row.
         # Not constant, so a first-use check comparing two kernels on it is not trivially equal.
         block = tuple(shape[-2:] if len(shape) > 2 else shape[-1:])
         if (block, dtype) not in shared:
@@ -648,7 +641,6 @@ def _weightless(model):
 
 
 def _probe_models(config: dict, dtype):
-    """Language towers to try, in order, with the cache builder and class owning each."""
     if not config.get("model_type"):
         raise ValueError("config.json declares no model_type")
     if config.get("model_file"):
@@ -707,7 +699,7 @@ def _turboquant_like_runtime(cache, bits: float):
     from mlx_vlm.generate.common import maybe_quantize_kv_cache
     from mlx_vlm.turboquant import TurboQuantKVCache
 
-    # mlx-vlm converts in place, CacheLists included, and the probe still reads the full-width cache.
+    # mlx-vlm converts in place, and the probe still reads the full-width cache.
     converted = [copy.copy(entry) for entry in cache]
     maybe_quantize_kv_cache(converted, 0, _KV_GROUP_SIZE, bits, kv_quant_scheme = "turboquant")
     return [
@@ -717,7 +709,6 @@ def _turboquant_like_runtime(cache, bits: float):
 
 
 def _quantize_like_runtime(cache, kv_bits):
-    """The converted cache a load ends up with, or None if nothing in it converts."""
     if not kv_bits:
         return None
     if isinstance(kv_bits, MlxTurboQuant):
@@ -743,7 +734,7 @@ def _sub_caches(entry):
 
 
 def _block(entry) -> int:
-    """Allocation granularity of the storage behind ``entry``, in tokens."""
+    """Allocation granularity of the storage behind entry, in tokens."""
     step = getattr(entry, "step", None)
     return step if isinstance(step, int) and step > 0 else 1
 
@@ -779,7 +770,6 @@ def _width_name(dtype) -> str:
 def _cache_width_name(
     plan, kv_bits, converted: bool, full_width: str, n_ctx: int, prefill_chunk: int
 ) -> str:
-    """How to caption the cache, from the width each growing entry ends up at."""
     charged: dict = {}
     for slot in plan:
         if slot["slope"] <= 0:
@@ -801,7 +791,6 @@ def _cache_width_name(
 
 
 def _conv_width(entry) -> int:
-    """Total channel width of a linear-attention layer's convolution states."""
     import mlx.core as mx
 
     state = entry.state
@@ -829,7 +818,7 @@ def _tower_layers(model) -> Optional[int]:
 
 
 def _tower_widths(model):
-    """The widths in ``_config_widths``' order as the tower was BUILT, or zeros."""
+    """Widths in _config_widths' order as the tower was built, or zeros."""
     node, depth = model, 0
     while node is not None and depth < 3:
         for name in ("args", "config"):
@@ -904,7 +893,7 @@ def _deferrable(evaluate):
 
 @contextlib.contextmanager
 def weightless_forward():
-    """Defers mx.eval and async_eval in this thread, so weightless towers don't materialize random weights."""
+    """Defers mx.eval and async_eval in this thread, so weightless towers don't materialize weights."""
     import mlx.core as mx
 
     with _DEFERRABLE_LOCK:
@@ -988,7 +977,7 @@ def _probe(config: dict, dtype, n_tokens: int, kv_bits):
 
 
 def _cache_plan(config: dict, dtype, kv_bits):
-    """Per-entry ``const + slope * T``, solved from two lazy probes."""
+    """Per-entry const + slope * T, solved from two lazy probes."""
     near = _probe(config, dtype, _PROBE_SHORT, kv_bits)
     far = _probe(config, dtype, _PROBE_LONG, kv_bits)
     if not near["entries"] or len(near["entries"]) != len(far["entries"]):
@@ -1006,7 +995,6 @@ def _cache_plan(config: dict, dtype, kv_bits):
 
 
 def _solved(near: list, far: list, lengths: tuple, quantized: bool) -> list:
-    """Per-entry ``const + slope * T`` from the entries of caches filled to two lengths."""
     short, span = lengths[0], lengths[1] - lengths[0]
 
     def solve(key):
@@ -1033,16 +1021,14 @@ def _solved(near: list, far: list, lengths: tuple, quantized: bool) -> list:
 
 
 def _drafter_sizing(config: dict, dtype, drafter: tuple) -> tuple:
-    """``(weight bytes, cache plan, capture bytes per prompt token)`` of the drafter ``(path, builtin)``
-    attaches, from a weightless target and a lazily built drafter."""
+    """Returns (weight bytes, cache plan, capture bytes per prompt token)."""
     from unsloth_zoo.mlx.speculative import companion_drafter, native_mtp_drafter, probe_drafter
 
     path, builtin = drafter
     if not builtin and (_snapshot_config(path) or {}).get("model_file"):
         raise ValueError("this drafter carries its own model module")
     target = _whole_model(config, dtype)
-    # Weightless like the target's own probe: a forward that evaluates as it goes (the fused Qwen4 runtime
-    # commits its first layers eagerly) would otherwise materialize the random target weights in full.
+    # The fused Qwen4 runtime evaluates eagerly and would materialize the random target weights.
     with weightless_forward():
         built = (native_mtp_drafter if builtin else companion_drafter)(path, target, lazy = True)
         if built is None:
@@ -1126,7 +1112,6 @@ def _line_bytes(
 
 
 def _kv_bytes(plan, n_ctx: int, quant_start, prefill_chunk: int):
-    """Peak cache bytes across the run, and where the cache is quantized from."""
     if quant_start is None:
         return _line_bytes(plan, n_ctx, prefill_chunk, quantized = False), None
     # The load converts the cache before prefill, so no full-width copy is ever held.
@@ -1134,7 +1119,6 @@ def _kv_bytes(plan, n_ctx: int, quant_start, prefill_chunk: int):
 
 
 def _config_width(value) -> int:
-    """A width from the config, which is not always a single number."""
     if isinstance(value, bool):
         return 0
     if isinstance(value, (int, float)):
@@ -1173,7 +1157,7 @@ def _dequantized_row_bytes(widths, dtype_size: int, kv_bits, kv_group_size, pref
         return None
     try:
         dtype = mx.float32 if dtype_size == 4 else mx.bfloat16
-        # Long context: chunks never fuse over fewer keys than queries, and forced routes start at a key count (#15935).
+        # Chunks never fuse over fewer keys than queries, and forced routes start at a key count (#15935).
         cached = max(prefill_chunk + 1, 1 << 16)
 
         def rows(width):
@@ -1262,7 +1246,7 @@ def _widest_unfused_scores(widths, dtype_size: int, n_ctx: int, prefill_chunk: i
     if whole and unfused(chunk, chunk):
         cells.append(chunk * chunk)
 
-    # A forced route starts at a key count, so calls stop being unfused somewhere short of the context.
+    # A forced route starts at a key count, so calls may stop being unfused short of the context.
     if whole >= 2 and unfused(chunk, 2 * chunk):
         lo, hi = 2, whole + 1
         while hi - lo > 1:
@@ -1289,8 +1273,7 @@ _TAIL_MAX = 1 << 24
 
 @functools.lru_cache(maxsize = 64)
 def _unfused_tails(route, widths, dtype_size: int, later: int):
-    """Unfused tails of up to 8 queries, plus the first longer one that fuses; past 8, mlx's kernels
-    only switch on as queries grow, so one boundary splits the two."""
+    """Unfused tails up to 8 queries, plus the first longer one that fuses; past 8, one boundary splits the two."""
 
     def unfused(r):
         return not _attention_fuses(route, widths, dtype_size, r, r + later)
@@ -1306,7 +1289,7 @@ def _unfused_tails(route, widths, dtype_size: int, later: int):
 
 
 def _padding_row_bytes(widths, dtype_size: int, n_ctx: int) -> int:
-    """Bytes per cached token of the padded K and V a forced route holds; 0 on a zoo without one."""
+    """Bytes per cached token of the padded K and V a forced route holds; 0 on an unsloth_zoo without padding."""
     _heads, kv_heads, head_dim, value_dim = (*widths[2:], 0, 0, 0, 0)[:4]
     try:
         from unsloth_zoo.mlx.attention import forced_padding_row_bytes
@@ -1433,7 +1416,6 @@ def _extra_tensors_refused(model, config: dict, extras: list) -> Optional[str]:
 
 
 def _refused_by_its_own_tensors(model_dir: str, config: dict) -> Optional[str]:
-    """Refusals only the checkpoint's own tensors reveal."""
     try:
         from mlx.utils import tree_flatten
         from unsloth_zoo.mlx.loader import _raise_if_qk_norm_version_gap
@@ -1496,16 +1478,14 @@ def mlx_offload_planner():
 
 
 def _lazy_checkpoint(model_dir: str, config: dict):
-    """``model_dir``'s model on the route a load takes, its weights mapped but never read."""
     from pathlib import Path
 
     # mlx-vlm imports a checkpoint's own module unasked; pricing must never run it.
     if config.get("model_file"):
         raise ValueError("this checkpoint carries its own model module")
-    # Refuses an index naming a shard outside the snapshot, as every other read here does.
+    # Refuses an index naming a shard outside the snapshot.
     _indexed_shards(model_dir)
-    # Not strict: unsloth_zoo loads past known unused tensors (Gemma 4's). Weightless: mlx-vlm's
-    # checkpoint conversion (ModelOpt FP8) evaluates its dense weights even on a lazy load.
+    # Not strict: zoo skips known unused tensors. Weightless: mlx-vlm's FP8 conversion evaluates even when lazy.
     with weightless_forward():
         if _builds_on_mlx_vlm(config):
             from mlx_vlm.utils import load_model
@@ -1522,7 +1502,7 @@ def _lazy_checkpoint(model_dir: str, config: dict):
 
 
 def _loader_view(model_dir: str, config: dict) -> tuple:
-    """``(path, owner)``: unsloth_zoo's config view of ``model_dir`` (owner None without unsloth_zoo)."""
+    """Returns (path, owner); owner is None without unsloth_zoo."""
     import io
 
     try:
@@ -1538,7 +1518,6 @@ def _loader_view(model_dir: str, config: dict) -> tuple:
 
 
 def _install_oq_renames(config: dict) -> None:
-    """unsloth_zoo's sanitize renames for oQ quants, as its load installs them."""
     try:
         from unsloth_zoo.mlx import loader
     except Exception:
@@ -1549,7 +1528,7 @@ def _install_oq_renames(config: dict) -> None:
     )
     if install is not None:
         install(config.get("model_type"))
-    # Mixed-mode and NVFP4-scaled-embedding checkpoints (Ollama's MLX tags), on a zoo that reads them.
+    # Mixed-mode and NVFP4-scaled-embedding checkpoints (Ollama's MLX tags), if this zoo can read them.
     install_quantization = getattr(loader, "_ensure_vlm_checkpoint_quantization", None)
     if install_quantization is not None:
         install_quantization()
@@ -1564,8 +1543,7 @@ def _offloadable_cached(model_dir: str, fingerprint: tuple, cast_dtype, on_mlx_v
 
 
 def _offloadable(model_dir: str, config: dict) -> dict:
-    """What unsloth_zoo's offload can take from this checkpoint, sized as the rest of the weights
-    are: shards as stored, else at the runtime width."""
+    """What unsloth_zoo can offload, sized like all weights: shards as stored, else at the runtime width."""
     quantized = config.get("quantization") or config.get("quantization_config")
     return _offloadable_cached(
         os.path.realpath(model_dir),
@@ -1584,9 +1562,7 @@ def mlx_offloadable_parts(model_dir: str, vision: Optional[bool] = None) -> tupl
 
 
 def _offloaded(model_dir: str, config: dict, offload: Optional[tuple]) -> tuple:
-    """``(weights change, (ple, experts) applied)`` of reading ``offload``'s fractions from disk: what
-    unsloth_zoo's offload can take swaps its size for what it holds offloaded, and a knob with
-    nothing to take applies nothing."""
+    """Returns (weights change, (ple, experts) applied); a knob with nothing to take applies None."""
     planner = mlx_offload_planner()
     if not offload or not any(offload) or planner is None:
         return 0, (None, None)
@@ -1602,7 +1578,7 @@ def _offloaded(model_dir: str, config: dict, offload: Optional[tuple]) -> tuple:
 
 @dataclass
 class _MlxSizing:
-    """What a load costs before a context is named, so a search over contexts probes once."""
+    """Context-independent load costs, so a search over contexts probes once."""
 
     weights: int
     dtype: object
@@ -1625,7 +1601,7 @@ _sizing_lock = threading.Lock()
 
 
 def _checkpoint_fingerprint(model_dir: str) -> tuple:
-    """Size and mtime of every config, index and shard file, so a changed download re-sizes."""
+    """Includes size and mtime, so a changed download re-sizes."""
     root = os.path.realpath(model_dir)
     found = []
     for pattern in ("*.json", "**/*.safetensors"):
@@ -1647,8 +1623,7 @@ def _size_load(
     drafter: Optional[tuple] = None,
     offload: Optional[tuple] = None,
 ) -> Optional[_MlxSizing]:
-    """Cached ``_size_load_uncached``: every estimate prices the fit and the breakdown, and every
-    slider step prices again, each otherwise rebuilding the same weightless architecture."""
+    """Cached because every estimate and slider step would otherwise rebuild the weightless architecture."""
     try:
         key = (
             os.path.realpath(model_dir),
@@ -1712,8 +1687,7 @@ def _sized(
     drafter: Optional[tuple],
     offload: Optional[tuple] = None,
 ) -> Optional[_MlxSizing]:
-    """Everything about a load that does not move with the context, or None if it cannot be sized.
-    ``offload`` is the ``(ple, experts)`` fractions the load reads from disk."""
+    """offload is the (ple, experts) fractions the load reads from disk."""
     config = _snapshot_config(model_dir)
     if config is None:
         return None
@@ -1751,7 +1725,7 @@ def _sized(
     try:
         drafted = (0, (), 0) if drafter is None else _drafter_sizing(config, dtype, drafter)
     except Exception as exc:
-        # The load itself sized; say why its drafter goes unpriced, which auto otherwise reports as no reason.
+        # The load itself sized; log why the drafter is unpriced, since auto otherwise gives no reason.
         logger.warning(
             "MLX estimate could not price the drafter %s beside %s (%s): %s",
             drafter[0],
@@ -1831,9 +1805,7 @@ def mlx_memory_breakdown(
     drafter: Optional[tuple] = None,
     offload: Optional[tuple] = None,
 ) -> Optional[MlxMemoryBreakdown]:
-    """Price an MLX load, or None when it cannot honestly be sized. ``vision`` overrides the loader route
-    the config implies; ``drafter`` is the ``(path, builtin)`` drafter a speculative load attaches;
-    ``offload`` the ``(ple, experts)`` fractions it reads from disk."""
+    """None when unsizable; vision overrides the config's route, drafter is (path, builtin)."""
     sizing = _size_load(model_dir, kv_bits, prefill_chunk, load_in_4bit, vision, drafter, offload)
     return None if sizing is None else _priced_at(sizing, n_ctx)
 
@@ -1851,9 +1823,7 @@ def mlx_fit_outcome(
     drafter: Optional[tuple] = None,
     offload: Optional[tuple] = None,
 ) -> tuple:
-    """``("unsizable" | "fits" | "fitted" | "no_fit", context)``: the largest context inside
-    ``budget_bytes`` for ``"fitted"``, else None. An offloaded load keeps unsloth_zoo's offload
-    safety margin of the budget free, as its offload planner does."""
+    """Returns ("unsizable" | "fits" | "fitted" | "no_fit", context); context is set only for "fitted"."""
     sizing = _size_load(model_dir, kv_bits, prefill_chunk, load_in_4bit, vision, drafter, offload)
     if sizing is None:
         return "unsizable", None
@@ -1898,7 +1868,7 @@ def mlx_headroom(
     drafter: Optional[tuple] = None,
     offload: Optional[tuple] = None,
 ) -> Optional[int]:
-    """Bytes of ``budget_bytes`` a load at ``n_ctx`` leaves free (as ``mlx_fit_outcome`` prices it), None if unsized."""
+    """Bytes of budget_bytes a load at n_ctx leaves free, or None if unsized."""
     sizing = _size_load(model_dir, kv_bits, prefill_chunk, load_in_4bit, vision, drafter, offload)
     priced = None if sizing is None else _priced_at(sizing, max(int(n_ctx or 0), MLX_KV_BLOCK))
     if priced is None:
@@ -1920,13 +1890,11 @@ def mlx_offload_plan(
     vision: Optional[bool] = None,
     drafter: Optional[tuple] = None,
 ) -> Optional[tuple]:
-    """The ``(ple, experts, prefill_step)`` unsloth_zoo's 50/50 rule takes for this load, priced
-    as Studio prices it, with ``drafter`` when given; a knob not ``"auto"`` and a pinned ``context``
-    are kept. When nothing fits, everything offloadable goes to disk. None when the load cannot be planned."""
+    """Returns (ple, experts, prefill_step), or None when unplannable; knobs not "auto" are kept."""
     planner = mlx_offload_planner()
     sizing = _size_load(model_dir, kv_bits, prefill_chunk, load_in_4bit, vision, drafter)
     if sizing is None and drafter is not None:
-        # A drafter that cannot be sized cannot attach either: plan the target as if none was asked for.
+        # A drafter that cannot be sized cannot attach either, so plan the target alone.
         drafter = None
         sizing = _size_load(model_dir, kv_bits, prefill_chunk, load_in_4bit, vision)
     if planner is None or sizing is None:

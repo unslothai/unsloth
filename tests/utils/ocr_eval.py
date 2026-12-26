@@ -1,4 +1,4 @@
-"""Evaluate OCR models on datasets with WER and CER metrics."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import os
 import torch
@@ -12,10 +12,7 @@ import traceback
 
 
 class OCRModelEvaluator:
-    """OCR model evaluator over multiple models with WER/CER analysis."""
-
     def __init__(self):
-        """Initialize the OCR evaluator."""
         self.model_comparison_results = {}
 
     def evaluate_model(
@@ -29,7 +26,6 @@ class OCRModelEvaluator:
         min_p: float = 0.1,
         verbose: bool = True,
     ) -> Tuple[Optional[float], Optional[float]]:
-        """Evaluate a model on an OCR dataset."""
         os.makedirs(output_dir, exist_ok = True)
 
         results = []
@@ -85,8 +81,6 @@ class OCRModelEvaluator:
     def _extract_sample_components(
         self, messages: List[Dict], sample_idx: int, verbose: bool
     ) -> Tuple[Optional[str], Optional[Any], Optional[str], List[Dict]]:
-        """Extract ground truth, image, question, and input messages from sample."""
-
         system_message = next((msg for msg in messages if msg["role"] == "system"), None)
 
         user_message = next((msg for msg in messages if msg["role"] == "user"), None)
@@ -146,8 +140,6 @@ class OCRModelEvaluator:
         temperature: float,
         min_p: float,
     ) -> str:
-        """Generate response from the model."""
-
         text = processor.apply_chat_template(
             input_messages, tokenize = False, add_generation_prompt = True
         )
@@ -194,7 +186,6 @@ class OCRModelEvaluator:
         word_error: float,
         char_error: float,
     ):
-        """Save individual sample result to file."""
         output_file = os.path.join(output_dir, f"sample_{sample_idx}.txt")
         with open(output_file, "w", encoding = "utf-8") as f:
             f.write(f"Sample {sample_idx}\n")
@@ -206,7 +197,6 @@ class OCRModelEvaluator:
     def _generate_summary_report(
         self, results: List[Dict], output_dir: str, verbose: bool
     ) -> Tuple[Optional[float], Optional[float]]:
-        """Generate and save summary report."""
         if not results:
             if verbose:
                 print("No results to summarize.")
@@ -232,7 +222,6 @@ class OCRModelEvaluator:
         return avg_wer, avg_cer
 
     def add_to_comparison(self, model_name: str, wer: float, cer: float):
-        """Add model results to the comparison tracker."""
         self.model_comparison_results[model_name] = {"wer": wer, "cer": cer}
 
     def print_model_comparison(
@@ -240,7 +229,6 @@ class OCRModelEvaluator:
         save_csv: bool = True,
         save_plot: bool = True,
     ) -> Optional[pd.DataFrame]:
-        """Print a comparison of all models evaluated so far."""
         if not self.model_comparison_results:
             print("No model results available for comparison")
             return None
@@ -271,7 +259,6 @@ class OCRModelEvaluator:
         return comparison_df
 
     def _create_comparison_plot(self, comparison_df: pd.DataFrame):
-        """Create and save comparison plot."""
         plt.figure(figsize = (12, 6))
 
         plt.subplot(1, 2, 1)
@@ -295,11 +282,9 @@ class OCRModelEvaluator:
         print(f"\nVisualization saved to ocr_model_comparison.png")
 
     def get_comparison_results(self) -> Dict[str, Dict[str, float]]:
-        """Get the current comparison results."""
         return self.model_comparison_results.copy()
 
     def clear_comparison_results(self):
-        """Clear all comparison results."""
         self.model_comparison_results.clear()
 
 
@@ -310,11 +295,9 @@ def evaluate_ocr_model(
     output_dir = "ocr_evaluation_results",
     **kwargs,
 ):
-    """Convenience wrapper kept for backward compatibility."""
     evaluator = OCRModelEvaluator()
     return evaluator.evaluate_model(model, processor, dataset, output_dir, **kwargs)
 
 
 def create_evaluator():
-    """Create a new OCR evaluator instance."""
     return OCRModelEvaluator()

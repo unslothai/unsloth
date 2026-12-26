@@ -4,17 +4,31 @@
 from __future__ import annotations
 
 import ast
+import importlib.util
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import torch
 
 from core.training.startup_progress import ACTIVE, active_status, checkpoint_keep_note
 from core.training.training import _build_training_worker_config
+from utils.datasets import vision_rows
 
 BACKEND = Path(__file__).resolve().parent.parent
 REPO = BACKEND.parents[1]
+
+
+def _en_catalog():
+    """The shared English catalog reader, so the test does not depend on which part holds a key."""
+    path = REPO / "tests" / "studio" / "_en_catalog.py"
+    spec = importlib.util.spec_from_file_location("_en_catalog", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 CORE_UTILS = REPO / "unsloth" / "models" / "_utils.py"
 
 
@@ -90,6 +104,16 @@ def test_core_still_sets_the_marker_and_bounds_auto_by_the_vram_budget():
     assert 'os.environ.get("UNSLOTH_GC_KEEP_MAX_GB"' in source
 
 
+def test_core_marks_the_models_of_a_trainer_once_and_reads_no_picture(monkeypatch):
+    marked = []
+    scope = {"torch": torch, "_mark_unsloth_model": marked.append}
+    exec(_function_source(CORE_UTILS.read_text(encoding = "utf-8"), "_mark_trainer_models"), scope)
+    monkeypatch.setattr(vision_rows, "_decoded", None)
+    rows, model = vision_rows.VisionRows([{"messages": []}]), _Model()
+    scope["_mark_trainer_models"](SimpleNamespace(train_dataset = rows, model = model, models = [model]))
+    assert marked == [model]
+
+
 def test_dora_and_muon_pass_through_to_the_worker():
     cfg = _build_training_worker_config(
         {"model_name": "org/model", "use_dora": True, "lora_dropout": 0.0, "optim": "muon"}
@@ -148,10 +172,7 @@ def test_gguf_int8_tooltip_follows_cores_host_ram_move():
     wanted = source[source.index("def _gguf_offload_wanted") :][:900]
     assert 'os.environ.get("UNSLOTH_GGUF_LORA_INT8_OFFLOAD", "1")' in wanted
     assert 'os.environ.get("WORLD_SIZE", "1")' in wanted
-    en = (REPO / "studio" / "frontend" / "src" / "i18n" / "locales" / "en.ts").read_text(
-        encoding = "utf-8"
-    )
-    line = next(l for l in en.splitlines() if "ggufInt8BaseTooltip:" in l)
+    line = _en_catalog().en_string("studio.params.ggufInt8BaseTooltip")
     assert "system RAM" in line and "with several GPUs" in line
     assert "Uses about 1 extra byte of VRAM per weight." not in line
 

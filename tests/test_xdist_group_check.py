@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""tests/_shared/xdist_group_check.py: on a loadgroup worker, a grouped test that lost its group tag fails by name."""
-
 from __future__ import annotations
 
 import ast
@@ -27,7 +25,6 @@ class _Item:
 
 @pytest.fixture(autouse = True)
 def _tagging_xdist(monkeypatch):
-    """These cases model an xdist that tags node ids, whichever xdist is installed."""
     monkeypatch.setattr(xdist_group_check, "xdist_tags_node_ids", lambda config = None: True)
 
 
@@ -70,8 +67,8 @@ def test_an_xdist_that_sends_group_names_separately_is_not_checked(monkeypatch):
 
 
 def test_the_detector_follows_the_interactor_registered_on_the_worker(monkeypatch):
-    """The controller ships the worker code, so a worker's installed xdist can be another version."""
-    monkeypatch.undo()  # the autouse stand-in above
+    """The controller ships the worker code, so a worker's installed xdist may differ."""
+    monkeypatch.undo()
 
     class WorkerInteractor:
         pass
@@ -90,7 +87,7 @@ def test_the_detector_reads_the_installed_xdist(monkeypatch):
     xdist = pytest.importorskip("xdist")
     from packaging.version import Version
 
-    monkeypatch.undo()  # the autouse stand-in above
+    monkeypatch.undo()
     if Version(xdist.__version__).is_prerelease:
         pytest.skip("a development build can be on either side of the 3.9 change")
     tags = Version(xdist.__version__) < Version("3.9")
@@ -117,6 +114,9 @@ def test_both_suites_run_the_check_after_xdist_tags_groups(conftest):
     "workflow, pin, unpinned",
     [
         (".github/workflows/studio-backend-ci.yml", "'pytest<9.2'", " pytest pytest-"),
+        (".github/workflows/studio-contract-tests-ci.yml", "'pytest<9.2'", " pytest pytest-"),
+        (".github/workflows/studio-cross-tests-ci.yml", "'pytest<9.2'", " pytest pytest-"),
+        (".github/workflows/studio-installer-tests-ci.yml", "'pytest<9.2'", " pytest pytest-"),
         (".github/workflows/version-compat-ci.yml", "'pytest>=8,<9.2'", "'pytest>=8'"),
     ],
 )

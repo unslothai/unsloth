@@ -66,7 +66,6 @@ export function useGpuRenderingSetting({
     setRestarting(true);
     setError(null);
     try {
-      // False means a quit is already pending and its dialog is showing.
       await relaunchToApplyGpuRendering();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : restartError);

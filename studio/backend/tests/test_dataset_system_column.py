@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import numpy as np
 import pytest
 from datasets import Dataset
 
 from utils.datasets import format_and_template_dataset
+from utils.datasets.cells import system_cells
+from utils.datasets.format_conversion import convert_chatml_to_alpaca
 
 
 class _TurnTokenizer:
@@ -163,3 +166,37 @@ def test_alpaca_system_column_in_a_numpy_formatted_dataset():
     texts = list(result["dataset"]["text"])
     assert texts[0].startswith("You are AcmeBot.\n\n### Instruction:")
     assert texts[1] == DEFAULT_ALPACA_TEMPLATE.format("Say hi", "", "Salut") + "</s>"
+
+
+@pytest.mark.parametrize("name", ["system_prompt", "system_instruction"])
+@pytest.mark.parametrize("shape", [_sharegpt, _chatml], ids = ["sharegpt", "chatml"])
+def test_other_system_column_names_are_trained_too(shape, name):
+    column, convo = shape([("user", "q"), ("assistant", "a")])
+
+    texts = _format([{name: "Answer in French", column: convo}])
+
+    assert texts == ["<system>Answer in French<user>q<assistant>a"]
+
+
+@pytest.mark.parametrize("name", ["system_prompt", "system_instruction"])
+def test_other_system_column_names_reach_alpaca_rows(name):
+    texts = _format([{name: "Answer in French", "instruction": "q", "input": "", "output": "a"}])
+
+    assert texts[0].startswith("Answer in French")
+
+
+def test_chatml_to_alpaca_keeps_a_system_prompt_column():
+    column, convo = _chatml([("user", "q"), ("assistant", "a")])
+
+    rows = convert_chatml_to_alpaca(
+        Dataset.from_list([{"system_prompt": "Answer in French", column: convo}])
+    )
+
+    assert "Answer in French" in f"{rows[0]['instruction']} {rows[0]['input']}"
+
+
+def test_system_cells_does_not_truth_test_a_numpy_column():
+    column = np.array(["a", "b"])
+
+    assert system_cells({"system_prompt": column}, 2) is column
+    assert system_cells({}, 2) == [None, None]

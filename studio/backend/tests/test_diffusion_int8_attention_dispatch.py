@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The INT8 attention route through diffusers' attention dispatch (``diffusion_int8_attention_dispatch``): which
-calls reach the kernel, which keep the incumbent, the switches, the card check and race, the install hook in
-``apply_attention_backend``, and that a compiled block traces it with no graph break. CPU: the card is faked and the
-op's implementation is replaced by a recorder; the CUDA tests at the end run the real kernel."""
-
 from __future__ import annotations
 
 import contextlib
@@ -71,7 +66,6 @@ def _qkv(
 
 @pytest.fixture
 def card(monkeypatch):
-    """CPU tensors count as the route's card; the op records its calls and returns half the native result."""
     calls = []
     monkeypatch.setattr(D, "_on_card", lambda x, route: True)
 
@@ -126,9 +120,6 @@ def _fake_cuda(
     return seen
 
 
-# ----------------------------------------------------------------------------------------------- the route marker
-
-
 def test_route_reads_as_its_incumbent():
     route = _route(incumbent = AttentionBackendName._NATIVE_CUDNN)
     assert route == "_native_cudnn" and route.value == "_native_cudnn"
@@ -136,7 +127,6 @@ def test_route_reads_as_its_incumbent():
     assert str(getattr(route, "value", route)) == "_native_cudnn"
     assert I._sdpa_incumbent(route)[0] == "_native_cudnn"
     assert D._backend_name(None) == "native" and _route(incumbent = "sage") == "sage"
-    # a route over a route keeps the first incumbent
     assert (
         D.Int8Route(route, 0, torch.float16, 0, 64).incumbent is AttentionBackendName._NATIVE_CUDNN
     )
@@ -162,9 +152,6 @@ def test_route_copies_keep_the_sink_mode(mode):
     route.sinks = mode
     for clone in (copy.deepcopy(route), copy.copy(route), pickle.loads(pickle.dumps(route))):
         assert clone.sinks == mode
-
-
-# ----------------------------------------------------------------------------------------------- which calls route
 
 
 def _call(route, *args, **kwargs):
@@ -253,14 +240,10 @@ def test_wrapper_patches_diffusers_modules():
     assert transformer_wan.dispatch_attention_fn is D.routed_dispatch_attention_fn
     assert attention_dispatch.dispatch_attention_fn is D.routed_dispatch_attention_fn
     assert D.original_dispatch() is original
-    # a plain backend passes through unchanged
     q, k, v = _qkv(dtype = torch.float32)
     ref = original(q, k, v, backend = AttentionBackendName.NATIVE)
     out = D.routed_dispatch_attention_fn(q, k, v, backend = AttentionBackendName.NATIVE)
     assert torch.equal(out, ref)
-
-
-# ----------------------------------------------------------------------------------------------- real processors
 
 
 def _wan_dit():
@@ -311,7 +294,7 @@ def test_wan_routes_self_and_cross_attention_unmasked(card, monkeypatch):
     assert D.install(pipe, _TARGET) == 4 and D.routed_count(pipe) == 4
     with torch.no_grad():
         dit(**_wan_inputs())
-    # 2 blocks x (self, cross): 32 video tokens; the 6 text tokens are taken too (forced: no token floor)
+    # The 6 text tokens route too, because the forced route has no token floor.
     assert sorted(card) == sorted(
         [((1, 32, 2, 64), (1, 32, 2, 64))] * 2 + [((1, 32, 2, 64), (1, 6, 2, 64))] * 2
     )
@@ -324,8 +307,6 @@ def test_wan_routes_self_and_cross_attention_unmasked(card, monkeypatch):
 
 
 def test_speed_off_keeps_the_automatic_route_off(card, monkeypatch):
-    """Speed off stays bit-identical: with the switch unset nothing routes (no race runs), while a request by name or
-    the env switch still routes."""
     dit = _wan_dit()
     dit.set_attention_backend("native")
     pipe = _Pipe(dit)
@@ -337,8 +318,6 @@ def test_speed_off_keeps_the_automatic_route_off(card, monkeypatch):
 
 
 def test_auto_leaves_a_two_expert_wan_alone_and_keeps_a_one_expert_wan(card, monkeypatch):
-    """Wan 2.2 A14B (``transformer`` + ``transformer_2``): the unset switch races neither expert (A100: 10% per step
-    for a visibly different clip); an explicit On or the name still routes both, and Wan 2.2 5B keeps its race."""
     pipe = _Pipe(_wan_dit())
     pipe.transformer_2 = _wan_dit()
     for dit in (pipe.transformer, pipe.transformer_2):
@@ -356,8 +335,6 @@ def test_auto_leaves_a_two_expert_wan_alone_and_keeps_a_one_expert_wan(card, mon
 
 
 def test_the_unset_speed_rule_leaves_wan_as_on_base(card, monkeypatch):
-    """Speed unset with no profile to follow races only SPEED_UNSET_DITS (the image families measured that way): Wan
-    keeps base's behaviour there, no race until a speed profile engages; a request by name still routes it."""
     assert (
         D.SPEED_UNSET_DITS
         == {
@@ -407,7 +384,7 @@ def test_race_incumbent_is_the_processor_backend(monkeypatch):
     D.install_dispatch_route()
     monkeypatch.setitem(D._STATE, "original", spy)
     monkeypatch.setattr(D, "long_verdict", lambda *a, **k: None)
-    assert D.install(_Pipe(dit), _TARGET) == 0  # lost both races: nothing routes
+    assert D.install(_Pipe(dit), _TARGET) == 0
     q, k, v = _qkv(dtype = torch.float32)
     seen[0]["incumbent"](q, k, v)
     assert calls == [AttentionBackendName.NATIVE]
@@ -427,8 +404,6 @@ def _selection(
 
 
 def test_gate_and_race_run_per_card_of_a_multi_gpu_load(monkeypatch):
-    """A layer split or CFG replica runs the processors on a second card after the attention pick: every card of the
-    load's selection gets its own check and race, and the route keeps a token floor per card that passed."""
     seen = _fake_cuda(
         monkeypatch,
         found = lambda head_dim: {"ok": True, "min_tokens": 2560},
@@ -459,12 +434,10 @@ def test_gate_and_race_run_per_card_of_a_multi_gpu_load(monkeypatch):
     assert D.install(pipe, _TARGET) == 4 and not seen
     assert sorted(set(devices)) == ["cuda:0", "cuda:1", "cuda:2"]
     routes = [m.processor._attention_backend for m in D.routable_modules(pipe.transformer)]
-    # card 0 won at 4096 only and lost the 2048 point: floor between them; card 1 won everywhere: MIN_TOKENS
+    # Card 0 lost the 2048 point, so its floor is between 2048 and 4096; card 1 gets MIN_TOKENS.
     assert all(r.cards == {0: 3072, 1: 1024} and r.index == 0 for r in routes)
     assert routes[0].min_tokens == 1024
-    # a CFG replica is a deep copy: it keeps every card
     assert copy.deepcopy(routes[0]).cards == routes[0].cards
-    # a selection for another primary is not this load's
     _selection(monkeypatch, primary = 3)
     devices.clear()
     D.install(pipe, _TARGET)
@@ -482,7 +455,6 @@ def test_route_cards_decide_the_device():
 
 
 def test_long_race_routes_long_calls_only(card, monkeypatch):
-    """A card where the kernel loses at the race's sizes but wins at video lengths routes from that length on."""
     _fake_cuda(monkeypatch, found = {"ok": True, "min_tokens": None})
     asked = []
     monkeypatch.setattr(D, "long_verdict", lambda *a, **k: asked.append(a[2:5]) or 24)
@@ -494,15 +466,12 @@ def test_long_race_routes_long_calls_only(card, monkeypatch):
     with torch.no_grad():
         dit(**_wan_inputs())
     assert D.ROUTE_STATS == {"int8": 2, "short": 2}
-    # forced never needs it
     asked.clear()
     monkeypatch.setenv(I.INT8_ATTENTION_ENV, "1")
     assert D.install(pipe, _TARGET) == 4 and not asked
 
 
 def test_floors_from_the_race_points(monkeypatch):
-    """Forced or won at both race sizes: MIN_TOKENS. Won at 4096 only: the 2048 point puts the floor at 1536 or
-    3072. Lost at both: the long race decides."""
     _fake_cuda(monkeypatch)
     monkeypatch.setattr(D, "MIN_TOKENS", 1024)
     wins = {}
@@ -552,7 +521,7 @@ def test_eager_decisions_are_cached_per_signature(card, monkeypatch):
 def test_long_verdict_thresholds(monkeypatch):
     times = {}
 
-    def median_ms(fns, rounds = 5):
+    def race_ms(fns, burst = True):
         return dict(times[current[0]])
 
     current = [None]
@@ -568,7 +537,7 @@ def test_long_verdict_thresholds(monkeypatch):
         current[0] = tokens
         return (None, None, None)
 
-    monkeypatch.setattr(I, "_median_ms", median_ms)
+    monkeypatch.setattr(I, "_race_ms", race_ms)
     monkeypatch.setattr(I, "probe_inputs", probe)
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
     monkeypatch.setattr(torch.cuda, "device", lambda device: contextlib.nullcontext())
@@ -582,13 +551,11 @@ def test_long_verdict_thresholds(monkeypatch):
         times.clear()
         times.update({t: {"incumbent": a, "int8": b} for t, (a, b) in rows.items()})
         assert D.long_verdict("cuda:0", torch.bfloat16, 2, 64, None, f"case{n}") == want
-    # cached per key
     times.clear()
     assert D.long_verdict("cuda:0", torch.bfloat16, 2, 64, None, "case0") == cases[0][1]
 
 
 def test_extra_races_time_on_the_probed_card(monkeypatch):
-    """Extra races must run with the probed card current; timing events record on its stream."""
     current = [None]
     seen = []
 
@@ -600,11 +567,11 @@ def test_extra_races_time_on_the_probed_card(monkeypatch):
         finally:
             current[0] = prev
 
-    def median_ms(fns, rounds = 5):
+    def race_ms(fns, burst = True):
         seen.append(current[0])
         return {"incumbent": 10.0, "int8": 5.0}
 
-    monkeypatch.setattr(I, "_median_ms", median_ms)
+    monkeypatch.setattr(I, "_race_ms", race_ms)
     monkeypatch.setattr(I, "probe_inputs", lambda *a, **k: (None, None, None))
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
     monkeypatch.setattr(torch.cuda, "device", device_ctx)
@@ -613,7 +580,6 @@ def test_extra_races_time_on_the_probed_card(monkeypatch):
 
 
 def test_masked_processors_keep_the_incumbent(card, monkeypatch):
-    """Z-Image's padded batch and LTX-2's text cross-attention pass a mask: those calls never reach the kernel."""
     from diffusers.models.attention_processor import Attention
     from diffusers.models.transformers.transformer_z_image import ZSingleStreamAttnProcessor
 
@@ -701,9 +667,6 @@ def test_strided_and_non_dispatch_processors_are_left_alone(monkeypatch):
     assert D.routable_modules(dit) == [dit.c]
 
 
-# ----------------------------------------------------------------------------------------------- switches and gate
-
-
 def test_kill_switches_and_off_card(monkeypatch):
     dit = _wan_dit()
     pipe = _Pipe(dit)
@@ -716,7 +679,6 @@ def test_kill_switches_and_off_card(monkeypatch):
     assert D.install(pipe, _TARGET) == 0 and not seen
     monkeypatch.delenv(D.DISPATCH_ENV)
     assert D.install(pipe, _TARGET) == 4
-    # the switch turned off later: the next install drops the routes
     monkeypatch.setenv(I.INT8_ATTENTION_ENV, "0")
     assert D.install(pipe, _TARGET) == 0 and D.routed_count(pipe) == 0
 
@@ -727,7 +689,6 @@ def test_auto_only_races_listed_families(monkeypatch):
     pipe = _Pipe(dit)
     monkeypatch.setattr(D, "AUTO_DITS", frozenset())
     assert D.install(pipe, _TARGET) == 0 and not seen
-    # by name it routes any family, untimed
     assert D.install(pipe, _TARGET, requested = "unsloth_int8") == 4
     assert seen and not any(s["timed"] for s in seen)
     routes = {m.processor._attention_backend.min_tokens for m in D.routable_modules(dit)}
@@ -777,7 +738,6 @@ def _rocm_table(
 
 
 def test_rocm_auto_races_a_listed_dit_on_its_arch_and_os(monkeypatch):
-    """Switch unset: a listed DiT races the Triton kernel (timed, never forced) and keeps the race's floor."""
     pipe = _Pipe(
         _wan_dit()
     )  # built before the card is faked (diffusers' lazy imports probe Triton)
@@ -793,7 +753,6 @@ def test_rocm_auto_races_a_listed_dit_on_its_arch_and_os(monkeypatch):
 
 
 def test_rocm_auto_stays_off_elsewhere(monkeypatch):
-    """Other arch / unreadable arch / other OS / unlisted DiT / lost race keep the incumbent; switch 1 still routes."""
     pipes = [_Pipe(_wan_dit()) for _ in range(7)]
     seen = _fake_cuda(monkeypatch, impl = "triton")
     _rocm_table(monkeypatch, "WanTransformer3DModel")
@@ -816,8 +775,6 @@ def test_rocm_auto_stays_off_elsewhere(monkeypatch):
 
 
 def test_rocm_auto_checks_each_card_of_a_mixed_load(monkeypatch):
-    """gfx1151 primary + gfx1201 secondary: Wan is in gfx1151's Auto table only, so the secondary card is neither
-    raced nor routed; a DiT both tables list races on both cards."""
     import sys
 
     pipes = [_Pipe(_wan_dit()) for _ in range(2)]
@@ -888,11 +845,47 @@ def test_rocm_shipped_table_routes_on_r9700_linux(monkeypatch, name, routes):
     assert D.install(_Pipe(dits[1]), _TARGET) == 0 and not seen
 
 
+def test_a_clear_int8_win_settles_the_load_without_flash(monkeypatch):
+    pipe = _Pipe(_wan_dit())
+
+    def ms(int8):
+        return {"ok": True, "min_tokens": 1024, "ms": {4096: {"incumbent": 20.0, "int8": int8}}}
+
+    seen = _fake_cuda(monkeypatch, found = ms(9.0), impl = "triton")
+    _rocm_arch(monkeypatch, "gfx1151")
+    _rocm_table(monkeypatch, "WanTransformer3DModel")
+    assert D.settles_without_flash(pipe, _TARGET)
+    settled = {(s["heads"], s["head_dim"], s["name"], s["timed"]) for s in seen}
+    seen.clear()
+    assert D.install(pipe, _TARGET) == 4
+    assert {(s["heads"], s["head_dim"], s["name"], s["timed"]) for s in seen} == settled
+    D.remove(pipe)
+    for off in ({"policy": I.Int8Policy(request = "off")}, {"speed_active": False}):
+        assert not D.settles_without_flash(pipe, _TARGET, **off), off
+    _rocm_arch(monkeypatch, "gfx1201")
+    assert not D.settles_without_flash(pipe, _TARGET)
+    _rocm_arch(monkeypatch, "gfx1151")
+    for found in (ms(12.5), {**ms(9.0), "ok": False}, {"ok": True, "min_tokens": 0}):
+        _fake_cuda(monkeypatch, found = found, impl = "triton")
+        _rocm_arch(monkeypatch, "gfx1151")
+        assert not D.settles_without_flash(pipe, _TARGET), found
+    _fake_cuda(monkeypatch, found = ms(9.0), impl = "triton")
+    _rocm_arch(monkeypatch, "gfx1151")
+    _rocm_table(monkeypatch, "QwenImage21Transformer2DModel")
+    assert not D.settles_without_flash(pipe, _TARGET)
+
+
 def test_rocm_auto_table_is_the_measured_one():
-    """ROCM_AUTO_DITS as measured per (gfx arch, OS)."""
     assert D.ROCM_AUTO_DITS == {
-        ("gfx1151", "linux"): {"QwenImage21Transformer2DModel", "WanTransformer3DModel"},
-        ("gfx1151", "win32"): {"QwenImage21Transformer2DModel"},
+        ("gfx1100", "linux"): {"QwenImage21Transformer2DModel", "Flux3Transformer2DModel"},
+        ("gfx1200", "linux"): {"QwenImage21Transformer2DModel", "Flux3Transformer2DModel"},
+        ("gfx1151", "linux"): {
+            "Krea2Transformer2DModel",
+            "MOSSImageTransformer",
+            "QwenImage21Transformer2DModel",
+            "WanTransformer3DModel",
+        },
+        ("gfx1151", "win32"): {"MOSSImageTransformer", "QwenImage21Transformer2DModel"},
         ("gfx1201", "linux"): {
             "QwenImage21Transformer2DModel",
             "Flux3Transformer2DModel",
@@ -922,9 +915,6 @@ def test_status_reports_routes(card, monkeypatch):
     assert list(found["routes"].values()) == [4]
 
 
-# ----------------------------------------------------------------------------------------------- the install hook
-
-
 def test_apply_attention_backend_installs_the_route(monkeypatch):
     from core.inference import diffusion_attention as A
 
@@ -943,7 +933,6 @@ def test_apply_attention_backend_installs_the_route(monkeypatch):
     monkeypatch.setattr(D, "install", lambda *a, **k: 0)
     assert A.apply_attention_backend(object(), "_native_cudnn", target = _TARGET) == "_native_cudnn"
     assert got == ["auto"]
-    # no target (a status-only call): never probes
     monkeypatch.setattr(D, "install", lambda *a, **k: pytest.fail("probed without a target"))
     assert A.apply_attention_backend(object(), None) == "_native_cudnn"
 
@@ -955,9 +944,6 @@ def test_video_load_passes_the_request():
 
     source = inspect.getsource(video)
     assert "requested = attention_backend," in source
-
-
-# ----------------------------------------------------------------------------------------------- torch.compile
 
 
 def test_compiled_wan_block_has_no_graph_break(card):
@@ -1021,9 +1007,6 @@ def test_compiled_masked_call_stays_in_graph(card, monkeypatch):
     torch._dynamo.reset()
 
 
-# ----------------------------------------------------------------------------------------------- CUDA (real kernel)
-
-
 def _card_dtype():
     return torch.bfloat16 if torch.cuda.get_device_capability() >= (8, 0) else torch.float16
 
@@ -1071,7 +1054,7 @@ def test_cuda_wan_dit_routes_and_matches(monkeypatch):
         assert D.install(_Pipe(dit), target) == 4
         before = I.STATS["int8"]
         got = dit(**kwargs)[0].float()
-        # 2 self-attention calls of 2304 tokens; the 64-token text cross-attention stays under the floor
+        # Only the 2 self-attention calls count; the text cross-attention stays under the floor.
         assert I.STATS["int8"] - before == 2
         D.remove(_Pipe(dit))
     rel = float((got - ref).norm() / ref.norm())
@@ -1090,8 +1073,6 @@ two_kernel_cards = pytest.mark.skipif(
 @pytest.mark.gpu
 @two_kernel_cards
 def test_cuda_route_engages_on_both_cards(monkeypatch):
-    """The gate runs on each card of the selection; calls on either card reach the kernel and match native there;
-    a cross-card call keeps the incumbent (which fails the way stock diffusers fails)."""
     monkeypatch.setenv(I.INT8_ATTENTION_ENV, "1")
     monkeypatch.setattr(D, "MIN_TOKENS", 1024)
     _selection(monkeypatch, primary = 0, secondaries = (1,))
@@ -1175,10 +1156,6 @@ def test_cuda_compiled_and_graphed_dispatch_call(monkeypatch):
 
 
 def test_auto_list_matches_the_measured_families():
-    """Qwen-Image-2.1, Wan 2.2, Z-Image-Turbo, MOSS-Image, HunyuanVideo-1.5, FLUX.3 (strided processors) and Krea 2
-    (mask-free valid key prefix) race by default; LTX-2 (audio output) and Qwen-Image have a per-step error with the
-    kernel above their shipped INT8 weight error, and FLUX.1 / FLUX.2 LPIPS exceeds the kernel-swap floor, so they
-    route only on request."""
     assert D.AUTO_DITS == {
         "Flux3Transformer2DModel",
         "Krea2Transformer2DModel",

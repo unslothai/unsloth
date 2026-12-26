@@ -1,4 +1,4 @@
-"""Shortcut must use powershell.exe -WindowStyle Hidden, never a .vbs WScript wrapper, which AV flags."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import re
 from pathlib import Path
@@ -19,7 +19,6 @@ def test_install_ps1_present():
 
 def test_no_vbs_launcher_generated():
     text = _text()
-    # No here-string building a .vbs body, no .vbs written (legacy cleanup checked separately).
     assert "$vbsContent" not in text, (
         "install.ps1 must not generate a launch-studio.vbs: a WScript.Shell .vbs "
         "spawning a hidden ExecutionPolicy-Bypass PowerShell is the exact shape "
@@ -32,7 +31,7 @@ def test_no_vbs_launcher_generated():
 
 
 def test_legacy_vbs_removed_on_upgrade():
-    # Upgrades must DELETE a stale launch-studio.vbs, or AV keeps flagging it.
+    # A stale launch-studio.vbs keeps AV flagging.
     text = _text()
     assert re.search(
         r"Remove-Item\s+-LiteralPath\s+\$legacyLauncherVbs", text
@@ -53,7 +52,7 @@ def test_launcher_is_windowless_powershell():
 
 
 def test_hidden_window_never_pairs_with_execution_policy_bypass():
-    # Bypass plus hidden window is the pair AV keys on; a local .ps1 loads under RemoteSigned anyway.
+    # AV keys on ExecutionPolicy Bypass plus a hidden window.
     text = _text()
     for line in text.splitlines():
         if re.search(r"-WindowStyle\s+Hidden", line):

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The sharded FSDP2 layout's explicit prefetch (current-stream gathers when the untied frozen embeddings stay
-whole) runs two units ahead / behind by default; UNSLOTH_FSDP2_PREFETCH_FWD / _BWD override it (1 = one ahead)."""
-
 from __future__ import annotations
 
 import ast
@@ -64,8 +61,6 @@ def test_depth_two_prefetches_the_next_two_and_previous_two_units():
 
 
 def test_the_sharded_current_stream_branch_uses_the_sharded_depths():
-    """shard_model's _set_unshard_async_op(True) branch takes its depths from sharded_prefetch_depths() (the
-    merge base hard-coded one ahead / behind there)."""
     tree = ast.parse(open(NATIVE, encoding = "utf-8").read())
     calls = []
     for node in ast.walk(tree):

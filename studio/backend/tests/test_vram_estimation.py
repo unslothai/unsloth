@@ -2399,8 +2399,7 @@ def test_cpt_all_linear_payload_counts_lfm2_linear_layers():
 
 
 def test_qualified_embedding_names_are_counted_too():
-    """PEFT matches on the module suffix, so model.embed_tokens is the same matrix and
-    must not be estimated as if no embedding were trained."""
+    """PEFT matches on the module suffix."""
     tied = replace(LLAMA_8B, tie_word_embeddings = True)
     projections = compute_lora_params(tied, 128, list(DEFAULT_TARGET_MODULES))
     one_matrix = tied.vocab_size * tied.hidden_size

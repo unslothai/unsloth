@@ -32,6 +32,7 @@ function harness() {
   const running: { model: string; percent: number | null }[] = [];
   const backend = { reachable: true };
   const cancelled: string[] = [];
+  const cancelFails = { now: false };
   const pull = (follow: boolean) => (id: string, onProgress: Progress) =>
     new Promise<void>((resolve, reject) => {
       pulls.push({
@@ -58,6 +59,7 @@ function harness() {
         NpuDownloadError,
         NpuDownloadCancelled,
         cancelNpuModelDownload: async (id: string) => {
+          if (cancelFails.now) throw new Error("Failed to fetch");
           cancelled.push(id);
         },
         listNpuDownloads: async () => {
@@ -86,6 +88,7 @@ function harness() {
     running,
     backend,
     cancelled,
+    cancelFails,
   };
 }
 
@@ -360,6 +363,17 @@ test("a cancelled pull ends quietly and is not followed again", async () => {
   assert.equal(pulls.length, 1);
   assert.deepEqual(toasts, []);
   assert.equal(activity.at(-1), false);
+});
+
+test("a failed cancel names the model as the lists do", async () => {
+  const { store, listings, toasts, cancelFails } = harness();
+  const id = "qwen3.5-9b-FLM";
+  const listed = store.refreshNpuModels();
+  listings[0].resolve([{ id, hf_repo: "FastFlowLM/Qwen3.5-9B-NPU2" }] as never);
+  await listed;
+  cancelFails.now = true;
+  await store.cancelNpuDownload(id);
+  assert.deepEqual(toasts, ["Could not cancel Qwen3.5-9B-NPU2"]);
 });
 
 test("a cancel that lands while finishing never reports success, even if the model registered", async () => {

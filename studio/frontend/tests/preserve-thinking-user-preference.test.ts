@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The per-family default seeds the switch but never replaces a user answer. Recorded answer is
-// module state, so tests run in order.
+// The family default never replaces a user answer; tests share module state, so order matters.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -16,7 +15,11 @@ localStorageFake.set("unsloth_chat_settings_imported_to_studio_db", "true");
 register("./store-settings-resolver.mjs", import.meta.url);
 
 const { settingsHttp } = await import("./helpers/store-stubs/settings-http.ts");
-const { resolvePreserveThinkingOnLoad, useChatRuntimeStore } = await import(
+const {
+  localPreserveThinkingField,
+  resolvePreserveThinkingOnLoad,
+  useChatRuntimeStore,
+} = await import(
   "../src/features/chat/stores/chat-runtime-store.ts"
 );
 
@@ -45,6 +48,19 @@ test("with no answer of its own the installation takes the family default", () =
   );
 });
 
+const field = (autoCompactEnabled: boolean, preserveThinking = true) =>
+  localPreserveThinkingField({
+    supportsPreserveThinking: true,
+    preserveThinking,
+    autoCompactEnabled,
+  });
+
+test("without auto-compaction only an answered switch is sent as on", () => {
+  assert.deepEqual(field(true), { preserve_thinking: true });
+  assert.deepEqual(field(false), {});
+  assert.deepEqual(field(false, false), { preserve_thinking: false });
+});
+
 test("a status that overtakes the settings GET does not strand the stored answer", async () => {
   settingsHttp.settings = { preserveThinking: false };
   settingsHttp.hold();
@@ -59,8 +75,11 @@ test("a status that overtakes the settings GET does not strand the stored answer
 });
 
 test("and the other order lands on the same value, not the opposite one", () => {
-  // The status applier publishes the family default on every model change.
   assert.equal(resolvePreserveThinkingOnLoad(QWEN38), false);
+});
+
+test("an answered switch is sent whatever auto-compaction says", () => {
+  assert.deepEqual(field(false), { preserve_thinking: true });
 });
 
 test("returning to Qwen3.8 from another family keeps the stored answer", () => {
@@ -74,7 +93,6 @@ test("the composer toggle answers for the installation too", () => {
   assert.equal(resolvePreserveThinkingOnLoad(QWEN38), true);
 });
 
-// A .tsx barrel is in these writers' import graph, so pin their wiring against source.
 test("every load and status writer resolves rather than taking the raw default", () => {
   for (const path of [
     "../src/features/chat/lib/apply-inference-status-to-store.ts",
@@ -83,7 +101,7 @@ test("every load and status writer resolves rather than taking the raw default",
     "../src/features/chat/shared-composer.tsx",
   ]) {
     const source = readFileSync(new URL(path, import.meta.url), "utf8");
-    assert.match(source, /resolvePreserveThinkingOnLoad\(/, path);
+    assert.match(source, /resolvePreserveThinkingOnLoad\(|\.\.\.loadedModelState\(/, path);
     assert.doesNotMatch(source, /preserveThinkingDefaultFromLoad\(/, path);
   }
 });

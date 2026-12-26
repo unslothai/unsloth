@@ -4,6 +4,7 @@
 import { createRoute } from "@tanstack/react-router";
 import { validateAudioSearch } from "../../features/audio/route-search.ts";
 import { requireAuth } from "../auth-guards";
+import { loadAudioPage, preloadPage } from "../media-page-loaders";
 import { Route as rootRoute } from "./__root";
 
 export const Route = createRoute({
@@ -11,6 +12,9 @@ export const Route = createRoute({
   path: "/audio",
   staticData: { titleKey: "shell.navigation.audio" },
   validateSearch: validateAudioSearch,
-  beforeLoad: () => requireAuth(),
+  beforeLoad: () => {
+    preloadPage(loadAudioPage);
+    return requireAuth();
+  },
   component: () => null,
 });

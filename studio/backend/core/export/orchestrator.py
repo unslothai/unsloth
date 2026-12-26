@@ -46,9 +46,14 @@ _CLEANUP_TIMEOUT = 30.0
 
 
 def _sweep_reap_staging_of(pid: Optional[int]) -> None:
-    """A dead worker cannot remove its REAP staging copy, a full model, so this sweeps it."""
+    """A dead worker cannot remove its temporary folders, a full model each, so this sweeps them."""
     try:
+        import psutil
         from core.export.reap import sweep_reap_staging
+
+        # A reaped POSIX child frees its pid: alive again, it may be another Studio's worker.
+        if os.name != "nt" and pid is not None and psutil.pid_exists(pid):
+            pid = None
         sweep_reap_staging(dead_pid = pid)
     except Exception as exc:  # noqa: BLE001 - cleanup must never block a stop
         logger.warning("Could not sweep REAP staging after the export worker stopped: %s", exc)
@@ -273,7 +278,10 @@ class ExportOrchestrator:
         Returns True if a live subprocess was terminated, False if none ran.
         """
         if expected_op_id is None:
-            return self._terminate_worker()
+            proc = self._proc
+            stopped = self._terminate_worker()
+            self._sweep_stopped_worker(stopped, proc)
+            return stopped
         # Held across the terminate so the op cannot end and another start in between.
         with self._op_lock:
             if self._active_op_id != expected_op_id:
@@ -281,7 +289,16 @@ class ExportOrchestrator:
                     self._cancelled_op_ids.clear()
                 self._cancelled_op_ids.add(expected_op_id)
                 return False
-            return self._terminate_worker()
+            proc = self._proc
+            stopped = self._terminate_worker()
+        # After the lock: the status route takes it on the event loop, and a delete can take seconds.
+        self._sweep_stopped_worker(stopped, proc)
+        return stopped
+
+    @staticmethod
+    def _sweep_stopped_worker(stopped: bool, proc: Any) -> None:
+        if stopped and not proc.is_alive():
+            _sweep_reap_staging_of(proc.pid)
 
     def _terminate_worker(self) -> bool:
         self._cancel_requested = True
@@ -306,8 +323,6 @@ class ExportOrchestrator:
             except Exception:
                 pass
         _terminate_worker_descendants(descendants)
-        if not proc.is_alive():
-            _sweep_reap_staging_of(proc.pid)
         return True
 
     def _spawn_subprocess(self, config: dict) -> None:
@@ -496,6 +511,8 @@ class ExportOrchestrator:
 
             if resp is None:
                 if not self._ensure_subprocess_alive():
+                    if self._proc is not None:
+                        _sweep_reap_staging_of(self._proc.pid)
                     raise RuntimeError("Export subprocess crashed during wait")
                 continue
 
@@ -570,6 +587,7 @@ class ExportOrchestrator:
         op_id: Optional[str] = None,
         offload_layers = "auto",
         adapter_free: bool = False,
+        adapter_only: bool = False,
     ) -> Tuple[bool, str]:
         """Load a checkpoint for export.
 
@@ -577,6 +595,7 @@ class ExportOrchestrator:
         ``base_model`` pins an already authorized adapter base; the worker then ignores the
         adapter config, which its owner can rewrite after the check.
         ``load_in_4bit = None`` picks 16-bit for an unquantized full fine-tune, else 4-bit.
+        ``adapter_only``: only LoRA exports follow, so a plain LoRA needs no base model weights.
         """
         validate_job_paths({"checkpoint_path": checkpoint_path})
         if load_in_4bit is None:
@@ -592,6 +611,7 @@ class ExportOrchestrator:
             "checkpoint_path": checkpoint_path,
             "base_model": base_model,
             "adapter_free": adapter_free,
+            "adapter_only": adapter_only,
             "max_seq_length": max_seq_length,
             "load_in_4bit": load_in_4bit,
             "offload_layers": offload_layers,
@@ -703,10 +723,14 @@ class ExportOrchestrator:
         expected_checkpoint: Optional[str] = None,
         op_id: Optional[str] = None,
         reap: Optional[dict] = None,
+        qat_scheme: Optional[str] = None,
+        qat_distill = None,
     ) -> Tuple[bool, str, Optional[str]]:
         return self._run_export(
             "merged",
             {
+                "qat_scheme": qat_scheme,
+                "qat_distill": qat_distill,
                 "save_directory": save_directory,
                 "format_type": format_type,
                 "push_to_hub": push_to_hub,

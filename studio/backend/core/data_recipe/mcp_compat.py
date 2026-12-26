@@ -9,15 +9,40 @@ import sys
 from contextlib import asynccontextmanager
 
 _DATA_DESIGNER_MCP_IO = "data_designer.engine.mcp.io"
+_CHECK_KEY = "Check this provider's API key."
 
 
 @asynccontextmanager
 async def _streamablehttp_client(url, headers = None):
     from mcp.client.streamable_http import streamable_http_client
     from mcp.shared._httpx_utils import create_mcp_http_client
+    from core.inference.mcp_client import note_refusal
+
     async with create_mcp_http_client(headers = headers) as client:
+        client.event_hooks["response"].append(note_refusal)
         async with streamable_http_client(url, http_client = client) as streams:
             yield streams
+
+
+@asynccontextmanager
+async def _sse_client(url, headers = None):
+    from mcp.client.sse import sse_client
+    from mcp.shared._httpx_utils import create_mcp_http_client
+    from core.inference.mcp_client import McpAccessRefused, note_refusal, watch_refusals
+
+    def hooked_client(**client_kwargs):
+        client = create_mcp_http_client(**client_kwargs)
+        client.event_hooks["response"].append(note_refusal)
+        return client
+
+    refused = watch_refusals()
+    try:
+        async with sse_client(url, headers, httpx_client_factory = hooked_client) as streams:
+            yield streams
+    except Exception as exc:
+        if refused:
+            raise McpAccessRefused(refused[0], _CHECK_KEY) from exc
+        raise
 
 
 def _negotiating_session(session_cls):
@@ -31,9 +56,16 @@ def _negotiating_session(session_cls):
         async def initialize(self):
             if getattr(self, "_negotiating", False):
                 return await super().initialize()
+            from core.inference.mcp_client import McpAccessRefused, watch_refusals
+
+            refused = watch_refusals()
             self._negotiating = True
             try:
                 await negotiate_auto(self)
+            except Exception as exc:
+                if refused:
+                    raise McpAccessRefused(refused[0], _CHECK_KEY) from exc
+                raise
             finally:
                 self._negotiating = False
             return self.initialize_result
@@ -54,6 +86,7 @@ class _PatchingLoader(importlib.abc.Loader):
     def exec_module(self, module):
         self._inner.exec_module(module)
         module.ClientSession = _negotiating_session(module.ClientSession)
+        module.sse_client = _sse_client
 
 
 class _DataDesignerMcpFinder(importlib.abc.MetaPathFinder):

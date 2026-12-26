@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Only macOS GGUF CI may set UNSLOTH_ALLOW_HOST_OFFLOAD: its runner's Metal GPU is paravirtual."""
+"""Only macOS GGUF CI may set this: its runner's Metal GPU is paravirtual."""
 
 from pathlib import Path
 
@@ -12,7 +12,6 @@ REPO = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPO / ".github" / "workflows"
 ENV_VAR = "UNSLOTH_ALLOW_HOST_OFFLOAD"
 
-# The mac GGUF phases were absorbed into the Mac UI job; the opt-out moved to its env.
 MAC_GGUF = "studio-mac-ui-smoke.yml"
 OTHER_GGUF = ["studio-inference-smoke.yml", "studio-windows-inference-smoke.yml"]
 
@@ -24,7 +23,6 @@ def _doc(name: str) -> dict:
 
 
 def test_the_mac_gguf_job_opts_out_at_job_level():
-    """Set at job level so later phases inherit it; a phase without it gets an HTTP 400 from the load."""
     jobs = _doc(MAC_GGUF)["jobs"]
     assert len(jobs) == 1, f"expected one bundled job in {MAC_GGUF}, got {list(jobs)}"
     env = next(iter(jobs.values())).get("env") or {}
@@ -36,7 +34,6 @@ def test_the_mac_gguf_job_opts_out_at_job_level():
 
 
 def test_the_opt_out_explains_itself_in_place():
-    """A bare env var here reads like a workaround someone can tidy away."""
     src = (WORKFLOWS / MAC_GGUF).read_text(encoding = "utf-8")
     head = src[: src.index(ENV_VAR)]
     comment = head[head.rindex("\n      HF_HOME") :] if "\n      HF_HOME" in head else head
@@ -51,7 +48,6 @@ def test_the_opt_out_explains_itself_in_place():
 def test_no_other_gguf_workflow_disables_the_guard(name):
     doc = _doc(name)
     offenders = []
-    # A top-level `env:` reaches every job, so it is the broadest way to set this.
     if (doc.get("env") or {}).get(ENV_VAR) is not None:
         offenders.append("workflow env (applies to every job)")
     for jid, job in (doc.get("jobs") or {}).items():
@@ -70,7 +66,6 @@ def test_no_other_gguf_workflow_disables_the_guard(name):
 
 
 def test_the_guard_still_has_its_own_tests():
-    """The mac opt-out must not be mistaken for the guard being untested."""
     owned = [
         REPO / "studio" / "backend" / "tests" / "test_host_offload_ram_guard.py",
         REPO / "studio" / "backend" / "tests" / "test_llama_cpp_placement.py",

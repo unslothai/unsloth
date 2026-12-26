@@ -24,7 +24,7 @@ def test_the_inventory_reports_a_size_per_cache(monkeypatch, client):
     monkeypatch.setattr(
         settings_route,
         "cache_inventory",
-        lambda refresh = False: {
+        lambda refresh = False, group = None: {
             "caches": [
                 {
                     "key": "uv",
@@ -110,8 +110,8 @@ def test_an_api_key_caller_cannot_delete_anything(monkeypatch):
 def test_recheck_asks_for_a_fresh_walk(monkeypatch, client):
     asked: list = []
 
-    def fake_inventory(refresh = False):
-        asked.append(refresh)
+    def fake_inventory(refresh = False, group = None):
+        asked.append((refresh, group))
         return {
             "caches": [],
             "total_bytes": 0,
@@ -123,7 +123,10 @@ def test_recheck_asks_for_a_fresh_walk(monkeypatch, client):
     monkeypatch.setattr(settings_route, "cache_inventory", fake_inventory)
     client.get("/api/settings/caches")
     client.get("/api/settings/caches?refresh=true")
-    assert asked == [False, True]
+    client.get("/api/settings/caches?refresh=true&group=models")
+    assert asked == [(False, None), (True, None), (True, "models")]
+    assert client.get("/api/settings/caches?refresh=true&group=/etc").status_code == 422
+    assert len(asked) == 3
 
 
 def test_an_api_key_caller_cannot_force_a_rescan(monkeypatch):
@@ -134,7 +137,7 @@ def test_an_api_key_caller_cannot_force_a_rescan(monkeypatch):
     app.dependency_overrides[authenticated_via_api_key] = lambda: True
     asked: list = []
 
-    def fake_inventory(refresh = False):
+    def fake_inventory(refresh = False, group = None):
         asked.append(refresh)
         return {
             "caches": [],
@@ -147,6 +150,7 @@ def test_an_api_key_caller_cannot_force_a_rescan(monkeypatch):
     monkeypatch.setattr(settings_route, "cache_inventory", fake_inventory)
     remote = TestClient(app)
     assert remote.get("/api/settings/caches?refresh=true").status_code == 403
+    assert remote.get("/api/settings/caches?refresh=true&group=models").status_code == 403
     assert asked == []
     assert remote.get("/api/settings/caches").status_code == 200
     assert asked == [False]

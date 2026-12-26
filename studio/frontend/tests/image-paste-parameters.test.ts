@@ -24,7 +24,6 @@ import { readSrc } from "./helpers/kit.ts";
 
 const DEFAULTS = { width: 1024, height: 1024, steps: 8, guidance: 3.5 };
 
-// What Civitai's "Copy generation data" gives for an SDXL Pony image (shape of a real one).
 const CIVITAI = [
   "score_9, score_8_up, 1girl, solo, <lora:add-detail-xl:0.8>, (masterpiece:1.2), <lora:missing_style:1>, smile",
   "Negative prompt: score_4, lowres, bad hands",
@@ -56,10 +55,9 @@ test("a Civitai block parses: legacy sampler name, JSON values with commas, quot
   // The (masterpiece:1.2) weight stays in the prompt; only sd.cpp parses it.
   const emphasis = "prompt emphasis ((masterpiece:1.2)) is passed as plain text";
   assert.equal(r.prompt.includes("(masterpiece:1.2)"), true);
-  // Clip skip 2 is what SDXL already renders, so nothing is reported for it there.
+  // Clip skip 2 is what SDXL already renders.
   assert.deepEqual(importNotApplied(r, "sdxl"), [emphasis]);
   assert.deepEqual(importNotApplied(r, "sdxl", true), []);
-  // Any other family (or none loaded) applies no clip skip, so it is named.
   assert.deepEqual(importNotApplied(r), [emphasis, "Clip skip 2"]);
   assert.deepEqual(importNotApplied(r, "flux", true), ["Clip skip 2"]);
   assert.deepEqual(importNotApplied({ prompt: "p", clip_skip: 1 }, "flux"), []);
@@ -78,7 +76,6 @@ test("the fields reader unquotes, keeps JSON whole and skips non-fields like re_
       ["Seed", "5"],
     ],
   );
-  // An unclosed JSON value falls back to the next comma rather than eating the line.
   assert.deepEqual(a1111Fields("Resources: [oops, Seed: 5"), [
     ["Resources", "[oops"],
     ["Seed", "5"],
@@ -94,7 +91,7 @@ test("Clip skip, CFG rescale and variation seed are named as not applied; hires 
   assert.equal(r.cfg_rescale, 0.7);
   assert.equal(r.variation_seed, 99);
   assert.equal(r.variation_strength, 0.3);
-  // The hires keys map onto Hires fix; the Denoising strength beside them is its denoise, not img2img.
+  // The Denoising strength beside the hires keys is the hires denoise, not img2img.
   assert.equal(r.hires, undefined);
   assert.equal(r.hires_scale, 1.5);
   assert.equal(r.hires_steps, 10);
@@ -108,7 +105,6 @@ test("Clip skip, CFG rescale and variation seed are named as not applied; hires 
     "variation seed 99 (strength 0.3)",
     "VAE: sdxl_vae.safetensors",
   ]);
-  // ADetailer's keys restore Studio's Detailer instead of being named as not applied.
   assert.equal((r.detailer as { model?: string } | undefined)?.model, "face_yolov8n.pt");
   assert.deepEqual(unknownRecipeKeys(r), []);
   for (const label of [
@@ -289,7 +285,7 @@ test("the Images page wires paste into the same restore path as a drop", () => {
   );
   assert.match(
     page,
-    /\.\.\.importNotApplied\(\n\s+recipe,\n\s+status\?\.loaded \? status\.family : null,\n\s+Boolean\(status\?\.loaded && isNativeEngineStatus\(status\)\),\n\s+sdCaps,\n\s+\),/,
+    /\.\.\.importNotApplied\(\n\s+recipe,\n\s+status\?\.loaded \? status\.family : null,\n\s+engineWeightsPrompt\(status\),\n\s+sdCaps,\n\s+Boolean\(status\?\.loaded && isNativeEngineStatus\(status\)\),\n\s+\),/,
   );
   assert.match(
     page,
@@ -312,14 +308,12 @@ test("LoRA tags pasted before a LoRA-capable model is resident match the whole l
     fetched += 1;
     return local;
   };
-  // No catalog on the page yet: the installed adapter is found, not reported missing.
   assert.deepEqual(await matchLoraTagsForImport(tags, false, [], fetchAll), {
     loras: ["add-detail-xl:0.8"],
     unmatched: ["missing"],
     notes: [],
   });
   assert.equal(fetched, 1);
-  // A resident catalog is used as is, with no extra request.
   assert.deepEqual(
     await matchLoraTagsForImport(tags, true, local, fetchAll),
     matchLoraTags(tags, local),
@@ -330,7 +324,6 @@ test("LoRA tags pasted before a LoRA-capable model is resident match the whole l
     notes: [],
   });
   assert.equal(fetched, 1);
-  // The list cannot be read: nothing is called missing.
   const failed = await matchLoraTagsForImport(tags, false, [], async () => {
     throw new Error("offline");
   });
@@ -344,7 +337,6 @@ test("LoRA tags pasted before a LoRA-capable model is resident match the whole l
     page,
     /let tagged = await matchLoraTagsForImport\(\n\s+recipe\.lora_tags,\n\s+\/\/[^\n]*\n\s+loraCapable && loraCatalogFamily === \(status\?\.family \?\? null\),\n\s+availableLoras,\n\s+\/\/[^\n]*\n\s+\(\) => listDiffusionLoras\(status\?\.loaded \? \(status\.family \?\? undefined\) : undefined\),\n\s+\);/,
   );
-  // The resident catalog counts only once the fetch for the current family has landed.
   assert.match(
     page,
     /setLoraCatalogFamily\(undefined\);\n\s+if \(!loraCapable\) \{/,
@@ -363,7 +355,6 @@ test("LoRAs past the request's adapter limit are named as not applied", () => {
     `lora${MAX_LORAS}`,
     `lora${MAX_LORAS + 1}`,
   ]);
-  // Duplicates and invalid rows are not counted against the limit.
   assert.deepEqual(
     lorasOverLimit({ prompt: "p", loras: [...loras.slice(0, MAX_LORAS), "lora0:0.5", "bad"] }),
     [],
@@ -411,7 +402,6 @@ test("a non-default A1111 Emphasis mode is named as not applied; Original stays 
 
 test("a paste is reported applied only once its settings land, and a later import wins", () => {
   const page = readSrc("features/images/images-page.tsx");
-  // A sequence token taken before the LoRA lookup: an earlier import finishing late changes nothing.
   assert.match(
     page,
     /async \(recipe: ImportedRecipe\): Promise<boolean> => \{\n\s+const seq = \+\+importSeq\.current;\n\s+const modelBefore = loadedModelKey\(status\);\n\s+let tagged = await matchLoraTagsForImport\(/,
@@ -422,7 +412,6 @@ test("a paste is reported applied only once its settings land, and a later impor
   );
   assert.match(page, /\n\s+return true;\n\s+\},\n\s+\[restoreSettings, width, height,/);
   assert.match(page, /await applyImportedRecipe\(recipe\);\n\s+\},\n\s+\[applyImportedRecipe\],/);
-  // The dialog clears and closes only after the awaited apply succeeded.
   const dialog = readSrc("features/images/paste-parameters-dialog.tsx");
   assert.match(dialog, /onApply: \(text: string\) => Promise<boolean>;/);
   assert.match(

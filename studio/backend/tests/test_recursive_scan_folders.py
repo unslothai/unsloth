@@ -8,6 +8,8 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from hub.services.models import local_inventory
 from storage import studio_db
@@ -16,9 +18,7 @@ from storage import studio_db
 @pytest.fixture(autouse = True)
 def _registrable_tmp(monkeypatch):
     # macOS denies /private/var, where pytest keeps tmp_path.
-    from hub.storage import scan_folders
     monkeypatch.setattr(studio_db, "_denied_path_prefixes", lambda: [])
-    monkeypatch.setattr(scan_folders, "_denied_path_prefixes", lambda: [])
 
 
 def _gguf(path: Path) -> Path:
@@ -127,14 +127,20 @@ def test_storage_round_trips_and_updates_the_flag(tmp_path):
     assert studio_db.list_scan_folders()[0]["recursive"] is False
 
 
-def test_hub_storage_shares_the_flag(tmp_path):
-    from hub.storage import scan_folders
-
-    folder = tmp_path / "models"
+def test_a_folder_added_before_its_location_was_denied_keeps_its_switch(tmp_path, monkeypatch):
+    folder, other = tmp_path / "models", tmp_path / "other"
     folder.mkdir()
-    row, _ = scan_folders.add_scan_folder_with_status(str(folder), True)
-    assert scan_folders.list_scan_folders()[0]["recursive"] is True
-    assert studio_db.list_scan_folders()[0]["id"] == row["id"]
+    other.mkdir()
+    row = studio_db.add_scan_folder(str(folder))
+    monkeypatch.setattr(studio_db, "_denied_path_prefixes", lambda: [os.path.realpath(tmp_path)])
+
+    changed, _ = studio_db.add_scan_folder_with_status(row["path"], True)
+    assert changed["id"] == row["id"] and changed["recursive"]
+    with pytest.raises(ValueError, match = "is not allowed"):
+        studio_db.add_scan_folder(str(other))
+    assert studio_db.remove_scan_folder(row["id"])
+    with pytest.raises(ValueError, match = "is not allowed"):
+        studio_db.add_scan_folder(str(folder))
 
 
 def test_an_existing_table_gains_the_column(tmp_path):
@@ -162,6 +168,27 @@ def test_add_endpoint_threads_the_flag(tmp_path):
     row = local_inventory.add_scan_folder_response(str(folder), True)
     assert row["recursive"] == 1
     assert os.path.samefile(row["path"], folder)
+
+
+@pytest.mark.parametrize("prefix, takes_a_file", [("/api/hub", True), ("/api/models", False)])
+def test_add_endpoint_docs_match_what_it_does_with_a_weight_file(tmp_path, prefix, takes_a_file):
+    from auth.authentication import authenticated_via_api_key, get_current_subject
+    from hub.routes import inventory
+    from routes import models
+
+    app = FastAPI()
+    app.include_router((inventory if takes_a_file else models).router, prefix = prefix)
+    app.dependency_overrides[get_current_subject] = lambda: "alice"
+    app.dependency_overrides[authenticated_via_api_key] = lambda: False
+    weights = _gguf(tmp_path / "models" / "tiny-Q4_K_M.gguf")
+    url = f"{prefix}/scan-folders"
+    response = TestClient(app).post(url, json = {"path": str(weights)})
+    assert response.status_code == (201 if takes_a_file else 400), response.text
+
+    spec = app.openapi()
+    body = spec["paths"][url]["post"]["requestBody"]["content"]["application/json"]["schema"]
+    schema = spec["components"]["schemas"][body["$ref"].rsplit("/", 1)[-1]]
+    assert ("file" in schema["properties"]["path"]["description"]) == takes_a_file
 
 
 def test_a_config_only_folder_does_not_hide_the_model_below_it(tmp_path):

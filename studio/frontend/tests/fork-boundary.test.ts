@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
@@ -136,7 +136,7 @@ test("the divider is gated on the anchor the tracker resolved", () => {
     /if \(anchor === undefined \|\| anchor !== messageId\) return null;/,
   );
   assert.match(text, /anchorByThreadId\[threadId\]/);
-  assert.match(text, /Continued from chat/);
+  assert.match(text, /t\("messageActions\.continuedFromChat"\)/);
 });
 
 test("only the tracker selects the message array, never a row", () => {

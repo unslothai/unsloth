@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Mixed H100+A100: TMA must hold on every card; launches and scratch follow the operands' device."""
-
 import ast
 import contextlib
 import importlib.util
@@ -27,7 +25,6 @@ PKG = "_unsloth_gg_spoof"
 
 
 def _cuda_visible_capabilities():
-    """The real unsloth.device_type helper, without importing the GPU-only package."""
     source = (ROOT / "unsloth" / "device_type.py").read_text(encoding = "utf-8")
     node = next(
         n
@@ -57,7 +54,6 @@ def _load(
     caps,
     triton_has_tma = True,
 ):
-    """interface.py under a throwaway package, with stubbed unsloth imports and spoofed cards."""
     launches, guard_stack = [], []
 
     @contextlib.contextmanager
@@ -84,7 +80,7 @@ def _load(
         )
 
     monkeypatch.setattr(torch.cuda, "get_device_properties", get_device_properties)
-    # FakeTensorMode opens a real context on a fake tensor's device (cuda:1 is absent on one-GPU hosts).
+    # FakeTensorMode opens a real context on a fake tensor's device; cuda:1 may be absent.
     monkeypatch.setattr(
         "torch._subclasses.fake_tensor.init_gpu_context", lambda device: None, raising = False
     )
@@ -104,6 +100,7 @@ def _load(
         "unsloth.device_type": types.SimpleNamespace(
             cuda_visible_capabilities = _cuda_visible_capabilities()
         ),
+        "unsloth.fake_tensors": types.SimpleNamespace(is_cpp_fake_tensor = lambda x: False),
         "unsloth.kernels.utils": types.SimpleNamespace(torch_gpu_device = torch_gpu_device),
         PKG: types.ModuleType(PKG),
         f"{PKG}.kernels": types.ModuleType(f"{PKG}.kernels"),
@@ -222,9 +219,7 @@ def test_each_card_autotunes_its_own_copy(monkeypatch):
 
 
 def test_identical_cards_share_one_autotune_cache(monkeypatch):
-    # device_map="auto" over identical cards: tune once, as with one shared tuner. Each card keeps
-    # its own tuner object: Triton writes per-run state (nargs) on it, and per-device autograd
-    # threads can run two cards' kernels at once.
+    # Triton writes nargs on a tuner and autograd threads run cards concurrently: one tuner per card.
     module, _ = _load(monkeypatch, [H100, H100, A100])
     base = _Tuner()
     tuner0 = module._autotuner_for(base, torch.device("cuda", 0))
@@ -299,7 +294,7 @@ def test_device_properties_are_read_per_card(monkeypatch):
 
 
 def test_autotune_cache_reads_the_per_card_tuners_config():
-    # The selected config lives on the per-card copy on multi-GPU hosts; reading the shared kernel misses it.
+    # On multi-GPU hosts the selected config lives on the per-card tuner copy, not the shared kernel.
     import ast
 
     tree = ast.parse((GG_DIR.parent / "autotune_cache.py").read_text(encoding = "utf-8"))
@@ -311,7 +306,7 @@ def test_autotune_cache_reads_the_per_card_tuners_config():
 
 
 def test_benchmark_postprocesses_the_per_card_tuner():
-    # postprocess_autotune_results reads .cache; on several GPUs only the per-card copy has it.
+    # On several GPUs only the per-card tuner copy has .cache.
     import ast
 
     tree = ast.parse((GG_DIR.parent / "benchmark" / "utils.py").read_text(encoding = "utf-8"))
@@ -331,8 +326,7 @@ def test_benchmark_postprocesses_the_per_card_tuner():
 
 
 def test_identical_cards_launch_concurrently(monkeypatch):
-    # Per-device autograd threads launch on two identical cards at once: a cached launch on one card
-    # must not wait on the other card's launch or tuning (no model-wide lock around run).
+    # No model-wide lock around run: one card must not wait on another's launch or tuning.
     import threading
 
     module, _ = _load(monkeypatch, [H100, H100])
@@ -341,13 +335,13 @@ def test_identical_cards_launch_concurrently(monkeypatch):
 
     class Tuner(_Tuner):
         def run(self, key = "shape"):
-            barrier.wait()  # both cards inside run at the same time, or BrokenBarrierError
+            barrier.wait()
             finished.append(self.cache.get(key))
             return self.cache.get(key)
 
     base = Tuner()
     tuners = [module._autotuner_for(base, torch.device("cuda", i)) for i in (0, 1)]
-    tuners[0].cache["shape"] = "h100-config"  # warm: shared by both identical cards
+    tuners[0].cache["shape"] = "h100-config"
     errors = []
 
     def launch(tuner):
@@ -403,7 +397,6 @@ def _launch_tiles(
     stages,
     dtype = torch.bfloat16,
 ):
-    """Run the three non-autotuned impls on cuda:operand_index (current: cuda:0); return each launch's tiles."""
     module, _ = _load(monkeypatch, caps)
     real = torch.cuda.get_device_properties
 
@@ -449,8 +442,7 @@ def _launch_tiles(
 
 
 def test_caller_tiles_fitted_for_the_current_card_are_refit_for_the_operand_card(monkeypatch):
-    # Released unsloth_zoo passes no device: an H100-fitted bf16 dX (64, 64, 256, 4) needs 122,880 B,
-    # over the L4's 101,376 B. The launch on the L4 operand shrinks it to fit; the H100 copy is untouched.
+    # Released unsloth_zoo passes no device, so tiles fitted for an H100 must be refit on the L4.
     ac, got = _launch_tiles(monkeypatch, [H100, L4], 1, 64, 64, 256, 4)
     assert (
         ac._estimate_smem(

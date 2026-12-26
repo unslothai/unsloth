@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * Streamdown's default sanitize schema strips `data:image` srcs before harden runs, and it only
- * extends the schema with `allowedTags` for its own default pipeline (identity check), so callers
- * passing one must merge it themselves. Unknown tags are made text before `raw` so they survive.
- * Sanitize and harden still decide every element.
- */
+/** Streamdown merges allowedTags only into its default pipeline; custom pipelines must merge them. */
 import type { Element, Root, RootContent } from "hast";
 import type { Pluggable, Plugin } from "unified";
 import { defaultRehypePlugins } from "streamdown";
+import { rehypeContentPosition } from "./rehype-content-position.ts";
 
 interface SanitizeSchema {
   tagNames?: string[];
@@ -19,7 +15,6 @@ interface SanitizeSchema {
 
 const HTML_TAG_NAME = /^\s*<\/?([a-z][^\s/<>]*)/i;
 const INNER_TAG = /<(\/?)([a-z][^\s/<>]*)/gi;
-// Formatting tags left for sanitize to unwrap: in raw HTML blocks always, in prose only matched.
 const UNWRAPPED_TAGS = new Set([
   "abbr",
   "big",
@@ -34,15 +29,36 @@ const UNWRAPPED_TAGS = new Set([
   "small",
   "u",
 ]);
+const BLOCK_PARENTS = new Set(["blockquote", "li"]);
+const BARE_VOID_TAGS = new Set(["br", "hr"]);
+const VOID_TAGS = new Set([
+  "area",
+  "base",
+  "br",
+  "col",
+  "embed",
+  "hr",
+  "img",
+  "input",
+  "link",
+  "meta",
+  "source",
+  "track",
+  "wbr",
+]);
+const HAS_ATTRIBUTES = /^\s*<[a-z][^\s/<>]*\s+[^\s/>]/i;
 
-function matchedFormattingTags(children: RootContent[]): Set<string> {
+function matchedTags(
+  children: RootContent[],
+  isPaired: (name: string) => boolean,
+): Set<string> {
   const matched = new Set<string>();
   const open = new Map<string, string[]>();
   children.forEach((child, index) => {
     if (child.type !== "raw") return;
     for (const tag of child.value.matchAll(INNER_TAG)) {
       const name = tag[2].toLowerCase();
-      if (!UNWRAPPED_TAGS.has(name)) continue;
+      if (!isPaired(name)) continue;
       const key = `${index}:${tag.index}`;
       const openers = open.get(name) ?? [];
       open.set(name, openers);
@@ -62,18 +78,40 @@ interface LiteralTagOptions {
   unwrapFormatting: boolean;
 }
 
-// One options object: Streamdown keys its processor cache on a plugin's first option only.
+// Streamdown caches by a plugin's first option only, so pass one object.
 const rehypeLiteralUnknownTags: Plugin<[LiteralTagOptions], Root> =
   function rehypeLiteralUnknownTags({ tagNames, unwrapFormatting }) {
     const schemaTags = new Set(tagNames);
+    const isSchemaTag = (name: string) => schemaTags.has(name.toLowerCase());
     return (tree) => {
+      const raws: RootContent[] = [];
+      (function collect(node: Root | Element): void {
+        for (const child of node.children) {
+          if (child.type === "raw") raws.push(child);
+          else if (child.type === "element") collect(child);
+        }
+      })(tree);
+      const closed = matchedTags(raws, isSchemaTag);
+      const isProseMarkup = (
+        raw: RootContent & { value: string },
+        tag: string,
+      ) => {
+        const name = tag.toLowerCase();
+        if (BARE_VOID_TAGS.has(name)) return true;
+        if (VOID_TAGS.has(name)) return HAS_ATTRIBUTES.test(raw.value);
+        return closed.has(`${raws.indexOf(raw)}:${raw.value.indexOf("<")}`);
+      };
       function walk(node: Root | Element): void {
         const children: RootContent[] = node.children;
         const matched = unwrapFormatting
-          ? matchedFormattingTags(children)
+          ? matchedTags(children, (name) => UNWRAPPED_TAGS.has(name))
           : new Set<string>();
-        const isSchemaTag = (name: string) =>
-          schemaTags.has(name.toLowerCase());
+        const inProse =
+          node.type === "element" &&
+          (!BLOCK_PARENTS.has(node.tagName) ||
+            children.some(
+              (child) => child.type === "text" && child.value.trim(),
+            ));
         children.forEach((child, index) => {
           if (child.type === "element") {
             walk(child);
@@ -84,7 +122,7 @@ const rehypeLiteralUnknownTags: Plugin<[LiteralTagOptions], Root> =
           if (!tag) return;
           if (
             child.value.includes(">") &&
-            (isSchemaTag(tag) ||
+            ((isSchemaTag(tag) && (!inProse || isProseMarkup(child, tag))) ||
               (unwrapFormatting &&
                 node.type === "root" &&
                 UNWRAPPED_TAGS.has(tag.toLowerCase())) ||
@@ -100,7 +138,7 @@ const rehypeLiteralUnknownTags: Plugin<[LiteralTagOptions], Root> =
             );
             return;
           }
-          // Streamdown's memoised components only re-render when the node position changes.
+          // Streamdown memo re-renders only when node position changes.
           const { position } = child;
           const text = { type: "text" as const, value: child.value, position };
           children[index] =
@@ -130,7 +168,7 @@ function literalTagPipeline(
     SanitizeSchema,
   ];
   const [sanitizePlugin, schema] = sanitize;
-  // Positional on purpose: Streamdown builds its default pipeline from `Object.values` in order.
+  // Positional: Streamdown uses `Object.values` order.
   const [raw, , harden] = Object.values(defaultRehypePlugins);
   const tagNames = [...(schema.tagNames ?? []), ...Object.keys(allowedTags)];
   return [
@@ -150,13 +188,13 @@ function literalTagPipeline(
     ],
     ...beforeHarden,
     harden,
+    rehypeContentPosition,
   ];
 }
 
 export function withLiteralUnknownTags(
   allowedTags: Record<string, string[]> = {},
   beforeHarden: Pluggable[] = [],
-  // Model cards inline icons as `data:image/svg+xml`; harden still only honors `data:image/*` on img.
   { dataImages = false }: { dataImages?: boolean } = {},
 ): Pluggable[] {
   return literalTagPipeline(
@@ -171,7 +209,6 @@ export function withDataImageSupport(
   allowedTags: Record<string, string[]>,
   beforeHarden: Pluggable[] = [],
 ): Pluggable[] {
-  // Harden still gates on `allowDataImages` and only honors `data:image/*`.
   // Replies mention tags in prose, so none are unwrapped.
   return literalTagPipeline(allowedTags, ["data"], beforeHarden, false);
 }

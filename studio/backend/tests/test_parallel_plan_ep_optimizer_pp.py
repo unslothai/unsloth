@@ -82,29 +82,41 @@ def _ep(
     return pp.plan(request, _host(2), _model(moe = True, **model))
 
 
-@pytest.mark.parametrize("optim", ["muon", "adafactor"])
-@pytest.mark.parametrize(
-    "target_modules",
-    [
-        None,
-        [],
-        ["all-linear"],
-        ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
-        ["down_proj"],
-    ],
-)
-def test_expert_lora_with_a_whole_parameter_optimizer_is_refused_before_launch(
-    optim, target_modules
-):
+# These read the whole weight over the GPUs (#25898); another library's Muon would step on its slice alone.
+_WHOLE_WEIGHT = ["muon", "muon_8bit", "adafactor"]
+_SLICE_ONLY = ["otherlib.muon", "torch.optim.adafactor"]
+_TRAINED_EXPERTS = [
+    None,
+    [],
+    ["all-linear"],
+    ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
+    ["down_proj"],
+]
+
+
+@pytest.mark.parametrize("optim", _WHOLE_WEIGHT)
+@pytest.mark.parametrize("target_modules", _TRAINED_EXPERTS)
+def test_expert_lora_with_a_whole_weight_optimizer_plans(optim, target_modules):
+    assert _ep(optim, target_modules)["launcher"] == "multi_process"
+
+
+@pytest.mark.parametrize("optim", _SLICE_ONLY)
+@pytest.mark.parametrize("target_modules", _TRAINED_EXPERTS)
+def test_expert_lora_with_a_slice_only_optimizer_is_refused_before_launch(optim, target_modules):
     with pytest.raises(pp.ParallelPlanError) as err:
         _ep(optim, target_modules)
     payload = err.value.payload
     assert payload["code"] == "parallel_unsupported", payload
-    assert "Muon or Adafactor" in payload["message"], payload
+    assert "under expert parallel with trainable experts" in payload["message"], payload
 
 
-@pytest.mark.parametrize("optim", ["muon", "adafactor"])
-def test_full_finetune_with_a_whole_parameter_optimizer_is_refused_before_launch(optim):
+@pytest.mark.parametrize("optim", _WHOLE_WEIGHT)
+def test_full_finetune_with_a_whole_weight_optimizer_plans(optim):
+    assert _ep(optim, mode = "full")["launcher"] == "multi_process"
+
+
+@pytest.mark.parametrize("optim", _SLICE_ONLY)
+def test_full_finetune_with_a_slice_only_optimizer_is_refused_before_launch(optim):
     with pytest.raises(pp.ParallelPlanError) as err:
         _ep(optim, mode = "full")
     assert err.value.payload["code"] == "parallel_unsupported", err.value.payload
@@ -133,9 +145,11 @@ def test_per_expert_lists_of_a_4bit_gpt_oss_keep_muon():
     assert plan["launcher"] == "multi_process"
 
 
-def test_a_16bit_gpt_oss_stack_still_refuses_muon():
+def test_a_16bit_gpt_oss_stack_refuses_only_a_slice_only_muon():
+    model = dict(family = "gpt_oss", mode = "lora", experts = 32)
+    assert _ep("muon", **model)["launcher"] == "multi_process"
     with pytest.raises(pp.ParallelPlanError) as err:
-        _ep("muon", family = "gpt_oss", mode = "lora", experts = 32)
+        _ep("otherlib.muon", **model)
     assert err.value.payload["code"] == "parallel_unsupported", err.value.payload
 
 

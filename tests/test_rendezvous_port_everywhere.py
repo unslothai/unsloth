@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Every distributed test takes MASTER_PORT from tests/_rendezvous_port.py.
-
-A port from ``bind(("127.0.0.1", 0))`` is in the kernel's ephemeral range, and it is released before rank 0
-listens on it, so another xdist worker's gloo connection can take it first and the ranks die with
-EADDRINUSE. That happened to test_tp_native_gloo.py in Repo tests (CPU, gloo) after #14334 had moved most,
-but not all, of the distributed tests onto the shared helper.
-"""
+"""A free port can be taken before rank 0 listens (EADDRINUSE)."""
 
 from __future__ import annotations
 
@@ -17,7 +11,7 @@ from pathlib import Path
 import pytest
 
 TESTS = Path(__file__).resolve().parent
-# Studio tests pick ports for HTTP servers they start themselves, not for a torch rendezvous.
+# Studio tests pick ports for their own HTTP servers, not for a torch rendezvous.
 SKIP = {TESTS / "studio", TESTS / "_rendezvous_port.py"}
 RENDEZVOUS = ("MASTER_PORT", "master_port", "init_process_group", "TCPStore")
 
@@ -50,7 +44,7 @@ def _offenders():
     for path in _test_files():
         source = path.read_text(encoding = "utf-8")
         if not any(word in source for word in RENDEZVOUS):
-            continue  # a port for a server the test starts itself, not a torch rendezvous
+            continue
         tree = ast.parse(source)
         name = path.relative_to(TESTS.parent).as_posix()
         free_port = [

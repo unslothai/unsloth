@@ -18,19 +18,18 @@ import {
 } from "../api/export-api";
 import type { ExportMethod } from "../constants";
 
-// Here, not in export-api: tests swap that module for a stub of its request functions.
+// Kept out of export-api: tests swap that module for a stub.
 function exportDrafterFrom(
   details: ExportOperationResponse["details"] | undefined,
 ): ExportDrafterInfo | null {
   const drafter = details?.drafter;
   if (typeof drafter !== "object" || drafter === null) return null;
   const strategy = (drafter as Record<string, unknown>).strategy;
-  return strategy === "mtp" || strategy === "eagle3"
+  return strategy === "mtp" || strategy === "eagle3" || strategy === "dspark"
     ? (drafter as ExportDrafterInfo)
     : null;
 }
 
-/** Thrown by status recovery when the backend reports the op was cancelled. */
 class ExportCanceledError extends Error {
   constructor() {
     super("Export canceled");
@@ -38,7 +37,7 @@ class ExportCanceledError extends Error {
   }
 }
 
-// Recovery when a Cloudflare 524 cuts off the blocking run POST while the run keeps going.
+// Recovers when a Cloudflare 524 cuts the run POST while the run continues.
 const RECOVERY_POLL_INTERVAL_MS = 1500;
 const RECOVERY_GRACE_MS = 15000;
 const RECOVERY_MAX_MS = 2 * 60 * 60 * 1000;
@@ -94,7 +93,6 @@ async function recoverViaStatus(
   throw new Error("Timed out waiting for the export to finish.");
 }
 
-/** Every quant in the run folder's gguf/export.json, else the ones requested. */
 export function decisionQuantizations(
   details: ExportOperationResponse["details"] | undefined,
   requested: string[],
@@ -144,8 +142,7 @@ function runResult(
   };
 }
 
-// Keep the same scrollback depth as the backend ring buffer so the inline
-// panel shows the full server-side history.
+// Matches the backend ring buffer's depth.
 const MAX_LOG_LINES = 4000;
 
 export type ExportPhase =
@@ -166,7 +163,6 @@ export interface ExportRunSummary {
   quantLevels: string[];
   mergedFormats: string[];
   destination: ExportDestination;
-  /** REAP expert pruning applied before the export, e.g. "25% of experts removed", else null. */
   reapLabel?: string | null;
   isAdapter?: boolean;
   outputLabels?: string[];
@@ -202,9 +198,7 @@ export interface RunExportParams {
   privateRepo: boolean;
   baseModelId?: string | null;
   installMissingDependencies?: boolean;
-  /** Prune MoE experts with REAP before exporting; loads the model in 16-bit. Off when null. */
   reap?: ReapOptions | null;
-  /** Decision model (Clef / Laya): labels the run folder's gguf/ output with the quants it holds. */
   decisionOutputLabel?: (quantizations: string[]) => string;
   summary: ExportRunSummary;
 }
@@ -212,7 +206,7 @@ export interface RunExportParams {
 interface ExportRuntimeState {
   phase: ExportPhase;
   isExporting: boolean;
-  /** True while this store's runExport drives the run (not a reload-recovered one). */
+  /** False for a reload-recovered run. */
   ownsRun: boolean;
   method: ExportMethod | null;
   summary: ExportRunSummary | null;
@@ -220,19 +214,16 @@ interface ExportRuntimeState {
   quantIndex: number;
   stage: string | null;
   logLines: ExportLogEntry[];
-  /** Lines trimmed off the head of `logLines` this run, so `logBase + i` is a stable row key. */
+  /** Lines trimmed this run; `logBase + i` is a stable row key. */
   logBase: number;
   lastSeq: number | null;
   connected: boolean;
-  /** POST response lost to a tunnel timeout; settling via /api/export/status. */
   reconnecting: boolean;
   startedAt: number | null;
-  /** `outputPath` is kept for back-compat; `outputPaths` has one entry per folder. */
   result: {
     outputPath: string | null;
     outputPaths: { label: string; path: string }[];
     destination: ExportDestination;
-    /** Set when the export carried a trained drafter (MTP head or EAGLE-3). */
     drafter?: ExportDrafterInfo | null;
   } | null;
   error: string | null;
@@ -389,7 +380,7 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
             state.isExporting && state.startedAt ? state.startedAt : Date.now(),
         };
       }
-      // A followed run settles from its own record, never from a later op's legacy status.
+      // A followed run settles from its own record, never a later op's status.
       if (
         run !== null &&
         !runPhase &&
@@ -456,7 +447,7 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
         }
         return { ...base, isExporting: false, phase: "idle" as const };
       }
-      // The same object makes zustand skip notifying, so an idle poll re-renders nothing.
+      // Returning the same object makes zustand skip notifying.
       if (state.hasHydrated && state.backendActive === base.backendActive) {
         return state;
       }
@@ -475,7 +466,7 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
     if (!get().isExporting) return;
     set({ cancelRequested: true });
     try {
-      // An untagged job attached from status has no id: stop whatever is running.
+      // A job attached from status may have no id; this stops whatever runs.
       await cancelExport(get().opId);
     } catch {
       // The in-flight POST still rejects when the worker dies, giving the canceled phase.
@@ -579,8 +570,7 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
           ),
           reap: params.reap ?? null,
         })),
-        // Send the whole quant list in ONE call: the model is merged once and every GGUF comes
-        // from that single merge (unsloth save_to_gguf loops internally).
+        // One call with all quants, so the model is merged only once.
         gguf:
           params.exportMethod === "gguf"
             ? {
@@ -588,7 +578,6 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
                 quantization_method: params.quantLevels,
                 push_to_hub: pushToHub,
                 repo_id: params.repoId,
-                // Fall back to the load token; both are the same HF token.
                 hf_token: params.token ?? params.loadToken ?? null,
                 imatrix: params.useImatrix,
                 imatrix_path: params.useImatrix
@@ -662,7 +651,7 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
         });
       }
     } finally {
-      // The server frees the worker; only the run that still owns the store releases ownership.
+      // Only the run that still owns the store releases ownership.
       if (isCurrent()) {
         set({ ownsRun: false });
       }
@@ -670,7 +659,6 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
   },
 }));
 
-/** No byte-level signal exists, so progress is phase plus completed-quant based. */
 export function selectExportProgressPercent(state: ExportRuntimeStore): number {
   const total = Math.max(1, state.quantTotal);
   const exportBand = () => {
@@ -688,7 +676,6 @@ export function selectExportProgressPercent(state: ExportRuntimeStore): number {
       return 100;
     case "error":
     case "canceled":
-      // Freeze near where it stopped so the bar does not snap back to 0.
       return Math.max(8, exportBand());
     default:
       return 0;

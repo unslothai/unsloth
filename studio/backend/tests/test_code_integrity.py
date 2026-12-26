@@ -2,12 +2,18 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 """A code integrity refusal needs the opposite advice to a corrupt download."""
 
+import contextlib
+import sys
+import types
+
 import pytest
 
+from utils import code_integrity
 from utils.code_integrity import (
     code_integrity_block_reason,
     code_integrity_user_message,
     is_bad_image_text,
+    refused_library_message,
 )
 
 
@@ -15,6 +21,31 @@ class _WinError(OSError):
     def __init__(self, winerror: int):
         super().__init__("launch failed")
         self.winerror = winerror
+
+
+@pytest.mark.parametrize(
+    "platform, state, expected",
+    [
+        ("win32", 1, True),
+        ("win32", 0, False),
+        ("win32", 2, False),
+        ("win32", None, False),
+        ("linux", 1, False),
+    ],
+)
+def test_smart_app_control_is_read_from_the_registry(monkeypatch, platform, state, expected):
+    def query(_key, name):
+        assert name == "VerifiedAndReputablePolicyState"
+        if state is None:
+            raise FileNotFoundError(name)
+        return state, 4
+
+    winreg = types.SimpleNamespace(
+        HKEY_LOCAL_MACHINE = 0, OpenKey = lambda *_: contextlib.nullcontext(), QueryValueEx = query
+    )
+    monkeypatch.setitem(sys.modules, "winreg", winreg)
+    monkeypatch.setattr(code_integrity.sys, "platform", platform)
+    assert code_integrity.smart_app_control_is_on() is expected
 
 
 def test_smart_app_control_status_from_text():
@@ -157,3 +188,67 @@ def test_a_blocked_start_is_explained_to_the_user_not_blamed_on_the_model():
         binary = r"C:\Users\x\.unsloth\llama.cpp",
     )
     assert "Smart App Control" in by_status
+
+
+_REFUSED = (
+    "DLL load failed while importing _duckdb: An Application Control policy has blocked this file."
+)
+
+
+def test_a_refused_library_is_named_and_the_rest_still_works():
+    message = refused_library_message(ImportError(_REFUSED, name = "_duckdb"), "Data Recipes")
+    assert message.startswith("Data Recipes is not available: Windows blocked a library (_duckdb)")
+    assert "try again" in message and "The rest of Unsloth still works" in message
+
+
+def test_a_refused_library_is_found_behind_another_error():
+    try:
+        try:
+            raise ImportError(_REFUSED, path = r"C:\env\Lib\site-packages\lxml\etree.pyd")
+        except ImportError as exc:
+            raise ValueError("bad recipe") from exc
+    except ValueError as exc:
+        assert "(etree.pyd)" in refused_library_message(exc, "Data Recipes")
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ImportError("DLL load failed while importing x: The specified module could not be found."),
+        ModuleNotFoundError("No module named 'data_designer'"),
+        ValueError(_REFUSED),  # the text of a model or a user, not a failed import
+        _WinError(577),  # can be a damaged file
+        _WinError(2),
+    ],
+)
+def test_other_errors_keep_their_own_message(error):
+    assert refused_library_message(error, "Data Recipes") is None
+
+
+def test_a_translated_windows_is_understood(monkeypatch):
+    german = "Eine Anwendungssteuerungsrichtlinie hat diese Datei blockiert"
+    error = ImportError(f"DLL load failed while importing _duckdb: {german}.")
+    assert code_integrity_block_reason(error) is None
+    monkeypatch.setattr(code_integrity, "_local_violation_text", lambda: german.lower())
+    assert code_integrity_block_reason(error) is not None
+
+
+def test_the_translated_text_comes_from_windows(monkeypatch):
+    import ctypes
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    for said, kept in (("Datei blockiert.\r\n", "datei blockiert"), ("<no description>", "")):
+        monkeypatch.setattr(ctypes, "FormatError", lambda code, said = said: said, raising = False)
+        code_integrity._local_violation_text.cache_clear()
+        assert code_integrity._local_violation_text() == kept
+    code_integrity._local_violation_text.cache_clear()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason = "asks Windows for its own text")
+def test_windows_own_text_is_recognised():
+    import ctypes
+
+    error = ImportError(f"DLL load failed while importing _duckdb: {ctypes.FormatError(4551)}")
+    code_integrity._local_violation_text.cache_clear()
+    assert code_integrity._local_violation_text()
+    assert code_integrity_block_reason(error) is not None

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Workflow wheel names must equal what the resolver asks for, or installs 404; override is cu13 only."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -44,7 +42,6 @@ def env(
     python_tag: str = "cp313",
     platform_tag: str = "linux_x86_64",
 ) -> dict[str, str]:
-    """The shape probe_torch_wheel_env() returns, with the fields the resolvers read."""
     return {
         "torch_mm": torch_mm,
         "cuda_major": cuda_major,
@@ -60,15 +57,13 @@ OUR_BASE = "https://github.com/unslothai/unsloth/releases/download/prebuilt-whee
 
 
 def triggers(doc: dict) -> dict:
-    """PyYAML is YAML 1.1, where a bare `on:` key parses as the boolean True."""
+    """YAML 1.1 parses a bare `on:` key as the boolean True."""
     return doc.get(True) if True in doc else doc.get("on")
 
 
 class TestWorkflowAndResolverAgree:
     def test_every_cell_the_workflow_builds_is_what_the_resolver_asks_for(self):
-        """Nothing else checks the workflow's wheel name matches the installer's download; a
-        mismatch is a 404. The resolver asks only for the interpreters published (cp313: the
-        workflow's default), not every one the workflow could be dispatched to build."""
+        """The resolver asks only for published interpreters."""
         checked = 0
         for package, spec in prebuilt_wheels.SPECS.items():
             for torch_version in prebuilt_wheels.TORCH_VERSIONS:
@@ -88,12 +83,9 @@ class TestWorkflowAndResolverAgree:
                     assert url.rsplit("/", 1)[1] == built
                     assert url.startswith(OUR_BASE)
                     checked += 1
-        # 3 packages x 2 torch minors x cp313; guards against an emptied table.
         assert checked == 6
 
     def test_every_url_the_resolver_can_emit_is_a_published_cell(self):
-        """Every URL the resolver emits must be a published cell, or it is a 404 in front of the
-        fallback."""
         published = set()
         for platform in prebuilt_wheels.PLATFORMS:
             for torch_version in prebuilt_wheels._platform_torches(platform):
@@ -109,8 +101,11 @@ class TestWorkflowAndResolverAgree:
                         if prebuilt_wheels.python_tag(v) in extra
                     )
                 )
-                for python_version in pythons:
-                    for package in packages:
+                for package in packages:
+                    shared = package in prebuilt_wheels._platform(platform, "shared_device_code")
+                    for python_version in (
+                        prebuilt_wheels._platform_pythons(platform, package) if shared else pythons
+                    ):
                         published.add(
                             prebuilt_wheels.wheel_name(
                                 package, torch_version, python_version, platform
@@ -124,7 +119,7 @@ class TestWorkflowAndResolverAgree:
             "win_arm64",
             "macosx_14_0_arm64",
         ):
-            for torch_mm in ("2.6", "2.9", "2.10", "2.11", "2.12", "2.13", "2.14", "2.15"):
+            for torch_mm in ("2.6", "2.9", "2.10", "2.11", "2.12", "2.13", "2.14", "2.15", "2.16"):
                 for python_tag in ("cp310", "cp311", "cp312", "cp313", "cp314"):
                     for cuda_version in ("12.8", "13.0", "13.4"):
                         for spec in prebuilt_wheels.SPECS.values():
@@ -161,7 +156,7 @@ class TestWorkflowAndResolverAgree:
         probe["cuda_version"] = cuda_version
         for prefix in ("causal_conv1d", "mamba_ssm"):
             assert wheel_utils.unsloth_prebuilt_wheel_url(filename_prefix = prefix, env = probe) is None
-            # Nor an upstream URL: there is no upstream asset for torch 2.13+ either.
+            # There is no upstream asset for torch 2.13+.
             assert (
                 wheel_utils.direct_wheel_url(
                     filename_prefix = prefix,
@@ -206,8 +201,6 @@ class TestWorkflowAndResolverAgree:
             assert wheel_utils._UNSLOTH_PREBUILT_VERSIONS[spec["dist"]] == spec["version"], package
 
     def test_every_extra_cell_the_workflow_builds_is_what_the_resolver_asks_for(self):
-        """torch 2.10 to 2.12 (every package on win_amd64, causal-conv1d and mamba-ssm on Linux):
-        outside TORCH_VERSIONS, so the class above does not see them."""
         checked = 0
         for (platform, torch_mm), pythons in wheel_utils._UNSLOTH_PREBUILT_EXTRA_CELLS.items():
             built_torches = prebuilt_wheels._platform_torches(platform)
@@ -233,7 +226,7 @@ class TestWorkflowAndResolverAgree:
                     )
                     assert url == f"{OUR_BASE}{built}"
                     checked += 1
-        # win_amd64: 3 torches x 3 interpreters x 3 packages; Linux x86_64 and aarch64: 3 x 3 x 2.
+        # win_amd64: 3 torches x 3 pythons x 3 packages; Linux x86_64 and aarch64: 3 x 3 x 2.
         assert checked == 27 + 36
         extra = {
             (platform, prebuilt_wheels.torch_minor(v))
@@ -241,12 +234,11 @@ class TestWorkflowAndResolverAgree:
             for v in prebuilt_wheels._platform_torches(platform)
             if v not in prebuilt_wheels.TORCH_VERSIONS
         }
-        # The resolver only asks for cells the workflow builds. A new cell is built and published
-        # before the resolver asks for it, so users never get a 404 in between.
+        # A cell is built and published before the resolver asks for it, so users never get a 404.
         assert set(wheel_utils._UNSLOTH_PREBUILT_EXTRA_CELLS) <= extra
 
     def test_linux_older_torches_keep_upstream_flash_attn(self):
-        """Upstream flash-attn 2.8.1 for torch 2.10 (125 MB, no PTX) is smaller than ours there."""
+        """Upstream flash-attn 2.8.1 for torch 2.10 is smaller than ours there."""
         for platform in ("linux_x86_64", "linux_aarch64"):
             for torch_mm in ("2.10", "2.11", "2.12"):
                 probe = env(torch_mm = torch_mm, python_tag = "cp312", platform_tag = platform)
@@ -258,7 +250,6 @@ class TestWorkflowAndResolverAgree:
                     url = wheel_utils.unsloth_prebuilt_wheel_url(filename_prefix = prefix, env = probe)
                     assert url is not None and url.startswith(OUR_BASE)
                     assert url.endswith(f"torch{torch_mm}cxx11abiTRUE-cp312-cp312-{platform}.whl")
-                # cu12 torch and unpublished interpreters keep upstream's wheels.
                 for other in (
                     env(
                         torch_mm = torch_mm,
@@ -300,7 +291,17 @@ class TestOverrideScope:
             "cxx11abiTRUE-cp313-cp313-linux_x86_64.whl"
         )
 
-    @pytest.mark.parametrize("torch_mm", ["2.4", "2.9", "2.10", "2.11", "2.12", "2.15", "3.0"])
+    @pytest.mark.parametrize("torch_mm", ["2.15", "2.16"])
+    def test_newer_torch_is_served_the_torch_2_14_assets(self, torch_mm):
+        url = wheel_utils.unsloth_prebuilt_wheel_url(
+            filename_prefix = "flash_attn", env = env(torch_mm = torch_mm)
+        )
+        assert (
+            url
+            == f"{OUR_BASE}flash_attn-2.8.4+cu13torch2.14cxx11abiTRUE-cp313-cp313-linux_x86_64.whl"
+        )
+
+    @pytest.mark.parametrize("torch_mm", ["2.4", "2.9", "2.10", "2.11", "2.12", "2.17", "3.0"])
     def test_other_torch_minors_are_not_ours(self, torch_mm):
         assert (
             wheel_utils.unsloth_prebuilt_wheel_url(
@@ -309,7 +310,6 @@ class TestOverrideScope:
             is None
         )
 
-    # win_amd64, win_arm64 and linux_aarch64 are published too; their own tests cover them.
     @pytest.mark.parametrize("platform_tag", ["macosx_11_0_arm64", "linux_armv7l"])
     def test_no_wheel_for_an_unbuilt_platform(self, platform_tag):
         assert (
@@ -406,7 +406,6 @@ class TestBackwardsCompatible:
         )
 
     def test_213_takes_over_the_same_call(self):
-        """Same call site, same arguments, different answer only for the new minors."""
         url = wheel_utils.direct_wheel_url(
             filename_prefix = "causal_conv1d",
             package_version = "1.6.1",
@@ -420,7 +419,7 @@ class TestBackwardsCompatible:
         )
 
     def test_a_windows_env_never_reaches_an_upstream_name(self):
-        """No upstream release publishes a Windows asset, so a name built for one could only 404."""
+        """No upstream release publishes a Windows asset."""
         url = wheel_utils.direct_wheel_url(
             filename_prefix = "something_else",
             package_version = "1.0",
@@ -446,7 +445,6 @@ class TestBackwardsCompatible:
 class TestMatrix:
     def test_defaults_are_both_torch_minors_on_cp313(self):
         include = prebuilt_wheels.build_matrix()
-        # 3 packages x 2 torch minors, on each of the two platforms.
         assert len(include) == 12
         assert {cell["torch"] for cell in include} == {"2.13.0", "2.14.0"}
         assert {cell["python_tag"] for cell in include} == {"cp313"}
@@ -506,29 +504,24 @@ class TestMatrix:
             assert needed <= set(cell), needed - set(cell)
 
     def test_sources_are_pinned_to_a_commit(self):
-        """A branch or a floating tag would make a rebuild silently different from the last one,
-        which for a signed binary is the one property worth keeping."""
         for package, spec in prebuilt_wheels.SPECS.items():
             assert re.fullmatch(r"[0-9a-f]{40}", spec["ref"]), (package, spec["ref"])
 
     def test_the_build_env_is_name_equals_value_pairs_only(self):
-        """The workflow `export`s these. Anything with a space or a shell metacharacter in it
-        would be an injection with a constant on the other end, which is still an injection."""
+        """The workflow `export`s these, so shell metacharacters would be an injection."""
         for cell in prebuilt_wheels.build_matrix():
             for pair in cell["build_env"].split(" "):
                 assert re.fullmatch(r"[A-Z0-9_]+=[A-Za-z0-9_;.,-]+", pair), pair
 
     def test_force_build_is_set_for_every_package(self):
-        """Without it each setup.py downloads an upstream wheel and repackages it, which for
-        torch 2.13 means publishing the very binary that does not load."""
+        """Without it setup.py repackages an upstream wheel, which does not load on torch 2.13."""
         for package, spec in prebuilt_wheels.SPECS.items():
             forced = [key for key in spec["env"] if key.endswith("FORCE_BUILD")]
             assert len(forced) == 1, package
             assert spec["env"][forced[0]] == "TRUE", package
 
     def test_mamba_keeps_the_cuda_kernels(self):
-        """MAMBA_KEEP_CUDA_BUILD is opt-in upstream, and selective_scan_cuda -- the extension
-        whose missing symbols are the entire problem -- is absent from the wheel without it."""
+        """MAMBA_KEEP_CUDA_BUILD is opt-in upstream; without it selective_scan_cuda is not built."""
         assert prebuilt_wheels.SPECS["mamba-ssm"]["env"]["MAMBA_KEEP_CUDA_BUILD"] == "TRUE"
         assert "selective_scan_cuda" in prebuilt_wheels.SPECS["mamba-ssm"]["import_names"]
 
@@ -540,8 +533,7 @@ class TestMatrix:
 
 class TestWheelNames:
     def test_the_local_version_segment_is_upstreams(self):
-        """Byte for byte what Dao-AILab and state-spaces put in their own release assets, so a
-        wheel of ours drops into any tooling that already pattern-matches theirs."""
+        """Matches upstream release asset names byte for byte, so existing tooling accepts ours."""
         assert (
             prebuilt_wheels.wheel_name("flash-attn", "2.13.0", "3.13")
             == "flash_attn-2.8.4+cu13torch2.13cxx11abiTRUE-cp313-cp313-linux_x86_64.whl"
@@ -656,8 +648,6 @@ other = {
         assert setup.read_text(encoding = "utf-8").count('"-std=c++20"') == 4
 
     def test_an_upstream_change_fails_loudly(self, tmp_path):
-        """If upstream makes this change itself, or moves to c++23, the run must stop rather
-        than build something nobody chose."""
         result, _ = self._run(tmp_path, self.SOURCE.replace('"-std=c++17"', '"-std=c++23"', 2))
         assert result.returncode == 1
         assert "expected 4 occurrences" in result.stderr
@@ -682,7 +672,6 @@ class TestWorkflow:
         assert set(triggers(workflow)) == {"workflow_dispatch"}
 
     def test_publishing_is_opt_in(self, workflow):
-        """Publishing is opt-in, since the expensive, irreversible half must be asked for."""
         inputs = triggers(workflow)["workflow_dispatch"]["inputs"]
         assert inputs["publish"]["default"] is False
         assert inputs["gpu_smoke"]["default"] is False
@@ -709,8 +698,7 @@ class TestWorkflow:
         assert workflow["jobs"]["sign"]["environment"] == "release-signing"
 
     def test_the_publish_job_builds_nothing(self, workflow):
-        """contents: write and a compiler in the same job is how a poisoned build reaches a
-        release. The publish job only downloads an artifact and uploads it."""
+        """contents: write plus a compiler in one job lets a poisoned build reach a release."""
         steps = workflow["jobs"]["publish"]["steps"]
         body = json.dumps(steps)
         assert "setup.py" not in body
@@ -727,7 +715,7 @@ class TestWorkflow:
         for name, job in workflow["jobs"].items():
             for step in job["steps"]:
                 uses = step.get("uses")
-                if uses is None:
+                if uses is None or uses.startswith("./"):
                     continue
                 assert re.fullmatch(r"[^@]+@[0-9a-f]{40}", uses), (name, uses)
 
@@ -737,7 +725,6 @@ class TestWorkflow:
         assert any(u.startswith("actions/attest-build-provenance@") for u in uses)
 
     def test_the_signature_is_verified_in_the_same_job(self, workflow):
-        """The bundle must verify against the identity the release notes tell people to use."""
         step = next(
             step
             for step in workflow["jobs"]["sign"]["steps"]
@@ -749,8 +736,6 @@ class TestWorkflow:
         assert step["with"]["verify-oidc-issuer"] == "https://token.actions.githubusercontent.com"
 
     def test_the_build_job_gates_on_the_import(self, workflow):
-        """The import check is the point of the release. If it ever becomes informational this
-        workflow publishes exactly the broken wheels it exists to replace."""
         smoke = next(
             step
             for step in workflow["jobs"]["build"]["steps"]
@@ -760,9 +745,6 @@ class TestWorkflow:
         assert "importlib.import_module" in smoke["run"]
 
     def test_the_smoke_venv_takes_its_dependencies_from_the_wheel_metadata(self, workflow):
-        """A hand-kept dependency list failed the run twice (einops, then huggingface_hub).
-        The venv installs what the wheel's own METADATA declares, minus torch and the two
-        sibling packages, under a constraints file so torch can never be swapped."""
         smoke = next(
             step
             for step in workflow["jobs"]["build"]["steps"]
@@ -780,15 +762,14 @@ class TestWorkflow:
         compile("\n".join(lines[start + 1 : end]), "<smoke>", "exec")
 
     def test_the_build_runs_on_the_older_ubuntu(self, workflow):
-        """The wheels are tagged linux_x86_64, which pip installs without a glibc check, so the
-        runner's glibc is the real compatibility floor. The runner now comes from the cell."""
+        """pip installs linux_x86_64 wheels without a glibc check, so the runner's glibc is the floor."""
         assert workflow["jobs"]["build"]["runs-on"] == "${{ matrix.runner }}"
         assert prebuilt_wheels.PLATFORMS["linux_x86_64"]["runner"] == "ubuntu-22.04"
         for cell in prebuilt_wheels.build_matrix(platforms = "linux_x86_64"):
             assert cell["runner"] == "ubuntu-22.04"
 
     def test_the_gpu_job_uses_a_label_that_already_exists(self, workflow):
-        """Never invent a runner label: a job with one queues until the run is cancelled."""
+        """A job with an invented runner label queues until the run is cancelled."""
         existing = set()
         for path in (REPO / ".github" / "workflows").glob("*.yml"):
             for job in (
@@ -800,15 +781,13 @@ class TestWorkflow:
         assert tuple(workflow["jobs"]["gpu-smoke"]["runs-on"]) in existing
 
     def test_the_build_cannot_outlive_githubs_job_limit(self, workflow):
-        """A job at the 6 h cap is reported cancelled with no logs, so keep timeouts below it."""
+        """A job at the 6 h cap is reported cancelled with no logs."""
         assert workflow["jobs"]["build"]["timeout-minutes"] < 360
         for spec in prebuilt_wheels.SPECS.values():
             minutes = int(spec["build_timeout"].removesuffix("m"))
             assert minutes < workflow["jobs"]["build"]["timeout-minutes"]
 
     def test_the_sign_job_refuses_a_short_matrix(self, workflow):
-        """A missing leg publishes a set with a hole in it, which downstream reads as "no wheel"
-        and sends the user into a source build."""
         body = json.dumps(workflow["jobs"]["sign"]["steps"])
         assert "expected $EXPECTED wheels" in body
 
@@ -905,7 +884,7 @@ class TestWarmWiring:
             return {a for n in needs(name) for a in {n} | ancestors(n)}
 
         downstream = [name for name in jobs if "warm" in ancestors(name)]
-        assert set(downstream) == {"build", "gpu-smoke", "sign", "publish"}
+        assert set(downstream) == {"build", "gpu-smoke", "sign-windows", "sign", "publish"}
         for name in downstream:
             assert "!cancelled()" in jobs[name]["if"], name
             for parent in needs(name):
@@ -924,8 +903,6 @@ class TestWarmWiring:
 
 
 class TestFatbinCompression:
-    """nvcc compresses only PTX by default; uncompressed cubins made flash-attn 1.49 GB."""
-
     def test_every_cell_compresses_every_fatbin_image(self):
         flags = prebuilt_wheels.NVCC_APPEND_FLAGS.split()
         assert "-compress-all" in flags
@@ -944,7 +921,6 @@ class TestFatbinCompression:
                 cell["max_extension_mb"]
                 == prebuilt_wheels.SPECS[cell["package"]]["max_extension_mb"]
             )
-            # Never through the word-split build_env.
             assert "compress" not in cell["build_env"]
 
     def test_warm_and_build_append_the_flags_before_compiling(self, workflow):
@@ -1014,7 +990,6 @@ class TestFatbinCompression:
 
 
 def test_release_lookups_do_not_pass_arg_to_gh_jq():
-    """gh's --jq has no --arg flag: `--jq --arg tag X` fails the publish job before any release call."""
     workflow = (REPO / ".github" / "workflows" / "prebuilt-cuda-wheels.yml").read_text(
         encoding = "utf-8"
     )
@@ -1022,8 +997,7 @@ def test_release_lookups_do_not_pass_arg_to_gh_jq():
     assert workflow.count("== env.TAG") == 2
 
 
-# The wheels on causal-conv1d v1.6.1.post4 and mamba v2.3.1 (identical cells for both), read from
-# the two release asset lists: (platform, CUDA major, cxx11abi, torch minor), each for cp310-cp313.
+# Upstream assets of causal-conv1d v1.6.1.post4 and mamba v2.3.1, each for cp310-cp313.
 _UPSTREAM_PUBLISHED = {
     ("linux_x86_64", "11", "FALSE", "2.6"),
     ("linux_x86_64", "11", "TRUE", "2.6"),
@@ -1045,8 +1019,6 @@ _UPSTREAM_PINS = {
 
 
 def test_every_upstream_url_the_resolver_can_emit_is_published():
-    """CUDA 13 before torch 2.9, aarch64 before 2.7, abiFALSE after 2.6, torch 2.13+ and any
-    interpreter outside cp310-cp313 have no upstream asset: no URL, not a 404."""
     published = {
         f"{prefix}-{version}+cu{cuda}torch{torch_mm}cxx11abi{abi}-{py}-{py}-{platform}.whl"
         for platform, cuda, abi, torch_mm in _UPSTREAM_PUBLISHED
@@ -1091,8 +1063,6 @@ def test_every_upstream_url_the_resolver_can_emit_is_published():
                             assert url.startswith(f"{base}/{tag}/"), url
                             emitted.add(url.rsplit("/", 1)[1])
     assert emitted <= published, sorted(emitted - published)
-    # And nothing published is lost (torch 2.11 / 2.12 reuse the 2.10 wheels), except the cu13
-    # torch 2.10 to 2.12 cells on cp311-cp313, which resolve to our own wheels instead.
     ours = {
         name
         for name in published

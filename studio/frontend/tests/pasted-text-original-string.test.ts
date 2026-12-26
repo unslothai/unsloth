@@ -95,9 +95,9 @@ test("the text adapter hands the pasted string to both add and send", () => {
     new URL("../src/features/chat/runtime-provider.tsx", import.meta.url),
     "utf8",
   );
-  const calls = source.match(/readTextAttachmentOnce\([^)]*\)?\)/g) ?? [];
+  const calls = source.match(/readTextAttachmentOnce\([^)]*\)[^)]*\)/g) ?? [];
   assert.deepEqual(calls, [
-    "readTextAttachmentOnce(file, pastedTextOf(file))",
-    "readTextAttachmentOnce(attachment.file, pastedTextOf(attachment.file))",
+    "readTextAttachmentOnce(file, pastedTextOf(file), readableText)",
+    "readTextAttachmentOnce(attachment.file, pastedTextOf(attachment.file), readableText)",
   ]);
 });

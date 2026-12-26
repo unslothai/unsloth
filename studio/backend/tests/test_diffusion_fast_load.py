@@ -316,8 +316,7 @@ def test_fast_upload_matches_a_plain_to_byte_for_byte(monkeypatch):
 
 @torch_cuda
 def test_the_ring_waits_for_work_queued_on_the_current_stream(monkeypatch):
-    """A target block the allocator hands back while the current stream still has a queued write into it must not be
-    written by the side stream first: the queued write would land on top of the uploaded bytes."""
+    """Side-stream uploads must wait for writes queued on the current stream."""
     torch = pytest.importorskip("torch")
     monkeypatch.setattr(fl, "_UPLOAD_CHUNK_BYTES", 1 << 20)
     src = torch.arange(1 << 20, dtype = torch.int32)  # 4 MiB, four ring chunks
@@ -815,7 +814,7 @@ def test_image_load_starts_the_te_prefetch_after_the_load_prefetch_and_stops_it_
     te_kwargs = src.index("te_prequant_pipe_kwargs(", start_load)
     assert start_load < start_te < te_kwargs
     assert "after = self._load_prefetch" in src[start_te:te_kwargs]
-    assert "te_precast_files(" in src[start_te:te_kwargs]
+    assert "te_precast_files(" in src[start_load - 1600 : start_te]
     tree = ast.parse(__import__("textwrap").dedent(src))
     finals = [
         node

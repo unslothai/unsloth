@@ -134,3 +134,11 @@ def test_marker_reader_prefers_install_root_over_packaging_marker(tmp_path):
         json.dumps({"backend": "slim", "release_tag": "archive-metadata"})
     )
     assert fr.read_install_marker(str(binary))["release_tag"] == "v1.9.1-unsloth.2"
+
+
+def test_latest_published_release_holds_a_failure_before_retrying(monkeypatch):
+    calls = []
+    monkeypatch.setattr(fr, "_fetch_latest_release_tag", lambda repo: calls.append(repo))
+    assert fr.latest_published_release("unslothai/whisper.cpp") is None
+    assert fr.latest_published_release("unslothai/whisper.cpp") is None
+    assert len(calls) == 1

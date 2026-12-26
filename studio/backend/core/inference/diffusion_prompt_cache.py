@@ -38,6 +38,11 @@ _ROW_SPLIT = {
         "str",
         "cat",
     ),
+    "Krea2Pipeline.encode_prompt": (
+        ("Krea2Pipeline.get_text_hidden_states",),
+        "str",
+        "cat",
+    ),
     "ZImagePipeline._encode_prompt": ((), "list", "cat"),
     "QwenImagePipeline.encode_prompt": (
         ("QwenImagePipeline._get_qwen_prompt_embeds",),
@@ -198,6 +203,8 @@ class PromptCache:
     def __init__(self, budget: Optional[int] = None) -> None:
         self.budget = budget_bytes() if budget is None else int(budget)
         self._entries: "collections.OrderedDict[str, tuple[Any, int]]" = collections.OrderedDict()
+        # Keys stored with ``spare``: the first to leave.
+        self._spare: set = set()
         self._lock = threading.Lock()
         self.bytes = 0
         self.stats = {"hits": 0, "misses": 0, "bypassed": 0, "evictions": 0, "stored": 0}
@@ -216,7 +223,35 @@ class PromptCache:
             stored = entry[0]
         return _map_tensors(stored, lambda t: _fresh(t, device))
 
-    def put(self, key: str, result: Any) -> bool:
+    def take_host(self, key: str) -> Any:
+        with self._lock:
+            entry = self._entries.pop(key, None)
+            if entry is None:
+                return None
+            self.bytes -= entry[1]
+            self._spare.discard(key)
+            self.stats["hits"] += 1
+            return entry[0]
+
+    def _spare_bytes(self) -> int:
+        return sum(self._entries[key][1] for key in self._spare)
+
+    def _drop_oldest(self) -> None:
+        key = next((k for k in self._entries if k in self._spare), None) if self._spare else None
+        if key is None:
+            key = next(iter(self._entries))
+        self.bytes -= self._entries.pop(key)[1]
+        self._spare.discard(key)
+        self.stats["evictions"] += 1
+
+    def put(
+        self,
+        key: str,
+        result: Any,
+        *,
+        spare: bool = False,
+    ) -> bool:
+        """``spare``: takes only room no encoder output uses, and leaves before any of them."""
         if _idle_race_render():
             # Its synthetic prompts would evict users' entries from the shared budget (salting would not help).
             self.stats["bypassed"] += 1
@@ -227,23 +262,34 @@ class PromptCache:
             return False
         if size <= 0 or size > self.budget:
             return False
+        if spare and self.encoder_bytes() + size > self.budget:
+            return False
         stored = _map_tensors(result, _store_copy)
         with self._lock:
+            if spare and self.bytes - self._spare_bytes() + size > self.budget:
+                return False
             old = self._entries.pop(key, None)
+            self._spare.discard(key)
             if old is not None:
                 self.bytes -= old[1]
+            # room first, so a spare entry never evicts itself
+            while self.bytes + size > self.budget and self._entries:
+                self._drop_oldest()
             self._entries[key] = (stored, size)
+            if spare:
+                self._spare.add(key)
             self.bytes += size
             self.stats["stored"] += 1
-            while self.bytes > self.budget and self._entries:
-                _, (_, dropped) = self._entries.popitem(last = False)
-                self.bytes -= dropped
-                self.stats["evictions"] += 1
         return True
+
+    def encoder_bytes(self) -> int:
+        with self._lock:
+            return self.bytes - self._spare_bytes()
 
     def clear(self) -> None:
         with self._lock:
             self._entries.clear()
+            self._spare.clear()
             self.bytes = 0
 
     def __len__(self) -> int:
@@ -759,9 +805,18 @@ def _wrap_encode_prompt(
         except Exception:  # noqa: BLE001 - unkeyable calls reach the encoder
             return False
 
+    def store(result: Any, *args: Any, **kwargs: Any) -> bool:
+        """Keep ``result`` as what a call with these arguments returns: a prompt encoded beside another one."""
+        try:
+            return not fresh_only() and cache.put(make_key(args, kwargs)[0], result)
+        except Exception as exc:  # noqa: BLE001 - the call encodes for itself
+            _warn(logger, "store", exc)
+            return False
+
     cached_encode_prompt.__signature__ = signature
     cached_encode_prompt.__wrapped__ = original
     cached_encode_prompt.is_cached = is_cached
+    cached_encode_prompt.store = store
     setattr(pipe, name, cached_encode_prompt)
     return True
 

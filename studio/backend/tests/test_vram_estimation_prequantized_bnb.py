@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A bitsandbytes 4-bit checkpoint (an MoE-only NF4 upload such as Qwen4-35B-A3B-unsloth-bnb-4bit) loads in 4-bit
-whatever load_in_4bit says, and an fp8 checkpoint chat loads with 4-bit off keeps its fp8 weights, so neither may be
-sized as a 16-bit load."""
-
+import importlib.metadata
 import sys
 from types import ModuleType, SimpleNamespace
 
@@ -34,7 +31,7 @@ QWEN4_TEXT = dict(
     ple_layer_ids = [2],
     hc_count = 4,
 )
-# The quantization_config of danielhanchen/Qwen4-35B-A3B-unsloth-bnb-4bit: only the routed expert stacks are NF4.
+# From danielhanchen/Qwen4-35B-A3B-unsloth-bnb-4bit: only routed expert stacks are NF4.
 BNB_MOE_ONLY = {
     "quant_method": "bitsandbytes",
     "_load_in_4bit": True,
@@ -97,7 +94,12 @@ def estimate(monkeypatch):
         ),
     )
     monkeypatch.setattr(hardware, "IS_ROCM", False)
-    monkeypatch.setattr(hardware, "pkg_version", lambda name: state["bnb_version"])
+    real_version = importlib.metadata.version
+    monkeypatch.setattr(
+        importlib.metadata,
+        "version",
+        lambda name: state["bnb_version"] if name == "bitsandbytes" else real_version(name),
+    )
     monkeypatch.setattr(
         hardware, "estimate_fp16_model_size_bytes", lambda *a, **k: (BF16_PARAMS * 2, "safetensors")
     )
@@ -147,8 +149,7 @@ def test_bnb_checkpoint_sizes_as_4bit_with_4bit_off(estimate, training_type):
 
 
 def test_bnb_chat_estimate_never_drops_below_the_stored_weights(estimate):
-    # A checkpoint whose skip list keeps most weights 16-bit: the 4-bit factor alone would size it under its weights.
-    # Its frozen n-gram table (16-bit, kept off the GPU) is not counted.
+    # Mostly 16-bit skip list: the 4-bit factor alone would undersize. The n-gram table is uncounted.
     table_bytes = frozen_table_params(_config()) * 2
     assert table_bytes > 0
     estimate.state["stored"] = table_bytes + 100_000_000_000
@@ -192,7 +193,6 @@ def test_core_without_prequantized_support_keeps_16bit_sizing(estimate, monkeypa
 
 
 def test_bnb_config_nested_under_text_config_keeps_its_skip_list(estimate):
-    # Skipping the routed experts leaves most weights 16-bit; the QLoRA sizing must still see that list.
     skip_experts = dict(
         BNB_MOE_ONLY, llm_int8_skip_modules = BNB_MOE_ONLY["llm_int8_skip_modules"] + ["experts"]
     )
@@ -238,11 +238,9 @@ def test_fp8_checkpoint_chat_load_with_4bit_off_sizes_the_stored_weights(estimat
 def test_fp8_checkpoint_chat_load_keeps_the_old_sizing_where_it_dequantizes_or_converts(estimate):
     dense, _ = estimate(_config(), load_in_4bit = False, training_type = None)
     four_bit, _ = estimate(_config(), load_in_4bit = True, training_type = None)
-    # 4-bit on: block fp8 converts to NF4, sized as any 4-bit load.
     converted, meta = estimate(_config(FP8_BLOCK), load_in_4bit = True, training_type = None)
     assert converted == pytest.approx(four_bit)
     assert "prequantized_weight_gb" not in meta
-    # Below sm_89 Core dequantizes fp8 to 16 bit.
     estimate.state["fp8_cards"] = False
     dequantized, meta = estimate(_config(FP8_BLOCK), load_in_4bit = False, training_type = None)
     assert dequantized == pytest.approx(dense)

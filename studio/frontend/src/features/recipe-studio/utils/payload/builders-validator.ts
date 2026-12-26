@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { NodeConfig, ValidatorConfig } from "../../types";
+import { parseIntNumber } from "../parse";
 import { isValidatorCodeLang } from "../validators/code-lang";
 
 const OXC_VALIDATION_FN_MARKER = "unsloth_oxc_validator";
@@ -9,11 +10,8 @@ const JSON_VALIDATION_FN_MARKER = "unsloth_json_validator";
 const MARKDOWN_VALIDATION_FN_MARKER = "unsloth_markdown_validator";
 
 function parseBatchSize(value: string): number {
-  const parsed = Number.parseInt(value, 10);
-  if (!Number.isFinite(parsed) || parsed < 1) {
-    return 10;
-  }
-  return parsed;
+  const parsed = parseIntNumber(value);
+  return parsed !== null && parsed >= 1 ? parsed : 10;
 }
 
 export function buildValidatorColumn(
@@ -77,7 +75,6 @@ export function buildValidatorColumn(
       validator_type: "local_callable",
       // biome-ignore lint/style/useNamingConvention: api schema
       validator_params: {
-        // The backend resolves this marker to a real callable.
         // biome-ignore lint/style/useNamingConvention: api schema
         validation_function: `${OXC_VALIDATION_FN_MARKER}:${codeLang}:${config.oxc_validation_mode}:${config.oxc_code_shape ?? "auto"}`,
       },

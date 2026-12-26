@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""An export must not declare an MTP head its weights do not contain: transformers drops
-`^mtp.*` on load for Qwen3.5, and llama.cpp's converter then asserts on the missing layer
-the config still promises. unsloth#7681."""
+"""transformers drops `^mtp.*` on load for Qwen3.5; llama.cpp then asserts on the missing layer (#7681)."""
 
 import ast
 import json
@@ -158,7 +156,6 @@ def _capture_warnings(save_module, monkeypatch):
 def test_an_older_zoo_leaves_the_config_alone_and_says_nothing(
     save_module, zoo_without_the_helpers, monkeypatch
 ):
-    """The import failure shared a warning with real problems, so every save printed it."""
     said = _capture_warnings(save_module, monkeypatch)
     config = {
         "model_type": "qwen3_5",
@@ -182,7 +179,6 @@ def test_a_real_failure_is_still_reported(save_module, monkeypatch):
 
 
 def test_the_manual_merge_restores_the_config_when_the_write_fails(tree):
-    """With the restore on the success path only, a failed upload mutated the live model."""
     func = _func(tree, "unsloth_save_model")
     restoring = False
     for node in ast.walk(func):
@@ -208,7 +204,6 @@ def test_the_manual_merge_restores_the_config_when_the_write_fails(tree):
 
 @pytest.fixture(scope = "module")
 def save_module_any():
-    """Imports unsloth.save without the MTP helpers, so the cost tests run on any installed zoo."""
     pytest.importorskip("unsloth", reason = "unsloth is not importable on this runner")
     try:
         import unsloth.save as module
@@ -220,7 +215,7 @@ def save_module_any():
 def test_a_local_save_does_not_collect_the_resident_state_dict(
     save_module_any, monkeypatch, tmp_path
 ):
-    """A local save must not collect the state dict, which materialises every weight and can stall ranks."""
+    """state_dict() materialises every weight and can stall ranks."""
     import torch
 
     collected = []
@@ -249,7 +244,6 @@ def test_a_local_save_does_not_collect_the_resident_state_dict(
         )
         assert collected == [], (method, collected)
 
-    # A 16bit save still builds one, because that state dict is what gets written.
     collected.clear()
     save_module_any.unsloth_generic_save(
         _Model(),
@@ -262,7 +256,6 @@ def test_a_local_save_does_not_collect_the_resident_state_dict(
 
 
 def test_the_written_tensor_names_reach_the_reconciler(save_module_any, monkeypatch, tmp_path):
-    """Read the state dict's names before saving, since transformers 5 pops each tensor out as it writes."""
     import torch
 
     seen = []

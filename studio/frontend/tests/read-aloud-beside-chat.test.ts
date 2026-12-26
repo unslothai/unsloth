@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Speech and chat models stay loaded together when Keep multiple models loaded allows it.
-
 import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
 import test from "node:test";
@@ -19,19 +17,16 @@ const voiceTab = readSrc("features/settings/tabs/voice-tab.tsx");
 const en = readSrc("i18n/locales/en.ts");
 
 test("a speech load from Audio keeps the chat model loaded", () => {
-  // Without it, When they fit replaced the chat model and Always refused the load.
   assert.match(
     slotHook,
     /const request: LoadModelRequest = \{[\s\S]*?alongside: true,[\s\S]*?const res = await loadModel\(request, \{[\s\S]*?runtime: "tts",/,
   );
-  // The speech model it replaces is unloaded just before /load goes out: as a third model, Always
-  // refuses a load that fits only in its place, and a load cancelled earlier keeps it.
+  // Unload the replaced model just before /load: Always refuses it as a third.
   assert.match(
     slotHook,
     /audioModelToReplace\(statusRef\.current, loadId \|\| repoId\)[\s\S]*?const replacePrevious = previous\s*\? \(\) =>\s*unloadModel\(\{\s*model_path: audioSlotRoutingId\(previous\) \?\? previous,\s*\}\)[\s\S]*?const res = await loadModel\([\s\S]*?beforeRequest: replacePrevious,/,
   );
   assert.doesNotMatch(slotHook, /await unloadModel\(\{\s*model_path: audioSlotRoutingId\(previous\)/);
-  // A load that fails after the replaced model was unloaded puts it back.
   assert.match(
     slotHook,
     /lastTtsLoadRequest\.current = request;[\s\S]*?\} catch \(error\) \{[\s\S]*?if \(\s*restore &&\s*pending\.requestStarted &&\s*isCurrent\(\) &&\s*shouldRestorePreviousModel\(error\)\s*\) \{[\s\S]*?pendingTtsLoad\.current = rollback;[\s\S]*?await loadModel\(restore\.request, \{\s*signal: rollback\.controller\.signal,[\s\S]*?\} finally \{/,
@@ -40,7 +35,7 @@ test("a speech load from Audio keeps the chat model loaded", () => {
     slotHook,
     /restore = \{\s*label: audioModelLabel\(previous\),\s*request: audioRestoreRequest\(\s*statusRef\.current,\s*audioSlotRoutingId\(previous\) \?\? previous,\s*lastTtsLoadRequest\.current,/,
   );
-  // A refused unload stops the switch: swallowed, the busy old model kept answering Read aloud.
+  // A refused unload must stop the switch, or the busy old model keeps answering.
   assert.match(
     slotHook,
     /const replacePrevious = previous\s*\? \(\) =>\s*unloadModel\(\{\s*model_path: audioSlotRoutingId\(previous\) \?\? previous,\s*\}\)\s*: undefined;/,
@@ -49,17 +44,14 @@ test("a speech load from Audio keeps the chat model loaded", () => {
     chatApi,
     /if \(!preparedToken\.proceed\)[\s\S]*?if \(options\?\.signal\?\.aborted\)[\s\S]*?await options\?\.beforeRequest\?\.\(\);\s*options\?\.onRequestStart\?\.\(\);/,
   );
-  // Kept beside the chat model, the load leaves running chats alone, as Chat's keep-others load does.
   assert.match(
     slotHook,
     /const keepsChat = useChatRuntimeStore\.getState\(\)\.keepModelsLoaded;\s*const stopDecision = keepsChat\s*\? \{\s*proceed: true,\s*forceCancelActive: false,/,
   );
-  // Its queue stops run only when the load can replace the chat model.
   assert.match(
     slotHook,
     /if \(!keepsChat\) \{\s*cancelPreStreamRunReservations\(stopDecision\.preStreamRunTokens\);\s*requestLocalPromptQueueStop\(stopDecision\.promptQueueThreadIds\);\s*\}/,
   );
-  // Ejecting speech beside chat confirms and stops only the requests for its routing id.
   assert.match(
     slotHook,
     /const slotModel = audioSlotRoutingId\(activeModel\);\s*const slotEject =\s*slotModel !== null \|\| \(statusRef\.current\?\.serving\?\.length \?\? 0\) > 1;/,
@@ -69,7 +61,6 @@ test("a speech load from Audio keeps the chat model loaded", () => {
     /if \(slotEject\) \{\s*requestScopedLocalPromptQueueStop\(stopDecision\.promptQueueThreadIds\);\s*\} else \{\s*cancelPreStreamRunReservations\(stopDecision\.preStreamRunTokens\);\s*requestLocalPromptQueueStop\(stopDecision\.promptQueueThreadIds\);\s*\}\s*await unloadModel\(\{\s*model_path: slotModel \?\? activeModel,[\s\S]*?if \(!slotEject\) requestLocalPromptQueueStop\(\);/,
   );
   assert.match(slotHook, /const stopDecision = slotEject\s*\? await confirmStopRunningChatsIfNeeded\(\s*"Unloading this model",\s*"unloadOne",\s*slotModel \?\? activeModel,/);
-  // What the load unloaded is shown, and the other pages hear about it.
   assert.match(slotHook, /const evicted = evictedSlotsFrom\(res\);/);
   assert.match(slotHook, /resyncEvicted\(evicted, "audio"\);/);
 });
@@ -98,7 +89,6 @@ test("the chat model's automatic loads keep the speech model loaded", () => {
     ) ?? [];
   assert.equal(loads.length, 2);
   for (const load of loads) assert.match(load, /alongside: true\b/);
-  // Silent before: say what they unloaded to make room.
   assert.equal(chatAdapter.match(/reportEvicted\(loadResp\);/g)?.length, 2);
   assert.match(
     chatAdapter,
@@ -117,9 +107,9 @@ test("Keep multiple models loaded is read from every status, not only after Sett
 test("the Audio page shows and runs its own speech model, not the chat model", () => {
   assert.match(
     audioPage,
-    /const view = await describeAudioSlot\(next, \(model\) =>\s*getInferenceStatus\(undefined, model\),?\s*\);[\s\S]*?setAudioSlotModel\(view\.slotModel, view\.slotLabel\);\s*setStatus\(view\.status\);/,
+    /const view = await describeAudioSlot\(\s*next,\s*\(model\) =>\s*getInferenceStatus\(undefined, model\),\s*selectedSpeaker\.current,\s*\);[\s\S]*?setAudioSlotModel\(view\.slotModel, view\.slotLabel\);\s*setStatus\(view\.status\);/,
   );
-  // Requests that name no model reach the active one, which is the chat model here.
+  // Requests naming no model reach the active one, here the chat model.
   assert.match(
     audioApi,
     /return audioSlotModel \? \{ \.\.\.body, model: audioSlotModel \} : body;/,
@@ -149,7 +139,6 @@ test("Settings shows the loaded speech model and, under Off, how to keep both", 
 });
 
 test("read-aloud and memory copy is clear in every language", () => {
-  // The engine is a choice, not an action, and the row no longer states the bug as policy.
   assert.match(en, /engineStudio: "Unsloth model",/);
   assert.match(
     en,
@@ -178,8 +167,7 @@ test("read-aloud and memory copy is clear in every language", () => {
       assert.match(block, new RegExp(`\\b${key}:`), `${file} ${key}`);
     }
     assert.match(block, /modelLoaded:[^\n]*\{model\}/, file);
-    // "Unsloth", never "Studio" alone or "Unsloth Studio": Desktop shows these strings too
-    // (tests/studio/test_tauri_branding_contract.py).
+    // Never "Studio" alone or "Unsloth Studio": Desktop shows these strings too.
     const engine = block.match(/engineStudio: "([^"]*)"/)?.[1] ?? "";
     assert.match(engine, /Unsloth/, file);
     assert.doesNotMatch(engine, /Studio/, file);

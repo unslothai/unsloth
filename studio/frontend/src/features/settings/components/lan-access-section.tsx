@@ -24,6 +24,7 @@ import { Switch } from "@/components/ui/switch";
 import {
   loadLanAccess,
   publishLanUrls,
+  restartLanAccess,
   startLanAccess,
   stopLanAccess,
   updateLanAccessAddresses,
@@ -42,7 +43,9 @@ import {
   lanAccessErrorMessage,
   lanAccessPortReadOnly,
   lanAccessStopDisconnectsOrigin,
+  lanUnreachable,
   sameLanAccessAddresses,
+  silentLanUrlMessage,
   staleLanUrls,
   validLanAccessPort,
 } from "@/features/settings/api/lan-access-state";
@@ -57,7 +60,13 @@ import { SettingsRow } from "./settings-row";
 import { SettingsSection } from "./settings-section";
 import { UrlPill } from "./url-pill";
 
-type LanAccessOperation = "start" | "stop" | "auto" | "port" | "addresses";
+type LanAccessOperation =
+  | "start"
+  | "stop"
+  | "restart"
+  | "auto"
+  | "port"
+  | "addresses";
 type PortMode = "automatic" | "custom";
 type AddressMode = "automatic" | "chosen";
 
@@ -84,15 +93,23 @@ function stateDotClass(state?: LanAccessStatus["state"]): string {
 
 function AccessStatus({ status }: { status: LanAccessStatus | null }) {
   const owner = status?.managedBy ? OWNER_LABEL[status.managedBy] : null;
+  const unreachable = lanUnreachable(status);
   return (
     <output
       className="flex items-center gap-1.5 text-xs font-normal text-muted-foreground"
       aria-live="polite"
     >
       <span
-        className={cn("size-2 rounded-full", stateDotClass(status?.state))}
+        className={cn(
+          "size-2 rounded-full",
+          unreachable ? "bg-amber-500" : stateDotClass(status?.state),
+        )}
       />
-      {status ? STATE_LABEL[status.state] : "Unavailable"}
+      {unreachable
+        ? "Not reachable"
+        : status
+          ? STATE_LABEL[status.state]
+          : "Unavailable"}
       {owner ? ` · ${owner}` : ""}
     </output>
   );
@@ -212,6 +229,10 @@ function LanUrlPanel({ status }: { status: LanAccessStatus | null }) {
             <span className="text-xs text-destructive leading-snug">
               This address is no longer on this computer, so nothing reaches it.
               Stop and start LAN access to use the current one.
+            </span>
+          ) : status.silentUrls.includes(url) ? (
+            <span className="text-xs text-destructive leading-snug">
+              {silentLanUrlMessage(status)}
             </span>
           ) : null}
         </div>
@@ -373,6 +394,7 @@ export function LanAccessSection() {
         typeof window === "undefined" ? "" : window.location.origin,
       ),
     );
+  const restart = () => perform("restart", restartLanAccess);
   const setAutoStart = (enabled: boolean) =>
     perform("auto", () => updateLanAccessAutoStart(enabled));
 
@@ -439,27 +461,43 @@ export function LanAccessSection() {
         label="Local network"
         description="Use Unsloth and its APIs from devices on your Wi-Fi or wired network."
       >
-        <Button
-          type="button"
-          size="sm"
-          variant={stopAction ? "outline" : "dark"}
-          className="gap-1.5"
-          onClick={stopAction ? stop : start}
-          disabled={actionDisabled}
-        >
-          {stopAction ? (
-            <HugeiconsIcon icon={StopIcon} className="size-3.5 fill-current" />
+        <div className="flex shrink-0 items-center gap-2">
+          {status?.state === "online" ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={restart}
+              disabled={actionDisabled || Boolean(status?.blockReason)}
+            >
+              {busy === "restart" ? "Restarting…" : "Restart"}
+            </Button>
           ) : null}
-          {actionLabel}
-          {stopAction ? null : (
-            <HugeiconsIcon
-              icon={ChevronRightStandardIcon}
-              strokeWidth={2}
-              // Trims the glyph's ~5px side bearing.
-              className="-mx-1 size-3.5"
-            />
-          )}
-        </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={stopAction ? "outline" : "dark"}
+            className="gap-1.5"
+            onClick={stopAction ? stop : start}
+            disabled={actionDisabled}
+          >
+            {stopAction ? (
+              <HugeiconsIcon
+                icon={StopIcon}
+                className="size-3.5 fill-current"
+              />
+            ) : null}
+            {actionLabel}
+            {stopAction ? null : (
+              <HugeiconsIcon
+                icon={ChevronRightStandardIcon}
+                strokeWidth={2}
+                // Trims the glyph's ~5px side bearing.
+                className="-mx-1 size-3.5"
+              />
+            )}
+          </Button>
+        </div>
       </SettingsRow>
 
       <StatusMessage
@@ -472,8 +510,7 @@ export function LanAccessSection() {
         <SettingsRow
           label="Port"
           description="Automatic tries 8888, then 8889–8908. Custom uses only that port. Stop LAN access to change it."
-          // Always mounted, even when empty: a live region has to exist before its
-          // text changes for the change to be announced.
+          // Live regions must exist before text changes
           below={
             <span
               id={portErrorId}
@@ -546,7 +583,7 @@ export function LanAccessSection() {
         <>
           <SettingsRow
             label="Addresses"
-            description="Automatic uses every address this machine has, public ones included. Choose limits it to the ones you tick, like a Tailscale address. Stop LAN access to change it; save before starting."
+            description="Automatic uses every address this machine has, public ones included, and picks up new ones (for example a VPN that connects later). Choose limits it to the ones you tick, like a Tailscale address. Stop LAN access to change it; save before starting."
             below={
               <span
                 id={addressErrorId}

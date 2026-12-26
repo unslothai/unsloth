@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""ROCm builds whose flash varlen disagrees with its fake kernel cannot run it inside a compiled block.
-Packed rows there must leave the block for the eager varlen wrapper, not attend over the dense mask."""
+"""ROCm varlen that disagrees with its fake kernel must leave the compiled block, not go dense."""
 
 import os
 import types
@@ -110,7 +109,6 @@ def test_rocm_fake_kernel_mismatch_leaves_the_block_for_eager_varlen(monkeypatch
     [(None, False), (None, True), ("7.13", True)],
 )
 def test_other_builds_keep_the_in_graph_route(monkeypatch, routes, hip, in_graph):
-    """CUDA never leaves (whatever the probe says), nor does a ROCm build whose varlen traces."""
     monkeypatch.setattr(torch.version, "hip", hip)
     monkeypatch.setattr(hpa, "_varlen_in_graph", lambda *args: in_graph)
     varlen, compiled, _, _ = _prepare([3, 5])
@@ -119,7 +117,6 @@ def test_other_builds_keep_the_in_graph_route(monkeypatch, routes, hip, in_graph
 
 
 def test_rocm_fp32_rows_keep_the_in_graph_route(monkeypatch, routes):
-    """No half-precision varlen for fp32 rows: leaving the block would only add a graph break."""
     monkeypatch.setattr(torch.version, "hip", "7.13")
     monkeypatch.setattr(hpa, "_varlen_in_graph", lambda *args: False)
     varlen, compiled, _, _ = _prepare([3, 5], dtype = torch.float32)

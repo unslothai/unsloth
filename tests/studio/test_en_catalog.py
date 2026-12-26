@@ -214,15 +214,15 @@ DRIVER_STEPS = {
     "playwright_composer_settings.py": (
         COMPOSER_WORKFLOW,
         "composer",
-        "matrix.suite == 'browsers'",
-        {"suite": "browsers"},
+        "${{ !cancelled() && steps.engines.outcome == 'success' && steps.libraries.outcome != 'failure' }}",
+        {"os": "ubuntu-latest"},
         "python tests/studio/playwright_composer_settings.py || status=1",
     ),
     "selenium_composer_safari.py": (
         COMPOSER_WORKFLOW,
         "composer",
-        "${{ !cancelled() && matrix.suite == 'safari' }}",
-        {"os": "macos-latest", "suite": "safari"},
+        "${{ !cancelled() && steps.env.outcome == 'success' && matrix.os == 'macos-latest' }}",
+        {"os": "macos-latest"},
         "python tests/studio/selenium_composer_safari.py",
     ),
     "playwright_settings_tabs.py": (
@@ -231,6 +231,13 @@ DRIVER_STEPS = {
         None,
         {},
         "run_check settings_tabs python3 tests/studio/playwright_settings_tabs.py",
+    ),
+    "playwright_project_folders.py": (
+        "studio-frontend-ci.yml",
+        "build",
+        None,
+        {},
+        "run_check project_folders 10m python3 tests/studio/playwright_project_folders.py \\",
     ),
 }
 
@@ -262,9 +269,7 @@ def test_catalog_driver_runs_on_a_catalog_only_change(name):
     job = workflow["jobs"][job_name]
     assert "if" not in job
     if leg:
-        assert any(
-            leg.items() <= include.items() for include in job["strategy"]["matrix"]["include"]
-        ), f"{filename} is missing the matrix leg {leg}"
+        assert leg["os"] in job["strategy"]["matrix"]["os"], f"{filename} is missing {leg}"
     assert any(
         step.get("if") == condition
         and command in (line.strip() for line in step.get("run", "").splitlines())

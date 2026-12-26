@@ -23,6 +23,11 @@ def test_source_exts_mirror_chat_text_attachments():
     assert chat - config.SUPPORTED_UPLOAD_EXTS == config.SOURCE_TEXT_EXTS
 
 
+def test_a_document_type_is_not_also_plain_text():
+    # Documents go through their own reader; listing one as text too skips it in linked folders by size.
+    assert not config.SOURCE_TEXT_EXTS & config.DOCUMENT_UPLOAD_EXTS
+
+
 @pytest.mark.parametrize(
     "name, content",
     [

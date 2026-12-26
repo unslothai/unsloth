@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The default request each backend notes for the CFG replica placement. CPU only."""
-
 import types
 
 import pytest
@@ -27,11 +25,11 @@ class _Pipe:
 @pytest.mark.parametrize(
     "family, repo, guided",
     [
-        ("qwen-image", "Qwen/Qwen-Image", True),  # true CFG 4.0 with a negative prompt
-        ("z-image", "Tongyi-MAI/Z-Image", True),  # guidance 3.0, negative prompt from 0
-        ("z-image", "Tongyi-MAI/Z-Image-Turbo", False),  # guidance 0
-        ("flux.1", "black-forest-labs/FLUX.1-dev", False),  # embedded guidance, no negative branch
-        ("flux.2-klein", "black-forest-labs/FLUX.2-klein-4B", False),  # distilled, guidance 1
+        ("qwen-image", "Qwen/Qwen-Image", True),
+        ("z-image", "Tongyi-MAI/Z-Image", True),
+        ("z-image", "Tongyi-MAI/Z-Image-Turbo", False),
+        ("flux.1", "black-forest-labs/FLUX.1-dev", False),
+        ("flux.2-klein", "black-forest-labs/FLUX.2-klein-4B", False),
         ("qwen-image-2.1", "Qwen/Qwen-Image-2.1", False),  # true CFG 1.0 by default
         ("lumina-2", "Alpha-VLLM/Lumina-Image-2.0", True),
         ("hidream-i1", "HiDream-ai/HiDream-I1-Full", True),

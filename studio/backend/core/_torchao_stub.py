@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Stubs torchao and xformers on Windows ROCm, which lack RCCL; install before transformers/diffusers."""
+"""Stubs torchao and xformers on Windows ROCm (no RCCL); install before importing transformers or diffusers."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from typing import Optional
 _STUB_SENTINEL = object()
 
 
-# isinstance() against a stub module raises TypeError; peft's lora/torchao.py needs it to return False.
+# peft's isinstance() against a stub must not raise.
 class _StubTypeMeta(type):
     def __instancecheck__(cls, instance):
         return False
@@ -38,11 +38,10 @@ class _StubTypeMeta(type):
 
 
 def _make_stub_type(name):
-    """Stub class: accepted by isinstance() (always False), supports attr access."""
     return _StubTypeMeta(name, (), {})
 
 
-# Below every minimum: without dist-info, transformers 5 parses this ("N/A" raised).
+# Below every version minimum; transformers 5 parses this when there is no dist-info.
 STUB_VERSION = "0.0.0"
 
 
@@ -61,7 +60,6 @@ def _make_mod_stub(mod_name):
     ):
         if attr.startswith("__"):
             raise AttributeError(attr)
-        # Return a stub CLASS (not module) so isinstance() returns False, not TypeError.
         child = _make_stub_type(f"{_n}.{attr}")
         setattr(_m, attr, child)
         return child
@@ -101,20 +99,17 @@ class _StubSubpackageFinder(importlib.abc.MetaPathFinder):
 
 
 def _module_is_rocm(mod) -> bool:
-    """Whether an already-imported torch module is a ROCm build. Some ROCm wheels lack
-    torch.version.hip but still encode "rocm" in __version__."""
     return bool(
         getattr(getattr(mod, "version", None), "hip", None)
         or "rocm" in getattr(mod, "__version__", "").lower()
     )
 
 
-# torch/version.py is generated, always as ``hip: Optional[str] = None`` on CUDA, ``= '6.4.5...'`` on ROCm.
+# CUDA builds have ``hip: Optional[str] = None``.
 _HIP_LINE_RE = re.compile(r"^hip\s*(?::[^=]*)?=\s*(.+?)\s*$", re.MULTILINE)
 
 
 def _version_is_rocm_tagged() -> Optional[bool]:
-    """Whether the installed wheel's version carries a rocm tag. None if unreadable."""
     try:
         from importlib.metadata import version
         return "rocm" in version("torch").lower()
@@ -123,7 +118,6 @@ def _version_is_rocm_tagged() -> Optional[bool]:
 
 
 def _hip_field_is_set() -> Optional[bool]:
-    """Whether torch/version.py's hip field is set; None if unreadable. Never imports torch."""
     try:
         spec = importlib.util.find_spec("torch")
         origin = getattr(spec, "origin", None) if spec is not None else None
@@ -143,7 +137,7 @@ def _hip_field_is_set() -> Optional[bool]:
 
 
 def _installed_torch_is_rocm() -> Optional[bool]:
-    """Reads disk, not torch: an early torch import sizes OpenMP/BLAS pools; False needs both signals."""
+    """Reads disk, not torch: an early torch import sizes OpenMP/BLAS pools."""
     tagged = _version_is_rocm_tagged()
     if tagged:
         return True
@@ -154,7 +148,6 @@ def _installed_torch_is_rocm() -> Optional[bool]:
 
 
 def torch_is_rocm() -> bool:
-    """True when the active torch is a ROCm/HIP build, using import-free checks when possible."""
     mod = sys.modules.get("torch")
     if mod is not None:
         return _module_is_rocm(mod)
@@ -169,28 +162,23 @@ def torch_is_rocm() -> bool:
 
 
 def _is_windows_rocm() -> bool:
-    """True on a Windows host whose active torch is a ROCm build."""
     return sys.platform == "win32" and torch_is_rocm()
 
 
 def _ensure_finder() -> None:
-    """Register the subpackage finder once, however many stubs are installed."""
     if not any(isinstance(f, _StubSubpackageFinder) for f in sys.meta_path):
         sys.meta_path.append(_StubSubpackageFinder())
 
 
 def is_stubbed(package: str) -> bool:
-    """True iff ``package`` resolves to one of these stubs. ``find_spec`` and even
-    ``from torchao.quantization import quantize_`` succeed against a stub, so any caller
-    that needs the package to WORK must ask this first."""
+    """Stub imports succeed, so check this before using the package."""
     return getattr(sys.modules.get(package), "_unsloth_stub", None) is _STUB_SENTINEL
 
 
 def install_torchao_windows_rocm_stub() -> None:
-    """Must run before transformers or unsloth_zoo is imported; a no-op outside Windows ROCm."""
+    """Run before importing transformers or unsloth_zoo on Windows ROCm."""
     if _is_windows_rocm():
         _ensure_finder()
-        # Seed torchao top-level + key submodules; the finder handles the rest.
         for _tao_name in (
             "torchao",
             "torchao.quantization",
@@ -224,8 +212,6 @@ def _alias_fqn_to_config_now() -> None:
 
 
 class _FqnAliasBeforeDiffusers(importlib.abc.MetaPathFinder):
-    """Aliases on the first ``import diffusers`` and never resolves a module itself."""
-
     def find_spec(
         self,
         fullname,
@@ -241,10 +227,7 @@ class _FqnAliasBeforeDiffusers(importlib.abc.MetaPathFinder):
 
 
 def alias_torchao_fqn_to_config() -> None:
-    """diffusers 0.41 imports ``FqnToConfig`` from torchao unguarded; torchao < 0.15 (what older Studio
-    installs paired with torch <= 2.8) names it ``ModuleFqnToConfig``, and 0.15 keeps ``ModuleFqnToConfig = FqnToConfig``.
-    Deferred to the first diffusers import: importing torchao here would load torch into the server
-    process and every spawn child (seconds and ~600 MB each) that never touch diffusers."""
+    """diffusers 0.41 needs FqnToConfig, which torchao < 0.15 lacks."""
     if "diffusers" in sys.modules or "torchao.quantization" in sys.modules:
         _alias_fqn_to_config_now()
     elif not any(isinstance(f, _FqnAliasBeforeDiffusers) for f in sys.meta_path):
@@ -252,8 +235,7 @@ def alias_torchao_fqn_to_config() -> None:
 
 
 def _load_torchao_nodist():
-    """unsloth/_torchao_nodist.py, loaded by path: importing unsloth here would start its GPU
-    stack before the worker is ready. None on an unsloth that predates it."""
+    """Load unsloth/_torchao_nodist.py by path, as importing unsloth would start its GPU stack. May return None."""
     try:
         spec = importlib.util.find_spec("unsloth")
         locations = list(spec.submodule_search_locations or ()) if spec else []
@@ -272,7 +254,6 @@ _TORCHAO_EXPORT_MIN = "0.15.0"
 
 
 def _torchao_below(version: str, floor: str) -> bool:
-    """PEP 440 compare, as transformers and diffusers do: 0.15.0rc1 and 0.15.0.dev are below 0.15.0."""
     try:
         from packaging.version import Version
         return Version(version) < Version(floor)
@@ -283,8 +264,6 @@ def _torchao_below(version: str, floor: str) -> bool:
 
 
 def _transformers_torchao_min() -> Optional[str]:
-    """``TORCHAO_MIN_VERSION`` of the installed transformers, read from its source without importing it:
-    0.15.0 on transformers 5.5, 0.4.0 on the 4.57.6 Python 3.9 pin. None when it cannot be read."""
     try:
         spec = importlib.util.find_spec("transformers")
         locations = list(spec.submodule_search_locations or ()) if spec else []
@@ -298,8 +277,6 @@ def _transformers_torchao_min() -> Optional[str]:
 
 
 def torchao_too_old_for_export() -> Optional[str]:
-    """Installed torchao version if TorchAoConfig refuses it (below 0.15 on transformers 5.5), else
-    None; never imports torchao or transformers, so it is safe at startup."""
     try:
         version = importlib.metadata.version("torchao")
     except Exception:  # noqa: BLE001 -- absent or unreadable: nothing to name
@@ -311,14 +288,12 @@ def torchao_too_old_for_export() -> Optional[str]:
 
 
 def torchao_export_loadable() -> bool:
-    """False when the installed torchao is too old for TorchAoConfig; on Windows ROCm also checks
-    for torchao and unsloth's shim. Never imports either."""
+    """False if torchao is too old for export; Windows ROCm also needs unsloth's shim. Imports neither."""
     if not _is_windows_rocm():
         return torchao_too_old_for_export() is None
     try:
         if importlib.machinery.PathFinder.find_spec("torchao") is None:
             return False
-        # TorchAoConfig requires torchao 0.15
         version = importlib.metadata.version("torchao")
         if not re.match(r"\d+\.\d+", version or "") or _torchao_below(version, _TORCHAO_EXPORT_MIN):
             return False
@@ -333,10 +308,10 @@ _STUB_CONSUMERS = ("transformers", "peft", "diffusers", "accelerate", "unsloth",
 
 
 def install_torchao_windows_rocm_real_or_stub() -> bool:
-    """load real torchao on Windows ROCm when its no-distributed shim works; return true iff loaded."""
+    """Load real torchao on Windows ROCm if its no-distributed shim works; return True if loaded."""
     if not _is_windows_rocm():
         return False
-    # A spawn child re-runs run.py as __mp_main__, which stubs torchao first; drop it while unbound.
+    # A spawn child's __mp_main__ may have stubbed torchao first.
     if is_stubbed("torchao") and not any(m in sys.modules for m in _STUB_CONSUMERS):
         for name in [n for n in sys.modules if n == "torchao" or n.startswith("torchao.")]:
             if getattr(sys.modules[name], "_unsloth_stub", None) is _STUB_SENTINEL:
@@ -353,7 +328,7 @@ def install_torchao_windows_rocm_real_or_stub() -> bool:
 
 
 def install_xformers_windows_rocm_stub() -> None:
-    """Must precede diffusers: on ROCm torch, import xformers.ops dies in torch.distributed."""
+    """Must precede diffusers: import xformers.ops dies in torch.distributed on ROCm."""
     if _is_windows_rocm():
         _ensure_finder()
         for _xf_name in ("xformers", "xformers.ops"):
@@ -361,20 +336,43 @@ def install_xformers_windows_rocm_stub() -> None:
                 sys.modules[_xf_name] = _make_mod_stub(_xf_name)
 
 
+_XFORMERS_NEEDS_MSLK = (
+    "xformers needs mslk, which is not installed. Run `unsloth install-kernels xformers`"
+)
+_xformers_hidden_reason: Optional[str] = None
+
+
+def xformers_hidden_reason() -> Optional[str]:
+    return _xformers_hidden_reason
+
+
+def _mslk_missing() -> bool:
+    if "mslk" in sys.modules:
+        return sys.modules["mslk"] is None
+    return importlib.util.find_spec("mslk") is None
+
+
 def hide_xformers_built_for_another_torch() -> None:
-    """Hide an xFormers whose torch requirement is unmet (#11545); None, not a stub, so nothing sees usable attention."""
+    global _xformers_hidden_reason
     if "xformers" in sys.modules:
         return
     try:
         if importlib.util.find_spec("xformers") is None:
             return
-        from utils.wheel_utils import xformers_torch_requirement_unmet
+        from utils.wheel_utils import xformers_requires_mslk, xformers_torch_requirement_unmet
+
         mismatch = xformers_torch_requirement_unmet()
+        if mismatch is None and not (xformers_requires_mslk() and _mslk_missing()):
+            return
     except Exception:  # noqa: BLE001 -- a check that cannot answer leaves xformers alone
         return
-    if mismatch is None:
-        return
     sys.modules["xformers"] = None
+    found = sys.modules.get("diffusers.utils.import_utils")
+    if getattr(found, "_xformers_available", False):
+        found._xformers_available = False
+    if mismatch is None:
+        _xformers_hidden_reason = _XFORMERS_NEEDS_MSLK
+        return
     xformers_version, requirement, torch_version = mismatch
     print(
         f"Unsloth: xformers {xformers_version} requires torch{requirement} but torch "

@@ -985,8 +985,7 @@ def test_import_replaces_a_pre_existing_file_the_import_also_writes(client, ds_r
 
 
 def test_a_second_concurrent_import_of_the_same_name_is_refused(client, ds_root, monkeypatch):
-    """The training interlock counts mutations rather than excluding them, so two imports into one
-    empty name both passed and merged; the second is refused."""
+    """The interlock counts mutations instead of excluding them, so imports must take this lock."""
     import routes.training as training_route
 
     _install_fake_load_dataset(monkeypatch, n_rows = 3)
@@ -1014,8 +1013,6 @@ def test_a_second_concurrent_import_of_the_same_name_is_refused(client, ds_root,
 
 
 def test_an_import_into_a_folder_filled_meanwhile_does_not_merge(client, ds_root, monkeypatch):
-    """The re-check under the lock: a request that waited while another import promoted its
-    staging dir must return the folder as-is, not move its own files on top."""
     import routes.training as training_route
 
     _install_fake_load_dataset(monkeypatch, n_rows = 3)

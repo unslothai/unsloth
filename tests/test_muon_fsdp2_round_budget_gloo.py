@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Muon FSDP2 owner-gather rounds: the memory planners' price of the round buffers matches the allocator, and a
-free-memory budget below it splits the rounds (agreed across ranks) with bit identical results."""
-
 import multiprocessing
 import os
 
@@ -17,6 +14,7 @@ import importlib.util  # noqa: E402
 import statistics  # noqa: E402
 import sys  # noqa: E402
 import tempfile  # noqa: E402
+import time  # noqa: E402
 import traceback  # noqa: E402
 from pathlib import Path  # noqa: E402
 
@@ -28,7 +26,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_pp_native_gloo import _free_port  # noqa: E402
 
 STEPS = 4
-# min(m, n) < 256 or aspect < 1.5: the direct Newton-Schulz form (the CPU Gram form is not what GPUs run).
+# These shapes take the direct Newton-Schulz form; GPUs do not run the CPU Gram form.
 SHAPES = [(320, 256), (256, 256), (512, 128), (200, 300), (96, 640), (300, 100), (255, 129)] * 3
 
 
@@ -42,7 +40,6 @@ def _load(name):
 
 
 def _allocator_peak(prof):
-    """Peak live CPU allocator bytes inside the profiled region (allocations minus frees, in time order)."""
     events = [
         e
         for e in prof.profiler.kineto_results.events()
@@ -54,6 +51,31 @@ def _allocator_peak(prof):
         live += e.nbytes()
         peak = max(peak, live)
     return peak
+
+
+class _ReleasedWork:
+    """Also waits for gloo's thread to free buffers, which the main-thread profiler misses."""
+
+    def __init__(self, work, buffers, counts):
+        self.work, self.buffers, self.counts = work, buffers, counts
+
+    def wait(self):
+        self.work.wait()
+        self.work = None
+        deadline = time.monotonic() + 60
+        while any(b._use_count() > c for b, c in zip(self.buffers, self.counts)):
+            assert time.monotonic() < deadline, "gloo still holds a buffer of a finished all_to_all"
+            time.sleep(0.0005)
+
+
+def _release_on_wait(dist):
+    real = dist.all_to_all_single
+
+    def all_to_all_single(recv, send, *args, **kwargs):
+        counts = [recv._use_count(), send._use_count()]
+        return _ReleasedWork(real(recv, send, *args, **kwargs), (recv, send), counts)
+
+    dist.all_to_all_single = all_to_all_single
 
 
 def _worker(rank, world, port, out, case):
@@ -71,6 +93,7 @@ def _worker(rank, world, port, out, case):
         dist.init_process_group(
             "gloo", rank = rank, world_size = world, timeout = datetime.timedelta(seconds = 120)
         )
+        _release_on_wait(dist)
         M = _load("muon")
         if case.get("stack_bytes"):
             M._STACK_BYTES["cpu"] = case["stack_bytes"][rank]
@@ -153,7 +176,6 @@ def _launch(world, case):
 
 
 def _measured(results):
-    # Step 0 also allocates the momentum buffers (optimizer state, priced separately): steps 1+ only.
     return max(statistics.median(r["peaks"][1:]) for r in results)
 
 
@@ -172,7 +194,6 @@ def test_round_estimate_matches_allocator_peak(name):
     results = _launch(world, case)
     measured, estimate = _measured(results), results[0]["estimate"]
     assert abs(estimate - measured) <= 0.10 * measured, (estimate, measured)
-    # The auto-fit price of the same weights (no AdamW group here) is the owner-round peak.
     assert results[0]["planned"] == estimate
     for r in results:
         for a, b in zip(r["whole"], r["sharded"]):
@@ -184,8 +205,6 @@ def test_small_free_memory_splits_rounds_bit_identical(world):
     default = _launch(world, {})
     ladder = default[0]["ladder"]
     assert ladder[0][1] == default[0]["estimate"] and len(ladder) > 2
-    # Between the finest split and the default: one rank is short of memory, the others are not, and every
-    # rank must take the same split rounds.
     tight = (ladder[0][1] + ladder[-1][1]) // 2
     free = [1e6] * world
     free[world - 1] = tight / (1 << 20)
@@ -201,7 +220,7 @@ def test_small_free_memory_splits_rounds_bit_identical(world):
         chosen,
         tight,
     )
-    # Below even one weight per owner per round: the finest split, no error.
+    # Below one weight per owner per round: finest split, no error.
     floor = _launch(world, dict(free_mb = [ladder[-1][1] / 2 / (1 << 20)] * world))
     for d, s, f in zip(default, split, floor):
         for a, b, c, w in zip(d["sharded"], s["sharded"], f["sharded"], s["whole"]):
@@ -216,7 +235,7 @@ def test_ample_free_memory_keeps_rounds():
 
 
 def test_ranks_with_different_stack_caps_agree_on_rounds():
-    # Rank 0 stacks 32 weights per Newton-Schulz call, rank 1 one: their own peaks pick 4 vs 1 rounds at 3 MB.
+    # Rank stack caps differ: their own peaks would pick 4 vs 1 rounds.
     case = dict(shapes = [(128, 128)] * 32, stack_bytes = [1 << 27, 1], free_mb = [3e6 / (1 << 20)] * 2)
     results = _launch(2, case)
     assert results[0]["calls"]["rounds"] == results[1]["calls"]["rounds"] == 4 * STEPS

@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""unsloth/LTX-2.5-GGUF: the LTX-2.5 DiT as single-file GGUF quants.
-
-Dev DiT at the root, distilled under ``distilled/``; header arch ``ltxv`` (shared with 2.3) with
-``model_version = 2.5.0``. Every file must load as ``ltx-2.5``, never down the 2.3 assembly.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -43,7 +37,6 @@ def test_the_family_curates_the_unsloth_gguf_repo():
     assert fam.name == LTX25_FAMILY
     assert fam.gguf_repo == REPO
     assert detect_video_family(REPO).name == LTX25_FAMILY
-    # 2.3 keeps its own repo.
     assert detect_video_family("", override = LTX2_FAMILY).gguf_repo == "unsloth/LTX-2.3-GGUF"
 
 
@@ -96,7 +89,6 @@ def test_a_25_file_in_the_23_repo_and_the_reverse_follow_the_file():
 
 
 def _write_gguf(path, *, v25: bool = True) -> None:
-    """A tiny GGUF with the planned header: arch ltxv, model_version / config KVs, bare Comfy DiT + connector keys."""
     gguf = pytest.importorskip("gguf")
     writer = gguf.GGUFWriter(str(path), "ltxv")
     writer.add_quantization_version(2)
@@ -137,7 +129,7 @@ def test_the_planned_header_reads_as_ltx25_even_renamed(tmp_path):
     assert read_gguf_architecture(str(renamed)) == "ltxv"
     info = inspect_checkpoint(str(renamed))
     assert info.family == LTX25_FAMILY and info.layout == "gguf"
-    # No version token anywhere in the path: the header decides, never the 2.3 alias "ltxv".
+    # The path has no version token: the header decides, never the 2.3 alias "ltxv".
     assert _detect_load_family(str(root), "distilled/model-Q4_K_M.gguf", None).name == LTX25_FAMILY
     backend = get_video_backend()
     for name in ("distilled/model-Q4_K_M.gguf", DEV_FILES[2]):
@@ -177,7 +169,6 @@ def _rows(files):
 
 @pytest.mark.parametrize("order", ["dev_first", "distilled_first"])
 def test_bare_repo_id_defaults_to_the_distilled_ud_q4_k_xl(order):
-    """The bare-repo /gguf-variants default is distilled/...-UD-Q4_K_XL, whatever the listing order."""
     from hub.services.models.gguf_variants import _default_variant_candidates
     from hub.utils.gguf import pick_best_gguf
 
@@ -185,15 +176,12 @@ def test_bare_repo_id_defaults_to_the_distilled_ud_q4_k_xl(order):
     rows = _rows(files)
     assert pick_best_gguf(_default_variant_candidates(rows, REPO)) == DISTILLED_DEFAULT
     assert pick_best_gguf(_default_variant_candidates(rows, REPO.lower())) == DISTILLED_DEFAULT
-    # Only dev downloaded: the scope falls back to the root rows rather than answering nothing.
     assert pick_best_gguf(_default_variant_candidates(_rows(DEV_FILES), REPO)) == (
         "ltx-2.5-22b-dev-UD-Q4_K_XL.gguf"
     )
 
 
 def test_every_bare_id_resolver_agrees_on_distilled():
-    """_match_variant(None, ...) (OpenAI-style auto-download) and the shared scope used by local_model_resolver and the
-    media index name the same distilled checkpoint; an explicit dev variant still loads dev."""
     from core.inference.openai_auto_download import _match_variant, preferred_quant
     from hub.utils.gguf import default_gguf_scope, gguf_variant_key
 
@@ -201,7 +189,6 @@ def test_every_bare_id_resolver_agrees_on_distilled():
     assert _match_variant(None, sizes, REPO) == DISTILLED_DEFAULT_KEY
     assert _match_variant("UD-Q4_K_XL", sizes, REPO) == "UD-Q4_K_XL"
     assert _match_variant("Q8_0", sizes, REPO) == "Q8_0"
-    # An HF cache folder names the repo as well as its id does.
     cache_dir = "/cache/hub/models--unsloth--LTX-2.5-GGUF"
     assert preferred_quant(default_gguf_scope(tuple(sizes), cache_dir)) == DISTILLED_DEFAULT_KEY
 
@@ -231,17 +218,17 @@ def test_local_resolver_and_media_index_put_distilled_first(tmp_path, monkeypatc
     assert picks[f"{REPO}:UD-Q4_K_XL".lower()].gguf_filename == "ltx-2.5-22b-dev-UD-Q4_K_XL.gguf"
 
 
-def test_ltx23_and_other_repos_keep_the_root_default():
+def test_ltx23_defaults_to_distilled_and_other_repos_keep_the_root():
     from core.inference.openai_auto_download import _match_variant
     from core.inference.video_families import gguf_default_subdir_for_repo
     from hub.services.models.gguf_variants import _default_variant_candidates
     from hub.utils.gguf import pick_best_gguf
 
     assert gguf_default_subdir_for_repo(REPO) == "distilled"
-    assert gguf_default_subdir_for_repo("unsloth/LTX-2.3-GGUF") is None
+    assert gguf_default_subdir_for_repo("unsloth/LTX-2.3-GGUF") == "distilled"
     files23 = [f.replace("2.5", "2.3") for f in DISTILLED_FILES + DEV_FILES]
     assert pick_best_gguf(_default_variant_candidates(_rows(files23), "unsloth/LTX-2.3-GGUF")) == (
-        "ltx-2.3-22b-dev-UD-Q4_K_XL.gguf"
+        "distilled/ltx-2.3-22b-distilled-UD-Q4_K_XL.gguf"
     )
     other = {"distilled/model-Q4_K_M": 1, "Q4_K_M": 1}
     assert _match_variant(None, other, "unsloth/Qwen3-8B-GGUF") == "Q4_K_M"
@@ -249,7 +236,6 @@ def test_ltx23_and_other_repos_keep_the_root_default():
 
 
 def test_picker_labels_the_root_rows_dev_and_the_subfolder_rows_distilled(tmp_path):
-    """Root rows read "<quant> · dev" on every listing path; 2.3 and plain repos keep bare root rows."""
     from hub.utils.gguf import (
         GgufVariantInfo,
         _apply_gguf_display_labels,
@@ -265,11 +251,11 @@ def test_picker_labels_the_root_rows_dev_and_the_subfolder_rows_distilled(tmp_pa
     got = labels(DEV_FILES + DISTILLED_FILES, REPO)
     for q in QUANTS:
         assert got[f"ltx-2.5-22b-dev-{q}.gguf"] == f"{q} · dev"
-        # Several rows share the distilled/ scope, so the existing rule adds the file stem to tell them apart.
+        # Rows sharing the distilled/ scope get the file stem added to tell them apart.
         assert got[f"distilled/ltx-2.5-22b-distilled-{q}.gguf"].startswith(f"{q} · distilled")
     files23 = [f.replace("2.5", "2.3") for f in DEV_FILES + DISTILLED_FILES]
     got23 = labels(files23, "unsloth/LTX-2.3-GGUF")
-    assert got23["ltx-2.3-22b-dev-UD-Q4_K_XL.gguf"] is None
+    assert got23["ltx-2.3-22b-dev-UD-Q4_K_XL.gguf"] == "UD-Q4_K_XL · dev"
     assert got23["distilled/ltx-2.3-22b-distilled-UD-Q4_K_XL.gguf"].startswith(
         "UD-Q4_K_XL · distilled"
     )
@@ -291,7 +277,6 @@ def test_picker_labels_the_root_rows_dev_and_the_subfolder_rows_distilled(tmp_pa
 
 
 def test_a_plain_local_clone_keeps_the_distilled_default_and_dev_labels(tmp_path):
-    """A plain local copy (``/models/unsloth/LTX-2.5-GGUF``) is recognised by its trailing org/repo."""
     from hub.utils.gguf import default_gguf_subdir, gguf_root_label, list_local_gguf_variants
 
     clone = tmp_path / "models" / "unsloth" / "LTX-2.5-GGUF"
@@ -309,7 +294,6 @@ def test_a_plain_local_clone_keeps_the_distilled_default_and_dev_labels(tmp_path
         "UD-Q4_K_XL": "UD-Q4_K_XL · dev",
         DISTILLED_DEFAULT_KEY: "UD-Q4_K_XL · distilled",
     }
-    # Unrelated folders and bare names keep the root default.
     assert default_gguf_subdir(str(tmp_path / "models" / "other" / "Repo")) is None
     assert default_gguf_subdir("LTX-2.5-GGUF") is None
 

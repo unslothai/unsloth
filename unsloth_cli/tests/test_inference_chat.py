@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests for the `unsloth chat` / `unsloth inference` CLI — fakes only, no model loads."""
-
 from __future__ import annotations
 
 import inspect
@@ -120,7 +118,7 @@ def test_visible_text_holds_unclosed_think():
 
 
 def test_visible_text_holds_partial_think_prefix():
-    # Streams are cumulative, so the opening tag can arrive as "<", "<thi", then "<think>".
+    # Streams are cumulative, so the opening think tag can arrive partially.
     assert visible_text("<", show_thinking = False) == ""
     assert visible_text("<thi", show_thinking = False) == ""
     assert visible_text("done.<thi", show_thinking = False) == "done."
@@ -421,6 +419,8 @@ def _qwen_sampling(monkeypatch, kind, fake, enable_thinking, **explicit):
     return {field: call[field] for field in _QWEN_THINKING_ON}
 
 
+_QWEN35_THINKING_ON = {**_QWEN_THINKING_ON, "temperature": 1.0}
+
 _QWEN_REASONING_BACKENDS = [
     ("gguf", "unsloth/Qwen3-4B-GGUF", "unsloth/Qwen3.5-4B-GGUF", {"supports_reasoning": True}),
     ("unsloth", "unsloth/Qwen3-4B", "unsloth/Qwen3.5-4B", {"template": _QWEN3_TEMPLATE}),
@@ -433,7 +433,7 @@ _QWEN_REASONING_BACKENDS = [
     [
         ("qwen3", False, _QWEN_THINKING_OFF),
         ("qwen3", True, _QWEN_THINKING_ON),
-        ("qwen35", True, _QWEN_THINKING_ON),
+        ("qwen35", True, _QWEN35_THINKING_ON),
         ("qwen35", False, _QWEN_THINKING_OFF),
     ],
 )
@@ -466,7 +466,7 @@ def test_chatbackend_explicit_temperature_keeps_the_rest_of_the_thinking_table(
 )
 def test_chatbackend_always_on_reasoning_samples_as_thinking(monkeypatch, kind, model_id, flags):
     fake = _qwen_backend(kind, model_id, **flags)
-    assert _qwen_sampling(monkeypatch, kind, fake, False) == _QWEN_THINKING_ON
+    assert _qwen_sampling(monkeypatch, kind, fake, False) == _QWEN35_THINKING_ON
 
 
 @pytest.mark.parametrize(
@@ -488,7 +488,7 @@ def test_chatbackend_always_on_reasoning_samples_as_thinking(monkeypatch, kind, 
 )
 def test_chatbackend_effort_only_reasoning_samples_as_thinking(monkeypatch, kind, model_id, flags):
     fake = _qwen_backend(kind, model_id, **flags)
-    assert _qwen_sampling(monkeypatch, kind, fake, False) == _QWEN_THINKING_ON
+    assert _qwen_sampling(monkeypatch, kind, fake, False) == _QWEN35_THINKING_ON
 
 
 @pytest.mark.parametrize("enable_thinking", [False, True])
@@ -527,7 +527,7 @@ def test_chatbackend_without_reasoning_keeps_the_model_recommendation(monkeypatc
 )
 def test_chatbackend_reads_reasoning_from_the_selected_named_template(monkeypatch, template):
     fake = _qwen_backend("unsloth", "unsloth/Qwen3.5-4B", template = template)
-    assert _qwen_sampling(monkeypatch, "unsloth", fake, True) == _QWEN_THINKING_ON
+    assert _qwen_sampling(monkeypatch, "unsloth", fake, True) == _QWEN35_THINKING_ON
 
 
 @pytest.mark.parametrize(
@@ -795,7 +795,7 @@ def test_catalog_cached_entries_filter_non_chat_rows(monkeypatch, tmp_path):
         {"repo_id": "org/Embedder", "task": None, "capabilities": {"can_chat": False}},
         {"repo_id": "org/Sdxl", "task": None, "diffusers": True},
     ]
-    # The real variant lister, not a stub: it decides these labels.
+    # The real variant lister, not a stub, decides these labels.
     monkeypatch.syspath_prepend(str(_REPO_ROOT / "studio" / "backend"))
     monkeypatch.setattr(cat, "_cached_catalog_rows", lambda: (gguf_rows, model_rows))
 
@@ -958,8 +958,6 @@ def test_catalog_local_folder_entries_keep_safetensors_and_use_id(monkeypatch):
     ensure_studio_backend_path()
 
     class _LocalModelInfo:
-        """Mirrors the catalog fields used from LocalModelInfo."""
-
         def __init__(
             self,
             id,
@@ -1023,13 +1021,7 @@ def test_catalog_dedupes_and_survives_failing_sources(monkeypatch):
 
 
 def test_catalog_keeps_case_distinct_local_paths_where_the_filesystem_does(monkeypatch, tmp_path):
-    """``Foo`` and ``foo`` are two models on ext4 and one model on NTFS or a stock APFS volume.
-
-    Built on the real filesystem and asked of it, rather than decided from ``sys.platform`` or
-    from ``os.path.normcase`` -- normcase is identity on macOS, where the DEFAULT volume is
-    case-insensitive, so a platform test gets that case exactly backwards. Whatever this
-    filesystem does, the picker must agree with it: one directory, one row.
-    """
+    """Ask the real filesystem: normcase is identity on macOS, whose default volume ignores case."""
     from unsloth_cli import _model_catalog as cat
 
     upper = tmp_path / "Foo"
@@ -1056,11 +1048,6 @@ def test_catalog_keeps_case_distinct_local_paths_where_the_filesystem_does(monke
 
 
 def test_catalog_collapses_a_model_reached_twice_through_a_symlink(monkeypatch, tmp_path):
-    """Two sources naming one model by different paths is one row.
-
-    The scan folder and the models dir can both cover the same directory through a link, which
-    a string key cannot see through however it is cased.
-    """
     import pytest
 
     from unsloth_cli import _model_catalog as cat
@@ -1094,8 +1081,7 @@ def test_catalog_collapses_a_model_reached_twice_through_a_symlink(monkeypatch, 
 
 
 def test_catalog_still_folds_case_on_bare_repo_ids(monkeypatch):
-    """A repo id is not a path. The Hub resolves ``Unsloth/Qwen3`` and ``unsloth/qwen3`` to one
-    repo and the cache folds them into one directory, so these stay a single row everywhere."""
+    """The Hub resolves repo ids case-insensitively, so they stay one row everywhere."""
     from unsloth_cli import _model_catalog as cat
 
     for name in ("trained_entries", "exported_entries", "local_folder_entries"):
@@ -1112,9 +1098,6 @@ def test_catalog_still_folds_case_on_bare_repo_ids(monkeypatch):
 
 
 def test_a_failing_source_says_so_instead_of_vanishing(monkeypatch, capsys):
-    """A source is ALL of your downloaded models or ALL of your fine-tunes. Returning [] with
-    no word for it turns an unreadable HF cache into a picker that is simply missing half its
-    content, with nothing for the user to act on."""
     from unsloth_cli import _model_catalog as cat
 
     monkeypatch.delenv("UNSLOTH_DEBUG", raising = False)
@@ -1130,7 +1113,6 @@ def test_a_failing_source_says_so_instead_of_vanishing(monkeypatch, capsys):
 
 
 def test_unsloth_debug_re_raises_a_failing_source(monkeypatch):
-    """When the empty group IS the bug, the traceback is the thing you need."""
     import pytest
 
     from unsloth_cli import _model_catalog as cat
@@ -1174,7 +1156,8 @@ def test_chat_no_arg_chats_with_picked_trained_model(monkeypatch):
             pass
 
     resolved = []
-    monkeypatch.setattr(chatmod, "_pick_model", lambda console: "outputs/run-42")
+    monkeypatch.setattr(chatmod, "studio_chat_status", lambda: None)
+    monkeypatch.setattr(chatmod, "_pick_model", lambda console, status: "outputs/run-42")
     monkeypatch.setattr(
         chatmod,
         "resolve_model_config",
@@ -1511,7 +1494,6 @@ _QWEN = "unsloth/Qwen3-0.6B-GGUF"
         ([], f"{_QWEN}:Q8_0", "Q8_0", ("unsloth/gemma-3-270m-it-GGUF", "Q8_0")),
         # A low-disk load serves a smaller quant than the one asked for.
         ([], f"{_QWEN}:Q8_0", "Q4_K_M", (_QWEN, "Q8_0")),
-        # The asked quant is already kept beside another quant of its repo.
         ([(_QWEN, "Q6_K"), (_QWEN, "IQ2_M")], f"{_QWEN}:IQ2_M", "IQ2_M", (_QWEN, "Q6_K")),
     ],
 )
@@ -1605,7 +1587,7 @@ _LOCAL_MODEL = str(Path("/models/qwen3").absolute())
         ("qwen3.gguf", True, ("unsloth/gemma-3-270m-it-GGUF", None), True),
         # A hub id is left to the server's own refusal and switch-back.
         (_QWEN, True, ("unsloth/gemma-3-270m-it-GGUF", None), False),
-        # Unconfirmed at load, so a mismatch proves nothing and the turn is sent as before.
+        # Unconfirmed at load, so a mismatch proves nothing and the turn is sent.
         (_LOCAL_MODEL, False, ("unsloth/gemma-3-270m-it-GGUF", None), False),
         (_LOCAL_MODEL, True, (None, None), False),
     ],
@@ -1774,7 +1756,7 @@ def test_cli_leaves_unset_sampling_to_the_server(monkeypatch, command):
         monkeypatch.setattr(chatmod, "resolve_model_config", lambda *a, **k: _FakeConfig())
         monkeypatch.setattr(chatmod, "_compare_needs_second_model", lambda: False)
 
-    for extra in ([], ["--temperature", "0.3"]):
+    for extra in ([], ["--temperature", "0.3"], ["--temp", "0.3"]):
         result = CliRunner().invoke(app, [*argv, *extra], input = "hi\n/exit\n")
         assert result.exit_code == 0, result.output
 
@@ -1782,7 +1764,19 @@ def test_cli_leaves_unset_sampling_to_the_server(monkeypatch, command):
     assert [{k: body[k] for k in sampling if k in body} for body in bodies] == [
         {},
         {"temperature": 0.3},
+        {"temperature": 0.3},
     ]
+
+
+def test_missing_model_folder_is_a_short_error(tmp_path, capsys):
+    from unsloth_cli._inference import resolve_model_config
+
+    missing = str(tmp_path / "my_run")
+    with pytest.raises(typer.Exit):
+        resolve_model_config(missing, hf_token = None)
+    assert "Error: Model folder 'my_run' was not found" in capsys.readouterr().err
+    deferred = resolve_model_config(missing, hf_token = None, defer_hub_errors = True)
+    assert deferred.unresolved and deferred.path == missing and not deferred.is_gguf
 
 
 @pytest.mark.parametrize("finish_reason", ["length", "stop"])
@@ -1832,11 +1826,7 @@ def test_http_backend_hides_server_reasoning_without_think(monkeypatch):
 
 
 class _FakeLoadResponse:
-    """A /api/inference/load reply that records whether its body was drained.
-
-    Closing a padded body at the headers resumes before the load finishes and discards
-    a late failure, so the fake must distinguish read() from close().
-    """
+    """Closing a padded body at the headers loses late failures, so read() differs from close()."""
 
     def __init__(self, body: bytes = b'{"status": "loaded"}') -> None:
         self._body = body
@@ -2144,7 +2134,6 @@ def test_chat_leaves_untyped_tensor_parallel_to_the_server():
 
 
 def test_http_backend_load_drains_the_padded_body(monkeypatch):
-    """Closing at the headers would start generating while the model is still loading."""
     backend = HttpChatBackend("http://localhost:8888", "token")
     response = _FakeLoadResponse(b'   {"status": "loaded"}')
     monkeypatch.setattr(backend, "_request", lambda *a, **k: response)
@@ -2161,7 +2150,6 @@ def test_http_backend_load_drains_the_padded_body(monkeypatch):
 
 
 def test_http_backend_load_fails_on_a_deferred_error(monkeypatch, capsys):
-    """A failure found after the 200 committed rides in the body; a 200 is not success."""
     backend = HttpChatBackend("http://localhost:8888", "token")
     response = _FakeLoadResponse(
         json.dumps(
@@ -2195,11 +2183,7 @@ def test_http_backend_load_fails_on_a_deferred_error(monkeypatch, capsys):
     ],
 )
 def test_http_backend_load_rejects_a_truncated_padded_body(monkeypatch, capsys, body, what):
-    """A proxy that gives up mid-pad leaves a 200 the padded route never finished.
-
-    Measured: one byte at t=90s then silence is killed ~125s later and the client sees
-    a 200 with an EMPTY body. Accepting it reports an unfinished load as done.
-    """
+    """A proxy that gives up mid-pad leaves a 200 with an empty body."""
     backend = HttpChatBackend("http://localhost:8888", "token")
     response = _FakeLoadResponse(body)
     monkeypatch.setattr(backend, "_request", lambda *a, **k: response)
@@ -2252,7 +2236,6 @@ def test_deferred_error_helper_passes_a_normal_body_through():
 
 
 def test_deferred_error_helper_reads_like_a_real_error_response():
-    """Callers recover the detail with exc.read(), exactly as for a real 5xx."""
     import urllib.error
 
     from unsloth_cli._inference import raise_for_deferred_error
@@ -2279,8 +2262,6 @@ def test_deferred_error_helper_defaults_a_missing_status():
 
 
 def _stub_studio_gguf_load(monkeypatch):
-    """Stand in for the studio backend `_load_gguf_backend` imports in-venv, and
-    return the list the intents it builds land in."""
     import unsloth_cli._inference as inference
 
     calls = []
@@ -2386,9 +2367,6 @@ def test_load_gguf_backend_forwards_source_and_runtime_options(
 
 
 def test_load_gguf_backend_hands_a_local_dflash_sidecar_to_the_load(monkeypatch):
-    """The managed CLI resolves the sidecar next to a local weight exactly as Unsloth
-    does, and dropping it here is silent: the load simply comes up with no drafter and
-    nothing says the sidecar sitting beside the model was ever found."""
     import unsloth_cli._inference as inference
 
     calls = _stub_studio_gguf_load(monkeypatch)
@@ -2597,6 +2575,7 @@ def test_chat_forwards_gguf_runtime_options_to_loader(monkeypatch):
         "connect_studio_server",
         lambda model, **kwargs: (loads.append((model, kwargs)), _FakeHttpBackend())[1],
     )
+    monkeypatch.setattr(chatmod, "find_server_and_warm_gguf", lambda model: ("http://x", None))
     monkeypatch.setattr(chatmod, "load_chat_backend", lambda *a, **k: None)
     monkeypatch.setattr(chatmod, "_compare_needs_second_model", lambda: False)
 
@@ -2629,6 +2608,7 @@ def test_chat_forwards_gguf_runtime_options_to_loader(monkeypatch):
                 "speculative_type": "dspark",
                 "spec_draft_n_max": 3,
                 "llama_extra_args": ["--top-k", "20"],
+                "base_url": "http://x",
             },
         )
     ]
@@ -2703,7 +2683,6 @@ def _command_and_argv(command):
     [([], "omitted"), (["--load-in-4bit"], True), (["--no-load-in-4bit"], False)],
 )
 def test_server_load_sends_load_in_4bit_only_when_typed(monkeypatch, command, flags, expected):
-    """An untyped default must not make the server reload a 16-bit model in 4-bit."""
     from unsloth_cli import _inference
 
     module, app, argv = _command_and_argv(command)
@@ -2826,11 +2805,7 @@ def test_local_load_still_gets_a_load_in_4bit_bool(monkeypatch, command):
 
 @pytest.mark.parametrize("command", ["chat", "inference"])
 def test_local_load_forwards_the_unrequested_context_sentinel(monkeypatch, command):
-    """No server: the sentinel reaches the loader, so each backend picks its own window.
-
-    GGUF and MLX read the trained window from the checkpoint; the transformers backend has
-    no window to read and falls back to 2048.
-    """
+    """GGUF and MLX read the window from the checkpoint; transformers falls back to 2048."""
     from unsloth_cli.commands import inference as infermod
 
     module, app, argv = {
@@ -3277,7 +3252,6 @@ def test_load_chat_backend_forwards_mlx_distributed_options(monkeypatch):
 
 
 def test_catalog_local_folder_entries_require_loadable_payloads(monkeypatch, tmp_path):
-    """Config-only and GGUF-companion directories are not selectable model payloads."""
     from unsloth_cli._inference import ensure_studio_backend_path
     from unsloth_cli import _model_catalog as cat
 
@@ -3356,9 +3330,6 @@ def test_catalog_local_folder_entries_require_loadable_payloads(monkeypatch, tmp
 
 
 def test_catalog_trained_and_exported_entries_drop_non_chat_checkpoints(monkeypatch, tmp_path):
-    """Unsloth trains Whisper and other audio models, so an outputs or exports folder
-    legitimately holds a checkpoint that cannot answer a text turn. Neither builder
-    classified anything, so both offered it for chat."""
     from unsloth_cli._inference import ensure_studio_backend_path
     from unsloth_cli import _model_catalog as cat
 
@@ -3510,11 +3481,7 @@ def _catalog_local_row(
 
 
 def test_catalog_rejects_incomplete_local_and_exported_payloads(monkeypatch, tmp_path):
-    """A zero-byte weight and a shard set short of its own total are not payloads.
-
-    Both survive resolve_model_config() and fail only once the loader opens the file, so the
-    picker has to reject them here rather than offer a model that cannot load.
-    """
+    """Both pass resolve_model_config() and fail only once the loader opens the file."""
     from unsloth_cli._inference import ensure_studio_backend_path
     from unsloth_cli import _model_catalog as cat
 
@@ -3570,8 +3537,6 @@ def test_catalog_rejects_incomplete_local_and_exported_payloads(monkeypatch, tmp
 
 
 def test_catalog_uses_only_the_two_specified_groups(monkeypatch, tmp_path):
-    """The picker is specified as Fine-tunes and Downloaded; exports and scanned local
-    folders belong inside those, not in two extra headings of their own."""
     from unsloth_cli._inference import ensure_studio_backend_path
     from unsloth_cli import _model_catalog as cat
 
@@ -3608,8 +3573,6 @@ def test_catalog_uses_only_the_two_specified_groups(monkeypatch, tmp_path):
 
 
 def test_catalog_keeps_the_org_prefix_when_a_plain_name_collides(monkeypatch):
-    """A fine-tune is already a bare name, so shortening a repo down to the same string
-    produces two identical rows; the collision count has to see both."""
     from unsloth_cli import _model_catalog as cat
 
     trained = [cat.ModelEntry("Fine-tunes", "Qwen3-0.6B", "", "/outputs/run-1")]
@@ -3628,14 +3591,7 @@ def test_catalog_keeps_the_org_prefix_when_a_plain_name_collides(monkeypatch):
 
 
 def test_catalog_drops_an_export_with_no_loadable_payload(monkeypatch, tmp_path):
-    """scan_exported_models types a checkpoint "lora" on adapter_config.json ALONE.
-
-    The merged branch checks has_weights; the LoRA one does not. So an interrupted export
-    leaves a config with no adapter_model.safetensors or .bin, and nothing is "torn" there
-    because there is no payload at all -- which a negative-only check reads as fine. PEFT's
-    load_peft_weights finds neither weight name locally and raises, so the row was a path
-    the picker could offer and nothing could load.
-    """
+    """scan_exported_models types a checkpoint "lora" on adapter_config.json alone."""
     from unsloth_cli._inference import ensure_studio_backend_path
     from unsloth_cli import _model_catalog as cat
 
@@ -3665,11 +3621,7 @@ def test_catalog_drops_an_export_with_no_loadable_payload(monkeypatch, tmp_path)
 
 
 def test_catalog_hands_a_cached_gguf_pick_a_local_file(monkeypatch, tmp_path):
-    """An ACTIVE-cache row carries the bare repo id, which is right for the inventory and
-    wrong for a pick: from_identifier sends a non-path through detect_gguf_model_remote,
-    whose GatedRepoError branch returns None WITHOUT the local-cache fallback it uses when
-    offline. A cached gated GGUF then reads as non-GGUF and falls to the Transformers loader.
-    """
+    """from_identifier can read a cached gated GGUF's bare repo id as non-GGUF."""
     from unsloth_cli import _model_catalog as cat
 
     repo = tmp_path / "models--Org--Gated-GGUF"
@@ -3691,10 +3643,6 @@ def test_catalog_hands_a_cached_gguf_pick_a_local_file(monkeypatch, tmp_path):
 
 
 def test_catalog_payload_gate_accepts_an_uppercase_gguf_suffix(tmp_path):
-    """``glob("*.gguf")`` is case-sensitive on Linux and on a case-sensitive macOS volume
-    while ``_is_main_gguf_filename`` lowercases first, so a folder holding ``Model.GGUF``
-    was classified as a GGUF model and then dropped by this gate, which decides whether the
-    row is listed at all."""
     from unsloth_cli._inference import ensure_studio_backend_path
     from unsloth_cli import _model_catalog as cat
 
@@ -3706,9 +3654,7 @@ def test_catalog_payload_gate_accepts_an_uppercase_gguf_suffix(tmp_path):
 
 
 def test_catalog_local_gguf_folder_picks_the_preferred_quant(monkeypatch, tmp_path):
-    """A GGUF DIRECTORY goes through detect_gguf_model, which sorts by size and takes the
-    largest complete file, commonly the F16, while cached and exported rows resolve a
-    Q4-class quant: the same folder loaded a far bigger model by source alone."""
+    """detect_gguf_model takes a directory's largest complete file, commonly the F16."""
     from unsloth_cli import _model_catalog as cat
 
     folder = tmp_path / "multi"
@@ -3779,8 +3725,7 @@ def test_catalog_loose_gguf_file_rows_load_their_own_file(monkeypatch, tmp_path)
 
 
 def test_catalog_loose_gguf_shard_rows_load_the_first_split(monkeypatch, tmp_path):
-    """Loose shards are listed one row each; resolving them to the first is what lets
-    _dedup_key, which keys on the inode, offer a split family as a single pick."""
+    """_dedup_key keys on the inode, so resolving shards to the first yields one pick."""
     from unsloth_cli._inference import ensure_studio_backend_path
     from unsloth_cli import _model_catalog as cat
 
@@ -3829,11 +3774,6 @@ def test_catalog_loose_gguf_shard_rows_load_the_first_split(monkeypatch, tmp_pat
 
 
 def test_catalog_drops_loose_gguf_companions(monkeypatch, tmp_path):
-    """A vision repo copied into models/ lists its projector as its own scan row.
-
-    _local_dir_holds_a_payload already requires a main GGUF inside a DIRECTORY, so this is the
-    same rule; without it the picker offers a projector that detect_gguf_model refuses.
-    """
     from unsloth_cli._inference import ensure_studio_backend_path
     from unsloth_cli import _model_catalog as cat
 
@@ -3866,11 +3806,7 @@ def test_catalog_drops_loose_gguf_companions(monkeypatch, tmp_path):
 
 
 def test_catalog_pins_an_active_cache_adapter_to_its_snapshot(tmp_path):
-    """A LoRA resolved by bare repo id takes the REMOTE branch of
-    get_base_model_from_lora_identifier, which downloads adapter_config.json with no
-    local_files_only; for a cached gated adapter with no token that fails and the base is
-    never read. A snapshot path takes the local reader. An ordinary cached repo is
-    deliberately left on its id."""
+    """A bare repo id downloads adapter_config.json remotely, which fails for gated repos without a token."""
     from unsloth_cli import _model_catalog as cat
 
     repo = tmp_path / "models--Org--GatedLora"
@@ -3924,11 +3860,6 @@ def test_quant_labels_read_the_layouts_the_hub_actually_writes(
 
 
 def test_quant_labels_follow_the_pin_rather_than_the_ref(monkeypatch, tmp_path):
-    """A pinned row loads its snapshot, not the one refs/main names.
-
-    The inventory pins precisely when the ref resolves somewhere worse, so labelling by the
-    ref advertised a quant the row will never open and hid the one it will.
-    """
     from unsloth_cli import _model_catalog as cat
 
     monkeypatch.syspath_prepend(str(_REPO_ROOT / "studio" / "backend"))
@@ -3947,11 +3878,6 @@ def test_quant_labels_follow_the_pin_rather_than_the_ref(monkeypatch, tmp_path):
 
 
 def test_quant_labels_leave_out_a_quant_that_cannot_be_loaded(monkeypatch, tmp_path):
-    """An interrupted second quant is not selectable, so it is not advertised.
-
-    _preferred_complete_gguf narrows to complete_snapshot_variants before choosing the load
-    target; the detail column reads the same set, or it names a quant nothing can open.
-    """
     from unsloth_cli import _model_catalog as cat
 
     monkeypatch.syspath_prepend(str(_REPO_ROOT / "studio" / "backend"))
@@ -3967,11 +3893,7 @@ def test_quant_labels_leave_out_a_quant_that_cannot_be_loaded(monkeypatch, tmp_p
 
 
 def test_one_undecodable_ref_does_not_empty_the_downloaded_group(monkeypatch, tmp_path):
-    """read_text raises UnicodeDecodeError, which is a ValueError and not an OSError.
-
-    Uncaught it leaves _quant_labels, aborts cached_entries, and _safe then hides every
-    Downloaded row because one repo in the cache has a torn ref.
-    """
+    """read_text raises UnicodeDecodeError, which is a ValueError and not an OSError."""
     from unsloth_cli import _model_catalog as cat
 
     monkeypatch.syspath_prepend(str(_REPO_ROOT / "studio" / "backend"))
@@ -3990,12 +3912,7 @@ def test_one_undecodable_ref_does_not_empty_the_downloaded_group(monkeypatch, tm
 
 
 def test_a_pin_survives_a_symlinked_cache_root(monkeypatch, tmp_path):
-    """inventory_scan resolves the snapshot it pins; cache_path keeps the configured spelling.
-
-    Under a symlinked cache root (or a Windows junction) those two name one directory and
-    are not lexically equal, so a membership test against the listed snapshots dropped a
-    good pin back onto the ref it was pinned away from.
-    """
+    """inventory_scan resolves the pinned snapshot, but cache_path keeps the configured spelling."""
     from unsloth_cli import _model_catalog as cat
 
     monkeypatch.syspath_prepend(str(_REPO_ROOT / "studio" / "backend"))

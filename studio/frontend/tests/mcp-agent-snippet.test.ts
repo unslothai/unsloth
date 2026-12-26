@@ -147,6 +147,7 @@ test("OpenClaw gets valid JSON with the transport set explicitly", () => {
         "unsloth-studio": {
           url: "http://127.0.0.1:8888/mcp/",
           transport: "streamable-http",
+          requestTimeoutMs: 300000,
           headers: { Authorization: "Bearer ${UNSLOTH_API_KEY}" },
         },
       },
@@ -193,6 +194,7 @@ test("Mistral Vibe uses the static auth block", () => {
       'name = "unsloth_studio"',
       'transport = "streamable-http"',
       'url = "http://127.0.0.1:8888/mcp/"',
+      "tool_timeout_sec = 300",
       "",
       "[mcp_servers.auth]",
       'type = "static"',

@@ -8,7 +8,6 @@ import { atDefaultUiScale, readSrc } from "./helpers/kit.ts";
 
 const APP_SIDEBAR = atDefaultUiScale(readSrc("components/app-sidebar.tsx"));
 
-// The chat spinner is anchored at right-N off the row edge, so measure from that edge.
 const TAILWIND_UNIT = 4;
 
 function inset(classes: string, prefix: string): number {
@@ -56,8 +55,7 @@ test("nav and Recents spinners land on one trailing column", async () => {
   );
 });
 
-// The kebab overlays the row's right edge, so a spinner row must pad past it; the spinner, approval
-// dot and unread dot share one slot, and a dot off that centre reads as misaligned.
+// A spinner row pads past the overlaid kebab; spinner and dots must share one centre.
 test("the Recents spinner, the approval mark and the unread dot share one centre", () => {
   const centre = (anchor: string, box: string) => inset(anchor, "right") + inset(box, "size") / 2;
   const spinnerAnchor = grab(
@@ -77,7 +75,7 @@ test("the Recents spinner, the approval mark and the unread dot share one centre
   );
   const unreadAnchor = grab(
     APP_SIDEBAR,
-    /\{hasUnreadActivity \? \([\s\S]{0,200}?className=\{cn\(\s*"([^"]*)"/,
+    /\{showUnreadDot \? \([\s\S]{0,200}?className=\{cn\(\s*"([^"]*)"/,
     "unread dot anchor",
   );
 
@@ -90,22 +88,22 @@ test("the Recents spinner, the approval mark and the unread dot share one centre
 test("every trailing mark yields to the row actions on hover, an open menu and keyboard focus", () => {
   const marks: [string, RegExp][] = [
     ["spinner", /\{showWorkSpinner \? \([\s\S]{0,1600}?\{awaitingApproval \? \(/],
-    ["unread dot", /\{hasUnreadActivity \? \([\s\S]{0,900}?aria-hidden/],
+    ["paused queue mark", /\{showPausedMark \? \([\s\S]{0,1000}?PauseIcon/],
+    ["unread dot", /\{showUnreadDot \? \([\s\S]{0,900}?aria-hidden/],
     ["fork mark", /\{showForkMark \? \([\s\S]{0,1600}?<GitBranchIcon/],
   ];
   for (const [name, pattern] of marks) {
     const block = pattern.exec(APP_SIDEBAR)?.[0] ?? "";
-    assert.ok(block, `could not find the ${name}`);
-    for (const group of ["recent-item", "project-chat-item"]) {
-      for (const fade of [
-        `group-hover/${group}:opacity-0`,
-        // The actions follow the mark in the row, so the mark looks at its later siblings.
-        "[&:has(~.sidebar-row-action[data-state=open])]:opacity-0",
-        "[&:has(~.sidebar-row-action:focus-visible)]:opacity-0",
-      ]) {
-        assert.ok(block.includes(fade), `the ${name} lacks ${fade}`);
-      }
-    }
+    assert.match(block, /\bmarkFade,/, `the ${name} does not fade`);
+  }
+  const [project, recent] = grab(APP_SIDEBAR, /const markFade =([^;]*);/, "mark fade").split(" : ");
+  assert.match(project, /group-hover\/project-chat-item:opacity-0/);
+  assert.match(recent, /group-hover\/recent-item:opacity-0/);
+  for (const fade of [
+    "[&:has(~.sidebar-row-action[data-state=open])]:opacity-0",
+    "[&:has(~.sidebar-row-action:focus-visible)]:opacity-0",
+  ]) {
+    assert.ok(project.includes(fade) && recent.includes(fade), fade);
   }
 });
 
@@ -148,7 +146,6 @@ test("the pin and options buttons do not overlap", () => {
     value.trim().endsWith("rem")
       ? Number.parseFloat(value) * 16
       : Number.parseFloat(value);
-  // Escape every metacharacter, backslash included.
   const quote = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const decl = (selector: string, prop: string) => {
     const block = new RegExp(`${quote(selector)} \\{([^}]*)\\}`).exec(css);
@@ -212,7 +209,6 @@ test("a pending row says what it is waiting for", async () => {
   assert.equal(pending.tooltip, "Checking this machine for training support...");
 });
 
-// Both renderers hid the tooltip for enabled rows, and a pending row is enabled.
 test("a pending row is marked so both renderers can show its tooltip", async () => {
   const { resolveNavRowState } = await import("../src/components/nav-row-state.ts");
 

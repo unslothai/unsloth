@@ -28,6 +28,8 @@ try {
     "honey", "licorice", "macaron", "matcha", "mint", "neon-cyberpunk",
     "oat-milk", "peach", "pina-paraiso", "plum", "tangerine", "taro",
     "wasabi", "yuzu", "trick-or-treat",
+    "evergreen", "candy-cane", "gingerbread",
+    "frost-night", "fireside",
   ];
   if (palettes.indexOf(palette) !== -1) {
     root.setAttribute("data-palette", palette);

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests for :mod:`utils.models.gguf_metadata`. Synthesise small GGUF headers
-in tmp dirs so we never depend on real model files."""
-
 from __future__ import annotations
 
 import struct
@@ -77,7 +74,6 @@ def _write_synthetic_gguf(
     extra_string_arrays: Mapping[str, Iterable[str]] | None = None,
     extra_bools: Mapping[str, bool] | None = None,
 ) -> Path:
-    """Minimal GGUF header with optional tensor-table entries and no tensor data."""
     tensor_names = list(tensor_names or ())
     extra_uint32 = extra_uint32 or {}
     extra_uint64 = extra_uint64 or {}
@@ -264,7 +260,6 @@ def test_staged_dims_all_moe_no_leading_dense(tmp_path: Path):
 
 
 def test_staged_dims_uint64_block_count(tmp_path: Path):
-    # block_count stored as uint64 (vtype 10) still parses; moe equals block_count
     p = _write_synthetic_gguf(
         tmp_path / "moe64.gguf",
         {"general.architecture": "gpt-oss"},
@@ -288,7 +283,6 @@ def test_context_length_read_from_uint64(tmp_path: Path):
 
 
 def test_context_length_zero_treated_as_absent(tmp_path: Path):
-    # Zero/garbage ceiling reads as None so the UI never builds a slider with max < min.
     p = _write_synthetic_gguf(
         tmp_path / "model.gguf",
         {"general.architecture": "llama"},
@@ -318,7 +312,6 @@ def test_extracts_general_string_fields(tmp_path: Path):
 
 
 def test_skips_unrelated_fields_without_breaking(tmp_path: Path):
-    """Skip unwanted arrays and uint32s without losing position."""
     p = _write_synthetic_gguf(
         tmp_path / "model.gguf",
         {"general.basename": "Foo"},
@@ -330,7 +323,6 @@ def test_skips_unrelated_fields_without_breaking(tmp_path: Path):
 
 
 def test_metadata_is_cached(tmp_path: Path):
-    """Cache invalidates on size change."""
     p = _write_synthetic_gguf(
         tmp_path / "model.gguf",
         {"general.basename": "First"},
@@ -360,9 +352,6 @@ def test_is_mmproj_by_metadata_signals():
     )
 
 
-# --- pairing_score -----------------------------------------------------
-
-
 def _md(
     url = None,
     basename = None,
@@ -376,7 +365,7 @@ def _md(
     return {k: v for k, v in zip(keys, (url, basename, org)) if v is not None}
 
 
-# 100: same base repo, 90: derivative repo with matching basename, 80/60: basename fallbacks, -1: mismatch.
+# 100 same base repo, 90 derivative with matching basename, 80/60 basename fallbacks, -1 mismatch.
 @pytest.mark.parametrize(
     "weight, mmproj, expected",
     [
@@ -586,14 +575,12 @@ def test_pairing_score_basename_only_fallback():
 
 
 def test_pairing_score_no_overlap_returns_zero():
-    """One side empty: scorer punts to filename fallback."""
     assert pairing_score({"general.basename": "Foo"}, {}) == 0
     assert pairing_score({}, {"general.basename": "Foo"}) == 0
     assert pairing_score(None, {"general.basename": "Foo"}) == 0
 
 
 def test_mmproj_audio_capability_true(tmp_path: Path):
-    """clip.has_audio_encoder=True (e.g. Gemma 4's gemma4ua projector)."""
     p = _write_synthetic_gguf(
         tmp_path / "mmproj.gguf",
         {"general.type": "mmproj"},
@@ -606,7 +593,6 @@ def test_mmproj_audio_capability_true(tmp_path: Path):
 
 
 def test_mmproj_audio_capability_false(tmp_path: Path):
-    """Vision-only projector: key present but false."""
     p = _write_synthetic_gguf(
         tmp_path / "mmproj.gguf",
         {"general.type": "mmproj"},
@@ -619,7 +605,6 @@ def test_mmproj_audio_capability_false(tmp_path: Path):
 
 
 def test_mmproj_audio_capability_absent_returns_none(tmp_path: Path):
-    """Key absent (older/vision-only mmproj): None, not False."""
     p = _write_synthetic_gguf(
         tmp_path / "mmproj.gguf",
         {"general.type": "mmproj"},
@@ -636,8 +621,6 @@ def test_mmproj_audio_capability_missing_or_non_gguf(tmp_path: Path):
 
 
 class _CountingFile:
-    """A file handle that records how many reads and seeks a parser performs on it."""
-
     def __init__(self, handle) -> None:
         self._handle = handle
         self.operations = 0
@@ -672,8 +655,6 @@ def _count_header_operations(
     read,
     measure = "operations",
 ) -> int:
-    """File operations ``read`` performs against ``path`` (or, with ``measure="furthest"``, the
-    furthest offset it reached). Other files are untouched."""
     import builtins
 
     real_open = builtins.open
@@ -698,7 +679,6 @@ def _count_header_operations(
 
 
 def test_architecture_read_stops_before_a_large_tokenizer_array(tmp_path: Path, monkeypatch):
-    """Reading one key must not scan a large tokenizer array."""
     p = _write_synthetic_gguf(
         tmp_path / "model.gguf",
         {"general.architecture": "llama", "general.name": "Test"},
@@ -727,7 +707,6 @@ def test_architecture_read_stops_before_a_large_tokenizer_array(tmp_path: Path, 
         monkeypatch, whole, read_gguf_general_metadata, measure = "furthest"
     )
     assert targeted_ops < 10, targeted_ops
-    # The whole-header read walks the 20000-entry array (one buffered pass); the targeted one stops before it.
     assert targeted_reach < 1024, targeted_reach
     assert whole_reach > 20000 * 8, whole_reach
 
@@ -751,7 +730,6 @@ def test_architecture_is_stripped_and_absent_values_are_none(tmp_path: Path):
 
 
 def test_architecture_matches_the_general_metadata_reader(tmp_path: Path):
-    """The targeted and general readers must return the same architecture."""
     for index, arch in enumerate(("llama", "flux2", "ltxv", "dflash", "qwen3vl")):
         p = _write_synthetic_gguf(
             tmp_path / f"model{index}.gguf",
@@ -771,29 +749,24 @@ def _projector(tmp_path: Path, **bools) -> str:
 
 
 def test_accepts_image_when_vision_declared(tmp_path: Path):
-    """A projector declaring vision accepts images, whatever it says about audio."""
     assert mmproj_accepts_image(_projector(tmp_path, **{"clip.has_vision_encoder": True})) is True
 
 
 def test_audio_only_projector_is_not_a_vision_tower(tmp_path: Path):
-    """ultravox / Voxtral / Qwen3-ASR: audio declared, vision key absent."""
     assert mmproj_accepts_image(_projector(tmp_path, **{"clip.has_audio_encoder": True})) is False
 
 
 def test_dual_projector_still_accepts_images(tmp_path: Path):
-    """Qwen2.5-Omni declares both, which is what makes a lone audio claim evidence."""
     p = _projector(tmp_path, **{"clip.has_vision_encoder": True, "clip.has_audio_encoder": True})
     assert mmproj_accepts_image(p) is True
 
 
 def test_projector_declaring_neither_stays_image_capable(tmp_path: Path):
-    """An unreadable or older convert must not be refused: the load decides."""
     assert mmproj_accepts_image(_projector(tmp_path)) is True
     assert mmproj_accepts_image(str(tmp_path / "nope.gguf")) is True
 
 
 def test_declared_audio_false_is_not_an_audio_claim(tmp_path: Path):
-    """A vision projector writing audio=False is still a vision tower."""
     p = _projector(tmp_path, **{"clip.has_vision_encoder": True, "clip.has_audio_encoder": False})
     assert mmproj_accepts_image(p) is True
 

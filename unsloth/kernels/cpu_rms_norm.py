@@ -11,6 +11,7 @@ import time
 import types
 
 import torch
+import torch.utils.checkpoint
 
 _MIN_ROWS = 64  # below this, compiled calls cost about what the eager ops do
 _LOCK = threading.Lock()
@@ -25,6 +26,17 @@ PLAN = {
 _SAVED_PER_FORWARD_SECOND = 1.5
 ENGAGED = [0]
 _FUSED_FORWARDS = {}
+
+
+class _NoCheckpointControlFlow(Exception):
+    pass
+
+
+# torch.utils.checkpoint raises these from its saved-tensor hooks (early stop, save-count mismatch): not kernel failures.
+_CHECKPOINT_CONTROL_FLOW = tuple(
+    getattr(torch.utils.checkpoint, name, _NoCheckpointControlFlow)
+    for name in ("_StopRecomputationError", "CheckpointError")
+)
 
 _CANONICAL = (
     "input_dtype = hidden_states.dtype",
@@ -217,8 +229,7 @@ def _compiled(
 
 
 def _plain(*tensors):
-    """Detached: requires_grad and view guards unlike the probe's make Dynamo recompile. The weight is passed as is,
-    so each width gets its own kernels: a width-generic weight-gradient reduction measured 4-15% slower."""
+    """Detached: differing requires_grad guards make Dynamo recompile."""
     return tuple(t.detach() if t.requires_grad else t for t in tensors)
 
 
@@ -323,6 +334,9 @@ def _make_forward(original):
                 with torch.autocast("cpu", enabled = False):
                     out = kernels[0](*_plain(x2), self.weight, eps)[0]
                 out = out.view(*hidden_states.shape[:-1], out.shape[-1])
+        except _CHECKPOINT_CONTROL_FLOW:
+            # Non-reentrant checkpoint recompute stops here once its last tensor is saved.
+            raise
         except Exception:
             STATE[1] = False
             return original(self, hidden_states)

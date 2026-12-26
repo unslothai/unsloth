@@ -234,7 +234,7 @@ def test_export_returns_a_job_at_once_and_the_job_completes(monkeypatch):
             {
                 "save_directory": "my-gguf",
                 "push_to_hub": False,
-                "private": False,
+                "private": True,
                 "quantization_method": ["Q4_K_M", "Q8_0"],
                 "expected_checkpoint": path,
             },

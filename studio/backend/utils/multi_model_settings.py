@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Off/fit/always multi-model mode in owner's DB; legacy keep_multiple_models_loaded can force off."""
+"""Multi-model mode (off/fit/always); the legacy keep_multiple_models_loaded flag can force it off."""
 
 from __future__ import annotations
 
@@ -18,11 +18,10 @@ _VALID_MODES = frozenset(MULTI_MODEL_MODE_CHOICES)
 DEFAULT_MULTI_MODEL_MODE = "off"
 DEFAULT_MULTI_MODEL_ENABLED = False
 
-# Read on every load, including media loads, so memo briefly to spare SQLite.
 _CACHE_TTL_S = 2.0
 _cache_lock = threading.Lock()
 _cache: tuple[float, str] | None = None
-# Bumped on every write, so a read that began before a write never caches the old value.
+# Bumped on every write, so an older read never caches a stale value.
 _generation = 0
 _MAX_REREADS = 3
 
@@ -44,7 +43,6 @@ def _read_mode() -> str:
 
 
 def get_multi_model_mode() -> str:
-    """``"off"``, ``"fit"`` or ``"always"``, read as the owner."""
     global _cache
     mode = DEFAULT_MULTI_MODEL_MODE
     for _attempt in range(_MAX_REREADS):
@@ -55,7 +53,7 @@ def get_multi_model_mode() -> str:
         try:
             mode = _read_mode()
         except Exception:
-            # An unreadable DB must not fail a load: keep the last mode read, else the default.
+            # An unreadable DB must not fail a load.
             with _cache_lock:
                 return _cache[1] if _cache is not None else DEFAULT_MULTI_MODEL_MODE
         with _cache_lock:

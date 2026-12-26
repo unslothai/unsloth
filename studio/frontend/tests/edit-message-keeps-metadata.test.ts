@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { MessageRepository } from "@assistant-ui/core/internal";
 import type { ThreadMessage } from "@assistant-ui/react";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import * as geminiReplay from "../src/features/chat/gemini-thought-replay.ts";
 import type { MessageRecord } from "../src/features/chat/types.ts";
 import * as researchSync from "../src/features/chat/utils/research-message-sync.ts";

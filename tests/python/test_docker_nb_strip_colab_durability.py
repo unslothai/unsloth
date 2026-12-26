@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""Cleaned notebooks are recorded before publish, or one lost state write strands the whole set."""
+"""Cleaned notebooks are recorded before publish, or one lost state write strands the set."""
 
 from __future__ import annotations
 
@@ -84,8 +84,6 @@ def _state(state: Path) -> dict:
 
 
 def _orphans(dest: Path, state: Path, names) -> list:
-    """Notebooks on disk whose bytes no longer match what the state file records.
-    Every one of these is permanently frozen from the refresh's point of view."""
     recorded = _state(state)
     return [rel for rel in names if recorded.get(rel) != _sha256(dest / rel)]
 
@@ -99,8 +97,6 @@ def test_the_migration_records_what_it_published(strip, tree):
 
 
 def test_a_failing_state_write_publishes_nothing(strip, tree, monkeypatch):
-    """The whole point of the ordering: if the record cannot be written, the notebook
-    must not be cleaned either, so the disk still matches and the next start retries."""
     dest, state, names = tree
     monkeypatch.setattr(strip, "_write_state", lambda *a, **k: False)
 
@@ -113,7 +109,6 @@ def test_a_failing_state_write_publishes_nothing(strip, tree, monkeypatch):
 
 
 def test_a_state_write_that_fails_partway_strands_nothing(strip, tree, monkeypatch):
-    """The realistic shape: the disk fills, or the container is stopped, midway."""
     dest, state, names = tree
     real = strip._write_state
     calls = {"n": 0}
@@ -155,8 +150,6 @@ def test_the_rest_is_cleaned_on_the_next_start(strip, tree, monkeypatch):
 
 
 def test_a_notebook_that_fails_to_publish_gives_its_record_back(strip, tree, monkeypatch):
-    """The inverted window. It is one notebook rather than all of them, and it is
-    undone by rewriting that entry, which is why this ordering is the safe one."""
     dest, state, names = tree
     before = dict(_state(state))
     monkeypatch.setattr(strip, "_publish", lambda tmp, path, prev: strip._unlink(tmp) or False)
@@ -169,8 +162,7 @@ def test_a_notebook_that_fails_to_publish_gives_its_record_back(strip, tree, mon
 
 
 def test_the_state_write_is_fsynced_before_the_rename(strip, tmp_path, monkeypatch):
-    """A rename made visible before its content is durable strands the notebooks the
-    same way a failed write does."""
+    """A rename visible before its content is durable strands the notebooks."""
     order = []
     real_fsync = os.fsync
     real_replace = os.replace
@@ -204,7 +196,6 @@ def test_malformed_and_unmanaged_lines_survive_verbatim(strip, tmp_path):
 
 
 def test_a_publish_cut_off_after_its_record_is_recovered(strip, tree, monkeypatch):
-    """A cut between writing the record and the notebook leaves one recoverable mismatch, not a lost set."""
     dest, state, names = tree
 
     def _killed(tmp, path, before):
@@ -229,8 +220,6 @@ def test_a_publish_cut_off_after_its_record_is_recovered(strip, tree, monkeypatc
 
 
 def test_a_real_user_edit_is_still_left_alone(strip, tree):
-    """The blast radius. Recovery must not become a licence to rewrite a notebook
-    whose hash stopped matching for the ordinary reason."""
     dest, state, names = tree
     rel = names[0]
     path = dest / rel
@@ -255,8 +244,7 @@ def test_a_real_user_edit_is_still_left_alone(strip, tree):
 
 
 def test_the_recovery_keys_on_reproducing_the_record(strip, tree):
-    """Non-vacuity: cleaning the file has to land on the recorded hash exactly, which
-    only the interrupted publish can do, so nothing else is touched."""
+    """Only an interrupted publish lets cleaning reproduce the recorded hash exactly."""
     dest, state, names = tree
     path = dest / names[0]
 

@@ -1,0 +1,2 @@
+# vLLM 0.35.0 pins torch==2.14.0; the 2.14.1 patch release keeps its ABI (checked on GPU before locking).
+torch==2.14.1

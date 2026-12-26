@@ -1,19 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows XPU Triton tries icpx, then cl, then $CXX; MSVC flags only for cl.EXE; Studio loads
-vcvars and hands it cl.EXE plus the Level Zero SDK."""
-
 from __future__ import annotations
 
 import os
 import sys
 import shutil
 import logging
-import tempfile
 import subprocess
 from pathlib import Path
 
+from utils.staging_dir import make_staging_dir
 from utils.subprocess_compat import windows_hidden_subprocess_kwargs
 
 from ._msvc_env import _have_crt_headers
@@ -24,7 +21,7 @@ _VCVARS_KEYS = ("PATH", "INCLUDE", "LIB", "LIBPATH")
 
 
 def _triton_is_xpu() -> bool:
-    """Only Intel's fork ships an `intel` backend; cheaper than `packages_distributions()`."""
+    """Only Intel's Triton fork ships an `intel` backend."""
     path = getattr(sys.modules.get("triton"), "__file__", None)
     return bool(path) and os.path.isdir(os.path.join(os.path.dirname(path), "backends", "intel"))
 
@@ -42,7 +39,7 @@ def _is_icpx(path: str) -> bool:
 
 
 def _triton_cl_spelling(cl_path: str) -> str:
-    """Triton's MSVC test is a case-sensitive `"cl.EXE" in cc`; Windows paths are not."""
+    """Triton's MSVC test is a case-sensitive `"cl.EXE" in cc`."""
     return os.path.join(os.path.dirname(cl_path), "cl.EXE")
 
 
@@ -51,14 +48,13 @@ def _msvc_environment_loaded() -> bool:
 
 
 def _level_zero_sdk_found() -> bool:
-    """Neither the GPU driver nor the wheels ship it; Triton reads LEVEL_ZERO_V1_SDK_PATH, else ZE_PATH."""
+    """Neither GPU driver nor wheels ship it; Triton reads LEVEL_ZERO_V1_SDK_PATH, else ZE_PATH."""
     root = os.environ.get("LEVEL_ZERO_V1_SDK_PATH") or os.environ.get("ZE_PATH")
     dirs = [os.path.join(root, "include")] if root else []
     dirs += os.environ.get("INCLUDE", "").split(os.pathsep)
     return any(d and os.path.isfile(os.path.join(d, "level_zero", "ze_api.h")) for d in dirs)
 
 
-# Official Windows SDK (MIT, 317 KB), pinned by hash.
 _L0_VERSION = "1.34.0"
 _L0_URL = (
     "https://github.com/oneapi-src/level-zero/releases/download/"
@@ -84,11 +80,11 @@ def _fetch_level_zero_sdk(dest: Path) -> None:
     if hashlib.sha256(blob).hexdigest() != _L0_SHA256:
         raise ValueError("Level Zero SDK archive does not match its pinned hash")
     dest.parent.mkdir(parents = True, exist_ok = True)
-    staging = Path(tempfile.mkdtemp(prefix = dest.name + ".", dir = dest.parent))
+    staging = make_staging_dir(dest.parent, dest.name + ".")
     try:
         with zipfile.ZipFile(io.BytesIO(blob)) as archive:
             for member in archive.infolist():
-                # The archive names members with backslashes; zipfile only maps those on Windows.
+                # The archive uses backslashes in names; zipfile only maps those on Windows.
                 parts = member.filename.replace("\\", "/").split("/")
                 if member.is_dir() or not parts[-1]:
                     continue
@@ -158,7 +154,7 @@ def _vcvars_path() -> str | None:
 
 
 def _vcvars_environment(vcvars: str) -> dict | None:
-    """`/u`: UTF-16 `set` output, else the OEM code page garbles non-ASCII PATH entries (setuptools)."""
+    """`/u` gives UTF-16 output; the OEM code page garbles non-ASCII PATH entries."""
     try:
         done = subprocess.run(
             f'cmd /d /u /s /c ""{vcvars}" >nul 2>&1 && set"',
@@ -191,7 +187,6 @@ def _load_msvc_environment() -> bool:
 
 
 def prepare_xpu_triton_compiler(log: logging.Logger) -> None:
-    """Make XPU Triton's helper builds work on Windows. Never raises; an unfixable state is logged."""
     if sys.platform != "win32" or not _triton_is_xpu():
         return
     try:

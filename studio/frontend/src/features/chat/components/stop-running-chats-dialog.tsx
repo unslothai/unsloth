@@ -13,7 +13,6 @@ import {
 } from "@/components/ui/alert-dialog";
 import { useStopRunningChatsDialogStore } from "../stores/stop-running-chats-dialog-store";
 
-/** Chats share one llama-server, so a swap ends all of them: confirm explicitly. */
 export function StopRunningChatsDialog() {
   const open = useStopRunningChatsDialogStore((s) => s.open);
   const count = useStopRunningChatsDialogStore((s) => s.count);
@@ -48,7 +47,7 @@ export function StopRunningChatsDialog() {
     <AlertDialog
       open={open}
       onOpenChange={(next) => {
-        // Escape / overlay click must resolve, or the caller's await hangs.
+        // Escape/overlay click must resolve, or the caller's await hangs.
         if (!next) resolve(false);
       }}
     >

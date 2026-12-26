@@ -20,6 +20,7 @@ _METHODS = (
     "_finalize_training",
     "_export_gguf_lora",
     "_gguf_export_is_collective",
+    "_finish_adapter_files",
     "_patch_adapter_config",
 )
 
@@ -65,6 +66,10 @@ def core_layout(monkeypatch):
         ("unsloth.models.fsdp2_save", fsdp2),
     ):
         monkeypatch.setitem(sys.modules, name, module)
+    # Ranks share a process, so the real per-process converter lock would stall the collective save.
+    export = types.ModuleType("core.export.export")
+    export._llama_cpp_scripts_pin = contextlib.nullcontext
+    monkeypatch.setitem(sys.modules, "core.export.export", export)
     return layout
 
 
@@ -87,6 +92,7 @@ def _trainer(rank, world, out, base, save_pretrained_gguf):
         model = SimpleNamespace(save_pretrained_gguf = save_pretrained_gguf),
         load_in_4bit = False,
         is_cpt = False,
+        _text_decoder_only = False,
         _early_stopping = None,
         _early_stopping_summary = lambda: "",
         _report_fp8_lora_gemms = lambda: None,

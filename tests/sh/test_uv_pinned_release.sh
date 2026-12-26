@@ -1,8 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Guards install.sh's uv bootstrap: pinned release archive verified against a hardcoded SHA-256,
-# with astral's installer kept as a fallback for musl, armv7 and hosts without a digest tool.
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -19,7 +17,6 @@ else
     bad "install.sh has a pinned-release uv path"
 fi
 
-# The pinned attempt must precede the fallback, or the fallback is what actually runs.
 _pinned_at=$(grep -n 'if _uv_install_pinned[ ;]' "$INSTALL_SH" | head -1 | cut -d: -f1)
 _fallback_at=$(grep -n 'download "https://astral.sh/uv/$UV_PINNED_VERSION/install.sh"' "$INSTALL_SH" | head -1 | cut -d: -f1)
 if [ -n "$_pinned_at" ] && [ -n "$_fallback_at" ] && [ "$_pinned_at" -lt "$_fallback_at" ]; then
@@ -28,7 +25,6 @@ else
     bad "the pinned path is tried before the astral fallback (pinned=$_pinned_at fallback=$_fallback_at)"
 fi
 
-# A truncated digest would never match and route every host to the fallback.
 _bad_digests=$(grep -oE 'uv-[a-z0-9_]+-[a-z0-9.-]+\.tar\.gz [0-9a-f]*' "$INSTALL_SH" \
     | awk '{ if (length($2) != 64) print }' | wc -l | tr -d ' ')
 if [ "$_bad_digests" = "0" ]; then
@@ -43,7 +39,6 @@ else
     bad "the pinned uv version is a single constant"
 fi
 
-# All four installers must pin the same uv.
 _pinned_versions=$(
     grep -hoE '(UV_PINNED_VERSION|_SETUP_UV_PINNED_VERSION)="[0-9.]+"' \
         "$INSTALL_SH" "$SCRIPT_DIR/../../studio/setup.sh"
@@ -58,7 +53,6 @@ else
     bad "the pinned uv version disagrees across installers: $(printf '%s' "$_pinned_distinct" | tr '\n' ' ')"
 fi
 
-# The pin must clear every uv version floor in the tree, or the script installs a too-old uv.
 _floors=$(
     grep -hoE '^UV_MIN_VERSION="[0-9.]+"|^UV_OFFLINE_MIN_VERSION="[0-9.]+"' "$INSTALL_SH"
     grep -hoE '\$UvMinVersion += +"[0-9.]+"' "$SCRIPT_DIR/../../install.ps1"
@@ -77,8 +71,7 @@ else
     bad "$_floor_bad version floor(s) sit above the pinned uv"
 fi
 
-# The profile-write guard must read the inherited PATH: this process already prepended
-# the directory, so the live $PATH would wrongly say a new shell can see it.
+# The guard reads the inherited PATH, snapshotted before any prepend.
 _snapshot_at=$(grep -n '^_UNSLOTH_LOGIN_PATH="\$PATH"' "$INSTALL_SH" | head -1 | cut -d: -f1)
 _first_mutation=$(grep -n 'export PATH=' "$INSTALL_SH" | head -1 | cut -d: -f1)
 if [ -n "$_snapshot_at" ] && [ -n "$_first_mutation" ] && [ "$_snapshot_at" -lt "$_first_mutation" ]; then
@@ -92,8 +85,6 @@ else
     bad "the shell-profile guard tests the inherited PATH, not the one we prepended to"
 fi
 
-# A fresh account may have no rc file, so the guard must create one. Runs the real block,
-# including _persist_login_path_dir.
 _fn_start=$(grep -n '^_path_has_dir() {' "$INSTALL_SH" | head -1 | cut -d: -f1)
 _guard_end=$(grep -n '^# end of the PATH persistence block$' "$INSTALL_SH" | head -1 | cut -d: -f1)
 sed -n "${_fn_start},${_guard_end}p" "$INSTALL_SH" > "$WORK/path_guard.sh"
@@ -133,8 +124,7 @@ else
     bad "the created profile is written once, not once per run"
 fi
 
-# The digest check belongs inside the mirror loop: a proxy answering 200 with its own body
-# would otherwise consume the only attempt.
+# Hash inside the mirror loop, or a bogus 200 uses up the only attempt.
 for _ps in "$SCRIPT_DIR/../../install.ps1" "$SCRIPT_DIR/../../studio/setup.ps1"; do
     _dl_line=$(grep -n 'if (-not \$downloaded) { return \$false }' "$_ps" | head -1 | cut -d: -f1)
     _hash_line=$(grep -n 'Get-FileHash -LiteralPath \$zip' "$_ps" | head -1 | cut -d: -f1)
@@ -145,7 +135,7 @@ for _ps in "$SCRIPT_DIR/../../install.ps1" "$SCRIPT_DIR/../../studio/setup.ps1";
     fi
 done
 
-# A configured uv mirror is exclusive: download() has no timeout, so trying public hosts stalls.
+# A configured uv mirror is exclusive: download() has no timeout, so public hosts stall.
 for _impl in "$INSTALL_SH" "$SCRIPT_DIR/../../studio/setup.sh"; do
     if grep -q 'UV_INSTALLER_GHE_BASE_URL' "$_impl" && grep -q 'UV_INSTALLER_GITHUB_BASE_URL' "$_impl"; then
         ok "${_impl##*/} honours a configured uv mirror"
@@ -154,8 +144,7 @@ for _impl in "$INSTALL_SH" "$SCRIPT_DIR/../../studio/setup.sh"; do
     fi
 done
 
-# Staging name must be unique per process (mktemp in the destination dir), or a concurrent
-# installer can publish a truncated uv.
+# Staging names must be per-process, or concurrent installs may publish a truncated uv.
 for _impl in "$INSTALL_SH" "$SCRIPT_DIR/../../studio/setup.sh"; do
     if grep -qE 'mktemp "\$_[a-z]+_dest/\.\$_[a-z]+_exe\.XXXXXX"' "$_impl" \
        && ! grep -q 'unsloth-new' "$_impl"; then
@@ -165,7 +154,7 @@ for _impl in "$INSTALL_SH" "$SCRIPT_DIR/../../studio/setup.sh"; do
     fi
 done
 
-# UV_DOWNLOAD_URL / INSTALLER_DOWNLOAD_URL take priority over mirror vars, as in astral's installer.
+# UV_DOWNLOAD_URL / INSTALLER_DOWNLOAD_URL outrank mirror vars, as in astral's installer.
 for _impl in "$INSTALL_SH" "$SCRIPT_DIR/../../studio/setup.sh" \
              "$SCRIPT_DIR/../../install.ps1" "$SCRIPT_DIR/../../studio/setup.ps1"; do
     if grep -q 'UV_DOWNLOAD_URL' "$_impl" && grep -q 'INSTALLER_DOWNLOAD_URL' "$_impl"; then
@@ -184,7 +173,6 @@ for _impl in "$INSTALL_SH" "$SCRIPT_DIR/../../studio/setup.sh"; do
     fi
 done
 
-# astral's priority puts XDG_DATA_HOME/../bin between XDG_BIN_HOME and the home default.
 for _impl in "$INSTALL_SH" "$SCRIPT_DIR/../../studio/setup.sh" \
              "$SCRIPT_DIR/../../install.ps1" "$SCRIPT_DIR/../../studio/setup.ps1"; do
     if grep -q 'XDG_DATA_HOME' "$_impl"; then
@@ -268,7 +256,6 @@ else
     ok "a rejected archive installs nothing"
 fi
 
-# Re-runs over the same HOME must land on the same tree.
 _sig() { printf '%s|%s' "$(cd "$1" && find . -type f | LC_ALL=C sort | tr '\n' ' ')" \
                         "$(cat "$1/.local/bin/uv" 2>/dev/null)"; }
 _idem_ok=1
@@ -296,7 +283,6 @@ else
     bad "an existing uv at the destination is replaced in place"
 fi
 
-# A symlinked destination must be replaced, not written through (e.g. -> Homebrew's uv).
 mkdir -p "$WORK/home_link/.local/bin" "$WORK/elsewhere"
 printf 'other package manager owns this' > "$WORK/elsewhere/uv"
 _link_before=$(sha256sum "$WORK/elsewhere/uv" 2>/dev/null || shasum -a 256 "$WORK/elsewhere/uv")
@@ -319,7 +305,6 @@ else
     bad "no staging file is left behind"
 fi
 
-# A binary that cannot execute (missing loader) must decline so the fallback still runs.
 mkdir -p "$WORK/src_bad/uv-fake-triple"
 printf '\177ELF not a real loader target\n' > "$WORK/src_bad/uv-fake-triple/uv"
 printf '#!/bin/sh\necho uvx\n' > "$WORK/src_bad/uv-fake-triple/uvx"
@@ -352,7 +337,7 @@ _unfetched() ( set +e; tauri_log() { :; }; . "$WORK/uvfns.sh"; HOME="$WORK/home_
 _got=$(echo $(_unfetched '_uv_pinned_asset() { return 1; }'; _unfetched "_uv_pinned_asset() { echo 'uv-bad.tar.gz 00'; }; download() { return 6; }"; _unfetched "_uv_pinned_asset() { echo 'uv-bad.tar.gz 00'; }; download() { cp -f '$WORK/uv-bad.tar.gz' \"\$2\"; }"))
 if [ "$_got" = "false true false" ]; then ok "_UIP_UNFETCHED: only a download no source served is left for the mirror retry"; else bad "only a download no source served is left for the mirror (got: $_got)"; fi
 
-# Validation must happen before the rename, or a failed new uv destroys the working old one.
+# Validate before the rename, or a failed new uv destroys the working old one.
 mkdir -p "$WORK/home_keep/.local/bin"
 printf '#!/bin/sh\necho "uv 0.9.9 (incumbent)"\n' > "$WORK/home_keep/.local/bin/uv"
 chmod +x "$WORK/home_keep/.local/bin/uv"
@@ -377,14 +362,12 @@ if [ -z "$(find "$WORK/home_keep/.local/bin" -name '.uv.*' 2>/dev/null)" ]; then
 else
     bad "the rejected staging file is cleaned up"
 fi
-# uv and uvx ship as a set: rejecting uv must abandon the whole placement.
 if [ -f "$WORK/home_keep/.local/bin/uvx" ]; then
     bad "a rejected uv must not publish its uvx"
 else
     ok "a rejected uv must not publish its uvx"
 fi
 
-# The probe must be bounded against reading stdin and never exiting.
 mkdir -p "$WORK/src_hang/uv-fake-triple"
 printf '#!/bin/sh\nread _line\nsleep 120\n' > "$WORK/src_hang/uv-fake-triple/uv"
 chmod +x "$WORK/src_hang/uv-fake-triple/uv"
@@ -410,19 +393,18 @@ _HANG_START=$(date +%s)
     echo "rc=$?"
 ) > "$WORK/out_hang" 2>&1 || true
 _HANG_ELAPSED=$(( $(date +%s) - _HANG_START ))
-# 40s: hosts without `timeout` still return because stdin is closed.
+# Hosts without `timeout` still return because stdin is closed.
 if [ "$_HANG_ELAPSED" -lt 40 ] && grep -q '^rc=1$' "$WORK/out_hang"; then
     ok "the executable probe is bounded and declines (${_HANG_ELAPSED}s)"
 else
     bad "the executable probe is bounded and declines (${_HANG_ELAPSED}s, $(cat "$WORK/out_hang"))"
 fi
 
-# Host matrix: every host must get its own triple or decline to the fallback.
-# $1 fn, $2 os, $3 arch, $4 libc: musl | none | glibc version | rosetta; $5 bits: getconf LONG_BIT.
+# $1 fn, $2 os, $3 arch, $4 libc: musl|none|glibc version|rosetta; $5 bits: getconf LONG_BIT
 _probe_asset() {
     (
         set +e
-        # Bind before the stubs: inside a function body $2..$5 are the stub's own arguments.
+        # Bind first: inside a stub, $2..$5 are the stub's own arguments.
         _pa_os="$2"; _pa_arch="$3"; _pa_libc="$4"; _pa_bits="$5"
         tauri_log() { :; }
         # shellcheck disable=SC1090
@@ -449,7 +431,7 @@ _matrix_bad=0
 # "<os> <arch> <libc> <bits> <expected triple, or - to decline>"
 while read -r _m_os _m_arch _m_libc _m_bits _m_want; do
     [ -n "$_m_os" ] || continue
-    # `|| _m_got=`: a declining host exits non-zero, and set -e would end the run here.
+    # A declining host exits non-zero, and set -e would end the run.
     _m_got=$(_probe_asset _uv_pinned_asset "$_m_os" "$_m_arch" "$_m_libc" "$_m_bits") || _m_got=""
     _m_label="$_m_os/$_m_arch/$_m_libc/$_m_bits"
     if [ "$_m_want" = "-" ]; then
@@ -511,7 +493,6 @@ else
     ok "an unpinned architecture declines so the fallback runs"
 fi
 
-# Temporaries (~40 MB work dir, staging file on PATH) must be cleaned by the signal and exit traps.
 _cleanup_body=$(awk '/^_cleanup_install_temporaries\(\) \{/,/^\}/' "$INSTALL_SH")
 if printf '%s' "$_cleanup_body" | grep -q '_UIP_WORK' && printf '%s' "$_cleanup_body" | grep -q '_UIP_STAGE'; then
     ok "the pinned uv temporaries are removed by the interrupt cleanup"
@@ -524,7 +505,6 @@ if grep -q '^_UIP_WORK=""' "$INSTALL_SH" && grep -q '_UIP_WORK="\$_uip_work"' "$
 else
     bad "the pinned uv temporaries are published to the trap as they are created"
 fi
-# fish sources no POSIX rc files, so it needs its own drop-in.
 mkdir -p "$WORK/fish_home/.local/bin"
 (
     set +e
@@ -545,7 +525,6 @@ else
     bad "a fish login shell gets a fish drop-in, not an ignored ~/.profile"
 fi
 
-# uv may land outside ~/.local/bin (UV_INSTALL_DIR), so its destination must be persisted too.
 mkdir -p "$WORK/uvdir_home/.local/bin" "$WORK/uvdir_home/opt/uvbin"
 : > "$WORK/uvdir_home/.bashrc"
 (
@@ -566,7 +545,6 @@ if grep -qF "$WORK/uvdir_home/opt/uvbin" "$WORK/uvdir_home/.bashrc" 2>/dev/null;
 else
     bad "a custom uv install directory reaches the next shell"
 fi
-# UV_NO_MODIFY_PATH is astral's opt-out and must be honoured.
 mkdir -p "$WORK/uvopt_home/.local/bin" "$WORK/uvopt_home/opt/uvbin"
 : > "$WORK/uvopt_home/.bashrc"
 (
@@ -589,7 +567,6 @@ else
     ok "UV_NO_MODIFY_PATH still suppresses the uv directory write"
 fi
 
-# Paths with spaces must be quoted in the fish drop-in.
 mkdir -p "$WORK/fish sp home/.local/bin"
 (
     set +e
@@ -610,7 +587,7 @@ else
     bad "a fish path with a space is written as one quoted argument ($_fish_line)"
 fi
 
-# The rc line is double-quoted, so $ or a backtick in a uv dir is expanded, not kept as a path.
+# $ and backticks expand inside the double-quoted rc line.
 mkdir -p "$WORK/uvmeta_home/.local/bin" "$WORK/uvmeta_home/opt/a\$b/bin"
 : > "$WORK/uvmeta_home/.bashrc"
 (
@@ -634,7 +611,6 @@ case ":$_uvmeta_path:" in
         bad "a uv directory holding shell metacharacters survives the rc round trip" ;;
 esac
 
-# Failing to publish uvx after uv must restore the incumbent uv.
 mkdir -p "$WORK/home_half/.local/bin"
 printf '#!/bin/sh\necho "uv 0.9.9 (incumbent)"\n' > "$WORK/home_half/.local/bin/uv"
 printf '#!/bin/sh\necho "uvx 0.9.9 (incumbent)"\n' > "$WORK/home_half/.local/bin/uvx"
@@ -669,7 +645,6 @@ else
     bad "the half-published staging and undo files are cleaned up"
 fi
 
-# studio/setup.sh is run directly, so it must persist uv's PATH entry itself.
 SETUP_SH="$SCRIPT_DIR/../../studio/setup.sh"
 SETUP_PS1="$SCRIPT_DIR/../../studio/setup.ps1"
 _sp_start=$(grep -n '^_setup_persist_uv_path() {' "$SETUP_SH" | head -1 | cut -d: -f1)
@@ -692,7 +667,6 @@ if grep -qF "$WORK/setup_home/opt/bin" "$WORK/setup_home/.bashrc" 2>/dev/null; t
 else
     bad "a direct setup.sh run persists the uv destination"
 fi
-# PYTHONPATH contains the text PATH, so only a name boundary keeps it from passing for an entry.
 mkdir -p "$WORK/setup_mention" "$WORK/setup_mention/opt/bin"
 printf 'export PYTHONPATH="%s/opt/bin"\n' "$WORK/setup_mention" > "$WORK/setup_mention/.bashrc"
 (
@@ -730,7 +704,6 @@ else
     ok "UV_UNMANAGED_INSTALL suppresses the setup.sh profile write"
 fi
 
-# A glob character in the destination must not act as a case pattern.
 mkdir -p "$WORK/glob_home/.local/bin" "$WORK/glob_home/opt/star"
 : > "$WORK/glob_home/.bashrc"
 (
@@ -752,7 +725,6 @@ else
     bad "a uv directory holding a glob character is compared literally"
 fi
 
-# Run the fish escapers through sed rather than reading them: an invalid one kills setup.
 for _impl in "$INSTALL_SH" "$SETUP_SH"; do
     _esc_line=$(grep -h 'sed "s/' "$_impl" | grep 'fish\|_quoted=' | head -1)
     _esc_expr=${_esc_line#*| }
@@ -763,7 +735,6 @@ for _impl in "$INSTALL_SH" "$SETUP_SH"; do
     fi
 done
 
-# A commented-out export or a prefix-matching directory is not an active PATH entry.
 for _case in comment prefix; do
     _ch="$WORK/entry_$_case"
     mkdir -p "$_ch/.local/bin" "$_ch/opt/uv"
@@ -785,7 +756,6 @@ for _case in comment prefix; do
         # shellcheck disable=SC1090
         . "$WORK/path_guard.sh"
     ) >/dev/null 2>&1 || true
-    # Count only active lines naming the uv dir exactly; `|| _n=0` because grep -c exits 1 on none.
     _n=$(grep -v '^[[:space:]]*#' "$_ch/.bashrc" | grep -cE "(^|[^[:alnum:]_.~/-])$_ch/opt/uv([^[:alnum:]_.~/-]|$)") || _n=0
     if [ "$_n" = "1" ]; then
         ok "an inactive entry ($_case) does not suppress the uv PATH write"
@@ -816,20 +786,19 @@ else
     bad "an active entry still suppresses the uv PATH write (active lines: $_n)"
 fi
 
-# The pinned destination must go back in front of PATH after the ~/.local/bin prepend.
 if grep -q 'export PATH="\$_UNSLOTH_UV_BIN_DIR:\$PATH"' "$INSTALL_SH"; then
     ok "install.sh keeps the pinned uv destination ahead of ~/.local/bin"
 else
     bad "install.sh keeps the pinned uv destination ahead of ~/.local/bin"
 fi
-if grep -q '\[ "\$_SETUP_UV_PINNED_OK" = true \] || export PATH="\$HOME/.local/bin:\$PATH"' "$SETUP_SH"; then
+if grep -q '^    if \[ "\$_SETUP_UV_PINNED_OK" = true \]; then$' "$SETUP_SH" \
+   && grep -q '^        export PATH="\$HOME/.local/bin:\$PATH"$' "$SETUP_SH"; then
     ok "setup.sh does not prepend ~/.local/bin over a pinned destination"
 else
     bad "setup.sh does not prepend ~/.local/bin over a pinned destination"
 fi
 
-# NSIS hooks run before the user can cancel and $INSTDIR may be user-chosen, so tidy-up
-# applies only where our executable already is.
+# NSIS hooks run before the user can cancel, and $INSTDIR may be user-chosen.
 _hooks="$SCRIPT_DIR/../../studio/src-tauri/windows/hooks.nsh"
 _h_gates=$(grep -c 'FileExists} "$INSTDIR\\${MAINBINARYNAME}.exe"' "$_hooks") || _h_gates=0
 _h_deletes=$(grep -c 'Delete "$INSTDIR\\install.sh"' "$_hooks") || _h_deletes=0
@@ -839,7 +808,6 @@ else
     bad "the NSIS hooks only tidy a directory that already holds an Unsloth install"
 fi
 
-# Wire every startup file astral's installer did (~/.profile, bash files, ZDOTDIR zsh, fish).
 _ph="$WORK/parity_home"
 mkdir -p "$_ph/.local/bin" "$_ph/opt/uv"
 : > "$_ph/.bashrc"; : > "$_ph/.bash_profile"; : > "$_ph/.zshrc"
@@ -893,7 +861,6 @@ else
     bad "a different fish entry does not suppress this one"
 fi
 
-# A profile that merely names the directory does not put it on PATH.
 _mh="$WORK/mention_home"
 mkdir -p "$_mh/.local/bin"
 printf 'UV_CACHE="$HOME/.local/bin"\nexport PYTHONPATH="$HOME/.local/bin"\n' > "$_mh/.profile"
@@ -915,7 +882,6 @@ else
     bad "a non-PATH mention of the directory does not suppress the export"
 fi
 
-# A launcher on a UNC share or mapped drive is a remote script that RemoteSigned refuses.
 _ps1="$SCRIPT_DIR/../../install.ps1"
 if grep -q '\$launcherIsRemote = \$launcherPs1 -like "\\\\\*"' "$_ps1" \
    && grep -q "DriveType -eq 'Network'" "$_ps1" \
@@ -925,7 +891,6 @@ else
     bad "a UNC or mapped-drive launcher gets a policy that can actually load it"
 fi
 
-# The default ~/.local/bin install must also get the all-profile write.
 _dh="$WORK/default_home"
 mkdir -p "$_dh/.local/bin"
 : > "$_dh/.bashrc"; : > "$_dh/.bash_profile"
@@ -955,16 +920,15 @@ else
     bad "a default install wires every startup file, once each ($_dmiss)"
 fi
 
-# Check the flag, not the return value: Invoke-SetupCommand returns $LASTEXITCODE, so the
-# function's $true always read as failed.
-if grep -q 'if (-not $script:UvPinnedInstalled -and (Get-Command winget' "$SETUP_PS1" \
+# Check the flag: Invoke-SetupCommand returns $LASTEXITCODE, so $true read as failed.
+if grep -q 'if (-not $script:UvPinnedInstalled -and -not $script:SetupUvPrivateDir -and (Get-Command winget' "$SETUP_PS1" \
    && grep -q '$script:UvPinnedInstalled = $true' "$SETUP_PS1"; then
     ok "setup.ps1 still has a uv fallback when the pinned install fails"
 else
     bad "setup.ps1 still has a uv fallback when the pinned install fails"
 fi
 
-# A directory named uv must not pass as a binary: `mv f d` moves into it and d passes -x.
+# `mv f d` moves into a directory named uv, and that directory passes -x.
 mkdir -p "$WORK/home_dir_target/.local/bin/uv"
 (
     set +e
@@ -984,7 +948,6 @@ else
     ok "a directory at the destination declines to the fallback"
 fi
 
-# An ERE metacharacter in the destination must still match itself, or reinstalls append blocks.
 _mh="$WORK/meta_home"
 mkdir -p "$_mh/.local/bin" "$_mh/opt/a+b(c)"
 : > "$_mh/.bashrc"

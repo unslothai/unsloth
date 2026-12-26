@@ -1,13 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Stop sequences matched against a reply's answer only, never its reasoning.
+"""Stops match only the answer, so a stop string quoted in reasoning cannot end the reply."""
 
-llama-server and the MLX decoders match ``stop`` over everything sampled, so a thought that quotes a
-stop string (a speaker label in a character chat) would end the reply before its answer.
-"""
-
+import json
 from typing import Iterable, Optional
+
+_CHUNK_HEADER = ("id", "object", "created", "model", "system_fingerprint")
 
 
 class AnswerStops:
@@ -47,8 +46,7 @@ def partial_stop_len(text: str, stops: Iterable[str]) -> int:
 
 
 def usage_at_answer_stop(usage: Optional[dict], timings: Optional[dict]) -> Optional[dict]:
-    """Usage for a stream closed at a stop, before llama-server's usage chunk: from the live timings,
-    whose ``prompt_n`` leaves out the KV-cache hit that ``usage.prompt_tokens`` counts."""
+    """Usage from live timings for a stream stopped before the usage chunk; adds cache_n (KV hit) to prompt_n."""
     if usage or not timings or timings.get("predicted_n") is None:
         return usage
     prompt = int(timings.get("prompt_n") or 0) + int(timings.get("cache_n") or 0)
@@ -61,3 +59,55 @@ def usage_at_answer_stop(usage: Optional[dict], timings: Optional[dict]) -> Opti
     if timings.get("cache_n"):
         out["prompt_tokens_details"] = {"cached_tokens": int(timings["cache_n"])}
     return out
+
+
+async def cut_sse_at_answer_stop(lines, stops: AnswerStops, report: bool):
+    def data_line(
+        chunk: dict,
+        delta: dict,
+        finish: Optional[str] = None,
+        **extra,
+    ) -> str:
+        choices = [{"index": 0, "delta": delta, "finish_reason": finish}]
+        return "data: " + json.dumps({**chunk, "choices": choices, **extra}, ensure_ascii = False)
+
+    last: dict = {}
+    timings = None
+    try:
+        async for line in lines:
+            try:
+                chunk = json.loads(line[5:]) if line.startswith("data:") else None
+            except ValueError:
+                chunk = None
+            choices = chunk.get("choices") if isinstance(chunk, dict) else None
+            if not choices:
+                if stops.held and line.startswith("data:"):
+                    yield data_line(last, {"content": stops.flush()})
+                yield line
+                continue
+            timings = chunk.pop("timings", None) or timings
+            last = {key: chunk[key] for key in _CHUNK_HEADER if key in chunk}
+            choice = choices[0]
+            delta = choice.get("delta") or {}
+            if isinstance(delta.get("content"), str):
+                delta["content"] = stops.feed(delta["content"])
+            if stops.hit is not None:
+                delta.pop("tool_calls", None)
+                yield data_line(last, delta)
+                word = {"__verbose": {"stopping_word": stops.hit}} if report else {}
+                yield data_line(last, {}, "stop", **word)
+                if usage := usage_at_answer_stop(None, timings):
+                    yield "data: " + json.dumps(
+                        {**last, "choices": [], "usage": usage, "timings": timings}
+                    )
+                yield "data: [DONE]"
+                return
+            if stops.held and (delta.get("tool_calls") or choice.get("finish_reason")):
+                yield data_line(
+                    last, {"content": (delta.pop("content", None) or "") + stops.flush()}
+                )
+            yield "data: " + json.dumps(chunk, ensure_ascii = False)
+        if stops.held:
+            yield data_line(last, {"content": stops.flush()})
+    finally:
+        await lines.aclose()

@@ -7,6 +7,7 @@ import inspect
 import logging
 import os
 import threading
+import weakref
 from typing import Any, Callable, Optional
 
 from .diffusion_autoopt.patches import source_digest
@@ -16,13 +17,16 @@ MPS_GLUE_ENV = "UNSLOTH_DIFFUSION_MPS_GLUE"
 # On by default: passed the fp32-reference LPIPS gate at n=48 on Apple M5.
 MPS_GLUE_Q21_ENV = "UNSLOTH_DIFFUSION_MPS_GLUE_QWEN21"
 MPS_GLUE_FLUX3_ENV = "UNSLOTH_DIFFUSION_MPS_GLUE_FLUX3"
+MPS_GLUE_ZIMAGE_ENV = "UNSLOTH_DIFFUSION_MPS_GLUE_ZIMAGE"
 
 _FLUX2_MODULE = "diffusers.models.transformers.transformer_flux2"
 _Q21_MODULE = "diffusers.models.transformers.transformer_qwenimage21"
 _FLUX3_MODULE = "diffusers.models.transformers.transformer_flux3"
+_ZIMAGE_MODULE = "diffusers.models.transformers.transformer_z_image"
 _FLUX2_CLASS = "Flux2Transformer2DModel"
 _Q21_CLASS = "QwenImage21Transformer2DModel"
 _FLUX3_CLASS = "Flux3Transformer2DModel"
+_ZIMAGE_CLASS = "ZImageTransformer2DModel"
 
 _FINGERPRINTS: dict[str, frozenset] = {
     "flux2.apply_rotary_emb": frozenset({"bc906783c8746f59"}),
@@ -37,6 +41,7 @@ _FINGERPRINTS: dict[str, frozenset] = {
     "flux3.Flux3AttnProcessor.__call__": frozenset({"e3282b2e03be05d8"}),
     "flux3.Flux3ModeTransformerBlock.forward": frozenset({"efcf2e51088ca685"}),
     "flux3.Flux3SingleTransformerBlock.forward": frozenset({"513fde718187d7f2"}),
+    "zimage.ZSingleStreamAttnProcessor.__call__": frozenset({"c87f9c27d7df695f"}),
 }
 
 STATS = {"adaln": 0, "rope": 0, "qk_norm_rope": 0, "fallback": 0}
@@ -69,6 +74,15 @@ def q21_enabled() -> bool:
 
 def flux3_enabled() -> bool:
     return (os.environ.get(MPS_GLUE_FLUX3_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def zimage_enabled() -> bool:
+    return (os.environ.get(MPS_GLUE_ZIMAGE_ENV) or "").strip().lower() not in (
         "0",
         "off",
         "false",
@@ -377,8 +391,15 @@ def _is_oom(exc: BaseException) -> bool:
     return (oom is not None and isinstance(exc, oom)) or "out of memory" in str(exc).lower()
 
 
-def _launch_failed(what: str, exc: BaseException) -> None:
+def _launch_failed(
+    what: str,
+    exc: BaseException,
+    raise_oom: bool = False,
+) -> None:
     if _is_oom(exc):
+        # FLUX.3 re-raises (stock ops would allocate more on this device); no latch either way.
+        if raise_oom:
+            raise exc
         _log().info(
             "diffusion.mps_glue: %s launch ran out of memory; stock ops for this call", what
         )
@@ -396,12 +417,30 @@ def _is_mps(t: Any) -> bool:
     return t.device.type == "mps"
 
 
+def _modes() -> bool:
+    """A torch function / dispatch mode is active (DeviceContext aside): raw shader writes are invisible to it."""
+    import torch
+
+    depth = getattr(torch._C, "_len_torch_dispatch_stack", None)
+    if depth is not None and depth():
+        return True
+    on = getattr(torch._C, "_is_torch_function_mode_enabled", None)
+    if on is None or not on():
+        return False
+    try:
+        from torch.overrides import _get_current_function_mode_stack
+        from torch.utils._device import DeviceContext
+        return any(type(m) is not DeviceContext for m in _get_current_function_mode_stack())
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def _active(x: Any) -> bool:
     import torch
 
     if not _INSTALLED or _FAILED[0] or not torch.is_tensor(x) or not _is_mps(x):
         return False
-    if _thread_compiling():
+    if _thread_compiling() or torch.jit.is_tracing() or type(x) is not torch.Tensor or _modes():
         return False
     # No autograd graph is recorded: trainable inputs would silently get no gradient.
     if torch.is_grad_enabled():
@@ -458,7 +497,13 @@ def _mod_operand(t: Any, x: Any) -> Optional[Any]:
     return e
 
 
-def _fused_ln_mod(norm: Any, x: Any, scale: Any, shift: Any) -> Optional[Any]:
+def _fused_ln_mod(
+    norm: Any,
+    x: Any,
+    scale: Any,
+    shift: Any,
+    raise_oom: bool = False,
+) -> Optional[Any]:
     eps = _plain_layer_norm(norm)
     if (
         eps is None
@@ -479,7 +524,7 @@ def _fused_ln_mod(norm: Any, x: Any, scale: Any, shift: Any) -> Optional[Any]:
     try:
         out = _launch_ln_mod(x, sc, sh, eps)
     except Exception as exc:  # noqa: BLE001
-        _launch_failed("ln_mod", exc)
+        _launch_failed("ln_mod", exc, raise_oom)
         return None
     STATS["adaln"] += 1
     return out
@@ -585,8 +630,15 @@ def _addcmul_form(cls: type) -> bool:
     )
 
 
-def _ln_mod(norm: Any, x: Any, scale: Any, shift: Any, addcmul: bool) -> Any:
-    out = _fused_ln_mod(norm, x, scale, shift)
+def _ln_mod(
+    norm: Any,
+    x: Any,
+    scale: Any,
+    shift: Any,
+    addcmul: bool,
+    raise_oom: bool = False,
+) -> Any:
+    out = _fused_ln_mod(norm, x, scale, shift, raise_oom)
     if out is not None:
         return out
     STATS["fallback"] += 1
@@ -764,7 +816,14 @@ def _rmsnorm_weight(norm: Any, x: Any) -> tuple:
     except RuntimeError:
         # Inference tensors have no version counter but can change in place: recast each call, don't cache
         return 2, weight.detach().to(torch.float32).contiguous()
-    key = (weight.data_ptr(), version, weight.dtype)
+    # A swapped-in storage can keep the address and version: key on the storage too.
+    key = (
+        id(weight),
+        weakref.ref(weight.untyped_storage()),
+        weight.data_ptr(),
+        version,
+        weight.dtype,
+    )
     cached = norm.__dict__.get("_unsloth_mps_glue_w32")
     if cached is None or cached[0] != key:
         cached = (key, weight.detach().to(torch.float32).contiguous())
@@ -945,10 +1004,112 @@ def _fused_norm_real_rope(x: Any, norm: Any, cos: Any, sin: Any) -> Optional[Any
     try:
         out = _launch_rope(x, cos, sin, cos.stride(0), sin.stride(0), 0, weight, mode, eps)
     except Exception as exc:  # noqa: BLE001
-        _launch_failed("norm+rope", exc)
+        _launch_failed("norm+rope", exc, raise_oom = True)
         return None
     STATS["qk_norm_rope"] += 1
     return out
+
+
+def _zimage_tables(x: Any, freqs_cis: Any) -> Optional[list]:
+    """Per batch row, the float32 (cos, sin) pair view of Z-Image's complex64 freqs_cis [B, S, D / 2], else None."""
+    import torch
+
+    if not torch.is_tensor(freqs_cis) or freqs_cis.dim() != 3 or freqs_cis.shape[0] != x.shape[0]:
+        return None
+    tables = []
+    for b in range(x.shape[0]):
+        table = _complex_table(x, freqs_cis[b])
+        if table is None:
+            return None
+        tables.append(table)
+    return tables
+
+
+def _zimage_norm_rope(x: Any, norm: Any, tables: list, mod: Any) -> Optional[Any]:
+    """RMSNorm over the head dim + Z-Image's complex RoPE in one launch per batch row (fp32 math, one rounding)."""
+    import torch
+
+    if x.shape[0] == 1:
+        return _fused_norm_rope(x, norm, tables[0], mod)
+    rows = []
+    for b, table in enumerate(tables):
+        out = _fused_norm_rope(x[b : b + 1], norm, table, mod)
+        if out is None:
+            return None
+        rows.append(out)
+    return torch.cat(rows, 0)
+
+
+def _make_zimage_processor(mod: Any, prev: Callable) -> Callable:
+    def __call__(
+        self,
+        attn,
+        hidden_states,
+        encoder_hidden_states = None,
+        attention_mask = None,
+        freqs_cis = None,
+    ):
+        if (
+            freqs_cis is None
+            or attn.norm_q is None
+            or attn.norm_k is None
+            or not _active(hidden_states)
+            or not _stock_rmsnorm(attn.norm_q, mod)
+            or not _stock_rmsnorm(attn.norm_k, mod)
+        ):
+            return prev(self, attn, hidden_states, encoder_hidden_states, attention_mask, freqs_cis)
+        query = attn.to_q(hidden_states)
+        key = attn.to_k(hidden_states)
+        value = attn.to_v(hidden_states)
+        query = query.unflatten(-1, (attn.heads, -1))
+        key = key.unflatten(-1, (attn.heads, -1))
+        value = value.unflatten(-1, (attn.heads, -1))
+        fused_q = fused_k = None
+        tables = _zimage_tables(query, freqs_cis)
+        if tables is not None and query.dtype == key.dtype:
+            fused_q = _zimage_norm_rope(query, attn.norm_q, tables, mod)
+            if fused_q is not None:
+                fused_k = _zimage_norm_rope(key, attn.norm_k, tables, mod)
+        if fused_k is None:
+            # Stock math (diffusers' Z-Image processor): RMSNorm, then the complex RoPE in float32.
+            STATS["fallback"] += 1
+            query, key = attn.norm_q(query), attn.norm_k(key)
+            f = freqs_cis.unsqueeze(2)
+            query = torch_view_rope(query, f)
+            key = torch_view_rope(key, f)
+        else:
+            query, key = fused_q, fused_k
+        dtype = query.dtype
+        if attention_mask is not None and attention_mask.ndim == 2:
+            attention_mask = attention_mask[:, None, None, :]
+        # Looked up per call like stock: Studio reroutes the module's dispatch_attention_fn after install.
+        hidden_states = mod.dispatch_attention_fn(
+            query,
+            key,
+            value,
+            attn_mask = attention_mask,
+            dropout_p = 0.0,
+            is_causal = False,
+            backend = self._attention_backend,
+            parallel_config = self._parallel_config,
+        )
+        hidden_states = hidden_states.flatten(2, 3).to(dtype)
+        output = attn.to_out[0](hidden_states)
+        if len(attn.to_out) > 1:
+            output = attn.to_out[1](output)
+        return output
+
+    __call__.__unsloth_mps_glue__ = True
+    __call__.__wrapped_original__ = prev
+    return __call__
+
+
+def torch_view_rope(x: Any, freqs: Any) -> Any:
+    """diffusers' Z-Image apply_rotary_emb: x as complex pairs in float32 times freqs, cast back to x's dtype."""
+    import torch
+
+    xc = torch.view_as_complex(x.float().reshape(*x.shape[:-1], -1, 2))
+    return torch.view_as_real(xc * freqs).flatten(3).type_as(x)
 
 
 def _make_flux3_processor(mod: Any, prev: Callable) -> Callable:
@@ -979,6 +1140,7 @@ def _make_flux3_processor(mod: Any, prev: Callable) -> Callable:
             if fused_q is not None:
                 fused_k = _fused_norm_real_rope(key, attn.norm_k, cos, sin)
         if fused_k is None:
+            fused_q = None  # free fused Q before stock's fp32 copies
             STATS["fallback"] += 1
             query = attn.norm_q(query.float())
             key = attn.norm_k(key.float())
@@ -1013,7 +1175,9 @@ def _make_flux3_mode(prev: Callable) -> Callable:
         import torch
 
         mod_shift, mod_scale, mod_gate = torch.chunk(temb_mod, 3, dim = -1)
-        norm_hidden_states = _ln_mod(self.norm, hidden_states, mod_scale, mod_shift, False)
+        norm_hidden_states = _ln_mod(
+            self.norm, hidden_states, mod_scale, mod_shift, False, raise_oom = True
+        )
         attn_output = self.attn(hidden_states = norm_hidden_states, image_rotary_emb = image_rotary_emb)
         ff_output = self.ff(norm_hidden_states)
         return hidden_states + mod_gate * (attn_output + ff_output)
@@ -1054,9 +1218,11 @@ def _make_flux3_single(prev: Callable) -> Callable:
 
         mod_shift, mod_scale, mod_gate = torch.chunk(temb_mod, 3, dim = -1)
         c_mod_shift, c_mod_scale, c_mod_gate = torch.chunk(temb_mod_context, 3, dim = -1)
-        norm_hidden_states = _ln_mod(self.norm, hidden_states, mod_scale, mod_shift, False)
+        norm_hidden_states = _ln_mod(
+            self.norm, hidden_states, mod_scale, mod_shift, False, raise_oom = True
+        )
         norm_encoder_hidden_states = _ln_mod(
-            self.norm, encoder_hidden_states, c_mod_scale, c_mod_shift, False
+            self.norm, encoder_hidden_states, c_mod_scale, c_mod_shift, False, raise_oom = True
         )
         combined = torch.cat([norm_encoder_hidden_states, norm_hidden_states], dim = 1)
         attn_output = self.attn(hidden_states = combined, image_rotary_emb = image_rotary_emb)
@@ -1213,6 +1379,28 @@ def _install_flux3(logger: Any) -> dict:
     return got
 
 
+def _install_zimage(logger: Any) -> dict:
+    from diffusers.models.transformers import transformer_z_image as mod
+
+    got = {"qk_norm_rope": False}
+    proc = mod.ZSingleStreamAttnProcessor
+    if _ours(proc, "__call__"):
+        got["qk_norm_rope"] = True
+    elif _digest_ok(
+        "zimage.ZSingleStreamAttnProcessor.__call__", proc.__dict__.get("__call__")
+    ) and _rmsnorm_class_ok(mod):
+        _set(
+            "zimage.processor",
+            proc,
+            "__call__",
+            _make_zimage_processor(mod, proc.__dict__["__call__"]),
+        )
+        got["qk_norm_rope"] = True
+    elif logger is not None:
+        logger.info("diffusion.mps_glue: Z-Image attention differs from the audited source; kept")
+    return got
+
+
 def _explicit_off(speed_mode: Optional[str], explicit_off: Optional[bool]) -> bool:
     if explicit_off is not None:
         return bool(explicit_off)
@@ -1235,11 +1423,13 @@ def install_for_pipe(
         (_FLUX2_CLASS, _FLUX2_MODULE): "flux2",
         (_Q21_CLASS, _Q21_MODULE): "q21",
         (_FLUX3_CLASS, _FLUX3_MODULE): "flux3",
+        (_ZIMAGE_CLASS, _ZIMAGE_MODULE): "zimage",
     }.get((name, module))
     if (
         family is None
         or (family == "q21" and not q21_enabled())
         or (family == "flux3" and not flux3_enabled())
+        or (family == "zimage" and not zimage_enabled())
         or disabled()
         or _explicit_off(speed_mode, explicit_off)
         or not str(device or "").startswith("mps")
@@ -1252,9 +1442,12 @@ def install_for_pipe(
         for key in [k for k in _INSTALLED if not k.startswith(family + ".")]:
             _restore(key)
         try:
-            install = {"flux2": _install_flux2, "q21": _install_q21, "flux3": _install_flux3}[
-                family
-            ]
+            install = {
+                "flux2": _install_flux2,
+                "q21": _install_q21,
+                "flux3": _install_flux3,
+                "zimage": _install_zimage,
+            }[family]
             got = install(logger)
         except Exception as exc:  # noqa: BLE001
             uninstall()

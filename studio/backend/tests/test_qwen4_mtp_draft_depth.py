@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen4 drafts MTP depth 2 on GPU and CPU alike (CPU was 3) when nothing names one. It is identified by its
-sampling-defaults family (id / repo / path) or a GGUF general.name starting with Qwen4, never by the qwen4exp
-architecture alone, which Qwen3.8-Flash-Next shares; that model and other families keep 2 on GPU / 3 on CPU.
-A user depth still wins. The launch argv, the load pricing and the memory estimate use the same default."""
-
 from __future__ import annotations
 
 import base64
@@ -37,7 +32,6 @@ _pinned_host_ram = _placement._pinned_host_ram
 
 QWEN4_N = lc._QWEN4_MTP_DRAFT_N_MAX
 
-# Same id shapes as test_qwen4_sampling_defaults.py.
 QWEN4_IDS = [
     "org/qwen4-test",
     "org/qwen4-test-gguf",
@@ -168,7 +162,6 @@ def _launched_and_priced(
     amd_apu = False,
     **load_kwargs,
 ):
-    """The launched --spec-draft-n-max (last wins) and the MTP reserve the fit was asked to hold back."""
     backend, gguf = _qwen4_reserve_backend(tmp_path, header_names)
     # The placement harness pins a non-APU host on the instance.
     backend._amd_apu_wants_unified_memory = lambda *_a, **_kw: amd_apu
@@ -228,7 +221,6 @@ def test_qwen4_launch_and_pricing_share_the_default_depth(tmp_path, monkeypatch)
     depth, charged = _launched_and_priced(tmp_path / "default", Q4)
     assert depth == QWEN4_N
     assert charged == _priced_at(tmp_path, Q4, QWEN4_N)
-    # The rollback state is priced per drafted token, so a deeper default would cost more.
     assert charged != _priced_at(tmp_path, Q4, 3)
 
 
@@ -291,9 +283,6 @@ def test_memory_estimate_uses_the_qwen4_default(monkeypatch, gpu_count):
     assert est("org/qwen3.5-35b-a3b-gguf") == platform
     assert est(Q4, requested = 3) == 3
     assert est(Q4, extras = ["--spec-draft-n-max", "3"]) == 3
-
-
-# Split across GPUs: one drafted token.
 
 
 def test_split_depth_is_one():
@@ -390,7 +379,7 @@ def test_a_vulkan_split_launch_keeps_the_default_depth(tmp_path):
     assert _two_gpu_launch_depth(tmp_path, Q4, (0, 1), vulkan = True) == QWEN4_N
 
 
-# blk.40.indexer.k_norm.weight (F32[128]) of unsloth/Qwen4-35B-A3B-GGUF at 252c8a4e (new) and 85a51187 (old).
+# blk.40.indexer.k_norm.weight (F32[128]), unsloth/Qwen4-35B-A3B-GGUF at 252c8a4e (new), 85a51187 (old).
 _NEW_HEAD_NORM = zlib.decompress(
     base64.b64decode(
         "eNo1kEsuhEEUhe/AAizh3wELkL61BIkN1A4YGtZMo73aq1t0/II02qMJTYKogQSDTnoHysS4R8a+ym2DyrmPU+eee0XCs8ir"
@@ -424,7 +413,6 @@ def _write_gguf(
     *,
     alignment = None,
 ):
-    """A GGUF v3 with a tokenizer array to skip and the given (name, ggml_type, dims, data) tensors."""
     kv = [_gguf_str("general.architecture") + struct.pack("<I", 8) + _gguf_str("qwen4exp")]
     tokens = [f"tok{i}" for i in range(300)]
     kv.append(
@@ -510,7 +498,7 @@ def _amd_apu(monkeypatch, present):
 def _fresh_head_cache(monkeypatch):
     monkeypatch.delenv(lc._QWEN4_MTP_NEW_HEAD_ENV, raising = False)
     monkeypatch.setenv(lc._QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV, str(NEW_N))
-    # A discrete CUDA card unless a test names another GPU family, and no AMD APU or Apple Silicon whatever the host has.
+    # Default to discrete CUDA, with no AMD APU or Apple Silicon whatever the host has.
     _draft_on(monkeypatch, "cuda")
     monkeypatch.setattr(lc, "_metal_capable_host", lambda: False)
     _amd_apu(monkeypatch, False)
@@ -561,7 +549,6 @@ def test_a_file_without_the_head_or_not_a_gguf_is_not_detected(tmp_path):
 
 
 def test_the_head_is_found_in_a_later_shard(tmp_path):
-    # BF16 keeps blk.40 in shard 2: every shard is read.
     first = _write_gguf(
         tmp_path / "Qwen4-BF16-00001-of-00002.gguf",
         [("blk.0.attn_q_norm.weight", 0, (128,), bytes(512))],
@@ -618,7 +605,6 @@ def test_the_default_depth_with_the_opted_in_new_head():
     assert lc._mtp_default_draft_n_max(True, (Q4,), new_head = True) == NEW_N
     assert lc._mtp_default_draft_n_max(True, (Q4,), new_head = False) == QWEN4_N
     assert lc._mtp_default_draft_n_max(False, (Q4,), new_head = True) == QWEN4_N
-    # Not Qwen4: the head is never asked about.
     assert lc._mtp_default_draft_n_max(True, (FLASH,), new_head = True) == 2
     assert lc._mtp_default_draft_n_max(False, (FLASH,), new_head = True) == 3
 
@@ -632,7 +618,6 @@ def test_the_backend_reads_the_file_that_drafts(tmp_path):
     )
     ask = lambda *a: lc.LlamaCppBackend._qwen4_new_mtp_head(backend, *a)
     assert ask((Q4,), new) and not ask((Q4,), old)
-    # Flash-Next with the same bytes keeps its depth.
     assert not ask((FLASH,), new)
     # A separate drafter decides when the model has no embedded head.
     backend._nextn_predict_layers = 0
@@ -654,15 +639,13 @@ def test_the_extras_drafter_is_the_one_fingerprinted(tmp_path, monkeypatch):
         _mtp_draft_gpu_backend = lambda binary = None: "cuda",
     )
     ask = lambda *a, **k: lc.LlamaCppBackend._qwen4_new_mtp_head(backend, *a, **k)
-    # An old sidecar in extras beats Studio's updated one, and the reverse.
     assert not ask((Q4,), new, new, extra_args = ["--model-draft", old])
     assert ask((Q4,), old, old, extra_args = ["--model-draft", new])
-    # Extras also beat an embedded head.
     backend._nextn_predict_layers = 1
     assert not ask((Q4,), new, extra_args = ["-md", old])
     # A repo id cannot be fingerprinted.
     assert not ask((Q4,), new, extra_args = ["--hf-repo-draft", "org/drafter"])
-    # An env draft counts only when extras own --spec-type (the launch scrubs it otherwise).
+    # An env draft counts only when extras own --spec-type; the launch scrubs it otherwise.
     backend._nextn_predict_layers = 0
     monkeypatch.setenv("LLAMA_ARG_MODEL_DRAFT", old)
     assert ask((Q4,), new)
@@ -674,7 +657,6 @@ def test_the_extras_drafter_is_the_one_fingerprinted(tmp_path, monkeypatch):
 
 
 def _head_digests(monkeypatch, digest):
-    """Every GGUF the launch reads reports ``digest`` for the head's norm."""
     seen = []
 
     def fake(path, _size, _mtime_ns):
@@ -808,7 +790,6 @@ def _spilled_qwen4_launch(
     model_identifier = Q4,
     **load_kwargs,
 ):
-    """A hybrid qwen4exp whose routed experts spill to the expert cache: Auto keeps the embedded head."""
     import test_spilled_moe_auto_context as spilled
     import test_llama_cpp_placement as placement
 
@@ -868,7 +849,6 @@ def test_auto_on_a_spilled_qwen4_drafts_the_spilled_depth_with_either_head(
     assert lc._SPILLED_QWEN4_MTP_DRAFT_N_MAX == 2
     assert _flag(cmd, "--spec-draft-n-max") == str(lc._SPILLED_QWEN4_MTP_DRAFT_N_MAX), cmd
     assert backend._spec_draft_n_max is None
-    # The spilled plan the fit settled on was priced at the same depth.
     assert priced and priced[-1] == lc._SPILLED_QWEN4_MTP_DRAFT_N_MAX, priced
 
 
@@ -905,7 +885,7 @@ def test_memory_estimate_prices_the_new_head_depth(monkeypatch, gpu_count, expec
 
 
 def test_memory_estimate_prices_the_new_head_depth_on_metal(monkeypatch):
-    """Apple Silicon counts no GPU, yet the estimate prices the depth a Metal launch drafts at."""
+    """Apple Silicon counts no GPU, yet the estimate must price the Metal launch depth."""
     monkeypatch.setattr(lc, "_metal_capable_host", lambda: True)
     monkeypatch.setattr(ri.LlamaCppBackend, "_effective_gpu_count", classmethod(lambda cls: 0))
     config = SimpleNamespace(gguf_dspark_file = None)
@@ -914,12 +894,9 @@ def test_memory_estimate_prices_the_new_head_depth_on_metal(monkeypatch):
     )
     assert est(Q4, new_head = True) == NEW_N
     assert est(Q4) == QWEN4_N
-    # Only the Qwen4 new head reads Metal as a GPU: other models keep the no-GPU depth.
+    # Only the Qwen4 new head reads Metal as a GPU.
     assert est(FLASH, new_head = True) == 3
     assert est("org/llama-test-gguf", new_head = True) == 3
-
-
-# The deeper depth is per GPU family: discrete CUDA, ROCm and Metal (plus AMD APUs, tested below).
 
 
 def test_the_gpu_families_that_draft_deeper():
@@ -955,7 +932,9 @@ def test_the_draft_gpu_family(monkeypatch, signal, expected):
     monkeypatch.setattr(
         B,
         "_installed_ggml_backends",
-        staticmethod(lambda b = None: frozenset({"cpu", "hip" if signal == "hip_lib" else "cuda"})),
+        staticmethod(
+            lambda b = None: frozenset({"cpu", "hip" if signal in ("hip_lib", "amd_apu") else "cuda"})
+        ),
     )
     monkeypatch.setattr(B, "_host_torch_is_rocm", staticmethod(lambda: signal == "rocm_torch"))
     assert (
@@ -1087,8 +1066,7 @@ def test_a_unified_soc_launches_and_prices_two_with_the_new_head(tmp_path, monke
     assert charged == _priced_at(tmp_path, Q4, QWEN4_N)
 
 
-# A spill never drafts deeper than main's default, even with the new head and an explicit MTP: depth 3 lost
-# to 2 under every spill measured.
+# A spill never drafts deeper than the default, even with the new head and explicit MTP.
 
 
 def _priced_depths(monkeypatch):
@@ -1116,7 +1094,6 @@ def test_an_explicit_mtp_on_a_cached_spill_keeps_two_with_the_new_head(
     assert "draft-mtp" in (_flag(cmd, "--spec-type") or ""), cmd
     assert _flag(cmd, "--spec-draft-n-max") == str(QWEN4_N), cmd
     assert backend._spec_draft_n_max is None
-    # The spilled plan the fit settled on was priced at the same depth.
     assert priced and priced[-1] == QWEN4_N, priced
 
 
@@ -1126,12 +1103,10 @@ def test_an_explicit_mtp_on_a_layer_spill_keeps_two_with_the_new_head(tmp_path, 
     _head_digests(monkeypatch, lc._QWEN4_NEW_MTP_HEAD_SHA256)
     _b, cmd = _spilled_hybrid_launch(tmp_path / "s", "unsloth/Qwen4-GGUF", speculative_type = "mtp")
     assert _flag(cmd, "--spec-draft-n-max") == str(QWEN4_N), cmd
-    # The same explicit pick on a resident load drafts the new head's depth.
     _b, resident = _spilled_hybrid_launch(
         tmp_path / "r", "unsloth/Qwen4-GGUF", spilled = False, speculative_type = "mtp"
     )
     assert _flag(resident, "--spec-draft-n-max") == str(NEW_N), resident
-    # A named depth still wins under the spill.
     _b, named = _spilled_hybrid_launch(
         tmp_path / "n", "unsloth/Qwen4-GGUF", speculative_type = "mtp", spec_draft_n_max = 3
     )
@@ -1307,7 +1282,7 @@ def test_the_estimate_env_drops_what_manual_and_a_pin_own(monkeypatch):
 
 def test_spilled_moe_drafts_deeper_than_a_spilled_dense_hybrid():
     assert lc._SPILLED_MOE_MTP_DRAFT_N_MAX_DEFAULT == 2
-    # Depth 3 lost up to 20% on prose on a spilled 16 GB card (v0.1.933 report); 2 is the spilled Qwen4 default.
+    # Depth 3 lost on prose on a spilled 16 GB card (v0.1.933 report).
     assert lc._SPILLED_QWEN4_MTP_DRAFT_N_MAX_DEFAULT == 2
     assert lc._SPILLED_DENSE_MTP_DRAFT_N_MAX == 1
 
@@ -1332,7 +1307,6 @@ def test_spilled_moe_draft_depth_env_override(monkeypatch, raw, expected):
     assert lc._spilled_moe_mtp_draft_n_max_from_env() == expected
     qwen4 = expected if raw is not None and raw.strip() in ("3", "1") else 3
     assert lc._spilled_moe_mtp_draft_n_max_from_env(3) == qwen4
-    # The override the spilled Qwen4 default reads, e.g. UNSLOTH_SPILLED_MOE_MTP_DRAFT_N_MAX=3 for thinking-heavy use.
     assert (
         lc._spilled_moe_mtp_draft_n_max_from_env(lc._SPILLED_QWEN4_MTP_DRAFT_N_MAX_DEFAULT)
         == expected
@@ -1340,8 +1314,6 @@ def test_spilled_moe_draft_depth_env_override(monkeypatch, raw, expected):
 
 
 def _metal_mtp_load(tmp_path, monkeypatch, model_id):
-    """A full load_model on Apple Silicon (no GPU enumerated) with Studio's MTP sidecar:
-    the launched --spec-draft-n-max and every depth the fit priced."""
     import _sidecar_fit_helpers as h  # noqa: PLC0415
 
     drafter = _head_gguf(tmp_path / "mtp-Qwen4-test-Q8_0.gguf")

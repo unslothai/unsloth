@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Which GGUF architectures and shapes the installed FastFlowLM runs and the installed Q4NX
-converter converts. Read from their files; neither is ever started."""
+"""What the installed FastFlowLM runs and Q4NX converter converts, read from files without starting either."""
 
 from __future__ import annotations
 
@@ -20,7 +19,7 @@ from loggers import get_logger
 
 logger = get_logger(__name__)
 
-# Hugging Face model_type -> GGUF general.architecture, for the catalog models' config.json.
+# Hugging Face model_type -> GGUF general.architecture.
 _GGUF_ARCH = {
     "llama": "llama",
     "qwen2": "qwen2",
@@ -104,10 +103,7 @@ def flm_shapes(
     cache_path: Path,
     fetch: Fetch = _fetch_json,
 ) -> Optional[list[dict]]:
-    """FastFlowLM's runnable shapes, one row per (architecture, layers, hidden, experts); None
-    when FastFlowLM is not installed or a catalog model's config.json could not be read (offline),
-    since a partial table would refuse sizes it runs. A model's geometry comes from its downloaded
-    config.json, else its Hugging Face repo, cached on disk per model_list.json."""
+    """None without FastFlowLM or if a catalog config.json is unreadable: a partial table would refuse runnable sizes."""
     from core.inference.npu_local_models import find_flm_list
 
     listing_path = find_flm_list(flm_binary) if flm_binary else None
@@ -187,7 +183,7 @@ def flm_shapes(
                 row[field].append(value)
         if not size:
             word_sized.add(name)
-    # The plainest name leads ("Qwen3-8B", not "DeepSeek-R1-0528-Qwen3-8B"; not "D3-Turbo").
+    # The plainest name leads: "Qwen3-8B", not "DeepSeek-R1-0528-Qwen3-8B".
     for row in shapes.values():
         row["names"].sort(key = lambda n: (n in word_sized, len(n)))
     return [shapes[key] for key in sorted(shapes, key = lambda k: (k[0], k[2], k[1], k[3]))]
@@ -219,7 +215,7 @@ def _enum_members(tree: ast.Module, name: str) -> set[str]:
 
 
 def _arch_names(package: Path) -> tuple[dict[str, list[str]], set[str]]:
-    """ModelArchNames as {member: [aliases]} and the ModelArch members, parsed, never imported."""
+    """Returns ModelArchNames aliases and ModelArch members from constants.py, parsed, never imported."""
     tree = ast.parse((package / "constants.py").read_text(encoding = "utf-8"))
     table = _literal_dict(tree, "ModelArchNames")
     if table is None:
@@ -233,7 +229,6 @@ def _arch_names(package: Path) -> tuple[dict[str, list[str]], set[str]]:
 
 
 def _qwen35_geometry(package: Path, members: set[str]) -> list[list[int]]:
-    """The (layers, hidden) sizes _resolve_qwen35 accepts, with its QWEN35_27B add-on when present."""
     tree = ast.parse((package / "model_converter.py").read_text(encoding = "utf-8"))
     table = _literal_dict(tree, "_QWEN35_GEOMETRY")
     sizes = [list(ast.literal_eval(key)) for key in table.keys] if table is not None else []
@@ -247,8 +242,6 @@ def converter_support(
     installer,
     install: bool = True,
 ) -> Optional[dict]:
-    """What the pinned converters accept, read from their installed source; installs them first
-    (small, hash-checked) when missing. None when they cannot be read."""
     try:
         packages, commits = {}, {}
         for name in ("q4nx", "q4k"):
@@ -274,7 +267,7 @@ def converter_support(
 
     q4nx_aliases = routed(q4nx_names, "q4nx")
     architectures = q4nx_aliases | routed(q4k_names, "q4k")
-    # A prefix that is an architecture misroutes (Qwen2-VL / Qwen3-MoE to dense), so only name-only aliases count.
+    # A prefix that is an architecture misroutes (Qwen2-VL to dense), so only name-only aliases count.
     basenames = q4nx_aliases - set(_GGUF_ARCH.values())
     if qwen35:
         architectures.add("qwen35")
@@ -294,7 +287,7 @@ def build_compat(shapes: Optional[list[dict]], converter: Optional[dict]) -> dic
     def converts(arch: str, shape: Optional[dict] = None) -> bool:
         if arch == "qwen35" and shape is not None:
             return (shape["layers"], shape["hidden"]) in qwen35
-        # qwen2vl, for one, is matched by the model's name ("Qwen2.5-VL"), not its architecture.
+        # Some, such as qwen2vl, are matched by the model's name ("Qwen2.5-VL"), not its architecture.
         names = shape["names"] if shape else ()
         return arch in convertible or any(n.lower().startswith(basenames) for n in names)
 
@@ -336,14 +329,13 @@ def _stamp(path: Optional[Path]) -> Optional[tuple[int, int]]:
 
 
 def current(install_converter: bool = True) -> dict:
-    """The compat table for this install, computed once per installed FastFlowLM and converter."""
     from core.export.q4nx import _installer
     from core.inference.npu_backend import get_npu_backend, npu_model_dir
     from utils.paths.storage_roots import studio_root
 
     backend = get_npu_backend()
-    # No supported NPU: nothing is installed or fetched, every model reads as unknown.
-    if not backend.hardware().get("supported") or backend.hardware().get("vendor") == "qualcomm":
+    hardware = backend.hardware()
+    if not hardware.get("supported") or hardware.get("vendor") == "qualcomm":
         return build_compat(None, None)
     flm_binary = backend._flm_binary()
     root = studio_root() / "q4nx_converter"
@@ -369,7 +361,7 @@ def current(install_converter: bool = True) -> dict:
 
 
 def runnable_shapes() -> Optional[dict[str, dict[tuple[int, int, int], str]]]:
-    """{architecture: {(layers, hidden, experts): model name}} FastFlowLM runs; None when unknown."""
+    """{architecture: {(layers, hidden, experts): model name}}; None when unknown."""
     compat = current(install_converter = False)
     if not compat["fastflowlm_known"]:
         return None

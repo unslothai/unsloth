@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from "react";
 import { isTauri } from "@/lib/api-base";
 import { engineUpdateInFlight } from "@/lib/desktop-update-activity";
+import { BACKEND_NOT_STARTED, advanceBackend } from "@/lib/desktop-update-progress";
 import {
   copySupportDiagnostics,
   type CopySupportDiagnosticsResult,
@@ -31,9 +32,7 @@ export type UpdateStatus =
 export interface UpdateInfo {
   version: string;
   currentVersion: string;
-  // Backend release this build pins, which preflight checks against.
   pypiVersion?: string;
-  // latest.json's static download blurb; kept as metadata, not shown.
   body?: string;
   date?: string;
 }
@@ -80,7 +79,6 @@ const DEFAULT_UPDATE_POLICY: DesktopUpdatePolicy = {
 const STARTUP_UPDATE_CHECK_DELAY_MS = 5000;
 const PERIODIC_UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 const BUNDLE_DOWNLOAD_POLL_MS = 500;
-// A stalled native download would otherwise hold the update forever.
 const BUNDLE_DOWNLOAD_WAIT_MS = 10 * 60 * 1000;
 
 // Desktop quit never fires beforeunload, and only the renderer sees the shell installer.
@@ -121,11 +119,12 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
   const [progress, setProgress] = useState(0);
   const progressRef = useRef(0);
   const [logs, setLogs] = useState<string[]>([]);
+  const [backendProgress, setBackendProgress] = useState(BACKEND_NOT_STARTED);
   const logsRef = useRef<string[]>([]);
   const [phase, setPhase] = useState<UpdatePhase | null>(null);
   const phaseRef = useRef<UpdatePhase | null>(null);
   const [dismissed, setDismissed] = useState(false);
-  // An engine update was already installing when this app update started.
+  const [reopened, setReopened] = useState(false);
   const [withEngines, setWithEngines] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastFailure, setLastFailure] = useState<RetainedUpdateFailure | null>(null);
@@ -135,8 +134,7 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
   const lastCheckAtRef = useRef<number | null>(null);
   const checkingRef = useRef(false);
   const updatingRef = useRef(false);
-  // Windows kill-on-close: false after a failed re-arm; every backend start must check it. A reload
-  // resets this ref, so the first gate asks natively.
+  // False after a failed Windows kill-on-close re-arm; check before every backend start.
   const cleanupRearmedRef = useRef(true);
   const cleanupCheckedRef = useRef(false);
 
@@ -169,17 +167,20 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
       setLastFailure(null);
       setError(null);
       setDismissed(false);
+      setReopened(false);
     }
-    // An hourly re-offer of the same version must not reopen a dismissed banner.
+    // An hourly re-offer of a dismissed version must not reopen the banner.
     updateStatus("available");
   }
 
   function replaceLogs(nextLogs: string[]) {
     logsRef.current = nextLogs;
     setLogs(nextLogs);
+    setBackendProgress(BACKEND_NOT_STARTED);
   }
 
   function appendLog(line: string) {
+    setBackendProgress((prev) => advanceBackend(prev, line));
     setLogs((prev) => {
       const next = [...prev.slice(-499), line];
       logsRef.current = next;
@@ -211,7 +212,6 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
     return failure;
   }
 
-  /** `resolved` is false when the policy is a fail-safe guess. */
   async function resolveUpdatePolicy(): Promise<{
     policy: DesktopUpdatePolicy;
     resolved: boolean;
@@ -262,7 +262,6 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
 
   async function checkForUpdate() {
     if (checkingRef.current || updatingRef.current) return;
-    // A manual check covers startup, so the delayed timer must not repeat it.
     checkedRef.current = true;
     lastCheckAtRef.current = Date.now();
     checkingRef.current = true;
@@ -273,17 +272,15 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
       const { policy, resolved } = await resolveUpdatePolicy();
 
       if (policy.mode === "manual_linux_package") {
-        // Self-gates on the real target_os, so it is authoritative even if policy is a guess.
+        // checkManualUpdate checks the real OS, so a guessed policy is safe.
         if (await checkManualUpdate(policy)) return;
         if (resolved) {
-          // Rust resolved manual mode: rpm, tarball, or a .deb whose updater failed; latest.json's
-          // linux-x86_64 entry is an AppImage they cannot apply.
+          // latest.json's Linux AppImage cannot update manual-mode installs.
           updateRef.current = null;
           replaceInfo(null);
           updateStatus("idle");
           return;
         }
-        // Guessed policy, no manual offer: macOS, Windows, AppImage and .deb have an in-app path.
       }
 
       const update = await checkDesktopUpdate();
@@ -312,7 +309,6 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
   }
 
   function checkForUpdateWhenSafe() {
-    // Recovery owns version-specific state until the user settles it.
     if (statusRef.current === "error") return;
     void checkForUpdate();
   }
@@ -363,13 +359,12 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
     const waitUntil = Date.now() + BUNDLE_DOWNLOAD_WAIT_MS;
     try {
       for (;;) {
-        // A bundle retained by an earlier attempt is reused.
         const bundle = await desktopUpdateBundleStatus();
         if (bundle.downloaded && sameUpdateVersion(bundle.version, version)) {
           setUpdateProgress(100);
           return;
         }
-        // A reload leaves the native download running with no listener, and a second one is refused.
+        // A reload leaves the native download running, and a second one is refused.
         if (!bundle.downloading) break;
         if (Date.now() >= waitUntil) break;
         if (!unlisten) {
@@ -391,7 +386,7 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
 
     const cleanups: (() => void)[] = [];
     try {
-      // A retry re-enters here, and start_backend_update spawns a mutating child of its own.
+      // start_backend_update spawns a mutating child, so retries need this gate.
       if (!(await crashCleanupReady())) return;
       const { policy } = await resolveUpdatePolicy();
       if (policy.mode === "manual_linux_package") {
@@ -414,7 +409,7 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
 
       const { invoke } = await import("@tauri-apps/api/core");
       if (!(await invoke<boolean>("confirm_backend_update"))) return;
-      // A retry keeps the first attempt's answer: its engine install died with the backend.
+      // A retry keeps the first answer: its engine install died with the backend.
       if (!retry) setWithEngines(engineUpdateInFlight());
       setUpdatePhase("backend");
       updateStatus("updating-backend");
@@ -443,7 +438,10 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
             resolve(e.payload),
           ).then((u) => cleanups.push(u));
 
-          invoke("start_backend_update").catch((e) => resolve(String(e)));
+          invoke("start_backend_update").then(
+            () => resolve("complete"),
+            (e) => resolve(String(e)),
+          );
         },
       );
 
@@ -458,27 +456,25 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
       setUpdatePhase("shell_install");
       updateStatus("installing");
 
-      // `update::is_update_running` is already false; quitting mid-install leaves a half-updated app.
+      // Quitting mid-install leaves a half-updated app, and is_update_running is false.
       publishShellUpdateActive(true);
       try {
         await installDesktopUpdate();
       } catch (installError) {
-        // Failed or cancelled: bring the stood-down cleanup back.
         await resumeCleanup();
         throw installError;
       } finally {
         publishShellUpdateActive(false);
       }
 
-      // No kill-on-close re-arm: relaunch() starts the replacement as a child inheriting this job.
-      // Kept in the recovery scope so a throw restores cleanup.
+      // No kill-on-close re-arm: relaunch() starts a child that inherits this job.
       try {
-        // relaunch() re-execs with the original argv, so flag the inherited --hidden as not a login start.
+        // relaunch() keeps argv, so stop an inherited --hidden counting as a login start.
         await invoke("mark_in_app_relaunch");
         const { relaunch } = await import("@tauri-apps/plugin-process");
         await relaunch();
       } catch (relaunchError) {
-        // No replacement process, so the marker would unhide a later login start.
+        // Clear the marker, or it would unhide a later login start.
         await invoke("clear_in_app_relaunch").catch(() => {});
         await resumeCleanup();
         throw relaunchError;
@@ -530,7 +526,6 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
     await runInstall(true);
   }
 
-  /** Every path that starts a child has to clear this first. */
   async function crashCleanupReady(): Promise<boolean> {
     if (!cleanupCheckedRef.current) {
       cleanupCheckedRef.current = true;
@@ -538,7 +533,6 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
         const { invoke } = await import("@tauri-apps/api/core");
         cleanupRearmedRef.current = await invoke<boolean>("desktop_update_cleanup_armed");
       } catch {
-        // Fail closed on desktop and let the gate re-arm.
         cleanupRearmedRef.current = !isTauri;
       }
     }
@@ -576,6 +570,12 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
 
   function dismiss() {
     setDismissed(true);
+    setReopened(false);
+  }
+
+  function reopen() {
+    setDismissed(false);
+    setReopened(true);
   }
 
   function copyDiagnostics(): Promise<CopySupportDiagnosticsResult> {
@@ -603,7 +603,9 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
     checkError,
     progress,
     logs,
+    backendProgress,
     dismissed,
+    reopened,
     withEngines,
     error,
     phase,
@@ -618,6 +620,7 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
     retryUpdate,
     skipAndRestart,
     dismiss,
+    reopen,
     copyDiagnostics,
   };
 }

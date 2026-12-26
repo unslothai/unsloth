@@ -279,6 +279,7 @@ def test_argv_splits_layers_on_gpus(argv, split):
         (["llama-server", "--device", "CUDA7"], []),
         (["llama-server", "--tensor-split", "1,0,1"], [1, 3]),
         (["llama-server", "-ts", "1,1"], [1, 3, 5]),
+        (["llama-server", "--tensor_split", "1,0,0"], [3]),
     ],
 )
 def test_participating_gpu_ids(argv, expected):

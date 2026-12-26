@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GPTQ bases (packed qweight, no dense .weight) train and decode through their own forward (#1573)."""
-
 from __future__ import annotations
 
 import types
@@ -18,8 +16,6 @@ from unsloth.models.loader_utils import gptq_trainable_quantization_config
 
 
 class _PackedLinear(torch.nn.Module):
-    """GPTQ-shaped linear: int32 qweight buffer, no dense weight, optional metadata-only `weight`."""
-
     def __init__(
         self,
         in_features = 16,
@@ -116,7 +112,7 @@ def test_awq_checkpoint_gets_trainable_backend(monkeypatch):
     merged = AutoHfQuantizer.merge_quantization_configs(dict(_AWQ4), cfg)
     assert (merged.bits, merged.group_size, merged.zero_point) == (4, 64, True)
     assert merged.format == "gemm" and merged.backend == "auto_trainable"
-    # Configs saved by transformers 4.x (Qwen/Qwen3-8B-AWQ) carry the legacy default backend.
+    # Configs saved by transformers 4.x carry the legacy default backend.
     for legacy in ("autoawq", "llm-awq"):
         legacy_cfg = gptq_trainable_quantization_config(_config({**_AWQ4, "backend": legacy}), None)
         assert legacy_cfg is not None and legacy_cfg.backend == "auto_trainable"

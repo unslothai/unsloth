@@ -541,8 +541,6 @@ function record(
 }
 
 test("the selection fallback hands the caret back to the field", async () => {
-  // On WebKit and Blink the caret goes with the selection, so the field stays active
-  // but swallows every keystroke.
   const fallback = FIND_DOM.slice(
     FIND_DOM.indexOf("export function selectRangeFallback"),
   );
@@ -1460,8 +1458,7 @@ test("dark mode sits above the cards it floats over", async () => {
 });
 
 test("the bar stays out of a backgrounded scope, and off the document origin", async () => {
-  // Read from the backdrop: Radix never sets aria-hidden on the searched region, which holds
-  // live regions (see find-backgrounded.ts).
+  // Radix never sets aria-hidden on the searched region.
   assert.match(FIND_BAR, /if \(isFindScopeBackgrounded\(\)\) return;/);
   const backgrounded = await readSrcAsync(
     "features/find-in-page/lib/find-backgrounded.ts",
@@ -1470,7 +1467,7 @@ test("the bar stays out of a backgrounded scope, and off the document origin", a
     assert.ok(backgrounded.includes(`"${slot}"`), `${slot} is not read as a modal`);
   }
   assert.match(backgrounded, /:not\(\[data-state="closed"\]\)/);
-  assert.ok(backgrounded.includes(`'[aria-modal="true"]'`));
+  assert.ok(backgrounded.includes(`'[aria-modal="true"]:not([data-find-host])'`));
   assert.ok(backgrounded.includes('"[data-blocking-screen]"'));
   assert.match(
     await readSrcAsync("features/tour/components/guided-tour.tsx"),
@@ -2300,7 +2297,7 @@ test("a match with no geometry is aimed at through its nearest laid-out ancestor
     FIND_DOM,
     /export function rangeTop\(range: Range\): number \| null/,
   );
-  assert.match(USE_FIND_IN_PAGE, /const top = rangeTop\(range\);/);
+  assert.match(FIND_DOM, /const top = rangeTop\(range\);/);
   assert.equal(
     /range\.getBoundingClientRect\(\)/.test(USE_FIND_IN_PAGE),
     false,
@@ -2308,8 +2305,8 @@ test("a match with no geometry is aimed at through its nearest laid-out ancestor
 });
 
 test("a fresh query starts from the scroll container's top, not the window's", async () => {
-  assert.match(USE_FIND_IN_PAGE, /top >= scrollViewportTop\(range\)/);
-  assert.equal(/top >= 0/.test(USE_FIND_IN_PAGE), false);
+  assert.match(FIND_DOM, /top >= scrollViewportTop\(range\)/);
+  assert.equal(/top >= 0/.test(FIND_DOM), false);
 });
 
 test("a pending query clears the previous highlight before the next paint", async () => {
@@ -2467,8 +2464,7 @@ test("the rows progressive completion adds are re-anchored, not renumbered", asy
 });
 
 test("Escape closes the bar from the walk buttons, not just the field", async () => {
-  // Window capture phase: a bar-local handler misses presses that started elsewhere, and an
-  // unprevented Escape would reach `declineToolRequest`.
+  // Window capture: an unprevented Escape would reach `declineToolRequest`.
   const effect = FIND_BAR.slice(FIND_BAR.indexOf("const onEscape ="));
   const body = effect.slice(0, effect.indexOf("window.addEventListener"));
   assert.match(body, /event\.key !== "Escape"/);
@@ -2901,7 +2897,7 @@ test("the cap flag is what the bar renders, not the count", async () => {
   );
   assert.match(USE_FIND_IN_PAGE, /let anchoredAt: number \| null = null;/);
   assert.match(USE_FIND_IN_PAGE, /anchoredAt = viewportOffset\(index\);/);
-  assert.match(FIND_BAR, /\$\{capped \? "\+" : ""\}/);
+  assert.match(FIND_BAR, /\$\{capped \|\| \(target && truncated\) \? "\+" : ""\}/);
   assert.equal(FIND_BAR.includes("count >= MAX_MATCHES"), false);
 });
 
@@ -3006,11 +3002,13 @@ test("nothing of the engine is mounted while the bar is closed", async () => {
   assert.equal((FIND_BAR.match(/useFindInPage\(/g) ?? []).length, 1);
 });
 
-test("the find bar hides under the Browser overlay from its first frame", () => {
+test("the chat's find hides under the Browser overlay from its first frame", () => {
   const page = readSrc("features/chat/chat-page.tsx");
   const start = page.indexOf("function BrowserOverlay(");
   const overlay = page.slice(start, page.indexOf("\n}\n", start));
-  assert.match(overlay, /useDocumentFlag\("data-browser-overlay-open", true\);/, "the inline modal tells CSS it is up, which nothing else notices until its lazy panel loads");
-  assert.match(INDEX, /html\[data-browser-overlay-open\] \[data-find-bar-layer\] \{\s*display: none;\s*\}/);
+  assert.match(overlay, /useBrowserModal\(dialogRef, true\);/);
+  assert.match(page, /useDocumentFlag\("data-browser-overlay-open", open\);/, "the inline modal tells CSS it is up, which nothing else notices until its lazy panel loads");
+  assert.match(INDEX, /html\[data-browser-overlay-open\] \[data-find-bar-layer\]:not\(\[data-find-target\]\) \{\s*display: none;\s*\}/);
+  assert.match(overlay, /data-find-host=""/, "a file open in the overlay can be searched");
   assert.equal(/html\[data-browser-overlay-open\][^{]*\.interface-zoom-position/.test(INDEX), false, "the zoom popup stays, as upstream keeps it under any dialog");
 });

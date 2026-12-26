@@ -201,6 +201,7 @@ def test_with_geniex_the_host_stands_in_for_lemond(qualcomm_installer, monkeypat
     _geniex_at(monkeypatch, tmp_path / "geniex.exe")
     assert installer.installed_lemond(qualcomm_installer) == installer.GENIEX_HOST
     assert installer.install(qualcomm_installer) == installer.GENIEX_HOST
+    assert installer.installed_version(installer.GENIEX_HOST) == "geniex-bridge"
     assert installer.GENIEX_HOST.is_file()
 
 

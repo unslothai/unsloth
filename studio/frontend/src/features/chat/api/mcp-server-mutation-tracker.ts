@@ -3,6 +3,7 @@
 
 const pendingMcpServerMutations = new Set<Promise<void>>();
 const mutationSettlementListeners = new Set<(epoch: number) => void>();
+const dataClearedListeners = new Set<(toolPrefix: string) => void>();
 let mcpServerMutationEpoch = 0;
 
 export function getMcpServerMutationEpoch(): number {
@@ -16,25 +17,69 @@ export function subscribeToMcpServerMutationSettlements(
   return () => mutationSettlementListeners.delete(listener);
 }
 
-export function trackMcpServerMutation<T>(mutation: Promise<T>): Promise<T> {
-  // The settlement promise always fulfills, so background waiters never add unhandled rejections.
+function notifyMutation(): void {
   mcpServerMutationEpoch += 1;
+  const settledEpoch = mcpServerMutationEpoch;
+  for (const listener of [...mutationSettlementListeners]) {
+    try {
+      listener(settledEpoch);
+    } catch {
+    }
+  }
+}
+
+function notifyDataCleared(toolPrefix: string): void {
+  for (const listener of dataClearedListeners) listener(toolPrefix);
+}
+
+export function onMcpDataCleared(listener: (toolPrefix: string) => void): void {
+  dataClearedListeners.add(listener);
+}
+
+export function announceMcpDataCleared(toolPrefix: string): void {
+  notifyDataCleared(toolPrefix);
+  try {
+    channel?.postMessage({ cleared: toolPrefix });
+  } catch {
+  }
+}
+
+function openMutationChannel(): BroadcastChannel | null {
+  if (typeof window === "undefined" || !window.BroadcastChannel) return null;
+  try {
+    const channel = new window.BroadcastChannel("unsloth-mcp-servers");
+    channel.onmessage = ({ data }) => {
+      if (data === "changed") notifyMutation();
+      else if (typeof data?.cleared === "string") notifyDataCleared(data.cleared);
+    };
+    return channel;
+  } catch {
+    return null;
+  }
+}
+
+const channel = openMutationChannel();
+
+export function broadcastMcpServerChange(): void {
+  try {
+    channel?.postMessage("changed");
+  } catch {
+  }
+}
+
+export function trackMcpServerMutation<T>(mutation: Promise<T>): Promise<T> {
+  // The settlement promise always fulfills, so waiters add no unhandled rejections.
+  mcpServerMutationEpoch += 1;
+  let succeeded = false;
   const settlement = mutation.then(
-    () => undefined,
+    () => { succeeded = true; },
     () => undefined,
   );
   pendingMcpServerMutations.add(settlement);
   void settlement.then(() => {
     pendingMcpServerMutations.delete(settlement);
-    mcpServerMutationEpoch += 1;
-    const settledEpoch = mcpServerMutationEpoch;
-    for (const listener of [...mutationSettlementListeners]) {
-      try {
-        listener(settledEpoch);
-      } catch {
-        // Observers must not change caller promise semantics or block siblings.
-      }
-    }
+    notifyMutation();
+    if (succeeded) broadcastMcpServerChange();
   });
   return mutation;
 }
@@ -55,7 +100,6 @@ export async function readMcpServerMutationSnapshot<T>(
 }
 
 export async function waitForPendingMcpServerMutations(): Promise<void> {
-  // Re-snapshot until empty so a mutation starting mid-settlement is not missed.
   while (pendingMcpServerMutations.size > 0) {
     await Promise.all([...pendingMcpServerMutations]);
   }

@@ -1,16 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""DeepSeek-V4.1 indexer sorted top-k: one opaque op under torch.compile (no Inductor sort), eager values kept."""
 
 import pytest
 
@@ -27,7 +16,7 @@ def _scores(rows, width, seed):
 
 
 def _reference(score, k):
-    # Lowest index among equal scores (the -inf ties past each row's visible keys included).
+    # Stable sort: ties, including -inf past visible keys, take the lowest index.
     return score.sort(dim = -1, descending = True, stable = True).indices[..., :k].sort(dim = -1).values
 
 

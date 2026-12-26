@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Each runtime string below is copied from audio.cpp v0.9.2 (`git grep` at that tag finds it), so
-a reworded upstream message shows up here rather than as a silently generic error."""
+"""Runtime strings copied from audio.cpp v0.9.2; git grep at that tag finds each one."""
 
 from __future__ import annotations
 
@@ -46,6 +45,12 @@ def _model(sizes = (8, 4, 3, 2, 1), current = 0) -> AudioCppModel:
         ("Could not load eSpeak-ng; install the shared library", None, "espeak_missing"),
         ("eSpeak-ng failed to initialize; check its data directory", None, "espeak_missing"),
         ("eSpeak data package missing phontab", None, "espeak_missing"),
+        (
+            "cuFFT is not supported in this audio.cpp build, so this model's codec cannot run on"
+            " CUDA. Run it on the CPU instead.",
+            "cuda",
+            "cufft_unsupported",
+        ),
         ("unsupported model family hint: fish_drama3", None, "family_unknown_to_runtime"),
         ("no registered model loader can load: /m/x.gguf", None, "family_unknown_to_runtime"),
         ("CUDA backend requested but registry 'CUDA' has no device 0", "cuda", "gpu_unavailable"),
@@ -137,14 +142,12 @@ def test_estimate_uses_the_measured_family_profile(monkeypatch):
     assert generic == af.estimate_resident_gb(3 * gb, "neutts") == 9.0
     assert af.estimate_resident_gb(3 * gb, None) == generic
     assert af.estimate_resident_gb(3 * gb, "new") == generic
-    # Measured below the generic formula.
     assert af.estimate_resident_gb(3 * gb, "chatterbox") == 6.13
     assert af.estimate_resident_gb(int(4.4 * gb), "voxtral_tts") == 6.4
-    # Measured above it (#16514, whole device): Kokoro q8 2.74 GiB, VoxCPM2 q8 9.66 and bf16 13.31.
+    # Measured above the generic formula (#16514, whole device).
     assert af.estimate_resident_gb(int(0.1765 * gb), "kokoro_tts") == 3.65 >= 2.74 + 0.9
     assert af.estimate_resident_gb(int(2.7521 * gb), "voxcpm2") == 10.75 >= 9.66 + 0.9
     assert af.estimate_resident_gb(int(4.4445 * gb), "voxcpm2") == 14.48 >= 13.31 + 0.9
-    # ACE-Step1.5 turbo Q8_0 / BF16 (Hub bytes): a 240 s cover peaks at 11.19 / 14.74 GiB on CUDA.
     assert af.estimate_resident_gb(6185468096, "ace_step") == 12.11 > 11.19 + 0.9
     assert af.estimate_resident_gb(10090406336, "ace_step") == 15.67 > 14.74 + 0.9
 
@@ -176,8 +179,8 @@ MEASURED_PEAKS = [
     ("moss_tts_v15", int(19.134 * GIB), 18.0, 20.58),
     ("omnivoice", int(1.258 * GIB), 4.44, 6.82),
     ("omnivoice", int(1.527 * GIB), 3.96, 4.92),
-    ("qwen3_tts", int(1.854 * GIB), 5.88, 9.18),
-    ("qwen3_tts", int(2.343 * GIB), 6.36, 9.66),
+    ("qwen3_tts", int(1.854 * GIB), 6.07, 9.18),
+    ("qwen3_tts", int(2.343 * GIB), 6.55, 9.66),
     ("qwen3_tts", int(2.510 * GIB), 6.73, 9.5),
     ("qwen3_tts", int(2.624 * GIB), 7.47, 10.84),
     ("qwen3_tts", int(3.892 * GIB), 8.85, 12.2),
@@ -187,7 +190,6 @@ MEASURED_PEAKS = [
     ("stable_audio", 2358473088, 2.8, 2.54),
     ("stable_audio", 3582601408, 5.27, 5.34),
     ("stable_audio", 5834365856, 7.3, 9.48),
-    # VibeVoice 1.5B Q8_0 / BF16, 7B Q8_0 on a 600-word script; Vulkan measured on AMD.
     ("vibevoice", 3224706114, 7.58, 7.8),
     ("vibevoice", 5420026434, 9.64, 9.76),
     ("vibevoice", 10581659618, 20.1, 20.39),
@@ -220,7 +222,7 @@ def test_each_runtime_profile_covers_its_measured_peak(
         # #16627's 10 GB card (about 9.4 GiB free) fits these two on CUDA.
         ("yue2", 4531978293, 9.23, 9.51),
         ("stable_audio", 5834365856, 9.32, 10.43),
-        ("qwen3_tts", int(1.854 * GIB), 7.22, 10.91),
+        ("qwen3_tts", int(1.854 * GIB), 6.98, 10.91),
         ("chatterbox", int(1.945 * GIB), 6.08, 5.74),
     ],
 )
@@ -248,6 +250,39 @@ def test_the_fallback_follows_the_runtime_backend(monkeypatch, backend, at_3, at
     assert af.estimate_resident_gb(int(9.5 * gb), "neutts") == at_9_5
     assert af.estimate_resident_gb(10581659618, "vibevoice") == 21.33
     assert af.estimate_resident_gb(12 * gb, "vibevoice") == 31.5
+
+
+@pytest.mark.parametrize(
+    "size_gib, expected",
+    [
+        (1.854, 6.98),
+        (2.343, 7.46),
+        (2.51, 8.2),
+        (2.624, 8.38),
+        (4.232, 10.79),
+        (5.0, 14.0),
+    ],
+)
+def test_qwen3_tts_sizes_each_package_from_its_own_line(monkeypatch, size_gib, expected):
+    monkeypatch.setattr(af, "_runtime_backend", lambda: "cuda")
+    monkeypatch.setattr(af, "_may_have_pre_ampere_nvidia_card", lambda: False)
+    assert af.estimate_resident_gb(int(size_gib * GIB), "qwen3_tts") == expected
+
+
+@pytest.mark.parametrize(
+    "size_gib, cuda_peak, cuda, vulkan",
+    [
+        (5.884, 9.4, 10.31, 15.39),
+        (9.527, 11.95, 12.86, 22.12),
+    ],
+)
+def test_fish_audio_is_sized_from_its_cuda_peaks(monkeypatch, size_gib, cuda_peak, cuda, vulkan):
+    monkeypatch.setattr(af, "_may_have_pre_ampere_nvidia_card", lambda: False)
+    size = int(size_gib * GIB)
+    for backend, expected in (("cuda", cuda), ("vulkan", vulkan), (None, vulkan)):
+        monkeypatch.setattr(af, "_runtime_backend", lambda b = backend: b)
+        assert af.estimate_resident_gb(size, "fish_audio") == expected, backend
+    assert cuda >= cuda_peak + 0.9
 
 
 def test_the_runtime_backend_is_the_installed_servers(monkeypatch):
@@ -352,7 +387,7 @@ def test_smaller_variants_estimate_with_the_family(monkeypatch):
 
 def test_a_sibling_package_a_few_bytes_smaller_is_not_offered(monkeypatch):
     monkeypatch.setattr(af, "offload_options", lambda model: [])
-    # ACE-Step1.5-GGUF on the Hub: base/Q8_0 is 1,152 bytes under turbo/Q8_0 and needs as much.
+    # ACE-Step base/Q8_0 is 1,152 bytes under turbo/Q8_0 and needs as much.
     sizes = {
         "turbo/BF16": 10090406336,
         "turbo/Q8_0": 6185468096,
@@ -455,3 +490,17 @@ def test_oom_lists_smaller_variants_and_offload_options(monkeypatch):
         is af.AudioCppFailure.from_payload(None)
         is None
     )
+
+
+def test_cufft_unsupported_is_a_clear_refusal():
+    failure = af.classify_audio_cpp_failure(
+        "error: cuFFT is not supported in this audio.cpp build, so this model's codec cannot run"
+        " on CUDA. Run it on the CPU instead.",
+        backend = "cuda",
+        model = _model(),
+        runtime_status = 500,
+    )
+    assert failure.code == "cufft_unsupported" and failure.status == 400
+    assert "Model M" in failure.message and "Details:" not in failure.message
+    assert "Set the audio device to CPU" in failure.message
+    assert af.AudioCppFailure.from_payload(failure.payload()) == failure

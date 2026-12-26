@@ -21,7 +21,7 @@ import {
 } from "../stores/appearance-custom-store.ts";
 
 export const THEME_FILE_KIND = "unsloth-studio.appearance";
-/** Bump only for a change older builds would misread; newer files are read best-effort. */
+/** Bump only for changes older builds would misread. */
 export const THEME_SCHEMA_VERSION = 1;
 export const THEME_FILE_EXTENSION = ".unsloth-theme.json";
 export const MAX_THEME_FILE_CHARS = 8_000_000;
@@ -32,7 +32,6 @@ const MAX_WARNINGS = 50;
 const BACKGROUND_DATA_URL =
   /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
 
-/** Where each customization field goes; `satisfies` fails the typecheck for a new field without one. */
 const FIELD_GROUP = {
   colors: "colors",
   contrast: "colors",
@@ -92,7 +91,6 @@ export type ThemeBackground = {
 export type AppearanceTheme = {
   name: string;
   palette: ColorThemeId;
-  /** Defaults plus the file's look (and layout, when `hasLayout`) fields. */
   customization: AppearanceCustomization;
   hasLayout: boolean;
   glass: GlassSettings;
@@ -108,7 +106,7 @@ export type ThemeParseResult =
   | { ok: true; theme: AppearanceTheme; warnings: ThemeWarning[] }
   | { ok: false; error: "tooLarge" | "invalid" };
 
-/** The live look a theme replaces. `style` is the glass look the on/off switch remembers. */
+/** `style` is the glass look the on/off switch remembers. */
 export type AppearanceSnapshot = {
   palette: ColorThemeId;
   customization: AppearanceCustomization;
@@ -116,7 +114,6 @@ export type AppearanceSnapshot = {
   background: { adjustments: BackgroundAdjustments; blob: Blob } | null;
 };
 
-/** Font families match case-insensitively, as in CSS and the font uploader. */
 export const fontKey = (name: string | null | undefined) =>
   name?.toLowerCase() ?? "";
 
@@ -128,7 +125,7 @@ const own = (source: unknown, key: string) =>
   isDict(source) && Object.hasOwn(source, key) ? source[key] : undefined;
 const same = (a: unknown, b: unknown) =>
   JSON.stringify(a) === JSON.stringify(b);
-/** Whether the sanitizer kept every value the file gave (objects may be partial; hex case is ignored). */
+/** Whether sanitizing kept every given value; objects may be partial and hex case is ignored. */
 const kept = (sanitized: unknown, given: unknown): boolean =>
   isDict(given) && isDict(sanitized)
     ? Object.keys(given).every((key) => kept(own(sanitized, key), given[key]))
@@ -139,7 +136,7 @@ const pick = (c: AppearanceCustomization, fields: readonly Field[]) =>
     fields.map((field) => [field, c[field]]),
   ) as Partial<AppearanceCustomization>;
 
-/** Control, bidi-override and zero-width characters that could make a name read as another. */
+/** Control, bidi and zero-width characters can disguise a name. */
 const HIDDEN_CHARS =
   /[\p{Cc}\u061C\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u2069\uFEFF]+/gu;
 export const cleanThemeName = (value: string) =>
@@ -153,7 +150,7 @@ export const cleanThemeName = (value: string) =>
     .join("")
     .trim();
 
-/** Personal fields, the theme mode and the interface scale never leave the device. */
+/** Personal fields, theme mode and UI scale never leave the device. */
 export function captureTheme(
   snapshot: AppearanceSnapshot,
   opts: {
@@ -166,7 +163,6 @@ export function captureTheme(
   const c = snapshot.customization;
   const look = pick(c, LOOK_FIELDS);
   if (!opts.includeAssets) {
-    // A name that points at a font left out of the file would mean nothing elsewhere.
     const omitted = new Set(c.importedFonts.map((font) => fontKey(font.name)));
     for (const field of FONT_FIELDS)
       if (omitted.has(fontKey(look[field]))) look[field] = null;
@@ -192,7 +188,28 @@ export function captureTheme(
   return file;
 }
 
-/** Never throws on hostile input: anything wrong falls back to a default with a warning. */
+export const THEME_CODE_PREFIX = "unsloth-theme-v1:";
+
+export function encodeThemeCode(
+  snapshot: AppearanceSnapshot,
+  name: string,
+  includeLayout = false,
+): string {
+  return `${THEME_CODE_PREFIX}${JSON.stringify(
+    captureTheme(snapshot, { name, includeLayout, includeAssets: false }),
+  )}`;
+}
+
+export function parseThemeCode(text: string): ThemeParseResult {
+  const trimmed = text.trim();
+  const body = trimmed.startsWith(THEME_CODE_PREFIX)
+    ? trimmed.slice(THEME_CODE_PREFIX.length).trim()
+    : trimmed;
+  if (!body.startsWith("{")) return { ok: false, error: "invalid" };
+  return parseThemeFile(body);
+}
+
+/** Must never throw on hostile input. */
 export function parseThemeFile(text: string): ThemeParseResult {
   if (text.length > MAX_THEME_FILE_CHARS)
     return { ok: false, error: "tooLarge" };
@@ -210,7 +227,6 @@ export function parseThemeFile(text: string): ThemeParseResult {
   ) {
     return { ok: false, error: "invalid" };
   }
-  // Only fonts or a background justify a big file.
   const fontsValue = own(root, "fonts");
   const carriesAssets =
     (Array.isArray(fontsValue) && fontsValue.length > 0) ||
@@ -293,7 +309,7 @@ export function parseThemeFile(text: string): ThemeParseResult {
     given.push([field, `look.${field}`]);
   }
   const layout = object(own(root, "layout"), "layout", LAYOUT_FIELDS);
-  // Every layout field is copied, absent ones too, so sidebarNavAuto follows sidebarNav.
+  // Copy absent layout fields too, so sidebarNavAuto follows sidebarNav.
   for (const field of layout ? LAYOUT_FIELDS : []) {
     raw[field] = own(layout, field);
     given.push([field, `layout.${field}`]);
@@ -307,7 +323,7 @@ export function parseThemeFile(text: string): ThemeParseResult {
     if (raw[field] != null && !kept(customization[field], raw[field]))
       warn({ kind: "invalid", path });
   }
-  // Two names differing only in case are one CSS family; the first wins.
+  // Names differing only in case are one CSS family; the first wins.
   const seen = new Set<string>();
   const themeFonts = customization.importedFonts.filter(
     (font) => !seen.has(fontKey(font.name)) && seen.add(fontKey(font.name)),
@@ -399,7 +415,6 @@ export function parseThemeFile(text: string): ThemeParseResult {
   };
 }
 
-/** Families `c` selects without importing them: installed on this device. */
 function localFamilies(c: AppearanceCustomization): Set<string> {
   const imported = new Set(c.importedFonts.map((font) => fontKey(font.name)));
   return new Set(
@@ -412,11 +427,10 @@ function localFamilies(c: AppearanceCustomization): Set<string> {
 export type ThemeApplyPlan = Omit<AppearanceSnapshot, "background"> & {
   background: "keep" | ThemeBackground;
   changes: ThemeChange[];
-  /** Current fonts that no longer fit under the imported-font cap. */
   droppedFonts: string[];
 };
 
-/** Pure. Look fields the file leaves out reset to defaults; personal fields stay as they are. */
+/** Omitted look fields reset to defaults; personal fields stay. */
 export function planThemeApply(
   current: AppearanceSnapshot,
   theme: AppearanceTheme,
@@ -448,7 +462,7 @@ export function planThemeApply(
     ],
   });
 
-  // A selection takes its imported font's own spelling; one whose imported font is gone resets.
+  // A selection takes its imported font's spelling; if that font is gone, it resets.
   const kept = new Map(
     customization.importedFonts.map((font) => [fontKey(font.name), font.name]),
   );
@@ -504,7 +518,6 @@ export function planThemeApply(
   };
 }
 
-/** Undo: the look from before the import, keeping personal settings as they are now. */
 export function undoTarget(
   before: AppearanceSnapshot,
   now: AppearanceSnapshot,

@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Probe that a regional block compile matches eager on ROCm; failure stays eager; ROCm
-compiles with memory_planning off and no cudagraphs; UNSLOTH_DIFFUSION_ROCM_COMPILE=0 off, 1
-skips probe. A pass or an accuracy failure persists per card / arch / driver / torch / Triton / source
-(diffusion_probe_cache), so a returning process skips the compile; errors and OOMs re-probe."""
+"""UNSLOTH_DIFFUSION_ROCM_COMPILE=0 turns block compile off, 1 skips the probe."""
 
 from __future__ import annotations
 
@@ -19,7 +16,6 @@ from typing import Any, Callable, Iterator, Optional
 
 
 def _module_logger() -> Any:
-    # Studio's structured logger; stdlib logging alone is not routed at info level.
     try:
         from loggers import get_logger
         return get_logger(__name__)
@@ -32,16 +28,14 @@ logger = _module_logger()
 ENV = "UNSLOTH_DIFFUSION_ROCM_COMPILE"
 
 _lock = threading.Lock()
-# Process-wide answers. Never an OOM: that says the card was busy, not that the compiler is broken.
+_lock_idle = threading.Lock()
+# Never holds an OOM: that says the card was busy, not that the compiler is broken.
 _result: dict[Any, tuple[bool, str]] = {}
 _SOURCES = ("diffusion_rocm_compile.py",)
-_STORE: list = []  # [Namespace or None], built on first use
-# Answers a rerun gives again on the same card and toolchain; an exception (OOM, a dead compile worker) may not.
+_STORE: list = []
+# Failures a rerun repeats on the same card and toolchain; an exception may not repeat.
 _DURABLE = ("compiled block disagrees with eager", "non-finite compiled output")
-# Inductor sizes its compile pool by the visible cores (min(32, affinity)), not a cgroup CPU quota: a 4-CPU pod on a
-# many-core host runs up to 32 compile workers on 4 CPUs (952 s for this probe, CPU-bound). Such a host compiles the
-# probe's few kernels in-process instead.
-# The running load's own OOM answers, so one load never re-probes a busy card; another load starts empty.
+# One load's own OOM answers, so it never re-probes a busy card.
 _load_oom: contextvars.ContextVar[Optional[dict[Any, tuple[bool, str]]]] = contextvars.ContextVar(
     "rocm_probe_load_oom", default = None
 )
@@ -49,7 +43,6 @@ _load_oom: contextvars.ContextVar[Optional[dict[Any, tuple[bool, str]]]] = conte
 
 @contextlib.contextmanager
 def load_scope() -> Iterator[None]:
-    """One load: an OOM probe inside it is answered from memo for the rest of the load and nowhere else."""
     token = _load_oom.set({})
     try:
         yield
@@ -84,13 +77,62 @@ def rocm_block_compile_works(device: Any = None) -> bool:
 
 
 def rocm_block_compile_known(device: Any = None) -> Optional[bool]:
-    """The probe's answer without running it (None = unprobed): preflight and status paths must not allocate."""
+    """Never runs the probe (None = unprobed): preflight and status paths must not allocate."""
     setting = rocm_compile_setting()
     if setting != "auto":
         return setting == "on"
     # Lock-free: _lock is held for the whole multi-second probe, and a status read must not wait on it.
     hit = _result.get(_index(device))
     return None if hit is None else hit[0]
+
+
+_IDLE_S = 1.0
+_IDLE_THREADS: dict[Any, threading.Thread] = {}
+
+
+def probe_when_idle(
+    device: Any,
+    *,
+    lock: Any,
+    busy: Callable[[], bool],
+    wanted: Callable[[], bool],
+    mark: Callable[[], Any],
+) -> bool:
+    """Run the check on a side thread once renders go idle, holding the render lock; True if a thread started."""
+    index = _index(device)
+    with _lock_idle:
+        running = _IDLE_THREADS.get(index)
+        if (
+            rocm_compile_setting() != "auto"
+            or index in _result
+            or (running is not None and running.is_alive())
+        ):
+            return False
+
+        def run() -> None:
+            while wanted() and index not in _result:
+                before = mark()
+                time.sleep(_IDLE_S)
+                if mark() != before or busy() or not lock.acquire(blocking = False):
+                    continue
+                try:
+                    from .diffusion_compiling import install as install_thread_compiling
+                    from .rocm_card_room import card_room
+
+                    install_thread_compiling()
+                    if wanted():
+                        with card_room(f"cuda:{index}", logger = logger):
+                            rocm_block_compile_probe(index)
+                except Exception as exc:  # noqa: BLE001 - the third image asks again
+                    logger.debug(f"diffusion.speed: idle ROCm compile probe skipped: {exc}")
+                finally:
+                    lock.release()
+                return
+
+        thread = threading.Thread(target = run, name = "unsloth-rocm-compile-probe", daemon = True)
+        _IDLE_THREADS[index] = thread
+        thread.start()
+    return True
 
 
 def _index(device: Any) -> Any:
@@ -117,19 +159,17 @@ def rocm_block_compile_probe(device: Any = None) -> tuple[bool, str]:
         return False, f"torch unavailable: {exc}"
     from .rocm_bf16 import is_rocm_torch
 
-    # Not torch.version.hip alone: AMD SDK / Radeon wheels leave it unset and carry the tag in __version__.
     if not is_rocm_torch(torch):
         return True, "not ROCm"
     index = _index(device)
     memo = _load_oom.get()
-    # Lock-free when this card already has an answer: only a load that must probe waits behind a running probe.
     if memo is not None and index in memo:
         return memo[index]
     hit = _result.get(index)
     if hit is not None:
         return hit
     with _lock:
-        # The load's own OOM first: a concurrent load's later success must not send this load into a compile.
+        # This load's own OOM answer wins: a concurrent load's later success must not send it into a compile.
         if memo is not None and index in memo:
             return memo[index]
         if index in _result:
@@ -163,14 +203,13 @@ def _namespace() -> Any:
     if not _STORE:
         try:
             from .diffusion_probe_cache import Namespace
-            _STORE.append(Namespace("rocm_block_compile", _SOURCES))
+            _STORE.append(Namespace("rocm_block_compile", _SOURCES, quant_sources = False))
         except Exception:  # noqa: BLE001
             _STORE.append(None)
     return _STORE[0]
 
 
 def _slot(torch: Any, index: Any) -> Optional[str]:
-    """The stored verdict's slot: the gfx target is part of it (the fingerprint has the card, not its arch)."""
     try:
         from .rocm_bf16 import _device_gfx_arch
         arch = _device_gfx_arch(torch, int(index))
@@ -190,7 +229,6 @@ def _stored(index: Any, slot: Optional[str]) -> Optional[tuple[bool, str]]:
     ok, why = value.get("ok"), value.get("why")
     if not isinstance(ok, bool) or not isinstance(why, str):
         return None
-    # Only what this module would store: anything else is re-probed.
     if not ok and not why.startswith(_DURABLE):
         return None
     return ok, why
@@ -206,7 +244,6 @@ def _persist(index: Any, slot: Optional[str], ok: bool, why: str) -> None:
 
 
 def _cpu_limit() -> Optional[int]:
-    # cgroup v2 cpu.max, else v1 cfs quota (older container runtimes); None off Linux or when unlimited.
     try:
         from utils.cpu_threads import _cpu_quota_cpus
         return _cpu_quota_cpus()
@@ -215,7 +252,6 @@ def _cpu_limit() -> Optional[int]:
 
 
 def _inductor_compile_threads(inductor_cfg: Any) -> Any:
-    # None until Inductor's first compile decides it; resolve it the way Inductor would.
     found = getattr(inductor_cfg, "compile_threads", None)
     if found is None:
         try:
@@ -226,8 +262,7 @@ def _inductor_compile_threads(inductor_cfg: Any) -> Any:
 
 
 def probe_compile_threads(current: Any) -> Optional[int]:
-    """1 when Inductor's compile pool (``current`` workers) outgrows this host's cgroup CPU quota, so the probe
-    compiles in-process and starts no pool; None leaves Inductor's choice (or a TORCHINDUCTOR_COMPILE_THREADS)."""
+    """1 compiles the probe in-process when Inductor's pool outgrows the cgroup CPU quota; None leaves its choice."""
     try:
         current = int(current)
     except Exception:  # noqa: BLE001

@@ -1,4 +1,4 @@
-"""construct_chat_template unwraps a multimodal processor to .tokenizer before any tokenizer-only use."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import ast
 import os
@@ -17,7 +17,6 @@ _BODY = next(
 
 
 def _unwrap_branch():
-    """The one top-level `if ...:` that rebinds tokenizer to its `.tokenizer`."""
     found = [
         node
         for node in _BODY
@@ -46,21 +45,17 @@ class _ProcessorMixin:
 
 
 class _FakeTokenizer:
-    """A tokenizer as this function uses one: it can produce a vocab, and has no `.tokenizer`."""
-
     def get_vocab(self):
         return {"<eos>": 0}
 
 
 class _FakeProcessor(_ProcessorMixin):
-    """A processor as this function sees one: a `.tokenizer`, and no get_vocab."""
-
     def __init__(self, tokenizer):
         self.tokenizer = tokenizer
 
 
 class _FakeTokenizerBackend(_FakeTokenizer):
-    """A tokenizer backend may expose `.tokenizer` without being a processor."""
+    """A backend may have `.tokenizer` without being a processor."""
 
     def __init__(self):
         self.tokenizer = object()
@@ -84,7 +79,7 @@ def test_a_tokenizer_backend_with_a_tokenizer_attribute_is_left_alone():
 
 
 def test_the_unwrap_precedes_every_tokenizer_shaped_use():
-    # get_vocab() is the call that raised, so the unwrap must stay above it.
+    # get_vocab() raised here, so the unwrap must stay above it.
     unwrap = _unwrap_branch()
     uses = [
         node.lineno
