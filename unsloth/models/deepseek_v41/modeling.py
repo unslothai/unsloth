@@ -903,7 +903,7 @@ def _packed_grouped_linear(*params):
     if os.environ.get("UNSLOTH_DSV41_PACKED_GROUPED", "1") == "0" and not all(
         getattr(p, "packed_format", None) == "gguf" for p in params
     ):
-        return None  # one product per expert, as before
+        return None
     if all(getattr(p, "packed_format", None) for p in params):
         try:
             from unsloth_zoo.packed_experts import (
