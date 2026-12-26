@@ -1961,7 +1961,6 @@ function assistantTurnEndedEarly(message: RunMessage): boolean {
   );
 }
 
-/** Deep research stopped at its plan: the reply is blank, and only its run says why. */
 function isUnfinishedResearch(message: RunMessage): boolean {
   const custom = message.metadata?.custom as ResearchMessageMetadata | undefined;
   const status = custom?.researchRun?.status ?? custom?.researchStatus;

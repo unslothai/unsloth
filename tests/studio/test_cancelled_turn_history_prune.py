@@ -474,7 +474,6 @@ def test_a_reloaded_stop_with_no_persisted_marker_is_still_dropped():
 
 
 def test_a_deep_research_run_stopped_at_its_plan_keeps_its_question():
-    """Its reply is blank and complete; only the run on it says it was stopped."""
     for run in (
         'researchRun: { id: "run-1", status: "cancelled" }',
         'researchStatus: "cancelled"',
