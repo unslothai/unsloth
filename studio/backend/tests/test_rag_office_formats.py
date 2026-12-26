@@ -2267,6 +2267,7 @@ def test_rtf_lists_footnotes_after_the_text(tmp_path):
     [
         (rb"2024\u8211\endash 2026", "2024\u20132026"),
         (rb"\u8364{\b 5000}", "\u20ac5000"),
+        (rb"\u8364\bin3 {x}5000", "\u20ac5000"),
         (rb"Index{\xe apple}{\tc Chapter 1}", "Index"),
         (rb"{\pard\intbl a\nestcell b\nestcell}", "a | b |"),
         (
@@ -2277,6 +2278,7 @@ def test_rtf_lists_footnotes_after_the_text(tmp_path):
     ids = [
         "control-word-fallback",
         "fallback-ends-at-group",
+        "binary-fallback",
         "index-entries",
         "nested-cells",
         "deleted-footnote",

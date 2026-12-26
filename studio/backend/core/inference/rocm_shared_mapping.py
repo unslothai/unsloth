@@ -72,7 +72,7 @@ def _find(maps: list, start: int, end: int) -> Optional[tuple]:
 
 
 def _pages_clean(fd: int, start: int, end: int) -> bool:
-    """True when no page in [start, end) is anonymous (broken copy-on-write), whether resident or swapped out."""
+    """True when no page in [start, end) is anonymous (broken copy-on-write), resident or swapped."""
     import numpy as np
 
     page = os.sysconf("SC_PAGE_SIZE")
@@ -134,7 +134,7 @@ def _shared_file(path: str, inode: int, cache: dict) -> Optional[Any]:
     except OSError:
         return None
     if st.st_ino != inode or st.st_size == 0:
-        return None  # replaced on disk since it was mapped: the private view is the only true copy
+        return None  # replaced on disk since mapping: the private view is the only true copy
     # One mapping per file per call; a global cache would hold a deleted checkpoint open.
     if path not in cache:
         import warnings

@@ -40,7 +40,6 @@ logger = get_logger(__name__)
 BINARY_NAME = "audiocpp_server.exe" if sys.platform == "win32" else "audiocpp_server"
 INSTALL_RECORD = "UNSLOTH_AUDIO_CPP_PREBUILT_INFO.json"
 
-# Covers model load: a multi-GB music model can take a while from a cold disk.
 _SERVER_START_TIMEOUT_SECONDS = 600.0
 _PROBE_TIMEOUT_SECONDS = 2.0
 _SINK_CHUNK_BYTES = 1 << 20
@@ -110,7 +109,6 @@ def _is_runnable(p: Path) -> bool:
     try:
         return p.is_file() and (sys.platform == "win32" or os.access(p, os.X_OK))
     except OSError:
-        # An unreadable install dir reads as engine-unavailable, never a 500.
         return False
 
 
@@ -212,7 +210,6 @@ def binary_has_espeak(binary: Optional[str]) -> bool:
     return any((bin_dir / name).exists() for name in _ESPEAK_DATA_NAMES)
 
 
-# Set by utils.audio_cpp_update while it replaces the managed tree.
 UPDATE_IN_PROGRESS = threading.Event()
 
 
@@ -230,7 +227,6 @@ def stale_runtime_download_problem(
     from core.inference.audio_cpp_files import missing_files
 
     try:
-        # Only a GGUF carries the spec an old runtime may misread.
         missing = [] if assume_fetched else missing_files(model, hub_cache = hub_cache)
         if not assume_fetched and not any(path.lower().endswith(".gguf") for path, _ in missing):
             return None
@@ -341,7 +337,7 @@ def compiled_backends(binary: str) -> Optional[frozenset[str]]:
                 found = frozenset(b.strip().lower() for b in value.split(",") if b.strip()) or None
                 break
     except (OSError, subprocess.SubprocessError):
-        return None  # a failed probe is retried, never kept
+        return None
     if proc.returncode != 0 and found is None:
         return None
     _compiled_cache[key] = found

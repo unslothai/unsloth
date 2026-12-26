@@ -103,7 +103,7 @@ function endOfScriptBody(html: string, start: number): number {
 
 const TAG_NAME_START = /[a-z]/i;
 
-// Escaped `<!-- <script` bodies may over-count a chunk, but never miss one.
+// Escaped `<!-- <script` bodies may over-count a chunk, never miss one.
 function* startTags(html: string): Generator<StartTag> {
   let i = 0;
   while (i < html.length) {

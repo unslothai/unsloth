@@ -143,6 +143,7 @@ export interface FolderSyncJob {
   id: string;
   linkedFolderId: string;
   mode: FolderSyncMode;
+  background?: boolean;
   status: JobStatus;
   stage?: string | null;
   progress?: number | null;
@@ -187,6 +188,11 @@ export function jobChangedSources(job: FolderSyncJob): boolean {
     (job.indexedFiles ?? 0) + (job.removedFiles ?? 0) + (job.renamedFiles ?? 0) >
     0
   );
+}
+
+export function folderJobHasWorkLeft(job: FolderSyncJob): boolean {
+  if (job.discoveredFiles === undefined || job.syncedFiles === undefined) return true;
+  return job.syncedFiles < job.discoveredFiles;
 }
 
 export interface FolderSyncJobEvent extends Partial<FolderSyncJob> {

@@ -76,7 +76,7 @@ def rocm_hosted_int8_card_measured(
 
 
 def _target_arch_measured(target: Any, family_name: Optional[str] = None) -> bool:
-    """Uses the target's ordinal; counts user-picked int8 archs, so AUTO must ask rdna_auto_w8a8_reason first."""
+    """Counts user-picked int8 archs, so AUTO must ask rdna_auto_w8a8_reason first."""
     try:
         import torch
 
