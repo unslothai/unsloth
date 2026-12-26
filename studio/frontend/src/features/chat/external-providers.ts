@@ -239,7 +239,7 @@ export function getProviderModelCapabilities(
   return REGISTRY_MODEL_CAPABILITIES.get(providerType);
 }
 
-/** SGLang and Vertex save their own type, but the registry describes them as `custom` and `gemini`. */
+/** Some presets save their own type and use another provider's registry entry. */
 function registryCapabilitiesFor(
   providerType: string,
 ): Record<string, ProviderModelCapability> | undefined {
@@ -543,6 +543,12 @@ export const CUSTOM_PROVIDER_PRESETS = [
     modelIdsPlaceholder: "openai/gpt-6.3-astra\nQwen/Qwen4-32B\ndeepseek-ai/DeepSeek-V4",
   },
   {
+    providerType: "rapid_mlx",
+    displayName: "Rapid-MLX",
+    baseUrlPlaceholder: "http://localhost:8000/v1",
+    modelIdsPlaceholder: "qwen3.5-4b-4bit\nmlx-community/Qwen3-4B-4bit",
+  },
+  {
     providerType: "ollama",
     displayName: "Ollama",
     baseUrlPlaceholder: "http://localhost:11434/v1",
@@ -678,6 +684,7 @@ const REMOTE_MODEL_CATALOG_CUSTOM_PROVIDER_TYPES = new Set([
   "ollama",
   "vllm",
   "sglang",
+  "rapid_mlx",
   "llama_cpp",
   REMOTE_UNSLOTH_PROVIDER_TYPE,
 ]);
@@ -748,7 +755,9 @@ export function toExternalBackendProviderType(
   if (providerType === REMOTE_UNSLOTH_PROVIDER_TYPE) return providerType;
   if (providerType === "azure" || providerType === "bedrock") return providerType;
   // A plain OpenAI-compatible server: "openai" would send it to /v1/responses.
-  if (providerType === "sglang") return LEGACY_CUSTOM_PROVIDER_TYPE;
+  if (providerType === "sglang" || providerType === "rapid_mlx") {
+    return LEGACY_CUSTOM_PROVIDER_TYPE;
+  }
   // Vertex speaks the native Gemini API at another host.
   if (providerType === "vertex") return "gemini";
   if (providerType === LEGACY_CUSTOM_PROVIDER_TYPE) {
