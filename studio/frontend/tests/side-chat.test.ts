@@ -60,6 +60,8 @@ test("only a file that was cut gets longer, nothing else changes, and the room i
       const kept = context.flatMap(({ content }) => marks(content));
       assert.equal(new Set(kept).size, kept.length);
       assert.deepEqual([...had].filter((mark) => !kept.includes(mark)), []);
+      const inFiles = new Set(marks(files.flat().join("")));
+      assert.deepEqual(kept.filter((mark) => !had.has(mark) && !inFiles.has(mark)), []);
       if (!cuts) assert.deepEqual(context, usual);
       if (JSON.stringify(context) === JSON.stringify(usual)) continue;
       longer++;
@@ -68,6 +70,32 @@ test("only a file that was cut gets longer, nothing else changes, and the room i
     }
   }
   assert.ok(longer > 100, String(longer));
+});
+
+test("tables, sequences and codes never cost over half more than the room they are given", () => {
+  // The most tokens any of Qwen3, Gemma 4, gpt-oss and cl100k needs for each.
+  const counted: [string, number][] = [
+    ["p,x,s,n,t,p,f,c,n,k\n", 20],
+    ["y\tn\ty\tn\tn\ty\n", 12],
+    ["1 0 0 7 3 0 2\n", 14],
+    ["        1 gatcctccat atacaacggt atctccacct caggtttaga\n", 25],
+    ["gatcctccatatacaacggtatctccacctcaggtttagatctcaacaacggaaccattg\n", 31],
+    ["qzjxkvbwyp ", 7.1],
+    ["user_k3v9qz7tm2xw,ok\n", 15],
+  ];
+  for (const [text, tokens] of counted) assert.ok(tokensAtMost(text.repeat(50)) * 1.5 >= tokens * 50, text);
+  assert.ok(tokensAtMost("The tenant pays a late fee of 47 euros. ".repeat(50)) < 12 * 50 * 1.5);
+});
+
+test("a longer file does not bring back typed text that was cut", () => {
+  const typed = Array.from({ length: 2_500 }, (_, index) => `w${index}`.padEnd(8)).join("");
+  const file = "The rent is due. ".repeat(3_000);
+  const messages = [say("user", typed, { attachments: [{ name: "lease.txt", content: [{ type: "text", text: file }] }] })];
+  const usual = sideChatHistory(messages);
+  const words = ([{ content }]: { content: string }[]) => content.match(/w\d+/g);
+  const longer = withLongerFiles(usual, messages, 60_000);
+  assert.ok(longer[0].content.includes(file));
+  assert.deepEqual(words(longer), words(usual));
 });
 
 test("a side chat knows attached files and tool results, and which folders tools wrote to", () => {

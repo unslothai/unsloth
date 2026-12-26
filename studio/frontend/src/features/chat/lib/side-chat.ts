@@ -57,22 +57,33 @@ function attachmentText(raw: unknown, max: number): string {
 
 const joined = (texts: string[]) => texts.filter(Boolean).join("\n\n");
 
-function messageText(message: MessageLike, fileChars = MAX_ATTACHMENT_CHARS, typedChars = Infinity): string {
-  const typed = message.content.map((part) => textOf([part])[0] ?? toolText(part));
-  return joined([
-    ...(message.attachments ?? []).map((file) => attachmentText(file, fileChars)),
-    cutMiddle(joined(typed), typedChars),
-  ]).trim();
+const filesText = ({ attachments = [] }: MessageLike, fileChars = MAX_ATTACHMENT_CHARS) =>
+  joined(attachments.map((file) => attachmentText(file, fileChars)));
+
+const typedText = ({ content }: MessageLike) =>
+  joined(content.map((part) => textOf([part])[0] ?? toolText(part))).trimEnd();
+
+const messageText = (message: MessageLike) =>
+  joined([filesText(message), typedText(message)]).trim();
+
+/** What `usual`, a cut `messageText`, still has of the typed text. */
+function typedLeft(message: MessageLike, usual: string): string {
+  const files = filesText(message);
+  const typed = typedText(message);
+  if (usual.endsWith(typed)) return typed;
+  if (usual.startsWith(files)) return usual.slice(files.length).trimStart();
+  return usual.slice(usual.lastIndexOf(CUT) + CUT.length);
 }
 
 const speaks = ({ role }: MessageLike) =>
   role === "user" || role === "assistant";
 
-/** Errs high: lowercase words cost about a token per four characters, Cyrillic per two, anything else up to one each. */
+/** Errs high: short words cost a token per four letters and at least one, long ones (or codes, sequences) and Cyrillic one per two, a gap one, anything else one a character. */
 export function tokensAtMost(text: string): number {
-  const rest = text.replace(/[a-z\s]+/g, "");
-  const dense = rest.replace(/[\u0400-\u04ff]+/g, "").length;
-  return dense + (rest.length - dense) / 2 + (text.length - rest.length) / 4;
+  let tokens = text.length;
+  for (const [run, latin = "", cyrillic = ""] of text.matchAll(/ ?([a-z]+)| ?([\u0400-\u04ff]+)|\s+/g))
+    tokens += Math.max(1, latin.length / (latin.length < 10 ? 4 : 2), cyrillic.length / 2) - run.length;
+  return tokens;
 }
 
 /** The same context with its cut files as long as `tokens` allow: whole, or all cut to the same length. */
@@ -114,7 +125,7 @@ export function sideChatHistory(
     const usual = cutMiddle(whole, left);
     left -= usual.length;
     const cut = message.attachments?.some((file) => !usual.includes(fileText(file)));
-    const text = fileChars && cut ? messageText(message, fileChars, most) : usual;
+    const text = fileChars && cut ? joined([filesText(message, fileChars), typedLeft(message, usual)]) : usual;
     const next = kept[0];
     // Strict chat templates want user and assistant to alternate.
     if (next?.role === message.role)

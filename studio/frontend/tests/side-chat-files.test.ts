@@ -111,7 +111,7 @@ test("every long file gets the same larger share, and one the chat has long move
 });
 
 test("a side chat sends what it always did when the context is small, unknown or taken", async () => {
-  const talk = Array.from({ length: 40 }, (_, index) => say(index % 2 ? "assistant" : "user", "word ".repeat(400)));
+  const talk = Array.from({ length: 40 }, (_, index) => say(index % 2 ? "assistant" : "user", "word ".repeat(500)));
   for (const question of [
     { state: { loadedContextLength: 8_192 } },
     { state: { autoCompactPercent: 20 } },
