@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 LoRA: clip datasets, packing, sigma coupling and forward contract, CPU only."""
-
 from __future__ import annotations
 
 import importlib
@@ -48,7 +46,7 @@ from core.training.diffusion_train_common import (  # noqa: E402
 
 
 def test_align_num_frames_snaps_up_to_the_vae_grid():
-    # The video VAE encodes 17 * n + 5 frames; anything else is not encodable at all.
+    # The video VAE can only encode 17 * n + 5 frames.
     assert h3_align_num_frames(22) == 22
     assert h3_align_num_frames(1) == 5
     assert h3_align_num_frames(6) == 22
@@ -90,7 +88,7 @@ def test_audio_latent_count_follows_the_forty_per_second_grid():
 
 
 def test_audio_sample_count_is_a_whole_number_of_hops():
-    # The audio VAE hops 800 samples and right-pads, so latents * hop yields the reserved rows.
+    # The audio VAE hops 800 samples and right-pads.
     hop = H3_AUDIO_SAMPLING_RATE // H3_AUDIO_LATENTS_PER_SECOND
     assert hop == 800
     for frames in (22, 124, 345):
@@ -133,7 +131,7 @@ def test_train_canvas_snaps_both_axes_to_the_multiple():
 
 
 def test_train_canvas_scales_its_area_cap_with_the_short_edge():
-    # Keep the released AREA budget in short-edge units, not pixels, so smaller canvases scale.
+    # The area budget is in short-edge units, not pixels.
     def area_ratio(short_edge: int) -> float:
         width, height = h3_train_canvas(21, 9, short_edge = short_edge)
         return width * height / short_edge**2
@@ -204,7 +202,7 @@ def test_an_empty_sidecar_is_a_tombstone_that_falls_back_to_the_instance_prompt(
 
 
 def test_discover_clip_pairs_ignores_still_images(tmp_path):
-    # H3 has no still-image milestone: a 1-frame clip is not a valid video VAE input.
+    # A 1-frame clip is not a valid H3 video VAE input.
     (tmp_path / "a.png").write_bytes(b"x")
     (tmp_path / "a.txt").write_text("a still")
     with pytest.raises(ValueError, match = "clips with sound"):
@@ -224,7 +222,6 @@ def test_discover_clip_pairs_is_sorted_and_stable(tmp_path):
 
 
 def test_discover_training_pairs_routes_h3_to_the_clip_discovery(tmp_path):
-    """H3 discovery must use clip discovery, not image discovery, or valid clip datasets are rejected."""
     from core.training.diffusion_train_common import discover_training_pairs
 
     _clip(tmp_path, "a.mp4")
@@ -235,7 +232,6 @@ def test_discover_training_pairs_routes_h3_to_the_clip_discovery(tmp_path):
 
 
 def test_discover_training_pairs_leaves_an_image_family_on_the_image_discovery(tmp_path):
-    """The other half: nothing about an existing image family moves, verify_images included."""
     from PIL import Image
 
     from core.training.diffusion_train_common import discover_training_pairs
@@ -247,8 +243,7 @@ def test_discover_training_pairs_leaves_an_image_family_on_the_image_discovery(t
 
 
 def test_the_clip_families_are_exactly_the_ones_whose_trainer_takes_clips():
-    """LTX-2 trains a style LoRA FROM STILLS, so it must keep the image discovery even though it
-    is a video family -- the split is by what the TRAINER reads, not by output modality."""
+    """LTX-2 is a video family but trains from stills, so it keeps image discovery."""
     from core.training.diffusion_train_common import (
         CLIP_TRAINED_FAMILIES,
         TRAINABLE_VIDEO_FAMILIES,
@@ -266,7 +261,7 @@ def test_the_two_shifts_come_from_the_released_scheduler_configs():
 
 
 def test_an_omitted_flow_shift_reaches_the_trainer_as_the_released_video_shift():
-    """An omitted flow_shift must become H3's video shift, since 1.0 is a number and wins the fallback."""
+    """1.0 is a number and would win the fallback over H3's video shift."""
     from core.training.diffusion_train_common import AUTO_FLOW_SHIFT_FAMILIES, DiffusionLoraConfig
 
     assert "minimax-h3" in AUTO_FLOW_SHIFT_FAMILIES
@@ -282,9 +277,7 @@ def test_an_omitted_flow_shift_reaches_the_trainer_as_the_released_video_shift()
 
 
 def test_an_explicit_flow_shift_still_overrides_the_video_default():
-    """The escape hatch stays: a caller who names a shift gets it, not 12.0."""
     from core.training.diffusion_train_common import DiffusionLoraConfig
-
     cfg = DiffusionLoraConfig(
         base_model = "MiniMaxAI/MiniMax-H3",
         data_dir = "/tmp/d",
@@ -305,7 +298,7 @@ def test_shifted_sigma_matches_the_schedulers_exponential_shift():
 
 
 def test_a_larger_shift_pushes_sigma_higher_so_video_is_always_noisier_than_audio():
-    # Both streams index the SAME step at inference, so one u is pushed through both shifts.
+    # Both streams index the same step at inference, so one u goes through both shifts.
     from core.training.diffusion_h3_trainer import (
         _H3_AUDIO_SHIFT,
         _H3_VIDEO_SHIFT,
@@ -324,7 +317,6 @@ def test_shifted_sigma_is_monotonic_in_u():
         previous = value
 
 
-# Every Linear name MiniMaxH3Transformer3DModel builds, with the layer counts cut down.
 _H3_LINEARS = (
     "proj_in",
     "audio_proj_in",
@@ -354,20 +346,20 @@ _H3_LINEARS = (
 
 
 def _selected(target_regex: str) -> set:
-    """PEFT's own rule for a STRING target_modules: re.fullmatch on the module name."""
+    """PEFT fullmatches a string target_modules against the module name."""
     import re
     return {name for name in _H3_LINEARS if re.fullmatch(target_regex, name)}
 
 
 def test_h3_targets_are_a_regex_because_peft_does_not_glob():
-    # PEFT suffix-matches a LIST or fullmatches a STRING: a glob inside a list matches nothing.
+    # PEFT suffix-matches a list, so a glob inside a list matches nothing.
     from core.training.diffusion_h3_trainer import _H3_TARGETS
     assert isinstance(_H3_TARGETS, str)
     assert "*" not in _H3_TARGETS
 
 
 def test_h3_targets_never_adapt_the_text_refiner():
-    # Token refiner blocks reuse `attn`/`ff` leaf names, so a bare "to_q" would adapt the text stream.
+    # Token refiner blocks reuse attn/ff leaf names, so a bare "to_q" would adapt them.
     from core.training.diffusion_h3_trainer import _H3_TARGETS
     assert not any(name.startswith("token_refiner") for name in _selected(_H3_TARGETS))
 
@@ -390,9 +382,8 @@ def test_h3_targets_cover_attention_and_the_feed_forward_and_nothing_else():
         for leaf in _H3_TARGET_LEAVES
         if f"transformer_blocks.{index}.{leaf}" in _H3_LINEARS
     }
-    # adaln_proj is 40% of the checkpoint but its input carries two or three rows per step.
     assert not any("adaln" in name for name in selected)
-    # The patch and text projections are fp32 in the checkpoint's own _keep_in_fp32_modules.
+    # The patch and text projections are fp32 in the checkpoint's _keep_in_fp32_modules.
     assert not any(
         "proj_in" in name or "proj_out" in name or "context_embedder" in name for name in selected
     )
@@ -400,7 +391,7 @@ def test_h3_targets_cover_attention_and_the_feed_forward_and_nothing_else():
 
 
 def test_the_nf4_skip_list_covers_every_dtype_reading_module():
-    # Params4bit reports uint8 and activations are cast to a weight's dtype, so these skip NF4.
+    # Params4bit reports uint8 and activations are cast to weight dtype, so these skip NF4.
     from core.training.diffusion_h3_trainer import _H3_NF4_SKIP_MODULES
     assert set(_H3_NF4_SKIP_MODULES) == {"context_embedder", "adaln_proj", "norm_out"}
 
@@ -415,7 +406,6 @@ def test_minimax_h3_routes_to_its_own_trainer():
 
 
 def test_minimax_h3_does_not_route_to_the_dit_trainer():
-    # Two schedules in one joint loss on a packed sequence; DiT has one sigma and one target.
     from core.training import diffusion_dit_trainer
     assert get_trainer("minimax-h3") is not diffusion_dit_trainer.run_dit_lora_training
 
@@ -425,7 +415,6 @@ def test_the_official_h3_base_resolves_to_the_h3_family():
 
 
 def test_minimax_h3_is_a_flow_family_for_the_preflight_gates():
-    # Without this the start route skips bf16/accelerator checks and evicts before failing.
     assert "minimax-h3" in _FLOW_TRAIN_FAMILIES
     assert bf16_unsupported_reason("minimax-h3") is None or isinstance(
         bf16_unsupported_reason("minimax-h3"), str
@@ -492,13 +481,12 @@ def _run(**kw):
 
 
 def test_h3_refuses_a_batch_larger_than_one():
-    # Row layout depends on clip geometry and caption length, so clips cannot share a sequence.
     with pytest.raises(ValueError, match = "batch size 1"):
         _run(train_batch_size = 2)
 
 
 def test_h3_refuses_a_cfg_dropout():
-    # The checkpoint is guidance-distilled: there is no unconditional branch to train.
+    # The checkpoint is guidance-distilled: there is no unconditional branch.
     with pytest.raises(ValueError, match = "guidance-distilled"):
         _run(cfg_dropout = 0.1)
 
@@ -509,7 +497,7 @@ def test_h3_refuses_a_weighted_loss():
 
 
 def test_the_entrypoint_refusals_fire_before_the_data_directory_is_read():
-    # _cfg's data_dir does not exist, so reaching discovery would raise FileNotFoundError instead.
+    # _cfg's data_dir does not exist, so reaching discovery would raise FileNotFoundError.
     with pytest.raises(ValueError):
         _run(train_batch_size = 4)
 
@@ -517,7 +505,7 @@ def test_the_entrypoint_refusals_fire_before_the_data_directory_is_read():
 torch = pytest.importorskip("torch")
 
 try:
-    # diffusers' lazy modules make importorskip on the package succeed; import the real symbol.
+    # diffusers' lazy modules let importorskip succeed, so import the real symbol.
     from diffusers.modular_pipelines.minimax_h3.before_denoise import (  # noqa: F401
         MiniMaxH3PrepareLayoutStep,
     )
@@ -612,7 +600,7 @@ def test_audio_rows_are_channel_major_like_the_decoder_expects():
 
 
 def test_the_velocity_target_is_data_ward():
-    # MiniMax-H3 predicts x0 = x_t + sigma * v, so v = latents - noise (opposite of the DiT trainer).
+    # H3 predicts v = latents - noise, the opposite of the DiT trainer.
     import inspect
 
     from core.training import diffusion_h3_trainer
@@ -633,7 +621,7 @@ def test_the_loss_includes_both_modalities():
 
 
 def test_the_row_timestep_plan_is_built_video_first():
-    # build_row_timesteps(video, audio): both plain floats, so a swap is silent.
+    # Both are plain floats, so swapping video and audio is silent.
     import inspect
 
     from core.training import diffusion_h3_trainer
@@ -694,8 +682,7 @@ def test_the_component_grid_assertion_catches_a_moved_constant():
 
 
 def test_the_saved_adapter_carries_the_diffusers_transformer_prefix(tmp_path):
-    # Diffusers ships no MiniMaxH3LoraLoaderMixin, so the file is written directly. It must
-    # still be the ordinary single-file layout, or nothing can load it.
+    # Diffusers ships no MiniMaxH3LoraLoaderMixin, so the file is written directly.
     from safetensors.torch import load_file
 
     from core.training.diffusion_h3_trainer import _save_lora
@@ -706,7 +693,6 @@ def test_the_saved_adapter_carries_the_diffusers_transformer_prefix(tmp_path):
 
 
 def test_the_hosted_prequant_denoiser_is_refused_as_a_training_base():
-    """The hosted H3 prequant is a denoiser, not a pipeline, so it must be refused as a training base."""
     from core.inference.video_families import detect_video_family
     from core.training.diffusion_train_common import (
         _component_only_repos,
@@ -724,7 +710,6 @@ def test_the_hosted_prequant_denoiser_is_refused_as_a_training_base():
 
 
 def test_the_real_h3_base_is_still_trainable():
-    """The other side of the same coin: the base itself must not be caught by the refusal."""
     from core.inference.video_families import detect_video_family
     from core.training.diffusion_train_common import resolve_trainable_family
 
@@ -744,29 +729,23 @@ def _h3_cfg(**kw):
 
 
 def test_resume_is_refused_rather_than_silently_starting_over():
-    """run_h3_lora_training neither writes nor restores a resume bundle, so resume starts a fresh
-    optimization that overwrites the outputs it was meant to continue"""
     with pytest.raises(ValueError, match = "resume_from_checkpoint is not supported"):
         _h3_cfg(resume_from_checkpoint = "/tmp/o/checkpoint-100").normalized()
 
 
 def test_save_steps_is_refused_rather_than_silently_ignored():
-    """Periodic saves were accepted but never happened, so a stopped run had nothing to resume."""
     with pytest.raises(ValueError, match = "save_steps is not supported"):
         _h3_cfg(save_steps = 50).normalized()
 
 
 def test_the_defaults_are_untouched():
-    """Neither knob set is the normal case and must stay valid, or the family becomes untrainable."""
     cfg = _h3_cfg().normalized()
     assert cfg.save_steps == 0
     assert cfg.resume_from_checkpoint is None
 
 
 def test_an_image_family_keeps_its_checkpointing():
-    """The refusal is scoped to the loop that lacks the support, not to training at large."""
     from core.training.diffusion_train_common import DiffusionLoraConfig
-
     cfg = DiffusionLoraConfig(
         base_model = "stabilityai/stable-diffusion-xl-base-1.0",
         data_dir = "/tmp/d",
@@ -778,7 +757,6 @@ def test_an_image_family_keeps_its_checkpointing():
 
 
 def test_int8_training_applies_h3s_small_m_guards():
-    """H3 int8 needs small-M guards: adaln_proj would reach M=1 and fail after the 66 GB base loads."""
     from core.inference.diffusion_transformer_quant import (
         exclude_tokens_for_scheme,
         pad_tokens_for_scheme,
@@ -794,12 +772,12 @@ def test_int8_training_applies_h3s_small_m_guards():
     assert "_int8_quantize_base(transformer, cfg.resolved_family, device = device)" in src
     dit_src = Path(dit.__file__).read_text()
     body = dit_src.split("def _int8_quantize_base", 1)[1].split("\ndef ", 1)[0]
-    # training keeps the baked list: the streamed-inference text-stream scope never reaches it
+    # Training keeps the baked exclude list, not the streamed-inference text-stream scope.
     assert 'exclude_tokens_for_scheme("int8", family, baked = True)' in body
 
 
 def test_int8_quantize_base_runs_a_weight_only_h3_base_at_one_row():
-    """Weight-only int8 must not get small-M padding, which refuses weight-only Linears."""
+    """Small-M padding refuses weight-only Linears."""
     import torch
 
     pytest.importorskip("torchao")
@@ -820,7 +798,6 @@ def test_int8_quantize_base_runs_a_weight_only_h3_base_at_one_row():
 
 
 def test_a_non_default_lora_alpha_survives_the_export(tmp_path):
-    """A non-default lora_alpha must survive export, carried as adapter metadata the loader reads back."""
     from safetensors import safe_open
 
     from core.training.diffusion_h3_trainer import _save_lora
@@ -836,7 +813,7 @@ def test_a_non_default_lora_alpha_survives_the_export(tmp_path):
     recorded = json.loads(meta["lora_adapter_metadata"])
     assert recorded["transformer.lora_alpha"] == 32
     assert recorded["transformer.r"] == 16
-    # A set is not JSON-serialisable; diffusers lists them, and so must this.
+    # A set is not JSON-serialisable.
     assert recorded["transformer.target_modules"] == ["to_q"]
 
 
@@ -852,7 +829,6 @@ def test_the_export_without_a_config_still_writes_a_plain_file(tmp_path):
 
 
 def test_a_mostly_silent_soundtrack_is_refused_rather_than_padded(tmp_path):
-    """A mostly silent soundtrack must be refused rather than zero-padded into the training window."""
     import numpy as np
 
     from core.training import diffusion_h3_clips as clips
@@ -877,8 +853,7 @@ def test_a_mostly_silent_soundtrack_is_refused_rather_than_padded(tmp_path):
 
         def decode(self, audio = 0):
             block = types.SimpleNamespace(
-                # A real signal, not zeros: this test is about DURATION, and an all-zero window
-                # is separately refused for being silent, which would mask what it checks.
+                # Not zeros: an all-zero window is refused as silent, masking the duration check.
                 to_ndarray = lambda: np.full(
                     (self._n * clips.H3_AUDIO_CHANNELS,), 0.25, dtype = "float32"
                 )
@@ -900,7 +875,6 @@ def test_a_mostly_silent_soundtrack_is_refused_rather_than_padded(tmp_path):
 
 
 def test_a_soundtrack_that_is_silent_throughout_is_refused(tmp_path):
-    """A fully silent soundtrack must be refused, but a quiet or mostly silent one with a sound is kept."""
     import types
 
     import numpy as np
@@ -939,7 +913,7 @@ def test_a_soundtrack_that_is_silent_throughout_is_refused(tmp_path):
         return np.zeros((n * clips.H3_AUDIO_CHANNELS,), dtype = "float32")
 
     def dithered(n):
-        # Digital silence is not exact zeros after a round trip, so a 0.0 check would miss it.
+        # Digital silence is not exact zeros after a round trip.
         return (silent(n) + 1e-7).astype("float32")
 
     def one_real_sound(n):
@@ -960,7 +934,6 @@ def test_a_soundtrack_that_is_silent_throughout_is_refused(tmp_path):
 
 
 def test_the_knobs_h3_cannot_honour_are_refused_or_normalised():
-    """Unsupported H3 knobs are refused if explicit, normalised if default, never silently dropped."""
     from dataclasses import replace as _replace
 
     from core.training.diffusion_train_common import h3_train_unsupported_reason
@@ -978,7 +951,6 @@ def test_the_knobs_h3_cannot_honour_are_refused_or_normalised():
     for field, (value, fragment) in refused.items():
         reason = h3_train_unsupported_reason(_replace(base, **{field: value}))
         assert reason and fragment in reason, f"{field} was accepted: {reason!r}"
-    # The persistent conditioning cache now exists on this path, so a directory is accepted.
     assert h3_train_unsupported_reason(_replace(base, cond_cache_dir = "/tmp/cond")) is None
 
     from core.training.diffusion_train_common import DiffusionLoraConfig
@@ -1006,7 +978,6 @@ def test_the_h3_preflight_runs_before_the_start_route_evicts_anything():
 
 
 def test_the_augmentation_knobs_record_what_h3_actually_does():
-    """Run record must report only the augmentation that happens; refusing would 422 defaults."""
     from dataclasses import replace as _replace
 
     from core.training import diffusion_h3_trainer as h3
@@ -1021,7 +992,6 @@ def test_the_augmentation_knobs_record_what_h3_actually_does():
 
 
 def test_h3_is_advertised_as_trainable_with_the_precisions_it_has():
-    """H3 must be advertised as trainable with its precisions, or the Train panel disables Start."""
     from core.training.diffusion_train_common import family_train_infos
 
     infos = {i["name"]: i for i in family_train_infos()}
@@ -1041,7 +1011,6 @@ def test_h3_is_advertised_as_trainable_with_the_precisions_it_has():
 
 
 def test_an_over_long_clip_says_that_only_its_opening_trains(tmp_path, monkeypatch):
-    """A longer clip trains only its first num_frames, latents cached once per run; the run must say so."""
     import numpy as np
 
     from core.training import diffusion_h3_clips as clips
@@ -1068,9 +1037,10 @@ def test_an_over_long_clip_says_that_only_its_opening_trains(tmp_path, monkeypat
         def __exit__(self, *a):
             return False
 
-        def decode(self, video = 0):
+        def decode(self, stream):
             return [_Frame() for _ in range(10 * clips.H3_FPS)]
 
+    monkeypatch.setenv("UNSLOTH_VIDEO_DECODE_THREADS", "0")  # the stand-in has frames, not packets
     monkeypatch.setattr(
         clips, "av", types.SimpleNamespace(open = lambda p, **_kw: _Container()), raising = False
     )
@@ -1105,7 +1075,6 @@ def test_an_over_long_clip_says_that_only_its_opening_trains(tmp_path, monkeypat
 
 
 def test_the_precision_recorded_for_h3_is_the_one_its_loop_runs_in():
-    """H3 must record the same effective mixed precision as the DiT loop it is byte-identical to."""
     import inspect
 
     from core.training import diffusion_dit_trainer, diffusion_h3_trainer
@@ -1121,8 +1090,7 @@ def test_the_precision_recorded_for_h3_is_the_one_its_loop_runs_in():
     ).normalized()
     assert effective_mixed_precision(h3) == effective_mixed_precision(reference)
 
-    # The claim the equality rests on: the same weight-dtype rule in both loops, and no reader of
-    # mixed_precision in the H3 one.
+    # Both loops must share the dtype rule, and H3 must not read mixed_precision.
     dtype_rule = 'weight_dtype = torch.bfloat16 if device in ("cuda", "xpu") else torch.float32'
     h3_src = inspect.getsource(diffusion_h3_trainer)
     assert dtype_rule in h3_src
@@ -1131,8 +1099,6 @@ def test_the_precision_recorded_for_h3_is_the_one_its_loop_runs_in():
 
 
 def test_an_h3_run_can_never_record_a_precision_it_did_not_use():
-    """fp16 is refused in validation, other non-bf16 by the start preflight; no checkpoint to record
-    into."""
     from dataclasses import replace as _replace
 
     from core.training.diffusion_train_common import h3_train_unsupported_reason
@@ -1148,7 +1114,6 @@ def test_an_h3_run_can_never_record_a_precision_it_did_not_use():
 
 
 def test_the_persisted_h3_recipe_is_the_one_the_loop_runs():
-    """The persisted H3 recipe must be the one the loop runs, since the parent writes the run record."""
     import inspect
 
     from core.training.diffusion_training_service import DiffusionTrainingService
@@ -1160,10 +1125,8 @@ def test_the_persisted_h3_recipe_is_the_one_the_loop_runs():
         "snr_gamma": None,
         "cache_latents": True,
         "cache_variants": 1,
-        # One packed clip canvas: no image buckets, whatever the request said.
         "bucketing": False,
     }
-    # Config-only: the other flow-matching loops disagree only on min-SNR, and SDXL on nothing.
     other = DiffusionLoraConfig(
         base_model = "black-forest-labs/FLUX.1-dev",
         data_dir = "/tmp/d",
@@ -1188,7 +1151,7 @@ def test_the_persisted_h3_recipe_is_the_one_the_loop_runs():
 
 
 def test_the_strict_start_gate_probes_the_h3_transformer_not_modular_pipeline(monkeypatch):
-    """Start gate must probe the H3 transformer class; ModularPipeline exists even in old diffusers."""
+    """ModularPipeline exists even in old diffusers, so probe the H3 transformer class."""
     from core.inference.diffusion_families import family_pipeline_available, family_probe_class
     from core.training.diffusion_train_common import (
         _trainable_family_spec,
@@ -1201,7 +1164,7 @@ def test_the_strict_start_gate_probes_the_h3_transformer_not_modular_pipeline(mo
 
     old = types.ModuleType("diffusers")
     old.__version__ = "0.36.0"
-    old.ModularPipeline = object  # the generic entry point, present for several releases
+    old.ModularPipeline = object
     old.FluxPipeline = object
     monkeypatch.setitem(sys.modules, "diffusers", old)
 
@@ -1215,15 +1178,12 @@ def test_the_strict_start_gate_probes_the_h3_transformer_not_modular_pipeline(mo
 
 
 def test_the_probe_still_fails_open_for_a_record_that_names_no_pipeline_class():
-    """A probe record with no pipeline_class must fail open, not drop the repo from the picker."""
     from core.inference.diffusion_families import family_pipeline_available, family_probe_class
-
     assert family_probe_class(object()) == ""
     assert family_pipeline_available(object()) is True
 
 
 def test_a_local_modular_h3_pipeline_is_an_acceptable_training_base(tmp_path):
-    """A local modular pipeline (modular_model_index.json only) is a valid H3 training base."""
     from core.training.diffusion_train_common import _assert_trusted_base_model
 
     modular = tmp_path / "MiniMax-H3"
@@ -1250,7 +1210,6 @@ def test_a_local_modular_h3_pipeline_is_an_acceptable_training_base(tmp_path):
 
 
 def test_the_start_route_reaches_the_same_modular_verdict_as_the_trainer():
-    """Start route and H3 loop must agree on modular bases, or the route refuses what the loop can load."""
     import inspect
 
     from core.training import diffusion_h3_trainer
@@ -1269,9 +1228,6 @@ def test_the_start_route_reaches_the_same_modular_verdict_as_the_trainer():
 
 
 def test_h3_advertises_that_it_cannot_checkpoint():
-    """save_steps is REFUSED for a checkpointless family, not ignored, so a panel that keeps
-    offering "Checkpoint every" offers a value that rejects Start with nothing on the control
-    saying why. The family metadata already carries supports_compile for the same reason."""
     from core.training.diffusion_train_common import CHECKPOINTLESS_FAMILIES, family_train_infos
 
     infos = {info["name"]: info for info in family_train_infos()}
@@ -1284,7 +1240,7 @@ def test_h3_advertises_that_it_cannot_checkpoint():
 
 
 def test_the_batch_cap_survives_the_response_model():
-    """The batch cap must be a declared response field, or Pydantic drops it before the clamp sees it."""
+    """Pydantic drops the batch cap before the clamp sees it unless it is a declared response field."""
     from core.training.diffusion_train_common import (
         SINGLE_SEQUENCE_FAMILIES,
         family_train_infos,
@@ -1306,7 +1262,7 @@ def test_the_batch_cap_survives_the_response_model():
 
 
 def test_the_h3_conditioner_load_carries_the_hub_token(monkeypatch):
-    """Hub token must reach each component load; a gated base otherwise leaves components unset."""
+    """A gated base leaves components unset unless the Hub token reaches each component load."""
     from core.training import diffusion_h3_trainer as h3
 
     seen: list[dict] = []
@@ -1342,7 +1298,6 @@ def test_the_h3_conditioner_load_carries_the_hub_token(monkeypatch):
 
     assert seen[0] == {"index_token": "hf_secret", "cache_dir": "/live/hub"}
     component_loads = seen[1:]
-    # Tokenizer + processor, then the conditioner alone, then the VAEs.
     assert len(component_loads) == 3
     assert all(call.get("token") == "hf_secret" for call in component_loads), component_loads
     # Pin cache_dir to the LIVE root: the import-time constant ignores a mid-session folder change.
@@ -1357,7 +1312,6 @@ def test_the_h3_conditioner_load_carries_the_hub_token(monkeypatch):
 
 @pytest.mark.parametrize("base_precision", ["bf16", "nf4"])
 def test_the_h3_denoiser_load_is_pinned_to_the_live_cache(monkeypatch, base_precision):
-    """The denoiser is the 145 GB half, so this is the expensive one to leave unpinned."""
     from core.training import diffusion_h3_trainer as h3
 
     seen: list[dict] = []
@@ -1391,7 +1345,6 @@ def test_the_h3_denoiser_load_is_pinned_to_the_live_cache(monkeypatch, base_prec
 
 
 def test_the_audio_decode_stops_at_the_training_window(tmp_path):
-    """Audio decode must stop at the training window, not resample the whole recording first."""
     import numpy as np
 
     from core.training import diffusion_h3_clips as clips
@@ -1414,7 +1367,7 @@ def test_the_audio_decode_stops_at_the_training_window(tmp_path):
 
         def decode(self, audio = 0):
             nonlocal decoded
-            for _ in range(4000):  # an hour of audio behind a one-second window
+            for _ in range(4000):
                 decoded += 1
                 yield types.SimpleNamespace(
                     # Nonzero: a silent window is refused before where decoding STOPS can be asserted.
@@ -1433,7 +1386,6 @@ def test_the_audio_decode_stops_at_the_training_window(tmp_path):
 
 
 def _stub_training_stack(monkeypatch):
-    """Stubs the training-stack names _train_h3 binds on entry, so CI without diffusers still runs them."""
     scheduler = types.ModuleType("diffusers.optimization")
     scheduler.get_scheduler = lambda *_a, **_k: None
     training_utils = types.ModuleType("diffusers.training_utils")
@@ -1444,8 +1396,7 @@ def _stub_training_stack(monkeypatch):
     peft.LoraConfig = object
     peft.utils = peft_utils
     for name, module in (
-        # Stub SUBMODULES only: a fake diffusers parent lacking MiniMaxH3Transformer3DModel would make
-        # resolve_trainable_family raise instead of skip.
+        # Stub submodules only: a fake diffusers parent makes resolve_trainable_family raise, not skip.
         ("diffusers.optimization", scheduler),
         ("diffusers.training_utils", training_utils),
         ("peft", peft),
@@ -1463,7 +1414,6 @@ def _h3_cache_run(
     num_clips: int,
     on_event = None,
 ):
-    """Drive _train_h3 through phase 2 with a sentinel _load_transformer, so reaching it is observable."""
     import torch
 
     from core.training import diffusion_h3_trainer as h3
@@ -1533,7 +1483,6 @@ def test_h3_resumes_model_download_progress_after_latent_preparation(monkeypatch
 
 
 def test_the_h3_latent_cache_is_size_gated_like_the_image_trainers(monkeypatch):
-    """H3 must size-gate its latent cache against the host-memory budget, as the image trainers do."""
     from core.training import diffusion_train_common as common
 
     monkeypatch.delenv("UNSLOTH_DIFFUSION_FORCE_LATENT_CACHE", raising = False)
@@ -1545,8 +1494,6 @@ def test_the_h3_latent_cache_is_size_gated_like_the_image_trainers(monkeypatch):
 
 
 def test_the_h3_latent_cache_gate_honours_the_explicit_override(monkeypatch):
-    """The gate is the AUTOMATIC default only, exactly as it is for the image trainers: a user who
-    has the RAM and says so gets the cache, and the run carries on into phase 3."""
     from core.training import diffusion_train_common as common
 
     monkeypatch.setenv("UNSLOTH_DIFFUSION_FORCE_LATENT_CACHE", "1")
@@ -1564,7 +1511,6 @@ def _write_rotated_clip(
     height: int = 360,
     seconds: int = 2,
 ):
-    """A real H.264+AAC clip whose display matrix says ``theta``, coded ``width`` x ``height``."""
     av = pytest.importorskip("av")
     np = pytest.importorskip("numpy")
 
@@ -1576,13 +1522,13 @@ def _write_rotated_clip(
         if theta:
             video.set_display_rotation(theta)
         for i in range(H3_FPS * seconds):
-            # An asymmetric picture, so a wrong rotation cannot look like a right one.
+            # Asymmetric picture, so a wrong rotation cannot look right.
             img = np.zeros((height, width, 3), dtype = "uint8")
             img[: height // 3, :, 0] = 255
             img[:, : max(1, i * 4), 1] = 255
             for packet in video.encode(av.VideoFrame.from_ndarray(img, format = "rgb24")):
                 out.mux(packet)
-        # An audible tone: the real decode refuses a fully silent soundtrack.
+        # Audible tone: the real decode refuses a fully silent soundtrack.
         t = np.arange(48000 * seconds, dtype = "float32") / 48000.0
         tone = (0.3 * np.sin(2 * np.pi * 440.0 * t)).astype("float32").reshape(1, -1)
         frame = av.AudioFrame.from_ndarray(tone, format = "fltp", layout = "mono")
@@ -1596,7 +1542,7 @@ def _write_rotated_clip(
 
 
 def test_a_rotated_clip_reports_its_display_rotation(tmp_path):
-    """PyAV yields coded frames with no display matrix applied, so read rotation or clips train sideways."""
+    """PyAV yields coded frames with no display matrix applied."""
     av = pytest.importorskip("av")
     from core.training.diffusion_h3_clips import display_rotation_degrees
 
@@ -1610,7 +1556,6 @@ def test_a_rotated_clip_reports_its_display_rotation(tmp_path):
 
 
 def test_an_unrotated_clip_reports_no_rotation(tmp_path):
-    """The common case must stay exactly as it was, matrix or no matrix."""
     av = pytest.importorskip("av")
     from core.training.diffusion_h3_clips import display_rotation_degrees
 
@@ -1622,9 +1567,6 @@ def test_an_unrotated_clip_reports_no_rotation(tmp_path):
 
 
 def test_the_canvas_follows_the_displayed_orientation_not_the_coded_one(tmp_path):
-    """``_dataset_canvas`` used to read ``codec_context`` alone, so a portrait clip picked a
-    LANDSCAPE canvas and every frame was then cover-cropped down to it -- the sides of the real
-    picture thrown away, on top of training it sideways."""
     pytest.importorskip("av")
     from core.training.diffusion_h3_trainer import _dataset_canvas
 
@@ -1686,7 +1628,6 @@ def test_decode_clip_trains_on_the_default_audio_track(tmp_path, default, freq):
 
 
 def test_decode_clip_returns_the_rotated_picture(tmp_path):
-    """End to end: the cached frames are the picture a player shows, not the coded one."""
     np = pytest.importorskip("numpy")
     pytest.importorskip("av")
     from core.training.diffusion_h3_clips import decode_clip
@@ -1696,8 +1637,7 @@ def test_decode_clip_returns_the_rotated_picture(tmp_path):
     frames, _waveform = decode_clip(clip, num_frames = 8, width = 64, height = 128)
 
     assert frames.shape == (8, 128, 64, 3)
-    # The red band occupies the top third of the CODED frame. Rotated 90 CCW for display it
-    # moves to the left third, so the rotation is observable in the pixels rather than assumed.
+    # The coded top red band must move to the left third once rotated 90 CCW.
     first = frames[0].astype("int32")
     left = first[:, : 64 // 3, 0].mean()
     right = first[:, -(64 // 3) :, 0].mean()
@@ -1707,7 +1647,6 @@ def test_decode_clip_returns_the_rotated_picture(tmp_path):
 
 
 def test_a_local_modular_pipeline_under_a_gguf_path_is_not_refused_as_gguf(tmp_path):
-    """A local modular pipeline under a gguf path must not be refused as a GGUF repo."""
     from core.training.diffusion_train_common import resolve_trainable_family
 
     base = tmp_path / "gguf" / "MiniMax-H3"
@@ -1718,7 +1657,6 @@ def test_a_local_modular_pipeline_under_a_gguf_path_is_not_refused_as_gguf(tmp_p
 
 
 def test_a_real_gguf_path_without_a_pipeline_is_still_refused(tmp_path):
-    """The exemption is the index file, not the word: an actual GGUF pick must still be refused."""
     from core.training.diffusion_train_common import resolve_trainable_family
 
     base = tmp_path / "gguf" / "MiniMax-H3-GGUF"
@@ -1728,13 +1666,13 @@ def test_a_real_gguf_path_without_a_pipeline_is_still_refused(tmp_path):
 
 
 def test_the_advertised_h3_vram_floor_covers_the_measured_run_peak():
-    """Advertised qlora_vram_gb must cover the whole-run peak (77.76 GB measured); cards must hold it."""
+    """77.76 GB is the measured whole-run peak."""
     from core.training.diffusion_train_common import _FAMILY_TRAIN_SPECS
     assert _FAMILY_TRAIN_SPECS["minimax-h3"]["qlora_vram_gb"] >= 78
 
 
 def test_h3_accepts_every_compile_mode():
-    """dynamic=True compiles one graph per block across caption lengths, so "on" is no longer refused."""
+    """dynamic=True compiles one graph per block across caption lengths, so "on" is accepted."""
     from dataclasses import replace as _replace
 
     from core.training.diffusion_train_common import h3_train_unsupported_reason
@@ -1748,8 +1686,6 @@ def test_h3_accepts_every_compile_mode():
 def test_h3_routes_its_transformer_through_the_shared_regional_compile(
     precision, expect_bnb, monkeypatch, tmp_path
 ):
-    """H3 hands its transformer to the DiT compile wrapper before the optimizer; int8 (torchao weight-only, which
-    cannot trace in training) skips it and stays eager."""
     import torch
 
     import core.training.diffusion_dit_trainer as dit

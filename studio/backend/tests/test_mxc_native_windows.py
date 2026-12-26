@@ -333,6 +333,23 @@ def test_native_mxc_timeout_reclaims_child_and_grandchild_tree():
 
 
 @pytest.mark.native_mxc
+def test_native_mxc_container_stops_what_studio_could_not(monkeypatch):
+    _require_native_mxc()
+    monkeypatch.setattr(tools, "_kill_process_tree", lambda _proc: None)
+    monkeypatch.setattr(tools, "_killpg_captured", lambda _pgid: None)
+    result = tools._python_exec(
+        "import time\nprint('started', flush=True)\ntime.sleep(120)",
+        None,
+        5,
+        "__LOCALID_native_mxc_clock",
+        tool_execution_mode = "required",
+    )
+    assert "started" in result
+    assert "Execution timed out after 5 seconds" in result
+    assert tools._last_tool_execution_record.completion_status == "timed_out"
+
+
+@pytest.mark.native_mxc
 def test_native_path_replacement_with_junction_is_refused_before_workload(tmp_path):
     _require_native_mxc()
     workdir = tmp_path / "workdir"

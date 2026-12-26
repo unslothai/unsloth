@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MOSS fused q/k RMSNorm + RoPE row offsets must be int64 (checked in sm80 TTIR, CPU only)."""
-
 from __future__ import annotations
 
 import re
@@ -25,7 +23,6 @@ try:
 
     _TARGET = GPUTarget("cuda", 80, 32)
     make_backend(_TARGET)
-    # Triton 3.2 takes ``constants=``, 3.3 a ``make_ir`` without the target: lower only through the API used below.
     _api_ok = "constexprs" in inspect.signature(ASTSource.__init__).parameters and (
         "target" in inspect.signature(ASTSource.make_ir).parameters
     )

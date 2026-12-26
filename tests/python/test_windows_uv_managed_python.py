@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Windows prefers uv-managed CPython and preserves the requested version and architecture.
-A system 3.12 must never silently replace a requested 3.13 (the cu130 torch route).
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -30,10 +26,7 @@ needs_pwsh = pytest.mark.skipif(not POWERSHELLS, reason = "PowerShell is unavail
 X64 = "cpython-3.13-windows-x86_64-none"
 ARM = "cpython-3.13-windows-aarch64-none"
 
-# Records every call; `find` answers with the fake interpreter only for keys in FAKE_UV_FACTS,
-# after writing the facts that interpreter will report. FAKE_UV_FIND_ERROR fails `find` with
-# that message until the build in FAKE_UV_FIXED_BY is reinstalled; FAKE_UV_REINSTALL_FAILS lists
-# builds whose reinstall fails.
+# Fake uv: `find` succeeds only for keys in FAKE_UV_FACTS; FAKE_UV_* variables inject failures.
 FAKE_UV = r"""
 Add-Content -LiteralPath $env:FAKE_UV_LOG -Value ($args -join ' ')
 $facts = if ($env:FAKE_UV_FACTS) { $env:FAKE_UV_FACTS | ConvertFrom-Json } else { $null }
@@ -562,10 +555,11 @@ def test_the_choice(shell, tmp_path, kwargs, expected):
 
 # ── Resolution after uv: a failed native ARM64 build degrades to x64, anything else stops ──
 
-RESOLVE_SITE = _between(
-    "    $DetectedPython = Resolve-UvManagedPython -Minor $PythonVersion",
+SMART_APP_CONTROL_SITE = _between(
+    "    # uv's Python is unsigned: Smart App Control refuses it",
     "    # -- Create the venv;",
 )
+RESOLVE_SITE = "function Test-SmartAppControlOn { return $false }\n" + SMART_APP_CONTROL_SITE
 
 
 def _site(
@@ -796,6 +790,53 @@ $r = Run
         assert "Application Control blocked" in r["Messages"]
         assert "mirror" not in r["Messages"]
         assert "existing environment was not changed" in r["Messages"]
+
+
+@needs_pwsh
+@pytest.mark.parametrize("shell", POWERSHELLS)
+@pytest.mark.parametrize(
+    "state, signed, expected, calls",
+    [
+        ("1", True, "signed-managed", "signed"),
+        ("1", False, "managed", "signed uv"),  # offline, or another Python version was asked for
+        ("0", True, "managed", "uv"),
+        ("2", True, "managed", "uv"),  # evaluation mode blocks nothing
+        (None, True, "managed", "uv"),  # Windows without Smart App Control
+    ],
+)
+def test_smart_app_control_starts_on_the_signed_python(shell, state, signed, expected, calls):
+    policy = (
+        "$null"
+        if state is None
+        else f"[pscustomobject]@{{ VerifiedAndReputablePolicyState = {state} }}"
+    )
+    script = f"""
+$ErrorActionPreference = 'Stop'
+$script:Calls = @()
+function step {{ param($Name, $Message) }}
+function substep {{ param($Message, $Color) }}
+function Get-ItemProperty {{ param($LiteralPath, $ErrorAction) return {policy} }}
+function Resolve-UvManagedPython {{
+    param($Minor, $Patch, $Arch)
+    $script:Calls += 'uv'
+    return @{{ Full = '3.13.17'; Arch = $Arch; Source = 'managed' }}
+}}
+function Resolve-SignedManagedPython {{
+    param($Minor, $Patch, $Arch, [switch]$CacheOnly)
+    if ($CacheOnly) {{ throw 'Smart App Control may download it' }}
+    $script:Calls += 'signed'
+    if (${str(signed).lower()}) {{ return @{{ Full = '3.13.17'; Arch = $Arch; Source = 'signed-managed' }} }}
+}}
+{_function('Test-SmartAppControlOn')}
+function Run {{
+    $PythonVersion = '3.13'; $PythonPatchRequest = ''; $PythonRequestLabel = '3.13'; $PythonArch = 'x86_64'
+{SMART_APP_CONTROL_SITE}
+    return $DetectedPython
+}}
+$r = Run
+"$($r.Source)|$($script:Calls -join ' ')"
+"""
+    assert _pwsh(shell, script, {}).splitlines()[-1] == f"{expected}|{calls}"
 
 
 @needs_pwsh

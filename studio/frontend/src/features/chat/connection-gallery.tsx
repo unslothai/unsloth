@@ -158,8 +158,8 @@ export function ConnectionGallery({
     <SettingsSection
       title="Connect"
       action={
-        <div className="flex items-center gap-2">
-        <div className="relative w-80 max-sm:w-44">
+        <div className="flex min-w-0 items-center gap-2">
+        <div className="relative w-80 min-w-0 max-sm:w-44">
           <HugeiconsIcon
             icon={Search01Icon}
             className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"

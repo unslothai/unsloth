@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""PNG text chunks (tEXt, zTXt, iTXt): walk, read, strip and write them without decoding pixels."""
-
 from __future__ import annotations
 
 import struct
@@ -14,7 +12,7 @@ TEXT_CHUNKS = (b"tEXt", b"zTXt", b"iTXt")
 
 
 def iter_png_chunks(data: bytes) -> Iterator[tuple[bytes, bytes, int, int]]:
-    """(kind, body, start, end) per chunk, start/end spanning the whole chunk."""
+    """Yields (kind, body, start, end); start and end span the whole chunk."""
     if not data.startswith(PNG_SIGNATURE):
         raise ValueError("Not a PNG file.")
     offset = len(PNG_SIGNATURE)
@@ -24,7 +22,7 @@ def iter_png_chunks(data: bytes) -> Iterator[tuple[bytes, bytes, int, int]]:
         start = offset + 8
         end = start + length
         if end + 4 > len(data):
-            # Truncated file: stop at what is readable rather than fail the whole card.
+            # Truncated file: keep what is readable.
             return
         yield kind, data[start:end], offset, end + 4
         offset = end + 4
@@ -33,7 +31,7 @@ def iter_png_chunks(data: bytes) -> Iterator[tuple[bytes, bytes, int, int]]:
 
 
 def _inflate(data: bytes, budget: list[int]) -> bytes:
-    # Bounded across the whole file: a few KB of zlib can expand to gigabytes, and a PNG can repeat chunks.
+    # Bounded across the whole file: small zlib chunks can expand hugely and repeat.
     inflater = zlib.decompressobj()
     out = inflater.decompress(data, max(budget[0], 1))
     budget[0] -= len(out)
@@ -49,7 +47,6 @@ def chunk_key(body: bytes) -> str:
 def read_text_chunk(
     kind: bytes, body: bytes, keys: tuple[str, ...], budget: list[int]
 ) -> Optional[tuple[str, bytes]]:
-    """A wanted text chunk's lower-cased key and raw text bytes; other chunks are never inflated."""
     key = chunk_key(body)
     if key not in keys:
         return None
@@ -68,7 +65,6 @@ def read_text_chunk(
 
 
 def strip_png_text(data: bytes) -> bytes:
-    """The PNG without its text chunks, so a stored avatar does not carry a stale card."""
     out = bytearray(PNG_SIGNATURE)
     for kind, _body, start, end in iter_png_chunks(data):
         if kind in TEXT_CHUNKS:

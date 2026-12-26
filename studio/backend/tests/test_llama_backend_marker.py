@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The backend's marker reader must agree with install_llama_prebuilt.py, which writes the marker."""
-
 from __future__ import annotations
 
 import importlib
@@ -80,7 +78,6 @@ def test_public_backend_selector_outranks_the_legacy_flag(primary, legacy, expec
 
 
 def test_the_api_offers_exactly_the_requestable_backends():
-    """The Literal is what FastAPI validates, so every installer backend must be in it or 422."""
     from typing import get_args
 
     from routes.llama import LlamaBackendRequest
@@ -90,9 +87,7 @@ def test_the_api_offers_exactly_the_requestable_backends():
 
 
 def test_the_api_reports_an_unreadable_newer_backend_request_verbatim():
-    """An unreadable backend request from a newer Unsloth is reported verbatim, never coerced to auto."""
     from routes.llama import LlamaBackendStatusResponse
-
     response = LlamaBackendStatusResponse(backend_request = "sycl")
 
     assert response.backend_request == "sycl"
@@ -112,7 +107,7 @@ def test_the_api_reports_an_unreadable_newer_backend_request_verbatim():
         ({"force_cpu": True}, True),
         ({"backend_request": "vulkan"}, True),
         ({"backend_request": "cpu"}, True),
-        # unreadable counts as chosen: undoing a choice we cannot name is the wrong guess
+        # Unreadable counts as chosen, so we never undo a choice we cannot name.
         ({"llama_backend": "sycl"}, True),
         ({"backend_request": "sycl"}, True),
     ],

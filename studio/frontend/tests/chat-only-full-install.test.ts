@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Settings > General's Install type row upgrades a Desktop Chat only install through the manual
-// repair; it used to be reachable only through a Train tooltip aimed at Danger zone.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -26,7 +23,6 @@ test("only a measured no_torch verdict with a managed repair can be upgraded", (
   assert.equal(canUpgradeToFullInstall("no_torch", null, false, managed), false);
   assert.equal(canUpgradeToFullInstall("no_torch", null, true, null), false);
   assert.equal(canUpgradeToFullInstall("no_torch", null, true, external), false);
-  // A Mac the MLX wheels skip.
   assert.equal(canUpgradeToFullInstall("no_torch", MAC_HINT, true, managed), false);
   for (const reason of [
     "no_gpu",
@@ -47,7 +43,7 @@ test("Settings search finds the row by what a Chat only user would type", () => 
   const entry = "settings.general.fullInstall.label";
   assert.ok(index.general.includes(entry));
   assert.ok(renderedSearchEntries(index, "general", "huggingface", true, true).includes(entry));
-  // The row renders nothing on a full install, so search must not scroll to it there.
+  // A full install renders no row, so search must not scroll to it.
   assert.ok(!renderedSearchEntries(index, "general", "huggingface", true, false).includes(entry));
   assert.ok(
     !createSettingsSearchIndex({ desktop: false, closeToTray: false, menuBarIcon: false }).general.includes(entry),
@@ -109,12 +105,10 @@ test("the greyed Train row opens the full install dialog when the upgrade is off
   const source = await readSrcAsync("components/app-sidebar.tsx");
   const row = /train: \{[\s\S]*?\n    \},\n/.exec(source);
   assert.ok(row, "could not find the train nav row");
-  // Clickable (not natively disabled) only while the upgrade is offered, and greyed all the same.
   assert.match(row[0], /disabled: trainBlocked && !fullInstall,/);
   assert.match(row[0], /dimmed: trainBlocked && fullInstall !== null,/);
   assert.match(row[0], /setFullInstallOpen\(true\)/);
   assert.match(row[0], /5 GB/);
-  // Never navigates or preloads Train on a Chat only install.
   assert.match(row[0], /if \(trainBlocked\) \{[\s\S]*?return;\n        \}\n        navigateFromRow/);
   assert.match(row[0], /onIntent: \(\) => \{\n        if \(trainBlocked\) return;/);
   assert.match(source, /<FullInstallDialog\s+open=\{fullInstallOpen\}/);
@@ -129,7 +123,6 @@ test("the Train hint and the Export banner both carry an Install Training button
     row[0],
     /tooltipAction: fullInstall\s*\? \{ label: "Install Training", onClick: \(\) => setFullInstallOpen\(true\) \}\s*: undefined,/,
   );
-  // The inline row renders it, and a still-spinning row never offers it.
   assert.match(sidebar, /tooltipAction=\{rowState\.pending \? undefined : row\.tooltipAction\}/);
   assert.match(sidebar, /<Button size="xs" onClick=\{tooltipAction\.onClick\}>/);
   // The More flyout renders no button, so its title keeps the click guidance.
@@ -141,7 +134,7 @@ test("the Train hint and the Export banner both carry an Install Training button
   const banner = /<AlertTitle>Export unavailable<\/AlertTitle>[\s\S]*?<\/Alert>/.exec(exportPage);
   assert.ok(banner, "could not find the Export unavailable banner");
   assert.match(banner[0], /\{offerFullInstall && \([\s\S]*?setFullInstallOpen\(true\)[\s\S]*?Install Training/);
-  // Without a GPU the full install trains on CPU and still cannot export, so the banner does not offer it.
+  // Without a GPU a full install still cannot export, so the banner does not offer it.
   assert.match(
     exportPage,
     /const offerFullInstall = canUpgrade && hardware\.exportUnsupportedReason === "no_torch";/,

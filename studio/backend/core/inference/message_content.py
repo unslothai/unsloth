@@ -41,7 +41,6 @@ def named_turn(turn: dict, source: Any) -> dict:
 
 
 def pasted_text_body(text: str) -> str:
-    """Body of a wrapped paste, or "" for anything else."""
     if not text.startswith(_PASTED_TEXT_OPEN):
         return ""
     body_start = text.find("\n")
@@ -71,7 +70,7 @@ def message_text_with_pastes(message: Any) -> str:
 
 
 def with_attachments(message: dict) -> Any:
-    """Content plus the attachment text and image parts Chat sends with it (`collectTextParts`, `collectImageParts`)."""
+    """Mirrors the parts Chat sends (`collectTextParts`, `collectImageParts`)."""
     content = message.get("content")
     attachments = message.get("attachments")
     if not isinstance(attachments, list) or str(message.get("role") or "") == "assistant":
@@ -92,3 +91,10 @@ def with_attachments(message: dict) -> Any:
     if isinstance(content, str) and content:
         return [{"type": "text", "text": content}, *attached]
     return attached
+
+
+def is_injected(message: dict, prefixes: tuple[str, ...] = ("rag_auto_", "conv_recall_")) -> bool:
+    """An automatic search or recall: retrieved passages, so archiving them would self-feed the index."""
+    ids = [message.get("tool_call_id")]
+    ids += [(call or {}).get("id") for call in message.get("tool_calls") or ()]
+    return any(str(value or "").startswith(prefixes) for value in ids)

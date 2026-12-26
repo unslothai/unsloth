@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Muse Glimmer on integrated NVIDIA chips: RTX Spark (Windows) and DGX Spark (Linux) draft with ngram-mod + DFlash2."""
-
 from __future__ import annotations
 
 import sys
@@ -49,7 +47,7 @@ def test_a_spark_drafts_with_both_at_the_same_context(plans, name):
     argv, summ = plans[name]
     base = plans[f"{name}_off"][1]
     assert "dflash" not in base["spec"]
-    assert summ["spec"] == "ngram-mod,dflash:5+md"
+    assert summ["spec"] == "ngram-mod:24/48/64,dflash:5+md"
     assert summ["b"] == "-"  # the smaller batch belongs to cards the model spills from
     for key in ("c", "np", "ub", "kv", "fit", "ngl", "load"):
         assert summ[key] == base[key], key

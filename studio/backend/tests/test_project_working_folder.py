@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A project can run its tools in an existing folder of the user's (#10873, #9321).
-
-The folder is only ever pointed at: the managed workspace stays where it was, a project delete
-removes that and nothing else, and a folder that moved or was replaced is never followed.
-"""
-
 import asyncio
 import os
 import base64
@@ -19,10 +13,13 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import threading
 import uuid
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from urllib.parse import unquote
 
 import pytest
 from fastapi import HTTPException
@@ -1167,6 +1164,189 @@ def test_attachment_copies_are_git_ignored_in_the_users_folder(env, monkeypatch)
     assert (copies / ".gitignore").read_text() == "mine\n"
 
 
+def _attach(
+    env,
+    chat,
+    project = "p1",
+    data = b"940 euros\n",
+    name = "lease.txt",
+):
+    from core import chat_originals
+
+    sha256, size = chat_originals.save([data])
+    studio_db.upsert_chat_thread(
+        {"id": chat, "title": chat, "modelType": "base", "projectId": project, "createdAt": 1}
+    )
+    original = {"sha256": sha256, "sizeBytes": size}
+    attachment = {"id": f"{name}-{chat}", "type": "document", "name": name, "original": original}
+    message = {"id": f"{chat}-{name}", "threadId": chat, "role": "user", "content": []}
+    studio_db.upsert_chat_message({**message, "attachments": [attachment], "createdAt": 1})
+    session = f"project-{project}" if project else chat
+    env.tools.materialize_sandbox_attachments(session, [(sha256, name)])
+    copy = Path(env.tools._get_workdir(session), env.tools.sandbox_attachment_path(sha256, name))
+    assert copy.read_bytes() == data
+    return copy
+
+
+def _delete_file(chat, name = "lease.txt"):
+    from core import library
+    assert library.delete_item(f"attachment:{chat}-{name}:{name}-{chat}")
+
+
+def _delete_chats(*ids, delete_files = True):
+    from routes import chat_history
+    asyncio.run(
+        chat_history.delete_threads(
+            chat_history.ChatDeleteRequest(ids = list(ids), delete_files = delete_files),
+            SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace())),
+            "u",
+        )
+    )
+
+
+@pytest.mark.parametrize("project", [None, "p1"])
+@pytest.mark.parametrize("page", ["library", "settings"])
+def test_a_deleted_file_leaves_no_copy_for_the_tools(env, project, page):
+    from routes import chat_history
+
+    copy = _attach(env, "c1", project)
+    beside = _attach(env, "c1", project, name = "other name.txt")
+    if page == "library":
+        _delete_file("c1")
+    else:
+        chat_history.delete_attachment("c1-lease.txt", "lease.txt-c1", "u")
+    assert not copy.exists()
+    assert beside.exists()
+    _delete_file("c1", "other name.txt")
+    assert not beside.parent.exists()
+
+
+@pytest.mark.parametrize("delete_files", [True, False])
+@pytest.mark.parametrize("own_folder", [True, False])
+def test_a_deleted_project_chat_leaves_no_copy_of_its_files(env, own_folder, delete_files):
+    if own_folder:
+        _use_repo(env)
+    copy = _attach(env, "c1")
+    mine = Path(env.tools._get_workdir("project-p1"), "lease.txt")
+    made = copy.with_name("lease_summary.txt")
+    for path in (mine, made):
+        path.write_bytes(copy.read_bytes())
+    _delete_chats("c1", delete_files = delete_files)
+    assert not copy.exists()
+    assert mine.exists() and made.exists()
+
+
+def test_a_copy_stays_while_another_chat_that_uses_the_folder_has_the_file(env):
+    _use_repo(env)
+    studio_db.upsert_chat_project(
+        {"id": "p2", "name": "Same folder", "createdAt": 1, "updatedAt": 1},
+        working_folder = (str(env.repo), _identity(env.repo)),
+    )
+    copy = _attach(env, "c1")
+    _attach(env, "c2")
+    assert _attach(env, "c3", "p2") == copy
+    studio_db.fork_chat_thread("c1", None, "fork", 2, lambda: uuid.uuid4().hex)
+    _delete_file("c1")
+    _delete_chats("c1")
+    assert copy.exists()
+    _delete_chats("fork")
+    assert copy.exists()
+    _delete_file("c2")
+    assert copy.exists()
+    _delete_chats("c3")
+    assert not copy.exists()
+
+
+def test_an_edited_copy_outlives_its_file_and_chat(env):
+    copy = _attach(env, "c1")
+    copy.write_text("940 euros, paid\n")
+    _delete_file("c1")
+    _delete_chats("c1")
+    assert copy.read_text() == "940 euros, paid\n"
+
+
+@pytest.mark.parametrize("project", [None, "p1"])
+def test_a_copy_goes_once_the_tool_running_beside_it_ends(env, project):
+    copy = _attach(env, "c1", project)
+    with env.tools._session_in_flight("project-p1" if project else "c1"):
+        _delete_file("c1")
+        time.sleep(0.7)
+        assert copy.exists()
+    deadline = time.monotonic() + 10
+    while copy.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not copy.exists()
+
+
+def test_a_file_sent_again_while_a_tool_runs_keeps_its_copy(env):
+    copy = _attach(env, "c1")
+    with env.tools._session_in_flight("project-p1"):
+        _delete_file("c1")
+        _attach(env, "c2")
+    time.sleep(1)
+    assert copy.exists()
+
+
+def test_a_copy_left_in_the_folder_a_chat_moved_out_of_goes_too(env):
+    copy = _attach(env, "c1")
+    studio_db.update_chat_thread("c1", {"projectId": None})
+    _use_repo(env)
+    _delete_file("c1")
+    assert not copy.exists()
+
+
+def test_copies_in_a_folder_the_project_left_go_too(env, tmp_path):
+    _use_repo(env)
+    copy = _attach(env, "c1")
+    edited = _attach(env, "c1", data = b"costs\n", name = "costs.txt")
+    edited.write_text("costs, added up\n")
+    other = tmp_path / "other"
+    other.mkdir()
+    studio_db.set_chat_project_working_folder("p1", str(other), _identity(other))
+    _delete_file("c1")
+    _delete_file("c1", "costs.txt")
+    assert not copy.exists()
+    assert edited.exists()
+
+
+@pytest.mark.parametrize("delete_files", [True, False])
+def test_a_deleted_project_leaves_no_copies_in_the_users_folder(env, delete_files):
+    from routes import chat_history
+
+    managed = _attach(env, "c1")
+    _use_repo(env)
+    copy = _attach(env, "c2", data = b"plan\n", name = "plan.txt")
+    edited = _attach(env, "c2", data = b"costs\n", name = "costs.txt")
+    edited.write_text("costs, added up\n")
+    request = SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace()))
+    asyncio.run(chat_history.delete_project("p1", request, delete_files, "u"))
+    assert not copy.exists() and not managed.exists()
+    assert edited.exists() and (env.repo / "main.py").exists()
+
+
+def test_clearing_all_chats_leaves_no_copies_in_projects(env):
+    from routes import chat_history
+
+    copy = _attach(env, "c1")
+    request = SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace()))
+    asyncio.run(chat_history.clear_history(request, None, False, "u"))
+    assert not copy.exists()
+
+
+def test_a_copy_is_never_deleted_through_a_link(env, tmp_path):
+    _use_repo(env)
+    copy = _attach(env, "c1")
+    outside = tmp_path / "outside"
+    copies = env.repo / env.tools._ATTACHMENTS_DIR
+    copies.rename(outside)
+    try:
+        copies.symlink_to(outside, target_is_directory = True)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    _delete_file("c1")
+    assert copy.exists()
+
+
 def test_windows_cmd_isolated_keeps_cmd_in_auto_for_the_users_folder(env, monkeypatch):
     from core.inference import os_sandbox
 
@@ -1249,9 +1429,6 @@ def test_agents_md_is_read_from_the_users_folder(env, monkeypatch):
 
 
 def test_the_prompt_names_the_users_folder_exactly_when_the_tools_run_there(env, monkeypatch):
-    """The nudge says the cwd is the user's project, where a model otherwise answered "What
-    project/files?"; it must not say so for the managed folder, a replaced folder, another
-    account or a plain chat."""
     runs_there = env.tools.session_runs_in_user_folder
     assert not runs_there("project-p1")
     assert not runs_there("thread-1")
@@ -1334,13 +1511,386 @@ def test_add_to_project_lands_where_the_tools_run(env, tmp_path):
     assert (env.repo / "images" / "gen-2.png").read_bytes() == b"mine"
 
 
-def test_the_library_does_not_list_the_users_folder(env):
+@pytest.fixture
+def folders(env, monkeypatch):
+    from core import chat_originals
+    from routes import chat_history, inference
+    from utils import native_path_leases
+
+    originals = env.repo.parent / "originals"
+    originals.mkdir()
+    monkeypatch.setattr(chat_originals, "originals_dir", lambda: originals)
+    sha = hashlib.sha256(b"rent,900").hexdigest()
+    (originals / sha).write_bytes(b"rent,900")
+    copy = env.tools.sandbox_attachment_path(sha, "sheet.csv")
+
+    def choose(path, project_id = "p1"):
+        if path is None:
+            return chat_history.clear_project_working_folder(project_id, "u").folder
+        monkeypatch.setattr(
+            native_path_leases, "verify_native_path_lease", lambda lease, **_: _grant(path)
+        )
+        body = chat_history.ChatProjectWorkingFolder(nativePathLease = "lease")
+        return chat_history.set_project_working_folder(project_id, body, "u").folder
+
+    def make(name):
+        folder = env.repo.parent / name
+        folder.mkdir(exist_ok = True)
+        (folder / "budget.md").write_text(name)
+        return folder
+
+    def read(session, name = "budget.md"):
+        try:
+            return Path(inference._sandbox_regular_file(session, name)[1]).read_text()
+        except HTTPException as exc:
+            return exc.status_code
+
+    def attach(project_id = "p1"):
+        thread = {"id": f"t-{project_id}", "projectId": project_id, "modelType": "base"}
+        studio_db.upsert_chat_thread({**thread, "createdAt": 1})
+        sheet = {"id": "a", "name": "sheet.csv", "original": {"sha256": sha, "sizeBytes": 8}}
+        message = {"id": f"m-{project_id}", "threadId": thread["id"], "role": "user", "content": []}
+        studio_db.upsert_chat_message({**message, "attachments": [sheet], "createdAt": 1})
+
+    def sheet(project_id = "p1"):
+        session = f"project-{project_id}"
+        env.tools.materialize_sandbox_attachments(session, [(sha, "sheet.csv")])
+        return Path(env.tools._get_workdir(session)) / copy
+
+    attach()
+    return SimpleNamespace(choose = choose, make = make, read = read, attach = attach, sheet = sheet)
+
+
+def _ran_in(result):
+    return result.partition("\n__FOLDER__:")[2].partition("\n")[0]
+
+
+def test_a_result_names_the_folder_its_call_ran_in(env, folders):
+    from core.inference.tool_loop_controller import strip_result_for_model
+
+    def run(tool = "python", **arguments):
+        arguments = arguments or {"code": "open('made.txt', 'w').write('x'); print('ok')"}
+        return env.tools.execute_tool(tool, arguments, session_id = "project-p1")
+
+    managed = Path(env.tools._get_workdir("project-p1"))
+    assert "__FOLDER__" not in run()
+    folders.choose(env.repo)
+    made = run()
+    assert _ran_in(made) == "1"
+    assert strip_result_for_model(made, "python").strip() == "ok"
+    assert _ran_in(run("terminal", command = "exit 3")) == "1"
+    edit = {"old_string": "print('hi')", "new_string": "print('bye')"}
+    edited = run("edit_file", path = "main.py", edits = [edit])
+    assert (_ran_in(edited), edited.startswith("Edited ")) == ("1", True)
+    assert strip_result_for_model(edited, "edit_file") == edited.partition("\n__FOLDER__:")[0]
+    created = run("edit_file", path = "new.py", edits = [{"old_string": "", "new_string": "1"}])
+    assert (_ran_in(created), "__FILES__" in created) == ("1", True)
+    faked = run(code = "print('a\\n__FOLDER__:7')")
+    assert _ran_in(faked) == "1"
+    folders.choose(None)
+    assert _ran_in(run()) == "0"
+    assert (managed / "made.txt").exists() and (env.repo / "made.txt").exists()
+
+
+def test_a_picture_names_the_folder_it_was_made_in(env, folders, monkeypatch):
+    from core.inference import generate_image_tool
+    from core.inference.tool_loop_controller import strip_result_for_model
+
+    envelope = '\n__FILES__:[{"name": "a.png", "size": 1}]\n__IMAGES__:["a.png"]'
+    monkeypatch.setattr(
+        generate_image_tool, "run_generate_image", lambda *_, **__: "Made" + envelope
+    )
+    folders.choose(env.repo)
+    made = env.tools.execute_tool("generate_image", {"prompt": "a"}, session_id = "project-p1")
+    assert made == "Made\n__FOLDER__:1" + envelope
+    assert strip_result_for_model(made, "generate_image") == "Made"
+
+
+def test_a_reply_keeps_the_files_of_the_folder_it_ran_in(env, folders):
+    managed = Path(env.tools._get_workdir("project-p1"))
+    (managed / "budget.md").write_text("managed")
+    assert folders.read("project-p1@0") == "managed"
+    a, b = folders.make("a"), folders.make("b")
+    assert [folders.choose(folder) for folder in (a, b, a, b)] == [1, 2, 1, 2]
+
+    def seen():
+        return [folders.read(f"project-p1{at}") for at in ("", "@0", "@1", "@2", "@managed")]
+
+    assert seen() == ["b", "managed", "a", "b", "managed"]
+    assert folders.choose(None) == 0
+    assert seen() == ["managed", "managed", "a", "b", "managed"]
+
+
+def test_a_link_without_its_folder_or_file_opens_as_it_did_before(env, folders, monkeypatch):
+    from routes import inference
+
+    monkeypatch.setattr(inference, "_authenticate_header_or_query", AsyncMock())
+    a, b = folders.make("a"), folders.make("b")
+    folders.choose(a)
+    folders.choose(b)
+    unknown = [folders.read(f"project-p1@{at}") for at in ("7", "9" * 5000, "\u0661")]
+    assert unknown == ["b", 404, 404]
+    (a / "budget.md").rename(a / "other.md")
+    assert folders.read("project-p1@1") == "b"
+    listed = [
+        asyncio.run(inference.list_sandbox_files("project-p1@1", None, file = name))["path"]
+        for name in ("budget.md", "other.md")
+    ]
+    assert listed == [str(b), str(a)]
+    renamed = a.rename(a.with_name("renamed"))
+    assert folders.read("project-p1@1", "other.md") == 404
+    folders.choose(renamed)
+    assert folders.read("project-p1@1", "other.md") == "a"
+    folders.choose(b)
+    (b / "budget.md").unlink()
+    assert folders.read("project-p1@managed") == 404
+
+
+def test_a_folder_restored_at_its_path_opens_older_and_newer_files(env, folders):
+    a = folders.make("a")
+    folders.choose(a)
+    shutil.copytree(a, a.with_name("backup"))
+    a.rename(a.with_name("a-old"))
+    a.with_name("backup").rename(a)
+    folders.choose(a)
+    command = {"command": "echo new > new.md"}
+    ran = env.tools.execute_tool("terminal", command, session_id = "project-p1")
+    assert folders.read("project-p1@1") == "a"
+    assert folders.read(f"project-p1@{_ran_in(ran)}", "new.md") == "new\n"
+    folders.choose(folders.make("b"))
+    assert folders.read(f"project-p1@{_ran_in(ran)}", "new.md") == "new\n"
+
+
+def _older_studio_chooses(folder, *also):
+    conn = studio_db.get_connection()
+    identity = ":".join(map(str, _identity(folder))) if folder else None
+    conn.execute(
+        "UPDATE chat_projects SET working_folder = ?, working_folder_identity = ?, "
+        f"working_folder_stable_identity = NULL {' '.join(also)} WHERE id = 'p1'",
+        (str(folder) if folder else None, identity),
+    )
+    conn.commit()
+    conn.close()
+
+
+@pytest.mark.parametrize("before", ["never a folder", "renamed", "in a folder"])
+def test_replies_from_before_the_update(env, folders, before):
+    managed = Path(env.tools._get_workdir("project-p1"))
+    (managed / "budget.md").write_text("managed")
+    a, b = folders.make("a"), folders.make("b")
+    edited = ", updated_at = 2" if before == "renamed" else ""
+    chosen = a if before == "in a folder" else None
+    _older_studio_chooses(chosen, ", working_folders = NULL", edited)
+    certain = before == "never a folder"
+    first = folders.choose(b)
+    assert folders.read("project-p1@0") == ("managed" if certain else "b")
+    assert first == (1 if certain else 2)
+    folders.choose(a)
+    assert folders.read("project-p1@0") == ("managed" if certain else "a")
+    assert folders.read(f"project-p1@{first}") == "b"
+
+
+def test_new_replies_name_the_folder_chosen_before_the_update(env, folders):
+    from routes import chat_history
+
+    def updated(folder, *also):
+        _older_studio_chooses(folder, *also)
+        studio_db.reset_schema_state_for_tests()
+        ran = env.tools.execute_tool("terminal", {"command": "ls"}, session_id = "project-p1")
+        project = chat_history._project_out(studio_db.get_chat_project("p1"))
+        assert project.folder == project.unmarkedFolder == int(_ran_in(ran))
+        assert folders.read("project-p1@0") == folders.read("project-p1")
+        return f"project-p1@{_ran_in(ran)}"
+
+    a, b, c = (folders.make(name) for name in "abc")
+    in_a = updated(a, ", working_folders = NULL")
+    folders.choose(b)
+    in_c = updated(c)
+    folders.choose(b)
+    assert (folders.read(in_a), folders.read(in_c)) == ("a", "c")
+
+
+@pytest.mark.parametrize("delete_files", [False, True])
+def test_kept_files_of_a_deleted_project_still_open(env, folders, delete_files):
+    from routes import chat_history
+
+    a = folders.make("a")
+    project = {"id": "p2", "name": "Two", "createdAt": 1, "updatedAt": 1}
+    studio_db.upsert_chat_project(project, working_folder = (str(a), _identity(a)))
+    assert folders.choose(None, "p2") == 1
+    folders.attach("p2")
+    (Path(env.tools._get_workdir("project-p2")) / "report.md").write_text("report")
+    result = {"text": "", "images": [], "sessionId": "project-p2", "folder": 1}
+    content = [{"type": "tool-call", "toolName": "python", "result": result}]
+    message = {"id": "r", "threadId": "t-p2", "role": "assistant", "content": content}
+    studio_db.upsert_chat_message({**message, "createdAt": 2})
+    studio_db.update_chat_thread("t-p2", {"projectId": None})
+    request = SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace()))
+    asyncio.run(chat_history.delete_project("p2", request, delete_files, "u"))
+    assert folders.read("project-p2@1", "report.md") == "report"
+
+
+def test_two_changes_at_once_both_count(env, folders):
+    for turn in range(20):
+        project = f"r{turn}"
+        studio_db.upsert_chat_project({"id": project, "name": "R", "createdAt": 1, "updatedAt": 1})
+        both = [folders.make(f"{name}{turn}") for name in "xy"]
+        gate = threading.Barrier(2)
+
+        def choose(
+            folder,
+            project = project,
+            gate = gate,
+        ):
+            gate.wait()
+            studio_db.set_chat_project_working_folder(project, str(folder), _identity(folder))
+
+        threads = [threading.Thread(target = choose, args = (folder,)) for folder in both]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        saved = studio_db.get_chat_project(project)["folders"]
+        assert {known["workingFolder"] for known in saved} == {None, *map(str, both)}
+
+
+def test_a_project_id_may_look_like_a_folder_of_another(env, folders):
+    for project in ("notes", "notes@0", "other@0"):
+        studio_db.upsert_chat_project(
+            {"id": project, "name": project, "createdAt": 1, "updatedAt": 1}
+        )
+        Path(env.tools._get_workdir(f"project-{project}"), "budget.md").write_text(project)
+        assert folders.read(f"project-{project}@0") == project
+    assert folders.read("project-other@0") == "other@0"
+
+
+def test_a_folder_an_older_studio_chose_in_between(env, folders):
+    a, b, c = (folders.make(name) for name in "abc")
+    folders.choose(a)
+    for folder in (b, c):
+        _older_studio_chooses(folder)
+        ran = env.tools.execute_tool("terminal", {"command": "ls"}, session_id = "project-p1")
+        assert _ran_in(ran) == ""
+        assert (folders.read("project-p1@0"), folders.read("project-p1@1")) == (folder.name, "a")
+    assert [folders.choose(folder) for folder in (b, c, a)] == [3, 2, 1]
+
+
+def test_an_api_key_or_another_account_gets_no_earlier_folder(env, folders, monkeypatch):
+    from auth import policy
+
+    (Path(env.tools._get_workdir("project-p1")) / "budget.md").write_text("managed")
+    folders.choose(folders.make("a"))
+    folders.choose(None)
+    with monkeypatch.context() as key:
+        key.setattr(policy, "api_full_access_refused", lambda: True)
+        assert folders.read("project-p1@1") == "managed"
+    assert folders.read("project-p1@1") == "a"
+    monkeypatch.setattr(env.tools, "is_owner_context", lambda: False)
+    assert folders.read("project-p1@1") == 404
+
+
+def test_an_edited_attachment_comes_along_when_the_folder_is_changed(env, folders):
+    a, b = folders.make("a"), folders.make("b")
+    folders.sheet().write_text("rent,950")
+    folders.sheet().with_name("unpacked.txt").write_text("n")
+    folders.choose(a)
+    assert folders.sheet().read_text() == "rent,950"
+    assert not folders.sheet().with_name("unpacked.txt").exists()
+    assert (a / ".unsloth_attachments" / ".gitignore").read_text().strip() == "*"
+    folders.choose(b)
+    assert folders.sheet().read_text() == "rent,950"
+
+
+def test_a_copy_that_is_already_there_is_never_touched(env, folders):
+    a, b = folders.make("a"), folders.make("b")
+    folders.choose(a)
+    folders.sheet().write_text("monday")
+    unplugged = a.rename(a.with_name("unplugged"))
+    folders.choose(b)
+    assert folders.sheet().read_text() == "rent,900"
+    folders.sheet().write_text("tuesday")
+    unplugged.rename(a)
+    folders.choose(a)
+    assert folders.sheet().read_text() == "monday"
+    folders.choose(b)
+    assert folders.sheet().read_text() == "tuesday"
+
+    studio_db.upsert_chat_project({"id": "p2", "name": "Two", "createdAt": 1, "updatedAt": 1})
+    folders.attach("p2")
+    shared = folders.make("shared")
+    folders.choose(shared, "p2")
+    untouched = folders.sheet("p2")
+    folders.choose(shared)
+    assert untouched.read_text() == "rent,900"
+
+
+def test_an_attachment_a_tool_is_still_writing_is_left_out(env, folders):
+    a, b = folders.make("a"), folders.make("b")
+    folders.choose(a)
+    path = folders.sheet()
+    code = (
+        "import pathlib, time\n"
+        f"f = open({str(path.relative_to(a))!r}, 'w')\n"
+        "f.write('row 1\\n'); f.flush(); pathlib.Path('started').touch()\n"
+        "while not pathlib.Path('go').exists(): time.sleep(0.02)\n"
+        "f.write('row 2\\n'); f.close()\n"
+    )
+    call = threading.Thread(
+        target = env.tools.execute_tool,
+        args = ("python", {"code": code}),
+        kwargs = {"session_id": "project-p1"},
+    )
+    call.start()
+    while not (a / "started").exists():
+        time.sleep(0.02)
+    folders.choose(b)
+    assert folders.sheet().read_text() == "rent,900"
+    (a / "go").touch()
+    call.join()
+    assert path.read_text() == "row 1\nrow 2\n"
+
+
+def test_an_attachment_another_program_is_saving_is_left_out(env, folders, monkeypatch):
+    a = folders.make("a")
+    path = folders.sheet()
+    path.write_text("half")
+    with monkeypatch.context() as saving:
+        saving.setattr(time, "sleep", lambda _seconds: path.write_text("half and half"))
+        folders.choose(a)
+    assert folders.sheet().read_text() == "rent,900"
+
+
+def test_a_change_of_folder_never_fails_over_an_attachment(env, folders, monkeypatch):
+    from core.inference import moved_chats
+
+    folders.sheet().write_text("rent,950")
+    with monkeypatch.context() as denied:
+        denied.setattr(moved_chats, "_copy_in", lambda *_: 1 / 0)
+        assert folders.choose(folders.make("a")) == 1
+    assert folders.sheet().read_text() == "rent,900"
+    monkeypatch.setattr(moved_chats, "MAX_BYTES", 3)
+    folders.sheet().write_text("rent,950")
+    folders.choose(folders.make("b"))
+    assert folders.sheet().read_text() == "rent,900"
+
+
+def test_the_library_keeps_the_managed_files_and_never_lists_the_users_folder(env, folders):
     from core import library
 
-    assert any(s.project_id == "p1" for s in library._sandbox_sessions())
-    _use_repo(env)
-    assert not any(s.project_id == "p1" for s in library._sandbox_sessions())
-    assert not library._sandbox_session_eligible("project-p1")
+    managed = Path(env.tools._get_workdir("project-p1"))
+    (managed / "budget.md").write_text("mine")
+    (env.repo / "budget.md").write_text("theirs")
+    folders.choose(env.repo)
+    (item,) = library._sandbox_items()
+    assert (item["name"], item["projectId"]) == ("budget.md", "p1")
+    session, _, name = item["fileUrl"].removeprefix("/api/inference/sandbox/").partition("/")
+    assert folders.read(unquote(session), name) == "mine"
+    ref = item["id"].partition(":")[2]
+    assert library._delete_sandbox_file(ref)
+    assert not (managed / "budget.md").exists()
+    assert not library._delete_sandbox_file(ref)
+    assert (env.repo / "budget.md").read_text() == "theirs"
+    assert library._sandbox_items() == []
 
 
 def _grant(path):

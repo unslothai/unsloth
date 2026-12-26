@@ -1,15 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""post_patch rebuilds modules and drops their _hf_hook, so split models must re-hook them."""
-
 import sys
 import types
 
 import pytest
 from real_accelerator import (
     has_real_accelerator,
-)  # tests/_shared, on sys.path via tests/conftest.py
+)
 
 torch = pytest.importorskip("torch")
 pytest.importorskip("accelerate")
@@ -22,7 +20,7 @@ def _repair():
     return _repair_dispatch_hooks
 
 
-# `init_hook` moves real tensors, so a CUDA name needs that card and the CPU runner has none.
+# `init_hook` moves real tensors, so FAR is "meta": the CPU runner has no CUDA card.
 FAR = "meta"
 NEAR = "cpu"
 
@@ -60,7 +58,6 @@ def test_a_tied_module_the_map_placed_gets_its_hook_back():
 
 
 def test_a_bare_integer_names_the_card_the_map_meant(monkeypatch):
-    """`hf_device_map` gives CUDA entries as bare ints; torch needs the type."""
     import accelerate.hooks as ah
 
     seen = {}
@@ -93,7 +90,6 @@ def test_a_failed_attach_is_reported_not_swallowed():
 
 
 def test_a_module_that_already_has_a_hook_is_left_alone():
-    """Double-hooking a module moves its inputs twice per forward."""
     model = _Model({"embed_tokens": FAR, "layer": NEAR}, hooked = ["embed_tokens"])
     original = model.embed_tokens._hf_hook
 
@@ -112,14 +108,12 @@ def test_a_single_device_map_is_left_completely_alone():
 
 
 def test_no_map_at_all_is_not_an_error():
-    """`device_map = {"": 0}` leaves `hf_device_map` None, and that path trains."""
     model = _Model({})
     model.hf_device_map = None
     assert _repair()(model) == 0
 
 
 def test_a_cpu_or_disk_entry_is_never_hooked_here():
-    """Offload is a different mechanism with hooks of its own."""
     model = _Model({"embed_tokens": "cpu", "lm_head": "disk", "layer": FAR})
     assert _repair()(model) == 1, "only `layer` is repairable here"
     assert "embed_tokens" not in _hooked(model) and "lm_head" not in _hooked(model), (
@@ -138,7 +132,6 @@ def test_a_torch_device_cpu_entry_is_never_hooked_either():
 
 
 def _guards_of(tree, callee):
-    """The `if` conditions that decide whether `callee` runs, as expressions."""
     import ast
     return [
         node.test
@@ -152,7 +145,6 @@ def _guards_of(tree, callee):
 
 
 def _evaluate(expression, **names):
-    """Run a condition lifted out of the loader, with vLLM ownership stubbed to its contract."""
     import ast
 
     def _vllm_will_load_weights(fast_inference, num_labels = None):
@@ -168,14 +160,12 @@ def _evaluate(expression, **names):
 
 
 def test_the_llama_loader_stands_aside_under_vllm():
-    """vLLM owns the weights; the HF tree this would hook is not what runs."""
     import ast
     import inspect
     import textwrap
 
     from unsloth.models.llama import FastLlamaModel
 
-    # dedent, not lstrip: a method's body is indented throughout.
     tree = ast.parse(textwrap.dedent(inspect.getsource(FastLlamaModel.from_pretrained)))
     calls = [
         node
@@ -186,7 +176,7 @@ def test_the_llama_loader_stands_aside_under_vllm():
 
     guarded = _guards_of(tree, "_repair_dispatch_hooks")
     assert guarded, "the repair is no longer behind a condition at all"
-    # Evaluated, not matched by name: the guard may call a predicate instead of the flag.
+    # Evaluated, not name-matched: the guard may call a predicate instead of the flag.
     assert not any(_evaluate(guard, fast_inference = True, num_labels = None) for guard in guarded), (
         "the repair runs on a real vLLM load, so a vLLM load gets accelerate hooks "
         "on a module tree vLLM does not execute"
@@ -194,7 +184,6 @@ def test_the_llama_loader_stands_aside_under_vllm():
 
 
 def test_a_num_labels_load_is_hooked_even_when_fast_inference_was_asked_for():
-    """A num_labels load must be hooked even when fast_inference is set, since vLLM cannot serve it."""
     import ast
     import inspect
     import textwrap
@@ -242,7 +231,6 @@ def test_a_num_labels_load_is_hooked_even_when_fast_inference_was_asked_for():
 
 
 def _normalisation_block():
-    """Lifts from_pretrained's fast_inference normalisation so tests only use states it can reach."""
     import ast
     import inspect
     import textwrap
@@ -265,7 +253,6 @@ def _normalisation_block():
 
 
 def _normalise(fast_inference, num_labels = None):
-    """What `from_pretrained` leaves in `fast_inference` on the host the caller monkeypatched."""
     import unsloth.models.llama as llama
 
     scope = {
@@ -287,7 +274,6 @@ def _normalise(fast_inference, num_labels = None):
 
 
 def _host(monkeypatch, device_type, vllm_installed, capability):
-    """Install one (accelerator, vLLM present?, compute capability) machine on the loader."""
     import unsloth.models.llama as llama
 
     monkeypatch.setattr(llama, "DEVICE_TYPE", device_type)
@@ -302,7 +288,6 @@ def _host(monkeypatch, device_type, vllm_installed, capability):
 def test_asking_the_predicate_is_the_raw_flag_on_anything_but_a_classification_load(
     monkeypatch, device_type, vllm_installed, capability, fast_inference
 ):
-    """For num_labels=None, the predicate must equal the raw fast_inference flag on every machine."""
     import unsloth.models.llama as llama
 
     _host(monkeypatch, device_type, vllm_installed, capability)
@@ -321,18 +306,16 @@ def test_asking_the_predicate_is_the_raw_flag_on_anything_but_a_classification_l
 def test_a_classification_load_is_never_vllms_on_any_machine(
     monkeypatch, device_type, vllm_installed, capability
 ):
-    """The whole fix rests on this: there is no host where vLLM owns a `num_labels` load."""
     import unsloth.models.llama as llama
 
     _host(monkeypatch, device_type, vllm_installed, capability)
     reached = _normalise(True, num_labels = 2)
     assert llama._vllm_will_load_weights(reached, 2) is False
-    # num_labels = 0 is a real classification request; `is not None` is the rule, not truth.
+    # num_labels = 0 is a real classification request: the rule is `is not None`.
     assert llama._vllm_will_load_weights(reached, 0) is False
 
 
 def test_the_predicate_probes_nothing_when_it_short_circuits(monkeypatch):
-    """Short-circuit before probing vLLM or the driver; get_device_capability raises with no driver."""
     import unsloth.models.llama as llama
 
     def _no(*args, **kwargs):
@@ -348,8 +331,6 @@ def test_the_predicate_probes_nothing_when_it_short_circuits(monkeypatch):
 
 
 class _Classifier(torch.nn.Module):
-    """A `...ForSequenceClassification` shape: a trunk, a `score` head, no output embedding."""
-
     def __init__(self, device_map):
         super().__init__()
         self.model = torch.nn.Module()
@@ -362,10 +343,9 @@ class _Classifier(torch.nn.Module):
         return self.model.embed_tokens
 
     def get_output_embeddings(self):
-        return None  # a classification head is not an output embedding
+        return None
 
     def dispatch(self):
-        """What `dispatch_model` leaves behind: every far map entry carries a hook."""
         for name, device in self.hf_device_map.items():
             if str(device) in ("cpu", "disk"):
                 continue
@@ -373,14 +353,12 @@ class _Classifier(torch.nn.Module):
         return self
 
     def post_patch(self):
-        """What `patch_model_and_tokenizer` does: a NEW Embedding over the same weight."""
         old = self.model.embed_tokens
         self.model.embed_tokens = torch.nn.Embedding(8, 4, _weight = old.weight, _freeze = False)
         return self
 
 
 def test_a_split_classification_model_gets_its_rebuilt_embedding_hooked():
-    """A classifier's output embedding is None, so the rebuilt input embedding is the whole repair."""
     model = _Classifier({"model.embed_tokens": FAR, "model.layer": NEAR, "score": NEAR}).dispatch()
     assert hasattr(model.model.embed_tokens, "_hf_hook"), "fixture never dispatched"
 
@@ -403,7 +381,6 @@ def test_a_split_classification_model_gets_its_rebuilt_embedding_hooked():
     ids = ["single_device", "two_entries_one_device", "far_entry_is_offload"],
 )
 def test_running_the_repair_on_an_unsplit_classification_load_costs_it_nothing(device_map):
-    """Turning the repair on for `num_labels` loads must be free for everyone not split."""
     model = _Classifier(device_map).post_patch()
     before = _hooked(model)
     assert _repair()(model) == 0
@@ -455,7 +432,6 @@ def test_the_repair_stands_aside_for_an_offloaded_embedding():
     reason = "needs two real devices; `cpu` plus one card is enough, a CPU-only runner is not",
 )
 def test_the_whole_sequence_against_real_accelerate():
-    """dispatch, rebuild as `post_patch` does, repair, then train."""
     from accelerate import dispatch_model
 
     transformers = pytest.importorskip("transformers")
@@ -586,7 +562,6 @@ def test_io_same_device_follows_the_root_hook(monkeypatch):
 
 
 def _repairs_last_in(func):
-    """Is `_repair_dispatch_hooks` called after the last module-replacing call?"""
     import ast
     import inspect
     import textwrap
@@ -648,8 +623,6 @@ def test_the_loader_repairs_after_resizing_the_vocabulary():
 
 
 class _CoarseModel(torch.nn.Module):
-    """An endpoint covered by an ANCESTOR entry, which dispatch hooks anyway."""
-
     def __init__(self, device_map):
         super().__init__()
         self.model = torch.nn.Module()
@@ -666,7 +639,6 @@ class _CoarseModel(torch.nn.Module):
 
 
 def test_an_embedding_covered_only_by_an_ancestor_entry_is_repaired():
-    """`{"model": far, "lm_head": near}` never names `model.embed_tokens`."""
     model = _CoarseModel({"model": FAR, "lm_head": NEAR})
 
     _repair()(model)
@@ -686,7 +658,6 @@ def test_a_root_entry_covers_both_rebuilt_modules():
 
 
 def test_the_map_wins_over_a_covering_ancestor():
-    """Resolution is a fallback; overriding a real entry would relocate it."""
     model = _CoarseModel({"": NEAR, "model.embed_tokens": FAR})
 
     _repair()(model)
@@ -717,8 +688,6 @@ def _lift():
 
 
 class _WrappedModel(torch.nn.Module):
-    """A model whose endpoints are LoRA-style wrappers over hooked modules."""
-
     def __init__(
         self,
         wrap_in = True,
@@ -736,8 +705,6 @@ class _WrappedModel(torch.nn.Module):
 
 
 class _FakeLora(torch.nn.Module):
-    """Stands in for `peft.tuners.lora.Linear`: `base_layer` carries the hook."""
-
     def __init__(self, base_layer):
         super().__init__()
         self.base_layer = base_layer
@@ -755,7 +722,6 @@ def test_a_hook_on_base_layer_is_lifted_onto_the_adapter_wrapper():
 
 
 def test_the_lifted_hook_takes_the_base_layers_execution_device():
-    """A guessed device is worse than none: it relocates a placed module."""
     model = _WrappedModel(wrap_out = False)
     add_hook_to_module(
         model.embed.base_layer,

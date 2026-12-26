@@ -72,8 +72,7 @@ _POLICY_SEEN = "_unsloth_mixed_precision_policy_seen"
 
 
 def install_fsdp2_policy_provenance():
-    """Tag the policy accelerate builds from `mixed_precision` itself, so a user-written policy with
-    the same dtypes is never mistaken for it. Must run before the Accelerator is created."""
+    """Tags the policy accelerate builds from `mixed_precision`. Must run before the Accelerator is created."""
     try:
         from accelerate.utils import FullyShardedDataParallelPlugin
     except Exception:
@@ -101,8 +100,7 @@ def install_fsdp2_policy_provenance():
 
 
 def fill_fsdp2_mixed_precision(accelerator):
-    """Only rewrites accelerate's automatic policy (every dtype = compute dtype): it casts the loss
-    to float16, where the 65536 loss scale overflows and the scaler skips the first steps."""
+    """accelerate's automatic policy casts the loss to float16, where the 65536 loss scale overflows."""
     plugin = getattr(getattr(accelerator, "state", None), "fsdp_plugin", None)
     policy = getattr(plugin, "mixed_precision_policy", None)
     if policy is None or _keep_accelerate_defaults():
@@ -119,15 +117,13 @@ def fill_fsdp2_mixed_precision(accelerator):
         return policy
     if (
         policy.param_dtype != compute
-        # torch 2.6 stores reduce_dtype None when it equals param_dtype. None reduces in param_dtype up to
-        # torch 2.14 and in the parameter's own dtype from 2.15; both get the explicit float32 below.
+        # torch 2.6 stores reduce_dtype None when it equals param_dtype.
         or policy.reduce_dtype not in (None, compute)
         or getattr(policy, "output_dtype", None) not in (None, compute)
     ):
         return policy
     if not automatic:
-        # The Accelerator was built before Unsloth was imported, so whether accelerate or the caller
-        # wrote this policy is unknown. Only float16 overflows with it.
+        # Accelerator built before Unsloth's import: the policy's author is unknown, and only float16 overflows.
         if compute != torch.float16:
             return policy
         raise RuntimeError(
@@ -139,8 +135,7 @@ def fill_fsdp2_mixed_precision(accelerator):
         )
     changes = {"reduce_dtype": torch.float32}
     if compute == torch.float16:
-        # float16 gathers move the embedding / norm / lm_head backward into float16, where scaled
-        # gradients overflow; gather the float32 masters and let autocast cast like one GPU does.
+        # float16 gathers run the embedding / norm / lm_head backward in float16, where scaled gradients overflow.
         changes["param_dtype"] = None
     if hasattr(policy, "output_dtype"):
         changes["output_dtype"] = None
@@ -149,9 +144,7 @@ def fill_fsdp2_mixed_precision(accelerator):
 
 
 def unify_trainable_dtypes(accelerator, model):
-    """16-bit full finetuning runs without autocast with float32 norms, which accelerate does not
-    upcast and FSDP2 refuses ("FSDP expects uniform original parameter dtype"). A policy the caller
-    set is kept; only the master weights are upcast."""
+    """Upcasts mixed trainable weights, which FSDP2 refuses ("FSDP expects uniform original parameter dtype")."""
     trainable = [p for p in model.parameters() if p.requires_grad and p.is_floating_point()]
     dtypes = {p.dtype for p in trainable}
     if str(getattr(accelerator, "mixed_precision", "no")) != "no":
@@ -193,8 +186,7 @@ def unify_trainable_dtypes(accelerator, model):
 
 
 def _fsdp2_checks_frozen_dtypes():
-    """torch < 2.8 asserts one original dtype over every parameter of a unit, frozen ones included
-    (`FSDPParamGroup._init_mp_dtypes`); 2.8 checks only the trainable ones."""
+    """torch < 2.8 asserts one original dtype over every parameter of a unit, frozen ones included."""
     try:
         from torch.distributed.fsdp._fully_shard._fsdp_param_group import FSDPParamGroup
         return "requires_grad" not in inspect.getsource(FSDPParamGroup._init_mp_dtypes)
@@ -253,9 +245,7 @@ def unify_frozen_dtypes(
     model,
     frozen_checked = None,
 ):
-    """LoRA on torch < 2.8: float32 adapters next to frozen 16-bit weights in one unit. Upcast the
-    frozen weights too (what accelerate <= 1.12 did with `model.to(float32)`); the gather policy
-    casts them back down for compute."""
+    """torch < 2.8: upcast frozen 16-bit weights to match float32 adapters; the gather policy casts them back."""
     if frozen_checked is None:
         frozen_checked = _fsdp2_checks_frozen_dtypes()
     if not frozen_checked:
@@ -318,8 +308,7 @@ def _decoder_blocks(model):
 
 
 def _block_units(model, parents, FSDPModule):
-    """Each decoder block's FSDP unit: the block itself, or the activation checkpoint wrapper around it
-    (accelerate >= 1.16 shards the wrapper, so the block inside is no FSDPModule)."""
+    """accelerate >= 1.16 shards the activation checkpoint wrapper, so the block inside is no FSDPModule."""
     units = []
     for block in _decoder_blocks(model):
         if isinstance(block, FSDPModule):
@@ -371,8 +360,7 @@ def _fused_lora_wrap_problem(
         if owner is None or owner is model:
             return "FSDP2 wraps only the root module, not each decoder block"
         if not _in_decoder_block(owner, block_ids, parents):
-            # Blocks are always entered through __call__; a unit above them need not be (peft's
-            # LoraModel calls the CausalLM's .forward), so its pre-forward gather can be skipped.
+            # A unit above the blocks may be entered through .forward (peft's LoraModel), which skips its gather.
             return "FSDP2 wraps a module above the decoder blocks, not each block"
         for sub in module.modules():
             if sub is not module and isinstance(sub, FSDPModule):
@@ -422,8 +410,7 @@ def _gate_fused_lora(
 
 
 def _gather_units_read_directly(model, blocks, parents, FSDPModule):
-    """Unsloth reads lm_head / final norm weights directly (fused CE, fast RMSNorm), so FSDP's
-    pre-forward never gathers their unit (accelerate >= 1.14 splits it off)."""
+    """Unsloth reads lm_head / final norm directly, so FSDP never gathers their own unit (accelerate >= 1.14)."""
     if not hasattr(FSDPModule, "unshard"):
         return 0
     targets = []
@@ -458,8 +445,7 @@ def _gather_units_read_directly(model, blocks, parents, FSDPModule):
     return len(units)
 
 
-# Roots after_fsdp2_wrap prepared. generate() runs on the inner model, so the root's pre-forward
-# (and its gather of the units Unsloth reads directly) never fires there.
+# Prepared roots: generate() runs on the inner model, so the root's pre-forward gather never fires there.
 _FSDP2_ROOTS = weakref.WeakSet()
 
 
@@ -474,10 +460,7 @@ def _param_groups(unit):
 
 @contextlib.contextmanager
 def fsdp2_full_params_for_generate(module):
-    """Every FSDP2 unit of the prepared root holding `module` gathered, and kept gathered, for one
-    generate(): Unsloth's fast decode reads weights directly (inference RMSNorm, fast linear), which
-    FSDP's per-module hooks never gather, and the post-forward reshard of a block would hand the next
-    decode step its shard. Yields False (nothing done) outside accelerate FSDP2."""
+    """Keeps all units gathered for one generate(): fast decode reads weights directly, bypassing FSDP's hooks."""
     FSDPModule = _fsdp_module_class()
     root = None
     if FSDPModule is not None:
@@ -486,9 +469,7 @@ def fsdp2_full_params_for_generate(module):
         yield False
         return
     units = [m for m in root.modules() if isinstance(m, FSDPModule)]
-    # The root's first forward lazily initializes FSDP (which state is the root, the comm streams).
-    # generate() bypasses it, and the first unit whose forward runs would claim the root instead
-    # ("requires running forward through the root module first" at the next training forward).
+    # generate() bypasses the root's lazy init, and the first unit whose forward runs would claim the root.
     lazy_init = getattr(root._get_fsdp_state(), "_lazy_init", None)
     if lazy_init is not None:
         lazy_init()
@@ -613,10 +594,7 @@ def _keep_head_gathered_past_hidden_forwards(model, plan):
 
 
 def fsdp2_gather_output_head(trainer, model):
-    """True when the chunked / fused lm_head losses may read ``model``'s output head directly this step.
-
-    Outside FSDP / DeepSpeed nothing is done. Under accelerate FSDP2 the root unit (and the unit owning the
-    output head, if accelerate split it off) is gathered now. An OOM must raise, not fall back on one rank."""
+    """True when lm_head losses may read the head directly this step. An OOM must raise, not fall back on one rank."""
     if getattr(trainer, "is_deepspeed_enabled", False):
         return False
     if not getattr(trainer, "is_fsdp_enabled", False):
@@ -695,7 +673,6 @@ def after_fsdp2_wrap(accelerator, model):
 
 
 def install_fsdp2_prepare_hook():
-    """Wrap accelerate's `fsdp2_prepare_model` (looked up by `Accelerator._prepare_fsdp2`)."""
     try:
         import accelerate.accelerator as accelerator_module
     except Exception:
@@ -708,11 +685,12 @@ def install_fsdp2_prepare_hook():
 
     @functools.wraps(original)
     def fsdp2_prepare_model(accelerator, model, *args, **kwargs):
+        from .fsdp2_native import _forget_outdated_fsdp_classes
         from .fsdp2_qlora import fsdp2_qlora_wrap
 
+        _forget_outdated_fsdp_classes(model.modules())
         plugin = getattr(getattr(accelerator, "state", None), "fsdp_plugin", None)
-        # cpu_ram_efficient_loading reloads the state dict into meta-sharded parameters, which has no
-        # entry for an absmax holder: keep the absmax replicated there.
+        # cpu_ram_efficient_loading reloads a state dict that has no entry for an absmax holder.
         shard_absmax = not getattr(plugin, "cpu_ram_efficient_loading", False)
         # uint8 storage first: float-packed 4-bit weights would count as frozen 16-bit weights.
         with fsdp2_qlora_wrap(model, original, shard_absmax = shard_absmax) as qlora:
@@ -747,10 +725,7 @@ _BNB_ALTERNATIVE = (
 
 
 def _localize_or_refuse_bnb(objects):
-    """accelerate's FSDP2 swaps the optimizer's parameters for DTensors in Accelerator._prepare_fsdp2;
-    bitsandbytes' kernels take plain tensors. A bitsandbytes Adam / AdamW is made to step the local
-    shards (fsdp2_bnb_optim, as native FSDP2 does); any other bitsandbytes optimizer is refused here,
-    before its first step would fail with "got mixed torch.Tensor and DTensor" (unsloth#3551)."""
+    """bitsandbytes kernels take plain tensors, not DTensors: step local shards or refuse (unsloth#3551)."""
     from .fsdp2_native import _inner_optimizer, _is_bnb_optimizer_class, _optimizer_on_cpu
     for obj in objects:
         if not isinstance(obj, torch.optim.Optimizer):
@@ -783,7 +758,8 @@ def _localize_or_refuse_bnb(objects):
         if not localize_bnb_optimizer(inner):
             raise ValueError(
                 f"Unsloth: FSDP2 shards parameters as DTensors, which bitsandbytes' {name} cannot step "
-                f"(only bitsandbytes Adam / AdamW, Lion and AdEMAMix step local shards). {_BNB_ALTERNATIVE}"
+                "(only bitsandbytes Adam / AdamW, Lion, AdEMAMix, SGD, RMSprop and Adagrad step local shards). "
+                f"{_BNB_ALTERNATIVE}"
             )
         _print_rank0(
             f"Unsloth: FSDP2 keeps the bitsandbytes optimizer ({name}): it steps each rank's local "
@@ -792,8 +768,7 @@ def _localize_or_refuse_bnb(objects):
 
 
 def install_fsdp2_bnb_optimizer_hook():
-    """Wrap Accelerator._prepare_fsdp2: after it maps the optimizer onto the DTensor parameters,
-    localize (or refuse) a bitsandbytes optimizer."""
+    """Wraps Accelerator._prepare_fsdp2 to localize or refuse a bitsandbytes optimizer once it holds DTensors."""
     try:
         from accelerate import Accelerator
     except Exception:
@@ -894,9 +869,7 @@ def install_fsdp2_offload_clip():
 
 
 def install_fsdp2_peft_full_state_dict():
-    """accelerate < 1.15 builds an FSDP2 PEFT model's FULL_STATE_DICT checkpoint (what Trainer writes for
-    resuming) from `get_peft_model_state_dict`, i.e. each rank's DTensor shard, and rank 0 saves only
-    its own. Backport of the 1.15 fix: gather the trainable weights with `get_model_state_dict`."""
+    """Backport from accelerate 1.15: before it, rank 0 saves only its own shard of a PEFT FULL_STATE_DICT."""
     try:
         import accelerate.utils.fsdp_utils as fsdp_utils
     except Exception:
@@ -977,7 +950,7 @@ def _rebind_trl_prepare_fsdp(modules, original, wrapped):
 
 
 def install_fsdp2_trl_prepare_hook(trainer = None, import_trl = False):
-    """Patch TRL's FSDP1-only prepare_fsdp for FSDP2; TRL imports it by name, so rebind those modules too."""
+    """Patches TRL's FSDP1-only prepare_fsdp; TRL imports it by name, so those modules are rebound too."""
     if not import_trl and "trl" not in sys.modules:
         return False
     try:
@@ -1021,7 +994,7 @@ def install_fsdp2_trl_prepare_hook(trainer = None, import_trl = False):
 
 
 def install_fsdp2_hooks():
-    """Everything FSDP2 needs before an Accelerator exists; also for raw `Accelerator.prepare()` loops."""
+    """Must run before an Accelerator exists; also for raw `Accelerator.prepare()` loops."""
     install_fsdp2_policy_provenance()
     install_fsdp2_prepare_hook()
     install_fsdp2_no_sync()

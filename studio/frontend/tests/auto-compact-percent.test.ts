@@ -29,6 +29,16 @@ test("a local percent rides with truncate_oldest only", () => {
   });
 });
 
+test("a chat with a transformers model says whether it may compact", () => {
+  assert.deepEqual(ggufCompactionRequestFields({ isGguf: false, isTransformers: true, autoCompactEnabled: true }), {
+    context_overflow: "truncate_oldest",
+  });
+  assert.deepEqual(ggufCompactionRequestFields({ isGguf: false, isTransformers: true, autoCompactEnabled: false }), {
+    context_overflow: "error",
+  });
+  assert.deepEqual(ggufCompactionRequestFields({ isGguf: false, autoCompactEnabled: true }), {});
+});
+
 test("precedence: chat, then model, then the default; 0 is unset", () => {
   assert.equal(effectiveAutoCompactPercent(null, undefined, 0), undefined);
   assert.equal(modelAutoCompactPercent({ autoCompactPercentByModel: { m: 0 } }, "m"), undefined);

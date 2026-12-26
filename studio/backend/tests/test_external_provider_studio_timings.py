@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Studio-measured timings on provider usage chunks, so API connections show tok/s like llama.cpp."""
-
 import asyncio
 import json
 import types
@@ -27,7 +25,7 @@ def _usage(**usage) -> str:
 
 @pytest.fixture
 def clock(monkeypatch):
-    """Each time.monotonic() call reads the next tick; asyncio keeps the real clock."""
+    """Each time.monotonic() reads the next tick; asyncio keeps the real clock."""
     ticks: list[float] = []
     monkeypatch.setattr(ep_mod, "time", types.SimpleNamespace(monotonic = lambda: ticks.pop(0)))
     return ticks
@@ -46,7 +44,7 @@ def _run(lines: list[str]) -> list[dict]:
 
 
 def test_usage_chunk_gets_studio_timings(clock):
-    # start 10.0, first delta 10.5, last delta 12.5; the usage chunk reads no clock, so its delay is ignored.
+    # Ticks: start, first delta, last delta; the usage chunk reads no clock.
     clock.extend([10.0, 10.5, 12.5])
     chunks = _run(
         [
@@ -68,12 +66,12 @@ def test_usage_chunk_gets_studio_timings(clock):
     assert t["source"] == "studio"
     assert t["predicted_n"] == 40
     assert t["predicted_ms"] == pytest.approx(2000.0)
-    # "Hi" was generated before the window opened: 6 of 8 characters, 30 tokens over 2 s.
+    # "Hi" preceded the window: 6 of 8 characters, so 30 tokens over 2 s.
     assert t["predicted_per_second"] == pytest.approx(15.0)
     assert t["cache_n"] == 9
     assert t["prompt_n"] == 100
     assert t["prompt_ms"] == pytest.approx(500.0)
-    # Queueing and network dominate a remote time to first token, so there is no prompt speed.
+    # Queueing and network dominate remote first-token time, so no prompt speed.
     assert "prompt_per_second" not in t
 
 
@@ -92,7 +90,6 @@ def test_no_usage_means_no_timings(clock):
 
 
 def test_zero_duration_has_no_rates(clock):
-    # Content and usage in one chunk at the same instant as the request start.
     clock.extend([3.0, 3.0, 3.0])
     line = _data(
         {
@@ -106,7 +103,7 @@ def test_zero_duration_has_no_rates(clock):
 
 
 def test_burst_reply_has_no_generation_rate(clock):
-    # The whole reply arrives within 1ms (one network read): 186 tokens over 1ms is not a speed.
+    # A reply arriving within 1ms is one network read, not a speed.
     clock.extend([1.0, 2.07, 2.071])
     chunks = _run(
         [
@@ -140,12 +137,12 @@ def test_anthropic_cache_read_and_hidden_reasoning(clock):
     assert t["cache_n"] == 10 and t["prompt_n"] == 20
     assert t["predicted_n"] == 20
     assert t["predicted_per_second"] == pytest.approx(5.0)
-    # Time to first token spans the hidden reasoning, so it is not reported as prompt time.
+    # First-token time spans hidden reasoning, so it is not prompt time.
     assert "prompt_ms" not in t and "prompt_per_second" not in t
 
 
 def test_reasoning_streamed_in_full_before_a_short_answer_is_rated_with_it(clock):
-    # 382 reasoning tokens at ~4 chars/token, then a 42-token answer at ~8 chars/token.
+    # Reasoning is ~4 chars/token here and the answer ~8 chars/token.
     clock.extend([0.0, 1.0, 2.0, 3.0])
     chunks = _run(
         [
@@ -159,7 +156,7 @@ def test_reasoning_streamed_in_full_before_a_short_answer_is_rated_with_it(clock
 
 
 def test_reasoning_repeated_in_aliases_counts_once(clock):
-    # OpenRouter sends one thought as both `reasoning` and `reasoning_details` text.
+    # OpenRouter sends one thought as both `reasoning` and `reasoning_details`.
     clock.extend([0.0, 1.0, 2.0])
     thought = "r" * 160
     chunks = _run(
@@ -171,12 +168,11 @@ def test_reasoning_repeated_in_aliases_counts_once(clock):
             _usage(completion_tokens = 80, completion_tokens_details = {"reasoning_tokens": 40}),
         ]
     )
-    # Half the reply arrived after the first chunk: 40 tokens over 1 s.
     assert chunks[-1]["timings"]["predicted_per_second"] == pytest.approx(40.0)
 
 
 def test_generated_image_reply_has_no_generation_rate(clock):
-    # A Gemini image model streams a caption, then the image as a tool event; usage counts both.
+    # Usage also counts the image, which streams as a tool event.
     clock.extend([0.0, 1.0, 1.1, 1.2])
     image = _data(
         {
@@ -203,7 +199,6 @@ def test_generated_image_reply_has_no_generation_rate(clock):
 
 
 def test_multi_token_chunks_rate_only_tokens_inside_the_window(clock):
-    # 3 chunks of 100 tokens 1 s apart: decoding took 3 s, the window from first to last delta 2 s.
     clock.extend([0.0, 1.0, 2.0, 3.0])
     chunks = _run(
         [
@@ -219,8 +214,7 @@ def test_multi_token_chunks_rate_only_tokens_inside_the_window(clock):
 
 
 def _answer_only_rate(clock, reasoning_deltas: list[str]) -> dict:
-    # Reasoning at 1 s, then answer chunks at 2 s and 3 s; usage reports 1,300 of 1,315 tokens as
-    # reasoning, far more than the few characters streamed.
+    # Usage reports far more reasoning tokens than were streamed.
     clock.extend([0.0] + [1.0] * len(reasoning_deltas) + [2.0, 3.0])
     chunks = _run(
         reasoning_deltas
@@ -238,7 +232,6 @@ def _answer_only_rate(clock, reasoning_deltas: list[str]) -> dict:
 
 
 def test_reasoning_streamed_in_full_is_rated_with_the_answer(clock):
-    # 80 reasoning tokens over two chunks, then 40 answer tokens: 40 tokens per chunk, 1 s apart.
     clock.extend([0.0, 1.0, 2.0, 3.0])
     chunks = _run(
         [
@@ -263,13 +256,13 @@ def test_reported_reasoning_is_rated_over_the_answer_alone(clock):
     t = _answer_only_rate(clock, [_delta(reasoning_content = "think")])
     assert t["predicted_n"] == 15
     assert t["predicted_ms"] == pytest.approx(1000.0)
-    # Half the answer text arrived after the first answer chunk: 7.5 tokens over 1 s.
+    # Half the answer text follows the first chunk: 7.5 tokens over 1 s.
     assert t["predicted_per_second"] == pytest.approx(7.5)
     assert t["prompt_n"] == 40 and "prompt_ms" not in t
 
 
 def test_reasoning_summary_split_across_think_content_is_not_answer(clock):
-    # The Responses path streams its reasoning summary as <think> content over several deltas.
+    # The Responses path streams reasoning summaries as <think> content.
     t = _answer_only_rate(clock, [_delta(content = "<think>sum"), _delta(content = "mary</think>")])
     assert t["predicted_n"] == 15
     assert t["predicted_per_second"] == pytest.approx(7.5)

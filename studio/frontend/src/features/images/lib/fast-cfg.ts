@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Measured preset (FLUX.3 Klein base, 50 steps): ~10% faster, LPIPS 0.016; 0.7 visibly drifted. */
 export const FAST_CFG_INTERVAL_END = 0.8;
 
 export const FAST_CFG_STORAGE_KEY = "unsloth_images_fast_cfg";
@@ -22,7 +21,6 @@ function intervalOf(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value > 0 && value < 1 ? value : undefined;
 }
 
-/** ``end``: a restored recipe's own stop (e.g. a 0.7 compare cell); otherwise the preset. */
 export function fastCfgRequestFields(
   available: boolean,
   on: boolean,
@@ -35,7 +33,7 @@ export function fastCfgFromRecipe(r: { cfg_interval_end?: unknown }): boolean {
   return intervalOf(r.cfg_interval_end) !== undefined;
 }
 
-/** The recorded stop restore keeps (null: off, or the preset when the switch is turned on by hand). */
+/** Recorded Fast CFG stop; null means off, or the preset if the switch is turned on by hand. */
 export function fastCfgEndFromRecipe(r: { cfg_interval_end?: unknown }): number | null {
   return intervalOf(r.cfg_interval_end) ?? null;
 }
