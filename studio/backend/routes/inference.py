@@ -1178,7 +1178,11 @@ def _context_truncated_sse_chunk(completion_id: str, model_name: str, truncation
     return f"data: {json.dumps(data)}\n\n"
 
 
-def _quote_cut_sse_chunk(completion_id: str, model_name: str) -> str:
+def _quote_cut_sse_chunk(
+    completion_id: str,
+    model_name: str,
+    notice: str = "quote_cut",
+) -> str:
     # Report the warning separately to preserve llama-server's finish reason.
     data = {
         "id": completion_id,
@@ -1186,7 +1190,7 @@ def _quote_cut_sse_chunk(completion_id: str, model_name: str) -> str:
         "created": int(time.time()),
         "model": model_name,
         "choices": [],
-        "quote_cut": True,
+        notice: True,
     }
     return f"data: {json.dumps(data)}\n\n"
 
@@ -41468,10 +41472,10 @@ async def produce_openai_chat_completions(
                                 yield _OPENAI_PASSTHROUGH_SSE_KEEPALIVE
                             continue
 
-                        if event["type"] == "quote_cut":
+                        if event["type"] in ("quote_cut", "repeating"):
                             # Bypass content handling to avoid resetting the text cursor.
                             if _ui_events:
-                                yield _quote_cut_sse_chunk(completion_id, model_name)
+                                yield _quote_cut_sse_chunk(completion_id, model_name, event["type"])
                             elif _drop_keepalive.due():
                                 yield _OPENAI_PASSTHROUGH_SSE_KEEPALIVE
                             continue
@@ -42167,9 +42171,11 @@ async def produce_openai_chat_completions(
                                 _stream_timings = cumulative.get("timings")
                                 _stream_finish = cumulative.get("finish_reason")
                                 checkpoint = cumulative.get("reasoning_checkpoint")
-                            elif cumulative.get("type") == "quote_cut":
+                            elif cumulative.get("type") in ("quote_cut", "repeating"):
                                 if _ui_events:
-                                    yield _quote_cut_sse_chunk(completion_id, model_name)
+                                    yield _quote_cut_sse_chunk(
+                                        completion_id, model_name, cumulative["type"]
+                                    )
                                 elif _drop_keepalive.due():
                                     yield _OPENAI_PASSTHROUGH_SSE_KEEPALIVE
                             elif cumulative.get("type") == "diffusion_frame":

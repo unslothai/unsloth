@@ -10073,11 +10073,13 @@ export const id = {
         contextWindow: "Respons memenuhi jendela konteks model.",
         empty: "Model mengembalikan respons kosong.",
         quoteCut: "Respons ini mungkin berakhir terlalu cepat.",
+        repeating: "Dihentikan karena model terus mengulang teks yang sama.",
       },
       remedy: {
         contextWindow: "Mulai chat baru, atau persingkat chat ini, untuk melanjutkan.",
         empty: "Coba lagi, atau pilih model lain.",
         quoteCut: "Model mungkin mengeluarkan token khusus saat mengutipnya. Tulis token khusus dengan spasi di dalamnya, seperti < |im_end|> atau < end_of_turn>, minta model melakukan hal yang sama, lalu coba lagi.",
+        repeating: "Balasan sejauh ini tetap disimpan. Coba lagi, atau turunkan tingkat penalaran.",
       },
     },
     infoHint: {

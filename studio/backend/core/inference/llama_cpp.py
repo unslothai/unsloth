@@ -722,7 +722,7 @@ from core.inference.tool_call_parser import (
     unfinished_thought_progress as _unfinished_thought_progress,
 )
 from core.inference.passthrough_healing import nudge_enabled as _nudge_enabled
-from core.inference.repetition_guard import is_repetition_dominated
+from core.inference.repetition_guard import ReplyLoopGuard, is_repetition_dominated
 from core.inference.mcp_images import (
     DETACHED_IMAGE_TURN_TEXT as MCP_DETACHED_IMAGE_TURN_TEXT,
     IMAGE_TURN_TEXT as MCP_IMAGE_TURN_TEXT,
@@ -3820,6 +3820,10 @@ def _ends_inside_quote(text: str) -> bool:
         )
     )
     return marks % 2 == 1
+
+
+# The model wrote the same text over and over; the reply ends as a "length" cut and is never continued by itself.
+_REPEATING_EVENT = {"type": "repeating"}
 
 
 def _quote_cut_event(
@@ -69700,6 +69704,7 @@ class LlamaCppBackend:
             ):
                 buffer = ""
                 _degenerate = DegenerateRunDetector()
+                _loops = ReplyLoopGuard()
                 has_content_tokens = False
                 # Track content separately: a literal `</think>` can appear in the answer.
                 answer_text = ""
@@ -69809,6 +69814,36 @@ class LlamaCppBackend:
                                 # Reasoning/thinking tokens: llama-server
                                 # sends these as "reasoning_content"; wrap
                                 # in <think> tags for the frontend parser.
+                                if _loops.trips(
+                                    delta.get("reasoning_content"), delta.get("content")
+                                ):
+                                    if in_thinking and has_content_tokens:
+                                        yield cumulative + "</think>"
+                                    elif in_thinking:
+                                        yield _finalize_reasoning_only_cumulative(
+                                            cumulative,
+                                            reasoning_text,
+                                            "length",
+                                            False,
+                                            resumed_reasoning,
+                                        )
+                                    yield _REPEATING_EVENT
+                                    _metadata_usage = _backfill_usage_from_timings(
+                                        _metadata_usage, _metadata_timings
+                                    )
+                                    _spent = (_metadata_usage or {}).get("completion_tokens") or 0
+                                    yield {
+                                        "type": "metadata",
+                                        "usage": _with_reasoning_tokens(
+                                            _metadata_usage,
+                                            self.reasoning_tokens(reasoning_text, _spent),
+                                        )
+                                        or {},
+                                        "timings": _metadata_timings,
+                                        "finish_reason": "length",
+                                        "stop_sequence": None,
+                                    }
+                                    return
                                 reasoning = delta.get("reasoning_content", "")
                                 if reasoning and _degenerate.feed(reasoning):
                                     self._abort_degenerate_stream(live[0])
@@ -72138,6 +72173,7 @@ class LlamaCppBackend:
                         yield {"type": "context_truncated", **truncation}
                     raw_buf = ""
                     _degenerate = DegenerateRunDetector()
+                    _loops = ReplyLoopGuard()
                     _active_response = [response]
                     # A thoughts-only Marco round must not turn promotion off for later turns.
                     if not payload.get("continue_final_message"):
@@ -72469,6 +72505,20 @@ class LlamaCppBackend:
 
                                 # ── Reasoning tokens ──
                                 # Reasoning streams live except while DRAINING: it is orthogonal to tool detection, and the route resets prev_text on tool_start so think stays a monotonic prefix.
+                                if _loops.trips(
+                                    delta.get("reasoning_content"), delta.get("content")
+                                ):
+                                    if in_thinking and not _suppress_visible_output:
+                                        yield {
+                                            "type": "content",
+                                            "text": cumulative_display + "</think>",
+                                        }
+                                    yield {"type": "status", "text": ""}
+                                    yield _REPEATING_EVENT
+                                    yield _build_metadata_event(
+                                        _iter_usage, _iter_timings, "length"
+                                    )
+                                    return
                                 reasoning = delta.get("reasoning_content", "")
                                 if reasoning and _degenerate.feed(reasoning):
                                     self._abort_degenerate_stream(_active_response[0])
@@ -75543,6 +75593,7 @@ class LlamaCppBackend:
                         yield {"type": "context_truncated", **truncation}
                     buffer = ""
                     _degenerate = DegenerateRunDetector()
+                    _loops = ReplyLoopGuard()
                     if not stream_payload.get("continue_final_message"):
                         promote_reasoning_only = _caller_promote_reasoning_only
                     chunks = self._iter_text_cancellable(
@@ -75647,6 +75698,20 @@ class LlamaCppBackend:
                                     if _fr:
                                         _metadata_finish_reason = _fr
 
+                                    if _loops.trips(
+                                        delta.get("reasoning_content"), delta.get("content")
+                                    ):
+                                        if in_thinking:
+                                            yield {
+                                                "type": "content",
+                                                "text": cumulative + "</think>",
+                                            }
+                                        yield {"type": "status", "text": ""}
+                                        yield _REPEATING_EVENT
+                                        yield _build_metadata_event(
+                                            _metadata_usage, _metadata_timings, "length"
+                                        )
+                                        return
                                     reasoning = delta.get("reasoning_content", "")
                                     if reasoning and _degenerate.feed(reasoning):
                                         self._abort_degenerate_stream(live[0])

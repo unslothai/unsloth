@@ -9776,11 +9776,13 @@ export const fr = {
         contextWindow: "La réponse a rempli la fenêtre de contexte du modèle.",
         empty: "Le modèle a renvoyé une réponse vide.",
         quoteCut: "Cette réponse s'est peut-être terminée trop tôt.",
+        repeating: "Arrêté, car le modèle répétait sans cesse le même texte.",
       },
       remedy: {
         contextWindow: "Démarrez un nouveau chat ou raccourcissez celui-ci pour continuer.",
         empty: "Réessayez ou choisissez un autre modèle.",
         quoteCut: "Le modèle a peut-être émis un token spécial en le citant. Écrivez les tokens spéciaux avec un espace à l'intérieur, comme < |im_end|> ou < end_of_turn>, demandez au modèle de faire de même, puis réessayez.",
+        repeating: "La réponse obtenue jusqu'ici est conservée. Réessayez ou réduisez l'effort de raisonnement.",
       },
     },
     infoHint: {

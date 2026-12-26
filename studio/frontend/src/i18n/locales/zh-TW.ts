@@ -9669,11 +9669,13 @@ export const zhTW = {
         contextWindow: "回覆已占滿模型的上下文視窗。",
         empty: "模型傳回了空白回覆。",
         quoteCut: "此回覆可能提早結束了。",
+        repeating: "已停止，因為模型一直重複相同的文字。",
       },
       remedy: {
         contextWindow: "若要繼續，請開始新的聊天或縮短目前的聊天。",
         empty: "請再試一次，或選擇其他模型。",
         quoteCut: "模型在引用特殊 token 時可能直接輸出了它。請在特殊 token 中加入一個空格來書寫，例如 < |im_end|> 或 < end_of_turn>，並要求模型也這樣做，然後再試一次。",
+        repeating: "目前為止的回覆已保留。請重試，或降低推理強度。",
       },
     },
     infoHint: {

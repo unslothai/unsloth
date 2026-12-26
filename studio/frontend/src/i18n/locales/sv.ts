@@ -9913,11 +9913,13 @@ export const sv = {
         contextWindow: "Svaret fyllde modellens kontextfönster.",
         empty: "Modellen returnerade ett tomt svar.",
         quoteCut: "Svaret kan ha avslutats för tidigt.",
+        repeating: "Stoppades eftersom modellen upprepade samma text om och om igen.",
       },
       remedy: {
         contextWindow: "Starta en ny chatt eller korta den här för att fortsätta.",
         empty: "Försök igen eller välj en annan modell.",
         quoteCut: "Modellen kan ha skickat en specialtoken när den citerade den. Skriv specialtoken med ett mellanslag i, som < |im_end|> eller < end_of_turn>, be modellen göra likadant och försök igen.",
+        repeating: "Svaret hittills finns kvar. Försök igen eller sänk resonemangsnivån.",
       },
     },
     infoHint: {

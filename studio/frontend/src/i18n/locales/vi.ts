@@ -10066,11 +10066,13 @@ export const vi = {
         contextWindow: "Phản hồi đã lấp đầy cửa sổ ngữ cảnh của mô hình.",
         empty: "Mô hình trả về phản hồi trống.",
         quoteCut: "Phản hồi này có thể đã kết thúc sớm.",
+        repeating: "Đã dừng vì mô hình cứ lặp lại cùng một đoạn văn bản.",
       },
       remedy: {
         contextWindow: "Bắt đầu cuộc trò chuyện mới, hoặc rút ngắn cuộc trò chuyện này, để tiếp tục.",
         empty: "Hãy thử lại hoặc chọn mô hình khác.",
         quoteCut: "Mô hình có thể đã phát ra một token đặc biệt khi trích dẫn nó. Hãy viết token đặc biệt có khoảng trắng bên trong, như < |im_end|> hoặc < end_of_turn>, yêu cầu mô hình làm tương tự rồi thử lại.",
+        repeating: "Phần trả lời đến đây vẫn được giữ lại. Hãy thử lại hoặc giảm mức suy luận.",
       },
     },
     infoHint: {

@@ -10062,11 +10062,13 @@ export const tr = {
         contextWindow: "Yanıt, modelin bağlam penceresini doldurdu.",
         empty: "Model boş bir yanıt döndürdü.",
         quoteCut: "Bu yanıt erken bitmiş olabilir.",
+        repeating: "Model aynı metni tekrarlayıp durduğu için durduruldu.",
       },
       remedy: {
         contextWindow: "Devam etmek için yeni bir sohbet başlatın veya bu sohbeti kısaltın.",
         empty: "Yeniden deneyin veya farklı bir model seçin.",
         quoteCut: "Model, özel bir tokenı alıntılarken onu üretmiş olabilir. Özel tokenları < |im_end|> veya < end_of_turn> gibi içinde boşluk bırakarak yazın, modelden de aynısını yapmasını isteyin ve yeniden deneyin.",
+        repeating: "Şu ana kadarki yanıt korundu. Yeniden deneyin veya akıl yürütme düzeyini düşürün.",
       },
     },
     infoHint: {
