@@ -30,6 +30,7 @@ import type {
   LinkedFolderScope,
 } from "../types/rag";
 import {
+  folderJobHasWorkLeft,
   jobChangedSources,
   linkedFolderSourcesChanged,
   retainActiveFolderJobs,
@@ -120,7 +121,10 @@ export function useLinkedFolders(
       if (controllers.current.has(initial.id)) return;
       // The sync outlives this component, so its count follows the job.
       if (scopeType === "project" && scopeId) {
-        watchProjectFolderJob(scopeId, initial.id, { background });
+        watchProjectFolderJob(scopeId, initial.id, {
+          background,
+          holdUntilRead: !initial.background || folderJobHasWorkLeft(initial),
+        });
       }
       setJobs((current) => ({ ...current, [initial.linkedFolderId]: initial }));
       setFolders((current) =>

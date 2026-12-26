@@ -161,7 +161,11 @@ test("the composer reads indexing from the hooks, not the listed rows", () => {
   assert.match(USE_RAG_DOCUMENTS, /noteProjectWork\(uploadingProjectId, -1\)/);
   assert.match(USE_RAG_DOCUMENTS, /workElsewhere > 0 \|\|/);
   // Tied to the job, not the component: leaving Sources does not stop the sync.
-  assert.match(USE_LINKED_FOLDERS, /watchProjectFolderJob\(scopeId, initial\.id, \{ background \}\)/);
+  // A job already seen with files left holds at once, not after another status read.
+  assert.match(
+    USE_LINKED_FOLDERS,
+    /watchProjectFolderJob\(scopeId, initial\.id, \{\s*background,\s*holdUntilRead: !initial\.background \|\| folderJobHasWorkLeft\(initial\),\s*\}\)/,
+  );
   assert.match(RAG_API, /noteProjectWork\(projectId, 1\)/);
   assert.match(RAG_API, /noteProjectWork\(projectId, -1\)/);
   assert.match(
