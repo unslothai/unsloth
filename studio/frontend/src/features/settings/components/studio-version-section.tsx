@@ -69,7 +69,6 @@ export async function fetchStudioVersions(): Promise<StudioVersions> {
   }
 }
 
-// Shared "Unsloth" version block (General and About); engine builds live in EngineVersionsSection.
 export function StudioVersionSection({
   desktopAppVersion,
   showBackendVersion = false,
@@ -78,7 +77,7 @@ export function StudioVersionSection({
 }: {
   desktopAppVersion: DesktopAppVersion | undefined;
   showBackendVersion?: boolean;
-  // Passed by a parent that already fetched them, so the section skips its own request.
+  // Passing versions skips the section's own request.
   versions?: StudioVersions;
   children?: ReactNode;
 }) {

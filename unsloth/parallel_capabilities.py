@@ -95,6 +95,7 @@ class Query:
         False  # the load balancing loss is on (output_router_logits, or TRL's default coef)
     )
     expert_lora: bool = False  # LoRA on the routed experts (PEFT target_parameters / ParamWrapper)
+    dora: bool = False  # DoRA (use_dora = True) on a decoder layer
     ep_stacks: bool = (
         True  # ep slices fused expert stacks (False: per-expert lists, whole tensors per rank)
     )
@@ -248,10 +249,12 @@ RULES = (
     ),
     Rule(
         "pp x trainer",
-        "pipeline parallel for DPO / GRPO / other RL trainers",
-        lambda q: q.pp > 1 and (_rl(q) or q.trainer == "other"),
-        "pipeline parallel v1 runs the Trainer / SFTTrainer causal LM loss only",
-        "drop pp (tp, cp or FSDP2 run the RL trainers' whole model per rank)",
+        "pipeline parallel for DPO / GRPO / other RL trainers with FSDP2 replicas or several stages per rank",
+        lambda q: q.pp > 1
+        and (_rl(q) or q.trainer == "other")
+        and ((q.dp > 1 and q.fsdp2) or q.pp_schedule == "interleaved1f1b"),
+        "the last stage runs the trainer's own step and the other stages serve it, one stage per rank",
+        "pp alone, with tp or with DDP replicas (UNSLOTH_FSDP2=0), pp_schedule=1f1b or gpipe",
     ),
     Rule(
         "pp x mode",
@@ -290,11 +293,11 @@ RULES = (
         "attention sdpa / flash, or drop cp",
     ),
     Rule(
-        "tp / pp x precision",
-        "tensor / pipeline parallel with FP8 / NVFP4 / MXFP8 training",
-        lambda q: (q.tp > 1 or q.pp > 1) and q.mode in ("fp8", "nvfp4", "mxfp8"),
-        "the low precision linear layers are not sharded by tensor parallel or split by pipeline parallel",
-        "UNSLOTH_FSDP2=1 (dp) for FP8 / NVFP4, or 16-bit LoRA with tp / pp",
+        "pp x precision",
+        "pipeline parallel with FP8 / NVFP4 / MXFP8 training",
+        lambda q: q.pp > 1 and q.mode in ("fp8", "nvfp4", "mxfp8"),
+        "the low precision linear layers are not split by pipeline parallel",
+        "UNSLOTH_FSDP2=1 (dp) or tp for FP8 / NVFP4, or 16-bit LoRA with pp",
     ),
     Rule(
         "MoE x pp / cp",
@@ -349,6 +352,20 @@ RULES = (
         "set UNSLOTH_PARALLEL before from_pretrained: offload_layers then swaps what the layout leaves on each GPU",
     ),
     Rule(
+        "tp x mode",
+        "tensor parallel full finetuning with FSDP2 replicas",
+        lambda q: q.tp > 1 and q.dp > 1 and q.fsdp2 and q.mode == "full",
+        "the whole model cannot be gathered from FSDP2 pieces of tensor parallel shards when it is saved",
+        "tp alone or with DDP replicas (UNSLOTH_FSDP2=0), LoRA, or UNSLOTH_FSDP2=1 (dp) without tp",
+    ),
+    Rule(
+        "tp x adapter",
+        "tensor parallel with DoRA adapters (use_dora = True)",
+        lambda q: q.tp > 1 and q.dora,
+        "DoRA scales by the norm of whole weight rows, and each GPU holds only a part of the o_proj / down_proj rows",
+        "plain LoRA (use_dora = False), or DDP / UNSLOTH_FSDP2=1 without tp for DoRA",
+    ),
+    Rule(
         "tp x model",
         "tensor parallel on attention / MLP blocks that own a parameter directly (gpt-oss attention sinks)",
         # tp_native stopped at another module first (NemoChonk's latent attention): the next rule names that one.
@@ -399,12 +416,20 @@ RULES = (
     ),
     # Repeats parallel_env.parse_parallel_spec and ep_native.apply_expert_parallel, for the variables set alone.
     Rule(
-        "ep x tp / pp",
-        "expert parallel with tensor / pipeline parallel",
-        lambda q: q.ep > 1 and (q.tp > 1 or q.pp > 1),
-        "expert parallel shards the experts over data / context parallel ranks that each run the whole rest of the "
-        "model (models/ep_native.py refuses the composition)",
-        "ep alone, with cp or with UNSLOTH_FSDP2=1 (fsdp=1), or drop ep (tp / pp)",
+        "ep x pp",
+        "expert parallel with pipeline parallel",
+        lambda q: q.ep > 1 and q.pp > 1,
+        "expert parallel shards the experts over ranks that each run every layer (models/ep_native.py refuses the "
+        "composition)",
+        "ep alone, with tp, with cp or with UNSLOTH_FSDP2=1 (fsdp=1), or drop ep (pp)",
+    ),
+    Rule(
+        "ep x tp x cp / fsdp2",
+        "expert parallel and tensor parallel with a third axis",
+        lambda q: q.ep > 1 and q.tp > 1 and (q.cp > 1 or q.fsdp2),
+        "the data parallel rows of tensor parallel ranks that share the experts are otherwise DDP-style replicas; no "
+        "run splits the rest of the model over them too",
+        "ep with tp, ep with cp, or ep with fsdp=1",
     ),
     Rule(
         "ep x fsdp2 x memory",
@@ -1054,6 +1079,7 @@ MOE_FAMILIES = (
     "lfm2_moe",
     "qwen4_exp",
     "qwen4_moe",
+    "nemochonk",
 )
 _MOE_PRECISION = {
     "lora": {"mode": ("lora",), "expert_lora": (False,)},
@@ -1184,6 +1210,7 @@ _MOE_PP_BLOCK_COMPILE = {
         "[1f1b|gpipe]"
     ),
 }
+_PP4_MOE = "tests/test_pp_driver_gloo.py::test_pp4_moe_with_checkpointing_matches_one_process"
 _MOE_PP2 = "tests/test_pp_moe_checkpoint_gloo.py::test_pp2_moe_trainer_matches_one_process"
 _MOE_CP2 = "tests/test_cp_moe_trainer_gloo.py::test_cp2_moe_trainer_matches_one_process"
 _MOE_CP2_GC = (
@@ -1194,7 +1221,38 @@ _MOE_PP2_COMPILED = (
     "tests/test_pp_moe_checkpoint_gloo.py::test_pp2_block_compiled_trainer_matches_one_process"
 )
 _MOE_PP2_CASES = {"lora": "lora_attention", "lora+experts": "lora_experts", "qlora": "qlora"}
-_MOE_PP2_FAMILIES = ("qwen3_moe", *_MOE_PP_FAMILIES)
+_MOE_PP2_MORE = "tests/test_pp_moe_families_gloo.py::test_pp2_moe_family_matches_one_process"
+_MOE_PP2_MORE_FAMILIES = (
+    "qwen3_5_moe",
+    "qwen4_exp",
+    "qwen4_moe",
+    "gemma4",
+    "nemochonk",
+)
+_MOE_CP2_FAMILIES = ("qwen3_moe", *_MOE_PP_FAMILIES)
+_MOE_PP2_FAMILIES = (*_MOE_CP2_FAMILIES, *_MOE_PP2_MORE_FAMILIES)
+# Multimodal families are trained on text.
+_EP_TP = "tests/test_ep_x_tp_gloo.py::test_matches_one_process"
+_EP_TP_CASES = {
+    "lora": "ep2_tp2-attention",
+    "lora+experts": "ep2_tp2|ep2_tp2-checkpointing|ep2_dp4_tp2",
+    "qlora": "ep2_tp2-4bit",
+}
+_EP_TP_WRAPPER = "tests/test_ep_x_tp_gloo.py::test_multimodal_families_match_one_process"
+_EP_TP_WRAPPER_CASES = {"lora": "attention", "lora+experts": "experts", "qlora": "4bit"}
+_EP_TP_FAMILIES = ("qwen3_moe", "gemma4", "qwen4_exp", "qwen4_moe")
+
+
+def _ep_tp_proof(family, precision):
+    if family == "qwen3_moe":
+        return f"{_EP_TP}[{_EP_TP_CASES[precision]}]"
+    return f"{_EP_TP_WRAPPER}[{family}-{_EP_TP_WRAPPER_CASES[precision]}]"
+
+
+_PP_DRIVER_MOE = (
+    "tests/test_pp_driver_gloo.py::"
+    "test_pp2_moe_router_loss_of_preference_trainers_matches_one_process"
+)
 # Kimi-Linear (remote code): KDA + MLA layers and the hub MoE block / gate under Unsloth's shim, right padded rows,
 # fp64 against one process, the idle-expert hook and one AdamW step. HF checkpointing only (no Unsloth checkpoint run).
 _KIMI_MOE = "tests/test_ulysses_kimi.py::test_kimi_moe_under_ulysses_matches_one_process"
@@ -1543,7 +1601,11 @@ def _moe_note(family, precision, aux, mode):
         if precision == "full":
             return "refused by the pp x mode rule (pipeline parallel trains LoRA adapters)"
     if mode == "pp" and family in _MOE_PP2_FAMILIES:
-        return f"proven over two stages only ({_MOE_PP2}); more stages have not run"
+        if family in _MOE_PP2_MORE_FAMILIES:
+            return f"proven over two stages only ({_MOE_PP2_MORE}); more stages have not run"
+        if precision == "qlora":
+            return f"proven over two stages only ({_MOE_PP2}); more stages have not run"
+        return f"proven over two and four stages only ({_MOE_PP2}, {_PP4_MOE})"
     if precision == "qlora":
         # Measured on one G4 (2 NCCL ranks sharing the card): qwen3_moe QLoRA under DDP equals one process over the
         # same micro-batches (bitsandbytes 4-bit expert path engaged); cp / FSDP2 x QLoRA have not run.
@@ -1569,42 +1631,95 @@ def _moe_cells():
                         "compile": ("eager",),
                     }
                     name = f"MoE {family} x {precision} x aux {'on' if aux else 'off'} x {mode}"
-                    if mode == "pp" and precision != "full" and family in _MOE_PP2_FAMILIES:
+                    more = family in _MOE_PP2_MORE_FAMILIES
+                    # Gemma 4 and NemoChonk have no router loss to turn on.
+                    no_aux = more and aux and not family.startswith("qwen")
+                    if (
+                        mode == "pp"
+                        and precision != "full"
+                        and family in _MOE_PP2_FAMILIES
+                        and not no_aux
+                    ):
                         # First match wins: before the row of any stage count, which ran without checkpointing.
                         two = {
                             **match,
                             "pp": (2,),
                             "memory": (*_WITH_UNSLOTH_GC, "unsloth_gc"),
                             "block_swap": (False,),
-                            "packing": (False, True),
+                            # NemoChonk lays packed documents out as rows inside a stage: refused.
+                            "packing": (False,) if family == "nemochonk" else (False, True),
                         }
-                        proof = f"{_MOE_PP2}[{family}-{_MOE_PP2_CASES[precision]}]"
-                        cells.append(
-                            Cell(
-                                name + ", two stages, checkpointing",
+                        case = f"[{family}-{_MOE_PP2_CASES[precision]}]"
+                        default_run = (
+                            ""
+                            if more
+                            else "default run on two GPUs: tests/test_pp_moe_defaults_nccl.py"
+                        )
+                        on_gpus = _MOE_PP_BLOCK_COMPILE.get((family, precision, aux))
+                        # (name, match, run, run with block compile or None, note)
+                        rows = [
+                            (
+                                "two stages, checkpointing",
                                 two,
-                                proof,
-                                proof,
-                                "eager: no compiled region",
-                                note = "default run on two GPUs: tests/test_pp_moe_defaults_nccl.py",
+                                (_MOE_PP2_MORE if more else _MOE_PP2) + case,
+                                (_MOE_PP2_MORE if more else _MOE_PP2_COMPILED) + case,
+                                default_run,
                             )
-                        )
-                        proof = f"{_MOE_PP2_COMPILED}[{family}-{_MOE_PP2_CASES[precision]}]"
-                        cells.append(
-                            Cell(
-                                name + ", two stages, checkpointing, block compile",
-                                {**two, "compile": ("block",), "packing": (False,)},
-                                proof,
-                                proof,
-                                proof,
-                                note = "default run on two GPUs: tests/test_pp_moe_defaults_nccl.py",
-                                min_torch = BLOCK_COMPILE_TORCH,
+                        ]
+                        if precision != "qlora" and not more:
+                            four = {**two, "pp": (4,), "packing": (False,)}  # only padded rows ran
+                            rl = {"trainer": ("dpo", "grpo", "other_rl")}
+                            one_moe = "KTO and GRPO: Qwen3-MoE only (tests/test_pp_driver_gloo.py)"
+                            rows += [
+                                (
+                                    "two stages, preference and RL trainers",
+                                    {**two, **rl},
+                                    f"{_PP_DRIVER_MOE}[dpo-{family}]",
+                                    None,
+                                    one_moe,
+                                ),
+                                (
+                                    "four stages, checkpointing",
+                                    four,
+                                    f"{_PP4_MOE}[{family}-sft]",
+                                    None,
+                                    "",
+                                ),
+                                (
+                                    "four stages, preference and RL trainers",
+                                    {**four, **rl},
+                                    f"{_PP4_MOE}[{family}-dpo]",
+                                    None,
+                                    one_moe,
+                                ),
+                            ]
+                        for label, here, run, compiled, note in rows:
+                            cells.append(
+                                Cell(
+                                    f"{name}, {label}",
+                                    here,
+                                    run,
+                                    run,
+                                    "eager: no compiled region",
+                                    note = note,
+                                )
                             )
-                        )
+                            if compiled:
+                                cells.append(
+                                    Cell(
+                                        f"{name}, {label}, block compile",
+                                        {**here, "compile": ("block",), "packing": (False,)},
+                                        compiled,
+                                        compiled,
+                                        "; ".join(filter(None, (on_gpus, compiled))),
+                                        note = note,
+                                        min_torch = BLOCK_COMPILE_TORCH,
+                                    )
+                                )
                     if (
                         mode == "cp"
                         and precision != "full"
-                        and family in _MOE_PP2_FAMILIES
+                        and family in _MOE_CP2_FAMILIES
                         and not (aux and family not in CP_ROUTER_AUX_FAMILIES)
                     ):
                         two = {
@@ -1628,6 +1743,27 @@ def _moe_cells():
                                     min_torch = BLOCK_COMPILE_TORCH if how == "block" else None,
                                 )
                             )
+                    if mode == "tp" and precision in _EP_TP_CASES and family in _EP_TP_FAMILIES:
+                        proof = _ep_tp_proof(family, precision)
+                        cells.append(
+                            Cell(
+                                name + ", two ranks, ep",
+                                {
+                                    **match,
+                                    "tp": (2,),
+                                    "dp": (2, 4),
+                                    "ep": (2, 4),
+                                    "pp": _ONE,
+                                    "cp": _ONE,
+                                    "fsdp2": (False,),
+                                    "memory": (*_WITH_UNSLOTH_GC, "unsloth_gc"),
+                                    "block_swap": (False,),
+                                },
+                                proof,
+                                proof,
+                                "eager: no compiled region",
+                            )
+                        )
                     if evidence:
                         if family in _MOE_ATTENTION:
                             match = {**match, "attention": _MOE_ATTENTION[family]}
@@ -1687,23 +1823,7 @@ def _moe_cells():
                                     "use_gradient_checkpointing = True (not 'unsloth') runs the measured cell",
                                 )
                             )
-                        block_compile = (
-                            _MOE_PP_BLOCK_COMPILE.get((family, precision, aux))
-                            if mode == "pp"
-                            else None
-                        )
-                        if block_compile:
-                            cells.append(
-                                Cell(
-                                    name + ", block compile",
-                                    {**match, "compile": ("block",), "pp": (2,)},
-                                    evidence[0],
-                                    evidence[1],
-                                    block_compile,
-                                    min_torch = BLOCK_COMPILE_TORCH,
-                                )
-                            )
-                        elif not evidence[2].startswith("eager:"):
+                        if not evidence[2].startswith("eager:"):
                             cells.append(
                                 Cell(
                                     name + ", block compile",
@@ -2647,6 +2767,16 @@ def _expert_lora(model) -> bool:
         return False
 
 
+def _dora(model, peft_config = None) -> bool:
+    """DoRA on a decoder layer, attached or in a config not attached yet (SFTTrainer(peft_config = ...))."""
+    if getattr(peft_config, "use_dora", False):
+        return True
+    names = getattr(model, "named_parameters", None)
+    return names is not None and any(
+        ".lora_magnitude_vector." in name and ".layers." in f".{name}" for name, _ in names()
+    )
+
+
 def _pending_expert_lora(model, peft_config) -> bool:
     """A LoraConfig not attached yet (SFTTrainer(peft_config = ...)) that will put adapters on the experts."""
     if peft_config is None or model is None or isinstance(model, str):
@@ -2787,6 +2917,7 @@ def query_from(
         moe = moe,
         router_aux_loss = router_aux_loss,
         expert_lora = _expert_lora(model) or _pending_expert_lora(model, peft_config),
+        dora = _dora(model, peft_config),
         moe_backend = __import__("os").environ.get("UNSLOTH_MOE_BACKEND", "").strip().lower(),
         optim = _optimizer_name(args, optimizer),
         tiled = _tiled(model),

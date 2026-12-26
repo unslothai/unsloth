@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Only the in-trace route can attribute samples to task origins; standalone profiles cannot."""
+"""Only the in-trace route can attribute samples to task origins."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from typing import Any
 from ..analysis import CellFailure
 from ..analysis.cpuprofile import CallFrame, CpuProfile, Sample
 
-# V8 default is 1000 us; 100 us resolves sub-ms frames without dominating the workload.
+# Microseconds; the V8 default is 1000.
 DEFAULT_SAMPLING_INTERVAL_US = 100
 
 MIN_JS_SAMPLES_FOR_COMPARISON = 200
@@ -19,8 +19,6 @@ MIN_JS_SAMPLES_FOR_COMPARISON = 200
 
 @dataclass
 class StandaloneProfiler:
-    """`Profiler.start` / `Profiler.stop` over one CDP session."""
-
     cdp: Any
     sampling_interval_us: int = DEFAULT_SAMPLING_INTERVAL_US
     _running: bool = field(default = False, init = False)
@@ -54,7 +52,6 @@ class StandaloneProfiler:
 
 
 def from_profiler_result(raw: dict[str, Any]) -> CpuProfile:
-    """Maps a Profiler.stop payload onto CpuProfile so both routes share one set of gates and arithmetic."""
     nodes = raw.get("nodes")
     if not nodes:
         raise CellFailure("cpuprofile_empty", "Profiler.stop returned a profile with no nodes")
@@ -99,7 +96,7 @@ def compare_with_trace_profile(
     *,
     tolerance: float = 0.25,
 ) -> dict[str, Any]:
-    """Compares per-frame self-time shares, not microseconds, as the two windows and intervals differ."""
+    """Compares self-time shares, not microseconds, as the windows and intervals differ."""
 
     def shares(p: CpuProfile) -> dict[str, float]:
         by_name: dict[str, int] = {}
@@ -120,8 +117,7 @@ def compare_with_trace_profile(
             1 for s in p.samples if (f := p.nodes.get(s.node_id)) is not None and not f.is_synthetic
         )
 
-    # Too few JS samples cannot distinguish the parsers from noise. With profiler trace categories
-    # the standalone profile is the in-trace one (V8 has one CpuProfiler), so comparing is vacuous.
+    # With profiler trace categories the standalone profile is the in-trace one, so comparing is vacuous.
     if (
         len(standalone.samples) == len(in_trace.samples)
         and len(standalone.nodes) == len(in_trace.nodes)
@@ -176,7 +172,7 @@ def compare_with_trace_profile(
     }
 
 
-# INTERFACES.md section 3 adapter; V8 has one CpuProfiler, so only level 1 is meaningful.
+# V8 has one CpuProfiler, so only level 1 is meaningful.
 
 import time  # noqa: E402
 
@@ -192,8 +188,6 @@ _STAND_DOWN = (
 
 
 class CpuProfileInstrument:
-    """Standalone V8 sampling, for the level where the trace has no stacks."""
-
     name = "cpu_profile"
     level = 1
 

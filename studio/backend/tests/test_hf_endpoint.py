@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Getters read HF_ENDPOINT and HF_DATASETS_SERVER per call, so tests just monkeypatch the env."""
-
 from __future__ import annotations
 
 import logging
@@ -23,7 +21,6 @@ OFFICIAL_DS = "https://datasets-server.huggingface.co"
 
 @pytest.fixture(autouse = True)
 def _isolate_env(monkeypatch):
-    """Start every test from both vars unset, and reset the once-only warn flag."""
     monkeypatch.delenv("HF_ENDPOINT", raising = False)
     monkeypatch.delenv("HF_DATASETS_SERVER", raising = False)
     import utils.hf_endpoint as _mod
@@ -57,7 +54,6 @@ class TestGetHfEndpoint:
         assert get_hf_endpoint() == "https://hf-mirror.com"
 
     def test_reads_env_per_call(self, monkeypatch):
-        """The getter must pick up env changes without a re-import."""
         assert get_hf_endpoint() == OFFICIAL_HF
         monkeypatch.setenv("HF_ENDPOINT", "https://hf-mirror.com")
         assert get_hf_endpoint() == "https://hf-mirror.com"
@@ -89,7 +85,6 @@ class TestGetHfDatasetsServer:
         assert get_hf_datasets_server() == "https://ds.example.com"
 
     def test_mirror_hub_does_not_redirect_datasets_server(self, monkeypatch, caplog):
-        """A mirrored HF_ENDPOINT alone must not point datasets-server at the mirror."""
         monkeypatch.setenv("HF_ENDPOINT", "https://hf-mirror.com")
         with caplog.at_level(logging.WARNING, logger = "utils.hf_endpoint"):
             assert get_hf_datasets_server() == OFFICIAL_DS
@@ -140,7 +135,7 @@ MALFORMED_ENDPOINTS = [
     "https://hf-mirror.com#frag",
     "https://hf-mirror.com:",
     "https://hf-mirror.com:not-a-port",
-    # Authorities that make SplitResult.port raise; this module must reject them, not crash startup.
+    # These make SplitResult.port raise; reject them, do not crash startup.
     "https://::1",
     "https://a:b:c",
     "https://hf-mirror.com:99999",
@@ -188,14 +183,11 @@ class TestRejectsUnusableEndpoints:
         ],
     )
     def test_legitimate_forms_survive(self, monkeypatch, raw, expected):
-        """Ports, http for a LAN mirror, and a path prefix are all valid mirrors."""
         monkeypatch.setenv("HF_ENDPOINT", raw)
         assert get_hf_endpoint() == expected
 
 
 class TestMalformedUrlDoesNotCrash:
-    """`_build_csp` runs on every response, so a raise here is a 500 for every request."""
-
     @pytest.mark.parametrize(
         "raw", ["https://[", "https://[::1", "https://[bad]", "http://[", "https://a[b"]
     )
@@ -208,8 +200,6 @@ class TestMalformedUrlDoesNotCrash:
 
 
 class TestPlainHttpIsLoopbackOnly:
-    """Plain HTTP is loopback-only: the Hub token must not cross the wire in cleartext."""
-
     @pytest.mark.parametrize(
         "raw",
         ["http://127.0.0.1:9700", "http://localhost:8080", "http://127.1.2.3", "http://[::1]:9000"],
@@ -237,9 +227,7 @@ class TestAssetSources:
         assert csp_asset_sources() == ()
 
     def test_an_https_mirror_needs_none(self, monkeypatch):
-        """img-src/media-src already carry a bare https:."""
         from utils.hf_endpoint import csp_asset_sources
-
         monkeypatch.setenv("HF_ENDPOINT", "https://hf-mirror.com")
         assert csp_asset_sources() == ()
 
@@ -250,7 +238,6 @@ class TestAssetSources:
 
 
 def test_an_uppercase_scheme_is_accepted_and_folded(monkeypatch):
-    """Schemes are case-insensitive (RFC 3986 3.1), and the cache is keyed on the folded form."""
     monkeypatch.setenv("HF_ENDPOINT", "HTTPS://hf-mirror.com")
     assert get_hf_endpoint() == "https://hf-mirror.com"
     monkeypatch.setenv("HF_ENDPOINT", "HTTP://127.0.0.1:9700")
@@ -260,8 +247,6 @@ def test_an_uppercase_scheme_is_accepted_and_folded(monkeypatch):
 
 
 def test_a_loopback_endpoint_is_not_handed_to_a_remote_browser(monkeypatch):
-    """A remote browser handed http://127.0.0.1:9700 opens its OWN localhost, so
-    the publish link would be dead where before the feature it worked."""
     monkeypatch.setenv("HF_ENDPOINT", "http://127.0.0.1:9700")
     assert client_reachable_endpoint("127.0.0.1") == "http://127.0.0.1:9700"
     assert client_reachable_endpoint("::1") == "http://127.0.0.1:9700"
@@ -293,7 +278,7 @@ def test_the_reachable_endpoint_follows_the_tunnel_aware_client_ip(monkeypatch):
 
 
 def test_a_unicode_host_cannot_reach_the_csp_header(monkeypatch):
-    """Latin-1 header encoding means a Unicode CSP host 500s every response; use punycode."""
+    """Headers are Latin-1, so a Unicode CSP host would 500 every response."""
     monkeypatch.setenv("HF_ENDPOINT", "https://例子.测试")
     assert get_hf_endpoint() == "https://huggingface.co"
     monkeypatch.setenv("HF_ENDPOINT", "https://xn--fsqu00a.xn--0zwm56d")
@@ -301,8 +286,7 @@ def test_a_unicode_host_cannot_reach_the_csp_header(monkeypatch):
 
 
 def test_an_ipv6_loopback_mirror_is_compressed_the_way_the_browser_sends_it(monkeypatch):
-    """A host-source is matched as a string (CSP3 6.7.2.5) and the browser sends
-    http://[::1]:9700 whichever spelling was configured."""
+    """CSP host-sources match as strings, and the browser sends compressed IPv6."""
     for raw in ("http://[0:0:0:0:0:0:0:1]:9700", "http://[::1]:9700"):
         monkeypatch.setenv("HF_ENDPOINT", raw)
         assert get_hf_endpoint() == "http://[::1]:9700", raw
@@ -313,8 +297,7 @@ def test_an_ipv6_loopback_mirror_is_compressed_the_way_the_browser_sends_it(monk
 
 
 def test_the_environment_is_normalised_for_huggingface_hub(monkeypatch):
-    """huggingface_hub reads HF_ENDPOINT unvalidated at import: a scheme-less value breaks every
-    HfApi call and a rejected one still gets the token; rewrite the variable first."""
+    """huggingface_hub reads HF_ENDPOINT unvalidated at import and sends the token there."""
     monkeypatch.setenv("HF_ENDPOINT", "hf-mirror.com")
     hf_endpoint.normalize_hf_endpoint_env()
     assert os.environ["HF_ENDPOINT"] == "https://hf-mirror.com"
@@ -339,9 +322,7 @@ def test_the_environment_is_normalised_for_huggingface_hub(monkeypatch):
 
 
 def test_a_blank_endpoint_is_cleared_rather_than_left_for_the_library(monkeypatch):
-    """huggingface_hub's os.getenv("HF_ENDPOINT", default) falls back only when the key
-    is ABSENT, and its rstrip("/") does not touch whitespace, so "   " reached the
-    library verbatim while Studio served the default. datasets/config.py is the same."""
+    """huggingface_hub defaults only when HF_ENDPOINT is absent, so remove blank values."""
     for blank in ("", "   ", "\t", "\n", " \t\n "):
         monkeypatch.setenv("HF_ENDPOINT", blank)
         hf_endpoint.normalize_hf_endpoint_env()
@@ -356,8 +337,6 @@ def test_a_blank_endpoint_is_cleared_rather_than_left_for_the_library(monkeypatc
 
 
 def test_a_private_endpoint_reaches_only_a_client_on_a_local_network(monkeypatch):
-    """A private address means the VISITOR's network when the visitor is
-    elsewhere, so it is handed out only to a client that is itself local."""
     monkeypatch.setenv("HF_ENDPOINT", "https://10.0.0.5:8443")
     assert client_reachable_endpoint("192.168.1.50") == "https://10.0.0.5:8443"
     assert client_reachable_endpoint("127.0.0.1") == "https://10.0.0.5:8443"
@@ -371,7 +350,6 @@ def test_a_private_endpoint_reaches_only_a_client_on_a_local_network(monkeypatch
 
 
 def test_the_per_client_fallback_is_logged_once_per_endpoint(monkeypatch, caplog):
-    """Both /api/health and the publish link call this on every request."""
     monkeypatch.setenv("HF_ENDPOINT", "http://127.0.0.1:9700")
     with caplog.at_level(logging.WARNING, logger = "utils.hf_endpoint"):
         for _ in range(3):

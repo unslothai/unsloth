@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen-Image-2.1 dense SwiGLU gate / value GEMM fusion (CPU stand-ins with the diffusers class names)."""
-
 from __future__ import annotations
 
 import pytest
@@ -14,8 +12,6 @@ from core.inference import diffusion_qwenimage21_dense_fused as dfu  # noqa: E40
 
 
 class QwenImage21SwiGLUFeedForward(nn.Module):
-    """diffusers' module, same attributes and forward."""
-
     def __init__(self, hidden_size: int, mlp_hidden_size: int):
         super().__init__()
         self.proj = nn.Linear(hidden_size, mlp_hidden_size, bias = False)
@@ -71,7 +67,6 @@ def test_fused_matches_stock_and_shares_storage():
     with torch.no_grad():
         out = m(x)
     torch.testing.assert_close(out, ref, rtol = 1e-5, atol = 1e-5)
-    # no second parameter set: the model's parameter bytes are unchanged
     assert sum(p.numel() for p in m.parameters()) == 2 * (3 * 96 * 32)
 
 
@@ -103,16 +98,14 @@ def test_swapped_parts_fall_back_to_the_stock_forward():
     x = torch.randn(2, 4, 32)
     dfu.install(m)
     b = m.blocks[0]
-    b.gate_layer = nn.Linear(32, 96, bias = False)  # e.g. an adapter wrapper replacing the module
+    b.gate_layer = nn.Linear(32, 96, bias = False)
     assert dfu._intact(b) is None
     with torch.no_grad():
         got = b(x)
         want = b.out(b.activation_fn(b.gate_layer(x)) * b.proj(x))
     torch.testing.assert_close(got, want)
     b2 = m.blocks[1]
-    b2.proj.weight = nn.Parameter(
-        b2.proj.weight.detach().clone(), requires_grad = False
-    )  # a new parameter
+    b2.proj.weight = nn.Parameter(b2.proj.weight.detach().clone(), requires_grad = False)
     assert dfu._intact(b2) is None
 
 
@@ -148,7 +141,7 @@ def test_declines(monkeypatch, why):
         assert not any(n.values())
         assert not any(dfu.is_installed(x) for x in m.modules())
     else:
-        assert n["gate_up"] == 1  # the other block still fuses
+        assert n["gate_up"] == 1
         assert not dfu.is_installed(b)
 
 
@@ -157,7 +150,7 @@ def test_weights_off_the_gpu_defer_to_the_first_call(monkeypatch):
     monkeypatch.setattr(dfu, "_DEVICE_TYPES", ("cuda",))
     assert dfu.install(m) is None
     assert not any(dfu.is_installed(x) for x in m.modules())
-    monkeypatch.setattr(dfu, "_DEVICE_TYPES", ("cpu",))  # "placed" before the first forward
+    monkeypatch.setattr(dfu, "_DEVICE_TYPES", ("cpu",))  # Placed before the first forward.
     with torch.no_grad():
         m(torch.randn(1, 2, 32))
     assert all(dfu.is_installed(b) for b in m.blocks)
@@ -306,8 +299,8 @@ def test_cfg_replica_drops_source_records_and_fuses_its_own(monkeypatch):
     for b in replica.blocks:
         rec = b.__dict__[dfu._FF_ATTR]
         ptr = rec[0].untyped_storage().data_ptr()
-        assert ptr not in src_ptrs  # not the source's fused copy
-        assert b.gate_layer.weight.untyped_storage().data_ptr() == ptr  # the replica's own views
+        assert ptr not in src_ptrs
+        assert b.gate_layer.weight.untyped_storage().data_ptr() == ptr
         assert dfu._intact(b) is not None
     fused = q21f._qkv_intact(replica.attn)
     assert fused is not None
@@ -332,12 +325,10 @@ def test_cfg_replica_rebuild_frees_the_copied_parts(monkeypatch):
     orig = dfu.rebuild_replica
 
     def spy(source, replica):
-        refs = [
-            weakref.ref(b.gate_layer.weight) for b in replica.blocks
-        ]  # the copies the deepcopy made
+        refs = [weakref.ref(b.gate_layer.weight) for b in replica.blocks]
         out = orig(source, replica)
         gc.collect()
-        # still inside _copy_module: nothing but its memo could keep the replaced copies alive here
+        # Inside _copy_module, only its memo could keep the replaced copies alive here.
         alive_after_rebuild.extend(r() is not None for r in refs)
         return out
 
@@ -345,9 +336,6 @@ def test_cfg_replica_rebuild_frees_the_copied_parts(monkeypatch):
     replica = mg._copy_module(m, torch.device("cpu"))
     assert alive_after_rebuild == [False] * len(replica.blocks)
     assert all(dfu._intact(b) is not None for b in replica.blocks)
-
-
-# Native int8 layers with int8 activations (the W8A8 linear on ROCm RDNA): same fusion over int8 codes.
 
 
 def _native(
@@ -387,7 +375,6 @@ def _native_model(
 
 
 def _int8_rows(lin, x):
-    """The W8A8 maths the GPU runs (rotation, row quant, int32 GEMM, row x column scale epilogue)."""
     x2 = x.reshape(-1, lin.in_features)
     if lin.rot_group:
         x2 = lin._rotate(x2)

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Compares _attn_mask_compat.py's AST to upstream; forward-ports relax only below their version."""
+"""Forward-ports are relaxed only below their upstream version."""
 
 import ast
 import importlib
@@ -47,7 +47,6 @@ def _is_deprecation_warning(stmt):
 
 
 def _inline_tracing_expr(node):
-    """Recognise 4.x's inline `torch.jit.is_tracing() or isinstance(...) or ...`."""
     if not isinstance(node, ast.BoolOp) or not isinstance(node.op, ast.Or):
         return None
     dumped = ast.dump(node)
@@ -144,7 +143,6 @@ class _Canonicalise(ast.NodeTransformer):
 
 
 def _inline_single_use(body):
-    """`t = expr` with exactly one later read of `t` becomes that expr inline."""
     out = list(body)
     changed = True
     while changed:
@@ -186,7 +184,6 @@ def _inline_single_use(body):
 
 
 def _hoist_dead_else(body):
-    """`if c: return A` + `else: B` is the same as the `if` followed by `B`."""
     out = []
     for stmt in body:
         if (
@@ -247,7 +244,6 @@ def test_vendored_module_has_not_drifted_from_upstream():
 
 
 def test_vendored_module_exports_everything_unsloth_imports():
-    """The copy may be a subset of upstream, but not of what Unsloth uses."""
     upstream_src = _upstream_source()
     upstream = _symbols(upstream_src, False, False)
     vendored = _symbols(_COMPAT_PATH.read_text(encoding = "utf-8"), False, False)

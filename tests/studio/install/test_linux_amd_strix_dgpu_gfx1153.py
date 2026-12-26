@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Linux AMD torch routing for two host shapes no table handled.
-
-Strix APU (gfx1150-gfx1152) listed ahead of a discrete RDNA card: the device-0 pick sent torch
-to the Strix-only per-arch index, whose wheels carry no kernels for the discrete card. A lone
-gfx1153 (Krackan Point 2) was in no Linux table, so it got the generic ROCm wheel (no gfx1153
-kernels) with no warning (#11815, #9932).
-"""
-
 from __future__ import annotations
 
 import os
@@ -56,7 +48,6 @@ def _sh_routing_leaf(
     env = "",
     leaf = "rocm7.1",
 ):
-    """install.sh's routing block on a rocminfo stub; the index leaf it leaves selected."""
     source = _INSTALL_SH.read_text(encoding = "utf-8")
     start = source.find('case "$_torch_index_leaf" in\n    rocm[0-9]*)')
     end = source.find("\nfi  # _torch_index_pinned guard", start)
@@ -87,12 +78,9 @@ def _sh_routing_leaf(
     return url.rsplit("/", 1)[-1].lower()
 
 
-# ── Strix APU + discrete card ───────────────────────────────────────────────
-
-
 @pytest.fixture
 def _generic_tag_with_strix_fixes(monkeypatch):
-    """A generic rocm7.13 tag (none is published yet), the only one a leading Strix defers to."""
+    """No generic rocm7.13 tag is published yet; a leading Strix defers only to such a tag."""
     monkeypatch.setitem(stack_mod._ROCM_TORCH_INDEX, (7, 13), "rocm7.13")
 
 
@@ -179,9 +167,6 @@ def test_install_sh_strix_reroute_names_the_discrete_choice():
     assert '"$_gpu_disp_gfx" torch)' in source
 
 
-# ── lone gfx1153 ────────────────────────────────────────────────────────────
-
-
 @pytest.mark.parametrize("ver", [(6, 4), (7, 2)])
 def test_python_lone_gfx1153_gets_no_kernel_less_rocm_torch(ver):
     calls = routing._run_install(gfx_devices = ("gfx1153",), rocm_version = ver)
@@ -231,9 +216,7 @@ def test_install_sh_names_the_multiarch_device_extra_for_gfx1153():
     assert out.stdout.strip() == "device-gfx1153", out
 
 
-# ── gfx1153 inferred without a runtime ──────────────────────────────────────
-
-# Krackan Point 2 names the broader Krackan patterns also match; gfx1152 hosts stay gfx1152.
+# Krackan Point 2 (gfx1153) names also match the broader Krackan patterns.
 _KRACKAN2_TEXT = [
     "model name : AMD Ryzen AI 5 330 w/ Radeon 820M\n",
     "Advanced Micro Devices, Inc. [AMD/ATI] Krackan Point 2 [Radeon Graphics]\n",
@@ -259,7 +242,6 @@ def test_python_lspci_names_gfx1153_before_gfx1152(monkeypatch):
 
 
 def test_python_lspci_keeps_no_failed_query(monkeypatch):
-    # A failed lspci is not an answer: the next caller asks again.
     line = "c4:00.0 VGA compatible controller [0300]: " + _KRACKAN2_TEXT[1]
     results = [
         subprocess.CompletedProcess([], 1, "", ""),
@@ -281,7 +263,6 @@ def test_python_lspci_keeps_no_failed_query(monkeypatch):
 
 
 def test_python_lspci_runs_once_per_run(monkeypatch):
-    # _infer_linux_amd_gfx_arch has several callers in one install; lspci answers once.
     line = "c4:00.0 VGA compatible controller [0300]: " + _KRACKAN2_TEXT[1]
     calls = []
 
@@ -295,7 +276,6 @@ def test_python_lspci_runs_once_per_run(monkeypatch):
     assert stack_mod._linux_amd_gfx_from_lspci(beside_krackan2 = True) is None
     assert stack_mod._linux_amd_gfx_from_lspci() == "gfx1153"
     assert len(calls) == 1
-    # Another runner (a different stub) is asked afresh, never handed this answer.
     monkeypatch.setattr(
         stack_mod.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "")
     )
@@ -307,7 +287,6 @@ def _sh_infer(
     cpuinfo,
     lspci = "",
 ):
-    """install.sh _infer_linux_amd_gfx_arch on a stub cpuinfo, PCI evidence and lspci."""
     source = _INSTALL_SH.read_text(encoding = "utf-8")
     body = rocm_support._extract_sh_function_body(source, "_infer_linux_amd_gfx_arch")
     (tmp_path / "cpuinfo").write_text(cpuinfo, encoding = "utf-8")
@@ -340,7 +319,7 @@ def test_install_sh_lspci_names_gfx1153_before_gfx1152(tmp_path):
 
 @_POSIX
 def test_install_sh_inferred_gfx1153_warns_and_takes_cpu(monkeypatch):
-    # No rocminfo/amd-smi reading: the arch comes only from _infer_linux_amd_gfx_arch.
+    # Stub the probe so the arch comes only from _infer_linux_amd_gfx_arch.
     stubs = guards._INDEX_URL_STUBS
     probe = next(ln for ln in stubs.splitlines() if ln.startswith("_probe_amd_gfx_arch()"))
     monkeypatch.setattr(
@@ -351,18 +330,15 @@ def test_install_sh_inferred_gfx1153_warns_and_takes_cpu(monkeypatch):
     assert "AMD GPU detected (gfx1153) -- Unsloth has no ROCm PyTorch wheels" in err, err
 
 
-# ── Strix deferral only where the discrete wheel installs and runs ─────────
-
-
 def test_python_strix_keeps_its_index_when_the_rocm_version_is_unreadable():
-    # Versionless: no generic tag can serve the dGPU, so the Strix route main installed stays.
+    # Without a ROCm version no generic tag can serve the dGPU, so Strix stays.
     calls = routing._run_install(gfx_devices = ("gfx1151", "gfx1100"), rocm_version = None)
     assert _STRIX_INDEX in calls, calls
 
 
 @pytest.mark.parametrize("devices", [("gfx1151", "gfx1100"), ("gfx1151", "gfx942")])
 def test_python_strix_keeps_its_index_when_rocm_has_no_generic_tag(devices):
-    # ROCm 5.7 maps to no generic tag: deferring would install nothing and leave CPU torch.
+    # ROCm 5.7 has no generic tag: deferring would install nothing and leave CPU torch.
     assert stack_mod._generic_pytorch_rocm_tag((5, 7)) is None
     calls = routing._run_install(gfx_devices = devices, rocm_version = (5, 7))
     assert _STRIX_INDEX in calls, calls
@@ -370,7 +346,7 @@ def test_python_strix_keeps_its_index_when_rocm_has_no_generic_tag(devices):
 
 @pytest.mark.parametrize("devices", [("gfx1151", "gfx1100"), ("gfx1151", "gfx1201")])
 def test_python_strix_keeps_its_index_under_an_hsa_override(devices):
-    # The override spoofs every agent, the dGPU included, so dGPU wheels would never load.
+    # The HSA override spoofs every agent, so dGPU wheels would never load.
     calls = routing._run_install(
         gfx_devices = devices, rocm_version = (7, 1), env = {"HSA_OVERRIDE_GFX_VERSION": "11.5.1"}
     )
@@ -406,7 +382,6 @@ def test_python_inferred_install_uses_the_deferred_discrete_card(_generic_tag_wi
     ],
 )
 def test_python_versionless_inferred_install_keeps_an_installable_arch(devices, inferred, expected):
-    # No ROCm version and no per-arch index for the KFD pick: switching to it installed nothing.
     calls = routing._run_install(
         gfx_devices = devices, inferred = inferred, rocm_version = None, rocm_gpu_visible = False
     )
@@ -414,7 +389,7 @@ def test_python_versionless_inferred_install_keeps_an_installable_arch(devices, 
 
 
 def test_python_versionless_gfx950_ahead_of_an_apu_keeps_the_generic_fallback():
-    # gfx950 has no per-arch index, but a known minimum generic tag the versionless fallback picks.
+    # gfx950 has no per-arch index, but the versionless fallback knows its minimum generic tag.
     calls = routing._run_install(
         gfx_devices = ("gfx950", "gfx1151"),
         inferred = "gfx1151",
@@ -496,13 +471,11 @@ def test_install_sh_final_summary_keeps_the_inferred_gfx1153():
     assert "AMD GPU (gfx1153, no ROCm PyTorch wheels -- CPU fallback)" in out.stdout, out
 
 
-# ── Codex round: generic-only dGPU, Krackan Point 2 peer, HIP guidance ──────
-
 _RX7900 = "03:00.0 VGA compatible controller [0300]: Advanced Micro Devices, Inc. [AMD/ATI] Navi 31 [Radeon RX 7900 XTX]"
 
 
 def test_python_inferred_strix_defers_to_a_generic_only_dgpu(_generic_tag_with_strix_fixes):
-    # gfx942 has no AMD per-arch index: once the generic tag carries the Strix fixes, it serves both.
+    # gfx942 has no AMD per-arch index; a generic tag with the Strix fixes serves both.
     calls = routing._run_install(
         gfx_devices = ("gfx1151", "gfx942"),
         inferred = "gfx1151",
@@ -562,7 +535,6 @@ def test_setup_sh_gfx1153_keeps_its_hip_guidance():
 
 
 def _setup_unsupported_lookup(gpu_name, lspci_lines, tmp_path):
-    """setup.sh's runtime-less unsupported lookup, with its covered-peer guard and a scripted lspci."""
     import os
     import shutil
     import subprocess
@@ -617,11 +589,7 @@ _NAVI31_LINE = (
 )
 @_POSIX
 def test_setup_sh_runtime_less_summary_names_gfx1153(gpu_name, lspci, expected, tmp_path):
-    # No rocminfo / amd-smi: the summary still warns for a lone Krackan Point 2, never beside a covered peer.
     assert _setup_unsupported_lookup(gpu_name, lspci, tmp_path) == expected
-
-
-# ── Codex round 2: lspci gfx1153 is a fallback; setup.sh forwards gfx1153 ───
 
 
 def _python_lspci(lines, monkeypatch):
@@ -681,7 +649,7 @@ def test_setup_sh_forwards_an_inferred_gfx1153_to_llama_cpp(unsup, setup_gfx, ex
     )
     out = subprocess.run(["bash", "-c", script], capture_output = True, text = True, timeout = 30)
     assert out.stdout.strip().rsplit("GFX:", 1)[-1] == expected, out
-    # That value is what reaches the prebuilt installer (--rocm-gfx implies --has-rocm there).
+    # --rocm-gfx implies --has-rocm in the prebuilt installer.
     assert (
         '    if [ -n "${_setup_gfx:-}" ]; then\n        _PREBUILT_CMD+=(--rocm-gfx "$_setup_gfx")'
         in source
@@ -698,7 +666,7 @@ def test_setup_sh_forwards_an_inferred_gfx1153_to_llama_cpp(unsup, setup_gfx, ex
     ],
 )
 def test_setup_sh_name_inference_reads_krackan_point_2_first(name, expected):
-    # An older rocminfo / amd-smi gives only a marketing name; the gfx1152 table must not claim Krackan Point 2.
+    # The gfx1152 name table must not claim Krackan Point 2.
     import subprocess
 
     from test_rdna1_unsupported_message_8529 import _SETUP_SH, _sh_function_body
@@ -722,9 +690,6 @@ def test_setup_sh_name_inference_reads_krackan_point_2_first(name, expected):
         ["bash", "-c", script, "bash", name], capture_output = True, text = True, timeout = 30
     )
     assert out.stdout.strip() == expected, out.stderr
-
-
-# ── Codex round 3: setup.sh name inference keeps the covered-peer guard ─────
 
 
 @_POSIX

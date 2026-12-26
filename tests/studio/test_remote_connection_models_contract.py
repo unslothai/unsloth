@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Static contracts for remote connection model persistence (#7281)."""
-
 from pathlib import Path
 
 
@@ -42,7 +40,6 @@ def test_frontend_sync_backfills_local_models_to_backend():
     source = SYNC_PROVIDERS.read_text(encoding = "utf-8")
     assert "updateProviderConfig" in source
     assert "needsModelBackfill" in source
-    # Wiring only; test_provider_backfill_awaits_batch.py checks that both hops are awaited.
     flat = " ".join(source.split()).replace("( ", "(")
     assert "settleTasksIfCurrent(backfillTasks" in flat
     helper = RECONCILIATION.read_text(encoding = "utf-8")
@@ -63,14 +60,13 @@ def test_frontend_sync_preserves_local_provider_options():
 
 
 def test_connections_are_hydrated_on_startup():
-    """Matches call sites, not bare names: an import survives after its call is deleted."""
+    """Match call sites, since an import survives after its call is deleted."""
     bootstrap = CREDENTIAL_BOOTSTRAP.read_text(encoding = "utf-8")
     assert "syncExternalProvidersFromBackend(providers" in bootstrap
     root = ROOT_ROUTE.read_text(encoding = "utf-8")
     assert (
         "bootstrapPersistedCredentials()" in root
     ), "nothing calls the credential bootstrap, so no page hydrates connections"
-    # The call lives inside CredentialBootstrapGate, so the gate must render too.
     assert "<CredentialBootstrapGate active={!isAuthFlowRoute}>" in root
     assert "hydratePersistedSettings()" in CHAT_PAGE.read_text(encoding = "utf-8")
 

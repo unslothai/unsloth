@@ -22,7 +22,6 @@ export type SandboxSetupView = {
   result: JobResult;
   outputLines: string[];
   note: string;
-  /** Why High is unavailable, shown only when the popup has nothing else to offer. */
   reason: string;
 };
 
@@ -77,7 +76,7 @@ export function sandboxSetupView({
       capability.setupBlocked === "not_owner" ||
       capability.setupBlocked === "not_local") &&
     capability.setupBlocked !== "no_elevation";
-  // A check that now passes (set up from another window) is not a reason to show here.
+  // A check that passes now (set up from another window) is no dead end.
   const deadEnd =
     !(capability.pythonOsIsolated && capability.terminalOsIsolated) &&
     install === null &&

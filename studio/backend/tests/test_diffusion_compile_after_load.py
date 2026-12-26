@@ -504,8 +504,7 @@ def test_a_request_stops_a_compiling_pass_between_two_blocks_and_keeps_what_it_c
 
 
 def test_a_request_stops_the_pass_between_two_streamed_blocks(engine, compiles):
-    """Streamed blocks compile below their offload hook and have no compiled call of their own: the pass ran on to the
-    end of its step, about 3 s in which a request, Stop or an unload waited (FLUX.3 klein int8, RTX 4090)."""
+    """Streamed blocks have no compiled call of their own."""
     b, state = engine.b, engine.state
     state.after_load = "compile"
     count, backend = compiles

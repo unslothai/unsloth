@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Reopening the picker re-lists each GGUF repo; within the window one Hub call answers them, and a 429
-is not re-asked until its Retry-After passes."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace

@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO old / ref logps are scored under torch.no_grad(), as TRL does, never inference_mode.
-
-On a GPU the compiled packed policy forward under inference_mode is not bit-equal to the loss's
-grad-mode forward, so with num_iterations > 1 the first PPO ratio was exp(~0.01 nats) per token
-instead of exactly 1 (Qwen3-0.6B, L4). Under torch.no_grad() both passes agree bitwise."""
+"""The compiled packed forward is not bit-equal under inference_mode on GPU."""
 
 from __future__ import annotations
 
@@ -49,7 +45,6 @@ def _call_name(node):
 
 
 def test_packed_scoring_forwards_never_run_under_inference_mode():
-    # The real inference-mode manager: the block must not consult it at all.
     model = _ModeRecordingModel(hidden_states = True)
     namespace, model, _ids, _mlp = _packed._run_packed_block(
         model = model,

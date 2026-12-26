@@ -4951,6 +4951,9 @@ class SdCppDiffusionBackend:
                 if old_state is not None and old_state.server is not None:
                     self._stop_reserved(old_state.server)
                 self._stop_closed_replicas(old_replicas)
+                if old_state is not None:
+                    from core.inference import sd_cpp_torch_vae
+                    sd_cpp_torch_vae.release()
                 # Tree is free now, so the deferred install lands; not gated on resolved mode, since a serverless install resolves one-shot because the deferral skipped it.
                 if self._deferred_accelerator_install:
                     self._deferred_accelerator_install = False
@@ -6217,15 +6220,18 @@ class SdCppDiffusionBackend:
         total = max(1, int(batch_size))
         # CPU-only FLUX.2 renders: the server returns the final latent and torch decodes it (sd_cpp_torch_vae).
         out_w, out_h = hires_plan.target if hires_plan is not None else (int(width), int(height))
-        torch_vae = {
-            "on": sd_cpp_torch_vae.applies(state, layers = layers)
-            and sd_cpp_torch_vae.fits_host_ram(out_w, out_h)
-        }
+        torch_vae = {"on": sd_cpp_torch_vae.applies(state, layers = layers)}
+        if torch_vae["on"] and not sd_cpp_torch_vae.fits_host_ram(out_w, out_h):
+            # Short of RAM: the decoder of an earlier, smaller picture would take page cache from the model files.
+            sd_cpp_torch_vae.release()
+            torch_vae["on"] = False
 
         def _torch_decoder_ready() -> bool:
-            # Load the decoder before asking for a latent: a bad file then costs no re-render.
+            # A bad file must not cost a re-render: its header is read before asking for a latent.
+            # The decoder itself loads while the server renders.
             try:
-                sd_cpp_torch_vae.prepare(state.files.vae)
+                sd_cpp_torch_vae.check(state.files.vae)
+                sd_cpp_torch_vae.preload(state.files.vae)
                 return True
             except Exception as exc:  # noqa: BLE001 -- sd.cpp's own decode is the fallback
                 torch_vae["on"] = False
@@ -7250,7 +7256,7 @@ class SdCppDiffusionBackend:
                 "conditioning": None,
             }
         from core.inference import diffusion_lora
-        from core.inference.diffusion_conditioning import conditioning_capabilities
+        from core.inference.diffusion_conditioning import conditioning_capabilities, cpu_start_size
         from hub.utils.gguf import extract_quant_token
 
         if getattr(state.family, "edit", False):
@@ -7296,6 +7302,7 @@ class SdCppDiffusionBackend:
             "family": state.family.name,
             "base_repo": state.base_repo,
             "device": state.device,
+            "default_size": cpu_start_size(state.family.name, state.device),
             "dtype": "gguf",
             "model_kind": "gguf",
             "gguf_filename": state.gguf_filename,

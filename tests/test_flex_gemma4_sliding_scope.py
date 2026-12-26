@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Gemma 4 stays on SDPA: all its layers share one _attn_implementation, and flex would
-disable unsloth_zoo's gemma4_flash_sliding router ("sdpa" key) for its 25 sliding layers."""
+"""Gemma 4 layers share one _attn_implementation; flex would disable zoo's gemma4_flash_sliding."""
 
 import pytest
 
@@ -85,7 +84,7 @@ def test_an_explicit_request_can_still_force_flex_on_gemma4(monkeypatch):
 
 
 class _Proxy:
-    """A forwarding proxy with no instance dict, like unsloth_zoo's Gemma 4 one."""
+    """No instance dict, like unsloth_zoo's Gemma 4 proxy."""
 
     __slots__ = ("_real",)
 
@@ -97,7 +96,6 @@ class _Proxy:
 
 
 def test_a_proxied_text_config_is_still_recognised_by_name():
-    # unsloth_zoo's proxy means get_text_config() is not `config.text_config`.
     u._ATTN_IMPL_MAPPING_SUPPORTED.clear()
     u._ATTN_IMPL_MAPPING_SUPPORTED.append(True)
     try:

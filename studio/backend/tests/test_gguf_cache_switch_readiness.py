@@ -109,7 +109,6 @@ def test_pin_listing_needs_explicit_token_when_ambient_is_denied(
 def test_incomplete_remembered_copy_is_not_advertised_complete(
     cache_locations, monkeypatch, entrypoint
 ):
-    """Offline, a remembered copy is judged by its own manifest; an unfinished companion is incomplete."""
     from hub.utils import download_manifest
     from hub.utils.gguf_sources import cached_gguf_source_partial, cached_gguf_sources
 
@@ -117,7 +116,7 @@ def test_incomplete_remembered_copy_is_not_advertised_complete(
     active = hf_cache_settings.get_hf_cache_paths().hub_cache
     quant = "Q4_K_M"
     filename = f"Model-{quant}.gguf"
-    # Every main shard but no projector: the torn state a completed-looking snapshot can hide.
+    # All main shards but no projector: a torn state a complete-looking snapshot can hide.
     remembered = None
     for repo, path in expected.values():
         if repo.parent == active:
@@ -160,7 +159,6 @@ def test_incomplete_remembered_copy_is_not_advertised_complete(
 
 
 def test_a_healthy_duplicate_is_preferred_over_a_cancelled_copy(cache_locations):
-    """A copy its own snapshot marks partial must not shadow a healthy duplicate of the same quant."""
     from hub.utils import download_manifest
     from hub.utils.gguf_sources import cached_gguf_source_partial, cached_gguf_sources
 
@@ -201,8 +199,7 @@ def test_a_healthy_duplicate_is_preferred_over_a_cancelled_copy(cache_locations)
 
 
 def test_an_authorized_anonymous_caller_still_sees_remembered_caches(cache_locations, monkeypatch):
-    """hub_cached_read_refused authorizes a public repo for the sentinel; a second anonymous
-    test here re-refused it and dropped a quant that exists only in a remembered folder."""
+    """An authorized anonymous caller must not be re-refused, or remembered-only quants drop."""
     repo_id, expected = cache_locations
     active = hf_cache_settings.get_hf_cache_paths().hub_cache
     quant, (repo, _path) = next(

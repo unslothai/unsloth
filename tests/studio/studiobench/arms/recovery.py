@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Deleting turns separates occupancy from retained cost; recovery is undefined if load never hurt."""
+"""Recovery is undefined if load never hurt."""
 
 from __future__ import annotations
 
@@ -19,8 +19,6 @@ NO_RECOVERY = 0.10
 
 @dataclass
 class RecoveryResult:
-    """Baseline, loaded, and post-delete, plus which of the three classes this is."""
-
     baseline: Measure
     loaded: Measure
     after_delete: Measure
@@ -70,8 +68,6 @@ def classify_recovery(
     noise_floor_ms: float,
     turns: int = RECOVERY_TURNS,
 ) -> RecoveryResult:
-    """Turn three readings into one of four classes, or an explicit refusal to classify."""
-
     def refuse(reason: str) -> RecoveryResult:
         return RecoveryResult(
             baseline = baseline,
