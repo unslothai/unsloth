@@ -13271,6 +13271,24 @@ def _vulkan_kernel_cache_dir(env: Mapping[str, str], binary: Optional[str]) -> O
         return None
 
 
+def _vulkan_picked_devices(argv: Sequence[str], env: Mapping[str, str]) -> list[str]:
+    main = _extra_args_main_device(argv)
+    main = env.get("LLAMA_ARG_DEVICE") if main is None else main
+    return [d.strip().lower() for d in (main or "").split(",") if d.strip()]
+
+
+def _vulkan_launch_is_nvidia_only(
+    cmd: Sequence[str], env: Mapping[str, str], devices: Iterable[Mapping[str, object]]
+) -> bool:
+    devices = list(devices)
+    picked = _vulkan_picked_devices([str(a) for a in cmd], env)
+    if picked:
+        used = [d for d in devices if f"vulkan{d.get('index')}" in picked]
+    else:
+        used = [d for d in devices if not d.get("is_igpu")] or devices
+    return bool(used) and all(_NVIDIA_GPU_NAME_RE.search(str(d.get("name") or "")) for d in used)
+
+
 # A lookup table that stays on disk: read the rows of a prompt ahead of it, and the whole table once while the
 # model is idle. The server skips the second part unless the table + 4 GiB of RAM are available after the load.
 _LAZY_LOOKAHEAD_ENV = "LLAMA_LAZY_LOOKAHEAD"
@@ -31413,9 +31431,7 @@ class LlamaCppBackend:
         names = {d.get("index"): str(d.get("name") or "") for d in devices if not d.get("is_igpu")}
         argv = [str(a) for a in cmd]
         free = {g[0]: g[1] for g in gpus if g[0] in names}
-        main = _extra_args_main_device(argv)
-        main = env.get("LLAMA_ARG_DEVICE") if main is None else main
-        picked = [d.strip().lower() for d in (main or "").split(",") if d.strip()]
+        picked = _vulkan_picked_devices(argv, env)
         # In the child's device order, which is what --tensor-split counts in.
         order = {f"vulkan{i}": i for i in free}
         used = [order[d] for d in picked if d in order] if picked else list(free)
@@ -60093,7 +60109,15 @@ class LlamaCppBackend:
                         _QSA_VIEW_ENV,
                     )
 
-                if is_vulkan_backend and (_vk_kernel_dir := _vulkan_kernel_cache_dir(env, binary)):
+                # Not for NVIDIA on Windows: with the folder the first prompt took 290 ms instead of 222 (RTX 5090).
+                if (
+                    is_vulkan_backend
+                    and (_vk_kernel_dir := _vulkan_kernel_cache_dir(env, binary))
+                    and not (
+                        sys.platform == "win32"
+                        and _vulkan_launch_is_nvidia_only(cmd, env, self._run_vulkan_probe(binary))
+                    )
+                ):
                     env[_VULKAN_KERNEL_CACHE_DIR_ENV] = _vk_kernel_dir
                     logger.info(
                         "Vulkan: translated shaders are kept in %s for the next start (%s=0 turns it off).",

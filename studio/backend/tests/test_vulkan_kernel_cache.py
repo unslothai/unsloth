@@ -70,3 +70,40 @@ def test_the_launch_table_names_no_folder_of_the_run(home):
         "env_added": {_DIR: home + "/studio/cache/vulkan-kernels"},
     }
     assert summary(row).endswith("env=%s=@HOME@/studio/cache/vulkan-kernels" % _DIR)
+
+
+_RTX = "NVIDIA GeForce RTX 5090"
+_RADEON = "AMD Radeon(TM) 8060S Graphics"
+
+
+@pytest.mark.parametrize(
+    "cards, argv, env, only",
+    [
+        ([(_RTX, False)], [], {}, True),
+        ([(_RADEON, True)], [], {}, False),
+        ([(_RTX, False), (_RADEON, True)], [], {}, True),
+        ([(_RTX, False), (_RADEON, False)], [], {}, False),
+        ([(_RTX, False), (_RADEON, False)], ["--device", "Vulkan0"], {}, True),
+        ([(_RTX, False), (_RADEON, True)], ["--device", "Vulkan1"], {}, False),
+        ([(_RTX, False), (_RADEON, True)], [], {"LLAMA_ARG_DEVICE": "Vulkan1"}, False),
+        ([(_RTX, False)], ["--device", "none"], {}, False),
+        ([("NVIDIA RTX Spark N1X", True)], [], {}, True),
+        ([], [], {}, False),
+    ],
+)
+def test_which_launches_use_nvidia_cards_only(cards, argv, env, only):
+    devices = [dict(index = i, name = n, is_igpu = igpu) for i, (n, igpu) in enumerate(cards)]
+    assert lc._vulkan_launch_is_nvidia_only(["llama-server", *argv], env, devices) == only
+
+
+@pytest.mark.parametrize(
+    "platform, card, on",
+    [("win32", _RTX, False), ("win32", _RADEON, True), ("linux", _RTX, True)],
+)
+def test_nvidia_on_windows_starts_without_the_folder(tmp_path, monkeypatch, platform, card, on):
+    from .test_vulkan_nvidia_full_card import _child_env
+
+    monkeypatch.setattr(lc, "_vulkan_kernel_cache_dir", lambda env, binary: "the-folder")
+    monkeypatch.setattr(sys, "platform", platform)
+    env = _child_env(tmp_path, monkeypatch, names = (card,), weights_gb = 12)
+    assert env.get(_DIR) == ("the-folder" if on else None)
