@@ -12,7 +12,7 @@ import os
 import re
 from bisect import bisect_left
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from functools import cache
 from itertools import accumulate
 from typing import TYPE_CHECKING, Any, Optional
@@ -29,6 +29,7 @@ from core.inference.context_window import (
     _counted_overflow,
     _reply_floor,
     clamp_compaction_headroom_ratio,
+    estimated_once,
     compact_completed_tool_arguments,
     context_length_for_prompt_budget,
     estimate_message_tokens,
@@ -179,7 +180,7 @@ def _later_about(reserved: list[int], texts: dict[int, str]) -> dict[int, list[i
 
 
 def _pick(
-    entries: list[Optional[tuple[str, int]]],
+    entries: Sequence[Optional[tuple[str, int]]],
     *,
     max_tokens: int,
     max_items: int,
@@ -327,6 +328,10 @@ def _pick(
         order = [i for i in order if i not in stale]
 
 
+_picks: dict[int, list[str]] = {}
+_PICKS_MAX = 256
+
+
 def _select_items(
     evicted: list[dict],
     *,
@@ -341,7 +346,7 @@ def _select_items(
         if not is_substantive(head, min_chars = min_chars):
             return None
         text = _user_text(head)
-        attachment = _ATTACHMENT.search(text)
+        attachment = _ATTACHMENT.search(text) if "[" in text or "<" in text else None
         text = (text[: attachment.start()] if attachment else text).strip()
         if not text:
             return None
@@ -351,12 +356,19 @@ def _select_items(
         item = _neutralise(text)
         return item, estimate_message({"role": "user", "content": item})
 
-    return _pick(
-        [_entry(group) for group in group_turns(evicted)],
-        max_tokens = max_tokens,
-        max_items = max_items,
-        reserve_oldest = reserve_oldest,
-    )
+    entries = tuple(_entry(group) for group in group_turns(evicted))
+    key = hash((entries, max_tokens, max_items, reserve_oldest))
+    picked = _picks.get(key)
+    if picked is None:
+        if len(_picks) >= _PICKS_MAX:
+            _picks.clear()
+        picked = _picks[key] = _pick(
+            entries,
+            max_tokens = max_tokens,
+            max_items = max_items,
+            reserve_oldest = reserve_oldest,
+        )
+    return list(picked)
 
 
 def carried_forward_items(
@@ -999,6 +1011,7 @@ def fit_checkpoint_context(
         return messages, None
 
     prompt_target = prompt_budget(context_length, max_tokens)
+    estimate_message = estimated_once(messages, estimate_message)
     proof = _counted_overflow(
         messages, prompt_target, count_tokens, estimate_message, protected_message_ids
     )

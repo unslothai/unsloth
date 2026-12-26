@@ -362,7 +362,7 @@ def list_documents(conn: sqlite3.Connection, scope: str) -> list[dict]:
         "num_chunks, created_at, linked_folder_id "
         "FROM documents d WHERE scope=? AND NOT EXISTS "
         "(SELECT 1 FROM linked_folder_retired_scopes r WHERE r.scope=d.scope) "
-        "ORDER BY created_at DESC",
+        "ORDER BY created_at DESC, rowid DESC",
         (scope,),
     ).fetchall()
     return [dict(r) for r in rows]
@@ -375,7 +375,7 @@ def list_all_documents(conn: sqlite3.Connection) -> list[dict]:
         "FROM documents d WHERE NOT EXISTS "
         "(SELECT 1 FROM linked_folder_retired_scopes r WHERE r.scope=d.scope) "
         "AND d.scope NOT LIKE 'convarchive#_%' ESCAPE '#' "
-        "ORDER BY created_at DESC"
+        "ORDER BY created_at DESC, rowid DESC"
     ).fetchall()
     return [dict(r) for r in rows]
 
@@ -417,7 +417,7 @@ def document_by_hash(conn: sqlite3.Connection, scope: str, sha256: str) -> str |
     row = conn.execute(
         "SELECT id FROM documents WHERE scope=? AND sha256=? AND status!='failed' "
         "AND linked_folder_id IS NULL "
-        "ORDER BY created_at DESC LIMIT 1",
+        "ORDER BY created_at DESC, rowid DESC LIMIT 1",
         (scope, sha256),
     ).fetchone()
     return row["id"] if row else None
@@ -446,7 +446,7 @@ def reusable_document_by_hash(
 def documents_by_hash(conn: sqlite3.Connection, scope: str, sha256: str) -> list[dict]:
     """Every live copy in the scope, oldest first, so the nth copy matches the nth transcript occurrence."""
     rows = conn.execute(
-        "SELECT id, archive_ordinal, embedding_model, created_at FROM documents "
+        "SELECT id, archive_ordinal, archive_messages, embedding_model, created_at FROM documents "
         "WHERE scope=? AND sha256=? AND status!='failed' AND linked_folder_id IS NULL "
         "ORDER BY COALESCE(archive_ordinal, -1), created_at",
         (scope, sha256),

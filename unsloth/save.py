@@ -203,6 +203,7 @@ from .disk_utils import (
     is_kaggle_environment,
     estimate_gguf_export_bytes,
     free_bytes,
+    gguf_folder_name,
     kaggle_tmp_redirect,
     logical_numel,
     model_16bit_bytes,
@@ -4390,9 +4391,15 @@ def _compressed_ignore_patterns(model):
         if getattr(config, "model_type", None) == "gpt_oss":
             # Its expert stacks are no linear layers: the export leaves them in 16 bits.
             patterns.append(r"re:.*\.mlp\.experts(\..*)?$")
-        return patterns
+            return patterns
     except Exception:
         return []
+    try:
+        from unsloth._compressed_quantize import _shards
+        places = {".".join(name.split(".")[-2:]) for name in _shards().experts_that_stay(model)}
+        return patterns + [rf"re:.*\.{re.escape(place)}(\..*)?$" for place in sorted(places)]
+    except Exception:
+        return patterns
 
 
 def _matches_ignore_pattern(name, module, patterns):
@@ -5106,15 +5113,19 @@ def _staged_checkpoint_copy_bytes(
         return 0
 
 
-def _stage_reused_checkpoint(source, gguf_directory):
+def _stage_reused_checkpoint(
+    source,
+    gguf_directory,
+    name = "model",
+):
     """Links weights and very large files, copies the rest: later steps rewrite those, and links would alter the source."""
     import tempfile
 
     # A relative source would make every symlink below resolve against the staging folder.
     source = os.path.abspath(source)
     os.makedirs(gguf_directory, exist_ok = True)
-    staging = tempfile.mkdtemp(prefix = ".unsloth_gguf_source_", dir = gguf_directory)
-    staging_real = os.path.realpath(staging)
+    root = tempfile.mkdtemp(prefix = ".unsloth_gguf_source_", dir = gguf_directory)
+    staging_real = os.path.realpath(root)
 
     def _stage(src_dir, dst_dir):
         for name in os.listdir(src_dir):
@@ -5140,9 +5151,11 @@ def _stage_reused_checkpoint(source, gguf_directory):
                 shutil.copy2(src, dst)
 
     try:
+        staging = os.path.join(root, gguf_folder_name(name))
+        os.mkdir(staging)
         _stage(source, staging)
     except BaseException:
-        shutil.rmtree(staging, ignore_errors = True)
+        shutil.rmtree(root, ignore_errors = True)
         raise
     return staging
 
@@ -5194,7 +5207,7 @@ def _sync_staged_rope_config(model, staged_directory):
 
 def _drop_staged_checkpoint(staged_directory):
     if staged_directory is not None:
-        shutil.rmtree(staged_directory, ignore_errors = True)
+        shutil.rmtree(os.path.dirname(staged_directory), ignore_errors = True)
 
 
 def _gguf_output_directory(save_directory):
@@ -6074,7 +6087,11 @@ def unsloth_save_pretrained_gguf(
                 )
                 # A staged copy, so the BOS-stripped tokenizer never lands in the user's checkpoint.
                 try:
-                    staged_directory = _stage_reused_checkpoint(original_path, gguf_directory)
+                    staged_directory = _stage_reused_checkpoint(
+                        original_path,
+                        gguf_directory,
+                        os.path.basename(os.path.abspath(save_directory)),
+                    )
                     save_directory = staged_directory
                     _sync_staged_rope_config(self, staged_directory)
                     # The GGUF converter reads the corrected chat template from disk.
@@ -6889,7 +6906,7 @@ def unsloth_push_to_hub_gguf(
         import tempfile
 
         temp_dir = tempfile.mkdtemp(prefix = "unsloth_gguf_", dir = _temporary_merge_parent())
-        save_directory = temp_dir
+        save_directory = os.path.join(temp_dir, gguf_folder_name(model_name))
         cleanup_temp = True
     else:
         save_directory = model_name
@@ -6898,6 +6915,8 @@ def unsloth_push_to_hub_gguf(
     print(f"Unsloth: Converting model to GGUF format...")
 
     try:
+        if cleanup_temp:
+            os.mkdir(save_directory)
         result = unsloth_save_pretrained_gguf(
             self = self,
             save_directory = save_directory,
@@ -6923,11 +6942,7 @@ def unsloth_push_to_hub_gguf(
 
     except BaseException as e:
         if cleanup_temp:
-            for d in [save_directory, f"{save_directory}_gguf"]:
-                try:
-                    shutil.rmtree(d)
-                except:
-                    pass
+            shutil.rmtree(temp_dir, ignore_errors = True)
         if not isinstance(e, Exception):
             raise
         raise RuntimeError(f"Failed to convert model to GGUF: {_describe_exception(e)}") from e
@@ -6965,12 +6980,8 @@ def unsloth_push_to_hub_gguf(
         operations = []
         for file_location in all_file_locations:
             original_name = os.path.basename(file_location)
-            if cleanup_temp and "unsloth_gguf_" in original_name:
-                quant_suffix = (
-                    original_name.split(".", 1)[1] if "." in original_name else original_name
-                )
-                prefix = "mmproj-" if original_name.startswith("mmproj-") else ""
-                proper_name = f"{prefix}{model_name}.{quant_suffix}"
+            if cleanup_temp:
+                proper_name = original_name
             else:
                 proper_name = original_name.replace(os.path.basename(save_directory), model_name)
             operations.append(
@@ -7085,12 +7096,7 @@ This model was finetuned and converted to GGUF format using [Unsloth](https://gi
     finally:
         if cleanup_temp:
             print("Unsloth: Cleaning up temporary files...")
-            for d in [save_directory, f"{save_directory}_gguf"]:
-                if os.path.exists(d):
-                    try:
-                        shutil.rmtree(d)
-                    except:
-                        pass
+            shutil.rmtree(temp_dir, ignore_errors = True)
 
     return full_repo_id
 
@@ -8037,15 +8043,17 @@ def _unsloth_save_lora_gguf(
 
     base_config_dir = None
     inkling2_dir = None
-    scratch_dir = None
+    lora_root = None
+    scratch_root = None
     partial_gguf = None
     if push_to_hub:
-        lora_dir = tempfile.mkdtemp(prefix = "unsloth-lora-gguf-")
+        lora_root = tempfile.mkdtemp(prefix = "unsloth-lora-gguf-")
+        lora_dir = os.path.join(lora_root, gguf_folder_name(save_directory))
     else:
-        os.makedirs(save_directory, exist_ok = True)
         lora_dir = save_directory
 
     try:
+        os.makedirs(lora_dir, exist_ok = True)
         save_lora_to_custom_dir(model, tokenizer, lora_dir)
 
         # DeepSeek-V4.1 and NemoChonk adapters are written without llama.cpp's converter.
@@ -8073,7 +8081,8 @@ def _unsloth_save_lora_gguf(
 
         out_gguf = os.path.join(lora_dir, f"{model_name}-lora-{outtype}.gguf")
         partial_gguf = _partial_gguf_path(out_gguf)
-        scratch_dir = tempfile.mkdtemp(prefix = "unsloth-lora-gguf-adapter-")
+        scratch_root = tempfile.mkdtemp(prefix = "unsloth-lora-gguf-adapter-")
+        scratch_dir = os.path.join(scratch_root, "adapter")
         inkling2 = is_inkling2_config(getattr(model, "config", None))
         converter_input = _lora_gguf_converter_input(
             model, tokenizer, lora_dir, scratch_dir, fold_scale = not inkling2
@@ -8125,6 +8134,13 @@ def _unsloth_save_lora_gguf(
                     )
                 print(f"Unsloth: {pairs} LoRA pairs written.")
         else:
+            own_input = _lora_gguf_adapter_dir(lora_dir, _lora_gguf_adapter_name(model))
+            if converter_input != (lora_dir if push_to_hub else own_input):
+                # The converter names the GGUF after its input folder; a rewritten adapter needs the save name.
+                named = os.path.join(scratch_root, "named")
+                os.mkdir(named)
+                name = gguf_folder_name(os.path.basename(os.path.abspath(lora_dir)))
+                converter_input = shutil.move(converter_input, os.path.join(named, name))
             cmd = [
                 sys.executable,
                 "-c",
@@ -8286,14 +8302,14 @@ def _unsloth_save_lora_gguf(
     finally:
         if partial_gguf is not None:
             Path(partial_gguf).unlink(missing_ok = True)
-        if push_to_hub:
-            shutil.rmtree(lora_dir, ignore_errors = True)
+        if lora_root is not None:
+            shutil.rmtree(lora_root, ignore_errors = True)
         if base_config_dir is not None:
             shutil.rmtree(base_config_dir, ignore_errors = True)
         if inkling2_dir is not None:
             shutil.rmtree(inkling2_dir, ignore_errors = True)
-        if scratch_dir is not None:
-            shutil.rmtree(scratch_dir, ignore_errors = True)
+        if scratch_root is not None:
+            shutil.rmtree(scratch_root, ignore_errors = True)
 
 
 @_model_parallel_refuses_save("push_to_hub_ggml")
@@ -10896,13 +10912,8 @@ def _unsloth_save_compressed_tensors(
     if not is_main_process:
         return None
     if needs_calibration:
-        import transformers
-
-        from unsloth._compressed_quantize import GPT_OSS_WITH_SAMPLES, gpt_oss_needs_its_stacks
-
-        model_type = getattr(getattr(model, "config", None), "model_type", None)
-        if gpt_oss_needs_its_stacks(model_type, transformers.__version__):
-            raise RuntimeError(GPT_OSS_WITH_SAMPLES)
+        from unsloth._compressed_quantize import refuse_unloadable_experts
+        refuse_unloadable_experts(model)
     source_tokenizer_class = _source_tokenizer_class(tokenizer, token = token)
     if _attached_mtp_head(model) is not None:
         # The quantizer reloads through transformers, which drops native MTP tensors.

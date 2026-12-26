@@ -3186,7 +3186,8 @@ export function ChatPage({
   useLayoutEffect(() => {
     const { now: left, temporary } = newChatsShown.current;
     newChatsShown.current.now = active ? search.new : undefined;
-    if (!active) return;
+    // A ?q= address is about to become a new chat of the same kind.
+    if (!active || search.q) return;
     if (!search.new) {
       const { activeThreadId: shown } = useChatRuntimeStore.getState();
       const unsent = shown === null || isPendingNewThread(shown);
@@ -3200,7 +3201,7 @@ export function ChatPage({
     }
     const sent = newChatRef.current?.nonce === search.new ? newChatRef.current.threadId : null;
     setIncognito(before && (sent === null || isThreadIncognito(sent)));
-  }, [active, incognito, search.new, setIncognito]);
+  }, [active, incognito, search.new, search.q, setIncognito]);
   const hydratePersistedSettings = useChatRuntimeStore(
     (s) => s.hydratePersistedSettings,
   );
