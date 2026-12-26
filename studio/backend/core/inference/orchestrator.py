@@ -3246,6 +3246,7 @@ class InferenceOrchestrator:
         height: int,
         timeout: float = 30.0,
         screenshot: bool = True,
+        cancel_event = None,
     ) -> Optional[int]:
         """Prompt tokens of a screenshot (else a photo) this size; None while busy or uncountable."""
         if getattr(self, "_managed_engine", None) is not None or self.active_model_name is None:
@@ -3282,7 +3283,12 @@ class InferenceOrchestrator:
                         }
                     )
                     resp = self._await_reply(
-                        read_one, request_id, "image_tokens_response", "image tokens", timeout
+                        read_one,
+                        request_id,
+                        "image_tokens_response",
+                        "image tokens",
+                        timeout,
+                        cancel_event.is_set if cancel_event is not None else None,
                     )
                 finally:
                     release_mailbox()

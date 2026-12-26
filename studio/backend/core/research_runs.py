@@ -517,18 +517,22 @@ def _sent_size(backend: Any, picture: dict) -> tuple[int, int] | None:
     return max(1, int(size[0] * ratio)), max(1, int(size[1] * ratio))
 
 
-def _count_pictures(pictures: list[dict]) -> None:
+def _count_pictures(pictures: list[dict], cancel: threading.Event) -> None:
     from core.inference.context_window import image_dimensions
     from routes.inference import get_llama_cpp_backend
 
     llama = get_llama_cpp_backend()
     if llama.is_loaded:
         for size in filter(None, map(image_dimensions, pictures)):
+            if cancel.is_set():
+                break
             llama.image_tokens(*size)
     elif backend := _peek_inference_backend():
-        for size in filter(None, [_sent_size(backend, picture) for picture in pictures]):
+        for size in filter(None, (_sent_size(backend, picture) for picture in pictures)):
+            if cancel.is_set():
+                break
             try:
-                backend.image_tokens(*size, screenshot = False)
+                backend.image_tokens(*size, screenshot = False, cancel_event = cancel)
             except Exception:
                 logger.debug("research.picture_count_failed", exc_info = True)
 
@@ -1265,7 +1269,7 @@ def _with_pictures(
     used = 0
     for picture in reversed(pictures):
         cost = used + int(_picture_tokens(picture) * _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN)
-        if cost > (room / 2 if shown else room - _MIN_SYNTHESIS_EVIDENCE_CHARS):
+        if cost > (room / 2 if shown else room - min(len(evidence), _MIN_SYNTHESIS_EVIDENCE_CHARS)):
             break
         shown.insert(0, picture)
         used = cost
@@ -3610,7 +3614,21 @@ class ResearchSupervisor:
                 try:
                     if not serving_model_reads_pictures():
                         break
-                    await asyncio.to_thread(_count_pictures, pictures)
+                    cancel = self._cancel_event(run["id"])
+                    count = asyncio.create_task(
+                        asyncio.to_thread(_count_pictures, pictures, cancel)
+                    )
+                    try:
+                        while not count.done():
+                            await asyncio.wait({count}, timeout = 0.2)
+                            if cancel.is_set():
+                                raise RunCancelled()
+                            if not count.done():
+                                await self._check_active(run["id"])
+                        count.result()
+                    finally:
+                        if not count.done():
+                            count.cancel()
                     # Re-read: the model can be loaded or changed between audit and report.
                     loaded = _prompt_char_budget(synthesis_max_tokens, _run_inference_request(run))
                     shown = _with_pictures(messages, pictures, notes, evidence, loaded)

@@ -312,6 +312,50 @@ def test_a_photo_is_charged_what_a_transformers_or_mlx_model_takes_for_it(
     assert set(asked) == {(800, 600)} and len(asked) == 1
 
 
+def test_a_short_note_leaves_room_for_the_only_photo(research_home, monkeypatch):
+    from core import research_runs as worker
+
+    _worker_loaded(monkeypatch, 384)
+    prompts, _ = _run(
+        monkeypatch,
+        [_ask([_photo_of(640, 480)])],
+        instructions = "Look. " * 83,
+        context_length = 4_096,
+        search = EMPTY_SEARCH_RESULTS[0],
+    )
+    report = prompts["synthesis"][0]
+    assert _shown(report) and worker._estimate_prompt_tokens(report) <= 2_048
+
+
+def test_stop_during_a_count_skips_the_rest_of_the_photos(research_home, monkeypatch):
+    from core import research_runs as worker
+
+    model, asked = _worker_loaded(monkeypatch, 280)
+    supervisor = worker.ResearchSupervisor(SimpleNamespace(state = SimpleNamespace()))
+    monkeypatch.setattr(worker, "ResearchSupervisor", lambda app: supervisor)
+    reads = []
+
+    def mailbox(key):
+        def read(**kwargs):
+            reads.append(key)
+            return {"type": "image_tokens_response", "request_id": key, "tokens": 280}
+
+        return read, None, lambda: None
+
+    def stop(command):
+        asked.append(command["width"])
+        supervisor.cancel("run-1")
+
+    model._send_cmd = stop
+    model._direct_reader = mailbox
+    del model._await_reply
+    prompts, _ = _run(
+        monkeypatch, [_ask([_photo_of(640, 480), _photo_of(320, 240)])], status = "cancelled"
+    )
+    assert len(asked) == 1 and not reads and "synthesis_audit" not in prompts
+    assert not model._gen_lock.locked()
+
+
 def test_a_worker_that_dies_while_counting_a_photo_does_not_fail_the_run(
     research_home, monkeypatch
 ):
