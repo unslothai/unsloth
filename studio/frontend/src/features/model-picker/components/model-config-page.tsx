@@ -7,7 +7,6 @@ import { AdvancedGpuSlider, GpuSliderStackedContext } from "./advanced-gpu-slide
 import { VramBudgetControl } from "@/features/settings/components/vram-budget-control";
 import {
   ArrowTurnBackwardIcon,
-  Cancel01Icon,
   DragDropVerticalIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -181,15 +180,7 @@ import {
   parseExtraArgs,
   sanitizeStoredExtraArgs,
 } from "../model-config/llama-extra-args";
-import {
-  attachedLoraAdapters,
-  downloadedLoraRows,
-  loraAdapterChoices,
-  loraAdapterLabel,
-  loraAdapterPathPlaceholder,
-  withLoraAdapter,
-  withoutLoraAdapter,
-} from "../model-config/lora-adapter-args";
+import { LoraManager, loraReloadPending } from "./lora-manager";
 import {
   useDefaultChatTemplate,
   useModelMaxPositionEmbeddings,
@@ -276,7 +267,6 @@ import {
   deleteEngramTable,
   formatBytes,
   listGgufVariants,
-  useCachedLoraAdapters,
   useGgufVariantsCacheVersion,
 } from "@/features/hub";
 import { TrashIcon } from "@/lib/hugeicons-derived";
@@ -2878,167 +2868,6 @@ function GgufAdvancedSettings({
   );
 }
 
-// A Select value no adapter path can equal.
-const OTHER_LORA_PATH = "__other_lora_path__";
-
-
-/** Edits the same extra args the load sends, so reload and saved settings follow. */
-function LoraAdapterRow({
-  config,
-  update,
-}: {
-  config: PerModelConfig;
-  update: (patch: Partial<PerModelConfig>) => void;
-}) {
-  const t = useT();
-  const loras = useChatRuntimeStore((s) => s.loras);
-  const deviceType = usePlatformStore((s) => s.deviceType);
-  const downloaded = useCachedLoraAdapters();
-  const choices = useMemo(
-    () => loraAdapterChoices([...loras, ...downloadedLoraRows(downloaded)]),
-    [loras, downloaded],
-  );
-  const attached = attachedLoraAdapters(config.llamaExtraArgs);
-  const attachedPaths = new Set(attached.map((a) => a.path));
-  const available = choices.filter((c) => !attachedPaths.has(c.path));
-  const [pathDraft, setPathDraft] = useState("");
-  const [pickEpoch, setPickEpoch] = useState(0);
-  // The dropdown's "Other path to LoRA" swaps it for the path field.
-  const [otherOpen, setOtherOpen] = useState(false);
-  const hasChoices = choices.length > 0;
-  // Nothing left to pick from: the field stands in for the dropdown, whose only entry would be this one.
-  const pathMode = available.length === 0 || otherOpen;
-  const pathPlaceholder = hasChoices
-    ? t("modelConfigPage.lora.otherPath")
-    : t("modelConfigPage.lora.path");
-  const attach = (path: string) => {
-    const trimmed = path.trim();
-    if (!trimmed) {
-      return;
-    }
-    update({ llamaExtraArgs: withLoraAdapter(config.llamaExtraArgs, trimmed) });
-  };
-  const attachDraft = () => {
-    attach(pathDraft);
-    setPathDraft("");
-    setOtherOpen(false);
-  };
-  return (
-    <div className="space-y-2" data-lora-adapter-row="">
-      <div className={`${ROW_CLASS} gap-2`}>
-        <div className="flex min-w-0 items-center gap-1.5">
-          <span className={LABEL_CLASS_WRAP}>{t("modelConfigPage.lora.label")}</span>
-          <InfoHint>{t("modelConfigPage.lora.hint")}</InfoHint>
-        </div>
-        <div className={`flex items-center justify-end gap-2 ${pathMode ? "min-w-0 flex-1" : "shrink-0"}`}>
-          {pathMode ? (
-            <>
-              <input
-                type="text"
-                value={pathDraft}
-                spellCheck={false}
-                // The dropdown's last entry opens this field, so a focus here is always a request to type.
-                autoFocus={otherOpen}
-                placeholder={pathPlaceholder}
-                title={loraAdapterPathPlaceholder(deviceType)}
-                aria-label={t("modelConfigPage.lora.pathAria")}
-                onChange={(event) => setPathDraft(event.target.value)}
-                // A download listed while this field is in use must not swap it for the dropdown.
-                onFocus={() => setOtherOpen(true)}
-                onBlur={() => {
-                  if (!pathDraft.trim()) {
-                    setOtherOpen(false);
-                  }
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    attachDraft();
-                  } else if (event.key === "Escape" && hasChoices) {
-                    event.preventDefault();
-                    setPathDraft("");
-                    setOtherOpen(false);
-                  }
-                }}
-                className="panel-field h-8 min-w-0 flex-1 truncate"
-              />
-              {pathDraft.trim() ? (
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  onClick={attachDraft}
-                >
-                  {t("modelConfigPage.lora.attach")}
-                </Button>
-              ) : null}
-            </>
-          ) : (
-            <Select
-              key={pickEpoch}
-              onValueChange={(value) => {
-                if (value === OTHER_LORA_PATH) {
-                  setOtherOpen(true);
-                } else {
-                  attach(value);
-                }
-                setPickEpoch((epoch) => epoch + 1);
-              }}
-            >
-              <SelectTrigger
-                animateRadius={false}
-                icon={ChevronDownStandardIcon}
-                iconClassName="size-3.5"
-                className={SELECT_TRIGGER_CLASS}
-                aria-label={t("modelConfigPage.lora.addAria")}
-              >
-                <SelectValue placeholder={t("modelConfigPage.lora.addAdapter")} />
-              </SelectTrigger>
-              <SelectContent className="menu-soft-surface ring-0 border-0 rounded-lg">
-                {available.map((choice) => (
-                  <SelectItem key={choice.path} value={choice.path} title={choice.path}>
-                    {choice.label}
-                  </SelectItem>
-                ))}
-                <SelectItem value={OTHER_LORA_PATH}>{t("modelConfigPage.lora.otherPath")}</SelectItem>
-              </SelectContent>
-            </Select>
-          )}
-        </div>
-      </div>
-      {attached.length > 0 && (
-        <ul className="flex flex-wrap gap-1.5" aria-label={t("modelConfigPage.lora.attachedAria")}>
-          {attached.map((adapter) => (
-            <li
-              key={`${adapter.start}:${adapter.path}`}
-              title={adapter.path}
-              data-attached-lora=""
-              className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-full bg-primary/10 py-0.5 pl-2.5 pr-1 text-ui-12 text-primary"
-            >
-              <span className="min-w-0 truncate">
-                {loraAdapterLabel(adapter.path)}
-                {adapter.scale != null ? ` x${adapter.scale}` : ""}
-              </span>
-              <button
-                type="button"
-                aria-label={t("modelConfigPage.lora.detachAria", { name: loraAdapterLabel(adapter.path) })}
-                className="grid size-5 shrink-0 place-items-center rounded-full hover:bg-primary/15"
-                onClick={() =>
-                  update({
-                    llamaExtraArgs: withoutLoraAdapter(config.llamaExtraArgs, adapter.path),
-                  })
-                }
-              >
-                <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-3" />
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
-}
-
 /** The long tail of llama-server flags; validate_extra_args is the real boundary. */
 function ExtraArgsRow({
   config,
@@ -4424,6 +4253,11 @@ export function ModelConfigPage({
   const primaryActionLabel = isActiveModel
     ? t("modelConfigPage.actions.reloadModel")
     : t("modelConfigPage.actions.loadModel");
+  const loraPending = loraReloadPending(
+    isActiveModel,
+    config.llamaExtraArgs,
+    loadedConfig?.llamaExtraArgs,
+  );
 
   const [engineReady, setEngineReady] = useState(true);
   const commitDraft = () => {
@@ -5128,7 +4962,13 @@ export function ModelConfigPage({
 
             {/* --lora is owner-only; a LoRA run already gets its own adapter from Studio, so a second copy would apply twice. */}
             {showAdvanced && isAccountOwner && !target.meta.isLora && !resolvedIsDiffusion && !onManagedEngine && (
-              <LoraAdapterRow config={config} update={update} />
+              <LoraManager
+                key={configId}
+                config={config}
+                update={update}
+                modelKey={configId}
+                reloadPending={loraPending}
+              />
             )}
           </>
         )}
@@ -5305,7 +5145,11 @@ export function ModelConfigPage({
               variant="dark"
               type="button"
               size="sm"
-              className="bg-control-accent text-control-accent-foreground hover:bg-control-accent/85"
+              className={cn(
+                "bg-control-accent text-control-accent-foreground hover:bg-control-accent/85",
+                loraPending && "ring-2 ring-control-accent/50 ring-offset-2 ring-offset-background",
+              )}
+              data-lora-reload-pending={loraPending ? "" : undefined}
               disabled={
                 sharedVariantUnresolved ||
                 ((config.engine ?? "auto") !== "auto" && !engineReady) ||

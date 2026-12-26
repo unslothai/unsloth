@@ -110,10 +110,8 @@ test("Hub downloads join the choices, told apart by repo and folder", () => {
       ["/hf/b/lora.gguf", "org/styles/b (lora)"],
     ],
   );
-  const page = readSrc(
-    "features/model-picker/components/model-config-page.tsx",
-  );
-  assert.match(page, /\.\.\.loras, \.\.\.downloadedLoraRows\(downloaded\)/);
+  const manager = readSrc("features/model-picker/components/lora-manager.tsx");
+  assert.match(manager, /\.\.\.loras, \.\.\.downloadedLoraRows\(downloaded\)/);
 });
 
 test("the scan's gguf_adapter reaches the chat store", () => {
@@ -125,12 +123,11 @@ test("the scan's gguf_adapter reaches the chat store", () => {
   );
 });
 
-test("GGUF run settings offer a LoRA Adapter row inside Advanced", () => {
+test("GGUF run settings offer the LoRA manager inside Advanced", () => {
   const page = readSrc(
     "features/model-picker/components/model-config-page.tsx",
   );
-  assert.match(page, /function LoraAdapterRow\(/);
-  const row = page.indexOf("<LoraAdapterRow");
+  const row = page.indexOf("<LoraManager");
   const toggle = page.lastIndexOf("<AdvancedSettingsToggle", row);
   assert.ok(
     toggle > 0 && row > toggle,
@@ -138,11 +135,12 @@ test("GGUF run settings offer a LoRA Adapter row inside Advanced", () => {
   );
   assert.match(
     page,
-    /\{showAdvanced && isAccountOwner && !target\.meta\.isLora && !resolvedIsDiffusion && !onManagedEngine && \(\s*<LoraAdapterRow/,
+    /\{showAdvanced && isAccountOwner && !target\.meta\.isLora && !resolvedIsDiffusion && !onManagedEngine && \(\s*<LoraManager\s+key=\{configId\}\s+config=\{config\}\s+update=\{update\}\s+modelKey=\{configId\}/,
     "managed accounts are refused --lora, so only the owner sees the row",
   );
-  assert.match(page, /withLoraAdapter\(config\.llamaExtraArgs/);
-  assert.match(page, /withoutLoraAdapter\(config\.llamaExtraArgs/);
+  const manager = readSrc("features/model-picker/components/lora-manager.tsx");
+  assert.match(manager, /withLoraScale\(args, path, scale\)/);
+  assert.match(manager, /withoutLoraAdapter\(args, path\)/);
 });
 
 test("the composer model chip shows an attached adapter", () => {
@@ -174,20 +172,17 @@ test("a --lora-scaled comma list is one adapter per entry, and detaching keeps t
 });
 
 test("the LoRA row has one control: the dropdown ends in Other path to LoRA, and with nothing to pick it is the path field", () => {
-  const page = readSrc(
-    "features/model-picker/components/model-config-page.tsx",
-  );
-  const row = page.slice(page.indexOf("function LoraAdapterRow("));
+  const row = readSrc("features/model-picker/components/lora-manager.tsx");
   assert.match(
     row,
     /<SelectItem value=\{OTHER_LORA_PATH\}>\{t\("modelConfigPage\.lora\.otherPath"\)\}<\/SelectItem>/,
   );
   assert.equal(enText("modelConfigPage.lora.otherPath"), "Other path to LoRA");
   assert.equal(enText("modelConfigPage.lora.path"), "Path to LoRA");
-  assert.match(row, /const pathMode = available\.length === 0 \|\| otherOpen;/);
+  assert.match(row, /const pathMode = available === 0 \|\| otherOpen;/);
   assert.match(
     row,
-    /hasChoices\s*\? t\("modelConfigPage\.lora\.otherPath"\)\s*: t\("modelConfigPage\.lora\.path"\)/,
+    /choices\.length > 0\s*\? t\("modelConfigPage\.lora\.otherPath"\)\s*: t\("modelConfigPage\.lora\.path"\)/,
   );
   // The field no longer sits beside the dropdown; it replaces it.
   assert.match(row, /\{pathMode \? \(/);
