@@ -11,16 +11,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""When generate() runs a prompt through torch.compile.
-
-Compiling the prompt delays the first answer by 9 to 33 seconds, again for some new batch sizes, and makes the prompt
-pass 7 to 23% faster. So the first prompts run without it, and batches switch once they have run enough prompts for the
-compile to pay back (GRPO, long evaluation loops). One prompt at a time never switches: a chat would stop to save
-milliseconds. Training and evaluation passes outside generate() compile as before.
-
-UNSLOTH_COMPILE_PROMPT = 1 / 0 compiles every prompt / none. Models that write their own generate() compile as before,
-whatever it says. DeepSeek-V4.1 has its own rule and switch in
-deepseek_v41/decode_cache.py (UNSLOTH_DSV41_COMPILE_PROMPT)."""
+"""Compile generate()'s prompts only once batches have done enough work to repay the compile (9-33 s up front)."""
 
 import math
 import os
@@ -34,11 +25,9 @@ except ImportError:
 
 __all__ = ["PromptPass"]
 
-# Prompt tokens x layers x hidden size after which compiling has paid back: 1.5 times the largest break-even measured on an
-# RTX 3090 (Qwen4 18 million x 5120, Qwen3.5 14, Gemma 4 26B 3.4).
+# Prompt tokens x layers x hidden size at which compiling pays back: 1.5x the largest RTX 3090 break-even.
 _COMPILE_AFTER = 28_000_000 * 5120
 _WORK = "_unsloth_prompt_work"
-# These decide in their own forward.
 _OWN_RULE = ("deepseek_v41",)
 
 
@@ -64,9 +53,6 @@ def _one_token(kwargs):
 
 
 class PromptPass:
-    """One generate() call. As a context it runs the prompt uncompiled when that is quicker, and only the prompt: the
-    first forward of the call, or its first ones when the prompt goes through in chunks."""
-
     def __init__(self, model, inputs, kwargs):
         self.model = model
         self.uncompiled = False

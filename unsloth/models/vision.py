@@ -3175,7 +3175,6 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
         _set_generate_param(kwargs, "compile_config", compile_config)
 
     decode_scope = _CompileDecodeOnRepeat(self) if compile_decode else contextlib.nullcontext()
-    # The prompt itself runs uncompiled until compiling it pays back.
     prompt_pass = _prompt_compile.PromptPass(self, input_ids, kwargs)
 
     def _eager_scope():

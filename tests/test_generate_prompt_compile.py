@@ -10,7 +10,6 @@
 # GNU Affero General Public License for more details.
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""generate() runs prompts uncompiled until enough batches have run to pay the compile back."""
 
 import types
 
@@ -32,7 +31,6 @@ BATCH_WORK = 2 * PROMPT * LAYERS * WIDTH
 
 @pytest.fixture
 def model(monkeypatch):
-    """A small model whose MLPs log (compiled or not, tokens) for each call of their compiled region."""
     monkeypatch.delenv("UNSLOTH_COMPILE_PROMPT", raising = False)
     torch.manual_seed(0)
     config = LlamaConfig(
@@ -80,7 +78,7 @@ def _run(
     out = model.generate(input_ids = ids, attention_mask = torch.ones_like(ids), **kwargs)
     assert not eager_decode_active() and not model._forward_hooks and not model._forward_pre_hooks
     prompts = {kind for kind, tokens in model.log if tokens > 1}
-    # A new token is not this rule's: it stays as it was.
+    # Decode steps (one new token) are not this rule's: they stay compiled.
     assert {kind for kind, tokens in model.log if tokens == 1} == {"compiled"}
     return prompts, out
 
