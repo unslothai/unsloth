@@ -47,6 +47,8 @@ def _ampere(monkeypatch):
     for name in (gi8.GGUF_INT8_ENV, w8a8.GGUF_W8A8_ENV):
         monkeypatch.delenv(name, raising = False)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *_a: (8, 6))
+    # The card is what these tests vary, not whether this machine has Triton and a compiler.
+    monkeypatch.setattr(diffusion_speed, "torch_compile_runtime_available", lambda: True)
 
 
 def test_rtx_30_and_newer_name_the_int8_ggufs_and_the_slow_bitsandbytes_file():
@@ -68,6 +70,15 @@ def test_ryzen_ai_max_names_only_what_was_measured(monkeypatch):
 def test_a_radeon_r9700_names_only_the_ltx_videos(monkeypatch):
     monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda *_a: "gfx1201")
     assert set(speed.slow_media_rows(_target("rocm"))) == {r.lower() for r in speed.VIDEO_GGUF_ROWS}
+
+
+@pytest.mark.parametrize("mib, rows", [(16304, {"unsloth/ltx-2.5-gguf": False}), (8176, {})])
+def test_an_rx_9060_xt_names_only_ltx_25_and_only_with_16_gb(monkeypatch, mib, rows):
+    monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda *_a: "gfx1200")
+    monkeypatch.setattr(diffusion_speed, "torch_compile_runtime_available", lambda: True)
+    card = types.SimpleNamespace(total_memory = mib << 20)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda *_a: card)
+    assert speed.slow_media_rows(_target("rocm")) == rows
 
 
 def test_t4_other_radeons_and_a_switched_off_kernel_keep_the_old_labels(monkeypatch):

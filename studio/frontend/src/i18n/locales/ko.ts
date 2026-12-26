@@ -7622,6 +7622,7 @@ export const ko = {
     skippedUpdates: "{components} 업데이트를 이번에는 건너뛰었습니다",
     vulkanFaster: "10% 이상 빠름",
     noRestart: "다시 시작할 필요 없음",
+    takenBack: "{component} {version}에 결함이 있어 배포가 철회되었습니다. 업데이트하면 {target}(으)로 돌아갑니다.",
     downloadSize: "{size} 다운로드",
     backendChange: "{change} 백엔드",
     updating: "{component} 업데이트 중...",

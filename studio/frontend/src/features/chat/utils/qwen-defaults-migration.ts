@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { PersistedChatSettings } from "../api/chat-settings-api";
+import type { SavedSampling } from "../lib/sampling-memory";
 import type { PersistedInferenceParams } from "../types/runtime";
 import { isExternalModelId } from "../external-providers";
 import { normalizeModelIdentity } from "../../hub/lib/model-identity";
@@ -137,10 +138,12 @@ function migrateStoredModelDefaults(
     (aliases.length === 1 ? aliases[0][0] : undefined);
   for (const [modelId, entry] of storedEntries) {
     const isActiveCheckpoint = modelId === activeStoredId;
+    const changed = changedDefaults(entry, currentDefaults);
     if (
       isActiveCheckpoint &&
       isPresenceBumpQwen(modelId) &&
-      isLegacyQwenDefaultSnapshot(entry)
+      isLegacyQwenDefaultSnapshot(entry) &&
+      Object.keys(changed).length > 0
     ) {
       const normalizedModelId = activeCheckpoint;
       const migratedEntry = { ...entry, ...currentDefaults };
@@ -148,12 +151,12 @@ function migrateStoredModelDefaults(
       migratedByModel[normalizedModelId] = migratedEntry;
       patchByModel[normalizedModelId] =
         modelId === normalizedModelId
-          ? changedDefaults(entry, currentDefaults)
+          ? changed
           : migratedEntry;
       if (modelId !== normalizedModelId) {
         // The server merge only sets keys, so the old spelling survives unless overwritten.
         migratedByModel[modelId] = migratedEntry;
-        patchByModel[modelId] = changedDefaults(entry, currentDefaults);
+        patchByModel[modelId] = changed;
       }
     } else {
       migratedByModel[modelId] = entry;
@@ -168,6 +171,7 @@ export function migrateLegacyQwenDefaults(
   thinkingOn: boolean,
   globalBelongsToActiveCheckpoint = false,
   migrateOwnedGlobalAlongsideModelMemory = false,
+  savedSampling: SavedSampling | null = null,
 ): QwenDefaultsMigration {
   const storedRaw = settings.inferenceParamsByModel;
   const stored =
@@ -178,16 +182,17 @@ export function migrateLegacyQwenDefaults(
     return { settings, patch: null, migratedModelIds: [] };
   }
 
-  const currentDefaults = currentQwenDefaults(activeCheckpoint, thinkingOn);
-  if (currentDefaults === null) {
+  const modelDefaults = currentQwenDefaults(activeCheckpoint, thinkingOn);
+  if (modelDefaults === null) {
     return { settings, patch: null, migratedModelIds: [] };
   }
-  const currentGlobalDefaults: PersistedInferenceParams = {
-    temperature: currentDefaults.temperature,
-    topP: currentDefaults.topP,
-    minP: currentDefaults.minP,
-    presencePenalty: currentDefaults.presencePenalty,
-  };
+  const currentDefaults: PersistedInferenceParams = Object.fromEntries(
+    Object.entries(modelDefaults).filter(
+      ([key]) => savedSampling?.[key as keyof SavedSampling] === undefined,
+    ),
+  );
+  const currentGlobalDefaults = { ...currentDefaults };
+  delete currentGlobalDefaults.topK;
 
   const { migratedModelIds, migratedByModel, patchByModel } =
     migrateStoredModelDefaults(stored, activeCheckpoint, currentDefaults);
