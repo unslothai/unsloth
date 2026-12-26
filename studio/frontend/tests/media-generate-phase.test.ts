@@ -42,3 +42,17 @@ test("a new preview re-renders even when nothing else moved", () => {
 test("the FLUX.3 enhance phase is labelled as such, not as denoising", () => {
   assert.equal(generatePhaseLabel({ phase: "enhance", step: 0, total: 16 }), "Enhancing prompt…");
 });
+
+test("a long decode shows its part or its time, and an estimate only when there is one", () => {
+  const decode = { phase: "decode", step: 8, total: 8 };
+  const label = (given: object) => generatePhaseLabel({ ...decode, ...given });
+  assert.equal(label({ phase_seconds: 4 }), "Decoding…");
+  assert.equal(label({ phase_seconds: 200.4 }), "Decoding… \u2022 3m 20s so far");
+  assert.equal(label({ phase_seconds: 3019 }), "Decoding… \u2022 50m 19s so far");
+  assert.equal(label({ phase_seconds: 7260, eta_seconds: 30 }), "Decoding… \u2022 ~30s");
+  assert.equal(label({ phase_seconds: 90, phase_fraction: 0.333, eta_seconds: 180 }), "Decoding… \u2022 33% · ~180s");
+  // The card is narrow, so the time comes instead of "video and audio".
+  assert.equal(generatePhaseLabel({ ...decode, phase_seconds: 7260 }, { hasAudio: true }), "Decoding… \u2022 2h 1m so far");
+  assert.equal(sameGenerateProgress({ ...decode, phase_seconds: 7.1 }, { ...decode, phase_seconds: 7.8 }), true);
+  assert.equal(sameGenerateProgress({ ...decode, phase_seconds: 7.8 }, { ...decode, phase_seconds: 8.1 }), false);
+});

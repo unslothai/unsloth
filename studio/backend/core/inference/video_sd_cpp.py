@@ -11,7 +11,7 @@ import sys
 import tempfile
 import threading
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, NamedTuple, Optional
 
@@ -377,6 +377,8 @@ class NativeVideoRuntime:
     hires_upscaler: Optional[str] = None
     device_name: Optional[str] = None
     server_slot: Any = None
+    # Seconds of the last decode by clip size, as measured on this computer.
+    decode_seconds: dict[tuple[int, int, int], float] = field(default_factory = dict, compare = False)
 
 
 def _memory_flags(memory_mode: str, device: str) -> tuple[str, ...]:
@@ -637,6 +639,12 @@ _CLIP_START = re.compile(r"generate_video\s+\d+x\d+x\d+")
 _PASS_DONE = re.compile(r"sampling(?:\((high noise|latent upscale)\))? completed", re.IGNORECASE)
 # sd.cpp prints the same bar for loading (MB/s) and denoising (it/s, s/it).
 _STEP_BAR = re.compile(r"\|\s*(\d+)\s*/\s*(\d+)\s*-\s*[\d.]+\s*(?:it/s|s/it)")
+_TILED_DECODE = re.compile(r"processing \d+ tiles")
+_DECODE_PIECE = re.compile(r"temporal tile (\d+)/(\d+):")
+_DECODE_DONE = re.compile(r"decode_first_stage completed, taking ([\d.]+)s")
+
+
+_NO_DECODE = {"phase_started": None, "phase_expected_s": None, "phase_fraction": None}
 
 
 class ClipProgress:
@@ -646,8 +654,13 @@ class ClipProgress:
         publish: Callable[..., None],
         *,
         refine: bool = False,
+        measured_decode_s: Optional[float] = None,
     ) -> None:
         self.total = max(1, int(total))
+        self.decode_s: Optional[float] = None
+        self._measured_decode_s = measured_decode_s
+        self._decode_started: Optional[float] = None
+        self._tiled = False
         self._publish = publish
         self._refine = refine
         self._started: Optional[float] = None
@@ -659,6 +672,8 @@ class ClipProgress:
             self._started = time.monotonic()
             self._publish(phase = "denoise")
             return False
+        if self._decode_started is not None:
+            self._feed_decode(line, self._decode_started)
         if self._started is None:
             return False
         done = _PASS_DONE.search(line)
@@ -667,7 +682,14 @@ class ClipProgress:
             kind = (done.group(1) or "").lower()
             if kind == "latent upscale" or (not kind and not self._refine):
                 self._started = None
-                self._publish(phase = "decode", step = self.total, eta_seconds = None)
+                self._decode_started = time.monotonic()
+                self._publish(
+                    phase = "decode",
+                    step = self.total,
+                    eta_seconds = None,
+                    phase_started = self._decode_started,
+                    phase_expected_s = self._measured_decode_s,
+                )
             return False
         bar = _STEP_BAR.search(line)
         if bar is None:
@@ -675,10 +697,25 @@ class ClipProgress:
         self._in_pass = int(bar.group(1))
         step = min(self.total, self._before + self._in_pass)
         elapsed = time.monotonic() - self._started
-        self._publish(
-            phase = "denoise", step = step, eta_seconds = elapsed / max(1, step) * (self.total - step)
-        )
+        eta = elapsed / max(1, step) * (self.total - step) + (self._measured_decode_s or 0)
+        self._publish(phase = "denoise", step = step, eta_seconds = eta)
         return True
+
+    def _feed_decode(self, line: str, started: float) -> None:
+        """Only a decode in tiles or pieces says how far it is; one in a single piece prints nothing until its end."""
+        if (done := _DECODE_DONE.search(line)) is not None:
+            self.decode_s = float(done.group(1))
+        self._tiled = self._tiled or _TILED_DECODE.search(line) is not None
+        if (bar := _STEP_BAR.search(line)) is not None:
+            part = int(bar.group(1)) / max(1, int(bar.group(2)))
+        elif not self._tiled and (piece := _DECODE_PIECE.search(line)) and int(piece.group(2)) > 1:
+            part = (int(piece.group(1)) - 1) / int(piece.group(2))
+        else:
+            return
+        given = {"phase_fraction": min(1.0, part)}
+        if part > 0:
+            given["phase_expected_s"] = (time.monotonic() - started) / part
+        self._publish(**given)
 
 
 class _PreviewFile:
@@ -1099,8 +1136,13 @@ def generate(
 
         def restart() -> None:
             nonlocal progress
-            record.update(phase = "encode", step = 0, eta_seconds = None)
-            progress = ClipProgress(total, record.update, refine = bool(params.hires_upscaler))
+            record.update(phase = "encode", step = 0, eta_seconds = None, **_NO_DECODE)
+            progress = ClipProgress(
+                total,
+                record.update,
+                refine = bool(params.hires_upscaler),
+                measured_decode_s = runtime.decode_seconds.get((width, height, frames)),
+            )
 
         def on_log(line: str) -> None:
             if progress.feed(line) and previews is not None:
@@ -1140,7 +1182,9 @@ def generate(
             raise
         if cancel.is_set():
             raise RuntimeError(VIDEO_CANCELLED_MSG)
-        record.update(phase = "export", eta_seconds = None)
+        record.update(phase = "export", eta_seconds = None, **_NO_DECODE)
+        if progress.decode_s:
+            runtime.decode_seconds[(width, height, frames)] = progress.decode_s
         out_width, out_height, out_frames, has_audio = inspect_video(clip)
         mp4_bytes = transcode_video_to_mp4(clip, fps = fps, bt709 = bt709_export_enabled())
     if cancel.is_set():

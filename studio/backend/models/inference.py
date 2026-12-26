@@ -9037,6 +9037,12 @@ class VideoGenerateProgressResponse(BaseModel):
     total_steps: int = Field(0, description = "Total denoising steps (alias of total)")
     fraction: float = Field(0.0, description = "step / total, clamped to [0,1]")
     eta_seconds: Optional[float] = Field(None, description = "Estimated seconds remaining")
+    phase_seconds: Optional[float] = Field(
+        None, description = "How long the engine has been decoding, in seconds"
+    )
+    phase_fraction: Optional[float] = Field(
+        None, description = "The part of the decode that is done, when the engine reports it"
+    )
     preview: Optional[str] = Field(
         None,
         description = "Live latent preview of the first frame being denoised, as a JPEG data URL",
