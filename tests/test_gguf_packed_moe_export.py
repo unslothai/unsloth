@@ -307,7 +307,6 @@ def test_merged_16bit_save_of_packed_moe_lora(moe_case, tmp_path, cpu_merge, mon
     unsloth_generic_save(moe_case["lora"], None, str(out), save_method = "merged_16bit")
     assert shards
     for name, stat in shards.items():
-        # The dequantized shard is the saved shard: no second 16-bit copy was written.
         assert os.path.samestat(stat, (out / name).stat()) == (reuse == "1"), name
     assert oct(out.stat().st_mode)[-3:] != "700"
     changed = _assert_is_the_oracle_merge(
