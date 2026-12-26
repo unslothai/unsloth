@@ -420,6 +420,7 @@ try:
 except:
     from huggingface_hub.utils._token import get_token
 from .._gc_passes import collect_garbage
+from ._gc_load_scope import gc_freeze_during_peft
 from .fp8_to_nf4 import UNSLOTH_FP8_TO_NF4_ATTR
 from .nf4_hybrid import (
     nf4_hybrid_auto_offload_decision,
@@ -7168,6 +7169,7 @@ class FastBaseModel:
         return _mark_requested_float32(model, user_float32), tokenizer
 
     @staticmethod
+    @gc_freeze_during_peft
     @seed_default_lora_init
     def get_peft_model(
         model,

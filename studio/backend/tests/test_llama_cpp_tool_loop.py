@@ -11,6 +11,7 @@ import threading
 from pathlib import Path
 
 import pytest
+from own_thread_clock import patch_own_clock
 
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
@@ -511,7 +512,7 @@ def _patch_monotonic(monkeypatch, values: list[float]) -> None:
             pass
         return last
 
-    monkeypatch.setattr(llama_cpp_mod.time, "monotonic", fake_monotonic)
+    patch_own_clock(monkeypatch, llama_cpp_mod.time, "monotonic", fake_monotonic)
 
 
 def _structured_tool_call(tool_name: str, arguments: dict, call_id: str) -> list[str]:
