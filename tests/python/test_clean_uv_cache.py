@@ -257,6 +257,32 @@ def test_the_file_store_of_uv_0_14(cleaner, tmp_path):
     }
 
 
+@needs_uv
+def test_the_step_of_the_setup_script_runs(studio, tmp_path):
+    windows = os.name == "nt"
+    text = (ROOT / "studio" / ("setup.ps1" if windows else "setup.sh")).read_text(
+        encoding = "utf-8-sig"
+    )
+    step = text[text.index("# Versions that this update replaced stay") :]
+    if windows:
+        step = step[: step.index("# Footer")]
+        python = studio.venv / "Scripts" / "python.exe"
+        values = f"$ErrorActionPreference = 'Stop'\n$StudioHome = '{studio.home}'\n$_pycPython = '{python}'\n"
+        script = tmp_path / "step.ps1"
+        step = step.replace("$PSScriptRoot", f"'{ROOT / 'studio'}'")
+        command = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)]
+    else:
+        step = step[: step.index("# ── Footer")]
+        values = f"set -euo pipefail\nSTUDIO_HOME='{studio.home}'\nVENV_DIR='{studio.venv}'\nSCRIPT_DIR='{ROOT / 'studio'}'\n_LLAMA_ONLY=0\n"
+        script = tmp_path / "step.sh"
+        command = ["bash", str(script)]
+    script.write_text(values + step + "\necho done\n", encoding = "utf-8")
+    done = subprocess.run(command, env = studio.env, capture_output = True, text = True)
+    assert done.returncode == 0 and "done" in done.stdout, done.stdout + done.stderr
+    assert "removed 1 old packages" in done.stdout
+    assert "alpha-1.0" not in studio.cached()
+
+
 def test_both_setup_scripts_run_it_last():
     for name, call in (
         ("setup.sh", '-I "$SCRIPT_DIR/clean_uv_cache.py" --studio-home "$STUDIO_HOME"'),

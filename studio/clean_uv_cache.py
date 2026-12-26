@@ -288,7 +288,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if count:
         done = "would remove" if options.dry_run else "removed"
-        print(f"   {done} {count} old packages from Studio's download cache ({size / 1e9:.1f} GB)")
+        print(f"   {done} {count} old packages from Studio's download cache ({size / 1e6:.0f} MB)")
     return 0
 
 
