@@ -8136,7 +8136,7 @@ def _unsloth_save_lora_gguf(
         else:
             own_input = _lora_gguf_adapter_dir(lora_dir, _lora_gguf_adapter_name(model))
             if converter_input != (lora_dir if push_to_hub else own_input):
-                # The converter names the GGUF after its folder; a rewritten or pushed adapter is in a temp one.
+                # The converter names the GGUF after its input folder; a rewritten adapter needs the save name.
                 named = os.path.join(scratch_root, "named")
                 os.mkdir(named)
                 name = gguf_folder_name(os.path.basename(os.path.abspath(lora_dir)))
