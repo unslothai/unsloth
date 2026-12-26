@@ -14,7 +14,6 @@ import {
   providerSupportsBuiltinImageGeneration,
   providerSupportsBuiltinWebFetch,
   providerSupportsBuiltinWebSearch,
-  providerSupportsPreserveThinking,
 } from "../provider-capabilities";
 import {
   CHAT_CODE_TOOLS_ENABLED_KEY,
@@ -22,15 +21,13 @@ import {
   CHAT_WEB_FETCH_TOOLS_ENABLED_KEY,
   loadOptionalBool,
   rememberedModelPill,
-  resolvePreserveThinkingOnLoad,
   resolveToolsEnabledOnLoad,
   threadScopedOverride,
-  type useChatRuntimeStore,
+  useChatRuntimeStore,
 } from "../stores/chat-runtime-store";
 
 type ChatRuntimeState = ReturnType<typeof useChatRuntimeStore.getState>;
 
-// Open chat's pills, then New chat's remembered ones; else a model switch reverts to global.
 function savedPill(
   key: "toolsEnabled" | "codeToolsEnabled" | "webFetchToolsEnabled",
   storageKey: string,
@@ -43,26 +40,18 @@ function savedPill(
   );
 }
 
-/**
- * What a connected model can do, and the pills and Thinking a chat on it gets. The model picker and
- * the checkpoint effect both apply this, so a new per-model setting cannot reach only one of them.
- * The effort level stays with the callers: a pick takes the model's default, a resync keeps the chat's.
- */
 export function externalModelCapabilities({
   checkpoint,
   provider,
   modelId,
   reasoning,
   keepsChoices,
-  reasoningEnabled,
 }: {
   checkpoint: string;
   provider: ExternalProviderConfig | null | undefined;
   modelId: string | undefined;
   reasoning: ExternalReasoningCapabilities;
-  /** The chat was already on this model, so it keeps its own choices over a fresh pick's defaults. */
   keepsChoices: boolean;
-  reasoningEnabled: boolean;
 }) {
   const providerType = provider?.providerType;
   const baseUrl = provider?.baseUrl;
@@ -79,22 +68,18 @@ export function externalModelCapabilities({
     apiType,
   );
   const supportsBuiltinWebFetch = providerSupportsBuiltinWebFetch(providerType);
-  // Unsloth runs Search and Code itself for any capable provider, so a self-hosted connection has no
-  // hosted flag to key off; keying on those alone dropped the saved preference.
+
   const supportsTools =
     providerModelSupportsStudioTools(providerType, modelId) === true;
-  const supportsPreserveThinking =
-    providerSupportsPreserveThinking(providerType);
-  // Kimi's k2.6/k2.5 default to thinking enabled server-side, so the Think pill comes up clicked. Search stays
-  // off; the composer's mutual-exclusion handlers flip the two. Per https://platform.kimi.ai/docs/models.
+
   const isFreshKimiPick =
     !keepsChoices && kimiSearchExcludesThinking(providerType, modelId);
-  // The chat's saved Thinking: the outgoing model may have constrained the live flag.
+
+  // setCheckpoint can restore Thinking after the previous model forced it off.
+  const { reasoningEnabled } = useChatRuntimeStore.getState();
   const chatThinking = keepsChoices
     ? (threadScopedOverride("reasoningEnabled") ?? reasoningEnabled)
     : reasoningEnabled;
-  // Web search on by default only for Anthropic and OpenAI, both with structured citations.
-  // OpenRouter and Kimi work on opt-in but are less reliable.
   const searchOnByDefault =
     supportsBuiltinWebSearch &&
     (providerType === "anthropic" || providerType === "openai");
@@ -119,10 +104,6 @@ export function externalModelCapabilities({
       (reasoning.supportsReasoning &&
         (!reasoning.supportsReasoningOff || isFreshKimiPick)) ||
       chatThinking,
-    supportsPreserveThinking,
-    preserveThinking: resolvePreserveThinkingOnLoad({
-      supports_preserve_thinking: supportsPreserveThinking,
-    }),
     supportsTools,
     deepResearchEnabled: resolveToolsEnabledOnLoad(supportsTools, checkpoint)
       .deepResearchEnabled,
@@ -156,10 +137,7 @@ export function externalModelCapabilities({
   } satisfies Partial<ChatRuntimeState>;
 }
 
-/**
- * A pick that stopped a local load is applied again once that load has ended, in case it cleared the
- * model. If the pick stood, what the user set on the composer meanwhile is newer than the patch.
- */
+// A cancelled load can clear the selection. Only the surviving pick has live choices.
 export function withNewerChoices(
   patch: Partial<ChatRuntimeState>,
   live: ChatRuntimeState,

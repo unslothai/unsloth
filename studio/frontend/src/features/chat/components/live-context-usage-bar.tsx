@@ -11,7 +11,7 @@ import { ContextUsageBar } from "./context-usage-bar";
 
 type BarProps = ComponentProps<typeof ContextUsageBar>;
 
-/** Settled mode subscribes to no live figures, so the header never re-renders mid-stream. */
+/** Settled mode avoids mid-stream subscriptions and re-renders. */
 export const LiveContextUsageBar: FC<BarProps & { liveThreadKey: string }> = ({
   liveThreadKey,
   ...props

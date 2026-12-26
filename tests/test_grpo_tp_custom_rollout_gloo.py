@@ -58,11 +58,11 @@ def _run(tmp_path, tp):
 def test_grpo_tensor_parallel_custom_rollout_matches_single_process(tmp_path):
     for name in ("datasets", "torch"):
         pytest.importorskip(name, reason = f"real GRPO training needs {name}")
-    # TRL 1.0+ passes rollout_func(prompts, trainer) outside vLLM; earlier releases have no such path.
+    # Only TRL 1.0+ calls rollout_func outside vLLM.
     pytest.importorskip("trl", minversion = "1.0.0")
     (single,) = _run(tmp_path, 1)
     a, b = _run(tmp_path, 2)
-    # TRL counts each tp rank as a data rank: buffered rollouts used to reach half the prompts.
+    # TRL counts each tp rank as a data rank.
     seen = sorted({p for event in single["rewards"] for p in event["pid"]})
     assert seen == list(range(8)), single["rewards"]
     for rank in (a, b):

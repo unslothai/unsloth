@@ -8,9 +8,7 @@ type Family = { name: string; base_repos: string[] };
 
 const TERMINAL_STATUSES = new Set(["completed", "stopped", "error"]);
 
-// The form a running job was started from, so a reload does not show the page default beside it.
-// family stays null until the model loads, so fall back to the family whose bases list base_model.
-// A finished run seeds it only while the form is untouched (the backend keeps that status until the next start).
+// A finished run seeds the form only while it is untouched.
 export function runningTrainingSelection(
   status: Status | null | undefined,
   families: readonly Family[],

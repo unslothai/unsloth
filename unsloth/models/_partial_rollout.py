@@ -1,36 +1,7 @@
-# Unsloth - 2x faster, 60% less VRAM LLM training and finetuning
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Opt-in partial rollouts for colocated vLLM GRPO (UNSLOTH_GRPO_PARTIAL_ROLLOUT=<spare fraction>).
-
-A colocated rollout waits for its longest row. With partial rollouts the engine holds E spare groups besides the B
-groups of the step (E = ceil(fraction * B)). Generation stops as soon as all but E groups are complete; those train,
-and every unfinished row is aborted and carried, with its tokens and its sampler logprobs, into the next step. There
-it is re-prefilled from prompt + generated tokens (the KV cache is not kept, so it works across a standby sleep) and
-continues under the new weights for its remaining token budget.
-
-Group integrity: a group is held until every member has finished, so a trained group always has all its rewards and
-its advantages are computed exactly as for a fresh rollout. Carried tokens keep the logprobs of the policy that
-sampled them; the vLLM importance-sampling correction (required) weights them against the current policy, as it does
-for AsyncGRPO. Each carried token records its policy version (logged as partial_rollout/token_staleness_mean). A group
-may be carried at most UNSLOTH_GRPO_PARTIAL_ROLLOUT_MAX_AGE steps (default 2); older groups must finish first.
-
-The first step trains B - E groups (the spare pool starts filling); every later step trains B. At the end of training
-the E carried groups are not trained.
-"""
+"""Opt-in partial rollouts for colocated vLLM GRPO (UNSLOTH_GRPO_PARTIAL_ROLLOUT): unfinished groups carry over"""
 
 import functools
 import hashlib
@@ -40,6 +11,7 @@ import math
 import os
 
 from .._row_tools import grpo_batch_tools
+from ._method_to_wrap import method_to_wrap
 
 __all__ = [
     "partial_rollout_settings",
@@ -115,12 +87,7 @@ class PartialRolloutState:
 
 
 class PartialRolloutEngine:
-    """Wraps one vLLM LLMEngine's add_request / step for one generate call of the partial rollout.
-
-    rows are added in order; row i belongs to group row_group[i] and resumes after resume_len[i] generated tokens.
-    The call stops once `target` groups are complete (complete_before of them had nothing left to generate) and no
-    group in `must_finish` is still running; every running row is then aborted and returned as a finished partial
-    output built by vLLM itself (the same final output an abort makes for a streaming client)."""
+    """Stops at target complete groups once no must_finish group runs, then aborts and returns the running rows."""
 
     def __init__(
         self,
@@ -158,8 +125,7 @@ class PartialRolloutEngine:
             return "presence_penalty"
         if float(getattr(params, "frequency_penalty", 0.0) or 0.0) != 0.0:
             return "frequency_penalty"
-        # Each of these depends on the output history or on the request's own RNG stream, which a resubmitted
-        # request (old output moved into the prompt) does not keep.
+        # These depend on output history or the request's RNG stream, which a resubmitted request loses.
         for name in (
             "structured_outputs",
             "guided_decoding",
@@ -368,9 +334,7 @@ def _unsupported_reason(trainer):
 
 
 def _configure_rollout_logprobs(trainer):
-    """What the generated _generate_and_score_completions prologue does first: pick the vLLM logprob convention
-    (pre top_k / top_p / min_p) for this trainer. The partial rollout generates before that prologue runs, so a
-    carried row's first tokens would otherwise be logged under the other convention."""
+    """Must run before generation, or a carried row's first tokens are logged under another logprob convention."""
     try:
         from unsloth_zoo.vllm_utils import set_vllm_untruncated_logprobs
     except Exception:
@@ -395,8 +359,7 @@ def _configure_rollout_logprobs(trainer):
 
 
 def _kept_set_reason(trainer):
-    """Kept-set scoring (zoo's automatic top_k / top_p / min_p support) would score a carried token over the new
-    policy's kept set, which need not contain it."""
+    """Kept-set scoring uses the new policy's kept set, which need not contain a carried token."""
     try:
         from unsloth_zoo.rl_replacements import grpo_truncated_support_kwargs
         support = grpo_truncated_support_kwargs(trainer) or {}
@@ -654,8 +617,7 @@ def partial_rollout_generate_and_score(trainer, original, inputs, *args, **kwarg
     complete = sorted((g for g in groups if g.complete), key = lambda g: (-g.age, g.serial))
     take = min(len(complete), target)
     if cut_error is not None:
-        # This engine or these sampling params cannot be cut: every row ran to its end, so train all of them
-        # (what a normal rollout does) and stop carrying.
+        # Generation could not be cut, so every row ran to its end: train all of them.
         take = len(complete)
     take -= take % unit
     if take == 0:
@@ -722,8 +684,7 @@ def _sha(value):
 
 
 def _dataset_fingerprint(dataset):
-    """Identity of the training rows: the datasets fingerprint when there is one, else the length plus a hash of a few
-    evenly spaced rows. None when neither can be read (then no carry is stored)."""
+    """Identity of the training rows, or None when unreadable (then no carry is stored)."""
     if dataset is None:
         return None
     try:
@@ -802,8 +763,7 @@ def _at_generation_boundary(trainer):
 
 
 def _restored_prompts_match(trainer, restored):
-    """A restored carry is used only if its prompts still tokenize to the saved ids (the tokenizer or chat template may
-    have changed under the same fingerprint); otherwise it is dropped instead of failing the first resumed step."""
+    """False drops the restored carry: the tokenizer or chat template may have changed under the same fingerprint."""
     rows = [row for group in restored.carry for row in group.rows]
     try:
         prompt_ids = _tokenize_rows(trainer, rows)[0]
@@ -994,7 +954,7 @@ def wrap_grpo_partial_rollout(trainer_class):
     trainer_class._generate_and_score_completions = _generate_and_score_completions
 
     # The carry rides with the RNG-state hooks (full checkpoints only); read at resume, after TrainerState loads.
-    save_rng = getattr(trainer_class, "_save_rng_state", None)
+    save_rng = method_to_wrap(trainer_class, "_save_rng_state")
     if save_rng is not None and not getattr(save_rng, "_unsloth_partial_rollout_wrapped", False):
 
         @functools.wraps(save_rng)
@@ -1006,7 +966,7 @@ def wrap_grpo_partial_rollout(trainer_class):
         _save_rng_state._unsloth_partial_rollout_wrapped = True
         trainer_class._save_rng_state = _save_rng_state
 
-    load_rng = getattr(trainer_class, "_load_rng_state", None)
+    load_rng = method_to_wrap(trainer_class, "_load_rng_state")
     if load_rng is not None and not getattr(load_rng, "_unsloth_partial_rollout_wrapped", False):
 
         @functools.wraps(load_rng)

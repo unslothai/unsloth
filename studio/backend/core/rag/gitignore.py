@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The .gitignore rules a linked-folder scan honours, per https://git-scm.com/docs/gitignore."""
+"""Gitignore rules for linked-folder scans: https://git-scm.com/docs/gitignore"""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ _POSIX_CLASSES = {
 
 
 def _byte_view(text: str) -> str:
-    """One str character per UTF-8 byte: wildmatch's "?" and classes consume bytes, not code points."""
+    """One str character per UTF-8 byte: wildmatch's "?" and classes consume bytes."""
     if text.isascii():
         return text
     try:
@@ -40,14 +40,14 @@ def _byte_view(text: str) -> str:
 
 @dataclass(frozen = True)
 class Rule:
-    base: str  # posix directory of the .gitignore, relative to the scan root; "" for the root
+    base: str  # POSIX dir of the .gitignore, relative to the scan root; "" for the root
     regex: re.Pattern[str]
     negate: bool
     dir_only: bool
 
 
 def _character_class(pattern: str, start: int) -> tuple[str | None, int]:
-    """Bracket at pattern[start]: (regex, index of its "]"), or (None, _) if git aborts the whole match."""
+    """Returns (regex, index of "]"), or (None, _) if git aborts the whole match."""
     n = len(pattern)
     i = start + 1
     negate = pattern[i : i + 1] in ("!", "^")
@@ -151,8 +151,7 @@ def _translate(pattern: str) -> str | None:
             end += 1
         chunk = "".join(regex for _, regex in tokens[i:end])
         if end < n and tokens[end][0] == "star":
-            # Atomic group (as fnmatch.translate on Python < 3.11): plain [^/]* groups backtrack
-            # exponentially on "*a*a*a...b", and the earliest fit is as good as any when "*" follows.
+            # Emulates an atomic group (no native one before Python 3.11): plain [^/]* groups backtrack exponentially.
             group = f"g{len(out)}"
             out.append(f"(?=(?P<{group}>[^/]*?{chunk}))(?P={group})")
         else:
@@ -164,7 +163,7 @@ def _translate(pattern: str) -> str | None:
 def parse(text: str, base: str) -> list[Rule]:
     rules: list[Rule] = []
     base = _byte_view(base)
-    # Git splits on "\n" only; splitlines() would also break at bytes like 0x85 in the byte view.
+    # Git splits on " " only; splitlines() would also break at bytes like 0x85.
     for raw in _byte_view(text).split("\n"):
         line = raw.rstrip("\r")
         stripped = line.rstrip(" ")
@@ -202,7 +201,7 @@ def parse(text: str, base: str) -> list[Rule]:
 
 
 class Matcher:
-    """``is_ignored`` compiled once: one regex per run of same-``negate`` rules; last matching run wins."""
+    """One regex per run of same-negate rules; the last matching run wins."""
 
     __slots__ = ("_dir_plan", "_file_plan")
 
@@ -230,7 +229,7 @@ def _plan(rules) -> "tuple[tuple[bool, re.Pattern[str] | Rule], ...]":
     runs: list[tuple[bool, list]] = []
     for rule in rules:
         if rule.regex.groupindex:
-            # Named groups (the atomic "*" emulation) would clash inside one regex: kept alone.
+            # Named groups would clash inside one joined regex, so these rules stay alone.
             runs.append((rule.negate, [rule]))
             continue
         body = rule.regex.pattern[1:]
@@ -250,7 +249,6 @@ def _plan(rules) -> "tuple[tuple[bool, re.Pattern[str] | Rule], ...]":
 
 
 def is_ignored(rel: str, is_dir: bool, rules: tuple[Rule, ...]) -> bool:
-    """Whether `rel` (posix, relative to the scan root) is ignored; the last matching rule wins."""
     ignored = False
     rel = _byte_view(rel)
     for rule in rules:

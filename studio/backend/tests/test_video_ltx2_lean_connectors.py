@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.3 / 2.5 connectors build the video- and audio-scaled projection inputs one at a time: bit-identical outputs,
-and only the hidden states plus one prompt-sized input alive when each projection runs."""
-
 from __future__ import annotations
 
 import gc
@@ -99,7 +96,6 @@ def test_only_the_hidden_states_and_one_input_are_alive_at_each_projection():
         diffusers_seen = dict(seen)
         assert L.install_ltx2_lean_connector_features(types.SimpleNamespace(connectors = module))
         module(hidden, mask)
-    # diffusers: hidden states, masked norm, video- and audio-scaled copies all alive at the video projection
     assert diffusers_seen == {"video": 4, "audio": 4}
     assert seen == {"video": 2, "audio": 2}
 
@@ -125,16 +121,14 @@ def test_an_offload_hook_registered_after_install_wraps_the_lean_forward():
 
 
 def test_not_installed_where_it_would_change_or_bypass_anything(monkeypatch):
-    # LTX-2.0's single projection has no per-modality copies
     assert not L.install_ltx2_lean_connector_features(
         types.SimpleNamespace(connectors = _connectors(per_modality = False))
     )
-    # a forward already wrapped on the instance (an offload hook) would be bypassed
+    # An instance-level forward, such as an offload hook, would be bypassed.
     hooked = _connectors()
     hooked.forward = hooked.forward
     assert not L.install_ltx2_lean_connector_features(types.SimpleNamespace(connectors = hooked))
     assert not hasattr(hooked, "_unsloth_lean_connector_features")
-    # a diffusers forward this copy was not checked against
     monkeypatch.setattr(L, "_LTX2_CONNECTORS_FORWARD_SHA256", frozenset({"0" * 64}))
     assert not L.install_ltx2_lean_connector_features(
         types.SimpleNamespace(connectors = _connectors())
@@ -148,13 +142,12 @@ def test_not_installed_where_it_would_change_or_bypass_anything(monkeypatch):
 
 
 def test_the_pinned_diffusers_forward_is_the_one_the_lean_copy_follows():
-    # fails when a diffusers bump changes LTX2TextConnectors.forward: re-check the copy, then add the new digest
+    # On a diffusers bump failure, re-check the lean copy before adding the new digest.
     assert L._ltx2_connectors_forward_matches(connectors_mod.LTX2TextConnectors)
 
 
 def test_compiling_the_lean_connectors_adds_no_recompile():
-    """The engagement count is eager-only: the compiled lean forward captures as often as the compiled diffusers
-    forward (a counter write inside the trace guarded on its value and recompiled)."""
+    """A counter write inside the compiled trace gets guarded on its value and recompiles."""
     from torch._dynamo.testing import CompileCounter
 
     def captures(lean):

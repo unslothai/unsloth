@@ -1,18 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Encodes a Wan or MiniMax-H3 clip while its VAE decodes; the streamed mp4 is used only if its
-frames equal the final frames bit for bit, else re-encoded; H3 declares audio up front (as
-encode_x264) and muxes it last; UNSLOTH_STUDIO_VIDEO_STREAM_ENCODE=0 disables.
-
-Each encoded chunk is spooled to an unlinked temp file and its host (often pinned) copy dropped, so the raw frames
-held for the final compare stay bounded by the queue instead of growing to a second full clip;
-UNSLOTH_VIDEO_STREAM_SHARED_OUTPUT=0 keeps every chunk in memory as before.
-
-MiniMax-H3 sink mode (UNSLOTH_H3_VAE_U8_SINK=0 disables): the session runs the VAE's chunk loop itself
-(video_minimax_h3_vae.h3_sink_decode), turns each finished chunk into uint8 with the export's ops straight into one
-host clip and hands the pipeline that clip, so no float clip of the whole video is ever built on the device."""
-
 from __future__ import annotations
 
 import contextlib
@@ -28,11 +16,9 @@ from .host_pinning import host_pinning_allowed
 from .video_encode import bt709_export_enabled
 
 STREAM_ENCODE_ENV = "UNSLOTH_STUDIO_VIDEO_STREAM_ENCODE"
-# Kill switch: "0" hides the decode below the session's wrapper from chain walkers again (as before).
 STREAM_CHAIN_ENV = "UNSLOTH_STUDIO_VIDEO_STREAM_ENCODE_CHAIN"
 QUEUE_DEPTH = 8
 _STOP = object()
-# "0" = old whole-chunk np.array_equal compare.
 STREAM_COMPARE_ENV = "UNSLOTH_STUDIO_VIDEO_STREAM_COMPARE_SLICED"
 # 128 KiB bool scratch stays under numpy's 4 MiB hugepage madvise threshold.
 _COMPARE_WORDS = 1 << 17
@@ -55,7 +41,7 @@ def _spool_enabled() -> bool:
 
 
 class _Chunk:
-    """One streamed range of frames: ``host`` until the encoder spooled it (then ``offset`` into the spool)."""
+    """``host`` is set until the encoder spools the chunk, then ``offset`` points into the spool."""
 
     __slots__ = ("host", "done", "frames", "offset", "spool")
 
@@ -74,7 +60,7 @@ class _Chunk:
 
 
 def _frames_equal(a: Any, b: Any, scratch: Any) -> bool:
-    """Sliced ``np.array_equal`` for uint8 arrays: a chunk-sized hugepage bool temp stalled 115-152 s on fragmented hosts."""
+    """Sliced because a chunk-sized bool temp can stall on hugepage allocation on fragmented hosts."""
     import numpy as np
 
     if a.shape != b.shape or a.dtype != b.dtype:
@@ -111,7 +97,7 @@ def _note(outcome: str, reason: str, logger: Any) -> None:
 
 
 class StreamEncode:
-    """One render's overlapped encode. Hooks are live only inside ``hooks()``; ``take`` or ``close`` ends it."""
+    """Hooks are live only inside ``hooks()``; ``take`` or ``close`` ends the session."""
 
     def __init__(
         self,
@@ -125,13 +111,11 @@ class StreamEncode:
         import torch
 
         self._torch = torch
-        # the soundtrack's rate, declared before the first frame like encode_x264; None = a video-only file
+        # Declared before the first frame; None means a video-only file.
         self.audio_sample_rate = int(audio_sample_rate) if audio_sample_rate else None
-        # encode_x264's reference=True file (MiniMax-H3): CRF 18, BT.709, float AAC
         self.reference = False
-        # every family's frames are BT.709 and tagged, as encode_x264 writes them
         self.color = bt709_export_enabled()
-        # the last frames may come from the final clip at take() (H3 finishes its tail only when the decode ends)
+        # take() may supply the last frames: H3 finishes its tail only when the decode ends.
         self._tail_ok = False
         self._container = None
         self._audio_stream = None
@@ -144,10 +128,7 @@ class StreamEncode:
             getattr(sys.modules.get(type(vae).__module__), "unpatchify", None) if patch else None
         )
         self._patch = patch
-        # ROCm's bf16 decode (diffusion_device.install_rocm_vae_bf16_decode) runs the decoder in bf16 and hands the
-        # pipeline the fp32 widening of its output, so the pipeline postprocesses fp32: the chunks must be widened the
-        # same way or no frame ever matches. Read off the VAE, not ``vae.decode``: the untiled-when-fits decode (and
-        # the OOM scope) wrap it from outside. NVIDIA's fp16 decode returns fp16 as is, which the chunks already are.
+        # ROCm's bf16 decode returns fp32-widened output, so chunks must be widened too or no frame matches.
         self._widen = bool(getattr(vae, "_unsloth_bf16_decode_mode", None)) or bool(
             getattr(getattr(vae, "decode", None), "_unsloth_bf16_decode", False)
         )
@@ -178,7 +159,7 @@ class StreamEncode:
         torch = self._torch
         try:
             if kwargs.get("first_chunk") and self.chunks:
-                # The fp16 decode's fp32 rerun (or any second pass) starts over: the chunks so far are stale.
+                # A decoder restart (the fp16 decode's fp32 rerun) makes the earlier chunks stale.
                 self.invalidate("decoder restarted")
                 return
             if not torch.is_tensor(output) or output.ndim != 5 or output.shape[0] != 1:
@@ -229,7 +210,6 @@ class StreamEncode:
 
     @contextlib.contextmanager
     def hooks(self) -> Iterator[None]:
-        """Arm the decoder hook for the outermost ``vae.decode``; a tiled decode disarms it for this render."""
         vae = self.vae
         restore: list = []
 
@@ -267,8 +247,7 @@ class StreamEncode:
         try:
             _wrap("decode", _decode_wrapper)
             _wrap("tiled_decode", _tiled_wrapper)
-            # Disabled for Dynamo: under a compiled decode (UNSLOTH_DIFFUSION_COMPILE_VAE=1) the hook's thread, queue and
-            # CUDA stream code broke the graph at each of them; as one eager island the chunks still stream.
+            # Dynamo is disabled: the hook's thread, queue and CUDA stream code would break a compiled decode's graph.
             handle = vae.decoder.register_forward_hook(
                 self._torch.compiler.disable(self._on_chunk), with_kwargs = True
             )
@@ -354,7 +333,7 @@ class StreamEncode:
                         self._failed = True
 
     def _spool_chunk(self, chunk: "_Chunk") -> None:
-        """Move an encoded chunk's frames to the spool and drop the host copy; on any failure keep it in memory."""
+        """On any failure the chunk stays in memory."""
         if not self._spool_on:
             return
         try:
@@ -376,7 +355,6 @@ class StreamEncode:
             self._spool_on = False
 
     def _spool_equal(self, offset: int, theirs: Any, scratch: Any) -> bool:
-        """The spooled bytes at ``offset`` equal ``theirs`` (uint8 frames), read back 1 MiB at a time."""
         import numpy as np
 
         size = theirs.size
@@ -394,7 +372,6 @@ class StreamEncode:
                 if flat is not None:
                     want = flat[pos : pos + part.size]
                 else:
-                    # strided clip: copy only this window's frames
                     first, last = pos // frame, (pos + part.size - 1) // frame
                     span = np.ascontiguousarray(theirs[first : last + 1]).reshape(-1)
                     want = span[pos - first * frame : pos - first * frame + part.size]
@@ -496,8 +473,7 @@ class StreamEncode:
         audio: Any = None,
         audio_sample_rate: Optional[int] = None,
     ) -> Optional[bytes]:
-        """The streamed mp4 when its frames are exactly ``video_frames`` at ``fps`` and its declared audio stream is
-        ``audio`` at ``audio_sample_rate``; None (caller encodes) otherwise."""
+        """Returns None, and the caller must encode, unless the streamed mp4 matches the frames, fps and audio."""
         try:
             if self.valid and int(fps) != self.fps:
                 self.invalidate("fps differs")
@@ -514,7 +490,6 @@ class StreamEncode:
             if self.valid and self._matches(video_frames):
                 streamed = sum(chunk.frames for chunk in self.chunks)
                 if streamed < len(video_frames):
-                    # the caller's frames: never spooled
                     tail = video_frames[streamed:]
                     self._queue.put(_Chunk(tail, None, len(tail), spool = False))
                 self._join()
@@ -570,11 +545,7 @@ class StreamEncode:
 
 
 class H3StreamEncode(StreamEncode):
-    """Passive ``_decode_clip`` hook replaying H3's clip split and ``_blend`` on the side; decode output untouched.
-
-    With ``sink`` the session is the decode's uint8 sink instead: ``_decode`` runs ``h3_sink_decode``, which hands every
-    finished chunk to ``put``; the frames land in one host uint8 clip that ``postprocess_video`` returns for the
-    decode's empty placeholder, so the full-clip float denormalise / uint8 pass never runs."""
+    """Without ``sink``, hooks ``_decode_clip`` passively; with it, H3 decodes into a host uint8 clip."""
 
     def __init__(
         self,
@@ -588,7 +559,6 @@ class H3StreamEncode(StreamEncode):
         pixel_std = kwargs.pop("pixel_std")
         sink = bool(kwargs.pop("sink", False))
         super().__init__(vae, processor, fps, logger, **kwargs)
-        # the same file the reference export writes (encode_x264 reference=True)
         self.reference = True
         self._tail_ok = True
         self._pixel = (tuple(float(v) for v in pixel_mean), tuple(float(v) for v in pixel_std))
@@ -596,12 +566,9 @@ class H3StreamEncode(StreamEncode):
         self._clips = 0
         self._sink = sink
         self._sinking = False
-        # the clip a sink pass is writing, then (after finish) the clip the pipeline gets
         self._frames: Any = None
         self._sunk: Any = None
         self.sink_passes = 0
-
-    # ── uint8 sink: h3_sink_decode calls begin, put per chunk, finish ──
 
     def begin(self, frames: int, clip: Any) -> bool:
         """A host uint8 (frames, H, W, C) clip for this pass (pinned when allowed); False declines the sink."""
@@ -609,7 +576,7 @@ class H3StreamEncode(StreamEncode):
         if frames <= 0 or clip.ndim != 5 or clip.shape[0] != 1:
             return False
         if self.chunks:
-            # a second pass (an OOM retry): its frames replace the first pass's, the streamed file does not
+            # A second pass (an OOM retry) makes the streamed file stale.
             self.invalidate("decoder restarted")
         shape = (int(frames), int(clip.shape[3]), int(clip.shape[4]), int(clip.shape[1]))
         pinned = clip.device.type == "cuda" and host_pinning_allowed(clip.device)
@@ -627,14 +594,13 @@ class H3StreamEncode(StreamEncode):
         return True
 
     def put(self, chunk: Any, offset: int) -> None:
-        """MiniMaxH3VideoDecodeStep's denormalise, the export's postprocess and uint8 rounding, into the host clip."""
+        """Must match MiniMaxH3VideoDecodeStep's denormalise and the export's uint8 rounding."""
         torch = self._torch
         from .video_frames import refuse_non_finite_tensor
 
-        # the full-clip path refuses a NaN / inf decode before its clamp hides it; the sink does it per chunk
+        # Check before the clamp, which would hide NaN / inf.
         refuse_non_finite_tensor(chunk)
         mean, std = self._pixel_tensors(chunk.device)
-        # in place on a private float32 copy: the same elementwise ops as (x * std + mean).clamp(0, 1)
         x = chunk.to(torch.float32, copy = True).mul_(std).add_(mean).clamp_(0, 1)
         x = self.processor.postprocess(x[0].permute(1, 0, 2, 3), "pt")
         x = x.to(torch.float32).mul_(255).round_().to(torch.uint8).permute(0, 2, 3, 1).contiguous()
@@ -669,7 +635,6 @@ class H3StreamEncode(StreamEncode):
 
     def finish(self) -> None:
         if self._side is not None:
-            # every copy has landed before the pipeline (or the fallback export) reads the clip
             self._side.synchronize()
         self._sunk, self._frames = self._frames, None
         self.sink_passes += 1
@@ -681,7 +646,6 @@ class H3StreamEncode(StreamEncode):
 
     def close(self) -> None:
         super().close()
-        # the caller holds the clip it was handed; the session lets go of it
         self._frames = self._sunk = None
 
     def _is_sunk(self, video_frames: Any) -> bool:
@@ -738,7 +702,6 @@ class H3StreamEncode(StreamEncode):
                 if self._overlap is not None:
                     chunk = vae._blend(self._overlap, chunk, vae.frame_overlap, dim = -3)
                     self._overlap = None
-                # MiniMaxH3VideoDecodeStep's denormalise, then the uint8 export's postprocess
                 x = (chunk.float() * std + mean).clamp(0, 1)
                 self._push_uint8(self.processor.postprocess(x[0].permute(1, 0, 2, 3), "pt"))
         except Exception as exc:  # noqa: BLE001 - streaming is an optimisation; the normal encode still runs
@@ -746,7 +709,6 @@ class H3StreamEncode(StreamEncode):
 
     @contextlib.contextmanager
     def hooks(self) -> Iterator[None]:
-        """Arm the clip hook for the outermost ``vae.decode``; a second ``_decode`` in that window disarms it."""
         vae = self.vae
         restore: list = []
         state = {"inner": 0}
@@ -784,7 +746,7 @@ class H3StreamEncode(StreamEncode):
                 if self._decoding:
                     state["inner"] += 1
                     if state["inner"] > 1:
-                        # an OOM retry or a sliced batch: the clips so far belong to another pass
+                        # An OOM retry or sliced batch: earlier clips belong to another pass.
                         self.invalidate("decoder restarted")
                     z = args[0] if len(args) == 1 and not kwargs else None
                     if sink and getattr(z, "ndim", 0) == 5 and z.shape[0] == 1:
@@ -814,7 +776,6 @@ class H3StreamEncode(StreamEncode):
                     and video.shape[-1] == 0
                     and video.shape[2] == frames.shape[0]
                 ):
-                    # the sink's placeholder: its frames are already the export's uint8 frames
                     if output_type not in ("np", "pil") or kwargs:
                         raise RuntimeError(
                             f"MiniMax-H3 uint8 sink: the clip was asked for as {output_type!r}"
@@ -824,7 +785,7 @@ class H3StreamEncode(StreamEncode):
 
             return postprocess_video
 
-        # one eager island under a compiled decode, as the Wan hook is
+        # Keeps the hook outside a compiled decode's graph.
         on_clip = self._torch.compiler.disable(self._on_clip)
 
         def _clip_wrapper(original: Any) -> Any:
@@ -840,7 +801,6 @@ class H3StreamEncode(StreamEncode):
             _wrap("_decode", _inner_wrapper)
             _wrap("_decode_clip", _clip_wrapper)
             if sink:
-                # outermost over uint8_video_frames: only the sink's placeholder takes this path
                 _wrap("postprocess_video", _postprocess_wrapper, self.processor)
         except Exception:  # noqa: BLE001 - a VAE without the clip loop just encodes afterwards
             sink = False
@@ -866,7 +826,7 @@ def _restore(owner: Any, name: str, original: Any, had_own: bool) -> None:
 
 
 def _h3_sink_ready(vae: Any, processor: Any) -> bool:
-    """The stock 0.42.1 decode loop, a processor to wrap, and the NaN / inf refusal on (the sink checks per chunk)."""
+    """The sink always checks for NaN / inf, so it requires that check to be enabled."""
     try:
         from .video_frames import nonfinite_check_enabled
         from .video_minimax_h3_vae import h3_sink_decode_ok, h3_vae_u8_sink_enabled
@@ -881,7 +841,6 @@ def _h3_sink_ready(vae: Any, processor: Any) -> bool:
 
 
 def _mp4_frame_count(data: bytes, size: Any) -> Optional[int]:
-    """Video packets in ``data`` when its video stream is ``size`` (H, W); None when it does not demux."""
     if not data:
         return None
     try:
@@ -904,9 +863,7 @@ _offered = threading.local()
 
 @contextlib.contextmanager
 def offer_stream(session: Optional[StreamEncode]) -> Iterator[None]:
-    """Make ``session`` the mp4 source for ``VideoBackend._encode_mp4`` calls on this thread.
-
-    The export stays the single entry point, so whatever wraps ``_encode_mp4`` still sees every clip."""
+    """Offers `session` to this thread's `_encode_mp4` calls, so whatever wraps `_encode_mp4` still sees every clip."""
     previous = getattr(_offered, "session", None)
     _offered.session = session
     try:
@@ -921,7 +878,6 @@ def claim_stream(
     audio: Any = None,
     audio_sample_rate: Optional[int] = None,
 ) -> Optional[bytes]:
-    """The offered session's mp4 for exactly these frames (and soundtrack), once; None (encode normally) otherwise."""
     session = getattr(_offered, "session", None)
     if session is None:
         return None
@@ -932,7 +888,6 @@ def claim_stream(
 
 
 def _decodes_on_cuda(pipe: Any, decoder: Any, torch: Any) -> bool:
-    """True if resident on CUDA, or offloaded to host while the pipeline executes on CUDA."""
     if next(decoder.parameters()).device.type == "cuda":
         return True
     try:
@@ -949,7 +904,6 @@ def open_stream_encode(
     engage: bool,
     logger: Any = None,
 ) -> Optional[StreamEncode]:
-    """A session for an ``AutoencoderKLWan`` decoding on CUDA with libx264 frame threads, or None."""
     if not engage or not stream_encode_enabled():
         return None
     from .video_encode import frame_threads_enabled
@@ -998,8 +952,6 @@ def open_h3_stream_encode(
     logger: Any = None,
     sink: bool = True,
 ) -> Optional[StreamEncode]:
-    """A session for a resident CUDA ``AutoencoderKLMiniMaxH3`` whose soundtrack is muxed at the end, or None; the
-    session is the decode's uint8 sink unless UNSLOTH_H3_VAE_U8_SINK=0."""
     if not engage or not stream_encode_enabled():
         return None
     from .video_encode import frame_threads_enabled
@@ -1044,7 +996,7 @@ def open_h3_stream_encode(
 
 
 def h3_stream_switches_on() -> bool:
-    """No environment switch keeps the host uint8 decode off. Torch-free: the model list polls it."""
+    """Must stay torch-free: the model list polls it."""
     from .video_encode import frame_threads_enabled
     from .video_frames import nonfinite_check_enabled
     from .video_minimax_h3_vae import h3_vae_u8_sink_enabled
@@ -1060,7 +1012,6 @@ def h3_stream_switches_on() -> bool:
 
 
 def h3_decode_streams_to_host(pipe: Any, fps: int) -> bool:
-    """Whether a render of ``pipe`` decodes into a host uint8 clip, asked of the session the render itself opens."""
     session = open_h3_stream_encode(pipe, fps, engage = True)
     if session is None:
         return False

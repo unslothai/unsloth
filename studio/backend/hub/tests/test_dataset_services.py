@@ -299,8 +299,7 @@ def test_raw_dataset_cache_has_data_counts_only_real_payload(
 def test_raw_dataset_cache_has_data_counts_payload_under_a_metadata_named_dir(
     monkeypatch, tmp_path
 ):
-    """`datasets` excludes only hidden and `__`-prefixed dirs, so `license/train.parquet`
-    resolves; applying the file list to the directory hid the dataset from On Device."""
+    """The datasets lib skips only hidden and __-prefixed dirs, so license/ data counts."""
     repo_root = _dataset_snapshot(
         monkeypatch,
         tmp_path,
@@ -311,8 +310,7 @@ def test_raw_dataset_cache_has_data_counts_payload_under_a_metadata_named_dir(
 
 
 def test_raw_dataset_cache_has_data_does_not_loop_on_a_link_to_an_ancestor(monkeypatch, tmp_path):
-    """A link back into the snapshot passes containment, so only the visited set stops the loop;
-    Linux os.walk skips symlinks, so the test descends them like Windows junctions"""
+    """is_symlink is faked False, as for Windows junctions, so only the visited set stops it."""
     repo_root = _dataset_snapshot(monkeypatch, tmp_path, ("README.md", "data/notes.md"))
     data = next((repo_root / "snapshots").iterdir()) / "data"
     (data / "loop").symlink_to(data, target_is_directory = True)
@@ -347,8 +345,6 @@ def test_raw_dataset_cache_has_data_does_not_loop_on_a_link_to_an_ancestor(monke
 
 
 def test_raw_dataset_cache_has_data_rejects_an_empty_payload_file(monkeypatch, tmp_path):
-    """A zero-byte file looks like payload and yields nothing, so this asks
-    `local_options._empty_payload` rather than settling for the file existing."""
     repo_root = _dataset_snapshot(monkeypatch, tmp_path, ("README.md",))
     snapshot = next((repo_root / "snapshots").iterdir())
     (snapshot / "train.jsonl").write_bytes(b"")
@@ -361,8 +357,7 @@ def test_raw_dataset_cache_has_data_rejects_an_empty_payload_file(monkeypatch, t
 
 
 def test_raw_dataset_cache_has_data_rejects_a_payload_file_with_no_rows(monkeypatch, tmp_path):
-    """Bytes are not rows: `_rowless` probes a header-only csv and a `[]` json, from which the
-    picker resolves no split. A rowless file is dropped, but it does not condemn its siblings."""
+    """Bytes are not rows: a header-only csv or [] json yields no split."""
     repo_root = _dataset_snapshot(monkeypatch, tmp_path, ("README.md",))
     snapshot = next((repo_root / "snapshots").iterdir())
     (snapshot / "train.csv").write_bytes(b"text,label\n")
@@ -376,8 +371,7 @@ def test_raw_dataset_cache_has_data_rejects_a_payload_file_with_no_rows(monkeypa
 
 
 def test_raw_dataset_cache_has_data_walks_a_redirect_instead_of_trusting_it(monkeypatch, tmp_path):
-    """Pruning a redirect hid migrated caches; taking one as proof is the opposite error, since
-    a stale redirect holds no rows. The target is walked, not assumed."""
+    """Walk the redirect target: pruning hid migrated caches, trusting it claims absent rows."""
     stale = tmp_path / "elsewhere" / "stale"
     stale.mkdir(parents = True)
     (stale / "README.md").write_bytes(b"x")
@@ -395,8 +389,7 @@ def test_raw_dataset_cache_has_data_walks_a_redirect_instead_of_trusting_it(monk
 def test_raw_dataset_cache_has_data_keeps_the_real_dir_when_an_alias_precedes_it(
     monkeypatch, tmp_path
 ):
-    """The walk never descends the alias on POSIX, so booking its target pruned the real
-    directory and lost the payload under it, on nothing but enumeration order."""
+    """On POSIX the walk never descends an alias, so booking its target pruned the real directory."""
     repo_root = _dataset_snapshot(monkeypatch, tmp_path, ("README.md", "data/train.parquet"))
     snapshot = next((repo_root / "snapshots").iterdir())
     (snapshot / "alias").symlink_to(snapshot / "data", target_is_directory = True)
@@ -438,8 +431,7 @@ def test_raw_dataset_cache_has_data_reads_the_suffix_chain_like_the_resolver(mon
 
 
 def test_raw_dataset_cache_has_data_ignores_payload_links_whose_blob_is_gone(monkeypatch, tmp_path):
-    """`is_snapshot_partial` catches this on the newest snapshot, but this check judges the
-    pinned revision, so it must not depend on the two agreeing."""
+    """is_snapshot_partial checks the newest snapshot; this check judges the pinned one."""
     repo_root = _dataset_snapshot(monkeypatch, tmp_path, ("README.md",))
     snapshot = next((repo_root / "snapshots").iterdir())
     (snapshot / "train.parquet").symlink_to("../../blobs/pruned")
@@ -448,8 +440,7 @@ def test_raw_dataset_cache_has_data_ignores_payload_links_whose_blob_is_gone(mon
 
 
 def test_raw_dataset_cache_has_data_counts_a_linked_payload_directory(monkeypatch, tmp_path):
-    """Walk must not descend into a directory link (it can point anywhere), yet data behind one must
-    still count; pruning it made the repo read as metadata-only"""
+    """Links are not descended, but a payload behind a directory link still counts."""
     payload = tmp_path / "elsewhere"
     payload.mkdir()
     (payload / "train-00000-of-00001.parquet").write_bytes(b"PAR1")
@@ -460,7 +451,7 @@ def test_raw_dataset_cache_has_data_counts_a_linked_payload_directory(monkeypatc
 
 
 def test_raw_dataset_cache_has_data_ignores_payload_in_an_unpinned_revision(monkeypatch, tmp_path):
-    """A payload in an unpinned sibling revision does not clear partial; refs/main decides the load path."""
+    """refs/main decides which revision loads, so other revisions do not count."""
     repo_root = _dataset_snapshot(monkeypatch, tmp_path, ("README.md",))
     (repo_root / "refs").mkdir(parents = True, exist_ok = True)
     (repo_root / "refs" / "main").write_text("abc")
@@ -485,9 +476,7 @@ def test_raw_dataset_cache_has_data_never_walks_outside_the_snapshot(monkeypatch
 def test_raw_dataset_cache_has_data_does_not_read_an_unreadable_tree_as_empty(
     monkeypatch, tmp_path
 ):
-    """`os.walk` swallows `scandir` errors unless `onerror` is given, so a cache written by
-    another user answered "no payload" rather than "could not look", and a dataset that was
-    merely uninspectable vanished from On Device."""
+    """os.walk swallows scandir errors unless onerror is set, hiding unreadable data."""
     repo_root = _dataset_snapshot(monkeypatch, tmp_path, ("README.md", "data/train.parquet"))
     locked = repo_root / "snapshots" / "abc" / "data"
     os.chmod(locked, 0o000)
@@ -508,7 +497,6 @@ def _metadata_only_raw_repo() -> SimpleNamespace:
 
 
 def test_dataset_cache_without_data_files_is_partial(monkeypatch):
-    """A snapshot with only the dataset card cannot load, so it must not be offered On Device."""
     _shared_setup_2(monkeypatch)
     monkeypatch.setattr(cache_inventory, "_scan_processed_dataset_caches", lambda: [])
     monkeypatch.setattr(cache_inventory, "_scan_app_processed_dataset_caches", lambda: [])
@@ -520,9 +508,7 @@ def test_dataset_cache_without_data_files_is_partial(monkeypatch):
 
 
 def test_processed_cache_settles_a_partial_raw_row_without_losing_its_path(monkeypatch):
-    """The Arrow cache loads on its own, so it clears `partial`. The row must keep the hub
-    `cache_path`, which is the only handle `delete_cached_dataset_response` can scope a
-    hub-dir purge to."""
+    """Keep the hub cache_path: it is the only handle delete uses to scope the purge."""
     _shared_setup_2(monkeypatch)
     monkeypatch.setattr(
         cache_inventory,
@@ -549,7 +535,7 @@ def test_processed_cache_settles_a_partial_raw_row_without_losing_its_path(monke
 
 
 def test_app_processed_cache_never_settles_a_partial_raw_row(monkeypatch):
-    """App caches lack a commit, so a finished one proves nothing about the snapshot to load."""
+    """App caches have no commit, so they cannot prove the snapshot loads."""
     _shared_setup_2(monkeypatch)
     monkeypatch.setattr(cache_inventory, "_scan_processed_dataset_caches", lambda: [])
     monkeypatch.setattr(
@@ -597,7 +583,6 @@ def test_app_processed_cache_without_raw_snapshot_is_partial(monkeypatch):
 
 
 def test_delete_cached_dataset_scopes_delete_to_selected_root(monkeypatch, tmp_path):
-    """Delete is scoped to the selected root, so the other cache's copy of a dataset survives."""
     calls = []
     target_hub = tmp_path / "active" / "hub"
     other_hub = tmp_path / "previous" / "hub"
@@ -654,7 +639,6 @@ def test_delete_cached_dataset_scopes_delete_to_selected_root(monkeypatch, tmp_p
 
 
 def test_delete_processed_only_dataset_accepts_processed_cache_path(monkeypatch, tmp_path):
-    """A processed-only row's Arrow path is not a datasets-- dir; delete must accept it, not raise 400."""
     datasets_root = tmp_path / "datasets"
     processed_dir = datasets_root / "Org___Data"
     processed_dir.mkdir(parents = True)
@@ -675,7 +659,6 @@ def test_delete_processed_only_dataset_accepts_processed_cache_path(monkeypatch,
 
 
 def test_delete_processed_dataset_scopes_to_selected_root(monkeypatch, tmp_path):
-    """A dataset processed under two HF_DATASETS_CACHE roots is deleted only from the selected one."""
     selected_root = tmp_path / "selected" / "datasets"
     other_root = tmp_path / "other" / "datasets"
     for root in (selected_root, other_root):
@@ -860,9 +843,7 @@ def test_app_cache_symlinked_entry_is_not_scanned_or_deleted(monkeypatch, tmp_pa
 
 
 def test_delete_cached_dataset_purges_blob_only_repo_dir(monkeypatch):
-    """A blob-only ``datasets--owner--repo`` dir (no usable snapshot/refs) is
-    fully removable: purge_partial_repo alone clears only ``.incomplete`` files
-    and would leave the complete blobs and the row."""
+    """purge_partial_repo clears only .incomplete files, so complete blobs need removing too."""
     purged_dirs: list[str] = []
 
     monkeypatch.setattr(
@@ -1372,9 +1353,7 @@ def test_local_dataset_items_expose_recipe_and_upload_source(monkeypatch, tmp_pa
 
 
 def test_raw_dataset_cache_has_data_ignores_every_datasets_metadata_name(monkeypatch, tmp_path):
-    """The non-payload set reuses `local_options._IGNORED_DATA_FILENAMES` rather than copying
-    it, so the check and the resolver that decides whether a cache yields rows cannot drift.
-    A snapshot holding only these has no rows to load however complete it looks."""
+    """Reuses local_options._IGNORED_DATA_FILENAMES rather than a copy, so the two cannot drift."""
     repo_root = _dataset_snapshot(
         monkeypatch,
         tmp_path,

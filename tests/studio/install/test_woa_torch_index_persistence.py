@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A direct update loses install.ps1's env handover, so the WoA torch index is persisted to disk."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -69,7 +67,6 @@ FAKE_HOME = (
 
 
 def _native_path_value(template: str) -> str:
-    """Fill in the fake home and speak the host's separator, entries and expectations alike."""
     return template.format(home = FAKE_HOME).replace("/", os.sep)
 
 
@@ -83,14 +80,13 @@ def _load_manifest_module():
 
 im = _load_manifest_module()
 
-# TestTheDependencyIndexFollowsTheResolverPolicy shadows PYPI, so the bare URL keeps a second name.
+# TestTheDependencyIndexFollowsTheResolverPolicy shadows PYPI, so keep a second name.
 PYPI_URL = PYPI
 WORKFLOW = PACKAGE_ROOT / ".github" / "workflows" / "windows-arm64-ci.yml"
 
 
 def _persistence_block(text: str) -> str:
-    """The live `if (...) { ... }` that writes both index records, sliced out rather than
-    restated: a copy of it passes forever after the original stops matching it."""
+    """Sliced from the live script, since a restated copy would still pass after the original changed."""
     start = text.index("$_woaPinnedIndex = if ($WinArm64Venv)")
     guard = text.index("if ($WinArm64TorchIndexUrl -or $_woaPinnedIndex) {", start)
     depth = 0
@@ -121,8 +117,6 @@ CANDIDATES = (
 
 
 class TestWriteSide:
-    """studio/install_manifest.py: what is allowed into the file at all."""
-
     @pytest.mark.parametrize("url, allowed, why", CANDIDATES)
     def test_only_a_credential_free_nvidia_channel_is_recorded(
         self, tmp_path: pathlib.Path, url, allowed: bool, why: str
@@ -153,13 +147,11 @@ class TestWriteSide:
         assert payload["woa_torch_index"] == persisted
 
     def test_the_key_is_absent_when_no_index_was_chosen(self, tmp_path: pathlib.Path):
-        """Every other host, and every WoA host that stayed on the x64 stack."""
         im.write_manifest(root = tmp_path, req_root = tmp_path)
         payload = json.loads((tmp_path / im.MANIFEST_NAME).read_text(encoding = "utf-8"))
         assert "woa_torch_index" not in payload
 
     def test_the_addition_is_backwards_compatible(self, tmp_path: pathlib.Path):
-        """An additive optional key: older readers see the schema they already parse."""
         im.write_manifest(root = tmp_path, req_root = tmp_path, woa_torch_index = NV_GA)
         payload = json.loads((tmp_path / im.MANIFEST_NAME).read_text(encoding = "utf-8"))
         assert payload["schema"] == 1, "the key is additive; bumping the schema is not"
@@ -167,7 +159,6 @@ class TestWriteSide:
         assert state["manifest_ok"] is True, state["reason"]
 
     def test_the_installer_passes_the_handover_variable_through(self):
-        """install.ps1 exports it; nothing else supplies this value."""
         assert re.search(
             r"woa_torch_index\s*=\s*os\.environ\.get\(\s*[\"']UNSLOTH_WOA_SELECTED_TORCH_INDEX[\"']",
             STACK_SRC,
@@ -175,15 +166,12 @@ class TestWriteSide:
 
 
 class TestReadSide:
-    """studio/setup.ps1: what Get-PersistedWoaTorchIndex hands back to the resolver."""
-
     @requires_pwsh
     @pytest.mark.parametrize("url, allowed, why", [c for c in CANDIDATES if c[0]])
     def test_a_hand_edited_manifest_cannot_redirect_the_install(
         self, tmp_path: pathlib.Path, url: str, allowed: bool, why: str
     ):
-        """The write guard is not enough on its own: the file sits in the user's venv and
-        anything can put a line in it."""
+        """The write guard is not enough: anything can edit the manifest in the user's venv."""
         (tmp_path / "unsloth_install_manifest.json").write_text(
             json.dumps({"schema": 1, "woa_torch_index": url}),
             encoding = "utf-8",
@@ -195,7 +183,6 @@ class TestReadSide:
 
     @requires_pwsh
     def test_a_missing_or_unreadable_manifest_is_empty_not_an_error(self, tmp_path: pathlib.Path):
-        """Older installs have no such key, and a truncated file must not throw."""
         assert self._invoke(tmp_path) == "", "no manifest at all"
         path = tmp_path / "unsloth_install_manifest.json"
         path.write_text('{"schema": 1, "torch_flavor": "cu130"}', encoding = "utf-8")
@@ -213,7 +200,7 @@ class TestReadSide:
 
 
 class TestResolverEnvironmentRestore:
-    """A fresh shell loses the overrides and wheelhouse, so the resolver would build Brotli from source."""
+    """A fresh shell loses the overrides and wheelhouse, so Brotli would be built from source."""
 
     def _invoke(
         self,
@@ -267,7 +254,7 @@ class TestResolverEnvironmentRestore:
 
     @requires_pwsh
     def test_no_wheelhouse_still_restores_the_overrides(self, tmp_path: pathlib.Path):
-        """The drops are what stop the brotli sdist; the wheelhouse is a separate favour."""
+        """The overrides' drops stop the brotli sdist build; the wheelhouse is separate."""
         overrides = self._stage(tmp_path, wheels = False)
         got = self._invoke(tmp_path)
         assert got["ov"] == str(overrides)
@@ -275,7 +262,6 @@ class TestResolverEnvironmentRestore:
 
     @requires_pwsh
     def test_every_other_host_is_untouched(self, tmp_path: pathlib.Path):
-        """An x64 venv resolves brotli from a win_amd64 wheel, as it always has."""
         self._stage(tmp_path)
         got = self._invoke(tmp_path, is_woa = False)
         assert not got["ov"] and not got["uvfl"] and not got["pipfl"]
@@ -283,7 +269,6 @@ class TestResolverEnvironmentRestore:
 
     @requires_pwsh
     def test_a_caller_that_already_set_them_keeps_their_file(self, tmp_path: pathlib.Path):
-        """The caller's own override file is never dropped."""
         overrides = self._stage(tmp_path)
         got = self._invoke(tmp_path, preset = "$env:UV_OVERRIDE = 'C:\\caller\\ov.txt'")
         assert "C:\\caller\\ov.txt" in got["ov"], "the caller's file survives"
@@ -294,18 +279,16 @@ class TestResolverEnvironmentRestore:
     def test_an_unrelated_find_links_does_not_cost_the_exclusions(
         self, tmp_path: pathlib.Path, held: str
     ):
-        """The three are restored independently."""
         overrides = self._stage(tmp_path)
         got = self._invoke(tmp_path, preset = f"$env:{held} = 'https://mirror.example/whl'")
         assert got["ov"] == str(overrides), f"{held} is unrelated to the overrides"
-        # Ours is PREPENDED rather than skipped, and the caller's entry still has to survive.
+        # Ours is prepended, not skipped, and the caller's entry must survive.
         value = got[{"UV_FIND_LINKS": "uvfl", "PIP_FIND_LINKS": "pipfl"}[held]]
         assert "https://mirror.example/whl" in value, "the caller's own value survives"
         assert value.endswith("https://mirror.example/whl"), "and ours goes in front of it"
 
     @requires_pwsh
     def test_a_deleted_overrides_file_says_so_rather_than_guessing(self, tmp_path: pathlib.Path):
-        """Which packages were dropped depends on what the wheelhouse turned out to hold."""
         (tmp_path / "woa").mkdir()
         got = self._invoke(tmp_path)
         assert not got["ov"]
@@ -317,30 +300,26 @@ class TestResolverEnvironmentRestore:
         assert install == setup
 
     def test_the_alias_is_only_used_once_it_resolves(self):
-        """Get-UvSafePath must Test-Path an 8.3 alias before using it; a dead alias breaks every uv call."""
+        """A dead 8.3 alias breaks every uv call, so it must be Test-Path'ed first."""
         for source, body in zip(("install.ps1", "studio/setup.ps1"), _ps_copies("Get-UvSafePath")):
             assert (
                 "Test-Path -LiteralPath $short" in body
             ), f"{source}: Get-UvSafePath accepts an 8.3 alias on 'contains no space' alone"
 
     def test_the_dependency_that_makes_this_necessary_is_still_there(self):
-        """If studio.txt ever drops ddgs, this restore stops being load-bearing for brotli."""
+        """If studio.txt drops ddgs, this restore is no longer needed for brotli."""
         studio_txt = PACKAGE_ROOT / "studio" / "backend" / "requirements" / "studio.txt"
         assert "ddgs" in studio_txt.read_text(encoding = "utf-8")
 
     def test_the_restore_runs_before_the_dependency_pass(self):
-        """After it, the brotli resolve has already been attempted."""
         restore = SETUP_SRC.index("\nRestore-WoaResolverEnvironment")
         stack = SETUP_SRC.index('python "$PSScriptRoot\\install_python_stack.py"')
         assert restore < stack
 
 
 class TestTheRecoveryReachesEveryModeThatNeedsIt:
-    """Placement, which is what decided whether the two recoveries above fire at all."""
-
     @staticmethod
     def _enclosing_blocks(text: str, needle: str) -> list:
-        """The `{`-opening lines still unclosed where `needle` appears."""
         target = text.index(needle)
         stack = []
         for index, char in enumerate(text[:target]):
@@ -366,7 +345,7 @@ class TestTheRecoveryReachesEveryModeThatNeedsIt:
         ), f"the manifest is rewritten in no-torch mode too. Enclosing blocks: {blocks}"
 
     def test_the_recovered_index_is_put_back_in_the_environment(self):
-        """The bug this guards: recovering the index into a local variable only."""
+        """Guards against recovering the index into a local variable only."""
         assign = SETUP_SRC.index("$WinArm64TorchIndexUrl = if (")
         export = SETUP_SRC.index("$env:UNSLOTH_WOA_SELECTED_TORCH_INDEX = $_woaMarkerIndex")
         stack = SETUP_SRC.index('python "$PSScriptRoot\\install_python_stack.py"')
@@ -377,7 +356,7 @@ class TestTheRecoveryReachesEveryModeThatNeedsIt:
         ), "guarded: neither record present must not export an empty value"
 
     def test_studio_txt_is_installed_in_no_torch_mode(self):
-        """studio.txt must install in no-torch mode too: _skip_step is a cache check, not a mode check."""
+        """_skip_step is a cache check, not a mode check, so studio.txt installs in no-torch mode too."""
         call = STACK_SRC.index('req = REQ_ROOT / "studio.txt"')
         gate_line = STACK_SRC.rindex("\n", 0, STACK_SRC.rindex("pip_install(", 0, call)) + 1
         gate = STACK_SRC[STACK_SRC.rindex("\n", 0, gate_line - 1) + 1 : gate_line]
@@ -390,8 +369,6 @@ class TestTheRecoveryReachesEveryModeThatNeedsIt:
 
 
 class TestTheRecoveryHappensWhileThereIsStillSomethingToRead:
-    """Ordering against the manifest drop, which decides whether any of this works."""
-
     def test_the_index_is_read_before_the_manifest_is_deleted(self):
         read = SETUP_SRC.index("Get-PersistedWoaTorchIndex -VenvPath $VenvDir")
         drop = SETUP_SRC.index("install_manifest.remove_manifest()")
@@ -401,7 +378,6 @@ class TestTheRecoveryHappensWhileThereIsStillSomethingToRead:
         )
 
     def test_both_still_sit_inside_the_dependency_guard(self):
-        """No point recovering for a run that installs nothing."""
         guard = SETUP_SRC.index("if (-not $SkipPythonDeps) {")
         read = SETUP_SRC.index("Get-PersistedWoaTorchIndex -VenvPath $VenvDir")
         restore = SETUP_SRC.index("\nRestore-WoaResolverEnvironment")
@@ -409,14 +385,12 @@ class TestTheRecoveryHappensWhileThereIsStillSomethingToRead:
 
 
 class TestThePublishedIndexIsTheOneTorchCameFrom:
-    """What install_python_stack.py is told to repair from."""
-
     def test_the_publish_block_reads_the_effective_index(self):
         assert "$_expectedLeaf = Get-TorchIndexLeaf $_effectiveTorchIndexUrl" in SETUP_SRC
         assert "$env:UNSLOTH_TORCH_INSTALL_INDEX_URL = $_effectiveTorchIndexUrl" in SETUP_SRC
 
     def test_it_defaults_to_the_old_value_and_only_torch_moves_it(self):
-        """Every non-CUDA path must publish exactly what it published before."""
+        """Every non-CUDA path must publish the default torch index."""
         default = SETUP_SRC.index("$_effectiveTorchIndexUrl = $TorchInstallIndexUrl")
         assign = SETUP_SRC.index("$_effectiveTorchIndexUrl = $_cudaIndexUrl")
         publish = SETUP_SRC.index("$_expectedLeaf = Get-TorchIndexLeaf $_effectiveTorchIndexUrl")
@@ -426,8 +400,7 @@ class TestThePublishedIndexIsTheOneTorchCameFrom:
         ), "only the CUDA install may move it"
 
     def test_the_nvidia_channel_publishes_no_flavor_tag(self):
-        """Get-TorchIndexLeaf on the NVIDIA channel yields `nvtorch_oot`, which is not a CUDA
-        family name, so the tag resolves to $null and nothing is published."""
+        """The NVIDIA leaf `nvtorch_oot` is not a CUDA family name, so no flavor tag is published."""
         if PWSH is None:
             pytest.skip("pwsh not available")
         script = _script(
@@ -441,11 +414,8 @@ class TestThePublishedIndexIsTheOneTorchCameFrom:
 
 
 class TestTheLlamaArm64CudaOptOut:
-    """UNSLOTH_LLAMA_ARM64_CUDA=0, honoured on every path that can reach the branch."""
-
     @staticmethod
     def _arm64_nvidia_branches() -> list:
-        """Every `if ...has_usable_nvidia...` whose enclosing branches select ARM64."""
         import ast
 
         tree = ast.parse(LLAMA_SRC)
@@ -488,8 +458,7 @@ class TestTheLlamaArm64CudaOptOut:
         return found
 
     def test_every_arm64_cuda_branch_is_gated(self):
-        """Three entry points reach ARM64 CUDA independently: direct_upstream_release_plan,
-        resolve_upstream_asset_choice, and resolve_asset_choice's published-artifact branch."""
+        """Three entry points reach ARM64 CUDA independently, hence at least 3 branches."""
         branches = self._arm64_nvidia_branches()
         assert len(branches) >= 3, branches
         ungated = [b for b in branches if "_upstream_arm64_cuda_allowed" not in b[1]]
@@ -508,9 +477,7 @@ class TestTheLlamaArm64CudaOptOut:
                     assert "_upstream_arm64_cuda_allowed" not in test, test
 
     def test_the_published_artifact_branch_is_gated_too(self):
-        """The published windows-arm64-cuda branch returns before the unverified-upstream tail,
-        so gating only the tail meant the opt-out worked right up until the fork published an
-        approved artifact, then silently stopped."""
+        """The published-artifact branch returns early, so gating only the unverified-upstream tail misses it."""
         start = LLAMA_SRC.index("def resolve_asset_choice(")
         body = LLAMA_SRC[start:]
         marker = body.index("host.is_windows and host.is_arm64")
@@ -521,12 +488,10 @@ class TestTheLlamaArm64CudaOptOut:
         assert gate < published, "the gate must precede the published lookup"
 
     def test_the_now_unreachable_inner_check_is_gone(self):
-        """With the branch gated, a second test inside it could only ever be true."""
         start = LLAMA_SRC.index("def resolve_asset_choice(")
         assert "if _upstream_arm64_cuda_allowed():" not in LLAMA_SRC[start:]
 
     def test_the_docstring_matches_the_scope(self):
-        """The helper documented itself as upstream-only; it now gates every bundle."""
         start = LLAMA_SRC.index("def _upstream_arm64_cuda_allowed(")
         doc = LLAMA_SRC[start : LLAMA_SRC.index('"""', LLAMA_SRC.index('"""', start) + 3)]
         assert "published or upstream" in doc
@@ -543,33 +508,26 @@ class TestTheLlamaArm64CudaOptOut:
 
 
 class TestAMigratedX64VenvIsRebuiltAsArm64:
-    """install.ps1: an upgrade must not leave a WoA NVIDIA host on the emulated stack."""
-
     REBUILD = "$script:WoaNativeCudaTorch -and $_Migrated"
 
     def _rebuild_block(self) -> str:
         return INSTALL_SRC[INSTALL_SRC.index(self.REBUILD) :][:1800]
 
     def test_the_rebuild_runs_before_venv_creation(self):
-        """It works by making $VenvPython absent, so the existing creation block builds an
-        ARM64 venv."""
         rebuild = INSTALL_SRC.index(self.REBUILD)
         create = INSTALL_SRC.index("if (-not (Test-Path -LiteralPath $VenvPython)) {")
         assert rebuild < create
 
     def test_it_preserves_the_old_environment(self):
-        """Same rollback the new-layout branch uses; the user's packages are recoverable."""
         assert "Start-StudioVenvRollback -ExistingDir $VenvDir" in self._rebuild_block()
 
     def test_a_failed_rollback_keeps_the_old_behaviour(self):
-        """Losing the user's environment is never worth a native stack."""
         block = self._rebuild_block()
         assert "} catch {" in block
         assert "using the x64 stack instead" in block
 
     def test_the_rebuild_clears_the_migrated_flag(self):
-        """The regression that would otherwise follow: $_Migrated drives an upgrade-in-place far
-        below, which installs unsloth with --no-deps and --reinstall-package."""
+        """A leftover $_Migrated triggers the in-place upgrade with --no-deps and --reinstall-package."""
         block = self._rebuild_block()
         rollback = block.index("Start-StudioVenvRollback")
         cleared = block.index("$_Migrated = $false")
@@ -577,15 +535,11 @@ class TestAMigratedX64VenvIsRebuiltAsArm64:
         assert "if ($_Migrated) {" in INSTALL_SRC
 
     def test_it_only_touches_a_venv_this_run_migrated(self):
-        """A new-layout venv was already moved aside above, and a venv created moments ago came
-        from the interpreter this run chose."""
         line = INSTALL_SRC[INSTALL_SRC.index(f"if ({self.REBUILD}") :].split("\n")[0]
         assert "$_Migrated" in line
         assert "Test-Path -LiteralPath $VenvPython" in line
 
     def test_the_platform_guard_below_still_has_the_final_say(self):
-        """Belt and braces: if the rollback failed the venv is still x64, and the existing guard
-        must disable native mode rather than install win_arm64-only specs into it."""
         rebuild = INSTALL_SRC.index(self.REBUILD)
         guard = INSTALL_SRC.index('if ($_woaVenvPlatform -ne "win-arm64") {')
         assert rebuild < guard
@@ -606,8 +560,6 @@ NO_CUDA = "windows-arm64,windows-vulkan"
 
 
 class TestTheOptOutBundleSurvivesTheKindCheck:
-    """setup.ps1's mismatch check must expect the bundle the selector actually installs."""
-
     @staticmethod
     def _kinds(
         value: str,
@@ -642,22 +594,18 @@ class TestTheOptOutBundleSurvivesTheKindCheck:
 
     @requires_pwsh
     def test_an_x64_venv_is_unaffected_by_the_flag(self):
-        """The flag is ARM64-only; an emulated x64 venv installs windows-cuda regardless."""
         for value in ("", "0"):
             assert self._kinds(value, arm64 = False) == "windows-cuda,windows-vulkan"
 
     @requires_pwsh
     def test_the_opt_out_arm_stays_exclusive(self):
-        """A CUDA bundle installed before the flag was set must still be replaced by the one the
-        flag asks for, so the opt-out arm expects the CPU kind INSTEAD of the CUDA kind."""
+        """An already installed CUDA bundle must be replaced, so opt-out expects the CPU kind, not CUDA."""
         assert (
             self._kinds("0", separator = " ") == "windows-arm64 windows-vulkan"
         ), "opted out: CUDA is no longer valid"
         assert self._kinds("", separator = " ") == "windows-arm64-cuda windows-arm64 windows-vulkan"
 
     def test_the_cpu_fallback_is_a_real_selector_outcome(self):
-        """The premise of widening: resolve_asset_choice falls through to the published
-        windows-arm64 bundle when no ARM64 CUDA asset is available on an NVIDIA host."""
         start = LLAMA_SRC.index("def resolve_asset_choice(")
         body = LLAMA_SRC[start:]
         marker = body.index("host.is_windows and host.is_arm64")
@@ -667,9 +615,7 @@ class TestTheOptOutBundleSurvivesTheKindCheck:
         )
 
     def test_widening_does_not_strand_anyone_on_cpu(self):
-        """The installer's already-satisfied short-circuit is per candidate, and CUDA is
-        attempted first, so a CPU bundle accepted here is still replaced the day an ARM64 CUDA
-        asset appears."""
+        """Reuse is checked per attempt, CUDA first, so accepting a CPU bundle never pins users to CPU."""
         raise_at = LLAMA_SRC.index("raise ExistingInstallSatisfied(attempt, tried_fallback)")
         window = LLAMA_SRC[max(0, raise_at - 1200) : raise_at]
         assert (
@@ -677,7 +623,6 @@ class TestTheOptOutBundleSurvivesTheKindCheck:
         ), "the reuse check is per attempt; a plan-level one would pin the user to CPU"
 
     def test_the_falsy_spellings_match_the_python_helper(self):
-        """One vocabulary; the two must not drift apart."""
         start = LLAMA_SRC.index("def _upstream_arm64_cuda_allowed(")
         body = LLAMA_SRC[start : LLAMA_SRC.index("\ndef ", start + 10)]
         python_set = set(re.findall(r'"(0|false|no|off)"', body))
@@ -686,14 +631,12 @@ class TestTheOptOutBundleSurvivesTheKindCheck:
         assert python_set == ps_set == {"0", "false", "no", "off"}
 
 
-# Offline against synthetic PEP 503 pages; live NVIDIA channels are tested separately.
 CUDA_PROBE_FUNCS = _script(
     WHEEL_TAG_FUNCS, _function_source(INSTALL_SRC, "Get-WoaCudaWheelVersion")
 )
 
 
 def _wheel_links(*names: str) -> str:
-    """A PEP 503 index page listing exactly these wheels."""
     return " ".join(f'<a href="{name}">t</a>' for name in names)
 
 
@@ -706,8 +649,6 @@ def _torch_links(
 
 
 class TestTheCudaWheelProbeIsNotFooled:
-    """install.ps1: what the probe accepts as proof of a win_arm64 CUDA wheel."""
-
     @staticmethod
     def _probe(
         body: str,
@@ -726,14 +667,11 @@ class TestTheCudaWheelProbeIsNotFooled:
 
     @requires_pwsh
     def test_a_percent_encoded_cpu_wheel_is_rejected(self):
-        """PEP 503 hrefs encode `+` as %2B. Matching a literal `\\+cpu` never fired on the
-        encoded spelling, so a CPU-only mirror read as CUDA and the host went native on CPU
-        torch -- worse than staying emulated, because the GPU then goes unused."""
+        """PEP 503 hrefs may encode `+` as %2B."""
         assert self._probe(_torch_links("2.14.0%2Bcpu")) == ""
 
     @requires_pwsh
     def test_an_untagged_wheel_is_rejected(self):
-        """PyPI's own win_arm64 torch wheels carry no local version at all."""
         assert self._probe(_torch_links("2.14.0")) == ""
 
     @requires_pwsh
@@ -759,7 +697,6 @@ class TestTheCudaWheelProbeIsNotFooled:
 
     @requires_pwsh
     def test_a_dev_stamp_does_not_look_older_than_a_release(self):
-        """2.15.0.dev... is newer than 2.14.0; a plain string sort would disagree."""
         body = _torch_links("2.14.0%2Bcu134", "2.15.0.dev20260819%2Bcu134")
         assert self._probe(body) == "2.15.0.dev20260819+cu134"
 
@@ -775,8 +712,6 @@ class TestTheCudaWheelProbeIsNotFooled:
 
 
 class TestTorchaudioIsOnlyTakenAsAMatchedPair:
-    """The GA channel publishes torch 2.14.0+cu134 beside torchaudio 2.11.0+cu134."""
-
     @staticmethod
     def _match(torch_v: str, audio_v: str) -> bool:
         script = _script(
@@ -819,10 +754,6 @@ INDEX_ARGS_BLOCK = slice_between(
 
 
 class TestPrereleasesAreOnlyForTheNightlyChannel:
-    """setup.ps1 must gate --prerelease=allow the way install.ps1 already does. The URL spelling
-    is the SECOND signal now: install.ps1 reads the answer off the wheel it probed and hands it
-    over, because a mirror of a prerelease-only channel need not say "nightly"."""
-
     @requires_pwsh
     @pytest.mark.parametrize(
         "index, handover, expect_pre",
@@ -863,22 +794,19 @@ class TestPrereleasesAreOnlyForTheNightlyChannel:
         assert _ps_last(script) == "[]"
 
     def test_both_scripts_gate_on_the_same_thing(self):
-        """One rule; two files. Drift here is invisible until a resolve goes wrong."""
         for path in (INSTALL_PS1, SETUP_PS1):
             text = path.read_text(encoding = "utf-8")
             assert re.search(r"-match 'nightly'", text), f"{path.name} lost the gate"
             for line in text.splitlines():
                 if "--prerelease=allow" not in line or "#" in line.split("--prerelease")[0]:
                     continue
-                # Only an @(...) produces the flag; Remove-UvOnlyResolverFlags comparing it runs after the gate.
+                # Remove-UvOnlyResolverFlags only compares the flag with -eq, so that line needs no @(...).
                 if "-eq '--prerelease=allow'" in line:
                     continue
                 assert "@(" in line, f"{path.name}: unexpected shape: {line.strip()}"
 
 
 class TestManifestWriterAndReaderAcceptTheSameSet:
-    """A value the writer persists and the reader refuses is worse than none at all."""
-
     PORTED = "https://pypi.nvidia.com:443/nvtorch_oot"
 
     def test_the_writer_refuses_a_url_the_reader_cannot_read(self, tmp_path: pathlib.Path):
@@ -897,7 +825,6 @@ class TestManifestWriterAndReaderAcceptTheSameSet:
     @requires_pwsh
     @pytest.mark.parametrize("url", [NV_GA, NV_NIGHTLY])
     def test_the_two_agree_on_what_is_acceptable(self, tmp_path: pathlib.Path, url: str):
-        """The pair that matters: written, then read back unchanged."""
         written = tmp_path / "w"
         written.mkdir()
         im.write_manifest(root = written, req_root = written, woa_torch_index = url)
@@ -907,8 +834,6 @@ class TestManifestWriterAndReaderAcceptTheSameSet:
 
 
 class TestTheSuppliedPyarrowWheelIsValidated:
-    """install.ps1: UNSLOTH_PYARROW_WHEEL decides whether the native path is taken."""
-
     # A REAL archive: a PK header proves nothing about an interrupted download.
     ZIP = "zip"
     HEADER_ONLY = b"PK\x03\x04" + b"\0" * 64
@@ -953,7 +878,6 @@ class TestTheSuppliedPyarrowWheelIsValidated:
 
     @staticmethod
     def _probe(wheel: str) -> str:
-        """Get-WoaPyarrowSource with its network branches stubbed out."""
         return _ps_last(
             pyarrow_source_script(
                 wheelhouse = "'https://example.test/wheels'",
@@ -963,8 +887,6 @@ class TestTheSuppliedPyarrowWheelIsValidated:
 
 
 class TestCallerResolverConfigurationSurvives:
-    """install.ps1 must not discard what its own purge block just chose to keep."""
-
     def test_the_overrides_are_kept_or_folded_never_dropped(self):
         block = INSTALL_SRC[INSTALL_SRC.index("$_woaOwnNames = @{}") :][:3200]
         assert "$env:UV_OVERRIDE -split" in block, "the caller's files are read"
@@ -990,12 +912,10 @@ class TestCallerResolverConfigurationSurvives:
         ), "PIP_FIND_LINKS is split on whitespace, and ours must be the 8.3-safe form"
 
     def test_ours_is_searched_first(self):
-        """A win_arm64 wheel staged for this host must win a tie against the same name."""
         assert '"$WoaWheelDir,$_woaCallerUvLinks"' in INSTALL_SRC
         assert '"$_woaCallerUvLinks,$WoaWheelDir"' not in INSTALL_SRC
 
     def test_the_python_side_can_read_an_appended_value(self, tmp_path):
-        """Find-links must split on the variable's own separator: whitespace would break spaced dirs."""
         import importlib.util
 
         spec = importlib.util.spec_from_file_location("_ips_findlinks_split", STACK_PY)
@@ -1025,8 +945,6 @@ class TestCallerResolverConfigurationSurvives:
 
 
 class TestTheProbeAsksForTheInterpretersAbi:
-    """install.ps1 keyed its wheel search on the minor alone."""
-
     @requires_pwsh
     @pytest.mark.parametrize(
         "minor, free_threaded, expected",
@@ -1045,7 +963,7 @@ class TestTheProbeAsksForTheInterpretersAbi:
         "abi, wheel_abi, found",
         [
             ("", "cp313", True),
-            ("cp313t", "cp313", False),  # free-threaded must not take a GIL wheel
+            ("cp313t", "cp313", False),
             ("cp313t", "cp313t", True),
         ],
     )
@@ -1062,8 +980,6 @@ class TestTheProbeAsksForTheInterpretersAbi:
         assert bool(got) is found, got
 
     def test_the_staging_scan_uses_the_venv_abi(self):
-        """Keyed on the python tag, staging kept the cp313-cp313 wheels a free-threaded venv
-        cannot install and discarded the cp313-cp313t ones it can."""
         assert "$WoaWheelAbi = Get-WoaAbiTag -PythonMinor $WoaVenvMinor" in INSTALL_SRC
         assert "($abiTags -contains $WoaWheelAbi)" in INSTALL_SRC
         assert (
@@ -1076,7 +992,6 @@ class TestTheProbeAsksForTheInterpretersAbi:
 
     @requires_pwsh
     def test_an_unknown_interpreter_answers_gil(self):
-        """The historical assumption: unknown must not turn a working GIL host free-threaded."""
         script = _script(
             _ps_function(INSTALL_PS1, "Test-PythonFreeThreaded"),
             "Write-Output (Test-PythonFreeThreaded -PythonExe 'C:\\nope\\python.exe')",
@@ -1086,7 +1001,6 @@ class TestTheProbeAsksForTheInterpretersAbi:
 
     @requires_pwsh
     def test_it_reads_the_real_interpreter_correctly(self):
-        """Executed against the interpreter running this suite, whichever build that is."""
         import sysconfig
 
         expected = "True" if sysconfig.get_config_var("Py_GIL_DISABLED") else "False"
@@ -1098,8 +1012,6 @@ class TestTheProbeAsksForTheInterpretersAbi:
 
 
 class TestAnExplicitPinOutranksThePersistedIndex:
-    """The recovery is a memory of what install.ps1 chose, not a decision."""
-
     @requires_pwsh
     @pytest.mark.parametrize(
         "pinned, woa, install_url, expected, why",
@@ -1138,8 +1050,6 @@ class TestAnExplicitPinOutranksThePersistedIndex:
 
 
 class TestTheRestoreMergesRatherThanStandsDown:
-    """A caller override must not cost the win_arm64 drop list."""
-
     @requires_pwsh
     @pytest.mark.parametrize(
         "line, expected_name",
@@ -1154,7 +1064,6 @@ class TestTheRestoreMergesRatherThanStandsDown:
         ],
     )
     def test_requirement_names_are_canonical(self, line: str, expected_name: str):
-        """PEP 503 normalisation, so Brotli and brotli_cffi compare as one name."""
         script = _script(
             _function_source(SETUP_SRC, "Get-RequirementName"),
             f"Write-Output \"[$(Get-RequirementName -Line '{line}')]\"",
@@ -1171,7 +1080,6 @@ class TestTheRestoreMergesRatherThanStandsDown:
         assert "(Get-RequirementName -Line $_woaOvLine) -in $_woaOursNames" not in block
 
     def test_the_caller_no_longer_suppresses_the_drop_list(self):
-        """The regression: the whole restore used to sit under `if (-not $env:UV_OVERRIDE)`."""
         body = _function_source(SETUP_SRC, "Restore-WoaResolverEnvironment")
         # The drop list is read whatever the caller set; only the LAST step reads UV_OVERRIDE.
         head = body[: body.index("$safeOverrides = Get-UvSafePath $overrides")]
@@ -1192,8 +1100,6 @@ PURGE_BLOCK = slice_between(
 
 
 class TestThePurgeKeepsWhatIsNotOurs:
-    """The purge drops a PREVIOUS run's resolver settings, not the caller's."""
-
     def test_the_block_works_entry_by_entry(self):
         assert "$_woaKept" in PURGE_BLOCK, "entries are kept, not just the whole value dropped"
         assert '"UV_FIND_LINKS" = ","' in PURGE_BLOCK, "each is rejoined with its own separator"
@@ -1253,8 +1159,6 @@ class TestThePurgeKeepsWhatIsNotOurs:
 
 
 class TestAMalformedHandoffUrlDoesNotCostTheManifest:
-    """write_manifest documents that it never raises."""
-
     @pytest.mark.parametrize(
         "bad", ["https://[", "https://pypi.nvidia.com:notaport/x", "https://[::1", "://"]
     )
@@ -1273,9 +1177,6 @@ class TestAMalformedHandoffUrlDoesNotCostTheManifest:
 
 
 class TestAStaleTorchaudioIsRemoved:
-    """A fresh-shell update on Windows on ARM cannot see UNSLOTH_WOA_HAS_TORCHAUDIO, so it
-    installs torch/torchvision alone."""
-
     @staticmethod
     def _block() -> str:
         # Anchored on the code that follows rather than on its comment.
@@ -1313,8 +1214,6 @@ class TestAStaleTorchaudioIsRemoved:
 
 
 class TestTheWheelTagsAreMatchedAsFields:
-    """`*cp313-cp313*` also matches cp313-cp313t."""
-
     def test_no_substring_match_is_left(self):
         assert "$tag-$AbiTag*" not in INSTALL_SRC, "every probe goes through the field parser"
         # The six pyarrow sites go through Test-WoaPyarrowWheelUsable, a floor check around this.
@@ -1378,8 +1277,6 @@ class TestTheWheelTagsAreMatchedAsFields:
 
 
 class TestThePurgeNeedsAPathBoundary:
-    """<StudioHome>\\woa-mirror is a caller's own wheel source, not ours."""
-
     @requires_pwsh
     @pytest.mark.parametrize(
         "value, expected, why",
@@ -1407,15 +1304,12 @@ class TestThePurgeNeedsAPathBoundary:
 
 
 class TestAHostedDropCandidateMustMeetItsFloor:
-    """The override drop list recorded names only."""
-
     def test_versions_are_recorded_and_the_floor_is_consulted(self):
         assert "$WoaWheelNames[$_woaWheelKey] += $parts[1]" in INSTALL_SRC, "versions are kept"
         assert '$WoaDropFloors = @{ "xformers" = "0.0.22.post7" }' in INSTALL_SRC
         assert "Test-WoaVersionAtLeast -Version $_woaHostedVer -Floor $_woaFloor" in INSTALL_SRC
 
     def test_the_floor_still_matches_the_metadata(self):
-        """The one duplicated constant, pinned to its source so it cannot drift."""
         pyproject = (PACKAGE_ROOT / "pyproject.toml").read_text(encoding = "utf-8")
         assert (
             "xformers>=0.0.22.post7 ; (sys_platform == 'win32')" in pyproject
@@ -1464,7 +1358,6 @@ class TestAHostedDropCandidateMustMeetItsFloor:
         ],
     )
     def test_the_loop_keeps_the_drop(self, hosted, dropped, why):
-        """Executed, not just read: the version has to reach the decision."""
         start = INSTALL_SRC.index("        foreach ($candidate in $WoaDropCandidates) {")
         end = INSTALL_SRC.index('$WoaOverrideLines += "$candidate ; platform_machine', start)
         end = INSTALL_SRC.index("}", INSTALL_SRC.index("\n", end)) + 1
@@ -1485,8 +1378,6 @@ class TestAHostedDropCandidateMustMeetItsFloor:
 
 
 class TestAFreeThreadedInterpreterIsPreflightedForAv:
-    """torch and pyarrow were not the whole story."""
-
     def test_the_probe_gates_native_mode(self):
         block = INSTALL_SRC[INSTALL_SRC.index("$pyarrowSource = Get-WoaPyarrowSource") :][:2200]
         assert '$FreeThreaded -and -not (Test-WoaWheelAvailable -Project "av"' in block, (
@@ -1548,14 +1439,10 @@ class TestAFreeThreadedInterpreterIsPreflightedForAv:
 
     @requires_pwsh
     def test_an_unreachable_index_answers_no(self):
-        """The x64 stack still works; a native venv that cannot build PyAV does not."""
         assert self._available(INVOKE_RESTMETHOD_OFFLINE, "3.13", "cp313t") == "False"
 
 
 class TestACallerOverrideFileKeepsItsOwnDirectory:
-    """uv resolves a nested -r, and a relative wheel path, against the file that contains the
-    line."""
-
     def test_a_non_conflicting_file_is_passed_through(self):
         block = INSTALL_SRC[INSTALL_SRC.index("$_woaKeepFiles = @()") :][:2600]
         assert "$_woaKeepFiles += $_woaOvFull" in block, "kept where it is"
@@ -1598,9 +1485,7 @@ class TestACallerOverrideFileKeepsItsOwnDirectory:
 
     @requires_pwsh
     def test_a_relative_file_url_is_rebased_as_a_uri(self):
-        """The file: rows cannot be checked by pasting a path after "file://": a rebased Windows
-        path is C:\\opt\\corp\\ov\\dist\\a.whl, whose URL is file:///C:/opt/corp/ov/dist/a.whl.
-        Concatenating only happened to match where the separator is already "/"."""
+        """A rebased Windows path pasted after "file://" is not a valid file URL."""
         expected = pathlib.Path(self._rebased("dist/a.whl")).as_uri()
         assert self._run("foo @ file:dist/a.whl") == f"foo @ {expected}"
 
@@ -1648,7 +1533,6 @@ class TestACallerOverrideFileKeepsItsOwnDirectory:
         ],
     )
     def test_the_block_end_to_end(self, tmp_path, caller_lines, folded, why):
-        """Executed: a source-level assertion cannot tell a live branch from a dead one."""
         start = INSTALL_SRC.index("        $_woaOwnNames = @{}")
         end = INSTALL_SRC.index('$env:UV_OVERRIDE = ($_woaOverrideValue -join " ")', start)
         end = INSTALL_SRC.index("\n", end)
@@ -1691,8 +1575,6 @@ class TestACallerOverrideFileKeepsItsOwnDirectory:
 
 
 class TestTheRecoveryPrependsRatherThanStandsDown:
-    """A caller's own find-links must not cost the staged win_arm64 wheels."""
-
     @staticmethod
     def _block() -> str:
         start = SETUP_SRC.index("    if (Test-Path -LiteralPath $wheels -PathType Container) {")
@@ -1749,23 +1631,17 @@ class TestTheRecoveryPrependsRatherThanStandsDown:
 
 
 class TestTheMergedOverrideFileIsRebasedToo:
-    """install.ps1 rebases a folded line; setup.ps1's merge had the same problem."""
-
     def test_the_merge_rebases(self):
         block = SETUP_SRC[SETUP_SRC.index("$_woaMerged = Join-Path $woaDir") :][:1600]
         assert "Resolve-WoaOverrideLine -Line $_woaEntry.Line -BaseDir $_woaEntry.BaseDir" in block
         assert "$_woaLines += $_woaLine" not in block, "no line is copied verbatim"
 
     def test_the_helper_is_a_faithful_copy_of_install_ps1s(self):
-        """Neither script can dot-source the other, so the copy is pinned instead."""
         install, setup = _ps_copies("Resolve-WoaOverrideLine")
         assert install == setup
 
 
 class TestAWheelhouseThatIsTheStagingDirectory:
-    r"""UNSLOTH_WOA_WHEELHOUSE may BE $StudioHome\woa\wheels -- that is how an offline run
-    reuses the installer's own cache."""
-
     def test_every_staging_copy_is_guarded(self):
         assert (
             "if (-not (Test-WoaSamePath $found.FullName $_woaDest)) {" in INSTALL_SRC
@@ -1779,7 +1655,6 @@ class TestAWheelhouseThatIsTheStagingDirectory:
         )
 
     def test_no_staging_copy_is_left_unguarded(self):
-        """Counted, so a fourth copy added later cannot quietly skip the guard."""
         # Anchored on code, not on a comment: a comment pass must not be able to break this.
         staging = slice_between(
             INSTALL_SRC,
@@ -1820,7 +1695,6 @@ class TestAWheelhouseThatIsTheStagingDirectory:
 
     @requires_pwsh
     def test_a_self_copy_would_otherwise_be_fatal(self, tmp_path):
-        """The behaviour this guards, executed, so the reason cannot go stale."""
         wheel = tmp_path / "a.whl"
         wheel.write_text("x", encoding = "utf-8")
         done = _ps(
@@ -1833,15 +1707,12 @@ class TestAWheelhouseThatIsTheStagingDirectory:
 
 
 class TestTheSuppliedWheelIsOpenedNotSniffed:
-    """A truncated download still starts with "PK"."""
-
     def test_the_zip_helper_is_used(self):
         block = INSTALL_SRC[INSTALL_SRC.index("if ($env:UNSLOTH_PYARROW_WHEEL) {") :][:1800]
         assert 'if (Test-ZipArchiveReadable -Path $_paWheel) { return "local" }' in block
         assert "ReadByte()" not in block, "the two-byte signature sniff is gone"
 
     def test_the_helper_is_defined_before_this_runs(self):
-        """PowerShell does not hoist: a call above the definition is a runtime error."""
         assert INSTALL_SRC.index("function Test-ZipArchiveReadable") < INSTALL_SRC.index(
             "function Get-WoaPyarrowSource"
         )
@@ -1884,9 +1755,6 @@ NV_OOT = "https://pypi.nvidia.com/oot"
 
 
 class TestAConfiguredWoaMirrorSurvivesAFreshShell:
-    """write_manifest persists only NVIDIA's own channels, because any other URL could carry a
-    credential, so UNSLOTH_WOA_TORCH_INDEX_URL has to be consulted on its own."""
-
     @requires_pwsh
     @pytest.mark.parametrize(
         "configured, handover, persisted, expected, why",
@@ -1912,7 +1780,6 @@ class TestAConfiguredWoaMirrorSurvivesAFreshShell:
 
     @requires_pwsh
     def test_a_non_arm64_venv_still_reads_nothing(self):
-        """Every other host must see exactly the index choice it saw before."""
         script = _script(
             "$WinArm64Venv = $false",
             "$VenvDir = '/nonexistent'",
@@ -1925,12 +1792,9 @@ class TestAConfiguredWoaMirrorSurvivesAFreshShell:
         assert _ps_last(script) == "[]"
 
     def test_install_ps1_still_does_not_write_that_variable(self):
-        """It is the user's INPUT."""
         assert not re.search(r"\$env:UNSLOTH_WOA_TORCH_INDEX_URL\s*=", INSTALL_SRC)
 
     def test_a_mirror_is_still_not_persisted(self):
-        """The reason this branch has to exist; if the manifest ever took one, the credential
-        rule would have been weakened instead."""
         module = _load_manifest_module()
         import tempfile
 
@@ -1941,12 +1805,7 @@ class TestAConfiguredWoaMirrorSurvivesAFreshShell:
 
 
 class TestAWheelhousePyarrowMustClearTheFloor:
-    """A tag-compatible pyarrow is not enough: staging turns whichever wheel it picks into an
-    exact `pyarrow==<version>` override, and constraints.txt floors the ARM64 row at 21.0.0, so
-    a 19.x wheel selected the native path and then made the dependency pass unsatisfiable."""
-
     def test_the_floor_matches_the_constraint(self):
-        """Two places state it, so a bump to one that skips the other is caught here."""
         floor = re.search(r'\$script:WoaPyarrowFloor\s*=\s*"([^"]+)"', INSTALL_SRC)
         assert floor, "install.ps1 no longer declares the pyarrow floor"
         pinned = re.search(
@@ -1960,8 +1819,6 @@ class TestAWheelhousePyarrowMustClearTheFloor:
         )
 
     def test_every_pyarrow_candidate_goes_through_the_floor(self):
-        """Counted: four in the preflight (supplied wheel, PyPI, wheelhouse directory, wheelhouse
-        index) and two in staging, so a seventh site added later cannot skip the check."""
         assert INSTALL_SRC.count("Test-WoaPyarrowWheelUsable") == 7, (
             "one definition and six call sites; a pyarrow candidate is being accepted on "
             "its tags alone somewhere"
@@ -1986,12 +1843,9 @@ class TestAWheelhousePyarrowMustClearTheFloor:
         [
             ("pyarrow-21.0.0-cp313-cp313-win_arm64.whl", "True", "at the floor"),
             ("pyarrow-23.0.1-cp313-cp313-win_arm64.whl", "True", "above it"),
-            # The shape upstream is going to ship: cp311-abi3 (apache/arrow#48539).
             ("pyarrow-26.0.0-cp311-abi3-win_arm64.whl", "True", "abi3 from below this venv"),
             ("pyarrow-26.0.0-cp39-abi3-win_arm64.whl", "True", "abi3 from further below"),
-            # abi3 reaches forward from what it was built against, never backward.
             ("pyarrow-26.0.0-cp314-abi3-win_arm64.whl", "False", "abi3 built for a newer one"),
-            # A floor still applies to an abi3 wheel; the tag is not a bypass.
             ("pyarrow-19.0.0-cp311-abi3-win_arm64.whl", "False", "abi3 below the floor"),
             ("pyarrow-19.0.1-cp313-cp313-win_arm64.whl", "False", "below it"),
             ("pyarrow-21.0.0-cp312-cp312-win_arm64.whl", "False", "wrong interpreter"),
@@ -2003,10 +1857,6 @@ class TestAWheelhousePyarrowMustClearTheFloor:
 
 
 class TestThePrereleaseAnswerComesFromTheWheel:
-    """Not from the URL: a mirror of a prerelease-only channel need not say "nightly". Without
-    --prerelease=allow uv takes the stable win_arm64 CPU torch from the PyPI extra index instead
-    of the 2.15.0.dev CUDA build the probe just proved."""
-
     def test_the_installer_reads_the_probed_version(self):
         assert re.search(
             r"\$script:WoaTorchIsPrerelease\s*=\s*\[bool\]\(\$_woaTorchVersion\s*-match",
@@ -2018,7 +1868,6 @@ class TestThePrereleaseAnswerComesFromTheWheel:
         ), "the --prerelease=allow gate is back to testing only the URL spelling"
 
     def test_the_answer_is_handed_to_setup(self):
-        """setup.ps1 cannot probe the index itself, so install.ps1 has to tell it."""
         assert "UNSLOTH_WOA_TORCH_PRERELEASE" in INSTALL_SRC
         assert "UNSLOTH_WOA_TORCH_PRERELEASE" in SETUP_SRC
 
@@ -2041,8 +1890,6 @@ class TestThePrereleaseAnswerComesFromTheWheel:
 
 
 class TestAChangedPinInvalidatesTheHandover:
-    """A changed pin must drop the handover flags, or torchaudio is answered by the previous channel."""
-
     def test_the_handover_index_is_read_before_it_is_overwritten(self):
         capture = SETUP_SRC.index("$_woaHandoffIndex = if ($env:UNSLOTH_WOA_SELECTED_TORCH_INDEX)")
         rewrite = SETUP_SRC.index("$env:UNSLOTH_WOA_SELECTED_TORCH_INDEX = $_woaMarkerIndex")
@@ -2061,7 +1908,6 @@ class TestAChangedPinInvalidatesTheHandover:
         )
 
     def test_the_effective_index_prefers_the_pin(self):
-        """The same order the install itself uses, or the two would disagree."""
         assert "$WinArm64EffectiveTorchIndexUrl = if ($PinnedTorchIndexUrl)" in SETUP_SRC
         assert "$_cudaIndexUrl = if ($PinnedTorchIndexUrl) { $TorchInstallIndexUrl }" in SETUP_SRC
 
@@ -2107,10 +1953,6 @@ class TestAChangedPinInvalidatesTheHandover:
 
 
 class TestAnOverrideConflictCanHideInAnInclude:
-    """uv follows a nested -r inside an override file, so the top-level scan was not enough: two
-    override files naming the same package is an error to uv, so calling them disjoint turns a
-    working install into a resolution failure."""
-
     @staticmethod
     def _names(tmp_path, install: bool):
         source = INSTALL_PS1 if install else SETUP_PS1
@@ -2159,8 +2001,6 @@ class TestAnOverrideConflictCanHideInAnInclude:
         assert [line.split("|")[0] for line in lines] == ["rich>=13"]
 
     def test_the_scan_and_the_fold_read_the_same_thing(self):
-        """Detecting a conflict one level down and then folding only the top file would drop the
-        line that caused the conflict, which is worse than not folding at all."""
         assert (
             INSTALL_SRC.count("$_woaOvEntries") == 3
         ), "the conflict scan and the fold have diverged"
@@ -2168,8 +2008,6 @@ class TestAnOverrideConflictCanHideInAnInclude:
 
 
 class TestAFloorIsPep440AboutPrereleases:
-    """PEP 440: 21.0.0rc1 fails the >=21.0.0 floor, but any later release, even a nightly, clears it."""
-
     CASES = [
         ("24.0.0.dev260", "21.0.0", True, "a nightly of a later release clears the floor"),
         ("22.0.0rc1", "21.0.0", True, "and so does an rc of a later release"),
@@ -2196,8 +2034,6 @@ class TestAFloorIsPep440AboutPrereleases:
         assert (_ps_last(script) == "True") is expected, why
 
     def test_the_table_agrees_with_packaging(self):
-        """The PowerShell cannot import packaging, so the expectations are checked against it here
-        instead of being asserted from memory."""
         specifiers = pytest.importorskip("packaging.specifiers")
         for version, floor, expected, why in self.CASES:
             try:
@@ -2213,8 +2049,6 @@ class TestAFloorIsPep440AboutPrereleases:
 
     @requires_pwsh
     def test_abi3_is_refused_on_a_free_threaded_venv(self):
-        """Free-threaded CPython has no stable ABI (CPython #111506), so abi3 is not an option
-        there. Accepting usable tags must not have loosened this."""
         got = TestAWheelhousePyarrowMustClearTheFloor._usable(
             "pyarrow-26.0.0-cp311-abi3-win_arm64.whl", abi = "cp313t"
         )
@@ -2224,7 +2058,6 @@ class TestAFloorIsPep440AboutPrereleases:
 
     @requires_pwsh
     def test_the_wheel_the_gb10_run_staged_is_still_accepted(self):
-        """Named explicitly: a floor that rejected it would break a verified install."""
         got = TestAWheelhousePyarrowMustClearTheFloor._usable(
             "pyarrow-24.0.0.dev260-cp313-cp313-win_arm64.whl"
         )
@@ -2232,10 +2065,6 @@ class TestAFloorIsPep440AboutPrereleases:
 
 
 class TestAFindLinksPathWithASpaceSurvivesThePurge:
-    """UV_FIND_LINKS is comma-separated to uv, so "C:\\private wheels" is ONE directory. Splitting
-    it on whitespace as well tore it into two fragments, dropped the managed entry and rejoined
-    the pieces with commas, leaving an air-gapped user pointed at paths that do not exist."""
-
     @requires_pwsh
     @pytest.mark.parametrize(
         "var, value, expected, why",
@@ -2274,8 +2103,6 @@ class TestAFindLinksPathWithASpaceSurvivesThePurge:
 
 
 class TestThePipFallbackKeepsTheIndexArguments:
-    """When uv is unavailable, pip gets the index args too; Remove-UvOnlyResolverFlags makes that safe."""
-
     def test_the_arguments_are_not_gated_on_uv(self):
         assert (
             "$WinArm64IndexArgs = if ($WinArm64Venv) {" in SETUP_SRC
@@ -2296,7 +2123,6 @@ class TestThePipFallbackKeepsTheIndexArguments:
         ],
     )
     def test_pip_receives_a_translated_list(self, tmp_path, use_uv, pre, expect_pre, wheels):
-        """Executed end to end: build the list, then run it through the pip translation."""
         if wheels:
             (tmp_path / "woa" / "wheels").mkdir(parents = True)
         script = _script(
@@ -2370,10 +2196,6 @@ class TestThePipFallbackKeepsTheIndexArguments:
 
 
 class TestTheWoaIndexOutlivesTheManifest:
-    """The dependency pass deletes the manifest before rebuilding it. A run that dies in that
-    window used to leave nothing behind: the next update finds no handover and no manifest, falls
-    back to the driver-derived cu130, and fails on an index with no win_arm64 wheel."""
-
     def test_the_marker_is_written_before_the_manifest_is_dropped(self):
         saved = SETUP_SRC.index("Save-WoaTorchIndexMarker -IndexUrl $_woaMarkerIndex")
         dropped = SETUP_SRC.index("$_ManifestDropped = $true")
@@ -2383,7 +2205,6 @@ class TestTheWoaIndexOutlivesTheManifest:
         )
 
     def test_the_manifest_is_still_preferred(self):
-        """The marker is a fallback, not a replacement: the manifest is rewritten each run."""
         assert "$_woaFromManifest = Get-PersistedWoaTorchIndex -VenvPath $VenvDir" in SETUP_SRC
         assert (
             "if ($_woaFromManifest) { $_woaFromManifest } else { Get-WoaTorchIndexMarker }"
@@ -2405,7 +2226,6 @@ class TestTheWoaIndexOutlivesTheManifest:
         ],
     )
     def test_the_marker_persists_only_what_the_manifest_would(self, tmp_path, url, persisted, why):
-        """Same set as write_manifest, so this file cannot become the softer way in."""
         script = _script(
             f"$StudioHome = '{tmp_path}'",
             MARKER_FUNCS,
@@ -2417,7 +2237,6 @@ class TestTheWoaIndexOutlivesTheManifest:
 
     @requires_pwsh
     def test_a_hand_edited_marker_cannot_redirect_the_install(self, tmp_path):
-        """Checked on read as well as on write, exactly as the manifest is."""
         woa = tmp_path / "woa"
         woa.mkdir()
         (woa / "torch-index.txt").write_text("https://evil.test/whl", encoding = "utf-8")
@@ -2430,7 +2249,6 @@ class TestTheWoaIndexOutlivesTheManifest:
 
     @requires_pwsh
     def test_the_marker_lives_where_the_dependency_pass_does_not_reach(self, tmp_path):
-        """Beside overrides.txt, which survives the pass for the same reason."""
         script = _script(
             f"$StudioHome = '{tmp_path}'",
             _function_source(SETUP_SRC, "Get-WoaTorchIndexMarkerPath"),
@@ -2450,8 +2268,6 @@ class TestTheWoaIndexOutlivesTheManifest:
         ],
     )
     def test_a_credential_never_reaches_the_disk(self, tmp_path, url):
-        """The FILE, not the round-trip: a reader that refuses the value afterwards is no help at
-        all if the token was written out in the first place."""
         script = _script(
             f"$StudioHome = '{tmp_path}'",
             MARKER_FUNCS,
@@ -2465,8 +2281,6 @@ class TestTheWoaIndexOutlivesTheManifest:
 
 
 class TestTheTorchMergeRebasesWhatItFolds:
-    """With two override directories the merge must rebase paths, not write beside the caller's file."""
-
     @staticmethod
     def _merge(tmp_path, override_files):
         # A shebang script is not executable on Windows; a .cmd stub runs everywhere.
@@ -2519,7 +2333,6 @@ class TestTheTorchMergeRebasesWhatItFolds:
 
     @requires_pwsh
     def test_the_frozen_trio_still_wins(self, tmp_path):
-        """Rebasing must not disturb what the merge is FOR: pinning the installed trio."""
         caller = tmp_path / "corp"
         caller.mkdir()
         (caller / "a.txt").write_text("torch==1.0\ntorchvision==0.1\nrich>=13\n", encoding = "utf-8")
@@ -2530,8 +2343,6 @@ class TestTheTorchMergeRebasesWhatItFolds:
 
 
 class TestThePipFallbackIsRefusedOnTheNativeStack:
-    """pip lacks overrides, and running it would downgrade a working CUDA torch, so it is refused."""
-
     @pytest.fixture
     def ips(self):
         import importlib.util
@@ -2591,7 +2402,6 @@ class TestThePipFallbackIsRefusedOnTheNativeStack:
         )
 
     def test_both_fallback_paths_are_covered(self):
-        """uv failing and uv never being available reach pip by different routes."""
         assert STACK_SRC.count("_woa_overrides_are_load_bearing()") == 3, (
             "one definition and both fallback sites; a route that skips the check would "
             "silently resolve the wrong stack"
@@ -2607,10 +2417,6 @@ class TestThePipFallbackIsRefusedOnTheNativeStack:
 
 
 class TestAnAnnotatedIncludeStillOpens:
-    """`-r nested.txt # corporate pins` is a valid line, and the comment is not the path. Capturing
-    it meant the include never opened, so a torch conflict inside it went unseen and the two
-    override files were handed to uv as disjoint -- which uv then rejected."""
-
     @requires_pwsh
     @pytest.mark.parametrize(
         "include_line, hashed_name, why",
@@ -2641,10 +2447,6 @@ class TestAnAnnotatedIncludeStillOpens:
 
 
 class TestAnUnrecordableIndexInheritsNothing:
-    """A marker we may not overwrite must not be left saying something else. An install that first
-    used NVIDIA's channel and later moved to a credentialed corporate mirror kept the old marker,
-    so the next fresh-shell update put torch back on the channel the user had moved off."""
-
     @requires_pwsh
     @pytest.mark.parametrize(
         "second, expect_left, why",
@@ -2667,8 +2469,6 @@ class TestAnUnrecordableIndexInheritsNothing:
 
     @requires_pwsh
     def test_clearing_removes_the_file_rather_than_blanking_it(self, tmp_path):
-        """A zero-byte marker would read as empty anyway, but leaving one behind invites the next
-        reader to treat "present" as meaningful."""
         script = _script(
             f"$StudioHome = '{tmp_path}'",
             MARKER_FUNCS,
@@ -2680,8 +2480,6 @@ class TestAnUnrecordableIndexInheritsNothing:
 
 
 class TestWheelsAnEarlierWheelhouseLeftArePruned:
-    """Old wheels left by an earlier wheelhouse are pruned, else UV_FIND_LINKS uses a stale source."""
-
     STALE = "tiktoken-0.9.0-cp313-cp313-win_arm64.whl"
     HOSTED = "hf_transfer-0.1.9-cp313-cp313-win_arm64.whl"
     PYARROW = "pyarrow-25.0.1-cp313-cp313-win_arm64.whl"
@@ -2740,7 +2538,6 @@ class TestWheelsAnEarlierWheelhouseLeftArePruned:
 
     @requires_pwsh
     def test_the_selected_pyarrow_is_kept_even_when_the_listing_lacks_it(self, tmp_path):
-        """UNSLOTH_PYARROW_WHEEL supplies a wheel no wheelhouse lists."""
         names, _ = self._run(
             tmp_path, "https://wheels.test/woa", [invoke_restmethod(f"{self.HOSTED}\n")]
         )
@@ -2761,10 +2558,6 @@ class TestWheelsAnEarlierWheelhouseLeftArePruned:
 
 
 class TestALocalWheelIsOpenedBeforeItCounts:
-    """The wheelhouse mirror trusted a filename; the resolver then trusted the mirror.
-    _find_links_wheel_versions reads names, so a truncated wheel copied into the managed directory
-    took its package off the ARM64 skip list and uv failed the whole dependency pass on it."""
-
     @staticmethod
     def _staging() -> str:
         return slice_between(
@@ -2791,12 +2584,7 @@ class TestALocalWheelIsOpenedBeforeItCounts:
 
 
 class TestTheMandatoryPyarrowWheelIsOpened:
-    """pyarrow decides the ROUTE, so a truncated one must not select native mode: staging writes
-    an exact pyarrow== override from whichever file it picks, so a wheel that only looks right
-    took the native path and then failed the resolve, with x64 already given up."""
-
     def test_the_probe_and_the_staging_agree(self):
-        """Different filters would let the probe clear one file and staging take another."""
         assert (
             INSTALL_SRC.count(
                 "(Test-WoaPyarrowWheelUsable -Name $_.Name -PyTag $tag -AbiTag $AbiTag) -and"
@@ -2833,8 +2621,6 @@ class TestTheMandatoryPyarrowWheelIsOpened:
 
 
 class TestARebasedOptionPathKeepsItsQuoting:
-    """A rebased -r/-c/-f path must keep its quotes: an unquoted space truncates it to one argument."""
-
     @staticmethod
     def _rebase(source, line, base):
         # Here-strings, because the values under test contain both quote characters and spaces.
@@ -2878,7 +2664,6 @@ class TestARebasedOptionPathKeepsItsQuoting:
         has_quotes = '"' in got
         assert has_quotes is quoted, f"{why}: {got!r}"
         if quoted:
-            # The quotes wrap the WHOLE path, or they solve nothing.
             inner = got[got.index('"') + 1 : got.rindex('"')]
             assert " " in inner, f"quoted but the space is outside them: {got!r}"
             assert (
@@ -2888,8 +2673,6 @@ class TestARebasedOptionPathKeepsItsQuoting:
     @requires_pwsh
     @pytest.mark.parametrize("install", [True, False], ids = ["install.ps1", "setup.ps1"])
     def test_a_rebased_line_still_names_one_file(self, install, tmp_path):
-        """Read back the way a resolver reads it: split the option's argument on spaces and the
-        path must still exist."""
         source = INSTALL_PS1 if install else SETUP_PS1
         base = tmp_path / "my corp"
         base.mkdir()
@@ -2903,8 +2686,6 @@ class TestARebasedOptionPathKeepsItsQuoting:
 
 
 class TestALocalDirectoryRequirementIsRebasedToo:
-    """Local-directory forms like -e ./pkg and bare ./pkg must be rebased too, or they point at nothing."""
-
     @requires_pwsh
     @pytest.mark.parametrize("install", [True, False], ids = ["install.ps1", "setup.ps1"])
     @pytest.mark.parametrize(
@@ -2945,15 +2726,11 @@ class TestALocalDirectoryRequirementIsRebasedToo:
         ],
     )
     def test_a_line_with_no_relative_path_is_untouched(self, install, line):
-        """A package name may not begin with a dot, which is the whole of the test above's licence
-        to rewrite one. Nothing else may move."""
         source = INSTALL_PS1 if install else SETUP_PS1
         assert TestARebasedOptionPathKeepsItsQuoting._rebase(source, line, "/opt/corp") == line
 
 
 class TestTheMarkerRecordsTheIndexActuallyUsed:
-    """The marker must record the pinned index when one is set, not the WoA channel it did not use."""
-
     def test_the_saved_value_prefers_the_pin(self):
         assert "$_woaMarkerIndex = $_woaPinnedIndex" in SETUP_SRC
         assert "else { $_woaMarkerIndex = $WinArm64TorchIndexUrl }" in SETUP_SRC
@@ -2998,10 +2775,6 @@ class TestTheMarkerRecordsTheIndexActuallyUsed:
 
 
 class TestTheManifestRecordsTheSameIndexAsTheMarker:
-    """The marker was corrected; the manifest kept the old answer and outranked it, because
-    $WinArm64TorchIndexUrl reads the manifest BEFORE the marker. Exporting the WoA chain while
-    saving the pin left the two records disagreeing, and the losing one was the correct one."""
-
     def test_the_export_and_the_save_carry_one_value(self):
         export = SETUP_SRC.index("$env:UNSLOTH_WOA_SELECTED_TORCH_INDEX = $_woaMarkerIndex")
         save = SETUP_SRC.index("Save-WoaTorchIndexMarker -IndexUrl $_woaMarkerIndex")
@@ -3009,12 +2782,10 @@ class TestTheManifestRecordsTheSameIndexAsTheMarker:
         assert resolve < export < save, "resolved once, then written to both records"
 
     def test_the_stack_writes_that_variable_into_the_manifest(self):
-        """The premise: without this read the export would reach nothing."""
         assert "UNSLOTH_WOA_SELECTED_TORCH_INDEX" in STACK_SRC
         assert "woa_torch_index" in STACK_SRC
 
     def test_the_manifest_is_preferred_over_the_marker_on_read(self):
-        """Which is why the two must agree rather than the marker being enough."""
         chain = SETUP_SRC.index("$_woaFromManifest = Get-PersistedWoaTorchIndex -VenvPath $VenvDir")
         assert (
             "if ($_woaFromManifest) { $_woaFromManifest } else { Get-WoaTorchIndexMarker }"
@@ -3022,7 +2793,6 @@ class TestTheManifestRecordsTheSameIndexAsTheMarker:
         )
 
     def test_a_moved_pin_drops_the_probed_indexs_flags(self):
-        """torchaudio and prerelease were measured on the index install.ps1 probed."""
         guard = SETUP_SRC.index("if ($_woaMarkerIndex -ne $_woaHandoffIndex) {")
         body = SETUP_SRC[guard : SETUP_SRC.index("$env:UNSLOTH_WOA_SELECTED_TORCH_INDEX", guard)]
         assert "Remove-Item Env:UNSLOTH_WOA_HAS_TORCHAUDIO" in body
@@ -3033,8 +2803,6 @@ class TestTheManifestRecordsTheSameIndexAsTheMarker:
 
 
 class TestThePypiPyarrowWheelIsPinnedToo:
-    """Pin the wheel the probe matched: a bare pyarrow>=21.0.0 may pick a newer sdist-only release."""
-
     def test_the_probe_records_what_it_matched(self):
         body = slice_between(
             INSTALL_SRC, "function Get-WoaPyarrowSource", "function Test-WoaNvidiaPresent"
@@ -3079,7 +2847,6 @@ class TestThePypiPyarrowWheelIsPinnedToo:
         assert _ps_last(script, timeout = 180)[1:-1] == expected_pin, why
 
     def test_the_override_is_emitted_for_every_source(self):
-        """The pin is keyed on the recorded name, which all three routes now set."""
         assert INSTALL_SRC.count("$script:WoaPyarrowWheelName = ") == 6, (
             "the script-level init, the per-probe reset, and one per source: pypi, the "
             "supplied UNSLOTH_PYARROW_WHEEL, the wheelhouse directory, the wheelhouse index"
@@ -3087,16 +2854,10 @@ class TestThePypiPyarrowWheelIsPinnedToo:
 
 
 class TestEveryPyarrowRouteOpensWhatItKeeps:
-    """Four ways in, and the last one was trusting a 200 response. A mirror can serve a truncated
-    body with a successful status, and this wheel decides the route and the exact pyarrow==
-    override, so an unreadable download kept native mode and then failed uv on the override."""
-
     DOWNLOAD = "Invoke-WebRequest -Uri (Join-UrlPath $script:WoaWheelhouse $wheelName)"
 
     def test_every_mandatory_route_validates(self):
-        """Staging opens the two files it chooses itself; the probe opens the other two. Staging
-        trusts the probe's answer for UNSLOTH_PYARROW_WHEEL, which is why that one is checked
-        there and not again here."""
+        """The probe alone checks UNSLOTH_PYARROW_WHEEL; staging trusts it, so it is not counted here."""
         block = slice_between(
             INSTALL_SRC, 'if ($script:WoaPyarrowSource -eq "local") {', "$WoaExtraStaged = 0"
         )
@@ -3122,7 +2883,6 @@ class TestEveryPyarrowRouteOpensWhatItKeeps:
         assert block.index("Remove-Item") < block.index("throw"), "removed before it gives up"
 
     def test_the_failure_falls_back_rather_than_continuing(self):
-        """It throws into the existing catch, which is what disables the native route."""
         start = INSTALL_SRC.index(self.DOWNLOAD)
         block = INSTALL_SRC[start : start + 1400]
         assert "$script:WoaNativeCudaTorch = $false" in block
@@ -3137,8 +2897,6 @@ class TestEveryPyarrowRouteOpensWhatItKeeps:
         ],
     )
     def test_the_branch_end_to_end(self, tmp_path, readable, expect_native, why):
-        """Executed, because a source-level assertion cannot tell a live branch from a dead one,
-        and because the point is what is left on disk afterwards."""
         import zipfile
 
         served = tmp_path / "served.whl"
@@ -3180,20 +2938,16 @@ class TestEveryPyarrowRouteOpensWhatItKeeps:
 
 
 class TestAnExplicitPinIsPersistedWithoutAnOldRecord:
-    """An explicit index pin must be persisted even with no WoA record, or a fresh shell loses it."""
-
     def test_either_record_opens_the_block(self):
         assert "if ($WinArm64TorchIndexUrl -or $_woaPinnedIndex) {" in SETUP_SRC
 
     def test_the_pin_is_only_consulted_on_a_native_venv(self):
-        """Every other host must reach the block exactly as it did before."""
         assert (
             "$_woaPinnedIndex = if ($WinArm64Venv) { Get-PinnedTorchIndexUrl } else { $null }"
             in SETUP_SRC
         )
 
     def test_the_pin_is_resolved_once(self):
-        """Two reads of the getter are two chances to disagree about what was installed."""
         assert "$_woaMarkerIndex = $_woaPinnedIndex" in SETUP_SRC
         opens = SETUP_SRC.index("if ($WinArm64TorchIndexUrl -or $_woaPinnedIndex) {")
         closes = SETUP_SRC.index("Restore-WoaResolverEnvironment", opens)
@@ -3225,11 +2979,10 @@ class TestAnExplicitPinIsPersistedWithoutAnOldRecord:
 
 
 class TestTheProbedCudaWheelIsWhatGetsInstalled:
-    """Pin the probed CUDA wheel exactly: a floor lets PyPI's newer CPU torch win across indexes."""
+    """The CUDA wheel is pinned exactly: a floor lets PyPI's newer CPU torch win across indexes."""
 
     @staticmethod
     def _block() -> str:
-        # Anchored on the code that follows rather than on its comment.
         return slice_between(
             INSTALL_SRC,
             'if ($script:WoaNativeCudaTorch -and $VenvPlatform -eq "win-arm64") {',
@@ -3247,7 +3000,6 @@ class TestTheProbedCudaWheelIsWhatGetsInstalled:
             assert spec in block, f"{spec} is not what gets installed"
 
     def test_an_unreadable_version_keeps_the_old_floor(self):
-        """Strictly better than before is the bar; no worse is the floor."""
         block = self._block()
         assert 'else { "torch>=2.4" }' in block
         assert 'else { "torchvision>=0.19" }' in block
@@ -3264,8 +3016,7 @@ class TestTheProbedCudaWheelIsWhatGetsInstalled:
         )
 
     def test_audio_still_needs_the_pairing(self):
-        """The exact pin does not replace Test-WoaAudioMatchesTorch: a paired version is what
-        makes torchaudio installable at all, and this only fixes which one lands."""
+        """The exact pin does not replace Test-WoaAudioMatchesTorch: only a paired torchaudio installs."""
         block = self._block()
         assert "if ($script:WoaTorchAudio) {" in block[: block.index("torchaudio==")]
 
@@ -3326,8 +3077,6 @@ class TestTheProbedCudaWheelIsWhatGetsInstalled:
 
 
 class TestTheCompanionWheelsArePairedWithTorch:
-    """Companion wheels must pair with torch: newest-of-each can name a pair no index satisfies."""
-
     @requires_pwsh
     @pytest.mark.parametrize(
         "torch_v, other_v, pairs, why",
@@ -3362,19 +3111,12 @@ class TestTheCompanionWheelsArePairedWithTorch:
             ), f"{project} is still maximized independently of torch"
 
     def test_an_unpaired_torchvision_is_a_gate_not_a_floor(self):
-        """A pin the index cannot satisfy is worse than the floor it replaced, and the floor
-        resolved against the wrong torch: the pairing now decides whether the index is used at
-        all, so the trio only ever sees a paired pin."""
         fn = _function_source(INSTALL_SRC, "Initialize-WoaNativeCudaTorch")
         assert "if (-not $_woaVisionVersion) {" in fn
         assert "$script:WoaVisionWheelVersion = $_woaVisionVersion" in fn
 
 
 class TestTheRepairPathPinsTheSameWayTheInstallDoes:
-    """setup.ps1's forced repair carries the same flags, so it had the same defect: those specs
-    are resolved with unsafe-best-match against a public PyPI extra index, and the repair replaces
-    the CUDA stack with CPU wheels the moment PyPI is one release ahead."""
-
     def test_the_repair_probes_the_effective_index(self):
         assert "if ($WinArm64Venv -and $WinArm64EffectiveTorchIndexUrl) {" in SETUP_SRC
         assert '$WinArm64TorchSpec = "torch==$_woaTorchV"' in SETUP_SRC
@@ -3384,7 +3126,6 @@ class TestTheRepairPathPinsTheSameWayTheInstallDoes:
             assert f'-Project "{project}" -PairWith $_woaTorchV' in SETUP_SRC
 
     def test_an_unanswered_index_leaves_every_spec_alone(self):
-        """Best effort: no probe, no change, which is exactly today's behaviour."""
         block = slice_between(SETUP_SRC, '$WinArm64TorchSpec = "torch>=2.4"', "$_tritonSpec = ")
         assert block.index('"torch>=2.4"') < block.index(
             "Get-WoaCudaWheelVersionParity"
@@ -3399,7 +3140,6 @@ class TestTheRepairPathPinsTheSameWayTheInstallDoes:
         ],
     )
     def test_the_parity_copies_have_not_drifted(self, install_fn, setup_fn):
-        """Two copies of a rule is two chances for one of them to be wrong."""
         original = _ps_function(INSTALL_PS1, install_fn)
         copy = _function_source(SETUP_SRC, setup_fn)
 
@@ -3423,8 +3163,6 @@ class TestTheRepairPathPinsTheSameWayTheInstallDoes:
         ],
     )
     def test_the_parity_probe_pairs_when_asked(self, pair_with, expected, why):
-        """The signatures differ, so the whole-body comparison above cannot cover this one:
-        dropping the filter here leaves setup.ps1 pinning an unpairable companion."""
         listing = " ".join(
             f'<a href="{name}">{name}</a>'
             for name in (
@@ -3451,7 +3189,7 @@ class TestTheRepairPathPinsTheSameWayTheInstallDoes:
 
 
 class TestTheOverrideFileDoesNotOutrankTheTorchPin:
-    """uv overrides beat command-line pins, so the generated torch floor is dropped for this command."""
+    """uv overrides beat command-line pins, so the torch floor is dropped for that command."""
 
     SWAP = "$_woaStep = New-WoaTorchStepOverrideValue -Value $_woaOverrideSaved"
 
@@ -3520,26 +3258,23 @@ class TestTheOverrideFileDoesNotOutrankTheTorchPin:
 
 
 class TestATransientProbeFailureKeepsTheCudaBundle:
-    """A silent nvidia-smi is not proof the GPU is gone; the persisted CUDA index counts as evidence."""
+    """A silent nvidia-smi does not prove the GPU is gone; the persisted CUDA index is evidence."""
 
     def test_the_persisted_cuda_index_counts_as_evidence(self):
         assert "$_nvidiaEvidence = $HasNvidiaDriverEvidence -or ((Test-WinArm64Venv)" in SETUP_SRC
         assert "elseif ($_nvidiaEvidence) { $_nvidiaKinds }" in SETUP_SRC
 
     def test_only_a_persistable_index_counts(self):
-        """Test-WoaPersistableIndex passes only NVIDIA's own channels, so a /cpu pin cannot claim
-        to be NVIDIA evidence."""
         start = SETUP_SRC.index("$_nvidiaEvidence = ")
         assert "Test-WoaPersistableIndex $_woaEvidenceIndex" in SETUP_SRC[start : start + 400]
 
     def test_rocm_still_wins_the_branch(self):
-        """The ROCm arm is first and unchanged: this only widens the NVIDIA one."""
         line = [l for l in SETUP_SRC.splitlines() if "$expectedKinds = if (" in l][0]
         assert line.index("$HasROCm") < line.index("$_nvidiaEvidence")
 
 
 class TestStableCompanionsPairByReleaseLine:
-    """Stable companions pair by release line: torchvision 0.(M+15) needs exactly torch 2.M."""
+    """Stable torchvision 0.(M+15) needs exactly torch 2.M."""
 
     @requires_pwsh
     @pytest.mark.parametrize(
@@ -3592,7 +3327,7 @@ class TestStableCompanionsPairByReleaseLine:
 
 
 class TestTheFilteredOverrideIsUvSafeAndShortLived:
-    """Filtered override copies stay in the given dir and are removed; uv rejects a quoted UV_OVERRIDE."""
+    """uv rejects a quoted UV_OVERRIDE."""
 
     @requires_pwsh
     def test_the_copy_lands_in_the_given_directory_and_is_reported(self, tmp_path):
@@ -3637,9 +3372,6 @@ class TestTheFilteredOverrideIsUvSafeAndShortLived:
 
 
 class TestSetupSwapsTheOverrideAroundItsOwnTorchInstall:
-    """Restore-WoaResolverEnvironment puts the generated overrides.txt back before setup's CUDA
-    trio is installed, so the same floors undid the same exact pins there."""
-
     def test_the_swap_wraps_the_install_and_restores_in_finally(self):
         restore = SETUP_SRC.index("\nRestore-WoaResolverEnvironment")
         swap = SETUP_SRC.index("New-WoaTorchStepOverrideValueParity -Value $_woaStepSaved")
@@ -3677,9 +3409,7 @@ class TestSetupSwapsTheOverrideAroundItsOwnTorchInstall:
 
 
 class TestNvidiaEvidenceSurvivesTheFastPath:
-    """When the manifest verifies, $SkipPythonDeps skips the whole dependency block, so
-    $WinArm64EffectiveTorchIndexUrl is never set and the llama.cpp check read "no evidence": a
-    transient nvidia-smi failure on a no-op update then deleted the working CUDA bundle."""
+    """$SkipPythonDeps leaves the effective index unset, which must not delete a working CUDA bundle."""
 
     def test_the_index_is_read_at_the_check_when_the_pass_did_not_run(self):
         block = slice_between(
@@ -3701,7 +3431,6 @@ class TestNvidiaEvidenceSurvivesTheFastPath:
         assert "Test-WoaPersistableIndex $_woaEvidenceIndex" in SETUP_SRC
 
     def test_the_check_sits_outside_the_dependency_guard(self):
-        """The premise: if it were inside, the fast path would never reach it at all."""
         guard = SETUP_SRC.index("\nif (-not $SkipPythonDeps) {")
         depth = 0
         for i in range(guard + 1, len(SETUP_SRC)):
@@ -3712,15 +3441,10 @@ class TestNvidiaEvidenceSurvivesTheFastPath:
 
 
 def _uv_toml(body: str, where: str = "proj/uv.toml") -> dict:
-    """One configuration file, written where uv would discover it."""
     return {where: body}
 
 
 class TestThePyPIProbeHonoursUvConfiguration:
-    """A direct HTTP probe can see pypi.org while uv, under a uv.toml with no-index or an
-    exclusive default-index, cannot. "pypi" then skipped a usable wheelhouse wheel for one the
-    resolve would never fetch."""
-
     def test_the_pyarrow_probe_is_gated(self):
         probe = INSTALL_SRC.index('Invoke-RestMethod -Uri "https://pypi.org/simple/pyarrow/"')
         assert "if (Test-WoaResolveReachesPyPI) { try {" in INSTALL_SRC[probe - 400 : probe]
@@ -3826,7 +3550,7 @@ class TestThePyPIProbeHonoursUvConfiguration:
                 "False",
                 "an inline table this parser does not model is not guessed at",
             ),
-            # The host, not a substring: a lookalike that merely contains the name is not PyPI.
+            # The check is on the host: a lookalike containing "pypi.org" is not PyPI.
             (
                 {},
                 {"UV_DEFAULT_INDEX": "https://pypi.org.corp.example/simple"},
@@ -3941,7 +3665,6 @@ class TestThePyPIProbeHonoursUvConfiguration:
                 "False",
                 "the same under [tool.uv.pip]",
             ),
-            # An extra index adds to the default, so PyPI named as one is consulted.
             (
                 {},
                 {"UV_INDEX_URL": CORP_INDEX, "UV_EXTRA_INDEX_URL": PYPI},
@@ -4004,8 +3727,7 @@ class TestThePyPIProbeHonoursUvConfiguration:
 
 
 class TestARedundantWheelLeavesTheManagedDirectoryToo:
-    """Skipping the copy was not enough: the managed directory is prepended to UV_FIND_LINKS, so a
-    copy already there still wins the tie over the upstream wheel."""
+    """The managed directory is in UV_FIND_LINKS, so a stale copy there still wins over PyPI's wheel."""
 
     def _redundant_branches(self):
         out = []
@@ -4025,7 +3747,6 @@ class TestARedundantWheelLeavesTheManagedDirectoryToo:
         assert "Remove-Item -LiteralPath (Join-Path $WoaWheelDir $name) -Force" in url
 
     def test_only_the_managed_copy_goes(self):
-        """An external wheelhouse file is never the target: the path is built from $WoaWheelDir."""
         for branch in self._redundant_branches():
             assert "$wheel.FullName" not in branch.split("Remove-Item")[1]
             assert "$script:WoaWheelhouse" not in branch.split("Remove-Item")[1]
@@ -4053,10 +3774,6 @@ class TestARedundantWheelLeavesTheManagedDirectoryToo:
 
 
 class TestTheEarlyNvidiaProbesAreBounded:
-    """Initialize-WoaNativeCudaTorch runs before the main GPU detection, and its two probes called
-    nvidia-smi unbounded: a wedged driver hung the installer before the bounded probe it already
-    had was ever reached. PowerShell does not hoist, so the helper must also be DEFINED first."""
-
     def test_both_probes_use_the_bounded_helper(self):
         for name in ("Test-WoaNvidiaPresent", "Get-WoaDriverCudaVersion"):
             body = _function_source(INSTALL_SRC, name)
@@ -4074,8 +3791,7 @@ class TestTheEarlyNvidiaProbesAreBounded:
 
     @staticmethod
     def _fake_nvidia_smi(directory, sh_body: str, cmd_body: str) -> None:
-        """On Windows write a .cmd: PATHEXT covers no extensionless names, so a shell script would
-        never run."""
+        """On Windows PATHEXT covers no extensionless names, so write a .cmd."""
         if os.name == "nt":
             path = directory / "nvidia-smi.cmd"
             path.write_text("@echo off\n" + cmd_body, encoding = "utf-8")
@@ -4093,7 +3809,7 @@ class TestTheEarlyNvidiaProbesAreBounded:
         )
         script = _script(
             _function_source(INSTALL_SRC, "Invoke-NvidiaSmiBounded"),
-            # Without it the probe is unresolved and answers False for an unrelated reason.
+            # Without this helper the probe answers False for an unrelated reason.
             _function_source(INSTALL_SRC, "Get-NvidiaSmiCandidatePaths"),
             _function_source(INSTALL_SRC, "Get-WoaNvidiaSmiPath"),
             _function_source(INSTALL_SRC, "Test-WoaNvidiaPresent"),
@@ -4122,10 +3838,6 @@ class TestTheEarlyNvidiaProbesAreBounded:
 
 
 class TestTheAvProbeHonoursResolverPolicy:
-    """A free-threaded install probed public PyPI for PyAV directly, so under UV_OFFLINE, no-index
-    or an exclusive index the native path was selected for an av the resolve could never fetch.
-    The pyarrow probe was already gated the same way."""
-
     @requires_pwsh
     @pytest.mark.parametrize("reaches, expected", [("$false", "False"), ("$true", "True")])
     def test_pypi_counts_only_where_the_resolve_looks(self, reaches, expected):
@@ -4142,10 +3854,6 @@ class TestTheAvProbeHonoursResolverPolicy:
 
 
 class TestARedundantWheelMeansTheSameVersionOnPyPI:
-    """The guard compared with >=, so a wheelhouse tiktoken 0.13.0 was dropped once PyPI published
-    0.14.0; extras.txt pins tiktoken==0.13.0, which 0.14.0 cannot satisfy, and the dependency pass
-    then filtered tiktoken out. A newer upstream release leaves the staged copy alone."""
-
     @staticmethod
     def _redundant(pypi_versions):
         listing = "\n".join(
@@ -4186,10 +3894,6 @@ class TestARedundantWheelMeansTheSameVersionOnPyPI:
 
 
 class TestTheManagedScanReadsThePlatformTag:
-    """The offline cache is a directory the user fills, and a win_amd64 wheel there passed the
-    Python and ABI checks alone: its project left the drop list, uv rejected the foreign platform,
-    and the resolve fell through to an unbuildable ARM64 sdist."""
-
     def test_the_platform_is_checked_before_the_abi(self):
         block = slice_between(INSTALL_SRC, "$WoaWheelNames = @{}", "$WoaDropCandidates = @(")
         plat = block.index("$platTags = $parts[-1] -split")
@@ -4209,7 +3913,6 @@ class TestTheManagedScanReadsThePlatformTag:
     )
     def test_the_scan_executed(self, tmp_path, name, listed):
         (tmp_path / name).write_text("", encoding = "utf-8")
-        # Anchored on the code that follows rather than on its comment.
         scan = slice_between(
             INSTALL_SRC,
             "        $WoaWheelNames = @{}",
@@ -4228,9 +3931,7 @@ class TestTheManagedScanReadsThePlatformTag:
 
 
 class TestAFinalBuildOutranksADevelopmentBuildOfTheSameRelease:
-    """On equal numeric releases the tie was broken by a raw string comparison, where '.' sorts
-    after '+', so 2.15.0.dev20260901+cu134 beat 2.15.0+cu134 and the installer pinned a
-    development build and enabled prereleases for it. PEP 440 orders the dev build first."""
+    """PEP 440 orders a dev build before the final; a raw string comparison gets this wrong."""
 
     @staticmethod
     def _pick(source, fn, versions):
@@ -4326,9 +4027,7 @@ class TestAFinalBuildOutranksADevelopmentBuildOfTheSameRelease:
 
 
 class TestTheWheelsCudaMajorMustNotExceedTheDrivers:
-    """The NVIDIA channel was accepted on interpreter tags alone, so a CUDA 12 driver selected the
-    +cu134 wheel: the install finished and torch could not initialise CUDA. A CUDA 13 runtime does
-    not run on a CUDA 12 driver on Windows."""
+    """A CUDA 13 runtime does not run on a CUDA 12 driver on Windows."""
 
     @staticmethod
     def _native(driver, wheel = "2.14.0+cu134"):
@@ -4366,10 +4065,6 @@ class TestTheWheelsCudaMajorMustNotExceedTheDrivers:
 
 
 class TestAStagingFailureAfterTheVenvIsAStop:
-    """Once the native ARM64 venv exists, clearing the flag and continuing sent the torch step to
-    the driver-derived index, which has no win_arm64 wheel: a guaranteed failure three steps later
-    with nothing to say why. Now it stops here and says what to do."""
-
     def test_the_block_exits_with_the_reason(self):
         start = INSTALL_SRC.index(
             "        if (-not $script:WoaNativeCudaTorch) {\n"
@@ -4392,7 +4087,7 @@ CUTOFF_RESTORE = (
 
 
 class TestTheExactCudaPinIgnoresAnUploadCutoff:
-    """UV_EXCLUDE_NEWER would reject the exact CUDA pin, since the probed index page carries no dates."""
+    """UV_EXCLUDE_NEWER would reject the exact CUDA pin: the probed index page has no dates."""
 
     @pytest.mark.parametrize(
         "src, marker",
@@ -4414,7 +4109,6 @@ class TestTheExactCudaPinIgnoresAnUploadCutoff:
 
     @requires_pwsh
     def test_the_swap_executed(self):
-        """The two loops, lifted out and run: the variable is gone inside and back after."""
         script = _script(
             SUBSTEP_NOOP,
             "$script:WoaNativeCudaTorch = $true; $VenvPlatform = 'win-arm64';"
@@ -4430,9 +4124,6 @@ class TestTheExactCudaPinIgnoresAnUploadCutoff:
 
 
 class TestARebasedFileReferenceIsAUri:
-    """`pkg @ file:../wheels/p.whl` was rebased to `file:` plus a raw path, and under a spaced
-    profile that URL ended at the space and every later uv resolution failed."""
-
     @requires_pwsh
     @pytest.mark.parametrize("src", ["INSTALL", "SETUP"])
     def test_a_space_in_the_base_survives(self, tmp_path, src):
@@ -4468,8 +4159,6 @@ class TestARebasedFileReferenceIsAUri:
     def test_a_marker_is_kept_aside_while_the_path_is_rebased(
         self, tmp_path, src, line, marker, why
     ):
-        """The marker was captured with the target and handed to GetFullPath and System.Uri, so it
-        was either encoded into the URL or made the fallback rebase against the wrong base."""
         base = tmp_path / "woa"
         base.mkdir(parents = True)
         text = INSTALL_SRC if src == "INSTALL" else SETUP_SRC
@@ -4480,7 +4169,7 @@ class TestARebasedFileReferenceIsAUri:
         )
         got = _ps_last(script)[1:-1]
         leaf = "p.whl" if marker else "p.whl;python_version"
-        # pathlib percent-encodes the ";" that System.Uri keeps in the path (a sub-delim).
+        # pathlib percent-encodes the ";" that System.Uri keeps in the path.
         uri = (tmp_path / "wheels" / leaf).resolve().as_uri().replace("%3B", ";")
         assert got == "pkg @ " + uri + marker, why
 
@@ -4496,9 +4185,6 @@ class TestARebasedFileReferenceIsAUri:
 
 
 class TestTheMergedOverrideFileDoesNotOutliveTheRun:
-    """It copies caller lines, which can carry credentials, into $StudioHome\\woa. It is now
-    removed when the run ends, on failure too, and any stale copy before the next is written."""
-
     def test_the_lifecycle_is_wired(self):
         assert "function Remove-WoaMergedOverrides" in SETUP_SRC
         restore = _function_source(SETUP_SRC, "Restore-WoaResolverEnvironment")
@@ -4527,9 +4213,7 @@ class TestTheMergedOverrideFileDoesNotOutliveTheRun:
 
     @requires_pwsh
     def test_a_failure_exit_still_reports_and_removes(self, tmp_path):
-        """Exit-SetupFailure itself, not a stub: the cleanup call sits after the param block (a
-        statement before it turns `param` into a command and the function into a crash), so the
-        desktop app still gets its [TAURI:ERROR] line and the file is gone."""
+        """The real Exit-SetupFailure: a cleanup statement before its param block would crash it."""
         merged = tmp_path / "overrides.merged.txt"
         merged.write_text("secret @ https://user:token@x.test/w.whl\n", encoding = "utf-8")
         done = _ps(
@@ -4548,8 +4232,6 @@ class TestTheMergedOverrideFileDoesNotOutliveTheRun:
 
 
 class TestNativeNeedsAPairedTorchvision:
-    """Native mode needs a paired torchvision: an index whose torch has none is skipped for the next."""
-
     GA = NV_GA
     NIGHTLY = NV_NIGHTLY
 
@@ -4590,8 +4272,6 @@ class TestNativeNeedsAPairedTorchvision:
 
     @requires_pwsh
     def test_the_first_paired_index_wins(self):
-        """Order is the maintenance story: the official index retires the NVIDIA one by
-        existing."""
         out = self._native(
             {self.GA: "2.14.0+cu134", self.NIGHTLY: "2.15.0.dev20260905+cu134"},
             {self.GA: "0.29.0+cu134", self.NIGHTLY: "0.30.0.dev20260905+cu134"},
@@ -4624,7 +4304,6 @@ class TestNativeNeedsAPairedTorchvision:
         assert "no index pairs a torchvision" in out["MSG"] and "x64 stack" in out["MSG"]
 
     def test_the_vision_pin_is_the_gates_answer(self):
-        """One probe, not two: the pin the trio installs is the version the gate accepted."""
         fn = _function_source(INSTALL_SRC, "Initialize-WoaNativeCudaTorch")
         assert fn.count('-Project "torchvision"') == 1
         assert "$script:WoaVisionWheelVersion = $_woaVisionVersion" in fn
@@ -4632,13 +4311,8 @@ class TestNativeNeedsAPairedTorchvision:
 
 
 class TestAnUpdateKeepsTheInstalledPairWhenTheIndexLags:
-    """setup.ps1's fresh-shell probe pinned the index's newest torch and left torchvision at its
-    floor when no build paired with it. The venv already exists there, so the installed pair is
-    kept instead; with nothing installed to keep, the floor stays and the log says why."""
-
     @staticmethod
     def _block():
-        # Anchored on the code that follows rather than on its comment.
         return slice_between(
             SETUP_SRC,
             '$WinArm64TorchSpec = "torch>=2.4"',
@@ -4647,7 +4321,7 @@ class TestAnUpdateKeepsTheInstalledPairWhenTheIndexLags:
 
     @staticmethod
     def _venv_with(tmp_path, installed):
-        """Real venv: a fake Scripts/python.exe does not execute on Windows, so the probe found nothing."""
+        """A real venv is needed: a fake Scripts/python.exe does not execute on Windows."""
         venv = tmp_path / "venv"
         subprocess.run(
             [sys.executable, "-m", "venv", "--without-pip", str(venv)],
@@ -4713,10 +4387,6 @@ class TestAnUpdateKeepsTheInstalledPairWhenTheIndexLags:
 
 
 class TestASuppliedWheelUnderAnotherNameIsReadFromItsArchive:
-    """UNSLOTH_PYARROW_WHEEL saved as .bin or with no extension was rejected by the probe on its
-    file name, although staging reads the wheel name from the archive and accepts that shape. The
-    probe now reconstructs the name the same way before the project and tag checks."""
-
     @staticmethod
     def _archive(path, dist_info, tag):
         import zipfile
@@ -4775,8 +4445,6 @@ class TestASuppliedWheelUnderAnotherNameIsReadFromItsArchive:
 
 
 class TestTheResolverVariablesDoNotOutliveTheInstaller:
-    """Restore UV_OVERRIDE, UV_FIND_LINKS and PIP_FIND_LINKS after install, or they leak into the shell."""
-
     def test_the_snapshot_precedes_the_first_assignment(self):
         snap = INSTALL_SRC.index("$script:WoaResolverEnvSaved = @{")
         first = INSTALL_SRC.index('$env:UV_OVERRIDE = ($_woaOverrideValue -join " ")')
@@ -4795,7 +4463,6 @@ class TestTheResolverVariablesDoNotOutliveTheInstaller:
 
     @staticmethod
     def _restore_block():
-        # Anchored on the code either side rather than on the comments that head them.
         return slice_between(
             INSTALL_SRC,
             "    if ($script:WoaResolverEnvSaved) {",
@@ -4830,8 +4497,6 @@ class TestTheResolverVariablesDoNotOutliveTheInstaller:
 
 
 class TestTheDependencyIndexFollowsTheResolverPolicy:
-    """The trio's dependency index follows the caller's resolver policy, not a hard-coded public PyPI."""
-
     @classmethod
     def _args(
         cls,
@@ -5043,10 +4708,6 @@ class TestTheDependencyIndexFollowsTheResolverPolicy:
 
 
 class TestTheArmJobRunsForEveryRequirementsInput:
-    """The path filter named constraints.txt alone, although the selected tests read pyproject.toml
-    and the other files under studio/backend/requirements/. A change to one of those skipped the
-    workflow, so a marker or pin regression merged without the ARM checks."""
-
     def test_both_filters_name_the_requirements_tree_and_pyproject(self):
         text = WORKFLOW.read_text(encoding = "utf-8")
         head = text[: text.index("workflow_dispatch:")]
@@ -5058,10 +4719,6 @@ class TestTheArmJobRunsForEveryRequirementsInput:
 
 
 class TestATerminatingErrorStillRemovesTheMergedOverrides:
-    """Exit-SetupFailure and the last statement of the script both remove the merged file, but a
-    throw after the restore (the unsupported-Vulkan one, for instance) reaches neither. A trap at
-    script scope removes it and rethrows."""
-
     def test_the_trap_precedes_the_restore(self):
         trap = SETUP_SRC.index("trap { Remove-WoaMergedOverrides; break }")
         assert trap < SETUP_SRC.index("\nRestore-WoaResolverEnvironment\n")
@@ -5088,10 +4745,6 @@ class TestATerminatingErrorStillRemovesTheMergedOverrides:
 
 
 class TestAnUnwritableWheelDirectoryIsAStop:
-    """The catch stood native mode down after the ARM64 venv existed, and the torch step then went
-    to the driver-derived index, which has no win_arm64 wheel. It stops with the reason now, as the
-    pyarrow staging failure does."""
-
     @staticmethod
     def _block():
         return slice_between(
@@ -5139,7 +4792,6 @@ class TestANoIndexNativeTrioStillSeesItsSources:
 
     @staticmethod
     def _extra_args(tmp_path, env):
-        # Anchored on the code either side rather than on the comments that head them.
         block = slice_between(
             INSTALL_SRC,
             "                $_woaDependencyIndexArgs = @(Get-WoaDependencyIndexArgs)",
@@ -5216,10 +4868,6 @@ class TestANoIndexNativeTrioStillSeesItsSources:
 
 
 class TestANoIndexNativeTrioStillSeesItsSourcesInSetup:
-    """setup.ps1's trio step had the same gap as install.ps1's: Fast-Install clears UV_FIND_LINKS
-    and PIP_FIND_LINKS whenever --index-url is given and leaves UV_NO_INDEX alone, so under
-    --no-index the update saw neither the wheelhouse nor the CUDA index."""
-
     @staticmethod
     def _index_args(tmp_path, env):
         (tmp_path / "woa" / "wheels").mkdir(parents = True)
@@ -5322,10 +4970,6 @@ class TestANoIndexNativeTrioStillSeesItsSourcesInSetup:
 
 
 class TestProbeWarningsDoNotPrintIndexCredentials:
-    """Two warnings printed the candidate index URL as configured. An authenticated mirror that
-    lags on torchvision, or whose torch outruns the driver, put its token in the installer output
-    and the Tauri log."""
-
     URL = "https://user:s3cret@mirror.test/simple?token=abc"
 
     def _native(self, driver, vision):
@@ -5362,10 +5006,6 @@ class TestProbeWarningsDoNotPrintIndexCredentials:
 
 
 class TestTheNoAudioDecisionFollowsTheProbe:
-    """On a fresh-shell update there is no handoff, so $WinArm64NoAudio was fixed to true even when
-    the effective index pairs a torchaudio with the torch it selects: the trio was installed
-    without it and an older audio build removed."""
-
     def test_the_probe_revises_the_decision(self):
         start = SETUP_SRC.index("$_woaAudioV = Get-WoaCudaWheelVersionParity")
         block = SETUP_SRC[start : start + 1400]
@@ -5407,10 +5047,6 @@ class TestTheNoAudioDecisionFollowsTheProbe:
 
 
 class TestARetainedTorchaudioMustPairWithTheNewTorch:
-    """The retention check compared major.minor only, while selection requires the dev stamp and
-    CUDA tag to match too: a nightly torchaudio one stamp behind the replaced torch was kept,
-    linked against a libtorch that is gone."""
-
     @requires_pwsh
     @pytest.mark.parametrize(
         "torch, audio, kept",
@@ -5434,9 +5070,6 @@ class TestARetainedTorchaudioMustPairWithTheNewTorch:
 
 
 class TestTheArmJobFailsWhenARequiredTestSkips:
-    """-rs only reports skipped cases, so a guard that stopped a test running on the very row it
-    exists for still reported green."""
-
     def test_the_summary_line_is_read_back(self):
         text = WORKFLOW.read_text(encoding = "utf-8")
         start = text.index("- name: WoA installer and wheelhouse tests")
@@ -5448,8 +5081,6 @@ class TestTheArmJobFailsWhenARequiredTestSkips:
 
 
 class TestBothNvidiaSmiProbesSearchTheSameLocations:
-    """Both nvidia-smi probes must search the same locations, or the CUDA-major guard silently skips."""
-
     LOCATIONS = (
         r"$env:SystemRoot\System32\nvidia-smi.exe",
         r"$env:ProgramFiles\NVIDIA Corporation\NVSMI\nvidia-smi.exe",
@@ -5458,11 +5089,10 @@ class TestBothNvidiaSmiProbesSearchTheSameLocations:
     def test_the_shared_helper_lists_every_supported_location(self):
         body = _function_source(INSTALL_SRC, "Get-WoaNvidiaSmiPath")
         assert "Get-Command nvidia-smi" in body
-        # Both probes share Get-NvidiaSmiCandidatePaths with setup.ps1, so they cannot drift.
         assert "Get-NvidiaSmiCandidatePaths" in body, "the WoA probe no longer uses the shared list"
         candidates = _function_source(INSTALL_SRC, "Get-NvidiaSmiCandidatePaths")
         assert '"nvidia-smi.exe"' in candidates
-        # Paths are built with Join-Path, so check the parts; behaviour is in test_nvidia_smi_discovery.ps1.
+        # Paths are built with Join-Path, so check the parts.
         for location in self.LOCATIONS:
             directory, _, leaf = location.rpartition("\\")
             assert leaf == "nvidia-smi.exe", location
@@ -5478,20 +5108,19 @@ class TestBothNvidiaSmiProbesSearchTheSameLocations:
             assert location not in body, f"{name} still hardcodes {location}"
 
     def test_the_helper_is_defined_before_both_callers(self):
-        # PowerShell does not hoist, so definition order is load-bearing here.
+        # PowerShell does not hoist, so definition order matters.
         helper = INSTALL_SRC.index("function Get-WoaNvidiaSmiPath")
         for name in ("Test-WoaNvidiaPresent", "Get-WoaDriverCudaVersion"):
             assert helper < INSTALL_SRC.index(f"function {name}"), name
 
     def test_every_composed_script_injects_the_helper_its_bodies_call(self):
-        """Each helper a pasted body calls must be injected too, or pwsh fails silently to null."""
+        """Each helper a pasted body calls must be injected too, or pwsh silently yields null."""
         callers = [
             name
             for name in ("Test-WoaNvidiaPresent", "Get-WoaDriverCudaVersion")
             if "Get-WoaNvidiaSmiPath" in _function_source(INSTALL_SRC, name)
         ]
         assert callers, "neither probe routes through the shared lookup any more"
-        # Follow the call chain: a missing nested helper fails silently.
         needed = ["Get-WoaNvidiaSmiPath"]
         for helper in needed:
             for callee in ("Get-NvidiaSmiCandidatePaths",):
@@ -5509,17 +5138,12 @@ class TestBothNvidiaSmiProbesSearchTheSameLocations:
                     )
 
     def test_the_guard_this_protects_is_still_there(self):
-        # If the CUDA-major check ever goes away, this whole class is pointless; say so loudly.
         body = _function_source(INSTALL_SRC, "Initialize-WoaNativeCudaTorch")
         assert "$_woaDriver = Get-WoaDriverCudaVersion" in body
         assert "if ($_woaDriver -and $_woaTorchVersion -match '\\+cu(\\d+)')" in body
 
 
 class TestAnExplicitBlockIndexIsNotAGeneralExtra:
-    """The block form `[[index]]` read url and default only, so `explicit = true` was flushed as a
-    general extra and Get-WoaDependencyIndexArgs handed the trio resolve an --extra-index-url
-    the user had restricted to explicitly pinned packages. Both readers, both scripts."""
-
     A = "https://a.corp.test/simple"
     B = "https://b.corp.test/simple"
 
@@ -5584,8 +5208,6 @@ class TestAnExplicitBlockIndexIsNotAGeneralExtra:
 
 
 class TestTheInlineIndexSpellingIsRead:
-    """Inline index = [{ url = ... }] is valid uv config; refusing it made public PyPI stand in for it."""
-
     @staticmethod
     def _funcs(src):
         return functions(
@@ -5640,12 +5262,12 @@ class TestTheInlineIndexSpellingIsRead:
         [
             # Must stay Unreadable; explicit AND default also removes PyPI as default (not modelled).
             '[{ url = "https://a/simple", explicit = true, default = true }]',
-            '[{ url = "https://a/simple", explicit = "yes" }]',  # not a bool
+            '[{ url = "https://a/simple", explicit = "yes" }]',
             "[{ default = true }]",
-            '[{ url = "https://a/simple", default = "yes" }]',  # not a bool
-            '[{ url = { host = "a" } }]',  # nested table
-            '[{ url = "https://a/simple" }, "https://b"]',  # a bare entry beside a table
-            '[{ url = "https://a/simple" }',  # unbalanced / continues next line
+            '[{ url = "https://a/simple", default = "yes" }]',
+            '[{ url = { host = "a" } }]',
+            '[{ url = "https://a/simple" }, "https://b"]',
+            '[{ url = "https://a/simple" }',
         ],
     )
     @pytest.mark.parametrize("src", [INSTALL_SRC, SETUP_SRC], ids = ["install.ps1", "setup.ps1"])
@@ -5661,8 +5283,6 @@ class TestTheInlineIndexSpellingIsRead:
         assert _ps_last(script) == "NULL"
 
     def test_the_parser_no_longer_refuses_the_key_outright(self):
-        """No pwsh needed, so this runs everywhere. `return $null` on sight of the key was the
-        defect; it must now go through the array reader, which still answers $null on doubt."""
         for src, label in ((INSTALL_SRC, "install.ps1"), (SETUP_SRC, "setup.ps1")):
             body = _function_source(src, "Read-WoaUvTomlIndexKeys")
             assert "if ($key -eq 'index') { return $null }" not in body, label
@@ -5670,19 +5290,14 @@ class TestTheInlineIndexSpellingIsRead:
             assert "if ($null -eq $inline) { return $null }" in body, label
 
     def test_an_unreadable_policy_never_substitutes_public_pypi(self):
-        """The consumer half. Get-WoaDependencyIndexArgs read NoIndex, DefaultIndex and
-        ExtraIndexes but not Unreadable, so it fell through to the public PyPI default and
-        silently overrode the mirror the file configured."""
         for src, label in ((INSTALL_SRC, "install.ps1"), (SETUP_SRC, "setup.ps1")):
             body = _function_source(src, "Get-WoaDependencyIndexArgs")
             assert "if ($cfg.Unreadable -and -not $default) { return @() }" in body, label
-            # Ordering is the whole point: the guard must precede the PyPI fallback.
+            # The guard must precede the PyPI fallback.
             assert body.index("$cfg.Unreadable") < body.index(f'"{PYPI}"'), label
 
     def test_the_site_that_cannot_read_config_stops_instead_of_guessing(self):
-        """setup.ps1's trio runs under Fast-Install with --index-url, which sets UV_NO_CONFIG and
-        scrubs UV_*, so uv cannot read the file itself and an empty answer would leave the trio
-        index as the only source. install.ps1 calls uv directly and can take the empty answer."""
+        """Fast-Install sets UV_NO_CONFIG, so setup.ps1 must stop when it cannot read the index policy."""
         block = SETUP_SRC[SETUP_SRC.index("$WinArm64IndexArgs = if ($WinArm64Venv) {") :]
         block = block[: block.index("\n} else {")]
         assert "Test-WoaUvIndexPolicyUnreadable" in block
@@ -5697,9 +5312,6 @@ class TestTheInlineIndexSpellingIsRead:
 
 
 class TestThePyPIProvidedHandoverIsExported:
-    """What install.ps1 learned about PyPI serving a wheelhouse wheel reaches
-    install_python_stack.py only through UNSLOTH_WOA_PYPI_PROVIDED."""
-
     @requires_pwsh
     @pytest.mark.parametrize(
         "table, expected, why",
@@ -5728,11 +5340,6 @@ class TestThePyPIProvidedHandoverIsExported:
 
 
 class TestFoldedCallerOverridesDoNotOutliveTheRun:
-    """A caller file that clashes with one of ours is folded line by line, and those lines were
-    written into woa\\overrides.txt: the file setup.ps1 restores on every fresh-shell update. A
-    credentialed direct URL or a private index policy the caller set once was then on disk for
-    good and applied to every later update. They go to a per-run file instead."""
-
     @staticmethod
     def _block() -> str:
         start = INSTALL_SRC.index("        $_woaOwnNames = @{}")
@@ -5786,9 +5393,8 @@ class TestFoldedCallerOverridesDoNotOutliveTheRun:
         assert recorded == ""
 
     def test_the_exit_path_removes_it(self):
-        """Beside the torch overrides file, which is deleted on exit for the same reason."""
         tail = INSTALL_SRC[INSTALL_SRC.index("try {\n    Install-UnslothStudio @args") :]
-        # Guarded helper: Remove-Item's -ErrorAction misses the provider's terminating error (#11290).
+        # Remove-Item's -ErrorAction misses the provider's terminating error (#11290).
         assert "Remove-UnslothTempFileQuietly -Path $script:WoaSessionOverrides" in tail
         assert "Remove-UnslothTempFileQuietly -Path $script:TorchOverridesFile" in tail
         head = INSTALL_SRC[: INSTALL_SRC.index("try {\n    Install-UnslothStudio @args")]
@@ -5806,11 +5412,7 @@ class TestFoldedCallerOverridesDoNotOutliveTheRun:
 
 
 class TestAnInlineCommentSurvivesTheRebase:
-    """`-c constraints.txt # shared pins` is a valid line: pip and uv treat whitespace then "#"
-    as a comment. The rebase read the comment as part of the path and quoted a file that does
-    not exist, so a folded caller override failed the very resolve it was kept for."""
-
-    # GetFullPath and os.path.abspath apply the same rule on every host (drive-rooted on Windows).
+    # GetFullPath and os.path.abspath agree on every host (drive-rooted on Windows).
     BASE = "/opt/corp/ov"
 
     @classmethod
@@ -5860,9 +5462,6 @@ class TestAnInlineCommentSurvivesTheRebase:
 
 
 class TestTheProbeCanLookBelowAVersion:
-    """-Below is what the backtrack walks on: the newest version ranked strictly under the one
-    given, by the same numeric-then-prerelease order the probe already uses."""
-
     VERSIONS = [
         "2.15.0rc1%2Bcu134",
         "2.15.0.dev20260910%2Bcu134",
@@ -5911,17 +5510,13 @@ class TestTheProbeCanLookBelowAVersion:
 
 
 class TestAnUnpairedNewestTorchBacktracks:
-    """A nightly torchvision lags its torch by a day or two, and a partial mirror can lag longer.
-    The newest torch alone decided the index, so a lag with an older complete pair still on the
-    same index sent the install to the x64 stack, where Triton's x64 ptxas cannot serve SM121."""
-
     NEWEST = "2.15.0.dev20260910+cu134"
     OLDER = "2.15.0.dev20260909+cu134"
     OLDER_VISION = "0.30.0.dev20260909+cu134"
 
     @staticmethod
     def _native(torch_versions, paired_vision):
-        """`torch_versions` newest first; `paired_vision` maps a torch to its torchvision."""
+        """torch_versions is ordered newest first."""
         torch_list = ", ".join("'%s'" % v for v in torch_versions)
         vision = "; ".join("'%s' = '%s'" % (k, v) for k, v in paired_vision.items())
         script = native_probe_script(
@@ -5970,8 +5565,6 @@ class TestAnUnpairedNewestTorchBacktracks:
 
     @requires_pwsh
     def test_the_walk_is_bounded(self):
-        """Each step re-reads the index; a mirror missing torchvision for weeks is not searched
-        to its floor."""
         versions = ["2.15.0.dev202609%02d+cu134" % d for d in range(30, 22, -1)]
         out = self._native(versions, {versions[-1]: "0.30.0.dev20260923+cu134"})
         assert out["NATIVE"] == "False", out["MSG"]
@@ -5979,10 +5572,6 @@ class TestAnUnpairedNewestTorchBacktracks:
 
 
 class TestTheRepairBacktracksTheSameWay(TestAnUpdateKeepsTheInstalledPairWhenTheIndexLags):
-    """setup.ps1's repair kept the installed pair when the newest torch was unpaired, and left
-    torchvision at its floor with nothing installed. The newest complete pair on the index
-    comes first, as in install.ps1."""
-
     def _run_with_older(self, tmp_path, installed, older_paired):
         venv = self._venv_with(tmp_path, installed)
         vision = "'0.30.0.dev20260904+cu134'" if older_paired else "''"

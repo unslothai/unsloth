@@ -21,27 +21,42 @@ export function listStoredChatMessages(threadId: string): Promise<unknown[]> {
 
 let batchRequests: { threadIds: string[]; options?: unknown }[] = [];
 
-export function batchListChatMessages(
+type SearchBatch = {
+  messages: Map<string, unknown[]>;
+  revisions: Map<string, string>;
+};
+type SearchBatchReader = (
   threadIds: string[],
-  options?: unknown,
-): Promise<Map<string, unknown[]>> {
-  batchRequests.push({ threadIds, options });
+  known: ReadonlyMap<string, string>,
+) => SearchBatch;
+let readSearchBatch: SearchBatchReader | undefined;
+
+// Without a readSearchBatch this is a server that sends no revisions.
+export function batchListChatSearchMessages(
+  threadIds: string[],
+  known: ReadonlyMap<string, string>,
+): Promise<SearchBatch> {
+  batchRequests.push({ threadIds, options: { view: "search" } });
   if (batchFails || threadIds.some((id) => batchFailures.has(id))) {
     return Promise.reject(new Error("batch read failed"));
   }
-  return Promise.resolve(
-    new Map(threadIds.map((id) => [id, messagesByThread.get(id) ?? []])),
-  );
+  if (readSearchBatch) return Promise.resolve(readSearchBatch(threadIds, known));
+  return Promise.resolve({
+    messages: new Map(
+      threadIds.map((id) => [id, messagesByThread.get(id) ?? []]),
+    ),
+    revisions: new Map(),
+  });
 }
 
 export function configureChatSearchHistoryStub(options: {
   threads?: unknown[];
   messagesByThread?: Map<string, unknown[]>;
   batchFails?: boolean;
-  // A batch holding any of these threads fails.
   batchFailures?: Set<string>;
   messageReadsFail?: boolean;
   messageReadFailures?: Set<string>;
+  readSearchBatch?: SearchBatchReader;
 }): void {
   batchRequests = [];
   threads = options.threads ?? [];
@@ -50,6 +65,7 @@ export function configureChatSearchHistoryStub(options: {
   batchFailures = options.batchFailures ?? new Set();
   messageReadsFail = options.messageReadsFail ?? false;
   messageReadFailures = options.messageReadFailures ?? new Set();
+  readSearchBatch = options.readSearchBatch;
 }
 
 export function chatSearchBatchRequests(): {
@@ -60,5 +76,5 @@ export function chatSearchBatchRequests(): {
 }
 
 export const CHAT_HISTORY_UPDATED_EVENT = "unsloth-chat-history-updated";
-// Must match the real chat-api constant: the cross-tab listener keys off it.
+// Must match the real chat-api constant.
 export const CHAT_HISTORY_REVISION_KEY = "unsloth_chat_history_revision";

@@ -11,7 +11,7 @@ from unsloth.models import gguf_packed as gp
 
 
 class _Decoded(torch.Tensor):
-    # Stands in for a weight decoded on the GPU: logs when it is copied to the host.
+    # Stands in for a GPU-decoded weight and logs its host copy.
     log = None
 
     @classmethod
@@ -56,7 +56,7 @@ def test_full_shard_is_written_before_the_next_weight_reaches_the_host(monkeypat
     monkeypatch.setattr(safetensors.torch, "save_file", save_file)
     model = torch.nn.Module()
     model.config = transformers.PretrainedConfig()
-    # 512 bytes per weight, room for two per shard.
+    # 512 bytes per weight, two per shard.
     gp.write_gguf_dense_base(model, tmp_path, dtype = torch.bfloat16, max_shard_bytes = 1024)
     assert log == [
         ("host", "w0"),

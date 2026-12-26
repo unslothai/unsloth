@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Automatic on two cards of one model whose one-card plan streams the denoiser in groups: a layer split that puts
-nearly every block on one card adds a hop without capacity or speed when the stream hides behind compute. Measured
-case, Kaggle 2x T4: Qwen-Image-2.1-Turbo int8 split 2 blocks (418 MiB) on cuda:0 and 30 (6270 MiB) on cuda:1 and ran
-3-8% slower than one card streaming. Balanced splits, exposed streams and mixed pairs keep the split."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -17,7 +12,6 @@ from core.inference import diffusion_layer_split_plan as lsp
 from core.inference import diffusion_memory as dm
 from core.inference import diffusion_multigpu as mg
 
-# Loaded sizes from the 2x T4 server log: int8 denoiser, int8 Qwen3-VL encoder.
 QWEN_TURBO_INT8 = {
     "transformer": (6976, "dit"),
     "text_encoder": (8960, "text_encoder"),
@@ -25,7 +19,7 @@ QWEN_TURBO_INT8 = {
 }
 T4_ENCODERS_LIMIT = 14930 - 1200
 T4_RESIDENT_LIMIT = 10900
-# T4: pinned H2D ~11.5 GiB/s (PCIe 3 x16), fp16 GEMM ~25 TFLOPS; ~7e9 logical weights (0.59 s against 2.29 s).
+# T4: pinned H2D GiB/s (PCIe 3 x16), fp16 GEMM TFLOPS, ~7e9 logical weights.
 T4_H2D_GIB_S = 11.5
 T4_TFLOPS = 25.0
 QWEN_PARAMS = 7.0e9
@@ -137,12 +131,10 @@ def test_lopsided_split_with_a_hidden_stream_keeps_one_card(monkeypatch):
     reasons = {c.kind: c.reason for c in decision.rejected}
     assert "94% of its blocks on cuda:1" in reasons["layer_split"]
     assert "hidden behind compute" in reasons["layer_split"]
-    # the idle second card still keeps the encoder resident instead of streaming it per prompt
     assert refined.parked_ordinal == 1 and refined.parked_components == ("text_encoder",)
 
 
 def test_balanced_split_is_kept(monkeypatch):
-    # FLUX.2-klein-9B / Z-Image on 2x T4 split close to evenly and ran faster split
     _planner(monkeypatch, _split(3300, 3388, 16, 16))
     pipe, refined = _refine()
     assert refined.layer_split is not None
@@ -150,7 +142,7 @@ def test_balanced_split_is_kept(monkeypatch):
 
 
 def test_exposed_stream_keeps_the_split(monkeypatch):
-    # a slow host link (x4 riser, PCIe 2): the one-card plan waits on the stream, the split keeps the blocks resident
+    # A slow host link leaves the stream exposed.
     monkeypatch.setattr(dm, "_offload_cost_measurements", lambda: (1.0, 30.0))
     _planner(monkeypatch, _split(418, 6270))
     pipe, refined = _refine()
@@ -159,7 +151,7 @@ def test_exposed_stream_keeps_the_split(monkeypatch):
 
 
 def test_mixed_pair_keeps_the_split(monkeypatch):
-    # the busy card may be the faster one: unpriced, so main's split stays
+    # The busy card may be the faster one, so a mixed pair is unpriced.
     _names(monkeypatch, {0: "NVIDIA GeForce RTX 3060", 1: "NVIDIA GeForce RTX 4090"})
     _planner(monkeypatch, _split(418, 6270))
     _pipe, refined = _refine()
@@ -187,7 +179,7 @@ def test_cards_picked_by_hand_keep_the_split(monkeypatch):
 
 
 def test_a_stream_near_the_compute_ceiling_keeps_the_split(monkeypatch):
-    # 0.6 s against 0.8 s: hidden on paper, but past the 0.7 margin, so main's split stays
+    # 0.6 s against 0.8 s is hidden on paper but past the 0.7 margin.
     monkeypatch.setattr(mg, "_gemm_tflops", lambda o, dtype: T4_TFLOPS * 2.29 / 0.8)
     _planner(monkeypatch, _split(418, 6270))
     _pipe, refined = _refine()
@@ -207,12 +199,11 @@ def test_every_block_on_the_secondary_counts_as_lopsided(monkeypatch):
 @pytest.mark.parametrize(
     "label,dit_mib,params,h2d,tflops",
     [
-        # T4 FLUX.1-dev / FLUX.2-klein-9B fp16 partly streamed: the stream prices at 0.86-0.89 of compute (tight)
+        # The stream prices at 0.86-0.89 of compute: tight.
         ("t4_flux1_tight", 23800 - 5800, 12.0e9, 11.5, 55.0),
         ("t4_klein9b_tight", 18200 - 4200, 9.0e9, 11.5, 55.0),
-        # T4 Z-Image fp32 priced at fp16: the stream is exposed
+        # Z-Image fp32 priced at fp16: the stream is exposed.
         ("t4_zimage_exposed", 23000, 6.0e9, 11.5, 55.0),
-        # RTX 4090 pair, Qwen-Image-2.1 int8 over PCIe 4: compute is fast, the stream is exposed
         ("rtx4090_q21_int8_exposed", 7448, 7.1e9, 24.0, 280.0),
     ],
 )

@@ -91,7 +91,7 @@ test("editing a connection refreshes the catalog with the saved base URL, not th
   assert.ok(saveAt > 0 && refreshed, "the edit save path no longer refreshes the catalog");
   const literalAt = save.indexOf(`const ${refreshed}: ExternalProviderConfig = {`);
   assert.ok(literalAt > 0, `${refreshed} is not the edited connection`);
-  assert.match(save.slice(literalAt, save.indexOf("\n      };", literalAt)), /baseUrl: updated\.base_url/);
+  assert.match(save.slice(literalAt, save.indexOf("\n      };", literalAt)), /\.\.\.savedConnectionFields\(updated\),/);
 
   const { refreshProviderModelCatalogs } = await vite.ssrLoadModule(
     "/src/features/chat/sync-external-providers.ts",
@@ -414,5 +414,38 @@ test("llama.cpp connections sharing a gateway and model keep separate effort lev
     for (const connection of [first, second]) {
       catalog.clearProviderModelCatalog(catalog.providerLiveCatalogKey("llama_cpp", connection));
     }
+  }
+});
+
+test("a slow vLLM or remote Unsloth holds one request, whoever asks", async () => {
+  const { refreshServedModelCatalog } = await vite.ssrLoadModule("/src/features/chat/served-model-catalog.ts");
+  const catalog = await vite.ssrLoadModule("/src/features/chat/model-catalog.ts");
+  const realFetch = globalThis.fetch;
+  let asked = 0;
+  let answer = () => {};
+  const answered = new Promise<void>((resolve) => (answer = resolve));
+  globalThis.fetch = (async () => {
+    asked += 1;
+    await answered;
+    return Response.json([{ id: "m", reasoning: { preserve_thinking_default: true } }]);
+  }) as typeof fetch;
+  try {
+    for (const providerType of ["vllm", "unsloth_studio"]) {
+      asked = 0;
+      const connection = { id: providerType, providerType, baseUrl: "http://127.0.0.1:8000/v1", updatedAt: 1 };
+      const asks = [
+        refreshServedModelCatalog(connection, () => false),
+        refreshServedModelCatalog(connection),
+        refreshServedModelCatalog({ ...connection, updatedAt: 2 }),
+      ];
+      answer();
+      await Promise.all(asks);
+      assert.equal(asked, 2, "a saved edit asks for itself");
+      assert.equal(catalog.resolveModelCatalogEntry(providerType, "m", connection)?.preserveThinking, true);
+      await refreshServedModelCatalog(connection);
+      assert.equal(asked, 3);
+    }
+  } finally {
+    globalThis.fetch = realFetch;
   }
 });

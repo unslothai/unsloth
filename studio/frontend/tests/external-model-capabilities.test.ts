@@ -29,7 +29,6 @@ const state = () => useChatRuntimeStore.getState();
 /** Selects a connected model the way the picker does and returns what it applied. */
 function pick(providerType: string, modelId: string, keepsChoices = false) {
   const checkpoint = buildExternalModelId("conn", modelId);
-  const { reasoningEnabled } = state();
   state().setCheckpoint(checkpoint, null);
   const patch = externalModelCapabilities({
     checkpoint,
@@ -45,7 +44,6 @@ function pick(providerType: string, modelId: string, keepsChoices = false) {
     modelId,
     reasoning: getExternalReasoningCapabilities(providerType, modelId),
     keepsChoices,
-    reasoningEnabled,
   });
   useChatRuntimeStore.setState(patch);
   return { checkpoint, patch };
