@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Desktop display-branding contracts."""
-
 import importlib.util
 import json
 from pathlib import Path
@@ -30,7 +28,6 @@ def bmp_metadata(path: Path) -> tuple[int, int, int]:
 
 
 def tiff_first_image_size(path: Path) -> tuple[int, int]:
-    """Width and height of the first image in a TIFF, ignoring later hidpi pages."""
     data = path.read_bytes()
     assert data[:2] in (b"II", b"MM")
     order = "<" if data[:2] == b"II" else ">"
@@ -43,7 +40,7 @@ def tiff_first_image_size(path: Path) -> tuple[int, int]:
         entry = ifd_offset + 2 + index * 12
         tag, field_type = struct.unpack_from(order + "HH", data, entry)
         if tag in (256, 257):
-            # tag 256 is ImageWidth and 257 is ImageLength, either SHORT or LONG
+            # TIFF tags: 256 is ImageWidth, 257 is ImageLength.
             sizes[tag] = struct.unpack_from(
                 order + ("H" if field_type == 3 else "I"), data, entry + 8
             )[0]
@@ -68,9 +65,7 @@ def test_desktop_package_transitions_preserve_legacy_installs() -> None:
     deb = config["bundle"]["linux"]["deb"]
     for field in ("provides", "conflicts", "replaces"):
         assert deb[field] == ["unsloth-studio-desktop"]
-    # Recommends, not Depends: Ubuntu ships them in universe, so a Depends blocks install where that is off.
-    # WebKitGTK plays a generated mp4 through the system GStreamer: qtdemux is in plugins-good and the H.264 / AAC
-    # decoders (avdec_h264, avdec_aac) in libav. plugins-bad stays for what it already covered.
+    # Recommends, since Depends blocks Ubuntu installs where universe is off.
     assert sorted(deb["recommends"]) == [
         "gstreamer1.0-libav",
         "gstreamer1.0-plugins-bad",
@@ -138,7 +133,6 @@ def load_module(path: Path):
 
 
 def test_dmg_background_art_is_what_its_renderer_produces() -> None:
-    """The checked-in TIFF is generated, so it has to track its own script."""
     np = pytest.importorskip("numpy")
     ImageSequence = pytest.importorskip("PIL.ImageSequence")
     from PIL import Image
@@ -162,7 +156,7 @@ def test_dmg_background_art_is_what_its_renderer_produces() -> None:
 
 
 def test_dmg_icon_label_stays_legible_over_the_halo() -> None:
-    """Finder draws black "Unsloth" text here, so tinting it up is an accessibility change."""
+    """Finder draws black label text here, so tinting it up is an accessibility change."""
     np = pytest.importorskip("numpy")
     pytest.importorskip("PIL")
 
@@ -227,7 +221,7 @@ LOCALE_KEY = re.compile(r"^(\s*)([A-Za-z_][A-Za-z0-9_]*)\s*:")
 
 RUST_SOURCES = TAURI / "src"
 
-# Transcribed AMSI output, not copy: rewriting it would stop the fixture reproducing the error.
+# Transcribed AMSI output: rewriting it would stop the fixture reproducing the error.
 RUST_VERBATIM_LINES = frozenset(
     {
         '"+ # Unsloth Studio Installer for Windows PowerShell",',
@@ -236,7 +230,6 @@ RUST_VERBATIM_LINES = frozenset(
 
 
 def locale_entries(text: str) -> list[tuple[str, str]]:
-    """Values may wrap across lines, so an entry runs from its key to the next key or closing brace."""
     stack: list[tuple[int, str]] = []
     out: list[tuple[str, str]] = []
     path: str | None = None
@@ -265,7 +258,6 @@ def locale_entries(text: str) -> list[tuple[str, str]]:
 
 
 def rust_branding_offenders() -> list[str]:
-    """Exempts by line, not file, so one verbatim captured fixture does not exempt the whole file."""
     return [
         f"{path.relative_to(REPO)}:{number}"
         for path in sorted(RUST_SOURCES.rglob("*.rs"))
@@ -275,7 +267,6 @@ def rust_branding_offenders() -> list[str]:
 
 
 def test_desktop_surfaces_do_not_restore_studio_branding() -> None:
-    # The desktop app displays itself as "Unsloth", never "Unsloth Studio".
     display_sources = [
         TAURI / "Info.plist",
         TAURI / "capabilities/default.json",
@@ -309,7 +300,6 @@ def test_desktop_surfaces_do_not_restore_studio_branding() -> None:
 
 
 def test_the_branding_sweep_still_covers_the_crate() -> None:
-    """An empty sweep would report zero offenders and pass, so the crate tree must still be walked."""
     swept = sorted(RUST_SOURCES.rglob("*.rs"))
     assert RUST_SOURCES.is_dir(), f"the crate source root moved: {RUST_SOURCES}"
     assert len(swept) >= 25, f"the crate sweep collapsed to {len(swept)} files"
@@ -317,7 +307,6 @@ def test_the_branding_sweep_still_covers_the_crate() -> None:
     for name in ("native_file_dialogs.rs", "staged_update.rs", "process.rs", "main.rs"):
         assert any(path.name == name for path in swept), f"{name} left the sweep"
 
-    # An exemption for a line no longer in the tree must fail, so stale exemptions get removed.
     present = {
         line.strip()
         for path in swept
@@ -331,7 +320,6 @@ def test_the_branding_sweep_still_covers_the_crate() -> None:
         len(RUST_VERBATIM_LINES) < 5
     ), "the verbatim allowlist is for transcribed output, not copy"
 
-    # Every raw hit must be reported or exempt, so a filter cannot silently skip anything.
     raw = [
         line.strip()
         for path in swept
@@ -343,7 +331,6 @@ def test_the_branding_sweep_still_covers_the_crate() -> None:
 
 
 def test_the_branding_sweep_still_covers_the_frontend() -> None:
-    """An empty frontend sweep, or a key parser that reads nothing, would pass while checking nothing."""
     swept = [
         path
         for suffix in ("*.ts", "*.tsx")

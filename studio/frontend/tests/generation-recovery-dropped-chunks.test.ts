@@ -19,7 +19,7 @@ test("only a jump past the next event means chunks were dropped", () => {
   assert.equal(generationChunksWereDropped(41, 4007), true);
 });
 
-// Applying the final event first would mark the cut text the tab holds as the finished reply.
+// Applying the final event first would mark the tab's cut text as the finished reply.
 test("a tab recovering a reply takes the saved one after the chunks were dropped", () => {
   const provider = readText("../src/features/chat/runtime-provider.tsx");
   const check = provider.indexOf("generationChunksWereDropped(cursor, update.event.seq)");

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** What a settled status does to `loadedLlamaExtraArgs`: `{}` leaves it alone. */
 export function resolveLlamaExtraArgsSeed({
   incoming,
   isGguf,
@@ -19,6 +18,6 @@ export function resolveLlamaExtraArgsSeed({
   if (incoming !== undefined) {
     return isGguf ? { loadedLlamaExtraArgs: incoming ?? null } : {};
   }
-  // Omitted field: never carry the previous model's args to a new one.
+  // Don't carry args across models
   return hydratingExistingModel ? { loadedLlamaExtraArgs: null } : {};
 }

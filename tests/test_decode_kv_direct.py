@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native decode writes K / V projections straight into the step's KV-cache slot (K rotated there in place).
-Checked against the copy-based path it replaces."""
-
 import types
 
 import pytest
@@ -100,7 +97,6 @@ def test_kv_slot_holds_rotated_k_and_raw_v(dtype, bsz, ignore_out, monkeypatch):
         torch.testing.assert_close(
             past[0][:, :, -1], attn.paged_attention_K[seq_len], atol = 0, rtol = 0
         )
-        # Earlier slots are untouched by later steps.
         torch.testing.assert_close(
             attn.paged_attention_K[:cached].permute(1, 2, 0, 3), K1, atol = 0, rtol = 0
         )

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tensor parallel takes attention sinks (gpt-oss: one value per head) and refuses any other parameter an attention
-owns directly, in the capability registry and with tp_native's reason, before any weight is loaded. CPU only."""
-
 import importlib.metadata
 import types
 
@@ -31,7 +28,7 @@ def _meta(repo):
         model = AutoModelForCausalLM.from_config(AutoConfig.from_pretrained(repo))
     return model.requires_grad_(
         False
-    )  # a frozen base (LoRA), so the pp x mode rule does not answer first
+    )  # frozen base (LoRA), so the pp x mode rule does not answer first
 
 
 def _check(model, **sizes):

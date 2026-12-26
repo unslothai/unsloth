@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Chat tools for the loaded image/video model; registries read MEDIA_CHAT_TOOLS so they cannot
-drift; no heavy imports at load, status helpers import lazily."""
-
 from __future__ import annotations
 
 import asyncio
@@ -13,7 +10,7 @@ MEDIA_CHAT_TOOLS = frozenset({"generate_image", "generate_video"})
 
 _TOOL_TASKS = (("generate_image", "text-to-image"), ("generate_video", "text-to-video"))
 
-# The server's event loop; tools hand generation coroutines to it, never to their own loop.
+# Tools hand generation coroutines to the server's loop, never to their own.
 _server_loop: Optional[asyncio.AbstractEventLoop] = None
 
 
@@ -30,7 +27,6 @@ def server_loop() -> Optional[asyncio.AbstractEventLoop]:
 
 
 def media_chat_status(task: str) -> Optional[dict]:
-    """The resident image or video model's status, or None when there is none this account may use."""
     from hub.services.models import account_access
     from routes.inference import _resident_media_status
 
@@ -65,6 +61,6 @@ def offered_media_chat_tools(enabled_tools) -> list[dict]:
             if offers_txt2img(status):
                 tools.append(generate_image_schema(status))
         elif status.get("h3_task") != "ref2va":
-            # The Ref2VA partition needs a reference image or video, which this text-only tool never sends.
+            # The Ref2VA partition needs a reference, which this text-only tool never sends.
             tools.append(generate_video_schema(status))
     return tools

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GET /v1/models must report a clean public id, never the on-disk .gguf path."""
-
 import json
 import sys
 from pathlib import Path

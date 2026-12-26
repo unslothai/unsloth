@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""_qat_round._checksum must hash a weight's bits for every dtype.
-
-It converted 8-byte dtypes by value, so every float64 tensor below 1 in magnitude hashed to 0 and matched any
-other. torchao fake quantization rejects float64 inputs today, so no QAT model reaches it yet. CPU only."""
-
 import os
 
 import pytest

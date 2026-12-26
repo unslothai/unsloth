@@ -35,8 +35,6 @@ export function buildSeedConfig(
   const seedSourceType = config.seed_source_type ?? "hf";
   const path = config.hf_path.trim();
 
-  // Only a user-set endpoint: the backend fetches the seed with its own HF_ENDPOINT, and must not
-  // receive a remote browser's value.
   const endpoint = config.hf_endpoint?.trim() || null;
   const token = config.hf_token?.trim() || null;
 

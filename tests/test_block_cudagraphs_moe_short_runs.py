@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Short MoE runs stay without block CUDA graphs: nothing extra is padded or compiled. CPU only; compile, timing and memory stubbed."""
-
 import importlib.util
 import os
 import sys
@@ -251,7 +249,6 @@ def test_rows_already_at_a_bucket_length_get_graphs(monkeypatch, payback, length
 
 @pytest.mark.parametrize("cuts_pad", [True, False])
 def test_the_routers_loss_trl_turns_on_by_itself(monkeypatch, cuts_pad):
-    """aux_loss_enabled only: rows keep their length until the verdict, later pads come with the real token count."""
     run = _Run(monkeypatch, 3000)
     run.trainer.aux_loss_enabled = True
     monkeypatch.setattr(bc, "_router_mask_cuts_pad", lambda model: cuts_pad)
@@ -351,7 +348,6 @@ def test_the_next_run_in_the_process_decides_again(monkeypatch):
 
 
 def test_unpadded_batches_of_changing_length_stay_plain(monkeypatch):
-    # Loader workers: no batch is ever padded, as before.
     run = _Run(monkeypatch, 3000, workers = 2)
     assert run.train(12)["phase"] == "off"
     assert set(run.regions) == PLAIN
@@ -399,13 +395,13 @@ def _lengths(count):
 
 
 def test_the_switch_on_point_is_past_the_measured_one(monkeypatch):
-    # RTX 4090, 24 blocks, packed rows: graphs cost 19 s once and save 0.16 s per step of 4 passes: 120 steps.
+    # RTX 4090, packed rows: the measured switch-on point is 120 steps of 4 passes.
     for warm in (True, False):
         passes = _switch_on(monkeypatch, 24, 0.25, warm = warm)
         assert 1.2 * 4 * 120 < passes < 2 * 4 * 120
 
 
-# Seconds of a timed forward (launch, GPU) and what a graphed block then saved per pass: 24 blocks, Qwen3 MoE LoRA.
+# Values: (launch s, GPU s, s saved per graphed block per pass); 24 blocks, Qwen3 MoE LoRA.
 _MEASURED = {
     "RTX 3090, 16-bit": (2.115e-3, 0.541e-3, 2.15e-3),
     "RTX 3090, 4-bit": (2.524e-3, 0.848e-3, 2.67e-3),
@@ -424,7 +420,6 @@ def _decided(
     packed_recompute = False,
     shapes = 11,
 ):
-    """_auto_decide with these timings on a card of capability `cap`, then the verdict for `left` passes."""
     layers = [torch.nn.Linear(1, 1) for _ in range(24)]
     for i, layer in enumerate(layers):
         layer.gradient_checkpointing = i < recomputed
@@ -447,7 +442,7 @@ def _decided(
 
 
 def _verdict_without_the_second_estimate(launch, gpu, left, moe, packed_recompute, shapes):
-    """The rule of the cards that had graphs before RTX 30, written out: 24 blocks, each batch length seen 3 times."""
+    """The rule of pre-RTX 30 cards written out: 24 blocks, each batch length seen 3 times."""
     if launch / gpu < 1.0:
         return False
     uses = left * 2.5 / (3 * shapes)

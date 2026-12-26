@@ -148,8 +148,7 @@ def _collect_validation_errors(recipe: dict[str, Any]) -> list[ValidateError]:
 
 
 def _patch_local_providers(recipe: dict[str, Any]) -> None:
-    """Strip is_local and fill a dummy endpoint so validation doesn't choke. Strict `is True` matches
-    _inject_local_providers: truthy non-boolean values aren't treated as local."""
+    """Strict `is True` matches _inject_local_providers."""
     for provider in recipe.get("model_providers", []):
         if not isinstance(provider, dict):
             continue

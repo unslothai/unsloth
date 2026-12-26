@@ -12,7 +12,7 @@ export interface SpeakerCandidate {
   muted: boolean;
 }
 
-/** A small deterministic generator: the same message picks the same speakers on every retry. */
+/** Deterministic, so a retry picks the same speakers. */
 export function seededRandom(seed: string): () => number {
   let h = 1779033703 ^ seed.length;
   for (let i = 0; i < seed.length; i += 1) {
@@ -29,7 +29,6 @@ export function seededRandom(seed: string): () => number {
   };
 }
 
-// Titles that open a name but are not what people call the character ("Captain Rhys Calloway" is Rhys).
 const TITLES = new Set([
   "captain", "capt", "inspector", "detective", "professor", "prof", "doctor", "dr", "sir", "lady", "lord",
   "dame", "mr", "mrs", "ms", "miss", "mx", "king", "queen", "prince", "princess", "commander", "general",
@@ -40,7 +39,6 @@ export function isTitle(word: string): boolean {
   return TITLES.has(word.toLowerCase().replace(/\.$/, ""));
 }
 
-/** What a character is called in passing: the first word of the name that is not a title. */
 export function shortName(name: string): string {
   const words = name.trim().split(/\s+/).filter(Boolean);
   const word = words.find((w) => !isTitle(w)) ?? words[0] ?? "";
@@ -50,10 +48,9 @@ export function shortName(name: string): string {
 const talkOf = (member: SpeakerCandidate) =>
   Number.isFinite(member.talkativeness) ? Math.max(0, Math.min(1, member.talkativeness)) : 0.5;
 
-/** Members named in the text, in the order they are first named: full name, short name, surname, or a title only they hold. */
 export function mentionedIds(text: string, cast: SpeakerCandidate[]): string[] {
   const words = (member: SpeakerCandidate) => member.name.trim().split(/\s+/).filter(Boolean);
-  // A title calls its character only when one character has it ("Captain, you've gone quiet").
+  // A title calls a character only when exactly one has it.
   const titleCount = new Map<string, number>();
   for (const member of cast) {
     for (const word of words(member).filter(isTitle)) titleCount.set(word, (titleCount.get(word) ?? 0) + 1);
@@ -72,7 +69,7 @@ export function mentionedIds(text: string, cast: SpeakerCandidate[]): string[] {
       see(new RegExp(wordSource(name), "iu").exec(text)?.index ?? -1);
     }
     for (const title of all.filter((word) => isTitle(word) && titleCount.get(word) === 1)) {
-      // Capitalized and not possessive: "Captain," calls him, "the captain's coat" does not.
+      // Capitalized, not possessive: "the captain's coat" calls nobody.
       see(new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegExp(title)}(?![\\p{L}\\p{N}_'\u2019])`, "u").exec(text)?.index ?? -1);
     }
     if (at >= 0) found.push({ id: member.id, at });
@@ -80,7 +77,6 @@ export function mentionedIds(text: string, cast: SpeakerCandidate[]): string[] {
   return found.sort((a, b) => a.at - b.at).map((entry) => entry.id);
 }
 
-/** Who answers a user message: natural (named first, then a talkativeness roll), list (all unmuted), manual (one). */
 export function planReplies(input: {
   cast: SpeakerCandidate[];
   order: ReplyOrder;
@@ -97,7 +93,7 @@ export function planReplies(input: {
   if (input.order === "list") return active.map((member) => member.id);
   if (input.order === "manual") {
     if (mentioned.length) return [mentioned[0]];
-    // Counted in the full cast, so a muted last speaker still hands on to whoever sits after them.
+    // Counted in the full cast, so a muted last speaker still sets who is next.
     const last = input.cast.findIndex((member) => member.id === input.lastSpeakerId);
     for (let step = 1; step <= input.cast.length; step += 1) {
       const member = input.cast[(last + step) % input.cast.length];
@@ -105,7 +101,6 @@ export function planReplies(input: {
     }
     return [active[0].id];
   }
-  // Named members answer, else one by talkativeness; at most one extra voice chimes in.
   const canFollow = (member: SpeakerCandidate) => input.allowSelfReplies || member.id !== input.lastSpeakerId;
   const pickWeighted = (pool: SpeakerCandidate[]): SpeakerCandidate | null => {
     if (pool.length === 0) return null;
@@ -122,7 +117,6 @@ export function planReplies(input: {
     const lead = pickWeighted(active.filter(canFollow)) ?? pickWeighted(active);
     if (lead) queue.push(lead.id);
   }
-  // A named answer is rarely interrupted (a quarter of the usual chance); an open line invites more.
   const joinChance = mentioned.length ? 0.25 : 0.5;
   const rest = active.filter((member) => !queue.includes(member.id));
   const extra = pickWeighted(rest);
