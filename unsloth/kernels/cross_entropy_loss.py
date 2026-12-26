@@ -255,6 +255,7 @@ def _cross_entropy_backward(
     LOGIT_SCALE: tl.constexpr,  # logit scale value
 ):
     """dC/dx = exp(x - logsumexp), minus 1 at the label, computed as expm1(-loss) since it would round to 0."""
+    # https://en.wikipedia.org/wiki/LogSumExp
     row_idx = tl.program_id(0)
     block_idx = tl.program_id(1)
 
