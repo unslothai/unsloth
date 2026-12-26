@@ -161,7 +161,6 @@ export function withTimeFormat(
       : format === "24h"
         ? "h23"
         : systemHourCycle(locale);
-  // A caller's own timeZone is kept.
   const zone = options.timeZone === undefined ? getTimeZone() : undefined;
   const zoned = zone ? { ...options, timeZone: zone } : options;
   if (!hourCycle) {

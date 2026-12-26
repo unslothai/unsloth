@@ -56,7 +56,7 @@ export const useApiMonitorOverlayStore = create<ApiMonitorOverlayState>()(
       version: 1,
       storage: createJSONStorage(() => safeStorage),
       partialize: (state) => ({ autoOpen: state.autoOpen }),
-      // Without this a version bump revives a disabled popup.
+      // Else a version bump revives a disabled popup.
       migrate: (persisted) => persisted,
       // Old payloads must not set `isOpen`.
       merge: (persisted, current) => ({

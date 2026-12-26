@@ -145,7 +145,7 @@ export interface TrainingRuntimeState {
   currentStep: number;
   totalSteps: number;
   currentEpoch: number;
-  // null while the latest reported loss is non-finite
+  // null while the latest loss is non-finite
   currentLoss: number | null;
   currentLearningRate: number;
   progressPercent: number;
@@ -155,6 +155,8 @@ export interface TrainingRuntimeState {
   currentGradNorm: number | null;
   currentNumTokens: number | null;
   outputDir: string | null;
+  /** Every step up to this one is in the histories below. */
+  historyPolledTo: number | null;
   lossHistory: TrainingSeriesPoint[];
   lrHistory: TrainingSeriesPoint[];
   gradNormHistory: TrainingSeriesPoint[];

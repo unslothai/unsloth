@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Translates UNSLOTH_PARALLEL into env variables before transformers / accelerate read them.
-
-Gradients reduce over the flattened (dp, cp) mesh, since cp peers hold different tokens of the same rows; the data
-loader splits over dp only.
-"""
+"""Maps UNSLOTH_PARALLEL to env vars before HF reads them. Grads reduce over (dp, cp); data splits over dp only."""
 
 from __future__ import annotations
 

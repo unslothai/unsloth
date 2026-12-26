@@ -69,7 +69,7 @@ const EMPTY_SNAPSHOT: SkillsSnapshot = {
 };
 let snapshot = EMPTY_SNAPSHOT;
 let requestGeneration = 0;
-// increment only on sign-out so a prior account's response cannot be published.
+// Bumped only on sign-out, to drop a prior account's responses.
 let sessionEpoch = 0;
 let lastFetchedAt = 0;
 let pending: Promise<readonly SkillRecord[]> | null = null;
@@ -377,7 +377,7 @@ export async function exportSkill(name: string): Promise<Blob> {
 // authFetch has no deadline, so a hung /api/skills must not stall the send.
 const SETTLE_TIMEOUT_MS = 3000;
 
-// Re-read on unknown names, since pasted @mentions never refreshed the catalog.
+// Re-read on unknown names: pasted @mentions never refresh the catalog.
 export async function settleSkillsForText(text: string): Promise<void> {
   noteRecentSkills(Array.from(text.matchAll(SKILL_MENTION_PATTERN), (match) => match[2] ?? "").filter(Boolean).reverse());
   const deadline = new Promise<void>((resolve) =>
@@ -422,7 +422,7 @@ export function useSkillsCatalog(): SkillsSnapshot {
   return value;
 }
 
-// A sign-out must drop this module snapshot, or the next account inherits it.
+// Drop this snapshot on sign-out, or the next account inherits it.
 if (typeof window !== "undefined") {
   window.addEventListener(AUTH_SESSION_CLEARED_EVENT, () => {
     sessionEpoch += 1;

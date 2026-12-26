@@ -13,7 +13,7 @@ const MODEL_DEFAULTS: Array<{
   guidance: number;
 }> = [
   { match: "z-image-turbo", steps: 8, guidance: 0 },
-  // FLUX.1 Krea dev is not Krea 2: keep before "krea".
+  // Keep before "krea": FLUX.1 Krea is not Krea 2.
   { match: "flux.1-krea", steps: 20, guidance: 3.5 },
   { match: "krea-2-raw", steps: 52, guidance: 3.5 },
   { match: "krea-2-base", steps: 52, guidance: 3.5 },
@@ -80,7 +80,7 @@ const MODEL_DEFAULTS: Array<{
   { match: "sdxl-turbo", steps: 1, guidance: 0 },
   { match: "stable-diffusion-xl", steps: 25, guidance: 7 },
   { match: "sdxl", steps: 25, guidance: 7 },
-  // A bare "anima" would match Animagine XL (SDXL) files.
+  // Bare "anima" would match Animagine XL (SDXL).
   { match: "circlestone-labs/anima", steps: 30, guidance: 4 },
   { match: "chroma", steps: 26, guidance: 3.5 },
 ];
@@ -103,7 +103,7 @@ export function defaultsFor(repoId: string): {
   steps: number;
   guidance: number;
 } {
-  // Mirrors the backend's name_key_in.
+  // Mirrors backend name_key_in.
   const fold = (text: string) => text.replace(/[-_.\s]+/g, "-");
   const id = modelPathIdentity(repoId).toLowerCase();
   const folded = fold(id);
@@ -147,7 +147,6 @@ function fileNamesOtherCheckpoint(repoId: string, ggufFilename: string): boolean
   return family !== undefined && file.includes(family);
 }
 
-/** Explicit FLUX.3 pick wins; else a GGUF name outranks its repo; other family picks key only opaque paths. */
 export function defaultsKeyFor(repoId: string, familyOverride: unknown, ggufFilename?: string | null): string {
   const family = explicitFamily(familyOverride);
   if (family && FAMILY_NAMES_THE_VARIANT.has(family)) return family;
@@ -233,7 +232,6 @@ export function resolutionFor(
   if (familySize) {
     return familySize;
   }
-  // A GGUF resident has no family substring in repo_id.
   if ((build.modelKind ?? "").toLowerCase() === "gguf") {
     return DEFAULT_RESOLUTION;
   }

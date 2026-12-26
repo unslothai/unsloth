@@ -9,7 +9,6 @@ export function relayoutUnderScrollbar(scroller: HTMLElement): void {
   scroller.style.paddingRight = "";
 }
 
-/** A ref: the observer runs after layout and before paint, so the wrong width never shows. */
 export function scrollbarRelayoutRef(scroller: HTMLElement | null): (() => void) | undefined {
   if (!scroller || typeof ResizeObserver === "undefined") return;
   const observer = new ResizeObserver(() => relayoutUnderScrollbar(scroller));

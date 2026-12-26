@@ -47,7 +47,7 @@ class _Interpolated(str):
 
 
 class _Expression(str):
-    """A value built from more than one literal: not something this reader evaluates."""
+    """Built from more than one literal; not evaluated."""
 
 
 def _decode(literal: str) -> str:

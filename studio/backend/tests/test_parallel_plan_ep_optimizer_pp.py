@@ -176,7 +176,13 @@ def test_interleaved_pipeline_without_microbatches_is_refused_before_launch():
     assert "pp_microbatches" in payload["message"], payload
 
 
-def test_interleaved_pipeline_full_finetune_is_refused_before_launch():
+def test_interleaved_pipeline_plans_full_finetuning():
+    plan = _pp("pp=2,pp_schedule=interleaved1f1b,pp_microbatches=2", mode = "full")
+    assert plan["launcher"] == "multi_process"
+    assert plan["env"].get("UNSLOTH_PP_KEEP_REPLICA") == "0", plan["env"]
+
+
+def test_interleaved_pipeline_float8_training_is_refused_before_launch():
     with pytest.raises(pp.ParallelPlanError) as err:
-        _pp("pp=2,pp_schedule=interleaved1f1b,pp_microbatches=2", mode = "full")
+        _pp("pp=2,pp_schedule=interleaved1f1b,pp_microbatches=2", mode = "fp8")
     assert err.value.payload["code"] == "parallel_unsupported", err.value.payload

@@ -80,7 +80,7 @@ export function createBoundaryScan(): {
   };
 }
 
-/** Prefer byte-exact argsText; if unparsable, use args, as strict templates reject the whole request. */
+/** Prefer exact argsText, else args: strict templates reject the whole request on unparsable JSON. */
 export function toolCallReplayArguments(
   argsText: string | undefined,
   args: unknown,
@@ -112,7 +112,7 @@ export function toolCallReplayArguments(
   return serialized;
 }
 
-/** Prefer backend text: JSON.parse rounds ints past 2**53. */
+/** Backend text keeps ints past 2**53 exact. */
 export function toolCallArgumentsText(
   exactText: unknown,
   args: unknown,
@@ -299,7 +299,7 @@ function mergeJsonNode(node: JsonTextNode, current: unknown): string {
   return stringifyJson(current);
 }
 
-/** Unchanged values keep their lexemes, so big ints stay exact. */
+/** Keeps unchanged big ints exact. */
 export function mergedToolCallArgumentsText(
   previousText: unknown,
   mergedArgs: unknown,

@@ -34,7 +34,7 @@ export const AutoReadAloud: FC = () => {
     [aui],
   );
 
-  // runEnd may precede the final status; an effect retries.
+  // runEnd may precede final status; effect retries.
   const resolvePending = useCallback(() => {
     if (!pendingRef.current) return;
     const thread = aui.thread();
@@ -103,11 +103,11 @@ export const AutoReadAloud: FC = () => {
     try {
       speakAutomatically(() => thread.message({ id: decision.messageId }).speak());
     } catch {
-      // Manual Read aloud stays available if speech cannot start.
+      // Manual Read aloud still works.
     }
   }, [active, aui, lastId, lastStatus, loading, remoteId, scheduledPending]);
 
-  // The old thread's runtime stays alive, so its playback would overlap the next chat's.
+  // The old thread's runtime stays alive, so its speech would overlap the next chat's.
   useEffect(() => {
     let bound: ReturnType<AssistantRuntime["threads"]["getById"]> | null = null;
     try {

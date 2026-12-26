@@ -476,9 +476,7 @@ class Mxfp4PackedLinear(nn.Linear):
         return _packed_linear(x, self.weight_packed, self.weight_scale, bias, _compute_dtype(x))
 
     def _unsloth_lora_add(self, x):
-        """For x [M, K]: a function of delta [M, N] that returns delta + this layer's output without its bias, rounded
-        once; None when it cannot or for few rows. unsloth_zoo's PEFT forward (lora_first_forward) passes the LoRA
-        term as delta."""
+        """Returns fn(delta [M, N]) = delta + bias-free output, rounded once; None if it cannot or for few rows."""
         from unsloth.kernels.nvfp4 import LORA_ADD_FEW_ROWS
 
         packed = self.weight_packed

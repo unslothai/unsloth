@@ -14,7 +14,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _import_fixes():
-    # By file spec, so unsloth/__init__ (zoo, GPU init) does not run.
+    # By file spec, to skip unsloth/__init__ (zoo, GPU init).
     spec = importlib.util.spec_from_file_location(
         "_unsloth_import_fixes_fp8_ragged_under_test", REPO_ROOT / "unsloth" / "import_fixes.py"
     )
@@ -28,9 +28,9 @@ class _Quantizer:
 
 
 def _op_cls(patched):
-    # A subclass, so patching never leaks into the real class.
+    # Subclass, so patches never leak into the real class.
     cls = type("Fp8DequantizeUnderTest", (fp8.Fp8Dequantize,), {})
-    # Unwrap Unsloth and zoo patches from earlier tests to get transformers' own op.
+    # Unwrap earlier tests' Unsloth and zoo patches to get transformers' op.
     for attr in ("_dequantize_one", "convert"):
         fn = getattr(cls, attr, None)
         while fn is not None:
@@ -103,7 +103,7 @@ def test_ragged_rows_already_cast_weight():
 
 
 def test_ragged_columns_and_stacked_experts():
-    # 200 columns over 2 scale columns divides exactly, so transformers 5.17 would use a 100-wide block.
+    # 200 / 2 scale columns is exact, so transformers 5.17 would use 100-wide blocks.
     q, s = _case(2, 256, 200, seed = 3)
     out = _dequant(q, s)
     assert out.shape == (2, 256, 200)

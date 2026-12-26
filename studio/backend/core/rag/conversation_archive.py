@@ -33,8 +33,7 @@ logger = logging.getLogger(__name__)
 
 _ARCHIVE_EMBED_BATCH = 64
 _ARCHIVE_EMBED_MAX_CHUNKS_DEFAULT = 256
-# For a remote embedder, billed by request; one on this machine gets single chunks, as a new generation waits
-# for the one in flight.
+# Remote embedders only, billed by request; a local one gets single chunks so generation waits less.
 _PREWARM_BATCH = 16
 # Before a chat's first compaction, an embedder this slow for a chunk, twice in a row, is left alone.
 _EARLY_MAX_CHUNK_S = 0.3
@@ -359,7 +358,7 @@ def _without_retrieval(group: list[dict]) -> list[dict]:
 
 
 def _without_folded_retrieval(message: dict, dropped_ids: set):
-    """Cuts only the retrieval result, by dropped tool_call_ids, so the question around it survives."""
+    """Cuts only the retrieval result, so the question around it survives."""
     if str(message.get("role") or "") != "user":
         return message
     content = message.get("content")
@@ -463,7 +462,7 @@ def _remember_vectors(identity: str, texts: list[str], vectors) -> None:
     with _vector_cache_lock:
         for text, vector in zip(texts, vectors):
             key = _chunk_key(identity, text)
-            # A row of an (N, dim) batch is a view: cached as is, it would keep the whole batch alive.
+            # An (N, dim) batch row is a view that would keep the whole batch alive.
             copy = getattr(vector, "copy", None)
             _vector_cache[key] = copy() if copy is not None else vector
             _vector_cache.move_to_end(key)
@@ -582,7 +581,7 @@ def note_branch(
     cancel_check: Optional[Callable[[], bool]] = None,
     early: bool = False,
 ) -> None:
-    """``early``: nothing evicted yet, so the gap must last a moment and the embedder must be cheap to load."""
+    """``early``: nothing evicted yet, so the gap must last a moment and the embedder be cheap to load."""
     if not thread_id or not messages or not enabled():
         return
     from utils.account_context import current_account
@@ -590,13 +589,12 @@ def note_branch(
     # Captured here: the worker thread would otherwise read the owner's databases.
     account = current_account()
     with _gap:
-        # A stopped request whose stream never opened would otherwise keep its transcript here.
+        # Else a stopped request whose stream never opened keeps its transcript.
         for key, job in list(_noted_branches.items()):
             if job[3] is not None and job[3]():
                 _noted_branches.pop(key, None)
         key = (account.account_id, thread_id)
         if early and key in _noted_branches and not _noted_branches[key][4]:
-            # The turns a compaction evicted are wanted first.
             return
         _noted_branches.pop(key, None)
         while len(_noted_branches) >= _NOTED_MAX:
@@ -726,7 +724,6 @@ def _gap_closed() -> bool:
 
 
 def _requeue(jobs: list) -> None:
-    """A newer note for the chat wins; stopped jobs stay gone."""
     with _gap:
         kept = {
             (job[0].account_id, job[1]): job
@@ -757,7 +754,6 @@ def _prewarm_jobs(jobs: list) -> None:
                 "conversation_archive.prewarm_failed thread_id=%s", thread_id, exc_info = True
             )
         if _gap_closed():
-            # Possibly cut short; cached vectors make the redo cheap.
             _requeue(jobs[index:])
             return
 
@@ -972,7 +968,7 @@ def _archive_turns(
     branch: Optional[list[dict]],
     cancel_check: Optional[Callable[[], bool]],
 ) -> int:
-    # Span is counted separately, since _archivable may drop messages and the branch check needs it.
+    # The branch check needs the span from before _archivable drops messages.
     superseded = []
     groups = [
         (archivable, len(group))
@@ -1033,7 +1029,7 @@ def _archive_groups(
     live_positions = _live_positions(live)
     seat_memo, live_memo = {}, {}
     written = 0
-    # Only an embedder failure falls back to keyword copies; a failing store would refuse those too.
+    # Only embedder failures fall back to keywords; a failing store would refuse those too.
     dense_failed = capped = False
     embedded = False
     embed_error = None
@@ -1046,7 +1042,6 @@ def _archive_groups(
         conn = rag_db.get_connection()
         expected_identity = embeddings.embedding_identity(model)
 
-        # Chunk every group first, then embed in one pass, since backends serialise embedding jobs.
         pending, needs, snapshots = [], [], []
         max_chunks = _archive_embed_max_chunks()
         collected = skipped = 0
@@ -1116,7 +1111,7 @@ def _archive_groups(
                 if kept and used + need > max_chunks:
                     break
                 if need > max_chunks and not kept:
-                    # An oversized first turn still goes, or it would block the backlog forever.
+                    # An oversized first turn still goes, or it blocks the backlog forever.
                     kept.append(entry)
                     used += need
                     break
@@ -1245,7 +1240,7 @@ def _archive_groups(
                 status = "completed",
                 embedding_model = identity,
                 archive_messages = span,
-                # Written even when ordering is off, so toggling it leaves no holes in the ordinals.
+                # Written even with ordering off, so toggling it leaves no ordinal holes.
                 archive_ordinal = ordinal,
                 created_at = archived_at,
                 rowid = archived_rowid,
@@ -1263,7 +1258,7 @@ def _archive_groups(
                 _restamp(conn, scope, digest, seats, skip_null = True)
             conn.commit()
             written += 1
-            # Top up only when budget counts evicted occurrences, or a turn still in the prompt gets copied.
+            # Top up only if budget counts evicted occurrences, else a turn still in the prompt is copied.
             while (
                 stale is not None
                 and live_positions is not None
@@ -1350,7 +1345,7 @@ def _archive_turns_lexically(
     *,
     replace_clipped: bool,
 ) -> int:
-    """Write keyword-only copies, one per evicted turn occurrence; returns the count."""
+    """Keyword-only copies, one per evicted turn occurrence."""
     seat_memo, live_memo = {}, {}
     written = 0
     conn = None
@@ -1443,7 +1438,7 @@ def _log_embedder_pending(model, exc: Exception) -> None:
     logger.info("conversation_archive.embedder_pending: %s", exc)
 
 
-# Process-wide: an archive write failure means the embedder or store fails, not one thread.
+# Process-wide: a failed archive write means the embedder or store is failing.
 _INGEST_FAILED = False
 _UNREACHABLE = False
 
@@ -1453,12 +1448,12 @@ def degraded() -> bool:
 
 
 def known_degraded() -> bool:
-    """Does not probe, since a new probe can take seconds loading the embedder."""
+    """No probe: loading the embedder can take seconds."""
     return _INGEST_FAILED or _UNREACHABLE or _resting()
 
 
 def reachable() -> bool:
-    """Encodes a non-empty string, since empty input upsets llama; callers memoise per fit."""
+    """Encodes a non-empty string, as empty input upsets llama; callers memoise per fit."""
     global _UNREACHABLE
     _UNREACHABLE = not _can_encode_and_store()
     return not _UNREACHABLE
@@ -1528,7 +1523,7 @@ def _branch_seed(
     if not branch:
         return None
 
-    # An ordered list, since with sets an abandoned sibling with the same texts can tie and win.
+    # Ordered list: with sets, an abandoned sibling with the same texts can tie and win.
     def _key(message):
         """require_unique keys on role too, or an unstored "Continue." can match an abandoned assistant reply."""
         text = _seat_text(message)
@@ -1558,7 +1553,7 @@ def _branch_seed(
         reverse = True,
     )
     if require_unique and len(leaves) > _BRANCH_SEED_MAX_LEAVES:
-        # A capped search cannot prove that an unvisited sibling does not tie the winner.
+        # A capped search cannot rule out a tie with an unvisited sibling.
         return None
     best = None
     best_matched = None
@@ -1622,7 +1617,7 @@ def _active_chain(
             continue
         by_id[identifier] = message
         parent = message.get("parentId") or message.get("parent_id")
-        # A stated null parent is a root only if require_unique; rooting it on the legacy path renumbers the archive.
+        # Only require_unique roots a stated null parent; on the legacy path that renumbers the archive.
         stated = require_unique and ("parentId" in message or "parent_id" in message)
         if parent is None and previous is not None and not stated:
             synthesized.add(identifier)
@@ -1737,7 +1732,7 @@ def _sandbox_wrapper(result, tool_name: str) -> bool:
 
 
 def _strip_search_image_tokens(text: str) -> str:
-    """The frontend's code-block carve-out is not mirrored: nothing here writes tokens into code."""
+    """Frontend's code-block carve-out is skipped: nothing here writes tokens into code."""
     if "[[img:" not in text:
         return text
     return _SEARCH_IMAGE_TOKEN.sub("", text)
@@ -1775,13 +1770,12 @@ def _unwrapped(result, tool_name: str):
 
 
 def _tool_result_content(result, tool_name: str = "") -> str:
-    """The backend rejects empty tool content."""
     if isinstance(result, str):
         return result if result else _EMPTY_TOOL_RESULT
     unwrapped = _unwrapped(result, tool_name)
     if unwrapped is not None:
         return unwrapped if unwrapped else _EMPTY_TOOL_RESULT
-    # ensure_ascii=False matches JSON.stringify, or non-ASCII results lose their transcript seat.
+    # ensure_ascii=False matches JSON.stringify, else non-ASCII results lose their seat.
     return json.dumps(result, ensure_ascii = False, separators = (",", ":"))
 
 
@@ -1819,7 +1813,7 @@ def _as_wire(messages: list[dict], sanitise_assistant: bool = True) -> list[dict
         # Stored rows keep the answer copy that the request dropped.
         content = _dropped_answer_copy(message) or with_attachments(message)
         parts = content if isinstance(content, list) else None
-        # Drop reasoning parts, or _probe_text renders them inline and the turn matches no seat.
+        # Unfiltered reasoning parts render inline and the turn matches no seat.
         if parts is not None and any(
             isinstance(part, dict) and part.get("type") == "reasoning" for part in parts
         ):
@@ -1929,7 +1923,7 @@ def _seat_text(message: dict) -> str:
 
 
 def _fallback_ordinal(conn, scope: str, positions: Optional[list[list[str]]]) -> int:
-    """The archive and transcript numbering spaces differ, so take the max; gaps are harmless."""
+    """Max of both, since archive and transcript numbering differ; gaps are harmless."""
     return max(store.next_archive_ordinal(conn, scope), len(positions or []))
 
 
@@ -2106,7 +2100,6 @@ def _write_budget(
     group: Optional[list[dict]] = None,
     live_memo: Optional[dict] = None,
 ) -> int:
-    """Floors at 1 so a turn that cannot be told apart is still stored."""
     if not seats:
         return 1
     if not live_positions or not positions:
@@ -2345,7 +2338,6 @@ def _on_live_branch(text: str, transcript: Optional[list[str]]) -> bool:
 def _scan_probes(
     entries: list[tuple[str, bool]], messages: list[str], start: int, last: int
 ) -> Optional[tuple[int, int, int, bool, int]]:
-    """The cursor is not carried over between chunks."""
     index = start
     cursor = 0
     opened_at = None
@@ -2475,7 +2467,6 @@ def _document_on_live_branch(
             cache[document_id] = True
             return True
     except Exception:
-        # Never fail a recall on the strictness pass.
         cache[document_id] = True
         return True
     # Chunks matched one by one can skip a paragraph inserted between them.
@@ -2564,7 +2555,6 @@ def _conversation_order(row) -> tuple:
 
 
 def _above_floor(hits: list, min_dense_score: float) -> list:
-    """Only for forced lookups. Lexical-only hits are kept, since they have no score to gate."""
     if min_dense_score <= 0:
         return hits
     return [hit for hit in hits if hit.dense_score is None or hit.dense_score >= min_dense_score]
@@ -2573,7 +2563,6 @@ def _above_floor(hits: list, min_dense_score: float) -> list:
 def _ends_first_within_ties(conn, hits: list) -> list:
     """Alternates newest and oldest within ties; newest-first alone loses the original value."""
     if not config.CONVERSATION_QUERY_FOCUS:
-        # Reordering is selection, so it stays behind the rollback knob.
         return hits
     if len(hits) < 2:
         return hits
@@ -2709,7 +2698,6 @@ def _focused_lexical(conn, scope: str, query: str, model, fetch: int) -> list:
         return _lexical_pass(conn, scope, query, model, fetch, None)
     # Fetch both ends: SQLite returns ties in rowid order, so LIMIT hides the newest.
     _newest_half = _BRANCH_FILTER_MAX_CANDIDATES // 2
-    # Re-order over the merged run, not per half.
     strict = _ends_first_within_ties(
         conn,
         _both_ends(
@@ -2853,7 +2841,7 @@ def cursor_in(value) -> Optional[str]:
 
 
 def _without_the_question(messages: list[dict]) -> list[dict]:
-    """Blanks the current question, or a copied query would find itself; turn numbers are kept."""
+    """Blanks the question so a copied query cannot find itself; turn numbers are kept."""
     from core.inference.context_window import _attachment_body_chars
     from core.inference.mcp_images import is_synthetic_image_turn
 
@@ -3057,7 +3045,7 @@ def _recall(
     try:
         conn = rag_db.get_connection()
         model = config.effective_embedding_model()
-        # Prefer the request's branch; stored rows are the whole DAG, a fallback that still beats no filtering.
+        # Prefer the request's branch; stored rows (the whole DAG) are a fallback that beats no filtering.
         transcript, index, live_documents = _recall_transcript(branch_messages, thread_id)
         fetch = limit * _BRANCH_FILTER_OVERFETCH
         rows: dict = {}
@@ -3066,7 +3054,6 @@ def _recall(
             fetched = _candidates(conn, scope, query, model, fetch, thread_id)
             if not fetched:
                 return None
-            # exhausted reads the raw fetch, not the floor-filtered one.
             exhausted = len(fetched) < fetch
             candidates = _above_floor(fetched, min_dense_score)
             if not candidates:
@@ -3197,7 +3184,7 @@ def copy_thread_documents(
     *,
     created_before: Optional[str] = None,
 ) -> tuple[dict[str, str], bool]:
-    """Files are copied before the transaction so rag.db's write lock is not held across file I/O."""
+    """Copies files first, so rag.db's write lock is not held across file I/O."""
     from .ingestion import _copy_upload, _remove_upload
 
     scope = store.thread_scope(thread_id)
