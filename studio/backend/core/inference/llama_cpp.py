@@ -6352,9 +6352,20 @@ class _AsAutoPlan(Exception):
     def again(self, **changes) -> "_AsAutoPlan":
         return _AsAutoPlan(**{**vars(self), **changes})
 
-    def starts(self, auto: _LaunchFacts, ctx: int) -> bool:
-        """Whether the plan that won, made once more for its start, is still no worse than the user's own."""
-        return (ctx <= 0 or auto.ctx == ctx) and auto.costs_nothing(self.own)
+    def _slots_and_batch_kept(self, auto: _LaunchFacts) -> bool:
+        own = self.own
+        return (auto.slots == own.slots or not self.now.auto_slots) and (
+            (auto.ubatch, auto.batch) == (own.ubatch, own.batch) or not self.now.auto_batch
+        )
+
+    def starts(self, auto: _LaunchFacts, ctx: int, kv_type: Optional[str]) -> bool:
+        """Whether the plan that won, made once more for its start, still has the user's values and costs nothing."""
+        return (
+            (ctx <= 0 or auto.ctx == ctx)
+            and (not kv_type or auto.kv_types == (kv_type, kv_type))
+            and self._slots_and_batch_kept(auto)
+            and auto.costs_nothing(self.own)
+        )
 
     def settle(self, auto: _LaunchFacts, ctx: int, kv_type: Optional[str]) -> None:
         """Returns when ``auto`` is to be started; otherwise raises the next plan."""
@@ -6366,10 +6377,7 @@ class _AsAutoPlan(Exception):
                 return
             raise self.again(tries = self.tries[1:])
         if (self.now.auto_slots or self.now.auto_batch) and not (
-            same
-            and same_kv
-            and (auto.slots == own.slots or not self.now.auto_slots)
-            and ((auto.ubatch, auto.batch) == (own.ubatch, own.batch) or not self.now.auto_batch)
+            same and same_kv and self._slots_and_batch_kept(auto)
         ):
             raise self.again(tries = self.tries[1:])
         kept = (own.launch, own.kv_types) == (auto.launch, auto.kv_types) or not auto.gives_back(
@@ -60461,7 +60469,11 @@ class LlamaCppBackend:
                                         fetched = _fetched,
                                     )
                                 )
-                            elif not _as_auto.starts(_facts, int(intent.n_ctx or 0)):
+                            elif not _as_auto.starts(
+                                _facts,
+                                int(intent.n_ctx or 0),
+                                _requested_kv_type(intent.cache_type_kv),
+                            ):
                                 # Memory moved since the trial.
                                 _winner = _as_auto.again(tries = ())
                             if _winner is not None:

@@ -228,6 +228,20 @@ def test_which_plan_starts(changes, ctx, kv, want):
     assert _verdict(L._AsAutoPlan(OWN), AUTO_FACTS._replace(**changes), ctx, kv) == want
 
 
+def test_a_plan_made_again_for_its_start_still_has_the_users_values():
+    plan = L._AsAutoPlan(OWN._replace(slots = 1))
+    f16 = AUTO_FACTS._replace(kv_types = ("f16", "f16"))
+    assert plan.starts(AUTO_FACTS, 32768, "q8_0") and plan.starts(f16, 32768, None)
+    # Free memory moved since the trial.
+    assert not plan.starts(AUTO_FACTS, 32768, "f16")
+    assert not plan.starts(AUTO_FACTS, 16384, "q8_0")
+    own = plan.own._replace(ubatch = AUTO_FACTS.ubatch)
+    tried = L._AsAutoPlan(own, (L._AsAutoTry(auto_slots = True, auto_batch = True),))
+    assert tried.starts(AUTO_FACTS, 32768, None)
+    for moved in ({"slots": 2}, {"ubatch": 2048}):
+        assert not tried.starts(AUTO_FACTS._replace(**moved), 32768, None), moved
+
+
 def test_slots_context_and_a_drafter_are_never_the_price():
     four = OWN._replace(slots = 4)
     # Auto pays for its drafter with three slots.
