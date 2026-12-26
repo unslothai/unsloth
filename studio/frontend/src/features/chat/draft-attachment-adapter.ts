@@ -10,12 +10,10 @@ import type {
 
 const cancelledAdds = new WeakSet<File>();
 
-// Native consumers requeue a cancelled intent; a picker add just drops with its draft.
 export function wasAttachmentAddCancelled(file: File): boolean {
   return cancelledAdds.has(file);
 }
 
-// The runtime reuses its blank thread for successive drafts and clearing does not cancel adapter reads.
 export class DraftScopedAttachmentAdapter implements AttachmentAdapter {
   private readonly delegate: AttachmentAdapter;
   private readonly captureCurrent: () => () => boolean;
@@ -33,7 +31,7 @@ export class DraftScopedAttachmentAdapter implements AttachmentAdapter {
   }
 
   add(state: { file: File }): AsyncGenerator<PendingAttachment, void> {
-    // Capture at invocation, before the generator starts on its first next().
+    // Capture before the first next().
     const isCurrent = this.captureCurrent();
     cancelledAdds.delete(state.file);
     return this.addToDraft(state, isCurrent);
@@ -72,15 +70,13 @@ export class DraftScopedAttachmentAdapter implements AttachmentAdapter {
         }
         yield last;
       }
-      // Delegates return without another yield once the switch cleared their chip.
       if (!isCurrent()) cancel();
     } catch (error) {
       if (isCurrent()) throw error;
-      // Throwing after a running yield would make assistant-ui resurrect the cleared chip as an error.
+      // A throw after a running yield would make assistant-ui resurrect the cleared chip as an error.
       cancel();
     } finally {
       if (cancelled && last) {
-        // Frees adapter caches, upload slots and object URLs; removal is idempotent.
         try {
           await this.delegate.remove(last);
         } catch {

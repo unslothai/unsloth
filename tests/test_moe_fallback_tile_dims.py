@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The heuristic (UNSLOTH_MOE_DISABLE_AUTOTUNE=1) and default (autotune failed) MoE
-kernel configs used fixed tiles. The grouped GEMM kernels static_assert that BLOCK_SIZE_K
-divides K (forward, dX) and BLOCK_SIZE_N divides N (dX), so e.g. intermediate size 1408
-(DeepSeek-V2-Lite, Qwen1.5-MoE-A2.7B) crashed in the heuristic backward (BLOCK_SIZE_K 256).
-The tiles now shrink per GEMM to a power of two dividing N / K, and shapes that already
-divided keep exactly the old configs."""
-
 import importlib
 import sys
 import types
@@ -24,21 +17,18 @@ pytest.importorskip("pandas")
 
 MOE_DIR = ROOT / "unsloth" / "kernels" / "moe"
 
-# Fixed tiles before the fix: (BLOCK_SIZE_M, BLOCK_SIZE_N, BLOCK_SIZE_K, num_warps, num_stages)
+# (BLOCK_SIZE_M, BLOCK_SIZE_N, BLOCK_SIZE_K, num_warps, num_stages)
 OLD_HEURISTIC = ((64, 128, 128, 8, 3), (64, 64, 256, 8, 4), (64, 64, 256, 8, 4))
 OLD_DEFAULT = ((128, 128, 64, 8, 3),) * 3
-# Heuristic dW when K leaves BLOCK_SIZE_K 64 and 128 divides N (gpt-oss gate_up: N = 5760, K = 2880).
 WIDE_DW = (64, 128, 64, 8, 3)
 
 # (hidden_size, moe_intermediate_size)
 SHAPES = [(2048, 1408), (2048, 768), (4096, 1536), (2880, 2880), (4096, 14336), (1024, 352)]
-# Qwen3-30B-A3B, Qwen3-235B-A22B, Mixtral-8x7B, OLMoE-1B-7B: their configs must stay byte-identical.
 UNCHANGED_SHAPES = [(2048, 768), (4096, 1536), (4096, 14336), (2048, 1024)]
 
 
 @pytest.fixture
 def ac(monkeypatch):
-    # Import autotune_cache without running unsloth/__init__.py (needs a GPU).
     for name, path in (
         ("unsloth", ROOT / "unsloth"),
         ("unsloth.kernels", ROOT / "unsloth" / "kernels"),
@@ -51,7 +41,6 @@ def ac(monkeypatch):
         if name.startswith("unsloth.kernels.moe."):
             monkeypatch.delitem(sys.modules, name)
     module = importlib.import_module("unsloth.kernels.moe.autotune_cache")
-    # Tile dims only: the ROCm fallback dW warps have their own test (test_moe_rocm_fallback_dw_warps.py).
     monkeypatch.setattr(module, "_rocm_fallback_dw_warps", lambda configs, dtype = None: configs)
     yield module
     for name in list(sys.modules):
@@ -60,7 +49,7 @@ def ac(monkeypatch):
 
 
 def _gemms(hidden, inter):
-    # As unsloth_zoo forward_triton_grouped_gemm calls it. GEMM1: K = H, N = 2I. GEMM2: K = I, N = H.
+    # GEMM1: K = H, N = 2I. GEMM2: K = I, N = H.
     return [
         (dict(hidden_dim = hidden, intermediate_dim = inter), (2 * inter, hidden)),
         (
@@ -85,7 +74,6 @@ def _divides(old, n, k):
 
 @pytest.fixture
 def no_smem_fit(ac, monkeypatch):
-    # Disables the smem fit: on L4 / A10 (101,376 B) it would also step dX to 3 stages.
     monkeypatch.setattr(ac, "_device_smem_per_block", lambda *a, **k: None)
 
 
@@ -107,13 +95,7 @@ def test_fallback_tiles_divide_each_gemm(ac, no_smem_fit, monkeypatch, hidden, i
                 and n % 128 == 0
                 and n * k >= 768 * 1024
             ):
-                assert tile == WIDE_DW, (
-                    hidden,
-                    inter,
-                    n,
-                    k,
-                    tile,
-                )  # K left BLOCK_SIZE_K 64: wider N tile
+                assert tile == WIDE_DW, (hidden, inter, n, k, tile)
                 continue
             assert bn >= 16 and bk >= 16
             assert bn <= old_tile[1] and bk <= old_tile[2]
@@ -137,7 +119,6 @@ def test_no_dims_keeps_old_configs(ac, no_smem_fit):
 
 
 def test_1408_backward_k_shrinks(ac):
-    # GEMM2 of DeepSeek-V2-Lite / Qwen1.5-MoE: K = 1408 = 128 * 11.
     _, dx, dw = ac._get_heuristic_configs(n_dim = 2048, k_dim = 1408)
     assert (dx.BLOCK_SIZE_K, dw.BLOCK_SIZE_K) == (128, 128)
     assert (dx.BLOCK_SIZE_N, dw.BLOCK_SIZE_N) == (64, 64)
@@ -146,20 +127,16 @@ def test_1408_backward_k_shrinks(ac):
 def test_heuristic_dw_widens_n_when_k_leaves_64(ac, monkeypatch):
     monkeypatch.setattr(ac, "_wide_dw_device_ok", lambda device = None: True)
     monkeypatch.setattr(ac, "_device_smem_per_block", lambda *a, **k: None)
-    # gpt-oss-20b: GEMM1 N = 5760, K = 2880 -> dW 64 x 128 x 64 at 3 stages; fwd / dX tiles unchanged.
     fwd, dx, dw = ac._get_heuristic_configs(n_dim = 5760, k_dim = 2880)
     assert _tiles((fwd, dx)) == ((64, 128, 64, 8, 3), (64, 64, 64, 8, 4))
     assert _tiles((dw,)) == (WIDE_DW,)
-    # GEMM2 N = 2880: 128 does not divide it, so dW keeps the fitted 64 x 64 x 64 at 4 stages.
     assert _tiles(ac._get_heuristic_configs(n_dim = 2880, k_dim = 2880)[2:]) == ((64, 64, 64, 8, 4),)
-    # K = 1408 keeps BLOCK_SIZE_K 128 and K = 352 drops to 32: neither is widened.
     assert _tiles(ac._get_heuristic_configs(n_dim = 2048, k_dim = 1408)[2:]) == ((64, 64, 128, 8, 4),)
     assert _tiles(ac._get_heuristic_configs(n_dim = 2048, k_dim = 352)[2:]) == ((64, 64, 32, 8, 4),)
     # A small N x K output keeps the fitted tile: half the programs leave the card idle.
     assert _tiles(ac._get_heuristic_configs(n_dim = 1024, k_dim = 576)[2:]) == ((64, 64, 64, 8, 4),)
     assert _tiles(ac._get_heuristic_configs(n_dim = 1024, k_dim = 192)[2:]) == ((64, 64, 64, 8, 4),)
     assert _tiles(ac._get_heuristic_configs(n_dim = 1024, k_dim = 960)[2:]) == (WIDE_DW,)
-    # the fallback (autotune failed) configs are not touched
     assert _tiles(ac._get_default_configs(n_dim = 5760, k_dim = 2880)[2:]) == ((128, 128, 64, 8, 3),)
 
 
@@ -169,7 +146,6 @@ def test_fit_block_size_edges(ac):
     assert fit(128, 2880) == 64
     assert fit(256, 352) == 32
     assert fit(64, None) == 64
-    # No power of two >= 16 divides: keep today's tile (kernel asserts as before).
     assert fit(128, 2 * 2881) == 128
     assert fit(64, 24) == 64
 
@@ -198,7 +174,7 @@ def test_get_or_autotune_wires_dims(ac, monkeypatch, hidden, inter):
 def _device(ac, monkeypatch, capability, smem):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: capability)
-    # An NVIDIA card: _fit_configs_to_smem leaves ROCm configs alone, also on a real ROCm host.
+    # Fake NVIDIA, since _fit_configs_to_smem leaves ROCm configs alone.
     monkeypatch.setattr(torch.version, "hip", None)
     drop_rocm_tag(monkeypatch, torch)
     monkeypatch.setattr(ac, "_device_smem_per_block", lambda: smem)
@@ -226,7 +202,6 @@ def test_heuristic_unchanged_with_enough_smem(ac, monkeypatch, capability, smem,
 
 
 def test_heuristic_shrunk_dx_is_not_stepped(ac, monkeypatch):
-    # 1408 GEMM2: dX already 64x64x128 x 4 stages after the dims fit (73,728 B), not in the table.
     _device(ac, monkeypatch, (8, 9), 101376)
     _, dx, _ = ac._get_heuristic_configs(n_dim = 2048, k_dim = 1408)
     assert (dx.BLOCK_SIZE_K, dx.num_stages) == (128, 4)
@@ -259,7 +234,6 @@ def test_get_or_autotune_heuristic_steps_down(ac, monkeypatch):
 
 
 def test_smem_limit_follows_the_current_device(ac, monkeypatch):
-    # Mixed GPUs in one process: the limit must come from the current device, not the first one seen.
     import types
 
     limits = {0: 166912, 1: 101376}
@@ -288,7 +262,6 @@ def test_smem_limit_follows_the_current_device(ac, monkeypatch):
     ],
 )
 def test_wide_dw_tile_only_on_sm80_plus_nvidia(ac, monkeypatch, available, hip, capability, ok):
-    # T4 (sm75): the 128-wide dW tile was 7-9x slower than 64 x 64 (fp16, torch 2.14); ROCm unmeasured.
     monkeypatch.setattr(torch.cuda, "is_available", lambda: available)
     monkeypatch.setattr(torch.version, "hip", hip)
     if hip is None:
@@ -306,7 +279,6 @@ def test_t4_keeps_the_fitted_dw_tile(ac, no_smem_fit, monkeypatch):
     "dtype, wide", [(torch.bfloat16, True), (torch.float16, True), (torch.float32, False)]
 )
 def test_heuristic_dw_widens_only_16bit_activations_on_sm100(ac, monkeypatch, dtype, wide):
-    # float32 dW is 13-15% slower on the wide tile (B200, gpt-oss gate_up and N 1024 x K 960).
     monkeypatch.setattr(ac, "_wide_dw_device_ok", lambda device = None: True)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (10, 0))
     for n_dim, k_dim in ((5760, 2880), (1024, 960)):
@@ -316,7 +288,6 @@ def test_heuristic_dw_widens_only_16bit_activations_on_sm100(ac, monkeypatch, dt
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
 def test_heuristic_dw_widens_all_dtypes_on_sm89(ac, monkeypatch, dtype):
-    # L4 (sm89): float32 dW is 6-18% faster on the wide tile, so main's choice stays.
     monkeypatch.setattr(ac, "_wide_dw_device_ok", lambda device = None: True)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (8, 9))
     for n_dim, k_dim in ((5760, 2880), (1024, 960)):

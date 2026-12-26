@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Adopt the server's /props n_ctx when smaller than the requested -c, or clients get 400s."""
-
 from __future__ import annotations
 
 import json
@@ -115,7 +113,7 @@ def _stub_props(
         assert trust_env is False
         # Shared context: httpx otherwise parses the CA bundle on every /props read.
         assert verify is llama_cpp_mod._local_ssl_context()
-        # /props is behind the api-key middleware; no key means no header, not 'Bearer None'.
+        # /props needs the api-key when set; no key means no header, not 'Bearer None'.
         assert headers is None or headers == {"Authorization": "Bearer test-key"}
         if exc is not None:
             raise exc
@@ -148,7 +146,6 @@ def test_query_n_ctx_swallows_transport_errors(monkeypatch):
 
 
 def test_fit_shrunk_ctx_overwrites_advertised_value(monkeypatch):
-    """The Nick repro: requested/advertised 98304, server really at 67584."""
     inst = _make_backend(effective_ctx = 98304)
     _stub_props(
         monkeypatch,
@@ -195,7 +192,6 @@ def test_matching_ctx_is_left_alone(monkeypatch):
 
 
 def test_larger_server_ctx_does_not_inflate_advertised_value(monkeypatch):
-    """Never advertise more than the user asked for, even if the server could."""
     inst = _make_backend(effective_ctx = 32768)
     _stub_props(
         monkeypatch,
@@ -206,7 +202,6 @@ def test_larger_server_ctx_does_not_inflate_advertised_value(monkeypatch):
 
 
 def test_explicit_extra_arg_ctx_adopts_larger_confirmed_server_value(monkeypatch):
-    """A trailing --ctx-size that /props confirms is adopted, while the VRAM warning threshold is kept."""
     inst = _make_backend(effective_ctx = 65983)
     inst._max_context_length = 65983
     _stub_props(
@@ -222,7 +217,6 @@ def test_explicit_extra_arg_ctx_adopts_larger_confirmed_server_value(monkeypatch
 
 
 def test_no_explicit_flag_never_adopts_a_larger_server_value(monkeypatch):
-    """Only a pass-through --ctx-size can exceed the fit; an unflagged load never adopts a larger value."""
     inst = _make_backend(effective_ctx = 65983)
     _stub_props(
         monkeypatch,
@@ -246,7 +240,6 @@ def test_unset_effective_ctx_adopts_server_value(monkeypatch):
 
 
 def test_unset_effective_ctx_still_honours_the_explicit_ceiling(monkeypatch):
-    """The unset arm publishes too, so the same ceiling has to bind there."""
     inst = _make_backend(effective_ctx = None)
     inst._context_length = None
     _stub_props(
@@ -260,7 +253,6 @@ def test_unset_effective_ctx_still_honours_the_explicit_ceiling(monkeypatch):
 
 
 def test_props_failure_keeps_studio_value(monkeypatch):
-    """A flaky /props must never wipe the computed context."""
     inst = _make_backend(effective_ctx = 98304)
     _stub_props(monkeypatch, exc = RuntimeError("boom"))
     inst._reconcile_effective_ctx_with_server()
@@ -272,8 +264,7 @@ _CAPS_NONE = {"supports_kv_unified": False, "supports_fit_ctx": False}
 
 
 def test_kv_unified_added_for_multi_slot():
-    """Explicit --parallel N disables the auto-slots kv-unified default, splitting -c into -c/N
-    windows; Unsloth must restore the shared pool so one request gets the full context."""
+    """Explicit --parallel N disables the kv-unified default, splitting -c into N windows."""
     flags = LlamaCppBackend._ctx_integrity_flags(4, False, False, 98304, 98304, _CAPS_ALL)
     assert "--kv-unified" in flags
 

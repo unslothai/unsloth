@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""TP-2 over a small-host denoiser: a host whose RAM cannot hold the dense fp16 load keeps the denoiser's Linears
-memory-mapped at bf16, each with a layerwise cast to fp16 (diffusion_small_host.prepare_streamed_encoder_). Each
-shard casts its own copy once on its card, so Automatic TP-2 still engages on 2x T4 hosts with ~29 GB of RAM."""
-
 from __future__ import annotations
 
 import os
@@ -51,7 +47,6 @@ def _small_host(
     keep_mapping = False,
     layers = 2,
 ):
-    """Studio's small-host dense denoiser: bf16 storage, one layerwise cast per Linear to ``compute``."""
     m = _tiny(layers).to(torch.bfloat16)
     prepare_streamed_encoder_(m, compute, keep_mapping = keep_mapping, stored_dtype = torch.bfloat16)
     return m
@@ -104,14 +99,13 @@ def test_small_host_mapped_denoiser_shards_cast_once_and_match_the_hooked_model(
     for card in tp.transformer_blocks[0].shards():
         for blk in card:
             for sub in blk.modules():
-                # no hook and no stored-dtype weight reaches a shard: the cast happened once, on the card
                 assert "_diffusers_hook" not in sub.__dict__ and "forward" not in sub.__dict__
                 assert not sub.__dict__.get("_unsloth_mmap_streamed")
             assert {p.dtype for p in blk.parameters()} <= {compute, torch.float32}
             assert torch.bfloat16 not in {p.dtype for p in blk.parameters()}
     torch.testing.assert_close(_run(tp, compute), expected, rtol = tol, atol = tol)
 
-    # the originals keep their hooks and bf16 storage until placement commits: uninstall restores the hooked model
+    # Originals keep hooks and bf16 storage until placement commits, so uninstall can restore them.
     assert tp2.uninstall(tp) is True
     assert _mapped_leaves(tp) == _mapped_leaves(ref)
     assert tp.transformer_blocks[0].attn.to_q.weight.dtype == torch.bfloat16
@@ -141,7 +135,7 @@ def test_a_second_hook_on_a_mapped_linear_still_declines():
 
 
 def test_a_layerwise_cast_outside_the_small_host_route_still_declines():
-    # stock diffusers layerwise casting (no memory-mapped marker), e.g. fp8 storage: not this route's cast
+    # Stock layerwise casting has no memory-mapped marker, so it is not this route's cast.
     from diffusers.hooks import apply_layerwise_casting
 
     m = _tiny()
@@ -156,8 +150,7 @@ def test_a_layerwise_cast_outside_the_small_host_route_still_declines():
     assert why is not None and "hooks" in why
 
 
-# Automatic on a fake 2x T4 host whose small-host route mapped the denoiser (the Kaggle 2x T4 case: ~29 GB RAM,
-# text encoder kept bf16, dense fp16 load ~34.8 GB).
+# Fake 2x T4 host with ~29 GB RAM whose small-host route mapped the denoiser.
 
 
 def _plan(**kw):
@@ -264,7 +257,7 @@ def test_one_card_keeps_the_small_host_plan(monkeypatch):
 
 @pytest.mark.parametrize("compute,ratio", [(torch.float16, 0), (torch.float32, 1)])
 def test_fit_prices_mapped_shards_at_their_compute_dtype(monkeypatch, compute, ratio):
-    # bf16 storage cast to fp32 doubles each shard on its card; to fp16 it keeps the stored size
+    # bf16 cast to fp32 doubles each shard on its card; fp16 keeps the stored size.
     m = _small_host(compute, layers = 4)
     mapped = sum(
         t.nbytes
@@ -281,7 +274,6 @@ def test_fit_prices_mapped_shards_at_their_compute_dtype(monkeypatch, compute, r
     raw_shard = -(-raw_mib // 2)
     monkeypatch.setattr(mg, "replica_working_mib", lambda tr: 0)
     monkeypatch.setattr(mg, "_replica_reserve_mib", lambda free, total: 0)
-    # card 1 holds only its shard: free memory for the stored-size shard fits only when no cast grows it
     monkeypatch.setattr(
         tp2, "_card_free_total_mib", lambda d: (10**6, 10**6) if d == "c0" else (raw_shard, 10**6)
     )
@@ -290,7 +282,7 @@ def test_fit_prices_mapped_shards_at_their_compute_dtype(monkeypatch, compute, r
 
 
 def test_lora_stays_blocked_on_a_tensor_parallel_mapped_denoiser(monkeypatch):
-    # its prologue / epilogue Linears stay mapped and hooked on the first card: adapters there would run in bf16
+    # Prologue/epilogue Linears stay mapped and hooked: LoRA adapters there would run in bf16.
     from core.inference import diffusion
 
     m = _small_host(torch.float16)

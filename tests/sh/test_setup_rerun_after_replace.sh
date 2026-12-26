@@ -45,9 +45,6 @@ assert_eq "setup.sh runs the full dependency pass from exactly one place" "1" "$
 _after=$(awk '$0 == "    install_python_stack" { getline; print; exit }' "$SETUP_SH")
 assert_eq "the rerun check directly follows that dependency pass" "    _setup_rerun_if_replaced" "$_after"
 
-# One fake setup.sh per variant. Its dependency step is driven by DEPS_<VARIANT>:
-#   none | same | unlink:<src> | rename:<src> | unlink-fail:<src>
-# "same" writes identical bytes into a new file, the strongest form of "nothing changed".
 make_variant() {
     _v="$1"
     {
@@ -83,7 +80,6 @@ EOF
 for _v in OLD NEW THIRD; do make_variant "$_v"; done
 mkdir -p "$WORK/launch dir"
 
-# Installs OLD as the package's setup.sh and runs it from a launch dir the way the CLI does.
 OUT=""
 RC=0
 run_setup() {
@@ -98,11 +94,10 @@ HANDOFF="STEP setup: the update changed setup or its Node pin; finishing with th
 
 INTERPRETERS=(bash)
 if [ "$(uname -s)" = Darwin ] && [ -x /bin/bash ]; then
-    # The CLI's `bash` on a stock Mac is 3.2, older than every array idiom we lean on.
     INTERPRETERS+=(/bin/bash)
 fi
 case "$(uname -s)" in
-    MINGW* | MSYS* | CYGWIN*) RENAME_OK=0 ;; # rename over an open file is refused on Windows
+    MINGW* | MSYS* | CYGWIN*) RENAME_OK=0 ;;
     *) RENAME_OK=1 ;;
 esac
 

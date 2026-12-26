@@ -20,14 +20,12 @@ import { contextUsageReasoningKey } from "./context-usage-reasoning";
 import { listStoredChatMessages } from "./chat-history-storage";
 import { orderBySelectedBranch } from "./message-order";
 
-// Threads with a count on the wire. A model load fires two triggers, and both would otherwise
-// render the template and tokenize.
 const countsInFlight = new Map<string | null, {
   afterModelLoad: boolean;
   loadId: string | null;
 }>();
 
-// Replay a deferred trigger only when the in-flight count did not publish.
+// Replayed only when the in-flight count did not publish.
 const retryAfterInFlight = new Map<string | null, RefreshOptions>();
 let countEpoch = 0;
 
@@ -255,7 +253,7 @@ export async function refreshContextUsage(
   }
   const usageBeforeCount = useChatRuntimeStore.getState().contextUsage;
 
-  // The endpoint refuses during any run, external included, and run end re-fires this effect.
+  // The endpoint refuses during any run; run end re-fires this effect.
   if (Object.values(store.runningByThreadId ?? {}).some(Boolean)) return;
 
   const capturedThreadId = threadId ?? null;
@@ -288,7 +286,7 @@ export async function refreshContextUsage(
   let replayQueued = true;
   let inputsChanged = stale;
   try {
-    // Exclude a captured null: New Chat keeps the old conversation mounted until the switch settles.
+    // Exclude a null thread id: New Chat keeps the old conversation mounted until the switch settles.
     const readOwnBranch = (): readonly ThreadMessage[] | null =>
       capturedThreadId != null &&
       useChatRuntimeStore.getState().activeThreadId === capturedThreadId
@@ -298,9 +296,8 @@ export async function refreshContextUsage(
     const liveBranch = readOwnBranch();
 
     let runMessages: readonly ThreadMessage[];
-    // re-read before publishing so a turn sent during the count invalidates it.
     let countedBranch: string | null = null;
-    // only the last id witnesses the fallback because stored and runtime records hash differently.
+    // Compare only last ids: stored and runtime records hash differently.
     let countedLastId: string | null = null;
     const fromLiveBranch = liveBranch != null;
     if (fromLiveBranch) {
@@ -314,13 +311,12 @@ export async function refreshContextUsage(
       ).map(storedMessageToRunMessage);
     }
 
-    // /chat/count_tokens rejects images; hashing or sending their base64 can block the UI thread.
+    // count_tokens rejects images, and their base64 can block the UI thread.
     if (messagesContainImage(runMessages)) return;
 
-    // audio is omitted from toOpenAIMessages, so counting would price only its text.
+    // toOpenAIMessages omits audio, so a count would price only the text.
     if (hasUncountableChatAudio(runMessages)) return;
 
-    // video counting misses server-side frames; declining also avoids hashing up to 85 MB.
     if (hasUncountableChatVideo(runMessages)) return;
 
     if (
@@ -346,7 +342,7 @@ export async function refreshContextUsage(
       const currentStore = useChatRuntimeStore.getState();
       return (
         !stale() &&
-        // Compared even when null: a count started with no thread must not land on one since opened.
+        // Compare even null: a no-thread count must not land on a later thread.
         currentStore.activeThreadId === capturedThreadId &&
         currentStore.contextUsage === usageBeforeCount &&
         !Object.values(currentStore.runningByThreadId ?? {}).some(Boolean)
@@ -395,8 +391,6 @@ export async function refreshContextUsage(
     const { input_tokens: inputTokens, model: countedModel } =
       await countChatInputTokens(payload, serializedPayload);
 
-    // The response type is a compile-time assertion only: anything else answering 200 would put
-    // undefined on the bar and throw from toLocaleString.
     if (
       typeof inputTokens !== "number" ||
       !Number.isFinite(inputTokens) ||
@@ -405,8 +399,7 @@ export async function refreshContextUsage(
       replayQueued = false;
       return;
     }
-    // The endpoint counts with whatever is resident, never the model asked for: a load from
-    // another tab returns another tokenizer's total, which the checkpoint guards cannot see.
+    // The count uses the resident model, which another tab may have changed.
     if (countedModel != null && countedModel !== capturedCheckpoint) {
       replayQueued = false;
       return;
@@ -436,7 +429,6 @@ export async function refreshContextUsage(
     published = true;
   } catch {
     replayQueued = false;
-    // Background recount should not interrupt chat; saved usage stays visible.
   } finally {
     countsInFlight.delete(capturedThreadId);
     const queued = retryAfterInFlight.get(capturedThreadId);

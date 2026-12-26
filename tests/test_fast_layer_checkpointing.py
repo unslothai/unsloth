@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""pre_patch's fast decoder-layer forwards keep transformers' layer gradient checkpointing.
-
-transformers <= 5.22 checkpoints in GradientCheckpointingLayer.__call__; >= 5.23 in a wrapper that
-__init_subclass__ puts on the class forward and that only checkpoints while it is type(self).forward.
-Replacing the class forward with a fast forward (and the gate around it) dropped checkpointing.
-"""
+"""transformers >= 5.23 only checkpoints while the class forward is type(self).forward."""
 
 import inspect
 import sys
@@ -88,7 +83,6 @@ def test_fast_decoder_layer_forward_keeps_layer_checkpointing(monkeypatch):
         out = layer(x, attention_mask = None, use_cache = True, past_key_values = object())
         expected = layer.proj(x) * 2 if marked else layer.proj(x) + 1
         torch.testing.assert_close(out, expected)
-        # One checkpoint per layer call, with caching turned off as transformers does.
         assert [n for n, _ in calls] == [1], (marked, calls)
         assert calls[0][1]["use_cache"] is False and calls[0][1]["past_key_values"] is None
         layer.eval()(x)

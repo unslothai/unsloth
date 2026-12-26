@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Transformer quantisation tests with torch and torchao stubbed in sys.modules; CPU-only."""
-
 from __future__ import annotations
 
 import os
@@ -47,7 +45,6 @@ def _stub_torch(
     torch.cuda = types.SimpleNamespace(
         is_available = lambda: cuda_available,
         get_device_capability = lambda *a: cc,
-        # Data-center name by default; consumer tests pass a GeForce name.
         get_device_name = lambda *a: device_name,
     )
     monkeypatch.setitem(sys.modules, "torch", torch)
@@ -74,7 +71,6 @@ def test_dense_transformer_supported_requires_cuda_bf16(monkeypatch):
 
 
 def _allow(monkeypatch, allowed):
-    """Force ``_scheme_supported`` to accept only ``allowed`` (simulates smoke results)."""
     monkeypatch.setattr(tq, "_scheme_supported", lambda scheme, device, **kw: scheme in allowed)
 
 
@@ -92,7 +88,7 @@ def test_auto_blackwell_prefers_int8_then_walks_the_ladder(monkeypatch):
 
 
 def test_auto_consumer_blackwell_prefers_int8(monkeypatch):
-    # Consumer Blackwell (RTX 50xx): fp8 FP32 accumulate is halved, int8 is full-rate.
+    # Consumer Blackwell halves fp8 FP32 accumulate, while int8 is full-rate.
     _stub_torch(monkeypatch, cc = (10, 0), device_name = "NVIDIA GeForce RTX 5090")
     _allow(monkeypatch, {TQ_NVFP4, TQ_MXFP8, TQ_FP8, TQ_INT8})
     assert select_transformer_quant_scheme(_target(), "auto") == TQ_INT8
@@ -101,7 +97,6 @@ def test_auto_consumer_blackwell_prefers_int8(monkeypatch):
 
 
 def test_auto_consumer_ada_prefers_int8(monkeypatch):
-    # Consumer Ada (RTX 4090): int8 runs ~2x fp8's nerfed FP32-accumulate rate.
     _stub_torch(monkeypatch, cc = (8, 9), device_name = "NVIDIA GeForce RTX 4090")
     _allow(monkeypatch, {TQ_FP8, TQ_INT8})
     assert select_transformer_quant_scheme(_target(), "auto") == TQ_INT8
@@ -135,7 +130,7 @@ def test_auto_ada_hopper_prefers_int8_then_fp8(monkeypatch):
 
 def test_auto_ampere_prefers_int8(monkeypatch):
     _stub_torch(monkeypatch, cc = (8, 0))
-    _allow(monkeypatch, {TQ_FP8, TQ_INT8})  # no fp8 cores on Ampere
+    _allow(monkeypatch, {TQ_FP8, TQ_INT8})
     assert select_transformer_quant_scheme(_target(), "auto") == TQ_INT8
     _stub_torch(monkeypatch, cc = (8, 6))
     assert select_transformer_quant_scheme(_target(), "auto") == TQ_INT8
@@ -151,7 +146,6 @@ def test_explicit_scheme_honored_or_none(monkeypatch):
     _stub_torch(monkeypatch, cc = (8, 0))
     _allow(monkeypatch, {TQ_INT8})
     assert select_transformer_quant_scheme(_target(), "int8") == TQ_INT8
-    # An explicit unsupported scheme is not downgraded: None means the GGUF fallback.
     assert select_transformer_quant_scheme(_target(), "fp8") is None
     assert select_transformer_quant_scheme(_target(), "nvfp4") is None
 
@@ -173,8 +167,6 @@ def test_scheme_supported_shortcircuits(monkeypatch):
 
 
 class _FakeTensor:
-    """Records the probe's zero-row write so the assertion below can check it happened."""
-
     def __init__(self):
         self.zeroed = []
 
@@ -245,8 +237,7 @@ def test_smoke_probe_caches_and_tolerates_failure(monkeypatch):
     tqz.quantize_ = _quantize_boom
     assert tq._smoke_probe(TQ_FP8, "cuda") is False
 
-    # torchao's fp8 scale has no eps clamp, so a zero row gives NaN unless floored: probe must check finiteness.
-    # int8, not fp8: the fp8 config imports PerRow, which this stub lacks.
+    # torchao's fp8 scale has no eps clamp, so zero rows can give NaN; int8 here as the stub lacks PerRow.
     tq._SMOKE_CACHE.clear()
     tqz.quantize_ = _quantize_ok
     finite["ok"] = False
@@ -254,7 +245,7 @@ def test_smoke_probe_caches_and_tolerates_failure(monkeypatch):
 
 
 def test_the_smoke_probe_does_not_cache_an_out_of_memory(monkeypatch):
-    # The probe runs before eviction, so OOM is expected; caching it would refuse explicit requests forever.
+    # The probe runs before eviction, so caching an OOM would refuse explicit requests forever.
     class _OOM(RuntimeError):
         pass
 
@@ -314,7 +305,6 @@ def test_the_smoke_probe_does_not_cache_an_out_of_memory(monkeypatch):
     assert tq._smoke_probe(TQ_INT8, "cuda") is False
     assert tq._SMOKE_CACHE == {(TQ_INT8, "cuda"): False}
 
-    # Pre-eviction callers get "could not tell" on OOM, since eviction may free the VRAM needed.
     tq._SMOKE_CACHE.clear()
     fault[0] = _OOM("CUDA out of memory. Tried to allocate 2.00 GiB")
     assert tq._smoke_probe(TQ_INT8, "cuda", unproven_ok = True) is True
@@ -323,8 +313,7 @@ def test_the_smoke_probe_does_not_cache_an_out_of_memory(monkeypatch):
     assert tq._smoke_probe(TQ_INT8, "cuda", unproven_ok = True) is False
 
 
-# The probe runs in a child because a CUDA context is never released (~800 MiB per backend).
-# Verdict parity with the in-process probe is the contract.
+# The probe runs in a child, as CUDA contexts are never released; verdicts must match in-process.
 
 
 @pytest.fixture(autouse = True)
@@ -339,7 +328,6 @@ def _reset_child_probe_state():
 
 
 def test_the_child_answers_for_every_scheme_in_one_go(monkeypatch):
-    # One child, not one per ladder step: spawning costs ~4 s (importing torch).
     _stub_torch(monkeypatch)
     spawns = {"n": 0}
 
@@ -375,7 +363,6 @@ def test_a_child_out_of_memory_is_not_cached_and_is_not_a_verdict(monkeypatch):
 
 
 def test_no_child_falls_back_to_the_in_process_probe(monkeypatch):
-    # A frozen build or sandbox that refuses to spawn must still load a model.
     _stub_torch(monkeypatch)
     monkeypatch.setattr(tq, "_child_probe_table", lambda device: None)
     monkeypatch.setattr(tq, "_smoke_probe", lambda *a, **k: True)
@@ -400,7 +387,6 @@ def test_a_cached_scheme_does_not_spawn_a_child(monkeypatch):
 
 
 def test_the_child_entry_posts_one_table_covering_every_scheme(monkeypatch):
-    # Every scheme is attempted after a failure: verdicts are independent and the CUDA context is paid once.
     posted = []
     monkeypatch.setattr(
         tq,
@@ -427,7 +413,7 @@ def test_a_spawn_failure_is_remembered_so_it_is_paid_once(monkeypatch):
 
 
 class _FakeProbeChild:
-    """dies_on None is a wedged child that survives SIGKILL; its lifetime record must survive too."""
+    """dies_on None is a wedged child that survives SIGKILL."""
 
     def __init__(self, dies_on = "terminate"):
         self.pid = 4321
@@ -492,7 +478,6 @@ class _FakeSpawnContext:
 
 @pytest.fixture
 def _probe_lifetime_records(monkeypatch):
-    """Capture what the probe adopts and forgets, without touching the real record."""
     import utils.process_lifetime as pl
 
     records = {"adopted": [], "forgotten": []}
@@ -551,7 +536,7 @@ def test_the_queue_is_built_with_the_lease_secret_already_scrubbed(
 def test_a_transient_spawn_oserror_is_retried_rather_than_latched(
     monkeypatch, _probe_lifetime_records
 ):
-    # Spawn OSErrors are often transient; latching would pin the ~800 MiB in-process probe until restart.
+    # Spawn OSErrors are often transient, so one must not latch the in-process probe.
     import multiprocessing
 
     calls = {"n": 0}
@@ -572,7 +557,6 @@ def test_a_transient_spawn_oserror_is_retried_rather_than_latched(
 
 
 def test_a_host_that_refuses_every_spawn_stops_being_asked(monkeypatch):
-    # Retry is bounded: repeated OSErrors look like a sandbox that will never spawn.
     import multiprocessing
 
     calls = {"n": 0}
@@ -591,7 +575,6 @@ def test_a_host_that_refuses_every_spawn_stops_being_asked(monkeypatch):
 
 
 def test_a_child_that_survives_terminate_is_killed(_probe_lifetime_records):
-    # Giving up after terminate would hold the VRAM for the 180 s timeout, or forever if wedged.
     child = _FakeProbeChild(dies_on = "kill")
     child.start()
     assert tq._close_probe_child(child, _FakeProbeQueue()) is True
@@ -600,7 +583,6 @@ def test_a_child_that_survives_terminate_is_killed(_probe_lifetime_records):
 
 
 def test_a_child_that_survives_kill_keeps_its_breadcrumb_and_is_reported(_probe_lifetime_records):
-    # A survivor keeps its handle so the sweep can retry it.
     child = _FakeProbeChild(dies_on = None)
     child.start()
     assert tq._close_probe_child(child, _FakeProbeQueue()) is False
@@ -619,7 +601,6 @@ def test_a_clean_exit_forgets_the_pid(_probe_lifetime_records):
 
 
 def test_the_probe_body_separates_an_oom_from_a_verdict(monkeypatch):
-    # Both the child and the in-process fallback call _run_smoke_probe, so this pins them together.
     class _OOM(RuntimeError):
         pass
 
@@ -667,12 +648,11 @@ def test_an_oom_is_recognised_however_it_is_spelled():
 
 
 def test_an_unusable_scheme_names_the_fault_the_user_can_actually_fix(monkeypatch):
-    # The selector folds three faults into one None, and explicit schemes fail CLOSED, so 409 must say which.
     monkeypatch.setattr(tq, "_TORCHAO_UNAVAILABLE", (None,))
     assert tq.explain_unusable_scheme("z-image-turbo", "fp8") == (
         "'fp8' is not usable for family 'z-image-turbo' on this GPU"
     )
-    # The deny list holds on every GPU. mxfp8, not fp8: fp8 on qwen-image is no longer denied.
+    # mxfp8, not fp8, because fp8 on qwen-image is not denied.
     denied = tq.explain_unusable_scheme("qwen-image", "mxfp8")
     assert "measured accuracy gate" in denied and "whatever the GPU" in denied
     assert "on this GPU" not in denied.replace("whatever the GPU", "")
@@ -749,9 +729,9 @@ def _stub_device_name(monkeypatch, name):
     [
         "NVIDIA GeForce RTX 5090",
         "NVIDIA GeForce RTX 4090",
-        "NVIDIA RTX A4000",  # workstation: A4000 token, NOT the data-center A40
+        "NVIDIA RTX A4000",  # A4000, not the data-center A40
         "NVIDIA RTX A5000",
-        "NVIDIA Some Future Card 9000",  # unknown -> consumer (fast accum is free on DC)
+        "NVIDIA Some Future Card 9000",  # unknown counts as consumer
     ],
 )
 def test_is_consumer_gpu_true(monkeypatch, name):
@@ -805,7 +785,7 @@ def test_make_filter_fn(monkeypatch):
 
 
 def test_require_bf16_schemes_excludes_nvfp4():
-    # fp8/mxfp8 assert a bf16 weight (torchao 0.17), so they gate on it; nvfp4 quantises fp32 fine.
+    # fp8/mxfp8 assert a bf16 weight (torchao 0.17); nvfp4 quantises fp32 fine.
     from core.inference.diffusion_transformer_quant import (
         _REQUIRE_BF16_SCHEMES,
         TQ_FP8,
@@ -841,7 +821,7 @@ def test_make_filter_fn_require_bf16_skips_non_bf16(monkeypatch):
 
 
 def test_make_filter_fn_int8_excludes_modulation_and_embedders(monkeypatch):
-    # int8 skips M=1 modulation/embedder linears (torch._int_mm needs M >= 16); fp8 keeps everything.
+    # int8 skips M=1 modulation/embedder linears because torch._int_mm needs M >= 16.
     from core.inference.diffusion_transformer_quant import _INT8_EXCLUDE_NAME_TOKENS
 
     class _Lin:
@@ -882,7 +862,6 @@ def test_make_filter_fn_int8_excludes_modulation_and_embedders(monkeypatch):
 
 
 def test_exclude_tokens_for_scheme_shared_by_runtime_and_builder():
-    # Runtime and offline prequant must share the int8 exclusion, else artifacts bake the M=1 linears.
     from core.inference.diffusion_transformer_quant import (
         _INT8_EXCLUDE_NAME_TOKENS,
         exclude_tokens_for_scheme,
@@ -939,7 +918,6 @@ def test_exclude_tokens_for_scheme_family(monkeypatch):
 
 
 def test_resolve_fast_accum(monkeypatch):
-    # GPU-class-derived accumulate made fp8 2x slower than int8 on RTX 6000 Ada; a no-op on B200.
     for consumer in (True, False):
         monkeypatch.setattr(tq, "_is_consumer_gpu", lambda *a, _c = consumer: _c)
         assert tq._resolve_fast_accum(None) is True
@@ -948,7 +926,6 @@ def test_resolve_fast_accum(monkeypatch):
 
 
 def test_fp8_config_uses_per_row_granularity():
-    """FP8 must use PerRow: the per-tensor default collapses the denoise on outlier activations."""
     torchao_quant = pytest.importorskip("torchao.quantization")
     per_row = getattr(torchao_quant, "PerRow", None)
     if per_row is None:
@@ -961,7 +938,7 @@ def test_fp8_config_uses_per_row_granularity():
 
 
 def test_fp8_config_pins_torch_kernel_preference():
-    """Pin KernelPreference.TORCH: AUTO would pick MSLK and change fp8 rounding bitwise."""
+    """AUTO KernelPreference would pick MSLK and change fp8 rounding bitwise."""
     pytest.importorskip("torchao.quantization")
     try:
         from torchao.quantization.quantize_.common.kernel_preference import KernelPreference
@@ -1033,7 +1010,6 @@ def test_family_deny_auto_skips_mx_and_nvfp4_for_qwen(monkeypatch):
     _allow(monkeypatch, {TQ_FP8, TQ_NVFP4, TQ_MXFP8, TQ_INT8})
     assert select_transformer_quant_scheme(_target(), "auto", family = "qwen-image") == TQ_INT8
     assert select_transformer_quant_scheme(_target(), "auto", family = "qwen-image-edit") == TQ_INT8
-    # fp8 is not denied: activation_value_lb fixed the black frames.
     _allow(monkeypatch, {TQ_FP8, TQ_NVFP4, TQ_MXFP8})
     assert select_transformer_quant_scheme(_target(), "auto", family = "qwen-image") == TQ_FP8
     _allow(monkeypatch, {TQ_NVFP4, TQ_MXFP8})
@@ -1106,7 +1082,6 @@ def test_quantize_transformer_threads_base_repo(monkeypatch):
 
 
 def test_the_attention_trim_families_exclude_their_small_m_text_streams():
-    """Small-M text streams must be excluded: M = 0 is unprojected and M <= 16 trips torch._int_mm."""
     from core.inference.diffusion_transformer_quant import TQ_INT8, exclude_tokens_for_scheme
 
     for family in ("hunyuanvideo-1.5", "hunyuanvideo-1.5-720p"):
@@ -1131,12 +1106,10 @@ def test_the_attention_trim_families_exclude_their_small_m_text_streams():
 
 
 def test_minimax_h3_int8_excludes_its_adaln_projection():
-    """adaln_proj needs an explicit exclude; generic tokens miss it and int8 then fails at M = 1."""
     from core.inference.diffusion_transformer_quant import TQ_INT8, exclude_tokens_for_scheme
 
     assert "adaln_proj" in exclude_tokens_for_scheme(TQ_INT8, "minimax-h3")
 
-    # Fails if a generic token starts matching adaln_proj, so the family entry can be reconsidered.
     from core.inference.diffusion_transformer_quant import _INT8_EXCLUDE_NAME_TOKENS
 
     assert not any(t in "adaln_proj" for t in _INT8_EXCLUDE_NAME_TOKENS)
@@ -1144,7 +1117,6 @@ def test_minimax_h3_int8_excludes_its_adaln_projection():
 
 
 def test_minimax_h3_pads_its_text_stream_instead_of_excluding_it():
-    """Text-stream layers are padded to 32 rows, not excluded; per-row padding is bitwise exact."""
     from core.inference.diffusion_transformer_quant import (
         TQ_INT8,
         exclude_tokens_for_scheme,
@@ -1159,8 +1131,6 @@ def test_minimax_h3_pads_its_text_stream_instead_of_excluding_it():
 
 
 def test_pad_and_exclude_sets_never_overlap():
-    """An excluded Linear is never quantized, so there would be nothing to pad. A name in both
-    lists means one of them is dead, and which one is dead is not visible at the call site."""
     from core.inference.diffusion_transformer_quant import (
         _INT8_FAMILY_PAD_NAME_TOKENS,
         TQ_INT8,
@@ -1176,8 +1146,6 @@ def test_pad_and_exclude_sets_never_overlap():
 
 
 def test_only_minimax_h3_pads_today(monkeypatch):
-    """Only MiniMax-H3 pads its own tokens; streamed qwen-image builds pad the text stream they
-    quantise, while resident builds and the kill switch pad nothing."""
     from core.inference.diffusion_transformer_quant import (
         INT8_TEXT_STREAM_ENV,
         TQ_INT8,
@@ -1203,16 +1171,12 @@ def test_only_minimax_h3_pads_today(monkeypatch):
 
 
 def test_only_int8_pads():
-    """``_int_mm``'s row floor is int8's alone: scaled_mm and the MX/FP4 kernels have no
-    equivalent, so no other scheme should be paying for a pad-and-slice."""
     from core.inference.diffusion_transformer_quant import pad_tokens_for_scheme
     for scheme in ("fp8", "nvfp4", "mxfp8", "auto"):
         assert pad_tokens_for_scheme(scheme, "minimax-h3") == ()
 
 
 def test_quantize_transformer_pads_after_quantising(monkeypatch):
-    """Padding also runs on the runtime dense-quantise path, after quantize_, since it reparents
-    Linears that must already hold quantized weights."""
     _stub_torch(monkeypatch, cc = (10, 0))
     _allow(monkeypatch, {TQ_INT8})
     order = []
@@ -1235,8 +1199,6 @@ def test_quantize_transformer_pads_after_quantising(monkeypatch):
 
 
 def test_quantize_transformer_refuses_when_padding_cannot_be_proven(monkeypatch):
-    """A half-padded transformer crashes inside _int_mm, so a padding failure must fail the whole
-    quantise and fall back to GGUF, not be swallowed."""
     _stub_torch(monkeypatch, cc = (10, 0))
     _allow(monkeypatch, {TQ_INT8})
     tqz = types.ModuleType("torchao.quantization")
@@ -1261,7 +1223,7 @@ def test_quantize_transformer_refuses_when_padding_cannot_be_proven(monkeypatch)
 
 
 def test_apply_small_m_padding_is_inert_without_a_pad_list(monkeypatch):
-    """Without a pad list diffusion_quant_pad is never imported, since it imports torch eagerly."""
+    """diffusion_quant_pad imports torch eagerly."""
     from core.inference.diffusion_transformer_quant import TQ_INT8, apply_small_m_padding
 
     stub = types.ModuleType("core.inference.diffusion_quant_pad")
@@ -1290,7 +1252,6 @@ def test_both_hunyuan_tiers_guard_their_trimmable_streams():
 
 
 def test_an_unlisted_family_has_no_zero_row_guard():
-    """Scoped to the families whose attention path is measured to produce an empty activation."""
     from core.inference.diffusion_transformer_quant import zero_row_tokens_for_scheme
     for family in ("z-image", "qwen-image", "wan2.2-ti2v-5b", "minimax-h3", None):
         assert zero_row_tokens_for_scheme(TQ_NVFP4, family) == ()
@@ -1313,7 +1274,7 @@ def test_the_guard_list_does_not_double_up_with_the_pad_or_exclude_lists():
 def test_quantize_transformer_guards_after_padding(monkeypatch):
     _stub_torch(monkeypatch, cc = (10, 0))
     _allow(monkeypatch, {TQ_NVFP4})
-    # The ordering under test, not the family's measured nvfp4 deny (HunyuanVideo-1.5 failed the gate).
+    # HunyuanVideo-1.5 is nvfp4-denied, so clear the deny list to test ordering.
     monkeypatch.setattr(tq, "_FAMILY_SCHEME_DENY", {})
     order = []
     tqz = types.ModuleType("torchao.quantization")
@@ -1364,7 +1325,6 @@ def test_a_guard_failure_fails_the_whole_quantise(monkeypatch):
 
 
 def test_apply_zero_row_guard_is_inert_without_a_guard_list(monkeypatch):
-    """apply_zero_row_guard is inert, and imports nothing, without a guard list."""
     from core.inference.diffusion_transformer_quant import apply_zero_row_guard
 
     stub = types.ModuleType("core.inference.diffusion_quant_pad")
@@ -1378,7 +1338,6 @@ def test_apply_zero_row_guard_is_inert_without_a_guard_list(monkeypatch):
 
 
 def test_the_training_deny_is_a_superset_of_the_inference_deny():
-    # Anything inference refuses, training must refuse too; never the other way round.
     from core.inference.diffusion_transformer_quant import (
         _FAMILY_SCHEME_DENY,
         TQ_SCHEMES,
@@ -1392,7 +1351,6 @@ def test_the_training_deny_is_a_superset_of_the_inference_deny():
             if _family_denied(fam, scheme):
                 assert _family_train_denied(fam, scheme), (fam, scheme)
 
-    # qwen-image fp8 renders but is not cleared for training.
     for fam in ("qwen-image", "qwen-image-edit"):
         assert not _family_denied(fam, TQ_FP8)
         assert _family_train_denied(fam, TQ_FP8)
@@ -1413,7 +1371,7 @@ def test_auto_scheme_candidates_lists_the_whole_ladder_not_just_the_winner(monke
 
 
 def test_the_candidate_list_agrees_with_the_selector_on_the_winner(monkeypatch):
-    # The selector's answer must head the candidate list, or retry could propose a scheme auto refuses.
+    # The selector's answer must head the list, or retry could propose a scheme auto refuses.
     from core.inference.diffusion_transformer_quant import auto_scheme_candidates
     for cc, allowed, family in (
         ((10, 0), {TQ_FP8, TQ_MXFP8, TQ_INT8}, None),
@@ -1433,7 +1391,6 @@ def _prefer(
     row,
     family = "fake-video",
 ):
-    """Install one ``_FAMILY_AUTO_PREFER`` row."""
     monkeypatch.setattr(tq, "_FAMILY_AUTO_PREFER", {family: row})
 
 
@@ -1558,7 +1515,7 @@ def test_the_shipped_prefer_table_keeps_the_ladder_as_it_was(monkeypatch):
         "qwen-image-2.1",
         "wan2.2-t2v-a14b",
     }
-    # An nvfp4-bearing auto head needs a passing gate record, the image rule; none ships ungated.
+    # An nvfp4-bearing auto head needs a passing gate record.
     ungated = {
         name
         for name, row in tq._FAMILY_AUTO_PREFER.items()
@@ -1592,9 +1549,7 @@ def test_the_shipped_prefer_table_keeps_the_ladder_as_it_was(monkeypatch):
 
 
 def _stub_nvfp4_backend(monkeypatch, answer):
-    """Make ``select_nvfp4_backend`` answer ``answer``, or raise when it is "raises"."""
     from core.inference import diffusion_nvfp4_ops as ops
-
     def _answer(device = None):
         if answer == "raises":
             raise RuntimeError("probe blew up")
@@ -1686,7 +1641,6 @@ def test_the_floor_and_the_consumer_rule_still_outrank_the_backend(monkeypatch):
 
 
 def _gate_lifted(monkeypatch, passed = True):
-    """A passing gate record on every backend (or none): what a measured A14B record would read as."""
     monkeypatch.setattr(tq, "_nvfp4_gate_passed", lambda family, base_repo: passed)
     monkeypatch.setattr(tq, "_nvfp4_gate_backend_ok", lambda family, base_repo, device: passed)
 
@@ -1782,7 +1736,7 @@ def test_the_other_three_measured_video_families_were_not_promoted(monkeypatch):
 
 
 def test_divisible_for_scheme_matches_each_gemm():
-    """scaled_mm (fp8, and torchao's nvfp4 path) needs 16-aligned dims and MX block scaling 32."""
+    """scaled_mm (fp8, torchao nvfp4) needs 16-aligned dims; MX block scaling needs 32."""
     from core.inference.diffusion_transformer_quant import divisible_for_scheme
 
     assert divisible_for_scheme(TQ_FP8) == 16
@@ -1842,7 +1796,7 @@ def test_the_pre_eviction_gate_does_not_refuse_on_an_indeterminate_probe(monkeyp
 
 
 def test_a_refusal_reason_does_not_carry_server_paths(monkeypatch):
-    # The import error becomes the 409 detail and may name absolute paths; strip it, log it whole.
+    # The import error becomes the 409 detail and may name server paths, so strip it but log it.
     monkeypatch.setattr(tq, "_TORCHAO_UNAVAILABLE", None)
     monkeypatch.setattr(tq, "is_stubbed", lambda pkg: False)
     broken = types.ModuleType("torchao.quantization")
@@ -1871,8 +1825,6 @@ def test_paths_are_stripped_without_eating_dotted_module_names():
 
 
 class _RecordingConfig:
-    """Stands in for a torchao config dataclass: records every kwarg it was built with."""
-
     built: list = []
 
     def __init__(
@@ -1922,7 +1874,7 @@ def test_fp8_config_disables_torchao_inductor_config_and_keeps_its_kwargs(monkey
 
 
 def test_quiet_config_omits_the_kwarg_when_the_class_does_not_accept_it():
-    """The mx_formats configs have no set_inductor_config, so the helper must not raise TypeError on them."""
+    """The mx_formats configs have no set_inductor_config, so the helper must not raise TypeError."""
 
     class _NoKnob:
         def __init__(self, use_triton_kernel = True):
@@ -1934,7 +1886,6 @@ def test_quiet_config_omits_the_kwarg_when_the_class_does_not_accept_it():
 
 
 def test_quiet_config_is_reenabled_by_env(monkeypatch):
-    """UNSLOTH_TORCHAO_INDUCTOR_CONFIG=1 restores torchao's default so the two behaviours can be benchmarked A/B."""
     monkeypatch.setenv("UNSLOTH_TORCHAO_INDUCTOR_CONFIG", "1")
     assert tq._quiet_config(_RecordingConfig).set_inductor_config is True
     monkeypatch.setenv("UNSLOTH_TORCHAO_INDUCTOR_CONFIG", "0")
@@ -2014,7 +1965,6 @@ def _nvfp4_runtime(monkeypatch, order):
 
 
 def test_quantize_transformer_applies_the_policy_when_one_resolves(monkeypatch):
-    """An explicit nvfp4 on a gated base quantises the policy's layers, never the whole model."""
     order: list = []
     _nvfp4_runtime(monkeypatch, order)
     policy = types.SimpleNamespace(policy_id = "zimg_rg76_v1", version = 1)
@@ -2058,7 +2008,6 @@ def test_quantize_transformer_quantises_the_whole_model_without_a_policy(monkeyp
 
 
 def test_quantize_transformer_only_asks_about_a_policy_for_nvfp4(monkeypatch):
-    """fp8 on a base that HAS an nvfp4 policy is still whole-model fp8."""
     order: list = []
     _stub_torch(monkeypatch, cc = (10, 0))
     _allow(monkeypatch, {TQ_FP8})
@@ -2137,7 +2086,6 @@ def _gate_row(family, base_repo, policy_id, **overrides):
 
 
 def _gate(monkeypatch, tmp_path, *rows):
-    """Point the gate module at a record file holding ``rows`` (none = the shipped, empty state)."""
     import json
 
     import core.inference.diffusion_nvfp4_gate as gate
@@ -2194,7 +2142,7 @@ def test_a_gated_row_is_inert_without_a_record_and_leads_with_one(monkeypatch, t
 
 
 def test_the_gated_head_stands_on_any_backend_a_passing_record_names(monkeypatch, tmp_path):
-    """One policy can hold artifacts gated on either backend; neither may lose nvfp4 to row order."""
+    """One policy can hold artifacts gated on either backend; row order must not drop nvfp4."""
     _stub_torch(monkeypatch, cc = (10, 0))
     _allow(monkeypatch, {TQ_NVFP4, TQ_FP8, TQ_MXFP8, TQ_INT8})
     _gate(
@@ -2403,8 +2351,6 @@ def test_the_unsupported_kind_reason_names_the_kind_and_the_two_that_work():
 
 
 class _Denoiser:
-    """A module as the gate reads one: parameters that report a dtype."""
-
     def __init__(
         self,
         dtype = "torch.bfloat16",
@@ -2515,7 +2461,7 @@ def _capable_host(
     torchao_reason = None,
     cap = (8, 9),
 ):
-    """Fake CUDA host past the arch floor; compile_eligible is forced true for namespace targets."""
+    """compile_eligible is forced true because the targets are plain namespaces."""
     from core.inference import diffusion_speed
 
     monkeypatch.setattr(diffusion_speed, "compile_eligible", lambda target, **kw: True)
@@ -2532,7 +2478,6 @@ def test_a_capable_host_advertises_dense_quant(monkeypatch):
 
 
 def test_a_host_whose_torchao_cannot_import_advertises_nothing(monkeypatch):
-    """Unimportable torchao must report no capability, else the picker advertises rows that fall back."""
     _capable_host(monkeypatch, torchao_reason = "ImportError: cannot import name 'ScalingType'")
     assert tq.dense_quant_host_capable(_target()) is False
 
@@ -2549,7 +2494,7 @@ def test_an_unsupported_device_advertises_nothing(monkeypatch):
 
 
 def test_a_probed_failure_withdraws_the_capability(monkeypatch):
-    """The arch floor is necessary, not sufficient: a probed failure must not stay advertised."""
+    """The arch floor is necessary, not sufficient."""
     _capable_host(monkeypatch)
     assert tq.dense_quant_host_capable(_target()) is True
     tq._SMOKE_CACHE.update({(TQ_FP8, "cuda:0"): False, (TQ_INT8, "cuda:0"): False})
@@ -2559,7 +2504,7 @@ def test_a_probed_failure_withdraws_the_capability(monkeypatch):
 
 
 def test_an_explicit_only_scheme_does_not_make_auto_capable(monkeypatch):
-    """`auto` cannot pick nvfp4, so a host that runs only nvfp4 has nothing automatic to offer."""
+    """`auto` cannot pick nvfp4."""
     _capable_host(monkeypatch, cap = (10, 0))
     tq._SMOKE_CACHE.update(
         {
@@ -2627,7 +2572,7 @@ def test_an_int8_checkpoint_is_recognised(tmp_path):
 
 @pytest.mark.parametrize("local_dir", [None, "", "/nonexistent/path"])
 def test_no_snapshot_is_no_verdict(local_dir):
-    """Without a local snapshot this must not guess, and must never reach the network."""
+    """Without a local snapshot this must not guess or reach the network."""
     assert tq.stored_denoiser_precision(local_dir) is None
 
 
@@ -2639,7 +2584,6 @@ def _cached_snapshot(cache, repo_id, dtype):
 
 
 def test_an_offline_hub_id_reads_its_cached_snapshot(tmp_path, monkeypatch):
-    """An offline load passes a repo id (nothing staged); the cached snapshot still carries the headers."""
     import torch
     from huggingface_hub import constants
 
@@ -2652,7 +2596,7 @@ def test_an_offline_hub_id_reads_its_cached_snapshot(tmp_path, monkeypatch):
 
 
 def test_an_offline_hub_id_reads_studios_live_cache(tmp_path, monkeypatch):
-    """Studio can move its cache at runtime; the loaders read from there, so the probe must too."""
+    """Studio can move its cache at runtime, so the probe must read where the loaders do."""
     import torch
     from huggingface_hub import constants
     from utils import hf_cache_settings
@@ -2665,7 +2609,6 @@ def test_an_offline_hub_id_reads_studios_live_cache(tmp_path, monkeypatch):
 
 
 def test_a_recovered_source_precision_blocks_the_quant(tmp_path):
-    """The recovered marker feeds the same refusal the Ideogram loader's marker does."""
     import torch
 
     _write_shard(tmp_path, "transformer", torch.float8_e4m3fn)
@@ -2678,8 +2621,6 @@ def test_a_recovered_source_precision_blocks_the_quant(tmp_path):
 
 
 def test_a_host_that_cannot_compile_advertises_nothing(monkeypatch):
-    """The loader keeps a pipeline dense when nothing can compile it, so there is no path to sell.
-    Reachable on a Windows CUDA install with no Triton wheel, and under TORCHDYNAMO_DISABLE."""
     from core.inference import diffusion_speed
 
     _capable_host(monkeypatch)
@@ -2690,7 +2631,7 @@ def test_a_host_that_cannot_compile_advertises_nothing(monkeypatch):
 
 
 def test_a_later_shard_still_reveals_a_narrow_source(tmp_path):
-    """Narrow checkpoints keep norms and embeddings wide, so shard one can be entirely bf16."""
+    """Narrow checkpoints keep norms and embeddings wide, so shard one can be all bf16."""
     import torch
     from safetensors.torch import save_file
 

@@ -8102,6 +8102,7 @@ export const uk = {
     skippedUpdates: "Оновлення {components} наразі пропущено",
     vulkanFaster: "Швидше більш ніж на 10%",
     noRestart: "Перезапуск не потрібен",
+    takenBack: "У {component} {version} є помилка, і цю версію відкликано. Оновлення поверне {target}.",
     downloadSize: "Обсяг завантаження: {size}",
     backendChange: "Бекенд: {change}",
     updating: "Оновлення {component}...",

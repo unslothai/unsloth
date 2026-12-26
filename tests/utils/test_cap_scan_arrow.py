@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The pre-tokenized cap scan answers from Arrow lengths when it can, and its verdict
-never differs from the row-by-row pass it short-circuits."""
+"""The Arrow cap scan must match the row pass."""
 
 from __future__ import annotations
 

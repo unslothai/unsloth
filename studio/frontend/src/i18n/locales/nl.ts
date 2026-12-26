@@ -8117,6 +8117,7 @@ export const nl = {
     skippedUpdates: "De updates van {components} voorlopig overgeslagen",
     vulkanFaster: "Meer dan 10% sneller",
     noRestart: "Opnieuw starten niet nodig",
+    takenBack: "{component} {version} bevat een fout en is teruggetrokken. De update gaat terug naar {target}.",
     downloadSize: "{size} downloaden",
     backendChange: "Backend {change}",
     updating: "{component} bijwerken...",

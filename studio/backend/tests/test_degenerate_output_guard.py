@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A reply that degenerates into one repeated character (NaN logits: Qwen4 streams "/" every step) is cut short,
-its llama-server slot is erased so the next turn does not restore the poisoned state, and the user gets an error."""
+"""A one-character loop poisons the slot state, so the slot is erased."""
 
 import contextlib
 import functools

@@ -1,10 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-# Run install.sh and SIGTERM its process GROUP partway through, like quitting the desktop app.
-# Usage: bash .github/scripts/interrupt-install.sh "<marker>" "<logfile>" [-- install args]
-#   <marker>  log regex to wait for before killing; "" kills at deadline.
-# Env: KILL_AT_SECONDS deadline (default 900), KILL_GRACE grace before SIGKILL (default 10)
 set -uo pipefail
 
 MARKER="${1:-}"
@@ -17,21 +13,19 @@ KILL_GRACE="${KILL_GRACE:-10}"
 mkdir -p "$(dirname "$LOG")"
 : > "$LOG"
 
-# The desktop writes this marker before spawning the installer. Never cleared, by design.
 for _marker_dir in "${UNSLOTH_STUDIO_HOME:-}" "$HOME/.unsloth/studio"; do
   [ -n "$_marker_dir" ] || continue
   mkdir -p "$_marker_dir" 2>/dev/null || continue
   : > "$_marker_dir/.desktop-install-in-progress" 2>/dev/null || true
 done
 
-# Job control makes $! the pgid, so `kill -- -$!` reaches every descendant.
+# Job control makes $! the pgid for `kill -- -$!`.
 set -m
 bash install.sh "$@" > "$LOG" 2>&1 &
 PID=$!
 set +m
 echo "[interrupt] installer pid/pgid=$PID marker='${MARKER}' deadline=${KILL_AT_SECONDS}s"
 
-# The dep pass rewrites one line with \r, so sub-steps are CR-separated segments.
 SUB_RE='\[[=-]+\][[:space:]]*[0-9]+/[0-9]+[[:space:]]'
 phase_lines() { tr '\r' '\n' < "$LOG" 2>/dev/null || true; }
 
@@ -63,7 +57,7 @@ for i in $(seq 1 $(( KILL_AT_SECONDS * 5 ))); do
     break
   fi
   if [ -n "$MARKER" ] && grep -qE "$MARKER" "$LOG" 2>/dev/null; then
-    # Signal at detection, never after a delay: labels print before the work they name.
+    # Signal at detection: labels print before the work they name.
     if ! kill -0 "$PID" 2>/dev/null; then
       reason="exited-before-signal"
       break
@@ -87,7 +81,7 @@ if [ "$killed" = "true" ]; then
     kill -0 "$PID" 2>/dev/null || break
     sleep 1
   done
-  # Unconditional, and to the group: uv/python children survive SIGTERM to the leader.
+  # To the group: uv/python children survive SIGTERM to the leader.
   echo "[interrupt] SIGKILL to process group -$PID"
   kill -KILL -- -"$PID" 2>/dev/null || kill -KILL "$PID" 2>/dev/null || true
 fi
@@ -120,7 +114,7 @@ if marked_phase_over; then
   mismatch=true
   echo "::warning::killed in '$_last_phase', not the marked phase -- that phase was already over"
 fi
-# Only simple values: the workflow sources this file.
+# Simple values only: the workflow sources this.
 {
   echo "interrupt_reason=$reason"
   echo "interrupt_killed=$killed"

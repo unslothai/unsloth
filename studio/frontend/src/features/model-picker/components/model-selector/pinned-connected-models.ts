@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Separate from pinned-models.ts: "::" separator would make external ids show as phantom pins.
+// pinned-models.ts's "::" would create phantom pins.
 
 import { create } from "zustand";
 
@@ -20,7 +20,6 @@ function readPinned(): string[] {
   }
 }
 
-/** `absent` is a peer's reset and unpins; `unreadable` (revoked or unparseable) must change nothing. */
 type StoredRecord =
   | { readonly kind: "list"; readonly ids: string[] }
   | { readonly kind: "absent" }
@@ -47,7 +46,6 @@ function storedRecord(): StoredRecord {
   }
 }
 
-// Ids this window pinned but could not persist; tracked, not inferred from what the record lacks.
 let storageWritable = true;
 let unpersisted = new Set<string>();
 
@@ -61,13 +59,11 @@ function writePinned(pinned: string[], added: string | null = null): void {
   } catch {
     storageWritable = false;
   }
-  // Only `added` is certainly unpublished; re-reading the record would resurrect peer removals.
   const carried = new Set([...unpersisted].filter((id) => pinned.includes(id)));
   if (added !== null) carried.add(added);
   unpersisted = carried;
 }
 
-/** Read from the set: a peer's storage event replaces this window's array wholesale. */
 function ourPins(stored: readonly string[], present: readonly string[]): string[] {
   if (storageWritable) return [];
   return [...unpersisted].filter(
@@ -79,13 +75,11 @@ function isOurs(id: string): boolean {
   return !storageWritable && unpersisted.has(id);
 }
 
-/** An id the record carries is no longer ours to re-add, else a peer's pin+unpin resurrects it. */
 function retirePersisted(stored: readonly string[]): void {
   if (unpersisted.size === 0) return;
   for (const id of stored) unpersisted.delete(id);
 }
 
-/** Fresh for other windows, stale only for our unpersisted pins, so it is merged. */
 function persistedBase(fallback: readonly string[]): string[] {
   const record = storedRecord();
   if (record.kind !== "list") {
@@ -93,19 +87,17 @@ function persistedBase(fallback: readonly string[]): string[] {
   }
   const stored = record.ids;
   retirePersisted(stored);
-  // Nothing of ours unwritten: the record wins, else a peer's reorder is overwritten on next toggle.
   if (storageWritable || unpersisted.size === 0) return stored;
   return rebaseOnStored(fallback);
 }
 
-// movePinnedConnected runs on every dragenter: writing each would make a cancelled drag permanent.
+// Writing on every dragenter would make a cancelled drag permanent.
 let dragSnapshot: string[] | null = null;
 
 function sameOrder(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((key, index) => key === b[index]);
 }
 
-/** This window owns row ORDER, the record owns membership. Additions arrive at the front. */
 function rebaseOnStored(order: readonly string[]): string[] {
   const record = storedRecord();
   if (record.kind !== "list") {
@@ -123,7 +115,6 @@ interface PinnedConnectedModelsState {
   togglePinnedConnected: (modelId: string) => void;
   movePinnedConnected: (fromId: string, toId: string) => void;
   beginPinnedConnectedDrag: () => void;
-  /** Idempotent: drop is followed by dragend and only the first may decide. */
   endPinnedConnectedDrag: (commit: boolean) => void;
 }
 
@@ -132,9 +123,8 @@ export const usePinnedConnectedModelsStore = create<PinnedConnectedModelsState>(
     pinned: readPinned(),
     togglePinnedConnected: (modelId) =>
       set((state) => {
-        // Apply the edit to the record: rewriting this window's array would drop a newer peer pin.
+        // Edit the record, or a newer peer pin is lost.
         const base = persistedBase(state.pinned);
-        // Direction from the rendered row, else an unpin could become a pin.
         const unpinning = state.pinned.includes(modelId);
         const without = base.filter((id) => id !== modelId);
         const next = unpinning ? without : [modelId, ...without];
@@ -161,11 +151,10 @@ export const usePinnedConnectedModelsStore = create<PinnedConnectedModelsState>(
         const snapshot = dragSnapshot;
         dragSnapshot = null;
         if (snapshot === null) return state;
-        // The pre-drag order holds this window's unpersisted pins where they are drawn.
         const base = persistedBase(snapshot);
         if (commit && !sameOrder(snapshot, state.pinned)) {
           if (sameOrder(base, state.pinned)) return state;
-          // No event echoes this write, so rebase or a peer's mid-drag pin is erased.
+          // Rebase, or a peer's mid-drag pin is erased.
           const next = rebaseOnStored(state.pinned);
           writePinned(next);
           return sameOrder(next, state.pinned) ? state : { pinned: next };
@@ -177,11 +166,10 @@ export const usePinnedConnectedModelsStore = create<PinnedConnectedModelsState>(
 );
 
 function reloadFromRecord(): void {
-  // The RECORD retires a pin, never event.newValue: equal payloads can hide a peer pin+unpin.
+  // Read storage, not event.newValue, which can hide a peer pin+unpin.
   const next = readPinned();
   retirePersisted(next);
   if (dragSnapshot !== null) return;
-  // Same rule as toggle: an unconditional merge loses a peer's pure reorder.
   usePinnedConnectedModelsStore.setState({
     pinned: persistedBase(usePinnedConnectedModelsStore.getState().pinned),
   });

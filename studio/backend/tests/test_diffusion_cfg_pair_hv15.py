@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Streamed HunyuanVideo-1.5 pairs CFG per block: each branch keeps its own trimmed prompt, so attention stays
-mask-free and the guided render equals two serial calls bit for bit. CPU only."""
+"""Each branch keeps its own trimmed prompt, so attention stays mask-free."""
 
 from __future__ import annotations
 
@@ -63,7 +62,7 @@ def _tiny(
 
 
 def _prompts(seed = 3):
-    """Both prompts padded to one tokenizer length (the pipeline's fixed length); 7 vs 3 valid tokens."""
+    """Both prompts share one padded length; their valid token counts differ."""
     g = torch.Generator().manual_seed(seed)
     pos = torch.randn(1, _LEN, _TEXT, generator = g)
     neg = torch.randn(1, _LEN, _TEXT, generator = g)
@@ -79,7 +78,6 @@ def _loop(
     steps = 5,
     guided = True,
 ):
-    """The HunyuanVideo15Pipeline denoise loop: one call per guider batch, keyword arguments only."""
     (pos, pm), (neg, nm), (byt5, bm) = _prompts()
     g = torch.Generator().manual_seed(5)
     latents = torch.randn(1, 4, 2, 4, 4, generator = g)
@@ -123,7 +121,7 @@ def _block_calls(model):
 
 @pytest.fixture
 def masks_seen(monkeypatch):
-    """Every block attention call's mask (None = the mask-free path) and the batch it ran at."""
+    """Records each block attention's mask; None means the mask-free path."""
     seen: list = []
     stock = attention_dispatch.dispatch_attention_fn
 
@@ -170,7 +168,6 @@ def test_streamed_hv15_pairs_bit_identical_to_serial_and_mask_free(masks_seen):
         assert torch.equal(got, ref) and _equal(outs, ref_outs)
         cb.end_cfg_batch_render(pipe)
     desc = cb.cfg_batch_status(pipe)
-    # step 1 plain (records the template), steps 2-5 paired, per render
     assert desc["paired_steps"] == 8 and desc["hits"] == 8 and desc["batched_steps"] == 0
     assert counts == [2 * (2 + 4)] * len(counts)
     assert masks_seen and all(b == 1 and free for b, free in masks_seen)
@@ -178,8 +175,7 @@ def test_streamed_hv15_pairs_bit_identical_to_serial_and_mask_free(masks_seen):
 
 
 def test_each_branch_keeps_its_own_null_mask_state(monkeypatch, masks_seen):
-    """The negative branch's trim fails (its padding stays, masked); the positive's works. Paired, each block's
-    second call must take the negative's masked path, not the positive's null-mask flag."""
+    """Paired calls must not share one null-mask flag: the negative keeps its masked path."""
     stock_plan = da._trim_plan
 
     def plan(module, kwargs):
@@ -198,7 +194,6 @@ def test_each_branch_keeps_its_own_null_mask_state(monkeypatch, masks_seen):
     assert cb.cfg_batch_status(pipe)["paired_steps"] == 4
     assert torch.equal(got, ref) and _equal(outs, ref_outs)
     layers = len(model.transformer_blocks)
-    # per step: the positive branch's blocks mask-free, the negative's masked (padded text kept)
     assert (
         sum(free for _b, free in masks_seen)
         == sum(not free for _b, free in masks_seen)

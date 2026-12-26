@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MOSS-Image on the shared speed routes: its in-tree blocks take the INT8 attention dispatch route
-(``diffusion_int8_attention_dispatch``) and, on a ConvRot int8 checkpoint, run q / k / v on one shared rotation + act
-quant (``diffusion_moss_fused``). CPU: the card is faked and the INT8 op is replaced by a recorder."""
-
 from __future__ import annotations
 
 import sys
@@ -51,7 +47,6 @@ def _clean(monkeypatch):
 
 @pytest.fixture
 def card(monkeypatch):
-    """CPU tensors count as the route's card; the op records its calls and returns the native result."""
     calls = []
     monkeypatch.setattr(D, "_on_card", lambda x, route: True)
 
@@ -108,11 +103,8 @@ def _compiling():
     )
 
 
-# ----------------------------------------------------------------------------------------------- INT8 attention route
-
-
 def test_the_blocks_read_the_dispatch_from_the_module_globals():
-    """The route rewires a module's ``dispatch_attention_fn``; the blocks must look it up per call, not hold a copy."""
+    """The route rewires dispatch_attention_fn, so blocks must look it up per call."""
     assert moss.dispatch_attention_fn is not None
     assert not hasattr(moss, "_DISPATCH")
     assert D.install_dispatch_route() >= 1
@@ -124,7 +116,7 @@ def test_the_blocks_read_the_dispatch_from_the_module_globals():
 def test_every_moss_attention_module_is_routable():
     dit = _tiny()
     mods = D.routable_modules(dit)
-    # 2 text refiner blocks + 3 joint blocks, head dim from the module
+    # 2 text refiner blocks + 3 joint blocks
     assert len(mods) == 5
     assert {I._head_dim(m) for m in mods} == {128}
 
@@ -145,13 +137,12 @@ def test_moss_routes_its_attention_calls_and_keeps_the_output(card, monkeypatch)
     assert sorted(card) == sorted(
         [((1, 7, 2, 128), (1, 7, 2, 128))] * 2 + [((1, 23, 2, 128), (1, 23, 2, 128))] * 3
     )
-    # the recorder returns native attention: same numerics as before the route
     assert torch.equal(out, ref)
     assert D.remove(pipe) == 5 and D.routed_count(pipe) == 0
 
 
 def _quantize_one(dit):
-    """Stand-in for an INT8 checkpoint: one block Linear with int8 storage (install never runs a forward)."""
+    """Install never runs a forward, so one int8-storage Linear stands in for an INT8 checkpoint."""
     block = fused._blocks(dit)[0]
     w = block.proj["o"].weight
     block.proj["o"].weight = torch.nn.Parameter(
@@ -161,8 +152,6 @@ def _quantize_one(dit):
 
 
 def test_moss_races_the_kernel_with_the_switch_unset_on_quantized_weights(card, monkeypatch):
-    """Unset switch: MOSS-Image is an AUTO_DITS family raced only with quantized weights (its INT8-ConvRot default);
-    a bf16 load keeps its attention, speed off stays native, the switch 0 turns it off."""
     _fake_cuda(monkeypatch)
     assert "MOSSImageTransformer" in D.AUTO_DITS and "MOSSImageTransformer" in D.AUTO_QUANTIZED_ONLY
     bf16 = _Pipe(_tiny())
@@ -177,8 +166,7 @@ def test_moss_races_the_kernel_with_the_switch_unset_on_quantized_weights(card, 
 
 
 def test_moss_races_the_kernel_on_a_hosted_int8_file_at_the_unset_speed(card, monkeypatch):
-    """A T4 reads the hosted ConvRot file into Studio's own Linear class, which is no ``nn.Linear``. Only a card that
-    attends in float16 races it: a bfloat16 card keeps its attention, quantized or not, at the unset speed."""
+    """Studio's int8 Linear is no nn.Linear; at unset speed only a float16 card races it."""
     from core.inference.diffusion_native_quant import NATIVE_INT8, native_linear_class
 
     _fake_cuda(monkeypatch)
@@ -263,9 +251,6 @@ def test_a_request_by_name_routes_a_bf16_moss(card, monkeypatch):
     assert D.install(pipe, _TARGET, requested = I.BACKEND) == 5
 
 
-# ----------------------------------------------------------------------------------------------- shared q / k / v quant
-
-
 def test_the_shared_quant_serves_q_k_v_in_one_call():
     dit = _tiny(torch.float32)
     x, t, e = _inputs(torch.float32)
@@ -282,7 +267,6 @@ def test_the_shared_quant_serves_q_k_v_in_one_call():
         a, b = _compiling()
         with a, b:
             out = dit(x, t, e, return_dict = False)[0]
-        # eager never reads it: bit-identical to the reference port
         eager = dit(x, t, e, return_dict = False)[0]
     assert seen == [3, 3, 3]
     assert torch.equal(out, ref) and torch.equal(eager, ref) and len(seen) == 3
@@ -339,14 +323,9 @@ def test_a_partly_rotated_block_keeps_its_own_quants(monkeypatch):
 
 
 def test_shared_rotq_declines_unswapped_linears():
-    """The per-call check behind the attribute: a Linear the int8 GEMM swap never took is not covered."""
     from core.inference.diffusion_int8_gemm import shared_rotq_linears
-
     lins = tuple(torch.nn.Linear(256, 256, bias = False) for _ in range(3))
     assert shared_rotq_linears(torch.randn(32, 256), lins) is None
-
-
-# ----------------------------------------------------------------------------------------------- SiTU-GLU down projection
 
 
 def test_the_situ_down_hook_replaces_the_stock_product_and_projection():
@@ -366,7 +345,6 @@ def test_the_situ_down_hook_replaces_the_stock_product_and_projection():
         with a, b:
             out = dit(x, t, e, return_dict = False)[0]
         eager = dit(x, t, e, return_dict = False)[0]
-        # declined (None): the stock product and projection
         for block in fused._blocks(dit):
             block.__dict__[moss.SITU_DOWN_ATTR] = lambda down, gate, value: None
         with a, b:
