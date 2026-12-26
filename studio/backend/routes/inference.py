@@ -58652,6 +58652,8 @@ def _failure_text_mentions(text: str, needle: str) -> bool:
 # Keyed by account id: account_scope() moves when the first managed account appears.
 _external_image_runs: dict[str, set] = {}
 _stopped_external_image_runs: set = set()
+# The loop holds only weak refs to tasks.
+_external_image_saves: set = set()
 
 
 def _external_image_run_active() -> bool:
@@ -58671,11 +58673,19 @@ def _stop_external_image_runs() -> bool:
 def _decode_external_images(encoded: list) -> list:
     from PIL import Image
 
-    images = []
+    images, failed = [], None
     for item in encoded:
-        image = Image.open(io.BytesIO(base64.b64decode(item)))
-        image.load()
-        images.append(image)
+        try:
+            image = Image.open(io.BytesIO(base64.b64decode(item)))
+            image.load()
+        except Exception as exc:  # noqa: BLE001 -- the pictures beside it are already paid for
+            failed = failed or exc
+        else:
+            images.append(image)
+    if failed is not None:
+        if not images:
+            raise failed
+        logger.warning("external_images.unusable_picture: kept %s of %s", len(images), len(encoded))
     return images
 
 
@@ -58893,12 +58903,14 @@ async def _external_image_generation(
             try:
                 encoded = await task
             except asyncio.CancelledError:
-                if task not in _stopped_external_image_runs:
+                if task.done() and not task.cancelled() and task.exception() is None:
+                    encoded = task.result()
+                elif task not in _stopped_external_image_runs:
                     task.cancel()
                     raise
-                from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
-                raise HTTPException(status_code = 409, detail = DIFFUSION_CANCELLED_MSG) from None
-            images = await asyncio.to_thread(_decode_external_images, encoded)
+                else:
+                    from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
+                    raise HTTPException(status_code = 409, detail = DIFFUSION_CANCELLED_MSG) from None
         except HTTPException:
             raise
         except hosted_images.HostedImageError as exc:
@@ -58937,7 +58949,7 @@ async def _external_image_generation(
         created_at = time.time()
 
         @image_sources.saving()
-        def _persist() -> list[dict]:
+        def _persist(images: list) -> list[dict]:
             kept_sources = _record_image_sources(body)
             finished = [_snapback_edit(body, {"workflow": body.workflow}, im) for im in images]
             return list(
@@ -58977,11 +58989,24 @@ async def _external_image_generation(
                 )
             )
 
-        try:
-            records = await asyncio.to_thread(_persist)
-        except Exception as exc:
-            logger.error("diffusion.persist_failed: %s", exc)
-            raise HTTPException(status_code = 500, detail = "Failed to save the generated image.")
+        async def _keep() -> list[dict]:
+            try:
+                images = await asyncio.to_thread(_decode_external_images, encoded)
+            except Exception as exc:
+                raise HTTPException(
+                    status_code = 502, detail = "The image endpoint did not return a usable image."
+                ) from exc
+            try:
+                return await asyncio.to_thread(_persist, images)
+            except Exception as exc:
+                logger.error("diffusion.persist_failed: %s", exc)
+                raise HTTPException(status_code = 500, detail = "Failed to save the generated image.")
+
+        # The pictures are paid for from here on: a Stop or a closed chat must not lose them.
+        keeping = asyncio.create_task(_keep())
+        _external_image_saves.add(keeping)
+        keeping.add_done_callback(_external_image_saves.discard)
+        records = await asyncio.shield(keeping)
         return DiffusionGenerateResponse(images = [GalleryImage(**r) for r in records])
     finally:
         runs = _external_image_runs.get(owner)
