@@ -379,7 +379,6 @@ Q4KXL = ["-m", "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"]
     "args", [Q16, ["-c", "65536", *CACHE], ["-c", "131072", "-np", "1", *CACHE]]
 )
 def test_qwen4_on_cuda_lends_on_the_measured_rtx_30_launch_only(tmp_path, args, free):
-    # Elsewhere on CUDA, Qwen4 lending slows long prompts and gains no decode speed past them.
     assert _run(_build(tmp_path), [*Q4KXL, *args], arch = "qwen4exp", free = free) == ([], {})
 
 

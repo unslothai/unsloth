@@ -58,13 +58,13 @@ ALL = (
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
-    "LLAMA_KV_LEND",  # RTX 30, 24 GB
+    "LLAMA_KV_LEND",
     "LLAMA_MOE_LAYER_MAJOR_STRIDE",
     "LLAMA_MOE_LAYER_MAJOR_STRIDE",
     "LLAMA_GRAPH_SMALL_CACHE_MOE",
     "LLAMA_KV_LEND_DRAFT",
     "LLAMA_MOE_PROMPT_CHAIN",
-    "LLAMA_MOE_PROMPT_CHAIN",  # RTX 30, 24 GB
+    "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_EXPERTS_AT",
@@ -2869,13 +2869,12 @@ def test_rtx_30_24_gb_lends_its_kv_cache_with_the_prompt_chain(tmp_path, linux, 
         switches(_but(Q4_24, ctx = "32768")),
         switches(_but(Q4_24, ctx = "65536")),
         switches(_but(Q4_24, more = (*MTP, *LOCKED))),
-        switches(_but(Q4_24, more = tuple(DFLASH_SPEC))),  # experts left on the drive
+        switches(_but(Q4_24, more = tuple(DFLASH_SPEC))),
         switches(backend = "rocm"),
         switches(n_gpus = 2),
         *(switches(binary = build(f"no{i}", *reads[:i], *reads[i + 1 :])) for i in (0, 1, 2, 4, 5)),
     ):
         assert nothing == {}
-    # Either half is the user's to turn off; the chain needs the lent memory here.
     assert switches(env = {LEND: "0"}) == {LEND: "0"}
     assert switches(env = {CHAIN: "0"}) == {**LENT_24, CHAIN: "0"}
     monkeypatch.setenv("UNSLOTH_KV_LEND", "off")

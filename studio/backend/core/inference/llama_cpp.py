@@ -16575,7 +16575,6 @@ def _qwen4_dflash_lends_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool
         and _kv_lend_q4_k_xl_launch(cmd, env)
         and _extra_args_requests_dflash(cmd, env)
         and _qwen4_prompts_from_ram_24gb(cmd, env)
-        # Up to here Studio does not raise --fit-target.
         and int(_last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or 0)
         > _CARD24_DFLASH_MIN_CTX
     )
@@ -17321,8 +17320,7 @@ _PIN_OPT_INS = (
         sets = ((_SHARE_COMPUTE_BUFFERS_ENV, "0"),),
         markers = (_KV_LEND_FREE_KEEP_MARKER,),
     ),
-    # RTX 30, 24 GB, DFlash: a 167K KV holds 4 GB that a short chat never reads. Alone it reads 150K prompts 1% slower,
-    # so the build must also have LLAMA_MOE_PROMPT_CHAIN.
+    # Lending alone reads 150K prompts 1% slower, so the build must also have LLAMA_MOE_PROMPT_CHAIN.
     _PinOptIn(
         "LLAMA_KV_LEND",
         "UNSLOTH_KV_LEND",
@@ -17444,7 +17442,6 @@ _PIN_OPT_INS = (
         free_mib = _KV_LEND_FREE_MIB_24,
         cuda_sms = frozenset({89}),
     ),
-    # RTX 30: with LLAMA_KV_LEND only, the pair that was measured.
     _PinOptIn(
         "LLAMA_MOE_PROMPT_CHAIN",
         "UNSLOTH_MOE_PROMPT_CHAIN",
