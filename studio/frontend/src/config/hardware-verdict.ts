@@ -31,7 +31,7 @@ export function trainsOnCpu(chatOnlyReason: string | null, cpuTraining: boolean)
   return chatOnlyReason === "no_gpu" && cpuTraining;
 }
 
-/** A provisional chat_only would tell a GPU host it has none. */
+/** Provisional chat_only can mislabel GPU hosts. */
 export function resolveVerdict(
   data: HealthVerdict,
   previous: ResolvedVerdict,
