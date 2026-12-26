@@ -294,6 +294,23 @@ def is_short_intent_without_action(text: str, *, shown: bool = True) -> bool:
                 if _HAND_BACK.search(question) or _ASKS_USER.search(question):
                     return False
         if INTENT_SIGNAL.search(tail[start:]):
+            # A bare intent trailing a finished answer is an aside, not pending work:
+            # only nudge when nothing substantive came before it, or the last
+            # intent in it opens its own sentence and is itself still pending
+            # ("Let me list them:" then a new "Let me run..."). An intent embedded
+            # mid-sentence is part of the answer, not pending work.
+            preceding = masked[:start].rstrip()
+            if len(preceding) >= 80:
+                last_intent = None
+                for match in INTENT_SIGNAL.finditer(preceding):
+                    last_intent = match
+                if last_intent is None:
+                    return False
+                sentence_start = 0
+                for end in _SENTENCE_END.finditer(preceding[: last_intent.start()]):
+                    sentence_start = end.end()
+                if last_intent.start() > sentence_start:
+                    return False
             return True
         tail = tail[:start].rstrip()
         masked = masked[: len(tail)]

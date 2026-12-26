@@ -2167,6 +2167,9 @@ class ToolLoopController:
         self._unsent.discard(decision.key)
         if self._rerun_grant.get(decision.key) == decision.tool_call_id:
             self._reran[decision.key] = self._progress()
+        # An errored ask_user still ended the turn on the question it tried to ask.
+        if asks:
+            self._asked_user = True
         if not failed and not not_shown:
             self._successful_keys.add(decision.key)
             self._results[decision.key] = completion.model_message()
@@ -2185,8 +2188,7 @@ class ToolLoopController:
                 self._remember_mcp_tools([decision.tool_name])
             if decision.tool_name in self._one_shot_tools:
                 self._completed_one_shot_tools.add(decision.tool_name)
-            if asks:
-                self._asked_user = True
+
         return completion
 
     def _same_refusals(self) -> bool:
