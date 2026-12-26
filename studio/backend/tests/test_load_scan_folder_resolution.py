@@ -302,3 +302,84 @@ def test_strata_qwen4_without_a_quant_keeps_the_repo_id_for_a_catalog_build(
     )
     request = _request(model_path = "unsloth/Qwen4-35B-A3B-GGUF", engine = "strata")
     assert inf._as_local_scan_folder_request(request, True) is request
+
+
+_QWEN4 = "unsloth/Qwen4-35B-A3B-GGUF"
+_QWEN4_SNAPSHOT = "C:/hub/models--unsloth--Qwen4-35B-A3B-GGUF/snapshots/abc"
+_QWEN4_SHARD = f"{_QWEN4_SNAPSHOT}/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+
+
+@pytest.mark.parametrize(
+    "path, variant, expected",
+    [
+        (_QWEN4_SHARD, None, "UD-Q4_K_XL"),
+        (_QWEN4_SHARD, "UD-Q4_K_XL", "UD-Q4_K_XL"),
+        (_QWEN4_SNAPSHOT.replace("/", "\\"), "UD-IQ4_XS", "UD-IQ4_XS"),
+        (f"{_QWEN4_SNAPSHOT}/", "ud-q4_k_xl", "ud-q4_k_xl"),
+    ],
+    ids = ["shard", "shard_and_variant", "windows_snapshot", "trailing_slash"],
+)
+def test_strata_catalog_snapshot_loads_by_repo_id(path, variant, expected):
+    request = _request(model_path = path, gguf_variant = variant, engine = "strata")
+    rewritten = inf._as_strata_catalog_request(request)
+    assert (rewritten.model_path, rewritten.gguf_variant) == (_QWEN4, expected)
+
+
+@pytest.mark.parametrize(
+    "path, fields",
+    [
+        (_QWEN4_SHARD, {"engine": "auto"}),
+        (_QWEN4_SHARD, {"native_path_lease": "lease"}),
+        (_QWEN4_SHARD, {"gguf_variant": "UD-IQ4_XS"}),
+        (f"{_QWEN4_SNAPSHOT}/UD-IQ1_S/Qwen4-35B-A3B-UD-IQ1_S.gguf", {}),
+        (f"{_QWEN4_SNAPSHOT}/mmproj-BF16.gguf", {}),
+        (_QWEN4_SNAPSHOT, {}),
+        (f"{_SNAPSHOT}/UD-Q4_K_XL/Muse-Glimmer-30B-UD-Q4_K_XL.gguf", {}),
+        ("C:/models/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", {"gguf_variant": "UD-Q4_K_XL"}),
+        (_QWEN4, {"gguf_variant": "UD-Q4_K_XL"}),
+    ],
+    ids = [
+        "other_engine",
+        "native_lease",
+        "variant_disagrees_with_path",
+        "other_quant",
+        "reader_file",
+        "snapshot_without_variant",
+        "other_repo",
+        "outside_the_hf_cache",
+        "already_a_repo_id",
+    ],
+)
+def test_strata_catalog_rewrite_leaves_other_requests_alone(path, fields):
+    request = _request(model_path = path, **{"engine": "strata", **fields})
+    assert inf._as_strata_catalog_request(request) is request
+
+
+@pytest.mark.parametrize("route", ["load", "validate"])
+def test_load_and_validate_give_strata_the_repo_id(monkeypatch, route):
+    import asyncio
+
+    from models.inference import ValidateModelRequest
+
+    class Reached(Exception):
+        pass
+
+    async def supported(request):
+        return request
+
+    def resolved(request, owner_session):
+        raise Reached(request.model_path, request.gguf_variant)
+
+    # Stop before the GPU and install checks: this pins only what the routes hand on.
+    monkeypatch.setattr(inf, "_managed_engine_request", supported)
+    monkeypatch.setattr(inf, "_owner_session", lambda fastapi_request: True)
+    monkeypatch.setattr(inf, "_as_local_scan_folder_request", resolved)
+    fields = {"model_path": _QWEN4_SNAPSHOT, "gguf_variant": "UD-Q4_K_XL", "engine": "strata"}
+    call = (
+        inf._load_model_impl(LoadRequest(**fields), None, "owner")
+        if route == "load"
+        else inf.validate_model(ValidateModelRequest(**fields), None, "owner")
+    )
+    with pytest.raises(Reached) as reached:
+        asyncio.run(call)
+    assert reached.value.args == (_QWEN4, "UD-Q4_K_XL")
