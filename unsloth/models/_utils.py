@@ -22,6 +22,8 @@ __all__ = [
     "_drop_float16_overflowing_attention_dropout",
     "_mark_full_finetuning",
     "_is_full_finetuning",
+    "_mark_new_model_path",
+    "_is_new_model_path",
     "is_vLLM_available",
     "prepare_model_for_kbit_training",
     "xformers",
@@ -190,7 +192,12 @@ from ..device_type import (
     xpu_supports_native_bf16,
     zoo_shares_xpu_bf16,
 )
-from ..import_fixes import UNSLOTH_ENABLE_LOGGING, stale_kernel_hint
+from ..import_fixes import (
+    UNSLOTH_ENABLE_LOGGING,
+    require_torchao,
+    stale_kernel_hint,
+    torchao_install_hint,
+)
 from unsloth_zoo.log import logger
 from unsloth_zoo.tokenizer_utils import (
     patch_tokenizer as _patch_tokenizer,
@@ -4254,7 +4261,11 @@ warnings.filterwarnings(action = "ignore", category = UserWarning, module = "bit
 
 logging.getLogger("transformers.tokenization_utils_base").setLevel(logging.CRITICAL + 1)
 
-TORCHAO_MSG = "Error: torchao not found, please install with `pip install torchao`"
+# After require_torchao: torchao is there, but this release does not have what is asked for.
+TORCHAO_MSG = (
+    "Unsloth: the installed torchao does not have what this `qat_scheme` needs. Update it with "
+    + torchao_install_hint(upgrade = True)
+)
 
 
 # Artifacts a Transformers/PEFT load never reads (ONNX/TF/Flax/CoreML/GGUF/training state), skipped when prewarming so a mixed-format repo is not pulled in full.
@@ -4404,17 +4415,13 @@ def _adapter_repo_has_safetensors(
     revision = None,
 ):
     """Best-effort: does the adapter repo ship a root safetensors adapter weight (making the .bin redundant)? Scoped to root adapter_model* files; any failure returns False."""
-    try:
-        from huggingface_hub import HfApi
-        siblings = HfApi().model_info(model_name, revision = revision, token = token).siblings or []
-        return any(
-            "/" not in sibling.rfilename.replace("\\", "/")  # root only
-            and sibling.rfilename.startswith("adapter_model")
-            and sibling.rfilename.endswith(".safetensors")
-            for sibling in siblings
-        )
-    except Exception:
-        return False
+    siblings = _fetch_repo_siblings(model_name, token = token, revision = revision) or []
+    return any(
+        "/" not in sibling.rfilename.replace("\\", "/")
+        and sibling.rfilename.startswith("adapter_model")
+        and sibling.rfilename.endswith(".safetensors")
+        for sibling in siblings
+    )
 
 
 _SIBLINGS_NOT_FETCHED = object()
@@ -4426,10 +4433,15 @@ def _fetch_repo_siblings(
     token = None,
     revision = None,
 ):
-    """Repo file listing from one model_info call, or None on any failure."""
+    """Repo file listing from the load's one model_info call, or None on any failure."""
     try:
         from huggingface_hub import HfApi
-        return HfApi().model_info(model_name, revision = revision, token = token).siblings
+
+        from .._gguf_load import _gpu_loader_utils
+
+        utils = _gpu_loader_utils()
+        ask = HfApi().model_info if utils is None else utils._load_model_info
+        return ask(model_name, revision = revision, token = token).siblings
     except Exception:
         return None
 
@@ -4463,7 +4475,11 @@ def _st_weighted_subfolder_paths(
         from huggingface_hub import hf_hub_download
 
         from unsloth_zoo.hf_cache_state import _ST_WEIGHTED_MODULE_TYPES
+        from .._gguf_load import _gpu_loader_utils
 
+        utils = _gpu_loader_utils()
+        if utils and utils._cached_as_missing(model_name, "modules.json", revision, cache_dir):
+            return ()
         path = hf_hub_download(
             model_name,
             "modules.json",
@@ -4619,17 +4635,8 @@ def _prefetch_ignore_patterns(
         # Auto: skip .bin only once in-scope safetensors are confirmed (best-effort; any failure keeps both).
         try:
             if siblings is _SIBLINGS_NOT_FETCHED:
-                from huggingface_hub import HfApi
-                siblings = (
-                    HfApi()
-                    .model_info(
-                        model_name,
-                        revision = revision,
-                        token = token,
-                    )
-                    .siblings
-                )
-            elif siblings is None:
+                siblings = _fetch_repo_siblings(model_name, token = token, revision = revision)
+            if siblings is None:
                 raise RuntimeError("repo listing unavailable")
             siblings = siblings or []
             # Count only in-scope model-weight safetensors, not adapters or sidecars, variant-matching when a variant is requested, else canonical, to prove the .bin redundant.
@@ -4781,6 +4788,13 @@ def maybe_prefetch_hf_snapshot(
         )
     if fast_inference and not return_path:  # vLLM has its own download path
         return False
+    # Every file of a load comes from the commit its config was read at. The ref is recorded in this cache too.
+    from unsloth._gguf_load import _gpu_loader_utils
+
+    utils = _gpu_loader_utils()
+    if utils is not None:
+        confirmed = utils._confirmed_revision(model_name, revision, token, cache_dir = cache_dir)
+        revision = utils._pinned_commit(confirmed) or revision
 
     # A sentence-transformers repo can hold weights at the root AND in declared module subfolders. Probed once and shared, since the subdir prune and the format prune both span "/" and would drop those weights.
     st_module_paths = ()
@@ -4792,7 +4806,7 @@ def maybe_prefetch_hf_snapshot(
         and not (isinstance(subfolder, str) and subfolder.strip("/"))
     ):
         # List once up front (the auto format prune would anyway) so the index probe skips a 404. modules.json is
-        # always probed: its 404 writes the .no_exist marker FastSentenceTransformer's offline gate reads.
+        # probed until its 404 has written the .no_exist marker FastSentenceTransformer's offline gate reads.
         if use_safetensors is None and not (from_tf or from_flax):
             repo_listing["siblings"] = _fetch_repo_siblings(
                 model_name,
@@ -4971,67 +4985,26 @@ class ReplaceWarningMessage:
         warnings.showwarning = _patched_showwarning
 
 
+_VLLM_SLEEP_MESSAGES = ("to fall asleep", "to wake up", "Executor is not sleeping")
+
 if not UNSLOTH_ENABLE_LOGGING:
-    try:
-        from vllm.worker.worker import logger as vllm_worker_logger
-        vllm_worker_logger.addFilter(HideLoggingMessage("Sleep mode freed"))
-        del vllm_worker_logger
-    except:
-        pass
-    try:
-        from vllm.v1.worker.gpu_worker import logger as vllm_gpu_worker_logger
-        vllm_gpu_worker_logger.addFilter(HideLoggingMessage("Sleep mode freed"))
-        del vllm_gpu_worker_logger
-    except:
-        pass
-    try:
-        from vllm.executor.executor_base import logger as vllm_executor_logger
-
-        vllm_executor_logger.addFilter(HideLoggingMessage("to fall asleep"))
-        vllm_executor_logger.addFilter(HideLoggingMessage("to wake up"))
-        vllm_executor_logger.addFilter(HideLoggingMessage("Executor is not sleeping"))
-        del vllm_executor_logger
-    except:
-        pass
-    try:
-        from vllm.v1.executor.abstract import logger as vllm_v1_executor_logger
-
-        vllm_v1_executor_logger.addFilter(HideLoggingMessage("to fall asleep"))
-        vllm_v1_executor_logger.addFilter(HideLoggingMessage("to wake up"))
-        vllm_v1_executor_logger.addFilter(HideLoggingMessage("Executor is not sleeping"))
-        del vllm_v1_executor_logger
-    except:
-        pass
-    try:
-        from vllm.core.block.prefix_caching_block import (
-            logger as vllm_prefix_caching_logger,
-        )
-        vllm_prefix_caching_logger.addFilter(HideLoggingMessage("reset prefix cache"))
-        del vllm_prefix_caching_logger
-    except:
-        pass
-    try:
-        from vllm.v1.core.block_pool import logger as vllm_block_pool_logger
-        vllm_block_pool_logger.addFilter(HideLoggingMessage("reset prefix cache"))
-        del vllm_block_pool_logger
-    except:
-        pass
-    try:
-        from vllm.lora.models import logger as vllm_lora_model_logger
-        vllm_lora_model_logger.addFilter(
-            HideLoggingMessage("Regarding multimodal models, vLLM currently only supports adding")
-        )
-        del vllm_lora_model_logger
-    except:
-        pass
-    try:
-        from vllm.attention.utils.fa_utils import (
-            logger as vllm_attention_utils_fa_utils_logger,
-        )
-        vllm_attention_utils_fa_utils_logger.addFilter(HideLoggingMessage("Cannot use FA version"))
-        del vllm_attention_utils_fa_utils_logger
-    except:
-        pass
+    # By name: importing these modules only for their logger builds vLLM's whole worker (seconds) at every start.
+    for _vllm_module, _vllm_messages in (
+        ("worker.worker", ("Sleep mode freed",)),
+        ("v1.worker.gpu_worker", ("Sleep mode freed",)),
+        ("executor.executor_base", _VLLM_SLEEP_MESSAGES),
+        ("v1.executor.abstract", _VLLM_SLEEP_MESSAGES),
+        ("core.block.prefix_caching_block", ("reset prefix cache",)),
+        ("v1.core.block_pool", ("reset prefix cache",)),
+        (
+            "lora.models",
+            ("Regarding multimodal models, vLLM currently only supports adding",),
+        ),
+        ("attention.utils.fa_utils", ("Cannot use FA version",)),
+    ):
+        for _vllm_message in _vllm_messages:
+            logging.getLogger(f"vllm.{_vllm_module}").addFilter(HideLoggingMessage(_vllm_message))
+    del _vllm_module, _vllm_messages, _vllm_message
 
 from transformers.training_args import logger as transformers_training_args_logger
 
@@ -6858,6 +6831,23 @@ def _is_full_finetuning(model):
     if full_finetuning is None:
         return os.environ.get("UNSLOTH_ENABLE_FULL_FINETUNING", "0") == "1"
     return bool(full_finetuning)
+
+
+def _mark_new_model_path(model, new_model_path):
+    """Record which loader built this model: UNSLOTH_USE_NEW_MODEL is process wide and every load rewrites it."""
+    try:
+        model._unsloth_new_model_path = bool(new_model_path)
+    except Exception:
+        pass
+    return model
+
+
+def _is_new_model_path(model):
+    """The model's own stamp; UNSLOTH_USE_NEW_MODEL (the last load) decides only for a model without one."""
+    new_model_path = getattr(model, "_unsloth_new_model_path", None)
+    if new_model_path is None:
+        return os.environ.get("UNSLOTH_USE_NEW_MODEL", "0") == "1"
+    return bool(new_model_path)
 
 
 def is_vLLM_available():
@@ -9388,6 +9378,8 @@ def _refuse_model_parallel_export(model, method):
 
 def _tensor_parallel_for_inference(model):
     """for_inference on a tensor parallel model gathers a whole replica on every rank (tp_replica.py)."""
+    if _drives_pipeline(model):
+        return  # a rollout inside a trainer step: the stages generate together (pp_driver.py)
     if _is_unsloth_pipeline_parallel(model) and _pipeline_keeps_replica(model):
         # Every rank puts the whole model back (the other stages' CPU copies + their trained weights).
         from .pp_env import pp_for_inference
@@ -9396,6 +9388,13 @@ def _tensor_parallel_for_inference(model):
         from .tp_replica import tp_for_inference
         return tp_for_inference(model)
     _refuse_tensor_parallel_for_inference(model)
+
+
+def _drives_pipeline(model):
+    if not _is_unsloth_pipeline_parallel(model):
+        return False
+    from .pp_driver import driving
+    return driving(model)
 
 
 def _pipeline_keeps_replica(model):
@@ -13036,6 +13035,7 @@ def _prepare_model_for_qat(
     lora_merged: Optional[bool] = None,
 ) -> torch.nn.Module:
     """Transform a model for Quantization-Aware Training: fake quantize the base (frozen) model during training, simulating quantization numerics in high precision (e.g. bf16) to mitigate post-training quantization degradation. Can be combined with LoRA; see https://dev-discuss.pytorch.org/t/speeding-up-qat-by-1-89x-with-lora/2700"""
+    require_torchao("`qat_scheme` (quantization aware training)")
     try:
         from torchao.quantization import PerRow, quantize_
         from torchao.quantization.granularity import PerGroup, PerAxis
@@ -14244,6 +14244,9 @@ class _AutoCheckpointSkip:
         self.offloaded_bytes = None
         self.fsdp_params = {}
         self.pp_multi = None
+        self.pp_pass = (
+            None  # (micro-batches, rows of one) of a pass a pp_driver.PipelineDriver starts
+        )
 
     @classmethod
     def _no_cuda(cls, quiet = False):
@@ -14459,9 +14462,9 @@ class _AutoCheckpointSkip:
         kwargs = None,
     ):
         # Planning under torch.compile breaks fullgraph/dynamic tracing; compiled models stay fully checkpointed.
-        if torch.compiler.is_compiling():
+        if torch.compiler.is_compiling() or (self.pp_pass is not None and module is not None):
             return
-        if not module.training or not torch.is_grad_enabled():
+        if not (module or self.model).training or not torch.is_grad_enabled():
             return
         device = self._plan_device()
         if device is None:
@@ -15297,6 +15300,8 @@ class _AutoCheckpointSkip:
 
     def _pp_step_rows(self):
         """Activation rows this stage holds at once in its latest schedule step; None when unknown."""
+        if self.pp_pass is not None:
+            return self.pp_pass[0] * self.pp_pass[1]
         stage = self._pp_stage()
         shapes = getattr(stage, "_shapes", None)
         if not shapes:
@@ -15315,7 +15320,21 @@ class _AutoCheckpointSkip:
         except Exception:
             return None
 
+    def pipeline_pass(self, microbatches, rows, shape):
+        """Every stage of a pp_driver.PipelineDriver, before a training forward: all its micro-batches are held until
+        the backward. Stands in for the hooks on the model's forward, which only the last stage's trainer calls."""
+        self.pp_pass = (int(microbatches), int(rows))
+        if not self.handles:
+            return
+        if self.kept is None:
+            self._model_pre_hook(None, (), {"input_ids": torch.empty(tuple(shape), device = "meta")})
+        if self.kept is not None and self.handles:
+            self._pp_step_pre_hook(None, ())
+
     def _pp_step_pre_hook(self, module, args):
+        if self.pp_pass is not None and module is not None:
+            return
+        module = module or self.model
         if torch.compiler.is_compiling() or not module.training or not torch.is_grad_enabled():
             return
         rows = self._pp_step_rows()
@@ -15428,6 +15447,8 @@ class _AutoCheckpointSkip:
     def _pp_in_flight(self):
         """(held, most): micro-batches held in flight, and the most in one step, from the steps this stage ran.
         1F1B holds min(m, stages - index) (its warm-up depth), GPipe holds m. (None, None): not sized here."""
+        if self.pp_pass is not None:
+            return self.pp_pass[0], self.pp_pass[0]
         stage = self._pp_stage()
         if stage is None:
             return None, None

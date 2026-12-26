@@ -31,7 +31,6 @@ import textwrap
 import threading
 import time
 import urllib.parse
-import urllib.request
 from pathlib import Path
 
 _STUDIO_DIR = Path(__file__).resolve().parent
@@ -10526,40 +10525,6 @@ def _pip_install_once(
             temp_req.unlink(missing_ok = True)
 
 
-def download_file(url: str, dest: Path) -> None:
-    """Download a file using urllib (no curl dependency)."""
-    urllib.request.urlretrieve(url, dest)
-
-
-def patch_package_file(package_name: str, relative_path: str, url: str) -> None:
-    """Download a file from url and overwrite a file inside an installed package."""
-    result = subprocess.run(
-        [sys.executable, "-m", "pip", "show", package_name],
-        capture_output = True,
-        text = True,
-        encoding = "utf-8",
-        errors = "replace",
-        **_windows_hidden_subprocess_kwargs(),
-    )
-    if result.returncode != 0:
-        _step(_LABEL, f"package {package_name} not found, skipping patch", _red)
-        return
-
-    location = None
-    for line in result.stdout.splitlines():
-        if line.lower().startswith("location:"):
-            location = line.split(":", 1)[1].strip()
-            break
-
-    if not location:
-        _step(_LABEL, f"could not locate {package_name}", _red)
-        return
-
-    dest = Path(location) / relative_path
-    _step(_LABEL, f"patching {dest.name} in {package_name}...", _dim)
-    download_file(url, dest)
-
-
 # -- Main install sequence ---------------------------------------------
 
 
@@ -10660,14 +10625,16 @@ _MLX_NAMES: tuple[str, ...] = tuple(spec.partition("==")[0] for spec in _MLX_PIN
     "mlx-vlm",
 )
 # mflux is --no-deps, so its torch and transformers floors cannot move MLX pins; failures never mark
-# MLX broken. Pillow < 13 (13.0.0 breaks mflux 0.22); 0.24 needs Python 3.11; 3.10 keeps 0.22.
+# MLX broken. 0.24 needs Python 3.11 and Pillow 13; 3.10 keeps 0.22, which Pillow 13 breaks.
 _MFLUX_PIN = "mflux==0.24.0"
 _MFLUX_PY310_PIN = "mflux==0.22.0"
+_MLX_PILLOW_SPEC = "pillow>=13.0.0,<14"
+_MLX_PILLOW_PY310_SPEC = "pillow>=12.3.0,<13"
 _MLX_DIFFUSION_PINS: tuple[str, ...] = (
     _MFLUX_PIN if sys.version_info >= (3, 11) else _MFLUX_PY310_PIN,
 )
 _MLX_DIFFUSION_DEPS: tuple[str, ...] = (
-    "pillow>=12.3.0,<13",
+    _MLX_PILLOW_SPEC if sys.version_info >= (3, 11) else _MLX_PILLOW_PY310_SPEC,
     "piexif>=1.1.3,<2",
     "platformdirs>=4,<5",
     "toml>=0.10.2,<1",

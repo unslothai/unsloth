@@ -2206,31 +2206,38 @@ def test_load_refuses_a_lora_of_another_family(client, monkeypatch, tmp_path):
     assert gpu_arbiter._owner is None
 
 
-def test_load_forwards_loras_on_an_ltx_gguf_pick(client, monkeypatch, tmp_path):
-    _lora_catalog(monkeypatch, tmp_path, my_ltx = "ltx-2")
-    backend = _real_family_validation(monkeypatch, "ltx-2")
+@pytest.mark.parametrize(
+    "family, repo, filename",
+    [
+        ("ltx-2", "unsloth/LTX-2.3-GGUF", "ltx-2.3-distilled-Q4_K_M.gguf"),
+        ("wan2.2-ti2v-5b", "unsloth/Wan2.2-TI2V-5B-GGUF", "Wan2.2-TI2V-5B-Q4_K_M.gguf"),
+    ],
+)
+def test_load_forwards_loras_on_a_gguf_pick(client, monkeypatch, tmp_path, family, repo, filename):
+    _lora_catalog(monkeypatch, tmp_path, my_lora = family)
+    backend = _real_family_validation(monkeypatch, family)
     resp = client.post(
         "/api/inference/video/load",
         json = {
-            "model_path": "unsloth/LTX-2.3-GGUF",
-            "gguf_filename": "ltx-2.3-distilled-Q4_K_M.gguf",
-            "loras": [{"id": "my_ltx", "weight": 1}],
+            "model_path": repo,
+            "gguf_filename": filename,
+            "loras": [{"id": "my_lora", "weight": 1}],
         },
     )
     assert resp.status_code == 200, resp.text
-    assert [(s.id, s.weight) for s in backend.last_load_kwargs["loras"]] == [("my_ltx", 1.0)]
+    assert [(s.id, s.weight) for s in backend.last_load_kwargs["loras"]] == [("my_lora", 1.0)]
 
 
 def test_load_refuses_loras_on_a_gguf_pick(client, monkeypatch, tmp_path):
-    """Only the LTX-2.x GGUFs take LoRAs."""
-    _lora_catalog(monkeypatch, tmp_path, my_wan = "wan2.2-ti2v-5b")
-    backend = _real_family_validation(monkeypatch, "wan2.2-ti2v-5b")
+    """Only the LTX-2.x and Wan GGUFs take LoRAs."""
+    _lora_catalog(monkeypatch, tmp_path, my_hunyuan = "hunyuanvideo-1.5")
+    backend = _real_family_validation(monkeypatch, "hunyuanvideo-1.5")
     resp = client.post(
         "/api/inference/video/load",
         json = {
-            "model_path": "unsloth/Wan2.2-TI2V-5B-GGUF",
-            "gguf_filename": "Wan2.2-TI2V-5B-Q4_K_M.gguf",
-            "loras": [{"id": "my_wan", "weight": 1}],
+            "model_path": "unsloth/HunyuanVideo-1.5-GGUF",
+            "gguf_filename": "HunyuanVideo-1.5-Q4_K_M.gguf",
+            "loras": [{"id": "my_hunyuan", "weight": 1}],
         },
     )
     assert resp.status_code == 400

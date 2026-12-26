@@ -757,10 +757,6 @@ def sustained_mode() -> str:
     return "large"
 
 
-def sustained_enabled() -> bool:
-    return sustained_mode() != "off"
-
-
 def sustained_for(m: int) -> bool:
     """Time an ``m``-row race back to back too. The 4096-row race serves 1024 to 8191 rows (1024x1024 images): on a
     power-capped card its short bursts favour the CUTLASS tiles as the 16384-row race's did."""

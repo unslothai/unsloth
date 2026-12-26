@@ -3294,12 +3294,6 @@ def _defer_after(index: int, owner: Any = None) -> int:
     return sum(1 for k_ in mine if k_ in plan)
 
 
-def deferred_race_status() -> dict:
-    """The deferred CUTLASS race: state none / pending / running / done / cancelled, wall times, shape counts."""
-    from . import diffusion_int8_cutlass_defer as defer
-    return defer.status()
-
-
 def cancel_deferred_race(owner: Any = None) -> None:
     """Unload / a new load (``owner`` None): drop every queued shape; a failed load: only the shapes its own arm queued.
     They race again on the next load that needs them. Returns once a unit or finalizer of theirs in flight ended."""
@@ -3322,11 +3316,6 @@ def cancel_deferred_race(owner: Any = None) -> None:
         _NOTED_OWNER.clear()
     for index in list(_CUT_DEFER_KEYS):
         _defer_after(index, owner)
-
-
-def cutlass_call_count() -> int:
-    from . import diffusion_int8_cutlass as cut
-    return cut._CALLS[0]
 
 
 def _run16(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Any:
@@ -5431,6 +5420,8 @@ def _unlisted_probe_jobs(
 _EARLY_PREWARM: dict = {}
 _EARLY_DONE: dict = {}
 _EARLY_STOP: dict = {}  # card -> Event a Stop sets: the ROCm builds not started yet are skipped
+# cards an open page warmed for no model: the next load adds its attention builds
+_EARLY_AHEAD: set = set()
 _EARLY_LOCK = threading.Lock()
 
 
@@ -5533,8 +5524,9 @@ def _rdna_parity_run(
     try:
         import torch
 
-        from .diffusion_native_w8a8_rdna import first_start, prepare
+        from .diffusion_native_w8a8_rdna import first_start, load_card_libraries, prepare
 
+        load_card_libraries()  # this thread and its builds launch beside the pipeline's imports
         device = torch.device("cuda", int(index))
         if attention is not None and first_start(device):
             from .diffusion_int8_attention import prebuild_check_kernels
@@ -5556,6 +5548,13 @@ def _rdna_parity_run(
             builds.join()
 
 
+def _rdna_attention_run(index: int, attention: tuple, stop: Any, earlier: Any) -> None:
+    from .diffusion_int8_attention import prebuild_check_kernels
+    prebuild_check_kernels(index, *attention, stop)
+    if earlier is not None:
+        earlier.join()
+
+
 def _start_rdna_parity_prewarm(index: int, attention: Optional[tuple] = None) -> bool:
     """ROCm RDNA: ``diffusion_native_w8a8_rdna.prepare`` (cold Triton compiles) beside the load's reads; its lock
     makes the load's own call wait for it. ``attention`` = (heads, head dim) of a DiT whose INT8 attention check
@@ -5566,12 +5565,19 @@ def _start_rdna_parity_prewarm(index: int, attention: Optional[tuple] = None) ->
         if rdna_triton_disabled():
             return False
         with _EARLY_LOCK:
-            if index in _EARLY_PREWARM or index in _EARLY_DONE:
-                return False
             stop = threading.Event()
+            target, args = _rdna_parity_run, (index, attention, stop)
+            ahead = index in _EARLY_AHEAD
+            _EARLY_AHEAD.discard(index)
+            if index in _EARLY_PREWARM or index in _EARLY_DONE:
+                if attention is None or not ahead:
+                    return False
+                stop = _EARLY_STOP.get(index, stop)
+                target = _rdna_attention_run
+                args = (index, attention, stop, _EARLY_PREWARM.get(index))
             thread = threading.Thread(
-                target = _rdna_parity_run,
-                args = (index, attention, stop),
+                target = target,
+                args = args,
                 name = "unsloth-rdna-parity-early",
                 daemon = True,
             )
@@ -5584,6 +5590,12 @@ def _start_rdna_parity_prewarm(index: int, attention: Optional[tuple] = None) ->
         return True
     except Exception:  # noqa: BLE001
         return False
+
+
+def early_builds_running(index: int) -> bool:
+    with _EARLY_LOCK:
+        thread = _EARLY_PREWARM.get(index)
+    return thread is not None and thread.is_alive()
 
 
 def stop_early_probe_prewarm() -> None:

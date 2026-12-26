@@ -192,18 +192,32 @@ def test_a_load_that_fits_is_not_judged_by_its_download_size(monkeypatch, sizes,
     assert not judged
 
 
-@pytest.mark.parametrize("ram_gib, refused", [(32, True), (64, False)])
-def test_a_gguf_gets_its_answer_before_the_download(monkeypatch, sizes, ram_gib, refused):
+def _desktop(monkeypatch, ram_gib, held_gib):
+    """Other programs hold ``held_gib`` of the GPU's half."""
+    import utils.hardware as hardware
+
+    pool = ram_gib // 2 * GIB
+    free = pool - int(held_gib * GIB)
+    monkeypatch.setattr(hardware, "trusted_mem_get_info", lambda *_a: (free << 20, pool << 20))
+
+
+@pytest.mark.parametrize(
+    "ram_gib, desktop_gib, refused, second_run",
+    [(32, 1, True, False), (64, 1, False, False), (64, 2.8, False, True)],
+)
+def test_a_gguf_gets_its_answer_before_the_download(
+    monkeypatch, sizes, ram_gib, desktop_gib, refused, second_run
+):
+    """64 GB: with a small desktop LTX-2.5 stays on the GPU and only its encoder streams, else its weights stream too."""
     _pc(monkeypatch, ram_gib = ram_gib)
+    _desktop(monkeypatch, ram_gib, desktop_gib)
     _target(monkeypatch)
     ask = dm.replans_on_apu_pool(
         lambda: (_early("ltx-2.5", LTX_25, kind = "gguf", file_gb = 14.0), dm.apu_pool_is_card())
     )
     message, as_card = ask()
     assert (message is not None) is refused
-    assert (
-        as_card is not refused
-    )  # refused in the first run; planned again as a card where the RAM holds it
+    assert as_card is second_run
 
 
 def test_a_denoiser_stored_in_fp8_is_judged_by_its_file(monkeypatch, sizes):
@@ -254,10 +268,17 @@ def test_the_model_a_load_replaces_does_not_send_it_beside_the_pool(
     assert ask() == (None, second_run)
 
 
-def _mac(monkeypatch, gib):
+def _mac(
+    monkeypatch,
+    gib,
+    *,
+    working_set_gib = None,
+    in_use_gib = 2,
+):
     _target(monkeypatch, device = "mps", backend = "mps", vendor = "apple")
-    memory = DeviceMemory("mps", "mps", "unified_memory", (gib - 2) * GIB, gib * GIB)
-    monkeypatch.setattr(V, "snapshot_device_memory", lambda _t: memory)
+    working_set = None if working_set_gib is None else int(working_set_gib * GIB)
+    monkeypatch.setattr(dm, "_system_memory_mib", lambda: (gib * GIB, (gib - in_use_gib) * GIB))
+    monkeypatch.setattr(dm, "_metal_working_set_mib", lambda: (working_set, 0))
     monkeypatch.setattr(dm, "_cgroup_memory_limit_mib", lambda: None)
 
 
@@ -267,6 +288,41 @@ def test_a_mac_hears_before_the_download(monkeypatch, sizes, gib, refused):
     _mac(monkeypatch, gib)
     message = _early("ltx-2.5", LTX_25, kind = "gguf", file_gb = 14.0)
     assert (message is not None) is refused
+
+
+@pytest.fixture
+def mac_sizes(monkeypatch, sizes):
+    """No hosted Wan encoder for Macs: it loads in bf16."""
+    import core.inference.diffusion_te_prequant as te
+    monkeypatch.setattr(
+        te, "te_prequant_budget_scale", lambda fam, **_k: 0.55 if fam.name == "ltx-2.5" else 1.0
+    )
+
+
+# (family, base, GGUF's GB, Mac, GiB its GPU may use)
+_JUST_TOO_LARGE = [
+    ("ltx-2.5", LTX_25, 14.0, 36, 27),
+    ("ltx-2.5", LTX_25, 8.5, 32, 21.3),
+    ("wan2.2-ti2v-5b", WAN_5B, 3.43, 24, 16),
+]
+
+
+@pytest.mark.parametrize("name, base, file_gb, gib, working_set_gib", _JUST_TOO_LARGE)
+def test_a_mac_counts_what_macos_and_studio_hold(
+    monkeypatch, mac_sizes, name, base, file_gb, gib, working_set_gib
+):
+    """These fit an empty Mac only: they were downloaded in full and then refused."""
+    _mac(monkeypatch, gib, working_set_gib = working_set_gib, in_use_gib = 4)
+    assert _early(name, base, kind = "gguf", file_gb = file_gb) is not None
+
+
+@pytest.mark.parametrize("name, base, file_gb, gib, working_set_gib", _JUST_TOO_LARGE)
+def test_a_mac_with_enough_free_memory_now_is_never_refused(
+    monkeypatch, mac_sizes, name, base, file_gb, gib, working_set_gib
+):
+    """Less in use than usual: what the load itself takes now is downloaded."""
+    _mac(monkeypatch, gib, working_set_gib = working_set_gib, in_use_gib = 0)
+    assert _early(name, base, kind = "gguf", file_gb = file_gb) is None
 
 
 def test_a_size_that_cannot_be_known_is_no_refusal(monkeypatch, sizes):
@@ -283,9 +339,14 @@ def test_a_size_that_cannot_be_known_is_no_refusal(monkeypatch, sizes):
     assert _early("ltx-2.5", LTX_25, kind = "gguf", file_gb = 14.0) is None
 
 
-@pytest.mark.parametrize("ram_gib, loads", [(32, False), (64, True)])
-def test_the_pages_load_downloads_only_what_it_can_hold(monkeypatch, sizes, ram_gib, loads):
+@pytest.mark.parametrize(
+    "ram_gib, desktop_gib, loads", [(32, 1, []), (64, 1, [False]), (64, 2.8, [True])]
+)
+def test_the_pages_load_downloads_only_what_it_can_hold(
+    monkeypatch, sizes, ram_gib, desktop_gib, loads
+):
     _pc(monkeypatch, ram_gib = ram_gib)
+    _desktop(monkeypatch, ram_gib, desktop_gib)
     _target(monkeypatch)
     name = "distilled/ltx-2.5-22b-distilled-UD-Q4_K_XL.gguf"
     fetched, loaded = [], []
@@ -322,7 +383,7 @@ def test_the_pages_load_downloads_only_what_it_can_hold(monkeypatch, sizes, ram_
         _load_token = 3,
     )
     if loads:
-        assert loaded == [True] and fetched == [name] and backend._loading is None
+        assert loaded == loads and fetched == [name] and backend._loading is None
     else:
         assert not loaded and not fetched
         assert backend._loading.error_code == dm.UNIFIED_OVERSIZE_REFUSAL_CODE

@@ -1861,22 +1861,6 @@ def _const_side(node: Any, value: float) -> Any:
     return None
 
 
-def _unconvert(node: Any) -> Any:
-    import torch
-    while _fn(node, torch.ops.prims.convert_element_type.default):
-        node = node.args[0]
-    return node
-
-
-def _is_f32_of(node: Any, src: Any) -> bool:
-    import torch
-    return (
-        _fn(node, torch.ops.prims.convert_element_type.default)
-        and node.args[0] is src
-        and (node.args[1] == torch.float32)
-    )
-
-
 def _bf16(node: Any) -> bool:
     import torch
     v = _val(node)

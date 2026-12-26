@@ -133,6 +133,8 @@ ROCM_AUTO_DITS: dict = {
 # steps keep the incumbent.
 LTX2_DIT = "LTX2VideoTransformer3DModel"
 LTX2_ROCM_CARDS = frozenset({("gfx1151", "linux"), ("gfx1201", "linux")})
+# Its GGUF, once every layer of the INT8 build multiplies in INT8 (``diffusion_gguf_w8a8``): the cards measured with it.
+LTX2_GGUF_ROCM_CARDS = frozenset({("gfx1151", "linux")})
 LTX2_ROCM_ENV = "UNSLOTH_LTX25_INT8_ATTENTION_ROCM"
 LTX2_MIN_TOKENS = 8192
 # (heads, head dim) of the DiTs whose first start builds the check's kernels while the weights are read
@@ -661,6 +663,16 @@ def install(
         return 0
 
 
+def _incumbent_call(original: Any, backend: Any) -> Any:
+    """The incumbent as the processor runs it (a strided cuDNN pin races without diffusers' copies)."""
+
+    def run(q: Any, k: Any, v: Any) -> Any:
+        out = _Q21.maybe_strided(backend, (q, k, v), {"backend": backend})
+        return out if out is not None else original(q, k, v, backend = backend)
+
+    return run
+
+
 def _race_wins(
     device: Any, dtype: Any, heads: int, head_dim: int, incumbent: Any, name: str, tokens: int
 ) -> bool:
@@ -895,11 +907,7 @@ def settles_without_flash(
         if not geometries or _secondary_cards(index, dits):
             return False
         I8.int8_attention_op()
-        original = original_dispatch()
-
-        def native(q: Any, k: Any, v: Any) -> Any:
-            return original(q, k, v, backend = "native")
-
+        native = _incumbent_call(original_dispatch(), "native")
         for heads, head_dim in sorted(geometries):
             if I8.implementation(index, head_dim) is None:
                 return False
@@ -952,8 +960,50 @@ def _native_int8(dit: Any) -> bool:
     return any(is_native_linear(m) and m.scheme == NATIVE_INT8 for m in dit.modules())
 
 
+def _ltx2_int8(dit: Any, index: int) -> bool:
+    """Whether this LTX-2.5 denoiser multiplies in INT8: the hosted INT8 build, or its GGUF on a card measured with it."""
+    if _native_int8(dit):
+        return True
+    from . import diffusion_gguf_w8a8
+    from . import diffusion_int8_attention as I8
+
+    return (
+        diffusion_gguf_w8a8.whole(dit)
+        and (I8._gfx_arch(index), sys.platform) in LTX2_GGUF_ROCM_CARDS
+    )
+
+
+def install_ltx2_gguf(
+    pipe: Any,
+    target: Any,
+    *,
+    logger: Any = None,
+    speed_active: bool = True,
+    policy: Any = None,
+) -> int:
+    """``install`` again for an LTX-2.5 GGUF: the load picks the attention before the compile step patches the GGUF
+    forward, and only then do its layers get their INT8 mark. Returns the count (0: attention as picked). Never raises."""
+    from . import diffusion_gguf_w8a8
+    try:
+        if not any(
+            type(d).__name__ == LTX2_DIT and diffusion_gguf_w8a8.whole(d) for d in _dits(pipe)
+        ):
+            return 0
+        return install(pipe, target, logger = logger, speed_active = speed_active, policy = policy)
+    except Exception as exc:  # noqa: BLE001 - an optimisation: the engaged backend stays
+        if logger is not None:
+            logger.warning("diffusion.int8_attention: not taken for the GGUF: %s", exc)
+        return 0
+
+
 def _auto_skip_reason(
-    dit: Any, pipe: Any, auto_dits: Any, rocm: bool, half: bool, speed_unset_only: bool
+    dit: Any,
+    pipe: Any,
+    auto_dits: Any,
+    rocm: bool,
+    half: bool,
+    speed_unset_only: bool,
+    index: int = 0,
 ) -> Optional[str]:
     from .diffusion_native_quant import is_native_quantised
 
@@ -979,7 +1029,7 @@ def _auto_skip_reason(
             return f"{LTX2_ROCM_ENV}=0"
         if getattr(pipe, "_unsloth_ltx25_upsampler", None) is None:
             return "only the full-size stage of the two-stage recipe takes it, and this load has one stage"
-        if not _native_int8(dit):
+        if not _ltx2_int8(dit, index):
             return "it was measured on INT8 weights only and these are not"
     return None
 
@@ -1051,7 +1101,7 @@ def _install(
         reason = (
             None
             if forced
-            else _auto_skip_reason(dit, pipe, auto_dits, rocm, half, speed_unset_only)
+            else _auto_skip_reason(dit, pipe, auto_dits, rocm, half, speed_unset_only, index)
         )
         if reason is not None:
             skipped[type(dit).__name__] = reason
@@ -1096,17 +1146,7 @@ def _install(
         if head_dim is None:
             continue
         incumbent = proc._attention_backend
-
-        def run(
-            q: Any,
-            k: Any,
-            v: Any,
-            backend: Any = incumbent,
-        ) -> Any:
-            # the incumbent as the processor runs it (a strided cuDNN pin races without diffusers' copies)
-            out = _Q21.maybe_strided(backend, (q, k, v), {"backend": backend})
-            return out if out is not None else original(q, k, v, backend = backend)
-
+        run = _incumbent_call(original, incumbent)
         floors: dict = {}
         impl = None
         for card in cards:

@@ -256,6 +256,8 @@ def _hub(
     monkeypatch,
     headers,
     cached = None,
+    *,
+    offline = False,
 ):
     """A Hub whose repos hold one LoRA each: ``{repo: file or exception}``; ``cached``: ``{repo: older file on disk}``."""
     import types
@@ -319,6 +321,7 @@ def _hub(
             raise FileNotFoundError(f"{repo} is not cached")
         return "x.safetensors"
 
+    monkeypatch.setattr("core.inference.hub_reachability.offline_mode", lambda: offline)
     monkeypatch.setattr(huggingface_hub.HfApi, "list_repo_files", listing)
     monkeypatch.setattr(huggingface_hub.HfApi, "parse_safetensors_file_metadata", header)
     monkeypatch.setattr(hf_xet_fallback, "hf_hub_download_with_xet_fallback", from_cache)
@@ -465,12 +468,9 @@ def test_plan_judges_the_file_on_the_hub_not_an_older_copy(tmp_path, monkeypatch
 
 
 def test_offline_plan_asks_no_hub(tmp_path, monkeypatch):
-    from core.inference import hub_reachability
-
     monkeypatch.delenv(video_lora.SIDE_BRANCH_ENV, raising = False)
-    monkeypatch.setattr(hub_reachability, "offline_mode", lambda: True)
     attn, _ = _community(tmp_path)
-    asked = _hub(monkeypatch, {"me/style": attn}, cached = {"me/style": attn})
+    asked = _hub(monkeypatch, {"me/style": attn}, cached = {"me/style": attn}, offline = True)
     loras = [("me/style", 1.0)]
     assert video_lora.planned_side_branch_quant(_H3PlanFam, None, loras, hf_token = None) is None
     assert asked == []
