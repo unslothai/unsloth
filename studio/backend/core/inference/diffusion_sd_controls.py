@@ -243,16 +243,19 @@ def slerp(val: float, low: Any, high: Any) -> Any:
     """webui modules/rng.py slerp on one [C, H, W] image; norms over dim 1, as webui."""
     import torch
 
-    low_norm = low / torch.norm(low, dim = 1, keepdim = True)
-    high_norm = high / torch.norm(high, dim = 1, keepdim = True)
-    dot = (low_norm * high_norm).sum(1)
-    if dot.mean() > 0.9995:
-        return low * val + high * (1 - val)
-    omega = torch.acos(dot)
+    low_length = torch.norm(low, dim = 1, keepdim = True)
+    high_length = torch.norm(high, dim = 1, keepdim = True)
+    zero_length = (low_length == 0) | (high_length == 0)
+    low_norm = low / low_length.masked_fill(zero_length, 1)
+    high_norm = high / high_length.masked_fill(zero_length, 1)
+    dot = (low_norm * high_norm).sum(1).clamp(-1.0, 1.0)
+    linear = zero_length.squeeze(1) | (dot.abs() > 0.9995)
+    omega = torch.acos(dot.masked_fill(linear, 0))
     so = torch.sin(omega)
-    return (torch.sin((1.0 - val) * omega) / so).unsqueeze(1) * low + (
+    out = (torch.sin((1.0 - val) * omega) / so).unsqueeze(1) * low + (
         torch.sin(val * omega) / so
     ).unsqueeze(1) * high
+    return torch.where(linear.unsqueeze(1), (1.0 - val) * low + val * high, out)
 
 
 def variation_noise(base: Any, variation: Any, strength: float) -> Any:
