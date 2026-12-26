@@ -3490,7 +3490,7 @@ def _sole_nvidia_card_mib() -> "tuple[Optional[int], Optional[int]]":
 
     from utils.hardware.nvidia import _nvidia_smi_executable
 
-    smi = shutil.which(_nvidia_smi_executable())
+    smi = shutil.which("nvidia-smi") or shutil.which(_nvidia_smi_executable())
     if not smi:
         return None, None
     out = subprocess.run(

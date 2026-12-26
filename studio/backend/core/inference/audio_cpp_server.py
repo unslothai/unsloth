@@ -304,7 +304,8 @@ def select_backend(binary: str, force_cpu: bool) -> str:
         return "metal" if built is None or "metal" in built else "cpu"
     from utils.hardware.nvidia import _nvidia_smi_executable
 
-    if shutil.which(_nvidia_smi_executable()) and (built is None or "cuda" in built):
+    smi = shutil.which("nvidia-smi") or shutil.which(_nvidia_smi_executable())
+    if smi and (built is None or "cuda" in built):
         return _reachable("cuda")
     if built and "vulkan" in built:
         return "vulkan"
