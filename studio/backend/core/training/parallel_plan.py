@@ -174,7 +174,7 @@ def _gpu_rows() -> list:
         capabilities = {}
     for ordinal, device in enumerate(devices):
         total = device.get("vram_total_gb")
-        used = device.get("vram_used_gb")
+        free = hw.device_free_vram_gb(device)
         if device.get("index") is None or total is None or device["index"] in uncovered:
             continue
         visible = device.get("visible_ordinal")
@@ -188,7 +188,7 @@ def _gpu_rows() -> list:
                 or (names[visible] if 0 <= visible < len(names) else None)
                 or "GPU",
                 "total_gb": round(float(total), 2),
-                "free_gb": round(max(float(total) - float(used or 0.0), 0.0), 2),
+                "free_gb": round(float(total) if free is None else free, 2),
                 "sm": (capabilities.get(index) or (None,))[0],
             }
         )

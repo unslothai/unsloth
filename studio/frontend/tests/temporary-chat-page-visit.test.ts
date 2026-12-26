@@ -19,6 +19,7 @@ const between = (from: string, to: string, source = page) => {
 const shown = stripTypeScriptTypes(
   [
     between("const newChatIdentityBlankedRef", "const modelOperationInProgress"),
+    between("const newChatsShown", "const hydratePersistedSettings"),
     `useEffect(() => {\n    ${between("const onFreshSingleChat", "const browserOpen = useBrowserStore")}`,
     `useEffect(() => {\n    ${between("if (!active || !search.live", "const showSidebarForTour")}`,
   ].join("\n"),
@@ -53,6 +54,10 @@ function openChat(first: Search, temporary: string[], startsTemporary = false, o
       }
       const scope = {
         useRef: (value: unknown) => (slots[ref++] ??= { current: value }),
+        useLayoutEffect: (run: () => void, next: unknown[]) => scope.useEffect(run, next),
+        useChatRuntimeStore: { getState: () => state },
+        newChatsStartTemporary: () => startsTemporary,
+        isPendingNewThread: () => false,
         useEffect: (run: () => void, next: unknown[]) => {
           const at = effect++;
           if (deps[at] && next.every((dep, i) => Object.is(dep, deps[at][i]))) return;
@@ -167,6 +172,16 @@ for (const [name, address] of chats) {
     }
   });
 }
+
+test("Back from a saved chat keeps the unsent chat temporary while the saved id is still active", () => {
+  const chat = openChat({ new: "a" }, []);
+  chat.set(true);
+  chat.render();
+  chat.open("saved");
+  assert.equal(chat.read(), false);
+  chat.show(null, { new: "a" });
+  assert.equal(chat.read(), true);
+});
 
 test("a new chat opened from a temporary one is ordinary, also while the last id is still set", () => {
   const chat = openChat({ new: "n" }, ["t"]);

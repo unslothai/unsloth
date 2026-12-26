@@ -1721,6 +1721,18 @@ def _h3_preload_host_shortfall(target: Any, **placement: Any) -> Optional[str]:
         return None
 
 
+def _sole_radeon_bytes() -> list[int]:
+    """Windows and a visibility mask leave only torch to read a Radeon; several visible cards stay unjudged."""
+    import torch
+
+    if torch.cuda.device_count() != 1:
+        return []
+    from utils.hardware.hardware import _torch_get_device_inventory
+
+    # torch's own total can leave out the RAM that a Ryzen chip's GPU may use.
+    return [int(d["total_gb"] * 1024**3) for d in _torch_get_device_inventory([0])]
+
+
 def h3_gguf_host_shortfall(*args: Any, **kwargs: Any) -> Optional[str]:
     fit = h3_gguf_host_fit(*args, **kwargs)
     return fit.refusal if fit else None
@@ -1760,6 +1772,7 @@ def h3_gguf_host_fit(
             preferred_accelerator,
             selected_card_identity,
         )
+        from .host_pinning import device_integrated_status
         from .sd_cpp_engine import find_sd_cpp_binary, is_managed_binary
 
         mode = normalize_memory_mode(memory_mode) or "auto"
@@ -1850,9 +1863,17 @@ def h3_gguf_host_fit(
         # Without a usable GPU build the loader renders on the CPU; on a Mac the loader never checks for one.
         if not h3_gpu_build_expected(None if target.device == "mps" else binary, accelerator):
             return None
+        if amd:
+            # A Radeon that shares the RAM holds its working copy there too, so its files must fit.
+            card = target.device if gpu_ordinal is None else gpu_ordinal
+            mappable = device_integrated_status(card) is False and gpu_offload_maps_weights(
+                binary, offload, to_install = True
+            )
         if target.device == "cuda":
             devices = get_visible_gpu_utilization(no_context = True).get("devices", [])
             cards = [int(float(d.get("vram_total_gb") or 0) * 1024**3) for d in devices]
+            if amd and not (cards and all(cards)):
+                cards = _sole_radeon_bytes()
             # Auto renders resident on a card that holds every file; a second card may hold the text encoder.
             if not cards or not all(cards) or (mode == "auto" and max(cards) >= dit + te + vae):
                 return None
@@ -4690,7 +4711,7 @@ def _h3_read_card_memory_bytes(
     ordinal: Optional[int], *, no_context: bool
 ) -> tuple[Optional[int], Optional[int]]:
     try:
-        from utils.hardware import get_visible_gpu_utilization, gpu_query
+        from utils.hardware import device_free_vram_gb, get_visible_gpu_utilization, gpu_query
 
         with gpu_query.fresh_reads():
             devices = get_visible_gpu_utilization(no_context = no_context).get("devices", [])
@@ -4699,11 +4720,11 @@ def _h3_read_card_memory_bytes(
             if entry.get("visible_ordinal") != want:
                 continue
             total = entry.get("vram_total_gb")
-            used = entry.get("vram_used_gb")
-            if total is None or used is None:
+            free = device_free_vram_gb(entry)
+            if total is None or free is None:
                 return None, None
             total_bytes = int(float(total) * 1024**3)
-            free_bytes = int((float(total) - float(used)) * 1024**3)
+            free_bytes = int(free * 1024**3)
             return max(0, free_bytes - _user_reserve_bytes("cuda", total_bytes)), total_bytes
     except Exception:  # noqa: BLE001 -- an unreadable card decides nothing
         return None, None
@@ -4794,7 +4815,7 @@ def _h3_unpinned_multi_card_readings(
     if user_budget_reserve_share() <= 0:
         return None
     try:
-        from utils.hardware import get_visible_gpu_utilization, gpu_query
+        from utils.hardware import device_free_vram_gb, get_visible_gpu_utilization, gpu_query
 
         with gpu_query.fresh_reads():
             devices = get_visible_gpu_utilization(no_context = True).get("devices", [])
@@ -4804,16 +4825,9 @@ def _h3_unpinned_multi_card_readings(
             if total is None:
                 return None
             total_bytes = int(float(total) * 1024**3)
-            used = entry.get("vram_used_gb")
-            free = (
-                None
-                if used is None
-                else max(
-                    0,
-                    int((float(total) - float(used)) * 1024**3)
-                    - _user_reserve_bytes("cuda", total_bytes),
-                )
-            )
+            free = device_free_vram_gb(entry)
+            if free is not None:
+                free = max(0, int(free * 1024**3) - _user_reserve_bytes("cuda", total_bytes))
             out.append((free, total_bytes))
     except Exception:  # noqa: BLE001 -- an unreadable card decides nothing
         return None
@@ -10769,6 +10783,12 @@ class VideoBackend:
             check_gtt = fit_accelerator == "vulkan" and vulkan_device_is_amd(
                 native_listed_description
             )
+            shares_ram = (
+                sd_cpp_vulkan_device_is_uma(binary, native_device_name, probe = False)
+                if check_gtt
+                else None
+            )
+            pageable_offload = check_gtt and vulkan_pageable_offload(binary)
             native_fit_inputs = H3NativeFitInputs(
                 base_flags = tuple(native_offload),
                 accelerator = fit_accelerator,
@@ -10782,12 +10802,11 @@ class VideoBackend:
                 te_bytes = 0 if h3_split is not None else _size(resolved[1]),
                 vae_bytes = _size(resolved[2]) + _size(resolved[3]),
                 device_name = native_device_name,
-                uma = check_gtt
-                and sd_cpp_vulkan_device_is_uma(binary, native_device_name, probe = False) is True,
-                pageable_offload = check_gtt and vulkan_pageable_offload(binary),
+                uma = shares_ram is True,
+                pageable_offload = pageable_offload,
                 mappable = sd_cpp_args_mod.metal_maps_weights(binary)
                 if fit_accelerator == "metal"
-                else fit_accelerator == "cuda"
+                else (fit_accelerator == "cuda" or (pageable_offload and shares_ram is False))
                 and sd_cpp_args_mod.gpu_offload_maps_weights(binary, native_offload),
                 split = h3_split,
             )
