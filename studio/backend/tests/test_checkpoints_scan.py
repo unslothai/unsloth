@@ -149,11 +149,14 @@ def test_scan_checkpoints_matches_project_suffixed_default_dir_against_history(
     assert models[0][2]["base_model"] == "unsloth/Llama-3.2-3B-Instruct"
 
 
-def test_scan_checkpoints_strips_project_suffix_without_history(tmp_path, monkeypatch):
+@pytest.mark.parametrize("project_name", ["Customer Support", "demo__project-v2"])
+def test_scan_checkpoints_strips_project_suffix_without_history(
+    tmp_path, monkeypatch, project_name
+):
     outputs_dir = _make_outputs_dir(tmp_path, monkeypatch)
     run_name = build_default_output_dir_name(
         "unsloth/Llama-3.2-3B-Instruct",
-        "Customer Support",
+        project_name,
         timestamp = 1771227800,
     )
     run_dir = outputs_dir / run_name
