@@ -511,8 +511,12 @@ def _chat_file(
     from routes.inference import _contained_sandbox_path
 
     try:
-        folder, _ = _contained_sandbox_path(session, name)
-        path = os.path.join(folder, *name.split("/"))
+        if name.startswith(("/", "\\")):
+            return ""
+        name = name.replace(os.sep, "/")
+        folder, path = _contained_sandbox_path(session, name)
+        if os.path.relpath(path, folder).replace(os.sep, "/") != name:
+            return ""
         with _open_regular(path) as source:
             data = source.read(MAX_BYTES + 1)
         digest = hashlib.sha256(data).hexdigest()

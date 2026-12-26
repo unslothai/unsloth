@@ -594,6 +594,21 @@ def test_a_moved_copy_is_not_looked_for_in_the_projects_next_folder(
     assert _files_in(prompts) == ("" if theirs else _block("report.md", ARTICLE))
 
 
+def test_research_opens_only_the_validated_relative_file(chats, monkeypatch):
+    from core import library, research_runs
+
+    opened = []
+
+    def record(path):
+        opened.append(path)
+        raise LookupError
+
+    monkeypatch.setattr(library, "_open_regular", record)
+    for name in ("/report.md", r"\report.md", "notes/report.md"):
+        research_runs._chat_file("thread-1", "thread-1", name, "report.md")
+    assert opened == [str(chats.folder("thread-1") / "notes" / "report.md")]
+
+
 @pytest.mark.parametrize("project", [None, "p1"])
 @pytest.mark.parametrize("tool", ["python", "edit_file"])
 def test_a_link_to_another_file_of_the_folder_is_not_followed(chats, monkeypatch, project, tool):
