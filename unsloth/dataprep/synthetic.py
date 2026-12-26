@@ -105,7 +105,7 @@ def _kill_group(proc: subprocess.Popen):
 
 
 def _stop_with_parent():
-    # PDEATHSIG follows the forking thread, so a server started by a worker thread would die with it.
+    # PDEATHSIG follows the forking thread: a worker-thread server would die with that thread.
     if (
         not sys.platform.startswith("linux")
         or threading.current_thread() is not threading.main_thread()
@@ -402,7 +402,7 @@ class SyntheticDataKit:
             start_new_session = True,
             preexec_fn = _stop_with_parent(),
         )
-        # Runs once: from cleanup(), or at interpreter exit, where __del__ may not run.
+        # Runs once, from cleanup() or at exit, where __del__ may not run.
         self._stop_server = weakref.finalize(self, _stop_vllm_server, vllm_process, os.getpid())
         # Matches both "Starting vLLM API server on" (<= 0.18) and "Starting vLLM server on" (0.19).
         ready_re = re.compile(r"Starting vLLM(?:\s+API)?\s+server(?:\s+\d+)?\s+on\b")
@@ -432,7 +432,7 @@ class SyntheticDataKit:
 
             self._await_metrics_endpoint()
         except BaseException:
-            # A notebook keeps the traceback of an interrupted cell, and with it this kit.
+            # A notebook keeps the traceback alive, and with it this kit.
             self._stop_server()
             raise
 
@@ -531,7 +531,7 @@ class SyntheticDataKit:
         if vllm_process is None:
             return
 
-        # Cleared first: a second pass would destroy a torch process group that was made since.
+        # Cleared first: a second pass would destroy a torch.distributed group made since.
         self.vllm_process = None
         if hasattr(self, "_stop_server"):
             self._stop_server()
