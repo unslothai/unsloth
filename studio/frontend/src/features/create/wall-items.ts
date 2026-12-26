@@ -23,6 +23,19 @@ export function wallRatio(item: LibraryItem): number {
   return kind === "video" ? 16 / 9 : 1;
 }
 
+/** The newest item of a kind that was not there before. */
+export const finishedItem = (
+  items: readonly LibraryItem[],
+  known: ReadonlySet<string>,
+  kind: WallMedia,
+): LibraryItem | undefined =>
+  items
+    .filter(
+      ({ id, archived }) =>
+        !archived && !known.has(id) && wallMedia(id) === kind,
+    )
+    .sort((a, b) => b.createdAt - a.createdAt)[0];
+
 const withoutExtension = (name: string) =>
   name.replace(/\.[a-z0-9]{2,4}$/i, "");
 

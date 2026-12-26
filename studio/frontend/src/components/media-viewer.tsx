@@ -249,6 +249,8 @@ export function MediaViewer({
   gallery,
   itemKey,
   closeOnPictureClick = false,
+  zoomable = true,
+  keepRailRoom = false,
   editor,
   footer,
   children,
@@ -274,6 +276,8 @@ export function MediaViewer({
   gallery?: MediaViewerGallery;
   itemKey?: string;
   closeOnPictureClick?: boolean;
+  zoomable?: boolean;
+  keepRailRoom?: boolean;
   editor?: ViewerEditor;
   footer?: ReactNode;
   children: ReactNode;
@@ -317,7 +321,7 @@ export function MediaViewer({
   );
 
   const zoomKey = (key: string): boolean => {
-    if (fitScale === null) return false;
+    if (fitScale === null || !zoomable) return false;
     const scale = zoom === "fit" ? fitScale : zoom;
     if (key === "0") setZoom("fit");
     else if (key === "+" || key === "=") setZoom(MEDIA_ZOOMS.find((step) => step > scale + 0.001) ?? zoom);
@@ -331,7 +335,7 @@ export function MediaViewer({
   const shrink = useEditSession((state) => (editing ? state.shrink : 1));
   const rail = lightbox && gallery?.onPick && (gallery.items?.length ?? 0) > 1 ? gallery.items : undefined;
 
-  const zoomMenu = media && fitScale !== null && (
+  const zoomMenu = media && zoomable && fitScale !== null && (
     <ScaleMenu
       value={zoom}
       scales={MEDIA_ZOOMS}
@@ -577,7 +581,7 @@ export function MediaViewer({
                 <MediaZoomStage
                   zoom={shrink < 1 && fitScale !== null ? fitScale * shrink : zoom}
                   onFitScale={setFitScale}
-                  inset={lightboxInset(rail !== undefined, editing !== undefined || Boolean(footer))}
+                  inset={lightboxInset(rail !== undefined || keepRailRoom, editing !== undefined || Boolean(footer))}
                 >
                   {editing && fitScale !== null && (
                     <span aria-hidden="true" className="transparency-checker absolute inset-px -z-10" />
