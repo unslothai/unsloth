@@ -75,12 +75,11 @@ def _shadowed_name(path: str) -> str:
 
 
 def drop_shadowed_appledouble_names(
-    # Optional, not `X | None`: without the annotations future import, that is a TypeError on Python 3.9.
+    # Optional, as `X | None` here raises TypeError on Python 3.9.
     files: list[str],
     *,
     subject_key: Optional[Callable[[str], object]] = None,
 ) -> list[str]:
-    """Drops ._ entries only if their subject is also listed."""
     key = subject_key or (lambda name: name)
     present = {key(f.replace("\\", "/")) for f in files}
     return [f for f in files if not (is_appledouble_name(f) and key(_shadowed_name(f)) in present)]
@@ -176,7 +175,7 @@ def _raise_oserror(error: OSError) -> None:
 
 
 def is_unfinished_hf_local_dir(path: str) -> bool:
-    """True for a local `hf download` folder with no finished file, so the id means the Hub repo."""
+    """True for an `hf download` folder with no finished file: the id means the Hub repo."""
     if (
         not path
         or path.count("/") != 1
@@ -231,7 +230,7 @@ def is_local_path(path: str) -> bool:
 
 
 def local_path_is_missing(path: str) -> bool:
-    """True only when certain: name:tag ids, permission errors and stalled shares give False."""
+    """True only if certain: name:tag ids and unreadable paths give False."""
     if not (path.startswith(("/", ".", "~")) or "\\" in path or _looks_windows_shaped(path)):
         return False
     for spelling in dict.fromkeys((path, normalize_path(path))):
@@ -286,7 +285,7 @@ def resolve_cached_repo_id_case(model_name: str, use_memo: bool = True) -> str:
 
     expected_dir = f"models--{model_name.replace('/', '--')}"
 
-    # Exact-case path first so a new exact match beats a memoized variant.
+    # Exact case first, so a new exact match beats a memo.
     exact_path = cache_dir / expected_dir
     if exact_path.is_dir():
         if use_memo:
@@ -375,7 +374,7 @@ def is_path_within(
 
 
 def is_network_or_device_path(value) -> bool:
-    """UNC or device path: refuse before any disk access, or Windows uses SMB with the service account's credentials."""
+    """UNC/device path: refuse before disk access, or Windows uses SMB with the service account's credentials."""
     return str(value).strip().replace("\\", "/").startswith(("//", "/??/"))
 
 
@@ -384,7 +383,7 @@ def is_share_outside(
     *roots,
     pathmod = os.path,
 ) -> bool:
-    """Judged by text alone, so a tool can refuse the path before Windows signs in to its host."""
+    """Text-only, so tools can refuse before Windows signs in to the host."""
     return (
         pathmod.sep == "\\"
         and is_network_or_device_path(path)
@@ -433,7 +432,7 @@ _FILE_MANAGER1 = "org.freedesktop.FileManager1"
 def _linux_show_items(path: Path, is_file: bool) -> bool:
     import subprocess
 
-    # as_uri percent-encodes quotes and commas, so the URI is safe in both argument syntaxes.
+    # as_uri percent-encodes quotes and commas, safe for both argument syntaxes.
     uri = Path(os.path.abspath(path)).as_uri()
     method = f"{_FILE_MANAGER1}.{'ShowItems' if is_file else 'ShowFolders'}"
     object_path = "/org/freedesktop/FileManager1"
@@ -561,7 +560,7 @@ DEFAULT_APP_OPEN_EXTENSIONS = frozenset(
 _OPEN_STAGING_MAX_AGE_S = 24 * 60 * 60
 
 
-# Replaces older builds' hard links, which the sandbox refuses; the dir stays, so an app holding it can save.
+# Replaces older builds' hard links, which the sandbox refuses; keeping the dir lets open apps save.
 def _break_hard_links(entry: Path) -> None:
     import stat as stat_module
     import tempfile

@@ -50,7 +50,6 @@ _GGUF_HEADER_BYTES = 256 * 1024
 _HEADER_TIMEOUT_SECONDS = 15
 _ABANDON_GRACE_SECONDS = 0.5
 
-# Memoises misses too; token fingerprint and file identity keep a stale None from sticking.
 _INNER_DIM_CACHE: dict[tuple[str, str, str, Optional[tuple]], Optional[int]] = {}
 _INNER_DIM_CACHE_MAX = 256
 _CACHE_LOCK = threading.Lock()
@@ -117,7 +116,6 @@ def _cached_hub_snapshot_file(
     *,
     allow_older_snapshots: bool = False,
 ) -> Optional[str]:
-    """Older snapshots only if opted in and ``refs/main`` has neither file nor tombstone."""
     if not repo_id or not filename:
         return None
     from huggingface_hub import constants, try_to_load_from_cache
@@ -211,7 +209,6 @@ def _read_local_header(path: str) -> bytes:
 
 def _ranged_stream(session: Any, url: str, headers: dict) -> Any:
     if callable(getattr(session, "stream", None)):
-        # The Hub redirects resolve URLs to the CDN; httpx does not follow by default.
         return session.stream(
             "GET",
             url,
@@ -253,7 +250,6 @@ def _read_gguf_header(
     max_bytes: Optional[int] = None,
     timeout_seconds: Optional[float] = None,
 ) -> bytes:
-    """Wall-clock bound over the whole read, since a per-byte timeout would let a trickle outlast it."""
     try:
         from huggingface_hub import hf_hub_url
         from huggingface_hub.utils import build_hf_headers, get_session
@@ -309,14 +305,12 @@ def flux2_inner_dim_for_pick(
     token = normalize_token(hf_token)
     local = _local_gguf_path(repo_id, gguf_filename)
     key = (repo_id, gguf_filename, _token_fingerprint(token), _file_identity(local))
-    # Memo before the offline bail, so begin_load reuses a plan-time answer.
     with _CACHE_LOCK:
         if key in _INNER_DIM_CACHE:
             return _INNER_DIM_CACHE[key]
     if local is None and not allow_network:
         return None
     if local is not None:
-        # The full loader memory-maps the checkpoint, so it runs only when the prefix says nothing.
         inner_dim = gguf_flux2_inner_dim_from_header(_read_local_header(local))
         if inner_dim is None:
             inner_dim = gguf_flux2_inner_dim(local)
@@ -351,7 +345,6 @@ def flux2_pick_mismatch(
     base_repo: Optional[str],
     hf_token: Optional[str] = None,
 ) -> Optional[str]:
-    """Why this GGUF cannot load on this base, or None; pass the resolved upstream base_repo."""
     if not gguf_filename or not str(getattr(fam, "name", "")).startswith("flux.2"):
         return None
     want = flux2_base_inner_dim(base_repo)
@@ -474,7 +467,7 @@ def _speech_probe_architecture(
     with _CACHE_LOCK:
         if len(_SPEECH_ARCH_CACHE) >= _SPEECH_ARCH_CACHE_MAX:
             _SPEECH_ARCH_CACHE.clear()
-        # A cached Hub snapshot must age out; only a file with no revision is permanent.
+        # A Hub snapshot must age out.
         permanent = local is not None and _snapshot_revision(local) is None
         _SPEECH_ARCH_CACHE[key] = (
             arch,
@@ -517,7 +510,6 @@ def assert_pick_is_not_speech(
     hf_token: Optional[str] = None,
     allow_network: bool = True,
 ) -> None:
-    """Raises ValueError, not RuntimeError, so the route returns 400."""
     reason = speech_pick_refusal(repo_id, gguf_filename, hf_token, allow_network)
     if reason is not None:
         raise ValueError(reason)
@@ -549,7 +541,6 @@ def _flux3_pipeline_index(
     except (OSError, RuntimeError, ValueError):
         return None
     try:
-        # The gated manifest comes from its byte-identical unsloth mirror, avoiding a 401.
         from core.inference.diffusion_families import prefer_ungated_mirror
 
         source = prefer_ungated_mirror(repo_id, token, files = (FLUX3_INDEX,))
@@ -632,7 +623,7 @@ def assert_flux3_pick_compatible(
     hf_token: Optional[str] = None,
     allow_network: bool = True,
 ) -> None:
-    """Call before unloading: the loader's own checks run after the resident pipeline is gone."""
+    """Call before unloading the resident pipeline."""
     reason = flux3_pick_mismatch(fam, repo_id, gguf_filename, hf_token, allow_network)
     if reason is not None:
         raise ValueError(reason)

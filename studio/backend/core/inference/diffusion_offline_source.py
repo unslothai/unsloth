@@ -36,7 +36,7 @@ def offline_snapshot_source(
     cache_dir: Optional[str] = None,
     revision: Optional[str] = None,
 ) -> Any:
-    """Cached snapshot folder if offline and subfolder is cached there, else repo_id unchanged."""
+    """Cached snapshot folder if offline and subfolder is cached, else repo_id."""
     if not isinstance(repo_id, str) or not repo_id or not _offline_requested(local_files_only):
         return repo_id
     try:

@@ -74,7 +74,7 @@ class FamilyProfile:
     preview_factors: Optional[str] = None
     # Keyed by lowercased upstream repo id.
     auto_static_skip: tuple[tuple[str, tuple[tuple[str, int], ...]], ...] = ()
-    # "1" computes, "0" skips; applies only at the mask's own step count.
+    # "1" computes, "0" skips; applies only at the mask's step count.
     auto_static_skip_masks: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = ()
     # Exact lowercased match, safetensors-only, no remote code.
     trusted_repos: tuple[str, ...] = ()

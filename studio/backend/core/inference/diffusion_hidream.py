@@ -57,7 +57,7 @@ def hidream_te4_kwargs(
             mode = normalize_te_quant(te_quant_mode)
             denied = getattr(precision, "_te_family_denied", None)
             allowed = not (callable(denied) and denied(getattr(fam, "name", None), mode))
-            # fp8 needs fp8 support; int8 ConvRot file runs as plain tensors on Apple Silicon.
+            # The int8 ConvRot file runs as plain tensors on Apple Silicon.
             fp8_engages = (
                 mode in (TE_QUANT_FP8, "int8")
                 and te_quant_supported(target, TE_QUANT_FP8)
@@ -94,7 +94,6 @@ def hidream_te4_kwargs(
                 hf_token = hf_token,
                 scheme = scheme,
                 logger = logger,
-                # The int8 file carries no lm_head.
                 trim_lm_head = scheme == "int8",
                 config_subfolder = "",
                 config_overrides = {

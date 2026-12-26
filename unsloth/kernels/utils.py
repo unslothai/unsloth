@@ -2495,15 +2495,25 @@ except Exception:
     pass
 
 
+_LORA_CAST_EPOCH = 0
+
+
+def invalidate_lora_casts():
+    # PEFT hotswap writes through .data without changing _version or storage.
+    global _LORA_CAST_EPOCH
+    _LORA_CAST_EPOCH += 1
+
+
 def _fast_lora_weights(lora_A, lora_B, dtype):
     if lora_A.dtype == dtype and lora_B.dtype == dtype:
         return lora_A, lora_B
     # Adapters keep training between decodes (GRPO); inference tensors have no version counter.
     if lora_A.is_inference() or lora_B.is_inference():
-        key = (None, None, lora_A.data_ptr(), lora_B.data_ptr(), dtype)
+        key = (_LORA_CAST_EPOCH, lora_A.data_ptr(), lora_B.data_ptr(), dtype)
     else:
         key = (
             _OPTIMIZER_STEPS,
+            _LORA_CAST_EPOCH,
             lora_A._version,
             lora_B._version,
             lora_A.data_ptr(),

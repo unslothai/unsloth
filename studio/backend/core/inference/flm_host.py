@@ -339,7 +339,6 @@ def make_handler(
                 show_all = (query.get("show_all") or [""])[0].lower() in ("true", "1")
                 try:
                     rows = flm.catalog()
-                    # Like lemond: downloaded models only unless show_all.
                     rows = rows if show_all else [r for r in rows if r["downloaded"]]
                     self._json(200, {"object": "list", "data": rows})
                 except Exception as exc:  # noqa: BLE001 -- reported to Studio

@@ -67,6 +67,8 @@ const NVIDIA_COMPOSITING_MIN_BRANCH: u32 = 590;
 const NVIDIA_REASON: &str = "NVIDIA driver loaded (no Wayland session)";
 const NVIDIA_APPIMAGE_X11_REASON: &str = "NVIDIA driver loaded (AppImage on X11)";
 const NVIDIA_WAYLAND_REASON: &str = "NVIDIA driver loaded (Wayland session)";
+const NVIDIA_WAYLAND_SHM_REASON: &str =
+    "NVIDIA driver loaded (Wayland session, bundled WebKitGTK before 2.54.2)";
 const NVIDIA_WAYLAND_OPERATOR_COMPOSITING_REASON: &str =
     "NVIDIA driver loaded (Wayland session, compositing turned off by the environment)";
 const NVIDIA_APPIMAGE_GLES_REASON: &str =
@@ -209,6 +211,30 @@ fn supports_force_shared_memory((major, minor, _micro): (u32, u32, u32)) -> bool
 /// WebKit checks only the first byte against '0', so an empty value is a request.
 fn force_dmabuf_requested(value: &OsStr) -> bool {
     value.as_encoded_bytes().first() != Some(&b'0')
+}
+
+fn operator_forces_dmabuf(env: &impl Fn(&str) -> Option<OsString>) -> bool {
+    !claimed_by_this_app(env, FORCE_DMABUF)
+        && env(FORCE_DMABUF)
+            .as_deref()
+            .is_some_and(force_dmabuf_requested)
+}
+
+/// Composited shared memory instead of the GPU path: with GTK 3 only WebKit's EGLImage buffers give the explicit sync surface.
+fn nvidia_wayland_shared_memory(
+    env: &impl Fn(&str) -> Option<OsString>,
+    webkit_version: (u32, u32, u32),
+    gles_usable: bool,
+    nvidia_driver_branch: Option<u32>,
+    wayland_session: bool,
+) -> bool {
+    wayland_session
+        && gles_usable
+        && crate::appimage_webkit::bundled_runtime(env)
+        && !operator_forces_dmabuf(env)
+        && supports_force_shared_memory(webkit_version)
+        && webkit_version < WAYLAND_GPU_MIN_VERSION
+        && nvidia_driver_branch.is_some_and(|branch| branch >= NVIDIA_COMPOSITING_MIN_BRANCH)
 }
 
 /// As HardwareAccelerationManager.cpp: any non-empty value except exactly "0" turns compositing off.
@@ -378,10 +404,7 @@ fn rendering_plan(
     let operator_compositing_off = operator_compositing.is_some();
 
     // Operator's DMA-BUF request: only missing GLES or an earlier launch crash outranks it.
-    let force_dmabuf = !ours(FORCE_DMABUF)
-        && env(FORCE_DMABUF)
-            .as_deref()
-            .is_some_and(force_dmabuf_requested);
+    let force_dmabuf = operator_forces_dmabuf(&env);
 
     let is_appimage = crate::appimage_webkit::bundled_runtime(&env);
     let wayland_session = session_is_wayland(&env, wayland_socket, x11_open);
@@ -474,6 +497,21 @@ fn rendering_plan(
                 };
                 return RenderingPlan::Apply(workaround, GPU_OFF_REASON);
             }
+            GpuRendering::Auto | GpuRendering::On
+                if nvidia_wayland_shared_memory(
+                    &env,
+                    webkit_version,
+                    gles_usable,
+                    nvidia_driver_branch,
+                    wayland_session,
+                ) =>
+            {
+                return if gpu.unsafe_flag {
+                    RenderingPlan::Apply(RenderingWorkaround::DisableDmabuf, GPU_UNSAFE_REASON)
+                } else {
+                    RenderingPlan::Apply(nvidia_shared_memory(), NVIDIA_WAYLAND_SHM_REASON)
+                };
+            }
             GpuRendering::On if gpu.unsafe_flag && wayland_session => {
                 return RenderingPlan::Apply(RenderingWorkaround::DisableDmabuf, GPU_UNSAFE_REASON);
             }
@@ -521,7 +559,7 @@ fn rendering_plan(
         }
     }
 
-    // Wayland avoids FORCE_SHM (WebKit bug 315436); on X11, DISABLE_DMABUF can leave no transport before 2.54.
+    // Wayland otherwise avoids FORCE_SHM (WebKit bug 315436); on X11, DISABLE_DMABUF can leave no transport before 2.54.
     if nvidia_driver_loaded {
         let reason = if missing_appimage_gles {
             NVIDIA_APPIMAGE_GLES_REASON
@@ -691,6 +729,7 @@ pub struct RendererDecision {
     pub env_override: Option<&'static str>,
     pub webkit_version: (u32, u32, u32),
     pub wayland_session: bool,
+    pub shared_memory_host: bool,
     pub nvidia_driver_branch: Option<u32>,
     /// None when no hardware GL evidence was needed.
     pub hardware_gl: Option<bool>,
@@ -701,7 +740,10 @@ pub struct RendererDecision {
 impl RendererDecision {
     /// A GPU path on Wayland can die with Error 71 before the window shows (WebKit bug 280210).
     pub fn wants_supervision(&self) -> bool {
-        self.gpu_path.is_some() && self.wayland_session
+        let shared_memory = self
+            .applied
+            .is_some_and(|(_, reason)| reason == NVIDIA_WAYLAND_SHM_REASON);
+        self.wayland_session && (self.gpu_path.is_some() || shared_memory)
     }
 }
 
@@ -764,10 +806,9 @@ pub fn configure_memory_pressure_monitor() -> MemoryPressureMonitor {
     plan
 }
 
-/// Run before GTK init. `unsafe_flag(version, wayland)`: whether an earlier GPU launch crashed here.
 pub fn configure_renderer(
     setting: GpuRendering,
-    unsafe_flag: impl FnOnce((u32, u32, u32), bool) -> bool,
+    unsafe_flag: impl FnOnce((u32, u32, u32), bool, bool) -> bool,
 ) -> RendererDecision {
     let gles_usable =
         !crate::appimage_webkit::bundled_runtime(|name| std::env::var_os(name)) || gles_is_usable();
@@ -776,19 +817,23 @@ pub fn configure_renderer(
     let nvidia = nvidia_driver_branch();
     let wayland_socket = wayland_socket_present();
     let x11_open = x11_display_open(std::env::var_os(X11_DISPLAY), X11_SOCKET_DIR);
+    let wayland_session = session_is_wayland(&env, wayland_socket, x11_open);
+    let shared_memory_host =
+        nvidia_wayland_shared_memory(&env, webkit_version, gles_usable, nvidia, wayland_session);
     let mut decision = RendererDecision {
         applied: None,
         gpu_path: None,
         env_override: env_override(&env),
         webkit_version,
-        wayland_session: session_is_wayland(&env, wayland_socket, x11_open),
+        wayland_session,
+        shared_memory_host,
         nvidia_driver_branch: nvidia,
         hardware_gl: None,
         cpu_painting: true,
     };
     let gpu = GpuInputs {
         setting,
-        unsafe_flag: unsafe_flag(webkit_version, decision.wayland_session),
+        unsafe_flag: unsafe_flag(webkit_version, wayland_session, shared_memory_host),
         single_amd: nvidia.is_none()
             && single_amd_gpu_host(
                 env,
@@ -2249,6 +2294,160 @@ mod tests {
         assert!(!single_amd(), "not AMD");
     }
 
+    const NVIDIA_620: Option<u32> = Some(620);
+
+    #[test]
+    fn the_bundled_webkit_composites_through_shared_memory_on_nvidia_wayland() {
+        for setting in [GpuRendering::Auto, GpuRendering::On] {
+            for branch in [NVIDIA_COMPOSITING_MIN_BRANCH, 610, 620] {
+                let plan = |vars: &[(&str, &str)], flag| {
+                    plan_with_setting_on_branch(
+                        vars,
+                        WEBKIT_BUNDLED,
+                        true,
+                        Some(branch),
+                        gpu(setting, flag),
+                    )
+                };
+                let expected = RenderingWorkaround::ForceSharedMemoryOnNvidiaAppImage;
+                assert_eq!(
+                    plan(APPIMAGE_WAYLAND_HOST, false),
+                    RenderingPlan::Apply(expected, NVIDIA_WAYLAND_SHM_REASON),
+                    "{setting:?} {branch}"
+                );
+                assert_eq!(
+                    plan(APPIMAGE_WAYLAND_HOST, true),
+                    RenderingPlan::Apply(RenderingWorkaround::DisableDmabuf, GPU_UNSAFE_REASON)
+                );
+                let claimed = expected.variables().join(",");
+                let mut inherited = APPIMAGE_WAYLAND_HOST.to_vec();
+                inherited.extend(expected.variables().iter().map(|name| (*name, "1")));
+                inherited.push((APPLIED_WORKAROUND, &claimed));
+                assert_eq!(
+                    plan(&inherited, false),
+                    RenderingPlan::Apply(expected, NVIDIA_WAYLAND_SHM_REASON),
+                    "a relaunch keeps the plan"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn nvidia_shared_memory_on_wayland_is_only_for_the_bundled_webkit_and_recent_drivers() {
+        let host_runtime = &[
+            APPIMAGE_WAYLAND_HOST,
+            &[(crate::appimage_webkit::MODE_ENV, "host")],
+        ]
+        .concat();
+        let x11 = &[
+            APPIMAGE_WAYLAND_HOST,
+            &[(GDK_BACKEND, "x11"), (X11_DISPLAY, ":0")],
+        ]
+        .concat();
+        let forced = &[APPIMAGE_WAYLAND_HOST, &[(FORCE_DMABUF, "1")]].concat();
+        let cases: [(&[(&str, &str)], (u32, u32, u32), bool, Option<u32>); 9] = [
+            (WAYLAND_HOST, WEBKIT_BUNDLED, true, NVIDIA_620),
+            (host_runtime, WEBKIT_BUNDLED, true, NVIDIA_620),
+            (x11, WEBKIT_BUNDLED, true, NVIDIA_620),
+            (forced, WEBKIT_BUNDLED, true, NVIDIA_620),
+            (APPIMAGE_WAYLAND_HOST, WEBKIT_2_54, true, NVIDIA_620),
+            (APPIMAGE_WAYLAND_HOST, (2, 42, 0), true, NVIDIA_620),
+            (APPIMAGE_WAYLAND_HOST, WEBKIT_BUNDLED, false, NVIDIA_620),
+            (
+                APPIMAGE_WAYLAND_HOST,
+                WEBKIT_BUNDLED,
+                true,
+                Some(LEAKING_NVIDIA_BRANCH),
+            ),
+            (APPIMAGE_WAYLAND_HOST, WEBKIT_BUNDLED, true, None),
+        ];
+        for (vars, version, gles, branch) in cases {
+            for setting in [GpuRendering::Auto, GpuRendering::On, GpuRendering::Off] {
+                let plan =
+                    plan_with_setting_on_branch(vars, version, gles, branch, gpu(setting, false));
+                assert!(
+                    !matches!(plan, RenderingPlan::Apply(_, NVIDIA_WAYLAND_SHM_REASON)),
+                    "{setting:?} {vars:?} {version:?} {gles} {branch:?}"
+                );
+            }
+        }
+        assert_eq!(
+            plan_with_setting_on_branch(
+                APPIMAGE_WAYLAND_HOST,
+                WEBKIT_BUNDLED,
+                true,
+                NVIDIA_620,
+                gpu(GpuRendering::Off, false)
+            ),
+            RenderingPlan::Apply(RenderingWorkaround::DisableDmabuf, GPU_OFF_REASON)
+        );
+    }
+
+    #[test]
+    fn the_crash_flag_key_follows_the_path_the_plan_takes() {
+        let sessions: [(&[(&str, &str)], bool); 3] = [
+            (WAYLAND_HOST, true),
+            (APPIMAGE_WAYLAND_HOST, true),
+            (&[(APPIMAGE, "/x.AppImage"), (X11_DISPLAY, ":0")], false),
+        ];
+        let extras: [&[(&str, &str)]; 8] = [
+            &[],
+            &[(crate::appimage_webkit::MODE_ENV, "host")],
+            &[(FORCE_DMABUF, "1")],
+            &[(FORCE_DMABUF, "0")],
+            &[(DISABLE_DMABUF, "1")],
+            &[(FORCE_SHARED_MEMORY, "1")],
+            &[(DISABLE_COMPOSITING_SETTING, "1")],
+            &[(DISABLE_COMPOSITING_SETTING, "0")],
+        ];
+        let mut supervised = 0;
+        for (session, wayland) in sessions {
+            for extra in extras {
+                let vars = [session, extra].concat();
+                let env = |name: &str| {
+                    let found = vars.iter().rev().find(|(key, _)| *key == name);
+                    found.map(|(_, value)| OsString::from(value))
+                };
+                for version in [(2, 42, 0), WEBKIT_BUNDLED, (2, 54, 1), WEBKIT_2_54] {
+                    for branch in [None, Some(0), Some(LEAKING_NVIDIA_BRANCH), NVIDIA_620] {
+                        for gles in [true, false] {
+                            let host =
+                                nvidia_wayland_shared_memory(&env, version, gles, branch, wayland);
+                            for setting in [GpuRendering::Auto, GpuRendering::On, GpuRendering::Off]
+                            {
+                                let plan = |flag| {
+                                    let inputs = gpu(setting, flag);
+                                    plan_with_setting_on_branch(
+                                        &vars, version, gles, branch, inputs,
+                                    )
+                                };
+                                let cell =
+                                    format!("{vars:?} {version:?} {branch:?} {gles} {setting:?}");
+                                match plan(false) {
+                                    RenderingPlan::Apply(_, NVIDIA_WAYLAND_SHM_REASON) => {
+                                        supervised += 1;
+                                        assert!(host, "{cell}");
+                                        assert_eq!(
+                                            plan(true),
+                                            RenderingPlan::Apply(
+                                                RenderingWorkaround::DisableDmabuf,
+                                                GPU_UNSAFE_REASON
+                                            ),
+                                            "{cell}"
+                                        );
+                                    }
+                                    RenderingPlan::Gpu { .. } => assert!(!host, "{cell}"),
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(supervised, 8);
+    }
+
     #[test]
     fn auto_keeps_the_gpu_path_on_nvidia_wayland_from_webkit_2_54_2() {
         for vars in [WAYLAND_HOST, APPIMAGE_WAYLAND_HOST] {
@@ -2950,6 +3149,7 @@ mod tests {
             env_override: None,
             webkit_version: WEBKIT_2_54,
             wayland_session,
+            shared_memory_host: false,
             nvidia_driver_branch: None,
             hardware_gl: None,
             cpu_painting: false,
@@ -2957,6 +3157,16 @@ mod tests {
         assert!(decision(Some(GPU_ON_REASON), true).wants_supervision());
         assert!(!decision(Some(GPU_ON_REASON), false).wants_supervision());
         assert!(!decision(None, true).wants_supervision());
+        for (reason, supervised) in [
+            (NVIDIA_WAYLAND_SHM_REASON, true),
+            (NVIDIA_WAYLAND_REASON, false),
+        ] {
+            let applied = RendererDecision {
+                applied: Some((&[FORCE_SHARED_MEMORY], reason)),
+                ..decision(None, true)
+            };
+            assert_eq!(applied.wants_supervision(), supervised, "{reason}");
+        }
     }
 
     const HOST_MODE: (&str, &str) = (crate::appimage_webkit::MODE_ENV, "host");

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Gating, RAM sizing and stream timers for llama-server KV parking (--preempt-ram)."""
-
 from __future__ import annotations
 
 import os
@@ -203,7 +201,6 @@ def parse_props_preempt(props: Optional[Mapping]) -> Optional[ServerPreempt]:
 
 
 def server_instance_key(backend) -> Optional[tuple]:
-    """A relaunch or a model swap changes this key."""
     process = getattr(backend, "_process", None)
     if process is None:
         return None
@@ -667,7 +664,6 @@ class ParkGrace:
             chunk = bytes(chunk).decode("utf-8", "replace")
         if ":" not in chunk and not self._buffer:
             if not chunk.strip():
-                # Blank keep-alive line of a parked stream still is not output.
                 return self.parked
             self._saw_line(chunk, self._clock())
             return False

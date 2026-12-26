@@ -104,7 +104,7 @@ class _prompt_raw_mode:
 
 
 def _getch_posix() -> str:  # pragma: no cover - needs a real tty
-    # Decode incrementally so a multi-byte UTF-8 character split across reads is not dropped.
+    # Decode incrementally so a UTF-8 character split across reads is not dropped.
     import codecs
 
     fd = sys.stdin.fileno()

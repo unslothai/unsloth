@@ -50,7 +50,7 @@ MCP_TOOL_PREFIX = "mcp__"
 _WINDOWS_BATCH_ALWAYS_UNSAFE_ARGUMENT_CHARS = frozenset('%!"\r\n')
 _WINDOWS_BATCH_UNQUOTED_UNSAFE_ARGUMENT_CHARS = frozenset("&|<>^()")
 
-# Failed probes are not cached but cool off, so a down server doesn't hang every send.
+# Failed probes cool off, so a down server doesn't hang every send.
 FAILED_PROBE_COOLOFF_SECONDS = 60.0
 OAUTH_FAILED_PROBE_COOLOFF_SECONDS = 300.0
 
@@ -124,7 +124,7 @@ def validate_mcp_address(url: str) -> None:
 
 
 def _public_http_client_factory(**kwargs):
-    """Pins public destinations, redirects and OAuth discovery included; ignores proxy env vars, which could reach LAN."""
+    """Pins public destinations, redirects and OAuth discovery too; ignores proxy env vars, which could reach LAN."""
     from mcp.shared._httpx_utils import create_mcp_http_client
 
     client_type = get_type_hints(create_mcp_http_client)["return"]
@@ -613,7 +613,7 @@ class _HideAddresses(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         text = record.getMessage()
         if record.exc_info and record.exc_info[1]:
-            # Log only: the error itself keeps its text, since the user may need a redirect's target.
+            # Log only: the error keeps its text, since the user may need a redirect's target.
             text += "\n" + logging.Formatter().formatException(record.exc_info)
             record.exc_info = None
         record.msg, record.args = _URL_IN_TEXT.sub(_host_only, text), None
@@ -2135,7 +2135,7 @@ class _McpSession:
         self._thread.start()
 
     def note_abandoned(self, slot: _PostSlot) -> None:
-        """Records a call abandoned mid-flight on HTTP; stdio has no reply socket to leak."""
+        """On stdio there is no reply socket to leak."""
         if is_stdio(self.url):
             return
         if self.posts.installed:
@@ -3717,7 +3717,7 @@ def _flatten_result(result: Any, ui_resource_uri: Optional[str] = None) -> str:
         parts.append(_json_text(structured))
     # After the block images: the widget hands images out positionally to the image blocks in its seed.
     for data, mime in lifted:
-        # Some servers send the same image as a block and again inside JSON text.
+        # Some servers repeat a block image inside JSON text.
         if (data, mime) in block_images:
             continue
         if len(data) > budget:
@@ -3880,7 +3880,7 @@ def _call_session_tool(
     if ephemeral:
         scope = f"request-{uuid.uuid4().hex}"
     key = _session_key(url, headers, scope, oauth)
-    # Attempt 0 may reconnect once if the cached session died before dispatch; attempt 1 is fresh.
+    # Attempt 0 may reconnect once if the cached session died before dispatch.
     for attempt in (0, 1):
         session, idle_for = _get_session(
             url, headers, scope, deadline, cancel_event, config_check, use_oauth, oauth
@@ -4342,4 +4342,4 @@ def _resource_contents(blocks: Any, uri: str) -> dict:
 
 
 class _MCPCancelled(Exception):
-    """Internal sentinel raised when cancel_event fires before the tool returns."""
+    """Raised when cancel_event fires before the tool returns."""

@@ -38,7 +38,6 @@ _STATE: dict = {
 
 
 _TABLE_DIR = Path(__file__).resolve().parent / "rocm_gemm_tables"
-# Tables with this stem suffix also carry training GEMM rows (NT / NN).
 TRAIN_SUFFIX = "_train"
 # Measured at torch's default hipBLASLt workspace; torch 2.11-2.14 can leave output unwritten.
 _WORKSPACE_ENVS = ("HIPBLASLT_WORKSPACE_SIZE", "CUBLASLT_WORKSPACE_SIZE")
@@ -440,7 +439,7 @@ def _claim(pipe: Any) -> None:
         while "_pipe" in getattr(root, "__dict__", {}):
             root = root.__dict__["_pipe"]
         try:
-            # A load that fails or is cancelled drops the pipe without release(); collecting it ends the claim.
+            # A failed or cancelled load drops the pipe without release(); collecting it ends the claim.
             weakref.finalize(root, _drop, token)
         except TypeError:
             pass
@@ -471,9 +470,7 @@ def release(pipe: Any) -> None:
         delattr(pipe, _OWNER_ATTR)
     except Exception:  # noqa: BLE001
         pass
-    with (
-        _LOCK
-    ):  # the last-owner check and the restore must not interleave with another load's claim
+    with _LOCK:  # the owner check and restore must not interleave with another load's claim
         _STATE["owners"].discard(token)
         if _STATE["active"] and not _STATE["owners"]:
             try:

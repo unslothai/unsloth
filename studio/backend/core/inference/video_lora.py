@@ -21,7 +21,6 @@ LORAS_ATTR = "_unsloth_loras"
 LORAS_BAKED_ATTR = "_unsloth_loras_baked"
 BAKED_SPECS_ATTR = "_unsloth_baked_lora_specs"
 
-# Prefixes before the denoiser's module path (diffusers save_lora_weights, PEFT, kohya).
 _PREFIXES = ("transformer.", "base_model.model.", "diffusion_model.", "model.diffusion_model.")
 _A_SUFFIXES = (".lora_A.weight", ".lora_A.default.weight", ".lora_down.weight")
 _B_SUFFIXES = (".lora_B.weight", ".lora_B.default.weight", ".lora_up.weight")
@@ -140,7 +139,6 @@ _LTX2_CONNECTOR_RENAMES = {
 LTX2_CONNECTORS = "connectors."
 
 
-# Module names hold underscores too, so each kohya layout is matched whole.
 _LTX2_ATTN = r"attn[12]|audio_attn[12]|audio_to_video_attn|video_to_audio_attn"
 _LTX2_ADALN = (
     r"(?:audio_)?(?:prompt_)?adaln_single|av_ca_(?:video_scale_shift|audio_scale_shift|a2v_gate|v2a_gate)_adaln_single"
@@ -209,7 +207,6 @@ def ltx2_kohya_module(module: str) -> Optional[str]:
 
 
 def ltx2_lora_keys_enabled(family: Optional[str]) -> bool:
-    """``UNSLOTH_VIDEO_LTX2_LORA_KEYS=0`` keeps the denoiser-only diffusers names."""
     import os
     return family in _LTX2_FAMILIES and (
         os.environ.get(LTX2_LORA_KEYS_ENV) or ""
@@ -222,7 +219,6 @@ def ltx2_lora_keys_enabled(family: Optional[str]) -> bool:
 
 
 def ltx2_module_name(module: str) -> str:
-    """``connectors.<path>`` for the text connectors, else the denoiser path."""
     module = ltx2_kohya_module(module) or module
     if module.startswith(LTX2_CONNECTORS):
         return module
@@ -719,7 +715,6 @@ def _pair_mismatch(lora_id: str, expert_pair: bool) -> str:
 
 
 def _is_pair(lora_id: str) -> bool:
-    """Only the in-memory catalog holds pairs."""
     from core.inference import diffusion_lora
     return any(e.id == lora_id and e.weight_name_2 for e in diffusion_lora._CURATED)
 
@@ -852,7 +847,7 @@ def read_deltas(
     as_stored: bool = False,
     keep_zero: bool = False,
 ) -> dict:
-    """``{module path: [(A, B, scale * weight), ...]}`` for ``[(path, weight), ...]`` LoRA files."""
+    """{module path: [(A, B, scale * weight), ...]}"""
     from safetensors.torch import load_file
 
     out: dict = {}
@@ -1054,7 +1049,7 @@ SIDE_BRANCH_SPECS_ATTR = "_unsloth_side_branch_specs"
 
 
 def side_branch_enabled(fam: Any = None) -> bool:
-    """H3 LoRAs stay an unmerged side branch (a bf16 bake rounds most away); UNSLOTH_VIDEO_LORA_SIDE_BRANCH=0 bakes."""
+    """H3 LoRAs stay unmerged: a bf16 bake rounds most away. UNSLOTH_VIDEO_LORA_SIDE_BRANCH=0 bakes."""
     import os
 
     if fam is not None and getattr(fam, "name", None) != _H3_FAMILY:
@@ -1108,7 +1103,7 @@ def _side_branch_deltas(
             raise ValueError(
                 f"This LoRA adapts a layer the {label} does not have ({m}); it was trained for a different model."
             )
-        # Native int8 adapts like the torchao int8 Linear; native fp8 stays refused.
+        # Native int8 adapts like a torchao int8 Linear; native fp8 is refused.
         native = is_native_linear(layer) and getattr(layer, "scheme", None) == NATIVE_INT8
         if not isinstance(layer, torch.nn.Linear) and not native:
             raise ValueError(f"The {label} layer {m} is a {type(layer).__name__}, not a Linear.")
@@ -1143,7 +1138,7 @@ def attach_side_branch_(
     family: Optional[str] = None,
     dtype: Any = None,
 ) -> int:
-    """Attaches the LoRAs unmerged, as `base(x) + (x @ A.T) @ B.T`; the base weights are never rewritten."""
+    """LoRAs attach unmerged, as base(x) + (x @ A.T) @ B.T; the base weights are never rewritten."""
     import torch
     from peft import LoraConfig, inject_adapter_in_model
 
@@ -1200,7 +1195,6 @@ def attach_side_branch_(
 
 
 STRENGTH_IN_PLACE_ENV = "UNSLOTH_VIDEO_LORA_STRENGTH_IN_PLACE"
-# 0: taking a LoRA out loads the model again.
 OFF_IN_PLACE_ENV = "UNSLOTH_VIDEO_LORA_OFF_IN_PLACE"
 # (what the load asked for, ((id, path, size, time), ...) in stacking order)
 SIDE_BRANCH_SOURCE_ATTR = "_unsloth_side_branch_source"
@@ -1270,7 +1264,7 @@ def lora_off_in_place(pipe: Any = None) -> bool:
 
 
 def side_branch_strengths(pipe: Any, loras: Any) -> Optional[list[float]]:
-    """Strengths of the held LoRAs, 0 for one that `loras` leaves out; None for another LoRA or order."""
+    """Held LoRAs' strengths, 0 for one that `loras` leaves out; None for another LoRA or order."""
     if not strength_in_place(pipe):
         return None
     held = [mark[0] for mark in getattr(pipe, SIDE_BRANCH_SOURCE_ATTR)[1]]
@@ -1393,7 +1387,7 @@ def rescale_side_branch_(
 
 
 def skip_side_branch_(module: Any, *, off: bool) -> bool:
-    """Skips or restores the LoRA branch; True if changed. Dynamo guards on the flag: each state compiles once."""
+    """True if changed. Dynamo guards on the flag, so each state compiles once."""
     changed = False
     for layer in module.modules():
         # Its own flag: PadToMinM hands out the attributes of the LoRA layer inside it.

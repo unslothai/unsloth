@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Wan-lineage VAE ``RMS_norm`` on MPS without fp32 activation copies, bit-identical to stock."""
+"""Wan-lineage VAE RMS_norm on MPS without fp32 activation copies, bit-identical to stock."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ ENV = "UNSLOTH_VAE_RMS_MPS"
 OPTIM_NAME = "vae_rms_mps"
 _FALSE = ("0", "false", "no", "off")
 _MARK = "_unsloth_rms_mps"
-# diffusers' Wan-lineage norms; forward: F.normalize(x.float() if 16-bit else x) * scale * gamma + bias.
+# Stock forward: F.normalize(x.float() if 16-bit else x) * scale * gamma + bias.
 NORM_CLASSES = frozenset({"WanRMS_norm", "QwenImageRMS_norm", "QwenImage21RMS_norm"})
 STATS = {"calls": 0, "stock_calls": 0}
 _UPCASTS: dict = {}
@@ -43,7 +43,7 @@ def _forward(self: Any, x: Any) -> Any:
     out.mul_(self.scale)
     gamma, bias = self.gamma, self.bias
     if not _in_place_ok(out, gamma) or (torch.is_tensor(bias) and not _in_place_ok(out, bias)):
-        return out * gamma + bias  # the stock promotion / broadcast
+        return out * gamma + bias
     out.mul_(gamma)
     return out.add_(bias)
 

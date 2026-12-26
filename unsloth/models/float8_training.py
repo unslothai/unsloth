@@ -2624,8 +2624,7 @@ def _prepare_fp8_lora_operators(model, allow_cpu = False):
     import inspect
     import os
     import types
-    from transformers.activations import ACT2FN
-    from ..kernels.fast_lora import apply_lora_mlp_swiglu
+    from ..kernels.fast_lora import apply_lora_mlp_swiglu, has_silu_activation
     from ..kernels.rms_layernorm import fast_rms_layernorm
     from unsloth_zoo.temporary_patches.common import unwrap_already_compiled
 
@@ -2710,13 +2709,7 @@ def _prepare_fp8_lora_operators(model, allow_cpu = False):
                 if function.__code__.co_argcount != 2:
                     continue
                 if kernel is fused_mlp:
-                    activation = getattr(module, "act_fn", None)
-                    if type(activation) not in (type(ACT2FN["silu"]), torch.nn.SiLU):
-                        continue
-                    if (
-                        getattr(activation, "act", torch.nn.functional.silu)
-                        is not torch.nn.functional.silu
-                    ):
+                    if not has_silu_activation(module):
                         continue
                     projs = [
                         getattr(module, part, None)

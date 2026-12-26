@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Stubs torchao and xformers on Windows ROCm (no RCCL); install before importing transformers or diffusers."""
+"""Stubs torchao and xformers on Windows ROCm; install before transformers or diffusers."""
 
 from __future__ import annotations
 
@@ -171,7 +171,6 @@ def _ensure_finder() -> None:
 
 
 def is_stubbed(package: str) -> bool:
-    """Stub imports succeed, so check this before using the package."""
     return getattr(sys.modules.get(package), "_unsloth_stub", None) is _STUB_SENTINEL
 
 
@@ -235,7 +234,7 @@ def alias_torchao_fqn_to_config() -> None:
 
 
 def _load_torchao_nodist():
-    """Load unsloth/_torchao_nodist.py by path, as importing unsloth would start its GPU stack. May return None."""
+    """Loads unsloth/_torchao_nodist.py by path, as importing unsloth would start its GPU stack."""
     try:
         spec = importlib.util.find_spec("unsloth")
         locations = list(spec.submodule_search_locations or ()) if spec else []
@@ -308,7 +307,7 @@ _STUB_CONSUMERS = ("transformers", "peft", "diffusers", "accelerate", "unsloth",
 
 
 def install_torchao_windows_rocm_real_or_stub() -> bool:
-    """Load real torchao on Windows ROCm if its no-distributed shim works; return True if loaded."""
+    """Loads real torchao on Windows ROCm if its no-distributed shim works; True if loaded."""
     if not _is_windows_rocm():
         return False
     # A spawn child's __mp_main__ may have stubbed torchao first.
@@ -328,7 +327,7 @@ def install_torchao_windows_rocm_real_or_stub() -> bool:
 
 
 def install_xformers_windows_rocm_stub() -> None:
-    """Must precede diffusers: import xformers.ops dies in torch.distributed on ROCm."""
+    """Must precede diffusers: import xformers.ops dies on ROCm."""
     if _is_windows_rocm():
         _ensure_finder()
         for _xf_name in ("xformers", "xformers.ops"):
