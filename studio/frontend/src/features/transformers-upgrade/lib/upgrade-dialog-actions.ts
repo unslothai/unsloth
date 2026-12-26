@@ -31,7 +31,7 @@ export function upgradeInstallVersion(
 
 /**
  * A PyPI release installs without the dialog unless its scan is not clean (requires_consent);
- * transformers main and custom-code models always ask, since custom code is the only 4-bit path.
+ * transformers main and models whose custom code can load always ask, since it is the only 4-bit path.
  */
 export function canAutoInstallUpgrade(
   upgrade: TransformersUpgradeInfo | null | undefined,

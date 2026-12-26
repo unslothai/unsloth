@@ -217,6 +217,63 @@ def test_unreadable_config_keeps_the_custom_code_fallback(monkeypatch):
     assert _call(inf_mod).custom_code_fallback is True
 
 
+# LiquidAI/LFM3-Omni-2B config.json (the fields the router reads): custom code saved by 5.19.
+LFM3_OMNI_CONFIG = {
+    "model_type": "lfm3_omni",
+    "transformers_version": "5.19.0.dev0",
+    "auto_map": {
+        "AutoConfig": "configuration_lfm3_omni.Lfm3OmniConfig",
+        "AutoModel": "modeling_lfm3_omni.Lfm3OmniModel",
+        "AutoModelForImageTextToText": "modeling_lfm3_omni.Lfm3OmniForConditionalGeneration",
+    },
+}
+LFM3_UPGRADE = {
+    "model_type": "lfm3_omni",
+    "pypi_version": "5.22.2",
+    "supported_in_pypi": True,
+    "supported_in_main": True,
+}
+
+
+@pytest.mark.parametrize(
+    ("latest_pin", "fallback"),
+    [(None, False), ("5.17.0", False), ("5.18.0", True), ("5.22.2", True)],
+)
+def test_custom_code_known_to_break_on_its_tier_is_no_fallback(monkeypatch, latest_pin, fallback):
+    inf_mod = _stub(monkeypatch, upgrade = LFM3_UPGRADE, trust_remote_code = True)
+    import utils.transformers_version as tv
+
+    monkeypatch.setattr(tv, "_load_config_json", lambda *a, **kw: LFM3_OMNI_CONFIG)
+    monkeypatch.setattr(tv, "latest_venv_pinned_version", lambda: latest_pin)
+    monkeypatch.setattr(tv, "_latest_tier_disabled", lambda: False)
+    response = _call(inf_mod, model = "LiquidAI/LFM3-Omni-2B")
+    assert response.requires_trust_remote_code is True
+    assert response.custom_code_fallback is fallback
+    if latest_pin:
+        assert tv._route_remote_code("LiquidAI/LFM3-Omni-2B", LFM3_OMNI_CONFIG) == "latest"
+
+
+def test_other_custom_code_newer_than_every_tier_keeps_the_fallback(monkeypatch):
+    # The saving version is no minimum: UltraBERT-150M (saved by 5.16.1) loads on 5.15.1.
+    inf_mod = _stub(monkeypatch, upgrade = LFM3_UPGRADE, trust_remote_code = True)
+    import utils.transformers_version as tv
+
+    config = {**LFM3_OMNI_CONFIG, "model_type": "ultrabert", "transformers_version": "5.16.1"}
+    monkeypatch.setattr(tv, "_load_config_json", lambda *a, **kw: config)
+    monkeypatch.setattr(tv, "latest_venv_pinned_version", lambda: None)
+    assert _call(inf_mod, model = "dmis-lab/UltraBERT-150M").custom_code_fallback is True
+
+
+def test_custom_code_an_installed_tier_covers_keeps_the_fallback(monkeypatch):
+    inf_mod = _stub(monkeypatch, upgrade = LFM3_UPGRADE, trust_remote_code = True)
+    import utils.transformers_version as tv
+
+    config = {**LFM3_OMNI_CONFIG, "transformers_version": "5.15.0"}
+    monkeypatch.setattr(tv, "_load_config_json", lambda *a, **kw: config)
+    monkeypatch.setattr(tv, "latest_venv_pinned_version", lambda: None)
+    assert _call(inf_mod, model = "LiquidAI/LFM3-Omni-2B").custom_code_fallback is True
+
+
 def test_a_merely_offered_upgrade_keeps_4bit_when_custom_code_can_load_it(monkeypatch):
     # "Continue with custom code" installs nothing and loads bnb 4-bit; /validate exempts
     # these too.
