@@ -3,8 +3,10 @@
 
 """Library API over uploads, attachments, media, models and sandbox files; sources in core.library."""
 
+import gzip
 import hashlib
 import hmac
+import json
 import os
 import re
 import secrets
@@ -13,6 +15,7 @@ from typing import Literal, Optional
 from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 from starlette.background import BackgroundTask
@@ -150,22 +153,45 @@ class TextContent(BaseModel):
     encoding: Literal["utf-8", "utf-16le", "utf-16be"] = "utf-8"
 
 
+def _json_bytes(value) -> bytes:
+    text = json.dumps(
+        value,
+        ensure_ascii = False,
+        allow_nan = False,
+        separators = (",", ":"),
+        default = jsonable_encoder,
+    )
+    return text.encode("utf-8")
+
+
 @router.get("")
-async def get_library(
+def get_library(
+    request: Request,
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
-) -> dict:
+) -> Response:
+    """Its ETag leaves out the free disk space, which changes all the time."""
     from hub.utils.host_paths import redact_inventory_host_paths
 
-    items = await run_in_threadpool(library.list_items)
-    disk = await run_in_threadpool(library.disk_usage)
-    unlisted = await run_in_threadpool(library.unlisted_bytes, items)
-    return {
-        "items": _items_for_caller(items, via_api_key),
-        "folders": library_db.list_folders(),
-        "disk": redact_inventory_host_paths(disk, via_api_key = via_api_key),
-        "unlistedBytes": unlisted,
-    }
+    items = library.list_items()
+    disk = redact_inventory_host_paths(library.disk_usage(), via_api_key = via_api_key)
+    listing = _json_bytes(
+        {
+            "items": _items_for_caller(items, via_api_key),
+            "folders": library_db.list_folders(),
+            "unlistedBytes": library.unlisted_bytes(items),
+        }
+    )
+    etag = f'W/"{hashlib.sha256(listing).hexdigest()[:32]}"'
+    # no-store: the page keeps the list and its tag in memory, never in the browser's disk cache.
+    headers = {"Cache-Control": "no-store", "ETag": etag, "Vary": "Accept-Encoding"}
+    if etag in (tag.strip() for tag in request.headers.get("if-none-match", "").split(",")):
+        return Response(status_code = 304, headers = headers)
+    body = listing[:-1] + b',"disk":' + _json_bytes(disk) + b"}"
+    if "gzip" in request.headers.get("accept-encoding", ""):
+        body = gzip.compress(body, compresslevel = 4)
+        headers["Content-Encoding"] = "gzip"
+    return Response(content = body, media_type = "application/json", headers = headers)
 
 
 @router.get("/favorites")

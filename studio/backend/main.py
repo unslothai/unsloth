@@ -2325,6 +2325,7 @@ app.add_middleware(
         "x-typesafe-request-id",
         "X-Unsloth-Monitor-ID",
         "Retry-After",
+        "ETag",
         *_hub_endpoint_proxy.EXPOSED_HEADERS,
         *_browser_routes.EXPOSED_HEADERS,
     ],

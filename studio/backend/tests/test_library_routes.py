@@ -1711,6 +1711,26 @@ def test_storage_counts_images_kept_with_an_edit(client, monkeypatch):
     assert client.get("/api/library").json()["unlistedBytes"]["image"] == 700
 
 
+def test_an_unchanged_listing_is_not_sent_again_and_a_changed_one_is_packed(client, monkeypatch):
+    _upload(client, *((f"note-{n}.txt", b"words", "text/plain") for n in range(20)))
+    plain = client.get("/api/library", headers = {"Accept-Encoding": "identity"})
+    packed = client.get("/api/library", headers = {"Accept-Encoding": "gzip, br"})
+    assert "content-encoding" not in plain.headers and packed.headers["content-encoding"] == "gzip"
+    assert packed.json() == {**plain.json(), "disk": packed.json()["disk"]}
+    assert int(packed.headers["content-length"]) < int(plain.headers["content-length"]) / 2
+    # Kept out of the browser's disk cache: it holds prompts and file names.
+    assert packed.headers["cache-control"] == "no-store"
+
+    asked = {"If-None-Match": packed.headers["etag"]}
+    disk = library.disk_usage()
+    monkeypatch.setattr(library, "disk_usage", lambda: {**disk, "freeBytes": 5})
+    same = client.get("/api/library", headers = asked)
+    assert (same.status_code, same.content) == (304, b"")
+    _upload(client, ("new.txt", b"new", "text/plain"))
+    changed = client.get("/api/library", headers = asked)
+    assert changed.status_code == 200 and len(changed.json()["items"]) == 21
+
+
 def test_the_listing_reports_the_library_disk_and_the_sources_on_it(client, monkeypatch):
     from utils.paths.storage_roots import exports_root
 

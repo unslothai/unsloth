@@ -111,9 +111,20 @@ function jsonInit(method: string, body: unknown): RequestInit {
   };
 }
 
-export async function getLibrary(): Promise<LibrarySnapshot> {
-  const response = await ensureOk(await authFetch("/api/library"));
-  return response.json();
+let kept: { epoch: number; etag: string; library: LibrarySnapshot } | null = null;
+
+/** An unchanged list is not sent again. Its `disk` may then be old: `whole` reads it all. */
+export async function getLibrary({ whole = false } = {}): Promise<LibrarySnapshot> {
+  const epoch = getAuthSessionEpoch();
+  if (kept?.epoch !== epoch) kept = null;
+  const last = whole ? null : kept;
+  const response = await authFetch("/api/library", last ? { headers: { "If-None-Match": last.etag } } : undefined);
+  if (last && response.status === 304) return last.library;
+  await ensureOk(response);
+  const library: LibrarySnapshot = await response.json();
+  const etag = response.headers.get("ETag");
+  if (getAuthSessionEpoch() === epoch) kept = etag ? { epoch, etag, library } : null;
+  return library;
 }
 
 export async function getLibraryFavorites(): Promise<string[]> {
