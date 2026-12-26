@@ -45,7 +45,8 @@ def _rows(count, calls):
         {"role": "tool", "content": "R"},
         plain[1],
     ]
-    return [called if i < calls else plain for i in range(count)]
+    rows = [called if i < calls else plain for i in range(count)]
+    return [[*row[:-1], {"role": "assistant", "content": f"A{i}"}] for i, row in enumerate(rows)]
 
 
 @pytest.fixture
@@ -69,6 +70,8 @@ def test_the_rows_are_counted_while_they_are_mapped(warnings_, workers):
             lambda row: {"text": tokenizer.apply_chat_template(rows[row["id"]], tokenize = False)},
             num_proc = workers,
         )
+        # A trainer renders some rows once more to look at them.
+        tokenizer.apply_chat_template(rows[:3], tokenize = False)
     (message,) = warnings_
     assert "the chat template of some/model leaves out text of your dataset" in message
     assert "system messages (7 chats), tool calls (7 chats), tool results (7 chats)" in message

@@ -10,6 +10,7 @@ import logging
 import os
 import tempfile
 import threading
+import zlib
 
 __all__ = ["counting_dropped_text", "dropped_by_template", "note_dropped_text"]
 
@@ -143,18 +144,24 @@ def note_dropped_text(conversations, tools, chat_template, render):
     dropped = dropped_by_template(chat_template, render)
     if not dropped:
         return
-    lines = [
-        ",".join(sorted(kinds))
-        for kinds in (_dropped_from(r, tools, dropped) for r in rows)
-        if kinds
-    ]
+    lines = []
+    for row in rows:
+        kinds = _dropped_from(row, tools, dropped)
+        if kinds:
+            # Some rows are rendered twice (samples, prompt probes): the text says which.
+            lines.append(
+                f"{zlib.crc32(repr(row).encode('utf-8', 'replace'))} {','.join(sorted(kinds))}"
+            )
     if not lines:
         return
     if path is None:
         # The user renders the text column. The rows are not known to be all of the dataset: no number.
         if _first_worker():
             _warned.add(chat_template)
-            _warn("this chat template", {kind: None for line in lines for kind in line.split(",")})
+            _warn(
+                "this chat template",
+                {kind: None for line in lines for kind in line.split(" ")[1].split(",")},
+            )
         return
     key = (os.getpid(), path)
     if key not in _open_files:
@@ -204,8 +211,8 @@ def counting_dropped_text(model = None):
         counts = {}
         with contextlib.suppress(OSError):
             with open(path) as lines:
-                for line in lines:
-                    for kind in line.strip().split(","):
+                for line in set(lines):
+                    for kind in line.split()[1].split(","):
                         counts[kind] = counts.get(kind, 0) + 1
             os.remove(path)
         if counts:
