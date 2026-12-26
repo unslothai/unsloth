@@ -38,7 +38,6 @@ def _run(out, route):
     return json.loads((out / "prompts.json").read_text(encoding = "utf-8"))
 
 
-# A route takes a minute or more, so one worker runs it for all its tests.
 GPU, CPU = (
     pytest.param(route, marks = pytest.mark.xdist_group(f"row_tools_{route}"))
     for route in ("gpu", "cpu")

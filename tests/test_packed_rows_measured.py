@@ -20,7 +20,6 @@ import measure_packed_rows as script  # noqa: E402
 CLASSES = script.causal_lm_classes()
 LISTED = sorted(ROWS_KEPT_APART & set(CLASSES))
 PATCHED = "GptOssForCausalLM"
-# `answers` takes minutes, so one worker measures for all its tests.
 _ONE_WORKER = pytest.mark.xdist_group("packed_rows_measured")
 
 
