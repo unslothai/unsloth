@@ -18,7 +18,6 @@ SUITE_DIRS = ("tests/version_compat", "tests/vllm_compat")
 
 BUNDLE_JOB = "pinned-symbol-matrix"
 
-# Collects the whole folder except its RUN_ELSEWHERE list, so a new suite needs no wiring.
 FAKE_RUN_JOB = "grpo-fake-run"
 
 SWEEP_JOB = "daily-fresh-fetch"

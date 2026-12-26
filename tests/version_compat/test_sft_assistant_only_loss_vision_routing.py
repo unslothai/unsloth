@@ -41,7 +41,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_trl_fake_train_cpu as _harness  # noqa: E402
 import _zoo_aggressive_cuda_spoof as _spoof  # noqa: E402
 
-# Importing the harness is not enough: conftest undoes its spoof after the first file that loads it.
 _spoof.apply()
 
 

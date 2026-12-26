@@ -247,7 +247,6 @@ jobs:
     name: GRPO fake-run (CPU spoof, TRL ${{ matrix.slug }})
     runs-on: ubuntu-latest
     timeout-minutes: 18
-    # Both steps collect the whole folder, so a new suite runs here unless it is listed as run by another job.
     env:
       RUN_ELSEWHERE: >-
         --ignore=tests/version_compat/test_trl_grpo_pinned_symbols.py
