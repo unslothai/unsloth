@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""torch is imported before triton in every process that may load a model. triton-windows imported first loads the
-amdhip64 DLL of the graphics driver or of an installed ROCm SDK, and the torch imported after it runs on that one: on a
-Ryzen AI Max it reported 98 GiB of graphics memory instead of 77 and Studio planned with it."""
+"""triton-windows imported before torch loads an amdhip64 DLL that torch then uses."""
 
 from __future__ import annotations
 
@@ -57,7 +55,6 @@ def test_torch_comes_before_triton(first, tmp_path):
 
 @pytest.mark.parametrize("module", _LOAD_MODULES)
 def test_importing_a_load_module_loads_neither(module, tmp_path):
-    """The Images and Video status polls import these on page mount."""
     lines = _run(f"import sys; import {module}; print('TORCH', 'torch' in sys.modules)", tmp_path)
     assert not [line for line in lines if line.startswith("TRITON")]
     assert "TORCH False" in lines

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Adversarial unit tests on synthetic payloads, each encoding one specific way a benchmark lies."""
-
 from __future__ import annotations
 
 import math
@@ -79,7 +77,7 @@ def test_validate_payload_accepts_a_zero_inside_a_measure():
 
 
 def test_validate_payload_accepts_the_first_parity_message_row():
-    """Ordinal i of 0 is the first parity message, not a missing measurement, so it must validate."""
+    """Ordinal 0 is the first parity message, not a missing measurement."""
 
     payload = {
         "excluded_cells": [],
@@ -101,8 +99,6 @@ def test_validate_payload_accepts_the_first_parity_message_row():
 
 
 def test_validate_payload_still_rejects_a_bare_zero_beside_a_parity_ordinal():
-    """The exemption is the ordinal alone; a zero-length signature stays a loud failure."""
-
     payload = {
         "excluded_cells": [],
         "cells": [
@@ -122,7 +118,7 @@ def test_validate_payload_still_rejects_a_bare_zero_beside_a_parity_ordinal():
 
 
 def test_validate_payload_accepts_an_equivalence_field_absent_from_both_arms():
-    """A zero reasoning_spans count on both arms (quick tier) is a legitimate reading and must validate."""
+    """Zero reasoning_spans on both arms (quick tier) is a legitimate reading."""
 
     payload = {
         "excluded_cells": [],
@@ -146,7 +142,7 @@ def test_validate_payload_accepts_an_equivalence_field_absent_from_both_arms():
 
 
 def test_validate_payload_accepts_a_zero_sample_in_an_attested_instrument_array():
-    """A 0 ms gap in an array attested by frames_attempted is a real reading, so it must validate."""
+    """A 0 ms gap in an array attested by frames_attempted is a real reading."""
 
     payload = {
         "excluded_cells": [],
@@ -166,8 +162,6 @@ def test_validate_payload_accepts_a_zero_sample_in_an_attested_instrument_array(
 
 
 def test_an_unattested_instrument_array_still_fails():
-    """The exemption is the attestation, not the brackets. Without it the zero stays loud."""
-
     payload = {
         "excluded_cells": [],
         "windows": [{"instruments": {"frames": {"frame_gaps_ms": [0, 3, 4]}}}],
@@ -185,8 +179,6 @@ def test_validate_payload_requires_excluded_cells():
 
 
 def test_uniform_mediocrity_is_caught_by_time_in_jank_and_missed_by_max():
-    """Every frame 120 ms. `max` says 120, which sounds survivable. It is not."""
-
     deltas = [120.0] * 50
     stats = compute_frame_stats(deltas, window_ms = 6000.0, declared_refresh_ms = 16.7)
     assert stats.time_in_jank_pct.value == pytest.approx(100.0)
@@ -194,8 +186,6 @@ def test_uniform_mediocrity_is_caught_by_time_in_jank_and_missed_by_max():
 
 
 def test_a_single_stall_is_caught_by_jank_index_and_missed_by_percentiles():
-    """5,000 good frames and one 3.4 s freeze. p95 is perfect; the app was frozen."""
-
     deltas = [8.0] * 5000 + [3400.0]
     stats = compute_frame_stats(deltas, window_ms = 43_400.0, declared_refresh_ms = 16.7)
     assert stats.p95_frame_ms.value == pytest.approx(8.0, abs = 0.5)
@@ -259,8 +249,6 @@ def _good_metrics(**overrides) -> dict[str, Measure]:
 
 
 def test_one_catastrophic_metric_zeroes_the_rung():
-    """Four good metrics must not rescue one broken one. That is why the mean is geometric."""
-
     rung = score_rung(100_000, _good_metrics(scroll_settle_ms = Measure.read(9000.0, "ms")))
     assert rung.score == 0.0
     assert rung.zeroed_by == ["scroll_settle_ms"]
@@ -268,8 +256,6 @@ def test_one_catastrophic_metric_zeroes_the_rung():
 
 
 def test_an_arithmetic_mean_would_have_rescued_it():
-    """Documents the choice: the same inputs average to a passing score."""
-
     rung = score_rung(100_000, _good_metrics(scroll_settle_ms = Measure.read(9000.0, "ms")))
     scored = [m for m in rung.metric_scores if m.scored]
     arithmetic = sum(m.weight * float(m.score) for m in scored) / sum(m.weight for m in scored)
@@ -302,8 +288,6 @@ def test_log_rung_weights_do_not_let_the_top_rung_be_the_whole_score():
 
 
 def test_a_crashed_rung_must_not_outscore_a_slow_one():
-    """The adversarial case: crashing at 500K must lose to limping through it."""
-
     rungs = [1_000, 10_000, 100_000, 500_000, 1_000_000]
     slow_metrics = _good_metrics(
         keystroke_p95_ms = Measure.read(180.0, "ms"),
@@ -414,8 +398,6 @@ def test_ab_refuses_across_sessions():
 
 
 def test_a_regression_surfaces_despite_a_positive_headline():
-    """A 16% headline win hiding a 60% worse worst frame must still be reported as a regression."""
-
     pairs = _pairs(
         {
             "keystroke_p95_ms": 0.75,
@@ -485,7 +467,6 @@ def test_bootstrap_ci_brackets_the_geometric_mean():
 
 
 def _split_pairs(metric: str, ratios: list[float]) -> list[Pair]:
-    """One metric, one ratio per rung, so the pairs can be made to disagree on the sign."""
     out = []
     for index, ratio in enumerate(ratios):
         base = 100.0 + index
@@ -518,7 +499,7 @@ def test_a_ci_that_spans_no_effect_is_not_an_improvement():
 
 
 def test_a_ci_that_spans_no_effect_does_not_clear_a_regression():
-    """An unresolved regression still FAILs; withholding a loss ships it, so the refusal is one-sided."""
+    """An unresolved regression still FAILs; the refusal to claim a direction is one-sided."""
     result = compare(
         "treatment",
         _split_pairs("keystroke_p95_ms", [1.4, 1.4, 0.9, 0.9]),
@@ -534,7 +515,6 @@ def test_a_ci_that_spans_no_effect_does_not_clear_a_regression():
 
 
 def test_agreeing_pairs_still_carry_their_direction():
-    """The gate must not swallow a real effect: four ratios that agree keep their verdict."""
     result = compare(
         "treatment",
         _split_pairs("keystroke_p95_ms", [0.70, 0.72, 0.68, 0.74]),
@@ -581,7 +561,6 @@ def test_a_zero_jank_base_still_pairs_against_a_treatment_that_introduced_jank()
 
     assert pair.base.has_reading and pair.treatment.has_reading
     assert pair.usable is True
-    # The ratio is a lower bound on the true magnitude.
     assert pair.ratio == 50.0
     assert pair.bounded is True
     assert pair.to_json()["bounded"] is True
@@ -606,8 +585,6 @@ def test_an_improvement_to_zero_jank_is_bounded_the_other_way():
 
 
 def test_two_arms_below_the_floor_are_not_a_difference():
-    """Readings below the floor are not a difference: instrument noise must not invent one."""
-
     pair = _jank_pair(SMOOTH, Measure.read(0.02, "%", floor = JANK_FLOOR))
 
     assert pair.usable is True
@@ -617,8 +594,6 @@ def test_two_arms_below_the_floor_are_not_a_difference():
 
 
 def test_a_reading_that_was_never_taken_is_still_not_a_zero():
-    """Unmeasured and failed readings carry `value is None`, never a zero, and enter no ratio."""
-
     never = Measure.not_attempted("%", "no window had the frame recorder installed")
     failed = Measure.failed("%", "the recorder ran but exported no per-frame deltas")
 
@@ -633,8 +608,6 @@ def test_a_reading_that_was_never_taken_is_still_not_a_zero():
 
 
 def test_a_zero_with_no_declared_floor_stays_unusable():
-    """Nothing bounds it, so there is no honest ratio to form."""
-
     pair = Pair(
         rung_tokens = 100_000,
         metric_key = "keystroke_p95_ms",
@@ -647,8 +620,6 @@ def test_a_zero_with_no_declared_floor_stays_unusable():
 
 
 def test_a_null_control_voids_on_jank_it_introduced_over_a_zero_base():
-    """A null control blind to the jank it introduced over a zero base passed and published a floor."""
-
     result = compare(
         "null control: main vs itself",
         [_jank_pair(SMOOTH, JANKY)],
@@ -663,8 +634,7 @@ def test_a_null_control_voids_on_jank_it_introduced_over_a_zero_base():
 
 
 def test_a_bounded_ratio_is_not_published_as_this_machines_noise_floor():
-    """A bound is not a spread. Left in, the 50x ratio above would publish a 4,900% noise floor
-    and swallow every real effect measured on that machine afterwards."""
+    """A bounded ratio is not a spread and must not enter the noise floor."""
 
     result = compare(
         "null control: main vs itself",
@@ -703,8 +673,6 @@ def test_a_null_control_of_only_bounded_ratios_falls_back_to_the_declared_defaul
 
 
 def test_an_unresolved_metric_does_not_lend_its_magnitude_to_the_headline():
-    """An inconclusive metric must not lend its magnitude to the headline, which quoted a 36.9% win."""
-
     pairs = _split_pairs("keystroke_p95_ms", [0.2, 0.2, 1.5, 1.5])
     pairs += _split_pairs("menu_open_ms", [0.9, 0.9, 0.9, 0.9])
     result = compare("treatment", pairs, _identity(), _identity(), noise_floor_pct = 5.0)
@@ -717,8 +685,6 @@ def test_an_unresolved_metric_does_not_lend_its_magnitude_to_the_headline():
 
 
 def test_a_run_whose_every_moving_metric_is_unresolved_is_inconclusive_not_no_reading():
-    """When every moving metric is unresolved the run is INCONCLUSIVE, not NO READING: it measured fine."""
-
     pairs = _split_pairs("keystroke_p95_ms", [0.7, 0.7, 1.2, 1.2])
     pairs += _split_pairs("menu_open_ms", [0.6, 0.6, 1.3, 1.3])
     result = compare("treatment", pairs, _identity(), _identity(), noise_floor_pct = 5.0)
@@ -729,8 +695,6 @@ def test_a_run_whose_every_moving_metric_is_unresolved_is_inconclusive_not_no_re
 
 
 def test_an_unresolved_mover_beside_a_flat_metric_is_not_no_difference():
-    """An unresolved mover beside a flat metric must not read as NO DIFFERENCE, a claim of no effect."""
-
     pairs = _split_pairs("keystroke_p95_ms", [0.7, 0.7, 1.2, 1.2])
     pairs += _split_pairs("menu_open_ms", [1.0, 1.0, 1.0, 1.0])
     result = compare("treatment", pairs, _identity(), _identity(), noise_floor_pct = 5.0)
@@ -743,8 +707,6 @@ def test_an_unresolved_mover_beside_a_flat_metric_is_not_no_difference():
 
 
 def test_an_unresolved_metric_never_clears_a_resolved_regression():
-    """A fail is never cleared by the exclusion: regressions are collected independently."""
-
     pairs = _split_pairs("keystroke_p95_ms", [0.7, 0.7, 1.2, 1.2])
     pairs += _split_pairs("menu_open_ms", [1.3, 1.3, 1.3, 1.3])
     result = compare("treatment", pairs, _identity(), _identity(), noise_floor_pct = 5.0)
@@ -754,8 +716,6 @@ def test_an_unresolved_metric_never_clears_a_resolved_regression():
 
 
 def test_a_metric_with_no_ci_at_all_does_not_claim_a_direction():
-    """A missing CI cannot clear 1.0, so too few pairs for a CI must not claim a direction."""
-
     result = compare(
         "treatment",
         _split_pairs("keystroke_p95_ms", [0.5, 0.5]),
@@ -775,7 +735,7 @@ def test_a_metric_with_no_ci_at_all_does_not_claim_a_direction():
 
 
 def test_a_regression_with_no_ci_is_still_a_regression_and_still_in_the_headline():
-    """A missing interval withholds a win, never a loss, so a regression keeps its FAIL and its weight."""
+    """A missing CI withholds a win, never a loss."""
 
     result = compare(
         "treatment",
@@ -794,8 +754,6 @@ def test_a_regression_with_no_ci_is_still_a_regression_and_still_in_the_headline
 
 
 def test_three_pairs_still_resolve_a_direction():
-    """The control: the threshold is three, so three agreeing pairs still read as a win."""
-
     result = compare(
         "treatment",
         _split_pairs("keystroke_p95_ms", [0.5, 0.5, 0.5]),

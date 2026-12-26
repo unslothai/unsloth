@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MOSS-Image on an fp16-only card (T4): the float32 promotion must not widen the 9B encoder and the DiT in host RAM
-before anything quantises them. The in-tree loader takes the small-host route like a diffusers pipeline: routed
-components load at their stored bf16 and the DiT runs on the route's int8 weights. CPU only."""
-
 from __future__ import annotations
 
 import ast
@@ -27,7 +23,7 @@ if str(_BACKEND) not in sys.path:
 import core.inference.diffusion_moss_image as moss  # noqa: E402
 import core.inference.diffusion_small_host as sh  # noqa: E402
 
-# From OpenMOSS-Team/MOSS-Image-SFT safetensors headers: Qwen3.5-9B encoder, 5B DiT, bf16.
+# From OpenMOSS-Team/MOSS-Image-SFT safetensors headers.
 MOSS_SFT = {
     "text_encoder": sh.StoredComponent(
         "text_encoder", 16013, "bfloat16", 0, "transformers", embed_mib = 1940
@@ -58,7 +54,6 @@ def _decide(total, available, **kw):
 
 
 def test_colab_t4_high_ram_takes_the_route_in_ram():
-    # The float32 load was OOM-killed at 49.3 GB anon RSS while the DiT loaded; the route measured 23 GB peak.
     d = _decide(*T4_HM, spill_free_mib = ROOMY_DISK)
     assert d.engaged and d.refuse is None and not d.int8_spill
     assert d.dense_host_mib > T4_HM[1]
@@ -66,14 +61,12 @@ def test_colab_t4_high_ram_takes_the_route_in_ram():
 
 
 def test_route_counts_the_float32_token_embedding():
-    """``prepare_streamed_encoder_`` converts the embedding on the host: 3880 MiB in float32, measured as 3.79 GiB of
-    float32 encoder tensors on the route."""
+    """prepare_streamed_encoder_ converts the embedding to float32 on the host."""
     d = _decide(*T4_HM)
     assert d.route_host_mib == 9706 // 2 + 1940 * 2
 
 
 def test_colab_t4_spills_the_int8_dit_or_refuses_cleanly():
-    # In RAM the route left 0.6 GB free (10.7 GB anon of 12.7 GB) and the VM stalled; it must spill or refuse.
     spilled = _decide(*T4, spill_free_mib = ROOMY_DISK)
     assert spilled.engaged and spilled.int8_spill and spilled.refuse is None
     assert spilled.spill_route_host_mib == 1940 * 2 + sh._SPILL_TRANSIENT_MIB
@@ -96,7 +89,6 @@ def test_same_width_embedding_keeps_the_fp16_route_size():
 
 
 def _moss_branch() -> ast.If:
-    """The ``elif fam.name == MOSS_IMAGE_FAMILY_NAME`` branch of the pipeline load that assembles the pipeline."""
     tree = ast.parse((_BACKEND / "core" / "inference" / "diffusion.py").read_text(encoding = "utf-8"))
     for node in ast.walk(tree):
         if (
@@ -128,7 +120,7 @@ def test_pipeline_branch_decides_the_route_and_loads_stored_dtypes():
     )
     # Decided before the load: the route needs the components at their stored dtype.
     assert decide.lineno < load.lineno
-    # The assignment targets the name the shared ``_apply_small_host_route`` call after the branch reads.
+    # The shared _apply_small_host_route call reads this target name.
     assigns = [
         n
         for n in ast.walk(body)
@@ -198,8 +190,6 @@ def test_loader_reads_routed_components_at_their_stored_dtype(monkeypatch):
 
 
 def test_route_int8_weights_run_the_moss_dit(monkeypatch):
-    """The route swaps each large Linear for ``Int8WeightLinear`` (no ``weight``); the DiT reads its compute dtype
-    from ``scale`` and the float32 output stays within int8 rounding of the dense float32 DiT."""
     monkeypatch.setattr(sh, "_INT8_MIN_ELEMENTS", 1)
     torch.manual_seed(0)
     tiny = dict(dim = 256, ffn_dim = 512, num_heads = 2, num_layers = 4, text_dim = 64)
@@ -222,8 +212,7 @@ def test_route_int8_weights_run_the_moss_dit(monkeypatch):
 
 
 def test_dense_route_layerwise_cast_runs_the_moss_dit():
-    """With ``transformer_quant`` off, the route keeps the DiT dense: bf16 Linears widened to float32 by a layerwise
-    casting hook. Inputs the DiT casts itself (the time embedding) must use that compute dtype, not the stored bf16."""
+    """Inputs the DiT casts itself must use the float32 compute dtype, not the stored bf16."""
     torch.manual_seed(0)
     tiny = dict(dim = 256, ffn_dim = 512, num_heads = 2, num_layers = 4, text_dim = 64)
     model = moss.MOSSImageTransformer(**tiny).to(torch.bfloat16).eval()

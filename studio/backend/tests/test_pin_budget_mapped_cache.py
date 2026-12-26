@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The pin budget credits clean mapped page cache inside a capped cgroup, so it does not flip with LRU aging."""
-
 import sys
 import types
 from pathlib import Path
@@ -69,14 +67,13 @@ def _reserve(limit_gib: int) -> int:
 
 
 def test_same_live_set_reads_the_same_budget_on_either_lru_list(cg):
-    """70G scope, 40 GiB anon + 20 GiB mmap'd checkpoint: the tester saw 7.7 GB and 0 for this one state."""
     common = dict(anon = 40 * GIB, file_mapped = 20 * GIB, file_dirty = 0, file_writeback = 0)
     _scope(cg, limit = 70 * GIB, current = 60 * GIB, inactive_file = 20 * GIB, active_file = 0, **common)
     on_inactive = dm._pin_budget_mib()
     _scope(cg, limit = 70 * GIB, current = 60 * GIB, inactive_file = 0, active_file = 20 * GIB, **common)
     on_active = dm._pin_budget_mib()
     assert on_inactive == on_active == 30 * 1024 - _reserve(70)
-    # The general reader keeps its stricter active-list rule (GGUF admission, /api/system).
+    # The general reader keeps its stricter active-list rule.
     assert host_memory.cgroup_headroom_mib() == 10 * 1024
 
 
@@ -97,7 +94,6 @@ def test_kill_switch_restores_the_uncredited_budget(cg, monkeypatch):
 
 
 def test_an_earlier_reading_is_not_added_to_the_credited_one(cg, monkeypatch):
-    """The pages moved to the active list after the first reading credited them from the inactive list."""
     _scope(
         cg,
         limit = 70 * GIB,
@@ -128,7 +124,7 @@ def test_dirty_and_writeback_pages_stay_uncredited(cg):
 
 
 def test_shmem_is_never_credited(cg):
-    """tmpfs pages count in file_mapped when mapped but live on the anon LRU, so they are in neither *_file list."""
+    """Mapped tmpfs pages count in file_mapped but sit on the anon LRU."""
     _scope(
         cg,
         limit = 32 * GIB,
@@ -153,14 +149,11 @@ def test_host_memavailable_still_bounds_the_credit(cg):
     )
     cg.host["available"] = 15 * GIB
     assert dm._pin_budget_mib() == 15 * 1024 - _reserve(70)
-    cg.host["available"] = (
-        6 * GIB
-    )  # tighter than the cgroup reading: no credit, low-RAM reserve applies
+    cg.host["available"] = 6 * GIB  # Tighter than the cgroup reading, so no credit.
     assert dm._pin_budget_mib() == 0
 
 
 def test_tightest_level_binds_with_the_credit(cg):
-    """An ancestor limit with sibling usage still binds after the leaf's mapped pages are credited."""
     leaf = _scope(
         cg,
         limit = 70 * GIB,
@@ -223,7 +216,6 @@ def test_unreadable_stat_never_raises(cg):
 
 
 def test_integrated_gpu_still_never_pins(cg, monkeypatch):
-    """The credit only sizes the budget; the integrated-GPU refusal ahead of it is untouched."""
     _scope(
         cg,
         limit = 70 * GIB,

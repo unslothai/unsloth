@@ -97,6 +97,7 @@ MANIFEST_ASSET_NAME = "whisper-prebuilt-manifest.json"
 SHA256_ASSET_NAME = "whisper-prebuilt-sha256.json"
 
 METADATA_FILENAME = "UNSLOTH_WHISPER_PREBUILT_INFO.json"
+RELEASE_TAG_ENV = "UNSLOTH_WHISPER_RELEASE_TAG"
 
 # Only "cpu" can match a fat artifact (the pinned escape hatch).
 SUPPORTED_BACKENDS = ("cpu", "cuda", "metal", "vulkan", "rocm")

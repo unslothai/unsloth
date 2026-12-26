@@ -15,7 +15,7 @@ import {
 } from "../src/hooks/gpu-vram.ts";
 import type { GpuDevice, SystemGpuInfo } from "../src/hooks/use-system.ts";
 
-// The iGPU in /api/system has no usage counter, so its VRAM tile is unreadable.
+// An iGPU in /api/system has no usage counter.
 const r9700 = (index: number, used: number): GpuDevice => ({
   index,
   name: "AMD Radeon AI PRO R9700",
@@ -42,7 +42,6 @@ test("an unreadable shared iGPU leaves the discrete cards' usage on the VRAM til
   const display = gpuMemoryDisplay(gpu);
   assert.deepEqual(display.sharedDevices, [igpu]);
   assert.equal(display.sharedOnly, false);
-  // Used, free and capacity cover the same two cards.
   assert.deepEqual(gpuMemoryTotalsGb(display.usageDevices), {
     dedicated: 63.72,
     shared: 0,
@@ -90,7 +89,7 @@ test("an unreadable discrete card or an iGPU alone stays Unknown", () => {
 });
 
 test("an unreadable APU measured as a dedicated carve-out stays VRAM", () => {
-  // Linux ROCm: unified, but the host-backed split was measured as zero.
+  // Unified, but the host-backed split was measured as zero.
   const apu: GpuDevice = { ...igpu, memory_total_gb: 64, shared_memory_host_backed_gb: 0 };
   const display = gpuMemoryDisplay({ ...gpu, devices: [r9700(0, 4), apu] });
   assert.deepEqual(display.sharedDevices, []);
@@ -98,7 +97,7 @@ test("an unreadable APU measured as a dedicated carve-out stays VRAM", () => {
 });
 
 test("an unreadable Strix Halo carve-out beside a card keeps its carve-out as VRAM", () => {
-  // Windows ROCm: 107.92 GiB pool of which 12.1 GiB is host-backed, so 95.82 GiB is the carve-out.
+  // 107.92 GiB pool, 12.1 GiB host-backed: the carve-out is 95.82 GiB.
   const halo: GpuDevice = { ...igpu, memory_total_gb: 107.92, shared_memory_host_backed_gb: 12.1 };
   const card: GpuDevice = { ...r9700(0, 4), memory_total_gb: 24, vram_free_gb: 20 };
   const display = gpuMemoryDisplay({ ...gpu, devices: [card, halo] });

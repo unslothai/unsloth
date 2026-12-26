@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Argv is asserted exactly: a space, comma or non-ASCII character can split one path into two args."""
-
 from __future__ import annotations
 
 import os
@@ -54,7 +52,6 @@ _AWKWARD_NAME = "rapport final, v2 (draft) — 90% ✅"
 
 @pytest.fixture()
 def spawned(monkeypatch):
-    """Installs os.startfile with raising=False, since it is Windows-only, so that branch runs on Linux."""
     calls = types.SimpleNamespace(run = [], popen = [], startfile = [], popen_error = None)
 
     def fake_run(cmd, **kwargs):
@@ -94,8 +91,6 @@ def native_linux(monkeypatch):
 
 
 def test_macos_reveals_a_file_with_open_dash_r(macos, spawned, tmp_path):
-    """``open -R`` selects the file in its enclosing folder; plain ``open``
-    would hand the file to whichever application claims the extension."""
     target = tmp_path / "report.csv"
     target.write_text("a,b\n")
     path_utils.reveal_in_file_manager(target)
@@ -103,7 +98,7 @@ def test_macos_reveals_a_file_with_open_dash_r(macos, spawned, tmp_path):
 
 
 def test_macos_opens_a_directory_rather_than_revealing_it(macos, spawned, tmp_path):
-    """open -R on a directory shows its parent, the sandbox root holding every other chat's."""
+    """open -R on a directory shows its parent, which holds other chats' sandboxes."""
     path_utils.reveal_in_file_manager(tmp_path)
     assert spawned.popen == [["open", str(tmp_path)]]
 
@@ -131,9 +126,7 @@ def test_windows_opens_a_directory_with_startfile(windows, spawned, tmp_path):
 
 
 def test_windows_never_waits_on_explorer_or_reads_its_exit_code(windows, spawned, tmp_path):
-    """``explorer.exe`` exits 1 even when it worked (microsoft/WSL#6565), so
-    ``run(..., check = True)`` here would raise on every SUCCESSFUL reveal.
-    ``Popen`` without a wait is what makes that harmless."""
+    """explorer.exe exits 1 even on success (microsoft/WSL#6565)."""
     target = tmp_path / "report.csv"
     target.write_text("a,b\n")
     path_utils.reveal_in_file_manager(target)
@@ -142,7 +135,6 @@ def test_windows_never_waits_on_explorer_or_reads_its_exit_code(windows, spawned
 
 
 def test_windows_keeps_a_comma_in_the_path_out_of_the_select_flag(windows, spawned, tmp_path):
-    """A comma in a filename would split /select, so the path is passed quoted after the flag."""
     target = tmp_path / "q3, final.csv"
     target.write_text("a,b\n")
     path_utils.reveal_in_file_manager(target)
@@ -190,7 +182,6 @@ def test_native_linux_keeps_an_awkward_name_in_one_argument(native_linux, spawne
 
 
 def test_a_deeply_nested_path_is_passed_through_whole(native_linux, spawned, tmp_path):
-    """Workspaces can sit arbitrarily deep under the user's home, so the path must pass whole."""
     target = tmp_path.joinpath(*[f"level_{i}" for i in range(40)])
     target.mkdir(parents = True)
     path_utils.reveal_in_file_manager(target)
@@ -210,8 +201,6 @@ def test_a_missing_target_launches_nothing_anywhere(host, spawned, tmp_path, req
 
 @pytest.mark.parametrize("host", ["macos", "windows", "native_linux"])
 def test_a_broken_symlink_launches_nothing_anywhere(host, spawned, tmp_path, request):
-    """``exists()`` follows links, so a dangling one is "missing" -- which is
-    the answer that matters: the old code would have opened its parent."""
     request.getfixturevalue(host)
     link = tmp_path / "link"
     link.symlink_to(tmp_path / "gone")
@@ -222,8 +211,6 @@ def test_a_broken_symlink_launches_nothing_anywhere(host, spawned, tmp_path, req
 
 
 class _VanishesAfterTheGuard:
-    """Exists for the existence guard but is gone by the branch: the two are separate stats."""
-
     def __init__(self, real: Path) -> None:
         self._real = real
 
@@ -250,7 +237,6 @@ class _VanishesAfterTheGuard:
 def test_a_target_that_vanishes_after_the_guard_never_opens_its_parent(
     native_linux, spawned, tmp_path
 ):
-    """The parent of a sandbox holds every other chat, so the Linux fallback must fail closed."""
     root = tmp_path / "sandbox"
     (root / "thread-1").mkdir(parents = True)
     with pytest.raises(FileNotFoundError):
@@ -259,9 +245,6 @@ def test_a_target_that_vanishes_after_the_guard_never_opens_its_parent(
 
 
 class _SwappedForAFile:
-    """A checked directory replaced by a regular file before the open; a tool inside its own sandbox
-    can do this, and the file branch names the parent on every platform."""
-
     def __init__(self, real: Path) -> None:
         self._real = real
 
@@ -287,7 +270,6 @@ class _SwappedForAFile:
 
 @pytest.mark.parametrize("host", ["macos", "windows", "native_linux"])
 def test_a_sandbox_swapped_for_a_file_is_refused_not_revealed(host, spawned, tmp_path, request):
-    """A real file, not a fake, so the lstat check and the use have no gap for a fake to sit in."""
     request.getfixturevalue(host)
     root = tmp_path / "sandbox"
     root.mkdir(parents = True)
@@ -300,7 +282,6 @@ def test_a_sandbox_swapped_for_a_file_is_refused_not_revealed(host, spawned, tmp
 
 @pytest.mark.parametrize("host", ["macos", "windows", "native_linux"])
 def test_a_sandbox_swapped_for_a_directory_symlink_is_refused(host, spawned, tmp_path, request):
-    """is_dir() follows links and would open the target; the guard checks the link's own type."""
     request.getfixturevalue(host)
     elsewhere = tmp_path / "somewhere-else"
     elsewhere.mkdir()
@@ -319,8 +300,7 @@ def test_a_sandbox_swapped_for_a_directory_symlink_is_refused(host, spawned, tmp
 def test_a_symlinked_cache_entry_is_still_revealed_without_expect_dir(
     host, spawned, tmp_path, request
 ):
-    """A Hugging Face snapshot is a link farm, so the cached-model reveal must
-    keep following links. Only the sandbox caller opts into the strict check."""
+    """Hugging Face snapshots are link farms, so reveal must follow links."""
     request.getfixturevalue(host)
     blob = tmp_path / "blob.gguf"
     blob.write_bytes(b"gguf")
@@ -333,7 +313,6 @@ def test_a_symlinked_cache_entry_is_still_revealed_without_expect_dir(
 
 @pytest.mark.parametrize("host", ["macos", "windows", "native_linux"])
 def test_the_same_swap_is_still_revealed_without_expect_dir(host, spawned, tmp_path, request):
-    """The cached-model reveal points at a real file, so the flag is opt-in; default unchanged."""
     request.getfixturevalue(host)
     target = tmp_path / "model.gguf"
     path_utils.reveal_in_file_manager(_SwappedForAFile(target))
@@ -341,7 +320,6 @@ def test_the_same_swap_is_still_revealed_without_expect_dir(host, spawned, tmp_p
 
 
 def test_a_missing_launcher_is_reported_as_a_missing_launcher(native_linux, spawned, tmp_path):
-    """A missing xdg-open must surface as the launcher in FileNotFoundError, so the route answers 500."""
     spawned.popen_error = FileNotFoundError(2, "No such file or directory", "xdg-open")
     with pytest.raises(FileNotFoundError) as caught:
         path_utils.reveal_in_file_manager(tmp_path)

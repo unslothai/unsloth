@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pins Pester bootstrap to PSResourceGet, with retries and an import check, since PSGallery flakes."""
-
 from pathlib import Path
 
 import yaml
@@ -14,7 +12,6 @@ _GUARD_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "pester-guard-ci.yml"
 
 
 def _pester_steps() -> list[dict]:
-    """Matches steps by the Install Pester name, not the job id, so a job rename cannot break it."""
     workflow = yaml.safe_load(_WORKFLOW.read_text(encoding = "utf-8"))
     for job in workflow["jobs"].values():
         steps = job.get("steps") or []
@@ -37,7 +34,6 @@ def test_bootstrap_step_exists_and_runs_under_pwsh():
 
 
 def test_registration_failures_are_never_silenced():
-    """The exact regression: a swallowed Register-PSRepository hid the real error."""
     run = _bootstrap_step()["run"]
     seen = set()
     for line in run.splitlines():
@@ -50,7 +46,6 @@ def test_registration_failures_are_never_silenced():
                 "registering the gallery must fail loudly, not silently leave it unregistered: "
                 f"{stripped}"
             )
-    # Otherwise deleting both registrations would pass on an unregistered-PSGallery runner.
     assert seen == {
         "Register-PSRepository",
         "Register-PSResourceRepository",
@@ -60,7 +55,7 @@ def test_registration_failures_are_never_silenced():
 
 def test_psresourceget_is_preferred_over_the_nuget_bootstrap():
     run = _bootstrap_step()["run"]
-    # Match the invocation: the `Get-Command` probe alone would satisfy a substring check.
+    # The `Get-Command` probe alone would satisfy a looser substring check.
     assert "Install-PSResource -Name" in run, "the PSResourceGet branch must actually install"
     assert (
         "$usePSResourceGet = $hasPSResourceGet" in run
@@ -78,7 +73,6 @@ def test_install_is_retried_and_then_fails_loudly():
 
 
 def test_a_failing_client_is_swapped_rather_than_retried_three_times():
-    """PSGallery has served 500s to PSResourceGet while Install-Module kept working."""
     run = _bootstrap_step()["run"]
     assert (
         "if ($hasPSResourceGet) { $usePSResourceGet = -not $usePSResourceGet }" in run
@@ -94,10 +88,10 @@ def test_module_presence_is_verified_after_install():
 
 
 def test_the_guard_runs_from_the_workflow_it_guards():
-    """No pytest workflow filters on this file, so the job must run the guard itself."""
+    """No pytest workflow filters on this file, so the job must run the guard."""
     workflow = yaml.safe_load(_WORKFLOW.read_text(encoding = "utf-8"))
     on = workflow.get("on") or workflow.get(True)
-    # as_posix(): this runs on windows-latest, where str() gives backslashes.
+    # as_posix(): on Windows str() gives backslashes.
     assert _WORKFLOW.relative_to(REPO_ROOT).as_posix() in on["pull_request"]["paths"]
     assert any(
         Path(__file__).name in (s.get("run") or "") for s in _pester_steps()
@@ -105,7 +99,6 @@ def test_the_guard_runs_from_the_workflow_it_guards():
 
 
 def test_editing_the_guard_runs_it_on_windows():
-    """The heavy workflow has no job-level gating, so the guard gets its own cheap one."""
     workflow = yaml.safe_load(_GUARD_WORKFLOW.read_text(encoding = "utf-8"))
     on = workflow.get("on") or workflow.get(True)
     assert Path(__file__).resolve().relative_to(REPO_ROOT).as_posix() in on["pull_request"]["paths"]
@@ -116,6 +109,5 @@ def test_editing_the_guard_runs_it_on_windows():
 
 
 def test_network_is_skipped_when_the_image_already_satisfies_the_minimum():
-    """The runner ships Pester 5.x; the common path should not touch PSGallery."""
     run = _bootstrap_step()["run"]
     assert "if (-not $installed)" in run

@@ -40,6 +40,7 @@ __all__ = [
     "patch_harmony_tool_call_eos_vllm",
     "get_statistics",
     "Unsloth_Offloaded_Gradient_Checkpointer",
+    "map_through_disk",
     "offload_to_disk",
     "offload_input_embeddings",
     "offload_output_embeddings",
@@ -168,6 +169,8 @@ import functools
 import weakref
 import threading
 import textwrap
+import time
+import uuid
 import logging
 import warnings, subprocess, inspect, psutil, os, math
 import contextvars
@@ -6624,6 +6627,29 @@ def _offload_location(temporary_location, name_or_path):
     return os.path.join(temporary_location, name_or_path)
 
 
+def map_through_disk(W, filename):
+    """Ranks and runs share `filename`, so each map uses a unique file; Windows keeps it until a later sweep."""
+    folder, name = os.path.split(filename)
+    for old in os.listdir(folder or "."):
+        if old.startswith(name + "."):
+            old = os.path.join(folder, old)
+            with contextlib.suppress(OSError):  # an hour: another process may be about to map it
+                if time.time() - os.path.getmtime(old) > 3600:
+                    os.remove(old)
+    own = f"{filename}.{uuid.uuid4().hex}"
+    try:
+        torch.save(
+            W,
+            own,
+            pickle_module = pickle,
+            pickle_protocol = pickle.HIGHEST_PROTOCOL,
+        )
+        return torch.load(own, map_location = "cpu", mmap = True, weights_only = False), own
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(own)
+
+
 def offload_to_disk(
     W,
     model,
@@ -6631,18 +6657,11 @@ def offload_to_disk(
     temporary_location: str = "_unsloth_temporary_saved_buffers",
 ):
     file_location = _offload_location(temporary_location, model.config._name_or_path)
-    if not os.path.exists(file_location):
-        os.makedirs(file_location)
+    os.makedirs(file_location, exist_ok = True)
 
     filename = os.path.join(file_location, f"{name}.pt")
     W = W.weight if hasattr(W, "weight") else W
-    torch.save(
-        W,
-        filename,
-        pickle_module = pickle,
-        pickle_protocol = pickle.HIGHEST_PROTOCOL,
-    )
-    offloaded_W = torch.load(filename, map_location = "cpu", mmap = True, weights_only = False)
+    offloaded_W, filename = map_through_disk(W, filename)
     offloaded_W._offloaded_file_location = filename
     return offloaded_W
 
@@ -8245,6 +8264,13 @@ def patch_gradient_accumulation_fix(Trainer):
                         settle_int8_lora_auto(getattr(self, "model", None), inputs)
                     packed = sys.modules.get("unsloth.models.gguf_packed")
                     if packed is not None:
+                        packed.settle_gguf_int8_rollouts(
+                            getattr(self, "model", None),
+                            any(
+                                c.__name__.endswith(_MULTI_FORWARD_TRAINERS)
+                                for c in type(self).__mro__
+                            ),
+                        )
                         packed.settle_tight_gguf_int8(
                             getattr(self, "model", None), not _step_runs_once(self)
                         )
@@ -9249,6 +9275,12 @@ def _unsloth_tp_skip_ref_adapter(model, trainer = "DPOTrainer"):
     local parameters, so the copy is exact."""
     if not (_is_unsloth_tensor_parallel(model) or _unsloth_env_size("UNSLOTH_TP_SIZE") > 1):
         return _unsloth_fresh_adapter_is_reference(model, trainer)
+    if any("lora_magnitude_vector" in name for name, _ in model.named_parameters()):
+        # Whatever the adapter holds: apply_tensor_parallel refuses DoRA right after this.
+        raise ValueError(
+            f"Unsloth: tensor parallelism does not support DoRA ({trainer}, use_dora = True). Use plain LoRA "
+            "(use_dora = False), or train DoRA with DDP or FSDP2 (unset UNSLOTH_TP_SIZE, or tp in UNSLOTH_PARALLEL)."
+        )
     nonzero = _unsloth_adapter_departures(model)
     if nonzero:
         raise ValueError(
@@ -9378,6 +9410,8 @@ def _refuse_model_parallel_export(model, method):
 
 def _tensor_parallel_for_inference(model):
     """for_inference on a tensor parallel model gathers a whole replica on every rank (tp_replica.py)."""
+    if _drives_pipeline(model):
+        return  # a rollout inside a trainer step: the stages generate together (pp_driver.py)
     if _is_unsloth_pipeline_parallel(model) and _pipeline_keeps_replica(model):
         # Every rank puts the whole model back (the other stages' CPU copies + their trained weights).
         from .pp_env import pp_for_inference
@@ -9386,6 +9420,13 @@ def _tensor_parallel_for_inference(model):
         from .tp_replica import tp_for_inference
         return tp_for_inference(model)
     _refuse_tensor_parallel_for_inference(model)
+
+
+def _drives_pipeline(model):
+    if not _is_unsloth_pipeline_parallel(model):
+        return False
+    from .pp_driver import driving
+    return driving(model)
 
 
 def _pipeline_keeps_replica(model):
@@ -14207,6 +14248,9 @@ class _AutoCheckpointSkip:
             set()
         )  # layers run unchecked in the first forward under non-reentrant checkpointing
         self.non_reentrant = False
+        self.checkpointed = (
+            set()
+        )  # layers with checkpointing on when the first training forward starts
         self.before = None
         self.measured = set()
         self.calls = {}  # forward calls per eligible layer in the planning forward (looped models call some again)
@@ -14235,6 +14279,9 @@ class _AutoCheckpointSkip:
         self.offloaded_bytes = None
         self.fsdp_params = {}
         self.pp_multi = None
+        self.pp_pass = (
+            None  # (micro-batches, rows of one) of a pass a pp_driver.PipelineDriver starts
+        )
 
     @classmethod
     def _no_cuda(cls, quiet = False):
@@ -14450,9 +14497,9 @@ class _AutoCheckpointSkip:
         kwargs = None,
     ):
         # Planning under torch.compile breaks fullgraph/dynamic tracing; compiled models stay fully checkpointed.
-        if torch.compiler.is_compiling():
+        if torch.compiler.is_compiling() or (self.pp_pass is not None and module is not None):
             return
-        if not module.training or not torch.is_grad_enabled():
+        if not (module or self.model).training or not torch.is_grad_enabled():
             return
         device = self._plan_device()
         if device is None:
@@ -14468,6 +14515,12 @@ class _AutoCheckpointSkip:
             self.fresh_grads = [
                 p for p in self._parameters() if p.requires_grad and self._gradient(p) is None
             ]
+            # Read here: DeepSeek-V4.1 turns a layer's flag off while the layer runs inside its checkpoint.
+            self.checkpointed = {
+                i
+                for i in self._eligible()
+                if getattr(self.layers[i], "gradient_checkpointing", False)
+            }
             return
         if self.layer_bytes is None and self.stepped and not self.no_grad_forward:
             # A whole step with no recompute to measure (checkpointing off, or another checkpoint): nothing to plan.
@@ -14507,7 +14560,7 @@ class _AutoCheckpointSkip:
         if (
             not self.non_reentrant
             and not self.no_grad_forward
-            and getattr(module, "gradient_checkpointing", False)
+            and (getattr(module, "gradient_checkpointing", False) or index in self.checkpointed)
             and torch._C._current_graph_task_id() == -1
         ):
             self.non_reentrant = True
@@ -15288,6 +15341,8 @@ class _AutoCheckpointSkip:
 
     def _pp_step_rows(self):
         """Activation rows this stage holds at once in its latest schedule step; None when unknown."""
+        if self.pp_pass is not None:
+            return self.pp_pass[0] * self.pp_pass[1]
         stage = self._pp_stage()
         shapes = getattr(stage, "_shapes", None)
         if not shapes:
@@ -15306,7 +15361,21 @@ class _AutoCheckpointSkip:
         except Exception:
             return None
 
+    def pipeline_pass(self, microbatches, rows, shape):
+        """Every stage of a pp_driver.PipelineDriver, before a training forward: all its micro-batches are held until
+        the backward. Stands in for the hooks on the model's forward, which only the last stage's trainer calls."""
+        self.pp_pass = (int(microbatches), int(rows))
+        if not self.handles:
+            return
+        if self.kept is None:
+            self._model_pre_hook(None, (), {"input_ids": torch.empty(tuple(shape), device = "meta")})
+        if self.kept is not None and self.handles:
+            self._pp_step_pre_hook(None, ())
+
     def _pp_step_pre_hook(self, module, args):
+        if self.pp_pass is not None and module is not None:
+            return
+        module = module or self.model
         if torch.compiler.is_compiling() or not module.training or not torch.is_grad_enabled():
             return
         rows = self._pp_step_rows()
@@ -15419,6 +15488,8 @@ class _AutoCheckpointSkip:
     def _pp_in_flight(self):
         """(held, most): micro-batches held in flight, and the most in one step, from the steps this stage ran.
         1F1B holds min(m, stages - index) (its warm-up depth), GPipe holds m. (None, None): not sized here."""
+        if self.pp_pass is not None:
+            return self.pp_pass[0], self.pp_pass[0]
         stage = self._pp_stage()
         if stage is None:
             return None, None
@@ -16890,12 +16961,16 @@ def _layer_devices(layers):
 def _drop_layer_int8(layers, indices):
     """Swapped weights leave the GPU between uses: free the int8 codes of these layers."""
     try:
-        from .gguf_packed import _drop_gguf_int8
+        from .gguf_packed import _drop_gguf_int8, _modules_and_shards
     except ImportError:
         return
     for i in indices:
         _drop_gguf_int8(
-            [m for m in layers[i].modules() if m.__dict__.get("_unsloth_gguf_int8_ok") is True]
+            [
+                m
+                for m in _modules_and_shards(layers[i])
+                if m.__dict__.get("_unsloth_gguf_int8_ok") is True
+            ]
         )
 
 
@@ -16941,6 +17016,8 @@ def _attach_block_swap(
     if swapper is not None:
         # A trainer re-plan swaps prepared layers.
         _drop_layer_int8(layers, getattr(swapper, "indices", ()))
+        from .layout_offload import swap_tensor_parallel_shards
+        swap_tensor_parallel_shards(model, layers, getattr(swapper, "indices", ()))
     if restored:
         # Layers left resident keep their codes: their blocks go back to host RAM.
         from .gguf_packed import offload_prepared_gguf_packed

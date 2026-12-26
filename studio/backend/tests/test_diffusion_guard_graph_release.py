@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The generate guard drops Studio's own idle CUDA graphs when only their pool stands between a request and a fit.
-
-The guard credits reserved-but-unallocated allocator memory as free, except the CUDA graph pools: only their graphs
-can reuse those blocks. On a 24 GB L4, the int8 FLUX.3 Klein 6-image 2048 px edit read 7.60 GB free while the graphs
-the previous 4-image render captured held about 3.3 GiB of pool, and was refused for 0.16 GB. A request that fits, a
-request that still would not fit, and the kill switch all keep their graphs.
-"""
-
 from __future__ import annotations
 
 import inspect
@@ -74,7 +66,6 @@ def test_allow_oversized_request_still_releases_when_short():
 
 @pytest.mark.parametrize("value", ["1", "true"])
 def test_env_oversized_override_releases_like_the_request_flag(monkeypatch, value):
-    """UNSLOTH_DIFFUSION_ALLOW_OVERSIZED_GENERATE must not skip a release the per-request flag performs."""
     monkeypatch.setenv(dm.OVERSIZED_GENERATE_ENV, value)
     held = int(3.3 * GIB)
     assert dm.image_activation_verdict(**_kwargs(7_600)).overridden
@@ -103,7 +94,6 @@ def test_no_release_when_free_unknown():
 
 
 def test_credit_capped_at_card_total():
-    # a pool reading above the card total never credits past the card
     kw = _kwargs(1_000, refs = 6, total = 4_000)
     assert dm.graph_release_fits(kw, lambda: 64 * GIB) == 0
 
@@ -153,9 +143,9 @@ def test_guard_drops_graphs_then_rereads(monkeypatch):
     monkeypatch.delenv(dm.GUARD_RELEASE_GRAPHS_ENV, raising = False)
     h = _Harness(monkeypatch)
     assert h.run(_kwargs(7_600)) == {"rebuilt": True}
-    assert h.resets == [("g",)]  # one handle, deduplicated across state and pipe
+    assert h.resets == [("g",)]
     assert h.rebuilds == 1
-    assert [r[0] for r in h.reads] == [("g",)]  # only this pipeline's handles are credited
+    assert [r[0] for r in h.reads] == [("g",)]
 
 
 def test_guard_keeps_graphs_when_request_fits(monkeypatch):
@@ -184,7 +174,6 @@ def test_kill_switch_keeps_graphs(monkeypatch, value):
     kw = _kwargs(7_600)
     assert h.run(kw)["device_memory"] is kw["device_memory"]
     assert h.resets == [] and h.rebuilds == 0
-    # the refusal itself still stands
     with pytest.raises(dm.ImageActivationShortfallError):
         dm.raise_on_image_activation_shortfall(**kw)
 
@@ -221,9 +210,7 @@ def _segments(monkeypatch, cg, segs):
 
 
 def test_releasable_bytes_skip_a_pool_another_resident_still_records_into(monkeypatch):
-    """The whole-step pool is process-wide: dropping only the image graphs frees nothing while a co-resident video
-    pipeline's graphs still record into it, so that pool is not credited (it used to be, and the image graphs were
-    dropped for no gain)."""
+    """The whole-step pool is process-wide: another pipeline recording into it blocks release."""
     import weakref
 
     from core.inference import diffusion_cuda_graph as cg
@@ -236,7 +223,6 @@ def test_releasable_bytes_skip_a_pool_another_resident_still_records_into(monkey
     assert cg.releasable_pool_bytes((image,), 1) == 0
     live.discard(video)
     assert cg.releasable_pool_bytes((image,), 1) == 3 * GIB
-    # Read on the named card only: the same pool's segment on cuda:0 is not this card's memory.
     assert cg.releasable_pool_bytes((image,), 0) == 3 * GIB
     _segments(monkeypatch, cg, [seg])
     assert cg.releasable_pool_bytes((image,), 0) == 0
@@ -244,7 +230,7 @@ def test_releasable_bytes_skip_a_pool_another_resident_still_records_into(monkey
 
 
 def test_releasable_bytes_ignore_a_recording_on_another_card(monkeypatch):
-    """Graph pools are per device: a video pipeline's recording on cuda:1 does not keep the image pool on cuda:0."""
+    """Graph pools are per device."""
     import weakref
 
     from core.inference import diffusion_cuda_graph as cg
@@ -275,11 +261,10 @@ def test_releasable_bytes_count_only_the_handles_own_block_pools(monkeypatch):
     handle = types.SimpleNamespace(_all_shared = lambda: [mine, card1])
     assert cg.releasable_pool_bytes((handle,), 0) == GIB
     assert cg.releasable_pool_bytes((handle,), 1) == 2 * GIB
-    assert bg.pool_bytes(1) == 7 * GIB  # the process-wide reading the guard used to credit
+    assert bg.pool_bytes(1) == 7 * GIB
 
 
 def test_releasable_bytes_include_a_whole_step_graphs_block_fallback(monkeypatch):
-    """A whole-step graph that fell back to per-block graphs keeps them on fallback_handle; reset() frees them."""
     import weakref
 
     from core.inference import diffusion_block_graph as bg
@@ -304,7 +289,7 @@ def test_guard_reads_the_pipelines_own_card(monkeypatch):
 
 
 def test_an_idle_race_render_refuses_instead_of_releasing_the_serving_graphs(monkeypatch):
-    """The idle batch race never makes a user's next render re-record (diffusion_batch_idle_race): the size is refused."""
+    """The idle batch race must never make the user's next render re-record."""
     from core.inference import diffusion_batch_idle_race as idle_race
     from core.inference.diffusion_batch_race import MemoryRefused
 

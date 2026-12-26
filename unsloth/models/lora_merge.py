@@ -17,6 +17,7 @@ __all__ = ["merge_nf4_stack", "patch_peft_lora_merge"]
 _FP8_MERGE_STATE = "_unsloth_fp8_merge_state"
 _FP8_MERGED = "_unsloth_fp8_merged"
 _FP8_STACKS = "_unsloth_fp8_merged_stacks"
+_PARAM_WRAPPER_MERGE = {}
 _FINAL_MERGE = contextvars.ContextVar("_unsloth_final_lora_merge", default = None)
 _MODEL_DTYPE = contextvars.ContextVar("_unsloth_lora_merge_dtype", default = None)
 _HALF = (torch.float16, torch.bfloat16)
@@ -120,6 +121,42 @@ def _densify_fp8_stack(experts, name, dtype):
     experts.__dict__.setdefault(_FP8_STACKS, {})[name] = saved
     experts.register_parameter(name, nn.Parameter(dense.detach(), requires_grad = False))
     return True
+
+
+def _float32_stack(experts, name):
+    """In a final merge that keeps a light LoRA: replace a 16-bit or packed expert stack by its float32 weight.
+    Returns (what was there, the 16-bit dtype to round to), or None for any other parameter."""
+    from ._qat_lora_merged_experts import is_lora_merged_expert_stack
+    from .lora_rounding import keep_lora_enabled
+
+    param = experts._parameters.get(name)
+    if _FINAL_MERGE.get() is None or not keep_lora_enabled() or param is None:
+        return None
+    # Merged QAT-LoRA: the sum is the trained quantized weight already, only nearest gives it back.
+    if is_lora_merged_expert_stack(experts, name):
+        return None
+    try:
+        from unsloth_zoo.packed_experts import is_packed_expert_param, packed_param_dtype
+        packed = is_packed_expert_param(param)
+    except ImportError:
+        packed = False
+    if packed:
+        dtype = packed_param_dtype(param)
+        # A GGUF stack goes back onto its own grid elsewhere.
+        if getattr(param, "packed_format", None) == "gguf" or dtype not in _HALF:
+            return None
+    else:
+        dtype = param.dtype
+        if dtype not in _HALF or param.dim() != 3 or type(param.data) is not torch.Tensor:
+            return None
+        if param.device.type == "meta" or getattr(param, "quant_state", None) is not None:
+            return None
+    try:
+        weight = param.dequantize(torch.float32) if packed else param.data.float()
+    except torch.OutOfMemoryError:
+        return None
+    experts._parameters[name] = nn.Parameter(weight, requires_grad = False)
+    return param, dtype
 
 
 def _restore_fp8_stack(experts, name):
@@ -337,12 +374,14 @@ def _mark_dense_in_quant_config(model, names):
 
 
 def _patch_param_wrapper():
+    """LoRA on expert stacks merges in float32 and is rounded once. FP8 stacks become dense, `unmerge` puts the codes
+    back."""
     try:
         from peft.tuners.lora.layer import ParamWrapper
     except ImportError:  # PEFT before 0.17
         return
     original_merge, original_unmerge = ParamWrapper.merge, ParamWrapper.unmerge
-    if getattr(original_merge, "_unsloth_lora_merge_patched", False):
+    if original_merge is _PARAM_WRAPPER_MERGE.get("merge"):
         return
 
     @functools.wraps(original_merge)
@@ -351,11 +390,25 @@ def _patch_param_wrapper():
 
         experts, name = self.get_base_layer(), self.parameter_name
         # Float32, so that base + LoRA is rounded once.
-        if not _densify_fp8_stack(experts, name, torch.float32):
+        fp8 = _densify_fp8_stack(experts, name, torch.float32)
+        previous, dtype = None, None
+        if fp8:
+            dtype = _merge_dtype(self, experts)
+        elif (stack := _float32_stack(experts, name)) is not None:
+            previous, dtype = stack
+        else:
             return original_merge(self, *args, **kwargs)
-        names, dtype = _FINAL_MERGE.get(), _merge_dtype(self, experts)
-        before = sample_rows(experts._parameters[name].data.flatten(0, 1)).clone()
+
+        def restore():
+            if fp8:
+                _restore_fp8_stack(experts, name)
+            else:
+                experts._parameters[name] = previous
+
+        names = _FINAL_MERGE.get()
+        merged_before, out_of_memory = list(self.merged_adapters), False
         try:
+            before = sample_rows(experts._parameters[name].data.flatten(0, 1)).clone()
             result = original_merge(self, *args, **kwargs)
             weight = experts._parameters[name]
             if names is not None and dtype in _HALF and keep_lora_enabled():
@@ -370,14 +423,20 @@ def _patch_param_wrapper():
                 raise ValueError(
                     f"NaNs detected in the merged weights. The adapters {self.merged_adapters} seem to be broken"
                 )
-        except BaseException:
-            self.merged_adapters.clear()  # with several adapters some were added before the error
-            _restore_fp8_stack(experts, name)
-            raise
-        if not self.merged_adapters:
-            _restore_fp8_stack(experts, name)
+        except BaseException as error:
+            # With several adapters some were added before the error.
+            self.merged_adapters[:] = merged_before
+            weight = rows = None  # frees the float32 stack
+            restore()
+            if fp8 or not isinstance(error, torch.OutOfMemoryError):
+                raise
+            out_of_memory = True
+        if out_of_memory:
+            return original_merge(self, *args, **kwargs)  # the smaller merge in 16 bit
+        if self.merged_adapters == merged_before:
+            restore()
             return result
-        if names is not None:
+        if fp8 and names is not None:
             experts.__dict__[_FP8_STACKS][name] = {}  # frees the codes layer by layer
         return result
 
@@ -388,7 +447,7 @@ def _patch_param_wrapper():
             _restore_fp8_stack(self.get_base_layer(), self.parameter_name)
         return result
 
-    merge._unsloth_lora_merge_patched = unmerge._unsloth_lora_merge_patched = True
+    _PARAM_WRAPPER_MERGE["merge"] = merge
     ParamWrapper.merge, ParamWrapper.unmerge = merge, unmerge
 
 
@@ -493,6 +552,8 @@ def patch_peft_lora_merge() -> bool:
         merging = kwargs.get("merge", args[0] if args else True)
         token = None
         if merging:
+            # unsloth_zoo wraps the same method while a model loads: this one has to see its packed stacks first.
+            _patch_param_wrapper()
             names = {id(m): n for n, m in self.model.named_modules() if isinstance(m, LoraLayer)}
             token = _FINAL_MERGE.set(names)
         model_dtype = _model_dtype(self.model)
