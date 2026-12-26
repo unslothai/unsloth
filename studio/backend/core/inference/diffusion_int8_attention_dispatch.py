@@ -133,8 +133,7 @@ ROCM_AUTO_DITS: dict = {
 # steps keep the incumbent.
 LTX2_DIT = "LTX2VideoTransformer3DModel"
 LTX2_ROCM_CARDS = frozenset({("gfx1151", "linux"), ("gfx1201", "linux")})
-# Its GGUF, once every layer of the INT8 build multiplies in INT8 (``diffusion_gguf_w8a8``), on these cards. RX 9060 XT
-# (gfx1200): 14,080 rows take 121 ms per call in flash; 4096 rows 13.7 ms, 4.6 ms with the INT8 kernel.
+# Its GGUF, once every layer of the INT8 build multiplies in INT8 (``diffusion_gguf_w8a8``): the cards measured with it.
 LTX2_GGUF_ROCM_CARDS = frozenset({("gfx1151", "linux"), ("gfx1200", "linux"), ("gfx1201", "linux")})
 LTX2_ROCM_ENV = "UNSLOTH_LTX25_INT8_ATTENTION_ROCM"
 LTX2_MIN_TOKENS = 8192
@@ -1029,7 +1028,7 @@ def _auto_skip_reason(
         if getattr(pipe, "_unsloth_ltx25_upsampler", None) is None:
             return "only the full-size stage of the two-stage recipe takes it, and this load has one stage"
         if not _ltx2_int8(dit, index):
-            return "it was measured on INT8 weights only and these are not"
+            return "no measurement switched it on for these weights on this card"
     return None
 
 

@@ -116,13 +116,14 @@ def test_cards_not_measured_with_the_gguf_keep_their_attention(
     assert not _routed(pipe) and not seen
 
 
+@pytest.mark.parametrize("arch", ["gfx1151", "gfx1201"])
 @pytest.mark.parametrize(
     "case", ["mixed", "lora", "one stage", "unmarked", "switch", "kernel off", "speed off"]
 )
-def test_other_ggufs_and_loads_keep_their_attention(radeon, gguf_pipe, monkeypatch, case):  # noqa: F811
+def test_other_ggufs_and_loads_keep_their_attention(radeon, gguf_pipe, monkeypatch, case, arch):  # noqa: F811
     from core.inference.video_lora import LORAS_BAKED_ATTR
 
-    seen = radeon("gfx1151")
+    seen = radeon(arch)
     pipe = gguf_pipe(
         dense = "transformer_blocks.1.ff.net.2" if case == "mixed" else "",
         upsampler = None if case == "one stage" else "upsampler",
