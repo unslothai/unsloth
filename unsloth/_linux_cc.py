@@ -197,6 +197,7 @@ def _download_zig() -> str | None:
 
 
 def run_zig_cc(arguments: list[str]) -> int:
+    """What the shim runs while zig is not installed: Triton calls it only when it really compiles."""
     zig = ziglang_binary() or _download_zig()
     if zig is None:
         print(f"Unsloth: {MISSING_COMPILER_HINT}", file = sys.stderr, flush = True)
@@ -330,6 +331,7 @@ def ensure_linux_c_compiler(
     warn: bool = True,
     download: bool = True,
 ) -> str | None:
+    """``warn = False``: the caller reports a missing compiler or header; ``download = False``: no 100 MB fetch."""
     log = log or logger
     if not sys.platform.startswith("linux"):
         return None
