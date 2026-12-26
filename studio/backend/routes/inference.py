@@ -22700,6 +22700,7 @@ async def _load_model_impl(
     await _require_drafter_access(request)
     request = await asyncio.to_thread(_as_ollama_manifest_request, request)
     request = await asyncio.to_thread(run_as, current_account(), _as_ollama_mlx_request, request)
+    request = _as_strata_catalog_request(request)
     _requested_model_id = request.model_path
     request = await asyncio.to_thread(
         _as_local_scan_folder_request, request, _owner_session(fastapi_request)
