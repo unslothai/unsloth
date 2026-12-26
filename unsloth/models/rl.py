@@ -1156,15 +1156,25 @@ def _wrap_ppo_train(trainer_cls):
     trainer_cls.train = wrapped
 
 
-_RL_SCORING_METHODS = ("compute_loss", "_get_per_token_logps", "_get_per_token_logps_and_entropies")
+_GRPO_SCORING_METHODS = (
+    "compute_loss",
+    "_get_per_token_logps",
+    "_get_per_token_logps_and_entropies",
+)
+_RL_SCORING_METHODS = {
+    "grpo_trainer": _GRPO_SCORING_METHODS,
+    "rloo_trainer": _GRPO_SCORING_METHODS,
+    "online_dpo_trainer": ("_forward",),
+}
 
 
-def _wrap_rl_scoring_overlength(trainer_cls):
-    """GRPO / RLOO score prompt + completion rows that generation can make longer than max_seq_length. The fast
-    forward cut them, so the losses, which keep the last logits_to_keep positions, scored the wrong tokens.
-    Only these forwards keep the whole row; a forward outside them (SFT on the same model) still cuts."""
+def _wrap_rl_scoring_overlength(trainer_cls, trainer_file):
+    """GRPO / RLOO / Online DPO score prompt + completion rows that generation can make longer than max_seq_length.
+    The fast forward cut them, so the losses, which take the completion positions from the end or from the prompt
+    length, scored the wrong tokens. Only these forwards keep the whole row; a forward outside them (SFT on the same
+    model) still cuts."""
     from ..utils.packing import allow_overlength
-    for name in _RL_SCORING_METHODS:
+    for name in _RL_SCORING_METHODS[trainer_file]:
         original = method_to_wrap(trainer_cls, name)
         if original is None or getattr(original, "_unsloth_rl_scoring_overlength", False):
             continue
@@ -5139,9 +5149,11 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             _wrap_grpo_ddp_gradient_sync(getattr(created_module, f"Unsloth{RLTrainer_name}"))
         except Exception as e:
             logger.info(f"Unsloth: Could not wrap GRPO DDP gradient sync for {RLTrainer_name}: {e}")
-    if trainer_file in ("grpo_trainer", "rloo_trainer"):
+    if trainer_file in _RL_SCORING_METHODS:
         # Before context parallelism, which keeps the scoring methods it finds here.
-        _wrap_rl_scoring_overlength(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+        _wrap_rl_scoring_overlength(
+            getattr(created_module, f"Unsloth{RLTrainer_name}"), trainer_file
+        )
     if trainer_file in ("dpo_trainer", "grpo_trainer"):
         try:
             trainer_cls = getattr(created_module, f"Unsloth{RLTrainer_name}")
