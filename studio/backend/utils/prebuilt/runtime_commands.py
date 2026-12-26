@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Owner UI command preparation. No network, probes or filesystem mutation."""
+"""Owner UI commands. No network or probes; only confirmed mutations may recover known jobs."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -137,6 +137,7 @@ class ManagedRuntimeApprovals:
         if reservation != pending.reservation:
             raise RuntimeError("Runtime catalog changed; a fresh preview is required")
         with credential_guard():
+            jobs.expire_studio_waiting_jobs()
             result = jobs.reserve_job(session, **reservation)
         return result, release
 

@@ -629,7 +629,7 @@ def fail_unstarted_job(session, dispatched):
 
     if not matches(_find(_snapshot()[2], job_id)):
         return None
-    root = prepare_studio_managed_root()
+    root = prepare_studio_recovery_root()
     with ExitStack() as stack:
         try:
             stack.enter_context(worker_lock(root, job_id))
@@ -652,7 +652,7 @@ def recover_managed_jobs_on_startup():
     _, _, jobs = _snapshot()
     if not any(record["phase"] not in _TERMINAL for record in jobs["jobs"].values()):
         return {}
-    return recover_abandoned_jobs(prepare_studio_managed_root())
+    return recover_abandoned_jobs(prepare_studio_recovery_root())
 
 
 def _recover_jobs(root, *, expired_only):
@@ -694,6 +694,27 @@ def recover_abandoned_jobs(root):
 def expire_waiting_jobs(root):
     """Explicit maintenance, not a side effect of a GET or polling."""
     return _recover_jobs(root, expired_only = True)
+
+
+def prepare_studio_recovery_root():
+    """Validate the fixed local lock namespace, without new-install admission.
+
+    Recovery only locks known job IDs and updates durable records. It must
+    still work when new stock/model settings overlap the managed namespace.
+    No runtime files are scanned, executed, promoted or deleted.
+    """
+    from utils.paths.storage_roots import studio_root
+    return prepare_managed_root(studio_root(), [])
+
+
+def expire_studio_waiting_jobs():
+    """Owner mutation only; do not create storage for users with no stale jobs."""
+    _, _, jobs = _snapshot()
+    if not any(record["phase"] not in _TERMINAL and
+               (_expired(record) or record["cancel_requested"])
+               for record in jobs["jobs"].values()):
+        return {}
+    return expire_waiting_jobs(prepare_studio_recovery_root())
 
 
 def _strict_stock_override():

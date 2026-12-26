@@ -402,7 +402,7 @@ def test_failed_dispatch_terminalizes_exact_session_and_phase(tmp_path, registry
     studio = tmp_path / "studio"
     studio.mkdir()
     root = jobs.prepare_managed_root(studio, [])
-    monkeypatch.setattr(jobs, "prepare_studio_managed_root", lambda: root)
+    monkeypatch.setattr(jobs, "prepare_studio_recovery_root", lambda: root)
     record = _reserve()
     job_id = record["job_id"]
     with pytest.raises(PermissionError):
@@ -422,7 +422,7 @@ def test_failed_dispatch_cannot_terminalize_progressed_worker(tmp_path, registry
     studio = tmp_path / "studio"
     studio.mkdir()
     root = jobs.prepare_managed_root(studio, [])
-    monkeypatch.setattr(jobs, "prepare_studio_managed_root", lambda: root)
+    monkeypatch.setattr(jobs, "prepare_studio_recovery_root", lambda: root)
     record = _reserve()
     jobs.advance_job(record["job_id"], 0, "downloading")
     assert jobs.fail_unstarted_job("session", record) is None
@@ -434,7 +434,7 @@ def test_failed_dispatch_respects_concurrent_cancel(tmp_path, registry_db, signe
     studio = tmp_path / "studio"
     studio.mkdir()
     root = jobs.prepare_managed_root(studio, [])
-    monkeypatch.setattr(jobs, "prepare_studio_managed_root", lambda: root)
+    monkeypatch.setattr(jobs, "prepare_studio_recovery_root", lambda: root)
     record = _reserve()
     jobs.request_cancel("session", record["job_id"])
     cancelled = jobs.fail_unstarted_job("session", record)
@@ -443,7 +443,7 @@ def test_failed_dispatch_respects_concurrent_cancel(tmp_path, registry_db, signe
 
 def test_startup_recovery_does_not_prepare_storage_without_known_jobs(registry_db, monkeypatch):
     from utils.prebuilt import runtime_install as jobs
-    monkeypatch.setattr(jobs, "prepare_studio_managed_root", lambda: pytest.fail("unnecessary storage access"))
+    monkeypatch.setattr(jobs, "prepare_studio_recovery_root", lambda: pytest.fail("unnecessary storage access"))
     assert jobs.recover_managed_jobs_on_startup() == {}
 
 
@@ -452,7 +452,7 @@ def test_startup_recovery_uses_existing_job_records_only(tmp_path, registry_db, 
     studio = tmp_path / "studio"
     studio.mkdir()
     root = jobs.prepare_managed_root(studio, [])
-    monkeypatch.setattr(jobs, "prepare_studio_managed_root", lambda: root)
+    monkeypatch.setattr(jobs, "prepare_studio_recovery_root", lambda: root)
     record = _reserve()
     assert jobs.recover_managed_jobs_on_startup() == {record["job_id"]: "failed"}
     assert jobs.get_job(record["job_id"])["recovery"] == "abandoned"
@@ -465,7 +465,7 @@ def test_dispatcher_handles_thread_start_and_prelock_failures(tmp_path, registry
     studio = tmp_path / "studio"
     studio.mkdir()
     root = jobs.prepare_managed_root(studio, [])
-    monkeypatch.setattr(jobs, "prepare_studio_managed_root", lambda: root)
+    monkeypatch.setattr(jobs, "prepare_studio_recovery_root", lambda: root)
     record = _reserve()
 
     class TestThread:
@@ -496,7 +496,7 @@ def test_failed_activation_cannot_reuse_consumed_approval(tmp_path, registry_db,
     studio = tmp_path / "studio"
     studio.mkdir()
     root = jobs.prepare_managed_root(studio, [])
-    monkeypatch.setattr(jobs, "prepare_studio_managed_root", lambda: root)
+    monkeypatch.setattr(jobs, "prepare_studio_recovery_root", lambda: root)
     initial = _reserve()
     stored, _, records = jobs._snapshot()
     record = records["jobs"][initial["job_id"]]
@@ -508,4 +508,27 @@ def test_failed_activation_cannot_reuse_consumed_approval(tmp_path, registry_db,
     failed = jobs.fail_unstarted_job("session", received)
     assert failed["phase"] == "failed" and failed["sequence"] == 6
     assert failed["review"] == received["review"]
+    assert studio_db.get_app_setting_object_strict(KEY) is None
+
+def test_startup_recovery_releases_known_job_despite_new_protected_overlap(tmp_path, registry_db, signed_owner, monkeypatch):
+    from utils.prebuilt import runtime_install as jobs
+    from utils.paths import storage_roots as roots
+    from utils import hf_cache_settings as hf
+    studio = tmp_path / "studio"
+    studio.mkdir()
+    root = jobs.prepare_managed_root(studio, [])
+    record = _reserve()
+    marker = root / "keep.txt"
+    marker.write_text("untouched", encoding = "utf-8")
+    monkeypatch.setattr(roots, "studio_root", lambda: studio)
+    monkeypatch.setattr(roots, "unsloth_home", lambda: tmp_path / "master")
+    monkeypatch.setattr(roots, "well_known_model_dirs", lambda: [])
+    monkeypatch.setattr(hf, "effective_cache_home", lambda: tmp_path / "hf")
+    monkeypatch.setattr(hf, "known_hf_hub_cache_candidates", lambda: [])
+    monkeypatch.setattr(jobs.shutil, "which", lambda _: None)
+    monkeypatch.setattr(studio_db, "list_scan_folders", lambda: [{"path": str(root / "models")}])
+    with pytest.raises(ValueError, match = "overlap"):
+        jobs.prepare_studio_managed_root()
+    assert jobs.recover_managed_jobs_on_startup() == {record["job_id"]: "failed"}
+    assert marker.read_text(encoding = "utf-8") == "untouched"
     assert studio_db.get_app_setting_object_strict(KEY) is None

@@ -127,7 +127,7 @@ def test_catalog_preview_confirm_and_second_review_are_session_bound(runtime_cli
     studio = tmp_path / "studio"
     studio.mkdir()
     root = jobs.prepare_managed_root(studio, [])
-    monkeypatch.setattr(jobs, "prepare_studio_managed_root", lambda: root)
+    monkeypatch.setattr(jobs, "prepare_studio_recovery_root", lambda: root)
     response = runtime_client.post(base + "/" + job_id + "/cancel", headers = headers)
     assert response.status_code == 200
     assert response.json()["phase"] == "cancelled"
@@ -137,3 +137,34 @@ def test_managed_routes_remain_disabled_without_release_gate(runtime_client, mon
     from routes import llama_runtime_profiles as routes
     monkeypatch.setattr(routes, "RUNTIME_PROFILES_ENABLED", False)
     assert runtime_client.get("/settings/llama-runtime-catalog").status_code == 404
+
+@pytest.mark.parametrize("locked", [False, True])
+def test_confirm_reconciles_expired_reservations_with_worker_lock(tmp_path, registry_db, signed_owner, monkeypatch, locked):
+    from datetime import timedelta
+    from utils.prebuilt.runtime_commands import ManagedRuntimeApprovals
+    from utils.prebuilt import runtime_install as jobs
+    from utils.paths import storage_roots
+    studio = tmp_path / "studio"
+    studio.mkdir()
+    monkeypatch.setattr(storage_roots, "studio_root", lambda: studio)
+    root = jobs.prepare_managed_root(studio, [])
+    service = ManagedRuntimeApprovals()
+    catalog = _parse(_manifest())
+    host = ("windows", "x64", {"vulkan"}, {"gfx1101"})
+    old, _ = service.confirm("session", _command(service, catalog)["reference"], catalog, host, nullcontext)
+    future = jobs._now() + timedelta(hours = 1)
+    monkeypatch.setattr(jobs, "_now", lambda: future)
+    preview = _command(service, catalog)
+    assert jobs.get_job(old["job_id"])["phase"] == "confirmed"
+    with pytest.raises(PermissionError):
+        service.confirm("other", preview["reference"], catalog, host, nullcontext)
+    assert jobs.get_job(old["job_id"])["phase"] == "confirmed"
+    if locked:
+        with jobs.worker_lock(root, old["job_id"]):
+            with pytest.raises(RuntimeError, match = "reserved"):
+                service.confirm("session", preview["reference"], catalog, host, nullcontext)
+        assert jobs.get_job(old["job_id"])["phase"] == "confirmed"
+    else:
+        new, _ = service.confirm("session", preview["reference"], catalog, host, nullcontext)
+        assert new["job_id"] != old["job_id"]
+        assert jobs.get_job(old["job_id"])["recovery"] == "expired"
