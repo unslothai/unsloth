@@ -45032,6 +45032,7 @@ from core.inference.tools import (
     _MAX_SNAPSHOT_FILES,
     _servable_segment,
     _user_path_parts,
+    recorded_workdir,
     reply_session,
     split_folder_session,
 )
@@ -45369,7 +45370,7 @@ def _chat_file_version(
     try:
         # Gone from the project's earlier folder it was written in, a file resolves to the current one.
         version_of = file_history.store().version_of
-        named = _sandbox_dir_for(session_id, False)
+        named = os.path.realpath(recorded_workdir(session_id) or sandbox_dir)
         kept, changed = version_of(chat, named, rel, path)
         if kept is None and named != sandbox_dir:
             kept, later = version_of(chat, sandbox_dir, rel, path)

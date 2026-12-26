@@ -2,18 +2,26 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import os
+import shutil
 from pathlib import Path
 
 import httpx
 import pytest
 from auth import authentication, policy
 from auth import storage as auth_storage
-from core.inference import file_history, remote_unsloth, tool_tasks, tools
+from core.inference import (
+    file_history,
+    generate_image_tool,
+    generate_video_tool,
+    remote_unsloth,
+    tool_tasks,
+    tools,
+)
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from routes import inference
 from storage import studio_db
-from utils.account_context import run_as
+from utils.account_context import AccountContext, run_as
 
 FILES = "/api/inference/sandbox"
 
@@ -239,6 +247,63 @@ def test_a_large_file_replaced_outside_unsloth_is_told_apart(project, tmp_path, 
     for text in ("a longer page", "a second page"):
         page.write_text(text, encoding = "utf-8")
         assert changed("left") and not changed("another-chat")
+
+
+@pytest.mark.parametrize("tool", ["generate_image", "generate_video"])
+@pytest.mark.parametrize("too_large", [False, True])
+def test_a_side_keeps_the_media_it_generated(project, monkeypatch, tool, too_large):
+    if too_large:
+        monkeypatch.setattr(file_history, "MAX_FILE_BYTES", 2)
+    folder = project.add("p1")
+    (folder / "shop.py").write_text("price = 10\n", encoding = "utf-8")
+
+    def generate(_arguments, *, workdir, **_):
+        (Path(workdir) / "made.png").write_text("left", encoding = "utf-8")
+        return 'Made\n__FILES__:[{"name": "made.png", "size": 4}]\n__IMAGES__:["made.png"]'
+
+    media = generate_image_tool if tool == "generate_image" else generate_video_tool
+    monkeypatch.setattr(media, f"run_{tool}", generate)
+    project.run("left", tool, prompt = "a")
+    made = f"turn-{project.turns}"
+    got = project.read("made.png", "left")
+    assert got.text == "left" and "x-unsloth-file-changed" not in got.headers
+
+    project.run("right", "python", code = "open('made.png', 'w').write('right')")
+    got = project.read("made.png", "left")
+    assert got.text == ("right" if too_large else "left")
+    assert ("x-unsloth-file-changed" in got.headers) is too_large
+    assert project.link("made.png", "left").json()["changed"] is too_large
+    assert project.read("made.png", "right").text == "right"
+    assert not file_history.store().rewind("left", [made], tools._history_walk).has_changes
+
+
+@pytest.mark.parametrize("gone", ["renamed", "deleted", "replaced"])
+def test_a_side_keeps_its_file_after_an_earlier_folder_is_gone(project, tmp_path, gone):
+    folders = [tmp_path / name for name in ("shop", "shop-2")]
+    for folder in folders:
+        folder.mkdir()
+    project.add("p1", folders[0])
+    project.edit("left", "page.html", "left")
+    project.add("p1", folders[1])
+    project.edit("right", "page.html", "right")
+    folders[0].rename(tmp_path / "renamed")
+    if gone == "deleted":
+        shutil.rmtree(tmp_path / "renamed")
+    elif gone == "replaced":
+        folders[0].mkdir()
+        (folders[0] / "page.html").write_text("someone else's", encoding = "utf-8")
+
+    def read(chat, project_id = "p1"):
+        params = {"chat": chat} if chat else {}
+        return project.client.get(f"{FILES}/project-{project_id}@1/page.html", params = params)
+
+    assert read("left").text == "left"
+    assert read("right").text == read(None).text == "right"
+    project.add("p2")
+    assert read("left", "p2").status_code == 404
+    alice = AccountContext("alice-id", "alice")
+    link = ("project-p1@1", "page.html", "left")
+    assert run_as(alice, inference._chat_file_version, *link) == (None, False)
 
 
 def test_a_side_keeps_its_file_after_the_project_changed_folder(project, tmp_path):

@@ -83,7 +83,7 @@ CREATE INDEX IF NOT EXISTS fv_before ON file_versions(before_blob);
 CREATE INDEX IF NOT EXISTS fv_after ON file_versions(after_blob);
 CREATE TABLE IF NOT EXISTS rewrites(
   checkpoint_id INTEGER NOT NULL REFERENCES checkpoints(id) ON DELETE CASCADE,
-  rel_path TEXT NOT NULL, blob TEXT NOT NULL, PRIMARY KEY(checkpoint_id, rel_path));
+  rel_path TEXT NOT NULL, blob TEXT, PRIMARY KEY(checkpoint_id, rel_path));
 CREATE INDEX IF NOT EXISTS rw_blob ON rewrites(blob);
 CREATE TABLE IF NOT EXISTS workdir_state(
   workdir TEXT NOT NULL, rel_path TEXT NOT NULL, mtime_ns INTEGER, size INTEGER, digest TEXT,
@@ -642,6 +642,19 @@ class FileHistory:
                         self._edits[token.chat_id, token.workdir, rel] = entry.blob
                 self._trim_chat(token.chat_id)
             return checkpoint
+
+    def note_written(self, chat_id, workdir, turn_id, rels, snap, complete) -> None:
+        """Files a tool without the hooks above wrote: they are this chat's, and a rewind leaves them."""
+        workdir = os.path.realpath(workdir)
+
+        def body():
+            self._sync(workdir, {**_probe(workdir, rels), **snap}, set(rels), complete)
+            state = self._load_state(workdir)
+            written = {rel: state[rel].blob for rel in rels if rel in state}
+            self._record(chat_id, workdir, turn_id, "tool", {}, rewritten = written)
+
+        with self._lock:
+            self._transaction(workdir, body)
 
     def owned_by(self, chat_id, workdir, session_id) -> dict:
         """Files in ``workdir`` this chat made or brought, and nobody has made anew since -> whether someone
