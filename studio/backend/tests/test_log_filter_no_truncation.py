@@ -134,14 +134,18 @@ class TestNativePathLeaseRedactionStillWorks:
             filtered = _run({"event": line})["event"]
             assert 's3"cret' not in filtered
             assert _redact_record(filtered.encode()).endswith(",api_key='<redacted>')")
-        for value in ("http://host:8000", ["http://host"]):
+        for value, expected in (
+            ("http://host:8000", "http://host:8000"),
+            (["http://host", None], ["http://host", None]),
+            ("http://alice',role=admin:s3cret42@127.0.0.1", "http://<redacted>@127.0.0.1"),
+        ):
             line = json.dumps(
                 {"urls": value, "api_key": "front@remaining123"}, separators = (",", ":")
             )
             nested = json.dumps(_run({"event": line}))
             record = _redact_record(_run({"event": nested})["event"].encode())
             assert json.loads(json.loads(record)["event"]) == {
-                "urls": value,
+                "urls": expected,
                 "api_key": "<redacted>",
             }
 
