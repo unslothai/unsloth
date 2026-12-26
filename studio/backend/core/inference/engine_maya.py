@@ -22,7 +22,7 @@ class Maya(ServerEngine):
     def support_reason(self, gpu_platform):
         return (
             "Project Maya is built from source. Start it yourself, then add it under "
-            "Connections as a custom server."
+            "Model providers as a custom server."
         )
 
     def ready(self, health, get) -> bool:

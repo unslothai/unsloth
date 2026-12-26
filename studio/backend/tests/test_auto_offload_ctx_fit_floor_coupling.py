@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""_AUTO_OFFLOAD_CTX must stay at or above the fit helpers' min_ctx defaults, or placement changes."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -35,7 +33,6 @@ MIB = _matrix.MIB
 PLATFORMS = _matrix.PLATFORMS
 LINUX = next(p for p in PLATFORMS if p[0] == "linux")
 
-# 20000 MiB free gives 19280 MiB after the reserve; 17000 MiB of weights leaves 2280 (4560 tokens).
 CARD = Accelerator("nvidia-single", False, ((0, 20_000, 24_000),))
 MODEL_MIB = 17_000
 
@@ -55,7 +52,6 @@ def _award_at(
     *,
     model_mib: int = MODEL_MIB,
 ):
-    """Run the fallback with the constant set to ``offload_ctx``; report the award."""
     monkeypatch.setattr(_llama_cpp, "_AUTO_OFFLOAD_CTX", offload_ctx)
     backend, gguf = _matrix.cell_backend(
         _matrix._subdir(tmp_path, f"ctx-{offload_ctx}-{model_mib}"),
@@ -75,7 +71,6 @@ def _award_at(
 
 
 def test_the_offload_context_never_sits_below_the_fit_search_floor():
-    """Offload context stays at or above both _FIT_MIN_CTX and the helpers' bare min_ctx defaults."""
     floors = _fit_helper_floors()
 
     assert _AUTO_OFFLOAD_CTX >= _FIT_MIN_CTX, (
@@ -107,7 +102,6 @@ def test_the_offload_context_never_sits_below_the_fit_search_floor():
 def test_the_floor_is_the_only_thing_keeping_the_fallback_out_of_placement(
     tmp_path, monkeypatch, offload_ctx, expect_award
 ):
-    """Below the fit floor the re-check awards residency and turns --fit off; at or above it never does."""
     outcome = _award_at(tmp_path, monkeypatch, offload_ctx)
 
     assert outcome["awarded"] is expect_award
@@ -127,7 +121,6 @@ def test_the_floor_is_the_only_thing_keeping_the_fallback_out_of_placement(
 def test_no_model_size_awards_residency_at_or_above_the_floor(
     tmp_path, monkeypatch, free_mib, total_mib
 ):
-    """Sweeps model sizes on three cards: no award at or above the floor, and some below it on each card."""
     card = Accelerator(f"card-{free_mib}", False, ((0, free_mib, total_mib),))
     fractions = (0.70, 0.75, 0.80, 0.85, 0.90, 0.95)
     below_floor = (256, 1024, 2048)
@@ -159,7 +152,6 @@ def test_no_model_size_awards_residency_at_or_above_the_floor(
 
 
 def test_the_projector_residency_floor_is_the_fit_floor_and_not_the_offload_context():
-    """_MMPROJ_FIT_FLOOR_CTX must derive from the fit floor, never the offload fallback."""
     assert LlamaCppBackend._MMPROJ_FIT_FLOOR_CTX == _FIT_MIN_CTX
     source = inspect.getsource(LlamaCppBackend)
     assignment = re.search(r"^\s*_MMPROJ_FIT_FLOOR_CTX\s*=\s*(.+)$", source, re.MULTILINE)

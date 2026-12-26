@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tensor parallel on a model whose attention owns a parameter directly (gpt-oss attention sinks) is refused by
-the capability registry, with tp_native's reason, before any weight is loaded or sharded. CPU only."""
-
 import types
 
 import pytest
@@ -30,7 +27,7 @@ def _meta(repo):
         model = AutoModelForCausalLM.from_config(AutoConfig.from_pretrained(repo))
     return model.requires_grad_(
         False
-    )  # a frozen base (LoRA), so the pp x mode rule does not answer first
+    )  # frozen base (LoRA), so the pp x mode rule does not answer first
 
 
 def _check(model, **sizes):
@@ -112,3 +109,17 @@ def test_cells_table_says_gpt_oss_tp_is_refused():
     ]
     assert others and all("tensor parallel MoE runs" in c.note for c in others)
     assert "| tp x model |" in caps.markdown_table()
+
+
+def test_a_block_with_sinks_is_refused_for_the_module_tp_native_stopped_at():
+    query = caps.Query(
+        trainer = "sft",
+        tp = 2,
+        moe = True,
+        direct_params = True,
+        family = "nemochonk",
+        tp_blocker = "tensor parallelism v1 does not support multi-head latent attention (indexer.q_b_proj)",
+    )
+    with pytest.raises(NotImplementedError) as refused:
+        caps.check(query)
+    assert "attention sinks" not in str(refused.value) and "indexer.q_b_proj" in str(refused.value)

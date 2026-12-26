@@ -322,8 +322,7 @@ def _snapshot_entry_stays_in_cache(snapshot: Path, entry: Path) -> bool:
 
 
 def _snapshot_links_stay_in_cache(snapshot: Path) -> bool:
-    """Tool sandboxes can write the Hub cache and datasets follows every link in a folder (and globs a file
-    path it is handed), so a snapshot holding a link out of the cache is not read at all."""
+    """Tool sandboxes can write the Hub cache and datasets follows links."""
     try:
         snapshot = snapshot.resolve(strict = True)
     except (OSError, RuntimeError, ValueError):
@@ -606,6 +605,8 @@ def load_cached_hf_dataset(
         )
     dataset = load_dataset(**kwargs)
     if app_cache is not None:
+        from utils.datasets.cache_safe import with_preparation_version
+        dataset = with_preparation_version(dataset)
         # Advisory flag: a purged entry, read-only home or full disk must not discard a loaded dataset.
         try:
             mark_app_processed_dataset_cache_complete(app_cache)

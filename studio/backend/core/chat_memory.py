@@ -30,9 +30,28 @@ def enabled():
         return False
 
 
+def _caller_may_use():
+    """An inference only API key, or keyless inference access, never reaches saved memory."""
+    from core.inference.load_policy import LoadPolicy, current_load_policy
+    from utils.account_context import current_account
+
+    account = current_account()
+    if not account.via_api_key:
+        return True
+    if current_load_policy() is LoadPolicy.NEVER:
+        return False
+    if account.credential_gen is not None:
+        return True
+    from utils.keyless_api_access import KEYLESS_SCOPE_FULL, get_keyless_api_access_scope
+
+    return get_keyless_api_access_scope() == KEYLESS_SCOPE_FULL
+
+
 def _memory_status(thread_id):
     if not thread_id:
         return "missing_thread", None
+    if not _caller_may_use():
+        return "settings_disabled", None
     if not enabled():
         return "settings_disabled", None
     thread = studio_db.get_chat_thread(thread_id)
@@ -87,6 +106,18 @@ def read(project_id = None):
             used_bytes = size(entries),
             max_bytes = max_bytes(),
         )
+    finally:
+        conn.close()
+
+
+def copy_project(source_id, project_id):
+    conn = _connection()
+    try:
+        conn.execute(
+            "INSERT INTO learned_memory SELECT ?, ?, 1, entries FROM learned_memory WHERE scope=?",
+            ("project:" + project_id, project_id, "project:" + source_id),
+        )
+        conn.commit()
     finally:
         conn.close()
 
@@ -147,6 +178,9 @@ def update(
         conn.close()
 
 
+_CLOSING_TAG = re.compile(r"<(\s*)/(?=\s*remembered_facts(?![\w:-]))", re.IGNORECASE)
+
+
 def context(
     thread_id,
     context_length = 4096,
@@ -176,7 +210,9 @@ def context(
             fact = dict(scope = scope, key = key, value = entry["value"])
             if entry.get("source_thread_id") == thread_id:
                 saved_here.append(fact)
-            line = f'{scope}.{key}: {json.dumps(fact["value"], ensure_ascii=False)}\n'
+            # Escaped, the same JSON: a fact cannot close the block it stands in.
+            value = _CLOSING_TAG.sub(r"<\1\/", json.dumps(fact["value"], ensure_ascii = False))
+            line = f"{scope}.{key}: {value}\n"
             pool.append((fact, line))
         pools.append(pool)
     allowances = [room // len(pools)] * len(pools)

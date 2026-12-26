@@ -1,16 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// "Keep multiple models loaded" is a three-way mode now: Off, When they fit,
-// Always. An older backend still answers only {enabled}, so the read has to
-// fall back to the bool, and the write sends the mode alone. The chat store
-// keeps its bool, so the chat readers stay as they were.
+// Older backends answer only {enabled}, so the read falls back to it.
 
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
 
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
 import { openingTag } from "./helpers/tsx-ast.ts";
@@ -42,7 +39,7 @@ test("the mode is read tolerantly, and only Off unloads", () => {
     [{ enabled: false, mode: "always" }, "always"],
     [{ enabled: true, mode: "off" }, "off"],
     [{ enabled: true }, "fit"],
-    // A mode this build does not know keeps the bool's answer, not "off".
+    // An unknown mode keeps the bool's answer, not "off".
     [{ enabled: true, mode: "bogus" }, "fit"],
     // biome-ignore lint/style/useNamingConvention: API schema
     [{ enabled: false, default_mode: "always" }, "off"],
@@ -75,7 +72,7 @@ test("a save sends the mode alone; both reads normalise", async () => {
   assert.equal(await loadMultiModelMode("x"), "always");
 });
 
-// The row, read from the source: the node suite has no DOM.
+// Read from source: the node suite has no DOM.
 test("the row is a three-item Select and the idle row closes the section", () => {
   const file = ts.createSourceFile(
     "model-memory-section.tsx",
@@ -121,7 +118,6 @@ test("the row is a three-item Select and the idle row closes the section", () =>
   for (const sw of named("Switch")) {
     assert.doesNotMatch(attr(sw, "aria-label") ?? "", /multiModel"/);
   }
-  // The chat store bool follows the mode: after the read and after a save.
   assert.equal(
     component.getText().match(/setKeepModelsLoaded\(keepsModelsLoaded\(/g)
       ?.length,
@@ -133,7 +129,6 @@ test("the row is a three-item Select and the idle row closes the section", () =>
   const last = (section.parent as ts.JsxElement).children
     .filter((c) => !(ts.isJsxText(c) && c.containsOnlyTriviaWhiteSpaces))
     .at(-1);
-  // The API tab's copy leaves the idle row out: `{full ? <MediaIdleUnloadSetting /> : null}`.
   const lastTags: ts.JsxOpeningLikeElement[] = [];
   const collect = (node: ts.Node): void => {
     const tag = openingTag(node);

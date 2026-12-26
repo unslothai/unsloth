@@ -1,18 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""RL rollouts let transformers' DeferredStopCheck defer the per-token stop read on CUDA.
-
-CPU tests check the gate (only inside rl_generation, CUDA, not an assistant, cache rules, kill switch);
-the GPU test checks that a sampled generate() returns the same tokens with and without the deferral."""
-
 import importlib.util
+import inspect
 import os
 import sys
 
 import pytest
 import torch
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 generation_utils = pytest.importorskip("transformers.generation.utils")
 if not hasattr(generation_utils, "DeferredStopCheck"):
@@ -32,7 +28,8 @@ def _load_decode_graphs():
 @pytest.fixture
 def dg(monkeypatch):
     cls = generation_utils.DeferredStopCheck
-    monkeypatch.setattr(cls, "is_supported", cls.__dict__["is_supported"])
+    # An earlier test's module copy may have wrapped it, and only one wrapper is installed.
+    monkeypatch.setattr(cls, "is_supported", staticmethod(inspect.unwrap(cls.is_supported)))
     module = _load_decode_graphs()
     yield module
 
@@ -89,12 +86,18 @@ def test_returned_linear_attention_cache_follows_transformers(dg):
         assert _supported("cuda", _Cache(True, [_Linear()]), returned = False)
 
 
+def test_returned_tuple_cache_is_not_deferred(dg):
+    layer = (torch.zeros(1, 1, 1, 1), torch.zeros(1, 1, 1, 1))
+    with dg.rl_generation():
+        assert not _supported("cuda", (layer,), returned = True)
+        assert _supported("cuda", (layer,), returned = False)
+
+
 def test_studio_and_plain_generate_scopes_unchanged(dg):
     with dg.studio_generation():
         assert not _supported("cuda")
     with dg.generate_scope():
         assert not _supported("cuda")
-    # Installed by the first rollout; Studio scopes still do not defer afterwards.
     with dg.rl_generation():
         pass
     with dg.studio_generation():

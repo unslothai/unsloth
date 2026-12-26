@@ -113,6 +113,7 @@ def test_connect_writes_a_profile_that_points_at_studio(library):
     assert profile["inferenceModels"] == [
         {"name": "claude-unsloth", "labelOverride": "unsloth/model"}
     ]
+    assert profile["toolSearchEnabled"] is True
     assert _json(library / "_meta.json")["appliedId"] == desktop.PROFILE_ID
     assert desktop.connected()
     assert desktop.state() == {"previous": None, "base": BASE, "key_id": 7}
@@ -236,7 +237,8 @@ def client(library, monkeypatch):
     monkeypatch.setattr(desktop, "quit_app", lambda timeout = 30: True)
     monkeypatch.setattr(desktop, "open_app", calls["opened"].append)
 
-    def create_api_key(username, name, access, expect_gen):
+    def create_api_key(username, name, access, expect_gen, purpose):
+        assert purpose == route.storage.CLAUDE_DESKTOP_API_KEY_PURPOSE
         if expect_gen != "gen-1":
             raise route.storage.CredentialRotated("rotated")
         calls["minted"] = (username, name, access)
@@ -254,6 +256,8 @@ def client(library, monkeypatch):
         return True
 
     monkeypatch.setattr(route.storage, "revoke_matching_api_key", revoke_matching)
+    calls["valid"] = True
+    monkeypatch.setattr(route.storage, "desktop_key_active", lambda *args: calls["valid"])
     return TestClient(app, base_url = BASE), calls
 
 
@@ -269,6 +273,7 @@ def test_connect_then_disconnect_from_the_agents_tab(client, library):
         "running": False,
         "model": "unsloth/model",
         "local": True,
+        "notice": None,
     }
     assert calls["minted"] == ("owner", "Claude Desktop", "inference")
     assert calls["opened"] == [131072]
@@ -316,16 +321,65 @@ def test_cleanup_keeps_a_new_cli_session(client, monkeypatch, action):
 def test_reconnect_revokes_the_key_it_replaces(client):
     http, calls = client
     assert http.post("/claude-desktop/connect").status_code == 200
-    calls["model"].update(context_length = 4096, max_context_length = 262144)
+    calls["model"].update(context_length = 65536, max_context_length = 262144)
     assert http.post("/claude-desktop/connect").status_code == 200
-    assert calls["opened"] == [131072, 4096]
+    assert calls["opened"] == [131072, 65536]
     assert calls["revoked"] == [9]
+
+
+@pytest.mark.parametrize("window,refused", [(16384, True), (32768, True), (40960, False)])
+def test_connect_refuses_a_context_claude_would_fill(client, monkeypatch, window, refused):
+    http, calls = client
+    calls["model"].update(context_length = window)
+    if refused:
+        monkeypatch.setattr(desktop, "quit_app", lambda: pytest.fail("quit for nothing"))
+
+    response = http.post("/claude-desktop/connect", json = {"quit": True})
+
+    assert response.status_code == (409 if refused else 200)
+    assert (f"{window:,} tokens of context" in response.text) is refused
+    assert calls["opened"] == ([] if refused else [window])
+    assert desktop.connected() is not refused
+
+
+@pytest.mark.parametrize("native,raisable", [(32768, False), (40960, True), (None, True)])
+def test_a_small_context_is_only_told_to_grow_when_the_model_can(client, native, raisable):
+    http, calls = client
+    calls["model"].update(context_length = 16384, native_context_length = native)
+    detail = http.post("/claude-desktop/connect").json()["detail"]
+    assert ("Raise the context length" in detail) is raisable
+    assert "oad a model with a longer context" in detail
 
 
 def test_a_profile_for_another_studio_address_reads_as_not_connected(client):
     http, _ = client
     desktop.connect("http://127.0.0.1:8890", "key", "model")
     assert http.get("/claude-desktop").json()["connected"] is False
+
+
+@pytest.mark.parametrize(
+    "opened,model,window,told",
+    [
+        ("unsloth/model", "unsloth/model", 131072, False),
+        ("unsloth/model:Q4_K_M", "unsloth/model", 131072, False),
+        ("unsloth/model", "unsloth/model-2", 131072, True),
+        ("unsloth/model", "unsloth/model", 65536, True),
+    ],
+)
+def test_the_card_says_when_claude_still_uses_the_model_it_opened_with(
+    client, opened, model, window, told
+):
+    http, calls = client
+    desktop.connect(BASE, "key", opened, key_id = 9, model = opened, window = 131072)
+    calls["model"].update(id = model, context_length = window)
+    assert http.get("/claude-desktop").json()["notice"] is None
+    calls["running"] = [4242]
+
+    notice = http.get("/claude-desktop").json()["notice"]
+
+    assert bool(notice) is told
+    if told:
+        assert opened in notice and f"{model} ({window:,} tokens)" in notice
 
 
 @pytest.mark.parametrize(
@@ -410,13 +464,9 @@ def test_studio_quitting_leaves_a_switch_it_does_not_hold(client):
     assert calls["revoked"] == []
 
 
-@pytest.mark.parametrize("operation", ["shutdown", "recover"])
-def test_automatic_cleanup_revokes_then_waits_without_quitting(client, monkeypatch, operation):
-    http, calls = client
-    if operation == "shutdown":
-        http.post("/claude-desktop/connect")
-    else:
-        desktop.connect(BASE, "key", "model", key_id = 9, owner = DEAD)
+def test_automatic_cleanup_revokes_then_waits_without_quitting(client, monkeypatch):
+    _, calls = client
+    desktop.connect(BASE, "key", "model", key_id = 9, owner = DEAD)
     calls["running"] = [4242]
     monkeypatch.setattr(desktop, "quit_app", lambda: pytest.fail("unprompted quit"))
     spawned = []
@@ -427,13 +477,69 @@ def test_automatic_cleanup_revokes_then_waits_without_quitting(client, monkeypat
         spawned.append(command)
 
     monkeypatch.setattr(desktop.subprocess, "Popen", spawn)
-    getattr(route, operation)()
+    route.recover()
     assert desktop.connected()
     assert len(spawned) == 1
     assert spawned[0][1:3] == ["-I", desktop.__file__]
     monkeypatch.setattr(desktop.time, "sleep", lambda _: calls["running"].clear())
     desktop._wait_for_close(spawned[0][-1])
     assert not desktop.connected()
+
+
+def _stop_studio_with_claude_open(
+    client,
+    monkeypatch,
+    base = BASE,
+):
+    http, calls = client
+    http.base_url = base
+    assert http.post("/claude-desktop/connect").status_code == 200
+    calls["running"] = [4242]
+    spawned = []
+    monkeypatch.setattr(desktop.subprocess, "Popen", lambda command, **_: spawned.append(command))
+    route.shutdown()
+    assert calls["revoked"] == [] and desktop.connected()
+    assert spawned[0][1:4] == ["-I", desktop.__file__, "--keep-key"]
+    monkeypatch.setattr(route, "_alive", lambda holder: False)
+    monkeypatch.setattr(route, "_this_studio", lambda: {"pid": 77, "started": 2.0})
+    return calls, spawned
+
+
+@pytest.mark.parametrize("base, port", [(BASE, 8888), ("http://127.0.0.1", 80)])
+def test_an_open_claude_keeps_its_key_across_a_studio_restart(client, monkeypatch, base, port):
+    calls, spawned = _stop_studio_with_claude_open(client, monkeypatch, base)
+
+    route.recover(port)
+
+    assert calls["revoked"] == [] and desktop.connected()
+    assert desktop.profile_key() == "sk-unsloth-new"
+    assert desktop.state()["studio"]["pid"] == 77
+    calls["running"].clear()
+    desktop._wait_for_close(spawned[0][-1], keep_key = True)
+    assert desktop.connected()
+
+
+def test_claude_closed_while_studio_is_down_goes_back_and_its_key_is_revoked(client, monkeypatch):
+    calls, spawned = _stop_studio_with_claude_open(client, monkeypatch)
+    calls["running"].clear()
+
+    desktop._wait_for_close(spawned[0][-1], keep_key = True)
+
+    assert not desktop.connected() and not desktop._paths()[0].exists()
+    assert calls["revoked"] == []
+    route.recover(8888)
+    assert calls["revoked"] == [9] and not desktop.state()
+
+
+@pytest.mark.parametrize("change", ["port", "unknown port", "key"])
+def test_a_restart_that_cannot_serve_claude_cleans_up(client, monkeypatch, change):
+    calls, spawned = _stop_studio_with_claude_open(client, monkeypatch)
+    calls["valid"] = change != "key"
+
+    route.recover({"port": 8890, "unknown port": None}.get(change, 8888))
+
+    assert calls["revoked"] == [9]
+    assert "--keep-key" not in spawned[-1]
 
 
 def test_deferred_restore_leaves_a_new_session_with_the_same_pid(library, monkeypatch):
@@ -750,7 +856,7 @@ def test_kept_only_listing_has_no_primary(monkeypatch):
     assert inference._openai_model_objects() == [{"id": "other"}]
 
 
-def test_open_relaunches_with_the_current_window_and_keeps_the_key(client, monkeypatch):
+def test_open_relaunches_with_the_current_model_and_keeps_the_key(client, library, monkeypatch):
     http, calls = client
     checked = []
     monkeypatch.setattr(
@@ -758,17 +864,22 @@ def test_open_relaunches_with_the_current_window_and_keeps_the_key(client, monke
     )
     assert http.post("/claude-desktop/connect").status_code == 200
     before = desktop.state()
+    profile = _json(library / f"{desktop.PROFILE_ID}.json")
     del calls["minted"]
-    calls["model"].update(context_length = 4096)
+    calls["model"].update(id = "unsloth/next", context_length = 65536)
 
     response = http.post("/claude-desktop/open")
 
     assert response.status_code == 200, response.text
     assert response.json()["connected"] is True
-    assert calls["opened"] == [131072, 4096]
+    assert calls["opened"] == [131072, 65536]
     assert checked == [(9, None)]
     assert "minted" not in calls and calls["revoked"] == []
-    assert desktop.state() == before
+    assert desktop.state() == {**before, "model": "unsloth/next", "window": 65536}
+    profile["inferenceModels"][0]["labelOverride"] = "unsloth/next"
+    assert _json(library / f"{desktop.PROFILE_ID}.json") == profile
+    calls["running"] = [4242]
+    assert http.get("/claude-desktop").json()["notice"] is None
 
 
 @pytest.mark.parametrize(
@@ -778,6 +889,7 @@ def test_open_relaunches_with_the_current_window_and_keeps_the_key(client, monke
         ("other_studio", "isn't connected"),
         ("revoked", "key was revoked"),
         ("no_model", "Load a model"),
+        ("small_context", "16,384 tokens of context, too few"),
     ],
 )
 def test_open_is_refused_when_claude_could_not_answer(client, monkeypatch, case, detail):
@@ -788,12 +900,100 @@ def test_open_is_refused_when_claude_could_not_answer(client, monkeypatch, case,
         desktop.connect(base, "key", "model", key_id = 9)
     if case == "no_model":
         calls["model"] = None
+    if case == "small_context":
+        calls["model"].update(context_length = 16384)
 
     response = http.post("/claude-desktop/open")
 
     assert response.status_code == 409
     assert detail in response.json()["detail"]
     assert calls["opened"] == []
+
+
+@pytest.mark.parametrize("failures", [1, 99])
+def test_open_never_drops_the_rest_of_a_locked_profile(client, library, monkeypatch, failures):
+    http, calls = client
+    assert http.post("/claude-desktop/connect").status_code == 200
+    path = library / f"{desktop.PROFILE_ID}.json"
+    before, record = _json(path), desktop.state()
+    calls["model"].update(id = "unsloth/next")
+    read_text, attempts = type(path).read_text, []
+
+    def locked(self, *args, **kwargs):
+        if self == path and len(attempts) < failures:
+            attempts.append(self)
+            raise PermissionError("locked")
+        return read_text(self, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(path), "read_text", locked)
+        response = http.post("/claude-desktop/open")
+
+    if failures == 1:
+        assert response.status_code == 200
+        before["inferenceModels"][0]["labelOverride"] = "unsloth/next"
+    else:
+        assert response.status_code == 409
+        assert desktop.state() == record
+    assert _json(path) == before
+
+
+@pytest.mark.parametrize("content", ["{ not json", "", None])
+def test_open_never_replaces_a_damaged_or_missing_profile(client, library, content):
+    http, calls = client
+    assert http.post("/claude-desktop/connect").status_code == 200
+    path = library / f"{desktop.PROFILE_ID}.json"
+    if content is None:
+        path.unlink()
+    else:
+        path.write_text(content, encoding = "utf-8")
+
+    response = http.post("/claude-desktop/open")
+
+    assert response.status_code == 409
+    assert ("Disconnect, then connect" in response.json()["detail"]) is (content is None)
+    assert (path.read_text(encoding = "utf-8") if path.exists() else None) == content
+
+
+def test_open_still_launches_when_the_app_check_fails(client, monkeypatch):
+    http, calls = client
+    assert http.post("/claude-desktop/connect").status_code == 200
+    record = desktop.state()
+
+    def unknown():
+        raise OSError("Couldn't check whether Claude Desktop is open.")
+
+    monkeypatch.setattr(desktop, "pids", unknown)
+    calls["model"].update(id = "unsloth/next", context_length = 65536)
+
+    assert http.post("/claude-desktop/open").status_code == 200
+    assert calls["opened"] == [131072, 65536]
+    assert desktop.state() == record
+
+
+def test_open_with_another_model_keeps_the_waiting_restore(client, library, monkeypatch):
+    http, calls = client
+    library.mkdir(parents = True)
+    before = {"appliedId": OTHER["id"], "entries": [OTHER]}
+    (library / "_meta.json").write_text(json.dumps(before), encoding = "utf-8")
+    owner = {"pid": 2**30, "started": 1.0}
+    desktop.connect(
+        BASE, "key", "unsloth/model", key_id = None, owner = owner, model = "unsloth/model", window = 131072
+    )
+    spawned = []
+    monkeypatch.setattr(desktop.subprocess, "Popen", lambda cmd, **kw: spawned.append(cmd))
+    calls["running"] = [4242]
+    assert not desktop.restore_when_closed(desktop.state())
+
+    calls["running"] = []
+    calls["model"].update(id = "unsloth/next", context_length = 65536)
+    assert http.post("/claude-desktop/open").status_code == 200
+    calls["running"] = [4242]
+    monkeypatch.setattr(desktop.time, "sleep", lambda seconds: calls["running"].clear())
+    desktop._wait_for_close(spawned[0][-1])
+
+    assert _json(library / "_meta.json") == before
+    assert desktop.state() == {}
 
 
 def test_open_is_only_for_this_computer(client, monkeypatch):
@@ -843,3 +1043,28 @@ def test_a_sealed_profile_key_is_revoked_only_in_the_database_that_made_it(libra
     assert not auth_db.desktop_key_active(row["id"], row["created_at"])
     assert auth_db.validate_api_key(raw) is None
     assert route._revoke(desktop.state()), "a retried disconnect must not get stuck"
+
+
+def test_a_key_claude_sealed_in_its_profile_survives_a_studio_restart(
+    library, auth_db, monkeypatch
+):
+    raw, row = auth_db.create_api_key(auth_db.DEFAULT_ADMIN_USERNAME, name = desktop.KEY_NAME)
+    desktop.connect(
+        BASE,
+        raw,
+        "model",
+        key_id = row["id"],
+        key_created_at = row["created_at"],
+        key_proof = auth_db.desktop_key_proof(row["id"], raw),
+        studio = route._this_studio(),
+    )
+    _seal(library)
+    monkeypatch.setattr(desktop, "pids", lambda: [4242])
+    monkeypatch.setattr(desktop.subprocess, "Popen", lambda *args, **kwargs: None)
+
+    route.shutdown()
+    monkeypatch.setattr(route, "_alive", lambda holder: False)
+    route.recover(8888)
+
+    assert auth_db.validate_api_key(raw) == auth_db.DEFAULT_ADMIN_USERNAME
+    assert desktop.connected()

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""transformers' every_n_layers / offload gradient checkpointing options under Unsloth's checkpoint shims."""
-
 import ast, builtins, contextlib, functools, inspect, os, symtable
 import pytest
 import torch
@@ -14,6 +12,7 @@ from transformers import PreTrainedModel, Qwen3Config, Qwen3ForCausalLM
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UTILS = os.path.join(HERE, "unsloth", "_gc_kwargs.py")
 VISION = os.path.join(HERE, "unsloth", "models", "vision.py")
+WALK = os.path.join(HERE, "unsloth", "_module_walk.py")
 LOADER_UTILS = os.path.join(HERE, "unsloth", "models", "loader_utils.py")
 CACHE_KWARG = os.path.join(HERE, "unsloth", "models", "_cache_kwarg.py")
 FUNCS = (
@@ -21,6 +20,7 @@ FUNCS = (
     "_apply_every_n_layers",
     "_gc_kwargs_note",
     "_checkpoint_offloads",
+    "_patch_checkpointing_flag_walk",
     "patch_gradient_checkpointing_enable_kwargs",
 )
 ASSIGNS = ("_OFFLOADING_CHECKPOINT_SHIMS", "_GC_KWARGS_WARNED")
@@ -30,7 +30,9 @@ RENAMED = hasattr(PreTrainedModel, "activation_checkpointing_enable")
 
 def _load():
     src = open(UTILS, encoding = "utf-8").read()
-    ns = {"inspect": inspect, "functools": functools}
+    walk = {}
+    exec(open(WALK, encoding = "utf-8").read(), walk)
+    ns = {"inspect": inspect, "functools": functools, **walk}
     for n in ast.parse(src).body:
         named = isinstance(n, ast.FunctionDef) and n.name in FUNCS
         assigned = isinstance(n, ast.Assign) and any(
@@ -46,6 +48,7 @@ def patched():
     original = {
         name: PreTrainedModel.__dict__[name]
         for name in (
+            "_set_gradient_checkpointing",
             "gradient_checkpointing_enable",
             "activation_checkpointing_enable",
             "_activation_checkpointing_enable",
@@ -132,7 +135,6 @@ def test_dict_every_n_layers_and_offload_are_routed_not_bound_into_layers(patche
     model.gradient_checkpointing_enable(
         gradient_checkpointing_kwargs = {"use_reentrant": True, "every_n_layers": 2, "offload": True}
     )
-    # main: every layer stays checkpointed and both keys reach every decoder layer's forward.
     assert _flags(model) == [True, False, True, False]
     loss, grads = _grads(model)
     assert seen == []
@@ -247,7 +249,6 @@ def test_native_offload_dropped_only_under_offloading_shim(patched, smart_gc, mo
         gradient_checkpointing_kwargs = {"use_reentrant": True}, offload = True
     )
     loss, grads = _grads(model)
-    # main: save_on_cpu wraps every checkpointed layer on top of Unsloth's own offload.
     assert entered == []
     assert torch.equal(loss, ref_loss)
     for name in grads:
@@ -310,7 +311,6 @@ def test_every_n_layers_zero_is_rejected(patched, via_dict):
 
 
 def _vision_nonre_checkpoint(offload_hooks):
-    """vision.py's _nonre_checkpoint (DDP vision models, DeepSeek-V4.1) with use_gradient_checkpointing = "unsloth"."""
     import importlib.util
 
     spec = importlib.util.spec_from_file_location(
@@ -366,7 +366,6 @@ def test_native_offload_dropped_under_vision_non_reentrant_offload(patched, monk
     )
     loss, grads = _grads(model)
     assert len(hooked) == 4
-    # main: save_on_cpu nests inside the offload _nonre_checkpoint already does.
     assert entered == []
     assert torch.equal(loss, ref_loss)
     for name in grads:
@@ -374,7 +373,6 @@ def test_native_offload_dropped_under_vision_non_reentrant_offload(patched, monk
 
 
 def _free_globals(segment):
-    """Names a function's body (nested functions included) reads from module globals."""
     found, stack = set(), [symtable.symtable(segment, "<segment>", "exec")]
     while stack:
         table = stack.pop()
@@ -388,7 +386,6 @@ def _free_globals(segment):
 
 def _load_remote_gc():
     src = open(LOADER_UTILS, encoding = "utf-8").read()
-    # The torch-free cache kwarg helper loader_utils imports (transformers 5.24 renamed past_key_values to cache).
     helper = {}
     exec(open(CACHE_KWARG, encoding = "utf-8").read(), helper)
     ns = {"torch": torch, "functools": functools, **{k: helper[k] for k in helper["__all__"]}}
@@ -403,7 +400,7 @@ def _load_remote_gc():
         if isinstance(n, ast.FunctionDef) and n.name in names
     ]
     assert len(segments) == len(names), names
-    # A helper loader_utils starts calling must be added above, not surface as a NameError mid-backward.
+    # A helper loader_utils starts calling must be added to names, or backward hits a NameError.
     missing = set().union(*map(_free_globals, segments)) - set(ns) - set(names) - set(dir(builtins))
     assert not missing, f"extracted loader_utils functions read globals this harness does not provide: {sorted(missing)}"
     for segment in segments:
@@ -479,7 +476,6 @@ def test_every_n_layers_reaches_manually_wrapped_remote_layers(patched, monkeypa
         gradient_checkpointing_kwargs = {"use_reentrant": False, "every_n_layers": 2}
     )
     loss, grads = _remote_grads(model)
-    # main: the holder-wide flag checkpoints all 4 remote layers.
     assert len(calls) == 2
     assert torch.equal(loss, ref_loss)
     for name in grads:

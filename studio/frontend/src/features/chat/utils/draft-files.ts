@@ -5,12 +5,15 @@ import Dexie, { type EntityTable } from "dexie";
 import { DRAFT_FILES_DATABASE } from "../../../lib/account-transition.ts";
 import { createPastedTextFile, pastedTextOf } from "./pasted-text.ts";
 import { type DocumentAnnotations, annotationsOfFile, createAnnotationsFile } from "./document-annotations.ts";
+import { type ProjectPlace, projectPlaceOf, withProjectPlace } from "./project-files.ts";
 
 type SavedFiles = { key: string; savedAt: number; files: SavedFile[] };
-type SavedFile = { pasted?: string; file?: File; bytes?: ArrayBuffer; name: string; type: string; lastModified: number; annotations?: DocumentAnnotations };
+type SavedFile = { pasted?: string; file?: File; bytes?: ArrayBuffer; name: string; type: string; lastModified: number; annotations?: DocumentAnnotations; projectPlace?: ProjectPlace };
 
 const MAX_BYTES = 200 * 1024 * 1024;
 const MAX_DRAFTS = 20;
+/** Keys of queued prompts, which the draft limit neither counts nor removes. */
+export const QUEUED_FILES_PREFIX = "queued:";
 
 type Database = Dexie & { drafts: EntityTable<SavedFiles, "key"> };
 let database: Database | undefined;
@@ -30,20 +33,23 @@ export function draftFilesRead(key: string): boolean {
   return kept.has(key);
 }
 
+export async function savedDraftFiles(key: string): Promise<File[]> {
+  try {
+    const saved = await drafts().get(key);
+    return (saved?.files ?? []).map(({ pasted, file, bytes, name, type, lastModified, annotations, projectPlace }) => {
+      if (pasted !== undefined) return createPastedTextFile(pasted, lastModified);
+      if (annotations) return createAnnotationsFile(annotations);
+      return withProjectPlace(file ?? new File([bytes ?? ""], name, { type, lastModified }), projectPlace);
+    });
+  } catch {
+    return [];
+  }
+}
+
 export async function draftFiles(key: string): Promise<readonly File[]> {
   const mine = kept.get(key);
   if (mine) return mine;
-  let files: File[] = [];
-  try {
-    const saved = await drafts().get(key);
-    files = (saved?.files ?? []).map(({ pasted, file, bytes, name, type, lastModified, annotations }) => {
-      if (pasted !== undefined) return createPastedTextFile(pasted, lastModified);
-      if (annotations) return createAnnotationsFile(annotations);
-      return file ?? new File([bytes ?? ""], name, { type, lastModified });
-    });
-  } catch {
-    files = [];
-  }
+  const files = await savedDraftFiles(key);
   if (!kept.has(key)) kept.set(key, files);
   return kept.get(key)!;
 }
@@ -58,7 +64,8 @@ export function keepDraftFiles(key: string, files: readonly File[]): Promise<voi
   if (before?.length === files.length && files.every((file, index) => sameFile(file, before[index]!))) return writes as Promise<void>;
   kept.set(key, files);
   let bytes = 0;
-  const fitting = files.filter((file) => (bytes += file.size) <= MAX_BYTES);
+  // A queued message needs all its files and the trailing attachment metadata to reload.
+  const fitting = key.startsWith(QUEUED_FILES_PREFIX) ? files : files.filter((file) => (bytes += file.size) <= MAX_BYTES);
   const write = writes.then(async () => {
     if (kept.get(key) !== files) return;
     const table = drafts();
@@ -72,16 +79,42 @@ export function keepDraftFiles(key: string, files: readonly File[]): Promise<voi
             const { name, type, lastModified } = file;
             const pasted = pastedTextOf(file);
             if (pasted !== undefined) return { name, type, lastModified, pasted };
-            return { name, type, lastModified, annotations: annotationsOfFile(file), ...(await body(file)) };
+            return { name, type, lastModified, annotations: annotationsOfFile(file), projectPlace: projectPlaceOf(file), ...(await body(file)) };
           }),
         ),
       });
     await put(async (file) => ({ file })).catch(() => put(async (file) => ({ bytes: await file.arrayBuffer() })));
-    const old = await table.orderBy("savedAt").reverse().offset(MAX_DRAFTS).primaryKeys();
+    const keys = await table.orderBy("savedAt").reverse().primaryKeys();
+    const old = keys.filter((saved) => !saved.startsWith(QUEUED_FILES_PREFIX)).slice(MAX_DRAFTS);
     if (old.length > 0) await table.bulkDelete(old);
   });
   writes = write.catch(() => undefined);
   return writes as Promise<void>;
+}
+
+export async function addDraftFiles(key: string, files: readonly File[]): Promise<void> {
+  await draftFiles(key);
+  await keepDraftFiles(key, [...new Set([...kept.get(key)!, ...files])]);
+}
+
+export function moveDraftFiles(files: readonly File[], from: string, to: string): void {
+  const moved = files.filter((file) => projectPlaceOf(file)?.sessionId === from);
+  for (const file of moved) withProjectPlace(file, { ...projectPlaceOf(file)!, sessionId: to });
+  for (const [key, saved] of [...kept]) {
+    if (!saved.some((file) => moved.includes(file))) continue;
+    kept.delete(key);
+    void keepDraftFiles(key, saved);
+  }
+}
+
+export async function dropUnusedQueuedFiles(savedBefore: number, usedKeys: () => ReadonlySet<string>): Promise<void> {
+  try {
+    const keys = await drafts().where("savedAt").below(savedBefore).primaryKeys();
+    const used = usedKeys();
+    await drafts().bulkDelete(keys.filter((key) => key.startsWith(QUEUED_FILES_PREFIX) && !used.has(key)));
+  } catch {
+    // The next start tries again.
+  }
 }
 
 export function sameFile(a: File, b: File): boolean {

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Decoder packing on FA2 matches padded embeddings and gradients."""
-
 import pytest
 
 import unsloth  # noqa: F401  (must precede transformers)
@@ -53,7 +51,7 @@ def test_qwen3_embedder_packs_like_padded(monkeypatch, side):
         model.zero_grad(set_to_none = True)
         with torch.autocast("cuda", dtype = torch.bfloat16):
             out = model(dict(features))["sentence_embedding"].float()
-        # The embeddings are normalized, so a fixed projection, not their norm, carries a gradient.
+        # Embeddings are normalized, so their norm carries no gradient.
         (out @ direction).sum().backward()
         grads = [p.grad.float().clone() for p in model.parameters() if p.grad is not None]
         return out.detach(), grads
@@ -90,5 +88,5 @@ def test_modernbert_keeps_its_flash_attention_unpadding():
     model = FastSentenceTransformer.from_pretrained(
         "hf-internal-testing/tiny-random-ModernBertModel", max_seq_length = 64
     )
-    # transformers 4 ModernBERT runs FlashAttention 2 on unpadded tokens when nothing forces SDPA.
+    # transformers 4 ModernBERT uses FA2 unless SDPA is forced.
     assert model[0].auto_model.config._attn_implementation == "flash_attention_2"

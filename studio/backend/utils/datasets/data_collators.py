@@ -15,14 +15,6 @@ logger = get_logger(__name__)
 
 @dataclass
 class DataCollatorSpeechSeq2SeqWithPadding:
-    """
-    Data collator for Whisper speech-to-text training.
-
-    Pads audio input features and text labels separately, masks label padding
-    with -100, and strips the decoder start token that the model adds when
-    shifting labels right to construct decoder inputs.
-    """
-
     processor: Any
     # Not bos_token_id: Whisper's bos is <|endoftext|>, labels open with <|startoftranscript|>.
     decoder_start_token_id: Optional[int] = None
@@ -282,59 +274,3 @@ class DeepSeekOCRDataCollator:
             "images_seq_mask": images_seq_mask,
             "images_spatial_crop": torch.cat([row["images_spatial_crop"] for row in rows], dim = 0),
         }
-
-
-@dataclass
-class VLMDataCollator:
-    """Generic VLM data collator for various processors (Qwen2VL, LLaVA, etc.)."""
-
-    processor: Any
-    max_length: int = 2048
-    ignore_index: int = -100
-    mask_input_tokens: bool = True
-
-    def __call__(self, batch: List[dict]) -> dict:
-        """Collate a batch of VLM samples."""
-        all_messages = []
-        all_images = []
-
-        for sample in batch:
-            messages = sample.get("messages", [])
-            all_messages.append(messages)
-
-            for msg in messages:
-                content = msg.get("content", [])
-                if isinstance(content, list):
-                    for item in content:
-                        if isinstance(item, dict):
-                            img = item.get("image")
-                            if img is not None:
-                                all_images.append(img)
-
-        texts = [
-            self.processor.apply_chat_template(msgs, tokenize = False, add_generation_prompt = False)
-            for msgs in all_messages
-        ]
-
-        inputs = self.processor(
-            text = texts,
-            images = all_images if all_images else None,
-            return_tensors = "pt",
-            padding = True,
-            truncation = True,
-            max_length = self.max_length,
-        )
-
-        labels = inputs["input_ids"].clone()
-
-        if hasattr(self.processor, "tokenizer"):
-            pad_token_id = self.processor.tokenizer.pad_token_id
-        else:
-            pad_token_id = self.processor.pad_token_id
-
-        if pad_token_id is not None:
-            labels[labels == pad_token_id] = self.ignore_index
-
-        inputs["labels"] = labels
-
-        return inputs

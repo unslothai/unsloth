@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A DFlash sidecar beside the expert cache on one CUDA card keeps at least 1024 MiB VRAM free (--fit-target).
-
-The launch-plan golden cannot show the raise: its stub llama.cpp does not size the drafter in its own fit, so Studio adds
-a reserve and the target is already 1518. The plans below use a llama.cpp that does."""
+"""The launch-plan golden cannot show this: its stub llama.cpp does not size the drafter."""
 
 from __future__ import annotations
 
@@ -129,19 +126,19 @@ def test_launch_plans(tmp_path):
         tmp_path,
         [(CELLS, {}, ladder), (CELLS, {L._DFLASH_CACHE_FIT_TARGET_ENV: "0"}, ladder)],
     )
-    for cid, slots, before in (
-        (IQ3_16, "2", range(512, 513)),
-        (Q4_24, "2", range(700, 800)),
-        (Q4_24_ONE_SLOT, "1", range(700, 800)),
+    q4_24 = str(L._CARD24_DFLASH_FIT_TARGET_MIB)
+    for cid, slots, before, after in (
+        (IQ3_16, "2", range(512, 513), "1024"),
+        (Q4_24, "2", range(700, 800), q4_24),
+        (Q4_24_ONE_SLOT, "1", range(700, 800), "1024"),
     ):
         argv0, argv = off[cid][2], on[cid][2]
         assert H.flag(argv, "--spec-type") == "draft-dflash" and "--model-draft" in argv
         assert H.flag(argv, "--parallel") == slots and H.flag(argv, "--moe-cache-mib") == "auto"
         planned = H.flag(argv0, "--fit-target")
         assert int(planned) in before, off[cid][1]
-        # Only the target changes.
         want = list(argv0)
-        want[want.index("--fit-target") + 1] = "1024"
+        want[want.index("--fit-target") + 1] = after
         assert argv == want, on[cid][1]
         for key in ("env_added", "retry_env_added"):
             env0, env1 = (
@@ -151,3 +148,42 @@ def test_launch_plans(tmp_path):
             assert env1 == env0, (cid, key)
     assert "spec=mtp" in on[Q4_16_MTP][1] and "np=2" in on[Q4_16_MTP][1]
     assert on[Q4_16_MTP][2] == off[Q4_16_MTP][2], (on[Q4_16_MTP][1], off[Q4_16_MTP][1])
+
+
+@pytest.mark.parametrize(
+    "platform, total, free, want",
+    [
+        ("win32", 16303, 15200, 0),
+        ("win32", 16303, 14400, 88),
+        ("win32", 16303, 14000, 488),
+        ("win32", 24564, 14000, 0),
+        ("win32", 0, 14000, 0),
+        ("linux", 16303, 14000, 0),
+    ],
+)
+def test_windows_does_not_plan_memory_that_other_programs_hold(
+    backend, monkeypatch, platform, total, free, want
+):
+    monkeypatch.setattr(L.sys, "platform", platform)
+    extra = L._win_dflash_fit_extra_mib(total, free)
+    assert extra == want
+    backend._win_dflash_fit_extra = {0: extra, 1: 7}
+    assert _target(backend._device_fit_target_argv(_cmd("2048"), {}, (0,))) == str(2048 + want)
+    assert _target(backend._device_fit_target_argv(_cmd("2048"), {}, None)) == str(2048 + want)
+    assert _target(backend._device_fit_target_argv(_cmd("2048"), {}, (1,))) == "2055"
+    mtp = _cmd("2048", draft = ["--spec-type", "draft-mtp"])
+    assert backend._device_fit_target_argv(mtp, {}, (0,)) == mtp
+    assert backend._device_fit_target_argv(_cmd("2048"), {}, (0,), ["--fit-target", "2048"]) == (
+        _cmd("2048")
+    )
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_a_16gb_windows_card_keeps_the_prompt_step_with_less_free_memory(tmp_path):
+    cells = [f"cuda-win|qwen4_35b_a3b_iq3xxs|v16|g4|r64|free{f}" for f in (14900, 15400)]
+    profiles = {f"free{f}": {"free_mib": f} for f in (14900, 15400)}
+    (plans,) = H.plan_variants(tmp_path, [(cells, {})], profiles)
+    names = ("-c", "--parallel", "--ubatch-size", "--spec-type", "--moe-cache-mib")
+    for cell in cells:
+        flags = [H.flag(plans[cell][2], name) for name in names]
+        assert flags == ["65536", "2", "1024", "draft-dflash", "auto"], cell

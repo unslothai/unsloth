@@ -1,6 +1,5 @@
-"""Constants the int8 activation quantization caches must not be built inside a graphed block (cudagraph trees
-then find an untracked live block in their pool), and a cudagraph tree runtime error turns block graphs off
-instead of demoting the block's compile mode. CPU only."""
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Int8 activation constants built inside a graphed block leave an untracked live block in the pool."""
 
 import math
 
@@ -50,7 +49,7 @@ def test_in_graph_pool_false_on_cpu():
 
 @pytest.mark.parametrize("cublas", [False, True])
 def test_weight_quantization_warms_activation_consts(clean_consts, monkeypatch, cublas):
-    """The first activation quantization runs inside the first graphed block: its constants must exist by then."""
+    """The first graphed block quantizes activations, so the constants must already exist."""
     dev = torch.device("cuda", 0)
     monkeypatch.setattr(IL, "_in_graph_pool", lambda device: False)
     monkeypatch.setattr(IL, "_arch", lambda device: type("A", (), {"cublas": cublas})())

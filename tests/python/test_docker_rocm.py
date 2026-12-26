@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Drives run.sh, build.sh and the entrypoint with stub docker, rocm-smi and python: no AMD GPU."""
 
 import os
 import re
@@ -120,7 +119,6 @@ def _run_sh(
 
 
 def _image_and_cmd(argv):
-    """The positional tail of `docker run`: image, then the container command."""
     flags_with_value = {
         "--device",
         "--group-add",
@@ -158,13 +156,11 @@ class TestRunShRocm:
         assert cmd == ["true"]
 
     def test_a_missing_dri_node_is_left_out_so_docker_still_starts(self, tmp_path):
-        """docker rejects a --device path that does not exist on the host."""
         argv, err = _run_sh(tmp_path, ["--rocm", "true"], dri = False)
         assert "/dev/kfd" in argv and "/dev/dri" not in argv, argv
         assert "/dev/dri is not" in err, err
 
     def test_the_wrapper_option_is_only_taken_from_the_front(self, tmp_path):
-        """A container command's own --rocm belongs to that command."""
         argv, _ = _run_sh(tmp_path, ["--rocm", "python", "train.py", "--rocm"])
         _, cmd = _image_and_cmd(argv)
         assert cmd == ["python", "train.py", "--rocm"], argv
@@ -183,17 +179,13 @@ class TestRunShRocm:
         assert "/dev/kfd" in argv
 
     def test_no_kfd_and_no_dxg_warns_and_starts_without_devices(self, tmp_path):
-        """A host with neither node has no GPU to pass: the container must still start
-        rather than docker failing on a missing device."""
         argv, stderr = _run_sh(tmp_path, ["--rocm", "true"], kfd = False)
         assert "--device" not in argv and "--gpus" not in argv, argv
         assert "/dev/kfd is not present" in stderr, stderr
         assert "/dev/dxg" in stderr, stderr
 
     def test_wsl_passes_dxg_instead_of_kfd(self, tmp_path):
-        """WSL2 has no /dev/kfd: the card is reached over the DXG bridge, so the flags
-        are the device plus the runtime's opt-in, and librocdxg off the host (its cmake
-        build needs Windows SDK headers, so no Linux image build can carry it)."""
+        """WSL2 has no /dev/kfd; librocdxg comes off the host because Linux image builds cannot compile it."""
         argv, stderr = _run_sh(
             tmp_path,
             ["--rocm", "true"],
@@ -224,15 +216,11 @@ class TestRunShRocm:
         assert "/usr/lib/wsl/lib is missing" in stderr, stderr
 
     def test_dxg_without_librocdxg_warns_and_points_at_the_helper(self, tmp_path):
-        """/dev/dxg alone is not enough: without the bridge library the runtime cannot
-        reach the card, and the fix is the WSL ROCm helper, not a docker flag."""
         argv, stderr = _run_sh(tmp_path, ["--rocm", "true"], kfd = False, dxg = True)
         assert "librocdxg" in stderr, stderr
         assert "install_rocm_wsl_strixhalo.sh" in stderr, stderr
 
     def test_a_mixed_host_is_not_offered_the_nvidia_toolkit(self, tmp_path):
-        """An NVIDIA + AMD box under --rocm runs the ROCm image through the AMD nodes;
-        the toolkit prompt is for the --gpus path only."""
         argv, stderr = _run_sh(
             tmp_path, ["--rocm", "true"], nvidia = True, extra_env = {"UNSLOTH_INSTALL_TOOLKIT": "0"}
         )
@@ -373,8 +361,7 @@ class TestBuildShRocm:
         assert _build_arg(argv, "ROCM_GFX") == "gfx1150"
 
     def test_the_index_follows_the_rocm_version_unless_named(self, tmp_path):
-        """ROCM_VERSION=6.3.4 alone must not pair a 6.3 base with the 7.2 wheels: the
-        build would pass (torch.version.hip is set either way) and not run."""
+        """A 6.3 base with 7.2 wheels would build but not run."""
         _, argv = _build_sh(tmp_path, ["--rocm"], extra_env = {"ROCM_VERSION": "6.3.4"})
         assert _build_arg(argv, "ROCM_VERSION") == "6.3.4"
         assert _build_arg(argv, "TORCH_INDEX_URL") == "https://download.pytorch.org/whl/rocm6.3"
@@ -390,8 +377,7 @@ class TestBuildShRocm:
         assert "rocm${ROCM_VERSION%.*}" in local
 
     def test_the_local_end_to_end_script_builds_through_build_sh(self):
-        """A bare docker build there passed mutable main refs, so a rerun after main
-        moved could reuse the install layer and validate stale code."""
+        """A bare docker build passes mutable main refs, so layer reuse could validate stale code."""
         local = open(os.path.join(_DOCKER, "test_locally-rocm.sh"), encoding = "utf-8").read()
         code = "\n".join(ln for ln in local.splitlines() if not ln.lstrip().startswith("#"))
         assert (
@@ -415,7 +401,7 @@ class TestBuildShRocm:
         assert "ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/rocm7.2" in body
         assert "FROM rocm/dev-ubuntu-24.04:${ROCM_VERSION}" in body
         assert "bitsandbytes>=0.49" not in body
-        assert "bitsandbytes>=0.50.0" in body
+        assert "bitsandbytes>=0.50.2" in body
 
     def test_the_workflow_defaults_match_and_its_main_group_is_per_commit(self):
         body = open(_WORKFLOW, encoding = "utf-8").read()
@@ -476,11 +462,6 @@ class TestBuildShRocm:
 
 
 class TestTheUserFacingDocsCoverWsl:
-    """docker/DOCKERHUB-ROCM.md is synced to the Docker Hub page and README.md is the
-    first thing a Windows user reads. Both said the image needs native Linux, and the
-    Hub quick start passed --device /dev/kfd unconditionally, which the daemon rejects
-    on WSL before the entrypoint runs."""
-
     def test_the_hub_page_gives_the_same_wsl_flags_as_run_sh(self):
         text = open(_HUB_PAGE, encoding = "utf-8").read()
         for needle in (
@@ -498,7 +479,6 @@ class TestTheUserFacingDocsCoverWsl:
             assert needle in text, needle
 
     def test_the_readme_no_longer_says_native_linux_only(self):
-        # README must not restore the claim that sent Windows users away, nor drop the Hub link.
         text = open(_README, encoding = "utf-8").read()
         assert "needs native Linux" not in text
         assert "native Linux only" not in text
@@ -558,7 +538,6 @@ def _fake_rocm_torch(
     libnames,
     available = True,
 ):
-    """A ROCm torch on a supported arch whose lib/ holds exactly `libnames`."""
     fake = tmp_path / "fake"
     (fake / "torch" / "cuda").mkdir(parents = True)
     (fake / "torch" / "lib").mkdir()
@@ -598,8 +577,7 @@ class TestRocmEntrypoint:
         assert "not readable" in err and "--group-add" in err and "NUMERIC" in err, err
 
     def test_no_gpu_for_rocm_smi_is_a_note_not_a_refusal(self, tmp_path):
-        """Measured on a gfx1151 runner: rocm-smi lists nothing inside the container
-        while HIP torch drives the card. torch is the gate; rocm-smi only advises."""
+        """rocm-smi can list no GPU in a container where HIP torch drives the card, so it only advises."""
         rc, ran, err = _entrypoint(tmp_path, smi_sees_gpu = False)
         assert rc == 0 and ran, err
         assert "rocm-smi lists no GPU" in err and "/dev/dri" in err, err
@@ -613,8 +591,6 @@ class TestRocmEntrypoint:
         assert rc == 0 and ran, err
 
     def test_dxg_is_accepted_when_kfd_is_absent(self, tmp_path):
-        """WSL2 never has /dev/kfd. /dev/dxg plus librocdxg is the same GPU evidence
-        install.sh gates a WSL host on, so the run must proceed, not refuse."""
         lib = tmp_path / "rocmlib"
         lib.mkdir()
         (lib / "librocdxg.so.1").write_text("")
@@ -628,9 +604,7 @@ class TestRocmEntrypoint:
         assert "DXG bridge" in err, err
 
     def test_dxg_skips_the_rocm_smi_advice(self, tmp_path):
-        """rocm-smi reads the amdgpu sysfs, which the bridge has none of (measured in the
-        container: "Driver not initialized"), and its advice is /dev/dri and group ids,
-        neither of which exists on WSL."""
+        """rocm-smi reads amdgpu sysfs, which the WSL bridge lacks."""
         lib = tmp_path / "rocmlib"
         lib.mkdir()
         (lib / "librocdxg.so.1").write_text("")
@@ -645,7 +619,6 @@ class TestRocmEntrypoint:
         assert "--group-add" not in err and "/dev/dri" not in err, err
 
     def test_dxg_without_the_bridge_library_refuses(self, tmp_path):
-        """/dev/dxg alone cannot reach the card: the HSA runtime needs librocdxg."""
         rc, ran, err = _entrypoint(
             tmp_path,
             kfd = False,
@@ -679,8 +652,6 @@ class TestRocmEntrypoint:
         )
 
     def test_dxg_torch_failure_gives_bridge_advice_not_amdgpu_advice(self, tmp_path):
-        """WSL has no host amdgpu stack, so rocm-smi, dkms and rebuild advice is wrong there; the
-        librocdxg bridge has its own two causes: the libdxcore mount and the Windows driver."""
         rc, ran, err = self._dxg_with_torch(
             tmp_path,
             ["librocprofiler-register.so"],
@@ -691,7 +662,7 @@ class TestRocmEntrypoint:
         assert "dkms" not in err and "amdgpu driver has to be" not in err, err
 
     def test_dxg_refuses_a_torch_bundling_librocprofiler_sdk(self, tmp_path):
-        """That library enumerates GPUs from a KFD topology WSL does not have, and aborts."""
+        """librocprofiler-sdk enumerates GPUs from a KFD topology WSL lacks, and aborts."""
         rc, ran, err = self._dxg_with_torch(
             tmp_path,
             ["librocprofiler-register.so", "librocprofiler-sdk.so"],
@@ -701,8 +672,7 @@ class TestRocmEntrypoint:
         assert "UNSLOTH_IMAGE=unsloth-rocm:latest bash docker/run.sh --rocm" in err, err
 
     def test_dxg_accepts_a_torch_carrying_only_librocprofiler_register(self, tmp_path):
-        """torch 2.11+rocm7.2 ships -register.so and runs on the bridge (measured on an
-        R9700), so matching every "rocprof" name refused a build that works."""
+        """torch 2.11+rocm7.2 ships librocprofiler-register.so and runs on the bridge; don't match all "rocprof"."""
         rc, ran, err = self._dxg_with_torch(tmp_path, ["librocprofiler-register.so"])
         assert rc == 0 and ran, err
 
@@ -711,16 +681,13 @@ class TestRocmEntrypoint:
         assert rc == 1 and not ran
 
     def test_the_torch_check_asserts_a_hip_build_first(self):
-        """A CUDA or CPU torch must be named as the image's fault, not the host's."""
         body = open(_ENTRYPOINT, encoding = "utf-8").read()
         check3 = body[body.index("Check 3") : body.index("Check 4")]
         assert "hip_ver is None" in check3 and "not a ROCm build" in check3
         assert "6.2" not in check3, "the ROCm version is read from the build, not hardcoded"
 
     def test_gfx1033_is_refused_not_spoofed(self, tmp_path):
-        """Van Gogh (Steam Deck) computes wrong results under ROCm (studio/ROCM_RDNA2_APU.md);
-        install.sh routes it to CPU torch. A HIP-only image can only refuse, and must not
-        advise HSA_OVERRIDE_GFX_VERSION, which would hide the silicon from this check."""
+        """gfx1033 computes wrong results under ROCm; never advise HSA_OVERRIDE_GFX_VERSION, which hides it."""
         fake = tmp_path / "fake"
         (fake / "torch" / "cuda").mkdir(parents = True)
         (fake / "torch" / "__init__.py").write_text(
@@ -766,9 +733,7 @@ class TestRocmEntrypoint:
         return f'PYTHONPATH="{fake}" exec python3 "$@"\n'
 
     def test_a_spoofed_gfx1033_is_caught_from_the_kernels_topology(self, tmp_path):
-        """HSA_OVERRIDE_GFX_VERSION=10.3.0 makes ROCr report gfx1030 for a Steam Deck,
-        and run.sh forwards that variable, so gcnArchName alone would wave it through.
-        amdkfd's gfx_target_version (100303) is immune to the userland spoof."""
+        """amdkfd's gfx_target_version 100303 is immune to the HSA_OVERRIDE_GFX_VERSION spoof."""
         topo = tmp_path / "topo" / "1"
         topo.mkdir(parents = True)
         (topo / "properties").write_text("vendor_id 4098\ngfx_target_version 100303\n")
@@ -813,8 +778,6 @@ class TestRocmEntrypoint:
         *gtvs,
         archs = "gfx1030 gfx1100",
     ):
-        """A KFD topology holding `gtvs` (plus the CPU node), and a torch whose wheels carry
-        `archs` and that, like ROCr, reports gfx1030 for a gfx103X card under the override."""
         for i, gtv in enumerate(("0",) + gtvs):
             node = tmp_path / "topo" / str(i)
             node.mkdir(parents = True)
@@ -843,8 +806,7 @@ class TestRocmEntrypoint:
         }
 
     def test_a_gfx1031_runs_as_gfx1030_when_the_wheels_lack_it(self, tmp_path):
-        """The generic wheels carry gfx1030 but not gfx1031, whose first kernel launch
-        segfaults; ROCm runs the card as gfx1030, so the entrypoint exports that."""
+        """Generic wheels lack gfx1031, whose first kernel launch segfaults; ROCm runs it as gfx1030."""
         kw = self._gfx103x_host(tmp_path, "100301")
         rc, ran, err = _entrypoint(
             tmp_path, env_extra = {"UNSLOTH_KFD_TOPOLOGY": str(tmp_path / "topo")}, **kw
@@ -855,8 +817,6 @@ class TestRocmEntrypoint:
         assert "KFD reports: gfx1031" in err and "arch=gfx1030" in err, err
 
     def test_the_gfx103x_override_leaves_every_other_host_alone(self, tmp_path):
-        """No override when the user set one, when torch carries the card or lacks
-        gfx1030, on a gfx1030, on a per-arch image, or for a gfx1033 (check 4 refuses it)."""
         cases = [
             ("user-set", "100301", {"HSA_OVERRIDE_GFX_VERSION": "10.3.1"}, {}, "10.3.1"),
             ("native", "100301", {}, {"archs": "gfx1030 gfx1031"}, "unset"),
@@ -891,8 +851,7 @@ class TestRocmEntrypoint:
         assert "-> RDNA 2" not in err and "than gfx1030: 10.3.0" in err, err
 
     def test_an_igpu_spoofs_only_on_an_apu_only_host(self, tmp_path):
-        """A spoofed gfx1036 iGPU reads as covered and Studio could then select it over the
-        card, so beside any card it is left alone (a gfx1031 is warned); alone, it is run as gfx1030."""
+        """A spoofed iGPU reads as covered and Studio could select it over the card."""
         for name, gtvs, want, warned in [
             ("beside-gfx1100", ("100306", "110000"), "unset", False),
             ("beside-gfx1030", ("100306", "100300"), "unset", False),
@@ -909,8 +868,6 @@ class TestRocmEntrypoint:
             assert ("also apply to gfx1036" in err) == warned, (name, err)
 
     def test_a_per_arch_image_on_a_generic_card_points_at_the_generic_image(self, tmp_path):
-        """Dockerfile.rocm refuses ROCM_GFX outside the per-arch families, so the advice
-        must not be a rebuild command that fails on the spot."""
         body = self._fake_torch(tmp_path, "gfx1100:sramecc+")
         rc, ran, err = _entrypoint(tmp_path, python_body = body, build_info_gfx = "gfx1151")
         assert rc == 0 and ran, err
@@ -924,8 +881,7 @@ class TestRocmEntrypoint:
         assert rc == 0 and "ROCM_GFX=gfx1201 bash docker/build.sh --rocm" in err, err
 
     def test_a_per_arch_image_drops_a_stale_gfx_override_and_a_generic_one_keeps_it(self, tmp_path):
-        """HSA_OVERRIDE_GFX_VERSION=11.0.0 is the generic-wheel workaround on Strix; a
-        gfx1151 image has native kernels the override would hide (install.sh clears it)."""
+        """A generic-wheel HSA_OVERRIDE_GFX_VERSION would hide a gfx1151 image's native kernels."""
         body = self._fake_torch(tmp_path, "gfx1151")
         rc, ran, err = _entrypoint(
             tmp_path,
@@ -947,7 +903,6 @@ class TestRocmEntrypoint:
         assert rc == 0 and (tmp_path / "g" / "ran").read_text().strip() == "11.0.0", err
 
     def test_the_skip_flag_still_drops_a_stale_override_on_a_per_arch_image(self, tmp_path):
-        """UNSLOTH_SKIP_GPU_CHECK=1 skips the diagnostics, not the override cleanup."""
         rc, ran, err = _entrypoint(
             tmp_path,
             kfd = False,
@@ -961,7 +916,6 @@ class TestRocmEntrypoint:
 
     @staticmethod
     def _build_args(tmp_path, **inputs):
-        """Run the prepare job's build_args step as the workflow would."""
         import yaml
 
         wf = yaml.safe_load(open(_WORKFLOW, encoding = "utf-8"))
@@ -988,8 +942,7 @@ class TestRocmEntrypoint:
         return proc.returncode, got, proc.stdout + proc.stderr
 
     def test_gfx906_defaults_to_the_last_rocm_that_carries_it(self, tmp_path):
-        """The public :gfx906 tag must name a 6.3 build: a gfx906 dispatch on the
-        7.2.4 default would be tagged and fail on the first matmul."""
+        """A gfx906 build on the 7.2.4 default would be tagged and fail on the first matmul."""
         rc, got, log = self._build_args(tmp_path, IN_GFX = "gfx906")
         assert rc == 0, log
         assert got["rocm_version"] == "6.3.4" and got["torch_index_url"].endswith("/rocm6.3"), got
@@ -1008,11 +961,9 @@ class TestRocmEntrypoint:
         assert rc == 0 and got["stable"] == "true" and got["gfx_tag"] == "false", got
 
     def test_only_the_newest_release_tag_moves_latest(self, tmp_path):
-        """Re-running an older release must not roll :latest/:studio back to it."""
         import yaml
 
         wf = yaml.safe_load(open(_WORKFLOW, encoding = "utf-8"))
-        # Checked in each publishing job, right before its tags resolve.
         steps = {}
         for job in ("tag", "tag-studio"):
             ids = [s.get("id") for s in wf["jobs"][job]["steps"]]
@@ -1062,8 +1013,6 @@ class TestRocmEntrypoint:
         assert newest("v0.1.930-beta10") == (0, "newest=false")
 
     def test_the_workflow_accepts_a_gfx906_dispatch(self):
-        """Dockerfile.rocm relies on ROCM_GFX=gfx906 to leave out bitsandbytes, so the
-        dispatch validation must let it through (with a 6.3 base)."""
         body = open(_WORKFLOW, encoding = "utf-8").read()
         assert '""|gfx906|gfx1150|gfx1151|gfx1152|gfx1200|gfx1201) ;;' in body
         docker = open(_DOCKERFILE, encoding = "utf-8").read()
@@ -1072,8 +1021,7 @@ class TestRocmEntrypoint:
         ), "the bare docker build line must not suggest mutable refs"
 
     def test_a_gfx906_build_ships_without_bitsandbytes(self):
-        """No prebuilt bitsandbytes wheel has gfx906 kernels; install.sh skips it for
-        gfx906 and the image must too, or its own 4-bit smoke test cannot run."""
+        """No prebuilt bitsandbytes wheel has gfx906 kernels."""
         docker = open(_DOCKERFILE, encoding = "utf-8").read()
         assert "gfx906) ;;" in docker
         assert "grep -q '^ROCM_GFX=gfx906$' /etc/unsloth-rocm-build" in docker
@@ -1092,8 +1040,6 @@ class TestRocmEntrypoint:
         assert 'UNSLOTH_ROCM_GFX_ARCH="${ROCM_GFX}"' in install
 
     def test_the_studio_image_is_published_from_the_base_digest_with_the_same_refs(self):
-        """Neither tag set moves until both digests exist, so a failed Studio build cannot strand
-        :studio."""
         import yaml
 
         wf = yaml.safe_load(open(_WORKFLOW, encoding = "utf-8"))
@@ -1136,8 +1082,6 @@ class TestRocmEntrypoint:
             assert "steps.newest_release.outputs.newest == 'true'" in alias[0], alias[0]
 
     def test_a_notebooks_override_gets_sha_tags_only(self, tmp_path):
-        """A dispatch that bakes another notebooks ref is an experiment like any
-        other override: :studio and :latest name the default build only."""
         for ref in ("", "main"):
             rc, got, out = self._build_args(tmp_path, IN_NOTEBOOKS = ref)
             assert rc == 0 and got["stable"] == "true", (ref, out)
@@ -1147,8 +1091,6 @@ class TestRocmEntrypoint:
         assert rc == 0 and got["gfx_tag"] == "false", out
 
     def test_the_gfx_tag_needs_every_other_input_at_its_default(self):
-        """A feature-branch ref plus rocm_gfx=gfx1151 must not replace the public
-        gfx1151 image: the gfx tag is gated like latest, minus the gfx itself."""
         body = open(_WORKFLOW, encoding = "utf-8").read()
         assert "gfx_tag=${GFX_TAG}" in body
         assert (
@@ -1163,8 +1105,7 @@ class TestRocmEntrypoint:
         assert len(raw) == 1 and "needs.prepare.outputs.gfx_tag == 'true'" in raw[0], raw
 
     def test_the_arch_table_carries_no_marketing_names(self):
-        """Card-name tables live in install.sh and studio/ under a parity test; a
-        seventh copy here would drift. Families only."""
+        """Card-name tables live in install.sh and studio/; another copy here would drift."""
         body = open(_ENTRYPOINT, encoding = "utf-8").read()
         import re
 
@@ -1178,8 +1119,6 @@ def _studio_launch(
     password = None,
     stored = False,
 ):
-    """Drive the launcher with unsloth-studio-run stubbed: `--stored` answers from a
-    marker, and the real call records the env and the initial-password file it saw."""
     bindir = tmp_path / "bin"
     bindir.mkdir()
     initial = tmp_path / "initial-password"
@@ -1216,9 +1155,7 @@ def _studio_launch(
 
 @_posix_shell
 class TestStudioLaunchRocm:
-    """UNSLOTH_STUDIO_PASSWORD only sets the FIRST admin password and `unsloth studio`
-    exits 1 when handed one afterwards, so the launcher must hand it over through the
-    file unsloth-studio-run reads while nothing is stored, and never as env."""
+    """`unsloth studio` exits 1 if given a password after the first; hand it over by file, never env."""
 
     def test_the_first_boot_hands_the_password_over_by_file_not_env(self, tmp_path):
         proc, seen, initial = _studio_launch(tmp_path, password = "s3cret pw")
@@ -1260,7 +1197,7 @@ class TestStudioLaunchRocm:
 
 
 class TestStudioRocmGgufOnTheGpu:
-    """#5405: GGUF chat in the ROCm Studio image ran on the CPU (CPU llama.cpp bundle)."""
+    """#5405: GGUF chat in the ROCm Studio image ran on the CPU."""
 
     def _body(self):
         return open(_STUDIO_DOCKERFILE, encoding = "utf-8").read()
@@ -1274,6 +1211,14 @@ class TestStudioRocmGgufOnTheGpu:
         assert "UNSLOTH_LLAMA_CPP_BACKEND=cpu" not in body
         # install.sh falls back to the CPU bundle on a failed Vulkan install
         assert "assert m.get('backend') == 'vulkan'" in body
+
+    def test_audio_cpp_is_installed_as_the_vulkan_bundle(self):
+        body = self._body()
+        install = body[
+            body.index(". /etc/unsloth-rocm-build") : body.index("bash install.sh --local")
+        ]
+        assert "UNSLOTH_AUDIO_CPP_ACCELERATOR=vulkan" in install, install
+        assert "audio.cpp/UNSLOTH_AUDIO_CPP_PREBUILT_INFO.json" in body
 
     def test_the_radv_driver_is_installed(self):
         body = self._body()

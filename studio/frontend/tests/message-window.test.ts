@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import test from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 const source = readFileSync(new URL("../src/components/assistant-ui/message-window-controller.ts", import.meta.url), "utf8");
 const { outputText } = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } });
@@ -292,8 +292,7 @@ test("restoring a reflowed body above the reader keeps the first visible row in 
   });
   w.near(above.root, false);
   assert.equal(above.parked(), true);
-  // The chat narrowed while `above` was parked: reconnected, its body is 60px taller than the
-  // placeholder height it kept, so everything below it moves down by that much.
+  // Reconnected, `above` is 60px taller than its placeholder.
   visible.root.top = 50;
   Object.defineProperty(visible.root, "isConnected", { value: true });
   visible.root.getBoundingClientRect = () => {

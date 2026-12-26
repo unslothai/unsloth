@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { characterModelAnswers } from "@/features/characters/answering-model";
 import {
   AUDIO_ATTACHMENT_ACCEPT,
   fileToBase64,
@@ -22,7 +23,7 @@ import { externalModelLabel } from "./lib/external-model-label";
 import { useChatRuntimeStore } from "./stores/chat-runtime-store";
 import { recordingTranscriptTarget } from "./utils/recording-transcript";
 
-// crypto.randomUUID is undefined in non-secure contexts (HTTP over a LAN IP).
+// crypto.randomUUID is missing over plain HTTP on LAN.
 export function newAttachmentId(): string {
   if (typeof globalThis.crypto?.randomUUID === "function") {
     return globalThis.crypto.randomUUID();
@@ -47,21 +48,18 @@ function refuseWithTranscript(reason: string, file: File): never {
   throw new Error(reason);
 }
 
-// A loaded model without audio rejects at add(); with none loaded, the send path checks it later.
 export class AudioAttachmentAdapter implements AttachmentAdapter {
-  // MIME is unreliable for m4a, so also match by extension; no .webm/.mp4/.m4v, which would claim video.
+  // No .webm/.mp4/.m4v: that would claim video.
   accept = AUDIO_ATTACHMENT_ACCEPT;
-  // Pending clip sizes by id; caps cover all clips in a message.
   private readonly attachmentSizes = new Map<string, number>();
 
   async add({ file }: { file: File }): Promise<PendingAttachment> {
     const state = useChatRuntimeStore.getState();
     const checkpoint = state.params.checkpoint;
     const activeModel = state.models.find((m) => m.id === checkpoint);
-    const modelLoaded = !!checkpoint && !state.modelLoading;
+    const modelLoaded = !!checkpoint && !state.modelLoading && !characterModelAnswers(state);
     let unavailableReason: string | null = null;
     if (modelLoaded && !activeModel?.hasAudioInput) {
-      // Provider models have no `models` row, so parse the id instead of showing external:: raw.
       const label =
         activeModel?.name ||
         externalModelLabel(checkpoint) ||
@@ -72,7 +70,6 @@ export class AudioAttachmentAdapter implements AttachmentAdapter {
     if (unavailableReason) {
       refuseWithTranscript(unavailableReason, file);
     }
-    // A staged store clip would be dropped if sent alongside attachments.
     if (state.pendingAudioBase64) {
       const stagedReason =
         "Send or remove the staged audio clip before attaching more audio.";
@@ -96,13 +93,12 @@ export class AudioAttachmentAdapter implements AttachmentAdapter {
       refuseWithTranscript(addReason, file);
     }
     if (addReason) {
-      // Shared id so a large batch toasts once.
       toast.error(addReason, { id: AUDIO_ADD_TOAST_ID });
       throw new Error(addReason);
     }
 
     const id = newAttachmentId();
-    // Counted before the probe, so clips added together still share one limit.
+    // Counted before the probe, so clips added together share one limit.
     this.attachmentSizes.set(id, file.size);
     const lengthReason = await getAudioLengthError(file);
     if (lengthReason) {

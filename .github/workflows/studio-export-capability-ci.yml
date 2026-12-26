@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# export_capability() is per-OS and the export backend must import without PyTorch.
-
 name: Unsloth export capability
 
 on:
@@ -14,13 +12,12 @@ on:
       - 'studio/backend/routes/export.py'
       - 'studio/backend/main.py'
       - 'studio/backend/tests/test_export_capability.py'
-      # The install below is `uses:` on these two actions.
       - '.github/actions/pip-cache-restore/action.yml'
       - '.github/actions/pip-cache-save/action.yml'
       - 'studio/backend/utils/hardware/**'
       - '.github/workflows/studio-export-capability-ci.yml'
-      # export.py imports these at module scope; Windows lane catches top-level torch imports.
       - 'studio/backend/tests/conftest.py'
+      - 'unsloth/_onednn_amx_env.py'
       - 'tests/_shared/compile_cache_isolation.py'
       - 'studio/backend/loggers/**'
       - 'pyproject.toml'
@@ -44,8 +41,8 @@ on:
       - '.github/actions/pip-cache-save/action.yml'
       - 'studio/backend/utils/hardware/**'
       - '.github/workflows/studio-export-capability-ci.yml'
-      # export.py imports these at module scope; Windows lane catches top-level torch imports.
       - 'studio/backend/tests/conftest.py'
+      - 'unsloth/_onednn_amx_env.py'
       - 'tests/_shared/compile_cache_isolation.py'
       - 'studio/backend/loggers/**'
       - 'pyproject.toml'
@@ -62,9 +59,7 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  # Latest-only on a PR branch. On main, cancel-in-progress is false so a RUNNING run is
-  # never killed, and a newer push replaces only the PENDING one: a merge burst runs the
-  # commit already executing plus the tip. See studio-backend-ci.yml for the trade.
+  # On main a running run is never killed; a newer push replaces only the pending one.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -103,7 +98,7 @@ jobs:
       - name: Upgrade pip
         run: python -m pip install --upgrade pip
       - name: Install CPU PyTorch
-        run: python -m pip install --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple "torch>=2.4,<2.15"
+        run: python -m pip install --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple "torch>=2.4,<2.17"
       - name: Install backend import deps
         # Not unsloth (needs a GPU, and the import-safety test blocks it).
         run: python -m pip install

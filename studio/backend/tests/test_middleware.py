@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tests for MaxBodyMiddleware, SecurityHeadersMiddleware, and the /api/health auth gate."""
-
 import asyncio
 import importlib.util
 import json
@@ -242,7 +240,7 @@ class TestMaxBodyMiddleware:
             main_module._get_request_body_max_bytes("/api/inference/audio/transcribe")
             == STT_AUDIO_JSON_MAX_BYTES
         )
-        # The OpenAI transcription/translation routes are multipart, so they get headroom over the raw cap.
+        # These routes are multipart, so they get headroom over the raw cap.
         for path in (
             "/v1/audio/transcriptions",
             "/api/inference/audio/transcriptions",
@@ -356,8 +354,7 @@ class TestMaxBodyMiddleware:
         assert r.json()["total"] == 512
 
     def test_diffusion_dataset_upload_in_body_passthrough(self, main_module):
-        # The upload route needs the exact-path passthrough with the upload cap, else near-limit
-        # batches 413; its JSON sub-routes keep the small cap.
+        # The upload route needs the exact-path passthrough; its JSON sub-routes keep the small cap.
         from utils.upload_limits import (
             default_request_body_limit_bytes,
             upload_request_limit_bytes,
@@ -399,7 +396,7 @@ class TestMaxBodyMiddleware:
             ), path
 
     def test_auth_posts_are_capped_before_auth(self, main_module):
-        # login / refresh / desktop-login are reachable without a session.
+        # These auth POSTs are reachable without a session.
         from routes.auth import router
 
         posts = [route.path for route in router.routes if "POST" in route.methods]
@@ -425,7 +422,7 @@ class TestMaxBodyMiddleware:
             ), path
 
     def test_diffusion_dataset_trailing_slash_gets_upload_cap(self, main_module):
-        # The trailing-slash variant reaches the middleware before redirect_slashes: match it too.
+        # The trailing-slash variant reaches the middleware before redirect_slashes.
         from utils.upload_limits import (
             default_request_body_limit_bytes,
             upload_request_limit_bytes,
@@ -470,7 +467,6 @@ class TestMaxBodyMiddleware:
         )
 
     def test_v1_surface_is_body_protected(self, main_module):
-        # Every /v1 POST must be body-capped via the blanket prefix.
         for path in (
             "/v1/images/generations",
             "/v1/audio/generate",
@@ -576,7 +572,7 @@ class TestMaxBodyMiddleware:
         assert r.status_code == 413
 
     def test_a_passthrough_outside_the_chunked_set_still_demands_a_length(self, main_module):
-        """Only opted-in paths may skip Content-Length; big uploads keep 411 so no pre-auth body is held."""
+        """Big uploads outside the chunked set keep 411, so no pre-auth body is held."""
         app = _make_protected_app(
             128,
             main_module,
@@ -704,7 +700,7 @@ class TestSecurityHeadersMiddleware:
         assert r.headers["server"] == "unsloth-studio"
 
     def test_api_read_without_cache_policy_is_no_store(self, main_module):
-        # Polled JSON like the API monitor: Chromium/WebView2 would write every poll to its disk cache.
+        # Without no-store, Chromium/WebView2 would write every API monitor poll to disk cache.
         app = _make_api_cache_app(main_module)
         r = TestClient(app).get("/api/inference/monitor")
         assert r.status_code == 200
@@ -820,7 +816,7 @@ class TestSecurityHeadersMiddleware:
             assert main_module._DOCS_FONT_CSS not in strict, path
 
     def test_docs_pages_load_no_third_party_script(self, main_module):
-        # Built-in docs point at a CDN; they must stay off so the vendored same-path routes win.
+        # Built-in docs point at a CDN; keep them off so the vendored same-path routes win.
         assert main_module.app.docs_url is None
         assert main_module.app.redoc_url is None
         assert main_module.app.swagger_ui_oauth2_redirect_url is None
@@ -835,7 +831,7 @@ class TestSecurityHeadersMiddleware:
             assert "fastapi.tiangolo.com" not in body, path
 
     def test_docs_inline_script_runs_off_the_response_nonce(self, main_module):
-        # Swagger's init is inline, so the nonce must be spliced into the header to match the tag.
+        # Swagger's init is inline, so the header nonce must match the script tag.
         c = TestClient(main_module.app)
         for path in ("/docs", "/docs/oauth2-redirect"):
             r = c.get(path)
@@ -902,7 +898,7 @@ class TestSecurityHeadersMiddleware:
         }
         for name in ("img-src", "media-src"):
             assert name in directives, f"missing {name} directive"
-            # Tokenise and compare with == so CodeQL does not read `in` as URL sanitisation.
+            # Compare tokens with == so CodeQL does not read `in` as URL sanitisation.
             assert any(src == "https:" for src in directives[name])
 
     def test_headers_applied_to_streaming_response(self, main_module):
@@ -943,7 +939,6 @@ class TestSecurityHeadersMiddleware:
         assert r.headers["referrer-policy"] == "no-referrer"
 
     def test_response_start_with_tuple_headers_is_hardened(self, main_module):
-        # Middleware must coerce tuple-valued raw headers to a list and still inject security headers
         import asyncio
 
         async def _inner_app(scope, receive, send):
@@ -1122,8 +1117,6 @@ class TestResearchPortMiddleware:
 
 class TestFrontendAssets:
     def test_setup_frontend_records_whether_a_catch_all_exists(self, tmp_path, main_module):
-        """The lifespan reads this to decide whether the engine paths still need their own
-        GET denial: without a catch-all they match on method alone and answer 405."""
         app = FastAPI()
         assert not main_module.setup_frontend(app, tmp_path / "missing")
         assert not getattr(app.state, "frontend_mounted", False)
@@ -1169,8 +1162,7 @@ class TestFrontendAssets:
     def test_a_service_worker_update_gets_a_worker_that_unregisters_itself(
         self, tmp_path, main_module
     ):
-        """Another app's worker left on this origin updates against /sw.js; the app shell would fail
-        that update forever, so the browser gets a worker that retires the registration."""
+        """Another app's stale worker on this origin must be retired, not served the app shell."""
         (tmp_path / "index.html").write_text("<!doctype html><title>x</title>")
         (tmp_path / "real-sw.js").write_text("// shipped", encoding = "utf-8")
         app = FastAPI()
@@ -1185,7 +1177,6 @@ class TestFrontendAssets:
         assert response.headers["service-worker-allowed"] == "/"
         assert "self.registration.unregister()" in response.text and "fetch" not in response.text
         assert "unregister()" in client.get("/nested/service-worker.js", headers = worker).text
-        # Page loads and files that exist are untouched.
         assert "<title>x</title>" in client.get("/sw.js").text
         assert client.get("/real-sw.js", headers = worker).text == "// shipped"
         assert client.get("/api/nope", headers = worker).status_code == 404
@@ -1310,7 +1301,6 @@ class TestFrontendAssets:
 
 @pytest.fixture
 def health_app(tmp_path, monkeypatch):
-    """Mount /api/health on a fresh app against an isolated auth db."""
     from auth import storage
 
     monkeypatch.setattr(storage, "DB_PATH", tmp_path / "auth.db")
@@ -1319,7 +1309,7 @@ def health_app(tmp_path, monkeypatch):
 
     import main as _main
 
-    # Pin the hardware snapshot (MLX self-repair can hold it); health_check reads all four fields.
+    # Pin the hardware snapshot, which MLX self-repair can hold.
     monkeypatch.setattr(_main, "_hardware_snapshot", lambda: (False, None, None, False))
     app = FastAPI()
     app.add_api_route("/api/health", _main.health_check, methods = ["GET"])
@@ -1524,7 +1514,6 @@ class TestCspHfEndpoints:
         ],
     )
     def test_an_endpoint_cannot_forge_a_directive(self, main_module, monkeypatch, hostile):
-        """A bad env var must not widen the policy -- it falls back to the default."""
         monkeypatch.setenv("HF_ENDPOINT", hostile)
         policy = main_module._build_csp("NONCE")
         assert policy == _MAIN_CSP_DEFAULT
@@ -1602,8 +1591,7 @@ class TestCspHfEndpoints:
     def test_a_private_network_endpoint_is_not_reported_to_a_remote_browser(
         self, main_module, monkeypatch, endpoint, remote_sees
     ):
-        """10.0.0.5 means the VISITOR's 10.0.0.5, one step out from localhost. A
-        LAN client is on the backend's network and still gets the real value."""
+        """A private address is unreachable for tunnel visitors, but LAN clients still get it."""
         monkeypatch.setenv("HF_ENDPOINT", endpoint)
         tunneled = TestClient(main_module.app, client = ("127.0.0.1", 40000))
         seen = tunneled.get("/api/health", headers = {"CF-Connecting-IP": "8.8.8.8"}).json()[
@@ -1616,7 +1604,7 @@ class TestCspHfEndpoints:
 
 
 class TestRemoteAccessCORS:
-    """Tunnel publishing admits the tunnel origin only; reflecting every origin exposed the local API."""
+    """Reflecting every origin while the tunnel is published exposed the local API."""
 
     def test_configured_cors_exposes_typesafe_request_id(self, main_module):
         cors = next(
@@ -1704,7 +1692,6 @@ class TestRemoteAccessCORS:
             assert self._preflight(client, "tauri://localhost") == 200
 
     def test_the_browser_served_default_is_unchanged(self, main_module):
-        """Outside plain api-only the startup list is already ["*"]; nothing here narrows it."""
         app, client = self._client(main_module, ["*"])
 
         for published in (None, self.TUNNEL):
@@ -1768,8 +1755,7 @@ def _walk_routes(routes):
 
 
 def test_every_write_route_is_body_capped_or_an_explicit_upload(main_module, monkeypatch):
-    # Walks every route the app serves, root ones included (/models/load), so a new route outside
-    # the old prefix list can't come back uncapped. Upload passthroughs carry their own cap.
+    # Walk every route, root ones included; upload passthroughs carry their own cap.
     from fastapi.testclient import TestClient
 
     monkeypatch.setattr(main_module, "default_request_body_limit_bytes", lambda: 1024)
@@ -1821,7 +1807,7 @@ def test_rag_document_uploads_pass_through_on_their_own_cap(main_module, monkeyp
     from core.rag import config as rag_config
     from utils.upload_limits import upload_request_limit_bytes
 
-    # A positive cap, whatever RAG_MAX_UPLOAD_BYTES the suite runs with (0 is covered separately).
+    # Pin a positive cap, whatever RAG_MAX_UPLOAD_BYTES the suite runs with.
     monkeypatch.setattr(rag_config, "MAX_UPLOAD_BYTES", 200 * 1024 * 1024)
 
     pattern = main_module._RAG_DOCUMENT_UPLOAD_RE
@@ -1835,7 +1821,6 @@ def test_rag_document_uploads_pass_through_on_their_own_cap(main_module, monkeyp
         assert main_module._get_upload_passthrough_request_max_bytes(
             path
         ) == upload_request_limit_bytes(rag_config.MAX_UPLOAD_BYTES)
-    # JSON routes keep the default buffered cap.
     for path in (
         "/api/rag/search",
         "/api/rag/knowledge-bases",
@@ -1881,7 +1866,6 @@ def test_pattern_passthrough_streams_and_refuses_oversized_declared_bodies(main_
         return {"ok": True}
 
     c = TestClient(app)
-    # Over the buffered default but under the upload cap: passes through.
     assert c.post("/api/rag/threads/t/documents", content = b"x" * 1024).json() == {"total": 1024}
     assert c.post("/api/rag/threads/t/documents", content = b"x" * 8192).status_code == 413
 
@@ -1889,7 +1873,6 @@ def test_pattern_passthrough_streams_and_refuses_oversized_declared_bodies(main_
         for _ in range(4):
             yield b"y" * 64
 
-    # A newly covered prefix: a chunked body past the cap is refused before the route runs.
     assert (
         c.post(
             "/api/skills", content = gen(), headers = {"content-type": "application/json"}
@@ -1925,7 +1908,6 @@ def test_delete_bodies_and_root_path_are_capped(main_module):
         for _ in range(4):
             yield b"y" * 64
 
-    # DELETE with a body past the cap, and a plain DELETE without one.
     assert c.request("DELETE", "/studio/api/models/delete-cached", content = gen()).status_code == 413
     assert c.request("DELETE", "/studio/api/models/delete-cached").json() == {"total": 0}
     # The root_path prefix in scope["path"] does not hide the protected prefix.
@@ -1934,8 +1916,6 @@ def test_delete_bodies_and_root_path_are_capped(main_module):
 
 
 def test_a_withheld_body_is_not_counted_as_running_inference(main_module, health_app):
-    """A request counts only once its body is here, so a withheld body is not counted as running
-    inference."""
     from auth import storage
     from auth.authentication import create_access_token
     from core.inference import llama_keepwarm, media_keepwarm
@@ -1967,7 +1947,7 @@ def test_a_withheld_body_is_not_counted_as_running_inference(main_module, health
         }
         request = asyncio.ensure_future(main_module.app(scope, receive, send))
         asked = asyncio.ensure_future(waiting.wait())
-        # Either the body is being waited for, or the route refused the request before asking for one.
+        # Wait until the body is awaited, or the route refuses before asking for one.
         await asyncio.wait({request, asked}, return_when = asyncio.FIRST_COMPLETED)
         counted = llama_keepwarm.other_inference_request_count(current_request_counted = False)
         counted += sum(
@@ -1999,16 +1979,14 @@ def test_a_withheld_body_is_not_counted_as_running_inference(main_module, health
                     and "Content-Length" in framing
                     and path in main_module._VIDEO_MULTIPART_UPLOAD_PATHS
                 ):
-                    # The videos upload passes through on its Content-Length; its route reads the multipart body
-                    # itself, after the auth dependencies, so only a credentialed client can hold it counted.
+                    # The videos route reads its body after auth, so only credentialed clients can hold it counted.
                     continue
                 headers = {"Content-Type": "application/json", **framing, **credential}
                 assert asyncio.run(counted_while_withheld(path, headers)) == 0, (path, headers)
 
 
 def test_zstd_decodes_run_one_at_a_time(main_module, monkeypatch):
-    # Decoding happens before the route's auth check, so concurrent unauthenticated bombs must not
-    # each inflate to the full cap at once.
+    # Decoding precedes route auth, so concurrent bombs must not each inflate to the cap at once.
     import types
     import httpx
 

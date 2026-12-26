@@ -81,9 +81,12 @@ export interface ChatPreferencesState {
   setTemporaryChatByDefault: (value: boolean) => void;
 }
 
-export const COMPOSER_POSITION_MIDDLE = 50;
-// Above the middle so a picker opening down fits; higher on the web, where browser chrome takes height.
+// Above the middle so a downward picker fits; higher on web for browser chrome.
 export const COMPOSER_POSITION_DEFAULT = isTauri ? 45 : 40;
+/** Both platform defaults: settings sync, and old web records hold 45. */
+export function isDefaultComposerPosition(value: number): boolean {
+  return value === 45 || value === 40;
+}
 export const COMPOSER_POSITION_BOTTOM = 100;
 // Records from the old on/off setting carry only newChatComposerAtBottom.
 export function normaliseComposerPosition(value: unknown, legacyBottom = false): number {
@@ -176,7 +179,6 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
           : persisted,
       merge: (persisted, current) => {
         const saved = persisted as Partial<ChatPreferencesState> | undefined;
-        // Records written before the three-state settings carry two booleans instead.
         const legacy = persisted as
           | {
               collapseThinkingByDefault?: unknown;
@@ -231,7 +233,7 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
 );
 
 syncAcrossWindows(useChatPreferencesStore);
-// Here, not in the setter: another window's switch arrives as a rehydrate, which skips setters.
+// Not in the setter: another window's switch rehydrates, which skips setters.
 useChatPreferencesStore.subscribe((state, prev) => {
   if (state.shareComposerDraft && !prev.shareComposerDraft) adoptCurrentDraft();
 });
