@@ -163,3 +163,58 @@ def test_a_new_run_from_a_trained_adapter_still_gets_its_own_reference(tmp_path)
     )
     assert "ref" in trainer.model.peft_config
     assert _largest_change(whole, resumed) == 0.0
+
+
+def _stand_in():
+    """A trainer that resumes a marked checkpoint with a trained "ref" copy in its model."""
+    from types import SimpleNamespace
+
+    from unsloth.models import rl
+
+    class Base:
+        def _save(self, output_dir = None):
+            self.calls.append("save")
+
+        def _load_from_checkpoint(
+            self,
+            resume_from_checkpoint,
+            model = None,
+        ):
+            self.calls.append("load")
+
+    class Trainer(Base):
+        def __init__(self):
+            self.calls = []
+            self._unsloth_base_reference = False
+            self.args = SimpleNamespace(output_dir = "")
+            self.model = SimpleNamespace(peft_config = {"default": 1, "ref": 1})
+            self.model.delete_adapter = self.model.peft_config.pop
+
+    rl._patch_base_reference_resume(Trainer)
+    return Base, Trainer()
+
+
+def test_trainer_hooks_installed_later_still_run(tmp_path, monkeypatch):
+    # Native FSDP2 replaces Trainer._load_from_checkpoint only when it shards a model, long after the trainers exist.
+    base, trainer = _stand_in()
+    monkeypatch.setattr(base, "_save", lambda self, output_dir = None: self.calls.append("late save"))
+    monkeypatch.setattr(
+        base,
+        "_load_from_checkpoint",
+        lambda self, resume_from_checkpoint, model = None: self.calls.append("late load"),
+    )
+    trainer._save(str(tmp_path))
+    trainer._load_from_checkpoint(str(tmp_path))
+    assert trainer.calls == ["late save", "late load"]
+
+
+@pytest.mark.parametrize("sharded", [False, True])
+def test_a_sharded_model_keeps_its_adapters(sharded, tmp_path):
+    from unsloth.models.fsdp2_native import _NATIVE_FLAG
+
+    _, trainer = _stand_in()
+    (tmp_path / MARKER).write_text("1\n", encoding = "utf-8")
+    setattr(trainer.model, _NATIVE_FLAG, sharded)
+    trainer._load_from_checkpoint(str(tmp_path))
+    assert ("ref" in trainer.model.peft_config) is sharded
+    assert trainer._unsloth_base_reference is not sharded

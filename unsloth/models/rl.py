@@ -5309,10 +5309,13 @@ def _patch_base_reference_resume(cls):
     """A run that starts with a fresh LoRA scores against the base, so its checkpoints hold no "ref" adapter. If such
     a checkpoint is loaded as the model and then resumed, TRL copies its trained weights into "ref" and the reference
     moves. A marker file in the checkpoint says that the base is the reference."""
-    save = getattr(cls, "_save", None)
-    load = getattr(cls, "_load_from_checkpoint", None)
+    # Native FSDP2 replaces Trainer._load_from_checkpoint after this runs.
+    save = method_to_wrap(cls, "_save")
+    load = method_to_wrap(cls, "_load_from_checkpoint")
     if save is None or load is None or getattr(load, "_unsloth_base_resume", False):
         return
+    from .fsdp2_native import is_native_fsdp2
+
     marker = "unsloth_base_reference"
 
     @functools.wraps(save)
@@ -5342,9 +5345,10 @@ def _patch_base_reference_resume(cls):
         **kwargs,
     ):
         result = load(self, resume_from_checkpoint, model = model, **kwargs)
-        # FSDP passes its wrapped model: an adapter cannot be removed from it.
+        # An adapter cannot be removed from a sharded model: FSDP passes its own, native FSDP2 shards self.model.
         if (
             model is None
+            and not is_native_fsdp2(self.model)
             and getattr(self, "_unsloth_base_reference", None) is False
             and getattr(self, "ref_model", None) is None
             and "ref" in getattr(self.model, "peft_config", {})
