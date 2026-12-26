@@ -77,7 +77,7 @@ def _cache_key(path: str) -> Optional[_CacheKey]:
         st = scan_stat(path)
     except OSError:
         return None
-    # Not resolved: that walks every part of the path, and the inode already names the linked file.
+    # Not resolved: that walks every path part; the inode already names the linked file.
     return (
         os.path.abspath(path),
         st.st_mtime_ns,

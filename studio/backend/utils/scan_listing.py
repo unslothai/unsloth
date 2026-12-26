@@ -81,7 +81,7 @@ class ScanEntry:
 
     def _is(self, kind: Callable[[int], bool], name: str) -> bool:
         try:
-            # A Windows junction (named by Python 3.12+) lists as a folder even when its target is gone.
+            # A Windows junction lists as a folder even when its target is gone.
             if not self._entry.is_symlink() and not getattr(self._entry, "is_junction", bool)():
                 return getattr(self._entry, name)()
         except OSError:

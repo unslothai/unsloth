@@ -280,7 +280,7 @@ def _payload_evidence(scan_path: Path) -> tuple[bool, bool]:
 
 
 def _weights_complete(scan_path: Path) -> bool:
-    # For this scan only: no stat shows a rewritten index of equal size and time, nor files behind a linked folder.
+    # Scan-only: stats miss an index rewritten at equal size and time, and files behind a linked folder.
     return memoized(
         ("weights_complete", os.path.abspath(scan_path)),
         lambda: hf_cache_scan.snapshot_holds_a_complete_payload(scan_path, quants = False)

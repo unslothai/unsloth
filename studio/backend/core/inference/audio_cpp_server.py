@@ -133,7 +133,6 @@ def _layout_candidates(d: Path) -> list[Path]:
 
 
 def find_audio_cpp_server_binary() -> Optional[str]:
-    # A model list asks for every model, and on Windows one PATH search is hundreds of lookups.
     return memoized(("audio_cpp_server_binary",), _find_audio_cpp_server_binary)
 
 
