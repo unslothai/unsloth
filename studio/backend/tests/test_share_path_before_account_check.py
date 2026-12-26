@@ -7,16 +7,19 @@ import asyncio
 import ntpath
 import os
 import types
-from pathlib import PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
 from fastapi import HTTPException
 
-from core.inference import tools
+from core.inference import audio_cpp_models, tools
 from core.training import account_jobs
+from hub.services.models import local_inventory
+from hub.utils import hf_cache_state
 from hub.utils import paths as hub_paths
 from routes import export as export_routes
 from routes import models as model_routes
+from routes import settings as settings_routes
 from routes import training
 from utils.account_context import OWNER, AccountContext, run_as
 from utils.paths import path_utils, storage_roots
@@ -174,3 +177,47 @@ def test_managed_diffusion_start(touched, monkeypatch, field):
         run_as(ALICE, asyncio.run, training.start_diffusion_training(body, "alice", False))
     assert info.value.status_code in (400, 403)
     assert touched == []
+
+
+def test_managed_model_folder_listings(touched):
+    async def models():
+        await model_routes.list_local_models(SHARE, "alice", False)
+
+    async def hub():
+        await local_inventory.list_local_models_response(SHARE)
+
+    for call in (models, hub):
+        with pytest.raises(HTTPException) as info:
+            run_as(ALICE, asyncio.run, call())
+        assert info.value.status_code == 403
+    assert touched == []
+
+
+def test_managed_cache_copy(touched):
+    copy = f"//{HOST}/share/models--org--m"
+    assert run_as(ALICE, hf_cache_state.scoped_delete_root, "model", "org/m", copy) is None
+    assert touched == []
+
+
+def test_a_cache_on_a_share_still_deletes(touched, monkeypatch):
+    root = PurePosixPath(f"//{HOST}/share/hub")
+    monkeypatch.setattr(hf_cache_state, "hf_cache_roots", lambda: [Path(root)])
+    for account in (ALICE, OWNER):
+        found = run_as(
+            account, hf_cache_state.scoped_delete_root, "model", "org/m", f"{root}/models--org--m"
+        )
+        assert found == Path(root).resolve()
+
+
+@pytest.mark.parametrize("model_id", [SHARE, f"{SHARE}:Q4_K_M"])
+def test_managed_model_settings_key(touched, model_id):
+    assert run_as(ALICE, settings_routes._folder_fallback_file_key, model_id) is None
+    assert touched == []
+
+
+def test_managed_speech_model(touched):
+    model = f"{SHARE}.gguf"
+    assert run_as(ALICE, audio_cpp_models.resolve, model, network = False) is None
+    assert touched == []
+    run_as(OWNER, audio_cpp_models.resolve, model, network = False)
+    assert touched != []

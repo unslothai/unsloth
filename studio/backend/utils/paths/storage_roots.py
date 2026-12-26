@@ -1145,11 +1145,11 @@ def _is_absolute_user_path(path: Path) -> bool:
     return path.is_absolute() and PurePosixPath(expanded).is_absolute()
 
 
-def share_outside_account(path) -> bool:
+def share_outside_account(path, *also_allowed) -> bool:
     """Judged by text: realpath() alone makes Windows sign in to the share's host (NTLM)."""
     if is_owner_context() or not is_network_or_device_path(path):
         return False
-    roots = (workspace_root(), project_workspaces_root(), tmp_root())
+    roots = (workspace_root(), project_workspaces_root(), tmp_root(), *also_allowed)
     return not any(
         is_path_within(path, spelling, allow_root = True, pathmod = os.path)
         for root in roots
