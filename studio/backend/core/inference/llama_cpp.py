@@ -697,6 +697,7 @@ from core.inference.tool_call_parser import (
     is_reprompt_repeat as _is_reprompt_repeat,
     is_reprompt_restatement as _is_reprompt_restatement,
     is_short_intent_without_action as _is_short_intent_without_action,
+    no_answer_message,
     continue_after_length_message as _continue_after_length_message,
     repeated_result_message as _repeated_result_message,
     starved_result_message as _starved_result_message,
@@ -3842,10 +3843,6 @@ _CALLS_TAKEN_BACK = "calls_taken_back"
 _CONTINUE_AFTER_LENGTH_STATUS = "Continuing after a long thought..."
 _CONTINUE_TRUNCATED_ANSWER_STATUS = "Continuing the answer..."
 _CONTINUE_CUT_CALL_STATUS = "Continuing the tool call..."
-_FINAL_ANSWER_TOOL_LIMIT_MESSAGE = (
-    "The model asked for another tool after its tools ran out, so it gave no answer. "
-    "Ask again, or raise Max Tool Calls Per Message if it hit that limit."
-)
 # The route display strip only hides a whole opener literal, so a partial one is held here.
 _FINAL_ANSWER_CALL_OPENERS = (
     "<tool_call>",
@@ -74735,7 +74732,10 @@ class LlamaCppBackend:
                         if _answer_is_call_only(answer_text):
                             # Its own segment: the shown snapshot may hold an unclosed call that would swallow this.
                             yield {"type": "status", "text": "", "new_pass": True}
-                            _last_emitted = _FINAL_ANSWER_TOOL_LIMIT_MESSAGE
+                            _last_emitted = no_answer_message(
+                                limit_reached = _append_budget_exhausted_nudge,
+                                stopped = tool_controller.force_final_answer,
+                            )
                             yield {"type": "content", "text": _last_emitted}
                         _cut = _quote_cut_event(
                             reasoning_text,
