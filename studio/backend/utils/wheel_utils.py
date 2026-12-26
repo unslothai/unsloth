@@ -320,6 +320,7 @@ def nvidia_woa_flash_attn_wheel_url(env: dict[str, str] | None) -> str | None:
 
 
 def is_nvidia_woa_flash_attn(version: str | None) -> bool:
+    # NVIDIA's metadata version carries +cu13torchX.Y; ours is the plain version.
     return bool(
         wheel_platform_tag() == "win_arm64"
         and re.fullmatch(r"[0-9.]+\+cu13torch[0-9.]+", str(version or ""))
