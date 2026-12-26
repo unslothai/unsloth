@@ -29,8 +29,9 @@ APU_NATIVE_WHEN_SHORT_ENV = "UNSLOTH_DIFFUSION_APU_NATIVE_WHEN_SHORT"
 _ENGINE_COMPUTE_MIB = 2048
 _ENGINE_GPU_MARGIN_MIB = 512
 
-# Hosted INT8 encoder plus bf16 VAE; the rounded-up family table would move picks that fit.
+# Hosted INT8 or FP8 encoder plus bf16 VAE; the rounded-up family table would move picks that fit.
 _HOSTED_COMPANIONS_MIB = {
+    "flux.1-kontext": 6273,
     "flux.2-dev": 23491,
     "flux.3-klein": 5164,
     "flux.3-klein-base": 5164,
@@ -38,15 +39,24 @@ _HOSTED_COMPANIONS_MIB = {
     "qwen-image": 8801,
     "qwen-image-2.1": 9560,
     "qwen-image-edit": 8801,
+    "qwen-image-layered": 8672,
 }
 _TABLE_ROUNDING_MIB = 64
 
+# The engine's text encoder files on the Hub: (Q4_K_M, default) where the PC decides, else one size.
 _ENGINE_ENCODER_MIB = {
+    "flux.1": (9318,),
+    "flux.1-kontext": (9318,),
+    "flux.2-dev": (13670, 23894),
     "flux.2-klein": (2382, 7678),
     "flux.2-klein-9b": (4795, 15629),
     "flux.3-klein": (4082,),
     "flux.3-klein-base": (4082,),
+    "krea-2": (4082,),
+    "qwen-image": (4466,),
     "qwen-image-2.1": (6015,),
+    "qwen-image-edit": (5757,),
+    "qwen-image-layered": (4466,),
     "z-image": (2382, 7678),
 }
 
