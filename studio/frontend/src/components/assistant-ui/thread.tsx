@@ -5043,6 +5043,7 @@ const Composer: FC<{
     const unsentFrom = {
       composer: composerIdentity,
       draftKey: draftKeyRef.current,
+      pasteDraftKey: pasteDraftKeyRef.current,
       temporary: draftScopeRef.current === INCOGNITO_DRAFT_SCOPE,
     };
     return (message = unsentText) => {
@@ -5050,10 +5051,12 @@ const Composer: FC<{
         [message, text === message ? "" : text].filter((part) => part.trim()).join("\n\n");
       justSentRef.current = null;
       if (!stillOnScreen(unsentFrom.composer)) {
-        const { draftKey } = unsentFrom;
+        const { draftKey, pasteDraftKey } = unsentFrom;
         if (!draftKey || unsentFrom.temporary) return;
         writeComposerDraft(draftKey, aboveTyped(latestDraft(draftKey)));
-        const files = unsentFiles.flatMap(({ file }) => (file && pastedTextOf(file) === undefined ? [file] : []));
+        const pastes = unsentFiles.flatMap(({ file }) => draftPasteOf(file) ?? []);
+        if (pastes.length > 0) writePasteDraft(pasteDraftKey, [...pastes, ...latestPasteDraft(pasteDraftKey)]);
+        const files = unsentFiles.flatMap(({ file }) => (file && draftPasteOf(file) === undefined ? [file] : []));
         if (files.length > 0) void addDraftFiles(draftKey, files);
         return;
       }

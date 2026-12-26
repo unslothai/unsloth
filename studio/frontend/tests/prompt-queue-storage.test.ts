@@ -162,6 +162,17 @@ test("a photo is saved as soon as it is queued, and again once it is read", asyn
   }
 });
 
+test("a paste queued with a photo is still a paste when a reload cuts the read short", async () => {
+  const attachmentFiles = [new File(["pixels"], "cat.jpg", { type: "image/jpeg" }), createPastedTextFile("A long pasted log")];
+  const attachments = attachmentFiles.map(({ name }) => ({ name, content: [] })) as never;
+  (await openTab()).savePromptQueues(new Map([["chat", [{ id: "mixed", prompt: "Compare", attachments, attachmentFiles }]]]));
+  await settled();
+  channels.clear();
+  const [restored] = await restore(await openTab(), "chat");
+  assert.deepEqual(restored.attachmentFiles!.map(isPastedTextFile), [false, true]);
+  assert.equal(await restored.attachmentFiles![1].text(), "A long pasted log");
+});
+
 test("an unsent project file keeps its place after a reload, and in a new worktree", async () => {
   const place = { sessionId: "project-shop", file: "website/menu/index.html" };
   const picked = (text: string) => withProjectPlace(new File([text], "index.html", { type: "text/html" }), place);
