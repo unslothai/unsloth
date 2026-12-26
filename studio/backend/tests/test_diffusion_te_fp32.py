@@ -617,37 +617,38 @@ def test_the_kernel_check_runs_on_the_card_of_the_load(monkeypatch):
 
 def test_the_bf16_matmul_of_the_image_model_is_loaded_beside_the_model_load(monkeypatch):
     """An fp16 encode does not load the bf16 kernels, and the first picture waited 0.1 s for them."""
-    seen, passed = [], [True]
-    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
-    monkeypatch.setattr(te_fused, "check", lambda config, device: seen.append("check") or passed[0])
+    for name, plain in _plain_kernels().items():
+        monkeypatch.setattr(te_fused, name, plain)
+    cfg = types.SimpleNamespace(
+        hidden_size = 64,
+        head_dim = 128,
+        rms_norm_eps = 1e-6,
+        intermediate_size = 96,
+        num_attention_heads = 32,
+        num_key_value_heads = 8,
+    )
+    calls, linear, real = [], torch.nn.functional.linear, te_fused._load_bf16_matmul
 
-    def load(device):
-        seen.append((device, threading.current_thread().name))
+    def record(x, w):
+        calls.append((x, w))
+        return linear(x, w)
+
+    def load(block):
+        with monkeypatch.context() as m:
+            m.setattr(torch.nn.functional, "linear", record)
+            real(block)
+        ((x, w),) = calls
+        assert x.dtype == w.dtype == torch.bfloat16 and w.shape == (3072, 256)
+        # Any memory of its own would stay in the allocator beside the image model.
+        assert x.data_ptr() == w.data_ptr() == block.data_ptr()
         raise RuntimeError("out of memory")
 
-    real = te_fused._load_bf16_matmul
     monkeypatch.setattr(te_fused, "_load_bf16_matmul", load)
-    state = te32._Fp16State(torch.bfloat16, [])
-    te_fused.prepare(None, state, "cuda")
-    assert te_fused.ready(state)  # a failed load costs time, not the exact encode
-    assert seen == ["check", (torch.device("cuda:0"), "unsloth-te-kernels")]
-
-    passed[0] = False  # this load encodes in bf16 and brings them itself
-    for device in ("cuda", "cpu"):
-        seen.clear()
-        state = te32._Fp16State(torch.bfloat16, [])
-        te_fused.prepare(None, state, device)
-        te_fused.ready(state)
-        assert seen == ["check"]
-        passed[0] = True
-
-    calls, linear = [], torch.nn.functional.linear
-    monkeypatch.setattr(
-        torch.nn.functional, "linear", lambda x, w: calls.append((x, w)) or linear(x, w)
-    )
-    real(torch.device("cpu"))
-    ((x, w),) = calls
-    assert x.dtype == w.dtype == torch.bfloat16 and x.nbytes + w.nbytes < 2 << 20
+    assert te_fused.check(cfg, torch.device("cpu")) and not calls
+    # The check itself on the CPU, told that it runs on a card.
+    monkeypatch.setattr(torch, "device", lambda device: types.SimpleNamespace(type = "cuda"))
+    assert te_fused.check(cfg, "cpu")  # a failed load costs time, not the exact encode
+    assert len(calls) == 1
 
 
 def test_no_hidden_state_outlives_the_encode(fp16_gemm, monkeypatch):

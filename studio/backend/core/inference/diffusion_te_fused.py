@@ -285,23 +285,25 @@ def check(config: Any, device: Any) -> bool:
         )
         cos, sin = (torch.cat((t, t), -1) for t in (angle.cos(), angle.sin()))
         w = rand(head).to(torch.bfloat16)
-        for heads in {config.num_attention_heads, config.num_key_value_heads}:
+        for heads in sorted({config.num_attention_heads, config.num_key_value_heads}):
             y = rand(1, seq, heads * head).to(gemm)
             want = rms(y.float().view(1, seq, heads, head), w.float()).transpose(1, 2)
             half = torch.cat((-want[..., head // 2 :], want[..., : head // 2]), -1)
             want = want * cos + half * sin
             if not _close(norm_rope(y, w, eps, cos, sin, gemm), want, limit):
                 return False
+        if torch.device(device).type == "cuda":
+            with contextlib.suppress(Exception):  # else the first picture loads them
+                _load_bf16_matmul(y)
     return True
 
 
-def _load_bf16_matmul(device: Any) -> None:
-    """One small bf16 matmul: the first in a process loads the library's kernels, about 0.1 s. A bf16 encode did that for the
-    image model; after an fp16 one its first picture would wait for it."""
+def _load_bf16_matmul(block: Any) -> None:
+    """Loads the bf16 matmul kernels (about 0.1 s) that the image model needs; ``block`` lends its memory."""
     import torch
 
-    x, w = (torch.zeros(n, 256, dtype = torch.bfloat16, device = device) for n in (1, 3072))
-    torch.nn.functional.linear(x, w)
+    w = block.view(torch.bfloat16).flatten()[: 3072 * 256].view(-1, 256)
+    torch.nn.functional.linear(w[:1], w)
 
 
 def prepare(config: Any, state: Any, device: Any) -> None:
@@ -320,9 +322,6 @@ def prepare(config: Any, state: Any, device: Any) -> None:
         except Exception as exc:  # noqa: BLE001 - no working Triton: the stored dtype
             state.checked = False
             state.check_error = repr(exc)[:300]
-        if state.checked and device.type == "cuda":
-            with contextlib.suppress(Exception):  # the first picture loads them then
-                _load_bf16_matmul(device)
 
     state.worker = threading.Thread(target = work, daemon = True, name = "unsloth-te-kernels")
     state.worker.start()

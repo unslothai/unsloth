@@ -1,23 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""More exact prompt encoding from stored 16-bit encoder weights. FLUX.2 klein and Z-Image read Qwen3 hidden states
-whose residual stream carries ~16k outlier channels, so a bf16 encode moves the render off the fp32 one; most of it comes
-through the pad tokens. In both modes the embedding output is upcast, so residual, norms, RoPE and attention run in fp32,
-and each model's outputs go back to the stored dtype (Qwen-Image-2.1 takes its latent dtype from ``prompt_embeds``).
-
-``fp16``, the default for the encoder sizes in a family's ``te_fp16_weights``: the weights are held as fp16 (same size; bf16's 8 bits
-fit) and each GEMM is one fp16 ``W @ fp16(x)`` between the fused fp32 kernels of diffusion_te_fused. fp16 keeps 3 more bits of
-``x``, but overflows above 65504: a non-finite encode is redone in the stored dtype and the load stays there. An encoder that
-leaves the card after the encode (8 to 16 GB cards) keeps its stored weights, and each is converted on the card for its one
-GEMM; only the layers that stay there are converted once.
-UNSLOTH_DIFFUSION_TE_FP32=fp16 asks for it on every family flagged ``te_fp32_compute``.
-
-``fp32`` (UNSLOTH_DIFFUSION_TE_FP32=1, families flagged ``te_fp32_compute``): the reference implementation's precision.
-On CUDA ``W @ bf16(x) + W @ bf16(x - bf16(x))`` with fp32 output, else the weight is upcast per call; ~2.2x the encode.
-
-UNSLOTH_DIFFUSION_TE_FP32=0 encodes in the stored dtype. Only plain ``nn.Linear`` and ``nn.Conv1d`` are touched; install
-before offload hooks wrap them."""
+"""Runs text encoders in fp32 or fp16 from stored 16-bit weights; install before offload hooks."""
 
 from __future__ import annotations
 
@@ -131,12 +115,12 @@ class _Fp16State:
         self.logger = logger
         self.off = False  # overflowed: the stored dtype for the rest of the load
         self.unsupported = False  # as of the running encode: a card without the GEMM, or the host
-        self.offloaded = False  # as of the running encode: hooks move at least some of the weights
-        self.last: Any = None  # newest decoder layer output
-        self.mask: Any = None  # diffusion_te_fused: the running encode's mask and its additive form
-        self.fused = 0  # layers run by diffusion_te_fused
-        self.checked = False  # its kernels passed on this card
-        self.told = False  # said that this encoder does not compute as announced at load
+        self.offloaded = False  # as of the running encode
+        self.last: Any = None
+        self.mask: Any = None
+        self.fused = 0
+        self.checked = False
+        self.told = False  # logged that prompts encode in the stored dtype
 
     def as_stored(self) -> bool:
         return self.off or self.unsupported
@@ -157,8 +141,7 @@ def _look_up_placement(encoder: Any, state: _Fp16State) -> None:
         card = next((g.onload_device for g in _offload_groups(encoder)), None)
     state.offloaded = whole is not None or card is not None
     if card is not None:
-        # Weights on the host reach the card before their matmul, so where they are now decides nothing: a prompt
-        # encodes the same whether all, some or none of the layers happen to be resident.
+        # Hooks bring host weights to the card before their matmul.
         devices = {torch.device(card) if d.type == "cpu" else d for d in devices}
     state.unsupported = (whole is not None and card is None) or not all(
         _split_supported(d, torch.float16) for d in devices
@@ -181,22 +164,19 @@ def te_compute_tag(pipe: Any) -> Optional[str]:
 
 
 def _stays_on_card(module: Any, state: _Fp16State) -> bool:
-    """Whether no hook will take this weight off the card again, or look for the tensor it brought."""
+    """Whether no offload hook still moves or compares this weight."""
     if not state.offloaded:
         return True
     try:
         from diffusers.hooks import group_offloading as go
         hook = module._diffusers_hook.get_hook(go._GROUP_OFFLOADING)
-        # A later release points the weight at the stored host copy, a re-pin brings that copy back.
         return bool(hook.group._unsloth_resident) and "_unsloth_repin_range" not in vars(hook.group)
     except Exception:  # noqa: BLE001 - no group of its own, or one that streams
         return False
 
 
 def _hold_as_fp16(module: Any) -> Any:
-    """The weight as fp16 from here on. Never in its own memory: a cast-cache write or an idle host copy may still be
-    reading the stored values; the freed block serves the next weight. A streamed weight is left as it is: its hooks
-    compare it with their host copy."""
+    """Never converts in place: a cast-cache write or idle host copy may still read the stored values."""
     import torch
 
     with torch.inference_mode(False), torch.no_grad():
