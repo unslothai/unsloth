@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A training whose torch.compile cannot run (Triton blocked by Windows, no working toolchain) goes on without it."""
-
 from __future__ import annotations
 
 import pytest
@@ -24,8 +22,6 @@ class _Block(torch.nn.Module):
 
 
 class _Denoiser(torch.nn.Module):
-    """compile_repeated_blocks as diffusers does it; the backend stands in for inductor, which CPU tests lack."""
-
     _repeated_blocks = ["_Block"]
 
     def __init__(self, backend = "eager"):
@@ -61,7 +57,6 @@ def _clean_torch(monkeypatch):
 
 @pytest.fixture
 def triton_blocked(monkeypatch):
-    """What core/_triton_guard.py leaves behind after Windows refused a Triton file."""
     monkeypatch.setattr(
         _triton_guard, "_OFF_REASON", "Windows Smart App Control blocked one of its files"
     )
@@ -139,7 +134,7 @@ def test_a_compile_that_fails_on_the_first_step_goes_on_eager(monkeypatch, mode,
     before = dit._dynamo_compile_counters()
     _train_step(model)
     _train_step(model)
-    assert len(builds) == 1  # one failure is enough: the other blocks do not try again
+    assert len(builds) == 1
     (warning,) = events
     assert "Application Control policy has blocked this file" in warning["message"]
     assert dit._compile_engagement_warning(before, dit._dynamo_compile_counters()) is None
@@ -152,7 +147,6 @@ class _OtherBlock(_Block):
 
 @pytest.mark.parametrize("broken", [_Block, _OtherBlock])
 def test_one_block_kind_that_fails_trains_with_checkpointing(broken):
-    """FLUX has two block kinds: the kind that did compile must recompute as it ran."""
     from torch.utils.checkpoint import checkpoint
 
     def blocked(gm, example_inputs):

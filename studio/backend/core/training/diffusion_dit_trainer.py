@@ -3950,7 +3950,7 @@ def _compile_toolchain_missing() -> Optional[str]:
 
 
 def _compile_switched_off() -> Optional[str]:
-    """Why no compile can run in this process: with fullgraph=True torch then fails the first step instead of running eager."""
+    """Reason no compile can run here, or None: with fullgraph=True torch fails the first step instead of running eager."""
     try:
         from core._triton_guard import triton_off_reason
 
@@ -3963,17 +3963,16 @@ def _compile_switched_off() -> Optional[str]:
 
         if torch._dynamo.config.disable:
             return "torch.compile is switched off in this process"
-    except Exception:  # noqa: BLE001 -- an unanswerable probe leaves the decision to the compile itself
+    except Exception:  # noqa: BLE001
         return None
     return None
 
 
-# Set once a run said that its compile failed, so the engagement check does not report it again.
 _COMPILE_FELL_BACK: list[bool] = []
 
 
 class _TrainingCompileGuard:
-    """After the first failed compile no further block tries one: suppress_errors does nothing with fullgraph=True."""
+    """Once one compile fails, blocks that have not run compiled go eager: suppress_errors does nothing with fullgraph=True."""
 
     def __init__(self, on_event) -> None:
         self.on_event = on_event
@@ -3995,14 +3994,14 @@ class _TrainingCompileGuard:
                     out = compiled(*args, **kwargs)
                     ran = True
                     return out
-                except Exception as exc:  # noqa: BLE001 -- reraised unless the build itself failed
+                except Exception as exc:  # noqa: BLE001
                     if not (is_compile_failure(exc) or is_refusal(exc)):
                         raise
                     ran = False
                     self._report(exc)
                     from core.inference.diffusion_vae_oom import drop_tracebacks
 
-                    # These hold the traced tensors through the eager retry.
+                    # Tracebacks keep the traced tensors alive through the eager retry.
                     drop_tracebacks(exc)
             return eager(*args, **kwargs)
 
