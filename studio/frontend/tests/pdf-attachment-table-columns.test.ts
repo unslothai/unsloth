@@ -611,7 +611,13 @@ const NAIL_PRICES = ["$9", "$14", "$10", "$12"];
 const FACE = ["Facial", "Hot stone massage", "Waxing", "Eyebrow tint"];
 const FACE_PRICES = ["$35", "$60", "$22", "$8"];
 const HAIR = ["Cut and wash", "Perm", "Colour", "Blow dry"];
+const MIXED_PRICES = [...NAIL_PRICES.slice(0, 3), "$12 - $18", ...FACE_PRICES.slice(0, 3)];
 const PRICE_LISTS: [what: string, placed: Placed[], expected: string[]][] = [
+  [
+    "with a range in the middle",
+    [...column(40, [...NAILS, ...FACE.slice(0, 3)]), ...column(300, MIXED_PRICES)],
+    MIXED_PRICES.map((price, i) => `${[...NAILS, ...FACE][i]} ${price}`),
+  ],
   [
     "after the names",
     [...column(40, NAILS), ...column(200, NAIL_PRICES)],
@@ -707,6 +713,9 @@ for (const [what, placed] of LEFT_ALONE) {
 const ADDRESS = ["Acme Limited", "Rose Street 14", "London", "United Kingdom"];
 const INVOICE = [...column(40, ADDRESS), ...column(306, ["Item", "501", "519", "503", "526"], 315), ...column(406, ["Amount", ...NAIL_PRICES], 315)];
 const SIDES = [300, 400, 500];
+test("a borderless invoice keeps item codes and amounts separate from the address", async () => {
+  assert.equal(await read(pdf(INVOICE)), INVOICE.map(([, , text]) => text).join("\n"));
+});
 const INVOICE_RULES: [how: string, drawn: string][] = [
   ["lines", ruled(SIDES, 5, 326)],
   ["thin boxes", [...SIDES.map((x) => `${x} 251 1 75 re f`), ...edges(5, 326).map((y) => `300 ${y} 201 1 re f`)].join(" ")],

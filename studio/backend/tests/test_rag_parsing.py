@@ -613,6 +613,7 @@ _NAIL_PRICES = ["$9", "$14", "$10", "$12"]
 _FACE = ["Facial", "Hot stone massage", "Waxing", "Eyebrow tint"]
 _FACE_PRICES = ["$35", "$60", "$22", "$8"]
 _HAIR = ["Cut and wash", "Perm", "Colour", "Blow dry"]
+_MIXED_PRICES = [*_NAIL_PRICES[:3], "$12 - $18", *_FACE_PRICES[:3]]
 
 
 def _page_of_lists(
@@ -650,6 +651,10 @@ def _page_of_lists(
 @pytest.mark.parametrize(
     "columns, expected",
     [
+        (
+            [(40, [*_NAILS, *_FACE[:3]]), (300, _MIXED_PRICES)],
+            [f"{name} {price}" for name, price in zip(_NAILS + _FACE, _MIXED_PRICES)],
+        ),
         (
             [(40, _NAILS), (400, _NAIL_PRICES)],
             ["Manicure $9", "Luxury Manicure $14", "Pedicure $10", "Luxury Pedicure $12"],
@@ -798,6 +803,9 @@ def test_pdf_markdown_keeps_the_amounts_of_a_ruled_table_out_of_the_address_besi
 ):
     address = (40, ["Acme Limited", "Rose Street 14", "London", "United Kingdom"])
     table = (306, ["501", "519", "503", "526"]), (406, _NAIL_PRICES)
+    headed = (306, ["Item", *table[0][1]], 85, 15), (406, ["Amount", *_NAIL_PRICES], 85, 15)
+    lines = _page_of_lists(tmp_path, monkeypatch, address, *headed)
+    assert set(lines) >= {*address[1], *table[0][1], *_NAIL_PRICES}
     rules = [(300, 89 + 15 * i, 500, 90 + 15 * i) for i in range(5)]
     rows = [(300, 89 + 15 * i, 500, 104 + 15 * i) for i in range(4)]
     for drawn in (rules, rows):

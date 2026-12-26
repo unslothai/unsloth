@@ -387,6 +387,8 @@ const AMOUNT = new RegExp(
     String.raw`(?:[.,](?:\d{1,2}|[-\u2013]{1,2}))?(?:\s*${CURRENCY})?\)?[-*+]?$`,
   "u",
 );
+const PRICE_RANGE = /^(\p{Sc})\s*\d+(?:[.,]\d{1,2})?\s*[-–—]\s*\1\s*\d+(?:[.,]\d{1,2})?$/u;
+const ITEM_HEADER = /^(?:item(?:\s*(?:#|no\.?|id|code))?|sku|id|code)$/i;
 const GROUPED = /(?<=\d)[ ,.\u00a0](?=\d{3}(?!\d))/g;
 const NOT_GIVEN = /^\s*n\/?a\s*$/i;
 const VALUE = new RegExp(`[\\p{N}\\p{Pd}]|${NOT_GIVEN.source}`, "iu");
@@ -421,7 +423,9 @@ function amountsBesideNames(page: PdfTextItem[], flat: PdfRule[] = []): PdfTextI
   const runs: PdfLine[][] = [[]];
   for (const l of words) {
     if (l.items.every((item) => !item.str.trim() || (item.dir === "ltr" && item.forward))) {
-      l.kind = AMOUNT.test(l.text.trim()) ? "amount" : /\p{L}.*\p{L}/su.test(l.text) && !NOT_GIVEN.test(l.text) ? "name" : undefined;
+      const text = l.text.trim();
+      if (AMOUNT.test(text) || PRICE_RANGE.test(text)) l.kind = "amount";
+      else if (/\p{L}.*\p{L}/su.test(text) && !NOT_GIVEN.test(text)) l.kind = "name";
     }
     const above = runs.at(-1)!.at(-1);
     const [left, right] = above ? [l.left - above.left, l.right - above.right] : [0, 0];
@@ -485,6 +489,11 @@ function amountsBesideNames(page: PdfTextItem[], flat: PdfRule[] = []): PdfTextI
   const isListOfNames = (list: PdfLine[]) => {
     const names = list.flatMap((l) => places.get(l)!.name ?? []);
     if (names.length < list.length) return false;
+    const top = list[0]!;
+    if (
+      list.every((l) => /^\d+$/.test(l.text.trim())) &&
+      rowOf(top, 2.5).some((h) => h.y > top.y && meets(h, top) && ITEM_HEADER.test(h.text.trim()))
+    ) return false;
     const rise = list.map((l, i) => (l.y - names[i]!.y) / l.em);
     const isEven = rise.every((r, i) => !i || Math.abs(r - rise[i - 1]!) < 0.2) && Math.max(...rise) - Math.min(...rise) < 0.4;
     if (!isEven && rise.some((r) => Math.abs(r) > 0.3)) return false;

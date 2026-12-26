@@ -1053,6 +1053,10 @@ _AMOUNT = re.compile(
     rf"\(?[-+\u2212]?\s*(?:{_CURRENCY}\s*)?[-+\u2212]?[0-9]{{1,3}}(?:[ ,.\u00a0]?[0-9]{{3}})*"
     rf"(?:[.,](?:[0-9]{{1,2}}|[-\u2013]{{1,2}}))?(?:\s*{_CURRENCY})?\)?[-*+]?"
 )
+_PRICE_RANGE = re.compile(
+    rf"({_MONEY})\s*[0-9]+(?:[.,][0-9]{{1,2}})?\s*[-–—]\s*\1\s*[0-9]+(?:[.,][0-9]{{1,2}})?"
+)
+_ITEM_HEADER = re.compile(r"item(?:\s*(?:#|no\.?|id|code))?|sku|id|code", re.IGNORECASE)
 _GROUPED = re.compile(r"(?<=[0-9])[ ,.\u00a0](?=[0-9]{3}(?![0-9]))")
 _NOT_GIVEN = re.compile(r"n/?a", re.IGNORECASE)
 _DASHES = "-\u2010\u2011\u2012\u2013\u2014\u2015"
@@ -1140,7 +1144,7 @@ def _amounts_beside_names(
             )
             lines.append(l)
             if line["dir"][0] > 0.999:
-                if _AMOUNT.fullmatch(text):
+                if _AMOUNT.fullmatch(text) or _PRICE_RANGE.fullmatch(text):
                     l.kind = "amount"
                 elif sum(map(str.isalpha, text)) > 1 and not _NOT_GIVEN.fullmatch(text):
                     l.kind = "name"
@@ -1222,6 +1226,12 @@ def _amounts_beside_names(
     def is_list_of_names(amounts):
         names = [places[l][0] for l in amounts]
         if not all(names):
+            return False
+        top = amounts[0]
+        if all(l.text.isdigit() for l in amounts) and any(
+            h.y < top.y and _meets(h, (top.left, top.right)) and _ITEM_HEADER.fullmatch(h.text)
+            for h in row_of(top, 2.5)
+        ):
             return False
         rise = [(l.y - name.y) / l.em for l, name in zip(amounts, names)]
         is_even = max(rise) - min(rise) < 0.4 and all(
