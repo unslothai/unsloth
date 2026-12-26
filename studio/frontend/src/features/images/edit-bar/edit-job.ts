@@ -28,6 +28,7 @@ import {
 import { cancelConnectionImageGeneration } from "../connection-cancel";
 import { type EditModelOffer, patchEditDownload, useEditDownload } from "./edit-download";
 import type { Box } from "./edit-geometry";
+import { type UnfinishedEdit, forgetEdit, rememberEdit, unfinishedKey } from "./edit-unfinished";
 import { type EditModel, type LoadedEditModel, type ReadyEditModel, type EditSource, arrivingModel, editWorkflow, sourceFields } from "./edit-models";
 
 export type EditTool = "describe" | "cutout" | "erase" | "extend";
@@ -76,7 +77,7 @@ export function galleryViewerImage(image: GalleryImage): ViewerImage {
   };
 }
 
-function deliver(key: string, image: GalleryImage): void {
+export function deliver(key: string, image: GalleryImage): void {
   const shown = host?.key === key;
   host?.onEdited(image, shown, key);
   if (shown) return;
@@ -231,7 +232,7 @@ export async function startEdit(ask: {
   model: EditModel;
   canvas?: EditJob["canvas"];
   request: (model: ReadyEditModel) => DiffusionGenerateRequest;
-  finish?: (made: GalleryImage, goOn: () => void) => Promise<GalleryImage>;
+  finish?: { run: (made: GalleryImage, goOn: () => void) => Promise<GalleryImage>; later: Pick<UnfinishedEdit, "name" | "from" | "step"> };
 }): Promise<boolean> {
   if (useEditJob.getState().job) return false;
   const epoch = getAuthSessionEpoch();
@@ -245,6 +246,7 @@ export async function startEdit(ask: {
     if (stop.asked) throw new Stopped();
   };
   let unfinished: string | null = null;
+  const key = ask.finish && unfinishedKey();
   stopRequest = stop;
   useEditJob.setState({
     job: {
@@ -266,11 +268,13 @@ export async function startEdit(ask: {
             })
           : ask.model;
     goOn();
-    const body = ask.request(model);
+    const body = key ? { ...ask.request(model), unfinished: key } : ask.request(model);
+    if (key && ask.finish) rememberEdit({ key, at: Date.now(), ...ask.finish.later });
     const made = await (model.kind === "connected" ? runThere(body, stop) : runHere(body, stop));
     stillOurs();
-    unfinished = ask.finish ? made.id : null;
-    const kept = ask.finish ? await ask.finish(made, goOn) : made;
+    // A picture the user paid for is kept even when Stop comes during the last step.
+    unfinished = ask.finish && model.kind !== "connected" ? made.id : null;
+    const kept = ask.finish ? await ask.finish.run(made, goOn) : made;
     stillOurs();
     deliver(ask.key, kept);
     return true;
@@ -284,6 +288,7 @@ export async function startEdit(ask: {
     }
     return false;
   } finally {
+    if (key) forgetEdit(key);
     stopRequest = null;
     useEditJob.setState({ job: null });
   }

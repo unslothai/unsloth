@@ -16,6 +16,7 @@ import { AppSidebar } from "@/components/app-sidebar";
 import { CommandPalette } from "@/components/command-palette";
 import { HolidaySnow } from "@/features/holiday";
 import { useEditDownload } from "@/features/images/edit-bar/edit-download";
+import { hasUnfinishedEdits } from "@/features/images/edit-bar/edit-unfinished";
 import { Navbar } from "@/components/navbar";
 import { SidebarEdgeTrigger } from "@/components/sidebar-edge-trigger";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
@@ -591,6 +592,7 @@ function RootLayout() {
     }
     void backfillModelOverrides();
     void hydratePins();
+    if (hasUnfinishedEdits()) void import("@/features/images/edit-bar/edit-finish").then((m) => m.finishEarlierEdits());
   }, [isAuthFlowRoute, desktopShellReady]);
 
   useEffect(() => {

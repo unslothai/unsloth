@@ -191,6 +191,8 @@ export const ja = {
     alreadyShape: "この画像はすでに {shape} です",
     alreadyClear: "この画像には削除する背景がありません",
     cutoutFailed: "切り抜けるきれいな背景をモデルが作れませんでした。もう一度試すか、別のモデルを選んでください。",
+    unfinished: "未完了",
+    unfinishedHint: "この編集の最後の処理の前にページが閉じられました",
     holdOriginal: "押し続けると元の画像を表示",
     runningEdit: "編集中",
     runningCutout: "背景を削除中",

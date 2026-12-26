@@ -190,6 +190,8 @@ export const fr = {
     alreadyShape: "Cette image est déjà au format {shape}",
     alreadyClear: "Cette image n'a pas de fond à supprimer",
     cutoutFailed: "Le modèle n'a pas laissé de fond net à découper. Réessayez ou choisissez un autre modèle.",
+    unfinished: "Pas terminée",
+    unfinishedHint: "La page a été fermée avant la dernière étape de cette modification",
     holdOriginal: "Maintenez pour voir l'original",
     runningEdit: "Modification",
     runningCutout: "Suppression du fond",

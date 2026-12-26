@@ -3,7 +3,7 @@
 
 import type { GalleryImage } from "../api";
 
-type Sourced = Pick<GalleryImage, "id" | "sources">;
+type Sourced = Pick<GalleryImage, "id" | "sources" | "unfinished">;
 
 export interface StripStack<T> {
   image: T;
@@ -14,7 +14,8 @@ function originalOf(image: Sourced, byId: ReadonlyMap<string, Sourced>): string 
   const seen = new Set([image.id]);
   let at = image;
   for (;;) {
-    const source = at.sources?.init?.id;
+    // Not finished: never the face of its original's stack.
+    const source = at.unfinished ? undefined : at.sources?.init?.id;
     if (!source || seen.has(source)) return at.id;
     seen.add(source);
     const next = byId.get(source);

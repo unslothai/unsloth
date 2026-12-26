@@ -234,6 +234,7 @@ const BuiltItemCard = memo(function BuiltItemCard({
   menu = true,
   square: squareOverride,
 }: ItemCardProps & { /** A card drawn yesterday is dated again. */ day: string }) {
+  const t = useT();
   const locale = useLocale();
   useTimeFormat();
   const actions = useLibraryActions();
@@ -266,6 +267,14 @@ const BuiltItemCard = memo(function BuiltItemCard({
       {thumb ? (
         <>
           <ImageThumb item={item} square={square || fileKind(item) !== "image"} />
+          {item.unfinished && (
+            <span
+              title={t("imageEdit.unfinishedHint")}
+              className={cn(GLASS_SURFACE, "absolute top-2 left-2 inline-flex h-6 items-center rounded-full px-2 text-ui-12 leading-none")}
+            >
+              {t("imageEdit.unfinished")}
+            </span>
+          )}
           {showTime && (
             <span
               className={cn(

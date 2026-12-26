@@ -230,6 +230,7 @@ export interface DiffusionGenerateRequest {
   saved_prompt?: string;
   source_image?: string;
   temporary_chat?: string;
+  unfinished?: string;
   live_preview?: boolean;
   negative_prompt?: string;
   width?: number;
@@ -336,6 +337,8 @@ export interface ImageSourceRef {
 export interface GalleryImage {
   id: string;
   url: string;
+  /** Its page was closed before the last step of the edit. */
+  unfinished?: string | null;
   prompt: string;
   negative_prompt: string | null;
   width: number;
@@ -751,6 +754,13 @@ export async function getGallery(offset = 0, limit = 50, archived = false): Prom
       `/api/inference/images/gallery?offset=${offset}&limit=${limit}&archived=${archived}`,
     ),
   );
+}
+
+/** What was ordered with this key and still waits for the page's last step, listed yet or not. */
+export async function getUnfinishedImages(key: string): Promise<GalleryImage[]> {
+  return (
+    await parseJson<GalleryPage>(await authFetch(`/api/inference/images/gallery?unfinished=${encodeURIComponent(key)}`))
+  ).images;
 }
 
 export async function setGalleryImageFlags(

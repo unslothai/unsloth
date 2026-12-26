@@ -45,14 +45,12 @@ import { PaintbrushIcon } from "@/lib/paintbrush-icon";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { useEdgeFades } from "@/hooks/use-edge-fades";
-import { type GalleryImage, deleteGalleryImage, fetchGalleryBlob } from "../api";
+import type { GalleryImage } from "../api";
 import { ANNOTATION_COLORS } from "../edit-conditioning";
 import {
   clearedFrom,
   croppedPicture,
   cutFlatBackground,
-  cutKeyBackground,
-  erasedFrom,
   grown,
   hasTransparency,
   onWhite,
@@ -64,7 +62,10 @@ import {
   toPng,
   withMarks,
 } from "./edit-canvas";
+import { lastStep } from "./edit-finish";
+import type { UnfinishedEdit } from "./edit-unfinished";
 import {
+  KEY_COLORS,
   SHAPES,
   cutoutPrompt,
   describePrompt,
@@ -76,7 +77,7 @@ import {
   shapeRatio,
 } from "./edit-geometry";
 import { type EditDownload, type EditModelOffer, useEditDownload } from "./edit-download";
-import { type EditJob, fetchEditModel, keepCopy, saveCopy, setEditHost, startEdit, stopEdit, useEditJob } from "./edit-job";
+import { type EditJob, fetchEditModel, keepCopy, setEditHost, startEdit, stopEdit, useEditJob } from "./edit-job";
 import { type EditModel, type EditSource, editRequest, maxReferences, useEditModels } from "./edit-models";
 import { EditModelOfferCard } from "./edit-offer";
 import { type EditMode, useEditSession } from "./edit-session";
@@ -325,18 +326,6 @@ function ModelMenu({
   );
 }
 
-async function swapFor(
-  made: GalleryImage,
-  finished: () => Parameters<typeof saveCopy>[0] | Promise<Parameters<typeof saveCopy>[0]>,
-  goOn: () => void,
-): Promise<GalleryImage> {
-  const copy = await finished();
-  goOn();
-  const kept = await saveCopy(copy);
-  await deleteGalleryImage(made.id).catch(() => undefined);
-  return kept;
-}
-
 function ShapeRow() {
   const shape = useEditSession((state) => state.shape);
   const row = useRef<HTMLDivElement>(null);
@@ -514,6 +503,11 @@ export default function ImageEditBar({
     });
   };
 
+  const finishWith = (source: HTMLCanvasElement, from: EditSource, step: UnfinishedEdit["step"]) => ({
+    run: (made: GalleryImage, goOn: () => void) => lastStep(made, source, { name, step }, from, goOn),
+    later: { name, step, from: { galleryId, temporaryChat } },
+  });
+
   const erase = () => {
     if (busy || erased.length === 0) return;
     withModel(t("imageEdit.runsWhenReady"), eraseWith);
@@ -537,13 +531,7 @@ export default function ImageEditBar({
         model,
         request: (target) =>
           editRequest(target, { prompt: erasePrompt(key), title: name, image, width: picture.width, height: picture.height, from }),
-        finish: (made, goOn) =>
-          swapFor(made, async () => ({
-            image: toPng(erasedFrom(source, await openPicture(await fetchGalleryBlob(made.url)), erased)),
-            workflow: "erase",
-            prompt: name,
-            from,
-          }), goOn),
+        finish: finishWith(source, from, { tool: "erase", strokes: erased }),
       });
       if (!done && stillHere()) set({ mode: "erase" });
     });
@@ -578,11 +566,7 @@ export default function ImageEditBar({
         model,
         request: (target) =>
           editRequest(target, { prompt: cutoutPrompt(key), title: name, image, width: picture.width, height: picture.height, from }),
-        finish: async (made, goOn) => {
-          const cut = cutKeyBackground(picture, await openPicture(await fetchGalleryBlob(made.url)), key);
-          if (!cut) throw new Error(t("imageEdit.cutoutFailed"));
-          return swapFor(made, () => cutCopy(cut, from), goOn);
-        },
+        finish: finishWith(picture, from, { tool: "cutout", color: KEY_COLORS.indexOf(key) }),
       });
     });
 

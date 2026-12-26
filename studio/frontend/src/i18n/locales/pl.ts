@@ -190,6 +190,8 @@ export const pl = {
     alreadyShape: "Ten obraz ma już format {shape}",
     alreadyClear: "Ten obraz nie ma tła do usunięcia",
     cutoutFailed: "Model nie zostawił czystego tła do wycięcia. Spróbuj ponownie lub wybierz inny model.",
+    unfinished: "Nieukończone",
+    unfinishedHint: "Strona została zamknięta przed ostatnim krokiem tej edycji",
     holdOriginal: "Przytrzymaj, aby zobaczyć oryginał",
     runningEdit: "Edytowanie",
     runningCutout: "Usuwanie tła",

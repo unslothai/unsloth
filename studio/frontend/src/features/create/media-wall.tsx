@@ -55,6 +55,7 @@ import {
 } from "@/features/library/hooks";
 import { useLibraryStore } from "@/features/library/store";
 import { useSettingsDialogStore } from "@/features/settings";
+import { useT } from "@/i18n";
 import { useGalleryKeys } from "@/hooks/use-gallery-keys";
 import { GALLERY_ITEM_DRAG_TYPE } from "@/hooks/use-strip-reorder";
 import { type GalleryKind, subscribeGalleryChanged } from "@/lib/gallery-flags";
@@ -399,6 +400,7 @@ const WallTile = memo(function WallTile({
   tileAction: (item: LibraryItem) => WallAction | null;
   menuItems?: (item: LibraryItem) => ReactNode;
 }) {
+  const t = useT();
   const media = wallMedia(item.id);
   const visual = media !== "audio";
   const { url, failed } = useLibraryThumbnail(item, visual);
@@ -417,7 +419,13 @@ const WallTile = memo(function WallTile({
       tabIndex={tabIndex}
       data-open=""
       aria-label={`${picking ? "Select" : "Open"}: ${name || media}`}
-      title={item.name === (item.fileName ?? item.name) ? undefined : name}
+      title={
+        item.unfinished
+          ? t("imageEdit.unfinishedHint")
+          : item.name === (item.fileName ?? item.name)
+            ? undefined
+            : name
+      }
       aria-pressed={picking ? ticked : undefined}
       onClick={(event) => onPress(item, event)}
       className={cn(
@@ -493,6 +501,9 @@ const WallTile = memo(function WallTile({
               <span className={TILE_NOTE}>{clockText(seconds)}</span>
             ) : null}
             {item.media?.draft && <span className={TILE_NOTE}>Draft</span>}
+            {item.unfinished && (
+              <span className={TILE_NOTE}>{t("imageEdit.unfinished")}</span>
+            )}
           </span>
           <div
             className={cn(

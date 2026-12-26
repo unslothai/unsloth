@@ -210,6 +210,7 @@ _LOCAL_ONLY_FIELDS = frozenset(
         "saved_prompt",
         "source_image",
         "temporary_chat",
+        "unfinished",
         "snapback",
         "xy",
         "draft",

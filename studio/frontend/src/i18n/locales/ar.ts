@@ -190,6 +190,8 @@ export const ar = {
     alreadyShape: "هذه الصورة بالفعل {shape}",
     alreadyClear: "لا توجد خلفية لإزالتها في هذه الصورة",
     cutoutFailed: "لم يترك النموذج خلفية نظيفة لقصها. حاول مرة أخرى أو اختر نموذجًا آخر.",
+    unfinished: "غير مكتملة",
+    unfinishedHint: "أُغلقت الصفحة قبل الخطوة الأخيرة من هذا التعديل",
     holdOriginal: "اضغط مطولًا لرؤية الأصل",
     runningEdit: "جارٍ التعديل",
     runningCutout: "جارٍ إزالة الخلفية",

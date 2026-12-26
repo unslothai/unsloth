@@ -187,6 +187,8 @@ export const it = {
     alreadyShape: "Questa immagine è già {shape}",
     alreadyClear: "Questa immagine non ha uno sfondo da rimuovere",
     cutoutFailed: "Il modello non ha lasciato uno sfondo pulito da ritagliare. Riprova o scegli un altro modello.",
+    unfinished: "Non finita",
+    unfinishedHint: "La pagina è stata chiusa prima dell'ultimo passaggio di questa modifica",
     holdOriginal: "Tieni premuto per vedere l'originale",
     runningEdit: "Modifica in corso",
     runningCutout: "Rimozione dello sfondo",

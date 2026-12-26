@@ -6038,6 +6038,13 @@ class DiffusionGenerateRequest(BaseModel):
         description = "Id of the unsaved chat the picture was opened in (empty before its first message). The "
         "result is listed nowhere until that chat is saved.",
     )
+    unfinished: Optional[str] = Field(
+        None,
+        pattern = r"^[A-Za-z0-9_-]{8,64}$",
+        description = "Set by a page that still has a last step to do with the picture (erase, remove background): "
+        "a key it finds the picture by. The gallery lists the picture only a few minutes later, marked unfinished, "
+        "unless the page has put the finished one in its place.",
+    )
     live_preview: Optional[bool] = Field(
         None,
         description = "Stream a small live preview of the image while it denoises (generate-progress "
@@ -6582,6 +6589,10 @@ class GalleryImage(BaseModel):
         "size, seed) and timing, or `error` when it did not run; null = no pass",
     )
     created_at: float = Field(..., description = "Creation time (epoch seconds)")
+    unfinished: Optional[str] = Field(
+        None,
+        description = "Set on a picture whose page was closed before the last step of its edit; null = finished",
+    )
     # Library state, not recipe: stored beside the PNG, so older files simply read as unset.
     archived: bool = Field(False, description = "Moved to the archived shelf, hidden from the strip")
     order_at: Optional[float] = Field(

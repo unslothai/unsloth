@@ -181,6 +181,7 @@ export const wallStacks = (
       return {
         id: item.id,
         sources: source ? { init: { id: `image:${source}` } } : null,
+        unfinished: item.unfinished ? item.id : null,
         item,
       };
     }),

@@ -190,6 +190,8 @@ export const cs = {
     alreadyShape: "Tento obrázek už má tvar {shape}",
     alreadyClear: "Tento obrázek nemá pozadí, které by šlo odstranit",
     cutoutFailed: "Model nenechal čisté pozadí k vyříznutí. Zkuste to znovu nebo vyberte jiný model.",
+    unfinished: "Nedokončeno",
+    unfinishedHint: "Stránka byla zavřena před posledním krokem této úpravy",
     holdOriginal: "Podržením zobrazíte originál",
     runningEdit: "Upravuje se",
     runningCutout: "Odstraňuje se pozadí",

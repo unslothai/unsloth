@@ -188,6 +188,8 @@ export const sv = {
     alreadyShape: "Bilden är redan {shape}",
     alreadyClear: "Bilden har ingen bakgrund att ta bort",
     cutoutFailed: "Modellen lämnade ingen ren bakgrund att klippa bort. Försök igen eller välj en annan modell.",
+    unfinished: "Inte klar",
+    unfinishedHint: "Sidan stängdes före det sista steget i redigeringen",
     holdOriginal: "Håll ned för att se originalet",
     runningEdit: "Redigerar",
     runningCutout: "Tar bort bakgrunden",

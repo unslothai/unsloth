@@ -86,6 +86,7 @@ def _item(
     run_id: Optional[str] = None,
     audio: Optional[dict] = None,
     media: Optional[dict] = None,
+    unfinished: bool = False,
 ) -> dict:
     return {
         "id": item_id,
@@ -108,6 +109,7 @@ def _item(
         "audio": audio,
         "media": media,
         "archived": archived,
+        **({"unfinished": True} if unfinished else {}),
         "_fingerprint": fingerprint,
     }
 
@@ -612,6 +614,7 @@ def _gallery_items(kind: str) -> list[dict]:
                     archived = archived,
                     audio = _audio_details(record) if kind == "audio" else None,
                     media = _media_details(record),
+                    unfinished = bool(record.get("unfinished")),
                 )
             )
             if sidecar is not None:
