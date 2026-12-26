@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Plan mode is enforced by a PreToolUse hook, since SKILL.md prompting alone is not reliable."""
-
 from __future__ import annotations
 
 import json
@@ -20,7 +18,7 @@ def _plugin(tmp_path):
 
 @pytest.fixture(params = ["exec", "shell"])
 def hook_form(request, monkeypatch):
-    # Claude Code before 2.1.139 has no exec form, so it gets the shell string.
+    # Claude Code before 2.1.139 has no exec form.
     version = start._CLAUDE_HOOK_ARGS_MIN_VERSION if request.param == "exec" else (2, 1, 100)
     monkeypatch.setattr(start, "_claude_version", lambda: version)
     return request.param
@@ -99,7 +97,7 @@ def test_gate_allows_every_non_plan_mode(tmp_path, mode):
 
 @pytest.mark.parametrize("payload", ["", "not json", "[]", "null", "{}"])
 def test_gate_fails_open_on_unusable_input(tmp_path, payload):
-    # A hook crash would block the parent session, so anything unparsable allows.
+    # A hook crash would block the parent session.
     gate = _plugin(tmp_path) / "hooks" / "plan_gate.py"
 
     result = _run_gate(gate, payload)
@@ -117,7 +115,6 @@ def test_plugin_still_writes_the_mcp_server_and_skill(tmp_path):
 
 
 def test_wsl_run_clears_a_gate_left_by_an_earlier_windows_run(tmp_path, monkeypatch):
-    # A persisted plugin dir from a Windows run would ship an unusable interpreter path.
     plugin = _plugin(tmp_path)
     gate = plugin / "hooks" / "plan_gate.py"
     hooks = plugin / "hooks" / "hooks.json"
@@ -132,7 +129,7 @@ def test_wsl_run_clears_a_gate_left_by_an_earlier_windows_run(tmp_path, monkeypa
 
 
 def test_hook_command_survives_a_missing_gate_and_a_path_with_spaces(tmp_path, hook_form):
-    # A missing gate must exit 1 (fails open), not 2 (denies the tool in every mode).
+    # Exit 1 fails open, but exit 2 would deny the tool in every mode.
     plugin = _plugin(tmp_path / "dir with space")
     hook = json.loads((plugin / "hooks" / "hooks.json").read_text())
     hook = hook["hooks"]["PreToolUse"][0]["hooks"][0]
@@ -149,7 +146,7 @@ def test_hook_command_survives_a_missing_gate_and_a_path_with_spaces(tmp_path, h
 
 @pytest.mark.parametrize("hostile", ["sub$(echo X)", "tick`echo X`", "var$HOME", "pct%TEMP%pct"])
 def test_gate_survives_shell_metacharacters_in_its_path(tmp_path, hostile, hook_form):
-    # These expand under sh (or cmd, %VAR%) before Python sees the path.
+    # These expand under sh or cmd before Python sees the path.
     plugin = _plugin(tmp_path / hostile)
     hook = json.loads((plugin / "hooks" / "hooks.json").read_text())["hooks"]["PreToolUse"][0][
         "hooks"

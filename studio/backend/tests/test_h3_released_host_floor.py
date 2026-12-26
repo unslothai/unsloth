@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Released-floor cases, sized from an RTX 3090 in a 32 GB Linux PC."""
-
 import dataclasses
 import gc
 import os
@@ -124,7 +122,7 @@ def test_a_lora_loads_where_the_model_does(host, card):
 def test_a_lora_on_the_modulation_is_refused_before_the_download(
     host, card, monkeypatch, ram_gb, planned
 ):
-    """It runs on the released bf16 denoiser, which only its file says: the load looks again once it has read it."""
+    """Only the file says the denoiser is bf16, so the load checks again after reading it."""
     host(total_gb = ram_gb, available_gb = ram_gb - 4)
     card(24576)
     plans = []
@@ -171,7 +169,7 @@ def test_the_plan_the_page_downloads_first_says_so_too(
 
     monkeypatch.setattr("utils.hf_cache_settings.active_hf_hub_cache", lambda: str(tmp_path))
     hosted._hub(monkeypatch)
-    # This case needs the mocked header even when the test runner has HF_HUB_OFFLINE set.
+    # The mocked header is needed even if the runner sets HF_HUB_OFFLINE.
     monkeypatch.setattr("core.inference.hub_reachability.offline_mode", lambda: False)
     host(total_gb = ram_gb, available_gb = ram_gb - 4)
     card(24576)
@@ -246,7 +244,6 @@ def test_every_other_small_host_is_refused_as_before(
     "free_gb, quantised, kwargs, needs",
     [
         (24.8, True, {}, None),  # the RTX 3090's log
-        # another program holds part of the card
         (14.0, True, {}, "30 GB of free system RAM with the 14 GB free"),
         (
             11.0,
@@ -297,7 +294,7 @@ def test_side_branch_bytes(tmp_path):
 
 
 class _Residency(residency_mod.H3Residency):
-    """The real plan and fit over 50 blocks; apply records the moves instead of making them."""
+    """apply records the moves instead of making them."""
 
     def __init__(
         self,
@@ -357,7 +354,7 @@ def _render(
     frames = 124,
     usable_gb = 24.8,
 ):
-    """``generate`` up to its host-RAM check, which raises ``_Admitted`` once the check passes with blocks to move."""
+    """Raises _Admitted once the host-RAM check passes with blocks to move."""
     check = vmh3.h3_host_ram_shortfall
 
     def checked(*args, **kwargs):
@@ -571,7 +568,6 @@ def test_the_pins_of_a_small_pc_stop_earlier(host, monkeypatch, total_gb, deferr
 def test_a_small_host_loads_with_the_blocks_of_the_default_clip_on_the_card(
     host, monkeypatch, total_gb, env, system, size
 ):
-    """The load gate counts on the default clip's released copies, so the load itself has to release them."""
     host(total_gb = total_gb, available_gb = 28.0)
     monkeypatch.setattr(platform, "system", lambda: system)
     for name, value in env.items():
@@ -828,7 +824,6 @@ def test_a_load_refused_at_placement_frees_the_model_and_says_why(
     def load(*_a, **_k):
         _load_on_cuda(backend, transformer_quant = "none")
 
-    # The worker's first step without the download: its failure handling.
     monkeypatch.setattr(v, "_detect_load_family", load)
     backend._run_load(repo_id = H3.base_repo, _load_token = backend._load_token)
     assert "with the 14 GB free on this GPU" in backend._loading.error

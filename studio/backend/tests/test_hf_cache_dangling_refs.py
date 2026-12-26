@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Recovery never mutates the cache: ref deletion is not race-free, since the Hub writes refs in place."""
+"""Recovery never mutates the cache: ref deletion races, since the Hub writes refs in place."""
 
 from __future__ import annotations
 
@@ -30,8 +30,7 @@ def _build_repo(
     payload: bytes = b"\0" * 11,
     snapshots: tuple[str, ...] = (SNAPSHOT,),
 ) -> Path:
-    """A cache repo shaped like HF's, using regular files rather than symlinks: a regular file
-    resolves to itself, so the real scanner runs without the Windows symlink privilege."""
+    """Regular files, not symlinks, so the real scanner runs without the Windows symlink privilege."""
     repo_dir = cache_root / name
     refs = repo_dir / "refs"
     refs.mkdir(parents = True, exist_ok = True)
@@ -67,14 +66,12 @@ def _only_repo(cache_root: Path, monkeypatch):
 
 
 def _empty_cache_info(cls):
-    """An empty ``HFCacheInfo``: fields are read off the dataclass rather than named, so a release
-    adding or dropping one cannot fail this test on a signature it never exercises."""
+    """Fields come off the dataclass, so a release adding or dropping one cannot break this test."""
     known = {"size_on_disk": 0, "repos": frozenset(), "warnings": []}
     return cls(**{f.name: known.get(f.name, frozenset()) for f in dataclasses.fields(cls)})
 
 
 def test_huggingface_hub_really_hides_a_repo_behind_a_dangling_ref(tmp_path):
-    """Baseline for the bug: the snapshot is intact, yet the repo is dropped."""
     from huggingface_hub import scan_cache_dir
 
     repo_dir = _build_repo(tmp_path)
@@ -122,7 +119,6 @@ def test_recovery_reads_a_multi_file_multi_revision_repo(tmp_path, monkeypatch):
 
 
 def test_a_still_resolvable_ref_keeps_its_revision_mapping(tmp_path, monkeypatch):
-    """One good ref plus one stale ref: hub drops the repo, we keep the mapping."""
     repo_dir = _build_repo(tmp_path, ref = SNAPSHOT, extra_refs = {"stale": UPSTREAM_HEAD})
 
     repo = _only_repo(tmp_path, monkeypatch)
@@ -150,8 +146,7 @@ def test_a_healthy_cache_is_returned_untouched(tmp_path, monkeypatch):
 
 
 def test_a_download_that_has_only_written_its_ref_is_not_invented(tmp_path, monkeypatch):
-    """snapshot_download writes refs/<revision> before fetching the first file, so there is no
-    snapshot to recover yet and nothing may be reported as downloaded."""
+    """snapshot_download writes refs/<revision> before fetching the first file."""
     repo_dir = tmp_path / "models--Org--Model"
     (repo_dir / "snapshots").mkdir(parents = True)
     (repo_dir / "refs").mkdir(parents = True)
@@ -162,7 +157,6 @@ def test_a_download_that_has_only_written_its_ref_is_not_invented(tmp_path, monk
 
 
 def test_a_broken_symlink_costs_its_file_and_not_the_repo(tmp_path, monkeypatch):
-    """A broken link must not hide readable files beside it."""
     repo_dir = _build_repo(tmp_path, ref = SNAPSHOT)
     broken = repo_dir / "snapshots" / SNAPSHOT / "weights.bin"
     try:
@@ -178,7 +172,6 @@ def test_a_broken_symlink_costs_its_file_and_not_the_repo(tmp_path, monkeypatch)
 
 
 def test_a_stray_file_under_snapshots_costs_itself_and_not_the_repo(tmp_path, monkeypatch):
-    """A stray snapshot file is not a revision."""
     repo_dir = _build_repo(tmp_path, ref = SNAPSHOT)
     (repo_dir / "snapshots" / "notes.txt").write_text("stray", encoding = "utf-8")
 
@@ -188,14 +181,12 @@ def test_a_stray_file_under_snapshots_costs_itself_and_not_the_repo(tmp_path, mo
 
 
 def test_a_repo_dropped_for_a_reason_this_cannot_see_is_not_invented(tmp_path):
-    """Do not invent a row when the on-disk state does not explain the omission."""
     repo_dir = _build_repo(tmp_path, ref = SNAPSHOT)
 
     assert inventory_scan._recover_repo_dropped_by_scan(repo_dir) is None
 
 
 def test_a_refs_file_where_the_refs_directory_belongs_stays_omitted(tmp_path, monkeypatch):
-    """Unreadable refs provide too little information to recover the repo."""
     repo_dir = _build_repo(tmp_path, ref = None)
     shutil.rmtree(repo_dir / "refs")
     (repo_dir / "refs").write_text(SNAPSHOT, encoding = "utf-8")
@@ -213,8 +204,7 @@ def test_an_unrelated_repo_is_never_disturbed(tmp_path, monkeypatch):
 
 
 def test_an_unreadable_repo_does_not_abort_the_recovery(tmp_path):
-    """One unreadable repo must not stop the others being recovered. Scoped to the recovery pass:
-    scan_cache_dir itself raises on an unreadable repo dir, upstream of this code."""
+    """scan_cache_dir itself raises on an unreadable repo dir, so only the recovery pass is tested."""
     from huggingface_hub import HFCacheInfo
 
     hidden = _build_repo(tmp_path)
@@ -261,8 +251,7 @@ def test_a_decodable_appledouble_refs_companion_does_not_hide_the_repo(tmp_path,
 
 
 def test_a_scan_object_without_warnings_still_reaches_the_caller(tmp_path, monkeypatch):
-    """The gate must read .warnings defensively: an AttributeError here lands in the per-root
-    ``except Exception`` and silently blanks the whole cache."""
+    """An AttributeError on .warnings lands in the per-root except and blanks the whole cache."""
     from types import SimpleNamespace
 
     import huggingface_hub
@@ -277,7 +266,7 @@ def test_a_scan_object_without_warnings_still_reaches_the_caller(tmp_path, monke
 
 
 def test_recovered_entries_match_the_huggingface_hub_field_surface():
-    """Recovered entries are duck-typed, so this test guards upstream field drift."""
+    """Recovered entries are duck-typed, so guard against upstream field drift."""
     from huggingface_hub import CachedFileInfo, CachedRepoInfo, CachedRevisionInfo
 
     pairs = (
@@ -293,7 +282,6 @@ def test_recovered_entries_match_the_huggingface_hub_field_surface():
 
 
 def test_a_recovered_repo_survives_delete_revisions(tmp_path, monkeypatch):
-    """Recovered repos must survive delete_revisions, which keys by repo and diffs .revisions."""
     repo_dir = _build_repo(tmp_path)
     scan = _scan(tmp_path, monkeypatch)[0]
 
@@ -309,7 +297,6 @@ def _autoload_rows(
     *,
     gguf: bool = False,
 ) -> list[dict]:
-    """What chat auto-load sees: GET /api/hub/cached-models, or /cached-gguf with *gguf* set."""
     from hub.services.models import cache_inventory
     from types import SimpleNamespace
 
@@ -328,8 +315,6 @@ def _autoload_rows(
 
 
 def test_auto_load_sees_a_model_hidden_behind_a_dangling_ref(tmp_path, monkeypatch):
-    """End to end: the snapshot is on disk and the picker lists it, but the inventory reported
-    nothing downloaded and the app re-downloaded."""
     repo_dir = _build_repo(tmp_path)
     snapshot = repo_dir / "snapshots" / SNAPSHOT
     (snapshot / "config.json").write_text("{}", encoding = "utf-8")
@@ -353,7 +338,6 @@ def test_a_resolvable_repo_still_loads_by_repo_id(tmp_path, monkeypatch):
 
 
 def test_default_ref_resolves_only_when_main_names_a_snapshot(tmp_path):
-    """refs/main pins only if it names an on-disk snapshot; dangling refs fall through."""
     dangling = _build_repo(tmp_path, name = "models--Org--Dangling")
     resolved = _build_repo(tmp_path, ref = SNAPSHOT, name = "models--Org--Resolved")
     detached = _build_repo(tmp_path, ref = None, name = "models--Org--Detached")
@@ -387,7 +371,6 @@ def _age(path: Path, seconds: float) -> None:
 
 
 def _autoload_gguf_rows(cache_root: Path, monkeypatch) -> list[dict]:
-    """What chat auto-load sees for GGUF: GET /api/hub/cached-gguf."""
     return _autoload_rows(cache_root, monkeypatch, gguf = True)
 
 
@@ -398,8 +381,7 @@ def _two_snapshot_repo(
     *,
     ref: str | None = UPSTREAM_HEAD,
 ) -> Path:
-    """Payload sits in the older of two snapshots; a metadata probe adds a newer weightless one;
-    ref=None is what a commit-pinned fetch leaves, since only a branch or tag gets a ref."""
+    """ref=None is what a commit-pinned fetch leaves, since only a branch or tag gets a ref."""
     repo_dir = cache_root / "models--Org--Model"
     (repo_dir / "blobs").mkdir(parents = True, exist_ok = True)
     (repo_dir / "refs").mkdir(parents = True, exist_ok = True)
@@ -416,7 +398,6 @@ def _two_snapshot_repo(
 
 
 def test_load_id_names_the_snapshot_holding_the_safetensors_payload(tmp_path, monkeypatch):
-    """The row sums weights over all revisions, so the payload may sit in an older snapshot."""
     repo_dir = _two_snapshot_repo(
         tmp_path,
         older_files = {"config.json": b"{}", "model.safetensors": b"\0" * 11},
@@ -435,7 +416,6 @@ def test_load_id_names_the_snapshot_holding_the_safetensors_payload(tmp_path, mo
 
 
 def test_load_id_names_the_snapshot_holding_the_advertised_gguf_quant(tmp_path, monkeypatch):
-    """GGUF is the same: the row sums quants across revisions; lookup reads only load_id."""
     from hub.utils.gguf import list_local_gguf_variants
 
     repo_dir = _two_snapshot_repo(
@@ -457,7 +437,6 @@ def test_load_id_names_the_snapshot_holding_the_advertised_gguf_quant(tmp_path, 
 
 
 def test_load_id_still_prefers_the_newest_snapshot_that_holds_the_payload(tmp_path, monkeypatch):
-    """The payload rule must not pin stale revisions; with both runnable, the newest wins."""
     repo_dir = _two_snapshot_repo(
         tmp_path,
         older_files = {"config.json": b"{}", "model.safetensors": b"\0" * 11},
@@ -470,8 +449,7 @@ def test_load_id_still_prefers_the_newest_snapshot_that_holds_the_payload(tmp_pa
 
 
 def test_load_id_leaves_the_payload_snapshot_when_main_resolves_elsewhere(tmp_path, monkeypatch):
-    """A resolving ``refs/main`` is not enough: the metadata probe that strands the weights in an
-    older snapshot repoints it at the weightless one, so loading by repo id finds no weights."""
+    """The metadata probe can repoint refs/main at the weightless snapshot."""
     repo_dir = _two_snapshot_repo(
         tmp_path,
         older_files = {"config.json": b"{}", "model.safetensors": b"\0" * 11},
@@ -495,8 +473,6 @@ def test_load_id_leaves_the_payload_snapshot_when_main_resolves_elsewhere(tmp_pa
 
 
 def test_load_id_stays_the_repo_id_when_main_resolves_onto_the_payload(tmp_path, monkeypatch):
-    """The rule must stay narrow: when ``refs/main`` names a snapshot that does hold the payload,
-    the pinned revision keeps winning and the row keeps the repo id."""
     _two_snapshot_repo(
         tmp_path,
         older_files = {"config.json": b"{}", "model.safetensors": b"\0" * 11},
@@ -510,8 +486,7 @@ def test_load_id_stays_the_repo_id_when_main_resolves_onto_the_payload(tmp_path,
 
 
 def _local_gguf_variants_for_autoload(row: dict, cache_root: Path) -> list[str]:
-    """The quants chat auto-load is offered: GET /api/models/gguf-variants with ``preferLocalCache``
-    and the row's ``cache_path``, exactly as chat-adapter calls it before /load."""
+    """Mirrors the gguf-variants call chat-adapter makes before /load."""
     import asyncio
 
     from hub.services.models import gguf_variants
@@ -543,8 +518,6 @@ def _listed_gguf_variants(row: dict, cache_root: Path) -> list[str]:
 
 
 def test_a_half_split_quant_shadows_neither_the_load_id_nor_the_variants(tmp_path, monkeypatch):
-    """A half-split quant in the newest snapshot must not shadow the load id or the variants; both
-    must name one directory, since they are only correct together."""
     from hub.utils.gguf import list_local_gguf_variants
 
     repo_dir = _two_snapshot_repo(
@@ -596,8 +569,6 @@ def test_a_half_split_quant_shadows_neither_the_load_id_nor_the_variants(tmp_pat
 def test_gguf_variants_still_list_when_no_snapshot_is_complete(
     newer_files, listed, offered, tmp_path, monkeypatch
 ):
-    """The completeness preference must not empty the list, nor offer a quant short a shard while a
-    whole one sits beside it."""
     repo_dir = _two_snapshot_repo(
         tmp_path,
         older_files = {"Model-Q4_K_M-00001-of-00002.gguf": b"\0" * 32},
@@ -613,7 +584,6 @@ def test_gguf_variants_still_list_when_no_snapshot_is_complete(
 
 
 def test_a_broken_symlink_costs_its_quant_and_leaves_the_clean_one_loadable(tmp_path, monkeypatch):
-    """Recovery keeps a clean quant loadable without offering the broken one."""
     repo_dir = tmp_path / "models--Org--Model"
     snapshot = repo_dir / "snapshots" / SNAPSHOT
     snapshot.mkdir(parents = True)
@@ -668,7 +638,7 @@ def test_a_whole_quant_in_a_mixed_newest_snapshot_beats_an_older_larger_one(tmp_
 
 
 def test_load_id_is_not_pinned_to_a_snapshot_that_has_no_config(tmp_path, monkeypatch):
-    """Keep the repo id, not a weight-only snapshot, since from_pretrained needs config.json inside it."""
+    """from_pretrained needs config.json inside the pinned snapshot."""
     _two_snapshot_repo(
         tmp_path,
         older_files = {"model.safetensors": b"\0" * 11},
@@ -688,7 +658,6 @@ def test_load_id_is_not_pinned_to_a_snapshot_that_has_no_config(tmp_path, monkey
 
 
 def test_no_snapshot_holds_the_payload_so_a_dangling_ref_pins_nothing(tmp_path, monkeypatch):
-    """With no payload snapshot, a dangling refs/main must not pin the newest one; the repo id is safer."""
     _two_snapshot_repo(
         tmp_path,
         older_files = {"model.safetensors": b"\0" * 11},
@@ -767,9 +736,7 @@ def test_metadata_describes_the_snapshot_the_row_hands_out(
 
 
 def test_a_companion_only_snapshot_is_not_a_gguf_payload(tmp_path, monkeypatch):
-    """``MTP/`` drafters are recognisable only from the snapshot-relative path (``huggingface_hub``
-    sets ``file_name`` to the bare name for nested files). Matching bare names let a drafter-only
-    snapshot win the load id, where the variant lister offers nothing."""
+    """MTP/ drafters are recognisable only by snapshot-relative path; file_name is bare when nested."""
     from hub.utils.gguf import list_local_gguf_variants
 
     repo_dir = _two_snapshot_repo(
@@ -809,8 +776,7 @@ def test_a_companion_only_snapshot_is_not_a_gguf_payload(tmp_path, monkeypatch):
 def test_vision_is_reported_only_from_the_snapshot_the_row_pins(
     older_files, newer_files, has_vision, tmp_path, monkeypatch
 ):
-    """The load path looks for companions no higher than the selected snapshot directory, so a
-    projector in any other snapshot is unreachable and must not be advertised."""
+    """The load path looks for companions no higher than the selected snapshot directory."""
     from hub.utils.gguf import list_gguf_variants_from_hf_cache
 
     repo_dir = _two_snapshot_repo(
@@ -840,8 +806,6 @@ def test_vision_is_reported_only_from_the_snapshot_the_row_pins(
     ],
 )
 def test_an_empty_projector_is_not_vision_support(tmp_path, monkeypatch, projector, has_vision):
-    """has_vision came off the filename alone, so an interrupted companion download advertised a
-    projector llama.cpp cannot open while the row's own quant stayed whole."""
     from hub.utils.gguf import list_local_gguf_variants
 
     _snapshot_repo(
@@ -883,8 +847,7 @@ def test_an_empty_projector_is_not_vision_support(tmp_path, monkeypatch, project
     ],
 )
 def test_a_manifestless_torn_quant_is_still_reported(tmp_path, monkeypatch, files, torn):
-    """Every other quant signal comes from a manifest, a marker or the completed set, and an
-    interrupted attempt leaves none of those, so the shards are the only evidence of a torn split."""
+    """An interrupted attempt leaves no manifest or marker, so shards are the only torn-split evidence."""
     _repo_with(tmp_path, snapshots = {SNAPSHOT: files}, refs = {"main": UPSTREAM_HEAD})
     rows = _autoload_gguf_rows(tmp_path, monkeypatch)
     assert rows[0]["partial"] is torn
@@ -892,7 +855,6 @@ def test_a_manifestless_torn_quant_is_still_reported(tmp_path, monkeypatch, file
 
 
 def test_a_repo_root_drafter_still_leaves_a_real_quant_selectable(tmp_path, monkeypatch):
-    """A drafter beside a real quant still makes a payload snapshot; the rule stays narrow."""
     repo_dir = _two_snapshot_repo(
         tmp_path,
         older_files = {"Model-Q4_K_M.gguf": b"\0" * 32},
@@ -905,8 +867,7 @@ def test_a_repo_root_drafter_still_leaves_a_real_quant_selectable(tmp_path, monk
 
 
 def _write_repo_wide_signal(kind: str, hub_cache: Path) -> None:
-    """Either repo-wide partial signal, neither of which records a revision. The manifest names a
-    file the pinned older snapshot holds at a different size, as a renamed revision leaves behind."""
+    """Neither repo-wide partial signal records a revision."""
     from hub.utils import download_manifest
 
     if kind == "marker":
@@ -955,7 +916,6 @@ def _write_repo_wide_signal(kind: str, hub_cache: Path) -> None:
 def test_repo_wide_partial_signals_are_charged_to_the_newest_snapshot(
     signal, newer_files, ref, advertised, partial, tmp_path, monkeypatch
 ):
-    """Cancel marker and repo manifest only record the last attempt, so the newest snapshot owns them."""
     repo_dir = _two_snapshot_repo(
         tmp_path,
         older_files = {"config.json": b"{}", "model.safetensors": b"\0" * 11},
@@ -975,7 +935,6 @@ def test_repo_wide_partial_signals_are_charged_to_the_newest_snapshot(
 
 
 def test_gguf_partial_is_judged_against_the_snapshot_the_row_advertises(tmp_path, monkeypatch):
-    """GGUF partial must use the advertised snapshot, or an interrupted re-download flips can_chat."""
     from hub.utils.gguf import list_local_gguf_variants
 
     repo_dir = _two_snapshot_repo(
@@ -996,7 +955,6 @@ def test_gguf_partial_is_judged_against_the_snapshot_the_row_advertises(tmp_path
 
 
 def test_a_gguf_download_interrupted_in_its_own_snapshot_is_still_partial(tmp_path, monkeypatch):
-    """With no complete quant, the newest snapshot is used, and its .incomplete blob keeps it partial."""
     repo_dir = _two_snapshot_repo(
         tmp_path,
         older_files = {"Model-Q4_K_M-00001-of-00002.gguf": b"\0" * 32},
@@ -1033,9 +991,6 @@ def test_a_gguf_download_interrupted_in_its_own_snapshot_is_still_partial(tmp_pa
 def test_a_dangling_ref_keeps_a_legacy_partial_signal_for_a_broken_snapshot(
     older_files, partial, tmp_path, monkeypatch
 ):
-    """A legacy interrupted GGUF download predates the manifest, so its only trace is an
-    ``.incomplete`` blob. A later update rewrote ``refs/main`` and fetched no file, making the ref
-    dangle; suppressing every repo-wide signal on sight then reported the row chattable."""
     repo_dir = _two_snapshot_repo(
         tmp_path,
         older_files = older_files,
@@ -1138,8 +1093,6 @@ def test_a_dangling_ref_keeps_a_legacy_partial_signal_for_a_broken_snapshot(
 def test_a_dangling_ref_keeps_a_legacy_partial_signal_for_a_half_fetched_snapshot(
     older_files, partial, tmp_path, monkeypatch
 ):
-    """The same bytes on disk went partial while ``refs/main`` resolved, then chattable once a later
-    attempt rewrote the ref and materialised no directory, so the row offered unfetched shards."""
     repo_dir = _two_snapshot_repo(
         tmp_path,
         older_files = older_files,
@@ -1202,9 +1155,6 @@ def test_a_dangling_ref_keeps_a_legacy_partial_signal_for_a_half_fetched_snapsho
 def test_a_recovered_snapshot_short_a_shard_is_partial_with_no_other_signal(
     older_files, partial, tmp_path, monkeypatch
 ):
-    """The recovery is what puts this row on screen at all (``scan_cache_dir`` drops the repo), so a
-    snapshot it restores must be judged on its own contents when the interrupted attempt left
-    nothing else behind, or the row advertises ``can_chat`` for a payload short a shard."""
     repo_dir = _two_snapshot_repo(
         tmp_path,
         older_files = older_files,
@@ -1221,8 +1171,6 @@ def test_a_recovered_snapshot_short_a_shard_is_partial_with_no_other_signal(
 
 
 def test_a_resolving_ref_is_not_judged_on_the_recovery_walk(tmp_path, monkeypatch):
-    """The new signal is scoped to the rows the recovery adds. With ``refs/main`` naming a snapshot
-    on disk the repo is one ``scan_cache_dir`` already returns, and its answer is left alone."""
     repo_dir = _two_snapshot_repo(
         tmp_path,
         older_files = {
@@ -1244,7 +1192,7 @@ def test_a_resolving_ref_is_not_judged_on_the_recovery_walk(tmp_path, monkeypatc
 def test_an_update_that_never_materialised_leaves_the_cached_payload_chattable(
     signal, tmp_path, monkeypatch
 ):
-    """refs/main is rewritten before the first byte; the old complete snapshot must not arrive partial."""
+    """refs/main is rewritten before the first byte is downloaded."""
     repo_dir = _build_repo(tmp_path, ref = UPSTREAM_HEAD)
     snapshot = repo_dir / "snapshots" / SNAPSHOT
     (snapshot / "config.json").write_text("{}", encoding = "utf-8")
@@ -1308,8 +1256,7 @@ def test_a_gguf_variant_manifest_is_scoped_to_the_snapshot_the_row_pins(
 def test_a_gguf_variant_marker_from_a_newer_attempt_does_not_disable_the_pinned_quant(
     tmp_path, monkeypatch
 ):
-    """The GGUF twin of the repo-wide marker rule. A cancel marker is keyed by (repo, variant) with
-    no revision, so cancelling a re-download of a held quant marked the complete copy broken."""
+    """A cancel marker is keyed by (repo, variant) with no revision."""
     from hub.utils import download_manifest
     from hub.utils.gguf import list_local_gguf_variants
 
@@ -1335,8 +1282,6 @@ def test_a_gguf_variant_marker_from_a_newer_attempt_does_not_disable_the_pinned_
 def test_a_gguf_variant_marker_against_the_advertised_snapshot_is_still_partial(
     tmp_path, monkeypatch
 ):
-    """Negative side of the same rule: when the row advertises the newest snapshot the marker does
-    describe the attempt that wrote it, so the quant stays broken and the row keeps its resume."""
     from hub.utils import download_manifest
 
     repo_dir = _two_snapshot_repo(
@@ -1357,7 +1302,6 @@ def test_a_gguf_variant_marker_against_the_advertised_snapshot_is_still_partial(
 
 
 def test_a_marker_for_another_quant_still_leaves_the_pinned_one_chattable(tmp_path, monkeypatch):
-    """A cancelled quant that the load id does not resolve must not veto the clean one."""
     from hub.utils import download_manifest
 
     repo_dir = _two_snapshot_repo(
@@ -1376,9 +1320,7 @@ def test_a_marker_for_another_quant_still_leaves_the_pinned_one_chattable(tmp_pa
 
 
 def test_equal_mtime_snapshots_order_the_same_way_whatever_the_iteration_order(tmp_path):
-    """Selection ran off directory mtime alone, which is not a total order: candidates reach the row
-    through a ``frozenset`` and the variant walk through ``iterdir()``, so equal mtimes picked
-    different directories."""
+    """Directory mtime alone is not a total order, and candidate iteration order differs."""
     from hub.services.models import cache_inventory
 
     first = tmp_path / "snapshots" / OLDER
@@ -1395,7 +1337,6 @@ def test_equal_mtime_snapshots_order_the_same_way_whatever_the_iteration_order(t
 
 
 def test_the_row_and_the_picker_agree_on_equal_mtime_snapshots(tmp_path, monkeypatch):
-    """Equal mtimes: the row and the picker must pin the same snapshot, or offered quants will not load."""
     from hub.utils.gguf import iter_hf_cache_snapshots, list_local_gguf_variants
 
     repo_dir = _two_snapshot_repo(
@@ -1419,8 +1360,6 @@ def test_the_row_and_the_picker_agree_on_equal_mtime_snapshots(tmp_path, monkeyp
 
 
 def test_vision_does_not_travel_between_two_cache_roots(tmp_path, monkeypatch):
-    """The same repo can sit in the active hub cache and in a previous one. One row survives the
-    merge and only its directory loads, so the loser's projector flag must not carry over."""
     from types import SimpleNamespace
 
     from hub.services.models import cache_inventory
@@ -1477,8 +1416,7 @@ _MTIME_READERS = {
     "hub/utils/gguf.py": frozenset(),
     "hub/services/models/cache_inventory.py": frozenset({"_blob_mtime"}),
     "hub/utils/inventory_scan.py": frozenset({"_recover_repo_dropped_by_scan"}),
-    # Listed so the snapshot selectors cannot reintroduce their own mtime reads. _adapter_gguf_beside picks
-    # among adapter GGUFs in a local export folder, not HF snapshots, and breaks mtime ties by file name.
+    # _adapter_gguf_beside may read mtime: it picks local export adapter GGUFs, not HF snapshots.
     "routes/models.py": frozenset({"_blob_mtime", "_adapter_gguf_beside"}),
     "hub/services/models/ollama.py": frozenset({"_ollama_model_info_from_manifest"}),
 }
@@ -1496,9 +1434,6 @@ def _function_defs(path: Path) -> dict:
 
 @pytest.mark.parametrize("scan", ["_scan_cached_gguf", "_scan_cached_models"])
 def test_the_scan_loop_cannot_advertise_a_signal_it_did_not_scope(scan):
-    """A row's flags come from ``_cache_inventory_fields``, the sole producer, which has exactly one
-    snapshot in scope. Setting one afterwards, or walking ``repo_info.revisions`` in the loop, puts
-    the whole repo back in scope."""
     import ast
 
     node = _function_defs(_BACKEND / "hub/services/models/cache_inventory.py")[scan]
@@ -1540,9 +1475,7 @@ def test_the_scan_loop_cannot_advertise_a_signal_it_did_not_scope(scan):
 
 @pytest.mark.parametrize("module, allowed", sorted(_MTIME_READERS.items()))
 def test_only_the_shared_key_orders_snapshots_by_mtime(module, allowed):
-    """Two selectors with their own mtime read disagree on equal timestamps."""
     import ast
-
     readers = {
         name
         for name, node in _function_defs(_BACKEND / module).items()
@@ -1559,7 +1492,6 @@ def _repo_with(
     refs: dict,
     name: str = "models--Org--Model",
 ):
-    """A cache repo with arbitrary per-snapshot contents and ref targets."""
     repo_dir = cache_root / name
     (repo_dir / "blobs").mkdir(parents = True, exist_ok = True)
     (repo_dir / "refs").mkdir(parents = True, exist_ok = True)
@@ -1582,7 +1514,6 @@ def _snapshot_repo(
     ref = UPSTREAM_HEAD,
     name = "models--Org--Model",
 ):
-    """A cache repo whose one snapshot ``commit`` holds ``files``, with refs/main at ``ref``."""
     return _repo_with(cache_root, {commit: files}, {"main": ref}, name)
 
 
@@ -1689,7 +1620,6 @@ def test_active_cache_native_fork_loads_by_detected_snapshot(tmp_path, monkeypat
 
 
 def test_a_secondary_dangling_ref_still_judges_the_recovered_snapshot(tmp_path, monkeypatch):
-    """The guard must key on ANY dangling ref, not just refs/main: a short shard leaves no marker."""
     _repo_with(
         tmp_path,
         snapshots = {
@@ -1707,7 +1637,6 @@ def test_a_secondary_dangling_ref_still_judges_the_recovered_snapshot(tmp_path, 
 
 
 def test_a_torn_payload_stays_partial_when_the_ref_resolves(tmp_path, monkeypatch):
-    """A torn snapshot cannot be excused by another revision's interrupted attempt; it must stay partial."""
     repo_dir = _two_snapshot_repo(
         tmp_path,
         older_files = {
@@ -1731,8 +1660,6 @@ def test_a_torn_payload_stays_partial_when_the_ref_resolves(tmp_path, monkeypatc
 def test_selection_passes_over_a_newer_snapshot_whose_weight_file_is_empty(
     tmp_path, monkeypatch, weight
 ):
-    """A zero-byte weight used to be skipped outright, so the newer revision read as holding nothing
-    broken and beat a whole older one. The loader picks the name by existence, then cannot open."""
     config = "adapter_config.json" if weight.startswith("adapter") else "config.json"
     body = b'{"peft_type":"LORA"}' if config == "adapter_config.json" else b'{"model_type":"llama"}'
     repo_dir = _repo_with(
@@ -1753,8 +1680,7 @@ def test_selection_passes_over_a_newer_snapshot_whose_weight_file_is_empty(
 
 
 def test_a_snapshot_whose_every_shard_is_empty_names_no_family_to_miss(tmp_path, monkeypatch):
-    """An empty numbered shard reads as absent from its family rather than unreadable, so a
-    snapshot holding nothing but one named no family at all and read as having nothing missing."""
+    """An empty numbered shard reads as absent from its family, not as unreadable."""
     repo_dir = _repo_with(
         tmp_path,
         snapshots = {
@@ -1788,8 +1714,6 @@ def test_a_snapshot_whose_every_shard_is_empty_names_no_family_to_miss(tmp_path,
 def test_a_required_config_has_to_parse_before_it_proves_a_payload(
     tmp_path, monkeypatch, config_body
 ):
-    """from_pretrained parses config.json before it looks at a single weight, so one that does not
-    parse fails the load as surely as a zero-byte one and cannot mark the snapshot ready."""
     _snapshot_repo(
         tmp_path,
         OLDER,
@@ -1812,8 +1736,6 @@ def test_a_required_config_has_to_parse_before_it_proves_a_payload(
     ["optimizer.safetensors", "scheduler.safetensors", "trainer_state.safetensors"],
 )
 def test_trainer_state_is_not_the_model_it_was_saved_beside(tmp_path, monkeypatch, artefact):
-    """A trainer writes these next to the weights. They end in .safetensors and from_pretrained
-    will not load one, so a snapshot holding nothing else has no payload to offer."""
     _snapshot_repo(
         tmp_path, OLDER, {"config.json": b'{"model_type":"llama"}', artefact: b"\0" * 256}
     )
@@ -1822,7 +1744,6 @@ def test_trainer_state_is_not_the_model_it_was_saved_beside(tmp_path, monkeypatc
 
 
 def test_trainer_state_beside_real_weights_changes_nothing(tmp_path, monkeypatch):
-    """Negative control for the test above: the artefact is ignored, not held against the row."""
     _snapshot_repo(
         tmp_path,
         OLDER,
@@ -1840,8 +1761,6 @@ def test_trainer_state_beside_real_weights_changes_nothing(tmp_path, monkeypatch
 
 
 def test_an_empty_stray_adapter_does_not_veto_a_checkpoint(tmp_path, monkeypatch):
-    """A zero-byte file from the other family is not what this row loads. The non-empty case is
-    already exempted when the row's own payload names no family, and this is the same shape."""
     _snapshot_repo(
         tmp_path,
         OLDER,
@@ -1859,7 +1778,6 @@ def test_an_empty_stray_adapter_does_not_veto_a_checkpoint(tmp_path, monkeypatch
 
 
 def test_an_empty_weight_of_the_rows_own_kind_still_vetoes(tmp_path, monkeypatch):
-    """Negative control for the test above: the loader stops on a name of the kind it wants."""
     _snapshot_repo(
         tmp_path,
         OLDER,
@@ -1883,8 +1801,6 @@ def test_an_empty_weight_of_the_rows_own_kind_still_vetoes(tmp_path, monkeypatch
     ids = ["index-zero", "index-past-total", "total-zero"],
 )
 def test_numbering_no_set_of_shards_can_satisfy_is_a_family_short(tmp_path, monkeypatch, weight):
-    """The name still classifies the snapshot, so dropping the family left nothing to be short of
-    and it read as complete. Neither transformers nor peft can assemble one of these."""
     _snapshot_repo(tmp_path, OLDER, {"config.json": b'{"model_type":"llama"}', weight: b"\0" * 256})
 
     rows = _autoload_rows(tmp_path, monkeypatch)
@@ -1897,8 +1813,6 @@ def test_numbering_no_set_of_shards_can_satisfy_is_a_family_short(tmp_path, monk
 def test_trainer_state_in_checkpoint_format_is_not_a_payload_either(
     tmp_path, monkeypatch, artefact
 ):
-    """The checkpoint extensions are a suffix test, so trainer state saved as .pt read as weights
-    the same way optimizer.safetensors did before it was excluded."""
     _snapshot_repo(
         tmp_path, OLDER, {"config.json": b'{"model_type":"llama"}', artefact: b"\0" * 256}
     )
@@ -1907,8 +1821,7 @@ def test_trainer_state_in_checkpoint_format_is_not_a_payload_either(
 
 
 def test_an_empty_checkpoint_is_not_a_payload_this_walk_can_excuse(tmp_path, monkeypatch):
-    """A .ckpt names no family, so absence of one cannot be held against it. An empty one is
-    different: the file is there, the loader opens it, and there is nothing inside."""
+    """A .ckpt names no shard family, but an empty one must still count against its snapshot."""
     repo_dir = _repo_with(
         tmp_path,
         snapshots = {
@@ -1926,7 +1839,6 @@ def test_an_empty_checkpoint_is_not_a_payload_this_walk_can_excuse(tmp_path, mon
 
 
 def test_an_empty_diffusion_weight_is_judged_like_an_empty_checkpoint(tmp_path, monkeypatch):
-    """An empty diffusion weight must count as payload, or the newer zero-byte snapshot is selected."""
     repo_dir = _repo_with(
         tmp_path,
         snapshots = {
@@ -1950,8 +1862,6 @@ def test_an_empty_diffusion_weight_is_judged_like_an_empty_checkpoint(tmp_path, 
 
 
 def test_a_family_in_a_subdirectory_does_not_stand_in_for_the_root_one(tmp_path, monkeypatch):
-    """from_pretrained reads the snapshot root and fails on the index it finds there. It does not
-    go looking for an unrelated set under backup/, so that set cannot vouch for the row."""
     _snapshot_repo(
         tmp_path,
         OLDER,
@@ -1974,7 +1884,6 @@ def test_a_family_in_a_subdirectory_does_not_stand_in_for_the_root_one(tmp_path,
 def test_a_layout_that_keeps_every_weight_in_a_subdirectory_cannot_serve_the_root(
     tmp_path, monkeypatch
 ):
-    """Weights only under backup/ are unreachable, since from_pretrained opens only snapshot-root names."""
     _snapshot_repo(
         tmp_path,
         OLDER,
@@ -1993,8 +1902,6 @@ def test_a_layout_that_keeps_every_weight_in_a_subdirectory_cannot_serve_the_roo
 
 
 def test_an_unsharded_weight_under_a_subdirectory_does_not_serve_the_root(tmp_path, monkeypatch):
-    """The unsharded twin of the test above. A lone backup/adapter_model.safetensors is not the
-    name peft opens at the snapshot root, so it cannot make the pinned snapshot loadable."""
     _snapshot_repo(
         tmp_path,
         OLDER,
@@ -2011,8 +1918,7 @@ def test_an_unsharded_weight_under_a_subdirectory_does_not_serve_the_root(tmp_pa
 
 
 def test_a_config_the_loader_cannot_open_by_name_does_not_classify(tmp_path, monkeypatch):
-    """The loaders open config.json by its exact path, so on a case-sensitive volume a Config.json
-    is not the file they find. The filesystem answers that, not a lowercased basename."""
+    """Loaders open exact paths, so ask the filesystem about case rather than lowercasing names."""
     _snapshot_repo(
         tmp_path,
         OLDER,
@@ -2037,8 +1943,6 @@ def test_a_config_the_loader_cannot_open_by_name_does_not_classify(tmp_path, mon
 
 
 def test_a_weight_the_loader_cannot_open_by_name_does_not_serve(tmp_path, monkeypatch):
-    """Same rule as the config above, for the weight itself: the loader opens these names by exact
-    path, so on a case-sensitive volume MODEL.SAFETENSORS is not the file it finds."""
     probe = tmp_path / "case-probe"
     probe.mkdir()
     (probe / "A").write_bytes(b"")
@@ -2062,7 +1966,6 @@ def test_a_weight_the_loader_cannot_open_by_name_does_not_serve(tmp_path, monkey
 def test_a_weight_under_the_wrong_case_does_not_hide_one_under_the_right_case(
     tmp_path, monkeypatch
 ):
-    """Control: the name the loader opens decides, beside a miscased copy or later in the chain."""
     for extra in ({"model.safetensors": b"\0" * 256}, {"pytorch_model.bin": b"\0" * 256}):
         root = tmp_path / next(iter(extra)).replace(".", "_")
         _repo_with(
@@ -2084,8 +1987,7 @@ def test_a_weight_under_the_wrong_case_does_not_hide_one_under_the_right_case(
 
 
 def test_a_root_index_naming_shards_in_a_subdirectory_still_serves(tmp_path, monkeypatch):
-    """The loader resolves every weight_map entry against the index it selected, so a canonical root
-    index pointing into weights/ is one it can load. Only the index's own paths are judged."""
+    """The loader resolves weight_map entries against the index, so shards in subdirectories are valid."""
     _repo_with(
         tmp_path,
         snapshots = {
@@ -2107,9 +2009,7 @@ def test_a_root_index_naming_shards_in_a_subdirectory_still_serves(tmp_path, mon
 
 
 def test_a_canonical_index_with_no_shards_is_not_skipped_for_the_bin(tmp_path, monkeypatch):
-    """_get_resolved_checkpoint_files tries model.safetensors.index.json before pytorch_model.bin,
-    and the branches are exclusive, so a whole .bin beside an index whose shards were never
-    recovered is not the file the loader reaches."""
+    """The loader tries model.safetensors.index.json before pytorch_model.bin and never falls back."""
     _snapshot_repo(
         tmp_path,
         OLDER,
@@ -2127,8 +2027,6 @@ def test_a_canonical_index_with_no_shards_is_not_skipped_for_the_bin(tmp_path, m
 
 
 def test_a_bin_with_no_safetensors_index_beside_it_still_serves(tmp_path, monkeypatch):
-    """Control for the test above: with no safetensors name of any kind, pytorch_model.bin is the
-    file the loader reaches."""
     _snapshot_repo(
         tmp_path,
         OLDER,
@@ -2145,8 +2043,6 @@ def test_a_bin_with_no_safetensors_index_beside_it_still_serves(tmp_path, monkey
 
 
 def test_a_family_behind_an_alternate_index_name_is_not_visible(tmp_path, monkeypatch):
-    """transformers probes model.safetensors.index.json, never model-copy.safetensors.index.json, so
-    a set behind the alternate name is one the pinned load never opens."""
     _repo_with(
         tmp_path,
         snapshots = {
@@ -2168,8 +2064,6 @@ def test_a_family_behind_an_alternate_index_name_is_not_visible(tmp_path, monkey
 
 
 def test_an_alternate_index_family_does_not_rescue_a_broken_canonical_one(tmp_path, monkeypatch):
-    """Same reason from the other side: the loader opens the canonical index, fails on the shard it
-    is short, and never reaches the alternate set sitting beside it."""
     _repo_with(
         tmp_path,
         snapshots = {
@@ -2193,9 +2087,6 @@ def test_an_alternate_index_family_does_not_rescue_a_broken_canonical_one(tmp_pa
 
 
 def test_an_empty_canonical_weight_is_not_excused_by_another_root_file(tmp_path, monkeypatch):
-    """_get_resolved_checkpoint_files opens model.safetensors first and pytorch_model.bin next, and
-    falls back to neither once the name it picked exists. A whole consolidated.safetensors beside an
-    empty model.safetensors therefore vouches for nothing."""
     for empty, whole in (
         ("model.safetensors", "consolidated.safetensors"),
         ("pytorch_model.bin", "consolidated.bin"),
@@ -2218,7 +2109,6 @@ def test_an_empty_canonical_weight_is_not_excused_by_another_root_file(tmp_path,
 
 
 def test_a_whole_canonical_weight_beside_another_root_file_still_serves(tmp_path, monkeypatch):
-    """Control: a whole canonical weight is picked, so the second root file is irrelevant."""
     _snapshot_repo(
         tmp_path,
         OLDER,
@@ -2236,8 +2126,6 @@ def test_a_whole_canonical_weight_beside_another_root_file_still_serves(tmp_path
 
 
 def test_a_torn_quant_does_not_veto_the_weights_row_beside_it(tmp_path, monkeypatch):
-    """The weights row loads model.safetensors and never opens a .gguf, so an interrupted quant
-    download beside it says nothing about the row."""
     _snapshot_repo(
         tmp_path,
         OLDER,
@@ -2255,7 +2143,6 @@ def test_a_torn_quant_does_not_veto_the_weights_row_beside_it(tmp_path, monkeypa
 
 
 def test_a_whole_quant_does_not_vouch_for_the_weights_row_beside_it(tmp_path, monkeypatch):
-    """The converse: a complete quant is not evidence that a shard-short safetensors set loads."""
     _repo_with(
         tmp_path,
         snapshots = {
@@ -2278,8 +2165,7 @@ def test_a_whole_quant_does_not_vouch_for_the_weights_row_beside_it(tmp_path, mo
 
 
 def test_a_root_weight_under_a_name_the_loader_never_opens_does_not_serve(tmp_path, monkeypatch):
-    """The loader probes model.safetensors, its index, pytorch_model.bin and its index, and peft
-    only the singular adapter_model.*; every other root name is one nothing opens, however whole."""
+    """The loader and peft open only fixed root weight names."""
     for config, weight in (
         ('{"model_type":"llama"}', "consolidated.safetensors"),
         ('{"model_type":"llama"}', "consolidated.bin"),
@@ -2297,7 +2183,6 @@ def test_a_root_weight_under_a_name_the_loader_never_opens_does_not_serve(tmp_pa
 
 
 def test_a_root_weight_the_loader_never_opens_does_not_veto_the_name_it_does(tmp_path, monkeypatch):
-    """Control: an unopened name is no evidence, so the next name in the chain still decides."""
     for extra in ({"pytorch_model.bin": b"\0" * 256}, {"model.safetensors": b"\0" * 256}):
         root = tmp_path / next(iter(extra)).replace(".", "_")
         _repo_with(
@@ -2319,7 +2204,6 @@ def test_a_root_weight_the_loader_never_opens_does_not_veto_the_name_it_does(tmp
 
 
 def test_an_ungroupable_payload_under_a_subdirectory_does_not_serve_the_root(tmp_path, monkeypatch):
-    """An ungroupable .ckpt or diffusion weight under backup/ must not serve the snapshot root."""
     for weights in ("backup/model.ckpt", "backup/diffusion_pytorch_model.safetensors"):
         root = tmp_path / weights.replace("/", "_")
         _snapshot_repo(
@@ -2333,7 +2217,6 @@ def test_an_ungroupable_payload_under_a_subdirectory_does_not_serve_the_root(tmp
 
 
 def test_a_root_ungroupable_payload_is_not_vetoed_by_a_nested_copy(tmp_path, monkeypatch):
-    """Control: the root holds a weight the loader opens, so a nested copy is irrelevant."""
     _snapshot_repo(
         tmp_path,
         OLDER,
@@ -2351,7 +2234,6 @@ def test_a_root_ungroupable_payload_is_not_vetoed_by_a_nested_copy(tmp_path, mon
 
 
 def test_an_unsharded_weight_at_the_root_beside_a_nested_copy_still_serves(tmp_path, monkeypatch):
-    """Control: the root holds the name the loader opens, so a nested copy changes nothing."""
     _snapshot_repo(
         tmp_path,
         OLDER,
@@ -2369,8 +2251,6 @@ def test_an_unsharded_weight_at_the_root_beside_a_nested_copy_still_serves(tmp_p
 
 
 def test_a_config_in_a_subdirectory_does_not_serve_the_snapshot_root(tmp_path, monkeypatch):
-    """The pin names the snapshot root, and from_pretrained opens the config there. A copy under
-    backup/ is not the one that load finds, so it cannot classify the snapshot as loadable."""
     _snapshot_repo(
         tmp_path,
         OLDER,
@@ -2387,7 +2267,6 @@ def test_a_config_in_a_subdirectory_does_not_serve_the_snapshot_root(tmp_path, m
 
 
 def test_a_nested_config_beside_the_root_one_leaves_the_row_alone(tmp_path, monkeypatch):
-    """Negative control: the loader opens the root config, so a nested copy changes nothing."""
     repo_dir = _snapshot_repo(
         tmp_path,
         OLDER,
@@ -2406,8 +2285,6 @@ def test_a_nested_config_beside_the_root_one_leaves_the_row_alone(tmp_path, monk
 
 
 def test_a_nested_adapter_config_does_not_serve_the_snapshot_root(tmp_path, monkeypatch):
-    """peft resolves adapter_config.json at the directory it is handed, the same as the base
-    loader, so a nested copy cannot classify the snapshot as an adapter either."""
     _snapshot_repo(
         tmp_path,
         OLDER,
@@ -2423,7 +2300,6 @@ def test_a_nested_adapter_config_does_not_serve_the_snapshot_root(tmp_path, monk
 
 
 def test_a_broken_active_copy_does_not_hide_a_complete_legacy_copy(tmp_path, monkeypatch):
-    """A broken active copy must not hide a complete copy the row can pin by path."""
     import asyncio
 
     import routes.models as models_route
@@ -2463,7 +2339,6 @@ def test_a_broken_active_copy_does_not_hide_a_complete_legacy_copy(tmp_path, mon
 
 
 def test_a_config_that_parses_still_proves_a_payload(tmp_path, monkeypatch):
-    """Negative control for the test above: the same shape with a readable config."""
     _snapshot_repo(
         tmp_path,
         OLDER,
@@ -2482,7 +2357,6 @@ def test_a_config_that_parses_still_proves_a_payload(tmp_path, monkeypatch):
 
 
 def test_a_whole_payload_under_a_resolving_ref_is_still_chattable(tmp_path, monkeypatch):
-    """Negative control for the test above: same shape, but the pinned payload is whole."""
     repo_dir = _two_snapshot_repo(
         tmp_path,
         older_files = {
@@ -2536,8 +2410,6 @@ _WHOLE_SHARDS = {
     ],
 )
 def test_a_shard_index_has_to_resolve_before_the_family_counts(tmp_path, monkeypatch, index, torn):
-    """Present and non-empty is not enough: the index must parse and every weight_map name must
-    resolve, or the numbered files read as a whole family that nothing can load."""
     _repo_with(
         tmp_path,
         snapshots = {SNAPSHOT: {**_WHOLE_SHARDS, "model.safetensors.index.json": index}},
@@ -2677,9 +2549,7 @@ def test_a_shard_index_has_to_resolve_before_the_family_counts(tmp_path, monkeyp
     ],
 )
 def test_the_family_a_loader_would_pick_is_the_one_judged(tmp_path, monkeypatch, files, torn):
-    """transformers takes model.safetensors, then its index, then pytorch_model.bin, and never falls
-    back once one matches, so a whole .bin cannot vouch for a broken safetensors index. peft
-    resolves only the singular adapter names and has no shard path, so numbered sets never load."""
+    """peft resolves only singular adapter names, so numbered adapter shards never load."""
     _repo_with(tmp_path, snapshots = {SNAPSHOT: files}, refs = {"main": UPSTREAM_HEAD})
     rows = _autoload_rows(tmp_path, monkeypatch)
     assert rows[0]["partial"] is torn
@@ -2687,8 +2557,7 @@ def test_the_family_a_loader_would_pick_is_the_one_judged(tmp_path, monkeypatch,
 
 
 def test_the_load_id_pins_the_whole_snapshot_when_the_default_ref_is_torn(tmp_path, monkeypatch):
-    """Recovery fires off a secondary dangling ref while refs/main resolves to a torn revision, and
-    that revision classifies, so membership alone would hand the row back to the half download."""
+    """A secondary dangling ref triggers recovery while refs/main resolves to a torn revision."""
     repo_dir = _repo_with(
         tmp_path,
         snapshots = {
@@ -2709,7 +2578,6 @@ def test_the_load_id_pins_the_whole_snapshot_when_the_default_ref_is_torn(tmp_pa
 
 
 def test_the_load_id_stays_the_repo_id_when_the_default_ref_is_whole(tmp_path, monkeypatch):
-    """Control: where refs/main lands on the complete payload the repo id is what loads."""
     repo_dir = _repo_with(
         tmp_path,
         snapshots = {
@@ -2730,7 +2598,6 @@ def test_the_load_id_stays_the_repo_id_when_the_default_ref_is_whole(tmp_path, m
 
 
 def test_a_payload_split_across_snapshots_is_not_advertised_runnable(tmp_path, monkeypatch):
-    """Config and weights in separate snapshots look runnable but no one directory can serve the load."""
     _repo_with(
         tmp_path,
         snapshots = {
@@ -2747,7 +2614,6 @@ def test_a_payload_split_across_snapshots_is_not_advertised_runnable(tmp_path, m
 
 
 def test_a_complete_quant_family_does_not_vouch_for_a_torn_sibling(tmp_path):
-    """a complete sibling must not make the lexicographically selected torn family downloadable."""
     snapshot = tmp_path / "models--org--Model-GGUF" / "snapshots" / "rev1"
     snapshot.mkdir(parents = True)
     for name in (
@@ -2764,7 +2630,6 @@ def test_a_complete_quant_family_does_not_vouch_for_a_torn_sibling(tmp_path):
 
 
 def test_a_big_endian_build_does_not_vouch_for_a_torn_little_endian_quant(tmp_path):
-    """A big-endian build is never offered, so it cannot vouch for a torn little-endian quant."""
     snapshot = tmp_path / "snap"
     snapshot.mkdir()
     (snapshot / "Model-Q8_0-BE.gguf").write_bytes(b"\0" * 64)
@@ -2773,7 +2638,6 @@ def test_a_big_endian_build_does_not_vouch_for_a_torn_little_endian_quant(tmp_pa
 
 
 def _local_offer(snapshot: Path) -> list:
-    """What GET /api/models/gguf-variants returns for a snapshot path, the shape of a load id."""
     import asyncio
 
     from hub.services.models import gguf_variants
@@ -2785,7 +2649,7 @@ def _local_offer(snapshot: Path) -> list:
 
 
 def test_a_torn_quant_is_not_reported_downloaded_under_a_snapshot_load_id(tmp_path):
-    """get_gguf_variants_response short-circuits on is_local_path, so the check must live at the offer."""
+    """get_gguf_variants_response short-circuits on is_local_path, so the offer itself must check."""
     snapshot = tmp_path / "snap"
     snapshot.mkdir()
     (snapshot / "Model-Q8_0.gguf").write_bytes(b"\0" * 64)
@@ -2794,7 +2658,6 @@ def test_a_torn_quant_is_not_reported_downloaded_under_a_snapshot_load_id(tmp_pa
 
 
 def test_a_big_endian_sibling_does_not_make_a_torn_quant_downloadable(tmp_path):
-    """A big-endian sibling the lister drops must not mark the torn little-endian quant ready."""
     snapshot = tmp_path / "snap"
     snapshot.mkdir()
     (snapshot / "model-Q4_K_M-be.gguf").write_bytes(b"\0" * 64)
@@ -2803,7 +2666,6 @@ def test_a_big_endian_sibling_does_not_make_a_torn_quant_downloadable(tmp_path):
 
 
 def test_a_resume_only_folder_still_lists_when_nothing_is_complete(tmp_path):
-    """A half-fetched-only folder stays listed so it can be resumed or deleted."""
     snapshot = tmp_path / "snap"
     snapshot.mkdir()
     (snapshot / "Model-Q4_K_M-00001-of-00002.gguf").write_bytes(b"\0" * 16)
@@ -2811,7 +2673,6 @@ def test_a_resume_only_folder_still_lists_when_nothing_is_complete(tmp_path):
 
 
 def test_a_whole_folder_is_still_reported_downloaded(tmp_path):
-    """Negative control: completeness must not make a good folder look broken."""
     snapshot = tmp_path / "snap"
     snapshot.mkdir()
     (snapshot / "Model-Q8_0.gguf").write_bytes(b"\0" * 64)
@@ -2821,9 +2682,6 @@ def test_a_whole_folder_is_still_reported_downloaded(tmp_path):
 
 
 def test_the_ignored_cache_entries_track_huggingface_hub(tmp_path):
-    """huggingface_hub 1.x skips Thumbs.db and desktop.ini as well as .DS_Store. Hardcoding the
-    older set meant an Explorer artefact in snapshots/ made the recovery decline a repo a newer hub
-    had dropped for the dangling ref alone."""
     from huggingface_hub.utils import _cache_manager
 
     upstream = getattr(_cache_manager, "FILES_TO_IGNORE", None)
@@ -2833,9 +2691,7 @@ def test_the_ignored_cache_entries_track_huggingface_hub(tmp_path):
 
 
 def _primary_gguf_predicates(rel_paths: list[str]) -> dict:
-    """Both copies of the primary-GGUF classification, fed one revision whose files sit at
-    *rel_paths* under the snapshot. huggingface_hub records only the bare file_name, so a companion
-    is identifiable from file_path alone."""
+    """huggingface_hub records only the bare file_name; only file_path identifies a companion."""
     from types import SimpleNamespace
 
     from hub.services.models import cache_inventory
@@ -2870,12 +2726,10 @@ def _primary_gguf_predicates(rel_paths: list[str]) -> dict:
     ],
 )
 def test_a_companion_only_repo_is_not_a_gguf_model(rel_paths):
-    """An MTP drafter or vision projector is a companion, not a weight; counting one hid the real model."""
     assert _primary_gguf_predicates(rel_paths) == {"inventory": 0, "route": 0}
 
 
 def test_a_companion_beside_a_real_quant_is_not_counted_twice():
-    """Control: the companion leaves the size, but the primary weight still makes it a GGUF."""
     assert _primary_gguf_predicates(["Model-Q4_K_M.gguf", "MTP/drafter-Q4_K_M.gguf"]) == {
         "inventory": 64,
         "route": 64,
@@ -2883,8 +2737,7 @@ def test_a_companion_beside_a_real_quant_is_not_counted_twice():
 
 
 def test_the_two_primary_gguf_predicates_agree():
-    """routes.models keeps its own copy for the compatibility route. They drifted once already; a
-    disagreement means one endpoint lists a repo the other hides."""
+    """routes.models keeps its own copy of this predicate, which must stay in sync."""
     from routes import models as models_route
     from hub.services.models import common
 
@@ -2901,13 +2754,11 @@ def test_the_two_primary_gguf_predicates_agree():
 
 
 def test_an_mtp_only_recovered_repo_does_not_become_a_chattable_gguf_row(tmp_path, monkeypatch):
-    """Recovery must not classify a repo looser than a healthy one: a drafter alone has nothing to load."""
     _snapshot_repo(tmp_path, SNAPSHOT, {"MTP/drafter-Q4_K_M.gguf": b"\0" * 64})
     assert _autoload_rows(tmp_path, monkeypatch, gguf = True) == []
 
 
 def test_an_all_incomplete_repo_is_offered_by_repo_id_as_partial(tmp_path, monkeypatch):
-    """Untrimmed fallback must carry the completeness set, else torn quants reach callers marked ready."""
     import asyncio
     from types import SimpleNamespace
 
@@ -2934,7 +2785,6 @@ def test_an_all_incomplete_repo_is_offered_by_repo_id_as_partial(tmp_path, monke
 
 
 def test_a_whole_repo_is_still_offered_by_repo_id_as_downloaded(tmp_path, monkeypatch):
-    """Control: the completeness set must not demote a repo whose quant is whole."""
     import asyncio
     from types import SimpleNamespace
 
@@ -2959,7 +2809,6 @@ def test_a_whole_repo_is_still_offered_by_repo_id_as_downloaded(tmp_path, monkey
 
 
 def _split_payload_rows(tmp_path, monkeypatch, *, where: str, refs: dict) -> list[dict]:
-    """A config.json and weights split across snapshots, in the active or a legacy cache."""
     from types import SimpleNamespace
 
     from hub.services.models import cache_inventory
@@ -3001,7 +2850,6 @@ def _split_payload_rows(tmp_path, monkeypatch, *, where: str, refs: dict) -> lis
 def test_a_split_payload_is_partial_wherever_it_is_cached(
     where, ref_label, refs, tmp_path, monkeypatch
 ):
-    """Payload flags OR across revisions: config in one snapshot and weights in another is still partial."""
     rows = _split_payload_rows(tmp_path, monkeypatch, where = where, refs = refs)
     assert [row["repo_id"] for row in rows] == ["Org/Model"]
     assert rows[0]["partial"] is True
@@ -3015,8 +2863,6 @@ def test_a_split_payload_is_partial_wherever_it_is_cached(
 def test_a_self_contained_snapshot_is_not_made_partial_by_a_second_one(
     where, ref_label, refs, tmp_path, monkeypatch
 ):
-    """The negative control that matters most: one snapshot holds a whole payload and a second holds
-    only weights, so a payload snapshot exists and the row stays chattable."""
     from types import SimpleNamespace
 
     from hub.services.models import cache_inventory
@@ -3054,7 +2900,6 @@ def test_a_self_contained_snapshot_is_not_made_partial_by_a_second_one(
 def test_a_newer_companion_only_snapshot_does_not_make_the_ref_snapshot_partial(
     tmp_path, monkeypatch
 ):
-    """Pipeline completeness is judged on the refs/main snapshot, not a newer companion-only prefetch."""
     from types import SimpleNamespace
 
     from hub.services.models import cache_inventory
@@ -3096,7 +2941,6 @@ def test_a_newer_companion_only_snapshot_does_not_make_the_ref_snapshot_partial(
 
 
 def _pipeline_snapshot(tmp_path, manifest: dict, files: dict) -> Path:
-    """A diffusers pipeline snapshot: root ``model_index.json`` plus component subdirs."""
     snapshot = tmp_path / "snap"
     snapshot.mkdir()
     (snapshot / "model_index.json").write_bytes(json.dumps(manifest).encode())
@@ -3149,7 +2993,6 @@ def test_modular_manifest_is_parsed_before_fixed_denoiser_fallback(tmp_path):
 
 
 def test_a_denoiser_missing_half_its_shards_is_not_a_present_denoiser(tmp_path):
-    """Shard 1 of 2 alone is not a present denoiser, and the last shard completes it."""
     snapshot = _pipeline_snapshot(
         tmp_path,
         _FLUX_INDEX,
@@ -3186,8 +3029,6 @@ def _dual_format_shard_index(fmt: str) -> bytes:
 
 
 def test_an_unused_alternate_format_index_does_not_tear_a_whole_snapshot(tmp_path):
-    """Each index is judged on its own shard set, so a whole safetensors set stays whole beside the
-    orphan ``.bin.index.json`` a dual-format repo leaves behind."""
     snapshot = _pipeline_snapshot(
         tmp_path,
         _FLUX_INDEX,
@@ -3204,7 +3045,6 @@ def test_an_unused_alternate_format_index_does_not_tear_a_whole_snapshot(tmp_pat
 
 
 def test_neither_format_being_whole_is_still_torn(tmp_path):
-    """The other direction: any-index-SATISFIED, not any-index-present."""
     snapshot = _pipeline_snapshot(
         tmp_path,
         _FLUX_INDEX,
@@ -3234,7 +3074,6 @@ _VARIANT_INDEX_NAME = "diffusion_pytorch_model.safetensors.index.bf16.json"
 def test_an_orphan_variant_index_does_not_veto_the_default_weight(
     orphan_index, orphan_suffix, tmp_path
 ):
-    """An orphan variant index must not hide the unsharded default weight beside it."""
     snapshot = _pipeline_snapshot(
         tmp_path,
         _FLUX_INDEX,
@@ -3247,7 +3086,6 @@ def test_an_orphan_variant_index_does_not_veto_the_default_weight(
 
 
 def test_a_variant_only_component_is_missing_its_denoiser_whole_or_not(tmp_path):
-    """A dtype twin is not the weight a default from_pretrained opens, so the component stays missing."""
     snapshot = _pipeline_snapshot(
         tmp_path,
         _FLUX_INDEX,
@@ -3266,7 +3104,6 @@ def test_a_variant_only_component_is_missing_its_denoiser_whole_or_not(tmp_path)
 
 @pytest.mark.parametrize("whole_suffix", [".safetensors", ".bin"])
 def test_a_corrupt_selected_index_hides_the_whole_weight_beside_it(whole_suffix, tmp_path):
-    """A corrupt selected index is a failure, not missing evidence; it hides the whole weight beside it."""
     snapshot = _pipeline_snapshot(
         tmp_path,
         _FLUX_INDEX,
@@ -3279,9 +3116,7 @@ def test_a_corrupt_selected_index_hides_the_whole_weight_beside_it(whole_suffix,
 
 
 def test_a_sharded_bin_set_is_not_what_a_default_load_resolves(tmp_path):
-    """``.bin`` shards behind their own index answer no default load: ``use_safetensors`` unset
-    coerces to True, so only the safetensors index name is built, and with none found the loader
-    asks for the UNSHARDED ``diffusion_pytorch_model.bin``, which a sharded set does not provide."""
+    """An unset use_safetensors coerces to True, so a default load never reads a .bin shard index."""
     snapshot = _pipeline_snapshot(
         tmp_path,
         _FLUX_INDEX,
@@ -3295,8 +3130,7 @@ def test_a_sharded_bin_set_is_not_what_a_default_load_resolves(tmp_path):
 
 
 def test_the_legacy_variant_index_spelling_does_not_vouch_either(tmp_path):
-    """``_fetch_index_file_legacy`` spells the variant BEFORE ``.index``, so a deprecated fp16 set
-    ends in ``.index.json`` and a load passing no ``variant`` still never resolves it."""
+    """_fetch_index_file_legacy puts the variant before .index, so the name ends in .index.json."""
     snapshot = _pipeline_snapshot(
         tmp_path,
         _FLUX_INDEX,
@@ -3312,7 +3146,6 @@ def test_the_legacy_variant_index_spelling_does_not_vouch_either(tmp_path):
 
 
 def test_shards_whose_index_never_landed_do_not_stand_in_for_the_whole_weight(tmp_path):
-    """Shards are reached only through an index, so a set with no index or a dangling link is wreckage."""
     snapshot = _pipeline_snapshot(
         tmp_path,
         _FLUX_INDEX,
@@ -3332,7 +3165,6 @@ def test_shards_whose_index_never_landed_do_not_stand_in_for_the_whole_weight(tm
     "default_name", ["diffusion_pytorch_model.safetensors", "diffusion_pytorch_model.bin"]
 )
 def test_an_ignored_index_cannot_claim_the_default_weight(default_name, tmp_path):
-    """An ignored index map must not claim the default weight, or a loadable component is reported torn."""
     snapshot = _pipeline_snapshot(
         tmp_path,
         _FLUX_INDEX,
@@ -3347,9 +3179,6 @@ def test_an_ignored_index_cannot_claim_the_default_weight(default_name, tmp_path
 
 
 def test_a_weight_under_a_name_the_loader_never_asks_for_does_not_count(tmp_path):
-    """With no index the component is unsharded to the loader too, and ``_get_model_file`` is
-    handed ``diffusion_pytorch_model.safetensors`` and then the ``.bin`` under it and opens nothing
-    else. A transformers-style ``model.safetensors``, or an adapter sidecar, is never resolved."""
     snapshot = _pipeline_snapshot(
         tmp_path,
         _FLUX_INDEX,
@@ -3365,7 +3194,6 @@ def test_a_weight_under_a_name_the_loader_never_asks_for_does_not_count(tmp_path
 
 
 def test_a_selected_index_naming_a_non_weight_file_is_not_a_checkpoint(tmp_path):
-    """An index mapping to config.json fails at load, however present that file is."""
     snapshot = _pipeline_snapshot(
         tmp_path,
         _FLUX_INDEX,
@@ -3380,8 +3208,6 @@ def test_a_selected_index_naming_a_non_weight_file_is_not_a_checkpoint(tmp_path)
 
 
 def test_an_unsharded_dtype_twin_alone_is_not_the_default_weight(tmp_path):
-    """The same rule with no index in sight: the twin a ``variant = "fp16"`` load left behind is
-    the only weight here, and the default load this app issues cannot open it."""
     snapshot = _pipeline_snapshot(
         tmp_path,
         _FLUX_INDEX,
@@ -3394,8 +3220,6 @@ def test_an_unsharded_dtype_twin_alone_is_not_the_default_weight(tmp_path):
 
 
 def test_a_pipeline_declaring_no_denoiser_key_is_not_hunted_for_one(tmp_path):
-    """Stable Cascade names its denoiser ``decoder``, so neither fixed name is in the manifest.
-    Nothing here can be proved absent, and the complete pipeline must not be hidden as partial."""
     snapshot = _pipeline_snapshot(
         tmp_path,
         _CASCADE_INDEX,
@@ -3408,9 +3232,7 @@ def test_a_pipeline_declaring_no_denoiser_key_is_not_hunted_for_one(tmp_path):
 
 
 def test_a_manifest_entry_that_is_not_a_component_pair_is_left_to_the_loader(tmp_path):
-    """JaiDalmotra/ACE-STEP-Stereo-Finetuned maps "transformer" to a dict pointing at
-    ace_step_transformer/ and ships no transformer/ at all. An entry that is not a
-    [library, class] pair names no directory, so demanding one would hide the whole repo."""
+    """A manifest entry that is not a [library, class] pair names no component directory."""
     snapshot = _pipeline_snapshot(
         tmp_path,
         {
@@ -3428,14 +3250,11 @@ def test_a_manifest_entry_that_is_not_a_component_pair_is_left_to_the_loader(tmp
 @pytest.mark.parametrize(
     "denoisers",
     [
-        # weizhou03/HunyuanVideo-1.5-Diffusers-1080p-2SR runs three.
         ("transformer", "transformer_2", "transformer_3"),
-        # BoyuanJiang/FitDiT has no "transformer" key at all.
         ("transformer_garm", "transformer_vton"),
     ],
 )
 def test_the_manifest_keys_generalise_past_the_names_we_knew(denoisers, tmp_path):
-    """Reading denoiser names off the manifest handles layouts no hardcoded list anticipated."""
     manifest = {"_class_name": "SomePipeline", "vae": ["diffusers", "AutoencoderKL"]}
     manifest.update({name: ["diffusers", "SomeTransformer2DModel"] for name in denoisers})
     files = {f"{name}/diffusion_pytorch_model.safetensors": b"\0" * 256 for name in denoisers}
@@ -3447,8 +3266,6 @@ def test_the_manifest_keys_generalise_past_the_names_we_knew(denoisers, tmp_path
 
 
 def test_a_declared_but_null_second_expert_is_not_a_missing_denoiser(tmp_path):
-    """Wan 2.2's 5B sibling declares ``transformer_2`` as [null, null] and ships no such directory:
-    the manifest saying the slot is deliberately empty, not a torn download."""
     snapshot = _pipeline_snapshot(
         tmp_path,
         _WAN_SINGLE_EXPERT_INDEX,
@@ -3461,7 +3278,6 @@ def test_a_declared_but_null_second_expert_is_not_a_missing_denoiser(tmp_path):
 
 
 def test_a_half_landed_shard_set_is_not_rescued_by_the_loose_scan(tmp_path):
-    """The loose fallback skips claimed names, so shard 1 of 2 cannot pose as the whole set."""
     snapshot = _pipeline_snapshot(
         tmp_path,
         _FLUX_INDEX,
@@ -3477,8 +3293,7 @@ def test_a_half_landed_shard_set_is_not_rescued_by_the_loose_scan(tmp_path):
 
 @pytest.mark.parametrize("escape", ["../vae/diffusion_pytorch_model.safetensors", "/absolute"])
 def test_a_denoiser_index_naming_a_shard_outside_the_component_is_not_a_denoiser(escape, tmp_path):
-    """``component / shard`` follows ``..`` to a sibling and drops the component entirely for an
-    absolute name, so a corrupt map could be satisfied by the vae next door."""
+    """component / shard follows ".." and drops the component for an absolute shard name."""
     outside = tmp_path / "outside.safetensors"
     outside.write_bytes(b"\0" * 256)
     shard = str(outside) if escape == "/absolute" else escape
@@ -3497,12 +3312,7 @@ def test_a_denoiser_index_naming_a_shard_outside_the_component_is_not_a_denoiser
 
 @pytest.mark.skipif(os.name == "nt", reason = "a directory called C: cannot exist on Windows")
 def test_a_drive_qualified_shard_name_is_outside_the_component_everywhere(tmp_path):
-    """The escape above, spelled the way a Windows-written index spells it.
-
-    ``PurePosixPath`` reads ``C:/pipe/...`` as a subdirectory literally called ``C:``, so without a
-    drive check the name resolves to a real file here, while on Windows the same join discards the
-    component and reaches the drive root. It has to read as the escape on both.
-    """
+    """PurePosixPath reads "C:" as a directory, but Windows joins it as a drive, so both must reject it."""
     snapshot = _pipeline_snapshot(
         tmp_path,
         _FLUX_INDEX,
@@ -3517,8 +3327,7 @@ def test_a_drive_qualified_shard_name_is_outside_the_component_everywhere(tmp_pa
 
 
 def test_a_denoiser_index_short_of_the_total_its_shard_names_declare_is_torn(tmp_path):
-    """An index truncated to shard 1 of 2 satisfies every name it maps, but the loader opens the
-    map and nothing else, so the omitted half is dropped silently."""
+    """The loader opens only mapped shards, so a truncated index silently drops the rest."""
     snapshot = _pipeline_snapshot(
         tmp_path,
         _FLUX_INDEX,
@@ -3541,9 +3350,6 @@ def test_a_denoiser_index_short_of_the_total_its_shard_names_declare_is_torn(tmp
 
 
 def test_a_whole_bin_set_does_not_stand_in_for_the_selected_safetensors_index(tmp_path):
-    """Only diffusion_pytorch_model.safetensors.index.json is resolved here, and finding it makes
-    the component sharded, gating out the IOError handler and the pickle fallback below it. The
-    whole .bin set beside it is never opened, so it cannot vouch for the component."""
     snapshot = _pipeline_snapshot(
         tmp_path,
         _FLUX_INDEX,
@@ -3561,7 +3367,6 @@ def test_a_whole_bin_set_does_not_stand_in_for_the_selected_safetensors_index(tm
 
 
 def test_an_unsharded_denoiser_still_passes_on_presence_alone(tmp_path):
-    """No index, so nothing to be incomplete against: presence alone stands."""
     snapshot = _pipeline_snapshot(
         tmp_path,
         _FLUX_INDEX,
@@ -3578,7 +3383,6 @@ def test_an_unsharded_denoiser_still_passes_on_presence_alone(tmp_path):
     ],
 )
 def test_a_multi_denoiser_pipeline_needs_every_denoiser_it_declares(manifest, second, tmp_path):
-    """Dual-denoiser pipelines like Ideogram 4 are complete only with both denoisers on disk."""
     files = {
         "transformer/diffusion_pytorch_model.safetensors": b"\0" * 256,
         "vae/diffusion_pytorch_model.safetensors": b"\0" * 256,
@@ -3599,7 +3403,7 @@ def test_a_multi_denoiser_pipeline_needs_every_denoiser_it_declares(manifest, se
     ],
 )
 def test_json_too_deep_to_parse_is_contained_rather_than_raising(target, missing, tmp_path):
-    """A too-deep JSON raises RecursionError, not ValueError or OSError, so the parse must be guarded."""
+    """Too-deep JSON raises RecursionError, not ValueError or OSError."""
     snapshot = _pipeline_snapshot(
         tmp_path,
         _FLUX_INDEX,
@@ -3612,7 +3416,6 @@ def test_json_too_deep_to_parse_is_contained_rather_than_raising(target, missing
 
 
 def test_an_unreadable_manifest_keeps_the_fixed_denoiser_pair(tmp_path):
-    """A corrupt model_index.json keeps the fixed pair, not zero denoisers that read complete."""
     snapshot = tmp_path / "snap"
     snapshot.mkdir()
     (snapshot / "model_index.json").write_bytes(b"{not json")
@@ -3641,7 +3444,6 @@ _HF_SNAPSHOT = "models--org--Model-GGUF/snapshots/rev1"
 
 
 def test_a_torn_sibling_family_does_not_veto_the_quant_that_loads(tmp_path):
-    """the selected complete family stays ready even when a torn sibling shares its quant."""
     snapshot = _snapshot_with(
         tmp_path,
         {"a-Q4_K_M.gguf": 64, "z-Q4_K_M-00001-of-00002.gguf": 16},
@@ -3652,7 +3454,6 @@ def test_a_torn_sibling_family_does_not_veto_the_quant_that_loads(tmp_path):
 
 
 def test_a_whole_sibling_family_does_not_vouch_for_the_torn_one_that_loads(tmp_path):
-    """the selected torn family stays incomplete even when a complete sibling shares its quant."""
     snapshot = _snapshot_with(
         tmp_path,
         {"a-Q4_K_M-00001-of-00002.gguf": 16, "z-Q4_K_M.gguf": 64},
@@ -3663,7 +3464,6 @@ def test_a_whole_sibling_family_does_not_vouch_for_the_torn_one_that_loads(tmp_p
 
 
 def test_a_custom_folder_judges_each_build_at_one_quant_on_its_own_files(tmp_path):
-    """custom folders track readiness and default selection per build, even at one quant."""
     import asyncio
 
     from hub.services.models import gguf_variants
@@ -3693,7 +3493,6 @@ def test_a_custom_folder_judges_each_build_at_one_quant_on_its_own_files(tmp_pat
 
 
 def test_the_selected_family_is_judged_on_its_own_shards(tmp_path):
-    """a missing shard in an unselected sibling must not make the selected family incomplete."""
     snapshot = _snapshot_with(
         tmp_path,
         {
@@ -3706,7 +3505,6 @@ def test_the_selected_family_is_judged_on_its_own_shards(tmp_path):
 
 
 def test_two_torn_families_under_one_label_stay_incomplete(tmp_path):
-    """Control: selecting one family must not turn two broken sets into a load."""
     snapshot = _snapshot_with(
         tmp_path,
         {"a-Q4_K_M-00001-of-00002.gguf": 16, "z-Q4_K_M-00001-of-00002.gguf": 16},
@@ -3715,13 +3513,11 @@ def test_two_torn_families_under_one_label_stay_incomplete(tmp_path):
 
 
 def test_a_nonsensical_shard_spec_is_never_complete(tmp_path):
-    """A shard past its own total cannot load; an empty index set must not read as satisfied."""
     snapshot = _snapshot_with(tmp_path, {"Model-Q4_K_M-00003-of-00002.gguf": 16})
     assert inventory_scan._completed_gguf_variants(snapshot) == set()
 
 
 def test_the_loader_and_the_inventory_break_an_mtime_tie_the_same_way(tmp_path):
-    """Equal mtimes tie-break by (mtime, resolved path) in both the inventory and the loader."""
     import os
 
     from hub.utils.hf_cache_state import latest_snapshot_dir
@@ -3747,7 +3543,6 @@ def test_the_loader_and_the_inventory_break_an_mtime_tie_the_same_way(tmp_path):
 
 
 def test_the_two_snapshot_orderings_agree_on_every_permutation(tmp_path):
-    """The two snapshot keys must be one ordering, not just agree on the winner."""
     import os
 
     from hub.utils.hf_cache_state import snapshot_selection_key
@@ -3785,7 +3580,6 @@ def _iter_hf_cache_snapshots_names(cache: Path) -> list[str]:
 def test_a_stray_base_shard_does_not_veto_a_complete_adapter(
     ref_label, refs, tmp_path, monkeypatch
 ):
-    """Without config.json a snapshot can only be an adapter, so a stray base shard must not veto it."""
     _repo_with(
         tmp_path,
         snapshots = {
@@ -3897,7 +3691,6 @@ def test_cached_adapter_chat_capability_uses_its_exact_cached_base(
     ],
 )
 def test_the_judged_weight_family_follows_the_row_format(files, cannot_serve, tmp_path):
-    """Both directions, so the fix cannot be read as "an adapter always rescues the snapshot"."""
     snapshot = tmp_path / "snap"
     snapshot.mkdir()
     for name, payload in files.items():
@@ -3906,12 +3699,10 @@ def test_the_judged_weight_family_follows_the_row_format(files, cannot_serve, tm
 
 
 def _compat_cached_models(cache_root: Path, monkeypatch) -> list[str]:
-    """Repo ids from GET /api/models/cached-models."""
     return [row["repo_id"] for row in _compat_cached_rows(cache_root, monkeypatch)]
 
 
 def _compat_cached_rows(cache_root: Path, monkeypatch) -> list[dict]:
-    """GET /api/models/cached-models: partial and load_id also describe snapshot-pinned repos."""
     import asyncio
     from types import SimpleNamespace
 
@@ -3943,7 +3734,6 @@ def _compat_cached_rows(cache_root: Path, monkeypatch) -> list[dict]:
 def test_the_compatibility_route_withholds_a_recovery_it_cannot_describe(
     snapshot_files, listed, tmp_path, monkeypatch
 ):
-    """A torn recovery stays withheld; a whole one is listed, since load_id now names its snapshot."""
     _repo_with(tmp_path, snapshots = {SNAPSHOT: snapshot_files}, refs = {"main": UPSTREAM_HEAD})
     rows = _compat_cached_rows(tmp_path, monkeypatch)
     assert [row["repo_id"] for row in rows] == (["Org/Model"] if listed else [])
@@ -3953,7 +3743,6 @@ def test_the_compatibility_route_withholds_a_recovery_it_cannot_describe(
 
 
 def test_the_compatibility_route_still_lists_what_upstream_returns(tmp_path, monkeypatch):
-    """Control: a resolving refs/main is already listed upstream, so the gate leaves it alone."""
     _snapshot_repo(
         tmp_path,
         SNAPSHOT,
@@ -3967,7 +3756,6 @@ def test_the_compatibility_route_still_lists_what_upstream_returns(tmp_path, mon
 
 
 def test_a_recovery_whose_default_ref_resolves_is_still_listed(tmp_path, monkeypatch):
-    """Recovery on a dangling secondary ref still loads by id, so the gate must not hide it."""
     _repo_with(
         tmp_path,
         snapshots = {SNAPSHOT: {"config.json": b"{}", "model.safetensors": b"\0" * 256}},
@@ -3989,7 +3777,6 @@ def test_a_recovery_whose_default_ref_resolves_is_still_listed(tmp_path, monkeyp
 def test_a_stale_ref_does_not_suppress_the_manifest_on_the_loaded_snapshot(
     refs, on_disk, partial, tmp_path
 ):
-    """A leftover dangling ref must not hide a manifest mismatch on the snapshot refs/main resolves to."""
     from hub.utils import download_manifest
 
     repo = _repo_with(
@@ -4013,7 +3800,7 @@ def test_a_stale_ref_does_not_suppress_the_manifest_on_the_loaded_snapshot(
 
 
 def test_the_compatibility_route_withholds_a_half_payload_landing(tmp_path, monkeypatch):
-    """A refs/main landing with only config.json is judged alone, since weights pool across revisions."""
+    """Weights pool across revisions, so the refs/main landing must be judged alone."""
     _repo_with(
         tmp_path,
         snapshots = {SNAPSHOT: {"config.json": b"{}"}, OLDER: {"model.safetensors": b"\0" * 256}},
@@ -4023,7 +3810,6 @@ def test_the_compatibility_route_withholds_a_half_payload_landing(tmp_path, monk
 
 
 def test_the_compatibility_route_lists_a_self_contained_landing(tmp_path, monkeypatch):
-    """Control: a self-contained refs/main landing is loadable by id, so it stays listed."""
     _repo_with(
         tmp_path,
         snapshots = {
@@ -4036,9 +3822,7 @@ def test_the_compatibility_route_lists_a_self_contained_landing(tmp_path, monkey
 
 
 def test_an_adapter_beside_a_config_json_is_still_an_adapter(tmp_path, monkeypatch):
-    """A LoRA snapshot legitimately ships the base model's config.json next to
-    adapter_config.json. Reading the config alone as "this is a base row" made a whole adapter
-    unusable whenever an unrelated torn base shard sat beside it."""
+    """A whole LoRA snapshot may ship the base model's config.json beside adapter_config.json."""
     _snapshot_repo(
         tmp_path,
         SNAPSHOT,
@@ -4082,7 +3866,6 @@ def test_an_adapter_beside_a_config_json_is_still_an_adapter(tmp_path, monkeypat
 def test_a_recovered_snapshot_that_cannot_load_is_not_chattable(
     files, partial, tmp_path, monkeypatch
 ):
-    """Three ways a recovered snapshot passes a shard count yet cannot be loaded."""
     _repo_with(tmp_path, snapshots = {SNAPSHOT: files}, refs = {"main": UPSTREAM_HEAD})
     rows = _autoload_rows(tmp_path, monkeypatch)
     assert [row["repo_id"] for row in rows] == ["Org/Model"]
@@ -4091,7 +3874,6 @@ def test_a_recovered_snapshot_that_cannot_load_is_not_chattable(
 
 
 def test_a_complete_older_snapshot_beats_a_torn_newer_one(tmp_path, monkeypatch):
-    """Torn newer snapshots still classify by filename; pinning one made a loadable row resume-only."""
     import os
 
     repo = _repo_with(
@@ -4116,7 +3898,6 @@ def test_a_complete_older_snapshot_beats_a_torn_newer_one(tmp_path, monkeypatch)
 
 
 def test_the_newest_snapshot_still_wins_when_both_are_complete(tmp_path, monkeypatch):
-    """Control: preferring a complete payload must not turn into preferring an older one."""
     import os
 
     repo = _repo_with(
@@ -4136,8 +3917,7 @@ def test_the_newest_snapshot_still_wins_when_both_are_complete(tmp_path, monkeyp
 
 
 def test_an_empty_adapter_config_is_not_loadable(tmp_path, monkeypatch):
-    """The adapter's required config gets the same treatment as config.json: recognised by name so
-    the snapshot classifies, but peft cannot parse an empty one, so whole weights are not enough."""
+    """peft cannot parse an empty adapter_config.json, though its name still classifies the snapshot."""
     _snapshot_repo(
         tmp_path,
         SNAPSHOT,
@@ -4153,8 +3933,6 @@ def test_an_empty_adapter_config_is_not_loadable(tmp_path, monkeypatch):
 
 
 def test_an_empty_base_config_does_not_block_an_adapter_row(tmp_path, monkeypatch):
-    """The veto is scoped to the format that has to parse the file. An adapter loads through
-    adapter_config.json, so a stray empty config.json beside it is not its problem."""
     _snapshot_repo(
         tmp_path,
         SNAPSHOT,
@@ -4171,7 +3949,6 @@ def test_an_empty_base_config_does_not_block_an_adapter_row(tmp_path, monkeypatc
 
 
 def test_a_local_gguf_file_path_is_judged_on_its_directory(tmp_path):
-    """A .gguf file load id is judged on its parent folder, else whole quants read as partial."""
     folder = tmp_path / "local_model"
     folder.mkdir()
     (folder / "config.json").write_bytes(b'{"model_type":"llama"}')
@@ -4182,8 +3959,6 @@ def test_a_local_gguf_file_path_is_judged_on_its_directory(tmp_path):
 
 
 def test_a_bare_gguf_file_with_no_marker_is_not_resolved(tmp_path):
-    """The resolve only fires where the lister's does, on a parent holding one of its marker files.
-    Without one the lister offers nothing, so there is nothing to call complete either."""
     folder = tmp_path / "loose"
     folder.mkdir()
     (folder / "Model-Q4_K_M.gguf").write_bytes(b"\0" * 64)
@@ -4192,9 +3967,7 @@ def test_a_bare_gguf_file_with_no_marker_is_not_resolved(tmp_path):
 
 
 def test_an_adapter_file_does_not_stand_in_for_a_checkpoint_row(tmp_path, monkeypatch):
-    """adapter_model.bin reads as checkpoint-like, so a snapshot holding it beside a config.json
-    and no adapter_config.json classifies checkpoint. The completeness walk then accepted the
-    adapter file as that row's payload, though a checkpoint load finds no base weights."""
+    """adapter_model.bin reads as checkpoint-like but holds no base weights."""
     _snapshot_repo(
         tmp_path,
         SNAPSHOT,
@@ -4220,7 +3993,6 @@ def test_an_adapter_file_does_not_stand_in_for_a_checkpoint_row(tmp_path, monkey
     ids = ["safetensors", "adapter", "diffusion", "ckpt-file"],
 )
 def test_a_payload_whose_own_kind_is_present_stays_chattable(files, tmp_path, monkeypatch):
-    """Controls: weights of the other kind standing in is a mismatch; no family at all is not."""
     _repo_with(tmp_path, snapshots = {SNAPSHOT: files}, refs = {"main": UPSTREAM_HEAD})
     rows = _autoload_rows(tmp_path, monkeypatch)
     assert [row["repo_id"] for row in rows] == ["Org/Model"]
@@ -4284,7 +4056,6 @@ def test_a_payload_whose_own_kind_is_present_stays_chattable(files, tmp_path, mo
     ids = ["no-index", "empty-index", "with-index", "bin-index", "adapter-shards-never-load"],
 )
 def test_a_sharded_base_family_needs_its_index(files, partial, tmp_path, monkeypatch):
-    """A complete shard set is not a loadable payload on its own."""
     _repo_with(tmp_path, snapshots = {SNAPSHOT: files}, refs = {"main": UPSTREAM_HEAD})
     rows = _autoload_rows(tmp_path, monkeypatch)
     assert [row["repo_id"] for row in rows] == ["Org/Model"]
@@ -4293,8 +4064,6 @@ def test_a_sharded_base_family_needs_its_index(files, partial, tmp_path, monkeyp
 
 
 def test_an_index_less_shard_set_does_not_veto_a_whole_family(tmp_path, monkeypatch):
-    """The index makes a family uncountable, not the snapshot unusable. A whole model.safetensors
-    beside an index-less .bin set still serves the row, the same as beside a torn one."""
     _snapshot_repo(
         tmp_path,
         SNAPSHOT,
@@ -4311,8 +4080,7 @@ def test_an_index_less_shard_set_does_not_veto_a_whole_family(tmp_path, monkeypa
 
 
 def test_a_root_weight_no_runtime_discovers_by_name_does_not_serve(tmp_path, monkeypatch):
-    """An arbitrary root .safetensors names no family and is no diffusers component, so nothing
-    opens it. A .ckpt or diffusion weight is discovered by name and still serves."""
+    """No runtime opens an arbitrary root .safetensors; .ckpt and diffusion names are discovered."""
     for weights, serves in (
         ({"foo.safetensors": b"\0" * 256}, False),
         ({"foo.safetensors": b"\0" * 256, "bar.safetensors": b"\0" * 256}, False),
@@ -4333,7 +4101,6 @@ def test_a_root_weight_no_runtime_discovers_by_name_does_not_serve(tmp_path, mon
 
 
 def test_a_root_weight_no_runtime_discovers_does_not_veto_one_it_does(tmp_path, monkeypatch):
-    """Control for the test above: an unopened name is no evidence; a canonical weight decides."""
     _snapshot_repo(
         tmp_path,
         OLDER,
@@ -4353,8 +4120,7 @@ def test_a_root_weight_no_runtime_discovers_does_not_veto_one_it_does(tmp_path, 
 def test_a_torn_quant_does_not_charge_a_stale_incomplete_blob_to_the_weights_row(
     tmp_path, monkeypatch
 ):
-    """The legacy .incomplete walk attributes a repo-wide signal, and that question is per row: a
-    weights row never opens a .gguf, so a torn quant must not charge it the leftover blob."""
+    """A weights row never opens a .gguf, so a torn quant must not charge it the .incomplete blob."""
     repo_dir = _snapshot_repo(
         tmp_path,
         OLDER,
@@ -4373,7 +4139,6 @@ def test_a_torn_quant_does_not_charge_a_stale_incomplete_blob_to_the_weights_row
 
 
 def test_a_stale_incomplete_blob_still_reaches_the_snapshot_it_describes(tmp_path, monkeypatch):
-    """Control for the test above: with no quant to mis-attribute, the blob charges the row."""
     repo_dir = _repo_with(
         tmp_path,
         snapshots = {
@@ -4419,7 +4184,6 @@ def test_an_index_whose_map_holds_a_non_string_does_not_hide_the_repo(tmp_path, 
 
 
 def test_a_stale_root_shard_beside_a_whole_index_does_not_tear_the_snapshot(tmp_path, monkeypatch):
-    """A root shard the selected index does not name is never opened, so it must not tear the snapshot."""
     _repo_with(
         tmp_path,
         snapshots = {
@@ -4442,7 +4206,6 @@ def test_a_stale_root_shard_beside_a_whole_index_does_not_tear_the_snapshot(tmp_
 
 
 def test_an_index_naming_half_of_the_family_it_describes_still_reads_as_torn(tmp_path, monkeypatch):
-    """An index naming half a shard set is an interrupted download, not stale content beside a whole one."""
     _snapshot_repo(
         tmp_path,
         SNAPSHOT,
@@ -4460,7 +4223,6 @@ def test_an_index_naming_half_of_the_family_it_describes_still_reads_as_torn(tmp
 
 
 def test_a_torn_revision_does_not_choose_the_format_over_a_whole_one(tmp_path, monkeypatch):
-    """Repo-wide format flags can name a torn-only format; load the whole checkpoint that sits beside it."""
     repo_dir = _repo_with(
         tmp_path,
         snapshots = {
@@ -4487,8 +4249,6 @@ def test_a_torn_revision_does_not_choose_the_format_over_a_whole_one(tmp_path, m
 
 
 def test_a_repo_whose_only_format_is_torn_still_reads_as_torn(tmp_path, monkeypatch):
-    """Control for the test above: with no whole revision in any other format there is nothing to
-    fall back to, so the torn safetensors revision stays the answer."""
     _snapshot_repo(
         tmp_path,
         OLDER,
@@ -4507,9 +4267,7 @@ def test_a_repo_whose_only_format_is_torn_still_reads_as_torn(tmp_path, monkeypa
 
 
 def test_a_shard_total_from_a_filename_is_not_materialised(tmp_path):
-    """The total comes out of a repo-controlled filename, so it can name a set far larger than
-    anything on disk. Recovery runs this check over repos scan_cache_dir used to drop, so listing
-    cached models must not allocate a set per declared shard: -of-999999999 costs gigabytes."""
+    """The shard total comes from a repo-controlled filename; never allocate a set per declared shard."""
     snapshot = tmp_path / "snapshots" / SNAPSHOT
     snapshot.mkdir(parents = True)
     (snapshot / "Model-Q4_K_M-00001-of-1000000.gguf").write_bytes(b"GGUF" + b"\0" * 252)
@@ -4526,7 +4284,6 @@ def test_a_shard_total_from_a_filename_is_not_materialised(tmp_path):
 
 
 def test_a_whole_split_quant_is_still_complete(tmp_path):
-    """Control for the test above: a set whose shards are all present still reads complete."""
     snapshot = tmp_path / "snapshots" / SNAPSHOT
     snapshot.mkdir(parents = True)
     for index in (1, 2):

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Chunked CE forward: a fully -inf vocab chunk must not turn the loss or grads into NaN (CUDA and ROCm)."""
+"""A fully -inf vocab chunk must not turn loss or grads into NaN."""
 
 import pytest
 import torch

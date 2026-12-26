@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Instruments register a zero-argument factory; an import failure becomes a gate row, not a crash."""
-
 from __future__ import annotations
 
 import importlib
@@ -23,7 +21,6 @@ class _Entry:
 
 
 def register_instrument(name: str, level: int = 0) -> Callable:
-    """Decorator over a zero-argument factory returning an object with the Instrument protocol."""
     if level < 0:
         raise ValueError("instrument level must be >= 0")
 
@@ -37,7 +34,6 @@ def register_instrument(name: str, level: int = 0) -> Callable:
 
 
 def load_all() -> dict[str, str]:
-    """Import every sibling module once. Returns {module_name: error} for the ones that failed."""
     global _LOADED
     if _LOADED:
         return dict(_IMPORT_ERRORS)
@@ -63,7 +59,7 @@ def import_errors() -> dict[str, str]:
 
 
 def build(level: int, only: Optional[list[str]] = None) -> list:
-    """A raising factory is skipped and recorded in import_errors() so it cannot sink the whole run."""
+    """A raising factory is recorded in import_errors() so it cannot sink the run."""
     load_all()
     out = []
     for entry in sorted(_REGISTRY.values(), key = lambda e: e.name):

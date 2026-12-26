@@ -11,7 +11,6 @@ import {
   withoutNamedQuant,
 } from "@/features/hub/lib/model-identity";
 
-/** Catalog id and load path; they differ when a cached row pins a snapshot dir. */
 export type ModelPickNames = {
   id: string;
   loadPath?: string | null;
@@ -24,7 +23,6 @@ export type ResidentModelStatus = {
   gguf_variant?: string | null;
 };
 
-// A standalone file has no quant choice; the backend derives a variant from its name.
 function variantMatchesPick(
   variant: string | null | undefined,
   pick: ModelPickNames,
@@ -45,7 +43,6 @@ export function checkpointMatchesPick(
   );
 }
 
-/** Each side has two names for one model; matching them avoids a needless reload. */
 export function residentModelMatchesPick(
   status: ResidentModelStatus,
   pick: ModelPickNames,
@@ -56,19 +53,16 @@ export function residentModelMatchesPick(
   if (!variantMatchesPick(status.gguf_variant, pick)) {
     return false;
   }
-  // Only the raw identifier says which snapshot is resident.
   if (status.model_identifier) {
     return modelIdsMatch(
       withoutNamedQuant(status.model_identifier, status.gguf_variant),
       pick.loadPath ?? pick.id,
     );
   }
-  // An older backend put the raw path in active_model.
   const loadName = pick.loadPath ?? pick.id;
   if (modelIdsMatch(status.active_model, loadName)) {
     return true;
   }
-  // A pinned snapshot reloads rather than risk keeping the old weights.
   if (isHfCacheSnapshotPath(loadName)) {
     return false;
   }

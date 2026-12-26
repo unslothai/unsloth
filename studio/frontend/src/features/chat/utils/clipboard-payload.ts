@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The file paste and long-text paste paths must agree on what counts as a file.
-
 function clipboardTypes(clipboardData: DataTransfer): string[] {
   return Array.from(clipboardData.types, (type) => type.toLowerCase());
 }
@@ -35,13 +33,12 @@ export function browserClipboardFiles(clipboardData: DataTransfer): File[] {
     .filter((file): file is File => file !== null && file.size > 0);
 }
 
-/** A file entry the browser may still refuse to decode, so the text path defers. */
 export function clipboardHasFileEntries(clipboardData: DataTransfer): boolean {
   if (Array.from(clipboardData.files).some((file) => file.size > 0)) return true;
   return Array.from(clipboardData.items).some((item) => item.kind === "file");
 }
 
-// Tauri images and copied files are advertised by type only; only pasteClipboardFiles reads them.
+// Tauri lists images and files by type only.
 export function clipboardAdvertisesFiles(clipboardData: DataTransfer): boolean {
   const types = clipboardTypes(clipboardData);
   return (
@@ -57,7 +54,7 @@ export function clipboardHasTextOrUri(clipboardData: DataTransfer): boolean {
     if (clipboardData.getData("text/plain").length > 0) {
       return true;
     }
-    // WebKitGTK can advertise a URI list but hide its file: URLs from the page.
+    // WebKitGTK can list a URI but hide its file: URL.
     return clipboardTypes(clipboardData).some(
       (type) =>
         type.includes("uri-list") && clipboardData.getData(type).length > 0,
