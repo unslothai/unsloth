@@ -364,7 +364,7 @@ def install_modules(root: Any, logger: Any = None) -> dict:
         return result
     import torch
 
-    from .diffusion_int8_fused import resident_cuda_cards
+    from .diffusion_int8_fused import resident_cuda_cards, weights_may_be_replaced
 
     cards = resident_cuda_cards(root)
     if not cards or not all(arch_ok(torch.device("cuda", index)) for index in cards):
@@ -378,11 +378,16 @@ def install_modules(root: Any, logger: Any = None) -> dict:
 
     armed = [index for index in cards if arm_rotated(index)]
     note = _rotq_note(cards, armed)
+    replace_weights = weights_may_be_replaced(root)
     with _LOCK:
         for module, parts in todo:
             # _qkv_intact serves a fusion over a LoRA's base Linears only with every adapter off
             bases = [_lora_base(p) for p in parts]
-            if _QKV_ATTR not in module.__dict__ and all(_plain(b) for b in bases):
+            if (
+                replace_weights
+                and _QKV_ATTR not in module.__dict__
+                and all(_plain(b) for b in bases)
+            ):
                 fused = _fuse_linears(bases)
                 if fused is not None and _share_storage(fused, bases):
                     module.__dict__[_QKV_ATTR] = (fused, *parts)

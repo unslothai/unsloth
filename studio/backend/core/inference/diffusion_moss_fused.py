@@ -109,6 +109,7 @@ def install(
 
 def install_modules(root: Any, logger: Any = None) -> dict:
     from .diffusion_int8_fused import arm_linear, int8_linear, resident_cuda_device
+    from .diffusion_int8_fused import weights_may_be_replaced
     import torch
 
     from .diffusion_convrot import is_rotated_linear
@@ -128,7 +129,7 @@ def install_modules(root: Any, logger: Any = None) -> dict:
     blocks = _blocks(root)
     int8 = any(_int8_runnable(b.proj["q"]) for b in blocks)
     armed = arm_linear(dev) if int8 else False
-    fuse = not _off(MOSS_FUSED_QKV_ENV)
+    fuse = not _off(MOSS_FUSED_QKV_ENV) and weights_may_be_replaced(root)
     index = dev.index if dev.index is not None else torch.cuda.current_device()
     rope_op = qk_rope_op() if _on(MOSS_QK_ROPE_ENV) and qk_rope_device_ok(index) else None
     shared = None

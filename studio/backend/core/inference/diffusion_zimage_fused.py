@@ -450,12 +450,13 @@ def install_modules(
 
     import torch
 
-    from .diffusion_int8_fused import resident_cuda_cards
+    from .diffusion_int8_fused import resident_cuda_cards, weights_may_be_replaced
 
     cls = importlib.import_module(_MODULE).ZSingleStreamAttnProcessor
     cards = resident_cuda_cards(root)  # one card, or each card of a layer split
     if not cards:
         return result
+    fuse_qkv = fuse_qkv and weights_may_be_replaced(root)
     with _LOCK:
         for index in cards:
             if index in _FUSION:
