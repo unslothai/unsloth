@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""32 heads; step = head 0 + dt-weighted offset mean; device sigma pair rewritten by pre-hook so
-CUDA graphs/torch.compile never specialize; Arc keeps float64 on host; without_heads refused."""
+"""PDD head banks: a step is head 0 plus the dt-weighted mean of the head offsets."""
 
 from __future__ import annotations
 
@@ -11,7 +10,7 @@ import os
 import re
 from typing import Any, Optional
 
-# ComfyUI's recipe for the baked 8-step PDD checkpoints: Euler, simple schedule, 8 steps, CFG 1, shifts 12 / 3.
+# ComfyUI's recipe for the baked 8-step PDD checkpoints.
 H3_PDD_DEFAULT_STEPS = 8
 H3_PDD_GUIDANCE = 1.0
 
@@ -30,7 +29,6 @@ def _name(filename: Optional[str]) -> str:
 
 
 def h3_pdd_name(filename: Optional[str]) -> bool:
-    """The file name says PDD (``..._pdd_acc_8step_...``)."""
     return bool(_PDD_TOKEN.search(_name(filename)))
 
 
@@ -105,13 +103,11 @@ def h3_pdd_heads_in_file(
     )
 
 
-# ── the head-bank math (shared by every bank and by the tests' oracle comparisons) ──
-
 _FP64_BY_DEVICE: dict = {}
 
 
 def device_has_fp64(device: Any) -> bool:
-    """CPU/CUDA/ROCm yes, XPU per has_fp64 (Arc raises without it), MPS no; unknown is no."""
+    """Arc XPUs may lack float64 and raise; MPS has none; unknown counts as no."""
     kind = getattr(device, "type", None)
     if kind is None:
         import torch
@@ -140,7 +136,7 @@ def pdd_head_weights(state: Any, heads: int) -> Any:
 
     sig = state[0:2].to(torch.float32)
     sel = state[2]
-    # time_shift_sigma(s, shift, 1.0): the Python-float shift and (1 - shift) become float32 operands.
+    # Matches time_shift_sigma(s, shift, 1.0): shift and (1 - shift) become float32 operands.
     base = sig / (sel.to(torch.float32) + sig * (1.0 - sel).to(torch.float32))
     pos = torch.round((1.0 - base).to(torch.float64) * heads)
     start = pos[0].clamp(min = 0, max = heads - 1)
@@ -160,9 +156,7 @@ def _bank_class():
     from torch import nn
 
     class H3PDDHeadBank(nn.Module):
-        """``heads`` stacked output heads (``weight [heads * out, in]``, the checkpoint's own layout and key), blended
-        per step from ``pdd_state``. Exposes ``weight`` / ``in_features`` / ``out_features`` like the Linear it
-        replaces (the denoiser casts its activation to ``proj_out.weight.dtype``)."""
+        """Weight is [heads * out, in], the checkpoint's layout; the denoiser reads proj_out.weight.dtype."""
 
         def __init__(
             self,
@@ -238,8 +232,6 @@ def head_bank_class():
     return _BANK_CLASS
 
 
-# ── the per-step sigma pair ──
-
 _SIGMA_ARGS = ("timestep", "timestep_indices", "video_indices")
 # Their MiniMaxH3Transformer3DModel.forward positions.
 _SIGMA_POSITIONS = (3, 4, 7)
@@ -248,8 +240,7 @@ _SIGMA_POSITIONS = (3, 4, 7)
 def h3_pdd_sigma_pair(
     timestep: Any, timestep_indices: Any, video_indices: Any, sample_sigmas: Any
 ) -> Any:
-    """[sigma, sigma_next] float64 on device (host if no float64), no host sync; sigma: the largest
-    video-row sigma, clamped as ComfyUI; sigma_next is the next entry (last on last step)."""
+    """[sigma, sigma_next] float64 on device (host if no float64), no host sync; sigma is clamped as in ComfyUI."""
     import torch
 
     rows = timestep_indices.index_select(0, video_indices.reshape(-1).to(timestep_indices.device))
@@ -265,8 +256,6 @@ def h3_pdd_sigma_pair(
 
 
 class _Schedule:
-    """Holds the scheduler whose ``sigmas`` drive the bank (bound per render)."""
-
     __slots__ = ("scheduler",)
 
     def __init__(self) -> None:
@@ -298,8 +287,7 @@ def _pre_hook(module: Any, args: tuple, kwargs: dict) -> None:
 
 
 def install_h3_pdd_heads(model: Any, heads: int) -> bool:
-    """Swap a freshly built (meta) H3 denoiser's ``proj_out`` / ``audio_proj_out`` for ``heads``-head banks and hook
-    the per-step sigma pair. No-op (False) for ``heads <= 1``."""
+    """Call on a freshly built (meta) denoiser; no-op (False) for heads <= 1."""
     if int(heads) <= 1:
         return False
     import torch
@@ -328,8 +316,7 @@ def h3_pdd_heads(module: Any) -> int:
 def bind_h3_pdd_schedule(
     module: Any, scheduler: Any, video_shift: Optional[float], audio_shift: Optional[float]
 ) -> bool:
-    """Point one PDD denoiser at the scheduler whose sigmas it reads, and set the per-stream shifts (head selection
-    runs on the video shift; each stream's dt grid on its own). False for a plain denoiser."""
+    """Head selection runs on the video shift; each stream's dt grid uses its own shift."""
     if not h3_pdd_heads(module):
         return False
     video_shift = 12.0 if video_shift is None else float(video_shift)
@@ -372,5 +359,5 @@ def bind_h3_pdd_render(
 
 
 def h3_pdd_num_inference_steps(steps: int) -> int:
-    """Grid holds terminal 0 (linspace(1, 0, n)): steps + 1 points, e.g. 8 steps gives 9."""
+    """The grid includes the terminal 0, so it needs steps + 1 points."""
     return int(steps) + 1

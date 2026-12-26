@@ -373,8 +373,7 @@ test("a ComfyUI PNG imports its prompt, seed, steps, CFG, size and checkpoint", 
   );
 });
 
-// Written by Pillow the way ComfyUI's WebP save nodes do (comfy_api/latest/_ui.py
-// _create_webp_metadata): IFD0 Model = `prompt:{graph}`, Make = `workflow:{...}`, no Exif IFD.
+// As ComfyUI's WebP save writes it: IFD0 Model is the prompt, Make the workflow, no Exif IFD.
 const COMFY_WEBP_B64 =
   "UklGRvACAABXRUJQVlA4WAoAAAAIAAAABwAABwAAVlA4TBEAAAAvB8ABAAdQniKXov+BiOh/AABFWElGuAIAAE1NAC" +
   "oAAAAIAAIBDwACAAAAFwAAACYBEAACAAACeQAAAD4AAAAAd29ya2Zsb3c6eyJub2RlcyI6IFtdfQAAcHJvbXB0Onsi" +
@@ -406,8 +405,6 @@ test("a ComfyUI WebP imports its graph from EXIF Model, with sampler and schedul
   });
 });
 
-// ComfyUI's Flux dev example: SamplerCustomAdvanced, guidance on FluxGuidance, size on
-// EmptySD3LatentImage, model through ModelSamplingFlux.
 const COMFY_FLUX_PROMPT = JSON.stringify({
   "13": {
     class_type: "SamplerCustomAdvanced",

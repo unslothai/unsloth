@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A managed engine that did not stop still holds its GPUs: training must refuse to spawn
-rather than log the failure and start anyway."""
-
 import sys
 from pathlib import Path
 from types import SimpleNamespace

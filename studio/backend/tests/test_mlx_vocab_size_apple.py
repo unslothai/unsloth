@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""_mlx_vocab_size on real mlx-lm modules (random init, no download), on Apple Silicon only."""
-
 from __future__ import annotations
 
 import platform
@@ -42,7 +40,7 @@ def test_dense_quantized_and_lora_embeddings_report_the_vocab_size():
     model = _tiny_llama()
     assert _mlx_vocab_size(model) == _VOCAB
 
-    # The packed weight has fewer columns, never fewer rows than the vocabulary.
+    # The packed weight has fewer columns, not rows.
     nn.quantize(model, group_size = 64, bits = 4)
     assert isinstance(model.model.embed_tokens, nn.QuantizedEmbedding)
     assert _mlx_vocab_size(model) == _VOCAB

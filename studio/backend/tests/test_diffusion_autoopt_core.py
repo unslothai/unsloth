@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unit tests for the diffusion auto-optimizer core: patches, targets, profile, plan, apply, runtime."""
-
 from __future__ import annotations
 
 import logging
@@ -23,7 +21,6 @@ from core.inference.diffusion_autoopt import profile as prof  # noqa: E402
 from core.inference.diffusion_autoopt import runtime, targets  # noqa: E402
 
 
-# ------------------------------------------------------------------------------------------------- fingerprints
 def _sample(x, y = 1):
     """Docstring is ignored by the digest."""
     # so is this comment
@@ -41,7 +38,6 @@ def test_source_digest_is_the_one_both_q21_modules_use():
 
 
 def test_source_digest_matches_a_pinned_fingerprint():
-    """A fingerprint recorded with the pre-merge ``_digest`` still matches (the algorithm did not change)."""
     from core.inference import video_wan_fused
 
     try:
@@ -49,8 +45,7 @@ def test_source_digest_matches_a_pinned_fingerprint():
     except Exception:  # noqa: BLE001
         pytest.skip("diffusers without Wan")
     digest = ap.source_digest(WanTransformerBlock.forward)
-    # The pinned set covers the diffusers versions the fused block was written against; the installed one is among
-    # them in the Studio venv, and the digest must be byte-for-byte what the old helper produced.
+    # Digest must stay byte-for-byte what the old helper produced, or pinned fingerprints stop matching.
     if digest not in video_wan_fused._FINGERPRINTS:
         pytest.skip(f"installed diffusers Wan block is not a pinned version ({digest})")
     assert digest in video_wan_fused._FINGERPRINTS
@@ -75,7 +70,6 @@ def test_arch_patches_keep_a_monkeypatchable_body_has():
     assert diffusion_arch_patches._body_has is ap.body_has
 
 
-# ---------------------------------------------------------------------------------------------- splice_source
 _SCALE = 3
 
 
@@ -123,10 +117,8 @@ def test_splice_source_fingerprint_gate():
         ap.splice_source(_spliced_target, [("x * 2", "x * 4")], fingerprints = ["0" * 16])
 
 
-# --------------------------------------------------------------------------------------------------- registry
 @pytest.fixture
 def scratch_registry(monkeypatch):
-    """A private registry so these tests never touch the built-in specs' targets."""
     monkeypatch.setattr(ap, "_REGISTRY", [])
     monkeypatch.setattr(ap, "_BUILTIN_DONE", True)
     return ap
@@ -166,11 +158,9 @@ def test_registry_lifecycle_kill_switch_speed_only_and_failures(scratch_registry
     assert warnings and warnings[0][1] == "broken thing"
     assert "patch:dit_only" not in audit.entries  # class gate: not applicable, not recorded
 
-    # speed off uninstalls a speed-only spec
     ap.install_stage(ap.STAGE_LOAD, ap.PatchContext(pipe = pipe, speed_mode = "off"), audit = audit)
     assert not state["on"]
 
-    # per-spec kill switch
     monkeypatch.setenv("UNSLOTH_DIFFUSION_PATCH_FUSE", "0")
     audit2 = ao.new_audit(backend = "image", family = None)
     ap.install_stage(ap.STAGE_LOAD, ap.PatchContext(pipe = pipe, speed_mode = "max"), audit = audit2)
@@ -211,7 +201,6 @@ def test_builtin_specs_cover_every_former_install_site():
         "moss_fused",
         "mps_glue",
     }
-    # the former hand-kept teardown list is now a registry group
     assert {s.name for s in ap.specs(group = ap.GROUP_FUSED_DIT)} == {
         "flux2_rope",
         "flux3_rope",
@@ -229,14 +218,13 @@ def test_builtin_specs_cover_every_former_install_site():
         "flux_convrot_fused_load",
         "moss_fused",
     }
-    # every spec answers its module's existing kill switch name
     envs = {s.name: s.env for s in ap.specs()}
     assert envs["arch_fusions"] == "UNSLOTH_DIFFUSION_ARCH_PATCHES"
     assert envs["wan_fused"] == "UNSLOTH_DIFFUSION_WAN_FUSED_ADALN"
     assert envs["zimage_fused"] == "UNSLOTH_DIFFUSION_ZIMAGE_FUSED"
     assert envs["flux_convrot_fused"] == "UNSLOTH_DIFFUSION_FLUX_CONVROT_FUSED"
     assert envs["flux_convrot_fused_load"] == "UNSLOTH_DIFFUSION_FLUX_CONVROT_FUSED"
-    # order inside the regional compile: Q2.1 real RoPE before the int8 swap, the rest after it
+    # Q2.1 real RoPE must run before the int8 swap; the rest after it.
     assert [s.name for s in ap.specs(ap.STAGE_PRE_INT8)] == ["qwenimage21_real_rope"]
     assert [s.name for s in ap.specs(ap.STAGE_PRE_COMPILE)] == [
         "qwenimage_real_rope",
@@ -259,7 +247,6 @@ def test_uninstall_fused_dit_patches_goes_through_the_registry(monkeypatch):
     assert {"flux2", "zimage"} <= set(seen)
 
 
-# ---------------------------------------------------------------------------------------------------- targets
 def test_denoiser_dits_contract_is_unchanged():
     from core.inference import diffusion_attention, diffusion_speed
 
@@ -288,13 +275,12 @@ def test_by_type_resolver_finds_unnamed_denoisers_but_not_vaes():
     pipe = types.SimpleNamespace(components = {"prior": dit, "vae": vae, "controlnet": cn})
     assert targets.denoisers(pipe) == [dit]
     assert targets.discovered_only(pipe) == [dit]
-    assert targets.denoiser_dits(pipe) == []  # the primitives' contract does not widen
+    assert targets.denoiser_dits(pipe) == []
     fam = types.SimpleNamespace(denoiser_attr = "prior")
     pipe.prior = dit
     assert targets.denoisers(pipe, fam)[0] is dit
 
 
-# ---------------------------------------------------------------------------------------------------- profile
 def test_graph_break_screen():
     src = "def forward(self, x):\n    n = x.sum().item()\n    # x.tolist() in a comment\n    return x[: n]\n"
     assert prof.screen_source(src) == (".item()",)
@@ -352,7 +338,6 @@ def test_profile_discovers_blocks_and_is_cached():
     assert prof.profile_model(model) is p  # cached by (qualname, digest, diffusers)
 
 
-# -------------------------------------------------------------------------------------------- plan / generic
 def _target():
     import torch
     return types.SimpleNamespace(
@@ -373,7 +358,7 @@ def test_registered_family_detection():
 def test_plan_reasons_mirror_the_primitive_gates(monkeypatch):
     from core.inference import diffusion_speed as ds
 
-    # The compile gate checks the runtime first; pin it so a host without Triton (Windows, macOS) reaches the family gate.
+    # Pin the runtime check so hosts without Triton still reach the family gate.
     monkeypatch.setattr(ds, "torch_compile_runtime_available", lambda: True)
     model = _toy_model(block_src_sync = False)
     pipe = types.SimpleNamespace(transformer = model)
@@ -483,7 +468,7 @@ def test_audit_logger_forwards_and_records(caplog):
     assert audit.entries["channels_last"] == {"status": "failed", "reason": "nope"}
     assert "channels_last failed: nope" in caplog.text
     silent = ao.auditing_logger(None, audit)
-    silent.info("x")  # an absent logger stays silent
+    silent.info("x")
     assert ao.auditing_logger(log, None) is log
 
 
@@ -528,7 +513,6 @@ def test_compile_cache_kwargs_match_the_former_inline_dicts():
     }
 
 
-# ---------------------------------------------------------------------------------------------------- runtime
 class _OpensContext:
     def __call__(self):
         with self.transformer.cache_context("cond"):
@@ -585,6 +569,4 @@ def test_video_family_hooks_are_data():
         speed_mode = "default",
         apply = apply,
     )
-    assert not hasattr(
-        image_dit, "_unsloth_compile_static"
-    )  # video hooks never run on the image backend
+    assert not hasattr(image_dit, "_unsloth_compile_static")

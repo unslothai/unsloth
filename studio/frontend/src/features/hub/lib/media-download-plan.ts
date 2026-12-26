@@ -19,7 +19,6 @@ export type MediaPlanBody = Pick<
   "model_path" | "gguf_filename" | "model_kind" | "hf_token"
 >;
 
-// Plans pending longer than this are not joined, so a stalled request cannot pin later opens.
 const SHARE_WINDOW_MS = 5_000;
 
 const inFlight = new Map<

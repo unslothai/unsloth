@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Update status for browser-served Studio: no network at import or from /api/health; the PyPI check
-is lazy, cached, and only for PyPI-managed installs."""
+"""No network at import or from /api/health."""
 
 from __future__ import annotations
 
@@ -54,15 +53,6 @@ class _LatestVersionCacheEntry:
 _cache_condition = threading.Condition()
 _latest_version_cache: _LatestVersionCacheEntry | None = None
 _latest_version_fetching = False
-
-
-def reset_update_status_cache() -> None:
-    """Clear the in-process PyPI cache. Intended for tests."""
-    global _latest_version_cache, _latest_version_fetching
-    with _cache_condition:
-        _latest_version_cache = None
-        _latest_version_fetching = False
-        _cache_condition.notify_all()
 
 
 _INSTALL_SOURCE_METADATA_FILES = (

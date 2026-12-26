@@ -14,24 +14,19 @@ interface ReembedStore {
   status: ReembedStatus | null;
   load: () => Promise<ReembedStatus | null>;
   start: () => Promise<void>;
-  /** Resolves false when the request failed, so Stop can be offered again. */
   cancel: () => Promise<boolean>;
 }
 
 let pollTimer: ReturnType<typeof setTimeout> | null = null;
-/** A job seen running here, so its end is announced once. */
 let watchedJobId: string | null = null;
 let clock = 0;
-/** Replies sent before this may describe an older server state: it is when the last applied reply
- * arrived, or when a failed start or cancel left the server's state unknown. */
+/** Replies to requests sent before this may be outdated. */
 let freshAfter = 0;
-/** The shown state is known to be outdated (a dropped reply, a failed start or cancel, or the counts
- * a finished job changed) until a reply applies; failed reads keep retrying meanwhile. */
+/** True while the shown state is known outdated. */
 let reconciling = false;
-/** Replies to requests sent before this sign-out describe the account that signed out. */
+/** Replies sent before this are the old account's. */
 let signedOutAt = 0;
 
-/** Applies a reply unless sent before freshAfter, which would roll the job back; returns false. */
 async function request<T>(
   send: () => Promise<T>,
   apply: (value: T) => void,
@@ -40,7 +35,6 @@ async function request<T>(
   try {
     const value = await send();
     const arrivedAt = ++clock;
-    // Sent before signing out: settled without effect, as is its failure below.
     if (sentAt <= signedOutAt) return true;
     if (sentAt <= freshAfter) {
       reconciling = true;
@@ -52,7 +46,6 @@ async function request<T>(
     return true;
   } catch (error) {
     if (sentAt <= signedOutAt) return true;
-    // A failed request must not end the polling that reports the job's progress and end.
     if (watchedJobId !== null || reconciling) schedulePoll();
     throw error;
   }
@@ -64,13 +57,12 @@ function setJob(job: ReembedJob): void {
   }));
   follow(job);
   if (job.status !== "running") {
-    // Only a status read carries the stale counts a finished job changed.
+    // Only status reads update stale counts.
     reconciling = true;
     void useReembedStore.getState().load();
   }
 }
 
-/** Shared by every surface, so a job started from a toast shows its progress in Settings. */
 export const useReembedStore = create<ReembedStore>(() => ({
   status: null,
   load: async (): Promise<ReembedStatus | null> => {
@@ -111,14 +103,13 @@ export const useReembedStore = create<ReembedStore>(() => ({
   },
 }));
 
-/** A failed start or cancel may still have reached the server, so read status until a read applies. */
+/** A failed start or cancel may still have reached the server. */
 function markOutdated(): void {
   freshAfter = ++clock;
   reconciling = true;
   schedulePoll();
 }
 
-/** Signing out keeps this module loaded for the next account, so the job it followed is dropped. */
 function resetOnSignOut(): void {
   if (pollTimer !== null) clearTimeout(pollTimer);
   pollTimer = null;
@@ -163,7 +154,6 @@ function follow(job: ReembedJob | null): void {
   }
 }
 
-/** What is stale, in words; null when nothing is. */
 export function staleDescription(status: ReembedStatus): string | null {
   if (status.staleDocuments === 1) {
     return translate("settings.general.rag.reembed.staleOne");
@@ -178,7 +168,6 @@ export function staleDescription(status: ReembedStatus): string | null {
     : null;
 }
 
-/** Offers Re-embed when the save left documents stale; reads the counts either way, for the Settings row. */
 export async function toastEmbeddingModelSaved(
   title: string,
   ready = true,
@@ -192,7 +181,6 @@ export async function toastEmbeddingModelSaved(
   }
   const description = staleDescription(status);
   if (!ready || description === null || status.job?.status === "running") {
-    // A running job follows the current model, so it already covers the switch.
     toast.success(title, description ? { description } : undefined);
     return;
   }

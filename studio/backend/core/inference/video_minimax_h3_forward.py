@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 denoiser outer forward, op for op the diffusers 0.42.1 one (installed only over the mirrored hash), with:
-
-* the text stream run once per render inside ``h3_render_scope``, keyed on the conditioning tensor and LoRA scale; an
-  inference tensor has no version counter, so an in-place edit inside a render is not seen
-  (``UNSLOTH_H3_REFINER_CACHE=0`` disables).
-* the packed sequence filled in place with ``index_copy_`` (``UNSLOTH_H3_INPLACE_PACK=0`` disables).
-
-Under a whole-forward ``torch.compile`` the stock forward runs (regional compile keeps this forward eager).
-"""
+"""diffusers 0.42.1 H3 forward; UNSLOTH_H3_REFINER_CACHE=0 / UNSLOTH_H3_INPLACE_PACK=0 disable its speedups."""
 
 from __future__ import annotations
 
@@ -26,7 +18,7 @@ REFINER_CACHE_ENV = "UNSLOTH_H3_REFINER_CACHE"
 INPLACE_PACK_ENV = "UNSLOTH_H3_INPLACE_PACK"
 
 _CLASS_NAME = "MiniMaxH3Transformer3DModel"
-# sha256[:16] of inspect.getsource(MiniMaxH3Transformer3DModel.forward) this module mirrors (diffusers 0.42.1).
+# sha256[:16] of inspect.getsource of the mirrored stock forward (diffusers 0.42.1).
 _KNOWN_FORWARD_SHA = frozenset({"ae200f2868ad388f"})
 
 _PATCHED_ATTR = "_unsloth_h3_forward"
@@ -82,8 +74,7 @@ def _stats(module: Any) -> dict:
 
 
 class _TextCache:
-    """One render's text-stream rows: the conditioning tensor they came from (held, so its storage cannot be
-    reused by another tensor while the entry lives) and everything else that decides them."""
+    """Holds the conditioning tensor so its storage cannot be reused while the entry lives."""
 
     __slots__ = ("source", "key", "value")
 
@@ -107,11 +98,11 @@ def _text_rows(
 
     dtype = get_parameter_dtype(self.context_embedder)
     cache = self.__dict__.get(_SCOPE_ATTR)
-    # A recording graph would bake the cached rows' storage (dropped with the render) or keep its own pool's rows.
+    # A recording graph would bake in the cached rows' storage, which is dropped with the render.
     if cache is None or not refiner_cache_enabled() or _capturing():
         text_embeds = self.context_embedder(encoder_hidden_states.to(dtype))
         return self.token_refiner(text_embeds)
-    # the LoRA scale apply_lora_scale applied to this call scales the refiner's adapters too
+    # The LoRA scale applies to the refiner's adapters too.
     key = (_source_key(encoder_hidden_states, dtype), lora_scale)
     if cache.value is not None and cache.source is encoder_hidden_states and cache.key == key:
         _stats(self)["text_hits"] += 1
@@ -139,7 +130,7 @@ def _body(
     return_dict: bool = True,
     _unsloth_lora_scale: Any = None,
 ) -> Any:
-    """``MiniMaxH3Transformer3DModel.forward`` (diffusers 0.42.1) op for op, except the text stream and the pack."""
+    """Mirrors the diffusers 0.42.1 forward op for op, except the text stream and the pack."""
     from diffusers.models.modeling_utils import get_parameter_dtype
     from diffusers.models.transformers.transformer_minimax_h3 import (
         MINIMAX_H3_MODALITY_NUM,
@@ -206,7 +197,6 @@ _SCALED_BODY = None
 
 
 def _scaled_body() -> Any:
-    """``_body`` under the same ``apply_lora_scale`` the stock forward carries (built once, lazily)."""
     global _SCALED_BODY
     if _SCALED_BODY is None:
         from diffusers.utils import apply_lora_scale
@@ -233,7 +223,7 @@ def _forward(
 
     extra = {}
     if _compiling():
-        # cache key (is_inference, data_ptr) and stats counters cause graph breaks / recompiles when traced
+        # The cache key and stats counters cause graph breaks / recompiles when traced.
         fn = type(self).forward
     elif torch.is_grad_enabled() or not (
         (self.__dict__.get(_SCOPE_ATTR) is not None and refiner_cache_enabled())
@@ -272,7 +262,7 @@ def _hooked(module: Any) -> bool:
 
 
 def install_h3_forward(transformer: Any, logger: Any = None) -> bool:
-    """Bind the mirrored forward before any offload hook wraps ``forward``; idempotent, never raises, False = stock."""
+    """Call before any offload hook wraps forward; idempotent, never raises, False = stock."""
     try:
         if transformer is None or type(transformer).__name__ != _CLASS_NAME:
             return False
@@ -315,7 +305,7 @@ def install_h3_forward_on_pipe(pipe: Any, logger: Any = None) -> int:
 
 @contextlib.contextmanager
 def h3_render_scope(pipe: Any, logger: Any = None) -> Iterator[None]:
-    """One render: the text-stream cache exists only inside, and is dropped on exit or error."""
+    """The text-stream cache exists only inside one render, and is dropped on exit or error."""
     modules = [
         m
         for m in (getattr(pipe, name, None) for name in DENOISER_COMPONENTS)

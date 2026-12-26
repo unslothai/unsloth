@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A fresh bf16 Qwen-Image-2.1 load on the compiled default tier keeps its text encoder resident like a returning one.
-Numbers from a Colab A100-SXM4-40GB load (the load's own estimates and recorded peaks). CPU only."""
-
 from __future__ import annotations
 
 import types
@@ -14,7 +11,6 @@ torch = pytest.importorskip("torch")
 
 import core.inference.diffusion_memory as dm  # noqa: E402
 
-# unsloth/Qwen-Image-2.1 bf16 on an A100-40: loaded sizes from the measured-activation placement line
 QWEN_A100_LOADED = {
     "transformer": (13572, "dit"),
     "text_encoder": (15535, "text_encoder"),
@@ -60,7 +56,6 @@ def _plan(
     total = 40536,
     stream_transformer = False,
 ):
-    """The flat plan the A100-40 load logged: group offload, transformer resident, encoders streamed."""
     memory = dm.DeviceMemory("cuda", "cuda", "discrete_vram", budget + 2000, total)
     return dm.MemoryPlan(
         requested_mode = dm.MEMORY_MODE_AUTO,
@@ -94,7 +89,6 @@ def test_a_fresh_a100_40_load_keeps_the_whole_text_encoder_resident(store):
     assert fresh.estimates["measured_static_seed"] is True
     assert fresh.resident_text_encoder_mib == 15535
     assert fresh.offload_policy == dm.OFFLOAD_GROUP and not fresh.stream_transformer
-    # weights + seeded peak + overhead stay inside the safe budget
     assert 13572 + 15535 + 645 + SEED_HEADROOM + 2048 <= A100_BUDGET
 
 
@@ -117,7 +111,7 @@ def test_the_fresh_plan_matches_a_returning_load(store, monkeypatch):
 
 
 def test_a_fresh_eager_load_keeps_the_text_encoder_resident(store):
-    """Speed unset (the deferred profile) loads on the eager tier: its untiled-decode peak sizes the encoders."""
+    """Speed unset loads on the eager tier; its untiled-decode peak sizes the encoders."""
     fresh = _refine(_pipe(), _plan(), speed = "off")
     assert fresh.estimates["measured_runtime_headroom_mib"] == EAGER_HEADROOM
     assert fresh.resident_text_encoder_mib == 15535
@@ -131,13 +125,12 @@ def test_the_bf16_kill_switch_restores_the_streamed_encoder(store, monkeypatch):
 
 
 def test_a_streamed_transformer_plan_is_untouched(store):
-    """A flat plan that streams the transformer: the tier seed was measured beside a resident one only."""
+    """The tier seed was measured beside a resident transformer only; streamed plans stay."""
     plan = _plan(budget = L4_BUDGET, total = 22563, stream_transformer = True)
     assert _refine(_pipe(), plan) is plan
 
 
 def test_a_tight_budget_streams_what_does_not_fit(store):
-    # 4 GiB less room: the encoders keep only what fits beside the transformer and the seeded peak
     fresh = _refine(_pipe(), _plan(budget = A100_BUDGET - 4096))
     assert (
         fresh.resident_text_encoder_mib == A100_BUDGET - 4096 - 13572 - 645 - SEED_HEADROOM - 2048
@@ -166,12 +159,10 @@ def test_tier_seed_values_and_request_scaling(store):
     m = dm.measured_image_runtime_mib
     kw = dict(dense_transformer_mib = 13572, dense_bf16 = True, dense_tier_seeds = True)
     assert m("qwen-image-2.1", "default", **kw) == SEED_HEADROOM
-    # 4 MP: 4 x 3212 x 1.15 = 14775 -> 14848
     assert m("qwen-image-2.1", "default", width = 2048, height = 2048, **kw) == 14848
     assert m("qwen-image-2.1", "off", **kw) == EAGER_HEADROOM
     assert m("qwen-image-2.1", "max", **kw) is None
     assert m("qwen-image-2.1", "default", dense_transformer_mib = 13572, dense_bf16 = True) is None
-    # the eager bf16 table is unchanged
     assert (
         m("flux.1", "off", dense_transformer_mib = 22681, dense_bf16 = True, dense_tier_seeds = True)
         == 4352
@@ -205,7 +196,7 @@ def test_the_request_guard_reads_the_tier_seed_from_the_reserve(store):
 
 
 def _deferred_pipe():
-    """Speed unset: placed on the eager tier from its seed, then the deferred profile engaged the default tier."""
+    """Speed unset: placed on the eager tier from its seed, then the default tier engaged."""
     pipe = types.SimpleNamespace(
         _unsloth_dense_tier_seeds = True,
         _unsloth_peak_identity = ("qwen-image-2.1", "dense:bfloat16", "default"),
@@ -228,13 +219,11 @@ def _deferred_pipe():
 
 
 def test_the_compiled_tier_after_a_deferred_switch_reads_its_seed_not_the_flat_estimate(store):
-    """Before: the flat 8192 MiB estimate streamed 3 GiB of the encoder out and back on every compiled render."""
     pipe = _deferred_pipe()
     assert dm.measured_request_extra_mib(pipe, width = 1024, height = 1024) == 0
     assert (
         dm.measured_request_extra_mib(pipe, width = 1024, height = 1024, batch_size = 1, cfg = False) == 0
     )
-    # 4 MP: the eager seed scales to 4 x 4432 x 1.15 = 20387 -> 20480, above the compiled tier's 14848
     assert dm.measured_request_extra_mib(pipe, width = 2048, height = 2048) == 20480 - EAGER_HEADROOM
 
 
