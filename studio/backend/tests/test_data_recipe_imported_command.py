@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A local MCP command from an imported recipe runs only after the user approved that exact command."""
-
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -35,7 +33,6 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP", "1")
     monkeypatch.setattr(studio_db, "_schema_ready", set())
 
-    # The next step after the gate: reaching it means the command would have run.
     def _reached():
         from fastapi import HTTPException
         raise HTTPException(status_code = 418, detail = "reached")

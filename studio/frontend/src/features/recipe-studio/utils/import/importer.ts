@@ -51,7 +51,6 @@ type UiInput = {
 
 type ImportRecipePayloadOptions = {
   preserveUnstructuredUploads?: boolean;
-  /** This install's own saved recipe, not one pasted from elsewhere. */
   saved?: boolean;
 };
 

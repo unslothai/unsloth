@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An imported recipe's local MCP command was picked by its author, so the user approves it once."""
-
 from __future__ import annotations
 
 import hashlib
@@ -46,7 +44,6 @@ def require_approved_commands(providers: Any) -> None:
         and provider.get("provider_type") == "stdio"
         and provider.get("imported") is True
     }
-    # Where local servers are off the command is skipped, so there is nothing to ask.
     if not imported or not stdio_mcp_enabled():
         return
     approved = get_app_settings([_SETTING + approval for approval in imported])

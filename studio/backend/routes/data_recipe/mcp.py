@@ -42,7 +42,6 @@ ViaApiKey = Annotated[bool, Depends(authenticated_via_api_key)]
 def approve_mcp_commands(
     payload: McpCommandApprovalRequest, via_api_key: ViaApiKey = False
 ) -> None:
-    """Saves the approvals, then answers 409 with any imported command still waiting for one."""
     require_ui_session_for_local_commands(via_api_key)
     approve_commands(payload.approve)
     require_approved_commands(payload.mcp_providers)

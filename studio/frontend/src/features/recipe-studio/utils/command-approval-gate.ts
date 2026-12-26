@@ -15,7 +15,6 @@ export type ImportedCommand = {
 const PLAIN_PART = /^[\w@%+=:,./-]+$/;
 const HIDDEN_CHARS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
 
-/** The command as one line; hidden and text-direction characters are spelled out. */
 export function formatCommand(item: ImportedCommand): string {
   return [item.command, ...item.args]
     .map((part) =>
@@ -48,7 +47,6 @@ export function createCommandGate(deps: {
   approve: (approvals: string[]) => Promise<void>;
   refusal: () => string;
 }) {
-  /** Null when the user declines. */
   async function confirm(
     request: () => Promise<Response>,
   ): Promise<Response | null> {

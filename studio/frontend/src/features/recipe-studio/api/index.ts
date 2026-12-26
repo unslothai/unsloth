@@ -397,7 +397,6 @@ export async function listMcpTools(
   return postJson<McpToolsListResponse>("/mcp/tools", payload);
 }
 
-/** False when the user declines an imported recipe's local command. */
 export async function confirmImportedCommands(
   // biome-ignore lint/style/useNamingConvention: api schema
   mcp_providers: Record<string, unknown>[],
