@@ -10250,10 +10250,34 @@ def _memory_watchdog(
         logger.debug("sandbox memory watchdog stopped", exc_info = True)
 
 
+def _end_tool_first(pid) -> None:
+    """Out of memory, the Linux kernel ends the program with the highest score: make that the tool's, not Studio or the
+    model server. What it starts later inherits the mark, what it has already started gets its own."""
+    try:
+        with open(f"/proc/{pid}/oom_score_adj", "w", encoding = "ascii") as mark:
+            mark.write("1000")
+        with open(f"/proc/{pid}/task/{pid}/children", encoding = "ascii") as children:
+            started = children.read().split()
+    except OSError:
+        return
+    for child in started:
+        _end_tool_first(child)
+
+
+def _end_tool_first_again(proc) -> None:
+    """The OS sandbox forks at once, and a program forked just before the first mark has none."""
+    if proc.returncode is None:
+        _end_tool_first(proc.pid)
+
+
 def _cap_tool_memory(proc, pgid, sandboxed: bool) -> None:
     """The sandbox memory limit where RLIMIT_AS does not work: a job memory limit on Windows, a watchdog elsewhere.
-    On Linux it only notes the kernel's count for _killed_note."""
+    On Linux it marks the program for the kernel and notes the kernel's count for _killed_note."""
     if sys.platform == "linux":
+        _end_tool_first(proc.pid)
+        again = threading.Timer(0.1, _end_tool_first_again, (proc,))
+        again.daemon = True
+        again.start()
         proc._unsloth_oom_kills = _oom_kills()
         return
     if not sandboxed:
