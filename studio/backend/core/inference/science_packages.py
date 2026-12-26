@@ -167,9 +167,21 @@ def _install_alone(names: list[str]) -> str:
         (root / _UNFINISHED).write_text("\n".join(sorted(halves | absent)), encoding = "utf-8")
         logger.info("science_packages: installing %s", ", ".join(names))
         finished, problem = _run_installer(names, sorted(halves))
-        if finished:
+        # Without this, a package that the user installs after a network failure would stay "unfinished".
+        left = set() if finished else halves | absent & _begun()
+        if left:
+            (root / _UNFINISHED).write_text("\n".join(sorted(left)), encoding = "utf-8")
+        else:
             (root / _UNFINISHED).unlink()
         return problem
+
+
+def _begun() -> set[str]:
+    from .diffusion_nvfp4_install import installed_distributions
+
+    find = importlib.machinery.PathFinder.find_spec
+    folders = {package for name, package in _REFUSED.items() if find(name) is not None}
+    return folders | installed_distributions().keys()
 
 
 def _run_installer(names: list[str], again: list[str] | tuple = ()) -> tuple[bool, str]:

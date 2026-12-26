@@ -471,10 +471,25 @@ def test_a_failed_install_leaves_its_mark_only_on_what_was_absent(unix, monkeypa
         diffusion_nvfp4_install, "installed_distributions", lambda: {"scipy": "1.18.1"}
     )
     (unix.site / "scipy").mkdir()
-    unix.code = 1
+
+    def half(command, **kwargs):
+        (unix.site / "sklearn").mkdir()
+        return subprocess.CompletedProcess(command, 1, "No space left on device")
+
+    monkeypatch.setattr(science.subprocess, "run", half)
     assert science.fetch("sklearn")
-    (unix.site / "sklearn").mkdir()  # half of it
     assert science._installed("scipy") and not science._installed("sklearn")
+    assert science._unfinished() == {"scikit-learn"}
+
+
+def test_after_a_network_failure_the_command_of_the_message_is_enough(unix, monkeypatch):
+    from core.inference import diffusion_nvfp4_install
+
+    monkeypatch.setattr(diffusion_nvfp4_install, "installed_distributions", lambda: {})
+    unix.code = 1
+    assert "or run: " in science.fetch("librosa")
+    (unix.site / "librosa").mkdir()  # the user ran it
+    assert science.fetch("librosa") is None
 
 
 _PROCESS = """
