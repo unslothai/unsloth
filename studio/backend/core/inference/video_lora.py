@@ -1412,7 +1412,7 @@ def rescale_side_branch_(
             modules[m], SIDE_BRANCH_DTYPE_ATTR, weight.dtype
         ):
             raise ValueError(f"{m}: the LoRA's weights were moved or cast since the load")
-        writes.append((weight, terms))
+        writes.append((modules[m], weight, terms))
     kept = getattr(module, "__dict__", {}).get(_KEEP_ATTR) or {}
     pinner = kept.get("pinner") and kept["pinner"]()
     if pinner is not None:
@@ -1439,7 +1439,9 @@ def rescale_side_branch_(
     with torch.inference_mode():
         if torch.cuda.is_available():
             torch.cuda.synchronize()
-        for weight, terms in writes:
+        for layer, weight, terms in writes:
+            if hasattr(type(layer), "idle"):
+                layer.idle = not any(float(scale) for _a, _b, scale in terms)
             b = _stacked_b(terms).to(weight.dtype)
             copies = [weight.data, swapped.get(id(weight)), *(cpu.get(weight) for cpu in held)]
             for copy in {t.data_ptr(): t for t in copies if t is not None}.values():
@@ -1458,8 +1460,9 @@ def skip_side_branch_(module: Any, *, off: bool) -> bool:
         if "_disable_adapters" in layer.__dict__ and SIDE_BRANCH_ADAPTER in getattr(
             layer, "lora_B", ()
         ):
-            changed |= bool(layer.__dict__["_disable_adapters"]) != off
-            layer.__dict__["_disable_adapters"] = off
+            skip = off or getattr(layer, "idle", False)
+            changed |= bool(layer.__dict__["_disable_adapters"]) != skip
+            layer.__dict__["_disable_adapters"] = skip
     return changed
 
 

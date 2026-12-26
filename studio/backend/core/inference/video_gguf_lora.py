@@ -36,6 +36,9 @@ def layer_class() -> Any:
     class SideBranchLinear(LoraLinear):
         """PEFT's plain LoRA Linear, adding into the packed layer's output: no second full-size tensor, one rounding."""
 
+        # Every LoRA of this layer is at 0. Not in MiniMax-H3's layers: another set of skipped ones compiles again.
+        idle = False
+
         def forward(self, x: Any, *args: Any, **kwargs: Any) -> Any:
             # An offload or cast hook on a factor only runs when the factor is called.
             if (

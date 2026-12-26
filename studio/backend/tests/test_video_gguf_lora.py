@@ -1093,6 +1093,26 @@ def test_strengths_that_also_sit_elsewhere_still_load_the_model(monkeypatch, tmp
     assert not again()
 
 
+def test_the_layers_of_the_lora_left_out_are_not_computed(monkeypatch, tmp_path):
+    dit, connectors = _models("2.5")
+    one = _factor_file(tmp_path, dit, "one", 3, torch.float32, None, _LAYERS[:2])
+    two = _factor_file(tmp_path, dit, "two", 5, torch.float32, None, _LAYERS[1:3])
+    pipe = _loaded(_pack(dit), connectors, [(one, 1.0), (two, 0.5)])
+    resets = []
+    monkeypatch.setattr("core.inference.diffusion_cuda_graph.reset_all", resets.append)
+
+    def skipped(files):
+        assert _change(monkeypatch, _resident(pipe), files)
+        return [n for n in _LAYERS if getattr(dit.get_submodule(n), "disable_adapters", False)]
+
+    assert skipped([(one, 0.7), (two, 0.5)]) == [] and not resets
+    assert skipped([(one, 0.7)]) == [_LAYERS[2]] and len(resets) == 1
+    assert skipped([(one, 0.4)]) == [_LAYERS[2]] and len(resets) == 1
+    assert skipped([(two, 0.5)]) == [_LAYERS[0]] and len(resets) == 2
+    assert skipped([]) == list(_LAYERS[:3])
+    assert skipped([(one, 0.7), (two, 0.5)]) == [] and len(resets) == 4
+
+
 def test_a_lora_switched_off_keeps_its_memory_price(monkeypatch, tmp_path):
     dit, connectors = _models("2.5")
     path = _factor_file(tmp_path, dit, "one", 3, torch.float32)
