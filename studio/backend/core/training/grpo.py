@@ -1006,11 +1006,27 @@ def _choice_labels(dataset, column: str, answer_col: str) -> Optional[str]:
     return kinds[0]
 
 
+def _lists_choice(prompt: str, name: str, text: str) -> bool:
+    # A decimal like 0.5 is not option 0, but "A.5" can be option A.
+    if text not in prompt:
+        return False
+    dot = r"\.(?!\d)" if name.isdecimal() else r"\."
+    return (
+        _re.search(
+            rf"(?m)^[ \t]*(?:[-*][ \t]+)?(?i:(?:option[ \t]+)?[(\[]?{_re.escape(name)})"
+            rf"(?: *[)\]][.:]?|{dot}|:|[ \t]+-?)[ \t]*{_re.escape(text)}[ \t]*\r?$",
+            prompt,
+        )
+        is not None
+    )
+
+
 def _with_choices(prompt: str, value: Any, kind: str) -> str:
     labels, texts = _choices(value)
-    if not texts or all(f"{text}\n" in f"{prompt}\n" for text in texts):
+    if not texts:
         return prompt
     names = _option_names(kind, labels, texts)
+    listed = all(f"{text}\n" in f"{prompt}\n" for text in texts)
     if kind == "text" or names is None:
         lines = [f"- {text}" for text in texts]
     elif all(
@@ -1019,7 +1035,11 @@ def _with_choices(prompt: str, value: Any, kind: str) -> str:
     ):
         lines = texts  # already "A) x"; "0.5" is not option 0
     else:
+        # A question can mention every option without showing which label names it.
+        listed = all(_lists_choice(prompt, name, text) for name, text in zip(names, texts))
         lines = [f"{name}. {text}" for name, text in zip(names, texts)]
+    if listed:
+        return prompt
     return "\n".join([f"{prompt.strip()}\n", *lines])
 
 
@@ -1094,8 +1114,8 @@ def build_prompt_dataset(
         elif pair == _CONTEXT_QA:
             prompt = _content_text(prompt).strip()
         if choice and isinstance(prompt, str) and prompt.strip():
-            # The keyword changes the datasets.map cache key, so cached "A. A ) 14" rows are rebuilt.
-            prompt = _with_choices(prompt, example[choice[-1]], kind = choice.labels)
+            # Use a keyword to invalidate datasets.map rows cached without choice labels.
+            prompt = _with_choices(prompt, value = example[choice[-1]], kind = choice.labels)
         # The context can mention every option without listing its label.
         if pair and pair != _ALPACA_PROMPT and isinstance(prompt, str) and prompt.strip():
             prefix = _content_text(example[pair[0]]).strip()
