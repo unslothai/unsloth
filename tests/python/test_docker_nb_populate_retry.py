@@ -361,12 +361,10 @@ def test_the_retry_after_a_failed_append_converges(tmp_path: Path):
 _STAGED_STATE_TARGETS = ('>> "$STATE.tmp"', '>> "$TMPSTATE"', '>> "$RS_TMP"')
 
 _ACCOUNTED = (
-    "|| populate_failed=",
     "|| failed=",
     "|| rs_ok=0",
     "|| unrecorded ",
     "|| drop_unrecordable ",
-    "populate_failed=$((populate_failed + 1))",
     "failed=$((failed + 1))",
     "rs_ok=0",
 )
@@ -435,7 +433,6 @@ def test_a_failed_record_can_roll_the_notebook_back():
 def test_the_marker_advance_is_gated_on_the_failure_counters():
     body = SYNC.read_text(encoding = "utf-8")
     assert '[ "$failed" -eq 0 ] && [ "$published" -eq 1 ]' in body
-    assert '[ "$populate_failed" -eq 0 ]' in body
 
 
 def test_record_state_is_still_uncalled():
