@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Local model, HF cache, LM Studio and Ollama inventory services. Ollama logic lives in :mod:`hub.services.models.ollama`; this module orchestrates all on-device sources and exposes the route handlers."""
-
 from __future__ import annotations
 
 
@@ -57,6 +55,7 @@ from utils.paths.scan_folder_health import (
     record_scan_slow,
     refresh_failed_scan_folders,
 )
+from utils.paths.storage_roots import share_outside_account
 
 logger = get_logger(__name__)
 _MAX_MODELS_PER_CUSTOM_FOLDER = 200
@@ -81,18 +80,17 @@ _local_inventory_flights: dict[
 ] = {}
 
 
-# Retrying a superseded scan is only worth it while invalidations are occasional; past this the endpoint must answer.
+# Retry superseded scans only so many times; past this the endpoint must answer.
 _LOCAL_INVENTORY_MAX_ATTEMPTS = 8
 
 
 class _LocalCacheChanged(RuntimeError):
     def __init__(self, response: LocalModelListResponse) -> None:
         super().__init__("local inventory sources changed during the scan")
-        # Carried so the attempt cap can serve the freshest scan it has instead of looping forever or answering with nothing.
+        # Lets the attempt cap serve the freshest scan.
         self.response = response
 
 
-# Local aliases keep the extracted code close to the original implementation.
 LocalModelSource = model_common.LocalModelSource
 _is_model_directory = model_common._is_model_directory
 _local_inventory_id = model_common._local_inventory_id
@@ -113,7 +111,7 @@ def _prequant_stands_in(model_id: str) -> bool:
 
 
 def _account_access():
-    """Imported on use: the CLI reads this inventory without FastAPI, which account_access needs."""
+    """Lazy import: the CLI reads this inventory without FastAPI, which account_access needs."""
     from hub.services.models import account_access
     return account_access
 
@@ -154,7 +152,6 @@ def _has_immediate_model_weight(
                 if entry.is_file() and _is_immediate_model_weight_file(entry):
                     return True
             except OSError:
-                # Skip individual children that are unreadable (permissions, broken symlinks) rather than failing the entire scan.
                 continue
     except OSError:
         return False
@@ -202,12 +199,12 @@ def _is_plain_dir_entry(entry: os.DirEntry) -> bool:
 
 
 def is_loadable_model_dir(path: Path) -> bool:
-    """A folder the scan lists as a loadable model. A config with no weights beside it is not one: its model may sit a level down."""
+    """A config with no weights beside it is not loadable: its model may sit a level down."""
     return _is_diffusers_pipeline_dir(path) or _has_immediate_model_weight(path)
 
 
 def nested_scan_roots(folder_path: Path) -> list[Path]:
-    """Same test as _scan_models_dir; loose GGUFs beside sub-folders are not one model."""
+    """Loose GGUFs beside sub-folders are not one model."""
     if _is_model_directory_for_scan(folder_path, entry_limit = _MAX_CUSTOM_FOLDER_ENTRIES):
         return []
     roots: list[Path] = []
@@ -256,7 +253,7 @@ _payload_verdicts_lock = threading.Lock()
 
 
 def _payload_evidence(scan_path: Path) -> tuple[bool, bool, tuple]:
-    """Whether weights / quants could be torn (numbered shard, index, empty weight), plus a fingerprint of every file."""
+    """Returns (weights could be torn, quants could be torn, fingerprint of every file)."""
     weights = quants = False
     fingerprint = []
     for dirpath, _dirnames, filenames in os.walk(scan_path):
@@ -283,7 +280,7 @@ def _payload_evidence(scan_path: Path) -> tuple[bool, bool, tuple]:
 
 
 def _weights_complete(scan_path: Path, fingerprint: tuple) -> bool:
-    # Files are the judge's only input. Quants are not cached: their judge also reads the account's scan folders.
+    # Verdict depends only on files; quants aren't cached: their judge also reads account scan folders.
     key = os.path.abspath(scan_path)
     with _payload_verdicts_lock:
         hit = _payload_verdicts.get(key)
@@ -332,7 +329,7 @@ def _mlx_has_complete_index_free_shards(path: Path) -> bool:
 
 
 def _a_gguf_build_loads(folder: Path) -> bool:
-    """The resolver's check of each build in a local folder, so a torn build does not hide a whole one."""
+    """Uses the resolver's check so a torn build does not hide a whole one."""
     from hub.utils.gguf import list_local_gguf_variants
     from utils.models.model_config import split_set_is_loadable
 
@@ -341,7 +338,7 @@ def _a_gguf_build_loads(folder: Path) -> bool:
 
 
 def _holds_a_whole_quant_folder(folder: Path) -> bool:
-    """A model folder that keeps each quant in a subfolder (Q4_K_M/) lists as unknown; the resolver loads its quants."""
+    """A folder keeping each quant in a subfolder lists as unknown, but the resolver loads it."""
     from hub.utils.gguf import list_local_gguf_variants
     from utils.models.model_config import split_set_is_loadable
 
@@ -353,11 +350,11 @@ def _holds_a_whole_quant_folder(folder: Path) -> bool:
 
 
 def _apply_payload_partial(scan_path: Path, rows: List[LocalModelInfo]) -> List[LocalModelInfo]:
-    """Local folders carry no downloader markers, so only the payload shows a torn download. ``unknown`` is skipped: a diffusers pipeline's weights live in component subdirs."""
+    """Local folders lack download markers; unknown rows are skipped (diffusers weights sit in subdirs)."""
     if not rows:
         return rows
     if scan_path.is_file():
-        # A loose quant, split or not: llama-server opens every part, so a missing or empty one fails the load.
+        # llama-server opens every split part, so a missing or empty one fails the load.
         from utils.models.model_config import split_set_is_loadable
         if split_set_is_loadable(scan_path):
             return rows
@@ -385,7 +382,7 @@ def _resolve_hf_cache_dir() -> Path:
 
 
 def _optional_dirs(label: str, discover) -> tuple[Path, ...]:
-    """One app's roots, or none when finding them fails (an untraversable OMLX_BASE_PATH), so the rest still scan."""
+    """Returns no roots when discovery fails, so the other sources still scan."""
     try:
         return tuple(discover())
     except Exception as e:
@@ -518,8 +515,7 @@ def loose_diffusion_checkpoint_rows(
 
 
 def _an_older_snapshot_holds_a_gguf(path: Path) -> bool:
-    """The resolver loads a repo's newest whole GGUF revision, so a newer snapshot holding only an MTP drafter or
-    mmproj does not hide it."""
+    """A newer snapshot with only a drafter or mmproj must not hide an older whole GGUF."""
     repo_dir = path.parent.parent if path.parent.name == "snapshots" else path
     try:
         snapshots = [entry for entry in (repo_dir / "snapshots").iterdir() if entry.is_dir()]
@@ -541,7 +537,6 @@ _NUMBERED_SHARD = re.compile(r"-\d{5}-of-\d{5}\.safetensors$", re.IGNORECASE)
 
 
 def _is_single_checkpoint_dir(path: Path) -> bool:
-    """A folder holding one whole loose checkpoint (Flux/flux1-dev.safetensors) loads as single_file."""
     from core.inference.diffusion_local_files import resolve_local_single_file
 
     name = resolve_local_single_file(str(path))
@@ -560,7 +555,7 @@ def _is_loose_diffusion_checkpoint_row(model: LocalModelInfo) -> bool:
 
 
 def _safe_is_dir(path: Path) -> bool:
-    """``Path.is_dir()`` treating an unreadable path (``PermissionError`` / ``OSError`` on a restricted ``~/.cache/huggingface/hub``) as "not a directory", so the inventory skips that source instead of 500ing the Hub page."""
+    """An unreadable path counts as not a directory, so the Hub page does not 500."""
     try:
         return path.is_dir()
     except OSError:
@@ -683,7 +678,7 @@ _HF_METADATA_ONLY_FILENAMES = frozenset(
 
 
 def _hf_cache_contains_only_metadata(repo_dir: Path) -> bool:
-    """Prove every cached revision and blob holds metadata only. Unknown or unreadable entries stay visible."""
+    """Unknown or unreadable entries stay visible."""
     if hf_cache_scan._repo_has_a_dangling_ref(repo_dir):
         return False
     pending = [repo_dir / "snapshots"]
@@ -710,7 +705,7 @@ def _hf_cache_contains_only_metadata(repo_dir: Path) -> bool:
                         linked.add(os.path.realpath(entry.path))
                     else:
                         return False
-        # A blob no snapshot links to (killed between rename and symlink, or a pruned revision) may be weights.
+        # A blob no snapshot links to may be weights.
         blobs = repo_dir / "blobs"
         if blobs.is_dir():
             with os.scandir(blobs) as entries:
@@ -739,7 +734,7 @@ def _scan_hf_cache(
     if not discovered:
         return []
     if variant_states is None:
-        # Reached precisely when the caller's own guarded build already failed, so leaving this bare handed the same exception back and undid that guard; degrade to the per-repo reads instead.
+        # The caller's guarded build already failed; an unguarded retry would raise again.
         try:
             variant_states = download_manifest.build_variant_state_index(
                 [("model", model_id, cache_dir) for _repo, model_id, _updated in discovered],
@@ -801,7 +796,6 @@ def _scan_hf_cache(
             resolved = None
         scan_path = Path(resolved) if resolved else repo_dir
         load_path = repo_dir if active_cache else scan_path
-        # _apply_format_aware_partial below rewrites per row, so a hybrid repo's gguf row does not taint its safetensors row.
         rows = _classify_local_path(
             scan_path,
             "hf_cache",
@@ -812,8 +806,7 @@ def _scan_hf_cache(
             partial = False,
             active_cache = active_cache,
         )
-        # External tools cache tokenizers and configs without requesting any weights.
-        # These are neither installed models nor interrupted downloads to continue.
+        # External tools cache tokenizers and configs only: neither installed nor interrupted downloads.
         if (
             len(rows) == 1
             and rows[0].partial
@@ -841,7 +834,6 @@ def _scan_hf_cache(
                     )
                 ]
             else:
-                # The fallback row's model_format is "unknown", so either signal applies.
                 rows = [
                     _local_model_info(
                         scan_path = repo_dir,
@@ -883,18 +875,17 @@ def _scan_hf_cache(
             snapshot_partial_resumable = snapshot_partial_resumable,
         )
         rows = _precision_folder_rows(model_id, repo_dir, rows)
-        # Denoiser-less pipeline (a GGUF's borrowed VAE / encoder): partial so no picker loads it, flagged so the Hub offers no Continue.
+        # Denoiser-less pipeline: partial so no picker loads it, flagged so the Hub offers no Continue.
         latest_snapshot = hf_cache_scan.latest_snapshot_dir(repo_dir)
         if not snapshot_partial and (
             (
                 hf_cache_scan.snapshot_pipeline_missing_denoiser(latest_snapshot)
-                # A cached Fast FP8/INT8 checkpoint supplies the denoiser, but only for a load by repo id:
-                # outside the active cache the row loads its snapshot path, which /images/load refuses.
+                # A cached FP8/INT8 denoiser serves only loads by repo id, which needs the active cache.
                 and not (active_cache and _prequant_stands_in(model_id))
             )
             or hf_cache_scan.snapshot_is_encoder_companion(model_id, repo_dir, latest_snapshot)
         ):
-            # Some denoiser shards on disk is a torn download, not a prefetch: partial, but not flagged.
+            # Some denoiser shards on disk means a torn download: partial, but not flagged.
             companion_prefetch = not hf_cache_scan.snapshot_denoiser_has_weights(latest_snapshot)
             rows = [
                 row
@@ -919,8 +910,7 @@ def _scan_hf_cache(
 def _precision_folder_rows(
     model_id: str, repo_dir: Path, rows: List[LocalModelInfo]
 ) -> List[LocalModelInfo]:
-    """MLX precision folders and no root checkpoint: the repo loads through a folder, as a GGUF
-    repo through a quant, so it is complete while a folder loads and has no root to train."""
+    """MLX precision-folder repos load through a folder: complete while one loads, but not trainable."""
     from hub.utils.mlx_variants import folder_only_precision_folders, preferred_precision_folder
 
     folders = folder_only_precision_folders(model_id, repo_dir)
@@ -959,7 +949,6 @@ def _precision_folder_rows(
 
 
 def _hosts_artifacts(repo_id: str) -> bool:
-    """``mirror_hosts_artifacts``, False when the family tables are unavailable."""
     try:
         from core.inference.diffusion_families import mirror_hosts_artifacts
         return mirror_hosts_artifacts(repo_id)
@@ -968,7 +957,6 @@ def _hosts_artifacts(repo_id: str) -> bool:
 
 
 def _cached_gguf_bytes(repo_dir: Path) -> int:
-    """Bytes of every ``.gguf`` under any cached revision of the repo, each file counted once."""
     seen: dict[str, int] = {}
     try:
         for path in (repo_dir / "snapshots").rglob("*.gguf"):
@@ -988,9 +976,7 @@ def _artifact_mirror_rows(
     updated_at: Optional[float] = None,
     active_cache: bool = True,
 ) -> List[LocalModelInfo]:
-    """Artifact mirror base folders never form a pipeline row (deletes are whole-repo or per-quant);
-    GGUF folders fold into the GGUF row; FP8 row stays flagged partial; no-index snapshots
-    unchanged"""
+    """Artifact mirror base folders never form a pipeline row, since deletes are whole-repo or per-quant."""
     if not _hosts_artifacts(model_id):
         return rows
     snapshot = hf_cache_scan.latest_snapshot_dir(repo_dir)
@@ -998,8 +984,7 @@ def _artifact_mirror_rows(
         return rows
     gguf_rows = [row for row in rows if row.model_format == "gguf"]
     if not gguf_rows and (gguf_bytes := _cached_gguf_bytes(repo_dir)):
-        # The quants sit in an OLDER revision than the folders a later base pick added, and only the newest snapshot
-        # was classified: recover the GGUF row from every cached revision rather than drop an installed model.
+        # Quants may sit in an older revision than the newest snapshot; recover their GGUF row.
         gguf_rows = [
             _local_model_info(
                 scan_path = repo_dir,
@@ -1028,8 +1013,7 @@ def _artifact_mirror_rows(
 def _merge_artifact_mirror_roots(
     rows_by_root: list[tuple[Path, List[LocalModelInfo]]],
 ) -> List[LocalModelInfo]:
-    """Cross-root half of _artifact_mirror_rows: each root keeps its own row since deletes are
-    root-scoped; the folders-only row stays partial and flagged, never a pick"""
+    """Each cache root keeps its own row since deletes are root-scoped."""
     gguf_ids = {
         (row.model_id or "").lower()
         for _root, rows in rows_by_root
@@ -1051,12 +1035,9 @@ def _scan_lmstudio_dir(
     entry_limit: int | None = None,
     source: LocalModelSource = "lmstudio",
 ) -> List[LocalModelInfo]:
-    """Scan a ``publisher/model-name`` tree (or top-level standalone GGUFs); LM Studio and oMLX
-    share this layout, ``source`` names the app."""
     if not lm_dir.exists() or not lm_dir.is_dir():
         return []
 
-    # A directory that is itself a model dir is not an LM Studio publisher structure, so return it as a single entry rather than descend.
     if _is_model_directory(lm_dir) or _is_diffusers_pipeline_dir(lm_dir):
         try:
             updated_at = lm_dir.stat().st_mtime
@@ -1105,7 +1086,7 @@ def _scan_lmstudio_dir(
                     found.extend(_apply_payload_partial(child, rows))
                 continue
 
-            # A child that is itself a model dir is surfaced directly, not as a publisher; a diffusers pipeline counts, or its component subdirs are walked as models.
+            # A diffusers pipeline counts as a model, or its component subdirs are walked as models.
             if _is_model_directory(child) or _is_diffusers_pipeline_dir(child):
                 try:
                     updated_at = child.stat().st_mtime
@@ -1119,7 +1100,6 @@ def _scan_lmstudio_dir(
                 found.extend(_apply_payload_partial(child, rows))
                 continue
 
-            # child is a publisher directory -- scan its sub-directories
             for model_dir in child.iterdir():
                 if _consume_visit():
                     exhausted = True
@@ -1169,10 +1149,11 @@ def _scan_lmstudio_dir(
 
 
 def _resolve_allowed_models_dir(models_dir: str, allowed_roots: list[Path]) -> Path:
-    """Resolve a requested model scan directory without widening subpaths."""
     if not models_dir or not models_dir.strip():
         raise ValueError("Directory not allowed")
 
+    if share_outside_account(models_dir, *allowed_roots):
+        raise ValueError("Directory not allowed")
     requested = Path(os.path.realpath(os.path.expanduser(normalize_path(models_dir.strip()))))
     if any(path_is_same_or_child(requested, root) for root in allowed_roots):
         return requested
@@ -1181,18 +1162,18 @@ def _resolve_allowed_models_dir(models_dir: str, allowed_roots: list[Path]) -> P
 
 
 def _inventory_path_identity(raw_path: str) -> str:
-    """Canonical identity for scan roots used in shared-flight keys."""
     raw = raw_path.strip()
+    if share_outside_account(raw):
+        return os.path.normcase(raw)
     try:
         normalized = normalize_path(raw)
         return os.path.normcase(os.path.realpath(os.path.expanduser(normalized)))
     except (OSError, UnicodeError, ValueError):
-        # Keep malformed sources distinct until the worker's error boundary turns them into a 403 or a skip.
+        # Keep malformed sources distinct until the worker turns them into a 403 or a skip.
         return os.path.normcase(raw)
 
 
 def _inventory_physical_identity(raw_path: str) -> str:
-    """physical identity for an existing discovered path without lossy name folding."""
     return gguf.local_path_physical_identity(raw_path)
 
 
@@ -1233,7 +1214,7 @@ def _prefer_local_inventory_row(candidate: LocalModelInfo, existing: LocalModelI
 
 
 def _custom_alias_key(model: LocalModelInfo) -> str:
-    # Resolve only the scan root: two registered roots reaching one folder are one alias, links below it are not.
+    # Resolve only the scan root, so links below it stay separate aliases.
     root = model._scan_root
     if not root:
         return model.path
@@ -1244,7 +1225,7 @@ def _custom_alias_key(model: LocalModelInfo) -> str:
 
 
 def _dedupe_custom_local_models(custom_models: List[LocalModelInfo]) -> list[LocalModelInfo]:
-    """Distinct symlink aliases of one model stay separate rows so each keeps its own settings (#10605)."""
+    """Symlink aliases of one model stay separate rows to keep their own settings (#10605)."""
     by_physical: dict[tuple[str, str], list[LocalModelInfo]] = {}
     for model in custom_models:
         physical = _inventory_physical_identity(model.path)
@@ -1277,7 +1258,7 @@ def _dedupe_custom_local_models(custom_models: List[LocalModelInfo]) -> list[Loc
 
 
 def _coerce_scan_folder_path(raw_path: str) -> str:
-    """Normalize a scan registration target; the registry stores directories, so a pasted weight-file path is reduced to its parent folder."""
+    """The registry stores directories, so a weight-file path is reduced to its parent."""
     if not raw_path or not raw_path.strip():
         raise ValueError("Path cannot be empty")
     raw = raw_path.strip()
@@ -1337,7 +1318,7 @@ def _scan_source(label: str, scanner, path: Path) -> List[LocalModelInfo]:
 
 _CUSTOM_FOLDER_SCAN_TIMEOUT_ENV = "UNSLOTH_STUDIO_CUSTOM_FOLDER_SCAN_TIMEOUT_S"
 _CUSTOM_FOLDER_SCAN_TIMEOUT_DEFAULT_S = 10.0
-# Hub aborts /api/hub/local at 30s: all waits in one listing, retries included, share this budget.
+# Hub aborts /api/hub/local at 30s; all waits in one listing, retries included, share this time budget.
 _CUSTOM_FOLDER_SCAN_TIMEOUT_MAX_S = 20.0
 _CUSTOM_FOLDER_SCAN_FLOOR_S = 1.0
 _listing_deadline: contextvars.ContextVar[Optional[float]] = contextvars.ContextVar(
@@ -1370,7 +1351,7 @@ def _custom_folder_scan_timeout_s() -> float:
     return clamped
 
 
-# A thread per scan under a budget: a fixed pool lets a few hung mounts starve every healthy folder.
+# A thread per scan: a fixed pool lets a few hung mounts starve healthy folders.
 _CUSTOM_FOLDER_SCAN_TIMEOUT_S = _custom_folder_scan_timeout_s()
 _custom_folder_scans: dict[str, tuple[float, concurrent.futures.Future]] = {}
 _custom_folder_scans_lock = threading.Lock()
@@ -1388,8 +1369,7 @@ def _run_into(future: concurrent.futures.Future, context: contextvars.Context, w
 
 
 def _submit_custom_folder_scan(row_path: str, work) -> Optional[concurrent.futures.Future]:
-    """None when an earlier scan of this folder is still stuck past budget: a second thread would only stall on
-    the same mount. So stuck threads stay at one per folder."""
+    """None while an earlier scan is stuck past budget, keeping stuck threads to one per folder."""
     with _custom_folder_scans_lock:
         started, running = _custom_folder_scans.get(row_path, (0.0, None))
         if (
@@ -1405,7 +1385,7 @@ def _submit_custom_folder_scan(row_path: str, work) -> Optional[concurrent.futur
             name = "scan-folder",
             daemon = True,
         ).start()
-        # Keep tracking the oldest scan still running: replacing it would restart the clock on a hung mount.
+        # Keep the oldest running scan: replacing it would restart the clock on a hung mount.
         if running is None or running.done():
             _custom_folder_scans[row_path] = (time.monotonic(), future)
         return future
@@ -1420,7 +1400,7 @@ def _abandon_custom_folder_scan(
         waited,
     )
     with _custom_folder_scans_lock:
-        # Cut short by the shared deadline: mark it past budget, or the next listing rescans the hung mount.
+        # Cut short by the shared deadline: mark past budget, or the next listing rescans the hung mount.
         if _custom_folder_scans.get(row_path, (0.0, None))[1] is future:
             _custom_folder_scans[row_path] = (-math.inf, future)
     record_scan_slow(row_path)
@@ -1432,8 +1412,7 @@ def run_custom_folder_bounded_sync(
     work,
     deadline: Optional[float] = None,
 ):
-    """``work()`` for one custom folder, or None when it was skipped for being slow. Blocks, so call it off the
-    event loop."""
+    """Blocks, so call it off the event loop; None means skipped for being slow."""
     future = _submit_custom_folder_scan(row_path, work)
     if future is None:
         return None
@@ -1479,8 +1458,7 @@ def _collect_models_from_default_sources(
     *,
     materialize_ollama_links: bool = False,
 ) -> List[LocalModelInfo]:
-    """Rows from every on-device source, before the hidden filter and dedupe. Blocks, so call it off the event
-    loop. ``materialize_ollama_links`` lists Ollama tags by a ``.gguf`` link path instead of a manifest ref."""
+    """Blocks, so call off the event loop; rows are not yet hidden-filtered or deduped."""
     (
         hf_cache_dir,
         legacy_hf,
@@ -1528,7 +1506,7 @@ def _collect_models_from_default_sources(
     )
     for folder in custom_folders:
         folder_path = Path(normalize_path(folder["path"])).expanduser()
-        # Carry the registered path: the status registry is keyed on the row, not on the normalized Path this scan walks.
+        # The status registry is keyed on the registered path, not the normalized Path.
         row_path = str(folder["path"])
         hf_caches = run_custom_folder_bounded_sync(
             row_path,
@@ -1605,8 +1583,7 @@ def _collect_models_from_default_sources(
             materialize_ollama_links = materialize_ollama_links,
         )
         if _inventory_physical_identity(str(folder_path)) in hermes_identities:
-            # Hermes-registered folder: its downloads come from the Hermes scan (the walk would list
-            # each twice); anything else kept there is still a custom row
+            # Hermes downloads come from the Hermes scan; walking would list them twice.
             staged = {
                 _inventory_physical_identity(row.path) for row in scan_hermes_dir(folder_path)
             }
@@ -1634,7 +1611,7 @@ def _collect_models_from_default_sources(
                 short_path_for_log(folder_path),
                 scrub_paths(e),
             )
-            # Only an OS failure is something the user can fix, so only that is shown.
+            # Only an OS failure is user-fixable, so only that is shown.
             if isinstance(e, OSError):
                 record_scan_failure(row_path, e)
             continue
@@ -1658,7 +1635,6 @@ def _scan_nested_roots(
     seen: set[tuple[str, str, Optional[str]]],
     active_hub_cache: Optional[Path],
 ) -> List[LocalModelInfo]:
-    """Rows under a recursive folder's nested roots, minus any the folder's own scan already listed."""
     found: List[LocalModelInfo] = []
     for root in nested_roots:
         if len(found) >= _MAX_MODELS_PER_CUSTOM_FOLDER:
@@ -1697,7 +1673,7 @@ def _scan_custom_folder(
         hf_caches = [(path, None) for path in hf_cache_scan.scan_folder_hf_caches(folder_path)]
 
     def _is_supported(m: LocalModelInfo) -> bool:
-        # A diffusers pipeline keeps its weights in component subdirs, so its root lands as "unknown"; judge it on its shape rather than on a format the layout cannot report.
+        # Diffusers pipeline roots land as "unknown" (weights in subdirs), so judge by shape.
         if m.model_format in supported_formats or _is_loose_diffusion_checkpoint_row(m):
             return True
         if m.source == "hf_cache" and _an_older_snapshot_holds_a_gguf(Path(m.path)):
@@ -1709,7 +1685,6 @@ def _scan_custom_folder(
             or (m.model_format == "unknown" and path.is_dir() and _holds_a_whole_quant_folder(path))
         )
 
-    # A ComfyUI root / models/: its denoiser folders are scanned like nested roots.
     from hub.utils.comfy_models import comfy_dit_scan_roots, comfy_role_dirs
 
     comfy_roots = tuple(
@@ -1717,7 +1692,7 @@ def _scan_custom_folder(
     )
     if comfy_roots:
         nested_roots = (*nested_roots, *comfy_roots)
-    # Its role folders (diffusion_models/, vae/, ...) hold models but are not one.
+    # ComfyUI role folders (diffusion_models/, vae/) hold models but are not one.
     role_dirs = comfy_role_dirs(folder_path)
 
     def _is_listed(m: LocalModelInfo) -> bool:
@@ -1733,8 +1708,7 @@ def _scan_custom_folder(
                 limit = _MAX_MODELS_PER_CUSTOM_FOLDER,
                 entry_limit = _MAX_CUSTOM_FOLDER_ENTRIES,
             )
-            # Several HF caches under one folder are merged like the top-level roots, so an artifact mirror whose
-            # GGUF and diffusers folders sit in different caches is one GGUF row.
+            # Merge caches so an artifact mirror split across them is one GGUF row.
             + _merge_artifact_mirror_roots(
                 [
                     (
@@ -1773,7 +1747,7 @@ def _scan_custom_folder(
             continue
         path = Path(model.path)
         if path.is_dir():
-            # An HF snapshot may keep each quant in its own folder (UD-Q4_K_XL/).
+            # An HF snapshot may keep each quant in its own folder.
             patterns = ("*", "*/*") if model.source == "hf_cache" else ("*",)
             if any(
                 detect_gguf_model(str(file), model_root = str(folder_path)) is not None
@@ -1814,7 +1788,7 @@ def _promote_to_custom_source(model: LocalModelInfo) -> LocalModelInfo:
                 "custom",
                 partial = model.partial,
                 requires_variant = model.capabilities.requires_variant,
-                # Rebuilding from the format alone restored can_chat on rows the classifier had ruled out; the format is unchanged here, so carrying the old verdict through is idempotent.
+                # Carry can_chat over: rebuilding from format alone restores it on rows ruled out.
                 can_chat_override = model.capabilities.can_chat,
             ).model_copy(
                 update = {
@@ -1827,8 +1801,7 @@ def _promote_to_custom_source(model: LocalModelInfo) -> LocalModelInfo:
 
 
 def custom_folder_identities(folders: list[dict], identity) -> list[str]:
-    """``identity(path)`` per folder under the scan budget, else the raw path: realpath stats every component, so
-    on a hung mount it parks the caller as long as the scan would."""
+    """Runs under the scan budget: realpath on a hung mount parks the caller."""
     identities = []
     for folder in folders:
         raw = str(folder.get("path", ""))
@@ -1856,7 +1829,6 @@ async def _load_custom_folders() -> list[dict]:
 def _merge_custom_rows_listed_natively(
     custom_models: List[LocalModelInfo], native_models: List[LocalModelInfo]
 ) -> tuple[list[LocalModelInfo], list[LocalModelInfo]]:
-    """A custom folder overlapping the models dir, LM Studio or oMLX re-lists their models (#9164)."""
     native: dict[tuple[str, str], LocalModelInfo] = {}
     for model in native_models:
         if model.source in ("models_dir", "lmstudio", "omlx"):
@@ -1867,7 +1839,7 @@ def _merge_custom_rows_listed_natively(
     kept_custom: list[LocalModelInfo] = []
     for model in custom_models:
         twin = native.get((_inventory_physical_identity(model.path), model.model_format))
-        # A symlink below the scan root is a deliberate alias with its own settings (#10605), so it stays.
+        # A symlink below the scan root is a deliberate alias with its own settings (#10605).
         if twin is None or _local_model_path_is_symlink(_custom_alias_key(model)):
             kept_custom.append(model)
         elif twin.source in ("lmstudio", "omlx") and model.capabilities.can_train:
@@ -1924,7 +1896,6 @@ def _dedupe_local_models(local_models: List[LocalModelInfo]) -> list[LocalModelI
 
 
 def _filter_hidden_models(local_models: List[LocalModelInfo]) -> list[LocalModelInfo]:
-    """Remove infrastructure-only models from the shared local inventory."""
     visible: list[LocalModelInfo] = []
     for model in local_models:
         resolved_cache_path = (
@@ -1947,7 +1918,6 @@ async def _scan_local_models_response(
     sources: _LocalInventorySources,
     materialize_ollama_links: bool = False,
 ) -> LocalModelListResponse:
-    """List local model candidates from every supported on-device source."""
     hf_cache_dir, legacy_hf, hf_default, lm_dirs, ollama_dirs, hermes_dirs, *_ = sources
 
     allowed_roots: list[Path] = [Path("./models").resolve(), hf_cache_dir]
@@ -1988,7 +1958,6 @@ async def _scan_local_models_response(
 
 
 def _scan_unsloth_models() -> List[LocalModelInfo]:
-    """Studio's own fine-tunes (outputs/) and exports (exports/), found the way the Library finds them."""
     from utils.models.model_config import scan_exported_models, scan_trained_models
     from utils.paths.storage_roots import exports_root, outputs_root
 
@@ -1997,7 +1966,7 @@ def _scan_unsloth_models() -> List[LocalModelInfo]:
     rows: List[LocalModelInfo] = []
     for name, raw_path in found:
         path = Path(raw_path)
-        # A GGUF export is named by its largest quant; its folder lists every quant it holds.
+        # A GGUF export is named by its largest quant; its folder lists every quant.
         if path.suffix.lower() == ".gguf":
             path = path.parent
         try:
@@ -2025,7 +1994,7 @@ def _classify_unsloth_models(models: List[LocalModelInfo]) -> List[LocalModelInf
 
 @in_scan_memo
 async def list_unsloth_models_response() -> LocalModelListResponse:
-    # Off the loop with the scan: classifying a GGUF reads its header.
+    # Off the event loop: classifying a GGUF reads its header.
     try:
         models = await asyncio.to_thread(_scan_unsloth_models)
     except Exception as e:
@@ -2049,12 +2018,11 @@ async def list_local_models_response(
     materialize_ollama_links: bool = False,
     sources: Optional[_LocalInventorySources] = None,
 ) -> LocalModelListResponse:
-    """Coalesce overlapping local inventory requests for the same models root. A caller's ``sources`` stay
-    pinned: it read them off the event loop and validated ``models_dir`` against them."""
+    """A caller's sources stay pinned: it validated models_dir against them."""
     requested_sources = sources
 
     def classify(response: LocalModelListResponse) -> LocalModelListResponse:
-        # Classified inside the shared worker so retrying waiters do not repeat GGUF metadata reads, and off the event loop, since classification reads GGUF headers.
+        # Classify in the shared worker, off the loop, so waiters don't reread GGUF headers.
         try:
             from hub.services.models import catalog_classification
 
@@ -2085,18 +2053,17 @@ async def list_local_models_response(
         if hf_cache_scan.hf_cache_scans_epoch() != expected_epoch:
             raise _LocalCacheChanged(response)
         classified = await asyncio.to_thread(classify, response)
-        # That hop is an await point of its own, so a mutation can land after the check above.
+        # The to_thread await lets a mutation land after the check above.
         if hf_cache_scan.hf_cache_scans_epoch() != expected_epoch:
             raise _LocalCacheChanged(response)
         return classified
 
-    # Discard obsolete results and retry their waiters against the current cache epoch.
     superseded: Optional[LocalModelListResponse] = None
     deadline = time.monotonic() + _CUSTOM_FOLDER_SCAN_TIMEOUT_MAX_S
     for _attempt in range(_LOCAL_INVENTORY_MAX_ATTEMPTS):
         deadline_token = _listing_deadline.set(deadline)
         try:
-            # Epoch first: a change to anything read below lands in a later epoch, which the post-scan check sees.
+            # Read the epoch first, so later changes are caught by the post-scan check.
             epoch = hf_cache_scan.hf_cache_scans_epoch()
             custom_folders = await _load_custom_folders()
             sources = requested_sources or _local_inventory_sources()
@@ -2129,15 +2096,13 @@ async def list_local_models_response(
         finally:
             _listing_deadline.reset(deadline_token)
 
-    # Invalidations are outpacing the walk, so answer with the freshest scan instead of rescanning forever.
     logger.warning("Local inventory kept racing cache invalidations; serving the last scan")
     return await _account_local_response(await asyncio.to_thread(classify, superseded))
 
 
 def get_models_folder_response() -> dict:
-    """The directory where downloaded models are stored: the active HF hub cache (honors ``HF_HOME`` / ``HF_HUB_CACHE``), which the desktop app reveals in the OS file manager."""
     path = _resolve_hf_cache_dir()
-    # Create it if missing so "Open folder" works before the first download: HF builds the cache lazily, and studio pre-creates only the default dir, not a user's explicit HF_HOME/HF_HUB_CACHE.
+    # HF builds its cache lazily; create it so "Open folder" works before a download.
     try:
         path.mkdir(parents = True, exist_ok = True)
     except OSError as e:
@@ -2181,8 +2146,6 @@ LAUNCH_MODELS_DIRS_ENV = "UNSLOTH_STUDIO_MODELS_DIRS"
 
 
 def register_launch_scan_folders(raw: Optional[str] = None) -> list[str]:
-    """Add the ``unsloth studio --models-dir`` folders (os.pathsep-joined) as Custom Folders.
-    Re-launching with the same folder is a no-op; a rejected folder is logged, never fatal."""
     if raw is None:
         raw = os.environ.get(LAUNCH_MODELS_DIRS_ENV, "")
     added: list[str] = []

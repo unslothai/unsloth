@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""An installed bitsandbytes' Lion and AdEMAMix on Unsloth's Triton kernels (unsloth/optimizers/own_8bit.py)
-against the same optimizers on bitsandbytes' own kernels (UNSLOTH_OWN_8BIT_OPTIM=0): weights and every state
-tensor bit for bit over 60 steps, 8-bit and 32-bit state, paged state, the alpha / beta3
-schedules, NaN gradients, weight decay large enough to show its order, and checkpoints handed across. AdEMAMix
-8-bit weights whose size is not a multiple of 256 stay on bitsandbytes' kernel (its slow-EMA absmax slot races
-there), so they are checked for routing, not compared."""
+"""AdEMAMix 8-bit sizes not divisible by 256 race in bitsandbytes' kernel: routing only checked."""
 
 import json
 import os
@@ -21,6 +16,14 @@ pytestmark = pytest.mark.skipif(
     not torch.cuda.is_available() or torch.version.hip is not None, reason = "needs an NVIDIA GPU"
 )
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+@pytest.fixture(scope = "module", autouse = True)
+def _bitsandbytes_encoding():
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("UNSLOTH_8BIT_SECOND_MOMENT_FLOOR", "0")
+        yield
+
 
 BODY = r"""
 import json, os, sys
@@ -194,16 +197,16 @@ def test_routed_lion_ademamix_bitwise_equal_to_bitsandbytes():
         family = "lion" if name.startswith(("Lion", "PagedLion")) else "ademamix"
         assert sum(row["routed_off"].values()) == 0, (name, row)
         assert sum(row["routed_adam_only"].values()) == 0, (name, row)
-        # small weights (under min_8bit_size) keep 32-bit state; the 8-bit classes route both kinds
+        # Weights under min_8bit_size keep 32-bit state; the 8-bit classes route both kinds.
         assert row["routed_on"][f"{family}_32bit"] > 0, (name, row)
         if "32bit" not in name:
             assert row["routed_on"][f"{family}_8bit"] > 0, (name, row)
         else:
             assert row["routed_on"][f"{family}_8bit"] == 0, (name, row)
         assert row["routed_on"]["8bit"] == row["routed_on"]["32bit"] == 0, (name, row)
-    # AdEMAMix 8-bit: 4 weights of 8-bit state (of 8) are multiples of 256 elements, so 4 of them per step
+    # 4 of the 8 weights with 8-bit state are multiples of 256 elements.
     assert rows["AdEMAMix8bit"]["routed_on"]["ademamix_8bit"] == 60 * 4
-    # the 2 paged weights (of 8) use a device alias only with concurrent managed access; else bitsandbytes steps them
+    # Paged weights route only with concurrent managed access; else bitsandbytes steps them.
     paged, plain = (
         rows["PagedLion8bit"]["routed_on"]["lion_8bit"],
         rows["Lion8bit"]["routed_on"]["lion_8bit"],
@@ -213,3 +216,50 @@ def test_routed_lion_ademamix_bitwise_equal_to_bitsandbytes():
         assert paged == plain and out["paged_aliases"] > 0, (paged, plain, out["paged_aliases"])
     else:
         assert paged == 60 * 6 and out["paged_aliases"] == 0, (paged, plain, out["paged_aliases"])
+
+
+MINUS_ZERO = r"""
+import json, os, torch, unsloth
+import bitsandbytes as bnb
+from unsloth.optimizers import own_8bit
+assert not getattr(bnb, "__unsloth_shim__", False), "needs the real bitsandbytes"
+bf16 = torch.cuda.get_device_capability()[0] >= 8
+out = {}
+for switch in ("1", "0"):
+    os.environ["UNSLOTH_8BIT_SECOND_MOMENT_FLOOR"] = switch
+    for cls in (bnb.optim.Lion8bit, bnb.optim.PagedLion8bit):
+        # the small one steps on bitsandbytes' own kernel, the large one on Unsloth's
+        for shape in ((16, 8192), (1024, 1024)):
+            for dtype in (torch.float32, torch.bfloat16 if bf16 else torch.float16):
+                g = torch.Generator("cuda").manual_seed(0)
+                p = torch.nn.Parameter(torch.zeros(shape, device = "cuda", dtype = dtype))
+                still = torch.rand(shape, device = "cuda", generator = g) < 0.5
+                opt, before = cls([p], lr = 1e-3), own_8bit.ROUTED["lion_8bit"]
+                for _ in range(20):
+                    grad = torch.randn(shape, device = "cuda", generator = g)
+                    p.grad = torch.where(still, -0.0, grad).to(dtype)
+                    opt.step()
+                out[f"{switch} {cls.__name__} {shape} {str(dtype)[6:]}"] = [
+                    int((p[still] != 0).sum()), int((p[~still] != 0).sum()), int((~still).sum()),
+                    own_8bit.ROUTED["lion_8bit"] - before]
+print("OUT " + json.dumps(out))
+"""
+
+
+def test_a_gradient_of_minus_zero_moves_no_weight():
+    pytest.importorskip("bitsandbytes")
+    env = {**os.environ, "UNSLOTH_BNB_SHIM": "0"}
+    env.pop("UNSLOTH_OWN_8BIT_MIN_NUMEL", None)
+    proc = subprocess.run(
+        [sys.executable, "-c", MINUS_ZERO],
+        capture_output = True, text = True, env = env, timeout = 900, cwd = REPO,
+    )  # fmt: skip
+    assert proc.returncode == 0, proc.stdout[-4000:] + proc.stderr[-8000:]
+    out = json.loads([l for l in proc.stdout.splitlines() if l.startswith("OUT ")][-1][4:])
+    print(json.dumps(out, indent = 1))
+    assert len(out) == 16
+    for name, (moved, trained, busy, own) in out.items():
+        assert (moved == 0) == name.startswith("1"), (name, out)
+        assert trained > 0.9 * busy, (name, out)
+        if "PagedLion" not in name:
+            assert own == (20 if "(1024, 1024)" in name else 0), (name, out)

@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""The bitsandbytes stand-in's Lion, AdEMAMix, SGD, RMSprop, Adagrad, LARS and LAMB on CPU (the torch path): its classes,
-defaults and state layout, checkpoints, the update rule against a float64 oracle and the textbook
-formulas, the t_alpha / t_beta3 schedules, and what is refused. Fresh interpreters that
-load the installer by path (no `import unsloth`)."""
-
 import json
 import os
 import subprocess
@@ -187,6 +182,28 @@ def test_classes_state_layout_checkpoints_and_refusals():
     assert "exp_avg" in out["adam_kept"] and "state1" not in out["adam_kept"]
 
 
+def test_lion_does_not_move_on_a_gradient_of_minus_zero():
+    out = run(
+        """
+        import types
+        moved = {}
+        for floor in (True, False):
+            own = types.ModuleType("unsloth.optimizers.own_8bit")
+            own.v_floor = lambda p, floor = floor: floor
+            sys.modules["unsloth.optimizers.own_8bit"] = own
+            p = torch.nn.Parameter(torch.zeros(20, 256))
+            opt = bnb.optim.Lion8bit([p], lr = 1e-3)
+            for _ in range(5):
+                p.grad = torch.full_like(p, -0.0)
+                p.grad[:, ::2] = 1.0
+                opt.step()
+            moved[str(floor)] = [int((p[:, 1::2] != 0).sum()), int((p[:, ::2] != 0).sum())]
+        print("OUT " + json.dumps(moved))
+        """
+    )
+    assert out["True"] == [0, 2560] and out["False"][0] > 0, out
+
+
 def test_torch_path_matches_float64_oracle_and_textbook_updates():
     out = run(
         """
@@ -263,8 +280,7 @@ def test_torch_path_matches_float64_oracle_and_textbook_updates():
         print("OUT " + json.dumps(worst))
         """
     )
-    # float32 rounding against float64, relative to the weight (or the step): AdEMAMix's
-    # m1 / c1 + alpha * m2 can cancel on random states, which leaves fewer correct digits
+    # AdEMAMix's m1 / c1 + alpha * m2 can cancel on random states, losing correct digits.
     assert out["lion8"] < 1e-5 and out["ad8"] < 1e-4, out
     assert out["lion8_flips"] <= 2, out
     # 20 steps from the same start: within float32 rounding of the textbook rules
@@ -401,8 +417,7 @@ def family_of(name):
 
 
 def test_sgd_rmsprop_adagrad_lars_lamb_follow_the_textbook_rule():
-    """Each class against the rule written out in float64, 20 steps with weight decay: 32-bit state to rounding, 8-bit
-    state near it. An all zero weight moves under LARS / LAMB (bitsandbytes scales its step by 0)."""
+    """An all zero weight moves under LARS / LAMB: bitsandbytes scales its step by 0."""
     out = run(
         ONE_STATE_AND_LAMB
         + textwrap.dedent(

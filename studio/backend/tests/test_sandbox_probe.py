@@ -260,8 +260,7 @@ def test_a_wedged_backend_times_out_instead_of_hanging(monkeypatch):
 
 
 def test_a_timed_out_probe_is_undecided_and_not_cached(monkeypatch):
-    """Tool code can load the host past the deadline: a timeout must not become a cached "no sandbox"
-    verdict, or auto mode would run every later call on the host."""
+    """A timeout must not be cached as "no sandbox"."""
     monkeypatch.setattr(sandbox_probe, "PROBE_TIMEOUT_SECONDS", 1.0)
     runs = []
 

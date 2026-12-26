@@ -19,8 +19,7 @@ _FUNC_FILE=$(mktemp)
     sed -n '/^tauri_log()/,/^}/p' "$INSTALL_SH"
     sed -n '/^tauri_stream_log()/,/^}/p' "$INSTALL_SH"
     sed -n '/^tauri_clear_install_error()/,/^}/p' "$INSTALL_SH"
-    # Taken from install.sh rather than stubbed: without it the wrapped pipeline ends in
-    # "command not found" and `set -e` ends this file with no output.
+    # Extracted, not stubbed: if missing, set -e ends this file with no output.
     sed -n '/^_uv_download_markers()/,/^}/p' "$INSTALL_SH"
 } > "$_FUNC_FILE"
 # shellcheck disable=SC1090
@@ -50,7 +49,7 @@ _redact_install_output() {
 echo "=== run_install_cmd_retry Tauri failure context ==="
 
 TAURI_MODE=true
-# Counter in a file: the wrapped command runs in a pipeline subshell, so variables are lost.
+# Counter in a file: the command runs in a pipeline subshell, so variables are lost.
 _test_attempt_file=$(mktemp)
 printf '0\n' > "$_test_attempt_file"
 _test_command() {
@@ -68,7 +67,7 @@ if ! run_install_cmd_retry "install PyTorch" _test_command >"$_stdout_file" 2>"$
     echo "  FAIL: recovered retry returned non-zero; it never recovered"
     exit 1
 fi
-# `|| true`: grep -c returns status 1 on zero matches, which aborts under set -e.
+# grep -c returns 1 on zero matches, which aborts under set -e.
 _stdout_clear_count=$(grep -c '^\[TAURI:ERROR_CLEAR\] install PyTorch recovered$' "$_stdout_file" || true)
 _stderr_clear_count=$(grep -c '^\[TAURI:ERROR_CLEAR\] install PyTorch recovered$' "$_stderr_file" || true)
 if [ "$_stdout_clear_count" -ne 1 ] || [ "$_stderr_clear_count" -ne 1 ]; then
@@ -97,7 +96,6 @@ if grep -q '^\[TAURI:ERROR_CLEAR\]' "$_stdout_file" ||
     echo "  FAIL: permanent failure cleared its failure context"
     exit 1
 fi
-# A helper install.sh gained but the extraction list above lacks: name it instead of failing on the output order.
 if grep 'command not found' "$_stderr_file"; then
     echo "  FAIL: add the missing install.sh function above to this test's extraction list"
     exit 1
@@ -246,8 +244,7 @@ if [ "$_setup_mode_count" -ne 2 ]; then
     exit 1
 fi
 
-# setup.sh has exactly two exits: setup_fail (every failure, so Tauri gets [TAURI:ERROR]) and
-# the pinned-uv signal handler re-raising 128+signal, so a cancel shows no failure banner.
+# setup.sh may exit only in setup_fail and the uv signal handler (128+signal, no failure banner).
 _setup_fail_exits=$(sed -n '/^setup_fail()/,/^}/p' "$SETUP_SH" |
     grep -Ec '^[[:space:]]*exit[[:space:]]+' || true)
 _setup_signal_exits=$(sed -n '/^_setup_uv_on_signal()/,/^}/p' "$SETUP_SH" |
@@ -371,7 +368,7 @@ if ! grep -q '\$env:UNSLOTH_TAURI_MODE = if (\$TauriMode)' "$INSTALL_PS1"; then
     exit 1
 fi
 
-# Code view, not raw file: setup.ps1 emits a probe here-string that ends in `exit 1`.
+# Check code only: setup.ps1 emits a probe here-string that ends in `exit 1`.
 _ps_setup_code=$(ps1_code "$SETUP_PS1")
 _ps_setup_exit_count=$(printf '%s\n' "$_ps_setup_code" |
     grep -Ec '^[[:space:]]*exit[[:space:]]+' || true)

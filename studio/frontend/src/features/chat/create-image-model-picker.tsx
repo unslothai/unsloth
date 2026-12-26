@@ -23,6 +23,8 @@ import {
 } from "@/features/model-picker/components/model-selector/model-catalog";
 import { loadPickerGgufVariants } from "@/features/model-picker/components/model-selector/gguf-discovery";
 import { useDenseQuantSchemes, useHostClass, useSlowMediaRows } from "@/hooks/use-host-class";
+import { useMediaLoadCards } from "@/hooks/use-media-load-cards";
+import { cardForRow } from "@/lib/media-load-cards";
 import {
   ChevronLeftStandardIcon,
   ChevronRightStandardIcon,
@@ -283,9 +285,11 @@ function quantPick(
 }
 
 export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
-  const host = useHostClass();
-  const denseQuantSchemes = useDenseQuantSchemes();
-  const slowRows = useSlowMediaRows();
+  // Labels only, no sizes, so `open` stays false: it asks just where the cards run different formats.
+  const card = cardForRow(useMediaLoadCards("image", { open: false, catalog: IMAGE_CATALOG }).answer);
+  const host = useHostClass(card);
+  const denseQuantSchemes = useDenseQuantSchemes(card);
+  const slowRows = useSlowMediaRows(card);
   const navigate = useNavigate();
   const [downloaded, setDownloaded] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -307,8 +311,11 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
     );
     return [
       ...deviceModelChoices(deviceModels, IMAGE_CATALOG),
-      ...imageModelChoices(IMAGE_CATALOG, offerable, (id) =>
-        curatedRowLabelFor(id, IMAGE_CATALOG, host, denseQuantSchemes, slowRows),
+      ...imageModelChoices(
+        IMAGE_CATALOG,
+        offerable,
+        (id) => curatedRowLabelFor(id, IMAGE_CATALOG, host, denseQuantSchemes, slowRows),
+        host,
       ),
     ];
   }, [host, denseQuantSchemes, slowRows, deviceModels]);

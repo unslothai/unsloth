@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Finished rows leave the graphed decode batch (UNSLOTH_DECODE_COMPACT_ROWS), checked on the host through
-test_generic_decode_graphs' stand-in graphs: tokens equal eager and uncompacted decoding, greedy and sampled."""
-
 import contextlib
 import os
 import sys
@@ -51,7 +48,6 @@ def _kwargs(ids, mask, eos, sample, **extra):
 
 
 def _run(model, kwargs, graphs, compact):
-    """eager (no scope), graphs without compaction, or graphs with compaction."""
     if not graphs:
         scope = contextlib.nullcontext()
     else:
@@ -63,7 +59,6 @@ def _run(model, kwargs, graphs, compact):
 
 
 def _spread_eos(model, ids, mask, sample):
-    """EOS ids that stop the rows at many different steps."""
     _fresh(model)
     probe, _ = _run(model, _kwargs(ids, mask, None, sample), False, False)
     probe = probe[:, ids.shape[1] :]
@@ -78,7 +73,7 @@ def test_compacted_rollout_matches_eager_and_uncompacted(host, llama, sample, mo
     monkeypatch.delenv("UNSLOTH_DECODE_COMPACT_ROWS", raising = False)
     ids, mask = _ids(llama, ROWS, pad = 2)
     eos, first = _spread_eos(llama, ids, mask, sample)
-    # The rows stop at many steps, and enough of them early that the batch drops a bucket or more.
+    # Enough rows must stop early for the batch to drop a bucket or more.
     assert len(set(first.tolist())) > 2 and int((first < NEW - 4).sum()) >= 9, first
     kwargs = _kwargs(ids, mask, eos, sample)
     _fresh(llama)
@@ -93,11 +88,9 @@ def test_compacted_rollout_matches_eager_and_uncompacted(host, llama, sample, mo
     assert torch.equal(eager, compact)
     assert rows.refusal is None and rows.compactions >= 1
     assert R.STATS["compactions"] - before == rows.compactions
-    # Each compact batch size is a graph of its own, and the graphs replay.
     stats = GG.stats(llama)
     assert stats["captures"] >= 1 + rows.compactions and stats["replays"] >= 1, stats
     assert stats["refusals"] == {} or set(stats["refusals"]) <= {"kv cache grows"}, stats
-    # The call is over: the compactor holds none of its tensors (no cycle keeps the cache alive).
     assert rows.cache is None and rows.done is None
 
 
@@ -201,13 +194,12 @@ def test_second_call_replays_kept_graphs(host, llama):
             scope.keep = True
         assert torch.equal(eager, out)
         assert scope.rows.compactions >= 1
-        # The cache was allocated in inference mode (views carry no base): its full rows still come back.
+        # An inference-mode cache has views without a base; its full rows must still come back.
         assert scope.rows.restorable
         stats = GG.stats(llama)
         captures.append(stats["captures"])
         replays.append(stats["replays"])
         assert "cache moved" not in stats["refusals"], stats
-    # The second call replays the kept graphs of every batch size, the compact ones included.
     assert captures[1] == captures[0], captures
     assert replays[1] > replays[0], replays
     assert GG.kept_cache(llama) is not None

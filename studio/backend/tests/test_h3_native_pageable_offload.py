@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 native memory fit on an sd.cpp build that keeps Vulkan-offloaded weights in pageable RAM
-(unslothai/stable-diffusion.cpp#106): GTT is charged for what the GPU holds at once, not for every offloaded weight."""
+"""Pageable Vulkan offload is unslothai/stable-diffusion.cpp#106."""
 
 from __future__ import annotations
 
@@ -14,10 +13,9 @@ from core.inference import sd_cpp_args
 from core.inference.video_minimax_h3 import h3_native_memory_fit
 
 GIB = 1024**3
-# The published unsloth/MiniMax-H3-GGUF sizes: Q4_K denoiser, Q4_K_M encoder, video + audio VAE.
 Q4 = dict(dit_bytes = int(10.64 * GIB), te_bytes = int(16.97 * GIB), vae_bytes = int(5.41 * GIB))
 AUTO = ("--offload-to-cpu", "--diffusion-fa", "--max-vram", "-1")
-NEW_PIN = "master-982-0518b34-ube8c516"
+NEW_PIN = "master-982-0518b34-u9a9d80d"
 PREVE_PIN = "master-982-0518b34-ub8ee94c"
 PREVD_PIN = "master-982-0518b34-u22b601f"
 PREVC_PIN = "master-982-0518b34-ucfeb012"
@@ -43,6 +41,7 @@ def _fit(
     swap = 0,
     spill = int(4.9 * GIB),
     flags = AUTO,
+    mappable = False,
 ):
     return h3_native_memory_fit(
         flags,
@@ -54,13 +53,14 @@ def _fit(
         device_spill_bytes = spill,
         reserve_pinned = uma,
         pageable_offload = pageable,
+        mappable = mappable,
         env = {},
         **Q4,
     )
 
 
 def test_a_pool_that_moves_the_encoder_to_the_cpu_on_an_old_pin_keeps_it_on_the_gpu_on_a_pageable_pin():
-    # 24 GiB free: the old pin maps 4.9 + 10.64 + 16.97 + 5.41 = 37.9 GiB, so Auto moves the encoder to the CPU.
+    # The old pin maps 4.9 + 10.64 + 16.97 + 5.41 = 37.9 GiB.
     old = _fit("auto", gtt = 24 * GIB, pageable = False)
     assert "--clip-on-cpu" in old.flags and "GTT" in old.note
     new = _fit("auto", gtt = 24 * GIB, pageable = True)
@@ -69,20 +69,16 @@ def test_a_pool_that_moves_the_encoder_to_the_cpu_on_an_old_pin_keeps_it_on_the_
 
 
 def test_a_pool_the_old_pin_refuses_runs_on_a_pageable_pin():
-    # 17 GiB free: even with the encoder on the CPU the old pin maps 4.9 + 10.64 + 5.41 = 21.0 GiB.
     old = _fit("auto", gtt = 17 * GIB, pageable = False)
     assert old.refusal and "GTT" in old.refusal
     new = _fit("auto", gtt = 17 * GIB, pageable = True)
     assert new.refusal is None
-    # The 16.97 GiB encoder alone does not fit 16 GiB, the denoiser and its activations (15.5 GiB) do: Auto runs the
-    # encoder on the CPU, an explicit mode is refused.
     assert "--clip-on-cpu" in new.flags
     assert _fit("balanced", gtt = 17 * GIB, pageable = True).refusal
 
 
 def test_the_gfx1151_hold_that_main_refused_is_admitted_with_the_encoder_on_the_gpu():
-    # AMD CI gfx1151 run 46227758632: 21815332864 bytes GTT free under a hold. The old pin (21.1 GiB) failed; the
-    # new pin peaked at 15.75 GiB GTT, under the 16.97 GiB charged.
+    # GTT bytes are from AMD CI gfx1151 run 46227758632.
     gtt, spill = 21815332864, int(5.09 * GIB)
     assert "GTT" in _fit("auto", gtt = gtt, spill = spill, pageable = False).refusal
     fit = _fit("auto", gtt = gtt, spill = spill, pageable = True)
@@ -90,7 +86,7 @@ def test_the_gfx1151_hold_that_main_refused_is_admitted_with_the_encoder_on_the_
 
 
 def test_pageable_charges_the_largest_module_not_the_sum():
-    # max(4.9 + 10.64, 16.97, 5.41) = 16.97 GiB, plus the 1 GiB margin: 18 GiB free is the edge.
+    # max(4.9 + 10.64, 16.97, 5.41) = 16.97 GiB, plus the 1 GiB margin.
     assert _fit("balanced", gtt = 18 * GIB + GIB // 8, pageable = True).refusal is None
     assert _fit("balanced", gtt = 17 * GIB, pageable = True).refusal
 
@@ -105,16 +101,38 @@ def test_pageable_keeps_the_committed_max_vram_on_a_uma_device():
 def test_pageable_on_a_discrete_card_charges_only_the_activation_spill():
     fit = _fit("balanced", gtt = 2 * GIB, pageable = True, uma = False, spill = 0)
     assert fit.refusal is None and tuple(fit.flags) == AUTO
-    # Activations VRAM cannot hold still come from GTT on a discrete card.
     assert _fit("balanced", gtt = 4 * GIB, pageable = True, uma = False, spill = 5 * GIB).refusal
     assert _fit("balanced", gtt = 7 * GIB, pageable = True, uma = False, spill = 5 * GIB).refusal is None
 
 
 def test_pageable_weights_count_against_ram_plus_swap():
-    # 30 GiB RAM: 33.0 GiB of weights + the 16.97 GiB GPU copy + 3 GiB overhead need swap.
+    # 33.0 GiB of weights + 16.97 GiB GPU copy + 3 GiB overhead exceed 30 GiB RAM.
     assert _fit("auto", gtt = 60 * GIB, pageable = True, host = 30 * GIB).refusal
     fit = _fit("auto", gtt = 60 * GIB, pageable = True, host = 30 * GIB, swap = 40 * GIB)
     assert fit.refusal is None
+
+
+@pytest.mark.parametrize("mode", ["auto", "balanced"])
+def test_a_radeon_in_a_32_gb_pc_reads_the_weights_from_disk(mode):
+    card = dict(gtt = 15 * GIB, uma = False, host = 28 * GIB, spill = 0)
+    assert "swap" in _fit(mode, pageable = True, **card).refusal
+    fit = _fit(mode, pageable = True, mappable = True, **card)
+    assert fit.refusal is None and fit.flags == AUTO + ("--mmap",) and "disk" in fit.notice
+    # A build that pins its Vulkan weights cannot leave them in the file.
+    assert _fit(mode, pageable = False, mappable = True, **card).refusal
+    room = dict(card, host = 40 * GIB)
+    assert _fit(mode, pageable = True, mappable = True, **room).flags == AUTO
+
+
+def test_what_a_radeon_cannot_leave_in_the_file_still_needs_ram():
+    card = dict(pageable = True, mappable = True, uma = False)
+    # 3 GiB of overhead and 5 GiB of activations that the card cannot hold.
+    assert _fit("auto", gtt = 15 * GIB, host = 7 * GIB, spill = 5 * GIB, **card).refusal
+    assert _fit("auto", gtt = 15 * GIB, host = 9 * GIB, spill = 5 * GIB, **card).refusal is None
+    assert _fit("auto", gtt = 5 * GIB, host = 28 * GIB, spill = 5 * GIB, **card).refusal
+    low = AUTO + ("--clip-on-cpu",)
+    refused = _fit("low_vram", gtt = 15 * GIB, host = 16 * GIB, spill = 0, flags = low, **card)
+    assert "Memory mode to Auto, which reads" in refused.refusal
 
 
 def test_the_pageable_flag_is_ignored_off_vulkan():
@@ -214,7 +232,7 @@ def _discrete_inputs(pageable):
 
 
 def test_live_fit_charges_the_activation_spill_on_a_discrete_pageable_card(monkeypatch):
-    # 5 GiB of compute on a discrete card with 1 GiB of VRAM free spills 4 GiB to GTT; 2 GiB of GTT cannot take it.
+    # 5 GiB of compute with 1 GiB of VRAM free spills 4 GiB to GTT.
     from core.inference import video_minimax_h3
     from core.inference.video_minimax_h3 import h3_native_live_fit
 
@@ -231,10 +249,8 @@ def test_live_fit_charges_the_activation_spill_on_a_discrete_pageable_card(monke
     fit = h3_native_live_fit(_discrete_inputs(True), "balanced", 5 * GIB)
     assert reads, "the discrete pageable fit never read free VRAM"
     assert fit.refusal
-    # Enough GTT for the 4 GiB spill plus the margin admits it.
     monkeypatch.setattr(video_minimax_h3, "amdgpu_gtt_reading", lambda *a, **k: (7 * GIB, True))
     assert h3_native_live_fit(_discrete_inputs(True), "balanced", 5 * GIB).refusal is None
-    # Activations that fit in free VRAM charge nothing.
     monkeypatch.setattr(video_minimax_h3, "amdgpu_gtt_reading", lambda *a, **k: (2 * GIB, True))
     monkeypatch.setattr(video_minimax_h3, "amdgpu_vram_free_bytes", lambda *a, **k: 8 * GIB)
     assert h3_native_live_fit(_discrete_inputs(True), "balanced", 5 * GIB).refusal is None

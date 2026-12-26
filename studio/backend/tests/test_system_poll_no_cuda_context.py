@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The /api/system poll must not pin a CUDA/HIP primary context, which holds ~612 MiB until exit."""
-
 from __future__ import annotations
 
 import importlib
@@ -172,7 +170,6 @@ _PROBE = textwrap.dedent(
 
 
 def _run_child(call: str):
-    """Run ``call`` in a fresh interpreter; return (leaked_devices, mib_or_None)."""
     src = _PROBE + _CHILD.format(backend = str(_BACKEND_DIR), call = call)
     proc = subprocess.run([sys.executable, "-c", src], capture_output = True, text = True, timeout = 600)
     assert proc.returncode == 0, f"child failed:\n{proc.stdout}\n{proc.stderr}"
@@ -204,7 +201,7 @@ def test_clear_gpu_cache_creates_no_context_when_nothing_reserved():
 
 @needs_cuda
 def test_the_probe_would_catch_a_regression():
-    # Prove mem_get_info really pins a context here, so the tests above are not vacuous.
+    # Prove mem_get_info really pins a context here, else the tests above are vacuous.
     leaked, mib = _run_child("__import__('torch').cuda.mem_get_info(0)")
     if mib is None:
         pytest.skip("no per-PID nvidia-smi accounting available to observe the context")
@@ -308,7 +305,6 @@ _DENSE_QUANT_PROBES = textwrap.dedent(
 
 
 def _run_child_by_gpu(call: str):
-    """Run ``call`` in a fresh interpreter; return (held_by_gpu | None, primary | None, visited)."""
     src = _PROBE_BY_GPU + _BY_GPU_CHILD.format(backend = str(_BACKEND_DIR), call = call)
     proc = subprocess.run([sys.executable, "-c", src], capture_output = True, text = True, timeout = 600)
     assert proc.returncode == 0, f"child failed:\n{proc.stdout}\n{proc.stderr}"
@@ -863,7 +859,6 @@ def test_context_free_never_spawns_amd_smi_on_windows_without_a_hip_sdk(monkeypa
 
 @pytest.mark.skipif(sys.platform != "win32", reason = "the guard is Windows-only")
 def test_amd_smi_is_refused_on_a_real_windows_host_unless_opted_in():
-    # Runs the same guard on the real OS, PATH and environment, not a faked platform.
     from utils.hardware import amd
     if os.environ.get("UNSLOTH_ENABLE_AMD_SMI", "").strip().lower() in ("1", "true", "yes", "on"):
         pytest.skip(
@@ -1018,8 +1013,7 @@ def test_visibility_endpoint_uses_inventory_not_occupancy(monkeypatch):
     assert result["index_kind"] == "physical"
 
 
-# On a unified-memory APU props reports the carve-out and hipMemGetInfo the larger GTT pool;
-# the inventory must use GTT (as _apply_unified_memory_correction does).
+# On a unified-memory APU props reports only the carve-out; inventory must use the GTT total.
 
 _APU_CARVE_OUT = 8 * 1024**3
 _APU_GTT_TOTAL = 100 * 1024**3
@@ -1057,8 +1051,6 @@ def test_rocm_apu_inventory_keeps_the_gtt_total(monkeypatch):
 
 
 class _FakeRocmProps(_FakeProps):
-    """Discrete card as a current ROCm runtime describes it: the flag is filled in."""
-
     def __init__(
         self,
         name = "MI300X",
@@ -1415,13 +1407,10 @@ def test_rocm_apu_sysfs_overlay_still_declines_against_the_gtt_total(monkeypatch
     assert hw._rocm_system_wide_vram_by_index(probe) == {}
 
 
-# The classifier never says "cannot tell": an iGPU outside gfx1150-1152 without the integrated
-# flag (set only from ROCm 6.1.2) reads as not-unified.
+# An APU outside gfx1150-1152 without the integrated flag (set from ROCm 6.1.2) reads as not-unified.
 
 
 class _FakeUnclassifiedApuProps(_FakeProps):
-    """gfx1103 Phoenix: a real APU that sits outside the classifier's arch set."""
-
     def __init__(
         self,
         total = _APU_CARVE_OUT,
@@ -1758,8 +1747,7 @@ def test_decision_helper_does_not_mutate(monkeypatch):
 
 
 def test_context_free_windows_rocm_declines_when_counters_outnumber_devices(monkeypatch):
-    # A hidden adapter enlarges the counter set and can map its reading onto a visible card,
-    # overstating free_gb, which feeds training-method selection. Decline instead.
+    # A hidden adapter can map its counter onto a visible card and overstate free_gb, so decline.
     gib = 1 << 30
     monkeypatch.setattr(hw.platform, "system", lambda: "Windows")
     monkeypatch.setattr(hw, "IS_ROCM", True)
@@ -1802,12 +1790,12 @@ def test_gpu_summary_apu_counters_need_positively_identified_uma(monkeypatch):
     assert summary == {"gpu_name": "Test GPU", "vram_total_gb": 100.0, "vram_free_gb": 98.0}
 
 
-# On measured gfx1151 (Strix Halo) the sysfs vram carve-out is 64 GiB, so VRAM is not zero.
+# Measured gfx1151 (Strix Halo) sysfs vram total, in bytes.
 _MEASURED_STRIX_HALO_TOTAL_BYTES = 68719476736
 
 
 def test_the_measured_strix_halo_is_not_reported_as_having_no_vram(monkeypatch):
-    """An absent shared_memory_host_backed_gb renders as all-host memory, so report zero explicitly."""
+    """An absent host-backed figure renders as all-host memory, so zero must be explicit."""
     total = _MEASURED_STRIX_HALO_TOTAL_BYTES
     mod = _apu_mod(gtt_total = total, carve_out = total)
     for var in (
@@ -1841,7 +1829,6 @@ def test_the_measured_strix_halo_is_not_reported_as_having_no_vram(monkeypatch):
 
 
 def test_an_unreadable_sysfs_total_still_leaves_the_split_unknown(monkeypatch):
-    """With no DRM sysfs (WSL and the like), answer None: a zero would be an unmeasured claim."""
     # The sysfs reader returns {} off Linux, so pin the platform to test the logic itself.
     monkeypatch.setattr(hw.platform, "system", lambda: "Linux")
     devices = [{"index": 0, "total_gb": 100.0, "_rocm_known_unified": True}]
@@ -1853,9 +1840,7 @@ def test_an_unreadable_sysfs_total_still_leaves_the_split_unknown(monkeypatch):
 
 
 def test_a_real_gtt_backed_excess_is_still_reported_as_host_backed(monkeypatch):
-    """The case #9314 and #11366 exist for must not regress: a torch total well
-    above the sysfs heap is a genuine host-backed window and keeps its figure."""
-    # See above: pin Linux so the platform gate does not answer.
+    """#9314 and #11366: a real host-backed window must keep its figure."""
     monkeypatch.setattr(hw.platform, "system", lambda: "Linux")
     devices = [{"index": 0, "total_gb": 100.0, "_rocm_known_unified": True}]
     monkeypatch.setattr(hw, "_rocm_kfd_gpu_pci_ids", lambda: {0: "0000:03:00.0"})
@@ -1866,8 +1851,6 @@ def test_a_real_gtt_backed_excess_is_still_reported_as_host_backed(monkeypatch):
 
 
 def test_a_discrete_rocm_card_is_never_given_a_host_backed_figure(monkeypatch):
-    """Gated on `_rocm_known_unified`, so a dGPU keeps its discrete rendering."""
-    # See above: pin Linux so the platform gate does not answer.
     monkeypatch.setattr(hw.platform, "system", lambda: "Linux")
     devices = [{"index": 0, "total_gb": 24.0}]
     monkeypatch.setattr(hw, "_rocm_kfd_gpu_pci_ids", lambda: {0: "0000:03:00.0"})
@@ -1878,7 +1861,6 @@ def test_a_discrete_rocm_card_is_never_given_a_host_backed_figure(monkeypatch):
 
 
 def test_a_partitioned_device_keeps_its_split_unknown(monkeypatch):
-    """A partitioned device keeps its split unknown; sysfs showing the whole card is a scope change."""
     monkeypatch.setattr(hw.platform, "system", lambda: "Linux")
     devices = [{"index": 0, "total_gb": 24.0, "_rocm_known_unified": True}]
     monkeypatch.setattr(hw, "_rocm_kfd_gpu_pci_ids", lambda: {0: "0000:03:00.0"})

@@ -39,10 +39,12 @@ UNNAMED = {
 LOADED_THROUGH_OTHERS = frozenset(
     f"unsloth/{name}.py"
     for name in (
+        "_chat_template_repairs",
         "_cpu_allocator_env",
         "_fsspec_reference_guard",
         "_gpu_init",
         "_import_gc",
+        "_linux_cc",
         "_triton_off",
         "_version",
         "bnb_shim/__init__",
@@ -59,7 +61,6 @@ LOADED_THROUGH_OTHERS = frozenset(
 
 
 def loaded_by_the_backend() -> frozenset[str]:
-    """Files of unsloth/ a change of which runs every shard. A new one the backend names by path needs no edit here."""
     found = set(LOADED_THROUGH_OTHERS)
     for path in BACKEND.rglob("*.py"):
         if "tests" in path.relative_to(BACKEND).parts:

@@ -1,14 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-#
 # Never on pull_request: the submit job has contents: write.
 
 name: Dependency snapshot
 
-# The daily run finds what other .py files install: nearly every merge changes a .py file.
+# Not on each merge to main: runs queue for hours on busy days, and each installer merge cancelled the one waiting.
 on:
   push:
-    branches: [main, pip]
+    branches: [pip]
     paths:
       - 'pyproject.toml'
       - 'install.sh'

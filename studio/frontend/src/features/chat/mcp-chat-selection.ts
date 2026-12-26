@@ -57,7 +57,6 @@ export async function addMcpServersToChat(ids: string[], chatEpoch: number | nul
   const state = useChatRuntimeStore.getState();
   if (!ids.length || state.mcpChatEpoch !== chatEpoch) return;
   if (state.mcpEnabledForChat && !state.mcpChatServerIds) return;
-  // One the chat already uses needs no adding, and may be unchecked while the project loads.
   const wanted = state.mcpEnabledForChat ? ids.filter((id) => !state.mcpChatServerIds?.includes(id)) : ids;
   if (!wanted.length) return;
   let projectIds: string[] | null | undefined;

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Voxtral / Qwen2-Audio are not mapped under AutoModelForImageTextToText on transformers 5."""
-
 import pytest
 
 transformers = pytest.importorskip("transformers")

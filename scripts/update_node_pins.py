@@ -72,7 +72,6 @@ def hash_url(url: str) -> str:
 
 
 def verify_signature(shasums: bytes, signature: bytes, keyring: bytes) -> None:
-    """Raise unless `signature` is a good signature over `shasums` by a key in `keyring`."""
     gpg = shutil.which("gpg")
     if not gpg:
         raise RuntimeError(
@@ -113,7 +112,6 @@ def verify_signature(shasums: bytes, signature: bytes, keyring: bytes) -> None:
 
 
 def newest_in_line(index: list[dict], major: int) -> Optional[str]:
-    """The newest LTS release of `major` in nodejs.org's dist index."""
     best = None
     for release in index:
         version = str(release.get("version", "")).lstrip("v")
@@ -177,7 +175,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     for line in changes or ["Node pin is current."]:
         print(line)
     if changes and args.write:
-        # Replace atomically so an interrupted run never leaves a truncated pins file.
+        # Atomic replace: an interrupted run must not truncate the pins file.
         tmp = args.pins.with_name(args.pins.name + ".tmp")
         tmp.write_text(json.dumps(new_pins, indent = 2) + "\n", encoding = "utf-8")
         os.replace(tmp, args.pins)

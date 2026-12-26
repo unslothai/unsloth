@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GRPO training in Studio: the request model, the built-in reward library, the prompt-only dataset
-mapping, the route's refusals, the worker / trainer wiring and the RL metrics in the progress stream."""
-
 from __future__ import annotations
 
 import ast
@@ -480,6 +477,20 @@ def test_numeric_match_reads_a_minus_sign_before_a_currency_sign_or_as_u2212():
     completions = ["The balance is -$5.", "-$1,250.50", "\u22125", "-\u20ac3", "$3-$5", "-$5"]
     answers = ["-5", "-1250.5", "-5", "-3", "5", "5"]
     assert _score(spec, completions, answers) == [1.0, 1.0, 1.0, 1.0, 1.0, 0.0]
+
+
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
+def test_numeric_match_keeps_the_currency_sign_on_fractions(mode):
+    spec = {"type": "numeric_match", "extract": mode}
+    for amount in ("-$1,000/2,", "−€1000 / 2", r"-$\frac{1,000}{2}"):
+        assert _score(
+            spec, [_chat(amount), amount, "-500", "500"], ["-500", "500", amount, amount]
+        ) == [1, 0, 1, 0]
+    assert _score(
+        spec,
+        ["- $1/2", "$3-$1/2", "$3 -$1/2", "$-1/2", "-$1/0"],
+        ["0.5", "0.5", "0.5", "-0.5", "0"],
+    ) == [1, 1, 1, 1, 0]
 
 
 def test_numeric_match_keeps_a_spaced_minus_before_a_currency_sign_positive():
@@ -1107,7 +1118,7 @@ def test_grpo_model_error_refuses_non_text_models():
     exec(compile(ast.Module(body = body, type_ignores = []), str(_WORKER), "exec"), namespace)
     check = namespace["_grpo_model_error"]
     assert check(SimpleNamespace(is_vlm = False, is_audio_vlm = False, _audio_type = None)) is None
-    assert "vision" in check(SimpleNamespace(is_vlm = True))
+    assert "images or audio" in check(SimpleNamespace(is_vlm = True))
     assert "audio" in check(SimpleNamespace(_audio_type = "snac"))
     assert "diffusion" in check(SimpleNamespace(diffusion_lm_profile = "llada"))
 
@@ -1514,8 +1525,7 @@ def test_every_prompt_over_budget_is_a_clear_error():
 
 
 class _Processor:
-    """As a vision model's processor: images come first in a call, and the text tokenizer sits inside.
-    With `typed_only` its chat template skips content that is plain text, as LLaVA's does."""
+    """Like a vision processor; typed_only skips plain-text content, as LLaVA's template does."""
 
     chat_template = "{% if content['type'] == 'text' %}"
 

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Permanent G1 guard (engine side): a lone request is never held, is byte-identical to the batching kill switch,
-reserves no batch VRAM / host RAM, and never loses a CUDA graph or compile entry to batch shapes."""
+"""G1 guard: a lone request is never held or changed by batching."""
 
 from __future__ import annotations
 

@@ -51,15 +51,15 @@ def _create_cli_trainer(model_name: str, hf_token: Optional[str]):
 
     ensure_studio_backend_path()
     with studio_backend_imports("unsloth train"):
+        from utils.subprocess_compat import run_without_science_packages
+        run_without_science_packages()
         from studio.backend.core.training.trainer import UnslothTrainer
 
     return UnslothTrainer()
 
 
 def _optimizer_for_host(requested: Optional[str] = None) -> str:
-    """The CLI has no --optim, so trainer.py's adamw_8bit default cannot finish a step on Intel XPU;
-    resolve the Studio device policy here, keep adamw_8bit elsewhere, and normalize any requested
-    name."""
+    """trainer.py's adamw_8bit default cannot finish a step on Intel XPU."""
     ensure_studio_backend_path()
     with studio_backend_imports("unsloth train"):
         from studio.backend.core.training.training import (
@@ -235,8 +235,7 @@ _RUN_DIR_STORE = None
 
 
 def _torch_launch_store(rank: int):
-    # torchrun's agent hosts a store at MASTER_ADDR:MASTER_PORT; a plain env:// launch has rank 0 host it, and
-    # multi_tenant lets init_process_group reuse this same server instead of failing to bind the port.
+    # multi_tenant lets init_process_group reuse this store.
     global _RUN_DIR_STORE
     if (
         "RANK" not in os.environ

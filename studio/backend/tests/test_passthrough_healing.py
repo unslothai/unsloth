@@ -1101,8 +1101,7 @@ class TestNudgeRetryOpenai:
                     cancel_event = cancel_event,
                 )
             )
-            # Waits only bound a hang, so keep them generous (0.2 s timed out on a saturated CI
-            # runner); an absorbed cancel still fails, since the task never raises.
+            # Timeouts only bound a hang; keep them generous for saturated CI runners.
             await asyncio.wait_for(hanging.started.wait(), 10)
             cancel_event.set()
 
@@ -2127,8 +2126,6 @@ class TestClientToolSchemaTyping:
         assert arguments == {"pattern": "false", "head_limit": 25, "multiline": False}
 
     def test_each_call_is_typed_through_its_own_tools_schema(self):
-        """The same key is milliseconds on Grep but a duration on WebFetch, so type each call by its
-        tool."""
         call = (
             "<function=%s><parameter=%s>x</parameter><parameter=timeout>30</parameter></function>"
         )

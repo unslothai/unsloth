@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MLA rejects unequal K and V cache types, so the FA-off retry must not turn K=q8_0 into V=f16."""
+"""MLA rejects unequal K and V cache types."""
 
 from __future__ import annotations
 
@@ -66,7 +66,6 @@ class TestTheRetryKeepsKAndVEqualOnMla:
         assert _types_of(out, "--spec-draft-type-k", "--spec-draft-type-v") == ("f16", "f16")
 
     def test_an_unquantized_kv_is_left_alone(self):
-        """Nothing to reset, so nothing moves and no cache grows."""
         cmd = [
             "llama-server",
             "--flash-attn",
@@ -80,13 +79,12 @@ class TestTheRetryKeepsKAndVEqualOnMla:
         assert _types_of(out) == ("f16", "f16")
 
     def test_a_quantized_k_alone_still_comes_down(self):
-        """Quantized K alone is asymmetric: V falls back to f16, which MLA rejects, so lower K."""
+        """V falls back to f16 and MLA rejects K != V, so K must be lowered."""
         cmd = ["llama-server", "--flash-attn", "on", "--cache-type-k", "q8_0"]
         out = LlamaCppBackend._with_flash_attn_off(cmd, mla = True)
         assert out[out.index("--cache-type-k") + 1] == "f16"
 
     def test_argv_k_comes_down_when_v_is_quantized_only_in_the_env(self):
-        """Env-only V still needs K lowered, or q8_0 K would abort against the resulting f16 V."""
         cmd = ["llama-server", "--flash-attn", "on", "--cache-type-k", "q8_0"]
         env = {"LLAMA_ARG_CACHE_TYPE_V": "q8_0"}
         out = LlamaCppBackend._with_flash_attn_off(cmd, mla = True)
@@ -96,7 +94,7 @@ class TestTheRetryKeepsKAndVEqualOnMla:
 
 
 class TestTheEnvDropKeepsMlaKAndVEqual:
-    """Inherited LLAMA_ARG_ env is read before argv; a quantized K survives argv-only fixes."""
+    """Inherited LLAMA_ARG_ env is read before argv."""
 
     def test_the_k_env_goes_with_the_v_env_on_mla(self):
         env = {
@@ -115,13 +113,11 @@ class TestTheEnvDropKeepsMlaKAndVEqual:
         assert env == {}
 
     def test_a_quantized_k_env_alone_is_dropped_on_mla(self):
-        """V is f16 by then, so a lone quantized K env is a guaranteed abort."""
         env = {"LLAMA_ARG_CACHE_TYPE_K": "q8_0"}
         assert LlamaCppBackend._drop_env_quantized_v_cache(env, mla = True) is True
         assert env == {}
 
     def test_non_mla_keeps_the_quantized_k_env(self):
-        """Off MLA, quantized K runs fine without flash attention, so its env var is kept."""
         env = {
             "LLAMA_ARG_CACHE_TYPE_K": "q8_0",
             "LLAMA_ARG_CACHE_TYPE_V": "q8_0",
@@ -130,34 +126,30 @@ class TestTheEnvDropKeepsMlaKAndVEqual:
         assert env == {"LLAMA_ARG_CACHE_TYPE_K": "q8_0"}
 
     def test_the_default_is_the_non_mla_behaviour(self):
-        """mla defaults False, so an un-updated caller keeps today's answer."""
         env = {"LLAMA_ARG_CACHE_TYPE_K": "q8_0", "LLAMA_ARG_CACHE_TYPE_V": "q8_0"}
         LlamaCppBackend._drop_env_quantized_v_cache(env)
         assert env == {"LLAMA_ARG_CACHE_TYPE_K": "q8_0"}
 
     def test_an_unquantized_k_env_is_left_alone_on_mla(self):
-        """f16/bf16/f32 meet the V rule; dropping them would change a deliberate launch."""
         env = {"LLAMA_ARG_CACHE_TYPE_K": "bf16", "LLAMA_ARG_CACHE_TYPE_V": "bf16"}
         assert LlamaCppBackend._drop_env_quantized_v_cache(env, mla = True) is False
         assert env == {"LLAMA_ARG_CACHE_TYPE_K": "bf16", "LLAMA_ARG_CACHE_TYPE_V": "bf16"}
 
 
 class TestNonMlaBehaviourIsUnchanged:
-    """Non-MLA K stays quantized; resetting K needlessly can OOM a memory-constrained config."""
+    """Resetting non-MLA K needlessly can OOM."""
 
     def test_k_stays_quantized(self):
         out = LlamaCppBackend._with_flash_attn_off(list(QUANT_KV), mla = False)
         assert _types_of(out) == ("q8_0", "f16")
 
     def test_the_default_is_the_non_mla_behaviour(self):
-        """mla defaults False, so an un-updated caller keeps today's answer."""
         out = LlamaCppBackend._with_flash_attn_off(list(QUANT_KV))
         assert _types_of(out) == ("q8_0", "f16")
 
 
 class TestTheSignalStudioAlreadyHas:
     def test_every_call_site_passes_both_per_model_signals(self):
-        """Target and drafter are separate models, so each reset gates on its own metadata."""
         src = inspect.getsource(LlamaCppBackend.load_model)
         assert src.count("mla = self._target_kv_symmetry()") >= 2
         assert src.count("draft_mla = self._draft_kv_symmetry(") == src.count(
@@ -165,21 +157,17 @@ class TestTheSignalStudioAlreadyHas:
         )
 
     def test_kv_lora_rank_is_the_mla_marker(self):
-        """kv_lora_rank stands in for is_mla(); MLA converters write it next to the head dims."""
+        """kv_lora_rank stands in for is_mla()."""
         assert LlamaCppBackend._requires_symmetric_kv(512, "deepseek2") is True
         assert LlamaCppBackend._requires_symmetric_kv(None, "llama") is False
 
     def test_deepseek4_is_recognized_without_kv_lora_rank(self):
-        """Upstream checks `is_mla() || arch == LLM_ARCH_DEEPSEEK4`. DeepSeek4 has
-        its own KV cache, never sets the MLA head dims, and its converter writes
-        q_lora_rank but no kv_lora_rank, so the rank probe alone misses it."""
+        """Upstream treats deepseek4 like MLA, but its converter writes no kv_lora_rank."""
         assert LlamaCppBackend._requires_symmetric_kv(None, "deepseek4") is True
         assert LlamaCppBackend._requires_symmetric_kv(None, "DeepSeek4") is True
         assert LlamaCppBackend._requires_symmetric_kv(None, " deepseek4 ") is True
 
     def test_deepseek41_is_recognized_without_kv_lora_rank(self):
-        """DeepSeek-V4.1 (deepseek41) is a separate arch in the same condition
-        (`|| arch == LLM_ARCH_DEEPSEEK41`) and, like deepseek4, writes no kv_lora_rank."""
         assert LlamaCppBackend._requires_symmetric_kv(None, "deepseek41") is True
         assert LlamaCppBackend._requires_symmetric_kv(None, "DeepSeek41") is True
 
@@ -190,7 +178,7 @@ class TestTheSignalStudioAlreadyHas:
 
 
 class TestTheDrafterIsGatedOnItsOwnModel:
-    """The K == V rule is per context, so the target's answer must not decide the draft flags."""
+    """The K == V rule is per context."""
 
     DRAFT_CMD = [
         "llama-server",
@@ -213,19 +201,16 @@ class TestTheDrafterIsGatedOnItsOwnModel:
         return out[out.index("--cache-type-k") + 1]
 
     def test_an_mla_target_leaves_a_non_mla_drafters_k_quantized(self):
-        """Resetting a non-MLA drafter's K needlessly doubles its K cache: the OOM case."""
         out = LlamaCppBackend._with_flash_attn_off(list(self.DRAFT_CMD), mla = True, draft_mla = False)
         assert self._main_k(out) == "f16"
         assert self._draft_k(out) == "q8_0"
 
     def test_a_non_mla_target_still_brings_an_mla_drafters_k_down(self):
-        """Mirror case: draft K quantized against an f16 draft V aborts the draft context."""
         out = LlamaCppBackend._with_flash_attn_off(list(self.DRAFT_CMD), mla = False, draft_mla = True)
         assert self._main_k(out) == "q8_0"
         assert self._draft_k(out) == "f16"
 
     def test_an_unknown_drafter_falls_back_to_the_target(self):
-        """Drafter GGUF unreadable (None) follows the target; a reset only costs memory."""
         out = LlamaCppBackend._with_flash_attn_off(list(self.DRAFT_CMD), mla = True, draft_mla = None)
         assert self._main_k(out) == "f16"
         assert self._draft_k(out) == "f16"
@@ -242,10 +227,7 @@ class TestTheDrafterIsGatedOnItsOwnModel:
 
 
 class TestTheDraftSignalComesFromTheLaunchCommand:
-    """The drafter that matters is the one llama.cpp loads, named on the launched command."""
-
     def _backend(self, drafters):
-        """A backend whose drafter metadata lookup is stubbed, not read from disk."""
         b = LlamaCppBackend.__new__(LlamaCppBackend)
         b._kv_lora_rank = None
         b._architecture = "llama"
@@ -263,19 +245,17 @@ class TestTheDraftSignalComesFromTheLaunchCommand:
         return b
 
     def test_an_extra_args_drafter_is_the_one_that_counts(self):
-        """--model-draft in extras names the drafter llama.cpp loads; an MLA one must be seen."""
         b = self._backend({"/d/mla.gguf": (512, "deepseek2")})
         cmd = ["llama-server", "-m", "t.gguf", "--model-draft", "/d/mla.gguf"]
         assert b._draft_kv_symmetry(cmd, {}) is True
 
     def test_the_managed_sidecar_is_seen_through_the_same_flag(self):
-        """Its --model-draft sidecar shares the command, so one source covers both."""
         b = self._backend({"/d/plain.gguf": (None, "llama")})
         cmd = ["llama-server", "-m", "t.gguf", "--model-draft", "/d/plain.gguf"]
         assert b._draft_kv_symmetry(cmd, {}) is False
 
     def test_the_stored_path_is_not_consulted(self):
-        """_mtp_draft_path is set after the reset, so it is stale there; the command decides."""
+        """_mtp_draft_path is set after the reset, so it is stale there."""
         b = self._backend({"/d/mla.gguf": (512, "deepseek2")})
         b._mtp_draft_path = "/d/mla.gguf"
         assert b._draft_kv_symmetry(["llama-server", "-m", "t.gguf"], {}) is None
@@ -292,7 +272,7 @@ class TestTheDraftSignalComesFromTheLaunchCommand:
         assert b._draft_kv_symmetry(cmd, {}) is False
 
     def test_an_hf_repo_drafter_takes_the_conservative_path(self):
-        """Repo ids have no readable metadata, so falling back to the target would abort an MLA drafter."""
+        """Repo ids have no readable metadata, so assume an MLA drafter."""
         b = self._backend({})
         cmd = ["llama-server", "--hf-repo-draft", "org/drafter-GGUF"]
         assert b._draft_kv_symmetry(cmd, {}) is True
@@ -303,7 +283,6 @@ class TestTheDraftSignalComesFromTheLaunchCommand:
         assert b._draft_kv_symmetry(["llama-server"], env) is True
 
     def test_an_unreadable_drafter_takes_the_conservative_path(self):
-        """Named but unreadable is still a drafter that will launch."""
         b = self._backend({})
         cmd = ["llama-server", "--model-draft", "/d/missing.gguf"]
         assert b._draft_kv_symmetry(cmd, {}) is True
@@ -319,19 +298,17 @@ class TestTheDraftSignalComesFromTheLaunchCommand:
         assert b._draft_kv_symmetry(cmd, {}) is True
 
     def test_only_the_absence_of_a_drafter_is_none(self):
-        """None means "no draft flags exist", so the value cannot matter."""
         b = self._backend({})
         assert b._draft_kv_symmetry(["llama-server", "-m", "t.gguf"], {}) is None
 
     def test_every_call_site_passes_a_command(self):
-        """A bare _draft_kv_symmetry() would silently read no drafter at all."""
         src = inspect.getsource(LlamaCppBackend.load_model)
         assert "self._draft_kv_symmetry()" not in src
         assert src.count("self._draft_kv_symmetry(") == src.count("self._target_kv_symmetry()")
 
 
 class TestLoadModelNeverReadsEnvBeforeItExists:
-    """Static, since exec-based tests seed env and pass while the real launch raises UnboundLocalError."""
+    """Static, since exec-based tests seed env and miss the real UnboundLocalError."""
 
     def test_env_is_never_loaded_before_it_is_assigned(self):
         import ast

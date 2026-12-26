@@ -16,8 +16,6 @@ class _Run:
     in_flight: bool = False
 
 
-# generate_audio runs by (account, cancel_id), and ids cancelled lately; the route keeps an early
-# cancel as long, so a reused id would be stopped on arrival.
 _RUNS: dict[tuple[str, str], _Run] = {}
 _CANCELLED: dict[tuple[str, str], float] = {}
 CANCEL_MEMORY_S = 30.0

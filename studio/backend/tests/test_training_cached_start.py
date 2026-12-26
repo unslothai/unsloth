@@ -1331,8 +1331,6 @@ def test_zero_based_shard_numbering_uses_complete_cache(tmp_path, shards, comple
     ],
 )
 def test_persisted_cache_path_starts_again_with_zero_based_shards(tmp_path, shards, persisted):
-    """From run two on Studio sends a modelLocalPath, so the preflight takes the local branch:
-    the persisted cache repo dir and a resolved snapshot must agree, and 1-based names must not move."""
     route = _load_route_module(f"training_route_persisted_{len(shards)}_{shards[0]}_{persisted}")
     snapshot = _model_repo_with_ref(tmp_path, "unsloth/test")
     for shard in shards:
@@ -3109,7 +3107,7 @@ def test_worker_security_consent_uses_exact_target_and_base():
     consent_targets: list[str] = []
     consent_kwargs: dict = {}
     file_decision = SimpleNamespace(blocked = False)
-    consent_decision = SimpleNamespace(blocked = False)
+    consent_decision = SimpleNamespace(blocked = False, code_files = ())
 
     def evaluate_consent(targets, **kwargs):
         consent_targets.extend(targets)
@@ -4003,8 +4001,7 @@ def test_numeric_eval_steps_still_accepted(value):
 
 
 def test_a_json_number_too_large_for_a_float_arrives_as_infinity():
-    """Pins the premise: `1e309` is a plain JSON number, not a non-standard `Infinity` literal,
-    and pydantic's non-strict `float` coerces it to inf."""
+    """Pins the premise: pydantic coerces the plain JSON number 1e309 to inf."""
     from pydantic import BaseModel
 
     class _Bare(BaseModel):
@@ -4063,8 +4060,7 @@ def test_a_usable_cadence_still_demands_a_separate_streaming_eval_split():
 
 @pytest.mark.parametrize("literal", ["1e309", "-1e309", "Infinity", "NaN"])
 def test_a_non_finite_cadence_is_stored_as_disabled(literal):
-    """json writes inf/NaN as the non-standard `Infinity` / `NaN` literals but Starlette renders
-    with `allow_nan = False`, so a config_json carrying one 500s the run's detail view."""
+    """Starlette renders with allow_nan=False, so a stored inf/NaN 500s the run's detail view."""
     request = TrainingStartRequest.model_validate_json(
         '{"model_name": "unsloth/test", "training_type": "LoRA/QLoRA", '
         '"format_type": "alpaca", "hf_dataset": "org/dataset", '

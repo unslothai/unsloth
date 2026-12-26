@@ -19,6 +19,7 @@ import {
 import { useRecipeStudioStore } from "../stores/recipe-studio";
 import { importRecipePayload, type RecipeSnapshot } from "../utils/import";
 import type { RecipePayloadResult } from "../utils/payload/types";
+import { recipeForSharing } from "../utils/share-recipe";
 
 type SaveTone = "success" | "error";
 
@@ -27,7 +28,7 @@ type PersistRecipeFn = (input: {
   name: string;
   payload: RecipePayloadResult["payload"];
   keepalive?: boolean;
-  // Exit saves get no later chance, so they may also try a write whose answer was lost.
+  // Exit saves get no later chance, so they may retry a write whose answer was lost.
   recover?: boolean;
 }) => Promise<{
   id: string;
@@ -62,137 +63,10 @@ type UseRecipePersistenceResult = {
   importRecipe: (value: string) => string | null;
 };
 
-function stripApiKeys(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map(stripApiKeys);
-  }
-  if (!value || typeof value !== "object") {
-    return value;
-  }
-  const output: Record<string, unknown> = {};
-  for (const [key, entry] of Object.entries(value)) {
-    if (key === "api_key") {
-      continue;
-    }
-    output[key] = stripApiKeys(entry);
-  }
-  if (
-    output.provider_type === "stdio" &&
-    output.env &&
-    typeof output.env === "object" &&
-    !Array.isArray(output.env)
-  ) {
-    output.env = Object.fromEntries(
-      Object.keys(output.env as Record<string, unknown>).map((envKey) => [
-        envKey,
-        "",
-      ]),
-    );
-  }
-  return output;
-}
-
-function inferHfRepoIdFromPath(pathValue: unknown): string {
-  if (typeof pathValue !== "string") {
-    return "";
-  }
-  const parts = pathValue.trim().split("/").filter(Boolean);
-  if (parts.length >= 3 && parts[0] === "datasets") {
-    return `${parts[1]}/${parts[2]}`;
-  }
-  if (parts.length >= 2) {
-    return `${parts[0]}/${parts[1]}`;
-  }
-  return "";
-}
-
-function sanitizeSeedForShare(payload: unknown): unknown {
-  if (!payload || typeof payload !== "object") {
-    return payload;
-  }
-  const root = payload as Record<string, unknown>;
-  const recipe =
-    root.recipe && typeof root.recipe === "object"
-      ? (root.recipe as Record<string, unknown>)
-      : null;
-  const ui =
-    root.ui && typeof root.ui === "object"
-      ? (root.ui as Record<string, unknown>)
-      : null;
-
-  const seedConfig =
-    recipe?.seed_config && typeof recipe.seed_config === "object"
-      ? (recipe.seed_config as Record<string, unknown>)
-      : null;
-  const source =
-    seedConfig?.source && typeof seedConfig.source === "object"
-      ? (seedConfig.source as Record<string, unknown>)
-      : null;
-
-  if (source && "token" in source) {
-    delete source.token;
-  }
-
-  const uiSourceType =
-    typeof ui?.seed_source_type === "string" ? ui.seed_source_type : null;
-  const sourceType =
-    typeof source?.seed_type === "string" ? source.seed_type : null;
-  const shouldResetHfState = sourceType === "hf" || uiSourceType === "hf";
-  const shouldResetLocalState =
-    sourceType === "local" ||
-    sourceType === "unstructured" ||
-    uiSourceType === "local" ||
-    uiSourceType === "unstructured";
-
-  if (shouldResetHfState) {
-    const repoId = inferHfRepoIdFromPath(source?.path);
-    if (source && "path" in source) {
-      source.path = repoId;
-    }
-    if (ui) {
-      ui.seed_columns = [];
-      ui.seed_drop_columns = [];
-      ui.seed_preview_rows = [];
-      delete ui.seed_total_rows;
-      ui.local_file_name = "";
-      ui.unstructured_upload_uid = "";
-      ui.unstructured_file_ids = [];
-      ui.unstructured_file_names = [];
-      ui.unstructured_file_sizes = [];
-    }
-  }
-
-  if (shouldResetLocalState) {
-    if (source && "path" in source) {
-      source.path = "";
-    }
-    if (source && "paths" in source) {
-      source.paths = [];
-    }
-    if (seedConfig) {
-      seedConfig.resolved_paths = [];
-    }
-    if (ui) {
-      ui.seed_columns = [];
-      ui.seed_drop_columns = [];
-      ui.seed_preview_rows = [];
-      delete ui.seed_total_rows;
-      ui.local_file_name = "";
-      ui.unstructured_upload_uid = "";
-      ui.unstructured_file_ids = [];
-      ui.unstructured_file_names = [];
-      ui.unstructured_file_sizes = [];
-    }
-  }
-
-  return root;
-}
-
-// Delete queued upload dirs only once a save no longer references them, so a reload before
-// autosave never leaves the saved recipe pointing at deleted files.
+// Delete queued upload dirs only once the saved recipe no longer references them.
 function drainQueuedUploadCleanups(
   savedPayload: RecipePayloadResult["payload"],
-  // A save that settles after its editor closed may only drain what was queued before it closed.
+  // A save settling after close may drain only what was queued before it closed.
   pending: readonly string[] = useRecipeStudioStore.getState().pendingUploadCleanups,
 ): void {
   if (pending.length === 0) {
@@ -240,7 +114,6 @@ export function useRecipePersistence({
   const [workflowName, setWorkflowName] = useState("Unnamed");
   const [lastSavedAt, setLastSavedAt] = useState<number | null>(null);
   const [savedSignature, setSavedSignature] = useState("");
-  // Do not retry the exact content that just failed (e.g. a 409 from another window).
   const [failedSignature, setFailedSignature] = useState<string | null>(null);
   const [saveLoading, setSaveLoading] = useState(false);
   const { copied, copy } = useCopyFeedback();
@@ -271,6 +144,7 @@ export function useRecipePersistence({
 
     const parsed = importRecipePayload(JSON.stringify(initialPayload), {
       preserveUnstructuredUploads: true,
+      saved: true,
     });
     if (parsed.snapshot) {
       loadRecipe(parsed.snapshot);
@@ -320,7 +194,6 @@ export function useRecipePersistence({
   const inFlight = useRef<{ signature: string; done: Promise<void> } | null>(
     null,
   );
-  // Null while open; once closed, the upload queue as it stood then.
   const closedQueue = useRef<readonly string[] | null>(null);
 
   useEffect(() => {
@@ -352,13 +225,12 @@ export function useRecipePersistence({
             setFailedSignature(null);
             savedRef.current.saved = signature;
             setSavedSignature(signature);
-            // A newer save still unsettled may reference uploads this older payload dropped.
+            // A newer unsettled save may reference uploads this older payload dropped.
             if (seq === savedRef.current.seq) {
               drainQueuedUploadCleanups(payload, closedQueue.current ?? undefined);
             }
           },
           (error: unknown) => {
-            // A newer save already landed, so this content is superseded, not rejected.
             if (seq < savedRef.current.applied) {
               return;
             }
@@ -377,7 +249,6 @@ export function useRecipePersistence({
         )
         .finally(() => {
           if (inFlight.current?.done === done) inFlight.current = null;
-          // Idle (and so free to clean uploads) only once every overlapping save has settled.
           if (--savedRef.current.outstanding === 0) setSaveLoading(false);
         });
       inFlight.current = { signature, done };
@@ -413,16 +284,15 @@ export function useRecipePersistence({
   }, [currentSignature, failedSignature, isDirty, persistRecipe, saveLoading]);
 
   useEffect(() => {
-    // Another tab may switch accounts first; its tokens must never carry this account's recipe.
+    // Another tab may switch accounts; its tokens must never carry this account's recipe.
     const account = window.localStorage.getItem(BROWSER_ACCOUNT_KEY);
     closedQueue.current = null;
     const flush = (keepalive: boolean, unloading = keepalive): void => {
       const { ready, name, payload, signature } = latest.current;
       const { saved, failed, uncertain } = savedRef.current;
       const running = inFlight.current;
-      // Compare with what the save in flight will leave stored: undoing it still needs a save.
       const settled = running ? running.signature : saved;
-      // After a lost answer the server may hold other content, so even this one must be sent.
+      // After a lost answer the server may hold other content, so resend.
       const current = !uncertain && (signature === settled || signature === failed);
       if (!ready || !saved || current || running?.signature === signature) {
         return;
@@ -430,14 +300,14 @@ export function useRecipePersistence({
       if (accountTransitionPending() || !sameBrowserAccount(account)) {
         return;
       }
-      // Only an unloading page sends on top of the save in flight; a hidden one may come back.
+      // Only an unloading page sends on top of an in-flight save.
       if (running && !unloading) {
         void running.done.then(() => flush(keepalive, false));
         return;
       }
       void runSave(name, payload, signature, keepalive, true);
     };
-    // A persisted pagehide enters the back/forward cache and may come back, like a hidden tab.
+    // A persisted pagehide may return from the back/forward cache.
     const onPageHide = (event: PageTransitionEvent) => flush(true, !event.persisted);
     const onVisibilityChange = () => {
       if (document.visibilityState === "hidden") flush(true, false);
@@ -452,8 +322,7 @@ export function useRecipePersistence({
     };
   }, [runSave]);
 
-  // Drain even when not dirty: a net-zero edit inside the debounce would otherwise leak the upload
-  // dir. Drain skips uids the saved recipe still references.
+  // Drain even when not dirty, else a net-zero edit inside the debounce leaks the upload dir.
   useEffect(() => {
     if (!initialRecipeReady || isDirty || saveLoading) {
       return;
@@ -463,9 +332,7 @@ export function useRecipePersistence({
 
   const copyRecipe = useCallback(async (): Promise<void> => {
     try {
-      const safePayload = sanitizeSeedForShare(
-        stripApiKeys(payloadResult.payload),
-      );
+      const safePayload = recipeForSharing(payloadResult.payload);
       const ok = await copy(JSON.stringify(safePayload, null, 2));
       if (!ok) {
         throw new Error("Clipboard not available.");

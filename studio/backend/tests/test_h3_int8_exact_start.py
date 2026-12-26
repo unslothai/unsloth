@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 video: wherever Auto engages INT8 attention (sm89 again), the first denoise steps of each render run the
-16-bit kernel (exact start); explicit On keeps INT8 on every step, Off is unchanged. The gate is driven directly; the runtime routing runs on a tiny real H3 transformer on CPU, where the
-INT8 entry point is a spy (the CUDA kernel cannot run there)."""
-
 from __future__ import annotations
 
 import ast
@@ -22,7 +18,6 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 
 
 def _gate(**kw):
-    """The evidenced Auto config on an L4 unless overridden."""
     args = dict(
         mode = "auto",
         attention_backend = None,
@@ -42,14 +37,11 @@ def _no_env(monkeypatch):
     monkeypatch.delenv(I8.INT8_ATTENTION_ENV, raising = False)
 
 
-# ── the load gate ──
-
-
 @pytest.mark.parametrize(
     "capability", [(8, 9), (8, 0), (8, 6), (12, 0), (9, 0), (10, 0), (7, 5), None]
 )
 def test_auto_engages_with_an_exact_start_on_every_card(capability):
-    # None: ROCm / an unknown card; the decision is "Auto engaged INT8", not the arch
+    # None is ROCm or an unknown card.
     gate = _gate(capability = capability)
     assert (gate.forced, gate.auto, gate.reason) == (False, True, None)
     assert gate.exact_steps == A.H3_INT8_EXACT_START_STEPS > 0
@@ -131,8 +123,6 @@ def test_a_bad_env_value_keeps_the_default_and_warns(monkeypatch, caplog, raw):
     assert A.H3_INT8_EXACT_STEPS_ENV in caplog.text
 
 
-# ── runtime: the step-gated op on a tiny H3 transformer ──
-
 h3 = pytest.importorskip("diffusers.models.transformers.transformer_minimax_h3")
 
 
@@ -205,8 +195,6 @@ class _Pipe:
 
 
 def _int8_model(monkeypatch):
-    """Strided processors marked INT8 (as install_family_auto leaves them), the INT8 entry point a spy that moves the
-    output, and an off twin (same weights, 16-bit attention)."""
     model = _tiny_model()
     model.set_attention_backend("_native_math")
     assert A.install_strided_attention(model) == 3
@@ -245,7 +233,7 @@ def test_first_steps_run_the_16bit_kernel_then_int8(monkeypatch):
     assert A.install_int8_exact_start(model, pipe, 2) == 3
     assert A.int8_exact_start_count(model) == 3
     ref = _run(off)
-    # the step index is None before the first scheduler step, then counts the steps taken
+    # The step index is None before the first scheduler step, then counts steps taken.
     for index, int8 in ((None, False), (1, False), (2, True), (19, True)):
         pipe.scheduler._step_index = index
         calls.clear()
@@ -287,7 +275,7 @@ def test_the_int8_kernel_gets_the_lora_projections(monkeypatch):
 
 
 def test_a_render_that_begins_later_still_runs_n_exact_steps(monkeypatch):
-    # i2v / v2v strength: the scheduler starts at a later grid point (begin index 10)
+    # In i2v / v2v with strength, the scheduler starts at begin index 10.
     model, off, calls = _int8_model(monkeypatch)
     pipe = _Pipe()
     A.install_int8_exact_start(model, pipe, 2)
@@ -298,7 +286,6 @@ def test_a_render_that_begins_later_still_runs_n_exact_steps(monkeypatch):
         _run(model)
         seen.append(bool(calls))
     assert seen == [False, False, True, True]
-    # the next render starts over
     pipe.scheduler._step_index = None
     calls.clear()
     _run(model)
@@ -363,7 +350,7 @@ def test_the_fake_dtype_matches_the_real_output_under_autocast():
         assert real.dtype == fake.dtype == q.dtype
         assert real.shape == fake.shape and real.is_contiguous()
         if flag:
-            # the exact branch ignores autocast: the same bits as without it
+            # The exact branch ignores autocast.
             assert torch.equal(real, plain)
 
 
@@ -373,7 +360,7 @@ def test_graphs_are_refused_for_an_exact_start_denoiser(monkeypatch):
 
     from core.inference import diffusion_cuda_graph as cg
 
-    # the tiny H3 model is refused for its own reason first: a plain DiT shows this check on its own
+    # The tiny H3 model is refused for its own reason first, so a plain DiT tests this check.
     spec = importlib.util.spec_from_file_location(
         "_tbg", Path(__file__).with_name("test_diffusion_block_graph.py")
     )
@@ -389,8 +376,6 @@ def test_graphs_are_refused_for_an_exact_start_denoiser(monkeypatch):
     handles, applied = tbg._arm(pipe, monkeypatch, hooked = True, pinned = True)
     assert handles == () and not applied["cuda_graph"]
     assert cg.status_reason(pipe, False) == A.EXACT_GRAPH_REASON
-    # (the same Net without the marker records: test_diffusion_block_graph.py)
-    # the whole-forward graph (a resident denoiser)
     monkeypatch.delenv(cg.CUDA_GRAPH_DISABLE_ENV, raising = False)
     target = types.SimpleNamespace(device = "cuda", backend = "cuda", dtype = "bfloat16")
     kw = dict(
@@ -464,7 +449,7 @@ def test_the_exact_start_op_adds_no_graph_break(monkeypatch):
         torch._dynamo.reset()
         return n
 
-    # the 16-bit strided processor is the bar (a break splits every compiled block in two)
+    # The 16-bit strided processor is the bar: a graph break splits every compiled block.
     A.int8_attention_exact_start_op()
     flag = torch.ones(1, dtype = torch.int8)
     for m in A._h3_attention_modules(model):
@@ -474,8 +459,7 @@ def test_the_exact_start_op_adds_no_graph_break(monkeypatch):
 
 
 def test_an_enclosing_fullgraph_compile_traces_the_route_without_recompiling(monkeypatch):
-    # a caller compiling a function around the whole denoiser (hook included): no graph break, no Unsupported, and
-    # the step decides the route at run time
+    # A caller may compile a function around the whole denoiser, hook included.
     import torch._dynamo
     from torch._dynamo.utils import counters
 
@@ -509,27 +493,23 @@ def test_overlapping_denoisers_keep_their_own_route(monkeypatch):
     pipe_a, pipe_b = _Pipe(), _Pipe()
     assert A.install_int8_exact_start(model_a, pipe_a, 2) == 3
     assert A.install_int8_exact_start(model_b, pipe_b, 2) == 3
-    # A is inside its exact start (step 0); its hook has run, then B runs a whole forward past its own
+    # A's hook has run at step 0, then B runs whole forwards past its own exact start.
     pipe_a.scheduler._step_index = None
     A._exact_start_pre_hook(model_a, (), {})
     for index in (None, 1, 2):
         pipe_b.scheduler._step_index = index
         calls.clear()
         _run(model_b)
-    assert calls  # B is past its exact start and took INT8
+    assert calls
     flag_a = model_a.__dict__[A._EXACT_HOOK_ATTR]["flag"]
     flag_b = model_b.__dict__[A._EXACT_HOOK_ATTR]["flag"]
     assert flag_a is not flag_b and int(flag_a[0]) == 1 and int(flag_b[0]) == 0
-    # A's attention still takes the exact route
     proc = A._h3_attention_modules(model_a)[1].processor
     assert proc._unsloth_int8_exact_flag is flag_a
     calls.clear()
     q = torch.randn(1, 8, 2, 32)
     A.int8_attention_exact_start_impl(q, q, q, proc._unsloth_int8_exact_flag, 0)
     assert not calls
-
-
-# ── the H3 video load ──
 
 
 def _load_fn():
@@ -649,7 +629,7 @@ def test_gfx1151_video_install_is_all_or_none(monkeypatch, platform):
     real_race = A._video_race_ms
     monkeypatch.setattr(A, "_video_race_ms", lambda arms: raced.append(1) or real_race(arms))
     monkeypatch.setenv(A.GFX1151_VIDEO_RACE_ENV, "0")
-    assert install() == 0 and not raced  # kill switch
+    assert install() == 0 and not raced
     monkeypatch.setenv(A.GFX1151_VIDEO_RACE_ENV, "1")
     win_env = "UNSLOTH_H3_VIDEO_GFX1151_WIN_RACE"
     monkeypatch.setattr(sys, "platform", "win32")
@@ -794,8 +774,7 @@ def _gfx1151_video_load(monkeypatch, times):
 
 
 def test_rdna4_video_takes_int8_over_a_streamed_denoiser(monkeypatch):
-    """R9700: the torchao int8 denoiser streams block by block there, so neither residency nor the RDNA
-    W8A8 projections are asked for; the race and its rollback are gfx1151's."""
+    """On R9700 the torchao int8 denoiser streams, needing neither residency nor RDNA W8A8 projections."""
     import sys
 
     from core.inference import diffusion_int8_gemm as gemm
@@ -805,7 +784,7 @@ def test_rdna4_video_takes_int8_over_a_streamed_denoiser(monkeypatch):
     monkeypatch.setattr(I8, "_gfx_arch", lambda idx: "gfx1201")
     monkeypatch.setattr(gemm, "rdna_native_rotated", lambda _: False)
     monkeypatch.setenv(A.RDNA4_VIDEO_RACE_ENV, "0")
-    assert install(resident = False) == 0 and not raced  # kill switch
+    assert install(resident = False) == 0 and not raced
     monkeypatch.delenv(A.RDNA4_VIDEO_RACE_ENV)
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setenv(A.GFX1151_WIN_RACE_ENV, "1")
@@ -817,12 +796,11 @@ def test_rdna4_video_takes_int8_over_a_streamed_denoiser(monkeypatch):
         m.set_processor(proc)
     A._GFX1151_VIDEO_RACES.clear()
     times["int8"] = 90.0
-    assert install(resident = False) == 0  # a lost race keeps the stock processors
+    assert install(resident = False) == 0
     assert all(m.processor is old for m, old in saved.items())
 
 
 def test_rdna4_video_shares_the_qkv_rounding(monkeypatch):
-    """One rotation + rounding for Q, K and V on the R9700, only where all three run on the RDNA kernels."""
     from core.inference import diffusion_int8_gemm as gemm
 
     model, install, saved, _ = _gfx1151_video_load(monkeypatch, {"native": 100.0, "int8": 60.0})
@@ -851,7 +829,7 @@ def test_rdna4_video_shares_the_qkv_rounding(monkeypatch):
 
 
 def test_an_rdna4_probe_out_of_memory_gives_its_memory_back(monkeypatch):
-    """The resident block count is read from free VRAM next: the probe's tensors are gone before the cache is emptied."""
+    """The resident block count comes from free VRAM, so probe tensors must die before cache emptying."""
     import weakref
 
     race = A._video_race_ms
@@ -882,7 +860,7 @@ def test_an_rdna4_probe_out_of_memory_gives_its_memory_back(monkeypatch):
     "arch, long, engaged", [("gfx1201", False, 50), ("gfx1201", True, 0), ("gfx1151", True, 0)]
 )
 def test_a_card_without_a_long_kernel_takes_its_only_one(monkeypatch, arch, long, engaged):
-    """A config without a long variant reports none in its card check. One that has it must have passed it."""
+    """A config without a long variant reports none in its card check."""
     model, install, saved, raced = _gfx1151_video_load(monkeypatch, {"native": 100.0, "int8": 60.0})
     monkeypatch.setattr(I8, "_gfx_arch", lambda idx: arch)
     if not long:
@@ -978,8 +956,7 @@ def test_video_gfx1151_preserves_exact_dispatch_and_refiner(monkeypatch, backend
 
     monkeypatch.setattr(A, "_video_dispatch", dispatch)
     assert A.install_int8_exact_start(model, pipe, 2) == 2
-    # CPU declines INT8 after step two. Both the exact and declined routes must
-    # use the processor's stock dispatch, including after a scheduler reset.
+    # CPU declines INT8 after step two; both routes must use the processor's stock dispatch.
     for index in (None, 1, 2, None):
         pipe.scheduler._step_index = index
         assert _equal(_run(model), reference)

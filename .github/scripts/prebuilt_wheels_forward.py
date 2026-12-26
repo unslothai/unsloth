@@ -2,21 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Run one real kernel from a freshly installed prebuilt wheel, on a real GPU.
-
-The import gate in prebuilt-cuda-wheels.yml runs on a CPU runner and catches the failure this
-whole release exists to avoid: a wheel built against the wrong torch resolves no symbols at
-dlopen time and dies with `undefined symbol`. This catches the next one along, which an import
-cannot: a wheel that loads fine but carries no cubin the card can run, and fails at the first
-launch with `no kernel image is available for execution on the device`.
-
-So the assertions here are about the kernel executing and producing finite numbers, not about
-numerical quality -- that is upstream's test suite's job, and it is not what a wheel build can
-regress. flash-attn is additionally compared against SDPA, because it is the one of the three
-with a cheap reference implementation already in torch.
-
-Usage: prebuilt_wheels_forward.py <flash-attn|causal-conv1d|mamba-ssm>
-"""
+"""Catches a wheel that imports but has no cubin the card can run, which fails at the first launch."""
 
 from __future__ import annotations
 

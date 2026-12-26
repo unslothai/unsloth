@@ -1,16 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-export const OPEN_DOCUMENT_SPREADSHEET_MIME =
-  "application/vnd.oasis.opendocument.spreadsheet";
-export const OPEN_DOCUMENT_TEXT_MIME =
-  "application/vnd.oasis.opendocument.text";
+export const MAX_OPEN_DOCUMENT_ARCHIVE_BYTES = 50 * 1024 * 1024;
+export const MAX_OPEN_DOCUMENT_XML_BYTES = 10 * 1024 * 1024;
+
 export const OPEN_DOCUMENT_ATTACHMENT_EXTENSIONS = ".ods,.odt";
-export const OPEN_DOCUMENT_ATTACHMENT_ACCEPT = [
-  OPEN_DOCUMENT_ATTACHMENT_EXTENSIONS,
-  OPEN_DOCUMENT_SPREADSHEET_MIME,
-  OPEN_DOCUMENT_TEXT_MIME,
-].join(",");
 
 export function isOpenDocumentAttachmentName(filename: string): boolean {
   const lower = filename.toLowerCase();
@@ -20,17 +14,12 @@ export function isOpenDocumentAttachmentName(filename: string): boolean {
 }
 
 export const RTF_ATTACHMENT_EXTENSIONS = ".rtf";
-export const RTF_MIMES = ["application/rtf", "text/rtf"];
-export const RTF_ATTACHMENT_ACCEPT = [
-  RTF_ATTACHMENT_EXTENSIONS,
-  ...RTF_MIMES,
-].join(",");
 
 export function isRtfAttachmentName(filename: string): boolean {
   return filename.toLowerCase().endsWith(RTF_ATTACHMENT_EXTENSIONS);
 }
 
-// RAG_DOCUMENT_UPLOAD_ACCEPT minus browser-read types; spelled out so this module stays a chat-barrel leaf.
+// RAG upload types minus browser-read ones and the lists above; spelled out to stay a chat-barrel leaf.
 export const SERVER_DOCUMENT_ATTACHMENT_EXTENSIONS = [
   ".doc,.docm,.dotx,.dotm,.xls,.xlt,.xltx,.xltm,.ppt,.pps,.pptm,.potx,.potm,.ppsx,.ppsm",
   ".odp,.ott,.ots,.otp,.msg,.eml,.mht,.mhtml,.epub,.xhtml,.xht",
@@ -45,8 +34,13 @@ export function isServerDocumentAttachmentName(name: string): boolean {
   );
 }
 
-// Matched by extension only: their MIME types are missing or shared with unrelated files.
-// Keep in sync with TOOL_ONLY_ATTACHMENT_EXTS in native_path_policy.rs.
+export function isServerReadAttachmentName(name: string): boolean {
+  return (
+    isServerDocumentAttachmentName(name) || isOpenDocumentAttachmentName(name) || isRtfAttachmentName(name)
+  );
+}
+
+// Sync with native_path_policy.rs TOOL_ONLY_ATTACHMENT_EXTS.
 export const TOOL_ONLY_ATTACHMENT_EXTENSIONS = [
   ".parquet,.feather,.arrow,.orc,.dta,.sas7bdat,.xpt,.mat,.npy,.npz,.safetensors",
   ".sqlite,.sqlite3,.db,.gpkg,.mbtiles,.duckdb",
@@ -55,6 +49,20 @@ export const TOOL_ONLY_ATTACHMENT_EXTENSIONS = [
   ".stl,.3mf,.ply,.glb,.kmz,.ttf,.otf,.ttc,.woff",
   ".psd,.ico,.icns,.cur,.tga,.dds,.pcx,.ppm,.pgm,.pbm,.pnm,.qoi,.jp2,.j2k,.xbm,.xpm,.sgi,.fits",
 ].join(",");
+
+const toolOnlyFiles = new WeakSet<File>();
+
+export function markToolOnlyFile(file: File): void {
+  toolOnlyFiles.add(file);
+}
+
+export function isToolOnlyFile(file: File): boolean {
+  return toolOnlyFiles.has(file);
+}
+
+export function temporaryChatRefusal(name: string): string {
+  return `Temporary chats save no files, so the python tool cannot open ${name}.`;
+}
 
 export function isToolOnlyAttachmentName(name: string): boolean {
   const lower = name.toLowerCase();
