@@ -600,19 +600,21 @@ export function watchProjectFolderJob(
   void (async () => {
     // A failed read is not a finished job: the backend may be restarting.
     let consecutiveFailures = 0;
+    let announced = false;
     try {
       for (let attempt = 0; attempt < 600; attempt += 1) {
         try {
           const job = await getFolderSyncJob(jobId);
           consecutiveFailures = 0;
+          const changes =
+            (job.indexedFiles ?? 0) + (job.removedFiles ?? 0) + (job.renamedFiles ?? 0);
           if (terminalJobStatus(job.status)) {
+            announced = changes === watched.changes;
             break;
           }
           watched.read = true;
           if (!job.background) watched.awaited = true;
           const hold = watched.awaited || folderJobHasWorkLeft(job);
-          const changes =
-            (job.indexedFiles ?? 0) + (job.removedFiles ?? 0) + (job.renamedFiles ?? 0);
           if (!hold && !watched.holding && changes !== watched.changes) {
             announceProjectSourcesUpdated(projectId);
           }
@@ -631,7 +633,8 @@ export function watchProjectFolderJob(
     } finally {
       watchedFolderJobs.delete(jobId);
       if (watched.holding) holdSends(projectId, watched, false);
-      else announceProjectSourcesUpdated(projectId);
+      // Each announcement reloads the list, which holds sends: not for a rescan that changed nothing.
+      else if (!announced) announceProjectSourcesUpdated(projectId);
     }
   })();
 }

@@ -454,6 +454,31 @@ test("sources a quiet look finds already indexed are visible to the next send", 
   }
 });
 
+for (const [ending, indexedFiles, reloads] of [["changed nothing", 0, 0], ["indexed a file", 1, 1]] as const) {
+  test(`a timed rescan that ${ending} reloads the list ${reloads} times`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const project = `p-end-${indexedFiles}`;
+    const { job, restore } = stubPass("2026-12-25T00:00:00Z", project);
+    let announced = 0;
+    const count = (event: Event) => {
+      if ((event as CustomEvent<{ projectId?: string }>).detail?.projectId === project) announced += 1;
+    };
+    window.addEventListener(rag.PROJECT_SOURCES_CHANGED_EVENT, count);
+    try {
+      await rag.reconcileProjectFolderJobs(project, { quiet: true });
+      await settle();
+      Object.assign(job, { status: "failed", indexedFiles, removedFiles: 0, renamedFiles: 0 });
+      t.mock.timers.tick(3000);
+      await settle();
+      assert.equal(announced, reloads);
+      assert.equal(rag.projectWorkCount(project), 0);
+    } finally {
+      window.removeEventListener(rag.PROJECT_SOURCES_CHANGED_EVENT, count);
+      restore();
+    }
+  });
+}
+
 test("an older backend that does not say who started a job still holds a running pass", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { job, restore } = stubPass("2026-12-25T00:00:00Z", "job-old");
