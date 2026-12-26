@@ -6669,6 +6669,23 @@ def _windows_sysmem_fit_margin_mib(total_mib: Optional[float], moe: bool = True)
     return _WINDOWS_SYSMEM_FIT_MARGIN_MIB
 
 
+# Cards under 15 GiB: --fit-target counts what other programs and the other loaded models hold, which
+# CUDA hides from a new process there too (RTX 5090: 30991 MiB free, alone and beside a process that
+# holds 17 GB). 0 restores the old margin, and with it the margin of an expert cache below.
+_CUDA_FIT_COUNTS_OTHERS_ENV = "UNSLOTH_CUDA_FIT_COUNTS_OTHERS"
+# Such a launch changes only when less than half of llama.cpp's 1024 MiB would really stay free: a
+# desktop alone holds less than the 1.0 to 1.6 GB that CUDA hides anyway.
+_CUDA_FIT_OTHERS_MIN_GAP_MIB = 512
+# An expert cache fills the card down to the margin. The new process' own CUDA context comes on top:
+# nvidia-smi was read before it exists (431 MiB on an RTX 5090). With 1024 MiB in all, 95 stayed free
+# and the model loaded first wrote at half its speed; with this, 345 at a full context and its full speed.
+_CUDA_FIT_OWN_CONTEXT_MIB = 512
+
+
+def _cuda_fit_counts_others() -> bool:
+    return not _env_switch_off(_CUDA_FIT_COUNTS_OTHERS_ENV)
+
+
 def _windows_cuda_fit_extra_mib(
     total_mib: int,
     device_free_mib: int,
@@ -6677,10 +6694,14 @@ def _windows_cuda_fit_extra_mib(
     pending_mib: float = 0,
 ) -> float:
     """Additional --fit-target MiB for a single Windows CUDA card under WDDM."""
+    min_gap_mib = 0
+    if total_mib < _WINDOWS_SYSMEM_FIT_MARGIN_FULL_MIN_TOTAL_MIB:
+        if not _cuda_fit_counts_others():
+            return 0.0
+        min_gap_mib = _CUDA_FIT_OTHERS_MIN_GAP_MIB
     if (
-        total_mib < _WINDOWS_SYSMEM_FIT_MARGIN_FULL_MIN_TOTAL_MIB
         # Even a fully free CUDA view cannot raise the existing margin.
-        or not 0 < device_free_mib < total_mib - reserved_delta_mib
+        not 0 < device_free_mib < total_mib - max(reserved_delta_mib, min_gap_mib)
         or _placement_is_fitter_proof(extra_args, env = os.environ)
         or os.environ.get("UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB", "").strip()
         or _user_fit_disabled(extra_args)
@@ -6707,6 +6728,8 @@ def _windows_cuda_fit_extra_mib(
         return 0.0
     # Leave llama.cpp's default 1024 MiB free in the device-wide view. The
     # Windows floor or a lower VRAM slider may already cover part of the gap.
+    if min_gap_mib and free[0] - device_free_mib <= min_gap_mib:
+        return 0.0
     gap = free[0] - device_free_mib - reserved_delta_mib
     # At extreme pressure the full gap would ask for more than CUDA has free.
     # Preserve existing reservations and leave at least the floor for placement.
@@ -11250,6 +11273,17 @@ def _draft_file_may_infer_mtp(extra_args: Optional[Iterable[str]]) -> bool:
     return not _extra_args_set_spec_type(extra_args) and bool(
         _extra_args_mtp_draft_path(extra_args, env = {})
     )
+
+
+def _cuda_own_context_argv(cmd: Sequence[str], own_mib: int) -> list[str]:
+    """``cmd`` with ``own_mib`` more --fit-target when an expert cache fills the card, else as it is."""
+    target = _single_device_fit_margin(cmd, None)
+    if not own_mib or target is None or not _argv_moe_cache_enabled(cmd):
+        return list(cmd)
+    out = _single_fit_target_argv(cmd)
+    at = next(k for k, a in enumerate(out) if a in ("--fit-target", "-fitt"))
+    out[at + 1] = str(int(target) + own_mib)
+    return out
 
 
 def _single_device_fit_margin(
@@ -26924,6 +26958,26 @@ class LlamaCppBackend:
         LlamaCppBackend._WINDOWS_COMMIT_FIT_HEADROOM_MIB[idx] = max(
             0, int(driver_free_mib) - int(commit[0])
         ) // max(1, shared_count)
+
+    @staticmethod
+    def _lone_cuda_fit_probe(
+        row: Optional[tuple[int, int, int]], delta_mib: float
+    ) -> Optional[tuple[int, int, float]]:
+        """(total, device-wide free, margin delta) for _windows_cuda_fit_extra_mib, or None. CUDA
+        ordinal 0 and the SMI row must describe the same single card; a commit-capped row already
+        has its own correction."""
+        if (
+            row is not None
+            and row[0] == 0
+            and LlamaCppBackend._GPU_IDS_ARE_PCI_INDICES is True
+            and LlamaCppBackend._SMI_MIG_INDICES == frozenset()
+            and 0 not in LlamaCppBackend._WINDOWS_COMMIT_FREE_MIB
+            and len(LlamaCppBackend._SMI_UUID_ROWS) == 1
+            and LlamaCppBackend._SMI_UUID_ROWS[0][0] == 0
+            and os.environ.get("CUDA_VISIBLE_DEVICES", "0").strip() == "0"
+        ):
+            return row[2], row[1], delta_mib
+        return None
 
     @staticmethod
     def _live_commit_fit_headroom_mib(gaps: dict[int, int]) -> dict[int, int]:
@@ -43741,6 +43795,8 @@ class LlamaCppBackend:
             # Resolved once under the lock so ranking, fitting and the duplicate check agree.
             _vram_frac = _active_vram_fraction()
             _windows_fit_probe: Optional[tuple[int, int, float]] = None
+            # Set when the margin counts other processes.
+            _cuda_own_context_mib = 0
             _fit_target_delta_mib = 0.0
             # Context the spilled-MoE search started from (None: it did not raise the context).
             _spilled_ctx_floor: Optional[int] = None
@@ -45865,24 +45921,9 @@ class LlamaCppBackend:
                             ):
                                 _fit_target_delta_by_idx = dict(_raised_by_idx)
 
-                        # CUDA ordinal 0 and the SMI row must describe the same single card.
-                        # A commit-capped row already has a separate correction below.
-                        if (
-                            gpu_memory_mode == "auto"
-                            and server_caps.get("supports_fit_target")
-                            and _single_gpu_row is not None
-                            and _single_gpu_row[0] == 0
-                            and self._GPU_IDS_ARE_PCI_INDICES is True
-                            and self._SMI_MIG_INDICES == frozenset()
-                            and 0 not in self._WINDOWS_COMMIT_FREE_MIB
-                            and len(self._SMI_UUID_ROWS) == 1
-                            and self._SMI_UUID_ROWS[0][0] == 0
-                            and os.environ.get("CUDA_VISIBLE_DEVICES", "0").strip() == "0"
-                        ):
-                            _windows_fit_probe = (
-                                _single_gpu_row[2],
-                                _single_gpu_row[1],
-                                _raised_by_idx[0],
+                        if gpu_memory_mode == "auto" and server_caps.get("supports_fit_target"):
+                            _windows_fit_probe = self._lone_cuda_fit_probe(
+                                _single_gpu_row, _raised_by_idx.get(0, 0.0)
                             )
 
                     # Each card keeps its own margin plus the headroom a mid-session OOM earned.
@@ -56528,6 +56569,8 @@ class LlamaCppBackend:
                     )
                     if _extra_mib:
                         _fit_target_delta_mib += _extra_mib
+                        if _cuda_fit_counts_others():
+                            _cuda_own_context_mib = _CUDA_FIT_OWN_CONTEXT_MIB
                         if _fit_target_delta_by_idx:
                             _fit_target_delta_by_idx[0] += _extra_mib
                         logger.info(
@@ -61051,6 +61094,7 @@ class LlamaCppBackend:
                                 _child_gpu_physical_ids or _detected_gpus,
                                 extra_args,
                             )
+                            _spawn_argv = _cuda_own_context_argv(_spawn_argv, _cuda_own_context_mib)
                         _tsb_env = _tensor_split_share_buffers_env(_spawn_argv, _attempt_env)
                         if _tsb_env is not None:
                             _attempt_env = _tsb_env
