@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen4 UD-Q4_K_XL drafts beside a smaller expert cache where the link is fast (UNSLOTH_QWEN4_MTP_LINK_FLOOR=0 turns it off)."""
-
 from __future__ import annotations
 
 import sys
@@ -33,7 +31,7 @@ OFF = {lc._QWEN4_MTP_LINK_FLOOR_ENV: "0"}
         ({"share": 0.2}, True),
         ({"share": 0.19}, False),
         ({"share": None}, False),
-        ({"link": 15.75}, False),  # PCIe 4 x8 / 3 x16
+        ({"link": 15.75}, False),
         ({"link": None}, False),
         ({"env": OFF}, False),
         ({"model": "/m/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf"}, False),
@@ -110,6 +108,5 @@ def test_launch_lines(tmp_path):
         got = on[cell][2]
         assert (H.flag(got, "-c"), H.flag(got, "--parallel")) == (ctx, "1"), cell
         assert [a for a in got if a not in ("--batch-size", "3072")] == want, cell
-    # A context that fills needs the room beside the prompt groups.
     room = {k: on[LONG][0]["env_added"].get(k) for k in lc._QWEN4_PROMPT_ROOM}
     assert room == lc._QWEN4_PROMPT_ROOM

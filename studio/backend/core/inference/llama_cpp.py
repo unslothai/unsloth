@@ -17993,7 +17993,6 @@ def _qwen4_link_floor_drafts(
     link_gbps: Callable[[], Optional[float]],
     env: Optional[Mapping[str, str]] = None,
 ) -> bool:
-    """Whether Auto drafts UD-Q4_K_XL under the usual floor on this link. An unreadable link keeps drafting off."""
     if (
         _moe_switch(_QWEN4_MTP_LINK_FLOOR_ENV, env) == "off"
         or not sys.platform.startswith("linux")
