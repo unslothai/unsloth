@@ -122,6 +122,12 @@ class TestNativePathLeaseRedactionStillWorks:
         plain = "Client(url='http://host:8000',api_key=front@remaining123)"
         assert _run({"event": plain})["event"] == plain
         assert "remaining123" not in _redact_record(plain.encode())
+        failed = "Failed for 'http://user:password@host',api_key='front@remaining123'"
+        record = _redact_record(json.dumps(_run({"event": failed})).encode())
+        assert (
+            json.loads(record)["event"]
+            == "Failed for 'http://<redacted>@host',api_key='<redacted>'"
+        )
         for address in ("'http://host'", "URL('http://host:8000')", f"'{url}'"):
             line = f"Client(url={address},api_key='front@remaining123')"
             filtered = _run({"event": line})["event"]

@@ -11,9 +11,7 @@ REDACTED = "<redacted>"
 
 # Keep masking malformed passwords with raw ? or #, but spare host:port and IPv6 queries.
 _RAW_PASSWORD = r"""(?!\[)[^/\s:@'"?#]*:(?!\d*[?#])[^/\s@"']+"""
-_URL_LOGIN = re.compile(
-    rf"""((?:(?:^|[=:(\[,])[ \t]*['"][\w+.-]+)?://)((?:[^/\s?#]+|{_RAW_PASSWORD})@)"""
-)
+_URL_LOGIN = re.compile(rf"""((?:['"][\w+.-]+)?://)((?:[^/\s?#]+|{_RAW_PASSWORD})@)""")
 # Apostrophes, commas and parentheses are legal in passwords (RFC 3986, 3.2.1).
 _FIELD_END = re.compile(
     r"""(?:^|(?<=@))(?:\[[^\]@]+\]|[^\\:@'"]+)(?::\d*)?\\*(['"])(?=[\]}]|\)*,(?:\\*['"]|[\w.-]+=))"""
