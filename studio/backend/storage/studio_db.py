@@ -7414,6 +7414,83 @@ def compare_and_set_app_setting_object_strict(
 
 
 
+
+def _strict_setting_keys(keys):
+    keys = tuple(keys)
+    if not keys or len(set(keys)) != len(keys) or any(
+        type(key) is not str or not key for key in keys
+    ):
+        raise ValueError("Expected distinct setting keys")
+    return keys
+
+
+def _read_strict_objects(conn, keys):
+    values = {}
+    for key in keys:
+        row = conn.execute("SELECT value_json FROM app_settings WHERE key = ?", (key,)).fetchone()
+        values[key] = None if row is None else _decode_app_setting_object_strict(row["value_json"])
+    return values
+
+
+def get_app_setting_objects_strict(keys: tuple[str, ...]) -> dict[str, dict[str, Any] | None]:
+    """Read linked object settings from one SQLite snapshot; corrupt rows fail closed."""
+    keys = _strict_setting_keys(keys)
+    conn = get_connection()
+    try:
+        conn.execute("BEGIN")
+        values = _read_strict_objects(conn, keys)
+        conn.commit()
+        return values
+    finally:
+        conn.close()
+
+
+def compare_and_set_app_setting_objects_strict(
+    expected: dict[str, dict[str, Any] | None],
+    values: dict[str, dict[str, Any]],
+) -> bool:
+    """Compare every expected row, atomically write a nonempty subset of them.
+
+    Missing rows use None only in expected. No mutation on conflict, malformed
+    state, or write failure; values are never published separately.
+    """
+    if type(expected) is not dict or type(values) is not dict or not values:
+        raise ValueError("Expected object settings")
+    keys = _strict_setting_keys(expected)
+    if not set(values) <= set(keys) or any(type(v) is not dict for v in values.values()) or any(
+        v is not None and type(v) is not dict for v in expected.values()
+    ):
+        raise ValueError("Expected object settings")
+
+    def encode(value):
+        return None if value is None else json.dumps(value, sort_keys = True, allow_nan = False)
+
+    expected_json = {key: encode(value) for key, value in expected.items()}
+    serialized = {key: encode(value) for key, value in values.items()}
+    conn = get_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        current = _read_strict_objects(conn, keys)
+        if {key: encode(value) for key, value in current.items()} != expected_json:
+            conn.rollback()
+            return False
+        now = datetime.now(timezone.utc).isoformat()
+        conn.executemany(
+            """
+            INSERT INTO app_settings (key, value_json, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET
+                value_json = excluded.value_json,
+                updated_at = excluded.updated_at
+            """,
+            [(key, value, now) for key, value in serialized.items()],
+        )
+        conn.commit()
+        return True
+    finally:
+        conn.close()
+
+
 def upsert_app_settings(settings: dict[str, Any], *, read_back: bool = True) -> dict[str, Any]:
     if not settings:
         return {}
