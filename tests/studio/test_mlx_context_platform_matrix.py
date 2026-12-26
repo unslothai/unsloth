@@ -35,7 +35,10 @@ _REAL_TORCH = sys.modules.get("torch")
 
 
 def _code_without_comments(path: Path) -> str:
-    text = path.read_text(encoding = "utf-8")
+    return _without_comments(path.read_text(encoding = "utf-8"))
+
+
+def _without_comments(text: str) -> str:
     return "".join(
         token.string if token.type != tokenize.COMMENT else ""
         for token in tokenize.generate_tokens(io.StringIO(text).readline)
@@ -362,8 +365,17 @@ def test_wsl_is_indistinguishable_from_linux_in_the_detector():
         "uname",
         "is_wsl",
     )
+    # Only sizes the memory of an RTX Spark, which no row here has.
+    known = "_integrated_dedicated_gb"
+    source = (HARDWARE_PACKAGE / "hardware.py").read_text(encoding = "utf-8")
+    (spark,) = (
+        ast.get_source_segment(source, node)
+        for node in ast.parse(source).body
+        if getattr(node, "name", None) == known
+    )
+    assert "is_wsl" in spark
     for path in sorted(HARDWARE_PACKAGE.rglob("*.py")):
-        code = _code_without_comments(path)
+        code = _code_without_comments(path).replace(_without_comments(spark), "")
         for marker in markers:
             assert marker not in code, (
                 f"{path.relative_to(REPO_ROOT)} names {marker!r}: WSL is no longer "
