@@ -7853,6 +7853,8 @@ def gguf_dense_base_for_merge(
         ):
             return directory
 
+        # unsloth_zoo then asks for disk space for one shard when it merges into this folder.
+        resolver.is_temporary_copy = True
         yield resolver
     finally:
         shutil.rmtree(directory, ignore_errors = True)

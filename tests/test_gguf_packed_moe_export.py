@@ -320,6 +320,37 @@ def test_merged_16bit_save_of_packed_moe_lora(moe_case, tmp_path, cpu_merge, mon
     _assert_packed_model_untouched(moe_case)
 
 
+def test_merged_16bit_save_fits_beside_its_own_temporary_copy(
+    moe_case, tmp_path, cpu_merge, monkeypatch
+):
+    import inspect
+    import shutil
+
+    from unsloth.save import unsloth_generic_save
+    from unsloth_zoo.saving_utils import prepare_saving
+
+    if "merges_in_place" not in inspect.signature(prepare_saving).parameters:
+        pytest.skip("this unsloth_zoo checks the disk for a second copy")
+    write, usage = gp._write_gguf_dense_base, type(shutil.disk_usage(tmp_path))
+    monkeypatch.setattr(
+        gp,
+        "_write_gguf_dense_base",
+        lambda model, folder, dtype, _: write(model, folder, dtype, 1 << 20),
+    )
+    unsloth_generic_save(moe_case["lora"], None, str(tmp_path / "full"), save_method = "merged_16bit")
+    size = sum(f.stat().st_size for f in (tmp_path / "full").iterdir())
+    shutil.rmtree(tmp_path / "full")
+
+    def limited(_path):
+        used = sum(f.stat().st_size for f in tmp_path.rglob("*") if f.is_file())
+        return usage(int(size * 1.3), used, int(size * 1.3) - used)
+
+    monkeypatch.setattr(shutil, "disk_usage", limited)
+    out = tmp_path / "merged"
+    unsloth_generic_save(moe_case["lora"], None, str(out), save_method = "merged_16bit")
+    _assert_is_the_oracle_merge(_read_checkpoint(out), moe_case["base"], moe_case["merged"])
+
+
 def test_merged_16bit_save_moves_across_file_systems(moe_case, tmp_path, cpu_merge, monkeypatch):
     # `link/../out` puts the temporary folder and the output on different file systems.
     from unsloth.save import unsloth_generic_save
