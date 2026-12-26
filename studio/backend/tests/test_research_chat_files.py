@@ -974,7 +974,8 @@ def test_a_report_another_chat_writes_before_the_edit_ends_is_not_this_chats(
     assert _files_in(prompts) == ""
 
 
-def test_an_edit_another_chats_call_records_first_is_still_this_chats(chats, monkeypatch):
+@pytest.mark.parametrize("restart", [False, True])
+def test_an_edit_another_chats_call_records_first_is_still_this_chats(chats, monkeypatch, restart):
     from core.inference import file_history, tools
 
     chats.project("p1")
@@ -991,6 +992,9 @@ def test_an_edit_another_chats_call_records_first_is_still_this_chats(chats, mon
 
     monkeypatch.setattr(tools, "_history_end_file", after_the_other_call)
     chats.edit("thread-1", "report.md", "Paul", old = "Peter")
+    if restart:
+        file_history.close_store(store.root)
+        assert file_history.store() is not store
     prompts, _ = _research(monkeypatch, _made("report.md", session = "project-p1"))
 
     assert _files_in(prompts) == _block("report.md", ARTICLE.replace("Peter", "Paul"))

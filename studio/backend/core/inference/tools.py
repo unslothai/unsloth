@@ -26449,7 +26449,7 @@ def _note_attachment_edit(workdir: str, name: str, digest: "str | None") -> None
     if turn is None:
         return
     try:
-        file_history.store().note_attachment_edit(turn[0], workdir, name, digest)
+        file_history.store().note_edit(turn[0], workdir, name, digest)
     except Exception:
         logger.warning("file history: could not record an attachment", exc_info = True)
 

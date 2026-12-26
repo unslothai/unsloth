@@ -220,7 +220,6 @@ class FileHistory:
         self._restoring: set = set()
         self._since_gc = 0
         self._added = 0  # bytes stored since the last gc
-        self._edits: dict = {}  # (chat, workdir, rel) -> blob its last edit_file left
 
     def _blob_path(self, digest: str) -> str:
         return os.path.join(self.objects, digest[:2], digest[2:])
@@ -604,20 +603,27 @@ class FileHistory:
             return None
         token.done = not still_running
         rewritten: dict = {}
+
+        def record():
+            changes = self._sync(token.workdir, snap, paths, complete, rewritten = rewritten)
+            for rel in (paths or ()) if wrote else ():
+                entry = self._load_state(token.workdir).get(rel)
+                if entry is not None:
+                    # Another chat may have written since the edit.
+                    self.note_edit(token.chat_id, token.workdir, rel, entry.blob and wrote)
+            return self._record(
+                token.chat_id,
+                token.workdir,
+                token.turn_id,
+                "tool",
+                changes,
+                token.ambiguous,
+                rewritten,
+            )
+
         with self._lock:
             try:
-                checkpoint = self._transaction(
-                    token.workdir,
-                    lambda: self._record(
-                        token.chat_id,
-                        token.workdir,
-                        token.turn_id,
-                        "tool",
-                        self._sync(token.workdir, snap, paths, complete, rewritten = rewritten),
-                        token.ambiguous,
-                        rewritten,
-                    ),
-                )
+                checkpoint = self._transaction(token.workdir, record)
             finally:
                 if still_running:
                     # The user works on while it runs: its writes cannot be told apart from theirs.
@@ -628,11 +634,6 @@ class FileHistory:
                         running.remove(token)
                     if not running:
                         self._active.pop(token.workdir, None)
-            for rel in (paths or ()) if wrote else ():
-                entry = self._load_state(token.workdir).get(rel)
-                if entry is not None:
-                    # Not entry.blob: another chat can have written since.
-                    self._edits[token.chat_id, token.workdir, rel] = entry.blob and wrote
             if checkpoint is not None:
                 self._trim_chat(token.chat_id)
             return checkpoint
@@ -695,9 +696,11 @@ class FileHistory:
                 )
             )
             wrote = {rel: {digest} for rel, digest in last.items()}
-            for (chat, folder, rel), digest in self._edits.items():
-                if (chat, folder) == (chat_id, workdir):
-                    wrote.setdefault(rel, set()).add(digest)
+            for rel, digest in self._db.execute(
+                "SELECT rel_path, digest FROM attachment_writes WHERE chat_id=? AND workdir=?",
+                (chat_id, workdir),
+            ):
+                wrote.setdefault(rel, set()).add(digest)
         return wrote
 
     def version_of(self, chat_id, workdir, rel, path) -> "tuple[Optional[bytes], bool]":
@@ -754,7 +757,7 @@ class FileHistory:
                 (workdir, chat_id, rel, digest),
             ).fetchone()
 
-    def note_attachment_edit(self, chat_id, workdir, rel, digest) -> None:
+    def note_edit(self, chat_id, workdir, rel, digest) -> None:
         with self._lock:
             self._db.execute(
                 "INSERT OR REPLACE INTO attachment_writes VALUES(?,?,?,?)",
@@ -797,7 +800,6 @@ class FileHistory:
                     (chat_id, rel, *(chat_id, rel, workdir) * 3),
                 )
             }
-            own.add(self._edits.get((chat_id, workdir, rel)))
             own.discard(None)
             if digest in own:
                 return True
@@ -1291,7 +1293,6 @@ class FileHistory:
             self._db.execute("DELETE FROM chat_workdirs WHERE chat_id=?", (chat_id,))
             self._db.execute("DELETE FROM chat_files WHERE chat_id=?", (chat_id,))
             self._db.execute("DELETE FROM attachment_writes WHERE chat_id=?", (chat_id,))
-            self._edits = {key: blob for key, blob in self._edits.items() if key[0] != chat_id}
             self._db.execute("DELETE FROM trimmed_changes WHERE chat_id=?", (chat_id,))
             self._db.execute("DELETE FROM trimmed_writes WHERE chat_id=?", (chat_id,))
             for workdir in workdirs:
