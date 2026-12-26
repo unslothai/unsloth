@@ -85,6 +85,7 @@ def _classify(monkeypatch, *, device, integrated, total_mib, platform):
         ),
     )
     hardware = types.ModuleType("utils.hardware")
+    hardware.rocm_windows_apu_own_memory = lambda *_device: None
     hardware.trusted_mem_get_info = lambda: (total_mib * MIB, total_mib * MIB)
     monkeypatch.setitem(sys.modules, "utils.hardware", hardware)
     monkeypatch.setattr(memory_mod, "_system_memory_mib", lambda: (total_mib, total_mib))
@@ -207,6 +208,7 @@ def test_a_driver_that_will_not_answer_is_left_alone(monkeypatch):
         ),
     )
     hardware = types.ModuleType("utils.hardware")
+    hardware.rocm_windows_apu_own_memory = lambda *_device: None
     hardware.trusted_mem_get_info = lambda: (_ for _ in ()).throw(RuntimeError("driver"))
     monkeypatch.setitem(sys.modules, "utils.hardware", hardware)
     snapshot = snapshot_device_memory(_target("cuda"))

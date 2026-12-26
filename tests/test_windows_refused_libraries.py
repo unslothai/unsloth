@@ -232,6 +232,25 @@ def test_torch_dll_refusal(windows, monkeypatch, tmp_path, times):
     sys.modules.pop("torch", None)
 
 
+@pytest.mark.parametrize(
+    "package, python, named",
+    [("torch", (3, 12), True), ("torch", (3, 13), False), ("scipy", (3, 12), False)],
+)
+def test_refused_torch_names_python_313_only_where_it_helps(
+    windows, monkeypatch, package, python, named
+):
+    file = f"C:\\env\\Lib\\site-packages\\{package}\\lib\\some.dll"
+    error = OSError(22, GERMAN)
+    error.winerror = 4551
+    windows.plan[file] = [error] * 99
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "version_info", (*python, 1, "final", 0))
+        with pytest.raises(OSError, match = "try again in a while") as caught:
+            ctypes.CDLL(file)
+    assert ("environment with Python 3.13" in str(caught.value)) is named
+    assert GERMAN in str(caught.value)
+
+
 @pytest.mark.parametrize("refused", [True, False])
 def test_hf_xet_is_switched_off_only_when_it_cannot_load(windows, monkeypatch, refused):
     monkeypatch.delenv("HF_HUB_DISABLE_XET", raising = False)

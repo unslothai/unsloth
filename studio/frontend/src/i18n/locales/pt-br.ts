@@ -7691,6 +7691,7 @@ export const ptBR = {
     skippedUpdates: "Atualizações de {components} puladas por enquanto",
     vulkanFaster: "Mais de 10% mais rápido",
     noRestart: "Não é preciso reiniciar",
+    takenBack: "{component} {version} tem uma falha e foi retirada. A atualização volta para {target}.",
     downloadSize: "Download de {size}",
     backendChange: "Backend {change}",
     updating: "Atualizando {component}...",

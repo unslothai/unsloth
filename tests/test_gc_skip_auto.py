@@ -618,6 +618,45 @@ def test_auto_measures_every_mixer_of_a_hybrid_decoder(monkeypatch, names_kind):
     monkeypatch.undo()
 
 
+class _FlagOffInsideLayer(_FakeLayer):
+    """DeepSeek-V4.1: the layer's own checkpoint runs it with its flag off, and puts the flag back after."""
+
+    def __call__(self, hidden):
+        if not self.gradient_checkpointing:
+            return super().__call__(hidden)
+        self.gradient_checkpointing = False
+        held = self.memory["allocated"]
+        try:
+            return super().__call__(hidden)
+        finally:
+            self.gradient_checkpointing = True
+            self.memory["allocated"] = held
+
+
+@pytest.mark.parametrize("checkpointing", [True, False])
+def test_auto_plans_for_layers_whose_flag_is_off_while_they_run(monkeypatch, checkpointing):
+    ns, found = _load()
+    gib = 1 << 30
+    memory = _fake_cuda(monkeypatch, ns, usable = 100 * gib)
+    model = _FakeModel([0], memory)
+    model.model.layers = torch.nn.ModuleList(_FlagOffInsideLayer(gib, memory) for _ in range(4))
+    for layer in model.model.layers:
+        layer.gradient_checkpointing = checkpointing
+    ns["skip_checkpointing"](model, "auto")
+    planner, hidden = model._unsloth_auto_skip, torch.zeros(1, 16, 4)
+    model(hidden)
+    for layer in model.model.layers:
+        layer(hidden)
+    model(hidden)
+    if checkpointing:
+        assert planner.non_reentrant and planner.layer_bytes == gib
+        assert planner.kept == [0, 1, 2, 3]
+        assert _checkpointed(model) == [False] * 4
+    else:
+        assert not planner.kept
+    monkeypatch.undo()
+
+
 def _hybrid_planned(
     monkeypatch,
     ns,
@@ -1714,8 +1753,15 @@ def test_counts_apply_only_to_checkpointable_layers():
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "the auto planner sizes CUDA memory")
 @pytest.mark.parametrize("mode", ["fullgraph", "dynamic"])
-def test_auto_planner_stays_out_of_compiled_regions(mode):
+def test_auto_planner_stays_out_of_compiled_regions(mode, monkeypatch):
     from torch._dynamo.utils import counters
+    from transformers.models.qwen3.modeling_qwen3 import Qwen3Attention
+
+    # Transformers >= 5.25 wraps this forward with `kernels`, whose side effect inside the checkpointed layer
+    # torch.compile refuses for a whole model, also without Unsloth.
+    forward = Qwen3Attention.forward
+    if forward.__globals__["__name__"].startswith("kernels."):
+        monkeypatch.setattr(Qwen3Attention, "forward", forward.__wrapped__)
 
     class Wrapped(torch.nn.Module):
         def __init__(self, base):
@@ -2418,6 +2464,63 @@ def test_pipeline_step_that_holds_more_rows_keeps_fewer_layers_for_that_step(mon
     stage._shapes.move_to_end((1, 16, 8, True, "1f1b"))
     model(torch.zeros(1, 16, 4))
     assert len(planner.kept) == 2, planner.kept
+    monkeypatch.undo()
+
+
+@pytest.mark.parametrize("hooked", [True, False])
+def test_pipeline_driver_passes_plan_on_every_stage(monkeypatch, hooked):
+    """A pp_driver pass (DPO, KTO, ORPO) holds all its micro-batches until the backward. It announces itself on every
+    stage: only the last stage's trainer calls the model (`hooked`), where its hooks must not plan as well."""
+
+    def one_pass(planner, model, microbatches, rows):
+        if hooked:
+            planner._model_pre_hook(model, (), {})  # the trainer's own call, before the pass
+        planner.pipeline_pass(microbatches, rows, (rows, 16))
+
+    planner, votes, model = _layout_planner(monkeypatch, "pp")
+    monkeypatch.setitem(type(planner).plan.__globals__, "usable_cuda_bytes", lambda device: 2 << 30)
+    one_pass(planner, model, 2, 1)
+    _fake_step(model, rows = 16)
+    planner.stepped = True
+    one_pass(planner, model, 2, 1)
+    # As stage 0 above with 2 micro-batches in flight: 0.125 GiB keeps one layer.
+    assert len(planner.kept) == 1 and len(votes) == 1, (planner.kept, votes)
+    if hooked:
+        planner._pp_step_pre_hook(model, ())
+    one_pass(planner, model, 4, 1)  # twice the rows: that pass keeps none
+    assert planner.kept == [], planner.kept
+    one_pass(planner, model, 1, 2)
+    assert len(planner.kept) == 1, planner.kept
+    monkeypatch.undo()
+
+
+def test_a_scheduled_step_after_a_driver_trainer_sizes_itself_again(monkeypatch):
+    """SFT after DPO on one split model: the sizes of the last DPO pass must not switch the planner's hooks off."""
+    import types
+
+    from unsloth.models import pp_env
+
+    planner, votes, model = _layout_planner(monkeypatch, "pp")
+    planner.pipeline_pass(4, 1, (1, 16))
+    planner.started = None
+    planner._model_pre_hook(model, (torch.zeros(1, 16, 4),), {})
+    assert planner.started is None  # inside the driver's pass only the pass itself plans
+
+    class Reached(Exception):
+        pass
+
+    def prepare(inputs):
+        raise Reached
+
+    stage = types.SimpleNamespace(_unsloth_pp_driver = types.SimpleNamespace(keeper = planner))
+    monkeypatch.setattr(pp_env, "_note_trained", lambda stage: None)
+    trainer = types.SimpleNamespace(
+        _unsloth_pipeline_parallel = stage, optimizer = None, _prepare_inputs = prepare
+    )
+    with pytest.raises(Reached):
+        pp_env._pp_training_step(trainer, model, {})
+    planner._model_pre_hook(model, (torch.zeros(1, 16, 4),), {})
+    assert planner.pp_pass is None and planner.started is not None
     monkeypatch.undo()
 
 

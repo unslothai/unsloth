@@ -10,6 +10,7 @@
 # limitations under the License.
 
 from ..device_type import DEVICE_TYPE_TORCH, clean_gpu_cache
+from .._fp8_adapter import ADAPTER_BASE_RECORD, FP8_SOURCE_FILE, resolve_adapter_fp8_base
 from ..fsdp2_launch import fsdp_version_from_env
 from ._cache_kwarg import get_cache_kwarg
 import hashlib
@@ -3323,6 +3324,27 @@ def _fp8_block_skips(auto_model, config, model_name, trust_remote_code, **hub_kw
     return sorted({*odd, *get_keys_to_not_convert(model)}) if odd else None
 
 
+def _fp8_copy_incomplete(folder):
+    """A copy without its config or without all its weights (a rank that wrote none, a cleaned /tmp): it is found by
+    name on every later load, so it would fail until someone deletes it."""
+    try:
+        files = set(os.listdir(folder))
+    except OSError:
+        return False  # no copy yet
+    if "config.json" not in files:
+        return True
+    for name in ("model.safetensors", "pytorch_model.bin"):
+        if name in files:
+            return False
+        if name + ".index.json" in files:
+            try:
+                with open(os.path.join(folder, name + ".index.json"), encoding = "utf-8") as f:
+                    return not files.issuperset(json.load(f)["weight_map"].values())
+            except (OSError, ValueError):
+                return True  # another rank is removing the same incomplete copy, or the index is cut off
+    return True
+
+
 def _offline_quantize_to_fp8(
     model_name: str,
     fp8_mode: str,
@@ -3390,6 +3412,8 @@ def _offline_quantize_to_fp8(
     if os.path.lexists(new_model_name):
         _refuse_unless_private(new_model_name, "a cached fp8 artifact")
 
+    if _fp8_copy_incomplete(new_model_name):
+        shutil.rmtree(new_model_name, ignore_errors = True)
     if not os.path.isdir(new_model_name):
         from ._utils import _apply_text_only_key_mapping
 
@@ -3444,12 +3468,21 @@ def _offline_quantize_to_fp8(
             ):
                 # Else Transformers puts the whole model's weight names back, which the text-only class does not know.
                 names["save_original_format"] = False
+            if hasattr(model, "should_save_on_this_rank"):
+                # Transformers 5 writes on rank 0 alone once the ranks are connected (expert / tensor parallel connect
+                # them before the load): another rank published its empty folder, and no later run could load it.
+                model.should_save_on_this_rank = lambda is_main_process: is_main_process
             model.save_pretrained(partial, safe_serialization = False, **names)
             del model
             for _ in range(2):
                 clean_gpu_cache()
                 gc.collect()
             tokenizer.save_pretrained(partial)
+            if _fp8_copy_incomplete(partial):
+                raise RuntimeError(
+                    f"Unsloth: the fp8 copy of {model_name} in {temp_dir} was not written completely. "
+                    "Check the free disk space there and load the model again."
+                )
             try:
                 os.rename(partial, new_model_name)
             except OSError:
@@ -3459,9 +3492,6 @@ def _offline_quantize_to_fp8(
             shutil.rmtree(partial, ignore_errors = True)
     _record_fp8_source(new_model_name, source, revision)
     return new_model_name
-
-
-FP8_SOURCE_FILE = "unsloth_fp8_source.json"
 
 
 def _fp8_source_version(
@@ -3540,6 +3570,41 @@ def _fp8_needs_offline_quantize(resolved_name, requested_name, fast_inference):
     import vllm
 
     return Version(vllm.__version__) < Version("0.12.0")
+
+
+def _adapter_fp8_source(
+    adapter_name,
+    peft_config,
+    load_in_fp8,
+    token = None,
+    revision = None,
+    cache_dir = None,
+    local_files_only = False,
+):
+    named = peft_config.base_model_name_or_path
+    source = resolve_adapter_fp8_base(adapter_name, named)
+    if source is not None:
+        peft_config.base_model_name_or_path = source["model_name"]
+        return source
+    if (
+        load_in_fp8 == False
+        and not os.path.isdir(adapter_name)
+        and getattr(peft_config, "revision", None) is None
+    ):
+        return None
+    from .._gguf_load import _adapter_config
+
+    record, _ = _adapter_config(
+        adapter_name, token, revision, cache_dir, local_files_only, filename = ADAPTER_BASE_RECORD
+    )
+    # An older record can lie in a folder that another adapter was saved to since.
+    if (
+        not record
+        or record.get("model_name") != named
+        or record.get("load_in_fp8") not in (True, False, "block")
+    ):
+        return None
+    return {"revision": None, **record}
 
 
 def _drop_fp8_dequantize_conversions(model):
@@ -6476,7 +6541,11 @@ def check_and_disable_bitsandbytes_loading(
             quant_method = "fp8"
 
     if str(quant_method).lower() == "fp8":
+        from ._fp8_turned_experts import install_fp8_turned_experts
+
+        install_fp8_turned_experts()
         from .nvfp4_experts_as_mxfp4 import install_nvfp4_experts_as_mxfp4
+
         install_nvfp4_experts_as_mxfp4()
 
     # An explicit 4bit request on a block-fp8 checkpoint: dequantize each fp8 tensor and quantize it to NF4 while loading.
@@ -7126,6 +7195,9 @@ def _get_fp8_mode_and_check_settings(
             "Use `pip install --upgrade --force-reinstall torchao`"
         )
     _allow_torchao_perblock_safetensors()
+    from .quantized_base_export import patch_packed_experts_save
+
+    patch_packed_experts_save()  # else save_pretrained of the loaded model stops on transformers 5
 
     if fp8_mode == "row" and load_in_fp8 is True and DEVICE_TYPE_TORCH != "xpu":
         # torchao's per-row GEMM is torch's row-wise _scaled_mm, which the Windows wheels do not ship; the

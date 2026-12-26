@@ -7743,6 +7743,7 @@ export const he = {
     skippedUpdates: "דילגת על העדכונים של {components} בינתיים",
     vulkanFaster: "מהיר ביותר מ-10%",
     noRestart: "אין צורך בהפעלה מחדש",
+    takenBack: "ב-{component} {version} יש תקלה והגרסה נמשכה. העדכון מחזיר ל-{target}.",
     downloadSize: "הורדה של {size}",
     backendChange: "סביבת חישוב {change}",
     updating: "מעדכן את {component}...",

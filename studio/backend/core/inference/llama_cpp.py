@@ -3690,10 +3690,16 @@ def _may_show_earlier_thoughts(backend, preserve_thinking: Optional[bool]) -> bo
         preserve_thinking = None
     elif preserve_thinking is None:
         preserve_thinking = getattr(backend, "_preserve_thinking_default", False)
-    return not template or any(
-        _template_replays_past_thought(template, preserve_thinking, tool_turn) is not False
+    if not template:
+        return True
+    shown = {
+        _template_replays_past_thought(template, preserve_thinking, tool_turn)
         for tool_turn in (False, True)
-    )
+    }
+    if True in shown or shown == {None}:
+        return True
+    # Many templates refuse one of the two chats, mostly the tool call, and read no thought at all.
+    return None in shown and bool(re.search("reason|think|thought", template, re.IGNORECASE))
 
 
 def _template_preserve_thinking_default(template: str, own: bool = False) -> bool:
@@ -4109,7 +4115,7 @@ _SHARD_RE = re.compile(r"^(.*)-\d{5}-of-\d{5}\.gguf$", re.IGNORECASE)
 
 
 _VULKAN_LARGE_APU_NAME_RE = re.compile(
-    r"8065S|8060S|8050S|8040S|Strix Halo|Ryzen AI Max|gfx1151", re.IGNORECASE
+    r"8065S|8060S|8050S|8040S|Strix[ _]Halo|Ryzen AI Max|gfx1151", re.IGNORECASE
 )
 
 
@@ -5352,7 +5358,8 @@ def _cached_candidate_matches_revision_size(
     paths = [main, *shards]
     try:
         from huggingface_hub import get_paths_info
-        infos = list(
+        from utils.models.model_config import scoped_paths_info
+        infos = scoped_paths_info(repo_id, hf_token, snap.name, paths) or list(
             call_hub_with_anonymous_retry(
                 get_paths_info,
                 hf_token,
@@ -15083,22 +15090,34 @@ def _hip_hc_prompt_fuse_env(
 # faster there. Once the quota covers the poller (1.05-1.13 cores on gfx1151) they cost up to 7%.
 _CUDA_HOST_SYNC_ENV = "GGML_CUDA_HOST_SYNC"
 _HIP_HOST_SYNC_MAX_CPUS = 1.0
+# CUDA polls too, but at 0.7 cores blocking waits already cost a T4 up to 7.6%. Never on WSL2: an RTX 5090 was throttled
+# as often as with polling and read prompts 5% slower.
+_CUDA_HOST_SYNC_MAX_CPUS = 0.5
 
 
-def _hip_host_sync_env(
+def _host_sync_env(
     env: Mapping[str, str],
     *,
     lib_dir: Optional[Path] = None,
     cpu_quota: Union[Optional[float], Callable[[], Optional[float]]] = None,
 ) -> Optional[dict]:
-    """``env`` plus GGML_CUDA_HOST_SYNC=block when the HIP library reads it and the CPU quota is at most
-    ``_HIP_HOST_SYNC_MAX_CPUS``, else None (also when the user set it: "default" keeps polling)."""
-    if _CUDA_HOST_SYNC_ENV in env or not _lib_reads_env(
-        lib_dir, _GGML_GPU_LIB_GLOBS["hip"], _CUDA_HOST_SYNC_ENV
-    ):
+    if _CUDA_HOST_SYNC_ENV in env:
+        return None
+    limits = {"hip": _HIP_HOST_SYNC_MAX_CPUS}
+    if not _is_wsl():
+        limits["cuda"] = _CUDA_HOST_SYNC_MAX_CPUS
+    limit = next(
+        (
+            cpus
+            for backend, cpus in limits.items()
+            if _lib_reads_env(lib_dir, _GGML_GPU_LIB_GLOBS[backend], _CUDA_HOST_SYNC_ENV)
+        ),
+        None,
+    )
+    if limit is None:
         return None
     quota = cpu_quota() if callable(cpu_quota) else cpu_quota
-    if quota is None or not 0 < quota <= _HIP_HOST_SYNC_MAX_CPUS:
+    if quota is None or not 0 < quota <= limit:
         return None
     return {**env, _CUDA_HOST_SYNC_ENV: "block"}
 
@@ -15379,25 +15398,27 @@ def _qwen4_keep_env(cmd: Sequence[str], env: Mapping[str, str], lib_dir: Path) -
     return dict(_KV_LEND_KEEP_SETS)
 
 
+_PROMPT_FREE_FLOOR_SWITCH = "UNSLOTH_MOE_PROMPT_FREE_FLOOR"
+_CUDA_GRAPH_RESERVE_ENV = "GGML_CUDA_GRAPH_RESERVE_MIB"
 # Room for a prompt group's two staging buffers, which llama.cpp does not count. The CUDA graphs must leave as much, or they take it.
 _QWEN4_PROMPT_ROOM = {
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB": "384",
-    "GGML_CUDA_GRAPH_RESERVE_MIB": "384",
+    _CUDA_GRAPH_RESERVE_ENV: "384",
 }
 
 
 def _qwen4_prompt_room_env(
     cmd: Sequence[str], env: Mapping[str, str], lib_dir: Path
 ) -> dict[str, str]:
-    """Only for the launch it was measured on: UD-Q4_K_XL with a lent 131072 token q8_0 KV cache."""
+    """Only for the launches it was measured on: UD-Q4_K_XL with a lent 131072 token q8_0 KV cache."""
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     pool, graphs = _QWEN4_PROMPT_ROOM
     if (
-        _moe_switch("UNSLOTH_MOE_PROMPT_FREE_FLOOR") == "off"
+        _moe_switch(_PROMPT_FREE_FLOOR_SWITCH) == "off"
         or not _x86_64_linux()
         or not model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
         or _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) != str(_QWEN4_LONG_CTX_PICKED)
-        or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != "1536"
+        or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) not in ("1536", "2048")
         or _effective_main_cache_types(cmd, env) != ("q8_0", "q8_0")
         or "draft-mtp" not in _accumulated_spec_types(cmd, env)
         or any(name in env for name in (*_QWEN4_PROMPT_ROOM, _LM_GROW_FLOOR_ENV))
@@ -16361,6 +16382,61 @@ def _moe_cache_on(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+class _PromptFreeFloor(NamedTuple):
+    archs: frozenset
+    name: str  # start of the model's file name, "" for every quant
+    free_mib: tuple  # (low, high] planned free MiB of the card
+    floor_mib: int
+    graph_reserve_mib: Optional[int] = (
+        None  # kept free of recorded CUDA graphs, else they take the floor's room
+    )
+    # (context, micro-batch, K/V type, drafter) it was measured with, None for every launch
+    launch: Optional[tuple] = None
+    pinned: bool = False  # only with the experts locked in RAM
+    linux_only: bool = True
+    # Studio's 512 becomes this. Raised by as much as the floor, the groups stop where they did before and only the expert cache
+    # gets smaller. A target the user set is not raised, and then the row is off.
+    fit_target: Optional[int] = None
+
+
+def _prompt_free_floor_launch(
+    cmd: Sequence[str], env: Mapping[str, str], *, row: _PromptFreeFloor
+) -> bool:
+    """Whether ``cmd`` is the launch ``row`` was measured on: an expert cache and enough memory set aside."""
+    if not _moe_cache_on(cmd, env):
+        return False
+    if row.linux_only and not _x86_64_linux():
+        return False
+    if row.pinned and not _argv_loads_pinned(cmd, env):
+        return False
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    if not model.startswith(row.name):
+        return False
+    if row.launch is not None:
+        ctx, ubatch, kv, spec = row.launch
+        drafts = {t for t in _accumulated_spec_types(cmd, env) if t.startswith("draft-")}
+        if (
+            _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) != str(ctx)
+            or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != str(ubatch)
+            or _effective_main_cache_types(cmd, env) != (kv, kv)
+            or drafts != ({spec} if spec else set())
+            or _LM_GROW_FLOOR_ENV in env
+        ):
+            return False
+    if row.fit_target:
+        target = _last_flag_value(cmd, frozenset({"--fit-target", "-fitt"}))
+        if target not in ("512", str(row.fit_target)):
+            return False
+        if not fit_is_effectively_on(cmd, env):
+            return False
+        # An older build gets a higher target below: not the launch that was measured.
+        if any(_cache_fit_target_argv(cmd, env, arch) for arch in row.archs):
+            return False
+    return row.graph_reserve_mib is None or _lib_reads_env(
+        _llama_lib_dir(cmd[0]), _GGML_CUDA_LIB_GLOBS, _CUDA_GRAPH_RESERVE_ENV
+    )
+
+
 def _dense_fit_at_floor(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     if _moe_cache_on(cmd, env) or not fit_is_effectively_on(cmd, env):
         return False
@@ -16602,6 +16678,11 @@ def _hip_prompt_kernels_on() -> bool:
 def _hip_prompt_kernels_resident(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """Measured only with the whole model on the card."""
     return _hip_prompt_kernels_on() and _argv_fully_gpu_resident(cmd, env)
+
+
+def _hip_prompt_kernels_fitted(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Resident, or placed by --fit: an install without ROCm torch plans Strix Halo that way."""
+    return _hip_prompt_kernels_resident([*cmd, "--fit", "off"], env)
 
 
 def _hip_prompt_kernels_cached(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -17022,6 +17103,70 @@ def _qwen35_4b_9b_on_gpu(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+# llama.cpp reads long prompts in groups. Each needs more memory than the last, and they go on until this much is free
+# (128 by default).
+_PROMPT_FREE_FLOORS = (
+    # Q4 on 10 GB has no groups, so the floor stays at 128. The recorded graphs left 208 MiB, now 262.
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[0],
+        _KV_LEND_FREE_MIB_10,
+        128,
+        288,
+        launch = (32768, 1536, "q8_0", None),
+    ),
+    # IQ3 on 12 GB: a group's two staging buffers are not counted, 224 MiB were left, now 404.
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[1],
+        (11 * 1024, _KV_LEND_FREE_MIB[1]),
+        384,
+        384,
+        launch = (32768, 1536, "f16", "draft-mtp"),
+        pinned = True,
+    ),
+    # Q4 on 16 GB: 141 MiB were left, now 269, same groups and speed. Only a higher floor made long prompts 12% slower.
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[0],
+        _KV_LEND_FREE_MIB_16,
+        288,
+        224,
+        launch = (65536, 1024, "f16", "draft-mtp"),
+        pinned = True,
+        fit_target = 608,
+    ),
+    # 190 vs 128 MiB free at the low point, same speed. 256 was 6% slower on 24 GB with a 2nd user.
+    _PromptFreeFloor(_QWEN4_ARCHS, "", _KV_LEND_FREE_MIB_16, 192, linux_only = False),
+)
+
+
+def _prompt_free_floor_argv(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    arch: Optional[str],
+    free_mib: Optional[Sequence[int]],
+) -> Optional[list[str]]:
+    """``cmd`` with the --fit-target of the row whose floor ``env`` carries, or None."""
+    switch = _moe_switch(_PROMPT_FREE_FLOOR_SWITCH)
+    if switch == "off" or len(free_mib or ()) != 1:
+        return None
+    for row in _PROMPT_FREE_FLOORS:
+        if (
+            row.fit_target
+            and arch in row.archs
+            and (switch == "on" or row.free_mib[0] < free_mib[0] <= row.free_mib[1])
+            and env.get("LLAMA_MOE_LAYER_MAJOR_POOL_MIB") == str(row.floor_mib)
+            and _prompt_free_floor_launch(cmd, env, row = row)
+        ):
+            out = list(cmd)
+            flags = ("--fit-target", "-fitt")
+            at = max(i for i in range(len(out) - 1) if out[i] in flags) + 1
+            out[at] = str(row.fit_target)
+            return out if out != list(cmd) else None
+    return None
+
+
 _PIN_OPT_INS = (
     # unslothai/llama.cpp#643: radix index over vocab pieces for full grammar masks. Studio Auto argv, one RTX 5090,
     # greedy JSON-schema decode: Gemma-4-26B-A4B +4.3%, Qwen4-35B-A3B +1.5% (sampled +4.1% / +6.8%), tool calls flat,
@@ -17134,15 +17279,20 @@ _PIN_OPT_INS = (
         value = "128",
         free_mib = _KV_LEND_FREE_MIB_16,
     ),
-    # Qwen4 Q4 at 16 GB: 190 vs 128 MiB free at the low point, same speed. 256 was 6% slower on 24 GB with a 2nd user.
-    _PinOptIn(
-        "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
-        "UNSLOTH_MOE_PROMPT_FREE_FLOOR",
-        _LLAMA_LIB_GLOBS,
-        _QWEN4_ARCHS,
-        when = _moe_cache_on,
-        value = "192",
-        free_mib = _KV_LEND_FREE_MIB_16,
+    *(
+        _PinOptIn(
+            "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
+            _PROMPT_FREE_FLOOR_SWITCH,
+            _LLAMA_LIB_GLOBS,
+            row.archs,
+            when = functools.partial(_prompt_free_floor_launch, row = row),
+            value = str(row.floor_mib),
+            free_mib = row.free_mib,
+            sets = ((_CUDA_GRAPH_RESERVE_ENV, str(row.graph_reserve_mib)),)
+            if row.graph_reserve_mib
+            else (),
+        )
+        for row in _PROMPT_FREE_FLOORS
     ),
     _PinOptIn(
         "GGML_CPU_Q4K_ROUTE4",
@@ -17602,6 +17752,18 @@ _PIN_OPT_INS = (
         )
         for system, archs in _CKPT_MIN_SPAN_ARCHS.items()
     ),
+    # Spilled Inkling-2-Mini, 16 GB cards: a new short chat's first word takes 0.76x to 0.91x the time. Not with the whole model
+    # on the card, where the next turn takes 1.07x (RTX 5090), and not on Windows (not measured).
+    _PinOptIn(
+        _CKPT_MIN_SPAN_ENV,
+        "UNSLOTH_SERVER_CKPT_MIN_SPAN",
+        ("llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
+        _INKLING2_ARCHS,
+        when = _moe_cache_on,
+        host = lambda: sys.platform.startswith("linux"),
+        value = "64",
+        gpu_only = True,
+    ),
     # Gemma-4-26B-A4B UD-Q4_K_XL whole on one R9700: 8K / 35K / 100K prompts +23% / +75% / +167%, decode level, KLD within
     # today's own spread. The expert types keep the dense Gemma 4 sizes out, which were not measured.
     _PinOptIn(
@@ -17637,6 +17799,29 @@ _PIN_OPT_INS = (
         # not gpu_only: a chat-only install plans this APU without a GPU count
         when = lambda cmd, env: not _args_keep_target_on_cpu(cmd, env),
         markers = (_HIP_FA_WMMA_512_EXACT_MARKER,),
+        hip_archs = frozenset({"gfx1151"}),
+    ),
+    # The expert types keep the dense Gemma 4 sizes out; Qwen4-35B-A3B and Qwen3.8-27B gained nothing.
+    _PinOptIn(
+        "GGML_HIP_MMQ_F16_WMMA",
+        "UNSLOTH_HIP_MMQ_F16_WMMA",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        _GEMMA4_ARCHS,
+        backends = frozenset({"rocm", "unified"}),
+        # not gpu_only: a chat-only install plans this APU without a GPU count
+        when = _hip_prompt_kernels_fitted,
+        expert_cpu_types = frozenset({_GGML_TYPE_Q4_K, _GGML_TYPE_Q5_K}),
+        hip_archs = frozenset({"gfx1151"}),
+    ),
+    # llama.cpp uses it only for batches of 64+ tokens.
+    _PinOptIn(
+        "GGML_VK_SITU",
+        "UNSLOTH_VK_SITU",
+        ("libggml-vulkan.so*", "ggml-vulkan.dll"),
+        _INKLING2_ARCHS,
+        backends = frozenset({"vulkan"}),
+        when = _argv_fully_gpu_resident,
+        host = _x86_64_linux_or_windows,
         hip_archs = frozenset({"gfx1151"}),
     ),
     # _plan_inkling2_hip_prompts asks the first and the last of these too.
@@ -17812,7 +17997,20 @@ _PIN_OPT_INS = (
         None,
         single_gpu = False,
         when = _several_slots,
+        host = _x86_64_linux_or_windows,
+        value = "25",
+    ),
+    # Strix Halo: the question behind a 48K prompt starts after 3 s, not 82 s. Other Radeon cards: not measured.
+    _PinOptIn(
+        "LLAMA_SERVER_PROMPT_SHARE",
+        "UNSLOTH_SERVER_PROMPT_SHARE",
+        ("llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
+        None,
+        backends = frozenset({"rocm", "unified", "vulkan"}),
+        single_gpu = False,
+        when = _several_slots,
         host = _x86_64_linux,
+        hip_archs = frozenset({"gfx1151"}),
         value = "25",
     ),
     _PinOptIn(
@@ -43138,6 +43336,7 @@ class LlamaCppBackend:
                 child_gpu_physical_ids is not None and not child_gpu_physical_ids
             )
 
+        @functools.cache  # _pin_hip_arch asks once per row
         def _pin_backend() -> str:
             if cpu_only:
                 return "cpu"
@@ -43154,6 +43353,10 @@ class LlamaCppBackend:
             return no_gpu is None and self._binary_ships_no_gpu_backend(cmd[0], env)
 
         def _pin_hip_arch() -> Optional[str]:
+            if _pin_backend() == "vulkan":
+                names = [str(r.get("name") or "") for r in self._run_vulkan_probe(cmd[0])]
+                lone = len(names) == 1 and _VULKAN_LARGE_APU_NAME_RE.search(names[0])
+                return "gfx1151" if lone else None
             ids = child_gpu_physical_ids
             if ids is not None and len(ids) == 1:
                 gfx = self._rocm_arch_by_physical_id().get(ids[0])
@@ -43171,6 +43374,12 @@ class LlamaCppBackend:
             # A target the user set is not raised, and with 512 the grouped prompts leave less than 256 MiB free.
             # Judged by what the card gets: Studio's own flag wins over the variable, and a list is per card.
             rows = tuple(r for r in rows if r.when is not _gemma4_12gb_prompt_groups)
+        if margin is not None:
+            rows = tuple(
+                r
+                for r in rows
+                if r.switch != _PROMPT_FREE_FLOOR_SWITCH or not r.when.keywords["row"].fit_target
+            )
         _set = _pin_opt_in_env(
             cmd,
             _env,
@@ -43340,6 +43549,7 @@ class LlamaCppBackend:
                 or _card24_fit_target_argv(cmd, env, arch, free_mib)
                 or _cache_fit_target_argv(cmd, env, arch)
                 or _gemma_lend_fit_target_argv(cmd, env, arch, free_mib)
+                or _prompt_free_floor_argv(cmd, env, arch, free_mib)
             )
         elif backend == "rocm":
             raised = _rocm_lend_fit_target_argv(cmd, env, arch) or _gemma_rocm_fit_target_argv(
@@ -60754,7 +60964,7 @@ class LlamaCppBackend:
                         _hs_env = (
                             None
                             if _spawn_cpu_only
-                            else _hip_host_sync_env(
+                            else _host_sync_env(
                                 _attempt_env,
                                 lib_dir = _llama_lib_dir(binary) if binary else None,
                                 cpu_quota = _cpu_quota,
@@ -60763,8 +60973,8 @@ class LlamaCppBackend:
                         if _hs_env is not None:
                             _attempt_env = _hs_env
                             logger.info(
-                                "ROCm: blocking host waits, the CPU quota is at most %g CPUs (%s=block; set it to default to keep polling).",
-                                _HIP_HOST_SYNC_MAX_CPUS,
+                                "Blocking host waits: the CPU quota is only %.2g CPUs (%s=block; set it to default to keep polling).",
+                                _cpu_quota() or 0.0,
                                 _CUDA_HOST_SYNC_ENV,
                             )
                         _ka_env = (
@@ -69077,6 +69287,10 @@ class LlamaCppBackend:
                         context_policy, compaction_headroom_ratio, compaction_percent
                     ),
                 )
+                if truncation and truncation.pop("thoughts_off", False):
+                    preserve_thinking = False
+                    _reasoning_kw = {**(_reasoning_kw or {}), "preserve_thinking": False}
+                    payload["chat_template_kwargs"] = _reasoning_kw
                 if truncation and _needs_archive(truncation):
                     _recalled = _archive_and_recall(
                         openai_messages,
@@ -70235,8 +70449,22 @@ class LlamaCppBackend:
             )
 
         _document_shortened = False
+        _live_payload: dict = {}
 
         def _fit_with_document(messages, **fit):
+            nonlocal preserve_thinking, _reasoning_kw
+            fitted, truncation = _fit_around_document(messages, **fit)
+            if truncation and truncation.pop("thoughts_off", False):
+                preserve_thinking = False
+                _reasoning_kw = {**(_reasoning_kw or {}), "preserve_thinking": False}
+                # A respawn or a continuation sends a payload built before this fit once more.
+                _live_payload["chat_template_kwargs"] = {
+                    **(_live_payload.get("chat_template_kwargs") or {}),
+                    "preserve_thinking": False,
+                }
+            return fitted, truncation
+
+        def _fit_around_document(messages, **fit):
             nonlocal _document_shortened
             call_id = _document_call_id
             if _auto and _auto.get("long"):
@@ -70641,6 +70869,7 @@ class LlamaCppBackend:
             """Evicts older turns from a continuation one eviction short, using the plain fit only, not the full preflight (which would archive and recall again)."""
             if context_overflow != "truncate_oldest" or not self._effective_context_length:
                 return None
+            _kept_thoughts = preserve_thinking
             try:
                 _fitted, _truncation = _fit_with_document(
                     list(candidate),
@@ -70668,7 +70897,7 @@ class LlamaCppBackend:
             ):
                 return _fitted
             if not _truncation or not _truncation.get("dropped_messages"):
-                return None
+                return _fitted if preserve_thinking is not _kept_thoughts else None
             logger.info(
                 "Continuation did not fit; evicted %s older message(s) to try to keep it",
                 _truncation.get("dropped_messages"),
@@ -71336,6 +71565,7 @@ class LlamaCppBackend:
                 payload["timings_per_token"] = True
             if logit_bias:
                 payload["logit_bias"] = logit_bias
+            _live_payload = payload
             # An empty list would still advertise tool use.
             if _reasoning_kw is not None:
                 payload["chat_template_kwargs"] = _reasoning_kw
@@ -74761,6 +74991,7 @@ class LlamaCppBackend:
             stream_payload["tool_choice"] = "none"
             if _final_opener_id is not None:
                 stream_payload["logit_bias"] = _with_banned_token(logit_bias, _final_opener_id)
+        _live_payload = stream_payload
         if _reasoning_kw is not None:
             stream_payload["chat_template_kwargs"] = _reasoning_kw
         _budget = self._window_thinking_budget(
@@ -76219,7 +76450,7 @@ _binary_scan.register(_HYBRID_KEEP_GLOBS, _env_marker(_HYBRID_KEEP_ENV))
 # Both families name llama-server too: registered late, their first ask would read the server again.
 _binary_scan.register(_GGML_CPU_LIB_GLOBS, _CPU_MMID_LOCAL_RE)
 _binary_scan.register(_GGML_METAL_LIB_GLOBS, _METAL_INDEXED_BIAS_FA_RE)
-_binary_scan.register(_GGML_CUDA_LIB_GLOBS, _env_marker("GGML_CUDA_GRAPH_RESERVE_MIB"))
+_binary_scan.register(_GGML_CUDA_LIB_GLOBS, _env_marker(_CUDA_GRAPH_RESERVE_ENV))
 _binary_scan.register(
     ("libggml-vulkan.so",),
     *(
@@ -76245,6 +76476,7 @@ _binary_scan.register(
             _CUDA_MMQ_PREC_ENV,
             _CUDA_MOE_REDUCE_INPLACE_ENV,
             _CUDA_MOE_SCALE_REDUCE_ENV,
+            _CUDA_HOST_SYNC_ENV,
             _GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV,
             "GGML_CUDA_KV_RESIDENT",
         )
