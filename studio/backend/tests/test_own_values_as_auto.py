@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Setting by hand the context, K/V type, slots or batch size that Auto would choose must not start a worse launch than Auto."""
 
 from __future__ import annotations
 
@@ -30,7 +29,6 @@ IQ3 = "cuda-linux|qwen4_35b_a3b_iq3xxs|v08|g3|r32|"
 QWEN4_12 = "cuda-linux|qwen4_35b_a3b_q4kxl|v12|g4|r64|"
 MUSE = "cuda-linux|muse_glimmer_q4kxl|v16|g4|r64|"
 GEMMA_AMD = "rocm-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|"
-# With the published libraries, as golden.txt is planned.
 RELEASE = {"LAUNCH_PLAN_RELEASE": "1"}
 AUTO = H.PROFILES["auto"]
 GEMMA = H.PROFILES["hip_auto_lib"]
@@ -55,26 +53,19 @@ PROFILES = {
     "runs_both": {"server_runs": 1, "ctx": 32768, "kv": "q8_0"},
     "runs_half": {"server_runs": 1, "ctx": 16384},
 }
-# What the user sets is what Auto chooses there.
 SAME = (
     (QWEN38, "ctx"),
     (QWEN38, "kv"),
     (QWEN38, "both"),
-    # Without the repair: no K/V lending.
     (IQ3_12, "kv_f16"),
-    # ... 12,800 tokens less.
     (GEMMA_24, "one_slot"),
-    # ... two settings of the drafter's kernels less.
     (QWEN38_24, "two_slots"),
-    # ... tens of thousands of tokens less.
     (R9700, "ub"),
 )
-# (what the user sets, the drafter's depth, tokens, slots, K/V type)
 WANT = {
     QWEN38 + "ctx": (1, 32768, 1, "q8_0"),
     QWEN38 + "kv": (1, 32768, 1, "q8_0"),
     QWEN38 + "both": (1, 32768, 1, "q8_0"),
-    # A shorter context keeps the slots too when the drafter fits beside them.
     QWEN38 + "half": (1, 16384, 4, "q8_0"),
     QWEN38_AMD + "ctx": (1, 32768, 1, "q8_0"),
     IQ3 + "ctx": (2, 32768, 1, "q8_0"),
@@ -141,7 +132,6 @@ def test_the_drafter_stays_and_the_values_are_kept(plans, cell):
 def test_autos_values_by_hand_give_autos_command(plans, cell, own):
     on, off = plans
     auto, hand = on[cell + "auto"], on[cell + own]
-    # A type the user names is on the command line even where it is llama.cpp's own.
     named = [a for a in hand[2] if a not in ("--cache-type-k", "--cache-type-v", "f16")]
     assert named == [a for a in auto[2] if a not in ("--cache-type-k", "--cache-type-v", "f16")]
     assert (auto[0]["env_added"], _facts(auto)) == (hand[0]["env_added"], _facts(hand))
@@ -157,7 +147,6 @@ def test_a_chosen_kv_type_keeps_the_context(plans):
 
 def test_own_slots_and_a_longer_context_are_not_touched(plans):
     on, off = plans
-    # Auto's launch would only take f16 away on QWEN4_WIN.
     for cell in (MUSE + "kv_4slots", QWEN38 + "double", R9700 + "ub_1024", QWEN4_WIN + "ctx"):
         assert on[cell][2] == off[cell][2]
         assert on[cell][1] == off[cell][1]
@@ -197,7 +186,6 @@ def _verdict(
     ctx = 32768,
     kv = None,
 ):
-    """auto: start it, own: the user's own plan, else what is tried next."""
     try:
         plan.settle(facts, ctx, kv)
     except L._AsAutoPlan as again:
@@ -229,14 +217,12 @@ def test_slots_and_batch_set_by_hand():
     batch = (L._AsAutoTry(auto_batch = True),)
     assert _verdict(L._AsAutoPlan(OWN._replace(ubatch = 1024), batch), AUTO_FACTS, 0) == "auto"
     assert _verdict(L._AsAutoPlan(OWN, batch), AUTO_FACTS, 0) == "own"
-    # Auto would take one slot, the user set four: only the context is compared then.
     assert _verdict(L._AsAutoPlan(OWN, tries), AUTO_FACTS) == [(0, False, 0)]
     assert _verdict(L._AsAutoPlan(OWN, tries[:1]), AUTO_FACTS, 0) == "own"
 
 
 def test_todays_launch_stays_unless_autos_gives_something_back():
     auto = AUTO_FACTS._replace(experts = 0.40)
-    # Slots, K/V type, draft depth and micro-batch alone are only taken away.
     exact = dict(kv_bytes = 2.0, kv_types = ("f16", "f16"))
     own = auto._replace(
         slots = 4, draft_depth = 3, ubatch = 2048, experts = 0.39, launch = (("own",),), **exact
@@ -251,10 +237,8 @@ def test_todays_launch_stays_unless_autos_gives_something_back():
         assert _verdict(L._AsAutoPlan(own._replace(**lost)), auto) == "auto", lost
     assert _verdict(L._AsAutoPlan(own), auto._replace(prompt_group = 8192)) == "auto"
     assert _verdict(L._AsAutoPlan(own), auto._replace(resident = True)) == "auto"
-    # Only the K/V type was set: a longer context counts.
     longer = auto._replace(ctx = 65536)
     assert _verdict(L._AsAutoPlan(own._replace(kv_types = auto.kv_types)), longer, 0) == "auto"
-    # Better in some points and worse in none.
     assert _verdict(L._AsAutoPlan(auto._replace(draft_depth = 1, launch = (1,))), auto) == "auto"
     same = AUTO_FACTS._replace(launch = (("llama-server",), frozenset()))
     assert _verdict(L._AsAutoPlan(same), same) == "own"
@@ -280,7 +264,6 @@ def test_a_shorter_context_takes_autos_plan_only_if_it_is_better():
     ]
     own = OWN._replace(ctx = 16384)
     assert _verdict(L._AsAutoPlan(own, tries[1:]), own, 16384) == "own"
-    # Fewer slots only for a drafter.
     cached = L._AsAutoPlan(own._replace(expert_cache = False), tries[1:])
     assert _verdict(cached, own._replace(slots = 1), 16384) == "own"
     assert _verdict(cached, own, 16384) == "auto"
@@ -294,7 +277,6 @@ def _load(
     n_ctx = 32768,
     **intent,
 ):
-    """Runs the decorator over a load that gives ``outcomes`` in turn; returns what it returned and the plans it saw."""
     seen = []
 
     def load(
@@ -337,7 +319,6 @@ def test_a_failed_auto_launch_falls_back_to_the_users_own_plan():
         _load([again, RuntimeError("x"), RuntimeError("too large")])
     with pytest.raises(RuntimeError, match = "first"):
         _load([RuntimeError("first")])
-    # Handled further out: the whole comparison starts again within the limit.
     with pytest.raises(L._AssumedLimitPlan):
         _load([again, L._AssumedLimitPlan()])
 

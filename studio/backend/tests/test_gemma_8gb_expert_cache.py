@@ -182,7 +182,6 @@ def test_planned_launches(tmp_path):
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_picked_q8_keeps_gemma_lending(tmp_path):
-    """Q8_0 chosen by hand is Auto's own type here, so UNSLOTH_OWN_VALUES_AS_AUTO keeps Auto's launch."""
     prefix = CELL.format(4, 64)
     auto = {"pin_oi_lib": True}
     profiles = {}

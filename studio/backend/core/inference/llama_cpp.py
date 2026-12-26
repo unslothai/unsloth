@@ -6120,9 +6120,8 @@ def _plan_again_on_one_card(load: Callable):
 
 
 _AS_AUTO_ENV = "UNSLOTH_OWN_VALUES_AS_AUTO"
-# run.py's _PARALLEL_DEFAULT_PLAIN: what Auto starts from when the user names no slots.
+# Same as run.py's _PARALLEL_DEFAULT_PLAIN.
 _AS_AUTO_DEFAULT_SLOTS = 4
-# From 5% more experts on the GPU, Auto's launch is worth what it gives up for them.
 _AS_AUTO_MORE_EXPERTS = 1.05
 
 
@@ -6146,7 +6145,7 @@ def _argv_without_run_values(argv: Iterable[str]) -> tuple[str, ...]:
 
 
 class _LaunchFacts(NamedTuple):
-    """What a launch gives the user, the most important first, read from the final command line."""
+    """What a launch gives the user, most important first; the first ten fields are compared."""
 
     drafter: bool
     resident: bool
@@ -6155,15 +6154,12 @@ class _LaunchFacts(NamedTuple):
     slots: int
     draft_depth: int
     kv_bytes: float
-    # Expert cache borrowing unused K/V memory, then how many prompt tokens go in one group and one step.
     lends: bool
     prompt_group: int
     ubatch: int
     kv_types: tuple[str, str] = ("f16", "f16")
     batch: int = 2048
-    # The whole launch without what changes with every start.
     launch: tuple = ()
-    # Share of the experts on the GPU, cached ones included.
     experts: float = 0.0
 
     @classmethod
@@ -6196,7 +6192,7 @@ class _LaunchFacts(NamedTuple):
         )
 
     def gives_back(self, own: "_LaunchFacts") -> bool:
-        """Whether this launch is worth fewer slots, a less exact K/V type or a shorter draft than ``own`` has."""
+        """Whether this launch gives something ``own`` lacks, or is at least as good in each of the first ten facts."""
         return (
             self.drafter > own.drafter
             or self.resident > own.resident
@@ -6209,9 +6205,6 @@ class _LaunchFacts(NamedTuple):
 
 
 class _AsAutoTry(NamedTuple):
-    """How Auto plans again: at most ``ctx_cap`` tokens, with the user's K/V type, with ``slots`` pinned (0: the request's)
-    or with the slots and batch sizes the user set left to Auto as well."""
-
     ctx_cap: int = 0
     keep_kv: bool = False
     slots: int = 0
@@ -6220,8 +6213,7 @@ class _AsAutoTry(NamedTuple):
 
 
 class _AsAutoPlan(Exception):
-    """Plan again with the context and K/V type the user set left to Auto, whose launch is used only if it has exactly
-    these values. ``tries`` empty: plan with the user's values, for good."""
+    """Auto's launch counts only with the user's exact context and K/V type; empty ``tries`` keeps the user's plan."""
 
     def __init__(
         self,
@@ -6246,12 +6238,11 @@ class _AsAutoPlan(Exception):
         return _AsAutoPlan(**{**vars(self), **changes})
 
     def settle(self, auto: _LaunchFacts, ctx: int, kv_type: Optional[str]) -> None:
-        """Returns if ``auto`` is to be started."""
+        """Returns when ``auto`` is to be started; otherwise raises the next plan."""
         own = self.own
         same = ctx <= 0 or auto.ctx == ctx
         same_kv = not kv_type or auto.kv_types == (kv_type, kv_type)
         if self.now.ctx_cap:
-            # Only a drafter is worth fewer slots than the user's own plan has.
             better = auto[:10] > own[:10] and (
                 auto.slots >= own.slots or auto.drafter > own.drafter
             )
@@ -6265,7 +6256,6 @@ class _AsAutoPlan(Exception):
             and ((auto.ubatch, auto.batch) == (own.ubatch, own.batch) or not self.now.auto_batch)
         ):
             raise self.again(tries = self.tries[1:])
-        # Today's launch stays unless Auto's gives something back, and always if only it drafts.
         kept = (
             (own.launch, own.kv_types) == (auto.launch, auto.kv_types)
             or own.drafter > auto.drafter
@@ -6298,7 +6288,6 @@ def _batch_set_by_user(intent: GgufLoadIntent) -> bool:
 
 
 def _own_values_as_auto(intent: GgufLoadIntent, env: Optional[Mapping[str, str]] = None) -> bool:
-    """Whether the user set a context, K/V type, slots or batch sizes that Auto could have chosen itself."""
     value = (os.environ if env is None else env).get(_AS_AUTO_ENV)
     if str(value or "").strip().lower() in ("0", "off", "false", "no"):
         return False
@@ -6312,11 +6301,9 @@ def _own_values_as_auto(intent: GgufLoadIntent, env: Optional[Mapping[str, str]]
         and intent.gpu_memory_mode == "auto"
         and not intent.cpu_fallback
         and not getattr(_AUTO_RECOVERY_LOAD, "active", False)
-        # Extra arguments come last and win over any plan.
         and not _extra_args_set_any_flag(
             intent.extra_args, _CTX_OVERRIDE_FLAGS | _CACHE_TYPE_K_FLAGS | _CACHE_TYPE_V_FLAGS
         )
-        # Auto does not plan around cards that the user names there.
         and _explicit_device_ordinals_needed(intent.extra_args or ()) == 0
     )
 
@@ -42988,12 +42975,10 @@ class LlamaCppBackend:
         chat_template_override = intent.chat_template_override
         cache_type_kv = intent.cache_type_kv
         _experts_on_gpu: Optional[float] = None
-        # Stays None where the planning below failed and --fit places the model.
         _moe_resident_share_now: Optional[Callable] = None
         _as_auto = getattr(_AS_AUTO_PLAN, "plan", None)
         _as_auto_try = None if _as_auto is None else _as_auto.now
         _as_auto_trial = _as_auto_try is not None
-        # The user's own plan is known only at the start; then Auto's is compared with it.
         _as_auto_open = _as_auto is None and _own_values_as_auto(intent)
         _as_auto_cap = _as_auto_try.ctx_cap if _as_auto_trial else 0
         n_parallel = intent.n_parallel
