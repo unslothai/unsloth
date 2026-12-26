@@ -167,24 +167,43 @@ export function linesUp(edited: Uint8ClampedArray, original: Uint8ClampedArray):
   return count > 0 && total / count < 14;
 }
 
+const ringAt = (cover: Uint8ClampedArray, ring: Uint8ClampedArray) => (i: number) => ring[i + 3] > 200 && cover[i + 3] === 0;
+
+/** Cuts the area out when what lies around it is mostly clear: a model could only fill it with a solid patch. */
+export function clearArea(data: Uint8ClampedArray, cover: Uint8ClampedArray, ring: Uint8ClampedArray): boolean {
+  const around = ringAt(cover, ring);
+  let alpha = 0;
+  let count = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    if (!around(i)) continue;
+    alpha += data[i + 3];
+    count += 1;
+  }
+  if (count === 0 || alpha / count >= 128) return false;
+  for (let i = 3; i < data.length; i += 4) data[i] = Math.round(data[i] * (1 - cover[i] / 255));
+  return true;
+}
+
+/** `seen` is the picture as coarse as the model's: fine grain alone must not count as a difference. */
 export function patchIn(
   own: Uint8ClampedArray,
   made: Uint8ClampedArray,
   cover: Uint8ClampedArray,
   ring: Uint8ClampedArray,
+  seen = own,
 ): boolean {
   const shift = [0, 0, 0];
   let count = 0;
-  const around = (i: number) => ring[i + 3] > 200 && cover[i + 3] === 0;
+  const around = ringAt(cover, ring);
   for (let i = 0; i < own.length; i += 4) {
     if (!around(i)) continue;
-    for (let c = 0; c < 3; c++) shift[c] += own[i + c] - made[i + c];
+    for (let c = 0; c < 3; c++) shift[c] += seen[i + c] - made[i + c];
     count += 1;
   }
   if (count > 0) for (let c = 0; c < 3; c++) shift[c] /= count;
   let off = 0;
   for (let i = 0; count > 0 && i < own.length; i += 4) {
-    if (around(i)) for (let c = 0; c < 3; c++) off += Math.abs(own[i + c] - made[i + c] - shift[c]) / 3;
+    if (around(i)) for (let c = 0; c < 3; c++) off += Math.abs(seen[i + c] - made[i + c] - shift[c]) / 3;
   }
   if (count > 0 && off / count > 26) return false;
   for (let i = 0; i < own.length; i += 4) {

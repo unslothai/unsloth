@@ -4,9 +4,10 @@
 from __future__ import annotations
 
 import time
+from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Optional
+from typing import Iterator, Optional
 
 from core.inference import gallery_flags
 from loggers import get_logger
@@ -16,6 +17,19 @@ logger = get_logger(__name__)
 temporary_chat: ContextVar[Optional[str]] = ContextVar("temporary_chat", default = None)
 
 _KEEP_S = 24 * 3600
+
+
+@contextmanager
+def made_in(chat_id: Optional[str]) -> Iterator[None]:
+    """``chat_id`` names an unsaved chat ("" before its first message); None changes nothing."""
+    if chat_id is None:
+        yield
+        return
+    token = temporary_chat.set(chat_id)
+    try:
+        yield
+    finally:
+        temporary_chat.reset(token)
 
 
 def _galleries() -> tuple:

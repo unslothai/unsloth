@@ -244,7 +244,7 @@ def set_account_active(account_id: str, payload: AccountActiveRequest):
             from core.inference.tool_tasks import stop_account
 
             stop_account(account_id)
-            hosted_video_jobs.stop_account(account_id)
+            hosted_video_jobs.stop_account(account_id, keep = True)
             from routes.inference import retire_account_image_jobs
 
             retire_account_image_jobs(account_id)

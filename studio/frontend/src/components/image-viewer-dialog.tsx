@@ -187,6 +187,7 @@ export default function ImageViewerDialog({ images, index, open }: { images: Vie
       ? {
           read: () => Promise.resolve(blob),
           galleryId: image.galleryId,
+          temporaryChat: image.temporaryChat,
           before: image.before,
           onEdited: (edited, _show, from) =>
             void import("@/features/images/edit-bar/edit-job").then(({ galleryViewerImage }) =>

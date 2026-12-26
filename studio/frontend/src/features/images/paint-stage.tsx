@@ -197,7 +197,7 @@ export function PaintStage({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const areaRef = useRef<HTMLDivElement | null>(null);
   const live = useRef<
-    ({ pointer: number } & ({ op: Extract<Op, { kind: "stroke" }> } | { from: PaintPoint } | { pan: true })) | null
+    ({ pointer: number; pen?: boolean } & ({ op: Extract<Op, { kind: "stroke" }> } | { from: PaintPoint } | { pan: true })) | null
   >(null);
   const touches = useRef(new Map<number, PaintPoint>());
   const pinch = useRef<{ zoom: number; apart: number; at: PaintPoint } | null>(null);
@@ -356,10 +356,11 @@ export function PaintStage({
   useEffect(() => {
     if (hidden) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key.toLowerCase() !== "z" || !(event.metaKey || event.ctrlKey) || event.altKey) return;
+      const key = event.key.toLowerCase();
+      if ((key !== "z" && !(key === "y" && event.ctrlKey)) || !(event.metaKey || event.ctrlKey) || event.altKey) return;
       if (event.defaultPrevented || typingIn(event.target)) return;
       event.preventDefault();
-      if (event.shiftKey) redo();
+      if (event.shiftKey || key === "y") redo();
       else undo();
     };
     window.addEventListener("keydown", onKey);
@@ -379,12 +380,14 @@ export function PaintStage({
     const [a, b] = [...touches.current.values()];
     return { apart: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)), middle: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } };
   };
+  const dropLive = () => {
+    if (!live.current) return;
+    live.current = null;
+    setDrag(null);
+    if (memoryRef.current) setHistory(memoryRef.current.history, true);
+  };
   const startPinch = () => {
-    if (live.current) {
-      live.current = null;
-      setDrag(null);
-      if (memoryRef.current) setHistory(memoryRef.current.history, true);
-    }
+    dropLive();
     const { apart, middle } = pinchState();
     const place = placeOf(middle);
     pinch.current = place && { zoom, apart, at: place };
@@ -392,7 +395,16 @@ export function PaintStage({
 
   const onDown = (event: ReactPointerEvent<HTMLCanvasElement>) => {
     const ctx = canvasRef.current?.getContext("2d");
-    if (!ready || !ctx || (event.button !== 0 && event.button !== 1)) return;
+    // Button 5 is the eraser end of a pen.
+    if (!ready || !ctx || ![0, 1, 5].includes(event.button)) return;
+    const pen = event.pointerType === "pen";
+    // A hand resting on the screen beside the pen neither paints nor zooms.
+    if (event.pointerType === "touch" && live.current?.pen) return;
+    if (pen && touches.current.size > 0) {
+      touches.current.clear();
+      pinch.current = null;
+      dropLive();
+    }
     try {
       event.currentTarget.setPointerCapture(event.pointerId);
     } catch {
@@ -412,13 +424,14 @@ export function PaintStage({
       return;
     }
     const point = at(event);
-    if (tool === "rect") {
-      live.current = { pointer, from: point };
+    const erase = tool === "eraser" || event.button === 5;
+    if (tool === "rect" && !erase) {
+      live.current = { pointer, pen, from: point };
       return;
     }
-    const op = { kind: "stroke", erase: tool === "eraser", color: ink, radius, points: [point] } as const;
+    const op = { kind: "stroke", erase, color: ink, radius, points: [point] } as const;
     const stroke = { ...op, points: [point] };
-    live.current = { pointer, op: stroke };
+    live.current = { pointer, pen, op: stroke };
     drawStroke(ctx, stroke, [point]);
   };
   const onMove = (event: ReactPointerEvent<HTMLCanvasElement>) => {
@@ -455,6 +468,10 @@ export function PaintStage({
     const drawing = live.current;
     const kept = memoryRef.current;
     if (!drawing || drawing.pointer !== event.pointerId) return;
+    if (event.type === "pointercancel") {
+      dropLive();
+      return;
+    }
     live.current = null;
     setDrag(null);
     if (!kept || !size || "pan" in drawing) return;
@@ -462,7 +479,7 @@ export function PaintStage({
       setHistory(pushOp(kept.history, drawing.op), false);
       return;
     }
-    const rect = event.type === "pointercancel" ? null : draggedRect(drawing.from, at(event), size.width, size.height);
+    const rect = draggedRect(drawing.from, at(event), size.width, size.height);
     if (rect) setHistory(pushOp(kept.history, { kind: "rect", color: ink, rect, line: annotate ? radius * 2 : 0 }), true);
   };
 

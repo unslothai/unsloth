@@ -55,6 +55,9 @@ test("an erase changes only what was painted, in the picture's own colours", () 
   const own = original.slice();
   assert.ok(edit.patchIn(own, picture(40, 1, () => [112, 132, 212]), alpha(15, 25), alpha(8, 32)));
   assert.deepEqual(own, picture(40, 1, () => [100, 120, 200]));
+  const grain = picture(40, 1, (x) => (x % 2 ? [255, 255, 255] : [0, 0, 0]));
+  const coarse = picture(40, 1, () => [128, 128, 128]);
+  assert.ok(edit.patchIn(grain.slice(), coarse, alpha(15, 25), alpha(8, 32), coarse), "a fine grain the model cannot draw is not a difference");
   assert.equal(edit.patchIn(original, picture(40, 1, (x) => (x % 2 ? [255, 255, 255] : [0, 0, 0])), alpha(15, 25), alpha(8, 32)), false);
 });
 
@@ -68,7 +71,8 @@ test("marks reach the model as notes, plain words untouched", () => {
 
 const precisionTrigger = await import("../src/features/model-picker/components/model-selector/loaded-precision-trigger.ts");
 type Model = { kind: string; id: string; label: string };
-const { editModels: modelsNamed, editRequest, maxReferences } = loadWithStubs<{
+const models = loadWithStubs<{
+  chosenModel: (models: Model[], picked: string | null, known: boolean) => Model | null;
   editModels: (status: object | null, downloaded: object[], connected: object[], nameOf: (repo: string) => string) => Model[];
   editRequest: (model: Model, ask: object) => Record<string, unknown>;
   maxReferences: (model: object) => number;
@@ -87,6 +91,7 @@ const { editModels: modelsNamed, editRequest, maxReferences } = loadWithStubs<{
   "@/hooks/use-host-class": {},
   "@/lib/resolved-precision": { loadedTransformerPrecisionLabel: () => "FP8" },
 });
+const { editModels: modelsNamed, editRequest, maxReferences } = models;
 const editModels = (now: object | null, onDisk: object[], linked: object[]) =>
   modelsNamed(now, onDisk, linked, (repo) => `named ${repo} (Fast FP8)`);
 const status = { loaded: true, repo_id: "u/klein", gguf_filename: "q4.gguf", family: "flux.3-klein", workflows: ["txt2img", "edit"] };
@@ -137,7 +142,7 @@ const editJob = (stubs: Record<string, unknown>) =>
     "@/i18n": { translate: (key: string) => key },
     "../connection-cancel": {},
     "./edit-download": {},
-    "./edit-models": {},
+    "./edit-models": models,
     ...stubs,
   });
 
@@ -200,7 +205,7 @@ test("an edit never goes on in the next account after a sign-out", async () => {
   const finish = async (made: object) => (calls.push("saved"), made);
   assert.equal(await startEdit({ ...ask, model: { kind: "connected" }, finish }), false);
   assert.deepEqual(calls, ["drawn"]);
-  assert.match(readSrc("features/images/edit-bar/image-edit-bar.tsx"), /await finished\(\);\n\s*stillOurs\(\);\n[^;]*saveCopy\(/);
+  assert.match(readSrc("features/images/edit-bar/image-edit-bar.tsx"), /await finished\(\);\n\s*goOn\(\);\n[^;]*saveCopy\(/);
 });
 
 test("a model on another computer takes the extra pictures it takes there", () => {
@@ -231,4 +236,99 @@ test("an edit finished after moving to another picture lands beside its own orig
   assert.ok(await job.keepCopy("a", {}));
   assert.deepEqual(landed, [["a2", "a"]]);
   assert.match(readSrc("components/image-viewer-dialog.tsx"), /onEdited: \(edited, _show, from\) =>[\s\S]*?add\(from, galleryViewerImage\(edited\)\)/);
+});
+
+test("a picture never goes to a connected model the user did not pick", () => {
+  const { chosenModel } = models;
+  const [cloud] = editModels(null, [], [hosted]);
+  const local = editModels(status, [onDisk], [])[0];
+  assert.equal(chosenModel([cloud], local.id, false), null, "the local models are not listed yet");
+  assert.equal(chosenModel([cloud], null, false), null);
+  assert.equal(chosenModel([cloud], local.id, true), null, "the picked local model is gone");
+  assert.equal(chosenModel([cloud], null, true), cloud);
+  assert.equal(chosenModel([local, cloud], cloud.id, false), cloud);
+  assert.equal(chosenModel([local, cloud], "local:gone:", true), local);
+});
+
+test("an edit says where its picture came from, and which unsaved chat it belongs to", () => {
+  const ask = { prompt: "a", title: "a", image: "data:marked", width: 64, height: 64 };
+  const [model] = editModels(status, [], []);
+  const sent = (from: object) => {
+    const { source_image_id, source_image, temporary_chat } = editRequest(model, { ...ask, from });
+    return [source_image_id, source_image, temporary_chat];
+  };
+  assert.deepEqual(sent({ original: "data:clean", temporaryChat: "" }), [undefined, "data:clean", ""]);
+  assert.deepEqual(sent({ galleryId: "g", original: "data:clean" }), ["g", undefined, undefined]);
+});
+
+test("erasing in the clear part of a cut-out picture leaves it clear, inside the picture a model fills it", () => {
+  const alpha = (values: number[]) => Uint8ClampedArray.from(values.flatMap((a) => [50, 60, 70, a]));
+  const cover = alpha([0, 0, 255, 128, 0, 0]);
+  const ring = alpha([0, 255, 255, 255, 255, 0]);
+  const cut = alpha([255, 0, 255, 200, 0, 255]);
+  assert.ok(edit.clearArea(cut, cover, ring));
+  assert.deepEqual([...cut].filter((_, i) => i % 4 === 3), [255, 0, 0, 100, 0, 255]);
+  const solid = alpha([0, 255, 255, 255, 255, 0]);
+  assert.equal(edit.clearArea(solid, cover, ring), false);
+  assert.deepEqual(solid, alpha([0, 255, 255, 255, 255, 0]));
+});
+
+test("Stop while the result is being finished saves nothing and removes the model's own picture", async () => {
+  const removed: string[] = [];
+  const errors: unknown[] = [];
+  const job = editJob({
+    "@/lib/toast": { toast: { success: () => errors.push("delivered"), error: (...said: unknown[]) => errors.push(said) } },
+    "../api": {
+      generateDiffusionImage: async () => ({ images: [{ id: "raw" }] }),
+      getGenerateProgress: async () => null,
+      deleteGalleryImage: async (id: string) => removed.push(id),
+    },
+    "./edit-download": { useEditDownload: { getState: () => ({ now: null }) } },
+  });
+  const finish = async (made: object, goOn: () => void) => {
+    job.stopEdit();
+    goOn();
+    return made;
+  };
+  assert.equal(await job.startEdit({ key: "k", tool: "erase", model: { kind: "connected" }, request: () => ({}), finish }), false);
+  assert.deepEqual([removed, errors], [["raw"], []]);
+});
+
+test("leaving a tool drops what was painted for it and keeps the written notes", () => {
+  const { useEditSession } = loadWithStubs<{ useEditSession: zustand.StoreApi<Record<string, unknown> & { set: (patch: object) => void; leaveTool: () => void; clear: () => void }> }>(
+    new URL("../src/features/images/edit-bar/edit-session.ts", import.meta.url),
+    { zustand, "./edit-geometry": edit },
+  );
+  const at = { x: 0, y: 0 };
+  const { set, leaveTool } = useEditSession.getState();
+  set({ mode: "erase", erased: [{}], pins: [{ id: 1, at, text: " " }, { id: 2, at, text: "red" }], openPin: 1 });
+  leaveTool();
+  const { mode, erased, pins, openPin } = useEditSession.getState();
+  assert.deepEqual({ mode, erased, pins, openPin }, { mode: null, erased: [], pins: [{ id: 1, at, text: "red" }], openPin: null });
+  set({ shrink: 0.4 });
+  useEditSession.getState().clear();
+  assert.deepEqual([useEditSession.getState().shrink, useEditSession.getState().pins], [0.4, []], "the layer of the shown picture sets the scale");
+});
+
+test("a queued edit the server no longer knows is reported, and one lost answer does not end a load", async () => {
+  const said: unknown[] = [];
+  let asked = 0;
+  const job = editJob({
+    "@/lib/toast": { toast: { error: (...words: unknown[]) => said.push(words) } },
+    "../api": {
+      loadDiffusionModel: async () => {},
+      getDiffusionLoadProgress: async () => {
+        asked += 1;
+        if (asked === 1) throw new Error("network");
+        return { phase: "ready" };
+      },
+      getDiffusionStatus: async () => status,
+      enqueueDiffusionImage: async () => ({ id: "j", status: "queued" }),
+      listDiffusionQueue: async () => [],
+    },
+    "./edit-download": { useEditDownload: { getState: () => ({ now: null }) } },
+  });
+  const model = { kind: "downloaded", id: "a", label: "A", detail: null, source: {} };
+  assert.equal(await job.startEdit({ key: "k", tool: "describe", model, request: () => ({}) }), false);
+  assert.deepEqual([asked, said], [2, [["imageEdit.failed", { description: "imageEdit.noResult" }]]]);
 });

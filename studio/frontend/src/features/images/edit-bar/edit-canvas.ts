@@ -8,17 +8,21 @@ import {
   ERASE_SPREAD,
   type KeyColor,
   type Pin,
+  type Point,
   type Stroke,
+  clearArea,
+  cropBox,
   cutFlat,
   cutKey,
+  hasShape,
   isLoop,
   keepClear,
   linesUp,
   patchIn,
 } from "./edit-geometry";
 
-/** The server caps one picture at 32 MB; WebP keeps transparency. */
-const MAX_PNG_CHARS = 30 * 1024 * 1024;
+/** The server caps a picture sent to a model at 32 MB. */
+const MAX_SENT_CHARS = 30 * 1024 * 1024;
 
 function context(canvas: HTMLCanvasElement): CanvasRenderingContext2D {
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
@@ -40,21 +44,57 @@ async function loadPicture(url: string): Promise<HTMLImageElement> {
   return image;
 }
 
-export async function openPicture(blob: Blob): Promise<HTMLCanvasElement> {
+async function loadSized(blob: Blob): Promise<HTMLImageElement> {
   const image = await loadPicture(await blobToDataUrl(blob));
-  const { naturalWidth: width, naturalHeight: height } = image;
-  if (!width || !height) throw new Error("This picture has no size of its own, so it can't be edited.");
+  if (!image.naturalWidth || !image.naturalHeight)
+    throw new Error("This picture has no size of its own, so it can't be edited.");
+  return image;
+}
+
+function drawPart(image: HTMLImageElement, { left, top, width, height }: Box): HTMLCanvasElement {
   const size = fitWithinMaxSide(width, height, MAX_UPLOAD_IMAGE_SIDE) ?? { width, height };
   const canvas = blankCanvas(size.width, size.height);
   const ctx = context(canvas);
   ctx.imageSmoothingQuality = "high";
-  ctx.drawImage(image, 0, 0, size.width, size.height);
+  ctx.drawImage(image, left, top, width, height, 0, 0, size.width, size.height);
   return canvas;
 }
 
+export async function openPicture(blob: Blob): Promise<HTMLCanvasElement> {
+  const image = await loadSized(blob);
+  return drawPart(image, { left: 0, top: 0, width: image.naturalWidth, height: image.naturalHeight });
+}
+
+/** Cut from the file itself: a picture over the size limit is not made smaller first. Null when it has the shape already. */
+export async function croppedPicture(blob: Blob, ratio: number, center: Point): Promise<HTMLCanvasElement | null> {
+  const image = await loadSized(blob);
+  const { naturalWidth: width, naturalHeight: height } = image;
+  return hasShape(width, height, ratio) ? null : drawPart(image, cropBox(width, height, ratio, center));
+}
+
+/** For a copy to keep, never lossy. */
+export const toPng = (canvas: HTMLCanvasElement): string => canvas.toDataURL("image/png");
+
+/** For a model: a very large picture goes lossy, as JPEG where the browser writes no WebP (Safari). */
 export function toDataUrl(canvas: HTMLCanvasElement): string {
-  const png = canvas.toDataURL("image/png");
-  return png.length > MAX_PNG_CHARS ? canvas.toDataURL("image/webp", 0.95) : png;
+  const png = toPng(canvas);
+  if (png.length <= MAX_SENT_CHARS) return png;
+  const webp = canvas.toDataURL("image/webp", 0.95);
+  return webp.startsWith("data:image/webp") ? webp : onWhite(canvas).toDataURL("image/jpeg", 0.95);
+}
+
+/** The untouched file where the server keeps its type, else the picture as opened. */
+export async function originalUrl(blob: Blob, picture: HTMLCanvasElement): Promise<string> {
+  const kept = /^image\/(png|jpeg|webp|gif|bmp)$/.test(blob.type) && blob.size < (MAX_SENT_CHARS * 3) / 4;
+  return kept ? blobToDataUrl(blob) : toDataUrl(picture);
+}
+
+function resized(picture: HTMLCanvasElement, to: { width: number; height: number }): HTMLCanvasElement {
+  const canvas = blankCanvas(to.width, to.height);
+  const ctx = context(canvas);
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(picture, 0, 0, canvas.width, canvas.height);
+  return canvas;
 }
 
 function copyOf(picture: HTMLCanvasElement): [HTMLCanvasElement, CanvasRenderingContext2D] {
@@ -151,28 +191,30 @@ function areaOf(picture: HTMLCanvasElement, strokes: readonly Stroke[], spread: 
   return pixels(canvas).data;
 }
 
+/** Null when the area lies in the picture, so a model has to fill it. */
+export function clearedFrom(picture: HTMLCanvasElement, strokes: readonly Stroke[]): HTMLCanvasElement | null {
+  if (!hasTransparency(picture)) return null;
+  const canvas = blankCanvas(picture.width, picture.height);
+  const own = pixels(picture);
+  if (!clearArea(own.data, areaOf(picture, strokes, ERASE_SPREAD * 1.15), areaOf(picture, strokes, ERASE_SPREAD * 2))) return null;
+  context(canvas).putImageData(own, 0, 0);
+  return canvas;
+}
+
 export function erasedFrom(
   picture: HTMLCanvasElement,
   edited: HTMLCanvasElement,
   strokes: readonly Stroke[],
 ): HTMLCanvasElement {
   const canvas = onWhite(picture);
-  const made = blankCanvas(picture.width, picture.height);
-  const madeCtx = context(made);
-  madeCtx.imageSmoothingQuality = "high";
-  madeCtx.drawImage(edited, 0, 0, made.width, made.height);
+  const made = resized(edited, picture);
+  const seen = resized(resized(canvas, edited), picture);
   const own = pixels(canvas);
   const cover = areaOf(picture, strokes, ERASE_SPREAD * 1.15);
   const ring = areaOf(picture, strokes, ERASE_SPREAD * 2);
-  if (!patchIn(own.data, pixels(made).data, cover, ring)) return edited;
+  if (!patchIn(own.data, pixelsOf(made), cover, ring, pixelsOf(seen))) return edited;
   keepClear(own.data, pixelsOf(picture), cover);
   context(canvas).putImageData(own, 0, 0);
-  return canvas;
-}
-
-export function cropped(picture: HTMLCanvasElement, box: Box): HTMLCanvasElement {
-  const canvas = blankCanvas(box.width, box.height);
-  context(canvas).drawImage(picture, -box.left, -box.top);
   return canvas;
 }
 

@@ -45,7 +45,7 @@ _FILENAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]
 _SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 _QUANT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}")
 _UPDATED = re.compile(r"\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}Z)?")
-_NOT_TEXT = re.compile(r"[<>\x00-\x1f\x7f]|https?:|www\.|javascript:", re.IGNORECASE)
+_NOT_TEXT = re.compile(r"[<>]|https?:|www\.|javascript:", re.IGNORECASE)
 
 _MAX_MODEL_BYTES = 2 * 10**12
 
@@ -58,7 +58,10 @@ def _text(value: Any, limit: int) -> Optional[str]:
     if not isinstance(value, str):
         return None
     text = value.strip()
-    return text if text and len(text) <= limit and not _NOT_TEXT.search(text) else None
+    # isprintable: a lone surrogate cannot be sent, and an invisible mark can make text read as another.
+    if not text.isprintable() or _NOT_TEXT.search(text):
+        return None
+    return text if 0 < len(text) <= limit else None
 
 
 def _repo(value: Any) -> Optional[str]:
@@ -218,7 +221,7 @@ def _group(entry: dict[str, Any]) -> Optional[dict[str, Any]]:
 def _setting(entry: dict[str, Any]) -> Optional[dict[str, Any]]:
     model, scope = _repo(entry.get("model")), entry.get("scope")
     steps = _integer(entry.get("steps"), 1, 100)
-    guidance = _number(entry.get("guidance"), 0, 30)
+    guidance = _number(entry.get("guidance"), 0, 20)
     if model is None or scope not in _SCOPES or steps is None or guidance is None:
         return None
     if not _known_family(scope, model):
@@ -437,9 +440,9 @@ def refresh() -> bool:
             fresh = validate(raw, "dev")
             if fresh is None:
                 raise ValueError("not a usable catalog")
-            if held is None or _updated_at(fresh["updated"]) >= _updated_at(held["updated"]):
-                cache.update(catalog = raw, etag = new_etag)
-                changed = True
+            # Whatever its date: a list taken back on main, or dated too far ahead, must not stay here.
+            cache.update(catalog = raw, etag = new_etag)
+            changed = True
         reached = True
     except Exception as exc:  # noqa: BLE001 - an optional list never surfaces an error
         logger.debug("media_catalog.refresh_failed", error = str(exc))

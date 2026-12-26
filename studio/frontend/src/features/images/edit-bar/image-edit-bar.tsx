@@ -19,7 +19,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { ArrowUpIcon } from "lucide-react";
-import { type KeyboardEvent, type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, type MouseEvent, type ReactNode, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { FLOATING, type ViewerEditor } from "@/components/media-viewer";
 import { Button } from "@/components/ui/button";
@@ -48,7 +48,8 @@ import { useEdgeFades } from "@/hooks/use-edge-fades";
 import { type GalleryImage, deleteGalleryImage, fetchGalleryBlob } from "../api";
 import { ANNOTATION_COLORS } from "../edit-conditioning";
 import {
-  cropped,
+  clearedFrom,
+  croppedPicture,
   cutFlatBackground,
   cutKeyBackground,
   erasedFrom,
@@ -56,14 +57,15 @@ import {
   hasTransparency,
   onWhite,
   openPicture,
+  originalUrl,
   paintedOver,
   pixelsOf,
   toDataUrl,
+  toPng,
   withMarks,
 } from "./edit-canvas";
 import {
   SHAPES,
-  cropBox,
   cutoutPrompt,
   describePrompt,
   erasePrompt,
@@ -75,7 +77,7 @@ import {
 } from "./edit-geometry";
 import { type EditDownload, type EditModelOffer, useEditDownload } from "./edit-download";
 import { type EditJob, fetchEditModel, keepCopy, saveCopy, setEditHost, startEdit, stopEdit, useEditJob } from "./edit-job";
-import { type EditModel, editRequest, maxReferences, useEditModels } from "./edit-models";
+import { type EditModel, type EditSource, editRequest, maxReferences, useEditModels } from "./edit-models";
 import { EditModelOfferCard } from "./edit-offer";
 import { type EditMode, useEditSession } from "./edit-session";
 
@@ -133,7 +135,7 @@ function BrushSize() {
       step={2}
       value={[Math.round(thickness * 1000)]}
       onValueChange={([value]) => useEditSession.getState().set({ thickness: value / 1000 })}
-      className="mx-2 w-24 shrink-0 max-sm:w-12"
+      className="mx-2 w-24 shrink-0 max-sm:w-12 max-[359px]:hidden"
     />
   );
 }
@@ -305,7 +307,7 @@ function ModelMenu({
         </DropdownMenuRadioGroup>
         {groups.length === 0 && (
           <>
-            <p className="px-3 py-2 text-sm text-muted-foreground">{needs ?? t("imageEdit.noModels")}</p>
+            <p className="px-3 py-2 text-sm text-muted-foreground">{known ? (needs ?? t("imageEdit.noModels")) : t("common.loading")}</p>
             {known && <EditModelOfferCard onGet={onGet} />}
           </>
         )}
@@ -326,10 +328,10 @@ function ModelMenu({
 async function swapFor(
   made: GalleryImage,
   finished: () => Parameters<typeof saveCopy>[0] | Promise<Parameters<typeof saveCopy>[0]>,
-  stillOurs: () => void,
+  goOn: () => void,
 ): Promise<GalleryImage> {
   const copy = await finished();
-  stillOurs();
+  goOn();
   const kept = await saveCopy(copy);
   await deleteGalleryImage(made.id).catch(() => undefined);
   return kept;
@@ -376,7 +378,7 @@ export default function ImageEditBar({
 }) {
   const t = useT();
   const session = useEditSession();
-  const { mode, marks, erased, pins, color, shape, extend, set, clear } = session;
+  const { mode, marks, erased, pins, color, shape, extend, set, clear, leaveTool } = session;
   const job = useEditJob((state) => state.job);
   const { models, model, known, pick } = useEditModels(job !== null);
   const [text, setText] = useState("");
@@ -384,6 +386,21 @@ export default function ImageEditBar({
   const download = useEditDownload((state) => state.now);
   const [modelsOpen, setModelsOpen] = useState(false);
   const [waiting, setWaiting] = useState<{ needs: string; run: (model: EditModel) => void } | null>(null);
+  const runWaiting = useEffectEvent((chosen: EditModel) => {
+    if (!waiting || !modelsOpen) return;
+    setWaiting(null);
+    setModelsOpen(false);
+    waiting.run(chosen);
+  });
+  // Asked before the list of models was read.
+  useEffect(() => {
+    if (model && model.kind !== "arriving") runWaiting(model);
+  }, [model]);
+  const pickModel = (id: string) => {
+    pick(id);
+    const chosen = models.find((option) => option.id === id);
+    if (chosen) runWaiting(chosen);
+  };
   const withModel = (needs: string, run: (model: EditModel) => void) => {
     if (model) {
       run(model);
@@ -434,8 +451,12 @@ export default function ImageEditBar({
       setPreparing(false);
     }
   };
-  const read = async () => openPicture(await editor.read());
-  const galleryId = editor.galleryId;
+  const { galleryId, temporaryChat } = editor;
+  const read = async (): Promise<{ picture: HTMLCanvasElement; from: EditSource }> => {
+    const blob = await editor.read();
+    const picture = await openPicture(blob);
+    return { picture, from: { galleryId, temporaryChat, original: galleryId ? undefined : await originalUrl(blob, picture) } };
+  };
   const shownKey = useRef<string | null>(null);
   useEffect(() => {
     shownKey.current = itemKey;
@@ -458,9 +479,11 @@ export default function ImageEditBar({
   };
   const sendWith = (model: EditModel) => {
     void attempt(async () => {
-      const picture = onWhite(await read());
+      const { picture: source, from } = await read();
+      const picture = onWhite(source);
       const drawn = marks.length > 0;
-      const image = toDataUrl(drawn || written.length > 0 ? withMarks(picture, marks, written) : picture);
+      const marked = drawn || written.length > 0;
+      const image = toDataUrl(marked ? withMarks(picture, marks, written) : picture);
       const prompt = describePrompt(text, { drawn, pins: written });
       set({ mode: null, openPin: null });
       setPreparing(false);
@@ -476,7 +499,7 @@ export default function ImageEditBar({
             width: picture.width,
             height: picture.height,
             references: references.map((reference) => reference.url),
-            galleryId,
+            from: marked ? from : { ...from, original: undefined },
           }),
       });
       if (!done) return;
@@ -491,7 +514,12 @@ export default function ImageEditBar({
   };
   const eraseWith = (model: EditModel) => {
     void attempt(async () => {
-      const source = await read();
+      const { picture: source, from } = await read();
+      const cleared = clearedFrom(source, erased);
+      if (cleared) {
+        if (await keepCopy(itemKey, { image: toPng(cleared), workflow: "erase", prompt: name, from })) set({ mode: null, erased: [] });
+        return;
+      }
       const picture = onWhite(source);
       const key = keyColorFor(pixelsOf(picture));
       const image = toDataUrl(paintedOver(picture, erased, key));
@@ -502,38 +530,38 @@ export default function ImageEditBar({
         tool: "erase",
         model,
         request: (target) =>
-          editRequest(target, { prompt: erasePrompt(key), title: name, image, width: picture.width, height: picture.height, galleryId }),
-        finish: (made, stillOurs) =>
+          editRequest(target, { prompt: erasePrompt(key), title: name, image, width: picture.width, height: picture.height, from }),
+        finish: (made, goOn) =>
           swapFor(made, async () => ({
-            image: toDataUrl(erasedFrom(source, await openPicture(await fetchGalleryBlob(made.url)), erased)),
+            image: toPng(erasedFrom(source, await openPicture(await fetchGalleryBlob(made.url)), erased)),
             workflow: "erase",
             prompt: name,
-            galleryId,
-          }), stillOurs),
+            from,
+          }), goOn),
       });
       if (!done && stillHere()) set({ mode: "erase" });
     });
   };
 
-  const cutCopy = (canvas: HTMLCanvasElement) =>
-    ({ image: toDataUrl(canvas), workflow: "cutout", prompt: name, galleryId }) as const;
+  const cutCopy = (canvas: HTMLCanvasElement, from: EditSource) =>
+    ({ image: toPng(canvas), workflow: "cutout", prompt: name, from }) as const;
   const cutout = () => {
     if (busy) return;
     void attempt(async () => {
-      const picture = await read();
+      const { picture, from } = await read();
       if (hasTransparency(picture)) {
         toast.info(t("imageEdit.alreadyClear"));
         return;
       }
       const flat = cutFlatBackground(picture);
       if (flat) {
-        await keepCopy(itemKey, cutCopy(flat));
+        await keepCopy(itemKey, cutCopy(flat, from));
         return;
       }
-      withModel(t("imageEdit.toolNeedsModel", { tool: t("imageEdit.removeBackground") }), (model) => void cutWith(model, picture));
+      withModel(t("imageEdit.toolNeedsModel", { tool: t("imageEdit.removeBackground") }), (model) => void cutWith(model, picture, from));
     });
   };
-  const cutWith = (model: EditModel, picture: HTMLCanvasElement) =>
+  const cutWith = (model: EditModel, picture: HTMLCanvasElement, from: EditSource) =>
     attempt(async () => {
       const key = keyColorFor(pixelsOf(picture));
       const image = toDataUrl(picture);
@@ -543,11 +571,11 @@ export default function ImageEditBar({
         tool: "cutout",
         model,
         request: (target) =>
-          editRequest(target, { prompt: cutoutPrompt(key), title: name, image, width: picture.width, height: picture.height, galleryId }),
-        finish: async (made, stillOurs) => {
+          editRequest(target, { prompt: cutoutPrompt(key), title: name, image, width: picture.width, height: picture.height, from }),
+        finish: async (made, goOn) => {
           const cut = cutKeyBackground(picture, await openPicture(await fetchGalleryBlob(made.url)), key);
           if (!cut) throw new Error(t("imageEdit.cutoutFailed"));
-          return swapFor(made, () => cutCopy(cut), stillOurs);
+          return swapFor(made, () => cutCopy(cut, from), goOn);
         },
       });
     });
@@ -559,15 +587,15 @@ export default function ImageEditBar({
   };
   const reshapeWith = (model: EditModel | null) => {
     void attempt(async () => {
-      const picture = await read();
+      const { picture, from } = await read();
       const ratio = shapeRatio(shape);
-      if (hasShape(picture.width, picture.height, ratio)) {
-        toast.info(t("imageEdit.alreadyShape", { shape }));
+      const crop = model ? null : await croppedPicture(await editor.read(), ratio, useEditSession.getState().center);
+      if (crop) {
+        await keepCopy(itemKey, { image: toPng(crop), workflow: "resize", prompt: name, from });
         return;
       }
-      if (!model) {
-        const box = cropBox(picture.width, picture.height, ratio, useEditSession.getState().center);
-        await keepCopy(itemKey, { image: toDataUrl(cropped(picture, box)), workflow: "resize", prompt: name, galleryId });
+      if (!model || hasShape(picture.width, picture.height, ratio)) {
+        toast.info(t("imageEdit.alreadyShape", { shape }));
         return;
       }
       const box = grownBox(picture.width, picture.height, ratio);
@@ -581,7 +609,7 @@ export default function ImageEditBar({
         model,
         canvas: { ...box, of: { width: picture.width, height: picture.height } },
         request: (target) =>
-          editRequest(target, { prompt: extendPrompt(), title: name, image, width: larger.width, height: larger.height, galleryId }),
+          editRequest(target, { prompt: extendPrompt(), title: name, image, width: larger.width, height: larger.height, from }),
       });
       if (!done && stillHere()) set({ mode: "resize" });
     });
@@ -589,8 +617,8 @@ export default function ImageEditBar({
 
   const saveMarkup = () =>
     void attempt(async () => {
-      const picture = await read();
-      await keepCopy(itemKey, { image: toDataUrl(withMarks(picture, marks, pins)), workflow: "markup", prompt: name, galleryId });
+      const { picture, from } = await read();
+      await keepCopy(itemKey, { image: toPng(withMarks(picture, marks, written)), workflow: "markup", prompt: name, from });
     });
 
   const addReferences = async (picked: Iterable<File>) => {
@@ -624,7 +652,6 @@ export default function ImageEditBar({
     if (id === "erase" || id === "comment") withModel(t("imageEdit.toolNeedsModel", { tool: t(`imageEdit.${id}`) }), open);
     else open();
   };
-  const leaveTool = () => set({ mode: null, openPin: null, erased: [], pins: written.map((pin, at) => ({ ...pin, id: at + 1 })) });
 
   const undo = mode === "erase" ? erased : marks;
   const undoLast = () => set(mode === "erase" ? { erased: erased.slice(0, -1) } : { marks: marks.slice(0, -1) });
@@ -633,14 +660,12 @@ export default function ImageEditBar({
     <>
       {mode === "markup" && (
         <>
-          <div role="radiogroup" aria-label={t("imageEdit.color")} className="flex items-center gap-1 pl-1.5">
+          <div role="group" aria-label={t("imageEdit.color")} className="flex items-center gap-1 pl-1.5">
             {ANNOTATION_COLORS.map(({ name, value }) => (
-              // biome-ignore lint/a11y/useSemanticElements: a swatch, not a form field
               <button
                 key={value}
                 type="button"
-                role="radio"
-                aria-checked={color === value}
+                aria-pressed={color === value}
                 aria-label={name}
                 title={name}
                 onClick={() => set({ color: value })}
@@ -661,19 +686,17 @@ export default function ImageEditBar({
         <>
           <ShapeRow />
           <Divider />
-          <div role="radiogroup" aria-label={t("imageEdit.resizeHow")} className="flex shrink-0 rounded-xl bg-wash-8 p-0.5">
+          <div role="group" aria-label={t("imageEdit.resizeHow")} className="flex shrink-0 rounded-xl bg-wash-8 p-0.5">
             {([false, true] as const).map((grow) => (
-              // biome-ignore lint/a11y/useSemanticElements: a two-way switch, not a form field
               <button
                 key={String(grow)}
                 type="button"
-                role="radio"
-                aria-checked={extend === grow}
+                aria-pressed={extend === grow}
                 title={t(grow ? "imageEdit.extendHint" : "imageEdit.cropHint")}
                 onClick={() =>
                   grow ? withModel(t("imageEdit.toolNeedsModel", { tool: t("imageEdit.extend") }), () => set({ extend: true })) : set({ extend: false })
                 }
-                className="h-8 cursor-pointer rounded-[0.6rem] px-2.5 text-sm text-foreground/70 outline-none focus-visible:ring-2 focus-visible:ring-ring aria-checked:bg-wash-12 aria-checked:text-foreground"
+                className="h-8 cursor-pointer rounded-[0.6rem] px-2.5 text-sm text-foreground/70 outline-none focus-visible:ring-2 focus-visible:ring-ring aria-pressed:bg-wash-12 aria-pressed:text-foreground"
               >
                 {t(grow ? "imageEdit.extend" : "imageEdit.crop")}
               </button>
@@ -719,7 +742,7 @@ export default function ImageEditBar({
     <>
       {TOOLS.map(({ id, label, icon }) => (
         <ToolButton key={id} icon={icon} label={t(label)} disabled={busy} onClick={() => openTool(id)}>
-          <span className="max-sm:hidden">{t(label)}</span>
+          <span className="whitespace-nowrap max-[859px]:hidden">{t(label)}</span>
         </ToolButton>
       ))}
       {editor.before && (
@@ -748,14 +771,14 @@ export default function ImageEditBar({
   return (
     <div
       data-edit-bar=""
-      className={cn("pointer-events-none absolute inset-x-0 z-20 mx-auto flex w-full max-w-172 flex-col items-center gap-2.5 px-3", className)}
+      className={cn("pointer-events-none absolute inset-x-0 z-20 mx-auto flex max-w-172 flex-col items-center gap-2.5 px-3", className)}
     >
       {!job && (
         <div
           ref={toolbar}
           role="toolbar"
           aria-label={t("imageEdit.tools")}
-          className={cn("pointer-events-auto flex max-w-full items-center rounded-2xl p-1 ", SURFACE)}
+          className={cn("pointer-events-auto flex max-w-full items-center rounded-2xl p-1 md:max-w-none", SURFACE)}
           style={{ transform: `translate(${moved.x}px, ${moved.y}px)` }}
         >
           <span
@@ -867,7 +890,7 @@ export default function ImageEditBar({
               known={known}
               needs={waiting?.needs ?? null}
               onGet={getModel}
-              onPick={pick}
+              onPick={pickModel}
               onOpenEditor={onOpenEditor}
               open={modelsOpen}
               onOpenChange={openModels}

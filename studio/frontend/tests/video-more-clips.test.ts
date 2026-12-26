@@ -5,7 +5,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { VideoGenerateProgress, VideoQueueJob } from "../src/features/video/api.ts";
-import { newClip, progressReading, queueReading, runSeeds } from "../src/features/video/more-clips.ts";
+import * as moreClips from "../src/features/video/more-clips.ts";
+import * as videoQueue from "../src/features/video/video-queue.ts";
+
+import { open, react } from "./helpers/component-view.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
+
+const { newClip, progressReading, queueReading, runSeeds } = moreClips;
 
 const job = (id: string, status: VideoQueueJob["status"], error: string | null = null) =>
   ({ video_id: id, status, queue_position: 2, eta_seconds: 90, prompt: "a fox", error }) as VideoQueueJob;
@@ -57,4 +63,34 @@ test("a clip found nowhere is dropped only after several polls", () => {
 test("each run takes the next seed and wraps instead of passing the largest one", () => {
   assert.deepEqual(runSeeds(7, 3), [7, 8, 9]);
   assert.deepEqual(runSeeds(Number.MAX_SAFE_INTEGER, 2), [Number.MAX_SAFE_INTEGER, 0]);
+});
+
+test("Cancel all takes the waiting clips first, so none starts, and is charged, in a freed place", async () => {
+  const order: string[] = [];
+  const { useMoreClips } = loadWithStubs<typeof import("../src/features/video/use-more-clips.ts")>(
+    new URL("../src/features/video/use-more-clips.ts", import.meta.url),
+    {
+      react,
+      "./more-clips": moreClips,
+      "./video-queue": videoQueue,
+      "./api": {
+        cancelVideoGeneration: async (id: string) => {
+          order.push(`ask ${id}`);
+          await new Promise((done) => setImmediate(done));
+          order.push(`done ${id}`);
+        },
+      },
+    },
+  );
+  let hook!: ReturnType<typeof useMoreClips>;
+  const view = open(() => {
+    hook = useMoreClips({ onCompleted: () => undefined, onFailed: () => undefined });
+    return null;
+  });
+  await view.settle();
+  hook.add("runs", null, { status: "rendering" });
+  hook.add("waits", null, { position: 1 });
+  await hook.cancelAll();
+  view.close();
+  assert.deepEqual(order, ["ask waits", "done waits", "ask runs", "done runs"]);
 });

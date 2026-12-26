@@ -7,10 +7,11 @@ import test from "node:test";
 import type { ConnectedVideoModel, VideoGenerateRequest } from "../src/features/video/api.ts";
 import {
   chargesAfterStop,
-  isSecondClick,
   isUnanswered,
   newRequestId,
   orderNotice,
+  orderSummary,
+  partlyTaken,
   requestToSend,
   sendClip,
 } from "../src/features/video/clip-order.ts";
@@ -23,12 +24,6 @@ const request = (extra: Partial<VideoGenerateRequest> = {}): VideoGenerateReques
   seed: 1,
   request_id: "first",
   ...extra,
-});
-
-test("the second press of a double-click is ignored, a later one is not", () => {
-  assert.equal(isSecondClick(null, 0), false);
-  assert.equal(isSecondClick(1000, 1200), true);
-  assert.equal(isSecondClick(1000, 1500), false);
 });
 
 test("a lost answer is asked for again under the same id; a refusal never is", async () => {
@@ -83,6 +78,19 @@ test("the order says how many clips, how long, and the price only where one is p
   assert.equal(orderNotice(MODEL, silent, 1), "4 s clip, about $0.80, billed by OpenRouter");
   const large = { ...kept, choices: { resolution: "4K" } };
   assert.equal(orderNotice(MODEL, large, 2), "2 clips, 16 s in total, billed by OpenRouter");
+});
+
+test("many clips or a high price ask before anything is ordered", () => {
+  const kept = NO_CONNECTED_SETTINGS;
+  assert.deepEqual([1, 3, 4].map((clips) => orderSummary(MODEL, kept, clips).asksFirst), [false, false, true]);
+  const unpriced = { ...MODEL, second_prices: {} };
+  assert.deepEqual([4, 5].map((clips) => orderSummary(unpriced, kept, clips).asksFirst), [false, true]);
+});
+
+test("when only some clips were taken, the page says how many are left", () => {
+  assert.equal(partlyTaken(5, 0), null);
+  assert.equal(partlyTaken(5, 2), "2 of 5 clips were taken. The number of clips is now set to the 3 that are left.");
+  assert.equal(partlyTaken(3, 2), "2 of 3 clips were taken. The number of clips is now set to the 1 that is left.");
 });
 
 test("stopping asks first only when a started clip would still be charged for", () => {

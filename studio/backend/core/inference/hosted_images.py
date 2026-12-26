@@ -274,8 +274,15 @@ def gemini_body(
     size: Optional[tuple[int, int]],
     choices: Mapping[str, str],
 ) -> dict[str, Any]:
+    from core.inference.image_sources import media_type
+
     parts: list[dict[str, Any]] = [
-        {"inlineData": {"mimeType": "image/png", "data": base64.b64encode(image).decode("ascii")}}
+        {
+            "inlineData": {
+                "mimeType": media_type(image) or "image/png",
+                "data": base64.b64encode(image).decode("ascii"),
+            }
+        }
         for image in images
     ]
     parts.append({"text": prompt})
@@ -325,13 +332,19 @@ def gemini_image(payload: Any) -> str:
     )
 
 
+_KEY_REFUSED = "The provider refused the API key. Check it in Settings, Model providers."
+
+
 def error_text(body: Any, status: int) -> str:
+    if status == 401:
+        # The provider's own text repeats part of the key.
+        return _KEY_REFUSED
     error = body.get("error") if isinstance(body, dict) else None
     message = error.get("message") if isinstance(error, dict) else error
     if isinstance(message, str) and message.strip():
         return " ".join(message.split())[:500]
-    if status in (401, 403):
-        return "The provider refused the API key. Check it in Settings, Model providers."
+    if status == 403:
+        return _KEY_REFUSED
     if status == 429:
         return "The provider's rate or spending limit was reached. Try again later."
     return f"The provider answered with an error (HTTP {status})."

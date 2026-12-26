@@ -28,7 +28,7 @@ import {
 import { cancelConnectionImageGeneration } from "../connection-cancel";
 import { type EditModelOffer, patchEditDownload, useEditDownload } from "./edit-download";
 import type { Box } from "./edit-geometry";
-import { type EditModel, type LoadedEditModel, type ReadyEditModel, arrivingModel, editWorkflow } from "./edit-models";
+import { type EditModel, type LoadedEditModel, type ReadyEditModel, type EditSource, arrivingModel, editWorkflow, sourceFields } from "./edit-models";
 
 export type EditTool = "describe" | "cutout" | "erase" | "extend";
 
@@ -102,7 +102,8 @@ async function load(
   // The load starts in the background, so null can come first.
   for (let quiet = 0; quiet < 6; ) {
     if (stopped()) throw new Stopped();
-    const { phase, error } = await getDiffusionLoadProgress();
+    // One lost answer does not end a load that goes on.
+    const { phase, error } = await getDiffusionLoadProgress().catch(() => ({ phase: null, error: null }));
     if (phase === "error") throw new Error(error || translate("imageEdit.loadFailed", { model: source.label }));
     if (phase === "ready") break;
     if (phase === null) quiet += 1;
@@ -178,7 +179,8 @@ async function runHere(body: DiffusionGenerateRequest, stop: { asked: boolean })
     if (progress?.active) patch({ progress });
     const jobs = await listDiffusionQueue().catch(() => null);
     const now = jobs?.find((other) => other.id === job.id);
-    if (jobs && !now) throw new Stopped();
+    // Gone without a Stop: the server was restarted, or its finished jobs were cleared.
+    if (jobs && !now) throw stop.asked ? new Stopped() : new Error(translate("imageEdit.noResult"));
     if (now) job = now;
   }
   if (job.status === "cancelled") throw new Stopped();
@@ -191,8 +193,9 @@ async function runThere(body: DiffusionGenerateRequest, stop: { asked: boolean }
   let done = false;
   void (async () => {
     let told = false;
-    while (!done) {
+    while (true) {
       await pause(POLL_MS);
+      if (done) return;
       if (stop.asked && !told) {
         told = true;
         await cancelConnectionImageGeneration().catch(() => undefined);
@@ -226,7 +229,7 @@ export async function startEdit(ask: {
   model: EditModel;
   canvas?: EditJob["canvas"];
   request: (model: ReadyEditModel) => DiffusionGenerateRequest;
-  finish?: (made: GalleryImage, stillOurs: () => void) => Promise<GalleryImage>;
+  finish?: (made: GalleryImage, goOn: () => void) => Promise<GalleryImage>;
 }): Promise<boolean> {
   if (useEditJob.getState().job) return false;
   const epoch = getAuthSessionEpoch();
@@ -235,6 +238,11 @@ export async function startEdit(ask: {
   const stillOurs = () => {
     if (getAuthSessionEpoch() !== epoch) throw new Stopped();
   };
+  const goOn = () => {
+    stillOurs();
+    if (stop.asked) throw new Stopped();
+  };
+  let unfinished: string | null = null;
   stopRequest = stop;
   useEditJob.setState({
     job: {
@@ -255,20 +263,22 @@ export async function startEdit(ask: {
               throw new Stopped();
             })
           : ask.model;
-    if (stop.asked) throw new Stopped();
-    stillOurs();
+    goOn();
     const body = ask.request(model);
     const made = await (model.kind === "connected" ? runThere(body, stop) : runHere(body, stop));
     stillOurs();
-    const kept = ask.finish ? await ask.finish(made, stillOurs) : made;
+    unfinished = ask.finish ? made.id : null;
+    const kept = ask.finish ? await ask.finish(made, goOn) : made;
     stillOurs();
     deliver(ask.key, kept);
     return true;
   } catch (error) {
-    if (!(error instanceof Stopped) && getAuthSessionEpoch() === epoch) {
-      toast.error(translate("imageEdit.failed"), {
-        description: error instanceof Error ? error.message : undefined,
-      });
+    if (getAuthSessionEpoch() === epoch) {
+      if (!(error instanceof Stopped)) {
+        toast.error(translate("imageEdit.failed"), {
+          description: error instanceof Error ? error.message : undefined,
+        });
+      } else if (unfinished) void deleteGalleryImage(unfinished).catch(() => undefined);
     }
     return false;
   } finally {
@@ -278,7 +288,7 @@ export async function startEdit(ask: {
 }
 
 export async function saveCopy(
-  copy: { image: string; workflow: "resize" | "cutout" | "markup" | "erase"; prompt: string; galleryId?: string },
+  copy: { image: string; workflow: "resize" | "cutout" | "markup" | "erase"; prompt: string; from?: EditSource },
 ): Promise<GalleryImage> {
   return parseJson(
     await authFetch("/api/inference/images/gallery", {
@@ -288,7 +298,7 @@ export async function saveCopy(
         image: copy.image,
         workflow: copy.workflow,
         prompt: copy.prompt,
-        source_image_id: copy.galleryId,
+        ...sourceFields(copy.from),
       }),
     }),
   );

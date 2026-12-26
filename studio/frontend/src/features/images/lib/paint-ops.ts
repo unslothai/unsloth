@@ -27,6 +27,16 @@ export function emptyHistory<Bitmap>(): PaintHistory<Bitmap> {
   return { done: [], undone: [] };
 }
 
+/** One click on another picture is not the end of the painting: coming back to the same one finds it again. */
+export function paintForSource<M extends { image: string; history: PaintHistory }>(
+  now: M | null,
+  left: M | null,
+  image: string | null,
+): { now: M | null; left: M | null } {
+  const kept = now?.history.done.length ? now : left;
+  return { now: kept !== null && kept.image === image ? kept : null, left: kept };
+}
+
 export function pushOp<B>(history: PaintHistory<B>, op: PaintOp<B>): PaintHistory<B> {
   return { done: [...history.done, op], undone: [] };
 }

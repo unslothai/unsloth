@@ -9,6 +9,7 @@ import {
   draggedRect,
   emptyHistory,
   paintColors,
+  paintForSource,
   type PaintHistory,
   type PaintOp,
   paintState,
@@ -64,4 +65,13 @@ test("restored marks name the colors they were drawn in, ignoring soft edges, an
   const { done } = paint({ kind: "bitmap", bitmap: null, replace: true, empty: false, colors }, stroke("#ff2020"));
   assert.equal(paintState(done), "painted");
   assert.deepEqual(paintColors(done), ["#1f6bff", "#ff2020"]);
+});
+
+test("a painting is found again after a look at another picture", () => {
+  const a = { image: "a", history: paint(stroke()) };
+  const away = paintForSource(a, null, "b");
+  assert.deepEqual(away, { now: null, left: a });
+  assert.equal(paintForSource({ image: "b", history: emptyHistory() }, away.left, "a").now, a);
+  assert.equal(paintForSource({ image: "b", history: paint(stroke()) }, away.left, "a").now, null);
+  assert.equal(paintForSource(a, null, null).now, null);
 });

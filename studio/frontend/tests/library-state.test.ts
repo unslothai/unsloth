@@ -203,6 +203,7 @@ function loadStore(
         refresh: () => Promise<void>;
         removeItem: (id: string, fingerprint?: string) => Promise<void>;
         patchItem: (id: string, patch: Partial<Item>) => Promise<void>;
+        keepBeside: (id: string, from: string) => void;
       }>
     >;
   }>(new URL("../src/features/library/store.ts", import.meta.url), {
@@ -246,6 +247,24 @@ function loadStore(
 }
 
 const item = (id: string, name = id): Item => ({ id, name, favorite: false, folderId: null });
+
+test("an edit is filed in the folder of the picture it was made from", async () => {
+  const filed: unknown[] = [];
+  const store = loadStore({
+    getLibrary: async () => ({
+      items: [{ ...item("image:a"), folderId: "trip" }, { ...item("upload:b"), folderId: "trip" }, item("image:c"), item("image:1"), item("image:2"), item("image:3")],
+      folders: [],
+    }),
+    updateLibraryItem: async (id: string, patch: object) => filed.push([id, patch]),
+  });
+  await store.getState().refresh();
+  const { keepBeside } = store.getState();
+  keepBeside("image:1", "a");
+  keepBeside("image:2", "upload:b");
+  keepBeside("image:3", "c");
+  await new Promise((resolve) => setTimeout(resolve));
+  assert.deepEqual(filed, [["image:1", { folderId: "trip" }], ["image:2", { folderId: "trip" }]]);
+});
 
 test("a failed edit is undone locally when the refresh meant to undo it fails too", async () => {
   let online = true;

@@ -159,6 +159,7 @@ def test_a_bad_artifact_is_skipped(artifact):
     [
         ({"steps": True}, False),
         ({"guidance": float("nan")}, False),
+        ({"guidance": 20.5}, False),
         ({"model": "unsloth/Totally-Unknown-Model"}, False),
         ({"file": "<x>"}, False),
         ({"width": 1023, "height": 1024, "note": "see https://evil.example"}, True),
@@ -221,7 +222,6 @@ def test_a_download_is_stored_and_the_next_check_sends_its_etag(monkeypatch):
         FakeResponse(_body({**BUNDLED, "updated": "2099-02-01", "groups": {}})),
         FakeResponse(_body({**BUNDLED, "updated": "soon"})),
         FakeResponse(_body(_edition("2099-02-01", "Moved")), url = "https://evil.example/x.json"),
-        FakeResponse(_body(_edition("2098-01-01", "Older"))),
         urllib.error.HTTPError(updates.CATALOG_URL, 500, "Server Error", Message(), None),
         TimeoutError("slow"),
     ],
@@ -231,6 +231,21 @@ def test_a_failed_refresh_keeps_the_previous_good_copy(monkeypatch, bad):
     updates.refresh()
     assert updates.refresh() is False
     assert _title() == "Newer" and not updates._refresh_due()
+
+
+def test_a_list_taken_back_on_main_is_taken_back_here_too(monkeypatch):
+    withdrawn = FakeResponse(_body(_edition("2099-01-01", "Mistake")))
+    _serve(monkeypatch, withdrawn, FakeResponse(_body(_edition("2098-01-01", "Repaired"))))
+    updates.refresh()
+    assert updates.refresh() is True and _title() == "Repaired"
+
+
+@pytest.mark.parametrize("text", ["\ud800", "a\u202eb", "a\u200bb", "a\u2028b"])
+def test_text_that_cannot_be_sent_or_reads_another_way_is_refused(text):
+    raw = {**_group(), "starters": [{**BUNDLED["starters"][0], "title": text}]}
+    raw["groups"][0]["displayName"] = text
+    valid = updates.validate(raw, "dev")
+    assert valid["groups"] == valid["starters"] == []
 
 
 def test_a_304_is_not_asked_for_when_the_stored_copy_is_unusable(monkeypatch):

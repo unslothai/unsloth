@@ -109,6 +109,7 @@ type Viewer = {
   index: number;
   open: boolean;
   show: (images: Picture[], index?: number) => void;
+  close: () => void;
   step: (delta: 1 | -1) => void;
   pick: (key: string) => void;
   add: (key: string, image: Picture) => void;
@@ -162,6 +163,21 @@ test("removing the open picture shows its neighbour, and removing the last close
   assert.deepEqual(shown(state), ["a", "a"]);
   state.drop("a");
   assert.equal(state.open, false);
+});
+
+test("opening a picture again shows the edits made of it, until they are deleted", () => {
+  const state = viewerStore();
+  state.show(list("ab"));
+  state.add("a", { key: "A" });
+  state.add("A", { key: "Z" });
+  state.close();
+  state.show(list("ab"), 1);
+  assert.deepEqual(shown(state), ["b", "aAZb"]);
+  state.drop("Z");
+  state.show(list("ca"), 1);
+  assert.deepEqual(shown(state), ["a", "caA"]);
+  state.show(list("b"));
+  assert.deepEqual(shown(state), ["b", "b"]);
 });
 
 test("a picture opens at its own place among the chat's, once each", () => {

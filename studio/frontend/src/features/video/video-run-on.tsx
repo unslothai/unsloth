@@ -191,7 +191,7 @@ export function VideoRunOn({
       {hosted ? (
         <p className="text-ui-12 leading-snug text-muted-foreground">
           {hosted.note} Your prompt and pictures go to {hosted.provider_name},
-          which bills your account for each clip.
+          which charges for each clip.
         </p>
       ) : (
         localReason

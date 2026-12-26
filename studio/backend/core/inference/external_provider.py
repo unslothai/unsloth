@@ -7752,7 +7752,9 @@ class ExternalProviderClient:
     ) -> list[str]:
         """No ``size`` is sent: the server picks the output size."""
         from core.inference.hosted_images import is_gpt_image
+        from core.inference.image_sources import media_type
 
+        kinds = [media_type(image) or "image/png" for image in images]
         field = "image" if len(images) == 1 else "image[]"
         headers = self._auth_headers()
         headers.pop("Content-Type", None)
@@ -7768,8 +7770,8 @@ class ExternalProviderClient:
                 **{key: str(value) for key, value in (options or {}).items()},
             },
             files = [
-                (field, (f"image-{index}.png", image, "image/png"))
-                for index, image in enumerate(images, start = 1)
+                (field, (f"image-{index}.{kind.rpartition('/')[2]}", image, kind))
+                for index, (image, kind) in enumerate(zip(images, kinds), start = 1)
             ],
             timeout = self._timeout,
         )

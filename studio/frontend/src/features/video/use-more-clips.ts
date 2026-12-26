@@ -49,6 +49,13 @@ export function useMoreClips({
     [put],
   );
 
+  /** Whatever is here by now, the waiting ones first: a place freed before that would start, and charge for, one. */
+  const cancelAll = useCallback(async () => {
+    const all = held.current;
+    await Promise.all(all.filter((c) => c.status === "waiting").map((c) => cancel(c.videoId)));
+    await Promise.all(all.filter((c) => c.status !== "waiting").map((c) => cancel(c.videoId)));
+  }, [cancel]);
+
   const waiting = clips.length > 0;
   useEffect(() => {
     if (!waiting) return;
@@ -88,5 +95,5 @@ export function useMoreClips({
     };
   }, [drop, put, waiting]);
 
-  return { clips, add, drop, takeNext, cancel };
+  return { clips, add, drop, takeNext, cancel, cancelAll };
 }

@@ -64,9 +64,10 @@ export function LibraryItemViewer({
         galleryId && shown.media?.edited
           ? originalOf({ id: galleryId, sources: { init: {} } })
           : undefined,
-      onEdited: (image, show) => {
+      onEdited: (image, show, from) => {
         const id = `image:${image.id}`;
         void refresh().then(() => {
+          useLibraryStore.getState().keepBeside(id, from);
           if (
             show &&
             useLibraryStore.getState().items.some((other) => other.id === id)

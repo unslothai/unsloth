@@ -228,6 +228,8 @@ export interface DraftSpec {
 export interface DiffusionGenerateRequest {
   prompt: string;
   saved_prompt?: string;
+  source_image?: string;
+  temporary_chat?: string;
   live_preview?: boolean;
   negative_prompt?: string;
   width?: number;

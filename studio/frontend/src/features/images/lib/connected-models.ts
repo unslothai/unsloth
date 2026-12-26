@@ -164,6 +164,18 @@ export function replacedOnComputer(
   return models.find((model) => model.remote && model.provider_id === parsed.providerId) ?? null;
 }
 
+/** A computer's model brings its settings along. Without the kept ones, as after a reload, this computer starts from its own. */
+export function recipeForPick<Recipe>(pick: {
+  computer: Recipe | undefined;
+  leavesComputer: boolean;
+  kept: Recipe | null;
+  now: Recipe;
+  local: Recipe;
+}): { apply: Recipe | null; kept: Recipe | null } {
+  const own = pick.kept ?? (pick.leavesComputer ? pick.local : null);
+  return pick.computer ? { apply: pick.computer, kept: own ?? pick.now } : { apply: own, kept: null };
+}
+
 export function runNote(model: ConnectedImageModel): string {
   if (model.remote)
     return `Runs on ${model.provider_name}. Your prompt and images are sent to that computer.`;

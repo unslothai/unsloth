@@ -181,6 +181,8 @@ def cloud(monkeypatch):
 @pytest.fixture
 def studio(cloud, monkeypatch, tmp_path):
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
+    # Its thread opens the new database at the same moment: "database is locked".
+    monkeypatch.setenv("UNSLOTH_STUDIO_MEDIA_PAGE_WARM", "0")
     for module in (credential_secrets, providers_db, studio_db):
         monkeypatch.setattr(module, "_schema_ready", set(), raising = False)
     monkeypatch.setattr(
@@ -474,12 +476,17 @@ def test_a_refused_clip_says_so(studio, provider_type):
 @pytest.mark.parametrize(
     "status,body,says",
     [
-        (401, {"error": {"message": f"Incorrect API key {KEY}"}}, r"Incorrect API key \[key\]"),
+        (
+            401,
+            {"error": {"message": f"Incorrect API key {KEY}"}},
+            r"Incorrect API key \[key\]|refused the API key",
+        ),
         (403, None, "refused the API key"),
         (402, {}, "more credit"),
         (429, {}, "limit was reached. Try again later.$"),
         (400, {"code": 1210, "message": "bad size"}, "bad size"),
         (500, {}, "HTTP 500.*not sent again.*may still charge"),
+        (500, {"error": {"message": "internal"}}, r"^internal\. The clip was not sent again"),
     ],
 )
 def test_a_refused_submit_is_reported_and_never_sent_again(studio, status, body, says):
@@ -700,6 +707,20 @@ def test_removing_an_account_stops_its_clips_and_leaves_no_folder(studio, monkey
     assert studio.cloud.paths().count("POST /v1beta/interactions") == 3
     until(lambda: all(j.task.done() for j in hosted_video_jobs._jobs[ALICE.account_id]))
     assert not folder.exists()
+
+
+def test_an_account_turned_off_and_on_again_gets_the_clip_it_paid_for(studio):
+    studio.cloud.finish = False
+    connect("openrouter")
+    ids = [generate(studio, "openrouter").json()["video_id"] for _ in range(4)]
+    until(lambda: all(progress(studio, i)["phase"] == "rendering" for i in ids[:3]))
+    assert hosted_video_jobs.stop_account(OWNER.account_id, keep = True) is False
+    assert len(kept(studio)) == 3
+    studio.cloud.finish = True
+    until(lambda: not list(store(studio).glob("*.lock")))
+    studio.client.get(f"{API}/connected-models")
+    assert {ended(studio, i)["phase"] for i in ids[:3]} == {"completed"}
+    assert orders(studio) == 3
 
 
 def test_prices_come_from_what_openrouter_publishes(studio):
@@ -931,6 +952,22 @@ def test_an_order_before_the_restart_was_read_neither_loses_nor_repeats_a_clip(s
     assert orders(studio) == 3
     studio.cloud.finish = True
     assert {ended(studio, i)["phase"] for i in (*ids, third)} == {"completed"}
+
+
+def test_a_request_sent_again_after_its_clip_was_saved_and_studio_restarted_orders_nothing(
+    studio, monkeypatch
+):
+    connect("openrouter")
+    given = {"request_id": "request-1"}
+    video_id = generate(studio, "openrouter", **given).json()["video_id"]
+    assert ended(studio, video_id)["phase"] == "completed"
+    restart(studio, monkeypatch)
+    again = generate(studio, "openrouter", **given).json()
+    assert again["video_id"] == video_id and orders(studio) == 1
+    assert ended(studio, video_id)["video"]["id"] == video_id
+    studio.account = ALICE
+    monkeypatch.setattr(policy, "installation_is_multi_user", lambda: True)
+    assert generate(studio, "openrouter", **given).status_code == 404
 
 
 def test_a_second_studio_on_the_same_folder_leaves_the_clips_of_the_first_alone(

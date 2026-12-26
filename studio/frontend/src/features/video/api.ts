@@ -408,11 +408,15 @@ export async function generateVideo(
 
 export async function getVideoQueueState(
   signal?: AbortSignal,
-): Promise<{ jobs: VideoQueueJob[]; running: VideoCloudRunning[] }> {
-  const body = await parseJson<{ jobs?: VideoQueueJob[]; running?: VideoCloudRunning[] }>(
+): Promise<{ jobs: VideoQueueJob[]; running: VideoCloudRunning[]; failedUnseen: VideoCloudRunning[] }> {
+  const body = await parseJson<{
+    jobs?: VideoQueueJob[];
+    running?: VideoCloudRunning[];
+    failed_unseen?: VideoCloudRunning[];
+  }>(
     await authFetch("/api/inference/video/queue", { signal }),
   );
-  return { jobs: body.jobs ?? [], running: body.running ?? [] };
+  return { jobs: body.jobs ?? [], running: body.running ?? [], failedUnseen: body.failed_unseen ?? [] };
 }
 
 export async function getVideoQueue(signal?: AbortSignal): Promise<VideoQueueJob[]> {

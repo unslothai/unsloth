@@ -22,8 +22,9 @@ interface Marks {
 interface EditSession extends Marks {
   color: string;
   thickness: number;
-  set: (patch: Partial<Omit<EditSession, "set" | "clear">>) => void;
+  set: (patch: Partial<Omit<EditSession, "set" | "clear" | "leaveTool">>) => void;
   clear: () => void;
+  leaveTool: () => void;
 }
 
 const EMPTY: Marks = {
@@ -44,5 +45,13 @@ export const useEditSession = create<EditSession>((set) => ({
   color: "#ff2020",
   thickness: 0.012,
   set: (patch) => set(patch),
-  clear: () => set(EMPTY),
+  // The picture's layer owns the scale: a clear after it was set would show an extended canvas too large.
+  clear: () => set(({ shrink }) => ({ ...EMPTY, shrink })),
+  leaveTool: () =>
+    set(({ pins }) => ({
+      mode: null,
+      openPin: null,
+      erased: [],
+      pins: pins.filter((pin) => pin.text.trim()).map((pin, at) => ({ ...pin, id: at + 1 })),
+    })),
 }));

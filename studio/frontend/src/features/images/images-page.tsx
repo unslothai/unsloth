@@ -272,6 +272,7 @@ import {
   findConnectedModel,
   lostComputer,
   pickUnconfirmed,
+  recipeForPick,
   replacedOnComputer,
 } from "./lib/connected-models";
 import { isCloudRun } from "./lib/connection-run";
@@ -429,6 +430,7 @@ import {
 } from "./edit-conditioning";
 import type { AppliedMask } from "./lib/mask-from-text";
 import { PaintStage, type PaintMemory } from "./paint-stage";
+import { paintForSource } from "./lib/paint-ops";
 import { MaskFromTextPanel } from "./mask-from-text-panel";
 import { DetailerField, useDetailerSegmenter } from "./detailer-field";
 import {
@@ -490,6 +492,7 @@ import { collectGalleryWindow } from "./lib/gallery-window";
 import { createFinishedImageWatch, createGalleryIdleRefresh } from "./lib/gallery-idle-refresh";
 import { pickReleased, queueBusy, queuedJobs, runningJob } from "./lib/generation-queue";
 import { useImageQueue } from "./use-image-queue";
+import { isSecondClick } from "@/lib/second-click";
 import {
   shouldContinueGenerating,
   shouldReportGenerateError,
@@ -1874,6 +1877,7 @@ export function ImagesPage({
   const [initSourceId, setInitSourceId] = useState<string | null>(null);
   const inpaintPaint = useRef<PaintMemory | null>(null);
   const editPaint = useRef<PaintMemory | null>(null);
+  const leftPaint = useRef(new Map<object, PaintMemory | null>());
   const [stageView, setStageView] = useState<"paint" | "result">("paint");
   const [uploadOnStage, setUploadOnStage] = useState(false);
   const [pendingMask, setPendingMask] = useState<AppliedMask | null>(null);
@@ -2203,6 +2207,7 @@ export function ImagesPage({
   // True only once the backend answered {cancelled: true}; otherwise later errors are real.
   const cancelAcked = useRef(false);
   const runToken = useRef(0);
+  const startedAt = useRef<number | null>(null);
   // Stops a late duplicate Stop from hitting the next run; a token, since the clear is async.
   const cancelInFlight = useRef<number | null>(null);
   // A pending cancel can outlive its run via 401 refresh-and-replay and hit a newer run.
@@ -2326,16 +2331,18 @@ export function ImagesPage({
   const pickExternal = useCallback(
     (id: string | null) => {
       const defaults = findConnectedModel(connectedImageModels, id)?.remote?.defaults;
-      if (defaults) {
-        localRecipe.current ??= { steps, guidance, width, height };
-        applyRecipe(defaults);
-      } else if (localRecipe.current) {
-        applyRecipe(localRecipe.current);
-        localRecipe.current = null;
-      }
+      const { apply, kept } = recipeForPick({
+        computer: defaults,
+        leavesComputer: Boolean(remote || lost),
+        kept: localRecipe.current,
+        now: { steps, guidance, width, height },
+        local: localDefaultRecipe,
+      });
+      localRecipe.current = kept;
+      if (apply) applyRecipe(apply);
       setExternalModelId(id);
     },
-    [applyRecipe, connectedImageModels, setExternalModelId, steps, guidance, width, height],
+    [applyRecipe, connectedImageModels, localDefaultRecipe, lost, remote, setExternalModelId, steps, guidance, width, height],
   );
   useEffect(() => {
     if (externalModelId === null) localRecipe.current = null;
@@ -2948,7 +2955,11 @@ export function ImagesPage({
     setInitSourceId(dataUrl ? (galleryId ?? null) : null);
     setUploadOnStage(Boolean(dataUrl) && !galleryId);
     setMaskImage(null);
-    inpaintPaint.current = editPaint.current = null;
+    for (const paint of [inpaintPaint, editPaint]) {
+      const { now, left } = paintForSource(paint.current, leftPaint.current.get(paint) ?? null, dataUrl);
+      paint.current = now;
+      leftPaint.current.set(paint, left);
+    }
     setPaintRound((n) => n + 1);
     setStageView("paint");
   }, []);
@@ -5976,6 +5987,8 @@ export function ImagesPage({
     localRun.current = true;
     setPickedDuringRun(false);
     setStageView("result");
+    // Preparing the pictures can hold the page longer than a double click.
+    startedAt.current = performance.now();
     setBusy("generating");
     setGenDone(0);
     setGenStep(null);
@@ -6126,6 +6139,7 @@ export function ImagesPage({
       const report = shouldReportGenerateError({
         message: msg,
         stopRequested: cancelRequested.current && cancelAcked.current,
+        onComputer: Boolean(hosted?.remote),
       });
       const offerAnyway = report && shouldOfferGenerateAnyway({ error: err, allowOversizedSent });
       // A queued compare retry would run after the grid ended, as a plain generation.
@@ -6174,6 +6188,7 @@ export function ImagesPage({
 
   // Latch before the POST, so a multi-run stops even if it loses the race.
   const handleCancelGenerate = useCallback(async () => {
+    if (isSecondClick(startedAt.current, performance.now())) return;
     cancelRequested.current = true;
     setStopping(true);
     // One Stop at a time: a second POST would hit whatever is active on arrival.
@@ -6205,6 +6220,7 @@ export function ImagesPage({
   }, []);
 
   const handleQueue = useCallback(async () => {
+    if (isSecondClick(startedAt.current, performance.now())) return;
     if (!imagePresets.hydrated) return;
     await handleGenerate(true);
     await imageQueue.refresh();
@@ -7104,10 +7120,8 @@ export function ImagesPage({
       : generateButton.label;
   const shownEstimate = busy === null && !generateButton.disabled && !ideas.writing ? estimate : null;
   const starting = useRef(false);
-  const startedAt = useRef(0);
   const queueAnother = () => {
-    // The second half of a double click on Generate lands on the Queue arrow that took its place.
-    const doubled = performance.now() - startedAt.current < 500;
+    const doubled = isSecondClick(startedAt.current, performance.now());
     if (!doubled && imagePresets.hydrated && prompt.trim()) void handleQueue();
   };
   const generateNow = () => {
@@ -7119,7 +7133,7 @@ export function ImagesPage({
     if (useCreateView.getState().dictating) return;
     if (busy === "generating") {
       if (canQueue && compareRun === null) queueAnother();
-      else if (performance.now() - startedAt.current > 500)
+      else if (!isSecondClick(startedAt.current, performance.now()))
         toast.info("One run at a time with this model. Start the next when this one is ready.", { id: "one-run" });
       return;
     }
@@ -7835,6 +7849,7 @@ export function ImagesPage({
                           className={COMPOSER_STOP}
                           variant="outline"
                           onClick={(event) => {
+                            if (isSecondClick(startedAt.current, performance.now())) return;
                             keepPlace(event);
                             void handleCancelGenerate();
                           }}
