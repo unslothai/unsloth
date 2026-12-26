@@ -320,7 +320,7 @@ def _nf4_lora_add(self, x):
         or quant_state.dtype is not x.dtype
         or (
             _BNB_FUSED
-            and (compiling or x.shape[0] < _LORA_ADD_MIN_ROWS)
+            and x.shape[0] < _LORA_ADD_MIN_ROWS
             and _bnb_fused_takes(self, x, quant_state)
         )
         or (compiling and x.dtype is torch.bfloat16 and not _TRACE_BF16)
