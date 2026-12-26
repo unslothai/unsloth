@@ -9,8 +9,6 @@ const FIRST_RETRY_MS = 15_000;
 const LAST_RETRY_MS = 30 * 60_000;
 
 const open = new Set<string>();
-const ended = new Set<string>();
-let retry: ReturnType<typeof setTimeout> | undefined;
 
 const keyOf = (id: string) => `${TEMPORARY_CHAT_PREFIX}${browserAccountKey()}:${id}`;
 
@@ -47,26 +45,15 @@ async function removeOutputs(ids: string[]): Promise<void> {
   ids.forEach((id, i) => {
     if (kept.includes(id)) return;
     open.delete(id);
-    ended.delete(id);
     localStorage.removeItem(keys[i]);
   });
 }
 
-function removeEnded(nextRetryMs = FIRST_RETRY_MS): void {
-  clearTimeout(retry);
-  void removeOutputs([...ended])
-    .catch(() => undefined)
-    .then(() => {
-      // A reply still being written, or a file open on Windows.
-      if (ended.size > 0 && nextRetryMs <= LAST_RETRY_MS)
-        retry = setTimeout(() => removeEnded(nextRetryMs * 2), nextRetryMs);
-    });
-}
-
-export function endTemporaryChat(id: string | undefined): void {
+export async function endTemporaryChat(id: string | undefined, retryMs = FIRST_RETRY_MS): Promise<void> {
   if (!id || !open.has(id) || !isThreadIncognito(id)) return;
-  ended.add(id);
-  removeEnded();
+  await removeOutputs([id]).catch(() => undefined);
+  // A reply still being written, or a file open on Windows.
+  if (open.has(id) && retryMs <= LAST_RETRY_MS) setTimeout(endTemporaryChat, retryMs, id, retryMs * 2);
 }
 
 /** For chats whose page went away without a sign; one open in another window keeps its lock. */

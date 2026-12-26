@@ -3606,7 +3606,7 @@ function ThreadNewChatSwitch({
     );
     if (!returningToOwnChat) {
       // Until here the Back button still opened it.
-      endTemporaryChat(switchState.nonceThread?.threadId ?? aui.threads().getState().mainThreadId);
+      void endTemporaryChat(switchState.nonceThread?.threadId ?? aui.threads().getState().mainThreadId);
       switchState.nonceThread = null;
       // Both drafts have no thread id, so setActiveThreadId cannot see this switch.
       useChatRuntimeStore.getState().resetDraftChatSettings();
