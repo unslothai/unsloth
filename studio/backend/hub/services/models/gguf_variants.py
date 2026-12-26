@@ -1924,12 +1924,14 @@ async def _with_lookup_tables(
         found: dict[int, int] = {}
         arch: Optional[str] = None
         unresolved = []
+        mode = "auto"
 
         try:
-            async with asyncio.timeout(_LOOKUP_DEADLINE_S):
+            async def _read_local():
+                nonlocal arch, mode
                 # A host that reads the tables resident lists no discount: no header is worth reading.
                 if not variants or not await listing_thread(True, _host_streams_lookup_tables):
-                    return answer
+                    return
                 mode = await listing_thread(True, _listing_lazy_mode)
 
                 for index, v in enumerate(variants):
@@ -1957,7 +1959,10 @@ async def _with_lookup_tables(
                     # Not on disk, or unreadable there: the Hub's header.
                     unresolved.append((index, v))
 
-        except TimeoutError:
+            await asyncio.wait_for(
+                _read_local(), timeout = _LOOKUP_DEADLINE_S
+            )
+        except asyncio.TimeoutError:
             # Preserve completed lookups without waiting for remote headers.
             unresolved.clear()
 
@@ -2071,7 +2076,7 @@ async def _with_single_file_engram(
         found: dict[int, int] = {}
         remote = []
         try:
-            async with asyncio.timeout(_LOOKUP_DEADLINE_S):
+            async def _read_local():
                 for index, v in todo:
                     if v.downloaded:
                         # The copy a load reuses, which may predate the header the pricing pass read.
@@ -2096,7 +2101,12 @@ async def _with_single_file_engram(
                         if found[index]:
                             continue
                     remote.append((index, v))
-        except TimeoutError:
+
+            await asyncio.wait_for(
+                _read_local(), timeout = _LOOKUP_DEADLINE_S
+            )
+
+        except asyncio.TimeoutError:
             # Keep completed lookups without starting another wait for remote headers.
             remote.clear()
         if (
