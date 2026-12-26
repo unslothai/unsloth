@@ -195,9 +195,7 @@ def test_unpriced_keeps_mtp(need, avail):
 @pytest.mark.parametrize("backend", ["rocm", "vulkan"])
 def test_rocm_and_vulkan_keep_mtp_unless_forced(backend):
     assert not lc._spill_mtp_paging_stands_down(16 * GIB, 14 * 1024, env = {}, backend = backend)
-    assert lc._spill_mtp_paging_stands_down(
-        16 * GIB, 14 * 1024, env = {SWITCH: "1"}, backend = backend
-    )
+    assert lc._spill_mtp_paging_stands_down(16 * GIB, 14 * 1024, env = {SWITCH: "1"}, backend = backend)
     assert not lc._spill_mtp_paging_stands_down(
         16 * GIB, 14 * 1024, env = {SWITCH: "0"}, backend = backend
     )
