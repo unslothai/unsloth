@@ -8836,7 +8836,7 @@ def _unsloth_trl_masks_unscorable():
 
 
 def _unsloth_grpo_zero_constant_objectives(grouped, reward_k):
-    """Zero constant objectives or weighted totals before rounding can create a signal. Preserve NaNs."""
+    """Zero constant objectives so float rounding cannot fake a signal. Preserve NaNs."""
     missing = torch.isnan(grouped)
     largest = grouped.masked_fill(missing, -float("inf")).amax(dim = 1, keepdim = True)
     smallest = grouped.masked_fill(missing, float("inf")).amin(dim = 1, keepdim = True)
