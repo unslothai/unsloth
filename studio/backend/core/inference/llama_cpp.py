@@ -25783,7 +25783,11 @@ class LlamaCppBackend:
             return None
         used = hw._rocm_windows_unified_used_bytes(dedicated)
         if used is None and all(v < hw._ROCM_WIN_ADAPTER_MIN_BYTES for _n, v in dedicated):
-            used = float(hw._ROCM_WIN_ADAPTER_MIN_BYTES)
+            # Under the floor in Dedicated, yet a model can sit in Shared alone.
+            shared = LlamaCppBackend._igpu_dedicated_used_bytes("Shared Usage") or 0
+            used = max(
+                float(hw._ROCM_WIN_ADAPTER_MIN_BYTES), sum(v for _n, v in dedicated) + shared
+            )
         return _with_idle_models(used)
 
     @staticmethod
