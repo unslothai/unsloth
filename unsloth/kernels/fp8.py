@@ -993,10 +993,11 @@ def _fp8_block_tile(device, M, N, K, block_n, block_k):
         if tile_n % block_n and block_n % tile_n:
             tile_n = block_n
         return 64, tile_n, {"num_warps": 8, "num_stages": 3}
-    if block_k == 32 and K <= 2048:
-        # Few blocks per row leave a program little to do: many narrow tiles fetch the weight faster (DeepSeek-V4.1's
-        # 32768 x 1280 at 1 to 64 rows on an RTX 5060 Ti, where the rule below was up to 1.35x torchao's best tile).
-        return tile_m, 16, {"num_warps": 4, "num_stages": 3}
+    if block_k == 32:
+        # Up to 16 rows a program waits for the weight: narrow tiles make more programs, so more reads at once. RTX 5060 Ti,
+        # another weight for each call as in a model, against the best of torchao's tiles: 0.72-0.97x, with 64 columns
+        # 0.95-1.29x. With 17 to 64 rows there is enough to compute and 64 columns win (0.88-1.18x; 16 columns 0.98-1.27x).
+        return tile_m, 16 if tile_m == 16 else 64, {"num_warps": 4, "num_stages": 3}
     # A short prompt or one decoded token: as few columns per tile as give every SM work.
     tile_n, _, warps, stages = _small_m_config(M, N, 0, device)
     return tile_m, tile_n, {"num_warps": warps, "num_stages": stages}

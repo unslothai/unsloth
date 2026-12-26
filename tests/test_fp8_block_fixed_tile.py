@@ -106,20 +106,25 @@ def test_short_prompts_give_every_part_of_the_card_work(card, monkeypatch, sms, 
     card((12, 0))
     monkeypatch.setattr(F8, "_sm_count", lambda device: sms)
     for rows, tile_rows in ((1, 16), (17, 32), (64, 64)):
-        tile = F8._fp8_block_tile(CUDA, rows, 4096, 4096, 32, 32)
+        tile = F8._fp8_block_tile(CUDA, rows, 4096, 4096, 64, 64)
         assert tile[:2] == (tile_rows, columns)
 
 
-def test_short_rows_of_a_tall_weight_get_narrow_tiles(card, monkeypatch):
+@pytest.mark.parametrize("sms", [36, 170])
+@pytest.mark.parametrize(
+    "rows, tile_rows, columns", [(1, 16, 16), (16, 16, 16), (17, 32, 64), (64, 64, 64)]
+)
+def test_blocks_of_32_get_narrow_tiles_for_few_rows(
+    card, monkeypatch, sms, rows, tile_rows, columns
+):
     card((12, 0))
-    monkeypatch.setattr(F8, "_sm_count", lambda device: 36)
-    for rows in (1, 8, 64):
-        assert F8._fp8_block_tile(CUDA, rows, 32768, 1280, 32, 32)[1:] == (
-            16,
+    monkeypatch.setattr(F8, "_sm_count", lambda device: sms)
+    for shape in ((32768, 1280), (32768, 2560), (8192, 4096), (2304, 5120)):
+        assert F8._fp8_block_tile(CUDA, rows, *shape, 32, 32) == (
+            tile_rows,
+            columns,
             {"num_warps": 4, "num_stages": 3},
         )
-        assert F8._fp8_block_tile(CUDA, rows, 32768, 4096, 32, 32)[1] == 128
-        assert F8._fp8_block_tile(CUDA, rows, 12288, 1280, 128, 128)[1] == 128
     assert F8._fp8_block_tile(CUDA, 512, 32768, 1280, 32, 32)[:2] == (64, 128)
 
 
