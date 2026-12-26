@@ -3085,6 +3085,7 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
                 _get_inference_mode_context_manager(self),
                 autocaster,
                 _lora_fold_generate(self, args, kwargs, retry = True),
+                prompt_pass,
             ):
                 return self._old_generate(*args, **kwargs)
         finally:

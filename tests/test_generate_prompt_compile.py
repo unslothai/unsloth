@@ -78,7 +78,7 @@ def _run(
     ids = torch.arange(1, rows * prompt + 1).view(rows, prompt)
     kwargs = {"max_new_tokens": 3, "do_sample": False, **kwargs}
     out = model.generate(input_ids = ids, attention_mask = torch.ones_like(ids), **kwargs)
-    assert not eager_decode_active() and not model._forward_hooks
+    assert not eager_decode_active() and not model._forward_hooks and not model._forward_pre_hooks
     prompts = {kind for kind, tokens in model.log if tokens > 1}
     # A new token is not this rule's: it stays as it was.
     assert {kind for kind, tokens in model.log if tokens == 1} == {"compiled"}
@@ -133,3 +133,16 @@ def test_deepseek_v41_keeps_its_own_rule(model):
     model.config.model_type = "deepseek_v41_text"
     ids = torch.ones(2, 4, dtype = torch.long)
     assert not _prompt_compile.PromptPass(model, ids, {}).uncompiled
+
+
+def test_a_model_that_generates_through_a_part_compiles_as_before(model):
+    class Omni(LlamaForCausalLM):
+        def generate(self, **kwargs):
+            return self.thinker.generate(**kwargs)
+
+    outer = Omni(model.config).eval()
+    model.generate = model._old_generate
+    outer.thinker, outer.log = model, model.log
+    outer._old_generate = outer.generate
+    outer.generate = types.MethodType(vision.unsloth_base_fast_generate, outer)
+    assert _run(outer, 1)[0] == {"compiled"}

@@ -18,11 +18,14 @@ pass 7 to 23% faster. So the first prompts run without it, and batches switch on
 compile to pay back (GRPO, long evaluation loops). One prompt at a time never switches: a chat would stop to save
 milliseconds. Training and evaluation passes outside generate() compile as before.
 
-UNSLOTH_COMPILE_PROMPT = 1 / 0 compiles every prompt / none. DeepSeek-V4.1 has its own rule and switch in
+UNSLOTH_COMPILE_PROMPT = 1 / 0 compiles every prompt / none. Models that write their own generate() compile as before,
+whatever it says. DeepSeek-V4.1 has its own rule and switch in
 deepseek_v41/decode_cache.py (UNSLOTH_DSV41_COMPILE_PROMPT)."""
 
 import math
 import os
+
+from transformers import GenerationMixin
 
 try:
     from unsloth_zoo.temporary_patches.utils import unsloth_eager_decode
@@ -53,6 +56,13 @@ def _setting(kwargs, model, name):
     return value
 
 
+def _one_token(kwargs):
+    ids = kwargs.get("input_ids")
+    if ids is None:
+        ids = kwargs.get("inputs_embeds")
+    return getattr(ids, "ndim", 0) >= 2 and ids.shape[1] == 1
+
+
 class PromptPass:
     """One generate() call. As a context it runs the prompt uncompiled when that is quicker, and only the prompt: the
     first forward of the call, or its first ones when the prompt goes through in chunks."""
@@ -60,7 +70,7 @@ class PromptPass:
     def __init__(self, model, inputs, kwargs):
         self.model = model
         self.uncompiled = False
-        self.scope = self.handle = None
+        self.scope, self.handles = None, ()
         rows = inputs.shape[0]
         given = (inputs, kwargs.get("inputs_embeds"), kwargs.get("attention_mask"))
         columns = max((x.shape[1] for x in given if getattr(x, "ndim", 0) >= 2), default = 0)
@@ -73,6 +83,8 @@ class PromptPass:
             or flag == "1"
             or not columns
             or str(getattr(config, "model_type", "")).startswith(_OWN_RULE)
+            # It may never call the model itself (Omni runs its thinker), so nothing would end the scope.
+            or getattr(type(model), "generate", None) is not GenerationMixin.generate
         ):
             return
         rows *= max(
@@ -97,7 +109,15 @@ class PromptPass:
                 if left[0] <= 0:
                     self._leave()
 
-            self.handle = self.model.register_forward_hook(after)
+            # transformers 4 runs the chunks through model.forward, which calls no hook: the first new token ends them.
+            def before(_, args, kwargs):
+                if _one_token(kwargs):
+                    self._leave()
+
+            self.handles = (
+                self.model.register_forward_pre_hook(before, with_kwargs = True),
+                self.model.register_forward_hook(after),
+            )
             self.scope = unsloth_eager_decode()
             self.scope.__enter__()
         return self
@@ -105,7 +125,8 @@ class PromptPass:
     def _leave(self):
         scope, self.scope = self.scope, None
         if scope is not None:
-            self.handle.remove()
+            for handle in self.handles:
+                handle.remove()
             scope.__exit__(None, None, None)
 
     def __exit__(self, *exc):
