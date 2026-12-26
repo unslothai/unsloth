@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto runs 4-bit or narrower GGUF image denoisers as INT8 on NVIDIA bf16 cards when the hosted INT8 file is not
-on disk. The packed weights stay the only stored copy."""
+"""On NVIDIA bf16 cards, auto runs image GGUFs of 4 bits or less as INT8 if no hosted INT8 file is on disk."""
 
 from __future__ import annotations
 
@@ -14,10 +13,9 @@ import weakref
 from typing import Any, Callable, Optional
 
 GGUF_INT8_ENV = "UNSLOTH_DIFFUSION_GGUF_INT8"
-# Output error of one FLUX.3 klein Linear vs bf16, GGUF -> INT8: Q3_K 0.153 -> 0.154, Q4_K 0.076 -> 0.077,
-# Q5_K 0.037 -> 0.039, Q6_K 0.019 -> 0.022.
+# INT8 adds little error to a GGUF of at most 4 bits; wider files lose more.
 MAX_GGUF_BITS = 4
-# Compared with bf16 on 8 prompts: at most 0.015 LPIPS behind the stored GGUF. Add a family only after that.
+# Add a family only after comparing its pictures with bf16.
 FAMILIES = frozenset(
     {
         "flux.3-klein",
@@ -100,7 +98,7 @@ def _named(keys: tuple[str, ...], *names: Optional[str]) -> bool:
 
 
 def _compared_release(family: Optional[str], *names: Optional[str]) -> bool:
-    """The first of ``names`` that spells the model decides: a file of another release beside this one's base stays out."""
+    """The first of ``names`` that spells the model decides."""
     release = COMPARED_RELEASE.get(family)
     if release is None:
         return True
@@ -114,7 +112,7 @@ def _compared_release(family: Optional[str], *names: Optional[str]) -> bool:
 
 
 def _rotated(family: Optional[str]) -> bool:
-    """Unrotated INT8 costs accuracy, so only families whose layers this route multiplies rotated."""
+    """Unrotated INT8 costs accuracy."""
     from .diffusion_transformer_quant import (
         INT8_CONVROT_ENV,
         TQ_INT8,
@@ -157,8 +155,6 @@ def _store() -> Any:
 
 
 def checked(target: Any) -> bool:
-    """Whether this install checked the INT8 kernels on this card, driver and PyTorch.
-    The first load skips that: 5 to 21 s."""
     from . import diffusion_gguf_w8a8 as w8a8
     try:
         index = w8a8._card_index(target)
@@ -221,7 +217,7 @@ IDLE_BUILD_THREADS = 2
 
 
 def _training() -> bool:
-    """A training run goes on after its request. Never constructs a service; an unreadable one counts as busy."""
+    """Never constructs a service; an unreadable one counts as busy."""
     try:
         for module, attr, probe in (
             ("core.training.training", "_training_backend", "is_training_active"),
@@ -301,7 +297,7 @@ def _check(
     start, index, longest = time.perf_counter(), w8a8._card_index(target), [0.0]
 
     def marks() -> list:
-        # read again at each use: a local list would keep an unloaded model on the card while the kernels compile
+        # read at each use: a local list would keep an unloaded model on the card
         return getattr(held(), "__dict__", {}).get(_HELD_ATTR) or []
 
     count = len(marks())

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Single-frame Wan-lineage VAE encode / decode with ``feat_cache=None``: bitwise stock, without the per-conv frame
-clones diffusers' fresh cache keeps. One frame is the only chunk, and a fresh cache zero-pads each causal conv exactly as
-no cache does. Multi-frame calls keep the cache. UNSLOTH_DIFFUSION_VAE_FRAME_CACHE=0 disables."""
+"""Single-frame Wan VAE calls skip feat_cache (bitwise stock); UNSLOTH_DIFFUSION_VAE_FRAME_CACHE=0 disables."""
 
 from __future__ import annotations
 
@@ -47,13 +45,13 @@ def _gated_slot(inner: Any, gate: threading.local) -> Any:
 
 
 def _count(name: str) -> None:
-    # Eager only: Dynamo guards on the dict value it reads, so a traced count recompiles every call.
+    # Eager only: Dynamo guards on the dict value, so a traced count recompiles.
     if not _thread_compiling():
         ENGAGED[name] = ENGAGED.get(name, 0) + 1
 
 
 def _uncached_forward(name: str, inner: Any, gate: threading.local) -> Any:
-    # wraps: the fused tile decoder reads first_chunk off inspect.signature(decoder.forward).
+    # wraps: the fused tile decoder reads first_chunk off the signature.
     @functools.wraps(inner)
     def forward(x: Any, *args: Any, **kwargs: Any) -> Any:
         if (
@@ -70,7 +68,6 @@ def _uncached_forward(name: str, inner: Any, gate: threading.local) -> Any:
 
 
 def install(vae: Any, logger: Any = None) -> bool:
-    """Arm the uncached single-frame path on one VAE instance. Idempotent; False when not covered or disabled."""
     if vae is None or disabled() or type(vae).__name__ not in _VAE_CLASSES:
         return False
     if getattr(vae, MARK, False):
