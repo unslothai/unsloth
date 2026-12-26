@@ -18,7 +18,7 @@ repos:
     hooks:
       - id: ruff-format-with-kwargs
         name: Ruff format with kwarg spacing
-        # Run via `python`, not directly: autofix commits can drop the executable bit.
+        # Via python: autofix commits can drop the +x bit.
         entry: python scripts/run_ruff_format.py
         language: python
         types: [python]

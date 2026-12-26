@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Gated on TRL's truncate_with_protected_tokens, which needs 0.20.0."""
+"""TRL's truncate_with_protected_tokens needs 0.20.0."""
 
 from __future__ import annotations
 

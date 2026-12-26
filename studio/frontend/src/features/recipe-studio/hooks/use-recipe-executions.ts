@@ -265,7 +265,7 @@ async function localSelectionMatchesResident(input: {
   }
 }
 
-/** llama.cpp echoes n_ctx while Auto and MLX does not, so only a pinning request counts. */
+/** Only MLX's context request counts: llama.cpp echoes n_ctx under Auto. */
 function contextIntent(
   value: number | null | undefined,
   isMlx: boolean | null | undefined,
@@ -693,7 +693,6 @@ export function useRecipeExecutions({
   );
   const payloadErrorMessage = payloadResult.errors[0] ?? "Invalid payload.";
 
-  // A run outlives the page it was started on; only the recipe on screen may be touched.
   const whenOpen = useCallback(
     (update: () => void): void => {
       if (useRecipeExecutionsStore.getState().recipeId === recipeId) {

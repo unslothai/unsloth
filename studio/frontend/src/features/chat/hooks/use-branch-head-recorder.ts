@@ -7,7 +7,7 @@ import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { writeBranchHead } from "../utils/branch-head";
 import { isThreadIncognito } from "../utils/chat-history-storage";
 
-// `incognito` dep reruns this on persist.
+// `incognito` dep reruns on persist.
 export function useBranchHeadRecorder(): void {
   const remoteId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
   const headId = useAuiState(({ thread }) => thread.messages.at(-1)?.id);

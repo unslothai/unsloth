@@ -62,7 +62,7 @@ function save({ tasks, page, threads }: Stored): void {
 }
 
 export const useUnseenScheduledRuns = create<UnseenState>()((set, get) => {
-  // Start from the stored record: another tab may have changed it.
+  // Read storage first: another tab may have changed it.
   const change = (apply: (current: Stored) => Stored | null) => {
     const current = stored() ?? { tasks: get().tasks, page: get().page, threads: get().threads };
     const next = apply(current);

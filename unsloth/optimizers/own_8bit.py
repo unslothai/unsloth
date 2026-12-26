@@ -469,7 +469,6 @@ def _trainer_embedding_override(mng, override):
     return False
 
 
-# Weights given 8-bit embedding state: id -> weakref.
 _V_FLOOR = {}
 
 
@@ -668,8 +667,7 @@ def _paged_on_device(a):
 
 
 def lift_zero_second_moment(state1, state2, qmap1):
-    """The floor for codes stored without it (a checkpoint from before the floor): a zero second moment beside a nonzero
-    first one becomes the smallest code. state1 may hold AdEMAMix's two moments."""
+    """For checkpoints without the floor: a zero second moment beside a nonzero first one gets the smallest code."""
     if not all(torch.is_tensor(t) for t in (state1, state2, qmap1)) or not floors_second_moment():
         return
     if state1.dtype != torch.uint8 or state2.dtype != torch.uint8 or not state2.numel():
@@ -690,8 +688,7 @@ _NO_ZERO = {}
 
 
 def _no_zero_second_moment(qmap2):
-    """The floor for bitsandbytes' own kernel: code 0 of the state's table reads as the smallest positive value, so no
-    second moment reads as 0. One write per table (all weights of a device share one), nothing per step."""
+    """The floor for bitsandbytes' own kernel: code 0 reads as the smallest positive value, never as 0."""
     key = id(qmap2)
     seen = _NO_ZERO.get(key)
     if (seen is not None and seen() is qmap2) or not floors_second_moment():
@@ -843,7 +840,6 @@ def _route_step(base2, base8):
                     # The host may read managed state right after step().
                     torch.cuda.synchronize(launched)
                 return loss
-            # bitsandbytes' own step reads the gradients: give them the deferred clip multiply first
             _flush_pending_clip(self)
         base8.step(self)
         if paged:

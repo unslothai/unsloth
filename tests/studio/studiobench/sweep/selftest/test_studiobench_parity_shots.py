@@ -259,7 +259,7 @@ def test_the_cli_forwards_the_threshold_it_was_given(tmp_path, capsys):
 
 
 def test_the_workflow_actually_runs_the_prune_it_documents():
-    # The payload upload is `if: always()`, so pruning must happen before it.
+    # The upload is `if: always()`, so prune before it.
     text = (
         Path(__file__).resolve().parents[5] / ".github/workflows/studiobench-ui-parity.yml"
     ).read_text(encoding = "utf-8")

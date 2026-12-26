@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// No app imports, so node tests load this.
-
 export type AudioOptionType = "bool" | "int" | "float" | "string" | "enum";
 export type AudioOptionValue = boolean | number | string;
 export type AudioOptionValues = Record<string, AudioOptionValue>;
@@ -224,7 +222,7 @@ function readAll(): StoredAudioOptions {
   }
 }
 
-/** Saved values are unvalidated and the schema can change, so read them via the helpers above. */
+/** Saved values are unvalidated and the schema can change; read them via the helpers above. */
 export function readAudioOptionValues(modelId: string | null | undefined): AudioOptionValues {
   if (!modelId?.trim()) return {};
   const entry = readAll()[storageKey(modelId)];

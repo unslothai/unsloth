@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Row chunks need torch's checkpoint: Unsloth's reentrant one can leave expert LoRA with no grad."""
+"""Unsloth's reentrant checkpoint can leave expert LoRA with no grad in row chunks."""
 
 import functools
 import types

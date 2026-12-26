@@ -142,7 +142,7 @@ async function jumpToMessageIn(
 ): Promise<void> {
   const selector = `[data-message-id="${CSS.escape(messageId)}"]`;
   let target = viewport.querySelector<HTMLElement>(selector);
-  // The thread mounts only the rows near the reader; ask for this one rather than for all.
+  // Only rows near the reader are mounted; reveal this one, not all.
   if (!target && revealProgressiveRow(viewport, messageId)) {
     target = viewport.querySelector<HTMLElement>(selector);
   }
