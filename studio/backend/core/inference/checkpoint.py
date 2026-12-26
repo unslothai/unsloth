@@ -23,6 +23,7 @@ from core.inference.context_window import (
     _OMITTED_TOOL_EXCHANGE,
     WithoutThought,
     counted_without_thoughts,
+    left_out,
     source_of,
     _calibrated_total,
     _counted_overflow,
@@ -1063,6 +1064,7 @@ def fit_checkpoint_context(
         with_block: bool = True,
         exchanges: Optional[int] = None,
         known: Optional[int] = None,
+        most: Optional[int] = None,
     ) -> tuple[list[dict], str, int, int, int]:
         projected, block = _project(kept, with_block = with_block)
         tokens = count_tokens(projected) if known is None else known
@@ -1085,6 +1087,8 @@ def fit_checkpoint_context(
         settled = (projected, block, tokens, 0)
         chosen: list[tuple[int, ...]] = []
         for span in spans:
+            if most is not None and len(chosen) >= most:
+                break
             for variant in _recap_forms(messages, span):
                 candidate, candidate_block = _project(kept, [*chosen, variant], with_block)
                 if (
@@ -1185,9 +1189,14 @@ def fit_checkpoint_context(
     if skip_settle:
         projected, block, current_tokens, turns, retained = messages, "", initial_tokens, 0, 0
     else:
-        projected, block, current_tokens, turns, retained = _settle(
-            fitted, prompt_target, restate = restate, exchanges = sticky_exchanges
-        )
+        empty, restated = left_out.get()
+        # The place of a look-up that left stays empty, but no turn that was here leaves for it.
+        for line in dict.fromkeys((prompt_target - empty, prompt_target)):
+            projected, block, current_tokens, turns, retained = _settle(
+                fitted, line, restate = restate, exchanges = sticky_exchanges, most = restated
+            )
+            if turns >= (restated or 0) and (retained or not sticky_exchanges):
+                break
         if (
             dropped
             and block

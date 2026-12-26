@@ -147,6 +147,14 @@ def _or_terms(tokens) -> str:
     )
 
 
+_ASCII_GAPS = {c: " " for c in range(128) if not (chr(c).isalnum() or chr(c) == "_")}
+
+
+def words(text: str) -> list[str]:
+    text = text.lower()
+    return text.translate(_ASCII_GAPS).split() if text.isascii() else _TOKEN.findall(text)
+
+
 def _match_query(query: str) -> str:
     """Quoting defuses FTS5 operators; "" means no lexical results."""
     return _or_terms(_TOKEN.findall(query.lower()))
