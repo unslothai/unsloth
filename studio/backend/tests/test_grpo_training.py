@@ -2375,10 +2375,12 @@ def test_grpo_question_mentions_choices_without_their_labels():
         ("a) 5\r\nb) 4", "A", ""),
         ("[A] 5\n[B] 4", "A", ""),
         ("A.5\nB.4", "A", ""),
+        ("A -5\nB -4", "A", "\n\nA. 5\nB. 4"),
+        ("A - 5\nB - 4", "A", ""),
         ("Option A: 5\nOption B: 4", "A", ""),
     ],
 )
-def test_grpo_distinguishes_listed_choices_from_decimals(body, answer, suffix):
+def test_grpo_matches_listed_choices_with_their_signs_and_labels(body, answer, suffix):
     question = "Compare.\n" + body
     rows = _dataset([{"question": question, "choices": ["5", "4"], "answer": answer}])
     train, _, _ = _grpo_module().build_prompt_dataset(rows)

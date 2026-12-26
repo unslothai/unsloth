@@ -1010,11 +1010,13 @@ def _lists_choice(prompt: str, name: str, text: str) -> bool:
     # A decimal like 0.5 is not option 0, but "A.5" can be option A.
     if text not in prompt:
         return False
+    # In "A -5" the minus belongs to the value. Only "A - 5" uses a separator.
     dot = r"\.(?!\d)" if name.isdecimal() else r"\."
     return (
         _re.search(
             rf"(?m)^[ \t]*(?:[-*][ \t]+)?(?i:(?:option[ \t]+)?[(\[]?{_re.escape(name)})"
-            rf"(?: *[)\]][.:]?|{dot}|:|[ \t]+-?)[ \t]*{_re.escape(text)}[ \t]*\r?$",
+            rf"(?: *[)\]][.:]?|{dot}|:|[ \t]+-(?=[ \t])|[ \t])[ \t]*"
+            rf"{_re.escape(text)}[ \t]*\r?$",
             prompt,
         )
         is not None
@@ -1115,7 +1117,7 @@ def build_prompt_dataset(
             prompt = _content_text(prompt).strip()
         if choice and isinstance(prompt, str) and prompt.strip():
             # Use a keyword to invalidate datasets.map rows cached without choice labels.
-            prompt = _with_choices(prompt, value = example[choice[-1]], kind = choice.labels)
+            prompt = _with_choices(prompt = prompt, value = example[choice[-1]], kind = choice.labels)
         # The context can mention every option without listing its label.
         if pair and pair != _ALPACA_PROMPT and isinstance(prompt, str) and prompt.strip():
             prefix = _content_text(example[pair[0]]).strip()
