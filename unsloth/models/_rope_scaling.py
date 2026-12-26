@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""RoPE scaling decisions shared by the GPU loaders and the CPU route (loaded by file there, so no torch or
-GPU-stack imports here)."""
+"""Loaded by file on the CPU route, so no torch or GPU-stack imports here."""
 
 __all__ = [
     "load_rope_overrides",
@@ -9,7 +8,6 @@ __all__ = [
 
 
 def _get_rope_theta(config, default = 10000.0):
-    """Get rope_theta from config, handling both transformers 4.x and 5.x."""
     try:
         return config.rope_theta
     except (AttributeError, KeyError):
@@ -21,7 +19,6 @@ def _get_rope_theta(config, default = 10000.0):
 
 
 def _rope_scaling_as_dict(rope_scaling):
-    """Normalize config.rope_scaling (dict or config object) to a dict; {} on failure."""
     if isinstance(rope_scaling, dict):
         return rope_scaling
     for converter in ("to_dict", "dict"):
@@ -40,8 +37,7 @@ def _rope_scaling_as_dict(rope_scaling):
 
 
 def _user_rope_scaling(config, rope_scaling):
-    """The caller's rope_scaling as a dict. On transformers v5 it carries the config's rope_theta:
-    assigning rope_scaling there replaces all of rope_parameters, base included."""
+    """On transformers v5 assigning rope_scaling replaces all of rope_parameters, so rope_theta is carried."""
     scaling = dict(_rope_scaling_as_dict(rope_scaling))
     if "rope_type" not in scaling and "type" in scaling:
         scaling["rope_type"] = scaling["type"]
@@ -63,14 +59,7 @@ def _extended_rope_scaling(
     factor,
     native_type = None,
 ):
-    """RoPE scaling to extend a model past its native window. Keeps native llama3 as-is
-    (linear extension is far worse for long context); everything else gets linear. Returns
-    (scaling_or_None, type): None keeps llama3. The linear dict carries rope_theta so
-    transformers v5 (which stores it under rope_parameters) keeps the real base, not 10000.
-    Only llama3 is preserved because patch_llama_rope_scaling can only rebuild linear/llama3/
-    longrope and its longrope branch needs a top-level original_max_position_embeddings.
-    `native_type`: the scaling the checkpoint keeps outside its config (a Llama 3 GGUF's rope_freqs.weight, which
-    transformers drops, so its config says default); it stands in for an unscaled config's type."""
+    """None keeps native llama3; `native_type` is the scaling a GGUF checkpoint keeps outside its config."""
     existing = _rope_scaling_as_dict(
         getattr(config, "rope_scaling", None) or getattr(config, "rope_parameters", None) or {}
     )
@@ -95,7 +84,7 @@ def _extended_rope_scaling(
 
 
 def _uses_rope(config):
-    """RoPE configs carry rope_theta (transformers 4) or rope_parameters (5); GPT-2 / OPT / Bloom have neither."""
+    """transformers 4 has rope_theta, 5 has rope_parameters; GPT-2 / OPT / Bloom have neither."""
     if isinstance(getattr(config, "rope_parameters", None), dict):
         return True
     try:
@@ -104,15 +93,11 @@ def _uses_rope(config):
         return False
 
 
-# FastLanguageModel sends these to FastLlamaModel, the only GPU loader that extends RoPE past the window; the
-# rest (FastModel) keep it, and linear scaling would break their own RoPE (longrope, mrope, per-layer-type).
+# FastLlamaModel's types; linear scaling would break the RoPE of the rest (longrope, mrope, per-layer-type).
 _EXTENDED_ROPE_MODEL_TYPES = frozenset(("llama", "mistral", "gemma", "gemma2", "qwen2", "qwen3"))
 
 
 def _fold_rope_parameters(rope_scaling, kwargs):
-    """transformers v5 and TRL's model_init_kwargs spell the RoPE override `rope_parameters`.
-    Read it as `rope_scaling`, else FastLanguageModel ignores it (and its auto linear scaling
-    replaces a YaRN request) and FastModel passes it to the model constructor, which fails."""
     rope_parameters = kwargs.pop("rope_parameters", None)
     if rope_parameters is None:
         return rope_scaling
@@ -123,15 +108,12 @@ def _fold_rope_parameters(rope_scaling, kwargs):
     return rope_parameters
 
 
-# Keys that describe the model's rotary layout, not the scaling: a caller's override keeps them.
+# Keys that describe the rotary layout, not the scaling: a caller's override keeps them.
 _ROPE_LAYOUT_KEYS = ("rope_theta", "partial_rotary_factor", "mrope_section", "mrope_interleaved")
 
 
 def _caller_rope_parameters(target, rope_scaling):
-    """The caller's rope_scaling as the full RoPE config for `target` (the text config): (dict, per_layer_type).
-    Keeps the checkpoint's layout keys (base, partial rotary factor, mrope sections) unless the caller sets
-    them. transformers v5 keys rope_parameters by layer type on mixed-attention models (Gemma 3): there the
-    result is keyed by layer type, a flat override going to full attention as transformers' Gemma 3 does."""
+    """Returns (dict, per_layer_type); a flat override on a per-layer-type model goes to full attention."""
     scaling = dict(_rope_scaling_as_dict(rope_scaling))
     nested = bool(scaling) and all(isinstance(v, dict) for v in scaling.values())
     current = getattr(target, "rope_parameters", None)
@@ -185,16 +167,7 @@ def load_rope_overrides(
     max_seq_length,
     native_type = None,
 ):
-    """from_pretrained overrides the GPU loader gives a RoPE model for (rope_scaling, max_seq_length).
-
-    A caller's rope_scaling goes through _user_rope_scaling (rope_type from a legacy "type", the config's
-    rope_theta on transformers 5, YaRN's pretraining window). Without one, a max_seq_length past the
-    checkpoint's window gets _extended_rope_scaling's linear factor (native llama3 is kept), and
-    max_position_embeddings widens to max_seq_length, for the FastLlamaModel family only. The caller's dict
-    keeps the checkpoint's rotary layout and per-layer-type keying (_caller_rope_parameters, as FastModel
-    does). The automatic dict is normalized too: transformers'
-    own rotary classes read rope_parameters["rope_type"], which a bare "type" does not set on v5.
-    `native_type`: as in _extended_rope_scaling (a Llama 3 GGUF's scaling, kept and only widened)."""
+    """transformers v5 reads rope_type, which a bare "type" does not set."""
     overrides = {}
     if rope_scaling is not None:
         overrides["rope_scaling"] = _caller_rope_parameters(config, rope_scaling)[0]

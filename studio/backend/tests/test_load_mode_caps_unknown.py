@@ -184,8 +184,7 @@ def test_no_launch_site_reads_the_raw_load_mode_cap():
     assert 'server_caps["supports_load_mode"]' not in source
 
 
-# llama-server --help for --load-mode, verbatim: b11643 (ggml-org/llama.cpp#26081 added
-# "auto", which resolves to none on an iGPU) and the earlier #20834 block, default mmap.
+# Verbatim llama-server --help from b11643 and #20834.
 _LOAD_MODE_HELP_WITH_AUTO = """\
 -lm,   --load-mode MODE                 model loading mode (default: auto)
                                         - auto: mmap, unless a device does not support it

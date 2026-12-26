@@ -38,7 +38,7 @@ export function ggufVariantsMatchForPicker(
   );
 }
 
-/** Loaded is exact; selected follows the value unless the repo runs a different quant. */
+/** Loaded is exact; selected follows the value unless the repo runs another quant. */
 export function soleQuantRowState({
   pickerValue,
   repoId,

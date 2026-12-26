@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Real-arithmetic Qwen-Image-2.1 RoPE, bit-identical to the complex form (Inductor cannot fuse
-complex mul); kill UNSLOTH_DIFFUSION_Q21_REAL_ROPE=0"""
+"""Real-arithmetic RoPE, bit-identical to complex: Inductor cannot fuse complex mul."""
 
 from __future__ import annotations
 
@@ -28,8 +27,7 @@ def _transformer_module() -> Any:
 
 _FINGERPRINTS: dict[str, frozenset] = {
     "apply_rotary_emb_qwen": frozenset({"ba81dd3fc907c23a"}),
-    # 0.41.0 splits heads by ``attn.heads``; main d42ebf9c by ``attn.inner_dim // attn.heads`` (tensor parallel),
-    # the same split whenever the projections hold every head, which is all Studio runs.
+    # Fingerprints of the stock sources in 0.41.0 and main d42ebf9c.
     "_qwenimage21_prepare_qkv": frozenset({"574bacc8f355456d", "4c3830595aef56a0"}),
 }
 
@@ -44,7 +42,6 @@ def real_rope_disabled() -> bool:
     return (os.environ.get(REAL_ROPE_ENV) or "").strip().lower() in ("0", "off", "false", "no")
 
 
-# One fingerprint util for every patch module (diffusion_autoopt.patches); kept under this name for importers.
 _digest = source_digest
 
 
@@ -78,7 +75,7 @@ def inductor_addcmul_is_fma() -> bool:
     return _addcmul_lowering()[0]
 
 
-# Set by ``install``: read inside the traced wrapper, where the lru_cache above would break the graph.
+# Read inside the traced wrapper, where the lru_cache above would break the graph.
 _NEEDS_EMULATE = [True]
 
 
@@ -87,7 +84,7 @@ _FUSION: dict = {}
 
 
 def classify_fusion(a: Any, b: Any, c: Any, d: Any, real: Any, imag: Any) -> Optional[tuple]:
-    """Inputs in [1, 2) keep candidates exact in float64; "x" = real fma(a, c, -bd), imag fma(b, c, ad)."""
+    """Inputs in [1, 2) keep the candidates exact in float64."""
     import numpy as np
 
     f32, f64 = np.float32, np.float64
@@ -146,20 +143,17 @@ def _real_rope(x: Any, freqs_cis: Any, fusion: tuple) -> Any:
 
 
 def _inductor_emulates() -> bool:
-    # Read at trace time (dynamo guards on it): without the flag torch 2.11 splits ``addcmul``.
+    # Read at trace time: without the flag torch 2.11 splits ``addcmul``.
     from torch._inductor import config
     return bool(getattr(config, "emulate_precision_casts", False))
 
 
-# ``_ARMED``: real arithmetic on; ``_ROWS``: wrapper kept for per-row tables alone.
 _ARMED = [False]
 _ROWS = [False]
 
 
 def rows_rope(x: Any, freqs_cis: Any) -> Any:
-    """Stock complex RoPE with a per-row ``(batch, seq, dim / 2)`` table."""
     import torch
-
     x_rotated = torch.view_as_complex(x.float().reshape(*x.shape[:-1], -1, 2))
     return torch.view_as_real(x_rotated * freqs_cis.unsqueeze(2)).flatten(3).type_as(x)
 
@@ -196,7 +190,7 @@ def _make_rope(stock: Any, armed: Any = None) -> Any:
 
 
 def install(logger: Any = None, device: Any = None) -> bool:
-    """Idempotent; False keeps the stock RoPE. Run before the first compiled forward."""
+    """Run before the first compiled forward; False keeps the stock RoPE."""
     if real_rope_disabled() or not inductor_addcmul_is_fma():
         uninstall()
         return False
@@ -248,7 +242,6 @@ def install(logger: Any = None, device: Any = None) -> bool:
 
 
 def probe_split_cards(cards: Any) -> tuple:
-    """Probe each unprobed card of a layer split (no-op when the patch is unused); returns cards that passed."""
     if real_rope_disabled() or not _FUSION:
         return ()
     import torch
@@ -279,7 +272,7 @@ def _restore() -> None:
 
 
 def uninstall() -> None:
-    """Real arithmetic off; the wrapper stays (complex form only) while the fast step needs per-row tables."""
+    """The wrapper stays while the fast step needs per-row tables."""
     with _LOCK:
         _ARMED[0] = False
         if not _ROWS[0]:
@@ -287,7 +280,6 @@ def uninstall() -> None:
 
 
 def install_rows(logger: Any = None) -> bool:
-    """Make ``apply_rotary_emb_qwen`` accept per-row tables; 2-D tables keep their current path. Idempotent."""
     try:
         mod = _transformer_module()
     except Exception:  # noqa: BLE001 - diffusers without Qwen-Image 2.1

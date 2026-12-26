@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""offload_layers leaves an empty stand-in for the packed bytes of a layer it holds in host RAM. The adapters of
-such a GGUF or MXFP4 layer belong on the layer's device, not on "meta", where no step can run."""
-
 from __future__ import annotations
 
 import pytest
@@ -47,7 +44,7 @@ def test_adapters_of_an_offloaded_packed_layer_train(kind):
     assert {p.device.type for p in model.parameters()} == {"cpu"}
     assert model.q_proj.scales.device.type == "cpu"
 
-    layer.weight_packed.data = packed  # brought back for the layer's turn
+    layer.weight_packed.data = packed
     ml.set_multi_lora_batch(model, torch.tensor([0, 1]))
     x = torch.randn(2, COLS)
     out = model.q_proj(x)

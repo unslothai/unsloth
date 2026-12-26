@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The INT8 attention f2bf16 helpers match __float2bfloat16_rn, including NaN and Inf.
-They are compiled as host C, so no GPU is needed."""
+"""The f2bf16 helpers are compiled as host C, so no GPU is needed."""
 
 from __future__ import annotations
 
@@ -78,7 +77,6 @@ def _inputs() -> np.ndarray:
 
 
 def _msvc_env() -> dict | None:
-    """vcvars64.bat environment as Studio's Windows build loads it, else None."""
     if sys.platform != "win32":
         return None
     try:
@@ -91,7 +89,6 @@ def _msvc_env() -> dict | None:
 
 
 def _host_compiler() -> tuple[str, str, dict | None] | None:
-    """(compiler, flavour, env): gcc-style on PATH, else MSVC cl (PATH or vcvars64), else None."""
     for name in ("cc", "gcc", "clang"):
         found = shutil.which(name)
         if found:

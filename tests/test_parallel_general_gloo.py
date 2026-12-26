@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""apply_tensor_parallel / apply_pipeline_parallel across architectures, gloo CPU, 2 ranks, fp32, vs one
-process: every architecture either trains like one process or is refused before the model is touched.
-
-The configs are tiny shrinks of each model type's default config, built offline."""
-
 import multiprocessing
 import os
 
@@ -27,7 +22,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _load(name):
-    """unsloth/models/<name>.py without importing the unsloth package (which needs a GPU)."""
+    """Imports without the unsloth package, which needs a GPU."""
     full = f"unsloth.models.{name}"
     if full in sys.modules:
         return sys.modules[full]
@@ -57,7 +52,7 @@ _HEADS = dict(num_attention_heads = 4, num_key_value_heads = 2, head_dim = 16)
 # arch -> (model_type, config kwargs)
 CONFIGS = {
     "llama": ("llama", {**_SMALL, **_HEADS}),
-    # gated query (q_proj emits [query | gate] per head) beside replicated Gated DeltaNet layers
+    # Gated query: q_proj emits [query | gate] per head.
     "qwen3_5_text": (
         "qwen3_5_text",
         {
@@ -71,12 +66,10 @@ CONFIGS = {
             "linear_value_head_dim": 16,
         },
     ),
-    # GPT-J: parallel attention + MLP, fc_in / fc_out, partial rotary
     "gptj": (
         "gptj",
         dict(vocab_size = 512, n_embd = 64, n_layer = 4, n_head = 4, rotary_dim = 8, n_inner = 128),
     ),
-    # per-head query_layernorm / key_layernorm
     "hunyuan_v1_dense": (
         "hunyuan_v1_dense",
         {
@@ -87,7 +80,6 @@ CONFIGS = {
             "tie_word_embeddings": False,
         },
     ),
-    # short-conv layers (replicated) between attention layers with q_layernorm / k_layernorm
     "lfm2": (
         "lfm2",
         {
@@ -97,7 +89,6 @@ CONFIGS = {
             "full_attn_idxs": [1, 3],
         },
     ),
-    # xIELU activation with scalar parameters inside the MLP
     "apertus": ("apertus", {**_SMALL, "num_attention_heads": 4, "num_key_value_heads": 2}),
     # activation sparsity: mean / std over the intermediate features
     "gemma3n_text": (
@@ -113,7 +104,6 @@ CONFIGS = {
             "laurel_rank": 8,
         },
     ),
-    # attention output reshaped with self.embed_dim / the input width
     "xglm": (
         "xglm",
         dict(vocab_size = 512, d_model = 64, ffn_dim = 128, num_layers = 4, attention_heads = 4),
@@ -133,7 +123,6 @@ CONFIGS = {
         "codegen",
         dict(vocab_size = 512, n_embd = 64, n_layer = 4, n_head = 4, rotary_dim = 8, n_inner = 128),
     ),
-    # learned position tables before the layers
     "gpt2": ("gpt2", dict(vocab_size = 512, n_embd = 64, n_layer = 4, n_head = 4, n_inner = 128)),
     "opt": (
         "opt",
@@ -196,9 +185,7 @@ def build(
                 p.normal_(0, 0.1)
             elif "norm" in name and p.ndim == 1:
                 p.add_(torch.randn_like(p) * 0.1)
-    if (
-        share is not None
-    ):  # layers[j] is layers[i]: a block reused by several layers (Zamba2 / ALBERT style)
+    if share is not None:  # A block reused by several layers (Zamba2 / ALBERT style).
         i, j = share
         layers = tpn._decoder_layers(model)[1]
         layers[j] = layers[i]
@@ -261,7 +248,6 @@ def _reference(
 
 
 def _fingerprint(model):
-    """Everything a refusal must leave as it was."""
     return {
         "params": {
             n: (type(p).__name__, p.detach().clone(), p.requires_grad)
@@ -304,8 +290,6 @@ def _refusal(apply, model):
     return {"error": None, "unchanged": None}
 
 
-# ---------------------------------------------------------------------------------------------- cases
-
 TP_PASS = {
     "gptj": None,
     "hunyuan_v1_dense": None,
@@ -332,14 +316,12 @@ def _case_tp(rank, world, tmp):
     for name, share in TP_PASS.items():
         model_type = CONFIGS[name.replace("_shared", "")][0]
         if model_type not in CONFIG_MAPPING:
-            # build() would pytest.skip inside the rank, a BaseException that kills every case of the module.
+            # pytest.skip inside a rank is a BaseException that kills every case of the module.
             out[name] = {"skip": f"transformers has no {model_type}"}
             continue
         try:
             out[name] = _tp_parity(mesh, name.replace("_shared", ""), share)
-        except (
-            Exception
-        ) as e:  # recorded per architecture: one failing case must not hide the others
+        except Exception as e:
             out[name] = {"crash": f"{type(e).__name__}: {e}"}
     for arch in TP_REFUSE:
         out[arch] = _refusal(lambda m: tpn.apply_tensor_parallel(m, mesh), build(arch))
@@ -427,7 +409,7 @@ def _pp_parity(mesh, arch):
 
 
 def _import_checkout_unsloth():
-    """`import unsloth` from this checkout (conftest's device spoof first); None, or why it failed."""
+    """conftest's device spoof must run before `import unsloth`."""
     for name in [n for n in sys.modules if n == "unsloth" or n.startswith("unsloth.")]:
         del sys.modules[name]
     sys.path.insert(0, REPO)
@@ -437,13 +419,12 @@ def _import_checkout_unsloth():
         )
         spec.loader.exec_module(importlib.util.module_from_spec(spec))
         import unsloth  # noqa: F401
-    except Exception as e:  # a CPU host that refuses `import unsloth`
+    except Exception as e:
         return repr(e)
     return None
 
 
 def _no_host_sync():
-    """Patches making any device -> host read of a tensor (float(), .item(), bool()) raise."""
     import contextlib
 
     @contextlib.contextmanager
@@ -465,7 +446,6 @@ def _no_host_sync():
 
 
 def _case_clip(rank, world, tmp):
-    """tp_clip_grad_norm_ / _clip_over_world: no host sync, a tensor norm, grads clipped to max_norm."""
     from torch.distributed.device_mesh import init_device_mesh
 
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))["tp"]
@@ -523,7 +503,6 @@ EXPORTS = (
 
 
 def _case_export(rank, world, tmp):
-    """Merged / LoRA exports refuse a TP or PP model on every rank before writing anything."""
     error = _import_checkout_unsloth()
     if error is not None:
         return {"skip": error}
@@ -670,9 +649,7 @@ def _check_run(
         )
     for key, g in run["grads"].items():
         r = ref["grads"][key]
-        atol = max(
-            1e-7, 1e-4 * float(r.abs().max())
-        )  # fp32 reduction order: ~1e-6..1e-5 of the max
+        atol = max(1e-7, 1e-4 * float(r.abs().max()))  # atol allows for fp32 reduction order.
         torch.testing.assert_close(g, r, rtol = 1e-4, atol = atol, msg = f"{name}: {key}")
 
 
@@ -695,7 +672,7 @@ def test_tp_trains_like_one_process(tp_results, name):
         _check_run(res[name]["tp"], res[name]["ref"], name)
         assert res[name]["regions"] > 0
     if name == "llama_shared":
-        # a block shared by two layers is sharded once (it used to be re-sharded: DTensor of a DTensor)
+        # A block shared by two layers must be sharded only once.
         assert tp_results[0][name]["regions"] == 6
 
 
@@ -705,8 +682,7 @@ def _tp_refusal(arch):
 
         from transformers.models.codegen import modeling_codegen
 
-        # transformers >= 5.25 splits the fused qkv_proj with self.embed_dim // self.mp_num, a global width
-        # read that is refused before the fused projection layout is looked at.
+        # transformers >= 5.25 reads self.embed_dim in codegen's forward, which is refused first.
         if "self.embed_dim" in inspect.getsource(modeling_codegen.CodeGenAttention.forward):
             return "reshapes with self.embed_dim, the global width"
     return TP_REFUSE[arch]
@@ -738,7 +714,7 @@ def test_pp_refuses_before_mutation(pp_results, name):
 
 
 def test_tp_head_norm_names_need_one_head():
-    # q_layernorm over all heads (not one) is still refused: a norm across heads needs the full projection
+    # A norm across all heads needs the full projection, so it is refused.
     model = build("hunyuan_v1_dense", lora = False)
     attn = model.model.layers[0].self_attn
     attn.query_layernorm = type(attn.query_layernorm)(64)
@@ -761,7 +737,7 @@ def test_tp_clip_has_no_host_sync(name):
 
 
 def test_tp_clip_coefficient_is_not_narrowed_to_fp16():
-    # A coefficient of ~1.7e-8 rounds to 0 in fp16; the clipped grads (~1e-3) are representable.
+    # The ~1.7e-8 coefficient rounds to 0 in fp16, but the clipped grads are representable.
     p = torch.nn.Parameter(torch.zeros(4, dtype = torch.float16))
     p.grad = torch.full((4,), 60000.0, dtype = torch.float16)
     tpn._scale_grads_([p], torch.tensor(6e7), 1.0, 1e-6)
@@ -784,8 +760,6 @@ def test_exports_refuse_pipeline_parallel_before_writing(name):
 
 @pytest.mark.parametrize("name", EXPORTS)
 def test_exports_refuse_expert_parallel_before_writing(name):
-    """Each rank of an apply_expert_parallel model holds only its routed experts: every export refuses it,
-    also in a custom training loop that never builds a Trainer."""
     results = _spawn_cached("export")
     if "skip" in results[0]:
         pytest.skip(f"import unsloth failed on this host: {results[0]['skip']}")
@@ -799,8 +773,6 @@ def test_exports_refuse_expert_parallel_before_writing(name):
 
 @pytest.mark.parametrize("name", EXPORTS)
 def test_exports_of_a_tensor_parallel_model_run_on_rank0_only(name):
-    """tp_replica.py: rank 0 runs the one-process export on the gathered model, the other ranks wait and
-    share its outcome (here a merged save with no base checkpoint fails the same way one process does)."""
     results = _spawn_cached("export")
     if "skip" in results[0]:
         pytest.skip(f"import unsloth failed on this host: {results[0]['skip']}")
@@ -816,7 +788,6 @@ def test_exports_of_a_tensor_parallel_model_run_on_rank0_only(name):
 
 
 def test_every_whole_model_export_is_guarded():
-    """Static: every export patch_saving_functions binds, and every writer behind them, refuses TP / PP first."""
     import ast
 
     with open(os.path.join(REPO, "unsloth", "save.py"), encoding = "utf-8") as f:
@@ -847,9 +818,7 @@ def test_every_whole_model_export_is_guarded():
     assert len(targets) >= 18, sorted(targets)
     unguarded = []
     for name in sorted(targets):
-        decorators = functions[
-            name
-        ].decorator_list  # bound inside patch_saving_functions: defined at module level
+        decorators = functions[name].decorator_list
         first = decorators[0] if decorators else None
         if not (
             isinstance(first, ast.Call)

@@ -4005,6 +4005,7 @@ export const sv = {
             matplotlib: "Teckensnittscache för Matplotlib",
             vllm: "vLLM-cache",
             unslothCompiled: "Kompilerade Unsloth-moduler",
+            mlxDiffusion: "Bildmodeller konverterade för Mac",
             hfXet: "Hugging Face-överföringscache",
             hfAssets: "Hugging Face-resurscache",
             hfDatasets: "Hugging Face-datauppsättningscache",
@@ -7899,6 +7900,7 @@ export const sv = {
     skippedUpdates: "Hoppade över uppdateringarna av {components} tills vidare",
     vulkanFaster: "Över 10 % snabbare",
     noRestart: "Ingen omstart krävs",
+    takenBack: "{component} {version} har ett fel och har dragits tillbaka. Uppdateringen går tillbaka till {target}.",
     downloadSize: "{size} att ladda ned",
     backendChange: "Bakände: {change}",
     updating: "Uppdaterar {component}...",
@@ -8406,6 +8408,10 @@ export const sv = {
         "Ingen matchande DFlash-sidecar hittades. Lägg dess dflash-*.gguf bredvid modellen och läs sedan in modellen igen.",
       dflashNotFoundRemote:
         "DFlash-sidecaren kunde inte hämtas, så modellen körs utan spekulativ avkodning. Kontrollera nätverket eller åtkomsten till Hugging Face och läs sedan in den igen.",
+      drafterNotPublished:
+        "Modellens repository har ingen {drafter}-drafter, så den körs utan spekulativ avkodning. Välj Auto eller en annan metod för spekulativ avkodning.",
+      mtpNotInModel:
+        "Modellen har varken MTP-huvud eller MTP-drafter, så MTP används inte. Välj Auto eller en annan metod för spekulativ avkodning.",
       mtpNotFoundLocal:
         "Den här lokala modellen stöder MTP, men ingen matchande drafterfil hittades. Lägg dess mtp-*.gguf bredvid modellen eller i dess MTP-mapp och läs sedan in modellen igen.",
       mtpNotFoundRemote:
@@ -8602,8 +8608,6 @@ export const sv = {
     loadingSelectedGguf: "Läser in vald lokal GGUF-modell.",
     loadingDroppedGguf: "Läser in släppt lokal GGUF-modell.",
     replacingWithDroppedGguf: "Ersätter med släppt lokal GGUF-modell.",
-    imageSnippet: "Bild",
-    audioSnippet: "Ljud",
     project: {
       newChatIn: "Ny chatt i {name}",
       chats: "Chattar",
@@ -8964,6 +8968,7 @@ export const sv = {
       fastVerifyHint: "Snabbar upp spekulativ avkodning genom snabbare kontroller av utkastmodellens token. Svaren kan skilja sig något från vanlig avkodning, på samma sätt vid varje körning. Gäller endast när en utkastmodell läses in; en ändring läser in modellen igen.",
       ggufHint: "Snabbare generering. Auto väljer den bästa strategin för modellen och plattformen, eller välj en för att tvinga fram den. DSpark och DFlash laddar ned en separat utkastmodell (cirka 11 GB och 1,5 GB) och byter VRAM mot hastighet; MTP och ngram ändrar inte utdata.",
       ggufDraftTokensHint: "Max antal utkasttoken per steg. Lämna tomt för standard (2 eller 3, beroende på strategi och enhet).",
+      noDrafter: "Modellen har ingen {drafter}-drafter.",
     },
     npu: {
       powerSaver: "Energisparläge",
@@ -9981,6 +9986,20 @@ export const sv = {
     newFolder: "Ny mapp",
     folderName: "Mappnamn",
     confirm: "Använd den här mappen",
+  },
+  recipePackages: {
+    title: "Förbereder Data Recipes",
+    body: "Data Recipes behöver några paket till. Det händer bara en gång och tar ungefär en halv minut, sedan fortsätter ditt recept.",
+    preparing: "Förbereder...",
+    waiting: "Väntar på att en annan installation ska bli klar...",
+    downloading: "Laddar ner {packages}...",
+    installing: "Installerar...",
+    failedTitle: "Data Recipes kunde inte förberedas",
+    offline: "Unsloth kunde inte nå paketservern. Kontrollera din internetanslutning.",
+    diskFull: "Det finns inte tillräckligt med ledigt diskutrymme.",
+    failed: "Installationen blev inte klar. Detaljerna finns i serverloggen.",
+    retry: "Försök igen",
+    notInstalled: "Paketen för Data Recipes är inte installerade än.",
   },
   projectDialog: {
     removeItem: "Ta bort {name}",

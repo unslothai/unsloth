@@ -3834,6 +3834,7 @@ export const ar = {
             matplotlib: "ذاكرة خطوط Matplotlib المؤقتة",
             vllm: "ذاكرة vLLM المؤقتة",
             unslothCompiled: "وحدات Unsloth المُصرَّفة",
+            mlxDiffusion: "نماذج الصور المحوّلة لأجهزة Mac",
             hfXet: "ذاكرة نقل Hugging Face المؤقتة",
             hfAssets: "ذاكرة أصول Hugging Face المؤقتة",
             hfDatasets: "ذاكرة مجموعات بيانات Hugging Face المؤقتة",
@@ -7655,6 +7656,7 @@ export const ar = {
     skippedUpdates: "تم تخطي تحديثات {components} مؤقتًا",
     vulkanFaster: "أسرع بأكثر من 10%",
     noRestart: "لا حاجة لإعادة التشغيل",
+    takenBack: "يحتوي {component} {version} على خلل وتم سحبه. يعيدك التحديث إلى {target}.",
     downloadSize: "تنزيل بحجم {size}",
     backendChange: "خلفية {change}",
     updating: "جارٍ تحديث {component}...",
@@ -8151,6 +8153,10 @@ export const ar = {
         "لم يُعثر على ملف DFlash مرافق مطابق. ضع ملف dflash-*.gguf الخاص به بجانب النموذج ثم أعد تحميل النموذج.",
       dflashNotFoundRemote:
         "تعذّر تنزيل ملف DFlash المرافق، لذا يعمل هذا النموذج دون الفك التخميني. تحقق من الشبكة أو من الوصول إلى Hugging Face ثم أعد تحميله.",
+      drafterNotPublished:
+        "لا يحتوي مستودع هذا النموذج على نموذج مسودة {drafter}، لذلك يعمل دون الفك التخميني. اختر «تلقائي» أو طريقة أخرى للفك التخميني.",
+      mtpNotInModel:
+        "لا يحتوي هذا النموذج على رأس MTP ولا على نموذج مسودة MTP، لذلك لا يُستخدم MTP. اختر «تلقائي» أو طريقة أخرى للفك التخميني.",
       mtpNotFoundLocal:
         "هذا النموذج المحلي يدعم MTP، لكن لم يُعثر على ملف مسودّة مطابق. ضع ملف mtp-*.gguf الخاص به بجانب النموذج أو في مجلد MTP التابع له ثم أعد تحميل النموذج.",
       mtpNotFoundRemote:
@@ -8342,8 +8348,6 @@ export const ar = {
     loadingSelectedGguf: "جارٍ تحميل نموذج GGUF المحلي المحدد.",
     loadingDroppedGguf: "جارٍ تحميل نموذج GGUF المحلي المُفلَت.",
     replacingWithDroppedGguf: "جارٍ الاستبدال بنموذج GGUF المحلي المُفلَت.",
-    imageSnippet: "صورة",
-    audioSnippet: "صوت",
     project: {
       newChatIn: "محادثة جديدة في {name}",
       chats: "المحادثات",
@@ -8703,6 +8707,7 @@ export const ar = {
       fastVerifyHint: "يسرّع الفك التخميني بفحوصات أسرع لتوكنات نموذج المسودة. قد تختلف الإجابات قليلًا عن فك التشفير العادي، وبالطريقة نفسها في كل تشغيل. يسري فقط عند تحميل نموذج مسودة؛ وتغييره يعيد التحميل.",
       ggufHint: "توليد أسرع. يختار الوضع التلقائي أفضل استراتيجية للنموذج والمنصة، أو اختر واحدة لفرضها. ينزّل DSpark وDFlash نموذج مسودة مرافقًا (نحو 11 GB و1.5 GB) ويقايضان VRAM بالسرعة؛ أما MTP وngram فلا يغيّران المخرجات.",
       ggufDraftTokensHint: "الحد الأقصى لتوكنات المسودة لكل خطوة. اتركه فارغًا للقيمة الافتراضية (2 أو 3، حسب الاستراتيجية والجهاز).",
+      noDrafter: "لا يوجد لهذا النموذج نموذج مسودة {drafter}.",
     },
     npu: {
       powerSaver: "توفير الطاقة",
@@ -9720,6 +9725,20 @@ export const ar = {
     newFolder: "مجلد جديد",
     folderName: "اسم المجلد",
     confirm: "استخدام هذا المجلد",
+  },
+  recipePackages: {
+    title: "جارٍ إعداد Data Recipes",
+    body: "تحتاج Data Recipes إلى بضع حزم إضافية. يحدث هذا مرة واحدة فقط ويستغرق نحو نصف دقيقة، ثم تتابع وصفتك.",
+    preparing: "جارٍ التحضير...",
+    waiting: "في انتظار انتهاء عملية تثبيت أخرى...",
+    downloading: "جارٍ تنزيل {packages}...",
+    installing: "جارٍ التثبيت...",
+    failedTitle: "تعذّر إعداد Data Recipes",
+    offline: "تعذّر على Unsloth الوصول إلى خادم الحزم. تحقق من اتصالك بالإنترنت.",
+    diskFull: "لا توجد مساحة كافية على القرص.",
+    failed: "لم يكتمل التثبيت. التفاصيل في سجل الخادم.",
+    retry: "إعادة المحاولة",
+    notInstalled: "لم تُثبَّت حزم Data Recipes بعد.",
   },
   projectDialog: {
     removeItem: "إزالة {name}",

@@ -3779,6 +3779,7 @@ export const zhCN = {
             matplotlib: "Matplotlib 字体缓存",
             vllm: "vLLM 缓存",
             unslothCompiled: "Unsloth 编译模块",
+            mlxDiffusion: "为 Mac 转换的图像模型",
             hfXet: "Hugging Face 传输缓存",
             hfAssets: "Hugging Face 资源缓存",
             hfDatasets: "Hugging Face 数据集缓存",
@@ -7531,6 +7532,7 @@ export const zhCN = {
     skippedUpdates: "已暂时跳过 {components} 更新",
     vulkanFaster: "快 10% 以上",
     noRestart: "无需重启",
+    takenBack: "{component} {version} 存在缺陷，已被撤回。更新将恢复到 {target}。",
     downloadSize: "下载大小 {size}",
     backendChange: "{change} 后端",
     updating: "正在更新 {component}...",
@@ -8011,6 +8013,10 @@ export const zhCN = {
       dsparkNotFoundRemote: "无法下载 DSpark 附属文件，因此此模型当前未使用推测解码。请检查网络或 Hugging Face 访问权限，然后重新加载。",
       dflashNotFoundLocal: "未找到匹配的 DFlash 附属文件。请将对应的 dflash-*.gguf 放在模型旁，然后重新加载模型。",
       dflashNotFoundRemote: "无法下载 DFlash 附属文件，因此此模型当前未使用推测解码。请检查网络或 Hugging Face 访问权限，然后重新加载。",
+      drafterNotPublished:
+        "此模型的仓库中没有 {drafter} 草稿模型，因此正在不使用推测解码的情况下运行。请在推测解码中选择“自动”或其他方式。",
+      mtpNotInModel:
+        "此模型既没有 MTP 头，也没有 MTP 草稿模型，因此未使用 MTP。请在推测解码中选择“自动”或其他方式。",
       mtpNotFoundLocal: "此本地模型支持 MTP，但未找到匹配的草稿文件。请将对应的 mtp-*.gguf 放在模型旁或其 MTP 文件夹中，然后重新加载模型。",
       mtpNotFoundRemote:
         "此模型支持 MTP，但无法下载其草稿文件，因此 MTP 已关闭，并在 Unsloth optimized llama.cpp 版本支持时回退到 n-gram 推测解码。请检查网络连接或 Hugging Face 访问权限，然后重新加载模型以重试。",
@@ -8188,8 +8194,6 @@ export const zhCN = {
     loadingSelectedGguf: "正在加载所选的本地 GGUF 模型。",
     loadingDroppedGguf: "正在加载拖入的本地 GGUF 模型。",
     replacingWithDroppedGguf: "正在替换为拖入的本地 GGUF 模型。",
-    imageSnippet: "图片",
-    audioSnippet: "音频",
     project: {
       newChatIn: "在 {name} 中新建聊天",
       chats: "聊天",
@@ -8546,6 +8550,7 @@ export const zhCN = {
       fastVerifyHint: "通过更快地检查草稿模型的 token 来加速推测解码。回答可能与普通解码略有不同，且每次运行的变化相同。仅在加载了草稿模型时生效；更改后会重新加载。",
       ggufHint: "加快生成速度。“自动”会为模型和平台选择最佳策略，也可选择某一策略强制使用。DSpark 和 DFlash 会下载草稿模型附属文件（约 11 GB 和 1.5 GB），以 VRAM 换取速度；MTP 和 ngram 不会改变输出。",
       ggufDraftTokensHint: "每步最大草稿 token 数。留空使用默认值（2 或 3，取决于策略和设备）。",
+      noDrafter: "此模型没有 {drafter} 草稿模型。",
     },
     npu: {
       powerSaver: "省电",
@@ -9563,6 +9568,20 @@ export const zhCN = {
     newFolder: "新建文件夹",
     folderName: "文件夹名称",
     confirm: "使用此文件夹",
+  },
+  recipePackages: {
+    title: "正在准备 Data Recipes",
+    body: "Data Recipes 还需要几个软件包。此操作只进行一次，大约需要半分钟，之后你的配方会继续运行。",
+    preparing: "正在准备...",
+    waiting: "正在等待另一个安装完成...",
+    downloading: "正在下载 {packages}...",
+    installing: "正在安装...",
+    failedTitle: "无法准备 Data Recipes",
+    offline: "Unsloth 无法连接软件包服务器。请检查网络连接。",
+    diskFull: "磁盘可用空间不足。",
+    failed: "安装未完成。详细信息请查看服务器日志。",
+    retry: "重试",
+    notInstalled: "Data Recipes 的软件包尚未安装。",
   },
   projectDialog: {
     removeItem: "移除 {name}",

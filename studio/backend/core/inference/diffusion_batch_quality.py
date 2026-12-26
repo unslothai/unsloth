@@ -1,20 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The quality gate on a measured batching win: a race (diffusion_batch_race) only times a shared call and checks it
-bit for bit against a rerun; it cannot tell whether a batched row drifts from the image that request renders alone.
-That is an offline G2c verdict: held-out prompts x seeds rendered batched and alone on one execution path, scored with
-LPIPS against an eager reference, paired upper bound of (batched - solo) at most ``EPS`` over at least ``MIN_PAIRS``.
-
-Verdicts are keyed by (family, device class, execution path): the device class is the card's name (one verdict covers
-every card of that model), the path is ``eager`` or ``graph`` (what the race's winning arm really ran, persisted as
-``path``), or ``any``. A verdict that records the load it was measured on (``precision``: the denoiser's quant scheme,
-``gguf`` or ``dense``; ``memory_mode``: the memory mode it loaded under) admits only a load that matches both. A measured
-win is served only where a PASS verdict exists for its family, card, path and load; a missing or failing
-verdict keeps today's serial rules. ``SHIPPED`` holds the verdicts measured for releases; a local file
-(``<cache>/batch_quality.json``, written by ``record``) adds this machine's own.
-
-Bit-exact rows and on-device PASSes serve with no offline verdict; an on-device PASS never admits a seeded join."""
+"""Offline G2c quality gate: batched rows must not drift from solo renders."""
 
 from __future__ import annotations
 
@@ -35,16 +22,15 @@ ON_DEVICE_ENV = "UNSLOTH_STUDIO_IMAGE_BATCH_ON_DEVICE_CHECK"
 ON_DEVICE_BUDGET_ENV = "UNSLOTH_STUDIO_IMAGE_BATCH_ON_DEVICE_BUDGET_S"
 ON_DEVICE_BUDGET_S = 240.0
 ON_DEVICE_RULE = "on_device_psnr"
-# Bump when the batch race's measurement changes: older on-device passes are then ignored.
+# Bump when the race's measurement changes, so older on-device passes are ignored.
 ON_DEVICE_VERSION = 3
-# Held-out pairs must all reach this (dB, RGB 8-bit): kernel-tiling noise clears it, a visible change does not.
+# dB, RGB 8-bit: kernel-tiling noise clears it, a visible change does not.
 PSNR_MIN = 40.0
 PSNR_CAP = 99.0
 
-# (family name, device class, path) -> verdict. Only PASS verdicts measured on a release build belong here.
+# (family, device class, path); only PASS verdicts measured on a release build belong here.
 SHIPPED: dict[tuple[str, str, str], dict] = {}
 
-# FLUX.3 klein, RTX PRO 6000 (G4), Low VRAM int8, 16 steps, batch 2, 8 prompts x 3 seeds vs eager bf16.
 _KLEIN_G4 = {
     "verdict": "PASS",
     "n": 24,
@@ -62,7 +48,6 @@ for _path in ("eager", "graph"):
         _KLEIN_G4, path = _path
     )
 
-# FLUX.3 klein A100-40 Auto int8, 16 steps, 1024 px, batch 2, 24 prompts x 2 seeds vs eager bf16 + fp32 attention; G2a exact.
 SHIPPED[("flux.3-klein", "NVIDIA A100-SXM4-40GB", "eager")] = {
     "verdict": "PASS",
     "n": 48,
@@ -78,7 +63,7 @@ SHIPPED[("flux.3-klein", "NVIDIA A100-SXM4-40GB", "eager")] = {
     "source": "batch_regate_nov28 (main f585e816d9)",
 }
 
-# Anima A100-40 Auto bf16, 30 steps, same gate. Only a card listed here fuses Anima rows.
+# Only a card listed here fuses Anima rows.
 SHIPPED[("anima", "NVIDIA A100-SXM4-40GB", "any")] = {
     "verdict": "PASS",
     "n": 48,
@@ -101,7 +86,7 @@ SHIPPED[("flux.3-klein", "NVIDIA L4", "eager")] = dict(
     SHIPPED[("flux.3-klein", "NVIDIA A100-SXM4-40GB", "eager")], upper = 0.0008, mean = -0.0011
 )
 
-# SDXL L4 Low VRAM, 25 steps, same gate. ``seeded``: a seeded request may join although its row is not batch-exact.
+# seeded: a seeded request may join although its row is not batch-exact.
 SHIPPED[("sdxl", "NVIDIA L4", "eager")] = {
     "verdict": "PASS",
     "n": 48,
@@ -118,9 +103,7 @@ SHIPPED[("sdxl", "NVIDIA L4", "eager")] = {
     "source": "batch_regate_nov28 (main f585e816d9)",
 }
 
-# LTX-2.5 dev fused guidance, UD-Q4_K_XL 768x512x49, 30 steps, n=48 vs an fp32-activation reference. Batch shape
-# only (IEEE-class): the mean diff is zero but the bound exceeds EPS, so it is judged against main's own kernel-swap
-# floor (LTX-2 full-mask drop off): within that floor and within EPS of it on both metrics.
+# Bound exceeds EPS, so it is judged against main's kernel-swap floor.
 _LTX25_FUSED_A100 = {
     "verdict": "PASS",
     "rule": "kernel_floor",
@@ -142,9 +125,6 @@ _LTX25_FUSED_A100 = {
 for _ltx_card in ("NVIDIA A100-SXM4-40GB", "NVIDIA A100-SXM4-80GB"):
     SHIPPED[("ltx-2.5-dev-fused-guidance", _ltx_card, "any")] = dict(_LTX25_FUSED_A100)
 
-# LTX-2.5 dev STG prefix reuse (fused guidance off), A100-80 resident, same canvas, weights and reference, n=24
-# (paired over the same seeds on the same VM). Batch-2 vs batch-1 GEMM tiling only; the reuse sits closer to the
-# reference than main, inside main's kernel-swap floor (LTX-2 full-mask drop off) on both LPIPS metrics.
 SHIPPED[("ltx-2.5-dev-stg-prefix", "NVIDIA A100-SXM4-80GB", "any")] = {
     "verdict": "PASS",
     "n": 24,
@@ -220,8 +200,7 @@ def _read() -> dict:
 
 
 def path_of(verdict: Any) -> str:
-    """The execution path a race verdict served on: its recorded ``path``, else (a verdict from before it was recorded)
-    the arm name, which is a guess for a load without graph handles."""
+    """Without a recorded path, the arm name is only a guess for loads without graph handles."""
     if isinstance(verdict, dict):
         if verdict.get("path") in ("eager", "graph"):
             return verdict["path"]
@@ -230,7 +209,7 @@ def path_of(verdict: Any) -> str:
 
 
 def device_class(state: Any) -> Optional[str]:
-    """The card's model name (``NVIDIA A100-SXM4-40GB``, ``Apple M5 Max``), None when unknown."""
+    """Card model name, e.g. Apple M5 Max; None when unknown."""
     named = getattr(state, "device_name", None)
     if isinstance(named, str) and named:
         return named
@@ -251,7 +230,7 @@ def device_class(state: Any) -> Optional[str]:
 
 
 def _mps_class() -> Optional[str]:
-    """The Mac's chip (``Apple M5 Max``): numerics are the chip's, so core count and memory do not split verdicts."""
+    """The chip (e.g. Apple M5 Max) sets numerics, not core count or memory."""
     from .diffusion_probe_cache import mps_identity
 
     found = mps_identity()
@@ -268,7 +247,6 @@ def _pipe_on_mps(pipe: Any) -> bool:
 
 
 def pipe_device_class(pipe: Any) -> Optional[str]:
-    """Card of the pipe's first CUDA weight, else its execution device, else the current device; the chip on MPS."""
     try:
         import torch
 
@@ -297,7 +275,6 @@ def pipe_device_class(pipe: Any) -> Optional[str]:
 
 
 def family_card_ok(family: Optional[str], pipe: Any) -> bool:
-    """Whether a PASS verdict for any path covers this family on the pipe's card and the load serving it."""
     device = pipe_device_class(pipe) if pipe is not None else None
     config = pipe_config(pipe) if pipe is not None else None
     return passes(lookup(family, device, "any", config)) or any(
@@ -306,7 +283,7 @@ def family_card_ok(family: Optional[str], pipe: Any) -> bool:
 
 
 def _within_kernel_floor(verdict: dict) -> bool:
-    """Each bound is inside the kernel-swap floor's bound, and the change minus that control is within ``EPS``."""
+    """Bounds within the kernel-swap floor, and change minus that control within EPS."""
     pairs = (("upper", "kernel_floor_upper", "vs_kernel_floor_upper"),)
     if "worst_upper" in verdict:
         pairs += (("worst_upper", "kernel_floor_worst_upper", "vs_kernel_floor_worst_upper"),)
@@ -317,8 +294,6 @@ def _within_kernel_floor(verdict: dict) -> bool:
 
 
 def passes(verdict: Any) -> bool:
-    """A stored verdict that lets a measured win serve: PASS, enough pairs, upper bound within ``EPS`` (or the
-    kernel-swap floor for a ``kernel_floor`` verdict)."""
     if not isinstance(verdict, dict) or verdict.get("verdict") != "PASS":
         return False
     try:
@@ -338,7 +313,7 @@ def passes(verdict: Any) -> bool:
 
 
 _UNSET = object()
-# What a verdict may record about the load it was measured on; each one recorded must match the load's own.
+# Each load field a verdict records must match the load's own.
 LOAD_FIELDS = ("precision", "memory_mode")
 
 
@@ -365,7 +340,6 @@ def load_config(state: Any) -> Optional[dict]:
 
 
 def _state_of_pipe(pipe: Any) -> Optional[Any]:
-    """The loaded state serving ``pipe`` (or a workflow pipe sharing its denoiser), None when no backend holds it."""
     if pipe is None:
         return None
     try:
@@ -390,7 +364,7 @@ def pipe_config(pipe: Any) -> Optional[dict]:
 
 
 def covers(verdict: Any, config: Optional[dict]) -> bool:
-    """Every ``LOAD_FIELDS`` entry the verdict records matches ``config``; a verdict recording none keeps its scope."""
+    """A verdict recording no load fields keeps its scope."""
     if not isinstance(verdict, dict):
         return False
     for name in LOAD_FIELDS:
@@ -437,7 +411,6 @@ def quality_ok(state: Any, path: str) -> bool:
 
 
 def _covers_size(found: dict, size: Optional[int]) -> bool:
-    """No ``size``, or a verdict recording none, keeps the per-path answer."""
     if size is None:
         return True
     recorded = found.get("sizes")
