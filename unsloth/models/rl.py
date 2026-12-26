@@ -4869,6 +4869,8 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
     patched_trainer = getattr(created_module, f"Unsloth{RLTrainer_name}")
     if trainer_file == "grpo_trainer":
         _patch_resume_from_checkpoint_memory(patched_trainer)
+    elif RLTrainer_name in ("DPOTrainer", "KTOTrainer"):
+        _patch_base_reference_resume(patched_trainer)
 
     exec(
         f"trl.{RLTrainer_name} = created_module.Unsloth{RLTrainer_name}",
@@ -5290,9 +5292,96 @@ def _guard_ref_adapter_for_tp(init, trainer = "DPOTrainer"):
         indent = match.group("indent")
         lines = match.group(0).split("\n")
         body = "\n".join("    " + line if line.strip() else line for line in lines)
-        return f"{indent}if not _unsloth_tp_skip_ref_adapter(model, {trainer!r}):\n{body}"
+        return (
+            f"{indent}self._unsloth_base_reference = _unsloth_tp_skip_ref_adapter(model, {trainer!r})\n"
+            f"{indent}if not self._unsloth_base_reference:\n{body}"
+        )
 
     return _DPO_REF_ADAPTER_BLOCK.sub(_guard, init, count = 1)
+
+
+def _patch_base_reference_resume(cls):
+    """A run that starts with a fresh LoRA scores against the base, so its checkpoints hold no "ref" adapter. If such
+    a checkpoint is loaded as the model and then resumed, TRL copies its trained weights into "ref" and the reference
+    moves. A marker file in the checkpoint says that the base is the reference."""
+    save = getattr(cls, "_save", None)
+    load = getattr(cls, "_load_from_checkpoint", None)
+    if save is None or load is None or getattr(load, "_unsloth_base_resume", False):
+        return
+    marker = "unsloth_base_reference"
+
+    @functools.wraps(save)
+    def _save(
+        self,
+        output_dir = None,
+        *args,
+        **kwargs,
+    ):
+        result = save(self, output_dir, *args, **kwargs)
+        folder = str(output_dir or self.args.output_dir)
+        # Only checkpoints can be resumed: exports and Hub uploads stay free of the marker.
+        if os.path.basename(os.path.normpath(folder)).startswith("checkpoint-"):
+            path = os.path.join(folder, marker)
+            if getattr(self, "_unsloth_base_reference", False):
+                with open(path, "w", encoding = "utf-8") as f:
+                    f.write("1\n")
+            elif os.path.isfile(path):
+                os.remove(path)
+        return result
+
+    @functools.wraps(load)
+    def _load_from_checkpoint(
+        self,
+        resume_from_checkpoint,
+        model = None,
+        **kwargs,
+    ):
+        result = load(self, resume_from_checkpoint, model = model, **kwargs)
+        # FSDP passes its wrapped model: an adapter cannot be removed from it.
+        if (
+            model is None
+            and getattr(self, "_unsloth_base_reference", None) is False
+            and getattr(self, "ref_model", None) is None
+            and "ref" in getattr(self.model, "peft_config", {})
+            and os.path.isfile(os.path.join(resume_from_checkpoint, marker))
+            and not os.path.isdir(os.path.join(resume_from_checkpoint, "ref"))
+        ):
+            self.model.delete_adapter("ref")
+            self._unsloth_base_reference = True
+            _rescore_base_reference(self)
+            logger.info(
+                "Unsloth: this checkpoint was trained against the base model, so the base stays the reference."
+            )
+        return result
+
+    _load_from_checkpoint._unsloth_base_resume = True
+    cls._save = _save
+    cls._load_from_checkpoint = _load_from_checkpoint
+
+
+def _rescore_base_reference(trainer):
+    """precompute_ref_log_probs scored the datasets with the trained copy when the trainer was built: score again."""
+    if getattr(trainer, "_precompute_model_hash", None) is None:
+        return
+    trainer._precompute_model_hash += "-unsloth-base"
+
+    def rescore(dataset, name, batch_size):
+        columns = [c for c in dataset.column_names if c.startswith("ref_") and c.endswith("logps")]
+        if not columns:
+            return dataset
+        return trainer._precompute_ref_logps(dataset.remove_columns(columns), name, batch_size)
+
+    args = trainer.args
+    size = getattr(args, "precompute_ref_batch_size", None)
+    if trainer.train_dataset is not None:
+        trainer.train_dataset = rescore(
+            trainer.train_dataset, "train", size or args.per_device_train_batch_size
+        )
+    size = size or args.per_device_eval_batch_size
+    if isinstance(trainer.eval_dataset, dict):
+        trainer.eval_dataset = {k: rescore(d, k, size) for k, d in trainer.eval_dataset.items()}
+    elif trainer.eval_dataset is not None:
+        trainer.eval_dataset = rescore(trainer.eval_dataset, "eval", size)
 
 
 def _sharded_reference_hash(original, module):
