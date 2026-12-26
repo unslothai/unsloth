@@ -117,7 +117,10 @@ def _without_code_ligatures(font: bytes) -> bytes:
         return output.getvalue()
 
 
-_FORMULA = re.compile(r'<span class="formula[^>]*>[^<]*')
+# Formulas and typed messages keep their newlines.
+_KEPT_LINES = re.compile(
+    r'(<span class="formula[^>]*>|<div class="content" dir="auto">(?:<p><img[^>]*></p>)*)([^<]*)'
+)
 _CHECKBOX = re.compile(r"<input\b[^>]*>")
 _LINE_TAGS = {"p", "h1", "h2", "h3", "h4", "h5", "h6"}
 _INLINE_TAGS = {"a", "code", "del", "em", "img", "span", "strong"}
@@ -174,6 +177,10 @@ def _set_direction(node, side: str) -> None:
     node.set_attribute("dir", side)
 
 
+def _has_rtl(text: str) -> bool:
+    return any(unicodedata.bidirectional(char) in ("R", "AL", "AN") for char in text)
+
+
 def _first_strong(node) -> str | None:
     if node.is_text:
         kinds = map(unicodedata.bidirectional, node.text)
@@ -187,7 +194,7 @@ def _first_strong(node) -> str | None:
     return None
 
 
-_MARK = {"ltr": "\u200e", "rtl": "\u200f", "arabic": "\u061c"}
+_MARK = {"ltr": "\u200e", "rtl": "\u200f", "arabic": "\u061c", "quote": "\u202b\u202c"}
 _LETTER = {"L": "ltr", "R": "rtl", "AL": "arabic"}
 _EMBED = {"ltr": "\u202a", "rtl": "\u202b"}
 
@@ -202,6 +209,7 @@ class _Run:
     letter: str = ""
     written: bool = False
     after_mark: bool = False
+    sign: tuple[list[_Run], int] | None = None
     runs: list[_Run] = field(default_factory = list)
 
 
@@ -249,6 +257,7 @@ def _isolate(body, block, side: str) -> None:
         scope = _Run(direction = direction, letter = direction)
         if scopes:
             scopes[-1].runs.append(scope)
+            scopes[-1].sign = None
         scopes.append(scope)
 
     def leave():
@@ -265,17 +274,25 @@ def _isolate(body, block, side: str) -> None:
             enter(direction)
 
     def read(node):
-        opened = [scope for scope in scopes[1:] if not scope.written]
+        opened = [scope for scope in scopes[1:] if not scope.written] if node.text.strip() else []
         for scope in opened:
             scope.written = True
         scope, marked = scopes[-1], []
         for offset, char in enumerate(node.text):
+            if char == "\n" and block.tagname == "pre":
+                end_line()
+                scope = scopes[-1]
             kind = unicodedata.bidirectional(char)
+            sign = scope.sign
+            scope.sign = (sign or (marked, offset)) if kind == "ET" else None
             if char in "()[]{}":
                 marked.append(_Run(char = char, offset = offset))
                 scope.runs.append(marked[-1])
                 scope.after_mark = True
                 continue
+            if char == '"':
+                # Story reads a quote as an embedding by the first letter in it, unless one starts right there.
+                marked.append(_Run(side = "quote", offset = offset + 1))
             if kind in _LETTER:
                 scope.letter = _LETTER[kind]
                 scope.after_mark = False
@@ -283,15 +300,9 @@ def _isolate(body, block, side: str) -> None:
                 continue
             elif kind == "EN" and scope.after_mark:
                 # A number goes with the last letter, not with the marks of a bracket or an isolate.
-                start = offset
-                # A sign joins its number, except after an Arabic letter.
-                while (
-                    scope.letter != "arabic"
-                    and start
-                    and unicodedata.bidirectional(node.text[start - 1]) == "ET"
-                ):
-                    start -= 1
-                marked.append(_Run(side = scope.letter, offset = start))
+                # A sign joins its number, even from another node, except after an Arabic letter.
+                place, start = sign if sign and scope.letter != "arabic" else (marked, offset)
+                place.append(_Run(side = scope.letter, offset = start))
                 scope.after_mark = False
             side = "ltr" if kind != "AN" and scope.letter == "ltr" else "rtl"
             if not scope.runs or scope.runs[-1].side != side:
@@ -303,14 +314,15 @@ def _isolate(body, block, side: str) -> None:
         while child is not None:
             following = child.next
             if child.is_text:
-                if child.text.strip():
-                    read(child)
+                read(child)
             elif child.tagname in _INLINE_TAGS:
                 classes = child.get_attributes().get("class", "")
                 is_line = "formula-display" in classes
                 if is_line:
                     end_line()
-                is_ltr = child.tagname == "code" or classes.startswith("formula")
+                is_ltr = (child.tagname == "code" and block.tagname != "pre") or classes.startswith(
+                    "formula"
+                )
                 if direction := "ltr" if is_ltr else _direction(child):
                     enter(direction)
                 walk(child)
@@ -323,13 +335,15 @@ def _isolate(body, block, side: str) -> None:
                 end_line()
                 if child.tagname == "pre":
                     child.set_attribute("dir", "ltr")
-                elif child.tagname != "br":
+                if child.tagname != "br":
                     _isolate(body, child, side)
             child = following
 
     enter(side)
     walk(block)
     leave()
+    if side == "ltr" and not any(_has_rtl(node.text) for node, *_ in texts):
+        return
     for node, opened, marked in texts:
         text = node.text
         for run in reversed(marked):
@@ -424,7 +438,7 @@ def render_chat_pdf(
     body_html = body_html.replace("<table>", "<div><table>").replace("</table>", "</table></div>")
     body_html = body_html.replace("<li></li>", "<li>&#160;</li>")
     if 'dir="' in body_html:
-        body_html = _FORMULA.sub(lambda formula: formula[0].replace("\n", "<br>"), body_html)
+        body_html = _KEPT_LINES.sub(lambda kept: kept[1] + kept[2].replace("\n", "<br>"), body_html)
     heading = html.escape(" ".join(title.split()) or "Conversation")
     model_label = f"Model: {html.escape(model)}" if model else ""
     body_html = _WEBP_IMAGE_SRC.sub(_webp_to_supported, body_html)
@@ -471,6 +485,8 @@ def render_chat_pdf(
     story.body.find("h1", None, None).set_attribute("dir", "auto")
     if 'dir="' in body_html:
         _isolate(story.body, story.body, "ltr")
+    elif _has_rtl(title):
+        _isolate(story.body, story.body.find("h1", None, None), "ltr")
 
     def tag(node, fill):
         identifier = f"pdf-fill-{len(fills)}"

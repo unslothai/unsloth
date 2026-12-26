@@ -460,6 +460,22 @@ def test_paragraphs_of_an_item_stand_on_the_side_of_their_list():
     ]
 
 
+def test_a_right_to_left_title_of_an_english_chat_keeps_its_order():
+    response = _client().post(
+        "/api/chat-export/pdf", json = {"title": "מדריך Large Model (LLM)", "html": "<p>Hi (x)</p>"}
+    )
+    with pymupdf.open("pdf", response.content) as document:
+        chars = [
+            (char["origin"][0], char["c"])
+            for block in document[0].get_text("rawdict")["blocks"]
+            for line in block.get("lines", ())
+            for span in line["spans"]
+            for char in span["chars"]
+            if span["size"] > 20 and char["c"].strip()
+        ]
+    assert "".join(char for _, char in sorted(chars)) == "LargeModel(LLM)" + "מדריך"[::-1]
+
+
 def test_every_line_of_a_formula_runs_left_to_right():
     word = "שלום"
     drawn = word[::-1]
@@ -493,6 +509,10 @@ def test_every_line_of_a_formula_runs_left_to_right():
         ),
         ('<p dir="auto">Hi (\u0632\u0631) $12</p>', ["Hi(\ufead\ufeaf)$12"]),
         ('<p dir="auto">\u062f\u0648\u0631 <code>x</code> 5%</p>', ["%5x\ufead\ufeed\ufea9"]),
+        ('<div class="content" dir="auto">English אב\n(123) - 4</div>', ["Englishבא", "(123)-4"]),
+        ('<p dir="auto">אב <code>x</code> $<strong>12</strong></p>', ["$12xבא"]),
+        ('<p dir="auto">אמר "Run אב" x</p>', ['x"באRun"רמא']),
+        ('<p dir="auto">אב</p><pre><code>f("אב") + 1</code></pre>', ['f("בא")+1']),
         ('<p dir="auto">Run (שלום) + 1 {אב}!</p>', ["Run(םולש)+{בא}1!"]),
     ],
 )
