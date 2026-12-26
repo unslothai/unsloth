@@ -1189,10 +1189,15 @@ def _ordinal_for_physical(gpu: int) -> int:
         return gpu
 
 
-def can_load_alongside(owner: str, need_mib: Optional[dict]) -> tuple[bool, dict]:
+def can_load_alongside(
+    owner: Optional[str],
+    need_mib: Optional[dict],
+    *,
+    gpu_snapshot: Optional[dict[int, dict]] = None,
+) -> tuple[bool, dict]:
     if not need_mib:
         return False, {"reason": "estimate_unavailable"}
-    rows, reason = _free_mib_by_gpu()
+    rows, reason = _free_mib_by_gpu() if gpu_snapshot is None else (gpu_snapshot, None)
     if rows is None:
         return False, {"reason": reason}
     records = _media_records()

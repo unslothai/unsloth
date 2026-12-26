@@ -3913,6 +3913,9 @@ from models.inference import (
     CompletionUsage,
     ValidateModelRequest,
     ValidateModelResponse,
+    ChatFitCandidate,
+    ChatFitPreviewRequest,
+    ChatFitPreviewResponse,
     EstimateMemoryRequest,
     EstimateMemoryResponse,
     GpuLayerEstimate,
@@ -25481,6 +25484,126 @@ async def estimate_memory(
         return EstimateMemoryResponse(**project_estimate_memory_response(estimate))
 
     return await asyncio.to_thread(_estimate)
+
+
+@router.post("/fit-preview", response_model = ChatFitPreviewResponse)
+async def preview_chat_fit(
+    request: ChatFitPreviewRequest,
+    fastapi_request: Request,
+    current_subject: str = Depends(get_current_subject),
+):
+    """Price the supplied profiles in preference order, keeping current residents in memory."""
+    from core.inference import gpu_residency
+    from utils.hardware.hardware import get_parent_visible_gpu_ids
+    from utils.multi_model_settings import get_multi_model_mode
+
+    if account_access.managed_account():
+        await asyncio.to_thread(account_access.require_model_access, request.model_path)
+
+    mode = await asyncio.to_thread(get_multi_model_mode)
+    estimates = []
+    for profile in request.profiles:
+        estimate = await estimate_memory(
+            EstimateMemoryRequest(
+                model_path = request.model_path,
+                gguf_variant = request.gguf_variant,
+                n_ctx = profile.n_ctx,
+                n_parallel = profile.n_parallel,
+                cache_type_kv = profile.cache_type_kv,
+                selected_gpu_ids = [profile.gpu_id],
+                gpu_memory_mode = "manual",
+                gpu_layers = 999,
+                speculative_type = "off",
+                llama_extra_args = [],
+                hf_token = request.hf_token,
+            ),
+            fastapi_request,
+            current_subject,
+        )
+        estimates.append(estimate)
+
+    def price_candidates():
+        import psutil
+
+        from utils.host_memory import cgroup_memory_budgets
+
+        def unknown(profile, reason):
+            return ChatFitCandidate(profile = profile, verdict = "unknown", reason = reason)
+
+        mi = 1024 * 1024
+        rows, gpu_reason = gpu_residency._free_mib_by_gpu()
+        visible = get_parent_visible_gpu_ids()
+        load_in_flight = gpu_residency.chat_load_in_flight()
+        memory = psutil.virtual_memory()
+        constrained_host = min([memory.available, *(free for free, _ in cgroup_memory_budgets())])
+        host_budget = max(0, constrained_host - gpu_residency.FIT_MARGIN_MIB * mi)
+        candidates = []
+        for profile, estimate in zip(request.profiles, estimates):
+            if load_in_flight:
+                candidate = unknown(profile, "chat_load_in_flight")
+            elif not estimate.available:
+                candidate = unknown(profile, estimate.reason or "estimate_unavailable")
+            elif not estimate.layer_count or estimate.mlx_offload is not None:
+                candidate = unknown(profile, "requires_gguf")
+            elif (
+                not estimate.kv_estimable
+                or estimate.drafter_kv_unsized
+                or estimate.adapters_unsized
+                or estimate.moe_offload_unmodelled
+                or estimate.n_ctx != profile.n_ctx
+                or estimate.n_parallel != profile.n_parallel
+                or estimate.cache_type_kv != profile.cache_type_kv
+                or estimate.gpu_bytes <= 0
+            ):
+                candidate = unknown(profile, "profile_unpriced")
+            else:
+                gpu = (
+                    visible[profile.gpu_id]
+                    if profile.gpu_id < len(visible)
+                    else None
+                    if visible
+                    else profile.gpu_id
+                )
+                row = (rows or {}).get(gpu)
+                if rows is None:
+                    candidate = unknown(profile, gpu_reason or "gpu_unknown")
+                elif not row:
+                    candidate = unknown(profile, "gpu_unknown")
+                elif any(row.get(key) for key in ("metal", "unified", "apu_pool")):
+                    candidate = unknown(profile, "requires_discrete_gpu")
+                else:
+                    need = (estimate.gpu_bytes + mi - 1) // mi
+                    fits, budget = gpu_residency.can_load_alongside(
+                        None, {gpu: need}, gpu_snapshot = rows
+                    )
+                    host_bytes = max(0, estimate.total_bytes - estimate.gpu_bytes)
+                    reason = "fits"
+                    if not fits:
+                        reason = "gpu_short"
+                    elif host_bytes > host_budget:
+                        fits, reason = False, "host_short"
+                    candidate = ChatFitCandidate(
+                        profile = profile,
+                        verdict = "fits" if fits else "short",
+                        reason = reason,
+                        gpu_bytes = estimate.gpu_bytes,
+                        gpu_budget_bytes = max(
+                            0, budget["free_mib"][gpu] - gpu_residency.FIT_MARGIN_MIB
+                        )
+                        * mi,
+                        host_bytes = host_bytes,
+                        host_budget_bytes = host_budget,
+                    )
+            candidates.append(candidate)
+        return candidates
+
+    candidates = await asyncio.to_thread(price_candidates)
+    recommended = None
+    if mode != "off":
+        recommended = next((row.profile for row in candidates if row.verdict == "fits"), None)
+    return ChatFitPreviewResponse(
+        multi_model_mode = mode, recommended = recommended, candidates = candidates
+    )
 
 
 def _mlx_cached_drafters(model_path: str) -> list:

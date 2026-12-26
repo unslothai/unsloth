@@ -12,6 +12,7 @@ from typing import Any, Optional
 from fastmcp.exceptions import ToolError
 
 from core.inference import model_identity
+from models.inference import ChatFitPreviewResponse, ChatFitProfile
 from studio_mcp.caller import Caller
 from studio_mcp.errors import raise_for_route, tool_error
 from studio_mcp.forward import forward
@@ -430,6 +431,7 @@ async def plan_load(
     hf_token: Optional[str] = None,
     gpu_layers: Optional[int] = None,
     kv_cache_type: Optional[str] = None,
+    fit_profiles: Optional[list[ChatFitProfile]] = None,
 ) -> PlanLoadResult:
     if hf_token:
         caller = dataclasses.replace(caller, hf_token = hf_token)
@@ -524,6 +526,25 @@ async def plan_load(
     loading = bool(strings(as_dict(status).get("loading")))
     if unlisted or unpinned or loading or not all(isinstance(read, dict) for read in reads):
         exact = False
+    fit_preview = None
+    if fit_profiles:
+        if kind != "llm" or device == "cpu" or gpu_layers is not None or alongside is False:
+            raise ToolError("fit_profiles requires a full GPU GGUF chat load alongside residents.")
+        quant = opt_text(row.get("quant")) if row else variant
+        if not quant:
+            raise ToolError("fit_profiles requires a GGUF variant.")
+        result = await _post_json(
+            caller,
+            "/api/inference/fit-preview",
+            {
+                "model_path": repo,
+                "gguf_variant": quant,
+                "profiles": [profile.model_dump() for profile in fit_profiles],
+                "hf_token": caller.hf_token,
+            },
+        )
+        if result is not None:
+            fit_preview = ChatFitPreviewResponse.model_validate(result)
     return PlanLoadResult(
         model = repo,
         kind = kind,
@@ -532,6 +553,7 @@ async def plan_load(
         ],
         download_bytes = download,
         est_gpu_bytes = est,
+        fit_preview = fit_preview,
         residents = slots,
         multi_model_mode = mode,
         would_evict = would_evict,

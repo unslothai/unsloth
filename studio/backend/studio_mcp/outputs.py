@@ -10,6 +10,7 @@ from typing import Annotated, Any, Optional, TypeVar, Union, get_args, get_origi
 from pydantic import AfterValidator, BaseModel, ConfigDict, StrictBool, StrictFloat, StrictInt
 
 from hub.utils.host_paths import redact_paths_in_text
+from models.inference import ChatFitPreviewResponse
 
 RouteText = Annotated[str, AfterValidator(redact_paths_in_text)]
 
@@ -312,6 +313,7 @@ class PlanLoadResult(ToolOutput):
     variants: list[PlanVariant] = []
     download_bytes: Optional[int] = None
     est_gpu_bytes: Optional[int] = None
+    fit_preview: Optional[ChatFitPreviewResponse] = None
     residents: list[SlotModel] = []
     multi_model_mode: Optional[RouteText] = None
     would_evict: list[SlotModel] = []

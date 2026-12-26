@@ -728,7 +728,7 @@ token in chat.
 | `list_models` | Models Unsloth Studio can serve, by kind or by Audio page `workflow`. With `model`, its training defaults. With `source="catalog"`, the image, video and audio models it can download, with their size and whether they fit on the GPU now. |
 | `load_model` | Load a chat, image, video or speech-to-text model, downloading it first if needed. Leave `kind` out and it is read from the catalog or the model's task. Reports progress, waits up to `wait_s` (50 s by default) and lists what it unloaded. |
 | `unload_model` | Unload a model, or every chat, speech, image, video and speech-to-text model with `kind="all"`. The embedding model stays. |
-| `plan_load` | Preview a load without loading anything: GGUF variants and sizes, bytes to download, and the models it would unload. `kind` is inferred as for `load_model`. |
+| `plan_load` | Preview a load without loading anything: GGUF variants and sizes, bytes to download, and the models it would unload. For downloaded GGUF chat models, `fit_profiles` can also compare settings against available memory. |
 | `download_model` | Download a model ahead of time without loading it. Follow it with `get_job`; `load_model` waits for it. `kind` is inferred as for `load_model`. |
 | `chat` | Ask the loaded model, with optional images, thinking controls and a `response_format`. Reports progress and returns a `cancel_id`. |
 | `embed` | Embed up to 2048 texts, or rank them against a `query` and return the `top_k` best matches. |
@@ -771,6 +771,23 @@ connected keeps showing a tool you turned off until it reconnects. Its calls to
 that tool are refused at once.
 
 ### Kind inference
+
+For a downloaded GGUF chat variant, give `plan_load` up to 12 `fit_profiles`
+in order of preference. For example:
+
+```json
+[
+  {"gpu_id": 0, "n_ctx": 16384, "n_parallel": 2, "cache_type_kv": "f16"},
+  {"gpu_id": 0, "n_ctx": 8192, "n_parallel": 2, "cache_type_kv": "q8_0"},
+  {"gpu_id": 1, "n_ctx": 8192, "n_parallel": 2, "cache_type_kv": "q8_0"}
+]
+```
+
+The preview prices full offload to a single discrete GPU per profile and accounts for
+memory held by current residents. It reports `fits`, `short`, or `unknown` for each
+profile and recommends the first fit when **Keep multiple models loaded** is on.
+It leaves all models running and reserves no memory. The same preview is available
+at `POST /api/inference/fit-preview` with `model_path`, `gguf_variant`, and `profiles`.
 
 `load_model`, `plan_load` and `download_model` take an optional `kind`. Left
 out, it is the kind of the matching catalog row (`list_models(source="catalog")`),

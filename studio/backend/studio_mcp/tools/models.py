@@ -15,6 +15,8 @@ from fastmcp.exceptions import ToolError
 from fastmcp.tools import ToolResult
 from pydantic import Field
 
+from models.inference import ChatFitProfile
+
 from studio_mcp import profile
 from studio_mcp import loading, model_downloads, placement, problems, trained_models
 from studio_mcp.caller import Caller, current_caller
@@ -822,12 +824,16 @@ async def plan_load(
     hf_token: Optional[str] = None,
     gpu_layers: GpuLayers = None,
     kv_cache_type: KvCacheType = None,
+    fit_profiles: Annotated[
+        Optional[list[ChatFitProfile]], Field(min_length = 1, max_length = 12)
+    ] = None,
 ) -> PlanLoadResult:
     """Preview a load_model call without loading or downloading anything.
     ``kind`` unset is inferred as load_model infers it.
     ``variants`` lists a GGUF repo's quantizations with their size and whether each is downloaded or only partly on disk; ``download_bytes`` is what the load would still download, and ``est_gpu_bytes`` the GPU memory a downloaded GGUF chat model is estimated to take.
     ``residents`` are the models loaded now, and ``would_evict`` the ones this load would unload; pass the same ``device``, ``gpu_layers``, ``kv_cache_type``, ``alongside``, image or video options and ``hf_token`` you would pass to load_model.
     Under Keep multiple models loaded set to Off the prediction is exact when it does not depend on where Unsloth Studio places the load; unloading another kind of model (which happens only when the load reaches the GPU), and every prediction under When they fit, is an upper bound (``would_evict_exact`` false).
+    ``fit_profiles`` optionally prices up to 12 full-offload GGUF profiles in preference order against current free memory, with a first-fit recommendation when co-residency is enabled. Each names a visible GPU ordinal, context, parallel slots and KV cache type. It reports an estimate without reserving resources.
     Under Always nothing is unloaded and ``would_refuse`` says the load may be refused instead; unload_model(kind="all"), alongside=true or device="cpu" avoid that."""
     caller = current_caller()
     catalog = _catalog_lookup(caller, model)
@@ -857,6 +863,7 @@ async def plan_load(
             hf_token = hf_token,
             gpu_layers = gpu_layers,
             kv_cache_type = kv_cache_type,
+            fit_profiles = fit_profiles,
         )
 
     try:

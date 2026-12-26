@@ -1610,6 +1610,38 @@ class EstimateMemoryResponse(BaseModel):
     )
 
 
+class ChatFitProfile(BaseModel):
+    """One full-offload GGUF configuration, on one visible GPU ordinal."""
+
+    gpu_id: int = Field(ge = 0)
+    n_ctx: int = Field(gt = 0, le = MAX_REQUESTABLE_CONTEXT)
+    n_parallel: int = Field(ge = PARALLEL_MIN, le = PARALLEL_MAX)
+    cache_type_kv: Literal["f16", "q8_0", "q4_0"]
+
+
+class ChatFitPreviewRequest(BaseModel):
+    model_path: str = Field(min_length = 1, max_length = 1024)
+    gguf_variant: str = Field(min_length = 1, max_length = 256)
+    profiles: list[ChatFitProfile] = Field(min_length = 1, max_length = 12)
+    hf_token: Optional[str] = None
+
+
+class ChatFitCandidate(BaseModel):
+    profile: ChatFitProfile
+    verdict: Literal["fits", "short", "unknown"]
+    reason: str
+    gpu_bytes: Optional[int] = None
+    gpu_budget_bytes: Optional[int] = None
+    host_bytes: Optional[int] = None
+    host_budget_bytes: Optional[int] = None
+
+
+class ChatFitPreviewResponse(BaseModel):
+    multi_model_mode: Literal["off", "fit", "always"]
+    recommended: Optional[ChatFitProfile] = None
+    candidates: list[ChatFitCandidate]
+
+
 class MemoryEstimate(BaseModel):
     """The canonical answer to "what would this load occupy".
 
