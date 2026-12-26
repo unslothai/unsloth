@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Rank 0 spawns 1..N-1 as subprocesses (daemonic processes cannot have children); ranks share the
-seeded global micro-batch (N GPUs at batch b = one at N*b), all-reduce LoRA grads before
-clipping; only rank 0 writes; others wait for its cache and weights, then join the collective."""
+"""Rank 0 spawns the rest as subprocesses, as daemonic processes cannot have children."""
 
 from __future__ import annotations
 
@@ -27,14 +25,13 @@ _ENV_PORT = "UNSLOTH_DIFFUSION_DDP_PORT"
 _ENV_PARENT = "UNSLOTH_DIFFUSION_DDP_PARENT"
 _GATE_PREFIX = "unsloth_ddp_rank0_"
 _HOST = "127.0.0.1"
-# Rank 0 encodes the whole dataset and loads the base before the others start; generous by design.
+# Rank 0 encodes the dataset and loads the base before the other ranks start.
 _LOAD_WAIT = timedelta(hours = 6)
 
 _CURRENT: Optional["DistContext"] = None
 
 
 def current() -> Optional["DistContext"]:
-    """The context of a rank started by ``launch``; None in a single-device run."""
     return _CURRENT
 
 
@@ -46,8 +43,6 @@ def _timeout() -> timedelta:
 
 
 class DistContext:
-    """One rank's view of the run: collectives over the LoRA parameters plus the per-run counters."""
-
     def __init__(
         self,
         rank: int,
@@ -64,7 +59,7 @@ class DistContext:
         self.procs: list = []
         self._monitor: Optional[threading.Thread] = None
         self._closing = False
-        # Set once every rank has left the training loop together; before that a rank 0 return means abandon.
+        # Set once all ranks leave the training loop together.
         self.finished = False
 
     @property
@@ -74,8 +69,7 @@ class DistContext:
     def batch_slice(self, batch_size: int) -> slice:
         return slice(self.rank * batch_size, (self.rank + 1) * batch_size)
 
-    # Gates before the first collective: "conditioning" once rank 0 has written the conditioning cache (the others then
-    # read it warm), "transformer" once rank 0 has loaded its base (the others then load from page cache, in turn).
+    # Rank 0 releases a stage once its cache or base is ready; other ranks wait before using it.
     def release(self, stage: str) -> None:
         if self.is_main and self.store is not None:
             self.store.set(f"{_GATE_PREFIX}{stage}", "1")
@@ -96,7 +90,7 @@ class DistContext:
         params,
         loss = None,
     ):
-        """Average grads (None as zero) and loss in one fp32 all-reduce; returns loss or None."""
+        """None grads count as zero; loss shares the one fp32 all-reduce."""
         import torch
         import torch.distributed as dist
 
@@ -138,7 +132,6 @@ class DistContext:
         flag: bool,
         device = None,
     ) -> bool:
-        """True on every rank when any rank passed True (stop requests are polled on rank 0 only)."""
         import torch
         import torch.distributed as dist
 
@@ -147,9 +140,7 @@ class DistContext:
         return bool(t.item() > 0)
 
     def sync_rng(self) -> None:
-        """Every rank continues from rank 0's torch CPU and device generator states. A resume restores each rank's
-        device generator from the per-device states rank 0 saved, and rank 0 only ever advanced its own card's, so
-        without this the other ranks would draw their noise from a restarted stream."""
+        """Share rank 0's torch RNG states, or after a resume the other ranks' device noise streams would restart."""
         import torch
         import torch.distributed as dist
 
@@ -174,17 +165,15 @@ class DistContext:
         return out
 
     def agree_precision(self, mode: str) -> str:
-        """Every rank trains the same base: the most memory-frugal mode any rank resolved (auto reads its own card)."""
+        """Picks the most memory-frugal mode any rank resolved."""
         order = ("nf4", "int8", "fp8", "mxfp8", "bf16")
         picks = self.gather(mode)
-        # Kept for the caller's warning: which rank resolved what.
         self.precision_picks = list(picks)
         known = [p for p in picks if p in order]
         if len(set(picks)) == 1 or not known:
             return picks[0]
         return min(known, key = order.index)
 
-    # The base every rank actually trains once its conversions ran (their fallbacks are rank-local).
     _EFFECTIVE_PRECISIONS = ("nf4", "int8", "int8_w8a8", "fp8", "mxfp8", "bf16")
 
     def check_effective_precision(
@@ -192,12 +181,7 @@ class DistContext:
         effective: str,
         layers: Optional[tuple] = None,
     ) -> None:
-        """Refuse on every rank when the ranks ended on different bases. agree_precision fixes the pick, but the fp8 /
-        W8A8 conversions fall back per rank (bf16, an nf4 reload, torchao weight-only int8); a mixed run would
-        all-reduce LoRA grads taken through different base numerics without any error. One int64 per rank (three with
-        ``layers``).
-        ``layers``: ``lowp_layers_digest`` of the converted base; a layer that failed on one rank only stays bf16
-        there under the same label, so the converted set is compared too."""
+        """Conversions fall back per rank; mixed bases would all-reduce mismatched grads without any error."""
         import torch
         import torch.distributed as dist
 
@@ -245,10 +229,9 @@ class DistContext:
         }
 
     def close(self, failed: bool = False) -> None:
-        """Rank 0: wait for (or, after a failure, stop) the other ranks, then leave the process group."""
         global _CURRENT
         self._closing = True
-        # Rank 0 returning before the ranks finished together (a stop while caching) leaves them waiting on it.
+        # Rank 0 returning early leaves the other ranks waiting on it.
         failed = failed or not self.finished
         for proc in self.procs:
             try:
@@ -261,7 +244,7 @@ class DistContext:
                 except Exception:  # noqa: BLE001
                     pass
         if not failed:
-            # Off-thread and bounded: a communicator whose peers already exited must not hold up the trainer child.
+            # Bounded: a communicator whose peers already exited can hang teardown.
             def _destroy():
                 try:
                     import torch.distributed as dist
@@ -278,7 +261,6 @@ class DistContext:
 
 
 def lowp_layers_digest(model) -> tuple[int, int]:
-    """(signed int64 digest, count) of the sorted name and format of every low-precision layer in ``model``."""
     import hashlib
 
     rows = sorted(
@@ -291,7 +273,6 @@ def lowp_layers_digest(model) -> tuple[int, int]:
 
 
 def plan_world(cfg, device: str) -> tuple[int, Optional[str]]:
-    """How many GPUs this run trains on, and why fewer than requested (None when as requested)."""
     want = int(getattr(cfg, "num_gpus", 1) or 1)
     if want <= 1:
         return 1, None
@@ -335,8 +316,7 @@ def _free_port() -> int:
 
 
 def _loopback_store(world: int):
-    """On 127.0.0.1 only: port-only TCPStore listens everywhere, so pass a loopback socket (no
-    free-port race); legacy backend takes its fd on every supported torch. Returns (store, port)."""
+    """A port-only TCPStore listens on every interface, so pass a loopback socket."""
     import torch.distributed as dist
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -379,8 +359,7 @@ def _config_payload(cfg) -> str:
 
 
 def _pin_loopback(env) -> None:
-    """Every rank runs on this host, so NCCL's bootstrap sockets need only loopback, not every interface; a user's own
-    NCCL_SOCKET_IFNAME wins."""
+    """Every rank runs on this host, so NCCL bootstraps over loopback; a user's own NCCL_SOCKET_IFNAME wins."""
     if sys.platform.startswith("linux"):
         env.setdefault("NCCL_SOCKET_IFNAME", "lo")
 
@@ -394,8 +373,7 @@ def launch(
     world: int,
     on_failure = None,
 ) -> DistContext:
-    """Rank 0 (this process): start ranks 1..world-1 on GPUs 1..world-1 and join the process group with them.
-    ``on_failure(message)`` runs when another rank dies, before this process exits (it would hang in a collective)."""
+    """on_failure(message) runs when another rank dies, before this process exits."""
     global _CURRENT
     import torch
     import torch.distributed as dist
@@ -404,7 +382,7 @@ def launch(
     store, port = _loopback_store(world)
     ctx = DistContext(0, world, store)
     payload = _config_payload(cfg)
-    # Before the ranks' env is copied and before this process creates its communicator.
+    # Must precede the env copy and this process's communicator.
     _pin_loopback(os.environ)
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join([_backend_dir(), *filter(None, [env.get("PYTHONPATH")])])
@@ -424,7 +402,7 @@ def launch(
             ],
             stdin = subprocess.PIPE,
             env = env_r,
-            # The caller's directory: rank 0 resolved relative data / model / cache / resume paths against it.
+            # Relative config paths were resolved against this directory.
             cwd = os.getcwd(),
         )
         proc.stdin.write(payload.encode())
@@ -452,7 +430,7 @@ def launch(
     try:
         dist.init_process_group("nccl", store = store, rank = 0, world_size = world, timeout = _timeout())
     except BaseException:
-        # Caller never gets ctx: stop ranks and the watcher here, else the watcher os._exit()s.
+        # The caller never gets ctx, so stop the ranks and the watcher here.
         ctx.close(failed = True)
         raise
     _CURRENT = ctx
@@ -460,7 +438,6 @@ def launch(
 
 
 def worker_main() -> None:
-    """Entry of ranks 1..N-1: read the config from stdin, join the group, train without events, exit."""
     global _CURRENT
     rank = int(os.environ[_ENV_RANK])
     world = int(os.environ[_ENV_WORLD])
@@ -507,7 +484,7 @@ def worker_main() -> None:
     except BaseException:
         log.exception("multi-GPU training rank %d failed", rank)
         code = 1
-    # NCCL finalize can wait on gone peers (rank 0 exporting); skip teardown, exit frees them.
+    # NCCL finalize can wait on gone peers, so skip teardown.
     sys.stdout.flush()
     sys.stderr.flush()
     os._exit(code)
@@ -519,7 +496,6 @@ def activate_for_tests(
     store = None,
     backend: str = "gloo",
 ) -> DistContext:
-    """Install a context for a process group the caller already initialised (CPU tests on gloo)."""
     global _CURRENT
     _CURRENT = DistContext(rank, world, store, backend = backend)
     return _CURRENT

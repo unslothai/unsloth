@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Loading a second model (a DPO / GRPO reference, a teacher) must not change how the first one gets its LoRA."""
-
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -50,7 +48,7 @@ def _path_taken(monkeypatch, method, model, last_load):
 def test_the_model_decides_not_the_last_load(monkeypatch, method, last_load):
     from unsloth.models._utils import _mark_new_model_path
 
-    # 8-bit, full finetuning, QAT and unsupported architectures load through FastModel even from FastLanguageModel.
+    # 8-bit, full finetuning, QAT and unsupported models load through FastModel.
     model = _mark_new_model_path(_tiny(), True)
     assert _path_taken(monkeypatch, method, model, last_load) == "FastModel"
     model = _mark_new_model_path(_tiny(), False)
@@ -100,13 +98,12 @@ def test_a_fast_model_keeps_its_forwards_when_fastmodel_compiles_its_family(monk
     unsloth_llama.mark_unsloth_fast_path(first)
     assert first[0].forward() == "fast"
 
-    for _ in range(2):  # a second and a third model of the family through FastModel
+    for _ in range(2):
         with unsloth_llama.stock_transformers_family(["faketwo"]):
-            # The compiler copies the forward the class holds now, so it must be transformers' own.
+            # The compiler copies the class's current forward, so it must be stock.
             assert vars(layer)["forward"] is stock_forward
         assert first[0].forward() == "fast" and layer().forward() == "stock"
 
-    # Nothing is put back for a model that is gone.
     del first
     gc.collect()
     with unsloth_llama.stock_transformers_family(["faketwo"]):

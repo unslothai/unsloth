@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Trainer + accelerate FSDP2 order: the optimizer (and its bf16 stochastic rounding wrap) is built on plain
-parameters, then Accelerator._prepare_fsdp2 swaps the param groups for DTensors and localizes the bitsandbytes
-optimizer (class swap). The rounding wrap used to call the pre-swap class's update_step on the DTensor and the
-first step raised "got mixed torch.Tensor and DTensor". It now resolves the class per call, so the DTensor steps
-on its local shard. World 1, gloo on CPU."""
-
 import importlib.util
 import os
 from pathlib import Path
@@ -34,7 +28,7 @@ def mesh(tmp_path):
         pytest.skip("a process group already exists in this process")
     from torch.distributed.device_mesh import init_device_mesh
 
-    # FileStore, not HashStore: Windows torch builds ship no torch.distributed.HashStore.
+    # HashStore is missing from Windows torch builds.
     store = dist.FileStore(str(tmp_path / "store"), 1)
     dist.init_process_group("gloo", store = store, rank = 0, world_size = 1)
     try:
@@ -55,11 +49,9 @@ def test_sr_wrap_before_fsdp2_localize_steps_the_dtensor(mesh, monkeypatch):
 
     weight = torch.nn.Parameter(torch.ones(64, 128, dtype = torch.bfloat16))
     opt = bnb.optim.AdamW8bit([weight], lr = 1e-2)
-    # Trainer.create_scheduler: the optimizer exists, the parameters are still plain tensors.
     assert sr.enable_bf16_stochastic_rounding(opt, verbose = False) == 1
     assert "update_step" in vars(opt)
 
-    # Accelerator._prepare_fsdp2: DTensor parameters replace the plain ones, then the class swap.
     sharded = torch.nn.Parameter(distribute_tensor(weight.detach().clone(), mesh, [Shard(0)]))
     opt.param_groups[0]["params"] = [sharded]
     assert local.localize_bnb_optimizer(opt)
@@ -71,5 +63,4 @@ def test_sr_wrap_before_fsdp2_localize_steps_the_dtensor(mesh, monkeypatch):
     opt.step()
     after = sharded.to_local().float()
     assert torch.isfinite(after).all()
-    # Positive gradient, AdamW: every weight moved down from 1.0.
     assert (after < 1.0).all(), after.max()

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A portable (other layout) optimizer resume under UNSLOTH_OFFLOAD_OPTIMIZER_STATE: the loaded state ends on the
-host and never sits on the device all at once, for a torch AdamW and a bitsandbytes AdamW8bit alike."""
-
 import importlib.util
 import os
 import sys
@@ -42,7 +39,6 @@ def _model(n = 4):
 
 
 def _saved_state(portable, model):
-    """The 1-GPU checkpoint: torch AdamW moments, name keyed, read with map_location = "cpu"."""
     source = torch.optim.AdamW(model.parameters(), lr = 1e-3)
     for p in model.parameters():
         p.grad = torch.randn_like(p)
@@ -81,7 +77,6 @@ def test_portable_resume_keeps_an_offloaded_torch_state_on_the_host():
     assert offload.offload_optimizer_state(optimizer, chunk_bytes = 9 << 20) is not None
     peak, held = _load(portable, model, optimizer, saved)
     assert _state_devices(optimizer) == {"cpu"}
-    # Every moment moved to the device first would be 32 MiB at once.
     assert peak < 1 << 20 and held < 1 << 20, (peak, held)
     name = next(iter(saved["state"]))
     p = dict(model.named_parameters())[name]
@@ -102,11 +97,9 @@ def test_portable_resume_offloads_a_bitsandbytes_state():
     optimizer = bnb.optim.AdamW8bit(model.parameters(), lr = 1e-3)
     assert offload.offload_optimizer_state(optimizer, chunk_bytes = 3 << 20) is not None
     peak, held = _load(portable, model, optimizer, saved)
-    # The 8-bit state is offloaded right after the import, not left on the device until the first step.
     assert _state_devices(optimizer) == {"cpu"}
     assert held < 1 << 20, held
-    # Each float32 moment reaches the device only chunk by chunk as it is quantized: the peak is the 8-bit
-    # moments (16 MiB) and one chunk's quantization, not the 128 MiB of float32 moments at once.
+    # The peak is the 16 MiB of 8-bit moments plus one chunk, not 128 MiB of float32 moments.
     assert peak < 128 << 20, peak
     for p in model.parameters():
         p.grad = torch.ones_like(p)
@@ -114,13 +107,12 @@ def test_portable_resume_offloads_a_bitsandbytes_state():
     base = torch.cuda.memory_allocated()
     torch.cuda.reset_peak_memory_stats()
     optimizer.step()
-    # The first step stays chunked: one parameter's 8-bit moments (about 2 MiB) at a time, not all 16 (32 MiB).
+    # The first step stays chunked: one parameter's 8-bit moments (about 2 MiB) at a time.
     assert torch.cuda.max_memory_allocated() - base < 8 << 20
     assert _state_devices(optimizer) == {"cpu"}
 
 
 def _fsdp2_world1(model, tmp_path):
-    """FSDP2 over a one-rank NCCL world: every parameter is a DTensor (Shard(0)) on this GPU."""
     import torch.distributed as dist
     from torch.distributed.device_mesh import init_device_mesh
 
@@ -141,7 +133,6 @@ def _fsdp2_world1(model, tmp_path):
 
 
 def test_portable_resume_keeps_offloaded_dtensor_moments_on_the_host(tmp_path):
-    """Offloaded DTensor moments load onto the host, not all onto the device at once."""
     import torch.distributed as dist
     from torch.distributed.tensor import DTensor
 
@@ -170,7 +161,6 @@ def test_portable_resume_keeps_offloaded_dtensor_moments_on_the_host(tmp_path):
         assert torch.equal(
             optimizer.state[p]["exp_avg"]._local_tensor, saved["state"][name]["exp_avg"]
         )
-        # Matches one-GPU AdamW resumed from the same state.
         plain = _model()
         reference = torch.optim.AdamW(plain.parameters(), lr = 1e-3)
         reference.load_state_dict(

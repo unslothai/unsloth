@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Lift the GRPO hidden-states forward wrapper from unsloth/models/rl.py via ast; tests stay CPU-only."""
+"""Lifted via ast so tests stay CPU-only."""
 
 from __future__ import annotations
 
@@ -47,7 +47,6 @@ CONSTANT_NAMES = (
 
 
 def load_rl_wrapper(names = WRAPPER_NAMES):
-    """Return ``{name: object}`` for the wrapper helpers, exec'd from live source."""
     text = SOURCE_PATH.read_text(encoding = "utf-8")
     tree = ast.parse(text, filename = str(SOURCE_PATH))
 

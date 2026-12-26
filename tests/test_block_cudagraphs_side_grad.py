@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""Block CUDA graphs skip calls whose side input takes a gradient (Mllama cross-attention): auto mode reports the
-reason (CPU); forced graphs on a GPU train like eager, side gradient included."""
-
 import os
 import sys
 

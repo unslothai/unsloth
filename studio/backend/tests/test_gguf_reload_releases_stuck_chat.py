@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import threading
 import time
 
@@ -20,6 +21,11 @@ from state import active_generations
 from .llama_backend_double import FakeLlamaCppBackend
 
 _OLD_SERVER = "http://127.0.0.1:50001"
+_every_route = pytest.mark.parametrize(
+    "route",
+    list(itertools.product(("/chat/completions", "/messages"), (True, False), (True, False))),
+    ids = lambda r: f"{r[0][1:]}-{'tools' if r[1] else 'plain'}-{'stream' if r[2] else 'json'}",
+)
 
 
 class _BlockedWorkerBackend(FakeLlamaCppBackend):
@@ -41,6 +47,9 @@ class _BlockedWorkerBackend(FakeLlamaCppBackend):
         finally:
             self.closed.set()
 
+    def count_chat_tokens(self, *args, **kwargs):
+        return 1
+
     def generate_chat_completion(self, **kwargs):
         return self._blocked()
 
@@ -50,7 +59,7 @@ class _BlockedWorkerBackend(FakeLlamaCppBackend):
 
 @pytest.fixture(autouse = True)
 def _fresh_state(monkeypatch):
-    monkeypatch.setattr(inference_route, "_ABANDONED_STEP_POLL_S", 0.02)
+    monkeypatch.setattr(inference_route, "_ABANDONED_POLL_S", 0.02)
     llama_admission.reset_llama_admission_queues()
     active_generations.reset_for_tests()
     yield
@@ -72,21 +81,22 @@ async def _until(condition, timeout: float = 10.0) -> bool:
     return True
 
 
-def _run(monkeypatch, tools: bool, scenario):
+def _run(monkeypatch, route, scenario):
+    path, tools, stream = route
     backend = _BlockedWorkerBackend()
     monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: backend)
     monkeypatch.setattr(inference_route, "_effective_enable_tools", lambda payload: tools)
     app = FastAPI()
     app.include_router(inference_route.router)
     app.dependency_overrides[get_current_subject] = lambda: "test-user"
-    body = {"messages": [{"role": "user", "content": "hi"}], "stream": True}
+    body = {"messages": [{"role": "user", "content": "hi"}], "stream": stream, "max_tokens": 64}
     if tools:
         body |= {"enable_tools": True, "enabled_tools": ["python"], "permission_mode": "off"}
 
     async def _drive():
         transport = httpx.ASGITransport(app = app)
         async with httpx.AsyncClient(transport = transport, base_url = "http://studio") as client:
-            chat = asyncio.create_task(client.post("/chat/completions", json = body, timeout = 60))
+            chat = asyncio.create_task(client.post(path, json = body, timeout = 60))
             try:
                 assert await _until(lambda: backend.entered.is_set() or chat.done())
                 assert not chat.done(), chat.result().text
@@ -99,25 +109,28 @@ def _run(monkeypatch, tools: bool, scenario):
     asyncio.run(_drive())
 
 
-@pytest.mark.parametrize("tools", [True, False], ids = ["tools", "plain"])
+@_every_route
 @pytest.mark.parametrize("new_url", ["http://127.0.0.1:50002", "http://127.0.0.1:None"])
-def test_a_stopped_chat_ends_once_its_server_is_gone(monkeypatch, tools, new_url):
+def test_a_stopped_chat_ends_once_its_server_is_gone(monkeypatch, route, new_url):
     async def _scenario(backend, chat):
         active_generations.cancel_all()
         backend.base_url = new_url
         assert await _until(chat.done), "the stopped chat still waits on its blocked worker"
-        assert chat.result().text.rstrip().endswith("data: [DONE]")
+        response = chat.result()
+        assert response.status_code == (200 if route[2] else 499), response.text
+        if route[2] and route[0] == "/chat/completions":
+            assert response.text.rstrip().endswith("data: [DONE]")
         assert (_slots_held(), active_generations.count()) == (0, 0)
         # The worker is left alone until it comes back; only then is its generator closed.
         assert not backend.closed.is_set()
         backend.unblock.set()
         assert await _until(backend.closed.is_set)
 
-    _run(monkeypatch, tools, _scenario)
+    _run(monkeypatch, route, _scenario)
 
 
-@pytest.mark.parametrize("tools", [True, False], ids = ["tools", "plain"])
-def test_a_stopped_chat_keeps_its_slot_while_its_server_runs(monkeypatch, tools):
+@_every_route
+def test_a_stopped_chat_keeps_its_slot_while_its_server_runs(monkeypatch, route):
     async def _scenario(backend, chat):
         active_generations.cancel_all()
         await asyncio.sleep(0.3)
@@ -127,11 +140,11 @@ def test_a_stopped_chat_keeps_its_slot_while_its_server_runs(monkeypatch, tools)
         assert await _until(chat.done)
         assert (_slots_held(), active_generations.count()) == (0, 0)
 
-    _run(monkeypatch, tools, _scenario)
+    _run(monkeypatch, route, _scenario)
 
 
-@pytest.mark.parametrize("tools", [True, False], ids = ["tools", "plain"])
-def test_a_running_chat_survives_a_new_server_address(monkeypatch, tools):
+@_every_route
+def test_a_running_chat_survives_a_new_server_address(monkeypatch, route):
     """A crash recovery moves the server too; only a stopped chat may be given up."""
 
     async def _scenario(backend, chat):
@@ -140,10 +153,11 @@ def test_a_running_chat_survives_a_new_server_address(monkeypatch, tools):
         assert not chat.done()
         assert active_generations.count() == 1
 
-    _run(monkeypatch, tools, _scenario)
+    _run(monkeypatch, route, _scenario)
 
 
-def test_a_client_that_left_does_not_hold_a_dead_servers_slot(monkeypatch):
+@_every_route
+def test_a_client_that_left_does_not_hold_a_dead_servers_slot(monkeypatch, route):
     """The request is already closing, so only its drain is left to notice the reload."""
 
     async def _scenario(backend, chat):
@@ -153,4 +167,4 @@ def test_a_client_that_left_does_not_hold_a_dead_servers_slot(monkeypatch):
         backend.base_url = "http://127.0.0.1:50002"
         assert await _until(lambda: _slots_held() == 0 and active_generations.count() == 0)
 
-    _run(monkeypatch, True, _scenario)
+    _run(monkeypatch, route, _scenario)

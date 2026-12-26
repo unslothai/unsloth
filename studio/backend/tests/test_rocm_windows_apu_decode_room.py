@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Shared-memory AMD GPU on Windows: HIP 7.14 counts spilled memory twice and reads 0 free with about 28 GB left, so
-video decodes took small tiles. The decode asks the Windows counters. Numbers: LTX-2.5 int8, Radeon 8060S, 128 GB."""
+"""On Windows shared-memory AMD GPUs, HIP 7.14 can read 0 free, so decodes ask Windows counters."""
 
 import types
 
@@ -16,14 +15,12 @@ from utils.hardware import hardware as hw
 
 MIB = 2**20
 LUID = 0x15369
-TOTAL = 78631 * MIB  # torch's total on that PC
-USED = 50810 * MIB  # the counters before the decode of clips 4 to 7
-CACHED = 4888 * MIB  # torch's reusable cache then: the whole reading on main
+TOTAL = 78631 * MIB
+USED = 50810 * MIB
+CACHED = 4888 * MIB
 
 
 class _Pdh:
-    """pdh.dll for one query: a gauge per counter path, read through the module's own ctypes code."""
-
     def __init__(self, dedicated, shared):
         self.values = {"Dedicated Usage": dedicated, "Shared Usage": shared}
         self.paths, self.closed = [], 0
@@ -51,7 +48,6 @@ class _Pdh:
 
 @pytest.fixture
 def apu(monkeypatch):
-    """A Strix Halo PC as Studio sees it: the driver says 0 free, the counters say 50810 of 78631 MiB used."""
     import core.inference.diffusion_memory as dm
 
     box = types.SimpleNamespace(
@@ -100,7 +96,6 @@ def _decode_default_clip(monkeypatch, tmp_path):
     vae = _Vae()
     pipe = types.SimpleNamespace(vae = vae)
     assert U.install_untiled_decode(pipe, "ltx-2.5")
-    # 1280x704, 121 frames: Studio's default clip
     return [vae.decode(torch.zeros(1, 128, 16, 22, 40, dtype = torch.bfloat16)) for _ in range(2)]
 
 
@@ -129,10 +124,9 @@ def test_every_other_case_keeps_the_drivers_reading(apu, monkeypatch, tmp_path, 
 
 
 def test_room_is_the_counters_less_the_guard(apu):
-    # 27821 MiB by the counters, a fifth of the card held back
     assert hw.rocm_windows_apu_free_bytes(CUDA) == TOTAL - USED - TOTAL // 5
     assert U.decode_free_bytes(CUDA) == TOTAL - USED - TOTAL // 5 + CACHED
-    assert apu.pdh.closed == 2  # one query per read, never left open
+    assert apu.pdh.closed == 2
     assert apu.pdh.paths[:2] == [
         "\\GPU Adapter Memory(*luid_0x00000000_0x00015369*)\\Dedicated Usage",
         "\\GPU Adapter Memory(*luid_0x00000000_0x00015369*)\\Shared Usage",
@@ -140,13 +134,12 @@ def test_room_is_the_counters_less_the_guard(apu):
 
 
 def test_a_higher_driver_reading_stands(apu):
-    """A fixed driver, or a model inside the carve-out: the counters never lower the figure."""
     apu.driver_free = 40000 * MIB
     assert U.decode_free_bytes(CUDA) == 40000 * MIB + CACHED
 
 
 def test_only_decodes_ask_the_counters(apu):
-    """The encoder's cache release (#25156) must still see a full card, and the request guard keeps its reading."""
+    """The encoder's cache release (#25156) must still see a full card."""
     from core.inference.video_ltx25_te_worker import ENCODE_MARGIN_MIB, _encode_room_mib
 
     assert U._free_bytes(CUDA) == CACHED
@@ -156,7 +149,6 @@ def test_only_decodes_ask_the_counters(apu):
 
 
 def test_the_real_ltx_decoder_takes_the_room(apu, monkeypatch, tmp_path):
-    """A real (tiny) LTX-2 VAE with both installs a video load makes, in its order."""
     diffusers = pytest.importorskip("diffusers")
     if not hasattr(diffusers, "AutoencoderKLLTX2Video"):
         pytest.skip("diffusers without LTX-2")

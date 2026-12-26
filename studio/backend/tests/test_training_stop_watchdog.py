@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The watchdog force-terminates only a worker that will not exit after save or timeout."""
-
 from __future__ import annotations
 
 import contextlib
@@ -45,7 +43,6 @@ _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
-# Stub heavy imports of core/training/training.py, then restore them below.
 _SAVED: dict = {}
 
 
@@ -99,13 +96,10 @@ if not _TRAINING_PRE_IMPORTED:
     sys.modules.pop("core.training.training", None)
     sys.modules.pop("core.training", None)
 
-# Patch the watchdog's globals so tests run in well under a second.
 _G = TrainingBackend._stop_watchdog_loop.__globals__
 
 
 class _FakeProc:
-    """A subprocess handle whose liveness and kill calls the test observes."""
-
     def __init__(self, alive: bool = True):
         self._alive = alive
         self.pid = 4321
@@ -135,7 +129,6 @@ def _wait_until(predicate, timeout = 5.0):
 
 
 def _record_force_terminate(monkeypatch, b):
-    """Replace force_terminate + escalation finalize with recorders (no DB/OS)."""
     calls: list = []
     monkeypatch.setattr(b, "force_terminate", lambda target_proc = None: calls.append("force"))
     monkeypatch.setattr(
@@ -160,7 +153,6 @@ def test_watchdog_escalates_after_grace_once_complete_seen(monkeypatch):
 
 
 def test_watchdog_does_not_kill_save_still_saving_within_window(monkeypatch):
-    # save=True, no "complete" yet: a slow save must not be force-killed inside the window.
     monkeypatch.setitem(_G, "_STOP_GRACE_S", 100.0)
     monkeypatch.setitem(_G, "_STOP_TIMEOUT_S", 100.0)
     b, calls, proc = _shared_setup_1(monkeypatch)
@@ -186,7 +178,6 @@ def test_watchdog_backstop_fires_for_save_after_absolute_timeout(monkeypatch):
 
 
 def test_cancel_uses_shorter_absolute_timeout(monkeypatch):
-    # A cancel has nothing to save, so it escalates on the shorter cancel cap.
     monkeypatch.setitem(_G, "_STOP_GRACE_S", 100.0)
     monkeypatch.setitem(_G, "_STOP_TIMEOUT_S", 100.0)
     monkeypatch.setitem(_G, "_CANCEL_TIMEOUT_S", 0.05)
@@ -214,7 +205,6 @@ def test_watchdog_no_op_on_clean_quick_exit(monkeypatch):
 
 
 def test_watchdog_no_op_when_worker_superseded(monkeypatch):
-    # A stale watchdog from a prior run must never kill a new run's worker: once _proc is replaced it exits.
     monkeypatch.setitem(_G, "_STOP_GRACE_S", 0.05)
     monkeypatch.setitem(_G, "_STOP_TIMEOUT_S", 0.05)
     b = TrainingBackend()
@@ -287,7 +277,6 @@ def test_force_terminate_targets_only_captured_proc():
 
 
 def test_finalize_runs_even_if_force_terminate_raises(monkeypatch):
-    # A wedged child can make force_terminate() raise; finalize must still run.
     monkeypatch.setitem(_G, "_STOP_GRACE_S", 0.05)
     monkeypatch.setitem(_G, "_STOP_TIMEOUT_S", 100.0)
     b = TrainingBackend()
@@ -334,7 +323,6 @@ def test_finalize_after_escalation_clears_state(monkeypatch):
 
 
 def test_finalize_after_escalation_preserves_output_dir(monkeypatch):
-    # A save-stop that emitted complete keeps its output dir even if the watchdog wins.
     b = TrainingBackend()
     finstop: list = []
     monkeypatch.setattr(b, "_finish_stopped_run", lambda *a, **k: finstop.append(a))
@@ -347,13 +335,13 @@ def test_finalize_after_escalation_preserves_output_dir(monkeypatch):
 
     b._finalize_stopped_after_escalation(watched_job_id = "job_c")
 
-    # _finish_stopped_run(run_id, output_dir, batch, final_step, final_loss, duration, loss_history)
+    # Args: run_id, output_dir, batch, final_step, final_loss, duration, loss_history.
     assert finstop and finstop[0][0] == "job_c"
     assert finstop[0][1] == "/tmp/outputs/run-123"
 
 
 def test_finalize_after_escalation_clears_output_dir_on_cancel(monkeypatch):
-    # Stop-without-saving promises no resume: an escalated cancel clears the persisted output_dir.
+    # Stop-without-saving promises no resume, so an escalated cancel clears output_dir.
     b = TrainingBackend()
     finstop: list = []
     monkeypatch.setattr(b, "_finish_stopped_run", lambda *a, **k: finstop.append((a, k)))
@@ -456,7 +444,6 @@ def test_scoped_stop_identity_check_is_serialized_with_new_start():
 
 
 def test_finalize_after_escalation_no_ops_when_superseded(monkeypatch):
-    # A /start can slip in while the old worker is force-terminated; leave the new run alone.
     b = TrainingBackend()
     finstop: list = []
     monkeypatch.setattr(b, "_finish_stopped_run", lambda *a, **k: finstop.append(a))
@@ -500,8 +487,8 @@ def test_finalize_after_escalation_no_ops_on_job_change_during_startup(monkeypat
     monkeypatch.setattr(b, "_finish_stopped_run", lambda *a, **k: finstop.append(a))
 
     old_proc = _FakeProc(alive = False)
-    b._proc = old_proc  # still the old handle (== target), so proc guard would pass
-    b.current_job_id = "job_new"  # but the new run already claimed the job id
+    b._proc = old_proc  # Still the old handle, so the proc guard would pass.
+    b.current_job_id = "job_new"
     b._db_run_created = True
     b._progress.is_training = True
 
@@ -529,8 +516,6 @@ def test_later_cancel_tightens_watchdog_timeout(monkeypatch):
 
 
 def _install_fake_db(monkeypatch):
-    """Stub storage.studio_db + utils.downsample so the real DB helpers run without
-    SQLite. Returns the recorder dict."""
     recs = {"created": [], "finished": [], "inserted": [], "insert_ids": [], "progress_ids": []}
     fake_storage = _types.ModuleType("storage")
     fake_db = _types.ModuleType("storage.studio_db")
@@ -586,7 +571,6 @@ def test_stop_without_save_creates_missing_row_before_signal(monkeypatch):
 
 
 def test_finalize_run_in_db_single_winner_under_concurrency(monkeypatch):
-    # The watchdog and pump can both finalize; only one call may reach finish_run.
     recs = _install_fake_db(monkeypatch)
     monkeypatch.setitem(_G, "_DB_FINALIZE_RETRY_S", 0.0)
     attempts = 0
@@ -674,7 +658,6 @@ def test_flush_pins_to_passed_run_id(monkeypatch):
 
 
 def test_finalize_uses_snapshot_run_id_across_new_run(monkeypatch):
-    # A new /start can change current_job_id; finish_run must still target the snapshot run.
     recs = _install_fake_db(monkeypatch)
     b = TrainingBackend()
     b.current_job_id = "job_x"
@@ -749,7 +732,6 @@ def test_ensure_db_run_created_stays_unpublished_on_failure(monkeypatch):
 
 
 def test_ensure_db_run_created_does_not_publish_for_a_new_run(monkeypatch):
-    # A stale create must not publish backend-wide flags against the new current_job_id.
     b = TrainingBackend()
     b.current_job_id = "job_old"
     b._db_config = {"model_name": "m"}
@@ -775,7 +757,6 @@ def test_ensure_db_run_created_does_not_publish_for_a_new_run(monkeypatch):
 
 
 def test_escalation_finalizes_watched_run_by_id_end_to_end(monkeypatch):
-    # Finalized by captured id, so a new run cannot leave the stopped run recorded running.
     recs = _install_fake_db(monkeypatch)
     b = TrainingBackend()
     b.current_job_id = "job_old"
@@ -839,7 +820,6 @@ def test_escalation_holds_provenance_lock_until_terminal_write_finishes(monkeypa
 
 
 def test_escalation_defers_when_row_cannot_be_created_here(monkeypatch):
-    # If the row cannot be created here, the escalation must not claim the finalize.
     b = TrainingBackend()
     called: list = []
     monkeypatch.setattr(b, "_finish_stopped_run", lambda *a, **k: called.append(a))
@@ -860,7 +840,6 @@ def test_escalation_defers_when_row_cannot_be_created_here(monkeypatch):
 
 
 def test_escalation_creates_row_then_finalizes_when_start_create_failed(monkeypatch):
-    # A wedged pump never finalizes, so escalation creates the row and finalizes it by id.
     recs = _install_fake_db(monkeypatch)
     b = TrainingBackend()
     b.current_job_id = "job_s"
@@ -879,7 +858,6 @@ def test_escalation_creates_row_then_finalizes_when_start_create_failed(monkeypa
 
 
 def test_escalation_does_not_drop_a_new_runs_handle(monkeypatch):
-    # The final _proc drop must leave a replacing run's handle intact.
     b = TrainingBackend()
     b.current_job_id = "job_old"
     b._db_run_created = True
@@ -924,7 +902,6 @@ def test_finish_stopped_run_retries_then_unclaims_on_db_error(monkeypatch):
 
 
 def test_finish_stopped_run_error_leaves_new_run_untouched(monkeypatch):
-    # If the watched run was superseded, a DB error must not unclaim the new run's finalize.
     monkeypatch.setitem(_G, "_DB_FINALIZE_RETRY_S", 0.0)
     _install_fake_db(monkeypatch)
     _make_finish_raise(monkeypatch, [])
@@ -946,7 +923,6 @@ def _complete_event(output_dir = "/tmp/out"):
 
 
 def test_terminal_event_arms_watchdog_and_reaps_wedged_worker(monkeypatch):
-    # Saved, reported "complete", never exited: the UI sat at 100%.
     monkeypatch.setitem(_G, "_COMPLETE_EXIT_GRACE_S", 0.05)
     monkeypatch.setitem(_G, "_STOP_TIMEOUT_S", 100.0)
     b = TrainingBackend()
@@ -968,7 +944,6 @@ def test_terminal_event_arms_watchdog_and_reaps_wedged_worker(monkeypatch):
 
 
 def test_terminal_error_event_also_arms_watchdog(monkeypatch):
-    # A terminal error signals _complete_seen too, so the grace starts either way.
     monkeypatch.setitem(_G, "_COMPLETE_EXIT_GRACE_S", 0.05)
     monkeypatch.setitem(_G, "_STOP_TIMEOUT_S", 100.0)
     b = TrainingBackend()
@@ -1005,7 +980,6 @@ def test_normal_completion_never_force_terminates(monkeypatch):
 
 
 def test_completion_watchdog_does_not_preempt_a_stop_watchdog(monkeypatch):
-    # A user stop armed the tighter grace; the terminal event must not replace it.
     b = TrainingBackend()
     monkeypatch.setattr(b, "_finalize_run_in_db", lambda **kw: None)
     monkeypatch.setattr(b, "_stop_watchdog_loop", lambda *a, **k: None)
@@ -1111,7 +1085,6 @@ def test_is_run_finished_false_while_training():
 
 
 def test_is_run_finished_true_once_terminal_even_though_worker_lives():
-    # The whole point: the UI must not wait on a worker wedged in teardown.
     b = _running_backend()
     b._handle_event(_complete_event())
     assert b.is_run_finished() is True
@@ -1159,7 +1132,6 @@ def test_is_training_active_still_liveness_only():
 
 
 def test_is_run_finished_false_across_an_xet_respawn():
-    # A stall respawns the worker over HTTP; the run is still going, so no terminal phase.
     b = _running_backend()
     b._in_model_load = True
     b._handle_event({"type": "stall", "message": "no progress"})
@@ -1178,7 +1150,6 @@ def test_is_run_finished_true_when_a_stall_is_unrecoverable():
 
 
 def test_mlx_worker_never_withholds_a_terminal_send_behind_tracking_teardown():
-    """MLX tracking teardown stays after the terminal send, since its close and finish calls can block."""
     import ast
     from pathlib import Path as _P
 
@@ -1237,7 +1208,6 @@ def test_mlx_worker_never_withholds_a_terminal_send_behind_tracking_teardown():
 
 
 def test_terminal_stall_arms_the_exit_watchdog(monkeypatch):
-    # terminate() is only a request; without a backstop the worker holds the GPU.
     monkeypatch.setitem(_G, "_COMPLETE_EXIT_GRACE_S", 0.05)
     b, calls = _shared_setup_3(monkeypatch)
     b._in_model_load = True
@@ -1256,7 +1226,6 @@ def test_terminal_stall_arms_the_exit_watchdog(monkeypatch):
 
 
 def test_recoverable_stall_does_not_arm_the_watchdog(monkeypatch):
-    # The Xet fallback respawns the worker, so the run is not terminal and nothing may reap it.
     monkeypatch.setitem(_G, "_COMPLETE_EXIT_GRACE_S", 0.05)
     b = _running_backend()
     b._start_stop_watchdog = TrainingBackend._start_stop_watchdog.__get__(b)
@@ -1272,7 +1241,7 @@ def test_recoverable_stall_does_not_arm_the_watchdog(monkeypatch):
 
 
 def test_terminal_error_releases_an_in_flight_stop_watchdog(monkeypatch):
-    # Arming no-ops under the stop watchdog; a terminal error must release it, not wait 600s.
+    # Arming no-ops under the stop watchdog, so a terminal error must release it.
     monkeypatch.setitem(_G, "_STOP_GRACE_S", 0.05)
     b, calls = _shared_setup_3(monkeypatch)
 
@@ -1292,7 +1261,6 @@ def test_terminal_error_releases_an_in_flight_stop_watchdog(monkeypatch):
 
 
 def test_terminal_stall_releases_an_in_flight_stop_watchdog(monkeypatch):
-    # Arming again no-ops; only the terminal signal keeps the watchdog off the 600s save backstop.
     monkeypatch.setitem(_G, "_STOP_GRACE_S", 0.05)
     b, calls = _shared_setup_3(monkeypatch)
     b._in_model_load = True

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU-only tests for diffusion_gc_budget: modes, engagement, plan arithmetic, OOM fall back, gradient parity."""
-
 from __future__ import annotations
 
 import pytest
@@ -61,7 +59,6 @@ def test_kill_switch_keeps_the_old_path(mode, monkeypatch):
 
 
 def test_rocm_uses_the_budget_too(monkeypatch):
-    # gfx1151 Linux + Windows: 1.40x / 2.18x bf16 klein LoRA steps, Linux losses bitwise equal to every block checkpointed
     monkeypatch.delenv(gb.GC_MODE_ENV, raising = False)
     monkeypatch.setattr(torch, "__version__", "2.11.0+rocm7.13.0")
     model = _Model()
@@ -72,7 +69,6 @@ def test_rocm_uses_the_budget_too(monkeypatch):
 
 
 def test_budget_reads_trusted_free(monkeypatch):
-    # Windows ROCm's WDDM free over-report is capped (utils.hardware.trusted_mem_get_info) before any plan
     import utils.hardware as hw
     monkeypatch.setattr(hw, "trusted_mem_get_info", lambda *a, **k: (7, 9))
     assert gb._mem_get_info() == (7, 9)
@@ -81,14 +77,13 @@ def test_budget_reads_trusted_free(monkeypatch):
 @pytest.mark.parametrize(
     "platform, hip, device, capped",
     [
-        ("win32", "6.4.0", None, True),  # the spawned trainer: detection never ran, a ROCm torch
+        ("win32", "6.4.0", None, True),  # spawned trainer: detection never ran, ROCm torch
         ("win32", None, None, False),  # Windows NVIDIA
         ("linux", "6.4.0", None, False),  # Linux ROCm: the driver figure is trusted
         ("win32", "6.4.0", "cuda", False),  # detection ran and did not say ROCm
     ],
 )
 def test_trainer_child_caps_windows_rocm_free(platform, hip, device, capped, monkeypatch):
-    # The trainer is a spawned process that never runs detect_hardware(), so IS_ROCM stays False there
     import types
 
     import utils.hardware.hardware as hwmod
@@ -124,7 +119,7 @@ def _planned(
 
 
 def test_plan_keeps_blocks_in_order_until_the_headroom_is_spent():
-    # 40 GiB card, 36 GiB free, 4 GiB projected peak, 4 GiB margin: (36 - 4 - 4) * 0.85 = 23.8 GiB for kept blocks.
+    # (36 free - 4 peak - 4 margin) GiB * 0.85 = 23.8 GiB for kept blocks.
     budget = _planned({"B": 1.0}, [("B", GIB)] * 10)
     assert budget.plan(4 * GIB, 36 * GIB, 0, 40 * GIB) == 10
     budget = _planned({"B": 4.0}, [("B", GIB)] * 10)
@@ -136,7 +131,7 @@ def test_plan_keeps_blocks_in_order_until_the_headroom_is_spent():
 
 def test_plan_counts_reserved_cache_and_keeps_the_margin():
     budget = _planned({"B": 1.0}, [("B", GIB)] * 10)
-    # 24 GiB card: margin 2.4 GiB; free 2 + cached 6 - peak 6 leaves nothing once the margin is taken.
+    # Margin is 2.4 GiB: free 2 + cached 6 - peak 6 - margin leaves nothing.
     assert budget.plan(6 * GIB, 2 * GIB, 6 * GIB, 24 * GIB) == 0
     assert budget.keep == frozenset()
 
@@ -158,7 +153,7 @@ def test_plan_skips_an_unmeasured_class():
 
 def test_spare_bytes_now_gives_up_what_another_load_took(monkeypatch):
     budget = _planned({"B": 1.0}, [("B", GIB)] * 4)
-    # 80 GiB card, margin 8 GiB: headroom (80 - 8) * 0.85 = 61.2 GiB, 4 GiB kept.
+    # (80 - 8 margin) * 0.85 = 61.2 GiB headroom, 4 GiB kept.
     budget.plan(0, 80 * GIB, 0, 80 * GIB)
     spare = budget.spare_bytes
     assert spare > 50 * GIB
@@ -166,10 +161,8 @@ def test_spare_bytes_now_gives_up_what_another_load_took(monkeypatch):
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda: (state["free"], 80 * GIB))
     monkeypatch.setattr(torch.cuda, "memory_reserved", lambda: state["reserved"])
     assert budget.spare_bytes_now() == spare
-    # This process emptying its cache moves bytes from reserved to free: nothing lost.
     state.update(free = 70 * GIB, reserved = 10 * GIB)
     assert budget.spare_bytes_now() == spare
-    # Another load took 20 GiB since the plan.
     state.update(free = 50 * GIB, reserved = 10 * GIB)
     assert budget.spare_bytes_now() == spare - 20 * GIB
     state.update(free = 0, reserved = 0)
@@ -236,7 +229,7 @@ def _lora_grads(model):
 
 def test_every_state_matches_uncheckpointed_grads(monkeypatch):
     monkeypatch.delenv(gb.GC_MODE_ENV, raising = False)
-    # CPU stand-in for the CUDA allocator counter: grows by 1 MiB per read, so a measured block keeps ~1 MiB.
+    # CPU stand-in for the CUDA counter: grows 1 MiB per read, so a block keeps ~1 MiB.
     counter = iter(range(0, 1 << 40, 1 << 20))
     monkeypatch.setattr(gb, "_memory_allocated", lambda: next(counter))
     reference = _lora_grads(_tiny_zimage())
@@ -260,13 +253,11 @@ def test_every_state_matches_uncheckpointed_grads(monkeypatch):
         assert set(calls) <= {False}
         assert len(calls) == n_checkpointed
 
-    # Step 1: 6 ZImageTransformerBlocks (noise refiner, context refiner, 4 layers), one class: the first is measured.
     check(5)
     assert budget.total_blocks == 6 and set(budget.class_cost) == {"ZImageTransformerBlock"}
     assert budget.class_cost["ZImageTransformerBlock"] > 0
     assert budget.plan(0, 80 * GIB, 0, 80 * GIB) == 6
     check(0)
-    # Room for two: the first two keep their activations.
     budget.planned = False
     budget.keep = frozenset({0, 1})
     check(4)

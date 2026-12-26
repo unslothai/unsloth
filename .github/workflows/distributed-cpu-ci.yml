@@ -316,13 +316,26 @@ jobs:
           - shard: gloo-pp-1
             split: 1/2
             selection: >-
-              tests/test_pp_[!e]*gloo*.py
+              tests/test_pp_[!de]*gloo*.py
               tests/test_pp_env_[!g]*gloo*.py
           - shard: gloo-pp-2
             split: 2/2
             selection: >-
-              tests/test_pp_[!e]*gloo*.py
+              tests/test_pp_[!de]*gloo*.py
               tests/test_pp_env_[!g]*gloo*.py
+          # test_pp_driver_gloo.py trains every trainer once in one process and once over the stages.
+          - shard: gloo-pp-driver-1
+            split: 1/3
+            selection: >-
+              tests/test_pp_d*gloo*.py
+          - shard: gloo-pp-driver-2
+            split: 2/3
+            selection: >-
+              tests/test_pp_d*gloo*.py
+          - shard: gloo-pp-driver-3
+            split: 3/3
+            selection: >-
+              tests/test_pp_d*gloo*.py
           - shard: gloo-pp-env-1
             split: 1/2
             selection: >-

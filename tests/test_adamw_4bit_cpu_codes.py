@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""adamw_4bit_unsloth on CPU: the level codes come from a log2 estimate plus exact comparisons and a per-row
-searchsorted instead of 15 full-size compares. They must equal the compare loops bit for bit."""
-
 import pytest
 import torch
 
@@ -44,7 +41,7 @@ def test_v_level_equals_the_compare_loop_on_level_boundaries():
 def test_v_level_zero_s_keeps_the_fast_path(monkeypatch):
     lv = A._table()[32:48]
     s = torch.rand(4096).sqrt_()
-    s[::3] = 0.0  # zero-grad rows
+    s[::3] = 0.0
     n = s.view(-1, 128).amax(1).repeat_interleave(128)
     want = _sr_loop(s, n, lv)
     monkeypatch.setattr(A, "_sr_code_loop", lambda *a: pytest.fail("fell back to the loop"))
@@ -73,17 +70,17 @@ def test_m_code_equals_the_compare_loop_with_ties_and_zero_rows():
     g = torch.Generator().manual_seed(1)
     r = torch.randn(5000, A.BLOCK, generator = g)
     rmax = r.abs().amax(1)
-    r[::5, 3] = rmax[::5] * mids[4]  # exactly on a bound
+    r[::5, 3] = rmax[::5] * mids[4]
     r[::7, 9] = torch.nextafter(rmax[::7] * mids[10], torch.tensor(float("inf")))
     r[2] = 0.0
     rmax[2] = 0.0
     assert torch.equal(A._nf4_code(r, rmax[:, None], mids), _nf4_loop(r, rmax[:, None], mids))
-    rmax[4] = float("nan")  # a non-finite block keeps the loop
+    rmax[4] = float("nan")
     assert torch.equal(A._nf4_code(r, rmax[:, None], mids), _nf4_loop(r, rmax[:, None], mids))
 
 
 def test_level_codes_compile_as_one_graph_and_match_the_loops():
-    # The fast paths' value checks would graph-break; compiled calls must take the loops.
+    # Value checks in the fast paths would graph-break; compiled calls take loops.
     lv, mids = A._table()[32:48], A._table()[16:31]
     g = torch.Generator().manual_seed(2)
     r = torch.randn(64, A.BLOCK, generator = g)
@@ -116,7 +113,7 @@ def _native_available():
 @pytest.mark.skipif(not _native_available(), reason = "unsloth_zoo native CPU step not built here")
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_cpu_step_uses_the_native_step_and_matches_the_torch_path(monkeypatch, dtype):
-    """torch's vectorized sqrt is not always correctly rounded (AVX-512); unsloth_zoo tests bit equality."""
+    """torch's vectorized sqrt is not always correctly rounded (AVX-512)."""
     torch.manual_seed(0)
     w0 = torch.randn(256, 512).to(dtype)
     out = {}
@@ -131,6 +128,6 @@ def test_cpu_step_uses_the_native_step_and_matches_the_torch_path(monkeypatch, d
         out[arm] = (p.detach().float(), opt.native_cpu_calls)
     assert out["native"][1] == 4 and out["torch"][1] == 0
     diff = (out["native"][0] - out["torch"][0]).abs()
-    # A 1-ulp sqrt difference can move a level code at a boundary: rare, and less than one lr step.
+    # A 1-ulp sqrt difference can move a boundary level code, by under one lr step.
     assert float(diff.max()) < 1e-3
     assert float((diff > 0).float().mean()) < 0.02
