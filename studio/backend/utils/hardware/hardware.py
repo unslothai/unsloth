@@ -1814,7 +1814,8 @@ def _detect_hardware_locked() -> DeviceType:
             if xpu_ok:
                 # Forced XPU on a hybrid host: unsloth's device_type picks CUDA before XPU and ignores this Unsloth-only env var, so hide CUDA or spawned workers would silently train on CUDA.
                 if force_xpu and not cuda_hidden and not cuda_unavailable:
-                    os.environ["CUDA_VISIBLE_DEVICES"] = ""
+                    from utils.hidden_cuda import hidden_cuda
+                    os.environ["CUDA_VISIBLE_DEVICES"] = hidden_cuda()
                 DEVICE = DeviceType.XPU
                 CHAT_ONLY = False
                 CHAT_ONLY_REASON = None

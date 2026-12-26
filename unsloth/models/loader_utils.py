@@ -6509,7 +6509,11 @@ def check_and_disable_bitsandbytes_loading(
             quant_method = "fp8"
 
     if str(quant_method).lower() == "fp8":
+        from ._fp8_turned_experts import install_fp8_turned_experts
+
+        install_fp8_turned_experts()
         from .nvfp4_experts_as_mxfp4 import install_nvfp4_experts_as_mxfp4
+
         install_nvfp4_experts_as_mxfp4()
 
     # An explicit 4bit request on a block-fp8 checkpoint: dequantize each fp8 tensor and quantize it to NF4 while loading.
@@ -7159,6 +7163,9 @@ def _get_fp8_mode_and_check_settings(
             "Use `pip install --upgrade --force-reinstall torchao`"
         )
     _allow_torchao_perblock_safetensors()
+    from .quantized_base_export import patch_packed_experts_save
+
+    patch_packed_experts_save()  # else save_pretrained of the loaded model stops on transformers 5
 
     if fp8_mode == "row" and load_in_fp8 is True and DEVICE_TYPE_TORCH != "xpu":
         # torchao's per-row GEMM is torch's row-wise _scaled_mm, which the Windows wheels do not ship; the
