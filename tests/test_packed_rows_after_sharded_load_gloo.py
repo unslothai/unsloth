@@ -20,7 +20,7 @@ _RANK = r"""
 import json, os, sys
 from pathlib import Path
 
-out, root, kind, own = Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+out, root, kind, own, kind_of_run = Path(sys.argv[1]), *sys.argv[2:6]
 import unsloth
 assert os.path.realpath(unsloth.__file__).startswith(os.path.realpath(root)), unsloth.__file__
 import tokenizers, torch, torch.distributed as dist, transformers, trl
@@ -66,10 +66,32 @@ def load(model_name, load_in_4bit = False, full_finetuning = True, **kwargs):
 
 model = tp_env.tensor_parallel_env_load(load)(str(out / "model"), load_in_4bit = False, full_finetuning = True)
 sharded = tp_native._holds_unapplied_shards(model)
-if len(sys.argv) > 5:  # what the generated DPOTrainer asks
-    from unsloth._packed_rows import _dpo_padding_free_allowed
-    allowed = _dpo_padding_free_allowed(model, dict(model = model, args = None, kwargs = {}))
-    (out / f"{rank}.json").write_text(json.dumps(dict(sharded = sharded, allowed = allowed)))
+if kind_of_run == "dpo":
+    from unsloth.models import rl
+    rl._patch_trl_rl_trainers("dpo_trainer")  # UNSLOTH_ALLOW_CPU leaves TRL's trainers alone
+    text = lambda i, step, n: " ".join(f"t{(step * i + j) % 100 + 4}" for j in range(n))
+    rows = [dict(prompt = text(i, 1, 5), chosen = text(i, 3, 4 + i % 3), rejected = text(i, 5, 3 + i % 4)) for i in range(16)]
+    ref = None
+    if own == "ref":
+        ref = transformers.AutoModelForCausalLM.from_pretrained(str(out / "model"), torch_dtype = torch.float32)
+    result = dict(sharded = sharded, copies = hasattr(sys.modules["trl.trainer.dpo_trainer"], "create_reference_model"))
+    try:
+        trainer = trl.DPOTrainer(
+            model = model, ref_model = ref, processing_class = tok, train_dataset = Dataset.from_list(rows),
+            args = trl.DPOConfig(
+                output_dir = str(out / "run"), use_cpu = True, bf16 = False, fp16 = False, max_steps = 3, max_length = 64,
+                learning_rate = 1e-2, padding_free = True, per_device_train_batch_size = 2, report_to = "none",
+                logging_steps = 1, save_strategy = "no", disable_tqdm = True, gradient_checkpointing = False,
+            ),
+        )
+        trainer.train()
+        result.update(
+            generated = type(trainer).__name__, padding_free = trainer.args.padding_free,
+            losses = [x["loss"] for x in trainer.state.log_history if "loss" in x],
+        )
+    except Exception as e:
+        result["error"] = f"{type(e).__name__}: {e}"
+    (out / f"{rank}.json").write_text(json.dumps(result))
     sys.exit(0)
 rows = [dict(input_ids = [1] + [(7 * i + 3 * j) % 120 + 4 for j in range(11)]) for i in range(64)]
 kwargs = {}
@@ -108,7 +130,7 @@ def _run(
     tmp_path,
     kind,
     own = "nothing",
-    *more,
+    trainer = "sft",
     world = 2,
     rows = 1,
 ):
@@ -131,12 +153,14 @@ def _run(
         MASTER_ADDR = "127.0.0.1",
         MASTER_PORT = str(free_port()),
         OMP_NUM_THREADS = "1",
+        UNSLOTH_COMPILE_LOCATION = str(tmp_path / "compiled"),
+        **({"UNSLOTH_COMPILE_DISABLE": "1"} if trainer == "dpo" else {}),
         **({f"UNSLOTH_{kind.upper()}_SIZE": "2"} if world > 1 else {}),
     )
     logs = [open(tmp_path / f"{rank}.log", "w+") for rank in range(world)]
     procs = [
         subprocess.Popen(
-            rank_command(str(script), str(tmp_path), str(_ROOT), kind, own, *more),
+            rank_command(str(script), str(tmp_path), str(_ROOT), kind, own, trainer),
             env = dict(env, RANK = str(rank), LOCAL_RANK = str(rank)),
             stdout = logs[rank],
             stderr = subprocess.STDOUT,
@@ -196,8 +220,20 @@ def test_a_check_that_cannot_run_does_not_blame_the_model(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "gloo over torchrun variables, Linux / macOS")
-def test_dpo_keeps_padding_free(tmp_path):
-    results, text = _run(tmp_path, "tp", "nothing", "dpo")
-    assert results == [dict(sharded = True, allowed = True)] * 2, (results, text)
-    rl = (_ROOT / "unsloth" / "models" / "rl.py").read_text(encoding = "utf-8")
-    assert "_dpo_padding_free_allowed(model, locals())" in rl
+@pytest.mark.parametrize("own", ["nothing", "ref"])
+def test_dpo_keeps_padding_free(tmp_path, own):
+    results, text = _run(tmp_path, "tp", own, "dpo")
+    if own == "nothing" and results[0]["copies"]:
+        # This TRL copies the model for its reference, before anything may split it: refused, and it says what to call.
+        for result in results:
+            assert "apply_tensor_parallel" in result["error"], (result, text)
+        assert "mixes tokens" not in text
+        return
+    (tmp_path / "one").mkdir()
+    (one,), _ = _run(tmp_path / "one", "tp", own, "dpo", world = 1)
+    for result in [*results, one]:
+        assert "error" not in result, (result, text)
+        assert result["generated"] == "UnslothDPOTrainer" and result["padding_free"] is True, result
+        assert len(set(result["losses"])) > 1, result
+    assert results[0]["sharded"] and not one["sharded"]
+    assert results[0]["losses"] == pytest.approx(one["losses"], rel = 1e-4)

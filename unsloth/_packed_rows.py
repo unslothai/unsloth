@@ -6,6 +6,7 @@ several processes run this check too."""
 
 import logging
 import os
+import sys
 
 from .utils.packing import _stateful_mixer_kind, splits_rows_per_document
 
@@ -199,11 +200,20 @@ def _check_failed(error):
     return f"the check for mixed rows could not run: {type(error).__name__}: {text[:300]}"
 
 
+def _dpo_copies_model(arguments):
+    """Older TRL makes a missing ref_model with deepcopy(model), which fails once the model is split."""
+    return (
+        hasattr(sys.modules.get("trl.trainer.dpo_trainer"), "create_reference_model")
+        and arguments.get("ref_model") is None
+        and not getattr(arguments.get("args"), "precompute_ref_log_probs", False)
+    )
+
+
 def _dpo_padding_free_allowed(model, arguments = None):
     """TRL's DPO `padding_free = True` flattens a batch into one row and passes position_ids alone."""
     if model is None or isinstance(model, str):
         return True
-    if arguments is not None:
+    if arguments is not None and not _dpo_copies_model(arguments):
         _split_before_check(model, arguments)
     base = model.get_base_model() if callable(getattr(model, "get_base_model", None)) else model
     try:
