@@ -497,6 +497,39 @@ def test_an_unreadable_listing_is_no_proof_a_variant_is_missing(monkeypatch):
     assert plan["variants"] == [] and plan["would_evict_exact"] is False
 
 
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"model": QWEN},
+        {"model": f"{QWEN}:Q4_K_M"},
+        {"model": QWEN, "variant": "Q4_K_M", "device": "cpu"},
+        {"model": FLUX_GGUF, "kind": "image"},
+    ],
+)
+def test_one_plan_reads_the_listing_once_and_the_next_plan_again(monkeypatch, args):
+    seen = []
+
+    def listing(request, body):
+        seen.append(request.query_params["repo_id"])
+        return VARIANTS
+
+    world = {**_world("off", []), ("GET", "/api/hub/gguf-variants"): listing}
+    plan = _plan(monkeypatch, world, args)
+    assert seen == [args["model"].partition(":")[0]] and len(plan["variants"]) == 2
+    _plan(monkeypatch, world, args)
+    assert len(seen) == 2
+
+
+def test_a_failed_listing_is_read_again_within_the_plan(monkeypatch):
+    answers = [JSONResponse({}, status_code = 503), VARIANTS]
+    world = {
+        **_world("off", []),
+        ("GET", "/api/hub/gguf-variants"): lambda request, body: answers.pop(0),
+    }
+    plan = _plan(monkeypatch, world, {"model": QWEN})
+    assert answers == [] and plan["download_bytes"] == 0
+
+
 def test_a_stalled_status_read_gives_an_upper_bound_not_a_hang(monkeypatch):
     from studio_mcp import placement
 
