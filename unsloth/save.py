@@ -10937,9 +10937,9 @@ def _unsloth_save_compressed_tensors(
                 except Exception:
                     ds_to_save = calibration_dataset
                 calib_tmp = tempfile.mkdtemp(prefix = "unsloth-calib-")
-                shutil.rmtree(calib_tmp, ignore_errors = True)  # save_to_disk wants a fresh path
-                ds_to_save.save_to_disk(calib_tmp)
-                calib_kind, calib_value = "disk", calib_tmp
+                # Nested in the 0700 mkdtemp dir, which keeps save_to_disk's umask-driven modes private.
+                calib_kind, calib_value = "disk", os.path.join(calib_tmp, "dataset")
+                ds_to_save.save_to_disk(calib_value)
             else:
                 raise TypeError(
                     "Unsloth: calibration_dataset must be None, a Hugging Face dataset id, a "
