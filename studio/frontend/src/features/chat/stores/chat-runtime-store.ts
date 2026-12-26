@@ -4591,6 +4591,7 @@ function getHydratedSettingsState(
   settings: PersistedChatSettings,
   state: ChatRuntimeStore,
   versions: SettingsHydrationVersions,
+  presetState: Partial<ChatRuntimeStore>,
 ): Partial<ChatRuntimeStore> {
   settings = normalizeSavedChatSettings(settings);
   const nextState: Partial<ChatRuntimeStore> = {};
@@ -4763,7 +4764,7 @@ function getHydratedSettingsState(
     }
   }
   const remembered = rowsForQuant(
-    { ...state, ...nextState },
+    { ...state, ...presetState, ...nextState },
     nextState.paramsByModel ?? state.paramsByModel,
     params.checkpoint,
   )[params.checkpoint];
@@ -5794,17 +5795,19 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
             return state;
           }
           applied = true;
+          const presetState = getHydratedPresetState(
+            hydratedSettings,
+            state,
+            hydrationVersions.presets,
+          );
           const nextState: Partial<ChatRuntimeStore> = {
             settingsHydrated: true,
-            ...getHydratedPresetState(
-              hydratedSettings,
-              state,
-              hydrationVersions.presets,
-            ),
+            ...presetState,
             ...getHydratedSettingsState(
               hydratedSettings,
               state,
               hydrationVersions,
+              presetState,
             ),
           };
           return nextState;
