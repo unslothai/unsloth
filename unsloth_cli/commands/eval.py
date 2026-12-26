@@ -498,17 +498,17 @@ def _dataset_builder(data_file: Path) -> str:
 
 
 def _dataset_rows(data_file: Path, builder: Optional[str] = None) -> list:
-    text = data_file.read_text(encoding = "utf-8-sig")
     if (builder or _dataset_builder(data_file)) == "csv":
         import csv
-        import io
-
         limit = csv.field_size_limit(2**31 - 1)
         try:
-            rows = list(csv.DictReader(io.StringIO(text)))
+            # Preserve embedded CRLF in quoted fields for token counts, as the CSV loader does.
+            with data_file.open(encoding = "utf-8-sig", newline = "") as source:
+                rows = list(csv.DictReader(source))
         finally:
             csv.field_size_limit(limit)
     else:
+        text = data_file.read_text(encoding = "utf-8-sig")
         try:
             rows = json.loads(text)
         except json.JSONDecodeError:
@@ -563,15 +563,22 @@ def _completion_budget(
         )
         return count(rendered)
 
+    builder = builder or _dataset_builder(data_file)
+
+    def answer_sizes(value):
+        # Match _csv_text: an empty CSV field is null, unlike an empty JSON string.
+        if builder == "csv" and value == "":
+            value = None
+        # Leave headroom for tokenization after the prompt, but none for a missing answer.
+        return sorted(count(o) + 16 for o in _gold_options(value)) or [0]
+
     rows = _dataset_rows(data_file, builder)
     if limit is not None:
         rows = rows[: math.ceil(len(rows) * limit) if limit < 1 else int(limit)]
-    # headroom for an answer tokenizing differently after the prompt
     sizes = [
         (
             prompt_size("" if row.get(input_key) is None else str(row.get(input_key))),
-            # a row with no answer reserves nothing
-            sorted(count(o) + 16 for o in _gold_options(row.get(target_key))) or [0],
+            answer_sizes(row.get(target_key)),
         )
         for row in rows
     ]
