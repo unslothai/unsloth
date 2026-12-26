@@ -148,10 +148,10 @@ def _far(out, a, b):
 def test_matches_one_process_and_resumes(work, mode, layout, world, family, accumulate):
     if mode == "fp8":
         pytest.importorskip("torchao")
-    else:
-        _needs_fused_experts()
     if "gguf" in mode:
+        _needs_fused_experts()
         from unsloth.models import gguf_packed
+
         if gguf_packed.gguf_packed_supported() is not None:
             pytest.skip("packed GGUF loading needs a newer transformers")
         if not (work / family).exists():
@@ -163,6 +163,8 @@ def test_matches_one_process_and_resumes(work, mode, layout, world, family, accu
     resumed = _run(work, f"{family}-again", world, layout, resume = saved, **kwargs)
     held = "packed" if "gguf" in mode else "low"
     assert one[held] > 0 and all(r[held] > 0 for r in ranks), "a run did not hold the format"
+    if held == "low":
+        assert all(r["low_calls"] > 0 for r in (one, *ranks)), "a run multiplied in 16 bit"
     for r in ranks:
         assert r["stages"] == (2 if "pp" in layout else 1)
         assert "ep" not in layout or r["experts"]

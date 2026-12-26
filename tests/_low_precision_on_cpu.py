@@ -6,7 +6,7 @@ import sys
 
 import torch
 
-CALLS = {"fp8": 0}
+CALLS = {"fp8": 0, "int8": 0}
 
 
 def _to_float8_tensors(model):
@@ -81,6 +81,14 @@ def before_training(model, kind):
         from unsloth.models import float8_training
 
         int8_lora.MIN_HIDDEN, fp8_lora._OFFLOAD_CPU_WEIGHTS = 0, True
+        int8_lora._MIN_ROWS = 1  # below 2048 rows a multi-process run multiplies in 16 bit
         _cpu_kernels(torch, int8_lora)
+        product = int8_lora.int8_lora_fwd
+
+        def counted(*args, **kwargs):
+            CALLS["int8"] += 1
+            return product(*args, **kwargs)
+
+        int8_lora.int8_lora_fwd = counted
         return len(float8_training.enable_fp8_lora(model, allow_cpu = True))
     return sum(type(p).__name__ == "Float8Tensor" for p in model.parameters())

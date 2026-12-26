@@ -96,7 +96,10 @@ _REFUSED_LOAD_FLAGS = (
 _USE_INT8 = '8-bit weights from bitsandbytes (load_in_8bit = True; use load_in_8bit = "int8", 4-bit or 16-bit)'
 # Tensor parallel cannot cut torchao's Float8Tensor; pipeline stages keep each one whole.
 _REFUSED_TP_LOAD_FLAGS = (
-    ("load_in_fp8", "fp8 weights made while loading (load_in_fp8; use a model stored in FP8)"),
+    (
+        "load_in_fp8",
+        "fp8 weights made while loading (load_in_fp8; use a model stored in FP8, without load_in_fp8)",
+    ),
 )
 _REFUSED_EP_LOAD_FLAGS = (
     ("load_in_8bit", _USE_INT8),

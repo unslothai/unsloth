@@ -104,7 +104,7 @@ if "auto" in mode:  # UNSLOTH_EP_KEEP_ROWS unset, on a GPU with 64 GiB free
         device = SimpleNamespace(type = "cuda"), shape = x.shape, element_size = x.element_size))
     torch.cuda.max_memory_allocated = torch.cuda.memory_reserved = lambda device: 0
     torch.cuda.mem_get_info = lambda device: (64 << 30, 64 << 30)
-low = _low_precision_on_cpu.before_training(model, low) if low else 0  # layers that hold the format
+kind, low = low, _low_precision_on_cpu.before_training(model, low) if low else 0  # layers that hold the format
 trainer.train(resume_from_checkpoint = None if resume == "-" else resume)
 trainer.save_model(str(out / f"{name}_adapter"))
 if "vocab" in mode:
@@ -132,7 +132,8 @@ from unsloth.models import ep_native
 stage = trainer.__dict__.get("_unsloth_pipeline_parallel")
 (out / f"{name}.{rank}.json").write_text(json.dumps(dict(
     cut = cut, wrapped = wrapped, sums = sums, tokens = sorted(tokens), logits = logits,
-    low = low, packed = sum(type(m).__name__ == "UnslothGGUFLinear" for m in model.modules()),
+    low = low, low_calls = _low_precision_on_cpu.CALLS[kind] if kind else 0,
+    packed = sum(type(m).__name__ == "UnslothGGUFLinear" for m in model.modules()),
     fsdp = any(type(m).__name__.startswith("FSDP") for m in trainer.model_wrapped.modules()),
     loss = [float(h["loss"]) for h in trainer.state.log_history if "loss" in h],
     norm = [float(h.get("grad_norm") or 0.0) for h in trainer.state.log_history if "loss" in h],
