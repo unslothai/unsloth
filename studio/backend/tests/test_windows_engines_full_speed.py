@@ -19,6 +19,8 @@ ENGINES = {
     "inference/stt_mtmd_sidecar.py": 1,
     "inference/flux3_prompt_upsampler.py": 1,
     "rag/embed_llama_server.py": 1,
+    "inference/audio_cpp_server.py": 1,
+    "systemone/native_worker.py": 1,
     "inference/tools.py": 2,
 }
 
@@ -39,12 +41,12 @@ def test_each_start_is_followed_by_the_call(name, starts):
         calls = [c for c in calls if not any(c in ast.walk(f) for f in inner)]
         for call in calls:
             found += 1
-            process = call.args[0].id
+            process = ast.unparse(call.args[0])
             assigned = [
                 n.lineno
                 for n in ast.walk(function)
                 if isinstance(n, ast.Assign)
-                and any(isinstance(t, ast.Name) and t.id == process for t in n.targets)
+                and any(ast.unparse(t) == process for t in n.targets)
                 and any(_called(c) in ("Popen", "spawn_prepared_launch") for c in ast.walk(n.value))
             ]
             assert assigned and max(assigned) < call.lineno, (name, call.lineno)

@@ -950,8 +950,8 @@ class LlamaServerBackend:
         )
         self._process = proc
         self._on_gpu = use_gpu
-        # macOS child_popen_kwargs() is empty: only the crash record reaps a force-quit child.
         full_speed_without_window(proc)
+        # macOS child_popen_kwargs() is empty: only the crash record reaps a force-quit child.
         adopt_pid(proc.pid)
         # Recheck after recording the pid: the latch may have been set after the gate above.
         if is_process_shutting_down():
