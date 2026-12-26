@@ -692,13 +692,14 @@ class FileHistory:
             now = self._load_state(workdir).get(rel)
             known = (now.kind, now.blob) if now else ("absent", None)
             # Back through the user's changes. A gap is a write whose record is gone, with its chat or by age.
+            # Versions too large to keep look alike, so a gap between them would not show.
             for chat, unsure, *before, kind, blob in self._db.execute(
                 "SELECT c.chat_id, c.ambiguous, fv.before_kind, fv.before_blob, fv.after_kind, fv.after_blob"
                 " FROM file_versions fv JOIN checkpoints c ON c.id=fv.checkpoint_id"
                 " WHERE c.workdir=? AND fv.rel_path=? ORDER BY c.id DESC",
                 (workdir, rel),
             ):
-                if (kind, blob) != known or kind == "absent":
+                if (kind, blob) != known or kind in ("absent", "untracked"):
                     return False
                 if blob in own:
                     return True

@@ -474,13 +474,17 @@ def test_an_edit_outside_the_folder_reads_no_file_of_the_same_name(
     assert _files_in(prompts) == ""
 
 
-@pytest.mark.parametrize("then", ["deleted", "too large to keep", "too old", "moved on"])
+@pytest.mark.parametrize(
+    "then", ["deleted", "too large to keep", "both too large, then deleted", "too old", "moved on"]
+)
 def test_another_chats_text_stays_out_when_its_record_is_gone(chats, monkeypatch, then):
     from core.inference import file_history
 
     chats.project("p1")
     chats.chat("thread-2", "p1")
     chats.move("thread-1", "p1")
+    if then == "both too large, then deleted":
+        monkeypatch.setattr(file_history, "MAX_FILE_BYTES", 8)
     chats.edit("thread-1", "report.md", ARTICLE)
     if then == "too large to keep":
         monkeypatch.setattr(file_history, "MAX_FILE_BYTES", len(ARTICLE))
@@ -489,7 +493,7 @@ def test_another_chats_text_stays_out_when_its_record_is_gone(chats, monkeypatch
     chats.edit("thread-2", "report.md", "LOTUS-184, now by the other chat.", old = "BIRCH-114")
     if then == "too old":
         chats.edit("thread-2", "notes.md", "Later.")
-    if then == "deleted":
+    if then.endswith("deleted"):
         file_history.store().delete_chat("thread-2")
     if then == "moved on":
         chats.project("p2")
