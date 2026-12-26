@@ -1711,10 +1711,14 @@ def prepare_gguf_int8(model):
     if model is None:
         return 0
     modules = walk_modules(model)
-    mark_gguf_fused_lora(model, modules)
+    packed = any(isinstance(m._modules.get("base_layer"), UnslothGGUFLinear) for m in modules)
+    if packed:
+        mark_gguf_fused_lora(model, modules)
     roots = _gguf_int8_roots(model)
     if not enabled or (auto and any(_GGUF_INT8_LEFT in root.__dict__ for root in roots)):
         drop_gguf_int8_codes(model)
+        return 0
+    if not packed:
         return 0
     from .float8_training import _tensor_parallel_pending, _tensor_parallel_shards
 

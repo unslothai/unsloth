@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Int8 ConvRot TE checkpoint, group-256 Hadamard; keys must match the strict load_state_dict the
-loader expects; lm_head omitted, pipelines read hidden states only"""
+"""Int8 ConvRot TE checkpoint: keys must match the loader's strict load_state_dict; lm_head is omitted."""
 
 from __future__ import annotations
 
@@ -35,8 +34,7 @@ _ST_DTYPES = {"float32": "F32", "bfloat16": "BF16", "float16": "F16", "int8": "I
 
 
 def _write_safetensors(path: Path, tensors: dict, metadata: dict) -> None:
-    """safetensors with a canonical header (sorted keys) so a rebuild is byte-identical; ``save_file`` orders the
-    metadata map differently per run. Widest dtype first, so every tensor starts at its own alignment."""
+    """Sorted header keys make rebuilds byte-identical; save_file's metadata order varies per run."""
     import torch
 
     order = sorted(tensors, key = lambda n: (-tensors[n].element_size(), n))
@@ -61,10 +59,7 @@ def _write_safetensors(path: Path, tensors: dict, metadata: dict) -> None:
 
 
 def _download_component(base: str, component: str, token) -> Path:
-    """The component folder of ``base``, data files only: the build reads JSON and safetensors (safe_open), never
-    anything executable, so nothing else is fetched."""
     from huggingface_hub import snapshot_download
-
     root = snapshot_download(
         base,
         allow_patterns = [f"{component}/*.json", f"{component}/*.safetensors"],
