@@ -70,6 +70,28 @@ def test_tma_matches_pointer_kernel_bitwise(M, N, K, dtype, monkeypatch):
     assert torch.equal(out.view(bits), ref.view(bits))
 
 
+@pytest.mark.skipif(
+    torch.cuda.get_device_capability() < (8, 9), reason = "needs a card with FP8 products"
+)
+@pytest.mark.parametrize("M, N, K", [(2048, 2560, 2560), (200, 256, 512), (300, 4160, 1024)])
+@pytest.mark.parametrize("tma", [True, False])
+def test_lora_is_added_before_the_one_rounding(M, N, K, tma, monkeypatch):
+    if tma and not _blackwell():
+        pytest.skip("this card has no TMA kernel")
+    _, Wq, Ws, qa, sa = _inputs(M, N, K)
+    exact = _pointer(qa, Wq, sa, Ws, torch.float32, monkeypatch)
+    delta = (torch.randn_like(exact) * 2e-4 * exact.abs().mean()).to(torch.bfloat16)
+    calls = []
+    real = fp8_mod._launch_fp8_tma_gemm
+    monkeypatch.setattr(
+        fp8_mod, "_launch_fp8_tma_gemm", lambda *a: (calls.append(a[5]), real(*a))[1]
+    )
+    monkeypatch.setattr(fp8_mod, "_FP8_TMA_GEMM", tma)
+    out = fp8_mod._w8a8_block_matmul(qa, Wq, sa, Ws, [128, 128], torch.bfloat16, delta)
+    assert (M in calls) is tma
+    assert torch.equal(out, (exact + delta.float()).to(torch.bfloat16))
+
+
 @pytest.mark.skipif(not _blackwell(), reason = "TMA block FP8 GEMM only routes on sm_100 and sm_120")
 def test_kill_switch_and_small_m_use_the_pointer_kernel(monkeypatch):
     _, Wq, Ws, qa, sa = _inputs(256, 256, 256)

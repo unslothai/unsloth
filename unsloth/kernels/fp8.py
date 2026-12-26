@@ -624,6 +624,10 @@ def _w8a8_block_fp8_matmul_tma(
     stride_As_k,
     stride_Bs_k,
     stride_Bs_n,
+    # Added to the product before the one rounding into C, or None.
+    D,
+    stride_dm,
+    stride_dn,
     BLOCK_SIZE_M: tl.constexpr,  # block size along M (rows)
     BLOCK_SIZE_N: tl.constexpr,  # block size along N (out features)
     BLOCK_SIZE_K: tl.constexpr,  # block size along K (in features)
@@ -655,6 +659,12 @@ def _w8a8_block_fp8_matmul_tma(
         a_s = tl.load(As_ptrs + k * stride_As_k)
         b_s = tl.load(Bs_ptrs + k * stride_Bs_k)
         accumulator += tl.dot(a, b.T) * a_s[:, None] * b_s
+    if D is not None:
+        offs_m = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
+        offs_n = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
+        d_ptrs = D + stride_dm * offs_m[:, None] + stride_dn * offs_n[None, :]
+        d_mask = (offs_m[:, None] < M) & (offs_n[None, :] < N)
+        accumulator += tl.load(d_ptrs, mask = d_mask, other = 0.0).to(tl.float32)
     c_desc.store([pid_m * BLOCK_SIZE_M, pid_n * BLOCK_SIZE_N], accumulator.to(OUT_DTYPE))
 
 
@@ -738,7 +748,19 @@ def _fp8_tma_descriptor(tensor, rows, cols, block_shape):
     return desc
 
 
-def _launch_fp8_tma_gemm(A, B, C, As, Bs, M, N, K, block_n, block_k):
+def _launch_fp8_tma_gemm(
+    A,
+    B,
+    C,
+    As,
+    Bs,
+    M,
+    N,
+    K,
+    block_n,
+    block_k,
+    delta = None,
+):
     BLOCK_SIZE_M, stages = _fp8_tma_tile(A.device)
     a_desc = _fp8_tma_descriptor(A, M, K, (BLOCK_SIZE_M, block_k))
     b_desc = _fp8_tma_descriptor(B, N, K, (block_n, block_k))
@@ -757,6 +779,9 @@ def _launch_fp8_tma_gemm(A, B, C, As, Bs, M, N, K, block_n, block_k):
         As.stride(-1),
         Bs.stride(1),
         Bs.stride(0),
+        delta,
+        0 if delta is None else delta.stride(0),
+        0 if delta is None else delta.stride(1),
         BLOCK_SIZE_M = BLOCK_SIZE_M,
         BLOCK_SIZE_N = block_n,
         BLOCK_SIZE_K = block_k,
@@ -1039,11 +1064,9 @@ def _w8a8_block_matmul(
 
     LONG_INDEXING = long_indexing(A, B, C)
     with _fp8_triton_device_context(A):
-        if delta is None and _fp8_tma_gemm_ok(
-            A, B, C, 128 if M > 64 else 64, block_n, block_k, LONG_INDEXING
-        ):
+        if _fp8_tma_gemm_ok(A, B, C, 128 if M > 64 else 64, block_n, block_k, LONG_INDEXING):
             try:
-                _launch_fp8_tma_gemm(A, B, C, As, Bs, M, N, K, block_n, block_k)
+                _launch_fp8_tma_gemm(A, B, C, As, Bs, M, N, K, block_n, block_k, delta)
                 return C
             except Exception as error:
                 if _fp8_gemm_must_raise(error):
@@ -1324,7 +1347,7 @@ fp8_block_matmul = _select_fp8_block_matmul()
 
 
 def _fp8_block_add_default():
-    # sm_90 (cuBLAS) and sm_100 (TMA) have faster block GEMMs than the pointer kernel, and neither can add to delta.
+    # sm_90: cuBLAS is faster than our kernel and cannot add to delta. sm_100: not measured with delta yet.
     if _is_rocm_torch(torch) or not torch.cuda.is_available():
         return True
     count = torch.cuda.device_count()
