@@ -651,7 +651,7 @@ def nf4_lora_linear(
         or X.dim() != 3
         or X.shape[1] != 1
         or not (
-            _FAILED == [] and _ENV != "0" and X.shape[0] <= MAX_ROWS
+            _FAILED == [] and _ENV != "0" and 0 < X.shape[0] <= MAX_ROWS
             if base_only
             else takes(X.shape[0], device.index, A is not None)
         )

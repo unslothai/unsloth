@@ -504,6 +504,7 @@ def test_every_base_of_a_chain_takes_the_kernel_for_vllm(card, monkeypatch, capa
     monkeypatch.setattr(L.C, "arch", lambda index: capability)
     shapes = [(1024, 2048), (3072, 3072), (3072, 8192), (8192, 3072)] * 3
     calls, refused = L.STATS["calls"], L.STATS["refused"]
+    assert L.nf4_base_linear(_on_card(0, 2048), *_layer(1024, 2048)) is None  # an empty batch
     for N, K in shapes:
         x, out = _on_card(rows, K), _on_card(rows, N + 64)[:, 32 : 32 + N]
         assert L.nf4_base_linear(x, *_layer(N, K), out) is out
