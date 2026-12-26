@@ -19,11 +19,7 @@ export function claimRunSettingsDock(slot: HTMLElement): () => void {
   };
 }
 
-/**
- * Where Run settings goes: the side panel's slot, or null for its own column. A new place rebuilds the
- * whole panel, so while it is closed it stays put: opening or closing the side panel must not pay for
- * settings nobody sees. It still leaves a slot that is gone.
- */
+/** A new place rebuilds the whole panel, so a closed one stays put unless its slot is gone. */
 export function runSettingsPlace<T>(
   open: boolean,
   placed: T | null,
