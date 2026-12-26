@@ -36,3 +36,26 @@ def test_urls_and_data_urls_are_left_alone(url):
 @pytest.mark.parametrize("payload", ["R0lGODlhAQABAAAAACw=", "A===BBBBCCCCDDDDEEEE"])
 def test_an_unrecognised_or_malformed_head_falls_back_to_png(payload):
     assert ImageUrl(url = payload).url == "data:image/png;base64," + payload
+
+
+def _png_ending_in(tail: bytes) -> bytes:
+    buf = BytesIO()
+    Image.new("RGB", (2, 2), (1, 2, 3)).save(buf, format = "PNG")
+    raw = buf.getvalue()
+    # Bytes after IEND are ignored; align so `tail` encodes to its own base64 quantum.
+    return raw + b"\0" * (-len(raw) % 3) + tail
+
+
+@pytest.mark.parametrize(
+    ("raw", "encode"),
+    [
+        (_png_ending_in(b"\xfb\xff\xbf"), lambda raw: base64.urlsafe_b64encode(raw).decode()),
+        (_png_ending_in(b"\x01"), lambda raw: base64.b64encode(raw).decode().rstrip("=")),
+    ],
+    ids = ["urlsafe", "unpadded"],
+)
+def test_urlsafe_and_unpadded_payloads_decode_to_the_original_bytes(raw, encode):
+    url = ImageUrl(url = encode(raw)).url
+    assert url.startswith("data:image/png;base64,")
+    # Every Studio decoder reads the payload with plain base64.b64decode.
+    assert base64.b64decode(url.partition(",")[2]) == raw
