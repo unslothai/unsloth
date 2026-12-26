@@ -21,7 +21,7 @@ Like patch_mamba_cxx20.py this asserts on text rather than applying a diff: ever
 must be in one of two known states, an already-trimmed file is a success, and anything else fails
 loudly so a pin bump is re-read by a human instead of building something nobody chose.
 
-Usage: patch_cuda_targets.py --package NAME --archs "75;80;90;100;103;120" <setup.py>
+Usage: patch_cuda_targets.py --package NAME --archs "75;80;90;100;103;120" [--ptx 80] <setup.py>
 """
 
 from __future__ import annotations
@@ -41,6 +41,17 @@ LINEINFO_OCCURRENCES = 1
 
 FLASH_PTX = 'cc_flag += ["-gencode", f"arch=compute_{newest},code=compute_{newest}"]'
 FLASH_PTX_TRIMMED = "pass  # Unsloth: SASS only, no compute_<newest> PTX"
+PTX_NOTE = "# Unsloth: PTX for later GPUs"
+_KNOWN_PTX = re.compile(r"\d{2,3}")
+
+
+def _flash_ptx(ptx: str) -> str:
+    return f'cc_flag += ["-gencode", "arch=compute_{ptx},code=compute_{ptx}"]  {PTX_NOTE}'
+
+
+def _ssm_ptx(ptx: str) -> str:
+    return f'cc_flag += ["-gencode", "arch=compute_{ptx},code=compute_{ptx}"]  {PTX_NOTE}\n'
+
 
 _GENCODE = re.compile(
     r'^(?P<indent>[ \t]*)cc_flag\.append\("-gencode"\)\r?\n'
@@ -54,7 +65,11 @@ def _fail(message: str) -> int:
     return 1
 
 
-def trim_ssm(source: str, archs: set[str]) -> tuple[str | None, str]:
+def trim_ssm(
+    source: str,
+    archs: set[str],
+    ptx: str = "",
+) -> tuple[str | None, str]:
     """(new source or None on failure, message) for causal-conv1d / mamba-ssm."""
     found = [m.group("arch") for m in _GENCODE.finditer(source)]
     present = set(found)
@@ -85,37 +100,51 @@ def trim_ssm(source: str, archs: set[str]) -> tuple[str | None, str]:
     trimmed = re.sub(
         r"^[ \t]*" + re.escape(LINEINFO) + r"[ \t]*\r?\n", "", trimmed, flags = re.MULTILINE
     )
+    if ptx and PTX_NOTE not in trimmed:
+        # The last pair sits in the newest toolkit's block, and every build here uses that toolkit.
+        last = [m for m in _GENCODE.finditer(trimmed)][-1]
+        trimmed = (
+            f"{trimmed[: last.end()]}{last.group('indent')}{_ssm_ptx(ptx)}{trimmed[last.end() :]}"
+        )
+    if ptx and _ssm_ptx(ptx) not in trimmed:
+        return None, f"setup.py already asks for another PTX than compute_{ptx}"
     dropped = sorted(present - archs, key = int)
     return trimmed, (
         f"SASS {';'.join(sorted(archs, key = int))} (dropped {dropped or 'none'})"
         + (", -lineinfo removed" if lineinfo else "")
+        + (f", PTX compute_{ptx}" if ptx else "")
     )
 
 
-def trim_flash(source: str) -> tuple[str | None, str]:
-    if source.count(FLASH_PTX_TRIMMED) == 1 and FLASH_PTX not in source:
-        return source, "already SASS only"
+def trim_flash(source: str, ptx: str = "") -> tuple[str | None, str]:
+    wanted = _flash_ptx(ptx) if ptx else FLASH_PTX_TRIMMED
+    what = f"PTX compute_{ptx}" if ptx else "SASS only"
+    if source.count(wanted) == 1 and FLASH_PTX not in source:
+        return source, f"already {what}"
     if source.count(FLASH_PTX) != 1:
         return None, f"expected one PTX gencode line ({FLASH_PTX}), found {source.count(FLASH_PTX)}"
-    return source.replace(FLASH_PTX, FLASH_PTX_TRIMMED), "compute_<newest> PTX removed, SASS kept"
+    return source.replace(FLASH_PTX, wanted), f"compute_<newest> PTX replaced: {what}, SASS kept"
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description = __doc__.splitlines()[0])
     parser.add_argument("--package", required = True)
     parser.add_argument("--archs", default = "", help = "SASS targets to keep, ';'-separated")
+    parser.add_argument("--ptx", default = "", help = "the one PTX target to embed, or none")
     parser.add_argument("setup_py", type = Path)
     args = parser.parse_args(argv)
     if not args.setup_py.is_file():
         return _fail(f"{args.setup_py} does not exist")
+    if args.ptx and not _KNOWN_PTX.fullmatch(args.ptx):
+        return _fail(f"--ptx must be one architecture such as 80, not {args.ptx!r}")
     source = args.setup_py.read_text(encoding = "utf-8")
     if args.package == "flash-attn":
-        new, message = trim_flash(source)
+        new, message = trim_flash(source, args.ptx)
     elif args.package in SSM_PACKAGES:
         archs = {a for a in args.archs.split(";") if a}
         if not archs or not archs <= SSM_KNOWN_ARCHS:
             return _fail(f"--archs must be a subset of {sorted(SSM_KNOWN_ARCHS, key = int)}")
-        new, message = trim_ssm(source, archs)
+        new, message = trim_ssm(source, archs, args.ptx)
     else:
         return _fail(f"unknown package {args.package!r}")
     if new is None:
