@@ -215,6 +215,7 @@ _MLA_KV_NAMES = ("kv_a_proj_with_mqa", "kv_b_proj", "kv_a_layernorm")
 _LATENT_MQA_REPLICATED = ("q_a_proj", "q_a_norm", "kv_proj", "kv_norm", "compressor", "indexer")
 _LATENT_MQA_COL = ("q_b_proj", "o_a_proj")
 _LATENT_MQA_ROW = ("o_b_proj",)
+# Latents are whole on every rank (partial-sum grads); per-head expansions shard by heads.
 _MLA_REPLICATED = (
     "q_a_proj",
     "q_a_layernorm",
@@ -652,6 +653,7 @@ def derive_tp_plan(
         raise ValueError(f"Unsloth: tensor parallel size must be >= 1, got {tp_size}.")
     user = bool(plan)
     plan = dict(plan) if plan else _hf_plan(model)
+    # "local_params" marks the owner of a bare sharded parameter (attention sinks), which has its own entry.
     compiled = [(k, _pattern(k), v) for k, v in plan.items() if v != "local_params"]
     layers_path, layers = _decoder_layers(model)
     _refuse_latent(layers, _text_config(model))
@@ -828,6 +830,7 @@ def _region(path, module, kind, compiled, text, tp):
             )
             wide = heads if "q" in name.split("_")[0] else kv_heads
             if numel == wide * head_dim and _is_rms_norm(norm) and not region.kv_replicated:
+                # One norm over all heads: its weight shards with them, its mean square is summed over tp.
                 norms.remove((name, norm))
                 region.child_params.append((norm, "weight", (numel,)))
                 region.wide_norms.append((norm, numel, _is_rms_norm(norm) == "weight first"))
