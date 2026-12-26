@@ -207,3 +207,56 @@ def test_the_notes_after_a_reset_show_a_declined_long_call_in_short(monkeypatch)
     assert "new-0" not in code, "never reset"
     assert "refused before it ran" in code["new-2"] and _CODE not in code["new-2"]
     assert any("did not run" in str(m.get("content")) for m in sent if m["role"] == "tool")
+
+
+def _declined(
+    monkeypatch,
+    code,
+    window,
+    verdict = "deny",
+):
+    verdicts = iter([verdict])
+    monkeypatch.setattr(tool_policy, "needs_tool_confirmation", lambda **_k: True)
+    monkeypatch.setattr(llama_cpp, "wait_tool_decision", lambda *_a, **_k: next(verdicts, "allow"))
+    _, payloads, _ = _loop(
+        monkeypatch,
+        [_round(("new-0", code)), _round(("new-1", "print(1)")), _ANSWER],
+        [{"role": "user", "content": "Extract all."}],
+        window,
+        "1",
+        confirm_tool_calls = True,
+        session_id = "s",
+    )
+    return [_code(payload["messages"])["new-0"] for payload in payloads[1:]]
+
+
+def test_a_declined_call_stays_whole_while_there_is_room(monkeypatch):
+    # The marker in its place came back as the next command of a small model.
+    assert _declined(monkeypatch, _CODE, 32768) == [_CODE, _CODE]
+
+
+def test_a_declined_call_without_room_is_shortened(monkeypatch):
+    first, second = _declined(monkeypatch, _CODE * 3, 4096)
+    assert "refused before it ran" in first and first == second
+
+
+def test_the_notes_show_a_short_declined_call_whole(monkeypatch):
+    code = "print('records')  # " + "x" * 300
+    verdicts = iter(["allow", "allow", "deny"])
+    monkeypatch.setattr(tool_policy, "needs_tool_confirmation", lambda **_k: True)
+    monkeypatch.setattr(llama_cpp, "wait_tool_decision", lambda *_a, **_k: next(verdicts, "allow"))
+    streams = [_round((f"new-{n}", code if n == 2 else f"print({n})")) for n in range(6)]
+    _, payloads, _ = _loop(
+        monkeypatch,
+        [*streams, _ANSWER],
+        [{"role": "user", "content": "Extract all."}],
+        4096,
+        "record 17 of the set\n" * 102,
+        context_policy = "checkpoint",
+        confirm_tool_calls = True,
+        session_id = "s",
+    )
+    shown = [_code(payload["messages"]) for payload in payloads]
+    after_reset = [c for c in shown if "new-0" not in c and "new-2" in c]
+    assert after_reset, "never reset"
+    assert all(c["new-2"] == code for c in after_reset)

@@ -71508,6 +71508,22 @@ class LlamaCppBackend:
                 _batch_marker = object()
                 batch_conversation_start = len(conversation)
 
+                def _receipts_due() -> bool:
+                    if (
+                        not self._effective_context_length
+                        or estimate_messages_tokens_dense(self._countable_messages(conversation))
+                        <= 0.7 * _receipts_past
+                    ):
+                        return False
+                    try:
+                        return (
+                            _fit_count_tokens(conversation, safe_tools, _reasoning_kw)
+                            > _receipts_past
+                        )
+                    except Exception:
+                        logger.debug("declined call: prompt count failed", exc_info = True)
+                        return True
+
                 # Reuse the text card's id for the first same-name call, or a duplicate card opens.
                 _text_provisional_id = _text_args_id if not has_structured_tc else ""
                 _started_reads: dict = {}
@@ -71750,8 +71766,8 @@ class LlamaCppBackend:
                                 denied_message["tool_call_id"] = decision.tool_call_id
                                 _tool_card_by_message[id(denied_message)] = decision.tool_call_id
                             conversation.append(denied_message)
-                            # Refused args are rendered; compact them or the context overflows.
-                            if decision.tool_call_id:
+                            # Without room only: a model may send the marker back as its next call.
+                            if decision.tool_call_id and _receipts_due():
                                 conversation[:] = compact_refused_tool_arguments(
                                     conversation, decision.tool_call_id
                                 )
