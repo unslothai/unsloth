@@ -395,6 +395,11 @@ def _hub_gguf_filename(config, hf_token) -> str:
     raise ValueError("That quantization is not in this GGUF repository.")
 
 
+def _quant_method(quant) -> str:
+    method = quant.get("quant_method") if isinstance(quant, dict) else None
+    return method.strip().lower() if isinstance(method, str) else ""
+
+
 def _validate_server_model(server, config, hf_token) -> dict:
     local = Path(config.path) if getattr(config, "is_local", False) else None
     found = model_format(local, str(getattr(config, "path", None) or config.identifier))
@@ -414,16 +419,7 @@ def _validate_server_model(server, config, hf_token) -> dict:
             quant = metadata.get("quantization_config") or (
                 text_config.get("quantization_config") if isinstance(text_config, dict) else None
             )
-            method = quant.get("quant_method") if isinstance(quant, dict) else None
-            # Keep the declared method: collapsing unknown ones to "safetensors" let
-            # TabbyAPI accept bitsandbytes/fp8/compressed-tensors checkpoints it cannot
-            # load, failing only after the resident model was unloaded (#21262). The
-            # formats check below refuses anything the engine does not list.
-            found = (
-                str(method).strip().lower()
-                if isinstance(method, str) and method.strip()
-                else "safetensors"
-            )
+            found = _quant_method(quant) or "safetensors"
     if getattr(config, "is_gguf", False):
         found = "gguf"
     if found not in server.formats:
@@ -499,13 +495,13 @@ def validate_model(
         or metadata.get("text_config", {}).get("quantization_config")
         or {}
     )
+    if _quant_method(quant) == "exl3":
+        raise ValueError(
+            f"{ENGINE_NAMES[engine]} cannot load EXL3 checkpoints. Choose ExLlamaV3 for this model."
+        )
     if quant and precision != "auto":
         raise ValueError(
             "This checkpoint is already quantized. Choose Model default to use its stored precision."
-        )
-    if quant.get("quant_method") == "exl3":
-        raise ValueError(
-            f"{ENGINE_NAMES[engine]} cannot load EXL3 checkpoints. Choose ExLlamaV3 for this model."
         )
     if quant.get("quant_method") == "bitsandbytes" and not profile(engine)["bitsandbytes"]:
         raise ValueError(

@@ -307,23 +307,15 @@ def test_tabbyapi_refuses_incompatible_quantized_safetensors(tmp_path, method):
 
 
 @pytest.mark.parametrize("engine", ["vllm", "sglang"])
-def test_vllm_and_sglang_refuse_an_exl3_checkpoint_before_unloading(tmp_path, engine):
-    # #21263: neither engine has an exl3 quantization method; refuse up front
-    # instead of unloading the resident model and failing at startup.
+@pytest.mark.parametrize("nested", [False, True])
+def test_vllm_and_sglang_refuse_an_exl3_checkpoint_before_unloading(tmp_path, engine, nested):
     from core.inference.managed_engine import validate_model
 
-    (tmp_path / "config.json").write_text(
-        json.dumps(
-            {
-                "model_type": "llama",
-                "quantization_config": {"quant_method": "exl3", "bits": 4.0},
-            }
-        ),
-        encoding = "utf-8",
-    )
-    config = SimpleNamespace(
-        is_local = True, path = str(tmp_path), identifier = "org/model-exl3", is_vision = False
-    )
+    metadata = {"quantization_config": {"quant_method": " ExL3 " if nested else "exl3"}}
+    if nested:
+        metadata = {"text_config": metadata}
+    (tmp_path / "config.json").write_text(json.dumps(metadata), encoding = "utf-8")
+    config = SimpleNamespace(is_local = True, path = str(tmp_path), identifier = "org/model")
 
     with pytest.raises(ValueError, match = "cannot load EXL3"):
         validate_model(config, engine = engine)
