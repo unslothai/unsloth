@@ -279,6 +279,7 @@ def test_padded_long_rollout_is_as_close_to_float32_as_without_graphs(monkeypatc
     assert (
         padded_off is None and 2 <= delta["captures"] <= 4 and delta["replays"] >= new - 10
     ), delta
+    # By position: the cache grows after about 512 and 1024 new tokens.
     for start in range(0, new, 200):
         ours, plain = (float(x[:, start : start + 200].mean()) for x in (graph, eager))
         assert ours < 1.5 * plain + 1e-4, (start, ours, plain)

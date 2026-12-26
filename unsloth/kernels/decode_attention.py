@@ -106,7 +106,7 @@ def supported(device, n_heads, n_kv_heads, head_dim) -> bool:
 
 
 def _precision(dtype):
-    """Float32 products are IEEE unless torch allows TF32, which cuts factors to 10 bits; 16-bit ones have no bits to lose, so Triton's faster default stays."""
+    """Exact for float32 unless torch allows TF32 (10-bit factors); 16 bit keeps TF32, Triton's faster default."""
     if dtype != torch.float32:
         return None
     flags = torch.backends.cuda.matmul

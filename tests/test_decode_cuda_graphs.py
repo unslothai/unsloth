@@ -27,6 +27,7 @@ PROMPTS = [
 
 
 def same_length(enc):
+    """Cut to the shortest prompt: padded batches attend in kernels/decode_attention.py, which rounds differently."""
     n = int(enc["attention_mask"].sum(1).min())
     return {k: v[:, -n:] for k, v in enc.items()}
 
