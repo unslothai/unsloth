@@ -387,6 +387,49 @@ def test_an_sdxl_file_diffusers_saves_in_two_spellings_keeps_its_strength(
         torch.testing.assert_close(got[name], want[name], rtol = 1e-4, atol = 1e-5)
 
 
+@pytest.mark.parametrize("spelling", ["lora_linear_layer", "peft"])
+def test_a_respelled_sdxl_file_keeps_each_text_encoders_strength(tmp_path, spelling):
+    transformers = pytest.importorskip("transformers")
+    config = transformers.CLIPTextConfig(
+        vocab_size = 32,
+        hidden_size = 16,
+        intermediate_size = 16,
+        num_hidden_layers = 1,
+        num_attention_heads = 2,
+        max_position_embeddings = 8,
+    )
+    pipe = _sdxl()
+    pipe.text_encoder = transformers.CLIPTextModel(config)
+    pipe.text_encoder_2 = transformers.CLIPTextModel(config)
+    names = {
+        "unet.mid_block.attentions.0.proj_in": ("lora_A", "lora_B"),
+        f"unet.{_SDXL_BLOCK}.attn1.to_q": ("lora.down", "lora.up"),
+    }
+    state, meta = {}, {}
+    for i, (stem, (down, up)) in enumerate(names.items()):
+        out_f, in_f = pipe.unet.get_submodule(stem[len("unet.") :]).weight.shape
+        state[f"{stem}.{down}.weight"], state[f"{stem}.{up}.weight"] = _pair(in_f, out_f, 60 + i)
+    down, up = ("lora_A", "lora_B")
+    if spelling == "lora_linear_layer":
+        down, up = "lora_linear_layer.down", "lora_linear_layer.up"
+    want = {}
+    for i, (root, alpha) in enumerate((("text_encoder", 1), ("text_encoder_2", 8))):
+        name = next(n for n, _ in getattr(pipe, root).named_modules() if n.endswith("q_proj"))
+        a, b = _pair(16, 16, 70 + i)
+        state[f"{root}.{name}.{down}.weight"], state[f"{root}.{name}.{up}.weight"] = a, b
+        meta |= {f"{root}.r": RANK, f"{root}.lora_alpha": alpha}
+        meta[f"{root}.target_modules"] = ["q_proj"]
+        want[root] = (name, alpha / RANK * (b @ a))
+    path = str(tmp_path / "sdxl.safetensors")
+    save_file(state, path, metadata = {"lora_adapter_metadata": json.dumps(meta)})
+    lf.load_adapter(pipe, path, "x", "sdxl")
+    assert len(_adapters(pipe)) == 2
+    for root, (name, delta) in want.items():
+        layer = getattr(pipe, root).get_submodule(name)
+        got = layer.scaling["x"] * (layer.lora_B["x"].weight @ layer.lora_A["x"].weight)
+        torch.testing.assert_close(got.detach(), delta, rtol = 1e-4, atol = 1e-5)
+
+
 @pytest.mark.parametrize("family", ["z-image", "krea-2", "ideogram-4"])
 def test_a_mixed_dora_file_keeps_its_magnitudes_and_strength(tmp_path, family):
     pipe = zimage()

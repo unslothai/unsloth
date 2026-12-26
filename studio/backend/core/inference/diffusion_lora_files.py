@@ -18,6 +18,7 @@ KRON_ONLY_ATTR = "_unsloth_kron_only"
 # Marks base weights to re-enable grad on unload: PEFT leaves them frozen, which changes torch.matmul's kernel.
 REQUIRES_GRAD_ATTR = "_unsloth_lora_requires_grad"
 _PREFIXES = ("diffusion_model.", "model.diffusion_model.", "transformer.")
+_COMPONENT = re.compile(r"^(?:unet|text_encoder(?:_2)?)\.")
 # Kohya / SimpleTuner keys write the layer path's dots as underscores.
 _KOHYA_PREFIXES = ("lora_unet_", "lycoris_")
 _LOKR_SUFFIXES = (
@@ -399,7 +400,7 @@ def normalize_lora(
             if key.endswith(".lora_A.weight") and key[: -len(".lora_A.weight")] not in scales:
                 stem = key[: -len(".lora_A.weight")]
                 scales[stem] = _metadata_scale(
-                    metadata, _strip(stem.removeprefix("unet.")), int(a.shape[0])
+                    metadata, _strip(_COMPONENT.sub("", stem)), int(a.shape[0])
                 )
     for stem, scale in scales.items():
         if renamed.get(stem + ".lora_B.weight") is None:
@@ -1268,7 +1269,16 @@ def _one_spelling(path: str, family: Optional[str]) -> Optional[dict]:
     if not _diffusers_misreads(keys):
         return None
     state = _down_up_names(read_lora_file(path))
-    encoders = {k: state.pop(k) for k in list(state) if k.startswith("text_encoder")}
+    encoders: dict = {}
+    for root in ("text_encoder.", "text_encoder_2."):
+        part = {
+            k.replace(".lora_linear_layer.down.", ".lora_A.").replace(
+                ".lora_linear_layer.up.", ".lora_B."
+            ): state.pop(k)
+            for k in list(state)
+            if k.startswith(root)
+        }
+        encoders |= normalize_lora(part, None, _rewrite_metadata(path, root))
     root = "unet." if family == "sdxl" else "transformer."
     return {**normalize_lora(state, family, _rewrite_metadata(path, root)), **encoders}
 
