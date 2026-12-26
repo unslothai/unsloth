@@ -275,7 +275,7 @@ async def _variants(caller: Caller, model: str) -> Any:
 
 
 async def _listing(caller: Caller, model: str, listings: Optional[dict]) -> Any:
-    """``listings`` keeps the answers of one tool call: each read asks Hugging Face again."""
+    """``listings`` keeps what one tool call read; a failed read is not kept."""
     if listings is None:
         return await _variants(caller, model)
     if listings.get(model) is None:

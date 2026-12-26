@@ -437,10 +437,15 @@ def test_gpu_layers_places_a_gguf_plan_like_device(monkeypatch):
     )
 
 
-def test_a_failed_listing_leaves_vision_unknown(monkeypatch):
+@pytest.mark.parametrize(
+    "args", [{"model": QWEN}, {"model": f"{OUTETTS}:Q4_K_M", "kind": "tts", "device": "cpu"}]
+)
+def test_a_failed_listing_leaves_vision_unknown(monkeypatch, args):
     failed = JSONResponse({}, status_code = 503)
     world = {**_world("off", [], image = FLUX_GGUF), ("GET", "/api/hub/gguf-variants"): failed}
-    plan = _plan(monkeypatch, world, {"model": QWEN})
+    plan = _plan(monkeypatch, world, args)
+    # A vision model uses the GPU even on device='cpu', so the image model may be unloaded.
+    assert _names(plan["would_evict"]) == {("image", FLUX_GGUF)}
     assert plan["would_evict_exact"] is False
 
 
@@ -522,6 +527,34 @@ def test_a_failed_listing_is_read_again_within_the_plan(monkeypatch):
     }
     plan = _plan(monkeypatch, world, {"model": QWEN})
     assert answers == [] and plan["download_bytes"] == 0
+
+
+def test_a_load_checks_the_variants_as_they_are_after_the_plan_and_the_download(
+    monkeypatch, fast_polls
+):
+    from studio_mcp import model_downloads
+
+    monkeypatch.setattr(model_downloads, "WAIT_INTERVAL_S", 0.01)
+    args = {"model": QWEN, "variant": "Q4_K_M", "device": "cpu"}
+    states, loads = ["running", "running", "idle"], []
+    gone = {**VARIANTS, "variants": VARIANTS["variants"][1:]}
+
+    def load_route(request, body):
+        loads.append(body)
+        return {**LOADED, "model": QWEN}
+
+    world = {
+        **_world("off", []),
+        ("GET", "/api/hub/download-status"): lambda request, body: {
+            "state": states.pop(0) if states else "idle"
+        },
+        ("GET", "/api/hub/gguf-variants"): lambda request, body: VARIANTS if states else gone,
+        ("POST", "/api/inference/load"): load_route,
+    }
+    assert _plan(monkeypatch, world, args)["download_bytes"] == 0
+    result, _studio = run_tool(monkeypatch, world, "load_model", args, fallback = {})
+    assert result["isError"] is True and "no GGUF variant Q4_K_M" in str(result["content"])
+    assert states == [] and loads == []
 
 
 def test_a_stalled_status_read_gives_an_upper_bound_not_a_hang(monkeypatch):
