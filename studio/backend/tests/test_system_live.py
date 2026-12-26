@@ -375,3 +375,37 @@ def test_cpu_temperature_is_read_at_most_every_few_seconds(monkeypatch):
     clock["now"] += system_live.TEMPERATURE_TTL_S
     assert system_live._cached_cpu_temperature() == 42.0
     assert len(reads) == 2
+
+
+def test_windows_thermal_zones_are_not_cpu_temperature():
+    from utils.windows_thermal import _summary
+
+    sample = _sample(1, cores = None)
+    assert "thermal_zones" not in build_reading(sample, None)
+    sample.thermal_zones = _summary({"TZ0": 3232, "TZ1": 0}, {"TZ0": 100, "TZ1": 50}, {})
+    result = build_reading(sample, None)
+    assert result["cpu"]["temperature_c"] is None
+    assert result["thermal_zones"] == {"peak_c": 50.1, "zone_count": 1, "throttled": False}
+    assert _summary({"empty": 0}, {}, {}) is None
+    assert _summary({"A": 3200}, {}, {})["throttled"] is None
+    assert _summary({"A": 3200}, {"A": 60}, {})["throttled"] is True
+    assert _summary({"A": 3200}, {"A": 0}, {})["throttled"] is True
+    assert _summary({"A": 3200}, {}, {"A": 1})["throttled"] is True
+
+
+def test_windows_thermal_missing_probe_cached(monkeypatch):
+    from utils import windows_thermal as sensor
+
+    calls = []
+
+    def unavailable():
+        calls.append(1)
+        raise OSError("no PDH")
+
+    monkeypatch.setattr(sensor.sys, "platform", "win32")
+    monkeypatch.setattr(sensor, "_read", unavailable)
+    monkeypatch.setattr(sensor, "_expires", 0)
+    monkeypatch.setattr(sensor, "_cached", None)
+    assert sensor.thermal_zones() is None
+    assert sensor.thermal_zones() is None
+    assert len(calls) == 1

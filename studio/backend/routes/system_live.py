@@ -18,6 +18,7 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Depends
 
+from utils.windows_thermal import thermal_zones
 from auth.authentication import get_current_subject
 from loggers import get_logger
 from utils.process_tree import linux_descendant_pids
@@ -51,6 +52,7 @@ class _Sample:
     processes: Optional[list[_Process]]
     cpu_temperature_c: Optional[float] = None
     started_at: Optional[float] = None
+    thermal_zones: Optional[dict] = None
 
 
 _lock = threading.Lock()
@@ -154,6 +156,7 @@ def _take_sample() -> _Sample:
         network = _read_network(psutil),
         processes = processes,
         cpu_temperature_c = _cached_cpu_temperature(),
+        thermal_zones = thermal_zones(),
         started_at = started_at,
     )
 
@@ -392,6 +395,7 @@ def build_reading(now: _Sample, before: Optional[_Sample]) -> dict[str, Any]:
             "sent_bytes_per_s": _rate(now.network[1], before.network[1], seconds),
         }
     return {
+        **({"thermal_zones": now.thermal_zones} if now.thermal_zones else {}),
         "sampled_at": time.time(),
         "interval_s": round(seconds, 3) if rated else None,
         "cpu": {
