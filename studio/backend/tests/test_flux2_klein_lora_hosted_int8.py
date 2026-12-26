@@ -39,11 +39,11 @@ ORDINARY = {
         "single_transformer_blocks.0.attn.to_qkv_mlp_proj.lokr_w1",
         "diffusion_model.single_blocks.0.linear1.lokr_w1",
     ],
+    "lokr that fails on both": ["lora_unet_double_blocks_0_txt_attn_qkv.lokr_w1"],
     "lycoris": ["lycoris_transformer_blocks_0_attn_to_q.lokr_w1"],
 }
 FUSED = {
     "bfl": [f"diffusion_model.{BLOCK}.lokr_w1", f"diffusion_model.{BLOCK}.lokr_w2_a"],
-    "kohya": ["lora_unet_double_blocks_0_txt_attn_qkv.lokr_w1"],
     "diffusers": ["transformer.transformer_blocks.0.attn.to_added_qkv.lokr_w2"],
 }
 

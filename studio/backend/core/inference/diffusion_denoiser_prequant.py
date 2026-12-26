@@ -41,9 +41,9 @@ _HOSTED_INT8_LORA_FAMILIES = frozenset(
 )
 
 
-# diffusers joins Q / K / V for a LoKr made for the joined layer, which int8 weights cannot do.
+# diffusers joins Q / K / V for a LoKr made for the joined layer, which int8 weights cannot do. Kohya names fail on both.
 _FUSED_QKV_LOKR_FAMILIES = frozenset({"flux.2-klein"})
-_FUSED_QKV_LOKR = re.compile(r"(?:^|[._])(?:to_|to_added_)?qkv\.lokr_")
+_FUSED_QKV_LOKR = re.compile(r"(?:^|\.)(?:to_|to_added_)?qkv\.lokr_")
 _KINDS_TTL_S = 600.0
 _KINDS_SEEN: dict = {}
 
