@@ -9693,6 +9693,13 @@ export const ko = {
     retry: "다시 시도",
     notInstalled: "Data Recipes 패키지가 아직 설치되지 않았습니다.",
   },
+  recipeCommand: {
+    title: "이 레시피의 명령을 실행할까요?",
+    body: "이 레시피는 가져온 것이며 로컬 MCP 서버를 시작합니다. 아래 명령은 Unsloth를 실행하는 컴퓨터에서 샌드박스 밖에서 실행됩니다. 레시피의 출처를 신뢰하는 경우에만 실행하세요.",
+    env: "환경 변수: {names}",
+    run: "실행",
+    refused: "가져온 레시피의 명령이 승인되지 않았습니다.",
+  },
   projectDialog: {
     removeItem: "{name} 제거",
     create: {

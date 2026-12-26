@@ -76,6 +76,9 @@ function stripApiKeys(value: unknown): unknown {
     }
     output[key] = stripApiKeys(entry);
   }
+  if (output.provider_type === "stdio") {
+    delete output.imported;
+  }
   if (
     output.provider_type === "stdio" &&
     output.env &&
@@ -269,6 +272,7 @@ export function useRecipePersistence({
 
     const parsed = importRecipePayload(JSON.stringify(initialPayload), {
       preserveUnstructuredUploads: true,
+      saved: true,
     });
     if (parsed.snapshot) {
       loadRecipe(parsed.snapshot);
