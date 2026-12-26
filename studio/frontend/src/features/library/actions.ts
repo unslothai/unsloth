@@ -224,7 +224,7 @@ export async function chatAboutItems(
 }
 
 // Read whole before it is fitted to the 4096 px upload limit, so a large original still opens.
-const MAX_EDIT_SOURCE_BYTES = 64 * 1024 * 1024;
+export const MAX_EDIT_SOURCE_BYTES = 64 * 1024 * 1024;
 
 let editRequest = 0;
 
@@ -251,7 +251,7 @@ export function editImage(navigate: Navigate, read: () => Promise<Blob>): Promis
   });
 }
 
-const galleryIdOf = (item: LibraryItem): string | undefined =>
+export const galleryIdOf = (item: LibraryItem): string | undefined =>
   item.id?.startsWith("image:") ? item.id.slice("image:".length) : undefined;
 
 export function editLibraryImage(navigate: Navigate, item: LibraryItem): Promise<void> {

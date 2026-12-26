@@ -225,6 +225,7 @@ import {
   saveLastPrompt,
 } from "@/lib/last-prompt";
 import { usePersistedToggle } from "@/hooks/use-persisted-toggle";
+import { originalOf } from "./edit-bar/edit-job";
 import { useImageEditHandoffStore } from "@/stores/image-edit-handoff";
 import { useVideoStartHandoffStore } from "@/stores/video-start-handoff";
 import { isWorkflowEnabled, useImageWorkflowStore } from "./stores/image-workflow-store";
@@ -233,6 +234,7 @@ import {
   offeredWorkflows,
   WORKFLOW_EXAMPLE_PROMPTS,
   WORKFLOW_TABS,
+  madeByHand,
   recipeWorkflowLabel,
   recipeWorkflowTab,
   type WorkflowId,
@@ -3564,6 +3566,10 @@ export function ImagesPage({
   );
 
   const restoreSettings = useCallback((image: GalleryImage, exactCaption = false, via: "restore" | "import" | "vary" = "restore"): boolean => {
+    if (madeByHand(image)) {
+      toast.info("This picture was changed by hand", { description: "There are no settings that would make it again." });
+      return false;
+    }
     const reopened = recipeWorkflowTab(image.workflow);
     // Restoring this computer's picture brings the run back here, not to a billed provider.
     const comesHome = via === "restore" && image.model_kind !== "connection" && externalModelId !== null;
@@ -8722,6 +8728,18 @@ export function ImagesPage({
               meta={`Generated · ${viewerImage.width} × ${viewerImage.height}`}
               media={true}
               noun="image"
+              editor={{
+                read: () => fetchGalleryBlob(viewerImage.url),
+                galleryId: viewerImage.id,
+                before: originalOf(viewerImage),
+                onEdited: (image, show) => {
+                  if (show) {
+                    setOlderVersion(image);
+                    showInViewer(image.id);
+                  }
+                  refreshLoadedGallery();
+                },
+              }}
               actions={{
                 primary: {
                   label: t("library.menu.chatAboutThis"),
@@ -8857,7 +8875,9 @@ export function ImagesPage({
                     />
                   )}
                   <span aria-hidden="true" className="mx-1 h-5 w-px bg-border" />
-                  <RecipePopover image={selected} onRestore={restoreSettings} active={active} />
+                  {!madeByHand(selected) && (
+                    <RecipePopover image={selected} onRestore={restoreSettings} active={active} />
+                  )}
                   {comparable && (
                     <Button
                       size="sm"

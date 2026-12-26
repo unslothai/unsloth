@@ -107,7 +107,15 @@ export const BACKEND_WORKFLOW_RECIPE_LABELS: Record<string, string> = {
   upscale: "Upscale",
   reference: "Reference",
   controlnet: "ControlNet",
+  resize: "Resize",
+  cutout: "Remove background",
+  markup: "Markup",
+  erase: "Erase",
 };
+
+export function madeByHand(image: { workflow?: string | null }): boolean {
+  return ["resize", "cutout", "markup", "erase"].includes(image.workflow ?? "");
+}
 
 export function recipeWorkflowLabel(workflow: string | null | undefined): string {
   if (!workflow || workflow === "txt2img") return "Create";

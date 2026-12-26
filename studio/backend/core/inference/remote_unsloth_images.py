@@ -202,7 +202,17 @@ class Outcome:
 
 
 _LOCAL_ONLY_FIELDS = frozenset(
-    {"provider_id", "model", "connection_options", "source_image_id", "snapback", "xy"}
+    {
+        "provider_id",
+        "model",
+        "connection_options",
+        "source_image_id",
+        "saved_prompt",
+        "source_image",
+        "temporary_chat",
+        "snapback",
+        "xy",
+    }
 )
 
 

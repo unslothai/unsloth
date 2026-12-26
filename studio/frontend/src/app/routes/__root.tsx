@@ -15,6 +15,7 @@ import {
 import { AppSidebar } from "@/components/app-sidebar";
 import { CommandPalette } from "@/components/command-palette";
 import { HolidaySnow } from "@/features/holiday";
+import { useEditDownload } from "@/features/images/edit-bar/edit-download";
 import { Navbar } from "@/components/navbar";
 import { SidebarEdgeTrigger } from "@/components/sidebar-edge-trigger";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
@@ -263,6 +264,19 @@ const CreateImageDownloads = lazy(() =>
     default: m.CreateImageDownloads,
   })),
 );
+
+const EditDownloadHost = lazy(() => import("@/features/images/edit-bar/edit-download-host"));
+
+function EditDownloadMount() {
+  const offer = useEditDownload((state) => state.now?.offer);
+  return offer ? (
+    <LazyImportBoundary fallback={null}>
+      <Suspense fallback={null}>
+        <EditDownloadHost offer={offer} />
+      </Suspense>
+    </LazyImportBoundary>
+  ) : null;
+}
 
 const ImagesPage = lazy(() =>
   loadImagesPage().then((m) => ({ default: m.ImagesPage })),
@@ -920,6 +934,7 @@ function RootLayout() {
           </Suspense>
         </LazyImportBoundary>
       )}
+      {!isAuthFlowRoute && <EditDownloadMount />}
     </>
   );
 

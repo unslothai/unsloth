@@ -104,6 +104,7 @@ export function MediaZoomStage({
 
   function measure(event: SyntheticEvent) {
     const target = event.target;
+    if (target instanceof Element && target.closest("[data-edit-layer]")) return;
     const size =
       target instanceof HTMLImageElement
         ? {
@@ -212,7 +213,7 @@ export function MediaZoomStage({
     >
       <div
         ref={layerRef}
-        className="absolute flex will-change-transform"
+        className="absolute isolate flex will-change-transform"
         style={
           box && stage
             ? {

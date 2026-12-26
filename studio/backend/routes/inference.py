@@ -3860,6 +3860,7 @@ from models.inference import (
     DiffusionDownloadPlanResponse,
     DiffusionInferenceInfoResponse,
     DiffusionLoadProgressResponse,
+    GalleryCopyRequest,
     GalleryFlagsPatch,
     GalleryMoveRequest,
     GalleryProjectRequest,
@@ -59025,7 +59026,8 @@ async def _external_image_generation(
                     (
                         image,
                         {
-                            "prompt": body.prompt,
+                            "prompt": body.saved_prompt or body.prompt,
+                            **({"enhanced_prompt": body.prompt} if body.saved_prompt else {}),
                             "width": image.width,
                             "height": image.height,
                             "steps": body.steps,
@@ -59104,6 +59106,7 @@ async def _remote_unsloth_image_generation(
             recipe = remote_unsloth_images.kept_recipe(picture.recipe)
             image = picture.image
             image, snapped = _snapback_edit(body, {"workflow": recipe.get("workflow")}, image)
+            drawn = str(picture.recipe.get("prompt") or body.prompt)
             items.append(
                 (
                     image,
@@ -59111,8 +59114,9 @@ async def _remote_unsloth_image_generation(
                         "steps": body.steps,
                         "guidance": body.guidance,
                         "seed": 0,
+                        **({"enhanced_prompt": drawn} if body.saved_prompt else {}),
                         **recipe,
-                        "prompt": str(picture.recipe.get("prompt") or body.prompt),
+                        "prompt": body.saved_prompt or drawn,
                         "width": image.width,
                         "height": image.height,
                         "model": model,
@@ -59231,9 +59235,11 @@ async def generate_diffusion_image(
     http_request: Request,
     current_subject: str = Depends(get_current_subject),
 ):
-    return await _padded_for_page(
-        http_request, _generate_direct_image(request, http_request), label = "Image generation"
-    )
+    from core.inference import temporary_media
+    with temporary_media.made_in(request.temporary_chat):
+        return await _padded_for_page(
+            http_request, _generate_direct_image(request, http_request), label = "Image generation"
+        )
 
 
 async def _generate_direct_image(request: DiffusionGenerateRequest, http_request: Request):
@@ -59465,7 +59471,7 @@ def _record_image_sources(request: DiffusionGenerateRequest) -> Optional[dict]:
         return {"init": {"id": source_id}} if source_id else None
     return image_sources.record(
         image_gallery.gallery_dir(),
-        init_image = request.init_image,
+        init_image = request.source_image or request.init_image,
         init_id = source_id,
         mask_image = request.mask_image,
         marks = request.localized_edit.image if request.localized_edit is not None else None,
@@ -59609,9 +59615,10 @@ async def _generate_diffusion_image_run(
                 (
                     image,
                     {
-                        "prompt": typed_prompt,
+                        "prompt": request.saved_prompt or typed_prompt,
                         # The caption actually encoded; replaying it with enhance_prompt=false reproduces the image.
-                        "enhanced_prompt": enhancement.caption_for(typed_prompt),
+                        "enhanced_prompt": enhancement.caption_for(typed_prompt)
+                        or (typed_prompt if request.saved_prompt else None),
                         "prompt_enhancement": enhancement.status_for(typed_prompt),
                         "negative_prompt": result.get("negative_prompt"),
                         # Persist the actual output size: conditioned workflows derive it from the upload.
@@ -60045,6 +60052,53 @@ async def list_gallery_images(
     has_more = len(records) > limit
     images = [GalleryImage(**r) for r in records[:limit]]
     return GalleryListResponse(images = images, has_more = has_more)
+
+
+@studio_router.post("/images/gallery", response_model = GalleryImage)
+async def save_gallery_copy(
+    request: GalleryCopyRequest, current_subject: str = Depends(get_current_subject)
+):
+    """Keep a picture the browser finished (cropped, cut out, drawn on, patched). Nothing is generated."""
+    from core.inference import image_gallery, image_sources, temporary_media
+    from core.inference.diffusion import decode_b64_image
+
+    @image_sources.saving()
+    def _save() -> dict:
+        image = decode_b64_image(request.image, mode = "RGBA")
+        if image.getchannel("A").getextrema() == (255, 255):
+            image = image.convert("RGB")
+        source_id = request.source_image_id
+        if source_id and image_gallery.owned_image_path(source_id) is None:
+            source_id = None
+        sources = image_sources.record(
+            image_gallery.gallery_dir(),
+            init_image = request.source_image or ("" if source_id else None),
+            init_id = source_id,
+        )
+        return image_gallery.save(
+            image,
+            {
+                "prompt": request.prompt.strip(),
+                "width": image.width,
+                "height": image.height,
+                "steps": 0,
+                "guidance": 0.0,
+                "seed": 0,
+                "engine": None,
+                "workflow": request.workflow,
+                "created_at": time.time(),
+                **({"sources": sources} if sources else {}),
+            },
+        )
+
+    try:
+        with temporary_media.made_in(request.temporary_chat):
+            return GalleryImage(**await asyncio.to_thread(_save))
+    except ValueError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from None
+    except OSError as exc:
+        logger.error("image_gallery.copy_failed: %s", exc)
+        raise HTTPException(status_code = 500, detail = "Failed to save the image.") from exc
 
 
 @studio_router.get("/images/gallery/{image_id}/file")
@@ -60978,12 +61032,13 @@ def _may_name_image_generator(via_api_key: bool) -> bool:
 async def chat_image_model_list(
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
+    edits: bool = False,
 ):
     if not _may_name_image_generator(via_api_key):
         return ChatImageModelsResponse()
 
     def read() -> list[ChatImageModelRow]:
-        from core.inference.chat_image_models import chat_image_models
+        from core.inference.chat_image_models import DRAWS, EDITS, chat_image_models
         from core.inference.media_model_index import resident_is_pick
         from hub.utils.gguf import extract_quant_token
 
@@ -61000,7 +61055,7 @@ async def chat_image_model_list(
                 else None,
                 loaded = resident_is_pick(status, model.pick.model_id, model.pick),
             )
-            for model in chat_image_models()
+            for model in chat_image_models(EDITS if edits else DRAWS)
         ]
 
     return ChatImageModelsResponse(models = await asyncio.to_thread(read))
@@ -61545,7 +61600,7 @@ async def _run_queued_image_job(job) -> list[str]:
         DiffusionModelReplacedError,
         pin_checkpoint,
     )
-    from core.inference import finished_images, media_keepwarm
+    from core.inference import finished_images, media_keepwarm, temporary_media
     from core.inference.generation_ticket import generation_ticket
     from core.inference.gpu_arbiter import DIFFUSION
     from core.inference.image_queue import JobCancelled
@@ -61573,6 +61628,7 @@ async def _run_queued_image_job(job) -> list[str]:
                 generation_ticket(job.ticket),
                 pin_checkpoint(job.load[1]),
                 finished_images.ids_kept_in(job.image_ids),
+                temporary_media.made_in(job.request.temporary_chat),
             ):
                 response = await _generate_diffusion_image_core(
                     job.request, job.load[0], queue_job = job if job.pair is not None else None
@@ -61718,7 +61774,7 @@ def _image_queue_job(
         status = job.status,
         position = queue.position(job),
         place = line.index(job) if job in line else None,
-        prompt = request.prompt,
+        prompt = request.saved_prompt or request.prompt,
         width = request.width,
         height = request.height,
         steps = request.steps if "steps" in request.model_fields_set else None,

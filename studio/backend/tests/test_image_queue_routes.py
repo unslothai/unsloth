@@ -105,9 +105,10 @@ def test_queued_jobs_run_in_order_after_a_reorder_and_a_cancel(gated):
     client, gates, order, _ = gated
     ids = {}
     for prompt in ("one", "two", "three", "four"):
-        response = client.post(
-            QUEUE, json = {"prompt": prompt, "seed": 5, "width": 512, "height": 768}
-        )
+        # Listed as the user worded it, not with the notes for the model.
+        sent = {"prompt": "two. The marks are notes.", "saved_prompt": "two"}
+        sent = sent if prompt == "two" else {"prompt": prompt}
+        response = client.post(QUEUE, json = {**sent, "seed": 5, "width": 512, "height": 768})
         assert response.status_code == 200
         ids[prompt] = response.json()["id"]
     _wait(client, lambda jobs: _by_prompt(jobs)["one"]["status"] == "running")
@@ -159,6 +160,16 @@ def test_clear_drops_queued_jobs_but_not_the_running_one(gated):
     _gate(gates, "running").set()
     _wait(client, lambda jobs: jobs and jobs[0]["status"] == "done")
     assert order == ["running"]
+
+
+def test_the_queue_shows_the_users_words_not_a_tools_instruction(gated):
+    client, gates, order, _ = gated
+    client.post(QUEUE, json = {"prompt": "Replace the background", "saved_prompt": "Remove BG"})
+    jobs = _wait(client, lambda jobs: jobs[0]["status"] == "running")
+    assert jobs[0]["prompt"] == "Remove BG"
+    _gate(gates, "Replace the background").set()
+    _wait(client, lambda jobs: jobs[0]["status"] == "done")
+    assert order == ["Replace the background"]
 
 
 def test_a_model_swapped_in_after_queueing_fails_the_job(gated):

@@ -452,6 +452,17 @@ def test_a_model_swapped_while_the_request_uploads_draws_nothing(studios, monkey
     assert studios.engine.calls == [] and not _files(studios, False)
 
 
+def test_an_edit_with_its_own_title_keeps_the_prompt_that_was_drawn(studios):
+    response = _generate(
+        studios, prompt = "add a hat. The marks are notes.", saved_prompt = "add a hat"
+    )
+    (image,) = response.json()["images"]
+    assert (image["prompt"], image["enhanced_prompt"]) == (
+        "add a hat",
+        "add a hat. The marks are notes.",
+    )
+
+
 def test_a_silent_computer_never_delays_the_list(studios):
     async def silent(request):
         await asyncio.sleep(1.5)

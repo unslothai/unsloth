@@ -3,7 +3,7 @@
 
 import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
 import { type ViewerImage, useImageViewerStore } from "@/components/image-viewer";
-import { FLOATING, MediaViewer, type MediaViewerActions } from "@/components/media-viewer";
+import { FLOATING, MediaViewer, type MediaViewerActions, type ViewerEditor } from "@/components/media-viewer";
 import { Spinner } from "@/components/ui/spinner";
 import {
   addLibraryItemToProject,
@@ -73,7 +73,7 @@ const describe = (error: unknown) => ({ description: error instanceof Error ? er
 export default function ImageViewerDialog({ images, index, open }: { images: ViewerImage[]; index: number; open: boolean }) {
   const t = useT();
   const navigate = useNavigate();
-  const { close, step, pick, drop } = useImageViewerStore.getState();
+  const { close, step, pick, add, drop } = useImageViewerStore.getState();
   const image = images[index];
   const fetched = useImageBlob(open ? image : undefined);
   const [brokenUrl, setBrokenUrl] = useState<string | null>(null);
@@ -175,6 +175,20 @@ export default function ImageViewerDialog({ images, index, open }: { images: Vie
     actions.onDelete = () => (image.remove?.confirm ? setRemoving(image) : remove(image));
   }
 
+  const editor: ViewerEditor | undefined =
+    image && blob
+      ? {
+          read: () => Promise.resolve(blob),
+          galleryId: image.galleryId,
+          temporaryChat: image.temporaryChat,
+          before: image.before,
+          onEdited: (edited, _show, from) =>
+            void import("@/features/images/edit-bar/edit-job").then(({ galleryViewerImage }) =>
+              add(from, galleryViewerImage(edited)),
+            ),
+        }
+      : undefined;
+
   return (
     <>
       <MediaViewer
@@ -218,6 +232,7 @@ export default function ImageViewerDialog({ images, index, open }: { images: Vie
           ) : undefined
         }
         actions={actions}
+        editor={editor}
       >
         {failed ? (
           <p className="m-auto text-sm text-muted-foreground">{t("imageViewer.failed")}</p>

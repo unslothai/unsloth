@@ -7,7 +7,7 @@ import { CodeSourceView } from "@/components/code-source-view";
 import { DocumentView, documentKind, isMarkdown, sheetDelimiter } from "@/components/file-viewer";
 import { MarkdownPreview } from "@/components/markdown/markdown-preview";
 import { Button } from "@/components/ui/button";
-import { MediaViewer, ScaleMenu } from "@/components/media-viewer";
+import { MediaViewer, ScaleMenu, type ViewerEditor } from "@/components/media-viewer";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { audioModelLabel } from "@/features/audio/audio-workspace-utils";
@@ -499,6 +499,7 @@ export function LibraryPreview({
   onDownload,
   onToggleFavorite,
   onEdit,
+  editor,
   onDelete,
   onSaved,
   run = [],
@@ -512,6 +513,7 @@ export function LibraryPreview({
   onDownload: (item: LibraryItem) => void;
   onToggleFavorite: (item: LibraryItem) => void;
   onEdit: (item: LibraryItem) => void;
+  editor: (item: LibraryItem) => ViewerEditor;
   onDelete: (item: LibraryItem) => void;
   onSaved: () => void;
   run?: LibraryItem[];
@@ -701,6 +703,7 @@ export function LibraryPreview({
       itemKey={item?.id}
       gallery={gallery}
       flush={true}
+      editor={item && body === "image" ? editor(item) : undefined}
       focusDialog={item?.sizeBytes === 0 && isEditable(item) && body === "markdown"}
       noun={media ? body : "file"}
       onKeyDown={(event) => {

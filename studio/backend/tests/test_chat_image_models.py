@@ -261,3 +261,21 @@ def test_status_names_the_swap_model_only_where_chat_can_use_it(
     status = status if isinstance(status, dict) else status.model_dump()
     assert status["chat_swap_available"] is can_swap
     assert status["chat_swap_model"] == expected
+
+
+def test_the_edit_list_names_models_that_change_pictures(library, monkeypatch):
+    import core.inference.diffusion as diffusion
+
+    library("drawer", "sdxl-only.safetensors")
+    library("editor", "flux1-merge-Q4_K_M.gguf")
+    real = diffusion._family_workflows
+    monkeypatch.setattr(
+        diffusion,
+        "_family_workflows",
+        lambda family: ["edit"] if family.name.startswith("flux") else real(family),
+    )
+    listed = lambda workflows: [
+        m.pick.gguf_filename for m in chat_models.chat_image_models(workflows)
+    ]
+    assert listed(chat_models.EDITS) == ["flux1-merge-Q4_K_M.gguf"]
+    assert listed(chat_models.DRAWS) == ["sdxl-only.safetensors"]
