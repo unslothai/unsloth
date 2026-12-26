@@ -198,6 +198,7 @@ from .diffusion_memory import (
     plan_keeps_transformer_resident,
     prequant_seed_device,
     raise_on_unified_memory_shortfall,
+    replaceable_ram_mib,
     ApuPoolReplan,
     UNIFIED_OVERSIZE_REFUSAL_CODE,
     UnifiedMemoryShortfallError,
@@ -13204,6 +13205,10 @@ class VideoBackend:
                 result["incompatible_code"] = UNIFIED_OVERSIZE_REFUSAL_CODE
         return result
 
+    def _a_model_is_loaded(self) -> bool:
+        from . import gpu_arbiter
+        return self._state is not None or bool(gpu_arbiter.residents())
+
     def _shortfall_before_download(
         self,
         fam: Any,
@@ -13326,6 +13331,11 @@ class VideoBackend:
                 plan = dataclasses.replace(
                     plan, device_memory = dataclasses.replace(capacity, free_mib = None)
                 )
+                if sys.platform.startswith("linux"):
+                    # Its whole RAM decides when what the models loaded now hold cannot be read.
+                    plan.estimates["replaced_ram_mib"] = (
+                        replaceable_ram_mib(now) if self._a_model_is_loaded() else 0
+                    )
         except Exception as exc:  # noqa: BLE001 -- failed sizing must not refuse a load
             logger.debug("video.memory: size check before the download skipped: %r", exc)
             return None

@@ -3748,6 +3748,42 @@ def _windows_ram_for_download_mib() -> Optional[int]:
     return int(available) + _process_rss_mib() - _WINDOWS_BEFORE_DOWNLOAD_MARGIN_MIB
 
 
+# The other way round: a load that misses by less is judged again after its download.
+_LINUX_BEFORE_DOWNLOAD_SLACK_MIB = 1024
+
+
+def _linux_ram_for_download_mib(plan: Any) -> Optional[int]:
+    """RAM free once this load replaced the models loaded now; all of it when the caller could not tell."""
+    total, free = _host_ram_capacity_mib(), _available_system_memory_mib()
+    replaced = plan.estimates.get("replaced_ram_mib")
+    if total is None or free is None or replaced is None:
+        return total
+    return min(total, int(free) + int(replaced) + _LINUX_BEFORE_DOWNLOAD_SLACK_MIB)
+
+
+def replaceable_ram_mib(memory: Any) -> Optional[int]:
+    """At most the RAM a load frees by unloading every model: all the GPU's pool holds and all this app's
+    processes hold. None when unreadable."""
+    try:
+        import psutil
+
+        used = max(0, int(memory.total_mib) - int(memory.free_mib))
+        me = psutil.Process()
+        for process in (me, *me.children(recursive = True)):
+            try:
+                with open(f"/proc/{process.pid}/status", encoding = "utf-8") as status:
+                    # File pages already count as available. RssShmem has the weights the driver page-locked.
+                    held = [
+                        ln.split()[1] for ln in status if ln.startswith(("RssAnon:", "RssShmem:"))
+                    ]
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            used += sum(map(int, held)) >> 10
+        return used
+    except Exception:  # noqa: BLE001 - unreadable: the PC's whole RAM is judged
+        return None
+
+
 def _process_rss_mib() -> int:
     import psutil
     return psutil.Process().memory_info().rss // (1024 * 1024)
@@ -3785,11 +3821,13 @@ def apu_pool_offload_fits(
         elif on_windows:
             ram = _windows_ram_for_download_mib()
         else:
-            ram = _host_ram_capacity_mib()
+            ram = _linux_ram_for_download_mib(plan)
+        # Whole pool against whole RAM: before a download neither side is the current reading.
+        room = _host_ram_capacity_mib() if before_download and ram_mib is None else ram
         if ram is None or not (
             _rocm_linux_apu_os_room_outside_pool(
                 replace(memory, free_mib = memory.total_mib) if memory.free_mib is None else memory,
-                ram,
+                room,
             )
             or on_windows
         ):
