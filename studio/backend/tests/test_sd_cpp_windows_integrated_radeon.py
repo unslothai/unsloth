@@ -32,7 +32,14 @@ def radeons(monkeypatch, backend):  # noqa: F811
         monkeypatch.setattr(bk, "_on_windows", lambda: windows)
         monkeypatch.setattr(bk, "windows_hip_runtime_missing_dlls", lambda: [])
         monkeypatch.setattr(bk, "_windows_rocm_skip_logged", False)
-        for name in ("UNSLOTH_SD_CPP_WINDOWS_ROCM", "UNSLOTH_DIFFUSION_SD_CPP_VULKAN_FALLBACK"):
+        monkeypatch.setattr("platform.machine", lambda: "AMD64")
+        for name in (
+            "UNSLOTH_SD_CPP_WINDOWS_ROCM",
+            "UNSLOTH_DIFFUSION_SD_CPP_VULKAN_FALLBACK",
+            "UNSLOTH_SD_CPP_H3_MIRROR_VULKAN",
+            "UNSLOTH_SD_CPP_REPO",
+            "UNSLOTH_SD_CPP_TAG",
+        ):
             monkeypatch.delenv(name, raising = False)
 
     return _set
@@ -58,7 +65,14 @@ def test_only_a_windows_pc_without_a_radeon_card_takes_vulkan(radeons, integrate
 
 @pytest.mark.parametrize(
     "env, value",
-    [("UNSLOTH_SD_CPP_WINDOWS_ROCM", "1"), ("UNSLOTH_DIFFUSION_SD_CPP_VULKAN_FALLBACK", "0")],
+    [
+        ("UNSLOTH_SD_CPP_WINDOWS_ROCM", "1"),
+        ("UNSLOTH_DIFFUSION_SD_CPP_VULKAN_FALLBACK", "0"),
+        ("UNSLOTH_SD_CPP_H3_MIRROR_VULKAN", "0"),
+        # Not our Vulkan build then, and that is the one that was timed.
+        ("UNSLOTH_SD_CPP_REPO", "leejet/stable-diffusion.cpp"),
+        ("UNSLOTH_SD_CPP_TAG", "master-982-0518b34"),
+    ],
 )
 def test_the_switches_keep_rocm(radeons, monkeypatch, env, value):
     radeons(True)
@@ -137,13 +151,17 @@ def test_an_installed_rocm_build_is_replaced_once_and_leaves_no_files(
     monkeypatch.setattr(backend, "_skip_unloadable_rocm", lambda accelerator: accelerator)
 
     radeons(False)
-    assert backend.ensure_sd_server_binary(accelerator = backend.preferred_accelerator("rocm"))
+    want = backend.preferred_accelerator("rocm")
+    monkeypatch.setenv("UNSLOTH_SD_CPP_TAG", "")
+    assert backend.ensure_sd_server_binary(accelerator = want)
     assert sdmod.read_install_record(root).get("accelerator") == "rocm"
     assert (root / _SERVER).is_file() and (root / "stable-diffusion.dll").is_file()
     (root / "amd_comgr.dll").write_bytes(b"117 MB")
 
     radeons(True)
     want = backend.preferred_accelerator("rocm")
+    assert want == "vulkan"
+    monkeypatch.setenv("UNSLOTH_SD_CPP_TAG", "")
     for _ in range(3):
         assert backend.ensure_sd_server_binary(accelerator = want) == str(root / "vk" / _SERVER)
         assert backend.ensure_sd_cpp_binary(accelerator = want) == str(root / "vk" / _CLI)

@@ -2460,11 +2460,9 @@ def windows_rocm_build_skipped() -> bool:
     return mode == "off" or bool(windows_hip_runtime_missing_dlls())
 
 
-def _integrated_radeon_prefers_vulkan(card: Optional[str] = None) -> bool:
-    """Windows, gfx1151: Vulkan drew 1.24x to 1.45x as fast as ROCm, which also crashed twice."""
-    if not _on_windows() or not sd_cpp_vulkan_fallback_enabled():
-        return False
-    if windows_rocm_build_mode() != "auto":
+def _integrated_radeon_prefers_vulkan(accelerator: Optional[str], card: Optional[str]) -> bool:
+    """Windows, gfx1151: our Vulkan build drew 1.24x to 1.45x as fast as upstream's ROCm, which also crashed twice."""
+    if windows_rocm_build_mode() != "auto" or not mirror_vulkan_preferred(accelerator, card):
         return False
     try:
         import torch
@@ -2473,11 +2471,9 @@ def _integrated_radeon_prefers_vulkan(card: Optional[str] = None) -> bool:
 
         # Any graphics card keeps ROCm: all share one installed engine, which must not change per pick.
         count = torch.cuda.device_count()
-        if not count or any(device_integrated_status(i) is not True for i in range(count)):
-            return False
+        return count > 0 and all(device_integrated_status(i) is True for i in range(count))
     except Exception:  # noqa: BLE001 -- unreadable: as for a graphics card
         return False
-    return not accelerator_runtime_failed("vulkan", card)
 
 
 def preferred_accelerator(accelerator: Optional[str], card: Optional[str] = None) -> str:
@@ -2485,7 +2481,7 @@ def preferred_accelerator(accelerator: Optional[str], card: Optional[str] = None
     global _windows_rocm_skip_logged
     chosen = accelerator or "auto"
     klass = _accelerator_class_of(accelerator) or chosen
-    prefers_vulkan = klass == "rocm" and _integrated_radeon_prefers_vulkan(card)
+    prefers_vulkan = klass == "rocm" and _integrated_radeon_prefers_vulkan(accelerator, card)
     if prefers_vulkan or (klass == "rocm" and windows_rocm_build_skipped()):
         if not _windows_rocm_skip_logged:
             _windows_rocm_skip_logged = True
