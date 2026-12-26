@@ -220,8 +220,7 @@ fn operator_forces_dmabuf(env: &impl Fn(&str) -> Option<OsString>) -> bool {
             .is_some_and(force_dmabuf_requested)
 }
 
-/// Hosts where Auto and On use composited shared memory: the GPU path crashes there (Error 71, WebKit bug 324551).
-/// With GTK 3 only WebKit's EGLImage buffers create a GL context, and with it the explicit sync surface.
+/// Auto and On use composited shared memory here: the GPU path crashes (Error 71, WebKit bug 324551); with GTK 3 only WebKit's EGLImage buffers give the explicit sync surface.
 fn nvidia_wayland_shared_memory(
     env: &impl Fn(&str) -> Option<OsString>,
     webkit_version: (u32, u32, u32),
@@ -730,7 +729,6 @@ pub struct RendererDecision {
     pub env_override: Option<&'static str>,
     pub webkit_version: (u32, u32, u32),
     pub wayland_session: bool,
-    /// See `nvidia_wayland_shared_memory`; true with Off or after a crash too.
     pub shared_memory_host: bool,
     pub nvidia_driver_branch: Option<u32>,
     /// None when no hardware GL evidence was needed.
@@ -808,7 +806,6 @@ pub fn configure_memory_pressure_monitor() -> MemoryPressureMonitor {
     plan
 }
 
-/// Run before GTK init. `unsafe_flag(version, wayland, shared_memory)`: whether an earlier launch crashed here.
 pub fn configure_renderer(
     setting: GpuRendering,
     unsafe_flag: impl FnOnce((u32, u32, u32), bool, bool) -> bool,
@@ -2318,7 +2315,6 @@ mod tests {
                     RenderingPlan::Apply(expected, NVIDIA_WAYLAND_SHM_REASON),
                     "{setting:?} {branch}"
                 );
-                // A crash on this path leaves the slow path that cannot crash.
                 assert_eq!(
                     plan(APPIMAGE_WAYLAND_HOST, true),
                     RenderingPlan::Apply(RenderingWorkaround::DisableDmabuf, GPU_UNSAFE_REASON)
@@ -2387,7 +2383,6 @@ mod tests {
         );
     }
 
-    /// The crash flag's key and the plan must agree on every host, or a crash would repeat at each start.
     #[test]
     fn the_crash_flag_key_follows_the_path_the_plan_takes() {
         let sessions: [(&[(&str, &str)], bool); 3] = [
@@ -2450,7 +2445,6 @@ mod tests {
                 }
             }
         }
-        // The bundled 2.50.4 and 2.54.1 with driver 620, plain and with FORCE_DMABUF=0, for Auto and On.
         assert_eq!(supervised, 8);
     }
 

@@ -16,7 +16,6 @@ const SETTING_FILE: &str = "gpu-rendering-v1";
 const UNSAFE_FLAG_FILE: &str = "gpu-rendering-unsafe-v1";
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const UNSAFE_REASON: &str = "error71";
-/// A crash of the GPU path says nothing about shared memory, so each has its own reason.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const UNSAFE_SHARED_MEMORY_REASON: &str = "error71-shared-memory";
 /// Below this the GPU path gave no speedup and can crash on NVIDIA Wayland (Error 71).
@@ -120,7 +119,6 @@ pub struct HostKey {
     /// First line of /proc/driver/nvidia/version.
     pub nvidia_driver: Option<String>,
     pub wayland_session: bool,
-    /// The host uses shared memory in place of the GPU path.
     pub shared_memory: bool,
 }
 
