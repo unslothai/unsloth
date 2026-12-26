@@ -2277,6 +2277,87 @@ def _without_null_tool_fields(conversations):
     ]
 
 
+_TEXT_PROBE = "unsloth_probe"
+
+
+@functools.lru_cache(maxsize = 256)
+def _text_block_format(chat_template, render, role, key):
+    """How a template reads [{"type": "text", key: ...}] of this role: "same" (as it is), "text" (under that key),
+    "string" when it only reads strings and stops at a list, or "silent" when it drops or prints the list instead."""
+    call = {"id": "abcdefghi", "type": "function", "function": {"name": "f", "arguments": {}}}
+    user = {"role": "user", "content": "Q"}
+    before, after = {
+        "system": ([], [user]),
+        "developer": ([], [user]),
+        "user": ([], []),
+        "assistant": ([user], []),
+    }.get(role, ([user, {"role": "assistant", "content": "", "tool_calls": [call]}], []))
+
+    def reads(content):
+        message = {"role": role, "content": content}
+        if role == "tool":
+            message.update(name = "f", tool_call_id = "abcdefghi")
+        row = [*before, message, *after]
+        try:
+            text = render([row], chat_template = chat_template, bos_token = "", eos_token = "")
+        except Exception:
+            return None
+        printed = re.search(f"""['"](text|value)['"]: *['"]{_TEXT_PROBE}""", text[0][0])
+        return _TEXT_PROBE in text[0][0] and not printed
+
+    as_it_is = reads([{"type": "text", key: _TEXT_PROBE}])
+    if as_it_is:
+        return "same"
+    if key != "text" and reads([{"type": "text", "text": _TEXT_PROBE}]):
+        return "text"
+    if not reads(_TEXT_PROBE):
+        return "same"
+    return "string" if as_it_is is None else "silent"
+
+
+def _text_blocks(content):
+    """(key, texts) of a list that holds nothing but text blocks, else None. Datasets fills other keys with None."""
+    key = "value" if isinstance(content[0], dict) and content[0].get("value") else "text"
+    for block in content:
+        if not isinstance(block, dict) or block.get("type") != "text":
+            return None
+        if not isinstance(block.get(key), str):
+            return None
+        if any(v is not None for k, v in block.items() if k not in ("type", key)):
+            return None
+    return key, [block[key] for block in content]
+
+
+def _text_blocks_as_the_template_reads(conversations, chat_template, render):
+    """Qwen3 writes an empty turn for a content like [{"type": "text", "text": ...}], Llama 3 prints the Python list and
+    Qwen2.5 or Mistral stop: they read strings only. Chats with pictures and templates that read the list stay as they are."""
+
+    def adapted(message):
+        if not has_blocks(message):
+            return message
+        key, texts = _text_blocks(message["content"])
+        form = _text_block_format(chat_template, render, message.get("role"), key)
+        if form == "same":
+            return message
+        if form == "text":
+            return {**message, "content": [{"type": "text", "text": text} for text in texts]}
+        # vLLM joins the blocks of an OpenAI message like this. "value" blocks are pieces of one text.
+        return {**message, "content": ("\n" if key == "text" else "").join(texts)}
+
+    def has_blocks(message):
+        content = message.get("content") if isinstance(message, dict) else None
+        return isinstance(content, (list, tuple)) and len(content) > 0
+
+    result = []
+    for conversation in conversations:
+        if isinstance(conversation, (list, tuple)):
+            lists = [message["content"] for message in conversation if has_blocks(message)]
+            if lists and all(map(_text_blocks, lists)):
+                conversation = [adapted(message) for message in conversation]
+        result.append(conversation)
+    return result
+
+
 # Mistral v0.3 / Nemo take ids of exactly 9 characters, Small 3.2 of at least 9.
 _CALL_ID_CHECK = re.compile(r"tool_call(?:\.id|_id)\s*\|\s*length\s*(!=|<)\s*9\b")
 _RESULT_ROLES = ("tool", "tool_results")
@@ -2563,6 +2644,10 @@ def fix_gemma4_string_tool_arguments():
         conversations = args[0] if args else kwargs.get("conversations")
         if isinstance(conversations, (list, tuple)):
             conversations = _without_null_tool_fields(conversations)
+            if isinstance(chat_template, str):
+                conversations = _text_blocks_as_the_template_reads(
+                    conversations, chat_template, original
+                )
             check = isinstance(chat_template, str) and _CALL_ID_CHECK.search(chat_template)
             if check:
                 conversations = [

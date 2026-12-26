@@ -1,0 +1,86 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""Chat rows whose content is a list of text blocks, [{"type": "text", "text": ...}]: Qwen3 trained on empty turns, Llama 3
+on the printed Python list, and Qwen2.5 and Mistral stopped."""
+
+import copy
+
+import pytest
+
+pytest.importorskip("transformers")
+tokenizer_utils = pytest.importorskip("unsloth.tokenizer_utils", exc_type = ImportError)
+
+from tokenizers import Tokenizer, models, pre_tokenizers  # noqa: E402
+from transformers import PreTrainedTokenizerFast  # noqa: E402
+
+LOOP = "{%- for m in messages %}{{- m.role[0] + ':' }}BODY{{- '|' }}{%- endfor %}"
+STRINGS_ONLY = {
+    "qwen3": "{%- if m.content is string %}{{- m.content }}{%- endif %}",
+    "llama 3": "{{- m.content | trim }}",
+    "qwen2.5": "{{- '' + m.content }}",
+}
+NATIVE = (
+    "{%- if m.content is string %}{{- m.content }}{%- else %}{%- for b in m.content %}"
+    "{{- '[' + b.type + ' ' + (b.text or '') + ']' }}{%- endfor %}{%- endif %}"
+)
+
+
+def _tokenizer(body):
+    core = Tokenizer(models.WordLevel({"<unk>": 0}, unk_token = "<unk>"))
+    core.pre_tokenizer = pre_tokenizers.Whitespace()
+    tokenizer = PreTrainedTokenizerFast(tokenizer_object = core, unk_token = "<unk>")
+    tokenizer.chat_template = LOOP.replace("BODY", body)
+    return tokenizer_utils._apply_post_load_tokenizer_fixes(tokenizer)
+
+
+def _turn(
+    role,
+    *texts,
+    key = "text",
+    **fields,
+):
+    return {"role": role, "content": [{"type": "text", key: text, **fields} for text in texts]}
+
+
+def _render(body, row):
+    before = copy.deepcopy(row)
+    text = _tokenizer(body).apply_chat_template(row, tokenize = False)
+    assert row == before, "the caller's rows are not changed"
+    return text
+
+
+@pytest.mark.parametrize("body", STRINGS_ONLY.values(), ids = STRINGS_ONLY)
+def test_a_template_that_reads_strings_gets_strings(body):
+    # Datasets fills the keys of other blocks with None.
+    row = [_turn("system", "S"), _turn("user", "Q", "more", image = None), _turn("assistant", "A")]
+    assert _render(body, row) == "s:S|u:Q\nmore|a:A|"
+    assert _render(body, row[:2]) == "s:S|u:Q\nmore|"
+    row = [_turn("user", "Q", " more", key = "value"), {"role": "assistant", "content": "A"}]
+    assert _render(body, row) == "u:Q more|a:A|"
+
+
+def test_a_template_that_reads_the_list_keeps_it():
+    assert _render(NATIVE, [_turn("user", "Q", "more")]) == "u:[text Q][text more]|"
+    assert _render(NATIVE, [_turn("user", "Q", key = "value")]) == "u:[text Q]|"
+
+
+def test_each_role_is_looked_at():
+    body = "{%- if m.role == 'system' %}{{- m.content }}{%- else %}" + NATIVE + "{%- endif %}"
+    assert _render(body, [_turn("system", "S"), _turn("user", "Q")]) == "s:S|u:[text Q]|"
+
+
+def test_a_chat_with_a_picture_stays_as_it_is():
+    picture = _turn("user", "Q")
+    picture["content"].append({"type": "image"})
+    assert _render(NATIVE, [picture, _turn("assistant", "A")]) == "u:[text Q][image ]|a:[text A]|"
+    assert _render(STRINGS_ONLY["qwen3"], [picture, _turn("assistant", "A")]) == "u:|a:|"
+
+
+def test_rows_prepared_with_empty_turns_are_prepared_again():
+    marked = {
+        name: "_unsloth_text_blocks" in vars(_tokenizer(b)) for name, b in STRINGS_ONLY.items()
+    }
+    # Qwen2.5 stopped, so there is nothing to prepare again.
+    assert marked == {"qwen3": True, "llama 3": True, "qwen2.5": False}
+    assert "_unsloth_text_blocks" not in vars(_tokenizer(NATIVE))
