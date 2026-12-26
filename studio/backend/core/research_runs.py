@@ -574,7 +574,9 @@ def _read_chat_files(
             made[text] = name
 
 
-def _research_attachments(thread_id: str, user_message_id: str, question: str) -> dict[str, str]:
+def _research_attachments(
+    thread_id: str, user_message_id: str, question: str, changed: dict[str, str]
+) -> dict[str, str]:
     by_id = {str(message["id"]): message for message in list_chat_messages(thread_id)}
     texts: list[tuple[str, str]] = []
     seen: set[str] = set()
@@ -587,6 +589,7 @@ def _research_attachments(thread_id: str, user_message_id: str, question: str) -
                 if not isinstance(attachment, dict):
                     continue
                 text = content_to_text(attachment.get("content")).strip()
+                text = changed.get(text, text)
                 if text and (pasted_text_body(text) or text) not in question:
                     texts.append((text, str(attachment.get("name") or "attachment")))
         parent_id = message.get("parentId")
@@ -2900,9 +2903,6 @@ class ResearchSupervisor:
             run["userMessageId"],
             str(run["config"].get("question") or ""),
         )
-        attachments = await asyncio.to_thread(
-            _research_attachments, run["threadId"], run["userMessageId"], question
-        )
         changed: dict[str, str] = {}
         made: dict[str, str] = {}
         if not _external_provider_run(_run_inference_request(run)):
@@ -2914,7 +2914,9 @@ class ResearchSupervisor:
             except Exception:
                 logger.debug("research.chat_files_unreadable run_id=%s", run["id"], exc_info = True)
             changed, made = dict(changed), dict(made)
-            attachments = {changed.get(text, text): name for text, name in attachments.items()}
+        attachments = await asyncio.to_thread(
+            _research_attachments, run["threadId"], run["userMessageId"], question, changed
+        )
         question_urls = [
             url
             for url in dict.fromkeys(
@@ -3487,10 +3489,9 @@ class ResearchSupervisor:
         if not completed_steps and not sources and not document_sources:
             # Not deduplicated: a paste already inlined in the question is still user material.
             attached = await asyncio.to_thread(
-                _research_attachments, run["threadId"], run["userMessageId"], ""
+                _research_attachments, run["threadId"], run["userMessageId"], "", changed
             )
-            now = [changed.get(text, text) for text in attached]
-            readable = [t for t in now if _ATTACHMENT_WRAPPER_LINE.sub("", t).strip()]
+            readable = [t for t in attached if _ATTACHMENT_WRAPPER_LINE.sub("", t).strip()]
             if not readable and made:
                 readable = [t for t in made if _ATTACHMENT_WRAPPER_LINE.sub("", t).strip()]
                 attachments.update({text: made[text] for text in readable})

@@ -19,6 +19,7 @@ from test_research_composer_attachments import (
     SEARCH,
     _document,
     _message,
+    _paste,
     _query_phases,
     _run,
     _text,
@@ -354,6 +355,18 @@ def test_a_link_put_in_the_files_place_is_not_followed(chats, monkeypatch, tmp_p
 
     assert "LOTUS-184" not in _files_in(prompts)
     assert (ARTICLE.strip() in _files_in(prompts)) is (when == "while it is read")
+
+
+def test_a_retried_question_reads_the_edited_paste_only_in_synthesis(chats, monkeypatch):
+    paste = _paste(ARTICLE.strip())
+    digest, path = chats.attach("thread-1", paste["name"], ARTICLE.encode())
+    paste["original"] = {"sha256": digest, "sizeBytes": len(ARTICLE)}
+    chats.edit("thread-1", path, "1791", old = "1788")
+    message = _message("user-1", "user", QUESTION, None, [paste])
+    prompts, _ = _run(monkeypatch, [message], question = "")
+
+    assert "1791" in _files_in(prompts)
+    assert "1791" not in _query_phases(prompts)
 
 
 def test_the_changed_copy_of_an_attached_file_takes_its_place(chats, monkeypatch):
