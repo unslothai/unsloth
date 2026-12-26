@@ -6147,7 +6147,9 @@ def _zimage_rows_spread(pipe: Any, guided: bool = True) -> bool:
         return False
     try:
         from . import diffusion_multigpu as mg
-        if mg.is_split(pipe):
+
+        # an encoder parked on the other card leaves every denoiser block on the primary
+        if mg.is_split(pipe) and not mg.parked_components(pipe):
             return True
         if mg._CFG_ROUTERS.get(pipe) is None:
             return False
