@@ -3,6 +3,8 @@
 
 """unsloth/_packed_rows_measured.py: every causal LM class is on it, and the ones it trusts keep rows apart here too."""
 
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -13,10 +15,13 @@ transformers = pytest.importorskip("transformers")
 pytest.importorskip("unsloth._packed_rows")
 from unsloth._packed_rows_measured import NOT_LISTED, ROWS_KEPT_APART  # noqa: E402
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "measure_packed_rows.py"
+sys.path.insert(0, str(SCRIPT.parent))
 import measure_packed_rows as script  # noqa: E402
 
 CLASSES = script.causal_lm_classes()
+LISTED = sorted(ROWS_KEPT_APART & set(CLASSES))
+PATCHED = "GptOssForCausalLM"
 
 
 def test_every_class_of_this_transformers_version_was_measured():
@@ -28,21 +33,44 @@ def test_every_class_of_this_transformers_version_was_measured():
     assert not ROWS_KEPT_APART & set(NOT_LISTED)
 
 
-@pytest.mark.parametrize("name", sorted(ROWS_KEPT_APART & set(CLASSES)))
-def test_a_listed_class_keeps_documents_apart(name):
+@pytest.fixture(scope = "module")
+def answers(tmp_path_factory):
+    """Every listed class as Unsloth's loader hands it out for a GPU, in processes of their own: its patches stay."""
+    names, count = [*LISTED, PATCHED], 3
+    # Import this checkout, whatever else is installed.
+    path = os.pathsep.join([str(SCRIPT.parents[1]), *filter(None, [os.environ.get("PYTHONPATH")])])
+    runs = []
+    for i in range(count):
+        cache = str(tmp_path_factory.mktemp("compiled"))
+        env = {**os.environ, "PYTHONPATH": path, "UNSLOTH_COMPILE_LOCATION": cache}
+        command = [sys.executable, str(SCRIPT), "loaded", "-", "--only", *names[i::count]]
+        log = open(tmp_path_factory.mktemp("log") / "log.txt", "w+", encoding = "utf-8")
+        runs.append((subprocess.Popen(command, env = env, stdout = log, stderr = log), log))
+    out = {}
     try:
-        model = script.tiny_model(name, CLASSES[name], "sdpa")
-    except ValueError as error:
-        if "does not support an attention implementation" not in str(error):
-            raise
-        model = script.tiny_model(name, CLASSES[name], "eager")
-    moved, control = script.second_document_moves(model)
-    assert control > 0 and moved <= 1e-3 * control
+        for run, log in runs:
+            code = run.wait(timeout = 900)
+            log.seek(0)
+            lines = log.read().splitlines()
+            assert code == 0, "\n".join(lines[-30:])
+            out.update(x.split(": ", 1) for x in lines if x.split(": ", 1)[0] in names)
+    finally:
+        for run, log in runs:
+            run.kill()
+            log.close()
+    return out
 
 
-def test_gpt_oss_is_not_trusted():
-    """Unsloth's own gpt-oss attention sees no document borders, the one of Transformers does."""
-    assert "GptOssForCausalLM" not in ROWS_KEPT_APART
+@pytest.mark.parametrize("name", LISTED)
+def test_a_listed_class_keeps_documents_apart_as_unsloth_loads_it(name, answers):
+    assert answers[name] == "clean"
+
+
+def test_a_class_that_unsloth_changes_is_measured_with_the_change(answers):
+    """Transformers' gpt-oss keeps documents apart, Unsloth's own attention for it does not. If this one reads clean,
+    either that changed (then measure again) or the test above no longer sees what Unsloth does to a model."""
+    assert answers[PATCHED].startswith("loaded by Unsloth: mixes")
+    assert PATCHED not in ROWS_KEPT_APART
 
 
 def test_the_writer_never_lists_a_class_that_failed_on_one_version(tmp_path):

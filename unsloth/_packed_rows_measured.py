@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 """Written by scripts/measure_packed_rows.py: do not edit. Which causal LM classes of Transformers keep packed
-documents apart with sdpa and eager attention, on tiny random copies."""
+documents apart, with sdpa and eager attention and as Unsloth loads them, on tiny random copies."""
 
 MEASURED_WITH = ["4.57.6", "5.27.1"]
 
@@ -35,7 +35,6 @@ ROWS_KEPT_APART = frozenset(
         "GPT2LMHeadModel",
         "GPTBigCodeForCausalLM",
         "GPTNeoXForCausalLM",
-        "Gemma2ForCausalLM",
         "Gemma3ForCausalLM",
         "Gemma3ForConditionalGeneration",
         "Gemma3nForCausalLM",
@@ -49,7 +48,6 @@ ROWS_KEPT_APART = frozenset(
         "Glm4MoeLiteForCausalLM",
         "GlmForCausalLM",
         "GotOcr2ForConditionalGeneration",
-        "GptOssForCausalLM",
         "GraniteForCausalLM",
         "GraniteMoeSWAForCausalLM",
         "GraniteSWAForCausalLM",
@@ -132,11 +130,13 @@ NOT_LISTED = {
     "GPTJForCausalLM": "blocked by packing_boundary_blocker",
     "GPTNeoForCausalLM": "blocked by packing_boundary_blocker",
     "GPTNeoXJapaneseForCausalLM": "blocked by packing_boundary_blocker",
+    "Gemma2ForCausalLM": "loaded by Unsloth: mixes, moves 0.73 of 0.73",
     "Gemma3nForConditionalGeneration": "no tiny copy: ValueError: 296 M parameters",
     "Gemma4AssistantForCausalLM": "no tiny copy: StrictDataclassClassValidationError: Class validation error for validator 'v",
     "Gemma4UnifiedAssistantForCausalLM": "no tiny copy: ValueError: inputs_embeds and shared_kv_states cannot be None.",
     "GitForCausalLM": "no tiny copy: TypeError: transformers.models.git.configuration_git.GitVisionConfig() argum",
     "GlmMoeDsaForCausalLM": "check: mixes, moves 0.26 of 0.26",
+    "GptOssForCausalLM": "loaded by Unsloth: mixes, moves 0.4 of 0.4",
     "GraniteMoeForCausalLM": "blocked by packing_boundary_blocker",
     "GraniteMoeHybridForCausalLM": "recurrent state",
     "GraniteMoeSharedForCausalLM": "blocked by packing_boundary_blocker",
@@ -158,7 +158,7 @@ NOT_LISTED = {
     "MegaForCausalLM": "no tiny copy: TypeError: MegaForCausalLM.forward() got an unexpected keyword argument 'pos",
     "MegatronBertForCausalLM": "check: mixes, moves 0.1 of 0.11",
     "MiniMaxForCausalLM": "recurrent state",
-    "MllamaForCausalLM": "no tiny copy: TypeError: 'NoneType' object is not subscriptable",
+    "MllamaForCausalLM": "loaded by Unsloth: ValueError: Unrecognized configuration class <class 'transformers.model",
     "MoshiForCausalLM": "no tiny copy: AttributeError: 'MimiConfig' object has no attribute 'pop'",
     "MptForCausalLM": "check: mixes, moves 0.16 of 0.16",
     "MusicgenForCausalLM": "no tiny copy: AttributeError: 'MusicgenConfig' object has no attribute 'dropout'",
