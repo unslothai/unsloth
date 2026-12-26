@@ -654,6 +654,21 @@ def _gemv_config(N: int, K: int, blocksize: int, capability, words_ok: bool, for
     return False, (-(-N // block_n),), block_n, block_k, num_warps
 
 
+# Keyed by (capability, SMs): a 5090 shares (12, 0) but has 170 SMs, where larger programs may lose.
+# RTX 4060 Ti left out: whole models gained nothing.
+_ONE_ROW_CARDS = {((7, 5), 40), ((12, 0), 36)}
+_ONE_ROW_TILE = os.environ.get("UNSLOTH_NF4_ONE_ROW_TILE", "1") != "0"
+
+
+@functools.lru_cache(maxsize = None)
+def _one_row_tile(N, K, blocksize, card):
+    """(grid, BLOCK_N, BLOCK_K, num_warps) for one row on the cards it was timed on, or None for _gemv_config's."""
+    if card not in _ONE_ROW_CARDS or not _TRITON_37 or N <= 512 or K < 1024 or blocksize > 512:
+        return None
+    block_n, block_k = (8, 512) if K % 1024 and K < 4096 else (4, 1024)
+    return (-(-N // block_n),), block_n, block_k, 2
+
+
 def _lut_mode(block_k):
     # 2 = register tl.gather, 0 = L1 table load; a 256 wide tile is too small to pay for the gather.
     return 2 if _HAS_TL_GATHER and block_k >= 512 else 0
@@ -662,6 +677,11 @@ def _lut_mode(block_k):
 @functools.lru_cache(maxsize = None)
 def _capability(index):
     return torch.cuda.get_device_capability(index)
+
+
+@functools.lru_cache(maxsize = None)
+def _card(index):
+    return _capability(index), torch.cuda.get_device_properties(index).multi_processor_count
 
 
 _ROCM = is_rocm_torch(torch)
@@ -726,6 +746,16 @@ def _launch(
         m_rows = _rows_per_program(M, max_rows)
     if max_rows is not None and m_rows > 4 and not use_words:
         tile = _wide_rows_tile(N, K, blocksize, _capability(X.device.index))
+        if tile is not None:
+            grid, block_n, block_k, num_warps = tile
+    elif (
+        _ONE_ROW_TILE
+        and not isinstance(M, torch.SymInt)
+        and M == 1
+        and not use_words
+        and _FORCE_KERNEL is None
+    ):
+        tile = _one_row_tile(N, K, blocksize, _card(X.device.index))
         if tile is not None:
             grid, block_n, block_k, num_warps = tile
     m_groups = (M + m_rows - 1) // m_rows

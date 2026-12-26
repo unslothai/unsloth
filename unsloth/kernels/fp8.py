@@ -652,8 +652,14 @@ def _w8a8_block_fp8_matmul_tma(
 
 @functools.lru_cache(maxsize = None)
 def _fp8_tma_gemm_arch_at(index):
-    # 4 stages of 128 x 128 fp8 tiles need 128 KB of shared memory, more than sm_120 / sm_89 have.
-    return not _is_rocm_torch(torch) and torch.cuda.get_device_capability(index)[0] == 10
+    if _is_rocm_torch(torch):
+        return False
+    return torch.cuda.get_device_capability(index)[0] == 10 or _fp8_fixed_tile_at(index)
+
+
+def _fp8_tma_tile(device):
+    """(rows per tile, pipeline stages). (128, 4) needs 128 KB of shared memory, more than sm_120 has."""
+    return (64, 3) if _fp8_fixed_tile_ok(device) else (128, 4)
 
 
 def _fp8_tma_gemm_disable(reason):
@@ -725,7 +731,7 @@ def _fp8_tma_descriptor(tensor, rows, cols, block_shape):
 
 
 def _launch_fp8_tma_gemm(A, B, C, As, Bs, M, N, K, block_n, block_k):
-    BLOCK_SIZE_M = 128
+    BLOCK_SIZE_M, stages = _fp8_tma_tile(A.device)
     a_desc = _fp8_tma_descriptor(A, M, K, (BLOCK_SIZE_M, block_k))
     b_desc = _fp8_tma_descriptor(B, N, K, (block_n, block_k))
     c_desc = _fp8_tma_descriptor(C, M, N, (BLOCK_SIZE_M, block_n))
@@ -747,7 +753,7 @@ def _launch_fp8_tma_gemm(A, B, C, As, Bs, M, N, K, block_n, block_k):
         BLOCK_SIZE_N = block_n,
         BLOCK_SIZE_K = block_k,
         GROUP_SIZE_M = 8,
-        NUM_STAGES = 4,
+        NUM_STAGES = stages,
         OUT_DTYPE = _TL_OUT_DTYPES[C.dtype],
         num_warps = 8,
         enable_fp_fusion = True,
@@ -915,6 +921,53 @@ def _fp8_cublas_blockwise_matmul(A, B, As, Bs, block_size, output_dtype):
     return out.reshape(A.shape[:-1] + (N,))
 
 
+# UNSLOTH_FP8_TORCHAO_GEMM=1 keeps torchao's block GEMM on sm_120, which times 48 tiles per weight shape and row bucket.
+_FP8_TORCHAO_GEMM = os.environ.get("UNSLOTH_FP8_TORCHAO_GEMM", "0").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+    "on",
+)
+
+
+@functools.lru_cache(maxsize = None)
+def _fp8_fixed_tile_at(index):
+    return (
+        not _FP8_TORCHAO_GEMM
+        and not _is_rocm_torch(torch)
+        and tuple(torch.cuda.get_device_capability(index)) == (12, 0)
+    )
+
+
+def _fp8_fixed_tile_ok(device):
+    if device.type != "cuda":
+        return False
+    return _fp8_fixed_tile_at(
+        device.index if device.index is not None else torch.cuda.current_device()
+    )
+
+
+def _fp8_block_tile(device, M, N, K, block_n, block_k):
+    """(rows per tile, columns per tile, launch options) of the pointer kernel. A tile may hold several scale blocks
+    along N or a part of one, never several along K."""
+    tile_m = 128 if M >= 128 else max(triton.next_power_of_2(M), 16)
+    if not _fp8_fixed_tile_ok(device):
+        # The default 4 warps starve 128x128 tiles; smaller decode tiles gain nothing from 8.
+        return tile_m, block_n, {"num_warps": 8 if tile_m == 128 else 4}
+    if tile_m == 128:
+        # Blocks of 128 only get here when the TMA kernel refuses the call.
+        tile_n = 64 if block_k >= 128 else 128
+        if tile_n % block_n and block_n % tile_n:
+            tile_n = block_n
+        return 64, tile_n, {"num_warps": 8, "num_stages": 3}
+    if block_k == 32:
+        # Up to 16 rows are bound by weight reads: narrow tiles give more programs, so more reads at once.
+        return tile_m, 16 if tile_m == 16 else 64, {"num_warps": 4, "num_stages": 3}
+    # A short prompt or one decoded token: as few columns per tile as give every SM work.
+    tile_n, _, warps, stages = _small_m_config(M, N, 0, device)
+    return tile_m, tile_n, {"num_warps": warps, "num_stages": stages}
+
+
 @_opaque_under_compile(
     "fp8_block_matmul_triton",
     lambda A, B, As, Bs, block_size, output_dtype = torch.float32: A.new_empty(
@@ -950,17 +1003,17 @@ def w8a8_block_fp8_matmul_triton(
     C_shape = A.shape[:-1] + (N,)
     C = A.new_empty(C_shape, dtype = output_dtype)
 
-    BLOCK_SIZE_M = 128
-    if M < BLOCK_SIZE_M:
-        BLOCK_SIZE_M = max(triton.next_power_of_2(M), 16)
-    BLOCK_SIZE_K, BLOCK_SIZE_N = block_k, block_n
+    BLOCK_SIZE_K = block_k
+    BLOCK_SIZE_M, BLOCK_SIZE_N, launch_options = _fp8_block_tile(
+        A.device, M, N, K, block_n, block_k
+    )
 
     def grid(META):
         return (triton.cdiv(M, META["BLOCK_SIZE_M"]) * triton.cdiv(N, META["BLOCK_SIZE_N"]),)
 
     LONG_INDEXING = long_indexing(A, B, C)
     with _fp8_triton_device_context(A):
-        if _fp8_tma_gemm_ok(A, B, C, BLOCK_SIZE_M, block_n, block_k, LONG_INDEXING):
+        if _fp8_tma_gemm_ok(A, B, C, 128 if M > 64 else 64, block_n, block_k, LONG_INDEXING):
             try:
                 _launch_fp8_tma_gemm(A, B, C, As, Bs, M, N, K, block_n, block_k)
                 return C
@@ -994,9 +1047,8 @@ def w8a8_block_fp8_matmul_triton(
             BLOCK_SIZE_K = BLOCK_SIZE_K,
             GROUP_SIZE_M = 8,
             LONG_INDEXING = LONG_INDEXING,
-            # The default 4 warps starve 128x128 tiles; smaller decode tiles gain nothing from 8.
-            num_warps = 8 if BLOCK_SIZE_M == 128 else 4,
             enable_fp_fusion = True,
+            **launch_options,
         )
     return C
 
@@ -1216,6 +1268,8 @@ def _prefer_triton_block_matmul_at(device, M):
     index = device.index if device.index is not None else torch.cuda.current_device()
     if tuple(torch.cuda.get_device_capability(index)) == (8, 9):
         return True
+    if _fp8_fixed_tile_ok(device):
+        return True
     return (
         M > 64 and _FP8_TMA_GEMM and _TensorDescriptor is not None and _fp8_tma_gemm_arch_at(index)
     )
@@ -1227,7 +1281,8 @@ def _select_fp8_block_matmul():
         return w8a8_block_fp8_matmul_triton
     count = torch.cuda.device_count() if torch.cuda.is_available() else 0
     if count and all(
-        _prefer_triton_block_matmul_at(torch.device("cuda", i), 1) for i in range(count)
+        _prefer_triton_block_matmul_at(torch.device("cuda", i), 1) and not _fp8_fixed_tile_at(i)
+        for i in range(count)
     ):
         return w8a8_block_fp8_matmul_triton
     return torchao_block_matmul
