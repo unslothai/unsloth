@@ -296,7 +296,10 @@ torch.save(
     out + "." + os.environ.get("RANK", "0"),
 )
 if torch.distributed.is_available() and torch.distributed.is_initialized():
-    torch.distributed.destroy_process_group()  # else a gloo thread still running at exit can abort the process
+    torch.distributed.destroy_process_group()
+sys.stdout.flush()
+sys.stderr.flush()
+os._exit(0)  # a gloo thread that outlives its group aborts a normal exit: "terminate called without an active exception"
 """
 
 
