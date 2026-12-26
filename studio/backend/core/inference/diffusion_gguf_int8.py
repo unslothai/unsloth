@@ -27,23 +27,19 @@ FAMILIES = frozenset(
         "z-image",
         "qwen-image",
         "qwen-image-edit",
+        "flux.1",
+        "flux.1-kontext",
     }
 )
 # Their INT8 builds are not rotated, so they have no rotation table. ``diffusion_gguf_w8a8.mark`` rotates every layer it
-# takes from such a family: here the image side of each block (attention and MLP), the text side stays bf16.
-ROTATED_BY_THE_ROUTE = frozenset({"qwen-image", "qwen-image-edit"})
+# takes from such a family: the attention and MLP of each block, for the Qwen models on its image side only.
+ROTATED_BY_THE_ROUTE = frozenset({"qwen-image", "qwen-image-edit", "flux.1", "flux.1-kontext"})
 # Members of these families whose pictures were not compared.
-NOT_COMPARED = frozenset(
-    {
-        "black-forest-labs/FLUX.2-klein-base-9B",
-        "black-forest-labs/FLUX.2-klein-base-4B",
-    }
-)
-# Of these families only this release was compared: the first Qwen-Image, Flash and the older Edit files stay as stored.
-COMPARED_RELEASE = {
-    "qwen-image": "qwen-image-2512",
-    "qwen-image-edit": "qwen-image-edit-2511",
-}
+NOT_COMPARED = frozenset({"nvidia/Qwen-Image-Flash"})
+# The same for a model without a base of its own in the family table: FLUX.1-Krea-dev in any spelling.
+NOT_COMPARED_NAMES = {"flux.1": ("krea",)}
+# Of these families only this release was compared: the older Edit files stay as stored.
+COMPARED_RELEASE = {"qwen-image-edit": "qwen-image-edit-2511"}
 STORED_FOR_LORA_REASON = "a LoRA is on, so the GGUF file runs as stored"
 FIRST_START_REASON = (
     "the first load with this card, driver and PyTorch runs the GGUF file as stored. Studio checks its INT8 kernels "
@@ -72,8 +68,8 @@ def takes(
     base_repo: Optional[str],
     *names: Optional[str],
 ) -> bool:
-    """``names``: the checkpoint's repo and own base. ``base_repo`` of a klein 9B KV file is the stock 9B, and its
-    pictures were not compared."""
+    """``names``: the checkpoint's repo and own base. ``base_repo`` of a klein 9B KV or Krea-dev file can be the stock
+    model's, and their pictures were not compared."""
     import torch
 
     from .diffusion_families import family_pipeline_class, named_variant_base
@@ -86,7 +82,10 @@ def takes(
         and getattr(target, "dtype", None) == torch.bfloat16
         and not getattr(fam, "single_file_is_pipeline", False)
         and family in FAMILIES
-        and not any(named_variant_base(fam, n) in NOT_COMPARED for n in (base_repo, gguf_filename))
+        and not any(
+            named_variant_base(fam, n) in NOT_COMPARED for n in (base_repo, gguf_filename, *names)
+        )
+        and not _named(NOT_COMPARED_NAMES.get(family, ()), base_repo, gguf_filename, *names)
         and family_pipeline_class(fam, base_repo, gguf_filename, *names)
         == getattr(fam, "pipeline_class", None)
         and _compared_release(family, gguf_filename, base_repo)
@@ -95,18 +94,24 @@ def takes(
     )
 
 
+def _fold(text: Optional[str]) -> str:
+    return "".join(c for c in (text or "").lower() if c.isalnum())
+
+
+def _named(keys: tuple[str, ...], *names: Optional[str]) -> bool:
+    from .family_name_match import model_identity
+    return any(key in _fold(model_identity(n)) for n in names if n for key in keys)
+
+
 def _compared_release(family: Optional[str], *names: Optional[str]) -> bool:
     """The first of ``names`` that spells the model decides: a file of another release beside this one's base stays out."""
     release = COMPARED_RELEASE.get(family)
     if release is None:
         return True
 
-    def fold(text: Optional[str]) -> str:
-        return "".join(c for c in (text or "").lower() if c.isalnum())
-
-    model = fold("qwen-image")
-    named = next((fold(n) for n in names if model in fold(n)), "")
-    return fold(release) in named
+    model = _fold("qwen-image")
+    named = next((_fold(n) for n in names if model in _fold(n)), "")
+    return _fold(release) in named
 
 
 def _rotated(family: Optional[str]) -> bool:

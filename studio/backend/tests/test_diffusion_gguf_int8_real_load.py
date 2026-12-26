@@ -390,7 +390,7 @@ def test_base_z_image_on_a_new_install_downloads_no_16_bit_weights_and_runs_in_i
             "unsloth/FLUX.2-klein-base-9B-GGUF",
             "black-forest-labs/FLUX.2-klein-base-9B",
             "flux-2-klein-base-9b",
-            False,
+            True,
         ),
         # the plan names the stock 9B as base of a KV repo, and the file need not say KV
         ("x/FLUX.2-klein-9B-KV-GGUF", "black-forest-labs/FLUX.2-klein-9B", "m", False),
