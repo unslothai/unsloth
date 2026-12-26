@@ -949,16 +949,24 @@ def test_compact_document_training(checkpoint, monkeypatch, lengths):
     ids = torch.cat([tokens[:, :n] for n in lengths], dim = 1)
     positions = torch.cat([torch.arange(n) for n in lengths])[None]
     experts = next(m for m in model.modules() if type(m).__name__ == "NemoChonkExperts")
+    layers = [m for m in model.modules() if type(m).__name__ == "NemoChonkDecoderLayer"]
 
     def run(flag):
         monkeypatch.setenv("UNSLOTH_NEMOCHONK_COMPACT", flag)
         model.zero_grad(set_to_none = True)
-        rows = []
-        hook = experts.register_forward_pre_hook(lambda m, args: rows.append(args[0].size(0)))
+        rows, cells = [], dict.fromkeys(layers, 0)
+
+        def count(layer, args):
+            cells[layer] += args[0].shape[0] * args[0].shape[1]
+
+        hooks = [experts.register_forward_pre_hook(lambda m, args: rows.append(args[0].size(0)))]
+        hooks += [layer.register_forward_pre_hook(count) for layer in layers]
         try:
             out = model(ids, position_ids = positions, use_cache = False, output_hidden_states = True)
         finally:
-            hook.remove()
+            for hook in hooks:
+                hook.remove()
+        assert set(cells.values()) == {sum(rows)}
         out.logits.square().mean().backward()
         grads = {k: p.grad for k, p in model.named_parameters() if p.grad is not None}
         assert grads
@@ -971,3 +979,9 @@ def test_compact_document_training(checkpoint, monkeypatch, lengths):
         assert before == after == 46
     else:
         assert after == sum(lengths) < before
+
+
+def test_pipeline_parallel_finds_the_layer_loop(checkpoint):
+    """Pipeline parallelism reads the loop from the source of the model's forward."""
+    from unsloth.models.pp_native import _layer_call_format
+    assert _layer_call_format(load(checkpoint[1]).model, "layers") == "tensor"

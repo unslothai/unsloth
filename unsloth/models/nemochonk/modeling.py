@@ -892,25 +892,16 @@ class NemoChonkModel(NemoChonkPreTrainedModel):
                     return self._forward_documents(segments, inputs_embeds, output_hidden_states)
         if use_cache and cache is None:
             cache = NemoChonkCache(len(self.layers))
-        if attention_mask is not None and attention_mask.dim() != 2:
+        compact = isinstance(attention_mask, tuple)  # from _forward_documents
+        if attention_mask is not None and not compact and attention_mask.dim() != 2:
             raise ValueError("Unsloth: NemoChonk takes a 2-D attention mask.")
         step = StaticStep(cache, b, t, inputs_embeds.device) if is_static(cache) else None
         if step is not None and not step.fresh:
             attention_mask = step.look(attention_mask)
-        elif attention_mask is not None and bool((attention_mask != 0).all()):
+        elif attention_mask is not None and not compact and bool((attention_mask != 0).all()):
             attention_mask = None
         if step is not None and step.fresh:
             cache._unsloth_prompt_padded = attention_mask is not None
-        return self._run_layers(inputs_embeds, attention_mask, output_hidden_states, cache, step)
-
-    def _run_layers(
-        self,
-        inputs_embeds,
-        attention_mask,
-        output_hidden_states,
-        cache = None,
-        step = None,
-    ):
         streams = inputs_embeds.unsqueeze(2).expand(-1, -1, self.config.num_residual_streams, -1)
         states = [] if output_hidden_states else None
         for layer in self.layers:
@@ -921,7 +912,7 @@ class NemoChonkModel(NemoChonkPreTrainedModel):
         if states is not None:
             states.append(hidden)
         if cache is not None and step is None:
-            cache.seen += inputs_embeds.size(1)
+            cache.seen += t
         return BaseModelOutputWithPast(
             last_hidden_state = hidden,
             hidden_states = None if states is None else tuple(states),
@@ -961,8 +952,11 @@ class NemoChonkModel(NemoChonkPreTrainedModel):
                 slots = (index.view(-1) >= 0).nonzero().flatten()
                 source = index.view(-1).index_select(0, slots).to(flat.device)
                 layout = (index.to(flat.device) >= 0, slots.to(flat.device))
-                out = self._run_layers(
-                    flat.index_select(0, source)[None], layout, output_hidden_states
+                out = self.forward(
+                    inputs_embeds = flat.index_select(0, source)[None],
+                    attention_mask = layout,
+                    use_cache = False,
+                    output_hidden_states = output_hidden_states,
                 )
                 where.append(source)
                 parts.append([x[0] for x in (out.last_hidden_state, *(out.hidden_states or ()))])
