@@ -63,6 +63,33 @@ def _model(seed = 0):
     return model
 
 
+def _gpt2():
+    """Conv1D layers, whose weights PEFT transposes."""
+    torch.manual_seed(0)
+    cfg = transformers.GPT2Config(
+        vocab_size = 128,
+        n_embd = 64,
+        n_layer = _LAYERS,
+        n_head = 4,
+        n_positions = 64,
+        resid_pdrop = 0.0,
+        embd_pdrop = 0.0,
+        attn_pdrop = 0.0,
+    )
+    lcfg = LoraConfig(
+        r = 4,
+        use_dora = True,
+        fan_in_fan_out = True,
+        target_modules = ["c_attn", "c_proj", "c_fc"],
+        init_lora_weights = False,
+    )
+    model = get_peft_model(transformers.GPT2LMHeadModel(cfg).to(torch.bfloat16), lcfg)
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": False})
+    model.enable_input_require_grads()
+    model.train()
+    return model
+
+
 def _batches(steps, ga):
     g = torch.Generator().manual_seed(1)
     return [[torch.randint(0, 128, (2, 12), generator = g) for _ in range(ga)] for _ in range(steps)]
@@ -73,9 +100,10 @@ def _train(
     cache,
     steps = 3,
     ga = 4,
+    make = _model,
 ):
     mod._NORM_CACHE = cache
-    model = _model()
+    model = make()
     params = [p for p in model.parameters() if p.requires_grad]
     opt = torch.optim.AdamW(params, lr = 1e-2)
     losses, grads, norms = [], [], []
@@ -106,6 +134,14 @@ def test_one_norm_per_module_per_step_with_identical_loss_and_grads(dora_mod):
     for step0, step1 in zip(g0, g1):
         for a, b in zip(step0, step1):
             assert torch.equal(a, b)
+
+
+def test_conv1d_layers_train_with_checkpointing(dora_mod):
+    l0, g0, _ = _train(dora_mod, cache = False, make = _gpt2)
+    l1, g1, _ = _train(dora_mod, cache = True, make = _gpt2)
+    assert all(torch.equal(a, b) for a, b in zip(l0, l1))
+    for step0, step1 in zip(g0, g1):
+        assert all(torch.equal(a, b) for a, b in zip(step0, step1))
 
 
 def _out(model, ids):
