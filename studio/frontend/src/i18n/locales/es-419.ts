@@ -7116,6 +7116,7 @@ export const es419 = {
       editTitle: "Editar tarea programada",
       name: "Nombre",
       namePlaceholder: "Nombre (opcional)",
+      nameVariables: "Usa {variables} para agregar la fecha al título de cada chat.",
       instructions: "Instrucciones",
       instructionsHint: "Se envían al modelo cada vez que se ejecuta la tarea.",
       instructionsPlaceholder: "Instrucciones…",

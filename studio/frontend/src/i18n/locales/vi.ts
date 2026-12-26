@@ -7022,6 +7022,7 @@ export const vi = {
       editTitle: "Sửa tác vụ theo lịch",
       name: "Tên",
       namePlaceholder: "Tên (không bắt buộc)",
+      nameVariables: "Dùng {variables} để thêm ngày vào tiêu đề của mỗi cuộc trò chuyện.",
       instructions: "Hướng dẫn",
       instructionsHint: "Được gửi đến mô hình mỗi khi tác vụ chạy.",
       instructionsPlaceholder: "Hướng dẫn…",

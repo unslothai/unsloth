@@ -23,7 +23,12 @@ from auth import policy
 from auth.authentication import authenticated_via_api_key, get_current_subject
 from core.inference import llama_keepwarm
 from core.scheduled_tasks import scheduler as scheduler_module
-from core.scheduled_tasks.schedule import InvalidSchedule, next_run_after, parse_schedule
+from core.scheduled_tasks.schedule import (
+    InvalidSchedule,
+    next_run_after,
+    parse_schedule,
+    title_for_run,
+)
 from core.scheduled_tasks.scheduler import (
     Answer,
     RunFailed,
@@ -867,6 +872,40 @@ def test_a_run_saves_the_exchange_as_a_new_chat(monkeypatch):
     assert assistant["metadata"]["responseDetails"]["modelId"] == "gemma-3"
     duration = assistant["metadata"]["reasoningDuration"]
     assert isinstance(duration, int) and assistant["metadata"]["reasoningDurations"] == [duration]
+
+
+@pytest.mark.parametrize(
+    "title, expected",
+    [
+        ("Audit {{date}}", "Audit 2026-10-15"),
+        ("Audit {{time}}", "Audit 08:30"),
+        ("Audit {{datetime}}", "Audit 2026-10-15 08:30"),
+        ("{{ Date }} audit at {{TIME}}", "2026-10-15 audit at 08:30"),
+        ("Audit {date} {{day}} {{", "Audit {date} {{day}} {{"),
+    ],
+)
+def test_a_title_takes_the_runs_start_in_the_tasks_zone(title, expected):
+    # Still the 14th in UTC.
+    assert title_for_run(title, "Asia/Tokyo", ms("2026-10-14T23:30:59+00:00")) == expected
+
+
+def test_a_title_keeps_its_variables_when_the_zone_is_unknown():
+    assert title_for_run("Audit {{date}}", "Not/AZone", 1) == "Audit {{date}}"
+
+
+def test_a_dated_title_names_the_chat_and_its_notification_alike(client, monkeypatch):
+    task, run = claim_manual_run(title = "Audit {{datetime}}", timezone = "Asia/Tokyo")
+    run_scheduler(
+        task, run, answer = Answer(content = "Done.", reasoning = "", model = "m"), monkeypatch = monkeypatch
+    )
+
+    (finished,) = client.get("/api/scheduled-tasks/runs", params = {"since": 0}).json()["runs"]
+    expected = title_for_run("Audit {{datetime}}", "Asia/Tokyo", finished["startedAt"])
+    assert "{{" not in expected
+    assert finished["taskTitle"] == expected
+    assert studio_db.get_chat_thread(finished["threadId"])["title"] == expected
+    # The task itself keeps the variable for its next run.
+    assert db.get_task(task["id"])["title"] == "Audit {{datetime}}"
 
 
 def test_a_run_chat_is_marked_as_the_tasks_and_keeps_the_mark(monkeypatch):

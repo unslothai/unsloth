@@ -6791,6 +6791,7 @@ export const th = {
       editTitle: "แก้ไขงานตามกำหนดเวลา",
       name: "ชื่อ",
       namePlaceholder: "ชื่อ (ไม่บังคับ)",
+      nameVariables: "ใช้ {variables} เพื่อใส่วันที่ในชื่อแชตแต่ละรายการ",
       instructions: "คำสั่ง",
       instructionsHint: "ส่งไปยังโมเดลทุกครั้งที่งานทำงาน",
       instructionsPlaceholder: "คำสั่ง…",

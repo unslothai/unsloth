@@ -13,7 +13,13 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from auth import policy
 from auth.authentication import authenticated_via_api_key, get_current_subject
-from core.scheduled_tasks.schedule import InvalidSchedule, Schedule, next_run_after, parse_schedule
+from core.scheduled_tasks.schedule import (
+    InvalidSchedule,
+    Schedule,
+    next_run_after,
+    parse_schedule,
+    title_for_run,
+)
 from storage import scheduled_tasks_db as db
 
 router = APIRouter()
@@ -372,7 +378,13 @@ def scheduled_task_activity(
     current_subject: str = Depends(get_current_subject),
 ):
     """Runs finished since ``since`` (ms), for a client that notifies when results arrive."""
-    return {"now": db.now_ms(), **db.activity(since)}
+    activity = db.activity(since)
+    for run in activity["runs"]:
+        # As its chat is titled, so a notification and the chat it opens agree.
+        run["taskTitle"] = title_for_run(
+            run["taskTitle"], run["taskTimezone"], run["startedAt"] or run["createdAt"]
+        )
+    return {"now": db.now_ms(), **activity}
 
 
 @router.get("/{task_id}", response_model = ScheduledTask)

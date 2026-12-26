@@ -6901,6 +6901,7 @@ export const sv = {
       editTitle: "Redigera schemalagd uppgift",
       name: "Namn",
       namePlaceholder: "Namn (valfritt)",
+      nameVariables: "Använd {variables} för att lägga till datum i varje chatts titel.",
       instructions: "Instruktioner",
       instructionsHint: "Skickas till modellen varje gång uppgiften körs.",
       instructionsPlaceholder: "Instruktioner…",

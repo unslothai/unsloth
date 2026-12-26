@@ -6756,6 +6756,7 @@ export const he = {
       editTitle: "עריכת משימה מתוזמנת",
       name: "שם",
       namePlaceholder: "שם (אופציונלי)",
+      nameVariables: "השתמשו ב-{variables} כדי להוסיף תאריך לכותרת של כל צ'אט.",
       instructions: "הוראות",
       instructionsHint: "נשלחות למודל בכל פעם שהמשימה רצה.",
       instructionsPlaceholder: "הוראות…",

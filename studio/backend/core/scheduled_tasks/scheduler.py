@@ -21,7 +21,12 @@ from starlette.requests import Request
 
 from core.characters.prompt import ChatPrompt, ChatTurn, character_prompt, plain_prompt
 from core.inference.message_content import with_attachments
-from core.scheduled_tasks.schedule import next_run_after, parse_schedule, resolve_timezone
+from core.scheduled_tasks.schedule import (
+    next_run_after,
+    parse_schedule,
+    resolve_timezone,
+    title_for_run,
+)
 from core.training.account_jobs import job_accounts
 from loggers import get_logger
 from storage import scheduled_tasks_db as db
@@ -1843,7 +1848,7 @@ def _new_run_chat(
     studio_db.upsert_chat_thread(
         {
             "id": thread_id,
-            "title": task["title"],
+            "title": title_for_run(task["title"], task["timezone"], started_at),
             "modelType": "base",
             "modelId": checkpoint,
             "modelGgufVariant": answer.gguf_variant,

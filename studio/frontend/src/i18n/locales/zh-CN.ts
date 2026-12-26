@@ -6562,6 +6562,7 @@ export const zhCN = {
       editTitle: "编辑定时任务",
       name: "名称",
       namePlaceholder: "名称（可选）",
+      nameVariables: "使用 {variables} 在每个聊天标题中加入日期。",
       instructions: "指令",
       instructionsHint: "每次运行任务时都会发送给模型。",
       instructionsPlaceholder: "指令…",

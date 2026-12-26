@@ -6761,6 +6761,7 @@ export const it = {
       editTitle: "Modifica attività pianificata",
       name: "Nome",
       namePlaceholder: "Nome (facoltativo)",
+      nameVariables: "Usa {variables} per aggiungere la data al titolo di ogni chat.",
       instructions: "Istruzioni",
       instructionsHint: "Inviate al modello a ogni esecuzione dell’attività.",
       instructionsPlaceholder: "Istruzioni…",

@@ -550,7 +550,8 @@ def activity(since: Optional[int]) -> dict:
         if since is not None:
             rows = conn.execute(
                 """
-                SELECT r.*, t.title AS task_title, t.notify AS task_notify, t.model AS task_model
+                SELECT r.*, t.title AS task_title, t.timezone AS task_timezone,
+                    t.notify AS task_notify, t.model AS task_model
                 FROM scheduled_task_runs r
                 JOIN scheduled_tasks t ON t.id = r.task_id
                 WHERE r.finished_at IS NOT NULL AND r.finished_at >= ?
@@ -563,6 +564,7 @@ def activity(since: Optional[int]) -> dict:
                 {
                     **_run_from_row(row),
                     "taskTitle": row["task_title"],
+                    "taskTimezone": row["task_timezone"],
                     "taskNotify": row["task_notify"],
                     "taskModel": row["task_model"],
                 }

@@ -6615,6 +6615,7 @@ export const ja = {
       editTitle: "スケジュール済みタスクを編集",
       name: "名前",
       namePlaceholder: "名前（任意）",
+      nameVariables: "{variables} を使うと、各チャットのタイトルに日付を入れられます。",
       instructions: "指示",
       instructionsHint: "タスクを実行するたびにモデルへ送信されます。",
       instructionsPlaceholder: "指示…",

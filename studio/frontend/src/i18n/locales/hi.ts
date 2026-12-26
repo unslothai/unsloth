@@ -6700,6 +6700,7 @@ export const hi = {
       editTitle: "शेड्यूल किया गया टास्क संपादित करें",
       name: "नाम",
       namePlaceholder: "नाम (वैकल्पिक)",
+      nameVariables: "हर चैट के शीर्षक में तारीख जोड़ने के लिए {variables} का उपयोग करें।",
       instructions: "निर्देश",
       instructionsHint: "टास्क चलने पर हर बार मॉडल को भेजे जाते हैं।",
       instructionsPlaceholder: "निर्देश…",
