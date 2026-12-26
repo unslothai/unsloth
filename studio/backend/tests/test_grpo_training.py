@@ -266,6 +266,8 @@ def test_numeric_match_scientific_notation_fraction_limits():
     parse_number = _grpo_module().parse_number
     assert parse_number(r"1/0 \times 10^3") is None
     assert parse_number(r"\frac{0}{0} \times 10^3") is None
+    assert parse_number("4 - 3 1/0 ×10^3") is None
+    assert parse_number(r"4 - 3 \frac{1}{0} \times10^3") is None
     assert parse_number(r"1/2 \times 10^{1000000000}") is None
     assert parse_number(r"1/2 \times 10^{-1000000000}") == 0.0
     assert parse_number(r"0/2 \times 10^{1000000000}") == 0.0
@@ -477,6 +479,94 @@ def test_numeric_match_reads_thousands_separators_in_fractions(mode, fraction, v
 def test_numeric_match_rejects_malformed_thousands_separators_in_fractions():
     parse_number = _grpo_module().parse_number
     assert [parse_number(t) for t in ("12,34/2", "1/2,50", "1/2,5000")] == [2, 250, 25000]
+
+
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
+@pytest.mark.parametrize(
+    "mixed, value, fraction",
+    [
+        ("3 1/2", "3.5", "0.5"),
+        ("The total is 3 1/2.", "7/2", "1/2"),
+        (r"$3\frac{1}{2}$", "3.5", "0.5"),
+        (r"\boxed{1\,\dfrac{4}{5}}", "1.8", "0.8"),
+        ("-2 1/4", "-2.25", "0.25"),
+        ("4\n-3 1/2", "-3.5", "0.5"),
+        ("[3 1/2]", "3.5", "0.5"),
+        (r"−2\tfrac{1}{4}", "-2.25", "0.25"),
+        ("1,000 1/2", "1000.5", "0.5"),
+        (r"x \approx3\frac{1}{2}", "3.5", "0.5"),
+        (r"x \ge-3\frac{1}{2}", "-3.5", "0.5"),
+        (r"3\,1/2", "3.5", "0.5"),
+        ("-$2 1/2", "-2.5", "0.5"),
+        (r"3\frac{1}{2} \times 10^3", "3500", "500"),
+        ("-2 1/2 × 10^-2", "-0.025", "0.005"),
+    ],
+)
+def test_numeric_match_reads_mixed_numbers(mode, mixed, value, fraction):
+    spec = {"type": "numeric_match", "extract": mode}
+    completions = [mixed, _chat(mixed), value, fraction]
+    assert _score(spec, completions, [value, fraction, mixed, mixed]) == [1, 0, 1, 0]
+
+
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
+def test_numeric_match_does_not_reward_a_mixed_radicand(mode):
+    spec = {"type": "numeric_match", "extract": mode}
+    replies = [
+        "√(3 1/2)",
+        r"\sqrt{3 1/2}",
+        "∛(3 1/2)",
+        "∜(3 1/2)",
+        r"\sqrt [3]{3 1/2}",
+        r"\sqrt[ 3 ]{3 1/2}",
+        "√(3 1/2 ×10^3)",
+    ]
+    assert _score(spec, replies, ["3.5"] * 6 + ["3500"]) == [0] * 7
+
+
+@pytest.mark.parametrize(
+    "text, value",
+    [
+        ("3 -1/2", -0.5),
+        ("4 -3 1/2", 0.5),
+        (r"4 +3\frac{1}{2}", 0.5),
+        ("4 −3 1/2 ×10^3", 500),
+        ("4 - [3 1/2]", 0.5),
+        ("-(3 1/2)", 0.5),
+        (r"−\left[3 1/2 \times10^3\right]", 500),
+        (r"4 - \left[3\frac{1}{2} \times10^3\right]", 3),
+        (r"4 - \left[3 1/2 \times10^3\right]", 500),
+        ("[4] +3 1/2", 0.5),
+        ("|4| -3 1/2", 0.5),
+        (r"\lvert4\rvert -3 1/2", 0.5),
+        (r"\lbrack4\rbrack -3 1/2", 0.5),
+        ("4 - [1 ×10^3]", 1000),
+        ("-$3 -1/2", -0.5),
+        ("-$3 5/2", 2.5),
+        ("-$3 5/2 ×10^3", 2500),
+        (r"3-\frac{1}{2} \times10^3", 3),
+        ("3 -1/2 ×10^3", 3),
+        ("2 / 3 1/2 ×10^3", 500),
+        (r"3-\frac{1}{2}", -0.5),
+        (r"3 + \frac{1}{2}", 0.5),
+        ("3 5/2", 2.5),
+        ("3 0/2", 0.0),
+        ("3, 1/2", 0.5),
+        ("Step 3: 1/2", 0.5),
+        ("Step 3\n1/2", 0.5),
+        ("Step 3\r1/2", 0.5),
+        ("1e-3 1/2", 0.5),
+        ("3 1/+2", 0.5),
+        ("1 / 3 1/2", 0.5),
+        ("2 ^ 3 1/2", 0.5),
+        ("x_3 1/2", 0.5),
+        ("2/3 1/2", 0.5),
+        ("2^3 1/2", 0.5),
+        ("0.3 1/2", 0.5),
+    ],
+)
+def test_numeric_match_keeps_fractions_that_only_follow_a_number(text, value):
+    from core.training.grpo import parse_number
+    assert parse_number(text) == value
 
 
 def test_numeric_match_reads_gsm8k_answers_and_tolerates_formatting():
