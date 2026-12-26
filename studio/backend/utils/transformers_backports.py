@@ -6,7 +6,7 @@ import os
 
 
 def _load_import_fixes():
-    """Loads unsloth/import_fixes.py by path: importing unsloth inits GPU stack."""
+    """unsloth import inits GPU stack"""
     spec = importlib.util.find_spec("unsloth")
     for root in list(spec.submodule_search_locations or []) if spec else []:
         path = os.path.join(root, "import_fixes.py")
@@ -19,7 +19,7 @@ def _load_import_fixes():
 
 
 def install() -> None:
-    """Call after sidecar joins sys.path, before from_pretrained."""
+    """After sidecar joins sys.path, before from_pretrained."""
     fixes = _load_import_fixes()
     fixes.fix_transformers_untrusted_config_fields()
     fixes.fix_transformers_tokenizer_config_vocab_file_override()

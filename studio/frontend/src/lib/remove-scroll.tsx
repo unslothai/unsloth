@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Replaces react-remove-scroll: its document listeners make WebKit restyle whole page. */
+/** Avoids WebKit whole-page restyles. */
 
 import { forwardRef, type ReactElement, useEffect } from "react";
 import type { IRemoveScrollProps } from "react-remove-scroll/dist/es2015/types";
@@ -27,7 +27,7 @@ function ScrollLockSideCar({ removeScrollBar }: { removeScrollBar?: boolean }): 
   return null;
 }
 
-// React 19 ignores defaultProps, Radix passes none; without these defaults the lock never engages.
+// React 19 ignores defaultProps.
 const RemoveScrollLock = forwardRef<HTMLElement, IRemoveScrollProps>(function RemoveScroll(
   { enabled = true, removeScrollBar = true, inert = false, ...props },
   ref,

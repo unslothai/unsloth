@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""RAG config; every value is env-overridable."""
-
 from __future__ import annotations
 
 import os
@@ -18,9 +16,9 @@ TOP_K_DENSE = int(os.environ.get("RAG_TOP_K_DENSE", "30"))
 TOP_K_HYBRID = int(os.environ.get("RAG_TOP_K_HYBRID", "10"))
 RRF_K = int(os.environ.get("RAG_RRF_K", "60"))
 DENSE_WEIGHT = float(os.environ.get("RAG_DENSE_WEIGHT", "0.7"))
-# How far each earlier question pulls a follow-up's search; more than this drags a new topic back to the old one.
+# Pull of each earlier question on a follow-up; more drags a new topic to the old one.
 CONTEXT_WEIGHT = float(os.environ.get("RAG_CONTEXT_WEIGHT", "0.15"))
-# Its words may pull harder than its meaning: a product or person's name is what the follow-up leaves out.
+# Words may pull harder than meaning: a follow-up leaves out the name.
 CONTEXT_WORD_WEIGHT = float(os.environ.get("RAG_CONTEXT_WORD_WEIGHT", "0.3"))
 
 DEFAULT_RERANK_REPO = "gpustack/bge-reranker-v2-m3-GGUF"
@@ -75,7 +73,7 @@ DOCUMENT_UPLOAD_EXTS = frozenset(
     """.split()
 )
 _PARSEABLE_EXTS = SUPPORTED_UPLOAD_EXTS | SOURCE_TEXT_EXTS | DOCUMENT_UPLOAD_EXTS
-# RAG_UPLOAD_EXTS can only narrow the types: one without a parser would fail every ingest.
+# Can only narrow: a type without a parser would fail every ingest.
 _requested_exts = {
     "." + ext.strip().lstrip(".").lower()
     for ext in os.environ.get("RAG_UPLOAD_EXTS", "").split(",")
@@ -112,7 +110,7 @@ FOLDER_MAX_FILES = int(os.environ.get("RAG_FOLDER_MAX_FILES", "10000"))
 FOLDER_MAX_TEXT_BYTES = int(os.environ.get("RAG_FOLDER_MAX_TEXT_BYTES", str(20 * 1024 * 1024)))
 FOLDER_JOB_HISTORY_LIMIT = int(os.environ.get("RAG_FOLDER_JOB_HISTORY_LIMIT", "200"))
 FOLDER_INGEST_WORKERS = int(os.environ.get("RAG_FOLDER_INGEST_WORKERS", "2"))
-# Linked-folder indexing waits while a local chat generates, else it starves decode (#16992).
+# Folder indexing waits while local chat runs, else it starves decode (#16992).
 FOLDER_YIELD_TO_CHAT = os.environ.get("RAG_FOLDER_YIELD_TO_CHAT", "1") != "0"
 FOLDER_INGEST_IN_FLIGHT = int(os.environ.get("RAG_FOLDER_INGEST_IN_FLIGHT", "16"))
 FOLDER_INGEST_BATCH_FILE_BYTES = int(
@@ -245,7 +243,7 @@ def effective_gguf_repo() -> str:
 
 
 def effective_gguf_repo_for_embedding_model(model: str) -> str:
-    """The resolved repo is part of vector identity: two conversions of one model must not mix vectors."""
+    """Part of vector identity: two conversions of one model must not mix vectors."""
     if "RAG_EMBED_GGUF_REPO" in os.environ:
         return EMBED_GGUF_REPO
     try:
@@ -261,7 +259,7 @@ def effective_gguf_repo_for_embedding_model(model: str) -> str:
 
 EMBED_GGUF_REPO = os.environ.get("RAG_EMBED_GGUF_REPO", "unsloth/bge-small-en-v1.5-GGUF")
 EMBED_GGUF_VARIANT = os.environ.get("RAG_EMBED_GGUF_VARIANT", "F16")
-# Lowercase substrings of models that overflow float16 to NaN, so they default to Q8_0.
+# Lowercase substrings; these overflow float16 to NaN, so default to Q8_0.
 FLOAT16_UNSAFE_MODELS = ("embeddinggemma",)
 
 

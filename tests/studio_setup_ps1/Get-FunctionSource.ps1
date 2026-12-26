@@ -1,23 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 <#
 .SYNOPSIS
-    Extracts a single `function NAME { ... }` block from a PowerShell script by
-    brace-matching, WITHOUT executing the script.
-
-.DESCRIPTION
-    studio/setup.ps1 is a top-level executing installer (it runs install steps at
-    load), so it cannot be dot-sourced directly in a test. This helper pulls just
-    the requested function's source text out of the file so a test can dot-source
-    ONLY that function.
-
-    Brace matching is naive (it counts '{' / '}' without a full tokenizer). It is
-    safe for the pure helper functions targeted here because their bodies contain
-    only balanced braces (e.g. `${env:ProgramFiles(x86)}` is self-balanced) and no
-    here-strings/comments with stray unbalanced braces.
-
-.EXAMPLE
-    $src = Get-FunctionSource -Path studio/setup.ps1 -Name Get-VcBuildCustomizationsDir
-    . ([scriptblock]::Create($src))   # defines the function in the current scope
+Returns a function's text unrun; its braces must balance.
 #>
 function Get-FunctionSource {
     [CmdletBinding()]

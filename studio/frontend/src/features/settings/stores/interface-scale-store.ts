@@ -39,7 +39,7 @@ const guardedLocalStorage: StateStorage = {
     try {
       window.localStorage.setItem(name, value);
     } catch {
-      // ignore: scale stays in memory this session
+      // Scale stays in memory.
     }
   },
   removeItem: (name) => {

@@ -35,7 +35,6 @@ const serial = createSerialQueue();
 
 let guardSupport: Promise<boolean> | null = null;
 
-/** An old backend could apply a probing patch. */
 async function probeServedSchema(): Promise<GuardProbe> {
   try {
     const response = await authFetch("/openapi.json");
@@ -87,7 +86,7 @@ async function runRepairPass(threads: ThreadRecord[]): Promise<number> {
     return 0;
   }
 
-  // Not Dexie: pruned rows could revive deleted prompts.
+  // Not Dexie: revives deleted prompts.
   const repairs = planLegacyTitleRepairs(candidates, messages);
 
   const withoutMessages = threadsMissingMessages(ids, messages);
@@ -96,7 +95,7 @@ async function runRepairPass(threads: ThreadRecord[]): Promise<number> {
     try {
       imported = await listChatImportLedger();
     } catch {
-      // Undecided: keep all retryable.
+      // Retry.
     }
     for (const id of threadsAwaitingImport(ids, messages, imported)) {
       attempted.delete(id);
@@ -106,7 +105,7 @@ async function runRepairPass(threads: ThreadRecord[]): Promise<number> {
   let repaired = 0;
   await runWithConcurrency(repairs, REPAIR_CONCURRENCY, async (repair) => {
     try {
-      // updateStoredChatThread would re-import deleted threads.
+      // updateStoredChatThread re-imports deleted ones.
       await updateChatThread(
         repair.threadId,
         { title: repair.title },

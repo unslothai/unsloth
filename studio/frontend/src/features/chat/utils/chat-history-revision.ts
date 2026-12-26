@@ -62,7 +62,7 @@ function writeRevision(): void {
   try {
     store.setItem(CHAT_HISTORY_REVISION_KEY, `${Date.now()}.${Math.random()}`);
   } catch {
-    // Full quota costs one stale open, not correctness: other tabs revalidate.
+    // Full quota costs one stale open: other tabs revalidate.
   }
 }
 

@@ -122,7 +122,7 @@ def load(fake_runtime, monkeypatch):  # noqa: F811
         return events, error
 
     yield run
-    # processor_class cached a class built on the stand-in torch; later tests need the real one.
+    # processor_class cached a class built on the stand-in torch.
     from core.inference.video_ltx25_stg_gates import processor_class
 
     processor_class.cache_clear()

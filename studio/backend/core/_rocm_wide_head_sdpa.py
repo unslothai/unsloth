@@ -114,7 +114,7 @@ def linux_wide_heads_untrusted(device: Any = None) -> bool:
         return False
 
 
-# Backend flags are process-wide: first call in flight saves them and pins math, last restores.
+# Process-wide flags: first call in saves, last restores.
 _HELD = [0, None]
 _LOCK = threading.Lock()
 
@@ -124,7 +124,7 @@ def _math_on() -> None:
     with _LOCK:
         if _HELD[0] == 0:
             _HELD[1] = _cur_sdpa_kernel_backends()
-        # Re-pin: another thread's sdpa_kernel may have changed flags.
+        # Another thread's sdpa_kernel may have changed flags.
         _sdpa_kernel([SDPBackend.MATH])
         _HELD[0] += 1
 
@@ -155,7 +155,7 @@ _ORIGINALS: dict = {}
 
 
 def _math_only(token: str, query: Any, key: Any, value: Any, *args: Any, **kwargs: Any) -> Any:
-    """allow_in_graph: Dynamo can't enter the lock; restore run-time, not trace-time, backends."""
+    """allow_in_graph: Dynamo can't enter the lock; restore run-time backends."""
     if not _card_untrusted(getattr(query, "device", None)):
         return _ORIGINALS[token](query, key, value, *args, **kwargs)
     _math_on()
