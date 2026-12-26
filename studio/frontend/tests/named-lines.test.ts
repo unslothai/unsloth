@@ -215,6 +215,7 @@ test("a question or an error message about another file adds none of its lines",
     ...["What does line 12 of app.py.bak do?", "What does line 12 of report.pdf say?", "Unlike app.py, what does line 12 of report.docx say?", "line 12 of notes.epub"],
     ...["What does line 12 of .env do?", "What does line 12 of config/settings.unknown do?"],
     ...["What does line 12 of C:\\src\\other.py do?", 'What does line 12 of "C:\\src\\other.py" do?', "What does line 12 of the file C:\\src\\other.py do?"],
+    ...["Explain line 12 to 40th line of other.py", "line 12th line of other.py"],
   ]);
   expect(lines(row(12)), [code], [
     ...["app.py:12:5: error: bad", 'File "/srv/app.py", line 12, called from other.py', "In app.py, why does line 12 import other.py?"],
