@@ -127,23 +127,39 @@ def test_zeros_from_a_checkpoint_are_lifted_before_the_first_step():
     assert len(seen) == 1 and (seen[0][0] == 1).all() and not seen[0][1:].any()
 
 
-def test_a_step_on_another_kernel_is_lifted_too():
-    q1, q2 = _maps()
-    calls = []
+def test_a_step_on_another_kernel_reads_no_zero_second_moment(monkeypatch):
+    seen = []
 
     def update(optimizer_name, g, p, state1, state2, beta1, beta2, beta3, alpha, eps, step, lr, qmap1, qmap2,
                absmax1, absmax2, weight_decay = 0.0, gnorm_scale = 1.0, skip_zeros = False):  # fmt: skip
-        calls.append(optimizer_name)
-        state1.fill_(200)
-        state2.zero_()
+        seen.append(float(qmap2[0]))
+
+    def step(name, q2):
+        q1, codes = _maps()[0], (torch.zeros(512, dtype = torch.uint8) for _ in range(2))
+        routed(name, torch.zeros(512), torch.zeros(512), *codes, 0.9, 0.999, 0.0, 0.0, 1e-8, 1, LR, q1, q2,
+               torch.zeros(2), torch.zeros(2), skip_zeros = True)  # fmt: skip
 
     routed = own._route_8bit_blockwise(update)
-    for name, floored in (("adam", True), ("lamb", False)):
-        s1, s2 = (torch.zeros(512, dtype = torch.uint8) for _ in range(2))
-        routed(name, torch.zeros(512), torch.zeros(512), s1, s2, 0.9, 0.999, 0.0, 0.0, 1e-8, 1, LR, q1, q2,
-               torch.zeros(2), torch.zeros(2), skip_zeros = True)  # fmt: skip
-        assert bool(s2.any()) is floored, name
-    assert calls == ["adam", "lamb"]
+    q2 = _maps()[1]
+    smallest = float(q2[1])
+    assert float(q2[0]) == 0 < smallest
+    monkeypatch.setenv("UNSLOTH_8BIT_SECOND_MOMENT_FLOOR", "0")
+    step("adam", q2)
+    monkeypatch.delenv("UNSLOTH_8BIT_SECOND_MOMENT_FLOOR")
+    step("lamb", q2)
+    step("adam", q2)
+    step("ademamix", q2)  # the same table: written once
+    assert seen == [0.0, 0.0, smallest, smallest]
+    assert torch.equal(q2[1:], _maps()[1][1:]) and (q2.diff() >= 0).all()
+
+
+@pytest.mark.parametrize("name", ["adam", "ademamix"])
+def test_a_table_without_a_zero_stops_the_jump(name, monkeypatch):
+    maps = _maps()
+    own._no_zero_second_moment(maps[1])
+    monkeypatch.setitem(globals(), "_maps", lambda: maps)
+    limit = (1.1 if name == "adam" else 7) * LR
+    assert _shim_steps(name, range(1, 6), False)[0] < limit
 
 
 def test_the_hook_goes_after_its_one_use():

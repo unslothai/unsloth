@@ -668,7 +668,8 @@ def _paged_on_device(a):
 
 
 def lift_zero_second_moment(state1, state2, qmap1):
-    """Lift zero state2 codes beside nonzero state1 (two moments for AdEMAMix), for codes another kernel wrote."""
+    """The floor for codes stored without it (a checkpoint from before the floor): a zero second moment beside a nonzero
+    first one becomes the smallest code. state1 may hold AdEMAMix's two moments."""
     if not all(torch.is_tensor(t) for t in (state1, state2, qmap1)) or not floors_second_moment():
         return
     if state1.dtype != torch.uint8 or state2.dtype != torch.uint8 or not state2.numel():
@@ -682,6 +683,26 @@ def lift_zero_second_moment(state1, state2, qmap1):
             return
         moving = moving.reshape(state2.shape).to(state2.device)
         state2.masked_fill_(moving & (state2 == 0), 1)
+
+
+# id(qmap2) -> weakref, for the tables _no_zero_second_moment changed.
+_NO_ZERO = {}
+
+
+def _no_zero_second_moment(qmap2):
+    """The floor for bitsandbytes' own kernel: code 0 of the state's table reads as the smallest positive value, so no
+    second moment reads as 0. One write per table (all weights of a device share one), nothing per step."""
+    key = id(qmap2)
+    seen = _NO_ZERO.get(key)
+    if (seen is not None and seen() is qmap2) or not floors_second_moment():
+        return
+    if not torch.is_tensor(qmap2) or qmap2.numel() != 256:
+        return
+    with torch.no_grad():
+        qmap2[0] = qmap2[1]
+    _NO_ZERO[key] = weakref.ref(
+        qmap2, lambda ref: _NO_ZERO.pop(key) if _NO_ZERO.get(key) is ref else None
+    )
 
 
 def lift_loaded_zeros(optimizer):
@@ -722,11 +743,9 @@ def _route_8bit_blockwise(original):
             if step is not None and step(_paged_on_device(a)):
                 ROUTED[counter] += 1
                 return None
-        out = original(*args, **kwargs)
         if a is not None and a.get("optimizer_name") in ("adam", "ademamix"):
-            a = _paged_on_device(a)
-            lift_zero_second_moment(a.get("state1"), a.get("state2"), a.get("qmap1"))
-        return out
+            _no_zero_second_moment(a.get("qmap2"))
+        return original(*args, **kwargs)
 
     optimizer_update_8bit_blockwise.__dict__[_MARK] = True
     return optimizer_update_8bit_blockwise
