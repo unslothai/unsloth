@@ -138,13 +138,38 @@ def _config_read_key(model_name: str, cfg_name: str, hf_token) -> Optional[tuple
         return None
 
 
-def hub_config_path(model_name: str, cfg_name: str, hf_token) -> Optional[str]:
-    """Hub config path, None when absent, raises on other failures; probes first so 404s aren't cached."""
+def hub_config_path(
+    model_name: str,
+    cfg_name: str,
+    hf_token,
+    commits: Optional[list] = None,
+) -> Optional[str]:
+    """Hub config path, None when absent, raises on other failures; probes first so 404s aren't cached.
+    One ``commits`` list per repo pass: an answer names its commit and proves read access."""
     from huggingface_hub import hf_hub_download
     from huggingface_hub.errors import LocalEntryNotFoundError
+    from huggingface_hub.file_download import (
+        _cache_commit_hash_for_specific_revision,
+        repo_folder_name,
+    )
     from huggingface_hub.utils import EntryNotFoundError
     from hub.utils.hf_tokens import anonymous_retrying
     from utils.hf_probe import hf_file_definitely_absent
+    from utils.models.model_config import commit_listing
+
+    def on_disk() -> Optional[str]:
+        commit = commits[-1] if commits else None
+        if not commit:
+            return None
+        repo = repo_folder_name(repo_id = model_name, repo_type = "model")
+        folder = os.path.join(active_hf_hub_cache(), repo)
+        path = os.path.join(folder, "snapshots", commit, *cfg_name.split("/"))
+        if not os.path.isfile(path):
+            return None
+        # As hf_hub_download does: a load that finds the Hub gone reads the commit this ref names.
+        with contextlib.suppress(OSError):
+            _cache_commit_hash_for_specific_revision(folder, "main", commit)
+        return path
 
     hf_hub_download = anonymous_retrying(hf_hub_download)
     reads = _CONFIG_READS.get()
@@ -154,9 +179,14 @@ def hub_config_path(model_name: str, cfg_name: str, hf_token) -> Optional[str]:
         # A kept path purged from the cache meanwhile is read again.
         if path is None or os.path.isfile(path):
             return path
-    if hf_file_definitely_absent(model_name, cfg_name, token = hf_token):
+    listed = commit_listing(model_name, hf_token, commits[-1]) if commits and commits[-1] else None
+    if (path := on_disk()) is not None:
+        pass
+    elif listed is not None and cfg_name not in listed:
         path = None
-    else:
+    elif hf_file_definitely_absent(model_name, cfg_name, token = hf_token, commits = commits):
+        path = None
+    elif (path := on_disk()) is None:
         try:
             path = hf_hub_download(
                 model_name,
@@ -169,6 +199,9 @@ def hub_config_path(model_name: str, cfg_name: str, hf_token) -> Optional[str]:
             if isinstance(exc, LocalEntryNotFoundError):
                 return None
             path = None
+        # The download asked again: unless it got the commit named before, the next config asks, too.
+        if commits and (path is None or commits[-1] not in pathlib.Path(path).parts):
+            commits.clear()
     if key is not None:
         reads[key] = path
     return path
@@ -687,9 +720,10 @@ def repo_remote_code_files(
         # Refs from EVERY config that can declare auto_map; an unreadable one could hide one, so fail closed.
         refs = set()
         cfg_names = list(remote_code_config_paths(load_subdirs))
+        commits: list = []
         for cfg_name in cfg_names:
             try:
-                cfg_path = hub_config_path(model_name, cfg_name, hf_token)
+                cfg_path = hub_config_path(model_name, cfg_name, hf_token, commits)
             except Exception as exc:
                 raise RemoteCodeUnscannable(
                     f"{model_name}: config {cfg_name} could not be fetched ({exc})"
@@ -851,9 +885,10 @@ def external_auto_map_repos(
             return repos
 
         cfg_names = list(remote_code_config_paths(load_subdirs))
+        commits: list = []
         for cfg_name in cfg_names:
             try:
-                cfg_path = hub_config_path(model_name, cfg_name, hf_token)
+                cfg_path = hub_config_path(model_name, cfg_name, hf_token, commits)
             except Exception:
                 continue
             if cfg_path is None:
