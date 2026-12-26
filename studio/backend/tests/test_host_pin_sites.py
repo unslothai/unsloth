@@ -125,9 +125,16 @@ _REACHED_THROUGH_A_GATE = {
 }
 
 
+def _parsed(paths, *names):
+    """(path, tree) of the files that hold one of the names: parsing all of core/ takes seconds."""
+    for path in sorted(paths):
+        text = path.read_text(encoding = "utf-8")
+        if any(name in text for name in names):
+            yield path, ast.parse(text)
+
+
 def _pin_sites():
-    for path in sorted((BACKEND / "core").rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding = "utf-8"))
+    for path, tree in _parsed((BACKEND / "core").rglob("*.py"), "pin_memory", "cudaHostRegister"):
         rel = path.relative_to(BACKEND).as_posix()
 
         def visit(node, chain):
@@ -186,8 +193,7 @@ def test_the_group_pin_helper_is_reached_only_through_the_group_pinner():
 def test_every_cuda_group_offload_stream_asks_the_predicate():
     # diffusers pins every streamed group's host copy, so use_stream is itself a pinning decision.
     loose = []
-    for path in sorted((BACKEND / "core" / "inference").glob("*.py")):
-        tree = ast.parse(path.read_text(encoding = "utf-8"))
+    for path, tree in _parsed((BACKEND / "core" / "inference").glob("*.py"), "use_stream"):
         for node in ast.walk(tree):
             value = None
             if isinstance(node, ast.Assign) and any(
@@ -260,8 +266,7 @@ def test_only_deviceless_sites_ask_the_predicate_without_a_device():
         ("core/training/diffusion_lora_trainer.py", "_build_sdxl_latent_cache"),
     }
     bare = set()
-    for path in sorted((BACKEND / "core").rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding = "utf-8"))
+    for path, tree in _parsed((BACKEND / "core").rglob("*.py"), "host_pinning_allowed"):
         rel = path.relative_to(BACKEND).as_posix()
         for fn in ast.walk(tree):
             if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
