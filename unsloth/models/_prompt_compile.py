@@ -13,10 +13,9 @@
 
 """When generate() runs a prompt through torch.compile.
 
-Compiling the prompt takes half a minute to minutes before the first answer, again for some new batch sizes, and makes the
-prompt pass about 10% (Qwen4) to 50% (DeepSeek-V4.1) faster. So the first prompts run without it, and batches switch once they have run enough prompts for the
-compile to pay back (GRPO, long evaluation loops). One prompt at a time never switches: a chat would stop for a minute to
-save less than a second per answer. Training and evaluation passes outside generate() compile as before.
+Compiling the prompt delays the first answer by 9 to 33 seconds, again for some new batch sizes, and makes the prompt pass 7 to
+23% faster. So the first prompts run without it, and batches switch once they have run enough prompts for the compile to pay
+back (GRPO, long evaluation loops). One prompt at a time never switches: a chat would stop to save milliseconds. Training and evaluation passes outside generate() compile as before.
 
 UNSLOTH_COMPILE_PROMPT = 1 / 0 compiles every prompt / none."""
 
@@ -30,12 +29,10 @@ except ImportError:
 
 __all__ = ["PromptPass"]
 
-# Prompt tokens x layers x hidden size after which compiling has paid back: 1.5 times the break-even of a small Qwen4 on an
-# RTX 3090 (compiling cost 33 s and made batches of 4 x 512 to 16 x 512 tokens 8 to 11% faster).
+# Prompt tokens x layers x hidden size after which compiling has paid back: 1.5 times the largest break-even measured on an
+# RTX 3090 (Qwen4 18 million x 5120, Qwen3.5 14, Gemma 4 26B 3.4).
 _COMPILE_AFTER = 28_000_000 * 5120
 _WORK = "_unsloth_prompt_work"
-# Rows x columns of the smallest prompt that ran out of memory uncompiled.
-_TOO_LARGE = "_unsloth_prompt_too_large"
 # These decide in their own forward.
 _OWN_RULE = ("deepseek_v41",)
 
@@ -61,7 +58,6 @@ class PromptPass:
     def __init__(self, model, inputs, kwargs):
         self.model = model
         self.uncompiled = False
-        self.failed = False  # the uncompiled prompt itself raised, and compiled it may fit
         self.scope = self.handle = None
         rows = inputs.shape[0]
         given = (inputs, kwargs.get("inputs_embeds"), kwargs.get("attention_mask"))
@@ -69,7 +65,6 @@ class PromptPass:
         chunk = _setting(kwargs, model, "prefill_chunk_size")
         self.passes = math.ceil(columns / chunk) if chunk and columns else 1
         flag = os.environ.get("UNSLOTH_COMPILE_PROMPT", "auto").strip()
-        self.never = flag == "0"
         config = _text_config(model)
         if (
             unsloth_eager_decode is None
@@ -82,10 +77,7 @@ class PromptPass:
             int(_setting(kwargs, model, "num_return_sequences") or 1),
             int(_setting(kwargs, model, "num_beams") or 1),
         )
-        self.size = rows * columns
-        if not self.never and self.size >= model.__dict__.get(_TOO_LARGE, float("inf")):
-            return
-        if not self.never and rows > 1:
+        if flag != "0" and rows > 1:
             done = model.__dict__.get(_WORK, 0)
             if done >= _COMPILE_AFTER:
                 return
@@ -93,12 +85,6 @@ class PromptPass:
             width = getattr(config, "hidden_size", None) or 1
             model.__dict__[_WORK] = done + rows * columns * layers * width
         self.uncompiled = True
-
-    def compile_this_size(self):
-        """After a prompt that ran out of memory uncompiled: compiled it needs less. So does every larger one, from now
-        on without trying."""
-        self.uncompiled = self.failed = False
-        self.model.__dict__[_TOO_LARGE] = self.size
 
     def __enter__(self):
         if self.uncompiled:
@@ -121,6 +107,5 @@ class PromptPass:
             scope.__exit__(None, None, None)
 
     def __exit__(self, *exc):
-        self.failed = self.scope is not None and exc[0] is not None and not self.never
         self._leave()
         return False

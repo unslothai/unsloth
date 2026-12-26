@@ -3072,14 +3072,12 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
             ):
                 return self._old_generate(*args, **kwargs)
         except torch.cuda.OutOfMemoryError:
-            if not _generic_decode_graphs.redoable(self, kwargs, graphed = prompt_pass.failed):
+            if not _generic_decode_graphs.redoable(self, kwargs, graphed = False):
                 raise
         finally:
             _clear_generation_caches(self)
         # Outside the handler: its traceback would keep the failed frames allocated.
         _generic_decode_graphs.redo_eagerly(self, graphed = False)
-        if prompt_pass.failed:
-            prompt_pass.compile_this_size()
         try:
             with (
                 _get_inference_mode_context_manager(self),
@@ -3221,9 +3219,7 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
                 else:
                     output = _run(_GraphDecodeSteps(self, kwargs), "graph")
             except torch.cuda.OutOfMemoryError:
-                if not _generic_decode_graphs.redoable(
-                    self, kwargs, graphed = plan == "graph" or prompt_pass.failed
-                ):
+                if not _generic_decode_graphs.redoable(self, kwargs, graphed = plan == "graph"):
                     raise
                 out_of_memory = True
             if out_of_memory:
@@ -3232,8 +3228,6 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
                 _generic_decode_graphs.redo_eagerly(self, graphed = plan == "graph")
                 _clear_generation_caches(self)
                 _generic_decode_graphs.set_rng_state(rng)
-                if prompt_pass.failed:
-                    prompt_pass.compile_this_size()
                 if compile_decode:
                     decode_scope.eager = True
                 with _decode_graphs.eager_scope():

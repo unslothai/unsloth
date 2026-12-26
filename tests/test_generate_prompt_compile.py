@@ -115,33 +115,13 @@ def test_the_environment_variable_decides(model, monkeypatch, flag, kind):
     assert all(_run(model, rows)[0] == {kind} for rows in (1, 2, 2, 2))
 
 
-@pytest.mark.parametrize("rows", [1, 2])
-def test_a_prompt_that_runs_out_of_memory_runs_again_compiled(model, rows):
-    want = _run(model, rows)[1]
-    model.fail.append(("plain", PROMPT))
-    kinds, out = _run(model, rows)
-    assert kinds == {"plain", "compiled"} and torch.equal(out, want)
-    # That size and larger ones compile at once, smaller ones stay with the rule.
-    assert _run(model, rows)[0] == {"compiled"}
-    assert _run(model, rows, prompt = PROMPT + 1)[0] == {"compiled"}
-    assert _run(model, rows, prompt = PROMPT - 1)[0] == {"plain"}
-
-
-def test_running_out_of_memory_later_is_not_the_prompts_fault(model, monkeypatch):
-    _run(model, 2)
-    model.fail.append(("compiled", 1))
+@pytest.mark.parametrize("fails", [("plain", PROMPT), ("compiled", 1)])
+def test_an_error_inside_generate_leaves_nothing_behind(model, fails):
+    model.fail.append(fails)
     with pytest.raises(torch.OutOfMemoryError):
         _run(model, 2)
     assert not eager_decode_active() and not model._forward_hooks
     assert _run(model, 2)[0] == {"plain"}
-
-
-def test_no_prompt_compiles_after_running_out_of_memory_when_that_is_off(model, monkeypatch):
-    monkeypatch.setenv("UNSLOTH_COMPILE_PROMPT", "0")
-    model.fail.append(("plain", PROMPT))
-    with pytest.raises(torch.OutOfMemoryError):
-        _run(model, 2)
-    assert "compiled" not in {kind for kind, _ in model.log}
 
 
 def test_every_chunk_of_a_prompt_runs_uncompiled(model):

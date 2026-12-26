@@ -1738,9 +1738,6 @@ def test_fastmodel_flash_attention_oom_frees_kept_codes(monkeypatch, fake, attn)
     from unsloth.models import _generic_decode_graphs as gg
     from unsloth.models import vision
 
-    monkeypatch.setenv(
-        "UNSLOTH_COMPILE_PROMPT", "1"
-    )  # an uncompiled prompt is retried without codes too
     m = _packed_linear()
     m.mxfp4_quant_state()._codes()
     model = _fastmodel(m, attn)
