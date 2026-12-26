@@ -130,17 +130,15 @@ def causal_lm_classes():
     return out
 
 
-def _tiny_configs(model_type):
-    from transformers.models.auto.configuration_auto import CONFIG_MAPPING
-
-    cls = CONFIG_MAPPING[model_type]
-    default = cls()
+def _small_values(default, cls, unset):
+    """The small values for the attributes `default` has; `unset`: also for those it leaves at None."""
 
     def has(key):
         try:
-            return getattr(default, key, None) is not None
+            value = getattr(default, key, None)
         except Exception:  # Gemma 4: an attribute that differs per layer
             return False
+        return value is not None or (unset and key in vars(default))
 
     values = {k: v for k, v in _SMALL.items() if has(k) or k in getattr(cls, "attribute_map", {})}
     if "num_experts_per_tok" in vars(default):  # None by default in DeepSeek V2
@@ -154,14 +152,35 @@ def _tiny_configs(model_type):
         depth = max(2, len(kinds))
         values["layer_types"] = (kinds * 2)[:depth]
     values.update({k: depth for k in _DEPTH if has(k)})
+    if has("num_kv_shared_layers"):  # Gemma 3n: the last layers read another layer's keys
+        values["num_kv_shared_layers"] = 0
+    if "attention_types" in vars(default):  # GPT-Neo
+        values["attention_types"] = [[["global", "local"], depth // 2]]
+    return values
+
+
+def _tiny_configs(model_type):
+    from transformers.models.auto.configuration_auto import CONFIG_MAPPING
+
+    cls = CONFIG_MAPPING[model_type]
+    default = cls()
+    parts = {
+        key: value
+        for key, value in vars(default).items()
+        if key.endswith("_config") and hasattr(value, "to_dict") and hasattr(value, "model_type")
+    }
     error = None
-    for left_out in _LEAVE_OUT:
-        try:
-            config = cls(**{k: v for k, v in values.items() if k not in left_out})
-        except Exception as e:
-            error = e
-        else:
-            yield config
+    for unset in (False, True):
+        values = _small_values(default, cls, unset)
+        # Images are not sent, but the vision and audio parts are built too.
+        small = {k: type(v)(**_small_values(v, type(v), unset)) for k, v in parts.items()}
+        for left_out in _LEAVE_OUT:
+            try:
+                config = cls(**{k: v for k, v in {**values, **small}.items() if k not in left_out})
+            except Exception as e:
+                error = e
+            else:
+                yield config
     if error is not None:
         raise error
 
