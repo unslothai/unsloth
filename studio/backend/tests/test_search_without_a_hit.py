@@ -53,6 +53,11 @@ def _run(command, folder):
         ("test -f c.txt", f"{FALSE}."),
         ("[ 1 = 2 ] && echo same", f"{FALSE}."),
         ("[[ -d c ]]", f"{FALSE}."),
+        ("cat a.txt | \\\n  grep nine", f"{NONE}."),
+        ("cat a.txt |\n  grep nine", f"{NONE}."),
+        ("grep nine a.txt > out.txt 2>&1", f"{NONE}."),
+        ("grep nine <<< one", f"{NONE}."),
+        ("for f in a.txt b.txt; do cat $f; done | grep nine", f"{NONE}."),
     ],
 )
 def test_the_answer_no_is_no_failure(command, expected, folder):
@@ -87,6 +92,24 @@ def test_the_answer_no_is_no_failure(command, expected, folder):
         "'my grep' x; false",
         "cat <<X | false\ngrep a b\nX",
         "sort nofile | grep one a.txt | false",
+        "python3 -c 'raise SystemExit(1)' &&\n grep one a.txt",
+        "! cat a.txt | grep one",
+        "time ! cat a.txt | grep one",
+        "! { cat a.txt; } | grep one",
+        "false && for f in a.txt; do cat $f; done | grep nine",
+        "grep one < missing",
+        "grep one a.txt 2>/dev/null < missing",
+        "grep one a.txt > no/out",
+        "> grep false",
+        "2>/dev/null cd c && grep nine a.txt",
+        "printf x; cd c && grep nine a.txt",
+        "printf '%d' x 2>/dev/null && grep one a.txt",
+        "function grep { false; }\ngrep one a.txt",
+        "false `echo a; grep one a.txt`",
+        "false ${x:-a; grep one a.txt}",
+        "echo 'set -o pipefail' > s; . ./s; false | grep one a.txt",
+        "false; \\\nset -o pipefail; false | grep one a.txt",
+        "grep one $((1/0))",
     ],
 )
 def test_what_may_be_a_failure_stays_one(command, folder):
@@ -103,7 +126,20 @@ def test_an_error_of_the_search_stays_a_failure(command, folder):
     "command", ["", " ; ", "&&", "grep 'a", "grep a $(", "<<", "|" * 50, "x" * 5000]
 )
 def test_an_unreadable_line_claims_nothing(command):
-    assert _exit_one_as_answer(command, "") == ""
+    assert _exit_one_as_answer(command, "", {}) == ""
+
+
+def test_a_sandbox_that_did_not_start_is_no_answer():
+    said = "bwrap: Creating new namespace failed: Operation not permitted\n"
+    assert _exit_one_as_answer("grep a b", "", {}) and not _exit_one_as_answer("grep a b", said, {})
+
+
+@pytest.mark.parametrize(
+    "name, value", [("SHELLOPTS", "pipefail"), ("BASH_FUNC_grep%%", "() { false; }")]
+)
+def test_what_the_shell_inherits_counts(name, value, folder, monkeypatch):
+    monkeypatch.setenv(name, value)
+    assert _run("false | grep one a.txt", folder).startswith("Exit code 1:")
 
 
 def test_searches_without_a_hit_do_not_end_a_run_but_the_same_one_does():

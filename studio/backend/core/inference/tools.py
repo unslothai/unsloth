@@ -25646,34 +25646,72 @@ _EXIT_STATUS_LINE = re.compile(
     rf"(?:Exit code -?\d+|(?:{'|'.join(sorted(set(_EXIT_ONE_MEANS.values())))}) \(exit code 1\)):\n"
 )
 # These can end a script or change its exit code, wherever they stand.
-_SETS_THE_EXIT_CODE = frozenset({"exit", "exec", "return", "set", "shopt", "trap"})
+_SETS_THE_EXIT_CODE = frozenset({"exit", "exec", "function", "return", "set", "shopt", "trap"})
+_OPENS_A_BLOCK = frozenset({"{", "if", "for", "while", "until", "case", "select"})
+_SHELL_COMPLAINT = re.compile(
+    r"bash(?:\.exe)?: |\.studio_cmd_\w+\.sh: |" + "|".join(_LAUNCHER_FAILURE_MARKERS.values())
+)
 
 
-def _exit_one_as_answer(command: str, output: str) -> str:
+def _exit_one_as_answer(command: str, output: str, env: "dict[str, str]") -> str:
     """What exit code 1 says when only a search, a comparison or a test can have given it, else ""."""
-    if len(command) > _MAX_TERMINAL_SCAN_CHARS or ": cd: " in output:
+    if (
+        len(command) > _MAX_TERMINAL_SCAN_CHARS
+        or _SHELL_COMPLAINT.search(output)
+        or "SHELLOPTS" in env
+        or any(f"BASH_FUNC_{name}%%" in env for name in _EXIT_ONE_MEANS)
+    ):
         return ""
     said: set[str] = set()
-    program, over = "", False
-    for kind, text, quoted in [*(_shell_line_tokens(command) or ()), ("op", "&&", False)]:
+    program, over, negated, unsure = "", False, False, False
+    redirects, target = 0, ""
+    for kind, text, quoted in [*(_shell_line_tokens(command) or ()), ("op", ";", False)]:
         if kind == "word":
-            if not quoted and text in _SETS_THE_EXIT_CODE:
+            if text.startswith("\n"):
+                # A backslash at the end of the line before.
+                text, quoted = text.lstrip("\n"), False
+                if not text:
+                    continue
+            if not quoted and (
+                text in _SETS_THE_EXIT_CODE or "`" in text or ("${" in text and "}" not in text)
+            ):
                 return ""
             if over:
                 # Only the last statement gives the exit code.
                 said, over = set(), False
-            if not program and (quoted or not _ASSIGNMENT_RE.match(text)):
+            if (said or negated) and not quoted and text in _OPENS_A_BLOCK:
+                # A ";" in the block would end the line that began before it.
+                return ""
+            if target:
+                # An earlier redirect may hide that this file cannot be opened.
+                if redirects > 1 and target != "<<<" and text not in ("/dev/null", "1", "2"):
+                    unsure = True
+                target = ""
+            elif text == "!" and not quoted and program in ("", "time"):
+                negated = True
+            elif not program and (quoted or not _ASSIGNMENT_RE.match(text)):
                 program = "?" if quoted else text
+                if program in ("source", ".", "eval"):
+                    return ""
         elif kind != "op":
             continue
-        elif text in ("(", ")", "<<", "<<-", "&") or (program == "cd" and ">" in text):
+        elif text in ("(", ")", "<<", "<<-", "&"):
             return ""
         elif text in ("|", "|&"):
-            program = ""
+            program, unsure, redirects = "", False, 0
         elif text in ("&&", "||", ";", "\n"):
-            if program not in ("", "cd", "echo", "printf"):
+            if text == "\n" and not program:
+                continue
+            if program == "cd" and redirects:
+                return ""
+            if negated or unsure or (redirects and program in ("echo", "printf", "[[")):
+                said.add("")
+            elif program not in ("", "cd", "echo", "printf"):
                 said.add(_EXIT_ONE_MEANS.get(program, ""))
-            program, over = "", over or text in (";", "\n")
+            over = over or text in (";", "\n")
+            program, negated, unsure, redirects = "", False, False, 0
+        else:
+            redirects, target = redirects + 1, text
     return said.pop() if len(said) == 1 else ""
 
 
@@ -27442,8 +27480,13 @@ def _bash_exec(
             + (output or "")
         )
         answer = ""
-        if proc.returncode == 1 and result == output and profile not in _CMD_PROFILES:
-            answer = _exit_one_as_answer(command, output)
+        if (
+            proc.returncode == 1
+            and result == output
+            and not omitted[0]
+            and profile not in _CMD_PROFILES
+        ):
+            answer = _exit_one_as_answer(command, output, safe_env)
         if answer:
             result = f"{answer} (exit code 1)" + (f":\n{result}" if result.strip() else ".")
         elif proc.returncode != 0:
