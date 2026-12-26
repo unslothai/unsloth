@@ -193,6 +193,35 @@ def test_a_file_remembered_as_failed_leaves_no_work(linked, monkeypatch):
     assert left and not any(left)
 
 
+def test_listing_folders_does_not_sort_the_failure_lists_per_file(linked, monkeypatch):
+    """With 7,173 files and 280 failures each read copied 600 MB and took 1.8 s."""
+    source, folder = linked
+    for index in range(3):
+        (source / f"note{index}.txt").write_text(f"words {index}", encoding = "utf-8")
+    assert _periodic(folder)["added"] == 3
+    empty = source.parent / "empty"
+    empty.mkdir()
+    folder_sync.create_folder(scope_type = "project", scope_id = "p1", path = str(empty), name = "Empty")
+
+    queries: list[str] = []
+    connect = rag_db.get_connection
+
+    def traced():
+        conn = connect()
+        conn.set_trace_callback(queries.append)
+        return conn
+
+    monkeypatch.setattr(rag_db, "get_connection", traced)
+    rows = folder_sync.list_folders(folder["scope"])
+    monkeypatch.undo()
+
+    assert [(row["name"], row["file_count"]) for row in rows] == [("Docs", 3), ("Empty", 0)]
+    listing = next(query for query in queries if "file_count" in query)
+    with rag_db.get_connection() as conn:
+        plan = [row["detail"] for row in conn.execute(f"EXPLAIN QUERY PLAN {listing}")]
+    assert not any("GROUP BY" in step for step in plan), plan
+
+
 def test_a_job_says_whether_only_the_timer_wants_it(linked):
     _, folder = linked
 

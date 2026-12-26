@@ -605,11 +605,12 @@ def get_folder(folder_id: str) -> dict | None:
 def list_folders(scope: str) -> list[dict]:
     with closing(rag_db.get_connection()) as conn:
         rows = conn.execute(
-            "SELECT f.*, COUNT(ff.relative_path) AS file_count, (SELECT j.id FROM "
+            # Not a JOIN + GROUP BY: that sorts a copy of failed_files and scan_report per file.
+            "SELECT f.*, (SELECT COUNT(*) FROM linked_folder_files ff WHERE ff.folder_id=f.id) "
+            "AS file_count, (SELECT j.id FROM "
             "linked_folder_sync_jobs j WHERE j.folder_id=f.id AND j.status IN ('pending','running') "
             "ORDER BY j.created_at LIMIT 1) AS active_job_id FROM linked_folders f "
-            "LEFT JOIN linked_folder_files ff ON ff.folder_id=f.id WHERE f.scope=? "
-            "GROUP BY f.id ORDER BY f.created_at",
+            "WHERE f.scope=? ORDER BY f.created_at",
             (scope,),
         ).fetchall()
         return [dict(row) for row in rows]
