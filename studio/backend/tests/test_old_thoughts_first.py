@@ -347,7 +347,6 @@ def test_with_a_small_reply_limit_no_message_leaves_earlier(thought, max_tokens,
         switched_off += off
         assert shown[0] == shown[1]
         assert len(_render_switch(fitted, not off)) < window
-        assert not off or _thoughts(fitted) == []
     assert switched_off or can_reset
 
 
@@ -402,6 +401,56 @@ def test_thoughts_outside_the_earlier_turns_do_not_pass_the_window(where, max_to
         if truncation and truncation["fits"] and len(render(fitted, keeps)) >= window:
             passed.append(window)
     assert not passed
+
+
+@pytest.mark.parametrize("max_tokens", [None, 64])
+@pytest.mark.parametrize("can_reset", [True, False])
+@pytest.mark.parametrize("asked", [0, 3])
+@pytest.mark.parametrize("thought", [0, 120])
+def test_a_notice_in_a_tool_run_costs_no_message(thought, asked, can_reset, max_tokens):
+    """A notice is a user message, so what the running task thought before it counts as earlier."""
+    for window in range(1500, 6000, 250):
+        shown = []
+        for keeps in (False, True):
+            prefix_boundary.clear()
+            source, sent = _chat(asked), []
+            rows, on = list(source), keeps
+            for step in range(12):
+                call = {
+                    "id": f"c{step}",
+                    "type": "function",
+                    "function": {"name": "terminal", "arguments": "{}"},
+                }
+                answer = {"role": "assistant", "content": "", "tool_calls": [call]}
+                if thought:
+                    answer["reasoning_content"] = f"step {step} " + "s" * thought
+                rows = [
+                    *rows,
+                    answer,
+                    {"role": "tool", "tool_call_id": f"c{step}", "content": "r" * 90},
+                ]
+                if step % 4 == 3:
+                    rows = [*rows, {"role": "user", "content": "Go on with the task."}]
+                rows, truncation = llama_cpp._fit_context(
+                    rows,
+                    thoughts_first = on,
+                    can_reset = can_reset,
+                    archive_health = {"degraded": False},
+                    context_length = window,
+                    max_tokens = max_tokens,
+                    checkpoint_source = source,
+                    retain_tool_receipts = True,
+                    count_tokens = lambda fitted: len(_render_switch(fitted, on)),
+                )
+                on = on and not (truncation or {}).get("thoughts_off")
+                sent.append([(m["role"], m.get("content")) for m in rows])
+                assert (
+                    not truncation
+                    or not truncation["fits"]
+                    or len(_render_switch(rows, on)) < window
+                )
+            shown.append(sent)
+        assert shown[0] == shown[1]
 
 
 def test_the_saved_cut_is_read_back(monkeypatch):

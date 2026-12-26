@@ -882,6 +882,20 @@ def fit_keeping_requests(fit: Callable, messages: list[dict], **kwargs):
 _EMPTY_TAGS_TOKENS = 12
 
 
+def _past(rows: list[dict]) -> list[dict]:
+    """The rows whose thoughts a template hides with the switch off: all up to the last user message,
+    a notice included, or the last answer without a call."""
+    border = max(
+        (
+            i
+            for i, m in enumerate(rows, 1)
+            if m.get("role") == "user" or (m.get("role") == "assistant" and not m.get("tool_calls"))
+        ),
+        default = 0,
+    )
+    return rows[:border]
+
+
 def _thought_can_go(message: dict) -> bool:
     return bool(
         message.get("role") == "assistant"
@@ -908,13 +922,12 @@ def fit_old_thoughts_first(
     stays = (protected or set()) | (kwargs.get("recalled_message_ids") or set())
     asked = _followup_index(messages, kwargs.get("checkpoint_source"))
     bare, thoughts, turns = list(messages), {}, []
-    seen, answered, pending = 0, False, False
+    seen, pending = 0, False
     for index, message in enumerate(messages[: 0 if asked is None else asked + 1]):
         if message.get("role") == "user" and pending:
             turns.append(seen)
             pending = False
         seen += message.get("role") not in ("system", "developer")
-        answered = answered or message.get("role") == "assistant"
         can_go = _thought_can_go(message) or (
             cut_ones_too and message.get("role") == "assistant" and message.get("reasoning_content")
         )
@@ -922,7 +935,7 @@ def fit_old_thoughts_first(
             bare[index] = WithoutThought(message)
             thoughts[id(bare[index])] = seen, message
             pending = True
-    if not answered:
+    if not any(m.get("role") == "assistant" for m in _past(messages)):
         return fit(messages, **kwargs)
     before = None
     if not (
@@ -986,24 +999,14 @@ def fit_old_thoughts_first(
         # The counts above leave out kept thoughts and the empty tags that can fill a small reply room.
         held = any(
             message.get("reasoning_content") and not isinstance(bare[index], WithoutThought)
-            for index, message in enumerate(messages[:asked])
+            for index, message in enumerate(messages[: asked or 0])
         )
         line = target + (window - target) // 4
         if truncation and not held:
             tags = _EMPTY_TAGS_TOKENS * sum(m.get("role") == "assistant" for m in fitted)
-            # Nor are thoughts inside the text, or a running turn's before a notice or a continued answer:
-            # templates hide thoughts up to the last user message or the last answer without a call.
-            border = max(
-                (
-                    i
-                    for i, m in enumerate(fitted, 1)
-                    if m.get("role") == "user"
-                    or (m.get("role") == "assistant" and not m.get("tool_calls"))
-                ),
-                default = 0,
-            )
+            # Nor are thoughts inside the text, or a running turn's.
             hidden = any(
-                m.get("reasoning_content") or "</think>" in _text_of(m) for m in fitted[:border]
+                m.get("reasoning_content") or "</think>" in _text_of(m) for m in _past(fitted)
             )
             if not hidden and (
                 window - target >= window // 4
@@ -1021,7 +1024,9 @@ def fit_old_thoughts_first(
                 best = shown, count_tokens(shown)
             else:
                 # Empty tags or thoughts of the running turn: they go with the switch, not a message for them.
-                best, thoughts_off = (fitted, count_bare(fitted)), {"thoughts_off": True}
+                # The rows keep their thoughts, which the template hides: later fits then estimate as before.
+                shown = [source_of(m) if isinstance(m, WithoutThought) else m for m in fitted]
+                best, thoughts_off = (shown, count_bare(shown)), {"thoughts_off": True}
     shown, tokens = best
     if truncation:
         return shown, {**truncation, "prompt_tokens_after": tokens, **thoughts_off}
