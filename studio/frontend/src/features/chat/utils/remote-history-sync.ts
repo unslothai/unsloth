@@ -10,7 +10,7 @@ export type RemoteHistoryRevision = {
 
 export type RemoteHistoryWatcher = {
   threadId?: () => string | null | undefined;
-  /** False defers the change (run here, open edit). */
+  /** False defers the change (a run here, an open edit). */
   isIdle?: () => boolean;
   /** False keeps the change pending. */
   onThreadChanged?: () => Promise<boolean> | undefined;
