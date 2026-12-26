@@ -108,6 +108,7 @@ export const id = {
     revealFolder: "Tampilkan di folder",
     pathCopied: "Jalur disalin",
     contentsCopied: "Isi disalin",
+    versionNotKept: "Versi {name} dari jawaban ini tidak disimpan. Ini adalah versi yang sekarang ada di folder proyek.",
     openFailed: "Tidak dapat membuka {name}.",
     revealFailed: "Tidak dapat menampilkan {name} di foldernya.",
   },
@@ -5229,6 +5230,8 @@ export const id = {
         dockerCopyData: "Untuk menyimpannya, salin ke volume baru sebelum pindah ke image terbaru. Perintah ini menghentikan Unsloth terlebih dahulu. File yang disimpan di folder lain dalam container tidak disalin. Di Windows, jalankan di Prompt Perintah (cmd), karena PowerShell dapat merusak salinannya:",
         dockerCopyDataCommand: "Perintah salin Docker",
         dockerPullThenAddVolume: "Lalu tarik image terbaru, hapus container dan jalankan lagi dengan perintah docker run yang sama, ditambah opsi volume di bawah ini:",
+        dockerModelsNotKept: "Model yang diunduh tidak berada di volume bernama atau folder host, sehingga akan hilang saat container ini dihapus. Opsi volume di bawah ini menyimpan model yang Anda unduh setelahnya. Volume tersebut awalnya kosong dan tidak mengembalikan model yang Anda miliki sekarang.",
+        dockerPullAndAddVolume: "Untuk pindah ke image terbaru, tarik image tersebut, lalu hapus container dan jalankan lagi dengan perintah docker run dan volume yang sama, ditambah opsi volume di bawah ini:",
         dockerVolumeOption: "Opsi volume docker run",
         desktopReady: "Pembaruan aplikasi desktop",
         desktopReadyDescription:
@@ -10081,11 +10084,13 @@ export const id = {
         contextWindow: "Respons memenuhi jendela konteks model.",
         empty: "Model mengembalikan respons kosong.",
         quoteCut: "Respons ini mungkin berakhir terlalu cepat.",
+        repeating: "Dihentikan karena model terus mengulang teks yang sama.",
       },
       remedy: {
         contextWindow: "Mulai chat baru, atau persingkat chat ini, untuk melanjutkan.",
         empty: "Coba lagi, atau pilih model lain.",
         quoteCut: "Model mungkin mengeluarkan token khusus saat mengutipnya. Tulis token khusus dengan spasi di dalamnya, seperti < |im_end|> atau < end_of_turn>, minta model melakukan hal yang sama, lalu coba lagi.",
+        repeating: "Balasan sejauh ini tetap disimpan. Coba lagi, atau turunkan tingkat penalaran.",
       },
     },
     infoHint: {

@@ -106,6 +106,7 @@ export const it = {
     revealFolder: "Mostra nella cartella",
     pathCopied: "Percorso copiato",
     contentsCopied: "Contenuto copiato",
+    versionNotKept: "La versione di {name} di questa risposta non è stata conservata. Questa è quella che si trova ora nella cartella del progetto.",
     openFailed: "Impossibile aprire {name}.",
     revealFailed: "Impossibile mostrare {name} nella sua cartella.",
   },
@@ -4740,6 +4741,8 @@ export const it = {
         dockerCopyData: "Per conservarli, copiali in un nuovo volume prima di passare all'immagine più recente. Il comando arresta prima Unsloth. I file salvati in altre cartelle del container non vengono copiati. Su Windows eseguilo nel Prompt dei comandi (cmd), perché PowerShell può danneggiare la copia:",
         dockerCopyDataCommand: "Comando di copia Docker",
         dockerPullThenAddVolume: "Poi scarica l'immagine più recente, rimuovi il container e avvialo di nuovo con lo stesso comando docker run, aggiungendo l'opzione volume qui sotto:",
+        dockerModelsNotKept: "I modelli scaricati non si trovano in un volume con nome né in una cartella dell'host, quindi andranno persi quando questo container verrà rimosso. L'opzione volume qui sotto conserva i modelli che scaricherai da quel momento in poi. Il volume parte vuoto e non riporta indietro quelli che hai ora.",
+        dockerPullAndAddVolume: "Per passare all'immagine più recente, scaricala, poi rimuovi il container e avvialo di nuovo con lo stesso comando docker run e gli stessi volumi, aggiungendo l'opzione volume qui sotto:",
         dockerVolumeOption: "Opzione volume di docker run",
         desktopReady: "Aggiornamenti dell'app desktop",
         desktopReadyDescription:
@@ -9759,11 +9762,13 @@ export const it = {
         contextWindow: "La risposta ha riempito la finestra di contesto del modello.",
         empty: "Il modello ha restituito una risposta vuota.",
         quoteCut: "Questa risposta potrebbe essersi conclusa in anticipo.",
+        repeating: "Interrotto perché il modello continuava a ripetere lo stesso testo.",
       },
       remedy: {
         contextWindow: "Avvia una nuova chat, o accorcia questa, per continuare.",
         empty: "Riprova oppure scegli un altro modello.",
         quoteCut: "Il modello potrebbe aver emesso un token speciale mentre lo citava. Scrivi i token speciali con uno spazio all'interno, come < |im_end|> o < end_of_turn>, chiedi al modello di fare lo stesso e riprova.",
+        repeating: "La risposta fin qui è conservata. Riprova o riduci il livello di ragionamento.",
       },
     },
     infoHint: {
