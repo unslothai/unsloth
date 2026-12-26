@@ -132,7 +132,7 @@ def test_loading_a_torchao_checkpoint_names_the_command(no_torchao, tmp_path):
     ],
 )
 def test_who_must_use_pypi_is_told(no_torchao, monkeypatch, system, machine, named):
-    """PyTorch's own index has no current torchao for Windows and Linux ARM64."""
+    """PyTorch's GPU indexes have no current torchao for Windows and Linux ARM64."""
     monkeypatch.setattr(sys, "platform", system)
     monkeypatch.setattr(import_fixes.platform, "machine", lambda: machine)
     with pytest.raises(ImportError, match = "uv pip install torchao") as error:

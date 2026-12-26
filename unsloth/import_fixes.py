@@ -13946,7 +13946,7 @@ def torchao_install_hint(upgrade = False):
     if system:
         hint += (
             f" On {system} torchao must come from PyPI: leave out `--torch-backend` and `--index-url`, since "
-            f"PyTorch's own index has no current torchao for {system}."
+            f"PyTorch's GPU indexes have no current torchao for {system}."
         )
     return hint
 
