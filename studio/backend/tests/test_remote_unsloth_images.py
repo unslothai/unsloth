@@ -543,6 +543,31 @@ def test_stop_ends_only_this_job_there(studios):
     assert len(_files(studios, True)) == 1 and _files(studios, False) == []
 
 
+def test_stop_in_one_tab_spares_the_run_another_tab_ordered_there(studios):
+    def order(tab):
+        body = {"prompt": tab, "provider_id": "p1", "model": MODEL, "seed": 1}
+        headers = {"X-Unsloth-Run-Sequence": tab}
+        done[tab] = studios.client.post(GENERATE, json = body, headers = headers).status_code
+
+    def stop(tab):
+        headers = {"X-Unsloth-Run-Sequence": tab}
+        return studios.client.post(f"{GENERATE}/cancel?target=connection", headers = headers).json()
+
+    done: dict = {}
+    studios.engine.gate.clear()
+    tabs = [threading.Thread(target = order, args = (tab,), daemon = True) for tab in ("a", "b")]
+    for tab in tabs:
+        tab.start()
+    _wait(lambda: len(ri._remote_image_runs) == 2)
+    assert stop("gone") == {"cancelled": False}
+    assert stop("b") == {"cancelled": True}
+    tabs[1].join(5)
+    assert done == {"b": 409}
+    studios.engine.gate.set()
+    tabs[0].join(5)
+    assert done == {"a": 200, "b": 409}
+
+
 def test_a_stopped_batch_brings_home_what_it_had_finished(studios):
     studios.engine.gate.clear()
     thread, box = _in_background(studios, seed = 5, batch_size = 3)
