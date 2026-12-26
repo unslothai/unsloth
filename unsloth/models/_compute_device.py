@@ -5,10 +5,10 @@ __all__ = ["compute_device", "compute_parameter"]
 
 
 def compute_parameter(*modules):
-    """The first parameter on a GPU, looking through `modules` in order; without one the first loaded parameter, or None.
-
-    The first parameter does not say where a model runs. An offloaded input embedding is the first one and sits in
-    host RAM, the int8 LoRA base keeps a layer's 16-bit weight there, and weights not loaded here are on meta."""
+    """First GPU parameter across `modules` in order, else the first loaded one, or None. The first
+    parameter alone can mislead: an offloaded input embedding sits in host RAM, as does a
+    layer's 16-bit weight in the int8 LoRA base, and weights not loaded here are on meta.
+    """
     fallback = None
     for module in modules:
         for parameter in module.parameters():
@@ -21,7 +21,6 @@ def compute_parameter(*modules):
 
 
 def compute_device(*modules):
-    """The device `modules` run on, so where their inputs go (None: no parameters). Pass the input embedding before its
-    model when the model can span several GPUs: the inputs belong on the embedding's GPU."""
+    """Device `modules` run on, or None. If the model may span GPUs, pass the input embedding first."""
     parameter = compute_parameter(*modules)
     return None if parameter is None else parameter.device

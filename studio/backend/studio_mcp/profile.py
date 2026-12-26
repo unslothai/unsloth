@@ -34,7 +34,7 @@ class CallerProfile:
     host_files: bool = True
     prompts: bool = True
     load_kinds: Optional[frozenset[str]] = None
-    # Loads and downloads only Studio catalog models, so a prompt cannot pick any Hub repo.
+    # Loads/downloads only Studio catalog models: a prompt cannot pick any Hub repo.
     catalog_only: bool = False
 
     def withheld(self, facts: Mapping[str, Collection[str]]) -> dict[str, str]:

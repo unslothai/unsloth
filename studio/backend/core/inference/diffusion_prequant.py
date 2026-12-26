@@ -150,7 +150,7 @@ def without_nvfp4_pickles(scheme: Any, names: Sequence[str]) -> list:
 
 
 def _tuple_safe_globals_supported() -> bool:
-    """Below torch 2.6, tuple pairs are accepted but then break every weights_only load."""
+    """Below torch 2.6, tuple pairs are accepted but break every weights_only load."""
     try:
         import torch
         parts = str(torch.__version__).split("+")[0].split(".")
@@ -160,7 +160,7 @@ def _tuple_safe_globals_supported() -> bool:
 
 
 def _register_prequant_safe_globals() -> bool:
-    """Never removed (overlapping loads would race a context-manager exit), so other weights_only loads see it too."""
+    """Safe globals are never removed (a context exit would race other loads), so all weights_only loads see them."""
     global _SAFE_GLOBALS_REGISTERED
 
     if _SAFE_GLOBALS_REGISTERED is not None:
@@ -244,7 +244,7 @@ def _native_convrot_readable(scheme: Optional[str], filename: Optional[str]) -> 
 def restricted_prequant_load_supported(
     scheme: Optional[str] = None, filename: Optional[str] = None
 ) -> bool:
-    """Per scheme (int8 constructors retire first); safetensors need no allowlist but need torchao or native reader."""
+    """Safetensors need no allowlist, but need torchao or the native ConvRot reader."""
     from .prequant_safetensors import is_safetensors_checkpoint, safetensors_scheme_supported
 
     if is_safetensors_checkpoint(filename):
@@ -387,7 +387,7 @@ _PREQUANT_TOGGLE_TOKENS = {"1", "true", "yes", "on", "0", "false", "no", "off"}
 
 
 def _allowed_prequant_roots() -> list:
-    """A bare on/off value is ignored: there is deliberately no allow-all mode."""
+    """A bare on/off value is ignored: deliberately no allow-all mode."""
     import os
 
     raw = (os.environ.get(ALLOW_LOCAL_PREQUANT_PATH_ENV) or "").strip()
@@ -426,7 +426,7 @@ def _local_prequant_path_allowed(path: str) -> bool:
 
 
 def local_prequant_path_ready(path: str) -> bool:
-    """Planning must not drop the dense weights for a file the load would refuse."""
+    """Planning must not drop dense weights for a file the load would refuse."""
     import os
 
     if not _local_prequant_path_allowed(path):
@@ -485,13 +485,12 @@ def _first_mirrored(repo_id: Optional[str], names: Sequence[str], readable: Any)
     return None
 
 
-# 1 downloads the safetensors file even when its pickle twin is cached.
+# 1 downloads the safetensors file even if its pickle twin is cached.
 PREFER_SAFETENSORS_ENV = "UNSLOTH_PREQUANT_PREFER_SAFETENSORS"
 
 _PICKLE_SUFFIXES = (".pt", ".pth")
 _logged_twin_choices: set = set()
 
-# Twin of a hosted artifact that both ComfyUI and Studio load.
 COMFY_PREQUANT_TAG = "-ComfyUI"
 COMFY_PREQUANT_SUFFIX = COMFY_PREQUANT_TAG + ".safetensors"
 COMFY_PREQUANT_ENV = "UNSLOTH_DIFFUSION_PREQUANT_COMFY"
@@ -650,7 +649,7 @@ def prefer_cached_pickle_twins(
     if not repo_id or len(out) < 2:
         return out
     try:
-        # Only roots the caller's download will reuse, else it re-fetches the pickle.
+        # Only roots the caller's download reuses, else it re-fetches the pickle.
         roots = tuple(roots) if roots is not None else _twin_cache_roots(cache_dir)
 
         def _cached(name: str) -> bool:
@@ -893,7 +892,7 @@ class PrequantSource:
 
     @property
     def fallback_filename(self) -> Optional[str]:
-        """Kept because callers outside this module read it by name."""
+        """Other modules read it by name."""
         return self.fallback_filenames[0] if self.fallback_filenames else None
 
     @property
@@ -1001,7 +1000,7 @@ def resolve_prequant_source(
         else:
             declared = (preferred,) if preferred else ()
         if _is_nvfp4_scheme(scheme):
-            # Every hosted nvfp4 repo stores this exact name, so it is not a guess.
+            # Every hosted nvfp4 repo stores this exact name, so it is no guess.
             declared = tuple(without_nvfp4_pickles(scheme, declared)) or derived[:1]
         # The plain chain stays behind the rotated artifact for offline use and older caches.
         from .diffusion_transformer_quant import (
@@ -1055,14 +1054,14 @@ def resolve_prequant_source(
     return None
 
 
-# "0" makes an offline load without the hosted file quantise the dense shards.
+# "0" makes an offline load without the hosted file quantise dense shards.
 OFFLINE_LOCAL_BUILD_ENV = "UNSLOTH_DIFFUSION_PREQUANT_CACHE_OFFLINE"
 
 
 def _offline_local_build(
     fam: Any, scheme: str, base_repo: Optional[str], task: Optional[str], hosted: PrequantSource
 ) -> Optional[PrequantSource]:
-    """Offline, this machine's cached build avoids quantising dense shards when the hosted file is missing."""
+    """Offline, this machine's cached build avoids quantising dense shards if the hosted file is missing."""
     if (os.environ.get(OFFLINE_LOCAL_BUILD_ENV) or "").strip().lower() in (
         "0",
         "off",
@@ -1109,7 +1108,7 @@ def _is_variant_prequant_repo(fam: Any, repo_id: Optional[str]) -> bool:
 
 
 def hosted_convrot_filename(fam: Any, scheme: str, repo_id: str) -> Optional[str]:
-    """Ignores the ConvRot switch (loading callers must check it): cache cleanup needs files fetched before it was off."""
+    """Ignores the ConvRot switch (loading callers must check it): cleanup needs files fetched before it was off."""
     from .diffusion_transformer_quant import (
         convrot_prequant_filename,
         convrot_prequant_repo,
@@ -1490,7 +1489,6 @@ def canonical_weight_digest(tensor: Any) -> Optional[str]:
     return digest.hexdigest()
 
 
-# md5 and the torch casts release the GIL, so threads help.
 FINGERPRINT_THREADS_ENV = "UNSLOTH_PREQUANT_FINGERPRINT_THREADS"
 _FINGERPRINT_THREADS_DEFAULT = 8
 
@@ -1929,7 +1927,7 @@ def hosted_prequant_refusal(
         if not names:
             return None
         local = cached_checkpoint_path(source, cache_dir = cache_dir, names = names)
-        # A scoped_local_files_only load is offline too: a cache miss must not become Hub requests.
+        # A scoped_local_files_only load is offline too: a cache miss must not query the Hub.
         offline = bool(local_files_only or _LOCAL_FILES_ONLY.get() or hub_offline())
         if local is None and offline:
             return None
@@ -2088,7 +2086,7 @@ def usable_prequant_source(
         if local_prequant_scheme(src.location) != scheme:
             return None
         if not _comfy_prequant_family(fam):
-            # Elsewhere than the image denoiser loader, a ComfyUI-format file would be refused at load.
+            # Outside the image denoiser loader, a ComfyUI-format file is refused at load.
             try:
                 from .diffusion_comfy_quant import scan_comfy_quant
 
@@ -2143,7 +2141,7 @@ def cached_prequant_stands_in(repo_id: str) -> bool:
             + [scheme for _base, scheme, _repo in getattr(fam, "prequant_variant_repos", ())]
         )
         for scheme in schemes:
-            # Checked first: judging loadability imports torchao, which takes seconds.
+            # Checked first: judging loadability imports torchao, taking seconds.
             if not _hosted_repo_on_disk(
                 family_prequant_repo(fam, scheme, base_repo = repo_id), (live, None)
             ):
@@ -2174,7 +2172,6 @@ def cached_checkpoint_path(
     names: Optional[Sequence[str]] = None,
     online: Optional[bool] = None,
 ) -> Optional[str]:
-    """Searches the live cache root, then huggingface_hub's own."""
     roots = (cache_dir, None) if cache_dir else (None,)
     wanted = set(names) if names is not None else None
 
@@ -2499,7 +2496,7 @@ def load_prequantized_transformer(
                 _prepare_outlier_buffers(transformer, state_dict)
                 transformer.load_state_dict(state_dict, strict = True, assign = True)
             if into is None and _has_meta_tensors(transformer):
-                # Non-persistent buffers stay on meta, so rebuild on CPU to give them real values.
+                # Non-persistent buffers stay on meta, so rebuild on CPU for real values.
                 transformer = transformer_cls.from_config(config)
                 # The rebuilt module needs prepare_model again or the state dict mismatches.
                 if prepare_model is not None:
@@ -2586,6 +2583,7 @@ def load_prequantized_transformer(
                 logger = logger,
             )
         except Exception as exc:  # noqa: BLE001 - optimisation only
+            raise_if_load_stopped()
             _warn(logger, f"{scheme}:runtime leftovers", exc)
         quantize_streamed_weight_only(
             transformer,
@@ -2628,6 +2626,7 @@ def load_prequantized_transformer(
         # Partly assigned: falling back would mix two builds.
         raise
     except Exception as exc:  # noqa: BLE001 - fall back to the dense-quantise path
+        raise_if_load_stopped()
         if (cancel_event is not None and cancel_event.is_set()) or (
             isinstance(exc, RuntimeError) and str(exc) == "Cancelled"
         ):
@@ -3321,7 +3320,7 @@ def pin_prequantized_module(
 
 
 def tensor_payload_bytes(tensor: Any) -> int:
-    """torchao subclasses report their logical bf16 size, so sum the inner tensors."""
+    """torchao subclasses report their logical bf16 size, not the payload."""
     flatten = getattr(tensor, "__tensor_flatten__", None)
     if callable(flatten) and type(tensor).__name__ not in ("Tensor", "Parameter"):
         try:
@@ -3361,7 +3360,7 @@ def _weights_pinnable(module: Any) -> bool:
 
 
 def _evict_rotation_hook(manager: Any, device: Any) -> Any:
-    """The manager only evicts inside another managed pre_forward, so this hook offloads rotating components itself."""
+    """The manager evicts only inside a managed pre_forward, so this hook offloads rotating components."""
     import torch
 
     execution = torch.device(device)
@@ -3421,7 +3420,7 @@ def stream_prequantized_module(
     label: str = "pre-quantized denoiser",
     defer_pin: bool = False,
 ) -> Optional[str]:
-    """Streams via group offload; raises on failure once unhooked, as a resident fallback would OOM each render."""
+    """Streams via group offload; once unhooked, failure raises: a resident fallback would OOM each render."""
     if not torchao_group_offload_supported():
         return None
     import inspect
@@ -3441,7 +3440,7 @@ def stream_prequantized_module(
     if not _unhook_from_manager(manager, module, logger = logger, what = "stream:hook"):
         return None
     try:
-        # assign=True leaves weights trainable, which breaks group offload on Int8Tensor.
+        # assign=True leaves weights trainable, breaking group offload on Int8Tensor.
         module.requires_grad_(False)
         install_group_offload_buffer_restore()
         install_group_offload_hooks_eager()
@@ -3528,7 +3527,7 @@ def _prepare_outlier_buffers(transformer: Any, state_dict: dict) -> int:
 
 
 def _load_into_dense(transformer: Any, state_dict: dict, prepare_model: Optional[Any]) -> None:
-    """ValueError leaves the module untouched; PrequantIntoError means it was partly assigned."""
+    """ValueError leaves the module untouched; PrequantIntoError leaves it partly assigned."""
     if prepare_model is not None:
         raise ValueError(
             "prepare_model reshapes a fresh skeleton; it cannot run on an existing transformer"

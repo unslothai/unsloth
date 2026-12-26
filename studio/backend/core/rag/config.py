@@ -17,6 +17,14 @@ TOP_K_LEXICAL = int(os.environ.get("RAG_TOP_K_LEXICAL", "30"))
 TOP_K_DENSE = int(os.environ.get("RAG_TOP_K_DENSE", "30"))
 TOP_K_HYBRID = int(os.environ.get("RAG_TOP_K_HYBRID", "10"))
 RRF_K = int(os.environ.get("RAG_RRF_K", "60"))
+DENSE_WEIGHT = float(os.environ.get("RAG_DENSE_WEIGHT", "0.7"))
+# How far each earlier question pulls a follow-up's search; more than this drags a new topic back to the old one.
+CONTEXT_WEIGHT = float(os.environ.get("RAG_CONTEXT_WEIGHT", "0.15"))
+# Its words may pull harder than its meaning: a product or person's name is what the follow-up leaves out.
+CONTEXT_WORD_WEIGHT = float(os.environ.get("RAG_CONTEXT_WORD_WEIGHT", "0.3"))
+
+DEFAULT_RERANK_REPO = "gpustack/bge-reranker-v2-m3-GGUF"
+RERANK_REPO = os.environ.get("RAG_RERANK_GGUF_REPO", "").strip() or DEFAULT_RERANK_REPO
 
 THREAD_WHOLE_DOC = os.environ.get("RAG_THREAD_WHOLE_DOC", "1") == "1"
 WHOLE_DOC_MAX_TOKENS = int(os.environ.get("RAG_WHOLE_DOC_MAX_TOKENS", "6000"))
@@ -101,7 +109,6 @@ FOLDER_SYNC_MAX_DEFER_S = float(os.environ.get("RAG_FOLDER_SYNC_MAX_DEFER_S", "6
 FOLDER_SYNC_DEFER_IO_PSI = float(os.environ.get("RAG_FOLDER_SYNC_DEFER_IO_PSI", "20"))
 FOLDER_SYNC_DEFER_WRITE_MIB_S = float(os.environ.get("RAG_FOLDER_SYNC_DEFER_WRITE_MIB_S", "32"))
 FOLDER_MAX_FILES = int(os.environ.get("RAG_FOLDER_MAX_FILES", "10000"))
-# Linked-folder plain-text files above this are treated as logs or data dumps; 0 disables.
 FOLDER_MAX_TEXT_BYTES = int(os.environ.get("RAG_FOLDER_MAX_TEXT_BYTES", str(20 * 1024 * 1024)))
 FOLDER_JOB_HISTORY_LIMIT = int(os.environ.get("RAG_FOLDER_JOB_HISTORY_LIMIT", "200"))
 FOLDER_INGEST_WORKERS = int(os.environ.get("RAG_FOLDER_INGEST_WORKERS", "2"))
@@ -201,7 +208,7 @@ _QUANT_SUFFIX_RE = re.compile(r"(?:-qat)?(?:-q\d+_\d+[a-z]*)?-unquantized$", re.
 
 
 def gguf_repo_candidates(model: str) -> list[str]:
-    """In preference order; loader and settings must agree."""
+    """Loader and settings must agree on this order."""
     if "RAG_EMBED_GGUF_REPO" in os.environ:
         return [EMBED_GGUF_REPO]
     if _names_gguf(model):

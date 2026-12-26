@@ -15,8 +15,6 @@ def dflash_budget_bytes(
     *,
     require_full_sizes: bool = False,
 ) -> int:
-    """Over-estimates the DFlash sidecar: largest candidate, counting whole shard sets."""
-
     def _family(name: str, size: int) -> tuple[int, bool]:
         shards = list(extra_shards(sizes, name))
         total = size + sum(sizes.get(shard, 0) for shard in shards)

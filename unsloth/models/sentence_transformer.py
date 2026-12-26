@@ -1011,11 +1011,15 @@ def _push_to_hub_gguf(
         _temporary_merge_parent,
     )
 
+    from ..disk_utils import gguf_folder_name
+
     _refuse_private_push_to_public_repo(full_repo_id, private, api = api)
 
     with tempfile.TemporaryDirectory(
         prefix = "unsloth_st_gguf_", dir = _temporary_merge_parent()
-    ) as temp_dir:
+    ) as temp_root:
+        temp_dir = os.path.join(temp_root, gguf_folder_name(full_repo_id))
+        os.mkdir(temp_dir)
         print(f"Unsloth: Converting SentenceTransformer to GGUF format...")
 
         result = _save_pretrained_gguf(
@@ -2581,12 +2585,19 @@ class FastSentenceTransformer(FastModel):
                                 revision = revision,
                             )
                         except Exception as e:
-                            # Hub repos hold no 2_Normalize folder, which sentence-transformers >= 6 reports as missing.
-                            if module_class is Normalize:
-                                modules[name] = Normalize()
+                            if module_class is not Normalize:
+                                print(
+                                    f"Unsloth Warning: Could not download module {module_path}: {e}"
+                                )
                                 continue
-                            print(f"Unsloth Warning: Could not download module {module_path}: {e}")
-                            continue
+                            load_path = None
+
+                    # Older Normalize modules saved no files. A missing relative path looks like a Hub ID.
+                    if module_class is Normalize and (
+                        load_path is None or not os.path.isdir(load_path)
+                    ):
+                        modules[name] = Normalize()
+                        continue
 
                     FastSentenceTransformer._check_module_config_class_refs(
                         load_path, class_ref, model_name, trust_remote_code, module_class

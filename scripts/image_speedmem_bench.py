@@ -91,7 +91,6 @@ _LP: dict = {}
 
 
 def _lpips_alex(ref_arr, arr) -> Optional[float]:
-    """LPIPS(AlexNet) between two HxWx3 uint8 images (net on CPU). None if lpips missing."""
     try:
         import lpips
         import torch
@@ -123,7 +122,6 @@ def _import_diffusers():
 
 
 def _target():
-    """Stand-in for DiffusionDeviceTarget: what the real lever functions read."""
     import torch
     return types.SimpleNamespace(
         device = "cuda",
@@ -149,7 +147,6 @@ def _apply_levers(
     unarm_cache: bool = False,
     logger = None,
 ) -> dict:
-    """Apply the configured levers with the loader's own argument values, in the loader's order (diffusion.py): TE quant, attention, step cache, eager patches, speed."""
     from core.inference.diffusion_precision import quantize_text_encoders
     from core.inference.diffusion_attention import (
         apply_attention_backend,
@@ -220,7 +217,6 @@ def _apply_levers(
 
 
 def _reset_step_cache(pipe) -> None:
-    """Clear stale FBCache residuals before a generation, mirroring the production backend's ``_reset_step_cache`` (diffusion.py): diffusers keys the residuals on the long-lived denoiser and never resets them itself, and the transformer-level entry point in diffusers 0.39 is ``_reset_stateful_cache`` (``reset_stateful_hooks`` lives only on the HookRegistry, so the getattr fallback is a silent no-op). Best-effort: an uncached denoiser, or SDXL's unet which has no FBCache path, is a no-op."""
     denoiser = getattr(pipe, "transformer", None) or getattr(pipe, "unet", None)
     reset = getattr(denoiser, "_reset_stateful_cache", None) or getattr(
         denoiser, "reset_stateful_hooks", None
@@ -242,7 +238,6 @@ def _generate(
     seed: int,
     limit: Optional[int] = None,
 ) -> tuple:
-    """Render every prompt at a fixed per-prompt seed; returns (arrays, total_s, step_ms)."""
     import numpy as np
     import torch
 
@@ -278,7 +273,6 @@ def _generate(
         if "callback_on_step_end" in call_params:
             kwargs["callback_on_step_end"] = _cb
         last.clear()
-        # Reset the step cache like production, else step 1 compares against the previous prompt.
         _reset_step_cache(pipe)
         _sync()
         t0 = time.perf_counter()

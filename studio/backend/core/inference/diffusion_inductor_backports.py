@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Backports torch 2.14's gcd proof (probe-gated, only False to True); UNSLOTH_DIFFUSION_INDUCTOR_BACKPORTS=0 off."""
+"""Probe-gated torch 2.14 gcd proof backport, only False to True; UNSLOTH_DIFFUSION_INDUCTOR_BACKPORTS=0 off."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ def _gcd_proves_multiple(allocator: Any, numerator: Any, denominator: Any) -> bo
     if numerator == 0:
         return True
     try:
-        # sympy gcd is over the rationals, so require integer polynomials.
+        # sympy gcd is over rationals: need integer polynomials.
         for expr in (numerator, denominator):
             if any(not number.is_integer for number in expr.atoms(sympy.Number)):
                 return False

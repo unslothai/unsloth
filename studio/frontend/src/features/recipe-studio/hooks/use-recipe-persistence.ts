@@ -19,6 +19,7 @@ import {
 import { useRecipeStudioStore } from "../stores/recipe-studio";
 import { importRecipePayload, type RecipeSnapshot } from "../utils/import";
 import type { RecipePayloadResult } from "../utils/payload/types";
+import { recipeForSharing } from "../utils/share-recipe";
 
 type SaveTone = "success" | "error";
 
@@ -27,7 +28,6 @@ type PersistRecipeFn = (input: {
   name: string;
   payload: RecipePayloadResult["payload"];
   keepalive?: boolean;
-  // Exit saves get no later chance, so they may retry a write whose answer was lost.
   recover?: boolean;
 }) => Promise<{
   id: string;
@@ -62,139 +62,10 @@ type UseRecipePersistenceResult = {
   importRecipe: (value: string) => string | null;
 };
 
-function stripApiKeys(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map(stripApiKeys);
-  }
-  if (!value || typeof value !== "object") {
-    return value;
-  }
-  const output: Record<string, unknown> = {};
-  for (const [key, entry] of Object.entries(value)) {
-    if (key === "api_key") {
-      continue;
-    }
-    output[key] = stripApiKeys(entry);
-  }
-  if (output.provider_type === "stdio") {
-    delete output.imported;
-  }
-  if (
-    output.provider_type === "stdio" &&
-    output.env &&
-    typeof output.env === "object" &&
-    !Array.isArray(output.env)
-  ) {
-    output.env = Object.fromEntries(
-      Object.keys(output.env as Record<string, unknown>).map((envKey) => [
-        envKey,
-        "",
-      ]),
-    );
-  }
-  return output;
-}
-
-function inferHfRepoIdFromPath(pathValue: unknown): string {
-  if (typeof pathValue !== "string") {
-    return "";
-  }
-  const parts = pathValue.trim().split("/").filter(Boolean);
-  if (parts.length >= 3 && parts[0] === "datasets") {
-    return `${parts[1]}/${parts[2]}`;
-  }
-  if (parts.length >= 2) {
-    return `${parts[0]}/${parts[1]}`;
-  }
-  return "";
-}
-
-function sanitizeSeedForShare(payload: unknown): unknown {
-  if (!payload || typeof payload !== "object") {
-    return payload;
-  }
-  const root = payload as Record<string, unknown>;
-  const recipe =
-    root.recipe && typeof root.recipe === "object"
-      ? (root.recipe as Record<string, unknown>)
-      : null;
-  const ui =
-    root.ui && typeof root.ui === "object"
-      ? (root.ui as Record<string, unknown>)
-      : null;
-
-  const seedConfig =
-    recipe?.seed_config && typeof recipe.seed_config === "object"
-      ? (recipe.seed_config as Record<string, unknown>)
-      : null;
-  const source =
-    seedConfig?.source && typeof seedConfig.source === "object"
-      ? (seedConfig.source as Record<string, unknown>)
-      : null;
-
-  if (source && "token" in source) {
-    delete source.token;
-  }
-
-  const uiSourceType =
-    typeof ui?.seed_source_type === "string" ? ui.seed_source_type : null;
-  const sourceType =
-    typeof source?.seed_type === "string" ? source.seed_type : null;
-  const shouldResetHfState = sourceType === "hf" || uiSourceType === "hf";
-  const shouldResetLocalState =
-    sourceType === "local" ||
-    sourceType === "unstructured" ||
-    uiSourceType === "local" ||
-    uiSourceType === "unstructured";
-
-  if (shouldResetHfState) {
-    const repoId = inferHfRepoIdFromPath(source?.path);
-    if (source && "path" in source) {
-      source.path = repoId;
-    }
-    if (ui) {
-      ui.seed_columns = [];
-      ui.seed_drop_columns = [];
-      ui.seed_preview_rows = [];
-      delete ui.seed_total_rows;
-      ui.local_file_name = "";
-      ui.unstructured_upload_uid = "";
-      ui.unstructured_file_ids = [];
-      ui.unstructured_file_names = [];
-      ui.unstructured_file_sizes = [];
-    }
-  }
-
-  if (shouldResetLocalState) {
-    if (source && "path" in source) {
-      source.path = "";
-    }
-    if (source && "paths" in source) {
-      source.paths = [];
-    }
-    if (seedConfig) {
-      seedConfig.resolved_paths = [];
-    }
-    if (ui) {
-      ui.seed_columns = [];
-      ui.seed_drop_columns = [];
-      ui.seed_preview_rows = [];
-      delete ui.seed_total_rows;
-      ui.local_file_name = "";
-      ui.unstructured_upload_uid = "";
-      ui.unstructured_file_ids = [];
-      ui.unstructured_file_names = [];
-      ui.unstructured_file_sizes = [];
-    }
-  }
-
-  return root;
-}
-
-// Delete queued upload dirs only once the saved recipe no longer references them.
+// Delete upload dirs only after the saved recipe drops them.
 function drainQueuedUploadCleanups(
   savedPayload: RecipePayloadResult["payload"],
-  // A save settling after close may drain only what was queued before it closed.
+  // A late save drains only what was queued before close.
   pending: readonly string[] = useRecipeStudioStore.getState().pendingUploadCleanups,
 ): void {
   if (pending.length === 0) {
@@ -353,7 +224,7 @@ export function useRecipePersistence({
             setFailedSignature(null);
             savedRef.current.saved = signature;
             setSavedSignature(signature);
-            // A newer unsettled save may reference uploads this older payload dropped.
+            // A newer pending save may still reference these uploads.
             if (seq === savedRef.current.seq) {
               drainQueuedUploadCleanups(payload, closedQueue.current ?? undefined);
             }
@@ -450,7 +321,7 @@ export function useRecipePersistence({
     };
   }, [runSave]);
 
-  // Drain even when not dirty, else a net-zero edit inside the debounce leaks the upload dir.
+  // Drain even when clean, or a net-zero edit leaks the upload dir.
   useEffect(() => {
     if (!initialRecipeReady || isDirty || saveLoading) {
       return;
@@ -460,9 +331,7 @@ export function useRecipePersistence({
 
   const copyRecipe = useCallback(async (): Promise<void> => {
     try {
-      const safePayload = sanitizeSeedForShare(
-        stripApiKeys(payloadResult.payload),
-      );
+      const safePayload = recipeForSharing(payloadResult.payload);
       const ok = await copy(JSON.stringify(safePayload, null, 2));
       if (!ok) {
         throw new Error("Clipboard not available.");

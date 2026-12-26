@@ -15,7 +15,7 @@ export type SandboxImageState =
 
 const IDLE: SandboxImageState = { status: "idle" };
 
-/** Sandbox files need an auth header (bare src gets 401); `type` retypes video served as octet-stream. */
+/** Sandbox files need an auth header; `type` retypes octet-stream video. */
 export function useSandboxImage<T extends Element = HTMLImageElement>(
   url: string | null,
   type?: string,
@@ -95,7 +95,6 @@ export function useSandboxImage<T extends Element = HTMLImageElement>(
 
     return () => {
       controller.abort();
-      // Revoke even if aborted, or it leaks.
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [url, nearViewport, type, maxBytes]);

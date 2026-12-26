@@ -125,7 +125,7 @@ export function requestCanvas(
   return { width: undefined, height: undefined };
 }
 
-/** Older backends' supports_keyframes means first and last frame. */
+/** Older supports_keyframes means first and last frame. */
 export function keyframeSupport(
   status: Pick<VideoStatus, "supports_keyframes" | "supports_first_frame" | "supports_last_frame">
     | null
