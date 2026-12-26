@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows: the streamed MiniMax-H3 conditioner stays on its file when free RAM can hold it, and the file is read ahead.
-Host readings are those of a 128 GB PC. On Windows the read-ahead tests make the real system call."""
+"""On Windows the read-ahead tests make the real system call."""
 
 from __future__ import annotations
 
@@ -102,8 +101,6 @@ def test_the_weights_read_from_the_file_are_the_same(tmp_path, monkeypatch):
 
 
 class _Kernel32:
-    """Records what PrefetchVirtualMemory is asked for; on Windows it asks the system too."""
-
     def __init__(self, ok = 1):
         self.spans = []
         real = ctypes.WinDLL("kernel32", use_last_error = True) if WINDOWS else None

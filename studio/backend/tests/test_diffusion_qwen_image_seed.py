@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen-Image / Qwen-Image-2512 text-to-image placement seeds; CPU only, sizes from 16 / 12 GiB load logs."""
-
 from __future__ import annotations
 
 import types
@@ -12,18 +10,15 @@ import pytest
 import core.inference.diffusion_memory as dm
 
 LOADED = {
-    "transformer": (32491, "dit"),  # prequant cache line: 31.73 GiB
+    "transformer": (32491, "dit"),
     "text_encoder": (8559, "text_encoder"),
     "vae": (242, "other"),
 }
-# "estimates={'model_dense_mib': 30603, 'companion_dense_mib': 9151, 'text_encoder_dense_mib': 8864, ...}"
 FLAT = dict(model_dense_mib = 30603, companion_dense_mib = 9151, text_encoder_dense_mib = 8864)
-WINDOW = 1620  # "streams 60 offload groups with event-fenced prefetch (2 ahead, 1620 MiB window)"
+WINDOW = 1620  # MiB offload prefetch window.
 RESIDENT_HEADROOM = 7168  # seed x 1.15, rounded up to 256 MiB
-STREAMED_HEADROOM = (
-    3072  # Qwen-Image t2i's own streamed figure (2560) x 1.15, rounded up to 256 MiB
-)
-EDIT_STREAMED_HEADROOM = 4608  # the Qwen-Image-Edit figure (3824), which t2i borrowed before
+STREAMED_HEADROOM = 3072  # t2i's own streamed figure (2560) x 1.15, rounded up to 256 MiB
+EDIT_STREAMED_HEADROOM = 4608  # The Qwen-Image-Edit figure (3824).
 BUDGETS = [(9550, 12288), (13638, 16376)]
 ENVS = (
     "MEASURED_ACTIVATION_ENV",
@@ -102,7 +97,7 @@ def test_seed_values(monkeypatch):
     assert m("qwen-image", "default", width = 1328, height = 1328) > RESIDENT_HEADROOM
     assert m("qwen-image", "off") is None
     assert m("qwen-image", "off", dense_transformer_mib = 38968) == 5120
-    # GGUF / packed denoisers (no static seed) still answer from a learned peak alone
+    # GGUF / packed denoisers (no static seed) answer only from a learned peak.
     assert m("qwen-image", "default", static_seed = False) is None
     assert m("qwen-image-edit", "default") == RESIDENT_HEADROOM
     assert m("qwen-image-edit", "default", streamed = True) == EDIT_STREAMED_HEADROOM
@@ -123,7 +118,7 @@ def test_budget_keeps_part_of_the_denoiser_resident(pipe, budget, total):
     assert resident < LOADED["transformer"][0]
     assert new.estimates["measured_streamed_headroom_mib"] == STREAMED_HEADROOM
     assert new.estimates["measured_runtime_headroom_mib"] == RESIDENT_HEADROOM
-    # the encode streams the resident groups back out (the 16 GiB Edit overrun)
+    # The encode streams the resident groups back out.
     assert new.estimates["encode_resident_transformer_mib"] == 0
     assert resident + 2560 + WINDOW + LOADED["vae"][0] + dm._resident_dit_slack_mib(memory) <= int(
         memory.free_mib
@@ -194,7 +189,7 @@ def test_t2i_figure_keeps_more_resident_than_the_borrowed_one(pipe, monkeypatch,
     monkeypatch.setenv(dm.QWEN_IMAGE_STREAMED_SEED_ENV, "0")
     old = _refine(pipe, plan)
     memory = plan.device_memory
-    # kill switch == the placement before this change, byte for byte
+    # The kill switch must give the old placement byte for byte.
     assert old.resident_transformer_mib == _wide_room(memory, EDIT_STREAMED_HEADROOM)
     assert old.estimates["measured_streamed_headroom_mib"] == EDIT_STREAMED_HEADROOM
     gained = new.resident_transformer_mib - old.resident_transformer_mib
@@ -213,7 +208,7 @@ def test_learned_peak_above_the_t2i_figure_still_raises_it(monkeypatch):
     assert dm.measured_image_runtime_mib("qwen-image", "default", quant = "q", streamed = True) == 4608
     monkeypatch.setattr(
         mp, "lookup", lambda **kw: 1907
-    )  # the learned 16 GiB render: never lowers the figure
+    )  # A learned render peak never lowers the figure.
     assert (
         dm.measured_image_runtime_mib("qwen-image", "default", quant = "q", streamed = True)
         == STREAMED_HEADROOM

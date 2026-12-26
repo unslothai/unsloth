@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GPU-free model-picker config checks, run as a plain script rather than under pytest."""
-
 import json
 import re
 import sys
@@ -39,13 +37,10 @@ LOGIN_USER = os.environ.get("STUDIO_LOGIN_USER", "unsloth")
 GGUF_REPO = os.environ.get("GGUF_REPO", "unsloth/gemma-3-270m-it-GGUF")
 GGUF_VARIANT = os.environ.get("GGUF_VARIANT", "UD-Q4_K_XL")
 MODEL_HINT = os.environ.get("STUDIO_MODEL_HINT", "gemma-3-270m")
-# A valid (>=128, multiple of 128, below the 32768 ceiling) non-default Context Length.
 DISTINCT_CTX = int(os.environ.get("STUDIO_DISTINCT_CTX", "4096"))
 ART_DIR = os.environ.get("PW_ART_DIR", "logs/playwright_modelcfg")
-# An edit in the panel's first moments is discarded when it re-derives its baseline (fails at 0ms,
-# passes from 500ms). The panel exposes no readiness signal, so this is a bounded wait.
+# Edits made before the panel derives its baseline are lost; it has no readiness signal.
 CONFIG_SETTLE_MS = int(os.environ.get("STUDIO_CONFIG_SETTLE_MS", "1000"))
-# The picker debounces its query by 300 ms (useDebouncedValue), plus margin.
 PICKER_DEBOUNCE_MS = 450
 ART = Path(ART_DIR)
 ART.mkdir(parents = True, exist_ok = True)
@@ -84,7 +79,6 @@ def _normalize_case_insensitive_path(path: str, min_length: int) -> str:
 
 
 def _normalize_model_identity(model_id: str) -> str:
-    """Folds case only for hub ids and case-insensitive roots; a plain POSIX path keeps its case."""
     trimmed = model_id.strip()
     if not (trimmed and _LOCAL_PATH_PREFIX_RE.match(trimmed)):
         return trimmed.lower()
@@ -122,12 +116,10 @@ def soft_fail(m: str) -> None:
 
 
 def runtime_warn(m: str) -> None:
-    """Warn about a genuinely-optional check that STRICT does not gate."""
     info(f"WARN (runtime): {m}")
 
 
 def _count(loc) -> int:
-    """Returns 0 on error too, but logs it as a crash: a raise is not the same as no match."""
     try:
         return loc.count()
     except Exception as exc:
@@ -136,8 +128,6 @@ def _count(loc) -> int:
 
 
 def _as_int(value) -> int | None:
-    """Parses to int, tolerating commas and spaces; comparisons must be numeric, since '40960' would
-    spuriously contain '4096'."""
     if value is None:
         return None
     try:
@@ -147,9 +137,7 @@ def _as_int(value) -> int | None:
 
 
 def _login_token_via_api(base: str, user: str, pw: str) -> str:
-    """POST /api/auth/login -> access_token (attach-mode helper, stdlib only)."""
     import urllib.request
-
     req = urllib.request.Request(
         f"{base}/api/auth/login",
         data = json.dumps({"username": user, "password": pw}).encode(),
@@ -161,7 +149,6 @@ def _login_token_via_api(base: str, user: str, pw: str) -> str:
 
 
 with sync_playwright() as p:
-    # Named steps kick the watchdog; total_deadline_s keeps WALL_TIMEOUT_S a whole-run cap.
     _watchdog = install_wall_clock_watchdog(
         WALL_TIMEOUT_S,
         label = "ui-modelcfg",
@@ -169,7 +156,6 @@ with sync_playwright() as p:
         total_deadline_s = WALL_TIMEOUT_S,
     )
     report_failing_step(_watchdog, label = "ui-modelcfg")
-    # A shell health wait can pass before the auth DB migrates.
     wait_for_health(BASE, timeout = 30.0, info = info)
     if PLAYWRIGHT_BROWSER not in ("chromium", "firefox", "webkit"):
         fail(f"unsupported STUDIO_PLAYWRIGHT_BROWSER={PLAYWRIGHT_BROWSER!r}")
@@ -213,11 +199,9 @@ with sync_playwright() as p:
 
     page.on("request", _on_request)
 
-    # Settings-committing requests, tracked on the context so a replacement page is covered.
     _commits = {"started": 0, "inflight": set(), "loads": [], "loads_ended": set()}
 
-    # validate and unload precede /load in the Load flow; untracked, their gap read as quiet and the
-    # next reload aborted the /load.
+    # Track validate and unload too, or their gap before /load reads as quiet.
     def _is_commit(req) -> bool:
         return req.method != "GET" and (
             "/api/inference/load" in req.url
@@ -229,7 +213,6 @@ with sync_playwright() as p:
     def _is_load(req) -> bool:
         return req.method == "POST" and "/api/inference/load" in req.url
 
-    # Short requests whose missing end event is a lost event after 30 s of no progress, never work in progress.
     def _is_lost_event_candidate(req) -> bool:
         return "/api/settings/" in req.url or "/api/inference/validate" in req.url
 
@@ -256,17 +239,13 @@ with sync_playwright() as p:
     ctx.on("requestfailed", _commit_ended)
 
     def click_and_wait_for_commit(btn, what: str) -> None:
-        """Click, then wait for its requests to start and stay quiet for three polls; never raises."""
-        # A Load/Reload click is answered only by its /load; a flow stopping short goes quiet for 3 s.
         label = " ".join((btn.text_content() or "").split())
         expects_load = label in ("Load model", "Reload model")
-        # Snapshot before clicking, since requests are only seen during Playwright calls.
         started = _commits["started"]
         loads_before = len(_commits["loads"])
         clicked_at = time.monotonic()
         btn.click()
         quiet = [0]
-        # A request whose finish event never arrives would leave `inflight` non-empty forever.
         progress = [None, time.monotonic()]
 
         def _pending_loads():
@@ -278,13 +257,7 @@ with sync_playwright() as p:
             seen = (_commits["started"], len(_commits["inflight"]), len(_commits["loads_ended"]))
             if seen != progress[0]:
                 progress[:] = [seen, time.monotonic()]
-            # 30 s with nothing tracked starting or ending, while only settings writes or /validate
-            # are open, is a lost event rather than work in progress. /validate answers in under a
-            # second on CI; on PR #13678's run (and main's 38452407726) one never reported its end,
-            # though the server logged every validate answered within 1 s, and each later step then
-            # sat out the full 180 s on that same stale entry until the 720 s cap killed the script.
-            # Any open /load or /unload keeps the full timeout: the frontend awaits /unload before
-            # /load, and a large GGUF teardown can take minutes.
+            # A settings or /validate end event can be lost; /load and /unload keep the full timeout.
             if (
                 _commits["inflight"]
                 and all(_is_lost_event_candidate(req) for req in _commits["inflight"])
@@ -343,7 +316,6 @@ with sync_playwright() as p:
             info(f"WARN: screenshot {name} failed: {_shoot_err}")
 
     def read_configs() -> dict:
-        """Parsed unsloth_model_configs map, or {}; unreadable storage must not look like an empty one."""
         raw = robust_evaluate(page, "() => localStorage.getItem('unsloth_model_configs')")
         if not raw:
             return {}
@@ -358,18 +330,16 @@ with sync_playwright() as p:
         return data
 
     def config_entries(cfg: dict) -> list[dict]:
-        """The per-model entries (dict values) of the stored map, schema-tolerant."""
         return [v for v in cfg.values() if isinstance(v, dict)]
 
     def entries_for_model(cfg: dict) -> list[dict]:
-        """Entries keyed to this model and quant; all entries only if no key is versioned."""
         want = (_normalize_model_identity(GGUF_REPO), GGUF_VARIANT.strip().lower())
         recognised = [k for k in cfg if re.match(r"^v\d+:\[", str(k))]
         if not recognised:
             return config_entries(cfg)
         matched = []
         for key in recognised:
-            # Parse the key: a substring match on the repo also matches its other quants.
+            # A substring match on the repo would also match its other quants.
             try:
                 parts = json.loads(str(key).split(":", 1)[1])
             except Exception:
@@ -380,7 +350,7 @@ with sync_playwright() as p:
             got = (_normalize_model_identity(str(raw[0])), str(raw[1]).strip().lower())
             if got == want and isinstance(cfg[key], dict):
                 matched.append(cfg[key])
-        # An empty result is a real answer; returning everything let another model satisfy the checks.
+        # Never fall back to all entries: another model could satisfy the checks.
         return matched
 
     if LOGIN_PW:
@@ -393,7 +363,6 @@ with sync_playwright() as p:
         page.goto(BASE, wait_until = "domcontentloaded", timeout = 60_000)
     else:
         step("setup: change-password", NO_STEP_CEILING)
-        # The form can re-render mid-fill on slow runners and detach the password fields.
         form_err: Exception | None = None
         for _form_attempt in range(3):
             try:
@@ -434,7 +403,6 @@ with sync_playwright() as p:
                 )
                 if _form_attempt < 2:
                     if "ERR_NO_BUFFER_SPACE" in str(e):
-                        # ENOBUFS has nothing to poll; only time helps.
                         backoff_s = 5 if _form_attempt == 0 else 15
                         time.sleep(backoff_s)
                     page = recover_or_replace_page(
@@ -519,7 +487,6 @@ with sync_playwright() as p:
     )
 
     def diagnose(name, selector):
-        """Screenshot and JSON state on a miss, since a log line hides what was on screen."""
         rows = []
         try:
             opts = page.locator("[data-model-picker-option]")
@@ -549,7 +516,6 @@ with sync_playwright() as p:
             page.locator(TRIGGER).first.click()
             popover = page.locator(POPOVER).first
             popover.wait_for(state = "visible", timeout = 30_000)
-            # A loaded model opens the picker collapsed to its own row: no tabs, search or rows.
             expand_collapsed_model_picker(popover)
         popover.wait_for(state = "visible", timeout = 30_000)
         return popover
@@ -562,11 +528,10 @@ with sync_playwright() as p:
             pass
 
     def reveal_on_device_row(popover, hint):
-        """Scroll the row into view only: clicking a single-quant row loads it and closes the picker."""
+        """Don't click: clicking a single-quant row loads it and closes the picker."""
         od = page.get_by_role("tab", name = "On Device").first
         if _count(od):
             od.click()
-        # Until the cache scan lands the tab renders no rows at all.
         wait_for_first(popover.locator("[data-model-picker-option]"), timeout_ms = 20_000)
         row = popover.locator("[data-model-picker-option]", has_text = hint).first
         if _count(row) == 0:
@@ -599,10 +564,8 @@ with sync_playwright() as p:
         return row
 
     def config_is_open(popover):
-        """Back is unique to the config page and always rendered inside the picker."""
         return _count(popover.get_by_role("button", name = "Back to model list")) > 0
 
-    # The sole-quant row appears only after an async probe, indistinguishable from a multi-quant repo.
     SOLE_QUANT_SETTLE_MS = 30_000
 
     QUANT_GEAR_MS = 2_000
@@ -613,8 +576,7 @@ with sync_playwright() as p:
         quant = None,
         timeout_ms = SOLE_QUANT_SETTLE_MS,
     ):
-        # The gear is a sibling of the row. Anchor the quant at the end, or F16 matches BF16.
-        # The header picker says "Inference settings", the composer picker "Run settings".
+        # Anchor the quant at the end, or F16 matches BF16.
         pattern = f"^(?:Inference|Run) settings for .*{re.escape(hint)}"
         if quant:
             pattern += f".* {re.escape(quant)}$"
@@ -631,7 +593,6 @@ with sync_playwright() as p:
     def open_config(popover, hint):
         if reveal_on_device_row(popover, hint) is None:
             return None
-        # A sole-quant row click selects the model and closes the picker, so click its gear directly.
         # Quant first: with "Expand quantizations" on, a repo-only lookup picks an arbitrary gear.
         gear = row_gear(popover, hint, quant = GGUF_VARIANT, timeout_ms = QUANT_GEAR_MS)
         if gear is None:
@@ -662,7 +623,6 @@ with sync_playwright() as p:
 
     def context_input(popover):
         for role in ("textbox", "spinbutton"):
-            # Exact: "Context" is a prefix of other run settings names.
             loc = popover.get_by_role(role, name = RUN_SETTINGS_CONTEXT_LABEL, exact = True).first
             if _count(loc):
                 return loc
@@ -672,12 +632,10 @@ with sync_playwright() as p:
     PRIMARY_BUTTON_NAMES = re.compile(r"^(Load model|Reload model|Save settings|Forget settings)$")
 
     def primary_button(popover):
-        # Anchored: name matching is substring by default, so "Load model" matches "Reload model".
-        # One locator for all names: the label flips once the runtime store fills in.
+        # Anchored, else "Load model" matches "Reload model"; the label can flip, so one locator.
         b = popover.get_by_role("button", name = PRIMARY_BUTTON_NAMES).first
         return b if _count(b) else None
 
-    # 1. Hidden infra models absent from the picker (HARD).
     step("hidden infra models absent from picker")
     popover = open_picker()
     shoot("02-picker-open")
@@ -688,7 +646,6 @@ with sync_playwright() as p:
     od_tab = page.get_by_role("tab", name = "On Device").first
     if _count(od_tab):
         od_tab.click()
-    # Until cachedReady flips the picker renders no rows.
     try:
         popover.locator("[data-model-picker-option]").first.wait_for(
             state = "attached", timeout = 20_000
@@ -715,8 +672,7 @@ with sync_playwright() as p:
             if _count(search):
                 search.click()
                 search.fill(needle)
-                # Outlast the 300 ms debounce, then wait until every row matches the needle: an empty list cannot
-                # tell filtered from not-yet-applied.
+                # Outlast the debounce and wait for matching rows: an empty list proves nothing.
                 page.wait_for_timeout(PICKER_DEBOUNCE_MS)
                 try:
                     page.wait_for_function(
@@ -750,7 +706,6 @@ with sync_playwright() as p:
     shoot("03-hidden-check")
     close_picker()
 
-    # 2. Context Length persists (load + request + reload) (HARD).
     step(f"context length {DISTINCT_CTX} persists", LOAD_STEP_BUDGET_S)
     popover = open_picker()
     if open_config(popover, MODEL_HINT) is None:
@@ -766,7 +721,6 @@ with sync_playwright() as p:
             ctx_in.click()
             ctx_in.fill(str(DISTINCT_CTX))
             expect(ctx_in).to_have_value(str(DISTINCT_CTX), timeout = 5_000)
-            # Enter commits the draft: an uncommitted value leaves Reload disabled on a loaded model.
             ctx_in.press("Enter")
             shoot("05-ctx-set")
             btn = primary_button(popover)
@@ -812,7 +766,6 @@ with sync_playwright() as p:
     if open_config(popover, MODEL_HINT) is None:
         fail("could not reopen run-settings after reload")
     else:
-        # The popover can render before the stored config is applied, so wait for the stored value.
         val = None
         deadline = time.monotonic() + 15
         while True:
@@ -821,7 +774,7 @@ with sync_playwright() as p:
             if _as_int(val) == DISTINCT_CTX or time.monotonic() >= deadline:
                 break
             page.wait_for_timeout(250)
-        # With the model loaded the field is seeded from the runtime, so re-read the stored entry.
+        # A loaded model seeds the field from the runtime, so check the stored entry too.
         stored = [
             e
             for e in entries_for_model(read_configs())
@@ -838,7 +791,6 @@ with sync_playwright() as p:
             fail(f"Context Length did not persist across reload (got {val!r} after 15s)")
         shoot("07-after-reload")
 
-    # 3. Reset clears the override (never pins context) (HARD).
     step("reset clears the per-model override", LOAD_STEP_BUDGET_S)
     reset_btn = popover.get_by_role("button", name = "Reset all", exact = True).first
     if _count(reset_btn) == 0:
@@ -852,7 +804,6 @@ with sync_playwright() as p:
                 info("WARN Reset did not report the defaults restored within 5s")
         except Exception as e:
             fail(f"Reset click failed: {e}")
-        # A live-loaded model can echo its context after Reset; storage is what is asserted.
         ctx_in = context_input(popover)
         after_reset = ctx_in.input_value() if ctx_in else None
         info(f"reset: Context Length input now shows {after_reset!r}")
@@ -869,9 +820,7 @@ with sync_playwright() as p:
             info("OK reset: distinctive context cleared from unsloth_model_configs")
         shoot("08-after-reset")
 
-    # Re-typing the shown value must not pin an override (HARD); Auto shows while nothing is pinned.
     step("re-typing the shown context does not pin an override", LOAD_STEP_BUDGET_S)
-    # Own its state: the Reset step can close the picker, which turned this into a silent skip.
     popover = open_picker()
     if open_config(popover, MODEL_HINT) is None:
         fail("could not open run-settings for the re-type-shown check")
@@ -893,7 +842,6 @@ with sync_playwright() as p:
                 info(f"WARN {exc}")
         native_default = _as_int(ctx_in.input_value()) if ctx_in else None
     if ctx_in is None or native_default is None:
-        # A skip is not a pass: this step is the only guard on the phantom-pin regression.
         soft_fail("re-type-shown did not run: Context Length input has no numeric default")
     else:
         ctx_in.click()
@@ -906,8 +854,7 @@ with sync_playwright() as p:
         entries = entries_for_model(cfg)
         pinned = [e for e in entries if _as_int(e.get("customContextLength")) == native_default]
 
-        # Not every stored context is a phantom pin: model-config-page.tsx pins the active context on purpose
-        # for a manual GPU-layer placement (fixedLayerContextPin), which includes every CPU-only runner.
+        # model-config-page.tsx deliberately pins context for manual GPU layers (fixedLayerContextPin).
         expected_pin = [
             e
             for e in pinned
@@ -931,7 +878,6 @@ with sync_playwright() as p:
         shoot("08b-after-retype-shown")
     close_picker()
 
-    # 4. Advanced settings persist (best-effort, never gates).
     step("advanced (KV cache dtype / tensor parallel) persists", LOAD_STEP_BUDGET_S)
     try:
         popover = open_picker()
@@ -946,7 +892,6 @@ with sync_playwright() as p:
                     expect(adv).to_be_checked(timeout = 5_000)
                 except AssertionError:
                     pass
-            # The Tensor Parallelism switch has no aria-label, so target it by the preceding text.
             tp = popover.locator(
                 'xpath=.//span[contains(text(),"Tensor Parallelism")]'
                 '/following::*[@role="switch"][1]'
@@ -978,13 +923,12 @@ with sync_playwright() as p:
     except Exception as e:
         runtime_warn(f"advanced-persist check errored: {e}")
 
-    # 5. Legacy unsloth_load_settings migrates once and stays idempotent (soft_fail gates in CI).
     step("legacy unsloth_load_settings migrates once and stays idempotent", LOAD_STEP_BUDGET_S)
 
     _seed_marks = [0]
 
     def seed_legacy_for_next_document(seed: dict, *, wipe_migrated: bool) -> None:
-        """Seed via init script on the next document; seeding live races the server write-back."""
+        """Seed via init script: seeding live races the server write-back."""
         _seed_marks[0] += 1
         mark = f"__ui_modelcfg_seed_{_seed_marks[0]}"
         page.add_init_script(
@@ -1005,8 +949,7 @@ with sync_playwright() as p:
         )
 
     def clear_server_overrides_for_model() -> None:
-        """Also clear server overrides, else the panel writes them over the migrated value."""
-        # Normalise model and quant separately: normalizeModelIdentity keeps a POSIX path's case.
+        """Server overrides would be written over the migrated value."""
         want_model = _normalize_model_identity(GGUF_REPO)
         want_quant = GGUF_VARIANT.strip().lower()
 
@@ -1020,7 +963,6 @@ with sync_playwright() as p:
             )
 
         def rows_for_model() -> list[str] | None:
-            """Override rows for this model; None on a failed read, never an empty list."""
             resp = evaluate_fetch(
                 page,
                 f"{BASE}/api/settings/openai-auto-switch/overrides",
@@ -1055,8 +997,7 @@ with sync_playwright() as p:
             )
             return
         remove_rows(stale)
-        # syncModelOverride is fire-and-forget, so a late PUT can recreate the row; sample the whole
-        # window and remove it again each time.
+        # syncModelOverride is fire-and-forget, so a late PUT can recreate the row.
         left: list[str] | None = []
         for _ in range(4):
             page.wait_for_timeout(250)
@@ -1082,7 +1023,6 @@ with sync_playwright() as p:
             info(f"cleared {len(stale)} server override row(s) left by the earlier steps")
 
     def wait_for_migration_settled(timeout_ms: int = 15_000) -> str | None:
-        """Wait for the migrated flag, which the import sets last on every path, rather than sleeping."""
         deadline = time.monotonic() + timeout_ms / 1000
         flag = None
         while time.monotonic() < deadline:
@@ -1102,7 +1042,7 @@ with sync_playwright() as p:
                 "contextLength": DISTINCT_CTX,
                 "kvCacheDtype": "q8_0",
                 "tensorParallel": True,
-                # Fingerprint: only this seed sets disableVision (toApiOverride sends it only when true).
+                # Fingerprint: only this seed sets disableVision.
                 "disableVision": True,
             }
         }
@@ -1110,16 +1050,14 @@ with sync_playwright() as p:
         page.reload()
         composer = page.locator('textarea[aria-label="Message input"]')
         composer.wait_for(state = "visible", timeout = 60_000)
-        # Opening the picker config makes the store read, which migrates.
         popover = open_picker()
         open_config(popover, MODEL_HINT)
         flag_first = wait_for_migration_settled()
         cfg_first = read_configs()
         model_entries = entries_for_model(cfg_first)
         migrated_ctx = any(e.get("customContextLength") == DISTINCT_CTX for e in model_entries)
-        # Separate "ran and lost the context" from "skipped because something else wrote the key".
         migrated_any = any(e.get("disableVision") is True for e in model_entries)
-        # Require the fingerprint too: a surviving server override row also carries DISTINCT_CTX.
+        # A surviving server override row also carries DISTINCT_CTX.
         if migrated_ctx and migrated_any:
             info(f"OK migration: legacy context {DISTINCT_CTX} preserved after migrating")
         elif migrated_ctx:
@@ -1147,10 +1085,9 @@ with sync_playwright() as p:
         shoot("09-after-migration")
         close_picker()
 
-        # Idempotency: a second reload with a different legacy entry must not re-run the migration.
         if migrated_ctx:
             probe_key = "unsloth/__idem_probe__::Q4_K_M"
-            # Seed at document start so no racing write lands in the map compared key-for-key.
+            # Seed at document start so no racing write lands in the compared map.
             seed_legacy_for_next_document(
                 {probe_key: {"contextLength": DISTINCT_CTX + 2048, "tensorParallel": True}},
                 wipe_migrated = False,
@@ -1159,7 +1096,6 @@ with sync_playwright() as p:
             composer.wait_for(state = "visible", timeout = 60_000)
             popover = open_picker()
             open_config(popover, MODEL_HINT)
-            # The flag is already "1", so wait for readMap, which would re-run the import if it were ignored.
             wait_for_migration_settled()
             cfg_second = read_configs()
             keys_first = set(cfg_first.keys())
@@ -1189,18 +1125,14 @@ with sync_playwright() as p:
     except Exception as e:
         soft_fail(f"migration idempotency check errored: {e}")
 
-    # ─────────────────────────────────────────────────────
-    # Hub Run settings must survive on a /hub page; composer autofocus once dismissed them.
-    # ─────────────────────────────────────────────────────
     step("Hub Run opens run settings on a page loaded at /hub")
     try:
         page.goto(f"{BASE}/hub?tab=downloaded", wait_until = "domcontentloaded", timeout = 60_000)
-        # The row's own button; "More options for <repo>" also names the model.
         row = page.get_by_role("button", name = re.compile(rf"^\S*{re.escape(MODEL_HINT)}\S*$", re.I))
         heading = page.get_by_role("heading", name = re.compile(re.escape(MODEL_HINT), re.I))
         row.first.wait_for(state = "visible", timeout = 60_000)
 
-        # The Hub selects its first row once the list lands, which can replace an early click.
+        # The Hub selects its first row once loaded, which can replace an early click.
         def model_selected() -> bool:
             if _count(heading):
                 return True
@@ -1213,7 +1145,7 @@ with sync_playwright() as p:
         page.locator("button").filter(has_text = re.compile(r"^\s*Run\s*$")).last.click()
         page.wait_for_url(re.compile(r"/chat(\?|$)"), timeout = 30_000)
         settings = page.get_by_role("button", name = "Back to model list", exact = True)
-        # Sampled for a while: settings that open and are then dismissed must not pass on one sight.
+        # Sampled: settings that open and are then dismissed must not pass.
         seen = []
         for _ in range(5):
             page.wait_for_timeout(1000)
@@ -1221,13 +1153,11 @@ with sync_playwright() as p:
         shoot("11-hub-run-settings")
         if all(seen):
             info("OK Hub Run kept run settings open on a page loaded at /hub")
-            # The composer ignores focus() while the settings are open, and must stop once they close.
             page.keyboard.press("Escape")
             settings.first.wait_for(state = "hidden", timeout = 10_000)
             composer = page.locator('textarea[aria-label="Message input"]').first
 
-            # Closing the picker can still move focus for a frame (back to its trigger), so retry for a
-            # moment rather than judge one attempt; a composer that never takes focus still fails.
+            # Closing the picker can move focus for a frame, so retry.
             def composer_focused() -> bool:
                 composer.evaluate("el => el.focus()")
                 return composer.evaluate("el => el === document.activeElement")
@@ -1250,7 +1180,6 @@ with sync_playwright() as p:
     except Exception as e:
         fail(f"Hub Run check errored: {e}")
 
-    # ─────────────────────────────────────────────────────
     if page_errors:
         fail(f"page errors during run: {page_errors[:3]!r}")
 

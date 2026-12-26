@@ -853,11 +853,34 @@ def mapped_upload(
     return fast_upload(modules, device, logger = logger) if wanted else contextlib.nullcontext(0)
 
 
-def _host_room_for(nbytes: int) -> tuple[bool, str]:
-    """The ring holds every device copy before the stock swap frees the host side: on an integrated GPU both come out
-    of the same RAM, so it steps aside under the safetensors reader's memory-pressure rule."""
-    from .safetensors_pread import pressure_decision
+def _commit_room_mib() -> Optional[int]:
+    """MiB that Windows can still promise to programs, with what its page file can grow by. None when unreadable."""
+    from utils.host_memory import windows_commit_mib
 
+    from .llama_cpp import _windows_pagefile_state
+
+    commit = windows_commit_mib()
+    if commit is None:
+        return None
+    pagefile = _windows_pagefile_state()
+    return commit[0] + (max(0, pagefile.growth_mib) if pagefile is not None else 0)
+
+
+def _host_room_for(nbytes: int, device: Any = None) -> tuple[bool, str]:
+    """The ring holds every device copy before the stock swap frees the host side: on an integrated GPU both come out
+    of the same RAM, so it steps aside under the safetensors reader's memory-pressure rule. Not where the copies fit
+    the memory that the firmware set aside for the GPU: they take no RAM there. Windows still counts them against RAM
+    plus page file (Z-Image-Turbo: 8 GB more at the peak than tensor by tensor), so 8 GiB of that must stay free."""
+    from utils.hardware import rocm_windows_apu_own_free_bytes
+
+    from .safetensors_pread import pressure_decision
+    from .windows_free_pages import _RESERVE_MIB
+
+    own = rocm_windows_apu_own_free_bytes(device)
+    if own is not None and nbytes <= own:
+        commit = _commit_room_mib()
+        if commit is not None and commit - (nbytes >> 20) >= _RESERVE_MIB:
+            return True, f"{own / 1024**3:.1f} GiB of the GPU's own memory are free"
     pressure, reason = pressure_decision(nbytes)
     return not pressure, reason
 
@@ -982,7 +1005,7 @@ def upload_mapped(
             return {}
         mapped = [t for t in unique.values() if reader.holds(t)]
         total = sum(t.numel() * t.element_size() for t in mapped)
-        if total < _UPLOAD_MIN_TOTAL_BYTES or (igpu and not _host_room_for(total)[0]):
+        if total < _UPLOAD_MIN_TOTAL_BYTES or (igpu and not _host_room_for(total, target)[0]):
             return {}
         with torch.no_grad():
             copies = _ring_copy(mapped, target, reader)
@@ -1065,7 +1088,9 @@ def fast_upload(
                 total = sum(t.numel() * t.element_size() for t in sources)
                 ahead = card_room_ahead.hand_over()
                 room, room_reason = (
-                    (True, "") if not windows_igpu else _host_room_for(max(0, total - ahead))
+                    (True, "")
+                    if not windows_igpu
+                    else _host_room_for(max(0, total - ahead), target)
                 )
                 if not room:
                     sources = []

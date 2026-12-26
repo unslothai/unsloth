@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Decode loops call self_attn directly, so the mask must follow each layer's device across GPUs."""
+"""Decode loops call self_attn directly, so the mask must follow each layer's device."""
 
 from __future__ import annotations
 
@@ -63,7 +63,7 @@ def test_decode_loop_moves_the_mask_to_every_layer(monkeypatch, model_id):
     monkeypatch.setattr(mod, "move_to_device", spy)
     model, tok = _load(model_id, {"": 0})
     _generate(model, tok)
-    # 7 decode steps after prefill, each moving the mask once per layer.
+    # 7 post-prefill decode steps, one mask move per layer each.
     assert len(mask_moves) >= 7 * model.config.num_hidden_layers
 
 

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A .pptx picked by the test, on its small card and in the file viewer.
 import { AttachmentCardPreview } from "@/components/assistant-ui/attachment-card-preview";
 import { DocumentView } from "@/components/file-viewer";
 import { useState } from "react";

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A baked LoRA switched off (removed, or at weight 0) on an int8 load runs the plain load's int8 GEMMs.
-CPU: real PEFT layers, the int8 GEMM stubbed."""
-
 from __future__ import annotations
 
 import pytest
@@ -21,8 +18,7 @@ def _inject(module, targets):
 
     from core.inference.diffusion_torchao_patches import install_peft_torchao_dispatch_guard
 
-    # what Studio installs before it loads an adapter: a torchao without LinearActivationQuantizedTensor breaks
-    # PEFT's torchao dispatcher otherwise
+    # A torchao without LinearActivationQuantizedTensor breaks PEFT's dispatcher unless guarded.
     install_peft_torchao_dispatch_guard()
     inject_adapter_in_model(
         LoraConfig(r = 4, lora_alpha = 4, target_modules = list(targets), init_lora_weights = False),
@@ -41,7 +37,6 @@ def _zimage_block():
 
 @pytest.fixture
 def _zimage_call(monkeypatch):
-    """The compiled-path processor ``__call__``, with ``int8_linear`` recording the module it is handed."""
     seen = []
 
     def int8_linear(module, x):
@@ -65,11 +60,11 @@ def test_zimage_out_projection_runs_the_base_linear_while_adapters_are_off(_zima
     x = torch.randn(1, 8, 384)
     with torch.no_grad():
         call(proc, attn, x)
-        assert seen[-1] is attn.to_out[0]  # adapter on: PEFT's forward adds it
+        assert seen[-1] is attn.to_out[0]
         for m in (attn.to_q, attn.to_k, attn.to_v, attn.to_out[0]):
             m._disable_adapters = True
         call(proc, attn, x)
-    assert seen[-1] is attn.to_out[0].base_layer  # every adapter off: the plain load's int8 GEMM
+    assert seen[-1] is attn.to_out[0].base_layer
 
 
 def test_zimage_out_projection_keeps_peft_for_a_merged_layer(_zimage_call):
@@ -126,16 +121,15 @@ def test_q21_fused_qkv_is_built_over_a_baked_loras_base_linears(monkeypatch):
     assert _q21_install(monkeypatch, blk)["fused_qkv"] == 1
     fused = attn.__dict__[qf._QKV_ATTR][0]
     assert torch.equal(fused.weight, want)
-    assert qf._qkv_intact(attn) is None  # adapters on: the shared quant path adds the LoRA terms
+    assert qf._qkv_intact(attn) is None
     for p in parts:
         p._disable_adapters = True
-    assert qf._qkv_intact(attn) is fused  # every adapter off: the plain load's one GEMM
+    assert qf._qkv_intact(attn) is fused
     parts[2]._disable_adapters = False
     assert qf._qkv_intact(attn) is None
 
 
 def test_lora_split_does_not_depend_on_when_the_addmm_patch_installed(monkeypatch):
-    """PEFT's forward resolved before Studio's addmm patch installs must still recognise LoRA layers after it."""
     from peft.tuners.lora import layer as lora_layer
 
     from core.inference import diffusion_int8_gemm as gemm
@@ -145,8 +139,8 @@ def test_lora_split_does_not_depend_on_when_the_addmm_patch_installed(monkeypatc
     original = getattr(forward, "_unsloth_original", forward)
     monkeypatch.setattr(lora_layer.Linear, "forward", original)
     monkeypatch.setattr(gemm, "_PEFT_FWD", [None, False])
-    gemm.resolve_peft_forward()  # the plain load's install
-    assert la.install()  # the LoRA load's first adapter
+    gemm.resolve_peft_forward()
+    assert la.install()
     blk = _inject(torch.nn.Sequential(torch.nn.Linear(8, 8)), ("0",))
     layer = blk[0]
     layer._disable_adapters = True
@@ -174,7 +168,7 @@ def test_swiglu_record_is_built_over_a_baked_loras_base_linears(monkeypatch):
         ff.w2,
     ]  # the wrappers, so a swapped layer is noticed
     assert torch.equal(fused.weight, torch.cat([ff.w1.base_layer.weight, ff.w3.base_layer.weight]))
-    assert i8f._lora_off_base(ff.w2) is None  # adapter on: PEFT's forward
+    assert i8f._lora_off_base(ff.w2) is None
     ff.w2._disable_adapters = True
     assert i8f._lora_off_base(ff.w2) is ff.w2.base_layer
     plain = torch.nn.Linear(4, 4)
@@ -182,7 +176,6 @@ def test_swiglu_record_is_built_over_a_baked_loras_base_linears(monkeypatch):
 
 
 def test_gelu_mlp_and_flux_single_block_are_eligible_over_lora_layers(monkeypatch):
-    """FLUX.1's int8 GELU MLP and single block judge a baked LoRA by its base Linears."""
     FeedForward = pytest.importorskip("diffusers.models.attention").FeedForward
     fmod = pytest.importorskip("diffusers.models.transformers.transformer_flux")
     monkeypatch.setattr(i8f, "_plain_int8_weight", lambda _w: True)
@@ -190,7 +183,7 @@ def test_gelu_mlp_and_flux_single_block_are_eligible_over_lora_layers(monkeypatc
     assert i8f._ff_eligible(ff)
     _inject(ff, ("net.0.proj", "net.2"))
     assert i8f._ff_eligible(ff)
-    ff.net[2].merge()  # merged: only PEFT's forward knows to unmerge
+    ff.net[2].merge()
     assert not i8f._ff_eligible(ff)
     blk = fmod.FluxSingleTransformerBlock(64, 2, 32).eval()
     assert i8f._flux_single_eligible(blk)
@@ -199,7 +192,6 @@ def test_gelu_mlp_and_flux_single_block_are_eligible_over_lora_layers(monkeypatc
 
 
 def _flux_single_finalize(monkeypatch, blk):
-    """``_finalize`` on a CPU block: the CUDA probes pass, the int8 weight check reads plain."""
     monkeypatch.setattr(i8f, "_plain_int8_weight", lambda _w: True)
     monkeypatch.setattr(i8f, "ensure_intmm_module", lambda: object())
     monkeypatch.setattr(i8f, "resident_cuda_device", lambda _m: torch.device("cuda", 0))
@@ -213,9 +205,7 @@ def _flux_single_finalize(monkeypatch, blk):
 
 @pytest.mark.parametrize("lora", [False, True])
 def test_flux_single_fused_forward_fallback_traces_in_one_graph(monkeypatch, lora):
-    """diffusers marks FluxSingleTransformerBlock allow_in_graph, so Dynamo cannot trace ``type(self).forward``. The
-    fused forward's fallback (a LoRA adapter on, CPU, few rows) hit that, and Studio's compile guard then ran the
-    whole load eager: LoRA-on renders and every render after a removal came out of the eager forward."""
+    """FluxSingleTransformerBlock is allow_in_graph, so Dynamo cannot trace type(self).forward."""
     fmod = pytest.importorskip("diffusers.models.transformers.transformer_flux")
     torch.manual_seed(0)
     blk = fmod.FluxSingleTransformerBlock(64, 2, 32).eval()

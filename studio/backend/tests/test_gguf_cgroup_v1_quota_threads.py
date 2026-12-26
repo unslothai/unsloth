@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A cgroup v1 CFS quota caps the --threads Studio passes on Linux, with or without a narrower cpuset."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -32,7 +30,7 @@ def _v1_hierarchy(
     quotas,
     proc_path = "/kubepods/pod1/ctr",
 ):
-    """A fake cgroup v1 cpu mount: ``quotas`` maps a path under the mount to its cpu.cfs_quota_us."""
+    """quotas maps a path under the mount to its cpu.cfs_quota_us."""
     root = tmp_path / "cpu,cpuacct"
     root.mkdir()
     for rel, quota in quotas.items():
@@ -49,12 +47,11 @@ def _v1_hierarchy(
 
 
 def _restricted_v1_host(monkeypatch, root, proc):
-    """16 logical / 8 physical x86 Linux, a v1 cpuset leaving 8 CPUs, no cgroup v2 cpu.max."""
     fake = types.ModuleType("psutil")
     fake.cpu_count = lambda logical = True: 16 if logical else 8
     monkeypatch.setitem(sys.modules, "psutil", fake)
     monkeypatch.setattr(llama_cpp.sys, "platform", "linux")
-    # A complete uname result: torch's first import reads it, and a bare stand-in breaks that import for later tests.
+    # torch's first import reads uname, so a partial stand-in breaks it for later tests.
     x86 = os.uname_result(("Linux", "host", "6.8.0", "#1", "x86_64"))
     monkeypatch.setattr(llama_cpp.os, "uname", lambda: x86, raising = False)
     monkeypatch.setattr(

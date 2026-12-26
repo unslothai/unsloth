@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""trainable_token_indices with offload_embedding: PEFT looks rows up in the table itself, past the offload hooks, so
-the table has to be on the card. "meta" stands in for the card: only placement is checked, no forward runs."""
+""" "meta" stands in for the card: only placement is checked."""
 
 import types
 
@@ -39,7 +38,7 @@ def _offloaded_model():
 
 @pytest.fixture(autouse = True)
 def no_trainer_leak(monkeypatch):
-    # The offload wraps Trainer for the whole process, which other test files check unwrapped.
+    # The offload wraps Trainer process-wide; other test files check it unwrapped.
     monkeypatch.setattr(vision, "_patch_trainer_move_keeps_host_embeddings", lambda: None)
 
 
@@ -115,4 +114,4 @@ def test_auto_offload_leaves_the_table_of_trained_tokens(monkeypatch):
     found, _ = vision._input_side_embeddings(model)
     assert model.get_input_embeddings().token_adapter.base_layer not in found
     assert model.base_model.model.model.trained_table.token_adapter.base_layer not in found
-    assert model.base_model.model.model.per_layer in found  # other frozen tables still move
+    assert model.base_model.model.model.per_layer in found
