@@ -70,7 +70,7 @@ export function catalogById(
 
 const CHAT_TAGS: readonly string[] = ["text-generation", "image-text-to-text"];
 
-/** Without an ASR tag a pick loads as speech; the inventory can tag an ASR GGUF by its decoder, as chat. */
+/** The inventory can tag an ASR GGUF as chat by its decoder; the catalog's ASR task corrects that. */
 export function withCatalogPipelineTag<
   M extends { pipelineTag?: string | null },
 >(byId: ReadonlyMap<string, { task?: string | null }>, id: string, meta: M): M {

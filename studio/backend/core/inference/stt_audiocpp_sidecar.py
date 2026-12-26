@@ -464,7 +464,7 @@ _EXPERT_TENSOR = re.compile(r"^blk\.(\d+)\..*_exps\.")
 
 
 def _moe_layers(entry: AudioCppModel, model_path: str) -> int:
-    """The runtime refuses a CPU layer count above the model's own, so count the file's."""
+    """The runtime rejects a CPU layer count above the model's own; count them from the file."""
     from gguf import GGUFReader
 
     path = Path(model_path)
@@ -477,12 +477,11 @@ def _moe_layers(entry: AudioCppModel, model_path: str) -> int:
 def _with_experts_in_ram(
     entry: AudioCppModel, served: AudioCppModel, model_path: str
 ) -> Optional[AudioCppModel]:
-    """MoE experts run from RAM while the rest stays on the GPU; None when that is not possible."""
     if not offload_options(entry):
         return None
     try:
         layers = _moe_layers(entry, model_path)
-    except Exception as exc:  # noqa: BLE001 - an unreadable header leaves the CPU retry
+    except Exception as exc:  # noqa: BLE001
         logger.warning("audio.cpp: could not count the MoE layers of %s: %s", entry.id, exc)
         return None
     if not layers:
@@ -500,8 +499,6 @@ def _start_server(
     cancel_event: threading.Event,
     on_process: Callable[[subprocess.Popen], None],
 ) -> AudioCppServer:
-    """A failed GPU start retries with a MoE model's experts in RAM, then all on the CPU."""
-
     def start(model: AudioCppModel, cpu: bool) -> AudioCppServer:
         return AudioCppServer.start(
             model, model_path, force_cpu = cpu, cancel_event = cancel_event, on_process = on_process
