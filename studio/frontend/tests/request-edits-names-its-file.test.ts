@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
 
-import { chatHost, part, run } from "./helpers/chat-host.ts";
+import { chatHost, draftStore, part, run } from "./helpers/chat-host.ts";
 import { readSrc } from "./helpers/kit.ts";
 import * as projectFiles from "../src/features/chat/utils/project-files.ts";
 
@@ -27,6 +27,18 @@ test("Request edits says so on the file it attaches, or on the one already there
   second.state.requestEdits("Edit letters/offer-miller.md: ", letter(place));
   assert.equal(second.added.length, 0);
   assert.deepEqual(placeOf(held), { ...place, edits: "Edit letters/offer-miller.md: " });
+});
+
+test("a draft keeps what Request edits said about a file it already had", async () => {
+  const reload = draftStore();
+  const drafts = reload();
+  const held = projectFiles.withProjectPlace(new File(["9 euros"], "offer-miller.md"), place);
+  await drafts.keepDraftFiles("chat", [held]);
+  const { state } = await chatHost([{ file: held }], drafts);
+  state.requestEdits("Edit letters/offer-miller.md: ", projectFiles.withProjectPlace(new File(["9 euros"], "offer-miller.md"), place));
+  await drafts.keepDraftFiles("chat", [held]);
+  const [file] = await reload().draftFiles("chat");
+  assert.deepEqual({ ...projectFiles.projectPlaceOf(file) }, { ...place, edits: "Edit letters/offer-miller.md: " });
 });
 
 test("the button names the place of a file that goes along", () => {

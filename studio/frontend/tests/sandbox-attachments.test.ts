@@ -17,6 +17,7 @@ import * as textAccept from "../src/features/chat/text-attachment-accept.ts";
 const accept = await import("../src/features/chat/open-document-accept.ts");
 const projectFiles = await import("../src/features/chat/utils/project-files.ts");
 const annotations = await import("../src/features/chat/utils/document-annotations.ts");
+const escapeRegexp = await import("../src/lib/escape-regexp.ts");
 const { TOOL_ONLY_ATTACHMENT_EXTENSIONS } = accept;
 const uploads: string[] = [];
 const originals = loadWithStubs<typeof import("../src/features/chat/attachment-originals.ts")>(
@@ -43,6 +44,7 @@ const { sandboxAttachmentPath, sandboxReader, withSandboxAttachmentPaths } =
       "./text-attachment-accept": textAccept,
       "./utils/document-annotations": annotations,
       "./utils/project-files": projectFiles,
+      "@/lib/escape-regexp": escapeRegexp,
     },
   );
 
@@ -256,6 +258,26 @@ test("a project file is named only while the folder it was picked in is in use, 
   const named = (sent: typeof picked, session: string) => noteOf(sent, session).includes('path = "letters/offer.md"; only when');
   assert.deepEqual([picked, opened, saved].map((sent) => named(sent, "project-shop@1")), [true, true, true]);
   assert.deepEqual([picked, opened].map((sent) => named(sent, "project-shop@2")), [false, false]);
+});
+
+test("a message names a file from another folder without the path a different file can have in this one", async () => {
+  const picked = await sentFromProject("letters/offer.md");
+  const other = await sentFromProject("old/letters/offer.md");
+  const sent = (text: string, sessionId: string, ...attachments: (typeof picked)[]) => {
+    const [message] = withSandboxAttachmentPaths([{ content: [{ type: "text", text }], attachments }], sessionId).messages;
+    return message!.content[0]!.text;
+  };
+  for (const [text, named] of [
+    ["Edit letters/offer.md: make this 12 euros", "Edit offer.md: make this 12 euros"],
+    ["letters/offer.md bearbeiten: mach 12 Euro daraus", "offer.md bearbeiten: mach 12 Euro daraus"],
+    ["letters/offer.md, like old/letters/offer.md", "offer.md, like old/letters/offer.md"],
+  ] as const) {
+    assert.equal(sent(text, "project-shop@1", picked), text);
+    for (const elsewhere of ["project-shop@2", "project-other@1", "thread-1"]) assert.equal(sent(text, elsewhere, picked), named);
+  }
+  assert.equal(sent("letters/offer.md, like old/letters/offer.md", "project-shop@2", picked, other), "offer.md, like offer.md");
+  const again = { ...picked, projectPlace: { sessionId: "project-shop@2", file: "letters/offer.md" } };
+  assert.equal(sent("Edit letters/offer.md: shorten this", "project-shop@2", picked, again), "Edit letters/offer.md: shorten this");
 });
 
 test("a file attached by Request edits is changed only when the user says so", async () => {

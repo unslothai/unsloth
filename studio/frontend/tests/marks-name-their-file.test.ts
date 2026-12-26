@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
 
-import { chatHost } from "./helpers/chat-host.ts";
+import { chatHost, draftStore } from "./helpers/chat-host.ts";
 import { jsxRuntime, open, type Props, react } from "./helpers/component-view.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -96,23 +96,7 @@ test("the chat attaches the marks with that place", async () => {
 });
 
 test("a draft keeps that place over a reload", async () => {
-  const saved = new Map<string, { key: string }>();
-  class Dexie {
-    drafts = {
-      put: async (draft: { key: string }) => void saved.set(draft.key, structuredClone(draft)),
-      get: async (key: string) => saved.get(key),
-      orderBy: () => ({ reverse: () => ({ primaryKeys: async () => [...saved.keys()] }) }),
-    };
-    version = () => ({ stores: noop });
-  }
-  const draftFiles = () =>
-    loadWithStubs<typeof import("../src/features/chat/utils/draft-files.ts")>(new URL("../src/features/chat/utils/draft-files.ts", import.meta.url), {
-      dexie: { default: Dexie },
-      "../../../lib/account-transition.ts": { DRAFT_FILES_DATABASE: "drafts" },
-      "./pasted-text.ts": { pastedTextOf: noop },
-      "./document-annotations.ts": documentAnnotations,
-      "./project-files.ts": projectFiles,
-    });
+  const draftFiles = draftStore();
   await draftFiles().keepDraftFiles("chat", [projectFiles.withProjectPlace(documentAnnotations.createAnnotationsFile(annotations), place)]);
   const [file] = await draftFiles().draftFiles("chat");
   assert.deepEqual(projectFiles.projectPlaceOf(file), place);

@@ -100,8 +100,13 @@ export async function addDraftFiles(key: string, files: readonly File[]): Promis
 export function moveDraftFiles(files: readonly File[], from: string, to: string): void {
   const moved = files.filter((file) => isPlacedIn(projectPlaceOf(file), from));
   for (const file of moved) withProjectPlace(file, { ...projectPlaceOf(file)!, sessionId: to });
+  saveDraftPlaces(moved);
+}
+
+/** Saves the drafts that hold *files*, which look unchanged when only their place is new. */
+export function saveDraftPlaces(files: readonly File[]): void {
   for (const [key, saved] of [...kept]) {
-    if (!saved.some((file) => moved.includes(file))) continue;
+    if (!saved.some((file) => files.includes(file))) continue;
     kept.delete(key);
     void keepDraftFiles(key, saved);
   }
