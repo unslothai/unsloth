@@ -257,17 +257,43 @@ def test_chat_edits_a_photo_larger_than_the_engines_take(chat):
     assert sent.size == (2048, 4096) and not sent.getexif().get(0x0112)
 
 
-def test_one_reply_orders_a_bounded_number_of_paid_pictures(chat):
+def test_one_reply_orders_a_bounded_number_of_paid_pictures(chat, monkeypatch):
     from core.inference import chat_media_swap, generate_image_tool
+    from routes import inference as routes
 
     run, calls, _workdir = chat
+    draw = routes._external_image_generation
+
+    async def refuse_the_third(body, request):
+        done = await draw(body, request)
+        if len(calls) == 3:
+            raise routes.HTTPException(status_code = 502, detail = "refused")
+        return done
+
+    monkeypatch.setattr(routes, "_external_image_generation", refuse_the_third)
     token = chat_media_swap.connected_orders.set([])
     try:
         said = [run({"prompt": "a fox"}) for _ in range(12)]
     finally:
         chat_media_swap.connected_orders.reset(token)
     assert len(calls) == generate_image_tool._MAX_CONNECTED_PER_REPLY == 10
-    assert "ask the user" in said[-1] and said[9].startswith("Generated")
+    assert said[9].startswith("Generated") and not said[-1].startswith("Error")
+    assert "ordered 10 pictures from gpt-image-2.6-flare" in said[-1] and "9 arrived" in said[-1]
+    assert "in their next message" in said[-1]
+
+
+def test_a_model_on_this_computer_has_no_order_limit(monkeypatch, tmp_path):
+    from core.inference import chat_media_swap, generate_image_tool, media_chat_tools
+
+    monkeypatch.setattr(media_chat_tools, "server_loop", lambda: object())
+    monkeypatch.setattr(media_chat_tools, "media_chat_status", lambda _task: None)
+    monkeypatch.setattr(chat_media_swap, "swap_enabled", lambda: False)
+    token = chat_media_swap.connected_orders.set([True] * 10)
+    try:
+        said = generate_image_tool.run_generate_image({"prompt": "a fox"}, workdir = str(tmp_path))
+    finally:
+        chat_media_swap.connected_orders.reset(token)
+    assert said == generate_image_tool.ERR_NOT_LOADED
 
 
 def test_a_paid_picture_outlives_the_tool_timeout(chat, monkeypatch):
@@ -459,3 +485,69 @@ def test_stop_on_the_images_page_spares_a_chat_picture(page):
         return await drawing
 
     assert len(asyncio.run(run())) == 1
+
+
+def test_a_photo_goes_out_as_an_upright_srgb_jpeg_without_its_details(page):
+    from PIL import ImageCms
+
+    photo, exif = Image.new("RGB", (64, 32), (200, 40, 40)), Image.Exif()
+    exif[0x010F], exif[0x0112] = "SECRETCAMERA", 6
+    profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    buf = io.BytesIO()
+    photo.save(buf, format = "JPEG", exif = exif, comment = b"SECRETPLACE", icc_profile = profile)
+    source, sent = _b64(buf.getvalue()), []
+
+    def handler(request):
+        sent.append(request.content)
+        if b"contents" in request.content:
+            return _gemini_reply(_b64(_png()))
+        return httpx.Response(200, json = {"data": [{"b64_json": _b64(_png())}]})
+
+    page.connect(handler)
+    for provider in ("gemini", "openai"):
+        asyncio.run(page.draw(provider, workflow = "edit", init_image = source))
+    part = json.loads(sent[0])["contents"][0]["parts"][0]["inlineData"]
+    uploaded = base64.b64decode(part["data"])
+    assert part["mimeType"] == "image/jpeg" and Image.open(io.BytesIO(uploaded)).size == (32, 64)
+    assert b'filename="image-1.jpeg"' in sent[1] and b"Content-Type: image/jpeg" in sent[1]
+    assert b"SECRET" not in uploaded and b"SECRET" not in sent[1]
+
+
+def test_wide_gamut_colors_are_converted_before_the_upload(monkeypatch):
+    from core.inference import image_color
+    from routes import inference as routes
+
+    seen = []
+    convert = lambda image, **_kwargs: seen.append(image.size) or image  # noqa: E731
+    monkeypatch.setattr(image_color, "condition_srgb", convert)
+    routes._external_edit_uploads([_b64(_png())])
+    assert seen == [(32, 32)]
+
+
+@pytest.mark.parametrize(
+    "reply,said",
+    [
+        (
+            httpx.Response(401, json = {"error": {"message": "Incorrect key: sk-sec***key"}}),
+            "refused",
+        ),
+        (httpx.Response(400, json = {"error": {"message": "bad sk-secret-key"}}), "(your API key)"),
+        (httpx.ReadError("gone"), "may still charge"),
+        (httpx.ReadTimeout("slow"), "may still charge"),
+        (httpx.ConnectError("refused"), "Could not reach"),
+    ],
+)
+def test_a_failed_order_is_sent_once_and_never_shows_the_key(page, reply, said):
+    orders = []
+
+    def handler(request):
+        orders.append(request)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    page.connect(handler)
+    with pytest.raises(page.routes.HTTPException) as raised:
+        asyncio.run(page.draw("openai"))
+    assert said in raised.value.detail and "sk-sec" not in raised.value.detail
+    assert len(orders) == 1

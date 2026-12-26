@@ -3,7 +3,8 @@
 
 import { useAui } from "@assistant-ui/react";
 import { useCallback, useEffect, useRef } from "react";
-import { addDraftFiles, draftFiles, draftFilesRead, keepDraftFiles, sameFile, unsentFiles } from "../utils/draft-files";
+import { draftFiles, draftFilesRead, sameFile, unsentFiles } from "../utils/draft-files";
+import { saveDraftFiles } from "../utils/composer-draft";
 import { draftPasteOf } from "../utils/pasted-text";
 
 const MAX_WAIT_MS = 3000;
@@ -36,7 +37,7 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
     [],
   );
   const save = useCallback(
-    (key: string) => void keepDraftFiles(key, unsentFiles(key, shown(), refused.current)),
+    (key: string) => void saveDraftFiles(key, unsentFiles(key, shown(), refused.current)),
     [shown],
   );
   const waitFor = useCallback(
@@ -118,7 +119,7 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
   return useCallback(
     (files) => {
       const key = latestKey.current;
-      if (key !== null) void addDraftFiles(key, files.filter((file) => draftPasteOf(file) === undefined));
+      if (key !== null) void saveDraftFiles(key, files.filter((file) => draftPasteOf(file) === undefined), true);
       void add(files);
     },
     [add],
