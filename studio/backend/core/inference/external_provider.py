@@ -8663,10 +8663,11 @@ class ExternalProviderClient:
         if self.provider_type == "vllm":
             from utils.hf_endpoint import is_loopback_host, is_private_host
 
-            host = urlsplit(self.base_url).hostname
+            url = urlsplit(self.base_url)
+            host = url.hostname
             if len(ids) != 1 or (
-                # A rented server may bill the request; its key can also sit in a header.
-                (self.api_key or self.extra_headers)
+                # A rented server may bill the request; its key can also sit in a header or the address.
+                (self.api_key or self.extra_headers or url.query or url.password)
                 and not (is_loopback_host(host) or is_private_host(host))
             ):
                 return []
@@ -8686,7 +8687,7 @@ class ExternalProviderClient:
 
             async def ask() -> tuple[str, int]:
                 response = await _client().post(
-                    f"{self.base_url}{path}",
+                    _append_provider_path(self.base_url, path),
                     json = body,
                     headers = self._auth_headers(),
                     timeout = 120.0,

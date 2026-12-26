@@ -65,6 +65,13 @@ def test_one_short_prompt_tells_what_the_template_keeps(server, keeps):
 
 
 @pytest.mark.parametrize("kind", ["vllm", "unsloth_studio"])
+def test_the_question_keeps_the_query_of_the_address(server, kind):
+    assert _ask(kind, "http://127.0.0.1:8000/v1?token=key") == {"org/m": True}
+    path = "/chat/completions" if kind == "vllm" else "/chat/count_tokens"
+    assert server["asked"] == ["/v1" + path]
+
+
+@pytest.mark.parametrize("kind", ["vllm", "unsloth_studio"])
 def test_a_slow_server_is_asked_once_even_if_the_page_does_not_wait(monkeypatch, server, kind):
     post = ep._http_client.post
 
@@ -110,6 +117,7 @@ def test_a_server_that_may_bill_or_serves_two_models_is_not_asked(server):
     assert _ask("vllm", "https://vllm.example.com/v1", "key") == {}
     headers = {"X-Gateway-Token": "key"}
     assert _ask("vllm", "https://vllm.example.com/v1", extra_headers = headers) == {}
+    assert _ask("vllm", "https://vllm.example.com/v1?token=key") == {}
     server["models"] = ["a", "b"]
     assert _ask("vllm") == {}
     assert server["asked"] == []
