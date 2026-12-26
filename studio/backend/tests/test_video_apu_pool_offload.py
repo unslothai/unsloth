@@ -367,7 +367,7 @@ def test_the_model_a_load_replaces_does_not_send_it_beside_the_pool(
     """The app's own last load is freed before the next; another program's memory is not."""
     import utils.hardware as hardware
 
-    _pc(monkeypatch, ram_gib = 96, ram_free_gib = 53)
+    _pc(monkeypatch, ram_gib = 96, ram_free_gib = 56)
     monkeypatch.setattr(
         hardware, "trusted_mem_get_info", lambda *_a: ((8 * GIB) << 20, (48 * GIB) << 20)
     )
