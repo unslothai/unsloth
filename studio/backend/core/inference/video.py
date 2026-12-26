@@ -1840,7 +1840,10 @@ def h3_gguf_engine(
         return "vulkan", "vulkan"
     accelerator = _install_accelerator_for(target.backend)
     if target.backend == "cpu":
-        installed = _installed_accelerator_of(find_sd_cpp_binary())
+        try:
+            installed = _installed_accelerator_of(find_sd_cpp_binary())
+        except Exception:  # noqa: BLE001 -- cannot tell: the processor's build, as without one
+            installed = None
         if installed in _CARD_ENGINES:
             accelerator = installed
     return target.device, accelerator
