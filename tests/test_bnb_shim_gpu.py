@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Unsloth's bitsandbytes stand-in on a GPU (CUDA or ROCm): Triton quantize / dequantize against
-the torch reference and, where a working bitsandbytes is installed, against its kernels byte for
-byte; Linear4bit forward and backward. Fresh interpreters, installer loaded by path."""
-
 import json
 import os
 import subprocess
@@ -15,12 +11,19 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-# Seconds, no downloads: not marked `gpu`, so it runs wherever a GPU is visible.
+# Not marked `gpu`, so it runs wherever a GPU is visible.
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a CUDA or ROCm GPU")
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SHIM_INIT = os.path.join(REPO, "unsloth", "bnb_shim", "__init__.py")
 SHAPES = [(64,), (65,), (17, 33), (11, 4099), (1024, 1000)]
+
+
+@pytest.fixture(scope = "module", autouse = True)
+def _bitsandbytes_encoding():
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("UNSLOTH_8BIT_SECOND_MOMENT_FLOOR", "0")
+        yield
 
 
 def run(
@@ -118,13 +121,12 @@ def test_triton_matches_torch_reference():
         """
     )
     if not out["hip"]:
-        # NVIDIA: Unsloth's Triton NF4 dequantize is bit-exact with the reference.
         assert not out["bad_cases"], out
     else:
-        # ROCm: the kernel runs without mul.rn / RNE guarantees; allow last-bit rounding only.
+        # ROCm lacks mul.rn / RNE guarantees, so allow last-bit rounding.
         assert out["bad_elems"] <= max(1, out["elems"] // 1000), out
         assert out["worst_rel"] <= 2.0**-7, out
-    # Same algorithm; the PTX path's approximate reciprocal may flip a code on a threshold tie.
+    # The PTX path's approximate reciprocal may flip a code on a threshold tie.
     assert out["diffs"] <= max(1, out["total"] // 10000), out
 
 
@@ -140,7 +142,6 @@ def test_bytes_match_installed_bitsandbytes(tmp_path):
         got = shim[case]
         if not all(torch.equal(ref[k], got[k]) for k in ("q", "absmax", "absmax2", "offset", "dq")):
             mismatched.append(case)
-            # ROCm: IEEE reciprocal against the ROCm build, dequantized values must still agree.
             bad = int((ref["dq"] != got["dq"]).sum())
             assert bad <= max(1, ref["dq"].numel() // 1000), (case, bad)
     if torch.version.hip is None:
@@ -176,8 +177,7 @@ def test_linear4bit_forward_backward_gpu():
 
 
 def test_quantize_compiles_one_variant_across_shapes():
-    # Weight shapes vary per layer: the element / byte / block counts are do_not_specialize, so a
-    # model load compiles each kernel once per (dtype, blocksize, quant type).
+    # Element, byte and block counts are do_not_specialize: one compile per dtype, blocksize, quant type.
     out = run(
         f"""
         import json, torch, triton

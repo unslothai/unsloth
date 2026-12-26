@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Text-encoder quantisation tests, hermetic: torch and the casters are stubbed in sys.modules."""
-
 from __future__ import annotations
 
 import sys
@@ -70,7 +68,6 @@ def _stub_casters(monkeypatch, recorder):
     hooks.apply_layerwise_casting = lambda module, **kw: recorder.append(("fp8", module))
     monkeypatch.setitem(sys.modules, "diffusers.hooks", hooks)
     monkeypatch.setitem(sys.modules, "diffusers.hooks.layerwise_casting", casting)
-    # nvfp4 quantize_ receives a filter_fn; accept and ignore it
     tq = types.ModuleType("torchao.quantization")
     tq.quantize_ = lambda module, config, filter_fn = None: recorder.append(("nvfp4", module))
     mx = types.ModuleType("torchao.prototype.mx_formats")
@@ -133,7 +130,6 @@ def test_int8_supported_requires_sm80(monkeypatch):
     assert te_quant_supported(_target(), TE_QUANT_INT8) is True
     _stub_torch(monkeypatch, cc = (7, 5))
     assert te_quant_supported(_target(), TE_QUANT_INT8) is False
-    # all modes also require CUDA and bf16
     _stub_torch(monkeypatch, cc = (8, 0))
     assert te_quant_supported(_target(device = "cpu"), TE_QUANT_INT8) is False
 
@@ -246,13 +242,12 @@ def test_quantize_tolerates_caster_failure(monkeypatch):
 
 
 def test_quantize_int8_uses_family_keep_bf16_schedule(monkeypatch):
-    # qwen-image keeps the first and last 6 blocks bf16
     _stub_torch(monkeypatch, cc = (10, 0))
     calls: list = []
     monkeypatch.setattr(
         dp, "_cast_int8_selective", lambda enc, tgt, first, last: calls.append((enc, first, last))
     )
-    # A family with a schedule and no hosted int8 ConvRot file (qwen-image now hosts one, so it never takes this path).
+    # qwen-image hosts an int8 ConvRot file, so a made-up family reaches the schedule path.
     monkeypatch.setitem(dp._TE_INT8_SKIP, "scheduled-family", (6, 6))
     te = object()
     pipe = types.SimpleNamespace(text_encoder = te)
@@ -263,8 +258,7 @@ def test_quantize_int8_uses_family_keep_bf16_schedule(monkeypatch):
 
 
 def test_int8_never_takes_the_torchao_cast_over_a_pre_cast_encoder(monkeypatch):
-    # qwen-image has a keep-bf16 schedule AND a hosted int8 ConvRot file: an int8 request whose encoder came from a
-    # pre-cast fp8 file is the (idempotent) fp8 cast, never torchao on top of fp8 storage.
+    # A pre-cast fp8 encoder must never get torchao int8 on top of fp8 storage.
     _stub_torch(monkeypatch, cc = (10, 0))
     monkeypatch.setattr(dp, "_cast_int8_selective", lambda *a: pytest.fail("torchao int8 cast"))
     fp8_calls: list = []
@@ -279,7 +273,6 @@ def test_int8_never_takes_the_torchao_cast_over_a_pre_cast_encoder(monkeypatch):
 
 
 def test_quantize_int8_unknown_family_falls_back_to_fp8(monkeypatch):
-    # no int8 schedule: fall back to layerwise fp8, never full int8
     _stub_torch(monkeypatch, cc = (10, 0))
     int8_calls: list = []
     fp8_calls: list = []
@@ -313,7 +306,7 @@ def test_quantize_int8_unsupported_hw_is_noop(monkeypatch):
 
 
 def test_quantize_te_skips_torchao_modes_under_offload(monkeypatch):
-    # torchao subclasses reject Module.to() used by offload hooks; the casters fail if invoked
+    # torchao subclasses reject the Module.to() used by offload hooks.
     _stub_torch(monkeypatch, cc = (10, 0))
     monkeypatch.setattr(
         dp, "_cast_fp8_dynamic", lambda *a: pytest.fail("torchao caster must not run")
@@ -419,7 +412,7 @@ def test_int8_filter_keeps_blocks_and_towers_dense(monkeypatch):
 
 
 def test_nvfp4_filter_keeps_vision_tower_dense(monkeypatch):
-    # 4-bit Qwen2.5-VL vision tower degrades edit conditioning, so nvfp4 must exclude it
+    # A 4-bit Qwen2.5-VL vision tower degrades edit conditioning.
     _stub_torch(monkeypatch)
     captured: dict = {}
     _stub_transformer_quant(monkeypatch, captured)
@@ -457,9 +450,6 @@ class _FakeScalar:
 
 
 class _FakeWeight:
-    """Tensor-shaped stand-in supporting the exact chain the guard runs:
-    ``weight.abs().amax(dim = -1) == 0 -> .any().item()``."""
-
     ndim = 2
 
     def __init__(self, rows):
@@ -492,7 +482,6 @@ def test_weight_zero_output_row_detection():
 
 
 def test_fp8_dynamic_filter_skips_zero_row_linear(monkeypatch):
-    # only the zero-row Linear stays dense; a family-wide deny would forfeit the win
     _stub_torch(monkeypatch)
     captured: dict = {}
     _stub_transformer_quant(monkeypatch, captured)
@@ -508,7 +497,6 @@ def test_fp8_dynamic_filter_skips_zero_row_linear(monkeypatch):
 
 
 def test_quantize_partial_cast_is_reported_as_a_mixture(monkeypatch):
-    # a partial cast still engages the mode, so loaders must not report it as applied
     _stub_torch(monkeypatch)
     good, bad = object(), object()
 
@@ -534,19 +522,18 @@ def test_quantize_full_cast_is_not_partial(monkeypatch):
 
 
 def test_int8_without_a_schedule_reports_fp8_as_the_effective_mode():
-    # unscheduled families run int8 as layerwise fp8 (no torchao), so gate on the effective mode
+    # Unscheduled families run int8 as layerwise fp8 without torchao.
     assert effective_te_quant(TE_QUANT_INT8, "z-image-turbo") == TE_QUANT_FP8
     assert effective_te_quant(TE_QUANT_INT8, None) == TE_QUANT_FP8
     # Int8 ConvRot loads as plain fp8 tensors, so gate on fp8 even where keep-bf16 exists.
     assert effective_te_quant(TE_QUANT_INT8, "qwen-image") == TE_QUANT_FP8
     assert effective_te_quant(TE_QUANT_INT8, "Flux.2-Dev") == TE_QUANT_FP8
-    # Every other mode is its own effective mode, and absent stays absent.
     assert effective_te_quant(TE_QUANT_FP8_DYNAMIC, "z-image-turbo") == TE_QUANT_FP8_DYNAMIC
     assert effective_te_quant(None, "qwen-image") is None
 
 
 def test_nvfp4_te_cast_builds_its_config_through_quiet_config(monkeypatch):
-    """NVFP4 has no set_inductor_config knob, so the risk of routing it through _quiet_config is a TypeError."""
+    """NVFP4 has no set_inductor_config knob, so _quiet_config could raise TypeError."""
     _stub_torch(monkeypatch, cc = (10, 0))
     captured: dict = {}
     _stub_transformer_quant(monkeypatch, captured)
@@ -575,7 +562,7 @@ def test_int8_and_fp8_dynamic_te_casts_reuse_the_quiet_factory(monkeypatch):
 
 
 def test_no_torchao_config_is_constructed_outside_quiet_config():
-    """Every torchao config must be built through ``_quiet_config``, whose default makes renders differ."""
+    """The default of a torchao config built outside _quiet_config makes renders differ."""
     import ast
     from pathlib import Path
 
@@ -612,7 +599,6 @@ def test_no_torchao_config_is_constructed_outside_quiet_config():
 
 
 def test_unset_and_auto_are_the_only_spellings_that_invite_a_family_default():
-    """Only unset and auto invite a family default; an explicit off must never read as auto."""
     for auto in (None, "", "   ", "auto", "AUTO", " Auto "):
         assert te_quant_is_auto(auto) is True
     for pinned in ("none", "off", "OFF", " None ", "fp8", "int8", "nvfp4", "fp8_dynamic"):
@@ -620,14 +606,13 @@ def test_unset_and_auto_are_the_only_spellings_that_invite_a_family_default():
 
 
 def test_an_unset_request_takes_the_family_scheme_and_is_marked_as_not_asked_for():
-    """Unset takes the hosted encoder; auto_selected stops loader refusals when the scheme won't engage."""
+    """auto_selected stops loader refusals when the scheme won't engage."""
     assert resolve_te_quant_request(None, "fp8") == ("fp8", True)
     assert resolve_te_quant_request("auto", "fp8") == ("fp8", True)
     assert resolve_te_quant_request("", "fp8") == ("fp8", True)
 
 
 def test_an_opt_out_still_pins_the_released_bf16_encoder():
-    """none/off must still opt out after the new default, or the bf16 reference is unreachable."""
     for opt_out in ("none", "off", " OFF "):
         assert resolve_te_quant_request(opt_out, "fp8") == (None, False)
 
@@ -640,21 +625,16 @@ def test_an_explicit_scheme_still_wins_over_the_family_default():
 
 
 def test_a_family_that_has_not_opted_in_keeps_todays_dense_bf16_default():
-    """Backwards compatibility for every family without ``te_quant_auto``: unset must still
-    mean the released encoder, not a scheme inferred from the fact that an artifact exists."""
     for unset in (None, "auto", ""):
         assert resolve_te_quant_request(unset, None) == (None, False)
 
 
 def test_a_typo_in_a_familys_own_default_is_refused_rather_than_passed_through():
-    """The field is code, not a request, so a bad value would otherwise reach
-    ``quantize_text_encoders`` as an unknown mode on EVERY default load of that family."""
     with pytest.raises(ValueError):
         resolve_te_quant_request(None, "fp9")
 
 
 def test_the_dense_opt_out_survives_the_image_request_schema_too():
-    """The API request must accept the dense opt-out none, or the bf16 reference is unreachable."""
     from pydantic import ValidationError
 
     from models.inference import DiffusionLoadRequest

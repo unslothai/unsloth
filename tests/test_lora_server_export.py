@@ -1,18 +1,5 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import json
 import re
@@ -237,7 +224,8 @@ def test_unknown_family_is_refused(tmp_path):
     assert not (tmp_path / "x").exists()
 
 
-def test_push_uploads_the_server_files(monkeypatch):
+@pytest.mark.parametrize("on_hub", [False, True])
+def test_push_uploads_the_server_files(monkeypatch, tmp_path, on_hub):
     import os
 
     import huggingface_hub
@@ -253,10 +241,17 @@ def test_push_uploads_the_server_files(monkeypatch):
         def create_repo(self, **kwargs):
             calls.append(kwargs["repo_id"])
 
+        def file_exists(self, repo_id, filename, **kwargs):
+            return on_hub
+
+        def hf_hub_download(self, repo_id, filename, **kwargs):
+            (tmp_path / filename).write_text("---\nlicense: mit\n---\nMy own text\n")
+            return str(tmp_path / filename)
+
         def upload_folder(self, **kwargs):
             calls.append(sorted(os.listdir(kwargs["folder_path"])))
             calls.append(kwargs["repo_id"])
-            calls.append(huggingface_hub.ModelCard.load(f"{kwargs['folder_path']}/README.md").data)
+            calls.append(huggingface_hub.ModelCard.load(f"{kwargs['folder_path']}/README.md"))
 
     monkeypatch.setattr(huggingface_hub, "HfApi", Api)
     monkeypatch.setattr(unsloth.save, "_refuse_private_push_to_public_repo", lambda *a, **k: None)
@@ -270,7 +265,9 @@ def test_push_uploads_the_server_files(monkeypatch):
         calls[1]
     )
     assert calls[2] == "user/repo"
-    assert "mine" in calls[3].tags and calls[3].datasets == ["a/b"]
+    assert "mine" in calls[3].data.tags and calls[3].data.datasets == ["a/b"]
+    assert ("My own text" in calls[3].text) is on_hub
+    assert (calls[3].data.license == "mit") is on_hub
 
 
 def test_state_dict_of_the_caller_is_saved(tmp_path):

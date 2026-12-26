@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Modal rules key on attributes that never sit above a thread root, not on body style selectors,
-// which made WebKit walk the whole thread; the watcher marks the page so the rules keep their
-// meaning.
+// Body style selectors made WebKit walk the whole thread, so rules key on mirrored attributes.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -96,7 +94,7 @@ function deliverChildList(target: FakeElement): void {
   }
 }
 
-// body > [root > [sidebar > [row > action], shell > [header > toolbar, main > [threadRoot > viewport > msgs]]], portal]
+// body>[root>[sidebar>[row>action], shell>[header>toolbar, main>[threadRoot>viewport>msgs]]], portal]
 const body = new FakeElement("body");
 const root = new FakeElement("root");
 const sidebar = new FakeElement("sidebar");
@@ -136,7 +134,6 @@ function marked(): Record<string, string[]> {
   return out;
 }
 
-/** Inside one region, or a path element, or a thread root (whose subtree no rule reaches). */
 function coveredOnce(el: FakeElement): boolean {
   let regions = 0;
   for (let node: FakeElement | null = el; node && node !== body; node = node.parentElement) {
@@ -150,13 +147,13 @@ const stop = lock.watchModalPointerLock(doc);
 
 test("no modal rule keys on an inline style, and lock attributes above a thread are subject-only", () => {
   const css = readSrc("index.css");
-  // Any [style*=...] selector makes every inline style flip on an ancestor walk its subtree in WebKit.
+  // Any [style*=...] selector makes WebKit walk the subtree on each ancestor inline style flip.
   assert.doesNotMatch(css, /\[style[*^$~|]?=/);
   for (const attr of ["data-modal-lock-thread", "data-modal-lock-path"]) {
     let uses = 0;
     for (let at = css.indexOf(`[${attr}]`); at >= 0; at = css.indexOf(`[${attr}]`, at + 1)) {
       uses += 1;
-      // Rest of this compound: a combinator at paren depth 0 would make it an ancestor.
+      // A combinator at paren depth 0 would make the attribute an ancestor.
       let depth = 0;
       for (let i = at + attr.length + 2; i < css.length; i++) {
         const ch = css[i];
@@ -174,7 +171,7 @@ test("no modal rule keys on an inline style, and lock attributes above a thread 
 });
 
 test("no stylesheet keys a descendant rule on an attribute a modal toggles above the chat", () => {
-  // These attributes toggle above every message on each modal; keyed before a combinator, WebKit re-matches the chat.
+  // Keyed before a combinator, these toggled attributes make WebKit re-match the chat.
   const root = fileURLToPath(new URL("../src/", import.meta.url));
   const sheets = readdirSync(root, { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".css"));
   assert.ok(sheets.length > 1, "stylesheets found");
@@ -222,7 +219,7 @@ function combinatorAfter(selector: string, at: number): boolean {
     if (ch === "(" || ch === "[") depth += 1;
     else if (ch === ")" || ch === "]") {
       depth -= 1;
-      if (depth < 0) return false; // the attribute sits inside :is() / :not(): its own compound decides
+      if (depth < 0) return false; // Inside :is() / :not(), the attribute's own compound decides.
     } else if (depth === 0 && /[\s>+~]/.test(ch)) return /\S/.test(selector.slice(i));
   }
   return false;
@@ -252,7 +249,6 @@ test("a child mounted next to the thread while locked joins a region", () => {
   main.append(banner);
   deliverChildList(main);
   assert.ok(banner.hasAttribute(lock.MODAL_LOCK_REGION_ATTR));
-  // A child inside a region needs nothing: the region's descendant rule reaches it.
   const late = new FakeElement("late", "pointer-events-auto");
   header.append(late);
   assert.ok(coveredOnce(late));
@@ -270,7 +266,6 @@ test("a stacked modal layer marks the layer under it as lower, and lifts it agai
   dialog.style.pointerEvents = "auto";
   deliverStyle(dialog);
   assert.equal(dialog.hasAttribute(lock.MODAL_LOCK_LOWER_ATTR), false);
-  // Inline pointer-events on something that is not a layer is not a lower layer.
   toolbar.style.pointerEvents = "none";
   deliverStyle(toolbar);
   assert.equal(toolbar.hasAttribute(lock.MODAL_LOCK_LOWER_ATTR), false);

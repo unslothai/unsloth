@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Vulkan free-VRAM reader tests on a fake probe; GGML_VK_VISIBLE_DEVICES is left for ggml to apply."""
-
 from __future__ import annotations
 
 import subprocess
@@ -73,8 +71,7 @@ def test_missing_description_symbol_keeps_igpu_detection():
 
 
 def _make_vulkan_install(tmp_path: Path) -> str:
-    """A binary whose sibling dir holds the Vulkan ggml lib, so the
-    reader's ``is_vulkan_backend`` sibling-file check passes."""
+    """The sibling Vulkan ggml lib makes the is_vulkan_backend file check pass."""
     bindir = tmp_path / "build" / "bin"
     bindir.mkdir(parents = True)
     binary = bindir / ("llama-server.exe" if sys.platform == "win32" else "llama-server")
@@ -85,8 +82,6 @@ def _make_vulkan_install(tmp_path: Path) -> str:
 
 
 def _mock_probe(rows: list[str], captured_env: dict | None = None):
-    """Patch subprocess.run so the _vulkan_probe.py call returns ``rows``
-    (already tab-formatted), recording the env it was launched with."""
     real_run = subprocess.run
 
     def fake_run(cmd, *args, **kwargs):
@@ -114,7 +109,6 @@ def _row(
 
 
 def _host_memory(monkeypatch, *, available_mib, total_mib):
-    """Set deterministic host-memory bounds for iGPU tests."""
     monkeypatch.setattr(
         LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: available_mib)
     )
@@ -134,7 +128,6 @@ def test_integrated_gpu_leaves_host_margin(tmp_path, monkeypatch):
 
 
 def test_integrated_gpu_host_bound_does_not_replace_planner_reading(tmp_path, monkeypatch):
-    """Placement keeps Vulkan free while admission caps its host-backed share."""
     binary = _make_vulkan_install(tmp_path)
     _host_memory(monkeypatch, available_mib = 4000, total_mib = 31000)
     rows = [_row(0, 15900 * MIB, is_igpu = 1, total_bytes = 16012 * MIB)]
@@ -157,7 +150,6 @@ def test_integrated_gpu_keeps_a_heap_the_os_cannot_see(tmp_path, monkeypatch):
 
 
 def test_a_carve_out_another_process_holds_is_not_credited(tmp_path, monkeypatch):
-    """Use free, not total, to exclude carve-out memory held elsewhere."""
     binary = _make_vulkan_install(tmp_path)
     _host_memory(monkeypatch, available_mib = 4096, total_mib = 32768)
     rows = [_row(0, 22528 * MIB, is_igpu = 1, total_bytes = 114688 * MIB)]
@@ -180,7 +172,6 @@ def test_wsl_credits_no_heap_beyond_its_own_memtotal(tmp_path, monkeypatch):
 
 
 def test_unreadable_host_memory_leaves_the_integrated_reading_alone(tmp_path, monkeypatch):
-    """Missing host readings leave the Vulkan value unchanged."""
     binary = _make_vulkan_install(tmp_path)
     _host_memory(monkeypatch, available_mib = None, total_mib = None)
     rows = [_row(0, 30 * GIB, is_igpu = 1, total_bytes = 32 * GIB)]
@@ -227,7 +218,7 @@ def test_vulkan_free_never_exceeds_total(tmp_path, free_mib, total_mib, is_igpu,
 
 
 def test_inherited_visible_devices_mask_is_passed_through_to_probe(tmp_path, monkeypatch):
-    # Mask passes through unchanged: ggml parses it in raw device space, not compact ordinals.
+    # ggml parses the mask in raw device space, not compact ordinals.
     binary = _make_vulkan_install(tmp_path)
     monkeypatch.setenv("GGML_VK_VISIBLE_DEVICES", "1")
     captured: dict = {}
@@ -250,7 +241,6 @@ def test_vulkan_only_build_is_detected(tmp_path):
 
 
 def test_multi_backend_build_is_not_vulkan_only(tmp_path):
-    # A build shipping CUDA/HIP alongside Vulkan must not be treated as Vulkan-only.
     binary = _make_vulkan_install(tmp_path)
     cuda = "ggml-cuda.dll" if sys.platform == "win32" else "libggml-cuda.so"
     (_llama_lib_dir(binary) / cuda).write_bytes(b"stub")
@@ -259,7 +249,6 @@ def test_multi_backend_build_is_not_vulkan_only(tmp_path):
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "shell wrapper fallback is POSIX")
 def test_shell_wrapper_entrypoint_resolves_to_real_lib_dir(tmp_path):
-    # _llama_lib_dir must follow the #!/bin/sh wrapper's exec target to build/bin.
     import os
 
     binary = _make_vulkan_install(tmp_path)
@@ -285,7 +274,6 @@ def test_versioned_only_vulkan_soname_is_probed(tmp_path):
 
 
 def test_windows_probe_sets_the_error_mode_before_loading_ggml(tmp_path, monkeypatch, capsys):
-    """SEM_FAILCRITICALERRORS is OR-ed into the inherited mode before either ggml DLL loads."""
     from core.inference import _vulkan_probe as probe
 
     for name in ("ggml-base.dll", "ggml-vulkan.dll"):

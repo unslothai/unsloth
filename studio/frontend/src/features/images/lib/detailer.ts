@@ -164,7 +164,7 @@ export function detailerTemplateInherits(template: string | undefined): boolean 
   return template.split(/\s*\[SEP\]\s*/).some((part) => !part.trim() || part.includes("[PROMPT]"));
 }
 
-/** The Detailer's CFG can engage the inherited negative prompt even when the base CFG leaves it unused. */
+/** The Detailer's CFG can engage the inherited negative prompt even when base CFG doesn't. */
 export function detailerEngagesNegative(
   enabled: boolean,
   available: boolean,
@@ -237,7 +237,6 @@ export function restoredDetailer(image: { detailer?: unknown }): {
   return { enabled: true, options };
 }
 
-/** First-tab `ADetailer ...` infotext fields (lower-cased keys) -> a record. */
 export function detailerFromInfotext(fields: Record<string, string>): DetailerRecord | null {
   const get = (key: string): string | undefined => fields[`adetailer ${key}`];
   const model = get("model");
@@ -293,7 +292,6 @@ const INFOTEXT_RESTORED = new Set(
   ].map((key) => `adetailer ${key}`),
 );
 
-/** `ADetailer ...` keys an import drops (later tabs, unsupported options). */
 export function detailerInfotextNotApplied(fields: Record<string, string>): string[] {
   const restored = detailerFromInfotext(fields) !== null;
   return Object.keys(fields).filter((key) => {

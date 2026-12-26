@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Each case compares the patched CachedAutotuner.run with the original on the same inputs."""
-
 import importlib
 
 import pytest
@@ -81,7 +79,6 @@ def _unpatch(cls, original):
 
 @pytest.fixture
 def fresh():
-    """Reload the module so each test starts from an unpatched CachedAutotuner."""
     importlib.reload(fla_cache)
     orig = fla_cache.CachedAutotuner.run
     yield fla_cache.CachedAutotuner
@@ -201,7 +198,7 @@ def test_patch_is_a_no_op_when_fla_is_missing(monkeypatch):
         return real_import(name, *a, **kw)
 
     monkeypatch.setattr(builtins, "__import__", _blocked)
-    PATCHER()  # must not raise
+    PATCHER()
 
 
 CACHE_PROBE = getattr(U, "_unsloth_cache_reuses_one_config", None)
@@ -210,8 +207,7 @@ needs_probe = pytest.mark.skipif(CACHE_PROBE is None, reason = "tree without the
 
 @needs_probe
 def test_cache_probe_detects_the_reuse_cache_under_any_name():
-    """unsloth_zoo defines _ReuseBestCache inside a function so there is no symbol to import; the
-    probe keys off behaviour, since a rename would silently turn the fast path off."""
+    """The probe keys on behaviour: zoo's class has no importable symbol, and a rename must not matter."""
 
     class RenamedTomorrow(_ReuseBestCache):
         pass

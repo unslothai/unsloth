@@ -74,7 +74,7 @@ async def _read(method, url, **kwargs):
 
 def _check(status):
     if status == 401:
-        raise ValueError("Authentication failed. Reconnect in Settings > Connected apps.")
+        raise ValueError("Authentication failed. Reconnect in Settings > Apps, MCP & Skills.")
     if status == 403:
         raise ValueError("Access denied. Check the app permissions and access to this item.")
     if status in (404, 409):
@@ -121,7 +121,9 @@ class _Bot:
         )
         from storage import mcp_servers_db
 
-        error = BotTokenRefused(401, f"Replace the {self.name} bot token in Connected apps.")
+        error = BotTokenRefused(
+            401, f"Replace the {self.name} bot token in Settings > Apps, MCP & Skills."
+        )
 
         # FastMCP flattens provider exceptions into tool results, so evict here too.
         def invalidate():
@@ -173,8 +175,7 @@ class _Discord(_Bot):
         }
 
 
-# Tool calls can run on different event loops. Overlapping getUpdates calls
-# for the same bot can return only the first message to one of the readers.
+# Overlapping getUpdates calls for one bot can return only the first message to one reader.
 _telegram_polls: dict[tuple[str, str], concurrent.futures.Future] = {}
 _telegram_polls_lock = threading.Lock()
 _RETRY_POLL = object()
@@ -249,9 +250,7 @@ class _Telegram(_Bot):
                 del _telegram_polls[key]
 
     async def messages(self):
-        """Recent messages, newest first. No offset: any offset confirms, so Telegram would delete
-        earlier updates, while without one it returns only the oldest 100 still waiting. No
-        allowed_updates either: Telegram keeps it as the bot's subscription for later calls."""
+        """No offset: Telegram would delete earlier updates. No allowed_updates: Telegram keeps it for later calls."""
         updates = await self._updates()
         self.queue_full = len(updates) >= 100
         found = [u.get("message") or u.get("channel_post") for u in updates]
@@ -306,7 +305,7 @@ def provider_api(url, headers, use_oauth, oauth):
         return _Telegram(headers)
     if url == DROPBOX_URL and use_oauth and oauth.get("oauth_scopes"):
         return _Dropbox(oauth)
-    raise ValueError("Add this service from Settings > Connected apps.")
+    raise ValueError("Add this service from Settings > Apps, MCP & Skills.")
 
 
 def provider_server(url, headers, use_oauth, oauth):
@@ -327,6 +326,39 @@ def provider_server(url, headers, use_oauth, oauth):
     elif url == DROPBOX_URL:
         _dropbox_tools(api, read)
     return server
+
+
+_DISCORD_MEDIA = {"attachments", "embeds", "stickers", "poll"}
+_DISCORD_LINK_PREVIEWS = ("link", "article", "image", "video", "gifv")
+
+
+def _discord_embed(embed):
+    shown = _pick(embed, "title description url")
+    shown["fields"] = "; ".join(f"{f['name']}: {f['value']}" for f in embed.get("fields") or [])
+    shown = {k: v if k == "url" else str(v)[:300] for k, v in shown.items() if v}
+    return shown or {"type": "image" if embed.get("image") else "rich"}
+
+
+def _discord_media(row):
+    embeds = [
+        _discord_embed(e)
+        for e in row.get("embeds") or []
+        if e.get("type") not in _DISCORD_LINK_PREVIEWS
+    ]
+    forwards = [
+        {**_pick(s["message"], "timestamp content"), **_discord_media(s["message"])}
+        for s in row.get("message_snapshots") or []
+    ]
+    media = {
+        "attachments": [
+            _pick(a, "filename content_type size") for a in row.get("attachments") or []
+        ],
+        "embeds": embeds,
+        "stickers": [s["name"] for s in row.get("sticker_items") or row.get("stickers") or []],
+        "poll": ((row.get("poll") or {}).get("question") or {}).get("text"),
+        "forwarded": [f for f in forwards if f.get("content") or _DISCORD_MEDIA & f.keys()],
+    }
+    return {k: v for k, v in media.items() if v}
 
 
 def _discord_tools(api, read):
@@ -365,8 +397,7 @@ def _discord_tools(api, read):
         limit: int = 20,
         before: str = "",
     ):
-        """Read recent Discord messages, newest first. For older messages, pass the oldest
-        message ID or the before value from a page without text as before."""
+        """Read recent messages, newest first; to page back, set before to the oldest ID or a textless page's before."""
         channel = _discord_id(channel_id)
         info = await api.request(f"/channels/{channel}")
         if not info.get("guild_id"):
@@ -375,21 +406,28 @@ def _discord_tools(api, read):
         if before:
             params["before"] = _discord_id(before)
         rows = await api.request(f"/channels/{channel}/messages", params = params)
-        if rows and not any(m.get("content") for m in rows):
+        messages = [
+            {
+                **_pick(m, "id timestamp content"),
+                "author": m["author"]["username"],
+                **_discord_media(m),
+            }
+            for m in rows
+        ]
+        if rows and not any(m.get("content") or "forwarded" in m for m in messages):
             # Attachment-only and content-restricted pages still have usable message IDs.
             attachments = sum(len(m.get("attachments") or []) for m in rows)
+            media = [m for m in messages if _DISCORD_MEDIA & m.keys()]
             notice = "No text available."
-            if not attachments:
+            if not attachments and not any({"embeds", "poll"} & m.keys() for m in media):
                 notice += " Check Message Content Intent and Read Message History."
             return {
                 "notice": notice,
                 "message_count": len(rows),
                 "visible_attachments": attachments,
-                "before": rows[-1]["id"],
+                **({"messages": media} if media else {"before": rows[-1]["id"]}),
             }
-        return [
-            {**_pick(m, "id timestamp content"), "author": m["author"]["username"]} for m in rows
-        ]
+        return messages
 
 
 _TELEGRAM_EMPTY = (
@@ -400,6 +438,36 @@ _TELEGRAM_FULL = (
     "Telegram returned only the oldest 100 waiting updates; newer messages are not shown. "
     "Studio does not clear them, since that would delete them for this bot."
 )
+
+
+# First match wins: animations also carry a document, and venues a location.
+_TELEGRAM_MEDIA = {
+    "animation": "file_name duration",
+    "document": "file_name",
+    "audio": "file_name title performer duration",
+    "video": "file_name duration",
+    "photo": "",
+    "voice": "duration",
+    "video_note": "duration",
+    "sticker": "emoji",
+    "contact": "first_name last_name phone_number",
+    "venue": "title address",
+    "location": "latitude longitude",
+    "poll": "question",
+    "dice": "emoji value",
+    "checklist": "title",
+    "game": "title",
+    "paid_media": "",
+    "story": "",
+}
+
+
+def _telegram_media(row):
+    for kind, keys in _TELEGRAM_MEDIA.items():
+        if kind in row:
+            detail = row[kind] if isinstance(row[kind], dict) else {}
+            return {"attachments": [{"type": kind, **_pick(detail, keys)}]}
+    return {}
 
 
 def _telegram_result(api, rows):
@@ -439,6 +507,7 @@ def _telegram_tools(api, read, write):
                     "from": (m.get("from") or {}).get("username")
                     or (m.get("from") or {}).get("first_name"),
                     "text": m.get("text") or m.get("caption") or "",
+                    **_telegram_media(m),
                 }
                 for m in rows
             ],
@@ -472,7 +541,6 @@ def fit_page(
     *,
     oauth_session = None,
 ):
-    """Fit a complete native page, accounting for JSON escaping and the actual chat budget."""
     if tool_name not in ("read_file", "search_files", "list_files", "list_active_threads"):
         return fallback
     try:
@@ -521,8 +589,7 @@ def fit_page(
         else:
             hi = count - 1
     if best and key == "files":
-        # A fresh listing or search may be reordered, even for the same provider cursor.
-        # Release Dropbox's own cursor only after the remaining entries are delivered.
+        # Keep Dropbox's cursor until the rest is delivered: a fresh listing or search may be reordered.
         if tool_name == "list_files" and not arguments.get("cursor") and not data.get("cursor"):
             tags = [row.get(".tag") for row in rows]
             if all(tag in ("file", "folder") for tag in tags):

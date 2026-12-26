@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_FSDP2=1 on an XPU / NPU / ... install (no CUDA / ROCm torch build) keeps accelerate's FSDP2
-wrap, as it did before the native backend existed, instead of being refused: native FSDP2 runs on CUDA /
-ROCm or the CPU only. The decision is made from the torch build and the installed vendor packages (no
-torch import), so the launch step and Trainer setup agree. An explicit UNSLOTH_FSDP2_BACKEND=native is
-still native (and refused at Trainer setup when that device is present)."""
-
 import importlib.util
 import os
 import sys
@@ -31,8 +25,7 @@ _CLEAN = (
 
 @pytest.fixture
 def launch(monkeypatch):
-    # apply_unsloth_fsdp2_launch_env writes os.environ directly; monkeypatch.delenv records nothing for
-    # an absent key, so restore the whole environment or the FSDP launch env leaks into later tests.
+    # The launch env writes os.environ directly, so restore all of it or it leaks into later tests.
     saved = dict(os.environ)
     yield _launch_module(monkeypatch)
     os.environ.clear()
@@ -169,14 +162,12 @@ def test_unsloth_fsdp2_native_on_xpu_stays_native_and_is_refused(launch, monkeyp
     assert launch.unsloth_fsdp2_native_requested() is True
     assert launch.apply_unsloth_fsdp2_launch_env() is False
     assert "ACCELERATE_USE_FSDP" not in os.environ
-    # Trainer setup with a live XPU device: refused with the accelerate alternative named.
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     monkeypatch.setattr(
         torch, "xpu", types.SimpleNamespace(is_available = lambda: True), raising = False
     )
     with pytest.raises(RuntimeError, match = "UNSLOTH_FSDP2_BACKEND=accelerate"):
         launch.refuse_native_backend_conflicts(None, uses_cpu = False)
-    # The same explicit request with a CPU Trainer runs natively on the CPU.
     launch.refuse_native_backend_conflicts(None, uses_cpu = True)
 
 
@@ -190,7 +181,7 @@ def test_cpu_trainer_on_xpu_install_takes_native_back(launch, monkeypatch, flag)
     assert launch.reclaim_native_fsdp2_for_cpu_trainer(types.SimpleNamespace(**{flag: True}))
     for key in ("ACCELERATE_USE_FSDP", "FSDP_VERSION", "FSDP_AUTO_WRAP_POLICY"):
         assert key not in os.environ, key
-    assert os.environ["FSDP_STATE_DICT_TYPE"] == "SHARDED_STATE_DICT"  # the user's value stays
+    assert os.environ["FSDP_STATE_DICT_TYPE"] == "SHARDED_STATE_DICT"
     assert launch.unsloth_fsdp2_native_requested() is True
     assert launch.native_backend_conflicts(None, uses_cpu = True) == []
 
@@ -204,6 +195,6 @@ def test_cpu_trainer_reclaim_needs_the_non_cuda_route(launch, monkeypatch):
 
 
 def test_zz_launch_env_does_not_leak_out_of_this_module():
-    # Runs last in this file: every key the launch tests wrote is back to its value at import.
+    # Must stay last in this file: it checks that the launch tests leaked no env keys.
     for key in _CLEAN + ("UNSLOTH_FSDP2", "WORLD_SIZE", "RANK"):
         assert os.environ.get(key) == _ENV_AT_IMPORT.get(key), key

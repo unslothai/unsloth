@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A download racing the torch._dynamo import must not poison the process."""
-
 from __future__ import annotations
 
 import json
@@ -146,7 +144,6 @@ def test_download_racing_the_warm_dynamo_import_leaves_torch_whole(tmp_path):
 
 
 def test_kill_switch_restores_the_ungated_download(tmp_path, monkeypatch):
-    """With the gate disabled the download does not wait on the warm; it races as before."""
     from utils import torch_warmup
 
     monkeypatch.setenv(torch_warmup.DYNAMO_GATE_DISABLE_ENV_VAR, "1")
@@ -155,7 +152,7 @@ def test_kill_switch_restores_the_ungated_download(tmp_path, monkeypatch):
 
 
 def test_gate_gives_up_after_its_timeout(monkeypatch):
-    """A wedged importer must not hang a load forever: the wait is bounded and logged."""
+    """A wedged importer must not hang a load forever."""
     from utils import torch_warmup
 
     monkeypatch.setattr(torch_warmup, "_dynamo_done", False, raising = False)
@@ -181,7 +178,7 @@ def test_gate_gives_up_after_its_timeout(monkeypatch):
 
 
 def test_load_threads_gate_before_their_first_download():
-    """Both media load threads take the gate before anything that can import unsloth_zoo."""
+    """Both media load threads must gate before anything that can import unsloth_zoo."""
     for rel, first_download in (
         ("core/inference/diffusion.py", "self._prefetch_files("),
         ("core/inference/video.py", "_assert_pick_is_not_speech("),

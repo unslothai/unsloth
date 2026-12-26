@@ -1,17 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""Re-quantize compressed-tensors W4A16/W8A16 to bnb 4-bit during load, not native MoE (keeps
-DecompressExperts); needs transformers 5 weight-conversion loader."""
+"""Re-quantizes compressed-tensors W4A16/W8A16 to bnb 4-bit on load, not native MoE; needs transformers 5."""
 
 import inspect
 import os
@@ -293,10 +282,7 @@ def adopt_int4_packed_linears(
     dtype,
     skip_modules = (),
 ) -> tuple:
-    """Swap every packed plain ``nn.Linear`` for an ``Int4PackedLinear`` shell.
-
-    Returns ``(swapped, leftover)``: ``leftover`` packed modules (routers, renamed prefixes) keep the
-    per-module decompress converter; stacked MoE experts keep their own converter."""
+    """Returns (swapped, leftover): leftover packed modules keep the per-module decompress converter."""
     from torch import nn
     from .compressed_tensors_int4 import Int4PackedLinear, make_int4_packed_linear
 
@@ -691,16 +677,7 @@ class _DecompressPackedWeights:
 
 
 class _WithOriginalSources:
-    """Run a converter's own op under the source contract it was declared with.
-
-    The decompression step leaves each expert bucket under its `<weight>_packed$`
-    key and the converter's `source_patterns` name the packed metadata. An op
-    that iterates `source_patterns` and requires every one of them present
-    (transformers' ErnieFuseAndSplitTextVisionExperts) then fails on the consumed
-    scale and shape patterns. Here every decompressed bucket is renamed to the
-    plain weight pattern and the op sees the original `source_patterns`, which
-    is exactly what it sees on an unpacked checkpoint.
-    """
+    """Some ops require every declared source_patterns key, but decompression consumed the scale and shape ones."""
 
     def __init__(
         self,
@@ -1120,6 +1097,8 @@ def install_compressed_tensors_bnb_quantizer() -> bool:
         _unsloth_packed_experts = ()
         _unsloth_packed_linears = ()
         _unsloth_keep_packed = False
+        _unsloth_checkpoint_keys = ()
+        _unsloth_loading_model = None
         _unsloth_int4_packed = ()
         _unsloth_int4_leftover = ()
 
@@ -1138,6 +1117,8 @@ def install_compressed_tensors_bnb_quantizer() -> bool:
                     dtype = getattr(model, "dtype", None) or torch.bfloat16
                 self._unsloth_ct_dtype = dtype
                 keys = _checkpoint_keys(kwargs.get("checkpoint_files"))
+                self._unsloth_checkpoint_keys = keys
+                self._unsloth_loading_model = model
                 self._unsloth_dtype_plan = packed_weight_dtype_plan(keys)
                 keep = (
                     plan_mxfp4_keep_packed(model, keys) if keep_mxfp4_experts_packed(plan) else None
@@ -1193,6 +1174,7 @@ def install_compressed_tensors_bnb_quantizer() -> bool:
                     delattr(config, UNSLOTH_COMPRESSED_TENSORS_ATTR)
                 except AttributeError:
                     config.__dict__.pop(UNSLOTH_COMPRESSED_TENSORS_ATTR, None)
+            self._unsloth_loading_model = None
             # Load-only: save_pretrained would reverse them into packed names without metadata.
             drop_load_only_conversions(model)
             if getattr(self, "_unsloth_int4_packed", None):
@@ -1248,7 +1230,6 @@ def install_compressed_tensors_bnb_quantizer() -> bool:
                     plan[key] = None
 
         def update_weight_conversions(self, weight_conversions, *args, **kwargs):
-            # transformers 5.21+ also passes the model.
             ct_config = self._unsloth_ct_config
             if ct_config is None:
                 return super().update_weight_conversions(weight_conversions, *args, **kwargs)
@@ -1260,6 +1241,13 @@ def install_compressed_tensors_bnb_quantizer() -> bool:
                 )
             dtype = self._unsloth_ct_dtype
             updated = []
+            # transformers before 5.21 does not pass the model.
+            model = self._unsloth_loading_model
+            if model is not None:
+                from .packed_expert_loader import expert_join_rules
+                weight_conversions = list(weight_conversions) + expert_join_rules(
+                    model, weight_conversions, self._unsloth_checkpoint_keys
+                )
             for conv in weight_conversions:
                 if isinstance(conv, WeightConverter) and any(
                     "experts" in p for p in conv.source_patterns
