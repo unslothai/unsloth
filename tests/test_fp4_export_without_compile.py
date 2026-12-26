@@ -260,7 +260,10 @@ def test_the_scales_are_searched_in_pieces(monkeypatch):
 
 
 def test_the_real_search_gives_the_same_scales(monkeypatch):
-    mse = pytest.importorskip("llmcompressor.observers.mse")
+    try:
+        from llmcompressor.observers import mse
+    except (ImportError, NotImplementedError):
+        pytest.skip("llm-compressor is missing, or cannot be imported beside the Triton stub")
     if not hasattr(mse, "_grid_search_observer"):
         pytest.skip("this llm-compressor has another search")
     from compressed_tensors.quantization import preset_name_to_scheme

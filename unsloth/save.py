@@ -4429,7 +4429,13 @@ def _compressed_ignore_patterns(model):
     """The compressed recipe's own `ignore` list for this model, or an empty list. Read out of `_compressed_quantize.py` rather than restated here, so the sizing cannot drift from the recipe the way it already had; that module is otherwise only ever executed by file path, and its module-level imports are stdlib only. Any failure returns nothing, leaving the estimate as it was."""
     try:
         from unsloth._compressed_quantize import compressed_ignore_patterns
-        return list(compressed_ignore_patterns(getattr(model, "config", None)))
+
+        config = getattr(model, "config", None)
+        patterns = list(compressed_ignore_patterns(config))
+        if getattr(config, "model_type", None) == "gpt_oss":
+            # Its expert stacks are no linear layers: the export leaves them in 16 bits.
+            patterns.append(r"re:.*\.mlp\.experts(\..*)?$")
+        return patterns
     except Exception:
         return []
 

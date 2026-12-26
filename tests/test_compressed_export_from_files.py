@@ -5,7 +5,9 @@
 
 import importlib.util
 import json
+import os
 import re
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -24,6 +26,17 @@ def _load(name):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _llm_compressor():
+    try:
+        import llmcompressor  # noqa: F401
+    except (ImportError, NotImplementedError):
+        # Without Triton, the stub that the other tests install stops it. The export's own process has no stub.
+        pytest.skip("llm-compressor is missing, or cannot be imported beside the Triton stub")
+    from compressed_tensors import compressors
+    if not hasattr(compressors, "compress_module"):
+        pytest.skip("llm-compressor before 0.11 cannot pack one layer: the export loads the model")
 
 
 child, shards = _load("_compressed_quantize.py"), _load("_compressed_shards.py")
@@ -376,7 +389,7 @@ def _same(a, b):
 @pytest.mark.parametrize("scheme", ["FP8_DYNAMIC", "NVFP4A16", "MXFP8"])
 @pytest.mark.parametrize("kind", ["qwen3", "qwen3_moe"])
 def test_the_files_are_those_of_the_loaded_model(tmp_path, monkeypatch, capsys, kind, scheme):
-    pytest.importorskip("llmcompressor")
+    _llm_compressor()
     from compressed_tensors.quantization import is_preset_scheme
 
     if not is_preset_scheme(scheme):
@@ -391,9 +404,35 @@ def test_the_files_are_those_of_the_loaded_model(tmp_path, monkeypatch, capsys, 
     assert new_config["quantization_config"] == config["quantization_config"]
 
 
+@pytest.mark.skipif(
+    importlib.util.find_spec("llmcompressor") is None, reason = "llm-compressor is not installed"
+)
+def test_the_export_in_its_own_process(tmp_path):
+    """As `save_pretrained_merged` runs it, and the environment variable brings the old way back."""
+    _tiny(tmp_path / "m", "qwen3")
+    tensors = {}
+    for from_files in ("1", "0"):
+        out = tmp_path / from_files
+        run = subprocess.run(
+            [sys.executable, str(ROOT / "_compressed_quantize.py"), "--model", str(tmp_path / "m")]
+            + ["--scheme", "FP8_DYNAMIC", "--out", str(out)],
+            env = {**os.environ, "UNSLOTH_COMPRESSED_EXPORT_FROM_FILES": from_files},
+            capture_output = True,
+            text = True,
+            encoding = "utf-8",
+            errors = "replace",
+        )
+        assert run.returncode == 0, run.stdout + run.stderr
+        streamed = "one at a time from the files" in run.stdout
+        too_old = "this llm-compressor cannot do it" in run.stdout
+        assert (streamed or too_old) is (from_files == "1"), run.stdout
+        tensors[from_files] = load_file(out / "model.safetensors")
+    _same(tensors["1"], tensors["0"])
+
+
 @pytest.mark.parametrize("full", [False, True])
 def test_a_lora_is_kept_and_a_full_card_does_not_stop_it(tmp_path, monkeypatch, capsys, full):
-    pytest.importorskip("llmcompressor")
+    _llm_compressor()
     monkeypatch.setattr(shards, "_quantize", shards._quantize)
     _tiny(tmp_path / "m", "qwen3")
     # A base that already was FP8, plus a LoRA too small for round to nearest.
@@ -440,7 +479,7 @@ def test_a_lora_is_kept_and_a_full_card_does_not_stop_it(tmp_path, monkeypatch, 
 
 
 def test_a_failed_export_leaves_no_files_and_loads_the_model(tmp_path, monkeypatch, capsys):
-    pytest.importorskip("llmcompressor")
+    _llm_compressor()
     _tiny(tmp_path / "m", "qwen3")
     real = _load("_compressed_shards.py")
     monkeypatch.setattr(real, "SHARD_BYTES", 1000)
@@ -465,7 +504,7 @@ def test_a_failed_export_leaves_no_files_and_loads_the_model(tmp_path, monkeypat
 
 def test_an_odd_width_does_not_stop_a_block_format(tmp_path, monkeypatch):
     """Before, llm-compressor refused the whole export."""
-    pytest.importorskip("llmcompressor")
+    _llm_compressor()
     _tiny(tmp_path / "m", "qwen3", intermediate_size = 100)
     got = {}
     for name in ("files", "model"):
@@ -482,7 +521,7 @@ def test_an_odd_width_does_not_stop_a_block_format(tmp_path, monkeypatch):
 
 def test_a_gpt_oss_export_can_be_loaded(tmp_path, monkeypatch, capsys):
     """Under Transformers 5 llm-compressor writes one matrix per expert, and the loader then makes up random experts."""
-    pytest.importorskip("llmcompressor")
+    _llm_compressor()
     transformers = pytest.importorskip("transformers")
     _tiny(tmp_path / "m", "gpt_oss")
     tensors, config = _run(monkeypatch, tmp_path / "m", tmp_path / "o", "FP8_DYNAMIC")
@@ -510,7 +549,7 @@ def test_gpt_oss_with_calibration_samples(version, refused):
 
 
 def test_only_code_of_the_folder_itself_is_copied(tmp_path, monkeypatch):
-    pytest.importorskip("llmcompressor")
+    _llm_compressor()
     _tiny(tmp_path / "m", "qwen3")
     (tmp_path / "secret.txt").write_text("private")
     (tmp_path / "m" / "modeling_x.py").write_text("x = 1")
