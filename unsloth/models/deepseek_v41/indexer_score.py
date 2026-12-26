@@ -282,7 +282,7 @@ def indexer_score(
 
 
 def select_candidate_blocks(logits, compress_lens, topk_blocks, block_size):
-    """model.py:584-611 verbatim: keep the ``topk_blocks`` best blocks per query (bool mask shaped like logits)."""
+    """model.py:584-611: keep the ``topk_blocks`` best blocks per query (bool mask shaped like logits)."""
     width = logits.size(-1)
     scores = F.pad(logits, (0, -width % block_size), value = float("-inf"))
     scores = scores.unflatten(-1, (-1, block_size)).amax(dim = -1)
@@ -297,7 +297,9 @@ def select_candidate_blocks(logits, compress_lens, topk_blocks, block_size):
     keep = torch.zeros_like(scores, dtype = torch.bool).scatter_(
         -1, top, scores.gather(-1, top) > float("-inf")
     )
-    return keep.repeat_interleave(block_size, dim = -1)[..., :width]
+    # Not repeat_interleave and a slice: the slice is contiguous only where block_size divides the width, and the layers
+    # that read the mask would compile once for each case.
+    return keep.index_select(-1, torch.arange(width, device = logits.device) // block_size)
 
 
 def indexer_row_ranges(q_len, per_row, budget):

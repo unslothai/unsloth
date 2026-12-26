@@ -608,6 +608,25 @@ def test_merging_right_after_an_optimizer_step_merges_the_updated_adapter():
             )
 
 
+def test_a_light_lora_in_16_bit_merges_to_q_of_the_merge(monkeypatch):
+    """The rounding by chance that keeps a light LoRA elsewhere would move these stacks off their trained grid."""
+    from unsloth.models import lora_merge
+
+    monkeypatch.delenv("UNSLOTH_MERGE_ROUNDING", raising = False)
+    lora_merge.patch_peft_lora_merge()
+    build = _gpt_oss
+    monkeypatch.setitem(globals(), "_gpt_oss", lambda seed = 0: build(seed).to(torch.bfloat16))
+    model, wrappers, _, experts = _merged_model()
+    with torch.no_grad():
+        for w in wrappers.values():
+            w.lora_B["default"].weight.mul_(0.002)
+    trained = {name: _state(experts, name).quantized("default").clone() for name in wrappers}
+    model.merge_and_unload()
+    for name, weight in trained.items():
+        assert experts._parameters[name].dtype == torch.bfloat16
+        assert (experts._parameters[name] != weight).float().mean() < 0.02
+
+
 def test_an_export_with_the_adapter_disabled_follows_adapter_updates():
     """The export merges the adapter even while it is disabled; its cached Q(W + delta) must follow the adapter."""
     from unsloth.models._qat_lora_merged_experts import MERGED_WEIGHT_HOOK
