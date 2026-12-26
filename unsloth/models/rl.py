@@ -1393,7 +1393,6 @@ def _restore_optimizer_from_host(record):
 
 
 def _rollout_keeps_lora(model):
-    """vLLM samples from weights that carry the whole LoRA update (merged rollouts with chance rounding)."""
     try:
         from unsloth_zoo.vllm_utils import merged_rollout_keeps_lora
     except ImportError:
@@ -1403,8 +1402,7 @@ def _rollout_keeps_lora(model):
 
 def _wrap_grpo_vllm_lora_rounding(trainer_cls, always = False):
     """train / evaluate / predict of an RL trainer with use_vllm (GRPO, RLOO, Online DPO; always for AsyncGRPO, which only
-    samples with vLLM) run under vllm_lora_rounding, so the trainer rounds the LoRA term as the rollout does, unless the
-    rollout keeps the whole update: then the trainer keeps it too;
+    samples with vLLM) run under vllm_lora_rounding, matching the rollout unless it keeps the whole update (not for always);
     the previous order comes back afterwards (a later SFT keeps the fused one)."""
     from ..kernels.utils import vllm_lora_rounding
     for name in ("train", "evaluate", "predict"):

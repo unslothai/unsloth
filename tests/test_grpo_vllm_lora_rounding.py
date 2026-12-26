@@ -116,7 +116,6 @@ def test_grpo_train_restores_after_failure(fused_state):
 
 @pytest.mark.parametrize("keeps", [True, False])
 def test_grpo_train_follows_the_rollout(fused_state, monkeypatch, keeps):
-    # Merged rollouts with chance rounding sample from the whole update: the trainer then keeps it too.
     asked = []
 
     def keeps_lora(model):
@@ -128,7 +127,6 @@ def test_grpo_train_follows_the_rollout(fused_state, monkeypatch, keeps):
 
     class T(_Trainer):
         def evaluate(self, *args, **kwargs):
-            # unsloth_zoo reads the trainer's step through this link, also after a nested evaluate.
             super().evaluate()
             link = getattr(self.model, "_unsloth_rollout_trainer", None)
             self.linked.append(link is not None and link() is self)
@@ -152,7 +150,6 @@ def test_grpo_train_follows_the_rollout(fused_state, monkeypatch, keeps):
         trainer.train()
     assert not hasattr(trainer.model, "_unsloth_rollout_trainer")
     trainer.fail = False
-    # A vLLM server or an older rollout samples as before.
     del type(trainer.model).vllm_engine
     trainer.seen.clear()
     trainer.train()
