@@ -9285,13 +9285,18 @@ class MLXInferenceBackend:
             return len(expanded["input_ids"][0])
         return self._count_prompt_tokens(render_result.prompt)
 
-    def image_tokens(self, width, height) -> int:
-        """Prompt tokens one computer-use screenshot of this size adds under the screenshot budget."""
+    def image_tokens(
+        self,
+        width,
+        height,
+        screenshot = True,
+    ) -> int:
+        """Prompt tokens one image of this size adds, by default under the screenshot budget."""
         from PIL import Image
 
         turn = [{"role": "user", "content": "."}]
         blank = Image.new("RGB", (width, height), "white")
-        with_image = self.count_chat_tokens(turn, images = [blank], computer_use = True)
+        with_image = self.count_chat_tokens(turn, images = [blank], computer_use = screenshot)
         return with_image - self.count_chat_tokens(turn)
 
     @contextmanager

@@ -499,6 +499,16 @@ def _research_pictures(run: dict) -> list[dict]:
     return [{"type": "image_url", "image_url": {"url": url}} for url in urls[-_HISTORY_PICTURES:]]
 
 
+def _kept_slot(run: dict) -> Any:
+    # As chat routes the run's requests; None is the primary.
+    from core.inference import model_slots
+    from routes.inference import _loaded_satisfies
+
+    model = _run_inference_request(run).get("model") or run["config"].get("model")
+    kept = model_slots.visible()
+    return model_slots.serving_slot(model, kept, _loaded_satisfies) if model and kept else None
+
+
 def _sent_size(backend: Any, picture: dict) -> tuple[int, int] | None:
     # Chat's resize_image shrinks a photo before the worker reads it.
     from core.inference.context_window import image_dimensions
@@ -521,7 +531,7 @@ def _count_pictures(pictures: list[dict]) -> None:
     elif backend := _peek_inference_backend():
         for size in filter(None, [_sent_size(backend, picture) for picture in pictures]):
             try:
-                backend.image_tokens(*size)
+                backend.image_tokens(*size, screenshot = False)
             except Exception:
                 logger.debug("research.picture_count_failed", exc_info = True)
 
@@ -537,7 +547,7 @@ def _picture_tokens(picture: dict) -> int:
         # Only what _count_pictures cached: asking the worker here would block the event loop.
         generation, counts = backend._image_token_counts
         if counts and generation == backend.load_generation:
-            tokens = counts.get(_sent_size(backend, picture))
+            tokens = counts.get((_sent_size(backend, picture), False))
             if tokens is not None:
                 # Llama 3.2 Vision leaves its date line out beside a picture, so it counts below zero.
                 return max(1, tokens)
@@ -1956,6 +1966,8 @@ class ResearchSupervisor:
         max_seconds: float | None = None,
     ) -> bool:
         """Waits up to the model timeout for a reload, so a resumed run survives its model being gone."""
+        from core.inference import model_slots
+
         loop = asyncio.get_running_loop()
         # Split the model budget across waits, or the outer wall clock fires first and buries the refusal.
         budget = _model_wait_budget(run)
@@ -1966,7 +1978,8 @@ class ResearchSupervisor:
         while loop.time() < deadline:
             await self._check_active(run["id"])
             await asyncio.sleep(_MODEL_WAIT_POLL_SECONDS)
-            if _local_model_ready():
+            # Any loaded model ends the wait, also when the call was routed to one kept alongside.
+            if model_slots.in_slot(None, _local_model_ready):
                 return True
         return False
 
@@ -3632,15 +3645,20 @@ class ResearchSupervisor:
         pictures = await asyncio.to_thread(_research_pictures, run)
 
         async def _stream_with_pictures(messages: list[dict], evidence: str, **kwargs: Any):
+            from core.inference.orchestrator import routed_slot
             from core.scheduled_tasks.scheduler import serving_model_reads_pictures
-            while pictures and serving_model_reads_pictures():
-                await asyncio.to_thread(_count_pictures, pictures)
-                # Read again: the model can be loaded or changed between the audit and the report.
-                loaded = _prompt_char_budget(synthesis_max_tokens, _run_inference_request(run))
-                shown = _with_pictures(messages, pictures, notes, evidence, loaded)
-                if shown is messages:
-                    break
+
+            while pictures:
+                routed = routed_slot.set(await asyncio.to_thread(_kept_slot, run))
                 try:
+                    if not serving_model_reads_pictures():
+                        break
+                    await asyncio.to_thread(_count_pictures, pictures)
+                    # Read again: the model can be loaded or changed between the audit and the report.
+                    loaded = _prompt_char_budget(synthesis_max_tokens, _run_inference_request(run))
+                    shown = _with_pictures(messages, pictures, notes, evidence, loaded)
+                    if shown is messages:
+                        break
                     return await self._stream_completion(run, shown, **kwargs)
                 except (RunCancelled, LeaseLost, ModelOutputIdleTimeout):
                     raise
@@ -3649,6 +3667,8 @@ class ResearchSupervisor:
                     # Some engines take one picture per message.
                     one_left = len(pictures) > 1 and not isinstance(exc, httpx.ReadTimeout)
                     pictures[:] = pictures[-1:] if one_left else []
+                finally:
+                    routed_slot.reset(routed)
                 await self._check_active(run["id"])
             return await self._stream_completion(run, messages, **kwargs)
 

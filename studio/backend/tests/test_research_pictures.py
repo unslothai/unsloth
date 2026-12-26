@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import json
@@ -79,7 +80,12 @@ def _worker_loaded(monkeypatch, tokens):
     worker._worker_released, worker._worker_reserved_for = threading.Condition(), None
     worker._direct_reader = lambda _id: (None, None, lambda: None)
     asked = []
-    worker._send_cmd = lambda command: asked.append((command["width"], command["height"]))
+
+    def send(command):
+        assert command["screenshot"] is False
+        asked.append((command["width"], command["height"]))
+
+    worker._send_cmd = send
     worker._await_reply = lambda *args: {"tokens": tokens}
     monkeypatch.setattr(orchestrator, "peek_inference_backend", lambda: worker)
     return worker, asked
@@ -251,6 +257,88 @@ def test_a_worker_that_dies_while_counting_a_photo_does_not_fail_the_run(
     prompts, _ = _run(monkeypatch, [_ask([_photo_of(640, 480)])])
 
     assert len(_shown(prompts["synthesis"][0])) == 1
+
+
+def _gguf(
+    name: str,
+    vision: bool,
+    context_length: int,
+    is_loaded: bool = True,
+):
+    return SimpleNamespace(
+        is_loaded = is_loaded,
+        is_vision = vision,
+        model_identifier = name,
+        context_length = context_length,
+        image_tokens = lambda *size: None,
+        _mmproj_projector_type = "gemma3",
+    )
+
+
+def _keep_beside(monkeypatch, primary, kept):
+    from core.inference import model_slots, orchestrator
+    from routes import inference
+
+    slot = model_slots.ExtraSlot(kept, SimpleNamespace(active_model_name = None), "owner")
+    monkeypatch.setattr(inference, "_llama_cpp_backend", primary)
+    monkeypatch.setattr(orchestrator, "_inference_backend", slot.orchestrator)
+    monkeypatch.setattr(model_slots, "slots", [slot])
+    return slot
+
+
+@pytest.mark.parametrize(
+    "asked, primary_sees, kept_sees, photos",
+    [("kept", False, True, 3), ("kept", True, False, 0), ("primary", False, True, 0)],
+)
+def test_the_model_that_serves_the_run_is_asked_when_another_is_loaded(
+    tmp_path, monkeypatch, asked, primary_sees, kept_sees, photos
+):
+    from core import research_runs as worker
+    from core.inference.orchestrator import routed_slot
+
+    _studio_home(tmp_path, monkeypatch)
+    names = {"primary": "other-model", "kept": "other-model", asked: "local-model"}
+    slot = _keep_beside(
+        monkeypatch,
+        _gguf(names["primary"], primary_sees, 4_096),
+        _gguf(names["kept"], kept_sees, 8_192),
+    )
+    context_length, routed = worker._loaded_context_length, []
+
+    def look(phase, messages):
+        monkeypatch.setattr(worker, "_loaded_context_length", context_length)
+        if _shown(messages):
+            routed.append(routed_slot.get())
+
+    prompts, _ = _run(
+        monkeypatch, [_ask([_photo(n) for n in range(3)])], search = EVIDENCE, refuse = look
+    )
+
+    for phase in ("synthesis_audit", "synthesis"):
+        assert [len(_shown(messages)) for messages in prompts[phase]] == [photos]
+    assert routed == [slot] * (2 if photos else 0)
+
+
+def test_a_wait_for_a_model_ends_when_the_primary_is_loaded(monkeypatch):
+    from core import research_runs as worker
+    from core.inference.orchestrator import routed_slot
+
+    gone = _gguf("local-model", True, 8_192, is_loaded = False)
+    slot = _keep_beside(monkeypatch, _gguf("other-model", True, 8_192), gone)
+    monkeypatch.setattr(worker, "_MODEL_WAIT_POLL_SECONDS", 0)
+    supervisor = worker.ResearchSupervisor(SimpleNamespace(state = SimpleNamespace()))
+
+    async def active(run_id):
+        pass
+
+    monkeypatch.setattr(supervisor, "_check_active", active)
+    run = {"id": "run-1", "config": {"budgets": {"modelTimeoutSeconds": 900}}}
+
+    async def wait():
+        routed_slot.set(slot)
+        return await supervisor._wait_for_local_model(run, 0.5)
+
+    assert asyncio.run(wait()) is True
 
 
 def test_a_photo_counted_for_the_last_model_is_counted_again(research_home, monkeypatch):
