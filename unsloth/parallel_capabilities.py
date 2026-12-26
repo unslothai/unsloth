@@ -401,12 +401,11 @@ RULES = (
     ),
     # Repeats parallel_env.parse_parallel_spec and ep_native.apply_expert_parallel, for the variables set alone.
     Rule(
-        "ep x pp",
-        "expert parallel with pipeline parallel",
-        lambda q: q.ep > 1 and q.pp > 1,
-        "expert parallel shards the experts over ranks that each run every layer (models/ep_native.py refuses the "
-        "composition)",
-        "ep alone, with tp, with cp or with UNSLOTH_FSDP2=1 (fsdp=1), or drop ep (pp)",
+        "ep x pp x tp / cp / fsdp2",
+        "expert parallel and pipeline parallel with a third axis",
+        lambda q: q.ep > 1 and q.pp > 1 and (q.tp > 1 or q.cp > 1 or q.fsdp2),
+        "a stage's ranks share its experts and are otherwise whole replicas; no run splits the rest of a stage too",
+        "ep with pp, ep with tp, ep with cp, or ep with fsdp=1",
     ),
     Rule(
         "ep x tp x cp / fsdp2",
@@ -1234,6 +1233,35 @@ def _ep_tp_proof(family, precision):
     return f"{_EP_TP_WRAPPER}[{family}-{_EP_TP_WRAPPER_CASES[precision]}]"
 
 
+# Replicas of two stages: dp x pp, and expert parallel inside a stage (ep, replica case ids).
+_EP_PP = "tests/test_ep_x_pp_gloo.py::test_matches_one_process"
+_EP_PP_CASES = {
+    "lora": ("ep2_pp2-attention", "dp2_pp2-attention"),
+    "lora+experts": ("ep2_pp2|ep2_pp2-checkpointing|ep2_dp4_pp2", "dp2_pp2"),
+    "qlora": ("ep2_pp2-4bit", "dp2_pp2-4bit"),
+}
+# Multimodal checkpoints trained on text, with checkpointing.
+_EP_PP_WRAPPER = "tests/test_ep_x_pp_gloo.py::test_multimodal_families_match_one_process"
+_EP_PP_WRAPPER_CASES = {"lora": "attention", "lora+experts": "experts", "qlora": "4bit"}
+_EP_PP_FAMILIES = ("qwen3_moe", "gemma4", "qwen4_exp", "qwen4_moe")
+
+
+_EP_PP_RL_TEST = "tests/test_ep_x_pp_rl_gloo.py::test_grpo_matches_one_process"
+_EP_PP_DPO_TEST = "tests/test_ep_x_pp_rl_gloo.py::test_dpo_matches_one_process"
+_EP_PP_RL = {
+    "lora+experts": {f: f"{f}-float32" for f in ("qwen3_moe", "qwen4_moe", "gemma4")},
+    "qlora": {f: f"{f}-4bit" for f in ("qwen3_moe", "qwen4_moe", "gemma4")},
+}
+
+
+def _ep_pp_proof(family, precision, split):
+    """The run of `family` over two replicas of two stages; split: each stage's ranks share its experts."""
+    if family == "qwen3_moe":
+        return f"{_EP_PP}[{_EP_PP_CASES[precision][0 if split else 1]}]"
+    layout = "ep2_pp2" if split else "dp2_pp2"
+    return f"{_EP_PP_WRAPPER}[{family}-{_EP_PP_WRAPPER_CASES[precision]}-{layout}]"
+
+
 _PP_DRIVER_MOE = (
     "tests/test_pp_driver_gloo.py::"
     "test_pp2_moe_router_loss_of_preference_trainers_matches_one_process"
@@ -1600,6 +1628,36 @@ def _moe_note(family, precision, aux, mode):
     return "not run yet"
 
 
+def _ep_pp_rl_cell(name, two, trainer, proof):
+    match = {**two, "ep": (2,), "dp": (2,), "trainer": (trainer,)}
+    return Cell(name, match, proof, proof, "eager: no compiled region")
+
+
+def _ep_pp_cells(name, match, family, precision, aux):
+    """DDP-style replicas of two stages, their experts whole (ep 1) or split over each stage's ranks."""
+    if precision not in _EP_PP_CASES or family not in _EP_PP_FAMILIES:
+        return []
+    two = {
+        **match,
+        "pp": (2,),
+        "dp": (2, 4),
+        "memory": (*_WITH_UNSLOTH_GC, "unsloth_gc"),
+        "block_swap": (False,),
+    }
+    out = []
+    for ep in (_ONE, (2, 4)):
+        proof = _ep_pp_proof(family, precision, ep != _ONE)
+        where = ", two stages" + (", replicas" if ep == _ONE else ", ep")
+        out.append(Cell(name + where, {**two, "ep": ep}, proof, proof, "eager: no compiled region"))
+    if family in _EP_PP_RL.get(precision, {}) and not aux:  # GRPO forms no router loss
+        proof = f"{_EP_PP_RL_TEST}[{_EP_PP_RL[precision][family]}]"
+        out.append(_ep_pp_rl_cell(name + ", two stages, ep, GRPO", two, "grpo", proof))
+    if family == "qwen3_moe" and precision == "lora+experts":  # DPO adds it by default
+        proof = f"{_EP_PP_DPO_TEST}[{'router-loss' if aux else 'no-router-loss'}]"
+        out.append(_ep_pp_rl_cell(name + ", two stages, ep, DPO", two, "dpo", proof))
+    return out
+
+
 def _moe_cells():
     cells = []
     for family in MOE_FAMILIES:
@@ -1701,6 +1759,8 @@ def _moe_cells():
                                         min_torch = BLOCK_COMPILE_TORCH,
                                     )
                                 )
+                    if mode == "pp":
+                        cells += _ep_pp_cells(name, match, family, precision, aux)
                     if (
                         mode == "cp"
                         and precision != "full"

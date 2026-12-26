@@ -747,6 +747,8 @@ class PipelineDriver:
             cuts = cache.cuts
         else:
             cuts = plan_cuts(kwargs, rows, seq, parts)
+            if self.stage.expert_parallel > 1 and self.replicas > 1 and not use_cache:
+                cuts = self._agree_on_cuts(cuts, kwargs, rows, seq)
             if cache is not None:
                 cache.cuts = cuts = cuts if cuts is None or cuts[0] == "rows" else None
         decoder = self.parts.decoder
@@ -799,6 +801,20 @@ class PipelineDriver:
             want_dict,
             tuple(joined[1:]) if routers else None,
         )
+
+    def _agree_on_cuts(self, cuts, kwargs, rows, seq):
+        """`cuts` with one count of micro-batches on every replica: the ranks of a stage share its experts, so each
+        pass of one of them needs the others. The smallest count wins; a batch that cannot be cut that way lowers
+        it again."""
+        dist = _dist()
+        while True:
+            count = 1 if cuts is None else len(cuts[1])
+            both = torch.tensor([count, -count], dtype = torch.int64, device = self.stage.device)
+            dist.all_reduce(both, op = dist.ReduceOp.MIN, group = self.drivers)
+            least, most = int(both[0]), -int(both[1])
+            if least == most:
+                return cuts
+            cuts = plan_cuts(kwargs, rows, seq, least)
 
     def _parts(self, tokens):
         """Micro-batches of a forward with `tokens` tokens: UNSLOTH_PP_MICROBATCHES when set, else as many as the work
@@ -1299,6 +1315,9 @@ class PipelineDriver:
         inner, model = self.parts.inner, self.model
         fast = self.fast_decoder
         plan_len = self._graph_plan(args, kwargs) if fast else None
+        if self.stage.expert_parallel > 1 and self.replicas > 1:
+            # A replica that finished first keeps running: the other ranks of its stages need its passes.
+            kwargs["synced_gpus"] = True
         self._tell_generation(fast, plan_len)
         if self.tp_group is not None:
             from .tp_replica import sync_generation_rng

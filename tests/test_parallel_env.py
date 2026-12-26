@@ -1275,8 +1275,9 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
         caps.check(_q(pp = 3, pp_schedule = "gpipe", memory = "gc", **moe_q))
     for stages in (2, 4):  # proven
         caps.check(_q(pp = stages, pp_schedule = "gpipe", memory = "gc", **moe_q))
+    caps.check(_q(pp = 2, dp = 2, pp_schedule = "gpipe", memory = "gc", **moe_q))  # test_ep_x_pp_gloo.py
     with pytest.raises(NotImplementedError, match = r"no numeric parity"):
-        caps.check(_q(pp = 2, dp = 2, pp_schedule = "gpipe", **moe_q))
+        caps.check(_q(pp = 4, dp = 2, pp_schedule = "gpipe", **moe_q))
     # Tensor parallel MoE runs (main's tp_native support): reported, not refused.
     assert caps.cell_status(_q(tp = 2, **moe_q))[0] == "unverified"
     caps.check(_q(tp = 2, **moe_q))

@@ -95,14 +95,18 @@ def test_ep_with_its_expert_parallel_vllm_engine_passes():
     "axis",
     [
         dict(tp = 2, fsdp2 = True),
-        dict(pp = 2),
+        dict(pp = 2, fsdp2 = True),
         dict(cp = 2, cp_backend = "ulysses", fsdp2 = True),
     ],
-    ids = ["tp_fsdp2", "pp", "cp_fsdp2"],
+    ids = ["tp_fsdp2", "pp_fsdp2", "cp_fsdp2"],
 )
 def test_ep_with_another_model_axis_is_refused(axis):
     message = _refusal(_ep_query(**axis))
-    names = {"tp": "ep x tp x cp / fsdp2", "pp": "ep x pp", "cp": "ep x cp x fsdp2"}
+    names = {
+        "tp": "ep x tp x cp / fsdp2",
+        "pp": "ep x pp x tp / cp / fsdp2",
+        "cp": "ep x cp x fsdp2",
+    }
     axis_name = names[next(iter(axis))]
     assert message.startswith(f"Unsloth: {axis_name}: "), message
     assert "ep 2" in message, message

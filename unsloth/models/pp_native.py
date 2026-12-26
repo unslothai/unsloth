@@ -180,6 +180,9 @@ class PPConfig:
     # dropping them, so for_inference / generate / exports can rebuild the whole model on each rank after
     # training (pp_env.py; UNSLOTH_PP_SIZE sets it).
     keep_replica: bool = False
+    # The other ranks of a stage are DDP-style replicas (pp_env): each carries the router auxiliary loss of its own
+    # batch, as DDP does. False: they shard the stage (tensor parallel, FSDP2), which carries none.
+    replicas: bool = False
     # Frozen table rows kept for checkpoint recomputes; None = this stage's in-flight micro-batches (at least 2).
     frozen_table_memo_slots: Optional[int] = None
     # Multimodal checkpoint trained on text: towers kept out of the pipeline. None refuses such a checkpoint.
@@ -2138,6 +2141,8 @@ class _StageContext:
         # pp_env (Trainer): the real rows of the step's batch when the aux loss must be the one-process loss over
         # the whole batch (summed statistics), not one per micro-batch; None keeps the per-micro-batch loss.
         self.aux_batch_rows = None
+        # DDP-style replicas of the running training step: each adds its own batch's aux loss, averaged over them.
+        self.aux_replicas = 1
         self.carried_aux = None  # _CarriedRouterAux of the running step (more than one micro-batch)
         # Per-step request (None: config decides); pp_env._router_aux_request.
         self.output_router_logits = None
@@ -2602,14 +2607,16 @@ class _PPStageModule(nn.Module):
         if ctx.trainer_aux is not None:
             # TRL's compute_loss adds coef x aux / divisor once per batch.
             coef, divisor = ctx.trainer_aux
-            weight, additive = coef / divisor, False
+            weight, additive = coef / divisor / ctx.aux_replicas, False
         else:
             # The rewritten forward weights the aux term by the batch's token share: linear in tokens, so the
             # micro-batch shares add up to the batch's. Without a share it is the coefficient alone, once.
             one = torch.ones((), device = loss.device, dtype = torch.float32)
             share = _forward_aux_weighting(moe.owner, one, kwargs, ctx.num_items_in_batch)
             additive = share is not one
-            weight = _router_aux_coef(moe) * (share.detach().float() if additive else 1.0)
+            weight = _router_aux_coef(moe) * (
+                share.detach().float() if additive else 1.0 / ctx.aux_replicas
+            )
         carried.additive = additive
         carried.stats.append(stats.detach())
         carried.weights.append(weight)
@@ -2723,12 +2730,14 @@ class _PPStageModule(nn.Module):
                 ctx.aux_losses.append(aux.detach())
                 if ctx.trainer_aux is not None:
                     coef, divisor = ctx.trainer_aux
-                    loss = loss + coef * aux.to(loss.device) / divisor
+                    loss = loss + coef * aux.to(loss.device) / divisor / ctx.aux_replicas
                 else:
                     term = _router_aux_coef(moe) * aux.to(loss.device)
-                    loss = loss + _forward_aux_weighting(
+                    weighted = _forward_aux_weighting(
                         moe.owner, term, kwargs, ctx.num_items_in_batch
                     )
+                    # A token share already counts the replicas' tokens; the plain coefficient does not.
+                    loss = loss + (weighted / ctx.aux_replicas if weighted is term else weighted)
             elif carry:
                 # Auxiliary loss off: a zero term keeps the received carry in the graph (see the stage return).
                 loss = loss + 0 * carry[0].sum().to(loss.device)
@@ -2998,6 +3007,14 @@ class PipelineParallel:
         return None
 
     @property
+    def expert_parallel(self):
+        """How many of the stage's ranks its experts are split over (1: every rank holds them all)."""
+        ep_native = sys.modules.get(f"{__package__}.ep_native")
+        if ep_native is None or not ep_native.is_expert_parallel(self.model):
+            return 1
+        return ep_native._mesh(self.model).size()
+
+    @property
     def composed(self):
         """True when the stage spans more ranks than its pp group (dp and / or tp)."""
         import torch.distributed as dist
@@ -3247,7 +3264,9 @@ class PipelineParallel:
         self._check_composed()
         _refuse_media_inputs(kwargs, "step")
         if self.ctx.moe is not None and (
-            self.composed or self.dp_mesh is not None or self.tp_mesh is not None
+            (self.composed and self.ddp_mesh is None)
+            or self.dp_mesh is not None
+            or self.tp_mesh is not None
         ):
             raise ValueError(_PP_MOE_COMPOSED)
         if self.parts.adapter is not None and (
@@ -3312,6 +3331,7 @@ class PipelineParallel:
         if self._needs_stage_ids():
             step_kwargs[_STAGE_IDS] = input_ids.to(device)
         self.ctx.num_items_in_batch = num_items_in_batch
+        self.ctx.aux_replicas = self.ddp_mesh.size() if self.ddp_mesh is not None else 1
         if scaler is not None and scaler.is_enabled():
             scaler.scale(
                 torch.zeros((), device = device)
@@ -3356,6 +3376,7 @@ class PipelineParallel:
             total = self._batch_loss(m, device, dp_group)
         finally:
             self.ctx.carried_aux = None
+            self.ctx.aux_replicas = 1
         return total * float(loss_scale) if loss_scale != 1 else total
 
     def _take_fsdp_grads(self):
@@ -3680,6 +3701,10 @@ class PipelineParallel:
         grads = []
         for p in params:
             full, local, copies = self._grad_copies(p.grad)
+            if (
+                getattr(p, "_unsloth_ep", None) is not None
+            ):  # one expert parallel rank's own experts
+                copies = max(copies // self.expert_parallel, 1)
             if full is not p.grad:
                 p.grad = full
             grads.append(local)
@@ -3807,6 +3832,9 @@ class PipelineParallel:
 
             full = self.model.state_dict(keep_vars = True)
             # PEFT >= 0.22 gathers DTensors and drops the tp layout; map each selection back.
+            if self.expert_parallel > 1:
+                from .ep_native import ep_full_adapter_state_dict
+                full.update(ep_full_adapter_state_dict(self.model, adapter = True))
             raw = {k: v.to_local() if _is_dtensor(v) else v for k, v in full.items()}
             back = {id(raw[k]): v for k, v in full.items()}
             layouts = _param_layouts(self.model)
@@ -4107,7 +4135,7 @@ def apply_pipeline_parallel(
     moe = _refuse_unsupported(model, parts, text_only = config.text_only)
     aux_off_route = False
     # pp x dp / pp x tp: the aux loss is carried on a pp-only mesh only (the stage context refuses composing).
-    composed = dist.is_initialized() and pp != dist.get_world_size()
+    composed = dist.is_initialized() and pp != dist.get_world_size() and not config.replicas
     if (
         moe is not None
         and (schedule not in _PP_MOE_AUX_SCHEDULES or stages_per_rank != 1 or composed)

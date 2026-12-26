@@ -374,7 +374,9 @@ def test_own_experts_do_not_decide_the_dtype_of_the_fsdp2_shards(monkeypatch):
     assert model["base"].weight.dtype == torch.float32
 
 
-def test_pipeline_parallel_stays_refused():
+def test_a_third_axis_stays_refused():
     from unsloth import parallel_env
     with pytest.raises((ValueError, NotImplementedError), match = "ep"):
-        parallel_env.translate(parallel_env.parse_parallel_spec("ep=2,pp=2"), {"WORLD_SIZE": "4"})
+        parallel_env.translate(
+            parallel_env.parse_parallel_spec("ep=2,fsdp=1,pp=2"), {"WORLD_SIZE": "4"}
+        )
