@@ -52,6 +52,17 @@ export function connectedVideoForRestore(
   return findConnectedVideo(offering, current) ?? (offering.length === 1 ? offering[0] : null);
 }
 
+/** A file from someone else can move Run on from this computer to a model that costs money, so it is said. */
+export function connectedRestoreNote(
+  made: string | null | undefined,
+  connection: ConnectedVideoModel | null,
+  current: string | null,
+): string | undefined {
+  if (!connection) return made ? `This clip was made with ${made}, which is not connected now.` : undefined;
+  if (connectedVideoId(connection) === current) return undefined;
+  return `Run on is now ${connection.label}. ${connection.provider_name} bills your account for each clip.`;
+}
+
 export function connectedVideoSettings(
   model: ConnectedVideoModel,
   kept: ConnectedVideoSettings,

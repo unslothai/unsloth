@@ -6,6 +6,7 @@ import test from "node:test";
 
 import type { ConnectedVideoModel } from "../src/features/video/api.ts";
 import {
+  connectedRestoreNote,
   connectedVideoForRestore,
   connectedVideoId,
   connectedVideoRequest,
@@ -42,6 +43,14 @@ test("a restored clip never moves to another account's connection", () => {
   assert.equal(connectedVideoForRestore([MODEL, second], fromFile, connectedVideoId(second)), second);
   assert.equal(connectedVideoForRestore([MODEL, second], fromFile, null), null);
   assert.equal(connectedVideoForRestore([MODEL], fromFile, null), MODEL);
+});
+
+test("a file that moves Run on to a paid model says so", () => {
+  const note = "Run on is now Clip 1. My key bills your account for each clip.";
+  assert.equal(connectedRestoreNote(MODEL.label, MODEL, ""), note);
+  assert.equal(connectedRestoreNote(MODEL.label, MODEL, connectedVideoId(MODEL)), undefined);
+  assert.equal(connectedRestoreNote("Clip 9", null, ""), "This clip was made with Clip 9, which is not connected now.");
+  assert.equal(connectedRestoreNote(null, null, ""), undefined);
 });
 
 test("a setting kept from another model applies only where this one offers it", () => {
