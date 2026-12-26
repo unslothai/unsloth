@@ -102,6 +102,7 @@ import { buildVideoTourSteps } from "./tour";
 import {
   type ConnectedVideoSettings,
   connectedPhaseLabel,
+  connectedRestoreNote,
   connectedVideoForRestore,
   connectedVideoId,
   connectedVideoRequest,
@@ -111,12 +112,12 @@ import {
 import { OrderClipsDialog, type OrderAsk, StopClipsDialog, type StopAsk } from "./clip-dialogs";
 import {
   chargesAfterStop,
-  CONFIRM_ABOVE_CLIPS,
   isSecondClick,
   isUnanswered,
   newRequestId,
   orderNotice,
   orderSummary,
+  partlyTaken,
   requestToSend,
   sendClip,
   type StoppableClip,
@@ -502,7 +503,7 @@ function showVideoFailureToast(error: string | null | undefined): boolean {
           )}
         </span>
       ) : undefined,
-      duration: hasReason ? FAILURE_WITH_REASON_TOAST_MS : undefined,
+      duration: hasReason || title === error?.trim() ? FAILURE_WITH_REASON_TOAST_MS : undefined,
       action: generationFailureLogsAction(title),
     },
     longReason ? reason : undefined,
@@ -1683,6 +1684,8 @@ function VideoGenerator({
   );
   const [addingRuns, setAddingRuns] = useState(false);
   const runsStopped = useRef(false);
+  const allStopped = useRef(0);
+  const runsQueued = useRef<Promise<void>>(Promise.resolve());
   const [sessionSeed, setSessionSeed] = useState<number | null>(null);
   const [matchSource, setMatchSource] = useState(false);
   const [resolutionIntent, setResolutionIntent] = useState<[number, number]>(
@@ -3092,9 +3095,7 @@ function VideoGenerator({
         const inputs = CONDITIONING_INPUTS[video.conditioning ?? ""];
         toast.success(
           inputs ? `Settings restored. Add ${inputs} again to make this clip again.` : "Settings restored to inputs",
-          connection || !video.model
-            ? undefined
-            : { description: `This clip was made with ${video.model}, which is not connected now.` },
+          { description: connectedRestoreNote(video.model, connection, generator, connectedModels) },
         );
         return;
       }
@@ -3472,7 +3473,7 @@ function VideoGenerator({
     },
     [ensureSrc, ensureThumbnail],
   );
-  const { clips: moreClips, add: addMoreClip, takeNext: takeNextClip, cancel: cancelMoreClip } = useMoreClips({
+  const { clips: moreClips, add: addMoreClip, takeNext: takeNextClip, cancel: cancelMoreClip, cancelAll: cancelAllMoreClips } = useMoreClips({
     onCompleted: showNewClip,
     onFailed: showVideoFailureToast,
   });
@@ -3647,7 +3648,7 @@ function VideoGenerator({
         if (signal.aborted) return;
         try {
           const onStage = queuedIdRef.current ?? genVideoId.current;
-          const { jobs, running } = await getVideoQueueState(signal);
+          const { jobs, running, failedUnseen } = await getVideoQueueState(signal);
           for (const job of jobs) {
             const waits = job.status === "queued" || job.status === "starting";
             if (signal.aborted) return;
@@ -3655,7 +3656,8 @@ function VideoGenerator({
               addMoreClip(job.video_id, job.prompt, { position: job.queue_position, provider: job.provider ?? null });
             }
           }
-          for (const clip of running) {
+          // A failed one is read once, which shows why it failed.
+          for (const clip of [...running, ...failedUnseen]) {
             if (clip.video_id !== onStage) {
               addMoreClip(clip.video_id, clip.prompt, { status: "rendering", provider: clip.provider });
             }
@@ -4734,10 +4736,17 @@ function VideoGenerator({
     const videoId = queuedVideoId ?? genVideoId.current ?? undefined;
     askBeforeStop([{ ...followed, waiting: queuedVideoId !== null }], () => void stopFollowed(videoId));
   };
-  const handleCancelMore = (clips: MoreClip[]) => {
+  const handleCancelMore = (clips: MoreClip[], all = false) => {
     askBeforeStop(
       clips.map((clip) => ({ ...clip, waiting: clip.status === "waiting" })),
       () => {
+        // Also the ones still on their way to the queue.
+        if (all) {
+          allStopped.current += 1;
+          // One that arrives after a place was freed would start there, and be charged.
+          void runsQueued.current.then(cancelAllMoreClips);
+          return;
+        }
         for (const clip of clips) void cancelMoreClip(clip.videoId);
       },
     );
@@ -4825,9 +4834,10 @@ function VideoGenerator({
       toast.error(lengthError);
       return;
     }
-    if (hosted && runs > CONFIRM_ABOVE_CLIPS && !confirmed) {
-      const summary = orderSummary(hosted, connectedSettings, runs);
-      setOrderAsk({ provider: hosted.provider_name, order: () => void handleGenerateRef.current(true), ...summary });
+    const summary = hosted && !confirmed ? orderSummary(hosted, connectedSettings, runs) : null;
+    if (hosted && summary?.asksFirst) {
+      const order = () => void handleGenerateRef.current(true);
+      setOrderAsk({ provider: hosted.provider_name, clips: runs, order, ...summary });
       return;
     }
     const adding = generating;
@@ -4910,23 +4920,37 @@ function VideoGenerator({
     submittedAt.current = performance.now();
     saveLastPrompt("video", prompt);
     if (!adding) runsStopped.current = false;
-    const showRefusal = (err: unknown) => {
+    const showRefusal = (err: unknown, taken = 0) => {
+      const rest = partlyTaken(runs, taken);
+      if (rest) setRuns(runs - taken);
       if (isUnanswered(err)) {
         toast.error("Studio did not answer, so this clip may or may not have started", {
-          description: "Check your connection, then press Generate again: a clip it already took is not made twice.",
+          description: [
+            rest,
+            "Check your connection, then press Generate again: a clip it already took is not made twice.",
+          ]
+            .filter(Boolean)
+            .join(" "),
         });
         return;
       }
+      if (rest) toast.info(rest);
       const refusal = err instanceof Error ? err.message : null;
       if (!showVideoFailureToast(refusal) && refusal) toast.error(refusal);
       void resyncAfterGenerateRefusal();
     };
     const queueRuns = async (rest: number[]) => {
+      const stops = allStopped.current;
+      let taken = runs - rest.length;
       setAddingRuns(true);
       try {
         for (const runSeed of rest) {
-          if (runsStopped.current && !adding) return;
+          if ((runsStopped.current && !adding) || allStopped.current !== stops) return;
           const queued = await send(runSeed);
+          taken += 1;
+          if (allStopped.current !== stops && queued.video_id) {
+            await cancelVideoGeneration(queued.video_id).catch(() => undefined);
+          }
           if (!isMounted.current) return;
           if (queued.video_id) {
             addMoreClip(queued.video_id, request.prompt, {
@@ -4937,13 +4961,13 @@ function VideoGenerator({
           }
         }
       } catch (err) {
-        if (isMounted.current) showRefusal(err);
+        if (isMounted.current) showRefusal(err, taken);
       } finally {
         if (isMounted.current) setAddingRuns(false);
       }
     };
     if (adding) {
-      await queueRuns(seeds);
+      await (runsQueued.current = queueRuns(seeds));
       return;
     }
     setPickedDuringRun(false);
@@ -4991,7 +5015,7 @@ function VideoGenerator({
     } else {
       startGenPoll(accepted.video_id ?? null, provider);
     }
-    if (seeds.length > 1) await queueRuns(seeds.slice(1));
+    if (seeds.length > 1) await (runsQueued.current = queueRuns(seeds.slice(1)));
   }, [
     addMoreClip,
     connectedSettings,
@@ -6204,7 +6228,7 @@ function VideoGenerator({
           <VideoQueuePanel
             clips={moreClips}
             onCancel={(clip) => handleCancelMore([clip])}
-            onCancelAll={() => handleCancelMore(moreClips)}
+            onCancelAll={() => handleCancelMore(moreClips, true)}
           />
           <div className={MEDIA_GENERATE_BAR_CLASS}>
             {!hosted && reloadPending && canReapply && busy === null && !generating && <ReloadPendingNote />}

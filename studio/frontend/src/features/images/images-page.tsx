@@ -258,6 +258,7 @@ import {
   findConnectedModel,
   lostComputer,
   pickUnconfirmed,
+  recipeForPick,
   replacedOnComputer,
 } from "./lib/connected-models";
 import { isCloudRun } from "./lib/connection-run";
@@ -477,6 +478,7 @@ import { promptBoundaryIds } from "./lib/prompt-boundaries";
 import { createFinishedImageWatch, createGalleryIdleRefresh } from "./lib/gallery-idle-refresh";
 import { pickReleased, queueBusy, queuedJobs, runningJob } from "./lib/generation-queue";
 import { useImageQueue } from "./use-image-queue";
+import { isSecondClick } from "@/lib/second-click";
 import {
   shouldContinueGenerating,
   shouldReportGenerateError,
@@ -2535,6 +2537,7 @@ export function ImagesPage({
   // True only once the backend answered {cancelled: true}; otherwise later errors are real.
   const cancelAcked = useRef(false);
   const runToken = useRef(0);
+  const startedAt = useRef<number | null>(null);
   // Stops a late duplicate Stop from hitting the next run; a token, since the clear is async.
   const cancelInFlight = useRef<number | null>(null);
   // A pending cancel can outlive its run via 401 refresh-and-replay and hit a newer run.
@@ -2598,8 +2601,7 @@ export function ImagesPage({
   useEffect(() => {
     loadedStartSize.current = loadStartSize;
   }, [loadStartSize]);
-  const imageDefaultRecipe = useMemo<ImageGenerationPresetParams>(() => {
-    if (remote) return { negativePrompt: "", ...remote.defaults, batchSize: 1, runs: 1 };
+  const localDefaultRecipe = useMemo<ImageGenerationPresetParams>(() => {
     const recommended = pendingModelDefaults ?? { steps: residentSteps, guidance: residentGuidance };
     // Use the resident build's canvas: a constant size could exceed a 24 GB card's budget.
     const size = resolutionFor(status?.base_repo ?? status?.repo_id ?? "", {
@@ -2618,7 +2620,6 @@ export function ImagesPage({
       runs: 1,
     };
   }, [
-    remote,
     pendingModelDefaults,
     residentSteps,
     residentGuidance,
@@ -2629,6 +2630,10 @@ export function ImagesPage({
     status?.resolved?.transformer_quant?.source,
     loadStartSize,
   ]);
+  const imageDefaultRecipe = useMemo<ImageGenerationPresetParams>(
+    () => (remote ? { negativePrompt: "", ...remote.defaults, batchSize: 1, runs: 1 } : localDefaultRecipe),
+    [localDefaultRecipe, remote],
+  );
   const applyRecipe = useCallback((recipe: { steps: number; guidance: number; width: number; height: number }) => {
     setSteps(recipe.steps);
     setGuidance(recipe.guidance);
@@ -2642,16 +2647,18 @@ export function ImagesPage({
   const pickExternal = useCallback(
     (id: string | null) => {
       const defaults = findConnectedModel(connectedImageModels, id)?.remote?.defaults;
-      if (defaults) {
-        localRecipe.current ??= { steps, guidance, width, height };
-        applyRecipe(defaults);
-      } else if (localRecipe.current) {
-        applyRecipe(localRecipe.current);
-        localRecipe.current = null;
-      }
+      const { apply, kept } = recipeForPick({
+        computer: defaults,
+        leavesComputer: Boolean(remote || lost),
+        kept: localRecipe.current,
+        now: { steps, guidance, width, height },
+        local: localDefaultRecipe,
+      });
+      localRecipe.current = kept;
+      if (apply) applyRecipe(apply);
       setExternalModelId(id);
     },
-    [applyRecipe, connectedImageModels, setExternalModelId, steps, guidance, width, height],
+    [applyRecipe, connectedImageModels, localDefaultRecipe, lost, remote, setExternalModelId, steps, guidance, width, height],
   );
   useEffect(() => {
     if (externalModelId === null) localRecipe.current = null;
@@ -6666,6 +6673,7 @@ export function ImagesPage({
     setPickedDuringRun(false);
     setStripFilter("all");
     setStageView("result");
+    startedAt.current = performance.now();
     setBusy("generating");
     setGenDone(0);
     setGenStep(null);
@@ -6808,6 +6816,7 @@ export function ImagesPage({
       const report = shouldReportGenerateError({
         message: msg,
         stopRequested: cancelRequested.current && cancelAcked.current,
+        onComputer: Boolean(hosted?.remote),
       });
       const offerAnyway = report && shouldOfferGenerateAnyway({ error: err, allowOversizedSent });
       // A queued compare retry would run after the grid ended, as a plain generation.
@@ -6856,6 +6865,7 @@ export function ImagesPage({
 
   // Latch before the POST, so a multi-run stops even if it loses the race.
   const handleCancelGenerate = useCallback(async () => {
+    if (isSecondClick(startedAt.current, performance.now())) return;
     cancelRequested.current = true;
     setStopping(true);
     // One Stop at a time: a second POST would hit whatever is active on arrival.
@@ -6887,6 +6897,7 @@ export function ImagesPage({
   }, []);
 
   const handleQueue = useCallback(async () => {
+    if (isSecondClick(startedAt.current, performance.now())) return;
     if (!imagePresets.hydrated) return;
     await handleGenerate(true);
     await imageQueue.refresh();

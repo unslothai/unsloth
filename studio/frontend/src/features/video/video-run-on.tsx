@@ -147,7 +147,7 @@ export function VideoRunOn({
             </SelectContent>
           </Select>
           <p className="text-ui-11 leading-snug text-muted-foreground">
-            {hosted.note} Your prompt and pictures go to {hosted.provider_name}, which bills your account for each clip.
+            {hosted.note} Your prompt and pictures go to {hosted.provider_name}, which charges for each clip.
           </p>
         </>
       )}

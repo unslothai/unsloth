@@ -6999,6 +6999,21 @@ class RemoteImageConditioning(BaseModel):
     localized_edit_modes: list[Literal["annotate", "paint", "mask"]] = Field(default_factory = list)
     notes: list[str] = Field(default_factory = list, max_length = 10)
 
+    @model_validator(mode = "before")
+    @classmethod
+    def _what_works_here(cls, value: Any) -> Any:
+        """A newer Unsloth may offer more than this one can ask for; that must not hide its model."""
+        if not isinstance(value, dict):
+            return value
+        out = dict(value)
+        limits = {"max_condition_images": MAX_REQUEST_IMAGES, "max_output_side": MAX_REQUEST_SIDE}
+        for key, most in limits.items():
+            if type(out.get(key)) is int:
+                out[key] = min(out[key], most)
+        if isinstance(modes := out.get("localized_edit_modes"), list):
+            out["localized_edit_modes"] = [m for m in modes if m in ("annotate", "paint", "mask")]
+        return out
+
 
 class RemoteImageModel(BaseModel):
     id: str = Field(..., min_length = 1, max_length = 300)
@@ -7018,6 +7033,11 @@ class RemoteImageModel(BaseModel):
     @classmethod
     def _no_conditioning(cls, value: Any) -> Any:
         return {} if value is None else value
+
+    @field_validator("max_images", mode = "before")
+    @classmethod
+    def _most_images_here(cls, value: Any) -> Any:
+        return min(value, 32) if type(value) is int else value
 
 
 class ConnectedImageModel(BaseModel):

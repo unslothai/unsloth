@@ -3214,6 +3214,18 @@ def _fp8_block_skips(auto_model, config, model_name, trust_remote_code, **hub_kw
     return sorted({*odd, *get_keys_to_not_convert(model)}) if odd else None
 
 
+def _one_real_cuda_card():
+    try:
+        return (
+            DEVICE_TYPE_TORCH == "cuda"
+            and torch.cuda.device_count() == 1
+            and torch.cuda.mem_get_info()[1] > 0
+            and torch.zeros(1, device = "cuda").is_cuda
+        )
+    except Exception:
+        return False
+
+
 def _fp8_convert_in_host_ram(device_map, *model_args, **hub_kwargs):
     """Card to convert on when the cards cannot hold the 16-bit model, else None (saving copies weights once more)."""
     from ._utils import block_swap_takes_torchao
@@ -3257,6 +3269,80 @@ def _fp8_copy_incomplete(folder):
             except (OSError, ValueError):
                 return True  # another rank is removing the same incomplete copy, or the index is cut off
     return True
+
+
+def _experts_split_in_host_ram(model, free = None):
+    """Moves the stacks to host RAM if the card lacks room for split copies. Call before save: a state dict is ignored."""
+    # Renames alone (Granite MoE), or none of this (Transformers 4), split nothing.
+    conversions = getattr(model, "_weight_conversions", None) or ()
+    if not any(getattr(x, "operations", None) for x in conversions):
+        return False
+    stacks = [
+        p
+        for p in model.parameters()
+        if type(p) is torch.nn.Parameter and p.dim() == 3 and p.device.type != "meta"
+    ]
+    if not stacks:
+        return False
+    if free is None:
+        cards = {p.device for p in stacks if p.device.type == "cuda"}
+        if not cards:
+            return False
+        free = min(
+            torch.cuda.mem_get_info(card)[0]
+            + torch.cuda.memory_reserved(card)
+            - torch.cuda.memory_allocated(card)
+            for card in cards
+        )
+    if free >= 1.1 * sum(p.nbytes for p in stacks):
+        return False
+    for p in stacks:
+        p.data = p.detach().to("cpu", copy = True)
+    return True
+
+
+_TOKENIZER_FILES = (
+    "tokenizer*",
+    "*.model",
+    "*.tiktoken",
+    "vocab*",
+    "merges.txt",
+    "special_tokens_map.json",
+    "added_tokens.json",
+    "*processor_config.json",
+    "*.jinja",
+    "chat_template.json",
+    "*.py",
+)
+
+
+def _copy_tokenizer_files(
+    source,
+    folder,
+    revision = None,
+    token = None,
+):
+    """Copies tokenizer files as they are. Returns the vocabulary-file count; zero means the copy would never load."""
+    import fnmatch
+
+    if not os.path.isdir(source):
+        from huggingface_hub import snapshot_download
+        source = snapshot_download(
+            source, revision = revision, token = token, allow_patterns = list(_TOKENIZER_FILES)
+        )
+    count = 0
+    # Qwen4 keeps a tokenizer that needs no code in tokenizer-compat/.
+    for sub in ("", "tokenizer-compat", "additional_chat_templates"):
+        here = os.path.join(source, sub)
+        for name in sorted(os.listdir(here)) if os.path.isdir(here) else ():
+            path = os.path.join(here, name)
+            if os.path.isfile(path) and any(fnmatch.fnmatch(name, x) for x in _TOKENIZER_FILES):
+                os.makedirs(os.path.join(folder, sub), exist_ok = True)
+                shutil.copyfile(path, os.path.join(folder, sub, name))
+                count += name.startswith(("tokenizer.", "vocab")) or name.endswith(
+                    (".model", ".tiktoken")
+                )
+    return count
 
 
 def _offline_quantize_to_fp8(
@@ -3378,6 +3464,9 @@ def _offline_quantize_to_fp8(
             load_kwargs["device_map"] = {"": card}
             text = config.get_text_config()
             to_host = load_layers_to_host(range(getattr(text, "num_hidden_layers", None) or 1024))
+        elif device_map == "auto" and _one_real_cuda_card():
+            # "auto" may offload the last layers to the CPU; a split FP8 model cannot be saved.
+            load_kwargs["device_map"] = {"": torch.cuda.current_device()}
         with sync_load_when_quantizing(qconfig, config), to_host as held:
             model = auto_model.from_pretrained(
                 model_name,
@@ -3391,12 +3480,18 @@ def _offline_quantize_to_fp8(
                 "Unsloth: load_in_fp8 converts this model through host RAM, and there is not enough of it free. "
                 "Close other programs, or load a repository that is already in FP8."
             )
-        tokenizer = auto_processor.from_pretrained(
-            model_name,
-            revision = revision,
-            token = token,
-            trust_remote_code = trust_remote_code,
-        )
+        tokenizer = no_tokenizer = None
+        try:
+            tokenizer = auto_processor.from_pretrained(
+                model_name,
+                revision = revision,
+                token = token,
+                trust_remote_code = trust_remote_code,
+            )
+        except Exception as error:
+            no_tokenizer = (
+                error  # Qwen4: the tokenizer needs repo code that the model load does not.
+            )
         # Atomic publish: the isdir check above must never see another rank's half-written artifact.
         partial = tempfile.mkdtemp(prefix = cache_name + ".partial-", dir = temp_dir)
         try:
@@ -3409,12 +3504,16 @@ def _offline_quantize_to_fp8(
             if hasattr(model, "should_save_on_this_rank"):
                 # Else Transformers 5 writes on rank 0 alone under expert / tensor parallel.
                 model.should_save_on_this_rank = lambda is_main_process: is_main_process
+            _experts_split_in_host_ram(model)
             model.save_pretrained(partial, safe_serialization = False, **names)
             del model
             for _ in range(2):
                 clean_gpu_cache()
                 gc.collect()
-            tokenizer.save_pretrained(partial)
+            if tokenizer is not None:
+                tokenizer.save_pretrained(partial)
+            elif not _copy_tokenizer_files(model_name, partial, revision, token):
+                raise no_tokenizer
             if _fp8_copy_incomplete(partial):
                 raise RuntimeError(
                     f"Unsloth: the fp8 copy of {model_name} in {temp_dir} was not written completely. "

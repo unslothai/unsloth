@@ -35,9 +35,12 @@ ERR_OTHER_ACCOUNT = (
 )
 # As many as one request on the Images page. A model may repeat this tool without end, and each call is paid for.
 _MAX_CONNECTED_PER_REPLY = 10
-ERR_ENOUGH_ORDERED = (
-    f"Error: this reply already ordered {_MAX_CONNECTED_PER_REPLY} pictures on the user's own account. "
-    "Stop calling generate_image and ask the user before making more."
+# Not an "Error: ..." text: the loop would tell the model to try another way.
+ENOUGH_ORDERED = (
+    "Paused: this reply already ordered {ordered} pictures from {model}, and each one is billed to the user's own "
+    "account. {made} arrived; they are in this chat and in the Images gallery. Do not call generate_image again in "
+    "this reply. Tell the user in plain words how many pictures were made, that you stopped so the bill does not "
+    "grow unnoticed, and that you can make up to {ordered} more if they ask for more in their next message."
 )
 STILL_DRAWING = (
     "The provider is still drawing this picture and charges for it either way. It is saved to the Images "
@@ -693,6 +696,14 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
     )
 
 
+def _own_computer(provider_id: str) -> bool:
+    from core.inference.remote_unsloth import REMOTE_UNSLOTH_PROVIDER_TYPE
+    from storage import providers_db
+
+    row = providers_db.get_provider(provider_id)
+    return row is not None and row["provider_type"] == REMOTE_UNSLOTH_PROVIDER_TYPE
+
+
 def _run_connected(
     connected: tuple[str, str],
     arguments: dict,
@@ -712,7 +723,9 @@ def _run_connected(
     from core.inference.chat_media_swap import connected_orders
 
     provider_id, model = connected
-    ordered = connected_orders.get()
+    # The user's own computer charges nothing, and Stop reaches it.
+    paid = not _own_computer(provider_id)
+    ordered = connected_orders.get() if paid else None
 
     def side(name: str) -> int:
         value = arguments.get(name)
@@ -732,12 +745,13 @@ def _run_connected(
         return f"Error: invalid generate_image arguments: {exc}"
     if ordered is not None:
         if len(ordered) >= _MAX_CONNECTED_PER_REPLY:
-            return ERR_ENOUGH_ORDERED
-        ordered.append(model)
+            return ENOUGH_ORDERED.format(ordered = len(ordered), made = sum(ordered), model = model)
+        ordered.append(False)
+        turn = len(ordered) - 1
     future = asyncio.run_coroutine_threadsafe(
         arun_as(account, _external_image_generation(request, None)), loop
     )
-    return _await_render(
+    text = _await_render(
         future,
         future.cancel,
         prompt,
@@ -745,8 +759,11 @@ def _run_connected(
         cancel_event,
         timeout,
         account,
-        late = STILL_DRAWING,
+        late = STILL_DRAWING if paid else None,
     )
+    if ordered is not None:
+        ordered[turn] = text.startswith("Generated")
+    return text
 
 
 def _await_render(
@@ -799,7 +816,9 @@ def _result_text(response, prompt: str, workdir: str, account) -> str:
     image = response.images[0]
     saved = _save_to_workdir(image, workdir, account)
     shown = " ".join(prompt.split())[:_PROMPT_ECHO_CHARS]
-    seed = "" if image.model_kind == "connection" else f" (seed {image.seed})"
+    # A cloud model reports no seed; another computer running Unsloth does.
+    unknown = image.model_kind == "connection" and image.provider_type != "unsloth_studio"
+    seed = "" if unknown else f" (seed {image.seed})"
     text = (
         f"Generated a {image.width}x{image.height} image{seed} and saved it as "
         f"{saved['name']}. Prompt used: {shown}"

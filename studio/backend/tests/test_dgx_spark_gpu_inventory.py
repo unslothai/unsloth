@@ -7,6 +7,7 @@ import sys
 import types
 
 import psutil
+import pytest
 import utils.hardware.hardware as hw
 from utils.hardware import nvidia
 
@@ -14,6 +15,11 @@ GIB = 1 << 30
 MIB = 1 << 20
 SPARK_TOTAL_BYTES = 124609 * MIB
 SPARK_TOTAL_GB = round(SPARK_TOTAL_BYTES / GIB, 2)
+
+
+@pytest.fixture(autouse = True)
+def _linux(monkeypatch):
+    monkeypatch.setattr(hw.platform, "system", lambda: "Linux")
 
 
 def test_spark_npu_is_not_a_cuda_gpu_even_when_smi_lists_it(monkeypatch):

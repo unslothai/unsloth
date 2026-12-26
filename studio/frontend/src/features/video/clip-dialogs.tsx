@@ -51,6 +51,7 @@ export function StopClipsDialog({ ask, onClose }: { ask: StopAsk | null; onClose
 
 export interface OrderAsk extends OrderSummary {
   provider: string;
+  clips: number;
   order: () => void;
 }
 
@@ -61,8 +62,11 @@ export function OrderClipsDialog({ ask, onClose }: { ask: OrderAsk | null; onClo
         <AlertDialogHeader>
           <AlertDialogTitle>Order {ask?.what}?</AlertDialogTitle>
           <AlertDialogDescription>
-            {ask?.provider} bills your account for each clip
-            {ask?.price ? `, ${ask.price} for all of them` : ". It does not publish a price Studio can show"}.
+            {ask?.provider} charges for {ask?.clips === 1 ? "this clip" : "each clip"}
+            {ask?.price
+              ? `, ${ask.price}${ask.clips === 1 ? "" : " for all of them"}`
+              : ". It does not publish a price Studio can show"}
+            .
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>

@@ -19039,10 +19039,9 @@ def _visible_gpu_memory_gb() -> dict[int, tuple[float, float]]:
         try:
             index = int(device["index"])
             total = float(device["vram_total_gb"])
-            used = float(device["vram_used_gb"])
+            live[index] = (float(hardware.device_free_vram_gb(device)), total)
         except (KeyError, TypeError, ValueError):
             continue
-        live[index] = (max(total - used, 0.0), total)
     return live
 
 
@@ -19207,7 +19206,7 @@ def _wait_for_native_audio_gpu_free_gb(
     max_wait: float = 5.0,
     interval: float = 0.25,
 ) -> bool:
-    from utils.hardware import get_visible_gpu_utilization
+    from utils.hardware import device_free_vram_gb, get_visible_gpu_utilization
     deadline = time.monotonic() + max(max_wait, 0.0)
     while True:
         try:
@@ -19217,9 +19216,7 @@ def _wait_for_native_audio_gpu_free_gb(
             for device in devices:
                 if int(device["index"]) != int(gpu_index):
                     continue
-                total = float(device["vram_total_gb"])
-                used = float(device["vram_used_gb"])
-                if max(total - used, 0.0) >= required_gb:
+                if float(device_free_vram_gb(device)) >= required_gb:
                     return True
         except (KeyError, TypeError, ValueError, OverflowError):
             pass
@@ -58725,9 +58722,13 @@ def _decode_external_images(encoded: list) -> list:
 _EXTERNAL_EDIT_MAX_SIDE = 4096
 
 
-def _external_edit_uploads(sources: list[str]) -> list[bytes]:
-    """Upright, flattened PNGs, because sd-server ignores EXIF orientation."""
+def _external_edit_uploads(sources: list[str], *, keep_jpeg: bool = False) -> list[bytes]:
+    """Upright, flattened and in sRGB, because sd-server ignores EXIF orientation and color profiles.
+
+    ``keep_jpeg``: a photo goes out as JPEG; as PNG a few of them pass a provider's request limit."""
     from PIL import Image
+
+    from core.inference.image_color import condition_srgb
 
     uploads = []
     for source in sources:
@@ -58739,9 +58740,10 @@ def _external_edit_uploads(sources: list[str]) -> list[bytes]:
             width, height = image.size
             # Checked from the header so a huge image is never loaded.
             oversized = max(width, height) > _EXTERNAL_EDIT_MAX_SIDE
+            jpeg = keep_jpeg and image.format == "JPEG"
             if not oversized:
                 image.load()
-                image = _mcp_flattened_rgb(exif_upright(image))
+                image = condition_srgb(_mcp_flattened_rgb(exif_upright(image)), in_place = True)
         except Exception as exc:  # noqa: BLE001 - surfaced as a 400
             # Not str(exc): Pillow's message includes the buffer's repr.
             raise ValueError("Could not decode the image to edit.") from exc
@@ -58751,7 +58753,13 @@ def _external_edit_uploads(sources: list[str]) -> list[bytes]:
                 f"{_EXTERNAL_EDIT_MAX_SIDE}px per side."
             )
         buffer = io.BytesIO()
-        image.save(buffer, format = "PNG", compress_level = 1)
+        # Pillow would copy a comment or XMP block into the upload.
+        profile = image.info.get("icc_profile")
+        image.info = {"icc_profile": profile} if profile else {}
+        if jpeg:
+            image.save(buffer, format = "JPEG", quality = 95, subsampling = 0, icc_profile = profile)
+        else:
+            image.save(buffer, format = "PNG", compress_level = 1)
         uploads.append(buffer.getvalue())
     return uploads
 
@@ -58911,7 +58919,9 @@ async def _external_image_generation(
     async def _edit() -> list[str]:
         try:
             uploads = await asyncio.to_thread(
-                _external_edit_uploads, [body.init_image, *(body.reference_images or [])]
+                _external_edit_uploads,
+                [body.init_image, *(body.reference_images or [])],
+                keep_jpeg = hosted is not None,
             )
         except ValueError as exc:
             raise HTTPException(status_code = 400, detail = str(exc)) from None
@@ -58971,10 +58981,10 @@ async def _external_image_generation(
                     said = exc.response.json()
                 except ValueError:
                     said = None
-                raise HTTPException(
-                    status_code = 502,
-                    detail = hosted_images.error_text(said, exc.response.status_code),
-                ) from exc
+                said = hosted_images.error_text(said, exc.response.status_code)
+                if api_key:
+                    said = said.replace(api_key, "(your API key)")
+                raise HTTPException(status_code = 502, detail = said) from exc
             raise HTTPException(
                 status_code = 502,
                 detail = (
@@ -58986,7 +58996,9 @@ async def _external_image_generation(
             raise log_and_http_error(
                 exc,
                 502,
-                "Could not reach the image endpoint.",
+                "Could not reach the image endpoint."
+                if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
+                else "The connection was lost before the picture arrived. The provider may still charge for it.",
                 event = "external_images.transport_error",
                 log = logger,
             ) from exc
@@ -59071,19 +59083,18 @@ async def _external_image_generation(
 async def _remote_unsloth_image_generation(
     body: DiffusionGenerateRequest, run: remote_unsloth_images.RemoteImageRun, model: str
 ) -> DiffusionGenerateResponse:
-    from PIL import Image
-
     from core.inference import image_gallery, image_sources
 
+    records: list[dict] = []
+
     @image_sources.saving()
-    def _persist(pictures: list) -> list[dict]:
+    def _persist(pictures: list) -> None:
         kept_sources = _record_image_sources(body)
         created_at = time.time()
         items = []
         for picture in pictures:
             recipe = remote_unsloth_images.kept_recipe(picture.recipe)
-            image = Image.open(io.BytesIO(picture.data))
-            image.load()
+            image = picture.image
             image, snapped = _snapback_edit(body, {"workflow": recipe.get("workflow")}, image)
             drawn = str(picture.recipe.get("prompt") or body.prompt)
             items.append(
@@ -59109,7 +59120,8 @@ async def _remote_unsloth_image_generation(
                     },
                 )
             )
-        return list(image_gallery.save_many(items))
+        for record in image_gallery.save_many(items):
+            records.append(record)
 
     owner = current_account_id()
     task = asyncio.create_task(run.run())
@@ -59123,15 +59135,18 @@ async def _remote_unsloth_image_generation(
             raise
         except remote_unsloth_images.RemoteImageError as exc:
             raise HTTPException(status_code = exc.status_code, detail = str(exc)) from None
-        records = []
         if outcome.pictures:
             try:
-                records = await asyncio.to_thread(_persist, outcome.pictures)
+                await asyncio.to_thread(_persist, outcome.pictures)
             except Exception as exc:
                 logger.error("diffusion.persist_failed: %s", exc)
+                run.discard(outcome.pictures[: len(records)])
+                made, left = len(outcome.pictures), len(outcome.pictures) - len(records)
+                what = "The image" if made == 1 else f"{left} of {made} images"
+                still = "It is" if left == 1 else "They are"
                 raise HTTPException(
                     status_code = 500,
-                    detail = f"The image could not be saved here. It is still in the gallery on {run.name}.",
+                    detail = f"{what} could not be saved here. {still} still in the gallery on {run.name}.",
                 ) from exc
         saved = [GalleryImage(**r) for r in records]
         # Last: whatever fails above leaves the pictures there.

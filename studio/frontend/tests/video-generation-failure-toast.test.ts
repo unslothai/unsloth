@@ -55,6 +55,8 @@ test("a failure whose cause mentions cancelled still shows", async () => {
 test("the user's own Cancel stays silent", async () => {
   const { videoFailureToast } = await import("../src/features/video/generation-failure.ts");
   assert.equal(videoFailureToast("Video generation was cancelled."), null);
+  const refused = "The provider could not make this clip: cancelled by the content filter";
+  assert.equal(videoFailureToast(refused)?.title, refused);
 });
 
 test("every failure toast on the Video page goes through one helper", () => {

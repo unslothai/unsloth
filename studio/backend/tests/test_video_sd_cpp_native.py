@@ -34,6 +34,7 @@ LTX23_DEV = ("unsloth/LTX-2.3-GGUF", "ltx-2.3-22b-dev-Q4_K_M.gguf")
 LTX25 = ("unsloth/LTX-2.5-GGUF", "distilled/ltx-2.5-22b-distilled-UD-Q4_K_XL.gguf")
 LTX25_DEV = ("unsloth/LTX-2.5-GGUF", "ltx-2.5-22b-dev-Q4_K_M.gguf")
 LTX23_VARIANT = ("embeddings_connectors", "vae", "audio_vae")
+REAL_HOST_DEVICE, REAL_ACCELERATOR = native.host_device, native._native_accelerator
 
 _FAKE_CLI = """#!{python}
 import json, os, sys, time
@@ -720,3 +721,81 @@ def test_native_clips_carry_the_colours_players_expect(served, monkeypatch, off)
     )
     right = all(abs(a - b) <= 4 for a, b in zip(seen, (30, 200, 60)))
     assert (space == 1, right) == (not off, not off)
+
+
+NVIDIA = {"vendor": "nvidia", "name": "NVIDIA GeForce RTX 4070"}
+RADEON = {"vendor": "amd", "name": "AMD Radeon RX 7800 XT"}
+ARC = {"vendor": "intel", "name": "Intel(R) Arc(TM) B580 Graphics"}
+UHD = {"vendor": "intel", "name": "Intel(R) UHD Graphics 770"}
+H3 = ("unsloth/MiniMax-H3-GGUF", "minimax_h3_fl2va_pruned-Q2_K.gguf")
+
+
+@pytest.fixture
+def h3_on(served, monkeypatch):
+    """Loads MiniMax-H3 on a made-up PC without PyTorch; ``asked`` lists the engine builds it wanted."""
+    from core.inference import diffusion_engine_router as router, sd_cpp_backend, sd_cpp_engine
+    from core.inference.diffusion_device import DiffusionDeviceTarget
+
+    asked = []
+
+    def ensure(*, accelerator, **_k):
+        asked.append(accelerator)
+        return str(served.cli)
+
+    cpu = DiffusionDeviceTarget("cpu", None, "cpu", None, False, False, False)
+    monkeypatch.setattr(v.VideoBackend, "_device_target", lambda *_a: cpu)
+    monkeypatch.setattr(v, "resolve_diffusion_device_target", lambda *_a, **_k: cpu)
+    for name, answer in (
+        ("ensure_h3_sd_cpp_binary", ensure),
+        ("sd_cpp_accelerator_device_verdict", lambda *_a: True),
+        ("sd_cpp_binary_vets_for_h3", lambda _b: True),
+        ("_installed_accelerator_of", lambda _b: asked[-1]),
+    ):
+        monkeypatch.setattr(sd_cpp_backend, name, answer)
+    monkeypatch.setattr(sd_cpp_engine, "llama_cpp_cuda_major", lambda: 13)
+    for name, answer in (
+        ("_nvidia_adapter_present", lambda: False),
+        ("_accessible_render_vendors", lambda vendors: set(vendors)),
+        ("_reachable_intel_arc_render_node", lambda: True),
+        ("_masked_vendors", set),
+        ("_hardware_vulkan_driver", lambda _v: True),
+        ("_vulkan_loader_loads", lambda: True),
+    ):
+        monkeypatch.setattr(router, name, answer)
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
+
+    def load(system, *cards):
+        machine = {"linux": "x86_64", "win32": "AMD64", "darwin": "arm64"}[system]
+        for module in (router, native):
+            monkeypatch.setattr(
+                module, "sys", SimpleNamespace(platform = system, modules = sys.modules)
+            )
+        monkeypatch.setattr(router, "platform", SimpleNamespace(machine = lambda: machine))
+        monkeypatch.setattr(sd_cpp_args, "apple_silicon_machine", lambda: system == "darwin")
+        monkeypatch.setattr(router, "_physical_inventory", lambda: {"devices": list(cards)})
+        monkeypatch.setattr(native, "host_device", REAL_HOST_DEVICE)
+        monkeypatch.setattr(native, "_native_accelerator", REAL_ACCELERATOR)
+        return served.load(H3)["device"], asked
+
+    return load
+
+
+@pytest.mark.parametrize(
+    "system, cards, device, build",
+    [
+        ("linux", [NVIDIA], "cuda", "cuda"),
+        ("win32", [NVIDIA], "cuda", "cuda"),
+        ("linux", [NVIDIA, RADEON], "cuda", "cuda"),
+        ("darwin", [], "mps", "auto"),
+        ("linux", [UHD], "cpu", "auto"),
+        ("win32", [], "cpu", "auto"),
+    ],
+)
+def test_minimax_h3_renders_on_the_card_without_pytorch(h3_on, system, cards, device, build):
+    assert h3_on(system, *cards) == (device, [build])
+
+
+def test_with_pytorch_minimax_h3_keeps_the_device_pytorch_names(monkeypatch):
+    monkeypatch.setattr(native, "torch_absent", lambda: False)
+    target = SimpleNamespace(device = "cpu")
+    assert native.h3_target(target) is target

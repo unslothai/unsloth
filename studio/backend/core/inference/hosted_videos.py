@@ -957,8 +957,9 @@ async def submit(client: Any, spec: HostedVideoModel, order: Order) -> tuple[Any
     except Unreachable as exc:
         if exc.refused:
             raise HostedVideoError(str(exc)) from None
+        said = str(exc) if str(exc).endswith((".", "!", "?")) else f"{exc}."
         raise HostedVideoError(
-            f"{exc} The clip was not sent again, so you are not charged twice. If the provider "
+            f"{said} The clip was not sent again, so you are not charged twice. If the provider "
             "did receive it, it may still charge you."
         ) from None
     handle = payload.get(api.handle)

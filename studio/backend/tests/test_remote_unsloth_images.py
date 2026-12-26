@@ -312,6 +312,97 @@ def test_one_failed_copy_costs_only_that_picture(studios):
     assert _wait(lambda: len(_files(studios, True)) == 1)
 
 
+def test_a_picture_damaged_there_costs_only_itself(studios):
+    copies = []
+
+    async def second_is_damaged(request, response):
+        if not request.url.path.endswith("/file"):
+            return response
+        copies.append(1)
+        data = await response.aread()
+        if len(copies) == 2:
+            data = data[: data.index(b"IDAT") + 12]
+        return httpx.Response(200, content = data)
+
+    _relay(studios, second_is_damaged)
+    response = _generate(studios, batch_size = 3)
+    assert "1 of 3 images could not be copied" in response.json()["detail"]
+    assert len(_files(studios, False)) == 2
+    assert _wait(lambda: len(_files(studios, True)) == 1)
+
+
+def test_a_disk_that_fills_up_leaves_only_the_unsaved_pictures_there(studios, monkeypatch):
+    real, saved = image_gallery.save, []
+
+    def save(image, meta):
+        if meta.get("provider_id"):
+            if len(saved) == 2:
+                raise OSError(28, "No space left on device")
+            saved.append(1)
+        return real(image, meta)
+
+    monkeypatch.setattr(image_gallery, "save", save)
+    response = _generate(studios, batch_size = 3)
+    assert response.status_code == 500
+    assert "1 of 3 images could not be saved here. It is still in" in response.json()["detail"]
+    assert len(_files(studios, False)) == 2
+    assert _wait(lambda: len(_files(studios, True)) == 1)
+
+
+def test_a_key_taken_back_while_it_draws_is_said_at_once(studios):
+    async def revoked(request, response):
+        if request.url.path.endswith("/images/queue") and request.method == "GET":
+            return httpx.Response(401, json = {"detail": "Invalid or expired API key"})
+        return response
+
+    studios.engine.gate.clear()
+    _relay(studios, revoked)
+    thread, box = _in_background(studios)
+    thread.join(5)
+    assert box and box[0].status_code == 502
+    assert "refused this connection's API key" in box[0].json()["detail"]
+    assert "it is in its gallery" in box[0].json()["detail"]
+
+
+def test_stop_does_not_wait_for_a_computer_that_went_silent(studios, monkeypatch):
+    monkeypatch.setattr(remote_unsloth_images, "_STOP_UNHEARD_S", 0.2, raising = False)
+    studios.engine.gate.clear()
+    thread, box = _in_background(studios)
+    _wait(lambda: studios.engine.calls)
+    asgi, silent = httpx.ASGITransport(app = studios.client.app), [True]
+
+    async def off(request):
+        if silent[0]:
+            raise httpx.ConnectTimeout("gone")
+        return await asgi.handle_async_request(request)
+
+    studios.off = off
+    studios.client.post(f"{GENERATE}/cancel?target=connection")
+    thread.join(5)
+    assert box and "may still be drawing" in box[0].json()["detail"]
+    silent[0] = False
+    _wait(lambda: not studios.engine.rendering)
+    assert _files(studios, True) == []
+
+
+def test_only_a_png_is_opened():
+    recipe = json.dumps({key: 1 for key in image_gallery._REQUIRED_META})
+    postscript = (
+        "%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 64 48\n"
+        f"%%{image_gallery._META_KEY}: {recipe}\n%%EndComments\n%%EOF\n"
+    )
+    assert remote_unsloth_images._read_picture(postscript.encode()) is None
+
+
+def test_a_newer_unsloth_with_more_to_offer_still_draws(studios):
+    newer = {"localized_edit_modes": ["mask", "lasso"], "max_condition_images": 40}
+    studios.engine.model = {**LOADED, "conditioning": {**LOADED["conditioning"], **newer}}
+    (model,) = studios.client.get(MODELS).json()["models"]
+    assert model["remote"]["conditioning"]["localized_edit_modes"] == ["mask"]
+    assert model["max_inputs"] == 10
+    assert _generate(studios).status_code == 200
+
+
 def test_a_field_recorded_another_way_there_does_not_hide_the_picture(studios):
     async def newer(request, response):
         if not request.url.path.endswith("/file"):
