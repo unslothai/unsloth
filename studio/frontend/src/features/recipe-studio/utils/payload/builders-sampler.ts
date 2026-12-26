@@ -36,7 +36,10 @@ function buildCategoryConditionalParams(
     const hasWeights = weights.some((weight) => weight !== null);
     if (
       hasWeights &&
-      (weights.length !== values.length || weights.some((weight) => weight === null))
+      (weights.length !== values.length ||
+        values.some(
+          (_, index) => weights[index] === null || weights[index] === undefined,
+        ))
     ) {
       errors.push(`Sampler ${config.name}: conditional '${condition}' weights invalid.`);
       continue;
@@ -46,7 +49,7 @@ function buildCategoryConditionalParams(
       sampler_type: "category",
       values,
       weights: hasWeights
-        ? weights.filter((weight): weight is number => weight !== null)
+        ? values.map((_, index) => weights[index])
         : undefined,
     };
   }
@@ -63,10 +66,16 @@ function buildSamplerParams(
     const params: Record<string, unknown> = { values };
     const weights = config.weights ?? [];
     const hasWeights = weights.some((weight) => weight !== null);
-    if (hasWeights && weights.some((weight) => weight === null)) {
+    if (
+      hasWeights &&
+      (weights.length !== values.length ||
+        values.some(
+          (_, index) => weights[index] === null || weights[index] === undefined,
+        ))
+    ) {
       errors.push(`Sampler ${config.name}: weights missing values.`);
     } else if (hasWeights) {
-      params.weights = weights.filter((weight) => weight !== null);
+      params.weights = values.map((_, index) => weights[index]);
     }
     return params;
   }

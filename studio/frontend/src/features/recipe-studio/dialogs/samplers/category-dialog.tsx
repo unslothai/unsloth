@@ -154,7 +154,11 @@ export function CategoryDialog({
                         placeholder="Weight"
                         value={config.weights?.[index] ?? ""}
                         onChange={(event) => {
-                          const weights = [...(config.weights ?? [])];
+                          const weights = Array.from(
+                            { length: config.values?.length ?? 0 },
+                            (_, weightIndex) =>
+                              config.weights?.[weightIndex] ?? null,
+                          );
                           weights[index] = event.target.value
                             ? Number(event.target.value)
                             : null;
@@ -264,13 +268,11 @@ export function CategoryDialog({
                           placeholder="Weight"
                           value={params.weights?.[index] ?? ""}
                           onChange={(event) => {
-                            const weights = [
-                              ...(params.weights ??
-                                Array.from(
-                                  { length: (params.values ?? []).length },
-                                  () => null,
-                                )),
-                            ];
+                            const weights = Array.from(
+                              { length: (params.values ?? []).length },
+                              (_, weightIndex) =>
+                                params.weights?.[weightIndex] ?? null,
+                            );
                             weights[index] = event.target.value
                               ? Number(event.target.value)
                               : null;
