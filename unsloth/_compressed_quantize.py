@@ -737,6 +737,7 @@ def _export(args):
     if _register_own_model(args.model):
         auto_model, auto_proc = AutoModelForCausalLM, AutoTokenizer
 
+    empty = _empty_model(args, auto_model)
     if _export_from_files(args, auto_model):
         try:
             tokenizer = auto_proc.from_pretrained(
@@ -745,7 +746,9 @@ def _export(args):
         except Exception:
             tokenizer = None
     else:
-        tokenizer = _export_loaded(args, auto_model, auto_proc)
+        tokenizer = _export_loaded(args, auto_model, auto_proc, empty)
+    if empty is not None:
+        _refuse_lost_experts(empty, args.out)
     if tokenizer is not None:
         tokenizer.save_pretrained(args.out)
 
@@ -769,17 +772,38 @@ def _export(args):
 def _empty_model(args, auto_model):
     import torch
     import transformers
+
+    if int(transformers.__version__.split(".")[0]) < 5:
+        return None
     try:
         config = transformers.AutoConfig.from_pretrained(
             args.model, trust_remote_code = args.trust_remote_code
         )
         with torch.device("meta"):
-            return auto_model.from_config(config, trust_remote_code = args.trust_remote_code)
+            model = auto_model.from_config(config, trust_remote_code = args.trust_remote_code)
     except Exception:
         return None
+    _shards().transforms(model)  # llm-compressor changes the table later
+    return model
 
 
-def _export_loaded(args, auto_model, auto_proc):
+def _refuse_lost_experts(model, out):
+    lost = _shards().lost_experts(model, out)
+    if lost:
+        for path in glob.glob(os.path.join(out, "*.safetensors")):
+            os.remove(path)
+        raise RuntimeError(
+            f"Unsloth: Transformers would not find {len(lost)} expert weights in this export, for example {lost[0]}, and "
+            'would fill them with random numbers. The files are deleted. Use save_method = "merged_16bit".'
+        )
+
+
+def _export_loaded(
+    args,
+    auto_model,
+    auto_proc,
+    empty = None,
+):
     """Export with llm-compressor's `oneshot`, which holds the whole model. Returns the tokenizer or processor."""
     import transformers
     from llmcompressor import oneshot
@@ -792,9 +816,7 @@ def _export_loaded(args, auto_model, auto_proc):
         model_type = None
     if gpt_oss_needs_its_stacks(model_type, transformers.__version__):
         raise RuntimeError(GPT_OSS_WITH_SAMPLES)
-    empty = _empty_model(args, auto_model)
     if empty is not None:
-        _shards().transforms(empty)
         refuse_unloadable_experts(empty, args.needs_calibration)
     full = _no_room(args.model, args.scheme) if args.or_cpu else None
     if full:

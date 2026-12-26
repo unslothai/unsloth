@@ -626,6 +626,10 @@ def test_experts_with_other_names_or_as_stacks_load(tmp_path, monkeypatch, capsy
     said = capsys.readouterr().out
     assert "one at a time from the files" in said
     _loads_right(model, tmp_path / "o")
+    # vLLM reads the names of the original checkpoint, and Llama 4 also with its stacks split.
+    source = {x.rpartition(".")[0] for x in load_file(tmp_path / "m" / "model.safetensors")}
+    new = {x.rpartition(".")[0] for x in tensors} - source
+    assert all(kind == "llama4_text" and ".experts." in x for x in new), new
     routers = [n for n, m in model.named_modules() if n.endswith(("mlp.gate", "router"))]
     assert not any(f"{x}.weight_scale" in tensors for x in routers)
     if kind == "granitemoe":
@@ -662,6 +666,20 @@ def test_experts_that_only_load_as_stacks_are_not_split(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match = "nvfp4a16"):
         child.refuse_unloadable_experts(model)
     child.refuse_unloadable_experts(_tiny(tmp_path / "n", "mixtral"))
+
+
+@pytest.mark.parametrize("kind", ["mixtral", "qwen3_moe"])
+def test_an_export_whose_experts_nobody_finds_is_deleted(tmp_path, monkeypatch, kind):
+    _llm_compressor(), _transformers_5()
+    _tiny(tmp_path / "m", kind)
+    changed = _load("_compressed_shards.py")
+    monkeypatch.setattr(child, "_shards", lambda: changed)
+    add = changed._Writer.add
+    other = lambda name: re.sub(r"(\.experts\.\d+)\.(\w+)\.", r"\1.x\2.", name)
+    monkeypatch.setattr(changed._Writer, "add", lambda self, name, x: add(self, other(name), x))
+    with pytest.raises(RuntimeError, match = "random numbers.*merged_16bit"):
+        _run(monkeypatch, tmp_path / "m", tmp_path / "o", "FP8_DYNAMIC")
+    assert not list((tmp_path / "o").glob("*.safetensors"))
 
 
 @pytest.mark.parametrize("kind", ["muse_glimmer_text", "deepseek_v41"])

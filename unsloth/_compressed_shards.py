@@ -688,6 +688,32 @@ def complete_ignore(model, folder, out):
         json.dump(config, file, indent = 2)
 
 
+def lost_experts(model, out):
+    """The expert stacks of `model` that nothing in `out` fills: Transformers would leave random numbers in them."""
+    keys = [
+        entry[0]
+        for x in os.listdir(out)
+        if x.endswith(".safetensors")
+        for entry in _entries(os.path.join(out, x))
+    ]
+    filled = set(_loaded_names(model, keys) or keys)
+    joins = [x for x in transforms(model) if hasattr(x, "operations")]
+    for name in [x for x in filled if re.search(r"\.0\.\w+\.weight(_packed)?$", x)]:
+        for transform in joins:
+            new, hit = transform.rename_source_key(name.removesuffix("_packed"))
+            if hit is not None:
+                filled.add(new)
+                break
+    return [
+        f"{name}.{param}"
+        for name, module in expert_stacks(model)
+        # vLLM and Unsloth join these, Transformers alone does not.
+        if type(module).__name__ not in (*_STACKS, *_TURNED_STACKS)
+        for param, _ in module.named_parameters(recurse = False)
+        if f"{name}.{param}" not in filled
+    ]
+
+
 def _write_config(model, files, folder, out, todo, more_ignore):
     from compressed_tensors.compressors import ModelCompressor
     from compressed_tensors.quantization import QuantizationStatus
