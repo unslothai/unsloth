@@ -112,3 +112,51 @@ def test_a_failed_encode_does_not_keep_an_unloaded_model(monkeypatch):
         assert ref() is None
     finally:
         gc.enable()
+
+
+def test_a_hung_encode_gives_up_and_the_next_one_runs(loaded, monkeypatch):
+    release = threading.Event()
+    working = embeddings._model
+    hung = type("_Hung", (), {"encode": lambda *_a, **_k: release.wait(30)})()
+    monkeypatch.setattr(embeddings, "_model", hung)
+    monkeypatch.setattr(embeddings.config, "EMBED_REQUEST_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(
+        embeddings, "_switch_to_llama_fallback", lambda *_a: pytest.fail("changed the embedder")
+    )
+    backend = embeddings._SentenceTransformersBackend()
+    try:
+        with pytest.raises(embeddings.EmbedderTimeoutError) as caught:
+            backend.encode(["x"], model_name = "org/embedder")
+        assert caught.value.stopped
+        embeddings._model = working
+        out = _on_new_thread(lambda: backend.encode(["x"], model_name = "org/embedder"))
+        assert out.shape == (1, 2)
+    finally:
+        release.set()
+
+
+def test_a_slow_encode_that_reaches_layers_is_not_cut_short(loaded, monkeypatch):
+    def slow(texts, **_kwargs):
+        for _ in range(15):
+            time.sleep(0.1)
+            embeddings._before_layer()
+        return np.zeros((len(texts), 2), dtype = np.float32)
+
+    monkeypatch.setattr(embeddings._model, "encode", slow)
+    monkeypatch.setattr(embeddings.config, "EMBED_REQUEST_TIMEOUT_S", 0.7)
+    assert len(embeddings._st_encode(["x"], model_name = "org/embedder")) == 1
+
+
+def test_an_encode_waits_for_a_load_ahead_of_it(loaded, monkeypatch):
+    monkeypatch.setattr(embeddings.config, "EMBED_REQUEST_TIMEOUT_S", 0.2)
+    loading = threading.Event()
+
+    def load():
+        loading.set()
+        time.sleep(1.5)
+
+    thread = threading.Thread(target = embeddings._on_torch_thread, args = (load,))
+    thread.start()
+    assert loading.wait(5)
+    assert len(embeddings._st_encode(["x"], model_name = "org/embedder")) == 1
+    thread.join(5)
