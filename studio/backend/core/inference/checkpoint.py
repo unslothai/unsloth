@@ -911,15 +911,20 @@ def fit_old_thoughts_first(
     steps = [sticky_thoughts, *sorted({end for end in ends.values() if end > sticky_thoughts})]
     started = truncation and truncation.get("checkpoint_started", True)
     if len(steps) > 1 and kwargs.get("can_reset") and not started:
-        count = lambda at: count_tokens(leaving_out(fitted, steps[at]))
-        size, at, line = count(0), 0, target
+        shown = leaving_out(fitted, sticky_thoughts)
+        size = count_tokens(shown)
         before = size if before is None else before
         if size > target:
             line = _with_headroom(target, kwargs.get("headroom_ratio"))
-            at = _first_fit(count, 0, size, [1] * (len(steps) - 1), len(steps), line)
-            size = count(at)
-        if size <= line:
-            shown = leaving_out(fitted, steps[at])
+            shown, low, high = None, 1, len(steps)
+            while low < high:
+                middle = (low + high) // 2
+                kept = leaving_out(fitted, steps[middle])
+                tokens = count_tokens(kept)
+                if tokens <= line:
+                    shown, size, high = kept, tokens, middle
+                else:
+                    low = middle + 1
     if shown is None:
         shown, line = fitted, target + (window - target) // 4
         # What the switch may still add before the running turn's steps: empty tags, thoughts in the text.
