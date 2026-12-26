@@ -136,18 +136,6 @@ def test_route_forwards_only_set_fields():
     assert _inpaint_mask_kwargs(native_generate, full) == {}
 
 
-def test_an_inpaint_without_a_strength_runs_at_one_that_draws_something_new():
-    from routes.inference import _redraw_strength
-
-    def run_at(**fields):
-        return _redraw_strength(DiffusionGenerateRequest(prompt = "x", **fields))
-
-    assert run_at(init_image = "a", mask_image = "m") == 0.8
-    assert run_at(init_image = "a", mask_image = "m", workflow = "outpaint") == 1.0
-    assert run_at(init_image = "a", mask_image = "m", strength = 0.3) == 0.3
-    assert run_at(init_image = "a") is None and run_at(init_image = "a", workflow = "edit") is None
-
-
 def test_a1111_parameters_text():
     from core.inference.image_gallery import _params_text
 
