@@ -1154,9 +1154,7 @@ class MtmdSttSidecar:
             # windows already transcribed.
             progress = on_progress
             if on_progress is not None and len(windows) > 1:
-                progress = _joined_progress(
-                    on_progress, [part["text"] for part in parts]
-                )
+                progress = _joined_progress(on_progress, [part["text"] for part in parts])
             parts.append(
                 self._transcribe_window(
                     model_id,
