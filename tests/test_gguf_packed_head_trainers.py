@@ -128,17 +128,19 @@ def test_grpo_scores_the_packed_head_without_decoding_it(packed, kernels, monkey
     ids = torch.randint(0, head.out_features, (2, 5), generator = generator)
     hidden = torch.randn(2, 5, head.in_features, generator = generator)
     got = []
-    for module in (head, dense):
+    for weight in (head.unsloth_scoring_weight(), dense.weight):
         x = hidden.clone().requires_grad_()
-        logps = score(x, module.weight, ids, temperature = 0.8)
+        logps = score(x, weight, ids, temperature = 0.8)
         logps.square().sum().backward()
         got.append((logps.detach(), x.grad))
     torch.testing.assert_close(got[0][0], got[1][0], rtol = 1e-5, atol = 1e-5)
     assert (got[0][1] - got[1][1]).norm() < 1e-5 * got[1][1].norm()
     assert not decodes
     # Any other operator decodes it once for everyone who holds the weight.
-    first, second = head.weight, head.weight
+    first, second = head.unsloth_scoring_weight(), head.unsloth_scoring_weight()
     assert first is second and torch.equal(first @ first.t(), dense.weight @ dense.weight.t())
+    # Merges, saves and other losses read plain values.
+    assert type(head.weight) is torch.Tensor and torch.equal(head.weight, dense.weight)
     # A later trainer that needs the dense head still gets it.
     _init(packed, "dpo_trainer")
     assert type(packed.lm_head) is nn.Linear and torch.equal(packed.lm_head.weight, dense.weight)
@@ -159,17 +161,23 @@ def test_the_packed_head_of_grpo_can_be_turned_off(packed, kernels, monkeypatch)
     assert type(packed.lm_head) is nn.Linear
 
 
-def test_a_metadata_read_is_not_kept_as_the_weight(packed, kernels):
-    from unsloth.models import packed_weight_metadata as meta
+def test_grpo_reads_the_head_where_it_scores_without_decoding_it(packed, kernels, monkeypatch):
+    import inspect
+
+    from unsloth.models import rl_replacements as rr
+    from unsloth_zoo import rl_replacements as zoo_rr
 
     _init(packed)
-    meta._READING.depth = getattr(meta._READING, "depth", 0) + 1
-    try:
-        stand_in = packed.lm_head.weight
-    finally:
-        meta._READING.depth -= 1
-    assert stand_in.untyped_storage().nbytes() == stand_in.element_size()
-    assert torch.equal(packed.lm_head.weight + 0, packed.lm_head.dequantize_weight())
+    monkeypatch.setattr(
+        gp.UnslothGGUFLinear, "dequantize_weight", lambda *args, **kwargs: pytest.fail("decoded")
+    )
+    assert not rr._unsloth_grpo_head_hooked(packed)
+    # Each scorer binds its head once through the stand-in, never through the weight itself.
+    for source in (
+        inspect.getsource(rr.grpo_trainer__get_per_token_logps_and_entropies),
+        inspect.getsource(zoo_rr.grpo_accumulated_loss),
+    ):
+        assert source.count("output_embeddings.weight") == 1 and "_head_weight()" in source
 
 
 @pytest.mark.parametrize(

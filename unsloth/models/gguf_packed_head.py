@@ -151,17 +151,12 @@ class UnslothGGUFOutputHead(_gp.UnslothGGUFLinear):
 
     _unsloth_packed_lm_head = True
 
-    @property
-    def weight(self):
-        """Decoded per read. After `share_packed_output_head`, a stand-in the scorers read by vocabulary chunk; readers
-        share it, and the matrix it decodes for any other operator, while one of them holds it."""
+    def unsloth_scoring_weight(self):
+        """The weight GRPO's scorers read. After `share_packed_output_head`, a stand-in they score by vocabulary chunk;
+        they share it, and the matrix it decodes for any other operator, while one of them holds it."""
         shared = self.__dict__.get(_SHARED_DECODE)
         if shared is None:
-            return super().weight
-        packed = self._parameters["weight_packed"]
-        metadata = _gp.weight_metadata(packed, self.shape, self.compute_dtype)
-        if metadata is not None:
-            return metadata
+            return self.weight
         held = shared[0]() if shared[0] is not None else None
         if held is None:
             from unsloth_zoo.fused_losses.packed_head import PackedHeadWeight
