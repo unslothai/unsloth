@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import copy
+import functools
+from types import SimpleNamespace
 
 import pytest
 
@@ -71,7 +73,7 @@ def _fp8(weight, bias):
     try:
         quant.quantize_(layer, quant.Float8WeightOnlyConfig(version = 2))
     except (AttributeError, TypeError) as exc:
-        pytest.skip(f"this torchao has no such fp8 weight: {exc}")
+        pytest.skip(reason = f"this torchao has no such fp8 weight: {exc}")
     return layer
 
 
@@ -255,3 +257,71 @@ def test_it_traces_without_a_graph_break(build):
     want = layer(x)
     got = torch.compile(layer, backend = "eager", fullgraph = True)(x)
     torch.testing.assert_close(got, want)
+
+
+def test_a_4_bit_weight_is_not_taken_for_a_gguf_one():
+    module = SimpleNamespace(weight = SimpleNamespace(quant_type = "nf4"))
+    assert dora.plain_weight(module, lambda _module: "peft") == "peft"
+
+
+@pytest.mark.parametrize("core_first", [True, False])
+def test_it_stays_in_front_of_unsloths_own_dora_patch(monkeypatch, core_first):
+    from peft.tuners.lora.dora import DoraLinearLayer
+
+    stock, calls = DoraLinearLayer.forward._unsloth_original, []
+
+    def wrap(inner):
+        @functools.wraps(inner)
+        def core(self, *args, **kwargs):
+            calls.append(1)
+            return inner(self, *args, **kwargs)
+
+        core._unsloth_factored_norm, core._unsloth_original = True, inner
+        return core
+
+    monkeypatch.setattr(DoraLinearLayer, "forward", wrap(stock) if core_first else stock)
+    dora.install()
+    if not core_first:
+        DoraLinearLayer.forward = wrap(DoraLinearLayer.forward)
+        dora.install()
+    front = DoraLinearLayer.forward
+    dora.install()
+    assert DoraLinearLayer.forward is front
+    weight, x = _weight(), _x()
+    _attach(BUILDS["rotated int8"](weight, None), weight, True)(x)
+    assert not calls
+    _attach(_dense(weight), weight, True)(x)
+    assert calls
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+def test_strength_0_beside_another_adapter_is_off(tensor):
+    weight, x = _weight(), _x()
+    layer = _attach(BUILDS["rotated int8"](weight, None), weight, True)
+    model = torch.nn.Sequential()
+    model.add_module("layer", layer)
+    config = peft.LoraConfig(r = RANK, init_lora_weights = "gaussian", target_modules = ["layer"])
+    peft.inject_adapter_in_model(config, model, adapter_name = "plain")
+    layer.eval().requires_grad_(False)
+    with torch.no_grad():
+        layer.lora_B["plain"].weight.copy_(0.1 * weight[:, :RANK])
+    layer.set_adapter(["plain"])
+    want = layer(x)
+    layer.set_adapter(["default", "plain"])
+    assert not torch.equal(layer(x), want)
+    layer.scaling["default"] = torch.tensor(0.0) if tensor else 0.0
+    assert torch.equal(layer(x), want)
+
+
+def test_a_new_strength_compiles_nothing_new():
+    weight, x = _weight(), _x()
+    layer = _attach(BUILDS["rotated int8"](weight, None), weight, True)
+    layer.scaling["default"] = scale = torch.tensor(1.0)
+    graphs = []
+    compiled = torch.compile(
+        layer, backend = lambda graph, _inputs: graphs.append(1) or graph, fullgraph = True
+    )
+    for strength in (1.0, 0.4, 0.0, 2.0):
+        scale.fill_(strength)
+        torch.testing.assert_close(compiled(x), layer(x))
+    assert len(graphs) == 1

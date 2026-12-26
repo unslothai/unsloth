@@ -8,28 +8,39 @@ Per row, |W + s B A|^2 = |W|^2 + 2 s <W, B A> + s^2 |B A|^2: three vectors made 
 
 from __future__ import annotations
 
+import functools
 from typing import Any, Iterable
 
 _PARTS = "unsloth_dora_parts"
-_ROWS = 4096
+_ROWS = 256
+_PATCHED = "_unsloth_image_dora"
 
 
 def plain_weight(module: Any, original: Any) -> Any:
     """The weight in the basis the adapter was trained in; ``original`` is PEFT's reader."""
-    import torch
-
-    if getattr(module.weight, "quant_type", None) is not None:
+    # By class: bitsandbytes weights have a quant_type too.
+    if type(module.weight).__name__ == "GGUFParameter":
         from diffusers.quantizers.gguf.utils import dequantize_gguf_tensor
         return dequantize_gguf_tensor(module.weight)
     weight = original(module)
     group = getattr(module, "convrot_groupsize", None)  # also through a padding wrapper
     if not group:
         return weight
+    return _rotated(weight, group, back = True)
+
+
+def _rotated(
+    rows: Any,
+    group: int,
+    back: bool = False,
+) -> Any:
+    import torch
+
     from .diffusion_convrot import build_convrot_hadamard
 
-    h = build_convrot_hadamard(group, device = weight.device, dtype = torch.float32)
-    blocks = weight.to(torch.float32).reshape(weight.shape[0], -1, group)
-    return (blocks @ h).reshape(weight.shape)
+    h = build_convrot_hadamard(group, device = rows.device, dtype = torch.float32)
+    blocks = rows.to(torch.float32).reshape(rows.shape[0], -1, group)
+    return (blocks @ (h if back else h.T)).reshape(rows.shape)
 
 
 def _stored_plainly(module: Any) -> bool:
@@ -47,16 +58,18 @@ def _stored_plainly(module: Any) -> bool:
 
 
 def _reader(original: Any) -> Any:
+    @functools.wraps(original)
     def dequantize_module_weight(module: Any) -> Any:
         return plain_weight(module, original)
 
-    dequantize_module_weight._unsloth_original = original
+    setattr(dequantize_module_weight, _PATCHED, original)
     return dequantize_module_weight
 
 
 def _forward(original: Any) -> Any:
     import torch
 
+    @functools.wraps(original)
     def forward(
         self: Any,
         x: Any,
@@ -83,12 +96,14 @@ def _forward(original: Any) -> Any:
         parts = parts.view(torch.float32)
         square = parts[0] + scaling * (2 * parts[1] + scaling * parts[2])
         ratio = self.weight.to(torch.float32) / square.clamp_min(1e-12).sqrt()
+        gain = (ratio - 1) * (scaling != 0)  # strength 0 is off, magnitudes included
         added = lora_B(lora_A(x)) * scaling
         bias = base_layer.bias
         base = base_result if bias is None else base_result - bias
-        return (ratio - 1).to(base.dtype) * base + ratio.to(added.dtype) * added
+        return gain.to(base.dtype) * base + ratio.to(added.dtype) * added
 
     forward._unsloth_original = original
+    setattr(forward, _PATCHED, forward)
     return forward
 
 
@@ -101,9 +116,10 @@ def install() -> bool:
     layer = getattr(dora, "DoraLinearLayer", None)
     if reader is None or layer is None:
         return False
-    if getattr(reader, "_unsloth_original", None) is None:
+    if getattr(reader, _PATCHED, None) is None:
         dora.dequantize_module_weight = _reader(reader)
-    if getattr(layer.forward, "_unsloth_original", None) is None:
+    # Unsloth's own DoRA patch copies the marker when it wraps this one: ours has to be the outermost.
+    if getattr(layer.forward, _PATCHED, None) is not layer.forward:
         layer.forward = _forward(layer.forward)
     return True
 
@@ -145,7 +161,13 @@ def prepare(roots: Iterable[Any], name: str) -> int:
                     raise ValueError(
                         "A DoRA file does not work with sequential offload. Pick another offload mode."
                     )
-                weight, a, b = dora.dequantize_module_weight(base), a.weight, b.weight
+                a, b = a.weight, b.weight
+                read = dora.dequantize_module_weight
+                group = getattr(base, "convrot_groupsize", None)
+                if group and a.shape[1] % group == 0:
+                    # Row products do not change under the rotation: turn A, not the whole weight back.
+                    a, read = _rotated(a, group), getattr(read, _PATCHED)
+                weight = read(base)
                 if tuple(weight.shape) != (b.shape[0], a.shape[1]):
                     raise ValueError(
                         f"This DoRA file does not fit {path or 'the layer'}: its {type(base).__name__} weight is "
