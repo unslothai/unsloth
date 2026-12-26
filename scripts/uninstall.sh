@@ -908,6 +908,7 @@ _unsloth_uninstall_main() {
         [ -e "$_lock" ] && _remove_path "$_lock"
     done
 
+    _app_data_kept=0
     case "$_os" in
         Darwin)
             echo "Removing macOS .app bundle and Launch Services entry..."
@@ -921,6 +922,7 @@ _unsloth_uninstall_main() {
             _bid_owner=$(_bundle_id_owner "$_bid")
             if [ -n "$_bid_owner" ]; then
                 echo "Keeping app data ($_bid): it belongs to $_bid_owner"
+                _app_data_kept=1
             else
                 echo "Removing WebView caches and app data ($_bid)..."
                 _remove_path "$HOME/Library/Caches/$_bid"
@@ -1095,13 +1097,23 @@ _unsloth_uninstall_main() {
         echo "      those paths by hand to clear them."
     elif _marker_set "$_DB_REMOVED_FLAG"; then
         # A bare run never discovers an env-mode root, so do not claim its database is gone.
-        echo "Note: this also removed the app's WebView data and the studio.db it found, so"
-        echo "      the desktop app's session and the chat history in the install(s) removed"
-        echo "      above are gone."
+        if [ "$_app_data_kept" = "1" ]; then
+            echo "Note: this also removed the studio.db it found, so the chat history in the"
+            echo "      install(s) removed above is gone. The desktop app is still installed, so"
+            echo "      its WebView data was kept."
+        else
+            echo "Note: this also removed the app's WebView data and the studio.db it found, so"
+            echo "      the desktop app's session and the chat history in the install(s) removed"
+            echo "      above are gone."
+        fi
     else
-        echo "Note: this also removed the app's WebView data, so the desktop app's session is"
-        echo "      gone. A browser session is not affected: its tokens live in the same"
-        echo "      localStorage as the API keys below."
+        if [ "$_app_data_kept" = "1" ]; then
+            echo "Note: the desktop app is still installed, so its WebView data was kept."
+        else
+            echo "Note: this also removed the app's WebView data, so the desktop app's session is"
+            echo "      gone. A browser session is not affected: its tokens live in the browser's"
+            echo "      localStorage."
+        fi
         if _marker_set "$_DB_KEPT_FLAG"; then
             echo "      $HOME/.unsloth/studio carries no Unsloth install marker, so it was left"
             echo "      alone. The studio.db inside it is still there; look at that directory"
@@ -1111,9 +1123,10 @@ _unsloth_uninstall_main() {
             echo "      did not see is still on disk."
         fi
     fi
-    echo "Note: provider API keys are kept in the browser's localStorage, not in studio.db."
-    echo "      Unless you ran Unsloth as the desktop app, clear site data for the"
-    echo "      http://localhost:<port> origin you used to remove them."
+    echo "Note: provider API keys are saved in studio.db, so they are gone only if it is."
+    echo "      Older versions kept them in the browser's localStorage. Unless you ran Unsloth"
+    echo "      as the desktop app, clear site data for the http://localhost:<port> origin you"
+    echo "      used to remove any left there."
     echo "Note: Hugging Face model cache at ~/.cache/huggingface was left in place."
     echo "Remove it manually with 'rm -rf ~/.cache/huggingface/hub' if desired."
     _uv_print_leftover_notes
