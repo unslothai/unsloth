@@ -14452,41 +14452,7 @@ _MOE_CPU_MISS_SWITCH_ENV = "UNSLOTH_MOE_CPU_MISS"
 _LLAMA_MOE_CPU_MISS_ENV = "LLAMA_MOE_CPU_MISS"
 _LLAMA_MOE_CPU_POOL_PROMOTE_ENV = "LLAMA_MOE_CPU_POOL_PROMOTE"
 _MOE_CPU_MISS_PROMOTE = "4"
-# The host rule below is off because on b13559 it costs time per step.
-_MOE_CPU_MISS_AUTO = False
-_MOE_CPU_MISS_MAX_LINK_GBPS = 16.0
-_MOE_CPU_MISS_MIN_PHYSICAL_CORES = 8
-_MOE_CPU_MISS_MIN_VRAM_MIB = 11 * 1024
-_MOE_CPU_MISS_MAX_VRAM_MIB = 17 * 1024
-_MOE_CPU_MISS_PLATFORMS = ("linux",)
-
-
-def _moe_cpu_miss_host_wins(
-    link_gbps: Optional[float],
-    physical_cores: Optional[int],
-    vram_total_mib: Optional[float],
-    platform: str,
-) -> bool:
-    if not any(str(platform or "").startswith(p) for p in _MOE_CPU_MISS_PLATFORMS):
-        return False
-    if link_gbps is None or link_gbps <= 0 or link_gbps > _MOE_CPU_MISS_MAX_LINK_GBPS:
-        return False
-    if physical_cores is None or physical_cores < _MOE_CPU_MISS_MIN_PHYSICAL_CORES:
-        return False
-    return vram_total_mib is not None and (
-        _MOE_CPU_MISS_MIN_VRAM_MIB <= vram_total_mib <= _MOE_CPU_MISS_MAX_VRAM_MIB
-    )
-
-
-def _moe_cpu_miss_link_gbps(
-    gpu_index: Optional[int], ids_are_pci: Optional[bool]
-) -> Optional[float]:
-    """Host link of the launch's GPU: by index if Studio ids are nvidia-smi indices, else only if all cards agree."""
-    links = LlamaCppBackend._nvidia_host_links()
-    if ids_are_pci is True and gpu_index is not None:
-        return links.get(gpu_index)
-    values = set(links.values())
-    return values.pop() if len(values) == 1 else None
+_MOE_CPU_MISS_MIN_CORES = 8
 
 
 # Opt-in because ROCm CPU misses (unslothai/llama.cpp#799) decode slower on an RX 9060 XT.
@@ -14518,6 +14484,19 @@ def _moe_cpu_miss_physical_cores() -> Optional[int]:
         return int(count) if count and count > 0 else None
     except Exception:
         return None
+
+
+def _cpu_free_for_moe_misses() -> bool:
+    if not _x86_64_linux():
+        return False
+    cores, logical = _moe_cpu_miss_physical_cores(), os.cpu_count()
+    if cores is None or logical is None or not _MOE_CPU_MISS_MIN_CORES <= cores <= logical - 2:
+        return False
+    try:
+        # llama.cpp runs misses on slower threads when an affinity mask or quota takes CPUs away
+        return _restricted_cpu_count(len(os.sched_getaffinity(0)), logical) is None
+    except OSError:
+        return False
 
 
 def _argv_moe_cache_auto(cmd: Sequence[str]) -> bool:
@@ -14700,8 +14679,6 @@ def _cuda_pin_env(
     qwen35moe: bool = False,
     lib_dir: Optional[Path] = None,
     gpu_sm: Optional[Union[int, Callable[[], Optional[int]]]] = None,
-    host_link_gbps: Optional[Union[float, Callable[[], Optional[float]]]] = None,
-    physical_cores: Optional[Union[int, Callable[[], Optional[int]]]] = None,
 ) -> Optional[dict]:
     """A value the user already set is left alone, and for the Gemma pair so is its partner."""
     if gpu_backend != "cuda" or not single_gpu:
@@ -14854,35 +14831,15 @@ def _cuda_pin_env(
         and _argv_moe_cpu_share(cmd) > 0
     ):
         added[_LLAMA_MOE_CPU_POOL_ENV] = "1"
-    _cpu_miss_switch = _moe_switch(_MOE_CPU_MISS_SWITCH_ENV, switch_env)
     if (
-        (_cpu_miss_switch == "on" or (_MOE_CPU_MISS_AUTO and qwen4 and _cpu_miss_switch != "off"))
+        _moe_switch(_MOE_CPU_MISS_SWITCH_ENV, switch_env) == "on"
         and _argv_moe_cache_enabled(cmd)
         and _LLAMA_MOE_CPU_MISS_ENV not in env
         and _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, _LLAMA_MOE_CPU_MISS_ENV)
     ):
-        if _cpu_miss_switch == "on":
-            _cpu_miss_on = True
-            logger.info("MoE CPU misses: on (%s=1).", _MOE_CPU_MISS_SWITCH_ENV)
-        else:
-            _link = host_link_gbps() if callable(host_link_gbps) else host_link_gbps
-            _cores = physical_cores() if callable(physical_cores) else physical_cores
-            _cpu_miss_on = _moe_cpu_miss_host_wins(_link, _cores, gpu_total_mib, sys.platform)
-            logger.info(
-                "MoE CPU misses: %s by the host rule (link %s GB/s, limit %.2f; %s physical cores, min %d; %s; "
-                "set %s=1 or 0 to override).",
-                "on" if _cpu_miss_on else "off",
-                "unknown" if _link is None else f"{_link:.2f}",
-                _MOE_CPU_MISS_MAX_LINK_GBPS,
-                "unknown" if _cores is None else _cores,
-                _MOE_CPU_MISS_MIN_PHYSICAL_CORES,
-                sys.platform,
-                _MOE_CPU_MISS_SWITCH_ENV,
-            )
-        if _cpu_miss_on:
-            added[_LLAMA_MOE_CPU_MISS_ENV] = "1"
-            if _LLAMA_MOE_CPU_POOL_PROMOTE_ENV not in env:
-                added[_LLAMA_MOE_CPU_POOL_PROMOTE_ENV] = _MOE_CPU_MISS_PROMOTE
+        added[_LLAMA_MOE_CPU_MISS_ENV] = "1"
+        if _LLAMA_MOE_CPU_POOL_PROMOTE_ENV not in env:
+            added[_LLAMA_MOE_CPU_POOL_PROMOTE_ENV] = _MOE_CPU_MISS_PROMOTE
     if (
         _LLAMA_MOE_CPU_POOL_ENV in added
         and _GGML_CPU_EXPERT_PIN_ENV not in env
@@ -17063,17 +17020,44 @@ _ONE_PASS_SETS = (
 )
 
 
-def _qwen4_one_pass_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+def _qwen4_slow_link_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     return (
         model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
         and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == "1024"
-        and _last_flag_value(cmd, frozenset(_BATCH_FLAGS)) is None
         and _argv_moe_cache_auto(cmd)
         and _argv_loads_pinned(cmd, env)
         and _extra_args_requests_mtp(cmd, env)
+    )
+
+
+def _qwen4_one_pass_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        _qwen4_slow_link_launch(cmd, env)
+        and _last_flag_value(cmd, frozenset(_BATCH_FLAGS)) is None
         and _moe_switch(_MOE_GROUPS_ENV) != "off"
         and not any(k in env for k in ("LLAMA_ARG_BATCH", *(k for k, _ in _ONE_PASS_SETS)))
+    )
+
+
+def _qwen4_cpu_misses(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    # An explicit =on is handled by _cuda_pin_env and _hip_pin_env, not here.
+    return (
+        _moe_switch(_MOE_CPU_MISS_SWITCH_ENV) != "on"
+        and _qwen4_slow_link_launch(cmd, env)
+        and _moe_switch(_MOE_CACHE_CPU_SHARE_ENV) != "off"
+        and not _extra_args_set_any_flag(
+            cmd,
+            _THREAD_OVERRIDE_FLAGS | _GENERATION_CPU_AFFINITY_FLAGS | {"--moe-cache-cpu-share"},
+        )
+        and not any(
+            k in env
+            for k in (
+                "LLAMA_ARG_THREADS",
+                "LLAMA_ARG_MOE_CACHE_CPU_SHARE",
+                _LLAMA_MOE_CPU_POOL_PROMOTE_ENV,
+            )
+        )
     )
 
 
@@ -17993,6 +17977,19 @@ _PIN_OPT_INS = (
         cuda_sms = frozenset({120}),
         max_link_gbps = _SLOW_LINK_MAX_GBPS,
         table_in_ram = True,
+    ),
+    # Measured speed: 0.83x on 4 real cores, level on 6 behind PCIe 4 x8.
+    _PinOptIn(
+        _LLAMA_MOE_CPU_MISS_ENV,
+        _MOE_CPU_MISS_SWITCH_ENV,
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _qwen4_cpu_misses,
+        host = _cpu_free_for_moe_misses,
+        free_mib = _KV_LEND_FREE_MIB_16,
+        sets = ((_LLAMA_MOE_CPU_POOL_PROMOTE_ENV, _MOE_CPU_MISS_PROMOTE),),
+        cuda_sms = frozenset({120}),
+        max_link_gbps = _SLOW_LINK_MAX_GBPS,
     ),
     _PinOptIn(
         "LLAMA_MOE_PROMPT_CHAIN",
@@ -60205,10 +60202,6 @@ class LlamaCppBackend:
                                     if len(_pin_gpu_ids) == 1
                                     else None
                                 ),
-                                host_link_gbps = lambda _i = (
-                                    _pin_gpu_ids[0] if len(_pin_gpu_ids) == 1 else None
-                                ): (_moe_cpu_miss_link_gbps(_i, self._GPU_IDS_ARE_PCI_INDICES)),
-                                physical_cores = _moe_cpu_miss_physical_cores,
                             )
                         )
                         if _pin_env is not None:

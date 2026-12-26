@@ -66,6 +66,7 @@ ALL = (
     "LLAMA_GRAPH_SMALL_CACHE_MOE",
     "LLAMA_KV_LEND_DRAFT",
     "LLAMA_PROMPT_ONE_PASS_MIN",
+    "LLAMA_MOE_CPU_MISS",
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_PROMPT_CHAIN",
@@ -3490,3 +3491,83 @@ def test_the_lookup_table_is_in_ram_when_llama_cpp_keeps_it_there(
     env = {} if once is None else {"LLAMA_LAZY_READ_ONCE": once}
     out = backend._pin_opt_in_spawn_env(cmd, env, (0,)) or {}
     assert (out.get(ONE_PASS) == "auto") is on
+
+
+MISS, PROMOTE = "LLAMA_MOE_CPU_MISS", "LLAMA_MOE_CPU_POOL_PROMOTE"
+
+
+def _cpu_misses(
+    tmp_path,
+    monkeypatch,
+    args = None,
+    *,
+    cores = 8,
+    logical = 16,
+    allowed = None,
+    **kw,
+):
+    (at := tmp_path / str(len([*tmp_path.iterdir()]))).mkdir()
+    binary = _build(at, {"libllama.so.1.1.1": (MISS,)})
+    monkeypatch.setattr(lc, "_moe_cpu_miss_physical_cores", lambda: cores)
+    monkeypatch.setattr(lc.os, "cpu_count", lambda: logical)
+    monkeypatch.setattr(lc, "_restricted_cpu_count", lambda mask, n: allowed)
+    args = [*_from_ram("1024"), *MTP] if args is None else args
+    kw = {
+        "arch": "qwen4exp",
+        "gpu_free_mib": (15750,),
+        "link_gbps": PCIE_3_X8,
+        "cuda_sm": 120,
+        **kw,
+    }
+    done, env = _run(binary, args, **kw)
+    if MISS not in done:
+        return None
+    return env[MISS], env[PROMOTE]
+
+
+@pytest.mark.parametrize("case", [{}, {"cores": 16, "logical": 32}, {"link_gbps": PCIE_4_X4}])
+def test_the_cpu_computes_missing_experts_behind_a_slow_link(tmp_path, linux, monkeypatch, case):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    assert _cpu_misses(tmp_path, monkeypatch, **case) == ("1", "4")
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"link_gbps": PCIE_3_X16},
+        {"link_gbps": None},
+        {"cores": 4, "logical": 8},
+        {"cores": 6, "logical": 12},
+        {"cores": None},
+        {"cores": 8, "logical": 8},
+        {"allowed": 7},
+        {"gpu_free_mib": (12000,)},
+        {"gpu_free_mib": (24100,)},
+        {"cuda_sm": 89},
+        {"n_gpus": 2},
+        {"backend": "rocm"},
+        {"args": [*_from_ram("1024", IQ3_GGUF), *MTP]},
+        {"args": [*_from_ram("1024"), *DFLASH]},
+        {"args": [*_from_ram("1024"), *MTP, "--threads", "12"]},
+        {"args": [*_from_ram("1024"), *MTP, "--moe-cache-cpu-share", "0.5"]},
+        {"args": [*_from_ram("1024"), *MTP, "--moe-cache-cpu-share", "0"]},
+        {"env": {"LLAMA_ARG_MOE_CACHE_CPU_SHARE": "0.5"}},
+        {"env": {MISS: "0"}},
+        {"env": {PROMOTE: "2"}},
+    ],
+)
+def test_no_cpu_misses_elsewhere(tmp_path, linux, monkeypatch, case):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    assert _cpu_misses(tmp_path, monkeypatch, **case) is None
+
+
+def test_cpu_misses_switch(tmp_path, linux, monkeypatch):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    monkeypatch.setenv("UNSLOTH_MOE_CPU_MISS", "off")
+    assert _cpu_misses(tmp_path, monkeypatch) is None
+    monkeypatch.delenv("UNSLOTH_MOE_CPU_MISS")
+    monkeypatch.setenv("UNSLOTH_MOE_CACHE_CPU_SHARE", "off")
+    assert _cpu_misses(tmp_path, monkeypatch) is None
+    monkeypatch.delenv("UNSLOTH_MOE_CACHE_CPU_SHARE")
+    monkeypatch.setenv("UNSLOTH_MOE_CPU_MISS", "on")
+    assert _cpu_misses(tmp_path, monkeypatch, backend = "rocm") is None
