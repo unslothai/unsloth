@@ -1337,7 +1337,6 @@ def _lines_beside_tables_kept():
         page.text_boxes = column_boxes(*args, **kwargs)
         return page.text_boxes
 
-    # Index of the text area a line is read in, in reading order; None in outside_cells or outside every area.
     def area_of(key, box):
         if key in page.outside_cells:
             return None
@@ -1361,7 +1360,6 @@ def _lines_beside_tables_kept():
             left, top, right, bottom = spans[-1]["bbox"]
             for n, amount in enumerate(amounts):
                 blocks[amount.key[0]]["lines"][amount.key[1]]["spans"] = []
-                # Within the box of the name, so that it is read in the name's part of the page.
                 x = (left + right) / 2 + n * 0.01
                 moved = [{**span, "bbox": (x, top, x + 0.01, bottom)} for span in amount.spans]
                 moved[0]["text"] = f" {moved[0]['text']}"
