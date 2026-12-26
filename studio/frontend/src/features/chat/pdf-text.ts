@@ -402,6 +402,7 @@ const extent = (lines: Extent[]): Extent => ({
 });
 const meets = (a: Extent, b: Extent) => a.left < b.right && a.right > b.left;
 
+/** Canva and others draw a list's names and its prices as separate blocks: each price goes behind its name on the printed line; a list in doubt stays as drawn. */
 function amountsBesideNames(page: PdfTextItem[], flat: PdfRule[] = []): PdfTextItem[] {
   if (page.some(({ str }) => str.search(RTL_TEXT) >= 0)) return page;
   const lines: PdfLine[] = [];
@@ -456,6 +457,7 @@ function amountsBesideNames(page: PdfTextItem[], flat: PdfRule[] = []): PdfTextI
     const column = names.find(({ right }) => right === nearest);
     return names.filter(({ right }) => right > column!.left).sort((a, b) => Math.abs(a.y - l.y) - Math.abs(b.y - l.y));
   };
+  // Rules over and under an amount that enclose a neighbour but not the name are those of a table the name is not in.
   const isApart = (l: PdfLine, name: PdfLine, row: PdfLine[]) => {
     const across = flat.filter((rule) => rule.from <= l.left && rule.to >= l.right);
     const nearest = [across.filter((rule) => rule.at <= l.y).at(-1), across.find((rule) => rule.at > l.y)];
@@ -468,6 +470,7 @@ function amountsBesideNames(page: PdfTextItem[], flat: PdfRule[] = []): PdfTextI
   const place = (l: PdfLine) => {
     const row = rowOf(l, 0.4);
     const name = namesBefore(l, row)[0];
+    // A price between a dish and the smaller line under it could stand behind either.
     const isBetween = rowOf(l, 0.8).some(
       (other) =>
         name && other.y !== name.y && other.kind === "name" && other.left < name.right && other.right > name.left &&
@@ -483,6 +486,7 @@ function amountsBesideNames(page: PdfTextItem[], flat: PdfRule[] = []): PdfTextI
   };
   const places = new Map(words.flatMap((l) => (l.kind === "amount" ? [[l, place(l)] as const] : [])));
   const nameOf = (l: PdfLine) => places.get(l)!.name!;
+  // Amounts printed before their names, like "£5 Manicure", less those printed after.
   let first = 0;
   for (const { name, next } of places.values()) {
     if (!name && next?.kind === "name") first++;
@@ -500,6 +504,7 @@ function amountsBesideNames(page: PdfTextItem[], flat: PdfRule[] = []): PdfTextI
     const isEven = rise.every((r, i) => !i || Math.abs(r - rise[i - 1]!) < 0.2) && Math.max(...rise) - Math.min(...rise) < 0.4;
     if (!isEven && rise.some((r) => Math.abs(r) > 0.3)) return false;
     const share = (test: (l: PdfLine, index: number) => boolean) => list.filter(test).length / list.length;
+    // The scale of a chart and the line numbers of a page count on in even steps, or in powers of ten.
     const value = list.map((l) => Number(l.text.replace(GROUPED, "").replace(",", ".").replace(/[\u2212\u2013]/g, "-").replace(/[^\d.-]/g, "")));
     const step = value[1]! - value[0]!;
     const isEvenScale = step && value.every((v, i) => !i || Math.abs(v - value[i - 1]! - step) < 1e-6);
