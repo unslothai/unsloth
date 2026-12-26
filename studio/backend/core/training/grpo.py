@@ -427,6 +427,7 @@ def _exact_match(spec: dict) -> Callable:
 
 
 def _uses_scientific_notation(text: str) -> bool:
+    """Only the number being graded counts, not earlier steps in the solution."""
     last = _last_number_text(text.replace("\N{MINUS SIGN}", "-"))
     if last and "e" in last.lower():
         return True
