@@ -391,12 +391,20 @@ def prepare_mistral_format_checkpoint(
         return None
 
     source_dir = os.path.dirname(shard_paths[shards[0]])
+
+    def find(name):
+        # The shards may sit in a subfolder.
+        paths = (os.path.join(folder, name) for folder in (source_dir, checkpoint_root))
+        return next(filter(os.path.isfile, paths), None)
+
     # Key on what the view copies or points at, so a checkpoint edited in place gets a fresh view.
     source_files = {}
     for name in _TOKENIZER_FILES + ("params.json",):
         try:
-            stat = os.stat(os.path.join(source_dir, name))
-            source_files[name] = [stat.st_size, stat.st_mtime_ns]
+            path = find(name)
+            if path:
+                stat = os.stat(path)
+                source_files[name] = [stat.st_size, stat.st_mtime_ns]
         except OSError:
             pass
     digest = hashlib.sha256(
@@ -427,12 +435,20 @@ def prepare_mistral_format_checkpoint(
         )
     for name in ("config.json", "model.safetensors.index.json"):
         os.replace(tmp(name), os.path.join(view, name))
-    for name in _TOKENIZER_FILES:
-        src = os.path.join(source_dir, name)
-        if not os.path.isfile(src):
-            # The shards may sit in a subfolder.
-            src = os.path.join(checkpoint_root, name)
-        if os.path.isfile(src):
+    sources = {name: find(name) for name in _TOKENIZER_FILES}
+    missing = [name for name, src in sources.items() if src is None]
+    if missing and not local_files_only and not os.path.isdir(model_name):
+        # snapshot_download returns a partial cached folder, without an error, when the Hub API fails (429, 5xx).
+        from huggingface_hub import model_info
+        try:
+            info = model_info(model_name, revision = revision, token = token)
+            listed = [file.rfilename for file in info.siblings]
+        except Exception:
+            listed = missing
+        for name in set(missing).intersection(listed):
+            sources[name] = _fetch(model_name, name, token, revision, local_files_only, cache_dir)
+    for name, src in sources.items():
+        if src is not None:
             import shutil
             shutil.copyfile(src, tmp(name))
             os.replace(tmp(name), os.path.join(view, name))
