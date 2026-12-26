@@ -16057,6 +16057,10 @@ def _inkling2_small_steps(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+def _inkling2_small_steps_fitted(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return _inkling2_small_steps([*cmd, "--fit", "off"], env)
+
+
 def _cpu_fa_mtp_decode(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (
         _extra_args_requests_mtp(cmd, env)
@@ -17375,8 +17379,8 @@ _PIN_OPT_INS = (
         when = _swa_kv_max_fitted,
         hip_archs = _HIP_PROMPT_GFX11_ARCHS,
     ),
-    # Steps of up to 8 tokens use the attention kernel that CUDA takes by itself. After a 16K prompt: R9700 5%, RX 9060 XT 11%
-    # faster per step; with q8_0 K/V only 2%, left off.
+    # Steps of up to 8 tokens use the attention kernel that CUDA takes by itself. After a 16K prompt: R9700 5%, RX 9060 XT 11%,
+    # Strix Halo 10% faster per step; with q8_0 K/V only 2%, left off.
     _PinOptIn(
         "LLAMA_INKLING_DENSE_NMAX",
         "UNSLOTH_INKLING_ROCM_SMALL_STEPS",
@@ -17387,6 +17391,16 @@ _PIN_OPT_INS = (
         value = "8",
         gpu_only = True,
         hip_archs = frozenset({"gfx1200", "gfx1201"}),
+    ),
+    _PinOptIn(
+        "LLAMA_INKLING_DENSE_NMAX",
+        "UNSLOTH_INKLING_ROCM_SMALL_STEPS",
+        _LLAMA_LIB_GLOBS,
+        _INKLING2_ARCHS,
+        backends = _HIP_PROMPT_GFX11_BACKENDS,
+        when = _inkling2_small_steps_fitted,  # not gpu_only, as above
+        value = "8",
+        hip_archs = _HIP_PROMPT_GFX11_ARCHS,
     ),
     _PinOptIn(
         "GGML_HIP_FA_WMMA_512",

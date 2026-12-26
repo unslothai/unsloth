@@ -108,6 +108,7 @@ ALL = (
     "LLAMA_SWA_KV_MAX",
     "LLAMA_SWA_KV_MAX",
     "LLAMA_INKLING_DENSE_NMAX",
+    "LLAMA_INKLING_DENSE_NMAX",
     "GGML_HIP_FA_WMMA_512",
     "GGML_HIP_MMQ_F16_WMMA",
     "GGML_VK_SITU",
@@ -1606,7 +1607,7 @@ def test_swa_kv_max_three_gemma_sizes_on_one_gfx1201_card(tmp_path, monkeypatch)
 
 
 def test_small_steps_after_a_long_prompt_on_strix_halo_and_gfx1201(tmp_path, monkeypatch):
-    """Gemma-4-26B on gfx1151, Inkling 2 on RX 9000: whole on the card, F16 K/V, Linux."""
+    """Gemma-4-26B on gfx1151, Inkling 2 there and on RX 9000: whole on the card, F16 K/V, Linux."""
     monkeypatch.setattr(lc.sys, "platform", "linux")
     dense = "LLAMA_INKLING_DENSE_NMAX"
     binary = _build(tmp_path, {"libllama.so": (SWA_MAX, dense), "libggml-hip.so": ()})
@@ -1616,17 +1617,18 @@ def test_small_steps_after_a_long_prompt_on_strix_halo_and_gfx1201(tmp_path, mon
     small = [*fa, "-m", _sized_gguf(tmp_path / "s.gguf", "gemma4", 3840)]
     ink = [*fa, "-m", _sized_gguf(tmp_path / "i.gguf", "inkling2", 2816)]
     g_1151 = {"arch": "gemma4", "backend": "unified", "hip_arch": "gfx1151"}
+    i_1151 = {**g_1151, "arch": "inkling2"}
     i_1201 = {"arch": "inkling2", "backend": "rocm", "hip_arch": "gfx1201"}
     g_on, i_on = ([SWA_MAX], {SWA_MAX: "1"}), ([dense], {dense: "8"})
     for gpus in (1, None):  # None: a chat-only install, which also plans with --fit
         for extra in ([], MTP, fitted):
             assert _run(binary, [*gemma, *extra], n_gpus = gpus, **g_1151) == g_on
+            assert _run(binary, [*ink, *extra], n_gpus = gpus, **i_1151) == i_on
     assert _run(binary, ink, **i_1201) == i_on
     assert _run(binary, ink, **{**i_1201, "hip_arch": "gfx1200"}) == i_on
     assert _run(binary, [*ink, *fitted], **i_1201) == off
     assert _run(binary, small, **g_1151) == off
-    assert _run(binary, ink, **{**g_1151, "arch": "inkling2"}) == off  # not measured well enough
-    for cmd, card in ((gemma, g_1151), (ink, i_1201)):
+    for cmd, card in ((gemma, g_1151), (ink, i_1151), (ink, i_1201)):
         for extra in (CACHE, ["-ngl", "20"], ["-ngl", "0"], ["--flash-attn", "off"]):
             assert _run(binary, [*cmd, *extra], **card) == off
         assert _run(binary, [*cmd, "--cache-type-k", "q8_0"], **card) == off
@@ -1637,11 +1639,21 @@ def test_small_steps_after_a_long_prompt_on_strix_halo_and_gfx1201(tmp_path, mon
         assert _run(binary, cmd, env = {name: "0"}, **card) == ([], {name: "0"})  # the user's own
     monkeypatch.setenv("UNSLOTH_SWA_KV_MAX", "0")
     monkeypatch.setenv("UNSLOTH_INKLING_ROCM_SMALL_STEPS", "0")
-    assert _run(binary, gemma, **g_1151) == _run(binary, ink, **i_1201) == off
+    assert (
+        _run(binary, gemma, **g_1151)
+        == _run(binary, ink, **i_1151)
+        == _run(binary, ink, **i_1201)
+        == off
+    )
     monkeypatch.delenv("UNSLOTH_SWA_KV_MAX")
     monkeypatch.delenv("UNSLOTH_INKLING_ROCM_SMALL_STEPS")
     monkeypatch.setattr(lc.sys, "platform", "win32")
-    assert _run(binary, gemma, **g_1151) == _run(binary, ink, **i_1201) == off
+    assert (
+        _run(binary, gemma, **g_1151)
+        == _run(binary, ink, **i_1151)
+        == _run(binary, ink, **i_1201)
+        == off
+    )
 
 
 def test_swa_kv_max_needs_a_llama_library_that_reads_it(tmp_path, monkeypatch):
