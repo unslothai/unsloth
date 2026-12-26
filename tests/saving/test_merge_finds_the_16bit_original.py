@@ -139,6 +139,18 @@ def test_a_merge_reads_the_original_of_an_unlisted_4bit_repo(hub, repo, original
     assert merge_base(repo) == original
 
 
+@pytest.mark.parametrize("changed", [False, True])
+def test_the_4bit_repo_of_the_qwen4_notebook_has_an_original(hub, changed):
+    repo = "danielhanchen/Qwen4-35B-A3B-unsloth-bnb-4bit-fp8ngram"
+    original = "unsloth/Qwen4-35B-A3B"
+    hub.add(repo, dict(BNB))
+    hub.add(original, weight = WEIGHT * 1.01 if changed else WEIGHT)
+    assert merge_base(repo) == (repo if changed else original)
+    assert saving._merge_base_model_name(repo, load_in_4bit = True) == repo
+    other = repo.replace("danielhanchen/", "another/")
+    assert merge_base(other) == other
+
+
 @pytest.mark.parametrize("cached", [False, True], ids = ["by byte range", "from the cache"])
 def test_shards_dtypes_and_tensor_names_may_differ(hub, cached):
     repo, original = UNLISTED[0]
