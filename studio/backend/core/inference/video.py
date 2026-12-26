@@ -1853,6 +1853,34 @@ def h3_gguf_engine(
     return target.device, accelerator
 
 
+def _h3_no_gpu_package_notice(fam: Any, gpu_ordinal: Optional[int] = None) -> Optional[str]:
+    from .diffusion_engine_router import _install_accelerator_for
+    from .sd_cpp_backend import (
+        h3_install_accelerator,
+        native_host_label,
+        native_package_missing,
+        selected_card_identity,
+    )
+    from .sd_cpp_engine import find_sd_cpp_binary, is_managed_binary
+
+    with diffusion_device_scope(gpu_ordinal):
+        backend = resolve_diffusion_device_target().backend
+    if backend in ("cpu", "mps"):
+        return None
+    accelerator = h3_install_accelerator(
+        _install_accelerator_for(backend), selected_card_identity(gpu_ordinal)
+    )
+    if not native_package_missing(accelerator):
+        return None
+    binary = find_sd_cpp_binary()
+    if binary and not is_managed_binary(binary):
+        return None
+    return (
+        f"stable-diffusion.cpp has no package for {native_host_label(accelerator)}, so this GGUF renders on the "
+        f"processor and a clip can take hours. Pick {fam.base_repo} instead to use the GPU."
+    )
+
+
 def h3_gguf_host_shortfall(*args: Any, **kwargs: Any) -> Optional[str]:
     fit = h3_gguf_host_fit(*args, **kwargs)
     return fit.refusal if fit else None
@@ -12748,6 +12776,7 @@ class VideoBackend:
                 else:
                     from .video_minimax_h3 import h3_mac_speed_notice
                     notices = [
+                        _h3_no_gpu_package_notice(fam, load_kwargs.get("gpu_ordinal")),
                         fit.notice if fit else None,
                         h3_mac_speed_notice() if plan["entries"] else None,
                     ]
