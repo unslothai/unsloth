@@ -14,7 +14,6 @@ from markdown_it import MarkdownIt
 JSON_VALIDATION_FN_MARKER = "unsloth_json_validator"
 MARKDOWN_VALIDATION_FN_MARKER = "unsloth_markdown_validator"
 
-# Fences can sit inside lists and quotes, which a line-based regex misses.
 _MARKDOWN_BLOCKS = MarkdownIt().disable("inline")
 
 
@@ -224,9 +223,10 @@ def _validate_json_text(value: Any) -> dict[str, Any]:
     return _valid_result()
 
 
-# Markdown accepts unmatched brackets as text; only an unclosed fence is structural.
 def _has_unclosed_markdown_fence(text: str) -> bool:
-    # The final newline makes every content line of a fence end in one.
+    if "```" not in text and "~~~" not in text:
+        return False
+    # With a final newline, a closed block spans its content lines plus both fences.
     for token in _MARKDOWN_BLOCKS.parse(text + "\n"):
         if token.type == "fence":
             start, end = token.map

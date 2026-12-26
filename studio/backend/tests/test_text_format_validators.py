@@ -152,8 +152,14 @@ def test_validate_markdown_text_reads_fences_inside_lists_and_quotes():
         "10. ```bash\n    ls\n    ```",
         "- a\n  - ```\n    x\n    ```",
         "> - ```\n>   x\n>   ```",
+        "> ~~~\r\n> x\r\n> ~~~~",
         "1. Run:\n\n   ```bash\n   ls\n   ```",
     ):
         assert _validate_markdown_text(text)["is_valid"] is True, text
-    for text in ("- ```python\n  x = 1", "> ```\n> x", "- ```\n  x\n  ```\n\n```\ny"):
+    for text in (
+        "- ```python\n  x = 1",
+        "> ```\n> x",
+        "> ~~~\n> x\n\nDone",
+        "- ```\n  x\n  ```\n\n```\ny",
+    ):
         assert _validate_markdown_text(text)["is_valid"] is False, text
