@@ -1030,6 +1030,18 @@ def sd_cpp_vulkan_device_is_uma(
     return uma.get(int(device_name[len(head) :]))
 
 
+_VULKAN_DEVICE_CORES_RE = re.compile(
+    r"^ggml_vulkan: (\d+) = .*\| matrix cores: (\S+)", re.MULTILINE
+)
+
+
+def sd_cpp_vulkan_lacks_matrix_cores(binary: Optional[str], device_name: Optional[str]) -> bool:
+    match = re.fullmatch(r"vulkan(\d+)", device_name or "Vulkan0", re.IGNORECASE)
+    text = _cached_device_listing(binary) if binary and match else None
+    cores = {int(m.group(1)): m.group(2) for m in _VULKAN_DEVICE_CORES_RE.finditer(text or "")}
+    return bool(match) and cores.get(int(match.group(1))) == "none"
+
+
 _GGML_DEVICE_PREFIXES: tuple[str, ...] = ("CUDA", "ROCM", "VULKAN", "SYCL", "METAL", "OPENCL")
 
 
