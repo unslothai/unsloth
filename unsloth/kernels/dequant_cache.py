@@ -298,9 +298,20 @@ def _mark_growth(index):
         STATS["growth_marks"] += 1
 
 
+def _free_bytes(index):
+    free, total = torch.cuda.mem_get_info(index)
+    if sys.platform == "win32":
+        try:
+            from .._windows_commit import spare_gpu_bytes
+        except ImportError:
+            return free, total
+        free = spare_gpu_bytes(free, index)
+    return free, total
+
+
 def _usable(index):
     try:
-        free, total = torch.cuda.mem_get_info(index)
+        free, total = _free_bytes(index)
         stats = torch.cuda.memory_stats(index)
         allocated = stats.get("allocated_bytes.all.current", 0)
         unused = stats.get("reserved_bytes.all.current", 0) - allocated
@@ -484,7 +495,7 @@ def _guard(index):
     _CALLS[index] = 0
     try:
         # Under a per-process memory fraction the driver's free memory does not bound the allocator.
-        free, total = torch.cuda.mem_get_info(index)
+        free, total = _free_bytes(index)
         if free >= _margin(total) and _fraction(index) >= 1.0:
             return
     except Exception:

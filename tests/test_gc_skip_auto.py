@@ -103,6 +103,7 @@ def _load():
         "_vllm_engine_loaded": _vllm_engine_loaded(),
         "is_rocm_torch": lambda torch_mod: "rocm" in str(torch.version.__version__),
         "residual_stream_width": _residual_stream_width(),
+        "spare_gpu_bytes": lambda free, *args, **kwargs: free,
         "_FLEX_PREFERRED_MODELS": (),
     }
     found = set()
@@ -2923,6 +2924,23 @@ def test_auto_plan_leaves_room_for_other_processes_on_a_shared_card(monkeypatch,
     margin = planner.sizing["margin"] if planner.sizing else gib
     assert step + kept_bytes + margin <= total - other_gib * gib, (len(planner.kept), other_gib)
     monkeypatch.undo()
+
+
+def test_auto_plan_counts_what_windows_allows_on_an_rtx_spark(monkeypatch):
+    gib = 1 << 30
+    kept = []
+    for limit in (None, 9 * gib, 7 * gib):
+        ns, found = _load()
+        memory = _fake_cuda(monkeypatch, ns, usable = 112 * gib)
+        if limit is not None:
+            ns["spare_gpu_bytes"] = lambda free, device = None, cached = False: min(free, limit)
+        model = _FakeModel([gib // 4] * 16, memory)
+        ns["skip_checkpointing"](model, "auto")
+        _fake_step(model, rows = 16)
+        model(torch.zeros(1, 16, 4))
+        kept.append(len(model._unsloth_auto_skip.kept))
+        monkeypatch.undo()
+    assert kept[0] == 16 and kept[0] > kept[1] > kept[2], kept
 
 
 @pytest.mark.parametrize("peak_gib, kept", [(10, 6), (18.5, 5), (19.75, None)])
