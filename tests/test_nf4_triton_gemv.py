@@ -67,6 +67,7 @@ TOL = {torch.float16: 2e-3, torch.bfloat16: 1.2e-2}
     ids = ["auto", "narrow", "one row", "bytes", "words"],
 )
 def kernel(request, monkeypatch):
+    # "narrow" forces the T4 / L4 large-weight config on this GPU.
     if request.param == "narrow":
         capability = torch.cuda.get_device_capability()
         monkeypatch.setattr(nf4_gemv, "_NARROW_CAPS", (capability,))
