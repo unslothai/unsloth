@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import threading
+import time
 import uuid
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -21,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 SOURCES_DIR = ".sources"
 _KEY_RE = re.compile(r"[0-9a-f]{64}")
+_LEFT_BEHIND_S = 24 * 60 * 60
 _lock = threading.Lock()
 _held: list[list[tuple[str, str]]] = []
 _saving = threading.local()
@@ -169,6 +171,21 @@ def saving() -> Iterator[None]:
                 image_gallery.release_uploads(
                     Path(directory), {key for where, key in held if where == directory}
                 )
+
+
+def old_uploads(directory: Path) -> set[str]:
+    """Keys older than a day, for a check whether a picture uses them; half-written files go at once."""
+    before, keys = time.time() - _LEFT_BEHIND_S, set()
+    with suppress(FileNotFoundError), os.scandir(directory / SOURCES_DIR) as found:
+        for item in found:
+            if not item.is_file(follow_symlinks = False) or item.stat().st_mtime > before:
+                continue
+            if _KEY_RE.fullmatch(item.name):
+                keys.add(item.name)
+            elif item.name.startswith(".") and item.name.endswith(".tmp"):
+                with suppress(OSError):
+                    os.unlink(item.path)
+    return keys
 
 
 def release(directory: Path, removed: set[str], still_used: Iterable[Any]) -> None:

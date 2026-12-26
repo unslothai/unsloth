@@ -115,6 +115,9 @@ export interface VideoGenerateProgress {
   step: number;
   total: number;
   eta_seconds?: number | null;
+  // How long the engine decodes, and the part of it that is done when it says so.
+  phase_seconds?: number | null;
+  phase_fraction?: number | null;
   preview?: string | null;
   preview_seq?: number;
   video?: GalleryVideo | null;
@@ -123,6 +126,8 @@ export interface VideoGenerateProgress {
   provider?: string | null;
   // False: the provider goes on making, and charging for, a clip it has taken.
   can_cancel?: boolean | null;
+  // Made and paid for, but not fetched.
+  can_fetch_again?: boolean;
 }
 
 export interface VideoLoadProgress {
@@ -449,6 +454,17 @@ export async function cancelVideoGeneration(videoId?: string): Promise<{ cancell
           }
         : { method: "POST" },
     ),
+  );
+}
+
+/** Fetches a paid clip whose download failed; it never orders one. */
+export async function fetchVideoAgain(videoId: string): Promise<void> {
+  await parseJson(
+    await authFetch("/api/inference/video/generate/fetch-again", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ video_id: videoId }),
+    }),
   );
 }
 

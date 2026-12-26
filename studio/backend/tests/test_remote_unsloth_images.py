@@ -286,6 +286,51 @@ def test_a_shared_computer_that_loads_another_model_stays_listed(studios):
     assert body["models"] == [] and "does not share" in body["unreachable"][0]["problem"]
 
 
+class _Endless(httpx.AsyncByteStream):
+    def __init__(self):
+        self.read = 0
+
+    async def __aiter__(self):
+        while self.read < 80 * 1024 * 1024:
+            self.read += 1024 * 1024
+            yield b" " * (1024 * 1024)
+
+
+@pytest.mark.parametrize("status", [200, 500])
+def test_an_answer_without_an_end_is_not_read_into_memory(studios, status):
+    body = _Endless()
+    limit = remote_unsloth._ANSWER_MAX_BYTES
+    studios.off = lambda _request: httpx.Response(status, stream = body)
+    (row,) = studios.client.get(MODELS).json()["unreachable"]
+    assert "could not be reached" in row["problem"]
+    assert body.read <= limit + 1024 * 1024
+
+
+def test_the_longest_queue_of_the_other_computer_is_still_read(studios):
+    from core.inference import image_queue
+
+    jobs = image_queue.MAX_QUEUED_PER_ACCOUNT + 1 + image_queue.MAX_FINISHED_PER_ACCOUNT
+    others = [
+        # Four bytes a letter in 20,000 letters, for every job that the queue can hold.
+        {"id": f"other{n}", "status": "queued", "prompt": "\U0001f98a" * 20_000}
+        for n in range(jobs)
+    ]
+    sizes = []
+
+    async def busy(request, response):
+        if request.method == "GET" and request.url.path.endswith("/queue"):
+            await response.aread()
+            body = {"jobs": others + response.json()["jobs"]}
+            data = json.dumps(body, ensure_ascii = False).encode("utf-8")
+            sizes.append(len(data))
+            return httpx.Response(200, content = data)
+        return response
+
+    _relay(studios, busy)
+    assert _generate(studios).status_code == 200
+    assert max(sizes) > 9 * 1024 * 1024
+
+
 def _relay(studios, change):
     asgi = httpx.ASGITransport(app = studios.client.app)
 

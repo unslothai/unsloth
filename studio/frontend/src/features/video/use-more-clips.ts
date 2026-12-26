@@ -3,7 +3,14 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { cancelVideoGeneration, type GalleryVideo, getVideoGenerateProgress, getVideoQueue } from "./api";
+import {
+  cancelVideoGeneration,
+  fetchVideoAgain,
+  type GalleryVideo,
+  getVideoGenerateProgress,
+  getVideoQueue,
+  type VideoGenerateProgress,
+} from "./api";
 import { type MoreClip, newClip, progressReading, queueReading, sortClips } from "./more-clips";
 import { VIDEO_QUEUE_POLL_MS } from "./video-queue";
 
@@ -12,7 +19,7 @@ export function useMoreClips({
   onFailed,
 }: {
   onCompleted: (clip: GalleryVideo) => void;
-  onFailed: (error: string | null) => void;
+  onFailed: (error: string | null, tryAgain?: () => void) => void;
 }) {
   const [clips, setClips] = useState<MoreClip[]>([]);
   const held = useRef<MoreClip[]>([]);
@@ -49,6 +56,20 @@ export function useMoreClips({
     [put],
   );
 
+  /** Only for a clip that was paid for but not fetched: it is followed again, never ordered again. */
+  const tryAgain = useCallback(
+    ({ can_fetch_again, video_id, provider }: VideoGenerateProgress): (() => void) | undefined => {
+      if (!can_fetch_again || !video_id) return undefined;
+      const again = () =>
+        void fetchVideoAgain(video_id).then(
+          () => add(video_id, null, { status: "rendering", provider }),
+          (err: unknown) => handlers.current.onFailed(err instanceof Error ? err.message : null, again),
+        );
+      return again;
+    },
+    [add],
+  );
+
   /** Whatever is here by now, the waiting ones first: a place freed before that would start, and charge for, one. */
   const cancelAll = useCallback(async () => {
     const all = held.current;
@@ -80,7 +101,9 @@ export function useMoreClips({
           }
           drop(clip.videoId);
           if (reading.kind === "completed" && reading.progress.video) handlers.current.onCompleted(reading.progress.video);
-          if (reading.kind === "failed") handlers.current.onFailed(reading.error);
+          if (reading.kind === "failed") {
+            handlers.current.onFailed(reading.error, reading.progress && tryAgain(reading.progress));
+          }
         }
       } catch {
         // transient; keep polling
@@ -93,7 +116,7 @@ export function useMoreClips({
       stopped = true;
       clearInterval(timer);
     };
-  }, [drop, put, waiting]);
+  }, [drop, put, tryAgain, waiting]);
 
-  return { clips, add, drop, takeNext, cancel, cancelAll };
+  return { clips, add, drop, takeNext, cancel, cancelAll, tryAgain };
 }
