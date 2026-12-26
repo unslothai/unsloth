@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Copies a chat's files along when it joins or leaves a project, since its tools then run in another
-folder. Copied, not moved: older replies, and forks, name the folder their files were written in."""
+"""Chat files are copied, not moved: older replies and forks name the folder their files were written in."""
 
 from __future__ import annotations
 
@@ -29,7 +28,7 @@ logger = get_logger(__name__)
 # The move waits for the copy, and a browser gives up on it after 30 seconds.
 MAX_BYTES = SANDBOX_UPLOAD_MAX_BYTES
 _POLL_S = 0.5
-# A folder or a link holds this one file's place. Any other error is the disk's, and stops the move.
+# A folder or link holds this one file's place; any other error is the disk's and stops the move.
 _ONE_FILE = frozenset(
     {None, errno.EEXIST, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG, errno.EINVAL, errno.EILSEQ}
 )
@@ -333,8 +332,7 @@ def _copy_files(
     seen: Optional[dict] = None,
     replied: bool = False,
 ) -> MovedFiles:
-    """With *seen*, only what changed in the old folder since: the rest may be older than the copy.
-    With *replied*, a reply ran on there: a change counts as the chat's own unless another chat may have made it."""
+    """seen: copy only later changes; replied: a change is this chat's unless another chat may have made it."""
     from core.inference import file_history, tools
     from storage.studio_db import ProjectWorkspaceUnavailableError, get_chat_project
 
@@ -463,8 +461,7 @@ def _changed_there(dest: str, root: str, rel: str, place: Optional[str], left: d
 
 
 def _no_longer_ours(moved: MovedFiles, files: dict, left: dict, target: str) -> list[tuple]:
-    """What the chat left in the folder earlier, where someone else's version or a newer one that could not
-    be copied has taken its place."""
+    """Files the chat left here earlier whose place someone else's or an uncopied newer version has taken."""
     from core.inference import file_history, tools
 
     placed = {name for session, _, _, name in moved._rows if session == target}
@@ -504,8 +501,7 @@ def _numbered(name: str) -> Iterator[str]:
 def _chat_files(
     thread_id: str, root: str, project_id: Optional[str], seen: dict
 ) -> "tuple[dict[str, tuple[str, int, Optional[set]]], list[str], dict]":
-    """This chat's files in *root*, rel -> (its one name in every folder, size, digests of this chat's own
-    text in it, None for any), what stays, and a stamp of every file. One whose stamp is in *seen* is left out."""
+    """rel -> (name in every folder, size, this chat's own digests or None for any), what stays, stamps."""
     from core.inference import compaction_transcript, tools
     from storage.studio_db import project_shares_attachment
 
@@ -570,8 +566,7 @@ def _chat_files(
 
 
 def _left_out(root: str, found: list[str]) -> list[str]:
-    """The folders the history walk passes over that hold anything not *found*: a clone's history,
-    dependencies, which tools install again, and dot folders. Named, not copied."""
+    """Folders the history walk skips that hold anything not found; named, not copied."""
     from core.inference import file_history, tools
 
     left, copied = [], {os.path.join(root, *rel.split("/")) for rel in found}

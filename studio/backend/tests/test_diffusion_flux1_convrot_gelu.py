@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.1 int8 ConvRot producer fusion (diffusion_flux_convrot_fused): shared Q / K / V quant, and the FF / single-block
-down projections reading GELU(tanh) (and the attention output) from their producers. The int8 pieces are replaced by
-the plain modules here, so a forced-on patch has to match stock bit for bit on CPU (eager and dynamo fullgraph). The
-Triton kernel itself is checked by its own probe (exhaustive bf16 GELU + ``codes_close``) on the GPU."""
-
 from __future__ import annotations
 
 import sys
@@ -33,7 +28,6 @@ def env(monkeypatch):
 
 
 def _force_on(monkeypatch, torch, fused, gemm, calls):
-    """Every Linear counts as a swapped rotated int8 Linear; the int8 pieces run the plain modules."""
     import torch.nn.functional as F
 
     monkeypatch.setattr(fused, "_rotated", lambda lin: True)
@@ -117,14 +111,11 @@ def test_flux1_patched_model_matches_stock(env, monkeypatch, mode, dtype):
     with torch.no_grad():
         back = model(**x)[0]
     assert torch.equal(ref, out) and torch.equal(ref, back)
-    # double block: image and context Q / K / V; single blocks: Q / K / V each
     assert calls["shared"] == 2 + 2
-    # double block: ff and ff_context; single blocks: [attention | GELU] into proj_out each
     assert calls["gelu"] == 2 + 2
 
 
 def test_flux1_arch_patched_single_block_keeps_addcmul(env, monkeypatch):
-    """Over Studio's addcmul arch patch the wrapper keeps that gated residual (bitwise the arch forward)."""
     torch, f1, fused, gemm = env
     from core.inference import diffusion_arch_patches as ap
 
@@ -151,7 +142,6 @@ def test_flux1_arch_patched_single_block_keeps_addcmul(env, monkeypatch):
 
 
 def test_unmarked_or_unrotated_modules_keep_the_stock_path(env, monkeypatch):
-    """GELU patches hit shared diffusers classes; unmarked or unrotated modules stay stock."""
     torch, f1, fused, gemm = env
     from diffusers.models.attention import FeedForward
 
@@ -218,7 +208,6 @@ def test_gelu_switch_and_arch_gate(monkeypatch):
     assert cq.gelu_arch_ok((8, 0))
     monkeypatch.setenv(cq.GELU_FUSED_ENV, "0")
     assert not cq.gelu_arch_ok((12, 0))
-    # off: arming refuses before any probe, and a call returns None (the caller keeps the stock path)
     monkeypatch.setitem(cq._H16_DEVICE, 0, "ieee")  # noqa: SLF001
     assert cq._arm_gelu(0) is False and not cq.gelu_armed(0)  # noqa: SLF001
     monkeypatch.delenv(cq.GELU_FUSED_ENV, raising = False)
@@ -243,7 +232,6 @@ def test_gelu_op_fake_shapes(env):
 
 
 def test_gelu_op_cpu_body_is_the_stock_reference(env):
-    """No verdict (CPU): the op body is the stock GELU, concat, rotation and act quant, bit for bit."""
     torch, _f1, _fused, _gemm = env
     pytest.importorskip("torchao")
     from core.inference import diffusion_convrot_quant as cq
@@ -258,7 +246,6 @@ def test_gelu_op_cpu_body_is_the_stock_reference(env):
 
 
 def test_rotq_h16x_gelu_source_contract():
-    """ACT 2 reads only the gate (no value load) and the CUDA helper pins its rounding; ROCm gets the portable one."""
     import inspect
 
     from core.inference import diffusion_convrot_quant as cq
@@ -273,7 +260,6 @@ def test_rotq_h16x_gelu_source_contract():
 
 
 def test_gelu_entry_keeps_the_stock_path_below_the_card_min_rows(monkeypatch):
-    """Short activations and prefix-free FF on RTX PRO 6000 are slower fused, so stock stays."""
     torch = pytest.importorskip("torch")
     from core.inference import diffusion_convrot_quant as cq
 
@@ -296,7 +282,6 @@ def test_gelu_entry_keeps_the_stock_path_below_the_card_min_rows(monkeypatch):
 
 
 def test_gelu_verdict_is_persisted_and_a_later_load_skips_the_probe(monkeypatch):
-    """The GELU verdict is persisted per card and source, so later loads skip the probe."""
     pytest.importorskip("torch")
     from core.inference import diffusion_convrot_quant as cq
 
@@ -316,7 +301,6 @@ def test_gelu_verdict_is_persisted_and_a_later_load_skips_the_probe(monkeypatch)
     cq._GELU_DEVICE.clear()  # noqa: SLF001 - a new process
     assert not cq.gelu_probe_pending(5)
     assert cq._arm_gelu(5) and probes == [5]  # noqa: SLF001 - adopted, not probed again
-    # a persisted verdict also reaches the device table through the shared adoption path
     cq._GELU_DEVICE.clear()  # noqa: SLF001
     cq._adopt_verdict(5, {"cfg": [128, 32, 8, 4], "h16": "ieee", "gelu": False})  # noqa: SLF001
     assert cq._GELU_DEVICE[5] is False  # noqa: SLF001
@@ -346,7 +330,6 @@ def test_flux1_loads_put_the_gelu_probe_in_the_prewarm_pool(monkeypatch):
     assert D._kick_early_probe_prewarm(detect_family("black-forest-labs/FLUX.1-schnell"), cuda)
     assert D._kick_early_probe_prewarm(detect_family("black-forest-labs/flux-3-image-klein"), cuda)
     assert seen == [(True, False, True), (True, True, False)]
-    # the swap-time warm-up asks for the GELU jobs on a FLUX.1 denoiser whose verdict is pending
     calls = []
     monkeypatch.setattr(gemm, "join_early_probe_prewarm", lambda index = None: None)
     monkeypatch.setattr(gemm, "_EARLY_DONE", {})
@@ -384,8 +367,6 @@ def diffusers_chroma():
 
 
 def test_chroma_after_flux1_keeps_its_stock_projections(env, monkeypatch):
-    """transformer_flux._get_projections is module-wide and Chroma's attention calls it: only FLUX.1 attentions
-    install marked take the shared quant (load order no longer matters)."""
     torch, f1, fused, gemm = env
     if diffusers_chroma() is None:
         pytest.skip("diffusers without Chroma")
@@ -412,7 +393,6 @@ def test_chroma_after_flux1_keeps_its_stock_projections(env, monkeypatch):
 
 
 def test_unmarked_modules_pay_one_dict_lookup(env):
-    """Unmarked modules are rejected on instance __dict__ before nn.Module __getattr__ lookup."""
     torch, f1, fused, _gemm = env
     from diffusers.models.attention import FeedForward
 
@@ -433,8 +413,6 @@ def test_unmarked_modules_pay_one_dict_lookup(env):
 
 @pytest.mark.parametrize("how", ["hook", "pre_hook", "forward"])
 def test_a_hooked_dropout_keeps_the_stock_ff(env, monkeypatch, how):
-    """The fused FF path never calls ``net[1]``: a forward / pre-forward hook or an instance ``forward`` on the Dropout
-    must keep the stock path so the callback still runs."""
     torch, f1, fused, gemm = env
     calls = {"shared": 0, "gelu": 0}
     _force_on(monkeypatch, torch, fused, gemm, calls)
@@ -462,15 +440,12 @@ def test_a_hooked_dropout_keeps_the_stock_ff(env, monkeypatch, how):
     calls.update(gelu = 0)
     with torch.no_grad():
         model(**_inputs(torch))
-    # Only the FF calls leave the fused path (the single-block GELU producer has no Dropout), and every hook runs.
+    # The single-block GELU has no Dropout, so only FF calls leave the fused path.
     assert calls["gelu"] == first - len(ffs)
     assert len(fired) == len(ffs)
 
 
 def test_kill_switches_and_what_they_restore(env, monkeypatch):
-    """``UNSLOTH_DIFFUSION_FLUX_CONVROT_FUSED=0`` restores main exactly (no FLUX.1 patch installed, stock functions
-    back); ``UNSLOTH_DIFFUSION_FLUX1_GELU_FUSED=0`` / ``..._INT8_ROTQUANT_PRODUCER=0`` only turn the GELU producer off
-    (the shared Q / K / V quant stays: bit-identical to main, documented)."""
     torch, f1, fused, _gemm = env
     from core.inference import diffusion_convrot_quant as cq
 
@@ -492,9 +467,7 @@ def test_kill_switches_and_what_they_restore(env, monkeypatch):
         monkeypatch.setitem(cq._H16_DEVICE, 3, "ieee")  # noqa: SLF001
         monkeypatch.setattr(cq, "_device_cap", lambda index: (12, 0))
         assert cq._arm_gelu(3) is False  # noqa: SLF001 - the GELU producer is off
-        assert fused.install(model)["patches"][
-            "f1_projections"
-        ]  # the shared quant stays, as documented
+        assert fused.install(model)["patches"]["f1_projections"]
         monkeypatch.delenv(env_name)
 
 

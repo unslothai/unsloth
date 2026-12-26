@@ -501,9 +501,7 @@ def _te_gate_mps(monkeypatch, family, te_mode):
 
 @pytest.mark.parametrize("family", ["flux.3-klein", "flux.3-klein-base", "qwen-image-2.1"])
 def test_preflight_admits_the_hosted_int8_encoder_on_mps(monkeypatch, family):
-    # effective_te_quant rewrites int8 to fp8 on a family with no keep-bf16 schedule, and MPS has no fp8, but these
-    # families host a plain-tensor int8 ConvRot file that int8_convrot_te_runs_on enables there. The preflight
-    # confirms the file is published (the Hub listing, stubbed here) before it admits the load.
+    # These families host an int8 ConvRot file for MPS; preflight checks it is published.
     import types
 
     import huggingface_hub
@@ -956,8 +954,7 @@ def test_later_loads_reuse_older_encoder_snapshot_after_ref_advance(tmp_path, mo
     from core.inference.diffusion_fast_load import te_precast_files
 
     if scheme.endswith("fp8"):
-        # _cast_fp8 needs diffusers' layerwise casting hooks; without diffusers (backend CI) stub it so the
-        # snapshot-reuse checks still run, as test_auto_reuses_only_the_cached_fp8_encoder does.
+        # Backend CI has no diffusers, so stub _cast_fp8 to keep the snapshot-reuse checks.
         try:
             import diffusers.hooks.layerwise_casting  # noqa: F401
         except ImportError:

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Desktop only: the app keeps download paths (browser_downloads.rs); pages get an opaque id.
-
 import { isTauri } from "@/lib/api-base";
 import { NATIVE_FILE_NAME_HEADER, encodeNativeFilename } from "@/lib/native-files";
 import { isWebUrl } from "./address";
@@ -12,10 +10,9 @@ async function invoke<T>(command: string, args?: Record<string, unknown>): Promi
   return core.invoke<T>(command, args);
 }
 
-/** marked is false if the web mark failed (FAT, exFAT, some network drives); null if unmarked. */
+/** marked: false if the web mark failed, null if unmarked. */
 export type SavedNativeDownload = { id: string; name: string; marked: boolean | null };
 
-/** Null if cancelled. A website file (`source`) is quarantine-marked so Gatekeeper/SmartScreen check it. */
 export async function saveNativeDownload(
   blob: Blob,
   name: string,
@@ -27,7 +24,7 @@ export async function saveNativeDownload(
     [NATIVE_FILE_NAME_HEADER]: encodeNativeFilename(name),
     "x-unsloth-ask": ask ? "1" : "0",
   };
-  // href is ASCII (punycode host, escaped path), as a header value must be.
+  // href is ASCII, as a header value must be.
   const href = source && isWebUrl(source) ? safeHref(source) : null;
   if (href) headers["x-unsloth-source"] = href;
   return core.invoke<SavedNativeDownload | null>("browser_download_save", new Uint8Array(await blob.arrayBuffer()), {
@@ -47,12 +44,10 @@ export function revealNativeDownload(id: string): Promise<void> {
   return invoke<void>("browser_download_reveal", { id });
 }
 
-/** Opens with the default app; programs and scripts are refused. */
 export function openNativeDownload(id: string): Promise<void> {
   return invoke<void>("browser_download_open", { id });
 }
 
-/** Whether each download is still where it was saved; all true outside the desktop app. */
 export async function nativeDownloadsExist(ids: string[]): Promise<boolean[]> {
   if (!isTauri || ids.length === 0) return ids.map(() => true);
   return invoke<boolean[]>("browser_download_exists", { ids });
@@ -76,7 +71,6 @@ export function decideNativeDownload(id: string, allow: boolean, ask: boolean): 
   return invoke<void>("browser_download_decide", { id, allow, ask });
 }
 
-/** Forget downloads taken off the history; the files stay. */
 export function forgetNativeDownloads(ids: string[]): void {
   if (!isTauri || ids.length === 0) return;
   void invoke<void>("browser_download_forget", { ids }).catch(() => undefined);

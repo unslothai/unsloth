@@ -665,12 +665,12 @@ GRAPHS = "GGML_CUDA_GRAPH_RESERVE_MIB"
 GRAPH_LIBS = {**FLOOR_LIBS, "libggml-cuda.so.1.2.0": (GRAPHS,)}
 LOCKED = ["--load-mode", "none"]
 Q8 = ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
-DFLASH = ["--spec-type", "draft-dflash"]
+DFLASH_SPEC = ["--spec-type", "draft-dflash"]
 # Studio's launches: quant, free MiB, context, micro-batch, --fit-target, the rest
 Q4_10 = ("Q4_K_XL", 9680, "32768", "1536", "512", (*Q8, "--spec-type", "none"))
 IQ3_12 = ("IQ3_XXS", 11700, "32768", "1536", "512", (*MTP, *LOCKED))
 Q4_16 = ("Q4_K_XL", 15750, "65536", "1024", "512", (*MTP, *LOCKED))
-IQ3_16 = ("IQ3_XXS", 15750, "65536", "1024", "1024", (*DFLASH, *LOCKED))
+IQ3_16 = ("IQ3_XXS", 15750, "65536", "1024", "1024", (*DFLASH_SPEC, *LOCKED))
 PARTIAL = {"LLAMA_MOE_LAYER_MAJOR_RESERVE_MIB": "224"}
 
 
@@ -702,7 +702,7 @@ def _but(launch, **changed):
         (_but(IQ3_12, more = tuple(MTP)), (None, None), None),
         (_but(IQ3_12, quant = "Q4_K_XL"), (None, None), None),
         (_but(Q4_16, more = tuple(MTP)), ("192", None), None),
-        (_but(Q4_16, more = (*DFLASH, *LOCKED)), ("192", None), None),
+        (_but(Q4_16, more = (*DFLASH_SPEC, *LOCKED)), ("192", None), None),
         (_but(Q4_16, quant = "Q5_K_XL"), ("192", None), None),
         (_but(Q4_16, target = "768"), ("192", None), None),
         (_but(Q4_16, free = 24100), (None, None), None),

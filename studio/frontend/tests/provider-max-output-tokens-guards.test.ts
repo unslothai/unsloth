@@ -45,7 +45,6 @@ test("Max on a self-hosted connection sends no limit; the window bounds it", () 
       ),
       null,
     );
-    // A value carried over from a local model's Max is clamped to the top, which is Max too.
     assert.equal(
       externalRequestMaxTokens(providerType, "unlisted/local-model", null, 262144),
       null,
@@ -66,7 +65,7 @@ test("Max on a self-hosted connection sends no limit; the window bounds it", () 
 });
 
 test("hosted providers without a published limit keep a numeric limit at the top", () => {
-  // OpenRouter too: only router ids or an unloaded catalog lack a cap, and the window overstates both.
+  // OpenRouter lacks a cap only for router ids or an unloaded catalog; the window overstates both.
   for (const providerType of ["mistral", "xai", "openai", "openrouter"]) {
     assert.equal(
       externalRequestMaxTokens(providerType, "some-model", null, 1e6),
@@ -83,7 +82,7 @@ test("hosted providers without a published limit keep a numeric limit at the top
   );
 });
 
-// UI type and backend type disagree for an openai row with a custom name or base URL.
+// UI and backend types differ for an openai row with a custom name or base URL.
 test("the override is offered on every connection except a ChatGPT subscription", () => {
   assert.equal(supportsProviderMaxOutputTokens("custom", "custom"), true);
   assert.equal(supportsProviderMaxOutputTokens("custom", "openai"), true);
@@ -94,7 +93,6 @@ test("the override is offered on every connection except a ChatGPT subscription"
   assert.equal(supportsProviderMaxOutputTokens("openai_codex", null), false);
   assert.equal(supportsProviderMaxOutputTokens("openai", "openai_codex"), false);
 
-  // A new connection has no server row yet, so the UI type decides.
   assert.equal(supportsProviderMaxOutputTokens("custom", null), true);
   assert.equal(supportsProviderMaxOutputTokens("custom", undefined), true);
   assert.equal(supportsProviderMaxOutputTokens("custom", ""), true);
@@ -126,7 +124,7 @@ test("a documented per-model cap bounds the connection override", () => {
   for (const [providerType, modelId, documented] of cases) {
     assert.equal(getExternalMaxOutputTokens(providerType, modelId), documented);
     assert.equal(getExternalMaxOutputTokens(providerType, modelId, null), documented);
-    // a router connection fronts models of every size, so one limit must not raise them all
+    // A router fronts models of every size, so one limit must not raise them all.
     assert.equal(
       getExternalMaxOutputTokens(providerType, modelId, 999999),
       documented,
@@ -136,7 +134,6 @@ test("a documented per-model cap bounds the connection override", () => {
 });
 
 test("every OpenAI family the picker admits carries its documented cap", () => {
-  // A missing or too-generous row turns a raised Max Tokens into a failed request.
   const caps: Array<[string, number]> = [
     ["gpt-5.6-sol", 128000],
     ["gpt-5.5", 128000],
@@ -144,7 +141,7 @@ test("every OpenAI family the picker admits carries its documented cap", () => {
     ["gpt-5.3", 16384],
     ["gpt-5.2", 128000],
     ["gpt-5.1", 128000],
-    // The chat aliases cap at 16,384 whatever their family does.
+    // Chat aliases cap at 16,384 whatever their family does.
     ["gpt-5-chat-latest", 16384],
     ["gpt-5.1-chat-latest", 16384],
     ["gpt-5.2-chat-latest", 16384],
@@ -170,7 +167,6 @@ test("every OpenAI family the picker admits carries its documented cap", () => {
 });
 
 test("the dated Anthropic ids carry their documented cap", () => {
-  // Opus 4.1 and Opus 4 cap at 32,000, under the 32,768 fallback.
   const caps: Array<[string, number]> = [
     ["claude-opus-4-5-20251101", 64000],
     ["claude-sonnet-4-5-20250929", 64000],
@@ -225,7 +221,7 @@ test("Max Tokens reaches a catalogued window where the backend takes the prompt 
   assert.equal(getExternalMaxOutputTokens("kimi", "kimi-k2.6"), EXTERNAL_MAX_OUTPUT_TOKENS);
 });
 
-/** Kimi's own 16,000 output floor must outrank a lower override, or slider max < min. */
+/** Kimi's 16,000 output floor must outrank a lower override, or slider max < min. */
 test("a provider's own output floor outranks a lower connection override", () => {
   const kimiFloor = getExternalMinOutputTokens("kimi");
   assert.equal(kimiFloor, 16000);
@@ -238,7 +234,7 @@ test("a provider's own output floor outranks a lower connection override", () =>
   );
 });
 
-// The settings panel persists this lowered value, so an unresolved provider must not clamp.
+// The settings panel persists the lowered value, so an unresolved provider must not clamp.
 test("a live Max Tokens is only lowered when the cap is actually known", () => {
   const base = {
     settingsHydrated: true,
@@ -249,7 +245,6 @@ test("a live Max Tokens is only lowered when the cap is actually known", () => {
   };
   assert.equal(resolveExternalMaxTokensClamp(base), 32768);
 
-  // Unresolved provider reads as the 32,768 fallback, and clamping would be permanent.
   assert.equal(
     resolveExternalMaxTokensClamp({ ...base, hasActiveExternalProvider: false }),
     null,
@@ -263,7 +258,7 @@ test("a live Max Tokens is only lowered when the cap is actually known", () => {
   assert.equal(resolveExternalMaxTokensClamp({ ...base, maxTokens: once as number }), null);
 });
 
-// deliberately not a Custom row: that one type round-trips the same with or without the gate
+// Not a Custom row: that type round-trips the same with or without the gate.
 test("an entry saved by an older install loads without gaining a cap", () => {
   const legacy = [
     {
@@ -288,7 +283,6 @@ test("an entry saved by an older install loads without gaining a cap", () => {
   assert.equal(reloaded.maxOutputTokens, 384000);
 });
 
-// Every clamp site must wait for a resolved provider, or a preset lowers the cap for good.
 test("every clamp site waits for a resolved provider", () => {
   const settings = readSrc("features/chat/chat-settings-sheet.tsx");
   assert.match(
@@ -305,7 +299,7 @@ test("every clamp site waits for a resolved provider", () => {
 
 
 test("a grounded ceiling is only sent when something documents or overrides it", () => {
-  // The generic 32768 fallback is a guess: a 32k-context server holds the prompt too.
+  // The 32768 fallback is a guess: a 32k-context server holds the prompt too.
   assert.equal(getExternalMaxOutputTokens("custom", "some-self-hosted-model", null), 32768);
   assert.equal(
     getGroundedExternalMaxOutputTokens("custom", "some-self-hosted-model", null),
@@ -352,7 +346,6 @@ test("the grounding of a ceiling is reported alongside it", () => {
 });
 
 test("the published ceiling is reported without the override folded in", () => {
-  // A 65536 model capped at 8192 must stay distinguishable from one that stops at 8192.
   assert.equal(getPublishedExternalMaxOutputTokens("gemini", "gemini-3.6-flash"), 65536);
   assert.equal(
     getExternalMaxOutputTokens("gemini", "gemini-3.6-flash", 8192),

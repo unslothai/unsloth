@@ -6,7 +6,7 @@ import { persist } from "zustand/middleware";
 
 import { syncAcrossWindows } from "../../../lib/sync-across-windows.ts";
 
-// Kept in localStorage; new pins are prepended so the newest pin sorts first.
+// New pins are prepended so the newest sorts first.
 export interface PinnedProjectsState {
   pinnedIds: string[];
   togglePin: (id: string) => void;

@@ -1459,8 +1459,7 @@ def test_code_fed_to_an_interpreter_through_a_heredoc_is_screened(command, high_
 
 
 def test_the_heredoc_quote_scanner_keeps_its_own_substitution_helper():
-    # tools.py also defines _substitution_end for the Windows nul rewrite (index of the ")" and len()
-    # when unterminated); a second definition of that name silently replaced this one module-wide.
+    # A second _substitution_end in tools.py once silently replaced the scanner's helper.
     from core.inference import tools
 
     assert tools._quoted_substitution_end("a)", 0) == 2
@@ -4773,8 +4772,6 @@ def test_reviewed_false_positives_stay_silent(code):
 
 
 def test_high_risk_implies_potentially_unsafe():
-    """The stricter gate must stay a superset of the looser one. Gating the out-of-sandbox check on
-    a leading / or ~ broke that: every Windows spelling skipped the stricter classifier."""
     for command in (*_REVIEWED_BYPASS_TERMINAL, "cat 'C:\\Users\\alice\\notes.txt'"):
         if is_high_risk_tool_call("terminal", {"command": command}):
             assert (
@@ -4783,8 +4780,7 @@ def test_high_risk_implies_potentially_unsafe():
 
 
 def test_credentials_inside_a_silent_root_still_ask():
-    """A relocated cache is allowlisted wholesale, so the token store inside it needs a name-based
-    rule: the path no longer contains the directory name the credential regex looks for."""
+    """A relocated cache is allowlisted wholesale, so its token store needs a name-based rule."""
     from core.inference import tool_path_approval as path_gate
 
     read_roots, _ = path_gate._silent_roots()

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""EP gathers (fused stack + per-expert lists) of float8 / e8m0 experts on gloo, which has no float8
-collectives: the result must be the 1-GPU tensors, bitwise."""
+"""gloo has no float8 collectives."""
 
 import multiprocessing
 import os

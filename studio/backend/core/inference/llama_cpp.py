@@ -11342,6 +11342,12 @@ def _windows_igpu_spill_maps_enabled() -> bool:
     return raw not in ("0", "false", "no", "off")
 
 
+# Less fixed graphics memory than this was not measured.
+_WINDOWS_APU_FIXED_MEMORY_MIN_MIB = 16 * 1024
+# Windows and its apps hold about 1.5 GiB of it; more is another model, also not measured.
+_WINDOWS_APU_OTHERS_MAX_MIB = 4 * 1024
+
+
 def _fitter_caps_unified_free(binary: Optional[str]) -> bool:
     """Whether the server's fitter already caps an unmapped integrated GPU's free memory at host RAM."""
     raw = str(os.environ.get(_FIT_UNIFIED_CAP_AWARE_ENV, "1")).strip().lower()
@@ -13118,6 +13124,31 @@ _VULKAN_NVIDIA_SPARE_MIB = 1024
 _VULKAN_DISABLE_COOPMAT2_ENV = "GGML_VK_DISABLE_COOPMAT2"
 _VULKAN_COOPMAT2_SWITCH_ENV = "UNSLOTH_VULKAN_COOPMAT2"
 _NVIDIA_GPU_NAME_RE = re.compile(r"\b(?:nvidia|geforce|quadro|tesla)\b", re.IGNORECASE)
+
+
+# llama.cpp translates the Vulkan shaders when a step first needs them, again in each start: about 1.4 s in the load and 0.8 s in
+# the first answer (Radeon 8060S). A build with this variable keeps the result in one file per build (64 MiB at most).
+_VULKAN_KERNEL_CACHE_DIR_ENV = "GGML_VK_KERNEL_CACHE_DIR"
+_VULKAN_KERNEL_CACHE_SWITCH_ENV = "UNSLOTH_VULKAN_KERNEL_CACHE"
+_GGML_VULKAN_LIB_GLOBS = ("libggml-vulkan.so*", "ggml-vulkan.dll")
+
+
+def _vulkan_kernel_cache_dir(env: Mapping[str, str], binary: Optional[str]) -> Optional[str]:
+    """The folder for this launch's translated Vulkan shaders, None to leave the environment as it is."""
+    try:
+        if (
+            not binary
+            or _VULKAN_KERNEL_CACHE_DIR_ENV in env
+            or not _env_switch(env, _VULKAN_KERNEL_CACHE_SWITCH_ENV, True)
+            or not _lib_reads_env(
+                _llama_lib_dir(binary), _GGML_VULKAN_LIB_GLOBS, _VULKAN_KERNEL_CACHE_DIR_ENV
+            )
+        ):
+            return None
+        from utils.paths.storage_roots import vulkan_kernel_cache_root
+        return str(vulkan_kernel_cache_root())
+    except Exception:
+        return None
 
 
 # A lookup table that stays on disk: read the rows of a prompt ahead of it, and the whole table once while the
@@ -15535,8 +15566,8 @@ def _vk_pin_env(
     iq3: bool = False,
 ) -> Optional[dict]:
     """``env`` plus the Vulkan Qwen4 pin switches for a one-slot launch on one R9700, or None. Any
-    inherited Vulkan control (other than device visibility) leaves the whole group to the user, and a
-    build whose libraries lack any of the base switches gets none of them. ``iq3`` (UD-IQ3_XXS) is the
+    other Vulkan control in ``env`` (not device visibility or the shader folder) leaves the whole group to
+    the user, and a build whose libraries lack any of the base switches gets none of them. ``iq3`` (UD-IQ3_XXS) is the
     measured MTP2 launch only, keeps to the five measured switches and has its own kill switch."""
     name = str(_vk_launch_card(cmd, devices).get("name") or "").upper()
     if (
@@ -15552,7 +15583,11 @@ def _vk_pin_env(
         # Server options inherited outside argv can change KV, placement or speculation.
         or any(k.startswith("LLAMA_ARG_") for k in env)
         or "GGML_BACKEND_PATH" in env
-        or any(k.startswith("GGML_VK_") and k != "GGML_VK_VISIBLE_DEVICES" for k in env)
+        or any(
+            k.startswith("GGML_VK_")
+            and k not in ("GGML_VK_VISIBLE_DEVICES", _VULKAN_KERNEL_CACHE_DIR_ENV)
+            for k in env
+        )
     ):
         return None
     kinds = _accumulated_spec_types(cmd, env)
@@ -16668,6 +16703,8 @@ _HIP_FA_256_GROUP_ENV = "GGML_HIP_FA_256_GROUP"
 _HIP_PROMPT_GFX11_ENV = "GGML_HIP_PROMPT_GFX11"
 _HIP_PROMPT_GFX11_ARCHS = frozenset({"gfx1151"})
 _HIP_PROMPT_GFX11_BACKENDS = frozenset({"rocm", "unified"})
+# Archs that passed on Strix Halo under Windows; Qwen4 and Qwen3.6 have no valid run there yet.
+_HIP_PROMPT_GFX11_WINDOWS = frozenset({"lfm2moe"})
 
 
 def _hip_prompt_kernels_on() -> bool:
@@ -16693,6 +16730,17 @@ def _hip_prompt_kernels_f16_kv(cmd: Sequence[str], env: Mapping[str, str]) -> bo
     return _hip_prompt_kernels_resident(cmd, env) and _cpu_fa_f16_kv_on(cmd, env)
 
 
+def _hip_prompt_gfx11_f16_kv(arch: str, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    if sys.platform != "win32":
+        return _hip_prompt_kernels_f16_kv(cmd, env)
+    return (
+        arch in _HIP_PROMPT_GFX11_WINDOWS
+        and _moe_switch(_HIP_PROMPT_KERNELS_SWITCH) != "off"
+        and _argv_fully_gpu_resident(cmd, env)
+        and _cpu_fa_f16_kv_on(cmd, env)
+    )
+
+
 # Measured on gfx1151 (UD-Q4_K_XL, 4 slots); GLM-4.7-Flash gained nothing, so it is not listed.
 _HIP_PROMPT_GFX11_MOE = {
     "qwen35moe": (
@@ -16710,7 +16758,7 @@ _HIP_PROMPT_GFX11_MOE = {
 
 def _hip_prompt_gfx11_moe(arch: str, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     width, experts = _HIP_PROMPT_GFX11_MOE[arch][0]
-    return _hip_prompt_kernels_f16_kv(cmd, env) and _argv_gguf_ints_match(
+    return _hip_prompt_gfx11_f16_kv(arch, cmd, env) and _argv_gguf_ints_match(
         cmd, env, {f"{arch}.embedding_length": width, f"{arch}.expert_count": experts}
     )
 
@@ -17656,7 +17704,7 @@ _PIN_OPT_INS = (
         _GGML_GPU_LIB_GLOBS["hip"],
         _QWEN4_ARCHS,
         backends = _HIP_PROMPT_GFX11_BACKENDS,
-        when = _hip_prompt_kernels_f16_kv,
+        when = functools.partial(_hip_prompt_gfx11_f16_kv, "qwen4exp"),
         gpu_only = True,
         hip_archs = _HIP_PROMPT_GFX11_ARCHS,
     ),
@@ -17717,7 +17765,7 @@ _PIN_OPT_INS = (
                 _HIP_PROMPT_GFX11_ENV,
                 *((_HIP_HC_PROMPT_FUSE_ENV,) if name == "GGML_HIP_HC_UPMIX" else ()),
             ),
-            when = _hip_prompt_kernels_f16_kv,
+            when = functools.partial(_hip_prompt_gfx11_f16_kv, "qwen4exp"),
             gpu_only = True,
             hip_archs = _HIP_PROMPT_GFX11_ARCHS,
         )
@@ -19817,6 +19865,55 @@ def _info_once_per_load(msg: str, *args) -> None:
             return
         seen.add((msg, args))
     logger.info(msg, *args)
+
+
+# AMD's Windows drivers hide what other processes hold; 0 restores the raw readings.
+_WINDOWS_AMD_COUNTS_OTHERS_ENV = "UNSLOTH_WINDOWS_AMD_COUNTS_OTHERS"
+# Less, with no other model of ours loaded, is the desktop.
+_WINDOWS_AMD_OTHERS_MIN_MIB = 3072
+# A second server commits about 2 GiB outside the GPU.
+_WINDOWS_AMD_COMMIT_LEFT_MIB = 3072
+_WINDOWS_AMD_IDLE_MIN_BYTES = 1024**3
+# Past this share of the shared RAM, all processes together, a starting Vulkan server aborts
+# (gfx1151 with 104671 MiB in all: 85063 ran, 88000 failed).
+_WINDOWS_AMD_SHARED_SHARE = 0.81
+
+
+def _windows_amd_others_bytes(card_bytes: Optional[int] = None) -> Optional[int]:
+    if sys.platform != "win32" or _env_switch_off(_WINDOWS_AMD_COUNTS_OTHERS_ENV):
+        return None
+    try:
+        from utils.hardware.hardware import windows_amd_others_bytes
+        return windows_amd_others_bytes(card_bytes)
+    except Exception as e:  # noqa: BLE001
+        logger.debug("Windows GPU memory counters unreadable: %s", e)
+        return None
+
+
+def _windows_amd_idle_bytes(*, in_ram: bool = False) -> int:
+    """GPU memory of idle models that Windows moved out of the usage counters, or its part still in RAM."""
+    if sys.platform != "win32" or _env_switch_off(_WINDOWS_AMD_COUNTS_OTHERS_ENV):
+        return 0
+    try:
+        from utils.hardware.hardware import windows_amd_idle_bytes
+        return windows_amd_idle_bytes(in_ram = in_ram)
+    except Exception as e:  # noqa: BLE001
+        logger.debug("Idle GPU models unreadable: %s", e)
+        return 0
+
+
+def _unified_row_for_mib(target_mib: float, frac: float) -> int:
+    row = target_mib
+    for _ in range(3):
+        row = max(target_mib / max(frac, 0.1), target_mib + _unified_fit_margin_mib(row))
+    return max(0, int(row))
+
+
+def _with_idle_models(used_bytes):
+    if used_bytes is None:
+        return None
+    idle = _windows_amd_idle_bytes()
+    return used_bytes + idle if idle >= _WINDOWS_AMD_IDLE_MIN_BYTES else used_bytes
 
 
 # "Probed, no usable answer", kept apart from None = "not probed yet".
@@ -26784,8 +26881,8 @@ class LlamaCppBackend:
             return None
         used = hw._rocm_windows_unified_used_bytes(dedicated)
         if used is None and all(v < hw._ROCM_WIN_ADAPTER_MIN_BYTES for _n, v in dedicated):
-            return float(hw._ROCM_WIN_ADAPTER_MIN_BYTES)
-        return used
+            used = float(hw._ROCM_WIN_ADAPTER_MIN_BYTES)
+        return _with_idle_models(used)
 
     @staticmethod
     def _managed_allocation_requested() -> bool:
@@ -30279,6 +30376,12 @@ class LlamaCppBackend:
                 commit = _windows_host_commit_headroom_mib()
             except Exception:  # noqa: BLE001
                 commit = None
+            held = _windows_amd_others_bytes() or 0
+            if held >= _WINDOWS_AMD_OTHERS_MIN_MIB * 1024 * 1024:
+                if avail is not None:
+                    avail += _windows_amd_idle_bytes(in_ram = True) // (1024 * 1024)
+                if commit is not None and _windows_pagefile_state():
+                    commit = max(commit, self._windows_commit_room_mib() or 0)
         host = _unified_host_available_mib(avail, commit)
         if host is not None and rocm_apu:
             # HIP allocates from the unused BIOS carve-out first, which host RAM excludes; the
@@ -31547,7 +31650,7 @@ class LlamaCppBackend:
             carve_out = None
         if not carve_out or carve_out <= 0:
             return _IGPU_PAGED_FIT_HEADROOM_MIB
-        used = LlamaCppBackend._igpu_dedicated_used_bytes()
+        used = _with_idle_models(LlamaCppBackend._igpu_dedicated_used_bytes())
         if used is None:
             return _IGPU_PAGED_FIT_HEADROOM_MIB
         # Rows carry free less _IGPU_HOST_RESERVE_MIB; llama.cpp's fitter reads the raw free.
@@ -31673,8 +31776,8 @@ class LlamaCppBackend:
         return flags, headroom_mib
 
     @staticmethod
-    def _igpu_dedicated_used_bytes() -> Optional[int]:
-        """Dedicated Usage of the lone AMD adapter whose carve-out was read, or None."""
+    def _igpu_dedicated_used_bytes(counter: str = "Dedicated Usage") -> Optional[int]:
+        """``counter`` of the lone AMD adapter whose carve-out was read, or None."""
         try:
             from utils.hardware.hardware import (
                 _AMD_PCI_VENDOR_ID,
@@ -31689,11 +31792,66 @@ class LlamaCppBackend:
             if not records or len(records) != 1:
                 return None
             (luid,) = records
-            samples = _rocm_windows_perf_counter_vram_by_adapter("Dedicated Usage")
+            samples = _rocm_windows_perf_counter_vram_by_adapter(counter)
             used = [b for name, b in samples or () if _parse_adapter_luid(name) == luid]
         except Exception:  # noqa: BLE001 -- unreadable usage keeps the measured headroom
             return None
         return int(sum(used)) if used else None
+
+    def _net_of_windows_amd_others(
+        self, gpu_mem: list[tuple[int, int, int]], binary: Optional[str], is_vulkan_backend: bool
+    ) -> tuple[list[tuple[int, int, int]], int]:
+        """(rows, MiB taken off): free memory less other processes' share, which llama.cpp's fitter cannot see."""
+        if sys.platform != "win32" or len(gpu_mem) != 1:
+            return gpu_mem, 0
+        idx, free_mib, total_mib = gpu_mem[0]
+        reserve_mib = 0
+        if is_vulkan_backend:
+            row = next((r for r in self._run_vulkan_probe(binary) if r["index"] == idx), {})
+            name = str(row.get("name") or "").lower()
+            if "amd" not in name and "radeon" not in name:
+                return gpu_mem, 0
+            if total_mib <= 0:
+                total_mib, reserve_mib = int(row.get("total_mib") or 0), _IGPU_HOST_RESERVE_MIB
+        elif (
+            self._GPU_IDS_ARE_PCI_INDICES is not False
+            or "hip" not in self._installed_ggml_backends(binary)
+        ):
+            return gpu_mem, 0
+        held = (
+            _windows_amd_others_bytes(None if reserve_mib else total_mib * 1024 * 1024)
+            if total_mib > 0
+            else None
+        )
+        if held is None:
+            return gpu_mem, 0
+        held_mib = held // (1024 * 1024)
+        if held_mib < _WINDOWS_AMD_OTHERS_MIN_MIB and not self._other_servers_running():
+            return gpu_mem, 0
+        own_mib, pool_mib = 0, total_mib
+        if reserve_mib:
+            own_mib = (self._igpu_dedicated_memory_bytes(rocm_fallback = False) or 0) // (1024 * 1024)
+            pool_mib = own_mib + int(max(0, total_mib - own_mib) * _WINDOWS_AMD_SHARED_SHARE)
+        left_mib = max(0, pool_mib - reserve_mib - held_mib)
+        if own_mib * 2 > total_mib:
+            # Two models share the carve-out; past it they need RAM that Windows fills with the idle one.
+            own_left_mib = max(0, own_mib - held_mib)
+            left_mib = min(left_mib, _unified_row_for_mib(own_left_mib, _active_vram_fraction()))
+        # Windows charges GPU memory to commit (57 GiB for a 57 GiB model).
+        commit_mib = self._windows_commit_room_mib() if _windows_pagefile_state() else None
+        if commit_mib is not None:
+            left_mib = min(left_mib, max(0, commit_mib - _WINDOWS_AMD_COMMIT_LEFT_MIB))
+        if left_mib >= free_mib:
+            return gpu_mem, 0
+        logger.info(
+            "Windows: other programs and loaded models hold %d MiB of the AMD GPU, which its driver "
+            "does not show (%d MiB free reported). Planning with %d MiB (%s=0 restores the old reading).",
+            held_mib,
+            free_mib,
+            left_mib,
+            _WINDOWS_AMD_COUNTS_OTHERS_ENV,
+        )
+        return [(idx, left_mib, gpu_mem[0][2])], free_mib - left_mib
 
     @staticmethod
     def _margins_with_paged_headroom(
@@ -31806,6 +31964,57 @@ class LlamaCppBackend:
         except Exception:  # noqa: BLE001 -- an unreadable host or GGUF keeps the lock as asked
             logger.debug("Host lock pricing skipped.", exc_info = True)
             return False
+
+    def _windows_apu_lazy_table_flags(
+        self,
+        cmd: list,
+        env: Optional[Mapping[str, str]],
+        *,
+        model_path: Optional[str],
+        binary: Optional[str],
+        caps: Optional[Mapping[str, object]],
+        avail_mib: Optional[int],
+    ) -> list[str]:
+        """``--lazy-mode on`` on an AMD APU under Windows when the model is larger than the free RAM
+        but fits its fixed graphics memory: auto is off there and copies the lookup table into RAM.
+
+        Qwen4-35B-A3B (36 GB, 11 GB of it the table) on Strix Halo with 32 GB of RAM: first answer
+        after 31 s instead of 39 s, with 10 GiB more RAM free."""
+        if (
+            sys.platform != "win32"
+            or not (model_path and avail_mib)
+            or not load_mode_left_auto(cmd, env)
+            or not self._argv_offloads_every_layer(cmd, env)
+        ):
+            return []
+        try:
+            weights_mib = self._gguf_read_bytes(model_path) / 1024**2
+            flags = self._paged_lookup_table_flags(model_path, caps, cmd, env)
+            if (
+                not flags
+                or weights_mib <= avail_mib
+                or not self._vulkan_targets_are_amd_igpus(binary)
+            ):
+                return []
+            fixed_mib = (self._igpu_dedicated_memory_bytes(rocm_fallback = False) or 0) / 1024**2
+            if fixed_mib < _WINDOWS_APU_FIXED_MEMORY_MIN_MIB:
+                return []
+            # "Dedicated Usage" misses an idle model that Windows moved to the RAM.
+            held = self._igpu_dedicated_used_bytes("Total Committed")
+            if held is None:
+                return []
+            held_mib = held / 1024**2
+            if held_mib > _WINDOWS_APU_OTHERS_MAX_MIB or fixed_mib - held_mib < weights_mib:
+                return []
+        except Exception as e:  # noqa: BLE001 -- unread hardware keeps the launch as it is
+            logger.debug("Lookup tables: could not price this APU: %s", e)
+            return []
+        logger.info(
+            "Lookup tables: %s, the model is larger than the free RAM (--lazy-mode off in the "
+            "extra arguments keeps the table in RAM).",
+            " ".join(flags),
+        )
+        return flags
 
     def _page_an_oversized_unmapped_load(
         self,
@@ -45401,6 +45610,7 @@ class LlamaCppBackend:
                 _shared_pool_gpus: set[int] = set()
                 _probed_total_by_idx: dict[int, int] = {}
                 _windows_commit_gap_mib = 0
+                _amd_others_mib = 0
                 # {physical id: (commit gap MiB, commit free MiB)} this launch's --fit-target carries.
                 self._windows_commit_gap_plan = {}
                 self._win_dflash_fit_extra = {}
@@ -45590,6 +45800,9 @@ class LlamaCppBackend:
                         )
                     # Snapshot before subtracting unallocated budgets from device-wide free.
                     _single_gpu_row = _gpu_mem[0] if len(_gpu_mem) == 1 else None
+                    _gpu_mem, _amd_others_mib = self._net_of_windows_amd_others(
+                        _gpu_mem, binary, is_vulkan_backend
+                    )
                     _held_by_others = self._other_planned_vram_mib()
                     _shared_gpus = frozenset(_held_by_others)
                     _gpu_mem = _net_of_other_models_vram(
@@ -46138,6 +46351,21 @@ class LlamaCppBackend:
                                 "driver's free reading above available commit.",
                                 _commit_gap_mib,
                             )
+
+                    if _amd_others_mib and gpus:
+                        _min_delta = _VRAM_FLOOR_RESERVE_MIB - (
+                            _VRAM_FLOOR_RESERVE_MIB
+                            if gpu_memory_mode == "manual" and gpu_layers < 0
+                            else _LLAMA_FIT_TARGET_DEFAULT_MIB
+                        )
+                        _fit_target_delta_mib = (
+                            max(_min_delta, _fit_target_delta_mib) + _amd_others_mib
+                        )
+                        if _fit_target_delta_by_idx:
+                            _fit_target_delta_by_idx = {
+                                _idx: max(_min_delta, _delta) + _amd_others_mib
+                                for _idx, _delta in _fit_target_delta_by_idx.items()
+                            }
 
                     _sysmem_fallback = self._sysmem_fallback_risk(binary)
 
@@ -56743,6 +56971,9 @@ class LlamaCppBackend:
                             )
                             for _idx, _free in gpus
                         )
+                        if _unified_fit_floor_mib:
+                            # Priced from the reduced row; the fitter starts from the driver's.
+                            _unified_fit_floor_mib += _amd_others_mib
                         if _windows_commit_gap_mib and _unified_fit_floor_mib:
                             # The floor adds to the commit gap: the driver free sits that gap above this row.
                             _host_cap = _unified_ram_cap_mib(
@@ -59698,11 +59929,35 @@ class LlamaCppBackend:
                     device_list = False,
                     integrated_gpu_ids = _vulkan_igpu_ids,
                 )
+                if _launch_auto_unmapped and is_vulkan_backend:
+                    _apu_lazy_flags = self._windows_apu_lazy_table_flags(
+                        cmd,
+                        env,
+                        model_path = model_path,
+                        binary = binary,
+                        caps = server_caps,
+                        avail_mib = self._launch_host_reading[0],
+                    )
+                    if _apu_lazy_flags:
+                        cmd = [*cmd, *_apu_lazy_flags]
+                        # Lazy reads map the file, which a network folder can refuse: retries drop them.
+                        self._lazy_mode_flags = _apu_lazy_flags
                 _paged_headroom = []
                 _ctx_halve_floor = _CTX_HALVE_FLOOR
                 _paged_headroom_mib = self._paged_fit_headroom_mib(
                     _reachable_gpus, _vulkan_igpu_ids, is_vulkan_backend = is_vulkan_backend
                 )
+                if _amd_others_mib and _unified_fit_floor_mib:
+                    _paged_headroom_mib = max(
+                        0.0,
+                        _paged_headroom_mib
+                        - max(
+                            0.0,
+                            _unified_fit_floor_mib
+                            - _amd_others_mib
+                            - _LLAMA_FIT_TARGET_DEFAULT_MIB,
+                        ),
+                    )
 
                 def _launch_fit_headroom(argv: list) -> list:
                     nonlocal _paged_headroom_mib, _ctx_halve_floor
@@ -59790,10 +60045,13 @@ class LlamaCppBackend:
                 ):
                     _repack_room = self._available_system_memory_mib()
                     if _repack_room is not None and not _child_has_no_gpu:
-                        _repack_room += _igpu_own_memory_mib(
+                        _own_room = _igpu_own_memory_mib(
                             sum(int(row[1]) for row in _reachable_gpus),
                             self._total_system_memory_mib(),
                         )
+                        if _amd_others_mib:
+                            _own_room = max(_own_room, self._windows_apu_carve_out_free_mib() or 0)
+                        _repack_room += _own_room
                     if _repack_copies_exceed_ram(
                         cmd,
                         env,
@@ -59841,6 +60099,14 @@ class LlamaCppBackend:
                         "Qwen4 on Vulkan with a quantized KV cache: launching with %s=0, this "
                         "llama.cpp build would score it on the CPU.",
                         _QSA_VIEW_ENV,
+                    )
+
+                if is_vulkan_backend and (_vk_kernel_dir := _vulkan_kernel_cache_dir(env, binary)):
+                    env[_VULKAN_KERNEL_CACHE_DIR_ENV] = _vk_kernel_dir
+                    logger.info(
+                        "Vulkan: translated shaders are kept in %s for the next start (%s=0 turns it off).",
+                        _vk_kernel_dir,
+                        _VULKAN_KERNEL_CACHE_SWITCH_ENV,
                     )
 
                 if is_vulkan_backend and self._vulkan_nvidia_card_is_full(
@@ -66331,14 +66597,14 @@ class LlamaCppBackend:
         return ["-ngl", "-1", "--fit", "off", *tokens]
 
     def _drop_managed_lazy_mode(self, run_cmd: "list[str]", why: str) -> "list[str]":
-        """Take Unsloth's ``--lazy-mode off`` back out of an argv for a retry."""
+        """Take Unsloth's own ``--lazy-mode`` back out of an argv for a retry."""
         if not getattr(self, "_lazy_mode_flags", None):
             return run_cmd
         stripped = _without_subsequence(run_cmd, self._lazy_mode_flags)
         if stripped == run_cmd:
             return run_cmd
         logger.info(
-            "Lookup tables: dropping %s for the %s retry; llama.cpp streams the table.",
+            "Lookup tables: dropping %s for the %s retry; llama.cpp chooses how to read them.",
             " ".join(self._lazy_mode_flags),
             why,
         )
@@ -76451,6 +76717,7 @@ _binary_scan.register(_HYBRID_KEEP_GLOBS, _env_marker(_HYBRID_KEEP_ENV))
 _binary_scan.register(_GGML_CPU_LIB_GLOBS, _CPU_MMID_LOCAL_RE)
 _binary_scan.register(_GGML_METAL_LIB_GLOBS, _METAL_INDEXED_BIAS_FA_RE)
 _binary_scan.register(_GGML_CUDA_LIB_GLOBS, _env_marker(_CUDA_GRAPH_RESERVE_ENV))
+_binary_scan.register(_GGML_VULKAN_LIB_GLOBS, _env_marker(_VULKAN_KERNEL_CACHE_DIR_ENV))
 _binary_scan.register(
     ("libggml-vulkan.so",),
     *(

@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The applier is one object literal and the config page cannot render under Node, so these
-// checks are source-level.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -19,7 +16,7 @@ const CONFIG_PAGE = readSrc(
 );
 
 test("both response types carry the raw disable_vision echo", () => {
-  // vision_disabled_by_user is gated on having a projector, so the seed needs the load request.
+  // vision_disabled_by_user is gated on a projector, so the seed needs the load request.
   assert.equal(
     API_TYPES.match(/^ {2}disable_vision\?: boolean;$/gm)?.length,
     2,
@@ -27,12 +24,11 @@ test("both response types carry the raw disable_vision echo", () => {
 });
 
 test("the applier seeds the switch from status, through the seed resolver", () => {
-  // Unguarded, every poll would overwrite an unapplied switch; rule in shouldSeedVisionSwitch.
   assert.match(
     APPLIER,
     /status\.disable_vision !== undefined &&\s*\n\s*shouldSeedVisionSwitch\(\{/,
   );
-  // An older backend omitting the field must change nothing, so no `?? false` here.
+  // An older backend omitting the field must change nothing, so no `?? false`.
   assert.doesNotMatch(
     APPLIER,
     /disableVision: status\.disable_vision \?\? false/,
@@ -40,7 +36,6 @@ test("the applier seeds the switch from status, through the seed resolver", () =
 });
 
 test("the composer's own mirror of the flag stays unguarded", () => {
-  // loadedVisionDisabledByUser mirrors the live load, so every poll must land on it.
   assert.match(
     APPLIER,
     /status\.vision_disabled_by_user !== undefined && \{\s*\n\s*loadedVisionDisabledByUser: status\.vision_disabled_by_user,/,
@@ -48,7 +43,6 @@ test("the composer's own mirror of the flag stays unguarded", () => {
 });
 
 test("one Vision switch serves both halves of Advanced Settings, each with its own hint", () => {
-  // MLX honours disableVision too: it stops image input and, where it can, loads the text model alone.
   const lines = CONFIG_PAGE.split("\n");
   const bodyOf = (name: string): string => {
     const start = lines.findIndex((line) =>
@@ -145,8 +139,7 @@ test("every other refusal is untouched by the new branch", () => {
   );
 });
 
-// The rollback must replay the baseline of the RUNNING server: the control field already holds
-// the target's setting, and the gating field is false for non-image models.
+// The rollback must replay the running server's baseline, not the control or gate.
 test("the rollback replays the loaded vision baseline, not the control or the gate", () => {
   const runtime = readSrc("features/chat/hooks/use-chat-model-runtime.ts");
   const replay = runtime.slice(
@@ -170,8 +163,7 @@ test("the rollback replays the loaded vision baseline, not the control or the ga
   );
 });
 
-// applyPerModelConfigToRuntime runs before stateBeforeUnload is captured, so the snapshot's
-// control holds the TARGET's setting; seed from the restored model.
+// The snapshot's control already holds the target's setting here.
 test("the rollback seeds the Vision control from the restored model, not the target", () => {
   const runtime = readSrc("features/chat/hooks/use-chat-model-runtime.ts");
   const assignment = runtime.slice(
@@ -195,7 +187,6 @@ test("the rollback seeds the Vision control from the restored model, not the tar
   );
 });
 
-// Vision defaults ON per model; unlike tensorParallel it must not carry over from the outgoing model.
 test("an unconfigured target gets the default Vision value, not the outgoing model's", () => {
   const runtime = readSrc("features/chat/hooks/use-chat-model-runtime.ts");
   const decl = runtime.slice(
@@ -229,7 +220,6 @@ test("a compare pane with no saved config does not inherit the live Vision value
 });
 
 test("the Vision row is gated out for diffusion models", () => {
-  // The diffusion runner ignores disableVision and it is forced false, so the row must be gated.
   assert.match(
     CONFIG_PAGE,
     /disableVision: false,/,
@@ -242,7 +232,6 @@ test("the Vision row is gated out for diffusion models", () => {
   );
   assert.notEqual(visionAt, -1, "no Vision switch to gate");
 
-  // A `)}` first means the gate closed before the row.
   let nearest = "none";
   for (let i = visionAt; i >= 0; i--) {
     const line = lines[i].trim();

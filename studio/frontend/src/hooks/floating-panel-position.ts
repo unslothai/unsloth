@@ -8,7 +8,7 @@ export const FLOATING_PANEL_POSITION_KEYS = {
   liveMonitorScale: "unsloth_live_monitor_scale",
 } as const;
 
-/** User's drop spot in its constraints box; a null axis stays anchored to the far edge. */
+/** The user's drop spot; a null axis stays anchored to the far edge. */
 export type PanelIntent = { left: number | null; top: number | null };
 
 function axis(value: unknown): number | null | undefined {
@@ -43,7 +43,7 @@ export function placeAxis(intent: number | null, max: number): number {
   return intent === null ? max : Math.max(0, Math.min(max, intent));
 }
 
-/** Minimized Windows Desktop resizes the page to 0x0 (tao); laying out against it parks panels top-left. */
+/** A minimized Windows Desktop reports a 0x0 page. */
 export function isDegenerateBox(box: { width: number; height: number }): boolean {
   return !(box.width > 0 && box.height > 0);
 }
@@ -86,7 +86,7 @@ export function liftAboveObstacle(
   if (!obstacle) return null;
   const overlapsX =
     panel.left < obstacle.right && panel.left + panel.width > obstacle.left;
-  // Not only on collision: a card the composer lifted would leave the panel below it, over the composer.
+  // Not only on collision: a panel under a lifted card would cover the composer.
   const reaches = panel.top + panel.height > obstacle.top - gap;
   return overlapsX && reaches ? obstacle.top - gap - panel.height : null;
 }
@@ -109,16 +109,13 @@ function clampWidth(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
-/** Width only: the height follows the content. */
 export interface PanelResizeOptions {
   minWidth: number;
   maxWidth: number;
-  /** The CSS width when none is chosen; a squeezed panel grows back to it. */
   defaultWidth: () => number;
   storageKey: string;
 }
 
-/** -1 left/top, 1 right/bottom, 0 not grabbed; `y` picks the edge that stays put. */
 export interface ResizeEdges {
   x: -1 | 0 | 1;
   y: -1 | 0 | 1;

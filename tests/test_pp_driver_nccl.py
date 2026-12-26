@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Packed SFT, DPO, KTO, ORPO and GRPO at their defaults (offloaded checkpointing, compiled blocks where they are on)
-over two GPUs (UNSLOTH_PARALLEL=pp=2) against the same run on one GPU. NCCL, fp32, tiny checkpoints."""
-
 import os
 import sys
 
@@ -19,8 +16,7 @@ needs_two_gpus = pytest.mark.skipif(
 GRPO = dict(
     num_generations = 4, max_completion_length = 12, max_prompt_length = 64, beta = 0.1, learning_rate = 1e-2
 )
-# What cutting its batches alone moves one GPU by after 0, 1 and 2 updates: 0.36%, 1.65% and 3.01% of the gradient norm
-# (Gemma 3 GRPO, bf16, RTX 3090). Two stages gave the same bits as that cut run.
+# Cutting batches alone drifts one GPU's gradients this much after 0, 1, 2 updates.
 CUT_DRIFT = (5e-3, 2e-2, 3.5e-2)
 CASES = {
     "sft_padding_free": (
@@ -55,17 +51,14 @@ def test_pp2_default_run_matches_one_gpu(case, family, tmp_path):
         assert two[0]["fold"].get("packed", 0) >= 1, two[0]["fold"]
     else:
         assert two[1]["driver"]["microbatches"] > two[1]["driver"]["forwards"], two[1]["driver"]
-    if (
-        trainer == "grpo" and family == "qwen3"
-    ):  # rollouts take the fast one-token step on every stage
+    if trainer == "grpo" and family == "qwen3":
         stats = two[1]["driver"]
         assert stats["fast_decode_steps"] == stats["decode_steps"] > 0, stats
     if trainer != "sft" and family not in MOE:
-        # Same micro-batches, same bits: what two stages add on their own.
         [cut] = train(str(tmp_path), "cut", path, gpus = "0", cut = True, **kw)
         assert cut["cut_forwards"] > 0
         if case == "orpo" and family == "gemma3_text":
-            # Up to 0.8% and 3e-4 in the loss on RTX 3090s; the cut alone moves one GPU by up to 1.2%.
+            # The batch cut alone moves one GPU by more than this limit.
             same_training(two, cut, limit = (5e-3, 1.2e-2), loss = 5e-4)
         else:
             same_training(two, cut, limit = 1e-3, loss = 1e-5)

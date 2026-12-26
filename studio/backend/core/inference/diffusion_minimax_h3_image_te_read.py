@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image's text encoder on a PC whose RAM cannot hold it: threads read the layers ahead of the card into a
-small page-locked ring instead of one page fault after the other. Linux with an NVIDIA card (``pinned_file_read``)."""
-
 from __future__ import annotations
 
 import threading
@@ -26,11 +23,7 @@ def _ring_bytes() -> int:
 
 
 class EncoderReadAhead:
-    """``copy(host)`` in the order the layers run: the tensor on the device, or None for the copy out of the mapping.
-    A forward that starts over (another prompt, a negative one) starts the reading over."""
-
     def __init__(self, device: Any, hosts: Sequence[tuple], cached: Any, passing: Any) -> None:
-        """``hosts``: (tensor, leaves the page cache after use). ``cached`` / ``passing``: the ``PinnedFileReader`` of either kind."""
         import torch
 
         self.device = torch.device(device)
@@ -79,6 +72,8 @@ class EncoderReadAhead:
 
     def _start(self, tensor: int) -> None:
         self._join()
+        for reader in self._readers:
+            reader.close_files()  # each prompt has new threads
         if not self._slots:
             self._allocate()
         self._reset(self._first[tensor])
@@ -171,7 +166,6 @@ class EncoderReadAhead:
         self._threads = []
 
     def close(self) -> None:
-        """No thread, page-locked memory or view of the mapping stays; every later ``copy`` is None."""
         self._join()
         for event in self._events:
             if event is not None:
@@ -201,9 +195,7 @@ def wanted(device: Any) -> bool:
 def encoder_read_ahead(
     pipe: Any, streamer: Any, layers: Sequence[Any], head: int, device: Any
 ) -> Optional[EncoderReadAhead]:
-    """For a streamed encoder of which ``layers[head:]`` leave the page cache after use; None keeps the copies out of the mapping."""
     from . import diffusion_memory
-    from .pinned_file_read import _Pace, pinned_file_reader
 
     if not wanted(device):
         return None
@@ -216,13 +208,22 @@ def encoder_read_ahead(
         for entry in streamer._host.get(id(layer), ())
         if entry[4] is not None
     ]
+    return read_ahead(pipe, hosts, device)
+
+
+def read_ahead(owner: Any, hosts: Sequence[tuple], device: Any) -> Optional[EncoderReadAhead]:
+    """``hosts`` as in ``EncoderReadAhead``; ``owner`` keeps the measured disk speed for the next prompts."""
+    from .pinned_file_read import _Pace, pinned_file_reader
+
+    if not wanted(device):
+        return None
     # kept for the next prompts, so the disk is measured once per load
-    pace = pipe.__dict__.setdefault(PACE_ATTR, _Pace((READERS, 1, 0)))
+    pace = owner.__dict__.setdefault(PACE_ATTR, _Pace((READERS, 1, 0)))
     passing = pinned_file_reader((host for host, _leaves in hosts), pace)
     cached = pinned_file_reader((host for host, _leaves in hosts), _Pace((READERS,)))
     if passing is None or cached is None:
         return None
-    # Without direct reads, or where the disk is slower with them, the copies out of the mapping are the faster way.
+    # Without direct reads, or where the disk is slower with them, copies out of the mapping are faster.
     if pace.keeps_mapping or not any(
         passing.reads_direct(host) for host, _leaves in hosts if passing.mapped(host)
     ):
