@@ -15,6 +15,10 @@ from test_dpo_resume_keeps_base_reference import (  # noqa: E402, F401
     _run,
     _uses_ref_copy,
 )
+import _zoo_aggressive_cuda_spoof as _spoof  # noqa: E402
+
+# Importing the harness is not enough: conftest undoes its spoof after the first file that loads it.
+_spoof.apply()
 
 TRAINERS = ["DPOTrainer", "KTOTrainer"]
 

@@ -37,9 +37,12 @@ def _trl_has_assistant_only_loss():
 if not _trl_has_assistant_only_loss():
     pytest.skip("this TRL's SFTConfig has no assistant_only_loss", allow_module_level = True)
 
-# The fake-train harness applies the CUDA spoof at import.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_trl_fake_train_cpu as _harness  # noqa: E402
+import _zoo_aggressive_cuda_spoof as _spoof  # noqa: E402
+
+# Importing the harness is not enough: conftest undoes its spoof after the first file that loads it.
+_spoof.apply()
 
 
 @pytest.fixture(scope = "module", autouse = True)
