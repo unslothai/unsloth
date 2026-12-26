@@ -506,8 +506,9 @@ class TextPreprocessor:
             "warnings": [],
         }
 
-        # None means a mapping-like (DataFrame, dict), which this method accepts.
         column_names = getattr(dataset, "column_names", None)
+        if column_names is None and callable(getattr(dataset, "keys", None)):
+            column_names = dataset.keys()
         if column_names is None or "text" in column_names:
             texts = _iter_column(dataset, "text")
 
