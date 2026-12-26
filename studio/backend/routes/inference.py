@@ -19024,10 +19024,9 @@ def _visible_gpu_memory_gb() -> dict[int, tuple[float, float]]:
         try:
             index = int(device["index"])
             total = float(device["vram_total_gb"])
-            used = float(device["vram_used_gb"])
+            live[index] = (float(hardware.device_free_vram_gb(device)), total)
         except (KeyError, TypeError, ValueError):
             continue
-        live[index] = (max(total - used, 0.0), total)
     return live
 
 
@@ -19192,7 +19191,7 @@ def _wait_for_native_audio_gpu_free_gb(
     max_wait: float = 5.0,
     interval: float = 0.25,
 ) -> bool:
-    from utils.hardware import get_visible_gpu_utilization
+    from utils.hardware import device_free_vram_gb, get_visible_gpu_utilization
     deadline = time.monotonic() + max(max_wait, 0.0)
     while True:
         try:
@@ -19202,9 +19201,7 @@ def _wait_for_native_audio_gpu_free_gb(
             for device in devices:
                 if int(device["index"]) != int(gpu_index):
                     continue
-                total = float(device["vram_total_gb"])
-                used = float(device["vram_used_gb"])
-                if max(total - used, 0.0) >= required_gb:
+                if float(device_free_vram_gb(device)) >= required_gb:
                     return True
         except (KeyError, TypeError, ValueError, OverflowError):
             pass
@@ -57635,6 +57632,24 @@ async def diffusion_download_plan(
             memory_verdict = not training,
         )
         if fam is not None and planner is backend:
+            from utils.torch_warmup import warm_media_imports_on_page_open
+
+            if not training:
+                hosted_int8 = kind == "pipeline" and any(
+                    name.endswith("-INT8-ConvRot.safetensors") and "-text_encoder-" not in name
+                    for entry in plan["entries"]
+                    for name in entry["files"]
+                )
+                warm_media_imports_on_page_open(
+                    to_download = plan["total_bytes"],
+                    then = functools.partial(
+                        backend.prepare_beside_download,
+                        fam,
+                        int8 = hosted_int8,
+                        speed_mode = request.speed_mode,
+                        gpu_ordinal = gpu_ordinal,
+                    ),
+                )
             from core.inference.diffusion import _memory_request_forces_offload
             from core.inference.diffusion_transformer_quant import plan_precision_options
 

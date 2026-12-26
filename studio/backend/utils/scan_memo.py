@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import functools
 import inspect
+import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Callable, Hashable, Iterator, Optional, TypeVar
@@ -15,6 +16,7 @@ _T = TypeVar("_T")
 _scope: ContextVar[Optional[dict]] = ContextVar("studio_scan_memo", default = None)
 # Marks an ended scope so outliving tasks or threads stop using it.
 _CLOSED = object()
+_STARTED = object()
 # Stops a same-scope retry reusing old roots.
 _generation = 0
 
@@ -30,7 +32,7 @@ def scan_memo() -> Iterator[None]:
     if current is not None and _CLOSED not in current:
         yield
         return
-    memo: dict = {}
+    memo: dict = {_STARTED: time.time_ns()}
     token = _scope.set(memo)
     try:
         yield
@@ -42,6 +44,16 @@ def scan_memo() -> Iterator[None]:
 def scan_memo_active() -> bool:
     memo = _scope.get()
     return memo is not None and _CLOSED not in memo
+
+
+def scan_started_ns() -> Optional[int]:
+    memo = _scope.get()
+    return None if memo is None or _CLOSED in memo else memo[_STARTED]
+
+
+def remembered(key: Hashable) -> Any:
+    memo = _scope.get()
+    return None if memo is None or _CLOSED in memo else memo.get((_generation, key))
 
 
 def memoized(key: Hashable, compute: Callable[[], _T]) -> _T:

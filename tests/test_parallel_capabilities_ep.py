@@ -653,3 +653,10 @@ def test_shard_model_refuses_offload_layers_under_ep(monkeypatch):
     monkeypatch.setattr(layout_offload, "asked", lambda model: (1, None))
     with pytest.raises(RuntimeError, match = "offload_layers"):
         fsdp2_native.shard_model(model, fsdp2_native.FSDP2Config())
+
+
+def test_full_finetuning_with_split_experts_in_stages_is_refused():
+    """Saving the whole model gathers the stages, not the experts of a stage's other ranks."""
+    two = dict(pp = 2, pp_schedule = "gpipe", mode = "full", expert_lora = False)
+    assert "no numeric parity" in _refusal(_ep_query(**two))
+    caps.check(_ep_query(**{**two, "dp": 1, "ep": 1}))

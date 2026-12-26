@@ -2866,6 +2866,12 @@ class PipelineParallel:
         self.replica = (
             None  # pp_env: the whole model is in place (for_inference / generate / exports)
         )
+        # Recorded on the whole model: a stage can be frozen while the others train.
+        self.full_finetuning = not hasattr(model, "peft_config") and any(
+            p.requires_grad for p in model.parameters()
+        )
+        self._unsplit = []
+        self._tied_keys = ()
         self._tower_adapter = None  # pp rank 0: the CPU copy save_adapter writes
         self._tower_live = None  # keep_replica: the kept towers' own parameters, on every rank
         self._tower_trainables = []
@@ -3757,6 +3763,62 @@ class PipelineParallel:
                 for key, value in read.get(adapter, {}).items():
                     state[key].data.copy_(value)
 
+    def whole_state_dict(self):
+        """Collective: the one-process state dict on global rank 0's CPU, None on the other ranks."""
+        import torch.distributed as dist
+
+        from .tp_replica import _comm_device
+
+        if self.dp_mesh is not None:
+            raise NotImplementedError(
+                "Unsloth: a pipeline stage sharded by FSDP2 cannot save the whole model yet."
+            )
+        state = self.model.state_dict()
+        if self.tp_mesh is not None:
+            from .tp_native import tp_full_state_dict
+            state = tp_full_state_dict(self.model, to_cpu = True)
+        own = {
+            name: tensor.detach()
+            for name, tensor in state.items()
+            if not name.startswith(self._foreign_prefixes)
+        }
+        plans = [None] * self.num_stages
+        dist.all_gather_object(plans, _tensor_plan(own), group = self.group)
+        device = _comm_device(self.group, self.device)
+        if self.composed and self._global_ranks[0] != 0:
+            return None
+        whole = {}
+        if self.stage_index == 0:
+            whole.update({name: tensor.cpu() for name, tensor in own.items()})
+            for prefix, module in self._unsplit:
+                whole.update({prefix + k: v.cpu() for k, v in module.state_dict().items()})
+        for index, plan in enumerate(plans[1:], start = 1):
+            for name, shape, dtype in plan:
+                if self.stage_index == index:
+                    dist.send(own[name].contiguous().to(device), self._global_ranks[0], self.group)
+                elif self.stage_index == 0:
+                    tensor = torch.empty(shape, dtype = dtype, device = device)
+                    dist.recv(tensor, self._global_ranks[index], self.group)
+                    whole.setdefault(name, tensor.cpu())
+        if whole and self._tied_keys:
+            embed, head = self._tied_keys
+            whole[head] = whole[embed]  # shared again, so it is written once
+        return whole if self.stage_index == 0 else None
+
+    def save_model(self, save_directory, **kwargs):
+        from .tp_native import _agree_write
+
+        whole = self.whole_state_dict()
+        kwargs.pop("state_dict", None)
+
+        def write():
+            if whole is not None:
+                type(self.parts.inner).save_pretrained(
+                    self.parts.inner, save_directory, state_dict = whole, **kwargs
+                )
+
+        _agree_write(write, None if self.composed else self.group)
+
     def _merge_tower_adapter(self, merged):
         for adapter, state in (self._tower_adapter or {}).items():
             if adapter in merged:
@@ -3829,6 +3891,10 @@ class PipelineParallel:
         from .tp_native import _agree_write
 
         _agree_write(write, group)
+
+
+def _tensor_plan(state):
+    return [(name, tuple(t.shape), t.dtype) for name, t in state.items()]
 
 
 def _default_activation_dtype(model, parts):
@@ -4077,6 +4143,15 @@ def apply_pipeline_parallel(
     is_first, is_last = pp_stage.is_first, pp_stage.is_last
     layers = parts.layers
     kept = [] if config.keep_replica else None
+    unsplit = []
+    if rank == 0 and pp_stage.full_finetuning:
+        modules = [module for _, _, module in parts.towers]
+        if parts.ple is not None:
+            modules.append(parts.decoder._modules[parts.ple.table])
+        names = {id(module): name for name, module in model.named_modules()}
+        unsplit = [(names[id(module)] + ".", module) for module in modules]
+        if parts.tied:
+            pp_stage._tied_keys = [f"{names[id(m)]}.weight" for m in (parts.embed, parts.lm_head)]
     if parts.towers:
         live = _tower_adapter_state(model, parts) if rank == 0 or kept is not None else None
         if rank == 0 and live:
@@ -4145,6 +4220,7 @@ def apply_pipeline_parallel(
         if kept is not None:
             kept.append((parent, attr, parts.lm_head, lm_head))
         setattr(parent, attr, lm_head)
+    pp_stage._unsplit = [(name, m if kept is not None else m.cpu()) for name, m in unsplit]
     # Norms before the layer list feed the first stage, later ones the last; frozen on non-owner stages.
     order = list(parts.decoder._modules)
     foreign = list(ple_foreign)

@@ -696,6 +696,7 @@ def prepare_for_training_mode(f):
             use_gc = _model._unsloth_gradient_checkpointing
         else:
             use_gc = getattr(self.args, 'gradient_checkpointing', True)
+        self._unsloth_run_checkpointing = use_gc
         if hasattr(self, 'model') and hasattr(self.model, "training"):
             _was_training = self.model.training
         if hasattr(self, 'model') and hasattr(self.model, "for_training"):
@@ -1444,7 +1445,7 @@ def _decode_promote():
 
 
 def _start_rollout_parking(trainer):
-    """UNSLOTH_PARK_OPTIMIZER_DURING_ROLLOUT: 1 parks, 0 never; unset, only if all offloaded layers then fit on GPU"""
+    """UNSLOTH_PARK_OPTIMIZER_DURING_ROLLOUT: 1 always parks, 0 never; auto for a full lift or a busy expert cache"""
     rollout = {"record": None, "swapper": None, "model": getattr(trainer, "model", None)}
     setting = os.environ.get("UNSLOTH_PARK_OPTIMIZER_DURING_ROLLOUT", "auto").strip().lower()
     if setting not in ("1", "auto") or not _park_optimizer_enabled(trainer):
@@ -1458,10 +1459,12 @@ def _start_rollout_parking(trainer):
             trainer._unsloth_park_count = getattr(trainer, "_unsloth_park_count", 0) + 1
         return rollout["record"] is not None
 
-    def make_room(missing):
+    def make_room(missing, *, max_bytes = None):
         if rollout["record"] is not None:
             return False
         size = _parkable_optimizer_bytes(trainer)
+        if max_bytes is not None and size > max_bytes:
+            return False
         # A second rollout reuses the host buffers of the first.
         if size < missing or (
             not getattr(trainer, "_unsloth_park_buffers", None) and _host_ram_left() < size
@@ -1510,15 +1513,10 @@ def _wrap_grpo_generate_and_score(trainer_cls):
             return original(self, *args, **kwargs)
         finally:
             _end_rollout_parking(parking)
-            if (
-                was_training is False
-                and hasattr(self, "model")
-                and hasattr(self.model, "for_inference")
-            ):
-                try:
-                    self.model.for_inference()
-                except Exception:
-                    pass
+            if was_training is False:
+                # Not for_inference(): it also switches gradient checkpointing off, and a step that
+                # reuses a rollout would train without it.
+                self.model.eval()
 
     wrapped._unsloth_restore_training_wrapped = True
     trainer_cls._generate_and_score_completions = wrapped
@@ -4874,6 +4872,8 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
     patched_trainer = getattr(created_module, f"Unsloth{RLTrainer_name}")
     if trainer_file == "grpo_trainer":
         _patch_resume_from_checkpoint_memory(patched_trainer)
+    elif RLTrainer_name in ("DPOTrainer", "KTOTrainer"):
+        _patch_base_reference_resume(patched_trainer)
 
     exec(
         f"trl.{RLTrainer_name} = created_module.Unsloth{RLTrainer_name}",
@@ -5295,9 +5295,96 @@ def _guard_ref_adapter_for_tp(init, trainer = "DPOTrainer"):
         indent = match.group("indent")
         lines = match.group(0).split("\n")
         body = "\n".join("    " + line if line.strip() else line for line in lines)
-        return f"{indent}if not _unsloth_tp_skip_ref_adapter(model, {trainer!r}):\n{body}"
+        return (
+            f"{indent}self._unsloth_base_reference = _unsloth_tp_skip_ref_adapter(model, {trainer!r})\n"
+            f"{indent}if not self._unsloth_base_reference:\n{body}"
+        )
 
     return _DPO_REF_ADAPTER_BLOCK.sub(_guard, init, count = 1)
+
+
+def _patch_base_reference_resume(cls):
+    """Resuming a fresh-LoRA checkpoint loaded as the model must keep the base as reference, not its trained copy."""
+    save = method_to_wrap(cls, "_save")
+    load = method_to_wrap(cls, "_load_from_checkpoint")
+    if save is None or load is None or getattr(load, "_unsloth_base_resume", False):
+        return
+    from .fsdp2_native import is_native_fsdp2
+
+    marker = "unsloth_base_reference"
+
+    @functools.wraps(save)
+    def _save(
+        self,
+        output_dir = None,
+        *args,
+        **kwargs,
+    ):
+        result = save(self, output_dir, *args, **kwargs)
+        folder = str(output_dir or self.args.output_dir)
+        if os.path.basename(os.path.normpath(folder)).startswith("checkpoint-"):
+            path = os.path.join(folder, marker)
+            if getattr(self, "_unsloth_base_reference", False):
+                with open(path, "w", encoding = "utf-8") as f:
+                    f.write("1\n")
+            elif os.path.isfile(path):
+                os.remove(path)
+        return result
+
+    @functools.wraps(load)
+    def _load_from_checkpoint(
+        self,
+        resume_from_checkpoint,
+        model = None,
+        **kwargs,
+    ):
+        result = load(self, resume_from_checkpoint, model = model, **kwargs)
+        # Sharded models cannot drop an adapter: FSDP passes its own model; native FSDP2 shards self.model.
+        if (
+            model is None
+            and not is_native_fsdp2(self.model)
+            and getattr(self, "_unsloth_base_reference", None) is False
+            and getattr(self, "ref_model", None) is None
+            and "ref" in getattr(self.model, "peft_config", {})
+            and os.path.isfile(os.path.join(resume_from_checkpoint, marker))
+            and not os.path.isdir(os.path.join(resume_from_checkpoint, "ref"))
+        ):
+            self.model.delete_adapter("ref")
+            self._unsloth_base_reference = True
+            _rescore_base_reference(self)
+            logger.info(
+                "Unsloth: this checkpoint was trained against the base model, so the base stays the reference."
+            )
+        return result
+
+    _load_from_checkpoint._unsloth_base_resume = True
+    cls._save = _save
+    cls._load_from_checkpoint = _load_from_checkpoint
+
+
+def _rescore_base_reference(trainer):
+    args = trainer.args
+    if not getattr(args, "precompute_ref_log_probs", False):
+        return
+    if getattr(trainer, "_precompute_model_hash", None) is not None:
+        trainer._precompute_model_hash += "-unsloth-base"
+
+    def rescore(dataset, name, batch_size):
+        columns = [c for c in dataset.column_names if re.fullmatch(r"ref(erence)?_(\w+_)?logps", c)]
+        if not columns:
+            return dataset
+        return trainer._precompute_ref_logps(dataset.remove_columns(columns), name, batch_size)
+
+    size = getattr(args, "precompute_ref_batch_size", None)
+    if trainer.train_dataset is not None:
+        trainer.train_dataset = rescore(
+            trainer.train_dataset, "train", size or args.per_device_train_batch_size
+        )
+    size = size or args.per_device_eval_batch_size
+    if isinstance(trainer.eval_dataset, dict):
+        trainer.eval_dataset = {k: rescore(d, k, size) for k, d in trainer.eval_dataset.items()}
+    elif trainer.eval_dataset is not None:
+        trainer.eval_dataset = rescore(trainer.eval_dataset, "eval", size)
 
 
 def _sharded_reference_hash(original, module):
@@ -8279,6 +8366,7 @@ def patch_trl_async_grpo():
             use_gc = getattr(model, "_unsloth_gradient_checkpointing", None)
             if not hasattr(model, "_unsloth_gradient_checkpointing"):
                 use_gc = getattr(getattr(self, "args", None), "gradient_checkpointing", True)
+            self._unsloth_run_checkpointing = use_gc
             try:
                 from ._utils import _unsloth_reset_stray_compile_cache
                 _unsloth_reset_stray_compile_cache(self)

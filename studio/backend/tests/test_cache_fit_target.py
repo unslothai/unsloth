@@ -496,3 +496,56 @@ def test_qwen4_q4_on_16_gb_moves_the_fit_target_and_both_limits_together(tmp_pat
     assert on["env_added"] == {**today, pool: "288", graphs: "224"}
     assert H.flag(user["argv"], "--fit-target") != "608"
     assert user["env_added"].get(pool) == "192" and graphs not in user["env_added"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_qwen36_moves_the_fit_target_and_both_limits_together(tmp_path):
+    limit, switch = "LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "UNSLOTH_MOE_PROMPT_FREE_FLOOR"
+    lib = {"pin_oi_lib": True}
+    cards = {
+        "10": ("v10|g4|r64", {}, "704", "320"),
+        "11": ("v12|g4|r64", {"total_mib": 11264, "free_mib": 10900}, "704", "320"),
+        "12": ("v12|g4|r64", {}, "640", "256"),
+        "16": ("v16|g4|r32", {}, "704", "320"),
+        "16desktop": ("v16|g4|r64", {"free_mib": 15053}, "640", "256"),
+        "16busy": ("v16|g4|r64", {"free_mib": 13400}, "640", "256"),
+        "mapped12": ("v12|g4|r32", {"avail_mib": 22 * 1024}, "640", "256"),
+        "mapped10": ("v10|g4|r32", {"avail_mib": 22 * 1024}, "704", "320"),
+        "24": ("v24|g4|r64", {}, None, None),
+    }
+    profiles = {**H.PROFILES}
+    for name, (_, card, *_rest) in cards.items():
+        profiles |= {
+            f"on{name}": {**lib, **card},
+            f"off{name}": {**lib, **card, "env": {switch: "0"}},
+        }
+    cell = "cuda-linux|qwen36_35b_a3b_q4kxl|{}|{}{}".format
+    ids = [cell(v, p, name) for name, (v, *_) in cards.items() for p in ("on", "off")]
+    plans = H.plan_variants(tmp_path, [(ids, {}, {})], profiles)[0]
+    for name, (v, _, target, room) in cards.items():
+        on, today = (plans[cell(v, p, name)][0] for p in ("on", "off"))
+        if target is None:
+            assert H.normalize(on["argv"], None) == H.normalize(today["argv"], None)
+            assert limit not in on["env_added"]
+            continue
+        assert H.flag(today["argv"], "--fit-target") == "512"
+        want = [
+            target if before == "--fit-target" else x
+            for before, x in zip(["", *today["argv"]], today["argv"])
+        ]
+        assert H.normalize(on["argv"], None) == H.normalize(want, None)
+        before = {k: x for k, x in today["env_added"].items() if k != switch}
+        assert limit not in before
+        assert on["env_added"] == {**before, limit: room, "GGML_CUDA_GRAPH_RESERVE_MIB": room}
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_qwen36_keeps_a_users_fit_target(tmp_path):
+    cell = "cuda-linux|qwen36_35b_a3b_q4kxl|v16|g4|r64|{}".format
+    profiles = {**H.PROFILES}
+    for ft in ("512", "1024"):
+        profiles["user" + ft] = {"pin_oi_lib": True, "env": {"LLAMA_ARG_FIT_TARGET": ft}}
+    ids = [cell("user512"), cell("user1024")]
+    for id_, (row, *_) in H.plan_variants(tmp_path, [(ids, {}, {})], profiles)[0].items():
+        assert H.flag(row["argv"], "--fit-target") != "704", id_
+        assert "LLAMA_MOE_LAYER_MAJOR_POOL_MIB" not in row["env_added"], id_

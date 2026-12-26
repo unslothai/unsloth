@@ -209,10 +209,10 @@ RULES = (
     ),
     Rule(
         "pp x mode",
-        "pipeline parallel full finetuning",
-        lambda q: q.pp > 1 and q.mode == "full",
-        "pipeline parallel trains LoRA adapters",
-        "use LoRA, or UNSLOTH_FSDP2=1 (dp) / UNSLOTH_TP_SIZE (tp) for full finetuning",
+        "pipeline parallel full finetuning with FSDP2 replicas",
+        lambda q: q.pp > 1 and q.mode == "full" and q.dp > 1 and q.fsdp2,
+        "the whole model is gathered from whole or tensor parallel stages when it is saved",
+        "pp alone, with tp or with DDP replicas, LoRA, or UNSLOTH_FSDP2=1 (dp) without pp",
     ),
     Rule(
         "pp x schedule",
@@ -1263,6 +1263,10 @@ _MOE_PP2_COMPILED = (
     "tests/test_pp_moe_checkpoint_gloo.py::test_pp2_block_compiled_trainer_matches_one_process"
 )
 _MOE_PP2_CASES = {"lora": "lora_attention", "lora+experts": "lora_experts", "qlora": "qlora"}
+_PP_FULL = (
+    "tests/test_pp_full_finetuning_gloo.py::"
+    "test_pp2_full_finetuning_matches_one_process_and_saves_one_model"
+)
 _MOE_PP2_MORE = "tests/test_pp_moe_families_gloo.py::test_pp2_moe_family_matches_one_process"
 _MOE_PP2_MORE_FAMILIES = (
     "qwen3_5_moe",
@@ -1655,7 +1659,9 @@ def _moe_note(family, precision, aux, mode):
                 "Mixtral, OLMoE, Qwen2-MoE and Ernie 4.5 MoE only (refused at the split)"
             )
         if precision == "full":
-            return "refused by the pp x mode rule (pipeline parallel trains LoRA adapters)"
+            return (
+                "no full finetuning run over pipeline stages for this family yet (Qwen3-MoE only)"
+            )
     if mode == "pp" and family in _MOE_PP2_FAMILIES:
         if family in _MOE_PP2_MORE_FAMILIES:
             return f"proven over two stages only ({_MOE_PP2_MORE}); more stages have not run"
@@ -1801,6 +1807,16 @@ def _moe_cells():
                                 )
                     if mode == "pp":
                         cells += _ep_pp_cells(name, match, family, precision, aux)
+                    if mode == "pp" and precision == "full" and family == "qwen3_moe" and not aux:
+                        cells.append(
+                            Cell(
+                                name + ", two stages",
+                                {**match, "pp": (2,), "block_swap": (False,)},
+                                f"{_PP_FULL}[qwen3_moe-sft]",
+                                f"{_PP_FULL}[qwen3_moe-sft]",
+                                "eager: no compiled region",
+                            )
+                        )
                     if (
                         mode == "cp"
                         and precision != "full"
