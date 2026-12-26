@@ -361,7 +361,7 @@ def _vec_chunk_ids(conn, doc):
     return sorted(r[0] for r in conn.execute(sql, (f"{doc}:%",)))
 
 
-@pytest.mark.parametrize("hint", ["mapped", "another_documents", "none"])
+@pytest.mark.parametrize("hint", ["mapped", "another_documents", "missing", "none"])
 def test_a_swap_replaces_exactly_its_vectors_whatever_rowids_it_is_handed(
     rag_conn, monkeypatch, hint
 ):
@@ -371,6 +371,8 @@ def test_a_swap_replaces_exactly_its_vectors_whatever_rowids_it_is_handed(
     assert {d: len(r) for d, r in known.items()} == {"d1": 3, "d2": 3}
     if hint == "another_documents":
         known["d1"] = known["d2"]
+    elif hint == "missing":
+        del known["d1"]
     monkeypatch.setattr(config, "effective_embedding_model", lambda fresh = False: "m")
     ids = ["d1:0", "d1:1", "d1:2"]
     hints = None if hint == "none" else known
@@ -381,6 +383,34 @@ def test_a_swap_replaces_exactly_its_vectors_whatever_rowids_it_is_handed(
     assert _vec_chunk_ids(rag_conn, "d2") == ["d2:0", "d2:1", "d2:2"]
     if hints is not None:
         assert sorted(known["d1"]) == sorted(store.vec_rowids_by_document(rag_conn, "kb_a")["d1"])
+
+
+def test_reembed_rechecks_absence_after_another_writer(rag_conn, monkeypatch):
+    monkeypatch.setattr(config, "effective_embedding_model", lambda fresh = False: "m")
+    for doc in ("a", "b"):
+        store.create_document(
+            rag_conn,
+            scope = "kb_a",
+            filename = "f",
+            sha256 = doc,
+            document_id = doc,
+            embedding_model = "old",
+        )
+        store.add_lexical_chunks(rag_conn, "kb_a", doc, [_chunk(0)])
+    rag_conn.commit()
+    snapshot = store.VectorRowidSnapshot(rag_conn, "kb_a")
+    writer = rag_db.get_connection()
+    try:
+        # Same model stamp and chunks, but the other writer populated b's missing vector.
+        assert store.replace_document_vectors(writer, "b", "old", ["b:0"], _vectors(1), "old", "m")
+    finally:
+        writer.close()
+    # Our own intervening commit must not make the stale snapshot trustworthy again.
+    for doc in ("a", "b"):
+        assert store.replace_document_vectors(
+            rag_conn, doc, "old", [f"{doc}:0"], _vectors(1, seed = 2), "m", "m", snapshot
+        )
+        assert _vec_chunk_ids(rag_conn, doc) == [f"{doc}:0"]
 
 
 def test_a_swap_after_a_width_change_writes_the_dropped_documents_vectors(rag_conn, monkeypatch):

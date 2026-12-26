@@ -592,6 +592,130 @@ def _count_scans(monkeypatch):
     return calls
 
 
+def _invalidate_scope(scope):
+    # Another writer stamps the same model while we encode.
+    with _connect() as writer:
+        writer.execute(
+            "UPDATE documents SET embedding_model=embedding_model WHERE scope=?", (scope,)
+        )
+        writer.commit()
+
+
+def test_cancel_during_rowid_refresh_leaves_the_encoded_document_for_resume(
+    models, tmp_path, monkeypatch
+):
+    scope = store.kb_scope("refresh")
+    ids = [_ingest(tmp_path, scope, f"{n}.txt", f"text {n}") for n in "ab"]
+    with _connect() as conn:
+        conn.execute("DROP TABLE chunks_vec")
+        conn.commit()
+
+    def invalidate_once(_texts):
+        models["fail"] = lambda texts: False
+        _invalidate_scope(scope)
+
+    models.update(model = NEW, fail = invalidate_once)
+    scan = store.vec_rowids_by_document
+    scans = []
+
+    def cancel_on_refresh(conn, scope):
+        scans.append(scope)
+        if len(scans) == 2:
+            reembed.cancel()
+        return scan(conn, scope)
+
+    monkeypatch.setattr(store, "vec_rowids_by_document", cancel_on_refresh)
+    job = _run_job()
+    assert scans == [scope, scope]
+    assert (job["status"], job["done"], job["failed"]) == ("cancelled", 1, 0)
+    assert reembed.stale_counts()["documents"] == 1
+    with _connect() as conn:
+        assert conn.execute("SELECT count(*) FROM chunks_vec").fetchone()[0] == 1
+    assert _run_job()["done"] == 1
+    assert all(_row(doc)[0] == embeddings.embedding_identity(NEW) for doc in ids)
+
+
+def test_dropped_vectors_need_no_repeat_scans_during_intermittent_writes(
+    models, tmp_path, monkeypatch
+):
+    scope = store.kb_scope("dropped")
+    ids = [_ingest(tmp_path, scope, f"{n}.txt", f"text {n}") for n in "abcd"]
+    with _connect() as conn:
+        rag_db.ensure_vec(conn, WIDTHS[NEW])
+        conn.commit()
+
+    writes = iter([True, False, True, False])
+
+    def intermittent_writer(_texts):
+        if next(writes):
+            _invalidate_scope(scope)
+
+    scans = []
+    scan = store.vec_rowids_by_document
+
+    def counted(conn, scope):
+        scans.append(scope)
+        return scan(conn, scope)
+
+    monkeypatch.setattr(store, "vec_rowids_by_document", counted)
+    models.update(model = NEW, fail = intermittent_writer)
+    assert _run_job()["done"] == len(ids)
+    assert len(scans) <= 1
+    with _connect() as conn:
+        rows = conn.execute("SELECT chunk_id FROM chunks_vec").fetchall()
+        assert sorted(r[0] for r in rows) == sorted(f"{doc}:0" for doc in ids)
+
+
+@pytest.mark.parametrize("existing_table, busy", [(False, False), (True, False), (True, True)])
+def test_rebuilding_missing_vectors_limits_partition_scans(
+    models, tmp_path, monkeypatch, existing_table, busy
+):
+    scope = store.kb_scope("K20")
+    ids = [_ingest(tmp_path, scope, f"{n}.txt", f"text {n}") for n in "abc"]
+    with _connect() as conn:
+        conn.execute("DROP TABLE chunks_vec")
+        if existing_table:
+            rag_db.ensure_vec(conn, WIDTHS[NEW])
+        conn.commit()
+
+    invalidations = []
+
+    def invalidate(_texts):
+        # A concurrent model stamp invalidates the scope even when the value stays the same.
+        with _connect() as writer:
+            writer.execute(
+                "UPDATE documents SET embedding_model=embedding_model WHERE id=?", (ids[0],)
+            )
+            invalidations.append(writer.total_changes)
+            writer.commit()
+        return False
+
+    if busy:
+        models["fail"] = invalidate
+    scans = []
+    connect = rag_db.get_connection
+
+    def traced():
+        conn = connect()
+        conn.set_trace_callback(
+            lambda sql: scans.append(sql) if "FROM chunks_vec WHERE scope=" in sql else None
+        )
+        return conn
+
+    monkeypatch.setattr(rag_db, "get_connection", traced)
+    models["model"] = NEW
+    assert ((job := _run_job())["status"], job["done"]) == ("completed", len(ids))
+    if busy:
+        assert len(invalidations) == len(ids) and all(invalidations)
+        # One initial map plus at most one fallback per invalidated document.
+        assert len(scans) <= 1 + len(ids)
+    else:
+        assert len(scans) == (1 if existing_table else 0)
+    with _connect() as conn:
+        rows = conn.execute("SELECT chunk_id FROM chunks_vec").fetchall()
+        assert sorted(r[0] for r in rows) == sorted(f"{doc}:0" for doc in ids)
+
+
 def test_a_job_scans_once_and_re_reads_only_the_next_document(models, tmp_path, monkeypatch):
     monkeypatch.setattr(reembed, "_RESCAN_SECONDS", 3600.0)
     ids = [_ingest(tmp_path, store.kb_scope("K20"), f"{n}.txt", f"text {n}") for n in "abcdef"]
