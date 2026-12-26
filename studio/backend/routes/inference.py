@@ -96,6 +96,7 @@ from urllib.parse import quote as _urlquote, unquote as _urlunquote
 
 # Model size extraction (shared with core/inference/llama_cpp.py)
 from utils.models import extract_model_size_b as _extract_model_size_b
+from utils.models.model_config import _ACTIVE_SIZE_RE
 from utils.models.checkpoints import is_full_finetune_output
 
 from utils.api_errors import (
@@ -6553,6 +6554,15 @@ _TOOL_CODE_TIP = (
     "Use code execution for math, calculations, data processing, or to parse "
     "and analyze information from tool results."
 )
+_TOOL_FILE_TIP = (
+    "You can create files: when the user asks for a {kinds} file, write it with the python tool, "
+    "and the user gets a download link. Word: python-docx, without Markdown signs. "
+    "PDF: write one HTML text per page, then doc = fitz.open(); "
+    "doc.new_page().insert_htmlbox(fitz.Rect(50, 50, 545, 790), html) for each page; doc.save(name)."
+)
+_TOOL_OFFICE_TIP = (
+    " Excel: openpyxl and PowerPoint: python-pptx, after pip install in the terminal tool."
+)
 # Small models claim to be sandboxed, so state the local environment outright.
 _LOCAL_CODE_TOOLS = ("python", "terminal", "edit_file")
 
@@ -6783,7 +6793,16 @@ def _build_tool_action_nudge(
             "missing fact if needed. Only change durable facts the user states, corrects or forgets."
         )
     model_size_b = _extract_model_size_b(model_name)
-    compact = brief or (model_size_b is not None and model_size_b < 9)
+    small = model_size_b is not None and model_size_b < 9
+    compact = brief or small
+    file_tip = ""
+    if small and "python" in tool_names and not _ACTIVE_SIZE_RE.search(model_name):
+        # pip would put its packages between the user's own files.
+        can_install = "terminal" in tool_names and not user_folder
+        kinds = "Word, PDF, Excel or PowerPoint" if can_install else "Word or PDF"
+        file_tip = _TOOL_FILE_TIP.format(kinds = kinds) + (_TOOL_OFFICE_TIP if can_install else "")
+        if has_artifact:
+            file_tip += " HTML or SVG: render_html instead."
     from core.inference.tools import mcp_server_notes
 
     app_notes = mcp_server_notes(tools, compact = compact)
@@ -6801,6 +6820,8 @@ def _build_tool_action_nudge(
         tips = [memory_tip]
         if brief and has_images:
             tips.append(_TOOL_IMAGES_TIP)
+        if brief:
+            tips.append(file_tip)
         if full_access and has_code:
             tips.append(_full_access_tip(code_tools))
         if folder_tip:
@@ -6828,6 +6849,8 @@ def _build_tool_action_nudge(
         tool_tip_parts.append(_TOOL_IMAGES_TIP)
     if has_code:
         tool_tip_parts.append(_TOOL_CODE_TIP)
+        if file_tip:
+            tool_tip_parts.append(file_tip)
         if full_access:
             tool_tip_parts.append(_full_access_tip(code_tools))
         if folder_tip:
