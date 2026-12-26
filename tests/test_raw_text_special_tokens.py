@@ -115,7 +115,6 @@ def test_text_chunks_cut_between_characters_not_inside_one(raw_text, byte_tokeni
 
 
 def test_text_chunks_cut_between_byte_fallback_characters(raw_text):
-    # Mistral and Llama 2 decoders turn a whole run of byte tokens into U+FFFD when one byte is missing.
     vocabulary = {f"<0x{byte:02X}>": byte for byte in range(256)}
     vocabulary.update({"[UNK]": 256, "[EOS]": 257})
     model = tokenizers.models.BPE(vocabulary, [], unk_token = "[UNK]", byte_fallback = True)

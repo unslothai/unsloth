@@ -22,8 +22,6 @@ class _MockTokenizer:
 
 
 class _ByteTokenizer:
-    """One token per UTF-8 byte, so a character is up to four tokens."""
-
     def __call__(
         self,
         text,
@@ -176,14 +174,13 @@ def test_chunk_data_does_not_over_split():
 
 def test_chunk_data_cuts_between_characters():
     text = "".join(chr(0x4E00 + i) + chr(0x1F600 + i % 64) + "é" * (i % 3) for i in range(150))
-    # The byte length shifts every window edge through all positions inside a character.
     for tokenizer, overlap, pad in product(
         (_ByteTokenizer(), _ByteFallbackTokenizer()), (0, 1, 2, 3, 16), range(12)
     ):
         document = "a" * pad + text
         kit = _make_kit(max_seq_length = 188, max_generation_tokens = 10, overlap = overlap)
         kit.tokenizer = tokenizer
-        _, contents = _chunk(document, kit = kit)  # max_tokens = 40
+        _, contents = _chunk(document, kit = kit)
         end = 0
         for content in contents:
             assert "\ufffd" not in content, (overlap, pad, content)
@@ -205,7 +202,6 @@ def test_chunk_data_omits_windows_without_a_whole_character():
 
 def test_chunk_data_keeps_spaces_before_punctuation():
     class CleanUpTokenizer(_ByteTokenizer):
-        # Llama 3 ships this on, and transformers 4 applies it in decode().
         clean_up_tokenization_spaces = True
 
         def decode(

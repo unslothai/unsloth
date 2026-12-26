@@ -34,7 +34,6 @@ def _character_cut(
     idx,
     step = -1,
 ):
-    """Move a cut inside a multi-token character (U+FFFD on both sides) to its edge, at most 3 tokens."""
     decode = tokenizer.decode
     for at in range(idx, idx + 4 * step, step):
         if not 0 < at < len(tokens):
@@ -44,8 +43,7 @@ def _character_cut(
             left, right = decode(tokens[lo:at]), decode(tokens[at : at + 4])
             if not (left.endswith("\ufffd") and right.startswith("\ufffd")):
                 return at
-            # Only a split character gets shorter when joined; literal U+FFFD does not. Byte-fallback decoders
-            # (Mistral, Llama 2) garble a whole run of byte tokens, so try every window a character can fill.
+            # Only a split character shrinks when joined; byte-fallback decoders garble whole runs, so try every window.
             if not any(
                 len(decode(tokens[start:end]))
                 < len(decode(tokens[start:at])) + len(decode(tokens[at:end]))
@@ -53,7 +51,7 @@ def _character_cut(
                 for end in range(at + 1, min(start + 4, len(tokens)) + 1)
             ):
                 return at
-        except UnicodeDecodeError:  # errors="strict" tokenizers: keep the plain cut.
+        except UnicodeDecodeError:
             return at
     return idx
 
