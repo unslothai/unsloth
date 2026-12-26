@@ -19811,6 +19811,13 @@ async def _override_gpu_ids_still_resolve(
 ) -> bool:
     """Checks the pin's stored index space first: Vulkan ordinals and CUDA ids name different devices."""
     try:
+        if runtime is not None and not runtime.allows_stock_recovery:
+            # A host CUDA/HIP ordinal is not proof of the named child device.
+            # Vulkan selection uses the child's own ordinal namespace instead.
+            if stored_index_kind != "vulkan":
+                return False
+            await asyncio.to_thread(LlamaCppBackend.resolve_selected_gpu_pin, runtime, gpu_ids)
+            return True
         from utils.hardware import DeviceType, get_device
         from utils.hardware.hardware import (
             resolve_requested_gpu_ids,
@@ -19820,14 +19827,7 @@ async def _override_gpu_ids_still_resolve(
 
         # One hop: resolve_requested_gpu_ids() calls get_device() and waits on the detection lock.
         def _device_and_resolution() -> tuple[object, bool, list]:
-            if runtime is not None and not runtime.allows_stock_recovery:
-                from utils.llama_runtime_resolution import assert_current_authority
-                assert_current_authority(runtime)
-                if not runtime.executable:
-                    raise RuntimeError("Selected llama.cpp runtime is unavailable")
-                is_vulkan = LlamaCppBackend._is_vulkan_backend(runtime.executable)
-            else:
-                is_vulkan = LlamaCppBackend._is_vulkan_backend()
+            is_vulkan = LlamaCppBackend._is_vulkan_backend()
             device = get_device()
             if device == DeviceType.CPU and not is_vulkan:
                 torchless_ids = torchless_cuda_gpu_ids()
@@ -19854,19 +19854,14 @@ async def _override_gpu_ids_still_resolve(
             return False
         if is_vulkan and resolved:
             # Vulkan ordinals are their own index space, so presence needs the ggml probe.
-            if runtime is not None and not runtime.allows_stock_recovery:
-                probed = await asyncio.to_thread(LlamaCppBackend.selected_vulkan_device_ordinals, runtime)
-                if probed is None or not {int(gpu_id) for gpu_id in resolved}.issubset(probed):
+            binary = LlamaCppBackend._find_llama_server_binary()
+            if binary:
+                probed = {
+                    gpu[0]
+                    for gpu in await asyncio.to_thread(LlamaCppBackend._get_gpu_memory, binary)
+                }
+                if not {int(gpu_id) for gpu_id in resolved}.issubset(probed):
                     return False
-            else:
-                binary = LlamaCppBackend._find_llama_server_binary()
-                if binary:
-                    probed = {
-                        gpu[0]
-                        for gpu in await asyncio.to_thread(LlamaCppBackend._get_gpu_memory, binary)
-                    }
-                    if not {int(gpu_id) for gpu_id in resolved}.issubset(probed):
-                        return False
         return True
     except Exception:
         return False
@@ -19908,20 +19903,24 @@ async def _resolve_gguf_gpu_ids_for_request(
     if not gpu_ids:
         return None, False
 
+    if runtime is not None and not runtime.allows_stock_recovery:
+        if diffusion_kind is _DIFFUSION_KIND_UNSET:
+            diffusion_kind = _classify_diffusion_gguf(config)
+        if diffusion_kind is not False:
+            raise HTTPException(status_code = 400, detail = "Named runtime GPU selection requires a supported GGUF chat model")
+        try:
+            resolved = await asyncio.to_thread(LlamaCppBackend.resolve_selected_gpu_pin, runtime, gpu_ids)
+        except ValueError as exc:
+            raise HTTPException(status_code = 400, detail = str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code = 409, detail = str(exc)) from exc
+        return resolved, True
+
     from utils.hardware import DeviceType, get_device
     from utils.hardware.hardware import resolve_requested_gpu_ids
 
     llama_backend = get_llama_cpp_backend()
-    selected_binary = None
-    if runtime is not None and not runtime.allows_stock_recovery:
-        from utils.llama_runtime_resolution import assert_current_authority
-        assert_current_authority(runtime)
-        selected_binary = runtime.executable
-        if not selected_binary:
-            raise HTTPException(status_code = 409, detail = "Selected llama.cpp runtime is unavailable")
-        is_vulkan_build = await asyncio.to_thread(llama_backend._is_vulkan_backend, selected_binary)
-    else:
-        is_vulkan_build = await asyncio.to_thread(llama_backend.is_vulkan_build)
+    is_vulkan_build = await asyncio.to_thread(llama_backend.is_vulkan_build)
     if diffusion_kind is _DIFFUSION_KIND_UNSET:
         diffusion_kind = _classify_diffusion_gguf(config)
     confirmed_diffusion = diffusion_kind is True
@@ -19968,7 +19967,7 @@ async def _resolve_gguf_gpu_ids_for_request(
         and not ids_are_vulkan_ordinals
         and definitively_non_diffusion
         and callable(lacks_gpu_lib)
-        and await asyncio.to_thread(lacks_gpu_lib, *([selected_binary] if selected_binary else []))
+        and await asyncio.to_thread(lacks_gpu_lib)
     ):
         raise HTTPException(
             status_code = 400,
@@ -20002,16 +20001,8 @@ async def _resolve_gguf_gpu_ids_for_request(
         raise HTTPException(status_code = 400, detail = str(exc)) from exc
 
     if ids_are_vulkan_ordinals and resolved:
-        if selected_binary:
-            try:
-                probed = await asyncio.to_thread(LlamaCppBackend.selected_vulkan_device_ordinals, runtime)
-            except RuntimeError:
-                probed = None
-            if probed is None:
-                raise HTTPException(status_code = 409, detail = "Selected llama.cpp runtime device inventory is unavailable")
-        else:
-            binary = LlamaCppBackend._find_llama_server_binary()
-            probed = ({gpu[0] for gpu in await asyncio.to_thread(LlamaCppBackend._get_gpu_memory, binary)} if binary else None)
+        binary = LlamaCppBackend._find_llama_server_binary()
+        probed = ({gpu[0] for gpu in await asyncio.to_thread(LlamaCppBackend._get_gpu_memory, binary)} if binary else None)
         if probed is not None:
             wanted = {int(gpu_id) for gpu_id in resolved}
             if not wanted.issubset(probed):

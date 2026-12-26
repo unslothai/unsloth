@@ -25732,6 +25732,28 @@ class LlamaCppBackend:
             ordinals.add(number)
         return ordinals
 
+    @classmethod
+    def resolve_selected_gpu_pin(cls, runtime, gpu_ids) -> list[int]:
+        """Prove a named pin in the selected child's namespace, not the host's.
+
+        Physical CUDA/HIP mapping is not qualified by device names or host ordinals.
+        Until a stable physical identity is available those pins fail closed.
+        Vulkan presence proves the ordinal, not corresponding physical capacity.
+        """
+        cls._assert_selected_runtime_current(runtime)
+        if not runtime.executable or not cls._is_vulkan_backend(runtime.executable):
+            raise RuntimeError("Selected runtime physical GPU mapping is not verified")
+        requested = list(gpu_ids)
+        if any(type(index) is not int or index < 0 for index in requested) or len(set(requested)) != len(requested):
+            raise ValueError("Invalid GPU selection: expected distinct non-negative Vulkan ordinals")
+        probed = cls.selected_vulkan_device_ordinals(runtime)
+        if probed is None:
+            raise RuntimeError("Selected llama.cpp runtime device inventory is unavailable")
+        if not set(requested).issubset(probed):
+            raise ValueError(f"Requested Vulkan GPU ordinal(s) {sorted(requested)} not present. Available Vulkan devices: {sorted(probed)}.")
+        cls._assert_selected_runtime_current(runtime)
+        return requested
+
     @staticmethod
     def _is_vulkan_backend(binary: Optional[str] = None) -> bool:
         """Vulkan is identified by its ggml lib; CUDA or HIP beside it defers to that backend."""
@@ -43582,6 +43604,10 @@ class LlamaCppBackend:
             if intent.cpu_fallback:
                 raise RuntimeError("Named llama.cpp runtime cannot use a stock CPU fallback bundle")
             self._assert_selected_runtime_current(selected_runtime)
+            if intent.gpu_ids:
+                if intent.expected_gpu_index_kind != "vulkan" or intent.gpu_ids_are_vulkan_ordinals is not True:
+                    raise RuntimeError("Selected runtime physical GPU mapping or index namespace is not verified")
+                self.resolve_selected_gpu_pin(selected_runtime, intent.gpu_ids)
 
         def _load_cancelled() -> bool:
             return self._cancel_event.is_set() or bool(

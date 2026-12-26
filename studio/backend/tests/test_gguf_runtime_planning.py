@@ -1104,3 +1104,33 @@ def test_named_resident_gpu_namespace_comes_from_observed_launch(tmp_path,regist
     assert ri._resident_named_gpu_index_kind(backend) is None
     assert "requested_gpu_index_kind" in InferenceStatusResponse.model_fields
     assert "requested_gpu_index_kind" in LoadResponse.model_fields
+
+
+@pytest.mark.parametrize("kind", ["physical", "cuda_device"])
+def test_named_non_vulkan_pin_does_not_borrow_host_mapping(tmp_path, registry_db, signed_owner, monkeypatch, kind):
+    import asyncio
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from core.inference.llama_cpp import LlamaCppBackend as cls, GgufLoadIntent
+    from routes import inference as ri
+    from utils import hardware
+    from utils.hardware import hardware as hw
+    pid, _ = _register(tmp_path)
+    runtime = cls.resolve_selected_runtime(pid)
+    monkeypatch.setattr(cls, "_is_vulkan_backend", staticmethod(lambda binary: False))
+    monkeypatch.setattr(cls, "_backend_lacks_gpu_lib", lambda *args: False)
+    monkeypatch.setattr(ri, "get_llama_cpp_backend", lambda: cls.__new__(cls))
+    monkeypatch.setattr(hardware, "get_device", lambda: hardware.DeviceType.CUDA)
+    monkeypatch.setattr(hw, "resolve_requested_gpu_ids", lambda ids, **kw: ids)
+    monkeypatch.setattr(hw, "current_gpu_index_kind", lambda _: kind)
+    # A host index alone proves nothing about the selected runtime's device.
+    assert not asyncio.run(ri._override_gpu_ids_still_resolve([0], kind, runtime=runtime))
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(ri._resolve_gguf_gpu_ids_for_request(SimpleNamespace(), [0], diffusion_kind=False, runtime=runtime))
+    assert exc.value.status_code == 409
+    backend = cls(manages_processes=False)
+    monkeypatch.setattr(backend, "_kill_process", lambda: pytest.fail("resident was killed before placement verification"))
+    monkeypatch.setattr(cls, "_NAMED_RUNTIME_LAUNCH_READY", True)
+    with pytest.raises(RuntimeError, match="physical"):
+        backend.load_model(GgufLoadIntent(model_identifier="org/model", runtime=runtime,
+                                          gpu_ids=(0,), expected_gpu_index_kind=kind))
