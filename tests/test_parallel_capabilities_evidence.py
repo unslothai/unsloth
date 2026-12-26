@@ -676,6 +676,33 @@ def test_qwen3_moe_qlora_under_pp_is_supported_over_two_stages_only():
         caps.check(caps.Query(**kw, pp = 4))
 
 
+@pytest.mark.parametrize("memory", ["none", "gc", "unsloth_offload"])
+@pytest.mark.parametrize("compiled", ["eager", "block"])
+@pytest.mark.parametrize("family", ["qwen3_5_moe", "qwen4_exp", "qwen4_moe", "gemma4", "nemochonk"])
+def test_moe_families_train_over_two_stages_with_default_settings(family, compiled, memory):
+    for kw in ({}, {"expert_lora": True}, {"mode": "qlora"}, {"router_aux_loss": True}):
+        query = caps.Query(
+            trainer = "sft",
+            family = family,
+            moe = True,
+            **{"mode": "lora", **kw},
+            pp = 2,
+            pp_schedule = "1f1b",
+            memory = memory,
+            compile = compiled,
+            torch = (2, 14),
+        )
+        status, cell = caps.cell_status(query)
+        if kw.get("router_aux_loss") and not family.startswith("qwen"):
+            assert status != "supported", cell
+            continue
+        assert status == "supported" and not cell.missing(), (family, kw, cell)
+        assert f"[{family}-" in cell.parity, cell
+        if compiled == "eager" and memory != "none":
+            packed = caps.cell_status(dataclasses.replace(query, packing = True))[0]
+            assert (packed == "supported") == (family != "nemochonk"), (family, kw)
+
+
 def test_gemma4_moe_lora_under_pp_follows_its_gloo_evidence():
     kw = dict(trainer = "sft", family = "gemma4", moe = True, mode = "lora", pp = 2, pp_schedule = "1f1b")
     for extra in (
@@ -684,10 +711,10 @@ def test_gemma4_moe_lora_under_pp_follows_its_gloo_evidence():
     ):  # the Trainer path trains a multimodal checkpoint on text
         query = caps.Query(**{**kw, **extra})
         status, cell = caps.cell_status(query)
-        assert status == "supported" and "gemma4_moe" in cell.parity, (extra, cell)
+        assert status == "supported" and "gemma4" in cell.parity, (extra, cell)
         caps.check(query)
-    for extra in ({"expert_lora": True}, {"router_aux_loss": True}):
-        assert caps.cell_status(caps.Query(**{**kw, **extra}))[0] != "supported", extra
+    query = caps.Query(**kw, router_aux_loss = True)
+    assert caps.cell_status(query)[0] != "supported"
 
 
 @pytest.mark.parametrize("memory", ["none", "gc", "unsloth_offload"])
@@ -892,7 +919,7 @@ def test_qwen4_exp_pp_under_block_compile_follows_its_2xt4_evidence(schedule, cl
     assert (
         status == "supported" and cell.name.endswith(", block compile") and not cell.missing()
     ), cell
-    assert "qwen4_exp_lora_experts_aux_off_gpipe" in cell.parity
+    assert "tests/test_pp_moe_families_gloo.py" in cell.parity
     assert cell.compile.startswith("tests/test_pp_block_compile_qwen4exp_nccl.py::"), cell.compile
     clean_env.setenv("UNSLOTH_PARALLEL_STRICT", "1")
     caps.check(query)
@@ -905,11 +932,9 @@ def test_qwen4_exp_pp_under_block_compile_follows_its_2xt4_evidence(schedule, cl
     [
         {"torch": (2, 12)},
         {"pp": 4},
-        {"expert_lora": False},
-        {"router_aux_loss": True},
-        {"family": "qwen4_moe"},
-        {"family": "qwen3_5_moe"},
-        {"memory": "gc"},
+        {"packing": True},
+        {"mode": "full"},
+        {"family": "deepseek_v41", "attention": "eager"},
     ],
 )
 def test_qwen4_exp_pp_under_block_compile_outside_the_measured_cell_stays_refused(kw, clean_env):

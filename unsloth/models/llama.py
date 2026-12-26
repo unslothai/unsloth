@@ -17,6 +17,7 @@ import torch
 import contextlib
 import math
 import functools
+import weakref
 from typing import Optional, Tuple, List, Union
 
 from ._accelerate_onload import (
@@ -213,6 +214,7 @@ from ..tokenizer_utils import *
 from ..context_parallel import get_cp_manager
 from .vision import FastBaseModel, _is_text_seq2seq_config
 from .vision import (
+    _pin_device_to_decoder,
     _resolve_offload_embedding,
     gguf_input_embedding_on_host,
     offload_input_embedding,
@@ -569,7 +571,8 @@ def _ensure_cache_is_dynamic(past_key_values):
 
 def _cache_as_legacy_tuple(past_key_values):
     # Unsloth's forwards index past_key_values[layer][0|1]; transformers 5 caches are not subscriptable.
-    if not isinstance(past_key_values, Cache):
+    # A pipeline's cache holds no keys here: every stage keeps those of its own layers (pp_driver.py).
+    if not isinstance(past_key_values, Cache) or getattr(past_key_values, "_unsloth_pp", False):
         return past_key_values
     past_len = past_key_values.get_seq_length()
     if past_len == 0:
@@ -2318,6 +2321,11 @@ def _LlamaModel_fast_forward_inference(
                 block_swap.leave(idx)
 
             next_decoder_cache.append(present_key_value)
+        if self.model.norm is None:
+            # A pipeline stage before the last (pp_driver): the residual stream goes on to the next stage.
+            return BaseModelOutputWithPast(
+                last_hidden_state = X.add_(residual), past_key_values = next_decoder_cache
+            )
         # A split map can put the final norm on another card than the last layer.
         _norm_weight = getattr(self.model.norm, "weight", None)
         if isinstance(_norm_weight, torch.Tensor) and _norm_weight.device.type != "meta":
@@ -2782,6 +2790,7 @@ def CausalLM_fast_forward(fast_forward_inference):
     # hidden-state fallback wrapper (unsloth/models/rl.py) must not wrap this forward. The marker is the
     # function itself: a replacement that copied it with functools.wraps does not inherit the capability.
     _CausalLM_fast_forward.__UNSLOTH_SUPPORTS_RETURN_HIDDEN_STATES__ = _CausalLM_fast_forward
+    _CausalLM_fast_forward._unsloth_decode_step = fast_forward_inference
     return _CausalLM_fast_forward
 
 
@@ -4077,14 +4086,21 @@ def running_forward(module, name = "forward"):
     return method
 
 
+_FAST_PATH_MODELS = weakref.WeakSet()
+
+
 def mark_unsloth_fast_path(model):
     """Opt every module of an Unsloth-loaded model into the patched forwards."""
+    _FAST_PATH_MODELS.add(model)
     for module in model.modules():
         module._unsloth_fast_path = True
 
 
 def restore_transformers_family(model_types):
-    """Undo pre_patch before FastModel compiles a family: the compiler copies whatever forwards the classes hold."""
+    """Undo pre_patch before FastModel compiles a family: the compiler copies whatever forwards the classes hold.
+
+    Returns the gated methods it took off."""
+    removed = {}
     for model_type in model_types:
         modeling = sys.modules.get(f"transformers.models.{model_type}.modeling_{model_type}")
         record = (
@@ -4096,11 +4112,29 @@ def restore_transformers_family(model_types):
         for name, value in changed_globals.items():
             setattr(modeling, name, value)
         for (cls, name), value in changed_attrs.items():
+            if getattr(vars(cls).get(name), "_unsloth_gated", False):
+                removed[cls, name] = vars(cls)[name]
             if value is _MISSING:
                 if name in vars(cls):
                     delattr(cls, name)
             else:
                 setattr(cls, name, value)
+    return removed
+
+
+@contextlib.contextmanager
+def stock_transformers_family(model_types):
+    """transformers' own classes while FastModel compiles a family; then the gated methods return if a loaded model uses them."""
+    removed = restore_transformers_family(model_types)
+    try:
+        yield
+    finally:
+        if removed:
+            loaded = [module for model in list(_FAST_PATH_MODELS) for module in model.modules()]
+            in_use = {type(module) for module in loaded}
+            for (cls, name), method in removed.items():
+                if any(issubclass(kind, cls) for kind in in_use):
+                    setattr(cls, name, method)
 
 
 def _base_weight_dtype(proj):
@@ -5298,6 +5332,7 @@ class FastLlamaModel:
             **_tokenizer_cache_kwargs,
         )
 
+        _mark_new_model_path(model, False)
         mark_unsloth_fast_path(model)
         model, tokenizer = patch_tokenizer(model, tokenizer)
         model, tokenizer = model_patcher.post_patch(model, tokenizer, correct_dtype = dtype)
@@ -5634,13 +5669,12 @@ class FastLlamaModel:
         # PEFT < 0.21 drops a scalar layer 0 with layers_pattern.
         if isinstance(layers_to_transform, int) and not isinstance(layers_to_transform, bool):
             layers_to_transform = [layers_to_transform]
-        # The flag reflects the LAST load, not this model.
         _text_seq2seq = _is_text_seq2seq_config(getattr(model, "config", None))
         # Read from the class so an already wrapped PeftModel keeps the legacy path.
         _has_lora_remap = callable(getattr(type(model), "unsloth_lora_target_modules", None))
         if target_modules is _DEFAULT_TARGET_MODULES and not (_text_seq2seq or _has_lora_remap):
             target_modules = _default_lora_target_modules(model)
-        if os.environ.get("UNSLOTH_USE_NEW_MODEL", "0") == "1" or _text_seq2seq or _has_lora_remap:
+        if _is_new_model_path(model) or _text_seq2seq or _has_lora_remap:
             for peft_arg, flag in (
                 ("finetune_vision_layers", False),
                 ("finetune_language_layers", True),
@@ -5837,6 +5871,7 @@ class FastLlamaModel:
                     _offload_frozen_module_for_training(
                         model.get_input_embeddings(), DEVICE_TYPE_TORCH
                     )
+                    _pin_device_to_decoder(model.get_base_model(), "_unsloth_embedding_on_cpu")
 
                 if "lm_head" in new_target_modules:
                     print("Unsloth: Training lm_head in mixed precision to save VRAM")
@@ -6179,6 +6214,8 @@ class FastLlamaModel:
             if train_embed_tokens:
                 print("Unsloth: Offloading input_embeddings to disk to save VRAM")
                 offload_input_embeddings(model, temporary_location)
+                # The original table stays the first parameter, on the CPU.
+                _pin_device_to_decoder(model, "_unsloth_embedding_on_cpu")
 
             collect_garbage(after = clean_gpu_cache)
 
@@ -6373,9 +6410,7 @@ class FastLlamaModel:
         # it to False, which would silently disable it at train time.
         model._unsloth_gradient_checkpointing = use_gradient_checkpointing
         reject_alora(model)
-        if os.environ.get("UNSLOTH_USE_NEW_MODEL", "0") == "1" or _is_text_seq2seq_config(
-            getattr(model, "config", None)
-        ):
+        if _is_new_model_path(model) or _is_text_seq2seq_config(getattr(model, "config", None)):
             return FastBaseModel.patch_peft_model(
                 model = model,
                 use_gradient_checkpointing = use_gradient_checkpointing,

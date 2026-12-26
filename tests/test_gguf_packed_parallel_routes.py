@@ -203,6 +203,18 @@ def test_tp_env_takes_a_gguf_packed_load(tp_layout, via_env):
         assert "does not support" not in str(error), error
 
 
+def test_ep_with_tp_still_refuses_a_gguf_packed_load():
+    from unsloth.models import tp_env
+
+    def from_pretrained(**kwargs):
+        raise AssertionError("refused before the load")
+
+    values = {"gguf_file": "model-Q4_K_M.gguf", "gguf_packed": True}
+    layout = types.SimpleNamespace(env_vars = "UNSLOTH_TP_SIZE=2 UNSLOTH_EP_SIZE=2")
+    with pytest.raises(NotImplementedError, match = "packed GGUF weights"):
+        tp_env._ep_tp_load(from_pretrained, (), {}, values, layout)
+
+
 # ------------------------------------------------------------------------------------------ sharded loading
 
 

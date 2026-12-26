@@ -37,6 +37,7 @@ import threading
 import functools
 import gc
 import inspect
+import itertools
 import types
 
 # Values of UNSLOTH_ENABLE_LOGGING that turn verbose output on, everywhere in Unsloth.
@@ -2188,11 +2189,15 @@ def _reasoning_under_template_names(conversations, fields):
 
 
 def _without_null_tool_fields(conversations):
-    """Drops None tool_calls / tool_call_id that datasets fills in: Llama 3 and gpt-oss test only key presence."""
+    """Drops None tool_calls / tool_call_id that datasets fills in, and empty call lists: Llama 3, Mistral v0.3 and
+    gpt-oss test only key presence."""
 
     def clean(message):
         nulls = isinstance(message, dict) and [
-            key for key in ("tool_calls", "tool_call_id") if key in message and message[key] is None
+            key
+            for key in ("tool_calls", "tool_call_id")
+            if key in message
+            and (message[key] is None or (isinstance(message[key], list) and not message[key]))
         ]
         return {k: v for k, v in message.items() if k not in nulls} if nulls else message
 
@@ -2202,6 +2207,73 @@ def _without_null_tool_fields(conversations):
         else conversation
         for conversation in conversations
     ]
+
+
+# Mistral v0.3 / Nemo take ids of exactly 9 characters, Small 3.2 of at least 9.
+_CALL_ID_CHECK = re.compile(r"tool_call(?:\.id|_id)\s*\|\s*length\s*(!=|<)\s*9\b")
+_RESULT_ROLES = ("tool", "tool_results")
+
+
+def _with_nine_character_call_ids(turns, exact):
+    """New ids for the calls whose id the template refuses, and the same id for their results. Other ids stay. A call
+    without content gets an empty one: Small 3.2 stops when it is missing or null."""
+
+    def usable(value):
+        return isinstance(value, str) and (len(value) == 9 if exact else len(value) >= 9)
+
+    if not isinstance(turns, (list, tuple)) or not all(isinstance(turn, dict) for turn in turns):
+        return turns
+    turns = [
+        {**turn, "content": ""}
+        if turn.get("tool_calls") is not None and turn.get("content") is None
+        else turn
+        for turn in turns
+    ]
+    calls_of = [turn.get("tool_calls") for turn in turns]
+    calls_of = [
+        calls if isinstance(calls, list) and all(isinstance(c, dict) for c in calls) else ()
+        for calls in calls_of
+    ]
+    ids = [call.get("id") for calls in calls_of for call in calls]
+    ids += [turn.get("tool_call_id") for turn in turns if turn.get("role") in _RESULT_ROLES]
+    if all(map(usable, ids)):
+        return turns
+    new_ids = (new for new in map("call{:05d}".format, itertools.count(1)) if new not in ids)
+    for i, calls in enumerate(calls_of):
+        if not calls:
+            continue
+        waiting, numbered = [], []
+        for call in calls:
+            new = call["id"] if usable(call.get("id")) else next(new_ids)
+            function = call.get("function")
+            name = function.get("name") if isinstance(function, dict) else call.get("name")
+            waiting.append((call.get("id"), name, new))
+            numbered.append({**call, "id": new})
+        turns[i] = {**turns[i], "tool_calls": numbered}
+        end = i + 1
+        while end < len(turns) and turns[end].get("role") in _RESULT_ROLES:
+            end += 1
+        results = list(range(i + 1, end))
+        in_order = len(results) == len(calls)
+        # A later rule only gets what the earlier ones left, or results of parallel calls are swapped.
+        for rule in ("id", "name", "position"):
+            for j in list(results):
+                old, name = turns[j].get("tool_call_id"), turns[j].get("name")
+                if rule == "id":
+                    match = [w for w in waiting if old and w[0] == old]
+                else:
+                    match = [w for w in waiting if not old or not w[0]]
+                    if rule == "name":
+                        match = [w for w in match if name and w[1] == name]
+                if len(match) == 1 or (match and in_order):
+                    waiting.remove(match[0])
+                    results.remove(j)
+                    turns[j] = {**turns[j], "tool_call_id": match[0][2]}
+        if not all(usable(call.get("id")) for call in calls):
+            # Without an id the template stops, instead of accepting a result that belongs to no call.
+            for j in results:
+                turns[j] = {k: v for k, v in turns[j].items() if k != "tool_call_id"}
+    return turns
 
 
 def _one_call_per_turn(conversations):
@@ -2355,6 +2427,12 @@ def fix_gemma4_string_tool_arguments():
         conversations = args[0] if args else kwargs.get("conversations")
         if isinstance(conversations, (list, tuple)):
             conversations = _without_null_tool_fields(conversations)
+            check = isinstance(chat_template, str) and _CALL_ID_CHECK.search(chat_template)
+            if check:
+                conversations = [
+                    _with_nine_character_call_ids(turns, check[1] == "!=")
+                    for turns in conversations
+                ]
             if (
                 isinstance(chat_template, str)
                 and _has_several_calls(conversations)
@@ -4719,6 +4797,121 @@ def fix_transformers_fp8_unscaled_checkpoint_linears():
     quantizer_cls._process_model_before_weight_loading = _process_model_before_weight_loading
 
 
+def _is_transformers_5():
+    """By version: importing transformers.core_model_loading also works on 4.x, where a stub for peft stands in."""
+    import transformers
+    return TrueVersion(transformers.__version__).major >= 5
+
+
+def _checkpoint_key_renamer(model, state_dict):
+    """How transformers renames this model's checkpoint keys while loading."""
+    prefix = getattr(model, "base_model_prefix", None)
+    if not _is_transformers_5():
+        mapping = getattr(model, "_checkpoint_conversion_mapping", None) or {}
+
+        def rename(key):
+            for pattern, replacement in mapping.items():
+                key, count = re.subn(pattern, replacement, key)
+                if count:
+                    break
+            for name in (key, f"{prefix}.{key}", key.removeprefix(f"{prefix}.")):
+                if name in state_dict:
+                    return name
+            return key
+
+        return rename
+    from copy import deepcopy
+    from transformers import core_model_loading as loading
+    from transformers.conversion_mapping import get_model_conversion_mapping
+
+    # A copy: renaming marks a transform as used, and the used ones are what saving reverses.
+    conversions = deepcopy(list(get_model_conversion_mapping(model) or []))
+    renamings = [c for c in conversions if isinstance(c, loading.WeightRenaming)]
+    converters = [c for c in conversions if isinstance(c, loading.WeightConverter)]
+    return lambda key: loading.rename_source_key(key, renamings, converters, prefix, state_dict)[0]
+
+
+def _bnb_dense_linear_names(model, tensor_names):
+    """The nn.Linear layers a bitsandbytes checkpoint stores unquantized, by this model's names."""
+    import torch.nn as nn
+
+    names = set(tensor_names)
+    packed = {
+        name[: name.index(marker)]
+        for name in names
+        for marker in (".weight.quant_state.bitsandbytes__", ".SCB")
+        if marker in name
+    }
+    dense = [
+        name for name in names if name.endswith(".weight") and name[: -len(".weight")] not in packed
+    ]
+    if not packed or not dense:
+        return []
+    state_dict = model.state_dict()
+    rename = _checkpoint_key_renamer(model, state_dict)
+    linears = {name for name, module in model.named_modules() if isinstance(module, nn.Linear)}
+
+    def module_of(key):
+        renamed = rename(key)
+        return (renamed if renamed in state_dict else key)[: -len(".weight")]
+
+    kept = {module_of(key) for key in dense} & linears
+    # Two checkpoint keys can land on one module (tied or merged weights); a packed one decides.
+    kept -= {module_of(name + ".weight") for name in packed}
+    return sorted(kept)
+
+
+def fix_transformers_bnb_dense_checkpoint_linears():
+    """Keep Linear layers a bitsandbytes checkpoint stores unquantized out of Linear4bit / Linear8bitLt.
+
+    llm_int8_skip_modules can use names from before a transformers rename (`language_model.model.layers.0.mlp` is now
+    `model.language_model.layers.0.mlp`) and miss them. Transformers 5 then loads a Linear4bit without quant_state, which
+    cannot be merged into 4-bit; 4.x leaves the weight on the meta device and the load fails."""
+    try:
+        from transformers.quantizers import quantizer_bnb_4bit, quantizer_bnb_8bit
+    except Exception:
+        return
+    # 5.x matches skip entries as regexes, 4.x compares plain names.
+    as_pattern = (lambda name: re.escape(name) + "$") if _is_transformers_5() else str
+
+    def keep_dense(quantizer_cls):
+        method = getattr(quantizer_cls, "_process_model_before_weight_loading", None)
+        # On the class: other patches wrap this method again and drop what is stored on the function.
+        if (
+            method is None
+            or not hasattr(quantizer_cls, "get_modules_to_not_convert")
+            or "_unsloth_dense_linears" in vars(quantizer_cls)
+        ):
+            return
+
+        @functools.wraps(method)
+        def _process_model_before_weight_loading(self, model, *args, **kwargs):
+            added = []
+            if getattr(self, "pre_quantized", False):
+                try:
+                    tensors = _fp8_checkpoint_tensor_dtypes(
+                        kwargs.get("checkpoint_files"), getattr(model, "config", None)
+                    )
+                    added = [as_pattern(name) for name in _bnb_dense_linear_names(model, tensors)]
+                except Exception:
+                    added = []
+            if not added:
+                return method(self, model, *args, **kwargs)
+            find = self.get_modules_to_not_convert
+            # Not in the config: it is saved with the model, and its list fits the keys saving writes.
+            self.get_modules_to_not_convert = lambda *a, **k: [*find(*a, **k), *added]
+            try:
+                return method(self, model, *args, **kwargs)
+            finally:
+                vars(self).pop("get_modules_to_not_convert", None)
+
+        quantizer_cls._unsloth_dense_linears = True
+        quantizer_cls._process_model_before_weight_loading = _process_model_before_weight_loading
+
+    keep_dense(getattr(quantizer_bnb_4bit, "Bnb4BitHfQuantizer", None))
+    keep_dense(getattr(quantizer_bnb_8bit, "Bnb8BitHfQuantizer", None))
+
+
 _QUANTIZED_COMPANION_SUFFIXES = (
     "_packed",
     "_scale",
@@ -7018,6 +7211,132 @@ def patch_trainer_max_steps_none():
 
     __init__._unsloth_max_steps_none = True
     Trainer.__init__ = __init__
+
+
+_FILTERED_ROWS_HINT = "If you filter rows by length, compare len(dataset) before and after the filter, and raise the limit."
+_STOCK_SAMPLERS = ("torch", "accelerate", "transformers", "trl", "unsloth")
+
+
+def refuse_empty_train_dataset(dataset):
+    try:
+        empty = len(dataset) == 0
+    except Exception:
+        return  # None, a stream, or a dataset that knows no length
+    if empty:
+        raise ValueError(
+            f"Unsloth: train_dataset has no rows, so there is nothing to train on. {_FILTERED_ROWS_HINT}"
+        )
+
+
+@contextlib.contextmanager
+def naming_an_empty_dataset(dataset):
+    try:
+        yield
+    except Exception:
+        refuse_empty_train_dataset(dataset)
+        raise
+
+
+def name_empty_train_dataset(cls):
+    """TRL reads the first row of an empty dataset and stops with a bare StopIteration. Only a failed __init__ is
+    renamed: a trainer that brings its own dataloader may hold an empty placeholder."""
+    if cls is None:
+        return
+    original = cls.__init__
+
+    @functools.wraps(original)
+    def __init__(self, *args, **kwargs):
+        try:
+            return original(self, *args, **kwargs)
+        except Exception:
+            try:
+                bound = inspect.signature(original).bind_partial(self, *args, **kwargs).arguments
+            except Exception:
+                bound = {}
+            refuse_empty_train_dataset(kwargs.get("train_dataset", bound.get("train_dataset")))
+            raise
+
+    cls.__init__ = __init__
+
+
+def _refuse_zero_batches(trainer, loader):
+    """GRPO and dataloader_drop_last skip a batch that is not full: with too few rows training ends at step 0.
+
+    Reads the loader the Trainer runs, not its arguments: samplers, split_batches and resume change the batch. A
+    custom sampler or a dataset that may still grow is left alone."""
+    try:
+        from datasets import Dataset
+
+        if len(loader) or not isinstance(loader.dataset, Dataset):
+            return
+        rows = len(loader.dataset)
+        shard = batches = loader.batch_sampler
+        while hasattr(batches, "batch_sampler"):
+            batches = batches.batch_sampler
+        sampler = batches.sampler
+        for part in (batches, sampler):
+            if type(part).__module__.split(".")[0] not in _STOCK_SAMPLERS:
+                return
+        generations = getattr(sampler, "mini_repeat_count", None)
+        if generations and not len(sampler):
+            needed = sampler.batch_size
+            why = f"{needed} prompts (a batch of {needed * generations} completions, num_generations = {generations})"
+            lower = "per_device_train_batch_size or gradient_accumulation_steps"
+        else:
+            split = getattr(shard, "split_batches", False)
+            processes = getattr(shard, "num_processes", trainer.accelerator.num_processes)
+            needed = batches.batch_size * (1 if split else processes)
+            why, lower = (
+                f"{needed} rows (dataloader_drop_last = True)",
+                "per_device_train_batch_size",
+            )
+        if rows >= needed:
+            return
+    except Exception:
+        return
+    refuse_empty_train_dataset(loader.dataset)
+    raise ValueError(
+        f"Unsloth: train_dataset has only {rows} row{'s' * (rows > 1)}, but one full batch takes {why}. Smaller "
+        f"batches are skipped, so training would end after 0 steps. Add rows or lower {lower}. {_FILTERED_ROWS_HINT}"
+    )
+
+
+def patch_trainer_zero_steps():
+    try:
+        from transformers.trainer import Trainer
+    except Exception:
+        return
+    original = Trainer.train
+    if getattr(original, "_unsloth_zero_steps", False):
+        return
+
+    @functools.wraps(original)
+    def train(self, *args, **kwargs):
+        build = self.get_train_dataloader
+        previous = self.__dict__.get("get_train_dataloader")
+
+        @functools.wraps(build)
+        def checked(*build_args, **build_kwargs):
+            try:
+                loader = build(*build_args, **build_kwargs)
+            except Exception:
+                refuse_empty_train_dataset(getattr(self, "train_dataset", None))
+                raise
+            _refuse_zero_batches(self, loader)
+            return loader
+
+        self.get_train_dataloader = checked
+        try:
+            return original(self, *args, **kwargs)
+        finally:
+            if self.__dict__.get("get_train_dataloader") is checked:
+                if previous is None:
+                    del self.get_train_dataloader
+                else:
+                    self.get_train_dataloader = previous
+
+    train._unsloth_zero_steps = True
+    Trainer.train = train
 
 
 def _fused_head_backbone_attr(model):
@@ -14682,6 +15001,75 @@ def fix_peft_torchao_missing_tensor_subclass():
     return patched
 
 
+def torchao_install_hint(upgrade = False):
+    """The command that installs torchao. PyTorch's own index has no current torchao for Windows, so there it must
+    come from PyPI."""
+    command = "pip install --upgrade torchao" if upgrade else "pip install torchao"
+    hint = f"`{command}` (with uv: `uv {command}`), then restart Python."
+    if sys.platform == "win32":
+        hint += (
+            " On Windows torchao must come from PyPI: leave out `--torch-backend` and `--index-url`, since "
+            "PyTorch's own index has no current torchao for Windows."
+        )
+    return hint
+
+
+def require_torchao(feature):
+    """Raise an ImportError that names the install command unless a real torchao imports. A stand-in (Windows
+    ROCm without torchao) answers every import, so it counts as missing."""
+    error = None
+    missing = f"which is not installed. Install it with {torchao_install_hint()}"
+    try:
+        import torchao
+    except Exception as exc:
+        error = exc
+        try:
+            version = importlib_version("torchao")
+        except Exception:
+            version = None
+        if version is None:
+            problem = missing
+        elif TORCHAO_DISABLED_FOR_OLD_TORCH:
+            problem = (
+                f"but torchao {version} does not support this torch. The message printed while importing "
+                "unsloth names the versions that work together."
+            )
+        else:
+            problem = (
+                f"but torchao {version} does not import here ({type(exc).__name__}: {exc}). "
+                f"Reinstall it with {torchao_install_hint(upgrade = True)}"
+            )
+    else:
+        if not (
+            hasattr(torchao, "_unsloth_stub")
+            or isinstance(getattr(torchao, "quantize_", None), type)
+        ):
+            return
+        problem = missing
+    raise ImportError(f"Unsloth: {feature} needs torchao, {problem}", name = "torchao") from error
+
+
+def fix_transformers_torchao_checkpoint_message():
+    """transformers imports torchao while it reads a torchao checkpoint's config, so without torchao every loader
+    stopped at a bare "No module named 'torchao'". True when patched."""
+    try:
+        from transformers import TorchAoConfig
+        original = TorchAoConfig.from_dict.__func__
+    except Exception:
+        return False
+    if getattr(original, "__unsloth_patched__", False):
+        return False
+
+    @functools.wraps(original)
+    def from_dict(cls, *args, **kwargs):
+        require_torchao("loading a checkpoint that was saved with torchao")
+        return original(cls, *args, **kwargs)
+
+    from_dict.__unsloth_patched__ = True
+    TorchAoConfig.from_dict = classmethod(from_dict)
+    return True
+
+
 def fix_transformers_torchao_buffer_init():
     """Fill the non-persistent buffers of a module whose weight is loaded as, or quantized to, a torchao tensor.
 
@@ -16740,7 +17128,13 @@ def fix_compressed_tensors_model_setup():
     def _process_model_after_weight_loading(self, model, *args, **kwargs):
         for module in self.__dict__.pop("_unsloth_packed_embeddings", ()):
             module.__dict__.pop("weight", None)
-        return after(self, model, *args, **kwargs)
+        result = after(self, model, *args, **kwargs)
+        # Compiled layers cannot trace what the first forward leaves behind. The CPU backend compiles none and must
+        # not import the GPU model package.
+        if not getattr(sys.modules.get(__package__), "_IS_CPU_BACKEND", False):
+            from .models.mxfp4_compressed_linear import _unwrap_offload_after_lazy_decompress
+            _unwrap_offload_after_lazy_decompress(model)
+        return result
 
     CompressedTensorsHfQuantizer._process_model_after_weight_loading = (
         _process_model_after_weight_loading

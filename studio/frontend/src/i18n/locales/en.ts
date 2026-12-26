@@ -7803,6 +7803,7 @@ export const en = {
     skippedUpdates: "Skipped the {components} updates for now",
     vulkanFaster: "Over 10% faster",
     noRestart: "No restart needed",
+    takenBack: "{component} {version} has a fault and was taken back. Update returns to {target}.",
     downloadSize: "{size} download",
     // {change}: "<from backend> → <to backend>".
     backendChange: "{change} backend",
@@ -8412,8 +8413,6 @@ export const en = {
     loadingSelectedGguf: "Loading selected local GGUF model.",
     loadingDroppedGguf: "Loading dropped local GGUF model.",
     replacingWithDroppedGguf: "Replacing with dropped local GGUF model.",
-    imageSnippet: "Image",
-    audioSnippet: "Audio",
     project: {
       newChatIn: "New chat in {name}",
       chats: "Chats",

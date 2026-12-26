@@ -1519,6 +1519,7 @@ class ExportBackend:
         offload_layers = "auto",
         _offload_retry: bool = False,
         adapter_free: bool = False,
+        adapter_only: bool = False,
     ) -> Tuple[bool, str]:
         """Load a checkpoint for export.
 
@@ -1527,6 +1528,9 @@ class ExportBackend:
         ``hf_token`` authenticates the actual weight load for gated/private checkpoints, matching
         the token the worker used for the security preflight (otherwise a gated repo passes scanning
         then 401s at from_pretrained).
+
+        ``adapter_only`` promises that only ``export_lora_adapter`` follows: a plain LoRA then loads without its
+        base model's weights.
 
         ``offload_layers = "auto"`` only retries a single-GPU 4-bit load that spilled to the CPU (#13696).
 
@@ -1538,6 +1542,7 @@ class ExportBackend:
         # Probe cache guards refuse anonymous reads, misreading a cached VLM offline.
         probe_token = token or None
         pinned_base = base_model
+        without_weights = False
         try:
             logger.info(f"Loading checkpoint: {checkpoint_path}")
 
@@ -1547,6 +1552,7 @@ class ExportBackend:
             self._gguf_base = None
             self._qat_export_applied = False
             self._merge_refusal = None
+            self.adapter_only = False
 
             # Before the base / audio / vision probes: a decision run never reaches the chat loaders.
             from core.export.decision import decision_kind
@@ -1650,8 +1656,31 @@ class ExportBackend:
             if refusal:
                 return False, refusal
 
+            base_weights = contextlib.nullcontext()
+            if (
+                adapter_only
+                and base_model
+                and not _IS_MLX
+                and (self.is_vision or not self._audio_type)
+                and not self.diffusion_lm_profile
+            ):
+                from core.export.adapter_only import (
+                    base_is_out_of_reach,
+                    base_weights_unused,
+                    base_without_weights,
+                    export_reads_base,
+                )
+                if base_weights_unused(checkpoint_path):
+                    logger.info(
+                        "Only the LoRA is exported: the base model's weights are not loaded"
+                    )
+                    self.adapter_only = without_weights = True
+                    base_weights = base_without_weights()
+                    _device_map_kw = {}
+
             if (
                 base_model
+                and not self.adapter_only
                 and not load_in_4bit
                 and not _IS_MLX
                 and offload_layers == "auto"
@@ -1794,17 +1823,18 @@ class ExportBackend:
 
             elif self.is_vision:
                 logger.info("Loading as vision model...")
-                model, processor = FastVisionModel.from_pretrained(
-                    model_name = checkpoint_path,
-                    max_seq_length = max_seq_length,
-                    dtype = None,
-                    **_load_in_4bit_kwargs(load_in_4bit),
-                    trust_remote_code = trust_remote_code,
-                    token = token,
-                    local_files_only = local_files_only,
-                    **_device_map_kw,
-                    **_offload_kw,
-                )
+                with base_weights:
+                    model, processor = FastVisionModel.from_pretrained(
+                        model_name = checkpoint_path,
+                        max_seq_length = max_seq_length,
+                        dtype = None,
+                        **_load_in_4bit_kwargs(load_in_4bit),
+                        trust_remote_code = trust_remote_code,
+                        token = token,
+                        local_files_only = local_files_only,
+                        **_device_map_kw,
+                        **_offload_kw,
+                    )
                 if _IS_MLX and adapter_config.exists():
                     processor = load_mlx_adapter_processor(processor, checkpoint_path)
                 elif base_model:
@@ -1820,19 +1850,23 @@ class ExportBackend:
 
             else:
                 logger.info("Loading as text model...")
-                model, tokenizer = FastLanguageModel.from_pretrained(
-                    model_name = checkpoint_path,
-                    max_seq_length = max_seq_length,
-                    dtype = None,
-                    **_load_in_4bit_kwargs(load_in_4bit),
-                    trust_remote_code = trust_remote_code,
-                    token = token,
-                    local_files_only = local_files_only,
-                    **_device_map_kw,
-                    **_offload_kw,
-                )
+                with base_weights:
+                    model, tokenizer = FastLanguageModel.from_pretrained(
+                        model_name = checkpoint_path,
+                        max_seq_length = max_seq_length,
+                        dtype = None,
+                        **_load_in_4bit_kwargs(load_in_4bit),
+                        trust_remote_code = trust_remote_code,
+                        token = token,
+                        local_files_only = local_files_only,
+                        **_device_map_kw,
+                        **_offload_kw,
+                    )
                 if _IS_MLX and adapter_config.exists():
                     tokenizer = load_mlx_adapter_tokenizer(tokenizer, checkpoint_path)
+
+            if without_weights and export_reads_base(model):
+                raise RuntimeError("exporting this adapter reads the base model's weights")
 
             # Only for the multi-GPU map: a single-GPU host has no second placement to retry on.
             _offloaded = _cpu_offloaded_modules(model) if _device_map_kw else 0
@@ -1899,8 +1933,11 @@ class ExportBackend:
             return True, f"Loaded {model_type} model{peft_info} successfully"
 
         except Exception as e:
+            if without_weights and not base_is_out_of_reach(e):
+                retry_reason = str(e)
+                retry_kw = {"adapter_only": False}
             # "balanced" budgets from free memory read before our CUDA context; can OOM on shared GPUs.
-            if (
+            elif (
                 _device_map_override is None
                 and (
                     isinstance(e, _CpuSpillRetry)
@@ -1932,7 +1969,12 @@ class ExportBackend:
                 logger.error(traceback.format_exc())
                 return False, f"Failed to load checkpoint: {str(e)}"
 
-        if "_offload_retry" in retry_kw:
+        if "adapter_only" in retry_kw:
+            logger.warning(
+                f"Could not load the LoRA without its base model's weights ({retry_reason}); "
+                f"loading the base model."
+            )
+        elif "_offload_retry" in retry_kw:
             logger.warning(
                 f"Export load does not fit in GPU memory ({retry_reason}); retrying with "
                 f"offload_layers='auto' to keep the layers the GPU cannot hold in host RAM."
@@ -3694,6 +3736,9 @@ class ExportBackend:
                 fields["unsloth_gguf_file"] = gguf_base
             if fields:
                 _stamp_training_precision(directory, fields)
+            if precision:
+                from core.training.low_precision import copy_base_precision_note
+                copy_base_precision_note(self.current_checkpoint, directory)
             self.current_tokenizer.save_pretrained(directory)
             self._package_drafter_lora(directory)
 

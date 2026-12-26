@@ -22,6 +22,8 @@ __all__ = [
     "_drop_float16_overflowing_attention_dropout",
     "_mark_full_finetuning",
     "_is_full_finetuning",
+    "_mark_new_model_path",
+    "_is_new_model_path",
     "is_vLLM_available",
     "prepare_model_for_kbit_training",
     "xformers",
@@ -190,7 +192,12 @@ from ..device_type import (
     xpu_supports_native_bf16,
     zoo_shares_xpu_bf16,
 )
-from ..import_fixes import UNSLOTH_ENABLE_LOGGING, stale_kernel_hint
+from ..import_fixes import (
+    UNSLOTH_ENABLE_LOGGING,
+    require_torchao,
+    stale_kernel_hint,
+    torchao_install_hint,
+)
 from unsloth_zoo.log import logger
 from unsloth_zoo.tokenizer_utils import (
     patch_tokenizer as _patch_tokenizer,
@@ -4254,7 +4261,11 @@ warnings.filterwarnings(action = "ignore", category = UserWarning, module = "bit
 
 logging.getLogger("transformers.tokenization_utils_base").setLevel(logging.CRITICAL + 1)
 
-TORCHAO_MSG = "Error: torchao not found, please install with `pip install torchao`"
+# After require_torchao: torchao is there, but this release does not have what is asked for.
+TORCHAO_MSG = (
+    "Unsloth: the installed torchao does not have what this `qat_scheme` needs. Update it with "
+    + torchao_install_hint(upgrade = True)
+)
 
 
 # Artifacts a Transformers/PEFT load never reads (ONNX/TF/Flax/CoreML/GGUF/training state), skipped when prewarming so a mixed-format repo is not pulled in full.
@@ -6822,6 +6833,23 @@ def _is_full_finetuning(model):
     return bool(full_finetuning)
 
 
+def _mark_new_model_path(model, new_model_path):
+    """Record which loader built this model: UNSLOTH_USE_NEW_MODEL is process wide and every load rewrites it."""
+    try:
+        model._unsloth_new_model_path = bool(new_model_path)
+    except Exception:
+        pass
+    return model
+
+
+def _is_new_model_path(model):
+    """The model's own stamp; UNSLOTH_USE_NEW_MODEL (the last load) decides only for a model without one."""
+    new_model_path = getattr(model, "_unsloth_new_model_path", None)
+    if new_model_path is None:
+        return os.environ.get("UNSLOTH_USE_NEW_MODEL", "0") == "1"
+    return bool(new_model_path)
+
+
 def is_vLLM_available():
     return _package_available("vllm")
 
@@ -8217,6 +8245,13 @@ def patch_gradient_accumulation_fix(Trainer):
                         settle_int8_lora_auto(getattr(self, "model", None), inputs)
                     packed = sys.modules.get("unsloth.models.gguf_packed")
                     if packed is not None:
+                        packed.settle_gguf_int8_rollouts(
+                            getattr(self, "model", None),
+                            any(
+                                c.__name__.endswith(_MULTI_FORWARD_TRAINERS)
+                                for c in type(self).__mro__
+                            ),
+                        )
                         packed.settle_tight_gguf_int8(
                             getattr(self, "model", None), not _step_runs_once(self)
                         )
@@ -9356,6 +9391,8 @@ def _refuse_model_parallel_export(model, method):
 
 def _tensor_parallel_for_inference(model):
     """for_inference on a tensor parallel model gathers a whole replica on every rank (tp_replica.py)."""
+    if _drives_pipeline(model):
+        return  # a rollout inside a trainer step: the stages generate together (pp_driver.py)
     if _is_unsloth_pipeline_parallel(model) and _pipeline_keeps_replica(model):
         # Every rank puts the whole model back (the other stages' CPU copies + their trained weights).
         from .pp_env import pp_for_inference
@@ -9364,6 +9401,13 @@ def _tensor_parallel_for_inference(model):
         from .tp_replica import tp_for_inference
         return tp_for_inference(model)
     _refuse_tensor_parallel_for_inference(model)
+
+
+def _drives_pipeline(model):
+    if not _is_unsloth_pipeline_parallel(model):
+        return False
+    from .pp_driver import driving
+    return driving(model)
 
 
 def _pipeline_keeps_replica(model):
@@ -13004,6 +13048,7 @@ def _prepare_model_for_qat(
     lora_merged: Optional[bool] = None,
 ) -> torch.nn.Module:
     """Transform a model for Quantization-Aware Training: fake quantize the base (frozen) model during training, simulating quantization numerics in high precision (e.g. bf16) to mitigate post-training quantization degradation. Can be combined with LoRA; see https://dev-discuss.pytorch.org/t/speeding-up-qat-by-1-89x-with-lora/2700"""
+    require_torchao("`qat_scheme` (quantization aware training)")
     try:
         from torchao.quantization import PerRow, quantize_
         from torchao.quantization.granularity import PerGroup, PerAxis
@@ -14184,6 +14229,9 @@ class _AutoCheckpointSkip:
             set()
         )  # layers run unchecked in the first forward under non-reentrant checkpointing
         self.non_reentrant = False
+        self.checkpointed = (
+            set()
+        )  # layers with checkpointing on when the first training forward starts
         self.before = None
         self.measured = set()
         self.calls = {}  # forward calls per eligible layer in the planning forward (looped models call some again)
@@ -14212,6 +14260,9 @@ class _AutoCheckpointSkip:
         self.offloaded_bytes = None
         self.fsdp_params = {}
         self.pp_multi = None
+        self.pp_pass = (
+            None  # (micro-batches, rows of one) of a pass a pp_driver.PipelineDriver starts
+        )
 
     @classmethod
     def _no_cuda(cls, quiet = False):
@@ -14427,9 +14478,9 @@ class _AutoCheckpointSkip:
         kwargs = None,
     ):
         # Planning under torch.compile breaks fullgraph/dynamic tracing; compiled models stay fully checkpointed.
-        if torch.compiler.is_compiling():
+        if torch.compiler.is_compiling() or (self.pp_pass is not None and module is not None):
             return
-        if not module.training or not torch.is_grad_enabled():
+        if not (module or self.model).training or not torch.is_grad_enabled():
             return
         device = self._plan_device()
         if device is None:
@@ -14445,6 +14496,12 @@ class _AutoCheckpointSkip:
             self.fresh_grads = [
                 p for p in self._parameters() if p.requires_grad and self._gradient(p) is None
             ]
+            # Read here: DeepSeek-V4.1 turns a layer's flag off while the layer runs inside its checkpoint.
+            self.checkpointed = {
+                i
+                for i in self._eligible()
+                if getattr(self.layers[i], "gradient_checkpointing", False)
+            }
             return
         if self.layer_bytes is None and self.stepped and not self.no_grad_forward:
             # A whole step with no recompute to measure (checkpointing off, or another checkpoint): nothing to plan.
@@ -14484,7 +14541,7 @@ class _AutoCheckpointSkip:
         if (
             not self.non_reentrant
             and not self.no_grad_forward
-            and getattr(module, "gradient_checkpointing", False)
+            and (getattr(module, "gradient_checkpointing", False) or index in self.checkpointed)
             and torch._C._current_graph_task_id() == -1
         ):
             self.non_reentrant = True
@@ -15265,6 +15322,8 @@ class _AutoCheckpointSkip:
 
     def _pp_step_rows(self):
         """Activation rows this stage holds at once in its latest schedule step; None when unknown."""
+        if self.pp_pass is not None:
+            return self.pp_pass[0] * self.pp_pass[1]
         stage = self._pp_stage()
         shapes = getattr(stage, "_shapes", None)
         if not shapes:
@@ -15283,7 +15342,21 @@ class _AutoCheckpointSkip:
         except Exception:
             return None
 
+    def pipeline_pass(self, microbatches, rows, shape):
+        """Every stage of a pp_driver.PipelineDriver, before a training forward: all its micro-batches are held until
+        the backward. Stands in for the hooks on the model's forward, which only the last stage's trainer calls."""
+        self.pp_pass = (int(microbatches), int(rows))
+        if not self.handles:
+            return
+        if self.kept is None:
+            self._model_pre_hook(None, (), {"input_ids": torch.empty(tuple(shape), device = "meta")})
+        if self.kept is not None and self.handles:
+            self._pp_step_pre_hook(None, ())
+
     def _pp_step_pre_hook(self, module, args):
+        if self.pp_pass is not None and module is not None:
+            return
+        module = module or self.model
         if torch.compiler.is_compiling() or not module.training or not torch.is_grad_enabled():
             return
         rows = self._pp_step_rows()
@@ -15396,6 +15469,8 @@ class _AutoCheckpointSkip:
     def _pp_in_flight(self):
         """(held, most): micro-batches held in flight, and the most in one step, from the steps this stage ran.
         1F1B holds min(m, stages - index) (its warm-up depth), GPipe holds m. (None, None): not sized here."""
+        if self.pp_pass is not None:
+            return self.pp_pass[0], self.pp_pass[0]
         stage = self._pp_stage()
         if stage is None:
             return None, None

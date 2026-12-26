@@ -72,6 +72,7 @@ from core.training.resume import (
     checked_resume_checkpoint,
     SessionEta,
 )
+from core.training.text_only_load import checkpoint_allows_text_only
 from utils.training_runs import build_default_output_dir_name
 from utils.kernel_install import (
     CAUSAL_CONV1D,
@@ -5755,6 +5756,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 offload_layers = config.get("offload_layers"),
                 prefetch_depth = config.get("prefetch_depth", 2),
                 offload_plan_shape = _offload_plan_shape(config),
+                allow_text_only = checkpoint_allows_text_only(config.get("resume_from_checkpoint")),
             )
             fallback_error = (
                 _model_cache_fallback_error(config, trainer.model_load_error)
@@ -5824,6 +5826,9 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                         offload_layers = config.get("offload_layers"),
                         prefetch_depth = config.get("prefetch_depth", 2),
                         offload_plan_shape = _offload_plan_shape(config),
+                        allow_text_only = checkpoint_allows_text_only(
+                            config.get("resume_from_checkpoint")
+                        ),
                     )
         finally:
             _load_watchdog_stop.set()

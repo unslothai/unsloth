@@ -1151,7 +1151,7 @@ mod studio_runtime_launch_guard_tests {
 pub(crate) enum OwnedBackendHandle {
     Spawned {
         child: Box<dyn ChildWrapper + Send>,
-        owner: Option<crate::desktop_backend_owner::BackendOwnerState>,
+        owner: crate::desktop_backend_owner::BackendOwnerState,
         reported_port: Option<u16>,
         pid: u32,
         generation: u64,
@@ -1168,7 +1168,7 @@ pub(crate) enum OwnedBackendHandle {
 impl OwnedBackendHandle {
     pub(crate) fn spawned(
         child: Box<dyn ChildWrapper + Send>,
-        owner: Option<crate::desktop_backend_owner::BackendOwnerState>,
+        owner: crate::desktop_backend_owner::BackendOwnerState,
         pid: u32,
         generation: u64,
     ) -> Self {
@@ -1210,10 +1210,8 @@ impl OwnedBackendHandle {
         } = self
         {
             *reported_port = Some(port);
-            if let Some(owner) = owner.as_mut() {
-                if let Err(error) = owner.update_port(port) {
-                    warn!("Could not update desktop backend owner metadata: {}", error);
-                }
+            if let Err(error) = owner.update_port(port) {
+                warn!("Could not update desktop backend owner metadata: {}", error);
             }
         }
     }
@@ -1227,11 +1225,7 @@ impl OwnedBackendHandle {
 
     fn remove_owner_metadata(self) {
         match self {
-            Self::Spawned {
-                owner: Some(owner), ..
-            }
-            | Self::Adopted { owner, .. } => owner.remove(),
-            Self::Spawned { owner: None, .. } => {}
+            Self::Spawned { owner, .. } | Self::Adopted { owner, .. } => owner.remove(),
         }
     }
 }
@@ -1267,7 +1261,7 @@ impl BackendProcess {
 
 #[derive(Clone)]
 pub(crate) struct OwnedBackendSnapshot {
-    pub(crate) owner: Option<crate::desktop_backend_owner::BackendOwnerState>,
+    pub(crate) owner: crate::desktop_backend_owner::BackendOwnerState,
     pub(crate) port: Option<u16>,
     pub(crate) generation: u64,
     pub(crate) is_adopted: bool,
@@ -1330,7 +1324,7 @@ pub(crate) fn owned_backend_snapshot(
             is_adopted: false,
         }),
         Some(OwnedBackendHandle::Adopted { owner, port, .. }) => Some(OwnedBackendSnapshot {
-            owner: Some(owner.clone()),
+            owner: owner.clone(),
             port: Some(*port),
             generation: proc.generation,
             is_adopted: true,
@@ -3202,7 +3196,12 @@ mod tests {
             let mut proc = state.lock().unwrap();
             proc.generation = generation;
             proc.port = Some(8888);
-            proc.owned = Some(OwnedBackendHandle::spawned(child, None, 4242, generation));
+            proc.owned = Some(OwnedBackendHandle::spawned(
+                child,
+                crate::desktop_backend_owner::test_owner_state("root", "token", 8888),
+                4242,
+                generation,
+            ));
         }
         state
     }
@@ -3587,7 +3586,7 @@ pub fn start_backend(
 
         proc.owned = Some(OwnedBackendHandle::spawned(
             child,
-            Some(owner),
+            owner,
             backend_pid,
             generation,
         ));
@@ -3642,86 +3641,6 @@ pub fn start_backend(
     Ok(generation)
 }
 
-async fn generic_backend_health_ok(port: u16, timeout: Duration) -> bool {
-    let started = std::time::Instant::now();
-    let client = match crate::loopback_http::client(timeout) {
-        Ok(client) => client,
-        Err(error) => {
-            warn!("Could not build backend validation client: {}", error);
-            return false;
-        }
-    };
-    let mut last_status = None;
-    let mut json = None;
-    for path in ["/api/liveness", "/api/health"] {
-        let response = match client
-            .get(format!("http://127.0.0.1:{port}{path}"))
-            .send()
-            .await
-        {
-            Ok(response) => response,
-            Err(error) => {
-                warn!(
-                    "Backend port candidate {} failed health request: {}",
-                    port, error
-                );
-                return false;
-            }
-        };
-        if response.status() == reqwest::StatusCode::NOT_FOUND && path == "/api/liveness" {
-            last_status = Some(response.status());
-            continue;
-        }
-        if !response.status().is_success() {
-            warn!(
-                "Backend port candidate {} returned HTTP {} from health",
-                port,
-                response.status()
-            );
-            return false;
-        }
-        json = match response.json::<serde_json::Value>().await {
-            Ok(json) => Some(json),
-            Err(error) => {
-                warn!(
-                    "Backend port candidate {} returned invalid health JSON: {}",
-                    port, error
-                );
-                return false;
-            }
-        };
-        break;
-    }
-    let Some(json) = json else {
-        warn!(
-            "Backend port candidate {} returned HTTP {} from health",
-            port,
-            last_status
-                .map(|status| status.to_string())
-                .unwrap_or_else(|| "unknown".to_string())
-        );
-        return false;
-    };
-    let live = json
-        .get("status")
-        .and_then(|v| v.as_str())
-        .map(|s| s == "alive" || s == "healthy")
-        .unwrap_or(false);
-    let service = json
-        .get("service")
-        .and_then(|v| v.as_str())
-        .map(|s| s == "Unsloth UI Backend")
-        .unwrap_or(false);
-    info!(
-        "Backend port candidate {} liveness live={} service={} in {}ms",
-        port,
-        live,
-        service,
-        started.elapsed().as_millis()
-    );
-    live && service
-}
-
 /// Doubling backoff: each probe costs two requests against a busy backend.
 const PORT_VALIDATION_RETRY_MIN: Duration = Duration::from_millis(250);
 /// The health watchdog's per-request budget: warm-up right after TAURI_PORT can hold the GIL past 2s.
@@ -3768,22 +3687,18 @@ async fn validate_candidate_port(
         // Never past the deadline: the answer would be discarded anyway.
         let budget = PORT_VALIDATION_PROBE_TIMEOUT
             .min(deadline.saturating_duration_since(std::time::Instant::now()));
-        let ok = if let Some(owner) = owner.clone() {
-            matches!(
-                crate::desktop_backend_owner::probe_owned_backend_state_with_timeout(
-                    owner,
-                    Some(port),
-                    false,
-                    budget,
-                )
-                .await,
-                crate::desktop_backend_owner::OwnedBackendProbe::Verified(
-                    crate::desktop_backend_owner::VerifiedOwnedBackend { port: verified_port, .. }
-                ) if verified_port == port
+        let ok = matches!(
+            crate::desktop_backend_owner::probe_owned_backend_state_with_timeout(
+                owner.clone(),
+                Some(port),
+                false,
+                budget,
             )
-        } else {
-            generic_backend_health_ok(port, budget).await
-        };
+            .await,
+            crate::desktop_backend_owner::OwnedBackendProbe::Verified(
+                crate::desktop_backend_owner::VerifiedOwnedBackend { port: verified_port, .. }
+            ) if verified_port == port
+        );
         if ok {
             // A late success must not emit server-port after server-start-timeout.
             if std::time::Instant::now() < deadline {
@@ -4630,7 +4545,7 @@ fn stop_backend_inner(
             reported_port,
             pid,
             ..
-        })) => stop_spawned_backend(child, owner, reported_port, pid),
+        })) => stop_spawned_backend(child, Some(owner), reported_port, pid),
         Some(StopTarget::Adopted {
             owner,
             port,
@@ -6233,7 +6148,6 @@ mod port_validation_budget_tests {
         let body = &body[..body.find("\n}\n").expect("could not find the function end")];
         assert!(body.contains("PORT_VALIDATION_PROBE_TIMEOUT"));
         assert!(body.contains("probe_owned_backend_state_with_timeout("));
-        assert!(body.contains("generic_backend_health_ok(port, budget)"));
         assert!(!body.contains("probe_owned_backend_state(owner"));
         assert!(
             super::PORT_VALIDATION_PROBE_TIMEOUT >= std::time::Duration::from_secs(10),
@@ -6363,11 +6277,14 @@ mod owned_backend_liveness_tests {
         let state = new_backend_state();
         {
             let mut proc = state.lock().unwrap();
-            let pid = 0;
-            proc.owned = Some(OwnedBackendHandle::spawned(child, None, pid, 1));
-            if let Some(handle) = proc.owned.as_mut() {
-                handle.set_reported_port(port);
-            }
+            // Not set_reported_port: it would write the owner file and tighten the temp folder.
+            proc.owned = Some(OwnedBackendHandle::Spawned {
+                child,
+                owner: crate::desktop_backend_owner::test_owner_state("root", "token", port),
+                reported_port: Some(port),
+                pid: 0,
+                generation: 1,
+            });
             proc.port = Some(port);
         }
         state
@@ -6423,7 +6340,7 @@ mod owned_backend_liveness_tests {
             let mut proc = state.lock().unwrap();
             proc.owned = Some(OwnedBackendHandle::spawned(
                 spawn_owned(&LIVE_CHILD),
-                None,
+                crate::desktop_backend_owner::test_owner_state("root", "token", 8765),
                 0,
                 1,
             ));
@@ -6452,7 +6369,12 @@ mod owned_backend_liveness_tests {
         let state = new_backend_state();
         {
             let mut proc = state.lock().unwrap();
-            proc.owned = Some(OwnedBackendHandle::spawned(child, None, 0, 1));
+            proc.owned = Some(OwnedBackendHandle::spawned(
+                child,
+                crate::desktop_backend_owner::test_owner_state("root", "token", 8765),
+                0,
+                1,
+            ));
         }
         assert!(
             !owned_backend_could_bind_port(&state, 8765),

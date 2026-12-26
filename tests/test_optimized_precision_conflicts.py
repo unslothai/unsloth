@@ -292,6 +292,7 @@ def loader():
         _revision_for_tokenizer_repo = lambda *args: None,
         _raise_if_modeling_ignores_config = lambda *args: None,
         raise_if_fast_inference_under_fsdp2 = lambda fast_inference: None,
+        _vllm_will_load_weights = lambda *args: False,
         _refuse_network_share_raw_adapter_base = lambda *args, **kwargs: None,
         _resolved_revision = lambda model_name, revision, *args, **kwargs: revision,
         _probed_adapter_commit = lambda adapter_name, revision, *args: revision,
@@ -327,6 +328,10 @@ def loader():
     for name, value in vars(_gguf_load_module(path.parent.parent / "_gguf_load.py")).items():
         if callable(value) and not name.startswith("__"):
             env.setdefault(name, value)
+    # Also only the stdlib; loader_utils' _adapter_fp8_source reads its names.
+    for name, value in vars(_gguf_load_module(path.parent.parent / "_fp8_adapter.py")).items():
+        if not name.startswith("__"):
+            env.setdefault(name, value)
     # No fixture is Mistral-format: stub each loader.py helper deciding that, new ones included.
     for name in _mistral_format_names(tree):
         env.setdefault(name, RuntimeError if name[0].isupper() else (lambda *args, **kwargs: False))
@@ -342,6 +347,9 @@ def loader():
     for module in _LIFTED_MODULES:
         real = [n for n in _loader_utils_functions(tree, path, method, module) if n.name not in env]
         source = str(path.parent / f"{module}.py")
+        real = [
+            ast.fix_missing_locations(_RelativeImports(env, path.parent).visit(n)) for n in real
+        ]
         exec(compile(ast.Module(body = real, type_ignores = []), source, "exec", flags = flags), env)
     # Every loader.py helper from_pretrained reaches and no stub above replaces, new ones included
     # (a fixed list missed _agree_fast_inference_across_ranks from #15390).
