@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Repairs only syntax, never content, in near-JSON tool-call arguments; ambiguous or truncated
-input returns None; callers use it only after strict JSON fails."""
+"""Syntax-only repair of near-JSON tool args, for use after strict JSON fails; None if ambiguous or truncated."""
 
 from __future__ import annotations
 
@@ -30,7 +29,6 @@ _DECODER = json.JSONDecoder(parse_constant = _reject_constant)
 
 
 def _strictify(text: str) -> Optional[str]:
-    """The strict-JSON spelling of ``text``, or None when the repair would have to guess."""
     out: list[str] = []
     n = len(text)
     i = 0
@@ -97,11 +95,11 @@ def _strictify(text: str) -> Optional[str]:
             while k < n and text[k] in " \t\r\n":
                 k += 1
             if k < n and text[k] == ":":
-                out.append(json.dumps(word))  # unquoted key
+                out.append(json.dumps(word))
             elif word in _LITERALS:
                 out.append(_LITERALS[word])
             else:
-                return None  # a bare word that is not a literal: not ours to guess
+                return None
             i = j
             continue
         out.append(c)
@@ -112,8 +110,7 @@ def _strictify(text: str) -> Optional[str]:
 
 
 def relaxed_object_end(text: str, start: int) -> Optional[int]:
-    """Index of the ``}`` closing the object at ``start``, skipping single- and double-quoted strings as
-    ``_strictify`` reads them, so a brace inside a single-quoted argument never ends the call."""
+    """Index of the } closing the object at start; braces in single- or double-quoted strings don't count."""
     depth = 0
     quote = None
     i, n = start, len(text)
@@ -139,8 +136,7 @@ def relaxed_object_end(text: str, start: int) -> Optional[int]:
 
 
 def relaxed_object_starts(text: str) -> frozenset:
-    """Offsets of top-level { objects, quotes honoured only inside braces; near-JSON read only
-    there; an object nested in another or after an unclosed one stays strict."""
+    """Offsets of top-level { objects; quotes count only inside braces; none nested or after an unclosed one."""
     starts = []
     depth = 0
     quote = None
@@ -177,8 +173,7 @@ def relaxed_allowed_at(text: str, pos: int) -> bool:
 
 
 def relaxed_json_object(text: Any) -> Optional[dict]:
-    """The argument object ``text`` spells, or None. Strict JSON first; a JSON string holding an object
-    (arguments encoded once or twice) is unwrapped; then the syntax repair above."""
+    """Strict JSON first; a JSON string holding an object is unwrapped; then the syntax repair."""
     if not isinstance(text, str):
         return None
     value: Any = text

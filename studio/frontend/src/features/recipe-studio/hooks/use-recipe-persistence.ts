@@ -27,7 +27,7 @@ type PersistRecipeFn = (input: {
   name: string;
   payload: RecipePayloadResult["payload"];
   keepalive?: boolean;
-  // Exit saves get no later chance, so they may also try a write whose answer was lost.
+  // Exit saves get no later chance, so they may retry a write whose answer was lost.
   recover?: boolean;
 }) => Promise<{
   id: string;
@@ -188,11 +188,10 @@ function sanitizeSeedForShare(payload: unknown): unknown {
   return root;
 }
 
-// Delete queued upload dirs only once a save no longer references them, so a reload before
-// autosave never leaves the saved recipe pointing at deleted files.
+// Delete queued upload dirs only once the saved recipe no longer references them.
 function drainQueuedUploadCleanups(
   savedPayload: RecipePayloadResult["payload"],
-  // A save that settles after its editor closed may only drain what was queued before it closed.
+  // A save settling after close may drain only what was queued before it closed.
   pending: readonly string[] = useRecipeStudioStore.getState().pendingUploadCleanups,
 ): void {
   if (pending.length === 0) {
@@ -240,7 +239,6 @@ export function useRecipePersistence({
   const [workflowName, setWorkflowName] = useState("Unnamed");
   const [lastSavedAt, setLastSavedAt] = useState<number | null>(null);
   const [savedSignature, setSavedSignature] = useState("");
-  // Do not retry the exact content that just failed (e.g. a 409 from another window).
   const [failedSignature, setFailedSignature] = useState<string | null>(null);
   const [saveLoading, setSaveLoading] = useState(false);
   const { copied, copy } = useCopyFeedback();
@@ -320,7 +318,6 @@ export function useRecipePersistence({
   const inFlight = useRef<{ signature: string; done: Promise<void> } | null>(
     null,
   );
-  // Null while open; once closed, the upload queue as it stood then.
   const closedQueue = useRef<readonly string[] | null>(null);
 
   useEffect(() => {
@@ -352,13 +349,12 @@ export function useRecipePersistence({
             setFailedSignature(null);
             savedRef.current.saved = signature;
             setSavedSignature(signature);
-            // A newer save still unsettled may reference uploads this older payload dropped.
+            // A newer unsettled save may reference uploads this older payload dropped.
             if (seq === savedRef.current.seq) {
               drainQueuedUploadCleanups(payload, closedQueue.current ?? undefined);
             }
           },
           (error: unknown) => {
-            // A newer save already landed, so this content is superseded, not rejected.
             if (seq < savedRef.current.applied) {
               return;
             }
@@ -377,7 +373,6 @@ export function useRecipePersistence({
         )
         .finally(() => {
           if (inFlight.current?.done === done) inFlight.current = null;
-          // Idle (and so free to clean uploads) only once every overlapping save has settled.
           if (--savedRef.current.outstanding === 0) setSaveLoading(false);
         });
       inFlight.current = { signature, done };
@@ -413,16 +408,15 @@ export function useRecipePersistence({
   }, [currentSignature, failedSignature, isDirty, persistRecipe, saveLoading]);
 
   useEffect(() => {
-    // Another tab may switch accounts first; its tokens must never carry this account's recipe.
+    // Another tab may switch accounts; its tokens must never carry this account's recipe.
     const account = window.localStorage.getItem(BROWSER_ACCOUNT_KEY);
     closedQueue.current = null;
     const flush = (keepalive: boolean, unloading = keepalive): void => {
       const { ready, name, payload, signature } = latest.current;
       const { saved, failed, uncertain } = savedRef.current;
       const running = inFlight.current;
-      // Compare with what the save in flight will leave stored: undoing it still needs a save.
       const settled = running ? running.signature : saved;
-      // After a lost answer the server may hold other content, so even this one must be sent.
+      // After a lost answer the server may hold other content, so resend.
       const current = !uncertain && (signature === settled || signature === failed);
       if (!ready || !saved || current || running?.signature === signature) {
         return;
@@ -430,14 +424,14 @@ export function useRecipePersistence({
       if (accountTransitionPending() || !sameBrowserAccount(account)) {
         return;
       }
-      // Only an unloading page sends on top of the save in flight; a hidden one may come back.
+      // Only an unloading page sends on top of an in-flight save.
       if (running && !unloading) {
         void running.done.then(() => flush(keepalive, false));
         return;
       }
       void runSave(name, payload, signature, keepalive, true);
     };
-    // A persisted pagehide enters the back/forward cache and may come back, like a hidden tab.
+    // A persisted pagehide may return from the back/forward cache.
     const onPageHide = (event: PageTransitionEvent) => flush(true, !event.persisted);
     const onVisibilityChange = () => {
       if (document.visibilityState === "hidden") flush(true, false);
@@ -452,8 +446,7 @@ export function useRecipePersistence({
     };
   }, [runSave]);
 
-  // Drain even when not dirty: a net-zero edit inside the debounce would otherwise leak the upload
-  // dir. Drain skips uids the saved recipe still references.
+  // Drain even when not dirty, else a net-zero edit inside the debounce leaks the upload dir.
   useEffect(() => {
     if (!initialRecipeReady || isDirty || saveLoading) {
       return;

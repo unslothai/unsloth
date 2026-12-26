@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A reply made of many JSON lines that quote tool markup (a Hermes-format dataset, say) is data:
-the parser steps over each line instead of recursing once per line."""
+"""Many JSON lines quoting tool markup must not recurse once per line."""
 
 import sys
 import time

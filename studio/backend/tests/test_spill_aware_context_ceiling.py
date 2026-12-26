@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A hand-set context on a MoE whose routed experts spill: --fit offloads the experts to host first,
-so the UI ceiling and the overcommit notice price the spilled plan, as Auto does."""
-
 from __future__ import annotations
 
 import re
@@ -87,10 +84,10 @@ def test_an_explicit_context_reports_the_spilled_ceiling_auto_uses(
 
     assert cmd[cmd.index("--fit") + 1] == "on", cmd
     assert _ctx(cmd) == 65536, cmd
-    # Not the 8192 offload floor: the same ceiling Auto publishes and launches.
+    # Not the 8192 offload floor.
     assert explicit.max_context_length > lc._AUTO_OFFLOAD_CTX
     assert explicit.max_context_length == auto.max_context_length
-    # Auto launches at that ceiling (less a ubatch step it may trade for prompt speed).
+    # Auto may trade a ubatch step of context for prompt speed.
     assert 0 <= explicit.max_context_length - _ctx(auto_cmd) <= 256
     assert "does not fit in this GPU's memory" not in (explicit.last_load_warning or "")
 
@@ -115,7 +112,7 @@ def test_the_kill_switch_restores_the_offload_floor_ceiling(tmp_path, _moe_cache
     assert backend.max_context_length == lc._AUTO_OFFLOAD_CTX
 
 
-# Fits the card resident only at a short context; the spilled plan (experts on host) holds far more.
+# Fits the card resident only at a short context; the spilled plan holds far more.
 _RESIDENT_SHORT = dict(size_gib = 16, expert_gib = 13, kv_per_cell = 100 * 1024)
 
 
@@ -130,9 +127,8 @@ def test_no_overcommit_notice_while_the_spilled_plan_holds_the_context(
     monkeypatch.setenv("UNSLOTH_SPILL_AWARE_CEILING", "off")
     old, old_cmd = _load(tmp_path / "old", n_ctx = 20480, **_RESIDENT_SHORT)
     resident_cap = _largest(old.last_load_warning)
-    # The resident-only notice fires: the sweep that prices every weight in VRAM stops short.
     assert resident_cap is not None and resident_cap < 20480, old.last_load_warning
-    # The resident cap stays the UI ceiling either way: beyond it experts use system RAM.
+    # The resident cap stays the UI ceiling: beyond it experts use system RAM.
     assert old.max_context_length == resident_cap
 
     monkeypatch.delenv("UNSLOTH_SPILL_AWARE_CEILING")
@@ -153,7 +149,6 @@ def test_the_notice_names_the_spilled_ceiling_past_it(tmp_path, _moe_cache_host,
     resident_cap, spilled_cap = _largest(old.last_load_warning), _largest(new.last_load_warning)
     assert resident_cap is not None and spilled_cap is not None, new.last_load_warning
     assert resident_cap < 20480 < spilled_cap < 131072
-    # Growth stays inside Auto's share of the budget, like the Auto spilled context.
     assert spilled_cap * 100 * 1024 <= lc._SPILLED_MOE_CTX_SHARE * 23_900 * 1024**2
 
 
@@ -219,7 +214,7 @@ def test_the_spilled_ceiling_prices_the_stepped_kv_type(tmp_path, _moe_cache_hos
     assert _kv_type(f16_cmd) == "f16" and kv != "f16", (f16_cmd, cmd)
     f16_cap, cap = _largest(f16.last_load_warning), _largest(stepped.last_load_warning)
     assert f16_cap is not None and cap is not None, stepped.last_load_warning
-    # Named at the launched KV type (its bytes per cell), not the pre-step f16 plan.
+    # Priced at the launched KV type, not the pre-step f16 plan.
     assert cap >= 0.9 * f16_cap * lc._kv_bytes_per_elem("f16") / lc._kv_bytes_per_elem(kv), (
         f16_cap,
         cap,

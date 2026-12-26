@@ -14,6 +14,7 @@ import zipfile
 from collections import OrderedDict
 
 _MAX_CHARS = 1_000_000
+_MAX_UNPACKED_BYTES = 32 * 1024 * 1024
 _PDF_BATCH = 50
 # Per PDF: text so far, next page, whether pages remain. Only as much as an offset needs is parsed.
 _PDFS: OrderedDict[bytes, tuple[str, int, bool]] = OrderedDict()
@@ -22,14 +23,16 @@ _PDFS_MAX = 8
 
 
 def _office_text(archive):
+    from core.rag.office_formats import read_member, spend_markup
     from lxml import etree
 
-    if sum(f.file_size for f in archive.infolist()) > 32 * 1024 * 1024:
+    if sum(f.file_size for f in archive.infolist()) > _MAX_UNPACKED_BYTES:
         raise ValueError("This document is too large to expand.")
 
     def xml(path):
         return etree.fromstring(
-            archive.read(path), parser = etree.XMLParser(resolve_entities = False, no_network = True)
+            spend_markup(read_member(archive, path, _MAX_UNPACKED_BYTES), path),
+            parser = etree.XMLParser(resolve_entities = False, no_network = True),
         )
 
     if "word/document.xml" in archive.namelist():
@@ -50,8 +53,7 @@ def _office_text(archive):
     strings = []
     if "xl/sharedStrings.xml" in archive.namelist():
         strings = ["".join(s.itertext()) for s in xml("xl/sharedStrings.xml").iter("{*}si")]
-    # Use the same Excel display formats as document search, while preserving
-    # the connector's cell addresses and missing-formula-result warnings.
+    # Must match document search's display formats.
     from core.rag.office_formats import _CellNumbers
 
     workbook = xml("xl/workbook.xml") if "xl/workbook.xml" in archive.namelist() else None
@@ -150,7 +152,9 @@ def _text(
     stopped = None,
 ):
     if data.startswith(b"%PDF-"):
-        return _pdf_text(data, end, stopped)
+        from core.rag.pdf_worker import stop_when
+        with stop_when(lambda: stopped is not None and stopped.is_set()):
+            return _pdf_text(data, end, stopped)
     if data.startswith(b"PK\x03\x04"):
         from .tools import _kept_web_pdf_text
 

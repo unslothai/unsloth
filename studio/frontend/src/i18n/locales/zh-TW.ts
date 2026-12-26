@@ -3921,6 +3921,7 @@ export const zhTW = {
             matplotlib: "Matplotlib 字型快取",
             vllm: "vLLM 快取",
             unslothCompiled: "Unsloth 已編譯模組",
+            mlxDiffusion: "為 Mac 轉換的圖片模型",
             hfXet: "Hugging Face 傳輸快取",
             hfAssets: "Hugging Face 資源快取",
             hfDatasets: "Hugging Face 資料集快取",
@@ -5061,6 +5062,7 @@ export const zhTW = {
       modelLabel: "模型",
       modelTooltip: "您要微調的基礎模型。",
       methodLabel: "方法",
+      methodNeedsTextDataset: "需要不含圖片或音訊的文字資料集",
       methodTooltip:
         "模型的訓練方式。LoRA 和 QLoRA 只會更新小型配接器，而非所有權重。",
       trainAsLabel: "訓練為",
@@ -5745,8 +5747,8 @@ export const zhTW = {
         grpoGroupSize: "批次大小乘以梯度累積必須是 GRPO 每個提示生成數的倍數。",
         grpoPatternRequired: "每個正規表示式獎勵都需要有效的模式。",
         grpoCompletionLength: "GRPO 最大回答長度必須小於上下文長度。",
-        grpoTextOnly: "GRPO 在 GPU 上以文字資料集訓練文字模型；請選擇文字模型（Mac 不支援）。",
-        preferenceTextOnly: "DPO、ORPO 和 KTO 在 GPU 上以文字資料集訓練文字模型；請選擇文字模型（不支援 Mac）。",
+        grpoTextOnly: "GRPO 在 GPU 上以不含圖片、音訊且未啟用串流的文字資料集訓練文字模型和視覺模型（不支援 Mac）。",
+        preferenceTextOnly: "DPO、ORPO 和 KTO 在 GPU 上以不含圖片、音訊且未啟用串流的文字資料集訓練文字模型和視覺模型（不支援 Mac）。",
         preferenceBeta: "Beta 必須大於 0 且不超過 10。",
         preferenceKtoBatchSize: "KTO 需要至少 2 的批次大小。",
         preferencePromptLength: "最大提示長度必須小於上下文長度。",
@@ -7704,6 +7706,7 @@ export const zhTW = {
     skippedUpdates: "已暫時略過 {components} 更新",
     vulkanFaster: "快 10% 以上",
     noRestart: "無須重新啟動",
+    takenBack: "{component} {version} 有缺陷，已被撤回。更新將恢復為 {target}。",
     downloadSize: "下載大小 {size}",
     backendChange: "{change} 後端",
     updating: "正在更新 {component}…",
@@ -8184,6 +8187,10 @@ export const zhTW = {
       dsparkNotFoundRemote: "無法下載 DSpark 附屬檔案，因此此模型目前未使用推測解碼。請檢查網路或 Hugging Face 存取權，然後重新載入。",
       dflashNotFoundLocal: "找不到相符的 DFlash 附屬檔案。請將對應的 dflash-*.gguf 放在模型旁，然後重新載入模型。",
       dflashNotFoundRemote: "無法下載 DFlash 附屬檔案，因此此模型目前未使用推測解碼。請檢查網路或 Hugging Face 存取權，然後重新載入。",
+      drafterNotPublished:
+        "此模型的儲存庫中沒有 {drafter} 草稿模型，因此目前不使用推測解碼執行。請在推測解碼中選擇「自動」或其他方式。",
+      mtpNotInModel:
+        "此模型既沒有 MTP 頭，也沒有 MTP 草稿模型，因此未使用 MTP。請在推測解碼中選擇「自動」或其他方式。",
       mtpNotFoundLocal: "此本機模型支援 MTP，但找不到相符的草稿檔案。請將對應的 mtp-*.gguf 放在模型旁或其 MTP 資料夾中，然後重新載入模型。",
       mtpNotFoundRemote:
         "此模型支援 MTP，但無法下載其草稿檔案，因此 MTP 已關閉，並在 Unsloth optimized llama.cpp 版本支援時改用 n-gram 推測解碼。請檢查網路連線或 Hugging Face 存取權，然後重新載入模型以重試。",
@@ -8361,8 +8368,6 @@ export const zhTW = {
     loadingSelectedGguf: "正在載入所選的本機 GGUF 模型。",
     loadingDroppedGguf: "正在載入拖入的本機 GGUF 模型。",
     replacingWithDroppedGguf: "正在更換為拖入的本機 GGUF 模型。",
-    imageSnippet: "圖片",
-    audioSnippet: "音訊",
     project: {
       newChatIn: "在 {name} 中新增聊天",
       chats: "聊天",
@@ -8719,6 +8724,7 @@ export const zhTW = {
       fastVerifyHint: "透過更快地檢查草稿模型的 token 來加速推測解碼。回答可能與一般解碼略有不同，且每次執行的變化都相同。只在載入草稿模型時套用；變更後會重新載入。",
       ggufHint: "加快生成速度。「自動」會為模型和平台選擇最佳策略，也可選擇某一策略強制使用。DSpark 和 DFlash 會下載草稿模型附屬檔案（約 11 GB 和 1.5 GB），以 VRAM 換取速度；MTP 和 ngram 不會改變輸出。",
       ggufDraftTokensHint: "每步最大草稿 token 數。留空則使用預設值（2 或 3，取決於策略和裝置）。",
+      noDrafter: "此模型沒有 {drafter} 草稿模型。",
     },
     npu: {
       powerSaver: "省電",

@@ -17,10 +17,8 @@ import {
 import { TrashIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 
-/** The 40px column every row in a results card starts with, so icons and play buttons line up down the card. */
 export const CLIP_ICON_COLUMN = "size-[calc(40px*var(--ui-space-scale,1))]";
 
-/** The expanded top row (player, transcript, stems): tinted, on the same 40px column and title edge as the rows. */
 export const CLIPS_TOP_ROW = "grid w-full gap-2.5 rounded-xl bg-wash-6 p-3";
 
 export const CLIP_PLAY_BUTTON =
@@ -37,7 +35,7 @@ export const CLIP_ROW_ICON = "size-[calc(18px*var(--ui-space-scale,1))]";
 export const CLIP_ROW_SELECT =
   "flex min-w-0 flex-1 items-center gap-3 py-2.5 pe-4 ps-2 text-left pointer-coarse:pe-10";
 
-/** The row sets the property: a style after a :has() is not allowed here (tests/has-subject-after.test.ts). */
+/** A style after :has() is not allowed (tests/has-subject-after.test.ts), so the row sets the property. */
 export const CLIP_ROW_DURATION =
   "shrink-0 font-mono text-ui-11p5 tabular-nums text-muted-foreground opacity-[var(--clip-row-duration,1)] transition-opacity pointer-coarse:opacity-100!";
 
@@ -58,7 +56,7 @@ export function ClipsDeleteAll({
   active,
   onConfirm,
 }: {
-  /** Plural, lower case: "clips", "separations". */
+  /** Plural, lower case. */
   noun: string;
   /** The page stays mounted off-route and the dialog portals to body: close it when hidden. */
   active: boolean;
@@ -145,7 +143,6 @@ export function ClipsCard({
   count?: number | null;
   countMore?: boolean;
   action?: ReactNode;
-  /** Nothing to list yet: no header. */
   bare?: boolean;
   children: ReactNode;
 }) {
@@ -159,10 +156,8 @@ export function ClipsCard({
   return (
     <section
       aria-label={label}
-      // No box of its own: the top row is the one tinted block, so nothing sits block-in-block.
       className="flex min-h-0 w-full flex-1 flex-col"
     >
-      {/* No icon tile: the rail title beside it already carries the workflow's icon. */}
       <header className="flex items-center gap-3 px-3 pb-3">
         <div className="flex min-w-0 flex-1 items-center gap-2 text-ui-14 font-medium text-foreground">
           <h2 className="min-w-0 truncate">{title}</h2>

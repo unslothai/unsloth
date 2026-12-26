@@ -4082,6 +4082,7 @@ export const tr = {
             matplotlib: "Matplotlib yazı tipi önbelleği",
             vllm: "vLLM önbelleği",
             unslothCompiled: "Unsloth derlenmiş modülleri",
+            mlxDiffusion: "Mac için dönüştürülmüş görüntü modelleri",
             hfXet: "Hugging Face aktarım önbelleği",
             hfAssets: "Hugging Face varlık önbelleği",
             hfDatasets: "Hugging Face veri kümesi önbelleği",
@@ -5280,6 +5281,7 @@ export const tr = {
       modelLabel: "Model",
       modelTooltip: "İnce ayar yapmak istediğiniz temel model.",
       methodLabel: "Yöntem",
+      methodNeedsTextDataset: "Görsel veya ses içermeyen bir metin veri kümesi gerekir",
       methodTooltip:
         "Modelin nasıl eğitileceği. LoRA ve QLoRA tüm ağırlıklar yerine küçük adaptörleri günceller.",
       trainAsLabel: "Eğitim türü",
@@ -6019,8 +6021,8 @@ export const tr = {
         grpoGroupSize: "Batch boyutu çarpı gradyan biriktirme, prompt başına GRPO üretim sayısının katı olmalıdır.",
         grpoPatternRequired: "Her regex ödülünün geçerli bir deseni olmalıdır.",
         grpoCompletionLength: "GRPO en fazla yanıt uzunluğu bağlam uzunluğundan kısa olmalıdır.",
-        grpoTextOnly: "GRPO, metin modellerini bir GPU'da metin veri kümesiyle eğitir; bir metin modeli seçin (Mac'te değil).",
-        preferenceTextOnly: "DPO, ORPO ve KTO metin modellerini bir metin veri kümesiyle GPU üzerinde eğitir; bir metin modeli seçin (Mac'te değil).",
+        grpoTextOnly: "GRPO, metin ve görüntü modellerini bir GPU'da görsel, ses ve akış içermeyen bir metin veri kümesiyle eğitir (Mac'te değil).",
+        preferenceTextOnly: "DPO, ORPO ve KTO, metin ve görüntü modellerini bir GPU'da görsel, ses ve akış içermeyen bir metin veri kümesiyle eğitir (Mac'te değil).",
         preferenceBeta: "Beta 0'dan büyük ve en fazla 10 olmalıdır.",
         preferenceKtoBatchSize: "KTO en az 2 toplu iş boyutu gerektirir.",
         preferencePromptLength: "En uzun prompt uzunluğu bağlam uzunluğundan kısa olmalıdır.",
@@ -8052,6 +8054,7 @@ export const tr = {
     skippedUpdates: "{components} güncellemeleri şimdilik atlandı",
     vulkanFaster: "%10'dan fazla daha hızlı",
     noRestart: "Yeniden başlatma gerekmez",
+    takenBack: "{component} {version} sürümünde bir hata var ve sürüm geri çekildi. Güncelleme {target} sürümüne döner.",
     downloadSize: "{size} indirme",
     backendChange: "Arka uç: {change}",
     updating: "{component} güncelleniyor...",
@@ -8557,6 +8560,10 @@ export const tr = {
         "Eşleşen bir DFlash yardımcı (sidecar) dosyası bulunamadı. İlgili dflash-*.gguf dosyasını modelin yanına yerleştirin, ardından modeli yeniden yükleyin.",
       dflashNotFoundRemote:
         "DFlash yardımcı (sidecar) dosyası indirilemedi; bu model spekülatif kod çözme olmadan çalışıyor. Ağı veya Hugging Face erişimini denetleyin, ardından modeli yeniden yükleyin.",
+      drafterNotPublished:
+        "Bu modelin deposunda {drafter} taslak modeli yok, bu yüzden spekülatif kod çözme olmadan çalışıyor. Otomatik'i veya başka bir spekülatif kod çözme yöntemini seçin.",
+      mtpNotInModel:
+        "Bu modelde ne MTP başlığı ne de MTP taslak modeli var, bu yüzden MTP kullanılmıyor. Otomatik'i veya başka bir spekülatif kod çözme yöntemini seçin.",
       mtpNotFoundLocal:
         "Bu yerel model MTP'yi destekliyor ancak eşleşen bir taslakçı dosyası bulunamadı. İlgili mtp-*.gguf dosyasını modelin yanına veya modelin MTP klasörüne yerleştirin, ardından modeli yeniden yükleyin.",
       mtpNotFoundRemote:
@@ -8751,8 +8758,6 @@ export const tr = {
     loadingSelectedGguf: "Seçilen yerel GGUF modeli yükleniyor.",
     loadingDroppedGguf: "Bırakılan yerel GGUF modeli yükleniyor.",
     replacingWithDroppedGguf: "Bırakılan yerel GGUF modeliyle değiştiriliyor.",
-    imageSnippet: "Görsel",
-    audioSnippet: "Ses",
     project: {
       newChatIn: "{name} içinde yeni sohbet",
       chats: "Sohbetler",
@@ -9112,6 +9117,7 @@ export const tr = {
       fastVerifyHint: "Taslakçının tokenlarını daha hızlı denetleyerek spekülatif kod çözmeyi hızlandırır. Yanıtlar düz kod çözmeye göre biraz değişebilir, her çalıştırmada aynı şekilde. Yalnızca bir taslakçı yüklendiğinde geçerlidir; değiştirmek yeniden yükler.",
       ggufHint: "Daha hızlı üretim. Otomatik, model ve platform için en iyi stratejiyi seçer; zorlamak için birini seçin. DSpark ve DFlash bir taslakçı eki indirir (yaklaşık 11 GB ve 1,5 GB) ve VRAM karşılığında hız kazandırır; MTP ve ngram çıktıyı değiştirmez.",
       ggufDraftTokensHint: "Adım başına maksimum taslak tokenı. Varsayılan için (stratejiye ve cihaza bağlı olarak 2 veya 3) boş bırakın.",
+      noDrafter: "Bu modelin {drafter} taslak modeli yok.",
     },
     npu: {
       powerSaver: "Güç tasarrufu",

@@ -28,7 +28,7 @@ requires_pwsh = pytest.mark.skipif(
 
 
 def _usable_bash():
-    """shutil.which('bash') finds the WSL launcher on Windows, so bash must be run as a probe first."""
+    """On Windows, which('bash') may find the WSL launcher, so probe bash first."""
     exe = shutil.which("bash")
     if exe is None:
         return None
@@ -51,7 +51,7 @@ requires_bash = pytest.mark.skipif(
     BASH is None, reason = "a working bash is required to run the setup.sh printer"
 )
 
-# 2.0 is where missing-property reads turn fatal; 3.0 and Latest keep that rule.
+# 2.0 is where missing-property reads turn fatal.
 STRICT_MODES = ["off", "1.0", "2.0", "3.0", "Latest"]
 
 _BASE_MARKER = {
@@ -222,7 +222,6 @@ def _run_ps1_printer(install_dir, strict_mode):
     # -File, not -Command: param() binds named args only from a file; strict mode must be caller scope.
     script_path = Path(install_dir).parent / f"drive_{strict_mode.replace('.', '_')}.ps1"
     script_path.write_text(script, encoding = "utf-8")
-    # run_pwsh gives each xdist worker its own PowerShell startup cache and retries startup crashes.
     proc = run_pwsh(
         [
             "pwsh",
@@ -310,8 +309,7 @@ def test_ps1_printer(marker_dir, strict_mode, case_id, raw, expected):
 @requires_pwsh
 @pytest.mark.parametrize("strict_mode", ["2.0", "3.0", "Latest"])
 def test_a_legacy_marker_does_not_abort_under_strict_mode(marker_dir, strict_mode):
-    """The discriminating case: markers between issues 4562 and 8520 lack a backend key, and the
-    only try/catch wraps ConvertFrom-Json, so the read escapes it."""
+    """Markers between issues 4562 and 8520 lack a backend key; the read escapes the only try/catch."""
     install_dir = marker_dir(_drop_backend_key())
     proc = _run_ps1_printer(install_dir, strict_mode)
     assert "PropertyNotFound" not in proc.stderr, proc.stderr
@@ -363,7 +361,6 @@ def test_sh_printer_never_evaluates_the_marker(marker_dir, tmp_path, payload):
 @requires_bash
 @pytest.mark.parametrize(("case_id", "raw", "expected"), _CASES, ids = _IDS)
 def test_the_two_printers_agree(marker_dir, tmp_path, case_id, raw, expected):
-    """Byte-for-byte parity. Without it the twins drift and nobody notices."""
     if case_id in _KNOWN_TWIN_DIVERGENCES:
         pytest.skip("documented pre-existing divergence; see the dedicated test")
     install_dir = marker_dir(raw)
@@ -635,8 +632,7 @@ def test_the_sh_printer_only_accepts_a_string():
 @requires_pwsh
 @requires_bash
 def test_the_upstream_source_branch_is_a_known_pre_existing_divergence(marker_dir, tmp_path):
-    """A known pre-existing divergence, recorded not fixed: teaching setup.ps1 this branch would
-    change what Windows prints for upstream bundles, a separate change."""
+    """Recorded, not fixed: teaching setup.ps1 this branch would change Windows output."""
     raw = json.dumps(
         {
             "published_repo": "unslothai/unsloth",

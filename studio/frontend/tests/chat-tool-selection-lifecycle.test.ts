@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { register } from "node:module";
@@ -855,14 +856,14 @@ test("a Kimi chat given Full access during Research reopens with Thinking", asyn
   assert.equal(threadRows.rows.get(THREAD)?.toolsEnabled, true);
 });
 
-test("leaving a Kimi Research chat for a temporary one keeps its Thinking", async (t) => {
+test("leaving a Kimi Research chat for a temporary one keeps its Thinking and Research", async (t) => {
   const { store, seen, reopen, openResearchChat } = await bootKimi(t);
   openResearchChat();
   store.getState().setIncognito(true);
   store.getState().setActiveThreadId(null);
   store.getState().setIncognito(false);
   await reopen();
-  assert.deepEqual(seen(), { search: false, thinking: true, research: false });
+  assert.deepEqual(seen(), { search: false, thinking: true, research: true });
 });
 
 for (const research of [true, false]) {

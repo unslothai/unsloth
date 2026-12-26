@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Resident video VAE decodes untiled when it fits, tiled otherwise, and falls back to tiled on OOM."""
-
 import threading
 import types
 from pathlib import Path
@@ -400,7 +398,6 @@ CUDA = types.SimpleNamespace(type = "cuda", index = 0)
 
 
 def test_wan22_5b_asks_for_its_measured_peak_on_an_rtx_card(monkeypatch):
-    # RTX 5060 Ti 16 GB, 1280x704x121: 11630 MiB reserved; 13808 MiB are free on an RTX 4070 Ti Super.
     _measured_room(monkeypatch)
     need = U.untiled_decode_bytes(WAN, tuple(Z.shape))
     asked = U._needed_bytes(WAN, need, tuple(Z.shape), 2, CUDA) >> 20
@@ -469,7 +466,7 @@ def test_a_tiled_plan_kept_under_the_generic_allowance_is_picked_anew(monkeypatc
     monkeypatch.delenv(U.MEASURED_MARGIN_ENV)
     assert decode() == ("untiled",)
     monkeypatch.setenv(U.MEASURED_MARGIN_ENV, "0")
-    assert decode() == ("tiled",)  # and the switch finds its own plan again
+    assert decode() == ("tiled",)
 
 
 def test_running_out_of_memory_under_the_measured_allowance_still_decodes_tiled(monkeypatch):
@@ -498,9 +495,9 @@ def test_the_measured_need_is_checked_against_the_memory_free_at_decode_time(mon
     vae = FakeVAE()
     assert U.install_untiled_decode(_pipe(vae), WAN)
     assert vae.decode(Z, return_dict = False) == ("untiled",)
-    free[0] = asked - 2**20  # another program took memory: the card size has not changed
+    free[0] = asked - 2**20
     assert vae.decode(Z, return_dict = False) == ("tiled",)
-    free[0] = asked  # and gave it back: the kept plan runs again
+    free[0] = asked
     assert vae.decode(Z, return_dict = False) == ("untiled",)
     assert vae.decode._unsloth_untiled_stats["oom_fallback"] == 0
 
@@ -566,7 +563,7 @@ def test_windows_counts_what_other_programs_hold(monkeypatch, tmp_path, card_mib
     assert U.install_untiled_decode(_pipe(vae), WAN)
     assert vae.decode(Z, return_dict = False) == (way,)
     assert asked == ([] if card_mib == 22000 else [(0, True)])
-    assert U._WINDOWS_FREE.get() is None  # one decode's reading is not used for the next
+    assert U._WINDOWS_FREE.get() is None
 
 
 def test_a_short_windows_reading_is_not_kept_for_later_clips(monkeypatch, tmp_path):
@@ -603,7 +600,7 @@ def test_a_hanging_nvidia_smi_holds_up_one_decode_for_a_moment_only(monkeypatch)
     monkeypatch.setattr(diffusion_device, "smi_free_total_mib", hang)
     assert U._smi_free_mib(0) is None
     assert U._smi_free_mib(0) is None
-    assert asked == [0]  # the hanging read is not joined by a second one
+    assert asked == [0]
     release.set()
     U._smi_reader.join(30)
     monkeypatch.setattr(U, "_SMI_WAIT_S", 30)
@@ -621,8 +618,6 @@ def test_windows_reads_no_free_memory_for_other_families(monkeypatch):
 
 @pytest.mark.parametrize("fail_at", [1, 2, 4])
 def test_a_whole_decode_that_runs_out_midway_gives_the_tiled_frames(monkeypatch, fail_at):
-    """Another program takes the memory while the clip decodes in one piece: the clip comes out of the same tiles as
-    before the measured allowance, bit for bit, with nothing of the failed attempt left in the causal cache."""
     monkeypatch.syspath_prepend(str(Path(__file__).parent))
     from test_video_vae_wan_pair_frames import _tiny_wan
 

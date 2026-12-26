@@ -3917,6 +3917,7 @@ export const he = {
             matplotlib: "מטמון הגופנים של Matplotlib",
             vllm: "מטמון vLLM",
             unslothCompiled: "מודולים מהודרים של Unsloth",
+            mlxDiffusion: "מודלי תמונה שהומרו עבור Mac",
             hfXet: "מטמון ההעברות של Hugging Face",
             hfAssets: "מטמון הנכסים של Hugging Face",
             hfDatasets: "מטמון מערכי הנתונים של Hugging Face",
@@ -5061,6 +5062,7 @@ export const he = {
       checkpointTooltip:
         "נקודת הביקורת של Laya לכוונון עדין. הגרסה הרב-לשונית מתאימה לרוב מערכי הנתונים.",
       methodLabel: "שיטה",
+      methodNeedsTextDataset: "נדרש מערך נתוני טקסט, ללא תמונות או שמע",
       methodTooltip:
         "האופן שבו המודל מאומן. LoRA ו-QLoRA מעדכנים מתאמים (Adapters) קטנים במקום את כל המשקולות.",
       trainAsLabel: "אימון בתור",
@@ -5761,8 +5763,8 @@ export const he = {
         grpoGroupSize: "גודל האצווה כפול צבירת הגרדיאנט חייב להיות כפולה של מספר יצירות ה-GRPO לכל הנחיה.",
         grpoPatternRequired: "כל תגמול regex צריך תבנית תקינה.",
         grpoCompletionLength: "אורך התשובה המרבי של GRPO חייב להיות קצר מאורך ההקשר.",
-        grpoTextOnly: "GRPO מאמן מודלי טקסט על GPU עם מערך נתוני טקסט; בחרו מודל טקסט (לא ב-Mac).",
-        preferenceTextOnly: "DPO,‏ ORPO ו-KTO מאמנים מודלי טקסט על GPU ממערך נתוני טקסט; בחרו מודל טקסט (לא ב-Mac).",
+        grpoTextOnly: "GRPO מאמן מודלי טקסט וראייה על GPU עם מערך נתוני טקסט, ללא תמונות, שמע או הזרמה (לא ב-Mac).",
+        preferenceTextOnly: "DPO,‏ ORPO ו-KTO מאמנים מודלי טקסט וראייה על GPU עם מערך נתוני טקסט, ללא תמונות, שמע או הזרמה (לא ב-Mac).",
         preferenceBeta: "בטא חייבת להיות גדולה מ-0 ולכל היותר 10.",
         preferenceKtoBatchSize: "KTO צריך גודל אצווה של 2 לפחות.",
         preferencePromptLength: "אורך ההנחיה המרבי חייב להיות קצר מאורך ההקשר.",
@@ -7742,6 +7744,7 @@ export const he = {
     skippedUpdates: "דילגת על העדכונים של {components} בינתיים",
     vulkanFaster: "מהיר ביותר מ-10%",
     noRestart: "אין צורך בהפעלה מחדש",
+    takenBack: "ב-{component} {version} יש תקלה והגרסה נמשכה. העדכון מחזיר ל-{target}.",
     downloadSize: "הורדה של {size}",
     backendChange: "סביבת חישוב {change}",
     updating: "מעדכן את {component}...",
@@ -8235,6 +8238,10 @@ export const he = {
         "לא נמצא קובץ נלווה מתאים של DFlash. הנח את קובץ ה-dflash-*.gguf שלו לצד המודל ואז טען מחדש את המודל.",
       dflashNotFoundRemote:
         "לא ניתן היה להוריד את הקובץ הנלווה של DFlash, ולכן המודל הזה רץ ללא פענוח ספקולטיבי. בדוק את הרשת או את הגישה ל-Hugging Face ואז טען אותו מחדש.",
+      drafterNotPublished:
+        "במאגר של המודל הזה אין מודל טיוטה {drafter}, ולכן הוא פועל ללא פענוח ספקולטיבי. בחרו אוטומטי או שיטה אחרת בפענוח ספקולטיבי.",
+      mtpNotInModel:
+        "למודל הזה אין ראש MTP וגם לא מודל טיוטה MTP, ולכן לא נעשה שימוש ב-MTP. בחרו אוטומטי או שיטה אחרת בפענוח ספקולטיבי.",
       mtpNotFoundLocal:
         "המודל המקומי הזה תומך ב-MTP, אבל לא נמצא קובץ מנסח מתאים. הנח את קובץ ה-mtp-*.gguf שלו לצד המודל או בתיקיית MTP שלו, ואז טען מחדש את המודל.",
       mtpNotFoundRemote:
@@ -8424,8 +8431,6 @@ export const he = {
     loadingSelectedGguf: "טוען את מודל ה-GGUF המקומי שנבחר.",
     loadingDroppedGguf: "טוען את מודל ה-GGUF המקומי שנגרר.",
     replacingWithDroppedGguf: "מחליף במודל ה-GGUF המקומי שנגרר.",
-    imageSnippet: "תמונה",
-    audioSnippet: "אודיו",
     project: {
       newChatIn: "צ'אט חדש ב-{name}",
       chats: "צ'אטים",
@@ -8785,6 +8790,7 @@ export const he = {
       fastVerifyHint: "מאיץ את הפענוח הספקולטיבי באמצעות בדיקות מהירות יותר של טוקני המנסח. התשובות עשויות להשתנות מעט לעומת פענוח רגיל, באותו אופן בכל הרצה. חל רק כשמנסח נטען; שינוי שלו טוען מחדש.",
       ggufHint: "יצירה מהירה יותר. אוטומטי בוחר את האסטרטגיה הטובה ביותר למודל ולפלטפורמה, או בחר אחת כדי לכפות אותה. DSpark ו-DFlash מורידים מנסח נלווה (כ-11 GB ו-1.5 GB) ומחליפים VRAM במהירות; MTP ו-ngram אינם משנים את הפלט.",
       ggufDraftTokensHint: "מספר טוקני הטיוטה המרבי לכל צעד. השאר ריק לברירת המחדל (2 או 3, בהתאם לאסטרטגיה ולהתקן).",
+      noDrafter: "למודל הזה אין מודל טיוטה {drafter}.",
     },
     npu: {
       powerSaver: "חיסכון בחשמל",

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GGUF general.* reader; detect_mmproj_file pairs projectors via general.base_model.0.repo_url."""
-
 from __future__ import annotations
 
 import io
@@ -49,26 +47,23 @@ _METADATA_CACHE: Dict[_CacheKey, Optional[Dict[str, str]]] = {}
 _CACHE_LOCK = threading.Lock()
 _CACHE_MAX_ENTRIES = 4096
 
-# Separate cache for single bool capability keys (e.g. clip.has_audio_encoder), keyed by (file cache key, wanted key). None = key absent / file unreadable.
+# None means the key is absent or the file unreadable.
 _BOOL_CACHE: Dict[Tuple[_CacheKey, str], Optional[bool]] = {}
 
 _STRING_CACHE: Dict[Tuple[_CacheKey, str], Optional[str]] = {}
 
 _TTS_AUDIO_TYPE_CACHE: Dict[_CacheKey, Optional[str]] = {}
 
-# Whether the GGUF tensor table contains a sequence-classification head. None means the file could not be read or parsed, so callers can fail closed.
+# None means unreadable or unparsed, so callers can fail closed.
 _CLASSIFIER_HEAD_CACHE: Dict[_CacheKey, Optional[bool]] = {}
 
-# Whether the GGUF tensor table lists one exact tensor name, keyed by (file cache key, tensor name). None = unreadable, so callers can fail open. Backs the MTP drafter launchability check, which the memory-estimate route asks on every settings change.
+# None means unreadable, so callers can fail open.
 _NAMED_TENSOR_CACHE: Dict[Tuple[_CacheKey, str], Optional[bool]] = {}
 
-# GGUF header dims for the staged UI in one cached pass (context_length, layer_count, moe_layer_count) so the staged sheet can size every slider before the model loads. None = unreadable / not a GGUF; the native ``{arch}.context_length`` the UI shows before a load is read from here via read_gguf_context_length.
 _DIMS_CACHE: Dict[_CacheKey, Optional[Dict[str, Optional[int]]]] = {}
-# Read on its own: the only caller wants just this number, on every settings change.
 _N_EMBD_CACHE: Dict[_CacheKey, Optional[int]] = {}
 
 
-# Cache the embedded speculative-head count separately for discovery, launch, and sizing.
 _NEXTN_CACHE: Dict[_CacheKey, Optional[int]] = {}
 
 _MROPE_SECTIONS_CACHE: Dict[_CacheKey, Optional[bool]] = {}
@@ -96,9 +91,7 @@ def _cache_key(path: str) -> Optional[_CacheKey]:
 
 
 def read_gguf_general_metadata(path: str) -> Optional[Dict[str, str]]:
-    """Return ``general.*`` strings from a GGUF header, or ``None`` if the
-    file is missing, unreadable, or not a GGUF. ``{}`` means valid but
-    carrying none of the wanted keys."""
+    """None if missing, unreadable or not GGUF; {} if valid but without the wanted keys."""
     key = _cache_key(path)
     if key is None:
         return None
@@ -107,7 +100,6 @@ def read_gguf_general_metadata(path: str) -> Optional[Dict[str, str]]:
             return _METADATA_CACHE[key]
     result = _parse_gguf_header(path)
     with _CACHE_LOCK:
-        # Arbitrary eviction; header reads are cheap so true LRU is overkill.
         while len(_METADATA_CACHE) >= _CACHE_MAX_ENTRIES:
             try:
                 _METADATA_CACHE.pop(next(iter(_METADATA_CACHE)))
@@ -171,7 +163,7 @@ def _parse_gguf_header(path: str) -> Optional[Dict[str, str]]:
 
 
 def read_gguf_staged_dims(path: str) -> Optional[Dict[str, Optional[int]]]:
-    """GGUF header dims for the staged-load UI in one cached pass: ``{"context_length", "layer_count", "moe_layer_count"}``. Each may be None when absent (moe_layer_count is 0 for a dense model), and the result is ``None`` if not a GGUF or unreadable. Cached by (path, mtime, size). Lets the staged sheet size the context, GPU-layers and MoE sliders before the model loads."""
+    """Values may be None when absent; moe_layer_count is 0 for a dense model."""
     key = _cache_key(path)
     if key is None:
         return None
@@ -190,7 +182,6 @@ def read_gguf_staged_dims(path: str) -> Optional[Dict[str, Optional[int]]]:
 
 
 def read_gguf_embedding_length(path: str) -> Optional[int]:
-    """Return the cached ``{arch}.embedding_length`` value, if readable."""
     key = _cache_key(path)
     if key is None:
         return None
@@ -210,13 +201,12 @@ def read_gguf_embedding_length(path: str) -> Optional[int]:
 
 
 def read_gguf_context_length(path: str) -> Optional[int]:
-    """Native training context length (``{arch}.context_length``), or ``None``. Thin accessor over read_gguf_staged_dims."""
     dims = read_gguf_staged_dims(path)
     return dims["context_length"] if dims else None
 
 
 def _parse_gguf_arch_uints(path: str, wanted_suffixes: frozenset[str]) -> Optional[Dict[str, int]]:
-    """Walk a GGUF header once and return requested architecture-namespaced uint (vtype 4/10) keys, e.g. ``{"block_count": 32}``. GGUF does not guarantee KV order, so matching uints are buffered until ``general.architecture`` identifies the active namespace. Returns ``None`` if the file is unreadable or not GGUF, otherwise a possibly partial dict."""
+    """KV order isn't guaranteed, so uints are buffered until general.architecture is read."""
     arch: Optional[str] = None
     buffered: Dict[str, int] = {}
     found: Dict[str, int] = {}
@@ -299,7 +289,7 @@ def _parse_gguf_arch_uints(path: str, wanted_suffixes: frozenset[str]) -> Option
 
 
 def read_gguf_nextn_predict_layers(path: str) -> Optional[int]:
-    """The selected architecture's embedded NextN/MTP layer count. ``0`` is a real headless verdict; ``None`` means the key is absent or the header is unreadable, so callers that suppress a separate drafter can do so only on a positive value."""
+    """0 is a real headless verdict; None is absent/unreadable. Suppress a separate drafter only on a positive value."""
     key = _cache_key(path)
     if key is None:
         return None
@@ -318,12 +308,12 @@ def read_gguf_nextn_predict_layers(path: str) -> Optional[int]:
     return result
 
 
-# Visit-indexed looped Inkling 2: block_count counts visits; the physical-layer layout already stores physical layers.
+# Looped Inkling 2 (visit-indexed): block_count counts visits, not physical layers.
 _LOOP_VISIT_KEYS = ("loop.core_start", "loop.core_end", "num_loops")
 
 
 def _loop_weight_layers(block: Optional[int], vals: Dict[str, int]) -> Optional[int]:
-    """llama.cpp counts -ngl in physical layers, so drop the repeat passes over a visit-indexed loop core."""
+    """llama.cpp counts -ngl in physical layers, so drop repeat passes over a visit-indexed loop core."""
     start, end, count = (vals.get(k) for k in _LOOP_VISIT_KEYS)
     if not block or not count or count <= 1 or start is None or not end or not 0 <= start < end:
         return block
@@ -348,10 +338,10 @@ def _parse_gguf_staged_dims(path: str) -> Optional[Dict[str, Optional[int]]]:
         return None
     ctx = vals.get("context_length")
     block = _loop_weight_layers(vals.get("block_count"), vals)
-    # A real context/layer count is positive; treat 0/garbage as absent so the UI never builds a slider with max < min.
+    # Treat 0 or garbage as absent so the UI never builds a slider with max < min.
     context_length = ctx if ctx and ctx > 0 else None
     layer_count = block if block and block > 0 else None
-    # MoE layer count = block_count - leading dense layers, only when experts exist, else 0 (dense, slider hidden). Mirrors n_moe_layers in core/inference/llama_cpp.py.
+    # Must mirror n_moe_layers in core/inference/llama_cpp.py.
     if not vals.get("expert_count") or not block:
         moe_layer_count: Optional[int] = 0
     else:
@@ -380,12 +370,12 @@ _FIXED_VTYPE_SIZES: Dict[int, int] = {
 
 _U64_AT = struct.Struct("<Q").unpack_from
 _STRING_SCAN_CHUNK = 1 << 18
-# Longer entries are left to the caller's own per-entry loop, which owns the length checks.
+# Longer entries are left to the caller's per-entry loop, which owns the length checks.
 _STRING_SCAN_MAX = 1 << 20
 
 
 def _can_rewind(f) -> bool:
-    """False for forward-only streams and ``mmap`` before 3.13: the walks seek back after reading ahead."""
+    """False for forward-only streams and mmap before 3.13: the walks seek back after reading ahead."""
     seekable = getattr(f, "seekable", None)
     try:
         return bool(seekable()) if callable(seekable) else False
@@ -393,9 +383,7 @@ def _can_rewind(f) -> bool:
         return False
 
 
-# Per-process memo of finished string-array walks, keyed on (dev, ino, size, mtime_ns, ctime_ns),
-# offset, count. Remembered only if unchanged across the walk and settled for _WALK_MEMO_SETTLE_NS,
-# so a same-size rewrite within one timestamp tick (FAT 2 s, HFS+ 1 s) still moves a timestamp.
+# Walks are memoized only if the file is unchanged and settled, as coarse timestamps hide rewrites.
 _WALK_MEMO: "OrderedDict[tuple, tuple]" = OrderedDict()
 _WALK_MEMO_LOCK = threading.Lock()
 _WALK_MEMO_MAX_ENTRIES = 256
@@ -417,7 +405,6 @@ def _walk_file_state(f) -> Optional[tuple]:
 
 
 def _walk_memo_lookup(f, count: int, tag) -> Tuple[Optional[tuple], Optional[tuple], int]:
-    """Return ``(memo key or None, remembered result or None, walk start time ns)``."""
     started = time.time_ns()
     state = _walk_file_state(f)
     if state is None:
@@ -448,9 +435,7 @@ def _walk_memo_store(f, key: tuple, started: int, *items: Tuple[tuple, tuple]) -
 
 
 def skip_gguf_strings(f, count: int) -> int:
-    """Skips up to count GGUF strings (u64 length plus bytes) through one buffer and returns how
-    many, leaving f at the next; stops at an entry over 1 MiB, EOF or an unrewindable stream; an
-    unchanged file's walk replays as one seek."""
+    """Returns count skipped; stops early at an entry over 1 MiB, EOF or an unrewindable stream."""
     if not _can_rewind(f):
         return 0
     key, hit, started = _walk_memo_lookup(f, count, None)
@@ -500,8 +485,7 @@ def _skip_gguf_strings_walk(f, count: int) -> int:
 def take_gguf_strings_by_first_byte(
     f, count: int, first_bytes: frozenset[int]
 ) -> Tuple[int, list[bytes]]:
-    """``skip_gguf_strings`` that returns ``(entries read, raw entries whose first byte is in
-    first_bytes)``; also stops at an entry cut short by EOF, leaving ``f`` at it."""
+    """Returns (entries read, raw entries starting with first_bytes); leaves f at an entry cut by EOF."""
     if not _can_rewind(f):
         return 0, []
     tag = ("take", first_bytes)
@@ -564,7 +548,7 @@ def _take_gguf_strings_walk(f, count: int, first_bytes: frozenset[int]) -> Tuple
 
 
 def _skip_gguf_value(f, vtype: int) -> bool:
-    """Advance past one GGUF value. ``f.seek(.., 1)`` past EOF is legal on a regular file, so truncation is caught on the next read; return False only for unknown types or sanity-bound overflow."""
+    """Seeking past EOF is legal, so truncation is caught on the next read."""
     if vtype == 8:  # STRING
         slen_bytes = f.read(8)
         if len(slen_bytes) < 8:
@@ -604,7 +588,6 @@ def _skip_gguf_value(f, vtype: int) -> bool:
 
 
 def _parse_gguf_has_classifier_head(path: str) -> Optional[bool]:
-    """Whether the GGUF tensor table contains llama.cpp's ``cls.*`` head."""
     try:
         with open(path, "rb") as f:
             head = f.read(24)
@@ -689,7 +672,6 @@ def _gguf_has_classifier_head(path: str) -> Optional[bool]:
 
 
 def _parse_gguf_has_named_tensor(path: str, wanted_name: str) -> Optional[bool]:
-    """Exact full-name match against the GGUF tensor table, without mapping the tensor data in."""
     try:
         with open(path, "rb") as f:
             head = f.read(24)
@@ -743,7 +725,6 @@ def _parse_gguf_has_named_tensor(path: str, wanted_name: str) -> Optional[bool]:
 
 
 def _gguf_shard_has_named_tensor(path: str, wanted_name: str) -> Optional[bool]:
-    """Cached single-shard tensor-name lookup, keyed by (path, mtime, size, name)."""
     fkey = _cache_key(path)
     if fkey is None:
         return None
@@ -763,7 +744,7 @@ def _gguf_shard_has_named_tensor(path: str, wanted_name: str) -> Optional[bool]:
 
 
 def mtp_drafter_loads_standalone(path: str) -> bool:
-    """False for a head lacking both token_embd.weight and nextn_shared_target_tensors, checked across shards; it would fail at launch; fails open if unseen."""
+    """Checks all shards; fails open if they cannot be seen."""
     from utils.models.model_config import colocated_split_shards
 
     try:
@@ -787,7 +768,6 @@ def mtp_drafter_loads_standalone(path: str) -> bool:
 
 
 def _parse_gguf_bool(path: str, wanted_key: str) -> Optional[bool]:
-    """Bool value of ``wanted_key`` (GGUF vtype 7), or ``None`` if absent or unreadable. Mirrors ``_parse_gguf_header`` for a single bool key."""
     try:
         with open(path, "rb") as f:
             head = f.read(24)
@@ -844,7 +824,6 @@ def _parse_gguf_bool(path: str, wanted_key: str) -> Optional[bool]:
 
 
 def _read_gguf_bool(path: str, wanted_key: str) -> Optional[bool]:
-    """Cached single-bool-key read, keyed by (path, mtime, size, wanted_key)."""
     fkey = _cache_key(path)
     if fkey is None:
         return None
@@ -919,9 +898,7 @@ def _parse_gguf_has_mrope_sections(path: str) -> Optional[bool]:
 
 
 def gguf_has_mrope_sections(path: str) -> Optional[bool]:
-    """Whether the selected architecture declares a nonzero ``rope.dimension_sections``.
-
-    llama.cpp makes a DFlash drafter M-RoPE exactly when this holds (``llama_model_rope_type``), and an M-RoPE target is what pins an image to one position. ``False`` is a readable header without the key (or all zeros); ``None`` is unreadable, so callers can fail open."""
+    """A DFlash drafter is M-RoPE exactly when this is True; None (unreadable) lets callers fail open."""
     fkey = _cache_key(path)
     if fkey is None:
         return None
@@ -1009,7 +986,7 @@ def _read_gguf_string(path: str, wanted_key: str) -> Optional[str]:
     return result
 
 
-# GGUF scalar type id -> struct code; GGUF is little-endian, so every read prefixes "<".
+# GGUF scalar type id -> struct code; little-endian.
 _INT_FORMATS = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 10: "Q", 11: "q"}
 
 
@@ -1040,7 +1017,7 @@ def _parse_gguf_split_count(path: str) -> Optional[int]:
 
 
 def read_gguf_split_count(path: str) -> Optional[int]:
-    """``split.count``, ``0`` when absent (as llama.cpp reads it), or ``None`` when the file is not a readable GGUF."""
+    """0 when absent, as llama.cpp reads it; None if not a readable GGUF."""
     fkey = _cache_key(path)
     if fkey is None:
         return None
@@ -1195,7 +1172,6 @@ def read_gguf_chat_template(path: str) -> Optional[str]:
 
 
 def read_gguf_ints(path: str, wanted_keys) -> Dict[str, Any]:
-    """{key: int or list of ints} for the wanted integer / integer-array keys present in the header; {} if unreadable."""
     wanted = set(wanted_keys)
     found: Dict[str, Any] = {}
     try:
@@ -1232,7 +1208,6 @@ def read_gguf_ints(path: str, wanted_keys) -> Dict[str, Any]:
 
 
 def read_gguf_architecture(path: str) -> Optional[str]:
-    """``general.architecture``, or ``None`` when absent / unreadable / not a GGUF. Reads only the requested key instead of walking the rest of the header."""
     architecture = _read_gguf_string(path, "general.architecture")
     if isinstance(architecture, str) and architecture.strip():
         return architecture.strip()
@@ -1240,37 +1215,33 @@ def read_gguf_architecture(path: str) -> Optional[str]:
 
 
 def read_mmproj_audio_capability(path: str) -> Optional[bool]:
-    """``clip.has_audio_encoder`` from an mmproj GGUF (e.g. Gemma 4's gemma4ua): ``True``/``False`` if present, ``None`` if absent or unreadable. Flags audio-input models independently of tokenizer token names."""
     return _read_gguf_bool(path, "clip.has_audio_encoder")
 
 
 def read_mmproj_vision_projector_type(path: str) -> Optional[str]:
-    """The image tower's family (``qwen3vl_merger``, ``gemma4v``, ``pixtral``, ...), which llama.cpp keys its image-token limits on. Mixed-modality projectors (Gemma 4, LFM3) carry it only under ``clip.vision.projector_type``; single-tower ones under ``clip.projector_type``. None if absent or unreadable."""
+    """Mixed-modality projectors use clip.vision.projector_type; single-tower ones clip.projector_type."""
     return _read_gguf_string(path, "clip.vision.projector_type") or _read_gguf_string(
         path, "clip.projector_type"
     )
 
 
 def read_mmproj_vision_capability(path: str) -> Optional[bool]:
-    """``clip.has_vision_encoder`` from an mmproj GGUF: ``True``/``False`` if
-    present, ``None`` if absent/unreadable."""
     return _read_gguf_bool(path, "clip.has_vision_encoder")
 
 
 def mmproj_capabilities(path: str) -> Tuple[bool, bool]:
-    """``(declares_audio_encoder, accepts_image)`` for the projector at *path*. A projector serving both modalities declares both (Qwen2.5-Omni), so an audio-only declaration (ultravox, Voxtral, Qwen3-ASR) is evidence of no vision tower. One declaring neither, an older convert or a file this reader could not open, is unknown rather than audio-only and stays image-capable."""
+    """A projector declaring neither audio nor vision is unknown and stays image-capable."""
     vision = read_mmproj_vision_capability(path)
     audio = read_mmproj_audio_capability(path)
     return audio is True, (vision is True or audio is not True)
 
 
 def mmproj_accepts_image(path: str) -> bool:
-    """Whether images may be sent to the model this projector serves; see :func:`mmproj_capabilities`."""
     return mmproj_capabilities(path)[1]
 
 
 def is_mmproj_by_metadata(meta: Optional[Dict[str, str]]) -> Optional[bool]:
-    """True/False from general.type, None to fall back to filename; architecture clip wins, as older converters wrote general.type as clip-vision."""
+    """Architecture clip wins, as older converters wrote general.type as clip-vision."""
     if not meta:
         return None
     if (meta.get("general.architecture") or "").lower() == "clip":
@@ -1298,7 +1269,7 @@ def _normalize_url(url: str) -> Optional[str]:
         return value
     host, separator, path = value.partition("/")
     host = host.lower()
-    # Hugging Face owner/repo IDs are case-insensitive, but arbitrary host, file, and revision paths are not.
+    # HF owner/repo IDs are case-insensitive; other hosts, files and revision paths are not.
     if host == "huggingface.co" and len(path.split("/")) == 2:
         path = path.casefold()
     return host + (separator + path if separator else "")
@@ -1379,26 +1350,31 @@ def _weight_url_looks_like_derivative_of_projector(weight_url: str, projector_ur
 
 # Finetunes inherit the vision tower, so these pair by projector type + width, not branding.
 _FUNCTIONAL_PROJECTOR_TYPES = {
-    "gemma4": "gemma4v",
-    "qwen35": "qwen3vl_merger",
-    "qwen35moe": "qwen3vl_merger",
+    "gemma4": ("gemma4v", "gemma4uv"),
+    "qwen3vl": ("qwen3vl_merger",),
+    "qwen3vlmoe": ("qwen3vl_merger",),
+    "qwen35": ("qwen3vl_merger",),
+    "qwen35moe": ("qwen3vl_merger",),
 }
 
 
 def mmproj_functional_match(weight_path: str, mmproj_path: str) -> tuple[Optional[bool], str]:
-    """Gemma 4 and Qwen3.5 / 3.6: pair by projector type + projection dim, not branding. None = unknown."""
-    arch = read_gguf_architecture(weight_path)
-    expected_type = _FUNCTIONAL_PROJECTOR_TYPES.get(arch or "")
-    if expected_type is None:
-        return None, ""
+    """None means unknown."""
+    arch = read_gguf_architecture(weight_path) or ""
     projector_type = read_mmproj_vision_projector_type(mmproj_path)
-    if projector_type != expected_type:
+    if projector_type not in _FUNCTIONAL_PROJECTOR_TYPES.get(arch, ()):
         return None, ""
-    if expected_type == "qwen3vl_merger" and _read_gguf_bool(
-        mmproj_path, "clip.vision.is_deepstack_layers"
-    ):
-        # Qwen3-VL shares the type and width, but its deepstack output is wider and llama-server refuses it.
-        return False, "Qwen3-VL deepstack projector"
+    if projector_type == "qwen3vl_merger":
+        # Qwen3-VL and later Qwens share type and width; llama-server rejects deepstack mismatches.
+        deepstack = _read_gguf_bool(mmproj_path, "clip.vision.is_deepstack_layers")
+        needs_deepstack = arch.startswith("qwen3vl")
+        if deepstack is None and needs_deepstack:
+            return None, ""
+        if bool(deepstack) != needs_deepstack:
+            return (
+                False,
+                f"Qwen3-VL deepstack projector: {bool(deepstack)}, needed: {needs_deepstack}",
+            )
     embedding_length = read_gguf_embedding_length(weight_path)
     dims = _parse_gguf_arch_uints(mmproj_path, frozenset({"vision.projection_dim"})) or {}
     projection_dim = dims.get("vision.projection_dim")
@@ -1409,8 +1385,7 @@ def mmproj_functional_match(weight_path: str, mmproj_path: str) -> tuple[Optiona
             f"{arch}.embedding_length {embedding_length} != "
             f"clip.vision.projection_dim {projection_dim}"
         )
-    # Sizes share widths (Qwen3.5 2B and 35B-A3B are both 2048) but not vision towers, so a
-    # size conflict withholds the rescue and leaves the verdict to the identity metadata.
+    # Sizes can share widths but not vision towers, so a size conflict leaves it to identity metadata.
     weight_sizes = _model_size_tokens(weight_path)
     projector_sizes = _model_size_tokens(mmproj_path)
     if weight_sizes and projector_sizes and weight_sizes.isdisjoint(projector_sizes):
@@ -1422,7 +1397,6 @@ _SIZE_TOKEN_RE = re.compile(r"[ae]?\d+(?:\.\d+)?b", re.IGNORECASE)
 
 
 def _model_size_tokens(path: str) -> frozenset[str]:
-    """Parameter-count tokens (``35b``, ``a3b``, ``e4b``) in the name, basename and filename."""
     meta = read_gguf_general_metadata(path) or {}
     text = " ".join(
         (meta.get("general.name") or "", meta.get("general.basename") or "", Path(path).stem)
@@ -1435,7 +1409,7 @@ def _model_size_tokens(path: str) -> frozenset[str]:
 def pairing_score(
     weight_meta: Optional[Dict[str, str]], mmproj_meta: Optional[Dict[str, str]]
 ) -> int:
-    """Pairing confidence: 100 = base_model URL match, 90 = derivative URL, 80 = basename + org, 60 = basename, -1 = definitive mismatch, 0 = decide from filename."""
+    """100 = URL match, 90 = derivative, 80 = basename+org, 60 = basename, -1 = mismatch, 0 = use filename."""
     if not weight_meta or not mmproj_meta:
         return 0
 
@@ -1471,7 +1445,7 @@ def pairing_score(
     return 0
 
 
-# GGUF ``general.architecture`` strings that intrinsically identify embedding models. Generic ``bert`` is deliberately absent: without pooling_type its required CLS/MEAN pooling cannot be recovered, and a ``cls.*`` tensor makes an encoder a reranker instead, so matches are gated on the tensor table.
+# Generic bert is deliberately absent: without pooling_type its CLS/MEAN pooling is unrecoverable.
 GGUF_EMBEDDING_ARCHITECTURES: frozenset[str] = frozenset(
     {
         "modern-bert",
@@ -1487,7 +1461,6 @@ GGUF_EMBEDDING_ARCHITECTURES: frozenset[str] = frozenset(
     }
 )
 
-# Name hints for model, file and intrinsic GGUF names whose architecture is not yet above.
 _EMBEDDING_NAME_HINTS: tuple[str, ...] = (
     "nomic-embed",
     "llama-embed",
@@ -1502,7 +1475,6 @@ _RERANKER_NAME_HINTS: tuple[str, ...] = ("reranker", "rerank")
 
 
 def is_gguf_embedding_architecture(architecture: Optional[str]) -> bool:
-    """True when ``architecture`` is a dedicated llama.cpp embedding arch."""
     return bool(architecture and architecture.strip().lower() in GGUF_EMBEDDING_ARCHITECTURES)
 
 
@@ -1519,7 +1491,6 @@ def is_gguf_embedding_model(
     model_identifier: Optional[str] = None,
     architecture: Optional[str] = None,
 ) -> bool:
-    """Whether a GGUF should be launched with ``--embedding`` for /v1/embeddings."""
     meta = read_gguf_general_metadata(gguf_path) or {}
     identifier_basename = None
     if model_identifier:
@@ -1540,12 +1511,12 @@ def is_gguf_embedding_model(
 
     arch = (architecture or meta.get("general.architecture") or "").strip().lower()
     if arch == "bert":
-        # A classifier head can prove that generic BERT is a reranker; llama-server otherwise defaults to NONE and /v1/embeddings returns HTTP 400.
+        # Generic bert lacks a known pooling type: llama-server defaults to NONE and /v1/embeddings gives 400.
         return False
     if is_gguf_embedding_architecture(arch):
-        # Generic BERT-family architectures also back cross-encoder rerankers, and their standardized cls.* tensors are intrinsic evidence of that role; an unreadable tensor table stays unclassified rather than guessing.
+        # These archs also back rerankers (cls.* tensors); an unreadable table stays unclassified.
         return _gguf_has_classifier_head(gguf_path) is False
     return any(_has_embedding_name_hint(value) for value in name_candidates)
 
 
-# Deliberately not re-exported: importing anything from THIS package runs utils.models.__init__, which pulls in model_config and therefore PyYAML, while core.inference.llama_cpp needs the verdict at import time. Import it from utils.gguf_archs.
+# The embedding-architecture check is not re-exported (this package needs PyYAML); use utils.gguf_archs.

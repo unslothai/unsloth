@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Single-scan image listing matches the old per-file glob + stat listing."""
-
 from __future__ import annotations
 
 import json
@@ -56,7 +54,6 @@ def _png(
 
 
 def _glob_order(archived = False):
-    """The listing order as the per-file glob + stat listing computed it."""
     directory = images.gallery_dir()
     flags = gallery_flags.read(directory)
     paths = [
@@ -140,7 +137,7 @@ def test_a_page_stats_only_the_records_it_reads(monkeypatch, full_entry_stat):
     monkeypatch.setattr(images.os, "stat", counting)
     page = images.list_images(4, 2)
     assert [r["id"] for r in page] == [f"img{i:02d}" for i in (27, 26, 25, 24)]
-    # A real stat keys the recipe cache on Windows only, and only for the offset + limit records read.
+    # A real stat keys the recipe cache on Windows only, and only for records read.
     assert len(statted) == (0 if full_entry_stat else 6)
 
 

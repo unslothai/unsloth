@@ -3834,6 +3834,7 @@ export const ar = {
             matplotlib: "ذاكرة خطوط Matplotlib المؤقتة",
             vllm: "ذاكرة vLLM المؤقتة",
             unslothCompiled: "وحدات Unsloth المُصرَّفة",
+            mlxDiffusion: "نماذج الصور المحوّلة لأجهزة Mac",
             hfXet: "ذاكرة نقل Hugging Face المؤقتة",
             hfAssets: "ذاكرة أصول Hugging Face المؤقتة",
             hfDatasets: "ذاكرة مجموعات بيانات Hugging Face المؤقتة",
@@ -4984,6 +4985,7 @@ export const ar = {
       configDescription: "احفظ التكوينات وحمّلها",
       modelLabel: "النموذج",
       methodLabel: "الطريقة",
+      methodNeedsTextDataset: "يتطلب مجموعة بيانات نصية بدون صور أو صوت",
       datasetLabel: "مجموعة البيانات",
       modelTooltip: "النموذج الأساسي الذي تريد ضبطه.",
       methodTooltip: "طريقة تدريب النموذج. يحدّث LoRA وQLoRA محوّلات صغيرة بدلاً من جميع الأوزان.",
@@ -5714,8 +5716,8 @@ export const ar = {
         grpoGroupSize: "يجب أن يكون حجم الدفعة مضروبًا في تجميع التدرّج مضاعفًا لعدد توليدات GRPO لكل موجّه.",
         grpoPatternRequired: "تحتاج كل مكافأة regex إلى نمط صالح.",
         grpoCompletionLength: "يجب أن يكون الحد الأقصى لطول إجابة GRPO أقصر من طول السياق.",
-        grpoTextOnly: "يدرّب GRPO نماذج النصوص على GPU باستخدام مجموعة بيانات نصية؛ اختر نموذج نصوص (ليس على Mac).",
-        preferenceTextOnly: "تدرّب DPO وORPO وKTO نماذج نصية على GPU من مجموعة بيانات نصية؛ اختر نموذجًا نصيًا (ليس على Mac).",
+        grpoTextOnly: "يدرّب GRPO نماذج النصوص والرؤية على GPU باستخدام مجموعة بيانات نصية بدون صور أو صوت أو بث (ليس على Mac).",
+        preferenceTextOnly: "تدرّب DPO وORPO وKTO نماذج النصوص والرؤية على GPU باستخدام مجموعة بيانات نصية بدون صور أو صوت أو بث (ليس على Mac).",
         preferenceBeta: "يجب أن تكون بيتا أكبر من 0 وألا تتجاوز 10.",
         preferenceKtoBatchSize: "يحتاج KTO إلى حجم دفعة لا يقل عن 2.",
         preferencePromptLength: "يجب أن يكون الطول الأقصى للموجّه أقصر من طول السياق.",
@@ -7654,6 +7656,7 @@ export const ar = {
     skippedUpdates: "تم تخطي تحديثات {components} مؤقتًا",
     vulkanFaster: "أسرع بأكثر من 10%",
     noRestart: "لا حاجة لإعادة التشغيل",
+    takenBack: "يحتوي {component} {version} على خلل وتم سحبه. يعيدك التحديث إلى {target}.",
     downloadSize: "تنزيل بحجم {size}",
     backendChange: "خلفية {change}",
     updating: "جارٍ تحديث {component}...",
@@ -8150,6 +8153,10 @@ export const ar = {
         "لم يُعثر على ملف DFlash مرافق مطابق. ضع ملف dflash-*.gguf الخاص به بجانب النموذج ثم أعد تحميل النموذج.",
       dflashNotFoundRemote:
         "تعذّر تنزيل ملف DFlash المرافق، لذا يعمل هذا النموذج دون الفك التخميني. تحقق من الشبكة أو من الوصول إلى Hugging Face ثم أعد تحميله.",
+      drafterNotPublished:
+        "لا يحتوي مستودع هذا النموذج على نموذج مسودة {drafter}، لذلك يعمل دون الفك التخميني. اختر «تلقائي» أو طريقة أخرى للفك التخميني.",
+      mtpNotInModel:
+        "لا يحتوي هذا النموذج على رأس MTP ولا على نموذج مسودة MTP، لذلك لا يُستخدم MTP. اختر «تلقائي» أو طريقة أخرى للفك التخميني.",
       mtpNotFoundLocal:
         "هذا النموذج المحلي يدعم MTP، لكن لم يُعثر على ملف مسودّة مطابق. ضع ملف mtp-*.gguf الخاص به بجانب النموذج أو في مجلد MTP التابع له ثم أعد تحميل النموذج.",
       mtpNotFoundRemote:
@@ -8341,8 +8348,6 @@ export const ar = {
     loadingSelectedGguf: "جارٍ تحميل نموذج GGUF المحلي المحدد.",
     loadingDroppedGguf: "جارٍ تحميل نموذج GGUF المحلي المُفلَت.",
     replacingWithDroppedGguf: "جارٍ الاستبدال بنموذج GGUF المحلي المُفلَت.",
-    imageSnippet: "صورة",
-    audioSnippet: "صوت",
     project: {
       newChatIn: "محادثة جديدة في {name}",
       chats: "المحادثات",
@@ -8702,6 +8707,7 @@ export const ar = {
       fastVerifyHint: "يسرّع الفك التخميني بفحوصات أسرع لتوكنات نموذج المسودة. قد تختلف الإجابات قليلًا عن فك التشفير العادي، وبالطريقة نفسها في كل تشغيل. يسري فقط عند تحميل نموذج مسودة؛ وتغييره يعيد التحميل.",
       ggufHint: "توليد أسرع. يختار الوضع التلقائي أفضل استراتيجية للنموذج والمنصة، أو اختر واحدة لفرضها. ينزّل DSpark وDFlash نموذج مسودة مرافقًا (نحو 11 GB و1.5 GB) ويقايضان VRAM بالسرعة؛ أما MTP وngram فلا يغيّران المخرجات.",
       ggufDraftTokensHint: "الحد الأقصى لتوكنات المسودة لكل خطوة. اتركه فارغًا للقيمة الافتراضية (2 أو 3، حسب الاستراتيجية والجهاز).",
+      noDrafter: "لا يوجد لهذا النموذج نموذج مسودة {drafter}.",
     },
     npu: {
       powerSaver: "توفير الطاقة",

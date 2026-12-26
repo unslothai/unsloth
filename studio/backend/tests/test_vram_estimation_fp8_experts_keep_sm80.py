@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""With the sm80 keep opt-in (request field fp8_experts_keep_sm80 or UNSLOTH_FP8_EXPERTS_KEEP_SM80), Core keeps
-an experts-only block-FP8 checkpoint FP8 on sm80 / sm86, so the LoRA estimate sizes its stored bytes there."""
+"""With the sm80 opt-in, Core keeps experts-only block-FP8 checkpoints FP8 on sm80/sm86."""
 
 import importlib.util
 import inspect
@@ -108,7 +107,7 @@ def _stored_weights_gb():
 def test_sm80_opt_in_field_sizes_the_kept_fp8_experts(estimate):
     base_required, base_weights, base_meta = estimate()
     required, weights, meta = estimate(fp8_experts_keep_sm80 = True)
-    assert "prequantized_weight_gb" not in base_meta  # without the opt-in: 16-bit sizing, as before
+    assert "prequantized_weight_gb" not in base_meta
     assert weights == pytest.approx(_stored_weights_gb(), abs = 0.01)
     assert meta["fp8_experts_kept_sm80"] is True
     assert weights < 0.6 * base_weights and required < base_required
@@ -142,7 +141,7 @@ def test_core_refusals_keep_the_16bit_sizing(estimate, monkeypatch):
         estimate.tmp_path / "dense", extra_fp8 = ["model.language_model.layers.0.self_attn.o_proj"]
     )
     assert estimate(model = dense, fp8_experts_keep_sm80 = True)[:2] == base
-    # 4-bit converts block FP8 to NF4; the fused kernel switched off falls back to the dequantize.
+    # 4-bit converts block FP8 to NF4; with the fused kernel off, Core dequantizes.
     assert (
         estimate(load_in_4bit = True, fp8_experts_keep_sm80 = True)[:2]
         == estimate(load_in_4bit = True)[:2]

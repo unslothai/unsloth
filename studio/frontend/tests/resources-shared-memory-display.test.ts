@@ -19,7 +19,6 @@ test("Resources separates dedicated VRAM from shared GPU memory", () => {
 const floatingMonitor = readSrc("components/floating-monitor.tsx");
 
 test("a pool with no dedicated VRAM shows the shared total alone, with its headroom", () => {
-  // "7.03 GiB / 0.00 GiB VRAM + 64.0 GiB shared" on an M3 Max read as a broken probe.
   assert.match(
     resourcesTab,
     /metrics\.vramShared > 0 && metrics\.vramDedicated === 0/,
@@ -33,7 +32,7 @@ test("a pool with no dedicated VRAM shows the shared total alone, with its headr
     floatingMonitor,
     /hasSharedPool && memoryTotals\.dedicated === 0/,
   );
-  // The floating VRAM row counts dedicated cards only, so it never prints a "VRAM + shared" total.
+  // The floating VRAM row counts dedicated cards only.
   assert.doesNotMatch(floatingMonitor, /environment\.vramWithShared/);
   assert.match(
     floatingMonitor,
