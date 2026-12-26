@@ -2042,6 +2042,7 @@ def _probe_checkpoint_configs(
     load_in_fp8,
     user_config = None,
 ):
+    """Returns model config, adapter config, the config the model types came from, model types, adapter FP8 source."""
     local_files_only = kwargs.get("local_files_only", False)
     cache_dir = kwargs.get("cache_dir", None)
     model_config, peft_config = user_config, None
@@ -2198,6 +2199,7 @@ def _resolve_adapter_base(
     fp8_source,
     on_model_resolved,
 ):
+    """Returns the repo to load, the precision flags, the offline FP8 mode, its revision and a ModelScope (repo id, folder)."""
     local_files_only = kwargs.get("local_files_only", False)
     cache_dir = kwargs.get("cache_dir", None)
     quantization_config = kwargs.get("quantization_config", None)
@@ -2213,6 +2215,7 @@ def _resolve_adapter_base(
         )
         model_name = map_name(load_in_fp8 = load_in_fp8)
         if load_in_fp8 != False and model_name.lower().endswith("bnb-4bit"):
+            # No FP8 copy of a 4bit base: convert its 16bit repo, since the 4bit pin does not fit it.
             model_name = fp8_base = map_name(load_in_fp8 = False)
             if fp8_base != base_name:
                 fp8_source = None
@@ -2961,6 +2964,7 @@ class FastLanguageModel(FastLlamaModel):
                 max_lora_rank = max_lora_rank,
                 disable_log_stats = disable_log_stats,
                 qat_scheme = qat_scheme,
+                # FastModel remaps the name again: repeat the FP8 request unless another precision (4bit default included) is set.
                 load_in_fp8 = fp8_prequantized_request
                 or (
                     load_in_fp8

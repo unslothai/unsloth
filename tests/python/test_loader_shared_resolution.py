@@ -216,6 +216,7 @@ def test_a_failed_load_leaves_hub_progress_bars_on(offline, monkeypatch, tmp_pat
     def missing(name, **kwargs):
         raise OSError(f"{name} does not appear to have a file named config.json")
 
+    # transformers 4.57 reads a model type out of the folder's name ("failed" holds "led").
     monkeypatch.setattr(loader, "AutoConfig", SimpleNamespace(from_pretrained = missing))
     enable_progress_bars()
     if are_progress_bars_disabled():
