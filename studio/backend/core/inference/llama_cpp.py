@@ -6258,12 +6258,13 @@ class _LaunchFacts(NamedTuple):
             self.ctx >= own.ctx
             and self.slots >= own.slots
             and self.drafter >= own.drafter
+            and self.expert_cache >= own.expert_cache
             and not (self.drafter and own.drafter_declined)
         )
 
     def gives_back(self, own: "_LaunchFacts") -> bool:
         """Whether this launch is worth a less exact K/V type, a shorter draft or a smaller micro-batch than ``own`` has.
-        Context, slots and a drafter are never the price."""
+        Context, slots, a drafter and the expert cache are never the price."""
         return self.costs_nothing(own) and (
             self.drafter > own.drafter
             or self.resident > own.resident

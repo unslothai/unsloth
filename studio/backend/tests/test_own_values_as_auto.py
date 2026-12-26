@@ -235,6 +235,8 @@ def test_slots_context_and_a_drafter_are_never_the_price():
     assert _verdict(L._AsAutoPlan(four), AUTO_FACTS, 32768, "q8_0") == "own"
     assert _verdict(L._AsAutoPlan(four), AUTO_FACTS, 16384) == [(16384, False, 4)]
     assert _verdict(L._AsAutoPlan(four), AUTO_FACTS, 0, "q8_0") == "own"
+    more = AUTO_FACTS._replace(expert_cache = False, experts = 0.5)
+    assert _verdict(L._AsAutoPlan(OWN._replace(experts = 0.3)), more) == "own"
     # Dropped by choice for more experts on the GPU: Auto's drafter is no gain then.
     declined = L._AsAutoPlan(OWN._replace(drafter_declined = True))
     assert _verdict(declined, AUTO_FACTS) == "own"
