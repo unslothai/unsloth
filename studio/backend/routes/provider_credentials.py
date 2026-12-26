@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Shared request-layer resolution for external-provider credentials."""
-
 from __future__ import annotations
 
 import asyncio
@@ -35,7 +33,6 @@ def _guard_key(provider_id: str):
 
 
 def provider_config_guard(provider_id: str, *, shared_by_owner: bool = False) -> asyncio.Lock:
-    """Serialize one provider's routing metadata and installation credential."""
     loop = asyncio.get_running_loop()
     locks = _provider_config_locks.setdefault(loop, {})
     key = _guard_key(provider_id)
@@ -47,8 +44,6 @@ def provider_config_guard(provider_id: str, *, shared_by_owner: bool = False) ->
 
 
 def serialize_provider_config(handler):
-    """Keep provider mutations atomic with saved routing/credential snapshots."""
-
     @wraps(handler)
     async def _serialized(provider_id: str, *args, **kwargs):
         async with provider_config_guard(provider_id):
@@ -60,7 +55,6 @@ def serialize_provider_config(handler):
 
 @contextmanager
 def current_credential_write(credential: tuple[str, str | None]) -> Iterator[None]:
-    """Reject a credential-derived write if password rotation revoked its request."""
     subject, generation = credential
     try:
         with auth_storage.credential_generation_guard(subject, generation):
@@ -70,7 +64,6 @@ def current_credential_write(credential: tuple[str, str | None]) -> Iterator[Non
 
 
 def require_ui_session(via_api_key: bool) -> None:
-    """Keep installation-owned credentials behind an interactive UI session."""
     if via_api_key:
         raise HTTPException(status_code = 403, detail = "Remote access requires a UI session.")
 
@@ -82,7 +75,7 @@ def resolve_provider_api_key_or_400(
     allow_saved_key: bool = True,
     prefer_saved_key: bool = False,
 ) -> str:
-    """Resolve an explicit key, or a saved key only for an interactive UI session."""
+    """Callers set allow_saved_key only for an interactive UI session."""
 
     try:
         saved_provider_id = provider_id if allow_saved_key else None

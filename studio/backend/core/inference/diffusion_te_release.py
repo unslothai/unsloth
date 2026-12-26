@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Releases text encoders during denoise on unified memory (bit-exact reload from the encoder's own safetensors files,
-else from a disk snapshot)."""
+"""Releases text encoders during denoise on unified memory, with a bit-exact reload."""
 
 from __future__ import annotations
 
@@ -18,23 +17,22 @@ from typing import Any, Callable, Optional
 from utils.process_lifetime import pid_is_running
 
 RELEASE_ENV = "UNSLOTH_DIFFUSION_RELEASE_TEXT_ENCODER"
-# 0: snapshot every released tensor, as before, instead of reloading the ones the encoder's own files hold byte for byte.
+# 0 snapshots every released tensor, even those the encoder's own files hold.
 SOURCE_REUSE_ENV = "UNSLOTH_DIFFUSION_TE_RELEASE_FROM_SOURCE"
-# Set by a loader that knows the safetensors files an encoder was built from; else ``name_or_path`` when it is a folder.
+# Set by a loader that knows the safetensors files an encoder was built from.
 WEIGHT_FILES_ATTR = "_unsloth_weight_files"
 # A folder with more files than this is not one encoder's checkpoint.
 _MAX_SOURCE_FILES = 64
 _MAX_CANDIDATES = 4
 TEXT_ENCODER_ATTRS = ("text_encoder", "text_encoder_2", "text_encoder_3", "text_encoder_4")
-# Tensors below this stay resident: norms, biases and rotary tables are a rounding error next to the projections.
+# Tensors below this stay resident: they are negligible next to the projections.
 _MIN_RELEASE_BYTES = 1 << 20
-# Snapshot shard size: bounds the host copy a write holds at once (unified memory has no second pool to spill to).
+# Bounds the host copy a write holds at once: unified memory has no second pool to spill to.
 _SHARD_BYTES = 512 << 20
 _SNAPSHOT_DIR = "text_encoder_release"
 
 
 def release_override() -> Optional[bool]:
-    """``True`` / ``False`` when ``UNSLOTH_DIFFUSION_RELEASE_TEXT_ENCODER`` forces it, else None (auto)."""
     value = (os.environ.get(RELEASE_ENV) or "").strip().lower()
     if value in ("1", "true", "yes", "on"):
         return True
@@ -105,8 +103,7 @@ def _same_bytes(a: Any, b: Any) -> bool:
 
 
 def release_wanted(plan: Any) -> tuple[bool, str]:
-    """``(wanted, reason)``: auto engages only on unified memory when weights plus generation headroom exceed the
-    safe budget."""
+    """Auto engages only on unified memory when weights plus generation headroom exceed the safe budget."""
     forced = release_override()
     if forced is not None:
         return forced, f"{RELEASE_ENV}={'1' if forced else '0'}"
@@ -175,8 +172,6 @@ def _plain_tensor(tensor: Any) -> bool:
 
 
 class TextEncoderReleaser:
-    """Frees a pipeline's text-encoder weights during denoise and restores them, bit for bit, before they run again."""
-
     def __init__(
         self,
         encoders: list[tuple[str, Any]],
@@ -275,7 +270,6 @@ class TextEncoderReleaser:
         return (owner._parameters if is_param else owner._buffers)[leaf]
 
     def _match_sources(self) -> None:
-        """Map tensors whose bytes match the encoder's own files to them; the rest are snapshotted."""
         import torch
         from safetensors import safe_open
 
@@ -285,8 +279,7 @@ class TextEncoderReleaser:
             ]
             if not keys:
                 continue
-            # Index only the name suffixes a key can ask for, at most _MAX_CANDIDATES each: the file's names come from
-            # the checkpoint's publisher, and every suffix of a name with many dots is quadratic in its length.
+            # Index only suffixes a key can ask for: all suffixes of a publisher's many-dotted name are quadratic.
             wanted: set[str] = set()
             for key in keys:
                 parts = [p for p in key[len(attr) + 1 :].split(".") if p]
@@ -417,7 +410,6 @@ class TextEncoderReleaser:
         self._shards = shards
 
     def release(self) -> int:
-        """Bytes freed; 0 when already released or refused."""
         import torch
         with self._lock:
             if self._released or not self._slots:
@@ -475,10 +467,8 @@ class TextEncoderReleaser:
             return released
 
     def ensure_loaded(self) -> None:
-        """Restore every released tensor from the snapshot onto its original device."""
         import torch
         from safetensors import safe_open
-
         with self._lock:
             if not self._released:
                 return
@@ -559,7 +549,6 @@ def maybe_install(
     *,
     logger: Any = None,
 ) -> Optional[TextEncoderReleaser]:
-    """A releaser for ``pipe`` when ``plan`` calls for one (see ``release_wanted``), else None. Never raises."""
     try:
         wanted, reason = release_wanted(plan)
         should_release: Optional[Callable[[int], tuple[bool, str]]] = None
