@@ -1818,6 +1818,7 @@ def h3_gguf_engine(
     allow_vulkan_card: bool = True,
     new_load: bool = False,
 ) -> tuple[str, str]:
+    """(device, engine build) for a MiniMax-H3 GGUF, without torch. An installed card engine is never replaced by the CPU one."""
     from .diffusion_engine_router import _install_accelerator_for
     from .sd_cpp_backend import _installed_accelerator_of
     from .sd_cpp_engine import find_sd_cpp_binary
@@ -11042,6 +11043,7 @@ class VideoBackend:
             if native_fit_flags is not None:
                 native_fit_flags += tuple(h3_split.flags(native_fit_flags))
         elif native_device == "cpu" and decided_accelerator in _CARD_ENGINES:
+            # A card engine renders on the card unless told otherwise.
             native_offload += sd_cpp_args_mod.CPU_BACKEND_FLAGS
         else:
             # After the policy, so the pin sees modules left on the CPU.
