@@ -120,7 +120,7 @@ pub struct HostKey {
     /// First line of /proc/driver/nvidia/version.
     pub nvidia_driver: Option<String>,
     pub wayland_session: bool,
-    /// The launch uses shared memory instead of the GPU path.
+    /// The host uses shared memory in place of the GPU path.
     pub shared_memory: bool,
 }
 

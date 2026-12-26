@@ -2344,12 +2344,12 @@ fn main() {
     let mut gpu_fallback_active = gpu_child.fallback.is_some();
     #[cfg(target_os = "linux")]
     let webkit_rendering =
-        linux_webkit::configure_renderer(gpu_setting, |webkit_version, wayland_session, shared_memory| {
+        linux_webkit::configure_renderer(gpu_setting, |webkit_version, wayland_session, shm| {
             let key = gpu_rendering::HostKey {
                 webkit_version,
                 nvidia_driver: linux_webkit::nvidia_driver_version_line(),
                 wayland_session,
-                shared_memory,
+                shared_memory: shm,
             };
             if let Some(dir) = config_dir.as_deref() {
                 match gpu_rendering::check_unsafe_flag(dir, &key) {
@@ -2373,7 +2373,7 @@ fn main() {
                 webkit_version: webkit_rendering.webkit_version,
                 nvidia_driver: linux_webkit::nvidia_driver_version_line(),
                 wayland_session: webkit_rendering.wayland_session,
-                shared_memory: webkit_rendering.shared_memory_on_wayland(),
+                shared_memory: webkit_rendering.shared_memory_host,
             };
             let log_path = tauri_log_path();
             let log = |line: &str| append_supervisor_log(log_path.as_deref(), line);
@@ -2422,12 +2422,12 @@ fn main() {
         gpu_setting,
         gpu_fallback_active,
         webkit_rendering.env_override,
-        // Shared memory takes the GPU path's place there, so the warning about that path does not apply.
+        // On does not take the GPU path there, so the warning about it does not apply.
         gpu_rendering::old_webkit_warning(
             webkit_rendering.webkit_version,
             webkit_rendering.wayland_session,
         )
-        .filter(|_| !webkit_rendering.shared_memory_on_wayland()),
+        .filter(|_| !webkit_rendering.shared_memory_host),
         linux_webkit::old_nvidia_driver_warning(
             webkit_rendering.nvidia_driver_branch,
             webkit_rendering.wayland_session,
