@@ -5149,6 +5149,14 @@ def _refusal_short_mib(pipe: Any, guard_kwargs: dict) -> int:
     return short if 0 < short <= resident_group_mib(pipe) else 0
 
 
+def _advise_without_streaming(guard_kwargs: dict) -> dict:
+    """The resident weights would not move: a refusal must not suggest a size that needs them moved."""
+    advice = guard_kwargs.get("advice")
+    if advice is None:
+        return guard_kwargs
+    return {**guard_kwargs, "advice": replace(advice, streamable_mib = 0)}
+
+
 def _stream_before_refusal(
     pipe: Any,
     restore: Optional[Callable],
@@ -5166,11 +5174,13 @@ def _stream_before_refusal(
                 pipe, short, logger, reason = "a request the size check would refuse", device = device
             )
             if more is None:
+                guard_kwargs = _advise_without_streaming(guard_kwargs)
                 break
             # last out, first back: the denoiser returns before the encoders
             mine = more if mine is None else chained_restore(more, mine)
             guard_kwargs = rebuild()
             if resident_group_mib(pipe) >= resident:
+                guard_kwargs = _advise_without_streaming(guard_kwargs)
                 break
     except Exception:
         if mine is not None:

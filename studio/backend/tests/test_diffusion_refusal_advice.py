@@ -107,6 +107,18 @@ def test_weights_that_can_stream_count_for_the_advice():
     assert "smaller resolution, such as " in message
 
 
+@pytest.mark.parametrize("moved", [None, lambda **_: None], ids = ["not released", "freed nothing"])
+def test_weights_that_would_not_move_do_not_count_for_the_advice(monkeypatch, moved):
+    kwargs = dict(advice = dm.RequestAdvice(pictures = 1, prices = _prices, streamable_mib = 4096))
+    monkeypatch.setattr(diff, "_refusal_short_mib", lambda *a: 512)
+    monkeypatch.setattr(diff, "resident_group_mib", lambda pipe: 4096)
+    monkeypatch.setattr(diff, "release_resident_groups", lambda *a, **k: moved)
+    _, after = diff._stream_before_refusal(
+        object(), None, kwargs, lambda: dict(kwargs), "cuda", None
+    )
+    assert after["advice"].streamable_mib == 0
+
+
 def test_a_lower_reference_detail_is_named_only_when_it_fits():
     prices = lambda w, h, n, detail: {"condition_pixels": n * (detail or 2048) ** 2 // 3}  # noqa: E731
     seen = set()
