@@ -907,6 +907,32 @@ def _dropout_off(model):
             m.training = True
 
 
+def _other_texts_move(module, state, layout, kwargs, keep) -> bool:
+    """The packed row twice, the second time with other tokens in its first text. Shapes and kernels are the same, so
+    a text that does not see the first one keeps every bit: this tells a leak from rounding."""
+    first = layout.gather.view(layout.rows, layout.L)[0][keep[0].to(layout.gather.device)]
+    ids = layout.flat_ids.clone()
+    old = ids[0, first]
+    ids[0, first] = torch.where(old > 0, old - 1, old + 1)
+    setattr(module, _STATE, None)
+    try:
+        with torch.no_grad(), _uncompiled(), _dropout_off(state.causal_lm):
+            before, after = (
+                _varlen_pack.gather_back(
+                    _hidden_of(
+                        module(**{**_varlen_pack.packed_kwargs(kwargs, layout), "input_ids": row})
+                    ),
+                    layout,
+                )
+                for row in (layout.flat_ids, ids)
+            )
+    finally:
+        setattr(module, _STATE, state)
+    keep = keep.to(before.device)
+    same = [torch.equal(before[i][keep[i]], after[i][keep[i]]) for i in range(layout.rows)]
+    return same[0] or not all(same[1:])  # a first text that did not move either proves nothing
+
+
 def _varlen_post(module, state, output, layout, original_kwargs):
     hidden = _hidden_of(output)
     if not (isinstance(hidden, torch.Tensor) and hidden.dim() == 3 and hidden.shape[0] == 1):
@@ -935,7 +961,12 @@ def _varlen_post(module, state, output, layout, original_kwargs):
             "pad_fraction": layout.pad_fraction,
         }
         _log(f"varlen verify mean_rel={mean_err:.3e} max_rel={max_err:.3e}")
-        if not (mean_err <= _VERIFY_MEAN_TOL and max_err <= _VERIFY_MAX_TOL):
+        apart = mean_err <= _VERIFY_MEAN_TOL
+        if apart and not max_err <= _VERIFY_MAX_TOL:
+            # One token far off in a row that agrees on average: rounding of the other row length (RTX 3060, RTX 3090).
+            apart = not _other_texts_move(module, state, layout, original_kwargs, keep)
+            _varlen_pack.LAST_VERIFY["other_texts_move"] = not apart
+        if not apart:
             setattr(module, _varlen_pack._UNSAFE, True)
             print(
                 "Unsloth: padding-free packing is off for this model: the packed forward disagrees "
