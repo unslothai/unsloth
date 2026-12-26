@@ -75,6 +75,7 @@ ALL = (
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+    "LLAMA_MOE_PROMPT_CHAIN_LAYER",
     "GGML_CUDA_HC_UPMIX",
     # 16 GB Gemma 4 on ROCm, beside a user's LLAMA_KV_LEND
     "LLAMA_KV_LEND_CARRY",
@@ -3093,7 +3094,7 @@ def _switches_16(
     (at := tmp_path / str(len([*tmp_path.iterdir()]))).mkdir()
     libs = {"libllama.so.1.1.1": (CHAIN, EXPERTS_AT, *llama), "libggml-cuda.so.1.2.0": cuda}
     kw = {"arch": "qwen4exp", "cuda_sm": 89, "gpu_free_mib": (15754,), **kw}
-    kw.setdefault("env", {**ROOM_16, HC_FUSE: "1"})
+    kw["env"] = dict(kw.get("env") or {**ROOM_16, HC_FUSE: "1"})  # _run writes into it
     env = _run(_build(at, libs), args, **kw)[1]
     return {k: env[k] for k in BOTH_16 if k in env}
 
@@ -3109,7 +3110,13 @@ def test_qwen4_q4_k_xl_on_a_16_gb_rtx_40_gets_both_prompt_switches(tmp_path, lin
     [
         {"args": _from_ram("1024", IQ3_GGUF), "env": {**ROOM_16_IQ3, HC_FUSE: "1"}},
         {"args": _from_ram("1024", "Qwen4-35B-A3B-UD-Q8_K_XL.gguf")},
-        {"args": _from_ram("1536"), "gpu_free_mib": (11916,), "env": {**ROOM, HC_FUSE: "1"}},
+        {"args": _from_ram("1536"), "gpu_free_mib": (11300,), "env": {**ROOM, HC_FUSE: "1"}},
+        {"args": _from_ram("1536"), "gpu_free_mib": (15754,), "env": {**ROOM, HC_FUSE: "1"}},
+        {
+            "args": _from_ram("1536", IQ3_GGUF),
+            "gpu_free_mib": (11916,),
+            "env": {**ROOM, HC_FUSE: "1"},
+        },
         {"args": _from_ram("1024"), "gpu_free_mib": (11300,), "env": {**ROOM, HC_FUSE: "1"}},
         {"args": _from_ram("2048"), "gpu_free_mib": (24100,)},
         {"gpu_free_mib": (15000,)},  # a desktop on the same card
@@ -3128,11 +3135,18 @@ def test_qwen4_q4_k_xl_on_a_16_gb_rtx_40_gets_both_prompt_switches(tmp_path, lin
         {"llama": (), "cuda": ()},
     ],
 )
-def test_the_16_gb_prompt_switches_stay_off_where_they_were_not_timed(tmp_path, linux, case):
+def test_the_layer_and_tile_switches_stay_off_where_they_were_not_timed(tmp_path, linux, case):
     assert _switches_16(tmp_path, **case) == {}
 
 
-def test_the_16_gb_prompt_switches_one_by_one(tmp_path, linux, monkeypatch):
+def test_qwen4_q4_k_xl_on_a_12_gb_rtx_40_gets_the_layer_switch_only(tmp_path, linux):
+    kw = {"gpu_free_mib": (11916,), "env": {**ROOM, HC_FUSE: "1", "LLAMA_KV_LEND": "20480"}}
+    assert _switches_16(tmp_path, _from_ram("1536"), **kw) == {LAYER: "1"}
+    for args in (_from_ram("1024"), _from_ram("2048")):  # not timed
+        assert _switches_16(tmp_path, args, **kw) == {}
+
+
+def test_the_layer_and_tile_switches_one_by_one(tmp_path, linux, monkeypatch):
     env = {**ROOM_16, HC_FUSE: "1"}
     layer, upmix = {LAYER: "1"}, {UPMIX: "3"}
     # a llama.cpp with only one of them
@@ -3154,7 +3168,7 @@ def test_the_16_gb_prompt_switches_one_by_one(tmp_path, linux, monkeypatch):
             assert _switches_16(tmp_path) == left, off
 
 
-def test_the_16_gb_prompt_switches_not_on_windows(tmp_path, linux, monkeypatch):
+def test_the_layer_and_tile_switches_not_on_windows(tmp_path, linux, monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32")
     assert _switches_16(tmp_path) == {}
 
