@@ -272,7 +272,7 @@ uv venv unsloth_env --python 3.13
 uv pip install torchao
 uv pip install unsloth --torch-backend=auto
 ```
-Install torchao first on Windows: `--torch-backend` looks for it only on the PyTorch index, which has no recent Windows torchao, so a one-step install silently resolves an old Unsloth. On x64 without an NVIDIA or AMD GPU, use `uv pip install -U unsloth` here too. On ARM64 keep the command above, as PyPI has no PyTorch for it.
+Install torchao first on Windows: `--torch-backend` looks for it only on the PyTorch index, which has no recent Windows torchao, so a one-step install silently resolves an old Unsloth. On x64 without an NVIDIA or AMD GPU, use `uv pip install -U unsloth` here too. On Windows ARM64 (RTX Spark), use [Unsloth Desktop](#unsloth-desktop-recommended), the [Unsloth Studio](#unsloth-studio-web-ui) install command for Windows, or [WSL](#linux-wsl) instead: uv finds no PyTorch with CUDA there and installs Unsloth 2024.8.
 
 #### AMD, Intel, DGX Spark, Blackwell:
 See our [Blackwell guide](https://unsloth.ai/docs/blog/fine-tuning-llms-with-blackwell-rtx-50-series-and-unsloth) and [DGX Spark guide](https://unsloth.ai/docs/blog/fine-tuning-llms-with-nvidia-dgx-spark-and-unsloth). <br>
