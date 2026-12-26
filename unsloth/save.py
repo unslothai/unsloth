@@ -3849,10 +3849,14 @@ def _refuse_private_push_to_public_repo(
     """create_repo(private=True) leaves an existing public repo public, so refuse before the first upload."""
     if not private:
         return
+    from huggingface_hub.utils import RepositoryNotFoundError
+
     try:
         if api is None:
             api = HfApi(token = token)
         is_private = getattr(api.repo_info(repo_id = repo_id, repo_type = "model"), "private", None)
+    except RepositoryNotFoundError:
+        return  # a public repo is always found
     except Exception as exc:
         print(f"Unsloth: Could not confirm the visibility of {repo_id} ({exc}); continuing.")
         return
@@ -3862,6 +3866,24 @@ def _refuse_private_push_to_public_repo(
             "public. Refusing to upload so private weights are not published. Make the repo private on the Hub, "
             "push to a new repo id, or pass private=False."
         )
+
+
+def _refuse_private_save_push(original, args, kwargs):
+    """transformers' `save_pretrained(push_to_hub = True, private = True)` keeps an existing public repo public."""
+    import inspect
+
+    try:
+        arguments = inspect.signature(original).bind_partial(*args, **kwargs).arguments
+    except (TypeError, ValueError):
+        return
+    # PEFT takes push_to_hub in **kwargs and ignores it, so it is not an argument there.
+    if not arguments.get("push_to_hub") or arguments.get("save_directory") is None:
+        return
+    from .models.speculative import _push_repo_id
+
+    _refuse_private_push_to_public_repo(
+        _push_repo_id(arguments["save_directory"], kwargs), True, token = kwargs.get("token")
+    )
 
 
 def _keep_hub_model_card(
@@ -11981,6 +12003,11 @@ def patch_saving_functions(model, vision = False):
             "finetuned", "trl", file_location = None,
             old_username = None, private = arguments["private"],
         )
+    elif arguments.get("private"):
+        from unsloth.models.speculative import _push_repo_id
+        _refuse_private_push_to_public_repo(
+            _push_repo_id("", arguments), True, token = arguments.get("token"),
+        )
     pass
 
     try:
@@ -12013,6 +12040,8 @@ def patch_saving_functions(model, vision = False):
         import inspect
 
         original = self.original_model_save_pretrained
+        if kwargs.get("private"):
+            _refuse_private_save_push(original, args, kwargs)
         # Adapter saves never write base weights; full saves also need fused 4-bit experts' quant state.
         if isinstance(self, PeftModel):
             quant_state = nullcontext()
