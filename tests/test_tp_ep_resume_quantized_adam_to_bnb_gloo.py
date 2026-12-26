@@ -173,7 +173,7 @@ def trial(dst, src = None, src_layout = None):
                         wrong.append(name)
                     continue
                 if _is_bnb_adam(inner):
-                    # bitsandbytes' own 8-bit blockwise encoding of the saved moment (float32 state copied)
+                    # the loader's 8-bit blockwise encoding of the saved moment (float32 state copied)
                     for i, y in zip("12", saved):
                         target = local(st["state" + i])
                         if target.dtype == torch.uint8:
