@@ -49,28 +49,37 @@ def _package_modules(*names):
     return out
 
 
-_AXES = {
-    "tp": ("UNSLOTH_TP_SIZE", "2", "tp=2"),
-    "pp": ("UNSLOTH_PP_SIZE", "2", "pp=2"),
-}
-
-
 @pytest.mark.parametrize("form", ["legacy", "inherited_ep", "canonical_ep"])
-@pytest.mark.parametrize("axis", sorted(_AXES))
-def test_launch_refuses_ep_with_another_axis(axis, form):
+@pytest.mark.parametrize("axis", ["TP", "PP"])
+def test_launch_refuses_ep_with_a_third_axis(axis, form):
     (pe,) = _package_modules("parallel_env")
-    var, value, key = _AXES[axis]
-    environ = {"WORLD_SIZE": "4"}
+    var, value, key = f"UNSLOTH_{axis}_SIZE", "2", f"{axis.lower()}=2"
+    environ = {"WORLD_SIZE": "8", "UNSLOTH_CP_SIZE": "2"}
     if form == "legacy":  # no UNSLOTH_PARALLEL: both legacy variables
         environ.update({"UNSLOTH_EP_SIZE": "2", var: value})
     elif form == "inherited_ep":  # the other axis in the flag, UNSLOTH_EP_SIZE exported by a parent
-        environ.update({"UNSLOTH_PARALLEL": key, "UNSLOTH_EP_SIZE": "2"})
+        environ.update({"UNSLOTH_PARALLEL": f"{key},cp=2", "UNSLOTH_EP_SIZE": "2"})
     else:  # ep in the flag, the other axis exported
-        environ.update({"UNSLOTH_PARALLEL": "ep=2", var: value})
+        environ.update({"UNSLOTH_PARALLEL": f"ep=2,{key},cp=2"})
     before = dict(environ)
     with pytest.raises(ValueError, match = "expert parallel \\(ep\\) cannot be combined"):
         pe.apply_parallel_env(environ)
     assert environ == before  # nothing written
+
+
+def test_launch_composes_ep_with_tp():
+    (pe,) = _package_modules("parallel_env")
+    var, key = "UNSLOTH_TP_SIZE", "tp=2"
+    for environ in (
+        {"WORLD_SIZE": "4", "UNSLOTH_EP_SIZE": "2", var: "2"},
+        {"WORLD_SIZE": "4", "UNSLOTH_PARALLEL": key, "UNSLOTH_EP_SIZE": "2"},
+        {"WORLD_SIZE": "4", "UNSLOTH_PARALLEL": f"ep=2,{key}"},
+    ):
+        environ = dict(environ)
+        pe.apply_parallel_env(environ)
+        assert environ["UNSLOTH_EP_SIZE"] == "2" and environ[var] == "2", environ
+    with pytest.raises(ValueError, match = f"{var}=2 asks for something else"):
+        pe.apply_parallel_env({"WORLD_SIZE": "4", "UNSLOTH_PARALLEL": "ep=2", var: "2"})
 
 
 def test_launch_composes_ep_with_cp():
@@ -121,18 +130,18 @@ def test_launch_keeps_ep_alone_and_size_one_axes():
 
 
 @pytest.mark.parametrize("axis", ["tp", "pp"])
-def test_parallelize_refuses_an_inherited_ep(monkeypatch, axis):
+def test_parallelize_refuses_an_inherited_ep_with_two_axes(monkeypatch, axis):
     (pe,) = _package_modules("parallel_env")
     for name in _ENV:
         monkeypatch.delenv(name, raising = False)
-    monkeypatch.setenv("WORLD_SIZE", "4")
+    monkeypatch.setenv("WORLD_SIZE", "8")
     monkeypatch.setenv("UNSLOTH_EP_SIZE", "2")
     monkeypatch.setattr(pe, "_SET_BY_PARALLELIZE", [None, {}])
     monkeypatch.setattr(pe, "_reinstall_after_import", lambda: None)
     before = dict(os.environ)
     try:
         with pytest.raises(ValueError, match = "expert parallel \\(ep\\) cannot be combined"):
-            pe.parallelize(**{axis: 2})
+            pe.parallelize(**{axis: 2, "cp": 2})
         assert dict(os.environ) == before  # nothing written
         assert pe._SET_BY_PARALLELIZE == [None, {}]
     finally:  # an accepted call must not leak what it wrote into the later (spawned) tests

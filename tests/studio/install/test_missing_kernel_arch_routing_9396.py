@@ -37,6 +37,7 @@ _ROCM_GENERIC_TORCH_72 = stack_mod._TORCH_PROBE_MARKER + "2.11.0+rocm7.2|7.2|\n"
 
 _GENERIC = "download.pytorch.org/whl/rocm"
 _AMD = "repo.amd.com/rocm/whl"
+_RX9000 = "https://repo.amd.com/rocm/whl-multi-arch/"  # gfx1200 / gfx1201 on Linux
 
 
 @pytest.fixture(autouse = True)
@@ -767,7 +768,7 @@ def test_a_stale_family_is_repaired_when_no_generic_tag_resolves():
         torch_probe = _ROCM_ARCH_TORCH,
         installed_family = "gfx110x-all",
     )
-    assert f"{_AMD}/gfx120X-all/" in calls, calls
+    assert _RX9000 in calls and "torch[device-gfx1200,device-gfx1201]>=2.11" in calls, calls
 
 
 @pytest.mark.parametrize("probe", [(), ("gfx1103",)])
@@ -875,7 +876,7 @@ def test_a_stale_per_arch_family_is_repaired_even_when_the_rocm_version_is_unrea
         torch_probe = _ROCM_ARCH_TORCH,
         installed_family = "gfx110x-all",
     )
-    assert f"{_AMD}/gfx120X-all/" in calls, calls
+    assert _RX9000 in calls and "torch[device-gfx1200,device-gfx1201]>=2.11" in calls, calls
     _run_install(
         gfx_devices = ("gfx1200",),
         inferred = None,
@@ -993,7 +994,7 @@ def test_a_generic_wheel_is_judged_by_its_own_rocm_tag():
         torch_probe = _ROCM_GENERIC_TORCH_63,
         torch_owns_rocm = False,
     )
-    assert f"{_AMD}/gfx120X-all/" in calls, calls
+    assert _RX9000 in calls and "torch[device-gfx1200,device-gfx1201]>=2.11" in calls, calls
     assert _AMD not in _run_install(
         gfx_devices = ("gfx1102",),
         rocm_version = (6, 3),
@@ -1033,9 +1034,10 @@ def test_the_torch_floor_applies_to_the_family_not_to_the_missing_kernel_gate(gf
         torch_probe = _ROCM_ARCH_TORCH_210,
         installed_family = leaf.lower(),
     )
-    assert f"{_AMD}/{leaf}/" in calls, calls
-    assert "torch>=2.11.0,<2.12.0" in calls, calls
-    assert f"{_AMD}/{leaf}/" not in _run_install(
+    index = _RX9000 if gfx == "gfx1200" else f"{_AMD}/{leaf}/"
+    assert index in calls, calls
+    assert ">=2.11.0,<2.12.0" in calls, calls
+    assert index not in _run_install(
         gfx_devices = (gfx,),
         inferred = None,
         rocm_version = None,
@@ -1105,7 +1107,7 @@ def test_generic_kernel_support_is_keyed_by_the_tag_the_version_selects(rocm_ver
 @pytest.mark.parametrize("rocm_version", [(6, 0), (6, 3), (6, 4), (7, 1)])
 def test_rdna4_takes_the_amd_index_at_every_generic_tag(gfx, rocm_version):
     calls = _run_install(gfx_devices = (gfx,), rocm_version = rocm_version)
-    assert f"{_AMD}/gfx120X-all/" in calls, calls
+    assert _RX9000 in calls and "torch[device-gfx1200,device-gfx1201]>=2.11" in calls, calls
 
 
 @pytest.mark.parametrize("rocm_version", [(6, 0), (7, 1)])

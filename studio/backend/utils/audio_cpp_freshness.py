@@ -140,6 +140,19 @@ def is_behind(installed: Optional[str], latest: Optional[str]) -> bool:
     return latest_key > installed_key
 
 
+def is_withdrawn(record: dict, installed: Optional[str], latest: Optional[str]) -> bool:
+    """Whether the installed release was taken back; the caller checks UNSLOTH_AUDIO_CPP_TAG first."""
+    return _flow.is_withdrawn(record, installed, latest)
+
+
+def latest_is_confirmed(repo: str) -> bool:
+    return repo not in _release_failed_at
+
+
+def sizes_known(repo: str) -> bool:
+    return repo in _assets_memo
+
+
 def reset_caches(*, drop_disk: bool = False) -> None:
     """Drop the in-memory freshness caches. The no-arg form is test-only. With ``drop_disk = True`` also delete the on-disk 24h release cache, used after an install: clearing memory alone leaves the old value on disk, so an offline refresh would replay it and the offer could point at the build just replaced."""
     _flow.reset_caches(
