@@ -171,6 +171,20 @@ _DISTILL: tuple[LoraCatalogEntry, ...] = (
         "qwen-image-edit",
         8,
     ),
+    _distill_lora(
+        "lightx2v/Minimax-h3-Turbo",
+        "minimax_h3_fl2v_turbo_4step_v1.3_768p_bf16.safetensors",
+        "MiniMax-H3 Turbo 4-step (text or start picture)",
+        "minimax-h3",
+        4,
+    ),
+    _distill_lora(
+        "lightx2v/Minimax-h3-Turbo",
+        "minimax_h3_fl2v_turbo_8step_v1.0_768p_bf16.safetensors",
+        "MiniMax-H3 Turbo 8-step (text or start picture)",
+        "minimax-h3",
+        8,
+    ),
 )
 
 

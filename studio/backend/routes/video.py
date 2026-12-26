@@ -3286,7 +3286,7 @@ def _page_queue_display(request: VideoGenerateRequest) -> _PageQueueDisplay:
         batch_guidance = _queued_guidance(fam, defaults, request.guidance),
         batch_fps = key_fps,
         batch_shifts = _queued_batch_shifts(
-            fam, request.guidance_2, request.flow_shift, request.audio_flow_shift
+            fam, request.guidance_2, request.flow_shift, request.audio_flow_shift, defaults
         ),
     )
 
@@ -3299,9 +3299,13 @@ def _queued_frames_fps(fam: Any, frames: Any, fps: Any) -> tuple:
 
 
 def _queued_batch_shifts(
-    fam: Any, guidance_2: Any, flow_shift: Any, audio_flow_shift: Any
+    fam: Any,
+    guidance_2: Any,
+    flow_shift: Any,
+    audio_flow_shift: Any,
+    defaults: Optional[dict] = None,
 ) -> Optional[tuple]:
-    """A blank shift must key the same as its family default."""
+    """A blank shift must key the same as the default of the loaded model."""
     from core.inference import video_batch
 
     if fam is None:
@@ -3310,9 +3314,12 @@ def _queued_batch_shifts(
     def _f(value: Any) -> Optional[float]:
         return None if value is None else float(value)
 
+    default_shift = (defaults or {}).get("flow_shift")
+    if default_shift is None:
+        default_shift = getattr(fam, "default_flow_shift", None)
     return (
         _f(video_batch.batch_guidance_2(fam, guidance_2)),
-        _f(flow_shift if flow_shift is not None else getattr(fam, "default_flow_shift", None)),
+        _f(flow_shift if flow_shift is not None else default_shift),
         _f(
             audio_flow_shift
             if audio_flow_shift is not None
@@ -3545,7 +3552,7 @@ def _queued_job_display(
         _queued_guidance(fam, defaults, body.guidance),
         key_fps,
         target,
-        _queued_batch_shifts(fam, None, None, None),
+        _queued_batch_shifts(fam, None, None, None, defaults),
     )
     return model, size, seconds, clip
 

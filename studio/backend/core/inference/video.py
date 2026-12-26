@@ -960,7 +960,25 @@ def _generation_defaults(state: Any) -> tuple[int, float]:
         family = fam.name,
     )
     default_steps = _h3_pdd_default_steps(fam, pipe, default_steps)
+    if fam.name == "minimax-h3":
+        # Not the catalog's row: it ignores a PDD denoiser and the recipe's switch.
+        turbo = _h3_turbo_recipe(fam, pipe)
+        return (turbo.steps if turbo else default_steps), default_guidance
     return video_lora.recommended_params(pipe) or (default_steps, default_guidance)
+
+
+def _h3_turbo_recipe(fam: Any, pipe: Any) -> Any:
+    if getattr(fam, "name", None) != "minimax-h3":
+        return None
+    from .video_minimax_h3_turbo import h3_turbo_recipe
+    return h3_turbo_recipe(pipe)
+
+
+def _default_flow_shift(fam: Any, pipe: Any) -> Optional[float]:
+    turbo = _h3_turbo_recipe(fam, pipe)
+    if turbo is not None and turbo.flow_shift is not None:
+        return turbo.flow_shift
+    return fam.default_flow_shift
 
 
 def _resolved_steps_guidance(state: Any, steps: Any, guidance: Any) -> tuple[int, float]:
@@ -19136,7 +19154,11 @@ class VideoBackend:
                 **image_kwargs,
             )
             shift, audio_shift = self._resolve_flow_shifts(
-                state.family, _h3_shift_check_engine(state), flow_shift, audio_flow_shift
+                state.family,
+                _h3_shift_check_engine(state),
+                flow_shift,
+                audio_flow_shift,
+                pipe = getattr(state, "pipe", None),
             )
             if references:
                 references = _h3_reference_prefix(state, references, run_num_frames)
@@ -20353,7 +20375,11 @@ class VideoBackend:
                     if continuation is not None:
                         conditioning = VIDEO_CONTINUATION_CONDITIONING
                     shift, audio_shift = self._resolve_flow_shifts(
-                        fam, _h3_shift_check_engine(state), flow_shift, audio_flow_shift
+                        fam,
+                        _h3_shift_check_engine(state),
+                        flow_shift,
+                        audio_flow_shift,
+                        pipe = getattr(state, "pipe", None),
                     )
                 else:
                     first_pil = _resolved_inputs.first_frame
@@ -22103,9 +22129,10 @@ class VideoBackend:
         engine: Optional[str],
         flow_shift: Optional[float],
         audio_flow_shift: Optional[float],
+        pipe: Any = None,
     ) -> tuple[Optional[float], Optional[float]]:
         validate_video_flow_controls(fam, flow_shift, audio_flow_shift, engine = engine)
-        shift = flow_shift if flow_shift is not None else fam.default_flow_shift
+        shift = flow_shift if flow_shift is not None else _default_flow_shift(fam, pipe)
         audio_shift = (
             audio_flow_shift if audio_flow_shift is not None else fam.default_audio_flow_shift
         )
@@ -23205,7 +23232,7 @@ class VideoBackend:
                 "canvas_from_presets": video_family_uses_i2v_pipeline(fam),
                 "keyframe_keeps_canvas": bool(getattr(fam, "keyframes_keep_canvas", False)),
                 "default_resolution": _ui_default_resolution(fam),
-                "flow_shift": fam.default_flow_shift,
+                "flow_shift": _default_flow_shift(fam, getattr(state, "pipe", None)),
                 "audio_flow_shift": fam.default_audio_flow_shift,
                 "supports_audio_flow_shift": fam.default_audio_flow_shift is not None
                 and _h3_shift_check_engine(state) != "sd_cpp",
