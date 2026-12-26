@@ -15,7 +15,8 @@ from core.research.redaction import _escape_link_destination
 
 # unrolling avoids catastrophic backtracking on unclosed [Document: that would block the event loop.
 _DOCUMENT_CITATION = re.compile(r"\[(?:Document|MCP):[^\[\]]*(?:\[[^\[\]]*\][^\[\]]*)*\]")
-_MARKDOWN_LINK_START = re.compile(r"\[([^\]\n]+)\]\((https?://)", re.IGNORECASE)
+# Optional tail so a run of "[" is scanned once; only matches with group 2 are links.
+_MARKDOWN_LINK_START = re.compile(r"\[([^\]\n]+)(?:\]\((https?://))?", re.IGNORECASE)
 _SOURCE_TITLE = r"(?:Sources?|References?|Bibliography|Works[ \t]+Cited|Source[ \t]+List)"
 _SOURCES_HEADING = re.compile(_SOURCE_TITLE, re.IGNORECASE)
 _HEADING = re.compile(
@@ -257,7 +258,9 @@ def _validate_masked_sources(report: str, sources: list[dict], placeholders: dic
     def replace_markdown_links(text: str) -> str:
         pieces = []
         cursor = 0
-        while match := _MARKDOWN_LINK_START.search(text, cursor):
+        while match := next(
+            (m for m in _MARKDOWN_LINK_START.finditer(text, cursor) if m.group(2)), None
+        ):
             destination_start = match.start(2)
             index = match.end(2)
             depth = 0

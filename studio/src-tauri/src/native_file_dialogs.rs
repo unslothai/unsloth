@@ -1227,7 +1227,8 @@ pub async fn download_logs_to_downloads(
 
     // Mint either way: it also resolves and caches the live port. The tab-token fallback grants
     // nothing new, since host, port and path are pinned.
-    let minted = crate::desktop_auth::desktop_auth(state.clone(), diagnostics).await;
+    // No window port: the download goes to whichever port the sign-in finds.
+    let minted = crate::desktop_auth::desktop_auth(state.clone(), diagnostics, None).await;
     let session = select_export_session(minted, ui_token)?;
     let pinned_url = pin_to_backend(target, live_backend_port(&state)?)?;
 

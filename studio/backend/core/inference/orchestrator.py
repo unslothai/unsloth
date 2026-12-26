@@ -2380,6 +2380,7 @@ class InferenceOrchestrator:
         engine_options = None,
         n_parallel: Optional[int] = None,
         preserve_mlx_dtype: bool = False,
+        lora_base_precision: Optional[str] = None,
     ) -> bool:
         """Load a model for inference. Spawns a fresh subprocess per load for a clean interpreter
         (no stale unsloth patches, torch.compile caches, or getsource failures); only a smaller
@@ -2463,6 +2464,12 @@ class InferenceOrchestrator:
                 sub_config["anonymous_hf_access"] = True
             if audio_codec_path is not None:
                 sub_config["audio_codec_path"] = audio_codec_path
+            if lora_base_precision is None and getattr(config, "is_lora", False):
+                # `unsloth chat` calls this without the route, with the user's own 4-bit switch.
+                from core.training.low_precision import base_precision_for_chat
+                lora_base_precision = base_precision_for_chat(config, load_in_4bit)
+            if lora_base_precision:
+                sub_config["lora_base_precision"] = lora_base_precision
             audio_cpp_model = getattr(config, "audio_cpp", None) is not None
             if audio_cpp_model:
                 # The worker picks its backend from this: a Hub id alone does not say audio.cpp.
@@ -2483,7 +2490,8 @@ class InferenceOrchestrator:
                     gpu_ids,
                     model_name = model_name,
                     hf_token = hf_token,
-                    load_in_4bit = load_in_4bit,
+                    load_in_4bit = load_in_4bit and not lora_base_precision,
+                    lora_base_precision = lora_base_precision,
                 )
             sub_config["resolved_gpu_ids"] = resolved_gpu_ids
             sub_config["gpu_selection"] = gpu_selection
@@ -3237,6 +3245,10 @@ class InferenceOrchestrator:
     ) -> tuple[int, Optional[str]]:
         """Reads through an addressed mailbox: in compare mode a dispatcher owns the response queue
         instead."""
+        from core.inference.context_window import counted_without_thoughts
+
+        if preserve_thinking and counted_without_thoughts.get():
+            preserve_thinking = False
         managed = getattr(self, "_managed_engine", None)
         if managed is not None:
             if tools:
@@ -3539,6 +3551,7 @@ class InferenceOrchestrator:
                 recalled_message_ids = recalled_message_ids,
                 turn_record = turn_record,
                 estimate_message = estimate_message_tokens,
+                thoughts_first = not estimated,
                 **_compaction_fit_kwargs(
                     context_policy, compaction_headroom_ratio, compaction_percent
                 ),
@@ -3568,6 +3581,9 @@ class InferenceOrchestrator:
                     }
             if not truncation:
                 return {**unchanged, "boundary_applied": True}
+            thoughts_off = truncation.pop("thoughts_off", False)
+            if thoughts_off:
+                count_kwargs["preserve_thinking"] = False
 
             released = bool(
                 truncation.get("checkpoint_started")
@@ -3618,6 +3634,7 @@ class InferenceOrchestrator:
                 "recalled": bool(recall["recalled"]),
                 "anchored": list(recall["anchored"]),
                 "released": released,
+                "thoughts_off": thoughts_off,
                 "boundary_applied": True,
                 "dropped_images": sorted(set(range(len(markers))) - set(_marked(fitted))),
                 "dropped_audio": sorted(
@@ -4197,7 +4214,7 @@ class InferenceOrchestrator:
 
         def _fit_iteration(conversation: list, active_tools: list, live_branch: list) -> dict:
             nonlocal _sticky_boundary_applied, _conversation_recall_done, _loop_cut
-            nonlocal _live, _current, _recall_released
+            nonlocal _live, _current, _recall_released, preserve_thinking
             percent = compaction_percent
             if cut_replies.text or cut_replies.stopped:
                 percent = cut_replies.room.percent(percent)
@@ -4251,6 +4268,8 @@ class InferenceOrchestrator:
                 on_compacting = _compaction_reporter(perf_callback),
                 audios = loop_audios,
             )
+            if result.get("thoughts_off"):
+                preserve_thinking = False
             for gone in reversed(result.get("dropped_audio") or ()):
                 del loop_audios[gone]
             _loop_cut = _loop_cut or any(

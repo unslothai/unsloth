@@ -132,3 +132,31 @@ def test_generated_dpo_init_guards_the_ref_copy():
 
     guarded = rl._guard_ref_adapter_for_tp(source, "DPOTrainer")
     assert guarded.count("_unsloth_tp_skip_ref_adapter(model, 'DPOTrainer')") == 1
+
+
+@pytest.mark.parametrize("trainer", ["DPOTrainer", "KTOTrainer"])
+def test_dora_under_tensor_parallel_is_refused_by_name(trainer, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_TP_SIZE", "2")
+    with pytest.raises(ValueError, match = "does not support DoRA") as error:
+        U._unsloth_tp_skip_ref_adapter(_tiny(use_dora = True), trainer)
+    assert "already trained" not in str(error.value)
+    assert U._unsloth_tp_skip_ref_adapter(_tiny(), trainer) is True
+
+
+def test_the_support_table_refuses_dora_under_tensor_parallel():
+    import types
+
+    from peft import LoraConfig
+    from unsloth import parallel_capabilities as caps
+
+    tp, ddp = types.SimpleNamespace(tp = 2), types.SimpleNamespace(tp = 1, dp = 2)
+    dora, plain = _tiny(use_dora = True), _tiny()
+    for trainer in ("SFTTrainer", "DPOTrainer", "KTOTrainer", "GRPOTrainer"):
+        with pytest.raises(NotImplementedError, match = "tp x adapter.*DoRA.*use_dora = False"):
+            caps.check_layout(tp, type(trainer, (), {}), dora, cells = False)
+        caps.check_layout(tp, type(trainer, (), {}), plain, cells = False)
+        caps.check_layout(ddp, type(trainer, (), {}), dora, cells = False)
+    pending = LoraConfig(r = 4, use_dora = True, target_modules = TARGETS)
+    assert caps.query_from(tp, None, plain.get_base_model(), peft_config = pending).dora
+    head = _tiny(use_dora = True, target_modules = ["lm_head"])
+    assert not caps.query_from(tp, None, head).dora  # tensor parallelism leaves lm_head whole

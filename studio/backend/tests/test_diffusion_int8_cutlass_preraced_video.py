@@ -158,9 +158,11 @@ _H3_VIDEO = (
         "geforce_rtx_3090_24g_f51609535f.json",
         "geforce_rtx_4090_24g_0a8ba44476.json",
         "l4_24g_a0d8b9ff5f.json",
+        "geforce_rtx_4070_super_12g_14c7efa954.json",
+        "geforce_rtx_4070_ti_super_16g_d6b2b50fdf.json",
     ],
 )
-def test_the_24_gb_tables_carry_the_minimax_h3_video_shapes(name):
+def test_the_tables_carry_the_minimax_h3_video_shapes(name):
     import ast
     import json
 
@@ -180,4 +182,4 @@ def test_the_24_gb_tables_carry_the_minimax_h3_video_shapes(name):
             shape,
             hit,
         )
-    assert "extended_h3_video" in doc["source"]
+    assert "extended_h3_video" in doc["source"] or "MiniMax-H3 video" in doc["source"]["note"]

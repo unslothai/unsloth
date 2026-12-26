@@ -220,6 +220,7 @@ from ..kernels import (
 from ..kernels.bnb_override import install_bnb_nf4_override as _install_bnb_nf4_override
 from ..kernels.rocm_patch_conv import install_patch_conv_matmul
 from ..kernels.rope_embedding import register_split_model
+from ._compute_device import compute_device
 from ._cache_kwarg import get_cache_kwarg
 from ..utils.per_layer_config import kv_heads_and_head_dim
 from .nf4_embedding import quantize_frozen_embeddings_nf4, is_nf4_embedding
@@ -1221,7 +1222,7 @@ def _patch_trainer_move_keeps_host_embeddings():
         pass
 
 
-def _pin_device_to_decoder(model):
+def _pin_device_to_decoder(model, flag = "_unsloth_embedding_offloaded"):
     # `model.device` is the offloaded embedding's (CPU), so `inputs.to(model.device)` would leave
     # position_ids on CPU. Report the first parameter on an accelerator instead, read live.
     cls = type(model)
@@ -1231,7 +1232,9 @@ def _pin_device_to_decoder(model):
             return False
 
         def _unsloth_device(self):
-            if getattr(self, "_unsloth_embedding_offloaded", False):
+            if getattr(self, "_unsloth_embedding_offloaded", False) or getattr(
+                self, "_unsloth_embedding_on_cpu", False
+            ):
                 for param in self.parameters():
                     if param.device.type not in ("cpu", "meta"):
                         return param.device
@@ -1240,7 +1243,7 @@ def _pin_device_to_decoder(model):
         cls.device = property(_unsloth_device)
         cls._unsloth_device_skips_offload = True
     # A plain bool, so nn.Module.__setattr__ leaves it off the parameter and module registries.
-    model._unsloth_embedding_offloaded = True
+    setattr(model, flag, True)
     return True
 
 
@@ -1387,9 +1390,8 @@ def _input_side_embeddings(model):
 
 def _accelerator_device(model):
     # Headless backbones (AutoModel) have no head to say where the decoder runs.
-    return next(
-        (p.device for p in model.parameters() if p.device.type not in ("cpu", "meta")), None
-    )
+    device = compute_device(model)
+    return None if device is None or device.type in ("cpu", "meta") else device
 
 
 def _keep_mapped_dtype(embedding):
@@ -4528,6 +4530,7 @@ _LOADER_STATE_ATTRIBUTES = (
     "quantization_method",
     "hf_quantizer",
     "_is_quantized_training_enabled",
+    "_unsloth_fp8_source",
 )
 
 
@@ -7204,6 +7207,7 @@ class FastBaseModel:
         # Saving restores sentencepiece assets from the repo name alone, which carries no branch. Stamped here, not per processor branch, so a fallback cannot lose it.
         _mark_loaded_revision(tokenizer, _tokenizer_revision)
         model = _mark_forced_float32(model, do_forced_float32)
+        model = _mark_new_model_path(model, True)
         model = _mark_full_finetuning(model, full_finetuning)
         model = _mark_bfloat16_mixed_precision(model, bfloat16_mixed_precision)
         if _explicit_flex:
@@ -7856,10 +7860,20 @@ class FastBaseModel:
             _LoraModel._create_and_replace = _patched_car
 
         from .lora_init import fast_lora_init, record_fast_pissa
-        from ._utils import block_swap_shaped
+        from ._utils import LORA_CALL, block_swap_shaped
         from .loader_utils import _patch_peft_for_native_fp8
         from ._accelerate_onload import adapters_on_execution_device
+        from ..optimizers.bf16_stochastic_rounding import resolve_lora_dtype
 
+        # Before the adapters exist, so it is readable above an out-of-memory error.
+        _expert_lora_cost_note = getattr(model, "unsloth_expert_lora_cost_note", None)
+        if callable(_expert_lora_cost_note):
+            # cast_lora_adapters_ leaves the adapters of a float16 model in float32.
+            _bf16 = resolve_lora_dtype((LORA_CALL.get() or {}).get("dtype")) is not None and all(
+                p.dtype != torch.float16 for p in model.parameters()
+            )
+            if _note := _expert_lora_cost_note(lora_config, bf16 = _bf16):
+                print(_note)
         fp8_checkpoint_before_peft(model, lora_config, qat_scheme)
         _patch_peft_for_native_fp8(model)  # DoRA on native fp8 linears reads the dense weight
         make_room_for_expert_lora(model, lora_config)
@@ -8132,6 +8146,11 @@ class FastBaseModel:
         from ..kernels.dequant_cache import clear_dequant_cache
 
         clear_dequant_cache()
+        from ..kernels.nf4_generic_decode import install_lora_decode
+        from ..kernels.radeon_generic_decode import install_radeon_lora_decode
+
+        install_lora_decode()
+        install_radeon_lora_decode()
 
         def _for_inference(m):
             if hasattr(m, "gradient_checkpointing"):

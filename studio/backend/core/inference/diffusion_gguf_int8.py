@@ -35,7 +35,6 @@ ROTATED_BY_THE_ROUTE = frozenset({"qwen-image", "qwen-image-edit"})
 # Members of these families whose pictures were not compared.
 NOT_COMPARED = frozenset(
     {
-        "black-forest-labs/FLUX.2-klein-9B",
         "black-forest-labs/FLUX.2-klein-base-9B",
         "black-forest-labs/FLUX.2-klein-base-4B",
     }
@@ -66,10 +65,18 @@ def narrow_enough(gguf_filename: Optional[str]) -> bool:
     return match is not None and int(match.group(1)) <= MAX_GGUF_BITS
 
 
-def takes(fam: Any, target: Any, gguf_filename: Optional[str], base_repo: Optional[str]) -> bool:
+def takes(
+    fam: Any,
+    target: Any,
+    gguf_filename: Optional[str],
+    base_repo: Optional[str],
+    *names: Optional[str],
+) -> bool:
+    """``names``: the checkpoint's repo and own base. ``base_repo`` of a klein 9B KV file is the stock 9B, and its
+    pictures were not compared."""
     import torch
 
-    from .diffusion_families import named_variant_base
+    from .diffusion_families import family_pipeline_class, named_variant_base
 
     family = getattr(fam, "name", None)
     return bool(
@@ -80,6 +87,8 @@ def takes(fam: Any, target: Any, gguf_filename: Optional[str], base_repo: Option
         and not getattr(fam, "single_file_is_pipeline", False)
         and family in FAMILIES
         and not any(named_variant_base(fam, n) in NOT_COMPARED for n in (base_repo, gguf_filename))
+        and family_pipeline_class(fam, base_repo, gguf_filename, *names)
+        == getattr(fam, "pipeline_class", None)
         and _compared_release(family, gguf_filename, base_repo)
         and _rotated(family)
         and narrow_enough(gguf_filename)

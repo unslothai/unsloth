@@ -445,6 +445,21 @@ def test_text_ahead_of_a_page_that_is_cut_is_shown_once(monkeypatch, style, ahea
     assert ends == [begun["tool_call_id"]]
 
 
+@pytest.mark.parametrize("thought", ["", "<think>A story first.</think>\n\n"], ids = ["", "thought"])
+@pytest.mark.parametrize("lines", [100, 900])
+def test_a_run_goes_on_after_a_long_answer_that_ends_in_a_call(monkeypatch, lines, thought):
+    reply = f"{thought}{_story(lines)}\n\n{_call('xml', 'one line')}"
+    writer = _Writer([reply, "Finished."], 4096)
+    ran, shown = writer.run(monkeypatch)
+    own, result = writer.prompts[-1][-2:]
+    assert len(ran) == 1 and result["content"] == "ok" and shown[-1] == "Finished."
+    assert _count(writer.prompts[-1], [_TOOL]) <= 4096 * 3 // 4
+    assert own["content"].strip().endswith(f"line {lines - 1} of the story")
+    assert own["content"].startswith(thought.strip())
+    said = own["content"].removeprefix(thought.strip()).strip()
+    assert said.startswith("0. line 0" if lines == 100 else "[… omitted …]")
+
+
 def test_a_reply_that_fits_is_one_request(monkeypatch):
     writer = _Writer([_call("json", _PAGE), "Finished."], 65_536)
     assert len(writer.run(monkeypatch)[0]) == 1 and len(writer.prompts) == 2

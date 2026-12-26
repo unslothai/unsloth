@@ -382,29 +382,6 @@ def _media_busy(owner: str) -> tuple[bool, bool]:
         return True, True
 
 
-def summarize_resident_media() -> dict[str, Any]:
-    """Report the resident image and video models. Never raises."""
-    summary: dict[str, Any] = {}
-    records = {}
-    try:
-        records = _media_records()
-        resident = arb.residents()
-    except Exception:  # noqa: BLE001
-        resident = {}
-    for owner in MEDIA_OWNERS:
-        loading, generating = _media_busy(owner) if owner in resident else (False, False)
-        summary[owner] = {
-            "resident": owner in resident,
-            "gpus": sorted(resident.get(owner) or ()),
-            "loading": loading,
-            "generating": generating,
-            "priced": owner in records,
-        }
-    summary["loading"] = any(summary[owner]["loading"] for owner in MEDIA_OWNERS)
-    summary["held_mib"] = media_held_mib()
-    return summary
-
-
 def media_load_need_mib(kind: str, request: Any, gpu_ordinal: Optional[int]) -> Optional[MediaNeed]:
     """MiB a media load holds, from disk files; None if unknown or automatic on several GPUs."""
     try:

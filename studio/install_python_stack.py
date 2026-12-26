@@ -31,7 +31,6 @@ import textwrap
 import threading
 import time
 import urllib.parse
-import urllib.request
 from pathlib import Path
 
 _STUDIO_DIR = Path(__file__).resolve().parent
@@ -237,6 +236,19 @@ def _strix_needs_amd_arch_index(ver: tuple[int, int]) -> bool:
 _AMD_ARCH_INDEX_FLOOR_GFX: frozenset[str] = frozenset(
     {"gfx1151", "gfx1150", "gfx1152"}
     | ({"gfx1200", "gfx1201"} if sys.version_info >= (3, 10) else set())
+)
+
+
+# RX 9000 on Linux: some bf16 matmuls of ROCm 7.13 returned wrong numbers on gfx1201, none of ROCm 7.14.1 did. The
+# family index stops at 7.13, so new installs take torch 2.11 from AMD's multi-arch index, with the kernels of both chips,
+# as the family has them. An installed 7.13 build stays. Mirrors _RX9000_INDEX_URL in install.sh.
+_RX9000_GFX: frozenset[str] = frozenset({"gfx1200", "gfx1201"})
+_RX9000_INDEX_URL = "https://repo.amd.com/rocm/whl-multi-arch/"
+_RX9000_TORCH_PKG_SPEC: "tuple[str, str, str]" = (
+    "torch[device-gfx1200,device-gfx1201]>=2.11.0,<2.12.0",
+    "torchvision[device-gfx1200,device-gfx1201]>=0.26.0,<0.27.0",
+    # 2.11.0.2 is there for ROCm 7.14.0 only and does not load beside this torch.
+    "torchaudio>=2.11.0,<2.11.0.1",
 )
 
 
@@ -2593,8 +2605,10 @@ def _amd_arch_index_url(gfx_arch: str | None) -> str | None:
     arch_family = _GFX_TO_AMD_INDEX_ARCH.get(gfx_arch or "")
     if arch_family is None:
         return None
-    base = os.environ.get("UNSLOTH_AMD_ROCM_MIRROR") or "https://repo.amd.com/rocm/whl"
-    return _index_url_join(base, arch_family)
+    mirror = os.environ.get("UNSLOTH_AMD_ROCM_MIRROR")
+    if not mirror and gfx_arch in _RX9000_GFX:
+        return _RX9000_INDEX_URL
+    return _index_url_join(mirror or "https://repo.amd.com/rocm/whl", arch_family)
 
 
 def _physical_amd_gfx_archs() -> "list[str]":
@@ -2733,11 +2747,18 @@ def _installed_rocm_wheel_family() -> str | None:
     try:
         from importlib import metadata
 
-        _found = set()
+        _found, _packs = set(), set()
         for _dist in metadata.distributions():
-            _fam = _rocm_family_token((_dist.metadata["Name"] or "").strip())
+            _name = (_dist.metadata["Name"] or "").strip()
+            _fam = _rocm_family_token(_name)
             if _fam:
                 _found.add(_fam)
+            _pack = re.fullmatch(r"amd[-_]torch[-_]device[-_](gfx[0-9a-f]+)", _name.lower())
+            if _pack:
+                _packs.add(_pack[1])
+        # The RX 9000 build names no family; its two kernel packs do. A `device-all` build has others too.
+        if not IS_WINDOWS and _packs == _RX9000_GFX:
+            return "gfx120x-all"
         if len(_found) == 1:
             return _found.pop()
     except Exception:
@@ -6290,6 +6311,8 @@ def _ensure_rocm_torch() -> "bool | None":
             _torch_pkg, _vision_pkg, _audio_pkg = _WINDOWS_ROCM_TORCH_PKG_SPECS.get(
                 _bare_gfx, _ROCM_ARCH_INDEX_TORCH_PKG_SPEC
             )
+            if index_url == _RX9000_INDEX_URL:
+                _torch_pkg, _vision_pkg, _audio_pkg = _RX9000_TORCH_PKG_SPEC
             _safe_print(
                 f"   {_inferred_linux_gfx} inferred (ROCm runtime not visible) -- "
                 f"installing torch from {_strip_index_url_credentials(index_url)}\n"
@@ -6375,8 +6398,8 @@ def _ensure_rocm_torch() -> "bool | None":
                     f"{ver[0]}.{ver[1]}.\n"
                     f"   Routing torch install to AMD's arch-specific index\n"
                     f"   ({_strip_index_url_credentials(_arch_index_url)}) which serves torch\n"
-                    f"   2.11.0+rocm7.13.0 with AMD's fixes for this GPU (the generic pytorch.org\n"
-                    f"   wheels below 7.13 lack them).\n"
+                    f"   2.11 for ROCm 7.13 or newer with AMD's fixes for this GPU (the generic\n"
+                    f"   pytorch.org wheels below 7.13 lack them).\n"
                 )
                 # Clear spoof only for _selected_gfx wheels; generic paths keep it for kernels.
                 if _physical_gfx is not None:
@@ -6564,6 +6587,8 @@ def _ensure_rocm_torch() -> "bool | None":
     if _arch_index_url is not None and _arch_index_pkgs is not None:
         index_url = _arch_index_url
         _torch_pkg, _vision_pkg, _audio_pkg = _arch_index_pkgs
+        if index_url == _RX9000_INDEX_URL:
+            _torch_pkg, _vision_pkg, _audio_pkg = _RX9000_TORCH_PKG_SPEC
         _safe_print(
             f"   AMD per-gfx index override -- installing torch from "
             f"{_strip_index_url_credentials(index_url)}"
@@ -8606,6 +8631,49 @@ def _ensure_trust_floor() -> None:
         _note("warning: could not install " + ", ".join(missing) + "; retrying on the next update")
 
 
+# Nothing else raises these in an old install. The last three fix denial of service.
+_SECURITY_FLOORS = (
+    "pillow>=13.0.0",  # GHSA-5x8w-8jj5-q52h, GHSA-8g5g-8vmr-9782
+    "brotli>=1.2.1",  # GHSA-9v8h-qqgm-4m35
+    "aiohttp>=3.14.4",
+    "starlette>=1.3.1",
+    "python-multipart>=0.0.30",
+)
+
+
+def _security_floor_specs() -> list[str]:
+    # Outside a venv (e.g. Colab) the Python may already have Pillow loaded; leave it alone.
+    if sys.version_info < (3, 10) or sys.prefix == sys.base_prefix:
+        return []
+    importlib.invalidate_caches()
+    below = []
+    for spec in _SECURITY_FLOORS:
+        name, floor = spec.split(">=")
+        if name == "pillow" and sys.version_info < (3, 11):
+            continue
+        installed = _installed_distribution_version(name)
+        if installed and _version_satisfies(installed, f">={floor}") is False:
+            below.append(spec)
+    return below
+
+
+def _ensure_security_floors() -> None:
+    for spec in _security_floor_specs():
+        if not pip_install_try(f"Raising {spec} (security)", spec):
+            _note(f"warning: could not install {spec}; retrying on the next update")
+
+
+def _retry_security_floors() -> None:
+    """For an update that skips the dependency pass."""
+    global USE_UV
+    if _uv_is_offline() or not _security_floor_specs():
+        return
+    with install_manifest.pass_lock() as uncontended:
+        if uncontended:
+            USE_UV = _bootstrap_uv()
+            _ensure_security_floors()
+
+
 def _venv_pip_is_usable() -> bool:
     """Checks pip metadata, not a spawn: floor is 23.0, or the trust-floor pip on Python 3.10 and up."""
     try:
@@ -9471,10 +9539,10 @@ _AMD_ARCH_INDEX_SDIST_ONLY_PACKAGES = ("rocm",)
 
 
 def _pins_amd_arch_index(cmd: "list[str]") -> bool:
-    """True when the index ``cmd`` pins has a gfx leaf, the shape of every AMD per-arch index."""
+    """True when the index ``cmd`` pins has a gfx leaf, the shape of every AMD per-arch index, or serves RX 9000."""
     for flag, value in zip(cmd, cmd[1:]):
         if flag in ("--index-url", "--default-index"):
-            return bool(re.match(r"gfx\d", _torch_index_leaf(value)))
+            return value == _RX9000_INDEX_URL or bool(re.match(r"gfx\d", _torch_index_leaf(value)))
     return False
 
 
@@ -10526,40 +10594,6 @@ def _pip_install_once(
             temp_req.unlink(missing_ok = True)
 
 
-def download_file(url: str, dest: Path) -> None:
-    """Download a file using urllib (no curl dependency)."""
-    urllib.request.urlretrieve(url, dest)
-
-
-def patch_package_file(package_name: str, relative_path: str, url: str) -> None:
-    """Download a file from url and overwrite a file inside an installed package."""
-    result = subprocess.run(
-        [sys.executable, "-m", "pip", "show", package_name],
-        capture_output = True,
-        text = True,
-        encoding = "utf-8",
-        errors = "replace",
-        **_windows_hidden_subprocess_kwargs(),
-    )
-    if result.returncode != 0:
-        _step(_LABEL, f"package {package_name} not found, skipping patch", _red)
-        return
-
-    location = None
-    for line in result.stdout.splitlines():
-        if line.lower().startswith("location:"):
-            location = line.split(":", 1)[1].strip()
-            break
-
-    if not location:
-        _step(_LABEL, f"could not locate {package_name}", _red)
-        return
-
-    dest = Path(location) / relative_path
-    _step(_LABEL, f"patching {dest.name} in {package_name}...", _dim)
-    download_file(url, dest)
-
-
 # -- Main install sequence ---------------------------------------------
 
 
@@ -10660,14 +10694,16 @@ _MLX_NAMES: tuple[str, ...] = tuple(spec.partition("==")[0] for spec in _MLX_PIN
     "mlx-vlm",
 )
 # mflux is --no-deps, so its torch and transformers floors cannot move MLX pins; failures never mark
-# MLX broken. Pillow < 13 (13.0.0 breaks mflux 0.22); 0.24 needs Python 3.11; 3.10 keeps 0.22.
+# MLX broken. 0.24 needs Python 3.11 and Pillow 13; 3.10 keeps 0.22, which Pillow 13 breaks.
 _MFLUX_PIN = "mflux==0.24.0"
 _MFLUX_PY310_PIN = "mflux==0.22.0"
+_MLX_PILLOW_SPEC = "pillow>=13.0.0,<14"
+_MLX_PILLOW_PY310_SPEC = "pillow>=12.3.0,<13"
 _MLX_DIFFUSION_PINS: tuple[str, ...] = (
     _MFLUX_PIN if sys.version_info >= (3, 11) else _MFLUX_PY310_PIN,
 )
 _MLX_DIFFUSION_DEPS: tuple[str, ...] = (
-    "pillow>=12.3.0,<13",
+    _MLX_PILLOW_SPEC if sys.version_info >= (3, 11) else _MLX_PILLOW_PY310_SPEC,
     "piexif>=1.1.3,<2",
     "platformdirs>=4,<5",
     "toml>=0.10.2,<1",
@@ -12881,6 +12917,9 @@ def install_python_stack() -> int:
         _progress("accelerate check")
         _repair_bad_accelerate()
 
+    # 8d. After the pins above, which bring the versions that work with the raised packages.
+    _ensure_security_floors()
+
     # 9. Data-designer dependencies
     _dd_deps_ran = not _skip_step(
         SINGLE_ENV / "data-designer-deps.txt", "data designer deps", no_deps = False
@@ -13290,6 +13329,9 @@ if __name__ == "__main__":
         sys.exit(0 if _diffusers_main_needs_dependency_pass() else 1)
     if sys.argv[1:] == ["--add-missing-triton-helper"]:
         _add_missing_triton_helper()
+        sys.exit(0)
+    if sys.argv[1:] == ["--retry-security-floors"]:
+        _retry_security_floors()
         sys.exit(0)
     if any(_arg.startswith("-") for _arg in sys.argv[1:]):
         # Never let a malformed probe call fall through into a multi-gigabyte install.
