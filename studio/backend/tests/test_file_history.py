@@ -279,7 +279,6 @@ BUDGET = "rent,900\nfood,400\n"
 
 
 def _reworded(workdir, between = lambda budget: None):
-    """u1 changes two files; its new wording u1b, the one on screen, changes one of them again."""
     budget = workdir / "budget.csv"
     budget.write_text(BUDGET, encoding = "utf-8")
     file_history.set_turn("chat-1", "u1")

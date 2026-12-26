@@ -78,7 +78,6 @@ test("turns on versions that are not on screen are named beside the branch", () 
   const refreshed = shown("u1", "a1-refreshed", "u4");
   assert.deepEqual(collectHiddenTurnIds(edited, "u1", versions), ["u2", "u3", "u4"]);
   assert.deepEqual(collectHiddenTurnIds(refreshed, "u1", versions), ["u2", "u3", "u2-edited"]);
-  // Another version of the chosen prompt is not under it.
   assert.deepEqual(collectHiddenTurnIds(edited, "u2-edited", versions), []);
 });
 

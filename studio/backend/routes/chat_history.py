@@ -2981,7 +2981,6 @@ def _drop_file_history(thread_id: str) -> None:
 class ChatRewindRequest(BaseModel):
     # The rewound user messages, from the chosen one to the selected branch's tip.
     turn_ids: list[Annotated[str, Field(min_length = 1, max_length = 256)]] = Field(max_length = 5000)
-    # Those under the chosen one on versions of the chat that are not selected.
     hidden_turn_ids: list[Annotated[str, Field(min_length = 1, max_length = 256)]] = Field(
         default = [], max_length = 5000
     )

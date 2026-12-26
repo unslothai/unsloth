@@ -131,7 +131,6 @@ class RewindReport:
     untracked: list = field(default_factory = list)
     errors: list = field(default_factory = list)
     undo_turn_id: Optional[str] = None
-    # (folder, file): files in two folders can share a name.
     planned: set = field(default_factory = set)
     kept: set = field(default_factory = set)
 
@@ -781,8 +780,7 @@ class FileHistory:
         walk,
         busy = None,
     ) -> list:
-        """``turn_ids``, plus the ``hidden_turn_ids`` on other versions of the chat if rewinding those too
-        loses no text and still puts back every file that ``turn_ids`` alone would."""
+        """Add hidden turns only if that loses no text and restores every file the shown turns alone would."""
         marks = ",".join("?" * len(hidden_turn_ids))
         with self._lock:
             changed = self._db.execute(
@@ -809,9 +807,7 @@ class FileHistory:
         return both if shown & together.kept <= alone.kept else turn_ids
 
     def _found_by_hidden(self, chat_id, shown, hidden) -> tuple:
-        """What the hidden turns found in each (folder, file), and the files of the shown turns.
-        Nothing found if anyone else changed one of their files before the shown turns did, if another
-        chat wrote at the same time, or if a file and a folder share a name."""
+        """What the hidden turns changed per (folder, file), and the shown turns' files; {} if unsafe."""
         found: dict = {}
         contents: dict = {}
         left: dict = {}
@@ -1221,7 +1217,6 @@ def _require_plain_dir(
 
 
 def _require_writable(workdir: str, rel: str) -> None:
-    """Fails where ``_safe_write`` would: a link or a locked folder on the way to *rel*."""
     _require_plain_dir(workdir, "the chat's folder")
     folders = [workdir]
     for part in rel.split("/")[:-1]:
@@ -1229,7 +1224,6 @@ def _require_writable(workdir: str, rel: str) -> None:
             break
         folders.append(os.path.join(folders[-1], part))
         _require_plain_dir(folders[-1], f"'{part}'")
-    # Each one is opened for reading on the way.
     if not all(os.access(folder, os.R_OK | os.X_OK) for folder in folders) or not os.access(
         folders[-1], os.W_OK
     ):

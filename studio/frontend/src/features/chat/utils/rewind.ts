@@ -31,7 +31,6 @@ export function isRewindCommand(text: string): boolean {
   return text.trim().toLowerCase() === REWIND_COMMAND;
 }
 
-/** User messages under the chosen one on versions that are not on screen, such as before an edit. */
 export function collectHiddenTurnIds(
   branch: readonly BranchMessage[],
   userMessageId: string,
