@@ -27,18 +27,16 @@ _ALLOWED_NOTEBOOK_HOSTS = {
 }
 
 
-# Metacharacters that mean a `!cmd` line can't be a flat argv -> keep shell=True + review marker.
+# Metacharacters that need shell=True, so the command cannot be a flat argv.
 _SHELL_METACHARS_RE = re.compile(r"\$\(|`|\|\||\||&&|>>?|<<?|\*|\?|;")
 
 
 def needs_fstring(cmd: str) -> bool:
-    """Check if command has Python variable interpolation like {var_name}."""
     pattern = r"(?<!\$)\{([a-zA-Z_][a-zA-Z0-9_]*)\}"
     return bool(re.search(pattern, cmd))
 
 
 def github_blob_to_raw(url: str) -> str:
-    """Convert GitHub blob URL to raw URL."""
     # Exact host match, not substring, so attacker.example.com/github.com/blob/... is not rewritten.
     parsed = urllib.parse.urlparse(url)
     if parsed.netloc != "github.com" or "/blob/" not in parsed.path:
@@ -50,7 +48,6 @@ def github_blob_to_raw(url: str) -> str:
 
 
 def download_notebook(url: str) -> tuple[str, str]:
-    """Download notebook from URL. Returns (content, filename)."""
     raw_url = github_blob_to_raw(url)
 
     parsed = urllib.parse.urlparse(raw_url)
@@ -71,19 +68,17 @@ def download_notebook(url: str) -> tuple[str, str]:
 
 
 def is_url(path: str) -> bool:
-    """Check if path is a URL."""
     return path.startswith("http://") or path.startswith("https://")
 
 
 def replace_colab_paths(source: str) -> str:
-    """Replace Colab-specific /content/ paths with current working directory."""
     source = source.replace('"/content/', 'f"{_WORKING_DIR}/')
     source = source.replace("'/content/", "f'{_WORKING_DIR}/")
     return source
 
 
 def _emit_shell_command(indent: str, full_cmd: str, *, allow_shell: bool) -> list[str]:
-    """Render a `!cmd` notebook line as Python statements. f-string interpolation, shell metacharacters or multiline force shell=True (shlex.split would drop operators), flagged with a WARNING comment; otherwise emit the shell=False argv form. allow_shell False makes shell=True emission a hard error."""
+    """shlex.split would drop shell operators, so such commands need shell=True."""
     needs_f = needs_fstring(full_cmd)
     has_meta = bool(_SHELL_METACHARS_RE.search(full_cmd))
     multiline = "\n" in full_cmd
@@ -111,7 +106,6 @@ def _emit_shell_command(indent: str, full_cmd: str, *, allow_shell: bool) -> lis
 
 
 def convert_cell_to_python(source: str, *, allow_shell: bool = True) -> str:
-    """Convert a cell's IPython magics to plain Python."""
     lines = source.split("\n")
     result = []
     i = 0
@@ -178,7 +172,6 @@ def convert_notebook(
     *,
     allow_shell: bool = True,
 ) -> str:
-    """Convert notebook JSON content to Python script."""
     # Local import: the CPU test job does not install nbformat.
     import nbformat
 
@@ -241,7 +234,7 @@ def convert_notebook(
 
 
 def converted_filename(filename: str) -> str:
-    """The .py name this script writes for a given notebook filename. One spelling of the rule: notebooks-ci.yml had a second one in shell whose `tr -c '[:alnum:]_' _` turned basename's trailing newline into a trailing underscore, so the smoke job looked for `<name>_.py` and never found it."""
+    """Keep this the one naming rule: shell `tr -c '[:alnum:]_' _` turns a trailing newline into `_`."""
     out = filename.replace(".ipynb", ".py")
     return out.replace("(", "").replace(")", "").replace("-", "_")
 
@@ -252,7 +245,7 @@ def convert_notebook_to_script(
     *,
     allow_shell: bool = True,
 ):
-    """Convert a notebook to a Python script. ``source`` is a local file path or URL, ``output_dir`` defaults to the current directory, and ``allow_shell`` False refuses to emit `shell=True` for any `!cmd` cell that uses metacharacters or interpolation."""
+    """allow_shell=False refuses `!cmd` cells that use metacharacters or interpolation."""
     if is_url(source):
         content, filename = download_notebook(source)
         source_name = source

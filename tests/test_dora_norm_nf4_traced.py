@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A traced DoRA forward over an NF4 base hands the packed weight to the norm op: nothing is unpacked in the graph,
-and the op unpacks once per optimizer step. The norm equals the one of the unpacked weight."""
-
 import importlib.util
 import os
 import sys

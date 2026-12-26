@@ -99,7 +99,7 @@ logger = get_logger(__name__)
 
 
 def _load_in_4bit_kwargs(load_in_4bit: bool) -> dict:
-    # True is the loaders' default; passing it reads as an explicit request to requantize fp8 checkpoints to NF4.
+    # Passing the default True reads as an explicit request to requantize fp8 checkpoints to NF4.
     return {} if load_in_4bit else {"load_in_4bit": False}
 
 
@@ -107,7 +107,6 @@ _OFFLOAD_FIT_FRACTION = 0.9
 
 
 def _loader_repo(path: str, load_in_4bit: bool) -> str:
-    """The repo Unsloth's mapper will load for `path`, else `path`."""
     try:
         from unsloth.models import loader, loader_utils
 
@@ -129,10 +128,13 @@ def _loader_repo(path: str, load_in_4bit: bool) -> str:
 
 def _complete_local_safetensors_bytes(folder: Path) -> Optional[int]:
     """None while a shard the index names is missing (interrupted download)."""
+    from utils.paths.path_utils import is_network_or_device_path
     try:
         index = folder / "model.safetensors.index.json"
         if index.is_file():
             shards = set(json.loads(index.read_text(encoding = "utf-8"))["weight_map"].values())
+            if any(is_network_or_device_path(shard) for shard in shards):
+                return None
             files = [folder / shard for shard in shards]
             if not all(f.is_file() for f in files):
                 return None
@@ -179,7 +181,7 @@ def _offload_kwargs_for_fit(
     mapped: bool = True,
     lora_base_precision: Optional[str] = None,
 ) -> dict:
-    """Gemma 4 E2B 4-bit is 8.1 GB on an 8 GB card (#13388); "auto" still loads it all onto the GPU if it fits."""
+    """For a load too big for one GPU; device_map "auto" still loads it all onto the GPU if it fits (#13388)."""
     # "sequential" over several visible cards pools them; "auto" would plan for one.
     if device_map != "sequential" or not torch.cuda.is_available():
         return {}
@@ -206,7 +208,7 @@ def _offload_kwargs_for_fit(
 
 
 def _load_with_offload_fallback(load, **kwargs):
-    """A single-GPU load the size check missed that spills to the CPU: free it, retry with offload_layers = "auto"."""
+    """Retries a single-GPU load that spills to the CPU with offload_layers = "auto"."""
     try:
         return load(**kwargs)
     except ValueError as e:
@@ -235,7 +237,7 @@ def _load_with_offload_fallback(load, **kwargs):
 
 
 def _reviewed_code_revisions(trust_remote_code, *sources) -> dict:
-    """Map each Hub source to the commit its consent scan read; empty without trust_remote_code."""
+    """Maps each Hub source to the commit its consent scan read; empty without trust_remote_code."""
     if not trust_remote_code:
         return {}
     from core.inference.chat_template_helpers import reviewed_code_revision
@@ -291,7 +293,7 @@ def _exact_model_name_for_load(config: ModelConfig, load_in_4bit: bool) -> Optio
 
     cached_target = active_hf_cache_repo_spelling(target)
     if cached_target == target:
-        return None  # on disk under the name the mapper will ask for: nothing to do
+        return None
     if cached_target is not None:
         logger.info(f"Loading cached {cached_target} instead of downloading {target} again")
         return cached_target
@@ -309,8 +311,7 @@ def _exact_model_name_for_load(config: ModelConfig, load_in_4bit: bool) -> Optio
 
 
 def _decodes_by_concatenation(tokenizer) -> bool:
-    """True when decode(a + b) == decode(a) + decode(b) whenever decode(a) ends on a whole character:
-    a byte-level BPE (bytes joined, then lossy UTF-8) with no clean-up pass."""
+    """True when decode(a + b) == decode(a) + decode(b) whenever decode(a) ends on a whole character."""
     if getattr(tokenizer, "clean_up_tokenization_spaces", True) is not False:
         return False
     try:
@@ -332,16 +333,7 @@ def _decodes_by_concatenation(tokenizer) -> bool:
 
 
 class HarmonyTextStreamer:
-    """Streaming text decoder for the gpt-oss harmony channel protocol.
-
-    gpt-oss emits multi-channel output via ``<|channel|>analysis<|message|>...``
-    / ``<|channel|>final<|message|>...``. Plain skip_special_tokens streaming
-    glues channel names to content. This decodes with skip_special_tokens=False
-    and parses statefully: emit ``<think>`` on first analysis, stream analysis,
-    emit ``</think>`` on first final, stream final. Tracking per-channel lengths
-    avoids the delta-on-transformed bug where wrapping tags shift position.
-    Same put/end/iterator interface as TextIteratorStreamer.
-    """
+    """Streaming decoder that turns gpt-oss harmony analysis/final channels into <think> tags and text."""
 
     import re as _re
 
@@ -374,7 +366,7 @@ class HarmonyTextStreamer:
         self._analysis_emitted: int = 0
         self._final_emitted: int = 0
 
-        # Incremental decode: text of the first _settled_n generated ids, ending on a whole character.
+        # Text of the first _settled_n generated ids, ending on a whole character.
         self._concat_decode: bool = _decodes_by_concatenation(tokenizer)
         self._settled_text: str = ""
         self._settled_n: int = 0
@@ -402,7 +394,7 @@ class HarmonyTextStreamer:
         self._token_ids.extend(ids)
 
         if self._concat_decode:
-            # Re-decoding the whole reply each token is quadratic; only ids after the settled text are decoded.
+            # Re-decoding the whole reply each token is quadratic; decode only ids after the settled text.
             start = self._prompt_len + self._settled_n
             tail = self.tokenizer.decode(self._token_ids[start:], skip_special_tokens = False)
             raw = self._settled_text + tail
@@ -445,8 +437,7 @@ class HarmonyTextStreamer:
             return val
 
     def _process_incremental(self, raw: str) -> None:
-        """Emit per-channel deltas; same output as re-matching all of ``raw``, but only the open channel is
-        rescanned: a closed channel never changes, and replaying one can only close ``<think>`` (final)."""
+        """Only the open channel is rescanned: a closed channel never changes."""
         if not raw.startswith(self._scan_raw):
             self._scan_pos = 0
             self._open_match = None
@@ -509,8 +500,6 @@ class HarmonyTextStreamer:
 
 
 class ReasoningTextIteratorStreamer(IncrementalTextIteratorStreamer):
-    """TextIteratorStreamer that preserves native channel tokens until parsed."""
-
     def __init__(
         self,
         tokenizer,
@@ -548,7 +537,6 @@ class ReasoningTextIteratorStreamer(IncrementalTextIteratorStreamer):
         text: str,
         stream_end: bool = False,
     ):
-        """Queue canonical deltas, closing only on natural stream completion."""
         delta = self._normalizer.feed(text)
         if delta:
             self.text_queue.put(delta, timeout = self.timeout)
@@ -587,7 +575,6 @@ def _cleanup_join_pending(text: str) -> bool:
 
 
 def _decoder_cleans_up(streamer) -> bool:
-    """Skips the widened re-decode for tokenizers that default clean_up_tokenization_spaces off."""
     kwargs = getattr(streamer, "decode_kwargs", None) or {}
     if "clean_up_tokenization_spaces" in kwargs:
         return bool(kwargs["clean_up_tokenization_spaces"])
@@ -671,7 +658,6 @@ class _StopSequenceStreamer:
             return self.streamer.put(value)
         if self.finished or self.matched.is_set():
             return
-        # Matches the supported batch-one TextIteratorStreamer protocol.
         if len(value.shape) > 1:
             if value.shape[0] > 1:
                 raise ValueError("TextStreamer only supports batch size 1")
@@ -746,8 +732,7 @@ class _StopSequenceStreamer:
             and window.startswith(prefix)
             and _cleanup_join_pending(self.settled + window[len(prefix) :])
         ):
-            # A cleanup rule split across the join is invisible from the short window and would diverge
-            # permanently, so re-read a few tokens behind the join.
+            # A cleanup rule split across the join is invisible from the short window and would diverge permanently.
             wider = max(0, self.read_offset - _CLEANUP_SPAN_TOKENS)
             if wider < self.prefix_offset:
                 wide_prefix = self._decode_reply(wider, self.read_offset)
@@ -779,7 +764,6 @@ class _StopSequenceStreamer:
             # Harmony consumes cumulative raw text and synthesizes tags itself.
             self.streamer._process_incremental(self.text[:cut])
         else:
-            # The reasoning subclass normalizes here; plain text just queues it.
             self.streamer.on_finalized_text(self.text[self.released : cut])
         self.released = cut
 
@@ -813,15 +797,13 @@ def _decode_graphs():
 
 
 def _decode_graph_scope():
-    """Graphed decode on by default for this thread's chat generate(): this worker only serves
-    inference. Llama / Qwen3 on NVIDIA CUDA only; UNSLOTH_DECODE_CUDA_GRAPHS=0 still turns it off."""
+    """Graphed decode for this thread's generate(); Llama/Qwen3 on NVIDIA CUDA only, UNSLOTH_DECODE_CUDA_GRAPHS=0 is off."""
     graphs = _decode_graphs()
     return graphs.studio_generation() if graphs is not None else contextlib.nullcontext()
 
 
 def _release_decode_graphs(model, generation_lock) -> None:
-    """Frees the model's decode graphs and decode buffers now rather than at garbage collection.
-    Skipped while a generate() still holds the lock: that thread's model reference frees them."""
+    """Skipped while a generate() holds the lock: that thread's model reference frees the graphs."""
     graphs = _decode_graphs()
     if graphs is None or not hasattr(model, "modules"):
         return
@@ -860,6 +842,14 @@ class _HaltingStreamer:
         return getattr(self.streamer, name)
 
 
+def _stop_events(generation_kwargs: dict) -> list:
+    return [
+        c.ev
+        for c in (generation_kwargs.get("stopping_criteria") or ())
+        if getattr(c, "ev", None) is not None
+    ]
+
+
 def _supported_generate_kwargs(model, generation_kwargs: dict) -> dict:
     if not isinstance(getattr(model, "_generation_fields_unsupported", None), dict):
         return generation_kwargs
@@ -867,20 +857,76 @@ def _supported_generate_kwargs(model, generation_kwargs: dict) -> dict:
     model_type = getattr(getattr(model, "config", None), "model_type", None)
     if model_type in {"lfm3_omni", "lfm3_audio"}:
         kept["generation_mode"] = "text"
-    events = [
-        c.ev
-        for c in (generation_kwargs.get("stopping_criteria") or ())
-        if getattr(c, "ev", None) is not None
-    ]
+    events = _stop_events(generation_kwargs)
     if events and kept.get("streamer") is not None:
         kept["streamer"] = _HaltingStreamer(kept["streamer"], events)
     return kept
 
 
+def _prompt_layers(module):
+    """The outermost layers of each stack: decoder layers, and vision or audio blocks."""
+    for child in module.children():
+        if not isinstance(module, torch.nn.ModuleList) or isinstance(child, torch.nn.ModuleList):
+            yield from _prompt_layers(child)
+        elif getattr(child, "_compiled_call_impl", None) is None:  # a hook would recompile it
+            yield child
+
+
+def _wait_for_earlier_layer(passed: list, device) -> None:
+    """Python queues a whole prompt long before the card has read it, so a stop would come too late.
+    One layer stays queued ahead, so the card never waits."""
+    backend = getattr(torch, device.type, None) if device is not None else None
+    # torch.mps has events but no streams.
+    if device is None or device.type == "cpu" or not hasattr(backend, "current_stream"):
+        return
+    event = backend.Event()
+    event.record(backend.current_stream(device))
+    passed.append(event)
+    if len(passed) > 1:
+        passed.pop(0).synchronize()
+
+
+def _drop_static_cache(model) -> None:
+    """Transformers 5.5 and older fail the next generate() on a kept cache that only some layers filled."""
+    for module in getattr(model, "modules", tuple)():
+        if "cache_utils" in type(module.__dict__.get("_cache")).__module__:
+            del module._cache
+
+
+@contextlib.contextmanager
+def _stoppable_prompt(model, events):
+    """Stopping criteria first run after a token, so check for a stop before each layer that reads
+    the prompt. Every hook removes itself as it runs: the decode steps have none."""
+    hooks, passed = {}, []
+
+    def before_layer(layer, args, kwargs):
+        hooks.pop(layer).remove()
+        hidden = args[0] if args else kwargs.get("hidden_states")
+        _wait_for_earlier_layer(passed, getattr(hidden, "device", None))
+        if any(ev.is_set() for ev in events):
+            raise _GenerationHalted
+
+    try:
+        if events and isinstance(model, torch.nn.Module):
+            for layer in _prompt_layers(model):
+                if layer not in hooks:
+                    hooks[layer] = layer.register_forward_pre_hook(before_layer, with_kwargs = True)
+        yield
+    except _GenerationHalted:
+        # Its kept decode buffers may hold part of this prompt.
+        _release_decode_graphs(model, None)
+        _drop_static_cache(model)
+        raise
+    finally:
+        for hook in hooks.values():
+            hook.remove()
+
+
 def _generate_supported(model, generation_kwargs: dict):
     kwargs = _supported_generate_kwargs(model, generation_kwargs)
     try:
-        return model.generate(**kwargs)
+        with _stoppable_prompt(model, _stop_events(generation_kwargs)):
+            return model.generate(**kwargs)
     except _GenerationHalted:
         streamer = generation_kwargs.get("streamer")
         matched = getattr(streamer, "matched", None)
@@ -909,7 +955,7 @@ def _audio_chat_auto_model(config):
 
 
 def _speech_codec(model, processor):
-    """The processor's bundled codec when the model speaks (LFM3-Audio / -Omni), else None."""
+    """The bundled codec when the model speaks (LFM3-Audio / -Omni), else None."""
     codec = getattr(processor, "audio_tokenizer", None)
     if codec is None or not isinstance(
         getattr(getattr(model, "config", None), "interleaved_n_audio", None), int
@@ -969,8 +1015,7 @@ def _truncates_past_window(model) -> bool:
 
 
 def _probe_prompt_bos(tokenizer, prompt):
-    """(tokenizer, prompt, encoding) when the rendered prompt already starts with BOS, else None.
-    Most templates render BOS, so no second one is added; zephyr and tinyllama-chat do not."""
+    """BOS probe if the rendered prompt already starts with BOS, else None (zephyr, tinyllama-chat render none)."""
     tok = getattr(tokenizer, "tokenizer", tokenizer)
     bos_token_id = getattr(tok, "bos_token_id", None)
     if bos_token_id is None:
@@ -997,7 +1042,6 @@ def _tokenize_prompt(
     add_special_tokens,
     bos_probe = None,
 ):
-    """``tokenizer(prompt, return_tensors="pt", ...)``, reusing a matching bos_probe encoding."""
     if not add_special_tokens and bos_probe is not None:
         probe_tok, probe_prompt, encoding = bos_probe
         ids = encoding["input_ids"] if isinstance(encoding, BatchEncoding) else None
@@ -1037,7 +1081,6 @@ class _OcrNeedsImageError(ValueError):
 
 
 def _without_image_parts(messages) -> list[dict]:
-    """Drops image parts; a turn left with only text collapses back to that text."""
     out = []
     for message in messages:
         content = message.get("content")
@@ -1103,7 +1146,7 @@ def _render_canvas(tokenizer, tokens, mask_id) -> str:
 
 
 def _diffusion_eos_ids(model, tokenizer, chat) -> tuple:
-    """The ids ``generate_text`` cuts its reply at; empty on an older core."""
+    """The ids generate_text cuts its reply at; empty on an older core."""
     import importlib
     try:
         samplers = importlib.import_module("unsloth.models.diffusion_samplers")
@@ -1123,7 +1166,7 @@ def _diffusion_frame_relay(
     stop = None,
     eos_ids = (),
 ):
-    """Core-sampler on_frame: one frame per interval to sink; never raises into the sampler."""
+    """Core-sampler on_frame callback; never raises into the sampler."""
     import time
 
     last = [float("-inf")]
@@ -1171,8 +1214,6 @@ _HARMONY_PROTOCOL_TOKEN_RE = re.compile(
 
 
 class InferenceBackend:
-    """Unified inference backend supporting text, vision, and LoRA models"""
-
     # Class attribute too, so a backend built with __new__ still answers.
     last_generation_stats = None
 
@@ -1249,7 +1290,6 @@ class InferenceBackend:
         audio_codec_path: Optional[str] = None,
         lora_base_precision: Optional[str] = None,
     ) -> bool:
-        """Keep the token so native-template fallback can fetch a gated repo template during generation."""
         self._hf_token = hf_token
         # GGUF uses max_seq_length=0 as "model default"; Unsloth crashes on it.
         if max_seq_length <= 0:
@@ -1323,8 +1363,7 @@ class InferenceBackend:
                     from unsloth import FastModel
 
                     if config.is_lora and config.base_model:
-                        # LoRA adapter: base_model is .../Spark-TTS-0.5B/LLM;
-                        # BiCodec weights live in the parent dir.
+                        # For a LoRA, base_model is .../Spark-TTS-0.5B/LLM; the BiCodec weights are in its parent dir.
                         from utils.models.spark_tts_adapter import spark_tts_adapter_load_target
 
                         base_path = config.base_model
@@ -1385,7 +1424,6 @@ class InferenceBackend:
                     self.models[model_name]["tokenizer"] = tokenizer
                     self.models[model_name]["model_repo_path"] = abs_repo_path
                 elif audio_type == "dac":
-                    # OuteTTS uses FastModel (not FastLanguageModel)
                     from unsloth import FastModel
 
                     model, tokenizer = FastModel.from_pretrained(
@@ -1431,7 +1469,6 @@ class InferenceBackend:
                     self.models[model_name]["tokenizer"] = tokenizer
                     self.models[model_name]["whisper_pipeline"] = whisper_pipe
                 else:
-                    # SNAC (Orpheus) uses FastLanguageModel
                     model, tokenizer = FastLanguageModel.from_pretrained(
                         model_name = config.path,
                         max_seq_length = max_seq_length,
@@ -1447,7 +1484,6 @@ class InferenceBackend:
                     if voice_options:
                         self.models[model_name]["audio_options"] = voice_options
 
-                # Load an external codec for TTS audio; whisper (ASR) and audio_vlm (audio input) need none.
                 if audio_type not in ("whisper", "audio_vlm"):
                     model_repo_path = audio_codec_path or self.models[model_name].get(
                         "model_repo_path"
@@ -1501,7 +1537,6 @@ class InferenceBackend:
                 diffusion_lm_profile = diffusion_lm_profile_for_model(
                     config.base_model, hf_token = _hf_token_for_loader(hf_token)
                 )
-            # A LoRA loads its base model.
             offload_kwargs = _offload_kwargs_for_fit(
                 config.base_model if config.is_lora and config.base_model else load_path,
                 device_map,
@@ -1511,8 +1546,7 @@ class InferenceBackend:
                 lora_base_precision = lora_base_precision,
             )
             if diffusion_lm_profile:
-                # Text-diffusion LMs (LLaDA, Dream, DiffusionGemma, ...) decode with their own sampler,
-                # never left-to-right generate(); DiffusionGemma's vision tower is not used here.
+                # Text-diffusion LMs need their own sampler; DiffusionGemma's vision tower is not used here.
                 from unsloth import FastModel
 
                 model, tokenizer = FastModel.from_pretrained(
@@ -1564,7 +1598,6 @@ class InferenceBackend:
                 if not (
                     isinstance(processor, ProcessorMixin) or hasattr(processor, "image_processor")
                 ):
-                    # LoRA adapters: use base model. Local merged exports: read base from export_metadata.json.
                     processor_source = config.base_model if config.is_lora else config.identifier
                     if not config.is_lora and config.is_local:
                         _meta_path = Path(config.path) / "export_metadata.json"
@@ -1640,8 +1673,7 @@ class InferenceBackend:
 
                 self.models[model_name]["model"] = model
                 self.models[model_name]["tokenizer"] = tokenizer
-                # A Hub LoRA has no config.json for the probe above, but core still loads a diffusion base
-                # through its diffusion path: decode it with its sampler, never left-to-right.
+                # A Hub LoRA has no config.json for the probe above, but core may still load a diffusion base.
                 loaded_profile = loaded_diffusion_profile(model)
                 if loaded_profile:
                     self.models[model_name]["diffusion_lm_profile"] = loaded_profile
@@ -1703,7 +1735,6 @@ class InferenceBackend:
         *,
         process_exiting: bool = False,
     ) -> bool:
-        """Remove a model from the registry and clear GPU memory."""
         if model_name in self.models:
             try:
                 if self.models[model_name].get("is_audio"):
@@ -1741,8 +1772,6 @@ class InferenceBackend:
             return True
 
     def revert_to_base_model(self, base_model_name: str) -> bool:
-        """Revert the model to its pristine base state by unloading and deleting all adapter
-        configurations."""
         if base_model_name not in self.models:
             return False
 
@@ -1778,7 +1807,6 @@ class InferenceBackend:
         hf_token: Optional[str] = None,
         gpu_ids: Optional[list[int]] = None,
     ) -> Tuple[bool, Optional[str], Optional[str]]:
-        """Ensure the base model and the given adapter are loaded. Idempotent."""
         try:
             from utils.models import ModelConfig
 
@@ -1805,7 +1833,6 @@ class InferenceBackend:
 
             adapter_name = lora_path.split("/")[-1].replace(".", "_")
 
-            # load_adapter only reads from disk if the model does not already have this adapter.
             adapter_success = self.load_adapter(
                 base_model_name = base_model_name,
                 adapter_path = lora_path,
@@ -1824,10 +1851,9 @@ class InferenceBackend:
             return False, None, None
 
     def load_adapter(self, base_model_name: str, adapter_path: str, adapter_name: str) -> bool:
-        """Load an adapter onto the model only if not already attached."""
         model = self.models[base_model_name].get("model")
 
-        # Most reliable check: adapter name already in the model's config.
+        # Adapter name already in the model's config.
         if hasattr(model, "peft_config") and adapter_name in model.peft_config:
             logger.info(
                 f"Adapter '{adapter_name}' is already attached to the model. Skipping load."
@@ -1899,7 +1925,7 @@ class InferenceBackend:
 
     @contextlib.contextmanager
     def _adapter_scope(self, use_adapter: Optional[Union[bool, str]]):
-        """Must hold _generation_lock. A base-model (False) request re-enables the LoRA on exit: plain requests keep the adapter state."""
+        """Must hold _generation_lock. A base-model (False) request re-enables the LoRA on exit."""
         self._apply_adapter_state(use_adapter)
         model = (self.models.get(self.active_model_name) or {}).get("model")
         if use_adapter is False and isinstance(model, PeftModel):
@@ -1910,8 +1936,12 @@ class InferenceBackend:
         else:
             yield
 
-    def image_tokens(self, width: int, height: int) -> Optional[int]:
-        """Tokens a screenshot this size adds to the budget; None without an image processor."""
+    def image_tokens(
+        self,
+        width: int,
+        height: int,
+        screenshot: bool = True,
+    ) -> Optional[int]:
         from PIL import Image
 
         processor = (self.models.get(self.active_model_name) or {}).get("processor")
@@ -1921,7 +1951,7 @@ class InferenceBackend:
         def count(content, images = None):
             turn = [{"role": "user", "content": content}]
             text = processor.apply_chat_template(turn, add_generation_prompt = True, tokenize = False)
-            kwargs = _screenshot_kwargs(processor) if images else {}
+            kwargs = _screenshot_kwargs(processor) if images and screenshot else {}
             ids = processor(text = text, images = images, return_tensors = "pt", **kwargs)["input_ids"]
             return ids.shape[-1]
 
@@ -1935,8 +1965,7 @@ class InferenceBackend:
         cancel_event = None,
         **gen_kwargs,
     ) -> Generator[str, None, None]:
-        """Toggle and generate are serialized by _generation_lock so SSE handlers on one loop cannot
-        race."""
+        """_generation_lock serializes toggle and generate so SSE handlers on one loop cannot race."""
         yield from self._generate_chat_response_inner(
             cancel_event = cancel_event, _adapter_state = use_adapter, **gen_kwargs
         )
@@ -1969,8 +1998,7 @@ class InferenceBackend:
         reasoning_prefilled: bool = False,
         deduplicate_tool_calls: bool = True,
     ):
-        """Yields the same event-dict protocol as the GGUF path so one route helper streams both
-        backends."""
+        """Yields the same event-dict protocol as the GGUF path so one route helper streams both backends."""
         from core.inference.safetensors_agentic import run_safetensors_tool_loop
         from core.inference.tools import execute_tool
 
@@ -2053,7 +2081,6 @@ class InferenceBackend:
             website_policy = website_policy,
             reasoning_prefilled = reasoning_prefilled,
             continue_final_message = continue_final_message,
-            # So a conversation search can be sized against what this model can hold.
             context_length = _model_info.get("context_length"),
             max_tokens = max_new_tokens,
             generation_stats_holder = _turn_stats,
@@ -2083,8 +2110,6 @@ class InferenceBackend:
         stop: Optional[list] = None,
         computer_use: bool = False,
     ) -> Generator[str, None, None]:
-        """Forwards tools and reasoning flags into apply_chat_template for templates that understand
-        them."""
         yield from self._generate_chat_response_inner(
             messages = messages,
             system_prompt = system_prompt,
@@ -2134,8 +2159,7 @@ class InferenceBackend:
         stop: Optional[list] = None,
         computer_use: bool = False,
     ) -> Generator[str, None, None]:
-        """Keeps native tool tokens per tool_protocol_active: unrestricted mode sends an empty tools
-        list."""
+        """tool_protocol_active keeps native tool tokens: unrestricted mode sends an empty tools list."""
         if not self.active_model_name:
             raise RuntimeError("No active model")
 
@@ -2210,7 +2234,6 @@ class InferenceBackend:
                 # Strip image placeholders: a text template rejects them or renders tokens with no pixels.
                 messages = _without_image_parts(messages)
 
-        # Text path: messages are already in ChatML format from eval.py.
         _, formatted_prompt, markers, bos_probe = self._render_text_prompt(
             messages,
             system_prompt,
@@ -2300,8 +2323,7 @@ class InferenceBackend:
                 )
 
                 tokenizer = _mapped_template_tokenizer(model_info, tokenizer, template_name)
-                # The mapper installs the template only at generate time: UNION into the load-time cache.
-                # Take marker strings from the mapped template but resolve ids on the original tokenizer.
+                # The mapper installs its template only at generate time, so union its stop ids into the load-time cache.
                 try:
                     _gen_tok = model_info.get("tokenizer") or tokenizer
                     refreshed = resolve_chat_turn_end_eos_ids_using(
@@ -2369,7 +2391,6 @@ class InferenceBackend:
                 if render_result is None:
                     raise
             else:
-                # use the native template shared with MLX when an override ignores requested tools.
                 render_result = render_with_native_template_fallback(
                     formatted_prompt = formatted_prompt,
                     tokenizer = tokenizer,
@@ -2506,14 +2527,12 @@ class InferenceBackend:
         stop: Optional[list] = None,
         computer_use: bool = False,
     ) -> Generator[str, None, None]:
-        """Handle vision model generation with true token-by-token streaming."""
         # Reset so a failed or uncountable run cannot surface stale stats.
         self.last_generation_stats = None
 
         model_info = self.models[self.active_model_name]
         model = model_info["model"]
         processor = model_info["processor"]
-        # FastVisionModel may return a raw tokenizer; unwrap for tokenize-only ops.
         raw_tokenizer = getattr(processor, "tokenizer", processor)
 
         # Scans back so a continuation ending in an assistant partial still prompts from the user turn.
@@ -2612,7 +2631,6 @@ class InferenceBackend:
                         rendered_with["messages"] = without_system
                         return rendered
                     else:
-                        # A render that kept the system turn proves the role is supported.
                         if any(
                             isinstance(m, dict) and m.get("role") == "system"
                             for m in vision_messages
@@ -2784,7 +2802,7 @@ class InferenceBackend:
                             return
                         # Started inside the lock so a queued request's wait is not billed as prefill.
                         timer.start()
-                        # Only the returned sequences carry an exact generated-token count; see generate_stream.
+                        # Only the returned sequences carry an exact generated-token count.
                         sequences = _generate_supported(model, generation_kwargs)
                         if sequences is not None:
                             gen_outputs["sequences"] = sequences
@@ -2900,14 +2918,10 @@ class InferenceBackend:
         tools: Optional[list] = None,
         speak: bool = False,
     ) -> Generator[str, None, None]:
-        """Audio goes into the chat messages via processor.apply_chat_template (Gemma 3n pattern).
-        ``tools`` (a list, empty for tool history alone) renders the catalogue and keeps
-        ``messages`` as sent. ``speak`` answers in the model's own voice, as the MLX backend
-        does: the reply text, then one ``{"speech": <base64 wav>, "sample_rate"}`` item."""
+        """speak answers in the model's own voice: reply text, then one {"speech": base64 wav, "sample_rate"} item."""
         import threading
         import numpy as np
 
-        # Reset so a failed or uncountable run cannot surface stale stats.
         self.last_generation_stats = None
 
         if speak:
@@ -2955,7 +2969,7 @@ class InferenceBackend:
         try:
             from queue import Empty
 
-            # As the text path: a rendered catalogue keeps native tool-call tokens for the healer.
+            # A rendered catalogue keeps native tool-call tokens for the healer.
             streamer = IncrementalTextIteratorStreamer(
                 NativeToolTokenDecoder(raw_tokenizer) if tools else raw_tokenizer,
                 skip_prompt = True,
@@ -2969,7 +2983,7 @@ class InferenceBackend:
                 model, prompt_len or 0, max_new_tokens
             )
 
-            # Notebook uses do_sample=False (greedy) for ASR accuracy
+            # Greedy decoding for ASR accuracy.
             generation_kwargs = dict(
                 **inputs,
                 streamer = streamer,
@@ -2995,7 +3009,7 @@ class InferenceBackend:
                             return
                         # Started after the adapter swap so only model.generate() is timed.
                         timer.start()
-                        # Only the returned sequences carry an exact generated-token count; see generate_stream.
+                        # Only the returned sequences carry an exact generated-token count.
                         sequences = _generate_supported(model, generation_kwargs)
                         if sequences is not None:
                             gen_outputs["sequences"] = sequences
@@ -3098,7 +3112,6 @@ class InferenceBackend:
         audio_options,
         seed = None,
     ):
-        """The loaded LFM3 model reads ``text`` aloud in its TTS mode: ``(wav_bytes, sample_rate)``."""
         from core.inference.audio_errors import AudioGenerationCancelledError
 
         system = {"role": "system", "content": _tts_system_prompt(language, audio_options)}
@@ -3126,8 +3139,7 @@ class InferenceBackend:
         cancel_event,
         seed = None,
     ):
-        """Render each conversation with the assistant turn opened by ``prefill`` and generate them
-        as one clip. Returns ``(text, wav_bytes or None, sample_rate)``, or None once stopped."""
+        """Generates all conversations as one clip: (text, wav_bytes or None, sample_rate), or None once stopped."""
         import numpy as np
 
         from core.inference.audio_codecs import _numpy_to_wav_bytes
@@ -3226,7 +3238,6 @@ class InferenceBackend:
         cancel_event = None,
         extra_audio_arrays: Optional[list] = None,
     ) -> Generator[str, None, None]:
-        """Whisper ASR over an audio array; yields text from the pipeline built at model load."""
         # No token counts here; clear so gen_done does not ship a previous turn's stats.
         self.last_generation_stats = None
 
@@ -3252,7 +3263,6 @@ class InferenceBackend:
             yield f"Error: {str(e)}"
 
     def _is_gpt_oss_model(self, model_name: str = None) -> bool:
-        """Whether the given (or active) model uses the gpt-oss harmony protocol."""
         from utils.datasets import is_gpt_oss_model_name
         return is_gpt_oss_model_name(model_name or self.active_model_name or "")
 
@@ -3271,7 +3281,6 @@ class InferenceBackend:
         use_harmony: bool = False,
         preserve_tool_tokens: bool = False,
     ):
-        """Create the streamer matching this model's native response protocol."""
         if use_harmony:
             try:
                 return HarmonyTextStreamer(
@@ -3321,7 +3330,6 @@ class InferenceBackend:
         stop_token_ids = None,
         continued: bool = False,
     ):
-        """Append a streamer delta and apply response-boundary cleanup."""
         output += new_token
         cleaned = self._clean_generated_text(output, stop_token_ids = stop_token_ids)
         if continued and cleaned:
@@ -3336,7 +3344,6 @@ class InferenceBackend:
         stop_token_ids = None,
         continued: bool = False,
     ):
-        """Drain queued streamer text after the producer exits."""
         while True:
             try:
                 new_token = next(streamer)
@@ -3361,16 +3368,13 @@ class InferenceBackend:
         _adapter_state = None,
         stop: Optional[list] = None,
     ) -> Generator[str, None, None]:
-        """A text-diffusion LM fills a whole block at once, so the answer arrives as one completion: there is
-        no left-to-right token stream to forward. Holds the generation lock until the sampler returns, and
-        the sampler polls ``cancel_event`` between denoising steps."""
-        # No token stats come back from the sampler; a previous request's must not be reported for this one.
+        """Yields one completion, holding the generation lock; cancel_event is polled between denoising steps."""
+        # The sampler returns no token stats; clear those of the previous request.
         self.last_generation_stats = None
         from utils.models.diffusion_lm import require_diffusion_api
 
         if messages:
-            # Same choke point as the left-to-right renderer: role / turn markup inside message text is
-            # neutralised before the sampler renders the chat template.
+            # Neutralise role and turn markup in message text before the sampler renders the chat template.
             from core.inference.chat_template_helpers import neutralize_for_render
             tokenizer = model_info["tokenizer"]
             messages, _, _ = neutralize_for_render(
@@ -3440,8 +3444,7 @@ class InferenceBackend:
         stop: Optional[list] = None,
         _bos_probe = None,
     ) -> Generator[str, None, None]:
-        """Rendered chat prompts pass add_special_tokens=False; raw prompts keep the tokenizer's BOS
-        default."""
+        """Rendered chat prompts pass add_special_tokens=False; raw prompts keep the tokenizer's BOS default."""
         if not self.active_model_name:
             raise RuntimeError("No active model")
 
@@ -3667,8 +3670,7 @@ class InferenceBackend:
         seed: Optional[int] = None,
         audio_options: Optional[dict] = None,
     ) -> Tuple[bytes, int]:
-        """Args unused: reserved for native audio models; codec TTS has no instructions, language or seed.
-        A chat model that speaks (LFM3) reads the text aloud in its TTS mode, in ``language``."""
+        """Codec TTS ignores instructions, language and seed; LFM3 reads the text aloud in ``language``."""
         del instructions
         if not self.active_model_name:
             raise RuntimeError("No active model")
@@ -3874,7 +3876,6 @@ class InferenceBackend:
         cancel_event = None,
     ):
         """Generate audio using DAC (OuteTTS). Follows Oute_TTS_(1B).ipynb exactly."""
-        # 64-token repetition window, same as the OuteTTS notebook.
         self._patch_repetition_penalty_processor()
 
         prompt = build_dac_tts_prompt(text)
@@ -3930,8 +3931,7 @@ class InferenceBackend:
 
     @classmethod
     def _patch_repetition_penalty_processor(cls):
-        """Monkey-patch transformers' RepetitionPenaltyLogitsProcessor with the OuteTTS notebook's
-        64-token sliding-window variant. Applied once per process."""
+        """Monkey-patches transformers' repetition penalty with OuteTTS's 64-token sliding window, once per process."""
         if cls._repetition_penalty_patched:
             return
         cls._repetition_penalty_patched = True
@@ -3976,8 +3976,6 @@ class InferenceBackend:
         preserve_thinking: Optional[bool] = None,
         continue_final_message: bool = False,
     ) -> str:
-        """Peels kwargs the template does not understand; delegates to a dependency-light helper for
-        testing."""
         from core.inference.chat_template_helpers import (
             apply_chat_template_for_generation,
         )
@@ -4218,7 +4216,6 @@ class InferenceBackend:
         return False
 
     def _reset_model_generation_state(self, model_name: str):
-        """Reset generation state for a specific model to prevent contamination."""
         if model_name not in self.models:
             return
 
@@ -4238,8 +4235,7 @@ class InferenceBackend:
             logger.warning(f"Could not fully reset model state for {model_name}: {e}")
 
     def reset_generation_state(self, caller_cancel_event = None):
-        """caller_cancel_event is accepted for signature parity only; this never cancels a live
-        generation."""
+        """caller_cancel_event is accepted for signature parity only; this never cancels a live generation."""
         try:
             for model_name in self.models.keys():
                 self._reset_model_generation_state(model_name)
@@ -4272,7 +4268,6 @@ class InferenceBackend:
         return img
 
     def _generation_stop_token_ids(self, model, generation_kwargs: dict):
-        """Return the stop-token ids active for a ``generate`` call."""
         if "eos_token_id" in generation_kwargs:
             return generation_kwargs.get("eos_token_id")
         generation_config = getattr(model, "generation_config", None)
@@ -4296,9 +4291,7 @@ class InferenceBackend:
         return total - int(prompt_len)
 
     def _ended_on_stop_token(self, outputs, stop_token_ids) -> bool:
-        """Whether the final token is a stop token rather than one cut off by the cap. A response
-        landing exactly on ``max_new_tokens`` ended naturally; only one that did NOT emit a stop
-        token ran out of budget."""
+        """A response landing exactly on ``max_new_tokens`` with a stop token ended naturally."""
         sequences = getattr(outputs, "sequences", outputs)
         if isinstance(stop_token_ids, int):
             stop_token_ids = (stop_token_ids,)
@@ -4318,8 +4311,7 @@ class InferenceBackend:
         cancelled: bool = False,
         timer = None,
     ) -> None:
-        """Cancelled runs never report finish_reason length: they stopped by request, not at the
-        token cap."""
+        """Cancelled runs never report finish_reason length: they stopped by request, not at the token cap."""
         if completion_tokens is None:
             return
         completion_tokens = int(completion_tokens)
@@ -4348,7 +4340,6 @@ class InferenceBackend:
         self.last_generation_stats = stats
 
     def _cancel_stopping_criteria(self, *events):
-        """Build a Transformers stopping criteria list for user cancellation."""
         events = [ev for ev in events if ev is not None]
         if not events:
             return None
@@ -4372,7 +4363,6 @@ class InferenceBackend:
         *,
         stop_token_ids = None,
     ) -> str:
-        """Strip leaked response-boundary tokens after streaming."""
         if self._is_gpt_oss_model():
             # Harmony vocabulary only: a literal <|im_end|> in an answer is content.
             text = _HARMONY_PROTOCOL_TOKEN_RE.sub("", text)
@@ -4429,8 +4419,7 @@ class InferenceBackend:
         except Exception:
             processes_images = processor is not None and hasattr(processor, "image_processor")
         chat_template_info["renders_image"] = bool(processes_images)
-        # Not mlx-vlm's SINGLE_IMAGE_ONLY_MODELS: that list is its prompt builder's limit, while the
-        # transformers processors for llava_next and mllama take one image per marker.
+        # Not mlx-vlm's SINGLE_IMAGE_ONLY_MODELS: it limits mlx-vlm's prompt builder, not transformers processors.
         chat_template_info["accepts_multiple_images"] = bool(processes_images) and bool(
             _scaling_image_marker(tokenizer, processor, self.models[model_name].get("model"))
         )
@@ -4449,7 +4438,6 @@ class InferenceBackend:
                     f"Detected template '{chat_template_info['template_name']}' for {model_name} from mapper"
                 )
             else:
-                # Partial match (for variants like model_name-bnb-4bit)
                 for key in MODEL_TO_TEMPLATE_MAPPER:
                     if key in model_name_lower or model_name_lower in key:
                         chat_template_info["template_name"] = MODEL_TO_TEMPLATE_MAPPER[key]
@@ -4509,7 +4497,6 @@ class InferenceBackend:
             logger.info(f"No built-in chat template for {model_name}, will use generic formatting")
 
     def get_current_model(self) -> Optional[str]:
-        """Currently active model name."""
         return self.active_model_name
 
     def is_model_loading(self) -> bool:
@@ -4525,12 +4512,10 @@ class InferenceBackend:
         max_seq_length: int = 2048,
         load_in_4bit: bool = True,
     ) -> bool:
-        """Simple model-loading wrapper for the chat interface: takes a string path and builds the
-        ModelConfig internally."""
         try:
             config = ModelConfig.from_ui_selection(
                 model_path,
-                lora_path = None,  # No LoRA for chat
+                lora_path = None,
                 is_lora = False,
             )
 

@@ -1,16 +1,27 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One worker thread per gloo group: PyTorch 2.8-2.15's two gloo threads write one std::string unlocked and corrupt the heap.
-Opt out with UNSLOTH_GLOO_ONE_WORKER_THREAD=0; callbacks that wait on a same-group collective (PowerSGD) deadlock with one thread."""
+"""One gloo worker thread per group (two corrupt the heap on PyTorch 2.8-2.15), and a short wait at exit."""
 
+import atexit
 import functools
 import os
+import time
 
 __all__ = ["limit_gloo_worker_threads"]
 
 _FIRST, _FIXED = (2, 8), (2, 16)
 _LIMITED = "_unsloth_one_worker_thread"
+_EXIT_WAIT = 0.05
+_waits_at_exit = False
+
+
+def _wait_at_exit():
+    """Sleeping releases the GIL: Python 3.12 aborts if gloo's worker requests it during shutdown."""
+    global _waits_at_exit
+    if not _waits_at_exit and os.environ.get("UNSLOTH_GLOO_EXIT_WAIT", "1") != "0":
+        _waits_at_exit = True
+        atexit.register(time.sleep, _EXIT_WAIT)
 
 
 def _affected(version):
@@ -35,12 +46,12 @@ def _options(cls, timeout, extra):
 
 
 def limit_gloo_worker_threads():
-    if os.environ.get("UNSLOTH_GLOO_ONE_WORKER_THREAD", "1") == "0":
-        return False
     try:
         import torch
-        if not _affected(torch.__version__):
-            return False
+        limit = (
+            _affected(torch.__version__)
+            and os.environ.get("UNSLOTH_GLOO_ONE_WORKER_THREAD", "1") != "0"
+        )
         cls = getattr(getattr(torch._C, "_distributed_c10d", None), "ProcessGroupGloo", None)
     except Exception:  # MLX has no torch; a broken or leftover torch is reported later
         return False
@@ -48,11 +59,14 @@ def limit_gloo_worker_threads():
     if cls is None:
         return False
     init = cls.__init__
-    if getattr(init, _LIMITED, False):
-        return True
+    if hasattr(init, _LIMITED):
+        return getattr(init, _LIMITED)
 
     @functools.wraps(init)
     def one_worker_thread(self, store, rank, size, *args, **kwargs):
+        _wait_at_exit()
+        if not limit:
+            return init(self, store, rank, size, *args, **kwargs)
         options = args[0] if args else kwargs.pop("options", None)
         if not isinstance(options, cls._Options):
             timeout = options if args else kwargs.pop("timeout", None)
@@ -61,6 +75,6 @@ def limit_gloo_worker_threads():
         options._threads = 1
         init(self, store, rank, size, options, **kwargs)
 
-    setattr(one_worker_thread, _LIMITED, True)
+    setattr(one_worker_thread, _LIMITED, limit)
     cls.__init__ = one_worker_thread
-    return True
+    return limit

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The volume holding downloaded models, when it is not the system disk (#9259)."""
-
 import os
 import shutil
 import threading
@@ -29,14 +27,13 @@ def _device(path: Path) -> int:
 
 
 def _locate(path: Path) -> tuple[Path, int]:
-    """Nearest existing ancestor, its device; climbs only past missing paths, not unreadable."""
     for candidate in (path, *path.parents):
         try:
             return candidate, _device(candidate)
         except NotADirectoryError:
             continue
         except FileNotFoundError:
-            # Windows reports an untraversable parent as FileNotFoundError too.
+            # Windows raises this for untraversable parents too.
             from utils.hf_cache_settings import _absence_is_real
             if not _absence_is_real(candidate):
                 raise
@@ -44,7 +41,6 @@ def _locate(path: Path) -> tuple[Path, int]:
 
 
 def models_disk_usage(cache: Optional[Path] = None) -> Optional[dict]:
-    """Resolve symlinks first: a missing cache behind a symlink would climb the target's parents."""
     cache = _hub_cache() if cache is None else cache
     if cache is None:
         return None
@@ -57,10 +53,9 @@ def models_disk_usage(cache: Optional[Path] = None) -> Optional[dict]:
         system = shutil.disk_usage(root)
     except (OSError, ValueError):
         return None
-    # APFS Data volumes (macOS) and btrfs subvolumes (Fedora /home) have their own st_dev but share `/`'s pool.
+    # APFS/btrfs volumes can differ in st_dev yet share /'s pool.
     if usage.total == system.total and abs(usage.free - system.free) < _SAME_POOL_SLACK:
         return None
-    # psutil's percent formula, matching the system disk reading.
     seen = usage.used + usage.free
     return {
         "total_gb": round(usage.total / 1e9, 2),
@@ -70,8 +65,8 @@ def models_disk_usage(cache: Optional[Path] = None) -> Optional[dict]:
 
 
 _lock = threading.Lock()
-_readings: dict = {}  # cache path -> (monotonic time, reading)
-_probes: dict = {}  # cache path -> in-flight thread
+_readings: dict = {}
+_probes: dict = {}
 
 
 def _cache_key() -> str:
@@ -83,17 +78,20 @@ def _cache_key() -> str:
 
 
 def _probe(key: str) -> None:
-    # Resolving the configured path can block on the same dead mount, so it happens here.
     reading = models_disk_usage()
     with _lock:
         _probes.pop(key, None)
         _readings[key] = (time.monotonic(), reading)
 
 
+def expire_models_disk_reading() -> None:
+    with _lock:
+        for key, (_at, reading) in list(_readings.items()):
+            _readings[key] = (None, reading)
+
+
 def cached_models_disk_usage() -> Optional[dict]:
-    """models_disk_usage for the 3 s /api/system poll: statvfs on a hung NFS/SMB cache blocks, so
-    the probe runs off the request thread, at most one per cache path, refreshed every _TTL_S.
-    """
+    """A hung NFS/SMB statvfs blocks, so probe off-thread."""
     key = _cache_key()
     with _lock:
         at, reading = _readings.get(key, (None, None))

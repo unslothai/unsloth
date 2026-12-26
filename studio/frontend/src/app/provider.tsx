@@ -449,7 +449,7 @@ async function applyAppWindowLayout(
   if (!isCurrent()) return;
 
   const win = windowModule.getCurrentWindow();
-  // Setup can create plugin state, so a dedicated marker records app layout initialization.
+  // Setup can create plugin state, so app layout init has its own marker.
   const [hasInitializedAppLayout, hasSavedState] = await Promise.all([
     invoke<boolean>("has_initialized_app_window_layout"),
     invoke<boolean>("has_saved_window_state"),
@@ -576,7 +576,6 @@ function TauriUpdateLayer({
   appContent: ReactNode;
 }) {
   const hookUpdate = useTauriUpdate(externalServerPort);
-  // When attached, Update stops that server first, except for manual Linux packages.
   const takesOver =
     externalServerPort !== null &&
     hookUpdate.updatePolicyMode !== "manual_linux_package";
@@ -740,7 +739,7 @@ const CUSTOM_CHROME_FULLSCREEN_STYLE = {
   "--studio-window-control-inset": "0px",
 } as CSSProperties;
 
-// Mirrored onto <html>: overlays portalled into document.body cannot read wrapper styles.
+// Mirrored on <html> for overlays portalled into document.body.
 function DesktopChromeVarsEffect({
   usesCustomTitlebar,
   usesNativeMacTitlebar,

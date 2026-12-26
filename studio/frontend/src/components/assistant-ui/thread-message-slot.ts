@@ -30,7 +30,6 @@ export function rendersAsRow(
   return threadMessageKind(role, isEditing) !== "none";
 }
 
-/** A reused element lets React bail out. */
 export function proplessSlot(Component: ComponentType): () => ReactElement {
   const element = createElement(Component);
   return () => element;

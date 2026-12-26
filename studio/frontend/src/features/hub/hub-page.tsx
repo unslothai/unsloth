@@ -780,6 +780,20 @@ export function ModelsPage() {
   const [linkedAudioTask, setLinkedAudioTask] = useState<
     PipelineType[] | null
   >(null);
+  const resetDiscoverFilters = useCallback(() => {
+    setCapabilityFilters([]);
+    setDatasetModalities([]);
+    setSearchFilters({});
+    setUploaderPick(null);
+    setFirstPickArmed(true);
+  }, []);
+  const applyChannel = useCallback((id: ChannelId) => {
+    const preset = findChannel(id);
+    if (!preset) return;
+    setDiscoverFormat(preset.format);
+    setSortBy(preset.sort);
+    setDirection("desc");
+  }, []);
   const [allModelsView, setAllModelsViewState] = useState<AllModelsView>(
     readAllModelsViewPreference,
   );
@@ -870,17 +884,10 @@ export function ModelsPage() {
       if (next === resourceType) return;
       setResourceType(next);
       setDownloadedFormat("all");
-      setCapabilityFilters([]);
-      setDatasetModalities([]);
-      setSearchFilters({});
-      setUploaderPick(null);
-      setFirstPickArmed(true);
+      resetDiscoverFilters();
       setSortBrowseActive(false);
       if (next === "models") {
-        const preset = findChannel(DEFAULT_DISCOVER_CHANNEL);
-        setDiscoverFormat(preset?.format ?? "recommended");
-        setSortBy(preset?.sort ?? "trendingScore");
-        setDirection("desc");
+        applyChannel(DEFAULT_DISCOVER_CHANNEL);
       }
       void navigate({
         to: "/hub",
@@ -893,23 +900,14 @@ export function ModelsPage() {
         replace: true,
       });
     },
-    [resourceType, navigate],
+    [resourceType, navigate, applyChannel, resetDiscoverFilters],
   );
 
   const handleOpenList = useCallback(
     (section: HubSection) => {
       if (urlSection === section) return;
-      const preset = findChannel(SECTION_TO_CHANNEL[section]);
-      if (preset) {
-        setDiscoverFormat(preset.format);
-        setSortBy(preset.sort);
-        setDirection("desc");
-      }
-      setCapabilityFilters([]);
-      setDatasetModalities([]);
-      setSearchFilters({});
-      setUploaderPick(null);
-      setFirstPickArmed(true);
+      applyChannel(SECTION_TO_CHANNEL[section]);
+      resetDiscoverFilters();
       setSortBrowseActive(false);
       // An active query outranks the section in `mode`, hiding the curated list.
       setQuery("");
@@ -918,38 +916,24 @@ export function ModelsPage() {
         search: (prev) => ({ ...prev, section, model: undefined }),
       });
     },
-    [urlSection, navigate],
+    [urlSection, navigate, applyChannel, resetDiscoverFilters],
   );
   const handleBackToFeed = useCallback(() => {
-    const preset = findChannel(DEFAULT_DISCOVER_CHANNEL);
-    setDiscoverFormat(preset?.format ?? "recommended");
-    setSortBy(preset?.sort ?? "trendingScore");
-    setDirection("desc");
-    setCapabilityFilters([]);
-    setDatasetModalities([]);
-    setSearchFilters({});
-    setUploaderPick(null);
-    setFirstPickArmed(true);
+    applyChannel(DEFAULT_DISCOVER_CHANNEL);
+    resetDiscoverFilters();
     setSortBrowseActive(false);
     void navigate({
       to: "/hub",
       search: (prev) => ({ ...prev, section: undefined }),
     });
-  }, [navigate]);
+  }, [navigate, applyChannel, resetDiscoverFilters]);
   const handleResetToDiscover = useCallback(() => {
-    const preset = findChannel(DEFAULT_DISCOVER_CHANNEL);
     setModelsTab("discover");
     setResourceType("models");
     setQuery("");
-    setCapabilityFilters([]);
-    setDatasetModalities([]);
-    setSearchFilters({});
-    setUploaderPick(null);
-    setFirstPickArmed(true);
+    resetDiscoverFilters();
     setDownloadedFormat("all");
-    setDiscoverFormat(preset?.format ?? "recommended");
-    setSortBy(preset?.sort ?? "trendingScore");
-    setDirection("desc");
+    applyChannel(DEFAULT_DISCOVER_CHANNEL);
     setSortBrowseActive(false);
     void navigate({
       to: "/hub",
@@ -962,7 +946,7 @@ export function ModelsPage() {
         kind: undefined,
       }),
     });
-  }, [navigate, setModelsTab]);
+  }, [navigate, setModelsTab, applyChannel, resetDiscoverFilters]);
 
   // The capability param is consumed so later filter changes stick and a repeat link re-applies.
   const urlCapability = hubSearch.capability ?? null;
@@ -1324,7 +1308,7 @@ export function ModelsPage() {
 
   const listRows = filteredDiscoverRows;
 
-  const hubFeed = useHubFeed({
+  const trendingFeed = useHubFeed({
     accessToken: apiHfToken,
     online,
     enabled: isFeedMode,
@@ -1334,7 +1318,7 @@ export function ModelsPage() {
   const feedTrendingRows = useMemo(
     () =>
       buildDiscoverRows(
-        hubFeed.trending.results,
+        trendingFeed.results,
         effectiveCachedRows,
         effectiveLocalRows,
       )
@@ -1370,7 +1354,7 @@ export function ModelsPage() {
       loadsCpuCheckpoints,
       budgetFraction,
       rowFitsDevice,
-      hubFeed.trending.results,
+      trendingFeed.results,
       hiddenEmbeddingModelIds,
       modelDiscoveryInventorySignature,
       fitOnDeviceOnly,
@@ -1550,22 +1534,11 @@ export function ModelsPage() {
       setInventoryCapabilities([]);
       setInventoryFirstPickArmed(true);
     }
-    setCapabilityFilters([]);
-    setDatasetModalities([]);
-    setSearchFilters({});
-    setUploaderPick(null);
-    setFirstPickArmed(true);
-  }, [isDiscoverTab, urlSection, navigate]);
+    resetDiscoverFilters();
+  }, [isDiscoverTab, urlSection, navigate, resetDiscoverFilters]);
   const handleResetInventoryFilters = useCallback(() => {
     setInventoryCapabilities([]);
     setInventoryFirstPickArmed(true);
-  }, []);
-  const handleResetPopoverFilters = useCallback(() => {
-    setCapabilityFilters([]);
-    setDatasetModalities([]);
-    setSearchFilters({});
-    setUploaderPick(null);
-    setFirstPickArmed(true);
   }, []);
   const handleDiscoverFetchIntent = useCallback(() => {
     setDiscoverFetchIntent((value) => value + 1);
@@ -1649,15 +1622,8 @@ export function ModelsPage() {
       const next = lastNonSplitViewRef.current;
       setAllModelsViewState(next);
       writeAllModelsViewPreference(next);
-      const preset = findChannel(DEFAULT_DISCOVER_CHANNEL);
-      setDiscoverFormat(preset?.format ?? "recommended");
-      setSortBy(preset?.sort ?? "trendingScore");
-      setDirection("desc");
-      setCapabilityFilters([]);
-      setDatasetModalities([]);
-      setSearchFilters({});
-      setUploaderPick(null);
-      setFirstPickArmed(true);
+      applyChannel(DEFAULT_DISCOVER_CHANNEL);
+      resetDiscoverFilters();
       setSortBrowseActive(false);
       setQuery("");
       void navigate({
@@ -1670,7 +1636,14 @@ export function ModelsPage() {
       to: "/hub",
       search: (prev) => ({ ...prev, model: undefined }),
     });
-  }, [navigate, allModelsView, isCompactViewport, runConfigOpenCoordinator]);
+  }, [
+    navigate,
+    allModelsView,
+    isCompactViewport,
+    runConfigOpenCoordinator,
+    applyChannel,
+    resetDiscoverFilters,
+  ]);
   const handleQueryChange = useCallback(
     (next: string) => {
       focusSearchOnMount.current =
@@ -1679,18 +1652,9 @@ export function ModelsPage() {
           ? next
           : null;
       if (next.trim() === "") {
-        const preset = findChannel(DEFAULT_DISCOVER_CHANNEL);
-        setCapabilityFilters([]);
-        setDatasetModalities([]);
-        setSearchFilters({});
-        setUploaderPick(null);
-        setFirstPickArmed(true);
+        applyChannel(DEFAULT_DISCOVER_CHANNEL);
+        resetDiscoverFilters();
         setSortBrowseActive(false);
-        if (preset) {
-          setDiscoverFormat(preset.format);
-          setSortBy(preset.sort);
-          setDirection("desc");
-        }
       } else if (query.trim() === "") {
         // A new search starts on every uploader (Unsloth's still listed first), whatever was picked.
         setUploaderPick(null);
@@ -1711,7 +1675,16 @@ export function ModelsPage() {
       }
       setQuery(next);
     },
-    [isCompactViewport, query, urlSection, urlModel, urlNpu, navigate],
+    [
+      isCompactViewport,
+      query,
+      urlSection,
+      urlModel,
+      urlNpu,
+      navigate,
+      applyChannel,
+      resetDiscoverFilters,
+    ],
   );
 
   useEffect(() => {
@@ -1788,17 +1761,15 @@ export function ModelsPage() {
   useEffect(() => {
     // A capability link clears the section itself; applying the preset would reset its filter.
     if (!isModelDiscover || !sectionChannelId || urlCapability) return;
-    const preset = findChannel(sectionChannelId);
-    if (!preset) return;
-    setDiscoverFormat(preset.format);
-    setSortBy(preset.sort);
-    setDirection("desc");
-    setCapabilityFilters([]);
-    setDatasetModalities([]);
-    setSearchFilters({});
-    setUploaderPick(null);
-    setFirstPickArmed(true);
-  }, [isModelDiscover, sectionChannelId, urlCapability]);
+    applyChannel(sectionChannelId);
+    resetDiscoverFilters();
+  }, [
+    isModelDiscover,
+    sectionChannelId,
+    urlCapability,
+    applyChannel,
+    resetDiscoverFilters,
+  ]);
   const handleManageLocalFolders = useCallback(
     () => setFoldersDialogOpen(true),
     [],
@@ -1858,12 +1829,9 @@ export function ModelsPage() {
       setModelsTab("discover");
       setResourceType("models");
       setDiscoverFormat("all");
-      setCapabilityFilters([]);
-      setDatasetModalities([]);
-      setSearchFilters({});
+      // Every uploader too: base models come from other publishers.
+      resetDiscoverFilters();
       setSortBrowseActive(false);
-      setUploaderPick(null);
-      setFirstPickArmed(true);
       setQuery(trimmed);
       void navigate({
         to: "/hub",
@@ -1876,7 +1844,7 @@ export function ModelsPage() {
         }),
       });
     },
-    [navigate, setModelsTab],
+    [navigate, setModelsTab, resetDiscoverFilters],
   );
   const openRunSettingsInChat = useCallback(
     (request: ModelConfigHandoffRequest) => {
@@ -2238,7 +2206,7 @@ export function ModelsPage() {
             <HubFeed
               trending={{
                 rows: feedTrendingRows,
-                isLoading: hubFeed.trending.isLoading,
+                isLoading: trendingFeed.isLoading,
               }}
               deviceType={deviceType}
               isDataset={isDatasetMode}
@@ -2294,7 +2262,7 @@ export function ModelsPage() {
     setAllModelsView,
     isDatasetMode,
     feedTrendingRows,
-    hubFeed.trending.isLoading,
+    trendingFeed.isLoading,
     deviceType,
     handleSelect,
     handleOpenList,
@@ -2357,7 +2325,7 @@ export function ModelsPage() {
         uploaders={uploaders}
         uploadersChanged={uploaderPick !== null}
         onUploadersChange={handlePopoverUploadersChange}
-        onResetFilters={handleResetPopoverFilters}
+        onResetFilters={resetDiscoverFilters}
         capabilityFilters={capabilityFilters}
         onCapabilityFiltersChange={handlePopoverCapabilitiesChange}
         isolateFirstCapability={firstPickArmed}

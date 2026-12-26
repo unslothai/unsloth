@@ -18,6 +18,10 @@ _LINUX = pytest.mark.skipif(sys.platform != "linux", reason = "local engine host
 @pytest.fixture
 def rocm(monkeypatch):
     monkeypatch.setattr(install, "gpu_platform", lambda: "rocm")
+    from utils.hardware import hardware
+
+    # A run that hides its GPUs sets every mask, which Unsloth refuses as stacked.
+    monkeypatch.setattr(hardware, "_rocm_visibility_masks_are_stacked", lambda: False)
 
 
 @pytest.fixture
@@ -35,7 +39,7 @@ def amd_host(rocm, monkeypatch, tmp_path):
         (tmp_path / "lib" / soname).touch()
     monkeypatch.setattr(install.os, "access", lambda *_: True)
     monkeypatch.delenv("CC", raising = False)
-    monkeypatch.setattr(install.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(install.shutil, "which", lambda name, **_: f"/usr/bin/{name}")
     from utils.hardware import amd
 
     targets = {"value": ["gfx1151"]}
@@ -209,7 +213,6 @@ def test_amd_support_checks_the_selected_gpus_architecture(amd_host):
 
 
 def test_amd_support_names_the_libraries_vllms_torch_links(amd_host):
-    # A rocm-libs-only install lacks the profiler libraries that torch imports.
     for soname in ("librocprofiler-sdk.so.1", "libhsa-amd-aqlprofile64.so.1"):
         (amd_host.rocm / "lib" / soname).unlink()
     assert install.support_reason("vllm", wait = False) == (

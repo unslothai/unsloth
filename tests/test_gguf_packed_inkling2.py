@@ -369,6 +369,31 @@ def test_inkling2_gguf_loads_back_the_model(tmp_path, loop):
         assert torch.equal(loaded(input_ids = ids).logits, model(input_ids = ids).logits)
 
 
+@pytest.mark.parametrize("loop", [True, False], ids = ["inkling2_loop", "inkling2"])
+def test_offloaded_embedding_never_sits_dense_on_the_card(tmp_path, monkeypatch, loop):
+    _skip_unless_supported()
+    model = _tiny_model(loop)
+    tensors = {name: _f32(value) for name, value in _gguf_tensors(model).items()}
+    shape = tensors["token_embd.weight"][1]
+    tensors["token_embd.weight"] = (8, shape, _random_blocks("Q8_0", *shape, 5).tobytes())
+    _write_gguf(tmp_path / "tiny.gguf", _metadata(model.config, loop), tensors)
+    want = _load(tmp_path, "tiny.gguf")
+    decoded, rows_of = [], gp._dequantize_gguf_rows
+
+    def spy(packed, ggml_type, rows, cols, *args, **kwargs):
+        decoded.append((rows, cols, kwargs.get("device")))
+        return rows_of(packed, ggml_type, rows, cols, *args, **kwargs)
+
+    monkeypatch.setattr(gp, "_dequantize_gguf_rows", spy)
+    monkeypatch.setattr(gp, "_on_accelerator", lambda tensor: tensor.device.type != "meta")
+    with gp.gguf_input_embedding_on_host(True):
+        loaded = _load(tmp_path, "tiny.gguf")
+    assert decoded == [(*shape, "cpu")]
+    ids = torch.randint(0, 90, (1, 12))
+    with torch.no_grad():
+        assert torch.equal(loaded(input_ids = ids).logits, want(input_ids = ids).logits)
+
+
 @pytest.mark.parametrize("loop", [False, True])
 def test_packed_weights_name_the_transformers_minimum(monkeypatch, loop):
     if gp.gguf_packed_supported() is not None:

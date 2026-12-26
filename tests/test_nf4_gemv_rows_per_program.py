@@ -72,3 +72,29 @@ def test_rows_mma_split_k():
         block_n, block_k, got, _, _ = rows._auto_config(N, K, 64)
         assert got == split, (N, K, got)
         assert K % (block_k * got) == 0 and K // (block_k * got) >= 3
+
+
+@pytest.mark.parametrize("card", [((12, 0), 36), ((7, 5), 40)], ids = ["RTX 5060 Ti", "T4"])
+def test_one_row_tile(card, monkeypatch):
+    tile = nf4_gemv._one_row_tile
+    monkeypatch.setattr(nf4_gemv, "_TRITON_37", True)
+    tile.cache_clear()
+    assert tile(8192, 3072, 64, card) == ((2048,), 4, 1024, 2)
+    assert tile(4096, 14336, 64, card) == ((1024,), 4, 1024, 2)
+    assert tile(9728, 2560, 64, card) == ((1216,), 8, 512, 2)
+    assert tile(2560, 9728, 64, card) == ((640,), 4, 1024, 2)
+    assert tile(1001, 2560, 64, card) == ((126,), 8, 512, 2)
+    assert tile(512, 3584, 64, card) is None and tile(8192, 768, 64, card) is None
+    for other in (
+        ((12, 0), 170),
+        ((12, 0), 70),
+        ((12, 1), 36),
+        ((10, 0), 148),
+        ((8, 9), 34),
+        ((7, 5), 72),
+    ):
+        assert tile(8192, 3072, 64, other) is None
+    monkeypatch.setattr(nf4_gemv, "_TRITON_37", False)
+    tile.cache_clear()
+    assert tile(8192, 3072, 64, card) is None
+    tile.cache_clear()

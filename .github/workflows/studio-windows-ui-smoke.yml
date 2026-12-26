@@ -1,19 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Windows counterpart to studio-ui-smoke.yml.
-
 name: Windows Unsloth UI CI
 
 on:
   pull_request:
-    # ready_for_review: Windows/macOS jobs below skip draft pull requests, so marking
-    # one ready has to start the run that tests it.
+    # ready_for_review: jobs skip draft PRs, so marking one ready must start the run.
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       # Not unsloth/** or studio/src-tauri: the install is --no-torch.
       - 'studio/backend/**'
-      # Backend unit tests are not part of the running Studio this smoke drives.
       - '!studio/backend/tests/**'
       - 'studio/frontend/**'
       - 'studio/setup.ps1'
@@ -28,12 +24,10 @@ on:
       - '.github/actions/uv-cache-restore/action.yml'
       - '.github/actions/uv-cache-save/action.yml'
       - 'pyproject.toml'
-      # Only the tests/studio files the lanes execute.
       - 'tests/studio/playwright_*.py'
       - 'tests/studio/_playwright_robust.py'
       - '.github/scripts/run-studio-permission-browser.sh'
       - '.github/scripts/run-studio-indicator-browser.sh'
-      # Reached by the installers this workflow triggers on.
       - 'studio/nvidia_probe.py'
       - '.github/workflows/studio-windows-ui-smoke.yml'
       - '.github/scripts/boot-studio-api-only.sh'
@@ -44,7 +38,6 @@ on:
     branches: [main]
     paths:
       - 'studio/backend/**'
-      # Backend unit tests are not part of the running Studio this smoke drives.
       - '!studio/backend/tests/**'
       - 'studio/frontend/**'
       - 'studio/setup.ps1'
@@ -59,7 +52,6 @@ on:
       - '.github/actions/uv-cache-restore/action.yml'
       - '.github/actions/uv-cache-save/action.yml'
       - 'pyproject.toml'
-      # Only the tests/studio files the lanes execute.
       - 'tests/studio/playwright_*.py'
       - 'tests/studio/_playwright_robust.py'
       - '.github/scripts/run-studio-permission-browser.sh'
@@ -74,9 +66,6 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  # Latest-only on a PR branch. On main, cancel-in-progress is false so a RUNNING run is
-  # never killed, and a newer push replaces only the PENDING one: a merge burst runs the
-  # commit already executing plus the tip. See studio-backend-ci.yml for the trade.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -131,7 +120,7 @@ jobs:
         id: prime-hf
         if: steps.cache-hf.outputs.cache-hit != 'true' || steps.cache-hf.outcome != 'success'
         env:
-          # Withheld on PR: this step runs checked-out PR code; public GGUF still downloads.
+          # Withheld on PR: this step runs checked-out PR code.
           HF_TOKEN: ${{ github.event_name != 'pull_request' && secrets.HF_TOKEN || '' }}
         run: |
           python -m pip install --upgrade huggingface_hub
@@ -140,7 +129,7 @@ jobs:
           bash .github/scripts/hf-download-with-retry.sh ggml-org/models tinyllamas/stories260K.gguf
 
       - name: Save HF_HOME for ${{ env.GGUF_REPO }}
-        # Main only: PR caches serve one PR and evict main's copies from the near-full cache.
+        # Main only: PR caches serve one PR and evict main's shared copies.
         if: always() && github.ref == 'refs/heads/main' && steps.prime-hf.outcome == 'success' && hashFiles('hf-cache/**/*.gguf') != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
@@ -150,7 +139,6 @@ jobs:
 
       - name: Pre-install Windows tweaks (npm 11 + Defender exclusions)
         shell: pwsh
-        # See studio-windows-api-smoke.yml: npm >= 11 and Defender exclusions.
         run: |
           $ProgressPreference = 'SilentlyContinue'
           Write-Host "npm version before upgrade: $(npm -v)"
@@ -180,8 +168,6 @@ jobs:
           Set-Content -LiteralPath (Join-Path $appDir 'launch-studio.vbs') -Value 'WScript.Echo "legacy"' -Encoding Unicode
           Write-Host "seeded legacy launch-studio.vbs at $appDir"
 
-      # The dist key hashes the paths setup.ps1 checks before rebuilding (see
-      # .github/actions/frontend-dist-restore). install.ps1 preserves the exported UV_CACHE_DIR.
       - name: Restore the uv download cache
         id: uv-cache
         uses: ./.github/actions/uv-cache-restore
@@ -191,17 +177,15 @@ jobs:
         uses: ./.github/actions/frontend-dist-restore
 
       - name: Install Unsloth (--local, --no-torch)
-        # install.sh has no Windows branch.
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Withheld on PR: this step runs checked-out PR code; public GGUF still downloads.
+          # Withheld on PR: this step runs checked-out PR code.
           HF_TOKEN: ${{ github.event_name != 'pull_request' && secrets.HF_TOKEN || '' }}
         run: |
           New-Item -ItemType Directory -Force -Path logs | Out-Null
-          # Child process: output to Tee-Object; -Command: $ProgressPreference not inherited
+          # -Command because $ProgressPreference is not inherited by the child process.
           $child = '$ErrorActionPreference = ''Stop''; $ProgressPreference = ''SilentlyContinue''; & ./install.ps1 --local --no-torch; exit $LASTEXITCODE'
-          # Timestamps go to the step log only; logs/install.log keeps raw output.
           $sw = [System.Diagnostics.Stopwatch]::StartNew()
           pwsh -NoProfile -ExecutionPolicy Bypass -Command $child 2>&1 |
             Tee-Object -FilePath logs/install.log |
@@ -223,7 +207,6 @@ jobs:
 
       - name: Assert install.ps1 used the Windows llama.cpp prebuilt
         run: |
-          # The filesystem is the authority, not a log marker that depends on process topology.
           STUDIO_HOME=~/.unsloth/studio
           LLAMA_DIR=~/.unsloth/llama.cpp
           INFO="$LLAMA_DIR/UNSLOTH_PREBUILT_INFO.json"
@@ -248,7 +231,7 @@ jobs:
           cat "$INFO"
 
       - name: Assert Unsloth launcher chain (no VBS, hidden PowerShell shortcut)
-        # Guard against the Kaspersky-flagged VBS returning and check the .lnk target.
+        # Kaspersky flagged the VBS launcher, so it must not return.
         shell: pwsh
         run: |
           $appDir = Join-Path $env:LOCALAPPDATA 'Unsloth Studio'
@@ -274,7 +257,6 @@ jobs:
           Write-Host "launcher chain OK (no VBS; hidden powershell over launch-studio.ps1)"
 
       - name: Launch Unsloth via the shortcut and assert health
-        # Run the exact command the .lnk stores; ports do not clash with the later UI tests.
         shell: pwsh
         run: |
           $lnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Unsloth Studio.lnk'
@@ -303,7 +285,7 @@ jobs:
           Write-Host "Unsloth healthy on port $foundPort (launched via the shortcut)"
 
       - name: Add Unsloth shim to GITHUB_PATH
-        # Registry PATH updates do not reach a running Git Bash, so export via GITHUB_PATH.
+        # Registry PATH updates do not reach a running Git Bash.
         run: |
           SHIM_DIR=~/.unsloth/studio/bin
           if [ ! -f "$SHIM_DIR/unsloth.exe" ]; then
@@ -311,19 +293,15 @@ jobs:
             ls -la ~/.unsloth/studio/ || true
             exit 1
           fi
-          # GITHUB_PATH wants Windows-style paths; convert via cygpath.
           cygpath -w "$SHIM_DIR" >> "$GITHUB_PATH"
           echo "Added Unsloth shim dir to PATH: $(cygpath -w "$SHIM_DIR")"
 
       - name: Install Playwright + Chromium
-        # No --with-deps on Windows (Linux apt only).
         run: |
           python -m pip install 'playwright>=1.45,<2'
           python -m playwright install chromium
 
-      # Two lanes run concurrently, each with its own UNSLOTH_STUDIO_HOME and port (see
-      # run-studio-ui-lane.sh). Wait on both before failing. Each lane has a `timeout`, a
-      # heartbeat and unbuffered stdout, so a wedge fails, names itself and leaves logs.
+      # Each lane has its own UNSLOTH_STUDIO_HOME and port; wait on both before failing.
       - name: Drive the UI suites in two parallel lanes
         # Below the 45m job cap so the artifact upload still runs.
         timeout-minutes: 28
@@ -334,8 +312,7 @@ jobs:
           PYTHONUNBUFFERED: '1'
         run: |
           mkdir -p logs
-          # Backstop after the suites' own watchdogs (~3x the slowest success). SIGINT first so a
-          # suite can print its stuck wait; SIGKILL 60s later for native Windows processes.
+          # SIGINT first so a suite can print its stuck wait; SIGKILL 60s later.
           lane_timeout=1500
 
           # System32 timeout.exe on PATH has different semantics; require coreutils timeout.
@@ -360,7 +337,6 @@ jobs:
             pids="$pids $!:$lane"
           done
 
-          # Heartbeat so a stall is visible while it happens.
           (
             while sleep 60; do
               for lane in chat extra; do

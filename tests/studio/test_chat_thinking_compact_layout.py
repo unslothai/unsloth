@@ -16,7 +16,6 @@ def test_compare_composer_has_no_thinking_pill():
     # Compare sets thinking per pane (#22318).
     source = SHARED_TSX.read_text(encoding = "utf-8")
     assert "unsloth-thinking-label" not in source
-    assert "unsloth-thinking-caret" not in source
     assert 'data-pill-label="Thinking settings"' not in source
 
 
@@ -39,7 +38,5 @@ def test_narrow_composer_collapses_thinking_to_the_bulb():
     assert ".unsloth-thinking-pill" in compact_rule
     assert "@apply size-8" in compact_rule
     assert ".unsloth-thinking-label" in compact_rule
-    assert ".unsloth-thinking-caret" in compact_rule
     assert "display: none;" in compact_rule
-    # An empty chip keeps "Select model" readable.
     assert ".composer-model-chip-empty .unsloth-thinking-label" in compact_rule

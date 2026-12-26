@@ -89,3 +89,23 @@ export const SEPARATE_DRAFT_MODEL_SPEC_TYPES: ReadonlySet<string> = new Set([
   "dspark",
   "dflash",
 ]);
+
+export function lacksDrafter(
+  mode: string,
+  drafterKinds: readonly string[] | null,
+): boolean {
+  return (
+    drafterKinds != null &&
+    SEPARATE_DRAFT_MODEL_SPEC_TYPES.has(mode) &&
+    !drafterKinds.includes(mode)
+  );
+}
+
+export function offeredSpeculativeTypes(
+  drafterKinds: readonly string[] | null,
+  selected: string,
+): (typeof SPECULATIVE_TYPES)[number][] {
+  return SPECULATIVE_TYPES.filter(
+    (mode) => mode === selected || !lacksDrafter(mode, drafterKinds),
+  );
+}

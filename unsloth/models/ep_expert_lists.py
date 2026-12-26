@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Expert parallel over per-expert `nn.ModuleList` experts (transformers 4.x MoE layout).
-
-Each rank keeps experts [lo, hi) under global indices. The block forward runs twice: pass 1 records expert calls,
-rows are exchanged to owners and back, pass 2 replays outputs in call order. RNG is restored between passes, and
-every rank enters both exchanges and their backward even when it routes or receives nothing."""
+"""Expert parallel over nn.ModuleList experts: every rank must enter both row exchanges and their backward."""
 
 import collections
 import contextlib
@@ -221,8 +217,7 @@ def _logical_shape(p):
     return tuple(shape) if shape is not None else tuple(p.shape)
 
 
-# Loading only this rank's experts (tp_native.expert_parallel_loading): another rank's expert keeps meta parameters
-# tagged (logical shape, (experts, ep, rank)); apply_expert_parallel drops them.
+# Tags the meta parameters of another rank's expert: (logical shape, (experts, ep, rank)).
 _REMOTE = "_unsloth_ep_remote_expert"
 
 
@@ -260,9 +255,7 @@ def keep_remote_on_meta(expert):
 
 
 def remote_stand_in(p, tag):
-    """A meta parameter in place of `p` (another rank's expert). A bitsandbytes 4-bit weight stays a packed
-    Params4bit with a meta QuantState (PEFT reads quant_type, Unsloth sets quant_state.dtype after the load); its
-    logical shape is kept for list_shard_problem."""
+    """A 4-bit weight stays a Params4bit with a meta QuantState because PEFT reads quant_type."""
     shape = _logical_shape(p)
     new = None
     if _tpn()._is_params4bit(p):
@@ -575,8 +568,7 @@ def _exchange(shard, calls, like):
     return outputs, y_back
 
 
-# Local experts as one grouped GEMM per projection instead of a module call each: the received rows are already
-# sorted by local expert. The per-expert MLPs whose forward is down(act(gate(x)) * up(x)) (transformers 4.x).
+# MLPs whose forward is down(act(gate(x)) * up(x)) (transformers 4.x), names in gate, up, down order.
 _GROUPED_MLPS = {
     "Qwen3MoeMLP": ("gate_proj", "up_proj", "down_proj"),
     "Qwen2MoeMLP": ("gate_proj", "up_proj", "down_proj"),
@@ -591,9 +583,7 @@ _GROUPED_ENV = "UNSLOTH_EP_GROUPED_EXPERTS"
 
 
 def _grouped_spec(shard, lst, counts):
-    """(the experts that received rows as one ModuleList, projection names), or a reason. Only routed experts go in,
-    so an expert with no rows keeps unset gradients, as in the loop. The checks run every call (hooks and patched
-    forwards can appear later); the ModuleList, which the zoo kernels cache their dequant tables on, is reused."""
+    """Only routed experts go in, so an expert with no rows keeps unset gradients, as in the loop."""
     lo, hi = shard.lo, shard.hi
     if hi <= lo or os.environ.get(_GROUPED_ENV, "1") == "0":
         return "no local experts" if hi <= lo else f"{_GROUPED_ENV}=0"
@@ -672,8 +662,7 @@ def _decline(shard, reason):
 
 
 def _grouped_locals(shard, lst, got_x, perm, counts):
-    """This rank's experts over the received rows with unsloth_zoo's grouped GEMMs (bitsandbytes 4-bit or 16-bit
-    frozen bases, one LoRA adapter), rows in got_x order; None keeps the per-expert loop (reason on the shard)."""
+    """None keeps the per-expert loop."""
     if got_x.shape[0] == 0:
         return None
     found = (
@@ -811,8 +800,7 @@ def _pass1(shard, prior, args, kwargs, calls):
 
 
 def _learn_skips(shard, prior, args, kwargs, before, devices):
-    """No-grad pass 1 trials from `before`: children are skippable only if expert calls and RNG draws stay bitwise
-    equal. Restores the RNG to `before` so later passes (checkpoint recompute too) choose the same."""
+    """Restores the RNG to `before` so later passes, checkpoint recompute too, choose the same skips."""
     full, trial = [], []
     try:
         with torch.no_grad():
@@ -923,8 +911,7 @@ def gather_list_state(
     dst = None,
     adapter = False,
 ):
-    """{name: tensor} of every expert's parameters (adapter only if `adapter`, else also its persistent buffers)
-    from all ep ranks; only `dst` receives when given, None elsewhere. Collective."""
+    """Collective: every ep rank must call it; only `dst` receives when given."""
     import torch.distributed as dist
 
     epn = _ep()
@@ -1005,11 +992,7 @@ _LOSSLESS_FLOATS = (torch.float16, torch.bfloat16, torch.float32, torch.float64)
 
 
 def _live_dtypes(model, group, adapter):
-    """Per container: ({(global expert, name): dtype} of every expert, {(slot j, name): dtype} the slot is sent
-    as). The meta template keeps sharding-time dtypes, but an in place cast afterwards (the CPU trainer's float32
-    LoRA upcast, a resume's) changes the live ones, possibly for only some experts (frozen ones keep theirs). A
-    slot carries the promoted dtype of the experts at that position on every rank (a lossless upcast); each value
-    is cast back to its own expert's dtype on receipt. Collective."""
+    """Collective. In-place casts after sharding change live dtypes, while the meta template keeps the old ones."""
     import torch.distributed as dist
 
     containers = list(_containers(model))
@@ -1044,8 +1027,7 @@ def _live_dtypes(model, group, adapter):
         for (e, n), dtype in actual.items():
             key = (e % shard.per_rank, n)
             if key in slots and slots[key] != dtype:
-                # Only a lossless upcast between float dtypes (no float8, no integers); every rank sees the same
-                # map, so all refuse together.
+                # Every rank sees the same map, so all refuse together.
                 if not all(d in _LOSSLESS_FLOATS for d in (slots[key], dtype)):
                     raise NotImplementedError(
                         f"Unsloth: save_pretrained under expert parallel cannot gather the expert tensor {n} "

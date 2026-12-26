@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Overlapping GGUF rows: what the lookups of a folder's parents must find, and what they may cost."""
-
 import os
 from pathlib import Path, PurePath
 from types import SimpleNamespace
@@ -17,7 +15,6 @@ def _row(path: Path, source: str = "custom") -> SimpleNamespace:
 
 
 def _model_rows(folder: Path, quant: str = "Q4_K_M") -> list:
-    """A folder with one GGUF file, listed as the folder and as the file."""
     folder.mkdir(parents = True)
     file = folder / f"M-{quant}.gguf"
     file.write_bytes(b"GGUF")

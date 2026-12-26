@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Gemma 4: the first batch without padding after padded ones compiles no layer again."""
-
 import importlib.util
 import os
 import types
@@ -11,7 +9,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-# By file path: importing the unsloth package needs an accelerator.
+# By path: importing unsloth needs an accelerator.
 _PATH = os.path.join(os.path.dirname(__file__), "..", "unsloth", "models", "_block_compile.py")
 _SPEC = importlib.util.spec_from_file_location("_u_block_compile_unpadded_gemma4", _PATH)
 M = importlib.util.module_from_spec(_SPEC)
@@ -25,7 +23,6 @@ def _block_env(monkeypatch):
 
 
 def _mask(plain):
-    """A 4D mask as _precheck_band leaves it: `plain` for a batch without padding inside the window."""
     mask = torch.ones(2, 1, 6, 6, dtype = torch.bool)
     for name, flag in zip(M._MASK_FLAG_ATTRS, (plain, False, False)):
         setattr(mask, name, flag)
@@ -45,7 +42,7 @@ def test_after_padded_batches_an_unpadded_one_brings_no_new_flag():
 
 def test_a_run_without_padding_keeps_the_fast_path():
     layer = types.SimpleNamespace()
-    # Both graphs exist after the third batch: from there on each batch takes its own.
+    # Both graphs exist after batch three.
     assert [_settled(layer, plain) for plain in (True, True, False, True, False)] == [
         True,
         True,
@@ -68,7 +65,7 @@ def test_tiny_gemma4_compiles_nothing_at_the_first_unpadded_batch(monkeypatch):
     from transformers.models.gemma4 import modeling_gemma4
     from unsloth.models import _block_compile as B
 
-    # A model Unsloth loaded gets a compiled mask builder, which returns a mask for an unpadded batch too, not None.
+    # Unsloth-loaded models compile the mask builder, so unpadded batches get a mask, not None.
     name = "create_sliding_window_causal_mask"
     builder = torch.compile(getattr(modeling_gemma4, name), backend = "eager", dynamic = True)
     monkeypatch.setattr(modeling_gemma4, name, builder)

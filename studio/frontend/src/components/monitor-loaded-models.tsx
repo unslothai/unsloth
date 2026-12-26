@@ -5,7 +5,6 @@ import { useLoadedModels } from "@/features/loaded-models/use-loaded-models";
 import type { LoadedModelEntry } from "@/features/loaded-models";
 import { useEffect } from "react";
 
-/** Defers the chat runtime. */
 export default function MonitorLoadedModels({
   onEntries,
 }: {

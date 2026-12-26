@@ -1914,6 +1914,7 @@ function Install-UnslothStudio {
         }
     }
 
+    # Stops injection into shell and Python commands.
     if ($PackageName -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._-]*$') {
         Write-StudioLine "[ERROR] --package name contains invalid characters (allowed: a-z A-Z 0-9 . _ -)" -ForegroundColor Red
         return (Exit-InstallFailure "--package name contains invalid characters")
@@ -6246,6 +6247,7 @@ exit 0
     }
 
     # Fallback for hosts without winget; bump the version, all 3 hashes and each Wheel/WheelSha256 together.
+    # Hashes: https://pypi.org/pypi/uv/<ver>/json and https://github.com/astral-sh/uv/releases/download/<ver>/uv-<arch>-pc-windows-msvc.zip.sha256
     $UvPinnedVersion = "0.13.5"
     $UvPinnedAssets = @{
         "x86_64" = @{ Asset = "uv-x86_64-pc-windows-msvc.zip";  Sha256 = "A38B8D1902B7CFBC76B423BA1BB456F623F42064CDC72628B6075B89AFD1019A"
@@ -6544,6 +6546,7 @@ exit 0
         return @{ Success = $ok; Blocked = $blocked; Code = $code; Output = $stdout; Diagnostic = $diagnostic }
     }
 
+    # PSF-signed NuGet build: https://docs.python.org/3.13/using/windows.html#the-nuget-org-packages
     function Get-SignedPythonPackage {
         param([string]$Minor, [string]$Patch = "", [string]$Arch = "x86_64")
         $version = '3.13.17'
@@ -7036,6 +7039,9 @@ exit 0
                 Write-StudioLine "       Close Unsloth Studio and re-run the installer to reverse the move." -ForegroundColor Yellow
             }
             throw
+        }
+        if (Get-ChildItem -LiteralPath (Join-Path $candidate "Lib\site-packages") -Filter "data_designer-*.dist-info" -ErrorAction SilentlyContinue) {
+            $env:UNSLOTH_DATA_RECIPES_PREFETCH = "1"
         }
         # Rename first so uv never builds into an occupied path; clear state before deleting.
         if ($script:StudioNoRollback) {
@@ -9841,8 +9847,7 @@ main()
         Write-StudioLine ""
     }
 
-    # uv splits -r paths on spaces; `uv pip install unsloth --torch-backend=cpu` resolves to unsloth==2024.8.
-    # Mirrors uv_safe_path in uv_path_safety.py.
+    # uv splits -r paths on spaces (#6503, #10722, #11012). Mirrors uv_safe_path in uv_path_safety.py.
     function Get-UvSafeRequirementsPath {
         param([Parameter(Mandatory = $true)][string]$Path)
         if (-not $Path.Contains(" ")) { return @{ Path = $Path; Temporary = $false } }
@@ -10228,6 +10233,7 @@ print(*pair)
             $_pinVisionSpec = $script:Cu130NewInstallVisionSpec
             substep "cu130 + Python 3.13: installing torch 2.14, which the prebuilt flash-attn / causal-conv1d / mamba-ssm wheels are built for"
         }
+        # Torch goes first: `uv pip install unsloth --torch-backend=cpu` resolves to the old unsloth==2024.8.
         if ($SkipTorch) {
             if ($TauriMode) {
                 substep "Chat only (no training) install: skipping PyTorch. Use Upgrade to full install in Settings to add training." "Yellow"

@@ -19,8 +19,10 @@ import { useCallback, useEffect, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
   cancelRecipeJob,
+  confirmImportedCommands,
   createRecipeJob,
   getRecipeJobDataset,
+  isRecipeJobRunning,
   validateRecipe,
 } from "../api";
 import { saveRecipeExecution } from "../data/executions-db";
@@ -263,7 +265,7 @@ async function localSelectionMatchesResident(input: {
   }
 }
 
-/** llama.cpp echoes n_ctx while Auto and MLX does not, so only a pinning request counts. */
+/** Only MLX's context request counts: llama.cpp echoes n_ctx under Auto. */
 function contextIntent(
   value: number | null | undefined,
   isMlx: boolean | null | undefined,
@@ -398,6 +400,16 @@ async function loadLocalModelSelection(
   }
 }
 
+async function loadLocalModelForRecipe(
+  selection: LocalModelSelection,
+): Promise<string | null> {
+  // The load would replace the model that the running job generates with.
+  if (await isRecipeJobRunning().catch(() => false)) {
+    return "Another recipe run is still in progress. Wait for it to finish or cancel it first.";
+  }
+  return loadLocalModelSelection(selection);
+}
+
 function getLocalModelLoadPlanForPayload(
   payload: RecipePayload,
 ): LocalModelLoadPlan | null {
@@ -495,7 +507,7 @@ async function ensureLocalModelLoaded(
   if (await isLocalModelAlreadyLoaded(loadPlan.selection)) {
     return null;
   }
-  return loadLocalModelSelection(loadPlan.selection);
+  return loadLocalModelForRecipe(loadPlan.selection);
 }
 
 async function prepareLocalModelForRun(payload: RecipePayload): Promise<{
@@ -524,7 +536,7 @@ async function prepareLocalModelForRun(payload: RecipePayload): Promise<{
 
   const previousSnapshot = await getRestorableActiveLocalModelSelection();
   const previousSelection = previousSnapshot.selection;
-  const error = await loadLocalModelSelection(loadPlan.selection);
+  const error = await loadLocalModelForRecipe(loadPlan.selection);
   if (error) {
     return { error, restorePrevious: null };
   }
@@ -645,10 +657,9 @@ export function useRecipeExecutions({
     setPreviewRows,
     setFullRows,
     setFullRunName,
-    setRunErrors,
+    setRunErrors: setStoreRunErrors,
     setRunSettings,
-    setPreviewLoading,
-    setFullLoading,
+    setRunLoading,
     setExecutions,
     upsertExecution,
     selectExecution,
@@ -673,8 +684,7 @@ export function useRecipeExecutions({
       setFullRunName: state.setFullRunName,
       setRunErrors: state.setRunErrors,
       setRunSettings: state.setRunSettings,
-      setPreviewLoading: state.setPreviewLoading,
-      setFullLoading: state.setFullLoading,
+      setRunLoading: state.setRunLoading,
       setExecutions: state.setExecutions,
       upsertExecution: state.upsertExecution,
       selectExecution: state.selectExecution,
@@ -682,6 +692,23 @@ export function useRecipeExecutions({
     })),
   );
   const payloadErrorMessage = payloadResult.errors[0] ?? "Invalid payload.";
+
+  const whenOpen = useCallback(
+    (update: () => void): void => {
+      if (useRecipeExecutionsStore.getState().recipeId === recipeId) {
+        update();
+      }
+    },
+    [recipeId],
+  );
+  const setRunErrors = useCallback(
+    (errors: string[]): void => whenOpen(() => setStoreRunErrors(errors)),
+    [setStoreRunErrors, whenOpen],
+  );
+  const handlePreviewSuccess = useCallback(
+    (): void => whenOpen(() => onPreviewSuccess?.()),
+    [onPreviewSuccess, whenOpen],
+  );
 
   const upsertAndPersist = useCallback(
     (record: RecipeExecutionRecord): void => {
@@ -698,7 +725,7 @@ export function useRecipeExecutions({
   useEffect(() => {
     let cancelled = false;
 
-    resetForRecipe();
+    resetForRecipe(recipeId);
 
     // Seed previewRows from the loaded run.rows, since the rebuilt payload hardcodes 5.
     if (
@@ -718,10 +745,13 @@ export function useRecipeExecutions({
         }
 
         setExecutions(records);
-        const resumable = findResumableExecution(records);
+        const resumable = findResumableExecution(
+          useRecipeExecutionsStore.getState().executions,
+        );
         if (!resumable?.jobId) {
           return;
         }
+        selectExecution(resumable.id);
 
         trackRecipeExecution({
           label: executionLabel(resumable.kind),
@@ -732,7 +762,7 @@ export function useRecipeExecutions({
           notify: false,
           onUpsert: upsertAndPersist,
           onSetPreviewErrors: setRunErrors,
-          onPreviewSuccess,
+          onPreviewSuccess: handlePreviewSuccess,
         });
       } catch (error) {
         // biome-ignore lint/suspicious/noConsole: hydration failures are non-blocking diagnostics
@@ -746,10 +776,11 @@ export function useRecipeExecutions({
       cancelled = true;
     };
   }, [
+    handlePreviewSuccess,
     initialRunRows,
-    onPreviewSuccess,
     recipeId,
     resetForRecipe,
+    selectExecution,
     setExecutions,
     setPreviewRows,
     setRunErrors,
@@ -784,11 +815,9 @@ export function useRecipeExecutions({
       restorePrevious?: (() => Promise<void>) | null;
     }): Promise<boolean> => {
       const { kind, payload, rows, settings, runName, restorePrevious } = input;
-      const setLoading =
-        kind === "preview" ? setPreviewLoading : setFullLoading;
       const label = executionLabel(kind);
 
-      setLoading(true);
+      setRunLoading(recipeId, kind, true);
       const baseExecution = createBaseExecutionRecord({
         recipeId,
         kind,
@@ -799,7 +828,7 @@ export function useRecipeExecutions({
 
       upsertAndPersist(baseExecution);
       onExecutionStart?.();
-      setRunDialogOpen(false);
+      whenOpen(() => setRunDialogOpen(false));
 
       let jobCreated = false;
       let shouldRestorePrevious = false;
@@ -828,7 +857,7 @@ export function useRecipeExecutions({
           notify: true,
           onUpsert: upsertAndPersist,
           onSetPreviewErrors: setRunErrors,
-          onPreviewSuccess,
+          onPreviewSuccess: handlePreviewSuccess,
         });
         shouldRestorePrevious = tracked.terminal;
         return tracked.success;
@@ -850,19 +879,19 @@ export function useRecipeExecutions({
         if (shouldRestorePrevious && restorePrevious) {
           await restorePrevious();
         }
-        setLoading(false);
+        setRunLoading(recipeId, kind, false);
       }
     },
     [
       currentSignature,
+      handlePreviewSuccess,
       onExecutionStart,
-      onPreviewSuccess,
       recipeId,
-      setFullLoading,
-      setPreviewLoading,
       setRunDialogOpen,
       setRunErrors,
+      setRunLoading,
       upsertAndPersist,
+      whenOpen,
     ],
   );
 
@@ -924,6 +953,17 @@ export function useRecipeExecutions({
 
       const payload = readExecutablePayload();
       if (!payload) {
+        return false;
+      }
+
+      try {
+        if (!(await confirmImportedCommands(payload.recipe.mcp_providers))) {
+          return false;
+        }
+      } catch (error) {
+        const message = toErrorMessage(error, "Request failed.");
+        setRunErrors([message]);
+        toastError(`${executionLabel(kind)} failed`, message);
         return false;
       }
 

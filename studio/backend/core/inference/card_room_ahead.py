@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Take the card's memory for a model while its pipeline is still being built.
-
-A Radeon that shares the PC's memory gets it from Windows page by page, about 5.5 GiB/s in every new process: 2.4 s for
-the 13.3 GiB of Z-Image-Turbo on gfx1151, against 1.3 s for the copy that follows. One side thread takes it in large
-blocks (each block needs the interpreter lock once; one block per tensor took 8 s beside a busy load) and leaves them
-to PyTorch's cache when the upload starts. Every other system hands the memory out fast enough."""
+"""Windows gives a shared-memory Radeon memory page by page; take it early."""
 
 from __future__ import annotations
 
@@ -21,10 +16,9 @@ from typing import Any, Iterable, Optional
 ENV = "UNSLOTH_DIFFUSION_CARD_ROOM_AHEAD"
 _BLOCK_BYTES = 1 << 30
 _MIN_BLOCKS = 2
-# Smaller tensors come out of PyTorch's shared blocks (fast_upload leaves them out too).
 _MIN_TENSOR_BYTES = 1 << 20
 _MAX_HEADER_BYTES = 100 << 20
-# Loads run in 16 bits: a wider tensor of the file is halved on its way.
+# Loads run in 16 bits, so wider tensors in the file shrink by these factors.
 _WIDE = {"F32": 2, "F64": 4}
 
 
@@ -66,7 +60,6 @@ _room: Optional[_Room] = None
 
 
 def weight_bytes(paths: Iterable[Any]) -> int:
-    """Bytes the large tensors of these safetensors files take on the card in a 16-bit load."""
     total = 0
     for path in paths:
         if not str(path).endswith(".safetensors"):
@@ -91,7 +84,7 @@ def start(
     device: Any,
     logger: Any = None,
 ) -> bool:
-    """Take the room for the weights of ``paths`` on ``device`` in the background. Never raises."""
+    """Take room for the weights in the background. Never raises."""
     global _room
     try:
         if not enabled():
@@ -105,8 +98,8 @@ def start(
         if not (fast_upload_enabled() and _windows_rocm_igpu_ring(device)):
             return False
         total = weight_bytes(paths)
-        blocks = total // _BLOCK_BYTES  # the upload takes the last part, so nothing is left over
-        # Twice: the choices the load still makes from the RAM that is left must not come out differently.
+        blocks = total // _BLOCK_BYTES
+        # Twice, so the load's later choices from the remaining RAM do not change.
         if blocks < _MIN_BLOCKS or not _host_room_for(2 * total, device)[0]:
             return False
         drop()
@@ -122,13 +115,13 @@ def start(
 
 
 def held_bytes() -> int:
-    """What is held for the running load: memory readings count it as free, as it is until the upload."""
+    """Memory readings count this as free."""
     room = _room
     return 0 if room is None else len(room.blocks) * _BLOCK_BYTES
 
 
 def settle() -> None:
-    """Wait for the side threads that keep the card busy (this one, MIOpen's warm-up): before a timing that decides."""
+    """Call before a timing that decides: side threads keep the card busy."""
     room = _room
     if room is not None and room.thread.ident is not None:
         room.thread.join()
@@ -138,7 +131,6 @@ def settle() -> None:
 
 
 def hand_over() -> int:
-    """Stop, and leave what was taken to PyTorch's cache for the next allocations. Returns its bytes."""
     global _room
     with _lock:
         room, _room = _room, None
@@ -153,7 +145,6 @@ def hand_over() -> int:
 
 
 def drop() -> None:
-    """Give it back to the PC: the load failed, was stopped, or places its model in another way."""
     if hand_over():
         import torch
         torch.cuda.empty_cache()

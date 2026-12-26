@@ -14,7 +14,7 @@ test("stem audio uses its own pinned cache, not the gallery's LRU", () => {
   assert.doesNotMatch(sources, /galleryCache/);
   assert.match(sources, /cache\.clear\(\)/);
   // CSP refuses fetch() on blob: URLs, so decode the Blob.
-  assert.match(sources, /blob\.arrayBuffer\(\)/);
+  assert.match(sources, /await decodePeaks\(blob, /);
   assert.doesNotMatch(sources, /fetch\(objectUrl\)/);
 });
 

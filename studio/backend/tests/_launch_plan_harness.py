@@ -1377,7 +1377,15 @@ def make_release_tools(bindir, system):
             os.symlink(link, os.path.join(bindir, name))
         elif not name.startswith("llama-server"):
             with open(os.path.join(bindir, name), "wb") as f:
-                f.write(b"x\0" + b"".join(n.encode() + b"\0" for n in names[name]))
+                f.write(
+                    b"x\0"
+                    + b"".join(
+                        n[7:].encode("utf-16-le") + b"\0\0"
+                        if n.startswith("utf-16 ")
+                        else n.encode() + b"\0"
+                        for n in names[name]
+                    )
+                )
     with open(os.path.join(bindir, "help.txt"), "w", encoding = "utf-8") as f:
         f.write("\n".join(release["help"]) + "\n")
     fake = _FAKE_SERVER.format(
@@ -2175,7 +2183,12 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                 (PROFILES[cell["profile"]].get("cuda_card") or CUDA_CARDS[cell["vram_gb"]])[0],
             )
         ]
-        NV.get_cuda_free_mib = lambda *x, **k: [free]
+        _cuda_free = PROFILES[cell["profile"]].get("cuda_free_mib", free)
+        NV.get_cuda_free_mib = lambda *x, **k: [_cuda_free]
+        if "cuda_free_mib" in PROFILES[cell["profile"]]:
+            NV.get_mig_gpu_indices_or_none = lambda *x, **k: set()
+        if PROFILES[cell["profile"]].get("wsl"):
+            L._is_wsl = lambda: True
         if PROFILES[cell["profile"]].get("second_gpu"):
             _h2 = PROFILES[cell["profile"]]["second_gpu"].split("|")
             _r1 = NV._query_cuda_device_info()
@@ -2215,6 +2228,34 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         B._run_vulkan_probe = staticmethod(lambda *x, **k: [dict(r) for r in rows])
     else:
         B._run_vulkan_probe = staticmethod(lambda *x, **k: [])
+
+    wddm = PROFILES[cell["profile"]].get("wddm")
+    if wddm:
+        import utils.hardware.hardware as hw
+
+        luid = 0x14D00
+        record = {
+            "name": "AMD Radeon",
+            "dedicated_memory_bytes": wddm["own"] * MIB,
+            "shared_memory_bytes": wddm.get("shared_total", 0) * MIB,
+        }
+        hw._windows_amd_adapter_records_by_luid = (
+            lambda vendor_id_filter = 0x1002, *, distinguish_failure = False: (
+                {luid: record} if vendor_id_filter == 0x1002 else {}
+            )
+        )
+        hw._rocm_windows_perf_counter_vram_by_adapter = lambda counter = "Dedicated Usage": [
+            (f"luid_0x00000000_0x{luid:08X}_phys_0", float(wddm[counter] * MIB))
+        ]
+        hw._windows_modified_ram_bytes = lambda: wddm.get("modified", 0) * MIB
+        if "pagefile_growth" in wddm:
+            L._windows_pagefile_state = lambda: L._WindowsPagefile(
+                "system", wddm["pagefile_growth"]
+            )
+        hw._rocm_windows_adapter_memory_bytes = lambda _luid, names = (
+            "Dedicated Usage",
+            "Shared Usage",
+        ): (sum(wddm[n] for n in names) * MIB)
 
     real_run = sp.run
 
@@ -2388,7 +2429,10 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         ) or _lazyrd_reads(d, g, name, *a, **k)
     if prof.get("pin_oi_lib"):
         _oi_reads = L._lib_reads_env
-        _oi_names = frozenset(row.env for row in L._PIN_OPT_INS) | {L._LM_GROW_FLOOR_ENV}
+        _oi_names = frozenset(row.env for row in L._PIN_OPT_INS) | {
+            L._LM_GROW_FLOOR_ENV,
+            L._CUDA_GRAPH_RESERVE_ENV,
+        }
         L._lib_reads_env = lambda d, g, name, *a, **k: name in _oi_names or _oi_reads(
             d, g, name, *a, **k
         )
@@ -2778,7 +2822,9 @@ def summary(row, models_dir = None):
             )
         )
     env = {
-        k: v
+        k: re.sub(
+            r"^.*[\\/]home\d*[\\/](?=studio[\\/])", "@HOME@/", str(v)
+        )  # the folder of this run
         for k, v in (row.get("env_added") or {}).items()
         if k.startswith(_ENV_KEEP_PREFIX) and k not in ("LD_LIBRARY_PATH",)
     }

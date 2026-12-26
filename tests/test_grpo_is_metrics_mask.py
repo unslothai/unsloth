@@ -106,7 +106,7 @@ def _sequence_level_helper():
         ("sequence_truncate", "", True),
         ("geometric_mask", "", True),
         ("geometric_truncate", "", True),
-        # UNSLOTH_GRPO_VLLM_IS_MODE overrides the config mode in unsloth_zoo.
+        # UNSLOTH_GRPO_VLLM_IS_MODE overrides the config mode in zoo.
         ("token_truncate", "geometric_mask", True),
         ("sequence_mask", "token_mask", False),
     ],

@@ -21,6 +21,13 @@ NVIDIA_ONLY = pytest.mark.skipif(
 )
 
 
+@pytest.fixture(scope = "module", autouse = True)
+def _bitsandbytes_encoding():
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("UNSLOTH_8BIT_SECOND_MOMENT_FLOOR", "0")
+        yield
+
+
 def _rocm_routed_arch():
     if torch.version.hip is None or not torch.cuda.is_available():
         return False

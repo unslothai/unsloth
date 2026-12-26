@@ -33,13 +33,13 @@ def _template_body(modelfile):
 @pytest.mark.parametrize(
     "name, official_tail",
     [
-        # qwen3 blob 53e4ea15e8f5
+        # https://ollama.com/library/qwen3/blobs/53e4ea15e8f5
         ("qwen3-instruct", "<|im_start|>assistant\n{{ end }}\n{{- end }}"),
-        # gemma3:270m blob 4b19ac7dd2fb
+        # https://ollama.com/library/gemma3:270m/blobs/4b19ac7dd2fb
         ("gemma3-270m", "<end_of_turn>\n{{ end }}\n{{- end }}\n{{- end }}"),
-        # codestral blob 51707752a87c
+        # https://ollama.com/library/codestral:latest/blobs/51707752a87c
         ("codestral", "{{- if .Response }}</s>\n{{- end }}"),
-        # nemotron blob 4863fe3335f3
+        # https://ollama.com/library/nemotron:latest/blobs/4863fe3335f3
         ("llama-31-nemotron", "{{ end }}\n{{- end }}\n{{- end }}"),
     ],
 )

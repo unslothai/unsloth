@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""model.save_pretrained after training on tensor parallel x native FSDP2 (gloo CPU ranks) writes the adapter of one
-process, also for fused layers, whose tensor parallel shards hold a part of each of their halves."""
+"""Fused layers' TP shards hold part of each half."""
 
 import pytest
 import torch

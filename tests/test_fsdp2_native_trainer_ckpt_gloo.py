@@ -407,32 +407,33 @@ def test_cpu_shards_keep_the_torch_adamw_switch_when_bnb_cannot_step_cpu(monkeyp
     assert native._native_shards_on_cpu(None, types.SimpleNamespace(use_cpu = True)) is True
 
 
-def _q_galore_class():
+def _q_galore_class(monkeypatch):
     import importlib.util
 
     zoo = types.ModuleType("unsloth_zoo.device_type")
     zoo.device_synchronize = lambda *a, **k: None
-    sys.modules.setdefault("unsloth_zoo", types.ModuleType("unsloth_zoo"))
-    sys.modules["unsloth_zoo.device_type"] = zoo
+    if "unsloth_zoo" not in sys.modules:
+        monkeypatch.setitem(sys.modules, "unsloth_zoo", types.ModuleType("unsloth_zoo"))
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.device_type", zoo)
     optimizers = types.ModuleType("unsloth.optimizers")
     optimizers.__path__ = [os.path.join(REPO, "unsloth", "optimizers")]
-    sys.modules["unsloth.optimizers"] = optimizers
+    monkeypatch.setitem(sys.modules, "unsloth.optimizers", optimizers)
     name = "unsloth.optimizers.q_galore_adamw"
     spec = importlib.util.spec_from_file_location(
         name, os.path.join(REPO, "unsloth", "optimizers", "q_galore_adamw.py")
     )
     module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
+    monkeypatch.setitem(sys.modules, name, module)
     spec.loader.exec_module(module)
     return module.QGaLoreAdamW8bit
 
 
-def test_q_galore_is_refused_not_localized():
+def test_q_galore_is_refused_not_localized(monkeypatch):
     bnb = pytest.importorskip("bitsandbytes")
     native = _load_native()
     from unsloth.models.fsdp2_bnb_optim import supports_local_shards
 
-    QGaLoreAdamW8bit = _q_galore_class()
+    QGaLoreAdamW8bit = _q_galore_class(monkeypatch)
     opt = QGaLoreAdamW8bit([torch.nn.Parameter(torch.zeros(64, 64))], lr = 1e-3)
     assert opt.optimizer_name == "adam"
     assert supports_local_shards(opt) is False and supports_local_shards(QGaLoreAdamW8bit) is False

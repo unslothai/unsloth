@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Lists Studio files by id prefix: upload:<id>, attachment:<message_id>:<attachment_id>,
-image:<id>, sandbox:<session_id>:<relative path>, video:<id>, audio:<id>,
-model:<training|exported>:<path>; message and session ids are URL-encoded; bytes come from each
-source's fileUrl."""
+"""Lists Studio files by id prefix (upload:, attachment:, sandbox:, model:, etc.)."""
 
 from __future__ import annotations
 
@@ -40,7 +37,7 @@ from storage import library_db
 from utils.paths import relocations, storage_roots
 from utils.paths.path_utils import is_network_or_device_path, is_path_within, same_path
 from utils.paths.storage_roots import account_path
-from utils.scan_memo import in_scan_memo
+from utils.scan_memo import in_scan_memo, memoized
 
 logger = get_logger(__name__)
 
@@ -53,7 +50,6 @@ def _to_ms(value: object) -> int:
     try:
         number = float(value)  # type: ignore[arg-type]
     except (TypeError, ValueError):
-        # Video and audio records keep ISO-8601 ("2026-09-25T10:00:00Z").
         try:
             return int(datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp() * 1000)
         except ValueError:
@@ -62,7 +58,6 @@ def _to_ms(value: object) -> int:
 
 
 def _named_for_type(name: str, content_type: str) -> str:
-    """A pasted image or clip is named "Chat image"; the download needs its format's suffix."""
     if Path(name).suffix or not content_type.startswith(("image/", "audio/", "video/")):
         return name
     suffix = next(
@@ -94,7 +89,7 @@ def _item(
     return {
         "id": item_id,
         "name": name,
-        # The source's own name, which a rename leaves alone, so the type never follows it.
+        # A rename leaves fileName alone, so the type never follows it.
         "fileName": name,
         "source": source,
         "contentType": content_type,
@@ -116,7 +111,7 @@ def _item(
 
 
 def _fingerprint(info: os.stat_result) -> str:
-    """Inode (file id on Windows) plus birth time where the OS keeps one, not device (remounts change it); on Linux a recreated file can pass for the old."""
+    """Not st_dev, which remounts change; on Linux a recreated file can pass for the old."""
     birth = getattr(info, "st_birthtime", None)
     if birth is None and os.name == "nt":
         birth = info.st_ctime
@@ -145,7 +140,6 @@ def _nearest_existing(path) -> Path:
 
 
 def _device(path) -> Optional[int]:
-    """The filesystem holding ``path``, or its nearest existing parent."""
     try:
         return os.stat(_nearest_existing(path)).st_dev
     except OSError:
@@ -164,16 +158,13 @@ _reported_unavailable: set[str] = set()
 
 
 def _log_unavailable(exc: Exception) -> None:
-    """Once per folder per process: every listing asks again while a drive is unplugged."""
     if str(exc) not in _reported_unavailable:
         _reported_unavailable.add(str(exc))
         logger.info("library.location_unavailable: %s", exc)
 
 
 def disk_usage() -> Optional[dict]:
-    """The disk the Library's own files live on (Studio's while it is unplugged), which need not
-    be the system disk, and the sources on it, so the bar only counts bytes that disk holds. A
-    source that cannot say where it lives is left out rather than failing the listing."""
+    """Measures the uploads disk (Studio's if that drive is unplugged), counting only sources stored on it."""
     try:
         home = uploads_dir()
     except relocations.LocationUnavailable as exc:
@@ -203,7 +194,6 @@ def upload_path(upload_id: str) -> Optional[Path]:
 
 
 def save_upload(name: str, content_type: str, chunks) -> dict:
-    """Stream ``chunks`` to disk and record the upload."""
     upload_id = uuid.uuid4().hex
     tmp_path = uploads_dir() / f".{upload_id}.tmp"
     final_path = tmp_path.with_name(upload_id)
@@ -242,14 +232,13 @@ def _verify_native(lease: str, *, consume: bool):
 
 
 def check_native_upload(lease: str) -> tuple[str, int]:
-    """(name, size) of a desktop drop, its grant checked but not spent, so a batch can check all."""
+    """Checks a desktop drop's grant without spending it, so a batch can check all."""
     grant = _verify_native(lease, consume = False)
     return grant.canonical_path.name, os.stat(grant.canonical_path).st_size
 
 
 def open_native_upload(lease: str):
-    """(name, content type, binary handle) of a desktop drop: the app signs the path the OS handed
-    it, never the webview, and the grant is spent here before a byte is read."""
+    """The app signs the OS-given path, never the webview; the grant is spent before any read."""
     grant = _verify_native(lease, consume = True)
     name = grant.canonical_path.name
     # Open once: the name could be swapped for a link outside the workspace after the grant check.
@@ -271,7 +260,6 @@ _upload_lock = threading.Lock()
 
 
 def _swap_in(path: Path, data: bytes) -> None:
-    """Replace the file whole: staged beside it and renamed over, so a failed write leaves it be."""
     tmp_path = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     try:
         tmp_path.write_bytes(data)
@@ -286,8 +274,7 @@ def write_upload_text(
     text: str,
     encoding: str = "utf-8",
 ) -> bool:
-    """Write an edited note back in `encoding`. A BOM, if the note had one, is the text's first
-    character, which each of these codecs writes as that encoding's own BOM."""
+    """A note's BOM is the text's first character, which these codecs write back as their own BOM."""
     if upload_path(upload_id) is None:
         return False
     data = text.encode(encoding)
@@ -296,7 +283,7 @@ def write_upload_text(
         path = upload_path(upload_id)
         if library_db.get_upload(upload_id) is None:
             return False
-        # Old file kept on disk under a second name for rollback (512 MiB uploads); in memory where links are unsupported.
+        # Old file is hard-linked for rollback (uploads can be 512 MiB); read to memory if linking fails.
         kept, previous = None, None
         if path.exists():
             kept = path.with_name(f".{upload_id}.{uuid.uuid4().hex}.tmp")
@@ -324,7 +311,6 @@ _swept_at: dict[str, float] = {}
 
 
 def _sweep_leftovers() -> None:
-    """Clears crash leftovers in uploads, at most once an hour; a delete cut short puts its file back."""
     directory = uploads_dir()
     now = time.time()
     if now - _swept_at.get(str(directory), 0) < _LEFTOVER_AGE_SECONDS:
@@ -360,10 +346,10 @@ def _upload_items() -> list[dict]:
     try:
         _sweep_leftovers()
     except relocations.LocationUnavailable:
-        pass  # Its drive is unplugged: the rows still list, and disk_usage reports it once.
+        pass
     except OSError:
         logger.debug("library.leftover_sweep_failed", exc_info = True)
-    # Rows whose file is absent from the folder in use are kept, not listed or counted until restored.
+    # Rows whose file is absent are kept, not listed or counted until restored.
     try:
         present = set(os.listdir(uploads_dir()))
     except OSError:
@@ -392,7 +378,6 @@ def _attachment_id(message_id: str, attachment_id: str) -> str:
 
 
 def _attachment_ref(ref: str) -> tuple[str, str]:
-    """The message and attachment ids an ``attachment:`` item id's ref names."""
     message, _, attachment = ref.partition(":")
     return unquote(message), attachment
 
@@ -437,7 +422,7 @@ def _attachment_items() -> list[dict]:
 
 
 def _merge_attachment_versions(items: list[dict]) -> list[dict]:
-    """One item per file and question; newest first in, so the kept id is the oldest and outlives a rewording."""
+    """Input is newest first, so the kept id is the oldest and outlives a rewording."""
     from storage.studio_db import chat_attachment_version_keys
 
     versions = chat_attachment_version_keys()
@@ -478,7 +463,6 @@ _AUDIO_EXTENSION_RE = re.compile(r"\.(?:wav|mp3|flac|ogg|opus|m4a|aac|webm)$", r
 
 
 def _audio_name(record: dict) -> str:
-    """``song - Vocals.wav``, ``prompt (2).wav``: a run's clips share one prompt."""
     prompt = str(record.get("prompt") or "").rstrip(" .")
     role = record.get("role")
     settings = record.get("settings") if isinstance(record.get("settings"), dict) else {}
@@ -535,8 +519,7 @@ def _gallery(kind: str) -> _Gallery:
 
 
 def _listed_file(gallery: _Gallery, root: Path, record_id: str) -> Optional[Path]:
-    """``gallery.resolve`` for an id its own listing gave, with one lstat: a plain file in the
-    folder cannot lead out of it, a symlink still takes the full check."""
+    """Skips gallery.resolve's full check only for a plain file; a symlink still takes it."""
     if not gallery.module._ID_RE.match(record_id):
         return None
     path = root / f"{record_id}.{gallery.extension}"
@@ -554,7 +537,7 @@ def _gallery_items(kind: str) -> list[dict]:
     items = []
     for archived in (False, True):
         records = gallery.records(archived = archived)
-        # Looked up after the records, and only when some exist, so an unreadable folder lists nothing.
+        # Looked up only when records exist, so an unreadable folder lists nothing.
         root = gallery.module.gallery_dir() if records else None
         for record in records:
             # An Edit's hidden Original: deleting it here would break that Edit.
@@ -571,7 +554,7 @@ def _gallery_items(kind: str) -> list[dict]:
                     sidecar = path.with_suffix(".json").stat().st_size
                 except OSError:
                     pass
-                # A conversion keeps the recording it converted as {id}.source.wav beside its clip.
+                # A conversion keeps its source recording as {id}.source.wav beside its clip.
                 if sidecar is not None and kind == "audio":
                     try:
                         sidecar += path.with_name(f"{path.stem}.source.wav").stat().st_size
@@ -612,7 +595,6 @@ def _audio_items() -> list[dict]:
 
 
 def unlisted_bytes(items: list[dict]) -> dict[str, int]:
-    """Bytes no item lists (voices, recordings, transcripts, hidden Edit originals), per source."""
     from core.inference import transcript_gallery
 
     try:
@@ -640,7 +622,7 @@ MODEL_CONTENT_TYPE = "application/x-unsloth-model"
 
 
 def _tree_stats(path: Path) -> tuple[int, float, os.stat_result]:
-    """(total bytes, newest mtime, own stat) of a model file or dir; symlinks not followed."""
+    """Returns (total bytes, newest mtime, own stat); symlinks are not followed."""
     info = path.stat()
     if stat.S_ISREG(info.st_mode):
         return info.st_size, info.st_mtime, info
@@ -660,9 +642,7 @@ _EXPORT_SUFFIX_RE = re.compile(r"[-_](gguf|adapter|merged|finetune)$", re.IGNORE
 
 
 def _training_runs_by_dir() -> dict[str, str]:
-    """Folder name under outputs/ to the id of the newest training run that wrote it. A run that wrote
-    anywhere else is left out, so an external folder of the same name never claims a managed model.
-    A finished run outranks a running or failed one reusing the folder, which may have written nothing."""
+    """Runs writing outside outputs/ are excluded; finished runs outrank running or failed ones."""
     from storage.studio_db import get_connection
     from utils.paths.storage_roots import outputs_root, resolve_output_dir
 
@@ -693,7 +673,6 @@ _MAX_EXPORT_METADATA_BYTES = 1024 * 1024
 
 
 def _export_metadata(path: str, root: Path) -> Optional[dict]:
-    """The export_metadata.json Studio writes beside an export, from the model up to its top folder."""
     here = Path(path)
     if not here.is_dir():
         here = here.parent
@@ -715,7 +694,6 @@ def _export_metadata(path: str, root: Path) -> Optional[dict]:
 
 
 def _model_run_id(path: str, origin: str, runs: dict[str, str]) -> Optional[str]:
-    """A folder with no metadata has no known origin. An export uses its recorded checkpoint, else its folder name (run/checkpoint, run-GGUF)."""
     from utils.paths.storage_roots import exports_root, outputs_root
 
     try:
@@ -815,8 +793,10 @@ def _sandbox_sessions() -> list[_SandboxSession]:
     finally:
         conn.close()
     thread_ids = {row["id"] for row in threads}
-    # A saved owner location lives in the DB; read it once, not once per project.
-    project_roots = project_workspaces_roots() if projects else ()
+    # A saved owner location lives in the DB; read it once per listing, not once per project.
+    project_roots = (
+        memoized("project_workspaces_roots", project_workspaces_roots) if projects else ()
+    )
     unsaved = temporary_media.unsaved_chats() if threads else ()
     return [
         _SandboxSession(row["id"], row["id"], row["title"], pair_id = row["pair_id"])
@@ -836,8 +816,7 @@ def _sandbox_sessions() -> list[_SandboxSession]:
 def _studio_project_root(
     root_path: Optional[str], roots: Optional[tuple[Path, ...]] = None
 ) -> bool:
-    """Whether a project works in Studio's own workspace (every project is given a folder there),
-    not a folder of the user's own, whose files are not Studio's."""
+    """False for a user's own folder, whose files are not Studio's."""
     from utils.paths.storage_roots import project_workspaces_roots
 
     if not root_path:
@@ -849,7 +828,7 @@ def _studio_project_root(
 
 
 def _sandbox_session_eligible(session_id: str) -> bool:
-    """Whether one session id is among ``_sandbox_sessions``, asked of that row alone."""
+    """Must match _sandbox_sessions eligibility, querying only this row."""
     from core.inference import temporary_media
     from storage.studio_db import chat_thread_has_messages, get_connection
 
@@ -872,8 +851,11 @@ def _sandbox_session_eligible(session_id: str) -> bool:
 
 
 def _sandbox_names(directory: str) -> frozenset:
-    """File names of one sandbox listing, cached so a grid of cards walks each sandbox once."""
     from routes.inference import _sandbox_listing_names
+
+    listed = _LISTING.get(("names",), dict, _SANDBOX_TTL_SECONDS)
+    if directory in listed:
+        return listed[directory]
     return _LISTING.get(
         ("names", directory),
         lambda: frozenset(_sandbox_listing_names(directory) if os.path.isdir(directory) else []),
@@ -881,8 +863,8 @@ def _sandbox_names(directory: str) -> frozenset:
     )
 
 
-def _sandbox_path(ref: str) -> str:
-    """Resolves a sandbox: id by the listing walk's rules, for this one file only; else LookupError."""
+def _sandbox_path(ref: str, eligible: Optional[Callable[[str], bool]] = None) -> str:
+    """Applies the listing walk's rules to one sandbox: id; raises LookupError otherwise."""
     from core.inference.tools import (
         _MAX_SANDBOX_PATH_SEGMENTS,
         _servable_segment,
@@ -896,7 +878,7 @@ def _sandbox_path(ref: str) -> str:
     parts = relative.split("/")
     if not relative or any(part.startswith(".") or not _servable_segment(part) for part in parts):
         raise LookupError(ref)
-    if not _sandbox_session_eligible(session_id):
+    if not (eligible or _sandbox_session_eligible)(session_id):
         raise LookupError(ref)
     try:
         directory = os.path.realpath(managed_workdir(session_id))
@@ -907,14 +889,14 @@ def _sandbox_path(ref: str) -> str:
     path = os.path.join(directory, *parts)
     if not same_path(os.path.realpath(path), path) or not is_path_within(path, directory):
         raise LookupError(ref)
-    # Past the listing's cap, or skipped by its walk: never listed, so not reachable by id either.
+    # Files past the listing cap or skipped by its walk must not be reachable by id either.
     if relative not in _sandbox_names(directory):
         raise LookupError(ref)
     return path
 
 
 def _open_regular(path: str) -> BinaryIO:
-    """LookupError unless a regular file; O_NOFOLLOW where available, and the path must still resolve to this file, refusing swapped parent links too."""
+    """Raises LookupError unless a regular file the path still resolves to, which refuses swapped parent links."""
     flags = (
         os.O_RDONLY
         | getattr(os, "O_NOFOLLOW", 0)
@@ -944,7 +926,7 @@ def _open_regular(path: str) -> BinaryIO:
 
 
 def _open_sandbox_file(ref: str) -> tuple[BinaryIO, str]:
-    """Opens a sandbox: id's file once and checks it by descriptor, since tool code runs here."""
+    """Opens once and checks by descriptor, since tool code runs in the sandbox."""
     path = _sandbox_path(ref)
     try:
         return _open_regular(path), path
@@ -953,8 +935,6 @@ def _open_sandbox_file(ref: str) -> tuple[BinaryIO, str]:
 
 
 def _delete_sandbox_file(ref: str, expected: Optional[str] = None) -> bool:
-    """Unlink the file an id names, only while its name is still the file checked, and with
-    `expected`, only while it is the file listed with that fingerprint."""
     from core.inference.gallery_projects import _DIR_FLAGS, _USE_DIR_FD
 
     try:
@@ -991,6 +971,8 @@ def _sandbox_items() -> list[dict]:
     sessions = _sandbox_sessions()
     transcripts = {compaction_transcript.file_name(s.thread_id) for s in sessions if s.thread_id}
     items = []
+    # One entry for all chats: one each would push the listing's other entries out of the memo.
+    listed: dict[str, frozenset] = {}
     generation = _LISTING.generation
     for session_id, thread_id, title, pair_id, project_id in sessions:
         try:
@@ -999,7 +981,8 @@ def _sandbox_items() -> list[dict]:
         except Exception:
             logger.debug("library.sandbox_listing_failed", exc_info = True)
             continue
-        _LISTING.put(("names", directory), frozenset(names), generation)
+        if names:
+            listed[directory] = frozenset(names)
         # The project may work in a folder of the user's, whose files are not Studio's.
         served = quote(f"{session_id}@managed" if project_id else session_id, safe = "")
         for relative in names:
@@ -1029,6 +1012,7 @@ def _sandbox_items() -> list[dict]:
                     project_id = project_id,
                 )
             )
+    _LISTING.put(("names",), listed, generation)
     return items
 
 
@@ -1040,8 +1024,7 @@ def chat_copy_name(kind: str, record_id: str) -> str:
 
 
 def _file_version(info: os.stat_result) -> tuple[int, ...]:
-    """The same for an open file and for its name. On Windows st_ctime is not: Python 3.12 gives the last
-    change for an open file and the creation for a name, so the creation time is asked for by its own name."""
+    """On Windows, Python 3.12 st_ctime differs between fstat and lstat, so use st_birthtime_ns."""
     changed = info.st_ctime_ns
     if os.name == "nt":
         changed = getattr(info, "st_birthtime_ns", changed)
@@ -1074,18 +1057,23 @@ def _matching_copy(original: Path, path: str) -> Optional[tuple[int, ...]]:
 
 
 def _cached_copy_version(original: Path, path: str, info: os.stat_result):
-    return _LISTING.get(
-        ("chat_copy", str(original), path),
+    versions = (_file_version(original.stat()), _file_version(info))
+    # A write in the same clock tick keeps the version, so a file this new is compared again later.
+    fresh = time.time() - max(max(version[3:]) for version in versions) / 1e9 < _FRESH_SECONDS
+    return _COPIES.get(
+        (str(original), path),
         lambda: _matching_copy(original, path),
-        stamp = (_file_version(original.stat()), _file_version(info)),
+        stamp = (versions, fresh),
     )
 
 
-def _listed_copy_fingerprint(kind: str, record_id: str, sandbox_ref: str) -> Optional[str]:
+def _listed_copy_fingerprint(
+    kind: str, record_id: str, sandbox_ref: str, eligible: Callable[[str], bool]
+) -> Optional[str]:
     try:
         original = _gallery(kind).resolve(record_id)
         if original is not None:
-            path = _sandbox_path(sandbox_ref)
+            path = _sandbox_path(sandbox_ref, eligible)
             info = os.lstat(path)
             if _cached_copy_version(original, path, info) == _file_version(info):
                 return _fingerprint(info)
@@ -1094,7 +1082,28 @@ def _listed_copy_fingerprint(kind: str, record_id: str, sandbox_ref: str) -> Opt
     return None
 
 
-def _merge_chat_copies(items: list[dict]) -> list[dict]:
+def _live_sandbox_items(items: list[dict], sessions: set[str]) -> list[dict]:
+    """The sandbox source is remembered for seconds, so a chat may be gone since."""
+
+    def live(item: dict) -> bool:
+        kind, _, ref = item["id"].partition(":")
+        return kind != "sandbox" or unquote(ref.partition(":")[0]) in sessions
+
+    return [item for item in items if live(item)]
+
+
+def _sandbox_session_ids(items: list[dict]) -> set[str]:
+    """Read once per listing; when unreadable, no chat file is listed."""
+    if not any(item["id"].startswith("sandbox:") for item in items):
+        return set()
+    try:
+        return {session.session_id for session in _sandbox_sessions()}
+    except Exception:
+        logger.warning("library.sandbox_sessions_failed", exc_info = True)
+        return set()
+
+
+def _merge_chat_copies(items: list[dict], sessions: set[str]) -> list[dict]:
     originals = {}
     for item in items:
         kind, _, ref = item["id"].partition(":")
@@ -1108,7 +1117,9 @@ def _merge_chat_copies(items: list[dict]) -> list[dict]:
         original = kind == "sandbox" and originals.get((ref.partition(":")[2], item["sizeBytes"]))
         if original:
             source_kind, _, source_ref = original["id"].partition(":")
-            copy_fingerprint = _listed_copy_fingerprint(source_kind, source_ref, ref)
+            copy_fingerprint = _listed_copy_fingerprint(
+                source_kind, source_ref, ref, sessions.__contains__
+            )
             if copy_fingerprint is None:
                 original = None
         if not original:
@@ -1264,8 +1275,6 @@ def content_types() -> dict[str, str]:
 
 
 def media_type(value: object) -> Optional[str]:
-    """The one media type ``value`` names, lower case and without parameters; None when it names
-    none, or several (``audio/x, text/html``)."""
     essence = str(value or "").split(";", 1)[0].strip().lower()
     return essence if _MEDIA_TYPE_RE.fullmatch(essence) else None
 
@@ -1275,8 +1284,7 @@ def _guess_type(name: str) -> str:
 
 
 def upload_content_type(name: str, declared: Optional[str]) -> str:
-    """What an upload is stored as: its extension's type when the map knows it, else the type the
-    client declared, as long as it is one type and nothing a browser would run."""
+    """The extension's type wins; a declared type is kept only if single and not browser-active."""
     known = content_types().get(os.path.splitext(name)[1].lower())
     if known:
         return known
@@ -1287,8 +1295,6 @@ def upload_content_type(name: str, declared: Optional[str]) -> str:
 
 
 def item_type(item_id: str) -> str:
-    """The media type an item's bytes are, by the Library's fixed map; "" for an item it has none
-    for. LookupError for an upload the account does not have."""
     kind, _, ref = item_id.partition(":")
     if kind in _GALLERIES:
         return _gallery(kind).content_type
@@ -1301,15 +1307,12 @@ def item_type(item_id: str) -> str:
 
 
 def _account_key() -> str:
-    """Which account's stores a cached answer came from: each has a studio.db of its own."""
     from utils.paths import studio_db_path
     return str(studio_db_path())
 
 
 class _Memo:
-    """Answers kept per account and key, each for ``ttl`` seconds while its ``stamp`` agrees, and
-    only the ``size`` most recent when that is set. ``forget`` drops them all, and an answer worked
-    out across a forget is not kept: it can predate the write that forgot."""
+    """An answer computed across a forget() is not cached: it can predate the write."""
 
     def __init__(self, size: int = 0):
         self.size = size
@@ -1355,13 +1358,16 @@ class _Memo:
 
 _SANDBOX_TTL_SECONDS = 5.0
 _MODEL_TTL_SECONDS = 60.0
-# Bounded: sandboxes of chats and accounts nobody lists again would otherwise stay forever.
+# Bounded, or sandboxes of chats and accounts never listed again would stay forever.
 _LISTING = _Memo(size = 1024)
 invalidate_listing = _LISTING.forget
+# An answer counts only for the exact two file versions it compared.
+_COPIES = _Memo(size = 4096)
+# FAT stores times in steps of 2 seconds.
+_FRESH_SECONDS = 3.0
 
 
 def _model_stamp() -> tuple:
-    """Fine-tune root and folder mtimes; adding, removing or renaming a run changes one."""
     from utils.paths.storage_roots import exports_root, outputs_root
 
     stamp = []
@@ -1384,7 +1390,7 @@ def _remembered(
     ttl: float,
     stamp: Optional[Callable] = None,
 ) -> Callable:
-    """The source ``name``, remembered. Found by name, so a test that swaps the source swaps it."""
+    """Looks the source up by name, so a test that swaps the source swaps it."""
 
     def remembered() -> list[dict]:
         items = _LISTING.get((name,), globals()[name], ttl, stamp() if stamp else None)
@@ -1407,8 +1413,7 @@ _SOURCES = (
 
 @in_scan_memo
 def list_items() -> list[dict]:
-    """Every item with its overlay applied, newest activity first. A failing source is skipped so
-    one broken store cannot empty the whole Library."""
+    """A failing source is skipped so one broken store cannot empty the whole Library."""
     generation = _LISTING.generation
     overlay = library_db.list_entries()
     items: list[dict] = []
@@ -1419,7 +1424,8 @@ def list_items() -> list[dict]:
             _log_unavailable(exc)
         except Exception:
             logger.warning("library.source_failed: %s", source.__name__, exc_info = True)
-    items = _merge_chat_copies(items)
+    sessions = _sandbox_session_ids(items)
+    items = _merge_chat_copies(_live_sandbox_items(items, sessions), sessions)
     adopt: list[tuple[str, str]] = []
     stale: list[tuple[str, str]] = []
     copies: list[tuple[str, str]] = []
@@ -1458,7 +1464,7 @@ def list_items() -> list[dict]:
     try:
         if adopt or stale or copies:
             with _replace_lock:
-                # A listing begun before a replace_file swap may have seen its new inode before the carry: not stale.
+                # A listing begun before a replace_file swap may see the new inode before the carry: not stale.
                 if _LISTING.generation != generation:
                     stale = []
                 library_db.reconcile_entries(adopt, stale)
@@ -1493,13 +1499,11 @@ def overlay_ids(item_id: str) -> list[str]:
 
 
 def path_derived(item_id: str) -> bool:
-    """Whether the id names a path, which another file can take later."""
     return item_id.partition(":")[0] in ("sandbox", "model")
 
 
 def fingerprint(item_id: str) -> Optional[str]:
-    """The fingerprint of the file a path-derived id names now, for its overlay row; None for other
-    ids (never given to another file) and for a file that is gone."""
+    """None for ids that are not path-derived and for a file that is gone."""
     kind, _, ref = item_id.partition(":")
     if kind not in ("sandbox", "model"):
         return None
@@ -1515,8 +1519,7 @@ _replace_lock = threading.Lock()
 
 @contextlib.contextmanager
 def overlay_write():
-    """Held across a fingerprint check and the overlay write it guards, so an edit_file swap cannot
-    land between them and leave the write keyed to the file it replaced."""
+    """Hold across a fingerprint check and its overlay write, so no edit_file swap lands between."""
     with _replace_lock:
         yield
 
@@ -1526,9 +1529,7 @@ def replace_file(
     path: str,
     dir_fd: "int | None" = None,
 ) -> None:
-    """``os.replace(tmp, path)``, carrying the overlay row of the file it replaces over to the new
-    inode, which the listing would otherwise drop as a different file. With ``dir_fd``, ``tmp`` and
-    the basename of ``path`` are names in that open folder."""
+    """os.replace that keeps the overlay row; with dir_fd, tmp and path's basename are names in that folder."""
     leaf = path if dir_fd is None else os.path.basename(path)
     with _replace_lock:
         before = os.stat(leaf, dir_fd = dir_fd)
@@ -1541,11 +1542,10 @@ def _carry_overlay(path: str, before: os.stat_result, staged: os.stat_result) ->
     old = _fingerprint(before)
     try:
         after = os.stat(path)
-        # A path made again since the swap is a different file, which starts fresh.
         if not os.path.samestat(staged, after):
             return
         for item_id, entry in library_db.list_entries().items():
-            # NULL: a legacy row not yet adopted, which a listing racing this swap would adopt as the old inode.
+            # NULL: a legacy row, which a listing racing this swap would adopt as the old inode.
             if entry["fingerprint"] not in (old, None) or not item_id.startswith("sandbox:"):
                 continue
             try:
@@ -1564,7 +1564,7 @@ def safe_file_name(
     fallback: str = "file",
     item_id: Optional[str] = None,
 ) -> str:
-    """Last path segment; no Windows-refused chars, leading/trailing dot or space, or CON-style device name. With item_id, hashed per item: re-adding is a no-op."""
+    """With item_id, the name is hashed per item, so re-adding is a no-op."""
     stem, ext = os.path.splitext(re.split(r"[\\/]", name or "")[-1])
     if not ext and stem.startswith("."):
         stem, ext = os.path.splitext(stem.lstrip("."))
@@ -1580,13 +1580,11 @@ def safe_file_name(
 
 
 def _utf8_prefix(text: str, limit: int) -> str:
-    """The longest start of ``text`` at most ``limit`` bytes long in UTF-8, never half a character."""
     return text.encode("utf-8", "ignore")[:limit].decode("utf-8", "ignore")
 
 
 class ItemFile:
-    """An item's file, open. Every consumer reads this one descriptor, so what was checked is what
-    is read, and nothing reopens the name."""
+    """Consumers read this one descriptor and never reopen the name, so what was checked is what is read."""
 
     def __init__(self, handle: BinaryIO, name: str, folder: str, project_name: str):
         self.handle = handle
@@ -1608,7 +1606,6 @@ class ItemFile:
 
 
 def _gallery_file(kind: str, ref: str) -> tuple[Path, str]:
-    """(path, prompt) of a gallery item Studio made, if its file has a readable recipe; else LookupError."""
     gallery = _gallery(kind)
     path = gallery.resolve(ref)
     if path is not None:
@@ -1656,7 +1653,6 @@ def open_item(item_id: str) -> ItemFile:
 
 def _given_name(item_id: str) -> Optional[str]:
     entry = library_db.list_entries().get(item_id)
-    # A file made anew at the path is not the one that was renamed.
     if entry is None or entry["fingerprint"] not in (None, fingerprint(item_id)):
         return None
     return entry["name"]
@@ -1671,8 +1667,6 @@ def _project_name(given: str, own: str, item_id: str) -> str:
 
 
 def project_item(item_id: str) -> ItemFile:
-    """Like open_item, but named as in the Library, plus a chat attachment's image or clip, copied to
-    a temp file; LookupError if gone."""
     kind, _, ref = item_id.partition(":")
     given = _given_name(item_id)
     if kind != "attachment":
@@ -1707,7 +1701,7 @@ def _foreign_share(path: str) -> bool:
 
 
 def local_path(item_id: str) -> Path:
-    """Same errors as open_item. Model paths come from the id, so they must sit inside the outputs or exports root."""
+    """Model paths come from the id, so they must sit inside the outputs or exports root."""
     kind, _, ref = item_id.partition(":")
     if kind == "upload":
         path = upload_path(ref)
@@ -1740,7 +1734,7 @@ def local_path(item_id: str) -> Path:
 
 
 _THUMBNAIL_WIDTH = 640
-# The grid crops a picture past these heights (as a share of its width), so the rest is never sent.
+# The grid crops past these height/width ratios.
 _THUMBNAIL_MIN_RATIO = 2 / 3
 _THUMBNAIL_MAX_RATIO = 3 / 2
 _THUMBNAIL_MAX_PIXELS = 64_000_000
@@ -1758,7 +1752,7 @@ _THUMBNAILS = _Memo(size = 256)
 
 
 def _attachment_media(ref: str) -> tuple[str, bytes]:
-    """LookupError when it holds none. Images are stored as data URLs but clips as raw base64, so each needs its own decoding."""
+    """Images are stored as data URLs but clips as raw base64."""
     import urllib.parse
 
     from fastapi import HTTPException
@@ -1793,7 +1787,6 @@ def _attachment_media(ref: str) -> tuple[str, bytes]:
 
 
 def _image_thumbnail(source: Union[Path, BinaryIO]) -> bytes:
-    """The picture cropped as a card shows it and at most `_THUMBNAIL_WIDTH` wide, as WebP."""
     try:
         from PIL import Image, ImageOps
     except Exception as exc:  # noqa: BLE001 -- a missing dependency makes thumbnails unavailable
@@ -1827,7 +1820,7 @@ def _image_thumbnail(source: Union[Path, BinaryIO]) -> bytes:
 
 
 def _decode(mime_type: str, source: BinaryIO) -> bytes:
-    """The thumbnail; the caller holds one of `_THUMBNAIL_DECODES`."""
+    """The caller holds one of _THUMBNAIL_DECODES."""
     from core.inference import video_gallery
 
     if mime_type.startswith("video/") and mime_type in _THUMBNAIL_VIDEO_CONTAINERS:
@@ -1849,7 +1842,6 @@ def _decoded(mime_type: str, source: BinaryIO) -> bytes:
 
 
 def thumbnail(item_id: str) -> bytes:
-    """Remembered by file version, so an edit makes a new one. LookupError when gone or no picture; RuntimeError when it cannot be decoded."""
     kind, _, ref = item_id.partition(":")
     if kind == "attachment":
         with _THUMBNAIL_DECODES:
@@ -1865,9 +1857,7 @@ def thumbnail(item_id: str) -> bytes:
 
 
 def item_exists(item_id: str, recorded: Optional[str] = None) -> bool:
-    """Whether the source still has the item, without listing the source. Errors other than its
-    absence propagate, so a store that cannot be read is never taken for an empty one. With the
-    fingerprint an overlay row recorded, a new file at the item's path is not the item."""
+    """Errors other than absence propagate, so an unreadable store is never taken for an empty one."""
     kind, _, ref = item_id.partition(":")
     try:
         if kind == "attachment":
@@ -1898,7 +1888,6 @@ _LOCATIONS = {
 
 
 def _location_path(key: str) -> Path:
-    """Where `key` lives, also while its chosen folder is unavailable."""
     try:
         return _SOURCE_ROOTS[_LOCATIONS[key]]()
     except relocations.LocationUnavailable:
@@ -1906,7 +1895,7 @@ def _location_path(key: str) -> Path:
 
 
 def locations() -> list[dict]:
-    """available is false while a chosen drive is absent, and disk and device are then null; device tells folders on one disk apart."""
+    """disk and device are null while a chosen drive is absent."""
     entries = []
     for key in _LOCATIONS:
         path = _location_path(key)
@@ -1920,7 +1909,7 @@ def locations() -> list[dict]:
                 "custom": relocations.chosen(key) is not None,
                 "available": available,
                 "disk": _disk(path) if available else None,
-                # A string: a device number can be wider than a JavaScript number is exact.
+                # A string: a device number can exceed JavaScript's exact integer range.
                 "device": None if device is None else str(device),
             }
         )
@@ -1928,13 +1917,12 @@ def locations() -> list[dict]:
 
 
 _OS_CLUTTER = frozenset({".DS_Store", "Thumbs.db", "desktop.ini"})
-# Held for a whole move, so an upload lands in the folder the move leaves in use. Reentrant: the first read of the chosen folders can finish a move cut short.
+# Held for a whole move. Reentrant: the first read of chosen folders can finish an interrupted move.
 _move_lock = threading.RLock()
 
 
 def _in_progress(name: str) -> bool:
-    """A save still being written (`.<id>.tmp`, renamed into place when whole), a delete setting its
-    file aside, or the write test. Never moved: the writer renames it by the path it started with."""
+    """A save, delete or write test in progress is never moved: its writer renames it by the path it started with."""
     return name.startswith(".") and (
         name.endswith((".tmp", ".deleting")) or name.startswith(".unsloth-write-test-")
     )
@@ -1945,7 +1933,7 @@ def _identity(path) -> Optional[tuple[int, int]]:
         info = os.stat(path)
     except (OSError, ValueError):
         return None
-    # FAT and some shares give every entry file id 0; those compare by spelling instead.
+    # FAT and some shares give every entry file id 0; those compare by spelling.
     return (info.st_dev, info.st_ino) if info.st_ino else None
 
 
@@ -1954,9 +1942,7 @@ def _loose(path: Path) -> str:
 
 
 def _inside(path: Path, folder: Path) -> bool:
-    """Whether `path` (or its nearest existing parents) is `folder` or inside it, by what the disk
-    says: resolve() keeps the case it is given, so on a case-insensitive disk (macOS, exFAT, NTFS)
-    or through a bind mount two spellings name one folder."""
+    """Asks the disk, since resolve() keeps the given case and bind mounts give two spellings."""
     folder_id = _identity(folder)
     if folder_id is None:
         return any(_loose(candidate) == _loose(folder) for candidate in (path, *path.parents))
@@ -1975,8 +1961,6 @@ def _location_default(key: str) -> Path:
 
 
 def _scratch_and_system_folders() -> list[str]:
-    """Folders Library files must not move to although the model download folder may be there:
-    temporary and cache folders the OS empties on its own, and system folders for programs."""
     home = Path.home()
     folders = [tempfile.gettempdir()]
     system = platform.system()
@@ -1997,7 +1981,7 @@ def _scratch_and_system_folders() -> list[str]:
             folders += ["/Applications", "/opt/homebrew"]
             folders += [str(home / "Library" / "Caches"), str(home / ".Trash")]
         elif str(home) != "/root":
-            folders.append("/root")  # Another account's home, where this one cannot keep files.
+            folders.append("/root")
     return [folder for folder in folders if folder]
 
 
@@ -2016,8 +2000,6 @@ def _refuse_denied(resolved: Path) -> None:
 
 
 def _move_target(raw: str) -> Path:
-    """An absolute, ordinary folder whose parent exists: the model download folder's rules, and no
-    temporary folders."""
     value = raw.strip()
     if not value:
         raise ValueError("Choose a folder.")
@@ -2049,7 +2031,7 @@ def _is_empty(folder: Path) -> bool:
 
 
 def _prepare_target(target: Path, key: str, current: Path) -> Path:
-    """target itself when empty, else a named folder inside it, also at a drive's mount point so files stay together; reused if already current."""
+    """target if empty, else a named subfolder; a mount point gets the subfolder even when empty."""
     try:
         target.mkdir(exist_ok = True)
         if not target.is_dir():
@@ -2073,7 +2055,7 @@ def _prepare_target(target: Path, key: str, current: Path) -> Path:
 
 
 def _refuse_overlap(target: Path, key: str, final: bool) -> None:
-    """Refuses targets in another kind's folder, a chat sandbox (clearing deletes it), or the current folder; final must not hold them: moving into itself empties it."""
+    """final also refuses targets holding an Unsloth folder, current included: moving into itself empties it."""
     current = _location_path(key)
     others = [_location_path(other) for other in _LOCATIONS if other != key]
     others.append(_SOURCE_ROOTS["sandbox"]())
@@ -2096,7 +2078,6 @@ def _readable_size(size: int) -> str:
 
 
 def _refuse_short_space(current: Path, target: Path) -> None:
-    """Cross-disk moves copy first, so refuse up front when the target cannot hold them all."""
     if _device(current) == _device(target):
         return
     try:
@@ -2112,9 +2093,7 @@ def _refuse_short_space(current: Path, target: Path) -> None:
 
 
 class _MoveLog:
-    """What a move did, so a failure can undo it: each (source, dest, kept) that landed, where
-    `kept` means an identical file was already at `dest` and the original was dropped, and each
-    folder the move made."""
+    """Moves and new folders, for undo. kept: an identical file was already at dest, so the original was dropped."""
 
     def __init__(self) -> None:
         self.moved: list[tuple[Path, Path, bool]] = []
@@ -2133,7 +2112,7 @@ def _discard(path: Path) -> None:
 
 
 def _in_use_error(path: Path, exc: OSError) -> OSError:
-    # ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION; Windows reports most other holds as access denied.
+    # 32/33 are sharing/lock violations; Windows reports most other holds as access denied.
     if getattr(exc, "winerror", None) in (32, 33) or (
         os.name == "nt" and isinstance(exc, PermissionError)
     ):
@@ -2142,7 +2121,6 @@ def _in_use_error(path: Path, exc: OSError) -> OSError:
 
 
 def _free_name(dest: Path) -> Path:
-    """`name (2).ext`, or the next number free, beside `dest`."""
     for number in range(2, 10_000):
         candidate = dest.with_name(f"{dest.stem} ({number}){dest.suffix}")
         if not os.path.lexists(candidate):
@@ -2151,8 +2129,7 @@ def _free_name(dest: Path) -> Path:
 
 
 def _renamed(entry: Path, dest: Path, log: _MoveLog) -> Optional[bool]:
-    """True once `entry` is renamed to `dest`, None when it was deleted meanwhile, False when it
-    has to be copied instead (another drive)."""
+    """True if renamed, None if entry was deleted meanwhile, False if it must be copied."""
     try:
         _rename(entry, dest)
     except OSError as exc:
@@ -2162,7 +2139,7 @@ def _renamed(entry: Path, dest: Path, log: _MoveLog) -> Optional[bool]:
 
 
 def _move_file(entry: Path, dest: Path, log: _MoveLog) -> None:
-    """Never overwrites or deletes a file it did not bring; clash keeps both, moved one renamed. Cross-drive: copy, remove original; if locked, copy goes instead."""
+    """Never overwrites or deletes a file the move did not bring."""
     if entry.name == _FLAGS_STORE and os.path.lexists(dest):
         # Copied over before the switch and written there since: the one left behind is older.
         _unlink(entry)
@@ -2173,7 +2150,7 @@ def _move_file(entry: Path, dest: Path, log: _MoveLog) -> None:
     if not kept:
         if _renamed(entry, dest, log) is not False:
             return
-        # Stage under a hidden name and rename: a crash leaves no partial file under the real name.
+        # Stage under a hidden name, so a crash leaves no partial file under the real name.
         staged = _staging_name(dest)
         try:
             shutil.copy2(entry, staged, follow_symlinks = False)
@@ -2201,13 +2178,11 @@ _FLAGS_STORE = ".flags.json"
 
 
 def _staging_name(dest: Path) -> Path:
-    """Where a copy across drives is written before it takes `dest`'s name. A dotted `.tmp`, so
-    a listing hides it and a move passes it by as a save in progress."""
+    """A dotted .tmp, so listings hide it and moves skip it as a save in progress."""
     return dest.with_name(f".{dest.name}{_STAGING_SUFFIX}")
 
 
 def _clear_staging(folder: Path) -> None:
-    """Drop copies a crash cut short, before the move they belonged to starts again."""
     try:
         leftovers = list(folder.rglob(f".*{_STAGING_SUFFIX}"))
     except OSError:
@@ -2224,9 +2199,7 @@ def _same_bytes(a: Path, b: Path) -> bool:
 
 
 def _move_entry(entry: Path, dest: Path, log: _MoveLog) -> None:
-    """Move `entry` to `dest`. A folder is renamed whole where it can be; across drives, or onto a
-    folder already there, it is merged in file by file, and the emptied original removed with
-    rmdir alone, which cannot take anything with it."""
+    """Emptied folders are removed with rmdir alone, which cannot take anything with it."""
     if entry.name in _OS_CLUTTER or _in_progress(entry.name):
         return
     if not (entry.is_dir() and not entry.is_symlink()):
@@ -2257,15 +2230,13 @@ def _move_entries(
     log: _MoveLog,
     only = None,
 ) -> None:
-    """Move everything in `source` into `target`, noting each move in `log` as it lands so a
-    failure part way can be undone. Never an entry that holds `target` itself."""
+    """Never moves an entry that holds target itself."""
     for entry in list(source.iterdir()):
         if (only is None or only(entry)) and not _inside(target, entry):
             _move_entry(entry, target / entry.name, log)
 
 
 def _undo(log: _MoveLog) -> None:
-    """Put back everything `log` moved, then the folders it made, as long as they are empty."""
     for source, dest, kept in reversed(log.moved):
         try:
             source.parent.mkdir(parents = True, exist_ok = True)
@@ -2309,10 +2280,11 @@ def _settle(
     wait: bool,
     only = None,
 ) -> None:
-    """Rescans source for late saves until a pass finds nothing new; with wait, also until nothing
-    is still being written; capped at _SETTLE_SECONDS."""
     deadline = time.monotonic() + _SETTLE_SECONDS
+    writing = wait and _writing_in(source)
     while True:
+        # A save seen writing before a pass can finish behind its back, so one more pass is needed.
+        was_writing = writing
         log = _MoveLog()
         try:
             _move_entries(source, target, log, only)
@@ -2320,7 +2292,7 @@ def _settle(
             logger.warning("library.move_straggler_failed: %s", source, exc_info = True)
             return
         writing = wait and _writing_in(source)
-        if not log.moved and not writing:
+        if not log.moved and not writing and not was_writing:
             return
         if time.monotonic() >= deadline:
             if writing:
@@ -2330,7 +2302,7 @@ def _settle(
 
 
 def move_location(key: str, path: Optional[str]) -> Optional[str]:
-    """Recorded before any file moves, so saves during the move land in the new folder. Owner only (caller checks); on failure the old folder stays in use."""
+    """Owner only (caller checks). The new folder is recorded before files move, so new saves land there."""
     if key not in relocations.MOVABLE:
         raise ValueError(
             "These files stay where they are: training and chats remember them by path."
@@ -2364,13 +2336,12 @@ def move_location(key: str, path: Optional[str]) -> Optional[str]:
         before = {entry.name for entry in target.iterdir()}
         from core.inference import gallery_flags
 
-        # Copy the flag store first, under its lock, or Clear deletes the archive.
-        # Only where a store exists: the lock creates a lock file that would then move.
+        # Copy the flag store first or Clear deletes the archive; lock only if it exists, as locking creates a file.
         store = current / _FLAGS_STORE
         with gallery_flags.exclusive(current) if store.is_file() else contextlib.nullcontext():
             if store.is_file() and not os.path.lexists(target / _FLAGS_STORE):
                 shutil.copy2(store, target / _FLAGS_STORE)
-            # Recorded with the folder the files leave, so a crash part way is finished on restart.
+            # Records the source folder too, so a crash part way is finished on restart.
             relocations.set_chosen(key, target, moving_from = current)
         log = _MoveLog()
         try:
@@ -2386,8 +2357,7 @@ def move_location(key: str, path: Optional[str]) -> Optional[str]:
 
 
 def _refuse_while_waiting(key: str) -> None:
-    """ValueError while a move cut short still waits for a drive: files are on it, and a move from
-    here would leave them behind."""
+    """ValueError while an interrupted move awaits a drive: moving now would leave its files behind."""
     if relocations.moving_from(key) is None:
         return
     missing = (
@@ -2402,7 +2372,7 @@ def _refuse_while_waiting(key: str) -> None:
 
 
 def _settle_waiting_move(key: str, current: Path) -> Optional[str]:
-    """Choosing the in-use folder while the chosen drive is missing means staying: the move is dropped."""
+    """Choosing the in-use folder while the chosen drive is missing drops the move."""
     if relocations.moving_from(key) is None or relocations.chosen_available(key):
         return None
     waiting = relocations.chosen(key)
@@ -2415,7 +2385,6 @@ def _finish_move(key: str, target: Path) -> None:
 
 
 def _resume_move(key: str) -> None:
-    """Finishes a crash-interrupted move: leftovers merge into the chosen folder. Waits while either drive is absent; failures are logged and retried next start."""
     with _move_lock:
         source = relocations.moving_from(key)
         if source is None:
@@ -2427,7 +2396,6 @@ def _resume_move(key: str) -> None:
             relocations.wait_for_move(key)
             return
         if not relocations.moving_from_available(key):
-            # Move stays open until the source drive returns.
             logger.warning("library.move_resume_source_unavailable: %s", source)
             return
         try:
@@ -2471,12 +2439,11 @@ class ItemChanged(RuntimeError):
     """Another file now has the path the item was listed at; nothing was deleted."""
 
 
-# Prevents an open from re-creating a row between a delete's item and row removal.
+# Stops an open re-creating a row between a delete's item and row removal.
 _overlay_lock = threading.Lock()
 
 
 def mark_opened(item_id: str) -> bool:
-    """Records an open against the file now at the item's path; False if the item is gone."""
     with _overlay_lock, overlay_write():
         found = fingerprint(item_id)
         if found is None and (path_derived(item_id) or not item_exists(item_id)):
@@ -2489,7 +2456,7 @@ def mark_opened(item_id: str) -> bool:
 
 
 def delete_item(item_id: str, fingerprint: Optional[str] = None) -> list[str]:
-    """The ids it removed, none if gone; a path-derived item needs its listed fingerprint to still match, else ItemChanged."""
+    """A path-derived item needs its listed fingerprint to still match, else ItemChanged."""
     kind, _, ref = item_id.partition(":")
     if kind == "attachment":
         from storage.studio_db import (
@@ -2504,7 +2471,7 @@ def delete_item(item_id: str, fingerprint: Optional[str] = None) -> list[str]:
     with _overlay_lock:
         deleted = _delete_item(item_id, fingerprint)
     if deleted and kind == "attachment":
-        # May have held the last reference to an original. Swept outside the lock.
+        # May have held the last reference to an original; swept outside the lock.
         from core import chat_originals
         from core.inference.tools import drop_attachment_copies
         from storage.studio_db import reclaim_free_space

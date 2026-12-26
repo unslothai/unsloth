@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""apply_tensor_parallel on packed 4-bit bases: Mxfp4PackedLinear (32-code blocks, e8m0 byte scales) and
-Unsloth's NVFP4 layer (16-code groups, fp8 scales, a global scale), two codes per byte, and packed GGUF blocks
-(gguf_packed = True). A gloo CPU world of 2
-ranks runs Unsloth's own packed kernels (their CPU decode route) against the same model in one process: every
-rank holds the bitwise slice of the codes and scales (whole rows column parallel, whole scale blocks row
-parallel), the shard decodes to the slice of the full decode, and forward, LoRA gradients, the fused LoRA
-kernels, generate, the merged export and the gathered state dict match the one-process model."""
-
 import multiprocessing
 import os
 
@@ -31,7 +23,7 @@ _PROJS = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_
 
 def _unsloth():
     sys.path.insert(0, REPO)
-    # Spawned CPU ranks run Unsloth's CPU route (conftest disables it for the pytest process).
+    # Spawned CPU ranks need Unsloth's CPU route, which conftest disables for pytest.
     os.environ.pop("UNSLOTH_DISABLE_CPU_FALLBACK", None)
     import unsloth  # noqa: F401
     import unsloth.models.tp_native as tpn
@@ -101,8 +93,7 @@ def _nvfp4(
 
 
 GGUF = {"gguf_q4k": "Q4_K", "gguf_q8": "Q8_0", "gguf_q6k": "Q6_K"}
-# Block scales that give weights of an ordinary size: larger ones saturate the attention, and then the CPU's rounding
-# decides the gradients.
+# Larger block scales saturate the attention, and then CPU rounding decides the gradients.
 _GGUF_SCALE = {"gguf_q4k": 1e-5, "gguf_q8": 1e-3, "gguf_q6k": 1e-5}
 
 
@@ -130,7 +121,6 @@ def _gguf(kind):
 
 
 def _packed_llama(kind, **shape):
-    """Every decoder Linear -> a packed 4-bit layer with the same random codes and scales in every process."""
     if kind in GGUF:  # blocks of 256 inputs, half a row per rank
         shape = {"hidden": 512, "intermediate": 1024, "head_dim": 128, **shape}
     model = _llama(**shape)
@@ -165,7 +155,6 @@ def _bases(model):
 
 
 def _scale_bytes(m):
-    """The scales beside the codes, as bytes; GGUF blocks carry theirs inside."""
     scale = m._parameters.get("weight_scale")
     return None if scale is None else scale.data
 
@@ -236,7 +225,6 @@ def _case_parity(rank, world, kind):
         )
         for n, m in _bases(model).items()
     }
-    # The dequantize reference: a dense float32 copy of the decoded weights, the same LoRA factors.
     dense = copy.deepcopy(ref)
     for n, m in list(_bases(dense).items()):
         parent = dense.get_submodule(n.rsplit(".", 1)[0])
@@ -271,7 +259,6 @@ def _case_parity(rank, world, kind):
                 _decode(b, P, S), dim, proj.parts if col else (b.in_features,), rank, world
             )
             shard_err = max(shard_err, float((_decode(b, local_p, local_s) - want).abs().max()))
-            # What kernels.utils hands the fused LoRA kernels: the local codes with a local quant state.
             W, W_quant, A, B, s = get_lora_parameters(proj.module)
             lora_ok &= W.shape == want_p.shape and W_quant is not None
             # Same objects every call: the NVFP4 GEMM caches its swizzled scales on the scale tensor.
@@ -281,8 +268,6 @@ def _case_parity(rank, world, kind):
                 fast_dequantize(W, W_quant).double(),
                 want.to(fast_dequantize(W, W_quant).dtype).double(),
             )
-            # matmul_lora on the shard vs the one-process projection: column = the slice of its output,
-            # row = this rank's partial sum (all-reduced here).
             rp = ref.get_submodule(name.rsplit(".", 1)[0])
             x = torch.randn(3, rp.base_layer.in_features, generator = g)
             Wr, Qr, Ar, Br, sr = get_lora_parameters(rp)
@@ -333,7 +318,6 @@ def _case_export(rank, world, kind):
     with torch.no_grad():
         model(input_ids = ids)
     local_shapes = {n: tuple(tpn._local(m.weight_packed).shape) for n, m in _bases(model).items()}
-    # The gathered state dict: every packed tensor bitwise the one-process one, all keys kept.
     state = tpn.tp_full_state_dict(model)
     ref_state = ref.state_dict()
     keys_ok = set(state) == set(ref_state)
@@ -390,8 +374,7 @@ def _case_refusals(rank, world, kind):
         after = {n: (type(p), p.data_ptr()) for n, p in model.named_parameters()}
         out[key + "_unchanged"] = before == after and not tpn.is_tensor_parallel(model)
 
-    # down_proj: in / tp is not a whole number of scale blocks (MXFP4 160 -> 80, NVFP4 144 -> 72, GGUF
-    # 768 -> 384).
+    # down_proj: in / tp is not a whole number of scale blocks.
     wide = {"mxfp4": 160, "nvfp4": 144}.get(kind, 768)
     attempt("misaligned", _peft(_packed_llama(kind, intermediate = wide)))
     if kind in GGUF:
@@ -483,7 +466,7 @@ def test_tp2_packed4_lora_matches_one_process(kind):
         assert res["kernel_err"] < 1e-5, res["kernel_err"]
         assert res["generate"]
         before, after = res["bytes"]
-        # Codes and scales split in two; only the 4-byte NVFP4 global scales are replicated.
+        # Only the NVFP4 global scales are replicated.
         assert after <= before / 2 * 1.01, (before, after)
         assert res["dense_err"] < 1e-5, res["dense_err"]
         torch.testing.assert_close(logits, ref_logits, rtol = 1e-5, atol = 1e-5)
@@ -492,7 +475,7 @@ def test_tp2_packed4_lora_matches_one_process(kind):
             # Per tensor: a runner's CPU kernels decide the last bits of single small entries.
             distance = float((grads[name] - ref_grads[name]).norm() / ref_grads[name].norm())
             assert distance < 1e-3, (name, distance)
-        # Adam (lr 1e-2) turns the last bits of the GGUF model's tiny gradients into 3e-5 on the second loss.
+        # Adam turns the last bits of tiny GGUF gradients into 3e-5 on the second loss.
         assert losses == pytest.approx(ref_losses, rel = 1e-4 if kind in GGUF else 1e-5, abs = 1e-6)
         assert norms == pytest.approx(ref_norms, rel = 1e-4 if kind in GGUF else 1e-5)
 

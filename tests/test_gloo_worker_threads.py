@@ -139,6 +139,30 @@ def test_the_opt_out_keeps_two_threads(tmp_path, body):
     _run(body, tmp_path, UNSLOTH_GLOO_ONE_WORKER_THREAD = "0")
 
 
+EXIT = """
+import atexit
+at_exit = []
+atexit.register = lambda call, *args: at_exit.append((call, *args))
+guard.limit_gloo_worker_threads()
+assert not at_exit  # a run without gloo waits for nothing
+dist.init_process_group("gloo", store = store, rank = 0, world_size = 1)
+dist.new_group([0])
+waits = [args for args in at_exit if args[0] is guard.time.sleep]
+assert waits == ([] if "UNSLOTH_GLOO_EXIT_WAIT" in os.environ else [(guard.time.sleep, guard._EXIT_WAIT)]), at_exit
+print("OK", flush = True)
+"""
+
+
+@pytest.mark.parametrize(
+    "env",
+    [{}, {"UNSLOTH_GLOO_ONE_WORKER_THREAD": "0"}, {"UNSLOTH_GLOO_EXIT_WAIT": "0"}],
+    ids = ["default", "two_threads", "off"],
+)
+def test_a_process_with_gloo_groups_waits_once_at_exit(tmp_path, env):
+    """Else gloo's thread can still be freeing the last all-reduce when Python shuts down, and the process aborts."""
+    _run(EXIT, tmp_path, **env)
+
+
 @pytest.mark.parametrize("error", [ModuleNotFoundError, OSError])
 def test_a_missing_or_broken_torch_is_left_to_the_later_checks(monkeypatch, error):
     import builtins

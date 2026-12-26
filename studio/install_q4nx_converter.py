@@ -52,13 +52,11 @@ def _read_pins(path: Path) -> dict:
 
 
 def load_pins(path: Path = PINS_PATH, name: str = "q4nx") -> dict:
-    """The named converter's pin, flattened with the repo."""
     pins = _read_pins(path)
     return {"repo": pins["repo"], "name": name, **pins["converters"][name]}
 
 
 def converter_for_architecture(architecture: str, path: Path = PINS_PATH) -> str:
-    """Name of the pinned converter for a GGUF ``general.architecture``."""
     q4k = _read_pins(path).get("q4k_architectures", [])
     return "q4k" if (architecture or "").lower() in q4k else "q4nx"
 
@@ -77,7 +75,6 @@ def _overrides(pins: dict) -> dict:
 
 
 def apply_config_overrides(payload: Path, overrides: dict) -> None:
-    """Set dotted keys in the converter's JSON configs (the archive itself is hash-checked)."""
     for relpath, values in overrides.items():
         path = payload / relpath
         config = json.loads(path.read_text(encoding = "utf-8"))
@@ -93,7 +90,6 @@ def apply_config_overrides(payload: Path, overrides: dict) -> None:
 
 
 def installed_converter(root: Path, pins: Optional[dict] = None) -> Optional[Path]:
-    """convert.py of a complete install matching the pin, else None."""
     pins = pins or load_pins()
     target = install_dir(root, pins)
     try:
@@ -140,7 +136,6 @@ def install(
     pins_path: Path = PINS_PATH,
     url: Optional[str] = None,
 ) -> Path:
-    """Install the named pinned converter under root/<commit>, reusing a matching install."""
     pins = load_pins(pins_path, name)
     root = Path(root)
     target = install_dir(root, pins)

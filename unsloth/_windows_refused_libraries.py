@@ -34,6 +34,12 @@ _GO_ON_WITHOUT = {
 }
 _TRANSFORMERS_NAME = {"PIL": "vision"}
 
+# Unsigned files that only make small web tasks faster. Their packages have the same in plain Python.
+_PLAIN_BY_SWITCH = ("AIOHTTP", "FROZENLIST", "MULTIDICT", "PROPCACHE", "YARL")
+_PLAIN_BY_IMPORT_ERROR = frozenset(
+    ("aiohttp._helpers", "aiohttp._http_writer", "markupsafe._speedups", "websockets.speedups")
+)
+
 _spent = 0.0
 _told_to_wait = False
 _still_refused = []
@@ -89,7 +95,9 @@ def _try_again(load, error, package, file):
         changed = None
     refused = package, file, changed
     new = package in COMPILED_HERE and changed is not None and time.time() - changed < 60
-    waits = WAITS if new or package in WAIT_FOR else (0.0,)
+    # Left by an earlier start that waited in vain. Not a hash: each build of the helper can have other bytes.
+    marker = f"{file}.refused"
+    waits = WAITS if (new and not os.path.exists(marker)) or package in WAIT_FOR else (0.0,)
     if refused in _still_refused:
         waits = ()
     start = time.monotonic()
@@ -124,6 +132,11 @@ def _try_again(load, error, package, file):
         _spent += time.monotonic() - start
     if refused not in _still_refused:
         _say(f"Windows Smart App Control keeps blocking {file} ({tries} more tries).")
+        if new and tries > 1:
+            try:
+                open(marker, "wb").close()
+            except OSError:
+                pass
     _still_refused.append(refused)
     text = "msg" if isinstance(error, ImportError) else "strerror"
     # Measured: torch_cuda.dll 2.14.1+cu130 stays refused on some PCs under Python 3.12; the 3.13 one never was.
@@ -146,6 +159,8 @@ def _wrap_extension_modules(loader):
     original = loader.create_module
 
     def create_module(self, spec):
+        if spec.name in _PLAIN_BY_IMPORT_ERROR and _smart_app_control_is_on():
+            raise ImportError("not loaded while Smart App Control is on", name = spec.name)
         try:
             return original(self, spec)
         except ImportError as error:
@@ -313,8 +328,7 @@ def _smart_app_control_is_on():
 
 
 def _load_cloud_storage_on_first_use(run, module):
-    """pyarrow.fs loads its cloud storage at import, used or not. Smart App Control can refuse the parts that have a
-    library of their own (PyArrow 26 and later), with a notification for each try in each process."""
+    """Smart App Control can refuse PyArrow 26+'s cloud storage libraries."""
     files = {file.partition(".")[0] for file in os.listdir(os.path.dirname(module.__file__))}
     # A part inside arrow.dll stays: S3 can start there without its module, and then nothing would shut it down.
     parts = {
@@ -474,6 +488,12 @@ class _Finder:
         return spec
 
 
+def _use_plain_web_packages():
+    if _smart_app_control_is_on():
+        for package in _PLAIN_BY_SWITCH:
+            os.environ.setdefault(f"{package}_NO_EXTENSIONS", "1")
+
+
 def _keep_error_boxes_closed(ctypes):
     try:
         kernel32 = ctypes.WinDLL("kernel32")
@@ -492,6 +512,7 @@ def install():
     if getattr(ExtensionFileLoader.create_module, _MARK, False):
         return False
     _keep_error_boxes_closed(ctypes)
+    _use_plain_web_packages()
     _wrap_extension_modules(ExtensionFileLoader)
     _wrap_ctypes(ctypes)
     if _HUB_RUNTIME in sys.modules:

@@ -235,6 +235,7 @@ test("stop-disconnects does not treat a path prefix as the same origin", () => {
 });
 
 test("every block reason the backend can emit has a message", () => {
+  // Mirrors the block_reason chain in utils/remote_access_settings.py.
   const reasons = [
     "server_starting",
     "admin_password_change_required",

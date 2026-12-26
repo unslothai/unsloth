@@ -832,7 +832,7 @@ _unsloth_uninstall_main() {
     if [ -d "$_audiocpp_home" ] && [ ! -L "$_audiocpp_home" ] && [ -O "$_audiocpp_home" ]; then
         _remove_path "$_audiocpp_home"
     fi
-    # A crash between rename and unlink strands .stale.<pid> locks, which block pruning ~/.unsloth.
+    # A crash can strand .stale.<pid> locks, which block pruning ~/.unsloth.
     for _lock in .llama.cpp.install.lock .node.install.lock \
             .whisper.cpp.install.lock .audio.cpp.install.lock .sd.cpp.install.lock; do
         for _stale in "$HOME/.unsloth/$_lock".stale.*; do
@@ -894,7 +894,7 @@ _unsloth_uninstall_main() {
         Linux)
             if [ "$_is_wsl" = "1" ]; then
                 echo "Removing WSL Windows-side shortcuts..."
-                # `command -v` succeeds even with interop off, so test that powershell.exe can execute.
+                # `command -v` succeeds even with interop off, so test that powershell.exe runs.
                 _wsl_distro="${WSL_DISTRO_NAME:-}"
                 _ps_ran=0
                 if command -v powershell.exe >/dev/null 2>&1 && \

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Forces bootstrap password change before public exposure; stderr only; keep CLI copy in sync."""
-
 from __future__ import annotations
 
 import os
@@ -15,7 +13,7 @@ _CTRL_Z = "\x1a"
 _BACKSPACES = ("\x7f", "\x08")
 _SUBMITS = ("\r", "\n")
 
-# Mirror in unsloth_cli/commands/_password_prompt.py; keep the name in sync.
+# Keep this name in sync with unsloth_cli/commands/_password_prompt.py.
 SUPPLIED_PASSWORD_ENV = "UNSLOTH_STUDIO_PASSWORD"
 
 
@@ -23,7 +21,7 @@ def _getch_windows() -> str:  # pragma: no cover - exercised via fake on Linux C
     import msvcrt
 
     ch = msvcrt.getwch()
-    # Function/arrow keys arrive as a two-wchar \x00/\xe0 sequence; consume the second half.
+    # Function and arrow keys send two wchars starting \x00 or \xe0; consume the second.
     if ch in ("\x00", "\xe0"):
         msvcrt.getwch()
         return "\x00"
@@ -31,10 +29,7 @@ def _getch_windows() -> str:  # pragma: no cover - exercised via fake on Linux C
 
 
 class _RestoreTtyOnSignals:
-    """Restore terminal attrs if SIGTERM/SIGHUP kills the prompt mid-read. A finally block can't run when a
-    signal terminates the process, leaving the shared terminal in cbreak/no-echo. Best-effort: no-op off the
-    main thread or where the signals are absent.
-    """
+    """Restores terminal attrs on SIGTERM/SIGHUP, where a finally block cannot run."""
 
     def __init__(self, fd: int, old_attrs) -> None:
         self._fd = fd
@@ -70,14 +65,7 @@ class _RestoreTtyOnSignals:
 
 
 class _prompt_raw_mode:
-    """Hold cbreak + cleared ISIG (no echo) on stdin for the WHOLE prompt line,
-    restoring when the line finishes (and on SIGTERM/SIGHUP).
-
-    Echo must never re-enable mid-line: cbreak echoes on receipt, so a keystroke
-    arriving while echo is on would appear in cleartext. One cbreak block for the
-    whole line closes that window. No-op when stdin is not a real terminal, so
-    the _getch seam can be faked in tests.
-    """
+    """One no-echo cbreak block covers the whole line, so no keystroke is echoed in cleartext."""
 
     def __enter__(self) -> "_prompt_raw_mode":
         self._fd = None
@@ -97,7 +85,7 @@ class _prompt_raw_mode:
         self._old_attrs = old_attrs
         self._signals = _RestoreTtyOnSignals(fd, old_attrs)
         self._signals.__enter__()
-        # cbreak leaves ISIG on, so clear it and surface Ctrl-C as \x03 for the caller loop to restore the tty.
+        # cbreak leaves ISIG on; clear it so Ctrl-C arrives as \x03 and the tty gets restored.
         tty.setcbreak(fd, termios.TCSADRAIN)
         new_attrs = termios.tcgetattr(fd)
         new_attrs[3] &= ~termios.ISIG
@@ -116,7 +104,7 @@ class _prompt_raw_mode:
 
 
 def _getch_posix() -> str:  # pragma: no cover - needs a real tty
-    # Byte-at-a-time decode so a multi-byte UTF-8 char straddling a read boundary is not dropped.
+    # Decode incrementally so a multi-byte UTF-8 character split across reads is not dropped.
     import codecs
 
     fd = sys.stdin.fileno()
@@ -134,16 +122,11 @@ _getch: Callable[[], str] = _getch_windows if os.name == "nt" else _getch_posix
 
 
 class PromptUnattended(Exception):
-    """A terminal is attached but nobody answered before the deadline.
-
-    A pty is not a person: ``tmux new -d`` / ``docker run -dt`` allocate a real
-    foreground pty nobody reads, so isatty() is True on both streams and the read
-    never returns. Callers that must not block a launch treat this as a refusal.
-    """
+    """No answer by the deadline (a detached pty passes isatty()); callers that must not block treat it as refusal."""
 
 
 def _wait_for_first_key(timeout: float) -> bool:
-    """Needs cbreak mode already set; canonical mode holds input until a newline. True on any doubt."""
+    """Needs cbreak mode already set; returns True on any doubt."""
     if os.name == "nt":
         import time
 
@@ -173,7 +156,6 @@ def _read_password(
     out: "TextIO | None" = None,
     first_key_timeout: "float | None" = None,
 ) -> str:
-    """With ``first_key_timeout``, a silent terminal raises PromptUnattended; typing has no deadline."""
     if out is None:
         out = sys.stderr
     out.write(prompt)
@@ -226,7 +208,7 @@ def should_prompt_password_change(
     stderr_isatty: bool,
     bind_is_exposed: bool = False,
 ) -> bool:
-    """A raw non-loopback bind (-H 0.0.0.0) is reachable without a tunnel, so it prompts too."""
+    """A raw non-loopback bind is reachable without a tunnel, so it prompts too."""
     if not (tunnel_will_start or bind_is_exposed):
         return False
     return requires_change and stdin_isatty and stderr_isatty
@@ -243,7 +225,6 @@ def prompt_for_password_change(
     first_key_timeout: "float | None" = None,
     refusal_aborts: bool = True,
 ) -> "bool | None":
-    """Only ``first_key_timeout`` callers pass it: a detached pty looks attended and would wait forever."""
     if out is None:
         out = sys.stderr
     refusal = (
@@ -295,7 +276,6 @@ def prompt_for_password_change(
         out.flush()
         return None
     except (KeyboardInterrupt, EOFError):
-        # Must agree with the banner: a caller that continues cannot claim otherwise.
         out.write(
             "Password change aborted; not exposing Unsloth.\n"
             if refusal_aborts
@@ -306,7 +286,7 @@ def prompt_for_password_change(
 
 
 def resolve_supplied_password(cli_value: "str | None", out: "TextIO | None" = None) -> "str | None":
-    """Mirrors the CLI helper, so keep both in sync; a literal --password is visible in the process list."""
+    """Keep in sync with the CLI helper."""
     if out is None:
         out = sys.stderr
     if cli_value == "-":

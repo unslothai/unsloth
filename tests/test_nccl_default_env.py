@@ -87,6 +87,7 @@ def test_init_applies_it_before_anything_can_create_a_process_group():
                     "_windows_clean_exit",
                     "_fsspec_reference_guard",
                     "_windows_hub_refs",
+                    "_windows_full_speed",
                     "_windows_empty_cuda_mask",
                     "distributed_debug",
                     "nccl_env",

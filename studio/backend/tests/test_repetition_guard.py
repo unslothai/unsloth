@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import base64
+import random
 import sys
 from pathlib import Path
 
@@ -12,7 +14,14 @@ _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
-from core.inference.repetition_guard import MIN_FRAGMENT_LENGTH, is_repetition_dominated
+from core.inference.repetition_guard import (
+    ANSWER_LOOP_CHARS,
+    MIN_FRAGMENT_LENGTH,
+    THOUGHT_LOOP_CHARS,
+    LoopDetector,
+    ReplyLoopGuard,
+    is_repetition_dominated,
+)
 
 
 def test_one_line_echoed_until_it_owns_the_fragment():
@@ -133,3 +142,90 @@ def test_two_different_windows_sharing_a_hash_are_not_counted_as_a_repeat():
         else:
             repetition_guard.hash = original
     assert real_hash("x") == real_hash("x")
+
+
+# ── A stream that never leaves one cycle (#26859) ──
+
+
+def _trips_at(
+    text,
+    limit,
+    step = 7,
+):
+    detector = LoopDetector(limit)
+    for at in range(0, len(text), step):
+        if detector.feed(text[at : at + step]):
+            return at
+    return None
+
+
+_PROSE = " ".join(f"step {i} gives {i * i % 977} so case {i % 13} is open" for i in range(4000))
+_MARKS = "(??) (??) (16,? ) "
+
+
+@pytest.mark.parametrize(
+    "cycle",
+    [
+        _MARKS,
+        "\n",
+        "好的，我们再试一次。",
+        _PROSE[:3000] + "\n",
+        "A" + ("Let me reconsider this carefully. " * 40)[:1023],
+        "-" * 2000 + "\nTotal: 0\n",
+    ],
+    ids = ["marks", "newline", "cjk", "paragraph", "phrase inside", "rule inside"],
+)
+def test_an_endless_cycle_trips_soon_after_the_limit(cycle):
+    text = _PROSE[:20_000] + cycle * (60_000 // len(cycle))
+    at = _trips_at(text, THOUGHT_LOOP_CHARS)
+    assert at is not None
+    assert (
+        THOUGHT_LOOP_CHARS
+        <= at - 20_000 + len(cycle)
+        <= THOUGHT_LOOP_CHARS + 2 * 1_024 + len(cycle)
+    )
+    assert is_repetition_dominated(text)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "I will not talk in class again.\n" * 500,
+        "I will not talk in class again.\n" * 4_000,
+        "The quick brown fox jumps over the lazy dog.\n" * 4_000,
+        "".join(f"| {i} | item {i} | 0.00 | yes |\n" for i in range(9_000)),
+        "".join(f"0,0,0,0,{i}\n" for i in range(20_000)),
+        "    assert run() == 0\n" * 3_000,
+        base64.b64encode(random.Random(0).randbytes(150_000)).decode(),
+        _PROSE,
+    ],
+    ids = [
+        "500 lines",
+        "4000 lines",
+        "4000 longer lines",
+        "table",
+        "test data",
+        "code",
+        "base64",
+        "prose",
+    ],
+)
+def test_a_long_answer_on_request_is_never_cut(answer):
+    assert _trips_at(answer, ANSWER_LOOP_CHARS) is None
+
+
+def test_a_thought_that_repeats_with_a_change_goes_on():
+    text = "".join(f"Try n = {i}: no trapezoid yet.\n" for i in range(5_000))
+    assert _trips_at(text, THOUGHT_LOOP_CHARS) is None
+    text = (_MARKS * 1_500 + "wait, ") * 6
+    assert _trips_at(text, THOUGHT_LOOP_CHARS) is None
+
+
+def test_thought_and_answer_have_their_own_limit(monkeypatch):
+    guard = ReplyLoopGuard()
+    loop = _MARKS * 2_000
+    assert len(loop) > THOUGHT_LOOP_CHARS
+    assert not guard.trips(None, loop)
+    assert guard.trips(loop, None)
+    monkeypatch.setenv("UNSLOTH_STOP_LOOPS", "0")
+    assert not ReplyLoopGuard().trips(loop, None)

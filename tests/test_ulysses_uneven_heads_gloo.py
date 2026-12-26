@@ -246,10 +246,9 @@ def test_auto_keeps_packing_on_for_padded_heads(monkeypatch):
     from types import SimpleNamespace
 
     env = importlib.import_module("tests.test_parallel_env")
-    import unsloth.trainer as trainer_module
 
     monkeypatch.delenv("UNSLOTH_CP_AUTO_PADDED_ULYSSES", raising = False)
-    monkeypatch.setattr(trainer_module, "_packed_rows_verdict", lambda *a, **k: None)
+    monkeypatch.setattr("unsloth._packed_rows._packed_rows_verdict", lambda *a, **k: None)
     _, attn = _phi4_like_attention()
 
     class _Root(torch.nn.Module):

@@ -919,6 +919,7 @@ def test_compile_failure_is_counted_and_warned_once(monkeypatch, capsys):
     stats = M.get_block_compile_stats()["ToyDecoderLayer"]
     assert stats == {
         "compiled": 0,
+        "in_parts": 0,
         "fallback": 3,
         "skipped": 0,
         "recompile_limit": 0,
@@ -937,6 +938,7 @@ def test_compile_failure_is_counted_and_warned_once(monkeypatch, capsys):
             layer(x).sum().backward()
     assert M.get_block_compile_stats()["OkDecoderLayer"] == {
         "compiled": 2,
+        "in_parts": 0,
         "fallback": 0,
         "skipped": 0,
         "recompile_limit": 0,
@@ -948,6 +950,52 @@ def test_compile_failure_is_counted_and_warned_once(monkeypatch, capsys):
     assert M.get_block_compile_stats() == {}
 
 
+@pytest.mark.parametrize("decorated", [False, True])
+def test_a_layer_compiled_only_in_parts_is_not_counted_as_compiled(monkeypatch, capsys, decorated):
+    """Dynamo gives a layer up without an error when it breaks where it cannot resume; its parts still compile."""
+    import contextlib
+    import functools
+
+    M = _load()
+    real_compile = torch.compile
+    monkeypatch.setattr(
+        torch, "compile", lambda fn, **k: real_compile(fn, backend = "eager", dynamic = False)
+    )
+    monkeypatch.setattr(M, "_mark_seq_dynamic", lambda *a, **k: None)
+    monkeypatch.setattr(M, "_mark_batch_dynamic", lambda *a, **k: None)
+    torch._dynamo.reset()
+
+    @contextlib.contextmanager
+    def region():
+        yield
+
+    def broken(self, hidden_states):
+        with region():
+            torch._dynamo.graph_break()
+            return self.proj(hidden_states)
+
+    counts = {}
+    for name in ("Whole", "Broken"):
+        cls = _toy_class()
+        cls.__name__ = cls.__qualname__ = f"{name}PartsDecoderLayer"
+        if name == "Broken":
+            cls.forward = broken
+        if decorated:
+            inner = cls.forward
+            cls.forward = functools.wraps(inner)(lambda *a, _f = inner, **k: _f(*a, **k))
+        M._wrap(cls, {})
+        layers = [cls().train() for _ in range(2)]
+        for _ in range(2):
+            for layer in layers:
+                layer(torch.randn(2, 4, 8, requires_grad = True)).sum().backward()
+        stats = M.get_block_compile_stats()[cls.__name__]
+        counts[name] = stats["compiled"], stats["in_parts"]
+        assert stats["fallback"] == stats["compile_error"] == 0
+    assert counts == {"Whole": (2, 0), "Broken": (0, 2)}
+    out = capsys.readouterr().out
+    assert out.count("could not be compiled as one region") == 1 and "WholeParts" not in out
+
+
 def test_reset_stats_forgets_layers_counted_before():
     M = _load()
     layer = torch.nn.Linear(2, 2)
@@ -956,6 +1004,7 @@ def test_reset_stats_forgets_layers_counted_before():
     M._count_layer(layer, "fallback", "boom")
     assert M.get_block_compile_stats()["Linear"] == {
         "compiled": 0,
+        "in_parts": 0,
         "fallback": 1,
         "skipped": 0,
         "recompile_limit": 0,

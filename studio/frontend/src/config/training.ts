@@ -145,7 +145,7 @@ export const LR_SCHEDULER_OPTIONS: ReadonlyArray<{
   { value: "constant", label: "Constant" },
 ];
 
-/** LR defaults are mirrored in backend/assets/configs/. */
+/** LR defaults mirror backend/assets/configs/. */
 export const LR_DEFAULT_LORA = 2e-4;
 export const LR_DEFAULT_FULL = 2e-5;
 export const LR_DEFAULT_CPT = 5e-5;

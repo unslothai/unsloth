@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Real-arithmetic Qwen-Image RoPE, patched into diffusers; kill UNSLOTH_DIFFUSION_QWEN_REAL_ROPE=0"""
-
 from __future__ import annotations
 
 import functools
@@ -13,8 +11,7 @@ from typing import Any
 QWEN_REAL_ROPE_ENV = "UNSLOTH_DIFFUSION_QWEN_REAL_ROPE"
 _MODULE = "diffusers.models.transformers.transformer_qwenimage"
 _FINGERPRINT = frozenset({"ba81dd3fc907c23a"})  # apply_rotary_emb_qwen, shared with Qwen-Image-2.1
-# QwenDoubleStreamAttnProcessor2_0.__call__ sources that call the module global apply_rotary_emb_qwen(..., use_real=False)
-# directly (no ROPE_PER_DEVICE table): main d42ebf9c and 0.42.1; 0.43.0 (#15089) changes only the return annotation.
+# Processor sources calling global apply_rotary_emb_qwen directly: main d42ebf9c, 0.42.1 and 0.43.0.
 _PROCESSOR_FINGERPRINT = frozenset({"98406ca5a85151f8", "e42c8eda9a55d8cd"})
 _PROCESSOR = "QwenDoubleStreamAttnProcessor2_0"
 _LOCK = threading.Lock()
@@ -59,7 +56,7 @@ def _patch_table(index: int, logger: Any = None) -> bool:
             if logger is not None:
                 logger.info("diffusion.qwenimage_rope: complex RoPE kept: RoPE table entry differs")
             return False
-        # Per device, even once the table is patched: the wrapper keeps the complex path on an unprobed index.
+        # Per device, even once patched: the wrapper keeps the complex path on an unprobed index.
         if index not in q21._FUSION:
             q21._FUSION[index] = q21.probe_fusion(torch.device("cuda", index))
         if q21._FUSION[index] is None:
@@ -133,7 +130,7 @@ def _patch_global(
 
 
 def install(transformer: Any, logger: Any = None) -> bool:
-    """Before the first compile; patches at the first forward if the DiT is not yet on the GPU."""
+    """Call before the first compile."""
     if disabled():
         uninstall()  # a previous load may have patched the process-global table
         return False
@@ -153,7 +150,6 @@ def install(transformer: Any, logger: Any = None) -> bool:
 
 
 def uninstall(transformer: Any = None) -> None:
-    """Restore the stock table entry; drop ``transformer``'s pending first-forward install."""
     if transformer is not None:
         from .diffusion_int8_fused import cancel_first_call
         cancel_first_call(transformer, "qwenimage_rope")

@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 VAE conditions (keyframes, reference images and videos), over the mirrored diffusers 0.42.1 sources.
-
-- Latent: the posterior mean in float32, as the reference implementation's encode returns. Diffusers samples the
-  posterior under seed 42 and rounds to float16; ``UNSLOTH_H3_REFERENCE_LATENT=sample`` restores that.
-- Memory: a reference video is normalised per 17-frame chunk, not as one float32 clip; bit-identical (elementwise).
-  ``UNSLOTH_H3_CHUNKED_REF_ENCODE=0`` disables the chunking.
-- Cache: the encoded condition is kept across prompt / seed edits (video_minimax_h3_ref_cache);
-  ``UNSLOTH_H3_REF_LATENT_CACHE=0`` disables it.
-"""
+"""MiniMax-H3 VAE condition encode, mirroring diffusers 0.42.1, with chunking and a latent cache."""
 
 from __future__ import annotations
 
@@ -44,7 +36,7 @@ def enabled() -> bool:
 
 
 def reference_latent_mode() -> str:
-    """``mean`` (the reference implementation's posterior mean, the default) or ``sample`` (Diffusers' seeded draw)."""
+    """mean is the reference implementation's posterior mean; sample is Diffusers' seeded draw."""
     raw = (os.environ.get(H3_REFERENCE_LATENT_ENV) or "").strip().lower()
     return (
         H3_REFERENCE_LATENT_SAMPLE
@@ -99,7 +91,6 @@ def _eligible(vae: Any, pixels: Any) -> bool:
 
 
 def _chunked_moments(vae: Any, pixels: Any, pixel_mean: Any, pixel_std: Any) -> Any:
-    """Moments of ``vae.encode`` on the normalised clip, one chunk of float32 at a time."""
     import torch
     from diffusers.models.modeling_utils import get_parameter_dtype
 
@@ -147,7 +138,7 @@ def _make_shim(original: Any) -> Any:
             pixel_mean,
             pixel_std,
             encode_seed,
-            # the recipe: posterior mode, chunked normalisation, and which stock function it falls back to
+            # id(original) keys the stock function it falls back to.
             ("sample" if sample else "mean", chunked, id(original)),
             logger = _log(),
         )
@@ -184,7 +175,7 @@ def _make_shim(original: Any) -> Any:
             latents = posterior.sample(generator = torch.Generator().manual_seed(encode_seed))
             latents = latents.to(torch.float16).float().cpu()
         else:
-            # the reference: chunk(moments.float())[0], no draw and no float16 rounding
+            # As the reference implementation: no draw and no float16 rounding.
             latents = posterior.mean.float().cpu()
         return (latents - latents_mean) / latents_std
 

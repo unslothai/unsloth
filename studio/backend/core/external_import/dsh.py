@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""DeepSeek Harness: ``$DSH_HOME/sessions/<project>/<session>/session[.vN].jsonl[.zstd]``, an event log
-The highest ``vN`` is current; subagent and side sessions are skipped."""
+"""Highest session.vN is current."""
 
 from __future__ import annotations
 

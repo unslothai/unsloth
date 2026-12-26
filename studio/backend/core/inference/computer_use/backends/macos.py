@@ -305,8 +305,7 @@ class MacBackend(Backend):
         self._post(event)
 
     def _key_layout(self) -> dict[str, dict[str, list]]:
-        """The active layout as _keylayout.py prints it, {} when it can't be read. The input source
-        API may only be called on the main thread, so a helper process asks."""
+        """The input source API needs the main thread, so a helper process asks."""
         cached = self._layout
         if cached is not None and time.monotonic() - cached[0] < _LAYOUT_TTL_S:
             return cached[1]
@@ -537,14 +536,11 @@ class MacBackend(Backend):
             if layer == _DOCK_LEVEL and window.app == "Dock":
                 dock = window.pid
             elif layer > 0 and window.app not in _SYSTEM_LAYERS:
-                # A menu or panel. Overlays that let clicks through look the same in the list, so
-                # the hit test must name its app too.
+                # Menus and click-through overlays look alike in the list, so the hit test must name the app too.
                 if above is None:
                     above = self._pid_at(x, y)
                 if window.pid != above:
                     continue
-                # Its app's own window tells whose menu it is: a browser may be showing Unsloth, and
-                # a panel the click would pass through must not hide that window.
                 own = [w for at, _n, w in windows if at == 0 and w.pid == above]
                 under = next((w for w in own if w.bounds and w.contains(x, y)), None)
                 if under is not None:

@@ -1,23 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pre-raced CUTLASS INT8 race verdicts shipped for common cards (``int8_cutlass_preraced/*.json``).
-
-A fresh install has no stored race verdict, so its int8 weight shapes run the Triton kernel until the deferred race
-has run between renders (priced since #21954; on an RTX 3090 FLUX.3 Klein first session that costs about 4% end to
-end). A table raced on the same card model and build seeds this card's race cache with the shapes it has no verdict
-for, so the first load serves those winners as a returning session does. Image loads that arm the sustained
-whole-step check are seeded: the card still confirms the winners itself after the first image, and its veto persists
-as before. A video backend load (``video_load_scope``) is seeded too: it never runs the whole-step check (nor does its
-own load-time race), and a tile choice cannot change the output (exact int32 accumulation, every tile passed the
-bit-exact probe), so a table raced on this card model and build replaces only the load-time race. ``PRERACED_VIDEO_ENV=0`` races video loads as before;
-``UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER=0`` image loads, the sm75 family and ``STEP_CHECK=0`` image loads race as before.
-
-A table applies only where the race cache key matches (except the driver) and the power limit is within 10%; torch,
-CUDA and Triton may differ (``portable_key``); such a table is confirmed against this build's Triton kernel. It never
-replaces a shape the card has an entry for (raced, partial or skipped), and never writes the step / render-check
-tables, so a local verdict and a stored veto always win. ``UNSLOTH_DIFFUSION_INT8_CUTLASS_PRERACED=0`` seeds nothing,
-and drops the seeded shapes whose seeded points the card has not re-raced."""
+"""Shipped race winners seed a card's race cache; unseeded int8 shapes run the Triton kernel until raced."""
 
 from __future__ import annotations
 
@@ -38,7 +22,7 @@ _DIR = Path(__file__).resolve().parent / "int8_cutlass_preraced"
 # race cache key fields that differ between two units of one card model without moving its race winners
 _LOCAL_FIELDS = ("power_w=", "driver=")
 _MARKERS = ("skipped", "unseen")
-# a power cap (or raised limit) past this share of the table's raced limit races on the card instead
+# A power limit differing from the table's by more than this share races on the card instead.
 _POWER_TOLERANCE = 0.10
 
 
@@ -48,12 +32,10 @@ def enabled() -> bool:
 
 
 def video_enabled() -> bool:
-    """Video loads seeded too (``PRERACED_VIDEO_ENV=0``: they race at load, as before)."""
     raw = (os.environ.get(PRERACED_VIDEO_ENV) or "").strip().lower()
     return enabled() and raw not in ("0", "off", "false", "no")
 
 
-# True for the length of a video backend load (``video_load_scope``); image loads arm the deferred race instead.
 _VIDEO_LOAD: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "unsloth_int8_preraced_video_load", default = False
 )
@@ -69,8 +51,6 @@ def video_load():
 
 
 def video_load_scope(fn: Any) -> Any:
-    """Decorator: ``fn`` (the video backend's load) runs inside ``video_load``."""
-
     @functools.wraps(fn)
     def wrapped(*args: Any, **kwargs: Any) -> Any:
         with video_load():
@@ -80,7 +60,6 @@ def video_load_scope(fn: Any) -> Any:
 
 
 def in_video_load() -> bool:
-    """Inside a video backend load, video seeding on."""
     return bool(_VIDEO_LOAD.get()) and video_enabled()
 
 
@@ -89,7 +68,6 @@ def provenance_key(ckey: str) -> str:
 
 
 def seed_key(ckey: str, mem_gib: int) -> str:
-    """The race cache key ``ckey`` without its per-unit fields, with the card's memory after its capability."""
     fields = [f for f in ckey.split("|") if not f.startswith(_LOCAL_FIELDS)]
     return "|".join(fields[:2] + [f"mem_gib={int(mem_gib)}"] + fields[2:])
 
@@ -98,7 +76,7 @@ _BUILD_FIELDS = slice(3, 6)
 
 
 def portable_key(key: str) -> Optional[str]:
-    """``seed_key`` minus the build and fix flag; None without Triton or where it spills (sm8x, Triton 3.8+, no fix)."""
+    """None without Triton or where the kernel spills (sm8x, Triton 3.8+, no fix)."""
     fields = key.split("|")
     try:
         version = tuple(int(x) for x in fields[_BUILD_FIELDS][2].split(".")[:2])
@@ -124,7 +102,7 @@ def _build_order(key: str) -> tuple:
 
 
 def find(key: str) -> Optional[tuple]:
-    """(file, table, raced on this build) for ``key``: the exact build's table, else the newest build's; None if none."""
+    """Prefers the exact build's table, else the newest build's; the last item says which."""
     exact = tables().get(key)
     if exact is not None:
         return (*exact, True)
@@ -134,8 +112,7 @@ def find(key: str) -> Optional[tuple]:
 
 
 def mem_gib(total_bytes: int) -> int:
-    """A card's memory as the even GiB count it is sold by. CUDA always reports under the label (an RTX 4090's 24 GiB
-    reads ~23.6, an L4's 24 GB ~22.0, a T4's 16 GB ~14.7), so rounding up to even GiB keeps one model on one key."""
+    """CUDA reports less than the label, so rounding up to even GiB keeps one model on one key."""
     return int(math.ceil(int(total_bytes) / 2**31 - 1e-9)) * 2
 
 
@@ -189,7 +166,7 @@ def _valid(doc: Any) -> bool:
 
 @lru_cache(maxsize = 1)
 def tables() -> dict:
-    """{seed key: (file name, table)} of every valid shipped table; a key two files claim is dropped (ambiguous)."""
+    """A key two files claim is dropped as ambiguous."""
     out: dict = {}
     dup: set = set()
     try:
@@ -212,8 +189,7 @@ def tables() -> dict:
 
 
 def _seeded_points(cur: Any, seeded: Any) -> set:
-    """The points of a cache entry that still hold the tile a table seeded them with (markers never count): the
-    card's own verdict is any point it raced since, a lent bucket or a new row bucket beside them included."""
+    """Points that still hold their seeded tile; any other point is the card's own verdict."""
     if not isinstance(cur, dict) or not isinstance(seeded, dict):
         return set()
     return {m for m, v in seeded.items() if v not in _MARKERS and m in cur and cur[m] == v}
@@ -224,9 +200,7 @@ def _unseed(
     ckey: str,
     only: Optional[dict] = None,
 ) -> Optional[set]:
-    """Drop every point a table seeded that still holds the seeded tile. A shape left without its fixed points races
-    again on the next load (``_cutlass_plan``), and buckets lent from a dropped point (or from a bucket lent from one)
-    go with it. ``only``: just these {shape key: points}. Returns the keys touched, or None if nothing was seeded."""
+    """Drop seeded points still on their tile (only: {shape key: points}); returns keys touched, None if none seeded."""
     prov = table.get(provenance_key(ckey))
     if not isinstance(prov, dict):
         return None
@@ -274,7 +248,7 @@ def _unseed(
 
 
 def _power_ok(ckey: str, doc: dict) -> bool:
-    """This card's power limit is within ``_POWER_TOLERANCE`` of the table's (unknown on either side: no)."""
+    """An unknown power limit on either side does not match."""
     mine = next((f.split("=", 1)[1] for f in ckey.split("|") if f.startswith("power_w=")), "")
     theirs = str((doc.get("card") or {}).get("power_w") or "")
     try:
@@ -285,8 +259,7 @@ def _power_ok(ckey: str, doc: dict) -> bool:
 
 
 def _forget(g8: Any, index: int, skeys: set) -> None:
-    """This process's plan of the unseeded shapes, so this load plans them from the cache again (a reload keeps the
-    card's plan across ``_swap_reset``)."""
+    """Drop this process's plan of the unseeded shapes (a reload keeps it) so they plan from the cache again."""
     for d in (g8._CUT_PLAN, g8._CUT_DONE, g8._CUT_HUGE_UNSEEN):
         held = d.get(index)
         for key in [k for k in (held or ()) if repr(k) in skeys]:
@@ -305,10 +278,7 @@ def seed(
     image_load: bool = True,
     video_load: bool = False,
 ) -> int:
-    """Seed card ``index``'s race cache from a matching shipped table, once per process and cache key;
-    returns how many weight shapes it seeded. ``image_load``: a load that arms the whole-step check after its first
-    image; ``video_load``: a video backend load (``in_video_load``), which races at load and runs no such check (any
-    other load only applies the kill switch). Never raises."""
+    """image_load: arms the whole-step check after its first image; video_load: never runs that check."""
     try:
         import torch
 
@@ -333,7 +303,7 @@ def seed(
                 touched = _unseed(table, ckey)
                 if touched is not None:
                     g8._cut_cache_write(table)
-                    # every card of this process on the key planned from the seeded entry, not only this one
+                    # every card of this process on the key planned from the seeded entry
                     for i in {index} | {i for i, k in list(g8._CUT_CKEY.items()) if k == ckey}:
                         _forget(g8, i, touched)
             return 0
@@ -393,7 +363,7 @@ def seed(
         if not added:
             order = list(table)
             if pkey in table and order.index(pkey) < len(order) - g8._CUT_CACHE_MAX // 2:
-                # keep the provenance record clear of the cache's oldest-first trim (it rescues only inheritance)
+                # keep the provenance record clear of the cache's oldest-first trim
                 table[pkey] = table.pop(pkey)
                 g8._cut_cache_write(table)
             return 0
@@ -426,7 +396,7 @@ def seed(
 
 
 def _keeps(m: int, tile: Any, today: Any) -> bool:
-    """Whether the tile is within the step veto of today's at ``m`` rows; short bursts flatter CUTLASS on power caps."""
+    """Short bursts flatter CUTLASS on power caps."""
     from . import diffusion_int8_cutlass as cut
 
     fns, limit = {"today": today, "tile": tile}, 1.0 + cut._STEP_VETO
@@ -444,7 +414,7 @@ def _card(index: int) -> Any:
 
 
 def _slower(index: int, key: tuple, dtypes: tuple, points: dict) -> tuple:
-    """(lost, timed) of ``points``: a point without room for its operands is in neither and waits for a later load."""
+    """Returns (lost, timed); a point without room for its operands is in neither and waits for a later load."""
     import torch
 
     from . import diffusion_int8_cutlass as cut
@@ -486,7 +456,6 @@ def confirm(
     recs: list,
     logger: Any = None,
 ) -> int:
-    """Time the seeded tiles of ``recs`` against this build's Triton kernel; drop those that lose. Never raises."""
     import time
     try:
         import torch
@@ -566,8 +535,6 @@ def export(
     mem_gib: int,
     source: Optional[dict] = None,
 ) -> list:
-    """The shippable tables in a card's race cache file ``table``: one per race cache key, raced points only (buckets a
-    serving point lent its tile to and seeded shapes never ran here are left out)."""
     from . import diffusion_int8_cutlass as cut
     from .diffusion_int8_gemm import _inherit_cache_key, _rows_cache_key, _sources_digest
     from utils.wheel_utils import I8GEMM_VERSION
@@ -598,7 +565,6 @@ def export(
             hit = {m: v for m, v in hit.items() if m not in mine}
             if not _valid_hit(hit):
                 continue
-            # only buckets the table has a verdict for (a lent bucket's row would make the shape race)
             got = rows.get(skey)
             got = [
                 x
@@ -626,20 +592,21 @@ def export(
             "key": seed_key(ckey, mem_gib),
             "card": dict(card, name = fields[0], capability = fields[1], mem_gib = int(mem_gib)),
             "source": dict(source or {}),
-            # the race code alone (no library bytes): what ``stale_reasons`` checks on CPU
+            # the race code alone, without library bytes
             "race_code": _sources_digest(None),
             "key_code": key_code(),
             "library": I8GEMM_VERSION,
             "race": race,
             "rows": kept_rows,
         }
-        if _valid(doc):  # e.g. no power limit read (no NVML): unmatchable, never shipped
+        if _valid(
+            doc
+        ):  # Invalid tables, e.g. with no power limit read (no NVML), are unmatchable and never shipped.
             out.append(doc)
     return out
 
 
 def file_name(doc: dict) -> str:
-    """``<card>_<GiB>g_<key hash>.json``: one file per card model and build."""
     import hashlib
     import re
 
@@ -650,8 +617,7 @@ def file_name(doc: dict) -> str:
 
 
 def key_code() -> str:
-    """The code that builds a table's key (the race cache key, today's tiles, the power read, ``seed_key``,
-    ``mem_gib``): an edit there can orphan every shipped table without moving the race code digest."""
+    """Digest of the key-building code: an edit there can orphan shipped tables without moving the race code digest."""
     import hashlib
     import sys
 
@@ -668,8 +634,6 @@ def key_code() -> str:
 
 
 def stale_reasons(doc: dict) -> list:
-    """Why a shipped table can no longer match this code (CPU only): its race code digest, its key code, the library
-    version Studio installs, or the Triton tiles its key names for a listed arch."""
     from . import diffusion_int8_gemm as g8
     from utils.wheel_utils import I8GEMM_VERSION
 
@@ -685,8 +649,7 @@ def stale_reasons(doc: dict) -> list:
         cap = tuple(int(x) for x in fields[1].split("."))
     except (IndexError, ValueError):
         return out + [f"capability field of {doc.get('key')!r}"]
-    # the arch tables themselves, not ``arch_config``: an env switch or a Triton version on the checking host must
-    # not hide an edit
+    # not arch_config: an env switch or Triton version on the checking host must not hide an edit
     want = g8._ARCH_CONFIG.get(cap)
     if want is not None:
         rules = tuple(g8._SHAPE_TILES.get(cap, ()))
@@ -715,12 +678,11 @@ def _main(argv: Optional[list] = None) -> int:
     )
     a = ap.parse_args(argv)
     if a.mem_gib <= 0 or a.mem_gib % 2:
-        # ``mem_gib`` only ever reads a positive even label: any other value matches no card
         ap.error("--mem-gib must be a positive even number")
     table = json.loads(Path(a.cache).read_text(encoding = "utf-8"))
     os.makedirs(a.out, exist_ok = True)
     docs = export(table, a.mem_gib, {"note": a.source} if a.source else None)
-    # check every table before writing any: no partial output on a refusal
+    # no partial output on a refusal
     names = [file_name(doc) for doc in docs]
     for doc, name in zip(docs, names):
         why = stale_reasons(doc)
@@ -729,7 +691,7 @@ def _main(argv: Optional[list] = None) -> int:
             return 2
     dups = sorted({n for n in names if names.count(n) > 1})
     if dups:
-        # two cache entries of one build (another driver or power limit): which one to ship is the exporter's call
+        # one build raced under another driver or power limit: the exporter picks which to ship
         print(
             f"refused {', '.join(dups)}: several race cache entries give one table (export one entry per build)"
         )

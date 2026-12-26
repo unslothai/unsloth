@@ -66,13 +66,11 @@ from huggingface_hub import HfApi, get_token
 
 
 def unsloth_save_pretrained_torchao(*args, **kwargs):
-    """Hand off to ``unsloth.save.unsloth_save_pretrained_torchao``, imported on first call."""
     from ..save import unsloth_save_pretrained_torchao as _impl
     return _impl(*args, **kwargs)
 
 
 def unsloth_save_pretrained_gguf(*args, **kwargs):
-    """Hand off to ``unsloth.save.unsloth_save_pretrained_gguf``, imported on first call."""
     from ..save import unsloth_save_pretrained_gguf as _impl
     return _impl(*args, **kwargs)
 
@@ -92,11 +90,7 @@ _CREATE_TRANSFORMER_MODULE_LOCK = threading.RLock()
 
 @contextlib.contextmanager
 def fsdp2_st_usage_snippet(model):
-    """Collective (every rank enters) around an FSDP2 SentenceTransformer save. The model card's usage
-    snippet encodes example sentences, and a forward of a sharded model is collective: run it here on
-    every rank (same inputs, same result), so the writer's card reuses it instead of a forward only rank
-    0 would enter. `encode` moves the model to its own device first, which a DTensor parameter refuses
-    to be swapped for, so that move is skipped (the model is already there)."""
+    """Collective: every rank must enter, since the card's usage snippet runs a forward of the sharded model."""
     card = getattr(model, "model_card_data", None)
     run = getattr(card, "run_usage_snippet", None)
     if not callable(run) or "run_usage_snippet" in getattr(card, "__dict__", {}):
@@ -108,17 +102,14 @@ def fsdp2_st_usage_snippet(model):
     # encode() switches the model to eval mode; a save must not change training mode.
     modes = [(module, module.training) for module in model.modules()]
     try:
-        # Whole weights on every rank for the snippet: older sentence-transformers' encode calls
-        # self.forward, which skips the root unit's FSDP2 hooks.
+        # Older sentence-transformers' encode calls self.forward, which skips the root unit's FSDP2 hooks.
         with native_fsdp2_unsharded(model):
             run()
     except Exception as exc:
         print(f"Unsloth: FSDP2 save: model card usage snippet not computed ({exc}).")
     finally:
         model.__dict__.pop("to", None)
-        # Through train(), not only the flag: Int4PackedLinear syncs its quant_state there and
-        # PreTrainedModel re-kernelizes under use_kernels. modules() is parent-first, so the children's
-        # own calls undo each recursion; the flags then cover a child shared by two parents.
+        # Int4PackedLinear and PreTrainedModel act in train(); the flags then fix children shared by two parents.
         for module, training in modes:
             module.train(training)
         for module, training in modes:
@@ -138,9 +129,7 @@ def _save_creates_model_card(save, model, args, kwargs):
     return bound.arguments.get("create_model_card", True) is not False
 
 
-# A model's own sentence_bert_config.json feeds model_args / config_args / tokenizer_args into
-# from_pretrained. These keys run code from the repo (an unrestricted torch.load of its pickle, a Hub
-# kernel import) or reach outside it, so the repo may not set them; the caller's kwargs still can.
+# These keys run repo code or reach outside it, so a repo's config may not set them; callers can.
 _ST_CONFIG_REFUSED_ARGS = frozenset(
     {
         "weights_only",
@@ -195,8 +184,7 @@ def _scrub_st_config_load_args(config):
 
 
 def _install_st_config_load_args_guard():
-    """Idempotent: wrap sentence-transformers' Transformer / MLMTransformer load_config so the arguments
-    a repo sets for itself are scrubbed (also when nested in a Router or a nested SentenceTransformer)."""
+    """Idempotent: scrubs the load arguments a repo sets for itself, also in nested modules."""
     targets = []
     for module_name, class_name in (
         ("sentence_transformers.models", "Transformer"),
@@ -228,11 +216,7 @@ def _install_st_config_load_args_guard():
 
 
 def _install_fsdp2_collective_st_save(SentenceTransformer):
-    """Under native FSDP2 (UNSLOTH_FSDP2=1) the encoder's weights are DTensor shards, and ST's `save`
-    (behind `save_pretrained` and the Trainer's `_save`) reads them directly, on every rank, into the
-    same folder. Make it collective, like the causal LM `save_pretrained`: every rank calls it, the
-    shards are gathered to rank 0, which writes; the others return None. Idempotent, and a model FSDP2
-    does not shard is passed straight through."""
+    """Under native FSDP2 every rank must call save: shards are gathered to rank 0, which writes."""
     original = getattr(SentenceTransformer, "save", None)
     if original is None or getattr(original, "_unsloth_fsdp2_collective", False):
         return
@@ -278,7 +262,7 @@ def _install_fsdp2_collective_st_save(SentenceTransformer):
 
 
 def _checkpoint_padding_side(text_tokenizer, model_name, subfolder, **hub_kwargs):
-    """The padding side the tokenizer was saved with; its own source is tried before `model_name`, which can differ."""
+    """The padding side the tokenizer was saved with; tries its own source before `model_name`, which can differ."""
     from transformers.models.auto.tokenization_auto import get_tokenizer_config
 
     # FastModel's offline window has closed; a cache-only load must not reach the Hub.
@@ -330,7 +314,6 @@ def _tokenizer_json_padding_side(name, subfolder, **hub_kwargs):
 
 
 def _ensure_sentence_attention_masks(model):
-    """Match Gemma3's advertised backend to its patched SDPA implementation."""
     config = getattr(model, "config", None)
     if getattr(config, "model_type", None) != "gemma3_text" or "flash" not in str(
         getattr(config, "_attn_implementation", "")
@@ -356,12 +339,12 @@ def _ensure_sentence_attention_masks(model):
 
 
 def _encoder_gc_use_reentrant():
-    # Reentrant checkpointing fires a LoRA weight's DDP hook once per checkpoint call: "marked as ready twice" (#4680, as #3751 for FastModel).
+    # Reentrant checkpointing fires a LoRA weight's DDP hook per checkpoint call, which DDP rejects (#4680).
     return not is_distributed()
 
 
 def _is_force_float32_config(config):
-    """Mirror the loader's FORCE_FLOAT32 match (exact normalised type or substring of the joined types), for paths that skip FastModel."""
+    """Must mirror the loader's FORCE_FLOAT32 match, for paths that skip FastModel."""
     if config is None:
         return False
     from .loader import FORCE_FLOAT32
@@ -439,7 +422,6 @@ def _apply_max_seq_length(st_model, max_seq_length):
 
 
 def _normalize_save_method(save_method):
-    """match unsloth_save_model case and spacing normalization before routing save requests."""
     if isinstance(save_method, str):
         # strip before replacing spaces so " lora " does not become "_lora_" and bypass the adapter guard.
         return save_method.strip().lower().replace(" ", "_")
@@ -559,7 +541,6 @@ def _save_pretrained_torchao(
 
         shutil.rmtree(torchao_dir)
 
-        # remove conflicting safetensors if we brought in bin
         if os.path.exists(os.path.join(transformer_dir, "pytorch_model.bin")):
             safetensors_path = os.path.join(transformer_dir, "model.safetensors")
             if os.path.exists(safetensors_path):
@@ -853,12 +834,11 @@ def _save_pretrained_gguf(
     imatrix_file = None,
     **kwargs,
 ):
-    """Saves the SentenceTransformer model to GGUF format by saving the inner transformer model, converting it, and placing the resulting GGUF files in the save directory."""
     # save_directory is also the repo id: snapshot so earlier exports stay out of the push.
     before_export = _folder_file_stamps(save_directory) if push_to_hub else None
     self.save_pretrained(save_directory)
 
-    # Extract the inner transformer model; PEFT merge is handled by the gguf saver.
+    # PEFT merge is handled by the gguf saver.
     inner_model = self[0].auto_model
     if hasattr(inner_model, "_orig_mod"):
         inner_model = inner_model._orig_mod
@@ -882,14 +862,14 @@ def _save_pretrained_gguf(
         except:
             pass
 
-    # Unsloth saves and converts here; absolute for the later commonpath comparison.
+    # Absolute for the later commonpath comparison.
     transformer_dir = os.path.join(save_directory, transformer_path)
     transformer_dir = os.path.abspath(transformer_dir)
 
     if tokenizer is None:
         tokenizer = self.tokenizer
 
-    # No rmtree guard here: the merge cleanup that deletes save_directory is gated on push_to_hub, which is forced False below.
+    # No rmtree guard: the merge cleanup that deletes save_directory is gated on push_to_hub, False below.
     result = unsloth_save_pretrained_gguf(
         inner_model,
         save_directory = transformer_dir,
@@ -901,7 +881,7 @@ def _save_pretrained_gguf(
         max_shard_size = max_shard_size,
         temporary_location = temporary_location,
         maximum_memory_usage = maximum_memory_usage,
-        # transformer_dir is the ST's own 0_Transformer module, not a throwaway: reclaiming it would hand back a folder that no longer loads as a SentenceTransformer, so a short disk fails loudly.
+        # transformer_dir is the ST's own module: reclaiming it would leave a folder that no longer loads.
         merge_is_disposable = False,
         imatrix_file = imatrix_file,
     )
@@ -997,53 +977,7 @@ def _push_to_hub_gguf(
     imatrix_file = None,
     **kwargs,
 ):
-    """
-    Converts the SentenceTransformer model to GGUF format and pushes to the Hugging Face Hub.
-
-    This method:
-    1. Saves the model locally to a temporary directory in GGUF format.
-    2. Uploads the GGUF files, config, Ollama Modelfile, and README to the Hub.
-    3. Cleans up the temporary directory.
-
-    Args:
-        repo_id (str): The Hugging Face Hub repo ID (e.g., "username/model-name").
-        tokenizer: The tokenizer to save. Defaults to `self.tokenizer`.
-        quantization_method (str or list): GGUF quantization method(s). Can be a string or list of strings.
-            Choose from the following options:
-            * "not_quantized"  : Recommended. Fast conversion. Slow inference, big files.
-            * "fast_quantized" : Recommended. Fast conversion. OK inference, OK file size.
-            * "quantized"      : Recommended. Slow conversion. Fast inference, small files.
-            * "f32"     : Not recommended. Retains 100% accuracy, but super slow and memory hungry.
-            * "f16"     : Fastest conversion + retains 100% accuracy. Slow and memory hungry.
-            * "q8_0"    : Fast conversion. High resource use, but generally acceptable.
-            * "q4_k_m"  : Recommended. Uses Q6_K for half of the attention.wv and feed_forward.w2 tensors, else Q4_K
-            * "q5_k_m"  : Recommended. Uses Q6_K for half of the attention.wv and feed_forward.w2 tensors, else Q5_K
-            * "q2_k"    : Uses Q4_K for the attention.vw and feed_forward.w2 tensors, Q2_K for the other tensors.
-            * "q3_k_l"  : Uses Q5_K for the attention.wv, attention.wo, and feed_forward.w2 tensors, else Q3_K
-            * "q3_k_m"  : Uses Q4_K for the attention.wv, attention.wo, and feed_forward.w2 tensors, else Q3_K
-            * "q3_k_s"  : Uses Q3_K for all tensors
-            * "q4_0"    : Original quant method, 4-bit.
-            * "q4_1"    : Higher accuracy than q4_0 but not as high as q5_0. However has quicker inference than q5 models.
-            * "q4_k_s"  : Uses Q4_K for all tensors
-            * "q5_0"    : Higher accuracy, higher resource usage and slower inference.
-            * "q5_1"    : Even higher accuracy, resource usage and slower inference.
-            * "q5_k_s"  : Uses Q5_K for all tensors
-            * "q6_k"    : Uses Q6_K for all tensors
-        first_conversion (str, optional): The initial conversion format before quantization.
-        token (str, optional): Hugging Face token. Uses cached token if not provided.
-        private (bool, optional): Whether the repo should be private.
-        commit_message (str): Commit message for the upload.
-        commit_description (str): Commit description for the upload.
-        max_shard_size (str): Maximum shard size for saving.
-        temporary_location (str): Temp directory for intermediate files.
-        maximum_memory_usage (float): Max fraction of memory to use.
-        create_pr (bool): Whether to create a pull request instead of pushing directly.
-        revision (str, optional): Branch/revision to push to.
-        tags (list, optional): Additional tags for the repo.
-
-    Returns:
-        str: The full repo ID on Hugging Face Hub.
-    """
+    """Converts to GGUF and pushes to the Hub; `quantization_method` may be a list. Returns the full repo ID."""
     if token is None:
         token = get_token()
     if token is None:
@@ -1090,7 +1024,7 @@ def _push_to_hub_gguf(
             tokenizer = tokenizer,
             quantization_method = quantization_method,
             first_conversion = first_conversion,
-            push_to_hub = False,  # We handle upload ourselves
+            push_to_hub = False,
             token = token,
             max_shard_size = max_shard_size,
             temporary_location = temporary_location,
@@ -1241,7 +1175,6 @@ class FastSentenceTransformer(FastModel):
         cache_dir = None,
         revision = None,
     ):
-        """Read the pooling mode from modules.json, else return "mean"."""
         try:
             if os.path.exists(model_name) and os.path.exists(
                 os.path.join(model_name, "modules.json")
@@ -1306,7 +1239,6 @@ class FastSentenceTransformer(FastModel):
 
     @staticmethod
     def _patch_mpnet_v4():
-        """Patch MPNetModel for gradient checkpointing (transformers 4)."""
         from transformers.models.mpnet import modeling_mpnet
 
         modeling_mpnet.MPNetModel.supports_gradient_checkpointing = True
@@ -1324,7 +1256,7 @@ class FastSentenceTransformer(FastModel):
 
         modeling_mpnet.MPNetModel._set_gradient_checkpointing = _set_gradient_checkpointing
 
-        # Patch MPNetEncoder.forward for checkpointing; based on transformers v4.57.3 models/mpnet/modeling_mpnet.py#L321 and models/distilbert/modeling_distilbert.py#L666.
+        # Based on transformers v4.57.3 modeling_mpnet.py#L321 and modeling_distilbert.py#L666.
         def forward(
             self,
             hidden_states: torch.Tensor,
@@ -1391,7 +1323,6 @@ class FastSentenceTransformer(FastModel):
 
     @staticmethod
     def _patch_mpnet_v5():
-        """Patch MPNetModel for gradient checkpointing (transformers 5)."""
         from transformers.models.mpnet import modeling_mpnet
 
         modeling_mpnet.MPNetModel.supports_gradient_checkpointing = True
@@ -1409,7 +1340,7 @@ class FastSentenceTransformer(FastModel):
 
         modeling_mpnet.MPNetModel._set_gradient_checkpointing = _set_gradient_checkpointing
 
-        # Patch MPNetEncoder.forward for checkpointing; based on transformers v5.0.0rc1 models/mpnet/modeling_mpnet.py#L284.
+        # Based on transformers v5.0.0rc1 models/mpnet/modeling_mpnet.py#L284.
         def forward(
             self,
             hidden_states: torch.Tensor,
@@ -1473,8 +1404,7 @@ class FastSentenceTransformer(FastModel):
 
     @staticmethod
     def _patch_distilbert_v4():
-        # Change kwargs to positional args to be compatible with peft_utils; based on transformers v4.57.3 models/distilbert/modeling_distilbert.py#L666.
-        """Patch DistilBertModel.forward to use positional args (transformers 4)."""
+        # Positional args for peft_utils; based on transformers v4.57.3 modeling_distilbert.py#L666.
 
         def forward(
             self,
@@ -1535,7 +1465,7 @@ class FastSentenceTransformer(FastModel):
                     attention_mask = _prepare_4d_attention_mask_for_sdpa(
                         attention_mask, embeddings.dtype, tgt_len = input_shape[1]
                     )
-            # patch here: unsloth gradient checkpointing hook needs positional arguments
+            # Unsloth's gradient checkpointing hook needs positional arguments.
             return self.transformer(
                 embeddings,
                 attention_mask,
@@ -1553,7 +1483,6 @@ class FastSentenceTransformer(FastModel):
         auto_model_class = None,
         **hub_kwargs,
     ):
-        """Check if the model class accepts the `add_pooling_layer` argument."""
         try:
             if auto_model_class is None:
                 auto_model_class = AutoModel
@@ -1569,10 +1498,8 @@ class FastSentenceTransformer(FastModel):
 
     @staticmethod
     def _patch_distilbert_v5():
-        """Patch DistilBertModel.forward to use positional args (transformers 5)."""
         # Based on transformers v5.0.0rc1 models/distilbert/modeling_distilbert.py#L386
         from transformers.masking_utils import create_bidirectional_mask
-
         def forward(
             self,
             input_ids: Optional[torch.Tensor] = None,
@@ -1603,7 +1530,6 @@ class FastSentenceTransformer(FastModel):
 
     @staticmethod
     def _add_unsloth_branding(save_directory):
-        """Add Unsloth branding to the sentence-transformers-generated README.md."""
         readme_path = os.path.join(save_directory, "README.md")
         if not os.path.exists(readme_path):
             return
@@ -1614,7 +1540,6 @@ class FastSentenceTransformer(FastModel):
         if "---\ntags:\n" in content:
             content = content.replace("---\ntags:\n", "---\ntags:\n- unsloth\n")
         else:
-            # Tags exist but not at the start: append via regex.
             pattern = r"(^tags:\s*\n)"
             if re.search(pattern, content, re.MULTILINE):
                 content = re.sub(pattern, r"\1- unsloth\n", content, count = 1, flags = re.MULTILINE)
@@ -1640,7 +1565,6 @@ class FastSentenceTransformer(FastModel):
         cache_dir = None,
         revision = None,
     ):
-        """Return the path to the modules.json file, or None."""
         try:
             if os.path.exists(model_name) and os.path.isdir(model_name):
                 path = os.path.join(model_name, "modules.json")
@@ -1672,14 +1596,12 @@ class FastSentenceTransformer(FastModel):
         module_subfolder = "",
         transformer_class = None,
     ):
-        """Helper to create and configure a Transformer module."""
         from sentence_transformers.models import Transformer
 
-        # A repo's Transformer subclass, built around our model.
         if transformer_class is not None:
             Transformer = transformer_class
 
-        # Prevents loading the model a second time and redirects AutoProcessor/AutoTokenizer so Transformer.__init__ picks up our pre-fixed tokenizer.
+        # Avoid loading the model twice, and make Transformer.__init__ pick up our pre-fixed tokenizer.
         from transformers import AutoProcessor, AutoTokenizer
 
         def is_requested_model_name(args, kwargs):
@@ -1757,7 +1679,7 @@ class FastSentenceTransformer(FastModel):
                 elif "tokenizer_args" in transformer_init_params:
                     transformer_kwargs["tokenizer_args"] = trust_remote_code_kwargs.copy()
 
-                # Build via Transformer.load so the saved modality_config is honored: a plain Transformer(...) makes ST 5.x infer a "message" modality for chat-template models, chat-wrapping inputs and degrading embeddings (#6881). Only use .load for a Hub id; ST 3.x/4.x load() is local-only.
+                # ST 5.x: plain Transformer(...) ignores modality_config, degrading chat-template models' embeddings (#6881).
                 transformer_module = None
                 transformer_load = getattr(Transformer, "load", None)
                 has_modules_json = (
@@ -1782,7 +1704,7 @@ class FastSentenceTransformer(FastModel):
                             "trust_remote_code": trust_remote_code,
                             **transformer_kwargs,
                         }
-                        # Resolve config/tokenizer from the module's saved subfolder (modules.json "path"), like stock ST; "" (root) is a no-op.
+                        # Like stock ST, resolve config/tokenizer from the module's saved subfolder.
                         if module_subfolder:
                             load_kwargs["subfolder"] = module_subfolder
                         if not accepts_var_kw:
@@ -1795,7 +1717,7 @@ class FastSentenceTransformer(FastModel):
                 AutoProcessor.from_pretrained = original_processor_from_pretrained
                 AutoTokenizer.from_pretrained = original_tokenizer_from_pretrained
 
-        # On sentence-transformers >= 5.4 `tokenizer` is a read-only property backed by self.processor; on older versions it is a regular attribute and this assignment is required.
+        # On sentence-transformers >= 5.4 tokenizer is a read-only property backed by self.processor.
         if not isinstance(getattr(type(transformer_module), "tokenizer", None), property):
             transformer_module.tokenizer = tokenizer
         transformer_module.do_lower_case = getattr(tokenizer, "do_lower_case", False)
@@ -1863,14 +1785,7 @@ class FastSentenceTransformer(FastModel):
         cache_dir = None,
         revision = None,
     ):
-        """Resolve a modules.json "type" to a class, gated like sentence-transformers >= 6.0.
-
-        modules.json ships inside the model directory or Hub repo, so its "type" is untrusted
-        input: resolving it imports that dotted path and runs its top-level code in this process,
-        with no .py needed anywhere in the model folder. sentence-transformers 6.0 refuses any
-        class outside sentence_transformers.* without trust_remote_code (its #3801); since
-        _load_modules reimplements their module scan, that gate has to be mirrored here.
-        """
+        """modules.json is untrusted and resolving a type runs its code: mirrors the ST 6.0 gate (its #3801)."""
         from sentence_transformers.util import import_from_string
 
         if not isinstance(class_ref, str):
@@ -2004,7 +1919,6 @@ class FastSentenceTransformer(FastModel):
 
     @staticmethod
     def _class_ref_rules(module_class):
-        """The key rules for this class, following its bases so a subclass is covered."""
         rules = []
         for ancestor in getattr(module_class, "__mro__", (module_class,)):
             for rule in FastSentenceTransformer._MODULE_CONFIG_CLASS_REFS.get(
@@ -2036,7 +1950,7 @@ class FastSentenceTransformer(FastModel):
         if trust_remote_code:
             return
 
-        # Only classes that resolve dotted paths from their own config need this check; others would wrongly refuse working loads.
+        # Only classes that resolve dotted paths from their own config need this; others would be wrongly refused.
         rules = FastSentenceTransformer._class_ref_rules(module_class)
         if not rules:
             return
@@ -2086,7 +2000,6 @@ class FastSentenceTransformer(FastModel):
 
             for key, prefix in rules:
                 if key == "types":
-                    # Router keeps a mapping of route name to class, not a single ref.
                     types = config.get("types")
                     if isinstance(types, dict):
                         refs += [
@@ -2115,9 +2028,7 @@ class FastSentenceTransformer(FastModel):
                     f"be run."
                 )
             if key == "tokenizer_class":
-                # WordEmbeddings.load calls tokenizer_class.load(folder): only a word
-                # tokenizer is meant here, not a Router or a whole model with configs of
-                # their own.
+                # WordEmbeddings.load calls tokenizer_class.load(folder), so only a word tokenizer is allowed.
                 FastSentenceTransformer._require_word_tokenizer(value, class_ref, model_name)
 
         # Router.load runs unchecked loaders per route; each route is checked where it is read.
@@ -2179,20 +2090,13 @@ class FastSentenceTransformer(FastModel):
 
     @staticmethod
     def _is_commit(revision):
-        """Is this revision already an immutable commit, rather than a branch or tag."""
         if not isinstance(revision, str) or len(revision) != 40:
             return False
         return all(c in "0123456789abcdef" for c in revision.lower())
 
     @staticmethod
     def _commit_of_response(exception):
-        """The commit a hub error's own response was answered at, or "".
-
-        hf_hub_download's 404 carries x-repo-commit, so the commit that established an
-        absence is already in hand. Only the remote variants of the error carry a
-        response, and the header can be absent through a proxy, so this returns "" and the
-        caller leaves the load unpinned rather than guessing.
-        """
+        """The x-repo-commit of a hub error's response, or "" (leave the load unpinned) when it is absent."""
         response = getattr(exception, "response", None)
         headers = getattr(response, "headers", None)
         if headers is None:
@@ -2209,13 +2113,7 @@ class FastSentenceTransformer(FastModel):
 
     @staticmethod
     def _snapshot_revision(path):
-        """The commit a hub cache path belongs to, or "" when it is not one.
-
-        hf_hub_download returns <cache>/models--org--name/snapshots/<sha>/<file>, so the
-        commit the gate just read is already in hand and costs no request to recover.
-        Anything that is not a 40-hex snapshot component (a local directory, a layout this
-        does not recognise) returns "", which means "do not pin".
-        """
+        """The commit in a hub cache path (snapshots/<sha>/<file>), or "" meaning do not pin."""
         if not isinstance(path, str):
             return ""
         parts = path.replace("\\", "/").split("/")
@@ -2236,12 +2134,7 @@ class FastSentenceTransformer(FastModel):
         revision = None,
         resolved = None,
     ):
-        """Return the modules.json path, or None when the repo confirmedly has none.
-
-        Raise when neither can be established: _module_path turns every failure into "absent", and
-        a guard must not read "could not check" as "nothing to check". Only worth refusing over
-        where sentence-transformers would not gate the type itself, which it does from 6.0.
-        """
+        """Return the modules.json path, or None if confirmedly absent; raise when neither can be established."""
         path = FastSentenceTransformer._module_path(
             model_name, token, cache_dir = cache_dir, revision = revision
         )
@@ -2261,7 +2154,6 @@ class FastSentenceTransformer(FastModel):
         from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError
 
         def _cached_answer():
-            """What the local cache already knows, or None if it knows nothing."""
             try:
                 # None: HUGGINGFACE_HUB_CACHE is legacy and does not follow HF_HUB_CACHE.
                 return try_to_load_from_cache(
@@ -2342,16 +2234,15 @@ class FastSentenceTransformer(FastModel):
                 ) from exception
             unverifiable = exception
         except EntryNotFoundError as exception:
-            # Pin even a true absence, since a branch may gain modules.json; commit from 404 x-repo-commit
+            # Pin even a true absence: a branch may gain modules.json before the load.
             if resolved is not None:
                 sha = FastSentenceTransformer._commit_of_response(exception)
                 if not sha and FastSentenceTransformer._is_commit(revision):
-                    # A caller-supplied commit SHA is immutable, so the 404 was answered at it and needs no second resolution.
+                    # A caller-supplied commit SHA is immutable, so the 404 already applies to it.
                     sha = revision.lower()
                 if sha:
                     resolved["revision"] = sha
                 else:
-                    # No commit to pin: fail closed below 6.0.
                     import sentence_transformers
                     if Version(sentence_transformers.__version__).major < 6:
                         raise ValueError(
@@ -2401,25 +2292,12 @@ class FastSentenceTransformer(FastModel):
         cache_dir = None,
         revision = None,
     ):
-        """Validate only, and report the commit that was validated.
-
-        for_inference and the fast encoder route return a stock SentenceTransformer without
-        reaching _load_modules, and below 6.0 it has no gate.
-
-        The return value is the resolved commit, or "" when there is none to report. The
-        validation and the load that follows it resolve the repository separately, so a
-        branch that advances between the two means the gate passed on one snapshot while
-        another one loaded. Handing the caller the commit this read lets the load be pinned
-        to the snapshot that was actually checked, at no extra request: the fetch here
-        already resolved it. It is "" for a local directory, for a revision that is not an
-        immutable commit, and whenever there was no modules.json to read, and the caller
-        then loads exactly as it did before.
-        """
+        """Validate only; return the checked commit so the caller can pin the load to it, or "" if there is none."""
         # Consent means the code may run; resolving would also break a repo-local class below 6.
         if trust_remote_code:
             return ""
 
-        # Resolve the cache here: hf_hub_download ignores SENTENCE_TRANSFORMERS_HOME, else gate passes unread
+        # hf_hub_download ignores SENTENCE_TRANSFORMERS_HOME, so resolve the cache here.
         cache_dir = cache_dir or os.environ.get("SENTENCE_TRANSFORMERS_HOME")
         resolved = {}
         modules_json_path = FastSentenceTransformer._modules_json_for_gating(
@@ -2434,7 +2312,7 @@ class FastSentenceTransformer(FastModel):
             with open(modules_json_path, encoding = "utf8") as f:
                 modules_config = json.load(f)
         except (OSError, ValueError) as exception:
-            # Fail closed: unreadable now, the loader opens the same path next. Only below 6.0.
+            # Fail closed below 6.0: the loader opens the same path next.
             import sentence_transformers
             if Version(sentence_transformers.__version__).major >= 6:
                 logging.debug(
@@ -2503,17 +2381,7 @@ class FastSentenceTransformer(FastModel):
         revision = None,
         depth = 0,
     ):
-        """Check a module's own config on a delegated route, where nothing is local yet.
-
-        An allowed type is not enough: sentence-transformers below 6 lets Dense name any
-        activation_function and Router any types entry, and resolves that dotted path itself.
-        _load_modules checks this already, from files it has just downloaded; the delegated
-        routes hand the whole load to sentence-transformers and so never reached it.
-
-        Scoped to the classes that actually read a class ref, so the usual load adds no
-        request, and skipped entirely where sentence-transformers gates the name itself,
-        so no version that does not need this pays for it.
-        """
+        """Check the dotted class paths in a module's config, which sentence-transformers below 6 imports ungated."""
         if getattr(module_class, "__name__", "") not in (
             FastSentenceTransformer._CONFIG_REF_MODULE_CLASSES
         ):
@@ -2530,9 +2398,7 @@ class FastSentenceTransformer(FastModel):
             return
         # A rooted path is a local folder (Path(model, "/x") is "/x"); check that folder.
         rooted = folder.startswith("/") or os.path.isabs(folder)
-        # An empty path is the repository root, which sentence-transformers accepts and
-        # loads the root config.json from. Skipping it left the whole check bypassable by
-        # declaring Dense with "path": "".
+        # An empty path is the repository root, whose config.json is loaded, so it must be checked too.
         folder = folder.rstrip("/") if rooted else folder.strip("/")
 
         config_names = []
@@ -2540,7 +2406,7 @@ class FastSentenceTransformer(FastModel):
         if isinstance(config_file_name, str):
             config_names.append(config_file_name)
         else:
-            # 3.x/4.x WordEmbeddings opens wordembedding_config.json; check it or tokenizer_class goes unchecked
+            # 3.x/4.x WordEmbeddings opens wordembedding_config.json, which names tokenizer_class.
             legacy = FastSentenceTransformer._LEGACY_MODULE_CONFIG_FILES.get(
                 getattr(module_class, "__name__", "")
             )
@@ -2586,7 +2452,7 @@ class FastSentenceTransformer(FastModel):
                         f"`trust_remote_code=True` to allow custom code to be run."
                     ) from exception
                 except EntryNotFoundError:
-                    # A genuine 404 means this module ships no such config, so there is no class ref in it to check.
+                    # A genuine 404 means the module ships no such config, so there is no class ref to check.
                     continue
                 except Exception as exception:
                     raise ValueError(
@@ -2598,8 +2464,7 @@ class FastSentenceTransformer(FastModel):
                         f"`trust_remote_code=True` to allow custom code to be run."
                     ) from exception
                 folders.append(os.path.dirname(downloaded))
-                # Router.load falls back to config.json when the parsed content is falsey (`if not config:`),
-                # so an empty router_config.json must not stop the walk.
+                # Router.load falls back to config.json when router_config.json is empty, so keep walking.
                 try:
                     with open(downloaded, encoding = "utf8") as handle:
                         content = json.load(handle)
@@ -2650,7 +2515,7 @@ class FastSentenceTransformer(FastModel):
         cache_dir = None,
         revision = None,
     ) -> tuple[OrderedDict, bool]:
-        """Load modules from modules.json, else fall back to hard-coded modules. Returns (modules, no_modules_json)."""
+        """Load modules from modules.json, else hard-coded ones; returns (modules, no_modules_json)."""
         from sentence_transformers.util import load_dir_path
         from sentence_transformers.models import Pooling, Normalize, Transformer
 
@@ -2680,7 +2545,7 @@ class FastSentenceTransformer(FastModel):
                         cache_dir = cache_dir,
                         revision = revision,
                     )
-                    # Stock load() would re-read the weights unpatched; a subclass's own load() may restore its state, so keep it.
+                    # Stock load() would re-read the weights unpatched; a subclass's own load() may restore its state.
                     is_transformer_module = (
                         isinstance(module_class, type)
                         and issubclass(module_class, Transformer)
@@ -2716,12 +2581,19 @@ class FastSentenceTransformer(FastModel):
                                 revision = revision,
                             )
                         except Exception as e:
-                            # Hub repos hold no 2_Normalize folder, which sentence-transformers >= 6 reports as missing.
-                            if module_class is Normalize:
-                                modules[name] = Normalize()
+                            if module_class is not Normalize:
+                                print(
+                                    f"Unsloth Warning: Could not download module {module_path}: {e}"
+                                )
                                 continue
-                            print(f"Unsloth Warning: Could not download module {module_path}: {e}")
-                            continue
+                            load_path = None
+
+                    # Older Normalize modules saved no files. A missing relative path looks like a Hub ID.
+                    if module_class is Normalize and (
+                        load_path is None or not os.path.isdir(load_path)
+                    ):
+                        modules[name] = Normalize()
+                        continue
 
                     FastSentenceTransformer._check_module_config_class_refs(
                         load_path, class_ref, model_name, trust_remote_code, module_class
@@ -2763,7 +2635,7 @@ class FastSentenceTransformer(FastModel):
 
         return modules, True
 
-    # Encoder model types that benefit from native torch.compile instead of Unsloth patching.
+    # Encoder model types that use native torch.compile, not Unsloth patching.
     ENCODER_MODEL_TYPES = {
         "mpnet",
         "bert",
@@ -2782,13 +2654,13 @@ class FastSentenceTransformer(FastModel):
         grad_accum = None,
         max_seq_length = None,
     ):
-        """Estimate the minimum training steps for torch.compile to pay off (with a 1.2x safety margin), from empirical benchmarks. Optional batch_size / grad_accum / max_seq_length give a coarse, conservative pre-run adjustment with no runtime measurements."""
+        """Estimate the minimum training steps for torch.compile to pay off, from empirical benchmarks."""
         if hasattr(model, "__getitem__"):
             try:
                 inner = model[0].auto_model
                 params = sum(p.numel() for p in inner.parameters())
             except:
-                params = 100_000_000  # Default to 100M if can't determine
+                params = 100_000_000
         else:
             params = sum(p.numel() for p in model.parameters())
 
@@ -2803,7 +2675,7 @@ class FastSentenceTransformer(FastModel):
 
         params_m = params / 1e6
 
-        # Empirical formula from benchmarks with batch_size=2, grad_accum=4: small models carry high fixed overhead and a lower speedup, large models scale warmup but gain significantly.
+        # Empirical fit from benchmarks with batch_size=2, grad_accum=4; small models have high fixed overhead.
         if params_m < 50:
             estimated_warmup = 35 + params_m * 0.3
             base_speedup = 1.35
@@ -2825,7 +2697,6 @@ class FastSentenceTransformer(FastModel):
 
         threshold = breakeven * 1.2
 
-        # Optional adjustment based on expected work per step, using only pre-run information (batch size, grad accum, seq length).
         generic_scale = 1.0
         fast_scale = 1.0
         if batch_size is not None or grad_accum is not None or max_seq_length is not None:
@@ -2838,7 +2709,7 @@ class FastSentenceTransformer(FastModel):
 
             bs = max(1, bs)
             ga = max(1, ga)
-            # Guard against unbounded tokenizer.model_max_length
+            # tokenizer.model_max_length may be unbounded.
             seq = max(64, min(seq, 8192))
 
             ref_bs, ref_ga, ref_seq = 2, 4, 512
@@ -2865,11 +2736,10 @@ class FastSentenceTransformer(FastModel):
         else:
             final_threshold = generic_threshold
 
-        # Reduce mpnet overestimation slightly.
+        # The estimate runs high for mpnet.
         if model_type == "mpnet":
             final_threshold *= 0.7
 
-        # Lower bound to avoid compiling on extremely short runs.
         return int(max(20, final_threshold))
 
     @staticmethod
@@ -2885,7 +2755,6 @@ class FastSentenceTransformer(FastModel):
 
     @staticmethod
     def _apply_torch_compile(model, mode = "default"):
-        """Apply torch.compile to a SentenceTransformer model (with an accelerate unwrap_model bug workaround)."""
         if os.environ.get("UNSLOTH_COMPILE_DISABLE", "0") == "1":
             print("Unsloth: UNSLOTH_COMPILE_DISABLE=1, so skipping torch.compile of the encoder.")
             return model
@@ -2899,7 +2768,7 @@ class FastSentenceTransformer(FastModel):
                 model[0].model = compiled
             else:
                 model[0].auto_model = compiled
-            # Works around an accelerate unwrap_model bug: with a compiled inner model accelerate sees has_compiled_regions() True and then fails on model.__dict__["_orig_mod"], so set it.
+            # accelerate's unwrap_model reads model.__dict__["_orig_mod"] when the inner model is compiled.
             model.__dict__["_orig_mod"] = model
         else:
             model = torch.compile(model, mode = mode)
@@ -2910,16 +2779,16 @@ class FastSentenceTransformer(FastModel):
         model_name,
         max_seq_length = None,
         dtype = None,
-        load_in_4bit = False,  # Changed default: 4-bit is slow for encoders
+        load_in_4bit = False,  # 4-bit is slow for encoders.
         load_in_8bit = False,
-        load_in_16bit = True,  # Changed default: 16-bit is optimal for encoders
+        load_in_16bit = True,
         full_finetuning = False,
         token = None,
         device_map = DEFAULT_DEVICE_MAP,
         rope_scaling = None,
         fix_tokenizer = True,
         trust_remote_code = False,
-        use_gradient_checkpointing = False,  # Changed default: conflicts with torch.compile
+        use_gradient_checkpointing = False,  # Conflicts with torch.compile.
         resize_model_vocab = None,
         revision = None,
         use_exact_model_name = False,
@@ -2960,9 +2829,9 @@ class FastSentenceTransformer(FastModel):
             proxies = kwargs.get("proxies", None),
         )
 
-        # The other leaf loaders resolve the "unsloth" sentinel by planning; this one declines. st_device below hands device_map to SentenceTransformer(device=), which ends in self.to(device): the sentinel raises there, and that same .to() would pull a split model back onto one card. The env-var opt-in is resolved too, or UNSLOTH_AUTO_DEVICE_MAP=1 asks for a plan without naming the sentinel.
+        # SentenceTransformer ends in self.to(device), which rejects "unsloth" and would collapse a split model.
         device_map = requested_device_map(device_map)
-        # Always "sequential", never the asked-for name's own declined value: the st_device blocks normalise only dicts, "auto" and "sequential", so "balanced" would reach .to("balanced"). isinstance first, since a caller's explicit dict is unhashable and `in` alone raises.
+        # Always "sequential": the st_device blocks do not normalise "balanced", which .to() rejects.
         if isinstance(device_map, str) and device_map in _PLANNED_DEVICE_MAPS:
             print(
                 "Unsloth: Not planning a device map; SentenceTransformer moves the assembled "
@@ -2970,9 +2839,8 @@ class FastSentenceTransformer(FastModel):
             )
             device_map = "sequential"
 
-        # Validate the load modes BEFORE the prefetch so a bad config fails without downloading weights; guarded on not for_inference, since that branch never used these flags.
+        # Validate load modes before the prefetch so a bad config fails without downloading weights.
         if not for_inference:
-            # sanity check, thanks Etherl:
             if full_finetuning and (load_in_4bit or load_in_8bit):
                 print(
                     "Unsloth: You selected full finetuning support, but 4bit / 8bit is enabled - disabling LoRA / QLoRA."
@@ -2990,7 +2858,7 @@ class FastSentenceTransformer(FastModel):
                     "If you want 8bit finetuning, set both `load_in_16bit = False` and `load_in_8bit = True`"
                 )
 
-        # Prefetch so the ST load below is a cache hit. weights_at_root stays False, since ST component weights live in per-module subfolders.
+        # weights_at_root stays False: ST component weights live in per-module subfolders.
         _st_prefetched = maybe_prefetch_hf_snapshot(
             model_name,
             token = token,
@@ -2999,13 +2867,13 @@ class FastSentenceTransformer(FastModel):
             or kwargs.get("cache_folder")
             or os.environ.get("SENTENCE_TRANSFORMERS_HOME"),
             local_files_only = kwargs.get("local_files_only", False),
-            # Forward force_download so the refresh happens in the killable child, then clear it so the in-process ST load reuses the warm cache instead of re-downloading over unguarded Xet.
+            # Force the refresh in the killable child; it is cleared below so the ST load reuses the cache.
             force_download = kwargs.get("force_download", False),
         )
         if _st_prefetched and kwargs.get("force_download", False):
             kwargs["force_download"] = False
 
-        # With for_inference == True, skip Unsloth optimizations to avoid torch compile issues.
+        # For inference, skip Unsloth optimizations to avoid torch.compile issues.
         if for_inference:
             st_device = device_map
             if isinstance(st_device, dict) or (
@@ -3013,7 +2881,7 @@ class FastSentenceTransformer(FastModel):
             ):
                 st_device = None
 
-            # Propagate dtype to model_kwargs, else inference defaults to float32.
+            # Pass dtype through model_kwargs, else inference defaults to float32.
             model_kwargs = kwargs.get("model_kwargs", {})
             model_kwargs["dtype"] = dtype if dtype is not None else "auto"
 
@@ -3035,7 +2903,7 @@ class FastSentenceTransformer(FastModel):
                 if k in kwargs:
                     st_kwargs[k] = kwargs[k]
 
-            # ST takes cache_folder, not cache_dir: map cache_dir onto it so this load hits the warm cache (None lets ST honor SENTENCE_TRANSFORMERS_HOME, matching the prefetch).
+            # SentenceTransformer takes cache_folder, not cache_dir; None lets it honor SENTENCE_TRANSFORMERS_HOME.
             _st_cache = kwargs.get("cache_dir") or kwargs.get("cache_folder")
             if _st_cache is not None:
                 st_kwargs["cache_folder"] = _st_cache
@@ -3061,8 +2929,7 @@ class FastSentenceTransformer(FastModel):
             with _adapter_base_loader(model_name, **_adapter_kwargs):
                 st_model = SentenceTransformer(model_name, **st_kwargs)
                 check_mixed_gpu_placement(getattr(st_model[0], "auto_model", st_model), dtype)
-            # unsupported GPUs emulate bfloat16 slowly; float16 can yield non-finite activations.
-            # A model on a gfx10 card has no bf16 even when the current card does.
+            # float16 can yield non-finite activations; the model's card may lack bf16 even if the current one has it.
             if (
                 dtype is None
                 and (
@@ -3115,12 +2982,12 @@ class FastSentenceTransformer(FastModel):
             if config_kwargs and config is not None:
                 kwargs["config"] = config
 
-        # Fast encoder path: native torch.compile for encoder models (6x speedup), bypassing Unsloth's auto-compiler, whose @torch.compiler.disable decorators error for encoders on torch 2.9+. UNSLOTH_COMPILE_DISABLE=1 keeps the path and skips only its torch.compile (_apply_torch_compile).
+        # Unsloth's @torch.compiler.disable decorators error for encoders on torch 2.9+, so use native compile.
         is_encoder_model = model_type.lower() in FastSentenceTransformer.ENCODER_MODEL_TYPES
         # Only the fallback loader forwards load_in_8bit; UNSLOTH_COMPILE_DISABLE=1 kept 8-bit encoders there.
         keep_8bit = load_in_8bit and os.environ.get("UNSLOTH_COMPILE_DISABLE", "0") == "1"
         if is_encoder_model and not keep_8bit:
-            # torch.compile mode "default" is safest for PEFT/LoRA training; "reduce-overhead" uses CUDA Graphs, which are incompatible with PEFT.
+            # "reduce-overhead" uses CUDA Graphs, which are incompatible with PEFT.
             compile_mode = "default"
 
             if dtype is None:
@@ -3128,7 +2995,7 @@ class FastSentenceTransformer(FastModel):
                     dtype = torch.float16 if not SUPPORTS_BFLOAT16 else torch.bfloat16
                 else:
                     dtype = torch.float32
-            # XPU runs an explicit bf16 request (emulated if need be), as before the native-bf16 probe.
+            # XPU runs an explicit bf16 request, emulated if need be.
             elif (
                 dtype == torch.bfloat16 and not SUPPORTS_BFLOAT16 and not xpu_keeps_explicit_bf16()
             ):
@@ -3177,7 +3044,7 @@ class FastSentenceTransformer(FastModel):
                     f"Unsloth: Using fast encoder path for {model_type} (torch.compile{sdpa_str})"
                 )
 
-            # Handle 4-bit quantization via BitsAndBytesConfig; when quantizing, device must be handled by accelerate.
+            # When quantizing, accelerate must handle the device.
             if load_in_4bit:
                 from transformers import BitsAndBytesConfig
 
@@ -3203,7 +3070,7 @@ class FastSentenceTransformer(FastModel):
                 elif is_mpnet:
                     FastSentenceTransformer._patch_mpnet_v5()
 
-            # ST takes cache_folder, not cache_dir: map cache_dir onto it so this load hits the warm cache (None lets ST honor SENTENCE_TRANSFORMERS_HOME, matching the prefetch).
+            # ST takes cache_folder, not cache_dir: map cache_dir onto it so this load hits the warm cache.
             _validated = FastSentenceTransformer._check_modules_json_types(
                 model_name,
                 token,
@@ -3253,10 +3120,10 @@ class FastSentenceTransformer(FastModel):
                 save_method = "merged_16bit",
                 **save_kwargs,
             ):
-                # tokenizer and save_method are positional to match FastLanguageModel.save_pretrained_merged(dir, tokenizer, save_method = ...), which is how the docs and notebooks call it; keyword callers are unaffected.
+                # tokenizer and save_method are positional to match FastLanguageModel.save_pretrained_merged.
                 save_method = _normalize_save_method(save_method)
                 if save_method not in ("merged_16bit", None):
-                    # Refused before anything is written: this path merges and unloads unconditionally, so accepting "lora" would write full weights for a request to write adapters.
+                    # This path always merges, so accepting "lora" would write full weights for an adapter request.
                     raise NotImplementedError(
                         f"Unsloth: save_method = {save_method!r} is not "
                         f"supported for this SentenceTransformer; only "
@@ -3327,7 +3194,6 @@ class FastSentenceTransformer(FastModel):
             st_model._unsloth_trust_remote_code = trust_remote_code
             return st_model
 
-        # Warn if using 4-bit with an encoder: it is slow due to dequantization overhead.
         if is_encoder_model and load_in_4bit:
             print("Unsloth Warning: 4-bit quantization adds ~2.3x overhead for encoder models.")
             print("Consider using load_in_16bit=True for better performance.")
@@ -3339,13 +3205,12 @@ class FastSentenceTransformer(FastModel):
             if supported:
                 kwargs["add_pooling_layer"] = False
 
-        # fp8 is not supported, so force it off.
         fp8 = kwargs.pop("load_in_fp8", None)
         if fp8:
             logging.info("Unsloth: Disabling fp8 for model")
         load_in_fp8 = False
 
-        # Fix for Snowflake/snowflake-arctic-embed-l-v2.0: it has pooler weights irrelevant to training, but unsloth throws when UNSLOTH_WARN_UNINITIALIZED == 1 and it sees unused weights.
+        # snowflake-arctic-embed-l-v2.0 has unused pooler weights; UNSLOTH_WARN_UNINITIALIZED=1 makes unsloth throw.
         old_environ = os.environ.get("UNSLOTH_WARN_UNINITIALIZED", "1")
         os.environ["UNSLOTH_WARN_UNINITIALIZED"] = "0"
 
@@ -3361,7 +3226,7 @@ class FastSentenceTransformer(FastModel):
         elif is_mpnet:
             FastSentenceTransformer._patch_mpnet_v5()
 
-        # No modules.json means forcing 16-bit: saving is custom for these models and 4-bit would need dequant in save_pretrained_merged. Resolve the warmed cache: hf_hub_download ignores SENTENCE_TRANSFORMERS_HOME, so pass it as cache_dir.
+        # hf_hub_download ignores SENTENCE_TRANSFORMERS_HOME, so pass it as cache_dir.
         has_modules_json = (
             FastSentenceTransformer._module_path(
                 model_name,
@@ -3369,7 +3234,6 @@ class FastSentenceTransformer(FastModel):
                 cache_dir = kwargs.get("cache_dir")
                 or kwargs.get("cache_folder")
                 or os.environ.get("SENTENCE_TRANSFORMERS_HOME"),
-                # Same revision as the weight load so modules hit the warm (None = default branch).
                 revision = revision,
             )
             is not None
@@ -3383,12 +3247,12 @@ class FastSentenceTransformer(FastModel):
             load_in_4bit = False
             load_in_16bit = True
 
-        # The fallback FastModel load reads HF cache_dir, not ST's cache_folder/SENTENCE_TRANSFORMERS_HOME, so point it at the warmed cache, but only when no explicit cache_dir was passed.
+        # FastModel reads HF cache_dir, not ST's cache_folder or SENTENCE_TRANSFORMERS_HOME.
         _st_cache_dir = kwargs.get("cache_folder") or os.environ.get("SENTENCE_TRANSFORMERS_HOME")
         if _st_cache_dir is not None and "cache_dir" not in kwargs:
             kwargs["cache_dir"] = _st_cache_dir
 
-        # The decline above only spends the sentinel on our copy: strip the marker before the nested load, or FastModel reads it as "nobody chose this" and re-upgrades it under UNSLOTH_AUTO_DEVICE_MAP. A plain value rather than pinning the env var, since os.environ is process-wide.
+        # Strip the marker, or FastModel re-upgrades the device map under UNSLOTH_AUTO_DEVICE_MAP.
         device_map = unmarked_device_map(device_map)
         try:
             model, tokenizer = FastModel.from_pretrained(
@@ -3433,7 +3297,6 @@ class FastSentenceTransformer(FastModel):
             max_seq_length,
             pooling_mode,
             trust_remote_code = trust_remote_code,
-            # Same resolved cache as above so the fallback module loads hit the warm cache, not Xet, and the same revision as the weight load (None = default branch).
             cache_dir = kwargs.get("cache_dir")
             or kwargs.get("cache_folder")
             or os.environ.get("SENTENCE_TRANSFORMERS_HOME"),
@@ -3453,7 +3316,7 @@ class FastSentenceTransformer(FastModel):
 
         # sentence-transformers 2.x has no local_files_only parameter, so only pass it when set.
         _local_only = {"local_files_only": True} if kwargs.get("local_files_only") else {}
-        # sentence-transformers >= 6 re-raises Hub errors other than "not found" here; the weights already loaded, so warn rather than fail.
+        # sentence-transformers >= 6 re-raises some Hub errors here; the weights already loaded, so only warn.
         try:
             st_config_path = load_file_path(
                 model_name,
@@ -3485,10 +3348,10 @@ class FastSentenceTransformer(FastModel):
             save_method = "merged_16bit",
             **kwargs,
         ):
-            # Positional to match FastLanguageModel.save_pretrained_merged; see the note on the other definition above. This path forwards to that merge, which understands every save_method.
+            # tokenizer and save_method are positional to match FastLanguageModel.save_pretrained_merged.
             save_method = _normalize_save_method(save_method)
             if self.no_modules and save_method not in ("merged_16bit", None):
-                # The no_modules branch below merges and unloads unconditionally and drops save_method, so accepting "lora" here would return full weights for a request to write adapters.
+                # The no_modules branch below always merges, so "lora" would write full weights for an adapter request.
                 raise NotImplementedError(
                     f"Unsloth: save_method = {save_method!r} is not supported "
                     f"for this SentenceTransformer: no modules.json was found, "
@@ -3500,7 +3363,6 @@ class FastSentenceTransformer(FastModel):
 
             if _is_adapter_save_method(save_method):
                 # Nothing here writes base weights: the result would be modules.json plus an orphan adapter.
-                # Save the adapter with self[0].auto_model.save_pretrained(...).
                 raise NotImplementedError(
                     f"Unsloth: save_method = {save_method!r} is not supported for a "
                     f"SentenceTransformer: `save_pretrained_merged` writes a loadable "
@@ -3516,7 +3378,6 @@ class FastSentenceTransformer(FastModel):
                 f for f in adapter_files if os.path.exists(os.path.join(save_directory, f))
             }
 
-            # sentence-transformers config and modules are only saved if save_pretrained is called.
             self.save_pretrained(save_directory)
 
             # Remove LoRA adapters only if they were created by save_pretrained, not pre-existing.
@@ -3630,7 +3491,7 @@ class FastSentenceTransformer(FastModel):
         bias = "none",
         layers_to_transform = None,
         layers_pattern = None,
-        use_gradient_checkpointing = False,  # Changed default: conflicts with torch.compile
+        use_gradient_checkpointing = False,  # Conflicts with torch.compile
         # None keeps the caller's RNG (#14327); pass an int for a fixed LoRA init.
         random_state = None,
         max_seq_length = 2048,
@@ -3695,7 +3556,6 @@ class FastSentenceTransformer(FastModel):
                         gc_enabled = bool(_gc_for_kbit)
                     except ValueError as e:
                         if "does not support gradient checkpointing" in str(e):
-                            # The model does not support gradient checkpointing, so disable it.
                             print(
                                 f"Unsloth Warning: {inner_model.__class__.__name__} does not support gradient checkpointing. Skipping."
                             )
@@ -3709,7 +3569,7 @@ class FastSentenceTransformer(FastModel):
                         else:
                             raise
 
-                # Enable gradient checkpointing if requested, only for non-quantized models, since prepare_model handles the rest.
+                # prepare_model_for_kbit_training handles gradient checkpointing for quantized models.
                 elif use_gradient_checkpointing and use_gradient_checkpointing != False:
                     if hasattr(inner_model, "gradient_checkpointing_enable"):
                         try:
@@ -3729,7 +3589,7 @@ class FastSentenceTransformer(FastModel):
                                     f"Unsloth Warning: {inner_model.__class__.__name__} does not support gradient checkpointing. Skipping."
                                 )
 
-                # Seed like FastModel.get_peft_model; an omitted seed arrives here as 3407 + call count.
+                # Seed before the LoRA init, as FastModel.get_peft_model does.
                 if random_state is not None:
                     from transformers import set_seed as transformers_set_seed
                     transformers_set_seed(random_state)
@@ -3758,7 +3618,6 @@ class FastSentenceTransformer(FastModel):
                     from ._utils import _prepare_model_for_qat
                     peft_model = _prepare_model_for_qat(peft_model, qat_scheme)
 
-                # Determine the compile mode, only if not using gradient checkpointing, and re-enable torch.compile when gradient checkpointing was requested but could not be enabled.
                 compile_mode = getattr(model, "_compile_mode", "default")
                 if compile_mode is None and not gc_enabled:
                     compile_mode = "default"
@@ -3791,7 +3650,7 @@ class FastSentenceTransformer(FastModel):
             transformer_module = model[0]
             inner_model = transformer_module.auto_model
 
-            # Multimodal embedding models carry vision / audio towers that text batches never run: an explicit leaf list would also adapt them, adding dead adapters and DDP unused-parameter errors. Default to the text model; gated on the towers so text-only models keep their old routing.
+            # Text batches never run the towers: adapting them adds dead adapters and DDP unused-parameter errors.
             if any(
                 getattr(inner_model, name, None) is not None
                 for name in ("vision_tower", "audio_tower")
@@ -3847,14 +3706,13 @@ class FastSentenceTransformer(FastModel):
 
 
 def _patch_sentence_transformer_trainer():
-    """Patch SentenceTransformerTrainer to automatically apply torch.compile when training steps exceed the breakeven threshold. Called automatically when this module is imported."""
     try:
         from sentence_transformers import SentenceTransformerTrainer
     except ImportError:
-        return  # sentence_transformers not installed
+        return
 
     if getattr(SentenceTransformerTrainer, "_unsloth_auto_compile_patched", False):
-        return  # Already patched
+        return
 
     from functools import wraps
 
@@ -3922,8 +3780,7 @@ def _patch_sentence_transformer_trainer():
         _original_init(self, *args, **kwargs)
         _check_live_placement(self)
 
-        # Disable mixed precision for a forced float32 model (matches rl.py). Read from the model, not
-        # UNSLOTH_FORCE_FLOAT32: that is process wide, and the fast encoder route never resets it.
+        # Read from the model: UNSLOTH_FORCE_FLOAT32 is process wide and the fast encoder route never resets it.
         from ._utils import _model_forced_float32
 
         if _model_forced_float32(getattr(self, "model", None)):
@@ -3960,7 +3817,6 @@ def _patch_sentence_transformer_trainer():
 
 
 def _patch_st_trainer_load_from_checkpoint():
-    # Parameterless modules (Pooling, Normalize) make next(module.parameters()) raise StopIteration; route through the SentenceTransformer's device property instead.
     try:
         from sentence_transformers import SentenceTransformerTrainer
     except ImportError:
@@ -4070,7 +3926,7 @@ def _patch_st_trainer_load_from_checkpoint():
             fresh = module_cls.load(module_dir)
             if not isinstance(fresh, module_cls):
                 raise RuntimeError(f"Unsloth: Module {idx} reload returned wrong type.")
-            # Parameterless modules (Pooling, Normalize) make next(module.parameters()) raise StopIteration, so route through the SentenceTransformer's device property instead.
+            # Parameterless modules (Pooling, Normalize) make next(module.parameters()) raise StopIteration.
             try:
                 fresh.to(self.model.device)
             except AttributeError:
@@ -4088,8 +3944,7 @@ def _patch_st_trainer_load_from_checkpoint():
 
 
 def _patch_pooling_float16_accumulation():
-    """Pool float16 token embeddings in float32 (float16 sums pass 65504, go inf, then NaN in
-    Normalize); bf16 and fp32 are left alone; the pooled vector stays float32."""
+    """Pool float16 embeddings in float32: float16 sums pass 65504, go inf, then NaN in Normalize."""
     try:
         from sentence_transformers.models import Pooling
     except Exception:

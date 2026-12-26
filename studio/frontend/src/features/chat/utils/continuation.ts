@@ -25,14 +25,15 @@ import { providerCompactionPart } from "./provider-compaction.ts";
 /** Why a turn ended before the model was done. `context_window` is a `length` cut the same
  *  request can never fit into, hence its own reason. `empty` is a clean finish that produced
  *  nothing, which is a failure to report rather than an answer. `quote_cut` flags a
- *  possible mid-quote stop. */
+ *  possible mid-quote stop. `repeating` was ended by Studio: the model wrote the same text over and over. */
 export type IncompleteReason =
   | "length"
   | "cancelled"
   | "interrupted"
   | "context_window"
   | "empty"
-  | "quote_cut";
+  | "quote_cut"
+  | "repeating";
 
 export type IncompleteInfo = {
   reason: IncompleteReason;
@@ -56,6 +57,7 @@ const INCOMPLETE_REASONS: readonly IncompleteReason[] = [
   "context_window",
   "empty",
   "quote_cut",
+  "repeating",
 ];
 
 const MIN_OVERLAP = 12;
@@ -113,6 +115,7 @@ const STATUS_REASON: Record<
   // Not `cancelled` (reload drops the stamped reason) nor `error` (red box over the bar).
   empty: "length",
   quote_cut: "length",
+  repeating: "length",
 };
 
 export function restoredAssistantStatus(
@@ -133,9 +136,7 @@ export function isInterruptedGeneration(
   return (
     status?.type === "incomplete" &&
     status.reason === "error" &&
-    status.error == null &&
-    custom?.generationStatus === "failed" &&
-    custom.generationInterrupted === true &&
+    custom?.generationInterrupted === true &&
     readIncompleteInfo(metadata)?.reason === "interrupted"
   );
 }
@@ -147,6 +148,7 @@ const INCOMPLETE_LABELS: Record<IncompleteReason, string> = {
   context_window: "Response filled the model's context window",
   empty: "The model returned an empty response",
   quote_cut: "This response may have ended early",
+  repeating: "Stopped because the model kept repeating the same text",
 };
 
 export function incompleteLabel(reason: IncompleteReason): string {
@@ -160,6 +162,7 @@ const INCOMPLETE_NOTICE_KEYS: Record<IncompleteReason, TranslationKey> = {
   context_window: "chatExtras.continuation.notice.contextWindow",
   empty: "chatExtras.continuation.notice.empty",
   quote_cut: "chatExtras.continuation.notice.quoteCut",
+  repeating: "chatExtras.continuation.notice.repeating",
 };
 
 export function incompleteNoticeKey(reason: IncompleteReason): TranslationKey {
@@ -170,6 +173,7 @@ const INCOMPLETE_REMEDY_KEYS: Partial<Record<IncompleteReason, TranslationKey>> 
   context_window: "chatExtras.continuation.remedy.contextWindow",
   empty: "chatExtras.continuation.remedy.empty",
   quote_cut: "chatExtras.continuation.remedy.quoteCut",
+  repeating: "chatExtras.continuation.remedy.repeating",
 };
 
 export function incompleteRemedyKey(
@@ -219,7 +223,7 @@ export function joinContinuation(
   return `${partial}${stripContinuationOverlap(partial, continuation)}`;
 }
 
-/** Never run isRestart per arrival: Stop would persist the continuation alone. */
+/** Per-arrival isRestart would let Stop persist the continuation alone. */
 export function createContinuationMerger(
   partial: string,
   repair: boolean,
@@ -234,7 +238,6 @@ export function createContinuationMerger(
   };
 }
 
-/** Infers a cut from the token budget when no finish_reason came; a turn's count sums all its requests. */
 export function budgetImpliesTruncation({
   isMlx,
   maxTokens,
@@ -285,6 +288,29 @@ export function isContinuableContent(
     return false;
   }
   return hasText || (thought && hasReasoning) || replay;
+}
+
+export type CarriedTurn = { content: unknown[]; metadata?: unknown };
+
+/** Calls cut off without a result are dropped, so the model makes them again. */
+export function splitInterruptedToolTurn(
+  content: readonly unknown[] | undefined,
+): { finished: unknown[]; tail: unknown[] } | null {
+  const typeOf = (part: unknown) => (part as { type?: string })?.type;
+  if (!content?.some((part) => typeOf(part) === "tool-call")) {
+    return null;
+  }
+  const kept = content.filter(
+    (part) =>
+      typeOf(part) !== "source" &&
+      (typeOf(part) !== "tool-call" ||
+        (part as { result?: unknown }).result != null),
+  );
+  let end = kept.length;
+  while (end > 0 && ["text", "reasoning"].includes(typeOf(kept[end - 1]) ?? "")) {
+    end -= 1;
+  }
+  return { finished: kept.slice(0, end), tail: kept.slice(end) };
 }
 
 export type ContinueBlocker = "tools" | "sources";
@@ -421,6 +447,7 @@ export type ContinuationRequest = {
   providerCompactionModelId?: string;
   providerCompactionConnectionKey?: string;
   priorTiming?: PriorPassTiming;
+  carried?: CarriedTurn;
 };
 
 type ProviderCompactionContinuationFields = Pick<
@@ -499,8 +526,14 @@ export function readContinuationRequest(
         providerCompactionModelId?: unknown;
         providerCompactionConnectionKey?: unknown;
         priorTiming?: unknown;
+        carried?: { content?: unknown; metadata?: unknown };
       }
     | undefined;
+  const carriedContent = request?.carried?.content;
+  const carried =
+    Array.isArray(carriedContent) && carriedContent.length > 0
+      ? { content: carriedContent, metadata: request?.carried?.metadata }
+      : null;
   const partial = typeof request?.partial === "string" ? request.partial : "";
   const reasoning =
     typeof request?.reasoning === "string" && request.reasoning.trim()
@@ -518,7 +551,7 @@ export function readContinuationRequest(
       answerParts.length > 0 ||
       geminiReplayTurns.length > 0,
   );
-  if (!partial && !reasoning && !hasGeminiReplay) {
+  if (!partial && !reasoning && !hasGeminiReplay && !carried) {
     return null;
   }
   const duration = request?.reasoningDuration;
@@ -541,6 +574,7 @@ export function readContinuationRequest(
     ...(geminiReplayTurns.length > 0 ? { geminiReplayTurns } : {}),
     ...providerCompactionFields(request),
     ...(priorTiming ? { priorTiming } : {}),
+    ...(carried ? { carried } : {}),
   };
 }
 
@@ -586,7 +620,7 @@ export function shouldAutoContinue(
   return (spent.get(key) ?? 0) < limit;
 }
 
-/** Call before the run starts, so a failed run still spends budget. */
+/** Call before the run so failures spend budget. */
 export function recordAutoContinue(key: string): void {
   spent.set(key, (spent.get(key) ?? 0) + 1);
 }
@@ -595,12 +629,11 @@ export function autoContinueCount(key: string | null | undefined): number {
   return key ? (spent.get(key) ?? 0) : 0;
 }
 
-/** A lease, so a crashed tab cannot block forever; hidden tabs tick about once a minute. */
+/** A lease, so a crashed tab can't block forever; hidden tabs tick about once a minute. */
 export const AUTO_CONTINUE_LEASE_TTL_MS = 180_000;
 
 export const AUTO_CONTINUE_LEASE_RENEW_MS = 30_000;
 
-/** Finished records stop a stale second tab from continuing again. */
 export const AUTO_CONTINUE_CONTINUED_TTL_MS = 86_400_000;
 
 export const AUTO_CONTINUE_LEASE_KEY = "unsloth_chat_auto_continue_leases";
@@ -993,7 +1026,7 @@ export function createAutoContinueLeaseKeeper({
     const at = now();
     for (const [id, hold] of [...holds]) {
       if (hold.settled && !hold.armed && hold.ownsTheKey) {
-        // Discard, not release, so Stop during preflight writes no `done` marker.
+        // No release: Stop in preflight must not write `done`.
         holds.delete(id);
         continue;
       }
@@ -1096,7 +1129,7 @@ export function runStartedThisSession(
   return Boolean(messageId) && startedThisSession.has(messageId as string);
 }
 
-/** The budget is per turn but the claim is per message; check both or a spinner never resolves. */
+/** The claim is per message, budget per turn; check both or a spinner sticks. */
 export function shouldAutoContinueMessage(
   messageId: string | null | undefined,
   reason: IncompleteReason | null | undefined,

@@ -37,7 +37,7 @@ def _config():
     from transformers import AutoConfig
 
     config = AutoConfig.from_pretrained(TINY)
-    # Tiny widths (8) are below the fp8 GEMM minimum (dims % 16): nothing would convert.
+    # Widths of 8 are below the fp8 GEMM minimum (dims % 16), so nothing would convert.
     config.hidden_size, config.intermediate_size, config.head_dim = 64, 128, 16
     return config
 
@@ -83,7 +83,7 @@ def _float8_full():
 
 
 def _float8_subclass():
-    # torchao's own conversion (no Unsloth markers), then a renamed Float8Linear subclass.
+    # torchao's own conversion, so no Unsloth markers.
     from torchao.float8 import Float8LinearConfig, convert_to_float8_training
     from torchao.float8.float8_linear import Float8Linear
 
@@ -133,6 +133,20 @@ def test_low_precision_training_is_refused_under_pp_before_the_split(kind, layou
     assert _snapshot(model) == before, "a parameter moved before the refusal"
 
 
+@pytest.mark.parametrize("stored", ["compressed-tensors", "fp8", "gguf"])
+def test_a_model_stored_in_low_precision_trains_under_pp_and_the_refusal_says_so(stored):
+    """The pp rule covers float8_training only; a quantized file is another mode."""
+    model = _lora(_model())
+    model.config.quantization_config = {"quant_method": stored}
+    assert caps.query_from(None, None, model).mode == "qlora"
+    layout = ParallelLayout(tp = 1, dp = 1, world = 2, pp = 2, fsdp2 = False)
+    caps.check_layout(layout, None, model, types.SimpleNamespace(packing = False))
+    with pytest.raises(NotImplementedError) as info:
+        caps.check_layout(layout, None, _fp8_lora_attached(), types.SimpleNamespace(packing = False))
+    said = str(info.value)
+    assert "float8_training" in said and "stored in FP8, NVFP4 or packed GGUF" in said, said
+
+
 @pytest.mark.parametrize("kind", sorted(BUILDERS))
 def test_low_precision_training_with_dp_tp_or_cp_is_not_refused(kind):
     model = BUILDERS[kind]()
@@ -154,7 +168,7 @@ def test_low_precision_training_with_dp_tp_or_cp_is_not_refused(kind):
 
 
 def test_a_float8_request_that_converted_nothing_trains_in_16_bit_and_is_not_refused():
-    # Tiny widths are below the fp8 minimum, so enable_fp8_lora converts nothing and training stays 16 bit.
+    # Tiny widths are below the fp8 minimum, so enable_fp8_lora converts nothing.
     from transformers import AutoConfig, AutoModelForCausalLM
 
     from unsloth.models import float8_training as f8
@@ -202,7 +216,6 @@ def test_models_without_a_low_precision_marker_keep_their_mode():
 
 @pytest.mark.parametrize("env", ["UNSLOTH_PP_SIZE"])
 def test_the_trainer_init_check_refuses_before_the_split(clean_env, env):
-    """models/_utils._parallel_capabilities_pre runs before the pp split and tp sharding."""
     from unsloth.models import _utils, tp_env
 
     class SFTTrainer:

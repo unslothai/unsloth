@@ -16,7 +16,7 @@ from unsloth.kernels import nf4_gemv
 from unsloth.kernels.nf4_gemv import gemv_nf4
 from unsloth.kernels.utils import _fast_gemv_ctypes
 
-SHAPES = [(4096, 4096), (14336, 4096), (4096, 14336), (1024, 4096)]
+SHAPES = [(4096, 4096), (14336, 4096), (4096, 14336), (1024, 4096), (8192, 3072), (9728, 2560)]
 DTYPES = [torch.float16, torch.bfloat16]
 
 
@@ -62,7 +62,10 @@ def _rel_err(a, ref):
 TOL = {torch.float16: 2e-3, torch.bfloat16: 1.2e-2}
 
 
-@pytest.fixture(params = [None, "narrow", "bytes", "words"], ids = ["auto", "narrow", "bytes", "words"])
+@pytest.fixture(
+    params = [None, "narrow", "one row", "bytes", "words"],
+    ids = ["auto", "narrow", "one row", "bytes", "words"],
+)
 def kernel(request, monkeypatch):
     # "narrow" forces the T4 / L4 large-weight config on this GPU.
     if request.param == "narrow":
@@ -70,6 +73,12 @@ def kernel(request, monkeypatch):
         monkeypatch.setattr(nf4_gemv, "_NARROW_CAPS", (capability,))
         nf4_gemv._gemv_config.cache_clear()
         request.addfinalizer(nf4_gemv._gemv_config.cache_clear)
+    elif request.param == "one row":
+        monkeypatch.setattr(
+            nf4_gemv, "_ONE_ROW_CARDS", {nf4_gemv._card(torch.cuda.current_device())}
+        )
+        nf4_gemv._one_row_tile.cache_clear()
+        request.addfinalizer(nf4_gemv._one_row_tile.cache_clear)
     else:
         monkeypatch.setattr(nf4_gemv, "_FORCE_KERNEL", request.param)
     return request.param
@@ -714,3 +723,32 @@ def test_eager_decode_route_matches_dequantize_matmul(shape, dtype, nested):
     assert _rel_err(got, ref) < TOL[dtype]
     for _ in range(2):
         assert torch.equal(utils.fast_gemv(X, q, s), got)
+
+
+@pytest.mark.parametrize("switch", [True, False], ids = ["on", "off"])
+def test_one_row_tile_is_for_one_row(switch, monkeypatch):
+    monkeypatch.setattr(nf4_gemv, "_ONE_ROW_CARDS", {nf4_gemv._card(torch.cuda.current_device())})
+    monkeypatch.setattr(nf4_gemv, "_ONE_ROW_TILE", switch)
+    monkeypatch.setattr(nf4_gemv, "_TRITON_37", True)
+    nf4_gemv._one_row_tile.cache_clear()
+    nf4_gemv._gemv_config.cache_clear()
+    seen, launch = [], nf4_gemv.launch
+
+    def record(kernel, grid, args, nptrs, constexprs, *rest, **kw):
+        seen.append((constexprs["BLOCK_N"], constexprs["BLOCK_K"], constexprs["M_ROWS"]))
+        return launch(kernel, grid, args, nptrs, constexprs, *rest, **kw)
+
+    monkeypatch.setattr(nf4_gemv, "launch", record)
+    q, s = _quant(9728, 2560, torch.float16)
+    for rows in (1, 3):
+        X = torch.randn(rows, 1, 2560, dtype = torch.float16, device = "cuda")
+        out = torch.empty(rows, 1, 9728, dtype = torch.float16, device = "cuda")
+        nf4_gemv.gemv_nf4_rows(X, *_args(q, s)[:-1], out)
+        W = F.dequantize_4bit(q, s).float()
+        assert _rel_err(out, X.float() @ W.t()) < TOL[torch.float16]
+    nf4_gemv._one_row_tile.cache_clear()
+    nf4_gemv._gemv_config.cache_clear()
+    old = nf4_gemv._gemv_config(9728, 2560, 64, nf4_gemv._capability(X.device.index), True, None)[
+        2:4
+    ]
+    assert seen == [(8, 512, 1) if switch else (*old, 1), (*old, 3)]

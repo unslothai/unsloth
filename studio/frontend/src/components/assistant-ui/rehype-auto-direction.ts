@@ -28,8 +28,8 @@ const BLOCKS = new Set([
   "table",
   "hr",
 ]);
-const LETTER = /\p{L}/u;
-const RTL_LETTER = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/;
+export const LETTER = /\p{L}/u;
+export const RTL_LETTER = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/;
 
 function firstLetter(node: Element | RootContent): string | null {
   if (node.type === "text") {
@@ -81,7 +81,7 @@ export const rehypeAutoDirection: Plugin<[], Root> =
           if (TEXT_BLOCKS.has(node.tagName)) {
             node.properties.dir = "auto";
           } else if (CONTAINERS.has(node.tagName)) {
-            // Set ltr too, or English lists inside RTL ones inherit rtl.
+            // Set ltr too, or English lists in RTL ones inherit rtl.
             const letter = firstLetter(node);
             if (letter) {
               node.properties.dir = RTL_LETTER.test(letter) ? "rtl" : "ltr";

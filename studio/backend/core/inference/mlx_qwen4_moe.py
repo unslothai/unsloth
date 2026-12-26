@@ -37,7 +37,7 @@ _TEXT_DEFAULTS = {
 _VISION_TYPES = ("qwen4_moe", "qwen4_moe_vision")
 _LM_MODULE = "mlx_lm.models.qwen4_moe"
 _EXPERT_RE = re.compile(r"^(.*\.mlp\.experts)\.(\d+)\.(gate_proj|up_proj|down_proj)\.weight$")
-# Outside the language model (vision tower, MTP head): the layout checks skip them and conversions pass them through.
+# Outside the language model: layout checks skip these and conversions pass them through.
 _PASSTHROUGH_PREFIXES = ("vision_tower.", "model.visual.", "model.vision_tower.", "mtp.")
 
 
@@ -333,7 +333,6 @@ _LM_NGRAM_HEAD_RE = re.compile(r"\.ngram_embedding\.(\d+)\.")
 
 
 def _from_mlx_lm_layout(model, weights):
-    """Renames, unfolds and splits mlx-lm's qwen4_exp layout into mlx-vlm's, the n-gram tables staying one per head."""
     import mlx.core as mx
 
     out, derived = {}, []
@@ -365,15 +364,13 @@ def _from_mlx_lm_layout(model, weights):
             # mlx-lm dropped these after checking them against the config they are built from.
             for constant in _NGRAM_CONSTANTS:
                 out[f"{path}.{constant}"] = getattr(module, constant)
-    # Left lazy, these kernels wait in one command buffer on reads of the whole checkpoint, which on a cold page cache
-    # outlasts the Metal watchdog; evaluated now, each reads only its own few rows.
+    # Evaluated now: left lazy, these wait on whole-checkpoint reads, which can outlast the Metal watchdog.
     mx.eval(derived)
     return out
 
 
 def _bind_per_head_ngram_tables(model, weights, required: bool) -> bool:
-    """Sizes the n-gram shards as the checkpoint's one table per head (mlx-lm's layout, or a model loaded from it and
-    saved again), so no table is copied. Returns whether any table was bound."""
+    """Sizes the n-gram shards as the checkpoint's one table per head, so no table is copied."""
     import mlx.nn as nn
 
     bound = False
@@ -392,7 +389,7 @@ def _bind_per_head_ngram_tables(model, weights, required: bool) -> bool:
                 )
             continue
         bound = True
-        # Idempotent: unsloth-zoo replays sanitize on a loaded model, whose tables are already bound and loaded.
+        # unsloth-zoo replays sanitize on a loaded model, whose tables are already bound and loaded.
         if table.shard_sizes == tuple(sizes):
             continue
         table.shard_sizes = tuple(sizes)
@@ -402,8 +399,7 @@ def _bind_per_head_ngram_tables(model, weights, required: bool) -> bool:
 
 
 def _packed_like_mix_down(weights) -> set:
-    """block_inject_weight modules packed exactly as their input_mix_weight_down, as when split from mlx-lm's merged
-    tensor; a native checkpoint may quantize the two apart."""
+    """block_inject_weight modules packed exactly as input_mix_weight_down; native checkpoints may differ."""
     found = set()
     for key in weights:
         if not key.endswith(".block_inject_weight.scales"):
@@ -425,8 +421,6 @@ def _packed_like_mix_down(weights) -> set:
 
 
 def _mlx_lm_quantization_paths(path: str, injects: set, bound: bool) -> tuple:
-    """mlx-lm's quantization key for a module it merged (block_inject_weight, into input_mix_weight_down) or stored
-    per head (n-gram shards)."""
     short = path.removeprefix("language_model.")
     head, sep, index = short.rpartition(".ngram_embedding.shards.")
     if path in injects:
@@ -451,9 +445,9 @@ def _patch_vlm_sanitize(model_cls) -> None:
             str(getattr(self.config, "model_type", "") or "").lower() in QWEN4_MOE_MODEL_TYPES
             and getattr(self, "language_model", None) is not None
         ):
-            # The MTP head (mtp.*) is the drafter's, read from the checkpoint by its own loader; mlx-vlm drops it too.
+            # The MTP head (mtp.*) is read from the checkpoint by the drafter's own loader.
             weights = {k: v for k, v in weights.items() if not k.startswith("mtp.")}
-            # unsloth-zoo's GGUF export replays sanitize to measure norm offsets; unfolding norms there reads as one.
+            # unsloth-zoo's GGUF export replays sanitize to measure norm offsets; unfolding norms would read as one.
             lm_layout = _is_mlx_lm_layout(weights) and not getattr(
                 self, "_unsloth_measuring_norm_offsets", False
             )
@@ -461,8 +455,7 @@ def _patch_vlm_sanitize(model_cls) -> None:
                 weights = _from_mlx_lm_layout(self, weights)
             bound = _bind_per_head_ngram_tables(self, weights, required = lm_layout)
             injects = _packed_like_mix_down(weights)
-            # mlx-vlm reads per-module quantization through this hook; keep the model's own aliases first. Decided by
-            # the tensors, not the layout: a model loaded from mlx-lm's layout and saved again keeps mlx-lm's keys.
+            # Quantization aliases follow the tensors, not the layout: a re-saved mlx-lm model keeps mlx-lm's keys.
             self.__dict__.pop("quantization_path_aliases", None)
             upstream = getattr(self, "quantization_path_aliases", None)
             self.quantization_path_aliases = lambda path: (
@@ -471,7 +464,7 @@ def _patch_vlm_sanitize(model_cls) -> None:
             )
         if not (bound and getattr(self.config, "model_path", None)):
             return original(self, weights)
-        # mlx-vlm >= 0.8.3 reads float n-gram tables back from disk by the names given here, not per-head tables' names.
+        # mlx-vlm >= 0.8.3 rereads float n-gram tables from disk by these names, not the per-head tables' names.
         model_path, self.config.model_path = self.config.model_path, None
         try:
             return original(self, weights)
@@ -482,8 +475,7 @@ def _patch_vlm_sanitize(model_cls) -> None:
     model_cls.sanitize = sanitize
 
 
-# oMLX's fused Qwen4 runtime (Metal hyper-connection / attention kernels, compiled decode, packed n-gram table,
-# NAX prefill where the GPU has NAX), vendored under studio/backend/vendor/omlx_qwen4_exp and served as mlx_vlm.models.qwen4_exp.
+# oMLX's fused Qwen4 runtime, vendored and served as mlx_vlm.models.qwen4_exp.
 FUSED_ENV = "UNSLOTH_MLX_QWEN4_FUSED"
 _VLM_PACKAGE = "mlx_vlm.models.qwen4_exp"
 _FUSED_DIR = Path(__file__).resolve().parents[2] / "vendor" / "omlx_qwen4_exp"
@@ -530,8 +522,7 @@ def _import_fused_package():
 
 
 def _select_vlm_qwen4_exp(fused: bool) -> bool:
-    """Serves the vendored (fused) or mlx-vlm's own qwen4_exp under mlx_vlm.models.qwen4_exp, keeping the other
-    loaded for a later switch. Returns whether the requested one is served; on any failure mlx-vlm's stays."""
+    """Returns whether the requested package is served; on any failure mlx-vlm's own stays."""
     import mlx_vlm.models
 
     current = sys.modules.get(_VLM_PACKAGE)
@@ -594,8 +585,7 @@ def _wrap_get_model_and_args(fn):
         arch = result[0] if isinstance(result, tuple) and result else None
         model_path = kwargs.get("model_path", args[0] if args else None)
         if _is_fused(arch) and model_path is not None:
-            # Binds the checkpoint before the model is built: an mlx-lm-layout pack keeps one n-gram table per head.
-            # Resident PLE only; oMLX's SSD-backed PLE offload is not used by Studio.
+            # Must run before the model is built: an mlx-lm-layout pack keeps one n-gram table per head.
             language = importlib.import_module(_VLM_PACKAGE + ".language")
             language.configure_ple_runtime(model_path, mode = "resident")
             language.configure_mtp_runtime(model_path, enabled = False)
@@ -609,8 +599,7 @@ def _wrap_get_model_and_args(fn):
 
 
 def _verify_spans(length: int, block: int) -> list:
-    """``(start, rows)`` of a verify block split into as few chunks of at most ``block`` rows as mlx-vlm's split, but
-    balanced: 9 rows as 5 + 4, 17 as 6 + 6 + 5, where mlx-vlm's 8-row stride leaves a one-row tail."""
+    """Balanced chunks of at most ``block`` rows: mlx-vlm's 8-row stride can leave a one-row tail."""
     chunks = -(-length // block)
     base, extra = divmod(length, chunks)
     spans, start = [], 0
@@ -622,8 +611,7 @@ def _verify_spans(length: int, block: int) -> list:
 
 
 def _wrap_verify_forward(fn):
-    """Splits a fused-model verify block wider than ``DECODE_BLOCK_SIZE`` evenly, every chunk two rows or more:
-    mlx-vlm's 8-row stride leaves a one-row tail that skips the row-exact verify and flipped greedy picks on Metal."""
+    """Splits wide verify blocks evenly: a one-row tail skips row-exact verify and flipped greedy picks on Metal."""
     if getattr(fn, "_unsloth_qwen4_fused", False):
         return fn
     common = sys.modules[fn.__module__]
@@ -681,7 +669,6 @@ def _patch_vlm_verify_forward() -> None:
         common.verify_forward = _wrap_verify_forward(common.verify_forward)
 
 
-# mlx-vlm's drafter for Qwen4's native MTP head (mtp.* tensors), which unsloth-zoo's native_mtp_drafter builds.
 _MTP_DRAFTER = "mlx_vlm.speculative.drafters.qwen4_exp_mtp"
 
 
@@ -716,9 +703,7 @@ _MTP_PREFIXES = ("language_model.mtp.", "model.mtp.", "mtp.")
 
 
 def _remap_mtp_quantization(quantization):
-    """Drafter-relative copies of a pack's mtp.* per-module quantization entries; the drafter builds its modules
-    without the prefix, so on mlx-vlm without the upstream remap a head quantized apart from the pack's default would
-    be built at the default bits and fail to load (upstream: Neywa-Labs/mlx-vlm cc939cce)."""
+    """The drafter builds its modules without the mtp. prefix (upstream remap: Neywa-Labs/mlx-vlm cc939cce)."""
     if not isinstance(quantization, dict):
         return quantization
     remapped = {}
@@ -769,9 +754,7 @@ def _mtp_drafter_on_stock() -> bool:
 
 
 def _patch_vlm_mtp() -> None:
-    """Builds the MTP drafter on mlx-vlm's own qwen4_exp modules, under either runtime: the drafter subclasses its
-    decoder layer, cache and norms by name at import, and its splitter imports qwen4_exp.fp8, which the vendored
-    package does not ship. The fused target still serves the hidden states and logits it drafts from."""
+    """The drafter subclasses mlx-vlm's own qwen4_exp at import and needs its fp8, which is not vendored."""
     if _mtp_drafter_on_stock():
         _patch_vlm_mtp_registration()
         return

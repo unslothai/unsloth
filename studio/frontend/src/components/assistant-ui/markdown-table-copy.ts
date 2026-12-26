@@ -3,7 +3,7 @@
 
 import { formulaText } from "./formula-text.ts";
 
-// <br> has no textContent.
+// <br> has no text.
 export function copyableTable(
   table: HTMLTableElement,
   lineBreak: string,

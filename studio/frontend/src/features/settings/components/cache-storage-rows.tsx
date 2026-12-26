@@ -63,6 +63,10 @@ const CACHE_NAME_KEYS: Record<CacheKey, TranslationKey> = {
   // biome-ignore lint/style/useNamingConvention: API schema
   unsloth_compiled: "settings.resources.storage.caches.names.unslothCompiled",
   // biome-ignore lint/style/useNamingConvention: API schema
+  mlx_diffusion: "settings.resources.storage.caches.names.mlxDiffusion",
+  // biome-ignore lint/style/useNamingConvention: API schema
+  unsloth_fp8: "settings.resources.storage.caches.names.unslothFp8",
+  // biome-ignore lint/style/useNamingConvention: API schema
   hf_xet: "settings.resources.storage.caches.names.hfXet",
   // biome-ignore lint/style/useNamingConvention: API schema
   hf_assets: "settings.resources.storage.caches.names.hfAssets",
@@ -90,7 +94,7 @@ const HUB_INVENTORY_KEYS: ReadonlySet<CacheKey> = new Set<CacheKey>([
 
 type PurgeTarget = { kind: "bulk" } | { kind: "single"; key: CacheKey };
 
-/** The generic "downloaded models are untouched" text is false for model caches. */
+/** Model caches can't promise downloaded models are untouched. */
 export function singleClearDescriptionKeys(key: CacheKey): TranslationKey[] {
   const cost = OPT_IN_COST_KEYS[key];
   const spared: TranslationKey[] =
@@ -111,6 +115,17 @@ export function presentCaches(inventory: CacheInventory | null): CacheEntry[] {
     );
 }
 
+/** Rows keep their place while the details are open, even once emptied: else a double click on Clear hits the next cache. */
+export function keepRowOrder(
+  order: readonly CacheKey[],
+  entries: readonly CacheEntry[],
+): readonly CacheKey[] {
+  const added = entries.filter((entry) => !order.includes(entry.key));
+  return added.length > 0
+    ? [...order, ...added.map((entry) => entry.key)]
+    : order;
+}
+
 // A slow cache may answer from its last walk while re-walking, so ask again until every size is current.
 const FOLLOW_UP_MS = 2000;
 const FOLLOW_UP_LIMIT = 60;
@@ -121,8 +136,8 @@ export function useCacheStorage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [clearing, setClearing] = useState(false);
+  const [measured, setMeasured] = useState(0);
 
-  // Only the newest measurement installs itself.
   const latestRequest = useRef(0);
   const followUp = useRef<ReturnType<typeof setTimeout> | null>(null);
   const rechecking = useRef(false);
@@ -157,6 +172,7 @@ export function useCacheStorage() {
           if (request !== latestRequest.current) return;
           setInventory(next);
           setLoadError(null);
+          if (attempt === 0) setMeasured((count) => count + 1);
           scheduleFollowUp(
             next.refreshing && attempt < FOLLOW_UP_LIMIT,
             request,
@@ -209,6 +225,7 @@ export function useCacheStorage() {
     const request = ++latestRequest.current;
     try {
       const outcome = await purgeCaches(keys);
+      setMeasured((count) => count + 1);
       if (request === latestRequest.current) {
         setInventory(outcome.inventory);
         scheduleFollowUp(
@@ -252,6 +269,7 @@ export function useCacheStorage() {
     loading,
     loadError,
     clearing,
+    measured,
     entries,
     bulkKeys,
     reclaimable,
@@ -272,17 +290,18 @@ export function HuggingFaceCacheFolders({
   const t = useT();
   const [open, setOpen] = useState(false);
   const [rows, setRows] = useState<CacheBreakdownEntry[] | null>(null);
+  const [rowsVersion, setRowsVersion] = useState(version);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (!open) {
       return;
     }
     let current = true;
-    setRows(null);
-    setError(null);
     void loadCacheBreakdown(entry.key).then(
       (next) => {
         if (current) {
+          setError(null);
+          setRowsVersion(version);
           setRows(
             next.filter((row) => row.sizeBytes > 0 || row.deleteAllowed),
           );
@@ -298,13 +317,19 @@ export function HuggingFaceCacheFolders({
       current = false;
     };
   }, [open, entry.key, version]);
+  const toggle = () => {
+    setRows(null);
+    setError(null);
+    setOpen((value) => !value);
+  };
+  const outdated = disabled || rowsVersion !== version;
   return (
     <div className="mt-1 min-w-0">
       <Button
         variant="ghost"
         size="xs"
         aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
+        onClick={toggle}
       >
         {t(
           open
@@ -350,7 +375,7 @@ export function HuggingFaceCacheFolders({
                       <HfCacheModelClear
                         repoId={row.repoId}
                         cachePath={row.cachePath}
-                        disabled={disabled}
+                        disabled={outdated}
                       />
                     ) : entry.key === "npu_models" &&
                       row.deleteAllowed &&
@@ -359,7 +384,7 @@ export function HuggingFaceCacheFolders({
                         name={row.name}
                         checkpoint={row.checkpoint}
                         path={row.path}
-                        disabled={disabled}
+                        disabled={outdated}
                       />
                     ) : null}
                   </span>
@@ -386,6 +411,12 @@ export function CacheStorageRows({ cache }: { cache: CacheStorage }) {
   } = cache;
   const [expanded, setExpanded] = useState(false);
   const [target, setTarget] = useState<PurgeTarget | null>(null);
+  const [order, setOrder] = useState<readonly CacheKey[]>([]);
+  const nextOrder = expanded ? keepRowOrder(order, entries) : order;
+  if (nextOrder !== order) setOrder(nextOrder);
+  const rows = nextOrder.flatMap(
+    (key) => inventory?.caches.find((entry) => entry.key === key) ?? [],
+  );
   const runPurge = async (keys: readonly CacheKey[]) => {
     if (await cache.runPurge(keys)) setTarget(null);
   };
@@ -425,7 +456,10 @@ export function CacheStorageRows({ cache }: { cache: CacheStorage }) {
           variant="outline"
           size="sm"
           disabled={loading || clearing}
-          onClick={() => setExpanded((open) => !open)}
+          onClick={() => {
+            setOrder([]);
+            setExpanded((open) => !open);
+          }}
         >
           {expanded
             ? t("settings.resources.storage.caches.hideDetailsAction")
@@ -446,12 +480,12 @@ export function CacheStorageRows({ cache }: { cache: CacheStorage }) {
 
       {expanded ? (
         <div className="flex flex-col pb-2">
-          {entries.length === 0 ? (
+          {rows.length === 0 ? (
             <p className="py-2 text-xs text-muted-foreground">
               {t("settings.resources.storage.caches.empty")}
             </p>
           ) : (
-            entries.map((entry) => (
+            rows.map((entry) => (
               <div
                 key={entry.key}
                 className="flex flex-wrap items-start justify-between gap-2 border-t border-border/60 py-2.5"

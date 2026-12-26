@@ -210,7 +210,7 @@ def test_an_unlisted_family_packs_only_when_its_packed_rows_stay_apart(
             raise RuntimeError("the weights are offloaded")
         return verdict
 
-    monkeypatch.setattr(trainer_module, "_packed_rows_verdict", probe)
+    monkeypatch.setattr("unsloth._packed_rows._packed_rows_verdict", probe)
     monkeypatch.setattr(trainer_module, "_install_text_prepended_position_ids", lambda model: None)
     assert _blocked(model = _Model(_Cfg(model_type = "mistral3"))) is blocked
     img = datasets.Dataset.from_dict({"text": ["a"], "images": [[0]]})

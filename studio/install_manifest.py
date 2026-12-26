@@ -23,25 +23,23 @@ from urllib.parse import urlsplit
 from typing import Dict, List, Optional, Sequence, Tuple
 
 MANIFEST_NAME = "unsloth_install_manifest.json"
-# Only the dependency pass reads it; verify_install and the fast path never do.
 PREVIOUS_MANIFEST_NAME = "unsloth_install_manifest.previous.json"
-# Serialises writers across processes: the MLX probe rewrites the manifest minutes after the pass,
-# and an unserialised replace could recreate a completion marker over a half-built venv.
+# Stops a late MLX probe recreating a marker over a half-built venv.
 LOCK_NAME = "unsloth_install_manifest.lock"
 PASS_LOCK_NAME = "unsloth_install_pass.lock"
-# A peer killed holding the lock must not wedge every later update.
+# A peer killed holding the lock must not wedge later updates.
 LOCK_WAIT_SECONDS = 10.0
 MANIFEST_SCHEMA = 1
 
 # Canonical truthy set for UNSLOTH_NO_TORCH, matching install.ps1 / install.sh.
 NO_TORCH_TRUTHY: Tuple[str, ...] = ("1", "true", "yes", "on")
 
-# Outlives the manifest (dropped before every pass), so an interrupted GGUF-only install is not stale.
+# Outlives the manifest, so an interrupted GGUF-only install is not stale.
 NO_TORCH_MARKER = ".unsloth-no-torch"
-# UNSLOTH_FORCE_ROCM_TORCH=1 remembered until =0; outside the manifest, which every pass drops.
+# UNSLOTH_FORCE_ROCM_TORCH=1 is remembered until set to 0.
 ROCM_TORCH_MARKER = ".unsloth-rocm-torch-requested"
 
-# Fingerprinted into the manifest, relative to studio/backend/requirements/.
+# Paths are relative to studio/backend/requirements/.
 TRACKED_REQUIREMENT_FILES: Tuple[str, ...] = (
     "studio.txt",
     "base.txt",
@@ -54,8 +52,7 @@ TRACKED_REQUIREMENT_FILES: Tuple[str, ...] = (
 
 BOOT_REQUIREMENT_FILE = "studio.txt"
 
-# NOT in TRACKED_REQUIREMENT_FILES: verify_install compares that dict, so a new name would
-# mark every install changed.
+# Not in TRACKED_REQUIREMENT_FILES: verify_install would mark every install changed.
 PASS_INPUT_FILES: Tuple[str, ...] = TRACKED_REQUIREMENT_FILES + (
     "diffusers-pin.txt",
     "triton-kernels.txt",
@@ -69,7 +66,7 @@ PASS_INPUT_FILES: Tuple[str, ...] = TRACKED_REQUIREMENT_FILES + (
 SIDECAR_OWNED_MARKER = ".unsloth-studio-owned"
 
 NPP_PACKAGES = ("nvidia-npp", "nvidia-npp-cu11", "nvidia-npp-cu12")
-# Unused by Studio, with the packages only they need; kept while a requirement file here names one (scipy off Windows).
+# Dropped packages are kept while a requirement file still names one.
 DROPPED_PACKAGES: Tuple[str, ...] = (
     *("jiwer", "rapidfuzz", "torch-c-dlpack-ext", "tyro", "shtab", "typeguard"),
     *("flatbuffers", "pytorch-tokenizers", "mammoth", "cobble", "jsonpath-rust-bindings"),
@@ -88,7 +85,6 @@ DROPPED_PACKAGES_RECORD = ".unsloth-dropped-packages"
 
 
 def venv_root() -> Path:
-    """Directory holding pyvenv.cfg for the interpreter running this code."""
     return Path(sys.prefix)
 
 
@@ -101,7 +97,6 @@ def previous_manifest_path(root: Optional[Path] = None) -> Path:
 
 
 def requirements_root(script_dir: Optional[Path] = None) -> Path:
-    """studio/backend/requirements/ next to this module (or a given studio/ dir)."""
     return (script_dir or Path(__file__).resolve().parent) / "backend" / "requirements"
 
 
@@ -113,22 +108,7 @@ def _sha256(path: Path) -> Optional[str]:
 
 
 def installed_requirements_root(root: Optional[Path] = None) -> Optional[Path]:
-    """The requirements the venv's *installed* package ships, if it has them.
-
-    The digests must describe the files `verify_install` will later read, and
-    that is always the installed package's copy: at verify time this module is
-    imported out of the venv, so `requirements_root()` resolves there, and
-    unsloth_cli/_studio_deps.py looks in the same place for a foreign venv.
-
-    The installer is a different tree. A desktop bundle carries its own
-    `studio/install_python_stack.py`, and its requirements are whatever they were
-    when that bundle was cut -- so recording the installer's digests makes every
-    install stale the moment a tracked requirement file changes upstream. That is
-    not hypothetical: v0.1.800-beta (2026-08-14) installed unsloth 2026.8.18,
-    #9148 had pinned openai in extras.txt in between, and every fresh Linux and
-    macOS desktop install came up `studio_install_requirements_changed` and paid
-    an immediate repair pass before it would run.
-    """
+    """Reads the venv package's requirements, not the installer's, as verify_install does."""
     prefix = root or venv_root()
     for pattern in ("lib/python*/site-packages", "Lib/site-packages"):
         for site in sorted(prefix.glob(pattern)):
@@ -139,7 +119,6 @@ def installed_requirements_root(root: Optional[Path] = None) -> Optional[Path]:
 
 
 def requirement_digests(req_root: Optional[Path] = None) -> Dict[str, str]:
-    """sha256 of every tracked requirement file that exists."""
     root = req_root or requirements_root()
     digests: Dict[str, str] = {}
     for name in TRACKED_REQUIREMENT_FILES:
@@ -158,7 +137,6 @@ def digest_file(path) -> Optional[str]:
 
 
 def pass_input_digests(req_root: Optional[Path] = None) -> Dict[str, str]:
-    """sha256 of every PASS_INPUT_FILES entry that exists, relpath -> digest."""
     root = Path(req_root) if req_root is not None else requirements_root()
     digests: Dict[str, str] = {}
     for name in PASS_INPUT_FILES:
@@ -169,13 +147,10 @@ def pass_input_digests(req_root: Optional[Path] = None) -> Dict[str, str]:
 
 
 def _canonical(name: str) -> str:
-    """PEP 503 normalisation, so PyJWT / pyjwt / py_jwt compare equal."""
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
 def _metadata_scan_paths() -> List[str]:
-    """Site-packages roots minus inherited sys.path entries, deduplicated by real path: purelib
-    hardcodes lib while platlib follows sys.platlibdir, so lib64 builds would list a dir twice."""
     import sysconfig
 
     paths: List[str] = []
@@ -207,7 +182,6 @@ _METADATA_SCAN: "contextvars.ContextVar[Optional[dict]]" = contextvars.ContextVa
 
 
 def _header_block(text: str) -> str:
-    """*text* through its first blank line, where the email parser stops (the README is unused)."""
     cut = -1
     for separator in ("\n\n", "\r\n\r\n"):
         at = text.find(separator)
@@ -217,7 +191,6 @@ def _header_block(text: str) -> str:
 
 
 def _single_read(dist):
-    """*dist* parsing its metadata headers once (stdlib re-parses per access); errors uncached."""
     global _SINGLE_READ_TYPE
     from importlib.metadata import PathDistribution
 
@@ -246,7 +219,7 @@ def _single_read(dist):
 
 @contextlib.contextmanager
 def _one_metadata_scan():
-    """One record scan for the block, never across calls: the installer changes site-packages."""
+    """Never cache the scan across calls: the installer changes site-packages."""
     if _METADATA_SCAN.get() is not None:
         yield
         return
@@ -267,12 +240,10 @@ def _one_metadata_scan_per_call(fn):
 
 
 def _metadata_record_index(backups_only: bool = False) -> Dict[str, list]:
-    """Canonical name -> [(dist, dir, dir-name key)]; nameless records file by dir name, no dist."""
     from importlib.metadata import MetadataPathFinder, distributions
 
     paths = _metadata_scan_paths()
-    # The listing cache is keyed on directory mtime, so a new dist-info can stay invisible.
-    # Via an INSTANCE: invalidate_caches is a classmethod only from 3.11.9 / 3.12.3.
+    # Called on an instance: invalidate_caches is a classmethod only from 3.11.9 / 3.12.3.
     if getattr(MetadataPathFinder, "invalidate_caches", None) is not None:
         MetadataPathFinder().invalidate_caches()
     kwargs = {"path": paths} if paths else {}
@@ -310,14 +281,12 @@ def _records_named(index: Dict[str, list], key: str) -> List[Tuple[str, Optional
         try:
             found.append((dist.version or "", record_path))
         except Exception:
-            # An unreadable version leaves only the directory name to match on.
             if path_key == key:
                 found.append(("", record_path))
     return _sorted_records(found)
 
 
 def _installed_metadata_records(dist_name: str) -> List[Tuple[str, Optional[Path]]]:
-    """Every matching metadata version and its directory, when available."""
     scan = _METADATA_SCAN.get()
     if scan is None:
         index = _metadata_record_index()
@@ -333,17 +302,11 @@ def _sorted_records(found) -> List[Tuple[str, Optional[Path]]]:
 
 
 def installed_versions(dist_name: str) -> List[str]:
-    """Every metadata version for one canonical distribution name.
-
-    More than one answer is an inconsistent environment, not a choice between
-    equivalent records: importlib.metadata.version() returns whichever record
-    the finder yields first, which can be a dist-info left by a failed uninstall.
-    """
+    """All versions: metadata.version() returns only the first, maybe a failed uninstall's."""
     return [version for version, _path in _installed_metadata_records(dist_name)]
 
 
 def invalid_metadata_paths(dist_name: str) -> List[Path]:
-    """Matching metadata directories that pip cannot safely identify."""
     return [
         path
         for version, path in _installed_metadata_records(dist_name)
@@ -352,13 +315,7 @@ def invalid_metadata_paths(dist_name: str) -> List[Path]:
 
 
 def pip_backup_metadata_paths(dist_name: str) -> List[Path]:
-    """Matching records left behind by an interrupted pip upgrade.
-
-    pip renames the outgoing distribution to a `~` prefixed sibling while it
-    installs the replacement, so a kill mid-operation keeps both. The METADATA
-    still names the real project, so it counts as a duplicate here, but pip
-    calls the directory invalid: `pip uninstall <name>` can never consume it.
-    """
+    """pip calls ~ backups from an interrupted upgrade invalid and cannot uninstall them."""
     if _METADATA_SCAN.get() is not None:
         records = _installed_metadata_records(dist_name)
     else:
@@ -367,13 +324,11 @@ def pip_backup_metadata_paths(dist_name: str) -> List[Path]:
 
 
 def metadata_conflict(versions: Sequence[str]) -> bool:
-    """Whether matching metadata records are duplicated or unreadable."""
     return len(versions) > 1 or any(not version for version in versions)
 
 
 def _metadata_is_inconsistent(dist_name: str, versions: Optional[List[str]] = None) -> bool:
-    """Flags duplicated, unreadable or pip-ignored metadata; a sole ~ backup is invisible to a
-    version count yet pip refuses it, so the fast path must not skip the repairing reinstall."""
+    """A sole ~ backup passes a version count, yet pip refuses it."""
     if versions is None:
         versions = installed_versions(dist_name)
     return bool(metadata_conflict(versions) or pip_backup_metadata_paths(dist_name))
@@ -383,7 +338,6 @@ def _metadata_is_inconsistent(dist_name: str, versions: Optional[List[str]] = No
 def installed_version_probe(
     dist_name: str, companion_names: Sequence[str] = ()
 ) -> Tuple[str, bool]:
-    """One unambiguous version and whether any requested metadata conflicts."""
     versions = installed_versions(dist_name)
     conflict = _metadata_is_inconsistent(dist_name, versions) or any(
         _metadata_is_inconsistent(name) for name in companion_names
@@ -404,13 +358,7 @@ def _publish_json(
     *,
     only_if_present: bool = False,
 ) -> bool:
-    """Write *payload* to *path* through this writer's own temp file, then replace.
-
-    A shared temp name is a second writer's file as much as this one's: either could clobber
-    the other between the write and the replace and publish the wrong payload.
-    *only_if_present* declines to recreate a manifest another updater removed meanwhile.
-    Callers hold the lock; this raises nothing they do not already catch.
-    """
+    """Callers hold the lock."""
     import tempfile  # noqa: PLC0415 - stdlib, and not needed to read a manifest
 
     text = json.dumps(payload, indent = 2, sort_keys = True)
@@ -419,7 +367,7 @@ def _publish_json(
     try:
         with os.fdopen(descriptor, "w", encoding = "utf-8") as handle:
             handle.write(text)
-        # mkstemp creates 0600; keep the manifest's existing mode or the umask default.
+        # mkstemp creates 0600; keep the existing mode or the umask default.
         try:
             mode = path.stat().st_mode & 0o777
         except OSError:
@@ -429,7 +377,7 @@ def _publish_json(
         try:
             os.chmod(tmp, mode)
         except OSError:
-            pass  # Windows, or a filesystem without modes: the content is what matters
+            pass
         if only_if_present and not path.exists():
             return False
         os.replace(tmp, path)
@@ -449,11 +397,9 @@ def _publish_json(
 
 @contextlib.contextmanager
 def _manifest_lock(root: Optional[Path] = None):
-    """Non-raising lock on LOCK_NAME: no-lock mounts run unserialised; deadline bounds retries."""
     handle = None
     locked = False
     try:
-        # O_NOFOLLOW so a symlink on the reserved name is not followed.
         descriptor = os.open(
             (root or venv_root()) / LOCK_NAME,
             os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0),
@@ -466,7 +412,7 @@ def _manifest_lock(root: Optional[Path] = None):
         try:
             import fcntl  # noqa: PLC0415 - POSIX only, and absent on Windows
 
-            # Non-blocking with a deadline: LOCK_EX waits forever on a suspended peer.
+            # LOCK_EX would wait forever on a suspended peer.
             deadline = time.monotonic() + LOCK_WAIT_SECONDS
             while True:
                 try:
@@ -474,7 +420,7 @@ def _manifest_lock(root: Optional[Path] = None):
                     locked = True
                     break
                 except OSError as exc:
-                    # Mounts without locking answer at once and must not cost the deadline on every write.
+                    # Mounts without locking fail at once and must not wait out the deadline.
                     if exc.errno not in (
                         errno.EWOULDBLOCK,
                         errno.EAGAIN,
@@ -503,7 +449,6 @@ def _manifest_lock(root: Optional[Path] = None):
 
 
 def _release_lock(handle, locked: bool) -> None:
-    """Drop the lock and the handle. Never raises."""
     if handle is None:
         return
     if locked:
@@ -525,16 +470,7 @@ def _release_lock(handle, locked: bool) -> None:
 
 @contextlib.contextmanager
 def pass_lock(root: Optional[Path] = None):
-    """Held for a whole dependency pass, and never waited on. Never raises.
-
-    Yields False only when a peer is already inside a pass on this venv. Its packages are the
-    ones the recorded evidence describes, so a second pass has to run every step rather than
-    skip on an answer the peer is invalidating as it reads it. Not serialisation: the pass can
-    take tens of minutes and a waiter would be worse than the concurrency.
-
-    Best effort, as _manifest_lock: a filesystem that cannot lock reads as uncontended, which
-    is what every release before this did.
-    """
+    """Never waited on; False means a peer's pass is running, so no step may be skipped."""
     handle = None
     locked = False
     contended = False
@@ -575,16 +511,7 @@ def pass_lock(root: Optional[Path] = None):
 
 
 def remove_manifest(root: Optional[Path] = None) -> bool:
-    """Called before the dependency pass so an aborted run cannot leave a valid one.
-
-    True when no manifest remains. A surviving marker still names this version and these
-    digests, so a pass killed afterwards would verify as complete.
-
-    Parked under PREVIOUS_MANIFEST_NAME rather than deleted: setup.ps1 calls this before pip,
-    torch and triton are replaced, so without the parked copy every Windows update re-ran the
-    whole pass. It is evidence only (see read_previous_manifest) and the next write_manifest
-    drops it. Deleting it stays the fallback when the rename is refused.
-    """
+    """Removed before a pass, or a killed one verifies as complete."""
     path = manifest_path(root)
     parked = previous_manifest_path(root)
     with _manifest_lock(root):
@@ -595,13 +522,7 @@ _ABSENT_ERRNOS = frozenset({errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOO
 
 
 def manifest_is_present(path: Path) -> bool:
-    """Whether *path* is there, answering True when the filesystem refuses to say.
-
-    stat, not Path.exists(): 3.13 raises EACCES out of exists() and 3.14 returns False from it
-    (gh-101357), so exists() means "absent" on one and "unknown" on the other. Every caller here
-    is deciding whether a marker still blocks the pass, and a marker that cannot be read is
-    still a marker. Never raises: remove_manifest reported a refusal before this existed.
-    """
+    """stat, not exists(): 3.13 raises EACCES, 3.14 returns False (gh-101357)."""
     try:
         path.stat()
     except OSError as exc:
@@ -615,11 +536,11 @@ def _remove_manifest_locked(root: Optional[Path], path: Path, parked: Path) -> b
     try:
         os.replace(path, parked)
     except FileNotFoundError:
-        # A copy on the reserved name belongs to a dead run; remove it or the pass refuses behind it.
+        # A parked copy here is from a dead run; remove it or the pass refuses.
         consume_previous_manifest(root)
         return not manifest_is_present(parked)
     except OSError:
-        # Clear the reserved name and retry before unlinking: setup.ps1 reads True as permission to mutate.
+        # Retry before unlinking: setup.ps1 reads True as permission to mutate.
         consume_previous_manifest(root)
         if manifest_is_present(parked):
             return False
@@ -640,13 +561,6 @@ def _remove_manifest_locked(root: Optional[Path], path: Path, parked: Path) -> b
 
 
 def consume_previous_manifest(root: Optional[Path] = None) -> None:
-    """Drop the parked copy once a pass has read it.
-
-    The parked copy stands in for the live manifest remove_manifest took away, and it
-    has to go the same way: a pass killed after reading it must not leave it for the
-    next run to read as evidence of a completed pass. Best effort, as remove_manifest's
-    own fallback is.
-    """
     try:
         previous_manifest_path(root).unlink()
     except OSError:
@@ -654,12 +568,6 @@ def consume_previous_manifest(root: Optional[Path] = None) -> None:
 
 
 def read_previous_manifest(root: Optional[Path] = None) -> Optional[dict]:
-    """The manifest remove_manifest parked, or None.
-
-    Evidence of the last COMPLETED pass, for the dependency pass alone: every skip it
-    permits is still re-verified on disk, and verify_install never reads it, so this
-    can make an update faster but never make a half-built venv look finished.
-    """
     try:
         raw = previous_manifest_path(root).read_text(encoding = "utf-8")
     except (OSError, ValueError):
@@ -671,7 +579,6 @@ def read_previous_manifest(root: Optional[Path] = None) -> Optional[dict]:
     return data if isinstance(data, dict) else None
 
 
-# Additive evidence may never shadow these keys; one constant so both writers agree.
 PROTECTED_MANIFEST_KEYS: Tuple[str, ...] = (
     "schema",
     "completed_at_ms",
@@ -700,7 +607,7 @@ def write_manifest(
     woa_torch_index: Optional[str] = None,
     extra: Optional[Dict[str, object]] = None,
 ) -> Optional[Path]:
-    """Record a completed install; never raises, and a missing manifest reads as incomplete."""
+    """Never raises; a missing manifest reads as incomplete."""
     payload = {
         "schema": MANIFEST_SCHEMA,
         "completed_at_ms": int(time.time() * 1000),
@@ -710,23 +617,21 @@ def write_manifest(
         "platform": f"{sys.platform}-{platform.machine()}",
         "prefix": str(venv_root()),
         "steps_total": steps_total,
-        # verify_install reads the installed package's requirements, so record the venv's copy.
         "requirement_files": requirement_digests(installed_requirements_root(root) or req_root),
     }
-    # Absent means "unknown", NOT False. Recorded because UNSLOTH_NO_TORCH is exported for one run only,
-    # so a later update would reinstall torch into a GGUF-only venv.
+    # Absent means unknown, not False.
     if no_torch is not None:
         payload["no_torch"] = bool(no_torch)
     # The FLAVOR, never the index URL: a pinned index can carry a token.
     if expected_torch_tag:
         payload["expected_torch_tag"] = str(expected_torch_tag).strip().lower()
-    # setup.ps1 picks /cpu automatically on GPU-less hosts; only a named flavor is deliberate.
+    # setup.ps1 auto-picks /cpu on GPU-less hosts; only a named flavor is deliberate.
     if expected_torch_tag_pinned is not None:
         payload["expected_torch_tag_pinned"] = bool(expected_torch_tag_pinned)
-    # Windows on ARM has no CUDA wheels on download.pytorch.org. Only NVIDIA's channels are persisted.
+    # Only NVIDIA's channels are persisted.
     if woa_torch_index:
         candidate = str(woa_torch_index).strip()
-        # urlsplit raises on a malformed authority, breaking the never-raises contract.
+        # urlsplit raises on a malformed authority, and this function never raises.
         try:
             parsed = urlsplit(candidate)
             _woa_ok = (
@@ -749,7 +654,6 @@ def write_manifest(
     try:
         with _manifest_lock(root):
             _publish_json(path, payload)
-    # `extra` is caller-composed; raising here would leave a finished venv with no manifest.
     except (OSError, TypeError, ValueError):
         return None
     try:
@@ -760,16 +664,6 @@ def write_manifest(
 
 
 def update_manifest(root: Optional[Path] = None, **extra: object) -> bool:
-    """Merge additive keys into an existing manifest. Never raises.
-
-    For evidence only available AFTER the manifest is written: the MLX probe runs there so a
-    kill during its 180 s timeout cannot lose a finished install. False means "record
-    nothing", never a failed install.
-
-    PROTECTED_MANIFEST_KEYS are dropped as write_manifest drops them: this merges into a file
-    that already claims the install finished, so rewriting the fields behind that claim could
-    leave it valid-looking and wrong.
-    """
     values = {
         key: value
         for key, value in extra.items()
@@ -779,10 +673,10 @@ def update_manifest(root: Optional[Path] = None, **extra: object) -> bool:
         return False
     path = manifest_path(root)
     try:
-        # Read, merge and replace inside the lock: the caller's data may be minutes old.
+        # Read inside the lock: the caller's data may be minutes old.
         with _manifest_lock(root) as locked:
             if not locked:
-                # A peer that timed out this lock is mid-pass; publishing could restore its removed marker.
+                # Without the lock, publishing could restore a marker a peer removed mid-pass.
                 return False
             data = read_manifest(root)
             if data is None:
@@ -813,8 +707,7 @@ def no_torch_marker_path(root: Optional[Path] = None) -> Path:
 
 
 def set_no_torch_marker(no_torch: bool, root: Optional[Path] = None) -> None:
-    """Records no-torch mode outside the completion manifest before the dependency pass so an
-    interrupted install keeps it; removed when torch is wanted. Never raises."""
+    """Written before the dependency pass so an interrupted install keeps no-torch mode."""
     path = no_torch_marker_path(root)
     try:
         if no_torch:
@@ -826,7 +719,7 @@ def set_no_torch_marker(no_torch: bool, root: Optional[Path] = None) -> None:
 
 
 def recorded_no_torch(root: Optional[Path] = None) -> Optional[bool]:
-    """Recorded no-torch mode, None if unknown; never read None as False (old installs flip)."""
+    """None means unknown; never read it as False, or old installs flip."""
     manifest = read_manifest(root)
     if manifest is not None:
         value = manifest.get("no_torch")
@@ -843,7 +736,6 @@ def recorded_no_torch(root: Optional[Path] = None) -> Optional[bool]:
 
 
 def set_rocm_torch_marker(requested: bool, root: Optional[Path] = None) -> None:
-    """Never raises."""
     path = (root or venv_root()) / ROCM_TORCH_MARKER
     try:
         if requested:
@@ -862,8 +754,7 @@ def recorded_rocm_torch_requested(root: Optional[Path] = None) -> bool:
 
 
 def recorded_torch_flavor(root: Optional[Path] = None) -> Optional[str]:
-    """Torch flavor, or None when unknown: never read None as cpu, or repairs clobber deliberate
-    builds; no marker, as the manifest drops each pass; setup-exported runs never reach this."""
+    """None means unknown, never read it as cpu, or repairs clobber deliberate builds."""
     manifest = read_manifest(root)
     if manifest is None:
         return None
@@ -875,8 +766,7 @@ def recorded_torch_flavor(root: Optional[Path] = None) -> Optional[str]:
 
 
 def recorded_torch_flavor_was_pinned(root: Optional[Path] = None) -> bool:
-    """Whether the recorded flavor was named rather than auto-selected; False when unrecorded, since
-    an unproven CPU record would look deliberate and block GPU repair."""
+    """False when unrecorded: an unproven CPU record would block GPU repair."""
     manifest = read_manifest(root)
     if manifest is None:
         return False
@@ -885,7 +775,6 @@ def recorded_torch_flavor_was_pinned(root: Optional[Path] = None) -> bool:
 
 
 def _parse_requirement_line(line: str) -> Optional[Tuple[str, str, str]]:
-    """Parses a requirement line to (name, marker, specifier); None for blanks and pip flags."""
     text = line.split("#", 1)[0].strip()
     if not text or text.startswith("-"):
         return None
@@ -913,7 +802,6 @@ def _parse_requirement_line(line: str) -> Optional[Tuple[str, str, str]]:
 
 
 def _marker_applies(marker: str) -> bool:
-    """True when the environment marker matches (or cannot be evaluated)."""
     if not marker:
         return True
     try:
@@ -936,8 +824,7 @@ def _version_satisfies(version: str, specifier: str) -> bool:
         return False
 
 
-# torchvision 0.26 dropped io.VideoReader, which datasets < 4.8.4 imports unguarded; the installer
-# swaps the datasets pin for this one under torchvision 0.26+, so boot checks must accept it.
+# torchvision 0.26+ lacks io.VideoReader, which datasets < 4.8.4 imports; boot checks must accept this pin.
 DATASETS_VIDEOREADER_SAFE_SPEC = "datasets==4.8.4"
 
 
@@ -959,8 +846,6 @@ def _torchvision_version(installed: Optional[Dict[str, str]]) -> Optional[str]:
 def missing_requirements(
     req_file: Optional[Path] = None, installed: Optional[Dict[str, str]] = None
 ) -> List[str]:
-    """Lists missing or out-of-range distributions via importlib.metadata, since import names (jwt,
-    docx, fitz) differ; an installed mapping covers another venv it cannot see."""
     from importlib.metadata import PackageNotFoundError, distribution
 
     path = req_file or (requirements_root() / BOOT_REQUIREMENT_FILE)
@@ -998,28 +883,56 @@ def missing_requirements(
     return missing
 
 
+DATA_RECIPES_PENDING = ".unsloth-data-recipes-pending"
+DATA_RECIPES_PLUGINS = ("data-designer-unstructured-seed", "data-designer-github-repo-seed")
+
+
+def data_recipes_pending_path(root: Optional[Path] = None) -> Path:
+    return (root or venv_root()) / DATA_RECIPES_PENDING
+
+
+def data_recipes_missing(req_root: Optional[Path] = None) -> List[str]:
+    import sysconfig
+    from importlib.metadata import PackageNotFoundError, version
+
+    if data_recipes_pending_path().exists():
+        return [DATA_RECIPES_PENDING]
+    names = list(DATA_RECIPES_PLUGINS)
+    for file in ("data-designer-deps.txt", "data-designer.txt"):
+        path = (req_root or requirements_root()) / "single-env" / file
+        for line in path.read_text(encoding = "utf-8").splitlines():
+            parsed = _parse_requirement_line(line)
+            if parsed is not None and _marker_applies(parsed[1]):
+                names.append(parsed[0])
+    if sysconfig.get_platform() == "win-arm64":
+        # The installer leaves it out there; core/data_recipe/tiktoken_compat.py stands in.
+        names.remove("tiktoken")
+    missing: List[str] = []
+    for name in names:
+        try:
+            present = version(name)
+        except (PackageNotFoundError, KeyError, ValueError):
+            present = None
+        if not present:
+            missing.append(name)
+    return missing
+
+
 CLOSURE_SCAN_BUDGET_SECONDS = 10.0
 _CLOSURE_MAX_VISITS = 20000
 
 
 def _is_pip_backup(dist) -> bool:
-    """True for the ~ame-1.0.dist-info an interrupted pip upgrade leaves behind."""
     return str(getattr(getattr(dist, "_path", None), "name", "")).startswith("~")
 
 
 def installed_dependency_index() -> Optional[Dict[str, Tuple[str, List[str]]]]:
-    """canonical name -> (version, raw Requires-Dist lines) for this interpreter.
-
-    One pass over the metadata, because every gated step asks the same question about
-    the same site-packages and `distribution(name)` re-reads a dist-info per lookup.
-    None when the metadata cannot be enumerated at all, which the caller reads as
-    "cannot audit" rather than "satisfied".
-    """
+    """None means "cannot audit", not "satisfied"."""
     from importlib.metadata import distributions
     try:
         index: Dict[str, Tuple[str, List[str]]] = {}
         for dist in distributions(path = _metadata_scan_paths()):
-            # An interrupted pip upgrade leaves ~ame-1.0.dist-info with no payload; pip ignores those.
+            # pip ignores the ~ dist-info that an interrupted upgrade leaves.
             if _is_pip_backup(dist):
                 continue
             dist = _single_read(dist)
@@ -1064,7 +977,7 @@ def settle_dropped_packages(names, root: Optional[Path] = None) -> None:
         pass
 
 
-# Studio's own installs come in a burst of many packages; the user's come after it, or a few at a time.
+# Studio installs many packages in a burst; the user's come later or a few at a time.
 _SAME_PASS_S = 60
 _SAME_PASS_NEIGHBOURS = 3
 
@@ -1102,14 +1015,13 @@ def _installed_by_studio(last_pass_ms: float, wanted: set) -> set:
         for name, when in times.items()
         if name not in foreign
         and when * 1000 <= last_pass_ms
-        # mcp required pywin32, so every pass had it installed, often as the last of a burst.
+        # mcp required pywin32, so every pass installed it, often as the last of a burst.
         and (name == "pywin32" or among_ours(when))
     }
 
 
 def _unsafe_to_remove(name: str) -> bool:
-    """uv deletes metadata first, so a file in use (Windows) or an unwritable folder strands the package.
-    It also deletes through links: Dockerfile.studio links nvidia/*/lib to the notebooks' environment."""
+    """uv deletes metadata first, so locked files or unwritable folders strand packages; it also deletes via links."""
     from importlib.metadata import distributions
 
     folders: set = set()
@@ -1135,7 +1047,6 @@ def _unsafe_to_remove(name: str) -> bool:
 
 
 def _needed_by(index: Dict[str, Tuple[str, List[str]]], studio: set, alone: set) -> Dict[str, set]:
-    """Package -> packages requiring it, ignoring those in *alone*; *studio*: what Studio asks for or installed."""
     from packaging.requirements import Requirement
 
     def applies(requirement, extra: str = "") -> bool:
@@ -1147,7 +1058,7 @@ def _needed_by(index: Dict[str, Tuple[str, List[str]]], studio: set, alone: set)
         if key not in alone
     }
     extras: Dict[str, set] = {key: {""} for key in rows}
-    # The user's extras are unrecorded (markitdown[docx]); one counts if every package it names is installed.
+    # The user's extras are unrecorded; one counts if every package it names is installed.
     others = {_canonical(row.name) for each in rows.values() for row in each if applies(row)}
     for key in rows.keys() - others - studio:
         optional = [row for row in rows[key] if not applies(row) and _canonical(row.name) != key]
@@ -1174,7 +1085,7 @@ def _needed_by(index: Dict[str, Tuple[str, List[str]]], studio: set, alone: set)
 
 
 def _torchcodec_needs_npp(version: str) -> bool:
-    """CUDA builds below 0.13 need nvidia-npp, which their metadata omits; untagged PyPI builds are CUDA on ARM64 and 0.11.0."""
+    """CUDA builds below 0.13 need nvidia-npp; untagged PyPI builds are CUDA on ARM64 and 0.11.0."""
     release, _, build = version.partition("+")
     cuda = build.startswith("cu") or (
         not build and (release == "0.11.0" or platform.machine().lower() in ("aarch64", "arm64"))
@@ -1187,7 +1098,7 @@ def dropped_packages(
     req_root: Path,
     root: Optional[Path] = None,
 ) -> Tuple[List[str], List[str]]:
-    """(to remove, dependents first; settled: gone or the user's). One still required or unremovable is in neither."""
+    """Returns (to remove, dependents first; settled: gone or user's). Still-required or unremovable are in neither."""
     if not ((root or venv_root()) / SIDECAR_OWNED_MARKER).is_file():
         return [], []
     index = installed_dependency_index()
@@ -1203,14 +1114,14 @@ def dropped_packages(
     names = [name for name in DROPPED_PACKAGES if name not in settled.union(wanted, NPP_PACKAGES)]
     gone = [name for name in names if name not in index]
     left = [name for name in names if name in index and last_pass_ms is not None]
-    # Only torchcodec uses NPP, so whose it is, when it came and what an earlier update settled do not matter.
+    # Only torchcodec uses NPP, so its owner, age and earlier settling do not matter.
     npp = [name for name in NPP_PACKAGES if name in index and name not in wanted]
     if not left + npp:
         return [], gone
     studio = _installed_by_studio(last_pass_ms or 0, wanted)
     theirs = [name for name in left if name not in studio]
     alone = NO_DEPS_PACKAGES.union(*map(named, NO_DEPS_REQUIREMENT_FILES))
-    # Every pass renews or links unsloth, so its time never marks it as ours; Studio asks for none of its extras.
+    # Every pass renews or links unsloth, so its time cannot mark it ours.
     needed_by = _needed_by(index, wanted | studio | {"unsloth"}, alone)
     if "torchcodec" in index and _torchcodec_needs_npp(index["torchcodec"][0]):
         for name in NPP_PACKAGES:
@@ -1237,7 +1148,6 @@ def unsatisfied_closure_requirement(
     index: Optional[Dict[str, Tuple[str, List[str]]]] = None,
     budget_seconds: float = CLOSURE_SCAN_BUDGET_SECONDS,
 ) -> Optional[str]:
-    """The first requirement in *req_file*'s INSTALLED closure that is not met, or None."""
     unmet = closure_unmet_requirements(req_file, index, budget_seconds)
     return unmet[0] if unmet else None
 
@@ -1247,24 +1157,7 @@ def closure_unmet_requirements(
     index: Optional[Dict[str, Tuple[str, List[str]]]] = None,
     budget_seconds: float = CLOSURE_SCAN_BUDGET_SECONDS,
 ) -> List[str]:
-    """Every requirement in *req_file*'s INSTALLED closure that is not met; [] if none.
-
-    A missing distribution is reported by name, a version outside its specifier as
-    "name version", and a reason the audit could not run as one "<...>" entry that stops the
-    walk, so a caller reads any "<" entry as "cannot audit".
-
-    missing_requirements() reads the file's own lines, which stay true after a transitive
-    dependency is uninstalled: `mammoth>=1.8.0` is satisfied by a mammoth whose `cobble` is
-    gone, and importing it raises. Repairing that is the step being considered for a skip, so
-    this follows Requires-Dist down from each line.
-
-    Only for steps installed WITH dependencies: a `--no-deps` step leaves its requirements'
-    own dependencies unresolved on purpose, and auditing one would run it forever.
-
-    Fails CLOSED, unlike missing_requirements() and violated_constraints(). Absent
-    `packaging`, a direct URL, an unreadable file or a budget overrun are not evidence that
-    the closure holds, and being wrong costs one dependency pass rather than a broken import.
-    """
+    """Fails closed ("<...>" entry: cannot audit). Only for steps installed with deps; --no-deps ones never pass."""
     try:
         from packaging.requirements import Requirement
     except Exception:
@@ -1338,16 +1231,7 @@ def closure_unmet_requirements(
 def violated_constraints(
     req_file: Optional[Path] = None, installed: Optional[Dict[str, str]] = None
 ) -> List[str]:
-    """Constrained distributions whose INSTALLED version sits outside the pin.
-
-    A constraints file never asks for an install, so only a resident distribution outside its
-    window is a violation. `-c constraints.txt` reaches every constrained step, so a
-    constraint that moved under an unchanged requirements file is the one input digest
-    equality cannot see.
-
-    Empty on an unreadable file, matching missing_requirements: the caller's other evidence
-    still has to pass, and a violation nobody can name would force a full pass every run.
-    """
+    """`-c constraints.txt` pins never install anything; fails open."""
     path = req_file or (requirements_root() / "single-env" / "constraints.txt")
     try:
         lines = path.read_text(encoding = "utf-8-sig").splitlines()
@@ -1388,7 +1272,6 @@ _SHARED_NON_RUNTIME_ROOTS = frozenset(
     )
 )
 
-# `_move_launcher_aside` renames this before setup; nothing else is excused.
 _STAGED_LAUNCHER_NAME = "unsloth.exe"
 _STAGED_LAUNCHER_SUFFIXES = (".update-stale", ".update-backup", ".deleteme")
 
@@ -1396,7 +1279,7 @@ _INSTALLER_REWRITTEN_NAMES = frozenset(("package-lock.json",))
 
 
 def _restored_launcher(parts: Sequence[str]) -> bool:
-    """The managed Windows launcher: an update may restore an older, smaller uv trampoline (#16897)."""
+    """An update may restore an older, smaller uv trampoline as the Windows launcher (#16897)."""
     return (
         len(parts) >= 2
         and ".." in parts
@@ -1410,11 +1293,7 @@ _INSTALLER_REGENERATED_TREES = (("studio", "frontend", "dist"),)
 
 
 def _staged_beside(target) -> bool:
-    """Whether an absent launcher is one an update moved aside a moment ago.
-
-    Usable, not merely present: `_recover_missing_launcher` reads these through
-    `_is_valid_pe`, so a copy it would reject is no excuse. Same two-byte test.
-    """
+    """Must match the PE test in `_recover_missing_launcher`."""
     try:
         path = Path(target)
         if path.name != _STAGED_LAUNCHER_NAME:
@@ -1435,7 +1314,6 @@ def _staged_beside(target) -> bool:
 
 
 def _within(target: Path, anchor: Path) -> bool:
-    """True if a parent-relative row lands inside the env; outside rows are not ours to fix."""
     try:
         resolved = target.resolve()
     except OSError:
@@ -1448,7 +1326,6 @@ def _within(target: Path, anchor: Path) -> bool:
 
 
 def _venv_anchor(site_packages: Path) -> Optional[Path]:
-    """The venv a site-packages belongs to, or None and the caller skips them."""
     try:
         current = site_packages.resolve()
     except OSError:
@@ -1462,7 +1339,7 @@ def _venv_anchor(site_packages: Path) -> Optional[Path]:
     return None
 
 
-# Neither installer wraps the scan in a timeout, so a stalled mount would wedge setup.
+# Installers set no timeout on the scan, so a stalled mount would wedge setup.
 PAYLOAD_SCAN_BUDGET_SECONDS = 5.0
 
 
@@ -1473,22 +1350,7 @@ def damaged_payload_files(
     companion_names: Sequence[str] = (),
     scan_paths: Optional[Sequence[str]] = None,
 ) -> List[str]:
-    """Recorded files of the managed distribution that are gone or truncated.
-
-    Every check above reads metadata, which a quarantine of the payload leaves
-    intact. Only the named package and companions, unlike `damaged_installed_files`:
-    this runs on the fast path to decide whether to repair ours. `scan_paths`
-    aims it at another venv. Never raises, and an environment it cannot read or
-    finish reading is reported undamaged, since guessing the other way would
-    repair a healthy venv on every run.
-
-    The walk's own deadline bounds many slow stats but not one that never
-    returns, which a wedged mount produces and no installer wraps in a timeout.
-    So it runs on a daemon thread and is abandoned; the interpreter does not
-    wait for one at exit (1.04s measured, thread parked in a syscall).
-    `budget_seconds = 0` is unbounded, for the installer already committed to a
-    full pass.
-    """
+    """Never raises; unfinished reads as undamaged, or healthy venvs get repaired every run."""
     if budget_seconds <= 0:
         return _scan_payload_files(package_name, limit, 0.0, companion_names, scan_paths)
 
@@ -1514,7 +1376,6 @@ def _scan_payload_files(
     companion_names: Sequence[str],
     scan_paths: Optional[Sequence[str]],
 ) -> List[str]:
-    """The walk itself. Bounded between calls only; see `damaged_payload_files`."""
     import csv
     import io
     import stat
@@ -1569,7 +1430,7 @@ def _scan_payload_files(
                     continue
                 try:
                     target = dist.locate_file(rel)
-                    # `..` is ordinary for console scripts; bounded so a quarantined `bin/unsloth` is still caught.
+                    # `..` is normal for console scripts; bounded so a quarantined `bin/unsloth` is still caught.
                     if ".." in parts and (anchor is None or not _within(Path(target), anchor)):
                         continue
                     info = target.stat()
@@ -1610,22 +1471,7 @@ def verify_install(
     scan_paths: Optional[Sequence[str]] = None,
     manifest: Optional[dict] = None,
 ) -> dict:
-    """Report whether the managed install finished and can still boot.
-
-    `manifest` verifies against a manifest the caller already holds (the dependency pass
-    checking a parked one) instead of the live file; the verdict is otherwise unchanged.
-
-    Reason strings are surfaced verbatim by the desktop preflight, so keep them stable.
-
-    Pass `installed`, `installed_conflicts` and the matching `root` / `req_root` to describe
-    a venv other than this interpreter's, or the version and dependency checks answer for
-    whichever venv the caller runs in.
-
-    `deep` adds the payload scan, off by default because an external CLI loads this module
-    out of the venv it drives and opt-out would spend the preflight's 10 second budget with
-    no way for an old caller to decline. `scan_paths` names that venv's site-packages,
-    without which RECORD rows resolve against the wrong tree.
-    """
+    """Desktop preflight shows reasons verbatim, keep them stable. For another venv pass installed/root/req_root too."""
     reqs = req_root or requirements_root()
     missing = missing_requirements(reqs / BOOT_REQUIREMENT_FILE, installed = installed)
     deps_ok = not missing
@@ -1694,8 +1540,7 @@ def verify_install(
     }
 
 
-# MIRRORED from `_venv_dir_is_valid` + `_sidecar_scan_impl` in
-# studio/backend/utils/transformers_version.py, which the stdlib-only installer cannot import. Keep in sync.
+# Keep in sync with _venv_dir_is_valid and _sidecar_scan_impl in backend/utils/transformers_version.py.
 
 _EXT_VERSION_TAG_RE = re.compile(r"\.(?:cpython-|cp)(\d{2,}t?)\b")
 # Stable-ABI binaries: fine on a GIL build, a SIGSEGV on a free-threaded one.
@@ -1714,16 +1559,6 @@ def _current_ext_tag() -> str:
 
 
 def _sidecar_payload_present(root: Path, dist) -> bool:
-    """Whether anything *dist* records as installed is on disk under *root*.
-
-    The fallback for distributions a directory name cannot reach: one shipping top-level
-    MODULES (`six.py`) has no directory, and an import name matching neither spelling of the
-    project (pillow -> PIL) has one this cannot guess. Reported stale, they make
-    `sidecar_is_current` rebuild a healthy several-hundred-MB tree on every update.
-
-    Deliberately weaker than _sidecar_damaged_files, which reads every RECORD row: this only
-    answers "did the payload arrive at all". Anything unreadable answers no.
-    """
     try:
         recorded = list(dist.files or [])
     except Exception:
@@ -1746,7 +1581,6 @@ def _sidecar_payload_present(root: Path, dist) -> bool:
 
 
 def _sidecar_pin_ok(root: Path, spec: str) -> Optional[str]:
-    """None when the pin is satisfied in *root*, else why it is not."""
     from importlib.metadata import distributions
 
     name, _, wanted = spec.partition("==")
@@ -1794,8 +1628,7 @@ def _sidecar_damaged_files(
     budget_seconds: float = SIDECAR_SCAN_BUDGET_SECONDS,
     required: Sequence[str] = (),
 ) -> List[str]:
-    """Finds sidecar RECORD rows that are gone, truncated or built for another CPython; fails open
-    as findings trigger large deletes; time-bounded as stalled mounts wedge setup."""
+    """Fails open as findings trigger large deletes."""
     import csv
     import io
     import stat
@@ -1886,7 +1719,7 @@ def _sidecar_damaged_files(
     return found
 
 
-# Mirrors transformers_version: the false-positive escape hatch must hold on the setup side too.
+# Mirrors transformers_version: the escape hatch must hold on the setup side too.
 OPTIONAL_SIDECAR_PACKAGES = frozenset({"tiktoken"})
 SIDECAR_FILE_CHECK_ENV = "UNSLOTH_SKIP_SIDECAR_FILE_CHECK"
 
@@ -1900,15 +1733,7 @@ def sidecar_is_current(
     pins: Sequence[str],
     budget_seconds: float = SIDECAR_SCAN_BUDGET_SECONDS,
 ) -> Tuple[bool, str]:
-    """Whether a transformers sidecar directory already holds exactly *pins*, intact.
-
-    `(True, "")` or `(False, reason)`. The reason is logged by the setup scripts, so
-    a rebuild always says what it is repairing.
-
-    *pins* are `name==version` or a bare `name` (present at any version). Every check
-    is on-disk evidence: nothing here trusts a previous run's record, because the
-    directory is what the next `import transformers` will read.
-    """
+    """This directory is what the next `import transformers` reads."""
     root = Path(venv_dir)
     try:
         if not root.is_dir():
@@ -1917,7 +1742,6 @@ def sidecar_is_current(
             return False, "empty"
     except OSError as exc:
         return False, f"unreadable ({exc.__class__.__name__})"
-    # Rebuilding means `rm -rf`: an unowned directory must not be called current.
     if not (root / SIDECAR_OWNED_MARKER).is_file():
         return False, f"no {SIDECAR_OWNED_MARKER} marker"
     for spec in pins:
@@ -1936,8 +1760,7 @@ def sidecar_is_current(
     return True, ""
 
 
-# Exit 0 current, 1 not, 2 unimplemented. Shells also require the marker line: an older
-# install_manifest.py exits 0 with no output.
+# Exit 0 current, 1 not, 2 unimplemented; shells also need the marker line.
 _SIDECAR_CLI_MARKER = "sidecar:"
 
 

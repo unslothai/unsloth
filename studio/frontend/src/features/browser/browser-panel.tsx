@@ -2093,34 +2093,105 @@ function usesBrowserChrome(entry: Extract<BrowserEntry, { kind: "file" }>): bool
   return kind === "html" || kind === "code";
 }
 
-function BrowserFileToolbar({
-  tab,
-  entry,
-  visible,
-}: { tab: BrowserTab; entry: Extract<BrowserEntry, { kind: "file" }>; visible: boolean }) {
+type FileEntry = Extract<BrowserEntry, { kind: "file" }>;
+
+function useFileToolbar(tab: BrowserTab) {
   const t = useT();
-  const navigate = useNavigate();
-  const requestEdits = useBrowserStore((state) => state.requestEdits);
-  const canAnnotate = useBrowserStore((state) => state.sendAnnotations !== null);
-  const annotating = useBrowserStore((state) => state.annotateTabId === tab.id);
   const view = useBrowserStore((state) => state.fileViews[tab.id]) ?? DEFAULT_FILE_VIEW;
   const { copied, copy } = useCopyFeedback(2000);
-  const { goBack, goForward } = useBrowserStore.getState();
   const download = tabDownload(tab);
   const blob = download?.blob;
-  const kind = fileBarKind(entry.name, entry.contentType, entry.plainText);
-  const hasSource = kind === "html" || kind === "markdown";
-  const showsSource = kind === "code" || kind === "text" || (hasSource && view.mode === "source");
-  const htmlPreview = kind === "html" && view.mode === "preview";
   const setView = (patch: Partial<FileViewState>) => useBrowserStore.getState().setFileView(tab.id, patch);
-  const toggleAnnotating = () =>
-    useBrowserStore.getState().setAnnotating(annotating ? null : tab.id);
   const copyContents = () => {
     if (!blob) return;
     void copy(() => blob.text()).then((ok) => {
       if (!ok) toast.error(t("browser.file.copyFailed"));
     });
   };
+  return { view, setView, download, blob, copied, copyContents };
+}
+
+function useFileOpeners(entry: FileEntry, blob: Blob | undefined) {
+  const navigate = useNavigate();
+  // Null for HTML and SVG, which would run on Studio's origin from a blob URL, and in the desktop app.
+  const tabType = isTauri ? null : browserTabType(entry.name, entry.contentType || blob?.type || "");
+  const openInNewChat = () => {
+    if (!blob) return;
+    startLibraryChat(navigate, {
+      files: [new File([blob], entry.name, { type: entry.contentType || blob.type })],
+    });
+  };
+  const openInBrowser = () => {
+    if (!blob || !tabType) return;
+    const url = URL.createObjectURL(new Blob([blob], { type: tabType }));
+    window.open(url, "_blank", "noopener,noreferrer");
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  };
+  return { tabType, openInNewChat, openInBrowser };
+}
+
+function RequestEditsButton({
+  tab,
+  entry,
+  className,
+  activeClassName,
+}: { tab: BrowserTab; entry: FileEntry; className: string; activeClassName: string }) {
+  const t = useT();
+  const requestEdits = useBrowserStore((state) => state.requestEdits);
+  const canAnnotate = useBrowserStore((state) => state.sendAnnotations !== null);
+  const annotating = useBrowserStore((state) => state.annotateTabId === tab.id);
+  return (
+    <IconButton
+      label={t("browser.file.requestEdits")}
+      pressed={canAnnotate ? annotating : undefined}
+      onClick={() =>
+        canAnnotate
+          ? useBrowserStore.getState().setAnnotating(annotating ? null : tab.id)
+          : (requestEdits ?? stageEditsPrompt)(
+              t("browser.file.requestEditsPrompt", { name: entry.name }),
+              fileOf(tabDownload(tab)),
+            )
+      }
+      className={cn(className, annotating && activeClassName)}
+    >
+      <HugeiconsIcon icon={SquareDashedMousePointerIcon} strokeWidth={1.75} className={ANNOTATE_GLYPH} />
+      <UnsentDot tab={tab} annotating={annotating} />
+    </IconButton>
+  );
+}
+
+function WrapLinesItem({
+  always,
+  wrap,
+  onChange,
+}: { always: boolean; wrap: boolean; onChange: (wrap: boolean) => void }) {
+  const t = useT();
+  return (
+    <DropdownMenuCheckboxItem
+      checked={wrap || always}
+      disabled={always}
+      onCheckedChange={onChange}
+      onSelect={(event) => event.preventDefault()}
+    >
+      <HugeiconsIcon icon={wrap || always ? LineWrapDisableIcon : LineWrapIcon} strokeWidth={1.75} className="size-4" />
+      {t("browser.file.wrap")}
+    </DropdownMenuCheckboxItem>
+  );
+}
+
+function BrowserFileToolbar({
+  tab,
+  entry,
+  visible,
+}: { tab: BrowserTab; entry: FileEntry; visible: boolean }) {
+  const t = useT();
+  const { view, setView, download, blob, copied, copyContents } = useFileToolbar(tab);
+  const { goBack, goForward } = useBrowserStore.getState();
+  const kind = fileBarKind(entry.name, entry.contentType, entry.plainText);
+  const hasSource = kind === "html" || kind === "markdown";
+  const showsSource = kind === "code" || kind === "text" || (hasSource && view.mode === "source");
+  const htmlPreview = kind === "html" && view.mode === "preview";
+  const { tabType, openInNewChat, openInBrowser } = useFileOpeners(entry, blob);
   const runAgain = () => {
     if (kind === "html") setView({ mode: "preview" });
     useBrowserStore.getState().reload(tab.id);
@@ -2129,22 +2200,6 @@ function BrowserFileToolbar({
     htmlPreview
       ? setView({ consoleOpen: !view.consoleOpen })
       : setView({ mode: "preview", consoleOpen: true });
-  const openInNewChat = () => {
-    if (!blob) return;
-    startLibraryChat(navigate, {
-      files: [
-        new File([blob], entry.name, { type: entry.contentType || blob.type }),
-      ],
-    });
-  };
-  // Null for HTML and SVG, which would run on Studio's origin from a blob URL.
-  const tabType = browserTabType(entry.name, entry.contentType || blob?.type || "");
-  const openInBrowser = () => {
-    if (!blob || !tabType) return;
-    const url = URL.createObjectURL(new Blob([blob], { type: tabType }));
-    window.open(url, "_blank", "noopener,noreferrer");
-    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-  };
   const consoleLabel = t("browser.file.console");
   const errorBadge =
     view.errorCount > 0 ? (
@@ -2199,29 +2254,12 @@ function BrowserFileToolbar({
         }
       />
       <div className="flex shrink-0 items-center gap-0.5">
-        <IconButton
-          label={t("browser.file.requestEdits")}
-          pressed={canAnnotate ? annotating : undefined}
-          // Without a chat to send marks to, stages a prompt naming the file.
-          onClick={() =>
-            canAnnotate
-              ? toggleAnnotating()
-              : (requestEdits ?? stageEditsPrompt)(t("browser.file.requestEditsPrompt", { name: entry.name }), fileOf(download))
-          }
-          className={cn(
-            "relative",
-            ANNOTATE_BUTTON,
-            annotating &&
-              "bg-wash-12 text-foreground hover:bg-wash-18 hover:text-foreground dark:bg-wash-20 dark:hover:bg-wash-25",
-          )}
-        >
-          <HugeiconsIcon
-            icon={SquareDashedMousePointerIcon}
-            strokeWidth={1.75}
-            className={ANNOTATE_GLYPH}
-          />
-          <UnsentDot tab={tab} annotating={annotating} />
-        </IconButton>
+        <RequestEditsButton
+          tab={tab}
+          entry={entry}
+          className={cn("relative", ANNOTATE_BUTTON)}
+          activeClassName="bg-wash-12 text-foreground hover:bg-wash-18 hover:text-foreground dark:bg-wash-20 dark:hover:bg-wash-25"
+        />
         {kind === "html" ? (
           <Tooltip>
             <TooltipTrigger asChild={true}>
@@ -2303,15 +2341,7 @@ function BrowserFileToolbar({
             </DropdownMenuItem>
           ) : null}
           {showsSource ? (
-            <DropdownMenuCheckboxItem
-              checked={view.wrap || kind === "text"}
-              disabled={kind === "text"}
-              onCheckedChange={(wrap) => setView({ wrap })}
-              onSelect={(event) => event.preventDefault()}
-            >
-              <HugeiconsIcon icon={view.wrap || kind === "text" ? LineWrapDisableIcon : LineWrapIcon} strokeWidth={1.75} className="size-4" />
-              {t("browser.file.wrap")}
-            </DropdownMenuCheckboxItem>
+            <WrapLinesItem always={kind === "text"} wrap={view.wrap} onChange={(wrap) => setView({ wrap })} />
           ) : null}
         </PanelMenu>
       </div>
@@ -2323,29 +2353,14 @@ function FloatingFileToolbar({
   tab,
   entry,
   visible,
-}: { tab: BrowserTab; entry: Extract<BrowserEntry, { kind: "file" }>; visible: boolean }) {
+}: { tab: BrowserTab; entry: FileEntry; visible: boolean }) {
   const t = useT();
-  const requestEdits = useBrowserStore((state) => state.requestEdits);
-  const canAnnotate = useBrowserStore((state) => state.sendAnnotations !== null);
-  const annotating = useBrowserStore((state) => state.annotateTabId === tab.id);
-  const view = useBrowserStore((state) => state.fileViews[tab.id]) ?? DEFAULT_FILE_VIEW;
-  const { copied, copy } = useCopyFeedback(2000);
-  const download = tabDownload(tab);
-  const blob = download?.blob;
+  const { view, setView, download, blob, copied, copyContents } = useFileToolbar(tab);
   const kind = fileBarKind(entry.name, entry.contentType, entry.plainText);
   const hasSource = kind === "markdown";
   const media = entry.plainText ? null : mediaKind(entry.name, entry.contentType);
   const timed = media === "video" || media === "audio";
   const showsSource = kind === "text" || (hasSource && view.mode === "source");
-  const setView = (patch: Partial<FileViewState>) => useBrowserStore.getState().setFileView(tab.id, patch);
-  const toggleAnnotating = () =>
-    useBrowserStore.getState().setAnnotating(annotating ? null : tab.id);
-  const copyContents = () => {
-    if (!blob) return;
-    void copy(() => blob.text()).then((ok) => {
-      if (!ok) toast.error(t("browser.file.copyFailed"));
-    });
-  };
   const fileLabel = (
     <>
       <KindIcon
@@ -2405,19 +2420,7 @@ function FloatingFileToolbar({
           {showsSource ? (
             <>
               <DropdownMenuSeparator />
-              <DropdownMenuCheckboxItem
-                checked={view.wrap || kind === "text"}
-                disabled={kind === "text"}
-                onCheckedChange={(wrap) => setView({ wrap })}
-                onSelect={(event) => event.preventDefault()}
-              >
-                <HugeiconsIcon
-                  icon={view.wrap || kind === "text" ? LineWrapDisableIcon : LineWrapIcon}
-                  strokeWidth={1.75}
-                  className="size-4"
-                />
-                {t("browser.file.wrap")}
-              </DropdownMenuCheckboxItem>
+              <WrapLinesItem always={kind === "text"} wrap={view.wrap} onChange={(wrap) => setView({ wrap })} />
             </>
           ) : null}
         </DropdownMenuContent>
@@ -2435,31 +2438,12 @@ function FloatingFileToolbar({
       )}
       {/* A clip or a track has nothing to mark. */}
       {timed ? null : (
-        <IconButton
-          label={t("browser.file.requestEdits")}
-          pressed={canAnnotate ? annotating : undefined}
-          // Without a chat to send marks to, stages a prompt naming the file.
-          onClick={() =>
-            canAnnotate
-              ? toggleAnnotating()
-              : (requestEdits ?? stageEditsPrompt)(
-                  t("browser.file.requestEditsPrompt", { name: entry.name }),
-                  fileOf(download),
-                )
-          }
-          className={cn(
-            PILL,
-            "relative size-8 rounded-full p-0 text-foreground",
-            annotating && "text-primary hover:text-primary",
-          )}
-        >
-          <HugeiconsIcon
-            icon={SquareDashedMousePointerIcon}
-            strokeWidth={1.75}
-            className={ANNOTATE_GLYPH}
-          />
-          <UnsentDot tab={tab} annotating={annotating} />
-        </IconButton>
+        <RequestEditsButton
+          tab={tab}
+          entry={entry}
+          className={cn(PILL, "relative size-8 rounded-full p-0 text-foreground")}
+          activeClassName="text-primary hover:text-primary"
+        />
       )}
       <span
         aria-hidden={true}
@@ -2514,8 +2498,6 @@ function SplitChevron() {
     />
   );
 }
-
-type FileEntry = Extract<BrowserEntry, { kind: "file" }>;
 
 function CopySplit({
   tab,
@@ -2619,12 +2601,11 @@ function AppIcon({ app }: { app: OpenWithApp }) {
 
 function OpenSplit({ entry, blob }: { entry: FileEntry; blob: Blob | undefined }) {
   const t = useT();
-  const navigate = useNavigate();
   const [apps, setApps] = useState<OpenWithApp[] | null>(null);
   const listing = useRef(false);
   // Programs and scripts never open from here (browser_open_with.rs); their folder still does.
   const runsCode = isDangerousDownload(entry.name);
-  const tabType = isTauri ? null : browserTabType(entry.name, entry.contentType || blob?.type || "");
+  const { tabType, openInNewChat, openInBrowser } = useFileOpeners(entry, blob);
   const failed = () => toast.error(t("browser.file.openFailed", { name: entry.name }));
   const listApps = () => {
     if (!isTauri || !blob || runsCode || listing.current) return;
@@ -2638,18 +2619,6 @@ function OpenSplit({ entry, blob }: { entry: FileEntry; blob: Blob | undefined }
   const reveal = () => {
     if (!blob) return;
     void withLocalCopy(blob, entry.name, (copy) => revealLocalCopy(copy.id)).catch(failed);
-  };
-  const openInNewChat = () => {
-    if (!blob) return;
-    startLibraryChat(navigate, {
-      files: [new File([blob], entry.name, { type: entry.contentType || blob.type })],
-    });
-  };
-  const openInBrowser = () => {
-    if (!blob || !tabType) return;
-    const url = URL.createObjectURL(new Blob([blob], { type: tabType }));
-    window.open(url, "_blank", "noopener,noreferrer");
-    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
   };
   const defaultApp = apps?.find((app) => app.default) ?? null;
   const primary = isTauri

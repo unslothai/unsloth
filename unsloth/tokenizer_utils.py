@@ -1,13 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
 from transformers import AutoTokenizer
 from transformers.convert_slow_tokenizer import convert_slow_tokenizer
@@ -70,8 +62,7 @@ IGNORED_TOKENIZER_NAMES = frozenset(
 )
 os.environ["UNSLOTH_IGNORED_TOKENIZER_NAMES"] = "\n".join(IGNORED_TOKENIZER_NAMES)
 
-# gemma-4 base mirrors do not prepend <bos>. Not keyed on add_bos_token or repo name; -it is
-# skipped since its chat_template emits BOS. unslothai/unsloth#7903
+# gemma-4 base mirrors do not prepend <bos>; -it is skipped, its chat_template emits BOS (unsloth#7903).
 _GEMMA4_INSTRUCT_EOS = "<turn|>"
 
 # Anchored: a future gemma-4.5 / gemma_45 has its own BOS policy, and DiffusionGemma4... is not gemma 4.
@@ -82,7 +73,6 @@ _JINJA_COMMENT_RE = re.compile(r"\{#.*?#\}", re.DOTALL)
 
 
 def _tokenizer_objects(tokenizer):
-    """Yield the processor and its inner tokenizer once each."""
     seen = []
     for obj in (tokenizer, getattr(tokenizer, "tokenizer", None)):
         # Identity, not equality: a wrapper defining __eq__ would compare fields.
@@ -107,7 +97,7 @@ def _is_gemma4_config(config):
 
 
 def _is_gemma4_tokenizer(tokenizer):
-    """processor_class = Gemma4Processor, usually only in init_kwargs. The class is GemmaTokenizer, so a class-name check never fires."""
+    """processor_class is usually only in init_kwargs; the class is GemmaTokenizer, so its name never matches."""
     for obj in _tokenizer_objects(tokenizer):
         processor_class = getattr(obj, "processor_class", None)
         if processor_class is None:
@@ -131,7 +121,7 @@ def _chat_template_emits_bos(tokenizer):
 
 
 def _tokenizer_auto_adds_bos(tokenizer):
-    """Does this tokenizer already emit <bos>? Not add_bos_token: google/gemma-4-E2B reports False and still prepends."""
+    """Probes by encoding: google/gemma-4-E2B reports add_bos_token False and still prepends <bos>."""
     bos_token_id = getattr(tokenizer, "bos_token_id", None)
     if bos_token_id is None:
         return bool(getattr(tokenizer, "add_bos_token", False))
@@ -150,7 +140,6 @@ def _tokenizer_auto_adds_bos(tokenizer):
 
 
 def _special_ids_added_on_encode(tokenizer):
-    """Ids the tokenizer itself adds to plain text (post-processor BOS / EOS); empty if it cannot be asked."""
     tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
     try:
         with_special = tokenizer("A")["input_ids"]
@@ -185,8 +174,7 @@ def fix_untrained_tokens(model, *args, **kwargs):
 
 
 def zero_pad_embedding_rows(model, tokenizer):
-    """Zero the tokenizer's pad row, except for an EOS id (stopping), an id the tokenizer adds to every
-    input (#4984, harrier pools it) or an lm_head-tied embedding (pad logit 0 beats Gemma's negatives)."""
+    """Skips a pad that is EOS, auto-added to inputs (#4984) or lm_head-tied (logit 0 beats Gemma's negatives)."""
     pad_token_id = getattr(tokenizer, "pad_token_id", None) if tokenizer is not None else None
     if not isinstance(pad_token_id, int):
         return
@@ -226,7 +214,7 @@ def _strip_bos_from_chat_template_text(chat_template, gap = ""):
 
 
 def _dedupe_bos_chat_template(tokenizer):
-    """Drop template-emitted BOS when the tokenizer already prepends one. A processor keeps its own copy and save_pretrained writes that one, so both must lose it. Only the inner tokenizer can be asked: calling a processor needs an image."""
+    """Drop the template's BOS if the tokenizer adds one; a processor saves its own template copy, so fix both."""
     inner = getattr(tokenizer, "tokenizer", tokenizer)
     if not _tokenizer_auto_adds_bos(inner):
         return
@@ -262,7 +250,7 @@ def _needs_gemma4_base_bos(tokenizer, config = None):
 
 
 def _enable_add_bos_token(tokenizer):
-    """Make the tokenizer prepend <bos>, and warn if that could not be done. Nothing is recorded for save_pretrained: transformers 5.x drops add_bos_token from tokenizer_config.json, so the setter's post_processor rewrite is what persists."""
+    """transformers 5.x drops add_bos_token on save, so the setter's post_processor rewrite is what persists."""
     for obj in _tokenizer_objects(tokenizer):
         # Already correct: keep its post_processor rather than rebuilding one.
         if _tokenizer_auto_adds_bos(obj):
@@ -270,7 +258,7 @@ def _enable_add_bos_token(tokenizer):
         try:
             obj.add_bos_token = True
         except AttributeError:
-            continue  # Read-only property, or rejects the attribute. Not our tokenizer.
+            continue  # Read-only property, or rejects the attribute.
         except ValueError as error:
             # Raised when bos_token is None; swallowing it would fake success.
             logger.warning(f"Unsloth: Could not enable add_bos_token for Gemma 4: {error}")
@@ -291,9 +279,7 @@ def _fix_gemma4_base_bos_token(tokenizer, config = None):
 
 
 def _fix_llava_num_additional_image_tokens(tokenizer, config = None):
-    # A CLIP tower emits a CLS token on top of the patches, so a LLaVA processor saved without
-    # num_additional_image_tokens (default 0) is one image token short and generate raises
-    # "Image features and image tokens do not match" (#2225, #3783; llava-hf ships 1).
+    # A CLIP tower adds a CLS token; a processor left at 0 is one image token short and generate raises (#2225).
     if getattr(tokenizer, "num_additional_image_tokens", None) != 0:
         return tokenizer
     vision_config = getattr(config, "vision_config", None)
@@ -307,13 +293,12 @@ def _fix_llava_num_additional_image_tokens(tokenizer, config = None):
     return tokenizer
 
 
-# v5 loads byte-level BPE repos declaring LlamaTokenizerFast with Metaspace, dropping spaces (transformers#45488, #48206).
+# v5 loads byte-level BPE LlamaTokenizerFast repos with Metaspace, dropping spaces (transformers#45488).
 _BACKEND_ROUNDTRIP_PROBE = "Hello world, this is a test."
 _BACKEND_IDS_PROBE = (
     "Hello world! def f(x): return x**2  # code\n你好 éè Αβγ 12345.678 नमस्ते दुनिया open(path):\n"
 )
-# v5 __init__ overwrites tokenizer.json's pre-tokenizer: text round-trips but ids differ (tiny-aya;
-# Qwen3.5+ loaded as Qwen2Tokenizer loses the \p{M} letter class, #21115).
+# v5 __init__ overwrites tokenizer.json's pre-tokenizer: text round-trips but ids differ (#21115).
 _V5_REBUILT_PRETOKENIZER_CLASSES = frozenset(("CohereTokenizer", "Qwen2Tokenizer"))
 
 
@@ -481,17 +466,28 @@ def _repair_tokenizer_backend_from_json(
 
 
 def _mark_inline_reasoning_split(tokenizer):
-    # Rendering moves inline reasoning for these templates. datasets keys a cached map on the tokenizer, not on the
-    # renderer, so rows prepared before that would come back; the mark is not saved with the tokenizer.
+    # Unsaved marks: datasets keys cached maps on the tokenizer, not the renderer, so old rows would come back.
     from transformers.utils.chat_template_utils import render_jinja_template
 
-    from .import_fixes import _turns_with_a_second_think_block
+    from .import_fixes import (
+        _reads_harmony_thinking,
+        _text_block_format,
+        _turns_with_a_second_think_block,
+    )
 
     render = getattr(render_jinja_template, "__wrapped__", render_jinja_template)
     for obj in _tokenizer_objects(tokenizer):
         template = getattr(obj, "chat_template", None)
         if isinstance(template, str) and _turns_with_a_second_think_block(template, render):
             obj._unsloth_inline_reasoning_split = True
+        if isinstance(template, str) and any(
+            _text_block_format(template, render, role, key) in ("silent", "text")
+            for role in ("system", "user", "assistant")
+            for key in ("text", "value")
+        ):
+            obj._unsloth_text_blocks = True
+        if isinstance(template, str) and _reads_harmony_thinking(template):
+            obj._unsloth_harmony_channels = True
     return tokenizer
 
 
@@ -499,9 +495,7 @@ def _literal_regex(text):
     return r"\s*".join(re.escape(part) for part in text.split())
 
 
-# Unsloth's 2025 Mistral Small 3.2 template emitted [AVAILABLE_TOOLS] only when the last message was a
-# user or tool turn, so training rows ending in an assistant reply lost the tool list. mistral_common
-# (serving and finetuning) puts it before the last user message; rewrite to that (unslothai/unsloth#3096).
+# Match mistral_common: tools precede the last user message even if an assistant turn is last (#3096).
 _MISTRAL_TOOLS_REWRITES = (
     (
         re.compile(
@@ -589,13 +583,25 @@ def _fix_mistral_tools_chat_template(tokenizer):
     return tokenizer
 
 
-def _fix_mistral_system_chat_template(tokenizer):
+_QWEN3_INSTRUCT_2507 = re.compile(r"qwen3-.*instruct-2507", re.IGNORECASE)
+
+
+def _repair_chat_template(tokenizer):
     # Also fix the stored template: saves, exports and Dataset.map cache keys read it.
-    from .import_fixes import _MISTRAL_SYSTEM_GUARD, _mistral_system_in_last_user_turn
+    from ._chat_template_repairs import repaired_chat_template
     for obj in _tokenizer_objects(tokenizer):
         template = getattr(obj, "chat_template", None)
-        if isinstance(template, str) and _MISTRAL_SYSTEM_GUARD in template:
-            obj.chat_template = _mistral_system_in_last_user_turn(template)
+        if isinstance(template, str) and repaired_chat_template(template) != template:
+            obj.chat_template = template = repaired_chat_template(template)
+        if isinstance(template, str) and _QWEN3_INSTRUCT_2507.search(
+            str(getattr(obj, "name_or_path", "") or "")
+        ):
+            new = template.replace(
+                "{%- if loop.last or (not loop.last and reasoning_content) %}",
+                "{%- if reasoning_content %}",
+            )
+            if new != template:
+                obj.chat_template = new
     return tokenizer
 
 
@@ -619,7 +625,7 @@ def _apply_post_load_tokenizer_fixes(
     tokenizer = _fix_gemma4_base_bos_token(tokenizer, config = config)
     tokenizer = _mark_inline_reasoning_split(tokenizer)
     tokenizer = _fix_mistral_tools_chat_template(tokenizer)
-    tokenizer = _fix_mistral_system_chat_template(tokenizer)
+    tokenizer = _repair_chat_template(tokenizer)
     return _fix_post_load_chat_template(tokenizer)
 
 
@@ -647,7 +653,7 @@ def _fix_post_load_chat_template(tokenizer):
     return tokenizer
 
 
-# A KAGGLE_* variable is not a Kaggle kernel: the Kaggle CLI reads KAGGLE_USERNAME / KAGGLE_KEY on ordinary machines, and redirecting their tokenizer cache to /tmp because of it was wrong.
+# A KAGGLE_* variable is not a Kaggle kernel: the Kaggle CLI reads KAGGLE_USERNAME on ordinary machines.
 from .disk_utils import (
     KAGGLE_TMP,
     is_colab_environment,
@@ -747,8 +753,7 @@ def convert_to_fast_tokenizer(slow_tokenizer, temporary_location = "_unsloth_sen
     kwargs = {}
     for arg in args:
         kwargs[arg] = getattr(slow_tokenizer, arg, None)
-    # Remote-code slow tokenizers (e.g. Teuken's SPTokenizer, no vocab_file) can't always be converted:
-    # keep the slow one, as the vocab / tokenization mismatch checks below already do.
+    # Remote-code slow tokenizers (e.g. Teuken's SPTokenizer, no vocab_file) can't always be converted.
     try:
         kwargs["tokenizer_object"] = try_fix_tokenizer(slow_tokenizer, prepend = True)
         fast_tokenizer = FastTokenizer(**kwargs)
@@ -818,7 +823,7 @@ def assert_same_tokenization(slow_tokenizer, fast_tokenizer):
         string = _same_tokenization_text(all_special_tokens)
         return slow_tokenizer(string).input_ids == fast_tokenizer(string).input_ids
     except:
-        # Sometimes a tokenizer has weird tokens, causing a combined tokenization to fail; temporarily disabled for CodeLlama tokenizers (#292).
+        # Some tokenizers have weird tokens that break combined tokenization, e.g. CodeLlama (#292).
         if slow_tokenizer.__repr__().split("(", 1)[0] in IGNORED_TOKENIZER_CHECKING:
             return True
         else:
@@ -831,7 +836,7 @@ def fix_sentencepiece_tokenizer(
     token_mapping,
     temporary_location = "_unsloth_sentencepiece_temp",
 ):
-    # The sentencepiece tokenizer must be edited manually; see google/sentencepiece#121. Only works for SentencePiece <= 3.20.3.
+    # The sentencepiece model must be edited manually; see google/sentencepiece#121.
     try:
         from transformers.convert_slow_tokenizer import import_protobuf
         sentencepiece_model_pb2 = import_protobuf()
@@ -847,13 +852,12 @@ def fix_sentencepiece_tokenizer(
                     f"Please downgrade via `pip install --force-reinstall protobuf==3.20.3`"
                 )
         except:
-            # This will only work for older SentencePiece versions <= 3.20.3
+            # This only works with protobuf <= 3.20.3.
             from transformers.utils import sentencepiece_model_pb2
 
-    # exist_ok: a check-then-create races when two processes share a working directory.
     os.makedirs(temporary_location, exist_ok = True)
 
-    # Fresh per-call subdir so concurrent or repeated calls cannot clobber each other's tokenizer.model or leak stale files, without deleting anything the caller owns.
+    # Fresh per-call subdir so concurrent or repeated calls cannot clobber each other's tokenizer.model.
     temporary_location = tempfile.mkdtemp(prefix = "tokenizer_", dir = temporary_location)
 
     old_tokenizer.save_pretrained(temporary_location)
@@ -894,13 +898,13 @@ def fix_sentencepiece_tokenizer(
         eos_token = new_tokenizer.eos_token,
         pad_token = new_tokenizer.pad_token,
     )
-    # vocab_file points here, so the dir must outlive the tokenizer (a later save_pretrained copies the patched tokenizer.model from it); reclaim it on GC.
+    # vocab_file points here and a later save_pretrained copies from it, so remove the dir only on GC.
     weakref.finalize(tokenizer, shutil.rmtree, temporary_location, ignore_errors = True)
     return tokenizer
 
 
 def fix_sentencepiece_gguf(saved_location):
-    """Fix sentencepiece tokenizers that didn't extend the vocab with user-defined tokens. Inspired by llama.cpp's convert_hf_to_gguf.py. Also retypes special tokens (e.g. Gemma 3's <start_of_turn>/<end_of_turn>) that exist in the sentencepiece model but are typed NORMAL instead of CONTROL: NORMAL writes token_type=1 to GGUF, breaking llama.cpp chat inference since parse_special only matches CONTROL (type=3)."""
+    """llama.cpp chat inference needs special tokens typed CONTROL; based on its convert_hf_to_gguf.py."""
     from copy import deepcopy
     import sys
 
@@ -930,7 +934,6 @@ def fix_sentencepiece_gguf(saved_location):
     tokenizer_file.ParseFromString(open(f"{saved_location}/tokenizer.model", "rb").read())
     sentence_piece_size = len(tokenizer_file.pieces)
 
-    # Build a set of token IDs marked special in tokenizer.json: these must use CONTROL type in the sentencepiece model so llama.cpp writes them as CONTROL (type=3) in the GGUF token_type array.
     special_token_ids = set()
     if os.path.isfile(f"{saved_location}/tokenizer.json"):
         with open(f"{saved_location}/tokenizer.json", "r", encoding = "utf-8") as f:
@@ -940,7 +943,6 @@ def fix_sentencepiece_gguf(saved_location):
             if entry.get("special", False) and isinstance(token_id, int):
                 special_token_ids.add(token_id)
 
-    # Fix existing sentencepiece tokens marked special in tokenizer.json but typed NORMAL instead of CONTROL in the sentencepiece model.
     patched = 0
     for token_id in special_token_ids:
         if 0 <= token_id < sentence_piece_size:
@@ -997,7 +999,6 @@ def fix_sentencepiece_gguf(saved_location):
         added_token_id = added_tokens_json[added_token_str]
         new_token.piece = added_token_str.encode("utf-8")
         new_token.score = -1000.0
-        # Use CONTROL type for tokens marked special in tokenizer.json, otherwise fall back to USER_DEFINED.
         if added_token_id in special_token_ids:
             new_token.type = SentencePieceTokenTypes.CONTROL
         else:
@@ -1092,7 +1093,7 @@ def _load_correct_tokenizer(
     elif cache_dir == "huggingface_tokenizers_cache":
         # This default name is Colab/Kaggle-only; elsewhere use the HF default cache.
         cache_dir = None
-    # else: keep a caller-supplied cache_dir so the tokenizer loads from the prefetch-warmed dir instead of risking an in-process Hub/Xet transfer.
+    # A caller-supplied cache_dir is kept so the load uses the prefetch-warmed dir, not a Hub/Xet transfer.
 
     _repair_kwargs = dict(cache_dir = cache_dir, revision = revision)
     _load_kwargs = dict(
@@ -1109,7 +1110,7 @@ def _load_correct_tokenizer(
         tokenizer_name, revision, token, local_files_only = local_files_only, cache_dir = cache_dir
     )
     _name_lower = tokenizer_name.lower()
-    # These return the fast tokenizer unread by the slow one, so skip the slow load; the post-load fixes repair the fast backend.
+    # These never use the slow tokenizer, so skip its load.
     if (
         not fix_tokenizer
         or _name_lower in IGNORED_TOKENIZER_NAMES
@@ -1136,7 +1137,7 @@ def _load_correct_tokenizer(
                 fast_tokenizer, fix_tokenizer, config, **_repair_kwargs
             )
 
-    # Try the slow tokenizer first and fall back to fast only, mainly to solve Deepseek models with no tokenizer.model file.
+    # The slow load may fail: some Deepseek models have no tokenizer.model file.
     slow_tokenizer = None
     try:
         slow_tokenizer = AutoTokenizer.from_pretrained(
@@ -1187,7 +1188,7 @@ def _load_correct_tokenizer(
 
 
 def _fix_pad_token(tokenizer):
-    """Heal a bad/missing pad_token before chat-template repair. Delegates to unsloth_zoo's shared fix_pad_token (single source of truth); against an older unsloth_zoo without it, this is a no-op (a pad-named token like <|vision_pad|> is already a valid pad). allow_add=False keeps this side-effect free: there is no model here to resize embeddings, so a brand new pad token is never added, and the later model-aware patch_tokenizer call finishes the job and is idempotent."""
+    """allow_add = False: there is no model here to resize embeddings, so a new pad token is never added."""
     if tokenizer is None:
         return tokenizer
     try:
@@ -1199,8 +1200,7 @@ def _fix_pad_token(tokenizer):
 
 
 def _sync_pad_token_id(model, tokenizer):
-    """Point config / generation_config pad_token_id at the tokenizer's pad when it has an embedding row (an older
-    unsloth_zoo raised after adding a pad, leaving the config on an id the fallback tokenizer lacks)."""
+    """An older unsloth_zoo could leave the config on a pad id the fallback tokenizer lacks."""
     if model is None or tokenizer is None:
         return model
     inner = getattr(tokenizer, "tokenizer", None) or tokenizer
@@ -1237,7 +1237,7 @@ def load_correct_tokenizer(
     gguf_file = None,
     local_files_only = False,
 ):
-    # A GGUF repo with no tokenizer files: the tokenizer lives in the GGUF's metadata.
+    # A GGUF repo without tokenizer files keeps its tokenizer in the GGUF metadata.
     from ._gguf_load import load_gguf_tokenizer_if_missing
     from .models.loader_utils import _force_hf_offline
 
@@ -1270,10 +1270,12 @@ def load_correct_tokenizer(
 
     if fix_tokenizer:
         _fix_pad_token(tokenizer)
+        # A tokenizer read from a GGUF has not been through the fixes above.
+        tokenizer = _repair_chat_template(tokenizer)
 
     old_chat_template = getattr(tokenizer, "chat_template", None)
 
-    # Ignore mistral type models, which have no add_generation_prompt, and check Llama-2 old style models too.
+    # Mistral type models have no add_generation_prompt, so keep their template as is.
     if any(
         s in str(getattr(tokenizer, "name_or_path", "")).lower() for s in ["mistral", "qwen3guard"]
     ):
@@ -1299,14 +1301,13 @@ def load_correct_tokenizer(
     if fix_tokenizer:
         chat_template = _rewrite_mistral_tools_chat_template(chat_template)
     tokenizer.chat_template = chat_template
-    # Saving restores sentencepiece assets from the repo name alone, which carries no branch, so stamp it for the save path. Imported late to break a circular import.
+    # Saving restores sentencepiece assets by repo name alone, so stamp the revision. Late import: circular.
     from .models.loader_utils import _mark_loaded_revision
 
     _mark_loaded_revision(tokenizer, revision)
     return tokenizer
 
 
-# All four Jinja whitespace-control variants of endfor/endif.
 _RE_ENDFOR = re.compile(r"\{%(-?)\s*endfor\s*(-?)%\}")
 _RE_ENDIF = re.compile(r"\{%(-?)\s*endif\s*(-?)%\}")
 _RE_JINJA_COMMENT = re.compile(r"\{#.*?#\}", flags = re.DOTALL)
@@ -1317,7 +1318,7 @@ def _find_end_position(
     endfor = None,
     endif = None,
 ):
-    """Rightmost {% endfor %}/{% endif %} (any dash variant), as a dict with start/end/text/dash_left/dash_right. Tokens inside Jinja comments are ignored. `endfor`/`endif` kwargs kept for back-compat, ignored."""
+    """Rightmost endfor/endif outside Jinja comments; the `endfor`/`endif` kwargs are ignored, kept for back-compat."""
     scrubbed = _RE_JINJA_COMMENT.sub(lambda m: " " * len(m.group(0)), template)
     endfor_matches = list(_RE_ENDFOR.finditer(scrubbed))
     endif_matches = list(_RE_ENDIF.finditer(scrubbed))
@@ -1337,7 +1338,7 @@ def _find_end_position(
 
 
 def _template_ends_with_toplevel_for(chat_template):
-    """Return True if the last structural node at the template's top level is a For (message-iteration) loop, ignoring trailing pure-whitespace Output nodes. Unwraps benign outer-If guards (no else branch, not testing add_generation_prompt) so templates like ``{% if messages %}{% for ... %}{% endfor %}{% endif %}`` are still repairable. Rejects real structural wrappers (e.g. Qwen3-Guard with else branches)."""
+    """True if the last top-level node is a For loop, looking through benign outer If guards."""
     try:
         import jinja2
         import jinja2.nodes
@@ -1371,7 +1372,7 @@ def _template_ends_with_toplevel_for(chat_template):
 
 
 def _if_body_emits_content(if_node):
-    """True if the If's body contains any Output node (directly or nested). Distinguishes a real generation block from a header guard that only does `{% set ... %}`."""
+    """Separates a real generation block from a header guard that only does `{% set ... %}`."""
     import jinja2.nodes
 
     for node in if_node.body:
@@ -1383,7 +1384,7 @@ def _if_body_emits_content(if_node):
 
 
 def _has_add_generation_prompt_block(chat_template):
-    """True if the template has a *positive* `{% if add_generation_prompt %}` gate whose body emits output. Rejects header guards like `{% if not add_generation_prompt is defined %}{% set ... %}{% endif %}` that reference the name but emit nothing. AST-based; string-scan fallback if Jinja fails to parse."""
+    """True if a positive add_generation_prompt gate emits output; header guards that only set it do not count."""
     try:
         import jinja2
         import jinja2.nodes
@@ -1392,7 +1393,7 @@ def _has_add_generation_prompt_block(chat_template):
         return "if add_generation_prompt" in chat_template and "%}" in chat_template
     for if_node in ast.find_all(jinja2.nodes.If):
         test = if_node.test
-        # Reject negated gates: `{% if not add_generation_prompt %}` fires when agp=False, so it is not a generation block even if it emits.
+        # `{% if not add_generation_prompt %}` fires when the flag is False, so it is no generation block.
         if isinstance(test, jinja2.nodes.Not):
             continue
         # find_all skips the test root, so check bare Name tests explicitly.
@@ -1409,14 +1410,14 @@ def _has_add_generation_prompt_block(chat_template):
     return False
 
 
-# Sentinels for _derive_assistant_prefix_by_render: they diverge at char 0 so commonprefix cannot absorb them, and the long random tail makes collision with real template literals negligible.
+# The sentinels must diverge at char 0, or commonprefix would absorb part of them.
 _RENDER_DIFF_SENTINEL_A = "AAAA_0123456789_UNSLOTH_RENDER_DIFF_SENTINEL"
 _RENDER_DIFF_SENTINEL_B = "BBBB_0123456789_UNSLOTH_RENDER_DIFF_SENTINEL"
 _RENDER_DIFF_SENTINEL_C = "CCCC_0123456789_UNSLOTH_RENDER_DIFF_SENTINEL"
 
 
 def _derive_assistant_prefix_by_render(chat_template, is_sharegpt = False):
-    """Return the assistant-turn prefix the template emits, derived by rendering two dialogs that differ only in assistant content: the common prefix of their tails (after the base [user]-only render) is what the template emits for an assistant turn. None if any guard fails. Works for Llama-3 / Gemma / Phi-3 and other non-ChatML shapes; the template is its own ground truth. Known limitation: an `eos-on-non-last` pattern (turn-end sentinel only emitted for non-last messages) would produce a consistent but wrong prefix that `_validate_patched_template` cannot catch, though no real-world template is known to use this."""
+    """Assistant-turn prefix, from rendering two dialogs that differ only in assistant content; None if a guard fails."""
     try:
         from jinja2.sandbox import SandboxedEnvironment
     except Exception:
@@ -1433,7 +1434,7 @@ def _derive_assistant_prefix_by_render(chat_template, is_sharegpt = False):
         sent_b_msgs = base_msgs + [{"role": "assistant", "content": _RENDER_DIFF_SENTINEL_B}]
         sent_c_msgs = base_msgs + [{"role": "user", "content": _RENDER_DIFF_SENTINEL_C}]
 
-    # Strip trailing whitespace/comments after the last endfor/endif: they appear after the message loop and would break Guard A, and the splice in _fix_chat_template drops them too.
+    # Whitespace or comments after the last endfor/endif would break Guard A.
     probe_template = chat_template
     end = _find_end_position(chat_template)
     if end is not None:
@@ -1441,7 +1442,7 @@ def _derive_assistant_prefix_by_render(chat_template, is_sharegpt = False):
         if _RE_JINJA_COMMENT.sub("", after).strip() == "":
             probe_template = chat_template[: end["end"]]
 
-    # Sandboxed: probe renders run at load time, before the user calls apply_chat_template, and SandboxedEnvironment blocks attribute-chain exploits.
+    # Sandboxed: this renders untrusted templates at load time, before the user calls apply_chat_template.
     try:
         env = SandboxedEnvironment(
             autoescape = False,
@@ -1454,7 +1455,7 @@ def _derive_assistant_prefix_by_render(chat_template, is_sharegpt = False):
     except Exception:
         return None
 
-    # Best-effort: alternation-enforcing templates (Gemma's raise_exception) fail on [user, user], which is a positive signal for Guard C rather than a probe failure.
+    # Templates that enforce alternation (Gemma) raise on [user, user]; that is not a probe failure.
     out_user_c = None
     try:
         out_user_c = tmpl.render(messages = sent_c_msgs, add_generation_prompt = False)
@@ -1479,7 +1480,7 @@ def _derive_assistant_prefix_by_render(chat_template, is_sharegpt = False):
     ):
         return None
 
-    # Guard C: reject if a [user, user] render also emits the same prefix, i.e. a role-insensitive template.
+    # Guard C: reject a role-insensitive template, where a [user, user] render emits the same prefix.
     if out_user_c is not None and out_user_c.startswith(out_base):
         tail_c = out_user_c[len(out_base) :]
         if tail_c.startswith(prefix) and prefix != "":
@@ -1492,7 +1493,6 @@ def _derive_assistant_prefix_by_render(chat_template, is_sharegpt = False):
 
 
 def _fix_chat_template(chat_template, is_sharegpt = False):
-    # Fast path: an {% if add_generation_prompt %} block already exists. This catches cases the old string-based check would miss, such as both-side dashes or a block nested inside an If/For.
     if _has_add_generation_prompt_block(chat_template):
         return chat_template
 
@@ -1505,8 +1505,7 @@ def _fix_chat_template(chat_template, is_sharegpt = False):
     dash_r = "-" if end["dash_right"] else ""
     open_tag = lambda body: "{%" + dash_l + " " + body + " " + dash_r + "%}"
 
-    # Case 1: a single trailing {{ expr }} is the generation prefix; wrap it in an agp block.
-    # Surrounding whitespace allowed (ERNIE-4.5).
+    # Case 1: a single trailing {{ expr }} is the generation prefix; wrap it in an add_generation_prompt block.
     trailing = after_endfor.strip()
     if (
         "{%" + dash_l + " if" not in after_endfor
@@ -1521,11 +1520,11 @@ def _fix_chat_template(chat_template, is_sharegpt = False):
         wrapped = open_tag("if add_generation_prompt") + after_endfor + open_tag("endif")
         return chat_template[: end["end"]] + wrapped
 
-    # Case 2 (#4150): the template ends at {% endfor %} with only whitespace or comments left, so inject an {% if add_generation_prompt %} block with the assistant prefix derived by render-diff.
+    # Case 2 (#4150): the template ends at the message loop, so inject a block with the derived assistant prefix.
     if _RE_JINJA_COMMENT.sub("", after_endfor).strip() == "" and _template_ends_with_toplevel_for(
         chat_template
     ):
-        # No redundant "agp not in scrubbed" check: the fast path already confirmed no POSITIVE block, and a mere reference (header guard) should still get repaired.
+        # A mere reference to add_generation_prompt (header guard) must still be repaired, so do not check for it.
         assistant_prefix = _derive_assistant_prefix_by_render(chat_template, is_sharegpt)
         if assistant_prefix is None and not is_sharegpt:
             assistant_prefix = _derive_assistant_prefix_by_render(chat_template, is_sharegpt = True)
@@ -1546,13 +1545,11 @@ def _fix_chat_template(chat_template, is_sharegpt = False):
 
 
 def _is_strict_chat_template_mode():
-    """Opt-in strict mode restores the pre-warn RuntimeError behavior."""
     val = os.environ.get("UNSLOTH_STRICT_CHAT_TEMPLATE", "0")
     return str(val).strip().lower() in ("1", "true", "yes", "on")
 
 
 def _name_is_local_path(name_or_path):
-    """True if name_or_path refers to an existing local directory. Used to tailor the warning message: for local paths the user cannot 'file a bug report to the maintainers of <path>' since that path is their own."""
     if not name_or_path:
         return False
     try:
@@ -1568,7 +1565,6 @@ def _format_chat_template_message(
     local_path_source = None,
     strict = False,
 ):
-    """Build a user-facing warning/error message that points at the right responsible party (user's downstream tool vs. upstream model maintainer)."""
     local = _name_is_local_path(
         local_path_source if local_path_source is not None else name_or_path
     )
@@ -1619,7 +1615,7 @@ def _format_chat_template_message(
 
 
 def _validate_patched_template(tokenizer, patched_template, is_sharegpt):
-    """Render the just-patched template with and without add_generation_prompt, and confirm the patched output responds to the flag by appending (not replacing) content. Returns True if validation passes."""
+    """True if add_generation_prompt makes the patched template append content, not replace it."""
     msgs = (
         [{"from": "human", "value": "Hi"}] if is_sharegpt else [{"role": "user", "content": "Hi"}]
     )
@@ -1646,17 +1642,16 @@ def _validate_patched_template(tokenizer, patched_template, is_sharegpt):
         try:
             tokenizer.chat_template = original
         except Exception:
-            pass  # best-effort restore
-    # Contract after a successful repair: the two renders differ, and the "yes" render is a strict extension of the "no" render, since content was only appended in the new block.
+            pass
     return yes != no and yes.startswith(no)
 
 
 def _repair_string_template(tokenizer, chat_template, is_sharegpt):
-    """Core string-template repair. Returns the repaired template on success, or None if repair was not possible / failed validation."""
+    """Returns the repaired template, or None if repair or validation failed."""
     candidate = _fix_chat_template(chat_template, is_sharegpt = is_sharegpt)
     if not _has_add_generation_prompt_block(candidate):
         return None
-    # Validate with the caller's is_sharegpt first; if that fails, the dual-probe in _fix_chat_template may have fallen back to the other schema, so try the opposite one.
+    # _fix_chat_template may have fallen back to the ShareGPT schema, so try the opposite one too.
     if _validate_patched_template(tokenizer, candidate, is_sharegpt):
         return candidate
     if _validate_patched_template(tokenizer, candidate, not is_sharegpt):
@@ -1664,11 +1659,7 @@ def _repair_string_template(tokenizer, chat_template, is_sharegpt):
     return None
 
 
-# Chat templates that render nothing for add_generation_prompt ON PURPOSE, keyed on their own
-# marker tokens (all must be present) so a genuinely broken template still gets the warning.
-# Inkling 2 (inkling2 / inkling2_loop): transformers' own examples call
-# apply_chat_template(add_generation_prompt = True) and the model emits `<|message_model|>`
-# itself; appending that marker would make it start a second turn header.
+# These render no generation prompt on purpose; all markers must match, so broken templates still warn.
 _TEMPLATES_WITHOUT_GENERATION_PROMPT = {
     "Inkling 2": (
         "<|message_user|>",
@@ -1680,7 +1671,6 @@ _TEMPLATES_WITHOUT_GENERATION_PROMPT = {
 
 
 def _template_without_generation_prompt_by_design(chat_template):
-    """Family name when `chat_template` is a known template with no generation prompt by design, else None."""
     if not isinstance(chat_template, str) or "add_generation_prompt" in chat_template:
         return None
     for family, markers in _TEMPLATES_WITHOUT_GENERATION_PROMPT.items():
@@ -1690,7 +1680,7 @@ def _template_without_generation_prompt_by_design(chat_template):
 
 
 def _fix_chat_template_for_tokenizer(tokenizer, chat_template):
-    """Entry point for a string chat_template. Runs the no==yes diagnostic, attempts repair if needed, and returns the (possibly patched) template. On repair failure the behavior is controlled by UNSLOTH_STRICT_CHAT_TEMPLATE: warn + return original (default) or raise RuntimeError (strict)."""
+    """Returns the template, repaired if needed; a failed repair warns, or raises under UNSLOTH_STRICT_CHAT_TEMPLATE."""
     name = getattr(tokenizer, "name_or_path", "unknown")
     source_path = getattr(tokenizer, "_source_path", name)
 
@@ -1747,9 +1737,8 @@ def _fix_chat_template_for_tokenizer(tokenizer, chat_template):
         )
         return chat_template
 
-    # no == yes: the template ignores add_generation_prompt, so try to repair. It may have the block while the output does not change, the "wasn't provided correctly" case.
+    # The renders are equal, so the template ignores add_generation_prompt.
     if _has_add_generation_prompt_block(chat_template):
-        # Template has the block but it does not change output. This is the "wasn't provided correctly" case from the pre-warn code path.
         strict = _is_strict_chat_template_mode()
         msg = _format_chat_template_message(
             name,
@@ -1788,7 +1777,7 @@ def _fix_chat_template_for_tokenizer(tokenizer, chat_template):
 
 
 class _VariantTokenizerProxy:
-    """Single-variant view of a multi-variant tokenizer. Routes each variant through `_fix_chat_template_for_tokenizer` so the full contract (is_sharegpt probe, no==yes, warn/strict, `_validate_patched_template`) applies instead of jumping straight to structural repair. `apply_chat_template` swaps `base.chat_template` to the variant before calling so tokenizer globals (bos_token, filters, raise_exception) are preserved; falls back to bare Jinja for read-only stubs."""
+    """Single-variant view of a multi-variant tokenizer, so each variant gets the full repair and validation."""
 
     def __init__(
         self,
@@ -1839,7 +1828,7 @@ class _VariantTokenizerProxy:
                 try:
                     self._base.chat_template = base_original
                 except Exception:
-                    pass  # best-effort restore
+                    pass
 
 
 def fix_chat_template(tokenizer):
@@ -1847,7 +1836,7 @@ def fix_chat_template(tokenizer):
     if chat_template is None:
         return None
 
-    # Multi-variant dict (Hermes-3 {default, tool_use}): route each variant through the full repair contract via _VariantTokenizerProxy.
+    # Multi-variant dict, e.g. Hermes-3 {default, tool_use}.
     if isinstance(chat_template, dict):
         fixed = {}
         for key, tmpl in chat_template.items():
@@ -1890,7 +1879,7 @@ def check_tokenizer(
     _reload = True,
     cache_dir = None,
 ):
-    # Check the tokenizer for out of bounds ids, mainly for berkeley-nest/Starling-LM-7B-alpha where <sep> had token id=32002 (its discussion 25); the Rust fast tokenizer seems to break things.
+    # Finds out of bounds token ids, e.g. <sep> = 32002 in berkeley-nest/Starling-LM-7B-alpha.
 
     if tokenizer.__repr__().split("(", 1)[0] in IGNORED_TOKENIZER_CHECKING:
         return tokenizer
@@ -1978,12 +1967,12 @@ def check_tokenizer(
                     f"Fix your tokenizer since it'll perform out of bounds memory accesses."
                 )
 
-            # Reuse a caller-supplied cache_dir (the warmed cache) for the repair reload; else the Colab/Kaggle sentinel, as load_correct_tokenizer does.
+            # Reuse the caller's warmed cache_dir for the reload, else the Colab/Kaggle sentinel.
             reload_cache_dir = cache_dir
             if reload_cache_dir is None and (IS_COLAB_ENVIRONMENT or IS_KAGGLE_ENVIRONMENT):
                 reload_cache_dir = "huggingface_tokenizers_cache"
 
-            # Sometimes the slow tokenizer does not work, e.g. Deepseek, but it can also fix things.
+            # The slow tokenizer fails for some models, e.g. Deepseek, but can fix others.
             try:
                 reloaded = AutoTokenizer.from_pretrained(
                     model_name,
@@ -1996,7 +1985,7 @@ def check_tokenizer(
                     from_slow = True,
                     cache_dir = reload_cache_dir,
                 )
-                # transformers 4.52 hands back False, not a tokenizer, for a fast-only repo asked for use_fast = False.
+                # transformers 4.52 returns False for a fast-only repo asked for use_fast = False.
                 if hasattr(reloaded, "added_tokens_decoder"):
                     tokenizer = reloaded
             except Exception:
@@ -2017,7 +2006,7 @@ def check_tokenizer(
 
 
 def get_tokenizer_info(tokenizer) -> dict:
-    """Return a concise diagnostic summary of a tokenizer instance, as a JSON-safe dict for logging, debugging or the Unsloth UI: name_or_path, tokenizer_class, is_fast, vocab_size, added_tokens_count, model_max_length, padding_side, bos/eos/pad/unk tokens, has_chat_template and special_tokens_count. Missing attributes fall back to ``None`` rather than raising."""
+    """JSON-safe diagnostic summary of a tokenizer; missing attributes fall back to a default and do not raise."""
     return {
         "name_or_path": getattr(tokenizer, "name_or_path", None),
         "tokenizer_class": type(tokenizer).__name__,

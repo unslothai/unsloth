@@ -20,7 +20,7 @@ await build({
   logLevel: "error",
   build: {
     outDir: path.resolve(outDir),
-    // Never empty a dir outside the vite root.
+    // Never empty a dir outside vite root.
     emptyOutDir: false,
     copyPublicDir: false,
     minify: false,

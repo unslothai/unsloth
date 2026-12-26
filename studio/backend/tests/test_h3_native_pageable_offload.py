@@ -15,7 +15,7 @@ from core.inference.video_minimax_h3 import h3_native_memory_fit
 GIB = 1024**3
 Q4 = dict(dit_bytes = int(10.64 * GIB), te_bytes = int(16.97 * GIB), vae_bytes = int(5.41 * GIB))
 AUTO = ("--offload-to-cpu", "--diffusion-fa", "--max-vram", "-1")
-NEW_PIN = "master-982-0518b34-ube8c516"
+NEW_PIN = "master-982-0518b34-u9a9d80d"
 PREVE_PIN = "master-982-0518b34-ub8ee94c"
 PREVD_PIN = "master-982-0518b34-u22b601f"
 PREVC_PIN = "master-982-0518b34-ucfeb012"
@@ -41,6 +41,7 @@ def _fit(
     swap = 0,
     spill = int(4.9 * GIB),
     flags = AUTO,
+    mappable = False,
 ):
     return h3_native_memory_fit(
         flags,
@@ -52,6 +53,7 @@ def _fit(
         device_spill_bytes = spill,
         reserve_pinned = uma,
         pageable_offload = pageable,
+        mappable = mappable,
         env = {},
         **Q4,
     )
@@ -108,6 +110,29 @@ def test_pageable_weights_count_against_ram_plus_swap():
     assert _fit("auto", gtt = 60 * GIB, pageable = True, host = 30 * GIB).refusal
     fit = _fit("auto", gtt = 60 * GIB, pageable = True, host = 30 * GIB, swap = 40 * GIB)
     assert fit.refusal is None
+
+
+@pytest.mark.parametrize("mode", ["auto", "balanced"])
+def test_a_radeon_in_a_32_gb_pc_reads_the_weights_from_disk(mode):
+    card = dict(gtt = 15 * GIB, uma = False, host = 28 * GIB, spill = 0)
+    assert "swap" in _fit(mode, pageable = True, **card).refusal
+    fit = _fit(mode, pageable = True, mappable = True, **card)
+    assert fit.refusal is None and fit.flags == AUTO + ("--mmap",) and "disk" in fit.notice
+    # A build that pins its Vulkan weights cannot leave them in the file.
+    assert _fit(mode, pageable = False, mappable = True, **card).refusal
+    room = dict(card, host = 40 * GIB)
+    assert _fit(mode, pageable = True, mappable = True, **room).flags == AUTO
+
+
+def test_what_a_radeon_cannot_leave_in_the_file_still_needs_ram():
+    card = dict(pageable = True, mappable = True, uma = False)
+    # 3 GiB of overhead and 5 GiB of activations that the card cannot hold.
+    assert _fit("auto", gtt = 15 * GIB, host = 7 * GIB, spill = 5 * GIB, **card).refusal
+    assert _fit("auto", gtt = 15 * GIB, host = 9 * GIB, spill = 5 * GIB, **card).refusal is None
+    assert _fit("auto", gtt = 5 * GIB, host = 28 * GIB, spill = 5 * GIB, **card).refusal
+    low = AUTO + ("--clip-on-cpu",)
+    refused = _fit("low_vram", gtt = 15 * GIB, host = 16 * GIB, spill = 0, flags = low, **card)
+    assert "Memory mode to Auto, which reads" in refused.refusal
 
 
 def test_the_pageable_flag_is_ignored_off_vulkan():

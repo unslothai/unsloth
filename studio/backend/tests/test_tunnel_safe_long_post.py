@@ -232,7 +232,11 @@ def test_preview_awaits_the_gated_load(route):
 
 def test_preview_chat_waits_for_a_slow_checkpoint_load(route, slow_load, monkeypatch, tmp_path):
     import routes.preview as preview
+    from core.inference import llama_keepwarm
     from models.inference import ChatCompletionRequest
+
+    # A request an earlier test left open would make the preview wait its turn.
+    monkeypatch.setattr(llama_keepwarm, "_admitted_inference", 0)
 
     checkpoint = tmp_path / "run" / "checkpoint-1"
     checkpoint.mkdir(parents = True)

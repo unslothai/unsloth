@@ -305,8 +305,7 @@ async def managed_tool_chat(
         and get_tool_policy() is not False
     )
     has_history = any(m.role == "tool" or m.tool_calls for m in payload.messages)
-    # A catalog sent with tool_choice "none" and no tool turns cannot produce a call, so a model
-    # without a parser serves it as plain chat; one with a parser still renders the catalog.
+    # tool_choice "none" without tool turns needs no tool parser.
     idle_catalog = payload.tool_choice == "none" and not has_history
     client_tools = None if idle_catalog and not info.get("supports_tools") else payload.tools
     if not (tools_on or mcp_on or client_tools or has_history):
@@ -386,6 +385,7 @@ async def managed_tool_chat(
             tools = tools,
             model_name = backend.active_model_name,
             full_access = bool(payload.bypass_permissions),
+            user_folder = await api._tools_run_in_user_folder(payload, tools),
         )
         nudge = await api._apply_rag_nudge(nudge, tools, rag_scope = payload.rag_scope)
         if not api._tool_calls_are_disabled(payload):

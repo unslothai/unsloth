@@ -318,8 +318,7 @@ class DiffusionGemmaProfile(DiffusionProfile):
                 lm_head(hidden_states[:, :-1]), ar_targets, softcap = softcap, compiled = compiled
             )
         elif hasattr(lm_head.weight, "ds_id"):
-            # ZeRO-3 re-partitions the head when the gather exits, so the projection must happen inside it
-            # (autograd then keeps the gathered tensor); the fused path would re-read it in backward.
+            # ZeRO-3 re-partitions the head when the gather exits, so the projection must happen inside it.
             with _gather_lm_head(lm_head.weight, lm_head.bias):
                 encoder_hidden, weight = fake_quantize_lm_head_inputs(
                     lm_head, hidden_states[:, :-1], lm_head.weight

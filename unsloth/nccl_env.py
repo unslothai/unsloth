@@ -10,21 +10,12 @@ __all__ = [
     "init_default_process_group",
 ]
 
-# Communicators torch splits from the default one (the dims of a multi-dimensional DeviceMesh, as
-# in dp x tp, pp x dp or ep_rep x ep layouts) reuse its channels and buffers instead of allocating
-# their own: two 2-D meshes on 2 T4s drop from 1196 to 444 MiB per rank on torch 2.15. A 1-D mesh
-# over the world reuses the default group, so nothing changes there. NCCL reads it at communicator
-# creation, so it has to be in the environment before init_process_group. An explicit value,
-# including NCCL_COMM_SPLIT_SHARE_RESOURCES=0, is kept.
+# NCCL reads this when a communicator is created, so set it before init_process_group.
 _NCCL_DEFAULT_ENV = (("NCCL_COMM_SPLIT_SHARE_RESOURCES", "1"),)
 
 
 def apply_nccl_default_env(environ = None):
-    """Set Unsloth's NCCL defaults the user has not set. Returns the names that were set.
-
-    Nothing is changed once the default process group exists: NCCL already read its
-    configuration, and ProcessGroupNCCL threads read the environment concurrently.
-    """
+    """No-op once the default process group exists: NCCL already read its configuration."""
     environ = os.environ if environ is None else environ
     dist = sys.modules.get("torch.distributed")
     try:
@@ -40,13 +31,7 @@ def apply_nccl_default_env(environ = None):
     return changed
 
 
-# NCCL before 2.32.3 can reuse a partial P2P IPC import of a graph-registered buffer whose allocation
-# spans several cuMem segments (expandable_segments): collectives captured in a CUDA graph then read
-# or write out of bounds, giving wrong all-to-all results or an illegal memory access. Ulysses context
-# parallelism runs its all-to-all inside the compiled decoder blocks, which UNSLOTH_BLOCK_CUDAGRAPHS=1
-# captures. NCCL_GRAPH_REGISTER only acts on captured collectives (and NCCL first reads it at the first
-# one), so turning it off costs nothing outside graphs and still applies after the process group exists.
-# Set only for Ulysses (cp > 1, backend auto / ulysses) on older NCCL; a user value wins.
+# NCCL before 2.32.3 can corrupt all-to-alls that CUDA graphs capture in a compiled decoder block.
 _GRAPH_REGISTER = "NCCL_GRAPH_REGISTER"
 _GRAPH_REGISTER_FIXED = (2, 32, 3)
 
@@ -61,7 +46,6 @@ def _ulysses_requested(environ):
 
 
 def _nccl_version():
-    """NCCL (or RCCL) library version as a tuple, without starting CUDA; None when unavailable."""
     try:
         import torch
         import torch.distributed as dist
@@ -84,8 +68,7 @@ def apply_ulysses_graph_register_env(
     nccl_version = None,
     ulysses = None,
 ):
-    """NCCL_GRAPH_REGISTER=0 for Ulysses context parallelism on NCCL < 2.32.3 (see above). `ulysses` None reads
-    UNSLOTH_CP_SIZE / UNSLOTH_CP_BACKEND. Returns True when it was set; a user value is never replaced."""
+    """Turns off graph registration for Ulysses context parallelism on NCCL < 2.32.3; a user value wins."""
     environ = os.environ if environ is None else environ
     if _GRAPH_REGISTER in environ:
         return False
@@ -98,12 +81,7 @@ def apply_ulysses_graph_register_env(
     return True
 
 
-# torch 2.8 to 2.14 split a sub-group from the default communicator (the dims of a multi-dimensional DeviceMesh,
-# torch 2.14's per-direction pipeline P2P groups) only when the default group is bound to a device. Unbound, each
-# mesh dim gets a fresh communicator (NCCL_COMM_SPLIT_SHARE_RESOURCES above does nothing) and
-# torch.distributed.split_group raises "No device associated with the default pg". torch 2.15 binds the device
-# itself. Binding also makes NCCL initialize inside init_process_group instead of at the first collective.
-# torch 2.6 / 2.7 are left as they were. UNSLOTH_PG_DEVICE_ID=0 turns it off.
+# torch 2.8 to 2.14 split sub-groups from the default group only when it is bound to a device.
 _DEVICE_ID_TORCH = ((2, 8), (2, 15))
 
 
@@ -122,8 +100,6 @@ def init_default_process_group(
     device = None,
     **kwargs,
 ):
-    """dist.init_process_group(backend, **kwargs), with NCCL's default group bound to this rank's GPU (`device`,
-    else the current CUDA device) on the torch versions above."""
     import torch
     import torch.distributed as dist
 

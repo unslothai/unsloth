@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Frame-threaded x264 encode (SLICE stalls each frame); UNSLOTH_STUDIO_VIDEO_FRAME_THREADS=0 reverts.
-
-Every family's clip is converted with the BT.709 matrix and tagged BT.709 with an sRGB transfer. Untagged BT.601, as
-swscale writes by default, is a guess for the player: Firefox and Safari read it as BT.709 at any size, Chrome and Edge
-from 720 px of height. UNSLOTH_STUDIO_VIDEO_BT709=0 writes untagged BT.601 again (MiniMax-H3 excepted).
-
-``reference=True`` (MiniMax-H3) writes the file the way the reference workflow's video save does: H.264 at CRF 18,
-RGB converted with the BT.709 matrix and tagged BT.709 / sRGB transfer / limited range, and the soundtrack as float
-AAC."""
+"""Frame-threaded x264 encode; clips are tagged BT.709 / sRGB (UNSLOTH_STUDIO_VIDEO_BT709=0 off, H3 excepted)."""
 
 from __future__ import annotations
 
@@ -23,7 +15,6 @@ from utils.audio_resampler import AudioResampler, free_resampler
 from .stop_pacing import StopRequested, check_export_stop
 
 FRAME_THREADS_ENV = "UNSLOTH_STUDIO_VIDEO_FRAME_THREADS"
-# Kill switch: "0" lets libx264 use its AVX-512 kernels again (output then depends on uninitialised heap memory).
 X264_ASM_CAP_ENV = "UNSLOTH_STUDIO_VIDEO_X264_ASM_CAP"
 BT709_ENV = "UNSLOTH_STUDIO_VIDEO_BT709"
 
@@ -50,14 +41,12 @@ def _cpu_runs_x264_avx512() -> bool:
 
 
 def x264_options() -> dict:
-    """libx264 options for both encode paths: its AVX-512 kernels (core 165, PyAV) read uninitialised heap memory, so
-    later encodes in a process are not reproducible; capping at AVX2 makes output depend only on the frames."""
+    """Cap x264 at AVX2: its AVX-512 kernels (core 165, PyAV) read uninitialised heap, breaking reproducibility."""
     if os.environ.get(X264_ASM_CAP_ENV, "").strip().lower() in ("0", "false", "no", "off"):
         return {}
     return {"x264-params": "asm=AVX2"} if _cpu_runs_x264_avx512() else {}
 
 
-# The reference save's libx264 quality (its default CRF); libx264's own default is 23.
 REFERENCE_X264_CRF = 18
 _BT709 = 1
 _TRC_SRGB = 13
@@ -65,7 +54,7 @@ _RANGE_MPEG = 1
 
 
 def _tag_bt709(target: Any) -> None:
-    # PyAV 15 frames carry only colorspace / color_range; the stream's codec context carries all four
+    # PyAV 15 frames carry only colorspace / color_range.
     for name, value in (
         ("color_primaries", _BT709),
         ("color_trc", _TRC_SRGB),
@@ -101,8 +90,7 @@ def add_x264_stream(
 
 
 def x264_reformatter(av: Any, *, reference: bool = False) -> Any:
-    """One reformatter for a whole encode (BT.709 frames only): a per-frame ``frame.reformat`` with a colorspace
-    rebuilds the swscale context every frame, 2.2x the conversion the encoder does on its own."""
+    """A per-frame reformat with a colorspace rebuilds the swscale context every frame."""
     if not reference:
         return None
     from av.video.reformatter import VideoReformatter
@@ -117,8 +105,7 @@ def x264_frame(
     reference: bool = False,
     reformatter: Any = None,
 ) -> Any:
-    """One uint8 RGB frame for ``add_x264_stream``. ``reference``: converted to yuv420p with the BT.709 matrix and
-    tagged, as the reference save does (left to the encoder, swscale would use its BT.601 default, untagged)."""
+    """reference: convert to BT.709 yuv420p and tag; left to the encoder, swscale uses untagged BT.601."""
     frame = av.VideoFrame.from_ndarray(rgb, format = "rgb24")
     if not reference:
         return frame
@@ -137,7 +124,6 @@ def reference_x264_frame(frame: Any, reformatter: Any) -> Any:
 def write_reference_audio(
     container: Any, stream: Any, samples: Any, sample_rate: int, av: Any
 ) -> None:
-    """The soundtrack as the reference save writes it: the float waveform as one ``fltp`` frame (no int16 step)."""
     import torch
 
     wave = torch.as_tensor(samples).detach().float().cpu()
@@ -146,7 +132,6 @@ def write_reference_audio(
     if wave.shape[0] not in (1, 2) and wave.shape[-1] in (1, 2):
         wave = wave.T
     if wave.shape[0] == 1:
-        # the stream is stereo (diffusers' _prepare_audio_stream); a mono track plays on both channels
         wave = wave.expand(2, -1)
     frame = av.AudioFrame.from_ndarray(wave.contiguous().numpy(), format = "fltp", layout = "stereo")
     frame.sample_rate = int(sample_rate)
@@ -166,7 +151,6 @@ def write_audio(
     *,
     reference: bool = False,
 ) -> None:
-    """Diffusers' audio writer (or ``write_reference_audio``), given self-freeing resamplers."""
     from types import SimpleNamespace as Module
 
     from diffusers.utils.export_utils import _write_audio
@@ -189,7 +173,7 @@ def encode_x264(
     *,
     reference: bool = False,
 ) -> bool:
-    """Write ``path`` with frame-threaded libx264; False (caller runs ``encode_video``) when anything is unsure."""
+    """Returns False when unsure; the caller then runs encode_video."""
     if not frame_threads_enabled():
         return False
     from .video_nvenc import _uint8_frames

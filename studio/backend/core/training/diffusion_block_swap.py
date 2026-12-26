@@ -1,18 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Opt-in DiT block swap for LoRA training on a bf16, frozen fp8 or int8 W8A8 base that does not fit the card.
-
-Frozen weights of some repeated blocks live in pinned host RAM and stream to the GPU one block ahead on a side stream
-(unsloth_zoo.block_swap.BlockSwap: the host copy is authoritative, so nothing is ever copied back, and the
-checkpoint recompute prefetches in reverse). Swapped blocks are always checkpointed; the checkpointing budget plans
-the resident blocks into the room the swap freed.
-
-A frozen fp8 / W8A8 base (``diffusion_frozen_fp8`` / ``diffusion_frozen_int8``) swaps its 1-byte codes: the plan is
-sized from the converted bytes, each swapped block is quantized Linear by Linear on the card (the same kernels as a
-resident layer, so the codes are identical) and its codes go back to host RAM as frozen parameters, which is what
-the swapper streams. Their per-row scales stay on the card. UNSLOTH_DIT_BLOCK_SWAP_LOWP=0 keeps the bf16-only gate.
-"""
+"""Opt-in DiT block swap for LoRA training on a frozen base that does not fit the card."""
 
 from __future__ import annotations
 
@@ -25,24 +14,22 @@ LOWP_SWAP_ENV = "UNSLOTH_DIT_BLOCK_SWAP_LOWP"
 # Mirrors diffusion_dit_trainer.INT8_TRAIN_ENV (that module imports this one).
 _INT8_TRAIN_ENV = "UNSLOTH_DIFFUSION_INT8_TRAIN"
 _OFF = ("", "0", "off", "none", "false", "no")
-# Bytes a frozen low-precision Linear keeps per weight element: 1-byte codes (the fp32 per-row scale stays resident).
+# 1-byte codes; the fp32 per-row scale stays resident.
 _LOWP_CODE_BYTES = 1
-# Marks a FrozenFp8Linear / FrozenInt8Linear whose codes stream through a ring slot (diffusion_frozen_fp8 reads it).
+# diffusion_frozen_fp8 reads this marker on Linears whose codes stream through a ring slot.
 SWAPPED_WEIGHT_ATTR = "_studio_swapped_weight"
-# Headroom beyond activations (CUDA context, cuBLAS workspaces, fragmentation) is 12% of the VRAM
-# free at install, not of the card: 12% of a 96 GB card swapped 32 of 34 blocks with 16 GB free.
+# VRAM headroom floor and fraction; the fraction is of the VRAM free at install, not of the card.
 _RESERVE_MIN_BYTES = 3 << 30
 _RESERVE_FRACTION = 0.12
-# Bytes per (token x hidden) element kept per block under full checkpointing, plus the one block being recomputed.
+# Bytes per (token x hidden) element: saved per checkpointed block, and for the block being recomputed.
 _SAVED_PER_BLOCK = 2 * 2
 _RECOMPUTE_FACTOR = 48
 
-# The swappers installed by the last run, for counters (copies, stall) in benches and tests.
 LAST_SWAPPERS: list = []
 
 
 def block_swap_request(cfg: Any) -> Optional[Union[int, str]]:
-    """None (off), auto or count; unset takes UNSLOTH_DIT_BLOCK_SWAP; explicit off or 0 wins."""
+    """None means off; unset takes UNSLOTH_DIT_BLOCK_SWAP; explicit off or 0 wins."""
     raw = getattr(cfg, "block_swap", None)
     if raw is None or str(raw).strip() == "":
         raw = os.environ.get(BLOCK_SWAP_ENV, "")
@@ -59,11 +46,10 @@ def block_swap_request(cfg: Any) -> Optional[Union[int, str]]:
 
 
 def lowp_swap_enabled() -> bool:
-    """Block swap may stream a frozen fp8 / int8 W8A8 base; UNSLOTH_DIT_BLOCK_SWAP_LOWP=0 keeps it bf16 only."""
     return os.environ.get(LOWP_SWAP_ENV, "1").strip().lower() not in _OFF
 
 
-# UNSLOTH_DIFFUSION_INT8_TRAIN values that keep the torchao weight-only int8 base (the pre-W8A8 default).
+# UNSLOTH_DIFFUSION_INT8_TRAIN values that keep the torchao weight-only int8 base.
 INT8_WEIGHT_ONLY_VALUES = (
     "weight-only",
     "weight_only",
@@ -78,8 +64,7 @@ INT8_WEIGHT_ONLY_VALUES = (
 
 
 def int8_w8a8_env() -> Optional[bool]:
-    """The explicit UNSLOTH_DIFFUSION_INT8_TRAIN choice: False for weight-only, True for anything else set, None
-    when unset."""
+    """None when unset."""
     raw = os.environ.get(_INT8_TRAIN_ENV, "").strip().lower()
     if not raw:
         return None
@@ -90,7 +75,7 @@ ROCM_W8A8_TRAIN_ENV = "UNSLOTH_DIFFUSION_ROCM_W8A8_TRAIN"
 
 
 def rocm_w8a8_train_opt_in(mode: Optional[str], cfg: Any = None) -> bool:
-    """Opt-in: int8 trains the W8A8 base (torch._int_mm) on ROCm, never weight-only. Off until measured faster there."""
+    """Opt-in: int8 trains the W8A8 base on ROCm."""
     if (mode or "").strip().lower() != "int8":
         return False
     if os.environ.get(ROCM_W8A8_TRAIN_ENV, "").strip().lower() not in ("1", "true", "yes", "on"):
@@ -99,15 +84,13 @@ def rocm_w8a8_train_opt_in(mode: Optional[str], cfg: Any = None) -> bool:
 
 
 def int8_w8a8_requested() -> bool:
-    """int8 trains on the frozen W8A8 base by default (not torchao weight-only, whose tensor subclass cannot stream
-    and cannot trace); UNSLOTH_DIFFUSION_INT8_TRAIN=weight-only keeps the weight-only base."""
+    """W8A8 is the default: torchao's weight-only tensor subclass cannot stream or trace."""
     explicit = int8_w8a8_env()
     return True if explicit is None else explicit
 
 
 def int8_w8a8_for_run(cfg: Any = None) -> bool:
-    """Whether this run's int8 base is W8A8: the explicit UNSLOTH_DIFFUSION_INT8_TRAIN choice, else the kernel a
-    resumed int8 bundle trained on (weight-only for one without the record), else W8A8."""
+    """The explicit env choice wins, else the kernel a resumed int8 bundle trained on, else W8A8."""
     explicit = int8_w8a8_env()
     if explicit is not None:
         return explicit
@@ -121,7 +104,6 @@ def int8_w8a8_for_run(cfg: Any = None) -> bool:
 
 
 def swap_lowp_mode(base_precision: str, cfg: Any = None) -> Optional[str]:
-    """The frozen low-precision base block swap streams for this precision ("fp8" / "int8_w8a8"), or None."""
     if not lowp_swap_enabled():
         return None
     if base_precision == "fp8":
@@ -132,7 +114,7 @@ def swap_lowp_mode(base_precision: str, cfg: Any = None) -> Optional[str]:
 
 
 def block_swap_explicit_off(cfg: Any) -> bool:
-    """cfg.block_swap says "off" or 0 outright (not unset): no swap at all, not even auto's int8-band swap."""
+    """Explicit off also disables auto's int8-band swap; unset does not."""
     raw = getattr(cfg, "block_swap", None)
     return raw is not None and str(raw).strip() != "" and str(raw).strip().lower() in _OFF
 
@@ -145,7 +127,7 @@ def block_swap_error(
     integrated: bool = False,
     cfg: Any = None,
 ) -> Optional[str]:
-    """Why this run cannot swap blocks, or None. ``cfg`` lets a resume keep the int8 kernel its bundle recorded."""
+    """cfg lets a resume keep the int8 kernel its bundle recorded."""
     if request is None:
         return None
     if device != "cuda":
@@ -170,7 +152,6 @@ def block_swap_error(
 
 
 def _cuda_device_facts() -> tuple[str, bool]:
-    """("cuda" | "cpu", integrated) for this host. Never raises."""
     try:
         import torch
         if not torch.cuda.is_available():
@@ -185,8 +166,7 @@ def _cuda_device_facts() -> tuple[str, bool]:
 
 
 def block_swap_start_error(cfg: Any, device_facts = None) -> Optional[str]:
-    """Why the start route must refuse the REQUEST's block_swap (not the env var) before evicting residents, or None.
-    Same gates the DiT trainer applies after the load, plus the families whose trainer has no swap path."""
+    """Checks the request's block_swap, not the env var, before residents are evicted."""
     raw = getattr(cfg, "block_swap", None)
     raw = "" if raw is None else str(raw).strip().lower()
     if raw in _OFF:
@@ -219,7 +199,6 @@ def block_swap_start_error(cfg: Any, device_facts = None) -> Optional[str]:
 
 
 def swap_block_lists(transformer) -> list:
-    """(name, ModuleList) for every list of the model's repeated blocks (FLUX: double + single stream)."""
     import torch
 
     names = set(getattr(transformer, "_repeated_blocks", None) or ())
@@ -243,7 +222,7 @@ def _lowp_scale_bytes(linear) -> int:
 
 
 def _frozen_bytes(module, targets = frozenset()) -> int:
-    """Host RAM freed by swapping: frozen params + fp8/W8A8 codes; targets count as converted."""
+    """Host RAM freed by swapping; targets count as converted."""
     total = 0
     for m in module.modules():
         conv = id(m) in targets
@@ -261,7 +240,7 @@ def _frozen_bytes(module, targets = frozenset()) -> int:
 
 
 def _model_bytes(transformer, targets = frozenset()) -> int:
-    """Device bytes of the whole base once ``targets`` (Linear ids) are converted: codes plus resident scales."""
+    """Device bytes once targets (Linear ids) are converted: codes plus resident scales."""
     total = 0
     for m in transformer.modules():
         conv = id(m) in targets
@@ -276,7 +255,7 @@ def _model_bytes(transformer, targets = frozenset()) -> int:
 
 
 def _spread(total: int, n: int) -> list:
-    """n evenly spaced indices ending at the last block (as zoo swap_indices "spread")."""
+    """Matches zoo swap_indices "spread"."""
     n = max(0, min(int(n), total))
     return [(k + 1) * total // n - 1 for k in range(n)]
 
@@ -288,7 +267,7 @@ def activation_reserve_bytes(
     n_blocks: int,
     batch: int = 1,
 ) -> int:
-    """Checkpointed-step VRAM reserve; total_vram is usable, install passes min(free, total)."""
+    """total_vram is the usable VRAM: install passes min(free, total)."""
     elems = max(1, tokens) * max(1, hidden) * max(1, batch)
     act = elems * (_SAVED_PER_BLOCK * max(1, n_blocks) + 2 * _RECOMPUTE_FACTOR)
     return int(max(_RESERVE_MIN_BYTES, _RESERVE_FRACTION * total_vram) + act)
@@ -300,8 +279,7 @@ def plan_swap(
     need_bytes: int = 0,
     depth: int = 2,
 ) -> list:
-    """Returns [[indices] per list]; N is spread by list length, auto takes the smallest equal
-    fraction of every list whose freed bytes, net of the depth + 1 slot pool, cover need_bytes."""
+    """auto takes the smallest equal fraction of each list whose freed bytes, less depth + 1 slots, cover need_bytes."""
     lens = [len(b) for b in block_bytes]
     total = sum(lens)
     if not total:
@@ -309,7 +287,6 @@ def plan_swap(
     if request != "auto":
         n = min(int(request), total)
         counts = [int(round(n * k / total)) for k in lens]
-        # Rounding drift lands on the longest lists.
         order = sorted(range(len(lens)), key = lambda i: -lens[i])
         j = 0
         while sum(counts) != n and j < 4 * len(lens):
@@ -344,8 +321,7 @@ def _place_rest(
     device,
     move = None,
 ) -> None:
-    """Moves all but swapped blocks' frozen weights to the card (BlockSwap moves their LoRA params);
-    converted fp8/W8A8 codes count as those, scales go to the card; move is a test hook."""
+    """Puts all but swapped blocks' frozen weights on the card, and all scales; BlockSwap moves their LoRA params."""
     import torch
 
     if move is None:
@@ -368,9 +344,7 @@ def _place_rest(
 
 
 def host_lowp_weight(module) -> bool:
-    """A converted FrozenFp8Linear / FrozenInt8Linear in a swapped block: its codes move to host RAM as a frozen
-    parameter (what the swapper streams; values unchanged) and the module stops using the data_ptr-keyed fp8
-    backward cache. The per-row scale buffer stays where it is. Returns whether it changed anything."""
+    """Codes become a frozen host parameter for the swapper; the per-row scale buffer stays where it is."""
     import torch
 
     w = module._buffers.get("weight")
@@ -385,8 +359,7 @@ def host_lowp_weight(module) -> bool:
 
 
 def _lowp_convert_blocks(transformer, lowp, swapped, dev) -> tuple[int, int]:
-    """Convert ``lowp["targets"]`` (fqns): resident ones streamed onto ``dev`` as before, swapped ones too (identical
-    codes) and then handed back to host RAM one Linear at a time, so the bf16 base is never whole on the card."""
+    """Swapped Linears return to host RAM one at a time, so the bf16 base is never whole on the card."""
     swapped_ids = {id(b) for b in swapped}
     in_swapped = set()
     for fqn in lowp["targets"]:
@@ -421,9 +394,7 @@ def install_dit_block_swap(
     prefetch_depth: Union[int, str] = "auto",
     lowp: Optional[dict] = None,
 ) -> dict:
-    """Host-loaded transformer goes to the card except planned blocks that BlockSwap streams; lowp
-    {mode, targets, convert(model, names, device) -> (done, failed)} converts frozen base first;
-    returns a summary; swappers kept in LAST_SWAPPERS and transformer._unsloth_block_swaps."""
+    """lowp is {mode, targets, convert(model, names, device) -> (done, failed)}."""
     import torch
 
     try:
@@ -452,7 +423,7 @@ def install_dit_block_swap(
         * int(getattr(getattr(transformer, "config", None), "attention_head_dim", 0) or 0)
         or 3072
     )
-    # Optimizer + grads (AdamW: fp32 param, grad, two moments) for every trainable param.
+    # 16 bytes per trainable element: fp32 param, grad and two AdamW moments.
     trainable = sum(p.numel() * 16 for p in transformer.parameters() if p.requires_grad)
     model_bytes = _model_bytes(transformer, targets)
     reserve = activation_reserve_bytes(
@@ -468,7 +439,7 @@ def install_dit_block_swap(
         if not converted:
             raise ValueError(f"block_swap: no eligible linear layer converted to {lowp['mode']}.")
         if failed:
-            # A failed conversion stays bf16 (2 bytes/weight, not 1-byte codes): re-size and swap extra blocks.
+            # A failed conversion stays bf16 (2 bytes per weight), so re-size and swap extra blocks.
             block_bytes = [[_frozen_bytes(b) for b in mod] for _, mod in lists]
             model_bytes = _model_bytes(transformer)
             need = model_bytes + trainable + reserve - free_bytes
@@ -526,22 +497,23 @@ def compile_swapped_blocks(
     fullgraph: bool,
     dynamic: bool = True,
     options: Optional[dict] = None,
+    guard = None,
 ) -> int:
-    """Compile each block's forward, not _call_impl (whose swap hooks would break fullgraph)."""
+    """Compiles forward, not _call_impl, whose swap hooks would break fullgraph."""
     import torch
 
     n = 0
     for _, mod in swap_block_lists(transformer):
         for block in mod:
-            block.forward = torch.compile(
-                block.forward, fullgraph = fullgraph, dynamic = dynamic, options = options
-            )
+            eager = block.forward
+            compiled = torch.compile(eager, fullgraph = fullgraph, dynamic = dynamic, options = options)
+            block.forward = compiled if guard is None else guard.wrap(compiled, eager)
             n += 1
     return n
 
 
 def reset_block_swaps(transformer) -> int:
-    """OOM mid-step: free all slots, arm first blocks for clean rerun; returns swappers reset."""
+    """Call after an OOM mid-step so the rerun starts with free slots."""
     n = 0
     for s in getattr(transformer, "_unsloth_block_swaps", None) or ():
         try:

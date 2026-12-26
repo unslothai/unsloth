@@ -38,7 +38,7 @@ class GgufVariantPlan:
     # The repo's standalone Engram tables, and the split shard holding this quant's own one.
     engram_tables: tuple[ExpectedFile, ...] = ()
     engram_shard: Optional[ExpectedFile] = None
-    # Precision of the table this quant ships in ``engram_shard``.
+    # Precision of the table this quant ships in engram_shard.
     engram_precision: Optional[str] = None
 
     def engram_table(self, precision: Optional[str]) -> Optional[ExpectedFile]:
@@ -49,23 +49,19 @@ class GgufVariantPlan:
         return next((t for t in self.engram_tables if found and t.path == found.filename), None)
 
     def with_engram(self, precision: Optional[str]) -> "GgufVariantPlan":
-        """Swap the quant's table shard for the standalone file, or add the file to a single-file
-        quant, which carries its table; unchanged if same size, absent or unknown."""
+        """Swaps the table shard, or adds the table to a single-file quant; no-op if same size, absent or unknown."""
         table = self.engram_table(precision)
         shard = self.engram_shard
         if table is None or (shard is not None and table.size == shard.size):
             return self
         if shard is None and len(self.main_filenames) != 1:
             return self
-        # Any standalone table already swapped in goes too, so a plan never fetches two.
         dropped = {*(t.path for t in self.engram_tables), *((shard.path,) if shard else ())}
         expected = tuple(f for f in self.expected_files if f.path not in dropped) + (table,)
         return replace(
             self,
             target_filenames = tuple(f.path for f in expected),
-            # The table is one of this download's own weights, so a partial of it is purged like the
-            # shards' before a transport resumes. The shard's hash stays: dropping it would let a
-            # stale-copy reclaim treat a cached built-in table as foreign.
+            # Table hash joins main_hashes to purge partials; keep shard hash or reclaim sees a cached table as foreign.
             main_hashes = self.main_hashes | ({table.sha256} if table.sha256 else set()),
             required_hashes = frozenset(f.sha256 for f in expected if f.sha256),
             expected_files = expected,
@@ -87,7 +83,7 @@ class GgufVariantPlan:
 
 
 def engram_table_files(siblings: Sequence) -> tuple[ExpectedFile, ...]:
-    """The repo's standalone Engram tables (``engram/*-engram-<PRECISION>.gguf_file``)."""
+    """Matches engram/*-engram-<PRECISION>.gguf_file."""
     from core.inference.engram_tables import engram_table_precision
     return tuple(
         file
@@ -147,25 +143,23 @@ def expected_file_from_sibling(sibling) -> Optional[ExpectedFile]:
 
 
 def is_companion_gguf_path(path: str) -> bool:
-    """Companion (non-main) GGUF downloaded alongside a variant: the vision mmproj or the separate MTP drafter (Gemma 4)."""
     return is_gguf_filename(path) and (is_mmproj_filename(path) or is_mtp_drafter_path(path))
 
 
 def is_main_gguf_variant_path(path: str, variant: str) -> bool:
-    """Whether *path* is one of *variant*'s own weight files. Keyed on :func:`gguf_variant_key`, in lockstep with the listers: a row built under one identity and matched under another produces a variant that can be shown but not downloaded."""
+    """Must key on gguf_variant_key like the listers, or a shown variant can't be downloaded."""
     return (
         is_gguf_filename(path)
         and not is_mmproj_filename(path)
         and not is_mtp_drafter_path(path)
         and not is_imatrix_filename(path)
-        # The endian predicate reads a quant TOKEN, so hand it the label: given the qualified key it cannot see a parent-only quant and drops the file, leaving the plan with no main files.
+        # Pass the quant label: a qualified key hides a parent-only quant and drops the file.
         and not is_big_endian_gguf_path(path, extract_quant_label(path))
         and gguf_variant_key(path).lower() == variant.lower()
     )
 
 
 def _gguf_rfilename(sibling) -> Optional[str]:
-    """The sibling's rfilename when it is a GGUF, else None."""
     name = getattr(sibling, "rfilename", None)
     if isinstance(name, str) and is_gguf_filename(name):
         return name
@@ -192,7 +186,7 @@ def preferred_mmproj_sibling(siblings: Sequence) -> Optional[object]:
 
 
 def preferred_mtp_sibling(siblings: Sequence) -> Optional[object]:
-    """Choose the root MTP drafter used by normal llama.cpp discovery, or the loader-compatible nested sidecar required by Qwen3.8 Flash Next."""
+    """Root MTP drafter, or the nested sidecar Qwen3.8 Flash Next requires."""
     from utils.models.drafters import (
         is_published_drafter_filename,
         split_listing_is_complete,
@@ -201,10 +195,10 @@ def preferred_mtp_sibling(siblings: Sequence) -> Optional[object]:
     gguf_names = [name for sibling in siblings if (name := _gguf_rfilename(sibling))]
 
     def _complete(name: str) -> bool:
-        # Match detect_mtp_file launchability gate; a half-published family must step aside before ranking.
+        # Match detect_mtp_file: a half-published shard family steps aside before ranking.
         return split_listing_is_complete(gguf_names, name)
 
-    # Root-level only: the MTP/ subdir copies now share the mtp- prefix too.
+    # Root-level only: the MTP/ subdir copies share the mtp- prefix too.
     candidates = sorted(
         (
             s
@@ -219,7 +213,7 @@ def preferred_mtp_sibling(siblings: Sequence) -> Optional[object]:
     if candidates:
         return candidates[0]
 
-    # Remote planner cannot read the GGUF header to prove qwen4exp; match the family token.
+    # The planner can't read the GGUF header to prove qwen4exp, so match the family name.
     flash_next = any(
         re.search(r"(?:^|[/_-])qwen3\.8-flash-next(?:$|[/_.-])", name, re.IGNORECASE)
         for sibling in siblings
@@ -245,7 +239,6 @@ def preferred_mtp_sibling(siblings: Sequence) -> Optional[object]:
 
 
 def mtp_plan_files(siblings: Sequence) -> tuple[ExpectedFile, ...]:
-    """Every shard of the MTP sidecar selected by the loader-compatible preference rule."""
     from utils.models.drafters import (
         is_published_drafter_filename,
         split_listing_is_complete,
@@ -280,30 +273,21 @@ def mtp_plan_files(siblings: Sequence) -> tuple[ExpectedFile, ...]:
     return files
 
 
-def preferred_dflash_sibling(
-    siblings: Sequence,
-    weight_name: Optional[str] = None,
-    other_weight_names: Sequence[str] = (),
-    model_names: Sequence[Optional[str]] = (),
-) -> Optional[object]:
-    """The DFlash sidecar to fetch alongside ``weight_name``. Root, or MTP/ for a Qwen4 target (``weight_name`` / ``model_names``), like detect_dflash_file: a nested ``quants/dflash-*.gguf`` is an ordinary weight, and a listing cannot read a header, so matching the basename would plan a whole weight nothing could reject in time. Root first, then dflash_repo_preference_key, as the download, snapshot reuse and offline cache are, so the manifest promises the file the loader launches."""
-    from utils.gguf_names import is_dflash_sidecar_path
+def separate_drafter_kinds(names: Sequence[str], repo_id: Optional[str] = None) -> list[str]:
+    from utils.gguf_names import drafter_path_kind, is_dflash_sidecar_path
+    from utils.models.drafters import split_listing_is_complete
     from utils.models.drafters.common import is_qwen4_dflash_target
 
-    qwen4 = is_qwen4_dflash_target(*model_names, weight_name)
-    candidates = [
-        s
-        for s in siblings
-        if (name := _gguf_rfilename(s)) and is_dflash_sidecar_path(name, qwen4 = qwen4)
-    ]
-    if not candidates:
-        return None
-    return min(
-        candidates,
-        key = lambda s: _dflash_sidecar_rank(
-            getattr(s, "rfilename"), weight_name, other_weight_names, qwen4
-        ),
-    )
+    qwen4 = is_qwen4_dflash_target(repo_id, *names)
+    kinds = []
+    if any(drafter_path_kind(name) == "dspark" for name in names):
+        kinds.append("dspark")
+    if any(
+        is_dflash_sidecar_path(name, qwen4 = qwen4) and split_listing_is_complete(names, name)
+        for name in names
+    ):
+        kinds.append("dflash")
+    return kinds
 
 
 def _dflash_sidecar_rank(
@@ -312,7 +296,6 @@ def _dflash_sidecar_rank(
     other_weight_names: Sequence[str],
     qwen4: bool = False,
 ) -> tuple:
-    """Root before MTP/, then the shared basename ranking."""
     from utils.gguf_names import dflash_sidecar_depth
     from utils.models.drafters import dflash_repo_preference_key
 
@@ -331,7 +314,7 @@ def dflash_plan_files(
     max_bytes: int = 0,
     model_names: Sequence[Optional[str]] = (),
 ) -> tuple[ExpectedFile, ...]:
-    """Whole DFlash shard family; bounded by max_bytes, and an unknown size stays out. MTP/ copies only for a Qwen4 target."""
+    """Whole DFlash shard family; with max_bytes, unknown sizes stay out. MTP/ only for Qwen4 targets."""
     from utils.gguf_names import is_dflash_sidecar_path
     from utils.models.drafters.common import is_qwen4_dflash_target
     from utils.models.drafters import split_listing_is_complete
@@ -416,8 +399,7 @@ def _audio_cpp_package_plan(expected: tuple[ExpectedFile, ...], shared: set) -> 
 def _spec_package_plan(
     variant: str, expected: tuple[ExpectedFile, ...]
 ) -> Optional[GgufVariantPlan]:
-    """A recorded manifest holding one whole runtime-spec package, planned as that package: its
-    same-quant GGUFs (LFM2.5's vocoder, tokenizer) are members, not competing shard families."""
+    """Plans a manifest holding one whole runtime-spec package; its same-quant GGUFs are members, not rivals."""
     try:
         from core.inference.audio_cpp_models import spec_package_files
     except Exception:
@@ -432,8 +414,6 @@ def _spec_package_plan(
 
 
 def _with_audio_cpp_extras(plan: GgufVariantPlan, siblings: Sequence) -> GgufVariantPlan:
-    """*plan* plus what audio.cpp reads beside its GGUF: the voice embeddings in ``<dir>/embeddings/``
-    (PocketTTS) and a companion model in the same repo (MioTTS's MioCodec). Otherwise unchanged."""
     dirs = {name.rpartition("/")[0] for name in plan.main_filenames}
     if len(dirs) != 1:
         return plan
@@ -478,8 +458,8 @@ def _with_audio_cpp_extras(plan: GgufVariantPlan, siblings: Sequence) -> GgufVar
 def build_gguf_variant_plans(
     siblings: Sequence, repo_id: Optional[str] = None
 ) -> dict[str, GgufVariantPlan]:
-    """``repo_id`` joins the weight name in the Qwen4 test for MTP/ DFlash sidecars, as _download_dflash decides."""
-    # Family grouping keeps the family holding the lexicographically first name, which is the "._" one, so the plan fetched the sidecar and marked the variant complete, leaving header-based local discovery no main GGUF to load.
+    """repo_id helps the Qwen4 test for MTP/ DFlash sidecars, as in _download_dflash."""
+    # AppleDouble "._" files sort first and would win family grouping, leaving no main GGUF.
     siblings = drop_shadowed_appledouble_siblings(list(siblings))
     package_plans = _audio_cpp_package_plans(siblings)
     if package_plans is not None:
@@ -502,17 +482,16 @@ def build_gguf_variant_plans(
         name = _gguf_rfilename(sibling)
         if name is None:
             continue
-        # Keep companions out of the quant grouping so a drafter never lands in a variant's main files: the root mtp-*.gguf carries a quant label. An imatrix leaves entirely rather than joining companions_expected, since no variant needs llama-quantize's calibration data downloaded.
+        # Companions stay out of quant grouping (root mtp-*.gguf has a quant label); imatrix is never fetched.
         if is_mmproj_filename(name) or is_mtp_drafter_path(name) or is_imatrix_filename(name):
             continue
         quant = gguf_variant_key(name).lower()
-        # The endian predicate reads a quant TOKEN, so a qualified key would make it misread the path and drop the file from every plan.
+        # The endian predicate needs a quant token; a qualified key would drop the file.
         if is_big_endian_gguf_path(name, extract_quant_label(name)):
             continue
         main.setdefault(quant, []).append(sibling)
 
     plans: dict[str, GgufVariantPlan] = {}
-    # Every weight in the listing, so the ranking can tell a sidecar naming a neighbouring family from one naming this variant's.
     all_weight_names = [
         name.rsplit("/", 1)[-1]
         for quant_siblings in main.values()
@@ -525,7 +504,7 @@ def build_gguf_variant_plans(
             for sibling in target_main_siblings
             if (file := expected_file_from_sibling(sibling)) is not None
         )
-        # Per variant, unlike mmproj and the MTP drafter: ranked against the weight being fetched, and against the family plan_from_expected_files KEEPS, or a two-family variant key pairs the wrong sidecar.
+        # Rank DFlash per variant against the shard family plan_from_expected_files keeps.
         kept_main = _one_shard_family(main_expected)
         target_weight_name = (
             min(file.path for file in kept_main).rsplit("/", 1)[-1] if kept_main else None
@@ -559,22 +538,19 @@ def build_gguf_variant_plans(
 
 
 def plan_for_variant(plans: dict[str, GgufVariantPlan], variant: str) -> Optional[GgufVariantPlan]:
-    """A bare quant matches at lookup only when exactly one plan carries it; map keys stay path-based."""
     wanted = (variant or "").strip().lower()
     if not wanted:
         return None
     exact = plans.get(wanted)
     if exact is not None:
         return exact
-    # PATH-qualified keys only, not is_qualified_gguf_variant_key: an H3 root stem's bare quant names both partitions, and picking either would load a different task.
+    # Path-qualified keys only: an H3 root stem's bare quant names two partitions with different tasks.
     matches = [key for key in plans if "/" in key and bare_quant_alias(key).lower() == wanted]
     return plans[matches[0]] if len(matches) == 1 else None
 
 
 def precision_folder_plans(siblings: Sequence) -> dict[str, GgufVariantPlan]:
-    """Each MLX precision folder (``6-bit/``) as a variant plan over every file in the folder."""
     from hub.utils.snapshot_filters import precision_variant_subfolders
-
     by_name = {getattr(s, "rfilename", ""): s for s in siblings}
     return {
         folder.lower(): _precision_folder_plan(
@@ -606,7 +582,6 @@ def resolve_variant_plan(
     variant: str,
     repo_id: Optional[str] = None,
 ) -> Optional[GgufVariantPlan]:
-    """A GGUF variant's plan, else the MLX precision folder of that name."""
     siblings = list(siblings)
     plan = plan_for_variant(build_gguf_variant_plans(siblings, repo_id), variant)
     if plan is not None:
@@ -615,7 +590,7 @@ def resolve_variant_plan(
 
 
 def _one_shard_family(main_files: Sequence[ExpectedFile]) -> tuple[ExpectedFile, ...]:
-    """Narrow a variant's weight files to the one shard set the loader opens (see ``group_gguf_variant_files``); a genuine split keeps every shard."""
+    """Keep only the one shard set the loader opens (see group_gguf_variant_files)."""
     if len(main_files) < 2:
         return tuple(main_files)
     families: dict[tuple[str, int], list[ExpectedFile]] = {}
@@ -650,11 +625,11 @@ def plan_from_expected_files(
     ):
         return _precision_folder_plan(expected)
     main_files = _one_shard_family(all_main)
-    # A discarded family has to leave the plan ENTIRELY: target_filenames, required_hashes and download_size_bytes are what the worker fetches, so leaving the copy there downloaded it, then reclaim deleted it as not-ours (absent from main_hashes) and the job fetched it again.
+    # Remove discarded families entirely, or they're downloaded, reclaimed as foreign, and refetched.
     kept = {file.path for file in main_files}
     expected = tuple(file for file in expected if file not in all_main or file.path in kept)
     companion_files = tuple(file for file in expected if is_companion_gguf_path(file.path))
-    # companion_files also holds the MTP drafter, so keep an mmproj-only view for the manifest-resume fallback.
+    # companion_files includes the MTP drafter; keep mmproj-only for the manifest-resume fallback.
     mmproj_files = tuple(file for file in companion_files if is_mmproj_filename(file.path))
     from core.inference.engram_tables import engram_table_precision
 

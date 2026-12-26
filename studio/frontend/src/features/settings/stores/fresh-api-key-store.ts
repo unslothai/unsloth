@@ -9,7 +9,6 @@ interface FreshApiKeyState {
   forgetIfRevoked: (keyPrefix: string) => void;
 }
 
-// key_prefix is the next 8 chars.
 const RAW_KEY_MARKER = "sk-unsloth-";
 
 export const useFreshApiKeyStore = create<FreshApiKeyState>((set, get) => ({

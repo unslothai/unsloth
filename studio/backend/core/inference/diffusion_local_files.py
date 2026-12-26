@@ -7,29 +7,28 @@ from pathlib import Path
 from typing import Optional
 
 from utils.paths.path_utils import is_appledouble_metadata
+from utils.scan_listing import folder_entries, scan_is_file
 
 from .diffusion_flux3 import FLUX3_INDEX
 
 
 def resolve_local_single_file(model_path: str) -> Optional[str]:
-    """The sole ``.safetensors`` basename in a local non-pipeline, non-adapter dir, else None."""
     try:
         root = Path(model_path).expanduser()
         if not root.is_dir() or any(
-            (root / index).is_file() for index in ("model_index.json", FLUX3_INDEX)
+            scan_is_file(root / index) for index in ("model_index.json", FLUX3_INDEX)
         ):
             return None
-        # A PEFT adapter folder is not a base checkpoint; skip it so validation 400s before eviction
-        if (root / "adapter_config.json").is_file():
+        if scan_is_file(root / "adapter_config.json"):
             return None
 
         checkpoints = [
             p.name
-            for p in root.iterdir()
-            if p.is_file()
-            and p.suffix.lower() == ".safetensors"
-            and p.stem.lower() != "adapter_model"
-            and not is_appledouble_metadata(p)
+            for p in folder_entries(root)
+            if p.path.suffix.lower() == ".safetensors"
+            and p.is_file()
+            and p.path.stem.lower() != "adapter_model"
+            and not is_appledouble_metadata(p.path)
         ]
     except OSError:
         return None

@@ -502,8 +502,7 @@ mod tests {
     #[cfg(unix)]
     const OTHER_ID: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-    /// Runs `body` in a process of its own whose HOME holds an install with `ROOT_ID`, so HOME and the
-    /// port setting cannot reach other tests.
+    /// Runs `body` in a child process whose HOME holds a ROOT_ID install, isolating HOME and port from other tests.
     #[cfg(unix)]
     fn with_install_home(test_name: &str, body: impl FnOnce(&Path)) {
         const CHILD_ENV: &str = "UNSLOTH_TEST_ATTACH_CHILD";

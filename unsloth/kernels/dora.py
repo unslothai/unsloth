@@ -1,29 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DoRA's per-row weight norm without building the dense B @ A update.
-
-PEFT's DoraLinearLayer.forward rebuilds the dense update at every call: torch.eye(d_in) pushed through lora_A and
-lora_B, then W + s * (B @ A) and its row norm. That is several weight-sized passes and temporaries per DoRA module
-per forward, twice per step under gradient checkpointing. The norm only needs rank-sized work
-(arXiv 2603.22276, "Scaling DoRA: High-Rank Adaptation via Factored Norms and Fused Kernels"):
-
-    ||W_i + s B_i A||^2 = ||W_i||^2 + 2 s (W A^T)_i . B_i + s^2 B_i (A A^T) B_i^T
-
-so one d_out x d_in x r GEMM and one row reduction of W replace the dense update. PEFT detaches the norm (DoRA
-paper section 4.3), so no gradient changes. The cross term is a float32 GEMM output and the rank-sized terms are
-float64, so the norm is closer to an fp64 reference than PEFT's W + s * (B @ A) rounded to the weight dtype element
-by element. The norm reads the 16-bit (or dequantized) base weight as stored, never a float32 copy of it. The rest
-of the forward (magnitude / norm scale, bias, dropout path) is PEFT's own, line for line.
-
-Anything this does not cover runs PEFT's original forward: float32 / float64 base weights, subclasses (embedding, conv),
-PEFT's eval-time DoRA cache, DTensor / sharded weights, weights on another device (ephemeral offload), non-2D or
-mismatched shapes. UNSLOTH_DORA_FACTORED_NORM=0 turns it off; UNSLOTH_DORA_TRITON=0 keeps the factored norm but
-computes the CUDA cross term with cuBLAS instead of the Triton kernel.
-
-The norm is cached per lora_A and recomputed only when the optimizer step count (fused optimizers skip _version),
-version / storage of lora_A, lora_B, base weight or fp8 scales, scaling or dtype changes; .data writes bump no version.
-"""
+"""DoRA row norms from rank-sized terms, without the dense B @ A update (arXiv 2603.22276)."""
 
 import functools
 import os
@@ -53,18 +31,24 @@ __all__ = [
     "invalidate_dora_norm_cache",
 ]
 
-STATS = {"factored": 0, "fallback": 0, "norm": 0, "norm_cached": 0, "dequant_skipped": 0}
+STATS = {
+    "factored": 0,
+    "fallback": 0,
+    "norm": 0,
+    "norm_cached": 0,
+    "dequant_skipped": 0,
+    "one_pass": 0,
+}
 
 
 def _count(key):
-    # Eager only: a traced += on a module-level int guards on its value, so every call would recompile
-    # (Unsloth's per-block compile then gives up and runs the block eagerly).
+    # Eager only: a traced += on a module-level int guards on its value, so every call would recompile.
     if not torch.compiler.is_compiling():
         STATS[key] += 1
 
 
 def _plain_2d(t):
-    # DTensor and other wrapper subclasses keep PEFT's path; nn.Parameter is a plain tensor here.
+    # DTensor and other wrapper subclasses keep PEFT's path.
     return (
         isinstance(t, torch.Tensor)
         and type(t) in (torch.Tensor, torch.nn.Parameter)
@@ -78,16 +62,12 @@ _MM_OUT_DTYPE = hasattr(torch.ops.aten.mm, "dtype") and not is_rocm_torch(torch)
 _CHUNK_BYTES = 64 * 1024 * 1024
 
 
-# Largest rank whose float64 rank terms stay cheap on GPUs with 1/64-rate float64 (T4, L4, RTX): 4 r^2 (d_in + d_out)
-# float64 FLOPs per call, 34 us on an L4 at r = 32 and d = 4096, but 2.2 ms at r = 256 (an RTX 3090 rank-256 DoRA step
-# went from 95 to 261 ms).
+# Largest rank whose float64 rank terms stay cheap on GPUs with 1/64-rate float64.
 _FP64_MAX_RANK_GPU = 32
 
 
 def _rank_dtype(device, rank = 0):
-    # Rank-sized terms in float64 on CPU, and on CUDA / ROCm up to _FP64_MAX_RANK_GPU: a float32 matmul may run as TF32
-    # (only if the user enabled it) and round A / B to 10 bits. Other devices may have no float64 (MPS; Intel Arc XPUs
-    # raise "Required aspect fp64"): float32. rank is a static weight shape, so the choice adds no runtime guard.
+    # A float32 matmul may run as TF32 and round A / B to 10 bits; MPS and some XPUs have no float64.
     if device.type == "cpu":
         return torch.float64
     if device.type == "cuda" and rank <= _FP64_MAX_RANK_GPU:
@@ -106,7 +86,7 @@ if torch.version.cuda is not None and os.environ.get("UNSLOTH_DORA_TRITON", "1")
 
 
 if triton is not None:
-    # SPLITS varies per projection shape; unspecialized, so shapes whose sizes share alignment share one variant.
+    # SPLITS varies per projection shape; unspecialized so that shapes can share a compiled variant.
     @triton.jit(do_not_specialize = ["SPLITS"])
     def _dora_cross_kernel(
         A,
@@ -146,7 +126,7 @@ if triton is not None:
         dest = OUT + (tl.program_id(2) * M + m[:, None]) * N + n[None, :]
         tl.store(dest, acc, (m[:, None] < M) & (n[None, :] < N))
 
-    # M (token rows) only masks rows; the vectorized axis is N, so no M variant (== 1, % 16) is worth a compile.
+    # M (token rows) only masks rows, so no M variant (== 1, % 16) is worth a compile.
     @triton.jit(do_not_specialize = ["M"])
     def _dora_scale_backward_kernel(
         DY,
@@ -297,10 +277,7 @@ def _cuda_cross_term(A, weight):
 
 
 def _cross_term_fp32(weight, lora_A_weight):
-    """(W A^T)^T as (r, d_out) float32 with float32 accumulation, A at its stored precision.
-
-    Split a float32 adapter into high and low parts so the 16-bit dot products retain its precision.
-    """
+    """(W A^T)^T as (r, d_out) float32; a float32 A is split into high and low 16-bit parts to keep precision."""
     if (
         _KERNEL_OK
         and triton is not None
@@ -321,7 +298,7 @@ def _cross_term_fp32(weight, lora_A_weight):
     r = lora_A_weight.shape[0]
     split = lora_A_weight.dtype != lowp
     if split:
-        # Round to lowp by masking the float32 bits: Inductor elides a lowp -> float32 cast pair, which zeroed A_lo.
+        # Round by masking bits: Inductor elides a lowp -> float32 cast pair, which would zero the low part.
         A_f = lora_A_weight.float()
         drop = 16 if lowp == torch.bfloat16 else 13
         hi = ((A_f.view(torch.int32) + (1 << (drop - 1))) & -(1 << drop)).view(torch.float32)
@@ -342,8 +319,7 @@ def _cross_term_fp32(weight, lora_A_weight):
 
 
 def _fp16_accumulation():
-    # cuBLAS refuses float16 inputs with a float32 output under allow_fp16_accumulation (CUDABlas.cpp,
-    # gemm_internal<at::Half, float>). Reading the flag is a graph break, so a trace takes it as a constant.
+    # cuBLAS refuses float16 inputs with float32 output under this flag; reading it breaks the graph.
     return bool(getattr(torch.backends.cuda.matmul, "allow_fp16_accumulation", False))
 
 
@@ -361,13 +337,7 @@ def factored_dora_weight_norm(
     dtype,
     base_norm = None,
 ):
-    """Row norm of weight + scaling * lora_B_weight @ lora_A_weight, without forming the product.
-
-    weight: (d_out, d_in), float16 / bfloat16. lora_A_weight: (r, d_in). lora_B_weight: (d_out, r).
-    Returns (d_out,) in dtype. The squared norm is a difference of large terms when s B A nearly cancels W, so
-    the cross term is kept in float32 (exact products, float32 accumulation), the rank-sized terms in float64,
-    autocast is off, and the squared norm is floored at the float32 rounding level of its terms instead of 0.
-    """
+    """Row norm via ||W_i||^2 + 2 s (W A^T)_i . B_i + s^2 B_i (A A^T) B_i^T, floored at float32 rounding."""
     with torch.autocast(device_type = weight.device.type, enabled = False):
         acc = _rank_dtype(weight.device, lora_A_weight.shape[0])
         A = lora_A_weight.to(acc)
@@ -415,7 +385,7 @@ def _bump_norm_epoch():
 
 
 def invalidate_dora_norm_cache():
-    """Invalidate all cached DoRA weight norms after a write that skips the version counter (.data, other streams)."""
+    """Call after a write that skips the version counter (.data, other streams) to drop cached DoRA norms."""
     # Every loaded copy of this file (the CPU backend loads its own) keeps its own cache.
     for bump in list(_NORM_EPOCH_BUMPS):
         bump()
@@ -535,7 +505,7 @@ def _peek_cached_norm(
         key = _norm_cache_key(
             shape, wdtype, device, lora_A_weight, lora_B_weight, base_weight, scales, scaling, dtype
         )
-    except RuntimeError:  # storage-less wrappers (DTensor): dequantize instead
+    except RuntimeError:  # Storage-less wrappers (DTensor) raise here.
         return None
     if key is None:
         return None
@@ -548,7 +518,7 @@ def _peek_cached_norm(
 
 
 def _cached_base_norm(weight, base_weight, scales):
-    # Row norm of a frozen base, kept across optimizer steps; a trainable base can change without a version bump.
+    # Cached for a frozen base only: a trainable base can change without a version bump.
     if base_weight.requires_grad:
         _BASE_NORM_ENTRIES.pop(id(base_weight), None)
         return None
@@ -620,6 +590,44 @@ def _unpack_nf4(base_weight, shape, tensors, sizes, dtype):
     return U.fast_dequantize(O._float_packed_as_uint8(base_weight), state)
 
 
+_ONE_PASS_NORM = os.environ.get("UNSLOTH_DORA_ONE_PASS_NORM", "1") != "0"
+_ROW_NORM = None  # dora_row_norm once imported, False where it cannot run
+
+
+def _one_pass_norm(weight, lora_A_weight, lora_B_weight, base_weight, scaling, dtype, packed):
+    global _ROW_NORM
+    device = base_weight.device if weight is None else weight.device
+    if not _ONE_PASS_NORM or triton is None or device.type != "cuda" or _ROW_NORM is False:
+        return None
+    if _ROW_NORM is None:
+        try:
+            from .dora_norm import dora_row_norm
+        except Exception:
+            _ROW_NORM = False
+            return None
+        _ROW_NORM = dora_row_norm
+    nf4 = None
+    if weight is None:
+        (absmax, code, *nested), sizes, wdtype = packed
+        nf4 = (absmax, code, *(nested or (None, None, None)), *sizes, wdtype)
+        weight = base_weight
+    try:
+        norm = _ROW_NORM(weight, lora_A_weight, lora_B_weight, scaling, dtype, nf4)
+    except torch.OutOfMemoryError:
+        raise
+    except Exception as e:
+        _ROW_NORM = False
+        import warnings
+
+        warnings.warn(
+            f"Unsloth: DoRA one pass norm failed ({e!r}); using the factored norm from now on."
+        )
+        return None
+    if norm is not None:
+        STATS["one_pass"] += 1
+    return norm
+
+
 def _cached_norm(
     weight,
     lora_A_weight,
@@ -630,7 +638,6 @@ def _cached_norm(
     dtype,
     packed = None,
 ):
-    # packed = (quantization tensors, sizes, dtype) of an NF4 base: weight is None and unpacked here on a miss only.
     # Entries are replaced, never written in place, so a saved graph stays valid.
     if packed is None:
         shape, wdtype = weight.shape, weight.dtype
@@ -659,12 +666,14 @@ def _cached_norm(
         STATS["norm_cached"] += 1
         return hit[5]
     STATS["norm"] += 1
-    if weight is None:
-        weight = _unpack_nf4(base_weight, shape, *packed)
-    base_norm = _cached_base_norm(weight, base_weight, scales)
-    norm = factored_dora_weight_norm(
-        weight, lora_A_weight, lora_B_weight, scaling, dtype, base_norm = base_norm
-    )
+    norm = _one_pass_norm(weight, lora_A_weight, lora_B_weight, base_weight, scaling, dtype, packed)
+    if norm is None:
+        if weight is None:
+            weight = _unpack_nf4(base_weight, shape, *packed)
+        base_norm = _cached_base_norm(weight, base_weight, scales)
+        norm = factored_dora_weight_norm(
+            weight, lora_A_weight, lora_B_weight, scaling, dtype, base_norm = base_norm
+        )
     if entry is None or entry[1]() is not lora_A_weight:
         weakref.finalize(lora_A_weight, _NORM_ENTRIES.pop, a_id, None)
     _NORM_ENTRIES[a_id] = (
@@ -686,9 +695,7 @@ if _NORM_CACHE or "_dora_norm_impl" not in _OPS:
     # A cache-off copy has no optimizer step hook: never rebind a caching copy's impl to it.
     _OPS["_dora_norm_impl"] = _cached_norm
 _HAS_NORM_OP = bool(_OPS.get("_dora_norm_ready", False))
-# A CUDA graph replay would skip the Python check and keep returning the norm of the captured step, so the op is
-# tagged cudagraph_unsafe (cudagraph trees partition around it or run that graph without one). Older torch has no
-# such tag: a traced forward then recomputes the norm in the graph as before, and only eager calls are cached.
+# cudagraph_unsafe: a CUDA graph replay would skip the Python check and return the captured step's norm.
 if (
     not _HAS_NORM_OP
     and hasattr(torch.library, "custom_op")
@@ -776,12 +783,7 @@ def _dora_weight_norm(weight, lora_A_weight, lora_B_weight, base_layer, scaling,
 
 
 def _traced_nf4_norm(base_layer, x, lora_A_weight, lora_B_weight, scaling, dtype):
-    """Norm over an NF4 base in a traced forward, None where it does not apply.
-
-    The op gets the packed weight and unpacks it itself when the cached norm is stale (once per optimizer step). A
-    weight unpacked in the graph would be unpacked at every forward, and it cuts a CUDA graph into pieces around the
-    op. In passes without gradients Inductor then let the results of a piece overwrite each other: a NaN loss.
-    """
+    """Unpacking in the graph splits it on CUDA, and Inductor gave NaN losses in passes without gradients."""
     if not (_NORM_CACHE and _HAS_NORM_OP):
         return None
     nf4 = _traced_nf4(base_layer, x)
@@ -855,7 +857,7 @@ def _traced_base_weight(base_layer, x):
         and weight.dtype in (torch.float16, torch.bfloat16, torch.float32)
         and not hasattr(base_layer, "W_q")
     ):
-        # Exact types (HQQ's W_q, torchao/bnb subclasses are out); float only (packed int4/fp8 are plain Parameters).
+        # Exact types exclude torchao/bnb subclasses; float only, as packed int4/fp8 are plain Parameters.
         return weight
     nf4 = _traced_nf4(base_layer, x)
     return None if nf4 is None else _NF4[1].fast_dequantize(*nf4)
@@ -882,14 +884,14 @@ def _traced_nf4(base_layer, x):
 
 
 def _pad_mm_slices(base_result):
-    """True when Inductor's pad_mm would pad this output's columns (16-bit: multiples of 8, float32: of 4)."""
+    """True when Inductor's pad_mm would pad this output's columns (to a multiple of 8 for 16-bit, 4 for float32)."""
     if not isinstance(base_result, torch.Tensor) or base_result.dim() == 0:
         return False
     align = 4 if base_result.dtype == torch.float32 else 8
     return int(base_result.shape[-1]) % align != 0
 
 
-# Dynamic-shape compiled backward asserts the stride of saved pad_mm-padded slices; copy them via an opaque op.
+# Dynamic-shape compiled backward asserts the stride of saved pad_mm slices; an opaque op copies them.
 _HAS_BASE_COPY_OP = bool(_OPS.get("_dora_base_copy_ready", False))
 if not _HAS_BASE_COPY_OP and hasattr(torch.library, "custom_op"):
     try:
@@ -922,7 +924,7 @@ def _torch_minor():
         return (0, 0)
 
 
-# torch 2.15+ compiles saved slices with symbolic strides (CUDA tests pass there with pad_mm forced), so no copies.
+# torch 2.15+ compiles saved slices with symbolic strides, so no copies are needed.
 _PAD_MM_SLICE_BUG = _torch_minor() < (2, 15)
 
 
@@ -946,7 +948,7 @@ def _graph_break_is_fatal_now():
     return bool(getattr(tx, "one_graph", True)) or bool(getattr(tx, "error_on_graph_break", False))
 
 
-# Evaluated at trace time (Dynamo cannot trace the tracer lookup); fullgraph is fixed per compile call.
+# Evaluated at trace time, because Dynamo cannot trace the tracer lookup.
 _graph_break_is_fatal = (
     torch.compiler.assume_constant_result(_graph_break_is_fatal_now)
     if hasattr(torch.compiler, "assume_constant_result")
@@ -955,7 +957,7 @@ _graph_break_is_fatal = (
 
 
 def _pad_mm_copy(t):
-    """Under compile, a contiguous copy of a matmul output whose columns pad_mm may pad (it is saved for backward)."""
+    """Under compile, copies a matmul output that pad_mm may pad, because it is saved for backward."""
     if (
         _HAS_BASE_COPY_OP
         and torch.compiler.is_compiling()
@@ -995,7 +997,7 @@ def patch_peft_dora_factored_norm():
         base_result = None,
         **kwargs,
     ):
-        # Misaligned layers go eager without the copy op or in PEFT's fallback; fullgraph=True keeps them traced.
+        # Misaligned layers go eager without the copy op or in PEFT's fallback, unless a graph break is fatal.
         misaligned = (
             base_result is not None
             and torch.compiler.is_compiling()
@@ -1069,7 +1071,7 @@ def patch_peft_dora_factored_norm():
             weight = _traced_base_weight(base_layer, x)
             if weight is None:
                 weight = peft_dora.dequantize_module_weight(base_layer)
-            # 16-bit (or dequantized to 16-bit) base weights only: a float32 base keeps PEFT's float32 dense sum.
+            # 16-bit base weights only: a float32 base keeps PEFT's float32 dense sum.
             if _plain_2d(weight) and weight.dtype in _HALF:
                 weight = peft_dora.transpose(weight, self.fan_in_fan_out)
                 if x.dtype in _HALF:
@@ -1145,9 +1147,7 @@ def dora_scale_backward(
     c,
     out = None,
 ):
-    """Backward of Y = Z * c (c per column, float32): returns (dY * c, sum over rows of dY * Z in float32).
-
-    dY and Z are 2D (rows, N). out may alias dY or Z (each element is read before it is written)."""
+    """Backward of Y = Z * c: (dY * c, float32 sum over rows of dY * Z); out may alias dY or Z."""
     M, N = Z.shape
     if (
         _SCALE_KERNEL_OK
@@ -1202,7 +1202,7 @@ def dora_scale_forward(
     c,
     out_dtype = None,
 ):
-    """Z * c (c per column, float32), the product in float32, returned in out_dtype (default Z's dtype)."""
+    """Z * c (c per column), multiplied in float32 and returned in out_dtype (default Z's dtype)."""
     out_dtype = Z.dtype if out_dtype is None else out_dtype
     shape = Z.shape
     N = shape[-1]
@@ -1252,7 +1252,7 @@ def _glu_ok(*tensors):
 
 
 def dora_glu_forward(ez, gz, cg, cu):
-    """silu(ez * cg) * (gz * cu) in float32, rounded once to ez's dtype (PEFT's float32 DoRA gate / up)."""
+    """silu(ez * cg) * (gz * cu) in float32, rounded once to ez's dtype."""
     N = ez.shape[-1]
     if _glu_ok(ez, gz):
         h = torch.empty_like(ez)
@@ -1280,8 +1280,7 @@ def dora_glu_backward(
     cu,
     inplace = True,
 ):
-    """(h, dz_up, dz_gate, sum(d_e * ez), sum(d_g * gz)) for dora_glu_forward; 2D inputs. inplace writes h into dh,
-    dz_gate into ez and dz_up into gz."""
+    """Returns (h, dz_up, dz_gate, sum(d_e * ez), sum(d_g * gz)); inplace puts the first 3 in dh, gz, ez."""
     M, N = ez.shape
     if _glu_ok(dh, ez, gz):
         h, dez, dgz = (

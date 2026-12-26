@@ -1,23 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Host RAM a video load needs on CPU-only torch, priced before anything downloads.
-
-With no GPU PyTorch can use, a video pipeline resolves to the float32 CPU target: every dense component is upcast
-from its stored bf16 to float32 and held in anonymous host memory, which nothing can page out. A GGUF denoiser read
-through Studio's mmap hook is views of its file mapping (page cache the kernel can drop and re-read), so it adds no
-anonymous floor; with the hook off (Windows, ``UNSLOTH_DIFFUSION_GGUF_MMAP=0``) diffusers copies the whole file. A host
-short of the floor is OOM-killed mid-load or mid-render, after a multi-GB download; this refuses it up front instead.
-
-The text encoder is priced as the loader settles it (``video.settle_video_te_quant``): on CPU an automatic fp8 / int8
-pick is dropped and the released encoder loads in float32. Everything else is a floor, so a load that fits is not
-refused. Calibration, Colab CPU-HM (8 vCPU, 50 GiB), LTX-2.5 distilled UD-Q4_K_XL GGUF at 768x512x33, 4 steps,
-process tree RssAnon: 28.7 / 29.0 GB peak uncapped (42.1 GB RSS with the mapped GGUF), 29.2 GB with only 32.2 GB
-available (rendered). This module prices that load at 28.4 GB. MiniMax-H3 GGUF runs on the native engine (sd.cpp) on
-such a host and keeps its weights mapped: 5.1 GB anonymous peak at 864x480x124 (23.9 GB RSS).
-
-``UNSLOTH_DIFFUSION_HOST_RAM_CHECK=0`` (the image and LTX-2.5 fp16 host checks' switch) turns this off."""
-
 from __future__ import annotations
 
 import os
@@ -26,17 +9,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
-# LTX-2.5 encoder worker on hosted int8 file: 8,087 MiB peak RSS, under 13.1 GB as mapped.
+# Peak RSS of the LTX-2.5 encoder worker on the hosted int8 file.
 LTX25_CPU_TE_INT8_HOST_GB = 8.5
-# MiniMax-H3 GGUF on the native engine on CPU: whole render tree RssAnon peak, 864x480x124 (measured, CPU-HM).
+# Peak anonymous memory of a MiniMax-H3 GGUF render on the native engine on CPU.
 H3_CPU_NATIVE_HOST_GB = 5.1
-# Activations, GGUF dequant scratch and the tiled VAE decode for a short clip at the smallest size: the LTX-2.5 peak
-# above minus its resident weights (28.7 - 8.5 - 18.4 = 1.8 GB), rounded down so the estimate stays under it.
+# Activations, GGUF dequant scratch and tiled VAE decode, rounded down to stay under the measured peak.
 CPU_VIDEO_WORKING_SET_GB = 1.5
-# Wan2.1-T2V-1.3B at 832x480x33 on CPU measured 9.45 GB RssAnon peak = DiT 5.68 (float32 file) + VAE
-# 0.51 + 3.26 working set; priced at 3.0 so the 9.1 GB estimate stays under the measurement.
 CPU_VIDEO_WORKING_SET_GB_BY_FAMILY = {"wan2.1-t2v-1.3b": 3.0}
-# Float32 umT5 text_encoder/ (22.72 GB) reads as file-mapped views on CPU: no anonymous memory.
+# Float32 umT5 text_encoder/ reads as file-mapped views on CPU: no anonymous memory.
 STORED_FP32_TEXT_ENCODER_FAMILIES = frozenset({"wan2.1-t2v-1.3b", "wan2.1-t2v-14b"})
 
 
@@ -46,7 +26,7 @@ def cpu_video_working_set_gb(fam: Any) -> float:
     )
 
 
-# A copied GGUF whose size cannot be read: the smallest curated quant's share of bf16 (LTX-2.5 Q2_K 8.46 / 42.0).
+# For a copied GGUF whose size cannot be read: the smallest curated quant's share of bf16.
 GGUF_MIN_BF16_FRACTION = 0.2
 
 _MIB = 1 << 20
@@ -55,8 +35,7 @@ _GB_PER_MIB = _MIB / 1e9
 
 @dataclass(frozen = True)
 class CpuVideoHostNeed:
-    """Decimal GB of anonymous host memory, per term. ``denoiser_mapped``: a GGUF read from its file mapping;
-    ``denoiser_gguf_copy``: a GGUF diffusers copies into memory (the hook is off)."""
+    """Decimal GB of anonymous host memory; denoiser_mapped means a GGUF read from its file mapping."""
 
     denoiser_gb: float
     text_encoder_gb: float
@@ -82,17 +61,17 @@ def _sizes(fam: Any) -> Optional[tuple[float, float, float]]:
 def _text_encoder_gb(
     fam: Any, te_scheme: Optional[str], te_hosted: bool, te_hosted_available: bool, bf16_gb: float
 ) -> tuple[float, bool, Optional[float], Optional[str]]:
-    """(host GB, priced dense, quantized alternative GB, its label) for the scheme the loader settled on."""
+    """Returns (host GB, priced dense, quantized alternative GB, its label)."""
     if bf16_gb <= 0:
         return 0.0, False, None, None
     if getattr(fam, "name", None) == "ltx-2.5":
         if te_scheme and te_hosted:
             return LTX25_CPU_TE_INT8_HOST_GB, False, None, None
-        # bf16 widened to float32 on the CPU host; an int8 the worker quantizes at load reads that dense copy first.
+        # An int8 the worker quantizes at load reads the dense float32 copy first.
         alt = LTX25_CPU_TE_INT8_HOST_GB if te_hosted_available else None
         return bf16_gb * 2.0, True, alt, ("int8" if alt is not None else None)
     if te_scheme:
-        # A pre-cast fp8 / int8 encoder stores one byte per weight; CPU may widen it later, but never below this.
+        # A pre-cast fp8 / int8 encoder stores one byte per weight; CPU may widen it later.
         return bf16_gb / 2.0, False, None, None
     if getattr(fam, "name", None) in STORED_FP32_TEXT_ENCODER_FAMILIES:
         return 0.0, False, None, None
@@ -107,7 +86,6 @@ def _denoiser_gb(
     gguf_copy_gb: Optional[float],
     single_file_packed_gb: Optional[float] = None,
 ) -> tuple[float, bool]:
-    """(host GB, read from a file mapping). Raises ValueError for an unknown scheme."""
     if model_kind == "gguf":
         if gguf_copy_gb is None:
             return 0.0, True
@@ -115,10 +93,9 @@ def _denoiser_gb(
     from .diffusion_transformer_quant import normalize_transformer_quant
 
     pinned = normalize_transformer_quant(transformer_quant)
-    # The loader keeps the checkpoint's quantization (comfy_keep) unless the request pins the dense DiT ("none" / "off").
+    # The loader keeps the checkpoint's quantization unless the request pins the dense DiT.
     keeps_packed = transformer_quant is None or pinned is not None
     if model_kind == "single_file" and single_file_packed_gb is not None and keeps_packed:
-        # An fp8 checkpoint the loader keeps packed when widening would not fit (fp8_storage_wanted): its stored size.
         return float(single_file_packed_gb), False
     if pinned is not None and pinned != "auto":
         stored = dict(getattr(fam, "prequant_resident_gb_by_scheme", None) or ())
@@ -137,11 +114,8 @@ def cpu_video_host_need(
     gguf_copy_gb: Optional[float] = None,
     single_file_packed_gb: Optional[float] = None,
 ) -> Optional[CpuVideoHostNeed]:
-    """The anonymous host-RAM floor of this load on the float32 CPU target, or None when it cannot be sized.
-    ``te_scheme``: the encoder scheme the loader runs (None = the released encoder); ``te_hosted``: LTX-2.5's hosted
-    int8 file serves it; ``gguf_copy_gb``: the GGUF denoiser's in-memory copy, None when it is read mapped."""
+    """Returns the anonymous host-RAM floor, or None if unsizable; gguf_copy_gb=None means the GGUF is read mapped."""
     if getattr(fam, "name", None) == "minimax-h3":
-        # GGUF runs on the native engine with its weights mapped; a dense H3 pick is refused on CPU elsewhere.
         if model_kind != "gguf":
             return None
         return CpuVideoHostNeed(
@@ -155,11 +129,11 @@ def cpu_video_host_need(
             fam, model_kind, transformer_quant, sizes[0], gguf_copy_gb, single_file_packed_gb
         )
     except ValueError:
-        return None  # an unsupported scheme is refused by the precision checks with its own message
+        return None
     te, te_dense, te_alt, te_alt_label = _text_encoder_gb(
         fam, te_scheme, te_hosted, te_hosted_available, sizes[1]
     )
-    # The table's third term is bf16-resident except where the family already keeps its VAE in float32.
+    # The third term is bf16 unless the family keeps its VAE in float32.
     other = sizes[2] * (1.0 if getattr(fam, "vae_force_fp32", False) else 2.0)
     return CpuVideoHostNeed(
         denoiser,
@@ -175,7 +149,6 @@ def cpu_video_host_need(
 
 
 def _checkpoint_size(repo: Optional[str], filename: Optional[str]) -> tuple[int, Optional[str]]:
-    """(bytes, local path) of a checkpoint: a local file, the Hub cache, then the Hub (size only). (0, None) unread."""
     if not (repo and filename):
         return 0, None
     for candidate in (Path(str(repo)) / str(filename), Path(str(filename))):
@@ -203,10 +176,6 @@ _FP8_DTYPES = frozenset({"F8_E4M3", "F8_E5M2"})
 def single_file_packed_gb(
     fam: Any, repo: Optional[str], filename: Optional[str]
 ) -> Optional[float]:
-    """GB an fp8 single-file denoiser holds when the loader keeps it packed (one byte per fp8 weight), else None (a
-    dense checkpoint, or fp8 storage unavailable / disabled, which widens it). fp8 is read from the safetensors header
-    when the file is local, else from its name. The stored size is the file's (both experts' for a dual-expert family);
-    unread, half the bf16 table. Never raises."""
     try:
         from .diffusion_comfy_quant import _read_header, comfy_fp8_storage
 
@@ -229,8 +198,7 @@ def single_file_packed_gb(
         if not fp8:
             return None
         if size and getattr(fam, "is_moe", False):
-            # A dual-expert pick loads its partner expert too (``_resolve_moe_partner_path``): add its stored size,
-            # or this file's again when the partner cannot be read.
+            # A dual-expert pick loads its partner too; count this file again when the partner is unread.
             from .video_moe_pair import moe_partner_filename
 
             partner = moe_partner_filename(filename)
@@ -238,7 +206,7 @@ def single_file_packed_gb(
             size += partner_size or size
         if size:
             return size / 1e9
-        sizes = _sizes(fam)  # the table's denoiser term already covers both experts
+        sizes = _sizes(fam)  # The table already covers both experts.
         return sizes[0] / 2.0 if sizes else None
     except Exception:  # noqa: BLE001 -- unsized: price it dense, as before
         return None
@@ -251,8 +219,6 @@ def gguf_copy_gb(
     *,
     mapped: Optional[bool] = None,
 ) -> Optional[float]:
-    """GB copied to memory for this GGUF denoiser (None if mmap-mapped); MoE counts both experts;
-    size: local file, Hub cache, then Hub; else smallest quant's bf16 share; never raises."""
     try:
         if mapped is None:
             from .diffusion_gguf_mmap import gguf_mmap_enabled
@@ -263,7 +229,6 @@ def gguf_copy_gb(
         if size:
             # One expert's file; a dual-expert family loads both.
             return size / 1e9 * (2.0 if getattr(fam, "is_moe", False) else 1.0)
-        # Unreadable: the table's denoiser term already covers both experts.
         sizes = _sizes(fam)
         return sizes[0] * GGUF_MIN_BF16_FRACTION if sizes else 0.0
     except Exception:  # noqa: BLE001 -- unsized: price the mapped floor
@@ -271,7 +236,7 @@ def gguf_copy_gb(
 
 
 def _pss_bytes(pid: int) -> Optional[int]:
-    """Proportional anon + shmem bytes (shared pages split between their mappers), else RssAnon + RssShmem."""
+    """Proportional anon + shmem bytes (shared pages split between mappers), else RssAnon + RssShmem."""
     try:
         with open(f"/proc/{pid}/smaps_rollup", encoding = "utf-8") as handle:
             found = {}
@@ -296,7 +261,6 @@ def _pss_bytes(pid: int) -> Optional[int]:
 
 
 def _process_tree_pss_mib() -> int:
-    """PSS (anon + shmem) MiB of this process and its children: the most a resident video model can hand back."""
     try:
         import psutil
 
@@ -321,10 +285,7 @@ def _process_tree_pss_mib() -> int:
 
 
 def cpu_video_host_capacity_mib(release_gb: float = 0.0) -> Optional[int]:
-    """Host MiB a CPU video load can take: available RAM (capped by an enforcing cgroup's headroom and the
-    ``UNSLOTH_DIFFUSION_HOST_RAM_LIMIT_MIB`` test hook) plus what the load releases, capped at the capacity (system
-    total or cgroup limit). ``release_gb``: the resident video model this load replaces (the CPU branch leaves chat
-    and images resident), credited only up to what this process tree measurably holds. None when unreadable."""
+    """release_gb is credited only up to what this process tree measurably holds."""
     from .diffusion_small_host import host_ram_mib
 
     total, available = host_ram_mib()
@@ -405,8 +366,7 @@ def cpu_video_host_shortfall(
     single_file_packed: Optional[float] = None,
     release_gb: float = 0.0,
 ) -> Optional[str]:
-    """The refusal when this load's CPU host floor exceeds the host RAM it can take, else None. Call only on the
-    float32 CPU target. Never raises; anything it cannot read refuses nothing."""
+    """Call only on the float32 CPU target; anything unreadable refuses nothing."""
     try:
         from .diffusion_small_host import HOST_RAM_CHECK_ENV, host_ram_check_disabled
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Reads safetensors format and metadata, never weights or .pt; never raises; None if unknown."""
-
 from __future__ import annotations
 
 import json
@@ -11,7 +9,6 @@ import threading
 import time
 from typing import Any, Callable, Optional
 
-# Above this many bytes read, the probe gives up (answers None) rather than turn into a download.
 MAX_PROBE_BYTES = 64 * 1024 * 1024
 TIMEOUT_SECONDS = 20.0
 
@@ -22,14 +19,12 @@ class _ProbeBudgetExceeded(Exception):
     pass
 
 
-# Bounded by bytes AND structure before ``json.loads``; real headers are <= 2.9 MB, so >= 4x headroom.
 MAX_SAFETENSORS_HEADER_BYTES = 16 * 1024 * 1024
 MAX_JSON_STRUCTURE = 1_000_000
 
 
 def _json_within(raw: Any) -> bool:
-    """Whether ``raw`` (bytes or str) is small enough in bytes and structure to hand to ``json.loads``.
-    Counted on the raw text, so a nested JSON string inside it is counted too, before either parse."""
+    """Whether raw is small enough for json.loads; counted on raw text, so nested JSON strings are counted too."""
     if isinstance(raw, str):
         raw = raw.encode("utf-8", "surrogatepass")
     if len(raw) > MAX_SAFETENSORS_HEADER_BYTES:
@@ -64,15 +59,12 @@ def _from_safetensors(read_range: ReadRange, size: int) -> Optional[dict]:
     meta = json.loads(inner)
     if not isinstance(fmt, str):
         return None
-    # An Unsloth header whose metadata is not an object is malformed, not unreadable: the loader refuses it.
+    # The loader refuses an Unsloth header whose metadata is not an object, so report it.
     return {"format": fmt, "metadata": meta, "container": "safetensors"}
 
 
 def read_checkpoint_header(name: str, read_range: ReadRange, size: int) -> Optional[dict]:
-    """``{"format", "metadata", "container", "bytes_read"}`` of a checkpoint named ``name``, or None.
-
-    Only a ``.safetensors`` name is read; any other is None with nothing read. Never raises; reads at
-    most ``MAX_PROBE_BYTES``."""
+    """Reads only .safetensors names, at most MAX_PROBE_BYTES, and never raises; None means unknown."""
     counted = [0]
 
     def _counted(start: int, end: int) -> bytes:
@@ -83,7 +75,6 @@ def read_checkpoint_header(name: str, read_range: ReadRange, size: int) -> Optio
         return data
 
     if not str(name).lower().endswith(".safetensors"):
-        # A pickle checkpoint is never read here: unknown, without a single byte fetched.
         return None
     try:
         out = _from_safetensors(_counted, size)
@@ -113,7 +104,7 @@ def read_local_checkpoint_header(path: str) -> Optional[dict]:
 
 
 def _hub_range_reader(url: str, headers: dict, deadline: float) -> ReadRange:
-    """Ranged GETs against ``url``; anything but a 206 of exactly the asked length raises."""
+    """Anything but a 206 of exactly the asked length raises."""
     from huggingface_hub.utils import get_session
 
     from .diffusion_compat import _interrupt_read, _iter_body, _ranged_stream
@@ -173,8 +164,7 @@ def hub_file_revision(
     revision: Optional[str] = None,
     timeout_seconds: float = TIMEOUT_SECONDS,
 ) -> Optional[tuple]:
-    """``(etag, commit)`` the Hub serves for ``filename`` now (one HEAD, no body), ``MISSING`` on a definite
-    404, or None if unanswerable."""
+    """(etag, commit) the Hub serves now, MISSING on a definite 404, None if unanswerable."""
     try:
         from huggingface_hub import get_hf_file_metadata, hf_hub_url
         meta = get_hf_file_metadata(
@@ -195,7 +185,7 @@ def read_hub_checkpoint_header(
     revision: Optional[str] = None,
     timeout_seconds: float = TIMEOUT_SECONDS,
 ) -> tuple:
-    """``(header or None, exists)`` via HTTP range requests; ``exists`` is False only on a definite 404."""
+    """(header or None, exists); exists is False only on a definite 404."""
     try:
         from huggingface_hub import get_hf_file_metadata, hf_hub_url
         from huggingface_hub.utils import build_hf_headers
@@ -232,7 +222,7 @@ def read_hub_checkpoint_header(
     return out, True
 
 
-# "0": every fresh process reads a hosted checkpoint's header over the network again (two ranged GETs, ~1-2 s).
+# "0" makes every fresh process read a hosted header over the network again.
 HEADER_CACHE_ENV = "UNSLOTH_DIFFUSION_HEADER_CACHE"
 _HEADER_CACHE_NAME = "prequant_header_cache.json"
 _HEADER_CACHE_MAX = 64
@@ -255,7 +245,7 @@ def _header_cache_file() -> Optional[Any]:
 
 
 def _header_cache_key(etag: Any, filename: str, size: int) -> Optional[str]:
-    """Content ETag (sha256 for LFS/Xet), name, size; shared across repos; read after HEAD."""
+    """Keyed by content ETag, so repos hosting the same file share an entry."""
     if not isinstance(etag, str) or not etag.strip('"'):
         return None
     return f"{etag.strip(chr(34))}|{filename.rsplit('/', 1)[-1]}|{int(size)}"
@@ -276,7 +266,6 @@ def _header_cache_get(etag: Any, filename: str, size: int) -> Optional[dict]:
         return None
     if not all(k in hit for k in _HEADER_CACHE_KEYS):
         return None
-    # nothing read this time: the skip log's byte count stays true
     return {**{k: hit[k] for k in _HEADER_CACHE_KEYS}, "bytes_read": 0}
 
 

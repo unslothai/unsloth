@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tensor parallelism with fewer or uneven key / value heads than ranks on low precision bases (fp8 checkpoints,
-packed MXFP4 / NVFP4 / GGUF, bitsandbytes 4-bit), 2 gloo ranks vs one process: k_proj / v_proj run on the rows
-of the heads this rank's query heads read, codes and scales alike, and the gathered model is the original one."""
-
 import multiprocessing
 import os
 
@@ -134,12 +130,10 @@ def _case_kv(rank, world, kind, heads, kv_heads):
         _bytes(first[0].data), _bytes(tpn._kv_rows(whole.data, rows))
     )
     model._apply(lambda t: t.clone())
-    freed = (
-        "_unsloth_tp_head_cache" not in k.base_layer.__dict__
-    )  # a move leaves no picked rows behind
+    freed = "_unsloth_tp_head_cache" not in k.base_layer.__dict__
     generate = dict(input_ids = torch.tensor([[1, 2, 3]]), max_new_tokens = 4, do_sample = False)
     with torch.no_grad():
-        # bitsandbytes repacks 4-bit weights for its CPU kernel on the first inference forward.
+        # bitsandbytes repacks 4-bit weights on the first CPU inference forward.
         same = kind == "bnb4" or torch.equal(
             model.generate(**generate, pad_token_id = 0), ref.generate(**generate, pad_token_id = 0)
         )
@@ -148,7 +142,7 @@ def _case_kv(rank, world, kind, heads, kv_heads):
     out = {
         "styles": sorted({p.style for r in model._unsloth_tp_plan.regions for p in r.projs}),
         "rows": (local_rows, first[3].shape[0], rows[1] if type(rows) is tuple else rows.numel()),
-        # The NVFP4 kernel caches are keyed on the scale tensor: the same object every call.
+        # The NVFP4 kernel caches are keyed on the scale tensor object.
         "scale_kept": kind != "nvfp4" or first[1].scale is again[1].scale,
         "state": [n for n, t in before.items() if not torch.equal(_bytes(state[n]), t)],
         "generate": same,
@@ -179,7 +173,7 @@ def _case_kv(rank, world, kind, heads, kv_heads):
                 for a, b in [(getattr(layers(m)[i].self_attn, n) for m in (ref, model))]
             )
         release_replica(model)
-    # SGD: Adam turns the last bits of the tiny gradients of random blocks into visible steps.
+    # SGD: Adam turns last-bit gradient noise into visible steps.
     torch.optim.AdamW = lambda params, lr, foreach: torch.optim.SGD(params, lr = 1.0)
     out["ref"] = packed4._train(ref, ids, 3, torch.nn.utils.clip_grad_norm_, tpn)
     out["tp"] = packed4._train(model, ids, 3, tpn.tp_clip_grad_norm_, tpn)
@@ -187,8 +181,6 @@ def _case_kv(rank, world, kind, heads, kv_heads):
 
 
 def _pack_linear_attention(model):
-    """Every Linear inside a Gated DeltaNet -> packed GGUF Q8_0 blocks; out_proj with the value heads interleaved in
-    its stored columns, as Qwen3.5 GGUF files hold them."""
     from test_gguf_packed_lora import _blocks, ref
     from unsloth.models.gguf_packed import UnslothGGUFLinear
 
@@ -243,9 +235,7 @@ def test_uneven_kv_heads_on_low_precision_match_one_process(kind, layout, monkey
     heads, kv_heads = LAYOUTS[layout]
     for res in packed4._spawn("kv", 2, kind = kind, heads = heads, kv_heads = kv_heads):
         assert res["styles"] == ["colwise", "kv_replicated", "rowwise"]
-        want = (
-            128 if layout == "one_head" else 3 * 128
-        )  # one row block per local query head when spread
+        want = 128 if layout == "one_head" else 3 * 128
         assert res["rows"] == (want, want, want)
         assert res["scale_kept"] and res["generate"] and res["codes"] and res["freed"]
         assert res["state"] == []
@@ -255,11 +245,10 @@ def test_uneven_kv_heads_on_low_precision_match_one_process(kind, layout, monkey
         torch.testing.assert_close(logits, ref_logits, rtol = 1e-5, atol = 1e-5)
         assert set(grads) == set(ref_grads) and grads
         for name in ref_grads:
-            # Per tensor: a runner's CPU kernels decide the last bits of single small entries.
             distance = float((grads[name] - ref_grads[name]).norm() / ref_grads[name].norm())
             assert distance < 1e-3, (name, distance)
         assert losses == pytest.approx(ref_losses, rel = 1e-4, abs = 1e-6)
-        # The first step's: on random GGUF blocks a 1e-7 change of the adapter alone moves the second by 2%.
+        # First step only: the second norm is too sensitive on random GGUF blocks.
         assert norms[0] == pytest.approx(ref_norms[0], rel = 1e-4)
 
 
@@ -271,7 +260,5 @@ def test_gated_deltanet_on_packed_gguf_matches_one_process(monkeypatch):
     monkeypatch.setattr(packed4, "_worker", _worker)
     results = packed4._spawn("gdn", 2, kind = "gguf_q8")
     gdn._check(results, "qwen3_5", True)
-    for (
-        res
-    ) in results:  # out_proj's stored columns mix the heads of both ranks: it alone is dequantized
+    for res in results:
         assert res["packed"] == ["in_proj_a", "in_proj_b", "in_proj_qkv", "in_proj_z"]

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Windows, PyTorch 2.9 to 2.11: Python crashed with 0xC0000005 while it closed, in about one of seven runs that had
-trained with torch.compile. The place is the callback of one guard option, which PyTorch 2.12 turned off again."""
+"""On Windows, PyTorch 2.9 to 2.11 can crash at exit (0xC0000005) after training with torch.compile."""
 
 import importlib.util
 import re
@@ -58,7 +57,6 @@ class _Finder:
 
 
 def install():
-    """Safe to call again, also from a second copy of this file. Loads nothing."""
     if sys.platform != "win32":
         return False
     config = sys.modules.get(CONFIG)

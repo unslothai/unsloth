@@ -23,6 +23,7 @@ pytest.importorskip("accelerate")
 import _minimax_h3_image_tiny as tiny  # noqa: E402
 from core.inference import diffusion_minimax_h3_image as h3i  # noqa: E402
 from core.inference import diffusion_minimax_h3_image_cards as cards  # noqa: E402
+from core.inference import diffusion_card_trial as card_trial  # noqa: E402
 from core.inference import diffusion_minimax_h3_image_split as split  # noqa: E402
 from core.inference import diffusion_multigpu as mg  # noqa: E402
 from core.inference import video_minimax_h3_attn as attn  # noqa: E402
@@ -220,6 +221,7 @@ def _arm(pipe, monkeypatch):
     monkeypatch.setattr(pipe, "_unsloth_h3_streamers", [streamer])
     monkeypatch.setattr(split, "_cards", lambda pipe, o: (CPU, CPU))
     monkeypatch.setattr(split, "card_free_bytes", lambda card: 10**12)
+    monkeypatch.setattr(split, "card_unused_bytes", lambda card: 10**12, raising = False)
     monkeypatch.setitem(pipe.__dict__, "_unsloth_h3_split_card", 1)
     monkeypatch.setitem(pipe.__dict__, "_unsloth_h3_link", (1e9, 1.0))
 
@@ -227,7 +229,7 @@ def _arm(pipe, monkeypatch):
 def _render(pipe, **kw):
     gen = [torch.Generator().manual_seed(s) for s in range(kw.pop("images", 1))]
     return pipe(
-        prompt = "a cat",
+        prompt = kw.pop("prompt", "a cat"),
         height = 256,
         width = 256,
         num_images_per_prompt = len(gen),
@@ -321,6 +323,108 @@ def test_every_render_is_priced_against_the_second_cards_free_memory(pipe, monke
     split.drop(pipe)
 
 
+def test_the_first_cards_free_memory_is_asked_for_too(pipe, monkeypatch):
+    _arm(pipe, monkeypatch)
+    home, card = torch.device("cpu", 0), CPU
+    monkeypatch.setattr(split, "_cards", lambda pipe, o: (home, card))
+    free = {str(home): split.working_bytes(256), str(card): 10**12}
+    monkeypatch.setattr(split, "card_free_bytes", lambda c: free[str(c)])
+    monkeypatch.setattr(pipe._unsloth_h3_plan, "block_gb", 0.4)
+    monkeypatch.setitem(pipe.__dict__, "_unsloth_h3_link", (1e9, 1e-3))
+    monkeypatch.setattr(
+        pipe, "_keep_for_denoise", lambda jobs: pipe.__dict__.update(_unsloth_h3_keep_armed = 3)
+    )
+    before = split.STATS["steps"]
+    _render(pipe)
+    assert pipe._unsloth_h3_last_stats["split"].startswith("cpu:0 has")
+    assert split.STATS["steps"] == before
+    free[str(home)] += 3 * 400_000_000
+    _render(pipe)
+    assert pipe._unsloth_h3_last_stats["split"] == "on" and split.STATS["steps"] > before
+    split.drop(pipe)
+
+
+def test_cached_pieces_go_back_before_the_first_split_step(pipe, monkeypatch):
+    _arm(pipe, monkeypatch)
+    order = []
+    monkeypatch.setattr(h3i, "_empty_cache", lambda: order.append("empty"))
+    run = split.StepSplit.run
+    monkeypatch.setattr(
+        split.StepSplit, "run", lambda self, *a: order.append("step") or run(self, *a)
+    )
+    _render(pipe)
+    assert "empty" not in order[: order.index("step")]
+    split.drop(pipe)
+    order.clear()
+    monkeypatch.setattr(split, "card_unused_bytes", lambda card: 0, raising = False)
+    _render(pipe)
+    assert order[:2] == ["empty", "step"] and order.count("step") == 6
+    split.drop(pipe)
+
+
+def test_a_lost_card_is_not_asked_again(monkeypatch):
+    calls, gave_up = [], []
+
+    def transformer(**_kw):
+        calls.append(1)
+        raise split.StepSplitError(
+            "AcceleratorError: CUDA error: unspecified launch failure\nSearch for `cudaErrorLaunchFailure' in"
+        )
+
+    monkeypatch.setattr(split, "_give_up", lambda pipe: gave_up.append(1))
+    with pytest.raises(RuntimeError, match = "launch failure"):
+        split.step(None, transformer)
+    assert calls == [1] and not gave_up
+
+
+def test_pictures_made_together_are_priced_together(pipe, monkeypatch):
+    want = _render(pipe, images = 4)
+    _arm(pipe, monkeypatch)
+    room = {"free": 10**12}
+    monkeypatch.setattr(split, "card_free_bytes", lambda card: room["free"])
+    monkeypatch.setattr(pipe._unsloth_h3_plan, "block_gb", 0.398)
+    pipe._unsloth_h3_streamers[0].streamed = 1
+    monkeypatch.setattr(pipe, "_lockstep_room", lambda job: 100.0)
+    jobs = []
+    setup = pipe._render_setup
+    monkeypatch.setattr(
+        pipe, "_render_setup", lambda *a, **k: jobs.append(setup(*a, **k)) or jobs[-1]
+    )
+    _render(pipe)
+    rows = int(jobs[-1]["seq"])
+    blocks = len(pipe.transformer.transformer_blocks)
+    copies = blocks * 0.398e9 / (1e6 * 2**30)
+    tops = blocks * 2.0 * h3i.BLOCK_PARAMS * rows * 1.5 / copies / 1e12
+    monkeypatch.setitem(pipe.__dict__, "_unsloth_h3_link", (1e6, tops))
+    before = split.STATS["steps"]
+    _render(pipe)
+    assert "priced at" in pipe._unsloth_h3_last_stats["split"] and split.STATS["steps"] == before
+    got = _render(pipe, images = 4)
+    assert pipe._unsloth_h3_last_stats["lockstep"] == 4
+    assert pipe._unsloth_h3_last_stats["split"] == "on" and split.STATS["steps"] - before == 6
+    assert all(torch.equal(a, b) for a, b in zip(got, want))
+    room["free"] = split.working_bytes(rows)
+    _render(pipe, images = 4)
+    assert "GB needed" in pipe._unsloth_h3_last_stats["split"]
+    room["free"] += split.STATE_ROW_BYTES * 3 * rows
+    _render(pipe, images = 4)
+    assert pipe._unsloth_h3_last_stats["split"] == "on"
+    split.drop(pipe)
+
+
+def test_a_batch_verdict_of_one_card_does_not_serve_a_load_on_two(monkeypatch):
+    from core.inference import diffusion_batch_race
+    from core.inference import diffusion_minimax_h3_image_batch_race as race
+
+    monkeypatch.setattr(diffusion_batch_race, "load_key", lambda state: "load")
+    p = types.SimpleNamespace(_unsloth_h3_split_card = None)
+    state = types.SimpleNamespace(pipe = p)
+    one = race.verdict_key(state, 1024, 1024, 6, 4)
+    assert "two_cards" not in one
+    p._unsloth_h3_split_card = 1
+    assert race.verdict_key(state, 1024, 1024, 6, 4) == one + "#two_cards"
+
+
 def test_the_working_set_covers_the_largest_tensors_of_half_a_step():
     half = 2100
     assert split.working_bytes(2 * half) > half * 2 * 14336 * 4 + 6 * half * 56 * 128 * 2
@@ -396,3 +500,216 @@ def test_a_new_prompt_gets_the_room_of_the_shells_on_the_encoders_card(pipe, mon
     pipe._enter("text_encoder")
     pipe._enter("transformer")
     assert dropped == [1]
+
+
+def _clocked(
+    pipe,
+    monkeypatch,
+    whole,
+    shared,
+    warm_up = 0.0,
+):
+    """Real steps on a made-up clock: seconds a step takes on one card and on two, by the number of pictures."""
+    now, ran, inside = [0.0], [], {}  # on two cards the clock moves block by block
+    monkeypatch.setattr(card_trial, "applies", lambda card: True)
+    monkeypatch.setattr(card_trial, "finished", lambda card: now[0])
+    monkeypatch.setitem(pipe.__dict__, "_unsloth_h3_split_times", card_trial.StepTrial())
+    monkeypatch.setitem(pipe.__dict__, "_unsloth_h3_warm", False)
+    blocks = list(pipe.transformer.transformer_blocks)
+    real = split._step
+
+    def one(p, transformer, inputs):
+        on = split.SPLIT_ATTR in transformer.__dict__
+        pictures = 1 + len(inputs.get("lockstep") or ())
+        step_s = (shared if on else whole)[pictures]
+        inside["block_s"] = step_s / len(blocks) / pictures
+        if on and warm_up and transformer.__dict__[split.SPLIT_ATTR].steps == 0:
+            now[0] += warm_up
+        now[0] += 0.0 if on else step_s
+        ran.append("two" if on else "one")
+        return real(p, transformer, inputs)
+
+    monkeypatch.setattr(split, "_step", one)
+    real_half = split.StepSplit._own_half
+
+    def own_half(self, *a):
+        self.blocks = [_Ticking(b, now, inside) for b in blocks]
+        try:
+            real_half(self, *a)
+        finally:
+            self.blocks = blocks
+
+    monkeypatch.setattr(split.StepSplit, "_own_half", own_half)
+    return ran
+
+
+class _Ticking:
+    def __init__(self, block, now, inside):
+        self.block, self.now, self.inside = block, now, inside
+
+    def __call__(self, *a):
+        self.now[0] += self.inside["block_s"]
+        return self.block(*a)
+
+
+def _together(pipe, monkeypatch):
+    pipe._unsloth_h3_streamers[0].streamed = 1
+    monkeypatch.setattr(pipe, "_lockstep_room", lambda job: 100.0)
+
+
+def test_two_cards_that_are_slower_get_one_step_per_load(pipe, monkeypatch):
+    """Two RTX 3060, 4 pictures: 2.52 s a step on one card, 5.37 s on two."""
+    want = _render(pipe, images = 4)
+    _arm(pipe, monkeypatch)
+    _together(pipe, monkeypatch)
+    ran = _clocked(pipe, monkeypatch, {1: 3.03, 4: 2.52}, {1: 4.83, 4: 5.37}, warm_up = 0.8)
+    real = split.StepSplit.run
+
+    def rounds_differently(
+        self,
+        states,
+        gate = None,
+    ):
+        real(self, states, gate)
+        for state in states:
+            state[0] = state[0] + 0.01
+
+    monkeypatch.setattr(split.StepSplit, "run", rounds_differently)
+    got = _render(pipe, images = 4)
+    # the lost step runs again on one card: its picture is the one a single card makes
+    assert ran == ["one", "one", "two", "one", "one", "one", "one"]
+    assert "one card is faster: 2.52 s" in pipe._unsloth_h3_last_stats["split"]
+    assert "5.37 s on two" in pipe._unsloth_h3_last_stats["split"]
+    assert all(torch.equal(a, b) for a, b in zip(got, want))
+    assert pipe._unsloth_h3_split is None  # the second card's memory is free again
+    ran.clear()
+    _render(pipe, images = 4)
+    assert ran == ["one"] * 6 and split.TRIAL_ATTR not in pipe.transformer.__dict__
+
+
+def test_a_size_like_a_lost_one_is_not_tried(pipe, monkeypatch):
+    _arm(pipe, monkeypatch)
+    _together(pipe, monkeypatch)
+    ran = _clocked(pipe, monkeypatch, {1: 3.03, 2: 3.1, 4: 2.52}, {1: 4.83, 2: 5.0, 4: 5.37})
+    monkeypatch.setattr(split, "priced", lambda **k: 0.75)
+    _render(pipe, images = 2)
+    assert ran.count("two") == 1
+    ran.clear()
+    _render(pipe)
+    assert ran == ["one"] * 6
+    assert pipe._unsloth_h3_last_stats["split"] == "one card was faster at a similar size"
+    ran.clear()
+    _render(pipe, images = 4)  # twice the work: its own try
+    assert ran == ["one", "two", "one", "one", "one", "one", "one"]
+
+
+def test_a_t4_pair_still_shares(pipe, monkeypatch):
+    """The measured seconds of two T4: 9.2 against 6.3 a step for 4 pictures, 10.3 against 5.9 for one of 2048 px."""
+    want = _render(pipe, images = 4)
+    _arm(pipe, monkeypatch)
+    _together(pipe, monkeypatch)
+    ran = _clocked(pipe, monkeypatch, {1: 10.3, 4: 9.2}, {1: 5.9, 4: 6.3}, warm_up = 2.9)
+    got = _render(pipe, images = 4)
+    assert ran == ["one", "one", "two", "two", "two", "two"]
+    assert pipe._unsloth_h3_last_stats["split"] == "on"
+    assert all(torch.equal(a, b) for a, b in zip(got, want))
+    ran.clear()
+    _render(pipe, images = 4)
+    assert ran == ["two"] * 6
+    ran.clear()
+    _render(pipe)  # another number of pictures: its own trial
+    assert ran == ["one"] + ["two"] * 5
+    split.drop(pipe)
+
+
+def test_a_longer_prompt_keeps_the_answer(pipe, monkeypatch):
+    _arm(pipe, monkeypatch)
+    ran = _clocked(pipe, monkeypatch, {1: 10.3}, {1: 5.9})
+    _render(pipe)
+    asked, real = [], split._rows
+    monkeypatch.setattr(split, "_rows", lambda jobs: asked.append(real(jobs)) or asked[-1])
+    ran.clear()
+    _render(pipe)
+    rows = asked[-1]
+    _render(pipe, prompt = "a cat on a mat")
+    assert rows < asked[-1]
+    assert ran == ["two"] * 12
+    split.drop(pipe)
+
+
+def test_stop_after_a_lost_step_does_not_run_it_again(pipe, monkeypatch):
+    import threading
+
+    _arm(pipe, monkeypatch)
+    ran = _clocked(pipe, monkeypatch, {1: 3.03}, {1: 4.83})
+    cancel, real = threading.Event(), split.StepSplit.run
+
+    def stopped(self, *a):
+        cancel.set()
+        real(self, *a)
+
+    monkeypatch.setattr(split.StepSplit, "run", stopped)
+    with h3i.deferred_te_stop_scope(cancel), pytest.raises(RuntimeError):
+        _render(pipe)
+    assert ran == ["one", "one", "two"]
+    assert not {split.SPLIT_ATTR, split.TRIAL_ATTR} & set(pipe.transformer.__dict__)
+
+
+def test_two_cards_that_become_slower_stop_sharing(pipe, monkeypatch):
+    _arm(pipe, monkeypatch)
+    shared = {1: 5.9}
+    ran = _clocked(pipe, monkeypatch, {1: 10.3}, shared)
+    _render(pipe)
+    shared[1] = 12.0
+    ran.clear()
+    _render(pipe)
+    assert ran == ["two", "two", "one", "one", "one", "one"]
+
+
+def test_a_timed_step_replaces_the_speed_probe(pipe, monkeypatch):
+    """A cool card's probe reads 56 TOPS where a real T4 step reaches 20: 1536 px was then kept on one card."""
+    card = dict(blocks = 50, block_bytes = int(0.398e9), hidden = 5376, link = (10.5, 56.0))
+    assert split.priced(rows = 2319, **card) > split.MIN_GAIN
+    assert split.priced(rows = 2319, whole_s = 4.4, **card) < split.MIN_GAIN
+    assert split.priced(rows = 2319, whole_s = 1.6, **card) > split.MIN_GAIN
+
+
+def test_a_failing_trial_finishes_the_image_on_one_card(pipe, monkeypatch):
+    want = _render(pipe)
+    _arm(pipe, monkeypatch)
+    ran = _clocked(pipe, monkeypatch, {1: 10.3}, {1: 5.9})
+
+    def full(self, i):
+        raise torch.OutOfMemoryError("CUDA out of memory on the second card")
+
+    monkeypatch.setattr(split.BlockFeeder, "take", full)
+    monkeypatch.setattr(cards, "record", lambda p, _plan: None)
+    got = _render(pipe)
+    assert ran == ["one", "one", "two", "one", "one", "one"]
+    assert torch.equal(got[0], want[0]) and pipe._unsloth_h3_split_card is None
+    assert split.TRIAL_ATTR not in pipe.transformer.__dict__
+
+
+def test_stop_during_the_trial_leaves_nothing_armed(pipe, monkeypatch):
+    _arm(pipe, monkeypatch)
+    ran = _clocked(pipe, monkeypatch, {1: 10.3}, {1: 5.9})
+
+    def stop(p, i, t, kw):
+        p._interrupt = i == 2
+        return {}
+
+    _render(pipe, callback_on_step_end = stop)
+    assert ran == ["one", "one", "two"]
+    assert not {split.SPLIT_ATTR, split.TRIAL_ATTR} & set(pipe.transformer.__dict__)
+    ran.clear()
+    _render(pipe)
+    assert ran == ["two"] * 6
+    split.drop(pipe)
+
+
+def test_one_card_never_reads_the_clock(pipe, monkeypatch):
+    monkeypatch.delitem(pipe.__dict__, "_unsloth_h3_split_times", raising = False)
+    monkeypatch.setattr(card_trial, "applies", lambda card: True)
+    monkeypatch.setattr(card_trial, "finished", lambda card: pytest.fail("a card was waited for"))
+    _render(pipe)
+    assert "_unsloth_h3_split_times" not in pipe.__dict__

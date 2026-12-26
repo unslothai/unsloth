@@ -1172,6 +1172,8 @@ export function GgufDownloadCard({
         job={job}
         tone="danger"
         message={error ?? "No GGUF quantizations found in this repository."}
+        actionLabel={error ? "Reload" : undefined}
+        onAction={error ? () => void refresh() : undefined}
       />
     );
   }

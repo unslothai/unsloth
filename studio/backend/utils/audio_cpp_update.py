@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""In-app audio.cpp runtime update: the third phase of the combined llama.cpp update item (utils.llama_cpp_update chains run_chained_phase after the whisper phase). Like llama.cpp and whisper.cpp, the target tracks the newest unslothai/audio.cpp release (or the release UNSLOTH_AUDIO_CPP_TAG names, which needs no network call), looked up through utils.audio_cpp_freshness. Only the Unsloth Studio-managed tree is offered, the same predicate the Audio page notice reads. The mechanics (the streamed installer run, the chained job) live in utils.prebuilt.update_flow; this module keeps the audio.cpp policy."""
-
 from __future__ import annotations
 
 import os
@@ -25,14 +23,13 @@ from utils.update_status import update_checks_disabled
 logger = structlog.get_logger(__name__)
 
 _INSTALL_TIMEOUT_SECONDS = 1800
-# setup.sh / setup.ps1 leave the managed tree alone when any of these is set, so an update would not take effect.
+# setup.sh and setup.ps1 skip the managed tree when any of these is set.
 _SETUP_SKIP_VARS = ("AUDIOCPP_SERVER_PATH", "UNSLOTH_AUDIO_CPP_PATH")
 _EXIT_BUSY = 3
 _COMMIT = re.compile(r"[0-9a-f]{7,40}")
 _VERSION_COMMIT = re.compile(r"^git: ([0-9a-f]{7,40})\b", re.MULTILINE)
 _backfill_started = False
 _backfill_lock = threading.Lock()
-# The idle UI rechecks hourly, so a first read waits for the manifest; slower lookups fail open.
 _MANIFEST_WAIT_SECONDS = 5.0
 _manifests: dict[tuple[str, Optional[str]], dict] = {}
 _manifest_failed_at: dict[tuple[str, Optional[str]], float] = {}
@@ -41,8 +38,6 @@ _manifest_lock = threading.Condition()
 
 
 class _AudioPhaseError(RuntimeError):
-    """An audio phase failed after possibly unloading audio.cpp models."""
-
     def __init__(self, message: str, *, reload_required: bool):
         super().__init__(message)
         self.reload_required = reload_required
@@ -58,7 +53,6 @@ def _installer():
 
 
 def _target() -> tuple[str, Optional[str]]:
-    """``(repo, pin)`` the installer would install from: the configured repo, and the release UNSLOTH_AUDIO_CPP_TAG pins (None tracks the newest)."""
     installer = _installer()
     return installer._repo(), installer._pinned_tag()
 
@@ -70,7 +64,6 @@ def _installer_script() -> Optional[Path]:
 
 
 def _is_managed(binary: str) -> bool:
-    """Whether ``binary`` is the Studio-owned tree setup would replace."""
     from core.inference import audio_cpp_server
 
     if any(os.environ.get(name) for name in _SETUP_SKIP_VARS):
@@ -90,7 +83,7 @@ def _tag(record: dict) -> Optional[str]:
 
 
 def get_installed_audio_cpp_version() -> Optional[str]:
-    """Display string for the active audio.cpp runtime: the release tag its install record names (e.g. 'v0.9.1-unsloth.1'), or None for no runtime or a custom build without a record. Reads only that record, no network and no exec, so it is safe on the About panel's path."""
+    """Reads only the install record, no network or exec: the About panel calls this."""
     from core.inference import audio_cpp_server
     try:
         binary = audio_cpp_server.find_audio_cpp_server_binary()
@@ -101,7 +94,7 @@ def get_installed_audio_cpp_version() -> Optional[str]:
 
 
 def release_status(binary: str, record: dict) -> dict:
-    """``expected_tag`` and ``outdated`` for an installed runtime: the release an update would install, and whether the record is behind it or from another repo. Reads only the cached newest release, never the network, since the async Audio page status calls this. Raises when the installer cannot be read; callers treat that as current."""
+    """Cached data only, no network (async status calls this). Raises on unreadable installer: treat as current."""
     status = {"expected_tag": None, "outdated": False}
     tag = _tag(record)
     if tag is None or not _is_managed(binary):
@@ -191,7 +184,7 @@ def _host_has_prebuilt(
     tag: Optional[str],
     force_refresh: bool = False,
 ) -> bool:
-    """Unknown names (offline, a pinned tag) count as available: only the installer can answer. An explicit request is never downgraded to CPU, so only it is checked."""
+    """Unknown names count as available. An explicit accelerator is never downgraded to CPU, so only it is checked."""
     if not names:
         return True
     installer = _installer()
@@ -210,7 +203,6 @@ def _host_has_prebuilt(
 def _update_size_bytes(
     assets: Optional[dict], record: dict, installed_tag: str, latest_tag: str
 ) -> Optional[int]:
-    """Download size of the newest release's bundle for this install (plus its CUDA runtime zip when the install has one). The bundle is the recorded asset renamed to the new tag, else the installer's pick for the recorded accelerator. None on any miss."""
     if not assets:
         return None
     installer = _installer()
@@ -225,7 +217,6 @@ def _update_size_bytes(
     if bundle is None:
         accelerator = record.get("accelerator")
         accelerator = accelerator if isinstance(accelerator, str) else "cpu"
-        # The installer's own constraints, so another repo's CUDA line maps onto the bundle it will pick.
         bundle = installer.resolve_release_asset(
             names,
             system = platform.system(),
@@ -237,7 +228,6 @@ def _update_size_bytes(
     if bundle is None or bundle not in assets:
         return None
     size = assets[bundle]
-    # The installer's own call: no zip when torch or the wheels carry the runtime, cuFFT alone beside llama.cpp's.
     runtime = installer.shared_runtime_asset(names, bundle)
     if runtime is not None:
         size += assets[runtime]
@@ -251,7 +241,7 @@ def _release_assets(
     force_refresh: bool = False,
 ) -> Optional[dict]:
     assets = _freshness.latest_release_assets(repo, force_refresh = force_refresh)
-    # The tag can come from the 24h disk cache while the asset list is fetched fresh, so after a newer release the two can disagree: keep only the offered release's assets.
+    # The tag may come from the 24h disk cache while assets are fresh: keep only that release's assets.
     prefixes = (f"audio-{latest}-bin-", f"audio-{latest}-cudart-", f"audio-{latest}-cufft-")
     return {
         name: size for name, size in (assets or {}).items() if name.startswith(prefixes)
@@ -259,7 +249,6 @@ def _release_assets(
 
 
 def _install_plan(plan: dict, *, force_refresh: bool = False) -> dict:
-    """No runtime at all: offer a first install into the managed tree, but only where setup would have installed one and this host has a bundle for the known release. Otherwise ``plan`` stays not_installed."""
     from core.inference import audio_cpp_server
 
     skipped = any(os.environ.get(name) for name in _SETUP_SKIP_VARS)
@@ -280,7 +269,6 @@ def _install_plan(plan: dict, *, force_refresh: bool = False) -> dict:
     if (
         latest is None
         or script is None
-        # The installer's own pick: a macOS release has Metal bundles only.
         or not _host_has_prebuilt(
             list(assets) if assets else None,
             _installer().detect_accelerator(),
@@ -326,7 +314,7 @@ def _plan(*, force_refresh: bool = False) -> dict:
     names = None
     withdrawn = False
     if pin:
-        # A pinned release is compared as is, with no lookup, and its assets stay unknown.
+        # A pinned release is compared as is, with no lookup.
         status["latest_tag"] = pin
         if installed is None or (record.get("published_repo"), installed) == (repo, pin):
             plan["skip_reason"] = "up_to_date"
@@ -388,7 +376,6 @@ def _plan(*, force_refresh: bool = False) -> dict:
         "accelerator": request if request in installer.ACCELERATORS else None,
         "from_tag": installed,
         "to_tag": status["latest_tag"],
-        # Installs exactly the offered release, even if a newer one appears before the phase runs.
         "pin_release_tag": status["latest_tag"],
         "repo": repo,
     }
@@ -398,7 +385,7 @@ def _plan(*, force_refresh: bool = False) -> dict:
 
 
 def chained_phase_plan(*, force_refresh: bool = False) -> dict:
-    """audio.cpp's side of the combined update item. Returns {status, update_available, skip_reason, phase} like whisper_cpp_update.chained_phase_plan; force_refresh bypasses the 24h release cache. Never raises: a probe that fails is a skip, so audio.cpp can never break the llama status or apply."""
+    """Never raises, so audio.cpp cannot break the llama status or apply."""
     try:
         return _plan(force_refresh = force_refresh)
     except Exception as exc:  # noqa: BLE001 - fail open
@@ -412,7 +399,6 @@ def chained_phase_plan(*, force_refresh: bool = False) -> dict:
 
 
 def _unload_audio_cpp_models() -> bool:
-    """Stop every audio.cpp model in the main and kept slots, a load in flight included. Returns whether one was unloaded."""
     from core.inference import model_slots
 
     unloaded = False
@@ -425,10 +411,9 @@ def _unload_audio_cpp_models() -> bool:
     if main is not None:
         for name in model_slots.audio_cpp_model_names(main):
             unloaded = True
-            # A failed unload can leave the worker's server running from the tree being replaced.
+            # A failed unload can leave a server running from the tree being replaced.
             if not main.unload_model(name):
                 raise RuntimeError(f"{name} did not unload")
-    # A kept server that survived would run from, or lock, the tree being replaced.
     if model_slots.unload_audio_cpp_slots(strict = True):
         unloaded = True
     return unloaded
@@ -441,16 +426,15 @@ def _failure_message(exc: _flow.InstallerExit, env: dict) -> str:
     if _flow.is_github_rate_limit_text(text):
         advice = _flow.github_rate_limit_advice(_flow.github_token_present(env))
         return f"Could not update audio.cpp: GitHub is rate-limiting release downloads. {advice}"
-    # The installer's ReleaseLookupUnavailable: the offered release was unreachable and the tree was never touched.
     if "no audio.cpp release lookup answered" in text:
         return "Could not reach the audio.cpp release on GitHub, so the existing install was kept. Try again later."
-    # The installer's own verdict is its last "error:" line; the rest of the tail is download progress.
+    # The installer's verdict is its last "error:" line.
     errors = [line.strip() for line in text.splitlines() if line.strip().startswith("error: ")]
     return errors[-1][len("error: ") :] if errors else text
 
 
 def _refresh_release_cache(repo: Optional[str]) -> None:
-    """Forget the cached newest release after an install, the tree kept or replaced, so the next status reads it fresh. The disk cache goes too: offline, the old value would otherwise come back as the last good one."""
+    """Drop the on-disk release cache as well, or offline the old value returns as last good."""
     _freshness.reset_caches(drop_disk = True)
     if not repo:
         return
@@ -461,7 +445,6 @@ def _refresh_release_cache(repo: Optional[str]) -> None:
 
 
 def _installed_identity() -> tuple[Optional[str], Optional[str]]:
-    """``(published_repo, release_tag)`` of the managed runtime's install record."""
     from core.inference import audio_cpp_server
 
     binary = audio_cpp_server.find_audio_cpp_server_binary()
@@ -473,8 +456,7 @@ def _installed_identity() -> tuple[Optional[str], Optional[str]]:
 def _install(phase: dict, set_progress, unloaded: bool) -> dict:
     before = _installed_identity()
     reload_hint = " Reload your model to use it." if unloaded else ""
-    # The offered tag is passed as a pin, which the installer never second-guesses. A setup run that installed a
-    # newer release since the plan was made must not be downgraded by it; a user's UNSLOTH_AUDIO_CPP_TAG still is.
+    # The offered tag is passed as a pin, so don't downgrade a newer setup install unless the user pinned a tag.
     to_tag = phase.get("to_tag")
     if (
         before[0] == phase.get("repo")
@@ -515,8 +497,6 @@ def _install(phase: dict, set_progress, unloaded: bool) -> dict:
     _refresh_release_cache(phase.get("repo"))
 
     new_repo, new_tag = _installed_identity()
-    # Repo and tag together: switching UNSLOTH_AUDIO_CPP_REPO can replace a runtime with another repo's same tag.
-    # A runtime that is already the offered release (a setup run got there first) is not a kept old tree.
     if before[1] is None and new_tag is None:
         # A first install that exited 0 without a runtime (the release lookup could not answer).
         message = "The audio runtime could not be installed right now. Try again later."
@@ -525,7 +505,7 @@ def _install(phase: dict, set_progress, unloaded: bool) -> dict:
         phase.get("repo"),
         phase.get("to_tag"),
     ):
-        # Exit 0 also means the release lookup could not answer and the intact tree was kept.
+        # Exit 0 can also mean the lookup failed and the intact tree was kept.
         message = (
             f"audio.cpp could not be updated right now, so the existing {new_tag} "
             f"install was kept. Try again later.{reload_hint}"
@@ -557,7 +537,6 @@ def _confirm_target(phase: dict) -> bool:
 
 
 def run_chained_phase(phase: dict, set_progress) -> dict:
-    """Replace the managed audio.cpp tree while no audio.cpp server can run from it."""
     from core.inference import audio_cpp_server
 
     if not _confirm_target(phase):
@@ -574,17 +553,16 @@ def run_chained_phase(phase: dict, set_progress) -> dict:
         from core.inference.stt_audiocpp_sidecar import get_audio_cpp_stt_sidecar
         sidecar = get_audio_cpp_stt_sidecar()
     except Exception as exc:
-        # Replacing the tree without the dictation guard would race a transcription starting from it. Fail closed.
+        # Fail closed: without the dictation guard, a transcription could start from the replaced tree.
         raise RuntimeError("could not coordinate the audio.cpp dictation sidecar update") from exc
 
-    # Set first: a load that starts while the sidecar drains a transcription is refused, not unloaded later.
+    # Set first, so loads started while the sidecar drains are refused.
     audio_cpp_server.UPDATE_IN_PROGRESS.set()
     try:
         with sidecar.update_maintenance():
             try:
                 unloaded = _unload_audio_cpp_models()
             except Exception as exc:
-                # Some model may already be gone, so the UI must resync either way.
                 raise _AudioPhaseError(
                     f"Could not stop the audio models before the update: {exc}",
                     reload_required = True,
@@ -592,7 +570,7 @@ def run_chained_phase(phase: dict, set_progress) -> dict:
             return _install(phase, set_progress, unloaded)
     finally:
         try:
-            # Resolutions follow the runtime's model_specs/, so none made against the old tree may outlive it.
+            # Resolutions follow model_specs/, so none made against the old tree may outlive it.
             from core.inference import audio_cpp_models
             audio_cpp_models.forget()
         finally:
@@ -600,7 +578,6 @@ def run_chained_phase(phase: dict, set_progress) -> dict:
 
 
 def _spec_commit(installer, record: dict, repo: str, tag: str) -> Optional[str]:
-    """The source commit the install was built from: the record, the release manifest, else the server version string."""
     commit = record.get("source_commit")
     if isinstance(commit, str) and _COMMIT.fullmatch(commit):
         return commit
@@ -617,7 +594,6 @@ def _spec_commit(installer, record: dict, repo: str, tag: str) -> Optional[str]:
 
 
 def _backfill_model_specs() -> bool:
-    """Fetches model_specs/ for older managed installs; returns whether added, never raises."""
     from core.inference import audio_cpp_server
     try:
         binary = audio_cpp_server.find_audio_cpp_server_binary()
@@ -637,13 +613,11 @@ def _backfill_model_specs() -> bool:
         core = installer.core
         managed_dir = audio_cpp_server.managed_audio_cpp_dir().resolve()
         with core.install_lock(core.install_lock_path(managed_dir), timeout = 2):
-            # An update may have replaced the tree while the lock was taken.
             if audio_cpp_server.UPDATE_IN_PROGRESS.is_set() or (bin_dir / "model_specs").exists():
                 return False
             if audio_cpp_server.read_install_record(binary).get("release_tag") != tag:
                 return False
             for leftover in bin_dir.glob(".model_specs-*"):
-                # Left by a killed fetch; only the exact name model_specs is ever read.
                 shutil.rmtree(leftover, ignore_errors = True)
             if not installer._fetch_model_specs(repo, commit, bin_dir):
                 logger.info("audio.cpp spec backfill: fetch failed", tag = tag)
@@ -659,7 +633,6 @@ def _backfill_model_specs() -> bool:
 
 
 def start_model_specs_backfill() -> None:
-    """Run the spec backfill once per process on a daemon thread, unless update checks are disabled."""
     global _backfill_started
     if update_checks_disabled():
         return

@@ -485,7 +485,7 @@ _ENFORCING_CHILD = {
 def test_cgroup_v1_swappiness_zero_on_an_enforcing_level_admits_no_swap(
     tmp_path, swappiness, expected
 ):
-    """kernel.org cgroup-v1 swappiness: 0 stops limit reclaim swapping, only at levels with a finite limit."""
+    """Swappiness 0 stops limit reclaim swapping, only at levels with a finite limit (https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v1/memory.html#swappiness)."""
     (tmp_path / "cg" / "memory" / "p" / "c").mkdir(parents = True)
     paths = _cgroup(tmp_path, {**_V1_SWAP_ROOM, **swappiness}, proc = "4:memory:/p/c\n")
     # RAM room 20 GiB, RAM+swap room 30 GiB.
@@ -796,7 +796,7 @@ def test_a_refused_server_start_is_not_turned_into_a_disabled_slot():
 
 
 def test_cgroup_v1_usage_leaves_out_the_inactive_file_cache(tmp_path):
-    """kernel.org cgroup-v1: total_inactive_file is subtracted from usage, as for RAM."""
+    """total_inactive_file is subtracted from usage, as for RAM (https://docs.kernel.org/admin-guide/cgroup-v1/memory.html)."""
     from utils.host_memory import cgroup_v1_memsw_headroom_bytes
 
     paths = _cgroup(

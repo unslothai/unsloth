@@ -184,6 +184,32 @@ function touchSections(
   return sections.map((section) => (ids.has(section.id) ? { ...section, modifiedAt: now } : section));
 }
 
+function fileInSection(
+  state: SidebarOrganizationState,
+  key: "sectionByChatId" | "sectionByProjectId" | "sectionByPageId",
+  ids: string[],
+  sectionId: string | null,
+): Partial<SidebarOrganizationState> {
+  if (sectionId && !state.customSections.some((s) => s.id === sectionId)) {
+    return state;
+  }
+  const next = assignmentMap(state[key]);
+  const touched = new Set<string>();
+  for (const id of ids) {
+    const from = next[id];
+    if (from === (sectionId ?? undefined)) continue;
+    if (from) touched.add(from);
+    if (sectionId) {
+      next[id] = sectionId;
+      touched.add(sectionId);
+    } else delete next[id];
+  }
+  return {
+    [key]: next,
+    customSections: touchSections(state.customSections, touched),
+  };
+}
+
 export function normalizeSectionName(name: string): string {
   return name.replace(/\s+/g, " ").trim().slice(0, CUSTOM_SECTION_NAME_MAX);
 }
@@ -552,68 +578,11 @@ export const useSidebarOrganizationStore = create<SidebarOrganizationState>()(
         });
       },
       setChatsSection: (chatIds, sectionId) =>
-        set((state) => {
-          if (sectionId && !state.customSections.some((s) => s.id === sectionId)) {
-            return state;
-          }
-          const next = assignmentMap(state.sectionByChatId);
-          const touched = new Set<string>();
-          for (const id of chatIds) {
-            const from = next[id];
-            if (from === (sectionId ?? undefined)) continue;
-            if (from) touched.add(from);
-            if (sectionId) {
-              next[id] = sectionId;
-              touched.add(sectionId);
-            } else delete next[id];
-          }
-          return {
-            sectionByChatId: next,
-            customSections: touchSections(state.customSections, touched),
-          };
-        }),
+        set((state) => fileInSection(state, "sectionByChatId", chatIds, sectionId)),
       setProjectsSection: (projectIds, sectionId) =>
-        set((state) => {
-          if (sectionId && !state.customSections.some((s) => s.id === sectionId)) {
-            return state;
-          }
-          const next = assignmentMap(state.sectionByProjectId);
-          const touched = new Set<string>();
-          for (const id of projectIds) {
-            const from = next[id];
-            if (from === (sectionId ?? undefined)) continue;
-            if (from) touched.add(from);
-            if (sectionId) {
-              next[id] = sectionId;
-              touched.add(sectionId);
-            } else delete next[id];
-          }
-          return {
-            sectionByProjectId: next,
-            customSections: touchSections(state.customSections, touched),
-          };
-        }),
+        set((state) => fileInSection(state, "sectionByProjectId", projectIds, sectionId)),
       setPagesSection: (pageIds, sectionId) =>
-        set((state) => {
-          if (sectionId && !state.customSections.some((s) => s.id === sectionId)) {
-            return state;
-          }
-          const next = assignmentMap(state.sectionByPageId);
-          const touched = new Set<string>();
-          for (const id of pageIds) {
-            const from = next[id];
-            if (from === (sectionId ?? undefined)) continue;
-            if (from) touched.add(from);
-            if (sectionId) {
-              next[id] = sectionId;
-              touched.add(sectionId);
-            } else delete next[id];
-          }
-          return {
-            sectionByPageId: next,
-            customSections: touchSections(state.customSections, touched),
-          };
-        }),
+        set((state) => fileInSection(state, "sectionByPageId", pageIds, sectionId)),
       setSectionHidden: (key, hidden) =>
         set((state) => {
           const has = state.hiddenSections.includes(key);

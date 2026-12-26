@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Prints the active macOS keyboard layout as JSON. A process of its own, stdlib only: the input
-source API ends a process that calls it off the main thread, and only a new one sees a switch."""
+"""Prints the keyboard layout as JSON; a separate process, as off-main-thread calls die and switches go unseen."""
 
 from __future__ import annotations
 

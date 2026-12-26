@@ -157,6 +157,13 @@ def test_the_dspark_arm_reports_permanent_absence():
     assert helper(_Bare()) is None
 
 
+def test_the_dflash_absence_is_reported():
+    helper = _load_helper("_spec_dflash_sidecar_absent")
+    assert helper(_types.SimpleNamespace(_dflash_sidecar_absent = True)) is True
+    assert helper(_types.SimpleNamespace(_dflash_sidecar_absent = False)) is False
+    assert helper(object()) is None
+
+
 def test_the_arch_gate_drop_is_reported():
     helper = _load_helper("_arch_gate_dropped_tensor_parallel")
 

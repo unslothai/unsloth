@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pass the call's generator to ``scheduler.step`` when the pipeline omits it (diffusers HiDreamImagePipeline +
-FlowMatchLCMScheduler would otherwise draw per-step noise from the global RNG, ignoring the seed)."""
+"""Some diffusers pipelines omit the generator, so ``scheduler.step`` would ignore the seed."""
 
 from __future__ import annotations
 
@@ -13,7 +12,6 @@ from typing import Any, Iterator, Optional
 
 
 def _generator_slot(step: Any) -> Optional[int]:
-    """Positional index of ``generator`` in bound ``step``; None if absent."""
     try:
         params = list(inspect.signature(step).parameters.values())
     except (TypeError, ValueError):
@@ -35,7 +33,7 @@ def _sample_rows(args: tuple, kwargs: dict) -> Optional[int]:
 
 @contextmanager
 def seeded_scheduler_step(pipe: Any, generator: Any) -> Iterator[None]:
-    """Fill a missing ``generator`` in ``scheduler.step`` for one call; a list is passed only if it has one per sample row."""
+    """A list of generators is passed only if it has one per sample row."""
     scheduler = getattr(pipe, "scheduler", None)
     step = getattr(scheduler, "step", None)
     slot = _generator_slot(step) if callable(step) else None
@@ -74,7 +72,7 @@ def seeded_scheduler_step(pipe: Any, generator: Any) -> Iterator[None]:
                 pass
 
 
-# Stock pipes sample one source posterior from generator[0] and repeat it: later seeds lose their own draw.
+# Stock pipes repeat one source posterior drawn from generator[0]: later seeds lose their own draw.
 _EDIT_ROW_SEED_PIPES = frozenset(
     {
         "QwenImageImg2ImgPipeline",
@@ -96,7 +94,6 @@ EDIT_ROW_SEEDS_ENV = "UNSLOTH_EDIT_ROW_SEEDS"
 
 
 def _stock_edit_pipe(pipe: Any) -> bool:
-    """True if ``pipe`` runs the pinned diffusers source preparation unchanged (Studio's from_pipe subclass included)."""
     import diffusers
 
     name = type(pipe).__name__
@@ -120,7 +117,7 @@ def _stock_edit_pipe(pipe: Any) -> bool:
 
 @contextmanager
 def edit_row_seeds(pipe: Any, call: dict) -> Iterator[None]:
-    """Give each row of a one-source edit its own posterior draw, so every seed matches its solo render."""
+    """Gives each row its own posterior draw, so every seed matches its solo render."""
     generators = call.get("generator")
     if (
         not isinstance(generators, list)

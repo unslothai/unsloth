@@ -122,14 +122,24 @@ def test_loading_a_torchao_checkpoint_names_the_command(no_torchao, tmp_path):
         AutoModelForCausalLM.from_pretrained(str(tmp_path))
 
 
-def test_windows_is_told_to_use_pypi(no_torchao, monkeypatch):
-    monkeypatch.setattr(sys, "platform", "win32")
-    with pytest.raises(ImportError, match = "uv pip install torchao.*PyPI.*--torch-backend"):
+@pytest.mark.parametrize(
+    "system, machine, named",
+    [
+        ("win32", "AMD64", "Windows"),
+        ("linux", "aarch64", "Linux ARM64"),
+        ("linux", "x86_64", None),
+        ("darwin", "arm64", None),
+    ],
+)
+def test_who_must_use_pypi_is_told(no_torchao, monkeypatch, system, machine, named):
+    """PyTorch's GPU indexes have no current torchao for Windows and Linux ARM64."""
+    monkeypatch.setattr(sys, "platform", system)
+    monkeypatch.setattr(import_fixes.platform, "machine", lambda: machine)
+    with pytest.raises(ImportError, match = "uv pip install torchao") as error:
         import_fixes.require_torchao("this")
-    monkeypatch.setattr(sys, "platform", "linux")
-    with pytest.raises(ImportError) as error:
-        import_fixes.require_torchao("this")
-    assert "--torch-backend" not in str(error.value)
+    text = str(error.value)
+    assert ("--torch-backend" in text) == (named is not None)
+    assert named is None or f"On {named} torchao must come from PyPI" in text
 
 
 class _Sentinel(type):
@@ -140,7 +150,7 @@ class _Sentinel(type):
     "stand_in", [{"quantize_": _Sentinel("quantize_", (), {})}, {"_unsloth_stub": object()}]
 )
 def test_a_stand_in_counts_as_missing(no_torchao, monkeypatch, stand_in):
-    """Windows ROCm without torchao: imports succeed against a stand-in whose calls fail much later."""
+    """Windows ROCm without torchao imports a stand-in whose calls fail much later."""
     module = types.ModuleType("torchao")
     vars(module).update(stand_in)
     monkeypatch.setitem(sys.modules, "torchao", module)

@@ -16,7 +16,7 @@ const RETRY_MS = 5_000;
 const CUSTOM_LISTING_MS = 60_000;
 const askedAt = new Map<string, number>();
 
-/** They report only what is loaded there. */
+/** These report only loaded models. */
 const PARTIAL = new Set(["llama_cpp", "vllm", "unsloth_studio"]);
 
 export function reportsServedControls(provider: ExternalProviderConfig): boolean {
@@ -30,8 +30,7 @@ export function reportsServedControls(provider: ExternalProviderConfig): boolean
 
 const openQuestions = new Map<string, ReturnType<typeof listProviderModelCapabilities>>();
 
-/** A vLLM or remote Unsloth can take two minutes, and each open request holds one of the browser's few
- * connections to Studio, so callers share one per saved state of the connection. */
+/** vLLM and remote Unsloth can be slow and hold a browser connection: share one request per saved state. */
 function askServer(provider: ExternalProviderConfig) {
   const ask = () =>
     listProviderModelCapabilities({
@@ -57,11 +56,10 @@ export async function refreshServedModelCatalog(
     const catalogKey = providerLiveCatalogKey(provider.providerType, provider);
     setProviderModelCatalog(catalogKey, models, Date.now(), partial);
   } catch {
-    // Offline: the controls last reported stay.
+    // Offline: keep the last controls.
   }
 }
 
-/** Asks again for a model with no answer yet: its server may still have been loading it. */
 export function ensureServedModelControls(
   checkpoint: string | null | undefined,
   now: number = Date.now(),

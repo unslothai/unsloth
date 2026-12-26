@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Measure a take: duration, integrated loudness (ITU-R BS.1770-4), true peak, clipping and the span that holds sound, plus a word match against the text it should say. numpy only, so no new dependency."""
-
 from __future__ import annotations
 
 import functools
@@ -16,38 +14,33 @@ from typing import Any, Optional
 
 import numpy as np
 
-# BS.1770 gating: 400 ms blocks with 75% overlap, an absolute gate at -70 LUFS and a relative gate 10 LU below the ungated mean.
+# BS.1770 gating: 400 ms blocks, 75% overlap; absolute gate (LUFS), relative gate (LU below ungated mean).
 _BLOCK_S = 0.4
 _HOP_S = 0.1
 _ABSOLUTE_GATE = -70.0
 _RELATIVE_GATE = 10.0
-# Past this many seconds the K-weighting impulse response sums to under 1e-24, below float64 precision.
+# Past this the K-weighting impulse response is below float64 precision.
 _IR_SECONDS = 0.25
 # Filter corners in cycles per sample; at 0.5 or more the filter is unstable.
 _CORNER_MAX = 0.49
-# Walks audio in _CHUNK-frame slices, so a long take never needs full-length float64 copies.
 _CHUNK = 1 << 18
-# 3+ identical full-scale samples reached or left by a jump no smooth peak makes; step capped at
-# _CLIP_STEP_MAX so 8-bit steps cannot hide overdrive; _CLIP_LEVEL 0.99 lets 127/128 count.
+# 0.99 lets 127/128 count; the step cap keeps 8-bit steps from hiding overdrive.
 _CLIP_LEVEL = 0.99
 _CLIP_RUN = 3
 _CLIP_EDGE = 2
 _CLIP_STEP_MAX = 2.0**-13
-# Sound span: 20 ms frames louder than 40 dB under the loudest frame, never below -60 dBFS.
 _FRAME_S = 0.02
 _SPAN_RANGE_DB = 40.0
 _SPAN_FLOOR_DB = -60.0
 
 
 def read_wav(path: Path) -> tuple[np.ndarray, int]:
-    """(frames x channels float32, sample rate) for an 8/16/24/32-bit PCM or 32/64-bit float WAV."""
     data, rate, _step = _read_pcm(path)
     return data, rate
 
 
 def _float_layout(path: Path) -> Optional[tuple[int, int, str, int, int]]:
-    """Layout (rate, channels, dtype, data offset, frames) of an IEEE float WAV, else None; wave
-    reads PCM only, and a 16-bit decode would clamp peaks and invent clipping."""
+    """Float WAV (rate, channels, dtype, data offset, frames), else None; wave reads only PCM."""
     size = path.stat().st_size
     with open(path, "rb") as f:
         head = f.read(12)
@@ -74,7 +67,7 @@ def _float_layout(path: Path) -> Optional[tuple[int, int, str, int, int]]:
                 if fmt is None:
                     return None
                 offset = f.tell()
-                # A streamed writer leaves the size at 0 or 0xFFFFFFFF; the file length is the truth.
+                # A streamed writer leaves the size at 0 or 0xFFFFFFFF.
                 if length == 0 or length > size - offset:
                     length = size - offset
                 width = np.dtype(fmt[2]).itemsize * fmt[1]
@@ -84,7 +77,6 @@ def _float_layout(path: Path) -> Optional[tuple[int, int, str, int, int]]:
 
 
 def wav_seconds(path: Path) -> float:
-    """Duration of a PCM or IEEE float WAV; raises wave.Error, EOFError or ValueError otherwise."""
     layout = _float_layout(path)
     if layout is not None:
         return layout[4] / layout[0]
@@ -94,7 +86,6 @@ def wav_seconds(path: Path) -> float:
 
 
 def _read_pcm(path: Path) -> tuple[np.ndarray, int, float]:
-    """``read_wav`` plus the size of one quantization step (0 for float samples)."""
     layout = _float_layout(path)
     if layout is not None:
         rate, channels, dtype, offset, frames = layout
@@ -127,7 +118,7 @@ def _read_pcm(path: Path) -> tuple[np.ndarray, int, float]:
 
 
 def _biquad_coefficients(rate: int) -> list[tuple[np.ndarray, np.ndarray]]:
-    """The two K-weighting stages (high shelf, then RLB high-pass) at any rate, from the BS.1770 analog prototypes."""
+    """K-weighting stages from the BS.1770 analog prototypes."""
     stages = []
     # Stage 1: high shelf, +4 dB above about 1.7 kHz.
     f0, gain_db, q = 1681.974450955533, 3.999843853973347, 0.7071752369554196
@@ -152,7 +143,7 @@ def _biquad_coefficients(rate: int) -> list[tuple[np.ndarray, np.ndarray]]:
 
 @functools.lru_cache(maxsize = 8)
 def _impulse_response(rate: int) -> np.ndarray:
-    """Cached per rate (Python runs the filter sample by sample); callers must not modify it."""
+    """Cached per rate; callers must not modify it."""
     n = max(int(rate * _IR_SECONDS), 64)
     x = np.zeros(n)
     x[0] = 1.0
@@ -172,8 +163,6 @@ def _impulse_response(rate: int) -> np.ndarray:
 
 
 def _fft_convolve(signal: np.ndarray, kernel: np.ndarray):
-    """``signal`` (1-D) convolved with ``kernel`` by overlap-add, cut to the signal's length and
-    yielded in order, one chunk at a time."""
     m = len(kernel)
     size = 1 << max(16, (2 * m - 1).bit_length())
     hop = size - m + 1
@@ -188,7 +177,6 @@ def _fft_convolve(signal: np.ndarray, kernel: np.ndarray):
 
 
 def _padded(x: np.ndarray, start: int, stop: int) -> np.ndarray:
-    """``x[start:stop]`` as float64, zero where the range runs past either end."""
     out = np.zeros(stop - start)
     lo, hi = max(start, 0), min(stop, len(x))
     if hi > lo:
@@ -197,7 +185,6 @@ def _padded(x: np.ndarray, start: int, stop: int) -> np.ndarray:
 
 
 def integrated_loudness(data: np.ndarray, rate: int) -> Optional[float]:
-    """Gated integrated loudness in LUFS, or None when every block sits under the absolute gate (silence, or shorter than one block)."""
     block = int(round(_BLOCK_S * rate))
     hop = max(int(round(_HOP_S * rate)), 1)
     if data.shape[0] < block or block <= 0:
@@ -205,7 +192,6 @@ def integrated_loudness(data: np.ndarray, rate: int) -> Optional[float]:
     kernel = _impulse_response(rate)
     count = 1 + (data.shape[0] - block) // hop
     starts = np.arange(count) * hop
-    # The running sum of squares is only read at block edges, so only those points are kept.
     edges = np.unique(np.concatenate((starts, starts + block)))
     first, last = np.searchsorted(edges, starts), np.searchsorted(edges, starts + block)
     powers = np.zeros(count)
@@ -218,7 +204,7 @@ def integrated_loudness(data: np.ndarray, rate: int) -> Optional[float]:
             hi = np.searchsorted(edges, done + piece.size, side = "right")
             sums[lo:hi] = running[edges[lo:hi] - done - 1]
             total, done = float(running[-1]), done + piece.size
-        # Channel weights are 1.0 for mono, L, R and C; surround layouts are not something audio runs produce.
+        # Channel weights are 1.0 for mono, L, R and C; surround weights are not applied.
         powers += (sums[last] - sums[first]) / block
     with np.errstate(divide = "ignore"):
         loudness = -0.691 + 10.0 * np.log10(powers)
@@ -234,7 +220,6 @@ def integrated_loudness(data: np.ndarray, rate: int) -> Optional[float]:
 
 
 def _oversampler(factor: int = 4, taps_per_phase: int = 12) -> np.ndarray:
-    """A windowed-sinc interpolation filter, shaped (factor, taps_per_phase) by phase."""
     length = factor * taps_per_phase
     n = np.arange(length) - (length - 1) / 2.0
     taps = np.sinc(n / factor) * np.kaiser(length, 8.0)
@@ -242,14 +227,13 @@ def _oversampler(factor: int = 4, taps_per_phase: int = 12) -> np.ndarray:
     return taps.reshape(taps_per_phase, factor).T
 
 
-# Past this many candidate spans per phase the whole chunk is convolved instead.
 _PEAK_SPANS_MAX = 128
 
 
 def _phase_peak(
     window: np.ndarray, taps: np.ndarray, peak: float, screen: Optional[np.ndarray], err: float
 ) -> float:
-    """max(peak, max |np.convolve(window, taps, "valid")|), convolving only where ``screen`` (+-err) allows."""
+    """screen approximates |output| within err; only spans that could raise the peak are convolved."""
     if screen is None:
         return max(peak, float(np.max(np.abs(np.convolve(window, taps, mode = "valid")))))
     top = float(screen.max())
@@ -265,14 +249,13 @@ def _phase_peak(
     firsts = idx[np.concatenate(([0], breaks))].tolist()
     lasts = idx[np.concatenate((breaks - 1, [idx.size - 1]))].tolist()
     for first, last in zip(firsts, lasts):
-        # Same memory, same dot product per output as the whole-chunk np.convolve.
         part = np.convolve(window[first : last + length], taps, mode = "valid")
         peak = max(peak, float(np.max(np.abs(part))))
     return peak
 
 
 def true_peak(data: np.ndarray) -> float:
-    """The largest absolute sample after 4x oversampling (BS.1770 Annex 2), linear."""
+    """Linear true peak after 4x oversampling (BS.1770 Annex 2)."""
     phases = _oversampler()
     length = phases.shape[1]
     # np.convolve's "same" output i reads input i - before .. i + after.
@@ -307,14 +290,13 @@ def true_peak(data: np.ndarray) -> float:
 
 
 def _steep_samples(x: np.ndarray, first: np.ndarray, length: np.ndarray, step: float) -> int:
-    """Count samples in long runs of x reached or left more steeply than a smooth peak could."""
     keep = length >= _CLIP_RUN
     first, length = first[keep], length[keep]
     if not first.size:
         return 0
     last = first + length - 1
     top = x[first].astype(np.float64)
-    # Larger jump onto or off the run; -1 at an audio end; a full-channel run counts.
+    # -1 marks an audio end; a run filling the channel counts.
     into = np.where(first > 0, np.abs(top - x[np.maximum(first - 1, 0)]), -1.0)
     out = np.where(last < len(x) - 1, np.abs(top - x[np.minimum(last + 1, len(x) - 1)]), -1.0)
     edge = np.maximum(into, out)
@@ -323,8 +305,6 @@ def _steep_samples(x: np.ndarray, first: np.ndarray, length: np.ndarray, step: f
 
 
 def clipped_samples(data: np.ndarray, step: float = 0.0) -> int:
-    """Identical full-scale runs of at least _CLIP_RUN samples per channel, reached or left more
-    steeply than a smooth peak could; step is the quantization step (0 for float)."""
     total = 0
     for channel in range(data.shape[1]):
         x = data[:, channel]
@@ -358,12 +338,11 @@ def _db(value: float) -> Optional[float]:
 
 
 def sound_span(data: np.ndarray, rate: int) -> Optional[tuple[float, float]]:
-    """(start_s, end_s) of the part that holds sound, or None for silence."""
     if rate <= 0:
         return None
     frame = max(int(rate * _FRAME_S), 1)
     total = data.shape[0]
-    count = -(-total // frame)  # the last, shorter frame counts too
+    count = -(-total // frame)
     if count == 0:
         return None
     # Energy over every channel, so channels in opposite phase do not cancel out.
@@ -395,8 +374,6 @@ def measure(
     rate: int,
     step: float = 0.0,
 ) -> dict[str, Any]:
-    """The metrics for ``data`` (frames x channels in [-1, 1]) at ``rate``; ``step`` is the PCM
-    quantization step the samples were decoded from (0 for float audio)."""
     duration = data.shape[0] / rate if rate else 0.0
     lufs = integrated_loudness(data, rate)
     clipped = clipped_samples(data, step)
@@ -415,29 +392,25 @@ def measure(
 
 
 def measure_file(path: Path) -> dict[str, Any]:
-    """``measure`` for a PCM or IEEE float WAV; raises wave.Error, EOFError or ValueError for anything else."""
     data, rate, step = _read_pcm(path)
     return measure(data, rate, step)
 
 
-# Scripts written without spaces between words: each character counts as a word.
+# Scripts written without spaces: each character counts as a word.
 _UNSPACED = re.compile(r"[\u0e00-\u0e7f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
 
 
 def _words(text: str) -> list[str]:
     folded = unicodedata.normalize("NFKC", text or "").casefold()
-    # "don't" and "dont" are one word; other punctuation splits words.
     folded = re.sub(r"(?<=\w)['\u2019](?=\w)", "", folded)
     folded = "".join(" " if unicodedata.category(ch)[0] in "PS" else ch for ch in folded)
     return _UNSPACED.sub(lambda m: f" {m.group(0)} ", folded).split()
 
 
-# Alignment compares every expected word with every heard word; past this many pairs, no score.
 _MATCH_MAX_PAIRS = 50_000_000
 
 
 def match_score(expected: str, heard: str) -> Optional[float]:
-    """1 minus word error rate after normalisation, floored at 0; None when too long to align."""
     ref = _words(expected)
     hyp = _words(heard)
     if not ref:

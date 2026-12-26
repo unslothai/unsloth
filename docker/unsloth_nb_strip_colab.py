@@ -23,13 +23,11 @@ import sys
 
 _INTRO_PREFIX = "to run this, press"
 
-# Baked tqdm widget outputs render as a stuck "Loading widget...", and outputs are not
-# in the refresh signature, so dropping them is safe.
+# Baked tqdm widgets render stuck on "Loading widget...".
 _WIDGET_VIEW_MIME = "application/vnd.jupyter.widget-view+json"
 
 
 def _is_intro_line(line):
-    """Matches the Colab intro, bare or in one-line HTML comments; never an unclosed opener."""
     stripped = line.strip()
     low = stripped.lower()
     if low.startswith(_INTRO_PREFIX):
@@ -40,9 +38,7 @@ def _is_intro_line(line):
 
 
 def _stage_metadata(staged, dest):
-    """os.replace swaps the directory entry, so the staged inode's root owner would
-    become the published file's, undoing the sync script's care to leave a
-    bind-mounted notebook host-owned. Best effort."""
+    """Without dest's mode and owner, os.replace can leave it root-owned."""
     try:
         st = os.stat(dest)
     except OSError:
@@ -85,14 +81,13 @@ def _strip_cell(cell):
 
 
 def _strip_intro(nb):
-    """Strips the Colab intro from leading markdown cells (badge and sentence may be split)."""
     cells = nb.get("cells")
     if not isinstance(cells, list):
         return False
     changed = False
     for cell in cells:
         if not isinstance(cell, dict) or cell.get("cell_type") != "markdown":
-            break  # the first code cell ends the header block
+            break
         if _strip_cell(cell):
             changed = True
     return changed
@@ -131,7 +126,6 @@ def _unlink(path):
 
 
 def _cleaned(raw):
-    """The cleaned bytes of a notebook, or None when there is nothing to clean."""
     try:
         nb = json.loads(raw.decode("utf-8"))
         changed = _strip_intro(nb)
@@ -143,8 +137,6 @@ def _cleaned(raw):
 
 
 def _stage_clean(path):
-    """Returns (tmp, hash_before, hash_after) for a cleaned copy staged, not published, beside the
-    notebook, or None if unchanged; split so migrate can record the hash first. Raises OSError."""
     raw = _read(path)
     new = _cleaned(raw)
     if new is None:
@@ -160,7 +152,6 @@ def _stage_clean(path):
 
 
 def _publish(tmp, path, before):
-    """Move the staged copy onto the notebook. False if it was not published."""
     try:
         # JupyterLab is serving the tree, so recheck before replacing.
         if _sha256(path) != before:
@@ -175,7 +166,6 @@ def _publish(tmp, path, before):
 
 
 def _write_state(state_path, lines):
-    """Returns False on failure; fsync before rename so no crash exposes unwritten content."""
     tmp = state_path + ".tmp"
     try:
         with open(tmp, "w", encoding = "utf-8", errors = "surrogateescape") as f:
@@ -190,8 +180,7 @@ def _write_state(state_path, lines):
 
 
 def _resume(path, rec):
-    """Finishes a publish interrupted between the state and notebook renames, True if it did; else
-    that stop reads as a user edit, and only this case reproduces the record byte for byte."""
+    """Finish an interrupted publish, which would otherwise read as a user edit."""
     st = _stage_clean(path)
     if st is None:
         return False
@@ -205,7 +194,6 @@ def _resume(path, rec):
 
 
 def strip_notebook(path, staged = None):
-    """True if modified and written back; staged, when given, gets sha256 of the bytes written."""
     try:
         st = _stage_clean(path)
     except OSError:
@@ -230,8 +218,7 @@ def _sha256(path):
 
 
 def _clean_marker(state_path):
-    """(path, content) of the note that every record in this exact state is already clean under
-    these exact rules, so a later start does not read and parse the whole set to learn it again."""
+    """The key covers the state and these rules, so a change to either rechecks."""
     key = hashlib.sha256(_read(state_path) + b"\0" + _read(__file__)).hexdigest()
     return os.path.join(os.path.dirname(state_path), ".unsloth_sync_clean"), key.encode()
 
@@ -254,7 +241,6 @@ def _is_marked_clean(state_path):
 
 
 def _mkdirs(path):
-    """mkdir gives the caller's uid; each new level takes its parent's owner instead."""
     if os.path.isdir(path):
         return
     parent = os.path.dirname(path)
@@ -272,8 +258,7 @@ def _own_like(path, ref):
 
 
 def _create(path, data, mode, times):
-    """A new file with the default mode and the directory's owner, not root:root. Renamed into place: half
-    a file after a stop or on a full disk would pass for the user's own on every later start."""
+    """A half-written file would pass for the user's own."""
     folder, name = os.path.split(path)
     _mkdirs(folder)
     tmp = os.path.join(folder, ".unsloth_nb_new." + name)
@@ -288,7 +273,7 @@ def _create(path, data, mode, times):
         except OSError:
             pass
         _own_like(tmp, folder)
-        if os.path.lexists(path):  # another container on this volume, or its user, was first
+        if os.path.lexists(path):
             raise FileExistsError(path)
         os.rename(tmp, path)
     except OSError:
@@ -302,11 +287,8 @@ def populate(
     dest,
     keep_intro = False,
 ):
-    """First start: writes every template file DEST lacks, once and already cleaned, and records it.
-    Returns 1 when anything is left for the next start. A stop midway leaves files without a state;
-    their bytes identify them, so the next start adopts them and only a user's own file is kept."""
+    """A stop midway leaves no state; the next start adopts files by their bytes."""
     try:
-        # Nothing may be copied that cannot be recorded; a leftover from another uid must go first.
         _unlink(state_path + ".tmp")
         open(state_path + ".tmp", "w").close()
     except OSError:
@@ -342,7 +324,7 @@ def populate(
                     except OSError:
                         have = None
                     if have is None or have not in (data, new):
-                        # user data: do NOT record it, else the refresh reads it as pristine
+                        # Recorded user files would look pristine to the refresh.
                         print(f"[unsloth-nb] kept existing user file: {path}")
                         continue
                     if new is not None and have == data:
@@ -359,7 +341,7 @@ def populate(
 
     lines = ["%s  %s" % (digest, rel) for rel, digest in records.items()]
     if os.path.isfile(state_path):
-        # A retry keeps the records the refresh added: without one a notebook reads as a user edit.
+        # Keep old records, else notebooks read as user edits.
         all_clean = False
         try:
             old = _read(state_path).decode("utf-8", "surrogateescape").split("\n")
@@ -375,7 +357,7 @@ def populate(
             if rel and rel not in records:
                 lines.append(line)
     if not failed:
-        # Ahead of the state, which ends the first start: a stop between them must not lose the stamp.
+        # Stamp before state: a stop between them must not lose the stamp.
         try:
             shutil.copy2(
                 os.path.join(template, ".unsloth_template_commit"),
@@ -400,8 +382,7 @@ def populate(
 
 
 def migrate(state_path, dest):
-    """Cleans every owned notebook, recording each in the state file before it is published, so one
-    lost state write cannot strand the set; a stop between the renames is reconciled by _resume."""
+    """Record each hash before publishing, in case a state write is lost."""
     if _is_marked_clean(state_path):
         return 0
     try:
@@ -410,12 +391,12 @@ def migrate(state_path, dest):
     except OSError:
         return 0
 
-    out = list(lines)  # malformed lines and untouched records survive verbatim
+    out = list(lines)
     changed = 0
     stopped = False
-    settled = True  # False once a read or write failed, so the next start looks again
+    settled = True  # False after an I/O failure: retry next start
     for i, line in enumerate(lines):
-        parts = line.split("  ", 1)  # "<sha256>  <relpath>"
+        parts = line.split("  ", 1)
         if len(parts) != 2:
             continue
         rec, rel = parts
@@ -423,7 +404,7 @@ def migrate(state_path, dest):
         if not (rel.endswith(".ipynb") and os.path.isfile(path)):
             continue
         try:
-            if _sha256(path) != rec:  # not ours, the user has edited it, or a publish was cut off
+            if _sha256(path) != rec:
                 if _resume(path, rec):
                     changed += 1
                 continue
@@ -434,7 +415,7 @@ def migrate(state_path, dest):
         if staged is None:
             continue
         tmp, before, after = staged
-        if before != rec:  # saved by the user since the check above
+        if before != rec:
             _unlink(tmp)
             continue
         out[i] = "%s  %s" % (after, rel)

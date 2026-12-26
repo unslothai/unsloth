@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""fp16 SDXL VAE decode: residual scaled 2**-8 (GroupNorm is scale invariant); a non-finite decode
-reruns fp32 and later decodes revert to the pipeline upcast"""
+"""fp16 SDXL VAE decode, residuals scaled by 2**-8; a non-finite decode reruns fp32, and later ones upcast."""
 
 from __future__ import annotations
 
@@ -61,7 +60,6 @@ def enable_fp16_vae_decode(
     target: Any,
     logger: Any = None,
 ) -> bool:
-    """Decode a force_upcast fp16 AutoencoderKL in fp16 on a U-Net pipeline. True when engaged."""
     vae = getattr(pipe, "vae", None)
     if (
         vae is None
@@ -76,7 +74,7 @@ def enable_fp16_vae_decode(
     config = getattr(vae, "config", None)
     if type(vae).__name__ != "AutoencoderKL" or not getattr(config, "force_upcast", False):
         return False
-    # A decode compiled before this would sit inside the check, and its eager fallback would unwrap it.
+    # An already compiled decode would sit inside the check, and its eager fallback would unwrap it.
     if getattr(vae, "_unsloth_compiled_decode", False):
         return False
     try:
@@ -106,11 +104,11 @@ def enable_fp16_vae_decode(
             if m is not None
         ]
         fell_back: list = []
-        # Decode compile goes in this slot: the check stays eager (no graph break) and outlives a fallback.
+        # Decode compile goes in this slot: the check stays eager and outlives a fallback.
         slot = types.SimpleNamespace(decode = decode)
 
         def _fp32_call(fn: Any, parts: list, x: Any, *args: Any, **kwargs: Any) -> Any:
-            # Leaves the stored fp16 weights in place, so they stay pinned under model offload.
+            # Stored fp16 weights stay in place, so they stay pinned under model offload.
             with fp32_keeping_storage(vae, parts):
                 return fn(x.to(torch.float32), *args, **kwargs)
 
@@ -130,7 +128,7 @@ def enable_fp16_vae_decode(
             vae.register_to_config(force_upcast = True)
             return _fp32_call(slot.decode, decode_parts, z, *args, **kwargs)
 
-        # Pipelines upcast the VAE for encode too; keep fp32 encoder math now the flag is off.
+        # Pipelines upcast the VAE for encode too; keep fp32 encoder math with the flag off.
         @functools.wraps(encode)
         def fp32_encode(x: Any, *args: Any, **kwargs: Any) -> Any:
             if fell_back or not torch.is_tensor(x) or x.dtype is not torch.float16:

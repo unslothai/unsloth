@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Earlier blobs a GGUF repo declares equivalent to its current files.
-
-A repo can replace a file with new bytes under the same name (for example a different GGUF layout
-of the same weights) and list the old blob in ``unsloth_alternates.json`` at its root:
-
-    {"alternates": {"Model-UD-Q4_K_XL.gguf": ["<sha256 of the earlier blob>", ...]}}
-
-A user who already has a listed blob is current, so the Hub inventory does not offer an update.
-"""
+"""unsloth_alternates.json lists old blobs that still count as current, so no update is offered."""
 
 from __future__ import annotations
 
@@ -32,7 +24,6 @@ _lock = threading.Lock()
 
 
 def parse_alternates(data: object) -> dict[str, frozenset[str]]:
-    """``{repo path: earlier sha256s}`` from the manifest; anything malformed is dropped."""
     table = data.get("alternates") if isinstance(data, dict) else None
     if not isinstance(table, dict):
         return {}
@@ -51,7 +42,7 @@ def parse_alternates(data: object) -> dict[str, frozenset[str]]:
 def repo_alternate_blobs(
     repo_id: str, hf_token, siblings: Optional[Iterable]
 ) -> dict[str, frozenset[str]]:
-    """Alternates, or {} if no manifest or unreadable; fetched only if siblings names it."""
+    """Fetched only if siblings names the manifest; {} if absent or unreadable."""
     sibling = next(
         (s for s in siblings or () if getattr(s, "rfilename", None) == ALTERNATES_FILENAME), None
     )

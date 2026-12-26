@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LoRA training on a GGUF file (Unsloth's ``gguf_packed = True``): which GGUFs can be trained, which file a
-selection trains on, and the record a finished run leaves so chat can run the adapter on that GGUF in llama.cpp.
-
-Nothing here imports torch or transformers: the listing and the start check run in the server process, which has
-neither the training stack nor the transformers version packed GGUF loading needs."""
+"""Keep torch and transformers imports out: the server process has no training stack."""
 
 from __future__ import annotations
 
@@ -20,8 +16,7 @@ from loggers import get_logger
 
 logger = get_logger(__name__)
 
-# `general.architecture` values Unsloth's packed GGUF loader maps: transformers' own packed GGUF mappings
-# (qwen35, qwen35moe) plus `EXTRA_GGUF_ARCHS` in unsloth/models/gguf_packed_archs.py. A test keeps the two in step.
+# Mirrors transformers' qwen35 mappings plus EXTRA_GGUF_ARCHS in unsloth/models/gguf_packed_archs.py.
 GGUF_TRAINABLE_ARCHITECTURES = frozenset(
     {
         "qwen35",
@@ -47,16 +42,13 @@ GGUF_TRAINABLE_ARCHITECTURES = frozenset(
     }
 )
 
-# Written into a GGUF run's output folder; chat reads it to run the LoRA GGUF on the GGUF it was trained on.
 GGUF_LORA_RECORD = "unsloth_gguf_lora.json"
 
-# LoRA GGUF type written after a GGUF run. q8_0 halves an f16 adapter and llama.cpp applies it on every backend
-# (the adapter matmuls are plain ggml_mul_mat), with no measurable perplexity change over f16 / bf16.
+# q8_0 halves an f16 adapter and llama.cpp applies it on every backend.
 DEFAULT_GGUF_LORA_OUTTYPE = "q8_0"
 
 
 def gguf_training_platform_block() -> Optional[str]:
-    """Why this machine cannot train on a GGUF at all, else None."""
     if sys.platform == "darwin":
         return (
             "Training on a GGUF needs an NVIDIA or AMD GPU. On a Mac, train the safetensors "
@@ -66,7 +58,6 @@ def gguf_training_platform_block() -> Optional[str]:
 
 
 def gguf_training_block_reason(gguf_path: str | os.PathLike) -> Optional[str]:
-    """None when this GGUF file can be LoRA-trained with gguf_packed, else a short reason for the picker."""
     from utils.models.gguf_metadata import read_gguf_general_metadata
 
     meta = read_gguf_general_metadata(os.fspath(gguf_path))
@@ -95,9 +86,7 @@ def resolve_training_gguf(
     gguf_variant: Optional[str] = None,
     model_local_path: Optional[str] = None,
 ) -> Optional[str]:
-    """The .gguf file (first shard of a split) a training selection loads: a local file, a local folder (its
-    `gguf_variant`, else the file chat would load), or a GGUF repo already in the Hugging Face cache. Never
-    downloads; None when nothing local matches."""
+    """Never downloads; returns the first shard of a split, or None when nothing local matches."""
     from utils.models.model_config import (
         _detect_gguf_from_hf_cache,
         _find_local_gguf_by_variant,
@@ -140,8 +129,7 @@ def resolve_training_gguf(
 
 
 def hf_cache_origin(path: str | os.PathLike) -> Optional[dict]:
-    """``{"repo", "filename", "revision"}`` for ``.../models--ORG--NAME/snapshots/REV/FILE``, else None. Path only:
-    the snapshot symlink points into ``blobs/``."""
+    """Parses the path without resolving it: the snapshot symlink points into blobs/."""
     parts = Path(os.path.abspath(os.fspath(path))).parts
     for i in range(len(parts) - 3, 0, -1):
         if parts[i] != "snapshots" or not parts[i - 1].startswith("models--"):
@@ -163,9 +151,7 @@ def find_in_hf_cache(
     sha256: Optional[str] = None,
     exact: bool = False,
 ) -> Optional[str]:
-    """``filename`` of ``repo`` in the current local HF cache (never downloads): blob ``sha256`` first, then
-    ``revision``, then newest; another ``size`` never matches. ``exact``: only the ``sha256`` blob (else the
-    ``revision``), never another revision."""
+    """Never downloads. exact: only the sha256 blob (else the revision), never another revision."""
     if (
         not isinstance(repo, str)
         or repo.count("/") != 1
@@ -252,7 +238,6 @@ def write_gguf_lora_record(
 
 
 def read_gguf_lora_record(folder: str | os.PathLike) -> Optional[dict]:
-    """The record a GGUF run wrote, with `lora_gguf` resolved to a path inside `folder`; None if absent/invalid."""
     path = Path(folder) / GGUF_LORA_RECORD
     try:
         record = json.loads(path.read_text(encoding = "utf-8"))
@@ -268,8 +253,7 @@ def read_gguf_lora_record(folder: str | os.PathLike) -> Optional[dict]:
 
 
 def gguf_training_base(checkpoint_path: str | os.PathLike) -> Optional[str]:
-    """The base .gguf a GGUF run's adapter (its output folder or a checkpoint-N inside it) was trained on, when it
-    still exists; None for every other folder. Read from adapter_config.json (`unsloth_gguf_file`) or the record."""
+    """Base .gguf behind a GGUF run's output or checkpoint-N folder; None if it is gone or for other folders."""
     try:
         folder = Path(checkpoint_path).expanduser()
         if not folder.is_dir():
@@ -317,9 +301,7 @@ def gguf_training_base(checkpoint_path: str | os.PathLike) -> Optional[str]:
 
 
 def gguf_training_origin(checkpoint_path: str | os.PathLike) -> Optional[dict]:
-    """``{"repo", "filename", "revision", "architecture"}`` of the Hub GGUF a GGUF run's adapter (its output folder or a checkpoint-N
-    inside it) was trained on, from its record or the HF cache path it stored; None for a local GGUF or any other
-    folder. Lets export fetch the base again once the cache it was trained from is gone."""
+    """Hub base of a GGUF run, so export can refetch it once uncached; None for a local GGUF or other folders."""
     try:
         folder = Path(checkpoint_path).expanduser()
         if not folder.is_dir():
@@ -400,8 +382,7 @@ def gguf_run_base(folder: str | os.PathLike) -> Optional[dict]:
 
 
 def name_lora_gguf_after_base(lora_gguf: str | os.PathLike, base_gguf: str, outtype: str) -> Path:
-    """Rename `<folder>-lora-<type>.gguf` (the converter names it after the base's folder, a Hub snapshot hash for a
-    cached GGUF) to `<base GGUF stem>-lora-<type>.gguf`, unless that name is taken. Returns the final path."""
+    """Rename the LoRA GGUF after the base file, not its folder (a hash in HF cache), unless that name is taken."""
     path = Path(lora_gguf)
     stem = Path(base_gguf).name
     stem = stem[: -len(".gguf")] if stem.lower().endswith(".gguf") else stem
@@ -419,7 +400,6 @@ def name_lora_gguf_after_base(lora_gguf: str | os.PathLike, base_gguf: str, outt
 def record_exported_gguf_lora(
     directory: str | os.PathLike, lora_ggufs: list, base_gguf: str, outtype: str
 ) -> list:
-    """Name an exported LoRA GGUF after its base and write the record chat reads to run it on that base."""
     final = [str(name_lora_gguf_after_base(p, base_gguf, outtype)) for p in lora_ggufs]
     if final:
         write_gguf_lora_record(

@@ -1,16 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fetch one large Hub file over several HTTP Range connections for the worker's HTTP transport.
-
-``install()`` replaces ``huggingface_hub.file_download.http_get`` with a version that fetches fixed-size
-chunks in parallel but appends them to the caller's handle strictly in order, so the ``.incomplete``
-partial is always a contiguous prefix and resumes after a SIGKILL exactly as with the stock writer.
-Anything unexpected (Range ignored, 404, auth failure, no progress) hands the rest of the file to the stock
-single-stream ``http_get`` for good; RAM / CPU pressure and a slow link do so only until they clear. Off under a
-download speed limit (that path paces one stream), on huggingface_hub other than 1.x / 2.x, or with
-``UNSLOTH_HTTP_RANGES=0``.
-"""
+"""Parallel-range http_get for huggingface_hub; in-order appends keep partials resumable. UNSLOTH_HTTP_RANGES=0: off"""
 
 from __future__ import annotations
 
@@ -27,24 +18,22 @@ from collections import deque
 logger = logging.getLogger(__name__)
 
 CHUNK = 16 << 20
-WINDOW = 12  # chunks buffered ahead of the write head: bounds RAM at WINDOW * CHUNK per file
+WINDOW = 12  # chunks buffered ahead: bounds RAM at WINDOW * CHUNK per file
 MIN_FILE = 64 << 20
-SLOW_LINK_BPS = (
-    1 << 20
-)  # all connections together below this over SLOW_LINK_WINDOW: one stream is as good
+SLOW_LINK_BPS = 1 << 20  # bytes/s over all connections; below this one stream is as good
 SLOW_LINK_WINDOW = 10.0
 READ_TIMEOUT = 15.0
 HEDGE_SCAN = 3
-HEDGE_AFTER = 5.0  # a chunk near the write head this old, under HEDGE_BPS and silent or behind its peers is raced on another connection
+HEDGE_AFTER = (
+    5.0  # seconds; a slow chunk near the write head this old is raced on another connection
+)
 HEDGE_BPS = 1 << 20
 HEDGE_SHARE = 0.5  # of its peers' speed: on a slow line every chunk is under HEDGE_BPS
 MAX_HEAD_FETCHERS = 3
 NO_PROGRESS_LIMIT = 180.0
 CDN_URL_TTL = 1800.0
 DEFAULT_CONNECTIONS = 8
-RAM_FLOOR = (
-    1 << 30
-)  # available RAM, on top of this download's own window, below which one stream is used
+RAM_FLOOR = 1 << 30  # bytes of free RAM needed beyond the window, else one stream
 CPU_BUSY_PERCENT = 95.0
 CPU_BUSY_SAMPLES = 3
 PRESSURE_EVERY = 2.0
@@ -99,7 +88,6 @@ def _connections() -> int:
 
 
 def _http_module():
-    """The module whose Client ``get_session()`` returns (1.x httpx, 2.x httpx2), or None for an unsupported hub."""
     from huggingface_hub import __version__
 
     major = int(__version__.split(".")[0])
@@ -113,7 +101,7 @@ def _http_module():
 
 
 def _hub_supported(file_download) -> bool:
-    # 0.x streams through requests; 1.x and 2.x stream through httpx / httpx2, which share the API used below.
+    # 0.x streams through requests; 1.x and 2.x use httpx / httpx2, which share this API.
     try:
         if _http_module() is None:
             return False
@@ -127,7 +115,7 @@ def _hub_supported(file_download) -> bool:
 
 
 class _Pressure:
-    """Whether RAM or CPU is too tight for parallel buffers; psutil missing means no verdict."""
+    """Tracks whether RAM or CPU is too tight for parallel buffers; no verdict without psutil."""
 
     def __init__(self):
         try:
@@ -521,8 +509,7 @@ def _parallel(
     threads,
     single_rate = None,
 ):
-    """Return the absolute size written, why it stopped if that can pass (None: done or for good), whether that was
-    the slow link, and the bytes received but not written."""
+    """Returns the absolute size, a stop reason if it can pass, whether the link was slow, and the bytes thrown away."""
     starts = list(range(resume_size, expected_size, CHUNK))
     n = len(starts)
     done: dict[int, bytes] = {}
@@ -610,8 +597,7 @@ def _parallel(
         return i
 
     def peer_speed(j, now):
-        # The faster of finished and live chunks: the lagging one can be the only one in flight, and
-        # finished ones can predate a faster line.
+        # The lagging chunk may be alone in flight, and finished speeds may be stale.
         live = [
             received.get(k, 0) / age
             for k, count in inflight.items()
@@ -631,7 +617,6 @@ def _parallel(
         return silent or rate < HEDGE_SHARE * peer_speed(j, now)
 
     def take():
-        # Failed chunks first, then lagging chunks right after the write head, then new ones.
         with cond:
             while True:
                 head = state["head"]

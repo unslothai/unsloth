@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""FP8 checkpoints whose fused expert stacks transformers turns while loading (Qwen3-VL-MoE stores (experts, in, out)).
-
-Its rule turns the weights only. Their block scales kept the stored layout, so an FP8 load stopped on a shape mismatch,
-and a load that decodes to 16 bit (GPUs without FP8) left the scales out: the experts were thousands of times too large.
-Here the scales turn with their weights, or both are decoded together before the turn."""
+"""transformers transposes fused expert weights but not their FP8 block scales; here both turn together."""
 
 import functools
 import weakref

@@ -5,7 +5,9 @@
 
 import inspect
 import json
-from types import SimpleNamespace
+import sys
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -191,15 +193,21 @@ def test_unsloth_eval_asks_for_the_format_only_where_it_runs(tmp_path, card):
 
 
 def test_core_refusing_fp8_at_the_load_falls_back(monkeypatch):
-    loader_utils = pytest.importorskip("unsloth.models.loader_utils")
+    # A stand-in, so this also runs where Core cannot be imported. Its real file still has the function.
+    core = Path(__file__).resolve().parents[3] / "unsloth" / "models" / "loader_utils.py"
+    assert "def _get_fp8_mode_and_check_settings(" in core.read_text(encoding = "utf-8")
+    loader_utils = ModuleType("unsloth.models.loader_utils")
+    for name in ("unsloth", "unsloth.models"):
+        monkeypatch.setitem(sys.modules, name, ModuleType(name))
+    monkeypatch.setitem(sys.modules, loader_utils.__name__, loader_utils)
 
     def refuse(*_args):
         raise ValueError("this GPU cannot multiply in FP8")
 
-    monkeypatch.setattr(loader_utils, "_get_fp8_mode_and_check_settings", refuse)
+    loader_utils._get_fp8_mode_and_check_settings = refuse
     assert base_precision_load_kwargs("fp8") is None
     assert base_precision_load_kwargs("nvfp4") == {"load_in_4bit": "nvfp4"}
-    monkeypatch.setattr(loader_utils, "_get_fp8_mode_and_check_settings", lambda *_args: "row")
+    loader_utils._get_fp8_mode_and_check_settings = lambda *_args: "row"
     assert base_precision_load_kwargs("fp8") == {"load_in_4bit": False, "load_in_fp8": True}
 
 

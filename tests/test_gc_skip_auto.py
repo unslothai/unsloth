@@ -21,6 +21,7 @@ NAMES = (
     "_gc_keep_layers_env",
     "_gc_keep_max_bytes",
     "_AutoCheckpointSkip",
+    "attention_used_in_training",
     "usable_cuda_bytes",
     "_memory_fraction",
     "_size_auto_checkpoint_skip_for_trainer",
@@ -102,6 +103,7 @@ def _load():
         "_vllm_engine_loaded": _vllm_engine_loaded(),
         "is_rocm_torch": lambda torch_mod: "rocm" in str(torch.version.__version__),
         "residual_stream_width": _residual_stream_width(),
+        "_FLEX_PREFERRED_MODELS": (),
     }
     found = set()
     for n in ast.parse(src).body:
@@ -569,6 +571,120 @@ def test_auto_sizes_by_the_most_expensive_layer_type(monkeypatch):
     assert planner.layer_bytes == gib
 
     assert len(planner.kept) == 3
+    monkeypatch.undo()
+
+
+class _PinsInReplay(_FakeLayer):
+    EXPERTS = 3 << 30
+    fail = False
+
+    def __init__(
+        self,
+        cost,
+        memory,
+        experts = True,
+    ):
+        super().__init__(cost, memory)
+        self.mlp = torch.nn.Module()
+        if experts:
+            self.mlp.experts = torch.nn.Module()
+
+    def forward(self, hidden):
+        from unsloth_zoo.gradient_checkpointing import in_gradient_checkpoint_recompute
+
+        if self.fail:
+            raise RuntimeError("stopped")
+        self.memory.setdefault("replay", []).append(in_gradient_checkpoint_recompute())
+        if torch.is_grad_enabled() and in_gradient_checkpoint_recompute():
+            self.memory["allocated"] += self.EXPERTS
+        return super().forward(hidden)
+
+
+@pytest.mark.parametrize("old_zoo", [False, True])
+def test_auto_does_not_count_experts_only_a_recompute_holds(monkeypatch, old_zoo):
+    from unsloth_zoo import gradient_checkpointing as zoo_gc
+
+    ns, found = _load()
+    gib = 1 << 30
+    memory = _fake_cuda(monkeypatch, ns, usable = 10 * gib)
+    model = _FakeModel([0], memory)
+    model.model.layers = torch.nn.ModuleList(_PinsInReplay(gib, memory) for _ in range(6))
+    state = zoo_gc._GC_RECOMPUTE_TLS
+    if old_zoo and hasattr(state, "as_kept"):
+        monkeypatch.delattr(state, "as_kept")
+    ns["skip_checkpointing"](model, "auto")
+    planner, hidden = model._unsloth_auto_skip, torch.zeros(1, 16, 4)
+    model(hidden)
+    with torch.no_grad():
+        for layer in model.model.layers:
+            layer(hidden)
+    memory["replay"].clear()
+    monkeypatch.setattr(torch._C, "_current_graph_task_id", lambda: 1)
+    seen = []
+    for layer in reversed(model.model.layers):
+        with zoo_gc._gradient_checkpoint_recompute_marker():
+            layer(hidden)
+            seen.append((state.active, getattr(state, "as_kept", False)))
+    monkeypatch.setattr(torch._C, "_current_graph_task_id", lambda: -1)
+    assert memory["replay"] == [False] * 6 and seen == [(True, False)] * 6
+    assert not state.active and planner.layer_bytes == gib
+    monkeypatch.undo()
+
+
+def test_a_layer_without_experts_is_still_measured_as_a_recompute(monkeypatch):
+    from unsloth_zoo import gradient_checkpointing as zoo_gc
+
+    ns, found = _load()
+    memory = _fake_cuda(monkeypatch, ns, usable = 100 << 30)
+    model = _FakeModel([0], memory)
+    model.model.layers = torch.nn.ModuleList(
+        _PinsInReplay(1 << 30, memory, experts = i == 1) for i in range(3)
+    )
+    ns["skip_checkpointing"](model, "auto")
+    planner, hidden = model._unsloth_auto_skip, torch.zeros(1, 16, 4)
+    model(hidden)
+    with torch.no_grad():
+        for layer in model.model.layers:
+            layer(hidden)
+    memory["replay"].clear()
+    monkeypatch.setattr(torch._C, "_current_graph_task_id", lambda: 1)
+    for layer in model.model.layers:
+        with zoo_gc._gradient_checkpoint_recompute_marker():
+            layer(hidden)
+    assert memory["replay"] == [True, False, True] and planner.measured == {0, 1, 2}
+    monkeypatch.undo()
+
+
+def test_a_measured_layer_that_fails_leaves_the_checkpoint_state_alone(monkeypatch):
+    from unsloth_zoo import gradient_checkpointing as zoo_gc
+
+    ns, found = _load()
+    memory = _fake_cuda(monkeypatch, ns, usable = 10 << 30)
+    model = _FakeModel([0], memory)
+    model.model.layers = torch.nn.ModuleList(_PinsInReplay(1 << 30, memory) for _ in range(2))
+    ns["skip_checkpointing"](model, "auto")
+    planner = model._unsloth_auto_skip
+    hidden = torch.zeros(1, 16, 4)
+    model(hidden)
+    with torch.no_grad():
+        for layer in model.model.layers:
+            layer(hidden)
+    monkeypatch.setattr(torch._C, "_current_graph_task_id", lambda: 1)
+    model.model.layers[1].fail = True
+    with pytest.raises(RuntimeError, match = "stopped"):
+        with zoo_gc._gradient_checkpoint_recompute_marker():
+            model.model.layers[1](hidden)
+    state = zoo_gc._GC_RECOMPUTE_TLS
+    assert not state.active and not getattr(state, "as_kept", False)
+    model.model.layers[1].fail = False
+    # The retried step's no-grad forward, then an evaluation: neither may end the failed measurement.
+    with torch.no_grad():
+        model.model.layers[1](hidden)
+    assert not state.active and not planner.measured
+    model.model.layers[1].eval()(hidden)
+    assert not state.active and not planner.measured
+    model.model.layers[1].train()(hidden)
+    assert not state.active and planner.measured == {1}
     monkeypatch.undo()
 
 
@@ -1496,12 +1612,24 @@ def test_auto_counts_every_call_of_a_looped_layer(
     monkeypatch.undo()
 
 
-@pytest.mark.parametrize("attn, exponent", [("sdpa", 1), ("flash_attention_2", 1), ("eager", 2)])
-def test_auto_scales_eager_attention_quadratically(monkeypatch, attn, exponent):
+@pytest.mark.parametrize(
+    "model_type, attn, triton, exponent",
+    [
+        (None, "sdpa", True, 1),
+        (None, "flash_attention_2", True, 1),
+        (None, "eager", True, 2),
+        ("gpt_oss", "eager", True, 1),
+        ("gpt_oss", "eager", False, 2),
+    ],
+)
+def test_auto_scales_eager_attention_quadratically(monkeypatch, model_type, attn, triton, exponent):
+    monkeypatch.delenv("UNSLOTH_ENABLE_FLEX_ATTENTION", raising = False)
+    monkeypatch.setenv("UNSLOTH_COMPILE_DISABLE", "0" if triton else "1")
     ns, found = _load()
     gib = 1 << 30
     memory = _fake_cuda(monkeypatch, ns, usable = 12 * gib)
     model = _FakeModel([gib // 16] * 8, memory, attn = attn)
+    model.config.model_type = model_type
     model.max_seq_length = 64
     ns["skip_checkpointing"](model, "auto")
     planner = model._unsloth_auto_skip
@@ -1734,8 +1862,7 @@ def test_auto_planner_stays_out_of_compiled_regions(mode, monkeypatch):
     from torch._dynamo.utils import counters
     from transformers.models.qwen3.modeling_qwen3 import Qwen3Attention
 
-    # Transformers >= 5.25 wraps this forward with `kernels`, whose side effect inside the checkpointed layer
-    # torch.compile refuses for a whole model, also without Unsloth.
+    # torch.compile refuses the Transformers >= 5.25 wrapper.
     forward = Qwen3Attention.forward
     if forward.__globals__["__name__"].startswith("kernels."):
         monkeypatch.setattr(Qwen3Attention, "forward", forward.__wrapped__)

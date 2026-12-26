@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Not a shell: quotes and backslashes only group spaces. */
-
 const NEEDS_QUOTING = /[\s"'\\]/;
 const DOUBLE_QUOTE_ESCAPES = /(["\\$`])/g;
 const DIGIT = /[0-9]/;
@@ -49,7 +47,6 @@ const OPTIONAL_SECOND_VALUE_FLAGS = new Set([
 export type ExtraArgsParse = {
   tokens: string[];
   unterminatedQuote: '"' | "'" | null;
-  /** Quoted values like '- hello' must not be read as flags. */
   quotedIndices: ReadonlySet<number>;
   droppedBackslashIndices: ReadonlySet<number>;
 };
@@ -116,7 +113,7 @@ function takesNextToken(
   return next !== undefined && extraArgFlagName(next) === null;
 }
 
-/** Mirrors drop_managed_flags: a flag never outlives its value, as an orphan reads as the model path. */
+/** Mirrors drop_managed_flags: an orphaned value reads as the model path. */
 export function sanitizeStoredExtraArgs(
   tokens: readonly string[],
   managed: ReadonlySet<string>,
@@ -249,7 +246,7 @@ function dropUnvalidatableTokens(tokens: readonly string[]): string[] {
       out.length = ownerAt;
     }
     if (token.includes("=")) {
-      // llama.cpp looks up the whole token, so "--top-k=20" is an unknown option.
+      // llama.cpp treats "--top-k=20" as an unknown option.
       pending = 0;
       twoValuePending = 0;
       ownerAt = -1;
@@ -349,7 +346,7 @@ const SETTING_DEFAULTS: Partial<PerModelConfig> = {
   reasoningBudgetMessage: "",
 };
 
-/** Mirrors strip_args_shadowed_by; a context flag equal to the setting stays, as it opts out of the memory fit. */
+/** Mirrors strip_args_shadowed_by; a context flag equal to the setting stays: it opts out of memory fit. */
 export function dropShadowedExtraArgs(
   tokens: readonly string[],
   config: PerModelConfig,
@@ -400,7 +397,7 @@ export function parseExtraArgs(input: string): ExtraArgsParse {
         started = true;
         continue;
       }
-      // Leave `started` alone, or the next line's indent emits an empty token.
+      // Leave `started` alone, or the next indent emits an empty token.
       if (next === "\n") {
         i += 1;
         continue;
@@ -444,7 +441,7 @@ export function parseExtraArgs(input: string): ExtraArgsParse {
   };
 }
 
-/** Must round-trip: quote only what needs it, or each reopen adds escaping. */
+/** Must round-trip, or each reopen adds escaping. */
 export function formatExtraArgs(
   tokens: readonly string[] | null | undefined,
 ): string {
@@ -699,7 +696,7 @@ const PY_FLOAT =
 
 const FLOAT32_MAX = 3.4028234663852886e38;
 
-/** libstdc++ std::stof reports subnormals as ERANGE too; exactly 0 is fine. */
+/** libstdc++ std::stof reports subnormals as ERANGE; exactly 0 is fine. */
 const FLOAT32_MIN_NORMAL = 1.1754943508222875e-38;
 
 const toFloat32 = (value: number): number => Math.fround(value);
@@ -814,7 +811,6 @@ export function diagnoseExtraArgs(
   const out: ExtraArgsDiagnostic[] = [];
   const { tokens, unterminatedQuote, quotedIndices, droppedBackslashIndices } =
     parseExtraArgs(input);
-  // Mirrors _should_strip_tensor_split.
   const nglOverride = lastGpuLayersValue(tokens);
   const resolvedGpuLayers = nglOverride ?? context.gpuLayers ?? -1;
   const reserializesSplit = manualGpuMemory && resolvedGpuLayers >= 0;
@@ -940,7 +936,7 @@ export function diagnoseExtraArgs(
     if (flag === null) {
       continue;
     }
-    // llama.cpp reads the LAST occurrence, so check values before de-duplication.
+    // llama.cpp reads the LAST flag, so check before de-duplication.
     if (INTEGER_VALUE_FLAGS.has(flag) || VALUE_REQUIRED_FLAGS.has(flag)) {
       const attached = valueIsAttached(token, flag);
       const value = attached ? token.split("=")[1] : tokens[index + 1];
@@ -972,7 +968,7 @@ export function diagnoseExtraArgs(
         BATCH_SIZE_FLAGS.has(flag) &&
         Number(value.trim()) < Math.max(2, batchFloor)
       ) {
-        // Extra args override the launcher's --batch-size, so llama-server would abort on too small a value.
+        // llama-server aborts below this batch floor.
         const floor = Math.max(2, batchFloor);
         message =
           floor > 2

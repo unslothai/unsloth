@@ -9,7 +9,7 @@ import {
 import { studioAnswerTokens } from "@/features/chat";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
-import type { FC } from "react";
+import type { FC, ReactNode } from "react";
 
 type Translate = ReturnType<typeof useT>;
 
@@ -52,6 +52,13 @@ const formatRate = (r: number | undefined): string => {
   if (r === undefined || !Number.isFinite(r)) return "—";
   return `${Math.round(r).toLocaleString()} tok/s`;
 };
+
+const Row: FC<{ label: string; plain?: boolean; children: ReactNode }> = ({ label, plain, children }) => (
+  <div className="flex items-center justify-between gap-4">
+    <span className="text-muted-foreground">{label}</span>
+    <span className={plain ? undefined : "font-mono tabular-nums"}>{children}</span>
+  </div>
+);
 
 export const MessageTiming: FC<{
   className?: string;
@@ -137,267 +144,133 @@ export const MessageTiming: FC<{
             isDiffusion ? (
             <>
               {timing.firstTokenTime !== undefined && (
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">{t("generationStats.timing.firstToken")}</span>
-                  <span className="font-mono tabular-nums">
-                    {formatTimingMs(timing.firstTokenTime)}
-                  </span>
-                </div>
+                <Row label={t("generationStats.timing.firstToken")}>
+                  {formatTimingMs(timing.firstTokenTime)}
+                </Row>
               )}
               {st?.diffusion_parallel_tok_s != null && (
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">{t("generationStats.timing.speedInStep")}</span>
-                  <span className="font-mono tabular-nums">
-                    {formatRate(st.diffusion_parallel_tok_s)}
-                  </span>
-                </div>
+                <Row label={t("generationStats.timing.speedInStep")}>
+                  {formatRate(st.diffusion_parallel_tok_s)}
+                </Row>
               )}
               {st?.diffusion_effective_tok_s != null && (
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">{t("generationStats.timing.effective")}</span>
-                  <span className="font-mono tabular-nums">
-                    {formatRate(st.diffusion_effective_tok_s)}
-                  </span>
-                </div>
+                <Row label={t("generationStats.timing.effective")}>
+                  {formatRate(st.diffusion_effective_tok_s)}
+                </Row>
               )}
               {st?.diffusion_output_tok_s != null && (
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">{t("generationStats.timing.output")}</span>
-                  <span className="font-mono tabular-nums">
-                    {formatRate(st.diffusion_output_tok_s)}
-                  </span>
-                </div>
+                <Row label={t("generationStats.timing.output")}>{formatRate(st.diffusion_output_tok_s)}</Row>
               )}
               {st?.diffusion_steps != null && (
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">{t("generationStats.timing.denoising")}</span>
-                  <span className="font-mono tabular-nums">
-                    {t(
-                      st.diffusion_steps === 1
-                        ? "generationStats.timing.stepsOne"
-                        : "generationStats.timing.steps",
-                      { count: formatNumber(st.diffusion_steps) },
-                    )}
-                    {st?.diffusion_blocks != null
-                      ? `, ${t(
-                          st.diffusion_blocks === 1
-                            ? "generationStats.timing.blocksOne"
-                            : "generationStats.timing.blocks",
-                          { count: formatNumber(st.diffusion_blocks) },
-                        )}`
-                      : ""}
-                  </span>
-                </div>
+                <Row label={t("generationStats.timing.denoising")}>
+                  {t(
+                    st.diffusion_steps === 1
+                      ? "generationStats.timing.stepsOne"
+                      : "generationStats.timing.steps",
+                    { count: formatNumber(st.diffusion_steps) },
+                  )}
+                  {st?.diffusion_blocks != null
+                    ? `, ${t(
+                        st.diffusion_blocks === 1
+                          ? "generationStats.timing.blocksOne"
+                          : "generationStats.timing.blocks",
+                        { count: formatNumber(st.diffusion_blocks) },
+                      )}`
+                    : ""}
+                </Row>
               )}
               {st?.diffusion_canvas != null && (
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">{t("generationStats.timing.canvas")}</span>
-                  <span className="font-mono tabular-nums">
-                    {tokens(t, st.diffusion_canvas)}
-                  </span>
-                </div>
+                <Row label={t("generationStats.timing.canvas")}>{tokens(t, st.diffusion_canvas)}</Row>
               )}
               {(st?.diffusion_wall_ms ?? st?.predicted_ms) != null && (
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">{t("generationStats.timing.generation")}</span>
-                  <span className="font-mono tabular-nums">
-                    {formatTimingMs(st.diffusion_wall_ms ?? st.predicted_ms)}
-                  </span>
-                </div>
+                <Row label={t("generationStats.timing.generation")}>
+                  {formatTimingMs(st.diffusion_wall_ms ?? st.predicted_ms)}
+                </Row>
               )}
               {timing.tokenCount !== undefined && (
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">{t("generationStats.timing.answerTokens")}</span>
-                  <span className="font-mono tabular-nums">
-                    {formatNumber(timing.tokenCount)}
-                  </span>
-                </div>
+                <Row label={t("generationStats.timing.answerTokens")}>{formatNumber(timing.tokenCount)}</Row>
               )}
               {(st?.diffusion_prompt_n ?? st?.prompt_n) != null && (
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">{t("generationStats.timing.prompt")}</span>
-                  <span className="font-mono tabular-nums">
-                    {tokens(t, st.diffusion_prompt_n ?? st.prompt_n)}
-                  </span>
-                </div>
+                <Row label={t("generationStats.timing.prompt")}>
+                  {tokens(t, st.diffusion_prompt_n ?? st.prompt_n)}
+                </Row>
               )}
               <div className="my-0.5 border-t border-border/40" />
-              <div className="flex items-center justify-between gap-4">
-                <span className="text-muted-foreground">{t("generationStats.timing.total")}</span>
-                <span className="font-mono tabular-nums">
-                  {formatTimingMs(timing.totalStreamTime)}
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-4">
-                <span className="text-muted-foreground">{t("generationStats.timing.chunks")}</span>
-                <span className="font-mono tabular-nums">
-                  {timing.totalChunks}
-                </span>
-              </div>
+              <Row label={t("generationStats.timing.total")}>{formatTimingMs(timing.totalStreamTime)}</Row>
+              <Row label={t("generationStats.timing.chunks")}>{timing.totalChunks}</Row>
             </>
             ) : (
             <>
               {st?.prompt_ms != null && (
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">{t("generationStats.timing.promptEval")}</span>
-                  <span className="font-mono tabular-nums">
-                    {approx}
-                    {formatTimingMs(st.prompt_ms)}
-                  </span>
-                </div>
+                <Row label={t("generationStats.timing.promptEval")}>
+                  {approx}
+                  {formatTimingMs(st.prompt_ms)}
+                </Row>
               )}
               {(st?.prompt_n ?? 0) > 1 &&
                 st?.prompt_per_second != null &&
                 st.prompt_per_second > 0 && (
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">{t("generationStats.timing.promptSpeed")}</span>
-                  <span className="font-mono tabular-nums">
-                    {st.prompt_per_second.toFixed(1)} tok/s
-                  </span>
-                </div>
+                <Row label={t("generationStats.timing.promptSpeed")}>
+                  {st.prompt_per_second.toFixed(1)} tok/s
+                </Row>
               )}
               {hasPredicted && st?.predicted_ms != null && (
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">{t("generationStats.timing.generation")}</span>
-                  <span className="font-mono tabular-nums">
-                    {formatTimingMs(st.predicted_ms)}
-                  </span>
-                </div>
+                <Row label={t("generationStats.timing.generation")}>{formatTimingMs(st.predicted_ms)}</Row>
               )}
               {predictedRate != null && (
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">{t("generationStats.timing.speed")}</span>
-                  <span className="font-mono tabular-nums">
-                    {predictedRate.toFixed(1)} tok/s
-                  </span>
-                </div>
+                <Row label={t("generationStats.timing.speed")}>{predictedRate.toFixed(1)} tok/s</Row>
               )}
               {answerTokens != null && (
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">{t("generationStats.timing.answerTokens")}</span>
-                  <span className="font-mono tabular-nums">
-                    {formatNumber(answerTokens)}
-                  </span>
-                </div>
+                <Row label={t("generationStats.timing.answerTokens")}>{formatNumber(answerTokens)}</Row>
               )}
               {timing.tokenCount !== undefined && (
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">{t("generationStats.timing.tokens")}</span>
-                  <span className="font-mono tabular-nums">
-                    {formatNumber(timing.tokenCount)}
-                  </span>
-                </div>
+                <Row label={t("generationStats.timing.tokens")}>{formatNumber(timing.tokenCount)}</Row>
               )}
-              {draftText !== null && (
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">{t("generationStats.timing.draftAccepted")}</span>
-                  <span className="font-mono tabular-nums">{draftText}</span>
-                </div>
-              )}
+              {draftText !== null && <Row label={t("generationStats.timing.draftAccepted")}>{draftText}</Row>}
               {timing.firstTokenTime !== undefined && (
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">{t("generationStats.timing.firstToken")}</span>
-                  <span className="font-mono tabular-nums">
-                    {formatTimingMs(timing.firstTokenTime)}
-                  </span>
-                </div>
+                <Row label={t("generationStats.timing.firstToken")}>
+                  {formatTimingMs(timing.firstTokenTime)}
+                </Row>
               )}
               {st?.diffusion_steps != null && (
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">{t("generationStats.timing.denoisingSteps")}</span>
-                  <span className="font-mono tabular-nums">
-                    {formatNumber(st.diffusion_steps)}
-                  </span>
-                </div>
+                <Row label={t("generationStats.timing.denoisingSteps")}>
+                  {formatNumber(st.diffusion_steps)}
+                </Row>
               )}
               {st?.diffusion_blocks != null && (
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">{t("generationStats.timing.blocksLabel")}</span>
-                  <span className="font-mono tabular-nums">
-                    {formatNumber(st.diffusion_blocks)}
-                  </span>
-                </div>
+                <Row label={t("generationStats.timing.blocksLabel")}>{formatNumber(st.diffusion_blocks)}</Row>
               )}
               {cacheHits > 0 && (
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">{t("generationStats.timing.cacheHits")}</span>
-                  <span className="font-mono tabular-nums">
-                    {formatNumber(cacheHits)}
-                  </span>
-                </div>
+                <Row label={t("generationStats.timing.cacheHits")}>{formatNumber(cacheHits)}</Row>
               )}
               {cacheWrites > 0 && (
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">{t("generationStats.timing.cacheWrites")}</span>
-                  <span className="font-mono tabular-nums">
-                    {formatNumber(cacheWrites)}
-                  </span>
-                </div>
+                <Row label={t("generationStats.timing.cacheWrites")}>{formatNumber(cacheWrites)}</Row>
               )}
               <div className="my-0.5 border-t border-border/40" />
-              <div className="flex items-center justify-between gap-4">
-                <span className="text-muted-foreground">{t("generationStats.timing.total")}</span>
-                <span className="font-mono tabular-nums">
-                  {formatTimingMs(timing.totalStreamTime)}
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-4">
-                <span className="text-muted-foreground">{t("generationStats.timing.chunks")}</span>
-                <span className="font-mono tabular-nums">
-                  {timing.totalChunks}
-                </span>
-              </div>
+              <Row label={t("generationStats.timing.total")}>{formatTimingMs(timing.totalStreamTime)}</Row>
+              <Row label={t("generationStats.timing.chunks")}>{timing.totalChunks}</Row>
               {stopReason !== null && (
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">{t("generationStats.timing.stopReason")}</span>
-                  <span>{stopReason}</span>
-                </div>
+                <Row label={t("generationStats.timing.stopReason")} plain>{stopReason}</Row>
               )}
             </>
             )
           ) : (
             <>
               {timing.firstTokenTime !== undefined && (
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">{t("generationStats.timing.firstToken")}</span>
-                  <span className="font-mono tabular-nums">
-                    {formatTimingMs(timing.firstTokenTime)}
-                  </span>
-                </div>
+                <Row label={t("generationStats.timing.firstToken")}>
+                  {formatTimingMs(timing.firstTokenTime)}
+                </Row>
               )}
               {cacheHits > 0 && (
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">{t("generationStats.timing.cacheHits")}</span>
-                  <span className="font-mono tabular-nums">
-                    {formatNumber(cacheHits)}
-                  </span>
-                </div>
+                <Row label={t("generationStats.timing.cacheHits")}>{formatNumber(cacheHits)}</Row>
               )}
               {cacheWrites > 0 && (
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">{t("generationStats.timing.cacheWrites")}</span>
-                  <span className="font-mono tabular-nums">
-                    {formatNumber(cacheWrites)}
-                  </span>
-                </div>
+                <Row label={t("generationStats.timing.cacheWrites")}>{formatNumber(cacheWrites)}</Row>
               )}
-              <div className="flex items-center justify-between gap-4">
-                <span className="text-muted-foreground">{t("generationStats.timing.total")}</span>
-                <span className="font-mono tabular-nums">
-                  {formatTimingMs(timing.totalStreamTime)}
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-4">
-                <span className="text-muted-foreground">{t("generationStats.timing.chunks")}</span>
-                <span className="font-mono tabular-nums">
-                  {timing.totalChunks}
-                </span>
-              </div>
+              <Row label={t("generationStats.timing.total")}>{formatTimingMs(timing.totalStreamTime)}</Row>
+              <Row label={t("generationStats.timing.chunks")}>{timing.totalChunks}</Row>
               {stopReason !== null && (
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-muted-foreground">{t("generationStats.timing.stopReason")}</span>
-                  <span>{stopReason}</span>
-                </div>
+                <Row label={t("generationStats.timing.stopReason")} plain>{stopReason}</Row>
               )}
             </>
           )}

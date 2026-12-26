@@ -1,18 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""The Sinkhorn rounds of the residual stream mixing in one launch, for one-token steps. Imported only when it is first
-launched (this module needs triton; its functions use the module's ``tl``, see _indexer_kernels.py)."""
 
 import triton
 import triton.language as tl
@@ -42,7 +29,7 @@ def _mixing_rounds_kernel(
 
 
 def mixing_rounds(comb, rounds, eps):
-    """comb [..., hc, hc] fp32 after its softmax -> the same after ``rounds`` rounds."""
+    """comb: fp32 [..., hc, hc], after softmax."""
     comb = comb.contiguous()
     out = comb.new_empty(comb.shape)
     hc = comb.shape[-1]

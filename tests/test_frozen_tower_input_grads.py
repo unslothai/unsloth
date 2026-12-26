@@ -282,3 +282,20 @@ def test_keep_frozen_towers_env_is_read_per_call(monkeypatch):
         for h in model.model.visual.patch_embed._forward_hooks.values()
     ]
     assert tower and all("_sub_model_hook" not in n for n in tower)
+
+
+def test_rollout_reenable_leaves_one_tower_refresh(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_DEDUP_INPUT_GRAD_HOOKS", raising = False)
+    monkeypatch.delenv("UNSLOTH_FROZEN_TOWER_INPUT_GRAD", raising = False)
+    model, _ = _model()
+    for _ in range(3):
+        model.enable_input_require_grads()
+    tower = model.model.visual.patch_embed
+    assert len(tower._forward_hooks) == 1
+    refresh = [
+        h for h in model._forward_pre_hooks.values() if "_refresh_tower_trains" in h.__qualname__
+    ]
+    assert len(refresh) == 1
+    model.disable_input_require_grads()
+    assert not tower._forward_hooks
+    assert not any(h in model._forward_pre_hooks.values() for h in refresh)

@@ -43,6 +43,9 @@ class _FakeBackend:
     def loading_repo_ids(self) -> tuple:
         return tuple(self.loading)
 
+    def prepare_beside_download(self, fam, **kwargs) -> None:
+        pass
+
     def validate_load_request(
         self,
         model_path,
@@ -765,6 +768,34 @@ def test_generate_oom_names_what_lowers_the_input_images_memory(
     assert resp.json()["detail"].startswith(
         f"Image generation failed. The device ran out of memory. Try {remedies}"
     )
+
+
+@pytest.mark.parametrize(
+    "words, name",
+    [
+        ("unspecified launch failure", "cudaErrorLaunchFailure"),
+        ("device-side assert triggered", "cudaErrorAssert"),
+        ("misaligned address", "cudaErrorMisalignedAddress"),
+        ("the launch timed out and was terminated", "cudaErrorLaunchTimeout"),
+    ],
+)
+def test_a_lost_card_says_that_studio_must_be_restarted(client, monkeypatch, words, name):
+    from core.inference.video import video_failure_detail
+
+    backend = diffusion_module.get_diffusion_backend()
+    backend.loaded = True
+    lost = f"CUDA error: {words}\nSearch for `{name}' in https://docs.nvidia.com/"
+
+    def _fail(**kwargs):
+        raise RuntimeError(lost)
+
+    monkeypatch.setattr(backend, "generate", _fail)
+    resp = client.post("/api/inference/images/generate", json = {"prompt": "p"})
+    assert resp.status_code == 500 and "Restart Studio" in resp.json()["detail"]
+    assert "Restart Studio" in video_failure_detail(RuntimeError(lost))
+    # the native renderer's own process: Studio starts a new one
+    native = f"sd-server connection lost. CUDA error: {words}"
+    assert "Restart Studio" not in video_failure_detail(RuntimeError(native))
 
 
 def test_generate_non_oom_failure_with_input_images_skips_the_status_read(client, monkeypatch):

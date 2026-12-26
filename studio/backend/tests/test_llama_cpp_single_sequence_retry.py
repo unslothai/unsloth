@@ -147,7 +147,7 @@ def test_the_fit_recovery_rungs_stand_down_for_this_refusal():
 
     src = inspect.getsource(LlamaCppBackend.load_model)
     assert "_capability_crash = _tensor_capability_crash or self._is_kv_unified_refused" in src
-    full, narrow, ungated, plan_reverts = [], [], [], []
+    full, narrow, ungated, plan_reverts, own_refusal = [], [], [], [], []
     for node in ast.walk(ast.parse(textwrap.dedent(src))):
         if not (isinstance(node, ast.BoolOp) and isinstance(node.op, ast.And)):
             continue
@@ -161,7 +161,10 @@ def test_the_fit_recovery_rungs_stand_down_for_this_refusal():
             # The #23953 plan revert is not a --fit rung.
             plan_reverts.append(node.lineno)
             continue
-        if "not _capability_crash" in terms:
+        if any("_FIT_REFUSED_LOAD_MARKER" in t for t in others):
+            # Only when llama.cpp refused to load for want of room (#26803).
+            own_refusal.append(node.lineno)
+        elif "not _capability_crash" in terms:
             full.append(node.lineno)
         elif "not _tensor_capability_crash" in terms and "_hip_rocr_mismatch" in terms:
             narrow.append(node.lineno)
@@ -169,6 +172,7 @@ def test_the_fit_recovery_rungs_stand_down_for_this_refusal():
             ungated.append((node.lineno, terms))
     assert ungated == []
     assert len(plan_reverts) <= 1
+    assert len(own_refusal) <= 1
     assert len(narrow) == 1
     assert len(full) >= 4
 

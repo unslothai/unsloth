@@ -149,7 +149,7 @@ def test_generate_passes_the_placement_row_to_the_guard():
     assert "guard_measured = placement_measured_activation(state.pipe)" in src
     assert "_calibrated_activation( fam, guard_target, fp32_scaled = True )" in src
     assert "measured_activation = guard_measured," in src
-    for fn in (dm.raise_on_image_activation_shortfall, dm.image_activation_shortfall_message):
+    for fn in (dm.raise_on_image_activation_shortfall, dm.image_activation_verdict):
         assert "measured_activation" in inspect.signature(fn).parameters
 
 

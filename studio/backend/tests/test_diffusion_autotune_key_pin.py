@@ -43,6 +43,7 @@ def _restore(monkeypatch):
     ):  # pinned by an earlier test in this process
         autotune_cache.AutotuneCache._prepare_key = staticmethod(raw.__func__.__wrapped__)
     tag = cconfig.cache_key_tag
+    cconfig.cache_key_tag = ""
     monkeypatch.delenv("TORCH_COMPILE_CACHE_KEY_TAG", raising = False)
     monkeypatch.delenv("UNSLOTH_DIFFUSION_AUTOTUNE_KEY_PIN", raising = False)
     yield

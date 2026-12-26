@@ -250,7 +250,6 @@ def test_a_masking_collator_is_not_masked_twice_and_args_can_be_reused(tmp_path)
 
 
 def test_no_chat_template_leaves_trl_in_charge(tmp_path, capsys):
-    """Without a chat template Unsloth changes nothing and TRL fails on its own."""
     import transformers
     from datasets import Dataset
     from packaging.version import Version
