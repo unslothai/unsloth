@@ -182,8 +182,7 @@ test("an unsent paste survives a reload", () => {
 });
 
 test("the paste slot is separate from the text draft", () => {
-  // Typing must never rewrite a paste that can run to megabytes, so the two
-  // live under different keys.
+  // A paste can be megabytes.
   assert.notEqual(composerDraftKey("", true), composerPasteDraftKey("", true));
 });
 

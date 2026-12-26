@@ -114,7 +114,6 @@ test("an empty thumbnail response is a failed attempt, not a blank poster", () =
     "export async function fetchGalleryVideoThumbnail",
     "/** Server-side transcode",
   );
-  // A zero-byte blob caches a tile that never renders and never pressures the LRU.
   assert.ok(helper.includes("blob.size === 0"));
   assert.ok(helper.indexOf("blob.size === 0") < helper.indexOf("URL.createObjectURL(blob)"));
 });

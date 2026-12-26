@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Hub routers exposed at /api/hub/* and /api/hub/datasets/*."""
-
 from hub.routes.inventory import router as inventory_router
 from hub.routes.datasets import router as datasets_router
 from hub.routes.token import router as token_router

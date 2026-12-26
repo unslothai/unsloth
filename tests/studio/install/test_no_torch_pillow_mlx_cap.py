@@ -1,13 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""The no-torch runtime picks exactly one Pillow per environment, and on Apple Silicon it stays
-inside the MLX image engine's Pillow range (mflux breaks on Pillow 13)."""
-
 from __future__ import annotations
 
 import ast
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from packaging.requirements import Requirement
@@ -26,17 +24,17 @@ def _pillow_pins() -> list[Requirement]:
     return reqs
 
 
-def _mlx_pillow_range() -> Requirement:
-    tree = ast.parse(INSTALLER.read_text(encoding = "utf-8"))
-    for node in ast.walk(tree):
-        if (
-            isinstance(node, ast.AnnAssign)
-            and getattr(node.target, "id", "") == "_MLX_DIFFUSION_DEPS"
-        ):
-            for spec in ast.literal_eval(node.value):
-                if Requirement(spec).name.lower() == "pillow":
-                    return Requirement(spec)
-    raise AssertionError("_MLX_DIFFUSION_DEPS has no pillow entry")
+def _mlx_pillow_range(python: str) -> Requirement:
+    names = {"sys": SimpleNamespace(version_info = tuple(map(int, python.split("."))))}
+    wanted = ("_MLX_PILLOW_SPEC", "_MLX_PILLOW_PY310_SPEC", "_MLX_DIFFUSION_DEPS")
+    for node in ast.parse(INSTALLER.read_text(encoding = "utf-8")).body:
+        target = node.targets[0] if isinstance(node, ast.Assign) else getattr(node, "target", None)
+        if getattr(target, "id", "") in wanted:
+            names[target.id] = eval(compile(ast.Expression(node.value), "installer", "eval"), names)
+    (pillow,) = [
+        r for r in map(Requirement, names["_MLX_DIFFUSION_DEPS"]) if r.name.lower() == "pillow"
+    ]
+    return pillow
 
 
 def _env(python: str, sys_platform: str, machine: str) -> dict[str, str]:
@@ -69,9 +67,13 @@ def test_one_pillow_pin_applies(python, sys_platform, machine):
     assert len(applying) == 1, (env, [str(r) for r in applying])
 
 
-@pytest.mark.parametrize("python", ["3.11", "3.12", "3.13", "3.14"])
+@pytest.mark.parametrize("python", ["3.10", "3.11", "3.12", "3.13", "3.14"])
 def test_apple_silicon_pillow_stays_inside_the_mlx_image_range(python):
     env = _env(python, "darwin", "arm64")
     (pin,) = [r for r in _pillow_pins() if r.marker is None or r.marker.evaluate(env)]
     version = next(iter(pin.specifier)).version
-    assert _mlx_pillow_range().specifier.contains(version), (str(pin), str(_mlx_pillow_range()))
+    allowed = _mlx_pillow_range(python)
+    assert allowed.specifier.contains(version), (str(pin), str(allowed))
+    assert version.split(".")[0] == ("12" if python == "3.10" else "13")
+    assert allowed.specifier.contains("12.3.0") == (python == "3.10")
+    assert allowed.specifier.contains("13.0.0") == (python != "3.10")

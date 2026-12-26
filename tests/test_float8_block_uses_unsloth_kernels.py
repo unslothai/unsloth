@@ -1,0 +1,146 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
+
+"""load_in_fp8 = "block" layers run in fp8_linear like an FP8 repository, never in torchao's 48-variant kernel."""
+
+import sys
+
+import pytest
+import torch
+
+pytest.importorskip("torchao")
+
+from unsloth.kernels import fp8 as F8, utils as U
+from unsloth.models import loader_utils
+
+if U.Float8Tensor is type(None):
+    pytest.skip("this torchao has no Float8Tensor", allow_module_level = True)
+
+
+def _weight(monkeypatch, mode, out_features, in_features):
+    import torchao.float8.inference as hardware
+    from torchao.quantization import quantize_
+
+    for check in ("is_sm_at_least_89", "is_MI300"):  # quantizing itself runs on the CPU
+        monkeypatch.setattr(hardware, check, lambda: True)
+    torch.manual_seed(out_features)
+    layer = torch.nn.Linear(in_features, out_features, bias = False, dtype = torch.bfloat16)
+    quantize_(layer, loader_utils._get_torchao_fp8_config(mode))
+    layer.weight.requires_grad_(False)
+    assert isinstance(layer.weight, U.Float8Tensor)
+    return layer
+
+
+@pytest.fixture
+def no_torchao_kernel(monkeypatch):
+    # Without a card fp8_linear decodes the weight, as it does on cards without FP8 cores.
+    monkeypatch.setattr(F8, "_fp8_kernel_unsupported", lambda *_args, **_kwargs: True)
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("torchao's block kernel ran")
+
+    owners = [
+        module
+        for name, module in list(sys.modules.items())
+        if name.startswith("torchao.") and callable(vars(module).get("blockwise_fp8_gemm"))
+    ]
+    assert owners
+    for module in owners:
+        monkeypatch.setattr(module, "blockwise_fp8_gemm", refuse)
+
+
+SHAPES = [(256, 512), (512, 256), (256, 256)]
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+def test_a_block_layer_matches_its_dequantized_weight(monkeypatch, no_torchao_kernel, shape, dtype):
+    layer = _weight(monkeypatch, "block", *shape)
+    dense = layer.weight.dequantize().to(torch.bfloat16)
+    X = torch.randn(2, 5, shape[1], dtype = dtype, requires_grad = True)
+    out = loader_utils._float8_tensor_linear_forward(layer, X)
+    assert out.dtype == torch.bfloat16 and out.shape == (2, 5, shape[0])
+    want = X.detach().to(torch.bfloat16) @ dense.t()
+    torch.testing.assert_close(out.float(), want.float(), rtol = 0.02, atol = 0.02)
+    dY = torch.randn_like(out)
+    out.backward(dY)
+    torch.testing.assert_close(X.grad.float(), (dY @ dense).float(), rtol = 0.02, atol = 0.02)
+    with torch.no_grad():
+        assert torch.equal(loader_utils._float8_tensor_linear_forward(layer, X), out)
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+def test_lora_matmul_reads_block_weights_in_both_orientations(
+    monkeypatch, no_torchao_kernel, shape
+):
+    W = _weight(monkeypatch, "block", *shape).weight
+    dense = W.dequantize().to(torch.bfloat16)
+    A = torch.randn(4, shape[1], dtype = torch.bfloat16)
+    B = torch.randn(shape[0], 4, dtype = torch.bfloat16)
+    X = torch.randn(7, shape[1], dtype = torch.bfloat16)
+    got = U.matmul_lora(X, W, None, A, B, 0.5)
+    want = X @ dense.t() + 0.5 * (X @ A.t()) @ B.t()
+    torch.testing.assert_close(got.float(), want.float(), rtol = 0.02, atol = 0.05)
+    dY = torch.randn(7, shape[0], dtype = torch.bfloat16)
+    back = U.matmul_lora(dY, W.t(), None, None, None, None)
+    torch.testing.assert_close(back.float(), (dY @ dense).float(), rtol = 0.02, atol = 0.05)
+
+
+def test_the_codes_and_scales_are_those_of_an_fp8_repository(monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        U, "fp8_linear", lambda X, w, s: seen.append((w, s)) or X @ w.float().to(X.dtype).t()
+    )
+    W = _weight(monkeypatch, "block", 256, 512).weight
+    U.float8_block_linear(torch.zeros(1, 512, dtype = torch.bfloat16), W)
+    U.float8_block_linear(torch.zeros(1, 256, dtype = torch.bfloat16), W.t())
+    (codes, scale), (codes_t, scale_t) = seen
+    assert codes.shape == (256, 512) and codes_t.shape == (512, 256)
+    assert scale.shape == scale_t.shape == (2, 4) and torch.equal(scale, scale_t)
+    assert codes.dtype == torch.float8_e4m3fn
+
+
+def test_row_scales_stay_with_torchao(monkeypatch):
+    W = _weight(monkeypatch, "row", 256, 512).weight
+    assert U.float8_block_linear(torch.zeros(1, 512, dtype = torch.bfloat16), W) is None
+
+
+def test_the_bias_is_added_once(monkeypatch, no_torchao_kernel):
+    layer = _weight(monkeypatch, "block", 256, 256)
+    X = torch.randn(3, 256, dtype = torch.bfloat16)
+    plain = loader_utils._float8_tensor_linear_forward(layer, X)
+    layer.bias = torch.nn.Parameter(torch.ones(256, dtype = torch.bfloat16), requires_grad = False)
+    assert torch.equal(loader_utils._float8_tensor_linear_forward(layer, X), plain + 1)
+
+
+@pytest.mark.parametrize("rows", [1, 3])
+@pytest.mark.parametrize("tokens", [1, 5])
+def test_every_layer_of_a_generating_chain_takes_fp8_linear(
+    monkeypatch, no_torchao_kernel, rows, tokens
+):
+    from peft import LoraConfig, get_peft_model
+
+    model = torch.nn.Sequential(
+        *[_weight(monkeypatch, "block", *shape) for shape in SHAPES[:2] * 2]
+    )
+    dense = [layer.weight.dequantize().to(torch.bfloat16) for layer in model]
+    names = [str(i) for i in range(len(model))]
+    layers = list(
+        get_peft_model(
+            model, LoraConfig(r = 4, target_modules = names, init_lora_weights = "gaussian")
+        ).base_model.model
+    )
+    calls = []
+    real = U.fp8_linear
+    monkeypatch.setattr(U, "fp8_linear", lambda X, w, s: calls.append(w.shape) or real(X, w, s))
+    X = torch.randn(rows, tokens, 512, dtype = torch.bfloat16)
+    with torch.no_grad():
+        for layer, W in zip(layers, dense):
+            torch.nn.init.normal_(layer.lora_B["default"].weight, std = 0.1)
+            A, B = layer.lora_A["default"].weight, layer.lora_B["default"].weight
+            got = U.fast_linear_forward(layer, X)
+            want = X.float() @ (W.float() + layer.scaling["default"] * B.float() @ A.float()).t()
+            assert got.dtype == X.dtype and got.shape == want.shape
+            assert (got.float() - want).norm() < 0.02 * want.norm()
+            X = torch.tanh(got)
+    assert calls == [W.shape for W in dense]

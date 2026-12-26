@@ -7,6 +7,7 @@ import {
   LOAD_FAILURE_TOAST_DURATION,
   trackLoadFailureToast,
 } from "@/lib/load-failure-toasts";
+import { cardForRow } from "@/lib/media-load-cards";
 import { modelErrorToast } from "@/lib/model-error-toast";
 import { generationFailureLogsAction } from "@/features/settings/lib/view-logs-action";
 import { isRetiredCopySnapshot, readImageModel, retiredSnapshotAsLoaded, rememberImageModel, matchesRememberedModel, componentFilesMatch, componentFieldsOwnerAfterLoad, componentFilesForModel, forgetStaleImageComponents, forgetStaleResidentComponents, recalledComponentFiles, reconcileRememberedComponents, rememberLoadedImageComponents, recoveredComponentFields, seedImageComponents, rememberPendingImageLoad, clearPendingImageLoad, finishedLoadTarget, type ImageComponentFiles, type ImageModelKey, type RememberedImageModel } from "./image-model-recall";
@@ -14,10 +15,10 @@ import { componentFileFields, splitComponentFileList } from "./component-files";
 import { LoraAddMenu } from "./lora-add-menu";
 import type { CompareContext } from "./compare/compare-axes";
 import type { CompareRun } from "./compare/compare-run";
-// Statically imported: this page is already its own lazy chunk, and a nested import() of the panel split modules
-// the startup set shares out of their eager chunks (+3 startup chunks, measured with bundle:check).
+// Static import on purpose: a nested import() here adds startup chunks.
 import ComparePanel from "./compare/compare-panel";
 import {
+  type ComponentProps,
   type DragEvent,
   type ReactNode,
   type SetStateAction,
@@ -97,6 +98,7 @@ import { InfoHint } from "@/components/ui/info-hint";
 // eslint-disable-next-line no-restricted-imports -- leaf import; the UI barrels would cycle.
 import { VramBudgetControl } from "@/features/settings/components/vram-budget-control";
 import { useDiffusionGpuChoices, useGpuDevices } from "@/hooks/use-gpu-info";
+import { useMediaLoadCards } from "@/hooks/use-media-load-cards";
 import { usePersistedChoice } from "@/hooks/use-persisted-choice";
 import { ModelSelector } from "@/features/model-picker/components/model-selector";
 import {
@@ -121,7 +123,9 @@ import {
   useHostClass,
   useNvfp4Diffusion,
   useNvfp4DiffusionKnown,
+  useSlowMediaRows,
 } from "@/hooks/use-host-class";
+import type { SlowMediaRows } from "@/lib/slow-media-rows";
 import { reseedAction } from "@/lib/failed-load-reseed";
 import { clipPrecisionSelection, clipTextEncoderPrecisionSelection } from "@/lib/clip-precision";
 import {
@@ -293,6 +297,7 @@ import { estimateLabel, estimateSeconds } from "./lib/time-estimate";
 import { ConnectedModelSettings, RunTarget } from "./run-target";
 import { SourceDropzone, type StagePicture } from "./source-dropzone";
 import {
+  DEFAULT_PRESET_NAME,
   type ImageGenerationPresetParams,
   MediaGenerationPresetControl,
   useMediaGenerationPresets,
@@ -356,6 +361,7 @@ import {
   routedGgufLabel,
 } from "@/lib/diffusion-route-search";
 import { createMediaLoadToast } from "@/lib/media-load-toast";
+import { type RunProgress, createRunProgress, useRunProgress } from "@/lib/run-progress";
 import { toast } from "@/lib/toast";
 import { ejectWithToast } from "@/lib/media-eject";
 import { useLoadAnywayPrompt } from "@/components/load-anyway-dialog";
@@ -368,13 +374,16 @@ import { MAX_UPLOAD_IMAGE_SIDE, blobToDataUrl, fitImageDataUrl } from "@/lib/ima
 import { subscribeModelEjected } from "@/lib/model-lifecycle-events";
 import {
   DEFAULT_GEN,
-  defaultSizeFor,
   DEFAULT_RESOLUTION,
+  defaultSizeFor,
   defaultsFor,
   defaultsKeyFor,
   maxStepsFor,
   loadedRecipeFor,
   residentDefaultsKey,
+  type PageSize,
+  sameSize,
+  startSizeAfterPick,
   residentRecipeFor,
   resolutionFor,
   STEPS_REQUEST_MAX,
@@ -688,21 +697,19 @@ function sendsTransformerQuant(kind: string | null | undefined, repoId: string):
 function useImageModels(
   host: HostClass,
   denseQuantSchemes: readonly string[],
+  slowRows: SlowMediaRows,
 ): ModelOption[] {
   const catalog = useImageCatalog();
   return useMemo(
-    () => catalogToModelOptions(catalog, host, denseQuantSchemes),
-    [catalog, host, denseQuantSchemes],
+    () => catalogToModelOptions(catalog, host, denseQuantSchemes, slowRows),
+    [catalog, host, denseQuantSchemes, slowRows],
   );
 }
 
-// Images each conditioned workflow consumed, for the restore toast; keys are backend workflow ids.
-// workflow strings; txt2img is absent because it restores completely.
 // Own keys only: an imported id like "constructor" must not read Object.prototype.
 const labelOf = (labels: Record<string, string>, id: string) =>
   Object.hasOwn(labels, id) ? labels[id] : id;
 
-// Identifies a loaded model for the once-per-model Only masked notice.
 const onlyMaskedKeyOf = (s: DiffusionStatus): string => `${s.repo_id ?? ""}|${s.family ?? ""}`;
 // The load an import started under: model plus the engine and build, so a reload of the same repo on
 // another engine or quant counts as a change. Status carries no per-load id; an identical reload leaves
@@ -731,7 +738,6 @@ const CONDITIONED_WORKFLOW_INPUTS: Record<string, string> = {
   controlnet: "the control image",
 };
 
-// Friendly labels for ControlNet control types; unknown types fall back to a capitalized "(map)" label.
 const CONTROL_TYPE_LABELS: Record<string, string> = {
   passthrough: "Passthrough (already a map)",
   canny: "Canny (trace edges)",
@@ -759,7 +765,6 @@ function dimOptions(limits: SizeLimits): number[] {
 }
 
 
-// The blob budget never evicts a visible image; object URLs are revoked only on delete.
 const IMAGE_BLOB_BUDGET_BYTES = 192 * 1024 * 1024;
 
 const galleryCache: {
@@ -801,8 +806,6 @@ function exportFilename(image: GalleryImage, format: ImageExportFormat = "png"):
   return `Unsloth_${stamp}_${image.seed}${suffix}.${ext}`;
 }
 
-// Re-encoded client-side (JPEG flattened onto white), with the info stamp when it is on. Every
-// format carries the stored recipe: PNG keeps its text chunks, JPEG / WebP get it as EXIF.
 async function encodeExport(
   src: string,
   original: Uint8Array,
@@ -861,8 +864,7 @@ async function downloadImage(
     let output: Blob;
     let outputFormat = format;
     if (format === "png" && !stamp) {
-      // The stored bytes verbatim. WebKit can display the cached object URL but fail to fetch it
-      // again, so the native save re-fetches the authenticated original.
+      // WebKit may display the cached object URL but fail to refetch it, so native save refetches the original.
       if (src && !isTauri) {
         const filename = exportFilename(image, "png");
         await downloadUrl(src, filename);
@@ -919,11 +921,74 @@ function wallStepLabel(p: DiffusionGenerateProgress): string {
   return `Step ${Math.min(p.step, p.total_steps)} of ${p.total_steps}${left}`;
 }
 
+const wholeStep = (p: DiffusionGenerateProgress | null) => p;
+const stepPreview = (p: DiffusionGenerateProgress | null) => p?.preview ?? null;
+const hasStepPreview = (p: DiffusionGenerateProgress | null) => Boolean(p?.preview);
+const stepFraction = (p: DiffusionGenerateProgress | null) => p?.fraction ?? null;
+
+function LivePreviewImage({
+  progress,
+  ...props
+}: { progress: RunProgress<DiffusionGenerateProgress> } & Omit<ComponentProps<"img">, "src">) {
+  return <img src={useRunProgress(progress, stepPreview) ?? undefined} {...props} />;
+}
+
+function GenerateProgressStatus({
+  progress,
+  title,
+}: { progress: RunProgress<DiffusionGenerateProgress>; title: string | null }) {
+  const step = useRunProgress(progress, wholeStep);
+  return (
+    <ModelLoadDescription
+      className="min-h-0"
+      title={title}
+      message="Starting…"
+      progressPercent={step ? step.fraction * 100 : null}
+      progressLabel={step ? genStepLabel(step) : null}
+    />
+  );
+}
+
+
+/** The wall follows the run itself, so a step redraws the wall and not the page. */
+function RunWall({
+  progress,
+  waiting,
+  ratio,
+  preview,
+  ...wall
+}: {
+  progress: RunProgress<DiffusionGenerateProgress>;
+  /** Pictures the running batch was asked for; 0 between runs. */
+  waiting: number;
+  ratio: number;
+  preview: boolean;
+} & Omit<ComponentProps<typeof MediaWall>, "pending">) {
+  const step = useRunProgress(progress, wholeStep);
+  const left = waiting > 0 ? Math.min(Math.max(1, waiting - (step?.finished?.length ?? 0)), MAX_PENDING_TILES) : 0;
+  const pending = useMemo<WallPending[]>(
+    () =>
+      Array.from({ length: left }, (_, index) => ({
+        id: `pending-${index}`,
+        ratio,
+        label: step ? wallStepLabel(step) : "Starting…",
+        progress: step ? step.fraction : null,
+        preview: index === 0 && preview ? (step?.preview ?? undefined) : undefined,
+      })),
+    [left, ratio, step, preview],
+  );
+  return <MediaWall {...wall} pending={pending} />;
+}
+
+function RunStopRing({ progress }: { progress: RunProgress<DiffusionGenerateProgress> }) {
+  return <StopRing progress={useRunProgress(progress, stepFraction)} />;
+}
+
 const SETTLE_POLL_MS = 1000;
-const SETTLE_MAX_MS = 6 * 60 * 60 * 1000; // a native-CPU batch can run for hours
+const SETTLE_MAX_MS = 6 * 60 * 60 * 1000;
 const SETTLE_MAX_FAILS = 5;
 
-/** Idle progress alone is ambiguous: success needs progress seen active or a new gallery record. */
+/** Idle progress is ambiguous: success needs progress seen active or a new gallery record. */
 async function settleLostGeneration(
   isCurrent: () => boolean,
   baseline: NewRecordProbeBaseline,
@@ -976,7 +1041,6 @@ function loadStatus(p: DiffusionLoadProgress) {
       progressLabel: null,
     };
   }
-  // "Downloading" only when bytes actually remain: a cached model must not claim a download.
   const downloading = p.bytes_total > 0 && p.bytes_downloaded < p.bytes_total * 0.999;
   const hasTotal = p.bytes_total > 0;
   return {
@@ -1009,7 +1073,6 @@ function LoadInlineStatus({ p }: { p: DiffusionLoadProgress }) {
   );
 }
 
-// `onCancel` is the only control that reaches a first load in flight.
 function loadToastArgs(p: DiffusionLoadProgress, onCancel: () => void) {
   return {
     description: <ModelLoadDescription {...loadStatus(p)} />,
@@ -1034,11 +1097,9 @@ const IDLE_PROGRESS: DiffusionLoadProgress = {
   error: null,
 };
 
-// What the load toast shows while the backend saves the chat model's context ahead of this load.
 const SAVING_PROGRESS: DiffusionLoadProgress = { ...IDLE_PROGRESS, phase: "saving_chat_context" };
 
 
-// The request one Generate run sends: a compare cell's own, else the form's.
 function compareRequest(
   run: CompareRun | null,
   i: number,
@@ -1208,7 +1269,7 @@ async function buildOutpaint(
   pct: number,
 ): Promise<{ image: string; mask: string }> {
   const source = await loadImage(src);
-  // Scale the source first: growing all sides 100% is 9x area, and oversized canvases no-op drawImage.
+  // Scale the source first: oversized canvases make drawImage a no-op.
   const MAX_SIDE = 4096;
   const grow = (a: boolean, b: boolean) => 1 + (a ? pct / 100 : 0) + (b ? pct / 100 : 0);
   const fit = Math.min(
@@ -1476,7 +1537,6 @@ function RecipePopover({
             <HugeiconsIcon icon={UndoIcon} className="size-4" />
             Restore these settings
           </Button>
-          {/* The caption that actually ran, with Enhance prompt off, so the run reproduces without the upsampler. */}
           {image.prompt_enhancement === "applied" && hasEnhancedPrompt(image) ? (
             <Button
               size="sm"
@@ -1505,7 +1565,6 @@ function BuildRow({ label, value, badge }: { label: string; value: string; badge
   );
 }
 
-/** What the LOADED model runs, from status; the Advanced selects show what was asked for. */
 function LoadedBuildSummary({ status }: { status: DiffusionStatus | null }) {
   if (!status?.loaded) return null;
   const offload = status.offload_policy ?? "none";
@@ -1528,7 +1587,6 @@ function LoadedBuildSummary({ status }: { status: DiffusionStatus | null }) {
         value={
           status.text_encoder_quant
             ? formatResolvedValue("text_encoder_quant", status.text_encoder_quant)
-            // No runtime TE quant engaged, which on the native engine is not the same as bf16.
             : denseTextEncoderBuildLabel(status)
         }
         badge={<ResolvedBadge status={status} controlKey="text_encoder_quant" />}
@@ -1586,8 +1644,6 @@ function LoadedBuildSummary({ status }: { status: DiffusionStatus | null }) {
   );
 }
 
-/** Report a failed load. A refused precision or a Model memory refusal is a long actionable
- *  sentence, so it becomes a toast description under a short title. Nothing is left half-loaded. */
 function reportLoadFailure(failure: unknown, fallback: string): void {
   const text = failureMessage(failure).trim();
   if (isMultiModelRefusal(null, refusalHeadersOf(failure), text)) {
@@ -1606,7 +1662,6 @@ function reportLoadFailure(failure: unknown, fallback: string): void {
 }
 
 type Busy = "loading" | "unloading" | "generating" | null;
-// baseRepo: only a reload of a resident model the page did not load sends one, to rebuild the same companions.
 type ImageLoadOptions = { kind: "gguf" | "single_file" | "pipeline"; filename?: string; displayRepoId?: string; baseRepo?: string };
 type LastLoad = { repoId: string } & ImageLoadOptions & Pick<RememberedImageModel, "textEncoderFiles" | "vaeFile"> & {
   fieldFiles?: ImageComponentFiles;
@@ -1620,7 +1675,6 @@ type PickRevert = {
   guidance: number;
   commitRecipeClaim?: () => void;
   releaseRecipeClaim?: () => void;
-  // A field the user changed after the pick is theirs, not ours to put back.
   appliedSteps?: number;
   appliedGuidance?: number;
 };
@@ -1666,12 +1720,8 @@ export function ImagesPage({
   const [rememberedModel, setRememberedModel] = useState(readImageModel);
   // `load: "next"` waits for a staged load to start (planning / companion downloads bump no sequence) and binds to it then.
   const pendingRecalledGeneration = useRef<{ model: RememberedImageModel; load: number | "next"; workflow: WorkflowId; allowOversized?: boolean } | null>(null);
-  const hostClass = useHostClass();
-  const denseQuantSchemes = useDenseQuantSchemes();
   const nvfp4Diffusion = useNvfp4Diffusion();
   const nvfp4DiffusionKnown = useNvfp4DiffusionKnown();
-  const imageModels = useImageModels(hostClass, denseQuantSchemes);
-  const imageCatalog = useImageCatalog();
   const connections = useExternalProvidersStore((s) => s.providers);
   const connectionsEnabled = useExternalProvidersStore((s) => s.connectionsEnabled);
   const imageConnections = useImageConnections(active);
@@ -1748,25 +1798,38 @@ export function ImagesPage({
   const [steps, setSteps] = useState(DEFAULT_GEN.steps);
   const [guidance, setGuidance] = useState(DEFAULT_GEN.guidance);
   const [samplerChoices, setSamplerChoices] = useState(readSamplerChoices);
-  // Engine pick per GGUF checkpoint, recorded only by a load that landed with it.
   const [engineChoices, setEngineChoices] = useState(readEngineChoices);
   const [enhanceChoices, setEnhanceChoices] = useState(readEnhanceChoices);
-  // The family it was set under ("" = before a model loaded, which applies to whichever family loads next).
+  // family "" means set before a model loaded; it applies to whichever family loads next.
   const [enhanceOverrideState, setEnhanceOverrideState] = useState<{ family: string; on: boolean } | null>(null);
-  // A recipe restored while unloaded: Generate recalls the model, uses this, and stores it for that model.
   const [restoredSampler, setRestoredSampler] = useState<Partial<SamplerChoice> | null>(null);
-  // Whether the user has taken the recipe since the pick still waiting for its status: a preset
-  // selected while the model downloaded is newer than that pick.
   const pickRecipeSuperseded = useRef<(() => boolean) | null>(null);
-  // The recipe the last pick applied, so a load that reveals the family can replace a fallback.
   const pickDefaults = useRef<{ steps: number; guidance: number } | null>(null);
+  const pickAwaitsSize = useRef(false);
+  // The size the page put into the form; null once the user chose another one.
+  const pageSize = useRef<PageSize | null>({ ...DEFAULT_RESOLUTION, fromLoad: false });
+  const formSize = useRef({ width, height });
+  useEffect(() => {
+    formSize.current = { width, height };
+    if (!sameSize(pageSize.current, formSize.current)) pageSize.current = null;
+  }, [width, height]);
+  // Choosing the size already shown changes no state, so the effect above cannot see it.
+  const sizeChosen = useRef(false);
+  const chooseSize = useCallback(() => {
+    pageSize.current = null;
+    sizeChosen.current = true;
+  }, []);
+  const setPageSize = useCallback((size: PageSize | null) => {
+    pageSize.current = size;
+    sizeChosen.current = false;
+  }, []);
   const restoredRecipe = useRef<RestoredRecipe<GalleryImage> | null>(null);
-  // Put back everything a pick optimistically applied. Setters are stable, so this never re-renders on its own.
   const revertPick = useCallback((r: PickRevert) => {
     setQuant(r.prev);
     if (restoredRecipe.current) restoredRecipe.current.step = "waiting";
     setPendingModelDefaults(null);
     pickDefaults.current = null;
+    pickAwaitsSize.current = false;
     // Equality alone cannot tell "nobody touched this" from "the user chose the same number": a
     // preset selected after the pick owns these fields.
     if (!pickRecipeSuperseded.current?.()) {
@@ -1778,7 +1841,6 @@ export function ImagesPage({
     r.releaseRecipeClaim?.();
     r.releaseRecipeClaim = undefined;
   }, []);
-  // Recipe a pick claims until status confirms it; without it Default reads as modified.
   const [pendingModelDefaults, setPendingModelDefaults] = useState<{
     steps: number;
     guidance: number;
@@ -1790,7 +1852,7 @@ export function ImagesPage({
   const [inpaintPadding, setInpaintPadding] = useState(INPAINT_PADDING_DEFAULT);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState("");
-  // Batch size = images per forward pass (VRAM-heavy); count = sequential loops.
+  // Batch size = images per forward pass; count = sequential loops.
   const [pickedBatchSize, setBatchSize] = useState(1);
   const maxBatch = hosted?.max_images ?? BATCH_SLIDER_MAX;
   const batchSize = Math.min(pickedBatchSize, maxBatch);
@@ -1818,7 +1880,6 @@ export function ImagesPage({
     },
     [initImage],
   );
-  // Extend (outpaint): how far to grow each dimension and which sides; reuses the inpaint backend at generate time.
   const [extendPct, setExtendPct] = useState(25);
   const [extendSides, setExtendSides] = useState<ExtendSides>({
     left: true,
@@ -1830,7 +1891,7 @@ export function ImagesPage({
   const [upscaleStrength, setUpscaleStrength] = useState(0.35);
   const [upscaleModel, setUpscaleModel] = useState<string | null>(null);
   const [hires, setHires] = useState<HiresChoice>(HIRES_OFF);
-  // Reference and Edit: the ADDITIONAL images after the source. "" holds a cleared slot so others do not renumber.
+  // "" holds a cleared reference slot so the others do not renumber.
   const [referenceImages, setReferenceImages] = useState<string[]>([]);
   const [referenceResolution, setReferenceResolution] = useState<number | null>(null);
   const [editSizing, setEditSizing] = useState<EditSizing>("source");
@@ -1841,28 +1902,24 @@ export function ImagesPage({
   const [localizedColors, setLocalizedColors] = useState<string[]>([]);
   const [loras, setLoras] = useState<LoraSpecInput[]>([]);
   const [availableLoras, setAvailableLoras] = useState<DiffusionLoraInfo[]>([]);
-  // The family availableLoras was fetched for; undefined while none is current (loading, failed, no model).
+  // undefined while no LoRA catalog is current (loading, failed, no model).
   const [loraCatalogFamily, setLoraCatalogFamily] = useState<string | null | undefined>(undefined);
-  // Fine-tuned (trained in Unsloth) first, for both the row suggestions and the Add LoRA picker.
   const sortedLoras = useMemo(
     () => [...availableLoras].sort((a, b) => Number(Boolean(b.fine_tuned)) - Number(Boolean(a.fine_tuned))),
     [availableLoras],
   );
   // Trimmed like the request payload, whose duplicate-id check this mirrors.
   const takenLoraIds = useMemo(() => new Set(loras.map((l) => l.id.trim())), [loras]);
-  // Read at pick time without re-creating the pick callbacks on every LoRA edit.
   const lorasRef = useRef(loras);
   const sortedLorasRef = useRef(sortedLoras);
   useEffect(() => {
     lorasRef.current = loras;
     sortedLorasRef.current = sortedLoras;
   }, [loras, sortedLoras]);
-  // A pick that kept a selected distilled LoRA's recipe, with the model recipe to restore if the load drops that LoRA.
   const heldLoraRecipe = useRef<{ preset: StepRecipe; model: StepRecipe } | null>(null);
   const [focusLoraRow, setFocusLoraRow] = useState<number | null>(null);
-  // Page mode: "create" is the generation workspace, "train" the LoRA training workspace.
   const pageMode = useImageWorkflowStore((s) => s.pageMode);
-  // Mounted on first visit, then hidden rather than unmounted, so switching to Create keeps the training form.
+  // Hidden rather than unmounted once visited, so the training form survives switching to Create.
   const [trainMounted, setTrainMounted] = useState(false);
   if (pageMode === "train" && !trainMounted) setTrainMounted(true);
   const setPageMode = useImageWorkflowStore((s) => s.setPageMode);
@@ -1880,7 +1937,6 @@ export function ImagesPage({
   const [trainBaseChoice, setTrainBaseChoice] = useState("");
   const [loraRefreshKey, setLoraRefreshKey] = useState(0);
   const [loraFoldersOpen, setLoraFoldersOpen] = useState(false);
-  // ControlNet for the next generation: model id, control image, how to derive the map, and the strength.
   const [controlnetId, setControlnetId] = useState<string>("");
   const [controlImage, setControlImage] = useState<string | null>(null);
   const [controlType, setControlType] = useState<string>("passthrough");
@@ -1894,7 +1950,7 @@ export function ImagesPage({
   const livePreview = !livePreviewOff;
   const [draftFirst, setDraftFirst] = usePersistedToggle("unsloth_images_draft_first");
   const [fastCfgOn, setFastCfgOn] = usePersistedToggle(FAST_CFG_STORAGE_KEY);
-  // A restored recipe's own stop, sent until the switch is touched (null: the preset).
+  // A restored recipe's Fast CFG stop, sent until the switch is touched; null means the preset's.
   const [fastCfgEnd, setFastCfgEnd] = useState<number | null>(null);
   const changeFastCfg = useCallback(
     (next: boolean) => {
@@ -1904,20 +1960,18 @@ export function ImagesPage({
     [setFastCfgOn],
   );
   const oversizedOnce = useRef(false);
-  // The compare grid run handleGenerate is to send instead of the form's runs (compare/).
   const compareOnce = useRef<CompareRun | null>(null);
-  // The queued job this page is following, so Stop ends that job and never the one the queue starts next.
+  // Stop must end the followed job, never the one the queue starts next.
   const followingJob = useRef<string | null>(null);
   const localRun = useRef(false);
   const queuedHere = useRef(new Set<string>());
-  // Server time of the run behind sessionSeed, so a late queue poll never replaces a newer direct run's seed.
+  // Server time, so a late queue poll never replaces a newer direct run's seed.
   const sessionSeedAt = useRef(0);
   const [sdChoice, setSdChoice] = useState<SdControlsChoice>(DEFAULT_SD_CONTROLS);
   // Set by Vary for the next Generate only: the seed to keep and the variation seed to slerp toward.
   // What the draft was drawn from: a second rewrite would ask for a different picture.
   const exactCaption = useRef<string | null>(null);
   const varyOnce = useRef<{ seed: number; variationSeed: number; strength: number } | null>(null);
-  // Set only around a confirmed Load anyway retry.
   const oversizedLoadOnce = useRef(false);
   const lastLoadAttempt = useRef<{ overrideSent: boolean; retry: () => void } | null>(null);
   // Synced after render (handleLoadRef is written during render).
@@ -1928,15 +1982,12 @@ export function ImagesPage({
   const [oversizedRetryQueued, setOversizedRetryQueued] = useState(false);
   const [modelSelectionAction, setModelSelectionAction] = useState<"load" | "download">("load");
   const [speedMode, setSpeedMode] = useState<"auto" | "off" | "eager" | "default" | "max">("auto");
-  // The Engine select edits the LOADED checkpoint's next load (Reapply); any other pick uses its stored choice.
   const [engineChoice, setEngineChoice] = useState<EngineChoice>("auto");
-  // The loaded build the Engine select was last seeded from; cleared by a failed load to force a reseed.
+  // The loaded build that last seeded the Engine select; a failed load clears it to force a reseed.
   const [engineSeed, setEngineSeed] = useState("");
-  // Bumped once a failed load's status re-read lands: the resident record did not move, so without it Precision and
-  // the other Advanced selects would keep showing the refused pick while Generate runs the resident build.
+  // Forces Advanced selects to reseed after a failed load, since the resident record did not change.
   const [failedLoadReseed, setFailedLoadReseed] = useState(0);
   const handledFailedLoadReseed = useRef(0);
-  // The last picked model's per-scheme refusals from its download plan, for the Precision select before it loads.
   const [plannedPrecisionOptions, setPlannedPrecisionOptions] = useState<PlannedPrecision>(null);
   const [transformerQuant, setTransformerQuant] = useState<
     "none" | "auto" | "int8" | "fp8" | "nvfp4" | "mxfp8"
@@ -1990,9 +2041,7 @@ export function ImagesPage({
     },
     [rememberedModel, pickComponentFiles, initialLoadProbe],
   );
-  // "auto", or the physical index to pin this load to; offered only on a multi-card CUDA/ROCm
-  // host. Persisted, unlike the selects around it: status carries the device a pipeline is on
-  // but not which card, so a refresh would reset it to Auto. A stale id is dropped on send.
+  // Persisted because status does not say which card; a stale id is dropped on send.
   const [selectedGpu, setSelectedGpu] = usePersistedChoice(
     "unsloth_image_gpu_choice",
     "auto",
@@ -2001,15 +2050,12 @@ export function ImagesPage({
   const imageGpuDevices = useGpuDevices(true);
   const [transformerCache, setTransformerCache] = useState<"auto" | "off" | "fbcache" | "static">("auto");
   const [cpuOffload, setCpuOffload] = useState(false);
-  // The last load descriptor, so "Reapply" can reload the same model with new advanced options without re-picking it.
   const lastLoad = useRef<LastLoad | null>(null);
-  // Render-safe mirror of whether a page-initiated load supplied a complete Reapply target.
   const [canReapply, setCanReapply] = useState(false);
   const seededResident = useRef<string | null>(null);
 
   const [busy, setBusy] = useState<Busy>(null);
-  // Bumped when a load ends: a reload of the same repo and file (other precision, memory or LoRA settings) stops the
-  // upsampler on the backend, so Enhance prompt warms it again.
+  // A reload stops the upsampler on the backend, so this re-warms Enhance prompt.
   const [loadEpoch, setLoadEpoch] = useState(0);
   const wasLoading = useRef(false);
   useEffect(() => {
@@ -2018,7 +2064,9 @@ export function ImagesPage({
   }, [busy]);
   const [genDone, setGenDone] = useState<number | null>(null);
   const [stopping, setStopping] = useState(false);
-  const [genStep, setGenStep] = useState<DiffusionGenerateProgress | null>(null);
+  const [genProgress] = useState(() => createRunProgress<DiffusionGenerateProgress>());
+  const setGenStep = genProgress.set;
+  const hasPreview = useRunProgress(genProgress, hasStepPreview);
   const genPollTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   // Background tabs clamp setInterval, so returning fires one immediate poll.
   const genVisibilityListener = useRef<(() => void) | null>(null);
@@ -2068,7 +2116,6 @@ export function ImagesPage({
     reconcileResidentComponents(status);
   }, [status, reconcileInitialComponents, reconcileResidentComponents]);
   const { familyOverride, setFamilyOverride, familySelect, opaqueKind, selectorModelId } = useFamilyOverride(status, status?.supported_families);
-  // A connection is not bound by the resident model's size grid or presets.
   const loadedConditioning = status?.loaded ? (status.conditioning ?? null) : null;
   const conditioning = useMemo(
     () => (external ? connectedConditioning(hosted) : loadedConditioning),
@@ -2076,27 +2123,35 @@ export function ImagesPage({
   );
   const sizeLimits = useMemo(() => sizeLimitsFrom(conditioning), [conditioning]);
   const unifiedEdit = Boolean(conditioning?.unified_edit);
-  // Localized modes and the transparent-background prompt are Qwen-Image-2.1's; FLUX.3 shares the Edit form without them.
   const localizedEdit = Boolean(conditioning?.localized_edit_modes?.length);
-  // A mode picked on a model that has it would be refused by one that does not.
   const localizedMode =
     pickedLocalizedMode && conditioning?.localized_edit_modes?.includes(pickedLocalizedMode) ? pickedLocalizedMode : null;
-  // Edit-only model whose Edit takes more images after the source (Qwen-Image-Edit-Plus).
   const multiImageEdit = !unifiedEdit && Boolean(conditioning?.multi_image_edit);
   const referenceResolutions = conditioning?.reference_resolutions ?? [];
   const maxExtras = maxAdditionalImages(conditioning, workflow === "edit" && unifiedEdit ? localizedMode : null);
   const [selectorOpen, setSelectorOpen] = useState(false);
+  const imageCatalog = useImageCatalog();
+  const mediaCards = useMediaLoadCards("image", {
+    open: active && selectorOpen,
+    catalog: imageCatalog,
+    gpu: selectedGpu,
+    transformerQuant,
+    textEncoderQuant,
+    speedMode,
+  });
+  const mediaCard = cardForRow(mediaCards.answer);
+  const hostClass = useHostClass(mediaCard);
+  const imageModels = useImageModels(hostClass, useDenseQuantSchemes(mediaCard), useSlowMediaRows(mediaCard));
   const [images, setImages] = useState<GalleryImage[]>(() => galleryCache.images);
   const [hasMore, setHasMore] = useState(() => galleryCache.hasMore);
   const [selectedId, setSelectedId] = useState<string | null>(() => galleryCache.selectedId);
-  // A pick made during a run takes the stage from the live preview and is not replaced by finished runs.
   const [pickedDuringRun, setPickedDuringRun] = useState(false);
   const pickedDuringRunRef = useRef(false);
   useEffect(() => {
     pickedDuringRunRef.current = pickedDuringRun;
   }, [pickedDuringRun]);
   const pickImage = useCallback((id: string) => {
-    // Set now, not after the render: an in-flight gallery refresh reads it.
+    // Set before the render: an in-flight gallery refresh reads it.
     galleryCache.selectedId = id;
     setSelectedId(id);
     setUploadOnStage(false);
@@ -2105,10 +2160,8 @@ export function ImagesPage({
   }, []);
   // The base seed of this session's last run, for "Reuse last seed"; before one, the newest record's.
   const [sessionSeed, setSessionSeed] = useState<number | null>(null);
-  // The strip lists active images only, so the gallery fallback also needs the archive to be empty: an
-  // archived image may be the newest. Checked again whenever the strip changes (an archive drops a row).
+  // The newest image may be archived, so the gallery seed fallback needs an empty archive.
   const [archivedEmpty, setArchivedEmpty] = useState<boolean | null>(null);
-  // Bumped when the archive changes elsewhere (Settings restore or delete), which the strip may not show.
   const [archiveChangeKey, setArchiveChangeKey] = useState(0);
   useEffect(
     () => subscribeArchiveChanged("images", () => setArchiveChangeKey((k) => k + 1)),
@@ -2143,10 +2196,10 @@ export function ImagesPage({
   const isMounted = useRef(true);
   // The backend cancel only reaches the current denoise, so later runs must be stopped here.
   const cancelRequested = useRef(false);
-  // True only once the backend answered {cancelled: true}; otherwise later errors are real failures.
+  // True only once the backend answered {cancelled: true}; otherwise later errors are real.
   const cancelAcked = useRef(false);
   const runToken = useRef(0);
-  // Without it a late duplicate Stop hits whatever runs next. A token, since the clear is async.
+  // Stops a late duplicate Stop from hitting the next run; a token, since the clear is async.
   const cancelInFlight = useRef<number | null>(null);
   // A pending cancel can outlive its run via 401 refresh-and-replay and hit a newer run.
   const cancelAbort = useRef<AbortController | null>(null);
@@ -2162,23 +2215,19 @@ export function ImagesPage({
   const [closedLoad, setClosedLoad] = useState<DiffusionLoadProgress | null>(null);
   // What the load POST unloaded to make room, shown on the "Model loaded" toast it ends with.
   const pendingEvicted = useRef<EvictedSlot[]>([]);
-  // Last load-progress signature shown, so a tick that moved nothing skips the toast.
   const lastLoadSig = useRef<string | null>(null);
-  // `{ prev }` distinguishes "revert to null" from "nothing pending"; also carries the recipe.
   const quantRevert = useRef<PickRevert | null>(null);
-  // Mirrors quantRevert != null (busy is not set while a pick plans or downloads); keeps Generate off.
+  // Keeps Generate off, since busy is not set while a pick plans or downloads.
   const [pickInFlight, setPickInFlight] = useState(false);
   // Staging does not set `busy`, so a second pick can overwrite quantRevert meanwhile.
   const stagedQuantRevert = useRef<PickRevert | null>(null);
   const pickSeq = useRef(0);
   const { requestConsent, consentDialog } = useImageDownloadConsent();
   const pendingConsent = useRef<AbortController | null>(null);
-  // handleLoad overwrites lastLoad.current at load start.
   const lastLoadRevert = useRef<{ prev: typeof lastLoad.current } | null>(null);
   const pendingDeploy = useRef<{ loraId: string; family: string; families: string[] } | null>(
     null,
   );
-  // Lazy state, not a ref, since a ref cannot be written during render.
   const [pickGuard] = useState(createPickGuard);
 
   const imagePresetParams = useMemo<ImageGenerationPresetParams>(
@@ -2203,6 +2252,16 @@ export function ImagesPage({
     residentDefaults,
     status?.generation_defaults,
   );
+  const loadWidth = status?.default_size?.width;
+  const loadHeight = status?.default_size?.height;
+  const loadStartSize = useMemo(
+    () => (loadWidth && loadHeight ? { width: loadWidth, height: loadHeight } : null),
+    [loadWidth, loadHeight],
+  );
+  const loadedStartSize = useRef(loadStartSize);
+  useEffect(() => {
+    loadedStartSize.current = loadStartSize;
+  }, [loadStartSize]);
   const residentModel = loadedModelRef(
     status,
     explicitFamily(resolvedFamilyOverrideSelection(status?.resolved?.family_override)),
@@ -2215,17 +2274,17 @@ export function ImagesPage({
   );
   const { steps: startSteps, guidance: startGuidance, width: startWidth, height: startHeight } =
     shownSettings?.start ?? { steps: residentSteps, guidance: residentGuidance };
+  // The user's own size for the model stands. Next is what this computer starts at, then what the model is known for.
+  const ownStartSize = shownSettings?.start.source === "saved";
   const localDefaultRecipe = useMemo<ImageGenerationPresetParams>(() => {
-    // Reset restores the resident build's canvas, the same one the seed above applied. A constant
-    // here would quietly undo it and put a 24 GB card back over its budget.
-    const size =
-      startWidth && startHeight
-        ? { width: startWidth, height: startHeight }
-        : resolutionFor(status?.base_repo ?? status?.repo_id ?? "", {
-            modelKind: status?.model_kind,
-            transformerQuant: status?.transformer_quant,
-            transformerQuantSource: status?.resolved?.transformer_quant?.source,
-          });
+    const known = startWidth && startHeight ? { width: startWidth, height: startHeight } : null;
+    // Use the resident build's canvas: a constant size could exceed a 24 GB card's budget.
+    const size = resolutionFor(status?.base_repo ?? status?.repo_id ?? "", {
+      modelKind: status?.model_kind,
+      transformerQuant: status?.transformer_quant,
+      transformerQuantSource: status?.resolved?.transformer_quant?.source,
+      defaultSize: ownStartSize && known ? known : (loadStartSize ?? known),
+    });
     return {
       negativePrompt: "",
       width: size.width,
@@ -2245,6 +2304,7 @@ export function ImagesPage({
     status?.model_kind,
     status?.transformer_quant,
     status?.resolved?.transformer_quant?.source,
+    loadStartSize,
   ]);
   const imageDefaultRecipe = useMemo<ImageGenerationPresetParams>(
     () => (remote ? { negativePrompt: "", ...remote.defaults, batchSize: 1, runs: 1 } : localDefaultRecipe),
@@ -2301,8 +2361,12 @@ export function ImagesPage({
   const applyImagePresetParams = useCallback((params: ImageGenerationPresetParams) => {
     restoredRecipe.current = null;
     setNegativePrompt(params.negativePrompt);
-    // A negative prompt in effect must be visible.
     if (params.negativePrompt) setNegativeOpen(true);
+    setPageSize(
+      sameSize(params, DEFAULT_RESOLUTION) && !loadedStartSize.current
+        ? { ...DEFAULT_RESOLUTION, fromLoad: false }
+        : null,
+    );
     setWidth(params.width);
     setHeight(params.height);
     const matched = matchAspect(params.width, params.height);
@@ -2313,7 +2377,7 @@ export function ImagesPage({
     setBatchSize(params.batchSize);
     setCount(params.runs);
     return params;
-  }, []);
+  }, [setPageSize]);
   const imagePresets = useMediaGenerationPresets({
     kind: "image",
     defaultParams: imageDefaultRecipe,
@@ -2325,6 +2389,10 @@ export function ImagesPage({
   useLayoutEffect(() => {
     formSettings.current = { steps, guidance, width, height };
   }, [steps, guidance, width, height]);
+  const namedPreset = useRef(false);
+  useEffect(() => {
+    namedPreset.current = imagePresets.activePreset !== DEFAULT_PRESET_NAME;
+  }, [imagePresets.activePreset]);
   const imageFormClaimId = imagePresets.formClaimId;
   const applyImageModelDefaults = useCallback(
     (
@@ -2356,14 +2424,18 @@ export function ImagesPage({
       const model = { repoId, filename: modelFile, family: effectiveFamilyOverride };
       setPendingModelDefaults({ ...defaultsFor(recipeKey), model });
       if (pickKeepsRestored(restoredRecipe.current, repick, repoId, ggufFilename)) {
-        // Nor may an earlier pick's rollback land on it.
         pickRecipeSuperseded.current = () => true;
         pickDefaults.current = null;
+        pickAwaitsSize.current = false;
         heldLoraRecipe.current = null;
         return;
       }
       pickDefaults.current = recommended;
-      // A still-selected step-distilled LoRA (Lightning) keeps its own steps / CFG, as the video page does.
+      pickAwaitsSize.current = true;
+      // A form still at the loaded model's start size is not a user choice.
+      if (!sizeChosen.current && loadedStartSize.current && sameSize(formSize.current, loadedStartSize.current)) {
+        pageSize.current = { ...formSize.current, fromLoad: true };
+      }
       const preset = loraPresetRecipe(lorasRef.current, sortedLorasRef.current);
       heldLoraRecipe.current = preset ? { preset, model: recommended } : null;
       const applied = pickRecipe(recommended, lorasRef.current, sortedLorasRef.current);
@@ -2374,6 +2446,8 @@ export function ImagesPage({
           ? { width: published.width, height: published.height }
           : defaultSizeFor(recipeKey);
       if (nativeSize) {
+        if (saved?.width && saved.height) chooseSize();
+        else setPageSize({ ...nativeSize, fromLoad: false });
         setWidth(nativeSize.width);
         setHeight(nativeSize.height);
         const matched = matchAspect(nativeSize.width, nativeSize.height);
@@ -2391,10 +2465,11 @@ export function ImagesPage({
         claimImageRecipe().commit();
         pickDefaults.current = null;
         heldLoraRecipe.current = null;
+        chooseSize();
         applyRecipe(before);
       });
     },
-    [applyRecipe, claimImageRecipe, familyOverride, imageFormClaimId, modelSelectionAction],
+    [applyRecipe, claimImageRecipe, chooseSize, familyOverride, imageFormClaimId, modelSelectionAction, setPageSize],
   );
 
   const [loadToast] = useState(() =>
@@ -2406,11 +2481,10 @@ export function ImagesPage({
   const dismissLoadToast = loadToast.dismiss;
   const pickToast = useDiffusionPickToast();
 
-  // In-flight requests compare against this and discard their result after a cancel.
   const cancelSeq = useRef(0);
   // The compensating unload carries no identity, so it must not fire once a newer load owns the page.
   const loadSeq = useRef(0);
-  // Settles only after handleLoad finishes, since begin_load refuses a second load while one is live.
+  // Settles only after handleLoad finishes: begin_load refuses a second load while one is live.
   const pendingStart = useRef<Promise<unknown> | null>(null);
   const pendingUnload = useRef<Promise<boolean> | null>(null);
 
@@ -2421,9 +2495,8 @@ export function ImagesPage({
     pendingConsent.current?.abort();
     pickGuard.cancel();
     pickToast.dismissAll();
-    // Clearing the timer stops the next tick, not requests already awaiting a response.
+    // Clearing the poll timer does not stop requests already awaiting a response.
     cancelSeq.current += 1;
-    // Otherwise a discarded adapter would be mixed into an unrelated model.
     pendingDeploy.current = null;
     if (pollTimer.current) clearTimeout(pollTimer.current);
     pollTimer.current = null;
@@ -2432,7 +2505,7 @@ export function ImagesPage({
     lastLoad.current = null;
     clearPendingImageLoad();
     setCanReapply(false);
-    // Stopping the poll skips its revert branch, so revert here as it would.
+    // Stopping the poll skips its revert branch, so revert here.
     if (quantRevert.current) {
       revertPick(quantRevert.current);
       quantRevert.current = null;
@@ -2447,13 +2520,9 @@ export function ImagesPage({
     galleryCache.quant = quant;
   }, [images, hasMore, selectedId, quant]);
 
-  // Refresh the LoRA picker when the loaded family changes, since a LoRA is family-specific.
-  // Not on first load or unload (a restore can precede the load), so track it in a ref.
   const loraCapable = Boolean(!external && status?.loaded && status?.supports_lora);
-  // An INT8 / FP8 build that did not bake this selection: Generate reloads with it first instead of a refused run.
   const loraReload = loraCapable ? loraReloadReason(status, loras) : null;
   const loraOffNote = external ? null : loraUnavailableNote(status);
-  // The LoRA box needs a loaded model, so without one a kept selection is shown here, with a way to drop it.
   const loraWaitNote = external || !status || status.loaded ? null : waitingLorasNote(loras);
   const jsonNote = external || !status?.loaded ? null : jsonCaptionNote(status.family, prompt);
   const prevLoraFamilyRef = useRef<string | null | undefined>(undefined);
@@ -2471,7 +2540,6 @@ export function ImagesPage({
     heldLoraRecipe.current = null;
     if (prev != null && prev !== fam) {
       setLoras([]);
-      // The LoRA whose recipe the pick kept is gone: an untouched form takes the model's recipe.
       if (held) {
         setSteps((cur) => (cur === held.preset.steps ? held.model.steps : cur));
         setGuidance((cur) => (cur === held.preset.guidance ? held.model.guidance : cur));
@@ -2481,7 +2549,7 @@ export function ImagesPage({
     const deploy = pendingDeploy.current;
     if (deploy) {
       pendingDeploy.current = null;
-      // The adapter runs on every family it was published for (Klein Base trains, Klein deploys).
+      // An adapter runs on every family it was published for (Klein Base trains, Klein deploys).
       if (!deploy.family || (fam != null && deploy.families.includes(fam))) {
         setLoras([{ id: deploy.loraId, weight: 1 }]);
       } else {
@@ -2526,7 +2594,6 @@ export function ImagesPage({
     });
   }, [loraCapable, residentBuildKey, status?.resolved, loras]);
 
-  // Refresh the ControlNet options when the loaded family changes, and clear a stale selection.
   const controlnetSupported = Boolean(status?.loaded && status?.supports_controlnet);
   const controlnetCapable = !external && controlnetSupported;
   const controlnetNote = controlnetFitNote(controlnetId, status);
@@ -2537,7 +2604,6 @@ export function ImagesPage({
   const negativeCapable = remote
     ? remote.supports_negative_prompt
     : !external && status?.supports_negative_prompt !== false;
-  // A model that reads no guidance here runs at its default, which the request and recipe then carry.
   const guidanceFixed = remote
     ? !remote.supports_guidance
     : !external && status?.loaded === true && status.supports_guidance === false;
@@ -2556,20 +2622,19 @@ export function ImagesPage({
     : guidance;
   const fastCfgShown = fastCfgAvailable(status, effectiveGuidance, Boolean(external));
   const cfgIntervalSupported = !external && status?.loaded === true && status.supports_cfg_interval === true;
-  // The guidance a negative prompt needs: 0 with no model loaded or on an older backend, the old rule.
+  // 0 applies when no model is loaded or the backend is older.
   const negativeMinGuidance = remote
     ? remote.negative_prompt_min_guidance
     : status?.loaded && status.negative_prompt_min_guidance !== undefined
       ? status.negative_prompt_min_guidance
       : 0;
-  // A connection runs none of the local engine's Hires fix / model upscalers (the route refuses both).
   const hiresCapability = !external && status?.loaded ? (status.hires ?? null) : null;
   const upscaleModels = !external && status?.loaded ? status.upscale_models : undefined;
   const livePreviewUnavailable =
     !external && status?.loaded === true && status.supports_live_preview === false;
   const samplerOptions = (!external && status?.loaded ? status.samplers : null) ?? NO_SAMPLERS;
   const sdCaps = (!external && status?.loaded ? status.sd_controls : null) ?? null;
-  // The checkpoint, not residentDefaults: community SDXL files all share the SDXL base repo.
+  // Keyed by checkpoint, since community SDXL files all share the SDXL base repo.
   const samplerModelKey = status?.loaded ? `${status.repo_id ?? ""}|${status.gguf_filename ?? ""}` : "";
   const samplerChoice = normalizeSamplerChoice(
     samplerOptions,
@@ -2609,7 +2674,6 @@ export function ImagesPage({
   const detailerCapable = detailerModelCapable(status, Boolean(external));
   const detailerSegmenter = useDetailerSegmenter(detailerCapable, loadedModelKey(status) ?? "");
   const detailerReady = detailerAvailable(status, Boolean(external), detailerSegmenter);
-  // Hires CFG or the Detailer's CFG can turn CFG on for that pass alone; it then reads the negative prompt.
   const negativeEngaged =
     negativeCapable &&
     (negativeMinGuidance === null ||
@@ -2620,12 +2684,9 @@ export function ImagesPage({
     if (target === "negative") setNegativePrompt((p) => withEmbeddingTrigger(p, trigger));
     else setPrompt((p) => withEmbeddingTrigger(p, trigger));
   }, [setPrompt]);
-  // Enhance prompt (FLUX.3's prompt upsampler): stored per family, defaulting to the family's own default. A
-  // restore or "Use as prompt" sets a one-off override that the next toggle or family change drops.
   const upsamplerCapability = promptUpsamplerCapability(status, Boolean(external));
   const enhanceFamilyKey = upsamplerCapability.supported ? (status?.family ?? "") : "";
-  // A family change consumes the override (overrideAfterFamilyChange), a switch to a model or connection without an
-  // upsampler included.
+  // Switching to a model or connection without an upsampler must also consume the override.
   const enhanceTrackKey =
     enhanceFamilyKey || (external || status?.loaded ? ENHANCE_UNSUPPORTED_FAMILY : "");
   useEffect(() => {
@@ -2723,9 +2784,8 @@ export function ImagesPage({
     [selected, selectedThumb],
   );
   const [openingPicture, setOpeningPicture] = useState(false);
-  const livePreviewSrc =
-    busy === "generating" && livePreview ? (genStep?.preview ?? undefined) : undefined;
-  const stagePreviewSrc = pickedDuringRun ? undefined : livePreviewSrc;
+  const livePreviewShown = busy === "generating" && livePreview && hasPreview;
+  const stagePreviewShown = livePreviewShown && !pickedDuringRun;
   const setViewing = useCreateView((s) => s.setViewing);
 
   const ensureSrc = useCallback(async (image: GalleryImage) => {
@@ -2788,7 +2848,7 @@ export function ImagesPage({
 
   const loadGallery = useCallback(async () => {
     try {
-      // Fenced: tiles are actionable during the load, and an older snapshot would undo an action.
+      // Fenced because a pre-pin snapshot could undo a tile action made during the load.
       const page = await fetchWhileStable(
         () => stripEpoch.current,
         () => getGallery(0, PAGE_SIZE),
@@ -2849,7 +2909,6 @@ export function ImagesPage({
     // Bumped FIRST so in-flight reads are discarded.
     stripEpoch.current += 1;
     void (async () => {
-      // Retried: a drag or archive mid-fetch discards it, and nothing else refetches the new image.
       for (let attempt = 0; attempt < PAGE_MAX_ATTEMPTS && refreshSeq.current === ticket; attempt += 1) {
         const epoch = stripEpoch.current;
         const fresh = () => stripEpoch.current === epoch && refreshSeq.current === ticket;
@@ -2922,13 +2981,11 @@ export function ImagesPage({
     [handleInitChange],
   );
 
-  // `via`: "import" names what was not applied in its own toast; "vary" restores silently for the Vary run.
   const restoreSettings = useCallback((image: GalleryImage, exactCaption = false, via: "restore" | "import" | "vary" = "restore"): boolean => {
     if (madeByHand(image)) {
       toast.info("This picture was changed by hand", { description: "There are no settings that would make it again." });
       return false;
     }
-    // An unsupported tab would fall back to Create and pair these settings with Create's draft.
     const reopened = recipeWorkflowTab(image.workflow);
     // Restoring this computer's picture brings the run back here, not to a billed provider.
     const comesHome = via === "restore" && image.model_kind !== "connection" && externalModelId !== null;
@@ -2951,6 +3008,9 @@ export function ImagesPage({
       setExternalModelId(null);
       setSupported(localTabs);
     }
+    restoredRecipe.current = null;
+    // Newer than a pick still loading, whose defaults and rollback must not land on it.
+    if (pickRecipeSuperseded.current) pickRecipeSuperseded.current = () => true;
     const viaConnection = isCloudRun(image);
     if (!viaConnection) localRecipe.current = null;
     // Negative prompt only applies when guidance>0 (the base pass's, or Hires CFG's for the refine pass); do not
@@ -2970,8 +3030,7 @@ export function ImagesPage({
     if (samplerOptions.length > 0) changeSamplerChoice(restoredChoice);
     else setRestoredSampler(restoredChoice);
     setSdChoice(sdControlsFromRecipe(image));
-    // Restore from the BASE batch seed, not this image's derived seed, or a replay with batch_size
-    // advances it again.
+    // Restore the base batch seed, or a batched replay advances the derived seed again.
     if (!viaConnection) setSeed(String(image.batch_seed ?? image.seed));
     if (via === "restore" && image.model_kind !== "connection") {
       const precision = clipPrecisionSelection(image.transformer_quant, image.model_kind);
@@ -2979,7 +3038,7 @@ export function ImagesPage({
       const encoderPrecision = clipTextEncoderPrecisionSelection(image.text_encoder_quant, image.model_kind);
       if (encoderPrecision) setTextEncoderQuant(encoderPrecision);
     }
-    // A Hires fix image records its output size; the Width / Height controls take the base pass.
+    // Hires fix records the output size; Width/Height take the base pass.
     const base = hiresBaseSize(image) ?? xyGridCellSize(image) ?? { width: image.width, height: image.height };
     const limits = connection
       ? sizeLimitsFrom(connectedConditioning(connection))
@@ -2989,6 +3048,7 @@ export function ImagesPage({
     const restored = restorableSize(base.width, base.height, image.workflow, limits);
     setHires(resolveRestoredHires(hiresFromRecipe(image), status?.hires));
     setUpscaleModel(image.upscale_model ?? null);
+    chooseSize();
     setWidth(restored.width);
     setHeight(restored.height);
     setBatchSize(image.batch_size ?? 1);
@@ -3022,8 +3082,6 @@ export function ImagesPage({
     if (maskOptions.onlyMasked !== undefined) setInpaintOnlyMasked(maskOptions.onlyMasked);
     if (maskOptions.padding !== undefined) setInpaintPadding(maskOptions.padding);
     setWorkflow(reopened);
-    // An enhanced run restores the user's prompt with Enhance prompt on, or (exactCaption) the caption it ran with
-    // the toggle off. Records without an outcome leave the toggle alone.
     const enhanceRestore = enhanceRestoreFor(image, exactCaption);
     setPromptFor(reopened, enhanceRestore.prompt);
     if (enhanceRestore.enhance !== null) setEnhanceOverride(enhanceRestore.enhance);
@@ -3057,16 +3115,14 @@ export function ImagesPage({
     } else {
       toast.success("Settings restored to inputs", rescaled);
     }
-    // sd.cpp has no per-request off switch for (word:1.2), so a literal prompt can't be replayed here.
+    // sd.cpp cannot disable (word:1.2) weighting per request, so literal prompts can't be replayed.
     const literal =
       via === "restore"
         ? literalPromptNotApplied(image, engineWeightsPrompt(status), sdCaps)
         : null;
-    // Generate omits (or clamps) the SD controls this load lacks, so name them rather than claim a full restore.
     const notApplied = [
       ...(literal ? [literal] : []),
       ...(via === "restore" && status?.loaded ? sdControlsNotRestored(image, sdCaps) : []),
-      // Restored into the hidden control, which Generate omits: say so, as an import does.
       ...(via === "restore" ? detailerNotApplied(detail.enabled, detailerReady) : []),
       ...(via === "restore" ? fastCfgNotApplied(image.cfg_interval_end, cfgIntervalSupported) : []),
     ];
@@ -3081,12 +3137,10 @@ export function ImagesPage({
       toast.info(`This image was made with ${reloadModel}`, { description: recipeModelReloadNote(image, "image") });
     }
     return true;
-  }, [connectedImageModels, externalModelId, handleInitChange, restoreInputs, setSnapback, setSupported, setExternalModelId, loadedConditioning, changeSamplerChoice, samplerOptions.length, sdCaps, setDetailerOptions, setEnhanceOverride, setPromptFor, setShiftValue, setFastCfgOn, setWorkflow, sizeLimits, status, supported, detailerReady, cfgIntervalSupported]);
+  }, [connectedImageModels, externalModelId, handleInitChange, restoreInputs, setSnapback, setSupported, setExternalModelId, loadedConditioning, changeSamplerChoice, chooseSize, samplerOptions.length, sdCaps, setDetailerOptions, setEnhanceOverride, setPromptFor, setShiftValue, setFastCfgOn, setWorkflow, sizeLimits, status, supported, detailerReady, cfgIntervalSupported]);
 
   // Like dropping an image on ComfyUI: Unsloth's recipe first, else AUTOMATIC1111 / ComfyUI metadata.
   const importFileRef = useRef<HTMLInputElement>(null);
-  // Notified once per loaded model while Only masked is on but that model's pipeline cannot crop, so
-  // the hidden switch never drops the setting silently, whatever turned it on or switched the model.
   const onlyMaskedNotified = useRef<string | null>(null);
   useEffect(() => {
     const key =
@@ -3107,9 +3161,7 @@ export function ImagesPage({
       description: `Not applied: ${missed.join(", ")}. This model or build does not support them.`,
     });
   }, [status, inpaintOnlyMasked, inpaintPadding]);
-  // A later import supersedes one still waiting on the LoRA lookup.
   const importSeq = useRef(0);
-  // The status as of now, for an import resuming after its LoRA lookup.
   const statusRef = useRef(status);
   statusRef.current = status;
   const applyImportedRecipe = useCallback(
@@ -3133,7 +3185,6 @@ export function ImagesPage({
           notes: loraTagNames(recipe.lora_tags).map((n) => `LoRA ${n} (model changed during import)`),
         };
       }
-      // TI hashes: the prompt names each embedding, so on a model that takes them an installed one applies.
       const tiNames = Array.isArray(recipe.textual_inversions)
         ? recipe.textual_inversions.filter((x): x is string => typeof x === "string")
         : [];
@@ -3169,18 +3220,17 @@ export function ImagesPage({
       );
       if (!restoredOk) return false;
       if (settings.seed === null && settings.model_kind !== "connection") setSeed("");
-      // A variation seed this model or workflow cannot apply is named below, not left armed (the backend refuses it).
+      // The backend refuses an inapplicable variation seed, so it must not stay armed.
       if (!variationApplies(merged, sdCaps))
         setSdChoice((c) => ({ ...c, variationSeed: "", variationStrength: 0 }));
       const loaded = status?.display_repo_id ?? status?.repo_id ?? null;
       const quant = typeof recipe.gguf_filename === "string" ? recipe.gguf_filename : null;
       if (settings.model && settings.model !== loaded) {
         toast(`Made with ${settings.model}${quant ? ` (${quant})` : ""}`, {
-          // Loading a model applies its own default steps and guidance.
           description: "Load that model, then load settings from this image again to reproduce it.",
         });
       } else if (settings.model && status?.loaded) {
-        // Same model, another build: null on either side means dense / no quant.
+        // null on either side means dense / no quant.
         const differs = (["gguf_filename", "transformer_quant", "text_encoder_quant", "transformer_cache", "attention_backend"] as const).filter(
           (key) =>
             Object.hasOwn(recipe, key) &&
@@ -3210,7 +3260,6 @@ export function ImagesPage({
         ...hiresNotApplied(hiresFromRecipe(settings), status?.loaded ? status.hires : null),
         ...unknownRecipeKeys(recipe),
       ];
-      // Restored into the hidden control when this model cannot inpaint or SAM 3 is missing: say so.
       notApplied.unshift(...detailerNotApplied(Boolean(settings.detailer), detailerReady));
       if (tiMatch) {
         const { installed, missing } = tiMatch;
@@ -3307,7 +3356,7 @@ export function ImagesPage({
     },
     [applyImportedRecipe],
   );
-  // Desktop: Tauri delivers OS drops as paths and suppresses the DOM drop event.
+  // Tauri delivers OS drops as paths and suppresses the DOM drop event.
   const importNativePath = useCallback(
     async (path: string | undefined) => {
       if (!path) return;
@@ -3341,7 +3390,7 @@ export function ImagesPage({
   const onImportDrop = useCallback(
     (event: DragEvent<HTMLDivElement>) => {
       if (!event.dataTransfer.types.includes("Files")) return;
-      // Claimed even for a file this cannot read, or the browser navigates away to it.
+      // Claimed even for unreadable files, or the browser navigates away to them.
       event.preventDefault();
       const file = Array.from(event.dataTransfer.files).find((f) => f.type.startsWith("image/"));
       if (file) {
@@ -3355,6 +3404,7 @@ export function ImagesPage({
   );
 
   const applyDimensions = (nextWidth: number, nextHeight: number) => {
+    chooseSize();
     const matched = matchAspect(nextWidth, nextHeight);
     setWidth(nextWidth);
     setHeight(nextHeight);
@@ -3362,6 +3412,7 @@ export function ImagesPage({
     setPortrait(matched.portrait);
   };
   const flipDimensions = () => {
+    chooseSize();
     setWidth(height);
     setHeight(width);
     setPortrait((p) => !p);
@@ -3390,7 +3441,7 @@ export function ImagesPage({
     }
   }, [setStatusIfNewest]);
 
-  // Starting a training run unloads the image model, so re-read it on the way back to Create.
+  // Starting a training run unloads the image model.
   const leftForTrain = useRef(false);
   useEffect(() => {
     if (pageMode === "train") {
@@ -3438,14 +3489,11 @@ export function ImagesPage({
     };
   }, [active, ensureSrc, loadGallery, onInitialReady, refreshStatus]);
 
-  // The indicator eject does not run handleUnload, so mirror it minus the unload.
   useEffect(
     () =>
       subscribeModelEjected("image", () => {
         dropResidentState();
-        // That eject cancelled the replacement load, and its progress poll is the only thing that clears
-        // `busy`, which dropResidentState just stopped; leaving it set locks the page. Narrowed to
-        // "loading" so a generation is left alone, and held until the start settles.
+        // The eject cancelled a replacement load, so clear "loading" once the start settles, or the page locks.
         const pending = pendingStart.current;
         if (pending) {
           setBusy((prev) => (prev === "loading" ? "unloading" : prev));
@@ -3476,7 +3524,6 @@ export function ImagesPage({
     [offerLoadAnyway],
   );
 
-  // Poll load-progress until the background load reaches "ready" or "error", updating the persistent toast in place.
   const rememberFinishedLoad = useCallback((target: LastLoad, loaded: DiffusionStatus, recovered = false) => {
     if (!matchesRememberedModel(target, loaded)) return;
     const remembered = withEngagedFamily(target, loaded);
@@ -3502,7 +3549,6 @@ export function ImagesPage({
         const ticket = ++statusTicket.current;
         const loaded = ownDiffusionStatus(await getDiffusionStatus());
         if (seq !== cancelSeq.current) {
-          // Cancelled mid-read: drop it, the unload's own response is authoritative.
           return;
         }
         setStatusIfNewest(ticket, loaded);
@@ -3522,11 +3568,10 @@ export function ImagesPage({
         }
         const started = lastLoad.current;
         const finished = finishedLoadTarget(started, loaded);
-        // An incomplete retired-copy snapshot loaded as the base it copies: Reapply and the recall name that base now.
         lastLoad.current = finished ? retiredSnapshotAsLoaded(finished, loaded) : finished;
         if (lastLoad.current) rememberFinishedLoad(lastLoad.current, loaded, finished !== started);
         setBusy(null);
-        // A fallback-recipe pick takes the loaded family recipe on an untouched form (else SDXL runs 9 steps, CFG 0).
+        // Without the family recipe, a fallback pick can run SDXL at 9 steps, CFG 0.
         const loadedRecipe = loadedRecipeFor(
           pickDefaults.current,
           residentDefaultsKey(
@@ -3549,7 +3594,30 @@ export function ImagesPage({
           setSteps((cur) => (cur === DEFAULT_GEN.steps ? loadedRecipe.steps : cur));
           setGuidance((cur) => (cur === DEFAULT_GEN.guidance ? loadedRecipe.guidance : cur));
         }
-        // Load succeeded: the optimistic quant is now the real one, so drop the pending revert.
+        const awaitsSize = pickAwaitsSize.current;
+        pickAwaitsSize.current = false;
+        if (awaitsSize && !namedPreset.current && !pickRecipeSuperseded.current?.()) {
+          const start = startSizeAfterPick(
+            formSize.current,
+            pageSize.current,
+            loaded.default_size,
+            resolutionFor(loaded.base_repo ?? loaded.repo_id ?? "", {
+              modelKind: loaded.model_kind,
+              transformerQuant: loaded.transformer_quant,
+              transformerQuantSource: loaded.resolved?.transformer_quant?.source,
+            }),
+          );
+          if (start) {
+            setPageSize(start);
+            setWidth(start.width);
+            setHeight(start.height);
+            toast.info(`Picture size set to ${start.width}x${start.height}`, {
+              description: start.fromLoad
+                ? "This model runs on the processor here, so it starts small: 1024x1024 takes more than three times as long. You can choose a larger size at any time."
+                : "This is the usual size for this model.",
+            });
+          }
+        }
         quantRevert.current?.commitRecipeClaim?.();
         quantRevert.current = null;
         setPickInFlight(quantRevert.current !== null);
@@ -3575,11 +3643,9 @@ export function ImagesPage({
           setCanReapply(lastLoadRevert.current.prev != null);
           lastLoadRevert.current = null;
         }
-        // And for the Engine select: a worker that failed before publishing leaves the resident provenance, so the
-        // seed would not move and the next Reapply would replay the failed pick.
+        // A worker failing before publishing leaves the Engine seed unmoved, so Reapply would replay the failed pick.
         setEngineSeed("");
-        // A failed load may have freed a previously-loaded model, so resync to the real backend state, then snap the
-        // Advanced selects to what that state says is loaded.
+        // A failed load may have freed the previous model, so resync before reseeding the selects.
         void refreshStatus().finally(() => setFailedLoadReseed((n) => n + 1));
         return;
       }
@@ -3587,8 +3653,7 @@ export function ImagesPage({
         clearPendingImageLoad();
         pendingRecalledGeneration.current = null;
         pendingEvicted.current = [];
-        // No load in flight and nothing loaded: the load was cancelled or evicted. Terminal, else this
-        // loop spins forever.
+        // No load in flight and nothing loaded means cancelled or evicted; stop polling.
         dismissLoadToast();
         setBusy(null);
         if (quantRevert.current) {
@@ -3617,7 +3682,7 @@ export function ImagesPage({
     pollTimer.current = setTimeout(() => void pollLoadProgress(), 1000);
   }, [dismissLoadToast, refreshStatus, loadToast, offerLoadAnywayFor, rememberFinishedLoad]);
 
-  // The unload failed, so restore the poll and toast. refreshStatus cannot: a first load is not resident.
+  // refreshStatus cannot restore tracking because a first load is not yet resident.
   const restoreLoadTracking = useCallback(() => {
     loadTrackingRestored.current = true;
     setBusy("loading");
@@ -3669,7 +3734,7 @@ export function ImagesPage({
     };
     document.addEventListener("visibilitychange", genVisibilityListener.current);
     genPollTimer.current = setInterval(() => void pollGenerateOnce(), 300);
-  }, [refreshLoadedGallery, refreshStatus]);
+  }, [setGenStep, refreshLoadedGallery, refreshStatus]);
 
   const imageQueue = useImageQueue(active, (finished) => {
     if (finished.some((job) => job.status === "done")) showFinished();
@@ -3680,7 +3745,6 @@ export function ImagesPage({
         if (!latest || (job.finished_at ?? 0) > (latest.finished_at ?? 0)) latest = job;
       }
     }
-    // Newer than the session seed's run (server clock both sides), as a direct Generate's would be, for Reuse last seed.
     if (latest && (latest.finished_at ?? 0) > sessionSeedAt.current) {
       sessionSeedAt.current = latest.finished_at ?? 0;
       setSessionSeed(latest.seed_used);
@@ -3704,22 +3768,19 @@ export function ImagesPage({
     localRun.current = false;
   }, [busy]);
   useEffect(() => {
-    // Busy on a run this page did not start: it is the queue's running job, so Stop targets it by id.
+    // A run this page did not start is the queue's running job, so Stop targets it by id.
     if (queueRunningId && busy === "generating" && !localRun.current && followingJob.current !== queueRunningId) {
-      // A different job: the previous one's Stop state and in-flight acknowledgement do not carry over.
       if (followingJob.current !== null) resetStopState();
       followingJob.current = queueRunningId;
       return;
     }
-    // The followed job ended while another render keeps the page busy: Stop goes back to that render.
     if (!queueRunningId && followingJob.current) followingJob.current = null;
-    // Idle with a job running (also after a gap in its progress, e.g. captioning): follow it once it denoises.
     if (!queueRunningId || busy !== null) return;
     let cancelled = false;
     void (async () => {
       try {
         const p = await getGenerateProgress();
-        // Not denoising yet: the next queue poll (a new jobs array) asks again.
+        // If not denoising yet, the next queue poll asks again.
         if (cancelled || !p.active || !isMounted.current) return;
         resetStopState();
         followingJob.current = queueRunningId;
@@ -3734,12 +3795,12 @@ export function ImagesPage({
     return () => {
       cancelled = true;
     };
-  }, [queueRunningId, busy, resumeGeneratePoll, imageQueue.jobs, resetStopState]);
+  }, [setGenStep, queueRunningId, busy, resumeGeneratePoll, imageQueue.jobs, resetStopState]);
 
   useEffect(() => {
     void (async () => {
       await refreshStatus();
-      // A load runs on the backend as a daemon thread that survives navigation, so resume tracking one still in flight.
+      // A backend load survives navigation, so resume tracking one still in flight.
       let inFlight = false;
       try {
         const p = await readAfterUnload(pendingUnload, () => getDiffusionLoadProgress());
@@ -3765,7 +3826,6 @@ export function ImagesPage({
       }
       if (!inFlight) clearPendingImageLoad();
       setInitialLoadProbe(inFlight ? "loading" : "idle");
-      // Resume tracking a generation started elsewhere so the page shows the in-flight run. Mirrors the video page.
       try {
         const g = await readAfterUnload(pendingUnload, getGenerateProgress);
         if (g.active) {
@@ -3788,9 +3848,9 @@ export function ImagesPage({
       }
       dismissLoadToast();
     };
-  }, [refreshStatus, setStatusIfNewest, dismissLoadToast, pollLoadProgress, resumeGeneratePoll, loadToast, rememberFinishedLoad]);
+  }, [setGenStep, refreshStatus, setStatusIfNewest, dismissLoadToast, pollLoadProgress, resumeGeneratePoll, loadToast, rememberFinishedLoad]);
 
-  // Seed from a resident model's recipe, else flux.1-dev generates garbage at 9 steps.
+  // Without the resident model's recipe, flux.1-dev generates garbage at 9 steps.
   const residentSeeded = useRef(false);
   useEffect(() => {
     const repoId = status?.loaded ? status.repo_id : null;
@@ -3799,8 +3859,6 @@ export function ImagesPage({
     const seedKey = `${repoId}\0${residentDefaults}\0${residentSteps}\0${residentGuidance}`;
     if (seededResident.current === seedKey) return;
     seededResident.current = seedKey;
-    // Wire Reapply to the resident model too: a pipeline by repo id, a GGUF by repo id + file (so an
-    // Engine change on it can take effect). Set before the recipe decision below, a separate question.
     const resident = residentReloadTarget({
       loaded: true,
       repo_id: repoId,
@@ -3811,13 +3869,21 @@ export function ImagesPage({
       component_files: status?.component_files,
     });
     if (resident) lastLoad.current = resident;
-    // A stored recipe is the user's own choice, so it outranks the resident model's defaults on the first seed.
+    // A stored recipe is the user's choice, so it outranks resident defaults on the first seed.
     if (!residentSeeded.current) {
       residentSeeded.current = true;
-      if (imagePresets.storedRecipe) return;
+      if (imagePresets.storedRecipe) {
+        if (loadStartSize && !sameSize(formSize.current, loadStartSize)) chooseSize();
+        return;
+      }
     }
     setPendingModelDefaults(null);
-    // Its canvas is read from the ENGAGED build, so a declined quant request keeps 1024.
+    // Its canvas is read from the engaged build, so a declined quant request keeps 1024.
+    setPageSize({
+      width: localDefaultRecipe.width,
+      height: localDefaultRecipe.height,
+      fromLoad: loadStartSize !== null && !ownStartSize,
+    });
     applyRecipe(localDefaultRecipe);
     setReferenceRaise(null);
   }, [
@@ -3834,12 +3900,15 @@ export function ImagesPage({
     status?.model_kind,
     status?.gguf_filename,
     status?.component_files,
+    loadStartSize,
+    ownStartSize,
+    chooseSize,
+    setPageSize,
   ]);
 
   const loadedEngineKey =
     status?.loaded && status.model_kind === "gguf" ? engineModelKey(status.repo_id, status.gguf_filename) : "";
   const loadedEngine = loadedEngineChoice(status);
-  // Reseed the select when the loaded build changes, during render rather than in an effect.
   if (engineSeed !== `${loadedEngineKey}|${loadedEngine}`) {
     setEngineSeed(`${loadedEngineKey}|${loadedEngine}`);
     setEngineChoice(loadedEngine);
@@ -3850,8 +3919,7 @@ export function ImagesPage({
   useEffect(() => {
     engineSelection.current = { key: loadedEngineKey, choice: engineChoice, stored: engineChoices, forced: engineForced, status: engineStatus };
   }, [loadedEngineKey, engineChoice, engineChoices, engineForced, engineStatus]);
-  // A load's engine: an explicit one it was handed, else the Engine select for the loaded checkpoint, else
-  // the choice that checkpoint last loaded with. GGUF only; Auto omits the field.
+  // GGUF only; Auto omits the engine field.
   const engineFor = useCallback(
     (repoId: string, opts: ImageLoadOptions, advanced: LoadAdvanced) => {
       if (!sendsEngine(opts.kind, opts.filename)) return undefined;
@@ -3863,18 +3931,11 @@ export function ImagesPage({
     [],
   );
 
-  // Reseed the Advanced selects from the LOADED build, so a declined request snaps to what
-  // engaged and Precision never advertises a scheme the model is not running. Keyed on the
-  // LOAD-TIME half of the record: the backend rewrites the speed/attention/cache entries at
-  // GENERATION time, and the whole record threw away a Precision picked but not yet loaded.
-  // Schemes the loaded (else last planned) family or card refuses: disabled in Precision with the reason, and a held
-  // one falls back to Auto rather than being refused at load.
-  // A plan's denials die with the resident it was made beside: a load landing, an eject or an eviction drops them.
+  // A plan's precision denials are dropped when the resident model changes.
   const residentPrecisionKey = precisionResidentKey(status);
   useEffect(() => {
     setPlannedPrecisionOptions(null);
   }, [residentPrecisionKey]);
-  // And with a failed load, which abandons the pick it planned (the selects snap back to the resident build).
   useEffect(() => {
     if (failedLoadReseed > 0) setPlannedPrecisionOptions(null);
   }, [failedLoadReseed]);
@@ -3940,7 +4001,7 @@ export function ImagesPage({
     (repoId: string, preserveSelection = false): LoraSpecInput[] => {
       const sameTarget = repoId === (lastLoad.current?.repoId ?? status?.repo_id ?? null);
       if (!sameTarget && !preserveSelection) return [];
-      // The engine refuses an adapter on a family it cannot adapt, so a kept selection could not be cleared.
+      // The engine refuses adapters on unsupported families, so a kept selection could not be cleared.
       if (sameTarget && status?.loaded && status.engine === "sd_cpp" && !status.supports_lora) return [];
       return loras
         .map((l) => ({ id: l.id.trim(), weight: l.weight }))
@@ -3958,9 +4019,9 @@ export function ImagesPage({
         transformer_quant: transformerQuant === "auto" ? undefined : transformerQuant,
         text_encoder_quant: textEncoderQuant === "auto" ? undefined : textEncoderQuant,
         attention_backend: attentionBackend === "auto" ? undefined : attentionBackend,
-        // Always sent: the backend reads "auto" as no per-load override.
+        // The backend reads "auto" as no per-load override.
         int8_attention: int8Attention,
-        // Only an explicit choice: auto leaves the env switch in charge, as on an older backend.
+        // Only an explicit choice is sent: auto leaves the env switch in charge.
         lora_fuse: loraFuse === "auto" ? undefined : loraFuse,
         memory_mode: memoryMode === "auto" ? undefined : memoryMode,
         transformer_cache: transformerCache === "auto" ? undefined : transformerCache,
@@ -4013,13 +4074,12 @@ export function ImagesPage({
     async (
       repoId: string,
       opts: ImageLoadOptions,
-      // A staged download plans its files at pick time, so the load must use those values.
       pinned?: LoadAdvanced,
       pickToastId?: string,
       reload = false,
     ): Promise<boolean> => {
       if (reload && pinned) {
-        // Baking a LoRA can require dense weights even with both precisions on Auto; a new component file needs fetching.
+        // Baked LoRAs can require dense weights even on Auto, and new component files need fetching.
         if (pinned.loras?.length || pinned.text_encoder_quant || pinned.transformer_quant ||
           pinned.text_encoder_file?.length || pinned.vae_file ||
           status?.resolved?.text_encoder_quant?.source === "explicit" ||
@@ -4039,9 +4099,8 @@ export function ImagesPage({
       const startSeq = cancelSeq.current;
       const startLoad = ++loadSeq.current;
       if (pendingRecalledGeneration.current?.load === "next") pendingRecalledGeneration.current.load = startLoad;
-      // An older pick's Load anyway prompt would retry a model this load supersedes.
       dismissLoadAnyway();
-      // Published now and settled in the finally below, so a cancel waits for the WHOLE path.
+      // Settled on every exit, so a cancel waits for the whole load-start path.
       let settleLoad: () => void = () => {};
       const inFlight = new Promise<void>((resolve) => {
         settleLoad = resolve;
@@ -4058,10 +4117,8 @@ export function ImagesPage({
       loadToast.open(IDLE_PROGRESS, pickToast.take(pickToastId));
       // Snapshot first: a load that fails to START leaves the previous model resident.
       const prevLastLoad = lastLoad.current;
-      // A torchao int8/fp8 transformer takes adapters only at LOAD time and /images/generate then
-      // rejects a new set, so a reload must keep the selection. Ignored by bf16 / bnb-4bit.
+      // torchao int8/fp8 takes adapters only at load time, so a reload must keep the LoRA selection.
       const picked = pinned ?? currentLoadAdvanced(repoId);
-      // A native pick drops what the native engine refuses (explicit precision, separate component files).
       const advanced = nativeLoadAdvanced(
         picked,
         engineFor(repoId, opts, picked),
@@ -4093,7 +4150,6 @@ export function ImagesPage({
         () => void retryLoadRef.current?.(repoId, opts, { ...picked, allow_oversized_load: true }),
       );
       lastLoadAttempt.current = { overrideSent, retry: retryOversized };
-      // The POST may first save the chat model's context; show that on this load's toast meanwhile.
       const savePoll = watchSavingPhase(getDiffusionLoadProgress, () => {
         if (startSeq === cancelSeq.current && startLoad === loadSeq.current) {
           loadToast.update(SAVING_PROGRESS);
@@ -4137,8 +4193,7 @@ export function ImagesPage({
         lastLoad.current = prevLastLoad;
         setCanReapply(prevLastLoad != null);
         lastLoadRevert.current = null;
-        // A refused load keeps the resident model and its provenance, so the seed would not move: reseed the
-        // Engine select from the resident build rather than replay the refused pick on the next Reapply.
+        // A refused load leaves the Engine seed unmoved, so reset it or Reapply would replay the refused pick.
         setEngineSeed("");
         dismissLoadToast();
         if (!offerLoadAnywayFor(err)) reportLoadFailure(err, "Failed to start load");
@@ -4151,9 +4206,7 @@ export function ImagesPage({
       }
       if (startSeq !== cancelSeq.current) {
         pendingEvicted.current = [];
-        // Cancelled during the start request: the unload it sent may have landed before this load
-        // registered, leaving it running with no toast and no Cancel. The load exists as of this
-        // line, so unload once more, unless a NEWER load has taken the page.
+        // The cancel's unload may have preceded this load's registration, so unload again unless superseded.
         if (startLoad === loadSeq.current) {
           try {
             await unloadDiffusionModel();
@@ -4227,7 +4280,7 @@ export function ImagesPage({
     [supported, setWorkflow, setPromptFor, handleInitChange, showSource],
   );
   const pendingLibraryEdit = useImageEditHandoffStore((s) => s.pending);
-  // Held until the loaded model's workflows are known, or a later snap to Create drops the source.
+  // Held until workflows are known, or a later snap to Create drops the source.
   const capabilitiesKnown = external
     ? supported !== null
     : status !== null && (!status.loaded || supported !== null);
@@ -4259,7 +4312,6 @@ export function ImagesPage({
   const pendingStagedLoad = useRef<{
     repoId: string;
     opts: ImageLoadOptions;
-    // Staging does not set `busy`, so the user can change settings while the download runs.
     advanced: LoadAdvanced;
     token: number;
     toastId?: string;
@@ -4271,7 +4323,6 @@ export function ImagesPage({
   handleLoadRef.current = handleLoad;
   // Both diffusion pages stay mounted and a load evicts the GPU holder, so defer until visible.
   const stagedLoadDeferred = useRef(false);
-  // `owned` is read BEFORE the call, so a newer pick's label is left alone.
   const runStagedLoad = useCallback(
     (pending: NonNullable<typeof pendingStagedLoad.current>) => {
       if (pendingStagedLoad.current === pending) pendingStagedLoad.current = null;
@@ -4333,9 +4384,8 @@ export function ImagesPage({
       pickToast.dismiss(pendingStagedLoad.current?.toastId);
       pendingStagedLoad.current = null;
       stagedLoadDeferred.current = false;
-      // The canceled pick planned the Precision denials; the resident build's status describes the next load again.
       setPlannedPrecisionOptions(null);
-      // Staging starts no load, so the optimistic label must be reverted here, for this job's pick only.
+      // Staging starts no load, so revert the optimistic label here, for this job's pick only.
       if (quantRevert.current && quantRevert.current === stagedQuantRevert.current) {
         revertPick(quantRevert.current);
         quantRevert.current = null;
@@ -4398,7 +4448,6 @@ export function ImagesPage({
     if (pending) runStagedLoad(pending);
   }, [active, runStagedLoad]);
 
-  // Image models can need a separate text encoder/VAE repo, so plan on every Hub pick.
   const requestDownloadPlan = useCallback(
     (
       repoId: string,
@@ -4406,7 +4455,7 @@ export function ImagesPage({
       picked: LoadAdvanced,
       displayRepoId?: string,
     ) => {
-      // Normalised exactly as handleLoad does, so the plan describes the load that will run.
+      // Normalised as handleLoad does, so the plan matches the load.
       const advanced = nativeLoadAdvanced(
         picked,
         engineFor(repoId, opts, picked),
@@ -4415,7 +4464,7 @@ export function ImagesPage({
       );
       return getDiffusionDownloadPlan({
         model_path: repoId,
-        // A retired copy's snapshot plans as its path: the display id lets the plan redirect it as the load will.
+        // The display id lets the plan redirect a retired copy's snapshot as the load will.
         ...(displayRepoId ? { display_repo_id: displayRepoId } : {}),
         gguf_filename: opts.filename,
         base_repo: opts.baseRepo,
@@ -4434,7 +4483,7 @@ export function ImagesPage({
         // A baked LoRA always runs the dense build path, which changes the file set.
         loras: advanced.loras,
         gpu_ids: advanced.gpu_ids,
-        // A Load anyway retry sends it on the plan too, or the plan refuses the pick again.
+        // A Load anyway retry must send it on the plan too, or the plan refuses the pick.
         allow_oversized_load: advanced.allow_oversized_load,
         ...componentFileFields(opts.kind, advanced.text_encoder_file, advanced.vae_file),
       });
@@ -4450,26 +4499,19 @@ export function ImagesPage({
       token?: number,
       familyOverrideRequired = false,
       downloadSnapshot?: LoadAdvanced,
-      // A reload of the resident model loads whatever the picker's Load / Download only action says.
       forceLoad = false,
       reloadSnapshot?: LoadAdvanced,
     ): Promise<boolean> => {
       const downloadOnly =
         downloadSnapshot !== undefined || (!forceLoad && modelSelectionAction === "download");
-      // Read before the first await: a confirmed Load anyway retry sets it only around this call.
+      // Read before the first await: a Load anyway retry sets it only around this call.
       const oversizedRetry = oversizedLoadOnce.current && !downloadOnly;
-      // Staging never sets `busy`, so a second pick passes the guard while this plan is in flight, and
-      // plans resolve in response order rather than pick order. Bumped before the non-hub return too, so
-      // a local pick invalidates an in-flight hub plan. Never for a download-only pick: it supersedes
-      // nothing, and retiring the sequence made the load it interrupted fail its own stale check below
-      // and return silently, leaving the selected model neither staged nor loaded.
+      // Not bumped for download-only picks, or the interrupted load fails its stale check silently.
       const pick = downloadOnly ? pickSeq.current : ++pickSeq.current;
       if (!downloadOnly) dismissLoadAnyway();
-      // The previous pick's staged intent dies with it: a pick that stages nothing never calls
-      // stage(), so the queue keeps the older job and its onReady loads the abandoned model.
-      // Only load intents have an owner; a download-only pick holds no token and answers true.
+      // A pick that stages nothing must still drop the previous staged load.
       const owns = () => token === undefined || downloadOnly || pickGuard.holds(token);
-      // Hidden mid-plan (pickGuard.release) and still the newest pick: nothing else settles it, so take it back.
+      // A pick released mid-plan but still newest must be reverted here.
       const dropReleasedPick = (owned: PickRevert | null) => {
         if (downloadOnly || downloadSnapshot || pick !== pickSeq.current) return;
         if (!pickReleasedWhileNewest(pickGuard, token)) return;
@@ -4500,15 +4542,14 @@ export function ImagesPage({
               vae_file: picked.vaeFile || undefined,
             }
           : a;
-      // ONE snapshot for the plan and the load it fires: the download runs for minutes without setting `busy`.
+      // One snapshot for the plan and its load.
       let advanced = reloadSnapshot ?? downloadSnapshot ?? withPicked(currentLoadAdvanced(repoId, familyOverrideRequired));
-      // Only the backend knows if a retired FLUX.3 copy is complete: plan it so an incomplete one stages its base.
+      // Plan retired FLUX.3 copies: only the backend knows if one is complete.
       const retiredSnapshot = isRetiredCopySnapshot({ repoId, displayRepoId: opts.displayRepoId });
       if (retiredSnapshot) source = "hub";
       const localPipeline = source === "local" && opts.kind === "pipeline" && !downloadOnly;
-      // The retry's override rides the same snapshot, so its plan and its load both carry it.
       if (oversizedRetry) advanced = { ...advanced, allow_oversized_load: true };
-      // Resolve the engine into the snapshot, so the plan and the load it fires cannot read different selects.
+      // Resolve the engine into the snapshot so plan and load cannot differ.
       if (!advanced.engine && sendsEngine(opts.kind, opts.filename)) {
         advanced = { ...advanced, engine: engineFor(repoId, opts, advanced) ?? "auto" };
       }
@@ -4518,12 +4559,11 @@ export function ImagesPage({
           return handleLoadRef.current(repoId, opts, reloadSnapshot ? { ...advanced, local_files_only: true } : advanced);
         }
       }
-      // Label with the repo actually fetched (a vendor id's unsloth mirror), not the picked id.
       const showPickToast = () => pickToast.show(downloadRepoIdFor(opts.displayRepoId ?? repoId, currentMediaCatalog().image));
       let pickToastId = downloadOnly ? undefined : showPickToast();
-      // Read before the await: a pick made meanwhile replaces quantRevert. Download-only owns no slot.
+      // Read before the await: a later pick replaces quantRevert.
       const ownRevert = downloadSnapshot || downloadOnly ? null : quantRevert.current;
-      // Acted on outside the try: a throwing refusal would otherwise fall through to the load.
+      // Acted on outside the try, or a throwing refusal would fall through to the load.
       let incompatible: string | null = null;
       let incompatibleCode: string | null = null;
       const controller = downloadOnly ? null : new AbortController();
@@ -4538,7 +4578,7 @@ export function ImagesPage({
             ? requestDownloadPlan(repoId, opts, advanced, opts.displayRepoId)
             : requestDownloadPlan(localPipeline ? repoId : opts.displayRepoId ?? repoId, opts, advanced),
         );
-        // A pinned snapshot needs only its companions. A retired snapshot needs every returned file.
+        // A retired snapshot needs every returned file; a pinned one only its companions.
         const entries = retiredSnapshot
           ? diffusionStagingEntries(plan.entries, repoId, { filename: opts.filename })
           : diffusionStagingEntries(plan.entries, repoId, opts);
@@ -4555,7 +4595,6 @@ export function ImagesPage({
             toast.error("Some required files could not be checked. Try selecting the model again.");
             return false;
           }
-          // A pinned pipeline plans by logical id but loads a local folder with its own encoder.
           const pinnedPipeline = localPipeline || (opts.kind === "pipeline" && opts.displayRepoId && !retiredSnapshot);
           const canUpgrade = !pinnedPipeline && canChooseImageEncoder(plan)
             && (!advanced.text_encoder_quant || advanced.text_encoder_quant === "auto")
@@ -4579,7 +4618,7 @@ export function ImagesPage({
             }
             if (choice) {
               ({ plan, entries } = choice);
-              // Once the approved files are staged, the load must not fetch anything else.
+              // Once approved files are staged, the load must fetch nothing else.
               advanced = { ...advanced, local_files_only: true };
               if (canUpgrade) {
                 advanced = choice.upgrade
@@ -4589,7 +4628,6 @@ export function ImagesPage({
             }
           }
         }
-        // Only load intents are superseded; accepted downloads keep their own plans.
         if (superseded()) {
           pickToast.dismiss(pickToastId);
           dropReleasedPick(ownRevert);
@@ -4620,7 +4658,7 @@ export function ImagesPage({
             stagedQuantRevert.current = ownRevert;
           }
           if (downloadOnly) {
-            // Same files queued twice would download twice and the second start could come back "busy".
+            // Queuing the same files twice can make the second start return "busy".
             if (queuedDownloadKeys().has(planKey(entries))) return true;
             downloadOnlyPlans.current.push(entries);
             if (stagedPlan.current === null) {
@@ -4630,7 +4668,6 @@ export function ImagesPage({
           } else {
             pendingLoadEntries.current = entries;
             const pending = pendingStagedLoad.current;
-            // Keep companion downloads tied to the pick even when hosted in a different repo.
             const downloadName = stagedDownloadLabel(entries, opts.displayRepoId ?? repoId);
             if (downloadOnlyPlans.current.length === 0 && pending) {
               stagedPlan.current = { token: pending.token };
@@ -4647,7 +4684,7 @@ export function ImagesPage({
           dropReleasedPick(ownRevert);
           return true;
         }
-        // Not a plan failure: the fallback load below would run on the budget the user replaced.
+        // A VRAM budget save error must not reach the fallback load.
         if (error instanceof VramBudgetSaveError) {
           pickToast.dismiss(pickToastId);
           if (ownRevert && quantRevert.current === ownRevert) {
@@ -4697,7 +4734,6 @@ export function ImagesPage({
         toast.info("No downloads were planned for this selection");
         return true;
       }
-      // No approved transfer: load cached files only, even if the Hub is reachable again.
       advanced = { ...advanced, local_files_only: true };
       return handleLoadRef.current(repoId, opts, advanced, pickToastId);
     },
@@ -4753,7 +4789,6 @@ export function ImagesPage({
     dismissLoadAnyway();
   }, [pickToast, dismissLoadAnyway]);
 
-  // The backend rejects a gguf load with no filename, so name the file from the listing first.
   const loadGgufRepoPick = useCallback(
     async (
       repoId: string,
@@ -4801,7 +4836,7 @@ export function ImagesPage({
     [applyImageModelDefaults, currentLoadAdvanced, loadOrStage, modelSelectionAction, pickGuard, quant, revertPick],
   );
 
-  // Both pages stay mounted, so a hidden page must not load after the user switched.
+  // Both pages stay mounted, so a hidden page must not load.
   useEffect(() => {
     if (!active) {
       pickGuard.release();
@@ -4817,12 +4852,11 @@ export function ImagesPage({
     if (!active) return;
     if (!imagePresets.hydrated) return;
     const wanted = routeSearch?.model;
-    // Release the marker once the query is gone, or re-picking the same file is a dead click.
+    // Reset once the query is gone, or re-picking the same file does nothing.
     if (!wanted) {
       handledRouteModel.current = null;
       return;
     }
-    // `routeSearch` is rebuilt every render, so depend on the two fields.
     const routed = { quant: routeSearch?.quant, ggufQuant: routeSearch?.ggufQuant };
     const routedFilename = routedImageFilename(routed);
     const routedLabel = routedFilename ? null : routedGgufLabel(routed);
@@ -4835,7 +4869,6 @@ export function ImagesPage({
       confirmLinkedModel(wanted, () => void navigateSelf({ to: "/images", search: linked, replace: true }));
       return;
     }
-    // A Download only arrival owns nothing and must leave a staging load its claim.
     const downloadOnlyPick = modelSelectionAction === "download";
     const token = downloadOnlyPick ? undefined : pickGuard.claim();
     if (!downloadOnlyPick) {
@@ -4895,6 +4928,7 @@ export function ImagesPage({
     revertPick,
   ]);
 
+  // A counter, not effect cleanup: clearing the query must not cancel its own lookup.
   const routedItem = active ? routeSearch?.item : undefined;
   useEffect(() => {
     if (!routedItem) return;
@@ -4902,16 +4936,14 @@ export function ImagesPage({
     setViewing(`image:${routedItem}`);
   }, [routedItem, navigateSelf, setViewing]);
 
-  // `keepLoras` carries the selection even when this page did not load the resident model.
   const reapplyLoad = useCallback((keepLoras: boolean): boolean => {
-    // Against the current status: another client may have replaced the model this page last loaded.
+    // Another client may have replaced the model this page last loaded.
     const l = reapplyTarget(lastLoad.current, status);
     if (!l) return false;
     const opts = { kind: l.kind, filename: l.filename, displayRepoId: l.displayRepoId, baseRepo: l.baseRepo };
-    // An engine change reads the other engine's companion files: plan and stage them first.
     if (reapplyChangesEngine(engineChoice, status)) {
       void loadOrStage(l.repoId, opts, reloadSource(l.repoId), undefined, true, undefined, true).then((started) => {
-        // A stage that never loads must not leave a Generate waiting for some later load.
+        // A stage that never loads must not leave a Generate waiting.
         if (!started && pendingRecalledGeneration.current?.load === "next") pendingRecalledGeneration.current = null;
       });
       return true;
@@ -4954,7 +4986,7 @@ export function ImagesPage({
     },
   });
 
-  // INT8 / FP8 builds take LoRAs only at load: reload via the Reapply path, then generate.
+  // INT8 / FP8 builds take LoRAs only at load.
   const reloadWithLoras = useCallback(
     (thenGenerate: boolean) => {
       if (busy !== null || !status?.loaded || !status.repo_id) return;
@@ -4991,15 +5023,13 @@ export function ImagesPage({
     [busy, status, workflow, reapplyLoad],
   );
 
-  // The LoRA note's action: the same GGUF pick, on the native engine. A resident model the page did not load
-  // reloads from its status, which names the checkpoint.
   const handleNativeReload = useCallback(() => {
     const l = nativeReloadTarget(lastLoad.current, status);
     if (!l) return;
     setEngineChoice("sd_cpp");
     // Now, not on the next render: the plan and the staged snapshot read the select through this ref.
     engineSelection.current = { ...engineSelection.current, choice: "sd_cpp" };
-    // Through the plan, which stages the native companions (VAE / text encoders) the diffusers load never fetched.
+    // Goes through the plan to stage native companions the diffusers load never fetched.
     void loadOrStage(
       l.repoId,
       { kind: l.kind, filename: l.filename, displayRepoId: l.displayRepoId, baseRepo: l.baseRepo },
@@ -5011,7 +5041,6 @@ export function ImagesPage({
     );
   }, [loadOrStage, status]);
 
-  // Every pick supersedes the previous one; direct-local branches bypass loadOrStage.
   const abandonPick = useCallback(() => {
     if (quantRevert.current) {
       revertPick(quantRevert.current);
@@ -5022,9 +5051,8 @@ export function ImagesPage({
 
   const handleModelSelect = useCallback(
     (id: string, meta: ModelSelectorChangeMeta) => {
-      // A Download only selection does not take over the page, or a staged load never loads.
       const downloadOnlyPick = modelSelectionAction === "download";
-      // The backend 409s a second load; download-only picks submit none, so allow them.
+      // Download-only picks submit no load, so they pass while busy.
       if (busy !== null && !downloadOnlyPick) return;
       if (!downloadOnlyPick || meta.source === "external") pendingConsent.current?.abort();
       if (meta.source === "external") {
@@ -5042,7 +5070,6 @@ export function ImagesPage({
       }
       if (!downloadOnlyPick) setExternalModelId(null);
       if (!downloadOnlyPick) beginPick();
-      // Before any branch, since staging never sets `busy`.
       const token = downloadOnlyPick ? undefined : pickGuard.claim();
       const stillOwnsPick = (): boolean => token !== undefined && pickGuard.holds(token);
       const pipelineTarget = diffusionPipelineLoadTarget(id, meta);
@@ -5052,8 +5079,7 @@ export function ImagesPage({
       if (!downloadOnlyPick && !familyOverrideRequired) setFamilyOverride("auto");
       const spec = loadSpecFor(id, currentMediaCatalog().image);
       if (spec && spec.kind !== "gguf") {
-      // Carried forward: a superseded staged pick left its optimistic state, which must not be snapshotted.
-        // Download only relabels nothing and claims no revert: quantRevert is ONE slot a staged load may own.
+        // quantRevert is one slot a staged load may own; download-only must not claim it.
         const revert: PickRevert | null = downloadOnlyPick
           ? null
           : (quantRevert.current ?? { prev: quant, steps, guidance });
@@ -5134,7 +5160,7 @@ export function ImagesPage({
         });
         return;
       }
-      // The pipeline route rejects a bare file, and only after evicting the resident model.
+      // The pipeline route rejects a bare file only after evicting the resident model.
       if (meta.source === "local" && id.toLowerCase().endsWith(".safetensors")) {
         const norm = id.replace(/\\/g, "/");
         const slash = norm.lastIndexOf("/");
@@ -5158,7 +5184,6 @@ export function ImagesPage({
         });
         return;
       }
-      // The backend rejects a pipeline load of a single-file GGUF repo.
       if (spec?.kind === "gguf" || meta.ggufVariant) {
         void loadGgufRepoPick(
           id,
@@ -5170,7 +5195,6 @@ export function ImagesPage({
         return;
       }
       if (!pipelineTarget.onDevice && !id.toLowerCase().startsWith("unsloth/")) {
-        // A refused Download only pick retires nothing: it never claimed the page.
         toast.error("Only unsloth or on-device image models can be loaded here");
         if (!downloadOnlyPick) abandonPick();
         return;
@@ -5245,7 +5269,7 @@ export function ImagesPage({
       setQuant(null);
       restoredRecipe.current = null;
       applyImageModelDefaults(args.baseRepo, "auto", true);
-      // Sent with the load: an int8 / fp8 build takes adapters only at load time and refuses one picked after.
+      // int8 / fp8 builds take adapters only at load time.
       const deployLoras: LoraSpecInput[] = [{ id: stem, weight: 1 }];
       const prevLoras = loras;
       setLoras(deployLoras);
@@ -5321,7 +5345,7 @@ export function ImagesPage({
 
     pendingUnload.current = unload().finally(() => {
       pendingUnload.current = null;
-      // Not an unconditional clear: a restore may have set "loading" deliberately.
+      // Not an unconditional clear: a restore may have set "loading".
       setBusy((prev) => (prev === "unloading" ? null : prev));
     });
     return pendingUnload.current;
@@ -5330,7 +5354,6 @@ export function ImagesPage({
   const ejecting = useRef(false);
   const handleEject = useCallback(() => ejectWithToast(ejecting, handleUnload), [handleUnload]);
 
-  // The unload cancels the load; it leaves only cache, so reloading resumes.
   const handleCancelLoad = useCallback(async () => {
     const wasLoading = busy === "loading";
     if (await handleUnload()) {
@@ -5339,7 +5362,7 @@ export function ImagesPage({
       });
       return;
     }
-    // Already restored in handleUnload; a second restore would duplicate the toast and poll.
+    // handleUnload may have restored already; twice would duplicate the toast and poll.
     if (!wasLoading || loadTrackingRestored.current) return;
     restoreLoadTracking();
   }, [busy, handleUnload, restoreLoadTracking]);
@@ -5395,7 +5418,7 @@ export function ImagesPage({
     fittedHeight = fitted.height;
   }
 
-  // Width / Height are shared with Create: raise once per load on Reference, restore on leaving unless changed.
+  // Width / Height are shared with Create, so leaving Reference restores them unless they were changed.
   const referenceKey = workflow === "reference" && buildKey ? buildKey : null;
   if (referenceKey !== null && referenceKey !== referenceRaise?.key) {
     const raised = raiseToEditResolution(
@@ -5465,7 +5488,6 @@ export function ImagesPage({
   );
   const presetsCopy = familyPresetsCopy(loadedFamily);
   const showOfficialPresets = !external && sizeLimits.maxSide > MAX_OUTPUT_DEFAULT && officialPresets.length > 0;
-  // "Picture" where the family's prompts name the inputs <Picture N> (MiniMax-H3-Image), else "Image".
   const imageWord = inputImageWord(cloud ? null : loadedFamily);
   const painter: "inpaint" | "localized" | null = !initImage
     ? null
@@ -5581,6 +5603,7 @@ export function ImagesPage({
         onPick={(key, turned) => {
           const [a, b] = ASPECT_RATIOS[key];
           const next = matchSourceSize(turned ? b : a, turned ? a : b, Math.sqrt(width * height), sizeLimits);
+          chooseSize();
           setWidth(next.width);
           setHeight(next.height);
           setAspect(key);
@@ -5621,6 +5644,7 @@ export function ImagesPage({
           onChange={(v) => {
             const preset = officialPresets.find((p) => `${p.width}x${p.height}` === v);
             if (!preset) return;
+            chooseSize();
             setWidth(preset.width);
             setHeight(preset.height);
             const m = matchAspect(preset.width, preset.height);
@@ -5674,11 +5698,11 @@ export function ImagesPage({
     const next = tierSettings(tier, tierNow, sizeLimits);
     setSteps(next.steps);
     setGuidance(next.guidance);
+    if (!sameSize(next, tierNow)) chooseSize();
     setWidth(next.width);
     setHeight(next.height);
   };
 
-  // toQueue: the runs go to the server queue instead of running here.
   const computerProblem = lost
     ? `${lost.provider_name} cannot make images right now. Pick another model under Run on, or wait for it.`
     : checkingPick
@@ -5692,12 +5716,10 @@ export function ImagesPage({
       toast.error(computerProblem);
       return;
     }
-    // A model switch in flight replaces the resident model; the backend refuses the run meanwhile (409).
     if (!external && quantRevert.current) {
       toast.info("Finish switching models first", { description: "Generate turns back on once the new model has loaded." });
       return;
     }
-    // Compare, Vary and Queue land here too: none of them can run a selection the build did not bake.
     if (!external && loraReload) {
       toast.error(LORA_RELOAD_TITLE, {
         description: loraReload,
@@ -5837,7 +5859,7 @@ export function ImagesPage({
       ? { ...sdChoice, variationSeed: String(vary.variationSeed), variationStrength: vary.strength }
       : sdChoice;
     const varying = Boolean(sdCaps?.variation_seed) && workflow === "create" && runChoice.variationStrength > 0;
-    // A compare grid checks it at any form strength: a Var. strength axis can engage it with the form's at 0.
+    // A compare Var. strength axis can engage variation while the form's strength is 0.
     const checkVariation = varying || (compareOnce.current !== null && Boolean(sdCaps?.variation_seed));
     if (checkVariation && runChoice.variationSeed.trim() && parseVariationSeed(runChoice.variationSeed) === null) {
       toast.error("Variation seed must be an integer from 0 to 4294967295");
@@ -5858,13 +5880,10 @@ export function ImagesPage({
 
     const runs = Number.isFinite(count) && count >= 1 ? Math.floor(count) : 1;
     if (runs !== count) setCount(runs);
-    // A compare grid sends one request per cell, in the order compare/ chose.
     const compare = compareOnce.current;
     const runTotal = compare ? compare.cellCount : runs;
 
-    // An explicit seed near the 2**53-1 backend cap can overflow once the per-run and in-batch
-    // offsets are added, 422ing a later run after earlier images generated. Fail before GPU work. A compare grid adds
-    // no offset (every cell runs at batch size 1 on the base seed or its Seed axis value, both already in range).
+    // An explicit seed near 2**53-1 can overflow with run offsets and 422 a later run.
     if (!compare && baseSeed > Number.MAX_SAFE_INTEGER - (runs * batchSize - 1)) {
       toast.error("Seed too large for this run count and batch size; use a smaller seed");
       return;
@@ -5880,7 +5899,7 @@ export function ImagesPage({
       const runBaseSeed = varying ? baseSeed : baseSeed + i * batchSize;
       return compareRequest(compare, i, baseSeed, {
         prompt: prompt.trim(),
-        // Only send a negative prompt when guidance uses it, so the recipe does not record one the model ignored.
+        // Unused negative prompts stay out of the recipe.
         negative_prompt: negativeEngaged ? negativePrompt.trim() || undefined : undefined,
         width: omitSize ? undefined : (draft?.width ?? w),
         height: omitSize ? undefined : (draft?.height ?? h),
@@ -5892,8 +5911,6 @@ export function ImagesPage({
         batch_size: batchSize,
         source_image_id: usesInit ? (initSourceId ?? undefined) : undefined,
         snapback: isEdit && snapback ? true : undefined,
-        // Transform/Inpaint/Extend send the source image (and mask) with a strength; the backend
-        // derives output size from the image.
         init_image: condInit,
         mask_image: condMask,
         strength: condStrength,
@@ -5907,8 +5924,7 @@ export function ImagesPage({
         ...sdControlsRequestFields(
           sdCaps,
           runChoice,
-          // A compare grid keeps the form's variation seed for every cell (its axis, if any, replaces it), so
-          // only the swept setting differs between cells.
+          // Compare cells share the form's variation seed so only the swept setting differs.
           baseVariationSeed !== null ? (baseVariationSeed + (compare ? 0 : i * batchSize)) % 2 ** 32 : null,
           varying,
           !controlnetEngaged,
@@ -5919,17 +5935,15 @@ export function ImagesPage({
         ...(exact !== null && exact !== prompt.trim() ? { prompt: exact, saved_prompt: prompt.trim() } : {}),
         ...condFields,
         ...detailerRequestField(detailerOn, detailerReady, detailerOptions),
-        // Drop empty and zero-weight rows and trim hand-typed repo ids, so the recipe records only
-        // adapters that applied. Gated on loraCapable, since a restore can leave adapters in state.
+        // Gated on loraCapable: a restore can leave adapters in state.
         loras: (() => {
           if (!loraCapable) return undefined;
           const active = loras
             .map((l) => ({ id: l.id.trim(), weight: l.weight }))
             .filter((l) => l.id && l.weight > 0);
-          // [] (not omitted): the server reads an omitted list as the load's adapters, as /v1 does.
+          // [] (not omitted): the server reads an omitted list as the load's adapters.
           return active;
         })(),
-        // ControlNet: sent only when a model + control image are chosen; v1 conditions plain text-to-image only.
         controlnet:
           controlnetCapable && controlnetId && controlImage && workflow === "create"
             ? {
@@ -5947,7 +5961,6 @@ export function ImagesPage({
       });
     };
 
-    // Saved only once the request passes validation, so a rejected attempt is not kept.
     saveLastPrompt(`images:${workflow}`, prompt);
     if (toQueue && !compare && !external) {
       try {
@@ -5972,8 +5985,6 @@ export function ImagesPage({
     cancelAbort.current = null;
     runToken.current += 1;
     runTarget.current = external ? "connection" : undefined;
-    // Poll the backend's per-step progress across the whole run. A named poll body also serves the
-    // visibilitychange listener, so a throttled tab catches up when visible.
     let pollInFlight = false;
     // As the response does at the end: the first image of the batch is the one on the stage.
     const watchFinished = createFinishedImageWatch(showFinished);
@@ -6005,7 +6016,7 @@ export function ImagesPage({
     };
     document.addEventListener("visibilitychange", genVisibilityListener.current);
     genPollTimer.current = setInterval(() => void pollGenerateOnce(), 300);
-    // Captured BEFORE the first POST: settleLostGeneration needs a record outside it as proof.
+    // Captured before the first POST: settleLostGeneration takes a record outside this set as proof.
     const knownIds = new Set(galleryCache.images.map((image) => image.id));
     // Not crypto.randomUUID: a LAN Studio over plain http is not a secure context.
     const sequenceId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
@@ -6017,8 +6028,7 @@ export function ImagesPage({
     };
     try {
       for (let i = 0; i < runTotal; i++) {
-        // Stop issuing more GPU generations once the page unmounted or Stop was pressed: the backend
-        // cancel only reaches the denoise in flight, so a count > 1 request would run on.
+        // Backend cancel reaches only the denoise in flight, so stop issuing runs here.
         if (
           !shouldContinueGenerating({
             mounted: isMounted.current,
@@ -6026,15 +6036,14 @@ export function ImagesPage({
           })
         )
           break;
-        // Include pages loaded during earlier runs before freezing this POST's baseline.
+        // Include pages loaded by earlier runs before freezing the baseline.
         galleryCache.images.forEach((image) => knownIds.add(image.id));
         const probeBaseline = newRecordProbeBaseline(
           galleryCache.images,
           galleryCache.hasMore,
           knownIds,
         );
-        // Offset runs by the batch size: the native engine seeds image j at seed+j, so a +1 offset
-        // would regenerate batch-mates.
+        // Offset by batch size: the native engine seeds image j at seed+j.
         const runBaseSeed = varying ? baseSeed : baseSeed + i * batchSize;
         let res: DiffusionGenerateResponse;
         const pending = createGalleryIdleRefresh<GalleryImage>(refreshLoadedGallery);
@@ -6042,7 +6051,7 @@ export function ImagesPage({
         try {
           res = await generateDiffusionImage(requestFor(i), { id: sequenceId, more: i < runTotal - 1 });
         } catch (err) {
-          // The tunnel caps the response near 100s; retrying would duplicate the work.
+          // The tunnel caps responses near 100s; retrying would duplicate the work.
           if (!(err instanceof GenerateResponseLostError)) throw err;
           runsLeft -= 1;
           await settleLostGeneration(() => isMounted.current, probeBaseline, pending.sawActive);
@@ -6053,7 +6062,6 @@ export function ImagesPage({
           const gained = recoveredGalleryItems(probeBaseline, [...galleryCache.images, ...pending.archived()]);
           compare?.onImages(i, gained);
           gained.forEach((image) => knownIds.add(image.id));
-          // No records came back: Reuse last seed takes the sent seed, unless a later queued run already set one.
           const gainedAt = Math.max(0, ...gained.map((image) => image.created_at));
           if (!cloud && gainedAt >= sessionSeedAt.current) {
             sessionSeedAt.current = gainedAt;
@@ -6062,14 +6070,13 @@ export function ImagesPage({
           setGenDone(i + 1);
           continue;
         } finally {
-          // Archive and delete requests can finish while a lost response is settling.
           pendingGallery.current = null;
         }
         runsLeft -= 1;
         if (!isMounted.current) break;
-        // Sorted, not prepended: one may have been dragged ahead.
+        // Not prepended: new images are unpinned and sort after the pinned group.
         stripEpoch.current += 1;
-        // Deduplicated: a resync may already have fetched the record.
+        // A resync may already have fetched the record.
         const visibleImages = pending.remaining(res.images);
         setImages((prev) => mergeGenerated(prev, visibleImages));
         showOnWall();
@@ -6115,7 +6122,6 @@ export function ImagesPage({
       }
     } catch (err) {
       setStageView("paint");
-      // A stopped or failed batch keeps the images it had finished.
       if (batchSize > 1 && isMounted.current) refreshLoadedGallery();
       const msg = err instanceof Error ? err.message : "Image generation failed";
       // Only a Stop the backend confirmed explains an error away.
@@ -6124,7 +6130,7 @@ export function ImagesPage({
         stopRequested: cancelRequested.current && cancelAcked.current,
       });
       const offerAnyway = report && shouldOfferGenerateAnyway({ error: err, allowOversizedSent });
-      // Not for a compare cell: the queued retry would run after the grid has ended, as a plain form generation.
+      // A queued compare retry would run after the grid ended, as a plain generation.
       if (offerAnyway && compare) {
         toast.error(MEMORY_REFUSAL_TITLE, {
           description: `${msg} To run the grid anyway, turn on "${ALLOW_OVERSIZED_LABEL}" and generate it again.`,
@@ -6159,20 +6165,20 @@ export function ImagesPage({
         genVisibilityListener.current = null;
       }
       cancelRequested.current = false;
-      // Await on EVERY exit: a run can change status (compile, cancelled native run), so Generate could 409.
+      // Await on every exit: a run can change status, so Generate could 409.
       if (isMounted.current) await refreshStatus();
       setBusy((prev) => (prev === "generating" ? null : prev));
       setGenDone(null);
       setGenStep(null);
       setStopping(false);
     }
-  }, [computerProblem, external, cloud, hosted, connectionChoices, initSourceId, snapback, loraReload, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, prompt, negativePrompt, negativeEngaged, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, sdChoice, shiftControl, shiftValue, fastCfgShown, fastCfgOn, fastCfgEnd, width, height, steps, effectiveGuidance, seed, batchSize, count, workflow, initImage, maskImage, strength, maskBlur, inpaintOnlyMasked, inpaintPadding, onlyMaskedSupported, extendPct, extendSides, upscaleFactor, upscaleStrength, upscaleModel, upscaleModels, hires, hiresCapability, referenceImages, loras, loraCapable, controlnetCapable, controlnetEngaged, controlnetId, controlImage, controlType, controlStrength, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, localizedMode, localizedLayer, maxExtras, referenceResolution, conditioning, editSize, editSizing, sizeLimits, detailerOn, detailerReady, detailerOptions, loadedFamily, drafting]);
+  }, [setGenStep, computerProblem, external, cloud, hosted, connectionChoices, initSourceId, snapback, loraReload, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, prompt, negativePrompt, negativeEngaged, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, sdChoice, shiftControl, shiftValue, fastCfgShown, fastCfgOn, fastCfgEnd, width, height, steps, effectiveGuidance, seed, batchSize, count, workflow, initImage, maskImage, strength, maskBlur, inpaintOnlyMasked, inpaintPadding, onlyMaskedSupported, extendPct, extendSides, upscaleFactor, upscaleStrength, upscaleModel, upscaleModels, hires, hiresCapability, referenceImages, loras, loraCapable, controlnetCapable, controlnetEngaged, controlnetId, controlImage, controlType, controlStrength, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, localizedMode, localizedLayer, maxExtras, referenceResolution, conditioning, editSize, editSizing, sizeLimits, detailerOn, detailerReady, detailerOptions, loadedFamily, drafting]);
 
-  // Latch FIRST, so a multi-run request stops even if the POST races the finishing run.
+  // Latch before the POST, so a multi-run stops even if it loses the race.
   const handleCancelGenerate = useCallback(async () => {
     cancelRequested.current = true;
     setStopping(true);
-    // One Stop on the wire at a time: a second POST would target whatever is active when it arrives.
+    // One Stop at a time: a second POST would hit whatever is active on arrival.
     const token = runToken.current;
     if (cancelInFlight.current === token) return;
     cancelInFlight.current = token;
@@ -6185,7 +6191,6 @@ export function ImagesPage({
         : runTarget.current
           ? await cancelConnectionImageGeneration(abort.signal)
           : await cancelDiffusionGeneration(abort.signal);
-      // The page moved on to another job meanwhile: this answer is about the old one.
       if (runToken.current !== token) return;
       cancelAcked.current = Boolean(cancelled);
       if (!cancelled) setStopping(false);
@@ -6227,12 +6232,10 @@ export function ImagesPage({
   );
   const handleClearQueue = useCallback(() => void queueAction(clearDiffusionQueue), [queueAction]);
 
-  // Compare grid: handleGenerate reads the run from compareOnce, so a grid shares Stop, progress and the gallery
-  // merge with Generate. Text-to-image on a loaded local model only.
   const [compareRun, setCompareRun] = useState<CompareRun | null>(null);
   const runCompare = useCallback(
     async (run: CompareRun) => {
-      // Like Generate: the stored preset must replace the default steps / size before any request is sent.
+      // Wait for presets: stored values must replace default steps / size first.
       if (busy !== null || !imagePresets.hydrated) return;
       compareOnce.current = run;
       setCompareRun(run);
@@ -6328,10 +6331,9 @@ export function ImagesPage({
       sdControls: compareSdControls,
       hiresEngagesNegative: hiresEngagesNegative(hires, hiresCapability, workflow, negativeMinGuidance),
       detailerEngagesNegative: detailerEngagesNegative(detailerOn, detailerReady, detailerOptions, negativeMinGuidance),
-      // The predicate the request uses (strength 0 runs plain text-to-image, where CFG rescale applies).
       controlnetEngaged,
     }),
-    // samplerChoice is rebuilt every render; its two fields are what matter.
+    // samplerChoice is rebuilt every render; only its two fields matter.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [prompt, negativePrompt, negativeCapable, negativeMinGuidance, guidanceFixed, effectiveGuidance, samplerOptions, samplerChoice.sampler, samplerChoice.scheduleType, shiftControl, cfgIntervalSupported, loraCapable, loras, availableLoras, compareSdControls, controlnetEngaged, hires, hiresCapability, workflow, detailerOn, detailerReady, detailerOptions],
   );
@@ -6390,11 +6392,10 @@ export function ImagesPage({
     const started = await handleLoad(
       rememberedModel.repoId,
       { kind: rememberedModel.kind, filename: rememberedModel.filename },
-      // Only the family the remembered load engaged; the live selection belongs to whatever is picked next.
       {
         ...currentLoadAdvanced(rememberedModel.repoId, false, true),
         family_override: rememberedModel.familyOverride,
-        // The recalled build's own encoder / VAE files, not whatever the fields hold now.
+        // Use the recalled build's encoder / VAE files, not the current fields.
         text_encoder_file: recalled.textEncoderFiles,
         vae_file: recalled.vaeFile,
       },
@@ -6532,7 +6533,7 @@ export function ImagesPage({
           options={[
             ["auto", "Auto (per model and GPU)"],
             ["none", "Off (run the checkpoint as-is)"],
-            // Mac and CPU-only hosts cannot run the dense tensor-core path these schemes need.
+            // Mac and CPU-only hosts cannot run these dense tensor-core schemes.
             ...(hostOffersDensePrecision(hostClass)
               ? withPrecisionDenials(
                   withNvfp4Option(
@@ -6576,7 +6577,7 @@ export function ImagesPage({
         options={withNvfp4Option(
           [
             ["auto", "Default"],
-            // Omitting the field no longer means dense, since a family default can pick a scheme.
+            // Omitting the field does not mean dense: a family default can pick a scheme.
             ["none", "Dense (bf16)"],
             ["fp8", "FP8 (storage)"],
             ["fp8_dynamic", "FP8 (compute)"],
@@ -6634,7 +6635,7 @@ export function ImagesPage({
       {gpuChoices.length > 0 && (
         <PanelSelect
           label="GPU"
-          hint={`Which card this model loads on. Auto starts on whichever device torch is pointing at, which on a mixed box is not necessarily the largest, and on a computer with several GPUs may put the text encoder, or a copy of the model for the guidance pass, on a second card. Picking a card keeps the whole model on that card. Multi-GPU means the cards inside this one computer: using two machines (for example two DGX Sparks) for one image is not part of this release. ${MULTI_GPU_BATCH_NOTE}`}
+          hint={`Which card this model loads on. Auto takes the card with the most free memory, or a clearly faster one that holds the model, and on a computer with several GPUs may put the text encoder, or a copy of the model for the guidance pass, on a second card. Picking a card keeps the whole model on that card. Multi-GPU means the cards inside this one computer: using two machines (for example two DGX Sparks) for one image is not part of this release. ${MULTI_GPU_BATCH_NOTE}`}
           value={selectedGpu}
           onChange={setSelectedGpu}
           options={[
@@ -6822,16 +6823,6 @@ export function ImagesPage({
       : sourceDims
         ? sourceDims.width / sourceDims.height
         : 1;
-  const wallPending: WallPending[] =
-    busy === "generating"
-      ? Array.from({ length: Math.min(Math.max(1, batchSize - (genStep?.finished?.length ?? 0)), MAX_PENDING_TILES) }, (_, index) => ({
-          id: `pending-${index}`,
-          ratio: outputRatio,
-          label: genStep ? wallStepLabel(genStep) : "Starting…",
-          progress: genStep ? genStep.fraction : null,
-          preview: index === 0 ? livePreviewSrc : undefined,
-        }))
-      : [];
   const choosing = noModel && !pickInFlight;
   const modelPicker = (
     <ComposerModel choosing={choosing}>
@@ -6858,6 +6849,7 @@ export function ImagesPage({
         align="end"
         task={IMAGE_GEN_TASKS}
         catalog={imageCatalog}
+        mediaCards={mediaCards}
         rowNote={(id) => {
           const note = imageModelNote(id, imageCatalog, recommendedSettingsFor(id, "image"));
           return typeof note === "object" ? <ModelAbilities {...note} /> : note;
@@ -7505,10 +7497,13 @@ export function ImagesPage({
               )}
             />
             <div className={cn("flex min-h-0 flex-1 flex-col", !wallShown && "hidden")} inert={!wallShown || undefined}>
-              <MediaWall
+              <RunWall
                 active={active && wallShown}
                 kind="image"
-                pending={wallPending}
+                progress={genProgress}
+                waiting={busy === "generating" ? batchSize : 0}
+                ratio={outputRatio}
+                preview={livePreview}
                 onEnhance={canEnhance ? (item) => withImage(item, enhanceDraft) : undefined}
                 examples={IMAGE_EXAMPLES}
                 onExample={takeExample}
@@ -7568,9 +7563,9 @@ export function ImagesPage({
                       {painter === "inpaint" ? "Edit mask" : "Edit region"}
                     </Button>
                   )}
-                  {stagePreviewSrc ? (
-                    <img
-                      src={stagePreviewSrc}
+                  {stagePreviewShown ? (
+                    <LivePreviewImage
+                      progress={genProgress}
                       alt="Live preview of the image being generated"
                       data-testid="images-live-preview"
                       style={{ maxWidth: width, maxHeight: height }}
@@ -7683,12 +7678,12 @@ export function ImagesPage({
                     <div
                       className={cn(
                         "pointer-events-none absolute flex justify-center px-4",
-                        selectedSrc || livePreviewSrc ? "inset-x-0 bottom-4" : "inset-0 items-center",
+                        selectedSrc || livePreviewShown ? "inset-x-0 bottom-4" : "inset-0 items-center",
                       )}
                     >
                       <div className="w-72 max-w-full rounded-xl bg-background/85 p-3 shadow-lg ring-1 ring-border backdrop-blur">
-                        <ModelLoadDescription
-                          className="min-h-0"
+                        <GenerateProgressStatus
+                          progress={genProgress}
                           title={
                             compareRun && genDone != null
                               ? compareRun.title(genDone)
@@ -7696,9 +7691,6 @@ export function ImagesPage({
                                 ? `Run ${genDone + 1}/${count}`
                                 : null
                           }
-                          message="Starting…"
-                          progressPercent={genStep ? genStep.fraction * 100 : null}
-                          progressLabel={genStep ? genStepLabel(genStep) : null}
                         />
                       </div>
                     </div>
@@ -7857,7 +7849,7 @@ export function ImagesPage({
                           variant="outline"
                           onClick={handleCancelGenerate}
                         >
-                          <StopRing progress={genStep ? genStep.fraction : null} />
+                          <RunStopRing progress={genProgress} />
                           {stopButtonLabel({ stopping, done: genDone, count })}
                         </Button>
                         {canQueue && compareRun === null && (

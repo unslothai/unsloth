@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Archive/order flags in .flags.json beside media, not the recipe; corrupt store means no flags"""
-
 from __future__ import annotations
 
 import contextlib
@@ -19,11 +17,11 @@ logger = get_logger(__name__)
 
 _SCHEMA_VERSION = 1
 _STORE_NAME = ".flags.json"
-# Marks a store written over an illegible one: absence of a flag is not proof. See _carry_taint.
+# Marks a store written over an illegible one: absence of a flag is not proof.
 _TAINT_KEY = "unreadable"
 _HELD_KEY = "temporary_chat"
 _lock = threading.RLock()
-# Directories this process has file-locked, guarded by _lock: flock would wait on its own second descriptor.
+# Guarded by _lock: flock would wait on this process's own second descriptor.
 _file_locked: set[Path] = set()
 
 
@@ -36,16 +34,10 @@ def _empty() -> dict[str, Any]:
 
 
 class FlagsUnavailable(RuntimeError):
-    """The store exists but could not be trusted (unparseable, wrong shape, unreadable).
-
-    Distinct from "no store yet", which legitimately means no flags. Callers that only order or
-    display flags ignore this and fall back to no flags; callers that DELETE on the strength of a
-    flag must fail closed instead, or a corrupt store silently reads every archived item as active.
-    """
+    """The store exists but is unusable; callers that delete based on a flag must fail closed."""
 
 
 def _valid_entry(entry: Any) -> bool:
-    """Non-bool archived or a bad order means damage; null reads as active, which clear deletes."""
     if not isinstance(entry, dict):
         return False
     if "archived" in entry and not isinstance(entry["archived"], bool):
@@ -68,22 +60,17 @@ def _sanitize_entry(entry: Any) -> Optional[dict[str, Any]]:
 
 
 def _load(directory: Path) -> tuple[dict[str, Any], bool]:
-    """``(data, trusted)``. ``trusted`` is False when a store is present but unusable, so a caller
-    can tell "nothing is flagged" apart from "we cannot say what is flagged"."""
     try:
         with open(_store_path(directory), encoding = "utf-8-sig") as f:
             data = json.load(f)
-        # Validate items shape, not just version: a hand-edited non-dict items would crash every lookup.
         if (
             isinstance(data, dict)
             and data.get("version") == _SCHEMA_VERSION
             and isinstance(data.get("items"), dict)
         ):
-            # Written over an illegible store, so what it does NOT say is not evidence.
             if data.get(_TAINT_KEY):
                 return data, False
-            # One bad entry costs the store its trust (clear() could delete an archived file), but
-            # readable entries are still returned; only destructive callers refuse.
+            # One bad entry costs the store its trust, since clear() could delete an archived file.
             if all(_valid_entry(v) for v in data["items"].values()):
                 return data, True
             logger.warning(
@@ -102,14 +89,13 @@ def _load(directory: Path) -> tuple[dict[str, Any], bool]:
 
 
 def _carry_taint(data: dict[str, Any], trusted: bool) -> dict[str, Any]:
-    """Marks an unreadable store; destructive callers fail closed until clear(include_archived=True) runs."""
     if not trusted and not data.get("items"):
         data[_TAINT_KEY] = True
     return data
 
 
 def _save(directory: Path, data: dict[str, Any]) -> None:
-    """Atomic tmp-then-replace write; raises on failure, since a silent miss reports an unstored change."""
+    """Raises on failure, since a silent miss reports an unstored pin."""
     path = _store_path(directory)
     tmp = directory / f".{_STORE_NAME}.tmp-{os.getpid()}"
     try:
@@ -128,8 +114,7 @@ def _save(directory: Path, data: dict[str, Any]) -> None:
 
 @contextlib.contextmanager
 def _file_lock(directory: Path):
-    """Best-effort cross-process lock for generation subprocesses: the in-process RLock alone lets
-    them clobber on os.replace; yields whether taken, so destructive callers fail closed."""
+    """Best-effort cross-process lock; yields whether taken, so destructive callers fail closed."""
     if directory in _file_locked:
         yield True
         return
@@ -149,13 +134,13 @@ def _file_lock(directory: Path):
                 fcntl.flock(fd, fcntl.LOCK_EX)
             locked = True
         except Exception:
-            pass  # locking unavailable; the thread lock still applies
+            pass
         if locked:
             _file_locked.add(directory)
         yield locked
     finally:
         _file_locked.discard(directory)
-        # never let the release fail the call: a filesystem that cannot lock usually cannot unlock
+        # A filesystem that cannot lock usually cannot unlock; never fail the call.
         try:
             if locked:
                 with contextlib.suppress(Exception):
@@ -179,32 +164,28 @@ def exclusive(directory: Path, *, require_file_lock: bool = False):
 
 
 def _entry(items: dict[str, Any], item_id: str) -> dict[str, Any]:
-    """One id's entry, normalized. A non-dict entry (hand-edited) reads as no flags."""
     entry = items.get(item_id)
     return entry if isinstance(entry, dict) else {}
 
 
 def read(directory: Path) -> dict[str, dict[str, Any]]:
-    """Untrusted: no flags (a lost flag beats an unlisted gallery); deletes need read_trusted."""
+    """Does not check trust; deletes need read_trusted."""
     with _lock:
         items = _load(directory)[0].get("items", {})
     return {k: v for k, v in items.items() if isinstance(v, dict)}
 
 
 def is_trusted(directory: Path) -> bool:
-    """Whether the store can be believed about what is NOT flagged."""
     with _lock:
         return _load(directory)[1]
 
 
 def reset_locked(directory: Path) -> None:
-    """Writes an empty trusted store; call inside exclusive() only after every owned item is removed."""
+    """Call inside exclusive(), only after every owned item is removed."""
     _save(directory, _empty())
 
 
 def read_trusted(directory: Path) -> dict[str, dict[str, Any]]:
-    """``read``, but raises FlagsUnavailable instead of pretending nothing is flagged. For callers
-    that delete based on a flag, where guessing "not archived" destroys the archive."""
     with _lock:
         data, trusted = _load(directory)
     if not trusted:
@@ -251,12 +232,10 @@ def flags_for(items: dict[str, dict[str, Any]], item_id: str) -> dict[str, Any]:
 
 
 def order_at(items: dict[str, dict[str, Any]], item_id: str) -> Optional[float]:
-    """The id's manual sort key, or None if it was never dragged."""
     return _finite(_entry(items, item_id).get("order_at"))
 
 
 def order_rank(items: dict[str, dict[str, Any]], item_id: str, mtime: float) -> float:
-    """Sort key (newest first): ``order_at`` if dragged, else mtime."""
     manual = order_at(items, item_id)
     return manual if manual is not None else mtime
 
@@ -309,13 +288,11 @@ def set_flags(
     *,
     archived: Optional[bool] = None,
 ) -> dict[str, Any]:
-    """Restoring drops the key rather than storing False, and an id left at defaults is removed entirely."""
     with _lock, _file_lock(directory):
         return set_flags_locked(directory, item_id, archived = archived)
 
 
 def _load_repaired(directory: Path) -> dict[str, Any]:
-    """The store ready for a rewrite, with unreadable entries dropped."""
     data = _carry_taint(*_load(directory))
     items: dict[str, Any] = {}
     for key, value in data.get("items", {}).items():
@@ -352,13 +329,12 @@ def set_flags_locked(
 
 
 def forget(directory: Path, item_ids) -> None:
-    """Drops flags of deleted ids so no future id inherits one or the store grows unbounded."""
     with _lock, _file_lock(directory):
         forget_locked(directory, item_ids)
 
 
 def forget_locked(directory: Path, item_ids) -> None:
-    """``forget`` for a caller already inside ``exclusive()``."""
+    """Call inside exclusive()."""
     ids = {i for i in item_ids if i}
     if not ids:
         return
@@ -375,7 +351,6 @@ def forget_locked(directory: Path, item_ids) -> None:
 
 
 def _between(high: Optional[float], low: Optional[float], *, top: float) -> Optional[float]:
-    """Key between high and low (descending); the head uses top so newer media sorts first."""
     if high is not None and low is not None:
         mid = (high + low) / 2
         # Out of float precision: tie with the upper neighbour.
@@ -390,7 +365,7 @@ def _between(high: Optional[float], low: Optional[float], *, top: float) -> Opti
 def place_locked(
     directory: Path, item_id: str, ordered: list[tuple[str, float]], *, after_id: Optional[str]
 ) -> dict[str, Any]:
-    """Rewrites only the moved item; call inside exclusive(); KeyError if after_id is not on the shelf."""
+    """Call inside exclusive(); raises KeyError if after_id is not on the shelf."""
     import time
 
     data = _load_repaired(directory)

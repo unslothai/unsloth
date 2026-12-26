@@ -493,7 +493,7 @@ def run_load(
                         cancel_event = cancel_event,
                         reuse_other_cache_root = True,
                         local_files_only = local_files_only,
-                        gguf_header_delta = item.filename.endswith(".gguf"),
+                        gguf_header_delta = True,
                     )
                 )
             except Exception as exc:  # noqa: BLE001 -- re-raised below, narrowed by name

@@ -220,7 +220,7 @@ test("a compare pane Qwen model gets the sampling for the active thinking mode",
   pickerLoad(GEMMA);
   useChatRuntimeStore.setState({ reasoningEnabled: true });
   compareLoad(QWEN35);
-  assert.deepEqual(sampling(), { temperature: 0.6, topP: 0.95, topK: 20 });
+  assert.deepEqual(sampling(), { temperature: 1, topP: 0.95, topK: 20 });
 
   compareLoad(GEMMA);
   useChatRuntimeStore.setState({ reasoningEnabled: false });
@@ -232,7 +232,7 @@ test("a compare pane Qwen model gets the sampling for the active thinking mode",
   useChatRuntimeStore.setState({ paramsByModel: {} });
   useCompareReasoningStore.getState().setChoice("model1", { enabled: true });
   compareLoad(QWEN35);
-  assert.deepEqual(sampling(), { temperature: 0.6, topP: 0.95, topK: 20 });
+  assert.deepEqual(sampling(), { temperature: 1, topP: 0.95, topK: 20 });
   useCompareReasoningStore.setState({ byPane: {} });
 });
 

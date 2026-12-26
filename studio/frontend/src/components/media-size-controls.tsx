@@ -14,8 +14,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 
-/** Output size controls shared by the Images and Video Create panels. */
-
+// Landscape ratios; Flip mirrors them to portrait.
 export const ASPECT_RATIOS: Record<string, [number, number]> = {
   "1:1": [1, 1],
   "3:2": [3, 2],

@@ -8,6 +8,7 @@ import * as conditioning from "../src/features/images/edit-conditioning.ts";
 import * as edit from "../src/features/images/edit-bar/edit-geometry.ts";
 import * as sizes from "../src/features/images/image-size.ts";
 import * as connected from "../src/features/images/lib/connected-models.ts";
+import { readSrc } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type Rgb = readonly number[];
@@ -149,4 +150,43 @@ test("an edit sent while its model downloads runs once it loads, and stopping ne
   await edit;
   assert.deepEqual(calls, [["load", true], ["edit", "loaded"]]);
   assert.equal(downloads.useEditDownload.getState().now, null);
+});
+
+test("an edit finished after moving to another picture lands beside its own original", async () => {
+  type Shown = { key: string; madeFrom?: string };
+  const { useImageViewerStore: viewer } = loadWithStubs<{
+    useImageViewerStore: zustand.StoreApi<{
+      images: Shown[];
+      index: number;
+      show: (images: Shown[], index: number) => void;
+      add: (key: string, image: Shown) => void;
+    }>;
+  }>(new URL("../src/components/image-viewer.tsx", import.meta.url), {
+    zustand,
+    react: { lazy: () => null },
+    "react/jsx-runtime": {},
+    "@/features/auth/session-events": {},
+  });
+  const job = loadWithStubs<{
+    setEditHost: (host: { key: string; onEdited: (image: { id: string }, show: boolean, from: string) => void }) => void;
+    keepCopy: (key: string, copy: object) => Promise<boolean>;
+  }>(new URL("../src/features/images/edit-bar/edit-job.ts", import.meta.url), {
+    zustand,
+    "@/components/image-viewer": {},
+    "@/features/auth": { getAuthSessionEpoch: () => 1, authFetch: async () => ({}) },
+    "@/i18n": { translate: (key: string) => key },
+    "@/lib/toast": { toast: { success: () => {} } },
+    "../api": { parseJson: async () => ({ id: "a2" }) },
+    "../connection-cancel": {},
+    "./edit-download": {},
+    "./edit-models": {},
+  });
+  viewer.getState().show([{ key: "a" }, { key: "b" }], 1);
+  job.setEditHost({ key: "b", onEdited: (image, _show, from) => viewer.getState().add(from, { key: image.id }) });
+  assert.ok(await job.keepCopy("a", {}));
+  const { images, index } = viewer.getState();
+  assert.deepEqual(images.map(({ key, madeFrom }) => [key, madeFrom]), [["a", undefined], ["a2", "a"], ["b", undefined]]);
+  assert.equal(images[index].key, "b");
+  const dialog = readSrc("components/image-viewer-dialog.tsx");
+  assert.match(dialog, /onEdited: \(edited, _show, from\) =>[\s\S]*?add\(from, galleryViewerImage\(edited\)\)/);
 });

@@ -17,19 +17,15 @@ export {
   imageDefaultsKeyFor as defaultsKeyFor,
 };
 
-// Families whose checkpoint caps the step count (one head per step): the slider stops there.
 const MAX_STEPS: Readonly<Record<string, number>> = { "minimax-h3-image": 6 };
 
-/** The most steps the loaded family accepts, or null when only the request's own limit applies. */
 export function maxStepsFor(family: string | null | undefined): number | null {
   return MAX_STEPS[(family ?? "").trim().toLowerCase()] ?? null;
 }
 
-// The Steps slider's usual top, and the request's (DiffusionGenerateRequest.steps is 1-100).
 export const STEPS_SLIDER_MAX = 50;
 export const STEPS_REQUEST_MAX = 100;
 
-/** Slider top is max(50, twice the model default, current value), capped at the request max. */
 export function stepsSliderMax(modelDefault: number, current: number): number {
   const wanted = Math.max(STEPS_SLIDER_MAX, modelDefault * 2, current);
   return Math.min(
@@ -38,7 +34,6 @@ export function stepsSliderMax(modelDefault: number, current: number): number {
   );
 }
 
-/** The loaded model's recipe for a pick that got the fallback (its name named no family), else null. */
 export function loadedRecipeFor(
   pickDefaults: { steps: number; guidance: number } | null | undefined,
   residentKey: string,
@@ -52,7 +47,6 @@ export function loadedRecipeFor(
     : resident;
 }
 
-/** The resident model's recipe: the backend's own when it reports one, else the base-repo key's. */
 export function residentRecipeFor(
   residentKey: string,
   reported?: { steps?: number; guidance?: number } | null,
@@ -106,13 +100,17 @@ export function resolutionFor(
     modelKind?: string | null;
     transformerQuant?: string | null;
     transformerQuantSource?: string | null;
+    defaultSize?: { width: number; height: number } | null;
   },
 ): { width: number; height: number } {
+  if (build.defaultSize) {
+    return { width: build.defaultSize.width, height: build.defaultSize.height };
+  }
   const familySize = defaultSizeFor(repoId);
   if (familySize) {
     return familySize;
   }
-  // A GGUF resident has no family substring in repo_id, so exclude it by kind.
+  // A GGUF resident has no family substring in repo_id.
   if ((build.modelKind ?? "").toLowerCase() === "gguf") {
     return DEFAULT_RESOLUTION;
   }
@@ -132,4 +130,31 @@ export function resolutionFor(
   return matched
     ? { width: matched.width, height: matched.height }
     : DEFAULT_RESOLUTION;
+}
+
+interface PictureSize {
+  width: number;
+  height: number;
+}
+
+/** fromLoad: the loaded model named this size. */
+export interface PageSize extends PictureSize {
+  fromLoad: boolean;
+}
+
+export function sameSize(a: PictureSize | null | undefined, b: PictureSize | null | undefined): boolean {
+  return a != null && b != null && a.width === b.width && a.height === b.height;
+}
+
+/** Only a page-set size moves: to the load's named size, or back to usual after a CPU load lowered it. */
+export function startSizeAfterPick(
+  current: PictureSize,
+  page: PageSize | null,
+  named: PictureSize | null | undefined,
+  usual: PictureSize,
+): PageSize | null {
+  if (page === null || !sameSize(page, current)) return null;
+  const next = named ?? (page.fromLoad ? usual : null);
+  if (next === null || sameSize(next, current)) return null;
+  return { width: next.width, height: next.height, fromLoad: named != null };
 }

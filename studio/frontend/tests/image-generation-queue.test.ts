@@ -58,7 +58,6 @@ test("two jobs that render at once are both running, and the page follows the fi
   assert.deepEqual(runningJobs(jobs).map((j) => j.id), ["a", "b"]);
   assert.equal(runningJob(jobs)?.id, "a");
   assert.deepEqual(queuedJobs(jobs).map((j) => j.id), ["c"]);
-  // Each gets its own row with its own Stop.
   const panel = readSrc("features/images/generation-queue-panel.tsx");
   assert.match(panel, /running\.map\(\(job\) => \(/);
 });
@@ -96,7 +95,6 @@ test("while a render runs the page offers Queue beside Stop, and Generate queues
   // Enter while one renders queues too, as the arrow does.
   assert.match(page, /if \(busy === "generating"\) \{\s*if \(canQueue && compareRun === null\) queueAnother\(\);\s*return;/);
   assert.match(page, /queueWaiting,\s*canQueue,\s*computerProblem,/);
-  // Queue reuses Generate's validation and request, then hands the runs to the server.
   assert.match(page, /if \(toQueue && !compare && !external\) \{[\s\S]*?enqueueDiffusionImage\(requestFor\(i\)\)/);
   assert.match(page, /res = await generateDiffusionImage\(requestFor\(i\),\s*\{\s*id: sequenceId,\s*more: i < runTotal - 1,?\s*\}\);/);
 });

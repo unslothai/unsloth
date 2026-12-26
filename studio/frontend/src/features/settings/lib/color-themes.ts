@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Tokens live in index.css under html[data-palette]. Keep ids in sync with public/theme-boot.js and
-// the backend `palette` Literal in routes/settings.py.
+// Keep ids in sync with theme-boot.js and settings.py.
 
 export const UNSLOTH_THEME_IDS = ["standard"] as const;
 

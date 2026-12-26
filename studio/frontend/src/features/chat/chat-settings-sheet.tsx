@@ -3,7 +3,11 @@
 
 import { FilterHorizontalCircleIcon } from "@/lib/hugeicons-derived";
 import { createPortal } from "react-dom";
-import { useInstructionsRequest, useRunSettingsDock } from "./stores/run-settings-dock";
+import {
+  runSettingsPlace,
+  useInstructionsRequest,
+  useRunSettingsDock,
+} from "./stores/run-settings-dock";
 import "@/i18n/en/surfaces";
 // eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
 import { useThreadScene } from "@/features/characters/chat/use-thread-scene";
@@ -63,6 +67,7 @@ import {
 import { useIsCompact } from "@/hooks/use-mobile";
 import { translate, useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
+import { steady } from "@/lib/steady";
 import { toast } from "@/lib/toast";
 import { cornerInsets, watchChatSettingsInset } from "@/lib/toast-offset";
 import { cn } from "@/lib/utils";
@@ -133,11 +138,10 @@ import {
 } from "./provider-capabilities";
 import {
   clearInheritedSystemPrompt,
-  inheritedSystemPrompt,
   isLocalModelPath,
   UNLIMITED_TOOL_CALLS,
-  useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
+import { inheritedSystemPrompt, useRunSettingsStore as useChatRuntimeStore } from "./stores/compare-settings-store";
 import {
   DEFAULT_INFERENCE_PARAMS,
   MAX_SAMPLING_SEED,
@@ -186,7 +190,7 @@ function rememberPopoverWidth(width: number): void {
 export { defaultInferenceParams, type Preset } from "./presets/preset-policy";
 export type { InferenceParams } from "./types/runtime";
 
-export function ParamSlider({
+export const ParamSlider = steady(function ParamSlider({
   label,
   value,
   min,
@@ -301,7 +305,7 @@ export function ParamSlider({
       />
     </div>
   );
-}
+}, ["onChange", "onDraft"]);
 
 interface ChatSettingsPanelProps {
   open: boolean;
@@ -410,7 +414,10 @@ export function ChatSettingsPanel({
   const showPresencePenalty =
     !isExternalModel || Boolean(providerCapabilities?.presencePenalty);
   const isCompact = useIsCompact();
-  const dockSlot = useRunSettingsDock((state) => state.slot);
+  const slot = useRunSettingsDock((state) => state.slot);
+  const [placed, setPlaced] = useState(slot);
+  const dockSlot = runSettingsPlace(open, placed, slot);
+  if (placed !== dockSlot) setPlaced(dockSlot);
   const [popoverWidth, setPopoverWidth] = useState(storedPopoverWidth);
   const uiSpaceScale = useUiSpaceScale();
   const activeGgufVariant = useChatRuntimeStore((s) => s.activeGgufVariant);
@@ -523,8 +530,7 @@ export function ChatSettingsPanel({
     platformChatOnlyReason,
     platformMlxInference,
   );
-  // The backend's own classification: the native token survives a switch to a remote GGUF, and
-  // org/name.gguf is a repo id, not a file.
+  // Use the backend's classification: the native token survives a remote-GGUF switch; org/name.gguf is no file.
   const isLocalGguf =
     isGguf && (activeModelIsLocal || isLocalModelPath(currentCheckpoint ?? ""));
   const maxContextLength = useChatRuntimeStore(
@@ -790,8 +796,6 @@ export function ChatSettingsPanel({
   const externalSelection = currentCheckpoint
     ? parseExternalModelId(currentCheckpoint)
     : null;
-  // Budget, duration and dedupe are knobs of Unsloth's own tool loop, which external turns run
-  // only when the provider supports Unsloth tools (`=== true`, the same test the request uses).
   const showStudioToolLoopControls =
     !isExternalModel ||
     providerModelSupportsStudioTools(

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TorchAO compat for the pinned SGLang server; runs in the isolated engine Python, not Studio's."""
+"""Runs in the isolated engine Python, not Studio's."""
 
 import os
 import runpy
@@ -10,7 +10,7 @@ import sys
 try:
     from sglang.srt.layers import torchao_utils
 except ImportError:
-    # SGLang 0.5.18+ dropped --torchao-config; the adapter never passes it to those releases.
+    # SGLang 0.5.18+ dropped --torchao-config.
     torchao_utils = None
 
 if torchao_utils is not None:
@@ -22,7 +22,7 @@ if torchao_utils is not None:
         filter_fn = torchao_utils.proj_filter,
     ):
         if torchao_config in ("int8wo", "int4wo-32", "fp8wo"):
-            # SGLang imports removed TorchAO float8 aliases even for INT8; use the current config API.
+            # SGLang imports removed TorchAO float8 aliases, even for INT8.
             from torchao.quantization import (
                 Int8WeightOnlyConfig,
                 Int4WeightOnlyConfig,
@@ -53,7 +53,7 @@ if torchao_utils is not None:
     torchao_utils.apply_torchao_config_to_model = _apply_torchao_config
 
 if __name__ == "__main__":
-    # Key arrives via env, never ps; the argv append only changes the interpreter copy, not /proc/pid/cmdline.
+    # Passed via env so ps never shows the key.
     key = os.environ.pop("UNSLOTH_ENGINE_API_KEY", None)
     if key:
         sys.argv += ["--api-key", key]

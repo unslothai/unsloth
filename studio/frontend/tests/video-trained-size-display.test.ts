@@ -20,7 +20,6 @@ const RATIOS: Record<string, [number, number]> = {
   "21:9": [21, 9],
 };
 
-// Cosmos3 Edge's presets (480p tier and part of the 256p tier).
 const presets: Array<[number, number]> = [
   [832, 480],
   [480, 832],
@@ -43,12 +42,10 @@ test("a trained size shows the ratio it was cut to, not Custom", () => {
   assert.deepEqual(videoSizeAspect(480, 832, limits, RATIOS), { key: "16:9", portrait: true });
   assert.deepEqual(videoSizeAspect(736, 544, limits, RATIOS), { key: "4:3", portrait: false });
   assert.deepEqual(videoSizeAspect(640, 640, limits, RATIOS), { key: "1:1", portrait: false });
-  // 5:3 is more than 3% from every named ratio
   assert.equal(videoSizeAspect(320, 192, limits, RATIOS).key, "custom");
 });
 
 test("an untrained size keeps the exact ratio rule", () => {
-  // 816x480 is a valid custom size 1.7 (4% off 16:9): Custom, as before
   assert.equal(videoSizeAspect(816, 480, limits, RATIOS).key, "custom");
   assert.equal(videoSizeAspect(768, 432, limits, RATIOS).key, "16:9");
   assert.equal(videoSizeAspect(704, 544, limits, RATIOS).key, "custom");
@@ -57,7 +54,6 @@ test("an untrained size keeps the exact ratio rule", () => {
 test("the Trained sizes select shows the trained size in use", () => {
   assert.equal(trainedSizeValue([832, 480], limits), "832x480");
   assert.equal(trainedSizeValue([720, 544], limits), "");
-  // Match source sizes the canvas from the keyframe, so no preset is in use
   assert.equal(trainedSizeValue([832, 480], limits, true), "");
 });
 

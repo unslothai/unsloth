@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Merged vLLM weight sync of DeepSeek V3 family models on transformers 5: vLLM's DeepSeek loader only
-accepts per-expert checkpoint names, so the fused runtime experts go out split, as the checkpoint has them.
-Models whose vLLM loader takes the fused tensors (Qwen3-MoE, GLM-4 MoE on vLLM >= 0.26) keep the fused names."""
+"""vLLM's DeepSeek loader on transformers 5 accepts only per-expert checkpoint names."""
 
 import os
 

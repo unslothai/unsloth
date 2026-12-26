@@ -1,9 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""UNSLOTH_INKLING2_PACKED_EXPERTS=1 only engages on the released NVFP4 / MXFP8 checkpoint. With load_in_4bit = True
-the loader resolves Inkling 2 to its bitsandbytes 4bit copy (NF4 experts), where the flag cannot do anything: the
-loader says so once instead of loading silently. The released checkpoint, the flag off, other models and full
-finetuning print nothing."""
 
 import types
 
@@ -40,20 +36,20 @@ def _load(config, name = "unsloth/Inkling-2-Mini-unsloth-bnb-4bit"):
 
 def test_flag_on_bnb_4bit_copy_says_so_once(monkeypatch, capsys):
     monkeypatch.setenv(ENV, "1")
-    assert _load(_config())[0] is True  # the 4bit load itself is unchanged
+    assert _load(_config())[0] is True
     out = capsys.readouterr().out
     assert out.count(NOTICE) == 1, out
     assert "unsloth/Inkling-2-Mini-unsloth-bnb-4bit" in out and "load_in_4bit = False" in out
     _load(_config())
-    assert NOTICE not in capsys.readouterr().out  # one time only
+    assert NOTICE not in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
     "env, config, full_ft",
     [
-        ("0", _config(), False),  # flag off
-        ("1", _config(model_type = "llama"), False),  # not Inkling 2
-        ("1", _config(), True),  # full finetuning keeps the experts dequantized anyway
+        ("0", _config(), False),
+        ("1", _config(model_type = "llama"), False),
+        ("1", _config(), True),  # full finetuning keeps experts dequantized
     ],
 )
 def test_no_notice_otherwise(monkeypatch, capsys, env, config, full_ft):
@@ -65,11 +61,10 @@ def test_no_notice_otherwise(monkeypatch, capsys, env, config, full_ft):
 
 
 def test_released_checkpoint_engages_without_notice(monkeypatch, capsys):
-    """The released checkpoint (ModelOpt marker) takes the packed path: no 'no effect' notice there."""
     from unsloth.models import inkling2 as ink
 
     monkeypatch.setenv(ENV, "1")
-    # The released checkpoint needs transformers >= 5.24; the config here is a stand-in on any install.
+    # Stand-in for the transformers >= 5.24 check, so any install works.
     monkeypatch.setattr(ink, "inkling2_expert_dequantization_available", lambda: True)
     installed = []
     monkeypatch.setattr(

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-scan memo: lookups repeat inside one inventory scan only, never across scans."""
-
 import asyncio
 import os
 import sys
@@ -79,7 +77,7 @@ def test_a_thread_that_outlives_the_scope_stops_using_it():
     with scan_memo():
         assert memoized("k", compute) == 1
         leaked = contextvars.copy_context()
-    # A copied context still holds the dict, as a task or thread started in the scan would.
+    # A copied context still holds the dict, as a task or thread from the scan would.
     assert leaked.run(memoized, "k", compute) == 2
     assert leaked.run(memoized, "k", compute) == 3
 
@@ -87,7 +85,7 @@ def test_a_thread_that_outlives_the_scope_stops_using_it():
         with scan_memo():
             return memoized("k", compute), memoized("k", compute)
 
-    # A scan begun from that context gets a fresh memo of its own.
+    # A scan begun from that context gets a fresh memo.
     assert leaked.run(new_scan) == (4, 4)
 
 
@@ -197,7 +195,7 @@ def test_registered_model_root_sees_a_new_scan_folder_on_the_next_scan(tmp_path,
 
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
     monkeypatch.setattr(studio_db, "_schema_ready", set())
-    # macOS tmp_path lives under /private/var, which the scan-folder denylist refuses.
+    # macOS tmp_path is under /private/var, which the scan-folder denylist refuses.
     monkeypatch.setattr(studio_db, "_denied_path_prefixes", lambda: [])
     folder = tmp_path / "models"
     (folder / "m").mkdir(parents = True)

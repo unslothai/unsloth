@@ -28,7 +28,6 @@ export {
 
 export type ConversationHtmlMessage = ConversationMarkdownMessage & {
   readonly images?: readonly string[];
-  /** Replaces the role heading, so a chat that switched models shows which answered what. */
   readonly model?: string;
   readonly quant?: string;
 };
@@ -48,7 +47,7 @@ export function escapeHtml(text: string): string {
     .replaceAll("'", "&#39;");
 }
 
-// The thinking wrapper is the only markup the markdown export emits on purpose; all other raw HTML is shown as text.
+// Only the details/summary raw tags are unescaped; other raw HTML shows as text.
 const ALLOWED_RAW_TAG_PATTERN = /&lt;(\/?)(details|summary)&gt;/g;
 const DATA_IMAGE_PATTERN =
   /^data:image\/(?:png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=\s]+$/i;
@@ -100,7 +99,7 @@ const MARKED_OPTIONS: MarkedExtension = {
 };
 const markdown = new Marked(MARKED_OPTIONS);
 
-// Stands in for a formula, so Marked never reads TeX as markdown. The `<` ends a bare link before it.
+// Marked must not read TeX as markdown; the mark's `<` ends a bare link before it.
 const formulaMark = (index: number) => `<\uE000${index}\uE000>`;
 const UNDRAWN_MARK_PATTERN = /&lt;\uE000(\d+)\uE000&gt;/g;
 const LABEL_ENTITY_PATTERN = /&#(36|91|93);/g;

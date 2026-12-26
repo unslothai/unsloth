@@ -1,19 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Mirrors the backend's order (newest, or the manual key) so a drag lands instantly. */
-
 export const GALLERY_CHANGED_EVENT = "unsloth:gallery-changed";
 
 export type GalleryKind = "images" | "videos" | "audio";
 
-/** Both pages stay mounted and load only on mount, so a restore from Settings needs this. */
 export function notifyGalleryChanged(kind: GalleryKind): void {
   if (typeof window === "undefined") return;
   window.dispatchEvent(new CustomEvent(GALLERY_CHANGED_EVENT, { detail: { kind } }));
 }
 
-/** Calls back when kind changed elsewhere. Returns an unsubscriber. */
 export function subscribeGalleryChanged(kind: GalleryKind, onChanged: () => void): () => void {
   if (typeof window === "undefined") return () => {};
   const handler = (event: Event) => {
@@ -26,13 +22,12 @@ export function subscribeGalleryChanged(kind: GalleryKind, onChanged: () => void
 
 export const ARCHIVE_CHANGED_EVENT = "unsloth:archive-changed";
 
-/** Archived shelf changed; kept apart from the gallery event so a delete skips the refetch. */
+/** Kept apart from the gallery event so a delete skips the refetch. */
 export function notifyArchiveChanged(kind: GalleryKind): void {
   if (typeof window === "undefined") return;
   window.dispatchEvent(new CustomEvent(ARCHIVE_CHANGED_EVENT, { detail: { kind } }));
 }
 
-/** Calls back when the archive of `kind` changed elsewhere. Returns an unsubscriber. */
 export function subscribeArchiveChanged(kind: GalleryKind, onChanged: () => void): () => void {
   if (typeof window === "undefined") return () => {};
   const handler = (event: Event) => {
@@ -43,16 +38,14 @@ export function subscribeArchiveChanged(kind: GalleryKind, onChanged: () => void
   return () => window.removeEventListener(ARCHIVE_CHANGED_EVENT, handler);
 }
 
-/** The two fields these helpers care about; both gallery record types structurally satisfy it. */
 export interface FlaggableItem {
   id: string;
   archived?: boolean;
-  /** Epoch seconds (drag key, else file mtime). */
+  /** Epoch seconds. */
   order_at?: number | null;
   created_at: number | string;
 }
 
-/** Images store seconds, videos an ISO string. */
 function orderKey(item: FlaggableItem): number {
   return item.order_at ?? creationTime(item);
 }
@@ -84,7 +77,6 @@ export function moveGalleryItem<T extends FlaggableItem>(
   return [...rest.slice(0, at), items[from], ...rest.slice(at)];
 }
 
-/** Drops any a concurrent load already brought in. */
 export function mergeGenerated<T extends FlaggableItem>(items: T[], fresh: T[]): T[] {
   const known = new Set(items.map((i) => i.id));
   return sortGalleryItems([...fresh.filter((i) => !known.has(i.id)), ...items]);
@@ -110,8 +102,7 @@ export function newRecordProbeBaseline<T extends FlaggableItem>(
   return { knownIds, newestCreatedAt };
 }
 
-// Paging during a pending POST can reveal older records with the same seed as
-// the current compare cell. Dragging changes order_at, but never created_at.
+// Paging can reveal older same-seed records; dragging changes order_at, not created_at.
 export function recoveredGalleryItems<T extends FlaggableItem>(
   baseline: NewRecordProbeBaseline,
   items: T[],
@@ -133,10 +124,8 @@ export async function hasUnknownRecord<T extends FlaggableItem>(
   return newest !== undefined && !baseline.knownIds.has(newest.id);
 }
 
-/** Dropped once a key goes idle so the map stays small. */
 const queues = new Map<string, Promise<unknown>>();
 
-/** Click order per key; keys stay parallel. A rejection does not break the chain. */
 export function serializeById<T>(key: string, task: () => Promise<T>): Promise<T> {
   const previous = queues.get(key);
   const run = previous ? previous.then(task, task) : task();
@@ -155,11 +144,9 @@ export function removeGalleryItem<T extends FlaggableItem>(items: T[], id: strin
   return items.filter((i) => i.id !== id);
 }
 
-/** Attempts a page fetch may make before giving up, so a burst of actions cannot spin it. */
 export const PAGE_MAX_ATTEMPTS = 4;
 
-/** For a GET that REPLACES the strip: a response snapshotted before a drag or archive would revert
- * it. Retries rather than fails; null after `maxAttempts` keeps the optimistic state. */
+/** Retries if a pin or archive races the GET; null means keep optimistic state. */
 export async function fetchWhileStable<T>(
   token: () => number,
   fetch: () => Promise<T>,
@@ -173,10 +160,7 @@ export async function fetchWhileStable<T>(
   return null;
 }
 
-/**
- * Archiving shortens the shelf mid-request, so a page at the old offset skips a record; count()
- * catches a drop, token() a mutation during it, and pending() the gap between those two.
- */
+/** Archiving mid-request shifts offsets and can skip records. */
 export async function fetchNextPage<T>(
   count: () => number,
   token: () => number,
@@ -195,7 +179,6 @@ export async function fetchNextPage<T>(
   return null;
 }
 
-/** Falls to a neighbour so the preview never blanks while items show; remaining excludes it. */
 export function nextSelectedId<T extends FlaggableItem>(
   remaining: T[],
   removedId: string,

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The tp ranks must not patch the Trainer by hand: on a CPU mesh apply_tensor_parallel installs the integration."""
-
 import multiprocessing
 import os
 
@@ -52,7 +50,7 @@ def _case(rank, world, tmp, tp):
         mesh = init_device_mesh("cpu", (tp,), mesh_dim_names = ("tp",))
         tp_native.apply_tensor_parallel(model, mesh["tp"])
     else:
-        # The reference trains under the same integration a FastLanguageModel load installs.
+        # The reference needs the integration a FastLanguageModel load installs.
         from unsloth.models._utils import patch_gradient_accumulation_fix
         patch_gradient_accumulation_fix(transformers.Trainer)
     trainer = SequentialTrainer(model = model, args = _trainer_args(tmp, 2), train_dataset = data)
@@ -120,7 +118,7 @@ def test_explicit_cpu_tp_mesh_trains_in_trainer_like_one_process():
     assert len(ref["losses"]) == 3
     results = _spawn(2, tp = 2)
     for rank, res in enumerate(results):
-        # The wrapper was absent before apply_tensor_parallel, else this test proves nothing.
+        # The wrapper must be absent before TP, else this proves nothing.
         assert res["wrapped_before"] is False, rank
         assert res["error"] is None, (rank, res["error"])
         assert res["steps"] == 3, (rank, res["steps"])

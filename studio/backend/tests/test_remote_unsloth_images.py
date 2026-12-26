@@ -244,6 +244,12 @@ def test_a_model_loaded_from_a_folder_does_not_name_the_folder():
     assert model["id"] == model["label"] == "my-model"
 
 
+def test_a_model_that_starts_small_on_a_cpu_is_offered_at_that_size():
+    status = {**LOADED, "default_size": {"width": 512, "height": 512}}
+    defaults = remote_unsloth_images.describe_model(status, 9, 0.0)["defaults"]
+    assert (defaults["width"], defaults["height"]) == (512, 512)
+
+
 def _refuse(request):
     raise httpx.ConnectError("refused")
 
@@ -345,6 +351,28 @@ def test_a_refused_run_says_why(studios, change, asked, code, said):
     response = _generate(studios, **asked)
     assert response.status_code == code and said in response.json()["detail"]
     assert "fail" in change or all(request.method == "GET" for request in studios.sent)
+
+
+def test_a_model_swapped_while_the_request_uploads_draws_nothing(studios, monkeypatch):
+    send = remote_unsloth_images.RemoteImageRun._send
+
+    async def swapped(run):
+        studios.engine.model = {**LOADED, "gguf_filename": "z-image-base-Q4_K_M.gguf"}
+        return await send(run)
+
+    monkeypatch.setattr(remote_unsloth_images.RemoteImageRun, "_send", swapped)
+    response = _generate(studios)
+    assert response.status_code == 400 and "image model changed" in response.json()["detail"]
+    assert studios.engine.calls == [] and not _files(studios, False)
+
+
+def test_an_edit_with_its_own_title_keeps_the_prompt_that_was_drawn(studios):
+    response = _generate(studios, prompt = "add a hat. The marks are notes.", saved_prompt = "add a hat")
+    (image,) = response.json()["images"]
+    assert (image["prompt"], image["enhanced_prompt"]) == (
+        "add a hat",
+        "add a hat. The marks are notes.",
+    )
 
 
 def test_a_silent_computer_never_delays_the_list(studios):

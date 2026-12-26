@@ -188,9 +188,9 @@ export default function ImageViewerDialog({ images, index, open }: { images: Vie
           read: () => Promise.resolve(blob),
           galleryId: image.galleryId,
           before: image.before,
-          onEdited: (edited) =>
+          onEdited: (edited, _show, from) =>
             void import("@/features/images/edit-bar/edit-job").then(({ galleryViewerImage }) =>
-              add(image.key, galleryViewerImage(edited)),
+              add(from, galleryViewerImage(edited)),
             ),
         }
       : undefined;

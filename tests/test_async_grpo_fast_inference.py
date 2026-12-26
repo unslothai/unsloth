@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""In-process vLLM server for TRL AsyncGRPOTrainer with fast_inference=True, against a fake engine (CPU)."""
-
 import importlib.util
 import json
 import logging
@@ -52,7 +50,7 @@ class _FakeEngine:
             scheduler_config = scheduler_config,
             cache_config = cache_config,
         )
-        # The in-process V1 layout the server reads its load from: LLMEngine -> InprocClient -> EngineCore.
+        # In-process vLLM V1 layout: LLMEngine -> InprocClient -> EngineCore.
         scheduler = types.SimpleNamespace(
             kv_cache_manager = types.SimpleNamespace(usage = 0.25), running = [1, 2], waiting = [3]
         )
@@ -74,7 +72,6 @@ class _FakeEngine:
         params,
         lora_request = None,
     ):
-        # vLLM's own check (SamplingParams._validate_logprobs), made when a request is added.
         top = getattr(params, "kwargs", {}).get("logprobs") or 0
         if top > self.vllm_config.model_config.max_logprobs:
             raise ValueError(
@@ -291,8 +288,7 @@ def test_stop_token_ids_reach_the_engine_merged_with_the_server_stops(served):
 
 
 def test_concurrent_requests_all_complete(served):
-    # 256 is well past socketserver's default listen backlog of 5, where a burst this size resets
-    # connections every run; 32 only tripped it now and then on a loaded runner.
+    # 256 is well past socketserver's listen backlog of 5, so a burst reliably hits it.
     server, _ = served
     count = 256
     results = [None] * count
@@ -349,7 +345,6 @@ def test_prefix_cache_kept_for_n_syncs_when_opted_in(monkeypatch):
 
 @pytest.fixture
 def served_pausing(monkeypatch):
-    # Kill switch: /pause stops the engine until /resume, as before.
     monkeypatch.setenv("UNSLOTH_ASYNC_GRPO_PAUSE_ON_SYNC", "1")
     llm = _FakeLLM()
     server = server_module.UnslothAsyncVLLMServer(_model(llm), sampling_params = _Sampling)
@@ -408,7 +403,6 @@ def test_text_plain_posts_are_refused(served):
 
 
 def test_versioned_adapters_load_eagerly_serve_newest_and_unload_after_drain(monkeypatch):
-    # UNSLOTH_ASYNC_GRPO_INPLACE_LORA=0: every sync loads a new adapter id, as before.
     monkeypatch.setenv("UNSLOTH_ASYNC_GRPO_INPLACE_LORA", "0")
     llm = _FakeLLM()
     server = server_module.UnslothAsyncVLLMServer(_model(llm), sampling_params = _Sampling)
@@ -433,7 +427,6 @@ def _versioned_adapters(server, llm):
     _post(server, "/v1/load_lora_adapter", {"lora_name": "trl-policy-v2", "lora_path": "/tmp/v2"})
     second = engine.added_loras[-1]
     assert second != first
-    # A request still naming v1 is served by the newest adapter.
     _complete(server, [1], model = "trl-policy-v1")
     assert seen[-1].lora_int_id == second
 
@@ -449,7 +442,6 @@ def test_a_second_server_on_one_engine_gets_new_lora_ids():
     first = server_module.UnslothAsyncVLLMServer(model, sampling_params = _Sampling)
     _post(first, "/v1/load_lora_adapter", {"lora_name": "trl-policy-v1", "lora_path": "/tmp/v1"})
     first.stop()
-    # The stopped server leaves nothing registered in the shared engine.
     assert engine.removed_loras == engine.added_loras
     second = server_module.UnslothAsyncVLLMServer(model, sampling_params = _Sampling)
     try:
@@ -592,7 +584,7 @@ def test_trl_vllm_client_reads_this_server():
     except Exception:
         pytest.skip("TRL AsyncGRPO not installed")
     if not hasattr(VLLMClient, "load_lora_adapter"):
-        # TRL 1.13's client syncs full weights only; fast_inference requires TRL >= 1.14 for this.
+        # fast_inference requires TRL >= 1.14 for the VLLMClient LoRA adapter calls.
         pytest.skip("TRL < 1.14: VLLMClient has no LoRA adapter calls")
     PartialState()  # TRL logs through accelerate's logger
     llm = _FakeLLM()
@@ -632,13 +624,12 @@ def _by_token_id(top_logprobs):
 def test_top_logprobs_are_keyed_by_token_id_as_trl_reads_them(served):
     server, llm = served
     choice = _complete(server, [5], logprobs = 3)["choices"][0]
-    # The engine's max_logprobs=0 cap was raised to what was asked, as `vllm serve --max-logprobs` would allow.
     assert llm.llm_engine.vllm_config.model_config.max_logprobs == 3
     logprobs = choice["logprobs"]
     parsed = _by_token_id(logprobs["top_logprobs"])
     assert len(parsed) == len(choice["token_ids"]) == 2
     for token_id, sampled, top in zip(choice["token_ids"], logprobs["token_logprobs"], parsed):
-        # The sampled token plus the top 3, -inf clamped to plain JSON like `vllm serve`.
+        # -inf is clamped to -9999.0 to stay plain JSON, like `vllm serve`.
         assert top[token_id] == sampled
         assert top[900] == -1.0 and top[901] == -2.0 and top[902] == -9999.0
         assert len(top) == 4
@@ -648,7 +639,6 @@ def test_top_logprobs_are_keyed_by_token_id_as_trl_reads_them(served):
 
 
 def test_a_sampled_token_missing_from_the_logprobs_is_refused_not_substituted():
-    # The first entry is another token's logprob: returning it would feed TRL a wrong behaviour logprob.
     entry = {
         900: types.SimpleNamespace(logprob = -0.25),
         8: types.SimpleNamespace(logprob = -3.0),
@@ -722,7 +712,6 @@ def test_metrics_report_kv_capacity_and_load_in_vllm_format(served):
     assert re.findall(r"^vllm:kv_cache_usage_perc\{.*\} (\S+)", text, re.M) == ["0.25"]
     assert re.findall(r"^vllm:num_requests_running\{.*\} (\S+)", text, re.M) == ["2.0"]
     assert re.findall(r"^vllm:num_requests_waiting\{.*\} (\S+)", text, re.M) == ["1.0"]
-    # Without a reachable scheduler it still answers, from its own request counts.
     del llm.llm_engine.engine_core
     with urllib.request.urlopen(server.url + "/metrics", timeout = 10) as response:
         text = response.read().decode()
@@ -738,8 +727,6 @@ class _Request:
 
 
 class _PreemptingScheduler:
-    """vLLM V1 Scheduler subset: `requests`, `Request.num_preemptions`, `_free_blocks`."""
-
     def __init__(self):
         self.kv_cache_manager = types.SimpleNamespace(usage = 0.5)
         self.running = []
@@ -907,7 +894,7 @@ def _rollout_loop(loop_class, server, **config):
     loop._model_version_value = types.SimpleNamespace(value = 0)
     loop._counters = collections.defaultdict(int)
     loop._kv_cap = 512
-    # TRL >= 1.20 sends its EOS ids as stop_token_ids (set by __init__, which this harness skips).
+    # TRL >= 1.20 sends eos_token_ids, set by __init__, which this harness skips.
     loop.eos_token_ids = []
     return loop
 
@@ -931,14 +918,14 @@ def test_trl_rollout_loop_samples_and_sizes_its_kv_cap_from_this_server(served):
             return await loop.generate_one_turn([5])
 
     turn = asyncio.run(run())
-    # TRL's own client code: score centering (the TRL 1.17+ default) reads top_logprobs.
+    # TRL 1.17+ defaults to score centering, which reads top_logprobs.
     assert turn.output_ids == [6, 7]
     assert [entry[t] for entry, t in zip(turn.output_sampler_logprobs, turn.output_ids)] == [
         -0.5,
         -1.0,
     ]
     assert turn.output_log_probs == [-0.5, -1.0]
-    # 16384 KV tokens / max_model_len 2048, not the 512 fallback with a warning.
+    # 16384 KV tokens / max_model_len 2048, not the 512 fallback.
     assert loop._kv_cap == 8
 
 
@@ -964,7 +951,7 @@ def test_syncs_overwrite_one_adapter_slot_and_salt_the_prefix_cache(served):
     engine = llm.llm_engine
     seen = _recording(engine)
     _complete(server, [1])
-    assert seen[-1] == ({"prompt_token_ids": [1]}, None)  # the base model: no adapter, no salt
+    assert seen[-1] == ({"prompt_token_ids": [1]}, None)
     _post(server, "/v1/load_lora_adapter", {"lora_name": "trl-policy-v1", "lora_path": "/tmp/v1"})
     (slot,) = engine.added_loras
     assert engine.removed_loras == []
@@ -972,13 +959,11 @@ def test_syncs_overwrite_one_adapter_slot_and_salt_the_prefix_cache(served):
     first_salt = seen[-1][0]["cache_salt"]
     assert seen[-1][1].lora_int_id == slot and seen[-1][1].lora_path == "/tmp/v1"
     _post(server, "/v1/load_lora_adapter", {"lora_name": "trl-policy-v2", "lora_path": "/tmp/v2"})
-    # Same id, reloaded from the new path: dropped and added back in one engine-thread command.
     assert engine.added_loras == [slot, slot] and engine.removed_loras == [slot]
     _complete(server, [1], model = "trl-policy-v1")
     assert seen[-1][1].lora_int_id == slot and seen[-1][1].lora_path == "/tmp/v2"
-    # vLLM keys cached blocks on the adapter name, which the slot keeps: a new version gets a new salt.
+    # vLLM keys cached blocks on the adapter name, which the slot keeps, so versions need new salts.
     assert seen[-1][0]["cache_salt"] != first_salt
-    # TRL unloads stale versions; the slot stays while a newer name is served from it.
     _post(server, "/v1/unload_lora_adapter", {"lora_name": "trl-policy-v1"})
     assert engine.removed_loras == [slot]
     _complete(server, [1], model = "trl-policy-v2")
@@ -987,14 +972,12 @@ def test_syncs_overwrite_one_adapter_slot_and_salt_the_prefix_cache(served):
     assert engine.removed_loras == [slot, slot]
     _complete(server, [1])
     assert seen[-1] == ({"prompt_token_ids": [1]}, None)
-    # Loaded again after a full unload: a plain add, nothing left to drop.
     _post(server, "/v1/load_lora_adapter", {"lora_name": "trl-policy-v3", "lora_path": "/tmp/v3"})
     assert engine.added_loras == [slot, slot, slot] and engine.removed_loras == [slot, slot]
 
 
 class _MaxLorasEngine(_FakeEngine):
-    """Admits a waiting request only while its adapter fits next to the running ones (max_loras=1), like vLLM's
-    scheduler; a prompt ending in 999 keeps running until `release` is set."""
+    """Like vLLM with max_loras=1; a prompt ending in 999 keeps running until `release` is set."""
 
     def __init__(self):
         super().__init__()
@@ -1064,7 +1047,6 @@ def test_a_sync_does_not_stall_new_requests_behind_the_previous_version():
         _post(
             server, "/v1/load_lora_adapter", {"lora_name": "trl-policy-v2", "lora_path": "/tmp/v2"}
         )
-        # The next version's rollout is served while the previous version's straggler is still decoding.
         payload = {"model": "trl-policy-v2", "prompt": [5], "max_tokens": 4, "logprobs": 0}
         choice = _post(server, "/v1/completions", payload, timeout = 5)[1]["choices"][0]
         assert choice["token_ids"] == [6] and straggler.is_alive()
@@ -1104,8 +1086,7 @@ def test_a_failed_slot_reload_puts_the_previous_version_back(served):
 def test_a_reload_that_fails_after_registering_does_not_leave_the_new_version_in_the_slot(served):
     server, llm = served
     engine = llm.llm_engine
-    # Like vLLM's LRU worker manager: the id is registered before its layers are written, and adding an id
-    # that is already registered only touches the registered entry.
+    # Like vLLM's LRU manager: the id registers before layers are written; re-adding only touches it.
     registry = {}
     original_add, original_remove = engine.add_lora, engine.remove_lora
 
@@ -1166,7 +1147,6 @@ def test_a_failed_reload_on_unload_keeps_the_registry_on_the_version_the_slot_ho
     with pytest.raises(urllib.error.HTTPError) as error:
         _post(server, "/v1/unload_lora_adapter", {"lora_name": "trl-policy-v2"})
     assert error.value.code == 400
-    # The reload of v1 failed and v2 went back into the slot, so the registry still names v2 as the newest.
     assert added == ["/tmp/v1", "/tmp/v2"]
     assert list(server.engine.loras) == ["trl-policy-v1", "trl-policy-v2"]
     assert server.engine.newest == "trl-policy-v2"
@@ -1174,7 +1154,6 @@ def test_a_failed_reload_on_unload_keeps_the_registry_on_the_version_the_slot_ho
     seen = _recording(engine)
     _complete(server, [1], model = "trl-policy-v2")
     assert seen[-1][1].lora_path == "/tmp/v2"
-    # A later unload that succeeds still restores v1.
     _post(server, "/v1/unload_lora_adapter", {"lora_name": "trl-policy-v2"})
     assert (
         list(server.engine.loras) == ["trl-policy-v1"] and server.engine.newest == "trl-policy-v1"
@@ -1223,8 +1202,7 @@ def test_a_command_queued_before_stop_fails_instead_of_blocking_its_caller():
 
 
 def test_decoding_goes_on_between_pause_and_resume(served):
-    # TRL brackets the adapter save with /pause and /resume; the reload is an engine-thread command, so the engine
-    # keeps decoding through the save on the adapter it already serves.
+    # The reload is an engine-thread command, so decoding continues through TRL's adapter save.
     server, llm = served
     engine = llm.llm_engine
     _post(server, "/v1/load_lora_adapter", {"lora_name": "trl-policy-v1", "lora_path": "/tmp/v1"})
@@ -1289,7 +1267,6 @@ def test_a_failed_load_during_a_sync_keeps_serving_the_previous_version(monkeypa
                 {"lora_name": "trl-policy-v2", "lora_path": "/tmp/bad"},
             )
         assert error.value.code == 400
-        # Rolled back: same slot version (same prefix-cache salt), the previous adapter back in the slot.
         assert server.engine.slot_version == version and server.engine.newest == "trl-policy-v1"
         if pause_on_sync == "1":
             _post(server, "/resume")
@@ -1320,9 +1297,7 @@ def _trl_sync_weight_lora():
 def test_trl_lora_sync_decodes_through_the_save_on_the_previous_version(
     monkeypatch, tmp_path, pause_on_sync
 ):
-    # TRL's own `_sync_weight_lora` against this server: a rollout dispatched while the adapter is being saved is
-    # decoded during the save on the previous adapter and stamped with the previous version, because TRL bumps
-    # `model_version` only after the load. The kill switch restores the stall.
+    # TRL bumps `model_version` only after the load, so mid-save rollouts carry the previous version.
     pytest.importorskip("requests")
     module, sync_weight_lora = _trl_sync_weight_lora()
     try:
@@ -1363,7 +1338,6 @@ def test_trl_lora_sync_decodes_through_the_save_on_the_previous_version(
     rollout = {}
 
     def save_lora_adapter(model, accelerator, adapter_name, dest_dir):
-        # A rollout dispatched mid-save: TRL stamps its group with the version current at dispatch.
         stamps.append(("dispatch", trainer.model_version))
         thread = threading.Thread(target = lambda: rollout.update(out = _complete(server, [3])))
         thread.start()
@@ -1382,7 +1356,6 @@ def test_trl_lora_sync_decodes_through_the_save_on_the_previous_version(
         assert stamps == [("dispatch", 1), ("bump", 2)] and trainer.model_version == 2
         if pause_on_sync == "0":
             assert rollout["done_during_save"] is True
-            # Decoded on v1 and stamped v1: the staleness TRL computes is the true one.
             assert [s[1].lora_path for s in seen] == ["/tmp/v1"]
             assert server.engine.stats["sync_steps"] >= 1
         else:
@@ -1395,7 +1368,6 @@ def test_trl_lora_sync_decodes_through_the_save_on_the_previous_version(
         server.stop()
 
 
-# Weight sync through tensors: TRL's save is replaced by `stage_adapter`, its load by the staged snapshot.
 _KEY_A = "layers.0.q_proj.lora_A.weight"
 _KEY_B = "layers.0.q_proj.lora_B.weight"
 
@@ -1459,8 +1431,7 @@ def _build_a_and_b(model, save_directory, load_tensors, lora_request_id):
 
 
 def _scaling_add_lora(engine, fail = lambda lora: False):
-    # vLLM's tensor load: `.to(dtype)` keeps a same-dtype tensor's storage, then `optimize()` scales B in place
-    # (scaling 2 here). Returns the B value each accepted load served.
+    # Like vLLM: a same-dtype `.to()` keeps storage, then `optimize()` scales B in place (by 2 here).
     served = []
 
     def add_lora(lora):
@@ -1491,7 +1462,7 @@ def test_a_staged_adapter_is_served_from_its_snapshot_without_files(monkeypatch)
         seen = _recording(engine)
         saved = model.weight.clone()
         assert server.stage_adapter(model, "default", "/o/.vllm_lora/trl-policy-v1")
-        model.weight.add_(1.0)  # the optimizer steps the live adapter after the save
+        model.weight.add_(1.0)
         assert _load_adapter(server, "trl-policy-v1", "/o/.vllm_lora/trl-policy-v1") == 200
         assert model.file_loads == [], "the load read TRL's files although a snapshot was staged"
         assert server.engine.stats["tensor_syncs"] == 1 and server.engine.staged is None
@@ -1502,7 +1473,6 @@ def test_a_staged_adapter_is_served_from_its_snapshot_without_files(monkeypatch)
             tensor, saved.to(torch.bfloat16)
         ), "the served version moved with the live weights"
         first_salt = seen[-1][0]["cache_salt"]
-        # Next sync: same slot, new values, new salt.
         assert server.stage_adapter(model, "default", "/o/.vllm_lora/trl-policy-v2")
         assert _load_adapter(server, "trl-policy-v2", "/o/.vllm_lora/trl-policy-v2") == 200
         _complete(server, [1], model = "trl-policy-v2")
@@ -1511,7 +1481,6 @@ def test_a_staged_adapter_is_served_from_its_snapshot_without_files(monkeypatch)
         assert seen[-1][0]["cache_salt"] != first_salt
         slot = seen[-1][1].lora_int_id
         assert engine.added_loras == [slot, slot] and engine.removed_loras == [slot]
-        # Unloading the newest restores the previous snapshot, not the live weights.
         _post(server, "/v1/unload_lora_adapter", {"lora_name": "trl-policy-v2"})
         _complete(server, [1], model = "trl-policy-v1")
         (tensor,) = seen[-1][1].lora_tensors.values()
@@ -1524,8 +1493,7 @@ def test_a_staged_adapter_is_served_from_its_snapshot_without_files(monkeypatch)
 
 
 def test_the_adapter_config_goes_to_a_private_directory(monkeypatch, tmp_path):
-    # The config used to go to `<lora_dir>/.unsloth-live-adapter`: a link planted there sent PEFT's write
-    # through it. Now it goes to a mkdtemp directory of this server's own (mode 0700), removed at stop.
+    # A symlink planted at the old fixed config directory must not redirect PEFT's write.
     import os
     import stat
 
@@ -1570,7 +1538,7 @@ def test_two_servers_get_their_own_config_directories(monkeypatch):
 
 
 def test_restoring_a_version_serves_the_snapshot_not_a_rescaled_copy(monkeypatch):
-    # vLLM scales B in place on every tensor load; the retained snapshot must not be the storage it scales.
+    # vLLM scales B in place on every tensor load, so the snapshot must not share that storage.
     server, llm, model, _ = _tensor_served(monkeypatch, builder = _build_a_and_b)
     served = _scaling_add_lora(llm.llm_engine)
     try:
@@ -1595,7 +1563,7 @@ def test_a_failed_load_rolls_back_to_the_exact_previous_adapter(monkeypatch):
         model.weight.fill_(1)
         assert server.stage_adapter(model, "default", "/o/v1")
         assert _load_adapter(server, "v1", "/o/v1") == 200
-        model.weight.fill_(3)  # this version's load fails after vLLM scaled it
+        model.weight.fill_(3)
         assert server.stage_adapter(model, "default", "/o/v2")
         assert _load_adapter(server, "v2", "/o/v2") == 400
         assert served == [2.0, 2.0], "the rollback re-served v1 with B scaled again"
@@ -1651,7 +1619,7 @@ def test_a_newer_file_save_supersedes_a_pending_snapshot(monkeypatch):
     server, _, model, _ = _tensor_served(monkeypatch, builder = build)
     try:
         assert server.stage_adapter(model, "default", "/o/v1")  # its load never came
-        # The next save of the same path falls back to TRL's files: those are what the load must read.
+        # The next save of the same path falls back to TRL's files, so the load must read those.
         assert not server.stage_adapter(model, "default", "/o/v1")
         assert _load_adapter(server, "v1", "/o/v1") == 200
         assert model.file_loads == ["/o/v1"] and server.engine.stats["tensor_syncs"] == 0
@@ -1665,7 +1633,6 @@ def test_a_load_of_an_unstaged_path_reads_the_files(monkeypatch):
         assert server.stage_adapter(model, "default", "/o/v1")
         assert _load_adapter(server, "trl-policy-v2", "/o/v2") == 200
         assert model.file_loads == ["/o/v2"] and server.engine.stats["tensor_syncs"] == 0
-        # The unrelated load left the snapshot for its own path.
         assert _load_adapter(server, "trl-policy-v1", "/o/v1") == 200
         assert model.file_loads == ["/o/v2"] and server.engine.stats["tensor_syncs"] == 1
     finally:
@@ -1709,9 +1676,7 @@ def test_tensor_sync_kill_switch_and_unsupported_layouts_keep_trl_files(monkeypa
         assert not server.stage_adapter(
             model, "default", "/o/v1"
         )  # several adapters: TRL picks the files
-        assert not server.stage_adapter(
-            _PeftModel(model.vllm_engine), "default", "/o/v1"
-        )  # another model
+        assert not server.stage_adapter(_PeftModel(model.vllm_engine), "default", "/o/v1")
         assert not server.stage_adapter(model, "default", Path("/o/v1"))  # TRL's load sends a str
         assert built == []
     finally:
@@ -1738,8 +1703,7 @@ def test_a_failed_snapshot_falls_back_to_files_for_the_rest_of_the_run(monkeypat
 
 
 def test_distinct_ids_without_the_shared_slot_keep_trl_files(monkeypatch):
-    # With distinct ids vLLM may evict a version and reload it from the request a rollout names; a tensor
-    # request is scaled in place on each load, so this mode keeps the file round trip.
+    # A tensor request is scaled in place on each load and vLLM may reload it, so keep files.
     monkeypatch.setenv("UNSLOTH_ASYNC_GRPO_INPLACE_LORA", "0")
     server, llm, model, built = _tensor_served(monkeypatch)
     try:
@@ -1834,7 +1798,7 @@ def test_host_snapshot_packs_match_the_whole_group_bytes(monkeypatch, dtype):
 @pytest.mark.parametrize("dtype", [None, "bfloat16"])
 def test_host_snapshot_device_staging_is_bounded_by_the_pack(monkeypatch, dtype):
     torch = pytest.importorskip("torch")
-    # Repo tests (CPU) select `not server and not e2e`, so this gpu-marked test is collected there: skip, not fail.
+    # CPU repo tests collect this gpu-marked test, so skip rather than fail.
     if not has_real_cuda():
         pytest.skip(
             reason = "needs a real CUDA device: this gpu-marked test is collected on CPU-only shards"
@@ -1856,8 +1820,6 @@ def test_host_snapshot_device_staging_is_bounded_by_the_pack(monkeypatch, dtype)
 
 
 def test_trl_lora_sync_hands_the_adapter_over_as_tensors(monkeypatch, tmp_path):
-    # TRL's own `_sync_weight_lora` under rl.py's sync scope, with rl.py's wrapper around TRL's
-    # `save_lora_adapter`: no adapter files are written, and the load serves the snapshot taken at the save.
     torch = pytest.importorskip("torch")
     pytest.importorskip("requests")
     module, sync_weight_lora = _trl_sync_weight_lora()
@@ -1917,7 +1879,7 @@ def test_trl_lora_sync_hands_the_adapter_over_as_tensors(monkeypatch, tmp_path):
         _complete(server, [1], model = "trl-policy-v2")
         (tensor,) = seen[-1][1].lora_tensors.values()
         assert torch.equal(tensor, saved.to(torch.bfloat16))
-        # The same model saved outside a sync, or by a trainer whose server is not this one: TRL's files.
+        # Saved outside a sync, or by a trainer with another server: TRL's files.
         save(model, accelerator, "default", str(tmp_path / "direct"))
         other = types.SimpleNamespace(**{**vars(trainer), "_unsloth_vllm_server": None})
         scoped_sync(other, time.time())

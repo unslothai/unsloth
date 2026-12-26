@@ -24,7 +24,7 @@ import { parseExternalModelId } from "./external-providers";
 let preparing = 0;
 let ejects = 0;
 
-/** Wraps a load POST: Eject before the backend registers the load still cancels it. */
+/** Eject before the backend registers the load still cancels it. */
 export async function trackCreateImageLoad(start: () => Promise<unknown>): Promise<void> {
   const ejectsAtStart = ejects;
   preparing += 1;
@@ -39,7 +39,6 @@ export async function trackCreateImageLoad(start: () => Promise<unknown>): Promi
   }
 }
 
-/** Deep Research runs its own tools, so it goes off. */
 export function turnOnCreateImage(): void {
   useCreateImageStore.getState().setEnabled(true);
   const runtime = useChatRuntimeStore.getState();
@@ -65,7 +64,7 @@ export async function createImageGeneratorForTurn(): Promise<string | null> {
   const kept = useCreateImageStore.getState().generator;
   const stored = isConnectedGenerator(kept) ? null : kept;
   const status = await getDiffusionStatus().catch(() => null);
-  // An Eject that landed during the read wins: this turn must not load the model back.
+  // An Eject during the read wins: this turn must not load the model back.
   if (ejects !== ejectsAtStart || !useCreateImageStore.getState().enabled) return null;
   if (!status?.loaded) {
     if (stored) return stored;
@@ -76,7 +75,6 @@ export async function createImageGeneratorForTurn(): Promise<string | null> {
   if (!localMediaReadyFromStatus(status, null).image) return null;
   const repoId = status.display_repo_id ?? status.repo_id ?? null;
   if (!repoId) return stored;
-  // A swap leaves it unloaded after this turn: the next one must ask for it again.
   const resident = generatorName(repoId, status.gguf_filename);
   useCreateImageStore.getState().setGenerator(resident);
   return resident;
@@ -84,7 +82,7 @@ export async function createImageGeneratorForTurn(): Promise<string | null> {
 
 export async function createImageModelReady(): Promise<boolean | null> {
   try {
-    // The MCP tool calls /images/generate, which never swaps the chat model out: only a loaded model counts.
+    // The MCP tool's /images/generate never swaps out chat: only a loaded model counts.
     const status = await getDiffusionStatus();
     return localMediaReadyFromStatus({ ...status, chat_swap_available: false }, null).image;
   } catch {
@@ -111,10 +109,6 @@ export async function loadedImageInfo(): Promise<{
   }
 }
 
-export async function loadedImageModel(): Promise<string | null> {
-  return (await loadedImageInfo())?.repoId ?? null;
-}
-
 export async function ejectCreateImage(): Promise<void> {
   if (isConnectedGenerator(useCreateImageStore.getState().generator)) {
     useCreateImageStore.getState().setEnabled(false);
@@ -127,7 +121,6 @@ export async function ejectCreateImage(): Promise<void> {
   const name = status?.loaded
     ? (status.display_repo_id ?? status.repo_id ?? null)
     : null;
-  // A load still in flight is cancelled by the same unload.
   const loading = !status?.loaded && (Boolean(status?.load_id) || preparing > 0);
   if (!name && loading) {
     try {

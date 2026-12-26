@@ -54,9 +54,8 @@ export function GalleryItemMenu({
   leadingItems?: ReactNode;
   variant?: GalleryItemMenuVariant;
   noun: MediaNoun;
-  /** False while the page is off-tab; forces the menu shut so a portalled popup cannot outlive it. */
+  /** False while off-tab; forces the portalled menu shut. */
   active?: boolean;
-  /** Opens the menu from outside, e.g. a right-click on the tile it sits on. Uncontrolled when omitted. */
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   className?: string;
@@ -96,7 +95,7 @@ export function GalleryItemMenu({
             byKeyboard.current = false;
           }}
           className={cn(
-            // Circular hover, no border: focus returning on close would draw one. Keyboard focus tints instead.
+            // No border: focus returning on close would draw one.
             "rounded-full border-0 focus-visible:bg-muted dark:focus-visible:bg-muted/50",
             overlay &&
               "bg-background/80 text-foreground shadow-sm backdrop-blur pointer-coarse:size-8 hover:bg-background focus-visible:bg-background aria-expanded:bg-background dark:focus-visible:bg-background",

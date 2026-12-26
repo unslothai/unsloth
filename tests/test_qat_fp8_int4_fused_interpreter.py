@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Bitwise eager fp8-int4 fake quant, checked in the Triton interpreter on CPU (kernels/qat_int4.py).
-bf16 only: CPU divides an fp16 amax by 448 exactly; CUDA, which the kernel matches, multiplies by float32(1 / 448)."""
+"""bf16 only: CPU divides fp16 amax by 448 exactly; CUDA and the kernel multiply by float32(1 / 448)."""
 
 import os
 import subprocess

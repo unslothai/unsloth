@@ -43,7 +43,6 @@ import {
   WARM_RETRY_OUTCOMES,
 } from "./lib/prompt-enhance";
 
-/** Upsampler status, polled every second while a download runs and once otherwise. */
 function usePromptUpsamplerStatus(active: boolean, family?: string | null) {
   const [status, setStatus] = useState<PromptUpsamplerStatus | null>(null);
   const [tick, setTick] = useState(0);
@@ -95,7 +94,7 @@ function UpsamplerDownloadNotice({
   onChanged: () => void;
 }) {
   const [busy, setBusy] = useState(false);
-  // The download and cancel routes are owner-only; a managed account is told who can fetch it instead.
+  // The download and cancel routes are owner-only.
   const owner = useIsAccountOwner();
   const { download } = status;
   const fraction = upsamplerDownloadFraction(download);
@@ -186,7 +185,6 @@ function UpsamplerDownloadNotice({
   );
 }
 
-/** The Enhance prompt toggle, the download notice, and the preview panel. Rendered only for a supporting family. */
 export function EnhancePromptControls({
   enabled,
   onEnabledChange,
@@ -197,13 +195,12 @@ export function EnhancePromptControls({
   onUseCaption,
 }: {
   enabled: boolean;
-  /** The loaded family: MiniMax-H3-Image has its own enhancer model, status and download. */
+  /** MiniMax-H3-Image has its own enhancer model, status and download. */
   family?: string | null;
-  /** The resident model and its load; a switch or reload warms the upsampler for it. */
+  /** A model switch or reload warms the upsampler for it. */
   modelKey: string;
   onEnabledChange: (on: boolean) => void;
   prompt: string;
-  /** The preview body for the current form (prompt, reference images, variant). */
   previewRequest: () => PromptUpsamplerPreviewRequest;
   /** Put the caption in the prompt box and turn enhancement off. */
   onUseCaption: (caption: string) => void;
@@ -217,8 +214,7 @@ export function EnhancePromptControls({
     wasDownloading.current = now;
   }, [status?.download.downloading, refresh]);
 
-  // Start the upsampler while Enhance is on, so the first enhanced run does not wait ~20 s for it. A decline that
-  // clears on its own (a render, a load) is asked again a few times.
+  // Warm while Enhance is on; a decline that clears itself (render, load) is retried a few times.
   const warm = shouldWarmUpsampler(enabled, status);
   useEffect(() => {
     if (!warm) return;
@@ -241,7 +237,7 @@ export function EnhancePromptControls({
     };
   }, [warm, modelKey]);
 
-  // Turning Enhance off stops what the warm start brought up instead of holding it for the keep-alive.
+  // Turning Enhance off stops what the warm start brought up, not waiting for the keep-alive.
   const wasEnabled = useRef(enabled);
   useEffect(() => {
     if (wasEnabled.current && !enabled) releasePromptUpsampler().catch(() => {});
@@ -249,7 +245,7 @@ export function EnhancePromptControls({
   }, [enabled]);
 
   const [preview, setPreview] = useState<{ signature: string; caption: string } | null>(null);
-  // The stale check stops running without a preview, so its cache would otherwise keep the last uploads alive.
+  // Without a preview the stale check stops, so its cache would keep the last uploads alive.
   useEffect(() => {
     if (preview === null) clearPreviewDigests();
   }, [preview]);
@@ -282,7 +278,6 @@ export function EnhancePromptControls({
 
   const needsDownload = enabled && status !== null && upsamplerNeedsDownload(status);
   const canPreview = status === null || status.downloaded;
-  // A caption for an older prompt, other images or the other variant stays readable but is marked stale.
   const stale = preview !== null && preview.signature !== previewSignature(previewRequest());
 
   return (
@@ -363,7 +358,6 @@ export function EnhancePromptControls({
   );
 }
 
-/** The recipe's "Enhanced prompt" row: collapsible, with copy. */
 export function EnhancedPromptRecipeRow({ caption }: { caption: string }) {
   const [open, setOpen] = useState(false);
   return (

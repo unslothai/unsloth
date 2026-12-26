@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Installer --no-deps unsloth-zoo floors must match pyproject.toml; uv never reads unsloth metadata."""
+"""uv ignores unsloth metadata: zoo floors must match pyproject."""
 
 from __future__ import annotations
 
@@ -19,8 +19,6 @@ PYPROJECT = REPO / "pyproject.toml"
 INSTALL_SH = REPO / "install.sh"
 INSTALL_PS1 = REPO / "install.ps1"
 
-# One `--no-deps` zoo-floor site per installer branch (install.sh/ps1 x migrated/fresh);
-# pinned so a fifth site fails here instead of shipping unchecked.
 EXPECTED_NO_DEPS_SITES = 4
 
 _ZOO_SPEC = re.compile(r"""unsloth[-_]zoo\s*(?:>=|==)\s*[0-9][^"'\s]*""")
@@ -32,7 +30,6 @@ _ZOO_VAR_USE = re.compile(r"\$(?:_unsloth_zoo_install_spec|_unslothZooInstallSpe
 
 
 def _logical_lines(path: Path) -> list[tuple[int, str]]:
-    """Join shell backslash continuations so one command is one string."""
     out: list[tuple[int, str]] = []
     buffer = ""
     start = 0
@@ -82,7 +79,7 @@ def _pyproject_floor() -> Version:
 
 
 def _installer_sites() -> list[tuple[str, int, str, bool]]:
-    """(file, line, spec, is_no_deps) for every zoo version spec on an install command line."""
+    """Zoo specs per install command line."""
     sites: list[tuple[str, int, str, bool]] = []
     for path in (INSTALL_SH, INSTALL_PS1):
         lines = (
@@ -90,8 +87,7 @@ def _installer_sites() -> list[tuple[str, int, str, bool]]:
             if path.suffix == ".sh"
             else list(enumerate(path.read_text(encoding = "utf-8").splitlines(), start = 1))
         )
-        # The install lines name the floor through one variable, which the lagging-index
-        # fallback may lower at run time (#14031); its assignment carries the shipped floor.
+        # The lagging-index fallback may lower this variable at run time (#14031).
         assigned = _ZOO_VAR_ASSIGN.findall(path.read_text(encoding = "utf-8"))
         assert (
             len(assigned) == 1
@@ -132,7 +128,6 @@ def test_the_no_deps_installer_sites_carry_the_pyproject_floor() -> None:
 
 
 def test_every_installer_zoo_spec_is_a_real_version() -> None:
-    """A typo'd spec would silently become a name-only requirement and pin nothing."""
     sites = _installer_sites()
     assert sites, "no unsloth-zoo version spec found in the installers at all"
     for name, number, spec, _ in sites:

@@ -54,19 +54,17 @@ test("the thumbnail placeholder offers no action that needs the original", () =>
 
 test("the live denoise preview shows only the in-flight preview and offers no action on it", () => {
   assert.ok(
-    page.includes(
-      'busy === "generating" && livePreview ? (genStep?.preview ?? undefined) : undefined;',
-    ),
+    page.includes('const livePreviewShown = busy === "generating" && livePreview && hasPreview;'),
   );
-  const live = between(page, "{stagePreviewSrc ? (", ") : selected && selectedSrc ? (");
-  assert.ok(live.includes("src={stagePreviewSrc}"));
+  const live = between(page, "{stagePreviewShown ? (", ") : selected && selectedSrc ? (");
+  assert.ok(live.includes("<LivePreviewImage") && live.includes("progress={genProgress}"));
   for (const forbidden of ["selectedSrc", "thumbById", "selectedThumb", "downloadImage", "setViewing"]) {
     assert.ok(!live.includes(forbidden), forbidden);
   }
 });
 
 test("an image picked during a run takes the stage from the live preview until the run is followed again", () => {
-  assert.ok(page.includes("const stagePreviewSrc = pickedDuringRun ? undefined : livePreviewSrc;"));
+  assert.ok(page.includes("const stagePreviewShown = livePreviewShown && !pickedDuringRun;"));
   const pick = between(page, "const pickImage = useCallback((id: string) => {", "}, []);");
   assert.ok(pick.includes("galleryCache.selectedId = id;"));
   assert.ok(pick.includes("setSelectedId(id);") && pick.includes("setPickedDuringRun(true);"));

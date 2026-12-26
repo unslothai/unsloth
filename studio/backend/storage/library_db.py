@@ -260,8 +260,7 @@ def update_entry(
     move: bool = False,
     fingerprint: Optional[str] = None,
 ) -> None:
-    """Write an item's overlay. ``fingerprint`` is the file a path-derived id names right now: a
-    row kept for another file at that path is dropped before the write, not carried over."""
+    """A row kept for another file at this path (by fingerprint) is dropped, not carried over."""
     conn = get_connection()
     try:
         _lock(conn)
@@ -326,8 +325,6 @@ def add_favorites(item_ids: list[str]) -> None:
 
 
 def mark_opened(item_id: str, fingerprint: Optional[str] = None) -> None:
-    """Record that the item was just opened, for Suggested's Last activity. ``fingerprint`` is as
-    for ``update_entry``: a row kept for another file at the path is dropped, not carried over."""
     conn = get_connection()
     try:
         _lock(conn)

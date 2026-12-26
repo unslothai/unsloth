@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Compute-buffer estimates checked against measured allocations and synthetic layouts."""
-
 from __future__ import annotations
 
 import re
@@ -22,7 +20,7 @@ sys.modules.setdefault("loggers", _loggers_stub)
 _structlog_stub = _types.ModuleType("structlog")
 _structlog_stub.get_logger = lambda *a, **k: __import__("logging").getLogger("stub")
 sys.modules.setdefault("structlog", _structlog_stub)
-# Only stub httpx when missing: a stub leaks via sys.modules and breaks huggingface_hub imports.
+# Stub httpx only if missing: a stub leaks via sys.modules and breaks huggingface_hub imports.
 try:
     import httpx as _httpx_real  # noqa: F401
 except ImportError:
@@ -70,7 +68,6 @@ def _backend(
     arch = None,
     pooling_type = None,
 ):
-    """Backend with just the dims the compute-buffer estimate reads."""
     b = LlamaCppBackend.__new__(LlamaCppBackend)
     b._vocab_size = vocab
     b._embedding_length = embd
@@ -85,7 +82,6 @@ def _pad(cells):
 
 
 def _hidden_copies(embd, ub = 512):
-    """The hidden-state copies a layer-split device holds, one per scheduler copy."""
     return LlamaCppBackend._CTX_COMPUTE_SPLIT_MULT * embd * ub * 4
 
 
@@ -95,7 +91,6 @@ def _backend_from_gguf_local(
     n_kv_heads = 8,
     head_dim = 128,
 ):
-    """Builds a real __init__ backend so every attribute the KV estimator reads has its default."""
     b = LlamaCppBackend()
     b._vocab_size = 248_320
     b._embedding_length = embd
@@ -110,7 +105,7 @@ def _backend_from_gguf_local(
 
 _GEMMA4_12B_PATTERN = ([True] * 5 + [False]) * 8
 
-# Measured on bundled llama.cpp b10909 (RTX 6000 Ada, --flash-attn on, --kv-unified).
+# Measured on llama.cpp b10909, RTX 6000 Ada, --flash-attn on, --kv-unified.
 _DIMS = {
     "Llama-3.2-1B": dict(
         _vocab_size = 128256,
@@ -254,8 +249,6 @@ def _priced_mib(b, ub, slots, ctx, kv):
 
 
 class TestMeasuredComputeBuffer:
-    """Flat plus context-linear must match llama-server's reserve, not the old per-slot vocab rows."""
-
     @pytest.mark.parametrize("name,ub,slots,ctx,kv,measured", _MEASURED_COMPUTE)
     def test_covers_the_measured_buffer(self, name, ub, slots, ctx, kv, measured):
         est = _priced_mib(_measured(name), ub, slots, ctx, kv)
@@ -366,8 +359,7 @@ class TestFallback:
 
 
 class TestContextLinearBuffer:
-    """``_compute_buffer_ctx_bytes``: the KQ mask, n_ubatch * 2 bytes per cell, plus
-    for a quantized cache an f16 copy of the widest global layer's K and V."""
+    """KQ mask is n_ubatch * 2 bytes per cell; quantized caches add an f16 K/V copy of the widest layer."""
 
     # (model, n_embd, ctx, measured CUDA0 compute MiB, q8_0/ub512); older build, upper bounds.
     _MEASURED = [
@@ -437,8 +429,6 @@ class TestContextBufferKVQuant:
 
 
 class TestContextBufferDSV4:
-    """DeepSeek-V4 reserves a lightning-indexer compute buffer that KQ-mask and MLA rates miss."""
-
     _MEASURED_1M_GIB = 65.5
     GIB = 1024**3
 
@@ -485,8 +475,7 @@ class TestContextBufferDSV4:
 
 
 class TestContextBufferDSV41:
-    """DeepSeek-V4.1 has a sparse-attention graph: about 2 GiB flat, then superlinear but well below
-    DSV4."""
+    """The V4.1 graph is about 2 GiB flat, then superlinear but well below DSV4."""
 
     MIB = 1024**2
     # (n_ctx, n_ubatch): measured MiB
@@ -507,8 +496,6 @@ class TestContextBufferDSV41:
         assert mib >= self._MEASURED[ctx_ub], f"under-reserved {mib:.0f} < {self._MEASURED[ctx_ub]}"
 
     def test_not_the_dsv4_rate(self):
-        # Reusing deepseek4's 72000 B/tok would reserve ~6.6x the measured 1M buffer and
-        # cut the context the fit grants for nothing; stay within 1.2x of measured.
         b = _backend(embd = 5120, arch = "deepseek41")
         mib = b._compute_buffer_ctx_bytes(1048576, 512, "f16") / self.MIB
         assert mib <= self._MEASURED[(1048576, 512)] * 1.2
@@ -530,14 +517,11 @@ class TestContextBufferDSV41:
         scores = 2 * 512 * 64 * 4
         # 768 = window 128 + ub 512, padded.
         assert off - on == (scores + 512 * 2) * n_ctx + scores * 768
-        # Measured flash-off delta on a CPU reserve graph at these shapes.
         assert off - on >= 64945 * 1024**2
 
 
 class TestContextBufferLayerSplit:
-    """The per-device f16 (KQ-mask) rate steps 4x once the model spans >1 device under
-    ``-sm layer``: a step on "is split", not a ramp in device count. ``_MEASURED`` is
-    from llama.cpp's memory breakdown: compute-column ctx slope / n_ctx / n_ubatch."""
+    """Per-device f16 mask rate steps 4x once split under -sm layer; it does not ramp with device count."""
 
     _RATE_SINGLE = 2.0
     _RATE_SPLIT = 8.0
@@ -656,8 +640,7 @@ class TestContextBufferLayerSplit:
 
 
 class TestContextBufferInklingSplit:
-    """Inkling's rates are single-device totals too, and the banded 8192 B/tok has only
-    ~1.5x headroom over its 5.6 KiB/tok measurement, too little for a split's masks."""
+    """Inkling's banded 8192 B/tok rate is a single-device total, too small to cover a split's masks."""
 
     _MEASURED_BANDED = 5734
     _CTX = 1048576
@@ -707,8 +690,7 @@ class TestContextBufferInklingSplit:
 
 
 class TestLayerSplitWiring:
-    """``_cc_bytes`` in ``load_model`` learns the device count, so it is the one place
-    that can set ``layer_split``. Source-level: the closure needs a real load."""
+    """Source-level check, because the _cc_bytes closure needs a real load."""
 
     def _cc_bytes_source(self):
         import inspect
@@ -732,8 +714,6 @@ class TestLayerSplitWiring:
 
 
 class TestPipelineParallelPredicate:
-    """Pipeline parallelism's 4x rate applies only with layer split, KV offload and no -ot overrides."""
-
     def _off(
         self,
         args = None,
@@ -890,7 +870,7 @@ class TestPipelineParallelPredicate:
 
 
 class TestPerDeviceSplitReserve:
-    """Per-device reserve is replicated on every GPU, so the auto-context check must gate each card."""
+    """The per-device reserve is replicated on every GPU, so each card must be gated."""
 
     _OH = LlamaCppBackend._PIPELINE_PER_DEVICE_OVERHEAD_MIB * MIB
     _UB = 2048
@@ -914,7 +894,7 @@ class TestPerDeviceSplitReserve:
         enforce = True,
         cap = True,
     ):
-        """Mirrors load_model's auto-context subset loop; returns (gpu_indices, chosen_ctx)."""
+        """Mirrors load_model's auto-context subset loop."""
         frac = LlamaCppBackend._GPU_PIN_VRAM_FRACTION
         model_bytes = model_mib * MIB
 
@@ -967,7 +947,7 @@ class TestPerDeviceSplitReserve:
         min_gpus = 2,
         enforce = True,
     ):
-        """Mirrors the Auto offload loop: same pooled admission, so it needs the same per-device gate."""
+        """Mirrors the Auto offload loop."""
         frac = LlamaCppBackend._GPU_PIN_VRAM_FRACTION
         ctx = _FIT_MIN_CTX
 
@@ -1060,14 +1040,11 @@ class TestPerDeviceSplitReserve:
         # All four gates must hold every GPU's reserve, since pooled VRAM can hide the weakest card.
         assert compact.count("ifnotself._every_gpu_holds_reserve(") == 4
         assert "_usable_mib=[_gpu_usable(g,_cap_fraction)forginsubset]" in compact
-        # Gated on the chosen context, and only reachable after the pooled test.
         assert "_usable_mib=[_gpu_usable(g,pin_fraction)forginsubset]" in compact
         assert "(_gpu_usable(g,pin_fraction)forginsubset)," in compact
         assert "+_cc_bytes(c,n)//n)" in compact
         assert "+_cc_bytes(effective_ctx,n_gpus)//n_gpus," in compact
-        # The cap runs only on gate failure, and the pooled price is redone after it
-        # (the walk's body is a helper since #14492, so a rejected subset returns None).
-        # Keyword arguments after the three positionals (drops= since #24564) do not change the wiring.
+        # The cap runs only on gate failure; keyword args after the three positionals are allowed.
         assert (
             len(
                 re.findall(
@@ -1083,9 +1060,6 @@ class TestPerDeviceSplitReserve:
 
 
 class TestPerDeviceReserveCap:
-    """Rejecting a subset outright costs context the smallest card could have held.
-    Reuses the gate class's fixtures; the cap only changes what "reject" means."""
-
     _OH = TestPerDeviceSplitReserve._OH
     _UB = TestPerDeviceSplitReserve._UB
     _HETEROGENEOUS = TestPerDeviceSplitReserve._HETEROGENEOUS
@@ -1165,8 +1139,6 @@ class TestPerDeviceReserveCap:
 
 
 class TestSplitRateRecheckAfterSelection:
-    """A multi-GPU answer must be re-priced at the split compute rate before use_fit is pinned False."""
-
     _OH = LlamaCppBackend._PIPELINE_PER_DEVICE_OVERHEAD_MIB * MIB
     _UB = 512
     _CTX = 1048576
@@ -1184,8 +1156,7 @@ class TestSplitRateRecheckAfterSelection:
         min_gpus = 1,
         ctx = None,
     ):
-        """Mirror of the explicit-context branch: total_mib is its weights + KV + MTP
-        footprint, to which each path adds one single-device compute copy."""
+        """total_mib is weights + KV + MTP; each path adds one single-device compute copy."""
         b = _backend(embd = 4096)
         ctx = ctx or self._CTX
         cc1 = b._compute_buffer_ctx_bytes(ctx, self._UB, "f16")
@@ -1233,7 +1204,6 @@ class TestSplitRateRecheckAfterSelection:
             assert use_fit or (gi is not None and len(gi) >= 2)
 
     def test_collapse_to_one_gpu_is_repriced_without_the_delta(self):
-        # A lone card is not a split and pays no delta.
         gpus = [(0, 16 * 1024), (1, 3 * 1024)]
         kw = dict(usable_fraction = 1.0, per_device_overhead_bytes = int(2.5 * GIB))
         assert LlamaCppBackend._select_gpus(int(14 * GIB), gpus, min_gpus = 2, **kw) == (
@@ -1312,11 +1282,8 @@ class TestSplitRateRecheckAfterSelection:
         )
 
 
-# Scratch rate keys off the lighter KV axis; the budget's heavier scalar hides a q4_0 K.
-
-
 class TestScratchTakesTheLighterAxis:
-    """_planned_scratch_cache_type: KV bytes use the heavier axis, dequant scratch the lighter."""
+    """KV bytes use the heavier cache axis, dequant scratch the lighter."""
 
     @pytest.mark.parametrize(
         "k,v,expected",
@@ -1336,12 +1303,10 @@ class TestScratchTakesTheLighterAxis:
         assert (heavier != expected) == (_kv_bytes_per_elem(k) != _kv_bytes_per_elem(v))
 
     def test_a_managed_symmetric_request_leaves_both_terms_equal(self):
-        """Unsloth emits one type on both axes, so a plain q8_0 load's fit must not move."""
         for kv in ("f16", "q8_0", "q4_0", "iq4_nl"):
             assert _planned_scratch_cache_type(kv, None) == kv
 
     def test_extras_beat_the_managed_field_per_axis(self):
-        """Extras are appended last and win per axis, so the scratch follows them, not the UI."""
         assert _planned_scratch_cache_type("f16", ["--cache-type-k", "q4_0"]) == "q4_0"
 
     def test_it_reads_the_inherited_env_when_nothing_else_sets_a_type(self):
@@ -1350,7 +1315,6 @@ class TestScratchTakesTheLighterAxis:
 
     @pytest.mark.parametrize("k,v", [("q4_0", "f16"), ("f16", "q4_0")])
     def test_the_asymmetric_pair_selects_the_dequant_rate(self, k, v):
-        """An asymmetric pair must price its quantized axis's dequant, not the KQ-mask floor."""
         b = _backend()
         extras = ["--cache-type-k", k, "--cache-type-v", v]
         heavier = max(_planned_main_cache_types(None, extras), key = _kv_bytes_per_elem)
@@ -1364,8 +1328,7 @@ class TestScratchTakesTheLighterAxis:
 
 
 class TestTensorFitPricesTheQuantizedAxis:
-    """The advertised context must not exceed what an honest per-axis price allows; tensor mode has
-    no --fit valve, so an optimistic context OOMs at startup instead of spilling."""
+    """Tensor mode has no --fit valve, so an optimistic context OOMs at startup."""
 
     @staticmethod
     def _plan(
@@ -1392,8 +1355,6 @@ class TestTensorFitPricesTheQuantizedAxis:
         )
 
     def test_an_asymmetric_pair_is_capped_like_its_quantized_axis(self):
-        """With -ctk q4_0 -ctv f16 at a raised micro-batch, the quantized axis caps the advertised
-        context."""
         b = _backend_from_gguf_local()
         optimistic = self._plan(b, "f16", None, 2048, per_gpu = 36_000)[0]
         honest = self._plan(b, "f16", "q4_0", 2048, per_gpu = 36_000)[0]
@@ -1404,7 +1365,6 @@ class TestTensorFitPricesTheQuantizedAxis:
         assert honest < self._plan(b, "q4_0", "q4_0", 2048, per_gpu = 36_000)[0]
 
     def test_a_symmetric_request_is_unchanged(self):
-        """Default and explicit scratch agree when both axes match, so no existing load moves."""
         b = _backend_from_gguf_local()
         for kv in ("f16", "q8_0", "q4_0"):
             for ub in (512, 2048):
@@ -1412,7 +1372,7 @@ class TestTensorFitPricesTheQuantizedAxis:
 
 
 class TestSpeculativeComputeBuffers:
-    """Draft buffers must cover growth past the 224 MiB floor; measured on Qwen3.8 27B's head."""
+    """Measured on Qwen3.8 27B's head."""
 
     def _qwen38(self):
         b = _backend(vocab = 248320, embd = 5120)
@@ -1509,7 +1469,7 @@ class TestLayerSplitSlidingWindowSlots:
 
 
 class TestOutputRowsByBuild:
-    """Builds before b9460 reserved an output row per micro-batch token, whatever the slot count."""
+    """Builds before b9460 reserved an output row per micro-batch token."""
 
     @pytest.mark.parametrize(
         "output,build",
@@ -1573,8 +1533,7 @@ class TestOutputRowsByBuild:
 
 
 class TestComputeBufferInkling2:
-    """Measured CUDA0 MiB: Inkling-2-Mini UD-Q4_K_XL, llama.cpp with unslothai/llama.cpp#385 and #386,
-    4 slots, --kv-unified, RTX 6000 Ada."""
+    """Measured MiB: Inkling-2-Mini, llama.cpp with unslothai/llama.cpp#385 and #386, 4 slots, --kv-unified."""
 
     _BANDED = [
         # (n_ctx, ubatch, slots, MiB) with flash attention and an f16 cache
@@ -1628,7 +1587,7 @@ class TestComputeBufferInkling2:
 
     @pytest.mark.parametrize("ctx,ub,slots,measured", _BANDED)
     def test_banded_estimate_tracks_measured_buffer(self, ctx, ub, slots, measured):
-        # These are the load-time reserves; the buffer can regrow past them once the prompt runs.
+        # These are load-time reserves; the buffer can regrow past them once the prompt runs.
         est = self._total_mib(self._inkling2_mini(), ctx, ub, "f16", True, slots)
         runtime = LlamaCppBackend._INKLING2_RUNTIME_BYTES_PER_UB * ub / MIB
         assert measured <= est <= measured * 1.2 + runtime
@@ -1659,7 +1618,7 @@ class TestComputeBufferInkling2:
         assert b._compute_buffer_ctx_bytes(65536, ub, ct, flash_attn = fa) >= dense * 65536
 
     def test_generic_path_underestimated_the_failed_load(self):
-        # Generic rate gave 928 MiB; failed load needed 77531 MiB on builds lacking #385/#386.
+        # The failed load needed 77531 MiB on builds lacking #385/#386.
         b = self._inkling2_mini(arch = "llama")
         assert self._total_mib(b, 800000, 512, "f16", True) < 1000
 

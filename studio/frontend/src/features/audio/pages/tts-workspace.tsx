@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { type ReactNode, useState } from "react";
+import { type ReactNode, memo, useState } from "react";
 import {
   GalleryItemMenu,
 } from "@/components/gallery-item-menu";
@@ -27,6 +27,7 @@ import {
   StopRing,
 } from "@/features/create";
 import { formatRelativeShort } from "@/features/hub/lib/format";
+import { useSteadyActions } from "@/hooks/use-steady-actions";
 import { PillTabs } from "@/features/model-picker/components/model-selector/pill-tabs";
 import { useLibraryFavoritesStore } from "@/features/library/favorites-store";
 import { toast } from "@/lib/toast";
@@ -605,6 +606,180 @@ export function ClipMenuItems({
   );
 }
 
+type ClipActions = Pick<
+  AudioGallery,
+  | "selectClip"
+  | "handleArchiveClip"
+  | "handleDeleteClip"
+  | "handleDownloadClipById"
+  | "handleCopyPrompt"
+> & {
+  togglePreview: ReturnType<typeof useRowPreview>["toggle"];
+  tileProps: AudioGallery["historyReorder"]["tileProps"];
+  toggleFavorite: (clip: AudioGalleryClip) => void;
+  onUseTextAgain: (clip: AudioGalleryClip) => void;
+  onReuseSeed?: (seed: number) => void;
+  onSaveVoice: (clip: AudioGalleryClip) => void;
+};
+
+interface ClipMenuProps {
+  clip: AudioGalleryClip;
+  active: boolean;
+  favorite: boolean;
+  sendHandlersFor: (clip: AudioGalleryClip) => ClipSendHandlers;
+  useAgainLabel: string;
+  showCopyText: boolean;
+  actions: ClipActions;
+}
+
+function ClipMenu({
+  clip,
+  variant,
+  active,
+  favorite,
+  sendHandlersFor,
+  useAgainLabel,
+  showCopyText,
+  actions,
+}: ClipMenuProps & { variant: "row" | "toolbar" }) {
+  const {
+    toggleFavorite,
+    handleArchiveClip,
+    handleDeleteClip,
+    handleDownloadClipById,
+    handleCopyPrompt,
+    onUseTextAgain,
+    onReuseSeed,
+    onSaveVoice,
+  } = actions;
+  return (
+    <GalleryItemMenu
+      variant={variant}
+      noun="clip"
+      active={active}
+      favorite={favorite}
+      archived={false}
+      onToggleFavorite={() => toggleFavorite(clip)}
+      onToggleArchive={() => void handleArchiveClip(clip.id)}
+      onDelete={() => void handleDeleteClip(clip.id)}
+      onDownload={() => void handleDownloadClipById(clip)}
+      onAddToProject={(projectId) => addAudioClipToProject(clip.id, projectId)}
+      leadingItems={
+        <ClipMenuItems
+          clip={clip}
+          handlers={sendHandlersFor(clip)}
+          onSaveVoice={onSaveVoice}
+          onUseTextAgain={onUseTextAgain}
+          useAgainLabel={useAgainLabel}
+          onReuseSeed={onReuseSeed}
+          onCopyText={showCopyText ? (text) => void handleCopyPrompt(text) : undefined}
+        />
+      }
+    />
+  );
+}
+
+const HistoryClipRow = memo(function HistoryClipRow({
+  nested,
+  selected,
+  playing,
+  dragging,
+  dropEdge,
+  time,
+  badge,
+  ...menuProps
+}: ClipMenuProps & {
+  nested: boolean | undefined;
+  selected: boolean;
+  playing: boolean;
+  dragging: boolean;
+  dropEdge: "before" | "after" | null;
+  time: string;
+  badge: string | null | undefined;
+}) {
+  const { clip, actions } = menuProps;
+  return (
+    // Shell, not a button: the dots menu is a button and cannot nest.
+    <div
+      {...actions.tileProps(clip.id)}
+      className={cn(
+        CLIP_ROW,
+        selected && "bg-wash-3 hover:bg-wash-3",
+        dragging && "opacity-40",
+        nested && "ml-4",
+      )}
+    >
+      {dropEdge && (
+        <StripDropLine axis="y" edge={dropEdge} />
+      )}
+      <button
+        type="button"
+        title={playing ? "Pause" : "Play here"}
+        aria-label={
+          playing
+            ? `Pause ${clip.prompt}`
+            : `Play ${clip.prompt}`
+        }
+        onClick={() => void actions.togglePreview(clip.id)}
+        className={cn(
+          CLIP_ROW_TILE,
+          "group/play relative transition-colors hover:bg-wash-8 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        )}
+      >
+        {playing ? (
+          <HugeiconsIcon
+            icon={PauseIcon}
+            className="size-4 text-foreground"
+          />
+        ) : (
+          <>
+            <HugeiconsIcon
+              icon={AiSpeechIcon}
+              strokeWidth={1.75}
+              className={cn(
+                CLIP_ROW_ICON,
+                "transition-opacity group-hover:opacity-0 group-focus-visible/play:opacity-0 pointer-coarse:opacity-0",
+                selected && "text-foreground",
+              )}
+            />
+            <PlayIcon className="absolute ml-px size-4 fill-current opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible/play:opacity-100 pointer-coarse:opacity-100" />
+          </>
+        )}
+      </button>
+      <button
+        type="button"
+        onClick={() => actions.selectClip(clip.id)}
+        aria-current={selected ? "true" : undefined}
+        className={CLIP_ROW_SELECT}
+      >
+        <span className="grid min-w-0 flex-1 gap-0.5">
+          <span
+            title={clip.prompt}
+            className={cn(
+              "truncate text-ui-13",
+              selected && "font-medium",
+            )}
+          >
+            {clip.prompt}
+          </span>
+          <HistoryRowMeta
+            model={audioModelLabel(clip.model)}
+            time={time}
+            badge={badge}
+          />
+        </span>
+        {menuProps.favorite && <ClipStar />}
+        <span className={CLIP_ROW_DURATION}>
+          {formatClipDuration(clip.duration_s)}
+        </span>
+      </button>
+      <span className={CLIP_ROW_MENU}>
+        <ClipMenu variant="row" {...menuProps} />
+      </span>
+    </div>
+  );
+});
+
 export function TtsOutput({
   clips,
   selectedClip,
@@ -738,32 +913,23 @@ export function TtsOutput({
   );
   const starred = useLibraryFavoritesStore((s) => s.ids);
   const isFavorite = (clip: AudioGalleryClip) => starred.has(`audio:${clip.id}`);
+  const actions = useSteadyActions({
+    selectClip,
+    togglePreview: rowPreview.toggle,
+    tileProps: historyReorder.tileProps,
+    toggleFavorite: (clip: AudioGalleryClip) =>
+      void useLibraryFavoritesStore.getState().setFavorite(`audio:${clip.id}`, !isFavorite(clip)),
+    handleArchiveClip,
+    handleDeleteClip,
+    handleDownloadClipById,
+    handleCopyPrompt,
+    onUseTextAgain,
+    onReuseSeed,
+    onSaveVoice,
+  });
+  const menuProps = { active, sendHandlersFor, useAgainLabel, showCopyText, actions };
   const clipMenu = (clip: AudioGalleryClip, variant: "row" | "toolbar") => (
-    <GalleryItemMenu
-      variant={variant}
-      noun="clip"
-      active={active}
-      favorite={isFavorite(clip)}
-      archived={false}
-      onToggleFavorite={() =>
-        void useLibraryFavoritesStore.getState().setFavorite(`audio:${clip.id}`, !isFavorite(clip))
-      }
-      onToggleArchive={() => void handleArchiveClip(clip.id)}
-      onDelete={() => void handleDeleteClip(clip.id)}
-      onDownload={() => void handleDownloadClipById(clip)}
-      onAddToProject={(projectId) => addAudioClipToProject(clip.id, projectId)}
-      leadingItems={
-        <ClipMenuItems
-          clip={clip}
-          handlers={sendHandlersFor(clip)}
-          onSaveVoice={onSaveVoice}
-          onUseTextAgain={onUseTextAgain}
-          useAgainLabel={useAgainLabel}
-          onReuseSeed={onReuseSeed}
-          onCopyText={showCopyText ? (text) => void handleCopyPrompt(text) : undefined}
-        />
-      }
-    />
+    <ClipMenu clip={clip} variant={variant} favorite={isFavorite(clip)} {...menuProps} />
   );
   return (
     <>
@@ -882,85 +1048,19 @@ export function TtsOutput({
                   onToggle={() => toggleGroup(header.groupId)}
                 />
               ) : (
-                // Shell, not a button: the pin badge and dots menu are buttons and cannot nest.
-                <div
+                <HistoryClipRow
                   key={clip.id}
-                  {...historyReorder.tileProps(clip.id)}
-                  className={cn(
-                    CLIP_ROW,
-                    clip.id === selectedId && "bg-wash-3 hover:bg-wash-3",
-                    historyReorder.draggingId === clip.id && "opacity-40",
-                    nested && "ml-4",
-                  )}
-                >
-                  {historyReorder.cue?.id === clip.id && (
-                    <StripDropLine axis="y" edge={historyReorder.cue.edge} />
-                  )}
-                  <button
-                    type="button"
-                    title={rowPreview.playingId === clip.id ? "Pause" : "Play here"}
-                    aria-label={
-                      rowPreview.playingId === clip.id
-                        ? `Pause ${clip.prompt}`
-                        : `Play ${clip.prompt}`
-                    }
-                    onClick={() => void rowPreview.toggle(clip.id)}
-                    className={cn(
-                      CLIP_ROW_TILE,
-                      "group/play relative transition-colors hover:bg-wash-8 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    )}
-                  >
-                    {rowPreview.playingId === clip.id ? (
-                      <HugeiconsIcon
-                        icon={PauseIcon}
-                        className="size-4 text-foreground"
-                      />
-                    ) : (
-                      <>
-                        <HugeiconsIcon
-                          icon={AiSpeechIcon}
-                          strokeWidth={1.75}
-                          className={cn(
-                            CLIP_ROW_ICON,
-                            "transition-opacity group-hover:opacity-0 group-focus-visible/play:opacity-0 pointer-coarse:opacity-0",
-                            clip.id === selectedId && "text-foreground",
-                          )}
-                        />
-                        <PlayIcon className="absolute ml-px size-4 fill-current opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible/play:opacity-100 pointer-coarse:opacity-100" />
-                      </>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => selectClip(clip.id)}
-                    aria-current={clip.id === selectedId ? "true" : undefined}
-                    className={CLIP_ROW_SELECT}
-                  >
-                    <span className="grid min-w-0 flex-1 gap-0.5">
-                      <span
-                        title={clip.prompt}
-                        className={cn(
-                          "truncate text-ui-13",
-                          clip.id === selectedId && "font-medium",
-                        )}
-                      >
-                        {clip.prompt}
-                      </span>
-                      <HistoryRowMeta
-                        model={audioModelLabel(clip.model)}
-                        time={formatRelativeShort(clip.created_at)}
-                        badge={clipBadge?.(clip, "history")}
-                      />
-                    </span>
-                    {isFavorite(clip) && <ClipStar />}
-                    <span className={CLIP_ROW_DURATION}>
-                      {formatClipDuration(clip.duration_s)}
-                    </span>
-                  </button>
-                  <span className={CLIP_ROW_MENU}>
-                    {clipMenu(clip, "row")}
-                  </span>
-                </div>
+                  clip={clip}
+                  nested={nested}
+                  selected={clip.id === selectedId}
+                  playing={rowPreview.playingId === clip.id}
+                  dragging={historyReorder.draggingId === clip.id}
+                  dropEdge={historyReorder.cue?.id === clip.id ? historyReorder.cue.edge : null}
+                  time={formatRelativeShort(clip.created_at)}
+                  badge={clipBadge?.(clip, "history")}
+                  favorite={isFavorite(clip)}
+                  {...menuProps}
+                />
               ),
             )}
           </div>

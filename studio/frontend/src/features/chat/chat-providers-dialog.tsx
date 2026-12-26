@@ -19,13 +19,6 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { CustomIconPicker } from "@/components/custom-icon-picker";
 import { Input } from "@/components/ui/input";
 import { Slider } from "@/components/ui/slider";
@@ -132,6 +125,8 @@ import {
   FIRST_TOKEN_TIMEOUT_MAX_MINUTES,
   PROVIDER_MAX_OUTPUT_TOKENS_MIN,
   connectionApiFields,
+  parseServerTime,
+  savedConnectionFields,
   getExternalProviderApiKey,
   connectionPickerValue,
   isCustomProviderType,
@@ -182,8 +177,6 @@ import {
   AUTO_COMPACT_PERCENT_MIN,
   AUTO_COMPACT_PERCENT_STEP,
   formatAutoCompactPercent,
-  normalizeAutoCompactPercent,
-  normalizeAutoCompactPercentByModel,
   normalizeCompactionMode,
   parseAutoCompactPercent,
   parseAutoCompactPercentByModel,
@@ -626,9 +619,7 @@ export function ChatProvidersSettings({
     (!editingProviderId || editingBackendProviderType === "custom");
   const showCustomReasoning =
     isCustomReasoningConnection && apiType === "chat_completions";
-  // Unsloth runs Search, Tools, MCP and RAG on this machine for any provider advertising the
-  // capability, with no extra opt-in. Say so where the connection is created: tool results
-  // also travel back to the provider as the next turn's input.
+  // Warn here: capable providers get local tools with no opt-in, and results go back to the provider.
   const runsStudioToolsLocally =
     !decisionsOnly &&
     providerModelSupportsStudioTools(
@@ -1481,12 +1472,8 @@ export function ChatProvidersSettings({
         hasApiKey: created.has_api_key,
         authKind: created.auth_kind,
         authStatus: created.auth_status,
-        createdAt: Number.isFinite(Date.parse(created.created_at))
-          ? Date.parse(created.created_at)
-          : Date.now(),
-        updatedAt: Number.isFinite(Date.parse(created.updated_at))
-          ? Date.parse(created.updated_at)
-          : Date.now(),
+        createdAt: parseServerTime(created.created_at),
+        updatedAt: parseServerTime(created.updated_at),
       };
       const nextProviders = [
         ...providersRef.current.filter((current) => current.id !== created.id),
@@ -1612,47 +1599,22 @@ export function ChatProvidersSettings({
         apiKey: apiKey.trim(),
 
       });
-      const createdAt = Number.isFinite(Date.parse(created.created_at))
-        ? Date.parse(created.created_at)
-        : Date.now();
-      const updatedAt = Number.isFinite(Date.parse(created.updated_at))
-        ? Date.parse(created.updated_at)
-        : Date.now();
       const uiProviderType = isCustomProvider
         ? providerType
         : created.provider_type;
       const provider: ExternalProviderConfig = {
         id: created.id,
         providerType: uiProviderType,
-        backendProviderType: created.provider_type,
-        name: created.display_name,
-        baseUrl: created.base_url ?? "",
-        ...connectionApiFields(created.api_type),
+        ...savedConnectionFields(created),
         models: modelsToSave,
         manualModels: manualModelsToSave,
         availableModels: manualOnly
           ? []
           : pruneProviderModelIds(providerType, availableModels),
-        maxOutputTokens: created.max_output_tokens ?? undefined,
-        firstTokenTimeoutMinutes: created.first_token_timeout_minutes ?? undefined,
-        autoCompactTokens: created.auto_compact_tokens ?? undefined,
-        autoCompactPercent: normalizeAutoCompactPercent(created.auto_compact_percent),
-        autoCompactPercentByModel: normalizeAutoCompactPercentByModel(
-          created.auto_compact_percent_by_model,
-        ),
-        compactionMode: normalizeCompactionMode(created.compaction_mode),
         extraHeaders: created.extra_headers ?? extraHeaders,
         reasoningConfig: created.provider_type === "custom"
           ? normalizeCustomReasoningConfig(created.reasoning_config)
           : undefined,
-        requestUsage: created.provider_type === "custom"
-          ? created.request_usage === true
-          : undefined,
-        remoteToolsOnly: created.remote_tools_only === true,
-
-        hasApiKey: created.has_api_key,
-        shared: created.shared === true,
-
         authKind: created.auth_kind,
         authStatus: created.auth_status,
         autoReloadModels:
@@ -1661,8 +1623,7 @@ export function ChatProvidersSettings({
         isReasoningModel: supportsProviderReasoningToggle(uiProviderType)
           ? isReasoningModel
           : undefined,
-        createdAt,
-        updatedAt,
+        createdAt: parseServerTime(created.created_at),
       };
       onProvidersChange([
         ...useExternalProvidersStore.getState().providers.filter((p) => p.id !== created.id),
@@ -1851,15 +1812,9 @@ export function ChatProvidersSettings({
       ) {
         removeExternalProviderApiKey(editingProviderId);
       }
-      const updatedAt = Number.isFinite(Date.parse(updated.updated_at))
-        ? Date.parse(updated.updated_at)
-        : Date.now();
       const editedProvider: ExternalProviderConfig = {
         ...existing,
-        backendProviderType: updated.provider_type,
-        name: updated.display_name,
-        baseUrl: updated.base_url ?? "",
-        ...connectionApiFields(updated.api_type),
+        ...savedConnectionFields(updated),
         models: keepSavedModels
           ? (updated.models?.length ? updated.models : existing.models)
           : modelsToSave,
@@ -1867,25 +1822,10 @@ export function ChatProvidersSettings({
           ? (updated.available_models?.length ? updated.available_models : existing.availableModels)
           : availableModelsToSave,
         manualModels: updated.manual_models ?? manualModelsToSave,
-        maxOutputTokens: updated.max_output_tokens ?? undefined,
-        firstTokenTimeoutMinutes: updated.first_token_timeout_minutes ?? undefined,
-        autoCompactTokens: updated.auto_compact_tokens ?? undefined,
-        autoCompactPercent: normalizeAutoCompactPercent(updated.auto_compact_percent),
-        autoCompactPercentByModel: normalizeAutoCompactPercentByModel(
-          updated.auto_compact_percent_by_model,
-        ),
-        compactionMode: normalizeCompactionMode(updated.compaction_mode),
         extraHeaders: updated.extra_headers ?? extraHeaders,
         reasoningConfig: updated.provider_type === "custom"
           ? normalizeCustomReasoningConfig(updated.reasoning_config)
           : undefined,
-        requestUsage: updated.provider_type === "custom"
-          ? updated.request_usage === true
-          : undefined,
-        remoteToolsOnly: updated.remote_tools_only === true,
-
-        hasApiKey: updated.has_api_key,
-        shared: updated.shared === true,
         autoReloadModels:
           existing.providerType === "llama_cpp" ? autoReloadModels : undefined,
         newModelCheck: newModelCheckDraft,
@@ -1894,7 +1834,6 @@ export function ChatProvidersSettings({
         )
           ? isReasoningModel
           : undefined,
-        updatedAt,
       };
       // Live store, not the render snapshot: auto reload may have written during the await.
       const store = useExternalProvidersStore.getState();
@@ -2013,8 +1952,7 @@ export function ChatProvidersSettings({
       toast.info("This provider is shared by the owner. Only they can change it.");
       return;
     }
-    // Switching connections retires an in-flight catalog request, including on the branches
-    // below that never reach applyCodexSubscriptionModels.
+    // Retire any in-flight catalog request, even on branches that never fetch.
     codexCatalogRequestRef.current += 1;
     setModelsLoading(false);
     setEditingProviderId(provider.id);
@@ -2064,8 +2002,7 @@ export function ChatProvidersSettings({
         ? (normalizeCustomReasoningConfig(provider.reasoningConfig) ?? null)
         : null,
     );
-    // Seeded at the floor: parseMaxOutputTokens throws below it, so a row stored under one would
-    // fail every unrelated edit. The resolver already reads it as the floor.
+    // Clamp to the floor, or parseMaxOutputTokens throws on unrelated edits.
     setMaxOutputTokensDraft(
       provider.maxOutputTokens == null
         ? ""
@@ -2215,8 +2152,6 @@ export function ChatProvidersSettings({
   }
 
   async function saveClaudeAgent(models: string[], maxTokensDraft: string) {
-    const parseTime = (value: string) =>
-      Number.isFinite(Date.parse(value)) ? Date.parse(value) : Date.now();
     setMutatingProvider(true);
     try {
       const maxOutputTokens = parseMaxOutputTokens(maxTokensDraft);
@@ -2241,7 +2176,7 @@ export function ChatProvidersSettings({
           models,
           availableModels: [],
           maxOutputTokens: updated.max_output_tokens ?? undefined,
-          updatedAt: parseTime(updated.updated_at),
+          updatedAt: parseServerTime(updated.updated_at),
         };
       } else {
         const created = await createProviderConfig({
@@ -2270,8 +2205,8 @@ export function ChatProvidersSettings({
           shared: false,
           authKind: created.auth_kind,
           authStatus: created.auth_status,
-          createdAt: parseTime(created.created_at),
-          updatedAt: parseTime(created.updated_at),
+          createdAt: parseServerTime(created.created_at),
+          updatedAt: parseServerTime(created.updated_at),
         };
       }
       const after = useExternalProvidersStore.getState();
@@ -3428,8 +3363,6 @@ export function ChatProvidersSettings({
               authStatus={editingProvider?.authStatus}
               ensureProvider={ensureCodexProvider}
               onChanged={async () => {
-                // Take a fresh generation: sharing one let an in-flight catalog request clear
-                // the loading flag and re-enable Save mid-sync.
                 const request = ++codexCatalogRequestRef.current;
                 const changedProviderId = editingProviderId;
                 // Save is gated on this, so nothing is saved before the plan's list is read.
@@ -3899,38 +3832,5 @@ export function ChatProvidersSettings({
         </AlertDialogContent>
       </AlertDialog>
     </div>
-  );
-}
-
-interface ChatProvidersDialogProps extends ChatProvidersSettingsProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-}
-
-export function ChatProvidersDialog({
-  open,
-  onOpenChange,
-  providers,
-  onProvidersChange,
-}: ChatProvidersDialogProps) {
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        overlayClassName="bg-black/50"
-        className="flex max-h-[90dvh] w-[96vw] flex-col gap-0 overflow-y-auto p-8 sm:max-w-none md:max-w-[calc(44rem*var(--ui-space-scale,1))]"
-      >
-        <DialogHeader className="sr-only">
-          <DialogTitle>Model providers</DialogTitle>
-          <DialogDescription>
-            {PROVIDERS_INTRO}
-          </DialogDescription>
-        </DialogHeader>
-        <ChatProvidersSettings
-          providers={providers}
-          onProvidersChange={onProvidersChange}
-          onClose={() => onOpenChange(false)}
-        />
-      </DialogContent>
-    </Dialog>
   );
 }

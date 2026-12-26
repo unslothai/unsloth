@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Native FSDP2 (gloo, 2 CPU ranks, full optimizer.pt or sharded optimizer_dcp/) resume of an AdamW4bit
-run after changing embedding_bits between 32 and 8 / 4. The 32-bit choice puts the embedding and lm_head in their own group, so
-the saved groups no longer line up with the live ones: 32 -> 8 raised KeyError 'param_groups.0.optim_bits'
-and 8 -> 32 silently left a group on the initial learning rate. Now every group follows the saved
-schedule, moments in an unchanged format are restored bit for bit, and the embedding / lm_head moments
-equal the receiver's own conversion of the saved ones."""
+"""The 32-bit embedding_bits choice puts embedding and lm_head in their own optimizer group."""
 
 from __future__ import annotations
 

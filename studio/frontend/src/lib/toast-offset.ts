@@ -7,9 +7,8 @@ const HEADER_TOP_OFFSET = 52;
 const DESKTOP_TITLEBAR_HEIGHT = 34;
 
 export const CHAT_SETTINGS_INSET_VAR = "--studio-chat-settings-inset";
-// the desktop browser panel sets this while its native page spans the toast area and adjacent settings
 export const BROWSER_PAGE_INSET_VAR = "--studio-browser-page-inset";
-// only the widest card scales with --ui-space-scale; the download panel and rail gutters stay fixed
+// Only the widest card scales with --ui-space-scale.
 const CORNER_CARD_MAX_WIDTH = 448;
 const DOWNLOAD_PANEL_WIDTH = 400;
 const CORNER_CARD_GUTTERS = 44;
@@ -37,7 +36,6 @@ export function getToastOffsets(
   pathname: string,
   isDesktopApp: boolean,
   usesCustomTitlebar: boolean,
-  /** The page header grows with the UI font size; the titlebar band does not. */
   uiSpaceScale = 1,
 ): ToastOffsets {
   const hasPageHeader =
@@ -105,7 +103,7 @@ function setCornerInset(name: string, value: string | null): void {
   if (changed) notifyInsetChange();
 }
 
-/** Fires after a corner inset changes: rail cards move with it without resizing, so no ResizeObserver sees it. */
+/** Rail cards move without resizing, so ResizeObserver misses it. */
 export function subscribeCornerInsets(listener: () => void): () => void {
   insetListeners.add(listener);
   return () => {
@@ -136,7 +134,7 @@ export function cornerInsetScope(
 }
 
 export const COMPOSER_CLEARANCE_VAR = "--studio-composer-clearance";
-// The collapsed download button's column: 16px inset, 44px button, 16px of air.
+// 16px inset + 44px button + 16px gap
 const CORNER_RAIL_COLUMN = 76;
 const CORNER_CARD_AIR = 32;
 const composerClearances = new Map<object, number>();
@@ -216,7 +214,7 @@ type InsetObserver = new (
   disconnect(): void;
 };
 
-// Live width, not the stored one: a drag paints the panel before it commits.
+// Live width: a drag paints the panel before it commits.
 export function watchChatSettingsInset(
   root: { style: Pick<CSSStyleDeclaration, "setProperty" | "removeProperty"> },
   panel: InsetPanel | null,

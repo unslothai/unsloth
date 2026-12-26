@@ -7,7 +7,6 @@ import copy
 import io
 import json
 import time
-import tomllib
 import urllib.error
 from email.message import Message
 from pathlib import Path
@@ -124,9 +123,11 @@ def test_bundled_recipes_match_the_backend_defaults():
 
 def test_the_file_ships_in_the_wheel():
     root = Path(updates.__file__).resolve().parents[4]
-    package_data = tomllib.loads((root / "pyproject.toml").read_text(encoding = "utf-8"))
+    # tomllib needs Python 3.11, above the backend's floor.
+    pyproject = (root / "pyproject.toml").read_text(encoding = "utf-8")
+    package_data = pyproject.split("[tool.setuptools.package-data]", 1)[1].split("\n[", 1)[0]
     relative = updates.BUNDLED_PATH.relative_to(root / "studio").as_posix()
-    assert relative in package_data["tool"]["setuptools"]["package-data"]["studio"]
+    assert f'"{relative}"' in package_data
     assert updates.CATALOG_URL.endswith(f"/main/studio/{relative}")
 
 

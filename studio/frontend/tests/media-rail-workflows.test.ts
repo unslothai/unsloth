@@ -49,11 +49,10 @@ test("the rail flyout lists every workflow and greys out what the model cannot d
   // A press on the icon itself stays a page open, not a menu toggle.
   assert.match(menu, /className="pointer-events-none absolute inset-0"/);
   assert.match(menu, /if \(insideRow\(event\.target\)\) event\.preventDefault\(\);/);
-  // Escape hands focus back to the icon only after a keyboard open, never after a press elsewhere.
+  // Escape returns focus to the icon only after a keyboard open.
   assert.match(menu, /returnFocus\.current = true;\s+setKeyboardOpen\(true\);/);
   assert.match(menu, /else returnFocus\.current = false;/);
   assert.match(menu, /if \(!returnFocus\.current\) return;/);
-  // ArrowRight on an already-open hover preview moves focus into it.
   assert.match(menu, /if \(hover\.open\) \{\s+contentRef\.current\s+\?\.querySelector<HTMLElement>\('\[role="menuitem"\]:not\(\[data-disabled\]\)'\)/);
 });
 
