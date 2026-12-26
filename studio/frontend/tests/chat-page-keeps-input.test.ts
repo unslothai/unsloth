@@ -106,6 +106,33 @@ test("a waiting page goes with its chat, and stays with it under a new name", as
   assert.equal(tabNamed("draft.html"), undefined, "a chat that was never saved");
 });
 
+test("a waiting page that stops running takes its tab and its file along", () => {
+  const start = panel.indexOf("for (const tab of pendingDrafts) useBrowserStore");
+  const discard = new Function("pendingDrafts", "useBrowserStore", panel.slice(start, panel.indexOf("\n", start)));
+  const unmounted = (id: string) => store().updateTab(id, { typedAt: undefined });
+  const kept = openPage("kept.html");
+  use(kept);
+  const stops: [string, (id: string) => void][] = [
+    ["discarded.html", (id) => discard(store().tabs.filter((tab) => tab.id === id), useBrowserStore)],
+    ["unmounted.html", unmounted],
+  ];
+  for (const [name, stop] of stops) {
+    const used = openPage(name);
+    use(used);
+    const { fileId } = browserStore.currentEntry(tabNamed(name)!) as { fileId: string };
+    show("single:a", "single:b");
+    assert.ok(browserStore.browserFile(fileId));
+    stop(used);
+    assert.deepEqual([tabNamed(name), browserStore.browserFile(fileId), waits("kept.html")], [undefined, undefined, "single:a"], name);
+    unmounted(used);
+    show("single:b", "single:a");
+    openPage(name);
+    assert.notEqual(store().activeTabId, used, "its card opens it anew");
+    openPage("kept.html");
+    assert.equal(store().activeTabId, kept);
+  }
+});
+
 test("Cancel in the question before unloading brings the page back into its chat", () => {
   const used = openPage("list.html");
   use(used);
@@ -288,10 +315,18 @@ function shell(now: () => number) {
     timers.set(++ids, { at: now() + delay, ...(repeat ? { every: delay } : {}), run: () => run(...args) });
     return ids;
   };
-  class HTMLMediaElement {
+  class HTMLMediaElement extends EventTarget {
     paused = true;
+    auto = false;
+    get autoplay() { return this.auto; }
+    set autoplay(on: boolean) { this.auto = on; }
     async play() { this.paused = false; }
     pause() { this.paused = true; }
+    /** What the browser does with `autoplay` once the sound is there. */
+    loaded() {
+      this.paused = false;
+      this.dispatchEvent(new Event("play"));
+    }
   }
   class AudioContext {
     state = "running";
@@ -304,6 +339,14 @@ function shell(now: () => number) {
     constructor(context: AudioContext) { this.context = context; }
     connect(to: unknown) { return to; }
   }
+  class SpeechSynthesis {
+    speaking = false;
+    paused = false;
+    said: string[] = [];
+    pause() { this.paused = true; }
+    resume() { this.paused = false; }
+    speak(text: string) { this.said.push(text); }
+  }
   const inPage = new HTMLMediaElement();
   const context = vm.createContext({
     parent,
@@ -312,7 +355,8 @@ function shell(now: () => number) {
     performance: { now },
     console: { error() {}, warn() {}, info() {}, log() {}, debug() {} },
     HTMLFormElement: class {},
-    speechSynthesis: { speaking: false, paused: false, pause() { this.paused = true; }, resume() { this.paused = false; } },
+    SpeechSynthesis,
+    speechSynthesis: new SpeechSynthesis(),
     HTMLMediaElement,
     AudioContext,
     AudioNode,
@@ -461,6 +505,40 @@ test("sound and video pause with the page, and only what was playing goes on", a
     assert.equal(speechSynthesis.paused, speaking, "Studio itself may be reading aloud");
     page.pause(false);
     assert.equal(speechSynthesis.paused, false);
+  }
+});
+
+test("sound that a page starts while it waits begins on return, and waits again the next time", async () => {
+  const page = shell(() => 0);
+  const { HTMLMediaElement, AudioContext, AudioNode, speechSynthesis } = page.context;
+  const settled = () => new Promise((resolve) => setImmediate(resolve));
+  const [before, late, auto, lateAuto] = Array.from({ length: 4 }, () => new HTMLMediaElement());
+  const [known, fresh] = [new AudioContext(), new AudioContext()];
+  const state = () => [[before, late, auto, lateAuto, page.inPage].map((item) => !item.paused), known.state, fresh.state];
+  const silent = [Array(5).fill(false), "suspended", "suspended"];
+  new AudioNode(known).connect("speakers");
+  await before.play();
+  auto.autoplay = true;
+  auto.loaded();
+  page.pause(true);
+  await late.play();
+  lateAuto.autoplay = true;
+  lateAuto.loaded();
+  page.inPage.paused = false;
+  page.fire("play", { target: page.inPage });
+  new AudioNode(fresh).connect("speakers");
+  await known.resume();
+  speechSynthesis.speak("hello");
+  await settled();
+  assert.deepEqual([state(), speechSynthesis.said], [silent, []]);
+  for (const round of ["first", "second"]) {
+    page.pause(false);
+    page.tick();
+    await settled();
+    assert.deepEqual([state(), speechSynthesis.said], [[Array(5).fill(true), "running", "running"], ["hello"]], `${round} return`);
+    page.pause(true);
+    await settled();
+    assert.deepEqual(state(), silent, `away after the ${round} return`);
   }
 });
 

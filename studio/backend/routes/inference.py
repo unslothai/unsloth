@@ -4366,26 +4366,61 @@ _ARTIFACT_PREVIEW_FRAME_HTML = """<!doctype html>
             };
             window[stop] = (id) => { due.delete(kind + id); clear(id); };
           }
-          const { play } = window.HTMLMediaElement?.prototype ?? {}, { connect } = window.AudioNode?.prototype ?? {};
-          if (play) HTMLMediaElement.prototype.play = function () {
-            for (const item of playing) if (item.paused) playing.delete(item);
-            (paused ? stopped : playing).add(this);
-            return paused ? Promise.resolve() : play.call(this);
+          const hold = (item) => {
+            if (!item || item.speaking === false || (item.paused ?? item.state !== "running")) return;
+            stopped.add(item);
+            item.pause ? item.pause() : item.suspend();
           };
+          // What the page starts while it waits begins once it goes on.
+          for (const [kind, name] of [["HTMLMediaElement", "play"], ["AudioContext", "resume"]]) {
+            const start = window[kind]?.prototype[name];
+            if (start) window[kind].prototype[name] = function () {
+              if (paused) {
+                stopped.add(this);
+                return Promise.resolve();
+              }
+              for (const item of playing) if (item.paused) playing.delete(item);
+              playing.add(this);
+              return start.call(this);
+            };
+          }
+          const { connect } = window.AudioNode?.prototype ?? {}, { speak } = window.SpeechSynthesis?.prototype ?? {};
           if (connect) AudioNode.prototype.connect = function (...to) {
-            if (this.context.close) playing.add(this.context);
+            const { context } = this;
+            if (context.close && !playing.has(context)) {
+              playing.add(context);
+              if (paused) {
+                stopped.add(context);
+                context.suspend();
+              }
+            }
             return connect.apply(this, to);
           };
+          if (speak) SpeechSynthesis.prototype.speak = function (text) {
+            if (paused) due.set(text, [() => this.speak(text), []]);
+            else speak.call(this, text);
+          };
+          // Autoplay starts without play(), and in no document only the element itself tells.
+          const started = ({ target }) => {
+            playing.add(target);
+            if (paused) hold(target);
+          };
+          const autoplay = Object.getOwnPropertyDescriptor(window.HTMLMediaElement?.prototype ?? {}, "autoplay");
+          if (autoplay) Object.defineProperty(HTMLMediaElement.prototype, "autoplay", {
+            ...autoplay,
+            set(on) {
+              this.addEventListener("play", started);
+              autoplay.set.call(this, on);
+            },
+          });
           return (on) => {
             if (on === paused) return;
             paused = on;
-            const hold = (item) => {
-              if (!item || item.speaking === false || (item.paused ?? item.state !== "running")) return;
-              stopped.add(item);
-              item.pause ? item.pause() : item.suspend();
-            };
-            if (on) return [...playing, ...document.querySelectorAll("audio, video"), window.speechSynthesis].forEach(hold);
-            for (const item of stopped) (item.play ? play.call(item) : item.resume())?.then(() => paused && hold(item), () => {});
+            if (on) {
+              window.addEventListener("play", started, true);
+              return [...playing, ...document.querySelectorAll("audio, video"), window.speechSynthesis].forEach(hold);
+            }
+            for (const item of stopped) (item.play ? item.play() : item.resume())?.then(() => paused && hold(item), () => {});
             stopped.clear();
             for (const [key, call] of due) later(() => { if (!paused && due.delete(key)) unslothRenderArtifactTimer(...call); });
           };

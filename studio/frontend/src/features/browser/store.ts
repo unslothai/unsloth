@@ -501,12 +501,9 @@ export function chatTabs(state: Pick<BrowserState, "tabs" | "chat">): BrowserTab
 
 async function releaseUnsavedChat(chat: string): Promise<void> {
   if (!(await chatIsUnsaved(chat))) return;
-  const { tabs, chat: shown, closeTab, updateTab } = useBrowserStore.getState();
+  const { tabs, chat: shown, updateTab } = useBrowserStore.getState();
   if (chat === shown) return;
-  for (const tab of tabs) {
-    if (tab.keptFor === chat) closeTab(tab.id, true);
-    else if (tab.chat === chat) updateTab(tab.id, { typedAt: undefined });
-  }
+  for (const tab of tabs) if ((tab.keptFor ?? tab.chat) === chat) updateTab(tab.id, { typedAt: undefined });
 }
 
 /** Puts a kept page back into its chat, as the last tab. */
@@ -1041,13 +1038,16 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       }
       set({ tabs: remaining, activeTabId: next(activeTabId), annotateTabId, renamingTabId, fileViews });
     },
-    updateTab: (tabId, patch) =>
+    updateTab: (tabId, patch) => {
       set((state) => {
         const tab = state.tabs.find((candidate) => candidate.id === tabId);
         const keys = Object.keys(patch) as (keyof typeof patch)[];
         if (!tab || keys.every((key) => tab[key] === patch[key])) return state;
         return { tabs: patchTab(state.tabs, tabId, (current) => ({ ...current, ...patch })) };
-      }),
+      });
+      // A kept page is only worth its tab while it runs.
+      if (get().tabs.some((tab) => tab.id === tabId && tab.keptFor !== undefined && tab.typedAt === undefined)) get().closeTab(tabId, true);
+    },
     focusAddress: () => set((state) => ({ focusAddressSequence: state.focusAddressSequence + 1 })),
     bookmarkPage: () =>
       set((state) => {
