@@ -375,6 +375,19 @@ def is_network_or_device_path(value) -> bool:
     return text.startswith(("\\\\", "//", "\\/", "/\\", "\\??\\"))
 
 
+def is_share_outside(
+    path,
+    *roots,
+    pathmod = os.path,
+) -> bool:
+    """Judged by text alone, so a tool can refuse the path before Windows signs in to its host."""
+    return (
+        pathmod.sep == "\\"
+        and is_network_or_device_path(path)
+        and not any(is_path_within(path, r, allow_root = True, pathmod = pathmod) for r in roots)
+    )
+
+
 def same_path(
     left,
     right,

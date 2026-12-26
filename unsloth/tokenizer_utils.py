@@ -590,11 +590,11 @@ _QWEN3_INSTRUCT_2507 = re.compile(r"qwen3-.*instruct-2507", re.IGNORECASE)
 
 def _repair_chat_template(tokenizer):
     # Also fix the stored template: saves, exports and Dataset.map cache keys read it.
-    from .import_fixes import _repaired_chat_template
+    from ._chat_template_repairs import repaired_chat_template
     for obj in _tokenizer_objects(tokenizer):
         template = getattr(obj, "chat_template", None)
-        if isinstance(template, str) and _repaired_chat_template(template) != template:
-            obj.chat_template = template = _repaired_chat_template(template)
+        if isinstance(template, str) and repaired_chat_template(template) != template:
+            obj.chat_template = template = repaired_chat_template(template)
         if isinstance(template, str) and _QWEN3_INSTRUCT_2507.search(
             str(getattr(obj, "name_or_path", "") or "")
         ):
@@ -1272,6 +1272,8 @@ def load_correct_tokenizer(
 
     if fix_tokenizer:
         _fix_pad_token(tokenizer)
+        # A tokenizer read from a GGUF has not been through the fixes above.
+        tokenizer = _repair_chat_template(tokenizer)
 
     old_chat_template = getattr(tokenizer, "chat_template", None)
 

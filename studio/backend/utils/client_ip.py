@@ -220,6 +220,7 @@ def names_a_forwarded_client(request) -> bool:
     return not _RELAY_HEADERS.isdisjoint(k.lower() for k in request.headers.keys())
 
 
+# The loopback Host check stops DNS rebinding.
 def is_direct_local_request(request) -> bool:
     client = request.client
     if client is None or not _is_loopback_ip(client.host):

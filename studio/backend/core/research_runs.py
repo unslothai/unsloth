@@ -136,11 +136,14 @@ _QUESTION_URL = re.compile(
 _QUESTION_URL_PAIRS = {('"', '"'), ("`", "`"), ("<", ">")}
 _WALL_CLOCK_TIMEOUT_CANCEL_MESSAGE = "research-wall-clock-timeout"
 _MAX_ERROR_CHARS = 500
+# Twice what the longest chat costs, so a model with an unknown window gets the answer whole.
+_MAX_CONTEXT_PROMPT_COST = 144_000
 _MAX_CONTEXT_CHARS = 12_000
 _MAX_CONTEXT_MESSAGE_CHARS = 4_000
 _MAX_ATTACHMENT_CHARS = 12_000
 _MAX_STEP_RESULT_CHARS = 12_000
 _MAX_SYNTHESIS_EVIDENCE_CHARS = 32_000
+_LONG_EVIDENCE_ABOVE_TOKENS = 32_768
 # The synthesis prompt must fit context or it is silently truncated.
 _MIN_SYNTHESIS_EVIDENCE_CHARS = 1_500
 # Each section keeps a floor: overflow on a tiny context is recoverable, an empty prompt is not.
@@ -393,19 +396,25 @@ def _research_question_context(
     ancestors.reverse()
 
     remaining = _MAX_CONTEXT_CHARS
+    whole = False
     turns: list[dict[str, str]] = []
     for message in reversed(ancestors):
         text = text_of(message).strip()
         role = str(message.get("role") or "").strip()
         if not text or role not in {"user", "assistant"}:
             continue
-        text = text[:_MAX_CONTEXT_MESSAGE_CHARS]
-        if len(text) > remaining:
-            text = text[:remaining]
-        if not text:
+        kept = text[: min(_MAX_CONTEXT_MESSAGE_CHARS, remaining)]
+        if not kept:
             break
-        turns.append({"role": role, "content": text})
-        remaining -= len(text)
+        remaining -= len(kept)
+        if (
+            role == "assistant"
+            and not whole
+            and _MAX_CONTEXT_MESSAGE_CHARS == len(kept) < len(text)
+        ):
+            whole = True
+            kept = text[:_MAX_CONTEXT_CHARS]
+        turns.append({"role": role, "content": kept})
         if remaining <= 0:
             break
     turns.reverse()
@@ -423,7 +432,33 @@ def _language_prompt(run: dict, question: str, output: str) -> str:
     return _LANGUAGE_PROMPT.format(words = _shield_untrusted(words), output = output) if words else ""
 
 
-def _fit_conversation_context(context: str, limit: int) -> str:
+def _cut_messages(context: str) -> str:
+    turns = json.loads(context)
+    for turn in turns:
+        turn["content"] = turn["content"][:_MAX_CONTEXT_MESSAGE_CHARS]
+    return json.dumps(turns, ensure_ascii = False)
+
+
+def _fit_conversation_context(
+    context: str,
+    limit: int,
+    room: int | None = None,
+) -> str:
+    cut = _cut_messages(context)
+    fitted = _trim_conversation(cut, min(limit, _MAX_CONTEXT_CHARS))
+    if cut == context or limit <= _MAX_CONTEXT_CHARS:
+        return fitted
+    turns = json.loads(fitted)
+    for turn, long in zip(reversed(turns), reversed(json.loads(context))):
+        if len(long["content"]) > _MAX_CONTEXT_MESSAGE_CHARS:
+            turn["content"] = long["content"]
+    whole = json.dumps(turns, ensure_ascii = False)
+    # The rest of the prompt is counted in characters; dense scripts need more tokens for it.
+    most = limit // 2 if room is None else min(limit // 2, room)
+    return whole if _prompt_cost(whole) <= most else fitted
+
+
+def _trim_conversation(context: str, limit: int) -> str:
     if len(context) <= limit or limit < len("[]"):
         return context[:limit]
     remaining = limit - len("[]")
@@ -1127,7 +1162,7 @@ def _prompt_cost(text: str) -> int:
     return 3 * len(text) - 2 * sum(map(text.count, _SPARSE_CHARS))
 
 
-def _fit_attachments(attachments: list[str], room: int, floor: int) -> str:
+def _fit_attachments(attachments: list[str] | list[tuple[str, ...]], room: int, floor: int) -> str:
     limit = max(room, floor)
     while True:
         fitted = _bounded_synthesis_evidence(attachments, limit)
@@ -1141,6 +1176,7 @@ def _fit_synthesis_context(
     prioritized_payloads: list[dict[str, Any]],
     fixed_chars: int = 0,
     inference: dict[str, Any] | None = None,
+    room: int = 0,
 ) -> tuple[str, list[str]]:
     """Shares the budget by priority; an oversized JSON block becomes {}, keeping JSON valid."""
     total_budget = _synthesis_evidence_budget(fixed_chars, inference)
@@ -1160,7 +1196,8 @@ def _fit_synthesis_context(
         else:
             serialized_payloads.append(placeholder)
     evidence_budget = max(0, total_budget - sum(map(len, serialized_payloads)))
-    return _bounded_synthesis_evidence(notes, evidence_budget), serialized_payloads
+    room -= sum(map(_prompt_cost, serialized_payloads))
+    return _fit_attachments(notes, room, evidence_budget), serialized_payloads
 
 
 def _page_part(
@@ -2639,7 +2676,7 @@ class ResearchSupervisor:
             _trimmable_budget(
                 planning_total,
                 len(planner_system) + len(language_prompt) + len(planning_question),
-                _MAX_CONTEXT_CHARS,
+                _MAX_CONTEXT_PROMPT_COST,
             ),
         )
         messages = [
@@ -2970,7 +3007,9 @@ class ResearchSupervisor:
                 decision_context = _fit_conversation_context(
                     conversation_context,
                     _trimmable_budget(
-                        decision_total, decision_scaffold + evidence_chars, _MAX_CONTEXT_CHARS
+                        decision_total,
+                        decision_scaffold + evidence_chars,
+                        _MAX_CONTEXT_PROMPT_COST,
                     ),
                 )
                 (
@@ -3411,7 +3450,7 @@ class ResearchSupervisor:
             plan_json,
             source_catalog,
             document_source_catalog,
-            conversation_context,
+            _cut_messages(conversation_context),
             json.dumps(research_state, ensure_ascii = False),
             _bounded_synthesis_evidence(notes),
         ]
@@ -3495,7 +3534,7 @@ class ResearchSupervisor:
             _trimmable_budget(
                 total_budget,
                 audit_scaffold_chars + len(audit_evidence_text) + len(audit_state_json),
-                _MAX_CONTEXT_CHARS,
+                _MAX_CONTEXT_PROMPT_COST,
             ),
         )
         audit_messages = [
@@ -3578,12 +3617,45 @@ class ResearchSupervisor:
             + len(source_catalog)
             + len(document_source_catalog)
         )
+        evidence_room = (
+            _prompt_char_budget(synthesis_max_tokens, _run_inference_request(run)) or 0
+        ) - _prompt_cost(
+            report_system
+            + language_prompt
+            + attachments_block
+            + question
+            + plan_json
+            + source_catalog
+            + document_source_catalog
+            + conversation_context
+        )
+        if (
+            _loaded_context_length(_run_inference_request(run)) or 0
+        ) <= _LONG_EVIDENCE_ABOVE_TOKENS:
+            evidence_room = 0
         evidence_text, [synthesis_audit_json, synthesis_state_json] = _fit_synthesis_context(
             notes,
             [synthesis_audit, research_state],
             report_scaffold_chars,
             _run_inference_request(run),
+            evidence_room,
         )
+        beside_history = [
+            report_system,
+            language_prompt,
+            question,
+            plan_json,
+            source_catalog,
+            document_source_catalog,
+            evidence_text,
+            synthesis_audit_json,
+            synthesis_state_json,
+        ]
+        report_room = None
+        if window is not None:
+            # Files were fitted by cost; for the rest, 3 bytes of UTF-8 are about one token.
+            beside_bytes = sum(len(part.encode("utf-8", "replace")) for part in beside_history)
+            report_room = window - _prompt_cost(attachments_block) - beside_bytes
         synthesis_conversation_context = _fit_conversation_context(
             conversation_context,
             _trimmable_budget(
@@ -3592,8 +3664,9 @@ class ResearchSupervisor:
                 + len(evidence_text)
                 + len(synthesis_audit_json)
                 + len(synthesis_state_json),
-                _MAX_CONTEXT_CHARS,
+                _MAX_CONTEXT_PROMPT_COST,
             ),
+            report_room,
         )
         synthesis_messages = [
             {
@@ -3628,6 +3701,28 @@ class ResearchSupervisor:
                 ),
             },
         ]
+
+        def _shorten_evidence(refused: Exception | None = None) -> bool:
+            nonlocal evidence_text
+            shorter, _ = _fit_synthesis_context(
+                notes,
+                [synthesis_audit, research_state],
+                report_scaffold_chars,
+                _run_inference_request(run),
+            )
+            if len(shorter) >= len(evidence_text):
+                return False
+            logger.warning(
+                "research.evidence_shortened run_id=%s chars=%s",
+                run["id"],
+                len(evidence_text),
+                exc_info = refused,
+            )
+            synthesis_messages[1]["content"] = synthesis_messages[1]["content"].replace(
+                _shield_untrusted(evidence_text), _shield_untrusted(shorter), 1
+            )
+            evidence_text = shorter
+            return True
 
         def _delivered(draft: str) -> str:
             """What the reader would get: a model out of budget pads with citations validation drops."""
@@ -3696,7 +3791,7 @@ class ResearchSupervisor:
                         exc_info = True,
                     )
                     synthesis_max_tokens = _SYNTHESIS_MAX_TOKENS
-                elif not _shorten_attachments(synthesis_messages):
+                elif not (_shorten_evidence(exc) or _shorten_attachments(synthesis_messages)):
                     raise
             await self._check_active(run["id"])
         asked_back = (
@@ -3708,6 +3803,13 @@ class ResearchSupervisor:
         await self._check_active(run["id"])
         truncation_notice = ""
         if asked_back or _synthesis_needs_recovery(report, synthesis_finish_reason):
+            if synthesis_finish_reason == "length" and _completion_hit_context_wall(
+                synthesis_usage,
+                requested_max_tokens = synthesis_max_tokens,
+                inference = _run_inference_request(run),
+            ):
+                # A request that fits can still leave no room for the report.
+                _shorten_evidence()
             recovery_reason = (
                 "exhausted its output budget"
                 if synthesis_finish_reason == "length"
