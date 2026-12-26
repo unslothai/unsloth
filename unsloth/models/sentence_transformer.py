@@ -2504,41 +2504,6 @@ class FastSentenceTransformer(FastModel):
             )
 
     @staticmethod
-    def _load_fileless_module(module_class, model_name, module_path, token, cache_dir, revision):
-        """Build a module that has no folder from its defaults, as stock does; raise if the repo holds its config."""
-        if not os.path.isdir(model_name):
-            from huggingface_hub import constants, try_to_load_from_cache
-            from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError
-
-            config_name = getattr(module_class, "config_file_name", None) or "config.json"
-            config_file = f"{module_path}/{config_name}" if module_path else config_name
-            # Not load_file_path: it returns None for a rate-limited or unreachable Hub too.
-            try:
-                hf_hub_download(
-                    model_name,
-                    config_file,
-                    token = token,
-                    cache_dir = cache_dir,
-                    revision = revision,
-                )
-            except LocalEntryNotFoundError:
-                # Before EntryNotFoundError, which it subclasses: unreachable is not absent, unless an
-                # earlier load cached the absence. Offline, the cache is all there is, as in stock.
-                cached = try_to_load_from_cache(
-                    model_name, config_file, cache_dir = cache_dir, revision = revision
-                )
-                if cached is None and not constants.HF_HUB_OFFLINE:
-                    raise
-            except EntryNotFoundError:
-                pass
-            else:
-                raise OSError(f"{module_path} is in the repo but was not downloaded")
-        module = module_class()
-        if module.state_dict():
-            raise OSError(f"the weights of {module_path} were not found")
-        return module
-
-    @staticmethod
     def _load_modules(
         model_name,
         token,
@@ -2604,7 +2569,6 @@ class FastSentenceTransformer(FastModel):
                     modules[name] = transformer_module
                 else:
                     module_path = module_config["path"]
-                    load_error = None
                     if os.path.isdir(model_name):
                         load_path = os.path.join(model_name, module_path)
                     else:
@@ -2617,32 +2581,18 @@ class FastSentenceTransformer(FastModel):
                                 revision = revision,
                             )
                         except Exception as e:
-                            load_path, load_error = None, e
+                            if module_class is not Normalize:
+                                print(
+                                    f"Unsloth Warning: Could not download module {module_path}: {e}"
+                                )
+                                continue
+                            load_path = None
 
-                    # A module saved without files (Normalize before sentence-transformers 6) has no folder to load.
-                    # Older load_dir_path returns the missing path of a Hub repo, which load() handles.
-                    if load_path is None or (
-                        os.path.isdir(model_name) and not os.path.isdir(load_path)
+                    # Older Normalize modules saved no files. A missing relative path looks like a Hub ID.
+                    if module_class is Normalize and (
+                        load_path is None or not os.path.isdir(load_path)
                     ):
-                        try:
-                            modules[name] = FastSentenceTransformer._load_fileless_module(
-                                module_class, model_name, module_path, token, cache_dir, revision
-                            )
-                        except Exception as e:
-                            if module_class is Normalize:
-                                # Its config only names feature keys, but without it no embedding is unit length.
-                                modules[name] = Normalize()
-                                print(
-                                    f"Unsloth Warning: Could not check the config of {module_path}, using the default Normalize: {load_error or e}"
-                                )
-                            elif load_error is None:
-                                print(
-                                    f"Unsloth Warning: Failed to load module {name} ({class_ref}): {e}"
-                                )
-                            else:
-                                print(
-                                    f"Unsloth Warning: Could not download module {module_path}: {load_error}"
-                                )
+                        modules[name] = Normalize()
                         continue
 
                     FastSentenceTransformer._check_module_config_class_refs(
