@@ -8,13 +8,16 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
+from unittest.mock import patch
 
 import pytest
 
 import core.inference.llama_cpp as llama_cpp_module
-from core.inference.llama_cpp import LlamaCppBackend
+from core.inference.llama_cpp import GgufLoadIntent, LlamaCppBackend
 
 from .test_llama_cpp_placement import (  # noqa: F401 -- fixtures by name
+    _REAL_POPEN,
     _backend,
     _launch,
     _pinned_host_available_ram,
@@ -37,6 +40,49 @@ def _clean_env(monkeypatch):
         monkeypatch.delenv(name, raising = False)
 
 
+def _launch_refusing_to_map(backend, gguf, **asked):
+    """Every start with ``--lazy-mode on`` ends like llama-server on a folder that refuses mapping."""
+    line = "llama_model_load: error loading model: MapViewOfFile failed: Access is denied."
+    cmds = []
+
+    class Process:
+        pid = 2**31 - 1
+
+        def __init__(self, refused):
+            self.stdout = iter([line + "\n"] if refused else [])
+            self.returncode = 1 if refused else None
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout = None):
+            return self.returncode or 0
+
+        def terminate(self):
+            pass
+
+        kill = terminate
+
+    def fake_popen(cmd, **kwargs):
+        if not cmd or str(cmd[0]) != "/fake/llama-server":
+            return _REAL_POPEN(cmd, **kwargs)
+        cmds.append(list(cmd))
+        return Process(_values(cmd, "--lazy-mode") == ["on"])
+
+    def health(timeout, **_kw):
+        refused = backend._process.returncode is not None
+        if refused:
+            backend._stdout_lines = [line]
+        return not refused
+
+    backend._wait_for_health = health
+    with patch.object(subprocess, "Popen", side_effect = fake_popen):
+        assert backend.load_model(
+            GgufLoadIntent(gguf_path = str(gguf), model_identifier = "test", **asked)
+        )
+    return {"cmd": cmds}
+
+
 def _values(cmd, flag):
     return [cmd[i + 1] for i, tok in enumerate(cmd) if tok == flag]
 
@@ -55,6 +101,7 @@ def _start(
     vulkan = True,
     table_gb = 11,
     rule = True,
+    launch = _launch,
     **asked,
 ):
     """The llama-server command. ``held_gb``: what other programs keep in the fixed memory, idle, so
@@ -94,7 +141,7 @@ def _start(
         mp.setattr(shutil, "which", lambda *_a, **_kw: None)
         mp.setattr(llama_cpp_module, "_windows_host_commit_headroom_mib", lambda: 64 * 1024)
         mp.setattr(llama_cpp_module, "_windows_pagefile_state", lambda: None)
-        return _launch(backend, gguf, **asked)["cmd"]
+        return launch(backend, gguf, **asked)["cmd"]
 
 
 def _same_as_without_the_rule(tmp_path, monkeypatch, **case):
@@ -112,6 +159,12 @@ def test_the_table_of_a_model_larger_than_the_free_ram_stays_on_the_disk(tmp_pat
     cmd = _start(tmp_path, monkeypatch)
     assert _values(cmd, "--lazy-mode") == ["on"] and "--load-mode" not in cmd, cmd
     assert _values(cmd, "--fit") == ["off"], cmd
+
+
+def test_a_folder_that_refuses_mapping_starts_without_the_rule(tmp_path, monkeypatch):
+    first, second = _start(tmp_path, monkeypatch, launch = _launch_refusing_to_map)
+    assert _values(first, "--lazy-mode") == ["on"], first
+    assert "--lazy-mode" not in second and _values(second, "--device") == ["Vulkan0"], second
 
 
 @pytest.mark.parametrize(

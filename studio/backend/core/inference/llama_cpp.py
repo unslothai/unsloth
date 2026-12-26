@@ -59150,17 +59150,18 @@ class LlamaCppBackend:
                     integrated_gpu_ids = _vulkan_igpu_ids,
                 )
                 if _launch_auto_unmapped and is_vulkan_backend:
-                    cmd = [
-                        *cmd,
-                        *self._windows_apu_lazy_table_flags(
-                            cmd,
-                            env,
-                            model_path = model_path,
-                            binary = binary,
-                            caps = server_caps,
-                            avail_mib = self._launch_host_reading[0],
-                        ),
-                    ]
+                    _apu_lazy_flags = self._windows_apu_lazy_table_flags(
+                        cmd,
+                        env,
+                        model_path = model_path,
+                        binary = binary,
+                        caps = server_caps,
+                        avail_mib = self._launch_host_reading[0],
+                    )
+                    if _apu_lazy_flags:
+                        cmd = [*cmd, *_apu_lazy_flags]
+                        # Lazy reads map the file, which a network folder can refuse: retries drop them.
+                        self._lazy_mode_flags = _apu_lazy_flags
                 _paged_headroom = []
                 _ctx_halve_floor = _CTX_HALVE_FLOOR
                 _paged_headroom_mib = self._paged_fit_headroom_mib(
@@ -65751,14 +65752,14 @@ class LlamaCppBackend:
         return ["-ngl", "-1", "--fit", "off", *tokens]
 
     def _drop_managed_lazy_mode(self, run_cmd: "list[str]", why: str) -> "list[str]":
-        """Take Unsloth's ``--lazy-mode off`` back out of an argv for a retry."""
+        """Take Unsloth's own ``--lazy-mode`` back out of an argv for a retry."""
         if not getattr(self, "_lazy_mode_flags", None):
             return run_cmd
         stripped = _without_subsequence(run_cmd, self._lazy_mode_flags)
         if stripped == run_cmd:
             return run_cmd
         logger.info(
-            "Lookup tables: dropping %s for the %s retry; llama.cpp streams the table.",
+            "Lookup tables: dropping %s for the %s retry; llama.cpp chooses how to read them.",
             " ".join(self._lazy_mode_flags),
             why,
         )
