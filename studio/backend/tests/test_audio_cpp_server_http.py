@@ -328,6 +328,30 @@ def test_a_gpu_build_launches_on_cpu_when_its_gpu_is_not_visible(
     assert srv.select_backend(_recorded_build(tmp_path, backend), False) == expected
 
 
+@pytest.mark.parametrize(
+    "returncode, stdout, expected",
+    [
+        (0, 'CPU:0 "x" [CPU]\n', "cpu"),
+        (0, 'Vulkan:0 "AMD Radeon" [GPU]\nCPU:0 "x" [CPU]\n', "vulkan"),
+        (127, "", "vulkan"),
+    ],
+)
+def test_a_vulkan_build_that_lists_no_gpu_launches_on_cpu(
+    tmp_path, monkeypatch, returncode, stdout, expected
+):
+    import types
+
+    monkeypatch.delenv("UNSLOTH_AUDIO_CPP_BACKEND", raising = False)
+    monkeypatch.setattr(srv, "_gpu_vendors", lambda: {"amd"})
+    monkeypatch.setattr(srv, "_vulkan_rows_cache", {})
+    monkeypatch.setattr(
+        srv.subprocess,
+        "run",
+        lambda cmd, **kw: types.SimpleNamespace(stdout = stdout, stderr = "", returncode = returncode),
+    )
+    assert srv.select_backend(_recorded_build(tmp_path, "vulkan"), False) == expected
+
+
 def test_an_explicit_backend_or_cpu_request_is_not_second_guessed(tmp_path, monkeypatch):
     monkeypatch.setattr(srv, "_gpu_vendors", lambda: set())
     binary = _recorded_build(tmp_path, "cuda")

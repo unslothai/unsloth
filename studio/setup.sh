@@ -5447,6 +5447,10 @@ elif [ -f "$SCRIPT_DIR/install_audio_cpp_prebuilt.py" ]; then
         else
             step "audio.cpp" "prebuilt installed"
         fi
+        _AUDIO_CPP_CPU_NOTE="$(sed -n 's/^audio\.cpp: \(audio runs on the CPU: .*\)$/\1/p' "$_AUDIO_CPP_LOG" | tail -n 1)"
+        if [ -n "$_AUDIO_CPP_CPU_NOTE" ]; then
+            step "audio.cpp" "$_AUDIO_CPP_CPU_NOTE" "$C_WARN"
+        fi
         if [ "$_RUNTIME_ROOT_IS_CUSTOM" = true ] && [ -d "$AUDIO_CPP_DIR" ]; then
             : > "$AUDIO_CPP_DIR/$_STUDIO_OWNED_MARKER" 2>/dev/null || true
         fi

@@ -2216,6 +2216,7 @@ def _vulkan_host(monkeypatch, tmp_path, *, device):
     monkeypatch.setattr(M, "smoke_test_staged_server", smoke)
     monkeypatch.setattr(M, "resolve", resolve)
     monkeypatch.setattr(M, "detect_accelerator", lambda: "vulkan")
+    monkeypatch.setattr(M, "_vulkan_host_state", lambda: [M._NO_VULKAN_LOADER], raising = False)
     return asked, checked
 
 
@@ -2254,6 +2255,96 @@ def test_an_existing_cpu_install_on_an_amd_gpu_moves_to_vulkan(monkeypatch, tmp_
     monkeypatch.setattr(M, "detect_accelerator", lambda: "vulkan")
     assert M.main(["--install-dir", str(tmp_path / "audio.cpp")]) == M.EXIT_OK
     assert _record(tmp_path) == (VK_ZIP, "vulkan", "auto", "vulkan")
+
+
+def _update(tmp_path):
+    assert M.main(["--install-dir", str(tmp_path / "audio.cpp")]) == M.EXIT_OK
+
+
+@pytest.mark.parametrize("old_record", [False, True])
+def test_a_cpu_fallback_moves_to_vulkan_once_the_driver_is_there(monkeypatch, tmp_path, old_record):
+    _vulkan_host(monkeypatch, tmp_path, device = False)
+    _update(tmp_path)
+    if old_record:
+        path = tmp_path / "audio.cpp" / M.INSTALL_RECORD
+        rec = json.loads(path.read_text())
+        rec.pop("vulkan_unusable", None)
+        path.write_text(json.dumps(rec))
+    monkeypatch.undo()
+    asked, _ = _vulkan_host(monkeypatch, tmp_path / "again", device = True)
+    if not old_record:
+        monkeypatch.setattr(
+            M, "_vulkan_host_state", lambda: ["libvulkan.so.1 found"], raising = False
+        )
+    _update(tmp_path)
+    assert asked == ["vulkan"]
+    assert _record(tmp_path) == (VK_ZIP, "vulkan", "auto", "vulkan")
+
+
+def test_a_failed_recheck_keeps_the_cpu_build_and_is_not_repeated(monkeypatch, tmp_path, capsys):
+    asked, _ = _vulkan_host(monkeypatch, tmp_path, device = False)
+    _update(tmp_path)
+    assert "audio runs on the CPU: Vulkan finds no GPU; install the Vulkan loader" in (
+        capsys.readouterr().out
+    )
+    server = M._intact_install(
+        tmp_path / "audio.cpp", M.read_install_record(tmp_path / "audio.cpp")
+    )
+    before = server.stat().st_ino
+    monkeypatch.setattr(M, "_vulkan_host_state", lambda: ["libvulkan.so.1 found"])
+    asked.clear()
+    _update(tmp_path)
+    assert asked == ["vulkan", "cpu"]
+    assert server.stat().st_ino == before
+    asked.clear()
+    capsys.readouterr()
+    _update(tmp_path)
+    assert asked == []
+    out = capsys.readouterr().out
+    assert "already matches" in out and "audio runs on the CPU" in out
+
+
+def test_a_release_without_a_vulkan_bundle_is_not_rechecked(monkeypatch, tmp_path, capsys):
+    asked, checked = _vulkan_host(monkeypatch, tmp_path, device = True)
+    cpu = _release(tmp_path / "only", CPU_ZIP)
+
+    def resolve(
+        accel,
+        token,
+        tag = None,
+    ):
+        asked.append(accel)
+        return FORK, cpu, None if accel == "vulkan" else CPU_ZIP
+
+    monkeypatch.setattr(M, "resolve", resolve)
+    _update(tmp_path)
+    assert _record(tmp_path) == (CPU_ZIP, "cpu", "auto", "vulkan")
+    asked.clear()
+    monkeypatch.setattr(M, "_vulkan_host_state", lambda: ["libvulkan.so.1 found"])
+    _update(tmp_path)
+    assert asked == []
+    assert "audio runs on the CPU" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "state, fix",
+    [
+        (["libvulkan.so.1 missing"], "libvulkan1 mesa-vulkan-drivers"),
+        (["libvulkan.so.1 found", "/dev/dri/renderD128 open"], "libvulkan1 mesa-vulkan-drivers"),
+        (["/dev/dri/renderD128 closed", "/usr/share/vulkan/icd.d/r.json 1"], "render group"),
+        (["/usr/share/vulkan/icd.d/r.json 1"], "--device /dev/dri"),
+        (["/dev/dri/renderD128 open", "/usr/share/vulkan/icd.d/r.json 1"], "update the Vulkan"),
+    ],
+)
+def test_the_cpu_hint_names_what_is_missing(monkeypatch, state, fix):
+    monkeypatch.setattr(M.sys, "platform", "linux")
+    assert fix in M._vulkan_missing_hint(state)
+
+
+@pytest.mark.parametrize("script", ["setup.sh", "setup.ps1"])
+def test_setup_shows_the_cpu_hint(script):
+    text = (PACKAGE_ROOT / "studio" / script).read_text(encoding = "utf-8").replace("\\", "")
+    assert f"{M.CPU_FALLBACK_LINE.split(': ')[1]}: " in text
 
 
 def test_explicit_vulkan_is_not_checked_for_a_device(monkeypatch, tmp_path):

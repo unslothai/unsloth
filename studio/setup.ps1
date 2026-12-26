@@ -9686,6 +9686,9 @@ if ($env:AUDIOCPP_SERVER_PATH -or $env:UNSLOTH_AUDIO_CPP_PATH) {
         } else {
             step "audio.cpp" "prebuilt installed"
         }
+        if ($audioCppOutput -match "audio\.cpp: (audio runs on the CPU: [^\r\n]+)") {
+            step "audio.cpp" $Matches[1] "Yellow"
+        }
         if ($RuntimeRootIsCustom -and (Test-PathQuiet $AudioCppDir "Container")) {
             Mark-StudioOwned -Path $AudioCppDir
         }

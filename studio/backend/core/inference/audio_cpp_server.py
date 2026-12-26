@@ -290,6 +290,8 @@ def select_backend(binary: str, force_cpu: bool) -> str:
     if override:
         return override
     recorded = str(read_install_record(binary).get("backend") or "").strip().lower()
+    if recorded == "vulkan" and _vulkan_lists_no_gpu(binary):
+        return "cpu"
     if recorded in ("cpu", "cuda", "vulkan", "metal", "hip"):
         return _reachable(recorded)
     built = compiled_backends(binary)
@@ -373,6 +375,13 @@ def _vulkan_device_rows(binary: str) -> list[tuple[int, str, str]]:
     if proc.returncode == 0:
         _vulkan_rows_cache[key] = rows
     return rows
+
+
+def _vulkan_lists_no_gpu(binary: str) -> bool:
+    """The Vulkan server exits without a device. A failed listing is no answer."""
+    return not _vulkan_device_rows(binary) and (
+        binary_scan.file_identity(binary) in _vulkan_rows_cache
+    )
 
 
 def vulkan_amd_device(binary: str) -> Optional[int]:
