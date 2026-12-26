@@ -437,6 +437,7 @@ from .diffusion_vae_tiling import install as install_wide_vae_tiles
 from .video_minimax_h3_qknorm_log import log_choice as log_h3_qknorm_choice
 from .windows_free_pages import make_room_for_load
 from .diffusion_gguf_exact import install_exact_dequant
+from . import diffusion_dense_short_sums as dense_short_sums
 from . import diffusion_gguf_int8 as gguf_int8
 from .diffusion_gguf_lowbit import install_lowbit_iq
 from .diffusion_gguf_mmap import install_gguf_mmap
@@ -16670,6 +16671,9 @@ class DiffusionBackend:
                         commit_load_budget_fraction("image")
                     if gguf_int8.waits_for_check(pipe):
                         self._check_gguf_int8_on_idle(state, target)
+                    if speed_deferred and not gguf_transformer:
+                        setattr(pipe, dense_short_sums.WRITES_ATTR, pending_cast_write)
+                        self._serve_dense_short_sums_on_idle(state, target)
                     try:
                         from .diffusion_multigpu import build_token_split_replica_at_load
                         build_token_split_replica_at_load(pipe, logger)
@@ -19792,6 +19796,10 @@ class DiffusionBackend:
             hf_token = state.hf_token,
             cancel = cancel,
         )
+        # adapters read, fold into and hook stock bf16 layers
+        if dense_short_sums.armed(pipe):
+            cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
+            dense_short_sums.give_back(pipe)
         _adaln_before_loras(state, pipe, desired, logger)
         if desired == current:
             self._fuse_constant_loras(state, pipe)
@@ -20193,6 +20201,9 @@ class DiffusionBackend:
                     and state.offload_policy == OFFLOAD_NONE,
                     offload_below_hooks = state.offload_policy != OFFLOAD_NONE
                     and compile_below_hooks_enabled(),
+                )
+                | dense_short_sums.cache_fields(
+                    target, dense = state.transformer_quant is None and not gguf_transformer
                 ),
                 logger = logger,
                 reduction_filter = family_filters_reductions(state.family),
@@ -20229,6 +20240,8 @@ class DiffusionBackend:
                 quant_entry["reason"] = gguf_int8.reason(state.gguf_filename)
         elif gguf_int8.waits_for_check(state.pipe):
             self._check_gguf_int8_on_idle(state, target)
+        # after the passes that join Q / K / V, before the first trace
+        dense_short_sums.arm(state.pipe, target, logger)
         if denoisers_pinned_resident(state.pipe):
             engage_pinned_denoisers(state.pipe, speed_applied, logger)
         if _denoiser_hooked(state.pipe):
@@ -20385,6 +20398,35 @@ class DiffusionBackend:
             return seeds
         except Exception:  # noqa: BLE001 - no seeds, main's compile
             return None
+
+    def _serve_dense_short_sums_on_idle(self, state: Any, target: Any) -> None:
+        held = weakref.ref(state.pipe)
+
+        def current() -> Any:
+            now = self._state
+            return now if now is not None and now.pipe is held() else None
+
+        def compiled() -> bool:
+            now = current()
+            bg = getattr(now, "bg_compile", None)
+            return now is not None and not now.speed_deferred and not (bg and bg.compiling())
+
+        def engaged() -> None:
+            now = current()
+            optims = tuple(getattr(now, "speed_optims", ()) or ())
+            object.__setattr__(now, "speed_optims", (*optims, dense_short_sums.SPEED_OPTIM))
+
+        dense_short_sums.serve_when_idle(
+            state.pipe,
+            target,
+            self._generate_lock,
+            renders = lambda: getattr(current(), "generation_count", None),
+            compiled = compiled,
+            # the recorded graphs replay the stock multiply
+            before = lambda: cuda_graph.reset_all(getattr(current(), "cuda_graphs", ())),
+            engaged = engaged,
+            logger = logger,
+        )
 
     def _check_gguf_int8_on_idle(self, state: Any, target: Any) -> None:
         held = weakref.ref(state.pipe)
