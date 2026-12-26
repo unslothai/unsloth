@@ -158,12 +158,19 @@ def _uv_stays_away(cache: Path):
                 msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
 
 
-def _remove(archive: Path, pointers: list[Path]) -> None:
+def _remove(
+    archive: Path, pointers: list[Path], inodes: Counter[int], objects: dict[int, str]
+) -> None:
     # References first: a stop half-way then leaves an archive that uv no longer finds.
     for pointer in pointers:
         pointer.unlink(missing_ok = True)
         for suffix in (".http", ".rev"):
             pointer.with_name(pointer.name + suffix).unlink(missing_ok = True)
+    # Then the links of files-v0 that only this archive shares: after its files, a stop would leave them for ever.
+    for inode in inodes.keys() & objects.keys():
+        with contextlib.suppress(FileNotFoundError):
+            if os.lstat(objects[inode]).st_nlink == inodes[inode] + 1:
+                os.unlink(objects[inode])
     # The name goes last, so that the next run still knows what a half-removed folder was.
     for name in sorted(_names(archive), key = lambda name: name.endswith(".dist-info")):
         path = archive / name
@@ -247,13 +254,14 @@ def clean(
             removed = True
             if not dry_run:
                 try:
-                    _remove(archive, pointers.get(f"{archive.parent.name}/{archive.name}", []))
+                    _remove(
+                        archive,
+                        pointers.get(f"{archive.parent.name}/{archive.name}", []),
+                        Counter(inode for inode, _, _ in files),
+                        objects,
+                    )
                 except OSError:
                     removed = False
-                for inode in {inode for inode, _, _ in files} & objects.keys():
-                    with contextlib.suppress(OSError):
-                        if os.lstat(objects[inode]).st_nlink == 1:
-                            os.unlink(objects[inode])
             if not removed:
                 continue
             count += 1

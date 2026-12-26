@@ -272,6 +272,53 @@ def test_the_file_store_of_uv_0_14(cleaner, tmp_path):
     }
 
 
+def test_a_stop_at_any_moment_leaves_nothing_in_the_file_store(cleaner, tmp_path, monkeypatch):
+    class Killed(BaseException):
+        pass
+
+    for stop in range(1, 20):
+        home = tmp_path / str(stop)
+        cache, site = home / "cache" / "uv", home / "unsloth_studio" / "lib"
+        store = cache / "files-v0"
+        store.mkdir(parents = True)
+        (site / "pkg-3.0.dist-info").mkdir(parents = True)
+        for version in ("1.0", "2.0"):
+            archive = cache / "archive-v0" / version
+            (archive / f"pkg-{version}.dist-info").mkdir(parents = True)
+            (store / version).write_bytes(b"x" * 2000)
+            for name in ("one.pyd", "same.pyd"):
+                os.link(store / version, archive / name)
+        (store / "shared").write_bytes(b"y" * 3000)
+        for version in ("1.0", "2.0"):
+            os.link(store / "shared", cache / "archive-v0" / version / "shared.pyd")
+
+        calls = []
+
+        def killed_after(real):
+            def call(*arguments, **more):
+                calls.append(1)
+                if len(calls) >= stop:
+                    raise Killed
+                return real(*arguments, **more)
+
+            return call
+
+        with monkeypatch.context() as patch:
+            for name in ("unlink", "rmdir"):
+                patch.setattr(cleaner.os, name, killed_after(getattr(os, name)))
+            try:
+                cleaner.clean(cache, [home])
+                finished = True
+            except Killed:
+                finished = False
+        cleaner.clean(cache, [home])
+        # An empty folder may stay, but no file.
+        assert not [path for path in cache.glob("*-v0/**/*") if path.is_file()], stop
+        if finished:
+            break
+    assert finished and stop > 5
+
+
 @needs_uv
 def test_the_step_of_the_setup_script_runs(studio, tmp_path):
     windows = os.name == "nt"
