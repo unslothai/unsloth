@@ -1,7 +1,31 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""INT8 attention for DiTs whose processors call diffusers' dispatch_attention_fn with [B, S, H, D] views."""
+"""INT8 attention (``unsloth_int8``) for DiTs whose processors call diffusers' ``dispatch_attention_fn``.
+
+The strided processors (FLUX.3, MiniMax-H3, MiniMax-H3-Image) call the kernel themselves. The rest pass ``[B, S, H, D]`` views to the
+dispatch, the kernel's own layout, so ``install`` gives each such processor an ``Int8Route`` backend and the wrapped
+dispatch sends the calls it can take to ``torch.ops.unsloth_studio.int8_attention_nhd`` (in eager, its body directly). These stay on the
+incumbent backend:
+
+* masked or causal calls, dropout, a non-default scale, GQA, LSE requests, extra kwargs, context parallel;
+* gradient calls, a dtype / head dim the card check did not pass, another device;
+* calls below the token floor the race found.
+
+``Int8Route`` is a ``str`` equal to the incumbent's name, so code reading ``_attention_backend`` sees the incumbent.
+The wrapper is plain Python and the kernel an opaque custom op, so compiled blocks trace with no graph break.
+
+Switch (``UNSLOTH_DIFFUSION_INT8_ATTENTION_KERNEL``, read by ``diffusion_int8_attention.mode``):
+
+* ``0``: never; ``UNSLOTH_DIFFUSION_INT8_ATTENTION_DISPATCH=0`` turns off only this route.
+* ``1`` or ``unsloth_int8`` by name: every dispatch DiT where the kernel passes its accuracy check (no race, except
+  the Triton stand-in), from ``MIN_TOKENS``.
+* unset: ``AUTO_DITS`` on NVIDIA (on ROCm the ``ROCM_AUTO_DITS`` of the card's gfx arch and the OS) where the kernel
+  passes the check and beats the incumbent by ``RACE_MARGIN``. Won at
+  both race sizes: floor ``MIN_TOKENS``; at 4096 only: a ``MID_RACE_TOKENS`` race sets it. Lost at both: a second race
+  at ``LONG_RACE_TOKENS`` can still route video lengths, since int8 gains grow with length (A100: 0.96x at 4096
+  tokens, 1.37x at 27k).
+"""
 
 from __future__ import annotations
 
@@ -17,7 +41,7 @@ from .diffusion_compiling import is_compiling as _thread_compiling
 DISPATCH_ENV = "UNSLOTH_DIFFUSION_INT8_ATTENTION_DISPATCH"
 _DIFFUSERS_DISPATCH = "diffusers.models.attention_dispatch"
 _ROUTED_ATTR = "_unsloth_int8_dispatch"
-# DiTs raced when the switch is unset: kernel error measured within that of their shipped INT8 weights.
+# DiTs Auto races; FLUX.1, FLUX.2, Qwen-Image and LTX-2 are left out: INT8 measured less accurate.
 AUTO_DITS = frozenset(
     {
         "Flux3Transformer2DModel",
@@ -29,11 +53,11 @@ AUTO_DITS = frozenset(
         "ZImageTransformer2DModel",
     }
 )
-# Quantized-only under Auto; measured vs INT8-ConvRot, so a bf16 load keeps its attention.
+# Measured against INT8-ConvRot only, so a bf16 load keeps its attention.
 AUTO_QUANTIZED_ONLY = frozenset({"MOSSImageTransformer"})
-# On an fp16-only card Auto keeps float16 attention: INT8 was less accurate and barely faster.
+# On an fp16-only card Auto keeps float16 attention for these: INT8 was less accurate and barely faster.
 FP16_CARD_NATIVE_DITS = frozenset({"Krea2Transformer2DModel"})
-# Auto skips two-expert pipelines: Wan 2.2 A14B drifts to another clip.
+# Wan 2.2 A14B (two experts) drifts to another clip under INT8 attention.
 AUTO_SINGLE_EXPERT_ONLY = frozenset({"WanTransformer3DModel"})
 
 
@@ -49,7 +73,7 @@ SPEED_UNSET_DITS = frozenset(
         "ZImageTransformer2DModel",
     }
 )
-# Accuracy measured on the CUDA kernel only: under Auto a Triton stand-in keeps the incumbent.
+# Accuracy was measured on the CUDA kernel only, so under Auto a Triton stand-in keeps the incumbent.
 AUTO_CUDA_ONLY = frozenset(
     {
         "Flux3Transformer2DModel",
@@ -58,7 +82,7 @@ AUTO_CUDA_ONLY = frozenset(
         "ZImageTransformer2DModel",
     }
 )
-# (gfx arch, sys.platform) -> DiTs measured as accurate and faster; others off (LTX-2.5: LTX2_ROCM_CARDS).
+# ROCM_AUTO_DITS lists only DiTs measured accurate and over 2% faster on that gfx arch and OS.
 _ROCM_CONSUMER_ARCHS = frozenset({"gfx1100", "gfx1200"})
 _ROCM_CONSUMER_KLEIN = "Flux3Transformer2DModel"
 ROCM_CONSUMER_KLEIN_ENV = "UNSLOTH_DIFFUSION_INT8_ATTENTION_ROCM_CONSUMER_KLEIN"
@@ -83,14 +107,12 @@ ROCM_AUTO_DITS: dict = {
         }
     ),
 }
-# Auto routes only INT8 LTX-2.5 video self-attention, on ROCm; the CUDA kernel's 8-bit P and V hurt its sound.
+# The CUDA kernel's 8-bit P and V hurt LTX-2.5's sound; the ROCm kernel multiplies them in 16 bits.
 LTX2_DIT = "LTX2VideoTransformer3DModel"
 LTX2_ROCM_CARDS = frozenset({("gfx1151", "linux"), ("gfx1201", "linux")})
-# LTX-2.5 GGUF: cards measured with every layer multiplying in INT8 (``diffusion_gguf_w8a8``).
 LTX2_GGUF_ROCM_CARDS = frozenset({("gfx1151", "linux")})
 LTX2_ROCM_ENV = "UNSLOTH_LTX25_INT8_ATTENTION_ROCM"
 LTX2_MIN_TOKENS = 8192
-# (heads, head dim) of the DiTs whose first start builds the check's kernels while the weights are read
 FIRST_START_ATTENTION: dict = {
     "Flux3Transformer2DModel": (24, 128),
     "Krea2Transformer2DModel": (48, 128),
@@ -100,9 +122,8 @@ FIRST_START_ATTENTION: dict = {
 # Cards where flash attention never came near this share of native's time.
 FLASH_SETTLED_ARCHS = frozenset({"gfx1151"})
 FLASH_SETTLED_RATIO = 0.6
-# processors that already run the kernel themselves
 _STRIDED_FLAG = "_unsloth_int8"
-# Blocks kept native under Auto: Qwen-Image-2.1 block 0 has far higher INT8 error than the others.
+# Block 0 of Qwen-Image-2.1 has far higher INT8 error and caused most image drift; Auto keeps it native.
 NATIVE_BLOCKS: dict = {"QwenImage21Transformer2DModel": frozenset({0})}
 NATIVE_BLOCKS_ENV = "UNSLOTH_DIFFUSION_INT8_ATTENTION_NATIVE_BLOCKS"
 _BLOCK_LISTS = ("transformer_blocks",)
@@ -133,7 +154,7 @@ def native_block_modules(dit: Any) -> set:
         return set()
     from .diffusion_tp2 import shard_named_modules
 
-    # a tensor-parallel denoiser's blocks live in its per-card shards, named as in the unsplit tree
+    # A tensor-parallel denoiser's blocks live in its per-card shards, outside the module tree.
     return {
         id(m) for name, m in (*named(), *shard_named_modules(dit)) if block_index(name) in blocks
     }
@@ -152,9 +173,8 @@ def video_self_attention_modules(dit: Any) -> set:
     }
 
 
-# (large, small) token counts of the second race, for a card where the kernel loses at RACE_TOKENS
+# (large, small) token counts raced when the kernel loses at RACE_TOKENS
 LONG_RACE_TOKENS = (16384, 8192)
-# Sets the floor when the card race wins at 4096 tokens but not at 1024.
 MID_RACE_TOKENS = 2048
 # No route below this many query or key tokens, forced or not: short calls are quantiser-bound.
 MIN_TOKENS = 1024
@@ -164,7 +184,6 @@ _LOCK = threading.Lock()
 _LONG_VERDICTS: dict = {}
 _DECISIONS: dict = {}
 _STATE: dict = {"original": None}
-# Eager calls by outcome; compiled calls are counted when they are traced.
 ROUTE_STATS: dict = {}
 
 
@@ -184,7 +203,7 @@ def _race_name(
     card: Optional[int] = None,
     dtype: Any = None,
 ) -> str:
-    """A strided cuDNN pin is cached apart only on a probed card and dtype where it takes the strided call."""
+    """A strided cuDNN pin is cached apart only on a probed card and dtype; elsewhere it shares diffusers' verdict."""
     name = f"dispatch:{_backend_name(incumbent)}"
     if not isinstance(incumbent, _Q21.StridedCudnn):
         return name
@@ -196,7 +215,7 @@ def _race_name(
 
 
 class Int8Route(str):
-    """A str equal to the incumbent's name; `cards` maps each passing CUDA index to its token floor."""
+    """cards maps each passing CUDA index to its token floor; min_tokens is the lowest, index the load's card."""
 
     def __new__(
         cls,
@@ -220,7 +239,7 @@ class Int8Route(str):
         route.index = int(index)
         route.head_dim = int(head_dim)
         route.impl = impl
-        route.sinks = 0  # the kernel's mode (diffusion_int8_attention.sink_mode), set by _install
+        route.sinks = 0  # sink_mode of the kernel, set by _install
         return route
 
     @property
@@ -232,7 +251,7 @@ class Int8Route(str):
         return str(getattr(self.incumbent, "name", None) or self.value).upper()
 
     def __reduce__(self) -> tuple:
-        # A CFG replica (deepcopy) keeps the sink mode through the state dict.
+        # Carries what the constructor does not take, so a deepcopied CFG replica keeps the sink mode.
         return (
             Int8Route,
             (
@@ -313,7 +332,7 @@ def _reason(route: Int8Route, args: tuple, kwargs: dict) -> Optional[str]:
     if torch.is_grad_enabled() and (
         query.requires_grad or key.requires_grad or value.requires_grad
     ):
-        # no backward in the kernel; autograd cannot see into the op
+        # The kernel has no backward.
         return "needs gradients"
     return None
 
@@ -340,6 +359,7 @@ _KNOWN = frozenset(
 
 
 def _signature(route: Int8Route, args: tuple, kwargs: dict) -> Optional[tuple]:
+    """Must cover everything _reason reads from an eager call; None when not plain tensors."""
     import torch
 
     tensors = [_arg(args, kwargs, i, n) for i, n in enumerate(("query", "key", "value"))]
@@ -396,7 +416,6 @@ def routed_dispatch_attention_fn(*args: Any, **kwargs: Any) -> Any:
     if isinstance(backend, Int8Route):
         kwargs["backend"] = backend.incumbent
         if _thread_compiling():
-            # traced once per graph: the checks become guards
             reason = _reason(backend, args, kwargs)
         else:
             reason = _cached_reason(backend, args, kwargs)
@@ -435,7 +454,7 @@ def original_dispatch() -> Any:
 
 
 def install_dispatch_route() -> int:
-    """Patches dispatch_attention_fn in loaded modules: processors read it from module globals at call time."""
+    """Processors read dispatch_attention_fn from module globals at call time: patch loaded diffusers/Studio modules."""
     original = original_dispatch()
     if original is None:
         return 0
@@ -461,7 +480,7 @@ def install_dispatch_route() -> int:
 
 
 def _calls_dispatch(proc: Any) -> bool:
-    """Whether the processor calls dispatch_attention_fn, or its class declares that its blocks do."""
+    """MOSS-Image blocks call the dispatch themselves, so its class declares _calls_dispatch_attention_fn."""
     if getattr(type(proc), "_calls_dispatch_attention_fn", False) is True:
         return True
     call = getattr(type(proc), "__call__", None)
@@ -477,8 +496,8 @@ def _calls_dispatch(proc: Any) -> bool:
 
 
 def routable_modules(dit: Any) -> list:
+    """The attention modules of a DiT whose processor can take an ``Int8Route``."""
     out = []
-    # A tensor-parallel denoiser's attention lives in its per-card shards.
     for m in _dit_modules(dit, first_card_only = True):
         proc = getattr(m, "processor", None)
         if proc is None or not hasattr(m, "heads") or not hasattr(proc, "_attention_backend"):
@@ -525,7 +544,7 @@ def _dits(pipe: Any) -> list:
 
 
 def _dit_modules(dit: Any, first_card_only: bool = False) -> list:
-    """first_card_only takes one shard per block, as both cards' tensor-parallel shards share a processor."""
+    """Adds tensor-parallel shards; first_card_only takes one per block, since cards share its processor."""
     modules = getattr(dit, "modules", None)
     if not callable(modules):
         return []
@@ -581,7 +600,7 @@ def install(
     speed_unset_only: bool = False,
     policy: Any = None,
 ) -> int:
-    """speed_active=False keeps Auto off for identical output."""
+    """speed_active=False keeps Auto off for bit-identical output; policy on/off beats the env switch."""
     try:
         return _install(pipe, target, requested, logger, speed_active, speed_unset_only, policy)
     except Exception as exc:  # noqa: BLE001 -- an optimisation: the processors keep their backend
@@ -589,6 +608,14 @@ def install(
         if logger is not None:
             logger.info("diffusion.int8_attention: dispatch route skipped (%s)", exc)
         return 0
+
+
+def _incumbent_call(original: Any, backend: Any) -> Any:
+    def run(q: Any, k: Any, v: Any) -> Any:
+        out = _Q21.maybe_strided(backend, (q, k, v), {"backend": backend})
+        return out if out is not None else original(q, k, v, backend = backend)
+
+    return run
 
 
 def _race_wins(
@@ -628,7 +655,7 @@ def _race_wins(
 
     won = timed = settled = False
     until = None
-    # OOM is retried once; a second OOM is a loss for this call only: not cached or persisted.
+    # A second OOM counts as a loss for this call only: not cached or persisted.
     for _ in range(2):
         q = k = v = None
         try:
@@ -699,7 +726,6 @@ def mid_verdict(
 
 
 def _secondary_cards(primary: int, dits: Any = ()) -> tuple:
-    """Other CUDA cards of this load (layer split or CFG replica); outside one, where dits run."""
     try:
         from .diffusion_multigpu import current_selection
         selection = current_selection()
@@ -723,7 +749,6 @@ def _denoiser_cards(dits: Any) -> tuple:
             and secondary.index is not None
         ):
             cards[int(secondary.index)] = None
-        # a tensor-parallel denoiser's shards sit outside its module tree: its record names their cards
         tp = getattr(dit, "__dict__", {}).get("_unsloth_tp2")
         for name in (tp or {}).get("devices", ()) if isinstance(tp, dict) else ():
             kind, _, index = str(name).partition(":")
@@ -817,11 +842,7 @@ def settles_without_flash(
         if not geometries or _secondary_cards(index, dits):
             return False
         I8.int8_attention_op()
-        original = original_dispatch()
-
-        def native(q: Any, k: Any, v: Any) -> Any:
-            return original(q, k, v, backend = "native")
-
+        native = _incumbent_call(original_dispatch(), "native")
         for heads, head_dim in sorted(geometries):
             if I8.implementation(index, head_dim) is None:
                 return False
@@ -872,7 +893,6 @@ def _native_int8(dit: Any) -> bool:
 
 
 def _ltx2_int8(dit: Any, index: int) -> bool:
-    """Whether LTX-2.5 multiplies in INT8: the hosted INT8 build, or its GGUF on a card measured with it."""
     if _native_int8(dit):
         return True
     from . import diffusion_gguf_w8a8
@@ -892,7 +912,7 @@ def install_ltx2_gguf(
     speed_active: bool = True,
     policy: Any = None,
 ) -> int:
-    """Call after the compile step, which gives an LTX-2.5 GGUF's layers their INT8 mark."""
+    """The GGUF layers get their INT8 mark only at the compile step, after the load picked the attention."""
     from . import diffusion_gguf_w8a8
     try:
         if not any(
@@ -927,7 +947,7 @@ def _auto_skip_reason(
     if (
         name in AUTO_QUANTIZED_ONLY
         and not quantized_weights(dit)
-        # Studio's own Linear class is no nn.Linear; on ROCm it also holds fp8, which was not measured
+        # On ROCm, Studio's Linear also holds fp8, which was not measured.
         and not (half and is_native_quantised(dit))
         and not (rocm and _native_int8(dit))
     ):
@@ -1019,7 +1039,6 @@ def _install(
         mods = [
             m
             for m in routable_modules(dit)
-            # a processor the strided race already lost for stays as it was
             if forced or not getattr(m.processor, "_unsloth_int8_raced", False)
         ]
         if type(dit).__name__ == LTX2_DIT and not forced:
@@ -1055,16 +1074,7 @@ def _install(
         if head_dim is None:
             continue
         incumbent = proc._attention_backend
-
-        def run(
-            q: Any,
-            k: Any,
-            v: Any,
-            backend: Any = incumbent,
-        ) -> Any:
-            out = _Q21.maybe_strided(backend, (q, k, v), {"backend": backend})
-            return out if out is not None else original(q, k, v, backend = backend)
-
+        run = _incumbent_call(original, incumbent)
         floors: dict = {}
         impl = None
         for card in cards:
@@ -1085,7 +1095,7 @@ def _install(
                 env_force,
             )
             if id(m) in cuda_only and found.get("impl") != "cuda":
-                # the untried CUDA kernel failed and the verdict ran on Triton: not the measured path
+                # Triton is not the measured path.
                 found, minimum = {**found, "ok": False, "error": "CUDA kernel only"}, None
             if minimum is not None and not forced and family.get(id(m)) == LTX2_DIT:
                 minimum = max(minimum, LTX2_MIN_TOKENS)

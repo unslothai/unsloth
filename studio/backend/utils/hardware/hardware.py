@@ -1725,7 +1725,8 @@ def _detect_hardware_locked() -> DeviceType:
             if xpu_ok:
                 # unsloth picks CUDA before XPU, so hide CUDA or workers silently train on it.
                 if force_xpu and not cuda_hidden and not cuda_unavailable:
-                    os.environ["CUDA_VISIBLE_DEVICES"] = ""
+                    from utils.hidden_cuda import hidden_cuda
+                    os.environ["CUDA_VISIBLE_DEVICES"] = hidden_cuda()
                 DEVICE = DeviceType.XPU
                 CHAT_ONLY = False
                 CHAT_ONLY_REASON = None

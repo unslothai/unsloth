@@ -34,7 +34,6 @@ H3_INT8_EXACT_STEPS_ENV = "UNSLOTH_H3_INT8_EXACT_STEPS"
 
 _CUDNN = "_native_cudnn"
 _FLASH = "_native_flash"
-# Both Sage backends take the NHD layout the strided processor already holds.
 STRIDED_SAGE_BACKENDS = frozenset({"sage", "sage_hub"})
 
 
@@ -558,6 +557,17 @@ def _video_race_limit(ms: dict, flash: bool) -> float:
 _VIDEO_RACE_STEADY = 1.15
 
 
+def _video_race_arms(dev: Any, dtype: Any, flash: bool, native: Optional[str]) -> dict:
+    q, k, v = _i8.probe_inputs(dev, dtype, _GFX1151_VIDEO_ROWS, 56, 128)
+    arms = {
+        "native": lambda: _video_dispatch(q, k, v, native),
+        "int8": lambda: _i8.int8_attention(q, k, v),
+    }
+    if flash:
+        arms["flash"] = lambda: _video_dispatch(q, k, v, "flash")
+    return arms
+
+
 def _video_race_ms(arms: dict) -> tuple[dict, bool]:
     """Idle clocks or a shared card make the two halves disagree."""
     halves = [_i8._median_ms(arms, rounds = 3) for _ in range(2)]
@@ -591,6 +601,17 @@ _VIDEO_RACE_STORE = CardStore(
     "h3_rocm_video_attn",
     ("video_minimax_h3_attn.py", "diffusion_attention.py", *_i8.PERSIST_SOURCES),
     extra = _video_race_extra,
+    quant_sources = False,
+    roots = {
+        "video_minimax_h3_attn.py": ("_stored_video_race", "_video_race_arms", "_video_race_ms"),
+        # what Studio puts in front of diffusers' native and flash attention on Radeon
+        "diffusion_attention.py": (
+            "_install_contiguous_native",
+            "install_rocm_contiguous_kv",
+            "_install_rocm_flash_dispatch_guard",
+        ),
+        **_i8.PERSIST_ROOTS,
+    },
 )
 
 
@@ -638,7 +659,7 @@ def install_gfx1151_video_auto(
 
     saved = {}
     installed = rdna4 = False
-    q = k = v = arms = None
+    arms = None
     try:
         dev = torch.device(device)
         if dev.type != "cuda":
@@ -697,15 +718,9 @@ def install_gfx1151_video_auto(
                             ms,
                         )
                 if key not in _GFX1151_VIDEO_RACES:
-                    q, k, v = _i8.probe_inputs(dev, dtype, _GFX1151_VIDEO_ROWS, 56, 128)
-                    arms = {
-                        "native": lambda: _video_dispatch(q, k, v, native),
-                        "int8": lambda: _i8.int8_attention(q, k, v),
-                    }
-                    if flash:
-                        arms["flash"] = lambda: _video_dispatch(q, k, v, "flash")
+                    arms = _video_race_arms(dev, dtype, flash, native)
                     ms, steady = _video_race_ms(arms)
-                    q = k = v = arms = None
+                    arms = None
                     _GFX1151_VIDEO_RACES[key] = _video_race_won(ms, flash)
                     stored = (
                         steady
@@ -760,12 +775,12 @@ def install_gfx1151_video_auto(
                 m.set_processor(proc)
         if rdna4:
             # the resident block count is read from free VRAM after this, also when the probe ran out of memory
-            q = k = v = arms = None
+            arms = None
             torch.cuda.empty_cache()
 
 
 def run_gfx1151_video_probe(transformer: Any, logger: Any = None) -> Optional[bool]:
-    """Untimed: a race flips on noise at INT8's ~15% margin."""
+    """Deferred Windows INT8 check, untimed: a timed race flips on noise at INT8's ~15% margin."""
     import torch
 
     state = getattr(transformer, "__dict__", None)
@@ -927,7 +942,7 @@ def int8_exact_start_tick_impl(flag: Any, key: int) -> None:
 
 @lru_cache(maxsize = None)
 def int8_attention_exact_start_op() -> Any:
-    """Both ops are opaque to dynamo, so compiles neither guard on the step index nor break the graph."""
+    """The attention op and the flag tick are opaque to dynamo: no step-index guard or graph break when compiled."""
     import torch
 
     # explicit schemas: the annotations here are strings
@@ -1343,7 +1358,7 @@ def fuse_h3_qkv_(transformer: Any, logger: Any = None) -> int:
         for part in (to_q, to_k, to_v):
             part.__dict__.pop("extra_repr", None)
         fused += 1
-        # Free now: cached allocator blocks cannot hold the next, larger fused weight.
+        # Free now: blocks left in the allocator cache cannot hold the next, 3x larger fused weight (+3.5 GB peak).
         spec = to_q = to_k = to_v = linear = part = None
         _empty_cuda_cache()
     if fused:

@@ -12,6 +12,7 @@ import time
 from typing import Any, Callable, Optional
 
 from loggers import get_logger
+from utils.hidden_cuda import hidden_cuda
 
 logger = get_logger(__name__)
 
@@ -21,7 +22,7 @@ FIRST_REQUEST_TIMEOUT_S = 300.0
 REQUEST_TIMEOUT_S = 60.0
 # Set before torch imports. An empty ZE_AFFINITY_MASK means every device, so SYCL's selector hides Level Zero.
 _NO_ACCELERATOR_ENV = {
-    "CUDA_VISIBLE_DEVICES": "",
+    "CUDA_VISIBLE_DEVICES": hidden_cuda(),
     "HIP_VISIBLE_DEVICES": "",
     "ONEAPI_DEVICE_SELECTOR": "opencl:cpu",
     "UNSLOTH_ALLOW_CPU": "1",

@@ -82,11 +82,15 @@ def _terminate_worker_descendants(descendants) -> None:
 
 
 class ExportOrchestrator:
+    """Export backend orchestrator, subprocess-based. Same API surface as ExportBackend so
+    routes/export.py needs minimal changes."""
+
     def __init__(self):
         init_job_owner(self, self.is_export_active, self.cancel_export, self._clear_account_result)
         self._proc: Optional[mp.Process] = None
         self._cmd_queue: Any = None
         self._resp_queue: Any = None
+        # Serializes export ops so concurrent HTTP requests can't interleave commands.
         self._lock = threading.Lock()
 
         self.current_checkpoint: Optional[str] = None
@@ -94,18 +98,19 @@ class ExportOrchestrator:
         self.is_peft: bool = False
         self.decision: Optional[Dict[str, Any]] = None
 
+        # Thread-safe ring buffer of worker log lines; powers the export logs SSE endpoint.
         self._log_buffer: Deque[Dict[str, Any]] = deque(maxlen = _LOG_BUFFER_MAXLEN)
         self._log_lock = threading.Lock()
         # Monotonic seq, never reset, so SSE clients have a stable cursor across clear_logs().
         self._log_seq: int = 0
         # SSE defaults its cursor here so a late-connecting client still sees the full run.
         self._run_start_seq: int = 0
-        # SSE ends the stream 1s after this flips False.
+        # True while an export op runs; SSE ends the stream 1s after this flips False.
         self._export_active: bool = False
         # Set by cancel_export(), reset per run; tells a user cancel apart from a genuine subprocess crash
         self._cancel_requested: bool = False
 
-        # Lets a client whose POST was cut by a tunnel 524 poll /api/export/status.
+        # Lets a client whose POST was cut by a tunnel 524 poll /api/export/status; _op_seq is the monotonic baseline for that
         self._op_lock = threading.Lock()
         self._op_seq: int = 0
         self._active_op_kind: Optional[str] = None
@@ -119,8 +124,9 @@ class ExportOrchestrator:
         atexit.register(self._cleanup)
         logger.info("ExportOrchestrator initialized (subprocess mode)")
 
+    # ------------------------------------------------------------------
     def _clear_account_result(self):
-        # Call under _account_job_lock. The worker holds the previous account's model; if it won't stop, raise busy.
+        # Under _account_job_lock: the worker holds the previous account's model; one that will not stop reports busy.
         if not self._shutdown_subprocess():
             raise HTTPException(status_code = 409, detail = {"code": "job_busy", "message": "Busy"})
         self.current_checkpoint = None
@@ -202,7 +208,7 @@ class ExportOrchestrator:
                 "error": None if success else (message or None),
             }
 
-        # message None means the exception propagates to the route; an empty one is still logged.
+        # message None: the exception propagates to the route. "" is a detail-less worker failure, still logged.
         if status == "error" and (diagnostic is not None or message is not None):
             operation = f"export.{kind.removeprefix('export_')}" if kind else "export"
             log_job_error(operation, diagnostic or message, op_id)
@@ -256,7 +262,21 @@ class ExportOrchestrator:
 
     @job_control
     def cancel_export(self, expected_op_id: Optional[str] = None) -> bool:
-        """Takes no self._lock (the export holds it). An expected_op_id not running returns False and is refused later."""
+        """Terminate the in-flight export subprocess immediately.
+
+        An export op holds ``self._lock`` for its whole duration (blocked in
+        ``_wait_response``), so we deliberately do NOT take the lock here -- we
+        kill the worker process directly, which unblocks that wait and makes the
+        in-flight op return a failure the caller surfaces as "cancelled".
+
+        Only the export subprocess is touched; training and inference run in
+        their own subprocesses and are left untouched.
+
+        With ``expected_op_id`` only that op is stopped; when another op (or none) is running, the id is
+        remembered so the op refuses to start, and False is returned.
+
+        Returns True if a live subprocess was terminated, False if none ran.
+        """
         if expected_op_id is None:
             proc = self._proc
             stopped = self._terminate_worker()
@@ -318,7 +338,7 @@ class ExportOrchestrator:
         from utils.transformers_version import sidecar_swap_kind
 
         _swap_kind = sidecar_swap_kind()
-        # A lazy repair does not check is_export_active(), so always refuse the spawn.
+        # A lazy REPAIR has no is_export_active check and may be rebuilding the sidecar now, so always refuse the spawn
         if _swap_kind == "repair" or (_swap_kind is not None and not self._export_active):
             from utils.transformers_version import SidecarSwapInProgress
             raise SidecarSwapInProgress(
@@ -334,7 +354,7 @@ class ExportOrchestrator:
 
         cache_env = get_hf_cache_paths().child_env({})
 
-        # An export admitted before quit can reach here after the shutdown sweep; its worker would outlive Studio.
+        # An export admitted before quit can reach here after the shutdown sweep snapshot; the worker would outlive Studio holding the model
         if is_process_shutting_down():
             raise RuntimeError("Unsloth is shutting down; not starting an export subprocess")
 
@@ -367,7 +387,7 @@ class ExportOrchestrator:
         from utils.process_lifetime import adopt_pid, forget_pid
 
         adopt_pid(_spawned_proc.pid)
-        # If a teardown replaced self._proc, the new worker has no owner, so stop it here.
+        # Recheck after recording the pid; reap the worker if a teardown replaced self._proc, since it would then have no owner
         if is_process_shutting_down() or self._proc is not _spawned_proc:
             logger.info("shutdown began during the spawn; stopping the new export subprocess")
             if self._proc is _spawned_proc:
@@ -394,7 +414,7 @@ class ExportOrchestrator:
         logger.info("Export subprocess started (pid=%s)", _spawned_proc.pid)
 
     def _shutdown_subprocess(self, timeout: float = 10.0) -> bool:
-        """True only once the worker is confirmed dead; a survivor's handle is kept for the pre-swap guard."""
+        """Returns True only once the worker is confirmed dead; if it survives kill the handle is kept, so the pre-swap guard still sees it"""
         if self._proc is None or not self._proc.is_alive():
             if self._proc is not None:
                 _sweep_reap_staging_of(self._proc.pid)
@@ -431,6 +451,7 @@ class ExportOrchestrator:
             _terminate_worker_descendants(descendants)
 
         if self._proc is not None and self._proc.is_alive():
+            # Survived SIGKILL: keep the handle so callers and the pre-swap guard see a live worker.
             logger.error(
                 "Export subprocess still alive after terminate/kill; "
                 "preserving its handle for the pre-swap liveness check"
@@ -474,7 +495,7 @@ class ExportOrchestrator:
         timeout: float = _EXPORT_INACTIVITY_TIMEOUT,
         max_wait: Optional[float] = None,
     ) -> dict:
-        """timeout is inactivity, renewed by each log or status line; max_wait caps the total wait."""
+        """timeout is inactivity, renewed by each log or status line; max_wait caps total wait for fail-fast ops, since any line renews timeout"""
         started = time.monotonic()
         hard_deadline = None if max_wait is None else started + max_wait
 
@@ -511,6 +532,7 @@ class ExportOrchestrator:
 
             if rtype == "status":
                 message = resp.get("message", "")
+                # One export_progress log line per phase, as with training/download progress; also shown live
                 if message:
                     logger.info("export_progress", phase = message)
                     self._append_log(
@@ -549,6 +571,7 @@ class ExportOrchestrator:
             except (EOFError, OSError, ValueError):
                 return events
 
+    # ------------------------------------------------------------------
     @owned_job()
     def load_checkpoint(
         self,
@@ -564,8 +587,16 @@ class ExportOrchestrator:
         op_id: Optional[str] = None,
         offload_layers = "auto",
         adapter_free: bool = False,
+        adapter_only: bool = False,
     ) -> Tuple[bool, str]:
-        """base_model pins an authorized adapter base; the worker then ignores the rewritable adapter config."""
+        """Load a checkpoint for export.
+
+        Always spawns a fresh subprocess to ensure a clean Python interpreter.
+        ``base_model`` pins an already authorized adapter base; the worker then ignores the
+        adapter config, which its owner can rewrite after the check.
+        ``load_in_4bit = None`` picks 16-bit for an unquantized full fine-tune, else 4-bit.
+        ``adapter_only``: only LoRA exports follow, so a plain LoRA needs no base model weights.
+        """
         validate_job_paths({"checkpoint_path": checkpoint_path})
         if load_in_4bit is None:
             from utils.models.checkpoints import is_unquantized_full_finetune
@@ -580,6 +611,7 @@ class ExportOrchestrator:
             "checkpoint_path": checkpoint_path,
             "base_model": base_model,
             "adapter_free": adapter_free,
+            "adapter_only": adapter_only,
             "max_seq_length": max_seq_length,
             "load_in_4bit": load_in_4bit,
             "offload_layers": offload_layers,
@@ -598,6 +630,7 @@ class ExportOrchestrator:
         with self._lock:
             if not self._begin_op(op_id):
                 return False, OP_CANCELLED
+            # Fresh log buffer so the UI sees only this run's output.
             self.clear_logs()
             self._active_op_kind = "load_checkpoint"
             self._export_active = True
@@ -615,6 +648,7 @@ class ExportOrchestrator:
                     raise SidecarSwapInProgress(op_message)
                 if self._ensure_subprocess_alive():
                     if self._shutdown_subprocess() is False:
+                        # A survivor of SIGKILL still holds GPU memory; do not spawn a second worker over it.
                         op_message = (
                             "The current export worker did not exit and still holds GPU "
                             "memory; not starting a new checkpoint load over it. Retry shortly."
@@ -627,7 +661,7 @@ class ExportOrchestrator:
                 try:
                     self._spawn_subprocess(sub_config)
                 except Exception:
-                    # Cleared once the worker is gone, else Export claims a checkpoint that ops reject.
+                    # Clear current_checkpoint once the worker is gone, else Export claims a checkpoint that ops reject
                     self.current_checkpoint = None
                     self.is_vision = False
                     self.is_peft = False
@@ -752,6 +786,7 @@ class ExportOrchestrator:
         op_id: Optional[str] = None,
         reap: Optional[dict] = None,
     ) -> Tuple[bool, str, Optional[str]]:
+        """Export model in GGUF format. `quantization_method` may be a single method or a list."""
         return self._run_export(
             "gguf",
             {
@@ -801,7 +836,11 @@ class ExportOrchestrator:
 
     @owned_job(continuation = True)
     def _run_export(self, export_type: str, params: dict) -> Tuple[bool, str, Optional[str]]:
-        """output_path is None if the worker only pushed to the Hub or failed before writing."""
+        """Send an export command and wait for the result.
+
+        Returns ``(success, message, output_path)``. ``output_path`` is the on-disk
+        dir the worker wrote to (None if it only pushed to Hub or failed pre-write).
+        """
         expected = params.pop("expected_checkpoint", None)
         op_id = params.pop("op_id", None)
         validate_job_paths(params)
@@ -838,7 +877,7 @@ class ExportOrchestrator:
                 cmd = {"type": "export", "export_type": export_type, **params}
                 try:
                     self._send_cmd(cmd)
-                    # The timeout measures silence and quant passes emit nothing, so allow one hour per pass.
+                    # Scaled by quant count: budget is silence and each quant pass emits nothing, since UNSLOTH_ENABLE_LOGGING stays unset; one hour per pass
                     _qm = params.get("quantization_method")
                     _n = len(_qm) if isinstance(_qm, (list, tuple)) and _qm else 1
                     resp = self._wait_response(
@@ -864,6 +903,7 @@ class ExportOrchestrator:
         with self._lock:
             if not self._ensure_subprocess_alive():
                 if self._proc is not None:
+                    # The worker died on its own (CUDA crash, OOM kill) and left its staging.
                     _sweep_reap_staging_of(self._proc.pid)
                 self.current_checkpoint = None
                 self.is_vision = False
@@ -906,6 +946,7 @@ class ExportOrchestrator:
                 self._export_active = False
 
     def scan_checkpoints(self, outputs_dir: Optional[str] = None) -> List[Tuple[str, list]]:
+        """Scan for checkpoints — runs locally, no ML imports."""
         outputs_dir = outputs_dir if outputs_dir is not None else str(outputs_root())
         validate_job_paths({"output_dir": outputs_dir})
         from utils.models.checkpoints import scan_checkpoints
