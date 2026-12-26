@@ -418,3 +418,5 @@ def test_a_cut_that_falls_inside_a_turn_leaves_out_what_stands_before_it(monkeyp
     assert recap["sticky_thoughts"] == 3
     fitted, _ = _fit(chat, 2 * _window(chat), **recap)
     assert [bool(m.get("reasoning_content")) for m in fitted[1:5]] == [False, False, False, True]
+    # Turns were deleted: the cut stands past the end.
+    assert not _thoughts(_fit(chat, 2 * _window(chat), sticky_thoughts = 99)[0])

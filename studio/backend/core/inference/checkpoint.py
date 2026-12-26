@@ -876,7 +876,7 @@ def fit_old_thoughts_first(
             and id(row) not in stays
         ):
             # A saved cut may fall inside a turn: what stands before it stays out.
-            ends.setdefault(id(source_of(row)), sticky_thoughts if at < sticky_thoughts else end)
+            ends.setdefault(id(source_of(row)), at + 1 if at < sticky_thoughts else end)
 
     whole = lambda row: getattr(row, "whole", row)
 
