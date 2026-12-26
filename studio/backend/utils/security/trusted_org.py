@@ -13,7 +13,7 @@ logger = get_logger(__name__)
 
 TRUSTED_ORGS: frozenset[str] = frozenset({"unsloth", "nvidia"})
 
-# The key includes a token hash so an unauthenticated failure cannot poison an authenticated lookup.
+# The key's token hash stops unauthenticated failures poisoning authenticated lookups.
 _verdict_cache: dict[tuple[str, bool, str, str], bool] = {}
 
 
@@ -43,7 +43,7 @@ def is_trusted_org_repo(
     cache_key = (name, verify_remote, _token_key(hf_token), endpoint)
     if cache_key in _verdict_cache:
         return _verdict_cache[cache_key]
-    # An offline load reads only the cache; this verdict is uncached so an online lookup still verifies.
+    # Offline loads read only the cache; this verdict isn't memoised, so online lookups still verify.
     if verify_remote and constants.HF_HUB_OFFLINE:
         return _evaluate(name, hf_token, False, endpoint)
 

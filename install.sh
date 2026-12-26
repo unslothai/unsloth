@@ -5785,8 +5785,7 @@ get_torch_index_url() {
             echo "[WARN] For GPU PyTorch, install or repair rocminfo/amd-smi (e.g. sudo pacman -S rocm-hip-sdk) and re-run this installer." >&2
             echo "$_base/cpu"; return
         fi
-        # Only archs measured to compute INCORRECTLY under ROCm go to CPU; gfx906 and gfx1031-gfx1036 are served on purpose (#7277), except gfx1033.
-        # Presence, not selection: a mixed host takes the cpu index and keeps UNSLOTH_TORCH_INDEX_URL as the way out.
+        # Only measured-miscompute archs (gfx1033, not gfx906/other gfx103x, #7277) go to CPU, even on mixed hosts.
         _amd_gfx_gate_probe=$(_probe_amd_gfx_arch physical 2>/dev/null || true)
         [ -n "$_amd_gfx_gate_probe" ] || _amd_gfx_gate_probe=$(_kfd_gfx_targets 2>/dev/null || true)
         if [ -z "$_amd_gfx_gate_probe" ] && [ -n "${HSA_OVERRIDE_GFX_VERSION:-}" ]; then

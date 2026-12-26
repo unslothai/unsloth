@@ -212,8 +212,6 @@ def _race_name(
 
 
 class Int8Route(str):
-    """cards maps each passing CUDA index to its token floor."""
-
     def __new__(
         cls,
         incumbent: Any,
@@ -451,7 +449,7 @@ def original_dispatch() -> Any:
 
 
 def install_dispatch_route() -> int:
-    """Processors read dispatch_attention_fn from module globals at call time: patch loaded diffusers/Studio modules."""
+    """Processors read dispatch_attention_fn from module globals, so each loaded module is patched."""
     original = original_dispatch()
     if original is None:
         return 0

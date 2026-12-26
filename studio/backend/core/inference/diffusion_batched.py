@@ -145,7 +145,7 @@ def is_host_memory_error(exc: BaseException) -> bool:
 
 
 class HostMemoryLoadError(RuntimeError):
-    """A quantised part ran out of RAM: raised, not treated as a miss, as the full-size fallback needs more."""
+    """A quantised part ran out of RAM: not treated as a miss, as the full-size fallback needs more RAM."""
 
 
 def host_memory_load_error(

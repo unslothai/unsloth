@@ -408,7 +408,6 @@ def _within_measured_streamed_set(text_encoder_gb: float, transformer_gb: float)
 
 
 def h3_whole_gb(need_gb: float, free_gb: float) -> tuple[int, int]:
-    """The need always rounds above what is free."""
     free = int(free_gb)
     return max(round(need_gb), free + 1), free
 
@@ -850,7 +849,6 @@ def fit_h3_keyframe(image: Any, width: int, height: int, *, anchor: str) -> Any:
         left = round((source_w - source_w * (new_aspect / old_aspect)) / 2)
     elif old_aspect < new_aspect:
         top = round((source_h - source_h * (old_aspect / new_aspect)) / 2)
-    # Margins that meet would crop to nothing.
     if (2 * left == source_w or 2 * top == source_h) and os.environ.get(
         "UNSLOTH_H3_NONEMPTY_CROP", "1"
     ) != "0":
@@ -950,7 +948,6 @@ def _h3_sized_reference_setup_class(base: type) -> type:
 
     class StudioSizedRef2VASetupStep(base):
         def __call__(self, components: Any, state: Any) -> Any:
-            # Only the request's own PIL images and frame lists skip the rescale; arrays and tensors keep Diffusers' sizing.
             refs = tuple(state.get("references") or ())
             own = {id(ref.image) for ref in refs if getattr(ref, "kind", None) == "image"}
             self.__dict__["_studio_own_frames"] = {
@@ -1454,7 +1451,7 @@ H3_LATE_SEEK_FIRST_LEAD_SECONDS = 1.0
 
 
 class _H3LateVideoSeek(Exception):
-    """A backwards seek yielded no decodable picture at or before the requested start."""
+    """A backwards seek yielded no picture at or before the requested start."""
 
 
 def _read_h3_video_timestamps(
@@ -2490,7 +2487,7 @@ def h3_native_memory_fit(
     mapped_need = H3_NATIVE_METAL_MIN_RAM_BYTES if metal else overhead
     budget = int(pinned_free_bytes) - H3_NATIVE_PINNED_MARGIN_BYTES if vulkan_gtt else None
     spill = max(int(device_spill_bytes or 0), 0) if vulkan_gtt else 0
-    # With pageable weights GTT holds only the running module, so the largest module, not the sum, must fit.
+    # With pageable weights GTT holds only the running module, so the largest must fit.
     pageable = bool(pageable_offload) and vulkan_gtt
     # A build that pins its Vulkan weights cannot leave them in the file.
     mappable = mappable and (pageable or not vulkan_gtt)
@@ -2736,7 +2733,6 @@ def h3_native_live_fit(
     memory_mode: Optional[str],
     compute_bytes: Optional[int] = None,
 ) -> H3NativeFit:
-    """None for compute_bytes leaves activations out."""
     ram, swap = h3_native_host_budgets()
     gtt_free, gtt_known = (
         amdgpu_gtt_reading(inputs.gtt_pci_slot) if inputs.check_gtt else (None, True)
@@ -2827,7 +2823,6 @@ class MiniMaxH3NativeRuntime:
     server_slot: Any = None
     offloaded_flags: Optional[tuple[str, ...]] = None
     offload_refusal: Optional[str] = None
-    # Auto only: an offloaded render is re-fit on live readings.
     fit_inputs: Any = None
     # Returns free VRAM now (bytes or {device: bytes}), read per launch for the explicit --max-vram budget.
     vram_free_probe: Optional[Callable[[], Any]] = None
@@ -2839,7 +2834,7 @@ class MiniMaxH3NativeRuntime:
 H3_NATIVE_SERVER_ENV = "UNSLOTH_H3_NATIVE_SERVER"
 H3_NATIVE_SERVER_IDLE_ENV = "UNSLOTH_H3_NATIVE_SERVER_IDLE_S"
 H3_NATIVE_SERVER_IDLE_DEFAULT_S = 180.0
-# An idle server stays only while VRAM and RAM keep max(4 GiB, 15%) free; same values as _PIN_RESERVE_*.
+# VRAM and RAM an idle server must leave free; must match _PIN_RESERVE_*.
 H3_NATIVE_SERVER_RESERVE_MIN_BYTES = 4 << 30
 H3_NATIVE_SERVER_RESERVE_FRACTION = 0.15
 

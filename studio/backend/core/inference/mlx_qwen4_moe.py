@@ -49,7 +49,6 @@ def _normalize_text_config(text_config: dict) -> dict:
     if int(text_config.get("num_experts") or 0) <= 0:
         raise ValueError("Unsloth: Qwen4 MoE needs num_experts > 0")
     if text_config.get("norm_topk_prob", True) is False:
-        # qwen4_exp renormalizes the top-k router weights.
         raise ValueError("Unsloth: Qwen4 MoE with norm_topk_prob=False is not supported on MLX")
     layer_types = text_config.get("layer_types")
     if layer_types:

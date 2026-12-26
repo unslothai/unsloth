@@ -77,7 +77,6 @@ def _media_records() -> dict[str, dict]:
 
 
 def _loaded_or_loading(owner: str) -> bool:
-    """False once a media load failed and left nothing loaded; unknown reads as True."""
     try:
         engine = _media_engine(owner)
         if engine is None:
@@ -152,7 +151,7 @@ def idle_cache_credit_mib(gpu: int, idle_headroom_mib: int) -> int:
 
 
 def outgoing_host_mib(own_pipe: Any = None, *, owner: str = arb.DIFFUSION) -> int:
-    """Host RAM a media load unloads first (0 unless one model at a time); caller counts own_pipe and staging pool."""
+    """Host RAM a media load unloads first (0 unless one model at a time); caller counts own_pipe, staging pool."""
     if current_policy() != "off":
         return 0
     try:
@@ -277,7 +276,6 @@ def _media_pipe(owner: str) -> Any:
 
 
 def server_host_mib(owners: Iterable[str], *, idle_h3: bool = False) -> int:
-    """Private RAM of the server processes that end with the owners' loaded models, each process once."""
     servers = []
     if arb.DIFFUSION in owners:
         servers.append(
@@ -329,7 +327,7 @@ def _private_host_mib(server: Any) -> int:
 
 
 def _ram_disk_kib(pid: int) -> int:
-    """KiB of RAM disk files that pid maps: they count as its shared memory and stay when it ends."""
+    """KiB of RAM disk files pid maps: counted as its shared memory, but they stay when it ends."""
     from core.inference.diffusion_small_host import _RAM_FILESYSTEMS, _fs_type
 
     sizes: dict[str, int] = {}
@@ -455,7 +453,6 @@ def _pipeline_complete(
 
 
 def _te_quant_request(request: Any) -> Optional[str]:
-    """A pinned cached encoder replaces the requested precision."""
     return getattr(request, "require_cached_text_encoder", None) or getattr(
         request, "text_encoder_quant", None
     )
@@ -544,7 +541,6 @@ def _root_text_encoder_bytes(
     root: Any,
     candidates: Any = None,
 ) -> int:
-    """Size of the largest pre-cast text encoder at the root of root, limited to candidates when given."""
     from pathlib import Path
 
     if isinstance(candidates, dict):
@@ -622,7 +618,6 @@ def _auto_te_may_keep_bf16(
 def _prequant_transformer_bytes(
     fam: Any, request: Any, dirs: list, gpu_ordinal: Optional[int]
 ) -> Optional[int]:
-    """Prequantized or bf16 denoiser bytes; None for a LoRA or bf16 request, or when no seed is on disk."""
     quant = str(getattr(request, "transformer_quant", None) or "auto").strip().lower()
     path = (getattr(request, "transformer_prequant_path", None) or "").strip()
     if quant not in ("auto", "int8", "fp8") or getattr(request, "loras", None):
@@ -680,7 +675,7 @@ def _cached_seed_bytes(fam: Any, request: Any, scheme: str) -> Optional[int]:
         if any(complete)
         else 0
     )
-    # The loader reads one root checkpoint; a .pt and its .safetensors successor may both be cached.
+    # A .pt and its .safetensors successor may both be cached; the loader reads one.
     return folder or max((size for rel, size in sizes.items() if rel in names), default = 0) or None
 
 
@@ -710,7 +705,6 @@ def _mac_computes_in_fp32(gpu_ordinal: Optional[int]) -> bool:
 
 
 def _planned_seed_scheme(fam: Any, request: Any, gpu_ordinal: Optional[int]) -> Optional[str]:
-    """The pre-cast denoiser scheme the loader's plan reads (int8 or fp8); None when it fetches bf16."""
     raw = getattr(request, "transformer_quant", None)
     path = getattr(request, "transformer_prequant_path", None)
     explicit = str(raw or "auto").strip().lower()
@@ -842,7 +836,7 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
             return None
         if root_te_files:
             if te_root:
-                # At loaded width, like the rest of the base: Lumina's files are fp32.
+                # At loaded width: Lumina's files are fp32.
                 dense_te = (
                     resident_bytes_from_declared(
                         repo,
@@ -885,7 +879,6 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
                 if dense_cached:
                     encoder_bytes = max(te_root, dense_te)
                 elif keep_bf16:
-                    # The loader may fetch and keep the uncached bf16 encoder here.
                     bf16 = _bf16_component_bytes(fam, repo, 1)
                     if bf16 is None:
                         logger.info(
@@ -920,9 +913,7 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
         else:
             weights = estimate_gguf_resident_mib(file_size_mib(path))
         base = (request.base_repo or "").strip()
-        if (
-            not base
-        ):  # offline only: the link a past load recorded, else the curated variant the name spells
+        if not base:
             from hub.utils.companion_assets import read_companion_links
             linked = read_companion_links().get(str(repo).strip().lower()) or []
             base = linked[0] if linked else (named_variant_base(fam, repo, name) or "")
@@ -1205,7 +1196,7 @@ def can_load_alongside(owner: str, need_mib: Optional[dict]) -> tuple[bool, dict
         return False, {"reason": reason}
     records = _media_records()
     own = records.get(owner)
-    # A loading resident may not have allocated its weights yet, so live free VRAM misses them.
+    # Live free VRAM misses weights a loading resident has not allocated yet.
     loading = {name for name in records if name != owner and _media_busy(name)[0]}
     info: dict[str, Any] = {"need_mib": {}, "free_mib": {}, "short_mib": {}, "reason": "fits"}
     kind = getattr(need_mib, "kind", None)
@@ -1218,7 +1209,7 @@ def can_load_alongside(owner: str, need_mib: Optional[dict]) -> tuple[bool, dict
         free = row["free_mib"]
         others = [(name, need) for name, need in records.items() if name != owner and gpu in need]
         free -= sum(int(need[gpu]) for name, need in others if name in loading)
-        # Idle headroom is unallocated, minus what the allocator already caches (counted used in free_mib).
+        # Idle headroom is unallocated, minus what the allocator caches (counted used in free_mib).
         idle = sum(
             int(getattr(need, "headroom_mib", 0)) for name, need in others if name not in loading
         )
@@ -1227,7 +1218,6 @@ def can_load_alongside(owner: str, need_mib: Optional[dict]) -> tuple[bool, dict
             free -= _mlx_chat_unallocated_mib() or 0
         free += getattr(need_mib, "credit_mib", 0)
         if own is not None and gpu in own:
-            # Reloading the same owner frees what it holds now.
             free += max(own[gpu] - getattr(own, "headroom_mib", 0), 0)
         info["need_mib"][gpu], info["free_mib"][gpu] = int(mib), max(free, 0)
         short = mib + FIT_MARGIN_MIB - free
@@ -1605,7 +1595,6 @@ def media_fit_kwargs(
     need = media_load_need_mib(owner, request, gpu_ordinal)
     kwargs: dict = {"policy": policy}
     if gpu_ordinal is not None:
-        # Known even when the load can't be priced, so residents on other GPUs stay out of it.
         kwargs["gpu_ids"] = [gpu_ordinal]
     if need:
         kwargs["need_mib"] = need
@@ -1665,7 +1654,7 @@ def refuse_unless_fits(
     need_mib: Optional[dict] = None,
     cancel: Any = None,
 ) -> None:
-    """Mutates nothing; gives up on cancel because a lock-holding evictor awaits our drain."""
+    """Mutates nothing; gives up on cancel: a lock-holding evictor awaits our drain."""
     from utils.account_context import current_account_id
 
     while not arb._lock.acquire(timeout = 0.05):
@@ -1765,7 +1754,7 @@ def coreside_locked(
         _evict_resident(name, acting, evicted, [])
     kept = [n for n in overlap if n in arb._KEPT_UNDER_ALWAYS]
     if policy == "always":
-        # A claim whose load failed holds nothing, so Always evicts it rather than refusing.
+        # A claim whose load failed holds nothing, so Always may evict it.
         for name in [n for n in kept if not _claim_holds_anything(n)]:
             if not allow_evict:
                 raise arb.GpuOwnerBusyError(name)
@@ -1781,7 +1770,6 @@ def coreside_locked(
         return
     _release_video_dense_weights(owner)
     if owner in MEDIA_OWNERS and arb.CHAT in kept and chat_load_in_flight():
-        # Its size isn't known until it launches.
         if policy == "always":
             raise ChatLoadInFlightRefusal()
         evict_or_refuse([arb.CHAT])
@@ -1819,7 +1807,6 @@ def coreside_locked(
         media_only = spare_chat or (owner == arb.CHAT and _on_metal()),
     )
     if not can_load_alongside(owner, need_mib)[0]:
-        # Still short: unload the rest on these GPUs and let the planner offload.
         rest = [n for n, gpus in arb._view().items() if n != owner and _overlaps(gpus, target)]
         if spare_chat and arb.CHAT in rest:
             raise arb.GpuOwnerBusyError(arb.CHAT)

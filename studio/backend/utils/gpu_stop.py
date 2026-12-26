@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows + NVIDIA: a server force-ended mid-compute can leave the card busy until reopened."""
-
 from __future__ import annotations
 
 import logging
@@ -29,7 +27,7 @@ _closing_until: Optional[float] = None
 _working: "Counter[object]" = Counter()
 _working_lock = threading.Lock()
 
-# cuInit alone does not end the busy state; a primary context does. Wake all cards.
+# cuInit alone does not end the busy state; a primary context does.
 _WAKE_CODE = """
 import ctypes
 cuda = ctypes.WinDLL("nvcuda.dll")
@@ -53,7 +51,6 @@ def card_can_stay_busy() -> bool:
 
 
 def closing_budget_s() -> float:
-    """Shared by every server one close ends."""
     global _closing_until
     if _closing_until is None:
         _closing_until = time.monotonic() + IDLE_BUDGET_S

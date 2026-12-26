@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CUDA source of the 16-bit product with short fp16 sums, and of the pass that scales its input rows.
-
-GeForce RTX 40 tensor cores multiply fp16 into fp16 sums at twice the rate of bf16 into fp32 sums. ``unsloth_ss_gemm``
-keeps every fp16 sum at 64 products and adds it into fp32: each 16-input step empties a quarter of the sums, so the
-tensor cores never wait for one long adding pass. Rows of both operands are scaled by powers of two first (input rows
-to a maximum in [4, 8), weight rows to [8, 16)), so 64 products stay below 8192; the scales are undone in fp32 and the
-result is rounded once to bf16. Compiled by torch's own NVRTC (``diffusion_int8_attention_cuda``)."""
+"""CUDA source of the 16-bit product with short fp16 sums, and of its input row-scaling pass."""
 
 from __future__ import annotations
 

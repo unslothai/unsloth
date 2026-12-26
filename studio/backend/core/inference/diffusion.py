@@ -21724,8 +21724,7 @@ class DiffusionBackend:
                         q21_answer = q21_cards = None
 
                         def _admit_q21(cur: Optional[dict] = None) -> tuple[dict, Any, Any]:
-                            """``(guard kwargs, verdict or the refusal's text, undo)``; the same answer while the free
-                            memory of the card (of both, for a model in halves) is the same"""
+                            """(guard kwargs, verdict or refusal text, undo); reused while free memory of the card(s) is unchanged."""
                             nonlocal q21_answer, q21_cards
                             cur = cur or _guard_kwargs()
                             cards = q21_host_prefix.cards_memory(state.pipe, cur["device_memory"])

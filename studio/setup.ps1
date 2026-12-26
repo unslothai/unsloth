@@ -676,20 +676,12 @@ function Get-PathDenialDetail {
 
     if ([string]::IsNullOrWhiteSpace($Path)) { return "" }
 
-    # Read attributes through the filesystem API rather than Get-Item. Getting
-    # attributes needs only FILE_READ_ATTRIBUTES, which survives the ACLs that
-    # deny reading the directory itself, so Get-Item returns nothing in exactly
-    # the case this detail is meant to describe and the caller silently loses
-    # every hint below.
+    # GetAttributes, not Get-Item: it still works when ACLs deny reading the directory.
     $attrs = $null
     try { $attrs = [System.IO.File]::GetAttributes($Path) } catch { $attrs = $null }
     if ($null -eq $attrs) { return "" }
 
-    # Ordered by how much each one changes the fix. takeown/icacls cannot help
-    # with any of the first three, so name them before falling back to ACLs.
-    # On a directory this attribute only means new descendants are encrypted
-    # by default, so listing it never needs the key and a denial there is an
-    # ACL. Only a file's own streams are unreadable without the certificate.
+    # Check causes takeown/icacls cannot fix before ACLs; an EFS directory flag does not block listing.
     $isDirectory = ([int]$attrs -band [int][System.IO.FileAttributes]::Directory) -ne 0
     if (-not $isDirectory -and ($attrs -band [System.IO.FileAttributes]::Encrypted)) {
         return " (it is EFS-encrypted, so it stays unreadable even elevated unless the encrypting account or its recovery certificate is available)"
@@ -727,12 +719,7 @@ function Get-SecuritySoftwareNote {
     if ($mode -eq 1) {
         return "Controlled folder access is ON here, and it gates writes to protected folders whatever your privileges are, so where it is the cause takeown and icacls will not clear it: Windows Defender Operational events 1123 and 1124 say whether it stopped this path, and Virus & threat protection > Ransomware protection > Allow an app is where to allow Unsloth"
     }
-    # SecurityCenter2 is the registration every consumer antivirus makes, and
-    # it is absent on Server SKUs, so this stays best-effort. productState
-    # packs the running state in 0xF000: 0x1000 on, 0x2000 snoozed, 0 off.
-    # A product that is not running cannot be holding the folder and naming it
-    # sends the user to the wrong console; a state we cannot read proves
-    # nothing either way, so it is kept.
+    # Best-effort (no SecurityCenter2 on Server); skip stopped products (0xF000), keep unreadable state.
     $others = @()
     try {
         $others = @(Get-CimInstance -Namespace "root/SecurityCenter2" -ClassName AntiVirusProduct -ErrorAction Stop |
@@ -776,8 +763,6 @@ function Write-PathAccessDenied {
     substep "takeown /F `"$Path`" /R /D Y" "Yellow"
     substep "icacls `"$Path`" /reset /T" "Yellow"
     substep "Antivirus or Controlled folder access can deny this path too; allow or exclude it, then retry" "Yellow"
-    # After the generic line, since this one either confirms it or rules it
-    # out, and an empty answer must leave the generic advice standing.
     $securitySoftware = Get-SecuritySoftwareNote
     if ($securitySoftware) { substep $securitySoftware "Yellow" }
     if ($UserSupplied) {
@@ -873,13 +858,9 @@ function Invoke-ManagedLlamaCppPreflight {
     $dir = Get-ManagedLlamaCppDir -StagingRoot $StagingRoot
     if ((Get-LlamaCppInstallReadState -Path $dir) -ne "Denied") { return $null }
     Write-StudioLine ""
-    # A denied custom home cannot be claimed as an Unsloth-managed cache. Computed rather
-    # than read off $RuntimeRootIsCustom: this runs beside the line that defines it.
+    # A denied custom home isn't our cache. Not $RuntimeRootIsCustom: this runs beside the line defining it.
     $homeIsCustom = (Test-StudioHomeIsCustom) -or [bool](Get-MasterRootOverride)
-    # Preserve user-supplied wording when either override names this tree, or
-    # names a build inside it: moving or deleting this folder takes that build
-    # with it, and the later --with-llama-cpp-dir check then aborts on a path
-    # we made disappear.
+    # Keep user-supplied wording if an override names this tree or a build in it: moving it takes the build.
     $suppliedDir = if ($WithLlamaCppDir) { $WithLlamaCppDir } else { $env:UNSLOTH_LOCAL_LLAMA_CPP_DIR }
     # Walking the ancestors beats comparing the two canonical strings: an
     # override that does not exist yet cannot be resolved, so a prefix test
@@ -942,7 +923,6 @@ function Invoke-ManagedLlamaCppPreflight {
             $moved = $true
         } catch {
             # Expected when the denial covers the rename; fall through to guidance.
-            # Nothing to clean up: Directory.Move creates nothing when it throws.
         }
         if ($moved) {
             step "permissions" "llama.cpp install at $dir could not be read, so it was moved aside" "Yellow"
@@ -951,9 +931,7 @@ function Invoke-ManagedLlamaCppPreflight {
             Write-StudioLine ""
             return $null
         }
-        # This runs before the install lock, so a second run can have moved
-        # the folder in between. Re-probe rather than report a denial for a
-        # path that is no longer there and stop an install that can proceed.
+        # No install lock yet: a second run may have moved the folder, so probe again.
         if ((Get-LlamaCppInstallReadState -Path $dir) -ne "Denied") { return $null }
     }
 
@@ -6859,8 +6837,7 @@ function Assert-VenvActivated {
     Exit-SetupFailure "Activating $VenvDir did not put its interpreter on PATH (python resolves to $_where)"
 }
 
-# A version bump must update all 3 hashes and each Wheel/WheelSha256, as in install.ps1.
-# Hashes: https://github.com/astral-sh/uv/releases/download/<ver>/uv-<arch>-pc-windows-msvc.zip.sha256
+# Version bump: update hashes and wheels, as in install.ps1: https://github.com/astral-sh/uv/releases/download/
 $UvPinnedVersion = "0.13.5"
 $UvPinnedAssets = @{
     "x86_64" = @{ Asset = "uv-x86_64-pc-windows-msvc.zip";  Sha256 = "A38B8D1902B7CFBC76B423BA1BB456F623F42064CDC72628B6075B89AFD1019A"
