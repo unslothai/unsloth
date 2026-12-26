@@ -58,6 +58,16 @@ def test_a_call_without_content_renders(content, tools):
     assert _render(CALLS, _row(**content), _row(content = ""), tools = tools) == [want, want]
 
 
+@pytest.mark.parametrize("content", [{"content": None}, {}], ids = ["null", "missing"])
+def test_a_template_that_joins_string_arguments_renders(content):
+    template = CALLS.replace(
+        "call.function.name +", "call.function.name + call.function.arguments +"
+    )
+    row = _row(**content)
+    row[1]["tool_calls"][0]["function"]["arguments"] = '{"k": 1}'
+    assert _render(template, row) == ['user:Q|assistant:[f{"k": 1}]|tool:R|assistant:A|']
+
+
 def test_a_template_that_would_drop_the_call_still_stops():
     with pytest.raises(Exception):
         _render(NO_CALLS, _row(content = None))

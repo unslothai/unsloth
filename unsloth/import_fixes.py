@@ -2315,20 +2315,24 @@ def _with_empty_call_content(conversations):
 
 @functools.lru_cache(maxsize = 64)
 def _template_writes_calls(chat_template, render):
-    call = {"name": "unsloth_probe", "arguments": {}}
-    row = [
-        {"role": "user", "content": "Q"},
-        {
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [{"id": "abcdefghi", "type": "function", "function": call}],
-        },
-    ]
-    try:
-        text = render([row], chat_template = chat_template, bos_token = "", eos_token = "")[0][0]
-    except Exception:
-        return False
-    return "unsloth_probe" in text
+    # DeepSeek and Apertus join the arguments as a string, Qwen and Mistral also read a dict.
+    for arguments in ({}, "{}"):
+        call = {"name": "unsloth_probe", "arguments": arguments}
+        row = [
+            {"role": "user", "content": "Q"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"id": "abcdefghi", "type": "function", "function": call}],
+            },
+        ]
+        try:
+            text = render([row], chat_template = chat_template, bos_token = "", eos_token = "")
+        except Exception:
+            continue
+        if "unsloth_probe" in text[0][0]:
+            return True
+    return False
 
 
 def _wrapped_tool(tool):
