@@ -2132,6 +2132,7 @@ _TEARDOWN_TASK_RECANCEL_S = 0.01
 # Keeps proxies alive during idle tool-loop gaps (Cloudflare drops idle at ~100s).
 _LOCAL_TOOL_STREAM_STALL_KEEPALIVE_S = 15.0
 _LIVE_PROGRESS_POLL_S = 0.25
+_ABANDONED_POLL_S = 0.5
 _LIVE_DECODE_FRAME_INTERVAL_S = 0.25
 _APPROVAL_CACHE_RECLAIM_POLL_S = 0.25
 
@@ -6438,26 +6439,75 @@ async def _monitored_llama_call(llama_backend, path: str, *, request, monitor_id
             tracker.__exit__(None, None, None)
 
 
-async def _drain_pending_worker(worker, cancel_event) -> None:
-    """Cancelling the task does not stop the thread: set the flag and wait for it."""
+def _stopped_and_server_gone(cancel_event, llama_backend) -> Callable[[], bool]:
+    """Stopped chats keep their slot until the server URL changes; unstopped chats follow the new URL."""
+    served_by = getattr(llama_backend, "base_url", None)
+
+    def _gone() -> bool:
+        nonlocal served_by
+        current = getattr(llama_backend, "base_url", None)
+        if cancel_event is None or not cancel_event.is_set():
+            served_by = current
+        return current != served_by
+
+    return _gone
+
+
+# asyncio holds tasks weakly, and an abandoned one has no stream left to hold it.
+_abandoned_workers: set = set()
+
+
+def _abandon_worker(worker, gen) -> None:
+    def _close_gen() -> None:
+        try:
+            gen.close()
+        except Exception:
+            logger.debug("Error closing an abandoned GGUF generator", exc_info = True)
+
+    def _returned(done) -> None:
+        _abandoned_workers.discard(done)
+        if not done.cancelled():
+            done.exception()
+        if gen is not None:
+            threading.Thread(target = _close_gen, name = "studio-gen-close", daemon = True).start()
+
+    logger.warning("Stopped waiting for a stopped chat whose llama-server is gone")
+    _abandoned_workers.add(worker)
+    worker.add_done_callback(_returned)
+
+
+async def _drain_pending_worker(
+    worker,
+    cancel_event,
+    abandoned: Optional[Callable[[], bool]] = None,
+    gen = None,
+) -> bool:
+    """Cancelling does not stop the thread: set the flag and wait; if abandoned, gen closes once it returns."""
     if worker is None:
-        return
+        return True
     if cancel_event is not None:
         cancel_event.set()
     while not worker.done():
+        if abandoned is not None and abandoned():
+            _abandon_worker(worker, gen)
+            return False
         try:
-            await asyncio.shield(worker)
+            await asyncio.wait({worker}, timeout = _ABANDONED_POLL_S if abandoned else None)
         except asyncio.CancelledError:
             if cancel_event is not None:
                 cancel_event.set()
-            continue
-        except Exception:
-            break
-    if worker.done():
-        try:
-            worker.exception()
-        except (asyncio.CancelledError, Exception):
-            pass
+    if not worker.cancelled():
+        worker.exception()
+    return True
+
+
+async def _result_unless_abandoned(worker, abandoned: Callable[[], bool]):
+    while not worker.done():
+        if abandoned():
+            _abandon_worker(worker, None)
+            raise _NonStreamingRequestCancelled("Request cancelled.")
+        await asyncio.wait({worker}, timeout = _ABANDONED_POLL_S)
+    return worker.result()
 
 
 def _settle_daemon_worker(future: "asyncio.Future", succeeded: bool, value) -> None:
@@ -6500,6 +6550,7 @@ async def _run_blocking_generation(
     *,
     name: str,
     daemon: bool = False,
+    abandoned: Optional[Callable[[], bool]] = None,
 ):
     """Shielded so cancellation cannot end tracking early; daemon only for cancel-ignoring tool loops."""
     worker = (
@@ -6508,9 +6559,11 @@ async def _run_blocking_generation(
         else asyncio.create_task(asyncio.to_thread(fn))
     )
     try:
+        if abandoned is not None:
+            return await _result_unless_abandoned(worker, abandoned)
         return await asyncio.shield(worker)
     except asyncio.CancelledError:
-        await _drain_pending_worker(worker, cancel_event)
+        await _drain_pending_worker(worker, cancel_event, abandoned)
         raise
 
 
@@ -8892,12 +8945,18 @@ class _PrefillProgressSignal:
         return True
 
 
-async def _stall_wait_frames(next_task, signal: _PrefillProgressSignal, first_timeout: float):
-    """Never cancels next_task: the caller's finally drains it."""
+async def _stall_wait_frames(
+    next_task,
+    signal: _PrefillProgressSignal,
+    first_timeout: float,
+    abandoned: Optional[Callable[[], bool]] = None,
+):
     timeout = first_timeout
     waited = 0.0
     while True:
-        poll = min(timeout - waited, _LIVE_PROGRESS_POLL_S) if signal.live else timeout
+        poll = min(timeout - waited, _LIVE_PROGRESS_POLL_S) if signal.live else timeout - waited
+        if abandoned is not None:
+            poll = min(poll, _ABANDONED_POLL_S)
         done_tasks, _ = await asyncio.wait({next_task}, timeout = poll)
         if done_tasks:
             # Steps faster than the poll get their pending frames sent here.
@@ -8905,6 +8964,8 @@ async def _stall_wait_frames(next_task, signal: _PrefillProgressSignal, first_ti
                 frame = signal.live_frame()
                 if frame is not None:
                     yield frame
+            return
+        if abandoned is not None and abandoned():
             return
         frame = signal.live_frame()
         if frame is not None:
@@ -39922,6 +39983,7 @@ async def produce_openai_chat_completions(
                     context_refusal.open_slot()
                     gen = gguf_generate_with_tools()
                     gen_step = ThreadStepper(gen).next
+                    abandoned = _stopped_and_server_gone(cancel_event, llama_backend)
                     client_left = _disconnect_poll(request)
                     prev_text = ""
                     _gguf_display_strip = _StreamingDisplayStrip(
@@ -40020,9 +40082,12 @@ async def produce_openai_chat_completions(
                                 else _LOCAL_TOOL_STREAM_STALL_KEEPALIVE_S
                             )
                             async for stall_line in _stall_wait_frames(
-                                next_task, _gguf_prefill_signal, wait_timeout
+                                next_task, _gguf_prefill_signal, wait_timeout, abandoned
                             ):
                                 yield stall_line
+                            if not next_task.done():
+                                mark_current_response_failed()
+                                break
                             event = next_task.result()
                             approval_flush_pending = False
                         finally:
@@ -40242,20 +40307,10 @@ async def produce_openai_chat_completions(
                             cancel_event.set()
                         task_to_drain = next_task
                         next_task = None
-                        while task_to_drain is not None and not task_to_drain.done():
-                            try:
-                                await asyncio.shield(task_to_drain)
-                            except asyncio.CancelledError:
-                                cancel_event.set()
-                                continue
-                            except Exception:
-                                break
-                        if task_to_drain is not None and task_to_drain.done():
-                            try:
-                                task_to_drain.exception()
-                            except (asyncio.CancelledError, Exception):
-                                pass
-                        if gen is not None and not stream_completed:
+                        drained = task_to_drain is None or await _drain_pending_worker(
+                            task_to_drain, cancel_event, abandoned, gen
+                        )
+                        if gen is not None and drained and not stream_completed:
                             try:
                                 await asyncio.to_thread(gen.close)
                             except (RuntimeError, ValueError):
@@ -40470,25 +40525,7 @@ async def produce_openai_chat_completions(
                     except (RuntimeError, ValueError):
                         pass
 
-            drain_task = None
-
-            async def _drain_cancelled_gguf_tool_task():
-                if drain_task is None:
-                    return
-                while not drain_task.done():
-                    try:
-                        await asyncio.shield(drain_task)
-                    except asyncio.CancelledError:
-                        cancel_event.set()
-                        continue
-                    except Exception:
-                        break
-                if drain_task.done():
-                    try:
-                        drain_task.exception()
-                    except (asyncio.CancelledError, Exception):
-                        pass
-
+            drain_task = abandoned = None
             admission_lease = None
             admission_wait_started_at = None
             try:
@@ -40525,6 +40562,7 @@ async def produce_openai_chat_completions(
                 )
                 # Open before the task/thread copy the context so _friendly_error sees the slot.
                 context_refusal.open_slot()
+                abandoned = _stopped_and_server_gone(cancel_event, llama_backend)
                 drain_task = asyncio.create_task(asyncio.to_thread(_drain_gguf_tool_loop))
                 disconnect_watcher = asyncio.create_task(
                     _await_disconnect_then_cancel(request, cancel_event)
@@ -40538,7 +40576,7 @@ async def produce_openai_chat_completions(
                         completion_context_truncation,
                         think_provenance,
                         completion_client_calls,
-                    ) = await asyncio.shield(drain_task)
+                    ) = await _result_unless_abandoned(drain_task, abandoned)
                 finally:
                     await _stop_local_disconnect_cancel_watcher(disconnect_watcher)
                 reasoning_text, visible_text = _extract_responses_reasoning(
@@ -40608,7 +40646,7 @@ async def produce_openai_chat_completions(
                 )
             except asyncio.CancelledError:
                 cancel_event.set()
-                await _drain_cancelled_gguf_tool_task()
+                await _drain_pending_worker(drain_task, cancel_event, abandoned)
                 api_monitor.finish(monitor_id, "cancelled")
                 reservation.cancel()
                 if admission_lease is not None:
@@ -40644,6 +40682,12 @@ async def produce_openai_chat_completions(
                 if admission_lease is not None:
                     admission_lease.release()
                 _tracker.__exit__(None, None, None)
+                raise HTTPException(
+                    status_code = 499,
+                    detail = _openai_admission_error_body(exc, status_code = 499),
+                )
+            except _NonStreamingRequestCancelled as exc:
+                api_monitor.finish(monitor_id, "cancelled")
                 raise HTTPException(
                     status_code = 499,
                     detail = _openai_admission_error_body(exc, status_code = 499),
@@ -40783,6 +40827,7 @@ async def produce_openai_chat_completions(
 
                     gen = gguf_generate()
                     gen_step = ThreadStepper(gen).next
+                    abandoned = _stopped_and_server_gone(cancel_event, llama_backend)
                     client_left = _disconnect_poll(request)
                     prev_text = ""
                     reasoning_extractor = _new_chat_reasoning_extractor()
@@ -40806,8 +40851,12 @@ async def produce_openai_chat_completions(
                                 next_task,
                                 _gguf_prefill_signal,
                                 _LOCAL_TOOL_STREAM_STALL_KEEPALIVE_S,
+                                abandoned,
                             ):
                                 yield stall_line
+                            if not next_task.done():
+                                mark_current_response_failed()
+                                break
                             cumulative = next_task.result()
                         finally:
                             if next_task.done():
@@ -40929,20 +40978,10 @@ async def produce_openai_chat_completions(
                             cancel_event.set()
                         task_to_drain = next_task
                         next_task = None
-                        while task_to_drain is not None and not task_to_drain.done():
-                            try:
-                                await asyncio.shield(task_to_drain)
-                            except asyncio.CancelledError:
-                                cancel_event.set()
-                                continue
-                            except Exception:
-                                break
-                        if task_to_drain is not None and task_to_drain.done():
-                            try:
-                                task_to_drain.exception()
-                            except (asyncio.CancelledError, Exception):
-                                pass
-                        if gen is not None and not stream_completed:
+                        drained = task_to_drain is None or await _drain_pending_worker(
+                            task_to_drain, cancel_event, abandoned, gen
+                        )
+                        if gen is not None and drained and not stream_completed:
                             try:
                                 await asyncio.to_thread(gen.close)
                             except (RuntimeError, ValueError):
@@ -41181,24 +41220,7 @@ async def produce_openai_chat_completions(
 
             try:
                 # The single decode slot makes n choices run sequentially.
-                drain_task = None
-
-                async def _drain_cancelled_gguf_task():
-                    if drain_task is None:
-                        return
-                    while not drain_task.done():
-                        try:
-                            await asyncio.shield(drain_task)
-                        except asyncio.CancelledError:
-                            cancel_event.set()
-                            continue
-                        except Exception:
-                            break
-                    if drain_task.done():
-                        try:
-                            drain_task.exception()
-                        except (asyncio.CancelledError, Exception):
-                            pass
+                drain_task = abandoned = None
 
                 def _drain_gguf_choices():
                     _n = payload.n or 1
@@ -41289,6 +41311,7 @@ async def produce_openai_chat_completions(
 
                 # See the tool-loop drain: the slot has to exist before the copies.
                 context_refusal.open_slot()
+                abandoned = _stopped_and_server_gone(cancel_event, llama_backend)
                 drain_task = asyncio.create_task(asyncio.to_thread(_drain_gguf_choices))
                 disconnect_watcher = asyncio.create_task(
                     _await_disconnect_then_cancel(request, cancel_event)
@@ -41305,7 +41328,7 @@ async def produce_openai_chat_completions(
                         _last_timings,
                         _last_finish,
                         _context_truncation,
-                    ) = await asyncio.shield(drain_task)
+                    ) = await _result_unless_abandoned(drain_task, abandoned)
                 finally:
                     await _stop_local_disconnect_cancel_watcher(disconnect_watcher)
 
@@ -41356,9 +41379,15 @@ async def produce_openai_chat_completions(
 
             except asyncio.CancelledError:
                 cancel_event.set()
-                await _drain_cancelled_gguf_task()
+                await _drain_pending_worker(drain_task, cancel_event, abandoned)
                 api_monitor.finish(monitor_id, "cancelled")
                 raise
+            except _NonStreamingRequestCancelled as exc:
+                api_monitor.finish(monitor_id, "cancelled")
+                raise HTTPException(
+                    status_code = 499,
+                    detail = _openai_admission_error_body(exc, status_code = 499),
+                )
             except Exception as e:
                 logger.error(f"Error during GGUF completion: {e}", exc_info = True)
                 api_monitor.fail(monitor_id, _friendly_error(e))
@@ -53648,6 +53677,7 @@ async def anthropic_messages(
                 parse_think = _think_parsing_expected(llama_backend, payload),
                 think_provenance = _think_prov,
                 cancel_event = cancel_event,
+                llama_backend = llama_backend,
             ),
             tool_loop = True,
         )
@@ -53702,6 +53732,7 @@ async def anthropic_messages(
             parse_think = _think_parsing_expected(llama_backend, payload),
             think_provenance = _think_prov,
             cancel_event = cancel_event,
+            llama_backend = llama_backend,
         )
     )
 
@@ -53851,6 +53882,7 @@ async def _anthropic_tool_stream(
             context_refusal.open_slot()
             gen = run_gen()
             gen_step = ThreadStepper(gen).next
+            abandoned = _stopped_and_server_gone(cancel_event, llama_backend)
             client_left = _disconnect_poll(request)
             _next_task = None
             # The in-loop poll runs only between events; this catches mid-prefill disconnects.
@@ -53866,14 +53898,16 @@ async def _anthropic_tool_stream(
                         return
                     # Keepalive so silent backend stretches don't hit proxy timeouts.
                     _next_task = asyncio.create_task(gen_step(_sentinel))
-                    while True:
-                        _done_tasks, _ = await asyncio.wait(
-                            {_next_task},
-                            timeout = _LOCAL_TOOL_STREAM_STALL_KEEPALIVE_S,
-                        )
-                        if _done_tasks:
-                            break
-                        yield _OPENAI_PASSTHROUGH_SSE_KEEPALIVE
+                    async for stall_line in _stall_wait_frames(
+                        _next_task,
+                        _PrefillProgressSignal(None),
+                        _LOCAL_TOOL_STREAM_STALL_KEEPALIVE_S,
+                        abandoned,
+                    ):
+                        yield stall_line
+                    if not _next_task.done():
+                        mark_response_failed(getattr(request, "scope", None))
+                        return
                     event = _next_task.result()
                     _next_task = None
                     if event is _sentinel:
@@ -53890,8 +53924,10 @@ async def _anthropic_tool_stream(
             finally:
                 await _stop_local_disconnect_cancel_watcher(disconnect_watcher)
                 # Drain the next(gen) worker before closing, or close races into 'already executing'.
-                await _drain_pending_worker(_next_task, cancel_event)
-                if gen is not None:
+                if (
+                    await _drain_pending_worker(_next_task, cancel_event, abandoned, gen)
+                    and gen is not None
+                ):
                     try:
                         await asyncio.to_thread(gen.close)
                     except (RuntimeError, ValueError):
@@ -53946,6 +53982,7 @@ async def _anthropic_plain_stream(
 
             gen = run_gen()
             gen_step = ThreadStepper(gen).next
+            abandoned = _stopped_and_server_gone(cancel_event, llama_backend)
             client_left = _disconnect_poll(request)
             _next_task = None
             # The in-loop poll runs only between chunks; this catches mid-prefill disconnects.
@@ -53960,14 +53997,16 @@ async def _anthropic_plain_stream(
                         mark_response_failed(getattr(request, "scope", None))
                         return
                     _next_task = asyncio.create_task(gen_step(_sentinel))
-                    while True:
-                        _done_tasks, _ = await asyncio.wait(
-                            {_next_task},
-                            timeout = _LOCAL_TOOL_STREAM_STALL_KEEPALIVE_S,
-                        )
-                        if _done_tasks:
-                            break
-                        yield _OPENAI_PASSTHROUGH_SSE_KEEPALIVE
+                    async for stall_line in _stall_wait_frames(
+                        _next_task,
+                        _PrefillProgressSignal(None),
+                        _LOCAL_TOOL_STREAM_STALL_KEEPALIVE_S,
+                        abandoned,
+                    ):
+                        yield stall_line
+                    if not _next_task.done():
+                        mark_response_failed(getattr(request, "scope", None))
+                        return
                     cumulative = _next_task.result()
                     _next_task = None
                     if cumulative is _sentinel:
@@ -53994,8 +54033,10 @@ async def _anthropic_plain_stream(
             finally:
                 await _stop_local_disconnect_cancel_watcher(disconnect_watcher)
                 # Drain the next(gen) worker before closing, or close races into 'already executing'.
-                await _drain_pending_worker(_next_task, cancel_event)
-                if gen is not None:
+                if (
+                    await _drain_pending_worker(_next_task, cancel_event, abandoned, gen)
+                    and gen is not None
+                ):
                     try:
                         await asyncio.to_thread(gen.close)
                     except (RuntimeError, ValueError):
@@ -54299,6 +54340,7 @@ async def _anthropic_tool_non_streaming(
     parse_think = True,
     think_provenance = None,
     cancel_event = None,
+    llama_backend = None,
 ):
     def _drain_and_build():
         return _anthropic_tool_response_from_events(
@@ -54318,6 +54360,7 @@ async def _anthropic_tool_non_streaming(
             cancel_event,
             name = "anthropic-tool-nonstream",
             daemon = True,
+            abandoned = _stopped_and_server_gone(cancel_event, llama_backend),
         )
     finally:
         await _stop_local_disconnect_cancel_watcher(disconnect_watcher)
@@ -54383,6 +54426,7 @@ async def _anthropic_plain_non_streaming(
     parse_think = True,
     think_provenance = None,
     cancel_event = None,
+    llama_backend = None,
 ):
     """Generate and reduce a plain response entirely off the event loop."""
 
@@ -54401,6 +54445,7 @@ async def _anthropic_plain_non_streaming(
             _drain_and_build,
             cancel_event,
             name = "anthropic-plain-nonstream",
+            abandoned = _stopped_and_server_gone(cancel_event, llama_backend),
         )
     finally:
         await _stop_local_disconnect_cancel_watcher(disconnect_watcher)
