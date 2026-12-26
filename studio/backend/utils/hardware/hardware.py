@@ -3971,6 +3971,7 @@ def _rocm_windows_engine_counter_ps(instances: str) -> str:
 
 
 _PDH_FMT_DOUBLE_NOCAP100 = 0x00000200 | 0x00008000
+_PDH_FMT_LARGE = 0x00000400
 _PDH_MORE_DATA = 0x800007D2
 _PDH_NO_DATA = 0x800007D5
 # A rate over a few milliseconds is noise; inside this the last collect answers.
@@ -4090,8 +4091,10 @@ def _rocm_windows_adapter_engine_samples(luid: int) -> Optional[list[tuple[str, 
             return None
 
 
-def _rocm_windows_adapter_memory_bytes(luid: int) -> Optional[int]:
-    """Dedicated + Shared bytes in use on this adapter by every process, from one in-process PDH read (both are gauges: one collect answers). None unless both counters answer: past the carve-out the usage sits in Shared alone."""
+def _rocm_windows_adapter_memory_bytes(
+    luid: int, names: tuple[str, ...] = ("Dedicated Usage", "Shared Usage")
+) -> Optional[int]:
+    """Dedicated + Shared bytes in use on this adapter by every process, from one in-process PDH read (both are gauges: one collect answers). None unless both counters answer: past the carve-out the usage sits in Shared alone. ``names`` reads other GPU Adapter Memory counters instead."""
     from ctypes import byref, wintypes
 
     query = None
@@ -4104,7 +4107,7 @@ def _rocm_windows_adapter_memory_bytes(luid: int) -> Optional[int]:
         query = handle
         instance = f"*luid_0x{luid >> 32:08x}_0x{luid & 0xFFFFFFFF:08x}*"
         counters = []
-        for name in ("Dedicated Usage", "Shared Usage"):
+        for name in names:
             counter = wintypes.HANDLE()
             path = f"\\GPU Adapter Memory({instance})\\{name}"
             if pdh.PdhAddEnglishCounterW(query, path, 0, byref(counter)):
@@ -4128,6 +4131,70 @@ def _rocm_windows_adapter_memory_bytes(luid: int) -> Optional[int]:
                 pdh.PdhCloseQuery(query)
             except Exception:  # noqa: BLE001
                 pass
+
+
+def windows_amd_others_bytes(card_bytes: Optional[int] = None) -> Optional[int]:
+    """What every process holds on an AMD GPU under Windows, whose driver does not show it. Without ``card_bytes``: the only AMD adapter, a shared-memory one, by "Total Committed", because Windows moves idle models out of Dedicated and Shared Usage while the screen is off (Modern Standby; two idle servers: 1.3 GiB there, 48.9 GiB here, Strix Halo). With it: the discrete card with about that much memory (a Ryzen desktop lists its integrated GPU too) by Dedicated Usage, because its Total Committed also counts page-locked RAM. None elsewhere and when unreadable."""
+    records = _windows_amd_adapter_records_by_luid(distinguish_failure = True) or {}
+    luids = [
+        luid
+        for luid, record in records.items()
+        if not card_bytes
+        or abs(int(record.get("dedicated_memory_bytes") or 0) - card_bytes) <= card_bytes // 10
+    ]
+    if len(luids) != 1:
+        return None
+    return _rocm_windows_adapter_memory_bytes(
+        luids[0], ("Dedicated Usage",) if card_bytes else ("Total Committed",)
+    )
+
+
+def _windows_modified_ram_bytes() -> Optional[int]:
+    """RAM whose contents wait to be written to the page file ("Modified Page List Bytes"), from an in-process PDH read; None when unreadable."""
+    import ctypes
+    from ctypes import byref, wintypes
+
+    class _Large(ctypes.Structure):
+        _fields_ = [("CStatus", wintypes.DWORD), ("largeValue", ctypes.c_longlong)]
+
+    query = pdh = None
+    try:
+        pdh = _rocm_windows_pdh()
+        handle, counter, value = wintypes.HANDLE(), wintypes.HANDLE(), _Large()
+        if pdh.PdhOpenQueryW(None, 0, byref(handle)):
+            return None
+        query = handle
+        read = pdh.PdhGetFormattedCounterValue
+        read.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p]
+        read.restype = wintypes.DWORD
+        if (
+            pdh.PdhAddEnglishCounterW(query, r"\Memory\Modified Page List Bytes", 0, byref(counter))
+            or pdh.PdhCollectQueryData(query)
+            or read(counter, _PDH_FMT_LARGE, None, byref(value))
+            or value.CStatus not in (0, 1)
+        ):
+            return None
+        return max(0, int(value.largeValue))
+    except Exception as e:  # noqa: BLE001 - no counter, no reading
+        logger.debug("Modified page list unreadable: %s", e)
+        return None
+    finally:
+        if query is not None:
+            try:
+                pdh.PdhCloseQuery(query)
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def windows_amd_idle_ram_bytes() -> int:
+    """RAM that idle models of the only AMD GPU fill after Windows moved them out of it, which it does while the screen is off. It does not clear by itself (22 to 26 GB for 14 minutes, Strix Halo) and is free again as soon as the model is used. 0 when there is none or a counter is unreadable."""
+    committed = windows_amd_others_bytes()
+    if not committed:
+        return 0
+    luid = next(iter(_windows_amd_adapter_records_by_luid(distinguish_failure = True) or {}), None)
+    used = None if luid is None else _rocm_windows_adapter_memory_bytes(luid)
+    waiting = None if used is None else _windows_modified_ram_bytes()
+    return 0 if waiting is None else max(0, min(waiting, committed - used))
 
 
 # HIP before rocm-systems dc313808fe57 (#13193; Studio's Windows wheels are 7.14) charges what a shared-memory GPU

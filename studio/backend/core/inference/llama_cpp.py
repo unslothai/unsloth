@@ -19665,6 +19665,59 @@ def _info_once_per_load(msg: str, *args) -> None:
     logger.info(msg, *args)
 
 
+# Windows hides from a Vulkan or HIP process what others hold on an AMD GPU. While the screen is off (Modern
+# Standby) it also moves idle models out of "Dedicated Usage": beside two servers with 48.9 GiB a Strix Halo
+# read 97 of 98 GB free. "Total Committed" counts them. 0 restores the old readings.
+_WINDOWS_AMD_COUNTS_OTHERS_ENV = "UNSLOTH_WINDOWS_AMD_COUNTS_OTHERS"
+# Below this and with no other model of ours loaded it is the desktop (1.5 GiB on that Strix Halo).
+_WINDOWS_AMD_OTHERS_MIN_MIB = 3072
+# Commit a plan beside others leaves: the second server took 2.0 GiB of it outside the GPU (Strix Halo),
+# and Windows and other programs need some.
+_WINDOWS_AMD_COMMIT_LEFT_MIB = 3072
+# A smaller difference between committed and used is bookkeeping (0.3 GiB beside a busy server).
+_WINDOWS_AMD_IDLE_MIN_BYTES = 1024**3
+
+
+def _windows_amd_others_bytes(card_bytes: Optional[int] = None) -> Optional[int]:
+    if sys.platform != "win32" or _env_switch_off(_WINDOWS_AMD_COUNTS_OTHERS_ENV):
+        return None
+    try:
+        from utils.hardware.hardware import windows_amd_others_bytes
+        return windows_amd_others_bytes(card_bytes)
+    except Exception as e:  # noqa: BLE001 - an unread counter keeps the old readings
+        logger.debug("Windows GPU memory counters unreadable: %s", e)
+        return None
+
+
+def _windows_amd_idle_ram_mib() -> int:
+    if sys.platform != "win32" or _env_switch_off(_WINDOWS_AMD_COUNTS_OTHERS_ENV):
+        return 0
+    try:
+        from utils.hardware.hardware import windows_amd_idle_ram_bytes
+        return windows_amd_idle_ram_bytes() // (1024 * 1024)
+    except Exception as e:  # noqa: BLE001 - an unread counter keeps the RAM reading
+        logger.debug("RAM of idle GPU models unreadable: %s", e)
+        return 0
+
+
+def _unified_row_for_mib(target_mib: float, frac: float) -> int:
+    """Free MiB of a shared-memory GPU from which a plan at budget ``frac`` may use ``target_mib``."""
+    row = target_mib
+    for _ in range(3):
+        row = max(target_mib / max(frac, 0.1), target_mib + _unified_fit_margin_mib(row))
+    return max(0, int(row))
+
+
+def _with_idle_models(used_bytes):
+    """``used_bytes`` of an AMD GPU under Windows plus the idle models that Windows moved out of it."""
+    if used_bytes is None:
+        return None
+    committed = _windows_amd_others_bytes()
+    if committed is None or committed - used_bytes < _WINDOWS_AMD_IDLE_MIN_BYTES:
+        return used_bytes
+    return type(used_bytes)(committed)
+
+
 # "Probed, no usable answer", kept apart from None = "not probed yet".
 _MISSING = object()
 
@@ -26630,8 +26683,8 @@ class LlamaCppBackend:
             return None
         used = hw._rocm_windows_unified_used_bytes(dedicated)
         if used is None and all(v < hw._ROCM_WIN_ADAPTER_MIN_BYTES for _n, v in dedicated):
-            return float(hw._ROCM_WIN_ADAPTER_MIN_BYTES)
-        return used
+            used = float(hw._ROCM_WIN_ADAPTER_MIN_BYTES)
+        return _with_idle_models(used)
 
     @staticmethod
     def _managed_allocation_requested() -> bool:
@@ -30125,6 +30178,14 @@ class LlamaCppBackend:
                 commit = _windows_host_commit_headroom_mib()
             except Exception:  # noqa: BLE001
                 commit = None
+            held = _windows_amd_others_bytes() or 0
+            if held >= _WINDOWS_AMD_OTHERS_MIN_MIB * 1024 * 1024:
+                # Beside another model: the RAM that an idle one fills comes back, and the page file
+                # may still grow.
+                if avail is not None:
+                    avail += _windows_amd_idle_ram_mib()
+                if commit is not None and _windows_pagefile_state():
+                    commit = max(commit, self._windows_commit_room_mib() or 0)
         host = _unified_host_available_mib(avail, commit)
         if host is not None and rocm_apu:
             # HIP allocates from the unused BIOS carve-out first, which host RAM excludes; the
@@ -31393,7 +31454,7 @@ class LlamaCppBackend:
             carve_out = None
         if not carve_out or carve_out <= 0:
             return _IGPU_PAGED_FIT_HEADROOM_MIB
-        used = LlamaCppBackend._igpu_dedicated_used_bytes()
+        used = _with_idle_models(LlamaCppBackend._igpu_dedicated_used_bytes())
         if used is None:
             return _IGPU_PAGED_FIT_HEADROOM_MIB
         # Rows carry free less _IGPU_HOST_RESERVE_MIB; llama.cpp's fitter reads the raw free.
@@ -31540,6 +31601,65 @@ class LlamaCppBackend:
         except Exception:  # noqa: BLE001 -- unreadable usage keeps the measured headroom
             return None
         return int(sum(used)) if used else None
+
+    def _net_of_windows_amd_others(
+        self, gpu_mem: list[tuple[int, int, int]], binary: Optional[str], is_vulkan_backend: bool
+    ) -> tuple[list[tuple[int, int, int]], int]:
+        """(rows, MiB taken off): the only AMD GPU of a Windows PC less what every other process
+        holds on it. llama.cpp's fitter reads the old figure, so --fit-target gets the difference."""
+        if sys.platform != "win32" or len(gpu_mem) != 1:
+            return gpu_mem, 0
+        idx, free_mib, total_mib = gpu_mem[0]
+        reserve_mib = 0
+        if is_vulkan_backend:
+            row = next((r for r in self._run_vulkan_probe(binary) if r["index"] == idx), {})
+            name = str(row.get("name") or "").lower()
+            if "amd" not in name and "radeon" not in name:
+                return gpu_mem, 0
+            if total_mib <= 0:
+                total_mib, reserve_mib = int(row.get("total_mib") or 0), _IGPU_HOST_RESERVE_MIB
+        elif (
+            self._GPU_IDS_ARE_PCI_INDICES is not False
+            or "hip" not in self._installed_ggml_backends(binary)
+        ):
+            return gpu_mem, 0
+        # A ROCm APU row (total 0) is capped by the carve-out and shared-cap readings already.
+        held = (
+            _windows_amd_others_bytes(None if reserve_mib else total_mib * 1024 * 1024)
+            if total_mib > 0
+            else None
+        )
+        if held is None:
+            return gpu_mem, 0
+        held_mib = held // (1024 * 1024)
+        if held_mib < _WINDOWS_AMD_OTHERS_MIN_MIB and not self._other_servers_running():
+            return gpu_mem, 0
+        left_mib = max(0, total_mib - reserve_mib - held_mib)
+        own_mib = (
+            (self._igpu_dedicated_memory_bytes(rocm_fallback = False) or 0) // (1024 * 1024)
+            if reserve_mib
+            else 0
+        )
+        if own_mib * 2 > total_mib:
+            # Two models share the memory set aside for the GPU: past it they would need the RAM that
+            # Windows fills with whichever of them is idle.
+            own_left_mib = max(0, own_mib - held_mib)
+            left_mib = min(left_mib, _unified_row_for_mib(own_left_mib, _active_vram_fraction()))
+        # Windows charges GPU memory to commit (57 GiB for a 57 GiB model on that Strix Halo).
+        commit_mib = self._windows_commit_room_mib() if _windows_pagefile_state() else None
+        if commit_mib is not None:
+            left_mib = min(left_mib, max(0, commit_mib - _WINDOWS_AMD_COMMIT_LEFT_MIB))
+        if left_mib >= free_mib:
+            return gpu_mem, 0
+        logger.info(
+            "Windows: other programs and loaded models hold %d MiB of the AMD GPU, which its driver "
+            "does not show (%d MiB free reported). Planning with %d MiB (%s=0 restores the old reading).",
+            held_mib,
+            free_mib,
+            left_mib,
+            _WINDOWS_AMD_COUNTS_OTHERS_ENV,
+        )
+        return [(idx, left_mib, gpu_mem[0][2])], free_mib - left_mib
 
     @staticmethod
     def _margins_with_paged_headroom(
@@ -45240,6 +45360,7 @@ class LlamaCppBackend:
                 _shared_pool_gpus: set[int] = set()
                 _probed_total_by_idx: dict[int, int] = {}
                 _windows_commit_gap_mib = 0
+                _amd_others_mib = 0
                 # {physical id: (commit gap MiB, commit free MiB)} this launch's --fit-target carries.
                 self._windows_commit_gap_plan = {}
                 self._win_dflash_fit_extra = {}
@@ -45429,6 +45550,9 @@ class LlamaCppBackend:
                         )
                     # Snapshot before subtracting unallocated budgets from device-wide free.
                     _single_gpu_row = _gpu_mem[0] if len(_gpu_mem) == 1 else None
+                    _gpu_mem, _amd_others_mib = self._net_of_windows_amd_others(
+                        _gpu_mem, binary, is_vulkan_backend
+                    )
                     _held_by_others = self._other_planned_vram_mib()
                     _shared_gpus = frozenset(_held_by_others)
                     _gpu_mem = _net_of_other_models_vram(
@@ -45977,6 +46101,21 @@ class LlamaCppBackend:
                                 "driver's free reading above available commit.",
                                 _commit_gap_mib,
                             )
+
+                    if _amd_others_mib and gpus:
+                        _min_delta = _VRAM_FLOOR_RESERVE_MIB - (
+                            _VRAM_FLOOR_RESERVE_MIB
+                            if gpu_memory_mode == "manual" and gpu_layers < 0
+                            else _LLAMA_FIT_TARGET_DEFAULT_MIB
+                        )
+                        _fit_target_delta_mib = (
+                            max(_min_delta, _fit_target_delta_mib) + _amd_others_mib
+                        )
+                        if _fit_target_delta_by_idx:
+                            _fit_target_delta_by_idx = {
+                                _idx: max(_min_delta, _delta) + _amd_others_mib
+                                for _idx, _delta in _fit_target_delta_by_idx.items()
+                            }
 
                     _sysmem_fallback = self._sysmem_fallback_risk(binary)
 
@@ -56582,6 +56721,9 @@ class LlamaCppBackend:
                             )
                             for _idx, _free in gpus
                         )
+                        if _unified_fit_floor_mib:
+                            # Priced from the reduced row; the fitter starts from the driver's.
+                            _unified_fit_floor_mib += _amd_others_mib
                         if _windows_commit_gap_mib and _unified_fit_floor_mib:
                             # The floor adds to the commit gap: the driver free sits that gap above this row.
                             _host_cap = _unified_ram_cap_mib(
@@ -59542,6 +59684,18 @@ class LlamaCppBackend:
                 _paged_headroom_mib = self._paged_fit_headroom_mib(
                     _reachable_gpus, _vulkan_igpu_ids, is_vulkan_backend = is_vulkan_backend
                 )
+                if _amd_others_mib and _unified_fit_floor_mib:
+                    # The floor keeps the fitter out of the shared part already.
+                    _paged_headroom_mib = max(
+                        0.0,
+                        _paged_headroom_mib
+                        - max(
+                            0.0,
+                            _unified_fit_floor_mib
+                            - _amd_others_mib
+                            - _LLAMA_FIT_TARGET_DEFAULT_MIB,
+                        ),
+                    )
 
                 def _launch_fit_headroom(argv: list) -> list:
                     nonlocal _paged_headroom_mib, _ctx_halve_floor
@@ -59629,10 +59783,13 @@ class LlamaCppBackend:
                 ):
                     _repack_room = self._available_system_memory_mib()
                     if _repack_room is not None and not _child_has_no_gpu:
-                        _repack_room += _igpu_own_memory_mib(
+                        _own_room = _igpu_own_memory_mib(
                             sum(int(row[1]) for row in _reachable_gpus),
                             self._total_system_memory_mib(),
                         )
+                        if _amd_others_mib:
+                            _own_room = max(_own_room, self._windows_apu_carve_out_free_mib() or 0)
+                        _repack_room += _own_room
                     if _repack_copies_exceed_ram(
                         cmd,
                         env,

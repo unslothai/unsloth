@@ -2273,6 +2273,35 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     else:
         B._run_vulkan_probe = staticmethod(lambda *x, **k: [])
 
+    wddm = PROFILES[cell["profile"]].get("wddm")
+    if wddm:
+        # The AMD adapter of a Windows PC as its registry and GPU Adapter Memory counters show it (MiB).
+        import utils.hardware.hardware as hw
+
+        luid = 0x14D00
+        record = {
+            "name": "AMD Radeon",
+            "dedicated_memory_bytes": wddm["own"] * MIB,
+            "shared_memory_bytes": wddm.get("shared_total", 0) * MIB,
+        }
+        hw._windows_amd_adapter_records_by_luid = (
+            lambda vendor_id_filter = 0x1002, *, distinguish_failure = False: (
+                {luid: record} if vendor_id_filter == 0x1002 else {}
+            )
+        )
+        hw._rocm_windows_perf_counter_vram_by_adapter = lambda counter = "Dedicated Usage": [
+            (f"luid_0x00000000_0x{luid:08X}_phys_0", float(wddm[counter] * MIB))
+        ]
+        hw._windows_modified_ram_bytes = lambda: wddm.get("modified", 0) * MIB
+        if "pagefile_growth" in wddm:
+            L._windows_pagefile_state = lambda: L._WindowsPagefile(
+                "system", wddm["pagefile_growth"]
+            )
+        hw._rocm_windows_adapter_memory_bytes = lambda _luid, names = (
+            "Dedicated Usage",
+            "Shared Usage",
+        ): (sum(wddm[n] for n in names) * MIB)
+
     real_run = sp.run
 
     def guarded_run(args, *pa, **kw):
