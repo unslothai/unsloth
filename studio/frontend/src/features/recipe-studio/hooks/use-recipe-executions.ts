@@ -19,6 +19,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
   cancelRecipeJob,
+  confirmImportedCommands,
   createRecipeJob,
   getRecipeJobDataset,
   isRecipeJobRunning,
@@ -953,6 +954,17 @@ export function useRecipeExecutions({
 
       const payload = readExecutablePayload();
       if (!payload) {
+        return false;
+      }
+
+      try {
+        if (!(await confirmImportedCommands(payload.recipe.mcp_providers))) {
+          return false;
+        }
+      } catch (error) {
+        const message = toErrorMessage(error, "Request failed.");
+        setRunErrors([message]);
+        toastError(`${executionLabel(kind)} failed`, message);
         return false;
       }
 

@@ -4106,6 +4106,7 @@ export const cs = {
             vllm: "Mezipaměť vLLM",
             unslothCompiled: "Zkompilované moduly Unsloth",
             mlxDiffusion: "Převedené obrazové modely pro Mac",
+            unslothFp8: "Modely převedené do FP8",
             hfXet: "Mezipaměť přenosů Hugging Face",
             hfAssets: "Mezipaměť prostředků Hugging Face",
             hfDatasets: "Mezipaměť datových sad Hugging Face",
@@ -10181,6 +10182,13 @@ export const cs = {
     failed: "Instalace se nedokončila. Podrobnosti jsou v protokolu serveru.",
     retry: "Zkusit znovu",
     notInstalled: "Balíčky pro Data Recipes ještě nejsou nainstalované.",
+  },
+  recipeCommand: {
+    title: "Spustit příkaz z tohoto receptu?",
+    body: "Tento recept je importovaný a spouští místní MCP server: příkaz níže poběží na počítači, na kterém běží Unsloth, mimo sandbox. Spusťte ho jen tehdy, když důvěřujete zdroji receptu.",
+    env: "Proměnné prostředí: {names}",
+    run: "Spustit",
+    refused: "Příkaz z importovaného receptu nebyl schválen.",
   },
   projectDialog: {
     removeItem: "Odebrat {name}",

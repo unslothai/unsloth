@@ -1544,7 +1544,8 @@ def _handle_image_tokens(backend, cmd: dict, resp_queue: Any) -> None:
     reply = {"type": "image_tokens_response", "request_id": cmd.get("request_id")}
     try:
         if _backend_declares(backend, "computer_use"):
-            reply["tokens"] = backend.image_tokens(int(cmd["width"]), int(cmd["height"]))
+            photo = {} if cmd.get("screenshot", True) else {"screenshot": False}
+            reply["tokens"] = backend.image_tokens(int(cmd["width"]), int(cmd["height"]), **photo)
     except Exception as exc:
         reply["error"] = str(exc)
     _send_response(resp_queue, reply)

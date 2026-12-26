@@ -3641,12 +3641,53 @@ RL_FUNCTIONS["rloo_trainer"].append(grpo_trainer__tokenize_prompts)
 def rl_trainer_row_tools_prompts(function_name, function):
     if function_name == "_generate_and_score_completions":
         batch = 'prompts = [x["prompt"] for x in inputs]'
-        return function.replace(
+        function = function.replace(
             batch,
             f"{batch}\n        self._unsloth_batch_tools = _unsloth_grpo_batch_tools(inputs)",
         )
+        # The text behind the picture token types must be the text the rollout answered.
+        return re.sub(
+            r'^( *)prompts_text = \[(\s*)apply_chat_template\((\s*)\{"prompt": prompt\}',
+            r"\1_unsloth_prompt_text = _unsloth_row_prompt_text(self, prompts)\n"
+            r'\1prompts_text = [\2_unsloth_prompt_text(\3{"prompt": prompt}',
+            function,
+            flags = re.MULTILINE,
+        )
+    if function_name == "_tool_call_loop":
+        # TRL 0.26 to 0.29 renders the unfinished rows again: to measure and cut overlong ones, then to answer.
+        rows = "_unsloth_tool_loop_rows(prompt_completion_tools, idxs_with_tool)"
+        function = re.sub(
+            r"self\.processing_class\.apply_chat_template\((\s*)prompt_completion_tools,",
+            rf"_unsloth_grpo_chat_template(self, {rows})(\1prompt_completion_tools,",
+            function,
+        )
+        function = re.sub(
+            r"(self\._generate_single_turn\(\s*)prompt_completion_tools\b",
+            rf"\1{rows}",
+            function,
+        )
+        return function.replace(
+            "self._get_tool_suffix_ids(tool_messages)",
+            "_unsloth_row_tool_suffix_ids(self, tool_messages, idx_with_tool)",
+        )
     if function_name not in ("_tokenize_prompts", "_generate_single_turn"):
         return function
+    if ".chat(" in function or re.search(
+        r"vllm_generation\.generate\(\s*prompts=prompts,", function
+    ):
+        function = re.sub(
+            r"^( *)if self\.use_vllm:\n",
+            r"\g<0>\1    _unsloth_drop_row_settings(self)\n",
+            function,
+            count = 1,
+            flags = re.MULTILINE,
+        )
+    # TRL with environments renders the batch prompt by prompt.
+    function = re.sub(
+        r"self\.processing_class\.apply_chat_template\((\s*)conversation=\[prompt\],",
+        r"_unsloth_grpo_chat_template(self, prompts, len(prompt_ids))(\1conversation=[prompt],",
+        function,
+    )
     return re.sub(
         r"self\.processing_class\.apply_chat_template\((\s*)conversation=prompts,",
         r"_unsloth_grpo_chat_template(self, prompts)(\1conversation=prompts,",
@@ -3654,15 +3695,63 @@ def rl_trainer_row_tools_prompts(function_name, function):
     )
 
 
+_ROW_TOOLS_IMPORT = (
+    "from unsloth._row_tools import (\n"
+    "    drop_row_settings as _unsloth_drop_row_settings,\n"
+    "    grpo_batch_tools as _unsloth_grpo_batch_tools,\n"
+    "    grpo_chat_template as _unsloth_grpo_chat_template,\n"
+    "    prompts_with_tools as _unsloth_prompts_with_tools,\n"
+    "    row_prompt_text as _unsloth_row_prompt_text,\n"
+    "    row_template_options as _unsloth_row_template_options,\n"
+    "    row_tool_suffix_ids as _unsloth_row_tool_suffix_ids,\n"
+    "    row_tools as _unsloth_row_tools,\n"
+    "    tool_loop_rows as _unsloth_tool_loop_rows,\n"
+    ")\n"
+)
+
 for _row_tools_trainer in ("grpo_trainer", "rloo_trainer", "distillation_trainer"):
     RL_FUNCTIONS[_row_tools_trainer].append(rl_trainer_row_tools_prompts)
-    RL_PRE_ITEMS[_row_tools_trainer].append(
-        "from unsloth._row_tools import (\n"
-        "    grpo_batch_tools as _unsloth_grpo_batch_tools,\n"
-        "    grpo_chat_template as _unsloth_grpo_chat_template,\n"
-        "    row_tools as _unsloth_row_tools,\n"
-        ")\n"
-    )
+    RL_PRE_ITEMS[_row_tools_trainer].append(_ROW_TOOLS_IMPORT)
+
+
+def sdft_trainer_row_options(function_name, function):
+    if function_name == "sample_rollouts":
+        batch = 'prompts = [example["prompt"] for example in inputs]'
+        return function.replace(
+            batch,
+            f"{batch}\n        self._unsloth_batch_tools = _unsloth_grpo_batch_tools(inputs)",
+        )
+    return rl_trainer_row_tools_prompts(function_name, function)
+
+
+RL_FUNCTIONS["sdft_trainer"].append(sdft_trainer_row_options)
+RL_PRE_ITEMS["sdft_trainer"].append(_ROW_TOOLS_IMPORT)
+
+
+def online_dpo_trainer_row_options(function_name, function):
+    """OnlineDPO reads only the prompt column, so a row's tools and template options never reached the template."""
+    if function_name == "training_step":
+        return re.sub(
+            r'^( *)prompts = inputs\["prompt"\]\n(?= *batch_size = len\(prompts\)\n)',
+            r"\g<0>\1self._unsloth_batch_tools = _unsloth_grpo_batch_tools(inputs)\n",
+            function,
+            flags = re.MULTILINE,
+        )
+    if function_name in ("_generate_vllm_server", "_generate_vllm_colocate"):
+        return function.replace(
+            'apply_chat_template({"prompt": p}, self.processing_class)["prompt"] for p in prompts]',
+            'maybe_apply_chat_template(row, self.processing_class)["prompt"] for row in _unsloth_prompts_with_tools(self, prompts)]',
+        )
+    if function_name == "_generate":
+        return function.replace(
+            'inputs = [{"prompt": prompt} for prompt in prompts]',
+            "inputs = _unsloth_prompts_with_tools(self, prompts)",
+        )
+    return function
+
+
+RL_FUNCTIONS["online_dpo_trainer"].append(online_dpo_trainer_row_options)
+RL_PRE_ITEMS["online_dpo_trainer"].append(_ROW_TOOLS_IMPORT)
 
 
 def rloo_trainer_row_tools_text_prompts(function_name, function):
@@ -3675,9 +3764,6 @@ def rloo_trainer_row_tools_text_prompts(function_name, function):
 
 
 RL_FUNCTIONS["rloo_trainer"].append(rloo_trainer_row_tools_text_prompts)
-RL_PRE_ITEMS["rloo_trainer"].append(
-    "from unsloth._row_tools import prompts_with_tools as _unsloth_prompts_with_tools\n"
-)
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_prompt_no_padding_kwargs))
 RL_PRE_ITEMS["rloo_trainer"].append(inspect.getsource(_unsloth_prompt_no_padding_kwargs))
 RL_FUNCTIONS["distillation_trainer"].append(grpo_trainer__tokenize_prompts)
@@ -4205,6 +4291,7 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
         "                        _kw_[_k_] = _inp_[_k_]\n"
         "                if 'tools' in _ct_ and _unsloth_row_tools(_inp_.get('tools')):\n"
         "                    _kw_['tools'] = _unsloth_row_tools(_inp_['tools'])\n"
+        "                _kw_.update(_unsloth_row_template_options(_inp_, _ct_))\n"
         "            self._unsloth_batch_chat_kwargs.append(_kw_)\n"
     )
     _target_line = 'prompts = [x["prompt"] for x in inputs]'
@@ -4686,9 +4773,7 @@ def grpo_trainer_fix_maybe_apply_chat_template(function_name, function):
                     if type(v) is str or (k == "tools" and v):
                         _tokenizer_kwargs_[k] = v
             if _batch_chat_kwargs_ is not None and _idx_ < len(_batch_chat_kwargs_):
-                for _bk_, _bv_ in _batch_chat_kwargs_[_idx_].items():
-                    if _bk_ not in _tokenizer_kwargs_:
-                        _tokenizer_kwargs_[_bk_] = _bv_
+                _tokenizer_kwargs_.update(_batch_chat_kwargs_[_idx_])
             # TRL before 0.26 refuses a prompt that ends on a tool result; later TRL answers it like a user turn.
             if is_conversational(_example_) and _example_["prompt"][-1]["role"] == "tool":
                 _x_ = self.processing_class.apply_chat_template(
@@ -6234,6 +6319,12 @@ def _unsloth_trl_vllm_init_error(error):
         "`pip install vllm-bnb-plugin` and load the model with fast_inference = True, so Unsloth builds the "
         "vLLM engine itself and shares the 4-bit weights. Or load a 16-bit base (load_in_4bit = False)."
     )
+
+
+def _unsloth_bind_adapter_request(model):
+    if getattr(model, "peft_config", None) and not hasattr(model, "load_lora"):
+        from ._utils import patch_peft_fast_inference
+        patch_peft_fast_inference(model)
 
 
 def _unsloth_trl_vllm_engine_check(generation, model):
@@ -10498,8 +10589,10 @@ def vllm_generation_init_patch():
                 f"{indent}    # Unsloth already inits vLLM in fast inference mode. Do not redo :)\n"
                 f"{indent}    self.llm = model.vllm_engine\n"
                 f"{indent}    self.unsloth_fast_inference_lora = getattr(self.llm, 'shared_weights', False)\n"
-                f"{indent}    if getattr(self.llm, 'shared_weights', False) and hasattr(model, 'load_lora'):\n"
-                f"{indent}        self._unsloth_load_lora = model.load_lora\n"
+                f"{indent}    if getattr(self.llm, 'shared_weights', False):\n"
+                f"{indent}        _unsloth_bind_adapter_request(model)\n"
+                f"{indent}        if hasattr(model, 'load_lora'):\n"
+                f"{indent}            self._unsloth_load_lora = model.load_lora\n"
                 f"{indent}    # TRL >= 1.18 reads output.sampling_mask when it asked for it; this engine was built\n"
                 f"{indent}    # before the trainer existed, so only keep the request if the engine returns masks.\n"
                 f"{indent}    if getattr(self, 'return_sampling_mask', False) and not _unsloth_engine_returns_sampling_mask(self.llm):\n"
@@ -10525,6 +10618,7 @@ def vllm_generation_init_patch():
             _unsloth_engine_returns_sampling_mask
         )
         vllm_generation._unsloth_trl_vllm_engine_check = _unsloth_trl_vllm_engine_check
+        vllm_generation._unsloth_bind_adapter_request = _unsloth_bind_adapter_request
         vllm_generation._unsloth_trl_vllm_init_error = _unsloth_trl_vllm_init_error
         return patched_src
 

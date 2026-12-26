@@ -208,7 +208,16 @@ class GpuDevice(ToolOutput):
     gpu_utilization_pct: Optional[float] = None
     vram_used_gb: Optional[float] = None
     vram_total_gb: Optional[float] = None
+    vram_free_gb: Optional[float] = None
     temperature_c: Optional[float] = None
+
+    def free_gib(self) -> Optional[float]:
+        """An RTX Spark reports its own free figure: total minus used is more than a load can take there."""
+        if self.vram_free_gb is not None:
+            return self.vram_free_gb
+        if self.vram_total_gb is None or self.vram_used_gb is None:
+            return None
+        return self.vram_total_gb - self.vram_used_gb
 
 
 class HardwareSlot(ToolOutput):

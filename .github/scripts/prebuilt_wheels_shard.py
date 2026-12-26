@@ -2,13 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Compile one shard of a torch extension's objects into ccache, then stop before linking.
-
-Only ninja's targets change; compiler commands must stay identical to the full build.
-
-Windows targets are `D:\\...\\kernel.obj: cuda_compile`, so split on the LAST ": ". ninja with no
-targets builds everything, so an empty inventory is an error and an empty slice skips ninja.
-"""
+"""Windows targets read `kernel.obj: cuda_compile` after a drive colon, so split on the last ": "."""
 
 import os
 import runpy
@@ -30,7 +24,6 @@ def list_objects(ninja_targets: str) -> list[str]:
 
 
 def slice_objects(ninja_targets: str, shard: int, shards: int) -> list[str]:
-    """Select every SHARDS-th object from sorted, unique ninja targets, starting at SHARD."""
     if not 0 <= shard < shards:
         raise SystemExit(f"shard {shard} is outside 0..{shards - 1}")
     objects = list_objects(ninja_targets)

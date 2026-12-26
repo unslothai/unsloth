@@ -3781,6 +3781,7 @@ export const zhCN = {
             vllm: "vLLM 缓存",
             unslothCompiled: "Unsloth 编译模块",
             mlxDiffusion: "为 Mac 转换的图像模型",
+            unslothFp8: "转换为 FP8 的模型",
             hfXet: "Hugging Face 传输缓存",
             hfAssets: "Hugging Face 资源缓存",
             hfDatasets: "Hugging Face 数据集缓存",
@@ -9589,6 +9590,13 @@ export const zhCN = {
     failed: "安装未完成。详细信息请查看服务器日志。",
     retry: "重试",
     notInstalled: "Data Recipes 的软件包尚未安装。",
+  },
+  recipeCommand: {
+    title: "运行此配方中的命令？",
+    body: "此配方是导入的，会启动本地 MCP 服务器：下面的命令会在运行 Unsloth 的计算机上、沙盒之外运行。仅当你信任配方来源时才运行。",
+    env: "环境变量：{names}",
+    run: "运行",
+    refused: "导入配方中的命令未获批准。",
   },
   projectDialog: {
     removeItem: "移除 {name}",

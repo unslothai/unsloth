@@ -13,10 +13,13 @@ from typing import Any, Optional, Sequence
 
 from loggers import get_logger
 
+from . import diffusion_card_trial as card_trial
+
 logger = get_logger(__name__)
 
 SPLIT_ENV = "UNSLOTH_H3_IMAGE_SPLIT"
 SPLIT_ATTR = "_unsloth_h3_split"
+TRIAL_ATTR = "_unsloth_h3_split_trial"
 SHELLS = 3
 # Second card's working set beside the shells: half the rows, plus swapped halves of Q, K, V and output.
 ROW_BYTES = 450_000
@@ -53,15 +56,23 @@ class StepSplitError(RuntimeError):
     """A split step failed on either card; the step can run again on one card."""
 
 
-def priced(*, rows: int, blocks: int, block_bytes: int, hidden: int, link: tuple) -> float:
-    """``link``: this load's measured (host to card GiB/s, block TOPS)."""
+def priced(
+    *,
+    rows: int,
+    blocks: int,
+    block_bytes: int,
+    hidden: int,
+    link: tuple,
+    whole_s: Optional[float] = None,
+) -> float:
+    """``link``: this load's measured (host to card GiB/s, block TOPS). ``whole_s``: a timed step of one card."""
     from .diffusion_minimax_h3_image import BLOCK_PARAMS
 
     h2d_gib_s, block_tops = link
     if not h2d_gib_s or not block_tops:
         return float("inf")
     rate = float(h2d_gib_s) * 2**30
-    one = blocks * 2.0 * BLOCK_PARAMS * rows / (float(block_tops) * 1e12)
+    one = whole_s or blocks * 2.0 * BLOCK_PARAMS * rows / (float(block_tops) * 1e12)
     # per block and card: Q, K, V and the output, half of the rows by half of the heads, 16-bit
     swap = blocks * 4 * (rows / 2) * (hidden / 2) * 2 / rate
     return (max(one / 2, blocks * block_bytes / rate) + swap) / one
@@ -257,6 +268,8 @@ class StepSplit:
         self.feeder = BlockFeeder(self.blocks, groups, home, card)
         self.streamer = streamer
         self.worker = concurrent.futures.ThreadPoolExecutor(1, thread_name_prefix = "h3-image-split")
+        # When the first card had half of its blocks done in the first step, which also warms the second card up.
+        self.steps, self.half_t = 0, None
 
     def fits(self, transformer: Any, streamer: Any) -> bool:
         return self.streamer is streamer and self.blocks == list(transformer.transformer_blocks)
@@ -281,6 +294,8 @@ class StepSplit:
         last = len(states) - 1
         try:
             for i, block in enumerate(self.blocks):
+                if self.steps == 0 and i == len(self.blocks) // 2:
+                    self.half_t = card_trial.finished(self.home)
                 for j, state in enumerate(states):
                     if gate is not None:
                         gate.first, gate.last = j == 0, j == last
@@ -364,27 +379,103 @@ class StepSplit:
         if self.feeder.cuda:
             # Later code may empty the allocator's cache, which does not wait for work queued on another card.
             torch.cuda.synchronize(self.card)
+        self.steps += 1
         STATS["steps"] += 1
+
+    def step_seconds(self, begin: float, end: float) -> float:
+        """The last step's time; the first one's is twice its second half."""
+        if self.steps == 1 and self.half_t is not None:
+            blocks = len(self.blocks)
+            return (end - self.half_t) * blocks / (blocks - blocks // 2)
+        return end - begin
+
+
+class _Trial:
+    """One render's steps: which way each of them runs, timed until this size has its answer."""
+
+    def __init__(self, pipe: Any, transformer: Any, split: Any, jobs: Sequence[dict]) -> None:
+        self.times, self.key, self.split = _times(pipe), _key(jobs), split
+        self.rows = _rows(jobs)
+        self.stats = [job["stats"] for job in jobs]
+        # asked again once a step was timed: the timed step replaces the calculated one
+        self.price = lambda: _price(pipe, transformer, jobs)
+
+    def shares(self) -> bool:
+        times, key = self.times, self.key
+        if self.split is None or not times.share_next(key):
+            return False
+        return bool(times.wins(key)) or self.price() <= MIN_GAIN
+
+    def say(self, text: str) -> None:
+        for stats in self.stats:
+            stats["split"] = text
 
 
 def arm(pipe: Any, transformer: Any, jobs: Sequence[dict]) -> None:
+    disarm(transformer)
     ordinal = pipe._unsloth_h3_split_card
     if ordinal is None:
         return
+    home, card = _cards(pipe, ordinal)
     try:
-        why = _refusal(pipe, transformer, jobs, *_cards(pipe, ordinal))
-        if why is None:
-            transformer.__dict__[SPLIT_ATTR] = pipe._unsloth_h3_split
+        why = _refusal(pipe, transformer, jobs, home, card)
     except RuntimeError as exc:  # also StepSplitError and an out-of-memory error
         why = f"{type(exc).__name__}: {str(exc)[:200]}"
         _give_up(pipe)
+    split = pipe._unsloth_h3_split if why is None else None
+    times, key = _times(pipe), _key(jobs)
+    if (
+        card_trial.applies(home)
+        and pipe._unsloth_h3_split_card is not None
+        and (split is not None or times.whole_s(key) is None)
+    ):
+        transformer.__dict__[TRIAL_ATTR] = _Trial(pipe, transformer, split, jobs)
+        if split is not None and times.wins(key) is None:
+            why = "one step on one card, one on two: the faster way stays"
+    elif split is not None:
+        transformer.__dict__[SPLIT_ATTR] = split
     for job in jobs:
         job["stats"]["split"] = why or "on"
     logger.info(
         "diffusion.minimax_h3_image: h3_split %s",
         f"steps run on two cards, the second is cuda:{ordinal}"
         if why is None
+        else f"tried for this size: {why}"
+        if split is not None
         else f"off for this size: {why}",
+    )
+
+
+def disarm(transformer: Any) -> None:
+    for name in (SPLIT_ATTR, TRIAL_ATTR):
+        transformer.__dict__.pop(name, None)
+
+
+def _times(pipe: Any) -> Any:
+    """Kept with the pipe: another load has other weights, another placement or a LoRA."""
+    times = pipe.__dict__.get("_unsloth_h3_split_times")
+    if times is None:
+        times = pipe.__dict__["_unsloth_h3_split_times"] = card_trial.StepTrial()
+    return times
+
+
+def _rows(jobs: Sequence[dict]) -> int:
+    return sum(int(job["seq"]) for job in jobs)
+
+
+def _key(jobs: Sequence[dict]) -> tuple:
+    return len(jobs), card_trial.near(_rows(jobs))
+
+
+def _price(pipe: Any, transformer: Any, jobs: Sequence[dict]) -> float:
+    blocks = transformer.transformer_blocks
+    return priced(
+        rows = _rows(jobs),
+        blocks = len(blocks),
+        block_bytes = int(float(pipe._unsloth_h3_plan.block_gb or 0.0) * 1e9),
+        hidden = int(blocks[0].attn.heads) * int(blocks[0].attn.head_dim),
+        link = pipe._unsloth_h3_link,
+        whole_s = _times(pipe).whole_s(_key(jobs), _rows(jobs)),
     )
 
 
@@ -414,16 +505,13 @@ def _refusal(
         drop(pipe)
     split = pipe._unsloth_h3_split
     block = int(float(pipe._unsloth_h3_plan.block_gb or 0.0) * 1e9)
-    rows, largest = sum(j["seq"] for j in jobs), max(j["seq"] for j in jobs)
-    gain = priced(
-        rows = rows,
-        blocks = len(blocks),
-        block_bytes = block,
-        hidden = int(blocks[0].attn.heads) * int(blocks[0].attn.head_dim),
-        link = pipe._unsloth_h3_link,
-    )
-    if gain > MIN_GAIN:
+    rows, largest = _rows(jobs), max(j["seq"] for j in jobs)
+    gain = _price(pipe, transformer, jobs)
+    if gain > MIN_GAIN and not _times(pipe).wins(_key(jobs)):
         return f"priced at {gain:.2f} of one card's step"
+    why = _times(pipe).refusal(_key(jobs), rows)
+    if why is not None:
+        return why
     # for every render: shells built for a small picture say nothing about a larger one
     work = working_bytes(largest) + STATE_ROW_BYTES * (rows - largest) // 2
     kept = int(pipe.__dict__.get("_unsloth_h3_keep_armed") or 0) * block
@@ -458,7 +546,7 @@ def drop(pipe: Any) -> None:
         return
     pipe._unsloth_h3_split = None
     if pipe.transformer is not None:
-        pipe.transformer.__dict__.pop(SPLIT_ATTR, None)
+        disarm(pipe.transformer)
     split.close()
     del split
     gc.collect()
@@ -474,6 +562,52 @@ def _give_up(pipe: Any) -> None:
 
 
 def step(pipe: Any, transformer: Any, **inputs: Any) -> Any:
+    from .diffusion_minimax_h3_image import _check_te_stop
+
+    trial = transformer.__dict__.get(TRIAL_ATTR)
+    if trial is None:
+        return _step(pipe, transformer, inputs)
+    times, key, split = trial.times, trial.key, trial.split
+    share = trial.shares()
+    # Neither a load's first step (it warms the card up) nor a timed size needs the clock on one card.
+    timed = share or (times.whole_s(key) is None and pipe.__dict__.get("_unsloth_h3_warm", False))
+    if share:
+        transformer.__dict__[SPLIT_ATTR] = split
+    home = pipe._device()
+    begin = card_trial.finished(home) if timed else 0.0
+    try:
+        out = _step(pipe, transformer, inputs)
+    finally:
+        transformer.__dict__.pop(SPLIT_ATTR, None)
+    pipe.__dict__["_unsloth_h3_warm"] = True
+    if not timed or TRIAL_ATTR not in transformer.__dict__:  # a failed split step ends the trial
+        return out
+    end = card_trial.finished(home)
+    if not share:
+        times.note_whole(key, end - begin, trial.rows)
+        if split is not None and trial.price() > MIN_GAIN:
+            trial.say(f"priced at {trial.price():.2f} of one card's step")
+        return out
+    known = times.wins(key)
+    times.note_shared(key, split.step_seconds(begin, end), trial.rows)
+    if times.wins(key) != known:
+        why = times.refusal(key)
+        trial.say(why or "on")
+        logger.info(
+            "diffusion.minimax_h3_image: h3_split timed at this size: %s",
+            why or f"two cards stay, {times.speeds(key)}",
+        )
+        if why is not None:
+            drop(pipe)  # the second card's memory goes back
+            if known is None:
+                # Two cards may round differently: the picture stays the one a single card makes.
+                del out
+                _check_te_stop()
+                return _step(pipe, transformer, inputs)
+    return out
+
+
+def _step(pipe: Any, transformer: Any, inputs: dict) -> Any:
     from .video_vae_multigpu import sticky_cuda_error
 
     try:

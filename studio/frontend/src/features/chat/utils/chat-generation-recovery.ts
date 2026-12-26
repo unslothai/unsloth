@@ -261,9 +261,7 @@ export function recoveredGenerationFinalMetadata(options: {
   if (next.serverTimings === undefined && timings !== undefined) {
     next.serverTimings = timings;
   }
-  if (run.finishReason === "interrupted") {
-    next.generationInterrupted = true;
-  }
+  next.generationInterrupted = run.finishReason === "interrupted";
   if (next.stopReason === undefined && RECOVERED_STOP_REASONS.has(run.finishReason ?? "")) {
     next.stopReason = run.finishReason;
   }

@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Z-Image and Krea 2 prompt encodes without a K/V cache, keeping only the hidden states they read."""
 
 from __future__ import annotations
 
@@ -13,12 +12,21 @@ from typing import Any, Callable, Optional
 _ENV = "UNSLOTH_DIFFUSION_TE_NO_KV"
 _MARK = "_unsloth_te_lean"
 
-# (method, source needles, indices read off the pipe at call time)
-_TARGETS: tuple[tuple[str, tuple[str, ...], Callable[[Any], Any]], ...] = (
+
+def _klein_layers(pipe: Any, kwargs: dict) -> tuple:
+    layers = kwargs.get("hidden_states_layers")
+    if layers is None:
+        stock = inspect.signature(getattr(type(pipe), "_get_qwen3_prompt_embeds"))
+        layers = stock.parameters["hidden_states_layers"].default
+    return tuple(layers)
+
+
+# (method, source needles, indices from the pipe and the call's keywords)
+_TARGETS: tuple[tuple[str, tuple[str, ...], Callable[[Any, dict], Any]], ...] = (
     (
         "_encode_prompt",
         ("output_hidden_states=True", ").hidden_states[-2]"),
-        lambda pipe: (-2,),
+        lambda pipe, kwargs: (-2,),
     ),
     (
         "get_text_hidden_states",
@@ -26,7 +34,12 @@ _TARGETS: tuple[tuple[str, tuple[str, ...], Callable[[Any], Any]], ...] = (
             "output_hidden_states=True",
             "outputs.hidden_states[i] for i in self.text_encoder_select_layers",
         ),
-        lambda pipe: tuple(getattr(pipe, "text_encoder_select_layers", None) or ()),
+        lambda pipe, kwargs: tuple(getattr(pipe, "text_encoder_select_layers", None) or ()),
+    ),
+    (
+        "_get_qwen3_prompt_embeds",
+        ("output_hidden_states=True", "output.hidden_states[k] for k in hidden_states_layers"),
+        _klein_layers,
     ),
 )
 
@@ -40,7 +53,7 @@ def _no_cache(module: Any, args: tuple, kwargs: dict) -> tuple:
     return args, kwargs
 
 
-def _target(pipe: Any) -> Optional[tuple[str, Callable[[Any], Any]]]:
+def _target(pipe: Any) -> Optional[tuple[str, Callable[[Any, dict], Any]]]:
     for name, needles, indices in _TARGETS:
         method = inspect.getattr_static(type(pipe), name, None)
         if not callable(method):
@@ -78,7 +91,7 @@ def lean_text_encode(pipe: Any, logger: Any = None) -> bool:
             return original(*args, **kwargs)
         handle = current.register_forward_pre_hook(_no_cache, with_kwargs = True)
         try:
-            indices = indices_of(pipe)
+            indices = indices_of(pipe, kwargs)
             if not indices:
                 return original(*args, **kwargs)
             return run_selected(current, indices, lambda: original(*args, **kwargs))

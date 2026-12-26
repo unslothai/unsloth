@@ -31,11 +31,9 @@ import re
 import sys
 from pathlib import Path
 
-# The SASS targets causal-conv1d's and mamba-ssm's setup.py emit on CUDA 13. A pin that adds or
-# removes one is a different build and fails here.
+# causal-conv1d's and mamba-ssm's CUDA 13 SASS targets
 SSM_KNOWN_ARCHS = frozenset({"75", "80", "87", "90", "100", "103", "110", "120", "121"})
 SSM_PACKAGES = ("causal-conv1d", "mamba-ssm")
-# One in the CUDA branch of each; the HIP branch does not pass it.
 LINEINFO = '"-lineinfo",'
 LINEINFO_OCCURRENCES = 1
 
@@ -81,13 +79,11 @@ def trim_ssm(
     missing = archs - present
     if missing:
         return None, f"requested SASS {sorted(missing)} is not in setup.py ({sorted(present)})"
-    # Already trimmed: only requested archs left. Untrimmed: exactly the known CUDA 13 set.
     if present != archs and present != SSM_KNOWN_ARCHS:
         return None, (
             f"setup.py emits {sorted(present, key = int)}, neither the known CUDA 13 set nor the "
             f"requested one; re-read it before bumping the pin"
         )
-    # A dropped pair becomes `pass`, so an `if` whose every target went keeps a body.
     trimmed = _GENCODE.sub(
         lambda m: m.group(0)
         if m.group("arch") in archs

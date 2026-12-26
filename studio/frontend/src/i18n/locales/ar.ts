@@ -3836,6 +3836,7 @@ export const ar = {
             vllm: "ذاكرة vLLM المؤقتة",
             unslothCompiled: "وحدات Unsloth المُصرَّفة",
             mlxDiffusion: "نماذج الصور المحوّلة لأجهزة Mac",
+            unslothFp8: "نماذج FP8 المحوّلة",
             hfXet: "ذاكرة نقل Hugging Face المؤقتة",
             hfAssets: "ذاكرة أصول Hugging Face المؤقتة",
             hfDatasets: "ذاكرة مجموعات بيانات Hugging Face المؤقتة",
@@ -9746,6 +9747,13 @@ export const ar = {
     failed: "لم يكتمل التثبيت. التفاصيل في سجل الخادم.",
     retry: "إعادة المحاولة",
     notInstalled: "لم تُثبَّت حزم Data Recipes بعد.",
+  },
+  recipeCommand: {
+    title: "هل تريد تشغيل أمر هذه الوصفة؟",
+    body: "هذه الوصفة مستوردة وتبدأ خادم MCP محليًا: يعمل الأمر أدناه على الكمبيوتر الذي يشغّل Unsloth، خارج البيئة المعزولة. شغّله فقط إذا كنت تثق بمصدر الوصفة.",
+    env: "متغيرات البيئة: {names}",
+    run: "تشغيل",
+    refused: "لم تتم الموافقة على الأمر الوارد في الوصفة المستوردة.",
   },
   projectDialog: {
     removeItem: "إزالة {name}",

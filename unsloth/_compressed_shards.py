@@ -13,6 +13,7 @@ import re
 import shutil
 
 SHARD_BYTES = 4 << 30
+_COPY_BYTES = 8 << 20
 # The limit of the safetensors library.
 MAX_HEADER_BYTES = 100_000_000
 
@@ -133,26 +134,29 @@ class _Files:
             self.open[1].close()
             self.open = None
 
-    def read(self, name):
-        import torch
-
-        key, index, rows = self.parts.get(name, (name, None, None))
+    def read_into(self, name, start, view):
         path = self.where[name]
         if self.open is None or self.open[0] != path:
             self.close()
             self.open = (path, open(path, "rb", buffering = 0))
-        start, size, dtype, shape = self.at[key]
-        if index is not None:
-            size, shape = size // shape[0], shape[1:]
-            start += index * size
-        data = torch.empty(size, dtype = torch.uint8)
-        view, done = memoryview(data.numpy()), 0
+        size, done = len(view), 0
         self.open[1].seek(start)
         while done < size:
             got = self.open[1].readinto(view[done:])
             if not got:
                 raise OSError(f"{path} ends before {name}")
             done += got
+
+    def read(self, name):
+        import torch
+
+        key, index, rows = self.parts.get(name, (name, None, None))
+        start, size, dtype, shape = self.at[key]
+        if index is not None:
+            size, shape = size // shape[0], shape[1:]
+            start += index * size
+        data = torch.empty(size, dtype = torch.uint8)
+        self.read_into(name, start, memoryview(data.numpy()))
         tensor = data.view(getattr(torch, _DTYPES[dtype])).reshape(shape)
         return tensor if rows is None else tensor[rows]
 
@@ -171,6 +175,32 @@ class _Writer:
 
         tensor = tensor.detach().cpu().contiguous()
         size = tensor.nbytes
+        dtype = {v: k for k, v in _DTYPES.items()}[str(tensor.dtype).removeprefix("torch.")]
+        self._begin(name, size, dtype, tensor.shape)
+        if size:
+            self.file.write(memoryview(tensor.reshape(-1).view(torch.uint8).numpy()))
+
+    def copy_tensor(self, name, files):
+        """Keep large unquantized tables off the heap. Expert slices still go through read()."""
+        import torch
+
+        if name in files.parts or files.at[name][1] <= _COPY_BYTES:
+            tensor = files.read(name)
+            self.add(name, tensor.bfloat16() if tensor.dtype == torch.float16 else tensor)
+            return
+        start, size, dtype, shape = files.at[name]
+        self._begin(name, size, "BF16" if dtype == "F16" else dtype, shape)
+        buffer = torch.empty(_COPY_BYTES, dtype = torch.uint8)
+        view = memoryview(buffer.numpy())
+        for offset in range(0, size, _COPY_BYTES):
+            chunk = view[: min(size - offset, _COPY_BYTES)]
+            files.read_into(name, start + offset, chunk)
+            if dtype == "F16":
+                half = buffer[: len(chunk)].view(torch.float16)
+                chunk = memoryview(half.bfloat16().view(torch.uint8).numpy())
+            self.file.write(chunk)
+
+    def _begin(self, name, size, dtype, shape):
         if self.file is not None and self.size and self.size + size > SHARD_BYTES:
             self.flush()
         if self.file is None:
@@ -179,12 +209,9 @@ class _Writer:
             self.file, self.size, self.entries = open(path, "wb"), 0, {}
             self.room = (self.left + 7) // 8 * 8
             self.file.seek(8 + self.room)
-        if size:
-            self.file.write(memoryview(tensor.reshape(-1).view(torch.uint8).numpy()))
-        dtype = {v: k for k, v in _DTYPES.items()}[str(tensor.dtype).removeprefix("torch.")]
         entry = {
             "dtype": dtype,
-            "shape": list(tensor.shape),
+            "shape": list(shape),
             "data_offsets": [self.size, self.size + size],
         }
         self.entries[name] = entry
@@ -578,8 +605,7 @@ def export(
             for key in files.where:
                 name = taken.get(key)
                 if name is None:
-                    tensor = files.read(key)
-                    writer.add(key, tensor.bfloat16() if tensor.dtype == torch.float16 else tensor)
+                    writer.copy_tensor(key, files)
                     continue
                 if name in done:
                     continue

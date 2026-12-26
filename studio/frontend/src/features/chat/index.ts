@@ -214,6 +214,7 @@ export {
   useRewindDialogStore,
 } from "./stores/rewind-dialog-store";
 export {
+  collectHiddenTurnIds,
   collectRewindTurnIds,
   defaultRewindMode,
   isRewindCommand,
@@ -645,6 +646,9 @@ export {
   publishDraft,
   subscribeDraft,
   composerDraftKey,
+  draftMemoryIsOff,
+  moveDraftMemoryOff,
+  saveDraftFiles,
   composerPasteDraftKey,
   readComposerDraft,
   readPasteDraft,
