@@ -71,6 +71,11 @@ test("the gallery is read again for each picture that comes in after Stop", asyn
   let reads = 0;
   await run.watchArrivingImages(() => (reads += 1), () => true, () => Promise.resolve());
   assert.equal(reads, 3);
+  // Not only the page's own list: a wall that lists other files too hears it.
+  assert.match(
+    readSrc("features/images/images-page.tsx"),
+    /watchArrivingImages\(\s*\(\) => notifyGalleryChanged\("images"\),/,
+  );
 });
 
 test("the notice counts the pictures that are still coming", () => {
