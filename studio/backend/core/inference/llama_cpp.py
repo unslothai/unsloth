@@ -23143,6 +23143,7 @@ class LlamaCppBackend:
         # As requested, not resolved (auto may resolve to draft-mtp).
         self._requested_spec_mode: Optional[str] = None
         self._spec_draft_n_max: Optional[int] = None
+        self._draft_count_set = False
         self._n_layers: Optional[int] = None
         # Leading dense-layer count offsets --n-cpu-moe, which counts from layer 0.
         self._n_experts: Optional[int] = None
@@ -45310,7 +45311,8 @@ class LlamaCppBackend:
         if _pin_backend() == "vulkan" and not self._vulkan_card_is_radeon(cmd[0]):
             rows = tuple(r for r in rows if r not in _QWEN4_VULKAN_ROOM_PINS)
         if (
-            getattr(self, "_spec_draft_n_max", None) is not None
+            getattr(self, "_draft_count_set", False)
+            or getattr(self, "_spec_draft_n_max", None) is not None
             or _extra_args_spec_draft_n_max(user_args or ()) is not None
             or (
                 _arch in _QWEN4_ARCHS
@@ -45772,6 +45774,11 @@ class LlamaCppBackend:
         _kv_named = cache_type_kv
         speculative_type = intent.speculative_type
         spec_draft_n_max = intent.spec_draft_n_max
+        # Auto's trial plans without the user's draft count, but must not launch or compare another one.
+        self._draft_count_set = (
+            spec_draft_n_max is not None
+            or _extra_args_spec_draft_n_max(intent.extra_args) is not None
+        )
         if _as_auto_trial and _as_auto_try.auto_draft:
             speculative_type, spec_draft_n_max = None, None
         tensor_parallel = intent.tensor_parallel

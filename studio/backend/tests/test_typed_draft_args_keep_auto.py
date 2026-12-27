@@ -203,3 +203,24 @@ def test_the_drafters_own_defaults(monkeypatch):
     assert args_repeat(["-tbd", "4"], [*mtp, "-t", "4"], 8)
     assert not args_repeat(["-td", "8"], [*mtp, "-t", "4"], 8)
     assert not args_repeat(["-td", "8"], ["llama-server", "--spec-type", "draft-dflash"], 8)
+
+
+def test_a_draft_count_set_by_hand_never_becomes_the_two_length_rule(tmp_path_factory):
+    H.needs_fork()
+    cell = "cuda-linux|qwen4_35b_a3b_q4kxl|v24|g4|r64|"
+    profiles = {"auto": AUTO}
+    for n in (3, 7):
+        profiles[f"typed{n}"] = {**AUTO, "extra_args": ["--spec-draft-n-max", str(n)]}
+        profiles[f"field{n}"] = {**AUTO, "depth": n}
+    plans = H.plan_variants(
+        tmp_path_factory.mktemp("draft_count"),
+        [([cell + p for p in profiles], {}, RELEASE)],
+        profiles,
+    )[0]
+    rule = {p: plans[cell + p][0]["env_added"].get("LLAMA_DFLASH2_P_CUM") for p in profiles}
+    assert rule.pop("auto") and not any(rule.values()), rule
+    for n in (3, 7):
+        for p in (f"typed{n}", f"field{n}"):
+            assert H.flag(plans[cell + p][2], "--spec-draft-n-max") == str(n), p
+    ctx = {p: H.flag(plans[cell + p][2], "-c") for p in profiles}
+    assert ctx["typed3"] == ctx["auto"], ctx
