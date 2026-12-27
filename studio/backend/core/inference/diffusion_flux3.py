@@ -583,6 +583,51 @@ def prepare_reference(image: Any) -> Any:
     return crop_reference_to_grid(resize_reference(image))
 
 
+# "0": the first reference keeps its own 1 MP grid, one token off the output's for 4:3, 5:4 or 21:9.
+REFERENCE_MATCH_ENV = "UNSLOTH_DIFFUSION_FLUX3_REFERENCE_MATCH"
+
+
+def reference_match_disabled() -> bool:
+    import os
+    return (os.environ.get(REFERENCE_MATCH_ENV) or "").strip().lower() in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def match_reference(image: Any, width: Optional[int], height: Optional[int]) -> Any:
+    """BFL and diffusers give the output the first reference's size. Studio rounds the output on its own, so a
+    reference within one token of it is fitted to exactly the output's grid."""
+    import math
+
+    from PIL import Image
+
+    source_w, source_h = image.size
+    if not width or not height or not source_w or not source_h or reference_match_disabled():
+        return prepare_reference(image)
+    width, height = int(width), int(height)
+    scale = math.sqrt(REFERENCE_AREA / float(source_w * source_h))
+    if (
+        width % REFERENCE_GRID
+        or height % REFERENCE_GRID
+        or abs(source_w * scale - width) > REFERENCE_GRID
+        or abs(source_h * scale - height) > REFERENCE_GRID
+    ):
+        return prepare_reference(image)
+    if (source_w, source_h) == (width, height):
+        return image
+    fit = max(width / source_w, height / source_h)
+    size = (max(width, round(source_w * fit)), max(height, round(source_h * fit)))
+    left, top = (size[0] - width) // 2, (size[1] - height) // 2
+    return image.resize(size, Image.LANCZOS).crop((left, top, left + width, top + height))
+
+
+def prepare_references(images: list, width: Optional[int], height: Optional[int]) -> list:
+    return [match_reference(images[0], width, height), *map(prepare_reference, images[1:])]
+
+
 def reference_noise(seed: int, height: int, width: int):
     """BFL draws (h * w, 128) row-major on a CPU generator and rounds to bf16; the layout must match its seeds."""
     import torch
@@ -829,10 +874,9 @@ class _Flux3KleinPipelineMixin:
             )
         row_refs = (
             [
-                [
-                    prepare_reference(ref)
-                    for ref in (refs if isinstance(refs, (list, tuple)) else [refs])
-                ]
+                prepare_references(
+                    list(refs) if isinstance(refs, (list, tuple)) else [refs], width, height
+                )
                 for refs in row_images
             ]
             if row_images is not None
@@ -852,7 +896,7 @@ class _Flux3KleinPipelineMixin:
                 kwargs["generator"] = one_generator
             if image is not None:
                 refs = list(image) if isinstance(image, (list, tuple)) else [image]
-                refs = [prepare_reference(ref) for ref in refs]
+                refs = prepare_references(refs, width, height)
                 kwargs["image"] = refs if len(refs) > 1 else refs[0]
             elif row_refs is not None and row_refs[call_index]:
                 refs = row_refs[call_index]
