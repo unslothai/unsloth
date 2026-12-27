@@ -86,6 +86,18 @@ def test_the_oldest_thoughts_go_first_and_no_message_goes():
     assert json.dumps(chat) == before
 
 
+@pytest.mark.parametrize("thought, stays", [(20, True), (400, False)])
+def test_a_few_old_thoughts_stay_while_the_reply_has_room(thought, stays):
+    chat = _chat(6, thought = thought, answer = 400)
+    size = len(_render(chat))
+    freed = size - len(_render_without(chat))
+    assert (freed < 0.08 * size) == stays
+    for share in (0.76, 0.78):
+        fitted, _ = _fit(chat, int(size / share))
+        assert (_render(fitted) == _render(chat)) == stays
+        assert [m["content"] for m in fitted] == [m["content"] for m in chat]
+
+
 def test_a_reset_chooses_as_if_the_thoughts_of_earlier_turns_were_gone():
     chat = _chat(6, thought = 200, answer = 400)
     window = _window(chat, 0.55)

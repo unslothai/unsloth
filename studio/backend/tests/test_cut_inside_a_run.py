@@ -473,14 +473,26 @@ def test_the_first_message_looks_up_what_the_run_lost(chat, tools):
 def test_the_first_message_goes_on_only_with_room_for_the_look_up(chat, reserve):
     chat = chat(reserve = reserve)
     sent, _ = chat.say("Read all files.", calls = CALLS)
-    room = WINDOW * 3 // 4 - _tokens(chat.payloads[-1]["messages"])
+    room = WINDOW * 13 // 16 - _tokens(chat.payloads[-1]["messages"])
     assert 500 < room - 100 < 3000
     _, report = chat.say("What did step 0-3 print?")
     assert report["checkpoint_started"] == (reserve > room)
     assert _look_ups(chat.payloads[-1]["messages"])
 
 
-@pytest.mark.parametrize("calls", [56, 60])
+@pytest.mark.parametrize("share, goes_on", [(0.77, True), (0.80, True), (0.83, False)])
+def test_a_message_just_over_the_line_does_not_have_the_run_read_again(chat, share, goes_on):
+    chat = chat(thought = "Read on. ")
+    chat.say("Read all files.", calls = CALLS)
+    before = _own(chat.say("Go on.")[0][-1])
+    rows = [m for m in chat.payloads[-1]["messages"] if "conv_recall" not in json.dumps(m)]
+    size = _tokens([*rows, {"content": "Done."}, {}])
+    assert size < WINDOW * 0.7
+    sent, _ = chat.say("x" * 3 * int(WINDOW * share - size))
+    assert (_own(sent[0])[: len(before)] == before) == goes_on
+
+
+@pytest.mark.parametrize("calls", [56, 64])
 def test_names_of_files_and_rules_in_the_prompt_leave_the_look_up_its_room(
     chat, monkeypatch, calls
 ):
@@ -491,7 +503,7 @@ def test_names_of_files_and_rules_in_the_prompt_leave_the_look_up_its_room(
     _, report = chat.say("Read all files.", calls = calls)
     before, first = chat.payloads[-1]["messages"], len(chat.payloads)
     assert "plan.txt" in before[0]["content"] and report["boundary_notes"]
-    goes_on = WINDOW * 3 // 4 - _tokens(before) > 2100
+    goes_on = WINDOW * 13 // 16 - _tokens(before) > 2100
     assert goes_on == (calls == 56)
     _, after = chat.say("What did step 2-3 print?")
     assert after["checkpoint_started"] != goes_on

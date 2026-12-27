@@ -32,6 +32,7 @@ from core.inference.context_window import (
     compact_refused_tool_arguments,
     estimate_message_tokens,
     prompt_budget,
+    reply_lends,
     source_of,
 )
 from core.inference.cut_thought import notes_alone
@@ -1620,9 +1621,11 @@ def fit_as_sent(
     target = prompt_budget(context_length, max_tokens)
     if prompt is None:
         return None
+    # Built anew, all of it is read again: it stays while the reply can lend it the room.
+    most = target + reply_lends(context_length, max_tokens)
     # Its first message may ask for lost calls and needs room to look them up.
     looks_back = turn_record.first_after
-    if (after := count_tokens(prompt)) > target - (reserve_tokens if looks_back else 0):
+    if (after := count_tokens(prompt)) > most - (reserve_tokens if looks_back else 0):
         return None
     before = max(target + 1, sum(map(estimate_message, messages)))
     if turn_record.over < target:
