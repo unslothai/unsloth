@@ -92,7 +92,7 @@ test("a chat asks only when Stop came while a connected model was drawing", () =
   const at = adapter.indexOf("chatStillOrderedNotice(temporary)");
   assert.match(
     adapter.slice(at - 700, at),
-    /isExternalModelId\(createImageGenerator\) &&\s*toolCallParts\.some\(\(part\) => part\.toolName === "generate_image" && part\.result === undefined\)/,
+    /isExternalModelId\(createImageGenerator\) &&\s*toolCallParts\.some\(\(part\) => PICTURE_CHAT_TOOLS\.has\(part\.toolName\) && part\.result === undefined\)/,
   );
 });
 

@@ -121,6 +121,7 @@ import { shownBrowserChat } from "@/features/browser/panel-availability";
 import { projectHasSources } from "@/features/rag/api/rag-api";
 import {
   IMAGE_SENTINEL_TOOLS,
+  PICTURE_CHAT_TOOLS,
   SANDBOX_FILE_TOOLS,
   SANDBOX_RUN_TOOLS,
   editedSandboxReceiptPath,
@@ -7363,7 +7364,7 @@ export function createOpenAIStreamAdapter(
         }
         if (
           isExternalModelId(createImageGenerator) &&
-          toolCallParts.some((part) => part.toolName === "generate_image" && part.result === undefined)
+          toolCallParts.some((part) => PICTURE_CHAT_TOOLS.has(part.toolName) && part.result === undefined)
         ) {
           const temporary = !!resolvedThreadId && isThreadIncognito(resolvedThreadId);
           void import("@/features/images/connection-run")

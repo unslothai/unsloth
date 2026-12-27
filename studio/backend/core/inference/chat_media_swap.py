@@ -56,7 +56,9 @@ paid_question: ContextVar[Any] = ContextVar("chat_paid_question", default = None
 
 def ask_before_paid(tool_name: str) -> Any:
     """The question this call must put to the user first, or None."""
-    question = paid_question.get() if tool_name == "generate_image" else None
+    from core.inference.media_chat_tools import PICTURE_CHAT_TOOLS
+
+    question = paid_question.get() if tool_name in PICTURE_CHAT_TOOLS else None
     return question if question is not None and question.is_open() else None
 
 

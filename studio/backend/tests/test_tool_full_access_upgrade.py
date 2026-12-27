@@ -335,7 +335,10 @@ def test_current_and_later_calls_use_confirmed_live_permissions(monkeypatch, loo
 
 @pytest.mark.parametrize("loop", ["safetensors", "llama_cpp", "studio"])
 @pytest.mark.parametrize("decision", ["allow", "deny"])
-def test_paid_pictures_ask_once_per_reply_in_every_permission_mode(monkeypatch, loop, decision):
+@pytest.mark.parametrize("tool", ["generate_image", "edit_picture"])
+def test_paid_pictures_ask_once_per_reply_in_every_permission_mode(
+    monkeypatch, loop, decision, tool
+):
     from core.inference import chat_media_swap, hosted_images
     from storage import providers_db
 
@@ -358,7 +361,7 @@ def test_paid_pictures_ask_once_per_reply_in_every_permission_mode(monkeypatch, 
             monkeypatch,
             lambda name, arguments, **_kwargs: made.append(name) or "Generated",
             answer,
-            name = "generate_image",
+            name = tool,
             mode = "off",
             starts = starts,
         )
@@ -394,6 +397,7 @@ def test_only_a_provider_that_charges_is_asked_about(monkeypatch):
         question = hosted_images.PaidQuestion(f"external::{provider}::flux")
         token = chat_media_swap.paid_question.set(question)
         asked[provider] = chat_media_swap.ask_before_paid("generate_image") is not None
+        assert (chat_media_swap.ask_before_paid("edit_picture") is not None) is asked[provider]
         assert chat_media_swap.ask_before_paid("python") is None
         chat_media_swap.paid_question.reset(token)
     assert asked == {"cloud": True, "lan": False, "name": False, "here": False, "gone": False}

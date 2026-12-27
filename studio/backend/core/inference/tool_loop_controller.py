@@ -24,7 +24,7 @@ from core.inference.mcp_images import (
     mark_as_taken,
     split_images as split_mcp_images,
 )
-from core.inference.media_chat_tools import CANNOT_EDIT, MEDIA_CHAT_TOOLS
+from core.inference.media_chat_tools import CANNOT_EDIT, MEDIA_CHAT_TOOLS, PICTURE_CHAT_TOOLS
 from core.inference.tool_facts import (
     ASK_USER_TOOL_NAME,
     REPEATABLE,
@@ -1012,7 +1012,7 @@ def awaiting_approval_status(tool_name: str) -> str:
         return "Waiting for approval: command"
     if tool_name == "edit_file":
         return "Waiting for approval: file edit"
-    if tool_name == "generate_image":
+    if tool_name in PICTURE_CHAT_TOOLS:
         return "Waiting for approval: image"
     if tool_name == COMPUTER_TOOL_NAME:
         return "Waiting for approval: computer use"

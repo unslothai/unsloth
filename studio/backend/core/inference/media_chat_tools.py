@@ -8,6 +8,7 @@ from typing import Optional
 
 # edit_picture comes with generate_image, in a chat that holds a picture.
 MEDIA_CHAT_TOOLS = frozenset({"generate_image", "edit_picture", "generate_video"})
+PICTURE_CHAT_TOOLS = MEDIA_CHAT_TOOLS - {"generate_video"}
 
 # Not an "Error: ..." text: the loop would tell the model to try another way, a new picture passed off as the changed
 # one. The picture tools are not offered again in that reply (ToolLoopController): a small model repeated this order.
