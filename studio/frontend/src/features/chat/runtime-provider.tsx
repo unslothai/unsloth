@@ -258,7 +258,7 @@ import {
   compactionAnchorToolCallId,
   mergeContextTruncation,
 } from "./utils/context-truncation";
-import { retainSavedDraft, useChatSplitStore } from "./stores/chat-split-store";
+import { queueThreads, retainSavedDraft, useChatSplitStore } from "./stores/chat-split-store";
 import { registerLiveThreadView } from "./utils/live-thread-head";
 import {
   cancelReplyFinishedNotification,
@@ -4599,6 +4599,7 @@ function CancelRegistrar({ splitPane }: { splitPane: boolean }): ReactElement | 
     const id = remoteThreadId ?? mainThreadId;
     const local = runtime?.threads.getById(mainThreadId);
     const register = () => {
+      if (local && remoteThreadId) queueThreads.set(remoteThreadId, local);
       if (splitPane && local) splitThreads.set(id, local);
       for (const threadId of threadIds) {
         useChatRuntimeStore.getState().registerThreadCancel(threadId, cancel);
@@ -4608,9 +4609,10 @@ function CancelRegistrar({ splitPane }: { splitPane: boolean }): ReactElement | 
     let unsubscribeMirror: (() => void) | undefined;
     if (source?.getState().isRunning && local) {
       // Local live runs are excluded from backend history recovery.
+      queueThreads.set(id, source);
       const unregisterStop = registerRecoveredRunStop(id, () => source.cancelRun());
       const releaseIfIdle = () => {
-        if (!source.getState().isRunning && !usePromptQueueUI.getState().byThreadId[id]) {
+        if (!source.getState().isRunning) {
           unsubscribeMirror?.();
           unsubscribeMirror = undefined;
           register();
@@ -4638,11 +4640,10 @@ function CancelRegistrar({ splitPane }: { splitPane: boolean }): ReactElement | 
       const unsubscribeLocal = local.subscribe(() => {
         if (lastSourceHead && local.getState().messages.at(-1)?.id !== lastSourceHead) branched = true;
       });
-      const unsubscribeQueue = usePromptQueueUI.subscribe(releaseIfIdle);
       unsubscribeMirror = () => {
         unsubscribe();
         unsubscribeLocal();
-        unsubscribeQueue();
+        if (queueThreads.get(id) === source) queueThreads.delete(id);
         unregisterStop();
       };
       mirror();
@@ -4651,6 +4652,7 @@ function CancelRegistrar({ splitPane }: { splitPane: boolean }): ReactElement | 
     }
     return () => {
       if (unsubscribeMirror) return unsubscribeMirror();
+      if (queueThreads.get(id) === local) queueThreads.delete(id);
       if (splitThreads.get(id) === local) splitThreads.delete(id);
       const store = useChatRuntimeStore.getState();
       let thread = null;

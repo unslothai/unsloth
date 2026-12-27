@@ -587,7 +587,7 @@ type Sender = {
 };
 
 function targetFactory<T = Sender>(deps: object): () => Promise<T> {
-  return createCallback(targetFactoryJs, { splitOpen: false, inactivePane: false, projectScope: null, ...deps });
+  return createCallback(targetFactoryJs, { queueThreads: new Map(), splitOpen: false, inactivePane: false, projectScope: null, ...deps });
 }
 
 function queueTargetDeps(settings: object, append: (message: { attachments: object[] }) => void = () => {}) {
@@ -622,6 +622,18 @@ function queueTargetDeps(settings: object, append: (message: { attachments: obje
     getAuthSessionEpoch: () => 0,
   };
 }
+
+test("a saved queue follows the live thread when it moves panes", async () => {
+  const deps = queueTargetDeps({ params: { checkpoint: "local" }, draftMemoryOff: [] });
+  const queueThreads = new Map();
+  const target = await targetFactory<{ cancelActiveRun(): void }>({ ...deps, queueThreads })();
+  let cancelled = "";
+  for (const pane of ["source", "split"]) {
+    queueThreads.set("chat", { cancelRun: () => { cancelled = pane; } });
+    target.cancelActiveRun();
+    assert.equal(cancelled, pane);
+  }
+});
 
 test("a split queue cannot recapture another pane's settings or pending defaults", async () => {
   for (const inactivePane of [true, false]) {

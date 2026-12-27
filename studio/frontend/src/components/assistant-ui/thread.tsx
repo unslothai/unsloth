@@ -2,7 +2,7 @@
 import "@/i18n/en/surfaces";
 import { useBoundRun } from "@/features/chat/use-bound-run";
 import { ChatActiveContext } from "@/features/chat/runtime-provider";
-import { mainThreadId, useChatSplitStore } from "@/features/chat/stores/chat-split-store";
+import { mainThreadId, queueThreads, useChatSplitStore } from "@/features/chat/stores/chat-split-store";
 import { MemoryToolUI } from "./tool-ui-memory";
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
@@ -4819,12 +4819,17 @@ const Composer: FC<{
       ]);
     };
     const getThreadRuntime = () => {
+      const ids = getQueueThreadIds();
+      for (const id of ids) {
+        const owner = queueThreads.get(id);
+        if (owner) return owner;
+      }
       const runtime =
         assistantRuntime ?? aui.threads().__internal_getAssistantRuntime?.();
       if (!runtime) {
         return null;
       }
-      for (const id of getQueueThreadIds()) {
+      for (const id of ids) {
         try {
           const thread = runtime.threads.getById(id);
           thread.getState();
@@ -5585,12 +5590,12 @@ const Composer: FC<{
       cancelPreStreamRunForThreadIds(preStreamThreadIds);
       if (!steer.cancelRun) return;
       try {
-        aui.thread().cancelRun();
+        if (!stopRecoveredRun(referenceThreadId)) aui.thread().cancelRun();
       } catch {
         // Already ended.
       }
     },
-    [aui, preStreamThreadIds],
+    [aui, preStreamThreadIds, referenceThreadId],
   );
 
   const sendWithoutFailedFiles = useCallback(async () => {
@@ -10328,25 +10333,28 @@ const EditComposer: FC = () => {
   const sendShortcut = useChatPreferencesStore((s) => s.sendShortcut);
   const editMultiline = useAuiState(({ composer }) => composer.text.includes("\n"));
   const { inputProps, isComposingRef } = useImeComposerInputHandlers();
-  const resendAfterCancelRef = useRef(false);
+  const resendAfterCancelRef = useRef<string | null>(null);
+  const running = useAuiState(({ thread }) => thread.isRunning);
+  const itemId = useAuiState(({ threadListItem }) => threadListItem.id);
   const researchActive = useThreadResearchActive();
   const editEmpty = useAuiState(({ composer }) => composer.isEmpty);
   const inCharacterChat = useInCharacterChat();
 
-  useAuiEvent("thread.runEnd", () => {
-    if (!resendAfterCancelRef.current) {
-      return;
-    }
-    resendAfterCancelRef.current = false;
-    aui.composer().send({ startRun: true });
-  });
+  // A mirrored run updates the snapshot but emits no local runEnd.
+  useEffect(() => {
+    if (running || !resendAfterCancelRef.current) return;
+    const target = resendAfterCancelRef.current;
+    resendAfterCancelRef.current = null;
+    if (target === itemId) aui.composer().send({ startRun: true });
+  }, [aui, itemId, running]);
 
   // ComposerPrimitive.Root's Enter sends without startRun, dropping an unchanged edit.
   const submitEdit = useCallback(() => {
     if (isComposingRef.current) return;
     if (aui.thread().getState().isRunning) {
-      resendAfterCancelRef.current = true;
-      aui.thread().cancelRun();
+      const { id, remoteId } = aui.threadListItem().getState();
+      resendAfterCancelRef.current = id;
+      if (!stopRecoveredRun(remoteId)) aui.thread().cancelRun();
       return;
     }
     aui.composer().send({ startRun: true });

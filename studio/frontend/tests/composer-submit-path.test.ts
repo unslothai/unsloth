@@ -267,6 +267,8 @@ for (const [active, behavior] of [
     const steerParkedSend = createCallback(steerParkedSendCallback, {
       ...deps,
       parkedSendSteer,
+      referenceThreadId: "chat",
+      stopRecoveredRun: () => false,
       cancelPreStreamRunForThreadIds: () => calls.push("cancel-pre-stream"),
     });
     const reading = createCallback(releaseCallback, {

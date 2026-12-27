@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { ThreadRuntime } from "@assistant-ui/react";
 import { create } from "zustand";
 
 import { hasPreStreamRunReservation } from "../utils/pre-stream-run-reservation.ts";
+
+// A paused queue can outlive the pane where it was created.
+export const queueThreads = new Map<string, ThreadRuntime>();
 
 export type ChatSplit = {
   threadId: string;
