@@ -1671,7 +1671,7 @@ class ToolLoopController:
         self._pictures = None
         if pictures:
             from .chat_media_swap import PictureBatch
-            self._pictures = PictureBatch()
+            self._pictures = PictureBatch(pictures)
 
     def before_tool(self, decision: ToolCallDecision) -> None:
         if self._pictures is None:
