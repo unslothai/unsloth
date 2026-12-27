@@ -6018,6 +6018,7 @@ export function ChatPage({
         >
         {baseView ? (
           <div
+            data-main-chat-pane=""
             className={
               baseBackgrounded
                 ? "hidden"

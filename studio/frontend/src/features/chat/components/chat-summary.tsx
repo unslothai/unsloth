@@ -899,7 +899,7 @@ function EnvironmentSection({ git, onClose }: { git: ProjectGit; onClose: () => 
   const t = useT();
   const checkpoint = useChatRuntimeStore((state) => state.params.checkpoint);
   const variant = useChatRuntimeStore((state) => state.activeGgufVariant);
-  const projectId = useChatRuntimeStore((state) => state.activeProjectId);
+  const projectId = useFilesProjectId();
   const { projects } = useChatProjects();
   const project = projectId ? projects.find((entry) => entry.id === projectId) : undefined;
   const folder = (project?.workingFolderDisplay ?? project?.workingFolder)

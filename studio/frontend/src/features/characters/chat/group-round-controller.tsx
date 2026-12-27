@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { markAutomaticRunStart } from "@/components/assistant-ui/automatic-run-start";
+import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { threadAutoReads } from "@/features/chat/voice/speech-routing";
 import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
 import { useAui, useAuiState } from "@assistant-ui/react";
@@ -52,7 +53,17 @@ export function GroupRoundController({ focused }: { focused: boolean }) {
     const startedAt = Date.now();
     let heard = false;
     let timer = 0;
+    let resume: (() => void) | undefined;
     const advance = () => {
+      const state = useChatRuntimeStore.getState();
+      if (state.activeThreadId !== threadId || state.threadScopedSettingsPending) {
+        resume = useChatRuntimeStore.subscribe((s) => {
+          if (s.activeThreadId !== threadId || s.threadScopedSettingsPending) return;
+          resume?.();
+          timer = window.setTimeout(advance, SETTLE_MS);
+        });
+        return;
+      }
       if (narrated) {
         const speaking = Boolean(aui.thread().getState().speech);
         heard ||= speaking;
@@ -69,6 +80,7 @@ export function GroupRoundController({ focused }: { focused: boolean }) {
     };
     timer = window.setTimeout(advance, SETTLE_MS);
     return () => {
+      resume?.();
       window.clearTimeout(timer);
       advancing.delete(threadId);
     };

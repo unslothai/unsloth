@@ -2166,6 +2166,10 @@ export function AppSidebar() {
       storeThreadId ??
       undefined
     : undefined;
+  const splitFocused = useChatRuntimeStore((s) =>
+    visibleSplitThreadId !== null && s.activeThreadId === visibleSplitThreadId,
+  );
+  const actionThreadId = splitFocused ? visibleSplitThreadId : activeThreadId;
   const approvalWaitingElsewhere = useMemo(() => {
     if (!activeThreadId) return approvalWaitingThreadIds;
     const open = allChatItems.find((item) => item.id === activeThreadId);
@@ -2645,7 +2649,7 @@ export function AppSidebar() {
       projectItems: belowPinnedChatItems,
       recentItems: visibleRecentItems,
       attentionItemIds,
-      activeItemId: activeThreadId ?? null,
+      activeItemId: actionThreadId ?? null,
     });
   }, [
     publishLists,
@@ -2653,22 +2657,22 @@ export function AppSidebar() {
     belowPinnedChatItems,
     visibleRecentItems,
     attentionItemIds,
-    activeThreadId,
+    actionThreadId,
   ]);
   const chordTargetRef = useRef<string | null>(null);
   const lastRecentId = visibleRecentItems[visibleRecentItems.length - 1]?.id;
   const loadMoreRecents = recentsPages?.hasMore ? recentsPages.loadMore : undefined;
   useEffect(() => {
-    if (!activeThreadId || chordTargetRef.current !== activeThreadId) return;
-    if (activeThreadId === lastRecentId) void loadMoreRecents?.();
-  }, [activeThreadId, lastRecentId, loadMoreRecents]);
+    if (!actionThreadId || chordTargetRef.current !== actionThreadId) return;
+    if (actionThreadId === lastRecentId) void loadMoreRecents?.();
+  }, [actionThreadId, lastRecentId, loadMoreRecents]);
   useEffect(() => {
-    if (!activeThreadId || chordTargetRef.current !== activeThreadId) return;
+    if (!actionThreadId || chordTargetRef.current !== actionThreadId) return;
     for (const [name, list] of Object.entries(chatRowLists)) {
       if (name === "recents" || name.startsWith("latest:") || !list.hasMore) continue;
-      if (list.rows[list.rows.length - 1]?.id === activeThreadId) void list.loadMore();
+      if (list.rows[list.rows.length - 1]?.id === actionThreadId) void list.loadMore();
     }
-  }, [activeThreadId, chatRowLists]);
+  }, [actionThreadId, chatRowLists]);
 
   const projectRowIds = useMemo(
     () => sidebarProjectRecords.map((project) => project.id),
@@ -4508,7 +4512,10 @@ export function AppSidebar() {
     clearSelection();
     clearChatNotifications(item);
     noteViewed(item.id);
-    if (item.type === "single" && item.id === visibleSplitThreadId && focusSplitComposer()) {
+    if (item.type === "single" && (
+      (item.id === visibleSplitThreadId && focusSplitComposer("right")) ||
+      (splitFocused && item.id === activeThreadId && focusSplitComposer("left"))
+    )) {
       closeMobileIfOpen();
       return;
     }
@@ -4544,8 +4551,8 @@ export function AppSidebar() {
   }, []);
 
   const activeChatItem = useMemo(
-    () => allChatItems.find((item) => item.id === activeThreadId) ?? null,
-    [allChatItems, activeThreadId],
+    () => allChatItems.find((item) => item.id === actionThreadId) ?? null,
+    [allChatItems, actionThreadId],
   );
   const withActiveChat = (fn: (item: SidebarItem) => void) => {
     if (!activeChatItem) {

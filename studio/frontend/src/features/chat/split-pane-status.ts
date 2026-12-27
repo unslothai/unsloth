@@ -38,9 +38,10 @@ export function useSplitPaneStatus(
   return generating || running || starting ? "generating" : "idle";
 }
 
-export function focusSplitComposer(): boolean {
+export function focusSplitComposer(side: "left" | "right"): boolean {
+  const pane = side === "right" ? "[data-split-chat-pane]" : "[data-main-chat-pane]";
   const input = document.querySelector<HTMLElement>(
-    `[data-split-chat-pane] ${COMPOSER_SURFACE}`,
+    `${pane} ${COMPOSER_SURFACE}`,
   );
   if (!input || input.closest("[inert]") || !input.getClientRects().length)
     return false;
