@@ -4142,11 +4142,17 @@ def _rewrap_compiled(source: Any, replica: Any) -> None:
         guard_compiled_blocks(replica)
     from . import diffusion_block_restride
 
-    if any(
-        diffusion_block_restride.is_wrapped(getattr(m, "_compiled_call_impl", None))
+    compiled = [getattr(m, "_compiled_call_impl", None) for m in source.modules()]
+    # compiled below an offload hook: the wrappers moved into the hook with the compile
+    compiled += [
+        getattr(m.__dict__.get("_unsloth_below_hook_ref"), "forward", None)
         for m in source.modules()
-    ):
+    ]
+    if any(map(diffusion_block_restride.is_wrapped, compiled)):
         diffusion_block_restride.install(replica)
+    if any(getattr(fn, "_unsloth_stg_adapter", False) for fn in compiled):
+        from .video_ltx2 import install_stg_compile_adapter
+        install_stg_compile_adapter(replica)
 
 
 _ADAPTER_ATTRS = (

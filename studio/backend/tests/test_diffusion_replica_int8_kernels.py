@@ -107,31 +107,43 @@ class Net(torch.nn.Module):
         return x
 
 
-def _streamed_and_compiled(monkeypatch):
+def _compiled(
+    monkeypatch,
+    cls = Net,
+    streamed = True,
+    fullgraph = False,
+    prepare = None,
+):
+    """streamed: as a load with offload leaves the blocks, compiled inside the hook, _compiled_call_impl empty."""
     hooks = pytest.importorskip("diffusers.hooks")
     monkeypatch.setattr(torch.nn.Module, "compile", torch.nn.Module.compile)
     assert mg.install_compile_recorder()
-    net = Net().eval()
-    kwargs = {"backend": "eager", "fullgraph": False}
+    net = cls().eval()
+    kwargs = {"backend": "eager", "fullgraph": fullgraph}
     try:
-        hooks.apply_group_offloading(
-            net,
-            onload_device = torch.device("cpu"),
-            offload_type = "block_level",
-            num_blocks_per_group = 1,
-        )
+        if streamed:
+            hooks.apply_group_offloading(
+                net,
+                onload_device = torch.device("cpu"),
+                offload_type = "block_level",
+                num_blocks_per_group = 1,
+            )
     except RuntimeError as exc:
         pytest.skip(f"diffusers group offload unavailable here: {exc}")
     for block in net.blocks:
         block.compile(**kwargs)
     net._unsloth_regional_compile_kwargs = kwargs
+    if prepare is not None:
+        prepare(net)
+    if not streamed:
+        return net
     assert bg.compile_below_offload_hooks(net) == 2
     assert all(b._compiled_call_impl is None for b in net.blocks)
     return net
 
 
 def test_the_copy_of_blocks_compiled_below_their_hooks_is_compiled(monkeypatch):
-    net = _streamed_and_compiled(monkeypatch)
+    net = _compiled(monkeypatch)
     x = torch.randn(3, 16)
     replica = mg.build_replica(net, "cpu")
     assert replica._unsloth_replica_compiled == 2
@@ -142,8 +154,67 @@ def test_the_copy_of_blocks_compiled_below_their_hooks_is_compiled(monkeypatch):
         assert torch.equal(replica(x), net(x))
 
 
+class LTX2VideoTransformerBlock(Block):
+    def forward(
+        self,
+        x,
+        all_perturbed = None,
+    ):
+        # fullgraph refuses this branch on a tensor
+        return x if all_perturbed else super().forward(x)
+
+
+class LtxNet(Net):
+    _repeated_blocks = ["LTX2VideoTransformerBlock"]
+
+    def __init__(self):
+        super().__init__()
+        self.blocks = torch.nn.ModuleList(LTX2VideoTransformerBlock() for _ in range(2))
+
+    def forward(
+        self,
+        x,
+        all_perturbed = None,
+    ):
+        for block in self.blocks:
+            x = block(x, all_perturbed = all_perturbed)
+        return x
+
+
+@pytest.mark.parametrize("streamed", [True, False])
+def test_a_video_copy_keeps_the_adapter_of_its_compiled_blocks(monkeypatch, streamed):
+    from core.inference import diffusion_speed
+    from core.inference.video_ltx2 import install_stg_compile_adapter
+
+    def prepare(net):
+        assert diffusion_speed.guard_compiled_blocks(net) == 2
+        assert install_stg_compile_adapter(net) == 2
+
+    net = _compiled(monkeypatch, LtxNet, streamed, fullgraph = True, prepare = prepare)
+    replica = mg.build_replica(net, "cpu")
+    x = torch.randn(3, 16)
+    with torch.no_grad():
+        for flag in (torch.tensor(False), torch.tensor(True)):
+            want = x if flag else LtxNet.forward(net, x)
+            assert torch.equal(replica(x, all_perturbed = flag), want)
+    assert replica._unsloth_compile_guard.error is None
+
+
+def test_a_flux_copy_keeps_the_slice_layout_of_a_block_compiled_below_its_hook(monkeypatch):
+    from core.inference import diffusion_block_restride as restride
+
+    net, installed = _compiled(monkeypatch), []
+    monkeypatch.setattr(restride, "install", lambda t, logger = None: installed.append(t))
+    mg.build_replica(net, "cpu")
+    assert not installed
+    ref = net.blocks[0]._unsloth_below_hook_ref
+    ref.forward = restride.wrap(ref.forward)
+    replica = mg.build_replica(net, "cpu")
+    assert installed == [replica]
+
+
 def test_a_source_whose_compile_was_taken_back_gives_an_eager_copy(monkeypatch):
-    net = _streamed_and_compiled(monkeypatch)
+    net = _compiled(monkeypatch)
     for block in net.blocks:
         block._unsloth_below_hook_ref.forward = types.MethodType(Block.forward, block)
     replica = mg.build_replica(net, "cpu")
@@ -153,7 +224,7 @@ def test_a_source_whose_compile_was_taken_back_gives_an_eager_copy(monkeypatch):
 def test_the_stop_hooks_of_the_idle_pass_do_not_rule_the_copy_out(monkeypatch):
     from core.inference import diffusion_bg_compile
 
-    net = _streamed_and_compiled(monkeypatch)
+    net = _compiled(monkeypatch)
     stops = []
     restore = diffusion_bg_compile.stop_between(net.blocks, lambda *a: stops.append(1))
     assert mg._hooks_present(net) is None
