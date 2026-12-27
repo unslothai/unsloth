@@ -2856,9 +2856,9 @@ def _native_condition_images(
     from PIL import Image
 
     from core.inference.diffusion_conditioning import (
-        MIN_OUTPUT_SIDE,
         check_output_size,
         decode_condition_images,
+        fit_photo_to_output,
         match_source_size,
     )
 
@@ -2869,29 +2869,11 @@ def _native_condition_images(
         width, height = _layered_canvas_size(fam, snapped)
         if images[0].size != (width, height):
             images[0] = images[0].resize((width, height), Image.LANCZOS)
-    elif source_sized:
-        multiple = int(getattr(fam, "dimension_multiple", 16) or 16)
-        sw, sh = images[0].size
-        max_side = int(getattr(fam, "max_output_side", 2048) or 2048)
-        max_pixels = int(getattr(fam, "max_output_pixels", 2048 * 2048) or 2048 * 2048)
-        up = max(1.0, MIN_OUTPUT_SIDE / float(min(sw, sh)))
-        fit = min(up, max_side / float(max(sw, sh)), math.sqrt(max_pixels / float(sw * sh)))
-        # Same rounding as diffusion._snap_to_multiple.
-        floor = -(-MIN_OUTPUT_SIDE // multiple) * multiple if up > 1.0 else multiple
-        width = max(floor if sw <= sh else multiple, int(round(sw * fit / multiple)) * multiple)
-        height = max(floor if sh <= sw else multiple, int(round(sh * fit / multiple)) * multiple)
-        width = min(width, max_side // multiple * multiple)
-        height = min(height, max_side // multiple * multiple)
-        while width * height > max_pixels:
-            if width >= height:
-                width -= multiple
-            else:
-                height -= multiple
-        if (width, height) != (sw, sh):
-            images[0] = images[0].resize((width, height), Image.LANCZOS)
     elif width is None or height is None:
         width, height = match_source_size(fam, images[0].size, 1024)
     check_output_size(fam, int(width), int(height))
+    if getattr(fam, "name", None) == "flux.1-kontext":
+        images[0] = fit_photo_to_output(images[0], int(width), int(height))
     if getattr(fam, "edit_output_size", False) and images[0].size != (width, height):
         # Off by the grid's rounding only: scale it, the padding below would add a white border.
         sw, sh = images[0].size
@@ -4205,7 +4187,16 @@ def _vae_tile(
     )
 
 
-def _request_ref_image_args(state: Any, has_refs: bool) -> Optional[str]:
+def _request_ref_image_args(
+    state: Any,
+    has_refs: bool,
+    width: int = 0,
+    height: int = 0,
+) -> Optional[str]:
+    area = int(width) * int(height)
+    if has_refs and area > 1024 * 1024 and state.family.name == "flux.1-kontext":
+        # sd.cpp reads the photo at 1 MP at most, which puts it small into the corner of a larger output.
+        return f"vae_input_max_pixels={area}"
     return sd_cpp_args_mod.ref_image_args_for_family(
         getattr(getattr(state, "family", None), "name", None), has_refs
     )
@@ -6529,7 +6520,7 @@ class SdCppDiffusionBackend:
                     qwen_image_layers = layers,
                     hires = hires_payload,
                     extra_sample_args = _request_extra_sample_args(state),
-                    ref_image_args = _request_ref_image_args(state, bool(ref_pngs)),
+                    ref_image_args = _request_ref_image_args(state, bool(ref_pngs), width, height),
                     vae_tile = _vae_tile(state, state.server, out_w, out_h, bool(ref_pngs)),
                     preview = SERVER_PREVIEW_MODE if show_preview else None,
                     **redraw_fields,
@@ -6976,7 +6967,7 @@ class SdCppDiffusionBackend:
         extra_sample_args = _request_extra_sample_args(state)
         if extra_sample_args:
             extra_args += ["--extra-sample-args", extra_sample_args]
-        ref_image_args = _request_ref_image_args(state, bool(ref_pngs))
+        ref_image_args = _request_ref_image_args(state, bool(ref_pngs), width, height)
         if ref_image_args:
             extra_args += ["--ref-image-args", ref_image_args]
 
