@@ -197,6 +197,7 @@ def ada(monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: (8, 9))
     monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    monkeypatch.setattr(torch, "__version__", torch.__version__.split("+")[0])
 
 
 def test_call_site_prices_flux3_only(ada):
@@ -210,6 +211,117 @@ def test_call_site_prices_flux3_only(ada):
     for name in ("flux.2-klein", "qwen-image-edit", "flux.1"):
         if name in _FAM:
             assert diff._flux3_guard_denoise_mib(_FAM[name], _state("int8"), *args) is None
+
+
+@pytest.mark.parametrize("name,quant", [("flux.3-klein", "int8"), ("flux.3-klein-base", None)])
+def test_a_photo_read_at_the_output_size_is_priced_by_its_own_tokens(ada, name, quant):
+    def price(
+        size,
+        width,
+        height,
+        extra = 0,
+    ):
+        return diff._flux3_guard_denoise_mib(
+            _FAM[name],
+            _state(quant),
+            _Target(),
+            True,
+            extra,
+            width,
+            height,
+            1,
+            source_size = size,
+        )
+
+    rate = (76 if quant else 116) * 1.25 / 1024
+    for width, height in ((1776, 1328), (2016, 1520)):
+        tokens = width * height // 256
+        assert price((4032, 3024), width, height) == pytest.approx((2 * tokens + 512) * rate, abs = 1)
+        assert price((4032, 3024), width, height, 2) == pytest.approx(
+            (2 * tokens + 2 * 4096 + 512) * rate, abs = 1
+        )
+        assert price((3024, 4032), width, height) == price(None, width, height)
+        assert price(None, width, height) == pytest.approx((tokens + 4096 + 512) * rate, abs = 1)
+    assert price((4032, 3024), 592, 448) == price(None, 592, 448)
+
+
+@pytest.mark.parametrize("free,action", [(9_000, "tile"), (4_500, "refuse")])
+def test_a_2k_edit_on_a_small_card_tiles_or_is_refused(ada, free, action):
+    denoise = diff._flux3_guard_denoise_mib(
+        _FAM["flux.3-klein-base"],
+        _state(None),
+        _Target(),
+        True,
+        0,
+        2016,
+        1520,
+        1,
+        source_size = (4032, 3024),
+    )
+    verdict = _verdict(
+        free = free,
+        family = "flux.3-klein-base",
+        refs = 2016 * 1520 / MP,
+        denoise = denoise,
+        width = 2016,
+        height = 1520,
+        total = 12_282,
+    )
+    assert verdict.action == action
+
+
+# RTX 3060 12 GB, klein INT8 compiled: (photo, None = read at 1 MP), output, blocks streamed, step peak in MiB.
+MEASURED_3060 = [
+    (None, (2016, 1520), False, 1473),
+    ((4032, 3024), (2016, 1520), True, 2547),
+    (None, (1328, 1776), False, 1161),
+    ((3024, 4032), (1328, 1776), False, 1475),
+]
+
+
+def _streaming_pipe(monkeypatch, streams):
+    group = types.SimpleNamespace(stream = object(), _unsloth_resident = not streams)
+    monkeypatch.setattr(diff, "_offload_groups", lambda module: [group])
+    monkeypatch.setattr(dm, "_stream_window_mib", lambda pipe: 702)
+    return types.SimpleNamespace(transformer = object())
+
+
+@pytest.mark.parametrize("size,output,streams,peak", MEASURED_3060)
+def test_priced_step_covers_the_peaks_of_a_streamed_transformer(
+    ada, monkeypatch, size, output, streams, peak
+):
+    state = _state("int8")
+    args = (_FAM["flux.3-klein"], state, _Target(), True, 0, *output, 1)
+    alone = diff._flux3_guard_denoise_mib(*args, source_size = size)
+    state.pipe = _streaming_pipe(monkeypatch, streams)
+    priced = diff._flux3_guard_denoise_mib(*args, source_size = size)
+    assert priced == alone + (702 if streams else 0)
+    assert priced >= peak
+
+
+@pytest.mark.parametrize(
+    "size,output,extra,match",
+    [
+        ((4032, 3024), (1184, 880), 3, "1"),
+        ((3024, 4032), (2016, 1520), 0, "1"),
+        ((4032, 3024), (2016, 1520), 0, "0"),
+    ],
+)
+def test_an_edit_read_at_one_megapixel_keeps_its_price_while_blocks_stream(
+    ada, monkeypatch, size, output, extra, match
+):
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_FLUX3_REFERENCE_MATCH", match)
+    state = _state("int8")
+    state.pipe = _streaming_pipe(monkeypatch, True)
+    args = (_FAM["flux.3-klein"], state, _Target(), True, extra, *output, 1)
+    before = dm.flux3_conditioned_denoise_mib(
+        width = output[0],
+        height = output[1],
+        references = 1 + extra,
+        dense = False,
+        capability = (8, 9),
+    )
+    assert diff._flux3_guard_denoise_mib(*args, source_size = size) == before
 
 
 def test_call_site_unmeasured_tiers_keep_the_flat_estimate(ada):

@@ -5394,12 +5394,42 @@ def _rescore_base_reference(trainer):
         trainer.eval_dataset = rescore(trainer.eval_dataset, "eval", size)
 
 
+def _flat_pieces(tensor, size = 1 << 22):
+    """tensor.reshape(-1).split(size), without reshape's whole copy of a transposed or expanded tensor."""
+    if tensor.is_contiguous():
+        yield from tensor.reshape(-1).split(size)
+        return
+    rows = size // tensor[0].numel()
+    for part in tensor.split(rows) if rows else tensor:
+        yield from _flat_pieces(part, size) if part.numel() > size else (part.reshape(-1),)
+
+
+def _reference_hash_in_pieces(state):
+    """The bytes of TRL's hash_module, 16 MB at a time: TRL holds two whole 32-bit copies of each table in RAM."""
+    import hashlib
+
+    digest = hashlib.sha256()
+    for _, tensor in sorted(state.items()):
+        digest.update(str(tensor.dtype).encode())
+        widen = tensor.dtype in (torch.bfloat16, torch.float8_e4m3fn, torch.float8_e5m2)
+        for piece in _flat_pieces(tensor.detach()):
+            piece = (piece.cpu().float() if widen else piece.cpu()).contiguous()
+            if piece.numel():
+                digest.update(piece.numpy())
+    return digest.hexdigest()
+
+
 def _sharded_reference_hash(original, module):
     from ._utils import _is_unsloth_tensor_parallel
     from .fsdp2_native import is_native_fsdp2
 
     if not (_is_unsloth_tensor_parallel(module) or is_native_fsdp2(module)):
-        return original(module)
+        state = module.state_dict()
+        # torchao's tensors have no single buffer to cut.
+        if any(hasattr(tensor, "__tensor_flatten__") for tensor in state.values()):
+            del state
+            return original(module)
+        return _reference_hash_in_pieces(state)
 
     import hashlib
     import torch.distributed as dist

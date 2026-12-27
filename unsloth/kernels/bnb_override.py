@@ -313,6 +313,7 @@ def _nf4_lora_add(self, x):
         or weight.device != x.device
         or (compiling and not (_TRACE and _CACHEABLE))
         or not _eligible(self, x, weight, quant_state, True)
+        or (_ROCM and not _rocm_adds(x.device.index))
         or quant_state.dtype is not x.dtype
         or (
             _BNB_FUSED
@@ -352,6 +353,20 @@ _nf4_forward._unsloth_nf4_override = True
 
 # Timed faster on whole LoRA steps; gfx1151 was slower at 512 tokens (UNSLOTH_BNB_NF4_LINEAR=1 forces it).
 _ROCM_LORA_ADD = ("gfx1201",)
+_ROCM_ADDS = {}
+
+
+@torch.compiler.assume_constant_result
+def _rocm_adds(index):
+    """Per card: built-in graphics keep bitsandbytes and do not stop the card beside them."""
+    adds = _ROCM_ADDS.get(index)
+    if adds is None:
+        try:
+            arch = str(getattr(torch.cuda.get_device_properties(index), "gcnArchName", "") or "")
+        except Exception:
+            arch = ""
+        adds = _ROCM_ADDS[index] = _LINEAR == "1" or arch.split(":")[0] in _ROCM_LORA_ADD
+    return adds
 
 
 def _lora_add_wanted():
@@ -359,11 +374,7 @@ def _lora_add_wanted():
         return False
     n = torch.cuda.device_count()
     if _ROCM:
-        names = [
-            str(getattr(torch.cuda.get_device_properties(i), "gcnArchName", "") or "").split(":")[0]
-            for i in range(n)
-        ]
-        return n > 0 and all(name in _ROCM_LORA_ADD for name in names)
+        return any(_rocm_adds(i) for i in range(n))
     return n > 0 and all(torch.cuda.get_device_capability(i) >= (7, 5) for i in range(n))
 
 
