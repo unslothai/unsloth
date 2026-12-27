@@ -17479,30 +17479,46 @@ def _x86_64_windows_or_wsl() -> bool:
     return _x86_64_windows() or (_is_wsl() and _x86_64_linux_or_windows())
 
 
-# In WSL2, plans with 8,192 more tokens than this still wrote at 0.56x the speed with shared picture buffers.
-_QWEN4_WHOLE_WSL_HELD_MIB = 703
+# Timed whole on a 32 GB RTX 50 with their picture encoder there: MiB of the card that a plan for WSL2 leaves out.
+# nvidia-smi shows more free memory in WSL2 than CUDA gets, and without room for CUDA graphs replies slow down.
+_WHOLE_WITH_PICTURES_WSL_HELD_MIB = {
+    _QWEN4_LONG_CTX_QUANTS[0]: 847,
+    _QWEN4_LONG_CTX_QUANTS[1]: 909,
+    "qwen3.8-27b-ud-q4_k_xl": 589,
+    "inkling-2-mini-ud-q4_k_xl": 543,
+}
 
 
-def _qwen4_wsl_plan_mem(
-    rows: Sequence[tuple[int, int, int]],
+def _whole_with_pictures_wsl_held_mib(model_path: Optional[str]) -> Optional[int]:
+    name = os.path.basename(model_path or "").lower()
+    return next(
+        (mib for m, mib in _WHOLE_WITH_PICTURES_WSL_HELD_MIB.items() if name.startswith(m)), None
+    )
+
+
+def _wsl_whole_card_plan(
+    gpus: Sequence[tuple[int, int]],
+    total_by_idx: Mapping[int, int],
     model_path: Optional[str],
     cuda_sm: Callable[[int], Optional[int]],
-) -> list[tuple[int, int, int]]:
-    rows = list(rows)
-    name = os.path.basename(model_path or "").lower()
-    if len(rows) != 1 or not name.startswith(_QWEN4_LONG_CTX_QUANTS[0]) or not _is_wsl():
-        return rows
-    idx, free, total = rows[0]
-    most = total - _QWEN4_WHOLE_WSL_HELD_MIB
-    if not 32000 <= total <= 33 * 1024 or free <= most or cuda_sm(idx) != 120:
-        return rows
-    return [(idx, most, total)]
+) -> Optional[tuple[int, int]]:
+    """(card, MiB to plan an automatic context with) when that is less than the card has free."""
+    held = _whole_with_pictures_wsl_held_mib(model_path)
+    if len(gpus) != 1 or not held or not _is_wsl():
+        return None
+    idx, free = gpus[0]
+    total = total_by_idx.get(idx, 0)
+    if not 32000 <= total <= 33 * 1024 or free <= total - held or cuda_sm(idx) != 120:
+        return None
+    return idx, total - held
 
 
-def _qwen4_whole_with_pictures(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+def _whole_with_pictures(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    model = _last_flag_value(cmd, frozenset({"-m", "--model"})) or ""
     return (
-        model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        _whole_with_pictures_wsl_held_mib(model) is not None
+        # Windows itself: timed with Qwen4 only.
+        and (_is_wsl() or os.path.basename(model).lower().startswith(_QWEN4_LONG_CTX_QUANTS))
         and _last_flag_value(cmd, frozenset({"--fit"})) == "off"
         and _last_flag_value(cmd, frozenset({"--mmproj", "-mm"})) is not None
         and _resolved_mmproj_offload(cmd, env) is not False
@@ -18737,8 +18753,8 @@ _PIN_OPT_INS = (
         "LLAMA_SHARE_ENCODER_BUFFERS",
         "UNSLOTH_SHARE_ENCODER_BUFFERS",
         _LLAMA_LIB_GLOBS,
-        _QWEN4_ARCHS,
-        when = _qwen4_whole_with_pictures,
+        _QWEN4_ARCHS | _INKLING2_ARCHS | {"qwen35"},
+        when = _whole_with_pictures,
         host = _x86_64_windows_or_wsl,
         gpu_only = True,
         free_mib = (28 * 1024, 33 * 1024),
@@ -19047,6 +19063,15 @@ _MOE_CACHE_ALL_MIN_TOKEN_SETS = 2.0
 _UNUSED_MTP_HEAD_ENV = "UNSLOTH_UNUSED_MTP_HEAD"
 # Smaller caches lost prefill speed.
 _MOE_CACHE_ALL_MIN_MIB = 3072
+_MOE_CACHE_LESS_ENV = "UNSLOTH_MOE_CACHE_FROM_LESS"
+# (architecture, file name, smallest resident expert share a card run proved). RTX 3060, PCIe 4 x16, free MiB on
+# the card: Gemma 9,050, Qwen3.6 7,650, which is what an 8 GB card has.
+_MOE_CACHE_LESS_SHARES = (
+    ("gemma4", "gemma-4-26b-a4b-it-ud-q4_k_xl", 0.2344),
+    ("qwen35moe", "qwen3.6-35b-a3b-ud-q4_k_xl", 0.1376),
+)
+# About 250 MiB of experts cross the link per token, so PCIe 3 x16 or 4 x8 could write slower than now: not measured.
+_MOE_CACHE_LESS_MIN_LINK_GBPS = 31.0
 # Full ubatch where only a smaller one keeps the 0.25 share (32 GB). auto: Flash-Next, on: every MoE, 0: none.
 _MOE_CACHE_ALL_STEP_ENV = "UNSLOTH_MOE_CACHE_ALL_STEP"
 # gpt-oss-20b decoded 0.88x with the cache on an 8 GB card.
@@ -34844,6 +34869,24 @@ class LlamaCppBackend:
         token_sets = _MOE_CACHE_ALL_MIN_TOKEN_SETS * min(n_used, n_experts) / n_experts
         return min(1.0, max(token_sets, _MOE_CACHE_ALL_MIN_MIB * 1024 * 1024 / expert_bytes))
 
+    def _moe_cache_less_share_admits(
+        self, model_path: Optional[str], resident_share: Optional[float]
+    ) -> bool:
+        """Whether a share just below the usual limit was measured to gain from the cache for this model file."""
+        if (
+            sys.platform != "linux"
+            or resident_share is None
+            or _moe_switch(_MOE_CACHE_LESS_ENV) == "off"
+        ):
+            return False
+        name = os.path.basename(model_path or "").lower()
+        return any(
+            getattr(self, "_architecture", None) == arch
+            and name.startswith(file)
+            and low <= resident_share < _MOE_CACHE_MIN_RESIDENT_SHARE
+            for arch, file, low in _MOE_CACHE_LESS_SHARES
+        )
+
     def _moe_cache_min_bytes(self, model_path: Optional[str]) -> int:
         """Mirrors llama_model_moe_cache_min_size, doubled; looped layers count once per pass. 0 when unpriced."""
         n_experts = getattr(self, "_n_experts", None) or 0
@@ -45393,17 +45436,6 @@ class LlamaCppBackend:
                             extra_args,
                             binary,
                         )
-                    if (
-                        requested_ctx <= 0
-                        and launch_mmproj_path
-                        and _user_mmproj_offload is not False
-                        and not is_vulkan_backend
-                        and gpu_memory_mode != "manual"
-                        and self._architecture in _QWEN4_ARCHS
-                    ):
-                        _gpu_mem = _qwen4_wsl_plan_mem(
-                            _gpu_mem, model_path, self._single_cuda_gpu_sm
-                        )
                     gpus = [(idx, free) for idx, free, _t in _gpu_mem]
                     if gpu_ids:
                         _wanted_ids = {int(x) for x in gpu_ids}
@@ -45484,6 +45516,23 @@ class LlamaCppBackend:
                     ):
                         gpu_ids, _auto_pool = [_lone_card], list(gpus)
                         _use_gpus([g for g in gpus if g[0] == _lone_card])
+
+                    def _wsl_plan(rows: list[tuple[int, int]]) -> Optional[tuple[int, int]]:
+                        if (
+                            requested_ctx > 0
+                            or not launch_mmproj_path
+                            or _user_mmproj_offload is False
+                            or is_vulkan_backend
+                            or gpu_memory_mode == "manual"
+                        ):
+                            return None
+                        return _wsl_whole_card_plan(
+                            rows, _probed_total_by_idx, model_path, self._single_cuda_gpu_sm
+                        )
+
+                    _planned = _wsl_plan(gpus)
+                    if _planned is not None:
+                        _use_gpus([_planned])
                     _single_slot_card_mib = self._small_card_overflow_total_mib(
                         gpus,
                         total_by_idx,
@@ -54360,13 +54409,26 @@ class LlamaCppBackend:
                             _lent_share = _moe_resident_share_now(_KV_LEND_CELLS)
                             if (_lent_share or 0.0) < _GEMMA_SMALL_CARD_MIN_SHARE:
                                 _lent_share = None
-                        if _lent_share is None and not _moe_cache_share_admits(
-                            _moe_share,
-                            drafter = _mtp_will_engage,
-                            switch = _moe_cache_switch,
-                            any_spill = self._moe_cache_on_any_spill(model_path),
-                            all_moe = self._moe_cache_all_moe(model_path),
-                            min_share = self._moe_cache_all_min_share(model_path),
+                        if (
+                            _lent_share is None
+                            and not _moe_cache_share_admits(
+                                _moe_share,
+                                drafter = _mtp_will_engage,
+                                switch = _moe_cache_switch,
+                                any_spill = self._moe_cache_on_any_spill(model_path),
+                                all_moe = self._moe_cache_all_moe(model_path),
+                                min_share = self._moe_cache_all_min_share(model_path),
+                            )
+                            # Only here: the steps before it choose the micro-batch and the context by the usual share.
+                            and not (
+                                _moe_cache_switch == "auto"
+                                and not _mtp_will_engage
+                                and n_parallel == 1
+                                and self._mtp_draft_gpu_backend(binary) == "cuda"
+                                and self._moe_cache_less_share_admits(model_path, _moe_share)
+                                and (self._planned_gpus_host_link(_detected_gpus) or 0.0)
+                                >= _MOE_CACHE_LESS_MIN_LINK_GBPS
+                            )
                         ):
                             _moe_cache_candidate = False
                             if _moe_cache_switch == "off":
@@ -56601,6 +56663,10 @@ class LlamaCppBackend:
                             gpu_ids = gpu_ids,
                         )
                         if _lone is not None:
+                            _same = [g for g in _detected_gpus if g[0] == _lone == _chosen]
+                            if _wsl_plan(_same) is not None:
+                                # The plan for the one card is shorter on purpose.
+                                _this_plan = _this_plan._replace(ctx = 0)
                             raise _OneCardPlan(_lone, _chosen, _this_plan)
                     if _unused_head_plan is not None:
                         _unused_head_plan.settle(_this_plan, spilled = use_fit)

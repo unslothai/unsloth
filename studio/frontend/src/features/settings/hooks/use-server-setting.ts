@@ -18,7 +18,6 @@ interface ServerSettingOptions<T> {
   saveError: ErrorText;
 }
 
-/** Keep unsaved typing in the caller, apart from `settings`, so a read cannot replace it. */
 export function useServerSetting<T>({
   enabled = true,
   reloadKey,
@@ -36,11 +35,11 @@ export function useServerSetting<T>({
     setReadError(errorText(cause, loadError)),
   );
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: reloadKey only triggers the re-read
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reloadKey re-reads
   useEffect(() => {
     if (!enabled) return;
     let cancelled = false;
-    // A read that a save overtook may hold the older value.
+    // A save outdates reads.
     const startedAt = savedCount.current;
     const stale = () => cancelled || startedAt !== savedCount.current;
     void read()

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Opt-in GGUF embedder; never LlamaCppBackend(), which reaps servers when built."""
+"""Opt-in GGUF embedder; never LlamaCppBackend(): it reaps servers when built."""
 
 from __future__ import annotations
 
@@ -125,7 +125,7 @@ class LlamaServerBackend:
         self._operation_condition = threading.Condition()
         self._active_operations = 0
         self._operation_local = threading.local()
-        # Repo/pooling of this thread's last encode; the shared backend may switch models meanwhile.
+        # This thread's last encode: the shared backend may switch models.
         self._served_identity_local = threading.local()
         self._closed = False
         self._process: subprocess.Popen | None = None
@@ -431,7 +431,7 @@ class LlamaServerBackend:
         return None if path is None else _gguf_pooling(path)
 
     def _resolve_model_path(self, model_name: str | None = None) -> str:
-        """Uses the caller's pinned model: the live setting could resolve other weights."""
+        """The caller's pinned model: the live setting could resolve other weights."""
         account_path(model_name, reference = True)
         model = model_name or config.effective_embedding_model()
         # Captured once, so a mid-download setting change reads as stale.
@@ -446,7 +446,7 @@ class LlamaServerBackend:
         local = self._resolve_local_gguf(model)
         if local is not None:
             return self._adopt_model_path(local, desired)
-        # Identity lacks the file: a preferred variant cached later would swap weights under the same tag.
+        # Identity lacks the file: a variant cached later would swap weights under the same tag.
         planned = self._planned_family_path(model, desired)
         if planned is not None:
             try:
@@ -460,7 +460,7 @@ class LlamaServerBackend:
         # Preferred repo only: a fallback-cached file must not beat a resolvable companion.
         cached = self._resolve_cached_gguf(desired)
         if cached is not None:
-            # Retire the pending marker, or the model stays cache-only and an eviction reads as "never downloaded".
+            # Retire the pending marker, or an eviction reads as "never downloaded".
             try:
                 from utils.embedding_model_settings import clear_stored_download_pending
                 clear_stored_download_pending(model)
@@ -473,7 +473,7 @@ class LlamaServerBackend:
         except Exception:  # noqa: BLE001 - old/unavailable settings store
             download_pending = False
         if download_pending:
-            # A published repo may not carry the configured quant, so accept any complete cached quant; never
+            # A repo may lack the configured quant, so accept any complete cached quant; never
             # fall through to the online loader while the transfer is pending or cancelled.
             cached = self._resolve_cached_gguf(desired, require_variant = False)
             if cached is not None:
@@ -546,7 +546,7 @@ class LlamaServerBackend:
     _LIST_DEADLINE_S = 20.0
 
     def _resolve_uncached_model_path(self, desired: str, candidates: list[str]) -> str:
-        """list_repo_files has no timeout, so the listing needs a deadline."""
+        """list_repo_files has no timeout, so it needs a deadline."""
         from huggingface_hub import hf_hub_download, list_repo_files
         from core.inference.llama_cpp import _hf_offline_if_unreachable
         from utils.utils import call_with_deadline
@@ -641,7 +641,7 @@ class LlamaServerBackend:
         pooling: str | None = None,
         mmproj: str | None = None,
     ) -> list[str]:
-        # No --embd-normalize (missing in some builds; Python normalizes); --fit off keeps ctx fixed.
+        # No --embd-normalize (some builds lack it; Python normalizes); --fit off keeps ctx fixed.
         cmd = [
             binary,
             "-m",
@@ -698,7 +698,7 @@ class LlamaServerBackend:
             if _pinned:
                 from core.inference.llama_cpp import LlamaCppBackend
 
-                # prefer_rocr: a HIP-only mask still lets HSA enumerate, and die on, the unsupported agent.
+                # prefer_rocr: a HIP-only mask lets HSA enumerate, and die on, the unsupported agent.
                 LlamaCppBackend._emit_child_gpu_visibility(
                     env, ",".join(str(i) for i in _pinned), prefer_rocr = True
                 )

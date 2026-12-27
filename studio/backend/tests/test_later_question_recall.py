@@ -562,6 +562,25 @@ def test_a_question_about_several_facts_is_looked_up(several):
     assert archive.holds_an_answer(THREAD, asked, left) is False
 
 
+SUMMARY = (
+    "Write me a short summary: the ticket number of the login fault, the budget for the "
+    "garden party and the day by which the caterer wants the guest list."
+)
+
+
+@pytest.mark.parametrize("asked", [SUMMARY, "What is the ticket number of the login fault?"])
+@pytest.mark.parametrize("copies", [1, 4])
+def test_a_question_asked_before_on_a_branch_that_was_left_is_looked_up(several, asked, copies):
+    turns = several[1]
+    for n in range(copies):
+        old = _said(asked, f"I cannot tell, try {n}.")
+        archive.archive_turns(THREAD, old, branch = [*turns, *old])
+        assert archive.holds_an_answer(THREAD, asked, turns) is True, n
+    # Without the turns that hold the facts the old copy is no reason for a look-up.
+    rest = [m for m in turns if "ticket" not in m["content"] and "budget" not in m["content"]]
+    assert archive.holds_an_answer(THREAD, asked, rest) is False
+
+
 @pytest.mark.parametrize(
     "asked",
     [
