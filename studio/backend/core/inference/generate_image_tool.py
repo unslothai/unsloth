@@ -416,7 +416,7 @@ def generate_image_schema(status: dict) -> dict:
     offers = chat_loras(status)
     if offers:
         properties["loras"] = _loras_property(offers)
-    edits = "edit" in (status.get("workflows") or ())
+    edits = edit_workflow(status.get("workflows")) is not None
     if edits and not _newest_picture():
         properties["edit_image"] = _edit_image_property()
     from core.inference.chat_media_swap import request_image_model, swap_enabled
@@ -541,6 +541,31 @@ def _edit_fields(arguments: dict, workdir: str) -> dict[str, Any]:
 _MAX_EDIT_SOURCE_BYTES = 20 * 1024 * 1024
 
 
+def edit_workflow(workflows) -> Optional[str]:
+    """Keep in step with the picture viewer's editWorkflow: FLUX.2 klein edits through its reference picture."""
+    return next((kind for kind in ("edit", "reference") if kind in (workflows or ())), None)
+
+
+def _shape_of(source: str, status: dict) -> dict[str, int]:
+    """The picture's own shape at up to a megapixel, as in the viewer: only "edit" takes it over by itself."""
+    import base64
+    import io
+
+    from PIL import Image
+
+    from .image_orientation import exif_upright
+
+    try:
+        with Image.open(io.BytesIO(base64.b64decode(source.rpartition(",")[2]))) as image:
+            width, height = exif_upright(image).size
+    except (OSError, ValueError):
+        return {}
+    pixels = (width * height) ** 0.5
+    scale = min(1024, max(512, pixels)) / pixels
+    width, height = _snap_size({"width": width * scale, "height": height * scale}, status)
+    return {"width": width, "height": height}
+
+
 def offers_txt2img(status: dict) -> bool:
     """False for an edit-only model, the same rule /v1/images/generations refuses on."""
     workflows = status.get("workflows")
@@ -586,8 +611,13 @@ def _build_request(
     if loras is not None:
         fields["loras"] = loras
     edit = _edit_fields(arguments, workdir)
-    if edit and "edit" not in (status.get("workflows") or ()):
-        raise _CannotEdit
+    if edit:
+        kind = edit_workflow(status.get("workflows"))
+        if kind is None:
+            raise _CannotEdit
+        edit["workflow"] = kind
+        if kind == "reference" and "width" not in fields:
+            fields.update(_shape_of(edit["init_image"], status))
     fields.update(edit)
     return DiffusionGenerateRequest(**fields)
 
@@ -769,16 +799,16 @@ def _own_computer(provider_id: str) -> bool:
     return row is not None and row["provider_type"] == REMOTE_UNSLOTH_PROVIDER_TYPE
 
 
-def connected_can_edit(provider_id: str, model: str) -> bool:
+def connected_edit_workflow(provider_id: str, model: str) -> Optional[str]:
     """A model on the user's own computer goes by its name; cloud models and unknown ones answer for themselves."""
     if not _own_computer(provider_id):
-        return True
+        return "edit"
     from core.inference.diffusion import _family_workflows
     from core.inference.diffusion_families import detect_family
     from core.inference.remote_unsloth_images import repo_of
 
     family = detect_family(repo_of(model))
-    return family is None or "edit" in _family_workflows(family)
+    return "edit" if family is None else edit_workflow(_family_workflows(family))
 
 
 def _run_connected(
@@ -800,7 +830,8 @@ def _run_connected(
     from core.inference.chat_media_swap import connected_orders
 
     provider_id, model = connected
-    if arguments.get("edit_image") and not connected_can_edit(provider_id, model):
+    kind = connected_edit_workflow(provider_id, model) if arguments.get("edit_image") else None
+    if arguments.get("edit_image") and kind is None:
         return CANNOT_EDIT
     # The user's own computer charges nothing, and Stop reaches it.
     paid = not _own_computer(provider_id)
@@ -813,12 +844,15 @@ def _run_connected(
 
     sized = arguments.get("width") or arguments.get("height")
     try:
+        fields = _edit_fields(arguments, workdir)
+        if fields:
+            fields["workflow"] = kind
+        if sized:
+            fields.update(width = side("width"), height = side("height"))
+        elif kind == "reference":
+            fields.update(_shape_of(fields["init_image"], {}))
         request = DiffusionGenerateRequest(
-            prompt = prompt,
-            **({"width": side("width"), "height": side("height")} if sized else {}),
-            provider_id = provider_id,
-            model = model,
-            **_edit_fields(arguments, workdir),
+            prompt = prompt, provider_id = provider_id, model = model, **fields
         )
     except (TypeError, ValueError) as exc:
         return f"Error: invalid generate_image arguments: {exc}"
