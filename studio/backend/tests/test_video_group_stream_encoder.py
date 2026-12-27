@@ -63,9 +63,11 @@ def test_a_clip_the_resident_encoder_keeps_out_is_made(fake_runtime, monkeypatch
     def stream(
         state,
         device,
+        fits,
         logger = None,
     ):
         asked.append(state.vram_floor_mib)
+        assert fits(3500, 1400) and not fits(11000, 9000)
         object.__setattr__(state, "vram_floor_mib", 3500)
         object.__setattr__(state, "vram_decode_floor_mib", 1400)
         return True
@@ -138,7 +140,7 @@ def test_a_refused_load_streams_the_encoder_only_if_that_makes_it_fit(
 ):
     torch = pytest.importorskip("torch")
     if not hasattr(torch, "nn"):
-        pytest.skip("needs torch")
+        pytest.skip(reason = "the suite replaced torch with a stub that has no nn")
 
     @dataclasses.dataclass(frozen = True)
     class _Plan:
@@ -205,12 +207,12 @@ def test_the_floors_drop_by_the_encoder(monkeypatch):
     monkeypatch.setattr(residency, "_placement_kind", lambda *a: residency.KIND_PLAIN)
     monkeypatch.setattr(residency.EncoderResidency, "release", release)
     state = _state(pipe)
-    assert V._stream_encoder_for_clip(state, "cuda:0")
+    assert V._stream_encoder_for_clip(state, "cuda:0", lambda *floors: floors == (13, 1))
     assert (state.vram_floor_mib, state.vram_decode_floor_mib) == (13, 1)
 
 
-@pytest.mark.parametrize("why", ["integrated", "env", "model offload"])
-def test_the_encoder_stays_where_moving_it_frees_nothing(monkeypatch, why):
+@pytest.mark.parametrize("why", ["integrated", "env", "model offload", "still too large"])
+def test_the_encoder_stays_where_moving_it_does_not_help(monkeypatch, why):
     torch = pytest.importorskip("torch")
     from core.inference import diffusion_te_residency as residency
 
@@ -220,14 +222,46 @@ def test_the_encoder_stays_where_moving_it_frees_nothing(monkeypatch, why):
     monkeypatch.setattr(residency, "_placement_kind", lambda *a: residency.KIND_PLAIN)
     monkeypatch.setattr(residency.EncoderResidency, "release", lambda *a, **k: pytest.fail("moved"))
     state = _state(_pipe(torch), "model" if why == "model offload" else "group")
-    assert not V._stream_encoder_for_clip(state, "cuda:0")
+    assert not V._stream_encoder_for_clip(state, "cuda:0", lambda *floors: why != "still too large")
     assert state.vram_floor_mib == 23
+
+
+def test_a_move_that_frees_nothing_is_undone(monkeypatch):
+    torch = pytest.importorskip("torch")
+    from core.inference import diffusion_te_residency as residency
+
+    _discrete(monkeypatch, torch)
+    undone = []
+    monkeypatch.setattr(residency, "_placement_kind", lambda *a: residency.KIND_PLAIN)
+    monkeypatch.setattr(residency.EncoderResidency, "release", lambda *a, **k: 12)
+    monkeypatch.setattr(residency.EncoderResidency, "restore", lambda self, why: undone.append(why))
+    pipe = _pipe(torch)
+    state = _state(pipe)
+    assert not V._stream_encoder_for_clip(state, "cuda:0", lambda *floors: True)
+    assert undone and (state.vram_floor_mib, state.vram_decode_floor_mib) == (23, 13)
+    assert not hasattr(pipe, V._ENCODER_STREAMED_ATTR)
+
+
+@pytest.mark.parametrize("hooked", [True, False])
+def test_a_streamed_torchao_encoder_beside_a_gguf_denoiser_renders_under_no_grad(
+    monkeypatch, hooked
+):
+    torch = pytest.importorskip("torch")
+    from core.inference import diffusion_te_residency as residency
+
+    pipe = _pipe(torch, encoder_hooked = hooked)
+    state = types.SimpleNamespace(pipe = pipe, offload_policy = "group", transformer_quant = None)
+    assert not V._render_under_no_grad(state)
+    monkeypatch.setattr(
+        residency, "_holds_subclass_weights", lambda m: m is pipe.components["text_encoder"]
+    )
+    assert V._render_under_no_grad(state) is hooked
 
 
 def test_a_real_encoder_streams_with_the_same_output(monkeypatch):
     torch = pytest.importorskip("torch")
     if not torch.cuda.is_available():
-        pytest.skip("needs a CUDA device")
+        pytest.skip(reason = "streams a real module onto a CUDA device")
     from diffusers.hooks import apply_group_offloading
 
     _discrete(monkeypatch, torch)  # the CI card is integrated; the path is the same
@@ -260,9 +294,9 @@ def test_a_real_encoder_streams_with_the_same_output(monkeypatch):
         state = _state(pipe)
         object.__setattr__(state, "vram_floor_mib", 40)
         object.__setattr__(state, "vram_decode_floor_mib", 33)
-        assert V._stream_encoder_for_clip(state, torch.device("cuda", 0))
+        assert V._stream_encoder_for_clip(state, torch.device("cuda", 0), lambda *floors: True)
         assert held - torch.cuda.memory_allocated() > 30 << 20
         assert torch.equal(encoder(x), before)
         assert all(p.device.type == "cpu" for p in encoder.parameters())
     assert state.vram_floor_mib < 10 and state.vram_decode_floor_mib == 0
-    assert not V._stream_encoder_for_clip(state, torch.device("cuda", 0)), "already streams"
+    assert not V._stream_encoder_for_clip(state, torch.device("cuda", 0), lambda *floors: True)
