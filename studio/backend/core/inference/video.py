@@ -198,6 +198,7 @@ from .diffusion_memory import (
     plan_keeps_transformer_resident,
     prequant_seed_device,
     raise_on_unified_memory_shortfall,
+    replaceable_ram_mib,
     ApuPoolReplan,
     UNIFIED_OVERSIZE_REFUSAL_CODE,
     UnifiedMemoryShortfallError,
@@ -4874,7 +4875,10 @@ def _planned_free_less_user_reserve_mib(memory: Any) -> Optional[int]:
 def _request_available_bytes(device_obj: Any, module: Any) -> int:
     from utils.hardware import rocm_windows_apu_own_memory, trusted_mem_get_info
 
+    from .diffusion_memory import credit_page_cache
+
     free_bytes, total_bytes = trusted_mem_get_info(device_obj, module = module)
+    free_bytes, total_bytes = credit_page_cache(free_bytes, total_bytes, device_obj)
     own = rocm_windows_apu_own_memory(device_obj)
     if own is not None:
         free_bytes, total_bytes = min(free_bytes, own[0]), own[1]
@@ -4905,10 +4909,10 @@ def _h3_signed_free_device_bytes(device: str) -> Optional[int]:
     try:
         from utils.hardware import rocm_windows_apu_own_memory, trusted_mem_get_info
 
-        from .diffusion_memory import _user_budget_reserve_mib
+        from .diffusion_memory import _user_budget_reserve_mib, credit_page_cache
 
         # Windows ROCm over-reports free VRAM (#8403), hence the trusted reading.
-        free, total = trusted_mem_get_info()
+        free, total = credit_page_cache(*trusted_mem_get_info())
         own = rocm_windows_apu_own_memory()
         if own is not None:
             free, total = min(free, own[0]), own[1]
@@ -5309,11 +5313,11 @@ def _h3_dense_demote(
         )
         if denoiser is None or not hooks or device is None or name is None:
             return False
-        from .diffusion_memory import _available_system_memory_mib
+        from .diffusion_memory import _allocatable_host_memory_mib
         from .diffusion_prequant import tensor_payload_bytes
 
         need_mib = sum(tensor_payload_bytes(t) for t in denoiser.parameters()) >> 20
-        available_mib = _available_system_memory_mib()
+        available_mib = _allocatable_host_memory_mib()
         if available_mib is None or available_mib < need_mib + max(4096, need_mib // 10):
             return False
         from diffusers.modular_pipelines.components_manager import custom_offload_with_hook
@@ -7257,7 +7261,11 @@ def _stage_denoiser_for_quant(
         device = torch.device(getattr(target, "torch_device", None) or "cuda")
         from utils.hardware import trusted_mem_get_info
 
-        free_bytes, total_bytes = trusted_mem_get_info(device, module = torch.cuda)
+        from .diffusion_memory import credit_page_cache
+
+        free_bytes, total_bytes = credit_page_cache(
+            *trusted_mem_get_info(device, module = torch.cuda), device
+        )
         largest_linear = max(
             (
                 _module_dense_bytes(m)
@@ -13345,6 +13353,14 @@ class VideoBackend:
                 plan = dataclasses.replace(
                     plan, device_memory = dataclasses.replace(capacity, free_mib = None)
                 )
+                companions = plan.estimates.get("companion_dense_mib")
+                if sys.platform.startswith("linux") and companions is not None:
+                    # Also with no model listed: idle helpers and a stopped load are freed too.
+                    plan.estimates["replaced_ram_mib"] = replaceable_ram_mib(now)
+                    if kind == "pipeline" and scheme is None:
+                        # Auto can still take the denoiser in int8, half its bf16 size.
+                        dense = plan.estimates["model_dense_mib"]
+                        plan.estimates["lightest_mib"] = dense - max(0, dense - companions) // 2
         except Exception as exc:  # noqa: BLE001 -- failed sizing must not refuse a load
             logger.debug("video.memory: size check before the download skipped: %r", exc)
             return None
@@ -17214,9 +17230,13 @@ class VideoBackend:
                     layers = video_lora.rescale_side_branch_(
                         denoiser, files, family = state.family.name
                     )
-                    if video_lora.lora_off_in_place() and video_lora.skip_side_branch_(
+                    switched = video_lora.lora_off_in_place() and video_lora.skip_side_branch_(
                         denoiser, off = not any(w for _path, w in files)
-                    ):
+                    )
+                    from . import video_lora_diffs
+
+                    # A recorded step can hold a cached copy of a bias.
+                    if switched or hasattr(denoiser, video_lora_diffs.ORIGINALS_ATTR):
                         from .diffusion_cuda_graph import reset_all
                         reset_all(getattr(state.pipe, "_unsloth_cuda_graphs", ()))
                 except Exception as exc:  # noqa: BLE001 -- the reload builds the branch anew

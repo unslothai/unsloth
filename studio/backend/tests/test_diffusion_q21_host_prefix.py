@@ -27,6 +27,12 @@ CARDS = {"8 GB": 8_188, "10 GB": 10_240, "12 GB": 12_282, "16 GB": 16_376, "24 G
 REF = 1024 * 1024
 
 
+@pytest.fixture(autouse = True)
+def _plain_reading(monkeypatch):
+    """The tests set the free memory themselves; a limit of the machine that runs them must not replace it."""
+    monkeypatch.setenv(dm.PIN_CREDIT_MAPPED_ENV, "0")
+
+
 def _active(pipe):
     try:
         from core.inference.diffusion_q21_host_prefix import active

@@ -4068,10 +4068,10 @@ def _controlnet_request_mib(
     return need + (_controlnet_window_mib(pipe) if streams else 0)
 
 
-def _controlnet_ram_short(size_mib: Optional[int]) -> Optional[int]:
-    from .diffusion_memory import _available_system_memory_mib
+def _controlnet_ram_short(size_mib: Optional[int], pipe: Any = None) -> Optional[int]:
+    from .diffusion_memory import _allocatable_host_memory_mib, _mapped_denoiser_mib
     for retry in (True, False):
-        free = _available_system_memory_mib() if size_mib else None
+        free = _allocatable_host_memory_mib(_mapped_denoiser_mib(pipe)) if size_mib else None
         if free is None or size_mib + 1024 <= free:
             return None
         if retry:
@@ -4507,7 +4507,9 @@ def _deferred_profile_headroom_short(state: Any) -> Optional[str]:
             _deferred_peak_now(dev),
             int(getattr(state.pipe, _DEFERRED_EAGER_PEAK_ATTR, 0) or 0),
         )
-        free, _total = torch.cuda.mem_get_info(dev)
+        from .diffusion_memory import cuda_mem_get_info
+
+        free, _total = cuda_mem_get_info(dev)
         capacity = int(free) + int(torch.cuda.memory_reserved(dev)) + int(mapped_bytes(dev.index))
     except Exception:  # noqa: BLE001 - unreadable: engage as before
         return None
@@ -19864,7 +19866,11 @@ class DiffusionBackend:
             )
             streams = streams or no_room
             memory = reclaimable_snapshot_device_memory(target)
-            short = _controlnet_ram_short(size_mib) if streams or memory.is_unified else None
+            short = (
+                _controlnet_ram_short(size_mib, state.pipe)
+                if streams or memory.is_unified
+                else None
+            )
             if short is not None and no_room and (resident or (memory.free_mib or 0) > size_mib):
                 streams, short = False, None  # nowhere to stream from: keep it on the card
             if short is not None and diffusion_controlnet.is_quantized_load(

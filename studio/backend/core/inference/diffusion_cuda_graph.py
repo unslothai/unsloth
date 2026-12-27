@@ -144,9 +144,9 @@ def _batch_pool_budget_bytes() -> Optional[int]:
 def _free_device_bytes(index: Optional[int] = None) -> Optional[int]:
     try:
         torch = _torch()
-        free, _total = (
-            torch.cuda.mem_get_info() if index is None else torch.cuda.mem_get_info(index)
-        )
+        from .diffusion_memory import cuda_mem_get_info
+
+        free, _total = cuda_mem_get_info(index)
         return int(free)
     except Exception:  # noqa: BLE001 - unreadable: the recording's own OOM path still guards
         return None
