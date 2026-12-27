@@ -95,7 +95,6 @@ from core.inference.context_window import (
     first_changed_message,
     fit_rolling_context,
     LoopNotice,
-    goes_on_from_notes,
     is_loop_notice,
     with_content,
     has_unpriced_media,
@@ -70120,7 +70119,7 @@ class LlamaCppBackend:
 
         def _recovery_turn(rows):
             for i in range(len(rows) - 1, -1, -1):
-                if rows[i].get("role") == "user" and not goes_on_from_notes(rows[i]):
+                if rows[i].get("role") == "user" and not is_loop_notice(rows[i]):
                     return rows[i:]
             return rows
 

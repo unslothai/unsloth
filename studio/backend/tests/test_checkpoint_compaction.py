@@ -1046,6 +1046,14 @@ def test_work_after_a_notice_belongs_to_the_request_before_it():
         assert carried_forward_items(messages, max_tokens = 4096, max_items = 5) == kept
 
 
+def test_the_users_question_is_the_newest_request_though_a_notice_follows_it():
+    from core.inference.context_window import group_turns, newest_users_group
+    question = {"role": "user", "content": "Which report is the longest?"}
+    for notice in _loop_notices():
+        rows = [question, {"role": "assistant", "content": "I will look."}, notice]
+        assert newest_users_group(group_turns(rows)) == 0
+
+
 def test_a_saved_block_loses_a_notice_it_holds():
     notices = [row["content"] for row in _loop_notices() if type(row) is dict]
     block = render_checkpoint([INSTRUCTION, *notices, "The caterer is Blue Spoon."])

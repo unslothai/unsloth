@@ -249,7 +249,7 @@ def is_loop_notice(message: dict) -> bool:
 
 def newest_users_group(groups: list[list[dict]]) -> Optional[int]:
     for at in range(len(groups) - 1, -1, -1):
-        if any(m.get("role") == "user" and not goes_on_from_notes(m) for m in groups[at]):
+        if any(m.get("role") == "user" and not is_loop_notice(m) for m in groups[at]):
             return at
     return None
 
