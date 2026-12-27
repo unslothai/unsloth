@@ -298,6 +298,8 @@ def _nf4_lora_add(self, x):
     """Returns add(delta): delta + this layer's output without bias, rounded once; None if ineligible."""
     weight = self.weight
     quant_state = getattr(weight, "quant_state", None)
+    if weight.dtype is not torch.uint8:
+        weight = _float_packed_as_uint8(weight)
     compiling = torch.compiler.is_compiling()
     if (
         not self.compute_type_is_set
