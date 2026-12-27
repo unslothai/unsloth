@@ -89,7 +89,9 @@ def _create_image_note() -> str:
     return _CREATE_IMAGE_NOTE_BESIDE_EDIT if _newest_picture() else _CREATE_IMAGE_NOTE
 
 
-MADE_PICTURE = re.compile(r"Generated a \d+x\d+ image[^\n]* saved it as ([\w.-]+\.png)\.")
+MADE_PICTURE = re.compile(
+    r"(?:Generated|Changed the picture into) a \d+x\d+ image[^\n]* saved it as ([\w.-]+\.png)\."
+)
 
 
 def _newest_picture() -> Optional[str]:
@@ -1026,10 +1028,13 @@ def run_generate_image(
 ) -> str:
     """Generate one image into ``workdir``; always a string, an ``Error: ...`` one on failure."""
     from core.inference.chat_media_swap import made_in_this_reply
+
+    arguments = arguments if isinstance(arguments, dict) else {}
     try:
-        text = _run(
-            arguments if isinstance(arguments, dict) else {}, workdir, cancel_event, timeout
-        )
+        text = _run(arguments, workdir, cancel_event, timeout)
+        if arguments.get("edit_image"):
+            # The model tells the user what this says.
+            text = re.sub(r"\AGenerated (?=a \d)", "Changed the picture into ", text)
         made, name = made_in_this_reply.get(), MADE_PICTURE.match(text)
         if made is not None and name:
             made.append(name[1])

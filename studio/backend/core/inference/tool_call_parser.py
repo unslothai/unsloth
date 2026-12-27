@@ -307,6 +307,11 @@ _NARRATION = re.compile(
 )
 
 
+def reads_as_answer(text: str) -> bool:
+    text = re.sub(r"(?s)<think>.*?(?:</think>|\Z)", "", text).strip()
+    return bool(text) and not is_short_intent_without_action(text) and not _NARRATION.search(text)
+
+
 def answered_before_tools(conversation, reply: str | None = None) -> bool:
     index = len(conversation)
     while index and conversation[index - 1].get("role") == "tool":
@@ -325,8 +330,7 @@ def answered_before_tools(conversation, reply: str | None = None) -> bool:
     text = message.get("content") if reply is None else reply
     if not isinstance(text, str):
         return False
-    text = re.sub(r"(?s)<think>.*?(?:</think>|\Z)", "", text).strip()
-    return bool(text) and not is_short_intent_without_action(text) and not _NARRATION.search(text)
+    return reads_as_answer(text)
 
 
 # Leading marks are kept unless quotes/brackets, so ".NET", "C++" and "C#" stay distinct.

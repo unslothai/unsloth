@@ -36,6 +36,7 @@ from core.inference.tool_call_parser import (
     answered_before_tools,
     is_reprompt_repeat,
     is_short_intent_without_action,
+    reads_as_answer,
     reprompt_to_act_message,
     strip_tool_markup,
 )
@@ -1027,6 +1028,13 @@ class _Turn:
         )
         return bool(closed) and not unfinished
 
+    def streamed_name(self, raw_call: Any) -> str:
+        """Of the call a delta belongs to: only its first delta carries the name."""
+        index = raw_call.get("index") if isinstance(raw_call, dict) else None
+        key = self.open_key_by_index.get(index, index)
+        call = self.by_index.get(key) or (self.by_index[self.order[-1]] if self.order else {})
+        return (call.get("function") or {}).get("name") or ""
+
     def _next_seq(self) -> int:
         self.seq_counter += 1
         return self.seq_counter
@@ -1797,6 +1805,20 @@ async def _stream_with_studio_tools(
                     if stamps:
                         payload["_mcp_provenance"] = stamps
                         line = "data: " + json.dumps(payload, separators = (",", ":"))
+                    # The client paints a card for every call it reads.
+                    shown = [
+                        c for c in raw_calls if not controller.is_answer_sign(turn.streamed_name(c))
+                    ]
+                    if len(shown) < len(raw_calls):
+                        if policy.on_withheld_tool_call is not None:
+                            policy.on_withheld_tool_call()
+                        delta = {k: v for k, v in delta.items() if k != "tool_calls"}
+                        if shown:
+                            delta["tool_calls"] = shown
+                        elif not any(delta.values()) and not choice.get("finish_reason"):
+                            continue
+                        choice["delta"] = delta
+                        line = _sse(payload)
 
                 if healer is None or healer.dormant or not isinstance(content, str) or not content:
                     plain = _delta_text(content)
@@ -1978,6 +2000,15 @@ async def _stream_with_studio_tools(
                 ):
                     yield card_line
         calls = [] if unrun_reason is not None else turn.calls(used_call_ids, painted_card_ids)
+        calls, in_words = controller.take_answer_sign(calls)
+        if in_words:
+            said = "".join(turn.text)
+            if reads_as_answer(said):
+                yield _sse({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+                break
+            if said.strip():
+                yield _sse({"choices": [{"index": 0, "delta": {"content": "\n\n"}}]})
+            continue
         if not calls:
             # Clear the status badge only if a call was streamed, so the client closes a refused call's card.
             if turn.by_index:

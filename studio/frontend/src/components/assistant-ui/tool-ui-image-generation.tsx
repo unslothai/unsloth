@@ -127,13 +127,14 @@ const imageFilenameFromPrompt = (prompt: string, mime: string): string => {
   return `${slug || "generated-image"}.${extensionForMime(mime)}`;
 };
 
-const formatGeneratedImageLabel = (prompt: string): string => {
+const formatGeneratedImageLabel = (prompt: string, edited: boolean): string => {
+  const did = edited ? "Edited picture" : "Generated image";
   if (!prompt) {
-    return "Generated image";
+    return did;
   }
   return prompt.length > 80
-    ? `Generated image: ${prompt.slice(0, 80)}…`
-    : `Generated image: ${prompt}`;
+    ? `${did}: ${prompt.slice(0, 80)}…`
+    : `${did}: ${prompt}`;
 };
 
 // Takes text: `size?.match` guards only nullish, and a number has no .match.
@@ -442,7 +443,7 @@ const ImageGenerationToolUIImpl: ToolCallMessagePartComponent = ({
   const runningLabel = toolName === "edit_picture" ? "Editing picture…" : "Generating image…";
   const completedLabel = errorText
     ? notGeneratedLabel("Image", errorText)
-    : formatGeneratedImageLabel(prompt);
+    : formatGeneratedImageLabel(prompt, toolName === "edit_picture");
 
   const showPreview = () => {
     if (!imagePart) {
