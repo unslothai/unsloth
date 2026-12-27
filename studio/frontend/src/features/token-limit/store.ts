@@ -103,6 +103,9 @@ export const setTokenLimitPassword = (
 export const allowExtraReply = (password?: string) =>
   request("/extra-reply", "POST", { password });
 
+export const useTokenLimitIsOn = () =>
+  useStore((state) => state.limit?.enabled === true);
+
 /** What the last answer said, without asking again. */
 export const useSavedTokenLimit = () => useStore((state) => state.limit);
 

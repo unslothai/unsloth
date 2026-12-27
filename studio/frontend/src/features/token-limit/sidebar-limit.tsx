@@ -7,21 +7,20 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import { UsageProgress } from "@/components/ui/progress";
-import { SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
+import { useSidebar } from "@/components/ui/sidebar";
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { UsageRing } from "@/features/chat/components/context-usage-bar";
-import { getSeverityColor } from "@/features/chat/lib/context-usage-bar-state";
 import { useLocale, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { type ReactElement, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   SCOPE_LABELS,
+  type TokenLimitMeter,
   formatPercent,
   fullestMeter,
   usedPercent,
@@ -31,7 +30,13 @@ import { LimitMeters, periodAndReset } from "./limit-meters";
 import { continueStoppedReply } from "./stopped-reply";
 import { useTokenLimit } from "./store";
 
-/** Above the account button on every page while a limit is set; opens to the details. */
+/** The colours of the bar in the details. */
+function ringColor(percent: number): string {
+  if (percent >= 90) return "stroke-[#df4530] dark:stroke-[#ef5b40]";
+  return percent >= 70 ? "stroke-amber-500" : "stroke-control-accent";
+}
+
+/** A ring in the account row on every page while a limit is set: a summary on hover, the details on click. */
 export function SidebarLimit(): ReactElement | null {
   const t = useT();
   const locale = useLocale();
@@ -44,14 +49,12 @@ export function SidebarLimit(): ReactElement | null {
   if (!(limit && meter)) return null;
 
   const percent = usedPercent(meter);
-  const status = meter.reached
-    ? t("tokenLimit.reached")
-    : formatPercent(meter, locale);
-  const scope = SCOPE_LABELS[meter.scope];
-  const title = scope
-    ? `${t("tokenLimit.title")} · ${t(scope)}`
-    : t("tokenLimit.title");
-  const label = `${title}: ${status}`;
+  const summary = (of: TokenLimitMeter) =>
+    `${t(SCOPE_LABELS[of.scope] ?? "tokenLimit.title")}: ${of.reached ? t("tokenLimit.reached") : formatPercent(of, locale)}`;
+  const label =
+    meter.scope === "all"
+      ? summary(meter)
+      : `${t("tokenLimit.title")} · ${summary(meter)}`;
   const show = (next: LimitDialog) => {
     // Where the dialog returns the focus: the button pressed goes with the popover.
     trigger.current?.focus();
@@ -64,7 +67,7 @@ export function SidebarLimit(): ReactElement | null {
   };
 
   return (
-    <SidebarMenuItem>
+    <>
       <Popover open={shown} onOpenChange={setShown}>
         <Tooltip>
           <TooltipTrigger asChild={true}>
@@ -74,34 +77,31 @@ export function SidebarLimit(): ReactElement | null {
                 type="button"
                 aria-label={label}
                 className={cn(
-                  "flex w-full cursor-pointer flex-col gap-1.5 rounded-[10px] px-2 py-1.5 text-ui-11p5 text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground data-open:bg-sidebar-accent data-open:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-                  "group-data-[collapsible=icon]:mx-auto group-data-[collapsible=icon]:size-[calc(34px*var(--ui-space-scale,1))] group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:rounded-full group-data-[collapsible=icon]:p-0",
+                  "absolute right-[calc(8px+34px*var(--ui-space-scale,1))] top-1/2 z-10 flex size-[calc(32px*var(--ui-space-scale,1))] -translate-y-1/2 cursor-pointer items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring [&_svg]:size-[calc(18px*var(--ui-space-scale,1))]",
+                  "hover:bg-[rgb(0_0_0_/_calc(0.1*var(--contrast-wash-gain,1)))] data-open:bg-[rgb(0_0_0_/_calc(0.1*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] dark:data-open:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]",
                   "[--track:rgb(0_0_0_/_calc(0.14*var(--contrast-wash-gain,1)))] dark:[--track:rgb(255_255_255_/_calc(0.2*var(--contrast-wash-gain,1)))]",
+                  // On the collapsed rail it stands above the avatar.
+                  "group-data-[collapsible=icon]:static group-data-[collapsible=icon]:mx-auto group-data-[collapsible=icon]:mb-2 group-data-[collapsible=icon]:translate-y-0",
                 )}
               >
-                <span className="flex w-full items-baseline justify-between gap-2 group-data-[collapsible=icon]:hidden">
-                  <span className="truncate">{title}</span>
-                  <span className="shrink-0 tabular-nums">{status}</span>
-                </span>
-                <UsageProgress
-                  value={percent}
-                  className="h-1 group-data-[collapsible=icon]:hidden"
-                />
-                <span className="hidden group-data-[collapsible=icon]:block">
-                  <UsageRing
-                    percent={percent}
-                    stroke={getSeverityColor(percent).stroke}
-                  />
-                </span>
+                <UsageRing percent={percent} stroke={ringColor(percent)} />
               </button>
             </PopoverTrigger>
           </TooltipTrigger>
           <TooltipContent
-            side="right"
-            className="tooltip-compact"
-            hidden={isMobile || state !== "collapsed" || shown}
+            side={state === "collapsed" ? "right" : "top"}
+            hidden={isMobile || shown}
           >
-            {label}
+            <span className="flex flex-col">
+              {limit.meters
+                .filter((each) => each.limit !== null)
+                .map((each) => (
+                  <span key={each.scope}>{summary(each)}</span>
+                ))}
+              <span className="opacity-70">
+                {periodAndReset(limit, t, locale)}
+              </span>
+            </span>
           </TooltipContent>
         </Tooltip>
         <PopoverContent
@@ -151,6 +151,6 @@ export function SidebarLimit(): ReactElement | null {
         onAllowed={onAllowed}
         onClose={() => setDialog(null)}
       />
-    </SidebarMenuItem>
+    </>
   );
 }
