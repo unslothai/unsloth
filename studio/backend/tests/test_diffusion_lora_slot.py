@@ -22,8 +22,8 @@ from safetensors.torch import save_file  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import core.inference.diffusion as diff  # noqa: E402
-import core.inference.diffusion_comfy_quant as cq  # noqa: E402
 import core.inference.diffusion_lora as dl  # noqa: E402
+import core.inference.prequant_legacy_int8 as i8  # noqa: E402
 from core.inference import diffusion_lora_files as lf  # noqa: E402
 from core.inference import diffusion_lora_slot as slot  # noqa: E402
 from core.inference.diffusion_convrot import _install_rotation, quantize_convrot_int8_weight  # noqa: E402
@@ -66,7 +66,7 @@ def _flux():
     for name, m in net.named_modules():
         if isinstance(m, torch.nn.Linear) and "attn" in name:
             codes, scale = quantize_convrot_int8_weight(m.weight.detach().float(), GROUP)
-            weight = cq._int8_tensor(name + ".weight", codes, scale, torch.bfloat16)
+            weight = i8._to_int8_tensor(codes, scale, torch.bfloat16, i8._int8_tensor_api())
             m.weight = torch.nn.Parameter(weight, requires_grad = False)
             _install_rotation(m, GROUP)
     return FluxPipeline(None, None, None, None, None, None, net)
