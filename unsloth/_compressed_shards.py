@@ -900,6 +900,7 @@ def export(
     try:
         with torch.no_grad():
             for key, path in files.where.items():
+                # The keys are in file order, and a group is read at its first key.
                 if left and reading not in (None, path):
                     freed += _free_read_file(files, reading, out, left[path])
                 reading = path

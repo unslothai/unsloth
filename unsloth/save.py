@@ -4409,6 +4409,7 @@ _TEMPORARY_MERGE = contextvars.ContextVar("_TEMPORARY_MERGE", default = None)
 
 @contextmanager
 def merge_folder_is_temporary(directory):
+    """An FP8/FP4 export inside may delete the 16-bit files of `directory`: never name a folder of the user."""
     token = _TEMPORARY_MERGE.set(os.path.realpath(directory))
     try:
         yield
