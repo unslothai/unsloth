@@ -499,7 +499,7 @@ def _native_block_calls(
     def bare(count: Callable[[str], int]) -> int:
         return count(block) - sum(map(count, leaves))
 
-    # M3's namespace precedes the generic <tool_call> marker.
+    # M3's wrapper embeds the generic <tool_call> foreign signal, so strip it before scanning.
     unwrapped = block[len(fmt.open) : -len(fmt.close)] if fmt is _M3_FORMAT else block
     if (
         not calls
