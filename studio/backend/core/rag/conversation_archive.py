@@ -308,7 +308,7 @@ def _render_turn(group: list[dict]) -> tuple[str, str | None]:
 def _retire_clipped_web_read(
     conn, scope: str, digest: str, legacy_hash: str | None, seats: list[int]
 ) -> bool:
-    """Retire truncated copies only where a full copy of the turn is in the transcript."""
+    """Retire truncated copies only at a seat a full copy of the turn already holds."""
     if legacy_hash is None or not seats:
         return False
     held = {copy.get("archive_ordinal") for copy in store.documents_by_hash(conn, scope, digest)}
@@ -1350,7 +1350,7 @@ def _archive_groups(
                 _restamp(conn, scope, digest, seats, skip_null = True)
             conn.commit()
             written += 1
-            # Top up only if budget counts evicted ones, else a turn still in the prompt is copied.
+            # Top up only if budget counts evictions, else a turn still in the prompt is copied.
             while (
                 stale is not None
                 and live_positions is not None
@@ -1568,7 +1568,7 @@ def _can_encode_and_store() -> bool:
     model = config.effective_embedding_model()
     try:
         conn = rag_db.get_connection()
-        # Check WRITABLE with a real statement, rolled back: BEGIN IMMEDIATE alone passes on a read-only one.
+        # Check WRITABLE with a real statement, rolled back: BEGIN IMMEDIATE alone passes when read-only.
         conn.execute("BEGIN IMMEDIATE")
         try:
             conn.execute("CREATE TABLE IF NOT EXISTS _archive_write_probe(x)")
