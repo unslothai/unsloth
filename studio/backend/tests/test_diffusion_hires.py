@@ -847,6 +847,28 @@ def test_preflight_refuses_before_the_base_pass(tiny_sdxl, monkeypatch):
     assert (384, 384) in seen
 
 
+def test_preflight_advice_is_about_the_size_the_user_sets(tiny_sdxl, monkeypatch):
+    import core.inference.diffusion_memory as dm
+
+    b = _backend(tiny_sdxl)
+    seen = []
+    monkeypatch.setattr(
+        dm, "raise_on_image_activation_shortfall", lambda **kw: seen.append(kw["advice"])
+    )
+    b.generate(
+        prompt = "p",
+        width = 256,
+        height = 256,
+        steps = 2,
+        seed = 1,
+        live_preview = False,
+        hires = hires.HiresParams(upscaler = "lanczos"),
+    )
+    (advice,) = seen
+    assert advice.entered == (256, 256) and advice.streamable_mib == 0
+    assert advice.renders(256, 256) == (384, 384)
+
+
 def test_run_hires_pass_kwargs_without_a_model(monkeypatch):
     import contextlib
     import threading
