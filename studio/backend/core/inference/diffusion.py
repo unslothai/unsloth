@@ -22832,7 +22832,9 @@ class DiffusionBackend:
                             if gen.phase in ("encode", "denoise"):
                                 _flip_to_decode()
                         except Exception as exc:  # noqa: BLE001 - reraised unless a splittable OOM
-                            # Its frames hold the cut step's tensors, and the finally below pins weights back onto the card.
+                            # Weights return in the finally below: first, what the cut step holds leaves the card. The pictures'
+                            # keys and values before the frames, else a layer that the compiler still refers to keeps them all.
+                            _release_prefix_kv(state.pipe)
                             _clear_exception_frames(exc)
                             # state.pipe owns the hooks: a workflow pipe's own cleanup moves nothing
                             if pipe is not state.pipe or not isinstance(exc, StopRequested):
@@ -23123,6 +23125,7 @@ class DiffusionBackend:
                 from .diffusion_krea2_text_cache import end_render as end_krea2_text_render
 
                 end_krea2_text_render(getattr(state, "pipe", None))
+                restore_denoiser = restore_resident
                 if te_bg_left is not None:
                     restore_resident = (
                         te_bg_left
@@ -23148,7 +23151,22 @@ class DiffusionBackend:
                             busy = self._te_restore_busy,
                             logger = logger,
                         ):
-                            restore_resident()
+                            if (
+                                te_bg_left is None
+                                or restore_denoiser is None
+                                or not cancel.is_set()
+                            ):
+                                restore_resident()
+                            else:  # Stop answers without waiting for the encoder
+                                restore_denoiser()
+                                if not restore_in_background(
+                                    state.pipe,
+                                    te_bg_left,
+                                    lock = self._generate_lock,
+                                    busy = self._te_restore_busy,
+                                    logger = logger,
+                                ):
+                                    te_bg_left()
                     except Exception as exc:  # noqa: BLE001 - the groups keep streaming
                         logger.warning("diffusion.memory: re-residency failed: %s", exc)
                 if state is not None and not kick_bg:

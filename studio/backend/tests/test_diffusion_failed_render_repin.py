@@ -256,3 +256,22 @@ def test_a_large_picture_that_runs_out_of_memory_brings_every_block_back(loaded,
         card.blocks()
     ), f"{card.blocks().count(False)} of {len(card.blocks())} blocks stay in RAM"
     assert (_picture(engine) == want).all()
+
+
+def test_a_layer_the_compiler_still_refers_to_keeps_no_pictures(loaded, monkeypatch):
+    engine, card = loaded
+    _measure(engine, card, monkeypatch)
+    model, layers = card.model, []
+
+    def keep(_module, _args, kwargs):
+        if kwargs.get("kv_cache_mode") == "cached":
+            layers.append(kwargs["kv_cache"].layer_caches[0])
+
+    handle = model.register_forward_pre_hook(keep, with_kwargs = True)
+    with monkeypatch.context() as patch:
+        _stop_at(engine, patch, 2)
+        with pytest.raises(RuntimeError, match = "(?i)cancel"):
+            _picture(engine, edit = True)
+    handle.remove()
+    assert layers and layers[0].k is None and layers[0].v is None
+    assert all(card.blocks())
