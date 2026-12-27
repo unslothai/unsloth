@@ -698,14 +698,20 @@ def _ddp_has_lazy_buckets():
     return None
 
 
-def _ddp_lazy_buckets_reason(full_finetune = True, grad_accum = 1):
+def _ddp_lazy_buckets_reason(
+    full_finetune = True,
+    grad_accum = 1,
+    grpo_peft = False,
+):
     """Why DDP must not get lazy_bucket_allocation = True, or None when it should."""
     mode = os.environ.get("UNSLOTH_DDP_LAZY_BUCKETS", "").strip().lower()
     if mode in ("0", "false", "off", "no"):
         return "off"
     if mode not in ("1", "true", "on", "yes"):
         if not full_finetune:
-            return "off"  # LoRA: the buckets hold only the adapters' gradients (MBs)
+            # GRPO scores through the unwrapped model and averages gradients itself.
+            # With expert LoRA the unused reducer buckets can span several GiB.
+            return None if grpo_peft and _ddp_has_lazy_buckets() is None else "off"
         try:
             grad_accum = int(grad_accum or 1)
         except (TypeError, ValueError):
@@ -762,6 +768,7 @@ def _prepare_ddp_handler(
     accelerator,
     model,
     grad_accum = 1,
+    grpo_peft = False,
 ):
     from accelerate.utils import DDPCommunicationHookType, DistributedDataParallelKwargs
 
@@ -795,7 +802,7 @@ def _prepare_ddp_handler(
     elif hook and hook not in _COMM_HOOKS and hook not in ("0", "none", "off"):
         _note("hook_bad", f"Unsloth: UNSLOTH_DDP_COMM_HOOK={hook} ignored (use bf16 or fp16).")
     # torch >= 2.15: lazy buckets are freed after backward, not held beside the next micro-batch's gradients.
-    lazy = _ddp_lazy_buckets_reason(_is_full_finetune(model), grad_accum)
+    lazy = _ddp_lazy_buckets_reason(_is_full_finetune(model), grad_accum, grpo_peft)
     if lazy is None:
         handler = _lazy_buckets_handler(handler)
         changed = True
@@ -826,7 +833,15 @@ def install_unsloth_ddp_comm_defaults(trainer):
             if getattr(model, "_unsloth_fsdp2_native", False) is not True:
                 try:
                     _prepare_ddp_handler(
-                        accelerator, model, _grad_accum_steps(trainer, accelerator)
+                        accelerator,
+                        model,
+                        _grad_accum_steps(trainer, accelerator),
+                        grpo_peft = getattr(model, "peft_config", None) is not None
+                        and getattr(
+                            getattr(trainer, "training_step", None),
+                            "_unsloth_grpo_ddp_sync_wrapped",
+                            False,
+                        ),
                     )
                 except Exception as e:
                     _note("err_pre", f"Unsloth: DDP defaults skipped ({e}).")

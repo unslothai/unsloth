@@ -233,3 +233,28 @@ def test_trainer_init_installs_the_defaults():
     calls = [ast.unparse(n.func) for n in ast.walk(init[0]) if isinstance(n, ast.Call)]
     assert "install_unsloth_ddp_comm_defaults" in calls
     assert calls.index("_original_trainer_init") < calls.index("install_unsloth_ddp_comm_defaults")
+
+
+def test_lazy_buckets_grpo_peft(monkeypatch):
+    from types import SimpleNamespace
+
+    defaults = worker.load_defaults()
+    monkeypatch.delenv("UNSLOTH_DDP_LAZY_BUCKETS", raising = False)
+
+    def lazy(grpo):
+        accelerator = SimpleNamespace(
+            distributed_type = SimpleNamespace(value = "MULTI_CPU"),
+            ddp_handler = None,
+            prepare_model = lambda model: model,
+        )
+        step = SimpleNamespace(_unsloth_grpo_ddp_sync_wrapped = grpo)
+        trainer = SimpleNamespace(accelerator = accelerator, training_step = step)
+        assert defaults.install_unsloth_ddp_comm_defaults(trainer)
+        accelerator.prepare_model(worker.build("peft"))
+        handler = accelerator.ddp_handler
+        return bool(handler and handler.to_kwargs().get("lazy_bucket_allocation"))
+
+    assert not lazy(False)
+    assert lazy(True) is _HAS_LAZY
+    monkeypatch.setenv("UNSLOTH_DDP_LAZY_BUCKETS", "0")
+    assert not lazy(True)
