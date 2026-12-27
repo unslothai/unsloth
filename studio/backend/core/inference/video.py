@@ -5337,6 +5337,7 @@ def _h3_dense_demote(
                 other.add_other_hook(hook)
         manager.model_hooks = hooks + [hook]
         hook.offload()
+        media_load_ids.forget_key("video")
         clear_gpu_cache()
         eager_blocks = _h3_dense_drop_compile(denoiser, state)
         if logger is not None:
@@ -16913,7 +16914,9 @@ class VideoBackend:
                 },
                 logger = logger,
             )
-            install_cfg_parallel(pipe, offload_policy = offload_policy, logger = logger)
+            install_cfg_parallel(
+                pipe, offload_policy = offload_policy, logger = logger, modality = "video"
+            )
             install_cfg_batch(
                 pipe,
                 offload_policy = offload_policy,
