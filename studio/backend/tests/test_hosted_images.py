@@ -250,6 +250,14 @@ def test_chat_edits_a_picture_the_user_attached(chat):
         chat_media_swap.attached_pictures.reset(token)
 
 
+def test_a_size_written_as_zero_is_left_out(chat):
+    run, calls, _workdir = chat
+    run({"prompt": "a fox", "width": 0, "height": 1536})
+    run({"prompt": "a fox", "width": 0, "height": 0})
+    assert (calls[0][0].width, calls[0][0].height) == (1024, 1536)
+    assert "width" not in calls[1][0].model_fields_set
+
+
 def test_changed_and_new_pictures_share_the_order_limit(chat):
     from core.inference import chat_media_swap, generate_image_tool
 
@@ -363,6 +371,72 @@ def test_a_model_on_this_computer_has_no_order_limit(monkeypatch, tmp_path):
     finally:
         chat_media_swap.connected_orders.reset(token)
     assert said == generate_image_tool.ERR_NOT_LOADED
+
+
+@pytest.mark.parametrize(
+    "model, kind",
+    [
+        ("unsloth/Z-Image-Turbo-GGUF:z-image-turbo-Q4_K_M.gguf", None),
+        ("unsloth/flux-3-image-klein-GGUF:flux-3-image-klein-Q6_K.gguf", "edit"),
+        ("unsloth/FLUX.2-klein-4B-GGUF:flux-2-klein-4b-Q4_K_M.gguf", "reference"),
+        ("somebody/a-model", "edit"),
+    ],
+)
+def test_the_model_of_the_users_own_computer_is_asked_only_for_what_it_can(
+    chat, monkeypatch, model, kind
+):
+    from core.inference import chat_media_swap, generate_image_tool, media_chat_tools
+    from storage import providers_db
+
+    run, calls, _workdir = chat
+    lookups = []
+
+    def provider(name):
+        lookups.append(name)
+        return {"provider_type": "unsloth_studio"}
+
+    monkeypatch.setattr(providers_db, "get_provider", provider)
+    selected = chat_media_swap.request_image_model.set(f"external::p::{model}")
+    try:
+        edits = kind is not None
+        schema = media_chat_tools.offered_media_chat_tools({"generate_image"})
+        assert ("edit_image" in str(schema)) is edits
+        lookups.clear()
+        token = chat_media_swap.attached_pictures.set((f"data:image/png;base64,{_b64(_png())}",))
+        try:
+            said = run({"prompt": "make it night", "edit_image": "attached-1"})
+        finally:
+            chat_media_swap.attached_pictures.reset(token)
+    finally:
+        chat_media_swap.request_image_model.reset(selected)
+    assert lookups == ["p"]
+    assert (said == generate_image_tool.CANNOT_EDIT) is not edits
+    assert [call[0].workflow for call in calls] == ([kind] if edits else [])
+    assert not edits or ("width" in calls[0][0].model_fields_set) is (kind == "reference")
+
+
+def test_the_users_own_computer_has_no_order_limit(chat, monkeypatch):
+    from core.inference import chat_media_swap, generate_image_tool
+    from storage import providers_db
+
+    run, calls, workdir = chat
+    monkeypatch.setattr(
+        providers_db, "get_provider", lambda _id: {"provider_type": "unsloth_studio"}
+    )
+    token = chat_media_swap.connected_orders.set([])
+    try:
+        assert all(run({"prompt": "a fox"}).startswith("Generated") for _ in range(12))
+    finally:
+        chat_media_swap.connected_orders.reset(token)
+
+    async def slow(_body, _request, _on_ordered):
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr("routes.inference._external_image_generation", slow)
+    late = generate_image_tool.run_generate_image(
+        {"prompt": "a fox"}, workdir = str(workdir), timeout = 1
+    )
+    assert len(calls) == 12 and late == generate_image_tool.ERR_TIMEOUT
 
 
 def test_a_paid_picture_outlives_the_tool_timeout(chat, monkeypatch):

@@ -371,6 +371,11 @@ def _on_own_network(base_url: str) -> bool:
 
 
 def is_charged(provider_type: Optional[str], base_url: str, model: str) -> bool:
+    from core.inference.remote_unsloth import REMOTE_UNSLOTH_PROVIDER_TYPE
+
+    # The user's own computer, even when reached over the internet.
+    if provider_type == REMOTE_UNSLOTH_PROVIDER_TYPE:
+        return False
     return find(provider_type, base_url, model) is not None or not _on_own_network(base_url)
 
 
