@@ -8,8 +8,8 @@ import { HugeiconsIcon } from "@hugeicons/react";
 
 export function ConnectSteps({ steps, current, hint }: { steps: readonly string[]; current: number; hint?: string }) {
   return (
-    <div className="flex flex-col gap-3 py-1" role="status" data-connect-step={current}>
-      <ol className="flex flex-col gap-2.5">
+    <div className="mx-auto flex w-fit max-w-full flex-col gap-4 py-1" role="status" data-connect-step={current}>
+      <ol className="flex flex-col gap-3.5">
         {steps.map((step, index) => (
           <li
             key={step}
@@ -29,7 +29,7 @@ export function ConnectSteps({ steps, current, hint }: { steps: readonly string[
           </li>
         ))}
       </ol>
-      {hint && <p className="ps-7.5 text-xs text-muted-foreground">{hint}</p>}
+      {hint && <p className="max-w-xs ps-7.5 text-sm text-pretty text-muted-foreground">{hint}</p>}
     </div>
   );
 }

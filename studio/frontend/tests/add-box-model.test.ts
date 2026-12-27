@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { registerBundlerResolver } from "./helpers/kit.ts";
-import { addsItself, filledHeaders, githubLink, isSearch, listedApp, looksLikeSkill, suggestedConfig, tokenHeader } from "../src/features/connectors/add-box-model.ts";
+import { filledHeaders, githubLink, githubProject, isSearch, listedApp, looksLikeSkill, suggestedConfig, tokenHeader } from "../src/features/connectors/add-box-model.ts";
 
 registerBundlerResolver();
 
@@ -52,30 +52,53 @@ test("a suggested config shows what it sets, not only its command", () => {
   assert.equal(suggestedConfig({ url: "https://a.example", headers: {} }), "https://a.example");
 });
 
-test("a pasted server filled from this computer is not contacted until it is added", () => {
-  const plain = { local: false, turned_off: false, use_oauth: false, from_env: false, missing: [], exists: false };
-  assert.equal(addsItself(plain), true);
-  assert.equal(addsItself({ ...plain, from_env: true }), false);
-  assert.equal(addsItself({ ...plain, missing: ["KEY"] }), false);
-  for (const reason of ["local", "turned_off", "use_oauth", "exists"]) {
-    assert.equal(addsItself({ ...plain, [reason]: true }), false, reason);
-  }
-  const box = readFileSync(new URL("../src/features/connectors/add-box.tsx", import.meta.url), "utf8");
-  assert.match(box, /\|\| !addsItself\(draft\)\) return;\n\s*started\.current = true;\n\s*void add\(\);/);
+test("reading a config never connects or saves: only the review's own button does", () => {
+  const read = (name: string) => readFileSync(new URL(`../src/features/connectors/${name}`, import.meta.url), "utf8");
+  assert.doesNotMatch(read("add-box.tsx"), /testMcpServer|createMcpServer|connectDraft\(/);
+  const card = read("draft-card.tsx");
+  assert.equal(card.match(/void add\(/g)?.length, 2, "the submit button and Add anyway");
+  assert.match(card, /if \(busy \|\| elsewhere \|\| !complete\) return;/);
+  // Pasted and suggested commands are shown whole; only a listed server keeps its command under Details.
+  assert.match(card, /suggested \? suggestedConfig\(draft\) : draft\.local && !pick \? draft\.url : null/);
+});
+
+test("a saved server is matched to the listed one it came from", async () => {
+  const { firstPrompts, namedForFolder, pickConfig, pickForProject, pickForUrl, serverPicks } = await import("../src/features/connectors/server-picks.ts");
+  const id = (url: string) => pickForUrl(url)?.id;
+  assert.deepEqual(
+    ["npx -y @playwright/mcp@latest", "npx -y @playwright/mcp@latest-evil", "npx -y @modelcontextprotocol/server-filesystem /tmp", "https://mcp.context7.com/mcp/", "https://a.example"].map(id),
+    ["playwright", undefined, "files", "context7", undefined],
+  );
+  const files = serverPicks().find((pick) => pick.id === "files");
+  assert.ok(files);
+  assert.deepEqual(firstPrompts(files, "npx -y @modelcontextprotocol/server-filesystem '/Users/me/My Notes'")[0], {
+    shown: "List the files in My Notes", sent: "List the files in /Users/me/My Notes",
+  });
+  // The blank is filled where commands are split into arguments, never by joining text here.
+  assert.deepEqual(JSON.parse(pickConfig(files)).mcpServers, {
+    Files: { command: "npx", args: ["-y", "@modelcontextprotocol/server-filesystem", "{folder}"] },
+  });
+  assert.deepEqual(["/Users/me/My Notes/", "C:\\Work\\a", " "].map((folder) => namedForFolder("Files", folder)), ["Files · My Notes", "Files · a", "Files"]);
+  assert.deepEqual(
+    ["https://github.com/Microsoft/playwright-mcp", "github.com/modelcontextprotocol/servers/tree/main/src/git/README.md", "https://github.com/a/b.git?tab=readme", ""]
+      .map((link) => [githubProject(link), pickForProject(githubProject(link))?.id]),
+    [["microsoft/playwright-mcp", "playwright"], ["modelcontextprotocol/servers/src/git", "git"], ["a/b", undefined], ["", undefined]],
+  );
 });
 
 test("a pasted config that signs in keeps its headers and stays off when it says off", () => {
   const read = (name: string) => readFileSync(new URL(`../src/features/connectors/${name}`, import.meta.url), "utf8");
-  assert.match(read("add-box.tsx"), /onSignIn\(\{ \.\.\.draft,.*headers: filledHeaders\(draft, values\)/);
+  assert.match(read("draft-card.tsx"), /onSignIn\(\{ \.\.\.filled,.*headers: filledHeaders\(draft, values\)/);
   const page = read("connectors-page.tsx");
-  assert.match(read("add-box.tsx"), /isEnabled: !draft\.turned_off/);
+  assert.match(read("connect-draft.ts"), /isEnabled: !draft\.turned_off/);
   assert.match(page, /isEnabled: values\.isEnabled,/);
   assert.match(page, /const extras = \{\n\s*headers: draft\.headers,/);
   assert.match(page, /: values\.headers;\n/);
 });
 
 test("words search the list, anything runnable or pasted is read instead", () => {
-  assert.deepEqual(["google drive", "npx foo", "a.example", "KEY=1 tool", "/bin/tool", "github-mcp-server stdio"].map(isSearch), [true, false, false, false, false, false]);
+  assert.deepEqual(["google drive", "npx foo", "a.example", "KEY=1 tool", "/bin/tool", "github-mcp-server stdio", "my_tool serve"].map(isSearch), [true, false, false, false, false, false, false]);
+  assert.ok(isSearch("I want it to read my emails and look at my calendar please"));
 });
 
 test("a listed app is matched by address or package, never by a lookalike", () => {
@@ -85,4 +108,26 @@ test("a listed app is matched by address or package, never by a lookalike", () =
     ["@x/server-github@1.0", "mygithubthing", "https://mcp.linear.app/sse", "https://mcp.linear.app.evil.example/mcp"].map(id),
     ["github", undefined, "linear", undefined],
   );
+});
+
+test("a search finds what something does in the words people use", async () => {
+  const { alsoCalled, wordMatcher } = await import("../src/features/connectors/search-words.ts");
+  const texts = Object.fromEntries(
+    Object.entries({
+      playwright: "Playwright Open and use websites for you.", files: "Files Read and edit files in a folder you choose.",
+      gmail: "Gmail Read mail and draft replies.", "google-calendar": "Google Calendar Check events and availability.",
+      slack: "Slack Search and read public channels.",
+    }).map(([id, text]) => [id, `${text} ${alsoCalled(id)}`.toLowerCase()]),
+  );
+  const found = (query: string) => {
+    const { matches } = wordMatcher(query, Object.values(texts));
+    return Object.keys(texts).filter((id) => matches(texts[id]));
+  };
+  assert.deepEqual(found("browser"), ["playwright"]);
+  assert.deepEqual(found("search the web"), ["playwright"]);
+  assert.deepEqual(found("Can you help me read my emails?"), ["gmail"]);
+  assert.deepEqual(found("I want it to read my emails and look at my calendar please"), ["gmail", "google-calendar"]);
+  assert.deepEqual(found("weather"), []);
+  // Only common words: they are all there is to go by.
+  assert.deepEqual(found("read"), ["files", "gmail", "slack"]);
 });

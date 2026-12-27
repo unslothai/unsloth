@@ -7,10 +7,18 @@ import {
 import type { IconSvgElement } from "@hugeicons/react";
 import type { DraftedSkill } from "./utils/skill-draft";
 
+/** What only the user can supply; it takes the place of a line in the instructions. */
+export interface TemplateAsk {
+  label: string;
+  placeholder: string;
+  replaces: string;
+}
+
 export interface SkillTemplate extends DraftedSkill {
   title: string;
   about: string;
   icon: IconSvgElement;
+  ask?: TemplateAsk;
 }
 
 export const SKILL_TEMPLATES: readonly SkillTemplate[] = [
@@ -51,6 +59,11 @@ Order problems by how much harm they do. If there are none, say so.`,
     name: "my-writing-style",
     description: "Write in the user's own voice. Use when the user asks for an email, a post or a message in their style.",
     example: "Write this in my style: ",
+    ask: {
+      label: "Paste two or three things you wrote",
+      placeholder: "An email, a post, a message to a friend",
+      replaces: "Replace this line with two or three things you wrote.",
+    },
     instructions: `Match the samples below: sentence length, greetings, how direct they are, and the words they use or avoid.
 
 1. Write the text with no comment before or after it.
@@ -94,10 +107,10 @@ Replace this line with two or three things you wrote.`,
 5. End with the corrected text.`,
   },
   {
-    title: "Translate and localise",
+    title: "Translation",
     about: "Natural, not word for word.",
     icon: TranslateIcon,
-    name: "translate-localise",
+    name: "natural-translation",
     description: "Translate text so that it reads as if written in the target language. Use when the user asks for a translation.",
     example: "Translate this into Spanish: ",
     instructions: `1. Keep the meaning and the tone. Rephrase idioms.

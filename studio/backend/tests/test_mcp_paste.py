@@ -7,6 +7,8 @@ import sys
 
 import pytest
 
+from core.inference import mcp_paste
+from core.inference.mcp_client import parse_stdio_command
 from core.inference.mcp_paste import package, parse_paste, program
 
 LINEAR = "https://mcp.linear.app/mcp"
@@ -165,3 +167,53 @@ def test_the_whole_package_name_shows_before_it_runs(command, name, registry):
     assert package(command) == (name, registry)
     assert program(command, True) == f"{command.split()[0]} {name}"
     assert package("docker run --unknown looks-real/image a/b") == (None, "Docker")
+
+
+@pytest.mark.parametrize(
+    "text,blanks",
+    [
+        ("npx -y fs /path/to/dir", [("/path/to/dir", "folder")]),
+        ("uvx git --repository path/to/git/repo", [("path/to/git/repo", "folder")]),
+        ("node x.js --config /path/to/config.json", [("/path/to/config.json", "path")]),
+        (
+            "docker run -i --mount src=/Users/username/a,dst=/b img",
+            [("/Users/username/a", "folder")],
+        ),
+        ("npx a --api-key YOUR_API_KEY", [("YOUR_API_KEY", "value")]),
+        ("https://a.example/mcp?key=<your-key>", [("<your-key>", "value")]),
+        ("npx a {folder}", [("{folder}", "folder")]),
+        ("npx a --json '{\"b\": 1}' /Users/youssef/c /home/user/d", []),
+    ],
+)
+def test_what_a_guide_leaves_to_its_reader_is_found(text, blanks):
+    [entry], _ = mcp_paste.parse_paste(text)
+    assert [tuple(blank) for blank in mcp_paste.blanks(entry)] == blanks
+
+
+def test_a_filled_blank_stays_one_argument_and_cannot_add_another():
+    [entry], _ = mcp_paste.parse_paste("npx -y fs /path/to/dir")
+    filled = mcp_paste.fill_blanks(entry, {"/path/to/dir": "/Users/me/My Notes --evil", "fs": "x"})
+    assert parse_stdio_command(filled.url) == ["npx", "-y", "fs", "/Users/me/My Notes --evil"]
+    [entry], _ = mcp_paste.parse_paste("https://a.example/mcp?key=<your-key>")
+    assert mcp_paste.fill_blanks(entry, {"<your-key>": "a&b=c"}).url.endswith("?key=a%26b%3Dc")
+
+
+def test_a_package_page_becomes_the_command_that_runs_it():
+    pages = {
+        "https://www.npmjs.com/package/@playwright/mcp": "npx -y @playwright/mcp",
+        "https://www.npmjs.com/package/x/v/1.2.0?activeTab=readme": "npx -y x",
+        "https://pypi.org/project/mcp-server-git/": "uvx mcp-server-git",
+        "https://npmjs.com.evil.example/package/x": "https://npmjs.com.evil.example/package/x",
+    }
+    for page, url in pages.items():
+        assert mcp_paste.parse_paste(page)[0][0].url == url
+
+
+def test_a_variable_that_is_not_set_is_asked_for():
+    config = (
+        '{"mcpServers": {"a": {"command": "npx", "args": ["a"], "env": {"A_KEY": "${MY_KEY}"}}}}'
+    )
+    [entry], errors = mcp_paste.parse_paste(config, {})
+    assert entry.missing == ["A_KEY"] and errors == []
+    [entry], _ = mcp_paste.parse_paste(config, {"MY_KEY": "k"})
+    assert entry.missing is None and entry.headers == {"A_KEY": "k"}

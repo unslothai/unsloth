@@ -87,11 +87,13 @@ import {
   tokenHeaders,
 } from "./connector-model";
 import { ConnectorRow } from "./connector-row";
+import type { ServerGroup } from "./add-box";
 import { AddDialog, type AddMode } from "./add-dialog";
 import { AddMenu } from "./add-menu";
 import { ServerForm, ServerKindSwitch } from "./server-form";
-import { SERVER_PICKS } from "./server-picks";
+import { type ServerPick, needsFolder, pickForUrl, serverPicks } from "./server-picks";
 import { LocalAppRow } from "./local-app-row";
+import { alsoCalled } from "./search-words";
 import { AppIconFrame, UNSLOTH_APP_ID } from "./connector-layout";
 import { ManagedAppDialog, type ManagedAppId } from "@/features/chat/managed-app-dialog";
 import { EditorLogo } from "@/features/chat/editor-preview/editor-logo";
@@ -1359,16 +1361,30 @@ export function ConnectorsPage() {
       icon: <AppIconFrame><EditorLogo editor={id} className="size-6" /></AppIconFrame>,
       onClick: () => open(id),
     }));
-  const addedUrls = new Set(servers.map((server) => normalizeMcpUrl(server.url)));
-  const serverTiles: GalleryTile[] = [
-    ...builtinTiles(setManagedApp),
-    ...SERVER_PICKS.filter((pick) => !("url" in pick.spec && addedUrls.has(normalizeMcpUrl(pick.spec.url)))
-      && !listed.some((server) => server.display_name === pick.name)).map((pick) => ({
-      id: pick.id, label: pick.name, description: pick.description,
-      icon: pick.icon && <AppIconFrame><HugeiconsIcon icon={pick.icon} strokeWidth={1.75} className="size-5.5" /></AppIconFrame>,
-      onClick: () => setAddMode({ pick }),
-    })),
-  ].filter((tile) => named(`${tile.label} ${tile.description} ${tile.id}`));
+  // A server that works in one folder can be added again for another.
+  const savedPick = (pick: ServerPick) =>
+    needsFolder(pick) ? undefined : listed.find((server) => pickForUrl(server.url)?.id === pick.id);
+  const serverGroups = (onPick: (pick: ServerPick) => void, onBuiltin: (id: ManagedAppId) => void): ServerGroup[] => {
+    const tiles = (group: ServerPick["group"]) => serverPicks().filter((pick) => pick.group === group).map((pick) => {
+      const saved = savedPick(pick);
+      return {
+        id: pick.id, label: pick.name, description: pick.description, added: Boolean(saved),
+        onClick: () => {
+          if (!saved) return onPick(pick);
+          setAddMode(null);
+          openServer(saved);
+        },
+      };
+    });
+    return [
+      { title: t("settings.connectors.popular"), tiles: tiles("popular") },
+      { title: t("settings.connectors.developers"), tiles: tiles("developers") },
+      { title: t("settings.connectors.design"), tiles: builtinTiles(onBuiltin) },
+    ].filter((group) => group.tiles.length > 0);
+  };
+  const pageGroups = serverGroups((pick) => setAddMode({ pick }), setManagedApp)
+    .map((group) => ({ ...group, tiles: group.tiles.filter((tile) => !tile.added && named(`${tile.label} ${tile.description} ${tile.id} ${alsoCalled(tile.id)}`)) }))
+    .filter((group) => group.tiles.length > 0);
   const found = local.filter((item) => {
     const text = [item.name, item.app, item.target, item.project, item.provider_name].join(" ").toLowerCase();
     return terms.every((term) => text.includes(term));
@@ -1384,8 +1400,8 @@ export function ConnectorsPage() {
     },
   };
   const foundRows = (items: readonly LocalServer[], onAdding?: () => void) => items.length > 0 && (
-    <section className="flex flex-col gap-3 pt-3" data-settings-label={t("settings.connectors.found")}>
-      <AppSectionHeading title={t("settings.connectors.found")} />
+    <section className={cn("flex flex-col", onAdding ? "gap-1" : "gap-3 pt-3")} data-settings-label={t("settings.connectors.found")}>
+      <AppSectionHeading title={t("settings.connectors.found")} quiet={Boolean(onAdding)} />
       <div className={cn("-mx-3", DIVIDED_ROWS)}>
         {items.map((item) => {
           const state = signIn.states[localKey(item)];
@@ -1452,7 +1468,9 @@ export function ConnectorsPage() {
           <h1 className="truncate font-heading text-[calc(1.5rem*var(--ui-font-scale,1))] leading-tight font-medium tracking-[-0.02em]">
             {t("settings.tabs.connectors")}
           </h1>
-          <p className="text-ui-14 text-muted-foreground">{t("settings.connectors.manage")}</p>
+          <p className="text-ui-14 text-pretty text-muted-foreground">
+            {t(tab === "apps" ? "settings.connectors.aboutApps" : tab === "servers" ? "settings.connectors.aboutServers" : "settings.connectors.aboutSkills")}
+          </p>
         </div>
         <AddMenu
           onConnectApp={() => setAddMode("app")}
@@ -1467,7 +1485,7 @@ export function ConnectorsPage() {
         mode={addMode}
         onMode={setAddMode}
         lists={{
-          tiles: builtinTiles((id) => {
+          groups: (onPick) => serverGroups(onPick, (id) => {
             setAddMode(null);
             setManagedApp(id);
           }),
@@ -1475,7 +1493,6 @@ export function ConnectorsPage() {
             setAddMode(null);
             setTab("servers");
           }),
-          addedUrls,
           apps: gallery,
         }}
         onSettings={(server) => {
@@ -1488,16 +1505,16 @@ export function ConnectorsPage() {
           setDraft(null);
           navigate({ kind: "connect", entryId: null, local: true });
         }}
-        onAdded={(server, toolCount, last) => {
+        onBackToSkills={() => {
+          setAddMode(null);
+          setSkillsView({ kind: "new" });
+        }}
+        onAdded={({ server, toolCount }) => {
           addServer(server);
           applyServer(server);
           void addMcpServersToChat([server.id], chatEpoch);
           broadcastMcpServerChange();
           if (toolCount !== null) recordProbe(server.id, newProbe(true, toolCount));
-          if (last && !(server.is_enabled && toolCount !== null)) {
-            setAddMode(null);
-            if (server.is_enabled) openServer(server);
-          } else if (!last && server.is_enabled) toast.success(`${server.display_name} · ${t("settings.connectors.connected")}`);
           return toolCount === null ? Promise.resolve() : check(server, { quiet: true });
         }}
         onSignIn={signInTo}
@@ -1596,7 +1613,7 @@ export function ConnectorsPage() {
               </div>
             </section>
           )}
-          {tab === "servers" && loaded && rows + foundInTab.length + serverTiles.length === 0 && (
+          {tab === "servers" && loaded && rows + foundInTab.length + pageGroups.length === 0 && (
             <p role="status" className="py-10 text-center text-sm text-muted-foreground">{t("shell.commandPalette.noResults")}</p>
           )}
           {tab === "servers" && localWarnings.length > 0 && (
@@ -1606,13 +1623,11 @@ export function ConnectorsPage() {
             </div>
           )}
           {foundRows(foundInTab)}
-          {tab === "servers" && serverTiles.length > 0 && (
-            <TileSection title={t("settings.connectors.popular")} tiles={serverTiles} />
-          )}
+          {tab === "servers" && pageGroups.map((group) => <TileSection key={group.title} {...group} />)}
           {tab === "skills" && (
             <SkillsSection
               query={query}
-              onNew={() => setSkillsView({ kind: "new" })}
+              onNew={(template) => setSkillsView({ kind: "new", template })}
               onOpen={(skill) => setSkillsView({ kind: "skill", key: skillKey(skill) })}
             />
           )}

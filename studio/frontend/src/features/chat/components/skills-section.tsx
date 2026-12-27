@@ -37,7 +37,9 @@ import {
   type SkillRecord,
   useSkillsCatalog,
 } from "../api/skills-api";
+import type { SkillTemplate } from "../skill-templates";
 import { SkillIcon, skillKey } from "./chat-skills-dialog";
+import { SkillTemplates } from "./skill-start";
 
 const SECTIONS: ReadonlyArray<SkillRecord["source"]> = ["agents", "claude", "bundled"];
 // `*` is the bulk-change sentinel because skill names cannot contain it.
@@ -50,7 +52,7 @@ export function SkillsSection({
 }: {
   query: string;
   onOpen: (skill: SkillRecord) => void;
-  onNew: () => void;
+  onNew: (template?: SkillTemplate) => void;
 }): ReactElement {
   const t = useT();
   const { skills, loading, error } = useSkillsCatalog();
@@ -150,13 +152,14 @@ export function SkillsSection({
         <div className="flex flex-col items-center gap-3 py-10 text-center text-sm text-muted-foreground">
           <p>{query.trim() ? t("skills.noMatch", { query: query.trim() }) : t("skills.empty")}</p>
           {query.trim() ? null : (
-            <Button type="button" variant="outline" size="sm" onClick={onNew}>
+            <Button type="button" variant="outline" size="sm" onClick={() => onNew()}>
               <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} />
               {t("skills.newSkill")}
             </Button>
           )}
         </div>
       ) : null}
+      <SkillTemplates title={t("skills.examples")} query={query} onTemplate={onNew} />
       <AlertDialog open={confirmingReset} onOpenChange={setConfirmingReset}>
         <AlertDialogContent>
           <AlertDialogHeader>

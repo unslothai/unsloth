@@ -20,12 +20,15 @@ Write everything except the name in the language of the request. Keep every step
 export const draftPrompt = (request: string) => `Write a skill for this request:\n${request.trim()}`;
 
 export const revisePrompt = (draft: DraftedSkill, change: string) =>
-  `Here is a skill:\nname: ${draft.name}\ndescription: ${draft.description}\nexample: ${draft.example}\n---\n${draft.instructions}\n\nRewrite the whole skill with this change: ${change.trim()}`;
+  `Here is a skill:\nname: ${draft.name}\ndescription: ${draft.description}\nexample: ${draft.example}\n---\n${draft.instructions}\n\nMake this change: ${change.trim()}\nReply with the whole skill in the same form. Keep the name, and keep everything this change does not touch.`;
 
 export function skillSlug(text: string): string {
   return text.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
     .replace(/[^a-z0-9]+/g, "-").slice(0, 64).replace(/^-+|-+$/g, "");
 }
+
+/** Spaces and capitals become what a skill name allows while it is typed. */
+export const nameAsTyped = (text: string): string => text.toLowerCase().replace(/[\s_]+/g, "-");
 
 export function freeSkillName(name: string, taken: ReadonlySet<string>): string {
   if (!taken.has(name)) return name;

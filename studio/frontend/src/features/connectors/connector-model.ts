@@ -6,6 +6,7 @@ import type { McpServerConfig, McpServerToolInfo } from "@/features/chat";
 import type { McpServerProbeResult, SlackPermission } from "../chat/api/mcp-servers-api";
 import type { ConnectionStatus } from "../chat/connection-status.ts";
 import { normalizeMcpUrl } from "../chat/mcp-server-url.ts";
+import { alsoCalled } from "./search-words.ts";
 import type {
   ConnectorAuth,
   ConnectorAuthState,
@@ -142,11 +143,15 @@ export function isSafeAuthorizationUrl(url: string | null | undefined): url is s
   return protocol === "https:" || protocol === "http:";
 }
 
-function searchable(entry: ConnectorEntry): string {
-  return `${entry.name} ${entry.description} ${entry.id} ${serverHost(entry.url)}`.toLowerCase();
+export function searchable(entry: ConnectorEntry): string {
+  return `${entry.name} ${entry.description} ${entry.id} ${serverHost(entry.url)} ${alsoCalled(entry.id)}`.toLowerCase();
 }
 
-function hasTerms(haystack: string, query: string): boolean {
+/** Words to look for, or a test of its own. */
+export type Wanted = string | ((text: string) => boolean);
+
+function hasTerms(haystack: string, query: Wanted): boolean {
+  if (typeof query === "function") return query(haystack);
   return query.toLowerCase().split(/\s+/).filter(Boolean).every((term) => haystack.includes(term));
 }
 
@@ -226,7 +231,7 @@ export function menuSuggestedConnectors(
 
 export function googleWorkspaceMatches(
   catalog: readonly ConnectorEntry[],
-  query = "",
+  query: Wanted = "",
 ): boolean {
   const google = catalog.filter((entry) => entry.category === "google");
   return google.length > 0 && hasTerms(`google workspace ${google.map(searchable).join(" ")}`, query);
@@ -236,7 +241,7 @@ const GOOGLE_TILE_IDS = ["gmail", "google-drive", "google-calendar"];
 
 export function googleAppTiles(
   catalog: readonly ConnectorEntry[],
-  query = "",
+  query: Wanted = "",
 ): ConnectorEntry[] {
   return GOOGLE_TILE_IDS.flatMap((id) => catalog.filter((entry) => entry.id === id)).filter((entry) =>
     hasTerms(`google workspace ${searchable(entry)}`, query),
@@ -245,7 +250,7 @@ export function googleAppTiles(
 
 export function buildConnectorGallery(
   catalog: readonly ConnectorEntry[],
-  query = "",
+  query: Wanted = "",
 ): { id: ConnectorCategory; items: ConnectorEntry[] }[] {
   return CATEGORY_ORDER.map((id) => ({
     id,

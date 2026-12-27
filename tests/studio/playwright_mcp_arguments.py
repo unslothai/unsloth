@@ -164,12 +164,12 @@ def open_add(page, option: str) -> None:
 def paste(page, text: str) -> None:
     open_add(page, "Add MCP server")
     page.get_by_role("textbox", name = "Link, command or config").fill(text)
-    page.locator("[data-add-read]").click()
+    page.locator("[data-add-read], [data-add-command]").click()
 
 
 def open_settings_when_ready(page) -> None:
-    ready = page.locator("[data-ready]")
-    ready.get_by_role("button", name = "Settings", exact = True).click(timeout = 30_000)
+    expect(page.locator("[data-ready]")).to_be_visible(timeout = 30_000)
+    page.locator("[data-ready-more]").click()
 
 
 def assert_arguments(form, expected: list[str]) -> None:
@@ -269,9 +269,9 @@ def run(page, launch_log: Path, fixture: Path, token: str) -> None:
     open_apps_page(page)
     paste(page, config("Playwright argument echo", arguments, "playwright create"))
     card = page.locator('[data-add-draft="Playwright argument echo"]')
-    expect(card).to_contain_text("Runs a program on this computer")
+    expect(card).to_contain_text("Runs on this computer")
     assert not launch_log.exists()
-    card.locator("[data-add-submit]").click()
+    page.locator("[data-add-submit]").click()
     open_settings_when_ready(page)
     detail = page.locator("[data-connector-detail]")
     expect(detail).to_be_visible(timeout = 30_000)
@@ -343,7 +343,8 @@ def run(page, launch_log: Path, fixture: Path, token: str) -> None:
             ).encode(),
         }
     )
-    page.locator('[data-add-draft="Playwright imported echo"] [data-add-submit]').click()
+    expect(page.locator('[data-add-draft="Playwright imported echo"]')).to_be_visible()
+    page.locator("[data-add-submit]").click()
     open_settings_when_ready(page)
     expect(detail).to_contain_text("Playwright imported echo", timeout = 30_000)
     detail.get_by_role("button", name = "Edit", exact = True).click()
@@ -351,12 +352,12 @@ def run(page, launch_log: Path, fixture: Path, token: str) -> None:
     form.get_by_role("button", name = "Cancel").click()
     back_to_list(page)
 
-    step("a program that is not there says so and is not saved")
+    step("a program that is not there says so before anything runs")
     paste(page, "no_such_program serve")
     card = page.locator("[data-add-draft]")
-    card.locator("[data-add-submit]").click()
-    expect(card.get_by_role("alert")).to_contain_text("Could not find", timeout = 30_000)
-    card.get_by_role("button", name = "Cancel").click()
+    expect(card.get_by_role("alert")).to_contain_text("no program called no_such_program")
+    expect(page.locator("[data-add-submit]")).to_be_disabled()
+    page.locator("[data-flow-back]").click()
     page.keyboard.press("Escape")
 
     step("a failed decode is shown instead of an empty form that could be saved")

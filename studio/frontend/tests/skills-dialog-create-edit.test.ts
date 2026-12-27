@@ -87,12 +87,14 @@ test("save and delete are offered only on skills the dialog can write", () => {
 test("the new-skill form holds back an invalid or incomplete draft", () => {
   assert.match(
     DIALOG,
-    /const nameInvalid = trimmedName\.length > 0 && !isValidSkillName\(trimmedName\);/,
+    /const nameInvalid = nameTaken \|\| \(trimmedName\.length > 0 && !isValidSkillName\(trimmedName\)\);/,
   );
+  // Only your own skills hold a name: a bundled one is replaced by yours on purpose.
+  assert.match(DIALOG, /const nameTaken = skills\.some\(\(skill\) => skill\.source === "agents" && skill\.name === trimmedName\);/);
   assert.match(DIALOG, /aria-invalid=\{nameInvalid \|\| undefined\}/);
   assert.match(
     DIALOG,
-    /hint=\{nameInvalid \? t\("skills\.nameInvalid"\) : t\("skills\.nameHint"\)\}/,
+    /hint=\{t\(nameTaken \? "skills\.nameTaken" : nameInvalid \? "skills\.nameInvalid" : "skills\.nameHint"\)\}/,
   );
   assert.match(DIALOG, /disabled=\{creating \|\| writing \|\| !canCreate\}/);
   assert.match(DIALOG, /if \(creating \|\| writing \|\| !canCreate\) return;/);

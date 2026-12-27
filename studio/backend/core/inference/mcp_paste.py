@@ -9,8 +9,8 @@ import re
 import shlex
 import sys
 from pathlib import PurePosixPath, PureWindowsPath
-from typing import Mapping, Optional
-from urllib.parse import urlsplit
+from typing import Mapping, NamedTuple, Optional
+from urllib.parse import quote, urlsplit
 
 from core.inference.mcp_client import join_stdio_command, parse_stdio_command
 from core.inference.mcp_config_import import ParsedMcpEntry, parse_mcp_config
@@ -196,7 +196,22 @@ def program(url: str, local: bool) -> str:
     return " ".join(dict.fromkeys((PureWindowsPath(argv[0]).name, name)))
 
 
+# A package's own page, which people copy in place of its command.
+_PACKAGE_PAGES = (
+    (r"(?:www\.)?npmjs\.com/package/((?:@[\w.-]+/)?[\w.-]+)", "npx -y {}"),
+    (r"pypi\.org/(?:project|p)/([\w.-]+)", "uvx {}"),
+)
+
+
+def _package_page(text: str) -> str:
+    for page, command in _PACKAGE_PAGES:
+        if match := re.fullmatch(rf"https?://{page}(?:/v/[\w.-]+)?/?(?:[?#]\S*)?", text, re.I):
+            return command.format(match[1])
+    return text
+
+
 def _parse_line(text: str) -> Optional[ParsedMcpEntry]:
+    text = _package_page(text)
     if re.fullmatch(r"https?://\S+", text, re.I):
         return ParsedMcpEntry(_name_from_url(text), text, None, False)
     argv = _split_command(text)
@@ -217,7 +232,7 @@ def _parse_line(text: str) -> Optional[ParsedMcpEntry]:
 
 
 _PLACEHOLDER = re.compile(
-    r"<[^<>]+>|\$?\{[^{}]*\}|(?i:\b(your|insert|replace|enter)\b.*)|x{4,}|\.{3}|(?i:YOUR_\w+|\w+_HERE)"
+    r"<[^<>]+>|\$?\{[^{}]*\}|(?i:\b(your|insert|replace|enter)\b.*)|x{4,}|\*{3,}|\.{3}|(?i:YOUR_\w+|\w+_HERE)"
 )
 
 
@@ -238,12 +253,87 @@ def _ask_for_placeholders(entry: ParsedMcpEntry) -> ParsedMcpEntry:
     return entry
 
 
+_REFERENCE = re.compile(r"\$\{(?:env:)?([A-Z][A-Z0-9_]*)\}")
+
+
+def ask_for_unset(text: str, env: Mapping[str, str]) -> str:
+    """References to variables that are not set become blanks to fill in, not an error."""
+
+    def blank(match: re.Match) -> str:
+        name = match[1]
+        # A config may also refer to a variable it sets itself.
+        known = name in env or f'"{name}"' in text
+        return match[0] if known else f"<{name}>"
+
+    return _REFERENCE.sub(blank, text)
+
+
+class Blank(NamedTuple):
+    """A part of a command or link that a guide leaves for the reader to fill in."""
+
+    text: str
+    kind: str  # "folder", "path" for a file, or "value"
+
+
+_BLANK_PATH = re.compile(
+    r"(?:[A-Z]:|~|\.)?[\\/]?\bpath[\\/]to[\\/][^\s,:;\"']*"
+    r"|(?:[A-Z]:[\\/]Users|/Users|/home)[\\/](?:username|you\b|your[\w-]*|<[^<>]+>)[^\s,:;\"']*",
+    re.I,
+)
+_BLANK_VALUE = re.compile(r"<[^<>\s=][^<>]*>|\$?\{[A-Za-z][\w-]*\}|(?<![\w-])your[_-][\w-]+", re.I)
+_FOLDER_WORDS = re.compile(r"folder|dir|path|repo(?!rt)|workspace|vault", re.I)
+
+
+def _blanks_in(text: str) -> list[Blank]:
+    found = []
+    for match in _BLANK_PATH.finditer(text):
+        last = re.split(r"[\\/]", match[0].rstrip("\\/"))[-1]
+        found.append(Blank(match[0], "path" if re.search(r"\.\w{1,5}$", last) else "folder"))
+    rest = _BLANK_PATH.sub(" ", text)
+    for match in _BLANK_VALUE.finditer(rest):
+        found.append(Blank(match[0], "folder" if _FOLDER_WORDS.search(match[0]) else "value"))
+    return found
+
+
+def blanks(entry: ParsedMcpEntry) -> list[Blank]:
+    try:
+        parts = parse_stdio_command(entry.url)[1:] if entry.is_stdio else [entry.url]
+    except ValueError:
+        return []
+    return list(dict.fromkeys(blank for part in parts for blank in _blanks_in(part)))
+
+
+def fill_blanks(entry: ParsedMcpEntry, values: Mapping[str, str]) -> ParsedMcpEntry:
+    """Put values where blanks were, one argument at a time so a space in one cannot split it."""
+    wanted = [
+        (blank.text, values[blank.text].strip())
+        for blank in blanks(entry)
+        if values.get(blank.text, "").strip()
+    ]
+    if not wanted:
+        return entry
+
+    def filled(part: str, encode: bool = False) -> str:
+        for text, value in wanted:
+            part = part.replace(text, quote(value, safe = "") if encode else value)
+        return part
+
+    if entry.is_stdio:
+        program, *rest = parse_stdio_command(entry.url)
+        entry.url = join_stdio_command([program, *map(filled, rest)])
+    else:
+        entry.url = filled(entry.url, encode = True)
+    return entry
+
+
 def parse_paste(
     text: str, env: Optional[Mapping[str, str]] = None
 ) -> tuple[list[ParsedMcpEntry], list[str]]:
     text = re.sub(r"^\s*```[\w-]*\s*\n|\n\s*```\s*$", "", text or "").strip().lstrip("\ufeff")
     if not text:
         return [], []
+    if env is not None:
+        text = ask_for_unset(text, env)
     config = _load_json(text) if re.match(r"[{\"/]", text) else None
     if config is None and "mcp_servers" in text:
         config = _load_toml(text)

@@ -21,6 +21,14 @@ test("connect_app is offered with apps on, or once the user asks for one", () =>
 });
 
 test("a suggested server never connects by itself", () => {
-  const box = readSrc("features/connectors/add-box.tsx");
-  assert.match(box, /if \(started\.current \|\| suggested \|\|/);
+  const card = readSrc("features/connectors/draft-card.tsx");
+  assert.doesNotMatch(card, /useEffect\([^;]*add\(/);
+  assert.match(card, /suggested \? suggestedConfig\(draft\)/);
+});
+
+test("connecting a server that is already there changes only what is new", () => {
+  const source = readSrc("features/connectors/connect-draft.ts");
+  // An update with nothing in it is refused, which used to read as a failed connection.
+  assert.match(source, /Object\.keys\(changes\)\.length \? await updateMcpServer\(saved\.id, changes\) : saved/);
+  assert.match(source, /saved\.is_enabled \|\| draft\.turned_off \? \{\} : \{ isEnabled: true \}/);
 });

@@ -17,19 +17,32 @@ you, such as Blender, Roblox Studio, Unreal Engine, Unity, Godot and Figma.
 
 Below the box are servers set up in your other apps and a short list to pick from. You can also drop
 a config file or a skill `.zip` on the dialog. Before a program runs, Studio shows the command and
-the full name of the package it downloads: check it, since a lookalike can use a familiar name.
+the full name of the package it downloads: check it, since a lookalike can use a familiar name. If
+the program needs something this computer lacks, such as Node.js, uv or Docker, it says so there.
 
-**New skill** starts from a sentence in your own words, which your current model turns into a draft
-you can edit, or from a template. It can also import from GitHub (a link or `owner/repo`) or a file.
-Drafts from small models may need more editing.
+You can type what you want in your own words, such as "read my emails". **Find more on GitHub** opens
+GitHub's MCP directory; paste a project's link back and Studio reads its README for the setup that
+needs the least from you. It never fills that in from this computer's environment variables. Links to
+npm and PyPI packages work too. When a command still has a gap such as `/path/to/folder` or
+`YOUR_API_KEY`, Studio asks you for it.
+
+A config with several servers opens as a list: connect them all, or review one at a time. When a
+server fails to start, Studio gives the likely reason, keeps the server's own output under
+**Technical details**, and asks for a key the server says is missing.
+
+**New skill** starts from a sentence in your own words or from an example. Your current model turns
+the sentence into a draft, which you can change by asking or edit yourself. You can also import
+skills from GitHub (a link or `owner/repo`) or from a file. Drafts from small models may need more
+editing.
 
 Both end with something to try in a chat.
 
-Pasting saves and runs nothing: a card shows what was found and waits for **Connect**. Unsloth Studio then connects once and asks for whatever the app needs: a sign-in, an
-access token, or a value the guide left as a placeholder. Adding an app you already
-have, under the same name and address, replaces its saved key. **Fill in the
-details instead** opens the full form: the program, arguments, folder and environment variables of
-a server on this computer, or the address and sign-in of a remote one.
+Pasting saves and runs nothing: a card shows what was found and waits for **Connect**. Unsloth
+Studio then connects once and asks for whatever the app needs: a sign-in, an access token, or a
+value the guide left as a placeholder. Adding an app you already have, under the same name and
+address, replaces its saved key. **Set up by hand** opens the full form: the program, arguments,
+folder and environment variables of a server on this computer, or the address and sign-in of a
+remote one.
 
 You can also ask in a chat: "connect Linear" or a pasted config shows a card with what will
 be added. Nothing is saved or started until you press the button on the card, and a key typed
