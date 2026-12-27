@@ -1744,7 +1744,9 @@ function scheduleGenerationRecovery(
                       threadId,
                       admissionStatus.reason === "context_capacity"
                         ? translate("settings.chat.admissionContextCapacity")
-                        : translate("settings.chat.admissionServingSlot"),
+                        : admissionStatus.reason === "context_full"
+                          ? translate("settings.chat.admissionContextFull")
+                          : translate("settings.chat.admissionServingSlot"),
                       serverCancel,
                     );
                   } else {
