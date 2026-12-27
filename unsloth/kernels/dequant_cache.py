@@ -900,6 +900,77 @@ def _gguf_bytes(shape, dtype):
     return int(shape[0]) * int(shape[1]) * (torch.finfo(dtype).bits // 8)
 
 
+# Weights unpacked in one layer-major window, kept until the layer ends: its swap slot's address is reused.
+# One window at a time, all on one stream.
+_WINDOW_GGUF = None
+_WINDOW_GGUF_ENABLED = (
+    os.environ.get("UNSLOTH_GGUF_WINDOW_REUSE", "1").strip().lower() not in _OFF
+    and not os.environ.get("UNSLOTH_GGUF_FUSED_MAX_ROWS")
+    and not os.environ.get("UNSLOTH_GGUF_GEMV_ROWS")
+    and _MODE == "auto"
+    and not _GGUF_EXPLICIT
+    and not torch.version.hip
+)
+
+
+class _WindowGGUF:
+    def __init__(self, device, room):
+        self.device, self.room = device, min(room, 1 << 30)
+        self.entries = {}
+        self.used = 0
+
+    def begin(self):
+        global _WINDOW_GGUF
+        _WINDOW_GGUF = self
+
+    def forward_end(self, layer):
+        self.entries.clear()
+        self.used = 0
+
+    backward_end = forward_end
+
+    def finish(self):
+        global _WINDOW_GGUF
+        if _WINDOW_GGUF is self:
+            _WINDOW_GGUF = None
+        self.forward_end(None)
+
+    rollback = finish
+
+    def weight(self, x, packed, ggml_type, shape, ops):
+        # Stay on the same dense product. Zoo uses packed kernels up to 128 rows.
+        if (
+            packed.device != self.device
+            or not packed.is_contiguous()
+            or packed.is_inference()
+            or x.dtype not in (torch.float16, torch.bfloat16)
+            or x.numel() <= 128 * x.shape[-1]
+            or torch.is_grad_enabled()
+            or torch.is_inference_mode_enabled()
+        ):
+            return None
+        stream = None
+        if packed.is_cuda:
+            stream = torch.cuda.current_stream(packed.device).cuda_stream
+            if torch.cuda.is_current_stream_capturing() or _graph_pool_stream(
+                packed.device.index, stream
+            ):
+                return None
+        # Hold the source too, so a new allocation cannot be mistaken for its predecessor.
+        key = (packed, packed._version, packed.data_ptr(), ggml_type, tuple(shape), x.dtype, stream)
+        if key in self.entries:
+            STATS["gguf_window_hits"] += 1
+            return self.entries[key]
+        size = _gguf_bytes(shape, x.dtype)
+        if self.used + size > self.room:
+            return None
+        weight = ops.dequantize(packed, ggml_type, shape, x.dtype)
+        self.entries[key] = weight
+        self.used += size
+        STATS["gguf_window_peak"] = max(STATS["gguf_window_peak"], self.used)
+        return weight
+
+
 def _gguf_cacheable(packed, dtype):
     if _MODE is None or _DISABLED or not _eligible(packed, dtype):
         return False
