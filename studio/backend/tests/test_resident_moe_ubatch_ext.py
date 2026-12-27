@@ -67,7 +67,7 @@ def test_spark_win_default_cell_needs_windows_integrated_gpu_and_unset_switch():
         )
 
     assert default()
-    assert not default(windows = False)  # Gemma 4 on DGX Spark Linux stays opt-in
+    assert not default(windows = False)
     assert not default(shared = False)
     assert not default(n = 8)
     assert not default(arch = "nemochonk")
@@ -346,7 +346,6 @@ def test_dgx_spark_qwen4_only_changes_the_micro_batch(tmp_path):
         assert H.flag(b, "-ub", "--ubatch-size") is None
         for flag in ("-c", "--parallel", "--fit", "--spec-type", "--spec-draft-n-max"):
             assert H.flag(a, flag) == H.flag(b, flag), (cell["profile"], flag)
-    # From 80 GB down, the plan with 4096 would leave less than the floor, so the launch keeps 512.
     assert taken["dgx_96"] == taken["dgx_115"] == taken["dgx_ctx"] == 4096
     assert {taken[f"dgx_{gb}"] for gb in (32, 40, 48, 56, 64, 72, 80)} == {512}
 
