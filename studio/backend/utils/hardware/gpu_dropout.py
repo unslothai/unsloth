@@ -31,6 +31,7 @@ _LOST_CARD = re.compile(
 _lock = threading.Lock()
 _checking = threading.Lock()
 _seen: dict[str, dict[str, Any]] = {}
+_hidden: set[str] = set()
 # uuid -> time of the first read that missed it
 _suspects: dict[str, float] = {}
 _drops: dict[str, dict[str, Any]] = {}
@@ -61,7 +62,10 @@ def _record(result: subprocess.CompletedProcess) -> None:
             continue
         index, uuid, bus_id, name = parts
         present.add(uuid)
-        if _visible(index, uuid):
+        # Decided once: indexes move when a card goes.
+        if uuid not in _seen and not _visible(index, uuid):
+            _hidden.add(uuid)
+        if uuid not in _hidden:
             _seen[uuid] = {"name": name, "pci_id": bus_id, "bus": nvidia._normalize_bus_id(bus_id)}
     _most_listed = max(_most_listed, len(present))
     lost = {

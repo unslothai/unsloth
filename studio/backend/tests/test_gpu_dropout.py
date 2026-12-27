@@ -20,6 +20,7 @@ def poll(monkeypatch):
     calls = []
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
     monkeypatch.setattr(gpu_dropout, "_seen", {})
+    monkeypatch.setattr(gpu_dropout, "_hidden", set())
     monkeypatch.setattr(gpu_dropout, "_suspects", {})
     monkeypatch.setattr(gpu_dropout, "_drops", {})
     monkeypatch.setattr(gpu_dropout, "_most_listed", 0)
@@ -98,6 +99,16 @@ def test_a_card_hidden_from_studio_is_never_reported(poll, monkeypatch):
     poll(A, B, C)
     poll(A)
     assert [card["pci_id"] for card in poll(A)] == ["00000000:0A:00.0"]
+
+
+def test_a_hidden_card_that_inherits_a_visible_index_stays_hidden(poll, monkeypatch):
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+    poll(A, B, C)
+    b = B.replace("1,", "0,", 1)
+    poll(b, C.replace("2,", "1,", 1))
+    poll(b)
+    assert poll(b) == []
 
 
 @pytest.mark.parametrize(
