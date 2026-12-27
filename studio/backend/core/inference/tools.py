@@ -16714,14 +16714,12 @@ def execute_tool(
         from .task_list import execute as update_todos
         return update_todos(arguments)
     if name == CONTEXT_USAGE_TOOL_NAME:
-        result = context_usage_report(
+        return context_usage_report(
             context_usage,
             arguments,
             archived = _thread_has_archive(thread_id) if context_usage else None,
+            limited = result_budget_tokens is not None,
         )
-        if not _model_text_fits(result):
-            return "Error: Too little context left for a usage report."
-        return result
 
     if is_computer_tool(name):
         return execute_computer_tool(
@@ -17213,13 +17211,12 @@ _MAX_CONVERSATION_SEARCH_TOP_K = 8
 
 
 def _thread_has_archive(thread_id: str | None) -> bool | None:
-    """None when the archive cannot be read, so the report leaves the field out."""
     if not thread_id:
         return False
     try:
         from core.rag.conversation_archive import has_archive
         return has_archive(thread_id)
-    except Exception:  # noqa: BLE001 -- the usage figures still stand without it
+    except Exception:
         logger.debug("context usage: archive check failed", exc_info = True)
         return None
 

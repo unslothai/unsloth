@@ -9,7 +9,6 @@ from typing import Any
 CONTEXT_USAGE_TOOL_NAME = "get_context_usage"
 
 DEFAULT_CRITICAL_SHARE = 0.8
-# The warning band sits this far below the critical mark (60-80% by default).
 WARNING_BAND = 0.2
 _MIN_CRITICAL_SHARE = 0.25
 
@@ -65,8 +64,8 @@ def context_usage_report(
     arguments: Any = None,
     *,
     archived: bool | None = None,
+    limited: bool = False,
 ) -> str:
-    """The JSON reply for one call; an Error: string when this request's loop cannot measure."""
     window = (usage or {}).get("context_window")
     used = (usage or {}).get("tokens_used")
     if type(window) is not int or window <= 0 or type(used) is not int or used < 0:
@@ -97,6 +96,10 @@ def context_usage_report(
             if policy in ("checkpoint", "rolling"):
                 report["compaction"] = policy
     if isinstance(archived, bool):
-        # Only true when search_conversation can reach the turns compaction removed.
         report["earlier_turns_archived"] = archived
-    return json.dumps(report, separators = (",", ":"))
+    result = json.dumps(report, separators = (",", ":"))
+    if limited and report["tokens_remaining"] < len(result):
+        # The usual result budget reserves a quarter-window, even when a short answer fits.
+        brief = {k: report[k] for k in ("status", "tokens_remaining", "estimated") if k in report}
+        return json.dumps(brief, separators = (",", ":"))
+    return result

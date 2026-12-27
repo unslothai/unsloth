@@ -107,7 +107,7 @@ def test_report_too_large_for_remaining_budget():
         context_tokens = 8192,
         context_usage = {"context_window": 8192, "tokens_used": 8190},
     )
-    assert result.startswith("Error: Too little context")
+    assert json.loads(result) == {"status": "critical", "tokens_remaining": 2}
 
 
 def test_archive_for_current_thread(monkeypatch):
