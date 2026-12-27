@@ -113,6 +113,17 @@ export const es419 = {
     openFailed: "No se pudo abrir {name}.",
     revealFailed: "No se pudo mostrar {name} en su carpeta.",
   },
+  paidPicture: {
+    ask: "¿Crear imágenes con {model}? {provider} te cobra cada una. Tu decisión vale para toda esta respuesta (como máximo {count} imágenes).",
+    setting: "Preguntar antes de imágenes de pago",
+    settingDescription: "Un chat pregunta antes de pedir imágenes a un proveedor que las cobra.",
+  },
+  imageStop: {
+    oneOrdered: "Detenido. Una imagen ya estaba pedida y se guardará de todos modos.",
+    manyOrdered: "Detenido. {count} imágenes ya estaban pedidas y se guardarán de todos modos.",
+    temporaryOrdered: "Detenido. Una imagen ya estaba pedida. Solo se conserva si guardas este chat.",
+    failed: "No se pudo crear la imagen que detuviste: {reason}",
+  },
   imageViewer: {
     title: "Imagen",
     description:

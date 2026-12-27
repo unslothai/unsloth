@@ -1976,6 +1976,9 @@ class MlxDiffusionBackend:
         allow_oversized: bool = False,
         # Interface parity with the other engines; a Hires fix request is refused.
         hires: Any = None,
+        live_preview: Optional[bool] = None,  # noqa: ARG002
+        mask_blur: Optional[int] = None,  # noqa: ARG002
+        extending: bool = False,  # noqa: ARG002
     ) -> dict[str, Any]:
         if hires is not None:
             raise ValueError("Hires fix is not available on the MLX engine.")

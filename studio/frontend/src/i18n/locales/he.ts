@@ -113,6 +113,17 @@ export const he = {
     openFailed: "פתיחת {name} נכשלה.",
     revealFailed: "לא ניתן להציג את {name} בתיקייה שלו.",
   },
+  paidPicture: {
+    ask: "ליצור תמונות עם {model}? {provider} מחייב אותך על כל תמונה. הבחירה שלך חלה על כל התשובה הזאת (לכל היותר {count} תמונות).",
+    setting: "לשאול לפני תמונות בתשלום",
+    settingDescription: "הצ'אט שואל לפני שהוא מזמין תמונות מספק שגובה עליהן תשלום.",
+  },
+  imageStop: {
+    oneOrdered: "הופסק. תמונה אחת כבר הוזמנה ותישמר בכל זאת.",
+    manyOrdered: "הופסק. תמונות שכבר הוזמנו ויישמרו בכל זאת: {count}.",
+    temporaryOrdered: "הופסק. תמונה כבר הוזמנה. היא תישמר רק אם תשמרו את הצ'אט הזה.",
+    failed: "לא ניתן היה ליצור את התמונה שעצרת: {reason}",
+  },
   imageViewer: {
     title: "תמונה",
     description:

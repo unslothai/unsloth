@@ -7860,13 +7860,23 @@ def _write_frozen_shards(directory, shards, weight_map, name, module, dtype, nby
     return part
 
 
+def _dense_shard_bytes():
+    """RAM a temporary shard may fill: 4 GiB, or down to 128 MiB when less than 16 GiB are available."""
+    available = _host_available_bytes()
+    if available <= 0 or os.environ.get("UNSLOTH_GGUF_ADAPTIVE_SHARDS", "1") == "0":
+        return 4 << 30
+    return min(4 << 30, max(128 << 20, available // 4))
+
+
 def write_gguf_dense_base(
     model,
     directory,
     dtype = None,
-    max_shard_bytes = 4 << 30,
+    max_shard_bytes = None,
 ):
     """Write the dequantized base (safetensors shards, index, config.json); returns `directory`."""
+    if max_shard_bytes is None:
+        max_shard_bytes = _dense_shard_bytes()
     with _decoded_tables_beside(directory):
         return _write_gguf_dense_base(model, directory, dtype, max_shard_bytes)
 
