@@ -761,6 +761,28 @@ def test_prepare_leaves_a_non_list_seq_lengths_column_alone(streaming, mask, len
     assert row["seq_lengths"] == lengths
 
 
+def test_prepare_shortens_fixed_size_packed_lengths_after_the_first_batch():
+    from datasets import Features, Sequence, Value
+
+    count = 1001  # one more row than a map batch
+    rows = {
+        "input_ids": [[1, 2, 3, 4, 5, 6]] * count,
+        "attention_mask": [[1] * 6] * (count - 1) + [[0, 0, 0, 0, 1, 1]],
+        "seq_lengths": [[3, 3]] * count,
+    }
+    features = Features(
+        {
+            "input_ids": Sequence(Value("int32")),
+            "attention_mask": Sequence(Value("int8")),
+            "seq_lengths": Sequence(Value("int64"), length = 2),
+        }
+    )
+    ds = Dataset.from_dict(rows, features = features).with_format("numpy")
+    out = prepare_pretokenized_dataset(ds, max_seq_length = 5)
+    assert out.format["type"] == "numpy"
+    assert out.with_format(None)["seq_lengths"][:] == [[3, 2]] * (count - 1) + [[2]]
+
+
 def test_prepare_trims_packed_lengths_hidden_by_the_format():
     rows = {
         "input_ids": [[1, 2, 3, 4, 5, 6]],

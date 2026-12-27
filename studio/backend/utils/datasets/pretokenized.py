@@ -405,12 +405,19 @@ def prepare_pretokenized_dataset(
                     out[c][i] = v
             return out
 
+        features = None
+        kind = dataset.features["seq_lengths"] if "seq_lengths" in columns else None
+        if getattr(kind, "length", -1) != -1:
+            # Dropping a document changes the list size. cast_column aborts here on datasets 3.
+            features = dataset.features.copy()
+            features["seq_lengths"] = type(kind)(kind.feature)
         fmt = dataset.format
         dataset = _restore_format(
             dataset.with_format(None).map(
                 _trim,
                 batched = True,
                 with_indices = True,
+                features = features,
                 desc = "Trimming masked padding from pre-tokenized rows",
             ),
             fmt,
