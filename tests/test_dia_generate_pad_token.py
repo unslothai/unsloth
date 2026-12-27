@@ -39,7 +39,6 @@ class _FakeTensor:
 
 
 def _captured_generate_kwargs(config, **generate_kwargs):
-    # FlashAttention takes the delegate branch, which passes kwargs straight to _old_generate.
     namespace = {
         "torch": SimpleNamespace(
             Tensor = _FakeTensor,

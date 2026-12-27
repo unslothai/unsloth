@@ -58,7 +58,6 @@ def _fast_generate(autocasts):
         "DEVICE_TYPE_TORCH": "cuda",
         "Version": Version,
         "transformers_version": installed_version("transformers"),
-        # The FlashAttention fallback enters autocast and returns _old_generate at once.
         "_uses_flash_attention_for_generation": lambda config: True,
         "_clear_generation_caches": lambda model: None,
         "_prompt_compile": SimpleNamespace(PromptPass = lambda *args: nullcontext()),

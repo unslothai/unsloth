@@ -297,7 +297,7 @@ def _set_generate_param(
     keep_config_value = False,
     override_caller = False,
 ):
-    # Keep explicit kwargs: model defaults can replace None or False on a config.
+    # Model defaults can replace None or False on a config.
     config = kwargs.get("generation_config")
     if config is None:
         kwargs[name] = value
