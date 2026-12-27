@@ -1,15 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Attribute resolvers feed primitives; by-type denoisers() never feed a registered family."""
+"""By-type denoisers() never feed a registered family."""
 
 from __future__ import annotations
 
 from typing import Any, Iterable
 
-# The DiT attributes every denoise loop may run, in the order the speed / attention layers have always visited them.
+# In the order the speed / attention layers visit them.
 DIT_ATTRS: tuple[str, ...] = ("transformer", "transformer_2", "unconditional_transformer")
-# Attributes an offload hook may move (the graph layer's stale-pointer check).
 HOOKED_ATTRS: tuple[str, ...] = DIT_ATTRS + ("unet",)
 PARTITION_ATTRS: tuple[str, ...] = ("transformer_ref",)
 
@@ -51,8 +50,6 @@ def _unique(modules: Iterable[Any]) -> list:
 
 
 def denoiser_dits(pipe: Any) -> list:
-    """Every DiT the denoise loop runs: ``transformer`` plus a second expert some families carry (Ideogram's
-    ``unconditional_transformer``, an MoE ``transformer_2``)."""
     dits: list = []
     for attr in DIT_ATTRS:
         m = getattr(pipe, attr, None)
@@ -107,7 +104,7 @@ def _components(pipe: Any) -> dict:
 
 
 def denoisers(pipe: Any, family: Any = None) -> list:
-    """Denoisers by type, primary first; the fallback scan skips VAEs, encoders and ControlNets."""
+    """Primary first; fallback scan skips VAEs, encoders and ControlNets."""
     found: list = []
     attr = getattr(family, "denoiser_attr", None)
     if isinstance(attr, str) and attr:

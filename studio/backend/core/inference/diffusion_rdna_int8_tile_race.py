@@ -109,7 +109,7 @@ def defer_enabled() -> bool:
 
 
 def _defer_armed() -> bool:
-    """True if an image render / load armed deferral; video and unarmed callers race inline."""
+    """True if an image render / load armed deferral; others race inline."""
     if not defer_enabled():
         return False
     try:
@@ -125,7 +125,7 @@ def _max_rows() -> Optional[int]:
 
 
 def row_bucket(m: int) -> int:
-    """Power-of-two row bucket, capped at ``_max_rows()``: new text lengths do not re-race."""
+    """Power-of-two bucket: new text lengths do not re-race."""
     bucket = 1 << (max(int(m), 1).bit_length() - 1)
     limit = _max_rows()
     return bucket if limit is None else min(bucket, limit)
@@ -407,7 +407,7 @@ def _decide(torch, launch, today_cfg, key, xq, xs, wq, ws, bias, out, m, n, k) -
                     return tile, dict(stored, source = "stored", recheck_equal = True)
         win, rec = _race(torch, launch, today_cfg, xq, xs, wq, ws, bias, out, m, n, k)
         _STATE["races"] += 1
-        # A candidate error may be transient: store no verdict.
+        # A candidate error may be transient: not stored.
         if not rec["errors"] and _store().put(
             card, skey, {k_: rec[k_] for k_ in ("m", "today", "ms", "pick")}
         ):

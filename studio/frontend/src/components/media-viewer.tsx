@@ -235,6 +235,7 @@ export function MediaViewer({
   title,
   onRename,
   meta,
+  mark,
   media,
   noun,
   actions,
@@ -261,6 +262,7 @@ export function MediaViewer({
   title: string;
   onRename?: (name: string) => void;
   meta?: ReactNode;
+  mark?: { label: string; hint: string };
   media: boolean;
   noun: MediaNoun;
   actions: MediaViewerActions;
@@ -650,6 +652,19 @@ export function MediaViewer({
                 <MediaTitle title={title} editing={renaming} onEditing={setRenaming} onRename={onRename} className="text-sm font-medium" />
                 <DialogDescription className="sr-only">{meta}</DialogDescription>
               </div>
+              {mark && (
+                <span
+                  title={mark.hint}
+                  className={cn(
+                    "pointer-events-auto flex h-10 max-w-[40vw] shrink-0 items-center rounded-full px-4 text-sm text-muted-foreground max-sm:absolute max-sm:top-15 max-sm:left-3",
+                    FLOATING,
+                    "hover:bg-card dark:hover:bg-[color-mix(in_oklab,var(--card),var(--foreground)_6%)]",
+                  )}
+                >
+                  <span className="truncate">{mark.label}</span>
+                  <span className="sr-only">{mark.hint}</span>
+                </span>
+              )}
               <div className="pointer-events-auto ml-auto flex shrink-0 items-center gap-2 max-[22.5rem]:gap-1">
                 {tools ? null : editButton}
                 {(tools || extra) && (

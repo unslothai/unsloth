@@ -1,0 +1,334 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+from __future__ import annotations
+
+import importlib
+import os
+import types
+
+import pytest
+
+import core.inference.diffusion as diffusion_module
+import core.inference.diffusion_engine_router as engine_router
+from core.inference import chat_media_swap, diffusion_memory, media_load_ids, same_media_load
+from core.inference.diffusion_families import detect_family
+from models.inference import DiffusionLoadRequest
+from studio.backend.tests.test_diffusion_routes import (  # noqa: F401
+    _FakeBackend,
+    _post_generate,
+    _post_load,
+    client,
+)
+
+PICK = {"model_path": "unsloth/Z-Image-Turbo-GGUF", "gguf_filename": "z-image-turbo-Q4_K_S.gguf"}
+FAMILY = detect_family("Tongyi-MAI/Z-Image-Turbo")
+
+
+class _Engine(_FakeBackend):
+    def __init__(self):
+        super().__init__()
+        self._load_token = 0
+        self._state = None
+        self.offload = "none"
+        self.base = "Tongyi-MAI/Z-Image-Turbo"
+
+    def begin_load(self, model_path, **kwargs):
+        self._load_token += 1
+        self.answer = super().begin_load(model_path, **kwargs)
+        self.answer["base_repo"] = self.base
+        self._state = types.SimpleNamespace(
+            offload_policy = self.offload,
+            repo_id = model_path,
+            base_repo = self.base,
+            family = FAMILY,
+            hf_token = kwargs.get("hf_token"),
+        )
+        return self.answer
+
+    def unload(self):
+        self._load_token += 1
+        self._state = None
+        return super().unload()
+
+    def status(self):
+        return self.answer if self.loaded else super().status()
+
+
+@pytest.fixture
+def engine(client, monkeypatch):  # noqa: F811
+    media_load_ids._reset_for_tests()
+    engine = _Engine()
+    monkeypatch.setattr(diffusion_module, "get_diffusion_backend", lambda: engine)
+    monkeypatch.setattr(engine_router, "get_active_diffusion_engine", lambda: engine)
+    monkeypatch.setattr(same_media_load, "_others_mib", lambda _ordinal: 1000)
+    yield engine
+    media_load_ids._reset_for_tests()
+
+
+def _load(client, **more):  # noqa: F811
+    answer = _post_load(client, **PICK, **more)
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["loaded"] is True
+    return answer.json()
+
+
+def test_the_same_load_keeps_the_model(client, engine):  # noqa: F811
+    first = _load(client, load_token = "tab-1", memory_mode = "auto")
+    state = engine._state
+    again = _load(client, load_token = "tab-2", memory_mode = "auto", local_files_only = True)
+    assert engine._load_token == 1 and engine._state is state
+    assert again["repo_id"] == first["repo_id"]
+    assert media_load_ids.current_id("diffusion", engine) == "tab-2"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"memory_mode": "low_vram"},
+        {"speed_mode": "off"},
+        {"transformer_quant": "none"},
+        {"gguf_filename": "z-image-turbo-Q8_0.gguf"},
+        {"loras": [{"id": "style", "weight": 1.0}]},
+    ],
+    ids = lambda c: next(iter(c)),
+)
+def test_another_setting_loads(client, engine, change):  # noqa: F811
+    _load(client)
+    answer = _post_load(client, **{**PICK, **change})
+    assert answer.status_code == 200, answer.text
+    assert engine._load_token == 2
+
+
+def test_after_an_unload_or_a_failed_picture_the_model_loads(client, engine, monkeypatch):  # noqa: F811
+    _load(client)
+    engine.unload()
+    _load(client)
+    assert engine._load_token == 3
+
+    def broken(**_kwargs):
+        raise RuntimeError("Expected all tensors to be on the same device")
+
+    monkeypatch.setattr(engine, "generate", broken)
+    assert _post_generate(client, prompt = "a cat").status_code == 500
+    _load(client)
+    assert engine._load_token == 4
+
+
+def test_a_load_that_is_still_running_is_not_joined(client, engine):  # noqa: F811
+    _load(client)
+    engine.loading = (PICK["model_path"],)
+    _load(client)
+    assert engine._load_token == 2
+
+
+@pytest.mark.parametrize(
+    "offload, others, loads",
+    [("streaming", 100, 2), ("streaming", 900, 1), ("streaming", 3000, 1), ("none", 100, 1)],
+)
+def test_a_streamed_model_loads_again_once_the_card_has_more_room(
+    client,  # noqa: F811
+    engine,
+    monkeypatch,
+    offload,
+    others,
+    loads,
+):
+    engine.offload = offload
+    _load(client)
+    monkeypatch.setattr(same_media_load, "_others_mib", lambda _ordinal: others)
+    _load(client)
+    assert engine._load_token == loads
+
+
+def test_a_changed_switch_or_the_kill_switch_loads(client, engine, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("UNSLOTH_DISABLE_CUDA_GRAPH", "0")
+    _load(client)
+    monkeypatch.setenv("UNSLOTH_DISABLE_CUDA_GRAPH", "1")
+    _load(client)
+    assert engine._load_token == 2
+    monkeypatch.setenv(same_media_load.KEEP_ENV, "0")
+    _load(client)
+    _load(client)
+    assert engine._load_token == 4
+
+
+def test_what_the_first_load_sets_by_importing_unsloth_is_no_change(client, engine, monkeypatch):  # noqa: F811
+    monkeypatch.delenv("UNSLOTH_ENABLE_CCE", raising = False)
+    _load(client)
+    monkeypatch.setenv("UNSLOTH_ENABLE_CCE", "0")
+    _load(client)
+    _load(client)
+    assert engine._load_token == 1
+
+
+def test_a_changed_vram_budget_loads(client, engine, monkeypatch):  # noqa: F811
+    budget = [0.97]
+    monkeypatch.setattr(diffusion_memory, "_live_vram_budget_fraction", lambda: budget[0])
+    _load(client)
+    _load(client)
+    assert engine._load_token == 1
+    budget[0] = 0.5
+    _load(client)
+    assert engine._load_token == 2
+
+
+def test_a_cache_only_load_is_not_kept_once_it_may_download(client, engine):  # noqa: F811
+    _load(client, local_files_only = True)
+    _load(client, local_files_only = True)
+    assert engine._load_token == 1
+    _load(client)
+    assert engine._load_token == 2
+
+
+def test_a_kept_load_is_the_generator_chat_uses_next(client, engine, monkeypatch):  # noqa: F811
+    _load(client)
+    names = []
+    monkeypatch.setattr(
+        chat_media_swap, "remember_image_model", lambda name, **_kwargs: names.append(name)
+    )
+    _load(client)
+    assert engine._load_token == 1
+    assert len(names) == 1 and names[0].startswith(PICK["model_path"])
+
+
+@pytest.mark.parametrize(
+    "flags, kept", [((), True), (("--backend", "cuda0"), True), (("--offload-to-cpu",), False)]
+)
+def test_sd_cpp_is_kept_only_when_it_does_not_stream(flags, kept):
+    key = same_media_load.LoadKey("r", {}, {}, None, 1000)
+    state = types.SimpleNamespace(offload_flags = flags)
+    assert same_media_load.same_load(key, key, state) is kept
+
+
+def test_a_file_that_changed_on_disk_loads(tmp_path):
+    model = tmp_path / "model.safetensors"
+    model.write_bytes(b"one")
+    then = same_media_load._on_disk(str(tmp_path), model.name)
+    assert then == same_media_load._on_disk(str(tmp_path), model.name) != None  # noqa: E711
+    model.write_bytes(b"three")
+    os.utime(model, ns = (1, 1))
+    now = same_media_load._on_disk(str(tmp_path), model.name)
+    key = lambda files: same_media_load.LoadKey("r", {}, files, None, None)  # noqa: E731
+    state = types.SimpleNamespace(offload_policy = "none")
+    assert not same_media_load.same_load(key({"m": then}), key({"m": now}), state)
+    assert same_media_load.same_load(key({"m": now}), key({"m": now}), state)
+    first = key({"m": None})
+    assert same_media_load.same_load(first, key({"m": now}), state)
+    assert not same_media_load.same_load(first, key({"m": then}), state)
+
+
+@pytest.mark.parametrize("field", ["vae_file", "text_encoder_file"])
+def test_a_changed_component_beside_the_model_loads(tmp_path, field):
+    model = tmp_path / "models" / "z-image.safetensors"
+    part = tmp_path / "parts" / "part.safetensors"
+    for path in (model, part):
+        path.parent.mkdir()
+        path.write_bytes(b"one")
+    request = DiffusionLoadRequest(
+        model_path = str(model.parent),
+        gguf_filename = model.name,
+        **{field: "../parts/part.safetensors"},
+    )
+    state = types.SimpleNamespace(offload_policy = "none")
+    then = same_media_load.load_key(request, None)
+    assert same_media_load.same_load(then, same_media_load.load_key(request, None), state)
+    part.write_bytes(b"three")
+    assert not same_media_load.same_load(then, same_media_load.load_key(request, None), state)
+
+
+def test_a_component_file_on_the_hub_is_looked_up_in_its_repo(monkeypatch):
+    asked = []
+    monkeypatch.setattr(same_media_load, "_on_disk", lambda *ref: asked.append(ref))
+    spec = "unsloth/Z-Image-Turbo-GGUF/vae/ae.safetensors"
+    assert same_media_load.load_key(DiffusionLoadRequest(**PICK, vae_file = spec), None)
+    assert ("unsloth/Z-Image-Turbo-GGUF", "vae/ae.safetensors") in asked
+    assert (PICK["model_path"], PICK["gguf_filename"]) in asked
+
+
+def test_another_card_loads():
+    key = lambda ordinal: same_media_load.LoadKey("r", {}, {}, ordinal, None)  # noqa: E731
+    state = types.SimpleNamespace(offload_policy = "none")
+    assert same_media_load.same_load(key(0), key(0), state)
+    assert not same_media_load.same_load(key(0), key(1), state)
+
+
+def test_the_kept_model_fetches_with_the_new_token(client, engine):  # noqa: F811
+    _load(client, hf_token = "first")
+    state = engine._state
+    assert state.hf_token == "first"
+    _load(client, hf_token = " second ")
+    assert engine._state is state and state.hf_token == "second"
+    engine._card_replica_pool = object()
+    _load(client, hf_token = "second")
+    assert engine._load_token == 1
+    _load(client, hf_token = "third")
+    assert engine._load_token == 2
+
+
+@pytest.mark.parametrize(
+    "module, name",
+    [
+        ("diffusion", "_LoadState"),
+        ("sd_cpp_backend", "_SdState"),
+        ("mlx_diffusion_backend", "_MlxState"),
+    ],
+)
+def test_the_token_of_a_real_state_can_change(module, name):
+    cls = getattr(importlib.import_module(f"core.inference.{module}"), name)
+    state = object.__new__(cls)
+    object.__setattr__(state, "hf_token", "first")
+    key = same_media_load.LoadKey("r", {}, {}, None, None, hf_token = "second")
+    assert same_media_load.same_load(key, key, state)
+    assert state.hf_token == "second"
+
+
+VIDEO = {"model_path": "unsloth/LTX-2.3-GGUF", "gguf_filename": "ltx-2.3-Q4_K_M.gguf"}
+
+
+@pytest.fixture
+def video(monkeypatch, tmp_path, healthy_diffusers):
+    from studio.backend.tests import test_video_routes as routes
+
+    class _Video(routes._FakeBackend):
+        broken = False
+
+        def begin_load(self, model_path, **kwargs):
+            self._load_token += 1
+            self.answer = super().begin_load(model_path, **kwargs)
+            return self.answer
+
+        def status(self):
+            return self.answer
+
+        def generate(self, **kwargs):
+            if self.broken:
+                raise RuntimeError("Expected all tensors to be on the same device")
+            return super().generate(**kwargs)
+
+    monkeypatch.setattr(routes, "_FakeBackend", _Video)
+    media_load_ids._reset_for_tests()
+    video_client = routes.client.__wrapped__(monkeypatch, tmp_path)
+    backend = routes.video_module.get_video_backend()
+    yield types.SimpleNamespace(client = video_client, backend = backend, routes = routes)
+    media_load_ids._reset_for_tests()
+
+
+def test_the_video_model_stays_too(video):
+    def load(**more):
+        answer = video.client.post("/api/inference/video/load", json = {**VIDEO, **more})
+        assert answer.status_code == 200, answer.text
+        assert answer.json()["loaded"] is True
+        return video.backend._load_token
+
+    first = load(load_token = "tab-1")
+    assert load(load_token = "tab-2") == first
+    assert media_load_ids.current_id("video", video.backend) == "tab-2"
+    assert load(memory_mode = "low_vram") == first + 1
+    video.backend.broken = True
+    assert (
+        video.client.post("/api/inference/video/generate", json = {"prompt": "a cat"}).status_code
+        == 200
+    )
+    assert video.routes._wait_terminal(video.client)["phase"] == "failed"
+    assert load(memory_mode = "low_vram") == first + 2

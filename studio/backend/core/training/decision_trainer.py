@@ -597,6 +597,7 @@ def _run(event_queue: Any, stop_queue: Any, config: dict, output_dir: str) -> No
     from core.training.trainer import (
         _drop_hf_stdout_callbacks,
         _hf_stdout_progress_disabled,
+        _set_wandb_env,
         normalize_gradient_checkpointing,
     )
     from core.training.training import _optimizer_overrides
@@ -801,9 +802,8 @@ def _run(event_queue: Any, stop_queue: Any, config: dict, output_dir: str) -> No
         try:
             import wandb
 
-            if config.get("wandb_token"):
-                os.environ["WANDB_API_KEY"] = config["wandb_token"]
-            wandb.init(project = config.get("wandb_project") or "unsloth-training")
+            _set_wandb_env(config)
+            wandb.init(project = os.environ["WANDB_PROJECT"])
             report_to.append("wandb")
         except Exception as exc:
             warn(f"Weights & Biases logging is off: {exc}")

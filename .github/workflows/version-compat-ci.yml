@@ -14,7 +14,7 @@ on:
       # The floor lane is the only torch 2.6 run of this Dynamo regression test.
       - 'tests/test_multi_lora.py'
       - 'pyproject.toml'
-      # Same trigger set as cap-site-consistency, so a cap moved in another workflow runs this job.
+      # A cap moved in another workflow must run this job.
       - '.github/workflows/**'
       - 'tests/test_transformers_cap_sites.py'
       - 'tests/test_trl_cap_sites.py'
@@ -55,7 +55,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install 'pytest>=8,<9.2' 'pytest-xdist>=3' packaging
       - name: Resolve the transformers and vLLM matrices once
-        # Resolve once so xdist workers collect identical parameters.
+        # xdist workers must collect identical parameters.
         env:
           PYTEST_TRANSFORMERS_MATRIX_FILE: ${{ runner.temp }}/transformers-matrix.json
           PYTEST_VLLM_MATRIX_FILE: ${{ runner.temp }}/vllm-matrix.json
@@ -181,7 +181,6 @@ jobs:
 
       - name: Restore the pip cache
         id: pip-cache
-        # This job checks the repo out under `unsloth/`.
         uses: ./unsloth/.github/actions/pip-cache-restore
         with:
           name: version-compat-spoof
@@ -218,7 +217,7 @@ jobs:
           PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION: python
         run: |
           cd unsloth
-          # test_st_modules_json_trust_gate.py needs sentence-transformers, which only this job has.
+          # st_modules needs sentence-transformers.
           PYTHONPATH=. python -m pytest \
             tests/vllm_compat/test_unsloth_zoo_imports.py \
             tests/vllm_compat/test_extended_module_imports.py \

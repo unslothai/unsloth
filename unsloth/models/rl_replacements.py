@@ -1213,11 +1213,23 @@ def _unsloth_dpo_copy_policy_into_reference(
 
 
 def _unsloth_complete_reference_adapter(model):
-    # TRL fills its "ref" adapter by matching ".default.", missing PEFT ParameterDict names ending in ".default".
+    # PEFT gives "ref" per-expert Linears, not a stack, so copy the policy's stack slice by slice.
     if "ref" not in (getattr(model, "peft_config", None) or {}):
         return
     with torch.no_grad():
         for name, param in model.named_parameters():
+            if name.endswith((".lora_A.default.weight_stack", ".lora_B.default.weight_stack")):
+                owner = model.get_submodule(name.rsplit(".", 1)[0])
+                projs = getattr(owner, "_unsloth_stack_projs", None)
+                if projs is not None:
+                    attr = name.rsplit(".", 3)[1]
+                    for i, proj in enumerate(projs):
+                        getattr(proj, attr)["ref"].weight.copy_(param[i])
+                    continue
+            if ".default." in name:
+                model.get_parameter(name.replace(".default.", ".ref.")).copy_(param)
+                continue
+            # PEFT ParameterDict names end in ".default".
             if not name.endswith(".default"):
                 continue
             try:
@@ -1233,11 +1245,11 @@ def preference_trainer_complete_reference_adapter(function_name, function):
     if function_name != "__init__" or "_unsloth_complete_reference_adapter(model)" in function:
         return function
     return re.sub(
-        r"(?m)^(?P<indent>[ \t]*)model\.add_adapter\(\s*[\"']ref[\"'][^\n]*\n"
+        r"(?m)^(?P<add>(?P<indent>[ \t]*)model\.add_adapter\(\s*[\"']ref[\"'][^\n]*\n)"
         r"(?P=indent)for name, param in model\.named_parameters\(\):\n"
         r"(?:(?P=indent)[ \t]+[^\n]*\n)*?"
         r"(?P=indent)[ \t]+ref_param\.data\.copy_\(param\.data\)[ \t]*\n",
-        lambda m: m[0] + m["indent"] + "_unsloth_complete_reference_adapter(model)\n",
+        lambda m: m["add"] + m["indent"] + "_unsloth_complete_reference_adapter(model)\n",
         function,
         count = 1,
     )
@@ -6829,7 +6841,10 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                 pass
 
             output_embeddings = unwrapped_model.get_output_embeddings()
-            lm_head = output_embeddings.weight
+            _head_weight = getattr(
+                output_embeddings, "unsloth_scoring_weight", lambda: output_embeddings.weight
+            )
+            lm_head = _head_weight()
             lm_head_bias = getattr(output_embeddings, "bias", None)
             if lm_head_bias is not None and not UNSLOTH_ZOO_HAS_HEAD_BIAS:
                 import warnings
@@ -6869,7 +6884,7 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                 if _zero3_head is not None:
                     head_weight, head_bias = _zero3_head
                 else:
-                    head_weight = output_embeddings.weight
+                    head_weight = _head_weight()
                     head_bias = getattr(output_embeddings, "bias", None)
                 if UNSLOTH_ZOO_HAS_HEAD_BIAS:
                     kwargs["lm_head_bias"] = head_bias
@@ -8044,7 +8059,7 @@ def _unsloth_grpo_head_hooked(model):
         return False
     if not isinstance(head, torch.nn.Module):
         return False
-    weight = getattr(head, "weight", None)
+    weight = getattr(head, "unsloth_scoring_weight", lambda: getattr(head, "weight", None))()
     # accelerate keeps it in RAM or on disk and loads it for the head's own call only.
     if isinstance(weight, torch.Tensor) and weight.device.type == "meta":
         return True

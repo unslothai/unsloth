@@ -55,7 +55,7 @@ export function classifyGgufFit(
     budgetFraction <= 1
       ? budgetFraction
       : DEFAULT_VRAM_BUDGET_FRACTION;
-  // Mirrors _vram_usable_mib and _select_gpus in llama_cpp.py.
+  // Mirrors _vram_usable_mib and _select_gpus.
   const cards =
     typeof gpuCount === "number" && Number.isFinite(gpuCount) && gpuCount >= 1
       ? Math.floor(gpuCount)
@@ -74,7 +74,7 @@ export function classifyGgufFit(
       ? "marginal"
       : "fits";
   }
-  // Raw card size by design: tier only warns.
+  // Raw VRAM: tier only warns.
   if (required <= gpuGb) return "marginal";
   if (unifiedLoadBudgetGb != null && unifiedLoadBudgetGb >= 0) return "oom";
   const combined = budget + (systemRamGb ?? 0);

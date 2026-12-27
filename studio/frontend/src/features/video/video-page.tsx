@@ -136,6 +136,7 @@ import {
 } from "@/features/native-intents";
 import { useVideoStartHandoffStore, type VideoStart } from "@/stores/video-start-handoff";
 import { buildVideoTourSteps } from "./tour";
+import { guidanceNote, negativePromptHint, usesNegativePrompt } from "./guidance-notes";
 import {
   type ConnectedVideoSettings,
   connectedPhaseLabel,
@@ -317,6 +318,7 @@ import {
   MediaGenerationPresetControl,
   type VideoGenerationPresetParams,
   closestDurationIndex,
+  reloadedValue,
   shouldApplyModelDefaults,
   useMediaGenerationPresets,
 } from "@/features/generation-presets";
@@ -1086,8 +1088,7 @@ function isH3PipelinePick(repoId: string, kind: VideoLoadOptions["kind"], family
   return leaf === H3_BF16_REPO.split("/")[1].toLowerCase();
 }
 
-// What a pick optimistically replaced, so a load that never takes can put it all back. The
-// quant label and the recipe move together at pick time, so they roll back together.
+// What a pick optimistically replaced, restored if the load never takes. Quant label and recipe roll back together.
 type PickRevert = {
   prev: string | null;
   steps: number;
@@ -1705,6 +1706,7 @@ function VideoGenerator({
   }, [audioFlowShift, durationIntentSeconds, flowShift, fps, fpsOptions, guidance, pendingPresetFps, status?.defaults, matchedResolution, negativePrompt, sourceSized, videoSize, steps]);
   const defaultSteps = status?.defaults?.steps;
   const defaultGuidance = status?.defaults?.guidance;
+  const distilledNote = guidanceNote(defaultGuidance, guidance);
   const familyDefaultFrames = status?.defaults?.num_frames;
   const defaultFlowShift = status?.defaults?.flow_shift ?? null;
   const defaultAudioFlowShift = status?.defaults?.audio_flow_shift ?? null;
@@ -1965,9 +1967,18 @@ function VideoGenerator({
     ? `${status.repo_id ?? ""}|${defaultSteps ?? ""}|${defaultGuidance ?? ""}|${defaultFlowShift ?? ""}|${defaultAudioFlowShift ?? ""}`
     : null;
   const prevLoadedModelRef = useRef<string | null>(null);
+  const formerDefaults = useRef<{
+    model: string;
+    steps: number;
+    guidance: number;
+    flowShift: number | null;
+    audioFlowShift: number | null;
+  } | null>(null);
+  const loadedModelId = [status?.repo_id, status?.gguf_variant, status?.h3_task].join("|");
   useEffect(() => {
     const modelChanged = loadedModelKey !== prevLoadedModelRef.current;
     prevLoadedModelRef.current = loadedModelKey;
+    if (!modelChanged && loadedModelKey && formerDefaults.current) formerDefaults.current.model = loadedModelId;
     if (modelChanged && loadedModelKey && defaultSteps != null && defaultGuidance != null) {
       setPendingModelDefaults(null);
       const applyDefaults = shouldApplyModelDefaults(
@@ -1975,6 +1986,15 @@ function VideoGenerator({
         videoPresets.storedRecipe,
         pickRecipeSuperseded.current?.() ?? false,
       );
+      const former = formerDefaults.current;
+      const reloaded = pickRecipeSuperseded.current == null && former?.model === loadedModelId;
+      const startsAt = { steps: residentSteps ?? defaultSteps, guidance: residentGuidance ?? defaultGuidance };
+      formerDefaults.current = {
+        model: loadedModelId,
+        ...startsAt,
+        flowShift: defaultFlowShift,
+        audioFlowShift: defaultAudioFlowShift,
+      };
       // Must run after the family effect on the same status.
       pickRecipeSuperseded.current = null;
       modelSeeded.current = true;
@@ -1987,8 +2007,15 @@ function VideoGenerator({
         if (restored.recipe.audio_flow_shift == null) setAudioFlowShift(defaultAudioFlowShift);
       } else if (restored?.step === "passed") restoredClip.current = null;
       if (!applyDefaults) return;
-      setSteps(residentSteps ?? defaultSteps);
-      setGuidance(residentGuidance ?? defaultGuidance);
+      if (reloaded && former) {
+        setSteps((cur) => reloadedValue(cur, former.steps, startsAt.steps));
+        setGuidance((cur) => reloadedValue(cur, former.guidance, startsAt.guidance));
+        setFlowShift((cur) => reloadedValue(cur, former.flowShift, defaultFlowShift));
+        setAudioFlowShift((cur) => reloadedValue(cur, former.audioFlowShift, defaultAudioFlowShift));
+        return;
+      }
+      setSteps(startsAt.steps);
+      setGuidance(startsAt.guidance);
       setFlowShift(defaultFlowShift);
       setAudioFlowShift(defaultAudioFlowShift);
     }
@@ -2000,6 +2027,7 @@ function VideoGenerator({
     fpsOptions,
     residentGuidance,
     residentSteps,
+    loadedModelId,
     loadedModelKey,
     setPickedFps,
     status,
@@ -3332,6 +3360,7 @@ function VideoGenerator({
   const handleReapply = useCallback(() => {
     const l = lastLoad.current;
     if (l) {
+      if (!quantRevert.current) pickRecipeSuperseded.current = null;
       void loadOrStage(l.repoId, {
         kind: l.kind,
         filename: l.filename,
@@ -3645,14 +3674,14 @@ function VideoGenerator({
       try {
         setStatusIfNewest(++statusTicket.current, await unloadVideoModel());
         setQuant(null);
-        // Wait for any in-flight load start to finish, or the older handler skips its compensating unload
-        // and leaves a large load running with no cancel.
+        // Wait for an in-flight load start, or the older handler skips its compensating unload and
+        // leaves a large load running with no cancel.
         const pending = pendingStart.current;
         if (pending) {
           try {
             await pending;
           } catch {
-            // Its own handler reports the failure; this only waits for the window to close.
+            // Its own handler reports the failure.
           }
         }
         // Restored tracking means the compensating unload failed and the load still runs.
@@ -3844,7 +3873,7 @@ function VideoGenerator({
       : {
           prompt: prompt.trim(),
           negative_prompt:
-            status?.supports_cfg !== false && guidance > 0
+            status?.supports_cfg !== false && usesNegativePrompt(guidance)
               ? negativePrompt.trim() || undefined
               : undefined,
           ...generateCanvas,
@@ -3975,8 +4004,7 @@ function VideoGenerator({
     admitting.current = false;
     if (cancelOnAdmit.current) {
       cancelOnAdmit.current = false;
-      // Cancel was pressed while the POST was in flight: stop exactly the clip it created. The
-      // follow below then reads its cancelled outcome and clears the page.
+      // Cancel was pressed while the POST was in flight: stop exactly the clip it created.
       if (accepted.video_id) {
         try {
           await cancelVideoGeneration(accepted.video_id);
@@ -5495,7 +5523,7 @@ function VideoGenerator({
               )}>
                     <PanelSlider
                       label="Steps"
-                      hint="Denoising steps. Distilled models want very few (8); the full base model wants more (40)."
+                      hint="Denoising steps. Distilled models want very few (8); the full base model wants more (30 to 40)."
                       value={steps}
                       min={1}
                       max={100}
@@ -5506,7 +5534,7 @@ function VideoGenerator({
                     {status?.supports_cfg !== false && (
                       <PanelSlider
                         label="Guidance"
-                        hint="Classifier-free guidance scale. Keep low (1) for the distilled model; the base model uses real guidance (4)."
+                        hint="Classifier-free guidance scale. Keep low (1) for the distilled model; the full model uses real guidance (3 to 4)."
                         value={guidance}
                         min={0}
                         max={20}
@@ -5514,6 +5542,11 @@ function VideoGenerator({
                         onChange={setGuidance}
                         initial={shownSettings?.start.guidance}
                       />
+                    )}
+                    {status?.supports_cfg !== false && distilledNote && (
+                      <p className="text-xs text-muted-foreground" data-testid="video-guidance-note">
+                        {distilledNote}
+                      </p>
                     )}
                   </PanelGroup>
                 </>
@@ -5532,7 +5565,7 @@ function VideoGenerator({
                     hint={
                       hosted
                         ? "What to steer the video away from."
-                        : "What to steer the video away from. Only used when guidance is above 0."
+                        : negativePromptHint(defaultGuidance)
                     }
                   />
                 )}

@@ -3,7 +3,7 @@
 
 import type { IconSvgElement } from "@hugeicons/react";
 
-// Expand/contract icons, MIT: https://github.com/andrsrxn/icons
+// MIT: https://github.com/andrsrxn/icons
 const stroke = {
   stroke: "currentColor",
   strokeLinecap: "round",

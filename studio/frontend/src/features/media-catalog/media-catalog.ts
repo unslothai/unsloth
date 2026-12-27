@@ -111,6 +111,7 @@ export interface BuiltInRecipes {
   };
   video: {
     rows: RecipeRow[];
+    ltx23: Omit<RecipeRow, "match">;
     ltx25: Record<"distilled" | "dev", { steps: number; guidance: number }>;
     fastNames: FastName[];
   };

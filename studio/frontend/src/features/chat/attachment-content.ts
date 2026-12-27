@@ -110,7 +110,7 @@ const AUDIO_EXTENSION_MIMES: Record<string, string> = {
   mka: "audio/x-matroska",
   webm: "audio/webm",
 };
-// Node.TEXT_NODE and ELEMENT_NODE, for where DOM globals are missing.
+// For where DOM globals are missing.
 const TEXT_NODE = 3;
 const ELEMENT_NODE = 1;
 const HTML_BLOCK_TAGS = new Set([
@@ -1483,7 +1483,7 @@ async function readBoundedText(
 ): Promise<{ text: string; truncated: boolean }> {
   const truncated = file.size > MAX_PREVIEW_TEXT_BYTES;
   const slice = truncated ? file.slice(0, MAX_PREVIEW_TEXT_BYTES) : file;
-  // A preview must not be stricter than the adapter that accepted the file.
+  // Must not be stricter than the accepting adapter.
   if (!isTextAttachmentName(file.name)) {
     return { text: await slice.text(), truncated };
   }

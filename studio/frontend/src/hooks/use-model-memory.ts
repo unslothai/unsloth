@@ -367,7 +367,7 @@ export function useModelMemory(
   return useMemo(() => {
     if (!plan?.trustBudget) return computeModelMemory({});
     const estimate = entry?.key === plan.cacheKey ? entry.estimate : undefined;
-    // Unpriced drafters may be the largest allocation: draw nothing.
+    // Unpriced drafters may be the largest allocation.
     if (estimate?.specUnpriced) return computeModelMemory({});
     if (estimate?.inheritedDevicePin) return computeModelMemory({});
     const weights = memoryBarWeightsBytes(estimate, source);
