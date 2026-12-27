@@ -1360,6 +1360,13 @@ def trim_host_heap_after_pin(
         return False
 
 
+def load_heap_trim_available() -> bool:
+    try:
+        return not _env_off(LOAD_HEAP_TRIM_ENV) and sys.platform.startswith("linux")
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def trim_host_heap_after_load(logger: Any = None) -> bool:
     if _env_off(LOAD_HEAP_TRIM_ENV):
         return False

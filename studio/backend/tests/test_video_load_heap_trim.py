@@ -114,3 +114,41 @@ def test_minimax_h3_sizes_its_encoder_copy_after_a_trim():
         "keep_h3_te_resident",
         "trim_host_heap_after_load",
     ]
+
+
+# RTX 5070 with 31 GB: 12 GB available once the freed heap is back, and a first clip took 4.56 GiB.
+PC_TOTAL, PC_AVAILABLE, PC_CLIP, H3_ENCODER = 31_998, 11_999, 4_670, 24_401
+
+
+@pytest.mark.parametrize("trims, floor_mib", [(True, 3_072), (False, 0)])
+def test_the_encoder_copy_leaves_the_room_a_clip_takes(monkeypatch, trims, floor_mib):
+    import core.inference.video_minimax_h3_te as te
+    from core.inference.diffusion_small_host import encoder_resident_share_mib, host_reserve_mib
+
+    monkeypatch.setattr(dm, "load_heap_trim_available", lambda: trims)
+    share, _why = encoder_resident_share_mib(
+        H3_ENCODER,
+        host_total_mib = PC_TOTAL,
+        host_available_mib = PC_AVAILABLE,
+        runtime_mib = te._h3_te_runtime_mib(),
+    )
+    left = PC_AVAILABLE - share
+    assert left - PC_CLIP >= floor_mib
+    # Without the trim the copy keeps its old size.
+    assert trims or left == host_reserve_mib(PC_TOTAL) + 2_560
+
+
+def test_the_encoder_copy_asks_for_that_room():
+    import core.inference.video_minimax_h3_te as te
+    assert "runtime_mib = _h3_te_runtime_mib()" in inspect.getsource(te.keep_h3_te_resident)
+
+
+def test_the_switch_that_stops_the_trim_keeps_the_old_room(monkeypatch):
+    monkeypatch.setattr(dm.sys, "platform", "linux")
+    monkeypatch.delenv(dm.LOAD_HEAP_TRIM_ENV, raising = False)
+    assert dm.load_heap_trim_available() is True
+    monkeypatch.setenv(dm.LOAD_HEAP_TRIM_ENV, "0")
+    assert dm.load_heap_trim_available() is False
+    monkeypatch.delenv(dm.LOAD_HEAP_TRIM_ENV)
+    monkeypatch.setattr(dm.sys, "platform", "win32")
+    assert dm.load_heap_trim_available() is False

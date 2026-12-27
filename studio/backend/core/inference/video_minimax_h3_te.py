@@ -1216,6 +1216,8 @@ def stream_h3_text_encoder(
 H3_TE_RESIDENT_ENV = "UNSLOTH_H3_TE_RESIDENT"
 _H3_TE_RESIDENT_MIN_MIB = 1024
 _H3_TE_COPY_THREADS = 4
+# A clip takes up to 4.6 GiB after the load (RTX 5070, first start: compiled kernels, card test tables, frames).
+_H3_CLIP_RAM_MIB = 5120
 # Windows commits the copy beside the mapping, even after freeing it, so it stays mapped there; "0" copies.
 H3_TE_WINDOWS_MAPPED_ENV = "UNSLOTH_H3_TE_WINDOWS_MAPPED"
 
@@ -1285,6 +1287,14 @@ def _streamed_host_tensors(target: Any, groups: Optional[list] = None) -> list:
     return out
 
 
+def _h3_te_runtime_mib() -> int:
+    """The larger room only where the load gives its freed heap back; elsewhere the copy would shrink for nothing."""
+    from .diffusion_memory import load_heap_trim_available
+    from .diffusion_small_host import _ENCODER_RESIDENT_RUNTIME_MIB
+
+    return _H3_CLIP_RAM_MIB if load_heap_trim_available() else _ENCODER_RESIDENT_RUNTIME_MIB
+
+
 def keep_h3_te_resident(
     text_encoder: Any,
     *,
@@ -1343,6 +1353,7 @@ def keep_h3_te_resident(
             host_available_mib = available,
             host_commit_mib = commit,
             min_share_mib = min(need, _H3_TE_RESIDENT_MIN_MIB),
+            runtime_mib = _h3_te_runtime_mib(),
         )
         if share <= 0:
             if logger is not None:
