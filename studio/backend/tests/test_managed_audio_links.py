@@ -143,6 +143,29 @@ def test_a_failed_or_cut_off_download_is_tried_again(loaders, fetch, opened):
     assert fetch.waits == [1, 2]
 
 
+def test_a_decoder_error_is_not_hidden_by_the_cleanup(fetch, monkeypatch):
+    held = []
+
+    def load_audio(audio):
+        held.append(audio)
+        raise ValueError("not a sound file")
+
+    module = types.ModuleType("transformers.audio_utils")
+    module.load_audio = load_audio
+    dataset_media._patch(module)
+    remove = os.unlink
+
+    def in_use(path, *args, **kwargs):
+        raise PermissionError(f"in use: {path}")
+
+    monkeypatch.setattr(os, "unlink", in_use)
+    try:
+        with pytest.raises(ValueError, match = "not a sound file"):
+            run_as(ALICE, module.load_audio, LINK)
+    finally:
+        remove(held[0])
+
+
 def test_a_download_that_keeps_failing_ends_with_its_reason(loaders, fetch, opened):
     fetch.answers[:] = [("Failed to fetch URL: HTTP 503", "", [])]
     with pytest.raises(OSError, match = "HTTP 503"):
@@ -152,15 +175,14 @@ def test_a_download_that_keeps_failing_ends_with_its_reason(loaders, fetch, open
 
 
 @pytest.mark.parametrize(
-    "module, importer, name",
+    "importer, name",
     [
-        ("transformers.audio_utils", "transformers.processing_utils", "load_audio"),
-        ("transformers.audio_utils", "transformers.audio_utils", "load_audio_as"),
-        ("librosa.core.audio", "librosa", "load"),
+        ("transformers.processing_utils", "load_audio"),
+        ("transformers.audio_utils", "load_audio_as"),
     ],
 )
-def test_the_library_is_guarded_wherever_it_is_imported(module, importer, name):
-    pytest.importorskip(module.split(".")[0])
+def test_the_library_is_guarded_wherever_it_is_imported(importer, name):
+    pytest.importorskip("transformers")
     snippet = (
         "import importlib\n"
         "from utils.security import dataset_media\n"
@@ -168,7 +190,7 @@ def test_the_library_is_guarded_wherever_it_is_imported(module, importer, name):
         f"load = getattr(importlib.import_module({importer!r}), {name!r})\n"
         "assert getattr(load, dataset_media._MARK, False)\n"
         "dataset_media.install()\n"
-        f"assert getattr(importlib.import_module({module!r}), {name!r}) is load\n"
+        f"assert getattr(importlib.import_module('transformers.audio_utils'), {name!r}) is load\n"
         "print('GUARDED')\n"
     )
     result = subprocess.run(

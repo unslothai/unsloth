@@ -4,7 +4,6 @@
 import functools
 import importlib.abc
 import importlib.util
-import inspect
 import os
 import re
 import stat
@@ -22,14 +21,10 @@ _DECODERS = {
 }
 _ARROW = "datasets.packaged_modules.arrow.arrow"
 _EXTRACT = "datasets.utils.extract"
-# These download a web link themselves, with no address check.
-_AUDIO_LOADERS = {
-    "transformers.audio_utils": ("load_audio", "load_audio_as"),
-    "librosa.core.audio": ("load",),
-}
+_AUDIO_LOADERS = "transformers.audio_utils"
 _AUDIO_TIMEOUT_S = 30
 _AUDIO_ATTEMPTS = 5
-_GUARDED_MODULES = (*_DECODERS, _ARROW, _EXTRACT, *_AUDIO_LOADERS)
+_GUARDED_MODULES = (*_DECODERS, _ARROW, _EXTRACT, _AUDIO_LOADERS)
 _SOURCE_SUFFIX = ".unsloth-source"
 _SOURCE_MAX_BYTES = 16384
 _MARK = "_unsloth_dataset_media_guard"
@@ -304,24 +299,26 @@ def _fetch_audio(url: str) -> bytes:
 
 
 def _audio_guard(load):
-    source = next(iter(inspect.signature(load).parameters))
+    """The loader would download a web link itself, with no address check."""
 
     @functools.wraps(load)
-    def guarded(*args, **kwargs):
-        audio = args[0] if args else kwargs.get(source)
+    def guarded(audio, *args, **kwargs):
         link = isinstance(audio, str) and audio.startswith(("http://", "https://"))
         if not link or _is_owner():
-            return load(*args, **kwargs)
+            return load(audio, *args, **kwargs)
         body = _fetch_audio(audio)
         # transformers names a format it cannot decode by the extension.
         extension = re.search(r"\.\w{1,5}\Z", urlsplit(audio).path, re.ASCII)
-        with tempfile.TemporaryDirectory(prefix = "unsloth-audio-") as folder:
-            path = os.path.join(folder, "clip" + (extension.group() if extension else ""))
-            with open(path, "wb") as f:
+        fd, path = tempfile.mkstemp(extension.group() if extension else "", "unsloth-audio-")
+        try:
+            with os.fdopen(fd, "wb") as f:
                 f.write(body)
-            if args:
-                return load(path, *args[1:], **kwargs)
-            return load(**{**kwargs, source: path})
+            return load(path, *args, **kwargs)
+        finally:
+            try:
+                os.unlink(path)
+            except OSError:  # Windows: a decoder that failed can still hold it
+                pass
 
     return guarded
 
@@ -363,8 +360,8 @@ def _patch(module) -> None:
         if owner is not None:
             _patch_attribute(owner, "_cast_table", _validated_cast)
         return
-    if module.__name__ in _AUDIO_LOADERS:
-        for name in _AUDIO_LOADERS[module.__name__]:
+    if module.__name__ == _AUDIO_LOADERS:
+        for name in ("load_audio", "load_audio_as"):
             _patch_attribute(module, name, _audio_guard)
         return
     owner = getattr(module, _DECODERS[module.__name__], None)
