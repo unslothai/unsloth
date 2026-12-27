@@ -75,7 +75,6 @@ def test_a_neutral_argument_costs_no_context(plans):
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_nemochonk_on_16_gb_stays_as_it_was(plans):
-    # The 16 GB NemoChonk exception: any argument keeps its drafter.
     auto, metrics, threads = (_facts(plans[_NEMO % 16 + k]) for k in ("auto", "metrics", "threads"))
     assert metrics[:4] == threads[:4] != auto[:4]
     assert metrics[2] == "draft-mtp" and auto[2] != "draft-mtp"

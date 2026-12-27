@@ -316,7 +316,7 @@ def iter_flag_values(
 
 
 _CACHE_RAM_FLAGS: frozenset[str] = frozenset({"-cram", "--cache-ram"})
-# Flags that change no memory, placement or speed a plan counts on. Unlisted flags are taken to change it.
+# Flags that change no memory, placement or speed a plan counts on.
 _NEUTRAL_VALUE_FLAGS: frozenset[str] = frozenset(
     {
         "--samplers",
@@ -406,7 +406,7 @@ _NEUTRAL_SWITCHES: frozenset[str] = frozenset(
 
 
 def args_that_plan(args: Optional[Iterable[str]]) -> list[str]:
-    """``args`` without the neutral ones. Where nothing is left, Auto plans as if no argument was given."""
+    """``args`` without the neutral ones."""
     tokens = [str(a) for a in args or ()]
     left: list[str] = []
     i = 0
