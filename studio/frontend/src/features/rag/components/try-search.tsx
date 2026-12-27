@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { errorMessage } from "@/lib/error-message";
 import { cn } from "@/lib/utils";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { trySearch } from "../api/rag-api";
@@ -15,7 +16,7 @@ import { RagDocumentTrigger } from "./rag-document-trigger";
 
 const percent = (value: number) => `${Math.round(value * 100)}%`;
 
-export function searchSummary(
+function searchSummary(
   found: TriedSearch,
   cutoff: number,
   autoRetrieve: string,
@@ -143,7 +144,7 @@ export function TrySearch({ kbId }: { kbId: string }) {
     } catch (cause) {
       if (controller.signal.aborted) return;
       setFound(null);
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(errorMessage(cause));
     } finally {
       if (running.current === controller) setSearching(false);
     }

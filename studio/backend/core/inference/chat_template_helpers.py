@@ -18,6 +18,8 @@ import weakref
 from dataclasses import dataclass
 from typing import Any, Optional, Sequence
 
+from core.inference.context_window import LoopNotice
+
 logger = logging.getLogger(__name__)
 
 _UNPARSED = object()
@@ -1015,7 +1017,7 @@ def neutralize_control_markup_in_messages(
             merged = {**msg, **updates}
             for key in dropped_keys:
                 merged.pop(key, None)
-            out.append(merged)
+            out.append(LoopNotice(merged) if isinstance(msg, LoopNotice) else merged)
             changed = True
         else:
             out.append(msg)

@@ -29,7 +29,7 @@ class _Manager:
         self.resets += 1
 
 
-# Module scope, so the module is in place before conftest's function-scoped reset runs.
+# In place before conftest's reset runs.
 @pytest.fixture(scope = "module", params = ["stub", "real"])
 def optimizer_module(request):
     module = types.ModuleType(_NAME)
@@ -39,7 +39,7 @@ def optimizer_module(request):
     else:
         module.GlobalOptimManager = types.SimpleNamespace(_instance = _Manager())
     with pytest.MonkeyPatch.context() as patch:
-        # `import a.b.c` also imports a: without the parents the import fails where bitsandbytes is not installed.
+        # `import a.b.c` needs its parents too.
         for parent in ("bitsandbytes", "bitsandbytes.optim"):
             patch.setitem(sys.modules, parent, types.ModuleType(parent))
         patch.setitem(sys.modules, _NAME, module)
@@ -62,7 +62,7 @@ def test_importorskip_takes_the_stub_for_a_missing_package(optimizer_module):
 
 @pytest.mark.parametrize("name", ["triton", "triton.language"])
 def test_importorskip_takes_the_triton_stub_for_a_missing_package(monkeypatch, name):
-    # The triton stub has no marker: only the package's own name tells it from a real install.
+    # The triton stub has no marker.
     monkeypatch.setitem(sys.modules, "triton", types.ModuleType("unsloth_zoo.stubs.triton_stub"))
     monkeypatch.setitem(sys.modules, "triton.language", types.ModuleType("triton.language"))
     with pytest.raises(pytest.skip.Exception, match = "stub"):
