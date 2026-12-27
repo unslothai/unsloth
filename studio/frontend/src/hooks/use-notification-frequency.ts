@@ -3,6 +3,8 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 
+import { pageInPicture } from "../lib/page-picture.ts";
+
 export const NOTIFICATION_FREQUENCIES = [
   "always",
   "daily",
@@ -167,18 +169,32 @@ export function useNotificationDue(channel: NotificationChannel): boolean {
   return due;
 }
 
-function subscribeVisibility(listener: () => void): () => void {
-  document.addEventListener("visibilitychange", listener);
-  return () => document.removeEventListener("visibilitychange", listener);
-}
+const GLIMPSE_MS = 500;
+
+const pageVisible = () =>
+  typeof document === "undefined" || document.visibilityState !== "hidden";
 
 /** Hidden tabs must not use up quiet periods. */
 export function useDocumentVisible(): boolean {
-  return useSyncExternalStore(
-    subscribeVisibility,
-    () =>
-      typeof document === "undefined" || document.visibilityState !== "hidden",
-  );
+  const [visible, setVisible] = useState(pageVisible);
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const changed = () => {
+      clearTimeout(timer);
+      if (pageVisible()) timer = setTimeout(settled, GLIMPSE_MS);
+      else setVisible(false);
+    };
+    // A picture of a hidden window makes the page visible to nobody.
+    const settled = () => (pageInPicture() ? changed() : setVisible(true));
+    changed();
+    document.addEventListener("visibilitychange", changed);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", changed);
+    };
+  }, []);
+  return visible;
 }
 
 export function useNotificationGate(
