@@ -6705,12 +6705,17 @@ class _AsAutoPlan(Exception):
         if (self.now.auto_slots or self.now.auto_batch or self.now.auto_draft) and not (
             same and same_kv and self._set_values_kept(auto)
         ):
-            raise self.again(tries = rest)
+            if same_kv or self.now.keep_kv:
+                raise self.again(tries = rest)
+            raise self.again(tries = (self.now._replace(keep_kv = True), *rest))
         kept = (own.launch, own.kv_types) == (auto.launch, auto.kv_types) or not auto.gives_back(
             own, self._repeats_auto(auto, same and same_kv)
         )
         if same and same_kv and not kept:
             return
+        typed_kv = () if same_kv or self.now.keep_kv else (self.now._replace(keep_kv = True),)
+        if self.now.keep_kv or (typed_kv and auto.ctx < ctx):
+            raise self.again(tries = (*typed_kv, *rest))
         # A shorter context than Auto's: ask what Auto does with it, and with no slot less than today.
         if not self.lacks or ctx <= 0 or auto.ctx < ctx or (same and same_kv):
             # The other tries keep the drafter as it was set.
@@ -6720,6 +6725,7 @@ class _AsAutoPlan(Exception):
         args = self.now.extra_args
         raise self.again(
             tries = tuple(_AsAutoTry(ctx, k, slots, extra_args = args) for k in keep)
+            + typed_kv
             + (tuple(t for t in rest if t.own_settings or not t.extra_args) if args else ()),
             max_ctx = max(self.max_ctx, auto.ctx),
         )
@@ -17090,6 +17096,7 @@ class _PromptFreeFloor(NamedTuple):
     cuda_sms: frozenset = frozenset()
     hip_archs: frozenset = frozenset()
     draft_min_link_gbps: Optional[float] = None
+    switch: Optional[str] = None
 
 
 # Without this wait the ROCm driver still counts freed memory for a few ms and the card fills up.
@@ -17121,6 +17128,8 @@ def _prompt_free_floor_launch(
         env.get(row.beside, "1") != "1"
         or _moe_switch(f"UNSLOTH_{row.beside.split('_', 1)[1]}") == "off"
     ):
+        return False
+    if row.switch and _moe_switch(row.switch) == "off":
         return False
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     if not model.startswith(row.name):
@@ -17938,7 +17947,11 @@ def _qwen4_16gb_can_lend(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
             if name != _SHARE_COMPUTE_BUFFERS_ENV
         )
         and _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) == "65536"
-        and _effective_main_cache_types(cmd, env) == ("f16", "f16")
+        and (
+            _effective_main_cache_types(cmd, env) == ("f16", "f16")
+            or _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
+            and _prompts_from_ram_with_room(cmd, env)
+        )
         and (_extra_args_n_parallel(cmd, env) == 1 or "--kv-unified" in cmd)
         and fit_is_effectively_on(cmd, env)
         and _last_flag_value(cmd, frozenset({"--fit-target", "-fitt"})) is not None
@@ -18464,6 +18477,18 @@ _PROMPT_FREE_FLOORS = (
         launch = (65536, 1024, "f16", "draft-mtp"),
         pinned = True,
         fit_target = 608,
+    ),
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[0],
+        _KV_LEND_FREE_MIB_16,
+        288,
+        224,
+        launch = (65536, 1024, "q8_0", "draft-mtp"),
+        pinned = True,
+        fit_target = 608,
+        cuda_sms = frozenset({120}),
+        switch = _QWEN4_16GB_LEND_SWITCH,
     ),
     _PromptFreeFloor(
         _QWEN4_ARCHS,
