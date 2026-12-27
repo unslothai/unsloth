@@ -1418,7 +1418,6 @@ def evaluate(
             task_manager = task_manager,
             log_samples = False,
         )
-        # lm-eval < 0.4.8 has no unsafe-code gate
         if "confirm_run_unsafe_code" in inspect.signature(lm_eval.simple_evaluate).parameters:
             common["confirm_run_unsafe_code"] = confirm_run_unsafe_code
         elif confirm_run_unsafe_code:
