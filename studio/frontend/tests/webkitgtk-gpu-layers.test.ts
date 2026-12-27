@@ -153,6 +153,24 @@ test("a parked body follows a column that adds or drops its horizontal scrollbar
   assert.equal(resize(400, 0), "6px");
 });
 
+test("a parked body is measured again when its lines start or stop to fit, at the same width", () => {
+  const el = Object.assign(body(722), { scrollWidth: 1400 });
+  const wrap = (on: boolean) => {
+    Object.assign(el, { scrollWidth: on ? 714 : 1400, clientHeight: on ? 480 : 474 });
+    resizeParkedScrollers([{ target: el as unknown as Element }]);
+    assert.ok(el.attrs.has(SCROLLER_PARKED_ATTR));
+    return el.vars.get("--parked-scrollbar-bottom");
+  };
+  seen(el, false);
+  assert.equal(el.vars.get("--parked-scrollbar-bottom"), "6px");
+  assert.equal(wrap(true), "0px");
+  assert.equal(wrap(false), "6px");
+  let measured = 0;
+  Object.defineProperty(el, "offsetHeight", { get: () => (measured++, 480) });
+  assert.equal(wrap(false), "6px");
+  assert.equal(measured, 0);
+});
+
 test("a body in a detached row is left alone", () => {
   const el = body(0);
   seen(el, false);

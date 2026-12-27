@@ -656,6 +656,7 @@ def seed_klein_prefetch(module: Any, has_cond: bool) -> None:
     if getattr(module, "_unsloth_resident_last", None) is None:
         return
     try:
+        from .diffusion_lora_placement import group_modules
         from .diffusion_offload_prefetch import module_prefetcher, seed_group_order_enabled
 
         pf = module_prefetcher(module)
@@ -665,9 +666,10 @@ def seed_klein_prefetch(module: Any, has_cond: bool) -> None:
         for group in pf.groups:
             if not pf.owns(group):
                 continue
-            if len(group.modules) != 1 or id(group.modules[0]) in live:
+            blocks = group_modules(group)
+            if len(blocks) != 1 or id(blocks[0]) in live:
                 return
-            live[id(group.modules[0])] = id(group)
+            live[id(blocks[0])] = id(group)
         if not live:
             return
         image = module.mode_blocks["image"]

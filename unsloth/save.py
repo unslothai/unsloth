@@ -3043,6 +3043,21 @@ def _partial_gguf_path(final):
     return os.path.join(head, f"~{os.urandom(4).hex()}.tmp")
 
 
+def _is_new_or_empty_folder(path):
+    """Studio makes the output folder before the merge. A link or mount to another disk cannot take moved files."""
+    if not os.path.lexists(path):
+        return True
+    try:
+        parent = os.path.dirname(os.path.abspath(path))
+        return (
+            os.stat(path).st_dev == os.stat(parent).st_dev
+            and not os.listdir(path)
+            and os.access(path, os.W_OK | os.X_OK)
+        )
+    except OSError:
+        return False
+
+
 def _place_gguf_output(src, dst):
     """`os.replace` also overwrites on Windows; `shutil.move` covers what it refuses, such as cross-device moves."""
     if os.path.abspath(src) == os.path.abspath(dst):
@@ -3051,6 +3066,24 @@ def _place_gguf_output(src, dst):
         os.replace(src, dst)
     except OSError:
         shutil.move(src, dst)
+
+
+def _move_merged_model(source, target):
+    """config.json goes last and a failure removes what was moved, so half a model never looks complete."""
+    names = sorted(os.listdir(source), key = lambda name: name == "config.json")
+    placed = []
+    try:
+        for name in names:
+            placed.append(os.path.join(target, name))
+            _place_gguf_output(os.path.join(source, name), placed[-1])
+    except BaseException:
+        for path in placed:
+            if os.path.isdir(path):
+                shutil.rmtree(path, ignore_errors = True)
+            else:
+                with suppress(OSError):
+                    os.remove(path)
+        raise
 
 
 def _record_gemma_linear_rope_in_gguf(
@@ -8423,6 +8456,8 @@ def _prewarm_base_model_hub_cache(
     model,
     save_method = "merged_16bit",
     token = None,
+    save_directory = None,
+    float32 = False,
 ):
     """Pre-warm the hub cache with the 16-bit base: the merge's local_dir downloads never fill it (#6890)."""
     _false = ("0", "false", "no", "off")
@@ -8552,10 +8587,24 @@ def _prewarm_base_model_hub_cache(
                 break
             cache_probe = parent
         free_space = shutil.disk_usage(cache_probe).free if os.path.exists(cache_probe) else 0
-        if free_space < 2 * total_size_in_bytes:
+        needed = 2 * total_size_in_bytes
+        merged = max(total_size_in_bytes, model_16bit_bytes(model)) * (2 if float32 else 1)
+        growth = merged / max(1, total_size_in_bytes)
+        if (
+            save_method == "merged_16bit"
+            and save_directory is not None
+            and (base_is_quantized or growth > 1.5)
+            and _shares_filesystem(cache_probe, save_directory)
+        ):
+            # The merge may hold one more shard: packed, or merged for float32 and sharded FP8.
+            scratch = max(size for _, size in shard_names)
+            if float32 or (quant_type == "fp8" and len(shard_names) > 1):
+                scratch *= growth
+            needed = total_size_in_bytes + math.ceil((merged + scratch) / _MERGE_FREE_SPACE_RESERVE)
+        if free_space < needed:
             print(
                 f"Unsloth: Not enough free disk to keep `{model_name}` in the Hugging Face "
-                f"cache (need ~{round(2 * total_size_in_bytes / 1024**3, 1)}GB free, have "
+                f"cache (need ~{round(needed / 1024**3, 1)}GB free, have "
                 f"{round(free_space / 1024**3, 1)}GB). Downloading straight to the merge "
                 f"directory instead; the next export will re-download it."
             )
@@ -8701,7 +8750,10 @@ def _push_merged_to_hub_revision(save_kwargs):
                 raise
     with tempfile.TemporaryDirectory(
         prefix = ".unsloth-merged-", dir = _temporary_merge_parent()
-    ) as directory:
+    ) as root:
+        # The Studio mark sits in `root` and must not be uploaded.
+        directory = os.path.join(root, "model")
+        os.mkdir(directory)
         # Past the gate this rank is the writer: the staged save must not skip itself.
         unsloth_generic_save(
             **{
@@ -9478,7 +9530,13 @@ def unsloth_generic_save(
                 )
             )
             if _gguf_resolver is None:
-                _prewarm_base_model_hub_cache(model, save_method = save_method, token = token)
+                _prewarm_base_model_hub_cache(
+                    model,
+                    save_method = save_method,
+                    token = token,
+                    save_directory = None if push_to_hub else save_directory,
+                    float32 = _requests_float32(dtype),
+                )
 
             # Under FSDP2 the gathered packed 4-bit base waits on the CPU: merge it one layer at a time on its GPU.
             streamed = []
@@ -9497,7 +9555,7 @@ def unsloth_generic_save(
                 and save_method == "merged_16bit"
                 and dtype is None
                 and not push_to_hub
-                and not os.path.lexists(save_directory)
+                and _is_new_or_empty_folder(save_directory)
                 and os.environ.get("UNSLOTH_GGUF_REUSE_MERGE_BASE", "1") != "0"
             )
             merge_directory = _gguf_resolver() if reuse_gguf else save_directory
@@ -9518,10 +9576,7 @@ def unsloth_generic_save(
             if reuse_gguf:
                 # A new folder, as the temporary one is readable by its owner only.
                 os.makedirs(save_directory, exist_ok = True)
-                for name in os.listdir(merge_directory):
-                    _place_gguf_output(
-                        os.path.join(merge_directory, name), os.path.join(save_directory, name)
-                    )
+                _move_merged_model(merge_directory, save_directory)
                 print(f"Unsloth: Saved the merged model to `{save_directory}`")
         finally:
             _merge_stack.close()

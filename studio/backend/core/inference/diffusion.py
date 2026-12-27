@@ -568,6 +568,7 @@ from .diffusion_te_vision import (
 )
 from . import diffusion_lora_changes as lora_changes
 from . import diffusion_lora_files as lora_files
+from . import diffusion_lora_placement as lora_placement
 from .diffusion_lora import LORA_RELOAD_REMEDY, LoraReloadRequiredError, LoraSelectionError
 from .diffusion_lora_memory import price_attached_loras
 from . import diffusion_lora_quant_merge as lora_quant_merge
@@ -831,8 +832,15 @@ def _lora_weights_only_change(state: Any, pipe: Any, current: Any, desired: Any)
     loaded = getattr(pipe, _LORA_FILE_SIGS_ATTR, None)
     if not loaded or loaded != _lora_file_sigs(desired):
         return False
-    handles = getattr(state, "cuda_graphs", ()) or ()
-    return not any(getattr(getattr(h, "placement", None), "mode", None) == "group" for h in handles)
+    graphs = _streamed_graphs(state)
+    return not graphs or (
+        lora_placement.enabled() and all(getattr(p, "_declined", None) for p in graphs)
+    )
+
+
+def _streamed_graphs(state: Any) -> list:
+    placements = [getattr(h, "placement", None) for h in getattr(state, "cuda_graphs", ()) or ()]
+    return [p for p in placements if getattr(p, "mode", None) == "group"]
 
 
 def _quant_build_label(state: Any) -> str:
@@ -860,6 +868,15 @@ def _remerge_quant_loras(state: Any, pipe: Any, updated: tuple) -> bool:
     pipe._unsloth_loras = updated
     invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
     return True
+
+
+def _raise_lora_of_another_model(exc: Exception, name: str, family: Any) -> None:
+    # PEFT's words when none of the file's layers exist here
+    if "not found in the base model" in str(exc):
+        raise LoraSelectionError(
+            f"The LoRA {name} was made for another model than {family}. "
+            "Remove it or pick a LoRA for this model."
+        ) from exc
 
 
 def _refuse_weight_change_on_streamed_graph(state: Any, weights: Optional[dict] = None) -> None:
@@ -1814,7 +1831,9 @@ UPSCALE_MAX_SIDE = 2048
 
 def _is_source_sized(workflow: str, family: Any = None) -> bool:
     if workflow == "edit":
-        return family is None or bool(getattr(family, "edit", False))
+        return family is None or (
+            bool(getattr(family, "edit", False)) and not getattr(family, "edit_output_size", False)
+        )
     return workflow in ("img2img", "inpaint", "upscale")
 
 
@@ -20324,16 +20343,24 @@ class DiffusionBackend:
         # Read before loading, so a file rewritten during the load reads as changed next time.
         file_sigs = _lora_file_sigs(desired)
         try:
-            if current:
-                lora_files.unload_adapters(pipe)
-            setattr(pipe, _LORA_FILE_SIGS_ATTR, None)
-            for name, path, _weight in desired:
-                # diffusers strips DoRA's dora_scale on load, so refuse from the file itself first
-                why = _tp2_adapter_file_refusal(path, unreadable_ok = True) if tp_loras else None
-                if why is not None:
-                    raise LoraSelectionError(f"tensor parallelism cannot run adapter {name}: {why}")
-                lora_files.load_adapter(pipe, path, name, getattr(state.family, "name", None))
-            lora_files.set_adapter_weights(pipe, names, weights)
+            with lora_placement.keep_placement(
+                pipe,
+                cfg = bool(getattr(state.family, "uses_negative_prompt", False)),
+                itemsize = 4 if "32" in str(getattr(state, "dtype", None)) else 2,
+            ):
+                if current:
+                    lora_files.unload_adapters(pipe)
+                setattr(pipe, _LORA_FILE_SIGS_ATTR, None)
+                for name, path, _weight in desired:
+                    # diffusers strips DoRA's dora_scale on load, so refuse from the file itself first
+                    why = _tp2_adapter_file_refusal(path, unreadable_ok = True) if tp_loras else None
+                    if why is not None:
+                        raise LoraSelectionError(
+                            f"tensor parallelism cannot run adapter {name}: {why}"
+                        )
+                    lora_files.load_adapter(pipe, path, name, getattr(state.family, "name", None))
+                # inside: the room is priced from the active adapters
+                lora_files.set_adapter_weights(pipe, names, weights)
             _tp2_check_loras(getattr(pipe, "transformer", None))
         except Exception as exc:  # noqa: BLE001 -- surface as a clean 400
             try:
@@ -20346,16 +20373,15 @@ class DiffusionBackend:
             invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
             if isinstance(exc, LoraSelectionError):
                 raise  # the caller's to fix (400), not a failed load (500)
-            if "not found in the base model" in str(exc):
-                raise LoraSelectionError(
-                    f"The LoRA {name} was made for another model than {state.family.name}. "
-                    "Remove it or pick a LoRA for this model."
-                ) from exc
+            _raise_lora_of_another_model(exc, name, state.family.name)
             raise ValueError(f"Failed to apply LoRA: {exc}") from exc
         pipe._unsloth_loras = desired
         setattr(pipe, _LORA_FILE_SIGS_ATTR, file_sigs)
         # load_lora_weights can re-materialise parameters the graphs baked pointers to.
         cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
+        for placement in _streamed_graphs(state) if lora_placement.enabled() else ():
+            # a second recording fails on streamed blocks
+            placement.decline("the LoRA adapters changed while blocks stream")
         invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
 
     def _check_h3_image_loras(
@@ -20481,9 +20507,17 @@ class DiffusionBackend:
             for (name, path, _w) in current
         )
         if any(wanted.values()):
+            if self._replace_merged_loras(state, pipe, specs, desired, cancel):
+                return
             raise LoraReloadRequiredError(
                 f"The LoRA selection adds adapters this {_quant_build_label(state)} build was not loaded with, and "
                 "a quantized transformer takes adapters only when it loads. " + LORA_RELOAD_REMEDY
+            )
+        if lora_quant_merge.merged(pipe):
+            # in the request's order, as a load merges them; the ones switched off last
+            paths = [path for (_n, path, _w) in desired]
+            updated = tuple(
+                sorted(updated, key = lambda e: paths.index(e[1]) if e[2] else len(paths))
             )
         if updated == current:
             return
@@ -20506,6 +20540,62 @@ class DiffusionBackend:
         pipe._unsloth_loras = updated
         cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
         invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
+
+    def _replace_merged_loras(
+        self,
+        state: Any,
+        pipe: Any,
+        specs: list[tuple[str, float]],
+        desired: tuple,
+        cancel: threading.Event,
+    ) -> bool:
+        """Other adapters on a single file whose adapters are merged into its weights: the kept originals come back and
+        the new set is merged in place, bit-equal to a reload with it. False, with the old set merged: reload."""
+        if (
+            not lora_quant_merge.merged(pipe)
+            or getattr(state, "offload_policy", OFFLOAD_NONE) != OFFLOAD_NONE
+        ):
+            return False
+        _refuse_weight_change_on_streamed_graph(state)
+        family = getattr(state.family, "name", None)
+
+        def attach() -> None:
+            for name, path, _weight in desired:
+                if cancel.is_set():
+                    raise RuntimeError(DIFFUSION_CANCELLED_MSG)
+                try:
+                    lora_files.load_adapter(pipe, path, name, family)
+                except Exception as exc:
+                    _raise_lora_of_another_model(exc, name, family)
+                    raise
+
+        started = time.perf_counter()
+        weights = {n: w for (n, _p, w) in desired}
+        try:
+            if not lora_quant_merge.replace(pipe, _lora_fuse_dits(pipe), weights, attach):
+                return False
+        except Exception as exc:  # noqa: BLE001 - the old set is back, a reload takes the new one
+            left = lora_quant_merge.merged_weights(pipe)
+            pipe._unsloth_loras = tuple(
+                (n, p, left.get(n, 0.0)) for (n, p, _w) in getattr(pipe, "_unsloth_loras", ())
+            )
+            if cancel.is_set() or isinstance(exc, LoraSelectionError):
+                raise
+            logger.warning("diffusion.lora_merge: the new set needs a reload: %s", exc)
+            return False
+        else:
+            pipe._unsloth_loras = desired
+            _record_baked_lora_specs(pipe, specs)
+            logger.info(
+                "diffusion.lora_merge: %d adapter(s) replaced the merged set in %.1f s, without a reload",
+                len(desired),
+                time.perf_counter() - started,
+            )
+            return True
+        finally:
+            clear_gpu_cache()
+            cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
+            invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
 
     @staticmethod
     def _reset_step_cache(pipe: Any) -> None:
@@ -21004,7 +21094,10 @@ class DiffusionBackend:
         cfg_interval_end: Optional[float] = None,
         _hires_pass: Optional[HiresPass] = None,
     ) -> dict[str, Any]:
-        import torch
+        try:
+            import torch
+        except ImportError:
+            raise RuntimeError(DIFFUSION_NOT_LOADED_MSG) from None
         from contextlib import nullcontext
 
         from PIL import Image
@@ -21351,7 +21444,7 @@ class DiffusionBackend:
                 ideogram46_source_size = False
                 if not source_sized:
                     if width is None or height is None:
-                        if not conditioned:
+                        if not conditioned and workflow != "edit":
                             raise ValueError("width and height are required for this workflow.")
                         if fam.name == IDEOGRAM46_FAMILY_NAME:
                             width, height = ideogram46_reference_snap_size(*init_pil.size)
