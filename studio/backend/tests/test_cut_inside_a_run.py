@@ -3,6 +3,7 @@
 
 """A tool run that was compacted while it worked: the next message goes on from its last prompt."""
 
+import asyncio
 import collections
 import json
 
@@ -544,6 +545,64 @@ def test_a_look_up_leaves_only_when_little_stands_after_it(chat, monkeypatch, ca
     assert (look_up in _look_ups(after)) == (calls > 0)
     if calls:
         assert after[: len(before)] == before
+
+
+@pytest.mark.parametrize(
+    "way", ["deleted", "all deleted", "temporary chat ended", "account deleted"]
+)
+def test_memory_keeps_nothing_of_a_chat_that_is_gone(chat, monkeypatch, way):
+    from routes import chat_history
+    from storage import studio_db
+
+    chat = chat()
+    chat.say("The allotment key hangs behind the blue watering can.")
+    chat.say("Read all files.", calls = CALLS)
+    kept = llama_cpp._STICKY_RECALL, llama_cpp._LIVE_TOOL_TURNS, turn_record._SENT
+    for store in kept[1:]:
+        assert [key[1] for key in store] == [CHAT]
+    account = next(iter(turn_record._SENT))[0]
+    for store in kept:
+        store[account, CHAT] = store[account, "other"] = store["another account", CHAT] = {}
+
+    async def no_sandboxes(*_a):
+        return [], []
+
+    monkeypatch.setattr(chat_history, "_remove_sandboxes", no_sandboxes)
+    monkeypatch.setattr(chat_history, "_cancel_active_generations", lambda _ids: None)
+    if way == "deleted":
+        payload = chat_history.ChatDeleteRequest(ids = [CHAT])
+        asyncio.run(chat_history.delete_threads(payload, None, current_subject = "me"))
+    elif way == "all deleted":
+        asyncio.run(chat_history.clear_history(None, current_subject = "me"))
+    elif way == "temporary chat ended":
+        monkeypatch.setattr(chat_history, "get_chat_thread", lambda _id: None)
+        payload = chat_history.TemporaryChatsEnded(ids = [CHAT])
+        assert chat_history.end_temporary_chats(payload, current_subject = "me") == {"kept": []}
+    else:
+        llama_cpp.forget_chats(account)
+    others = {("another account", CHAT)} | (
+        {(account, "other")} if way != "account deleted" else set()
+    )
+    assert all({key[:2] for key in store} == others for store in kept)
+    if "deleted" in way and way != "account deleted":
+        assert studio_db.chat_thread_deleted(CHAT)
+
+
+def test_a_reply_that_ends_after_its_chat_was_deleted_leaves_nothing(chat):
+    from storage import studio_db
+
+    chat = chat()
+    chat.say("Read all files.", calls = CALLS)
+    (key, sent), *_ = turn_record._SENT.items()
+    record = turn_record.TurnRecord(list, key)
+    record._sent = sent
+    llama_cpp.forget_chats(key[0], [CHAT])
+    record._store()
+    assert list(turn_record._SENT) == [key]
+    llama_cpp.forget_chats(key[0], [CHAT])
+    studio_db.delete_chat_threads([CHAT])
+    record._store()
+    assert not turn_record._SENT
 
 
 def test_after_a_restart_the_chat_compacts_as_before(chat):
