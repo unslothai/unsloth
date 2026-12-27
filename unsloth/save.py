@@ -9731,9 +9731,8 @@ def _fsdp2_collective_save(
 
 
 def _refuse_offloaded_gguf_experts(model):
-    if any(
-        getattr(p, "packed_format", None) == "gguf" and p.numel() == 0 for p in model.parameters()
-    ):
+    params = model.parameters() if isinstance(model, torch.nn.Module) else ()
+    if any(getattr(p, "packed_format", None) == "gguf" and p.numel() == 0 for p in params):
         raise ValueError(
             "Unsloth: save_pretrained and push_to_hub cannot write a GGUF model without a LoRA adapter while "
             "offload_layers keeps its experts outside the GPU. Nothing was saved. Use save_pretrained_merged or "
