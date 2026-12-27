@@ -17896,10 +17896,8 @@ _KV_LEND_STEP_CELLS = 16384
 _KV_LEND_STEP_START_CELLS = 32768
 
 
-# Where the GPU shares the RAM and the model does not fit beside its context, the chat memory starts small and grows
-# with the chat. The context stays; what it does not use yet keeps more of the model file in RAM.
-# Unset: on DGX Spark, for the families below, when the whole context would leave less RAM than below. "1": wherever it
-# applies, "0": never.
+# GPU shares the RAM and model + context do not fit: the chat memory starts small and grows with the chat.
+# Unset: DGX Spark, families and RAM left below. "1": wherever it applies, "0": never.
 _SHARED_RAM_KV_GROWS_ENV = "UNSLOTH_SHARED_RAM_KV_GROWS"
 _SHARED_RAM_KV_GROWS_LEFT_MIB = 4096
 # Families that were started this way on a GPU that shares the RAM.
@@ -61446,7 +61444,12 @@ class LlamaCppBackend:
 
                 # Weights kept off a GPU that shares the RAM stay in that RAM, unless the file backs them.
                 _ram_sharing_ids = set(_shared_gpu_ids) if is_vulkan_backend else set()
-                if not is_vulkan_backend and sys.platform.startswith("linux"):
+                if (
+                    not is_vulkan_backend
+                    and _placed_by_fitter
+                    and _reachable_gpus
+                    and sys.platform.startswith("linux")
+                ):
                     _ram_sharing_ids = (
                         self._rocm_unified_memory_gpu_ids() | self._integrated_cuda_gpu_ids()
                     )

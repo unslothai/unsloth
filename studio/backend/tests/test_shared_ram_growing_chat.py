@@ -97,10 +97,14 @@ def plans(tmp_path_factory):
         f"spark_{ram}": now("gb10_linux", free_mib = ram // 2, avail_mib = ram)
         for ram in (20000, 40000)
     }
+    # Same free RAM, but the plan leaves over 4 GiB of it.
+    profiles["spark_roomy"] = now("gb10_linux", free_mib = 20000, avail_mib = 20000)
+    profiles["own_memory"] = {"avail_mib": 12000}
     profiles["strix_20000"] = now("gfx1151_torch", avail_mib = 20000, apu_pool_mib = (18976, 100575))
     cells = {p: f"cuda-linux|gemma4_26b_a4b_q4kxl|v110|g4|r128|{p}" for p in profiles}
     cells["strix_20000"] = "rocm-linux|gemma4_26b_a4b_q4kxl|v100|g4|r128|strix_20000"
     cells["untested family"] = "cuda-linux|qwen36_35b_a3b_q4kxl|v110|g4|r128|spark_20000"
+    cells["own_memory"] = "cuda-linux|gemma4_26b_a4b_q4kxl|v8|g4|r128|own_memory"
     release = {"LAUNCH_PLAN_RELEASE": "1"}
     rows = H.plan_variants(
         tmp_path_factory.mktemp("growing_chat"),
@@ -115,6 +119,8 @@ def plans(tmp_path_factory):
     [
         ("spark_20000", True, True),
         ("spark_40000", False, False),
+        ("spark_roomy", False, True),
+        ("own_memory", False, False),
         ("strix_20000", False, True),
         ("untested family", False, True),
     ],
