@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""bitsandbytes under-allocates float packed storage. Loaded from its file: importing unsloth needs a GPU."""
+"""Loaded from file: importing unsloth needs a GPU."""
 
 import importlib
 import importlib.util
@@ -14,9 +14,9 @@ bnb = pytest.importorskip("bitsandbytes")
 import bitsandbytes.functional as F  # noqa: E402
 
 _ROOT = Path(__file__).resolve().parents[1]
-# (rows, cols): ceil(n / 2) bytes not a multiple of 2 (and 4), then aligned controls.
+# (rows, cols): ceil(n / 2) is not a multiple of 2 (and 4).
 _SHORT = ((2, 3), (3, 6), (5, 10), (7, 7), (1, 1), (129, 130), (130, 129))
-# Odd widths only: even widths hit the native CPU dequant, which views exactly ceil(n / 2) bytes.
+# Even widths hit the native CPU dequant, which views exactly ceil(n / 2) bytes.
 _ODD_WIDTH = tuple(shape for shape in _SHORT if shape[-1] % 2)
 _ALIGNED = ((64, 64), (4, 8), (130, 256))
 _STORAGE = (torch.bfloat16, torch.float16, torch.float32)
@@ -33,7 +33,6 @@ def _load():
 @pytest.fixture
 def q(monkeypatch):
     global bnb, F
-    # Whatever bitsandbytes is live now (an earlier test may have swapped in Unsloth's stand-in).
     bnb = importlib.import_module("bitsandbytes")
     F = importlib.import_module("bitsandbytes.functional")
     if getattr(bnb, "__unsloth_shim__", False):
@@ -50,7 +49,7 @@ def _need(n, storage):
     return -(-(-(-n // 2)) // item) * item
 
 
-# 0.50+ CPU dequantize reads only the payload of a padded buffer; older CPU backends size output from it.
+# bnb 0.50+ CPU dequantize reads only the payload; older ones size output from the padded buffer.
 _PADDED_CPU_DEQUANT = tuple(int(x) for x in bnb.__version__.split(".")[:2]) >= (0, 50)
 
 
@@ -65,10 +64,21 @@ def _byte_reference(A, nested):
         )
 
 
+def _guard(q):
+    short = q._quantize_4bit_underallocates()
+    original = F.quantize_4bit
+    assert q._guard_float_storage_quantize() == short
+    if not short:
+        assert F.quantize_4bit is original
+    return short
+
+
 def test_supported_releases_under_allocate(q):
     version = tuple(int(x) for x in bnb.__version__.split(".")[:2])
     if version <= (0, 50):
         assert q._quantize_4bit_underallocates()
+    else:
+        assert not q._quantize_4bit_underallocates()
 
 
 @pytest.mark.parametrize("nested", (False, True))
@@ -78,7 +88,7 @@ def test_guarded_storage_holds_every_packed_byte(q, shape, storage, nested):
     torch.manual_seed(0)
     A = torch.randn(shape, dtype = torch.bfloat16)
     ref_packed, ref_state = _byte_reference(A, nested)
-    assert q._guard_float_storage_quantize()
+    _guard(q)
     packed, state = F.quantize_4bit(
         A, blocksize = 64, compress_statistics = nested, quant_type = "nf4", quant_storage = storage
     )
@@ -114,7 +124,7 @@ def test_params4bit_quantizes_short_weights(q, shape):
     reference = params(torch.uint8)
     if reference.quant_state is None:
         pytest.skip(f"bitsandbytes {bnb.__version__} does not quantize on CPU")
-    assert q._guard_float_storage_quantize()
+    _guard(q)
     packed = params(torch.bfloat16)
     assert packed.dtype == torch.bfloat16 and packed.quant_state.shape == w.shape
     raw = packed.data.reshape(-1).view(torch.uint8)
@@ -137,7 +147,8 @@ def test_aligned_and_byte_storage_pass_straight_through(q):
 
     _byte_reference(torch.randn(3, 6, dtype = torch.bfloat16), False)
     F.quantize_4bit = spy
-    assert q._guard_float_storage_quantize()
+    if not _guard(q):
+        return
     A = torch.randn(64, 64, dtype = torch.bfloat16)
     F.quantize_4bit(A, quant_type = "nf4", quant_storage = torch.bfloat16)
     F.quantize_4bit(torch.randn(3, 6, dtype = torch.bfloat16), quant_type = "nf4")
@@ -173,5 +184,6 @@ def test_set_fsdp2_quant_storage_guards_float_storage(q, monkeypatch, survives, 
     config = _config(**kwargs)
     original = F.quantize_4bit
     q.set_fsdp2_quant_storage(config, torch.bfloat16)
+    guarded = guarded and q._quantize_4bit_underallocates()
     assert (F.quantize_4bit is not original) == guarded
     assert getattr(F.quantize_4bit, "_unsloth_packed_capacity", False) == guarded

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A managed account's folder browser is confined to its workspace, suggestions included."""
-
 import pytest
 
 import storage.studio_db as studio_db

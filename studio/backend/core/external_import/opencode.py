@@ -1,20 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""OpenCode: ``opencode*.db`` in its data folder. 1.2+ keeps ``session``/``message``/``part``;
-2.x moved to ``session_v2``/``session_message``/``session_part`` and copies the old rows over.
-The JSON tree from before 1.2 is not read."""
+"""The JSON tree from before 1.2 is not read."""
 
 from __future__ import annotations
 
 import json
-import os
 import re
 import sqlite3
 from pathlib import Path
 
 from core.external_import import (
     NO_FOLDER,
+    Machine,
     Source,
     SourceProject,
     Transcript,
@@ -23,6 +21,7 @@ from core.external_import import (
     folder_name,
     project_root,
     read_only_db,
+    respelled,
     stable_id,
     table_names,
     title_from,
@@ -34,9 +33,8 @@ _PLACEHOLDER_TITLE = re.compile(r"^(?:New|Child) session - \d{4}-\d{2}-\d{2}T")
 _V2 = "session_v2"
 
 
-def _locate() -> Path:
-    data = (os.environ.get("XDG_DATA_HOME") or "").strip()
-    return (Path(data).expanduser() if data else Path.home() / ".local" / "share") / "opencode"
+def _locate(machine: Machine) -> Path:
+    return machine.xdg_data / "opencode"
 
 
 def _databases(home: Path) -> list[Path]:
@@ -80,6 +78,8 @@ def list_projects(home: Path) -> list[SourceProject]:
         if slug not in projects:
             projects[slug] = SourceProject(slug, folder_name(folder) if folder else NO_FOLDER, [])
         projects[slug].sessions.append(db / session_id)
+        if earlier := respelled(str(row["directory"] or ""), folder):
+            projects[slug].moved_from[db / session_id] = earlier
     return list(projects.values())
 
 
@@ -166,7 +166,7 @@ def _v1_messages(
 
 
 def _v2_messages(
-    conn: sqlite3.Connection, session_id: str
+    conn: sqlite3.Connection, session_id: str, superseded: dict[str, list[dict]]
 ) -> list[tuple[str, str, int, list[dict]]]:
     parts: dict[str, list[dict]] = {}
     if "session_part" in table_names(conn):
@@ -200,6 +200,7 @@ def _v2_messages(
             turns.append((row["id"], "user", row["time_created"], [{"type": "text", "text": text}]))
         elif row["type"] == "assistant":
             content = []
+            errors = {}
             for index, part in enumerate(parts.get(row["id"]) or data.get("content") or []):
                 if not isinstance(part, dict):
                     continue
@@ -212,6 +213,10 @@ def _v2_messages(
                         for c in state.get("content") or []
                         if isinstance(c, dict) and c.get("type") == "text"
                     )
+                    error = state.get("error")
+                    message = error.get("message") if isinstance(error, dict) else None
+                    if state.get("status") == "error" and isinstance(message, str) and message:
+                        errors[len(content)] = clean_text(f"{output}\n\n{message}")
                     content.append(
                         _tool(
                             str(part.get("id") or f"{row['id']}-{index}"),
@@ -221,6 +226,11 @@ def _v2_messages(
                             output,
                         )
                     )
+            if errors:
+                key = stable_id("opencode", session_id, row["id"], length = 16)
+                superseded[key] = content.copy()
+                for i, result in errors.items():
+                    content[i] = {**content[i], "result": result}
             turns.append((row["id"], "assistant", row["time_created"], content))
     return turns
 
@@ -239,7 +249,11 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
                     break
         if row is None:
             raise OSError(f"session {session_id} is gone")
-        turns = (_v2_messages if layout == _V2 else _v1_messages)(conn, session_id)
+        superseded = {}
+        if layout == _V2:
+            turns = _v2_messages(conn, session_id, superseded)
+        else:
+            turns = _v1_messages(conn, session_id)
     messages: list[dict] = []
     for index, (message_id, role, created, content) in enumerate(turns):
         if not content:
@@ -266,6 +280,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         created_at_ms = messages[0]["createdAt"] if messages else int(row["time_created"]),
         updated_at_ms = max(messages[-1]["createdAt"] if messages else 0, int(row["time_updated"])),
         messages = messages,
+        superseded = superseded,
         auto_titles = frozenset({fallback}),
     )
 

@@ -112,8 +112,7 @@ with sync_playwright() as p:
     console_errors: list[str] = []
     expected_probe_cancel_500s = [0]
 
-    # Console 404s carry no URL; one is forgiven only if a matching GET 404 was observed, spent once each,
-    # so a failed persistence PUT/PATCH to the same path still fails the run.
+    # Forgive a console 404 only per matching GET 404, so failed writes still fail.
     EXPECTED_404_URL_RES = (
         re.compile(r"/api/chat/threads/[^/?#]+$"),
         re.compile(r"/api/chat/threads/[^/?#]+/messages/[^/?#]+$"),
@@ -284,7 +283,7 @@ with sync_playwright() as p:
         soft_fail('edit composer source is missing dir="auto"')
     else:
         info('edit composer dir="auto" present (source)')
-    _compare_idx = _shared_src.find("Send to both models")
+    _compare_idx = _shared_src.find("chatComposer.comparePlaceholder")
     if (
         _compare_idx == -1
         or 'dir="auto"' not in _shared_src[max(_compare_idx - 400, 0) : _compare_idx + 400]
@@ -297,8 +296,6 @@ with sync_playwright() as p:
         return composer.evaluate("(el) => el.value")
 
     def set_value_via_setter(s: str) -> str:
-        """Write via React's setter + paste event, await two rAFs so the controlled
-        value commits before readback (plain `.value=s` is overwritten on render)."""
         return composer.evaluate(
             """async (el, v) => {
                 const setter = Object.getOwnPropertyDescriptor(
@@ -581,8 +578,7 @@ with sync_playwright() as p:
             }));
         }"""
     )
-    # Read the flush off the composer on screen: a new-chat send remounts the textarea, so the old node
-    # keeps its text. `sent` proves the flush came from a real send.
+    # Read the composer on screen: a new-chat send remounts the textarea.
     rearm_probe = page.evaluate(
         """async (selector) => {
             const ta = document.querySelector(selector);
@@ -637,8 +633,7 @@ with sync_playwright() as p:
     restore_idle_composer_after_probe("06d-keydown-rearm")
     clear()
 
-    # Mac IME switch: compositionstart without compositionend; a keydown alone (no input event) must
-    # clear composingRef via onKeyDown before the 2500ms watchdog.
+    # Keydown only, no input event: onKeyDown must recover before the watchdog.
     step("BUG REPRO: Mac IME switch - onKeyDown immediate recovery")
     clear()
     composer.click()

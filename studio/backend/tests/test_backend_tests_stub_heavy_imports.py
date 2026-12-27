@@ -10,6 +10,10 @@ import warnings
 from functools import lru_cache
 from pathlib import Path
 
+import pytest
+
+pytestmark = pytest.mark.xdist_group("backend_tests_stub_heavy_imports")
+
 _TESTS_DIR = Path(__file__).resolve().parent
 _BACKEND = _TESTS_DIR.parent
 
@@ -22,7 +26,6 @@ _REQUIRED_STUB = "unsloth"
 
 
 def _parse(source: str) -> ast.Module:
-    """Parse with SyntaxWarning silenced, so invalid escapes in other test files do not warn here."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", SyntaxWarning)
         return ast.parse(source)
@@ -38,7 +41,6 @@ def _module_name(path: Path) -> str:
 
 
 def _module_scope_imports(tree: ast.Module, package: str) -> set[str]:
-    """Collect module-scope imports only; in-function or try imports are lazy or guarded."""
     names: set[str] = set()
     for node in tree.body:
         if isinstance(node, ast.Import):
@@ -62,7 +64,6 @@ def _needs_heavy(names: set[str]) -> bool:
 
 @lru_cache(maxsize = 1)
 def _heavy_backend_modules() -> frozenset[str]:
-    """Backend modules needing unsloth/trl: direct importers, closed over backend module-scope imports."""
     imports: dict[str, set[str]] = {}
     for path in sorted(_BACKEND.rglob("*.py")):
         rel = path.relative_to(_BACKEND)
@@ -92,7 +93,6 @@ _CATCHES_IMPORT_ERROR = frozenset({"ImportError", "Exception", "BaseException"})
 
 
 def _catches_import_error(node: ast.AST) -> bool:
-    """Whether an except type is ImportError by whole dotted name; MyImportError does not count."""
     if isinstance(node, ast.Tuple):
         return any(_catches_import_error(element) for element in node.elts)
     if isinstance(node, ast.Name):
@@ -103,12 +103,11 @@ def _catches_import_error(node: ast.AST) -> bool:
 
 
 def _reraises(handler: ast.ExceptHandler) -> bool:
-    """A reachable raise in the handler lets ImportError escape; a pytest.skip call does not count."""
+    """A reachable raise lets ImportError escape; a pytest.skip call does not re-raise."""
     return any(isinstance(node, ast.Raise) for node in _reachable_import_time_nodes(handler))
 
 
 def _absorbs_import_error(node: ast.Try) -> bool:
-    """Only the first matching handler decides; an earlier re-raising handler lets ImportError escape."""
     for handler in node.handlers:
         if handler.type is None or _catches_import_error(handler.type):
             return not _reraises(handler)
@@ -116,7 +115,6 @@ def _absorbs_import_error(node: ast.Try) -> bool:
 
 
 def _guarded_by_import_error(tree: ast.Module) -> set[int]:
-    """Nodes in a try whose handler catches ImportError by whole name; substring matches do not count."""
     guarded: set[int] = set()
     for node in ast.walk(tree):
         if not isinstance(node, ast.Try):
@@ -128,13 +126,12 @@ def _guarded_by_import_error(tree: ast.Module) -> set[int]:
 
 
 def _first_heavy_import_line(tree: ast.Module, heavy: frozenset[str]) -> int | None:
-    """First import-time heavy import line, walking with/if blocks but skipping unreachable branches."""
     lines = _heavy_import_lines(tree, heavy)
     return lines[0] if lines else None
 
 
 def _heavy_import_lines(tree: ast.Module, heavy: frozenset[str]) -> list[int]:
-    """Every import-time heavy import, since each if/else branch can import one that needs stubbing."""
+    """Returns all of them, since each if/else branch may need its own stub."""
     guarded = _guarded_by_import_error(tree)
     lines: list[int] = []
     for statement in tree.body:
@@ -147,7 +144,6 @@ def _heavy_import_lines(tree: ast.Module, heavy: frozenset[str]) -> list[int]:
 
 
 def _runtime_nodes(node: ast.AST):
-    """Import-time nodes; def bodies and provably dead branches are skipped, since they install nothing."""
     if isinstance(node, ast.If) and _constant_test(node) is not None:
         for child in node.body if _constant_test(node) else node.orelse:
             yield from _runtime_nodes(child)
@@ -160,7 +156,6 @@ def _runtime_nodes(node: ast.AST):
 
 
 def _names_required_stub(nodes: list[ast.AST]) -> bool:
-    """Whether any node is the string ``unsloth`` (or a submodule of it)."""
     return any(
         isinstance(node, ast.Constant)
         and isinstance(node.value, str)
@@ -170,12 +165,10 @@ def _names_required_stub(nodes: list[ast.AST]) -> bool:
 
 
 def _reads_a_named_stub(nodes: list[ast.AST], named: frozenset[str]) -> bool:
-    """Whether any node reads a module-level name that was bound to the required stub."""
     return any(isinstance(node, ast.Name) and node.id in named for node in nodes)
 
 
 def _bound_names(statement: ast.AST) -> set[str]:
-    """Module-level names this statement assigns to."""
     targets: list[ast.AST] = []
     if isinstance(statement, ast.Assign):
         targets = list(statement.targets)
@@ -205,7 +198,7 @@ def _is_sys_modules(node: ast.AST) -> bool:
 
 
 def _writes_sys_modules(nodes: list[ast.AST]) -> bool:
-    """True when nodes write sys.modules; reads such as .get() or a membership test are checks only."""
+    """True for writes to sys.modules; .get() and membership tests only check it."""
     for node in nodes:
         targets: list[ast.AST] = []
         if isinstance(node, ast.Assign):
@@ -232,7 +225,7 @@ def _installs_stub(
     helpers: dict[str, ast.AST] | None = None,
     seen: frozenset[str] = frozenset(),
 ) -> bool:
-    """Calls count by what the helper does, not its name; the name is a fallback for unresolved calls."""
+    """Calls count by what the helper does; the name is a fallback for unresolved calls."""
     if _writes_sys_modules(nodes):
         return True
     helpers = helpers or {}
@@ -251,7 +244,7 @@ def _installs_stub(
 
 
 def _stub_helpers(tree: ast.Module) -> dict[str, ast.AST]:
-    """Module-level sync defs by name; async defs are excluded because calling one runs no body."""
+    """Async defs are excluded, since calling one runs no body."""
     return {
         statement.name: statement
         for statement in tree.body
@@ -260,7 +253,6 @@ def _stub_helpers(tree: ast.Module) -> dict[str, ast.AST]:
 
 
 def _own_yields(node: ast.AST):
-    """``yield`` expressions belonging to this function, not to one nested inside it."""
     for child in ast.iter_child_nodes(node):
         if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             continue
@@ -281,7 +273,7 @@ def _probes_availability(node: ast.Try) -> bool:
 
 
 def _can_exit_early(node: ast.AST, flags: dict[str, bool] | None = None) -> bool:
-    """An early exit before a stub is a gap, except the already-imported and importable-probe returns."""
+    """An early exit before a stub is a gap, except already-imported and probe returns."""
     flags = flags or {}
     if isinstance(node, ast.If) and _constant_test(node) is None:
         if _true_when_imported(node.test, flags, allow_variable_key = True) is True:
@@ -297,7 +289,7 @@ def _can_exit_early(node: ast.AST, flags: dict[str, bool] | None = None) -> bool
 
 
 def _helper_nodes_entered(helper: ast.AST):
-    """Stops at a generator's first yield, since code after it runs on exit, after the import is tried."""
+    """Stops at a generator's first yield; later code runs on exit, after the import."""
     stop = min((node.lineno for node in _own_yields(helper)), default = None)
     for statement in getattr(helper, "body", []):
         if stop is not None and statement.lineno >= stop:
@@ -315,7 +307,6 @@ def _helper_installs_stub(
     named: frozenset[str],
     seen: frozenset[str] = frozenset(),
 ) -> bool:
-    """Whether calling a helper installs the stub, following nested calls; only the entered part counts."""
     helper = helpers.get(name)
     if helper is None or name in seen:
         return False
@@ -344,7 +335,7 @@ def _true_when_imported(
     *,
     allow_variable_key: bool = False,
 ) -> bool | None:
-    """Whether the expression is true once the module is in sys.modules; None if it does not ask."""
+    """Truth once the module is in sys.modules; None if the expression does not ask."""
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
         inner = _true_when_imported(node.operand, flags, allow_variable_key = allow_variable_key)
         return None if inner is None else not inner
@@ -362,7 +353,7 @@ def _true_when_imported(
 
 
 def _key_decides_the_import(node: ast.AST, allow_variable: bool) -> bool:
-    """The key must be the required stub or a heavy backend module, not an unrelated cached package."""
+    """Only the stub or a heavy backend module decides; other cached packages do not."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return (
             node.value == _REQUIRED_STUB
@@ -373,7 +364,6 @@ def _key_decides_the_import(node: ast.AST, allow_variable: bool) -> bool:
 
 
 def _sys_modules_flags(tree: ast.Module) -> dict[str, bool]:
-    """Module-level names bound to an "is it already imported" test, with polarity."""
     flags: dict[str, bool] = {}
     for statement in tree.body:
         if not isinstance(statement, (ast.Assign, ast.AnnAssign)) or statement.value is None:
@@ -410,7 +400,6 @@ def _running_before(
     line: int,
     flags: dict[str, bool] | None = None,
 ):
-    """Statements that ran before line, following only the branch that contains it, not sibling branches."""
     for statement in body:
         if statement.lineno >= line:
             return
@@ -434,7 +423,7 @@ def _running_before(
 
 
 def _stubs_before(tree: ast.Module, line: int | None) -> bool:
-    """Module-scope code before line must name unsloth and install a stub in one statement."""
+    """Code before line must name unsloth and install the stub in one statement."""
     if line is None:
         return True
     named: frozenset[str] = frozenset()
@@ -474,7 +463,6 @@ def _offenders() -> list[str]:
 
 
 def _import_time_nodes(node: ast.AST):
-    """Import-time nodes: class bodies, decorators and defaults run at import; function bodies defer."""
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
         body = node.body if isinstance(node.body, list) else [node.body]
         deferred = {id(statement) for statement in body}
@@ -488,7 +476,7 @@ def _import_time_nodes(node: ast.AST):
 
 
 def _constant_test(node: ast.If) -> bool | None:
-    """Constant truth of TYPE_CHECKING, True/False literals; None otherwise, so both branches are walked."""
+    """Constant truth of TYPE_CHECKING or a literal; None means walk both branches."""
     test = node.test
     if isinstance(test, ast.Constant):
         return bool(test.value)
@@ -500,7 +488,7 @@ def _constant_test(node: ast.If) -> bool | None:
 
 
 def _reachable_import_time_nodes(node: ast.AST):
-    """Import-time nodes minus dead branches; an eager import in a class body still caches the module."""
+    """Dead branches are skipped, but a class-body import still runs and caches the module."""
     if isinstance(node, ast.If) and _constant_test(node) is not None:
         taken = node.body if _constant_test(node) else node.orelse
         for child in taken:
@@ -539,7 +527,6 @@ def _eagerly_imports(tree: ast.Module, target: str, line: int) -> bool:
 
 
 def _importorskip_target(node: ast.Call) -> ast.AST | None:
-    """Module name from positional arg or the modname keyword, since importorskip accepts either."""
     if node.args:
         return node.args[0]
     for keyword in node.keywords:
@@ -562,7 +549,7 @@ def _skips_on_plain_import_error(node: ast.Call) -> bool:
 
 
 def _module_functions(tree: ast.Module) -> dict[str, list[ast.AST]]:
-    """All defs by name, nested included, so a nested helper called at import keeps the call's line."""
+    """Includes nested defs, so a helper called at import keeps its call line."""
     functions: dict[str, list[ast.AST]] = {}
 
     def _collect(body):
@@ -580,7 +567,6 @@ def _module_functions(tree: ast.Module) -> dict[str, list[ast.AST]]:
 
 
 def _functions_called_at_import(tree: ast.Module) -> dict[str, int]:
-    """Earliest import-time line reaching each def, followed transitively through helper calls."""
     functions = _module_functions(tree)
     first: dict[str, int] = {}
     for statement in tree.body:
@@ -603,14 +589,13 @@ def _functions_called_at_import(tree: ast.Module) -> dict[str, int]:
                         if callee in functions and line < first.get(callee, line + 1):
                             first[callee] = line
                             changed = True
-                    # Calls after an unconditional exit are unreachable at import.
                     if isinstance(statement, (ast.Return, ast.Raise)):
                         break
     return first
 
 
 def _reachable_nodes(node: ast.AST):
-    """Like the import-time walk but enters def bodies, since a call there runs when its test does."""
+    """Enters def bodies too, since their calls run when the function does."""
     if isinstance(node, ast.If) and _constant_test(node) is not None:
         yield from _reachable_body(node.body if _constant_test(node) else node.orelse)
         return
@@ -627,7 +612,6 @@ def _reachable_nodes(node: ast.AST):
 
 
 def _reachable_body(body: list[ast.stmt]):
-    """Statements up to the first return, raise, break or continue; code after those is dead."""
     for statement in body:
         yield from _reachable_nodes(statement)
         if isinstance(statement, (ast.Return, ast.Raise, ast.Break, ast.Continue)):
@@ -635,9 +619,6 @@ def _reachable_body(body: list[ast.stmt]):
 
 
 def _statements(tree: ast.Module):
-    """Every node except expressions and what lies below them. ImportFrom and Assign are
-    statements, and an expression never contains a statement, so this finds the same ones
-    as ast.walk while skipping the expression nodes that make up most of a module."""
     stack = [tree]
     while stack:
         node = stack.pop()
@@ -646,7 +627,6 @@ def _statements(tree: ast.Module):
 
 
 def _importorskip_bare_names(tree: ast.Module) -> frozenset[str]:
-    """Bare names bound to importorskip by from pytest import, so an aliased call is still recognised."""
     names: set[str] = set()
     for node in _statements(tree):
         if isinstance(node, ast.ImportFrom) and node.module == "pytest":
@@ -663,9 +643,6 @@ def _importorskip_bare_names(tree: ast.Module) -> frozenset[str]:
 def _importorskip_calls(tree: ast.Module, heavy: frozenset[str]) -> list[tuple[str, int]]:
     """Heavy importorskip targets; boundary is the call's line at module scope, else end of module."""
     bare_names = _importorskip_bare_names(tree)
-    # The per-call checks need nothing but the call, so find the heavy importorskip calls first
-    # (in walk order) and build the reachability and scope maps only for a file that has one:
-    # most test files have none, and those maps were most of this guard's time.
     candidates = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -717,7 +694,6 @@ def _importorskip_calls(tree: ast.Module, heavy: frozenset[str]) -> list[tuple[s
 
 
 def _stub_record_names(tree: ast.Module) -> frozenset[str]:
-    """Module-level list the stub helper appends to, found via the call naming the required stub."""
     helpers = {
         _callee_name(node)
         for statement in tree.body
@@ -744,7 +720,7 @@ def _stub_record_names(tree: ast.Module) -> frozenset[str]:
 
 
 def _drops_stubs(tree: ast.Module, line: int) -> bool:
-    """Whether sys.modules.pop removes our recorded stubs at module scope before line, not any pop."""
+    """Whether a module-scope sys.modules.pop removes our recorded stubs before line."""
     recorded = _stub_record_names(tree)
     for statement in tree.body:
         if statement.lineno >= line:
@@ -780,7 +756,10 @@ def _importorskip_offenders() -> list[str]:
     offenders: list[str] = []
     for path in sorted(_TESTS_DIR.glob("test_*.py")):
         try:
-            tree = _parse(path.read_text(encoding = "utf-8"))
+            source = path.read_text(encoding = "utf-8")
+            if "importorskip" not in source:
+                continue
+            tree = _parse(source)
         except (SyntaxError, UnicodeDecodeError):
             continue
         if _importorskip_offence(tree, heavy):
@@ -789,7 +768,7 @@ def _importorskip_offenders() -> list[str]:
 
 
 def test_no_test_module_reaches_a_heavy_module_through_importorskip_unstubbed():
-    """importorskip skips only ModuleNotFoundError by default; a plain ImportError from unsloth fails."""
+    """importorskip skips only ModuleNotFoundError by default, so a plain ImportError fails."""
     offenders = _importorskip_offenders()
     assert not offenders, (
         f"{len(offenders)} test module(s) reach a backend module that needs unsloth through "
@@ -800,7 +779,6 @@ def test_no_test_module_reaches_a_heavy_module_through_importorskip_unstubbed():
 
 
 def test_the_importorskip_guard_would_catch_an_unstubbed_module():
-    """Pin every answer, so the check above cannot pass by matching nothing."""
     heavy = _heavy_backend_modules()
     assert "core.inference.inference" in heavy
 
@@ -1250,7 +1228,6 @@ def test_the_importorskip_guard_would_catch_an_unstubbed_module():
 
 
 def test_the_heavy_module_set_is_derived_from_the_backend_sources():
-    """A derivation that quietly returned nothing would make the guard below pass on anything."""
     heavy = _heavy_backend_modules()
     assert "core.training.trainer" in heavy
     assert "core.inference.inference" in heavy
@@ -1269,7 +1246,7 @@ def test_no_test_module_imports_an_unsloth_backed_module_unstubbed():
 
 
 def test_the_guard_would_catch_an_unstubbed_module():
-    """The guard above passes trivially if its matching is wrong, so pin both answers here."""
+    """The guard above passes trivially if matching is wrong, so pin both answers."""
     heavy = _heavy_backend_modules()
 
     for source in (
@@ -1585,7 +1562,6 @@ def test_the_guard_would_catch_an_unstubbed_module():
 
 
 def test_only_an_installed_stub_counts_as_stubbing():
-    """Text that mentions unsloth and stubs without installing one must still count as unstubbed."""
     heavy = _heavy_backend_modules()
 
     for source in (
@@ -1636,7 +1612,8 @@ def test_no_test_importorskips_bare_unsloth():
     offenders = sorted(
         path.name
         for path in _TESTS_DIR.glob("test_*.py")
-        if _bare_unsloth_importorskips(_parse(path.read_text(encoding = "utf-8")))
+        for source in [path.read_text(encoding = "utf-8")]
+        if "importorskip" in source and _bare_unsloth_importorskips(_parse(source))
     )
     assert (
         not offenders

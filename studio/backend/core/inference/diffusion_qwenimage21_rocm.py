@@ -96,6 +96,15 @@ def int8_takes_whole(dispatch: Any, query: Any, key: Any, value: Any, **kwargs: 
     return route_takes and _kernel_runs(query, key, value)
 
 
+def whole_query_int8(
+    dispatch: Any, query: Any, key: Any, value: Any, bounded: Any, **kwargs: Any
+) -> Any:
+    """Whole-query INT8 route; if its kernel fails at launch, ``bounded`` runs, never torch attention on every row."""
+    from .diffusion_int8_attention import query_fallback
+    with query_fallback(query, bounded):
+        return dispatch(query, key, value, **kwargs)
+
+
 def _kernel_runs(query: Any, key: Any, value: Any) -> bool:
     """A failed or unverified kernel falls back to SDPA on the whole query, so the call must stay chunked."""
     from . import diffusion_int8_attention as I8
@@ -162,7 +171,14 @@ def _processor_class() -> type:
                 "parallel_config": self._parallel_config,
             }
             if int8_takes_whole(dispatch, query, key, value, **kwargs):
-                output = dispatch(query, key, value, **kwargs)
+                output = whole_query_int8(
+                    dispatch,
+                    query,
+                    key,
+                    value,
+                    lambda: _chunk_attention(query, key, value, dispatch, **kwargs),
+                    **kwargs,
+                )
             else:
                 output = _chunk_attention(query, key, value, dispatch, **kwargs)
             output = output[:, :seq_len_q].flatten(2, 3).type_as(query)

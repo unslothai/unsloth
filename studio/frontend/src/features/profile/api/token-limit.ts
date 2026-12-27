@@ -23,22 +23,69 @@ export type TokenLimitStatus = {
   override: "granted" | "used" | null;
 };
 
-export const TOKEN_LIMIT_CHANGED_EVENT = "unsloth:token-limit-changed";
+const listeners = new Set<(status: TokenLimitStatus) => void>();
+let timer: ReturnType<typeof setInterval> | undefined;
+let revision = 0;
+const CHANGE = "unsloth:token-limit-changed";
+
+function refresh() {
+  if (!document.hidden) void fetchTokenLimitStatus("").catch(() => {});
+}
+
+function onChange(event: StorageEvent) {
+  if (event.key === CHANGE) void fetchTokenLimitStatus("").catch(() => {});
+}
+
+export function subscribeTokenLimit(
+  listener: (status: TokenLimitStatus) => void,
+  onError?: (message: string) => void,
+) {
+  listeners.add(listener);
+  window.addEventListener("storage", onChange);
+  void fetchTokenLimitStatus("").catch((error) => {
+    if (listeners.has(listener)) onError?.(error.message);
+  });
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size) {
+      revision++;
+      clearInterval(timer);
+      timer = undefined;
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("storage", onChange);
+    }
+  };
+}
 
 async function requestTokenLimit(
   path: string,
   fallbackMessage: string,
   init?: RequestInit,
 ): Promise<TokenLimitStatus> {
+  const started = revision;
   const res = await authFetch(`/api/token-limit${path}`, init);
   if (!res.ok) {
     throw new Error(await readFastApiError(res, fallbackMessage));
   }
   const status = (await res.json()) as TokenLimitStatus;
+  if (listeners.size && (init || started === revision)) {
+    revision++;
+    for (const listener of listeners) listener(status);
+    if (status.settings.enabled && !timer) {
+      timer = setInterval(refresh, 60_000);
+      document.addEventListener("visibilitychange", refresh);
+    } else if (!status.settings.enabled && timer) {
+      clearInterval(timer);
+      timer = undefined;
+      document.removeEventListener("visibilitychange", refresh);
+    }
+  }
   if (init) {
-    window.dispatchEvent(
-      new CustomEvent(TOKEN_LIMIT_CHANGED_EVENT, { detail: status }),
-    );
+    try {
+      localStorage.setItem(CHANGE, String(Date.now()));
+    } catch {
+      // Storage can be disabled.
+    }
   }
   return status;
 }

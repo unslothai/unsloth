@@ -220,8 +220,7 @@ def test_vocab_parallel_head_under_fsdp2_dp_x_tp_matches_one_process(path, head)
                 msg = lambda m, name = name: f"{name}: {m}",
             )
         if path == "ce":
-            # Compare the call counters by name: VOCAB_PARALLEL_CALLS also counts the label rows
-            # it scored (#20319), and may gain more counters.
+            # Compare counters by name: more may be added.
             engaged = res["engaged"]
             assert (engaged["gather"], engaged["cross_entropy"]) == (0, 1), engaged
             assert engaged.get("rows", 1) > 0, engaged

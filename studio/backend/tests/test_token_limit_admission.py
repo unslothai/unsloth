@@ -10,7 +10,6 @@ from fastapi.testclient import TestClient
 
 from auth.authentication import get_current_subject
 from routes import inference
-from storage import studio_db
 from storage.api_usage_db import ApiUsageReceipt, record_api_usage
 
 
@@ -18,7 +17,7 @@ from storage.api_usage_db import ApiUsageReceipt, record_api_usage
 def admission(monkeypatch):
     produced = []
 
-    async def produce(payload, request, current_subject, *, cancel_on_disconnect):
+    async def produce(payload, request, current_subject, *, cancel_on_disconnect, **kwargs):
         produced.append(payload.model)
         return JSONResponse(
             {
@@ -53,24 +52,33 @@ def admission(monkeypatch):
             completion_tokens = 10,
             total_tokens = 100,
             created_at = int(time.time() * 1000),
-            via_api_key = False,
+            via_api_key = True,
         )
     )
     with TestClient(app) as client:
         yield client, body, produced
 
 
-def test_token_cap_blocks_new_requests_and_preserves_disabled_behavior(admission):
+def test_persisted_allowance_blocks_the_first_request(admission):
+    from storage.studio_db import upsert_app_settings
+
     client, body, produced = admission
-    studio_db.upsert_app_settings({"token_limit": {"enabled": False, "limit": 100}})
+    upsert_app_settings({"token_limit": {"enabled": True, "limit": 100, "timezone": "UTC"}})
+    assert client.post("/v1/chat/completions", json = body).status_code == 429
+    assert not produced
+
+
+def test_token_cap_blocks_new_requests_and_preserves_disabled_behavior(admission):
+    from core.inference import token_limit
+
+    client, body, produced = admission
+    token_limit.update_settings({"enabled": False, "limit": 100})
     before = client.post("/v1/chat/completions", json = body)
     assert (
         before.status_code == 200 and before.json()["choices"][0]["message"]["content"] == "answer"
     )
 
-    studio_db.upsert_app_settings(
-        {"token_limit": {"enabled": True, "limit": 100, "timezone": "UTC"}}
-    )
+    token_limit.update_settings({"enabled": True, "limit": 100, "timezone": "UTC"})
     refused = client.post("/v1/chat/completions", json = body)
     assert refused.status_code == 429
     assert "daily token limit" in refused.json()["detail"]
@@ -86,21 +94,21 @@ def test_token_cap_blocks_new_requests_and_preserves_disabled_behavior(admission
             == 429
         )
 
-    studio_db.upsert_app_settings({"token_limit": {"enabled": False, "limit": 100}})
+    token_limit.update_settings({"enabled": False, "limit": 100})
     after = client.post("/v1/chat/completions", json = body)
     assert after.status_code == before.status_code and after.content == before.content
 
 
 @pytest.mark.parametrize("api_key", [False, True])
 def test_legacy_streams_charge_usage_and_stop_at_the_allowance(admission, monkeypatch, api_key):
-    from types import SimpleNamespace
     from core.inference import token_limit
+
+    from types import SimpleNamespace
     from core.inference.api_monitor import ApiMonitor
     from storage.api_usage_db import record_api_usage
 
     client, _, _ = admission
-    monitor = ApiMonitor()
-    monitor.set_terminal_callback(record_api_usage)
+    monitor = ApiMonitor(terminal_callback = record_api_usage)
     monkeypatch.setattr(inference, "api_monitor", monitor)
     monkeypatch.setattr(inference, "_request_used_api_key", lambda request: api_key)
     produced = []
@@ -153,14 +161,14 @@ def test_delegated_request_consumes_one_override(admission, monkeypatch, endpoin
 
 
 def test_a_stopped_legacy_stream_settles_an_estimate(admission, monkeypatch):
-    from types import SimpleNamespace
     from core.inference import token_limit
+
+    from types import SimpleNamespace
     from core.inference.api_monitor import ApiMonitor
     from storage.api_usage_db import record_api_usage
 
     client, _, _ = admission
-    monitor = ApiMonitor()
-    monitor.set_terminal_callback(record_api_usage)
+    monitor = ApiMonitor(terminal_callback = record_api_usage)
     monkeypatch.setattr(inference, "api_monitor", monitor)
     monkeypatch.setattr(inference, "_request_used_api_key", lambda request: False)
 
@@ -186,14 +194,14 @@ def test_a_stopped_legacy_stream_settles_an_estimate(admission, monkeypatch):
 @pytest.mark.parametrize("thread_id", [None, "thread"])
 def test_a_session_request_is_charged_by_its_receipt(admission, monkeypatch, thread_id):
     from core.inference import token_limit
+
     from core.inference.api_monitor import ApiMonitor
 
     client, body, _ = admission
-    monitor = ApiMonitor()
-    monitor.set_terminal_callback(record_api_usage)
+    monitor = ApiMonitor(terminal_callback = record_api_usage)
     monkeypatch.setattr(inference, "api_monitor", monitor)
 
-    async def produce(payload, request, current_subject, *, cancel_on_disconnect):
+    async def produce(payload, request, current_subject, *, cancel_on_disconnect, **kwargs):
         entry = monitor.start(
             endpoint = "/v1/chat/completions",
             method = "POST",

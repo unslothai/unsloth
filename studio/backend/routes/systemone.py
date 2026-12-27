@@ -151,8 +151,7 @@ async def system_one(
     checkpoint = await asyncio.to_thread(catalog.resolve, payload.model)
     from auth.authentication import request_admitted_without_credential
 
-    # Same rule as the OpenAI routes: a keyless caller never downloads or swaps in another model.
-    # Checked before the unknown-model answer, so it cannot tell which owner fine-tunes exist.
+    # Keyless callers never swap models; checked before unknown-model so owner fine-tunes stay hidden.
     if checkpoint != await asyncio.to_thread(catalog.default_checkpoint):
         if await asyncio.to_thread(request_admitted_without_credential, request):
             raise _error(
@@ -168,8 +167,7 @@ async def system_one(
                 "permission_error",
                 "Inference only API keys can only use the configured Decision API model.",
             )
-        # Another checkpoint downloads into the shared cache and evicts the owner's resident model,
-        # which the owner-only settings, unload and resolve routes already keep from other accounts.
+        # Owner only: another checkpoint evicts the owner's resident model.
         if not is_owner_context():
             raise _error(
                 403,
@@ -421,19 +419,15 @@ async def _connection_decide(
             f"'{connection.model}' is no longer enabled on '{config['display_name']}'. Pick another model in Settings > API.",
         )
     if not config["is_enabled"]:
-        raise _error(503, "api_usage_error", f"Connection '{config['display_name']}' is disabled.")
-    from routes.inference import _enforce_token_limit
+        raise _error(503, "api_usage_error", f"Provider '{config['display_name']}' is turned off.")
+    from core.inference import token_limit
 
-    # A connection generates tokens, so a reached allowance refuses it as it refuses chat.
     try:
-        await _enforce_token_limit(None)
+        metered = await token_limit.admit(None)
     except HTTPException as exc:
-        # Decision API errors (and the MCP tool reading them) carry a structured detail.
-        raise HTTPException(
-            status_code = exc.status_code,
-            detail = {"error_type": "api_usage_error", "message": str(exc.detail)},
-            headers = exc.headers,
-        ) from None
+        # Both the HTTP and MCP decision clients read this error shape.
+        exc.detail = {"error_type": "api_usage_error", "message": str(exc.detail)}
+        raise
     try:
         base_url = await asyncio.to_thread(validate_provider_base_url, config["base_url"])
     except ValueError as exc:
@@ -458,6 +452,26 @@ async def _connection_decide(
         raise _error(
             502, "api_error", f"'{config['display_name']}' did not answer in the System One format."
         )
+    if metered and isinstance(usage := result.get("usage"), dict):
+        from core.inference.api_monitor import api_monitor
+        from utils.account_context import current_account
+
+        account = current_account()
+        entry = api_monitor.start(
+            endpoint = "/v1/systemone",
+            method = "POST",
+            model = connection.model,
+            prompt = "",
+            subject = account.username,
+            via_api_key = account.via_api_key,
+        )
+        api_monitor.set_usage(
+            entry,
+            prompt_tokens = usage.get("input_tokens"),
+            completion_tokens = usage.get("output_tokens"),
+            total_tokens = usage.get("total_tokens"),
+        )
+        api_monitor.finish(entry)
     return result
 
 
@@ -466,7 +480,7 @@ async def _connection_key(provider_id: str, config: dict) -> str:
     async with provider_config_guard(provider_id):
         current = await asyncio.to_thread(providers_db.get_provider, provider_id)
         if current is None or any(current.get(f) != config.get(f) for f in routing_fields):
-            raise _error(409, "api_usage_error", "The connection changed while starting; retry.")
+            raise _error(409, "api_usage_error", "The provider changed while starting; retry.")
         try:
             api_key = await asyncio.to_thread(
                 resolve_provider_api_key_or_400, provider_id, None, prefer_saved_key = True
@@ -475,7 +489,7 @@ async def _connection_key(provider_id: str, config: dict) -> str:
             raise _error(500, "api_error", exc.detail) from None
         latest = await asyncio.to_thread(providers_db.get_provider, provider_id)
         if latest is None or any(latest.get(f) != current.get(f) for f in routing_fields):
-            raise _error(409, "api_usage_error", "The connection changed while starting; retry.")
+            raise _error(409, "api_usage_error", "The provider changed while starting; retry.")
     return api_key
 
 
@@ -557,11 +571,7 @@ def _upstream_error(name: str, response: httpx.Response) -> HTTPException:
 
 
 async def decide(state: JSONContent, questions: dict[str, QuestionIn]) -> dict[str, Any]:
-    """Ask Unsloth's decision model typed questions about a state (text or JSON).
-    questions maps a name you pick to {"type", "instructions", "criteria"}, for example
-    {"urgent": {"type": "noul", "instructions": "Does this need a reply within the hour?"}}.
-    "noul" is yes/no and answers a probability; "choice" needs criteria mapping each option name
-    to a description; "score" needs criteria listing 1 to 10 levels, lowest first."""
+    """name->{type,instructions,criteria}; noul: yes/no odds; choice: {option: desc}; score: 1-10 levels, low first"""
     try:
         await asyncio.to_thread(_require_enabled)
         checkpoint = await asyncio.to_thread(catalog.default_checkpoint)

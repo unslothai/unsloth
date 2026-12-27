@@ -1,4 +1,4 @@
-"""Register each model set and check the registered ids exist on the HF Hub."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import os
 import subprocess
@@ -53,7 +53,7 @@ class HubUnavailable(Exception):
 
 
 def _model_is_missing(api: HfApi, model_id: str) -> bool:
-    """Only RepositoryNotFoundError means missing; a 429, 5xx or network error must not count as missing."""
+    """A 429, 5xx or network error must not count as a missing repo."""
     try:
         api.model_info(model_id, expand = ["lastModified"])
     except RepositoryNotFoundError:
@@ -128,7 +128,7 @@ def test_register_model_defaults_to_no_quantization():
 
 
 def test_quant_type():
-    # NOTE: for org="unsloth" models, QuantType.NONE aliases QuantType.UNSLOTH
+    # For org="unsloth" models, QuantType.NONE aliases QuantType.UNSLOTH.
     dynamic_quant_models = search_models(quant_types = [QuantType.UNSLOTH])
     assert all(m.quant_type == QuantType.UNSLOTH for m in dynamic_quant_models)
     quant_tag = QUANT_TAG_MAP[QuantType.UNSLOTH]
@@ -136,7 +136,7 @@ def test_quant_type():
 
 
 def _run_registry_child(body: str) -> subprocess.CompletedProcess:
-    """Child imports conftest first, since unsloth.registry raises NotImplementedError on CPU-only CI."""
+    """conftest is imported first: unsloth.registry raises NotImplementedError on CPU-only CI."""
     tests_dir = os.path.dirname(os.path.abspath(__file__))
     prelude = (
         f"import sys; sys.path.insert(0, {tests_dir!r})\n"
@@ -168,12 +168,10 @@ _REGISTRY_LIFECYCLE = (
 
 @pytest.fixture(scope = "module")
 def registry_lifecycle():
-    """One module-scoped child serves both checks; nearly all its cost is import unsloth."""
     return _run_registry_child(_REGISTRY_LIFECYCLE)
 
 
 def test_importing_registry_does_not_register_models(registry_lifecycle):
-    """Importing unsloth.registry must not register models; _deepseek used to do so at module scope."""
     result = registry_lifecycle
     assert result.returncode == 0, (
         f"registry import subprocess exited {result.returncode}\n"
@@ -184,7 +182,6 @@ def test_importing_registry_does_not_register_models(registry_lifecycle):
 
 
 def test_register_models_registers_no_upstream_originals(registry_lifecycle):
-    """register_models() must not leak upstream originals; an import-time deepseek call set its guards."""
     result = registry_lifecycle
     assert result.returncode == 0, (
         f"register_models subprocess exited {result.returncode}\n"
@@ -218,7 +215,6 @@ def _hub_error(cls, message):
 
 
 def test_missing_repo_is_reported_missing():
-    """A repo the Hub says does not exist is a registry error."""
     api = _FakeApi(_hub_error(RepositoryNotFoundError, "404 Client Error. Repository Not Found"))
     assert _model_is_missing(api, "unsloth/does-not-exist")
 
@@ -237,7 +233,6 @@ def test_present_repo_is_not_reported_missing():
     ids = ["rate_limited", "connection_refused", "timeout"],
 )
 def test_unreachable_hub_skips_instead_of_reporting_missing(monkeypatch, make_error):
-    """A hub outage must not be reported as every registered model missing."""
     error = make_error()
     with pytest.raises(HubUnavailable):
         _model_is_missing(_FakeApi(error), "unsloth/Qwen2.5-7B")

@@ -1,16 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Ulysses context parallelism on Inkling 2 (inkling2_loop = Mini, inkling2 = Small), two gloo CPU ranks against
-one process in float32: the loss and every LoRA (or, full finetuning, every parameter) gradient.
-
-The tiny models keep what a sequence shard could break: a sliding window (5) and a full-layer relative bias extent
-(7) longer than the gap to the shard seam, per-token sinks, log-scaled queries whose scale depends on the global
-position (log_scaling_n_floor 4), short convolutions of kernel 4 on the keys, values and the residual stream (the
-full layers' dynamic taps too), the loop layers run twice, and the MoE. Lengths 22 (11 per shard, not a multiple of
-the kernel) and 21 (CP pads to 22), and right padding inside a shard. The control drops the convolution halo and
-must miss the reference."""
-
 import dataclasses
 import os
 import tempfile
@@ -130,15 +120,21 @@ def _loss(logits, shift_labels, count):
     )
 
 
+# case -> unpadded length; "short*" run on four ranks: 4 -> 1 token per shard, 7 -> 2 (CP pads to 8).
+_SEQ = {"odd": 21, "even": 22, "padded": 22, "short1": 4, "short2": 7, "short2_padded": 7}
+
+
 def _batch(case):
-    seq = 21 if case == "odd" else 22
+    seq = _SEQ[case]
     ids = torch.randint(3, VOCAB, (2, seq), generator = torch.Generator().manual_seed(seq))
     labels = ids.clone()
     labels[labels % 7 == 0] = -100
     mask = None
-    if case == "padded":
+    if case in ("padded", "short2_padded"):
         mask = torch.ones_like(ids)
-        mask[1, -6:] = 0  # right padding that starts inside rank 1's shard
+        mask[1, -6 if case == "padded" else -3 :] = (
+            0  # right padding that starts inside rank 1's shard
+        )
         labels[mask == 0] = -100
     return ids, labels, mask
 
@@ -161,7 +157,7 @@ def _parity_worker(
 ):
     model = _tiny(loop)
     if gc:
-        # Recompute in backward repeats the exchanges and the halo on every rank in the same order.
+        # Recompute in backward repeats exchanges and halo on every rank in the same order.
         model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": False})
     if flex:
         from unsloth.models import inkling2_flex as fx
@@ -240,13 +236,13 @@ def _parity_worker(
         layers += (cfg.loop_layer_index_end - cfg.loop_layer_index_start) * (
             cfg.loop_num_passes - 1
         )
-    # Per layer call: one attention, four convolutions (k, v, after attention, after the MoE); recomputed once
-    # more under gradient checkpointing.
+    # Per layer call: 1 attention, 4 convolutions (k, v, post-attention, post-MoE); gc doubles it.
     layers *= 2 if gc else 1
     assert calls["attention"] == layers, calls
     assert calls["conv"] == 4 * layers, calls
-    assert calls["lengths"] == {11}, calls
-    assert inputs["input_ids"].shape[1] == 11
+    local = -(-_SEQ[case] // world)
+    assert calls["lengths"] == {local}, calls
+    assert inputs["input_ids"].shape[1] == local
 
     errors, unused = [], []
     for name, param in model.named_parameters():
@@ -256,7 +252,7 @@ def _parity_worker(
         dist.all_reduce(grad)
         want = reference.get(name)
         if want is None:
-            # No gradient in one process (the vision tower of a text batch): none under CP either.
+            # A text batch gives the vision tower no gradient, in one process or under CP.
             assert not grad.any(), name
             unused.append(name)
             continue
@@ -349,12 +345,25 @@ def test_inkling2_ulysses_matches_one_process(loop, case, lora, flex, gc):
     _spawn(_parity_worker, 2, loop, case, lora, flex, None, _OUT, gc)
 
 
+@pytest.mark.parametrize(
+    "loop, case, lora, gc",
+    [
+        (True, "short1", True, False),
+        (True, "short2", False, False),
+        (True, "short2_padded", True, True),
+        (False, "short2", True, False),
+    ],
+    ids = ["mini-1tok-lora", "mini-2tok-full", "mini-2tok-padded-lora-gc", "small-2tok-lora"],
+)
+def test_inkling2_ulysses_shards_shorter_than_conv_history(loop, case, lora, gc):
+    _spawn(_parity_worker, 4, loop, case, lora, False, None, _OUT, gc)
+
+
 def test_inkling2_ulysses_without_halo_misses_one_process():
     _spawn(_parity_worker, 2, True, "even", False, False, "no_halo", _OUT)
 
 
 def test_inkling2_cp_capabilities():
-    """Ulysses on Inkling 2 has a cell; ring stays refused; packed rows refuse (no cell, and the packing blocker)."""
     from unsloth import parallel_capabilities as pc
 
     q = pc.Query(

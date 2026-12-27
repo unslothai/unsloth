@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_OFFLOAD_OPTIMIZER_STATE chunked step under FSDP2: a DTensor's numel() is the global
-one, but each rank holds (and moves to the device) only its local shard of the optimizer state.
-Sizing chunks by the global numel overcounted by world_size, so the step ran in world_size times
-more chunks than chunk_bytes allows. A fake 2-rank process group on CPU, no GPU."""
-
 import importlib.util
 import os
 import subprocess
@@ -63,5 +58,5 @@ def test_dtensor_state_is_sized_by_its_local_shard(tmp_path):
     )
     assert out.returncode == 0, out.stderr[-3000:]
     line = [l for l in out.stdout.splitlines() if l.startswith("CHUNKS")][-1]
-    # 2 parameters x 4n local bytes = 8n fit one 9n chunk; at the global numel each would be 8n.
+    # 2 params x 4n local bytes fit one 9n chunk; by global numel each would be 8n.
     assert line.split()[1:] == ["1", "1"], line

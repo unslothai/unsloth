@@ -11,6 +11,7 @@ if multiprocessing.parent_process() is not None or getattr(
 
 import importlib.util  # noqa: E402
 import sys  # noqa: E402
+import time  # noqa: E402
 import types  # noqa: E402
 
 import pytest  # noqa: E402
@@ -19,6 +20,9 @@ import torch  # noqa: E402
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _CLASSES = ("AdamW8bit", "AdamW4bit", "AdamWFp8")
 _DTYPES = ("bfloat16", "float16", "float32")
+_RANK_TIMEOUT = 900
+# Both ranks compile from a cold cache; leave time to reap both after the shared deadline.
+pytestmark = pytest.mark.timeout(_RANK_TIMEOUT + 2 * 60 + 30)
 
 
 def _load():
@@ -115,17 +119,23 @@ def _run(tmp_path, fixed):
     for p in procs:
         p.start()
     results = {}
+    deadline = time.monotonic() + _RANK_TIMEOUT
     try:
-        for _ in procs:
-            rank, r = out.get(timeout = 900)
+        while len(results) < len(procs):
+            try:
+                rank, r = out.get(timeout = 1)
+            except queue.Empty:
+                codes = [p.exitcode for p in procs]
+                if any(c not in (None, 0) for c in codes) or time.monotonic() >= deadline:
+                    pytest.fail(f"Missing rank results, exit codes {codes}, received {results}")
+                continue
             results[rank] = r
-    except queue.Empty:
-        pass
     finally:
         for p in procs:
-            p.join(timeout = 60)
+            p.join(timeout = 60 if len(results) == len(procs) else 0)
             if p.is_alive():
                 p.kill()
+                p.join()
     return results
 
 
@@ -153,7 +163,6 @@ def test_torchao_low_bit_steps_dtensor_weights(tmp_path):
 
 
 def test_unprepared_dtensor_step_fails(tmp_path):
-    """Negative control: the unprepared bfloat16/AdamW8bit step must fail, or the test above could pass vacuously."""
     _requirements()
     results = _run(tmp_path, fixed = False)
     assert set(results) == {0, 1}, results

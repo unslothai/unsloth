@@ -37,8 +37,8 @@ export function ProfileTab() {
       >
         <AccountPasswordDialog />
       </SettingsRow>
-      <ProfileStatsPanel />
       <TokenLimitSection />
+      <ProfileStatsPanel />
     </div>
   );
 }

@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { copyToClipboard, copyToClipboardFrom } from "@/lib/copy-to-clipboard";
 
 export function useCopyFeedback(resetMs = 1500) {
   const [copied, setCopied] = useState(false);
@@ -16,8 +16,8 @@ export function useCopyFeedback(resetMs = 1500) {
   );
 
   const copy = useCallback(
-    async (value: string) => {
-      const ok = await copyToClipboard(value);
+    async (value: string | (() => Promise<string>)) => {
+      const ok = await (typeof value === "function" ? copyToClipboardFrom(value) : copyToClipboard(value));
       if (!ok) return false;
       setCopied(true);
       if (timeoutRef.current) clearTimeout(timeoutRef.current);

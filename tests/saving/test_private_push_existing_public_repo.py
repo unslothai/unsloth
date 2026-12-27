@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""create_repo(private=True) leaves an existing public repo public, so a private=True push must stop before
-any upload. Hub calls are mocked: nothing reaches the network."""
+"""create_repo(private=True) leaves an existing public repo public."""
 
 import os
 
@@ -19,7 +18,7 @@ UPLOADS = {"upload_file", "upload_folder", "create_commit", "card_push", "model_
 
 
 class _Hub:
-    """Fake HfApi + create_repo + ModelCard recording every call; `existing` = None means a new repo."""
+    """`existing` = None means a new repo."""
 
     def __init__(self, existing):
         self.existing = existing
@@ -233,8 +232,7 @@ def test_push_with_mtp_head(hub, monkeypatch, private, existing, refused):
 @pytest.mark.parametrize("fn", ["upload_to_huggingface", "create_huggingface_repo"])
 @pytest.mark.parametrize("private, existing, refused", CASES)
 def test_dataset_names_not_written_to_public_repo(hub, monkeypatch, fn, private, existing, refused):
-    """An existing repo makes create_repo(exist_ok=False) raise; the dataset-name metadata update
-    in that branch must not reach a public repo when private=True was requested."""
+    """The dataset-name metadata update must not reach a public repo when private=True."""
     h = hub(existing)
     monkeypatch.setattr(
         huggingface_hub,

@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import test_sf_client_tools_passthrough as route_test
 from core.inference.engine_adapters import ADAPTERS, tool_parser_for_template
 from core.inference.managed_engine import validate_model
+from core.inference.orchestrator import InferenceOrchestrator
 from routes import inference as api
 
 
@@ -125,6 +126,20 @@ def native(monkeypatch):
                 ],
             }
         ]
+        if body.get("return_progress"):
+            chunks[:0] = [
+                {
+                    "model": "sf-model",
+                    "choices": [{"index": 0, "delta": {}, "finish_reason": None}],
+                    "prompt_progress": {
+                        "total": 8192,
+                        "cache": 0,
+                        "processed": processed,
+                        "time_ms": processed,
+                    },
+                }
+                for processed in (2048, 4096)
+            ]
         if not finished:
             chunks += [
                 {
@@ -811,6 +826,75 @@ def test_finish_chunk_timings_reach_usage_after_tools_are_turned_off(native):
     assert usage[0]["timings"] == backend.native_timings
 
 
+def _prefill(events):
+    return [e["processed"] for e in events if e.get("type") == "generation_progress"]
+
+
+def test_prompt_progress_reaches_the_chat_on_every_tool_round(native, monkeypatch):
+    backend, requests = native
+    backend._managed_engine.prompt_progress = True
+    monkeypatch.setattr("core.inference.studio_tool_loop.execute_tool", lambda *a, **k: "3973")
+    monkeypatch.setattr(api, "_ui_stream_events_enabled", lambda request: True)
+    events = run(route_test._request(stream = True, enable_tools = True, enabled_tools = ["python"]))
+    assert [body.get("return_progress") for body in requests] == [True, True]
+    assert _prefill(events) == [2048, 4096, 2048, 4096]
+    assert not any("prompt_progress" in event for event in events)
+
+
+@pytest.mark.parametrize("asked", [False, True])
+def test_prompt_progress_reaches_an_api_caller_only_when_asked(native, monkeypatch, asked):
+    backend, requests = native
+    monkeypatch.setattr(api, "_ui_stream_events_enabled", lambda request: False)
+    backend._managed_engine.prompt_progress = True
+    extra = {"return_progress": True} if asked else {}
+    events = run(
+        route_test._request(
+            tools = [route_test.LOOKUP_TOOL], stream = True, enable_tools = False, **extra
+        )
+    )
+    assert requests[0]["return_progress"] is True
+    raw = [e["prompt_progress"]["processed"] for e in events if "prompt_progress" in e]
+    assert raw == ([2048, 4096] if asked else [])
+    assert _prefill(events) == []
+
+
+def test_an_engine_without_prompt_progress_is_not_asked_for_it(native):
+    _, requests = native
+    run(route_test._request(tools = [route_test.LOOKUP_TOOL], stream = True, enable_tools = False))
+    assert "return_progress" not in requests[0]
+
+
+@pytest.mark.parametrize("engine, asked", [("strata", True), ("vllm", False)])
+def test_plain_chat_reports_prompt_progress(monkeypatch, engine, asked):
+    from core.inference import engine_transport
+    from core.inference.managed_engine import ManagedEngine
+
+    payloads = []
+
+    def stream(url, headers, payload, cancelled):
+        payloads.append(payload)
+        if payload.get("return_progress"):
+            yield {
+                "choices": [{"index": 0, "delta": {}}],
+                "prompt_progress": {"total": 8192, "cache": 0, "processed": 2048, "time_ms": 500},
+            }
+        yield {"choices": [{"index": 0, "delta": {"content": "hi"}}]}
+
+    monkeypatch.setattr(engine_transport, "stream_chat_events", stream)
+    managed = ManagedEngine(engine)
+    managed.base_url, managed.model, managed.context = "http://engine", "m", 32768
+    managed.count_tokens = lambda *a, **k: (10, "m")
+    backend = object.__new__(InferenceOrchestrator)
+    backend._managed_engine = managed
+    samples = []
+    messages = [{"role": "user", "content": "hi"}]
+    assert list(backend.generate_chat_response(messages, perf_callback = samples.append)) == ["hi"]
+    assert payloads[0].get("return_progress", False) is asked
+    assert [s["prompt_progress"]["processed"] for s in samples] == ([2048] if asked else [])
+    list(backend.generate_chat_response(messages))
+    assert "return_progress" not in payloads[1]
+
+
 @pytest.mark.parametrize("stream", [False, True])
 def test_tool_responses_report_the_public_model_id(native, stream):
     backend, requests = native
@@ -863,6 +947,27 @@ def test_managed_messages_get_no_unrequested_date(native, monkeypatch, tools):
         sent = [*seen[-1], {"role": "system", "content": backend.calls[-1]["system_prompt"]}]
     # vLLM/SGLang render a template Studio never sees, so no system turn is made up.
     assert "2026-08-15" not in json.dumps(sent)
+
+
+def test_project_file_tip_avoids_package_installs(native, monkeypatch):
+    from core.inference import studio_tool_loop, tools
+
+    backend, requests = native
+    backend.active_model_name = "Qwen3.5-4B"
+    backend.models[backend.active_model_name] = backend.models["sf-model"]
+    monkeypatch.setattr(tools, "session_runs_in_user_folder", lambda sid: sid == "project-p1")
+    monkeypatch.setattr(studio_tool_loop, "execute_tool", lambda *a, **kw: "3973")
+    run(
+        route_test._request(
+            session_id = "project-p1",
+            enable_tools = True,
+            enabled_tools = ["python", "terminal"],
+            permission_mode = "off",
+            max_tool_calls_per_message = 1,
+        )
+    )
+    prompt = requests[0]["messages"][0]["content"]
+    assert "python-docx" in prompt and "pip install" not in prompt
 
 
 @pytest.mark.parametrize("vision", [False, True])
@@ -950,3 +1055,46 @@ def test_memory_replay_reaches_plain_managed_chat(native, monkeypatch, stream, e
     assert "update_memory" in text
     assert "Memory updated: personal.language" in text
     assert "What do you remember?" in text
+
+
+def test_managed_engine_searches_an_mcp_catalog_too_big_for_its_window(
+    native, tmp_path, monkeypatch
+):
+    import test_mcp_servers as mcp_test
+
+    mcp_test._cache_server_tools(tmp_path, monkeypatch, [mcp_test._PING, mcp_test._big_mcp_tool()])
+    run(route_test._request(mcp_enabled = True, permission_mode = "off", thread_id = "t1"))
+    assert [t["function"]["name"] for t in native[1][0]["tools"]] == ["mcp_tool_search"]
+
+
+def test_managed_engine_keeps_a_tool_an_earlier_search_loaded(native, tmp_path, monkeypatch):
+    import test_mcp_servers as mcp_test
+    from core.inference.tools import cached_mcp_tools
+    from models.inference import ChatMessage
+
+    mcp_test._cache_server_tools(tmp_path, monkeypatch, [mcp_test._PING, mcp_test._big_mcp_tool()])
+    big = next(s for s in cached_mcp_tools()[0] if "query" in s["function"]["name"])
+    name = big["function"]["name"]
+    search = {
+        "id": "s1",
+        "type": "function",
+        "function": {"name": "mcp_tool_search", "arguments": "{}"},
+    }
+    history = [
+        ChatMessage(role = "user", content = "query rows"),
+        ChatMessage(role = "assistant", content = None, tool_calls = [search]),
+        ChatMessage(
+            role = "tool",
+            tool_call_id = "s1",
+            name = "mcp_tool_search",
+            content = f"  schema: {json.dumps(big)}",
+        ),
+        ChatMessage(role = "assistant", content = "Loaded."),
+        ChatMessage(role = "user", content = "now run it"),
+    ]
+    run(
+        route_test._request(
+            messages = history, mcp_enabled = True, permission_mode = "off", thread_id = "t1"
+        )
+    )
+    assert [t["function"]["name"] for t in native[1][0]["tools"]] == ["mcp_tool_search", name]

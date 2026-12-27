@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -12,9 +13,14 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import HTTPException
 
-from storage.studio_db import get_app_setting, get_connection, upsert_app_settings
-from storage.token_usage_ledger import window_usage
-from utils.account_context import run_as
+from storage.studio_db import (
+    get_app_setting,
+    upsert_app_settings,
+    on_wal_keeper_closed,
+    compare_and_set_app_setting,
+)
+from storage.token_usage_ledger import reset_window, window_usage
+from utils.account_context import current_account, current_account_id, run_as
 
 SETTINGS_KEY = "token_limit"
 OVERRIDE_KEY = "token_limit_override"
@@ -30,7 +36,26 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "timezone": "",
 }
 
-_override_lock = threading.Lock()
+_override_lock = threading.RLock()
+
+
+_switches: dict[tuple, bool] = {}
+on_wal_keeper_closed(_switches.clear)
+
+
+def _key():
+    return (os.getenv("UNSLOTH_STUDIO_HOME"), current_account_id())
+
+
+def enabled() -> bool:
+    return _switches.get(_key(), False)
+
+
+async def active() -> bool:
+    value = _switches.get(_key())
+    if value is None:
+        return (await asyncio.to_thread(load_settings))["enabled"]
+    return value
 
 
 def _clean_settings(raw: Any) -> dict[str, Any]:
@@ -50,7 +75,10 @@ def _clean_settings(raw: Any) -> dict[str, Any]:
 
 
 def load_settings() -> dict[str, Any]:
-    return _clean_settings(get_app_setting(SETTINGS_KEY))
+    with _override_lock:
+        settings = _clean_settings(get_app_setting(SETTINGS_KEY))
+        _switches[_key()] = settings["enabled"]
+        return settings
 
 
 def _zone(name: str):
@@ -80,18 +108,7 @@ def period_window(
     else:
         start = day
         end = start + timedelta(days = 1)
-    # Re-attach the zone so a DST day is 23 or 25 hours, not 24.
-    start = start.replace(tzinfo = None).replace(tzinfo = zone)
-    end = end.replace(tzinfo = None).replace(tzinfo = zone)
     return int(start.timestamp() * 1000), int(end.timestamp() * 1000)
-
-
-def _used(start_ms: int) -> int:
-    conn = get_connection()
-    try:
-        return window_usage(conn, start_ms)
-    finally:
-        conn.close()
 
 
 def _override_state(start_ms: int) -> Optional[str]:
@@ -109,7 +126,7 @@ def _set_override(start_ms: int, state: str) -> None:
 def status() -> dict[str, Any]:
     settings = load_settings()
     start_ms, end_ms = period_window(settings["period"], settings["timezone"])
-    used = _used(start_ms) if settings["enabled"] else 0
+    used = window_usage(start_ms) if settings["enabled"] else 0
     return {
         "settings": settings,
         "periodStart": start_ms,
@@ -136,6 +153,9 @@ def update_settings(patch: dict[str, Any]) -> dict[str, Any]:
         if merged["enabled"]:
             _require_usage_accounting()
         upsert_app_settings({SETTINGS_KEY: merged}, read_back = False)
+        _switches[_key()] = merged["enabled"]
+        if not merged["enabled"]:
+            reset_window()
     return status()
 
 
@@ -146,7 +166,7 @@ def grant_override() -> dict[str, Any]:
             raise HTTPException(status_code = 409, detail = "The token limit is off.")
         _require_usage_accounting()
         start_ms, _end_ms = period_window(settings["period"], settings["timezone"])
-        if _used(start_ms) < settings["limit"]:
+        if window_usage(start_ms) < settings["limit"]:
             raise HTTPException(status_code = 409, detail = "This limit has not been reached.")
         if _override_state(start_ms) is not None:
             raise HTTPException(
@@ -169,12 +189,15 @@ def enforce() -> Optional[int]:
         return None
     _require_usage_accounting()
     start_ms, end_ms = period_window(settings["period"], settings["timezone"])
-    used = _used(start_ms)
+    used = window_usage(start_ms)
     if used < settings["limit"]:
         return None
     with _override_lock:
-        if _override_state(start_ms) == "granted":
-            _set_override(start_ms, "used")
+        if _override_state(start_ms) == "granted" and compare_and_set_app_setting(
+            OVERRIDE_KEY,
+            {"periodStart": start_ms, "state": "granted"},
+            {"periodStart": start_ms, "state": "used"},
+        ):
             return start_ms
     period = {"day": "daily", "week": "weekly", "month": "monthly"}[settings["period"]]
     resets = datetime.fromtimestamp(end_ms / 1000, _zone(settings["timezone"]))
@@ -189,6 +212,23 @@ def enforce() -> Optional[int]:
             "Retry-After": str(max(1, (end_ms - int(time.time() * 1000)) // 1000)),
         },
     )
+
+
+async def admit(request) -> bool:
+    state = getattr(request, "state", None)
+    if state is not None and getattr(state, "token_limit_admitted", False):
+        return True
+    if not await active():
+        return False
+    spent = await asyncio.to_thread(enforce)
+    if spent:
+        from core.inference.api_monitor import override_claim
+        claim = override_claim()
+        if claim is not None:
+            claim.update(spent = spent, account = current_account())
+    if state is not None:
+        state.token_limit_admitted = True
+    return True
 
 
 async def refund_if_unused(claim: dict, *, failed: bool) -> None:
@@ -206,7 +246,7 @@ class OverrideRefundMiddleware:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http":
+        if scope["type"] != "http" or scope.get("method", "POST") != "POST":
             await self.app(scope, receive, send)
             return
         from core.inference.api_monitor import override_claim_scope

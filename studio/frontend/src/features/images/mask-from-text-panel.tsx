@@ -36,7 +36,6 @@ import {
   startSegmenterDownload,
 } from "./mask-segment-api";
 
-/** Segmenter status, read once on mount and every second while a download runs. */
 function useSegmenterStatus() {
   const [status, setStatus] = useState<SegmenterStatus | null>(null);
   const mounted = useRef(true);
@@ -77,7 +76,7 @@ function SegmenterDownloadNotice({
   onChanged: () => void;
 }) {
   const [busy, setBusy] = useState(false);
-  // The download and cancel routes are owner-only; a managed account is told who can fetch it instead.
+  // The download and cancel routes are owner-only.
   const owner = useIsAccountOwner();
   const { download } = status;
   const fraction = segmenterDownloadFraction(download);
@@ -184,7 +183,6 @@ function SegmenterDownloadNotice({
   );
 }
 
-/** "Mask from text": finds what the text names in ``image`` and hands the mask to the painter. */
 export function MaskFromTextPanel({
   image,
   onMask,
@@ -196,7 +194,7 @@ export function MaskFromTextPanel({
   const [prompt, setPrompt] = useState("");
   const [additive, setAdditive] = useState(false);
   const [running, setRunning] = useState(false);
-  // The last outcome, kept with the source it was for: a new source hides it instead of an effect clearing it.
+  // The outcome is kept with its source image, so a new source hides it without an effect.
   const [outcome, setOutcome] = useState<{ image: string; error: string | null; summary: string | null } | null>(
     null,
   );
@@ -205,13 +203,13 @@ export function MaskFromTextPanel({
   const controllerRef = useRef<AbortController | null>(null);
   const latestImage = useRef(image);
 
-  // A new source drops a run still in flight for the old one, so its mask never lands on the new image.
+  // A new source aborts the old run, so its mask never lands on the new image.
   useEffect(() => {
     latestImage.current = image;
     controllerRef.current?.abort();
   }, [image]);
 
-  // Closing the painter frees the segmenter instead of holding it for its keep-alive.
+  // Closing the painter frees the segmenter now, not after its keep-alive.
   useEffect(
     () => () => {
       controllerRef.current?.abort();
@@ -237,7 +235,7 @@ export function MaskFromTextPanel({
       if (controller.signal.aborted || latestImage.current !== source) return;
       setOutcome({ image: source, error: null, summary: segmentSummary(result) });
       if (result.instances.length > 0 || additive === false) {
-        // Nothing found with Replace still clears the mask: the painter shows exactly what the text selected.
+        // Nothing found with Replace still clears the mask.
         onMask({ dataUrl: result.mask, additive, empty: result.instances.length === 0 });
       }
     } catch (err) {

@@ -347,7 +347,7 @@ def test_a_disabled_connection_is_not_called(upstream):
     providers_db.update_provider("deciders", is_enabled = False)
     response = _post(client)
     assert response.status_code == 503
-    assert "disabled" in response.json()["detail"]["message"]
+    assert "turned off" in response.json()["detail"]["message"]
     assert upstream.calls == []
 
 
@@ -933,18 +933,24 @@ def test_audio_is_still_not_forwarded_to_a_connection(upstream):
     assert upstream.calls == []
 
 
-def test_a_reached_token_allowance_refuses_a_connection_decision(upstream, monkeypatch):
-    from core.inference import token_limit
+def test_connection_decisions_share_the_allowance(upstream, monkeypatch):
+    from core.inference import api_monitor, token_limit
+    from storage import studio_db
+    from storage.api_usage_db import record_api_usage
 
-    def reached():
-        raise HTTPException(status_code = 429, detail = "token limit", headers = {"Retry-After": "60"})
-
-    monkeypatch.setattr(token_limit, "enforce", reached)
     client = _client()
     saved = client.put("/api/settings/systemone", json = {"model": _connection()})
     assert saved.status_code == 200, saved.text
+    monitor = api_monitor.ApiMonitor(terminal_callback = record_api_usage)
+    monkeypatch.setattr(api_monitor, "api_monitor", monitor)
+    assert studio_db.compare_and_set_app_setting(
+        "token_limit", None, {"enabled": True, "limit": 50}
+    )
+    assert _post(client, "default").json() == UPSTREAM
+    assert token_limit.status()["used"] == 50
     response = _post(client, "default")
     assert response.status_code == 429, response.text
-    assert response.headers["retry-after"] == "60"
-    assert response.json()["detail"] == {"error_type": "api_usage_error", "message": "token limit"}
-    assert upstream.calls == []
+    assert int(response.headers["retry-after"]) > 0
+    assert response.json()["detail"]["error_type"] == "api_usage_error"
+    assert "token limit" in response.json()["detail"]["message"]
+    assert len(upstream.calls) == 1

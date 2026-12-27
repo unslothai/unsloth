@@ -159,8 +159,7 @@ function ownWrite(
   return { threadId, thread, history };
 }
 
-// A poll's first baseline can count a write the freshly loaded view lacks; own writes are skipped
-// only once a re-read has synced the view. Drives one change from elsewhere and its re-read.
+// Own writes are skipped only once a re-read has synced the view.
 async function syncOnce(
   sync: ReturnType<typeof createRemoteHistorySync>,
   setServer: (value: RemoteHistoryRevision) => void,
@@ -310,7 +309,7 @@ test("own writes to a chat that is not open do not hide its changes later", asyn
   sync.noteOwnWrite(ownWrite("b", [7, 8], [10, 11]));
   open = "b";
   server.value = { revision: 11, threads: { b: 8 } };
-  await sync.poll(); // baseline for b
+  await sync.poll();
   server.value = { revision: 12, threads: { b: 9 } };
   await sync.poll();
   assert.equal(recovered, 1);
@@ -330,7 +329,7 @@ test("a failed re-read is retried even if this tab wrote meanwhile", async () =>
     },
   });
   await sync.poll();
-  server.value = { revision: 11, threads: { a: 4 } }; // another device
+  server.value = { revision: 11, threads: { a: 4 } };
   await sync.poll();
   assert.equal(recovered, 1);
   sync.noteOwnWrite(ownWrite("a", [4, 5], [11, 12]));
@@ -386,7 +385,6 @@ test("a poll answered after this tab's own write does not roll the baseline back
   assert.equal(recovered, 0);
   assert.equal(historyChanges, 0);
 
-  // A later write from elsewhere is still read.
   snapshot = { revision: 12, threads: { a: 5 } };
   await sync.poll();
   assert.equal(recovered, 1);
@@ -394,7 +392,7 @@ test("a poll answered after this tab's own write does not roll the baseline back
 });
 
 test("a write from elsewhere the first poll already counted is read after this tab's own write", async () => {
-  // The view loaded at a: 3; another device wrote (a: 4) before this tab's first poll for the chat.
+  // The view loaded at a: 3; another device wrote a: 4 before this tab's first poll.
   const { sync, server } = harness({ revision: 11, threads: { a: 4 } });
   let recovered = 0;
   sync.watch({
@@ -418,7 +416,6 @@ test("a write from elsewhere the first poll already counted is read after this t
     "the first own write after opening still re-reads, as before",
   );
 
-  // Synced now: later own writes are skipped.
   sync.noteOwnWrite(ownWrite("a", [6, 8], [13, 15]));
   server.value = { revision: 15, threads: { a: 8 } };
   await sync.poll();

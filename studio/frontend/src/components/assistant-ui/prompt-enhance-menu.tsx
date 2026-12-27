@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
+import { PlusItemText, PLUS_ITEM_DESCRIPTIONS, PlusSubContent } from "@/components/assistant-ui/plus-menu-parts";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuSub,
-  DropdownMenuSubContent,
   DropdownMenuSubTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
@@ -21,6 +22,7 @@ import {
   PromptEnhanceError,
   type PromptEnhanceOption,
   enhancePrompt,
+  enhanceTyped,
   orderEnhanceOptions,
   usePromptEnhanceOptions,
   usePromptEnhanceRun,
@@ -30,15 +32,26 @@ import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import {
   NEW_CHAT_DRAFT_ID,
   composerDraftKey,
+  composerPasteDraftKey,
   isQueryDraftId,
+  latestPasteDraft,
   publishDraft,
+  temporaryDraftId,
   writeComposerDraft,
+  writePasteDraft,
 } from "@/features/chat/utils/composer-draft";
+import {
+  composerPastes,
+  draftWithPastes,
+  isTypedPart,
+  splitInlinePastes,
+} from "@/features/chat/utils/pasted-text";
 import { NewChatNonceContext } from "@/features/chat/query-draft";
+import { type TranslationKey, translate, useT } from "@/i18n";
+import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import { toast } from "@/lib/toast";
 import { useAui } from "@assistant-ui/react";
 import {
-  ArrowLeft01Icon,
   ArrowShrink02Icon,
   Delete02Icon,
   Edit03Icon,
@@ -50,6 +63,7 @@ import {
   Refresh01Icon,
   SparklesIcon,
 } from "@hugeicons/core-free-icons";
+import { PinSolidIcon } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type KeyboardEvent,
@@ -63,40 +77,53 @@ import { ListScrollbar } from "./composer-model-picker/list-scrollbar";
 const ENHANCE_DRAFT_SOURCE = Symbol("prompt-enhance");
 
 type Composer = {
-  getState: () => { text: string };
+  getState: () => { text: string; attachments: readonly { id: string }[] };
   setText: (text: string) => void;
+  addAttachment: (file: File) => Promise<void>;
 };
 
 async function runEnhance(
-  shown: Composer,
+  shown: Composer & {
+    attachment: (selector: { id: string }) => { remove: () => Promise<void> };
+  },
   own: Composer | null,
-  saveDraft: ((text: string) => void) | null,
+  saveDraft: ((text: string, pastes?: readonly string[]) => void) | null,
   mainThreadId: () => string | undefined,
   input: HTMLTextAreaElement | null,
   instruction: string,
   label: string,
+  keepPastes = false,
 ) {
   const before = shown.getState().text;
-  if (!before.trim() || usePromptEnhanceRun.getState().running) return;
+  const pastes = composerPastes(shown.getState().attachments);
+  const parts = splitInlinePastes(before);
+  const typedOnly =
+    keepPastes &&
+    parts.some(isTypedPart) &&
+    (pastes.length > 0 || parts.some((part) => part.pasted));
+  const draft = draftWithPastes(before, pastes);
+  if (!draft.trim() || usePromptEnhanceRun.getState().running) return;
   const threadAtStart = mainThreadId();
   const sameChat = () => mainThreadId() === threadAtStart;
-  // `own` stays on the starting chat; `shown` follows the open one.
   const target = (): Composer | null => own ?? (sameChat() ? shown : null);
   const controller = new AbortController();
-  // Composer state can trail setText.
-  const ours = new Set([before]);
+  // setText lands late; keeping every streamed prefix would grow quadratically.
+  const ours = [before];
+  const remember = (text: string) => {
+    ours.push(text);
+    if (ours.length > 8) ours.splice(1, 1);
+  };
   let settled = false;
-  // Another writer won: stop and keep its text.
   const write = (text: string) => {
     const composer = target();
     if (!composer) return;
     try {
-      if (!ours.has(composer.getState().text)) {
+      if (!ours.includes(composer.getState().text)) {
         settled = true;
         controller.abort();
         return;
       }
-      ours.add(text);
+      remember(text);
       composer.setText(text);
     } catch {
       settled = true;
@@ -119,27 +146,37 @@ async function runEnhance(
   usePromptEnhanceRun.setState({ running: true });
   input?.setAttribute("data-enhancing", "");
   if (input) input.readOnly = true;
-  const id = toast.loading(`${label}...`, {
-    cancel: { label: "Cancel", onClick: () => controller.abort() },
+  const id = toast.loading(label, {
+    cancel: { label: translate("common.cancel"), onClick: () => controller.abort() },
   });
   try {
-    const after = await enhancePrompt(
-      before,
-      instruction,
-      controller.signal,
-      stream,
-    );
+    const after = typedOnly
+      ? await enhanceTyped(parts, instruction, controller.signal, stream)
+      : await enhancePrompt(
+          draft,
+          instruction,
+          controller.signal,
+          stream,
+        );
     stream(after);
-    toast.success("Prompt rewritten", {
+    const left = settled || typedOnly ? [] : shown.getState().attachments;
+    const used = pastes.filter((paste) =>
+      left.some((a) => a.id === paste.id),
+    );
+    for (const paste of used) void shown.attachment({ id: paste.id }).remove();
+    toast.success(translate("chatExtras.promptEnhance.rewritten"), {
       id,
       duration: 8000,
       cancel: undefined,
       action: {
-        label: "Undo",
+        label: translate("chatExtras.promptEnhance.undo"),
         onClick: () => {
           try {
             target()?.setText(before);
-            if (!sameChat()) saveDraft?.(before);
+            for (const paste of used) void target()?.addAttachment(paste.file);
+            if (!sameChat()) {
+              saveDraft?.(before, used.map((paste) => paste.text));
+            }
           } catch {
           }
         },
@@ -150,7 +187,7 @@ async function runEnhance(
     if (controller.signal.aborted) {
       toast.dismiss(id);
     } else {
-      toast.error("Couldn't rewrite the prompt", {
+      toast.error(translate("chatExtras.promptEnhance.rewriteFailed"), {
         id,
         cancel: undefined,
         description:
@@ -167,7 +204,7 @@ async function runEnhance(
   }
 }
 
-// Radix menus treat letters as typeahead and arrows as navigation; text fields need them.
+// Radix menus take letters as typeahead and arrows as navigation.
 function keepKeys(event: KeyboardEvent) {
   if (event.key !== "Escape") event.stopPropagation();
 }
@@ -182,10 +219,33 @@ type Draft = {
   pinned?: boolean;
 };
 
-const BUILT_IN_LOOKS: Record<string, { verb: string; icon: typeof SparklesIcon }> = {
-  improve: { verb: "Improving", icon: SparklesIcon },
-  rephrase: { verb: "Rephrasing", icon: Refresh01Icon },
-  shorten: { verb: "Shortening", icon: ArrowShrink02Icon },
+const BUILT_IN_LOOKS: Record<
+  string,
+  {
+    verb: TranslationKey;
+    name: TranslationKey;
+    hint: TranslationKey;
+    icon: typeof SparklesIcon;
+  }
+> = {
+  improve: {
+    verb: "chatExtras.promptEnhance.builtIn.improving",
+    name: "chatExtras.promptEnhance.builtIn.improve",
+    hint: "chatExtras.promptEnhance.builtIn.improveHint",
+    icon: SparklesIcon,
+  },
+  rephrase: {
+    verb: "chatExtras.promptEnhance.builtIn.rephrasing",
+    name: "chatExtras.promptEnhance.builtIn.rephrase",
+    hint: "chatExtras.promptEnhance.builtIn.rephraseHint",
+    icon: Refresh01Icon,
+  },
+  shorten: {
+    verb: "chatExtras.promptEnhance.builtIn.shortening",
+    name: "chatExtras.promptEnhance.builtIn.shorten",
+    hint: "chatExtras.promptEnhance.builtIn.shortenHint",
+    icon: ArrowShrink02Icon,
+  },
 };
 
 export function PromptEnhanceSubmenu({
@@ -197,9 +257,9 @@ export function PromptEnhanceSubmenu({
   inputRef: RefObject<HTMLTextAreaElement | null>;
   disabled: boolean;
   disabledHint?: string;
-  /** Closes the + menu: Enter in a field is not a menu selection. */
   onClose: () => void;
 }) {
+  const t = useT();
   const aui = useAui();
   const newChatNonce = useContext(NewChatNonceContext);
   const running = usePromptEnhanceRun((s) => s.running);
@@ -213,8 +273,11 @@ export function PromptEnhanceSubmenu({
       .getState()
       .custom.findIndex((c) => c.id === o.id);
     remove(o.id);
-    toast(`Deleted "${o.name}"`, {
-      action: { label: "Undo", onClick: () => restore(o, index) },
+    toast(t("chatExtras.promptEnhance.deleted", { name: o.name }), {
+      action: {
+        label: t("chatExtras.promptEnhance.undo"),
+        onClick: () => restore(o, index),
+      },
     });
   };
   const [describe, setDescribe] = useState("");
@@ -224,7 +287,7 @@ export function PromptEnhanceSubmenu({
   const instructionRef = useRef<HTMLTextAreaElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
 
-  const run = (instruction: string, label: string) => {
+  const run = (instruction: string, label: string, keepPastes = false) => {
     setDescribe("");
     const threadId = aui.threads().getState().mainThreadId;
     let own: Composer | null = null;
@@ -238,20 +301,25 @@ export function PromptEnhanceSubmenu({
       own = null;
     }
     const item = aui.threadListItem().getState();
-    // Same slot as thread.tsx's draftKey.
     const queryId =
       !item.remoteId && isQueryDraftId(newChatNonce) ? newChatNonce : null;
     const shared =
       useChatPreferencesStore.getState().shareComposerDraft && !queryId;
-    const draftKey = composerDraftKey(
-      item.remoteId ?? queryId ?? NEW_CHAT_DRAFT_ID,
-      shared,
-    );
+    const draftId = item.remoteId ?? queryId ?? NEW_CHAT_DRAFT_ID;
+    const draftKey = composerDraftKey(draftId, shared);
+    const pasteDraftKey = composerPasteDraftKey(draftId, shared);
     const saveDraft = useChatRuntimeStore.getState().incognito
       ? null
-      : (text: string) => {
+      : (text: string, pastes: readonly string[] = []) => {
+          if (!item.remoteId && temporaryDraftId(newChatNonce)) return;
           writeComposerDraft(draftKey, text);
           if (shared) publishDraft(text, ENHANCE_DRAFT_SOURCE);
+          if (pastes.length > 0) {
+            writePasteDraft(pasteDraftKey, [
+              ...latestPasteDraft(pasteDraftKey),
+              ...pastes,
+            ]);
+          }
         };
     void runEnhance(
       aui.composer(),
@@ -261,13 +329,14 @@ export function PromptEnhanceSubmenu({
       inputRef.current,
       instruction,
       label,
+      keepPastes,
     );
   };
   const runDescribed = () => {
     const instruction = describe.trim();
     if (!instruction) return;
     onClose();
-    run(instruction, "Rewriting");
+    run(instruction, t("chatExtras.promptEnhance.rewriting"));
   };
 
   const rowText = (o: PromptEnhanceOption) => (
@@ -279,23 +348,29 @@ export function PromptEnhanceSubmenu({
     </span>
   );
 
-  const builtIn = (o: PromptEnhanceOption) => (
-    <DropdownMenuItem
-      key={o.id}
-      onSelect={() => run(o.instruction, BUILT_IN_LOOKS[o.id]?.verb ?? "Enhancing")}
-    >
-      <HugeiconsIcon
-        icon={BUILT_IN_LOOKS[o.id]?.icon ?? SparklesIcon}
-        strokeWidth={2}
-      />
-      {rowText(o)}
-    </DropdownMenuItem>
-  );
+  const builtIn = (o: PromptEnhanceOption) => {
+    const look = BUILT_IN_LOOKS[o.id];
+    return (
+      <DropdownMenuItem
+        key={o.id}
+        onSelect={() =>
+          run(o.instruction, t(look?.verb ?? "chatExtras.promptEnhance.enhancing"), true)
+        }
+      >
+        <HugeiconsIcon icon={look?.icon ?? SparklesIcon} strokeWidth={2} />
+        {rowText(
+          look ? { ...o, name: t(look.name), hint: t(look.hint) } : o,
+        )}
+      </DropdownMenuItem>
+    );
+  };
 
   const yours = (o: PromptEnhanceOption) => {
     const actions = [
       {
-        label: "Edit",
+        id: "edit",
+        label: t("chatExtras.promptEnhance.edit"),
+        labelFor: t("chatExtras.promptEnhance.editOption", { name: o.name }),
         icon: Edit03Icon,
         onClick: () =>
           setDraft({
@@ -305,9 +380,22 @@ export function PromptEnhanceSubmenu({
             pinned: o.pinned,
           }),
       },
-      { label: "Delete", icon: Delete02Icon, onClick: () => deleteOption(o) },
       {
-        label: o.pinned ? "Unpin" : "Pin",
+        id: "delete",
+        label: t("common.delete"),
+        labelFor: t("chatExtras.promptEnhance.deleteOption", { name: o.name }),
+        icon: Delete02Icon,
+        onClick: () => deleteOption(o),
+      },
+      {
+        id: "pin",
+        label: t(o.pinned ? "chatExtras.promptEnhance.unpin" : "chatExtras.promptEnhance.pin"),
+        labelFor: t(
+          o.pinned
+            ? "chatExtras.promptEnhance.unpinOption"
+            : "chatExtras.promptEnhance.pinOption",
+          { name: o.name },
+        ),
         icon: o.pinned ? PinOffIcon : PinIcon,
         onClick: () => togglePin(o.id),
       },
@@ -316,26 +404,28 @@ export function PromptEnhanceSubmenu({
       <DropdownMenuItem
         key={o.id}
         className="group/enhance"
-        onSelect={() => run(o.instruction, o.name)}
+        onSelect={() =>
+          run(o.instruction, t("chatExtras.promptEnhance.running", { name: o.name }))
+        }
       >
         <HugeiconsIcon icon={QuillWrite02Icon} strokeWidth={2} />
         {rowText(o)}
         <span className="relative flex shrink-0 items-center gap-1">
           {o.pinned ? (
             <HugeiconsIcon
-              icon={PinIcon}
+              icon={PinSolidIcon}
               strokeWidth={1.75}
               className="absolute right-0 size-[calc(14px*var(--ui-space-scale,1))] text-muted-foreground transition-opacity group-hover/enhance:opacity-0 group-data-[highlighted]/enhance:opacity-0"
             />
           ) : null}
           {actions.map((action) => (
             <button
-              key={action.label}
+              key={action.id}
               type="button"
-              aria-label={`${action.label} ${o.name}`}
+              aria-label={action.labelFor}
               title={action.label}
               className={ROW_ACTION}
-              // Radix selects the row on pointerup when it saw no pointerdown, so stop both.
+              // Radix selects the row on a pointerup without a pointerdown.
               onPointerDown={(event) => event.stopPropagation()}
               onPointerUp={(event) => event.stopPropagation()}
               onClick={(event) => {
@@ -374,10 +464,7 @@ export function PromptEnhanceSubmenu({
   const trigger = (
     <DropdownMenuSubTrigger disabled={disabled || running}>
       <HugeiconsIcon icon={MagicWand01Icon} strokeWidth={2} />
-      Enhance prompt
-      <span className="ml-auto shrink-0 rounded-full bg-control-accent/10 px-2 py-1 text-ui-10 leading-none font-semibold text-control-accent">
-        New
-      </span>
+      <PlusItemText label={t("settings.chat.menu.enhancePrompt")} description={PLUS_ITEM_DESCRIPTIONS.enhancePrompt} />
     </DropdownMenuSubTrigger>
   );
 
@@ -392,7 +479,6 @@ export function PromptEnhanceSubmenu({
     >
       {disabled && disabledHint ? (
         <Tooltip>
-          {/* A disabled row takes no pointer events. */}
           <TooltipTrigger asChild={true}>
             <div>{trigger}</div>
           </TooltipTrigger>
@@ -403,9 +489,9 @@ export function PromptEnhanceSubmenu({
       ) : (
         trigger
       )}
-      <DropdownMenuSubContent
+      <PlusSubContent
         collisionPadding={16}
-        className="unsloth-plus-menu w-[calc(296px*var(--ui-space-scale,1))]"
+        className="unsloth-plus-menu plus-sub-rect w-[calc(296px*var(--ui-space-scale,1))]"
       >
         {draft ? (
           <div className="flex flex-col gap-2 p-1" onKeyDown={keepKeys}>
@@ -415,21 +501,23 @@ export function PromptEnhanceSubmenu({
                 setDraft(null);
               }}
             >
-              <HugeiconsIcon icon={ArrowLeft01Icon} strokeWidth={2} />
-              {draft.id ? "Edit option" : "New option"}
+              <HugeiconsIcon icon={ChevronLeftStandardIcon} strokeWidth={2} />
+              {t(
+                draft.id
+                  ? "chatExtras.promptEnhance.editTitle"
+                  : "chatExtras.promptEnhance.newTitle",
+              )}
             </DropdownMenuItem>
             <Input
               autoFocus={true}
-              placeholder="Name (optional)"
+              placeholder={t("chatExtras.promptEnhance.namePlaceholder")}
               value={draft.name}
               onChange={(e) => setDraft({ ...draft, name: e.target.value })}
             />
             <div className="relative">
               <Textarea
                 ref={instructionRef}
-                placeholder={
-                  'What to do with the text, e.g. "Translate into English, politely"'
-                }
+                placeholder={t("chatExtras.promptEnhance.instructionPlaceholder")}
                 value={draft.instruction}
                 onChange={(e) =>
                   setDraft({ ...draft, instruction: e.target.value })
@@ -456,7 +544,11 @@ export function PromptEnhanceSubmenu({
                       icon={draft.pinned ? PinOffIcon : PinIcon}
                       strokeWidth={2}
                     />
-                    {draft.pinned ? "Unpin" : "Pin"}
+                    {t(
+                      draft.pinned
+                        ? "chatExtras.promptEnhance.unpin"
+                        : "chatExtras.promptEnhance.pin",
+                    )}
                   </Button>
                   <Button
                     variant="ghost"
@@ -469,7 +561,7 @@ export function PromptEnhanceSubmenu({
                     }}
                   >
                     <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
-                    Delete
+                    {t("common.delete")}
                   </Button>
                 </>
               ) : null}
@@ -480,7 +572,7 @@ export function PromptEnhanceSubmenu({
                 disabled={!canSave}
                 onClick={saveDraft}
               >
-                Save
+                {t("common.save")}
               </Button>
             </div>
           </div>
@@ -492,7 +584,7 @@ export function PromptEnhanceSubmenu({
                   <Textarea
                     ref={describeRef}
                     autoFocus={true}
-                    placeholder="Describe your change..."
+                    placeholder={t("chatExtras.promptEnhance.describePlaceholder")}
                     value={describe}
                     onChange={(e) => setDescribe(e.target.value)}
                     onKeyDown={(e) => {
@@ -519,13 +611,13 @@ export function PromptEnhanceSubmenu({
                       disabled={!describe.trim()}
                       onClick={runDescribed}
                     >
-                      Rewrite
+                      {t("chatExtras.promptEnhance.rewrite")}
                     </Button>
                   </div>
                 </>
               ) : (
                 <Input
-                  placeholder="Describe your change..."
+                  placeholder={t("chatExtras.promptEnhance.describePlaceholder")}
                   value={describe}
                   onChange={(e) => setDescribe(e.target.value)}
                   onKeyDown={(e) => {
@@ -539,7 +631,11 @@ export function PromptEnhanceSubmenu({
               )}
               <button
                 type="button"
-                aria-label={expanded ? "Collapse" : "Expand"}
+                aria-label={t(
+                  expanded
+                    ? "chatExtras.promptEnhance.collapse"
+                    : "chatExtras.promptEnhance.expand",
+                )}
                 aria-expanded={expanded}
                 className="absolute top-0.5 right-1 flex size-9 items-center justify-center rounded-full text-muted-foreground transition-colors hover:text-foreground"
                 onMouseDown={(e) => e.preventDefault()}
@@ -583,11 +679,11 @@ export function PromptEnhanceSubmenu({
               }}
             >
               <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} />
-              Add your own
+              {t("chatExtras.promptEnhance.addYourOwn")}
             </DropdownMenuItem>
           </>
         )}
-      </DropdownMenuSubContent>
+      </PlusSubContent>
     </DropdownMenuSub>
   );
 }

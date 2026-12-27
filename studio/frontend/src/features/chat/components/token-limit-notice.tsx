@@ -15,7 +15,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import {
-  TOKEN_LIMIT_CHANGED_EVENT,
+  subscribeTokenLimit,
   type TokenLimitStatus,
   fetchTokenLimitStatus,
   overrideTokenLimit,
@@ -25,7 +25,6 @@ import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { CHAT_HISTORY_UPDATED_EVENT } from "../api/chat-api";
 
-const REFRESH_MS = 60_000;
 const HISTORY_SETTLE_MS = 1_500;
 
 const PERIOD_KEYS = {
@@ -40,39 +39,25 @@ export function TokenLimitNotice({ active }: { active: boolean }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
+  useEffect(() => subscribeTokenLimit(setStatus), []);
+
   useEffect(() => {
-    if (!active) return;
-    let cancelled = false;
-    let settleTimer: ReturnType<typeof setTimeout> | undefined;
-    const refresh = () => {
-      void fetchTokenLimitStatus("")
-        .then((next) => {
-          if (!cancelled) setStatus(next);
-        })
-        .catch(() => {});
-    };
+    if (!active || !status?.settings.enabled) return;
+    let settleTimer: ReturnType<typeof setTimeout>;
     const onHistoryUpdated = () => {
       clearTimeout(settleTimer);
-      settleTimer = setTimeout(refresh, HISTORY_SETTLE_MS);
+      settleTimer = setTimeout(() => {
+        void fetchTokenLimitStatus("").catch(() => {});
+      }, HISTORY_SETTLE_MS);
     };
-    const onChanged = (event: Event) => {
-      const next = (event as CustomEvent<TokenLimitStatus>).detail;
-      if (next) setStatus(next);
-    };
-    refresh();
-    const interval = setInterval(refresh, REFRESH_MS);
     window.addEventListener(CHAT_HISTORY_UPDATED_EVENT, onHistoryUpdated);
-    window.addEventListener(TOKEN_LIMIT_CHANGED_EVENT, onChanged);
     return () => {
-      cancelled = true;
       clearTimeout(settleTimer);
-      clearInterval(interval);
       window.removeEventListener(CHAT_HISTORY_UPDATED_EVENT, onHistoryUpdated);
-      window.removeEventListener(TOKEN_LIMIT_CHANGED_EVENT, onChanged);
     };
-  }, [active]);
+  }, [active, status?.settings.enabled]);
 
-  if (!status?.warning) return null;
+  if (!active || !status?.warning) return null;
 
   const { used, reached } = status;
   const { limit } = status.settings;
@@ -84,12 +69,11 @@ export function TokenLimitNotice({ active }: { active: boolean }) {
   });
   const canOverride = reached && status.override === null;
 
+  const granted = reached && status.override === "granted";
   const allowOne = async () => {
     setBusy(true);
     try {
-      setStatus(
-        await overrideTokenLimit(t("settings.profile.tokenLimit.overrideError")),
-      );
+      await overrideTokenLimit(t("settings.profile.tokenLimit.overrideError"));
       toast.success(t("settings.profile.tokenLimit.overrideGranted"));
       setOpen(false);
     } catch (error) {
@@ -113,14 +97,14 @@ export function TokenLimitNotice({ active }: { active: boolean }) {
         onClick={() => setOpen(true)}
         className={cn(
           "h-[var(--studio-chat-control-height,34px)] shrink-0 px-2 text-ui-13p5",
-          reached
-            ? "text-destructive"
-            : "text-amber-600 dark:text-amber-400",
+          reached ? "text-destructive" : "text-amber-600 dark:text-amber-400",
         )}
       >
-        {reached
-          ? t("settings.profile.tokenLimit.chipReached")
-          : t("settings.profile.tokenLimit.chipWarning", { percent })}
+        {granted
+          ? t("settings.profile.tokenLimit.overrideGranted")
+          : reached
+            ? t("settings.profile.tokenLimit.chipReached")
+            : t("settings.profile.tokenLimit.chipWarning", { percent })}
       </Button>
       <AlertDialog
         open={open}
@@ -138,16 +122,18 @@ export function TokenLimitNotice({ active }: { active: boolean }) {
             <AlertDialogDescription>
               {canOverride
                 ? t("settings.profile.tokenLimit.overrideBody", { period })
-                : reached
-                  ? t("settings.profile.tokenLimit.reachedBody", {
-                      period,
-                      time: resetsAt,
-                    })
-                  : t("settings.profile.tokenLimit.warningBody", {
-                      percent,
-                      period,
-                      time: resetsAt,
-                    })}
+                : granted
+                  ? t("settings.profile.tokenLimit.overrideGranted")
+                  : reached
+                    ? t("settings.profile.tokenLimit.reachedBody", {
+                        period,
+                        time: resetsAt,
+                      })
+                    : t("settings.profile.tokenLimit.warningBody", {
+                        percent,
+                        period,
+                        time: resetsAt,
+                      })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <p className="text-sm text-muted-foreground">

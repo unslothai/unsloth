@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A plain transformers + PEFT model (AutoModelForCausalLM + get_peft_model, not FastLanguageModel)
-handed to an Unsloth trainer.
-
-GRPO died in _generate_and_score_completions on ``self.model.for_training``, which only Unsloth
-loaded models carry. SFT / GRPO with gradient checkpointing on (the Unsloth config default) died
-in the first backward: the generated trainers strip TRL's prepare_peft_model, the only place that
-made the frozen embedding output require grad for the reentrant checkpoint."""
-
 from __future__ import annotations
 
 import ast
@@ -93,8 +85,7 @@ def test_plain_peft_model_gets_input_grads_for_checkpointing():
 
     args = SimpleNamespace(gradient_checkpointing = True)
 
-    # Control: without the hook the reentrant checkpoint leaves the loss with no grad_fn on
-    # transformers 4.x (5.x enables input grads itself inside gradient_checkpointing_enable).
+    # Without the hook the loss has no grad_fn on transformers 4.x; 5.x enables input grads itself.
     control = _tiny_peft_model()
     if getattr(control, "_require_grads_hook", None) is None:
         with pytest.raises(RuntimeError, match = "does not require grad"):
@@ -104,7 +95,7 @@ def test_plain_peft_model_gets_input_grads_for_checkpointing():
     hooked_already = getattr(model, "_require_grads_hook", None) is not None
     assert prepare_plain_model_for_training(args, model) is (not hooked_already)
     assert getattr(model, "_require_grads_hook", None) is not None
-    # Idempotent: a second trainer on the same model does not stack hooks.
+    # A second trainer on the same model must not stack hooks.
     assert prepare_plain_model_for_training(args, model) is False
     _backward(model)
     lora_grads = [p.grad for n, p in model.named_parameters() if "lora_" in n]

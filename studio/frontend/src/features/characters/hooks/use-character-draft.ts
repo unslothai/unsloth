@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { errorMessage } from "@/lib/error-message";
 import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
@@ -11,16 +12,21 @@ import { useOpenCharacterChat } from "../actions";
 import { createCharacter, getCharacter, removeCharacterAvatar, updateCharacter, uploadCharacterAvatar } from "../api";
 import { applyAvatarChoice, type AvatarChoice } from "../avatar-upload";
 import { blankDraft, draftOf, toSavePayload } from "../draft";
+import { newAssistantSettings } from "../assistant-preferences-store";
 import { useCharactersStore } from "../store";
 import type { Character, CharacterDraft } from "../types";
 
-/** Loads a character (or a blank one), tracks unsaved edits, and saves the fields and portrait together. */
-export function useCharacterDraft(characterId: string | null) {
+function newDraft(kind: "character" | "assistant"): CharacterDraft {
+  const blank = blankDraft(kind);
+  return kind === "assistant" ? { ...blank, assistant: newAssistantSettings() } : blank;
+}
+
+export function useCharacterDraft(characterId: string | null, newKind: "character" | "assistant" = "character") {
   const t = useT();
   const navigate = useNavigate();
   const [original, setOriginal] = useState<Character | null>(null);
-  const [draft, setDraft] = useState<CharacterDraft | null>(characterId ? null : blankDraft());
-  const [baseline, setBaseline] = useState<string>(() => JSON.stringify(blankDraft()));
+  const [draft, setDraft] = useState<CharacterDraft | null>(characterId ? null : newDraft(newKind));
+  const [baseline, setBaseline] = useState<string>(() => JSON.stringify(newDraft(newKind)));
   const [avatar, setAvatar] = useState<AvatarChoice>(null);
   const [saving, setSaving] = useState(false);
   const [showErrors, setShowErrors] = useState(false);

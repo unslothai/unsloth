@@ -12,6 +12,7 @@ on:
       # rag_upload_ci.py also runs these tests and their conftest/helper imports.
       - 'studio/backend/tests/test_conversation_archive.py'
       - 'studio/backend/tests/conftest.py'
+      - 'unsloth/_onednn_amx_env.py'
       - 'tests/_shared/compile_cache_isolation.py'
       - 'studio/backend/loggers/**'
       - 'studio/frontend/tests/project-attachment*'

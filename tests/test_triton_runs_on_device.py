@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Flex attention is dropped on a ROCm card this Triton cannot build for (gfx101x on Triton 3.9)."""
-
 import sys
 import types
 from unittest import mock
@@ -14,7 +12,7 @@ import unsloth.models._utils as U
 
 @pytest.fixture(autouse = True)
 def _fresh_cache():
-    # macOS / Windows runners have no Triton; the probe itself is stubbed per test.
+    # macOS / Windows runners have no Triton.
     triton = sys.modules.get("triton") or types.ModuleType("triton")
     with (
         mock.patch.dict(U._TRITON_RUNS_ON_DEVICE, clear = True),
@@ -79,7 +77,6 @@ def test_a_card_triton_runs_on_keeps_flex():
 
 @pytest.mark.parametrize("current, expected", [(0, True), (1, False)])
 def test_only_the_current_card_is_probed(current, expected):
-    """Probing every visible card would open a HIP context on each of them."""
     cuda, hip = _hip(True, count = 2, current = current)
     patch, calls = _probe({0: True, 1: RuntimeError("PassManager::run failed")})
     with cuda, hip, patch:
@@ -104,8 +101,7 @@ def test_no_triton_keeps_the_old_answer():
 
 
 def test_the_probe_kernel_finds_triton_language_in_its_module_globals():
-    # Triton < 3.4 resolves a kernel's names through fn.__globals__ only: a kernel defined in the probe
-    # with a local `import triton.language as tl` fails with NameError and FlexAttention is turned off.
+    # Triton < 3.4 resolves kernel names via fn.__globals__: no local tl import.
     pytest.importorskip("triton.language")
     from unsloth.models._triton_probe_kernel import _add_one
 

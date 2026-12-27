@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import test from "node:test";
+import { buildCharacterPrompt, systemText } from "../src/features/characters/prompt/build.ts";
+import { composeChatInstructions } from "../src/features/chat/utils/agents-md.ts";
+import { readSrc } from "./helpers/kit.ts";
+import ts from "./helpers/typescript.mjs";
+
+const adapter = readSrc("features/chat/api/chat-adapter.ts");
+
+// Lifted from the adapter: importing it loads the whole chat page.
+const lifted = ["deepResearchRunSettings", "resolveChatInstructions", "withProjectInstructions", "instructionParts"].map((name) => {
+  const start = adapter.indexOf(`async function ${name}(`);
+  assert.ok(start >= 0, `${name} is no longer defined in chat-adapter.ts`);
+  return adapter.slice(start, adapter.indexOf("\n}\n", start) + 2);
+});
+const { outputText } = ts.transpileModule(lifted.join("\n"), { compilerOptions: { target: ts.ScriptTarget.ES2022 } });
+const stubs = {
+  composeChatInstructions,
+  parseExternalModelId: () => null,
+  buildResearchInferenceRequest: () => ({}),
+  pinnedCheckpoint: String,
+  servedCheckpoint: String,
+  resolveProjectId: async () => "p1",
+  projectHasSources: async () => false,
+  researchReasoningRequested: () => false,
+  resolveProjectInstructions: async () => "Use metric units.",
+  resolveAgentsMd: async () => ({ text: "" }),
+  resolveGlobalSystemPrompt: () => "Be kind.",
+  resolveSystemPromptVariables: (prompt: string) => prompt,
+  systemPromptClock: () => new Date(),
+  tabCloseRunFields: () => ({}),
+};
+const settings = new Function(...Object.keys(stubs), `${outputText}; return deepResearchRunSettings;`)(...Object.values(stubs));
+const runtime = {
+  params: { checkpoint: "unsloth/a-GGUF", systemPrompt: "Write punchy slogans.", systemVariables: "" },
+  researchMcpSources: [],
+  researchWebsitePolicy: { allowedDomains: [], blockedDomains: [] },
+};
+
+const instructionsFor = async (run: { assistant: boolean; researchSystem: string } | null) =>
+  (await settings(runtime, "thread-1", run)).instructions;
+
+test("a research run gets an assistant's prompt in its chat and the System prompt elsewhere", async () => {
+  const shared = "<project_instructions>\nUse metric units.\n</project_instructions>\n\nBe kind.\n\n";
+  const researchSystem = "You are Tutor. Always reply in Spanish.";
+  assert.equal(await instructionsFor({ assistant: true, researchSystem }), `${shared}${researchSystem}`);
+  assert.equal(await instructionsFor({ assistant: false, researchSystem }), `${shared}Write punchy slogans.`);
+  assert.equal(await instructionsFor(null), `${shared}Write punchy slogans.`);
+});
+
+test("a research run leaves out what the user wrote about themselves", () => {
+  const runtimeSource = readSrc("features/characters/chat-runtime.ts");
+  assert.match(runtimeSource, /researchSystem: systemText\(built\.sections\.filter\(\(section\) => section\.source !== "persona"\)\)/);
+  const tutor = {
+    id: "t", name: "Tutor", description: "Use short sentences.", personality: "", scenario: "", mesExample: "",
+    systemPrompt: "", postHistoryInstructions: "", depthPrompt: null, characterBook: null, assistant: true,
+  };
+  const built = buildCharacterPrompt({
+    cast: [tutor], speakerId: "t", persona: { name: "Sam", description: "Takes sertraline." }, scene: {},
+    history: [{ role: "user", text: "Hi" }],
+  });
+  assert.equal(built.system, systemText(built.sections));
+  assert.match(built.system, /sertraline/);
+  const research = systemText(built.sections.filter((section) => section.source !== "persona"));
+  assert.match(research, /Use short sentences\./);
+  assert.doesNotMatch(research, /sertraline|\(you\)/);
+});
+
+test("the page's hand-off and the settings kept for a recovered one both pass the chat's assistant", () => {
+  const calls = adapter.match(/await deepResearchRunSettings\([^)]*\)/g) ?? [];
+  assert.equal(calls.length, 2);
+  for (const call of calls) assert.match(call, /characterRun/);
+  assert.match(readSrc("features/chat/runtime-provider.tsx"), /const saved = lastRun\.requestPayload\.research_handoff;[\s\S]*?createResearchRun\(\{\s*\.\.\.saved,/);
+});

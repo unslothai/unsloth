@@ -7,7 +7,7 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
-import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/ui/number-input";
 import {
   Select,
   SelectContent,
@@ -38,12 +38,14 @@ export function DrafterSection(): ReactElement | null {
       eligible: drafterEligible(state),
       capability: state.drafterCapability,
       enabled: state.drafterEnabled,
+      strategy: state.drafterStrategy,
       dataSource: state.drafterDataSource,
       maxExamples: state.drafterMaxExamples,
       epochs: state.drafterEpochs,
       learningRate: state.drafterLearningRate,
       draftSteps: state.drafterDraftSteps,
       setEnabled: state.setDrafterEnabled,
+      setStrategy: state.setDrafterStrategy,
       setDataSource: state.setDrafterDataSource,
       setMaxExamples: state.setDrafterMaxExamples,
       setEpochs: state.setDrafterEpochs,
@@ -64,15 +66,25 @@ export function DrafterSection(): ReactElement | null {
       ? store.capability
       : null;
   const supported = capability?.supported === true;
+  // Picker shows where DSpark applies, or where it is chosen, so it can be undone.
+  const dsparkAvailable = capability?.dspark === true;
+  const dsparkChosen = store.strategy === "dspark";
+  const showStrategy = supported && (dsparkAvailable || dsparkChosen);
   const helper = !capability
     ? t("studio.params.drafterChecking")
     : !supported
       ? t("studio.params.drafterUnavailable", {
           reason: capability.reason ?? "",
         })
-      : capability.has_native_mtp
-        ? t("studio.params.drafterRetrainMtp")
-        : t("studio.params.drafterEagle3");
+      : dsparkChosen
+        ? dsparkAvailable
+          ? t("studio.params.drafterDspark")
+          : t("studio.params.drafterUnavailable", {
+              reason: capability.dspark_reason ?? "",
+            })
+        : capability.has_native_mtp
+          ? t("studio.params.drafterRetrainMtp")
+          : t("studio.params.drafterEagle3");
 
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
@@ -107,6 +119,31 @@ export function DrafterSection(): ReactElement | null {
           </div>
           {store.enabled && supported && (
             <>
+              {showStrategy && (
+                <ParamsRow label={t("studio.params.drafterStrategy")}>
+                  <Select
+                    value={dsparkChosen ? "dspark" : "auto"}
+                    onValueChange={(value) =>
+                      store.setStrategy(value === "dspark" ? "dspark" : "auto")
+                    }
+                  >
+                    <SelectTrigger
+                      className="w-56"
+                      data-testid="drafter-strategy"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="auto">
+                        {t("studio.params.drafterStrategyAuto")}
+                      </SelectItem>
+                      <SelectItem value="dspark" disabled={!dsparkAvailable}>
+                        {t("studio.params.drafterStrategyDspark")}
+                      </SelectItem>
+                    </SelectContent>
+                  </Select>
+                </ParamsRow>
+              )}
               <ParamsRow label={t("studio.params.drafterDataSource")}>
                 <Select
                   value={store.dataSource}
@@ -130,8 +167,7 @@ export function DrafterSection(): ReactElement | null {
                 </Select>
               </ParamsRow>
               <ParamsRow label={t("studio.params.drafterMaxExamples")}>
-                <Input
-                  type="number"
+                <NumberInput
                   step="100"
                   min="16"
                   max="100000"
@@ -143,8 +179,7 @@ export function DrafterSection(): ReactElement | null {
                 />
               </ParamsRow>
               <ParamsRow label={t("studio.params.drafterEpochs")}>
-                <Input
-                  type="number"
+                <NumberInput
                   step="0.5"
                   min="0.1"
                   max="20"
@@ -156,8 +191,7 @@ export function DrafterSection(): ReactElement | null {
                 />
               </ParamsRow>
               <ParamsRow label={t("studio.params.drafterLearningRate")}>
-                <Input
-                  type="number"
+                <NumberInput
                   step="0.00001"
                   min="0"
                   placeholder={t("studio.params.drafterLearningRateDefault")}
@@ -175,8 +209,7 @@ export function DrafterSection(): ReactElement | null {
                 />
               </ParamsRow>
               <ParamsRow label={t("studio.params.drafterDraftSteps")}>
-                <Input
-                  type="number"
+                <NumberInput
                   step="1"
                   min="1"
                   max="8"

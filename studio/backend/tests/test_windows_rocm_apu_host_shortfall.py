@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Windows ROCm APU carve-out credit at the launch-time host-shortfall preflight (#18805)."""
+"""Windows ROCm APU carve-out credit at the host-shortfall preflight (#18805)."""
 
 from __future__ import annotations
 
@@ -21,7 +21,6 @@ _GiB = 1024**3
 
 @pytest.fixture
 def apu_preflight(tmp_path, monkeypatch):
-    """The reporter's GGUF/lazy/device readings with isolated host probes."""
     backend, gguf = _backend(tmp_path, vulkan = False, memory = [(0, 19_000, 96 * 1024)])
     _restore_host_guard(backend)
     monkeypatch.setattr(llama_cpp_module, "sys", SimpleNamespace(platform = "win32"))
@@ -34,7 +33,7 @@ def apu_preflight(tmp_path, monkeypatch):
     backend.probe_server_capabilities = lambda _binary: {}
     backend._host_offload_warning_opted_out = lambda: False
     backend._host_offload_shortfall_message = (
-        lambda offload, _avail: "host shortfall" if offload > 18 * _GiB else None
+        lambda offload, _avail, **_kw: "host shortfall" if offload > 18 * _GiB else None
     )
     backend._available_system_memory_mib = lambda: 20_000
     backend._cgroup_available_memory_mib = lambda: None
@@ -55,7 +54,6 @@ def apu_preflight(tmp_path, monkeypatch):
 
 
 def test_verified_carveout_prevents_false_shortfall(apu_preflight):
-    """Use complete model bytes in the verifier, preserving original argv."""
     backend, argv = apu_preflight
     calls = []
     backend._windows_rocm_apu_carve_out_credit = lambda size, **kw: (
@@ -80,7 +78,6 @@ def test_verified_carveout_prevents_false_shortfall(apu_preflight):
 
 
 def test_carveout_is_max_not_sum(apu_preflight):
-    """A verified 35 GiB pool plus 19,000 MiB reading must not be added."""
     backend, argv = apu_preflight
     backend._windows_rocm_apu_carve_out_credit = lambda *a, **kw: 35 * _GiB
     assert (
@@ -106,7 +103,6 @@ def test_carveout_is_max_not_sum(apu_preflight):
     ],
 )
 def test_ineligible_launch_never_uses_carveout(apu_preflight, monkeypatch, case):
-    """No carve-out credit when GPU ownership cannot be verified."""
     backend, argv = apu_preflight
     probes = []
     backend._windows_rocm_apu_carve_out_credit = lambda *a, **kw: (probes.append(True), 61 * _GiB)[
@@ -131,7 +127,6 @@ def test_ineligible_launch_never_uses_carveout(apu_preflight, monkeypatch, case)
 
 
 def test_failed_verification_keeps_host_guard(apu_preflight):
-    """Missing counters or registry attribution cannot suppress a warning."""
     backend, argv = apu_preflight
 
     def unavailable(*_args, **_kwargs):
@@ -150,7 +145,7 @@ def test_failed_verification_keeps_host_guard(apu_preflight):
 
 
 def test_a_load_that_fits_never_runs_the_verifier(apu_preflight):
-    """The verifier spawns WDDM counter reads; a load the free reading already holds skips it."""
+    """The verifier spawns WDDM counter reads."""
     backend, argv = apu_preflight
     probes = []
     backend._windows_rocm_apu_carve_out_credit = lambda *a, **kw: (probes.append(True), 0)[1]

@@ -1,16 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A gradient checkpoint replay of a Llama-style decoder layer skips the fused LoRA MLP's down projection.
-
-The replay only rebuilds what LoRA_MLP saves (X, e, g). The down output feeds residual + i, the layer's
-output, which is the checkpoint's output: its nested backward reads only the incoming gradient, never the
-value. So the replay may return an unfilled tensor there. The tests fill it with NaN and check every LoRA
-gradient and the input gradient are bitwise equal to the replay that runs the down projection, with the
-skip counted once per layer per backward. Anything that could read the value turns the skip off: a
-checkpoint wrapping more than one layer, forward hooks, LoRA dropout / bias, or a traced block.
-"""
-
 from __future__ import annotations
 
 import functools
@@ -38,18 +28,15 @@ def _swiglu_fg_reference(e, g):
 
 @pytest.fixture(autouse = True)
 def _torch_swiglu(monkeypatch):
-    # The SwiGLU kernels are Triton; the traced reference is the same math on any device.
     monkeypatch.setattr(fast_lora, "swiglu_fg_kernel", _swiglu_fg_reference)
     monkeypatch.setattr(fast_lora, "swiglu_DWf_DW_dfg_kernel", _DWf_DW_dfg_traced)
     monkeypatch.setattr(fast_lora, "_SKIPPED_FILL", float("nan"))
     monkeypatch.setattr(fast_lora, "_SKIP_DOWN_ENABLED", True)
-    # The fast decoder layer Unsloth installs on Llama / Qwen2 / Qwen3 / Mistral.
     from transformers.models.llama.modeling_llama import LlamaDecoderLayer
     from transformers.models.qwen3.modeling_qwen3 import Qwen3DecoderLayer
 
     import unsloth.models.llama as llama
 
-    # The RMSNorm kernel is Triton too; the module's own forward is the same math.
     monkeypatch.setattr(llama, "fast_rms_layernorm", lambda norm, X, **kwargs: norm(X))
     monkeypatch.setattr(LlamaDecoderLayer, "forward", LlamaDecoderLayer_fast_forward)
     monkeypatch.setattr(Qwen3DecoderLayer, "forward", LlamaDecoderLayer_fast_forward)
@@ -59,8 +46,6 @@ def _torch_swiglu(monkeypatch):
 
 
 class _Attention(torch.nn.Module):
-    """transformers' attention, returning the 3-tuple the fast decoder layer unpacks."""
-
     def __init__(self, attn):
         super().__init__()
         self.attn = attn
@@ -123,19 +108,19 @@ def _model(
 
 
 def _hf_checkpoint(layer, hidden, pe, checkpoint):
-    # transformers' GradientCheckpointingLayer: partial(super().__call__, **kwargs).
+    # transformers' GradientCheckpointingLayer call shape.
     return checkpoint(
         functools.partial(torch.nn.Module.__call__.__get__(layer), position_embeddings = pe), hidden
     )
 
 
 def _forward_partial(layer, hidden, pe, checkpoint):
-    # transformers >= 5.23 / Unsloth block compile: partial(forward, self, **kwargs).
+    # Call shape of transformers >= 5.23 and Unsloth block compile.
     return checkpoint(functools.partial(type(layer).forward, layer, position_embeddings = pe), hidden)
 
 
 def _custom_forward(layer, hidden, pe, checkpoint):
-    # LlamaModel_fast_forward on older transformers: a closure tagged with its module.
+    # LlamaModel_fast_forward's closure on older transformers.
     def custom_forward(*inputs):
         return layer(*inputs, position_embeddings = pe)
 
@@ -144,7 +129,6 @@ def _custom_forward(layer, hidden, pe, checkpoint):
 
 
 def _two_layer_segment(layers, hidden, pe, checkpoint):
-    # One checkpoint over two layers: the first layer's output is read by the second, so no skip.
     def both(x):
         x = layers[0](x, position_embeddings = pe)[0]
         return layers[1](x, position_embeddings = pe)
@@ -161,7 +145,6 @@ def _offloaded_checkpoint(function, *args):
 
 
 def _smart_checkpoint(function, *args):
-    # use_gradient_checkpointing = "unsloth": the offloading CheckpointFunction.
     zoo_gc.initialize_unsloth_gradient_checkpointing(torch.float32)
     return zoo_gc.UnslothCheckpointFunction.apply(function, True, *args)
 
@@ -171,7 +154,7 @@ CHECKPOINTS = {
     "offloaded": _offloaded_checkpoint,
     "smart": _smart_checkpoint,
 }
-# The offloading checkpointer stages through CUDA buffers; on CPU it runs only where CUDA exists.
+# The offloading checkpointer stages through CUDA buffers.
 CHECKPOINT_PARAMS = [
     pytest.param(name, marks = pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs CUDA"))
     if name == "smart"
@@ -232,7 +215,6 @@ def test_replay_skips_down_projection_bitwise(arch, checkpoint, call):
     head = _run(model, inner, CALLS[call], CHECKPOINTS[checkpoint], skip = True)
     assert fast_lora.MLP_DOWN_SKIP_STATS["skipped"] == N_LAYERS
     _assert_bitwise(base, head)
-    # Same gradients as no checkpointing at all (the replay is the forward).
     model.zero_grad(set_to_none = True)
     plain = _run(
         model, inner, lambda layer, h, pe, _: layer(h, position_embeddings = pe), None, skip = True
@@ -261,7 +243,7 @@ def test_forward_hook_turns_skip_off():
     finally:
         handle.remove()
     assert fast_lora.MLP_DOWN_SKIP_STATS["skipped"] == N_LAYERS - 1
-    assert all(v == v for v in seen)  # the hooked layer's replay output is real, never NaN
+    assert all(v == v for v in seen)
     _assert_bitwise(base, head)
 
 
@@ -285,7 +267,6 @@ def test_no_skip_outside_a_replay():
 
 
 def test_traced_layer_has_no_graph_break():
-    # Block compile traces the decoder layer and (torch >= 2.11) the fused LoRA MLP: the skip folds away.
     model, inner = _model("qwen3")
     layer = inner.layers[0]
     torch.manual_seed(0)
@@ -293,7 +274,7 @@ def test_traced_layer_has_no_graph_break():
     pe = inner.rotary_emb(x, torch.arange(SEQ).unsqueeze(0))
     compiled = torch.compile(
         lambda h: LlamaDecoderLayer_fast_forward(layer, h, position_embeddings = pe)[0],
-        # Before torch 2.11 the fused LoRA functions are dynamo-disabled, so the block splits there anyway.
+        # Before torch 2.11 the fused LoRA functions are dynamo-disabled, so the block splits.
         fullgraph = fast_lora.TRACE_LORA_FUNCTIONS,
         backend = "aot_eager",
     )
@@ -303,8 +284,7 @@ def test_traced_layer_has_no_graph_break():
 
 
 def test_only_the_post_norm_free_layer_arms():
-    # Llama and Gemma arm the skip: their MLP output feeds only the layer output; Gemma 2 / 3
-    # (post-FFN norm reads it), Cohere / Granite, Falcon-H1 (no fused LoRA MLP) and MoE never arm.
+    # Gemma 2 / 3 must not arm: their post-FFN norm reads the MLP output.
     import inspect
     import unsloth.models as models
 
@@ -322,8 +302,7 @@ def test_only_the_post_norm_free_layer_arms():
     ):
         module = __import__(f"unsloth.models.{name}", fromlist = ["_"])
         for fn_name, fn in vars(module).items():
-            # torch.compile parks graph-break continuations (`__resume_at_<offset>_<n>`) in the compiled function's
-            # module globals, and their source is that function's, so a compile earlier in the worker adds a copy.
+            # torch.compile may add __resume_at_* copies with the same source to module globals.
             if (
                 inspect.isfunction(fn)
                 and fn.__module__ == module.__name__

@@ -17,7 +17,7 @@ export {
 } from "./greeting";
 export { resizeImageFileToDataUrl } from "./utils/resize-image-file";
 export {
-  TOKEN_LIMIT_CHANGED_EVENT,
+  subscribeTokenLimit,
   type TokenLimitSettings,
   type TokenLimitStatus,
   fetchTokenLimitStatus,

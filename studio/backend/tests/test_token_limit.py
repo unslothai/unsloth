@@ -9,6 +9,7 @@ import sqlite3
 import time
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -47,6 +48,7 @@ def _charge(
             total_tokens = total,
             created_at = at if at is not None else _now_ms(),
             via_api_key = api_key,
+            metered = True,
         )
     )
 
@@ -256,6 +258,7 @@ def _durable_run(spent: int) -> None:
         ("refused", True),
         ("failed_empty", True),
         ("generated_then_failed", False),
+        ("abrupt", False),
         ("completed", False),
     ],
 )
@@ -271,7 +274,7 @@ def test_a_durable_run_refunds_its_override_only_when_it_generated_nothing(
     monitor = ApiMonitor()
     monkeypatch.setattr(inference, "api_monitor", monitor)
 
-    async def produce(payload, request, subject, *, cancel_on_disconnect):
+    async def produce(payload, request, subject, *, cancel_on_disconnect, **kwargs):
         assert runs.TOKEN_LIMIT_OVERRIDE_FIELD not in (payload.model_extra or {})
         if outcome == "refused":
             raise HTTPException(status_code = 400, detail = "No model loaded")
@@ -281,6 +284,8 @@ def test_a_durable_run_refunds_its_override_only_when_it_generated_nothing(
             if outcome != "failed_empty":
                 monitor.append_reply(entry, "partial answer")
                 yield 'data: {"choices": [{"delta": {"content": "partial answer"}}]}\n\n'
+            if outcome == "abrupt":
+                raise ConnectionResetError
             if outcome == "completed":
                 monitor.finish(entry)
                 yield "data: [DONE]\n\n"
@@ -370,6 +375,24 @@ def test_cancelling_a_queued_run_refunds_its_override():
     assert not _refused()
 
 
+def test_retrying_a_durable_request_does_not_spend_a_second_override():
+    from .test_chat_generation_runs import _run_body, _seed_thread, _speaker_client
+
+    _seed_thread()
+    _reach_cap()
+    with _speaker_client() as client:
+        url = "/api/chat-generation-runs"
+        assert client.post(url, json = _run_body()).status_code == 429
+        token_limit.grant_override()
+        for created in (True, False):
+            response = client.post(url, json = _run_body())
+            assert response.status_code == 202, response.text
+            assert response.json()["created"] is created
+    assert _refused()
+    runs.request_cancel("run-1")
+    assert not _refused() and _refused()
+
+
 def test_settings_reads_stay_fresh_across_keeper_lifetimes():
     studio_db.upsert_app_settings({"token_limit": {"limit": 100}})
     assert token_limit.load_settings()["limit"] == 100
@@ -444,6 +467,7 @@ def test_a_refund_runs_in_the_account_that_spent_the_override(monkeypatch):
     from utils.account_context import bind_account, reset_account
 
     monkeypatch.setattr(token_limit, "enforce", lambda: 1)
+    monkeypatch.setattr(token_limit, "active", AsyncMock(return_value = True))
     claim = {"spent": None, "generated": False}
     token = bind_account(AccountContext("acct-preview", "u"))
     with override_claim_scope(claim):
@@ -452,3 +476,84 @@ def test_a_refund_runs_in_the_account_that_spent_the_override(monkeypatch):
     asyncio.run(token_limit.refund_if_unused(claim, failed = True))
     asyncio.run(token_limit.refund_if_unused({"spent": 1, "generated": False}, failed = True))
     assert accounts == ["acct-preview", current_account_id()]
+
+
+def test_off_preserves_api_receipts_and_does_not_meter_chats(monkeypatch):
+    token_limit.update_settings({"enabled": False})
+    rows = []
+    monitor = ApiMonitor(terminal_callback = rows.append)
+    monkeypatch.setattr(
+        token_limit, "load_settings", lambda: pytest.fail("unexpected database read")
+    )
+    for api in (False, True):
+        assert not asyncio.run(token_limit.admit(None))
+        entry = monitor.start(
+            endpoint = "/v1/chat/completions",
+            method = "POST",
+            model = "m",
+            prompt = "prompt",
+            subject = "owner",
+            via_api_key = api,
+        )
+        monitor.append_reply(entry, "not reported")
+        monitor.finish(entry)
+    [receipt] = rows
+    assert receipt.via_api_key and receipt.total_tokens == 0 and not receipt.metered
+
+
+def test_pending_usage_counts_before_and_after_writer_commit():
+    import threading
+    from storage.api_usage_db import ApiUsageWriter
+    from storage.token_usage_ledger import reset_window
+
+    _enable(limit = 10)
+    release = threading.Event()
+
+    def stalled(receipt):
+        assert release.wait(10)
+        return record_api_usage(receipt)
+
+    writer = ApiUsageWriter(stalled)
+    monitor = ApiMonitor(terminal_callback = writer.submit)
+    try:
+        for via_api_key in (False, True):
+            entry = monitor.start(
+                endpoint = "/v1/chat/completions",
+                method = "POST",
+                model = "m",
+                prompt = "prompt",
+                subject = "owner",
+                via_api_key = via_api_key,
+            )
+            monitor.set_usage(entry, prompt_tokens = 2, completion_tokens = 3)
+            monitor.finish(entry)
+            monitor.finish(entry)
+        assert _refused() and _used() == 10
+    finally:
+        release.set()
+        assert writer.stop()
+    assert _used() == 10
+    reset_window()
+    assert _used() == 10
+
+
+def test_one_winner_for_concurrent_requests():
+    from concurrent.futures import ThreadPoolExecutor
+
+    _reach_cap()
+    token_limit.grant_override()
+    with ThreadPoolExecutor(max_workers = 4) as pool:
+        assert list(pool.map(lambda _: _refused(), range(8))).count(False) == 1
+
+
+def test_accounts_have_separate_usage_and_switches():
+    from utils.account_context import AccountContext, run_as
+
+    _reach_cap()
+    other = AccountContext("acct-other", "other")
+    assert not run_as(other, token_limit.enabled)
+    run_as(other, _enable, limit = 100)
+    run_as(other, _charge, 25)
+    assert run_as(other, _used) == 25
+    assert not run_as(other, _refused)
+    assert _used() == 100 and _refused()
