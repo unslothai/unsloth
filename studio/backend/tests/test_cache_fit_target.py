@@ -764,3 +764,118 @@ def test_qwen4_on_small_vulkan_cards_drafts_with_room_and_kept_buffer_plans(tmp_
             assert plans_env not in rows[arm]["env_added"], (quant, card, arm)
         for arm in ("vkuser", "vkf16", "vkcache"):
             assert flags[arm][0] not in ("896", "960", "1024"), (quant, card, arm)
+
+
+SMALL_RADEONS = {  # model, card, RAM: --fit-target, prompt groups, room for graphs, drafts
+    ("iq3xxs", "v08", 32): ("864", "416", "416", "2"),
+    ("iq3xxs", "v08", 64): ("864", "416", "416", "2"),
+    ("iq3xxs", "v10", 32): ("832", "416", "416", "1"),
+    ("iq3xxs", "v12", 32): ("864", "544", "416", "2"),
+    ("q4kxl", "v08", 32): ("864", "416", "416", None),
+    ("q4kxl", "v10", 32): ("928", "416", "416", "2"),
+    ("q4kxl", "v12", 32): ("864", "544", "416", "2"),
+    ("q4kxl", "v08", 64): ("864", "416", "416", "2"),
+    ("q4kxl", "v10", 64): ("864", "416", "416", "2"),
+}
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_qwen4_on_small_radeons_keeps_room_and_drafts(tmp_path):
+    wait = {"card": "AMD Radeon AI PRO R9700"}
+    arms = {
+        "small": wait,
+        "smallchat": {**wait, "chat_only": True},
+        "smallx8": {**wait, "amd_link_gbps": 15.752},
+        "smallnodraft": {**wait, "env": {"UNSLOTH_QWEN4_MTP_ROCM": "0"}},
+        "smalloff": {**wait, "env": {"UNSLOTH_MOE_PROMPT_FREE_FLOOR": "0"}},
+        "smalloldlib": {**wait, "lib_without": ("GGML_HIP_FREE_WAIT_MS",)},
+        "smallrx6000": {**wait, "card": "AMD Radeon RX 6700 XT", "chat_only": True},
+        "smallrx7000": {**wait, "card": "AMD Radeon RX 7700 XT", "chat_only": True},
+        "smallother": {**wait, "card": "AMD Radeon RX 7700S", "chat_only": True},
+    }
+    # A 32 GB card that other programs fill: 3% of it stays free, more than was measured, so neither room nor drafter.
+    free = {"v08": 7842, "v10": 9872, "v12": 11891}
+    for name, mib in free.items():
+        busy = {**wait, "total_mib": 32752, "free_mib": mib, "n_parallel": 1}
+        arms["busy" + name] = busy
+        arms["busyoff" + name] = {**busy, "env": {"UNSLOTH_QWEN4_MTP_ROCM": "0"}}
+    cell = "rocm-linux|qwen4_35b_a3b_{}|{}|g4|r{}|{}".format
+    ids = [cell(*key, arm) for key in SMALL_RADEONS for arm in arms]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    plans = H.plan_variants(tmp_path, [(ids, {}, release)], {**H.PROFILES, **arms})[0]
+
+    def drafts(row):
+        assert (H.flag(row["argv"], "--spec-type") == "draft-mtp") == (
+            "--spec-draft-n-max" in row["argv"]
+        )
+        return H.flag(row["argv"], "--spec-draft-n-max")
+
+    for key, (target, floor, graphs, n_max) in SMALL_RADEONS.items():
+        row = {arm: plans[cell(*key, arm)][0] for arm in arms}
+        new, env = row["small"], row["small"]["env_added"]
+        assert H.flag(new["argv"], "--fit-target") == target, key
+        room = ("LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "GGML_CUDA_GRAPH_RESERVE_MIB")
+        assert [env.get(x) for x in room] == [floor, graphs], key
+        assert drafts(new) == n_max, key
+        assert H.normalize(row["smallchat"]["argv"], None) == H.normalize(new["argv"], None), key
+        assert [row["smallchat"]["env_added"].get(x) for x in room] == [floor, graphs], key
+        before = drafts(row["smalloff"])
+        for arm in ("smallx8", "smallnodraft"):  # the room stays, only the new drafter goes
+            assert drafts(row[arm]) == before and room[0] in row[arm]["env_added"], (key, arm)
+        for arm in ("smallrx6000", "smallrx7000"):
+            assert H.flag(row[arm]["argv"], "--fit-target") == target, (key, arm)
+            assert [row[arm]["env_added"].get(x) for x in room] == [floor, graphs], (key, arm)
+            assert drafts(row[arm]) == n_max, (key, arm)
+        for arm in ("smalloff", "smalloldlib", "smallother"):
+            assert drafts(row[arm]) == before, (key, arm)
+            assert H.flag(row[arm]["argv"], "--fit-target") == "512", (key, arm)
+            assert not any(x in row[arm]["env_added"] for x in room), (key, arm)
+        busy, plain = row["busy" + key[1]], row["busyoff" + key[1]]
+        assert H.flag(busy["argv"], "--fit-target") == "982", key
+        assert H.normalize(busy["argv"], None) == H.normalize(plain["argv"], None), key
+        assert busy["env_added"].items() ^ plain["env_added"].items() <= {
+            ("UNSLOTH_QWEN4_MTP_ROCM", "0")
+        }, key
+        for flag in ("-c", "--parallel", "--ubatch-size", "--cache-type-k", "--cache-ram"):
+            assert H.flag(new["argv"], flag) == H.flag(row["smalloff"]["argv"], flag), (key, flag)
+
+
+def test_radeon_link_counts_the_slowest_bridge(tmp_path):
+    def device(path, **files):
+        path.mkdir(parents = True, exist_ok = True)
+        for name, text in files.items():
+            (path / name).write_text(text + "\n")
+        return path
+
+    def link(speed, width):
+        return {"max_link_speed": f"{speed} GT/s PCIe", "current_link_width": str(width)}
+
+    def host(
+        name,
+        root_port,
+        gib = 16,
+        root = None,
+    ):
+        base = tmp_path / name
+        port = device(base / "pci" / (root or "port"), **link(*root_port))
+        card = device(
+            port / "switch" / "card",
+            vendor = "0x1002",
+            mem_info_vram_total = str(gib << 30),
+            **link("32.0", 16),
+        )
+        device(card.parent, **link("32.0", 16))
+        entry = base / "drm" / f"card{len(list((base / 'drm').glob('*')))}"
+        entry.mkdir(parents = True)
+        (entry / "device").symlink_to(card)
+        return str(base / "drm")
+
+    read = L.LlamaCppBackend._amd_host_link_gbps
+    assert read(host("x16", ("16.0", 16))) == pytest.approx(31.5, abs = 0.1)
+    assert read(host("x8", ("16.0", 8))) == pytest.approx(15.75, abs = 0.1)
+    assert read(host("odd", ("Unknown", 16))) is None
+    assert read(str(tmp_path / "none")) is None
+    host("igpu", ("16.0", 16))
+    assert read(host("igpu", ("8.0", 1), gib = 1, root = "b")) == pytest.approx(31.5, abs = 0.1)
+    host("two", ("16.0", 16))
+    assert read(host("two", ("8.0", 1), root = "b")) is None

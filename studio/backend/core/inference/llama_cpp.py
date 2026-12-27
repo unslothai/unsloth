@@ -7789,6 +7789,9 @@ _QWEN4_MTP_LINK_FLOOR_ENV = "UNSLOTH_QWEN4_MTP_LINK_FLOOR"
 _QWEN4_MTP_LINK_FLOOR_SHARE = 0.2
 _QWEN4_MTP_LINK_FLOOR_GBPS = 30.0
 _QWEN4_MTP_LINK_FLOOR_UBATCH = 1536
+# The same on Radeon cards with ROCm that keep room for it, measured over PCIe 4 x16.
+_QWEN4_MTP_ROCM_ENV = "UNSLOTH_QWEN4_MTP_ROCM"
+_QWEN4_ROCM_DRAFT_MIN_LINK_GBPS = 30.0
 # Auto context stops where KV and MTP would leave the cache under this share of routed expert bytes.
 _QWEN4_SPILL_MIN_CACHE_SHARE = 0.4
 _QWEN4_COUNTED_OTHERS_MIN_CACHE_SHARE = 0.25
@@ -15441,6 +15444,25 @@ _HIP_LISTED_ARCH_BY_NAME = {
     "AMD Radeon RX 9070": "gfx1201",
     "AMD Radeon RX 9070 GRE": "gfx1201",
     "AMD Radeon RX 9060 XT": "gfx1200",
+    "AMD Radeon RX 7900 XTX": "gfx1100",
+    "AMD Radeon RX 7900 XT": "gfx1100",
+    "AMD Radeon RX 7900 GRE": "gfx1100",
+    "AMD Radeon RX 7800 XT": "gfx1101",
+    "AMD Radeon RX 7700 XT": "gfx1101",
+    "AMD Radeon RX 7700": "gfx1101",
+    "AMD Radeon RX 7600 XT": "gfx1102",
+    "AMD Radeon RX 7600": "gfx1102",
+    "AMD Radeon RX 6950 XT": "gfx1030",
+    "AMD Radeon RX 6900 XT": "gfx1030",
+    "AMD Radeon RX 6800 XT": "gfx1030",
+    "AMD Radeon RX 6800": "gfx1030",
+    "AMD Radeon PRO W6800": "gfx1030",
+    "AMD Radeon RX 6750 XT": "gfx1031",
+    "AMD Radeon RX 6700 XT": "gfx1031",
+    "AMD Radeon RX 6700": "gfx1031",
+    "AMD Radeon RX 6650 XT": "gfx1032",
+    "AMD Radeon RX 6600 XT": "gfx1032",
+    "AMD Radeon RX 6600": "gfx1032",
 }
 _HIP_LISTED_GFX1151_RE = re.compile(
     r"(?<![\w-])radeon(?:\(tm\))?\s+80(?:[456]0|65)s(?!\w)", re.IGNORECASE
@@ -16907,7 +16929,7 @@ class _PromptFreeFloor(NamedTuple):
     free_mib: tuple
     floor_mib: int
     graph_reserve_mib: Optional[int] = None
-    # (context, micro-batch, K/V type, drafter) it was measured with, None for every launch
+    # (context, micro-batch or None = no flag, K/V type, drafter) it was measured with, None for every launch
     launch: Optional[tuple] = None
     no_drafter: bool = False
     pinned: bool = False
@@ -16916,11 +16938,25 @@ class _PromptFreeFloor(NamedTuple):
     fit_target: Optional[int] = None
     beside: Optional[str] = None
     cuda_sms: frozenset = frozenset()
-    hip_archs: frozenset = frozenset()
+    hip_archs: frozenset = frozenset()  # set: a ROCm row
+    # Auto drafts here from this link speed in GB/s, although few experts fit on the card
+    draft_min_link_gbps: Optional[float] = None
 
 
 # Without this wait the ROCm driver still counts freed memory for a few ms and the card fills up.
 _HIP_FREE_WAIT_ENV = "GGML_HIP_FREE_WAIT_MS"
+
+
+def _fit_target_in_row(target: Optional[str], row: _PromptFreeFloor) -> bool:
+    # 992 and 1120: what a ROCm launch that lends K/V has already.
+    lends = ("992", "1120") if row.hip_archs else ()
+    return target in ("512", str(row.fit_target), *lends)
+
+
+def _launch_in_row(launch: tuple, row: _PromptFreeFloor) -> bool:
+    ctx, *rest = row.launch
+    low, high = ctx if isinstance(ctx, tuple) else (ctx, ctx)
+    return low <= (launch[0] or 0) <= high and tuple(rest[:2]) == tuple(launch[1:])
 
 
 def _prompt_free_floor_launch(
@@ -16949,17 +16985,14 @@ def _prompt_free_floor_launch(
         low, high = ctx if isinstance(ctx, tuple) else (ctx, ctx)
         if (
             not (have.isdigit() and low <= int(have) <= high)
-            or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != str(ubatch)
+            or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != (str(ubatch) if ubatch else None)
             or _effective_main_cache_types(cmd, env) != (kv, kv)
             or drafts != ({spec} if spec else set())
             or _LM_GROW_FLOOR_ENV in env
         ):
             return False
     if row.fit_target:
-        target = _last_flag_value(cmd, frozenset({"--fit-target", "-fitt"}))
-        # 992 and 1120: what a ROCm launch that lends K/V has already.
-        lends = ("992", "1120") if row.hip_archs else ()
-        if target not in ("512", str(row.fit_target), *lends):
+        if not _fit_target_in_row(_last_flag_value(cmd, frozenset({"--fit-target", "-fitt"})), row):
             return False
         if not fit_is_effectively_on(cmd, env):
             return False
@@ -18077,6 +18110,15 @@ def _qwen4_q4_mtp_on_gpu(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+# Radeon cards with 8 to 12 GB free that keep room for long prompts and draft: measured on an R9700 and a W6800 held to
+# size. RX 7000 gets the same, not measured.
+_QWEN4_SMALL_RADEON_ARCHS = frozenset(
+    {
+        *("gfx1030", "gfx1031", "gfx1032"),
+        *("gfx1100", "gfx1101", "gfx1102"),
+        *("gfx1200", "gfx1201"),
+    }
+)
 # llama.cpp adds prompt groups, each needing more memory, until this much is free (128 by default).
 _PROMPT_FREE_FLOORS = (
     _PromptFreeFloor(
@@ -18225,6 +18267,106 @@ _PROMPT_FREE_FLOORS = (
         fit_target = 992,
         hip_archs = frozenset({"gfx1200", "gfx1201"}),
     ),
+    # Without this room 14 to 36 MiB stayed free. The context goes with the free memory of the card.
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[1],
+        _KV_LEND_FREE_MIB_8,
+        416,
+        416,
+        launch = (32768, 1024, "f16", "draft-mtp"),
+        fit_target = 864,
+        hip_archs = _QWEN4_SMALL_RADEON_ARCHS,
+        draft_min_link_gbps = _QWEN4_ROCM_DRAFT_MIN_LINK_GBPS,
+    ),
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[1],
+        _KV_LEND_FREE_MIB_10,
+        416,
+        416,
+        launch = (32768, 1024, "f16", "draft-mtp"),
+        fit_target = 832,
+        hip_archs = _QWEN4_SMALL_RADEON_ARCHS,
+    ),
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[1],
+        (11 * 1024, _KV_LEND_FREE_MIB[1]),
+        544,
+        416,
+        launch = ((96000, 145000), 1024, "q8_0", "draft-mtp"),
+        fit_target = 864,
+        hip_archs = _QWEN4_SMALL_RADEON_ARCHS,
+    ),
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[0],
+        _KV_LEND_FREE_MIB_10,
+        416,
+        416,
+        launch = ((100000, 122000), 1024, "q8_0", "draft-mtp"),
+        fit_target = 928,
+        hip_archs = _QWEN4_SMALL_RADEON_ARCHS,
+        draft_min_link_gbps = _QWEN4_ROCM_DRAFT_MIN_LINK_GBPS,
+    ),
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[0],
+        (11 * 1024, _KV_LEND_FREE_MIB[1]),
+        544,
+        416,
+        launch = ((130000, 145000), 1024, "q8_0", "draft-mtp"),
+        fit_target = 864,
+        hip_archs = _QWEN4_SMALL_RADEON_ARCHS,
+        draft_min_link_gbps = _QWEN4_ROCM_DRAFT_MIN_LINK_GBPS,
+    ),
+    *(  # PCs with more RAM: the experts are pinned and the context is shorter
+        _PromptFreeFloor(
+            _QWEN4_ARCHS,
+            _QWEN4_LONG_CTX_QUANTS[0],
+            free,
+            416,
+            416,
+            launch = (32768, ubatch, "f16", "draft-mtp"),
+            pinned = True,
+            fit_target = target,
+            hip_archs = _QWEN4_SMALL_RADEON_ARCHS,
+            draft_min_link_gbps = link,
+        )
+        for free, ubatch, target, link in (
+            (_KV_LEND_FREE_MIB_8, 1024, 864, _QWEN4_ROCM_DRAFT_MIN_LINK_GBPS),
+            (_KV_LEND_FREE_MIB_10, 1024, 864, _QWEN4_ROCM_DRAFT_MIN_LINK_GBPS),
+            ((11 * 1024, _KV_LEND_FREE_MIB[1]), 1536, 928, None),
+        )
+    ),
+    *(  # the same cards where Auto does not draft
+        _PromptFreeFloor(
+            _QWEN4_ARCHS,
+            quant,
+            free,
+            416,
+            416,
+            launch = (ctx, ubatch, kv, None),
+            fit_target = 864,
+            hip_archs = _QWEN4_SMALL_RADEON_ARCHS,
+        )
+        for quant, free, ctx, ubatch, kv in (
+            (_QWEN4_LONG_CTX_QUANTS[1], _KV_LEND_FREE_MIB_8, 32768, 1024, "f16"),
+            (_QWEN4_LONG_CTX_QUANTS[0], _KV_LEND_FREE_MIB_8, 32768, 1024, "f16"),
+            (_QWEN4_LONG_CTX_QUANTS[0], _KV_LEND_FREE_MIB_10, 32768, 1024, "f16"),
+            # llama.cpp's own micro-batch. 39 -> 315 MiB, prompts 1.0 to 1.14x, writing 0.95x.
+            (_QWEN4_LONG_CTX_QUANTS[0], _KV_LEND_FREE_MIB_8, (78000, 98500), None, "q8_0"),
+            (_QWEN4_LONG_CTX_QUANTS[0], _KV_LEND_FREE_MIB_10, (100000, 122000), 1024, "q8_0"),
+            (
+                _QWEN4_LONG_CTX_QUANTS[0],
+                (11 * 1024, _KV_LEND_FREE_MIB[1]),
+                (130000, 145000),
+                1024,
+                "q8_0",
+            ),
+        )
+    ),
 )
 
 
@@ -18250,7 +18392,7 @@ def _prompt_free_floor_argv(
             out = list(cmd)
             flags = ("--fit-target", "-fitt")
             at = max(i for i in range(len(out) - 1) if out[i] in flags) + 1
-            out[at] = str(row.fit_target)
+            out[at] = str(max(row.fit_target, int(out[at])))
             return out if out != list(cmd) else None
     return None
 
@@ -27976,6 +28118,81 @@ class LlamaCppBackend:
             except (IndexError, KeyError, ValueError):
                 continue
         return links
+
+    @staticmethod
+    def _amd_host_link_gbps(root: str = "/sys/class/drm") -> Optional[float]:
+        """GB/s to the only Radeon card on Linux: the slowest bridge on its way counts. None when unreadable."""
+
+        def read(path: str) -> str:
+            with open(path, encoding = "utf-8") as fh:
+                return fh.read().strip()
+
+        try:
+            cards = []
+            for entry in os.listdir(root):
+                device = os.path.realpath(os.path.join(root, entry, "device"))
+                if re.fullmatch(r"card\d+", entry) and read(f"{device}/vendor") == "0x1002":
+                    if (
+                        int(read(f"{device}/mem_info_vram_total")) >= 4 * 1024**3
+                    ):  # not a small iGPU
+                        cards.append(device)
+            if len(cards) != 1:
+                return None
+            best = None
+            device = cards[0]
+            while os.path.exists(f"{device}/max_link_speed"):
+                # Idle cards lower the current speed, so the highest one counts.
+                rate = read(f"{device}/max_link_speed").split()[0]
+                lanes = int(read(f"{device}/current_link_width"))
+                gen = {"2.5": 1, "5.0": 2, "8.0": 3, "16.0": 4, "32.0": 5, "64.0": 6}[rate]
+                if lanes <= 0:
+                    return None
+                best = min(best or math.inf, _PCIE_LANE_GBPS[gen] * lanes)
+                device = os.path.dirname(device)
+            return best
+        except (OSError, KeyError, ValueError, IndexError):
+            return None
+
+    def _qwen4_rocm_auto_drafts(
+        self,
+        binary: Optional[str],
+        model_path: Optional[str],
+        detected_gpus,
+        launch: tuple,
+        fit_target: Optional[str],
+    ) -> bool:
+        """Whether Auto drafts in a Radeon launch that keeps room for it (_PROMPT_FREE_FLOORS)."""
+        if (
+            _moe_switch(_QWEN4_MTP_ROCM_ENV) == "off"
+            or _moe_switch(_PROMPT_FREE_FLOOR_SWITCH) == "off"
+            or not _x86_64_linux()
+            or len(detected_gpus or ()) != 1
+            or not binary
+        ):
+            return False
+        name = os.path.basename(model_path or "").lower()
+        idx, free = detected_gpus[0]
+        lib_dir = _llama_lib_dir(binary)
+        rows = [
+            row
+            for row in _PROMPT_FREE_FLOORS
+            if row.draft_min_link_gbps
+            and name.startswith(row.name)
+            and row.free_mib[0] < (free or 0) <= row.free_mib[1]
+            and _launch_in_row(launch, row)
+            and _fit_target_in_row(fit_target, row)
+        ]
+        if not rows or not all(
+            _lib_reads_env(lib_dir, _GGML_GPU_LIB_GLOBS["hip"], env)
+            for env in (_HIP_FREE_WAIT_ENV, _CUDA_GRAPH_RESERVE_ENV)
+        ):
+            return False
+        gfx = self._rocm_arch_by_physical_id().get(idx) or _hip_listed_arch_for_load(
+            binary, os.environ
+        )
+        if str(gfx or "").split(":")[0].strip().lower() not in rows[0].hip_archs:
+            return False
+        return (self._amd_host_link_gbps() or 0.0) >= rows[0].draft_min_link_gbps
 
     @classmethod
     def _planned_gpus_host_link(cls, detected_gpus) -> Optional[float]:
@@ -58679,6 +58896,36 @@ class LlamaCppBackend:
                 ):
                     _spill_mtp_stands_down = False
                     logger.info("Auto: drafting after all, this Vulkan launch gains from it.")
+                _rocm_room_mtp = bool(
+                    _spill_mtp_stands_down
+                    and _spill_mtp_under_floor
+                    and not _spill_mtp_paging_now
+                    and not _spill_mtp_host_too_weak(
+                        _spill_mtp_share, _spilled_decode_threads(n_threads, extra_args)
+                    )
+                    and _spill_mtp_cached
+                    and _moe_cache_switch == "auto"
+                    and n_parallel == 1
+                    and not args_that_plan(extra_args)
+                    and not _user_named_batch
+                    and not gguf_lora_path
+                    and not (launch_mmproj_path and not _mmproj_cpu_pinned)
+                    and fit_target_margin_in((), os.environ) is None
+                    and self._mtp_draft_gpu_backend(binary) == "rocm"
+                    and self._qwen4_rocm_auto_drafts(
+                        binary,
+                        model_path,
+                        _detected_gpus,
+                        (effective_ctx, n_ubatch, _scratch_cache_type_kv),
+                        _last_flag_value(cmd, frozenset({"--fit-target", "-fitt"})),
+                    )
+                )
+                if _rocm_room_mtp:
+                    _spill_mtp_stands_down = False
+                    logger.info(
+                        "Auto: drafting after all, this Radeon and link gain from it beside a small expert cache (%s=0 turns it off).",
+                        _QWEN4_MTP_ROCM_ENV,
+                    )
                 if _small_cache_mtp:
                     _spill_mtp_stands_down = False
                     logger.info(
@@ -58748,7 +58995,9 @@ class LlamaCppBackend:
                         or _slots_kept is not None
                     )
                     and not _spill_mtp_stands_down,
-                    spill_cache_capped = _cache_floor_live and not _small_cache_mtp,
+                    spill_cache_capped = _cache_floor_live
+                    and not _small_cache_mtp
+                    and not _rocm_room_mtp,
                     draft_device = _draft_device,
                 )
                 # Restore the requested spec view, or the spec-mode compare never matches.

@@ -2456,7 +2456,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._lib_has_bytes = lambda d, g, mark, *a, **k: (
             mark.decode(errors = "replace") in prof["lib_names"] or _names_has(d, g, mark, *a, **k)
         )
-    if prof.get("lib_without"):
+    if prof.get("lib_without"):  # an older release
         _reads_all = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: (
             name not in prof["lib_without"] and _reads_all(d, g, name, *a, **k)
@@ -2655,8 +2655,14 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._lib_has_bytes = lambda d, g, m, *a, **k: m == L._LLAMA_ROCM_BANDED_MARKER or _fa_has(
             d, g, m, *a, **k
         )
+    if hasattr(
+        B, "_amd_host_link_gbps"
+    ):  # every AMD cell is PCIe 4 x16; never the link of this host
+        B._amd_host_link_gbps = staticmethod(lambda *_a, **_k: prof.get("amd_link_gbps", 31.504))
     if prof.get("rocm_torch"):
         B._rocm_arch_by_physical_id = staticmethod(lambda: {0: prof["rocm_torch"]})
+    if prof.get("chat_only"):  # no ROCm torch: only the listed device name tells the chip
+        B._rocm_arch_by_physical_id = staticmethod(lambda: {})
     if prof.get("rocm_igpu"):
         B._rocm_arch_by_physical_id = staticmethod(
             lambda: {0: prof["rocm_torch"], 1: prof["rocm_igpu"]}
