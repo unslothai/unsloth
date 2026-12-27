@@ -2190,6 +2190,45 @@ def test_server_saves_idle_chats_of_qwen4_on_24_gb(tmp_path, x86, monkeypatch, l
     assert run() == ([], {})
 
 
+@pytest.mark.parametrize(
+    "model, identifier, header, qwen4",
+    [
+        ("Qwen4-35B-A3B-UD-Q4_K_XL.gguf", None, None, True),
+        ("model.gguf", "unsloth/Qwen4-35B-A3B-GGUF", None, True),
+        ("model.gguf", None, "Qwen4 35B A3B", True),
+        ("Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf", None, None, False),
+        ("model.gguf", "unsloth/Qwen3.8-Flash-Next-GGUF", None, False),
+        ("model.gguf", None, "Qwen3.8 Flash Next", False),
+    ],
+)
+def test_idle_save_leaves_out_flash_next(
+    tmp_path, x86, monkeypatch, model, identifier, header, qwen4
+):
+    server = _build(tmp_path, {"libllama-server-impl.so": (IDLE_SAVE,)})
+    with open(Path(server).parent / "libllama-server-impl.so", "ab") as f:
+        f.write(lc._IDLE_SAVE_REPAIR_MARKER + b"\0" * 32)
+    backend = lc.LlamaCppBackend.__new__(lc.LlamaCppBackend)
+    backend._architecture = "qwen4exp"
+    backend._model_identifier = identifier
+    backend._gguf_general_name = header
+    backend._detected_gpu_free_mib = [23600]
+    backend._detected_gpu_count = 1
+    backend._mtp_draft_gpu_backend = lambda binary: "cuda"
+    cmd = [server, "-m", model, "--parallel", "2"]
+
+    def value(env = {}):
+        out = backend._pin_opt_in_spawn_env(cmd, env, (0,), no_gpu = False)
+        return (out or env).get(IDLE_SAVE)
+
+    assert value() == ("1" if qwen4 else None)
+    assert value({IDLE_SAVE: "1"}) == "1"
+    assert value({IDLE_SAVE: "0"}) == "0"
+    monkeypatch.setenv("UNSLOTH_SERVER_IDLE_SAVE", "on")
+    assert value() == "1"
+    monkeypatch.setenv("UNSLOTH_SERVER_IDLE_SAVE", "off")
+    assert value() is None
+
+
 def test_moe_cache_early_resident_gemma4_cuda_needs_safe_scope_marker(tmp_path, monkeypatch):
     safe = _build(tmp_path, {"libllama.so.1.1.1": (EARLY_RES, EARLY_MARK)})
     assert _run(safe, [*MTP, *CACHE], arch = "gemma4") == ([EARLY_RES], {EARLY_RES: "1"})

@@ -43709,6 +43709,13 @@ class LlamaCppBackend:
             return links.get(ids[0]) if len(ids) == 1 else None
 
         _env = dict(env)
+        if (
+            _arch in _QWEN4_ARCHS
+            and _moe_switch("UNSLOTH_SERVER_IDLE_SAVE") != "on"
+            and not self._is_qwen4_model(_last_flag_value(cmd, frozenset({"-m", "--model"})))
+        ):
+            # Flash Next has the same architecture and was not measured.
+            rows = tuple(r for r in rows if r.env != "LLAMA_SERVER_IDLE_SAVE")
         # Auto names no card for the child, so count the detected ones.
         if child_gpu_physical_ids is None and (getattr(self, "_detected_gpu_count", None) or 0) > 1:
             rows = tuple(
