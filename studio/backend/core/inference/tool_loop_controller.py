@@ -34,8 +34,11 @@ from core.inference.media_chat_tools import (
 from core.inference.quoted_calls import QUOTABLE_TOOLS, is_quoted_call
 from core.inference.tool_facts import (
     ASK_USER_TOOL_NAME,
+    MEDIA_ERROR_NUDGE,
+    MEDIA_GIVES_UP_NOTE,
     REPEATABLE,
     awaits_user,
+    makes_media,
     reads_only,
     repeatable,
     safe_to_rerun,
@@ -348,7 +351,7 @@ class ToolCallCompletion:
 
         content = strip_result_for_model(self.result, self.decision.tool_name)
         if self.is_error:
-            content = content + TOOL_ERROR_NUDGE
+            content += self.decision.provenance.get("model_suffix") or TOOL_ERROR_NUDGE
         message: dict[str, Any] = {
             "role": "tool",
             "name": self.decision.tool_name,
@@ -1048,7 +1051,8 @@ _STUDIO_NOTE = re.compile(
 def own_output(result: str) -> str:
     """A result without the notes Studio wrote under it."""
     if is_tool_error(result):
-        above, _, after = result.rpartition(TOOL_ERROR_NUDGE)
+        nudge = MEDIA_ERROR_NUDGE if MEDIA_ERROR_NUDGE in result else TOOL_ERROR_NUDGE
+        above, _, after = result.rpartition(nudge)
         # Followed by anything but a further note, it is a quote in the output.
         if above and (not after or after.startswith("\n\n")):
             result = above
@@ -1086,9 +1090,9 @@ def restore_replayed_tool_results(messages: Sequence[Any]) -> list[Any]:
         suffix = extra.get(TOOL_MODEL_SUFFIX_KEY) if isinstance(extra, dict) else None
         suffix = suffix if isinstance(suffix, str) else ""
         # `in`: restored output may carry feedback after the nudge.
-        nudge = (
-            TOOL_ERROR_NUDGE if is_tool_error(content) and TOOL_ERROR_NUDGE not in content else ""
-        )
+        noted = any(n in content for n in (TOOL_ERROR_NUDGE, MEDIA_ERROR_NUDGE))
+        noted = noted or suffix.startswith(MEDIA_ERROR_NUDGE)
+        nudge = TOOL_ERROR_NUDGE if is_tool_error(content) and not noted else ""
         restored = {**message, "content": content}
         if nudge or suffix:
             # Before any envelope, as live: text after the image array breaks its parse.
@@ -1211,6 +1215,8 @@ _TIMED_OUT = re.compile(r"^Execution timed out after \d+ seconds\.$", re.M)
 _SAME_FAILURES = 10
 _SAME_RESULTS = 200
 _SAME_ERRORS = 30
+_MEDIA_CORRECTIONS = 3
+_MEDIA_WORDING = frozenset({"prompt", "negative_prompt", "seed", "text", "lyrics"})
 # An MCP tool that may change something is exempt; for Studio's own look-ups a short result counts too.
 _SAME_CONTENTS = 50
 _CONTENT_CHARS = 200
@@ -1618,6 +1624,11 @@ class ToolLoopController:
         self._nothing_new = 0
         self._errors: set[tuple[str, int]] = set()
         self._same_errors = 0
+        self._media_refused: set[tuple[int, str]] = set()
+        self._media_refused_before: set[tuple[int, str]] = set()
+        self._media_refusals = 0
+        self._media_repeated = self._media_gave_up = False
+        self._batch_last_id: str | None = None
         self._contents: deque[tuple[str, int]] = deque(maxlen = 4)
         self._same_contents = self._same_content = 1
         self._awaiting_user = False
@@ -1633,7 +1644,7 @@ class ToolLoopController:
 
     @property
     def retrying_wrong_name(self) -> bool:
-        return self._wrong_name_batch == self._batch_start and not self._force_final_answer
+        return self._wrong_name_batch == self._batch_start and not self.force_final_answer
 
     @property
     def refused_unasked(self) -> bool:
@@ -1642,6 +1653,11 @@ class ToolLoopController:
     def begin_batch(self, tool_calls: Sequence[Mapping[str, Any]] | None = None) -> None:
         self._awaiting_user = self._refused_batch = self._ended_by_refusal = False
         self._batch_start = len(self._history)
+        if self._media_refused:
+            self._media_repeated = self._media_only_repeats()
+            self._media_refusals = self._media_refusals + 1 if self._same_refusals() else 1
+            self._media_refused_before, self._media_refused = self._media_refused, set()
+        self._batch_last_id = tool_calls[-1].get("id") if tool_calls else None
         self._batch_names_a_tool = any(
             self.resolved_tool_name((call.get("function") or {}).get("name"))
             in self._allowed_tool_names
@@ -1801,17 +1817,17 @@ class ToolLoopController:
 
     @property
     def force_final_answer(self) -> bool:
-        return self._force_final_answer
+        return self._force_final_answer or self._media_gave_up
 
     def has_active_tools(self) -> bool:
-        return not self._force_final_answer and any(
+        return not self.force_final_answer and any(
             _tool_name_from_schema(tool)
             not in self._completed_one_shot_tools | self._withdrawn_tools
             for tool in self._tools
         )
 
     def active_tools(self, *, include_deferred: bool = False) -> list[dict[str, Any]]:
-        if self._force_final_answer:
+        if self.force_final_answer:
             return []
         active: list[dict[str, Any]] = []
         tools = self._tools
@@ -2061,6 +2077,13 @@ class ToolLoopController:
             self._force_final_answer = self._force_final_answer or self._same_errors >= _SAME_ERRORS
         elif not self._nothing_new:
             self._same_errors = 0
+        if not failed:
+            self._media_refused, self._media_refused_before = set(), set()
+            self._media_repeated = self._media_gave_up = False
+        elif makes_media(decision.tool_name):
+            decision.provenance["model_suffix"] = MEDIA_ERROR_NUDGE
+            if self._media_refused_again(decision, output, result_text):
+                decision.provenance["model_suffix"] += MEDIA_GIVES_UP_NOTE
         self._history.append(
             _ToolCallRecord(
                 key = decision.key,
@@ -2133,6 +2156,24 @@ class ToolLoopController:
             if decision.tool_name == ASK_USER_TOOL_NAME:
                 self._asked_user = True
         return completion
+
+    def _same_refusals(self) -> bool:
+        return {m for m, _ in self._media_refused} == {m for m, _ in self._media_refused_before}
+
+    def _media_only_repeats(self) -> bool:
+        return self._media_refused <= self._media_refused_before or (
+            self._same_refusals() and self._media_refusals >= _MEDIA_CORRECTIONS
+        )
+
+    def _media_refused_again(self, decision: ToolCallDecision, output: int, text: str) -> bool:
+        settings = {
+            k: v for k, v in decision.arguments.items() if k not in _MEDIA_WORDING or k in text
+        }
+        self._media_refused.add((output, canonical_tool_call_key(decision.tool_name, settings)))
+        # A later call of the batch may still work, so only a second batch of repeats ends before it.
+        ends_batch = self._batch_last_id in (None, "", decision.tool_call_id)
+        self._media_gave_up = self._media_only_repeats() and (ends_batch or self._media_repeated)
+        return self._media_gave_up
 
     def _note_same_content(self, decision: ToolCallDecision, text: str) -> str:
         from core.inference.tools import _split_frontend_suffix  # import cycle

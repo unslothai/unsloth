@@ -554,9 +554,9 @@ class NemoChonkExperts(nn.Module):
         _let_peft_read_packed_experts()
         return self
 
-    def _linear(self, name, rows, counts, offsets):
+    def _linear(self, name, rows, counts, offsets, experts):
         param = getattr(self, f"{name}_proj")
-        lora = _expert_lora(self, f"{name}_proj", rows, offsets)
+        lora = _expert_lora(self, f"{name}_proj", rows, offsets, experts)
         inside = {}
         if getattr(param, "mxfp4_scales", None) is not None:
             from unsloth_zoo.mxfp4_stacked_experts import mxfp4_grouped_linear
@@ -595,12 +595,21 @@ class NemoChonkExperts(nn.Module):
         counts.scatter_add_(0, flat, torch.ones_like(flat))
         offsets = counts.cumsum(0, dtype = torch.int32)
         rows = x[order // top_k]
-        hidden = clamped_relu2(self._linear("gate_up", rows, counts, offsets), self.clamp_scale)
-        out = self._linear("down", hidden, counts, offsets)
+        writing = not torch.is_grad_enabled() and _checkpoint_frame() is None
+        experts = flat[order] if writing else None
+        hidden = self._linear("gate_up", rows, counts, offsets, experts)
+        hidden = clamped_relu2(hidden, self.clamp_scale)
+        out = self._linear("down", hidden, counts, offsets, experts)
         acc = _acc(x)
         scale = weights.reshape(-1)[order].to(acc).unsqueeze(-1)
-        final = torch.zeros(tokens, x.shape[-1], dtype = acc, device = x.device)
-        return final.index_add(0, order // top_k, out.to(acc) * scale).to(x.dtype)
+        out = out.to(acc) * scale
+        if not writing:
+            final = torch.zeros(tokens, x.shape[-1], dtype = acc, device = x.device)
+            return final.index_add(0, order // top_k, out).to(x.dtype)
+        # index_add varies per run on a card, and a decode graph must repeat its eager step.
+        from unsloth_zoo.temporary_patches.moe_utils import combine_permuted_moe_outputs
+
+        return combine_permuted_moe_outputs(out, order, tokens, top_k, x.dtype)
 
 
 def _let_peft_read_packed_experts():
@@ -637,12 +646,26 @@ def _lora_inside(lora, rows):
     return {"addend": lora} if lora is not None and _lora_joins_packed_base(rows) else {}
 
 
-def _expert_lora(module, name, rows, offsets):
+def _checkpoint_frame():
+    """Not moe_utils._gc_moe_checkpoint_call: that needs a stored routing, which these experts never store."""
+    if torch.compiler.is_compiling():
+        return None
+    from unsloth_zoo.gradient_checkpointing import _current_routing_frame
+
+    return _current_routing_frame()
+
+
+def _expert_lora(module, name, rows, offsets, experts):
+    from unsloth_zoo.temporary_patches import moe_utils
     from unsloth_zoo.temporary_patches.moe_utils import _apply_lora_grouped_mm, take_moe_lora_stash
 
     lora = take_moe_lora_stash(module, name)
     if lora is None:
         return None
+    by_rows = getattr(moe_utils, "_lora_by_routed_rows", None)
+    if experts is not None and by_rows and by_rows(lora, len(rows), module, name):
+        width = module.intermediate_dim if name == "gate_up_proj" else module.hidden_dim
+        return lora.add_rows(rows.new_zeros(len(rows), width), rows, experts)
     first, second, scaling = lora[0].to(rows.dtype), lora[1].to(rows.dtype), lora[2]
     return _apply_lora_grouped_mm(rows, first, second, offsets, scaling).to(rows.dtype)
 
