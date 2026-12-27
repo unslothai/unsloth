@@ -175,7 +175,7 @@ def install(
             )
             if target.exists():
                 shutil.rmtree(target)
-            os.replace(payload, target)
+            core.replace_with_retry(payload, target)
     script = installed_converter(root, pins)
     if script is None:
         raise RuntimeError(f"Q4NX converter install at {target} did not verify.")

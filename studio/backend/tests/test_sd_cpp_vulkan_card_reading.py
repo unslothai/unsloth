@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import sys
 import types
 from pathlib import Path
@@ -173,3 +174,140 @@ def test_the_switch_turns_the_reading_off(pc, monkeypatch):
     flags, asked = pc([_row(0, 7800)])
     assert "--vae-on-cpu" in flags and "--clip-on-cpu" in flags
     assert asked == []
+
+
+GIB = 1024
+RESIDENT = (
+    "--clip-on-cpu",
+    "--params-backend",
+    "te=cpu",
+    "--diffusion-fa",
+    "--vae-tiling",
+    "--vae-tile-size",
+    "1024",
+)
+
+
+@pytest.fixture
+def shared_pc(pc, monkeypatch):
+    from core.inference import sd_cpp_multigpu, video_minimax_h3
+
+    sizes = {"/m/k.gguf": 4577, "/m/v.sft": 320, "/m/l.gguf": 4796}
+    monkeypatch.setattr(sd_cpp_multigpu, "file_mib", lambda path: sizes.get(path, 0))
+    monkeypatch.setattr(bk, "_offload_would_exhaust_host_ram", lambda *a, **k: False)
+    monkeypatch.setattr(args_mod, "sd_cpp_supports_flag", lambda _binary, _flag: True)
+
+    def load(
+        own,
+        system = "win32",
+        used = 700,
+        shared = 16_447,
+        spare_mib = 7_600,
+        **load_kwargs,
+    ):
+        monkeypatch.setattr(bk.sys, "platform", system)
+        share = own * GIB
+        if system == "win32":
+            monkeypatch.setattr(
+                LlamaCppBackend,
+                "_igpu_dedicated_memory_bytes",
+                staticmethod(lambda **_k: share << 20 or None),
+            )
+        else:
+            reading = ((share - min(used, share)) << 20, share << 20)
+            monkeypatch.setattr(video_minimax_h3, "amdgpu_vram_reading", lambda *a, **k: reading)
+        row = {**_row(0, share + shared - used, igpu = True), "total_mib": share + shared}
+        return pc([row], spare_mib = spare_mib, **load_kwargs)
+
+    return load
+
+
+@pytest.mark.parametrize("system", ["win32", "linux"])
+def test_a_model_stays_in_the_memory_the_chip_has_for_itself(shared_pc, system):
+    flags, _ = shared_pc(96, system)
+    assert flags == RESIDENT
+
+
+def test_the_tile_does_not_follow_the_free_ram_of_the_moment(shared_pc):
+    assert {shared_pc(96, spare_mib = s)[0] for s in (1_000, 7_600, 20_000)} == {RESIDENT}
+
+
+@pytest.mark.parametrize("missing, fits", [(4_897, True), (4_898, False)])
+def test_the_text_encoder_has_to_fit_the_ram(shared_pc, missing, fits):
+    flags, _ = shared_pc(96, spare_mib = -missing)
+    assert (flags == RESIDENT) is fits
+
+
+@pytest.mark.parametrize("lacks", ["sd_cpp_supports_flag", "sd_cpp_vae_tile_size_in_pixels"])
+def test_an_engine_without_the_flags_keeps_the_offload(shared_pc, monkeypatch, lacks):
+    monkeypatch.setattr(args_mod, lacks, lambda *_a: False)
+    flags, _ = shared_pc(96)
+    assert "--offload-to-cpu" in flags
+
+
+@pytest.mark.parametrize("own", [0, 0.5, 2, 4, 8])
+def test_a_small_share_keeps_the_plan_by_free_ram(shared_pc, own):
+    flags, asked = shared_pc(own)
+    assert flags[:2] == ("--offload-to-cpu", "--clip-on-cpu") and "--vae-on-cpu" not in flags
+    assert flags[flags.index("--vae-tile-size") + 1] == "1024"
+    assert len(asked) == 1
+
+
+def test_a_small_share_with_little_ram_left_decodes_on_the_processor(shared_pc):
+    flags, _ = shared_pc(8, spare_mib = 500)
+    assert "--offload-to-cpu" in flags and "--vae-on-cpu" in flags
+
+
+@pytest.mark.parametrize("used, stays", [(700, True), (20_000, False)])
+def test_another_program_in_that_memory_is_counted(shared_pc, used, stays):
+    flags, _ = shared_pc(32, used = used)
+    assert ("--offload-to-cpu" not in flags) is stays
+
+
+@pytest.mark.parametrize("spare_mib", [500, 7_600])
+@pytest.mark.parametrize("asked_for", [{"memory_mode": "low_vram"}, {"cpu_offload": True}])
+def test_an_offload_the_user_chose_keeps_its_whole_plan(shared_pc, asked_for, spare_mib):
+    flags, _ = shared_pc(96, spare_mib = spare_mib, **asked_for)
+    assert "--offload-to-cpu" in flags
+    assert flags == shared_pc(0, spare_mib = spare_mib, **asked_for)[0]
+
+
+def test_a_decode_kept_off_the_gpu_keeps_the_offload(shared_pc, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_SD_CPP_VAE_GPU", "0")
+    flags, _ = shared_pc(96)
+    assert "--offload-to-cpu" in flags and "--vae-on-cpu" in flags
+
+
+def test_the_memory_of_a_radeon_beside_an_intel_gpu_is_not_counted(shared_pc, monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "CARD", "Intel(R) Arc(TM) Graphics (MTL)")
+    flags, _ = shared_pc(24, "linux")
+    assert "--offload-to-cpu" in flags
+
+
+def test_a_lost_device_moves_the_decode_to_the_processor(monkeypatch):
+    monkeypatch.setattr(bk, "_cpu_vae_tile_size", lambda *_a: 512)
+    fields = {"device": "vulkan", "offload_flags": RESIDENT}
+    fields.update(dict.fromkeys(("files", "server", "family")))
+    state = dataclasses.make_dataclass("State", list(fields))(**fields)
+    assert bk._steps_only_on_card(state).offload_flags == (*RESIDENT[:-1], "512", "--vae-on-cpu")
+
+
+def test_a_lowered_vram_budget_keeps_the_offload(shared_pc, monkeypatch):
+    from core.inference import diffusion_memory
+
+    monkeypatch.setattr(diffusion_memory, "_user_budget_reserve_mib", lambda base: 1000)
+    flags, _ = shared_pc(96)
+    assert "--offload-to-cpu" in flags
+
+
+def test_the_switch_restores_the_offload_there_too(shared_pc, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_SD_CPP_VULKAN_CARD_READING", "0")
+    flags, _ = shared_pc(96)
+    assert "--offload-to-cpu" in flags and "--vae-on-cpu" in flags
+
+
+def test_the_decode_of_an_offload_counts_only_free_ram(monkeypatch):
+    monkeypatch.setattr(bk, "_offload_host_spare_mib", lambda _files: 7_596)
+    row = {**_row(0, 108_844, igpu = True), "total_mib": 114_573}
+    monkeypatch.setattr(LlamaCppBackend, "_run_vulkan_probe", staticmethod(lambda _b = None: [row]))
+    assert bk._vulkan_card_free_mib("/sd/sd-cli", types.SimpleNamespace()) == (7_596, None)

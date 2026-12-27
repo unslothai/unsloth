@@ -1,17 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""xformers has no GPU kernel for head_dim % 8 != 0 (tiny-Qwen2ForCausalLM: head_dim 2), so run_attention
-must send those calls to SDPA instead of raising. flash-attn pads such heads itself and keeps them."""
+"""xformers has no kernel for head_dim % 8 != 0: SDPA takes those. flash-attn pads them."""
 
 import pytest
 import torch
-import unsloth  # noqa: F401
+import unsloth
 
 from unsloth.utils import attention_dispatch as ad
 
 KERNELS = {ad.XFORMERS: "xformers", ad.FLASH_DENSE: "flash"}
-# The kwargs LlamaAttention, MistralAttention and GraniteAttention pass.
+# The kwargs each family passes.
 CONFIGS = {
     "llama": dict(flash_dense_kwargs = {"causal": True}),
     "mistral": dict(flash_dense_kwargs = {"causal": True, "window_size": (-1, -1)}),
@@ -53,7 +52,7 @@ def _run(
     monkeypatch.setattr(ad, "flash_attn_func", fake("flash"), raising = False)
     monkeypatch.setattr(ad, "build_xformers_block_causal_mask", lambda *a, **k: None, raising = False)
     torch.manual_seed(0)
-    # bf16: an fp32 Q would take the fp32-model SDPA route on sm_100+ hosts regardless.
+    # an fp32 Q goes to SDPA on sm_100+ anyway
     Q = torch.randn(1, 4, q_len, head_dim, dtype = dtype)
     K, V = (torch.randn(1, 4, 6, head_dim, dtype = dtype) for _ in range(2))
     context = ad.AttentionContext(
@@ -113,7 +112,7 @@ def test_unaligned_head_dim_never_swaps_in_different_attention(monkeypatch, case
         _run(monkeypatch, head_dim = 2, **case)
 
 
-@pytest.mark.parametrize("rejects_fp32", [False, True])  # True: sm_100+ runs fp32 calls in bf16
+@pytest.mark.parametrize("rejects_fp32", [False, True])
 @pytest.mark.parametrize("head_dim", [2, 12])
 def test_fp32_keeps_xformers_for_multiples_of_four(monkeypatch, head_dim, rejects_fp32):
     monkeypatch.setattr(ad, "_xformers_rejects_fp32", lambda device: rejects_fp32)

@@ -775,6 +775,7 @@ export const id = {
     sandboxedNoPaths: "Tetap di sandbox OS. Jalur yang disebut tetap tersembunyi.",
     readOnly: "{path} (hanya baca)",
     writable: "{path} (dapat ditulis)",
+    quoted: "Panggilan ini tertulis kata demi kata di berkas, halaman, atau pesan dalam obrolan ini.",
   },
   askUser: {
     label: "Pertanyaan",
@@ -955,7 +956,7 @@ export const id = {
     title: "Kolom pesan",
     draftPreview: "Pratinjau berformat saat mengetik",
     draftPreviewDescription:
-      "Menampilkan draf Anda di atas kotak pesan dengan Markdown, kode, dan tabel yang sudah diformat. Pesan yang dikirim tidak berubah.",
+      "Menampilkan draf Anda di atas kotak pesan dengan Markdown, kode, dan tabel yang sudah diformat. Pesan yang dikirim tidak berubah. Pesan terkirim juga ditampilkan terformat.",
     richPaste: "Tempel teks berformat",
     richPasteDescription: "Menempel tautan, tabel, dan format sebagai Markdown. {shortcut} menempel teks biasa. Composer teks kaya lengkap segera hadir.",
     showContext: "Penggunaan jendela konteks",
@@ -1688,6 +1689,8 @@ export const id = {
       askChanges: "Tanya sebelum mengubah",
       askAlways: "Selalu tanya",
       allowAlways: "Selalu izinkan",
+      shareAgents: "Bagikan dengan agen",
+      shareAgentsHint: "Agen yang terhubung lewat MCP, seperti Claude Code, dapat memakai aplikasi ini tanpa melihat info masuknya. Mereka tidak dapat menjalankan alat yang disetel ke “Tanya”.",
       allSettings: "Semua pengaturan",
       saveAnyway: "Tetap simpan",
       slackAccess: "Izin Slack",
@@ -3337,8 +3340,6 @@ export const id = {
           downloading: "Mengunduh: {done} dari {total}",
           unfinished: "Unduhan tidak selesai.",
           retry: "Coba lagi",
-          loadError: "Tidak dapat memuat setelan pengurutan ulang",
-          saveError: "Tidak dapat menyimpan setelan pengurutan ulang",
         },
       },
       storage: {
@@ -5201,6 +5202,8 @@ export const id = {
         exportModel: "Ekspor model",
         listMedia: "Media tersimpan",
         voices: "Suara",
+        findAppTools: "Cari alat aplikasi",
+        useAppTool: "Gunakan aplikasi bersama",
         cancel: "Batalkan pekerjaan",
       },
       toolDescriptions: {
@@ -5226,6 +5229,8 @@ export const id = {
         exportModel: "Ekspor model terlatih, misalnya ke GGUF.",
         listMedia: "Jelajahi gambar, audio, dan video yang tersimpan.",
         voices: "Tampilkan, simpan, ganti nama, atau hapus suara.",
+        findAppTools: "Lihat apa yang bisa dilakukan aplikasi yang Anda bagikan dengan agen.",
+        useAppTool: "Jalankan alat dari aplikasi yang Anda bagikan dengan agen.",
         cancel: "Hentikan pekerjaan yang berjalan, seperti pelatihan atau ekspor.",
       },
     },
