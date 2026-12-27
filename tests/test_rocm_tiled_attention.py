@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-import importlib.util
 import sys
 import types
 
 import pytest
 import torch
+from kernel_copy import load_kernel_copy
 
 import unsloth  # noqa: F401
 from unsloth.utils import attention_dispatch as ad
@@ -308,12 +308,7 @@ def _check_one_graph(backend, device, dtype, tolerance):
 
 
 def test_one_graph_serves_every_row_length(monkeypatch):
-    name = "unsloth.kernels.large_head_attention"
-    # Torch runs an op from the file copy loaded last, and other tests load copies.
-    spec = importlib.util.spec_from_file_location(name, pytest.importorskip(name).__file__)
-    lh = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, name, lh)
-    spec.loader.exec_module(lh)
+    lh = pytest.importorskip("unsloth.kernels.large_head_attention")
 
     def keep(lo, hi, total):
         cols = torch.arange(total)
@@ -337,6 +332,17 @@ def test_one_graph_serves_every_row_length(monkeypatch):
     monkeypatch.setattr(lh, "_fwd_impl", fwd)
     monkeypatch.setattr(lh, "_bwd_impl", bwd)
     _check_one_graph("aot_eager", "cpu", torch.float32, 1e-5)
+
+
+def test_a_file_copy_leaves_the_modules_own_op(monkeypatch):
+    lh = pytest.importorskip("unsloth.kernels.large_head_attention")
+    copy = load_kernel_copy(lh.__file__, "_lh_copy")
+    q, rows = torch.ones(1, 1, 40, 64), torch.arange(40, dtype = torch.int32)[None]
+    for factor, module in ((2, lh), (3, copy)):
+        fwd = lambda q, *args, factor = factor: (q * factor, q.new_zeros(q.shape[:3]))
+        monkeypatch.setattr(module, "_fwd_impl", fwd)
+    for factor, module in ((2, lh), (3, copy)):
+        assert (module._attention(q, q, q, rows * 0, rows, 1.0) == factor).all()
 
 
 @pytest.mark.parametrize("dense", [True, False])
