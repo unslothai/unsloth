@@ -166,7 +166,7 @@ def _v1_int8_stack():
         from torchao.quantization.linear_activation_quantized_tensor import (  # noqa: F401
             LinearActivationQuantizedTensor,
         )
-    except Exception:  # noqa: BLE001
+    except Exception:
         pytest.skip("this torchao has no v1 int8 classes (0.18+)")
     return torch
 

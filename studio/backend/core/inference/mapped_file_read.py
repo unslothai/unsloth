@@ -156,7 +156,7 @@ class MappedFileReader:
             with self._lock:
                 self.read_bytes += size
             return True
-        except Exception:  # noqa: BLE001 - the copy out of the mapping works without any of this
+        except Exception:  # the copy out of the mapping still works
             return False
 
     def close(self) -> None:
@@ -194,7 +194,7 @@ def file_mappings(sources: Iterable[Any]) -> Any:
         return mapped_file_reader(sources)
     try:
         return _LinuxFileMappings()
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
 
 
