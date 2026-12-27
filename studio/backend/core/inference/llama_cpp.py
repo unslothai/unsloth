@@ -13965,6 +13965,10 @@ _MOE_CACHE_LOWRAM_FIXED_ENV = "UNSLOTH_MOE_CACHE_LOWRAM_FIXED"
 _MOE_CACHE_LOWRAM_FIXED_MIB = 2048
 _MOE_CACHE_LOWRAM_STEP_MIB = 256
 _MOE_CACHE_LOWRAM_HEADROOM_MIB = 1024
+_QWEN4_MAPPED_CACHE_ENV = "UNSLOTH_QWEN4_MAPPED_CACHE"
+# File name start -> least available RAM (MiB): RAM must hold most of the CPU's experts, which stay in the mapped file.
+_QWEN4_MAPPED_CACHE_RAM_MIB = {"qwen4-35b-a3b-ud-iq3_xxs": 9000}
+_QWEN4_MAPPED_CACHE_CARD_MIB = (14 * 1024, 16 * 1024)
 # CUDA keeps auto while RAM misses at most this share of routed experts.
 _MOE_CACHE_LOWRAM_AUTO_SHORT_FRAC = 0.10
 
@@ -14902,11 +14906,11 @@ def _moe_cpu_miss_physical_cores() -> Optional[int]:
         return None
 
 
-def _cpu_free_for_moe_misses() -> bool:
+def _cpu_free_for_moe_misses(min_cores: int = _MOE_CPU_MISS_MIN_CORES) -> bool:
     if not _x86_64_linux():
         return False
     cores, logical = _moe_cpu_miss_physical_cores(), os.cpu_count()
-    if cores is None or logical is None or not _MOE_CPU_MISS_MIN_CORES <= cores <= logical - 2:
+    if cores is None or logical is None or not min_cores <= cores <= logical - 2:
         return False
     try:
         # llama.cpp runs misses on slower threads when an affinity mask or quota takes CPUs away
@@ -16261,6 +16265,7 @@ class _PinOptIn:
     table_in_ram: bool = False
     # byte strings none of the globs libraries may contain; =on never lifts it
     absent: tuple = ()
+    measured_card_only: bool = False
 
 
 def _lib_has_bytes(lib_dir: Optional[Path], globs: Iterable[str], marker: bytes) -> bool:
@@ -17638,6 +17643,69 @@ def _qwen4_cpu_misses(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+_QWEN4_16GB_LEND_SWITCH = "UNSLOTH_QWEN4_16GB_LEND"
+_QWEN4_16GB_LEND_SETS = (
+    *_KV_LEND_KEEP_SETS,
+    ("LLAMA_KV_LEND_REPLY_ROOM", "1024"),
+    (_LLAMA_MOE_CPU_MISS_ENV, "1"),
+    (_LLAMA_MOE_CPU_POOL_PROMOTE_ENV, _MOE_CPU_MISS_PROMOTE),
+    ("LLAMA_MOE_CPU_LIMIT", "0"),
+)
+_QWEN4_16GB_LEND_MIN_CORES = 6
+# Only PCIe 4 x8: on PCIe 5 x8 uploads beat CPU misses (writing 0.90x with them).
+_QWEN4_16GB_LEND_LINK_GBPS = (_PCIE_4_X8_GBPS, 16.0)
+_QWEN4_16GB_LEND_FIT_TARGET_MIB = 736
+# Not "auto": the drafter's experts need a size, which --fit shrinks to what is free.
+_QWEN4_16GB_LEND_CACHE = "16384"
+_QWEN4_DRAFTER_EXPERTS_ON_GPU = (
+    "-ot",
+    r"blk\.40\.ffn_(up|down|gate_up|gate)_(ch|)exps=CUDA0",
+    "--cpu-moe",
+)
+
+
+def _qwen4_16gb_can_lend(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        _qwen4_cpu_misses(cmd, env)
+        and all(
+            _moe_switch(name) != "off"
+            for name in (_QWEN4_16GB_LEND_SWITCH, "UNSLOTH_KV_LEND", _MOE_CPU_MISS_SWITCH_ENV)
+        )
+        and all(
+            env.get(name, value) == value
+            for name, value in _QWEN4_16GB_LEND_SETS
+            if name != _SHARE_COMPUTE_BUFFERS_ENV
+        )
+        and _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) == "65536"
+        and _effective_main_cache_types(cmd, env) == ("f16", "f16")
+        and (_extra_args_n_parallel(cmd, env) == 1 or "--kv-unified" in cmd)
+        and fit_is_effectively_on(cmd, env)
+        and _last_flag_value(cmd, frozenset({"--fit-target", "-fitt"})) is not None
+        and not _extra_args_set_any_flag(cmd, _CPU_PLACEMENT_FLAGS)
+    )
+
+
+def _qwen4_16gb_lends(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    sets = dict(_QWEN4_16GB_LEND_SETS, LLAMA_KV_LEND = str(_KV_LEND_KEEP_CELLS))
+    return all(env.get(k) == v for k, v in sets.items()) and _qwen4_16gb_can_lend(
+        cmd, {k: v for k, v in env.items() if k not in sets}
+    )
+
+
+def _qwen4_16gb_lend_argv(
+    cmd: Sequence[str], env: Mapping[str, str], arch: Optional[str]
+) -> Optional[list[str]]:
+    if arch not in _QWEN4_ARCHS or not _qwen4_16gb_lends(cmd, env):
+        return None
+    out = list(cmd)
+    for flags, value in (
+        (("--moe-cache-mib",), _QWEN4_16GB_LEND_CACHE),
+        (("--fit-target", "-fitt"), str(_QWEN4_16GB_LEND_FIT_TARGET_MIB)),
+    ):
+        out[max(i for i in range(len(out) - 1) if out[i] in flags) + 1] = value
+    return [*out, *_QWEN4_DRAFTER_EXPERTS_ON_GPU]
+
+
 def _moe_cache_near_compute(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return env.get(_KV_LEND_KEEP_ENV, "0").strip() in ("", "0")
 
@@ -18733,6 +18801,29 @@ _PIN_OPT_INS = (
         sets = ((_SHARE_COMPUTE_BUFFERS_ENV, "0"),),
         markers = (_KV_LEND_FREE_KEEP_MARKER,),
     ),
+    _PinOptIn(
+        "LLAMA_KV_LEND",
+        "UNSLOTH_KV_LEND",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _qwen4_16gb_can_lend,
+        host = lambda: _cpu_free_for_moe_misses(_QWEN4_16GB_LEND_MIN_CORES),
+        value = str(_KV_LEND_KEEP_CELLS),
+        free_mib = _KV_LEND_FREE_MIB_16,
+        drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
+        sets = _QWEN4_16GB_LEND_SETS,
+        cuda_sms = frozenset({120}),
+        min_link_gbps = _QWEN4_16GB_LEND_LINK_GBPS[0],
+        max_link_gbps = _QWEN4_16GB_LEND_LINK_GBPS[1],
+        measured_card_only = True,
+        markers = (
+            _KV_LEND_FREE_KEEP_MARKER,
+            _KV_LEND_KEEP_MARKER,
+            b"LLAMA_KV_LEND_REPLY_ROOM",
+            _LLAMA_MOE_CPU_MISS_ENV.encode(),
+            b"LLAMA_MOE_CPU_LIMIT",
+        ),
+    ),
     # Lending alone reads 150K prompts 1% slower, so the build must also have LLAMA_MOE_PROMPT_CHAIN.
     _PinOptIn(
         "LLAMA_KV_LEND",
@@ -19062,6 +19153,23 @@ _PIN_OPT_INS = (
         host = _x86_64_linux,
         free_mib = (_FREE_MIB_16_DESKTOP[0], _KV_LEND_FREE_MIB_16[1]),
         cuda_sms = frozenset({89}),
+    ),
+    *(
+        _PinOptIn(
+            name,
+            name.replace("LLAMA_", "UNSLOTH_", 1),
+            _LLAMA_LIB_GLOBS,
+            _QWEN4_ARCHS,
+            requires = requires,
+            when = _qwen4_16gb_lends,
+            free_mib = _KV_LEND_FREE_MIB_16,
+            cuda_sms = frozenset({120}),
+            markers = markers,
+        )
+        for name, requires, markers in (
+            ("LLAMA_MOE_PROMPT_CHAIN", (), ()),
+            ("LLAMA_MOE_EXPERTS_AT", ("LLAMA_MOE_PROMPT_CHAIN",), (_MOE_CACHE_PLACED_MARKER,)),
+        )
     ),
     # Measured a win on ROCm Gemma 4 only: Qwen4 was slower, CUDA is unmeasured (#24831).
     _PinOptIn(
@@ -19788,6 +19896,8 @@ def _pin_opt_in_env(
         switch = _moe_switch(row.switch)
         if switch == "off" or row.env in env:
             continue
+        if row.measured_card_only:
+            switch = "auto"
         if row.archs is not None and architecture not in row.archs:
             continue
         if any(env.get(req) != "1" for req in row.requires):
@@ -35572,6 +35682,39 @@ class LlamaCppBackend:
                 arch = None
         return arch == _QWEN35_MOE_ARCH
 
+    def _qwen4_mapped_cache_fits(
+        self,
+        binary: Optional[str],
+        model_path: Optional[str],
+        gpus: Sequence[tuple[int, int]],
+        avail_mib: Optional[int],
+        env: Mapping[str, str],
+    ) -> bool:
+        """Whether the fixed expert cache may run with the experts left in the mapped file."""
+        name = os.path.basename(model_path or "").lower()
+        need = next((m for q, m in _QWEN4_MAPPED_CACHE_RAM_MIB.items() if name.startswith(q)), None)
+        low, high = _QWEN4_MAPPED_CACHE_CARD_MIB
+        return (
+            need is not None
+            and avail_mib is not None
+            and avail_mib >= need
+            and len(gpus) == 1
+            and low <= gpus[0][1] <= high
+            and _moe_switch(_QWEN4_MAPPED_CACHE_ENV, env) != "off"
+            and not any(name in env for name in _MOE_CACHE_MAPPING_ENVS)
+            and _x86_64_linux()
+            and self._mtp_draft_gpu_backend(binary) == "cuda"
+            and self._is_qwen4_model(model_path)
+            and self._moe_cache_pageable_admits(
+                binary,
+                rocm = False,
+                is_vulkan_backend = False,
+                host_expert_bytes = 0,
+                growth_bytes = 0,
+                env = {**env, _MOE_CACHE_DEVICE_ENV: "0"},
+            )
+        )
+
     def _is_qwen4_model(self, model_path: Optional[str]) -> bool:
         arch = getattr(self, "_architecture", None)
         if arch is None:
@@ -44222,7 +44365,7 @@ class LlamaCppBackend:
             rows = tuple(
                 r
                 for r in rows
-                if r.when is not _qwen4_dflash_lends_24gb  # measured with the raised target only
+                if r.when not in (_qwen4_dflash_lends_24gb, _qwen4_16gb_can_lend)
                 and (r.switch != _PROMPT_FREE_FLOOR_SWITCH or not r.when.keywords["row"].fit_target)
             )
         if _pin_backend() == "vulkan" and not self._vulkan_card_is_radeon(cmd[0]):
@@ -44416,7 +44559,8 @@ class LlamaCppBackend:
             free_mib = getattr(self, "_detected_gpu_free_mib", None)
             total_mib = getattr(self, "_detected_gpu_total_mib", None)
             raised = (
-                _measured_reserve_argv(cmd, env, arch, total_mib)
+                _qwen4_16gb_lend_argv(cmd, env, arch)
+                or _measured_reserve_argv(cmd, env, arch, total_mib)
                 or _card24_fit_target_argv(cmd, env, arch, free_mib)
                 or _cache_fit_target_argv(cmd, env, arch, user_args)
                 or _nemochonk_card24_fit_target_argv(cmd, env, arch, free_mib)
@@ -46352,7 +46496,7 @@ class LlamaCppBackend:
                 _pin_ram_probes: list[tuple[dict, int]] = []
                 _pin_ram_notice: Optional[str] = None
                 _pin_cache_ram_cap = False
-                _moe_cache_on_mmap = False
+                _moe_cache_on_mmap = _moe_cache_uncopied = False
                 _moe_expert_bytes = 0
                 _moe_cache_on_mmap_rocm = False
                 _moe_cache_copy_cuda = False
@@ -56438,6 +56582,30 @@ class LlamaCppBackend:
                                     _moe_cache_fixed_mib,
                                     _MOE_CACHE_LOWRAM_FIXED_ENV,
                                 )
+                        elif (
+                            not _moe_cache_ram_ok
+                            and _lowram_fixed
+                            and not _rocm_try_mapped
+                            and _cache_mmap_left
+                            and _moe_switch(_MOE_CACHE_MMAP_ENV) != "off"
+                            and _moe_map_for_cache
+                            and not _named_prompt_cache
+                            and self._qwen4_mapped_cache_fits(
+                                binary, model_path, gpus, self._host_ram_budget_mib(), _fit_env
+                            )
+                        ):
+                            _moe_cache_ram_ok = True
+                            _moe_cache_lazy_table = False
+                            _moe_cache_on_mmap = _moe_cache_uncopied = True
+                            _moe_cache_fixed_mib = _MOE_CACHE_LOWRAM_FIXED_MIB
+                            _pin_cache_ram_cap = True
+                            logger.info(
+                                "MoE cache: adding a fixed --moe-cache-mib %d with the experts read "
+                                "from the memory-mapped file, not copied into RAM (%s=0 launches "
+                                "without the cache).",
+                                _moe_cache_fixed_mib,
+                                _QWEN4_MAPPED_CACHE_ENV,
+                            )
                         elif not _moe_cache_ram_ok:
                             logger.info(
                                 "MoE cache: system RAM cannot hold the %.1f GB of routed "
@@ -56957,6 +57125,7 @@ class LlamaCppBackend:
                     _managed_lazy_flags = None
                     _moe_cache_candidate = _moe_cache_ram_ok = _moe_cache_lazy_table = False
                     _moe_cache_on_mmap = _moe_cache_on_mmap_rocm = _moe_cache_copy_cuda = False
+                    _moe_cache_uncopied = False
                     _moe_cache_fixed_mib = None
                     _moe_cache_fixed_host_bytes = 0
                     _rocm_copy_peak = _rocm_cache_fit = None
@@ -59435,7 +59604,8 @@ class LlamaCppBackend:
                 self._moe_cache_flags = []
                 self._moe_cache_ubatch_swap = None
                 self._moe_cache_cache_ram_swap = None
-                self._moe_cache_no_copy_env = None
+                # The device lookup would copy the experts or page-lock the whole mapping.
+                self._moe_cache_no_copy_env = _MOE_CACHE_DEVICE_ENV if _moe_cache_uncopied else None
                 self._load_commit_low_mib = None
                 if (
                     _moe_switch(_INKLING_LOOP_FIT_ENV) != "off"
