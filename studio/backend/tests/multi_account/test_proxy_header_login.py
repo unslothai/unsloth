@@ -28,7 +28,12 @@ def proxy(monkeypatch, accounts):
         make_app(),
         base_url = "http://127.0.0.1:8888",
         client = ("127.0.0.1", 50000),
-        headers = {"Host": "studio.example.com", "Remote-User": "Alice", PROOF: proof},
+        headers = {
+            "Host": "studio.example.com",
+            "Remote-User": "Alice",
+            PROOF: proof,
+            "Sec-Fetch-Site": "same-origin",
+        },
     ) as client:
         yield client
 
@@ -94,7 +99,7 @@ def test_identity_header_must_have_a_dedicated_name(monkeypatch):
 
 
 def test_requires_one_identity_and_proof(proxy):
-    for name in ("Remote-User", PROOF):
+    for name in ("Sec-Fetch-Site", "Remote-User", PROOF):
         original = proxy.headers.pop(name)
         refused(proxy)
         proxy.headers[name] = "unknown"
@@ -103,6 +108,12 @@ def test_requires_one_identity_and_proof(proxy):
         refused(proxy)
         proxy.headers[name] = original
     assert storage.get_user_record("unknown") is None
+
+
+def test_only_same_origin_browser_requests_offer_proxy_sign_in(proxy):
+    for site in ("same-site", "cross-site", "none"):
+        proxy.headers["Sec-Fetch-Site"] = site
+        refused(proxy)
 
 
 def test_unfinished_and_deactivated_accounts(proxy, accounts):

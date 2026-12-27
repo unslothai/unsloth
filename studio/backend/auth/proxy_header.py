@@ -27,7 +27,7 @@ def trusted_user_header() -> str | None:
     header = os.getenv("UNSLOTH_STUDIO_TRUSTED_USER_HEADER", "").strip().lower()
     if not header or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", header):
         return None
-    if header in _RESERVED or header.startswith("x-forwarded-"):
+    if header in _RESERVED or header.startswith(("x-forwarded-", "sec-")):
         return None
     return header
 
@@ -35,6 +35,8 @@ def trusted_user_header() -> str | None:
 def proxy_account(request: Request) -> dict | None:
     header = trusted_user_header()
     if not header or not request_via_trusted_proxy(request.scope):
+        return None
+    if request.headers.getlist("sec-fetch-site") != ["same-origin"]:
         return None
 
     # The allowlist identifies the destination, not the local process connecting to it.
