@@ -27,7 +27,7 @@ if str(backend_path) not in sys.path:
     sys.path.insert(0, str(backend_path))
 
 from auth.authentication import allow_ambient_hf_token, get_current_subject
-from auth.policy import require_permission
+from auth.policy import refuse_unless_permitted, require_permission
 from hub.services.models import account_access
 from hub.utils.hf_tokens import HfTokenArg, hf_token_arg
 from hub.utils.host_paths import restore_inventory_handles
@@ -985,6 +985,7 @@ async def _drive_export_run(
     run = failure = None
     async with _export_run_lock:
         try:
+            await asyncio.to_thread(refuse_unless_permitted, "export")
             run = await asyncio.to_thread(backend.start_run, request.op_id, len(exports), summary)
             await load_checkpoint(load, subject, allow_ambient)
             run["phase"] = "exporting"

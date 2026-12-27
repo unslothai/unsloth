@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Owner-set per-account permissions: MCP, training and export (#20214)."""
-
+import asyncio
 import importlib
 import secrets
 import sqlite3
@@ -89,7 +88,6 @@ def test_owner_turns_permissions_off_and_back_on(env):
     response = put_permissions(env, "alice", {"mcp": False, "export": False})
     assert response.status_code == 200
     assert response.json()["permissions"] == {"mcp": False, "training": True, "export": False}
-    # Names left out keep their value.
     response = put_permissions(env, "alice", {"export": True})
     assert response.json()["permissions"] == {"mcp": False, "training": True, "export": True}
     assert listed(env, "bob")["permissions"]["mcp"] is True
@@ -163,12 +161,31 @@ def test_a_turned_off_permission_is_refused_by_the_backend(env, permission, meth
     response = env.request(method, path, headers = headers("alice"), json = {})
     assert response.status_code == 403
     assert "Ask the installation owner" in response.json()["detail"]
-    # Another account, and the owner, are not refused by the permission (they may fail validation).
     for actor in ("bob", "unsloth"):
         other = env.request(method, path, headers = headers(actor), json = {})
         assert not (
             other.status_code == 403 and "installation owner" in str(other.json().get("detail"))
         )
+
+
+def test_queued_training_rechecks_its_own_account_before_start(env, monkeypatch):
+    jobs = _load_route("openai_fine_tuning")
+    alice = storage.get_account("alice")
+    entry = jobs._Queued(
+        "queued", alice, "alice", False, jobs.TrainingStartRequest.model_construct(), 0
+    )
+
+    async def unexpected_start(*args, **kwargs):
+        pytest.fail("A cancelled job must not start")
+
+    monkeypatch.setattr(_load_route("training"), "start_training", unexpected_start)
+    monkeypatch.setattr(jobs, "_QUEUE", [entry])
+    monkeypatch.setattr(jobs, "_training_busy", lambda: False)
+    monkeypatch.setattr(jobs, "_batch_for", lambda head: [head])
+    assert jobs._account_still_active(alice)
+    assert put_permissions(env, "alice", {"training": False}).status_code == 200
+    asyncio.run(jobs._drain_once())
+    assert entry.status == "cancelled"
 
 
 def test_existing_api_key_follows_account_changes(env):

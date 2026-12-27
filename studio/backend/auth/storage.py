@@ -436,7 +436,7 @@ _ACCOUNT_COLUMNS = (
     ("model_allowlist", "TEXT"),
     # Owner's extra sign-in name; NULL = "unsloth" only.
     ("login_alias", "TEXT"),
-    # JSON list of ACCOUNT_PERMISSIONS the owner turned off; NULL = all granted (#20214).
+    # NULL preserves existing grants on upgrade.
     ("denied_permissions", "TEXT"),
 )
 
