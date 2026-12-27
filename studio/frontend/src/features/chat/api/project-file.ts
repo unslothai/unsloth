@@ -2,16 +2,17 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { create } from "zustand";
-import { sandboxSessionIdFor } from "@/components/assistant-ui/sandbox-files";
 import { libraryFileType } from "@/features/library/file-name";
+import { projectFolder } from "../hooks/use-chat-projects";
 import { splitProjectPath, withProjectPlace } from "../utils/project-files";
 import { readProjectFile } from "./chat-api";
 
 async function projectFile(projectId: string, path: string): Promise<File> {
-  const blob = await readProjectFile(projectId, path);
+  const { folder, sessionId } = projectFolder(projectId);
+  const blob = await readProjectFile(projectId, path, folder);
   const { name } = splitProjectPath(path);
   const file = new File([blob], name, { type: libraryFileType(name, blob.type) });
-  return withProjectPlace(file, { sessionId: sandboxSessionIdFor(undefined, projectId)!, file: path });
+  return withProjectPlace(file, { sessionId, file: path });
 }
 
 type Loading = { loading: number; failed: number };

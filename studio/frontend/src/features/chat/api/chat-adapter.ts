@@ -125,6 +125,7 @@ import {
   SANDBOX_RUN_TOOLS,
   editedSandboxReceiptPath,
   extractCreatedFiles,
+  folderSession,
   isSandboxFileList,
   isSandboxToolResult,
   type SandboxFile,
@@ -6020,7 +6021,10 @@ export function createOpenAIStreamAdapter(
       const { messages: renderedMessages, sandboxAttachments } =
         supportsStudioToolsForThisTurn &&
         studioLocalCodeTools.includes("python")
-          ? withSandboxAttachmentPaths(survivingMessages, sandboxSessionId)
+          ? withSandboxAttachmentPaths(
+              survivingMessages,
+              sandboxSessionId && folderSession({ sessionId: sandboxSessionId, folder: projectFolder }),
+            )
           : { messages: survivingMessages, sandboxAttachments: [] };
       let outboundMessages = characterOutbound(characterRun, renderedMessages)
         .flatMap((message) => {
@@ -6800,6 +6804,7 @@ export function createOpenAIStreamAdapter(
         generationToolCallId?: string;
         toolApprovalId?: string;
         mcpConnection?: string;
+        quotedCall?: boolean;
         textCursor?: number;
         _delta_index?: number;
         _has_stable_id?: boolean;
@@ -8692,6 +8697,7 @@ export function createOpenAIStreamAdapter(
                   );
                   const mcpConnection =
                     typeof toolEvent.mcp_connection === "string" ? toolEvent.mcp_connection : undefined;
+                  const quotedCall = toolEvent.quoted_call === true;
                   const toolIdentity = {
                     backendToolCallId,
                     ...(generationRunId
@@ -8699,7 +8705,7 @@ export function createOpenAIStreamAdapter(
                           generationToolCallId: `${generationRunId}:${generationSeq}`,
                         }
                       : {}),
-                    ...(approvalId ? { toolApprovalId: approvalId, mcpConnection } : {}),
+                    ...(approvalId ? { toolApprovalId: approvalId, mcpConnection, ...(quotedCall ? { quotedCall } : {}) } : {}),
                   };
                   const idx = toolCallParts.findIndex(
                     (p) => p.toolCallId === id,
@@ -8747,6 +8753,7 @@ export function createOpenAIStreamAdapter(
                         toolEvent.tool_name as string,
                         sandboxPathsFrom(toolEvent.sandbox_paths),
                         mcpConnection,
+                        quotedCall,
                       );
                     if (!runSignal.aborted && getAuthSessionEpoch() === authEpoch) {
                       void applyRememberedToolApproval(id);

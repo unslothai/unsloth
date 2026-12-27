@@ -747,6 +747,7 @@ export const zhTW = {
     sandboxedNoPaths: "仍在系統沙盒中執行。所列路徑對其保持隱藏。",
     readOnly: "{path}（唯讀）",
     writable: "{path}（可寫入）",
+    quoted: "此呼叫逐字出現在此聊天的某個檔案、網頁或訊息中。",
   },
   askUser: {
     label: "問題",
@@ -914,7 +915,7 @@ export const zhTW = {
     title: "輸入框",
     draftPreview: "輸入時顯示格式化預覽",
     draftPreviewDescription:
-      "在輸入框上方顯示草稿，並呈現 Markdown、程式碼和表格。送出的內容不會改變。",
+      "在輸入框上方顯示草稿，並呈現 Markdown、程式碼和表格。送出的內容不會改變。已送出的訊息也會以呈現後的格式顯示。",
     richPaste: "貼上豐富文字",
     richPasteDescription: "將連結、表格和格式貼上為 Markdown。{shortcut} 貼上純文字。完整的富文字輸入框即將推出。",
     showContext: "上下文視窗用量",
@@ -1629,6 +1630,8 @@ export const zhTW = {
       askChanges: "變更前詢問",
       askAlways: "一律詢問",
       allowAlways: "一律允許",
+      shareAgents: "與代理程式共用",
+      shareAgentsHint: "透過 MCP 連線的代理程式（例如 Claude Code）可以使用此應用程式，但看不到其登入資訊。它們無法執行設為「詢問」的工具。",
       allSettings: "所有設定",
       saveAnyway: "仍要儲存",
       slackAccess: "Slack 權限",
@@ -3198,8 +3201,6 @@ export const zhTW = {
           downloading: "正在下載：{done} / {total}",
           unfinished: "下載未完成。",
           retry: "重試",
-          loadError: "無法載入重新排序設定",
-          saveError: "無法儲存重新排序設定",
         },
       },
       storage: {
@@ -4985,6 +4986,8 @@ export const zhTW = {
         exportModel: "匯出模型",
         listMedia: "已儲存的媒體",
         voices: "語音",
+        findAppTools: "尋找應用程式工具",
+        useAppTool: "使用共用的應用程式",
         cancel: "取消工作",
       },
       toolDescriptions: {
@@ -5010,6 +5013,8 @@ export const zhTW = {
         exportModel: "匯出訓練好的模型，例如匯出為 GGUF。",
         listMedia: "瀏覽已儲存的圖片、音訊和影片。",
         voices: "列出、儲存、重新命名或刪除聲音。",
+        findAppTools: "查看與代理程式共用的應用程式能做什麼。",
+        useAppTool: "執行與代理程式共用的應用程式中的工具。",
         cancel: "停止正在進行的工作，例如訓練或匯出。",
       },
     },

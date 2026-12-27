@@ -232,7 +232,7 @@ def test_integrated_gpu_still_never_pins(cg, monkeypatch):
 
 
 def _a_loaded_model(cg):
-    """Refused in 42.5 GB: "8.2 GB is free now" beside 16 GB of mapped weights."""
+    """Refused in 42.5 GB: 8.2 GB free beside 16 GB of mapped weights."""
     return _scope(
         cg,
         limit = 45_656_047_616,
@@ -274,7 +274,7 @@ def test_an_edit_stores_its_pictures_in_that_memory(cg, monkeypatch):
 
 
 def _mapped_linear(tmp_path, monkeypatch, name, mib):
-    """A Linear over a view of a file; ``_file_mapped_ranges`` is stated for every OS."""
+    """A Linear on a file, listed as mapped on every OS."""
     import torch
 
     from ._sparse_file import extend_sparse
@@ -306,7 +306,7 @@ def test_weights_read_in_every_step_are_not_free(cg, tmp_path, monkeypatch):
     assert keep == 64
     assert dm._allocatable_host_memory_mib(keep) == 8_396 + 16_000 - 64
     assert diffusion_vae_oom._host_free_mib(keep) == 8_396 + 16_000 - 64
-    assert dm._allocatable_host_memory_mib(20_000) == 8_396  # never below the plain one
+    assert dm._allocatable_host_memory_mib(20_000) == 8_396  # the floor
     monkeypatch.setattr(worker, "_SERVER_MAPPED_MIB", [keep])
     monkeypatch.setattr(sys, "platform", "linux")
     assert worker._host_headroom(True)[0] >> 20 == 8_396 + 16_000 - 64
@@ -335,7 +335,7 @@ def test_whole_module_offload_reads_the_file_before_the_steps(tmp_path, monkeypa
 def test_a_lora_merge_pays_for_the_mapped_weights_it_writes(
     cg, tmp_path, monkeypatch, reserve_mib, room
 ):
-    """The backup is new memory, and a write makes the mapped page process memory: 48 MiB each."""
+    """The backup and the written mapped pages are new memory: 48 MiB each."""
     from core.inference import diffusion_lora_quant_merge as merge
 
     _a_loaded_model(cg)
@@ -346,7 +346,7 @@ def test_a_lora_merge_pays_for_the_mapped_weights_it_writes(
 
 @pytest.fixture
 def unread_model(cg, tmp_path, monkeypatch):
-    """A 64 MiB model file in the page cache of a 256 MiB container, mapped but not yet read through the mapping."""
+    """A 64 MiB file cached in a 256 MiB container, mapped but not yet read."""
     monkeypatch.setattr(dm.sys, "platform", "linux")
     cached = dict(active_file = 0, file_mapped = 0, file_dirty = 0, file_writeback = 0)
     _scope(cg, limit = 256 * MIB, current = 128 * MIB, anon = 64 * MIB, inactive_file = 64 * MIB, **cached)
@@ -358,7 +358,7 @@ def unread_model(cg, tmp_path, monkeypatch):
 def test_cached_weights_that_a_lora_merge_writes_are_not_free(
     unread_model, monkeypatch, reserve_mib, room
 ):
-    """192 MiB look free; the backup takes 64 and the written pages 64."""
+    """192 MiB look free; backup and written pages take 64 each."""
     from core.inference import diffusion_lora_quant_merge as merge
 
     monkeypatch.setattr(merge, "_HOST_RESERVE", reserve_mib * MIB)
@@ -379,7 +379,7 @@ def test_cached_weights_that_a_lora_fold_writes_are_not_free(
     written = fuse._mapped_mib(torch.device("cpu"), plan)
     assert written == 64
     assert fuse._host_backup_fits(64 * MIB, written) is room
-    # Weights on a card were copied there; folding them writes nothing to the file's pages.
+    # Folding on a card writes no file page.
     assert fuse._mapped_mib(torch.device("cuda"), plan) == 0
 
 

@@ -832,6 +832,44 @@ def mapped_upload(
     return fast_upload(modules, device, logger = logger) if wanted else contextlib.nullcontext(0)
 
 
+def _all_in_page_table(tensors: Sequence[Any]) -> list[bool]:
+    page = os.sysconf("SC_PAGE_SIZE")
+    fd = os.open("/proc/self/pagemap", os.O_RDONLY)
+    try:
+        found = []
+        for t in tensors:
+            nbytes = t.numel() * t.element_size()
+            steps = min(64, nbytes // page + 1)
+            offsets = (
+                {(nbytes - 1) * k // max(1, steps - 1) for k in range(steps)} if nbytes else ()
+            )
+            # Bit 63 of an entry: the page is present.
+            found.append(
+                all(
+                    os.pread(fd, 8, (t.data_ptr() + offset) // page * 8)[7] & 0x80
+                    for offset in offsets
+                )
+            )
+        return found
+    finally:
+        os.close(fd)
+
+
+def mapped_tensors_to_device(tensors: Sequence[Any], device: Any) -> Optional[list[Any]]:
+    """Tensors this process does not fully hold go through the ring (stock copies crawl); None: use ``.to()``."""
+    try:
+        if not tensors or not _mapped_only_ring(device):
+            return None
+        held = [False] * len(tensors)
+        if sys.platform == "linux":
+            with contextlib.suppress(OSError, IndexError):
+                held = _all_in_page_table(tensors)
+        ring = iter(_ring_copy([t for t, ok in zip(tensors, held) if not ok], device))
+        return [t.to(device) if ok else next(ring) for t, ok in zip(tensors, held)]
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _commit_room_mib() -> Optional[int]:
     """MiB that Windows can still promise to programs, with what its page file can grow by. None when unreadable."""
     from utils.host_memory import windows_commit_mib
