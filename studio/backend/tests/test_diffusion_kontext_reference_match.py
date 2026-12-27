@@ -179,3 +179,23 @@ def test_the_native_engine_reads_the_photo_as_large_as_a_larger_output():
     assert bk._request_ref_image_args(state, True, 2048, 1536) == "vae_input_max_pixels=3145728"
     assert bk._request_ref_image_args(state, True, 1024, 1024) is None
     assert bk._request_ref_image_args(state, False, 2048, 1536) is None
+
+
+@pytest.mark.skipif(REAL is None, reason = "diffusers has no FluxKontextPipeline")
+@pytest.mark.parametrize("size, extra", [((1184, 880), 0), ((2048, 1536), 2 * 1024 * 1024)])
+def test_the_memory_check_prices_a_photo_above_one_megapixel(
+    fake_runtime,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+    size,
+    extra,
+):
+    seen: list = []
+    stock = d.measured_request_extra_mib
+    monkeypatch.setattr(
+        d,
+        "measured_request_extra_mib",
+        lambda *a, **k: seen.append(k["condition_pixels"]) or stock(*a, **k),
+    )
+    _edit(fake_runtime, tmp_path, _png((4032, 3024), mode = "RGB"), *size)
+    assert seen and set(seen) == {int(extra * KONTEXT.condition_pixel_weight)}

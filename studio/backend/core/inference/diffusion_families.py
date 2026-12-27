@@ -791,8 +791,8 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         edit = True,
         edit_output_size = True,
         max_condition_images = 1,
-        # Not measured: Qwen-Image-Edit's, a model of the same width.
-        condition_pixel_weight = 0.19,
+        # Measured on a Radeon 8060S: 0.03 at 2048x1536, 0.08 at 1920x1088.
+        condition_pixel_weight = 0.08,
         sd_cpp_vae = ("black-forest-labs/FLUX.1-schnell", "ae.safetensors"),
         sd_cpp_metal_vae_conv_direct = True,
         sd_cpp_text_encoders = _FLUX1_SD_CPP_TEXT_ENCODERS,
