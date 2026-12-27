@@ -6473,6 +6473,7 @@ class _LaunchFacts(NamedTuple):
     fit_target_mib: float = 0
     draft_kind: str = ""
     argv: tuple[str, ...] = ()
+    load_mode: Optional[str] = None
 
     @classmethod
     def read(
@@ -6512,6 +6513,9 @@ class _LaunchFacts(NamedTuple):
             )[0],
             draft_kind = str(_last_flag_value(argv, frozenset({"--spec-type"})) or ""),
             argv = tuple(argv),
+            load_mode = _normalized_load_mode(
+                _last_flag_value(argv, frozenset({"--load-mode", "-lm"}))
+            ),
         )
 
     def same_but_for_switches(self, own: "_LaunchFacts") -> bool:
@@ -6589,12 +6593,15 @@ class _AsAutoTry(NamedTuple):
     blank_ubatch: bool = False
     ubatch_cap: int = 0
     auto_draft: bool = False
+    auto_load: bool = False
     draft_depth: Optional[int] = None
     # The user's extra arguments: Auto plans without them and must end up with the same values.
     extra_args: tuple[str, ...] = ()
     only_args: bool = False
     own_settings: bool = False
     all_auto: bool = False
+    # The load mode is the only thing set by hand.
+    only_load: bool = False
 
 
 class _AsAutoPlan(Exception):
@@ -6637,7 +6644,8 @@ class _AsAutoPlan(Exception):
                 and auto.draft_kind == own.draft_kind
                 and self.now.draft_depth in (None, auto.draft_depth)
             )
-            and args_repeat(self.now.extra_args, auto.argv)
+            and (not self.now.auto_load or auto.load_mode == own.load_mode)
+            and args_repeat(self.now.extra_args, auto.argv, _server_thread_count())
         )
 
     def _repeats_auto(self, auto: _LaunchFacts, same: bool) -> bool:
@@ -6648,9 +6656,13 @@ class _AsAutoPlan(Exception):
             and auto.slots == self.own.slots
         )
 
-    def _only_defaults(self) -> bool:
-        """llama-server does the same without these arguments, so nothing can be lost."""
-        return self.now.only_args and args_are_server_defaults(self.now.extra_args)
+    def _only_repeats(self, auto: _LaunchFacts) -> bool:
+        """The user set nothing but what llama-server or Auto does anyway, so nothing can be lost."""
+        if self.now.only_args:
+            return args_are_server_defaults(
+                self.now.extra_args, _server_thread_count(), auto.load_mode
+            )
+        return self.now.only_load and self._set_values_kept(auto)
 
     def starts(self, auto: _LaunchFacts, ctx: int, kv_type: Optional[str]) -> bool:
         """Whether the plan that won, made once more for its start, still has the user's values and costs nothing."""
@@ -6659,7 +6671,7 @@ class _AsAutoPlan(Exception):
             and (not kv_type or auto.kv_types == (kv_type, kv_type))
             and self._set_values_kept(auto)
             and (
-                self._only_defaults()
+                self._only_repeats(auto)
                 or auto.costs_nothing(self.own, self._repeats_auto(auto, True))
             )
         )
@@ -6682,10 +6694,12 @@ class _AsAutoPlan(Exception):
             and _DEFAULT_LLAMA_N_UBATCH < own.ubatch < auto.ubatch
         ):
             raise self.again(tries = (self.now._replace(ubatch_cap = own.ubatch), *rest))
-        if self.now.extra_args and not args_repeat(self.now.extra_args, auto.argv):
+        if self.now.extra_args and not args_repeat(
+            self.now.extra_args, auto.argv, _server_thread_count()
+        ):
             raise self.again(tries = tuple(t for t in rest if t.own_settings or not t.extra_args))
         if self.now.only_args:
-            better = self._only_defaults() or (
+            better = self._only_repeats(auto) or (
                 not auto.same_server(own) and auto.gives_back(own, True)
             )
             if not self.now.own_settings:
@@ -6702,12 +6716,18 @@ class _AsAutoPlan(Exception):
             if same and same_kv and auto.costs_nothing(own) and auto[:10] > own[:10]:
                 return
             raise self.again(tries = rest)
-        if (self.now.auto_slots or self.now.auto_batch or self.now.auto_draft) and not (
-            same and same_kv and self._set_values_kept(auto)
-        ):
+        if any(
+            (
+                self.now.auto_slots,
+                self.now.auto_batch,
+                self.now.auto_draft,
+                self.now.auto_load,
+            )
+        ) and not (same and same_kv and self._set_values_kept(auto)):
             raise self.again(tries = rest)
-        kept = (own.launch, own.kv_types) == (auto.launch, auto.kv_types) or not auto.gives_back(
-            own, self._repeats_auto(auto, same and same_kv)
+        kept = (own.launch, own.kv_types) == (auto.launch, auto.kv_types) or not (
+            self._only_repeats(auto)
+            or auto.gives_back(own, self._repeats_auto(auto, same and same_kv))
         )
         if same and same_kv and not kept:
             return
@@ -6748,6 +6768,17 @@ def _batch_set_by_user(intent: GgufLoadIntent) -> bool:
     )
 
 
+def _load_mode_set_by_user(intent: GgufLoadIntent) -> bool:
+    return _normalized_load_mode(intent.load_mode) is not None and not extra_args_select_load_mode(
+        intent.extra_args
+    )
+
+
+def _server_thread_count() -> Optional[int]:
+    """The generation threads llama-server takes without --threads."""
+    return _linux_math_core_count() if _x86_64_linux() else None
+
+
 def _drafter_set_by_user(intent: GgufLoadIntent) -> bool:
     mode = _canonicalize_spec_mode(intent.speculative_type) or "auto"
     named = mode in ("mtp", "mtp+ngram", "dspark", "dflash", "eagle3")
@@ -6763,6 +6794,7 @@ def _settings_as_auto(intent: GgufLoadIntent) -> bool:
             or _slots_set_by_user(intent)
             or _batch_set_by_user(intent)
             or _drafter_set_by_user(intent)
+            or _load_mode_set_by_user(intent)
         )
         and not _extra_args_set_any_flag(
             intent.extra_args, _CTX_OVERRIDE_FLAGS | _CACHE_TYPE_K_FLAGS | _CACHE_TYPE_V_FLAGS
@@ -6789,6 +6821,7 @@ def _as_auto_tries(intent: GgufLoadIntent) -> tuple[_AsAutoTry, ...]:
             _drafter_set_by_user(asked),
             _slots_set_by_user(asked),
             _batch_set_by_user(asked),
+            _load_mode_set_by_user(asked),
         )
         by_hand = tuple(
             _AsAutoTry(
@@ -6796,15 +6829,20 @@ def _as_auto_tries(intent: GgufLoadIntent) -> tuple[_AsAutoTry, ...]:
                 auto_batch = b,
                 blank_batch = b and asked.n_batch is None,
                 blank_ubatch = b and asked.n_ubatch is None,
+                auto_load = m,
                 auto_draft = d,
                 draft_depth = asked.spec_draft_n_max if d else None,
-                all_auto = (d, n, b) == set_now,
+                all_auto = (d, n, b, m) == set_now,
+                only_load = m
+                and not (d or n or b or both or asked.n_ctx)
+                and not _requested_kv_type(asked.cache_type_kv),
                 **both,
             )
             for d in (True, False)[not set_now[0] :]
             for n in (True, False)[not set_now[1] :]
             for b in (True, False)[not set_now[2] :]
-            if n or b or d
+            for m in (True, False)[not set_now[3] :]
+            if n or b or d or m
         )
         if int(asked.n_ctx or 0) or _requested_kv_type(asked.cache_type_kv):
             by_hand += (_AsAutoTry(all_auto = not any(set_now), **both),)
@@ -6874,7 +6912,7 @@ def _trial_backend(backend):
 
 
 def _plan_again_as_auto(load: Callable):
-    """A context, K/V type, slots or batch size equal to Auto's own must not start a worse launch than Auto.
+    """A context, K/V type, slots, batch size or load mode equal to Auto's own must not start a worse launch than Auto.
 
     The user's own plan runs up to the start of its server. Auto's is then worked out in silence on a copy of the
     backend; only if it wins does the load begin again with it."""
@@ -45294,6 +45332,15 @@ class LlamaCppBackend:
         if _as_auto_trial and _as_auto_try.auto_batch:
             n_batch = n_ubatch = None
         load_mode = intent.load_mode
+        # Mapping set by hand: said again in a launch that Auto leaves mapped.
+        _as_auto_maps = False
+        if _as_auto_trial:
+            _as_auto_maps = "mmap" in (
+                _normalized_load_mode(load_mode) if _as_auto_try.auto_load else None,
+                _last_flag_value(_as_auto_try.extra_args, frozenset({"--load-mode", "-lm"})),
+            )
+            if _as_auto_try.auto_load:
+                load_mode = None
         spec_draft_cache_type = intent.spec_draft_cache_type
         ctx_checkpoints = intent.ctx_checkpoints
         cache_ram = intent.cache_ram
@@ -59962,7 +60009,9 @@ class LlamaCppBackend:
                         _fit_load_mode,
                     )
                     _fit_load_mode = None
-                _resolved_load_mode = load_mode or _fit_load_mode
+                _resolved_load_mode = (
+                    load_mode or _fit_load_mode or ("mmap" if _as_auto_maps else None)
+                )
                 if (
                     _pin_ram_notice
                     and not load_mode

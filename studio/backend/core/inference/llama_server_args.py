@@ -510,6 +510,8 @@ _SERVER_DEFAULTS: dict[Any, str] = {
         ("-ngld", "LLAMA_ARG_N_GPU_LAYERS_DRAFT"),
     )
 }
+_THREAD_COUNTS = tuple(next(g for g in _SAME_VALUE_FLAGS if f in g) for f in ("-t", "-tb"))
+_LOAD_MODES = next(g for g in _SAME_VALUE_FLAGS if "-lm" in g)
 _ADDING_FLAGS: tuple[frozenset[str], ...] = _SAME_VALUE_FLAGS[-2:]
 
 
@@ -553,19 +555,38 @@ def _same_value(a: str, b: str) -> bool:
         return a == b
 
 
-def args_are_server_defaults(args: Optional[Iterable[str]]) -> bool:
+def args_are_server_defaults(
+    args: Optional[Iterable[str]],
+    threads: Optional[int] = None,
+    load_mode: Optional[str] = None,
+) -> bool:
+    """``threads``: llama-server's own count on this PC, None when unknown. ``load_mode``: Auto's."""
     by_hand = _argument_values(args_set_by_hand(args))
+    defaults = {
+        **dict.fromkeys(_SERVER_DEFAULTS, "auto"),
+        **dict.fromkeys(_THREAD_COUNTS, threads and str(threads)),
+        _LOAD_MODES: load_mode,
+    }
     return bool(by_hand) and all(
-        key in _SERVER_DEFAULTS and typed[-1] == "auto" for key, typed in by_hand.items()
+        defaults.get(key) and _same_value(typed[-1], defaults[key])
+        for key, typed in by_hand.items()
     )
 
 
-def args_repeat(args: Optional[Iterable[str]], command: Iterable[str]) -> bool:
+def args_repeat(
+    args: Optional[Iterable[str]],
+    command: Iterable[str],
+    threads: Optional[int] = None,
+) -> bool:
     has = _argument_values(command)
     for key, name in _SERVER_DEFAULTS.items():
         # llama-server takes a value from the environment once the typed one is left out.
         if (os.environ.get(name) or "").strip() in ("", "auto", "-1"):
             has.setdefault(key, ["auto"])
+    # The batch count follows --threads, so a count of Auto's own replaces both.
+    if threads and _THREAD_COUNTS[0] not in has:
+        for key in _THREAD_COUNTS:
+            has.setdefault(key, [str(threads)])
     by_hand = split_neutral_args(args_set_by_hand(args), _FREE_SWITCHES, frozenset())[0]
     for key, typed in _argument_values(by_hand).items():
         there = has.get(key)
