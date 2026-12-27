@@ -190,6 +190,7 @@ export const fr = {
     alreadyShape: "Cette image est déjà au format {shape}",
     alreadyClear: "Cette image n'a pas de fond à supprimer",
     cutoutFailed: "Le modèle n'a pas laissé de fond net à découper. Réessayez ou choisissez un autre modèle.",
+    extendFailed: "Le modèle a laissé la nouvelle partie en gris. Réessayez ou choisissez un autre modèle.",
     redrawn: "Le modèle a redessiné toute l'image. Elle a donc été enregistrée en entier, à la taille du modèle.",
     unfinished: "Pas terminée",
     unfinishedHint: "La page a été fermée avant la dernière étape de cette modification",

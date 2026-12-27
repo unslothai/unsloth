@@ -190,6 +190,7 @@ export const ko = {
     alreadyShape: "이 이미지는 이미 {shape}입니다",
     alreadyClear: "이 이미지에는 제거할 배경이 없습니다",
     cutoutFailed: "모델이 잘라낼 깨끗한 배경을 남기지 않았습니다. 다시 시도하거나 다른 모델을 선택하세요.",
+    extendFailed: "모델이 새로운 부분을 회색으로 남겨 두었습니다. 다시 시도하거나 다른 모델을 선택하세요.",
     redrawn: "모델이 이미지 전체를 다시 그려서, 전체를 모델의 크기로 저장했습니다.",
     unfinished: "완료되지 않음",
     unfinishedHint: "이 편집의 마지막 단계 전에 페이지가 닫혔습니다",

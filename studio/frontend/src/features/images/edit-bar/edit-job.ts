@@ -91,6 +91,8 @@ export function deliver(key: string, image: GalleryImage): void {
 }
 
 class Stopped extends Error {}
+/** A second try with another seed can help. */
+export class NothingDrawn extends Error {}
 
 const POLL_MS = 700;
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -270,11 +272,22 @@ export async function startEdit(ask: {
     goOn();
     const body = key ? { ...ask.request(model), unfinished: key } : ask.request(model);
     if (key && ask.finish) rememberEdit({ key, at: Date.now(), ...ask.finish.later });
-    const made = await (model.kind === "connected" ? runThere(body, stop) : runHere(body, stop));
-    stillOurs();
-    // A picture the user paid for is kept even when Stop comes during the last step.
-    unfinished = ask.finish && model.kind !== "connected" ? made.id : null;
-    const kept = ask.finish ? await ask.finish.run(made, goOn) : made;
+    const paid = model.kind === "connected";
+    const draw = async (request: DiffusionGenerateRequest): Promise<GalleryImage> => {
+      const made = await (paid ? runThere(request, stop) : runHere(request, stop));
+      stillOurs();
+      // A picture the user paid for is kept even when Stop comes during the last step.
+      unfinished = ask.finish && !paid ? made.id : null;
+      return ask.finish ? ask.finish.run(made, goOn) : made;
+    };
+    const kept = await draw(body).catch(async (error) => {
+      if (!(error instanceof NothingDrawn) || paid) throw error;
+      goOn();
+      if (unfinished) await deleteGalleryImage(unfinished).catch(() => undefined);
+      unfinished = null;
+      patch({ phase: "waiting", progress: null });
+      return draw({ ...body, seed: Math.floor(Math.random() * 2 ** 32) });
+    });
     stillOurs();
     deliver(ask.key, kept);
     return true;
@@ -284,7 +297,8 @@ export async function startEdit(ask: {
         toast.error(translate("imageEdit.failed"), {
           description: error instanceof Error ? error.message : undefined,
         });
-      } else if (unfinished) void deleteGalleryImage(unfinished).catch(() => undefined);
+      }
+      if (unfinished && (error instanceof Stopped || error instanceof NothingDrawn)) void deleteGalleryImage(unfinished).catch(() => undefined);
     }
     return false;
   } finally {

@@ -558,19 +558,56 @@ def test_tool_offered_when_swap_can_load_default(monkeypatch):
     ],
 )
 def test_the_swap_offers_what_the_model_it_would_load_can_do(monkeypatch, model, edits):
-    """Without edit_image a picture attached to the message was ignored and a new one drawn from the text."""
+    """An attached picture was ignored and a new one drawn from the text."""
     monkeypatch.setattr(media_chat_tools, "media_chat_status", lambda task: None)
     monkeypatch.setattr(swap, "chat_can_swap", lambda: True)
     monkeypatch.setattr(swap, "named_image_model", lambda: model)
     chosen = swap.attached_pictures.set(("data:image/png;base64,AAAA",))
     try:
-        (offered,) = media_chat_tools.offered_media_chat_tools({"generate_image"})
+        offered = media_chat_tools.offered_media_chat_tools({"generate_image"})
     finally:
         swap.attached_pictures.reset(chosen)
-    properties = offered["function"]["parameters"]["properties"]
-    assert ("edit_image" in properties) is edits
-    if edits:
-        assert "attached-1" in properties["edit_image"]["description"]
+    names = [tool["function"]["name"] for tool in offered]
+    assert names == ["generate_image", *(["edit_picture"] if edits else [])]
+    assert "edit_image" not in str(offered)
+
+
+@pytest.mark.parametrize("workflows", [["edit"], ["txt2img"], ["txt2img", "edit"]])
+def test_a_chat_with_a_picture_gets_a_tool_of_its_own_for_changing_it(monkeypatch, workflows):
+    monkeypatch.setattr(
+        media_chat_tools, "media_chat_status", lambda task: {"workflows": workflows}
+    )
+    offered = lambda: {  # noqa: E731
+        t["function"]["name"]: t
+        for t in media_chat_tools.offered_media_chat_tools({"generate_image"})
+    }
+    assert "edit_picture" not in offered()
+    made = swap.last_made_picture.set("image-12345678.png")
+    try:
+        tools = offered()
+    finally:
+        swap.last_made_picture.reset(made)
+    assert ("generate_image" in tools) is ("txt2img" in workflows)
+    assert ("edit_picture" in tools) is ("edit" in workflows)
+
+
+def test_a_model_that_cannot_edit_says_so_and_draws_nothing_new(monkeypatch):
+    status = {"workflows": ["txt2img"]}
+    monkeypatch.setattr(media_chat_tools, "media_chat_status", lambda task: status)
+    chosen = swap.request_image_model.set("some/model")
+    made = swap.last_made_picture.set("image-12345678.png")
+    try:
+        (offered,) = media_chat_tools.offered_media_chat_tools({"generate_image"})
+    finally:
+        swap.last_made_picture.reset(made)
+        swap.request_image_model.reset(chosen)
+    text = offered["function"]["description"]
+    assert "cannot change a picture" in text and "edit_picture" not in text
+    assert "changes an image" not in text
+    with pytest.raises(tool._CannotEdit):
+        monkeypatch.setattr(tool, "_edit_fields", lambda *_: {"workflow": "edit"})
+        tool._build_request({"edit_image": "attached-1"}, "night", status)
+    assert not tool.CANNOT_EDIT.startswith("Error")
 
 
 def test_default_image_model_order(monkeypatch):

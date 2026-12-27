@@ -190,6 +190,7 @@ export const vi = {
     alreadyShape: "Hình ảnh này đã là {shape}",
     alreadyClear: "Hình ảnh này không có nền để xóa",
     cutoutFailed: "Mô hình không để lại nền sạch để cắt. Hãy thử lại hoặc chọn mô hình khác.",
+    extendFailed: "Mô hình để phần mới có màu xám. Hãy thử lại hoặc chọn mô hình khác.",
     redrawn: "Mô hình đã vẽ lại toàn bộ ảnh nên cả ảnh được lưu theo kích thước của mô hình.",
     unfinished: "Chưa xong",
     unfinishedHint: "Trang đã đóng trước bước cuối của lần chỉnh sửa này",

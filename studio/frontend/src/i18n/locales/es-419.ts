@@ -191,6 +191,7 @@ export const es419 = {
     alreadyShape: "Esta imagen ya es {shape}",
     alreadyClear: "Esta imagen no tiene fondo que quitar",
     cutoutFailed: "El modelo no dejó un fondo limpio que recortar. Inténtalo de nuevo o elige otro modelo.",
+    extendFailed: "El modelo dejó gris la parte nueva. Inténtalo de nuevo o elige otro modelo.",
     redrawn: "El modelo volvió a dibujar toda la imagen, así que se guardó completa, con el tamaño del modelo.",
     unfinished: "Sin terminar",
     unfinishedHint: "La página se cerró antes del último paso de esta edición",

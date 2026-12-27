@@ -190,6 +190,7 @@ export const zhCN = {
     alreadyShape: "此图片已经是 {shape}",
     alreadyClear: "此图片没有可移除的背景",
     cutoutFailed: "模型没有留下可供抠除的干净背景。请重试或选择其他模型。",
+    extendFailed: "模型把新增部分留成了灰色。请重试或选择其他模型。",
     redrawn: "模型重新绘制了整张图片，因此已按模型的尺寸保存整张图片。",
     unfinished: "未完成",
     unfinishedHint: "此次编辑的最后一步之前页面已关闭",

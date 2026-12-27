@@ -190,6 +190,7 @@ export const ptBR = {
     alreadyShape: "Esta imagem já é {shape}",
     alreadyClear: "Esta imagem não tem fundo para remover",
     cutoutFailed: "O modelo não deixou um fundo limpo para recortar. Tente de novo ou escolha outro modelo.",
+    extendFailed: "O modelo deixou a parte nova cinza. Tente de novo ou escolha outro modelo.",
     redrawn: "O modelo redesenhou a imagem inteira, então ela foi salva por completo, no tamanho do modelo.",
     unfinished: "Não terminada",
     unfinishedHint: "A página foi fechada antes da última etapa desta edição",
