@@ -101,6 +101,13 @@ def test_fp8_from_load_in_fp8(tensors, monkeypatch):
     _check(
         lambda x, delta: row._unsloth_lora_add(x)(delta), w, x, delta[:, pick], exact, dy[:, pick]
     )
+    start = delta[:, pick].clone().requires_grad_(True)
+    y = row._unsloth_lora_add(x)(start * 1)
+    with (
+        monkeypatch.context() as m
+    ):  # an input without a gradient, as in a first layer: no product for it
+        m.setattr(type(row.weight), "dequantize", lambda *args: pytest.fail("decoded the weight"))
+        assert torch.equal(torch.autograd.grad(y, start, dy[:, pick])[0], dy[:, pick])
     # 128 x 128 scales keep Unsloth's kernel and its order.
     assert layers["block"]._unsloth_lora_add(x) is None
     float8_training._fp8_linear_to_16bit(row, BF16)
