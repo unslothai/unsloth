@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A LoRA on an image model that streams through the card (8 to 16 GB) leaves the resident blocks where they are."""
-
 from __future__ import annotations
 
 import contextlib
@@ -135,7 +133,6 @@ def _file(
 
 
 def _stream_copies(module):
-    """The streamed groups as on a card: host copies looked up by tensor, so a tensor without one is an error."""
     stream = types.SimpleNamespace(
         synchronize = lambda: None, wait_event = lambda _e: None, wait_stream = lambda _s: None
     )
@@ -253,7 +250,6 @@ def test_the_resident_blocks_stay_and_a_new_strength_loads_nothing(rig, monkeypa
     bare = _run(rig.dit, rig.family)
     assert torch.equal(rig.apply([("a", 1.0)]), rig.expected([("a", 1.0)]))
     assert (_groups(rig.dit), _groups(rig.encoder)) == groups
-    # the adapter and its forward take the place of a block or two, never of the prompt encoder
     assert len(dit) - len(_resident(rig.dit)) in (0, 1, 2) and _resident(rig.encoder) == encoder
     loads.clear()
     assert torch.equal(rig.apply([("a", 0.4)]), rig.expected([("a", 0.4)]))
@@ -281,7 +277,6 @@ def _drop_resident_copies(module):
 
 
 def _in_ram(pipe):
-    """Bytes of the groups' host copies, and how many tensors they belong to."""
     copies = [
         c
         for m in (pipe.transformer, pipe.components.get("text_encoder_2") or pipe.text_encoder)

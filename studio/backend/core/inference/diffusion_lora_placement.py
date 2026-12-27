@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A LoRA attached to a model that streams through the card leaves the placement as it is.
-
-diffusers rebuilds the offload groups of every component when an adapter comes or goes, which puts the blocks Studio
-kept on the card back into RAM. Here the groups keep the base weights only, and the adapters stay on the card.
-"""
+"""Keeps streamed blocks on the card across LoRA changes, which diffusers' group rebuild would move to RAM."""
 
 from __future__ import annotations
 
@@ -21,10 +17,8 @@ logger = get_logger(__name__)
 
 KEEP_ENV = "UNSLOTH_DIFFUSION_LORA_KEEP_PLACEMENT"
 STATE_ATTR = "_unsloth_lora_placement"
-# The modules a group had before it was narrowed to its base weights: readers that match blocks use it.
 WHOLE_ATTR = "_unsloth_whole_modules"
 _REAPPLY = "_maybe_remove_and_reapply_group_offloading"
-# Room for a forward the pricing cannot tell (DoRA, LoKr).
 _UNPRICED_MIB = 640
 _held: contextvars.ContextVar = contextvars.ContextVar("lora_placement_held", default = frozenset())
 
@@ -38,7 +32,6 @@ def group_modules(group: Any) -> list:
 
 
 def _hold_reapply() -> Any:
-    """Wraps diffusers' rebuild once; it skips the modules held by the current call."""
     from diffusers.hooks import group_offloading as go
     from diffusers.loaders import peft as peft_loader
 
@@ -97,7 +90,6 @@ def _dora_under_a_block_hook(module: Any, groups: list) -> bool:
 
 
 def _streamed(pipe: Any) -> dict:
-    """The components in offload groups on one card; empty where the stock rebuild has to stay."""
     import torch
 
     from .diffusion_memory import _offload_groups
@@ -118,7 +110,6 @@ def _streamed(pipe: Any) -> dict:
 
 @contextlib.contextmanager
 def keep_placement(pipe: Any) -> Iterator[None]:
-    """Around every change of the adapter set. Nested calls settle once, at the outermost end."""
     streamed: dict = {}
     state = pipe.__dict__.get(STATE_ATTR)
     # adapters that were there when the blocks were placed are in the groups: only a rebuild takes them out
@@ -178,7 +169,7 @@ def _settle(pipe: Any, state: dict, streamed: dict, stock: Any) -> None:
             for key in moves.keys() & streamed.keys():
                 for t in moves[key]:
                     t.data = t.data.to(streamed[key][1][0].onload_device)
-    except Exception as exc:  # noqa: BLE001 - the stock rebuild is correct, only slow
+    except Exception as exc:  # noqa: BLE001
         logger.warning("diffusion.lora: the placement is rebuilt for this LoRA (%s)", exc)
         by_stock = list(streamed)
     state["stock"] = frozenset(by_stock)
@@ -194,7 +185,6 @@ def _settle(pipe: Any, state: dict, streamed: dict, stock: Any) -> None:
 
 
 def _make_room(pipe: Any, state: dict, moves: dict) -> bool:
-    """The adapters and their forward take the place of resident blocks; False when too few are resident."""
     from .diffusion_lora_memory import forward_mib
     from .diffusion_memory import (
         _HOST_DROPPED_ATTR,
