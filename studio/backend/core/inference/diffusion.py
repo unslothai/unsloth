@@ -566,6 +566,7 @@ from .diffusion_te_vision import (
     vision_tower_skipped,
 )
 from . import diffusion_lora_files as lora_files
+from . import diffusion_lora_placement as lora_placement
 from .diffusion_lora import LORA_RELOAD_REMEDY, LoraReloadRequiredError, LoraSelectionError
 from .diffusion_lora_memory import price_attached_loras
 from . import diffusion_lora_quant_merge as lora_quant_merge
@@ -827,7 +828,10 @@ def _lora_weights_only_change(state: Any, pipe: Any, current: Any, desired: Any)
     loaded = getattr(pipe, _LORA_FILE_SIGS_ATTR, None)
     if not loaded or loaded != _lora_file_sigs(desired):
         return False
-    return all(getattr(p, "_declined", None) is not None for p in _streamed_graphs(state))
+    graphs = _streamed_graphs(state)
+    return not graphs or (
+        lora_placement.enabled() and all(getattr(p, "_declined", None) for p in graphs)
+    )
 
 
 def _streamed_graphs(state: Any) -> list:
@@ -20172,8 +20176,6 @@ class DiffusionBackend:
         from .diffusion_tp2 import check_loras as _tp2_check_loras
         from .diffusion_tp2 import adapter_file_refusal as _tp2_adapter_file_refusal
 
-        from .diffusion_lora_placement import keep_placement
-
         pipe = state.pipe
         # TP shards run adapters unfolded beside their base layers, so there is nothing to bake
         tp_loras = _tp2_carries_loras(getattr(pipe, "transformer", None))
@@ -20264,7 +20266,7 @@ class DiffusionBackend:
         # Read before loading, so a file rewritten during the load reads as changed next time.
         file_sigs = _lora_file_sigs(desired)
         try:
-            with keep_placement(pipe):
+            with lora_placement.keep_placement(pipe):
                 if current:
                     lora_files.unload_adapters(pipe)
                 setattr(pipe, _LORA_FILE_SIGS_ATTR, None)
@@ -20299,7 +20301,7 @@ class DiffusionBackend:
         setattr(pipe, _LORA_FILE_SIGS_ATTR, file_sigs)
         # load_lora_weights can re-materialise parameters the graphs baked pointers to.
         cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
-        for placement in _streamed_graphs(state):
+        for placement in _streamed_graphs(state) if lora_placement.enabled() else ():
             # a second recording fails on streamed blocks
             placement.decline("the LoRA adapters changed while blocks stream")
         invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)

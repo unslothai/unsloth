@@ -29,7 +29,7 @@ _UNPRICED_MIB = 640
 _held: contextvars.ContextVar = contextvars.ContextVar("lora_placement_held", default = frozenset())
 
 
-def _enabled() -> bool:
+def enabled() -> bool:
     return (os.environ.get(KEEP_ENV) or "").strip().lower() not in ("0", "off", "false", "no")
 
 
@@ -120,7 +120,10 @@ def _streamed(pipe: Any) -> dict:
 def keep_placement(pipe: Any) -> Iterator[None]:
     """Around every change of the adapter set. Nested calls settle once, at the outermost end."""
     streamed: dict = {}
-    if _enabled() and not _held.get():
+    state = pipe.__dict__.get(STATE_ATTR)
+    # adapters that were there when the blocks were placed are in the groups: only a rebuild takes them out
+    placed_with = state is None and getattr(pipe, "_unsloth_loras", None)
+    if enabled() and not _held.get() and not placed_with:
         try:
             streamed = _streamed(pipe)
             stock = _hold_reapply() if streamed else None
@@ -132,7 +135,6 @@ def keep_placement(pipe: Any) -> Iterator[None]:
         return
     from .diffusion_lora_files import _lora_components
 
-    state = pipe.__dict__.get(STATE_ATTR)
     if state is None:
         roots = {id(m): m for m in (*_lora_components(pipe), *(m for m, _g in streamed.values()))}
         state = {"base": {id(t): t for m in roots.values() for t in _tensors(m)}, "roots": roots}
@@ -152,16 +154,20 @@ def _settle(pipe: Any, state: dict, streamed: dict, stock: Any) -> None:
         if new:
             added[key] = new
     restore = state.pop("restore", None)
+    # groups diffusers built around an adapter hold its copies until they are built again
+    again = state.pop("stock", ())
     by_stock: list = []
     try:
         if restore is not None:
             restore()
         for key, (module, groups) in streamed.items():
-            if key not in added:
+            if key in again or (
+                key in added and (not _by_block(module) or _dora_under_a_block_hook(module, groups))
+            ):
+                by_stock.append(key)
+            elif key not in added:
                 for group in groups:
                     _widen(group)
-            elif not _by_block(module) or _dora_under_a_block_hook(module, groups):
-                by_stock.append(key)
         moves = {key: new for key, new in added.items() if key not in by_stock}
         for key in moves.keys() & streamed.keys():
             for group in streamed[key][1]:
@@ -175,6 +181,7 @@ def _settle(pipe: Any, state: dict, streamed: dict, stock: Any) -> None:
     except Exception as exc:  # noqa: BLE001 - the stock rebuild is correct, only slow
         logger.warning("diffusion.lora: the placement is rebuilt for this LoRA (%s)", exc)
         by_stock = list(streamed)
+    state["stock"] = frozenset(by_stock)
     for key in by_stock:
         module, groups = streamed[key]
         for group in groups:
@@ -215,12 +222,13 @@ def _make_room(pipe: Any, state: dict, moves: dict) -> bool:
             need -= int(getattr(part, "released_mib", 0))
         if need <= 0:
             break
+    copied = [g for g in dropped if not getattr(g, _HOST_DROPPED_ATTR, None)]
 
     def restore() -> None:
         for part in reversed(parts):
             part()
         # the RAM copy made to stream a block goes again where the load had kept none
-        for g in dropped:
+        for g in copied:
             if getattr(g, "_unsloth_resident", False) and g.cpu_param_dict:
                 setattr(g, _HOST_DROPPED_ATTR, list(g.cpu_param_dict))
                 setattr(g, _PINNED_COPY_ATTR, False)

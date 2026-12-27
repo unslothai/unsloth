@@ -364,6 +364,52 @@ def test_too_few_resident_blocks_stream_the_lora_as_before(rig, monkeypatch):
     assert torch.equal(rig.apply([]), bare)
 
 
+def _adapters_in_groups(rig, base):
+    return sum(
+        id(t) not in base
+        for m in (rig.dit, rig.encoder)
+        for g in dm._offload_groups(m)
+        for t in (*g.cpu_param_dict, *g.parameters, *g.buffers)
+    )
+
+
+@pytest.mark.parametrize("why", ["no room", "dora", "there at load"])
+def test_a_lora_diffusers_streamed_leaves_no_copy_behind(rig, monkeypatch, why):
+    from core.inference import diffusion_lora_memory as lm
+    from diffusers.hooks import group_offloading as go
+
+    base = {id(t): t for m in (rig.dit, rig.encoder) for t in (*m.parameters(), *m.buffers())}
+    rebuild = go._apply_group_offloading
+    monkeypatch.setattr(
+        go, "_apply_group_offloading", lambda m, c: (rebuild(m, c), _stream_copies(m))
+    )
+    bare = _run(rig.dit, rig.family)
+    if why == "no room":
+        monkeypatch.setattr(lm, "forward_mib", lambda _m: 100_000)
+    if why == "there at load":
+        monkeypatch.setenv("UNSLOTH_DIFFUSION_LORA_KEEP_PLACEMENT", "0")
+    rig.apply([("dora" if why == "dora" else "a", 1.0)])
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_LORA_KEEP_PLACEMENT", raising = False)
+    adapters = [weakref.ref(p) for n, p in rig.dit.named_parameters() if ".lora_" in n]
+    want = rig.expected([("b", 0.7)])
+    assert torch.equal(rig.apply([("b", 0.7)]), want)
+    gc.collect()
+    assert not any(ref() is not None for ref in adapters)
+    assert torch.equal(rig.apply([]), bare)
+    assert _adapters_in_groups(rig, base) == 0
+
+
+def test_a_copy_made_for_another_reason_stays_in_ram(rig):
+    _drop_resident_copies(rig.encoder)
+    rig.apply([("a", 1.0)])
+    group = next(
+        g for g in dm._offload_groups(rig.encoder) if getattr(g, dm._HOST_DROPPED_ATTR, None)
+    )
+    dm.rebuild_dropped_host_copy(group)
+    rig.apply([])
+    assert group.cpu_param_dict and not getattr(group, dm._HOST_DROPPED_ATTR)
+
+
 def test_dora_and_a_switched_off_placement_still_match(rig, monkeypatch):
     bare = _run(rig.dit, rig.family)
     want = rig.expected([("dora", 1.0)])
@@ -401,3 +447,6 @@ def test_a_streamed_step_graph_is_dropped_once_and_strengths_need_no_reload(rig,
     loads = _count_loads(monkeypatch)
     rig.apply([("a", 0.3)], cuda_graphs = (handle,))
     assert loads == []
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_LORA_KEEP_PLACEMENT", "0")
+    rig.apply([("a", 0.2)], cuda_graphs = (handle,))
+    assert loads == ["a"] and len(declined) == 1
