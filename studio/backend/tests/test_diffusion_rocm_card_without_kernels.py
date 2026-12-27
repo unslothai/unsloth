@@ -116,6 +116,14 @@ def test_no_card_with_kernels_is_refused_with_the_fix(host):
     assert "UNSLOTH_ROCM_GFX_ARCH=gfx1102" in message
 
 
+@pytest.mark.parametrize("system,told", [("nt", True), ("posix", False)])
+def test_the_refusal_says_that_windows_ignores_the_override(host, monkeypatch, system, told):
+    host(REPORTED, ["gfx1030"])
+    monkeypatch.setenv("HSA_OVERRIDE_GFX_VERSION", "11.0.0")
+    monkeypatch.setattr(hw, "os", types.SimpleNamespace(name = system, environ = hw.os.environ))
+    assert ("no effect on Windows" in hw.torch_kernels_refusal(0)) is told
+
+
 def test_image_and_video_preflights_refuse_the_picked_card(host):
     from core.inference.diffusion import DiffusionBackend
     from core.inference.video import assert_video_precision_available

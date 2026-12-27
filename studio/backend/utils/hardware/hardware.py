@@ -7905,6 +7905,8 @@ def torch_kernels_refusal(ordinal: int) -> str:
         f"{getattr(props, 'name', '') or f'GPU {ordinal}'} ({arch}) cannot run the PyTorch build this "
         f"Unsloth Studio installed, which has kernels for {built_for} only."
     )
+    if os.name == "nt" and os.environ.get("HSA_OVERRIDE_GFX_VERSION"):
+        message += " HSA_OVERRIDE_GFX_VERSION has no effect on Windows."
     if _torch_kernel_pack_arches(torch) is None:
         return f"{message} Pick another GPU, or reinstall Unsloth Studio for that card."
     return (
