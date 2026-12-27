@@ -27,7 +27,6 @@ async def any_shared() -> bool:
     try:
         caller = current_caller()
     except RuntimeError:
-        # Listed in process, with no agent to hide them from.
         return True
     return bool(as_dict(await try_json(caller, ROUTE)).get("apps"))
 
@@ -58,7 +57,6 @@ async def use_app_tool(
         for image in answer["images"]
     ]
     if answer["is_error"]:
-        # The app's own words go through whole; the path scrub is for Unsloth Studio's errors.
         words = TextContent(type = "text", text = answer["text"])
         return ToolResult(content = [words, *images], is_error = True)
     return media_result(images, AppToolResult(text = answer["text"]))

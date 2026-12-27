@@ -1013,7 +1013,6 @@ def _validated_edits(
     turned_on = (changes.get("is_enabled") and not old["is_enabled"]) or (
         disabled_tool_names(old) - disabled_tool_names({**old, **changes})
     )
-    # An agent holds an API key: what its key turns back on, only the owner may share again.
     if moved or (turned_on and (via_api_key or no_credential)):
         changes.setdefault("shared_with_agents", None)
     return changes

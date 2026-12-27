@@ -769,7 +769,6 @@ class AppTool(ToolOutput):
     app_id: str
     app: str
     tool: str
-    # The app's own text and schema, so never rewritten.
     description: str
     input_schema: dict[str, Any]
     needs_permission: bool

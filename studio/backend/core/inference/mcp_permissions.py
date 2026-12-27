@@ -74,7 +74,6 @@ def asks_by_default(
     if may_change_something(raw_name, tool):
         return True
     if says_it_only_reads(raw_name, tool):
-        # The arguments still count: a read aimed at a key file asks.
         return tools.mcp_arguments_are_risky(name, arguments)
     return risky()
 
@@ -116,7 +115,6 @@ def needs_approval(
         return False
     if choice == ASK or permission_mode != "auto":
         return True
-    # An agent's call cannot answer the app's own question.
     if (_asks_by_itself(row) and not for_agent) or raw_name == MCP_RESOURCE_TOOL:
         return risky()
     tool = next(
