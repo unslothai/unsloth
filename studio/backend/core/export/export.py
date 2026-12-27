@@ -679,14 +679,23 @@ def _own_staging(path):
         logger.warning(f"Could not register an export's temporary folder: {exc}")
 
 
+_CORE_STAGING = (
+    "unsloth-torchao-",
+    ".unsloth-torchao-",
+    ".unsloth-compressed-",
+    ".unsloth-merged-",
+    ".unsloth_gguf_dense_base_",
+    "unsloth_gguf_",
+)
+
+
 @contextlib.contextmanager
 def _own_core_staging():
-    """Core's torchao exports make their own temporary 16-bit merge; own those folders too."""
     make = tempfile.mkdtemp
 
     def mkdtemp(*args, **kwargs):
         path = make(*args, **kwargs)
-        if os.path.basename(path).lstrip(".").startswith("unsloth-torchao-"):
+        if os.path.basename(path).startswith(_CORE_STAGING):
             _own_staging(path)
         return path
 
@@ -2784,6 +2793,7 @@ class ExportBackend:
             logger.error(traceback.format_exc())
             return False, f"Export failed: {str(e)}", None
 
+    @_own_core_staging()
     def export_gguf(
         self,
         save_directory: str,

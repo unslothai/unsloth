@@ -2898,6 +2898,13 @@ def _native_condition_images(
         # sd.cpp shrinks a larger photo without smoothing it, which costs detail.
         if reference_matches(images[0].size, width, height):
             images[0] = match_reference(images[0], width, height)
+    if getattr(fam, "edit_output_size", False) and images[0].size != (width, height):
+        # Off by the grid's rounding only: scale it, the padding below would add a white border.
+        sw, sh = images[0].size
+        scale = math.sqrt(width * height / float(sw * sh))
+        off = max(abs(sw * scale - width), abs(sh * scale - height))
+        if off <= fam.dimension_multiple:
+            images[0] = images[0].resize((int(width), int(height)), Image.LANCZOS)
     target = float(width) / float(height)
     mask_index = 1 if getattr(localized_edit, "mode", None) == "mask" else None
     blobs: list[bytes] = []
@@ -6088,7 +6095,8 @@ class SdCppDiffusionBackend:
                         height,
                         full_fidelity = self._native_reference_fidelity(state),
                         pad_to_output = state.mode == "server" and state.server is not None,
-                        source_sized = edit_only,
+                        source_sized = edit_only
+                        and not getattr(state.family, "edit_output_size", False),
                     )
                 elif redrawing:
                     if not self._native_redraw_ready(state):
@@ -7418,7 +7426,6 @@ class SdCppDiffusionBackend:
         full_fidelity = self._native_reference_fidelity(state)
         conditioning["alpha"] = full_fidelity
         notes: list[str] = []
-        # Notes cover the unified family's RGBA path; edit-only families are RGB, source-sized.
         if "edit" in workflows and getattr(state.family, "unified_edit", False):
             if not full_fidelity:
                 notes.append(

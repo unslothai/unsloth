@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import sys
 import threading
@@ -33,6 +34,7 @@ GEMMA_24 = "cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r64|"
 QWEN4_WIN = "cuda-win|qwen4_35b_a3b_q4kxl|v10|g4|r32|"
 IQ3_24 = "cuda-linux|qwen4_35b_a3b_iq3xxs|v24|g3|r32|"
 IQ3_12 = "cuda-linux|qwen4_35b_a3b_iq3xxs|v12|g4|r64|"
+IQ3_12_R32 = "cuda-linux|qwen4_35b_a3b_iq3xxs|v12|g4|r32|"
 R9700 = "rocm-linux|qwen4_35b_a3b_iq3xxs|v32|g4|r32|"
 IQ3 = "cuda-linux|qwen4_35b_a3b_iq3xxs|v08|g3|r32|"
 QWEN4_12 = "cuda-linux|qwen4_35b_a3b_q4kxl|v12|g4|r64|"
@@ -60,6 +62,8 @@ PROFILES = {
     "kv_f16": {"kv": "f16"},
     "ub": {"n_ubatch": 2048},
     "ub_1024": {"n_ubatch": 1024},
+    "ub_1536": {"n_ubatch": 1536},
+    "b_3072": {"n_batch": 3072},
     "drafter": {"spec": "mtp"},
     "drafter_ctx": {"spec": "mtp", "depth": 2, "ctx": 32768},
     "gemma": GEMMA,
@@ -76,6 +80,9 @@ SAME = (
     (R9700, "ub"),
     (QWEN38_6, "drafter"),
     (IQ3, "drafter_ctx"),
+    (QWEN4_12, "b_3072"),
+    (IQ3_12, "ub_1536"),
+    (IQ3_12_R32, "b_3072"),
 )
 WANT = {
     # Auto pays for its drafter with three slots there: today's launch stays.
@@ -181,6 +188,15 @@ def test_autos_values_by_hand_give_autos_command(plans, cell, own):
     assert named == [a for a in auto[2] if a not in ("--cache-type-k", "--cache-type-v", "f16")]
     assert (auto[0]["env_added"], _facts(auto)) == (hand[0]["env_added"], _facts(hand))
     assert off[cell + own][1] != auto[1], "without the repair the launch differs here"
+
+
+def test_a_batch_by_hand_gets_autos_prompt_cache(plans):
+    on, off = plans
+    auto, hand, before = (
+        int(H.flag(row[2], "--cache-ram"))
+        for row in (on[IQ3_12_R32 + "auto"], on[IQ3_12_R32 + "b_3072"], off[IQ3_12_R32 + "b_3072"])
+    )
+    assert hand == auto < before
 
 
 def test_a_drafter_by_hand_keeps_the_slots(plans):
@@ -362,6 +378,24 @@ def test_slots_and_batch_set_by_hand():
     assert _verdict(L._AsAutoPlan(OWN, batch), AUTO_FACTS, 0) == "own"
     assert _verdict(L._AsAutoPlan(four, tries), AUTO_FACTS) == [(0, False, 0)]
     assert _verdict(L._AsAutoPlan(four, tries[:1]), AUTO_FACTS, 0) == "own"
+
+
+@pytest.mark.parametrize("setting", [{"n_batch": 3072}, {"n_ubatch": 1536}, {}])
+def test_a_blank_batch_field_is_autos_to_fill(setting):
+    auto = AUTO_FACTS._replace(batch = 3072, ubatch = 1536)
+    both = setting or {"n_batch": 2048, "n_ubatch": 512}
+    own = OWN._replace(batch = both.get("n_batch", 2048), ubatch = both.get("n_ubatch", 512))
+    intent = L.GgufLoadIntent(model_identifier = "m", n_ctx = 0, n_parallel_from_default = True, **both)
+    plan = L._AsAutoPlan(own, L._as_auto_tries(intent))
+    # A size that the user typed is never changed, the blank one is what Auto wants.
+    assert _verdict(plan, auto, 0) == ("auto" if setting else "own")
+    assert plan.starts(auto, 0, None) == bool(setting)
+    typed = {f.removeprefix("n_") for f in both}
+    for size in ("batch", "ubatch"):
+        for other in (auto._replace(**{size: 4096}), auto._replace(**{size: 1024})):
+            keeps = bool(setting) and size not in typed
+            assert _verdict(plan, other, 0) == ("auto" if keeps else "own"), (size, other)
+            assert plan.starts(other, 0, None) == keeps
 
 
 def test_a_drafter_set_by_hand_is_autos_or_the_users_own():
@@ -973,3 +1007,67 @@ def test_a_drafter_file_in_the_arguments_is_one_auto_can_use():
     assert L._drafters_named_in(named, ("a", None, "b")) == ("a", None, "b")
     assert L._drafters_named_in(named[2:], (None, None, None)) == (None, None, None)
     assert L._drafters_named_in(("-c", "8192"), ("a", None, None)) == ("a", None, None)
+
+
+IQ3_16_R16 = "cuda-linux|qwen4_35b_a3b_iq3xxs|v16|g4|r16|"
+CACHE_RAM_FORMS = {
+    "long": ["--cache-ram", "auto"],
+    "short": ["-cram", "auto"],
+    "inline": ["--cache-ram=auto"],
+    "no_limit": ["-cram", "-1"],
+    "off": ["-cram", "0"],
+    "number": ["-cram=900"],
+}
+
+
+def test_every_form_of_the_prompt_cache_size_loads(tmp_path):
+    H.needs_fork()
+    profiles = {
+        **{
+            name: {**AUTO, "avail_mib": 9216, "extra_args": args}
+            for name, args in CACHE_RAM_FORMS.items()
+        },
+        "none": {**AUTO, "avail_mib": 9216},
+        "ctx_long": {**AUTO, "ctx": 65536, "extra_args": ["--cache-ram", "auto"]},
+    }
+    cells = [IQ3_16_R16 + name for name in ("none", *CACHE_RAM_FORMS)] + [QWEN4_16 + "ctx_long"]
+    typed, by_env = H.plan_variants(
+        tmp_path,
+        [(cells, {}, RELEASE), ([IQ3_16_R16 + "none"], {"LLAMA_ARG_CACHE_RAM": "auto"}, RELEASE)],
+        profiles,
+    )
+    auto = typed[IQ3_16_R16 + "none"][2]
+    assert H.flag(auto, "--spec-type") == "draft-dflash"
+    assert by_env[IQ3_16_R16 + "none"][0]["argv"]
+    for name, args in CACHE_RAM_FORMS.items():
+        argv = typed[IQ3_16_R16 + name][0]["argv"]
+        assert args_repeat(args, argv), (name, argv)
+        assert H.flag(argv, "--spec-type") == "draft-dflash", (name, argv)
+    assert args_repeat(["--cache-ram", "auto"], typed[QWEN4_16 + "ctx_long"][0]["argv"])
+
+
+def test_launch_facts_read_every_spelling():
+    base = ["llama-server", "-c", "8192", "--spec-type", "draft-mtp"]
+
+    def facts(*args, **env):
+        return L._LaunchFacts.read([*base, *args], env, False, 0.35)
+
+    sizes = {name: facts(*args).prompt_cache_mib for name, args in CACHE_RAM_FORMS.items()}
+    default = L._LLAMA_CACHE_RAM_DEFAULT_MIB
+    assert sizes == {
+        "long": default,
+        "short": default,
+        "inline": default,
+        "no_limit": math.inf,
+        "off": 0,
+        "number": 900,
+    }
+    assert facts(LLAMA_ARG_CACHE_RAM = "auto").prompt_cache_mib == default
+    assert facts(LLAMA_ARG_CACHE_RAM = "-1").prompt_cache_mib == math.inf
+    switched = facts("--cache-ram", "0", LLAMA_KV_LEND = "1")
+    assert switched.gives_back(facts("-cram", "0"))
+    assert not switched.gives_back(facts("-cram", "-1"))
+    short = facts("-ctk", "q8_0", "-ctv=q8_0", "-cram=900", "-fitt", "608")
+    assert short.args == tuple(base) and short.fit_target_mib == 608
+    odd = facts("--spec-draft-n-max", "x", **{L._LM_BATCH_ENV: "auto"})
+    assert odd.draft_depth == odd.prompt_group == 0

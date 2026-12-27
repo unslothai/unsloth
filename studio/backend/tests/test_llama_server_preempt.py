@@ -933,6 +933,7 @@ def test_a_parking_build_keeps_todays_slot_floor(
 
 def test_parking_is_on_only_where_it_was_measured(monkeypatch):
     backend = object.__new__(lc.LlamaCppBackend)
+    backend._nextn_predict_layers = None
 
     exists = lc.os.path.exists
 
@@ -960,7 +961,19 @@ def test_parking_is_on_only_where_it_was_measured(monkeypatch):
     assert measured(True, {"cuda"}, arch = "qwen4exp", name = "Qwen4-35B-A3B-UD-Q4_K_XL.gguf")
     flash_next = "Qwen3.8-Flash-Next-UD-Q4_K_XL.gguf"
     assert not measured(True, {"cuda"}, arch = "qwen4exp", name = flash_next)
-    for arch in ("qwen35", "qwen35moe", "inkling2", "deepseek41", "gemma3", None):
+    assert measured(True, {"cuda"}, arch = "qwen35", name = "Qwen3.5-9B-UD-Q4_K_XL.gguf")
+    backend._nextn_predict_layers = 1
+    assert not measured(True, {"cuda"}, arch = "qwen35", name = "Qwen3.8-27B-UD-Q4_K_XL.gguf")
+    backend._nextn_predict_layers = None
+    for name in ("Qwen3.8-27B-UD-Q4_K_XL.gguf", "Qwen3.6-27B-UD-Q4_K_XL.gguf", "tune.gguf", None):
+        assert not measured(True, {"cuda"}, arch = "qwen35", name = name), name
+    backend._gguf_general_name = "Qwen3.5-9B"
+    assert measured(True, {"cuda"}, arch = "qwen35", name = "tune.gguf")
+    assert not measured(True, {"cuda"}, arch = "qwen35", name = "Qwen3.8-27B-UD-Q4_K_XL.gguf")
+    moe = "Qwen3.5-35B-A3B-UD-Q4_K_XL.gguf"
+    assert not measured(True, {"cuda"}, arch = "qwen35moe", name = moe)
+    backend._gguf_general_name = None
+    for arch in ("qwen35moe", "inkling2", "deepseek41", "gemma3", None):
         assert not measured(True, {"cuda"}, arch = arch)
 
 
