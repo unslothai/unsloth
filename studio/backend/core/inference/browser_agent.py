@@ -1109,7 +1109,9 @@ def _with_page_tiles(body: str, result: dict, tile: Optional[int]) -> str:
     last = height - view
     count = 1 + (last + step - 1) // step
     if tile is None and count > MAX_MODEL_IMAGES:
-        return f"Error: the page needs {count} tiles. Request one at a time with full_page and tile."
+        return (
+            f"Error: the page needs {count} tiles. Request one at a time with full_page and tile."
+        )
     if tile is not None and not 1 <= tile <= count:
         return f"Error: this page has {count} tiles."
     if len(tiles) != (1 if tile is not None else count):

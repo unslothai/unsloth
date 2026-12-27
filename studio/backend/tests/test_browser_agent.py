@@ -440,7 +440,10 @@ def _tile(y, color = "red"):
 
     buffer = io.BytesIO()
     Image.new("RGB", (96, 80), color).save(buffer, format = "PNG")
-    return {"y": y, "image": "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()}
+    return {
+        "y": y,
+        "image": "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode(),
+    }
 
 
 def test_full_page_round_trip_preserves_order_and_clears_point_coordinates():
@@ -449,7 +452,9 @@ def test_full_page_round_trip_preserves_order_and_clears_point_coordinates():
 
     assert _request("browser_screenshot", {}) == {"op": "screenshot"}
     assert _request("browser_screenshot", {"full_page": False}) == {"op": "screenshot"}
-    assert "full_page" in browser_agent.BROWSER_SCREENSHOT_TOOL["function"]["parameters"]["properties"]
+    assert (
+        "full_page" in browser_agent.BROWSER_SCREENSHOT_TOOL["function"]["parameters"]["properties"]
+    )
     tiles = [_tile(0), _tile(70, "green"), _tile(100, "blue")]
     callback, seen = _answer_with(
         {"ok": True, "document_height": 180, "viewport_height": 80, "tiles": tiles}
@@ -467,7 +472,9 @@ def test_full_page_round_trip_preserves_order_and_clears_point_coordinates():
     text, images = split_images(out)
     assert "0-80" in text and "70-150" in text and "100-180" in text
     assert "viewport" in text and "tile" in text and "1000" not in text
-    assert [part["image_url"]["url"] for part in content_parts(images)] == [tile["image"] for tile in tiles]
+    assert [part["image_url"]["url"] for part in content_parts(images)] == [
+        tile["image"] for tile in tiles
+    ]
     assert browser_actions.points_of(owner, "s1")[1] is None
 
 
@@ -479,7 +486,10 @@ def test_one_tile_for_a_single_image_model():
         {"ok": True, "document_height": 480, "viewport_height": 80, "tiles": [tile]}
     )
     out = tools_mod.execute_tool(
-        "browser_screenshot", {"full_page": True, "tile": 6}, session_id = "s1", output_callback = callback
+        "browser_screenshot",
+        {"full_page": True, "tile": 6},
+        session_id = "s1",
+        output_callback = callback,
     )
     assert seen[0]["tile"] == 6
     text, images = split_images(out)
@@ -487,8 +497,16 @@ def test_one_tile_for_a_single_image_model():
     assert newest_picture([images])[0] == [tile["image"].split(",", 1)[1]]
 
 
-@pytest.mark.parametrize("arguments", [{"full_page": "yes"}, {"tile": 2}, {"full_page": True, "tile": True},
-                                       {"full_page": True, "tile": 0}, {"full_page": True, "tile": 1.5}])
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"full_page": "yes"},
+        {"tile": 2},
+        {"full_page": True, "tile": True},
+        {"full_page": True, "tile": 0},
+        {"full_page": True, "tile": 1.5},
+    ],
+)
 def test_invalid_full_page_arguments(arguments):
     with pytest.raises(ValueError):
         _request("browser_screenshot", arguments)
@@ -507,7 +525,12 @@ def test_invalid_full_page_arguments(arguments):
     ],
 )
 def test_partial_or_invalid_full_page_withholds_all_images(change):
-    result = {"ok": True, "document_height": 150, "viewport_height": 80, "tiles": [_tile(0), _tile(70)]}
+    result = {
+        "ok": True,
+        "document_height": 150,
+        "viewport_height": 80,
+        "tiles": [_tile(0), _tile(70)],
+    }
     callback, _ = _answer_with({**result, **change})
     out = tools_mod.execute_tool(
         "browser_screenshot", {"full_page": True}, session_id = "s1", output_callback = callback
