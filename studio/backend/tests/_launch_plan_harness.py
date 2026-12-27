@@ -2659,8 +2659,12 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._lib_has_bytes = lambda d, g, m, *a, **k: m == L._LLAMA_ROCM_BANDED_MARKER or _fa_has(
             d, g, m, *a, **k
         )
+    if hasattr(B, "_amd_host_link_gbps"):
+        B._amd_host_link_gbps = staticmethod(lambda *_a, **_k: prof.get("amd_link_gbps", 31.504))
     if prof.get("rocm_torch"):
         B._rocm_arch_by_physical_id = staticmethod(lambda: {0: prof["rocm_torch"]})
+    if prof.get("chat_only"):
+        B._rocm_arch_by_physical_id = staticmethod(lambda: {})
     if prof.get("rocm_igpu"):
         B._rocm_arch_by_physical_id = staticmethod(
             lambda: {0: prof["rocm_torch"], 1: prof["rocm_igpu"]}

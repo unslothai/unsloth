@@ -125,3 +125,45 @@ def test_a_4090_with_a_desktop_keeps_the_launch_of_a_fuller_card(plans, free, ct
 def test_other_launches_do_not_move(plans, cell):
     new, old = plans[cell]
     assert new[2] == old[2] and new[0]["env_added"] == old[0]["env_added"]
+
+
+@pytest.fixture(scope = "module")
+def typed(tmp_path_factory):
+    H.needs_fork()
+    widths = {
+        "auto": {},
+        "typed_1536": {"n_ubatch": 1536},
+        "typed_2048": {"n_ubatch": 2048},
+        "extra_1536": {"extra_args": ["-ub", "1536"]},
+    }
+    profiles = {
+        f"f{free}_{name}": _card("GeForce RTX 4090", "8.9", 24564, free, **more)
+        for free in (22900, 23000, 23200, 23500)
+        for name, more in widths.items()
+    }
+    ids = {k: f"cuda-linux|qwen4_35b_a3b_q4kxl|v24|g4|r64|{k}" for k in profiles}
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    on, off = H.plan_variants(
+        tmp_path_factory.mktemp("typed"),
+        [(list(ids.values()), {}, release), (list(ids.values()), {SWITCH: "0"}, release)],
+        profiles,
+    )
+    return {k: (on[i], off[i]) for k, i in ids.items()}
+
+
+@pytest.mark.parametrize("free", [23000, 23200, 23500])
+def test_a_micro_batch_set_by_hand_gets_what_auto_has_with_it(typed, free):
+    (new, old), (small, _), (large, _), (extra, _) = (
+        typed[f"f{free}_{name}"] for name in ("auto", "typed_1536", "typed_2048", "extra_1536")
+    )
+    assert (H.flag(new[2], "--ubatch-size"), H.flag(old[2], "--ubatch-size")) == ("2048", "1536")
+    assert small[2] == old[2] and small[0]["env_added"] == old[0]["env_added"]
+    assert large[2] == new[2] and large[0]["env_added"] == new[0]["env_added"]
+    assert extra[2] == old[2]
+    assert extra[0]["env_added"] == old[0]["env_added"]
+
+
+def test_a_smaller_micro_batch_keeps_the_context_of_auto(typed):
+    auto, small = (typed[f"f22900_{name}"][0][2] for name in ("auto", "typed_1536"))
+    assert (H.flag(auto, "--ubatch-size"), H.flag(small, "--ubatch-size")) == ("2048", "1536")
+    assert H.flag(small, "-c") == H.flag(auto, "-c") == "165888"
