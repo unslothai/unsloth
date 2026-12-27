@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** The Hub's dataset modalities, as its `modality:` tags spell them. */
 export const DATASET_MODALITIES = [
   "3d",
   "audio",
@@ -15,7 +14,7 @@ export const DATASET_MODALITIES = [
 ] as const;
 export type DatasetModality = (typeof DATASET_MODALITIES)[number];
 
-// The Hub's size_categories buckets, smallest first: bucket i lies between stop i - 1 and stop i.
+// Bucket i lies between stop i - 1 and stop i.
 const SIZE_BUCKETS = [
   "n<1k",
   "1k<n<10k",
@@ -53,8 +52,6 @@ export function datasetSizeBucket(tags: readonly string[]): number | undefined {
   return undefined;
 }
 
-/** A dataset with any picked modality (none picked: all) whose size bucket meets the row range.
- *  Datasets that don't publish what a filter asks for are left out of it. */
 export function matchesDatasetFilters(
   dataset: { modalities: readonly string[]; sizeBucket?: number },
   modalities: readonly string[],
@@ -79,7 +76,7 @@ export function matchesDatasetFilters(
     bucket === DATASET_ROW_STOPS.length
       ? Number.POSITIVE_INFINITY
       : DATASET_ROW_STOPS[bucket];
-  // Both thumbs on one stop: the buckets either side of it.
+  // Thumbs on one stop: the buckets either side of it.
   if (minRows !== undefined && minRows === maxRows) {
     return low <= minRows && high >= minRows;
   }

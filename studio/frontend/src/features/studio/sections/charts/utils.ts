@@ -104,7 +104,6 @@ export function compressSeries<T>(data: T[], maxPoints: number): T[] {
   );
 }
 
-/** `rows`, or past MAX_RENDER_POINTS the lowest and highest value of each stretch, so no peak is lost. */
 function keepExtremes(
   rows: Record<string, number>[],
   key: string,
@@ -126,10 +125,7 @@ function keepExtremes(
   return kept;
 }
 
-/**
- * The rows an RL chart draws: the steps the loss charts keep (their synced tooltips look a step up by value), and in
- * the visible window, up to the point past each edge, every value of a short line and every peak of a long one.
- */
+/** Keeps loss-chart steps (tooltips sync by value) and, in view, short lines' values and long lines' peaks. */
 export function compressRlRows(
   rows: Record<string, number>[],
   [start, end]: [number, number],
@@ -190,7 +186,7 @@ export function buildStepTicks(
   return Array.from(new Set(ticks));
 }
 
-/** floor: a bound the series never crosses (a learning rate is never negative), so the padding stops there. */
+/** floor is a bound the series never crosses, so the padding stops there. */
 export function buildYDomain(
   values: number[],
   floor?: number,

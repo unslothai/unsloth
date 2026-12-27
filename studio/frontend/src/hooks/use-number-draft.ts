@@ -5,8 +5,6 @@ import { type ChangeEvent, type ComponentProps, useState } from "react";
 
 type InputProps = ComponentProps<"input">;
 
-/** Shows the typed text until blur. A number input reads a half-typed "." or "1e" as empty, so writing
- * the stored number back on that key would change the digits typed after it. */
 export function useNumberDraft(
   value: InputProps["value"],
   onChange: InputProps["onChange"],

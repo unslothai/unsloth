@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Compact viewport contracts for nested dropdown menus."""
 
 from pathlib import Path

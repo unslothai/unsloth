@@ -33,7 +33,6 @@ function make() {
 
 const raised = () => (calls as Call[]).filter((c) => c.kind === "default");
 
-/** What Sonner does when the user clicks the toast's X: it calls the raise's onDismiss. */
 function userClose(raise: Call) {
   const id = raise.options?.id;
   assert.ok(id != null, "every load toast in these tests is raised on a known id");
@@ -67,7 +66,7 @@ test("after a user close, progress goes to the inline status and the toast is no
 });
 
 test("closing right after open shows the progress the toast opened with", () => {
-  // A resumed load opens on its current progress, so an early close must not show an idle "Starting".
+  // A resumed load opens on its progress, so an early close must not show idle "Starting".
   const { loadToast, closed } = make();
   loadToast.open("downloading 75%", "load-1");
   userClose(raised()[0]);
@@ -80,7 +79,7 @@ test("the load's own dismiss clears the inline status, and its late onDismiss is
   userClose(raised()[0]);
   loadToast.dismiss();
   assert.deepEqual(closed, ["downloading 10%", null]);
-  // A dismissed toast's onDismiss fires after the fact; it must not reopen the inline status.
+  // A dismissed toast's onDismiss fires late; it must not reopen the inline status.
   loadToast.open("starting", "load-2");
   loadToast.dismiss();
   userClose(raised().at(-1) as Call);

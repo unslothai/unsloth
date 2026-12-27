@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU: protected NVFP4 steps leave the segment; the fake capture replays its recorded branch, like a CUDA graph."""
-
 from __future__ import annotations
 
 import pytest
@@ -176,7 +174,7 @@ def test_an_unarmed_schedule_keys_and_replays_as_before():
     assert all(torch.equal(a, b) for a, b in zip(got, want))
     s = seg.stats
     assert s["segment_captures"] == 1 and s.get("segment_protected_steps", 0) == 0
-    assert s["segment_replays"] == 2 * STEPS - 1  # only step 0 of the first generation runs eager
+    assert s["segment_replays"] == 2 * STEPS - 1
     ((key, placement),) = seg.cache.keys()
     assert placement == (("w", 0),) * 3
 

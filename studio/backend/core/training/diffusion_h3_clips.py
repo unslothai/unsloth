@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 clip datasets: frames must be 17*n+5, with no still-image path; torch-free geometry."""
-
 from __future__ import annotations
 
 import json
@@ -19,27 +17,24 @@ from core.training.diffusion_caption_files import (
 from utils.audio_resampler import AudioResampler
 from utils.paths.path_utils import drop_appledouble_metadata
 
-# Mirrored from diffusers.modular_pipelines.minimax_h3 because the trainer cannot import it; asserted against the live components so a move is caught.
+# Mirrored from diffusers.modular_pipelines.minimax_h3, which the trainer cannot import.
 H3_FPS = 24
-# Video VAE chunks hold 17 pixel frames and keep 5 latent frames each, plus a 2-frame head.
+# Video VAE chunks: 17 pixel frames to 5 latent frames, plus a 2-frame head.
 H3_FRAMES_PER_CHUNK = 17
 H3_LATENTS_PER_CHUNK = 5
 H3_SPATIAL_COMPRESSION = 16
 H3_PATCH_T, H3_PATCH_H, H3_PATCH_W = 1, 2, 2
-# Canvas must be whole 2x2 patches after 16x VAE compression, so the multiple is 16 * patch width.
 H3_CANVAS_MULTIPLE = H3_SPATIAL_COMPRESSION * H3_PATCH_W
 H3_AUDIO_SAMPLING_RATE = 32000
 H3_AUDIO_LATENTS_PER_SECOND = 40
 H3_AUDIO_CHANNELS = 2
-# ~52 ms of a 5.17 s window: covers a container's short tail, refuses mostly-silent audio.
 _MAX_AUDIO_PAD_FRACTION = 0.01
-# About -80 dBFS: below any real noise floor, above codec rounding dust on digital silence.
+# About -80 dBFS: below real noise floors, above codec rounding dust.
 _SILENT_AUDIO_PEAK = 1e-4
 H3_AUDIO_LATENT_CHANNELS = 32
 H3_VIDEO_LATENT_CHANNELS = 24
 # Per-row modality tags, which index the transformer's AdaLN table.
 H3_VIDEO_TAG, H3_TEXT_TAG, H3_AUDIO_TAG = 0, 1, 2
-# The canvas the released checkpoint generates on.
 H3_CANVAS_SHORT_EDGE = 768
 H3_CANVAS_MAX_PIXELS = 768 * 1344
 H3_MIN_ASPECT_RATIO = 1 / 4
@@ -48,14 +43,13 @@ H3_MAX_ASPECT_RATIO = 4
 H3_PIXEL_MEAN = (0.485, 0.456, 0.406)
 H3_PIXEL_STD = (0.229, 0.224, 0.225)
 
-# ONE VAE chunk, far below the 5 s floor: attention is quadratic, short native-canvas clips keep spatial stats; the 22-frame rotary grid is a prefix.
+# One VAE chunk: attention is quadratic in the sequence length.
 H3_TRAIN_NUM_FRAMES = H3_FRAMES_PER_CHUNK + H3_LATENTS_PER_CHUNK
 
 _VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi"}
 
 
 def h3_align_num_frames(num_frames: int) -> int:
-    """Snap a frame count UP to the next ``17 * n + 5`` the video VAE can encode."""
     if num_frames < 1:
         raise ValueError(f"num_frames must be positive, got {num_frames}.")
     while num_frames % H3_FRAMES_PER_CHUNK != H3_LATENTS_PER_CHUNK:
@@ -64,7 +58,6 @@ def h3_align_num_frames(num_frames: int) -> int:
 
 
 def h3_video_latent_frames(num_frames: int) -> int:
-    """Latent frames the video VAE produces for an aligned frame count: ``5 * n + 2``."""
     if num_frames % H3_FRAMES_PER_CHUNK != H3_LATENTS_PER_CHUNK:
         raise ValueError(
             f"num_frames must be of the form {H3_FRAMES_PER_CHUNK} * n + {H3_LATENTS_PER_CHUNK}, "
@@ -74,12 +67,11 @@ def h3_video_latent_frames(num_frames: int) -> int:
 
 
 def h3_audio_latent_count(num_frames: int) -> int:
-    """Audio latents (per channel) covering ``num_frames`` frames at 24 fps / 40 latents per s."""
     return int(round(num_frames / H3_FPS * H3_AUDIO_LATENTS_PER_SECOND))
 
 
 def h3_audio_sample_count(num_frames: int) -> int:
-    """Latents times hop samples: the audio VAE's latent count then matches the reserved rows exactly."""
+    """Whole hops, so the audio VAE's latent count matches the reserved rows exactly."""
     hop = H3_AUDIO_SAMPLING_RATE // H3_AUDIO_LATENTS_PER_SECOND
     return h3_audio_latent_count(num_frames) * hop
 
@@ -91,7 +83,6 @@ def h3_rows_per_latent_frame(latent_height: int, latent_width: int) -> int:
 def h3_packed_sequence_length(
     num_text_tokens: int, num_frames: int, height: int, width: int
 ) -> int:
-    """Whole packed sequence for the t2va layout, the figure attention cost is quadratic in."""
     latent_frames = h3_video_latent_frames(num_frames)
     rows_per_frame = h3_rows_per_latent_frame(
         height // H3_SPATIAL_COMPRESSION, width // H3_SPATIAL_COMPRESSION
@@ -106,7 +97,7 @@ def h3_train_canvas(
     short_edge: int = H3_CANVAS_SHORT_EDGE,
     max_pixels: Optional[int] = None,
 ) -> tuple[int, int]:
-    """Mirrors resolve_canvas_size without diffusers, returning (width, height) where the pipeline returns (height, width); area cap scales with resolution."""
+    """Mirrors resolve_canvas_size, but returns (width, height), not the pipeline's (height, width)."""
     if aspect_width <= 0 or aspect_height <= 0:
         raise ValueError(f"The aspect ratio must be positive, got {aspect_width}:{aspect_height}.")
     ratio = aspect_width / aspect_height
@@ -116,7 +107,6 @@ def h3_train_canvas(
             f"{aspect_width:g}x{aspect_height:g} ({ratio:.2f}:1). Crop it first."
         )
     if max_pixels is None:
-        # The released cap, rescaled to the requested short edge: (1344/768) * short_edge^2.
         max_pixels = int(H3_CANVAS_MAX_PIXELS * (short_edge / H3_CANVAS_SHORT_EDGE) ** 2)
     if ratio >= 1.0:
         width, height = short_edge * ratio, float(short_edge)
@@ -139,7 +129,7 @@ def discover_clip_caption_pairs(
     instance_prompt: Optional[str] = None,
     caption_column: str = "text",
 ) -> list[tuple[str, str]]:
-    """Caption rules match discover_image_caption_pairs; an empty sidecar suppresses metadata captions."""
+    """Captions as in discover_image_caption_pairs; an empty sidecar suppresses metadata captions."""
     root = Path(data_dir).expanduser()
     if not root.is_dir():
         raise FileNotFoundError(f"data_dir is not a directory: {data_dir}")
@@ -214,7 +204,7 @@ def decode_clip(
     height: int,
     on_note: Optional[Callable[[str], None]] = None,
 ) -> tuple[Any, Any]:
-    """Decode to (frames, waveform) at 24 fps; only the first num_frames train. No audio track is refused: silence would teach the model to stop sounding."""
+    """A clip without audio is refused: silence would teach the model to stop sounding."""
     import av
     import numpy as np
     from PIL import Image
@@ -233,7 +223,6 @@ def decode_clip(
             )
         stream = container.streams.video[0]
         source_fps = float(stream.average_rate or stream.guessed_rate or H3_FPS) or float(H3_FPS)
-        # Best effort: an unknown duration means no note, never a failed decode.
         source_duration_s = 0.0
         try:
             if stream.duration is not None and stream.time_base is not None:
@@ -278,7 +267,7 @@ def decode_clip(
 
 
 def display_rotation_degrees(frame: Any, stream: Any) -> int:
-    """PyAV ignores the display matrix, so portrait phone clips cache sideways; returns 0 when unset or PyAV is too old, and never raises."""
+    """PyAV ignores the display matrix, so portrait phone clips would cache sideways."""
     import math
     import struct
 
@@ -294,7 +283,6 @@ def display_rotation_degrees(frame: Any, stream: Any) -> int:
     except Exception:  # noqa: BLE001 -- no side-data API, or no matrix on this frame
         matrix = None
     if matrix is None:
-        # Legacy MOV/MP4 tag, still what older files carry.
         try:
             tag = (stream.metadata or {}).get("rotate")
             return int(float(tag)) % 360 if tag is not None else 0
@@ -313,12 +301,10 @@ def display_rotation_degrees(frame: Any, stream: Any) -> int:
     # A left-right mirror alone also reads as 180 here; turning it would show the clip upside down.
     if theta == 180 and matrix[4] > 0:
         return 0
-    # Only the four square turns; anything else cannot be applied without resampling, and no camera writes one.
     return theta if theta in (90, 180, 270) else 0
 
 
 def apply_display_rotation(image: Any, theta: int, Image: Any) -> Any:
-    """Rotate a decoded frame into display orientation. Verified against ffmpeg's autorotate."""
     if theta == 90:
         return image.transpose(Image.ROTATE_270)
     if theta == 180:
@@ -329,7 +315,6 @@ def apply_display_rotation(image: Any, theta: int, Image: Any) -> Any:
 
 
 def _cover_resize(image: Any, width: int, height: int, Image: Any) -> Any:
-    """Center cover-crop to the canvas aspect ratio, then resize to it. Never stretches."""
     source_w, source_h = image.size
     scale = max(width / source_w, height / source_h)
     crop_w = min(source_w, math.ceil(width / scale))
@@ -342,14 +327,13 @@ def _cover_resize(image: Any, width: int, height: int, Image: Any) -> Any:
 
 
 def _decode_clip_audio(path: Any, target_samples: int, av: Any, np: Any) -> Any:
-    """Pads a short audio tail only up to _MAX_AUDIO_PAD_FRACTION, so the target is not mostly silence."""
     resampler = AudioResampler(av, format = "flt", layout = "stereo", rate = H3_AUDIO_SAMPLING_RATE)
     chunks = []
     have = 0
     from core.inference.audio_inputs import default_audio_stream
 
     with open_clip(av, path) as container:
-        # Only the training window: decoding the rest wastes time and can fail on unused damage.
+        # Decoding past the training window can fail on unused damage.
         for frame in container.decode(default_audio_stream(container)):
             for resampled in resampler.resample(frame):
                 block = resampled.to_ndarray().reshape(-1, H3_AUDIO_CHANNELS)
@@ -358,7 +342,7 @@ def _decode_clip_audio(path: Any, target_samples: int, av: Any, np: Any) -> Any:
             if have >= target_samples:
                 break
         if have < target_samples:
-            # Only when the stream ran out: the resampler's held-back tail is what the pad allowance measures.
+            # Only when the stream ran out: flush the resampler's held-back tail.
             for resampled in resampler.resample(None):
                 chunks.append(resampled.to_ndarray().reshape(-1, H3_AUDIO_CHANNELS))
     if not chunks:
@@ -376,7 +360,6 @@ def _decode_clip_audio(path: Any, target_samples: int, av: Any, np: Any) -> Any:
                 f"soundtrack runs its full length."
             )
         samples = np.pad(samples, ((0, missing), (0, 0)))
-    # A muted track passes every check above and comes back all zeros.
     if float(np.max(np.abs(samples))) <= _SILENT_AUDIO_PEAK:
         raise ValueError(
             f"{Path(path).name} has a soundtrack that is silent all the way through. "

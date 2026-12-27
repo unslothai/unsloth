@@ -190,8 +190,7 @@ def _fit(
 
 
 def test_context_search_finds_a_fit_past_a_chunk_step(monkeypatch):
-    # The chunk drops from 128 to 64 rows past 174,592 cells, so 180K is cheaper than 174K; a plain
-    # bisection over 300,032 gave up at 146,432 though 185,344 fits.
+    # Price drops at chunk steps defeat plain bisection.
     b = _inkling2_mini(VULKAN_B13171)
     assert _fit(b, 9000, requested = 300032)[0] == 185344
     monkeypatch.setattr(b, "_ctx_price_drops", lambda *a, **k: ())

@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A thread copy writes its own text/plain so the browser skips the slow styled flavour.
-// Tests pin the gate and serialiser against a hand-rolled DOM (no jsdom in this project).
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -78,7 +75,6 @@ test("a copy another handler already answered is left alone", () => {
 });
 
 test("a copy with no clipboardData is left alone rather than prevented into nothing", () => {
-  // preventDefault() with nowhere to write the replacement copies nothing.
   const decision = decideThreadCopy(
     copyEvent({ clipboardData: null }),
     selectionOf("anything"),
@@ -89,7 +85,7 @@ test("a copy with no clipboardData is left alone rather than prevented into noth
 });
 
 test("a copy out of a text control keeps the browser's own copy", () => {
-  // Inside a textarea, window.getSelection() is the document's selection, not the field's.
+  // In a textarea, window.getSelection() is the document's selection, not the field's.
   for (const tag of ["input", "textarea", "select"]) {
     const decision = decideThreadCopy(
       copyEvent({
@@ -145,7 +141,6 @@ test("a caret rather than a selection is left alone", () => {
 });
 
 test("a selection running out of the thread is left alone", () => {
-  // Text past the viewport boundary is unchecked, so it is not rewritten.
   const decision = decideThreadCopy(
     copyEvent(),
     selectionOf("thread text plus composer draft"),
@@ -179,7 +174,7 @@ test("every range of a multi-range selection has to be inside the thread", () =>
 });
 
 test("a form control in the selected subtree hands the copy back", () => {
-  // Form controls are refused: a password field copies as its mask; a wrong guess leaks the password.
+  // A password field copies as its mask, so a wrong guess would leak the password.
   for (const control of ["input", "textarea", "select"]) {
     const decision = decideThreadCopy(
       copyEvent(),
@@ -208,7 +203,7 @@ test("an image with alt text no longer refuses the fast path", () => {
 });
 
 test("text under a css text-transform no longer refuses the fast path", () => {
-  // Chromium's clipboard ignores text-transform; the serialiser neutralises it for the copy.
+  // Chromium's clipboard ignores text-transform, so the serialiser neutralises it.
   const viewport = plainViewport({ matches: [".uppercase"] });
 
   assert.deepEqual(
@@ -308,7 +303,7 @@ test("the checks run cheapest-first, so a rejected copy never walks the thread",
 });
 
 test("the button copy path is untouched", () => {
-  // The copy fallback textarea is outside the viewport and also hits the editable-origin guard.
+  // The button's fallback textarea is outside the viewport and hits the editable-origin guard.
   const decision = decideThreadCopy(
     copyEvent({
       target: {
@@ -322,8 +317,6 @@ test("the button copy path is untouched", () => {
 
   assert.deepEqual(decision, { kind: "native", reason: "editable-origin" });
 });
-
-// Scoping the check to the whole viewport would disable the fast path after any textarea.
 
 function selectionInside(
   element: { querySelector(selectors: string): unknown },
@@ -390,7 +383,6 @@ test("a range ending in a text node is checked against that node's element", () 
 });
 
 test("a multi-range selection is checked against the whole viewport", () => {
-  // Disjoint ranges have no common ancestor short of the viewport.
   const viewport: ThreadViewportLike = {
     contains: () => true,
     querySelector: () => ({ tag: "input" }),
@@ -410,8 +402,7 @@ test("a multi-range selection is checked against the whole viewport", () => {
   });
 });
 
-// The fake throws on unimplemented selectors and computes toString() live from the tree.
-// It cannot prove toString() equals the real clipboard; that was measured in a browser.
+// The fake's toString() is not proven to equal the real clipboard.
 
 type StyleEntry = { value: string; priority: string };
 
@@ -467,7 +458,6 @@ type FakeElement = {
   remove(): void;
 };
 
-/** patchClipboardDeltas checks `instanceof HTMLElement`; only the prototype matters. */
 class FakeHtmlElement {}
 
 Object.defineProperty(globalThis, "HTMLElement", {
@@ -489,7 +479,7 @@ function text(data: string): FakeText {
   return node;
 }
 
-/** Only the selectors this module uses; anything else is a hole in the fake, not a pass. */
+/** Unsupported selectors must throw, not pass. */
 function matchesSelector(node: FakeElement, selectors: string): boolean {
   return selectors.split(",").some((part) => {
     const one = part.trim();
@@ -513,10 +503,7 @@ function matchesSelector(node: FakeElement, selectors: string): boolean {
   });
 }
 
-/**
- * Mutating inside a live range collapses it in Chromium, hence the double restore.
- * Listeners outlive their test, so each checks the mutation is inside its own root.
- */
+/** Listeners outlive their test, so each checks the mutation is inside its own root. */
 const mutationListeners: Array<(parent: FakeElement) => void> = [];
 
 function notifyMutation(parent: FakeElement): void {
@@ -559,8 +546,7 @@ function el(
     styleEntries.set(name, { value, priority: priority ?? "" });
   }
   const childNodes: FakeNode[] = [];
-  // Inline declaration and `style` attribute are one thing on a real element; emptying it
-  // leaves `style=""`. Separate maps hid residue the restore left.
+  // Inline declarations and the style attribute are one thing; emptying leaves style="".
   const syncStyleAttribute = () => {
     attrs.set(
       "style",
@@ -588,7 +574,6 @@ function el(
     }
   };
 
-  // Elements built with inline styles must carry the matching style attribute, as parsed markup does.
   if (styleEntries.size > 0) syncStyleAttribute();
 
   const node: FakeElement = {
@@ -631,7 +616,6 @@ function el(
       attrs.set(name, value);
       if (name === "style") readStyleAttribute(value);
     },
-    // removeAttribute and attribute node removal differ on a real element; both are modelled.
     removeAttribute: (name) => {
       attrs.delete(name);
       if (name === "style") styleEntries.clear();
@@ -639,7 +623,7 @@ function el(
     attributes: {
       removeNamedItem: (name: string) => {
         if (!attrs.has(name)) {
-          // The real DOM throws NotFoundError, which the module relies on catching.
+          // The module relies on catching the real DOM's NotFoundError.
           throw new Error(`NotFoundError: no attribute named ${name}`);
         }
         attrs.delete(name);
@@ -744,7 +728,6 @@ function applyTransform(value: string, transform: string): string {
   return value;
 }
 
-/** Selection.toString(): text as rendered (transforms apply); images emit nothing. */
 function renderSelected(node: FakeNode): string {
   if (node.nodeType === 3) {
     if (isDisplayNone(node.parentNode)) return "";
@@ -755,7 +738,7 @@ function renderSelected(node: FakeNode): string {
   return node.childNodes.map(renderSelected).join("");
 }
 
-/** Structural snapshot; inline style compared as a set since engines reorder declarations. */
+/** Inline style is compared as a set since engines reorder declarations. */
 function snapshot(node: FakeNode): unknown {
   if (node.nodeType === 3) return { text: node.data };
   return {
@@ -796,7 +779,6 @@ function fakeRange(
   } = {},
 ): FakeRange {
   let part: FakeNode | null = container;
-  // A real Range is live, so the restore reads its boundaries, not pre-patch offsets.
   return {
     id,
     commonAncestorContainer: container,
@@ -940,7 +922,6 @@ function fakeSelection(
   };
 }
 
-/** captureDirection needs ownerDocument.createRange(); order comes from parent chains. */
 function chain(node: FakeNode): FakeNode[] {
   const path: FakeNode[] = [];
   for (let at: FakeNode | null = node; at !== null; at = at.parentNode)
@@ -995,7 +976,6 @@ Object.defineProperty(globalThis, "getComputedStyle", {
   writable: true,
   value: (node: FakeElement) => ({
     textTransform: computedTextTransform(node),
-    // display is not inherited; visibility and user-select are. Skipped images get no alt holder.
     display: node.styleEntries.get("display")?.value ?? "inline",
     visibility: inheritedStyle(node, "visibility", "visible"),
     userSelect: inheritedStyle(node, "user-select", "auto"),
@@ -1088,7 +1068,6 @@ test("a non-chromium user agent is unmapped without the document being touched",
 });
 
 test("a chromium engine whose toString appends a block break is unmapped", () => {
-  // The user agent never decides the bytes; the probe does.
   const world = fakeView({ userAgent: CHROMIUM_UA, probeText: "a\n\n" });
 
   assert.equal(engineClipboardIsMapped(asWindow(world.view)), false);
@@ -1116,7 +1095,6 @@ test("the probe's answer is cached on the view", () => {
 });
 
 test("the probe puts a backward selection back backward", () => {
-  // Restoring from saved ranges alone always yields a forward selection; assert the anchor/focus pair.
   const first = text("first paragraph");
   const second = text("second paragraph");
   const root = el("div", {
@@ -1207,7 +1185,7 @@ function serialise(root: FakeElement, ids: number[] = [1]) {
 }
 
 test("the alt text of an image reaches the output", () => {
-  // Chromium's clipboard emits image alt text but toString() drops it, so insert a real node.
+  // Chromium's clipboard emits image alt text but toString() drops it.
   const root = el("p", {
     children: ["before ", el("img", { alt: "a cat" }), " after"],
   });
@@ -1240,7 +1218,7 @@ test("an image with an empty alt contributes nothing", () => {
 });
 
 test("the alt text holder has no box of its own", () => {
-  // A block image makes an inline holder gain a leading newline; hiding the image avoids it.
+  // A block image makes an inline holder gain a leading newline, so the image is hidden.
   const image = el("img", { alt: "a cat", inline: [["display", "block"]] });
   const root = el("p", { children: ["before ", image, " after"] });
   let displayWhileReading = "";
@@ -1281,7 +1259,6 @@ test("the source text under a text-transform is what is serialised", () => {
 });
 
 test("a transform inherited from an ancestor is neutralised too", () => {
-  // text-transform inherits, so the patch must reach children without the class.
   const root = el("div", {
     rule: "uppercase",
     children: [el("span", { children: ["stdout"] })],
@@ -1291,8 +1268,7 @@ test("a transform inherited from an ancestor is neutralised too", () => {
 });
 
 test("the dom is left exactly as it was found", () => {
-  // The stub only checks bookkeeping; real serialisation is checked by
-  // tests/studio/playwright_thread_fast_copy.py (e.g. Chromium keeps `style=""`).
+  // Real serialisation is checked by tests/studio/playwright_thread_fast_copy.py.
   const root = el("div", {
     children: [
       el("span", { rule: "uppercase", children: ["stdout"] }),
@@ -1312,7 +1288,6 @@ test("the dom is left exactly as it was found", () => {
 });
 
 test("an element's own inline text-transform keeps its value and priority", () => {
-  // Restoring the value without `!important` would change rendering from then on.
   const span = el("span", {
     inline: [
       ["color", "red"],
@@ -1394,7 +1369,7 @@ test("nothing untouched is patched, so an unremarkable selection restores trivia
 });
 
 test("a selection wholly inside a text-transformed element serialises the source text", () => {
-  // The scope element may itself be transformed; querySelectorAll("*") excludes the root.
+  // querySelectorAll("*") excludes the root, which may itself be transformed.
   const root = el("span", { rule: "uppercase", children: ["stdout"] });
 
   const { output, before, after } = serialise(root);
@@ -1470,7 +1445,6 @@ function fakeCopyEvent(overrides: Partial<CopyEventLike> = {}) {
 }
 
 test("the listener writes text/plain and takes the event away from the browser", () => {
-  // The fake does not model block boundaries; the module delegates that to the engine.
   const root = el("div", { children: ["first message\n\nsecond message"] });
   const { viewport, dispatch } = fakeViewport({ root });
   attachThreadFastCopy(viewport as unknown as HTMLElement);
@@ -1622,7 +1596,6 @@ const markup = (node: FakeNode): string =>
       ? ""
       : `<${node.tagName}${[...node.attrs].map(([name, value]) => ` ${name}="${value}"`).join("")}>${node.childNodes.map(markup).join("")}</${node.tagName}>`;
 
-/** A drag that already carries what the browser put in it, and what the page then does to it. */
 async function drag(root: FakeElement, carried: Record<string, string>, overrides: object = {}) {
   Object.assign(globalThis, {
     document: { body: root },
@@ -1740,7 +1713,6 @@ test("a copy that serialises to nothing is neither prevented nor written to", ()
 });
 
 test("a serialiser that throws leaves the copy to the browser", () => {
-  // Slow and right beats fast and wrong; preventDefault has not been called yet here.
   const root = el("div", { children: ["text"] });
   const exploding = {
     ...root,
@@ -1774,8 +1746,7 @@ test("a refused copy is neither prevented nor written to", () => {
 });
 
 test("an editable-origin copy never probes the engine", () => {
-  // The probe rewrites window.getSelection(); Chromium mirrors a focused control's selection
-  // through it, so probing this copy would erase its own highlight before the browser serialises.
+  // Probing rewrites the selection, which would erase a focused control's highlight in Chromium.
   const { viewport, dispatch, world } = fakeViewport();
   attachThreadFastCopy(viewport as unknown as HTMLElement);
   const copy = fakeCopyEvent({ target: { closest: () => ({}) } });
@@ -1799,7 +1770,6 @@ test("an unmapped engine leaves the listener's copy to the browser", () => {
 });
 
 test("only copy is listened for, so a cut still cuts", () => {
-  // The thread is not editable, so a cut there is a no-op or belongs to the textarea.
   const { viewport, listeners } = fakeViewport();
   attachThreadFastCopy(viewport as unknown as HTMLElement);
 
@@ -1807,7 +1777,6 @@ test("only copy is listened for, so a cut still cuts", () => {
 });
 
 test("detaching removes the listener", () => {
-  // The viewport remounts per thread, so a leaked handler accumulates.
   const { viewport, dispatch, listeners } = fakeViewport();
   const detach = attachThreadFastCopy(viewport as unknown as HTMLElement);
 
@@ -1820,7 +1789,6 @@ test("detaching removes the listener", () => {
 });
 
 test("an image the native iterator skips contributes no alt text", () => {
-  // Chromium skips unrendered or unselectable images, so their alt text must not be added.
   for (const inline of [
     [["display", "none"]],
     [["visibility", "hidden"]],
@@ -1838,7 +1806,6 @@ test("an image the native iterator skips contributes no alt text", () => {
 });
 
 test("studio's own invisible class suppresses the alt text", () => {
-  // ImagePreview is `invisible` until load, so this case is reachable.
   const root = el("p", {
     children: [
       "before ",
@@ -1859,7 +1826,6 @@ test("a visible image still contributes its alt text", () => {
 });
 
 test("a backward selection comes back backward", () => {
-  // The restore must read live boundaries (holders shift child offsets) and keep direction.
   const first = text("first paragraph");
   const second = text("second paragraph");
   const root = el("div", {

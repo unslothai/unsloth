@@ -485,8 +485,6 @@ _GPT_OSS_KEY = re.compile(
 )
 
 
-# The released gpt-oss has hidden_size == intermediate_size (2880), so down_proj is square: its orientation cannot
-# come from the shapes. H != I covers the non-square case.
 @pytest.mark.parametrize("ffn", [H, I], ids = ["square", "non_square"])
 @pytest.mark.parametrize(
     "stacks",
@@ -920,8 +918,7 @@ def _cap_expert_lora_rank(monkeypatch):
     "ranks", ["uniform", "rank_pattern_down_proj", "rank_pattern_gate_up_proj", "lower_rank_cap"]
 )
 def test_gguf_expert_export_uses_the_rank_each_stack_trained_at(tmp_path, monkeypatch, ranks):
-    # rank_pattern keys of an expert stack name its parameter (`...experts.down_proj`), not the saved module prefix
-    # (`...experts` / `...experts.base_layer`): the export must fold B with the stack's own rank, not the global r.
+    # rank_pattern may name an expert parameter, not the saved prefix; fold B with that rank.
     torch.manual_seed(0)
     base = _model("qwen3_moe")
     if not any(n.endswith("mlp.experts.gate_up_proj") for n, _ in base.named_parameters()):
@@ -978,8 +975,7 @@ def test_gguf_expert_export_uses_the_rank_each_stack_trained_at(tmp_path, monkey
 
 
 def test_gguf_converted_residual_lora_keeps_the_saved_rank(tmp_path, monkeypatch):
-    # A residual init (PiSSA, OLoRA, LoftQ, LoRA-GA) saves `[B, -B0] @ [A; A0]` at rank 2r with r and alpha doubled:
-    # its factors already carry the configured scale, so the live rank r must not halve them.
+    # Residual inits save rank 2r with alpha doubled, so the live rank r must not halve them.
     torch.manual_seed(0)
     model = get_peft_model(
         _model("qwen3_moe"), LoraConfig(r = R, lora_alpha = ALPHA, target_modules = ["q_proj"])

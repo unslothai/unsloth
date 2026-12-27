@@ -21,8 +21,7 @@ export function isPalette(value: unknown): value is Palette {
   return isColorThemeId(value);
 }
 
-// Persist a literal from an allow-list, not the argument, so synced values are not flagged as
-// sensitive data flowing into storage.
+// Allow-listed literals stop synced values being flagged sensitive.
 const STORED_THEME: Record<Theme, Theme> = {
   light: "light",
   dark: "dark",
@@ -56,7 +55,6 @@ function readStoredPalette(): Palette {
   return isPalette(stored) ? stored : "standard";
 }
 
-// In-memory source of truth so a choice survives blocked localStorage.
 let currentTheme: Theme = readStoredTheme();
 let currentPalette: Palette = readStoredPalette();
 
@@ -81,7 +79,7 @@ export function syncBrowserThemeColor(): void {
 
 export const THEME_SWITCHING_CLASS = "theme-switching";
 
-// Mirrors the two index.css reduced-motion blocks.
+// Mirrors both index.css reduced-motion blocks.
 function reducedMotionActive(el: HTMLElement): boolean {
   if (el.classList.contains("force-reduced-motion")) return true;
   if (el.classList.contains("force-motion")) return false;
@@ -90,7 +88,7 @@ function reducedMotionActive(el: HTMLElement): boolean {
   );
 }
 
-// Reduce motion's 0.01ms `all` transition starts one per element per colour on a flip; otherwise the extra restyle costs WebKit more.
+// Only for reduced motion (0.01ms `all` transitions); else the extra restyle costs WebKit more.
 export function withoutTransitions(change: () => void): void {
   const el = document.documentElement;
   if (!reducedMotionActive(el)) {
@@ -123,7 +121,6 @@ function applyToDocument(resolved: ResolvedTheme) {
 function applyPaletteToDocument(palette: Palette) {
   if (typeof document === "undefined") return;
   const el = document.documentElement;
-  // Standard is the base :root/.dark palette and uses no attribute.
   const next = palette === "standard" ? null : palette;
   if (el.getAttribute("data-palette") === next) return;
   withoutTransitions(() => {
@@ -139,7 +136,6 @@ function subscribe(cb: () => void) {
     return () => listeners.delete(cb);
   }
   const mq = window.matchMedia("(prefers-color-scheme: dark)");
-  // Keep the in-memory choice; re-reading blocked storage would clobber it.
   const onSchemeChange = () => {
     applyToDocument(resolveTheme(currentTheme));
     cb();
@@ -157,7 +153,6 @@ function subscribe(cb: () => void) {
       cb();
     }
   };
-  // Take over the DOM class after the index.html bootstrap painted the first frame.
   applyToDocument(resolveTheme(currentTheme));
   applyPaletteToDocument(currentPalette);
   mq.addEventListener("change", onSchemeChange);
@@ -177,7 +172,7 @@ function getServerSnapshot(): Theme {
   return "system";
 }
 
-// Under "system" the theme string never changes when the OS flips, so snapshot the resolved mode.
+// A "system" OS flip keeps the theme string; snapshot resolved mode.
 function getResolvedSnapshot(): ResolvedTheme {
   return resolveTheme(currentTheme);
 }
@@ -186,11 +181,9 @@ function getResolvedServerSnapshot(): ResolvedTheme {
   return "light";
 }
 
-/** Every writer goes through here so the DOM class, storage and subscribers stay in sync. */
 export function setTheme(next: Theme): void {
   if (typeof window === "undefined") return;
   currentTheme = next;
-  // Persist "system" explicitly so a reload keeps following the OS.
   try {
     window.localStorage.setItem(STORAGE_KEY, STORED_THEME[next]);
   } catch {
@@ -246,7 +239,6 @@ export function usePalette(): {
   return { palette, setPalette };
 }
 
-/** Current palette without subscribing; for code outside React. */
 export function getPalette(): Palette {
   return currentPalette;
 }

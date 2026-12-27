@@ -1,17 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Discrete Radeon cards: a VAE's 3D convolution whose workspace does not fit runs in pieces.
-
-MIOpen asks for one block as large as input, output and weight together (1,594 MiB in the last stage of LTX-2.5's
-1280x704 tiles), in channels_last with input and weight counted twice. PyTorch's cache can be cut up by then, and a request over its limit or the card is refused. PyTorch
-then takes MIOpen's default solution without a word: 28.6 s per convolution on an RX 9060 XT, 229 s in one decode. Here
-the same request is tried first; refused, the convolution runs over frames (rows when there are few frames) with the
-neighbours each piece needs, so the numbers are the same up to rounding.
-
-2D convolutions are left alone: MIOpen's default there is the method that asks for nine times the input, so a refusal
-raises and the decode's own retries take over (diffusion_vae_oom). MiniMax-H3's encoder calls ``F.conv3d`` itself and
-is not covered; its decoder has no convolutions."""
+"""Run a VAE's 3D conv in pieces if MIOpen's workspace is refused; PyTorch's silent fallback is far slower."""
 
 from __future__ import annotations
 
@@ -20,7 +10,6 @@ from typing import Any
 
 from .diffusion_compiling import is_compiling as _thread_compiling
 
-# "0": PyTorch's own way, as before.
 PIECES_ENV = "UNSLOTH_ROCM_CONV_PIECES"
 # Input plus output below this: not looked at.
 MIN_WORK_BYTES = 512 << 20
@@ -36,7 +25,7 @@ def _on_card(x: Any) -> bool:
 
 
 def _fits(torch: Any, like: Any, *sizes: int) -> bool:
-    """Whether PyTorch can hand out these blocks at once. They stay in its cache for the convolution."""
+    """The blocks stay in PyTorch's cache for the convolution."""
     held = []
     try:
         for size in sizes:
@@ -130,7 +119,7 @@ def _make(module: Any, original: Any, logger: Any) -> Any:
 
 
 def install(vae: Any, logger: Any = None) -> int:
-    """Wrap ``vae``'s 3D convolutions; how many. 0 on other devices, and where a full card spills to system memory."""
+    """Returns how many 3D convs were wrapped; 0 if disabled, not a discrete ROCm card, spill-capable, or done."""
     if os.environ.get(PIECES_ENV, "").strip().lower() in ("0", "false", "no", "off"):
         return 0
     if vae is None or not callable(getattr(vae, "modules", None)) or vae.__dict__.get(_MARK):

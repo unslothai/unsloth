@@ -1,53 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Capture-safe forwards for denoisers whose stock forward cannot be recorded into a CUDA graph.
-
-``diffusion_cuda_graph.GraphedForward`` records ONE whole denoiser forward. A forward that makes the
-host wait on the device cannot be recorded: CUDA refuses the call with
-``cudaErrorStreamCaptureUnsupported`` and ``capture_end`` then reports
-``cudaErrorStreamCaptureInvalidated``, so the graph layer poisons the wrapper and the load runs eager.
-
-HunyuanImage-2.1 is such a forward. ``HunyuanImageTransformer2DModel.forward`` merges its two text
-streams (Qwen2.5-VL mllm and ByT5 glyph) per batch element with boolean-mask indexing::
-
-    new_encoder_hidden_states.append(
-        torch.cat(
-            [
-                text_2[text_mask_2],  # valid byt5
-                text[text_mask],  # valid mllm
-                text_2[~text_mask_2],  # invalid byt5
-                text[~text_mask],  # invalid mllm
-            ],
-            dim=0,
-        )
-    )
-
-``tensor[bool_mask]`` runs ``nonzero`` and copies the count to the host to size its output: a
-device-to-host sync on every one of the eight index calls, every forward. Identical in diffusers
-0.36.0 through 0.41.
-
-The merge is a PERMUTATION, not a data-dependent shape: the four pieces always add back up to the
-two streams' full lengths. Concatenating ``[byt5 ; mllm]`` and stable-sorting on "is padding" puts
-the valid byt5 tokens first, then the valid mllm tokens, then the padded byt5, then the padded mllm,
-each in its original order, which is exactly the order above. ``argsort`` and ``gather`` stay on the
-device, so the rewritten forward records, and because it only moves rows it is bit-identical to the
-stock one. Only the graph wrapper uses it; an ungraphed load keeps the stock forward.
-
-The rewrite takes the INSTALLED forward's own source and swaps just that block, so everything else
-(LoRA scaling, which moved from inline code in 0.36 to a decorator in 0.37, checkpointing, the
-unpatchify) stays whatever the installed diffusers ships. The block is matched line for line; if it
-changed, nothing is rewritten and the graph layer declines the load with the reason.
-
-HunyuanVideo-1.5 has the same merge over three streams ([image ; byt5 ; mllm], padded byt5/mllm rows
-zeroed) plus ``is_t2v = torch.all(image_embeds == 0)`` read by ``if`` on the host. Both blocks are
-swapped: the branch becomes ``torch.where`` on the device bool (keeping ``* 0.0`` exactly), the merge
-the same stable-sort permutation with ``torch.where`` zeroing. Identical in diffusers 0.36.0 through
-0.40.0.
-
-Kill switch: ``UNSLOTH_DIFFUSION_CAPTURE_SAFE=0`` (the graph is then declined for these classes).
-"""
-
 from __future__ import annotations
 
 import inspect
@@ -115,7 +68,7 @@ def merge_text_streams(
     encoder_hidden_states_2: Any,
     encoder_attention_mask_2: Any,
 ) -> tuple[Any, Any]:
-    """HunyuanImage text-stream merge without a host sync, bit-identical to the stock per-row cat."""
+    """Bit-identical to the stock per-row cat, without a host sync."""
     import torch
 
     states = torch.cat([encoder_hidden_states_2, encoder_hidden_states], dim = 1)
@@ -129,7 +82,7 @@ def merge_text_streams(
 
 _HUNYUANVIDEO15_CLS = "HunyuanVideo15Transformer3DModel"
 
-# HunyuanVideo-1.5 (diffusers 0.36.0 to 0.40.0): is_t2v is a device bool an if reads on the host.
+# is_t2v is a device bool that an if reads on the host (diffusers 0.36.0 to 0.40.0).
 _HV15_T2V_BLOCK: tuple[str, ...] = (
     "is_t2v = torch.all(image_embeds == 0)",
     "if is_t2v:",
@@ -206,7 +159,7 @@ _HV15_MERGE_CALL = (
 def hv15_image_stream(
     image_embeds: Any, encoder_hidden_states_3: Any, encoder_attention_mask: Any, batch_size: int
 ) -> tuple[Any, Any]:
-    """HunyuanVideo-1.5's is_t2v branch as torch.where arithmetic, so the host never reads the flag."""
+    """The is_t2v branch as torch.where, so the host never reads the flag."""
     import torch
 
     is_t2v = torch.all(image_embeds == 0)
@@ -228,7 +181,7 @@ def hv15_merge_streams(
     encoder_hidden_states_3: Any,
     encoder_attention_mask_3: Any,
 ) -> tuple[Any, Any]:
-    """HunyuanVideo-1.5 three-stream merge without a host sync; matches the stock stable sort on padding."""
+    """Stable sort on padding matches the stock three-stream merge without a host sync."""
     import torch
 
     states = torch.cat(
@@ -256,9 +209,7 @@ def hv15_merge_streams(
 
 
 def _find_block(lines: list[str], block: tuple[str, ...]) -> Optional[tuple[int, int]]:
-    """``(start, end)`` line indices (end exclusive) of ``block`` in ``lines``, blank lines ignored.
-
-    None unless it occurs exactly once."""
+    """(start, end) line span of block, end exclusive, blank lines ignored; None unless it occurs exactly once."""
     starts = [i for i, line in enumerate(lines) if line.strip() == block[0]]
     found: list[tuple[int, int]] = []
     for start in starts:
@@ -289,7 +240,7 @@ def _rebuild_forward(
     swaps: tuple[tuple[tuple[str, ...], str, str], ...],
     helpers: dict[str, Callable],
 ) -> Callable:
-    """Rebuilds forward from source; each block must match exactly once, else RuntimeError names it."""
+    """Each block must match exactly once, else RuntimeError names it."""
     target = inspect.unwrap(forward)
     module = sys.modules.get(getattr(target, "__module__", "") or "")
     if module is None:
@@ -313,8 +264,7 @@ def _rebuild_forward(
     for (start, end), replacement in reversed(spans):
         indent = lines[start][: len(lines[start]) - len(lines[start].lstrip())]
         lines = lines[:start] + [indent + replacement] + lines[end:]
-    # A source-level decorator (``@apply_lora_scale`` from 0.37) re-applies when the def executes,
-    # so the rebuilt function carries the installed version's LoRA handling unchanged.
+    # Source-level decorators (@apply_lora_scale from diffusers 0.37) re-apply when the def executes.
     new_source = "\n".join(lines) + "\n"
     filename = f"<unsloth capture-safe {getattr(target, '__qualname__', 'forward')}>"
     namespace = dict(vars(module))
@@ -334,7 +284,6 @@ def _rebuild_forward(
 
 
 def _rewrite_hunyuanimage(forward: Callable) -> Callable:
-    """HunyuanImage-2.1: the boolean-mask text merge becomes ``merge_text_streams``."""
     return _rebuild_forward(
         forward,
         ((_HUNYUANIMAGE_MERGE_BLOCK, _MERGE_CALL, "boolean-mask text merge"),),
@@ -343,7 +292,6 @@ def _rewrite_hunyuanimage(forward: Callable) -> Callable:
 
 
 def _rewrite_hunyuanvideo15(forward: Callable) -> Callable:
-    """HunyuanVideo-1.5: the ``if is_t2v`` branch and the three-stream merge, both made device-only."""
     return _rebuild_forward(
         forward,
         (
@@ -370,7 +318,6 @@ _REWRITES: dict[str, tuple[str, Callable[[Callable], Callable]]] = {
     ),
 }
 
-# One short read: a pick is blocked on this in the UI, so a slow Hub must not stall the picker, and a timeout is just another fail-open
 _UNCAPTURABLE: dict[str, str] = {
     "QwenImage21Transformer2DModel": "its pipeline passes the prefix KV cache as a Python object "
     "on every step; the Unsloth fast step that replays decode steps from tensors is not installed",
@@ -381,7 +328,6 @@ _CACHE_LOCK = threading.Lock()
 
 
 def _defining_class(cls: type) -> Optional[type]:
-    """The class in ``cls``'s MRO that defines the ``forward`` instances of ``cls`` run."""
     for klass in getattr(cls, "__mro__", ()):
         if "forward" in vars(klass):
             return klass

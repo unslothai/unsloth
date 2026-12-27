@@ -534,8 +534,7 @@ class LinuxBackend(Backend):
     def _keyboard_map(
         self, wanted: Iterable[int] = ()
     ) -> tuple[dict[int, tuple[int, bool]], list[int], int]:
-        """Keysym to (keycode, needs Shift) on the layout, first or second, that has more of the
-        wanted keysyms; the empty keycodes; and that layout's group."""
+        """Keysym to (keycode, needs Shift), empty keycodes and group, for the layout (of two) with more wanted keysyms."""
         low, high, per = ctypes.c_int(0), ctypes.c_int(0), ctypes.c_int(0)
         self._x11.XDisplayKeycodes(self._display, ctypes.byref(low), ctypes.byref(high))
         count = high.value - low.value + 1

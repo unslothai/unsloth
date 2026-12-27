@@ -1,20 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FSDP2 QLoRA shards each bitsandbytes 4-bit weight's absmax with its packed bytes
-(unsloth/models/fsdp2_qlora.py `ShardedAbsmax`), 2 and 4 gloo ranks on CPU, with the real
-bitsandbytes and with Unsloth's stand-in (unsloth/bnb_shim).
-
-- every rank keeps 1/world of the absmax of weights that split into self-contained shards (whole
-  nested-scale groups), the whole one otherwise; the replicated original is freed after the wrap;
-- dequantized weights, losses and LoRA grads are bitwise those of the replicated-absmax path, and
-  match a single process;
-- a gathered save writes bitsandbytes' exact state dict (no extra key), which loads back through
-  `Params4bit.from_prequantized` of either bitsandbytes and dequantizes bitwise the same;
-- a full DCP state dict carries the absmax, and loading it restores scales a run rewrote.
-The modules are loaded from their files (importing unsloth needs a GPU).
-"""
-
 import importlib.util
 import os
 import sys
@@ -36,8 +22,7 @@ if (
 ):
     pytest.skip("needs torch.distributed with gloo", allow_module_level = True)
 
-# (in, out, nested): 256 x 256 splits into whole 64 x 256 element groups on 2 and 4 ranks; the last
-# (24576 elements, nested) does not, so its absmax stays whole on every rank.
+# (in, out, nested): the last does not split into whole element groups, so its absmax stays whole.
 _LAYERS = ((256, 256, True), (256, 256, False), (256, 96, True))
 _STEPS = 3
 
@@ -128,7 +113,6 @@ def _shard(model, world_size, q, shard_absmax, mixed):
 
 
 def _absmax_bytes(model):
-    """Bytes of absmax this rank holds per 4-bit weight (sharded holder or the QuantState's own)."""
     out = []
     for layer in model:
         holder = layer.base._parameters.get("weight_unsloth_absmax")
@@ -172,7 +156,6 @@ def _train(
 
 
 def _single_process(bnb, world_size):
-    """No FSDP: per-rank step-0 losses, dequantized weights and the rank-averaged LoRA grads."""
     model = _model(bnb)
     trainable = [p for p in model.parameters() if p.requires_grad]
     losses, local = [], []
@@ -197,7 +180,6 @@ def _case(rank, world_size, shim):
     s = _load("fsdp2_save")
     out = {}
 
-    # Replicated absmax (today's path) vs sharded, same mixed precision, same seeds.
     base = _model(bnb)
     base_info = _shard(base, world_size, q, shard_absmax = False, mixed = True)
     head = _model(bnb)
@@ -209,7 +191,7 @@ def _case(rank, world_size, shim):
     whole = _absmax_bytes(head)
     head_info = _shard(head, world_size, q, shard_absmax = True, mixed = True)
     out["absmax_sharded"] = (base_info["absmax_sharded"], head_info["absmax_sharded"])
-    # torch < 2.8 (one dtype per unit, frozen weights included): no float storage, absmax replicated.
+    # torch < 2.8 has no float storage (one dtype per unit), so absmax stays replicated.
     out["float_storage"] = q.float_storage_survives_wrap(native = True)
     out["bytes_whole"] = whole
     out["bytes_base"] = _absmax_bytes(base)
@@ -222,8 +204,7 @@ def _case(rank, world_size, shim):
         torch.equal(a, b) for ga, gb in zip(b_grads, h_grads) for a, b in zip(ga, gb)
     )
     out["dequant_bitwise"] = [torch.equal(a, b) for a, b in zip(b_deq, h_deq)]
-    # Between steps: the gathered scales are freed; the sharded weight's QuantState holds this
-    # rank's slice (the absmax of its own packed bytes), the replicated one the whole absmax.
+    # Between steps a sharded QuantState holds this rank's slice, a replicated one the whole absmax.
     between = []
     for layer, whole_scales in zip(head, scales):
         entry = (layer.base.__dict__.get("_unsloth_fsdp2_absmax") or {}).get(
@@ -240,7 +221,7 @@ def _case(rank, world_size, shim):
             and torch.equal(live, whole_scales[rank * n : (rank + 1) * n])
         )
     out["absmax_between_steps"] = between
-    # This rank's slice offset: torch's private helper and the fallback agree.
+    # torch's private offset helper and the fallback must agree.
     offsets = []
     for entry in q.absmax_shards(head):
         holder = entry.holder()
@@ -249,7 +230,6 @@ def _case(rank, world_size, shim):
     out["offsets_agree"] = offsets
     out["steps_changed_loss"] = not torch.equal(h_losses[0], h_losses[-1])
 
-    # Sharded absmax without mixed precision against one process holding the whole model.
     plain = _model(bnb)
     _shard(plain, world_size, q, shard_absmax = True, mixed = False)
     p_losses, p_grads, p_deq = _train(plain, bnb, rank, steps = 1)
@@ -260,12 +240,10 @@ def _case(rank, world_size, shim):
         torch.allclose(a, b, rtol = 1e-5, atol = 1e-7) for a, b in zip(p_grads[0], ref_grads)
     )
 
-    # A gathered save: bitsandbytes' own state dict, byte for byte, and nothing else.
     fresh = _model(bnb)
     _shard(fresh, world_size, q, shard_absmax = True, mixed = True)
     expected = {k: v.detach().clone() for k, v in _model(bnb).state_dict().items()}
     with s.fsdp2_gathered(fresh) as writer:
-        # Only the writing rank holds the gathered scales.
         out["save_scales_held"] = [e.full is not None for e in q.absmax_shards(fresh)]
         if writer:
             saved = {k: v.detach().clone() for k, v in fresh.state_dict().items()}
@@ -311,11 +289,9 @@ def _case(rank, world_size, shim):
         out["frozen_base_save_gathers"] = len(gathers)
     finally:
         q.ShardedAbsmax.gather = gather
-    # Still trains after the save put the shards back.
     f_losses, _, _ = _train(fresh, bnb, rank, steps = 1)
     out["after_save_loss_bitwise"] = torch.equal(f_losses[0], h_losses[0])
 
-    # Full DCP state dict: carries the absmax; loading restores scales a run rewrote.
     import torch.distributed.checkpoint.state_dict as dcp
     from torch.distributed.checkpoint.state_dict import StateDictOptions
 
@@ -340,7 +316,6 @@ def _case(rank, world_size, shim):
     dcp.set_model_state_dict(dcp_model, full, options = opts)
     with torch.no_grad():
         after = dcp_model(x).clone()
-    # A CPU-offloaded full state dict: rank 0 gets bitsandbytes' entries, the others nothing.
     offloaded = dcp.get_model_state_dict(
         dcp_model, options = StateDictOptions(full_state_dict = True, cpu_offload = True)
     )
@@ -350,7 +325,6 @@ def _case(rank, world_size, shim):
         if rank == 0
         else not offloaded
     )
-    # Optimizer-only DCP calls never gather the scales.
     gathers = []
     gather = q.ShardedAbsmax.gather
     q.ShardedAbsmax.gather = lambda self: gathers.append(1) or gather(self)
@@ -362,8 +336,6 @@ def _case(rank, world_size, shim):
         out["model_dcp_gathers"] = len(gathers)
     finally:
         q.ShardedAbsmax.gather = gather
-    # Resume: a sharded DCP checkpoint on disk (the Trainer's save_state / load_state) restores the
-    # scales a run rewrote after it was written.
     import shutil
     import tempfile
 
@@ -396,8 +368,6 @@ def _case(rank, world_size, shim):
 
 
 def _reload_case(save_dir, shim):
-    """Loads the checkpoint the other bitsandbytes wrote (the bytes a gathered save writes, see
-    `save_bytes_equal`) and dequantizes it the same; then writes its own."""
     bnb = _bnb(shim)
     flavor, other = ("shim", "bnb") if shim else ("bnb", "shim")
     path = os.path.join(save_dir, f"{other}.pt")
@@ -502,7 +472,6 @@ def _check(results, world_size):
         whole = r["bytes_whole"]
         assert r["bytes_base"] == whole, r
         if r["float_storage"]:
-            # Two weights split evenly into self-contained shards; the third stays whole.
             assert r["absmax_sharded"] == (0, 2), r
             assert r["bytes_head"] == [whole[0] // world_size, whole[1] // world_size, whole[2]], r
             assert r["originals_freed"] == [True, True, False], r
@@ -533,9 +502,14 @@ def _check(results, world_size):
     assert writer["frozen_base_scales_equal"], writer
 
 
+def _needs_the_package():
+    if getattr(pytest.importorskip("bitsandbytes"), "__unsloth_shim__", False):
+        pytest.skip("needs the bitsandbytes package, this run has Unsloth's stand-in for it")
+
+
 @pytest.mark.parametrize("world_size", [2, 4])
 def test_absmax_sharded_with_bitsandbytes(world_size):
-    pytest.importorskip("bitsandbytes")
+    _needs_the_package()
     _check(_run(world_size, False), world_size)
 
 
@@ -544,7 +518,7 @@ def test_absmax_sharded_with_the_stand_in():
 
 
 def test_checkpoints_load_across_bitsandbytes_and_the_stand_in(tmp_path):
-    pytest.importorskip("bitsandbytes")
+    _needs_the_package()
     save_dir = str(tmp_path)
     results = [
         _spawn(_reload_worker, [(save_dir, shim)], shim)[0]["reload"]
@@ -555,7 +529,6 @@ def test_checkpoints_load_across_bitsandbytes_and_the_stand_in(tmp_path):
 
 
 def test_absmax_eligibility():
-    """Shards only whole nested-scale groups (or whole blocks without double quantization) per rank."""
     bnb = pytest.importorskip("bitsandbytes")
     q = _load("fsdp2_qlora")
     nested = _Lora4bit(bnb, 0, 256, 256, True).base.weight  # 65536 elements
@@ -571,14 +544,12 @@ def test_absmax_eligibility():
     entries = q.register_absmax_shards(model, 2)
     assert len(entries) == 1
     assert "0.base.weight_unsloth_absmax" not in model.state_dict()
-    # Two weights sharing one QuantState keep it whole (their units would free each other's scales).
+    # Weights sharing a QuantState keep it whole: their units would free each other's scales.
     shared = torch.nn.Sequential(
         _Lora4bit(bnb, 0, 256, 256, True), _Lora4bit(bnb, 1, 256, 256, True)
     )
     shared[1].base.weight.quant_state = shared[0].base.weight.quant_state
     assert q.register_absmax_shards(shared, 2) == []
-    # Engagement and kill switch: inside the wrap the holder exists only with sharding on; the
-    # switch installs nothing (no holder, no state-dict hook).
     saved_env = os.environ.get("UNSLOTH_FSDP2_SHARD_ABSMAX")
     for env, expected in (("1", True), ("0", False)):
         os.environ["UNSLOTH_FSDP2_SHARD_ABSMAX"] = env
@@ -597,7 +568,6 @@ def test_absmax_eligibility():
                 os.environ.pop("UNSLOTH_FSDP2_SHARD_ABSMAX", None)
             else:
                 os.environ["UNSLOTH_FSDP2_SHARD_ABSMAX"] = saved_env
-    # Not taken by FSDP2: back to the QuantState's own absmax, same bytes.
     assert q.finish_absmax_shards(entries) == 0
     assert "weight_unsloth_absmax" not in model[0].base._parameters
     assert torch.equal(model[0].base.weight.quant_state.absmax, absmax)

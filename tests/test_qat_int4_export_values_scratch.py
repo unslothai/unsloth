@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""int4 expert-stack export values: one FP32 scratch, bit identical to the out-of-place formula, weight untouched."""
-
 import importlib.util
 import pathlib
 
@@ -67,5 +65,4 @@ def test_int4_export_values_reuse_one_float32_buffer():
     mode = _FullSizeFloat32(w.numel())
     with mode:
         qes._int4_export_values(w, 128)
-    # The out-of-place chain allocated eight.
     assert mode.new == 1, mode.new

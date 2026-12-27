@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Linux on Wayland via the desktop's RemoteDesktop + ScreenCast portal; Wayland shows no other
-app's windows, so every window is unidentified and the policy asks the user before each call."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -195,8 +192,7 @@ class WaylandBackend(LinuxBackend):
                 self._end()
 
     def _end(self) -> bool:
-        """Call with the lock held. True when the desktop had closed the session: the user stopped
-        it, so the saved grant is dropped and the portal asks again instead of restoring it unseen."""
+        """Call with the lock held. True when the user stopped the session, so the saved grant is dropped."""
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None

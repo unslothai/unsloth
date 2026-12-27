@@ -79,8 +79,7 @@ def _entry(repo_id: str) -> dict[str, object]:
     }
 
 
-# Unguarded select() in Chrome refocuses a blurred input, so two fields can steal focus from each
-# other in a loop. Both focuses in one task reproduce the race deterministically.
+# Unguarded select() in Chrome refocuses a blurred input.
 _FOCUS_STEAL_PROBE = """() => new Promise(resolve => {
     const box = name => document.querySelector(`input[aria-label="${name}"]`);
     const first = box('Steps'), second = box('Guidance');
@@ -476,7 +475,9 @@ def main() -> None:
             )
             print("companion timeout state:", json.dumps(state, default = str, indent = 2))
             print(page.locator("body").inner_text()[:8_000])
-        assert state["starts"] == expected_initial_starts, state["starts"]
+        # Requested together, so they can arrive in any order.
+        assert sorted(state["starts"]) == sorted(expected_initial_starts), state["starts"]
+        expected_initial_starts = list(state["starts"])
         companion_row = page.locator(".hub-download-panel").filter(has_text = COMPANION_REPO)
         companion_row.wait_for(state = "visible", timeout = 10_000)
         panel_text = companion_row.inner_text()
@@ -501,6 +502,11 @@ def main() -> None:
         assert state["load_calls"] == 0, "missing companion bypassed staging"
         page.screenshot(path = str(ART_DIR / "image-companion-download.png"), full_page = True)
 
+        if not CHECKPOINT_CACHED:
+            # Cancel once the checkpoint is done, so the retry must keep it.
+            page.locator(".hub-download-panel li").filter(has_text = REPO_ID).get_by_text(
+                "Downloaded", exact = True
+            ).wait_for(timeout = 20_000)
         cancel = page.get_by_role("button", name = "Cancel download")
         assert cancel.count() == 1
         cancel.click()

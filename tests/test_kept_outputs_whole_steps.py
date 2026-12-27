@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""The trial that decides whether offloaded training keeps layer outputs in RAM times whole steps: a layer-major window
-over N micro-batches is one timed step, not 2N, and windows are never compared with single micro-batches."""
 
 import collections
 import inspect
@@ -25,7 +23,7 @@ GA = 4
 
 @pytest.fixture(autouse = True)
 def _one_copy_of_each_module(monkeypatch):
-    """Another test file may have imported unsloth again: its copies must not answer for the ones patched here."""
+    """Other test files may reimport unsloth, so pin the copies patched here."""
     for module in (_utils, _decode_promote, _layer_major_ga, KO):
         monkeypatch.setitem(sys.modules, module.__name__, module)
     monkeypatch.setattr(_utils._dequant_cache, "_KEPT", KO)
@@ -124,6 +122,22 @@ def test_micro_batches_without_windows_are_timed_one_by_one(run):
     assert not _utils._KEPT_OUTPUTS_KIND["windows"]
 
 
+@pytest.mark.parametrize("windows, want", [(False, GA), (True, 1)])
+def test_the_trial_times_all_micro_batches_of_an_update_together(monkeypatch, windows, want):
+    if not hasattr(KO, "MICRO_BATCHES"):
+        pytest.skip("older unsloth_zoo")
+    monkeypatch.setattr(KO, "MICRO_BATCHES", [7])
+    swap = types.SimpleNamespace(blocks = [object()])
+    monkeypatch.setattr(_decode_promote, "_live_swap", lambda model: swap)
+    monkeypatch.setattr(_utils, "_KEPT_OUTPUTS_SWAP", [lambda: swap])
+    monkeypatch.setattr(_utils, "_KEPT_OUTPUTS_KIND", {"windows": windows, "others": []})
+    trainer = _trainer(windows, 1)
+    trainer.model, trainer.args = None, types.SimpleNamespace(gradient_accumulation_steps = GA)
+    _utils._kept_outputs_step(trainer, {"input_ids": torch.zeros(2, 8)})
+    assert KO.MICRO_BATCHES == [want]
+    KO.reset_kept_outputs()
+
+
 def _trainer(window, step):
     out = types.SimpleNamespace(state = types.SimpleNamespace(global_step = step))
     if window:
@@ -136,7 +150,7 @@ def test_a_single_step_of_the_other_kind_is_left_out_and_the_trial_goes_on(monke
     monkeypatch.setattr(_utils, "_KEPT_OUTPUTS_KIND", {"windows": True, "others": []})
     KO.reset_kept_outputs()
     state = KO._STATE
-    for _ in range(GA):  # one control step of GA micro-batches
+    for _ in range(GA):
         state.last = (0.0, 8)
         _utils._kept_outputs_step_ran(_trainer(False, 5))
         assert state.last is None

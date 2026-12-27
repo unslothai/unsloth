@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_PARK_OPTIMIZER_DURING_ROLLOUT=1 moves optimizer state and grads to host around GRPO
-generation and puts them back unchanged. Unset, only a generate that lacks room for its offloaded
-layers does. The helpers are lifted from rl.py with ast and run on CPU: a torch shim stands in for pinned memory and CUDA sync, and every tensor counts as parkable.
-"""
+"""The rl.py helpers run on CPU with a torch shim for pinned memory and CUDA sync."""
 
 from __future__ import annotations
 
@@ -225,8 +222,7 @@ def test_nested_or_layerwise_optimizer_state_is_declined():
 
 
 def test_park_under_outer_inference_mode_restores_ordinary_tensors(monkeypatch):
-    # An eval loop wrapped in torch.inference_mode() around the rollout must not turn the
-    # optimizer moments / grads into inference tensors, or the next optimizer.step() raises.
+    # A rollout under inference_mode must not make moments or grads inference tensors, or step() raises.
     fns, _ = _load()
     trainer, model, optimizer = _trainer_after_one_step()
     state_before, grads_before = _snapshot(optimizer, model)
@@ -253,7 +249,6 @@ def test_park_under_outer_inference_mode_restores_ordinary_tensors(monkeypatch):
     for host in instance._unsloth_park_buffers.values():
         assert not host.is_inference()
     optimizer.step()
-    # A second rollout reuses the pinned buffers outside inference mode as well.
     with torch.inference_mode():
         instance._generate_and_score_completions("x")
     optimizer.step()
@@ -285,7 +280,7 @@ def _flat_adamw8bit_on_cpu(monkeypatch):
 
 @pytest.mark.parametrize("pending_grads", [False, True])
 def test_flat_adamw8bit_fused_again_after_park_and_bitwise_stock(monkeypatch, pending_grads):
-    # Regression: parking used to leave _unsloth_flat_disabled set, so every later step ran stock.
+    # Regression: parking left _unsloth_flat_disabled set, so every later step ran stock.
     bnb, flat = _flat_adamw8bit_on_cpu(monkeypatch)
     fns, _ = _load()
     shapes = [(16, 256), (256, 16), (16, 512), (32, 256), (16, 256), (512, 16)] * 2
@@ -367,7 +362,6 @@ def _rollouts(
     host_ram = 1 << 40,
     count = 1,
 ):
-    """Rollouts with an offloaded model; `generate(make_room, optimizer)` stands for the model's generate."""
     fns, cuda = _load()
     fns["_wrap_grpo_generate_and_score"].__globals__["_host_ram_left"] = lambda: host_ram
     trainer, model, optimizer = _trainer_after_one_step()
@@ -464,3 +458,13 @@ def test_optimizer_comes_back_when_the_rollout_fails(monkeypatch):
     with pytest.raises(ValueError, match = "reward function failed"):
         _rollouts(monkeypatch, generate)
     assert all(p.grad is not None for p in seen[0].parameters())
+
+
+def test_cache_parking_respects_the_transfer_budget(monkeypatch):
+    def generate(make_room, size, model):
+        return make_room(1, max_bytes = size - 1), make_room(1, max_bytes = size)
+
+    results, trainer, cuda = _rollouts(monkeypatch, generate, count = 2)
+    assert results == [(False, True)] * 2
+    assert trainer._unsloth_park_count == 2
+    assert cuda.calls == ["synchronize", "empty_cache", "demote"] * 2

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pure torch-free per-family steady footprint (transformer * factor + companions) for info endpoint."""
+"""Torch-free per-family memory footprint estimates for the info endpoint."""
 
 from __future__ import annotations
 
@@ -21,7 +21,6 @@ def _family_base_repos() -> dict[str, str]:
 
 
 def family_inference_infos() -> list[dict[str, Any]]:
-    """Per-family estimated resident GB under bf16 and each quant scheme, scaling only the transformer."""
     infos: list[dict[str, Any]] = []
     bases = _family_base_repos()
     for name, (transformer_gb, text_encoders_gb, vae_gb) in _FAMILY_BF16_GB.items():

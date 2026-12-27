@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Expert parallel (gloo, 2 CPU ranks) Trainer resume of a fused MoE adapter whose expert LoRA factors are saved
-swapped against PEFT's (Llama 4, unsloth_zoo moe_lora_factor_swap) from a checkpoint written on another layout.
-
-* The swap of the saved 1-GPU adapter back to the trained factors reshaped by the expert shard's num_experts
-  (E // 2), so a one-process checkpoint resumed under UNSLOTH_EP_SIZE=2 got every expert's LoRA scrambled.
-* The optimizer moments were not permuted with the weights: where the one-process run factors the stacks the
-  other way (the CPU backend runs stock PEFT), the load stopped with a shape error.
-
-Each case checks the resumed LoRA weights and Adam moments against the saved ones (both in the saved adapter's
-factor layout) and the next step's loss and logits against an uninterrupted run."""
+"""Trainer resume of swapped expert LoRA factors from checkpoints, including across EP layouts."""
 
 from __future__ import annotations
 
@@ -254,7 +245,7 @@ _ZOO = {"PROBE_ZOO_LLAMA4": "1"}
             _EP2,
         ),  # CPU one process factors as stock PEFT, expert parallel swapped
         ("llama4", _ZOO, _ONE, _EP2),  # factors swapped on both layouts, as on GPU
-        ("llama4", {}, _EP2, _EP2),  # same layout: the per-rank files
+        ("llama4", {}, _EP2, _EP2),
         (
             "llama4",
             {},
@@ -279,6 +270,5 @@ def test_portable_resume_restores_swapped_expert_lora(tmp_path, arch, extra, sav
         res["moment_compared"] > 0 and not res["moment_missing"] and res["moment_diff"] < 1e-6
     ), res
     assert res["logit_diff"] < 1e-4, res
-    # The next step matches an uninterrupted run (same layout as the save).
     assert abs(res["losses"]["3"] - full["losses"]["3"]) < 1e-4, (res, full)
     assert res["final_logit_diff"] < 1e-3, res

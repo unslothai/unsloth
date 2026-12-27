@@ -94,6 +94,18 @@ def test_a_command_with_another_number_each_time_ends_with_an_answer(monkeypatch
     assert "for the last 3 calls" in results[2] and results[3] == results[4]
 
 
+@pytest.mark.parametrize("run", [_gguf, _native, _connected])
+def test_searches_that_find_nothing_end_with_an_answer(monkeypatch, run):
+    empty, search = "No results found.", {"type": "function", "function": {"name": "web_search"}}
+    monkeypatch.setitem(globals(), "PAGE", empty)
+    monkeypatch.setitem(globals(), "TOOLS", [search])
+    prompts, asked_to_answer = run(
+        monkeypatch, [("web_search", {"query": f"disk alert {n}"}) for n in range(100)]
+    )
+    assert len(prompts) == 51 and asked_to_answer
+    assert {str(m["content"]) for m in prompts[-1] if m["role"] == "tool"} == {empty}
+
+
 class _Run:
     def __init__(self):
         self.controller = ToolLoopController(tools = None)
@@ -136,6 +148,34 @@ def test_something_new_in_between_starts_the_count_again(between):
 def test_short_results_are_left_alone(text):
     run = _Run()
     assert [run(text) for _ in range(100)] == [text] * 100
+    assert not run.ended
+
+
+@pytest.mark.parametrize("name", ["web_search", "search_conversation", "read_skill"])
+@pytest.mark.parametrize("waited", [False, True])
+def test_look_ups_that_find_nothing_end_without_a_line(name, waited):
+    run, empty = _Run(), "No results found."
+    for n in range(50):
+        assert not run.ended
+        assert run(empty, name = name, waited = waited, query = f"milk {n}") == empty
+    assert run.ended
+
+
+def test_a_search_that_finds_something_starts_the_count_again():
+    run = _Run()
+    for n in range(200):
+        run(
+            f"Hit {n}" if n % 40 == 39 else "No results found.",
+            name = "web_search",
+            query = f"milk {n}",
+        )
+    assert not run.ended
+
+
+def test_short_answers_of_an_mcp_tool_that_only_reads_are_left_alone(monkeypatch):
+    monkeypatch.setattr("core.inference.tool_facts._mcp_reads", {"mcp__shop__find"})
+    run = _Run()
+    assert [run("OK", name = "mcp__shop__find", id = n) for n in range(100)] == ["OK"] * 100
     assert not run.ended
 
 

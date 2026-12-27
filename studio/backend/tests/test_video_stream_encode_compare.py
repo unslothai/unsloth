@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The streamed-frame compare decides exactly as np.array_equal without a chunk-sized temporary."""
-
 from __future__ import annotations
 
 import tracemalloc
@@ -80,7 +78,6 @@ def _peak_during_matches(session, final):
 
 
 def test_matches_allocates_no_chunk_sized_temporary(monkeypatch):
-    """Sliced compare peaks at its 128 KiB scratch; the kill switch restores the chunk-sized temporary."""
     rng = np.random.default_rng(2)
     frames = rng.integers(0, 256, size = (6, 256, 512, 3), dtype = np.uint8)
     chunk_bytes = 3 * 256 * 512 * 3

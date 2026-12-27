@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Build a TRL trainer when its class or config is first read. At import instead for SFT (unsloth.trainer subclasses
-it), multi-rank runs (ranks must generate the same files) and UNSLOTH_LAZY_TRAINERS=0. Never after `import unsloth`
-(on the CPU `unsloth.save` loads this late): a later build would replace the class of a config the script already has,
-and pickle would refuse it at the next checkpoint."""
+"""Builds a TRL trainer when its class or config is first read; never set up after `import unsloth` finished."""
 
 import contextlib
 import importlib

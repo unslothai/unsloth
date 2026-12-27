@@ -16,6 +16,8 @@ on:
       - 'studio/backend/tests/test_h3_te_stop.py'
       - 'studio/backend/tests/test_diffusion_te_int8_fp32.py'
       - 'studio/backend/tests/test_diffusion_te_int8_convrot.py'
+      - 'studio/backend/tests/test_diffusion_te_fp32.py'
+      - 'studio/backend/tests/test_diffusion_load_stop_quantize.py'
       - 'studio/backend/vendor/diffusers_ideogram4_6/**'
       - 'studio/backend/tests/test_diffusion_ideogram4_6.py'
       - 'studio/backend/core/inference/**'
@@ -46,6 +48,8 @@ on:
       - 'studio/backend/tests/test_h3_te_stop.py'
       - 'studio/backend/tests/test_diffusion_te_int8_fp32.py'
       - 'studio/backend/tests/test_diffusion_te_int8_convrot.py'
+      - 'studio/backend/tests/test_diffusion_te_fp32.py'
+      - 'studio/backend/tests/test_diffusion_load_stop_quantize.py'
       - 'studio/backend/vendor/diffusers_ideogram4_6/**'
       - 'studio/backend/tests/test_diffusion_ideogram4_6.py'
       - 'studio/backend/core/inference/**'
@@ -71,7 +75,6 @@ permissions:
   contents: read
 
 concurrency:
-  # Superseded PR pushes are cancelled; on main a running run finishes and a burst runs the tip (see studio-backend-ci.yml).
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -94,7 +97,6 @@ jobs:
           pip install --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
             'torch>=2.4,<2.15'
           pip install -r studio/backend/requirements/studio.txt
-          # As Studio installs it: the release, then the main commit only while that line is uncommented.
           pip install -r studio/backend/requirements/diffusers-pin.txt
           if grep -Eq '^[[:space:]]*[^#[:space:]]' studio/backend/requirements/diffusers-main.txt; then
             pip install -r studio/backend/requirements/diffusers-main.txt
@@ -105,7 +107,6 @@ jobs:
         working-directory: studio/backend
         run: python -m pytest tests/test_vae_tile_geometry.py -q -rxXs --tb=short --timeout=600
 
-      # The image-family coverage rule and the FLUX.2-class whole-map decode need diffusers too.
       - name: Tiling rule coverage and whole-map decode
         working-directory: studio/backend
         run: python -m pytest tests/test_diffusion_vae_tiling_general.py tests/test_diffusion_vae_full_map.py -q -rxXs --tb=short --timeout=600
@@ -124,19 +125,17 @@ jobs:
           UNSLOTH_DIGEST_GATES_REQUIRE: '1'
         run: python -m pytest tests/test_diffusion_digest_gates.py -q -rxXs --tb=short --timeout=900
 
-      # Backend CI has no diffusers, so the auto-optimizer parity fixture is checked here.
       - name: Diffusion auto-optimizer parity
         working-directory: studio/backend
         run: python -m pytest tests/test_diffusion_autoopt_parity.py -q -rxXs --tb=short --timeout=600
 
-      # The vendored MiniMax-H3-Image VAE imports diffusers; Backend CI skips this test, so it must run here.
       - name: MiniMax-H3-Image VAE reuses the fast ViT decoder blocks
         working-directory: studio/backend
         env:
           UNSLOTH_H3_IMAGE_VAE_REQUIRE: '1'
         run: python -m pytest tests/test_video_minimax_h3_vae.py -k test_h3_image_2d_vit_decoder_reuses_fast_block_stack_and_matches_stock -q -rxXs --tb=short --timeout=600
 
-      # Backend CI lacks diffusers, so the TP-2 suite runs here; late, so PEFT installs after the steps above.
+      # Runs late, so its PEFT install does not affect the steps above.
       - name: Tensor-parallel denoiser on real Qwen-Image-2.1 blocks
         working-directory: studio/backend
         env:
@@ -145,8 +144,7 @@ jobs:
           python -m pip install "$(grep -m1 -E '^peft==' requirements/extras-no-deps.txt)"
           python -m pytest tests/test_diffusion_tp2.py tests/test_diffusion_tp2_qwen21_auto.py -q -rxXs --tb=short --timeout=600
 
-      # The vendored Ideogram 4.6 transformer and pipeline import diffusers, which Backend CI lacks, so their tests run
-      # here with Studio's transformers and accelerate pins; last, so those installs move no earlier step.
+      # Runs late, so its transformers and accelerate installs move no earlier step.
       - name: Ideogram 4.6 vendored classes, fp8 conversion and layerwise text encoder
         working-directory: studio/backend
         env:
@@ -156,9 +154,7 @@ jobs:
             "$(grep -m1 -E '^accelerate' requirements/no-torch-runtime.txt)"
           python -m pytest tests/test_diffusion_ideogram4_6.py -q -rxXs --tb=short --timeout=600
 
-      # Backend CI lacks diffusers, so the video batch decode-cancel tests run here; after the Ideogram step, since the
-      # real-Wan cases need its transformers install. The TP-2 step's peft pulled a newer transformers and with it a
-      # kernels that transformers 5.5.4's hub_kernels refuses at import, so restore Studio's kernels pin first.
+      # peft pulls a kernels that transformers 5.5.4's hub_kernels refuses at import, so restore Studio's pin.
       - name: Video batch skips decoding clips stopped mid-denoise
         working-directory: studio/backend
         env:
@@ -172,14 +168,18 @@ jobs:
         working-directory: studio/backend
         run: python -m pytest tests/test_h3_encode_stop.py tests/test_h3_te_stop.py -q -rxXs --tb=short --timeout=600
 
-      # A float32 text encoder widens its stored bf16 weights through diffusers' hooks, which Backend CI lacks.
       - name: Float32 int8 text encoder keeps its bf16 weights stored
         working-directory: studio/backend
         env:
           UNSLOTH_TE_INT8_FP32_TEST_REQUIRE: '1'
         run: python -m pytest tests/test_diffusion_te_int8_fp32.py -k test_a_float32_encoder_keeps_its_bf16 -q -rxXs --tb=short --timeout=600
 
-  # Slow cells (about 200 tiny-VAE decodes, over an hour on two cores), sharded over six jobs.
+      - name: Cancel stops a load that converts, and float32 text encoders run layer by layer
+        working-directory: studio/backend
+        run: |
+          python -m pip install torchao
+          python -m pytest tests/test_diffusion_load_stop_quantize.py tests/test_diffusion_te_fp32.py -q -rxXs --tb=short --timeout=600
+
   seam-matrix-full:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04

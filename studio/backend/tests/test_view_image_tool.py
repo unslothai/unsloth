@@ -150,8 +150,7 @@ def test_invalid_large_and_pixel_bomb_files(workdir, monkeypatch):
 
     from core.inference import mcp_images
 
-    # image.png was normalized by earlier tests, and the PNG memo (#18256) answers it without
-    # re-checking a budget that is fixed in production; start from an empty memo.
+    # The PNG memo (#18256) would skip the budget check, so empty it.
     monkeypatch.setattr(mcp_images, "_PNG_MEMO", collections.OrderedDict())
     monkeypatch.setattr(mcp_images, "_png_memo_chars", 0)
     monkeypatch.setattr(mcp_images, "MAX_IMAGE_PIXELS", 100)
@@ -342,12 +341,25 @@ def test_cold_codex_resolves_vision_before_offering_viewer(monkeypatch, enabled)
     assert any(t["function"]["name"] == "view_image" for t in selected) == (enabled != [])
 
 
+def _open_in(folder):
+    """Only the descriptors under test: other threads open and close files of their own."""
+    count = 0
+    for fd in os.listdir("/proc/self/fd"):
+        try:
+            target = os.readlink(f"/proc/self/fd/{fd}")
+        except OSError:
+            continue
+        count += target.startswith(str(folder))
+    return count
+
+
 @pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason = "Linux descriptor inventory")
 def test_directory_errors_do_not_leak_file_descriptors(workdir):
-    before = len(os.listdir("/proc/self/fd"))
+    folder = workdir.resolve()
+    before = _open_in(folder)
     for _ in range(20):
         assert view_image(".", str(workdir)).startswith("Error:")
-    assert len(os.listdir("/proc/self/fd")) == before
+    assert _open_in(folder) == before
 
 
 def test_viewing_an_image_does_not_license_rerunning_a_write(workdir):

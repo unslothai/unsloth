@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A multi-image FLUX.3 request renders one image per modular call wherever concurrent requests render one at a
-time (request_batching serial): each image is then the single request's render. CPU only."""
-
 from __future__ import annotations
 
 import sys
@@ -31,8 +28,6 @@ def _family(name):
 
 
 class _Backend:
-    """Just what ``_flux3_rows_alone`` reads: ``request_batching``."""
-
     def __init__(self, policy):
         self.policy = policy
 
@@ -57,7 +52,7 @@ def _clean(monkeypatch):
 def test_rows_alone_chunks_one_image_per_call():
     for name in (FLUX3_KLEIN_FAMILY_NAME, FLUX3_KLEIN_BASE_FAMILY_NAME):
         assert D._generation_chunks(_family(name), JOBS, 1, rows_alone = True) == [[j] for j in JOBS]
-        # unchanged without it: one batched modular call per text window
+        # Without rows_alone: one batched modular call per text window.
         assert D._generation_chunks(_family(name), JOBS, 1) == [JOBS]
 
 

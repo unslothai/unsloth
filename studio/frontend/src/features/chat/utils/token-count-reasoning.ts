@@ -5,7 +5,7 @@ import {
   clampReasoningEffortToLevels,
   reasoningIsOn,
 } from "../provider-capabilities";
-import { useChatRuntimeStore } from "../stores/chat-runtime-store";
+import { localPreserveThinkingField, useChatRuntimeStore } from "../stores/chat-runtime-store";
 
 /** The reasoning fields a completion would send: llama-server falls back to load-time
  *  --chat-template-kwargs only for omitted keys, so sending none misreports the mode. */
@@ -19,8 +19,6 @@ export function buildLocalTokenCountReasoning(
     reasoningEffort,
     reasoningEffortLevels,
     reasoningEffortDefault,
-    supportsPreserveThinking,
-    preserveThinking,
   } = state;
   // Same clamp the request build applies: a level the loaded template does not offer is dropped by the backend.
   const localReasoningEffort = clampReasoningEffortToLevels(
@@ -40,8 +38,6 @@ export function buildLocalTokenCountReasoning(
             : {}
           : { enable_thinking: reasoningEnabled }
       : {}),
-    ...(supportsPreserveThinking
-      ? { preserve_thinking: preserveThinking }
-      : {}),
+    ...localPreserveThinkingField(state),
   };
 }

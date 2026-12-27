@@ -1,16 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A Llama 3 GGUF loaded with max_seq_length past its window keeps its native llama3 RoPE.
-
-Llama 3.1+ GGUFs keep their RoPE scaling only in `rope_freqs.weight`, which transformers drops, so the config
-the loaders decide the window extension on says `default`. Both routes (GPU `FastLlamaModel`, CPU resolver)
-picked automatic linear scaling there, and `restore_gguf_rope_freqs` then skipped the model because its type was
-no longer default: every frequency was halved for a 2x window and the LoRA update moved by tens of percent.
-The GGUF's scaling is now read before the decision, so the window widens over native llama3, as it does for a
-llama3 safetensors checkpoint.
-"""
-
 import json
 import os
 import subprocess
@@ -54,7 +44,7 @@ def test_extension_decision_sees_the_gguf_llama3_scaling(tmp_path):
     assert native == "llama3"
     assert gp.gguf_native_rope_type(plain, str(tmp_path / "plain"), "tiny.gguf") is None
     assert gp.gguf_native_rope_type(config, str(tmp_path / "llama3"), None) is None
-    # The config alone still reads as unscaled: without the GGUF's type the decision is linear.
+    # Without the GGUF's type the config reads as unscaled, so the decision is linear.
     assert _extended_rope_scaling(config, 2.0)[0]["type"] == "linear"
     assert _extended_rope_scaling(config, 2.0, native) == (None, "llama3")
     assert load_rope_overrides(config, None, 512, native) == {"max_position_embeddings": 512}
@@ -124,7 +114,6 @@ def _check_routes(rows, base, factors, packed):
     assert "error" not in rows, rows["error"]
     native, auto = rows["native"], rows["auto"]
     torch.testing.assert_close(torch.tensor(native["inv_freq"]), base / factors)
-    # The bug: auto was linear (inv_freq halved, positions scaled), not native llama3.
     torch.testing.assert_close(
         torch.tensor(auto["inv_freq"]),
         base / factors,
@@ -134,7 +123,6 @@ def _check_routes(rows, base, factors, packed):
     reference = torch.tensor(native["update"])
     error = float((torch.tensor(auto["update"]) - reference).norm() / reference.norm())
     assert error < 1e-4, (packed, error)
-    # Unchanged: an explicit linear request, and a GGUF without rope_freqs, still get linear.
     torch.testing.assert_close(torch.tensor(rows["linear"]["inv_freq"]), base / 2)
     torch.testing.assert_close(torch.tensor(rows["plain"]["inv_freq"]), base / 2)
     assert rows["linear"]["rope_type"] == rows["plain"]["rope_type"] == "linear"
@@ -248,8 +236,7 @@ def test_gpu_route_keeps_native_llama3_past_the_window(tmp_path):
     pytest.importorskip("gguf")
     base, factors = _fixture(tmp_path / "llama3")
     _fixture(tmp_path / "plain", with_freqs = False)
-    # A child process: FastLanguageModel patches transformers' Llama classes process wide, which would leak
-    # into every later test of this pytest run that builds a stock Llama.
+    # Child process: FastLanguageModel patches transformers' Llama classes process wide.
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(ROOT), env.get("PYTHONPATH")]))
     out = subprocess.run(

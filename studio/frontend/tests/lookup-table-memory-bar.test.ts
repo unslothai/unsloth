@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Lookup tables never sit in VRAM. Sizes are real GGUF header figures.
+// Lookup tables never sit in VRAM.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -65,7 +65,7 @@ test("the on-device card takes an update's table reading, a zero included", asyn
 });
 
 test("the memory bar's estimate takes the lookup table off the whole-file weights", async () => {
-  // GET /kv-cache-estimate's weights_bytes is the quant file alone, streamed or resident table included.
+  // weights_bytes is the whole quant file, lookup table included.
   const hook = await readSrcAsync("hooks/use-model-memory.ts");
   assert.match(
     hook,

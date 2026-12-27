@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Path-gated Studio jobs must fail, not go stale, when a test reads a file their paths leave out."""
-
 import os
 import stat
 import subprocess
@@ -53,8 +51,7 @@ def test_the_job_locks_what_does_not_trigger_it_before_its_first_test(name):
         any(word in run for word in _INSTALLS) for run in runs[:at]
     ), "locked before the install"
     step = _doc(name)["jobs"][GATED[name]]["steps"][at]
-    # Only there: a test that skips on an unreadable file still runs on main and in the nightly run.
-    # The backend shards also stop early for what .github/scripts/backend_ci_plan.py rules out.
+    # A test skipping on an unreadable file still runs on main and nightly.
     condition = step["if"].removesuffix(" && steps.plan.outputs.skip != 'true'")
     assert condition == "github.event_name == 'pull_request'" and "continue-on-error" not in step
 

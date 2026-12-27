@@ -1,17 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""Re-quantize compressed-tensors W4A16/W8A16 to bnb 4-bit during load, not native MoE (keeps
-DecompressExperts); needs transformers 5 weight-conversion loader."""
+"""Re-quantizes compressed-tensors W4A16/W8A16 to bnb 4-bit on load, not native MoE; needs transformers 5."""
 
 import inspect
 import os
@@ -293,10 +282,7 @@ def adopt_int4_packed_linears(
     dtype,
     skip_modules = (),
 ) -> tuple:
-    """Swap every packed plain ``nn.Linear`` for an ``Int4PackedLinear`` shell.
-
-    Returns ``(swapped, leftover)``: ``leftover`` packed modules (routers, renamed prefixes) keep the
-    per-module decompress converter; stacked MoE experts keep their own converter."""
+    """Returns (swapped, leftover): leftover packed modules keep the per-module decompress converter."""
     from torch import nn
     from .compressed_tensors_int4 import Int4PackedLinear, make_int4_packed_linear
 
@@ -691,16 +677,7 @@ class _DecompressPackedWeights:
 
 
 class _WithOriginalSources:
-    """Run a converter's own op under the source contract it was declared with.
-
-    The decompression step leaves each expert bucket under its `<weight>_packed$`
-    key and the converter's `source_patterns` name the packed metadata. An op
-    that iterates `source_patterns` and requires every one of them present
-    (transformers' ErnieFuseAndSplitTextVisionExperts) then fails on the consumed
-    scale and shape patterns. Here every decompressed bucket is renamed to the
-    plain weight pattern and the op sees the original `source_patterns`, which
-    is exactly what it sees on an unpacked checkpoint.
-    """
+    """Some ops require every declared source_patterns key, but decompression consumed the scale and shape ones."""
 
     def __init__(
         self,

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Portability checks for the settings_json ALTER on chat_threads, run on Windows, macOS and Linux."""
-
 import json
 import os
 import platform
@@ -33,7 +31,6 @@ def check(
 
 
 def fresh_home():
-    """An Unsloth home under a real temp dir, so path handling is the platform's own."""
     home = Path(tempfile.mkdtemp(prefix = "sim8686_"))
     os.environ["UNSLOTH_STUDIO_HOME"] = str(home)
     return home
@@ -97,7 +94,6 @@ def main():
         conn.commit()
         dropped = True
     except sqlite3.OperationalError as exc:
-        # DROP COLUMN is 3.35+.
         print(f"  (DROP COLUMN unavailable: {exc}; rebuilding the table instead)")
         cols = [
             r[1] for r in conn.execute("PRAGMA table_info(chat_threads)") if r[1] != "settings_json"

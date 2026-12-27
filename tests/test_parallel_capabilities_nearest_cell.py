@@ -22,7 +22,8 @@ _spec.loader.exec_module(caps)
 def test_moe_pipeline_refusal_names_the_same_family_and_layout():
     query = caps.Query(
         trainer = "sft",
-        family = "qwen3_5_moe",
+        family = "gpt_oss",
+        attention = "eager",
         torch = (2, 14),
         pp = 2,
         pp_schedule = "1f1b",
@@ -34,7 +35,7 @@ def test_moe_pipeline_refusal_names_the_same_family_and_layout():
         caps.check(query)
     message = str(refusal.value)
     first = message.split("nearest: ", 1)[1].split("; ", 1)[0]
-    assert first.startswith("'MoE qwen3_5_moe x lora+experts x aux off x pp"), message
+    assert first.startswith("'MoE gpt_oss x lora+experts x aux off x pp"), message
     assert "compile='block' (supported: eager)" in first, message
     assert "Inkling" not in message, message
 

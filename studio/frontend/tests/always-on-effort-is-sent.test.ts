@@ -35,7 +35,12 @@ function between(start: string, end: string): string {
 
 function countFields(state: unknown): unknown {
   const body = between("export function buildLocalTokenCountReasoning", "// Never for a temporary chat").replace("export ", "");
-  return run(`${body}; return buildLocalTokenCountReasoning(state);`, { state, useChatRuntimeStore, tokenCountReasoning, ...caps });
+  return run(`${body}; return buildLocalTokenCountReasoning(state);`, {
+    state,
+    useChatRuntimeStore,
+    tokenCountReasoning,
+    ...caps,
+  });
 }
 
 function requestFields(runtime: ReturnType<typeof useChatRuntimeStore.getState>): unknown {
@@ -74,6 +79,19 @@ async function adopt(style: string, levels: string[], saved = {}) {
   assert.equal(state.reasoningEnabled, "reasoningEnabled" in saved);
   return state;
 }
+
+test("local counts leave an unanswered preserve-thinking switch to the server without auto-compaction", () => {
+  const state = {
+    ...useChatRuntimeStore.getState(),
+    supportsReasoning: false,
+    supportsPreserveThinking: true,
+    preserveThinking: true,
+    autoCompactEnabled: false,
+  };
+  assert.deepEqual(countFields(state), {});
+  assert.deepEqual(countFields({ ...state, autoCompactEnabled: true }), { preserve_thinking: true });
+  assert.deepEqual(countFields({ ...state, preserveThinking: false }), { preserve_thinking: false });
+});
 
 test("a model without an off level gets the level the picker shows in a chat saved with thinking off", async () => {
   const state = await adopt("reasoning_effort", ["low", "medium", "high", "xhigh"]);
