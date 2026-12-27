@@ -325,7 +325,8 @@ def _family(name):
 def test_every_loader_reads_the_new_file_as_a_load_does(tmp_path, family):
     """Each family turns the names of its files into layers in its own way."""
     kohya = family == "qwen-image-2.1"
-    down, up = ("lora_A", "lora_B") if family == "flux.2-klein" else ("lora_down", "lora_up")
+    klein = family == "flux.2-klein"  # its files have no alpha
+    down, up = ("lora_A", "lora_B") if klein else ("lora_down", "lora_up")
 
     def file(name, rank):
         pipe, layers = _family(family)
@@ -344,7 +345,8 @@ def test_every_loader_reads_the_new_file_as_a_load_does(tmp_path, family):
             stem = "lora_unet_" + layer.replace(".", "_") if kohya else f"diffusion_model.{layer}"
             tensors[f"{stem}.{down}.weight"] = torch.randn(rank, m.in_features)
             tensors[f"{stem}.{up}.weight"] = torch.randn(out, rank)
-            tensors[f"{stem}.alpha"] = torch.tensor(rank / 2)
+            if not klein:
+                tensors[f"{stem}.alpha"] = torch.tensor(rank / 2)
         save_file(tensors, str(path))
         return str(path)
 
