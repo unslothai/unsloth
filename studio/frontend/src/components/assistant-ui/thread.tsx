@@ -651,7 +651,8 @@ import {
   isTemporaryDraft,
   temporaryDraftId,
 } from "@/features/chat/utils/composer-draft";
-import { beginComposerFileLoad, projectFilesOf, useProjectFilesLoading } from "@/features/chat/api/project-file";
+import { isTextAttachment } from "@/features/chat/attachment-content";
+import { beginComposerFileLoad, capturePaneFileTarget, paneFileTargets, projectFilesOf, useProjectFilesLoading } from "@/features/chat/api/project-file";
 import { useWindowFileDrop } from "@/hooks/use-window-file-drop";
 import { useMessageRecall } from "@/components/assistant-ui/use-message-recall";
 import { draftPasteOf, noteComposerCopy, rememberInlinePaste } from "@/features/chat/utils/pasted-text";
@@ -2606,21 +2607,37 @@ function usePaneFiles(
     for (const resume of waiting) resume(false);
     waiting.clear();
   }, [waiting]);
+  const add = useCallback(async (file: File, ready: boolean) => {
+    if (!ready && !(await new Promise<boolean>((resume) => waiting.add(resume)))) return false;
+    await aui.composer().addAttachment(file);
+    return !wasAttachmentAddCancelled(file);
+  }, [aui, waiting]);
+  const ready = detached || (chatActive && paired);
   const attachFile = useCallback(async (file: File) => {
-    if (detached || !useChatSplitStore.getState().split || (chatActive && paired)) {
-      await aui.composer().addAttachment(file);
-      return;
-    }
-    const finish = beginComposerFileLoad(fileLoadKey);
+    const immediate = ready || !useChatSplitStore.getState().split;
+    const finish = immediate ? null : beginComposerFileLoad(fileLoadKey);
     let attached = false;
     try {
-      if (!await new Promise<boolean>((resume) => waiting.add(resume))) return;
-      await aui.composer().addAttachment(file);
-      attached = !wasAttachmentAddCancelled(file);
+      attached = await add(file, immediate);
     } finally {
-      finish(attached);
+      finish?.(attached);
     }
-  }, [aui, detached, chatActive, paired, waiting, fileLoadKey]);
+  }, [add, ready, fileLoadKey]);
+  const split = useChatSplitStore((s) => s.split !== null);
+  const target = useMemo(() => ({
+    attach: (file: File) => {
+      const state = useChatRuntimeStore.getState();
+      const text = !file.type.startsWith("image/") && isTextAttachment(file.name, file.type);
+      return add(file, text || (state.activeThreadId === threadId && !state.threadScopedSettingsPending));
+    },
+  }), [add, threadId]);
+  useLayoutEffect(() => {
+    if (!split || detached || hideComposer) return;
+    paneFileTargets.set(fileLoadKey, target);
+    return () => {
+      if (paneFileTargets.get(fileLoadKey) === target) paneFileTargets.delete(fileLoadKey);
+    };
+  }, [split, detached, hideComposer, fileLoadKey, target]);
   const attachDropped = (files: File[]) => {
     for (const file of files) void attachFile(file).catch(() => {});
   };
@@ -8070,7 +8087,8 @@ const ComposerToolsMenu: FC<{
               return detached ? id : nativeAttachmentOwner(id, useChatRuntimeStore.getState().draftEpoch, remoteId !== undefined);
             };
             const owner = pickOwner();
-            const attach = (file: File) => aui.composer().addAttachment(file).then(() => true, () => false);
+            const attach = (!detached && capturePaneFileTarget(fileLoadKey)) ||
+              ((file: File) => aui.composer().addAttachment(file).then(() => true, () => false));
             void pickProjectFile(projectId, fileLoadKey, path, inputRef, setPlusText, attach, () => pickOwner() === owner);
           }}
         />

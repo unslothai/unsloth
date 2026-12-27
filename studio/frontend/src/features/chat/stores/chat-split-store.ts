@@ -4,6 +4,7 @@
 import type { ThreadRuntime } from "@assistant-ui/react";
 import { create } from "zustand";
 
+import { groupRoundPending } from "../../characters/chat/group-round-pending.ts";
 import { hasPreStreamRunReservation } from "../utils/pre-stream-run-reservation.ts";
 
 // A paused queue can outlive the pane where it was created.
@@ -81,6 +82,7 @@ export function changeSplit(runtime: Runtime, next: ChatSplit | null) {
     (state.parked ||
       state.runtimeRunning ||
       runtime.runningByThreadId[id] ||
+      groupRoundPending(id) ||
       hasPreStreamRunReservation([id]))
   )
     return false;

@@ -24,6 +24,7 @@ import {
   CheckmarkCircle02Icon,
   MessageQuestionIcon,
 } from "@hugeicons/core-free-icons";
+import { flushResourcesSync } from "@assistant-ui/tap";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { memo, useEffect, useState } from "react";
 import { toolArgText } from "./tool-arg-text";
@@ -97,9 +98,10 @@ const AskUserToolUIImpl: ToolCallMessagePartComponent = (props) => {
     const draft = prior?.threadId === threadId && prior.option === text ? prior.draft : text;
     const reply = { threadId, option, draft };
     askUserDrafts.set(form, reply);
-    composer.setText(option);
+    flushResourcesSync(() => {
+      composer.setText(option);
+    });
     setSent(option);
-    // Two frames, so the composer has rendered the text it now sends.
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
         if (askUserDrafts.get(form) !== reply || composer.getState().text !== option) return;

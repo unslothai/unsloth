@@ -133,6 +133,7 @@ test("a project file picked for one unsent chat is not added to the next, but st
       useChatRuntimeStore: { getState: () => chat },
       projectId: "project",
       fileLoadKey: "chat",
+      capturePaneFileTarget: () => undefined,
       pickProjectFile: async (...args: unknown[]) => void (sameChat = args.at(-1) as typeof sameChat),
       detached,
       path: "notes.txt",

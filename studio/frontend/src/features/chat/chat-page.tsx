@@ -512,7 +512,10 @@ function useBrowserChatHost(active: boolean, overlay = false): void {
     setBrowserPanelAvailable(true);
     setInAppLinkHandler(openUrlInBrowser);
     const scope = browserComposerScope();
-    const focusComposer = () => scope.querySelector<HTMLTextAreaElement>(COMPOSER_INPUT_SELECTOR)?.focus();
+    let current = true;
+    const focusComposer = () => {
+      if (current) scope.querySelector<HTMLTextAreaElement>(COMPOSER_INPUT_SELECTOR)?.focus();
+    };
     useBrowserStore.setState({
       requestEdits: (prompt, file) => {
         const composer = aui.composer();
@@ -531,6 +534,7 @@ function useBrowserChatHost(active: boolean, overlay = false): void {
           .composer()
           .addAttachment(file)
           .then(() => {
+            if (!current) return true;
             if (overlay) {
               useBrowserStore.getState().closePanel();
               // After the closing overlay hands focus back to its opener.
@@ -543,6 +547,7 @@ function useBrowserChatHost(active: boolean, overlay = false): void {
           .catch(() => false),
     });
     return () => {
+      current = false;
       setBrowserPanelAvailable(false);
       setInAppLinkHandler(null);
       useBrowserStore.setState({ requestEdits: null, sendAnnotations: null, attachToChat: null });

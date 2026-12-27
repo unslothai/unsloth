@@ -51,7 +51,7 @@ import {
   searchAllProjectFiles,
   searchProjectFiles,
 } from "../api/chat-api";
-import { attachProjectFile } from "../api/project-file";
+import { attachProjectFile, capturePaneFileTarget } from "../api/project-file";
 import { useChatArtifactsStore } from "../artifacts/store";
 import { useChatProjects } from "../hooks/use-chat-projects";
 import {
@@ -504,7 +504,9 @@ function ProjectFiles({
       try {
         if (!attachToChat) useChatArtifactsStore.getState().stageFixPrompt(addToChatText(path));
         else {
-          const attach = async (file: File) => (useBrowserStore.getState().chat === chat ? attachToChat(file) : undefined);
+          const pane = capturePaneFileTarget(chat);
+          const attach = async (file: File) =>
+            useBrowserStore.getState().chat === chat ? attachToChat(file) : pane?.(file);
           if (!(await attachProjectFile(chat, projectId, path, attach))) return;
         }
         toast.success(t("chatExtras.projectFiles.addedToMessage"));

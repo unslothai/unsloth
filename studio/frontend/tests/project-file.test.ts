@@ -11,7 +11,7 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 test("a project file holds Send until it is attached, and skipped and failed attachments cancel the waiting send", async () => {
   const read = { fails: false, folder: undefined as number | undefined };
-  const { attachProjectFile, beginComposerFileLoad, projectFilesOf, useProjectFilesLoading } = loadWithStubs<typeof ProjectFile>(new URL("../src/features/chat/api/project-file.ts", import.meta.url), {
+  const { attachProjectFile, beginComposerFileLoad, capturePaneFileTarget, paneFileTargets, projectFilesOf, useProjectFilesLoading } = loadWithStubs<typeof ProjectFile>(new URL("../src/features/chat/api/project-file.ts", import.meta.url), {
     zustand: { create },
     "./chat-api": { readProjectFile: async (_project: string, _path: string, folder?: number) => {
       read.folder = folder;
@@ -22,6 +22,15 @@ test("a project file holds Send until it is attached, and skipped and failed att
     "../hooks/use-chat-projects": { projectFolder: () => ({ folder: 3, sessionId: "project-p@3" }) },
     "../utils/project-files": projectFiles,
   });
+  const seen: File[] = [];
+  paneFileTargets.set("a", { attach: async (file) => !!seen.push(file) });
+  const add = capturePaneFileTarget("a")!;
+  paneFileTargets.set("b", { attach: async () => false });
+  const file = new File(["example"], "notes.txt");
+  assert.equal(await add(file), true);
+  paneFileTargets.set("a", { attach: async () => true });
+  assert.equal(await add(file), false);
+  assert.deepEqual(seen, [file]);
   const of = (chat: string) => projectFilesOf(useProjectFilesLoading.getState(), chat);
   const failed = async (result: boolean | undefined) => {
     await attachProjectFile("a", "p", "a.txt", async (file) => {

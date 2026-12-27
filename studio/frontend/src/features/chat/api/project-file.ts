@@ -15,6 +15,15 @@ async function projectFile(projectId: string, path: string): Promise<File> {
   return withProjectPlace(file, { sessionId, file: path });
 }
 
+type PaneFileTarget = { attach: (file: File) => Promise<boolean> };
+export const paneFileTargets = new Map<string, PaneFileTarget>();
+
+export function capturePaneFileTarget(chat: string) {
+  const target = paneFileTargets.get(chat);
+  if (!target) return;
+  return async (file: File) => paneFileTargets.get(chat) === target && target.attach(file);
+}
+
 type Loading = { loading: number; failed: number };
 const NONE: Loading = { loading: 0, failed: 0 };
 

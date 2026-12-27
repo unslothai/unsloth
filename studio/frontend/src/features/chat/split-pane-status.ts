@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { useGroupRounds } from "../characters/chat/group-round-pending";
 import { COMPOSER_SURFACE } from "@/lib/surface-registry";
 import { useSyncExternalStore } from "react";
 
@@ -22,6 +23,7 @@ export type SplitPaneStatus = "generating" | "approval" | "idle";
 export function useSplitPaneStatus(
   threadId: string | null | undefined,
 ): SplitPaneStatus {
+  const advancing = useGroupRounds((pending) => Boolean(threadId && pending.has(threadId)));
   const generating = useChatRuntimeStore((state) =>
     threadId ? Boolean(state.runningByThreadId[threadId]) : false,
   );
@@ -35,7 +37,7 @@ export function useSplitPaneStatus(
     threadId ? state.threadIds.has(threadId) : false,
   );
   if (generating && approval) return "approval";
-  return generating || running || starting ? "generating" : "idle";
+  return generating || running || starting || advancing ? "generating" : "idle";
 }
 
 export function focusSplitComposer(side: "left" | "right"): boolean {

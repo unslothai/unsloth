@@ -12,16 +12,11 @@ import { nextInRound } from "../prompt/round";
 import { useCharactersStore } from "../store";
 import { registerAsk, useAskToReply } from "./ask-bridge";
 import { useCharacterChat } from "./character-chat-context";
-
-const advancing = new Set<string>();
+import { setGroupRoundPending } from "./group-round-pending";
 
 const SETTLE_MS = 350;
 const NARRATION_START_MS = 1500;
 const POLL_MS = 150;
-
-export function groupRoundPending(threadId: string | null | undefined): boolean {
-  return Boolean(threadId && advancing.has(threadId));
-}
 
 export function GroupRoundController({ focused }: { focused: boolean }) {
   const aui = useAui();
@@ -53,7 +48,7 @@ export function GroupRoundController({ focused }: { focused: boolean }) {
     const next = nextInRound(messages, scene);
     if (!next) return;
     const name = useCharactersStore.getState().characters[next]?.name ?? "";
-    advancing.add(threadId);
+    setGroupRoundPending(threadId, true);
     // Wait for narration: the next run would cut it off.
     const narrated = useVoiceSettingsStore.getState().autoReadAloud || threadAutoReads(threadId);
     const startedAt = Date.now();
@@ -79,7 +74,7 @@ export function GroupRoundController({ focused }: { focused: boolean }) {
           return;
         }
       }
-      advancing.delete(threadId);
+      setGroupRoundPending(threadId, false);
       if (aui.threads().getState().mainThreadId === threadId && !aui.thread().getState().isRunning) {
         if (background) round.bind();
         markAutomaticRunStart(aui.threadListItem().getState().id);
@@ -90,7 +85,7 @@ export function GroupRoundController({ focused }: { focused: boolean }) {
     return () => {
       resume?.();
       window.clearTimeout(timer);
-      advancing.delete(threadId);
+      setGroupRoundPending(threadId, false);
     };
   }, [running, threadId, mainThreadId, aui, ask, round]);
 
