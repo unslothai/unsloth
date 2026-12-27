@@ -77,6 +77,7 @@ ALL = (
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+    "LLAMA_MOE_PROMPT_CHAIN_LAYER",
     "GGML_CUDA_HC_UPMIX",
     # 16 GB Gemma 4 on ROCm, beside a user's LLAMA_KV_LEND
     "LLAMA_KV_LEND_CARRY",
@@ -3137,11 +3138,16 @@ def test_radeon_prompt_switches_stay_off_where_they_were_not_timed(tmp_path, lin
 
 
 def test_radeon_prompt_switches_can_be_turned_off(tmp_path, linux, monkeypatch):
-    for name in RADEON_PROMPTS:
-        got = _radeon_prompts(tmp_path, env = {**ROOM_RADEON, name: "0"})
-        assert got == (
-            {name: "0"} if name == CHAIN else {**dict.fromkeys(RADEON_PROMPTS, "1"), name: "0"}
-        )
+    chain, ids_once, layer = RADEON_PROMPTS
+    for own, got in (
+        ({chain: "0"}, {}),
+        ({ids_once: "0"}, {chain: "1"}),
+        ({layer: "0"}, {chain: "1", ids_once: "1"}),
+    ):
+        assert _radeon_prompts(tmp_path, env = {**ROOM_RADEON, **own}) == {**got, **own}
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_MOE_PROMPT_CHAIN_LAYER", "off")
+        assert _radeon_prompts(tmp_path) == {chain: "1", ids_once: "1"}
     with monkeypatch.context() as m:
         m.setenv("UNSLOTH_MOE_PROMPT_CHAIN", "off")
         assert _radeon_prompts(tmp_path) == {}

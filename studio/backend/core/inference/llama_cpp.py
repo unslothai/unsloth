@@ -18563,18 +18563,29 @@ _PIN_OPT_INS = (
             ("LLAMA_MOE_EXPERTS_AT", ("LLAMA_MOE_PROMPT_CHAIN",)),
         )
     ),
-    _PinOptIn(
-        "LLAMA_MOE_PROMPT_CHAIN",
-        "UNSLOTH_MOE_PROMPT_CHAIN",
-        _LLAMA_LIB_GLOBS,
-        _QWEN4_ARCHS,
-        backends = frozenset({"rocm"}),
-        when = _qwen4_16gb_radeon_prompts,
-        host = _x86_64_linux,
-        free_mib = _KV_LEND_FREE_MIB_16,
-        sets = (("LLAMA_MOE_PROMPT_IDS_ONCE", "1"), ("LLAMA_MOE_PROMPT_CHAIN_LAYER", "1")),
-        markers = (b"LLAMA_MOE_PROMPT_IDS_ONCE", b"LLAMA_MOE_PROMPT_CHAIN_LAYER"),
-        hip_archs = frozenset({"gfx1201"}),
+    *(
+        _PinOptIn(
+            name,
+            name.replace("LLAMA_", "UNSLOTH_", 1),
+            _LLAMA_LIB_GLOBS,
+            _QWEN4_ARCHS,
+            backends = frozenset({"rocm"}),
+            requires = requires,
+            when = _qwen4_16gb_radeon_prompts,
+            host = _x86_64_linux,
+            free_mib = _KV_LEND_FREE_MIB_16,
+            sets = sets,
+            markers = (b"LLAMA_MOE_PROMPT_IDS_ONCE", b"LLAMA_MOE_PROMPT_CHAIN_LAYER"),
+            hip_archs = frozenset({"gfx1201"}),
+        )
+        for name, requires, sets in (
+            ("LLAMA_MOE_PROMPT_CHAIN", (), (("LLAMA_MOE_PROMPT_IDS_ONCE", "1"),)),
+            (
+                "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+                ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_PROMPT_IDS_ONCE"),
+                (),
+            ),
+        )
     ),
     _PinOptIn(
         "LLAMA_MOE_PROMPT_CHAIN_LAYER",
