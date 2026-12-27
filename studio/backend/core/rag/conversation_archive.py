@@ -2900,10 +2900,14 @@ _LATER_TURNS = 2
 
 
 def _asks_by_words(conn, scope: str, query: str) -> bool:
-    """A question that names an identifier or several facts needs every place for turns with its words."""
+    """Whether the words of the question find its turns: then every place is for them.
+
+    It names an identifier or several facts, or one turn holds most of its words."""
+    words = _question_words(query)
     return bool(
         store.conversation_identifiers(query)
-        or _several_answer(conn, scope, _question_words(query), lambda _document_id: True)
+        or _good_parts(conn, scope, words)[1]
+        or _several_answer(conn, scope, words, lambda _document_id: True)
     )
 
 

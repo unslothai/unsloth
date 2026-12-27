@@ -5960,6 +5960,18 @@ def test_a_look_up_that_words_can_fill_does_not_wait_for_the_embedder_to_load(co
     assert conversation_archive.recall(THREAD, "What does a bridge cost?", top_k = 4) is not None
 
 
+def test_a_question_whose_words_find_the_turn_gets_no_turn_by_meaning(conn, monkeypatch):
+    _meaning(monkeypatch, ("dentist", "teeth"))
+    _archive(_turn("My dentist wants 340 euros for the gold crown.", "Noted."))
+    _archive(_turn("My teeth hurt since Monday.", "Sorry to hear that."))
+    _talk(30)
+
+    by_words = conversation_archive.recall(THREAD, "What does my dentist want for the gold crown?")
+    assert "340 euros" in by_words[0] and "since Monday" not in by_words[0]
+    by_meaning = conversation_archive.recall(THREAD, "How much does repairing my teeth cost?")
+    assert "340 euros" in by_meaning[0]
+
+
 def test_a_question_about_several_facts_keeps_every_place_for_its_words(conn, monkeypatch):
     _meaning(monkeypatch, ("holiday", "remind"))
     facts = [
