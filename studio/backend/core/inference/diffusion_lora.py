@@ -873,9 +873,16 @@ def _pick_task_weight_file(
 ) -> str:
     from .lora_repo_files import choose_for_task
 
-    name, why = choose_for_task(
-        repo_id, _repo_file_names(repo_id, hf_token, local_files_only), task
-    )
+    def header(name: str) -> Optional[tuple[str, list[str]]]:
+        from huggingface_hub import HfApi
+        try:
+            meta = HfApi().parse_safetensors_file_metadata(repo_id, name, token = hf_token)
+        except Exception:  # noqa: BLE001 - an unread header leaves the file in the list
+            return None
+        return json.dumps(meta.metadata or {}), list(meta.tensors)
+
+    names = _repo_file_names(repo_id, hf_token, local_files_only)
+    name, why = choose_for_task(repo_id, names, task, None if local_files_only else header)
     if name:
         return name
     raise LoraFileChoiceError(why) if why else _no_weight_file(repo_id)

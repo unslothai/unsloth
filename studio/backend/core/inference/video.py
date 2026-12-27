@@ -23208,6 +23208,7 @@ class VideoBackend:
             ),
             "baked_loras": video_lora.baked_lora_names(getattr(state, "pipe", None)),
             "baked_lora_specs": video_lora.baked_lora_specs(getattr(state, "pipe", None)),
+            "baked_lora_files": video_lora.baked_lora_files(getattr(state, "pipe", None)),
             "lora_fuse": video_lora.lora_fuse_status(getattr(state, "pipe", None)),
             "lora_strength_in_place": video_lora.strength_in_place(getattr(state, "pipe", None)),
             "switchable_loras": video_lora.switchable_loras(getattr(state, "pipe", None)),

@@ -14,7 +14,11 @@ import time
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from loggers import get_logger
+
 from .diffusion_load_stop import raise_if_load_stopped
+
+logger = get_logger(__name__)
 
 # Shared with core/inference/diffusion.py.
 LORAS_ATTR = "_unsloth_loras"
@@ -734,6 +738,8 @@ def resolve(
                     f"'{r.id}' is a {unsupported} adapter; video loads bake plain LoRA deltas into the weights only, so "
                     "it would merge wrong. Use a plain LoRA adapter."
                 )
+        if _names_no_file(r.id):
+            logger.info("video.lora_file: '%s' gave %s", r.id, _file_in_repo(r.path))
         out.append((name, r.path, r.weight, r.path_2))
     return tuple(out)
 
@@ -1515,6 +1521,28 @@ def baked_lora_names(pipe: Any) -> list[str]:
         if name:
             names.append(str(name))
     return names
+
+
+def _names_no_file(lora_id: str) -> bool:
+    return "/" in lora_id and ":" not in lora_id
+
+
+def _file_in_repo(path: str) -> str:
+    where = _hub_cache_location(path)
+    return where[3] if where else Path(str(path)).name
+
+
+def baked_lora_files(pipe: Any) -> dict[str, str]:
+    """The file Studio took from each repo that was named without one."""
+    if not baked_lora_names(pipe):
+        return {}
+    applied = getattr(pipe, LORAS_ATTR, ()) or ()
+    specs = getattr(pipe, BAKED_SPECS_ATTR, ()) or ()
+    return {
+        str(i): _file_in_repo(entry[1])
+        for (i, _w), entry in zip(specs, applied)
+        if _names_no_file(str(i))
+    }
 
 
 def held_loras(pipe: Any) -> list[str]:
