@@ -20,6 +20,12 @@ OWN_PARTIAL_ENV = "UNSLOTH_LTX25_TE_OWN_PARTIAL"
 WIDTH = 512  # one float32 512 x 512 projection = 1 MiB
 
 
+@pytest.fixture(autouse = True)
+def _plain_reading(monkeypatch):
+    """The tests set the free memory themselves; a limit of the machine that runs them must not replace it."""
+    monkeypatch.setenv(dm.PIN_CREDIT_MAPPED_ENV, "0")
+
+
 class _Encoder(torch.nn.Module):
     def __init__(self, table, projs):
         super().__init__()
@@ -121,6 +127,7 @@ def _host(
     monkeypatch.setattr(worker, "_OWN_PARTIAL_MIN_BYTES", MIB, raising = False)
     # Earlier in-process worker-loop tests leave their real RSS in this global.
     monkeypatch.setattr(worker, "_SERVER_ANON_MIB", [None])
+    monkeypatch.setattr(worker, "_SERVER_MAPPED_MIB", [0])
 
 
 def _mapped_count(model):
@@ -223,6 +230,7 @@ def test_encode_request_carries_the_server_anon_rss_to_the_worker(monkeypatch):
         )
     )
     monkeypatch.setattr(worker, "_SERVER_ANON_MIB", [None])
+    monkeypatch.setattr(worker, "_SERVER_MAPPED_MIB", [0])
     monkeypatch.setattr(worker, "_activate_sidecar", lambda venv: None)
     monkeypatch.setattr(worker, "_load", lambda config: ("tok", model))
 
@@ -234,7 +242,7 @@ def test_encode_request_carries_the_server_anon_rss_to_the_worker(monkeypatch):
         n,
         server_reserved_mib = None,
     ):
-        seen.append(worker._SERVER_ANON_MIB[0])
+        seen.append((worker._SERVER_ANON_MIB[0], worker._SERVER_MAPPED_MIB[0]))
         return torch.ones(len(prompts), n, 8), torch.ones(len(prompts), n), "cpu"
 
     monkeypatch.setattr(worker, "_encode_on", encode_on)
@@ -246,12 +254,13 @@ def test_encode_request_carries_the_server_anon_rss_to_the_worker(monkeypatch):
             "prompts": ["a"],
             "max_sequence_length": 5,
             "server_anon_mib": 12345,
+            "server_mapped_mib": 678,
         }
     )
     cmd.put({"type": "encode", "id": 2, "prompts": ["b"], "max_sequence_length": 5})
     cmd.put({"type": "shutdown"})
     worker.run_text_encoder_worker(cmd_queue = cmd, resp_queue = resp, config = {"venv_dir": "/x"})
-    assert seen == [12345, None]
+    assert seen == [(12345, 678), (None, 0)]
 
 
 @linux_only

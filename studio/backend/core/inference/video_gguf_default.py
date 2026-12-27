@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Default denoiser for a bare video GGUF repo id (no .gguf named). Must import nothing heavy."""
+"""Default denoiser for a bare video GGUF repo id. Must import nothing heavy."""
 
 from __future__ import annotations
 
@@ -48,17 +48,17 @@ _COMPANION_TOKENS = (
 _H3_DEFAULT_FILE = "minimax_h3_fl2va_pruned-UD-Q3_K_XL.gguf"
 _H3_LARGER_FILE = "minimax_h3_fl2va_pruned-Q4_K.gguf"
 H3_LARGER_DEFAULT_ENV = "UNSLOTH_VIDEO_H3_GGUF_Q4K"
-# RAM of the whole PC. All files with Q4_K are 33 GiB; 3 GiB stay free for the render, 6 for the system.
+# Whole-PC RAM: 33 GiB of files with Q4_K, 3 for the render, 6 for the system.
 _H3_LARGER_RAM_GIB = 42.0
-# A Radeon that shares the RAM keeps a copy of the text encoder there too.
+# A Radeon sharing the RAM keeps a text encoder copy there too.
 _H3_LARGER_SHARED_RAM_GIB = 59.0
-# Files that stay on the disk: only the denoiser has to stay in RAM from step to step.
+# Files mapped from disk: only the denoiser has to stay in RAM.
 _H3_LARGER_MAPPED_RAM_GIB = 28.0
 _H3_LARGER_CARD_GIB = 11.0
 
 
 def _h3_larger_file_allowed() -> bool:
-    """AMD only: an NVIDIA card or a Mac was not measured."""
+    """AMD only: NVIDIA and Mac were not measured."""
     if (os.environ.get(H3_LARGER_DEFAULT_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         return False
     try:
@@ -93,7 +93,7 @@ def _h3_larger_file_fits() -> bool:
 
         if ram < _H3_LARGER_MAPPED_RAM_GIB or not _h3_gguf_maps_from_disk(int(ram * 1024**3)):
             return False
-        # The loader maps files only with a build that has pageable offload; it replaces its own older one.
+        # The loader maps files only with a pageable-offload build; it replaces its own older one.
         binary = find_sd_cpp_binary()
         return not binary or vulkan_pageable_offload(binary) or _pin_moved(binary, "vulkan")
     except Exception as exc:  # noqa: BLE001 -- unreadable hardware keeps the smaller file
@@ -113,7 +113,7 @@ def default_for_this_pc(
     names: Iterable[str],
     repo_id: Optional[str] = None,
 ) -> Optional[str]:
-    """MiniMax-H3 on a Radeon with room: Q4_K for UD-Q3_K_XL, unless only one of them is on the disk."""
+    """MiniMax-H3 on a Radeon with room: Q4_K for UD-Q3_K_XL, unless only one is on disk."""
     if not pick or not _h3_file((pick,), _H3_DEFAULT_FILE):
         return pick
     larger = _h3_file(names, _H3_LARGER_FILE)
@@ -187,14 +187,14 @@ def _local_names(root: Path) -> list[str]:
 
 
 def _cached_names(repo_id: str) -> list[str]:
-    # All Studio cache roots; the import-time HF_HUB_CACHE goes stale when the folder moves.
+    # The import-time HF_HUB_CACHE goes stale when the folder moves.
     try:
         from hub.utils.gguf import iter_hf_cache_snapshots
 
         out: list[str] = []
         for snap in iter_hf_cache_snapshots(repo_id):
             for name in _local_names(snap):
-                # is_file: a snapshot link can outlive its deleted blob.
+                # A snapshot link can outlive its deleted blob.
                 if name not in out and (snap / name).is_file():
                     out.append(name)
         return out
@@ -209,7 +209,7 @@ def keep_files_on_disk(
     *,
     h3_task: Optional[str] = None,
 ) -> Optional[str]:
-    """A repo with a default folder: a PC that holds only files outside it keeps them, no new download."""
+    """Repo with a default folder: a PC holding only files outside it keeps them."""
     from hub.utils.gguf import default_gguf_subdir
 
     held = list(held)

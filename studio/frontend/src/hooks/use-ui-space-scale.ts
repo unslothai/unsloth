@@ -10,7 +10,7 @@ import {
   webInterfaceScaleFactor,
 } from "@/features/settings/stores/interface-scale-store";
 
-/** JS twin of --ui-space-scale for virtualizer geometry, with browser interface scale. */
+/** --ui-space-scale in JS */
 export function useUiSpaceScale(): number {
   const uiFontSize = useAppearanceCustomStore((s) => s.customization.uiFontSize);
   const interfaceScale = useInterfaceScaleStore((s) => s.scale);

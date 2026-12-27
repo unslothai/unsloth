@@ -22,7 +22,7 @@ import {
   toApiOverride,
 } from "./model-overrides";
 
-// Bump if the filter admits more, to rerun done passes.
+// Bump if the filter admits more.
 const DONE_FLAG = "unsloth_model_overrides_backfilled_v3";
 
 function alreadyRan(): boolean {

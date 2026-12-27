@@ -3,29 +3,10 @@
 
 <#
 .SYNOPSIS
-    Measures whether $Host.UI.SupportsVirtualTerminal can replace the native console thunk.
-
+Measures whether $Host.UI.SupportsVirtualTerminal can replace the installers' native console thunk.
 .DESCRIPTION
-    install.ps1 and studio/setup.ps1 enable ANSI colour by emitting a P/Invoke stub for
-    GetStdHandle / GetConsoleMode / SetConsoleMode and calling it. Those three are half the native
-    imports left in install.ps1 and, in studio/setup.ps1, the ONLY reason that file carries the
-    reflection-emit helpers, the child-process capability probe and a Device Guard CIM query at all.
-    "Defines a dynamic assembly, P/Invokes kernel32, spawns a hidden child interpreter" is the
-    densest malicious-looking region in either script, and in setup.ps1 it exists to colour a banner.
-
-    $Host.UI.SupportsVirtualTerminal is the documented replacement: the PowerShell console host
-    performs the same enable-VT sequence on its own stdout at startup and reports the outcome.
-    Whether it actually agrees on Windows PowerShell 5.1's conhost is a measurement, not a
-    deduction, and getting it wrong prints raw escape sequences at a user instead of a banner.
-
-    This script reports BOTH answers side by side so they can be compared. It changes nothing.
-
-.NOTES
-    Reading the property inside an ordinary CI step proves nothing. Actions captures stdout, so
-    [Console]::IsOutputRedirected is true and both answers are the redirected ones, which is the
-    case the installers decide early and never reach the native path for. A real console has to be
-    allocated, which is what the -Attached switch and conhost.exe are for; results come back through
-    a file because the console's own output goes nowhere a runner can read.
+Reports both answers and changes nothing. CI captures stdout, so only -Attached under conhost.exe measures a real console;
+the result comes back through a file.
 #>
 
 [CmdletBinding()]

@@ -53,6 +53,8 @@ PARK_GRACE_CAP_S = 1800.0
 # Per parked slot on top of its KV: sampler, draft and recurrent bookkeeping (#10301 sizing).
 PREEMPT_RAM_SLOT_MARGIN_MIB = 64
 PREEMPT_RAM_HOST_SHARE = 0.25
+# Where the usual share would just miss a full context for every parked chat.
+PREEMPT_RAM_WIDE_SHARE = 0.275
 PREEMPT_RAM_RESERVE_FLOOR_MIB = 4096
 PREEMPT_RAM_RESERVE_SHARE = 0.15
 
@@ -433,6 +435,7 @@ def preempt_ram_mib(
     unsized_mib: int = 8192,
     draft_kv_bytes: Optional[int] = None,
     every_slot: bool = False,
+    wide: bool = False,
 ) -> int:
     """Each slot may park the whole pool, target plus draft, so the need scales with slots (#10301)."""
     slots = max(0, int(slots or 0))
@@ -452,6 +455,8 @@ def preempt_ram_mib(
     total = int(total_mib or available_mib)
     reserve = max(PREEMPT_RAM_RESERVE_FLOOR_MIB, int(total * PREEMPT_RAM_RESERVE_SHARE))
     bound = min(int(avail * PREEMPT_RAM_HOST_SHARE), avail - reserve)
+    if wide and pool_mib and bound < least:
+        bound = min(least, int(avail * PREEMPT_RAM_WIDE_SHARE), avail - reserve)
     if bound <= 0 or (pool_mib and bound < least):
         return 0
     return int(min(need, bound)) if pool_mib else int(bound)

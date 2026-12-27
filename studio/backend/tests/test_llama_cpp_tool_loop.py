@@ -4062,13 +4062,16 @@ def _recalling_loop(
         live = None,
         branch = None,
         cancel_check = None,
+        **_kwargs,
     ):
         archived.extend([*evicted, *(live or ()), *(branch or ())])
         return 1
 
     monkeypatch.setattr(conversation_archive, "archive_turns", fake_archive)
     monkeypatch.setattr(
-        conversation_archive, "note_branch", lambda _thread, before, *_args: archived.extend(before)
+        conversation_archive,
+        "note_branch",
+        lambda _thread, before, *_args, **_kwargs: archived.extend(before),
     )
     recalls: list[str] = []
 
@@ -4535,7 +4538,7 @@ def test_a_respawn_refit_archives_what_it_evicts(monkeypatch):
     assert any(batch for batch in archived[1:])
 
 
-def test_the_respawn_retry_keeps_the_thread(monkeypatch):
+def test_the_respawn_retry_keeps_the_thread(monkeypatch, stub_embeddings):
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,

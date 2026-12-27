@@ -56,7 +56,7 @@ def chat_busy(count_pending: bool = True) -> bool:
         # A tools call's chat awaits this switch, so must not block it.
         if parent_chat_counted():
             counted -= 1
-        # Count parked requests once: one parked on a switch lock waits inside its own switch.
+        # Count parked requests once: each waits inside its own switch.
         return max(0, counted - max(0, parked - 1)) > 0
     except Exception:  # noqa: BLE001
         return False

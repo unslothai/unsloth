@@ -12,7 +12,7 @@ repos:
         args:
           - --fix
           - --exit-non-zero-on-fix
-        # diffusion_mini is a vendored copy (VENDORED.json): edit its source, not here.
+        # diffusion_mini is vendored (VENDORED.json): edit its source.
         exclude: '\.ipynb$|^\.github/scripts/diffusion_mini/'
   - repo: local
     hooks:
@@ -22,7 +22,7 @@ repos:
         entry: python scripts/run_ruff_format.py
         language: python
         types: [python]
-        # Mirror ruff extend-exclude; this hook ignores ruff config.
+        # Mirror ruff extend-exclude; this hook ignores it.
         exclude: '(chat_templates|ollama_template_mappers|_auto_install|mapper)\.py$|^studio/backend/vendor/|^unsloth/_vendor/|^\.github/scripts/diffusion_mini/'
         # Alpine needs a manual musllinux wheel: no marker tells musl from glibc.
         additional_dependencies:

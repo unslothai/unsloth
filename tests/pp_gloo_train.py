@@ -353,12 +353,17 @@ def checkpoint(
         num_hidden_layers = layers,
         num_attention_heads = 4,
         num_key_value_heads = 2,
-        tie_word_embeddings = False,
         pad_token_id = 1,
         eos_token_id = 2,
         bos_token_id = 3,
-        max_position_embeddings = 256,
-        **{"hidden_size": 64, "intermediate_size": 64, **extra, **wide},
+        **{
+            "tie_word_embeddings": False,
+            "max_position_embeddings": 256,
+            "hidden_size": 64,
+            "intermediate_size": 64,
+            **extra,
+            **wide,
+        },
     )
     model = getattr(transformers, prefix + "ForCausalLM")(config)
     model.save_pretrained(path)
