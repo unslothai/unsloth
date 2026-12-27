@@ -590,7 +590,12 @@ def replace(pipe: Any, denoisers: list, weights: dict, attach: Any) -> bool:
                 _back_up(entry)
         _apply(layers, weights, device, _live(layers, weights))
         merged_now = {id(e.module) for e in layers}
-        _restore([e for e in old if id(e.module) not in merged_now])
+        left = [e for e in old if id(e.module) not in merged_now]
+        _restore(left)
+        # shifted again by that write: only the kept original can take the next adapters
+        layers += [
+            _Layer(e.module, e.group, e.name, e.backup) for e in left if not _original(e, device)
+        ]
     except BaseException:
         try:
             lora_files.unload_adapters(pipe)

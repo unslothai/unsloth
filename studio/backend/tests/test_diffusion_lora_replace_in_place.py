@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Another LoRA on a resident ComfyUI fp8 / int8 single file is merged in place, bit-equal to a load with that set."""
+"""Another LoRA on a resident fp8 / int8 single file is merged in place, bit-equal to a load with that set."""
 
 from __future__ import annotations
 
@@ -394,6 +394,29 @@ def test_shifted_weights_merge_from_the_files_own_codes(before, after):
         state = _shift(_load("fp8_rows", before))
         _apply(state, after)
         assert _same(_codes(state), _codes(_shift(_load("fp8_rows", after))))
+    finally:
+        tg._STATE["shifted"].clear()
+
+
+def test_a_shifted_layer_a_change_leaves_keeps_its_original():
+    """Back to a LoRA with more layers than the one between: only the kept original has the bits a shift drops."""
+    from core.inference import diffusion_fp8_triton_gemm as tg
+    try:
+        state = _shift(_load("fp8_rows", [("wide", 1.0)]))
+        for loras in (
+            [("x", 1.0)],
+            [("z", 0.5)],
+            [("z", 0.7)],
+            [("wide", 1.0)],
+            [],
+            [("wide", 0.4)],
+        ):
+            _apply(state, loras)
+            fresh = (
+                _load("fp8_rows", loras) if loras else types.SimpleNamespace(pipe = _Pipe("fp8_rows"))
+            )
+            assert _same(_codes(state), _codes(_shift(fresh))), loras
+            assert len(state.pipe.__dict__[qm._MERGED_ATTR]["layers"]) <= len(LAYERS)
     finally:
         tg._STATE["shifted"].clear()
 
