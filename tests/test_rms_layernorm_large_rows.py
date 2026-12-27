@@ -16,7 +16,12 @@ from unsloth.kernels.utils import MAX_FUSED_SIZE
 
 
 class _TinyRMSNorm(nn.Module):
-    def __init__(self, dim: int, eps: float = 1e-6, dtype = torch.float32):
+    def __init__(
+        self,
+        dim: int,
+        eps: float = 1e-6,
+        dtype = torch.float32,
+    ):
         super().__init__()
         self.weight = nn.Parameter(torch.ones(dim, device = "cuda", dtype = dtype))
         self.variance_epsilon = eps
@@ -48,7 +53,10 @@ def test_large_finite_rows_match_fp64(dtype, scale, gemma, rows):
     ref = normed * (w + 1.0) if gemma else normed * w
     ulp = torch.finfo(dtype).eps
     err = (out[::2].double() - ref).abs()
-    assert torch.all(err <= 2 * ulp * (normed.abs() + 1e-3) * (w + (1.0 if gemma else 0.0)).abs() + ulp * ref.abs())
+    assert torch.all(
+        err
+        <= 2 * ulp * (normed.abs() + 1e-3) * (w + (1.0 if gemma else 0.0)).abs() + ulp * ref.abs()
+    )
 
 
 @torch.inference_mode()
