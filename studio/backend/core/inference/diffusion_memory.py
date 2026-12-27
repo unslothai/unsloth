@@ -9489,6 +9489,7 @@ def apply_memory_plan(
             lowered = _retry_group_offload_lower(pipe, plan, placement, logger, failure)
             if lowered is not None:
                 applied = True
+                set_planned_tight(getattr(pipe, "vae", None), _denoiser_partly_streamed(lowered))
                 try:
                     pipe._unsloth_applied_plan = lowered
                 except Exception:

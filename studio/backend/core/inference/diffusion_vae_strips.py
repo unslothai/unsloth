@@ -141,8 +141,8 @@ def set_planned_tight(vae: Any, tight: bool) -> None:
 
 
 def _strips_reason(vae: Any, z: Any) -> Optional[str]:
-    """Why z decodes in strips, or None. Strips round differently, so free memory alone would change the picture
-    of a seed between two starts: a tight plan decides first."""
+    """Why z decodes in strips, or None. Strips round differently: by free memory alone, a seed's picture could
+    change between starts."""
     if always_on(z.device):
         return "no slower on this card"
     if vae.__dict__.get(PLANNED_TIGHT_ATTR):

@@ -302,6 +302,35 @@ def test_the_applied_plan_says_whether_the_decode_is_tight(monkeypatch, resident
     assert pipe.vae.__dict__["_unsloth_vae_plan_tight"] is tight
 
 
+def test_a_setup_oom_that_streams_the_denoiser_makes_the_decode_tight(monkeypatch):
+    from core.inference import diffusion_memory as dm
+
+    calls = []
+
+    def group_offload(pipe, *a, **k):
+        calls.append(pipe.vae.__dict__["_unsloth_vae_plan_tight"])
+        if len(calls) == 1:
+            dm._set_group_offload_failure(pipe, torch.OutOfMemoryError("CUDA out of memory"))
+            return False
+        return True
+
+    monkeypatch.setattr(dm, "_apply_group_offload", group_offload)
+    pipe = types.SimpleNamespace(vae = _vae(CONFIGS[0]), transformer = torch.nn.Linear(2, 2))
+    plan = dm.MemoryPlan(
+        requested_mode = "auto",
+        offload_policy = dm.OFFLOAD_GROUP,
+        vae_tiling = False,
+        vae_slicing = False,
+        device_memory = dm.DeviceMemory("cuda", "cuda", "vram", 11000, 11908),
+        estimates = {"loaded_transformer_mib": 6144},
+        stream_text_encoders = True,
+        stream_transformer = False,
+    )
+    dm.apply_memory_plan(pipe, plan, device = "cuda")
+    assert calls == [False, False]
+    assert pipe.vae.__dict__["_unsloth_vae_plan_tight"] is True
+
+
 def test_kernel_names_resolve_from_module_globals():
     """Triton 3.3 resolves kernel names in module globals only, not closures."""
     pytest.importorskip("triton")
