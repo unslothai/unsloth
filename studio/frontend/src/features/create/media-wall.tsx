@@ -172,14 +172,16 @@ function PendingTile({
       {/* At the top: the tool menu floats over the lower left of the first tile. */}
       <div
         className={cn(
-          "absolute inset-x-4 top-3.5 flex items-center gap-2 text-ui-12 font-medium",
+          "absolute inset-x-4 top-3.5 flex items-start gap-2 text-ui-12 font-medium",
           tile.preview
             ? "text-white [text-shadow:0_1px_4px_rgb(0_0_0/0.6)]"
             : "text-foreground",
         )}
       >
         <StopRing progress={tile.progress} square={false} />
-        <span className="min-w-0 truncate tabular-nums">{tile.label}</span>
+        <span className="line-clamp-3 min-w-0 leading-snug tabular-nums">
+          {tile.label}
+        </span>
       </div>
       {onOpen && (
         <button

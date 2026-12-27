@@ -6019,7 +6019,7 @@ body[data-edit-bar-open] [data-overlay-rail] {
 
 .media-rail-scrim {
 	--rail-scrim: color-mix(in oklab, var(--background), black 7%);
-	background: linear-gradient(to right, var(--rail-scrim) 35%, transparent);
+	background: linear-gradient(to right, var(--rail-scrim) 70%, transparent);
 }
 
 .dark .media-rail-scrim {
@@ -6028,7 +6028,7 @@ body[data-edit-bar-open] [data-overlay-rail] {
 
 @media (max-width: 639px) {
 	.media-rail-scrim {
-		background: linear-gradient(to top, var(--rail-scrim) 35%, transparent);
+		background: linear-gradient(to top, var(--rail-scrim) 70%, transparent);
 	}
 }
 

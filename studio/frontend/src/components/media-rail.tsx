@@ -154,7 +154,7 @@ export function MediaRail({
     <>
       <div
         aria-hidden="true"
-        className="media-rail-scrim pointer-events-none absolute inset-y-0 left-0 w-40 max-sm:inset-x-0 max-sm:top-auto max-sm:h-28 max-sm:w-auto"
+        className="media-rail-scrim pointer-events-none absolute inset-y-0 left-0 w-20 max-sm:inset-x-0 max-sm:top-auto max-sm:h-24 max-sm:w-auto"
       />
       <div
         ref={scroller}
