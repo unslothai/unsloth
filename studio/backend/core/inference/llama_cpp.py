@@ -11351,7 +11351,6 @@ def _stopped_in_vulkan_warmup(output: str) -> bool:
     _, marker, tail = output.rpartition("warming up the model with an empty run")
     if not marker:
         return False
-    # A later startup stage or a ggml assertion is not a silent warmup crash.
     _, _, after = tail.partition("\n")
     return not after or "ggml_vulkan: device lost on " in after.partition("\n")[0]
 
