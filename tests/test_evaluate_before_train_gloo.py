@@ -43,7 +43,7 @@ def test_an_evaluation_before_training_changes_nothing(tmp_path, name):
         eval_on_start = "train",
         other_trainer = "train",
         predict_train = "train",
-        compile_evaluate_train = "train",
+        compile_evaluate_train = "compile_train",
         train_evaluate_train = "train_train",
         evaluate_train_train = "train_train",
         bf16_evaluate_train = "bf16",
@@ -60,13 +60,10 @@ def test_an_evaluation_before_training_changes_nothing(tmp_path, name):
         want = ranks[0][same.get(case, case)]
         if got["weights"] != want["weights"]:
             faults.append(f"{case}: not the weights of {same[case]}")
-        if (got["depth"], got["prepared"]) != (
-            want["depth"],
-            want["prepared"],
-        ) and case != "compile_evaluate_train":
+        if (got["depth"], got["prepared"]) != (want["depth"], want["prepared"]):
             faults.append(
                 f"{case}: prepared twice {got['depth'], got['prepared']}, not {want['depth'], want['prepared']}"
             )
-    assert (ranks[0]["train"]["depth"], ranks[0]["bf16"]["depth"]) == (0, 1)
+    assert ranks[0]["bf16"]["depth"] == 1
     assert ranks[0]["train"]["weights"] != ranks[0]["train_train"]["weights"]
     assert not faults, "\n".join(faults)

@@ -146,6 +146,7 @@ if name == "SFT":
     torch._dynamo.config.disable = False
     torch.compile = real_compile  # accelerate swaps `model_wrapped` for the compiled model
     options = dict(torch_compile = True, torch_compile_backend = "eager")
+    results["compile_train"] = run("compile_train", "train", **options)
     results["compile_evaluate_train"] = run(
         "compile_evaluate_train", "evaluate", "train", **options
     )
