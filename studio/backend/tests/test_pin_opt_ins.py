@@ -2955,7 +2955,11 @@ def test_qwen4_iq3_on_a_16_gb_windows_card_with_a_desktop_gets_the_prompt_switch
     args += ["--fit", "on", "--fit-target", "2048"]
     every = {CHAIN: "1", EXPERTS_AT: "1", POOL: "192"}
 
-    def run(extra = (), reads = tuple(every), **kw):
+    def run(
+        extra = (),
+        reads = tuple(every),
+        **kw,
+    ):
         (at := tmp_path / str(len([*tmp_path.iterdir()]))).mkdir()
         kw = {"arch": "qwen4exp", "gpu_free_mib": (15000,), "cuda_sm": 120, **kw}
         kw = {"link_gbps": 15.752, **kw}
@@ -2966,6 +2970,7 @@ def test_qwen4_iq3_on_a_16_gb_windows_card_with_a_desktop_gets_the_prompt_switch
     monkeypatch.setattr(sys, "platform", "win32")
     for free in (15000, 15360, 15361):
         assert run(gpu_free_mib = (free,)) == every, free
+    assert run(env = {"LLAMA_KV_LEND": "0"}) == every  # 0 lends nothing
     for kw in (
         {"gpu_free_mib": (14999,)},
         {"link_gbps": 7.88},
@@ -2999,6 +3004,11 @@ def test_prompt_switches_on_windows_only_for_the_timed_16_gb_launches(tmp_path, 
     monkeypatch.setattr(sys, "platform", "win32")
     assert _prompt_switches(tmp_path, iq3, **timed) == both
     assert _prompt_switches(tmp_path, [*_from_ram("1024"), *MTP], **timed) == both
+    for args in (iq3, [*_from_ram("1024"), *MTP]):
+        env = {"LLAMA_KV_LEND": "0"}
+        assert _prompt_switches(tmp_path, args, env = env, **timed) == both
+        assert env["LLAMA_KV_LEND"] == "0"
+        assert _prompt_switches(tmp_path, args, env = {"LLAMA_KV_LEND": "8192"}, **timed) == {}
     for args in (
         [*_from_ram("1024"), *DFLASH],
         [*_from_ram("2048"), *MTP],
@@ -3445,6 +3455,7 @@ def test_qwen4_q4_k_xl_on_a_12_gb_rtx_50_gets_the_prompt_switches(tmp_path, linu
     [
         {"env": ROOM},
         {"env": {"LLAMA_KV_LEND": "20480"}},
+        {"env": {**LENDS, "LLAMA_KV_LEND": "0"}},
         {
             "env": {**LENDS, "LLAMA_KV_LEND_KEEP": "2"},
             "reads": (LAYER, lc._MOE_CACHE_PLACED_MARKER.decode()),

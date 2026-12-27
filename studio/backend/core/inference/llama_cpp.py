@@ -16959,7 +16959,7 @@ def _qwen4_iq3_windows_desktop_prompts(cmd: Sequence[str], env: Mapping[str, str
         and _argv_moe_cache_auto(cmd)
         and fit_is_effectively_on(cmd, env)
         and _single_device_fit_margin(cmd, env) == 2048
-        and "LLAMA_KV_LEND" not in env
+        and not _lends_kv(env)
     )
 
 
@@ -17559,7 +17559,7 @@ def _qwen4_16gb_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
         and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == "1024"
         and _argv_moe_cache_auto(cmd)
         and _argv_loads_pinned(cmd, env)
-        and "LLAMA_KV_LEND" not in env
+        and not _lends_kv(env)
     )
 
 
@@ -17660,7 +17660,7 @@ def _qwen4_iq3_dflash_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> boo
 
 def _qwen4_q4_k_xl_lending_mtp_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (
-        "LLAMA_KV_LEND" in env
+        _lends_kv(env)
         and _extra_args_requests_mtp(cmd, env)
         and _qwen4_q4_k_xl_prompts(cmd, env, ubatch = "1536")
     )
@@ -17877,14 +17877,17 @@ def _kv_lend_q4_k_xl_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return "ud-q4_k_xl" in os.path.basename(model).lower() and _kv_lend_launch(cmd, env)
 
 
-def _kv_lend_carry_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """The carry only acts at a lend growth, so the env must lend."""
-    if not _kv_lend_launch(cmd, env):
-        return False
+def _lends_kv(env: Mapping[str, str]) -> bool:
+    """llama.cpp lends for a positive number only: a user's LLAMA_KV_LEND=0 is the same as none."""
     try:
         return int(str(env.get("LLAMA_KV_LEND") or "0").strip()) > 0
     except ValueError:
         return False
+
+
+def _kv_lend_carry_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """The carry only acts at a lend growth, so the env must lend."""
+    return _kv_lend_launch(cmd, env) and _lends_kv(env)
 
 
 def _kv_lend_draft_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
