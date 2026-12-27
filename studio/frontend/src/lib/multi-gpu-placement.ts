@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** The backend's `multi_gpu` status (diffusion_multigpu.placement_status), the parts the Loaded build row reads. */
+/** Subset of diffusion_multigpu.placement_status. */
 export interface MultiGpuStatus {
   decision?: {
     chosen?: string | null;
@@ -19,6 +19,8 @@ export interface MultiGpuStatus {
 
 const CHOSEN_LABELS: Record<string, string> = {
   companion_split: "Text encoder / VAE on a second card",
+  encoder_card: "Text encoder on a second card",
+  step_split: "Denoiser steps shared by both cards",
   layer_split: "Denoiser split across cards",
   cfg_replica: "Guidance pass on a second card",
   tensor_parallel: "Denoiser tensor parallel across cards",
@@ -26,7 +28,6 @@ const CHOSEN_LABELS: Record<string, string> = {
   offload: "One card with offload",
 };
 
-/** Component placement and the guidance split match one card exactly; a batch split does not (diffusion_multigpu). */
 export const MULTI_GPU_BATCH_NOTE =
   "Placing components on other cards and splitting the guidance pass keep the output identical to one card. Splitting a batch across cards runs different matrix shapes on each card, so a batch split can differ slightly from one card.";
 
@@ -34,10 +35,6 @@ function stripPrefix(text: string): string {
   return text.replace(/^placement:\s*/, "").trim();
 }
 
-/**
- * Loaded build row for a multi-card load: what the placement chose and why, with the batch-split note. null when the
- * load had one card to use (no decision recorded) or an older backend sent nothing.
- */
 export function multiGpuPlacementRow(
   status: MultiGpuStatus | null | undefined,
 ): { label: string; detail: string } | null {
@@ -47,7 +44,6 @@ export function multiGpuPlacementRow(
   const parts: string[] = [];
   const summary = stripPrefix(decision.summary ?? "");
   if (summary) parts.push(`${summary.charAt(0).toUpperCase()}${summary.slice(1)}.`);
-  // The CFG replica verdict (chosen + reason) when the planner weighed one and the summary does not already say it.
   const replica = status?.cfg_parallel?.placement;
   const replicaReason = (replica?.reason ?? "").trim();
   if (replicaReason && !summary.includes(stripPrefix(replicaReason))) {

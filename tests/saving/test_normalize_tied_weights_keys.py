@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """transformers 5 save_pretrained calls _tied_weights_keys.keys(), so a legacy list must be coerced."""
 
 import pytest
@@ -94,7 +95,6 @@ def test_decorator_restores_on_exception():
 
 
 def test_decorator_finds_model_in_kwargs_and_positional():
-    # Save paths pass model= by keyword; the gguf path binds it positionally as self. Both must coerce.
     for call in (lambda f, r: f(model = r), lambda f, r: f(r)):
         root, mixer = _build_tree()
         mixer._tied_weights_keys = ["w.weight"]

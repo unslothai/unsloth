@@ -1,17 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Allocated CUDA memory must stay flat over a LoRA SFT run once it has warmed up.
-
-After WARMUP steps, every step ends with gc.collect() + synchronize and records
-torch.cuda.memory_allocated(). The least-squares slope over the remaining steps, times the
-number of steps, must stay under BOUND_BYTES. On failure the CUDA memory snapshot from the run
-(torch.cuda.memory._dump_snapshot, open it at https://pytorch.org/memory_viz) is named in the
-message.
-
-A second run injects a 1 MiB per-step leak to show the check can fail.
-Each run is a subprocess (tests/_shared/tiny_sft_runner.py).
-"""
+"""Snapshot viewer: https://pytorch.org/memory_viz"""
 
 import json
 import os
@@ -22,7 +12,6 @@ import pytest
 
 from real_accelerator import has_real_cuda
 
-# `gpu`: deselected by the default addopts, CI runs it in the `-m 'gpu or slow'` leg.
 pytestmark = [
     pytest.mark.gpu,
     pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA GPU"),
@@ -32,7 +21,7 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _RUNNER = os.path.join(_ROOT, "tests", "_shared", "tiny_sft_runner.py")
 STEPS = 60
 WARMUP = 10
-BOUND_BYTES = 256 * 1024  # total drift allowed over the measured window
+BOUND_BYTES = 256 * 1024
 LEAK_BYTES = 1024 * 1024
 
 

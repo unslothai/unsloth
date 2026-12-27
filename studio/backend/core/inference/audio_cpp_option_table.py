@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""STUDIO_OPTION_LISTS: options a family's loader reads, used only if neither runtime nor GGUF
-declares any. OPTION_RULES: recommended values (a None default sends nothing), bounds, unused
-options; from webui/configs/model_params.json, else C++ loader default, else model card. Only for
-checked tags."""
+"""STUDIO_OPTION_LISTS: fallback when runtime and GGUF declare none. OPTION_RULES: recommended values, bounds."""
 
 from __future__ import annotations
 
@@ -13,11 +10,10 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Mapping, Optional
 
-# The unslothai/audio.cpp releases this table was checked against (v0.9.1-unsloth.1 is the same
-# commit as v0.9.0-unsloth.1).
+# The unslothai/audio.cpp releases this table was checked against.
 AUDIO_CPP_OPTION_TABLE_TAGS = frozenset({"v0.9.0-unsloth.1", "v0.9.1-unsloth.1"})
 
-# Enum domains a spec may name instead of listing (audio.cpp src/framework/model_spec/options.cpp).
+# Enum domains a spec may name (audio.cpp src/framework/model_spec/options.cpp).
 ENUM_PRESETS: Mapping[str, tuple[str, ...]] = MappingProxyType(
     {
         "weight_type_full": ("native", "f32", "f16", "bf16", "q8_0"),
@@ -31,8 +27,7 @@ ENUM_PRESETS: Mapping[str, tuple[str, ...]] = MappingProxyType(
 
 _EMPTY: Mapping[str, Any] = MappingProxyType({})
 
-# (legacy, canonical) option names renamed in audio.cpp v0.9.2 (0xShug0/audio.cpp#926), which still
-# reads the legacy name. A fixed table, not one per release.
+# (legacy, canonical) names renamed in audio.cpp v0.9.2 (0xShug0/audio.cpp#926), which still reads legacy names.
 OPTION_RENAMES: Mapping[str, tuple[tuple[str, str], ...]] = MappingProxyType(
     {
         "chatterbox": (("s3gen_cfg_rate", "flow_guidance_scale"),),
@@ -44,8 +39,6 @@ OPTION_RENAMES: Mapping[str, tuple[tuple[str, str], ...]] = MappingProxyType(
 
 @dataclass(frozen = True)
 class OptionRule:
-    """How Unsloth Studio adjusts one family's options, for every model or only matching ones."""
-
     # Regex over repo id, folder, variant key and file names; None = whole family. All matches apply.
     match: Optional[str] = None
     # Regex over the served GGUF's file name only.
@@ -61,12 +54,14 @@ class OptionRule:
     values: Mapping[str, tuple[str, ...]] = field(default_factory = lambda: _EMPTY)
     # Option names a workflow never shows or sends, keyed by workflow id or "*" for every workflow.
     hidden: Mapping[str, frozenset[str]] = field(default_factory = lambda: _EMPTY)
+    requires: Mapping[str, tuple[tuple[str, tuple[str, ...]], ...]] = field(
+        default_factory = lambda: _EMPTY
+    )
     # Where each recommended value comes from: a model_params.json key, a C++ file:line or a URL.
     sources: Mapping[str, str] = field(default_factory = lambda: _EMPTY)
 
 
-# audio.cpp loads an ACE-Step GGUF as base/SFT when its file name contains "base" or "sft", else as
-# turbo (src/models/ace_step/loader.cpp selection_from_request; turbo is the default).
+# audio.cpp loads an ACE-Step GGUF as turbo unless its name has "base" or "sft" (ace_step/loader.cpp).
 ACE_STEP_BASE_NAME = r"base|sft"
 
 
@@ -103,8 +98,7 @@ _MOSS_SAMPLING = (
     _opt("max_tokens", "int", "Most audio frames to generate.", min = 1),
 )
 
-# Request options a family's loader reads when no spec it ships declares any, keyed by family.
-# Names are the C++ reader's; bounds come from the web UI table or the reader's own checks.
+# Request options a family's loader reads when no spec it ships declares any; names are the C++ reader's.
 STUDIO_OPTION_LISTS: Mapping[str, tuple[dict, ...]] = MappingProxyType(
     {
         # src/models/pocket_tts/session.cpp:136-176, validated at :243-248.
@@ -312,7 +306,6 @@ OPTION_RULES: Mapping[str, tuple[OptionRule, ...]] = MappingProxyType(
                     "shift": "model_params.json ace_step; https://github.com/ace-step/ACE-Step-1.5 docs/en/INFERENCE.md",
                 },
             ),
-            # Base takes 1-200 steps, 32-64 recommended, with guidance on.
             OptionRule(
                 served = ACE_STEP_BASE_NAME,
                 defaults = {"num_inference_steps": 32, "guidance_scale": 7.0, "shift": 1.0},
@@ -427,6 +420,9 @@ OPTION_RULES: Mapping[str, tuple[OptionRule, ...]] = MappingProxyType(
                     "max_tokens": None,
                     "text_chunk_size": 8192,
                 },
+                hidden = {"speak": frozenset({"text_conditioning_mode", "x_vector_only_mode"})},
+                # session.cpp refuses text_conditioning_mode unless x_vector_only_mode=true.
+                requires = {"text_conditioning_mode": (("x_vector_only_mode", ("true",)),)},
                 sources = {
                     "temperature": "model_params.json qwen3_tts",
                     "top_k": "model_params.json qwen3_tts",
@@ -548,8 +544,7 @@ OPTION_RULES: Mapping[str, tuple[OptionRule, ...]] = MappingProxyType(
         "fireredtts3": (OptionRule(hidden = {"*": frozenset({"template_name"})}),),
         # Offered on Speak only, so there is no reference to trim.
         "dramabox": (OptionRule(hidden = {"*": frozenset({"reference_duration_sec"})}),),
-        # Irodori: no_ref follows the workflow (a Clone sends a reference); the runtime predicts the
-        # duration, keeps the three guidance scales unless overridden and sizes chunks from the model.
+        # no_ref follows the workflow: a Clone sends a reference. The runtime decides the None defaults.
         "irodori_tts": (
             OptionRule(
                 defaults = {"duration_sec": None, "guidance_scale": None, "text_chunk_size": None},
@@ -815,7 +810,6 @@ def rules_for(
     text: str,
     served: str = "",
 ) -> tuple[OptionRule, ...]:
-    """The rules of ``family`` that apply to a model described by ``text``, serving file ``served``."""
     return tuple(
         rule
         for rule in OPTION_RULES.get(family, ())

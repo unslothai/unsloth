@@ -321,6 +321,10 @@ export function DataTab({ searchEntry }: { searchEntry?: string }) {
       const { result, remaining } = await clearAllChatsWithToast(
         { deleteFiles: deleteFilesOnClear },
         count,
+        openChatId,
+        (view) => {
+          navigate({ to: "/chat", search: { new: view.newThreadNonce } });
+        },
       );
       setCount(remaining);
       if (result) {
@@ -440,9 +444,7 @@ export function DataTab({ searchEntry }: { searchEntry?: string }) {
           <h2 className="settings-heading text-sm font-semibold">{heading}</h2>
           <p className="text-xs text-muted-foreground">{description}</p>
         </div>
-        {/* Keyed by kind: switching shelves on an already-mounted tab otherwise keeps the
-            instance, and a showMore still awaiting the old shelf appends its rows to the new one,
-            which then drives restore and delete through the wrong media API. */}
+        {/* Keyed by kind, or a pending showMore appends old-shelf rows that drive the wrong API. */}
         <ArchivedMediaView key={subpage} kind={kind} />
       </div>
     );

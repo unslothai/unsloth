@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { normalizeTypedNumber } from "@/lib/typed-number";
 import type { ModelConfig, ModelProviderConfig } from "../../types";
 import { parseJsonObject } from "./parse";
 
@@ -8,8 +9,6 @@ export function buildModelProvider(
   config: ModelProviderConfig,
   errors: string[],
 ): Record<string, unknown> {
-  // The backend overrides local providers' request settings, so skip parsing hidden JSON that
-  // could block validation with stale imported values.
   if (config.is_local === true) {
     return {
       name: config.name,
@@ -56,32 +55,71 @@ function assignFiniteNumber(
   target: Record<string, unknown>,
   key: string,
   rawValue: string | undefined,
-  transform: (value: number) => number = (value) => value,
+  whole = false,
 ): void {
   const trimmed = rawValue?.trim();
   if (!trimmed) {
     return;
   }
 
-  const parsed = Number(trimmed);
+  const parsed = Number(normalizeTypedNumber(trimmed, whole));
   if (Number.isFinite(parsed)) {
-    target[key] = transform(parsed);
+    target[key] = whole ? Math.trunc(parsed) : parsed;
   }
+}
+
+const IMAGE_SIZE_PATTERN = /^\d+x\d+$/;
+
+function buildImageInferenceParameters(
+  config: ModelConfig,
+  errors: string[],
+): Record<string, unknown> {
+  // biome-ignore lint/style/useNamingConvention: api schema
+  const inference: Record<string, unknown> = { generation_type: "image" };
+  assignFiniteNumber(
+    inference,
+    "timeout",
+    config.inference_timeout,
+    true,
+  );
+  const imageOptions: Record<string, unknown> = {};
+  const size = config.image_size?.trim();
+  if (size) {
+    if (!IMAGE_SIZE_PATTERN.test(size)) {
+      errors.push(`Model ${config.name}: image size must look like 1024x1024.`);
+    }
+    imageOptions.size = size;
+  }
+  assignFiniteNumber(imageOptions, "steps", config.image_steps, true);
+  assignFiniteNumber(imageOptions, "guidance", config.image_guidance);
+  const extraBody = parseJsonObject(
+    config.inference_extra_body,
+    `Model ${config.name} inference extra_body`,
+    errors,
+  );
+  const merged = { ...imageOptions, ...(extraBody ?? {}) };
+  if (Object.keys(merged).length > 0) {
+    inference.extra_body = merged;
+  }
+  return inference;
 }
 
 function buildInferenceParameters(
   config: ModelConfig,
   errors: string[],
 ): Record<string, unknown> {
+  if (config.generation === "image") {
+    return buildImageInferenceParameters(config, errors);
+  }
   const inference: Record<string, unknown> = {};
   assignFiniteNumber(inference, "temperature", config.inference_temperature);
   assignFiniteNumber(inference, "top_p", config.inference_top_p);
-  assignFiniteNumber(inference, "max_tokens", config.inference_max_tokens);
+  assignFiniteNumber(inference, "max_tokens", config.inference_max_tokens, true);
   assignFiniteNumber(
     inference,
     "timeout",
     config.inference_timeout,
-    Math.trunc,
+    true,
   );
 
   const extraBody = parseJsonObject(
@@ -103,9 +141,14 @@ export function buildModelConfig(
   const inference = buildInferenceParameters(config, errors);
   const ggufVariant = config.gguf_variant?.trim();
 
+  const model =
+    config.generation === "image" && !config.model.trim()
+      ? "local"
+      : config.model;
+
   return {
     alias: config.name,
-    model: config.model,
+    model,
     // biome-ignore lint/style/useNamingConvention: api schema
     gguf_variant: ggufVariant || undefined,
     provider: config.provider || undefined,

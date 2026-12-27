@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Nothing may be lost on upgrade/downgrade; stamp oldest capable version as a downgrade lock.
-
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -46,17 +44,14 @@ const BACKFILL_FLAG = "unsloth_model_overrides_backfilled_v3";
 const MODEL = "unsloth/Repo-GGUF";
 const VARIANT = "Q4_K_M";
 
-// Ceiling of the last build before the tuning group; records at or below it are erasable there.
 const PRE_TUNING_CEILING = 4;
 
-// Falsy values are deliberate: 0 checkpoints and 0/-1 cache are real decisions.
 const TUNING_ONLY_PATCHES: Partial<PerModelConfig>[] = [
   { loadMode: "mmap" },
   { ctxCheckpoints: 0 },
   { ctxCheckpoints: 64 },
   { cacheRam: 0 },
   { cacheRam: -1 },
-  // The dtype requires a separate-drafter mode, so the mode travels with it.
   { specDraftCacheDtype: "q8_0", speculativeType: "dspark" },
 ];
 
@@ -116,18 +111,15 @@ test("a v4 record loads unchanged and is re-stamped v4, not silently upgraded", 
   assert.ok(loaded);
   assert.equal(loaded.customContextLength, 4096);
   assert.equal(loaded.disableVision, true);
-  // Missing fields read as unset, not a bogus default that would be pinned onto every load.
   assert.equal(loaded.loadMode, null);
   assert.equal(loaded.ctxCheckpoints, null);
   assert.equal(loaded.cacheRam, null);
 
-  // Over-stamping on re-save would lock out a build that can still read the record.
   assert.ok(savePerModelConfig(MODEL, VARIANT, loaded));
   assert.equal(onlyEntry().version, PRE_TUNING_CEILING);
 });
 
 test("only a record that actually carries tuning is stamped v5", () => {
-  // Annotated, not `as const`: a readonly tuple will not fit Partial<PerModelConfig>.
   const cases: [Partial<PerModelConfig>, number][] = [
     [{ kvCacheDtype: "q8_0" }, 1],
     [{ nBatch: 4096 }, 2],
@@ -150,7 +142,6 @@ test("only a record that actually carries tuning is stamped v5", () => {
 });
 
 test("a record with no tuning stays inside a pre-v5 build's reach", () => {
-  // Stamping every record v5 would quarantine the store from a downgraded build.
   store.clear();
   assert.ok(savePerModelConfig(MODEL, VARIANT, config({ nParallel: 8 })));
   assert.ok((onlyEntry().version as number) <= PRE_TUNING_CEILING);
@@ -185,7 +176,6 @@ test("a v5 record is out of a pre-v5 build's reach in the first place", () => {
 });
 
 test("every entry point declines a record stamped beyond this build", () => {
-  // Any missing guard lets an older client silently destroy a newer record.
   store.clear();
   assert.ok(savePerModelConfig(MODEL, VARIANT, config({ loadMode: "mmap" })));
   const map = readMap();
@@ -232,7 +222,6 @@ test("a tuning-only config is stored rather than deleted on the way in", () => {
 });
 
 test("the one-time backfill now uploads a tuning-only config", async () => {
-  // Counting the four makes the backfill mirror configs it used to skip; deliberate, add-only.
   store.clear();
   assert.ok(savePerModelConfig(MODEL, VARIANT, config({ cacheRam: -1 })));
 
@@ -262,7 +251,6 @@ test("the one-time backfill now uploads a tuning-only config", async () => {
 
   assert.equal(puts.length, 1, "the tuning-only config must be offered to the server");
   assert.equal(puts[0].cache_ram, -1);
-  // Fill, never replace: the server copy is the newer authority.
   assert.equal(puts[0].fill_absent_fields, true);
   assert.equal(puts[0].remove, false);
   assert.equal(store.get(BACKFILL_FLAG), "1", "a completed pass must not run again");
@@ -290,7 +278,6 @@ test("the backfill offers an Ollama tag's settings even after the v1 pass ran", 
 });
 
 test("the backfill offers non-GGUF weights, keyed by repo id, after the v2 pass ran", async () => {
-  // Uploaded under the snapshot path, the bare row would outrank the repo's and survive Forget.
   store.clear();
   store.set("unsloth_model_overrides_backfilled_v2", "1");
   const folder = "/Users/u/.lmstudio/models/mlx-community/Qwen3.5-4B-MLX-4bit";
@@ -331,7 +318,6 @@ test("the backfill offers non-GGUF weights, keyed by repo id, after the v2 pass 
 });
 
 test("an all-default config is still filtered out of the backfill", async () => {
-  // Otherwise every model the user ever opened is mirrored on first launch.
   store.clear();
   assert.ok(savePerModelConfig(MODEL, VARIANT, config()));
   assert.deepEqual(readMap(), {}, "a default config must not be written");
@@ -348,7 +334,6 @@ test("an all-default config is still filtered out of the backfill", async () => 
 });
 
 test("the eviction loop terminates when the budget needs a future record", () => {
-  // Future-schema entries are never evicted, so the loop must give up instead of hanging.
   for (const overBudget of [
     () => {
       const map: Record<string, unknown> = {};
@@ -376,7 +361,6 @@ test("the eviction loop terminates when the budget needs a future record", () =>
     writeMap(map);
     const untouched = store.get(STORAGE_KEY);
 
-    // Reaching here is the termination assertion; node:test does not report a hang.
     assert.equal(
       savePerModelConfig("unsloth/New-GGUF", VARIANT, config({ cacheRam: 1 })),
       false,
@@ -412,7 +396,6 @@ test("eviction takes the readable records and leaves the future ones", () => {
     version: 99,
     cacheRam: 7,
   });
-  // Eviction is silent, so the list is needed to forget the evicted model's server override.
   assert.deepEqual(evicted, [
     { modelId: "unsloth/Old-A-GGUF", ggufVariant: "Q4_K_M" },
     { modelId: "unsloth/Old-B-GGUF", ggufVariant: "Q4_K_M" },
@@ -437,7 +420,6 @@ test("a non-GGUF panel reads a row without its llama-server arguments", () => {
 });
 
 test("a row that carries no tuning leaves this browser's tuning standing", () => {
-  // The mirror is lossy both ways, so a missing server field is a gap, not a choice.
   const local = fromApiOverride({
     // biome-ignore lint/style/useNamingConvention: API schema
     load_mode: "mmap",
@@ -476,12 +458,10 @@ test("a row's tuning outranks this browser's for the fields it does carry", () =
   );
 
   assert.equal(hydrated.loadMode, "mlock");
-  // 0 is a value (cache off), so it must beat a local 4096 rather than read as absent.
   assert.equal(hydrated.cacheRam, 0);
 });
 
 test("a server value this build refuses falls to the app default, not the local one", () => {
-  // normalizeV1 clamps after the merge, so a refused server value cannot fall back to local.
   const local = fromApiOverride({
     // biome-ignore lint/style/useNamingConvention: API schema
     speculative_type: "dspark",
@@ -509,7 +489,6 @@ test("a server value this build refuses falls to the app default, not the local 
 });
 
 test("an out-of-range server value clamps rather than falling through", () => {
-  // Numeric knobs are clamped, not refused, so the row still wins.
   const local = fromApiOverride({
     // biome-ignore lint/style/useNamingConvention: API schema
     ctx_checkpoints: 64,
@@ -520,7 +499,6 @@ test("an out-of-range server value clamps rather than falling through", () => {
 });
 
 test("an empty server argument list clears a local list rather than being ignored", () => {
-  // [] is a tombstone blocking the server fallback; normalize collapses it to null, so reinstall.
   const local = fromApiOverride({
     // biome-ignore lint/style/useNamingConvention: API schema
     llama_extra_args: ["--numa", "distribute"],
@@ -530,12 +508,10 @@ test("an empty server argument list clears a local list rather than being ignore
   // biome-ignore lint/style/useNamingConvention: API schema
   const hydrated = fromApiOverride({ llama_extra_args: [] }, local);
   assert.deepEqual(hydrated.llamaExtraArgs, []);
-  // Distinct from "never read", which must stay omitted so the route keeps server flags.
   assert.notEqual(hydrated.llamaExtraArgs, undefined);
 });
 
 test("an empty server GPU list does not clear a local pin", () => {
-  // Deliberately unlike the tombstone: a row without ids says nothing about placement.
   const local = fromApiOverride({});
   local.selectedGpuIds = [1];
   local.selectedGpuIndexKind = "vulkan";
@@ -544,7 +520,6 @@ test("an empty server GPU list does not clear a local pin", () => {
   const hydrated = fromApiOverride({ gpu_ids: [] }, local);
   assert.deepEqual(hydrated.selectedGpuIds, [1]);
   assert.equal(hydrated.selectedGpuIndexKind, "vulkan");
-  // The pin travels with its namespace so a Vulkan ordinal is never read as a physical index.
   const sent = toApiOverride(local);
   assert.deepEqual(sent.gpu_ids, [1]);
   assert.equal(sent.gpu_index_kind, "vulkan");
@@ -579,7 +554,6 @@ for (const [storedKey, lookupKey, sameModel] of OVERRIDE_KEY_FOLDS) {
   });
 }
 
-// No renderer for the panel, so its effect is read off source.
 const PANEL = readFileSync(
   path.join(
     path.dirname(fileURLToPath(import.meta.url)),
@@ -590,12 +564,10 @@ const PANEL = readFileSync(
 );
 
 test("opening the panel ticks Remember for any model with a resolvable row", () => {
-  // Adoption ignores user intent; a guard needing it must change here, spelled term by term.
   const adoptGuard = [
     "if \\(",
     "resolvedRow &&",
     "serverConfig &&",
-    // An edit the other editor made before this read is already in configAtStart.
     "!isModelConfigDraftEdited\\(draftKey\\) &&",
     "perModelConfigsEqual\\(configRef\\.current, configAtStart\\) &&",
     "rememberRef\\.current === rememberAtStart",
@@ -606,19 +578,14 @@ test("opening the panel ticks Remember for any model with a resolvable row", () 
     PANEL,
     /replaceModelConfigDraft\(draftKey, serverConfig, \{\s*remember: true,\s*savedRemember: true,\s*\}\);/,
   );
-  // Local-only write; a default merge is a clear that must travel, so it is unconditional.
   assert.match(
     PANEL,
     /savePerModelConfig\(\s*configId,\s*target\.ggufVariant,\s*storedSpeculativeAuto\(rememberedConfig, !target\.isGguf\),/,
   );
-  // Clear evicted models first, or their server rows keep applying unforgettably.
   assert.match(PANEL, /for \(const dropped of hydrationEvicted\)[\s\S]*?return;/);
 });
 
-// Last, because it replaces the storage fake.
-
 test("a localStorage that throws degrades on every path instead of propagating", () => {
-  // Hydration ignores savePerModelConfig's result in a promise, so a throw is unhandled.
   const throwing: StorageFake = {
     getItem: () => {
       throw new Error("SecurityError");
@@ -654,7 +621,6 @@ test("the MLX drafter mirrors to the server and back", () => {
   // biome-ignore lint/style/useNamingConvention: API schema
   const row = { speculative_type: "auto", spec_draft_model: "o/d" };
   assert.equal(fromApiOverride(row).specDraftModel, "o/d");
-  // Without the flag the backend keeps a drafter the save cleared.
   const overrides = path.join(
     path.dirname(fileURLToPath(import.meta.url)),
     "../src/features/model-picker/api/model-overrides.ts",

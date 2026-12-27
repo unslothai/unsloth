@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ChatGPT subscription and NPU replies must end when their disconnect watcher survives cancel() (#7617)."""
-
 import asyncio
 from types import SimpleNamespace
 
@@ -15,8 +13,7 @@ from .test_npu_chat_route import _request, flm  # noqa: F401  (flm is a fixture)
 
 
 def _swallowing_is_disconnected(release):
-    """is_disconnected() at its worst under h11: the background watcher is parked in it whenever
-    cancel() lands, and absorbs it. Inline polls from the stream itself answer at once."""
+    """Under h11 the parked background watcher absorbs cancel(); inline polls answer at once."""
 
     async def is_disconnected():
         if not asyncio.current_task().get_coro().__qualname__.endswith("_watch_disconnect"):
@@ -53,7 +50,7 @@ async def _ends_within(
     finally:
         release.set()
         await asyncio.wait({task}, timeout = 5.0)
-        # Let abandoned watchers see the release and exit before the loop closes.
+        # Let abandoned watchers exit before the loop closes.
         await asyncio.sleep(0.05)
 
 
@@ -88,7 +85,7 @@ def _codex_provider(monkeypatch):
 
         def stream(self, **_kwargs):
             async def _stream():
-                # Upstream takes a moment, so the watcher is polling by the time the reply ends.
+                # Delay so the watcher is polling when the reply ends.
                 await asyncio.sleep(0.2)
                 yield 'data: {"type":"response.output_text.delta","delta":"hi"}'
                 yield 'data: {"type":"response.completed"}'

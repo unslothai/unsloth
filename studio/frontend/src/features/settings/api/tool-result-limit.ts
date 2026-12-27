@@ -8,7 +8,6 @@ const ROUTE = "/api/settings/tool-result-limit";
 
 export const DEFAULT_TOOL_RESULT_MAX_CHARS = 16000;
 
-// Offered in Settings > Chat; a value saved through the API or set by the env var is shown beside them.
 export const TOOL_RESULT_LIMIT_CHOICES = [
   4000, 8000, 16000, 32000, 64000, 128000, 200000,
 ] as const;
@@ -46,7 +45,6 @@ export function toolResultLimitFromApi(
   };
 }
 
-/** The presets inside the server's range, plus the current value when it is not one of them. */
 export function toolResultLimitChoices(
   settings: ToolResultLimitSettings,
 ): number[] {

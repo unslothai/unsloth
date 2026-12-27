@@ -192,8 +192,7 @@ def test_cancel_stops_worker_registered_after_initial_lookup(monkeypatch, downlo
 
 
 def test_a_failed_token_resolution_downloads_anonymously(monkeypatch, download):
-    """The ambient lookup is a fallback, so losing it must not fail a download that needed no
-    credential. Before it existed this branch was an os.environ read and could not raise."""
+    """The ambient token lookup is a fallback and must not fail."""
 
     def resolve(token):
         raise RuntimeError("fixture token exchange failed")

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// What the app knows about one connected model, read via the same resolvers as the composer chips.
-
 import {
   Dialog,
   DialogContent,
@@ -57,6 +55,7 @@ export function ConnectedModelInfoDialog({
   modelId,
   displayName,
   providerName,
+  providerId,
   providerType,
   apiType,
   baseUrl,
@@ -68,14 +67,13 @@ export function ConnectedModelInfoDialog({
   modelId: string;
   displayName: string;
   providerName: string;
+  providerId?: string;
   providerType: string;
   apiType?: ProviderApiType;
   baseUrl?: string | null;
-  /** A vLLM connection flagged as serving a reasoning model: the only signal a self-host gives. */
   isReasoningProvider?: boolean;
   reasoningConfig?: CustomReasoningConfig;
 }) {
-  // The catalogue can land after this renders.
   useSyncExternalStore(subscribeModelCatalog, modelCatalogVersion);
   const entry = resolveModelCatalogEntry(providerType, modelId);
   const marks = connectedModelMarks({
@@ -85,12 +83,12 @@ export function ConnectedModelInfoDialog({
     apiType,
   });
   const reasoning = getExternalReasoningCapabilities(providerType, modelId, {
+    id: providerId,
     isReasoningProvider,
     reasoningConfig,
     baseUrl,
     apiType,
   });
-  // "none" is the off switch, not a rung; list levels only where a level is sent.
   const takesEffort = externalReasoningTakesEffort(reasoning);
   const effortLevels = takesEffort
     ? reasoning.reasoningEffortLevels.filter((level) => level !== "none")
@@ -121,10 +119,9 @@ export function ConnectedModelInfoDialog({
 
         <div className="-mt-2 divide-y divide-border/50">
           <Field label="Model ID">
-            {/* break-all, not break-words: an id has no spaces to break at. */}
             <span className="break-all font-mono">{modelId}</span>
           </Field>
-          <Field label="Connection">{providerName}</Field>
+          <Field label="Provider">{providerName}</Field>
           {baseUrl ? (
             <Field label="Endpoint">
               <span className="break-all font-mono">{baseUrl}</span>
@@ -147,7 +144,7 @@ export function ConnectedModelInfoDialog({
             {publishedMaxOutput ? (
               <span className="tabular-nums">{tokens(publishedMaxOutput)}</span>
             ) : (
-              <Unset>Follows the connection</Unset>
+              <Unset>Follows the provider</Unset>
             )}
           </Field>
           <Field label="Reasoning">

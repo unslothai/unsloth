@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Image / encoder group-offload tiers pin up front through the slab arena, and the pin plan prices the slabs."""
-
 import inspect
 
 import pytest
@@ -25,7 +23,7 @@ def unpinned_slabs(monkeypatch):
 
 
 def _weights():
-    # Flux-like shapes: per-tensor pinning rounds 3072x12288 bf16 (72 MiB) up to 128 MiB
+    # Per-tensor pinning rounds 3072x12288 bf16 (72 MiB) up to 128 MiB.
     return [
         torch.zeros(3072, 12288, dtype = torch.bfloat16),
         torch.zeros(12288, 3072, dtype = torch.bfloat16),
@@ -57,7 +55,6 @@ def test_a_small_module_does_not_reserve_a_whole_slab(unpinned_slabs):
         arena.pin(w)
     assert payload <= arena.reserved_bytes <= payload * 1.25
     assert arena.reserved_bytes == arena_mod.arena_reserved_bytes(weights)
-    # without a size hint the whole first slab is taken, as before
     assert (
         arena_mod.PinnedArena()._take(16).untyped_storage().nbytes() == arena_mod.DEFAULT_SLAB_BYTES
     )
@@ -70,7 +67,7 @@ def test_estimate_prices_unpackable_tensors_per_tensor():
 
 
 def test_device_resident_tensors_are_priced_per_tensor():
-    # _to_cpu hands a tensor that is not on the CPU (a resident denoiser) to the stock per-tensor pin
+    # _to_cpu gives non-CPU tensors to the stock per-tensor pin.
     t = torch.empty(300, 500, device = "meta")
     assert arena_mod.packable_bytes([t]) == 0
     assert arena_mod.arena_reserved_bytes([t]) == arena_mod._pow2_ceil(t.numel() * 4)
@@ -114,7 +111,7 @@ def test_packed_apply_packs_only_an_up_front_pin(monkeypatch, unpinned_slabs, kw
     stock = go.ModuleGroup.__dict__["_to_cpu"]
     monkeypatch.setattr(dm, "host_pinning_allowed", lambda *a, **k: True)
     if not packed:
-        # an unpacked apply must reach the stock host copy; stub its pin so no CUDA is needed
+        # Stub the stock pin so no CUDA is needed.
         monkeypatch.setattr(torch.Tensor, "pin_memory", lambda self: self.clone())
     calls = []
     net = torch.nn.Linear(64, 32)
@@ -125,7 +122,7 @@ def test_packed_apply_packs_only_an_up_front_pin(monkeypatch, unpinned_slabs, kw
         payload = sum(p.numel() * p.element_size() for p in net.parameters())
         assert net._unsloth_pin_arena_bytes[0] == payload
         for p, copy in net._copies.items():
-            assert p.data_ptr() == copy.data_ptr()  # re-pointed at the slab view
+            assert p.data_ptr() == copy.data_ptr()
     else:
         assert not hasattr(net, "_unsloth_pin_arena_bytes")
         assert not unpinned_slabs
@@ -145,7 +142,6 @@ def test_packed_apply_respects_integrated_gpus(monkeypatch, unpinned_slabs):
 
 
 def test_every_up_front_group_offload_apply_goes_through_the_arena():
-    """The tiers that pin a whole module up front call the packed apply, and size the plan from the slabs."""
     sources = {
         name: inspect.getsource(getattr(dm, name))
         for name in (
@@ -162,3 +158,64 @@ def test_every_up_front_group_offload_apply_goes_through_the_arena():
     from core.inference import diffusion as d
 
     assert "_apply_group_offloading_packed(" in inspect.getsource(d._offload_controlnet_module)
+
+
+@pytest.mark.parametrize(
+    "cap_kib, packed",
+    [(0, ()), (512, (1, 2)), (900, (1, 2, 5)), (1024, (1, 2, 4, 5))],
+)
+def test_klein_stream_pins_prefer_both_streams_then_decode_restore(unpinned_slabs, cap_kib, packed):
+    go = pytest.importorskip("diffusers.hooks.group_offloading")
+    x = torch.randn(2, 256)
+    groups = []
+    for resident in (True, False, False, True, True, False):
+        layer = torch.nn.Linear(256, 256, bias = False)
+        group = go.ModuleGroup(
+            [layer],
+            torch.device("cpu"),
+            torch.device("cpu"),
+            layer,
+            stream = object(),
+            record_stream = True,
+            low_cpu_mem_usage = True,
+        )
+        group._unsloth_resident = resident
+        if resident:
+            layer.weight.data = layer.weight.detach().clone()
+        groups.append(group)
+
+    def pointers(g):
+        param, src = next(iter(g.cpu_param_dict.items()))
+        return param.data_ptr(), src.data_ptr()
+
+    expected = [g.modules[0](x).detach() for g in groups]
+    before = [pointers(g) for g in groups]
+    dm._pin_rocm_klein_groups(groups[:3], groups[3:], cap_kib << 10)
+    assert sum(unpinned_slabs) <= cap_kib << 10
+    for i, g in enumerate(groups):
+        live, host = pointers(g)
+        assert (host != before[i][1]) == (i in packed)
+        assert live == (before[i][0] if g._unsloth_resident else host)
+        g.offload_()
+        assert pointers(g) == (host, host)
+        assert torch.equal(g.modules[0](x), expected[i])
+
+
+def test_klein_stream_pins_scope(monkeypatch):
+    from types import SimpleNamespace
+    from core.inference import rocm_bf16
+
+    dit = type("Flux2Transformer2DModel", (torch.nn.Module,), {"inner_dim": 3072})()
+    enc = type("Qwen3ForCausalLM", (torch.nn.Module,), {"dtype": torch.bfloat16})()
+    pipe = SimpleNamespace(transformer = dit, text_encoder = enc)
+    device = torch.device("cuda:2")
+    monkeypatch.setattr(dm.sys, "platform", "linux")
+    monkeypatch.setattr(dm, "is_rocm_torch", lambda _: True)
+    monkeypatch.setattr(dm, "_denoiser_is_dense_bf16", lambda _: True)
+    monkeypatch.setattr(
+        rocm_bf16, "_device_gfx_arch", lambda _, i: "gfx1200" if i == 2 else "gfx1151"
+    )
+    assert dm._rocm_klein_stream_pins(pipe, device)
+    assert not dm._rocm_klein_stream_pins(pipe, torch.device("cuda:0"))
+    monkeypatch.setenv("UNSLOTH_ROCM_KLEIN_STREAM_PINS", "0")
+    assert not dm._rocm_klein_stream_pins(pipe, device)

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A managed account's provider URL policy sees through NAT64, and the IPv6 metadata services stay
-refused with the owner's private-URL switch on."""
-
 import threading
 
 import pytest

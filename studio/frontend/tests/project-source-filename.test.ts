@@ -5,8 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { installLocalStorageFake, registerStoreStubResolver } from "./helpers/kit.ts";
 
-// save-markdown-source reaches lib/toast and the auth barrel through rag-api,
-// both .tsx node's type stripping cannot load.
+// rag-api imports .tsx node cannot load.
 installLocalStorageFake();
 registerStoreStubResolver();
 

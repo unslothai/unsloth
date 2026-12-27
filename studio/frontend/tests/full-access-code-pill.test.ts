@@ -19,6 +19,9 @@ const { settingsHttp } = await import("./helpers/store-stubs/settings-http.ts");
 const { threadRows } = await import(
   "./helpers/store-stubs/chat-history-storage.ts"
 );
+const { useExternalProvidersStore } = await import(
+  "../src/features/chat/stores/external-providers-store.ts"
+);
 
 const STORE_URL = new URL(
   "../src/features/chat/stores/chat-runtime-store.ts",
@@ -124,8 +127,46 @@ test("a Code click under Full access is the user's and survives leaving it", asy
   assert.equal(localStorageFake.get(CODE_KEY), "true");
 });
 
+function connect(
+  id: string,
+  providerType: string,
+  baseUrl: string,
+  apiType?: "chat_completions" | "responses",
+) {
+  useExternalProvidersStore.setState({
+    providers: [
+      { id, providerType, name: id, baseUrl, apiType, models: [], createdAt: 0, updatedAt: 0 },
+    ],
+  });
+}
+
 test("Full access does not turn on an external provider's code sandbox", async () => {
-  const { on, state } = await freshStore(false, EXTERNAL);
+  for (const [type, baseUrl, apiType] of [
+    ["anthropic", "https://api.anthropic.com"],
+    ["openai", "https://api.openai.com/v1"],
+    ["custom", "https://api.openai.com/v1", "responses"],
+  ] as const) {
+    connect("anthropic", type, baseUrl, apiType);
+    const { on, state } = await freshStore(false, EXTERNAL);
+    pick(state(), "full");
+    assert.equal(on(), false, type);
+  }
+});
+
+test("Full access turns Code on for a self-hosted endpoint, which has no sandbox of its own", async () => {
+  for (const type of ["custom", "vllm", "ollama", "llama_cpp"]) {
+    connect("basalt", type, "http://127.0.0.1:8080/v1");
+    const { on, state } = await freshStore(false, "external::basalt::Qwen4-35B-A3B");
+    pick(state(), "full");
+    assert.equal(on(), true, type);
+    pick(state(), "auto");
+    assert.equal(on(), false, type);
+  }
+});
+
+test("Full access grants nothing to a connection that is not loaded yet", async () => {
+  useExternalProvidersStore.setState({ providers: [] });
+  const { on, state } = await freshStore(false, "external::basalt::Qwen4-35B-A3B");
   pick(state(), "full");
   assert.equal(on(), false);
 });

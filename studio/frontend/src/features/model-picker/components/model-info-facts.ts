@@ -16,9 +16,7 @@ const PARAMS = new Intl.NumberFormat("en", {
   maximumFractionDigits: 1,
 });
 
-/** The Hub repo behind a model id or HF cache snapshot path; null for other local paths. */
 export function hubRepoIdFor(modelId: string): string | null {
-  // A bare repo id is kept as is: Hub repos may end in .gguf, which publicModelId reads as a file.
   const repoId = HUB_REPO_RE.test(modelId) ? modelId : publicModelId(modelId);
   return HUB_REPO_RE.test(repoId) ? repoId : null;
 }
@@ -34,7 +32,6 @@ function formatDate(value: string | undefined): string | null {
     : null;
 }
 
-/** Label/value rows for the Model info group; unknown fields are left out, except the license. */
 export function modelInfoFacts(model: HfModelResult): [string, string][] {
   const access = [
     model.gated ? "Gated" : null,
@@ -45,7 +42,6 @@ export function modelInfoFacts(model: HfModelResult): [string, string][] {
   const rows: [string, string | null][] = [
     ["License", detectLicense(model.tags) ?? "Not specified"],
     ["Parameters", model.totalParams ? PARAMS.format(model.totalParams) : null],
-    // Summed from the stored dtypes, so a quantized checkpoint reports its own size.
     [
       "Size (estimated)",
       model.estimatedSizeBytes ? formatBytes(model.estimatedSizeBytes) : null,

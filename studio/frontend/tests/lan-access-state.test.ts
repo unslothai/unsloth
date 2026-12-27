@@ -4,7 +4,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-// lan-access-section.tsx pulls in hugeicons, so runtime tests stay on pure helpers.
 import {
   type ApiLanAccessStatus,
   type LanAccessStatus,
@@ -18,8 +17,10 @@ import {
   lanAccessPortReadOnly,
   lanAccessStopDisconnectsOrigin,
   lanApiUrls,
+  lanUnreachable,
   normalizeLanAccessStatus,
   sameLanAccessAddresses,
+  silentLanUrlMessage,
   staleLanUrls,
   validLanAccessPort,
 } from "../src/features/settings/api/lan-access-state.ts";
@@ -86,6 +87,8 @@ test("normalize maps every snake_case field onto its camelCase name", () => {
     state: "online",
     urls: [LAN, SECOND],
     publicUrls: [],
+    silentUrls: [],
+    firewallProgram: null,
     error: null,
     autoStart: true,
 
@@ -467,8 +470,6 @@ test("custom LAN ports accept only whole ports in range", () => {
   }
 });
 
-// lanAccessStopDisconnectsOrigin: a false negative leaves the page polling a killed origin.
-
 test("stop-disconnects matches any of the bound addresses", () => {
   assert.equal(lanAccessStopDisconnectsOrigin([LAN, SECOND], SECOND), true);
   assert.equal(lanAccessStopDisconnectsOrigin([LAN], LAN), true);
@@ -532,7 +533,7 @@ function blocked(
 }
 
 test("every block reason the backend can emit has a message", () => {
-  // mirrors the block_reason chain in utils/lan_access_settings.py
+  // Mirrors the block_reason chain in utils/lan_access_settings.py.
   const reasons = [
     "server_starting",
     "colab",
@@ -591,7 +592,6 @@ test("an empty wildcard bind is distinct from a missing bind field", () => {
 });
 
 test("a backend that omits the bind host still explains the block", () => {
-  // Fixed text with nothing to interpolate, so the sentence itself is the contract.
   assert.equal(
     lanAccessBlockMessage(blocked("launch_managed"), false),
     "This launch already puts Unsloth on the network.",
@@ -614,7 +614,6 @@ test("an unknown or absent reason yields no message", () => {
 });
 
 test("every listener failure the backend can raise has a message", () => {
-  // mirrors the RuntimeError reasons in lan_access.start_lan_listener
   for (const error of [
     "no_lan_address",
     "bind_failed",
@@ -655,4 +654,43 @@ test("a settings listener flags addresses no longer on this machine", () => {
   assert.deepEqual(staleLanUrls(s), [LAN]);
   assert.deepEqual(staleLanUrls({ ...s, managedBy: "launch" }), []);
   assert.deepEqual(staleLanUrls({ ...s, availableAddresses: [] }), []);
+});
+
+test("the LAN section exposes a Restart action that posts to /restart", () => {
+  assert.match(SECTION_SOURCE, /restartLanAccess/);
+  assert.match(
+    SECTION_SOURCE,
+    /picks up new ones \(for example a VPN that connects later\)/,
+  );
+  const apiSource = readSrc("features/settings/api/lan-access.ts");
+  assert.match(apiSource, /requestLanAccess\("\/restart"/);
+});
+
+test("a listener the macOS firewall blocks is not shown as online", () => {
+  const blocked = normalizeLanAccessStatus(
+    apiStatus({
+      state: "online",
+      urls: [LAN, SECOND],
+      // biome-ignore lint/style/useNamingConvention: API schema
+      silent_urls: [LAN, SECOND],
+      // biome-ignore lint/style/useNamingConvention: API schema
+      firewall_program: "python3.13",
+    }),
+  );
+  assert.equal(lanUnreachable(blocked), true);
+  assert.match(silentLanUrlMessage(blocked), /macOS firewall/);
+  assert.match(silentLanUrlMessage(blocked), /“python3\.13”, choose Allow/);
+
+  assert.equal(lanUnreachable({ ...blocked, silentUrls: [LAN] }), false);
+  assert.equal(lanUnreachable({ ...blocked, silentUrls: [] }), false);
+  assert.equal(lanUnreachable(null), false);
+});
+
+test("a backend without the reply check reads as reachable", () => {
+  const s = normalizeLanAccessStatus(
+    apiStatus({ state: "online", urls: [LAN] }),
+  );
+  assert.deepEqual(s.silentUrls, []);
+  assert.equal(s.firewallProgram, null);
+  assert.equal(lanUnreachable(s), false);
 });

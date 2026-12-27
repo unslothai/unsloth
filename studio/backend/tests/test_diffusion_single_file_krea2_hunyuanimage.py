@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""diffusers has no single-file converter for Krea 2 or HunyuanImage 2.1 ComfyUI files."""
-
 from __future__ import annotations
 
 import json
@@ -70,14 +68,14 @@ def _class(name):
 def _tiny(name, cfg):
     torch.manual_seed(0)
     model = _class(name)(**cfg)
-    # Unique values everywhere, so a misplaced row or a swapped half cannot compare equal by accident.
+    # Unique values, so a misplaced row or swapped half cannot compare equal by accident.
     with torch.no_grad():
         for p in model.parameters():
             p.copy_(torch.randn_like(p))
     return model.eval()
 
 
-# ------------------------------------------------- inverse maps: diffusers -> original, from the real headers
+# Inverse maps, diffusers to original layout, taken from the real files' headers.
 
 _KREA2_INV_BLOCK = {
     "attn.to_q.weight": "attn.wq.weight",
@@ -180,7 +178,6 @@ def hy_original(sd: dict, hidden: int, comfy_names: bool) -> dict:
     if "time_guidance_embed.timestep_embedder_r.linear_1.weight" in sd:
         emb("time_r_in", "time_guidance_embed.timestep_embedder_r")
     emb("txt_in.t_embedder", "context_embedder.time_text_embed.timestep_embedder")
-    # c_embedder has its own naming in the reference repo: linear_1 / linear_2
     for p in ("weight", "bias"):
         a, b = ref_or_comfy(("linear_1", "linear_2"), ("in_layer", "out_layer"))
         put(
@@ -275,7 +272,7 @@ def hy_original(sd: dict, hidden: int, comfy_names: bool) -> dict:
             take(f"{s}attn.norm_k.weight"),
         )
 
-    assert used == set(sd), sorted(set(sd) - used)[:5]  # the inverse covers the whole model
+    assert used == set(sd), sorted(set(sd) - used)[:5]
     if comfy_names:
         out = {"model.model." + k: v for k, v in out.items()}
     return out
@@ -290,11 +287,7 @@ def _assert_round_trip(model, converted):
     for key, value in want.items():
         assert tuple(converted[key].shape) == tuple(value.shape), key
         assert torch.equal(converted[key], value), key
-    # And the model takes it strictly.
     model.load_state_dict(converted, strict = True)
-
-
-# ------------------------------------------------------------------------------------------ key maps, strict
 
 
 def test_krea2_original_layout_round_trips_bit_identical():
@@ -330,12 +323,11 @@ def test_hunyuanimage_original_layouts_round_trip_bit_identical(comfy_names, dis
     _assert_round_trip(
         model, conv.hunyuanimage_checkpoint_to_diffusers(checkpoint = original, config = cfg)
     )
-    # Without a config the hidden size is read off img_in.
     _assert_round_trip(model, conv.hunyuanimage_checkpoint_to_diffusers(checkpoint = original))
 
 
 def test_hunyuanimage_final_modulation_halves_swap():
-    """The one reorder: the original final layer holds (shift, scale), diffusers' norm_out reads (scale, shift)."""
+    """The original final layer holds (shift, scale); diffusers' norm_out reads (scale, shift)."""
     shift, scale = torch.full((4, 3), 1.0), torch.full((4, 3), 2.0)
     out = conv.hunyuanimage_checkpoint_to_diffusers(
         checkpoint = {
@@ -367,13 +359,9 @@ def test_unknown_keys_are_refused_not_dropped():
         )
 
 
-# --------------------------------------------------------------------------------- row-only, on every weight
-
-
 @pytest.mark.parametrize("family", ["krea2", "hy_ref", "hy_comfy_distilled"])
 def test_every_2d_weight_is_a_whole_row_gather(family):
-    """What the ComfyUI int8 / fp8 loader needs: each output row is exactly one source row of one layer,
-    every source row lands exactly once, and no column moves. Checked with that loader's own decoder."""
+    """The ComfyUI int8 / fp8 loader needs each output row to be exactly one source row, columns unmoved."""
     if family == "krea2":
         model = _tiny("Krea2Transformer2DModel", KREA2_CFG)
         original = krea2_original(model.state_dict())
@@ -415,9 +403,6 @@ def _int8_rows(weight, group = None):
 
 
 def test_comfy_int8_krea2_file_loads_with_codes_exact(tmp_path, monkeypatch):
-    """A Krea 2 int8_tensorwise file in the real ComfyUI layout through Studio's ComfyUI loader with the
-    real converter: every int8 layer converts (the loader refuses a non-row-only converter), and each
-    dequantized diffusers weight equals its own source codes times its own scales."""
     cls = _class("Krea2Transformer2DModel")
     model = _tiny("Krea2Transformer2DModel", KREA2_CFG)
     original = krea2_original(model.state_dict())
@@ -458,8 +443,7 @@ def test_comfy_int8_krea2_file_loads_with_codes_exact(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("fmt", ["float8_e4m3fn", "float8_e5m2"])
 def test_plain_fp8_krea2_file_keeps_its_linears_fp8_and_widens_exactly(tmp_path, monkeypatch, fmt):
-    """A plain (unscaled) fp8 file: with fp8_storage every Linear weight stays 1 byte per element and the forward
-    rebuilds exactly the bf16 weight the load-time cast held (fp8 values are exact in bf16), so outputs match."""
+    """fp8 values are exact in bf16, so outputs must match the load-time cast."""
     cls = _class("Krea2Transformer2DModel")
     model = _tiny("Krea2Transformer2DModel", KREA2_CFG)
     fp8 = getattr(torch, fmt)
@@ -501,7 +485,6 @@ def test_plain_fp8_krea2_file_keeps_its_linears_fp8_and_widens_exactly(tmp_path,
 
 @pytest.mark.parametrize("prefix", ["", "model.model.", "diffusion_model."])
 def test_plain_krea2_file_loads_like_the_base_repo(tmp_path, monkeypatch, prefix):
-    """Plain bf16 ComfyUI file loads strictly, with _keep_in_fp32_modules norms kept in float32."""
     cls = _class("Krea2Transformer2DModel")
     model = _tiny("Krea2Transformer2DModel", KREA2_CFG)
     path = tmp_path / "krea2_tiny_bf16.safetensors"
@@ -549,9 +532,6 @@ def test_the_single_file_branch_uses_studio_loader_only_without_from_single_file
     )
 
 
-# ------------------------------------------------------------------------------------------- family wiring
-
-
 def test_both_classes_register_and_resolve(monkeypatch):
     from diffusers.loaders import single_file_model as sfm
 
@@ -564,7 +544,6 @@ def test_both_classes_register_and_resolve(monkeypatch):
     assert sfm.SINGLE_FILE_LOADABLE_CLASSES["Krea2Transformer2DModel"]["checkpoint_mapping_fn"] is (
         conv.krea2_checkpoint_to_diffusers
     )
-    # The ComfyUI loader's lookup, which raised "has no single-file converter" before.
     fn, _ = cq._mapping(diffusers.HunyuanImageTransformer2DModel)
     assert fn is conv.hunyuanimage_checkpoint_to_diffusers
 
@@ -613,7 +592,6 @@ def test_hunyuanimage_distilled_file_gets_its_own_config_and_shift():
 
 
 def test_distilled_single_file_drops_the_base_cfg_guiders():
-    """A guidance-distilled transformer on the base repo must not inherit its two CFG guiders."""
     import inspect
 
     source = inspect.getsource(studio)
@@ -624,9 +602,7 @@ def test_distilled_single_file_drops_the_base_cfg_guiders():
     assert gate < source.index("pipe = pipeline_cls.from_pretrained(\n", gate)
 
 
-# ------------------------------------------------------------------ the real files' headers, when cached
-
-# The suite isolates HF_HUB_CACHE, so the real files are opted into by naming a hub cache that holds them.
+# The suite isolates HF_HUB_CACHE, so real files are opted in by naming a hub cache that holds them.
 _REAL_HUB_ENV = "UNSLOTH_TEST_REAL_HF_HUB_CACHE"
 
 

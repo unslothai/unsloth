@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_TOKEN_BUDGET keeps TRL's per-forward ratio metrics (token accuracy, entropy) equal to an
-unsplit step when a micro-batch is split into unequal chunks. CPU only."""
-
 from __future__ import annotations
 
 import contextlib
@@ -33,13 +30,12 @@ class _Accelerator:
 
 
 def _token_stats(input_ids):
-    # Stand-ins for the model: a token is "predicted correctly" when even, its entropy is its id.
+    # Model stand-ins: a token is correct when even, and its entropy is its id.
     return (input_ids % 2 == 0).double(), input_ids.double()
 
 
 class _TRL022Trainer:
-    """TRL 0.22.2 SFTTrainer.compute_loss metrics: accuracy over shifted labels != -100, entropy over
-    the attention mask."""
+    """TRL 0.22.2: accuracy over shifted labels != -100, entropy over the attention mask."""
 
     num_virtual_tokens = 0
 
@@ -73,7 +69,7 @@ class _TRL022Trainer:
 
 
 class _TRL1Trainer(_TRL022Trainer):
-    """TRL 1.x SFTTrainer.compute_loss metrics: both ratios over the fused head's label_mask."""
+    """TRL 1.x: both ratios use the fused head's label_mask."""
 
     def compute_loss(self, inputs):
         correct, entropy = _token_stats(inputs["input_ids"])
@@ -118,7 +114,6 @@ def test_split_metrics_match_unsplit_step(monkeypatch, trainer_cls):
     tb.install_token_budget(trainer)
     chunks = tb.split_batch_by_token_budget(dict(batch), 36)
     assert len(chunks) > 1 and len({c["input_ids"].shape[0] for c in chunks}) > 1
-    # Two steps: one entry per micro-batch, each weighted like the unsplit forward.
     trainer.training_step(None, dict(batch), 10)
     trainer.training_step(None, dict(batch), 10)
     assert trainer._unsloth_token_budget_splits == 2
@@ -153,8 +148,6 @@ def test_trainers_without_metrics_still_split(monkeypatch):
 
 
 class _DelegatingTRL1Trainer(_TRL1Trainer):
-    """A user subclass of a TRL 1.x trainer whose compute_loss only delegates to super()."""
-
     def compute_loss(self, inputs):
         return super().compute_loss(inputs)
 
@@ -226,7 +219,7 @@ def test_multi_process_leaves_entries_unfolded(monkeypatch):
 
 
 class _TRL13Trainer(_TRL022Trainer):
-    """TRL 1.3 SFTTrainer.compute_loss metrics: entropy over shift_labels != -100, no label_mask."""
+    """TRL 1.3: entropy over shift_labels != -100, no label_mask."""
 
     def compute_loss(self, inputs):
         correct, entropy = _token_stats(inputs["input_ids"])
@@ -240,7 +233,7 @@ class _TRL13Trainer(_TRL022Trainer):
 
 
 class _TRL114Trainer(_TRL022Trainer):
-    """TRL 1.4 to 1.14 chunked_nll metrics: the patched forward returns entropy_sum / num_valid_tokens."""
+    """TRL 1.4 to 1.14: chunked_nll, the patched forward returns entropy_sum / num_valid_tokens."""
 
     def compute_loss(self, inputs):
         correct, entropy = _token_stats(inputs["input_ids"])
@@ -257,7 +250,6 @@ class _TRL114Trainer(_TRL022Trainer):
 
 
 def _label_gap_batch():
-    # Supervised labels are a strict subset of attended tokens, so label and attention weights differ.
     batch = _padded_batch()
     batch["labels"][:, :2] = -100
     return batch
@@ -286,8 +278,6 @@ def test_trl13_to_114_entropy_weighted_by_labels(monkeypatch, trainer_cls):
 
 
 class _UnknownEntropyTrainer(_TRL022Trainer):
-    """Metric code that matches no known TRL entropy implementation."""
-
     def compute_loss(self, inputs):
         correct, entropy = _token_stats(inputs["input_ids"])
         self._metrics["train"]["entropy"].append(float(entropy.mean()))
@@ -302,7 +292,7 @@ def test_unknown_entropy_code_leaves_entries_unfolded(monkeypatch):
 
 
 class _AmbiguousEntropyTrainer(_TRL022Trainer):
-    """Custom metric code naming an attention-weighted numerator entropy_sum: both signatures."""
+    """Matches both the label-weighted and attention-weighted entropy signatures."""
 
     def compute_loss(self, inputs):
         correct, entropy = _token_stats(inputs["input_ids"])

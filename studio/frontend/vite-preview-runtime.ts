@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// React preview libraries: IIFEs registering namespaces in `globalThis.__unslothModules`; all but
-// `react` read React from it (one React per page). Hashed names come from the virtual manifest:
-// `/assets` caches as immutable, so an unhashed manifest file would go stale.
+// `/assets` caches as immutable, so hashed names come from a virtual manifest.
 
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -14,17 +12,14 @@ import type { rolldown } from "rolldown";
 import type { Plugin } from "vite";
 
 export interface PreviewRuntimeManifest {
-  /** File name -> where it is served (relative to the app base, no leading slash), its exact UTF-8 size, and the package version it was built from. */
+  /** url is relative to the app base (no leading slash); bytes is the exact UTF-8 size. */
   files: Record<string, { url: string; bytes: number; version: string }>;
-  /** Import specifier -> the file name that registers it. */
   modules: Record<string, string>;
-  /** The file name of the Tailwind classic script. It is not importable. */
   tailwind: string;
 }
 
 export type PreviewRuntimeFile = {
   name: string;
-  /** Path inside the build output, e.g. `assets/preview-runtime/react.0123456789.js`. */
   fileName: string;
   code: string;
 };
@@ -41,7 +36,6 @@ export const PREVIEW_RUNTIME_REGISTRY = "__unslothModules";
 export const PREVIEW_RUNTIME_DIR = "preview-runtime";
 export const MANIFEST_MODULE = "virtual:preview-runtime-manifest";
 
-/** Provided by the `react` file and read back from the registry by every other file. */
 const SHARED = [
   "react",
   "react/jsx-runtime",
@@ -82,14 +76,11 @@ export const PREVIEW_RUNTIME_SPECS: readonly PreviewRuntimeSpec[] = [
   },
 ];
 
-// Previews have no 'unsafe-eval': only these global-object fallbacks (dead in browsers) may
-// evaluate strings, at exactly the measured count per file, or the build fails.
+// Previews have no 'unsafe-eval': only dead global-object fallbacks may eval strings, at exact per-file counts.
 const EVAL_PATTERN = /\beval\s*\(|\bnew\s+Function\b|(?<![\w$.])Function\s*\(/;
-/** `Function("return this")`, in whichever quotes the minifier picked (it prints backticks). */
 const EVAL_ALLOWED = /(?<![\w$.])Function\((["'`])return this\1\)/g;
 const EVAL_ALLOWED_COUNT: Record<string, number> = {
-  // es-toolkit's and decimal.js-light's global fallbacks.
-  recharts: 2,
+  recharts: 1,
 };
 
 const ENTRY = "\0preview-runtime-entry";
@@ -99,7 +90,6 @@ const REACT_INTERNALS =
 const OWNING_PACKAGE =
   /^(.*[\\/]node_modules[\\/])((?:@[^\\/]+[\\/])?[^\\/]+)[\\/]/;
 
-/** Rolldown from the frontend's own node_modules, so a config loaded from another directory finds it too. */
 async function loadRolldown(root: string): Promise<typeof rolldown> {
   const entry = createRequire(path.join(root, "package.json")).resolve("rolldown");
   return ((await import(pathToFileURL(entry).href)) as { rolldown: typeof rolldown }).rolldown;
@@ -115,7 +105,6 @@ function packageVersion(root: string, name: string): string {
   ).version;
 }
 
-/** One comment line naming every bundled package, in place of the per-module legal comments. */
 function licenseBanner(packages: Map<string, string>): string {
   const names = [...packages.entries()]
     .map(([name, rest]) => `${name}@${rest}`)
@@ -148,15 +137,12 @@ function entrySource(modules: Record<string, string>): string {
     `const r = (globalThis.${PREVIEW_RUNTIME_REGISTRY} ??= Object.create(null));`,
   ];
   Object.entries(modules).forEach(([specifier, from], i) => {
-    // A namespace import keeps every export. For a CommonJS package (react, react-dom) the
-    // namespace is its exports object's keys plus `default` set to that object.
     imports.push(`import * as m${i} from ${JSON.stringify(from)};`);
     registers.push(`r[${JSON.stringify(specifier)}] = m${i};`);
   });
   return [...imports, ...registers].join("\n");
 }
 
-/** Throws a build error naming the offending text when a file evaluates strings. */
 export function checkNoEval(name: string, code: string): void {
   const allowed = code.match(EVAL_ALLOWED)?.length ?? 0;
   const expected = EVAL_ALLOWED_COUNT[name] ?? 0;
@@ -203,8 +189,7 @@ async function bundleOne(
         load: (id) => (id === ENTRY ? source : null),
       },
       {
-        // React comes from the registry as a CommonJS shim, so both ESM imports and the
-        // `require("react")` inside CommonJS dependencies (use-sync-external-store) reach it.
+        // A CommonJS shim, so both ESM imports and require("react") reach React.
         name: "preview-runtime-shared",
         resolveId: (id) =>
           !ownsReact && SHARED.includes(id) ? `${SHARED_PREFIX}${id}` : null,
@@ -223,7 +208,6 @@ async function bundleOne(
       },
     ],
     onLog(level, log, handler) {
-      // Something the runtime cannot resolve would be a broken file, not a warning.
       if (log.code === "UNRESOLVED_IMPORT") {
         throw new Error(log.message);
       }
@@ -240,7 +224,7 @@ async function bundleOne(
     if (output.length !== 1 || chunk?.type !== "chunk") {
       throw new Error(`preview runtime ${spec.name}: expected one chunk`);
     }
-    // A second React in a library file breaks hooks ("Invalid hook call"); fail the build instead.
+    // A second React in a library file breaks hooks.
     const bundledReact = chunk.moduleIds.find((id) => REACT_INTERNALS.test(id));
     if (!ownsReact && bundledReact) {
       throw new Error(`preview runtime ${spec.name} bundles ${bundledReact}`);
@@ -251,7 +235,6 @@ async function bundleOne(
   }
 }
 
-/** `assetsDir` is Vite's `build.assetsDir`: the `/assets` mount gives gzip, immutable caching, a real 404. */
 export async function buildPreviewRuntime(
   root: string,
   assetsDir = "assets",
@@ -293,7 +276,6 @@ export async function buildPreviewRuntime(
 const RESOLVED_MANIFEST = `\0${MANIFEST_MODULE}`;
 const REQUESTED_NAME = /^\/?([^?#]*)/;
 
-/** Bundled at build start in production, on first request in dev. */
 export function previewRuntime(): Plugin {
   let root = process.cwd();
   let assetsDir = "assets";
@@ -318,7 +300,6 @@ export function previewRuntime(): Plugin {
     },
     buildStart() {
       if (isBuild) {
-        // Start now so it overlaps the app build; generateBundle awaits it and reports errors.
         runtime().catch(() => undefined);
       }
     },
@@ -349,7 +330,7 @@ export function previewRuntime(): Plugin {
             (f) => f.fileName === `${assetsDir}/${PREVIEW_RUNTIME_DIR}/${name}`,
           );
           if (!file) {
-            // Not the SPA fallback: a stale hash has to fail loudly, not load index.html.
+            // Not the SPA fallback: a stale hash must fail loudly, not load index.html.
             res.statusCode = 404;
             res.end();
             return;

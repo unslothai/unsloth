@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Linux on Wayland via the desktop's RemoteDesktop + ScreenCast portal; Wayland shows no other
-app's windows, so every window is unidentified and the policy asks the user before each call."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -86,6 +83,7 @@ class WaylandBackend(LinuxBackend):
         self._session: Optional[_portal.PortalSession] = None
         self._grabber: Any = None
         self._displays: list[tuple[Display, _portal.Stream]] = []
+        self._frame_sizes: dict[int, tuple[int, int]] = {}
         self._pointer: Optional[tuple[float, float]] = None
         self._timer: Optional[threading.Timer] = None
         self._primed = False
@@ -117,7 +115,9 @@ class WaylandBackend(LinuxBackend):
         self._ready()
         self._check_stopped()
         if self._session is None:
-            session = _portal.PortalSession(self._version, self._token_file, self._answer_timeout)
+            session = _portal.PortalSession(
+                self._version, self._token_file, self._answer_timeout, self._cancelled
+            )
             streams = session.start()
             self._session = session
             self._primed = False
@@ -192,8 +192,7 @@ class WaylandBackend(LinuxBackend):
                 self._end()
 
     def _end(self) -> bool:
-        """Call with the lock held. True when the desktop had closed the session: the user stopped
-        it, so the saved grant is dropped and the portal asks again instead of restoring it unseen."""
+        """Call with the lock held. True when the user stopped the session, so the saved grant is dropped."""
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None
@@ -215,6 +214,7 @@ class WaylandBackend(LinuxBackend):
         if session is not None:
             session.close()
         self._displays = []
+        self._frame_sizes = {}
         return stopped
 
     def close(self) -> None:
@@ -258,12 +258,14 @@ class WaylandBackend(LinuxBackend):
                 )
             grabber = self._grabber
         try:
-            return grabber.grab(stream.node).convert("RGB")
+            image = grabber.grab(stream.node)
         except Exception as exc:  # noqa: BLE001 - the stream ended or never sent a frame
             with self._lock:
                 if self._end():
                     raise BackendError(_USER_STOPPED) from exc
             raise BackendError("the shared screen could not be captured. Try again.") from exc
+        self._frame_sizes[stream.node] = image.size
+        return image.convert("RGB")
 
     def cursor(self) -> tuple[float, float]:
         pointer = self._pointer
@@ -271,23 +273,46 @@ class WaylandBackend(LinuxBackend):
             raise BackendError(_STOPPED)
         return pointer
 
-    def _stream_at(self, x: float, y: float) -> _portal.Stream:
+    def _display_at(self, x: float, y: float) -> tuple[Display, _portal.Stream]:
         for display, stream in self._displays:
             if display.contains(x, y):
-                return stream
-        return self._displays[0][1]
+                return display, stream
+        return self._displays[0]
 
-    def _motion(self, x: float, y: float) -> None:
-        self._live()
-        stream = self._stream_at(x, y)
+    def _motion(
+        self,
+        x: float,
+        y: float,
+        held: bool = False,
+    ) -> None:
+        session = self._live()
+        display, stream = self._display_at(x, y)
         x = min(max(x, stream.x), stream.x + stream.width - 1)
         y = min(max(y, stream.y), stream.y + stream.height - 1)
+        scale_x = scale_y = 1.0
+        if session.mutter:
+            if stream.node not in self._frame_sizes:
+                self.capture(display)
+            width, height = self._frame_sizes[stream.node]
+            scale_x, scale_y = width / stream.width, height / stream.height
+        scaled = (scale_x, scale_y) != (1.0, 1.0)
+        if held and scaled:
+            last_x, last_y = self._pointer
+            self._send(lambda session: session.motion(x - last_x, y - last_y))
+            self._pointer = (x, y)
+            return
         if not self._primed:
             # Mutter drops a session's first absolute motion, which would send the click elsewhere.
             self._send(lambda session: session.pointer(stream, x, y))
             time.sleep(0.05)
             self._primed = True
         self._send(lambda session: session.pointer(stream, x, y))
+        if scaled:
+            # Mutter divides positions by the scale and the portal caps them at the logical size.
+            across, down = x - stream.x, y - stream.y
+            self._send(
+                lambda session: session.motion(across - across / scale_x, down - down / scale_y)
+            )
         self._pointer = (x, y)
 
     def _button(self, button: str, down: bool) -> None:
@@ -301,14 +326,11 @@ class WaylandBackend(LinuxBackend):
         with self._lock:
             self._motion(x, y)
             time.sleep(0.03)
-            self._modifiers(mods, True)
-            try:
+            with self._holding(mods):
                 for _ in range(count):
                     self._button(button, True)
                     self._button(button, False)
                     time.sleep(0.03)
-            finally:
-                self._modifiers(mods, False)
 
     def drag(self, points: list[tuple[float, float]]) -> None:
         with self._lock:
@@ -318,7 +340,7 @@ class WaylandBackend(LinuxBackend):
             try:
                 time.sleep(0.08)
                 for x, y in points[1:]:
-                    self._motion(x, y)
+                    self._motion(x, y, held = True)
                     time.sleep(0.012)
                 time.sleep(0.08)
             finally:
@@ -330,7 +352,12 @@ class WaylandBackend(LinuxBackend):
                 if amount:
                     self._send(lambda session, axis = axis, amount = amount: session.axis(axis, amount))
 
-    def _keysym_for(self, name: str) -> int:
+    def _keycode(
+        self,
+        name: str,
+        table: Optional[dict] = None,
+    ) -> int:
+        """The portal takes keysyms where X11 takes keycodes."""
         if name in _KEYSYMS:
             return _KEYSYMS[name]
         if name[:1] == "f" and name[1:].isdigit():
@@ -342,20 +369,13 @@ class WaylandBackend(LinuxBackend):
     def _key_event(self, keysym: int, down: bool) -> None:
         self._send(lambda session: session.keysym(keysym, down))
 
-    def _modifiers(self, mods: tuple[str, ...], down: bool) -> None:
-        for mod in mods if down else reversed(mods):
-            self._key_event(self._keysym_for(mod), down)
-
     def key(self, mods: tuple[str, ...], key: Optional[str]) -> None:
         with self._lock:
-            keysym = self._keysym_for(key) if key is not None else None
-            self._modifiers(mods, True)
-            try:
+            keysym = self._keycode(key) if key is not None else None
+            with self._holding(mods):
                 if keysym is not None:
                     self._key_event(keysym, True)
                     self._key_event(keysym, False)
-            finally:
-                self._modifiers(mods, False)
         time.sleep(0.01)
 
     def type_text(self, text: str) -> None:

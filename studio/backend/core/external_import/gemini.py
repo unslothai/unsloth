@@ -1,20 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Gemini CLI: ``<home>/.gemini/tmp/<project>/chats/session-*.jsonl`` (legacy ``.json``). A JSONL file is
-replayed in order: repeated ids replace, ``$rewindTo`` truncates, ``$set`` merges."""
-
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 
 from core.external_import import (
+    Machine,
     Source,
     SourceProject,
     Transcript,
     clean_text,
+    file_stamp,
     file_times_ms,
     folder_projects,
     iso_ms,
@@ -25,9 +23,9 @@ from core.external_import import (
 )
 
 
-def _locate() -> Path:
-    home = (os.environ.get("GEMINI_CLI_HOME") or "").strip()
-    return (Path(home).expanduser() if home else Path.home()) / ".gemini"
+def _locate(machine: Machine) -> Path:
+    home = (machine.env.get("GEMINI_CLI_HOME") or "").strip()
+    return (Path(home).expanduser() if home else machine.home) / ".gemini"
 
 
 def _project_folders(home: Path) -> dict[str, str]:
@@ -49,8 +47,7 @@ def _project_folders(home: Path) -> dict[str, str]:
 
 
 def _replay(path: Path) -> tuple[dict, list[dict], int, set[str]]:
-    """(meta, messages, rewrites, ids no rewrite touched): rewinds, removals and content patches
-    rewrite the tail, so a re-import replays everything past the untouched prefix."""
+    """Returns (meta, messages, rewrite count, ids no rewrite touched)."""
     if path.suffix == ".json":
         data = json.loads(path.read_text(encoding = "utf-8"))
         data = data if isinstance(data, dict) else {}
@@ -80,28 +77,52 @@ def _replay(path: Path) -> tuple[dict, list[dict], int, set[str]]:
         elif isinstance(record.get("$patch"), dict):
             patch = record["$patch"]
             ids = list(messages)
-            touched = [str(r) for r in patch.get("removeIds") or [] if str(r) in messages]
-            for removed in touched:
-                messages.pop(removed)
-            target = messages.get(str(patch.get("id")))
-            if (
-                target is not None
-                and "content" in patch
-                and patch["content"] != target.get("content")
-            ):
-                target["content"] = patch["content"]
-                touched.append(str(patch.get("id")))
-            if touched:
-                rewrite(set(ids[: min(ids.index(t) for t in touched)]))
-            if target is not None:
+            touched = []
+
+            def apply(update: dict) -> None:
+                target_id = str(update.get("id"))
+                target = messages.get(target_id)
+                if target is None:
+                    return
+                changed = False
+                if "content" in update and update["content"] != target.get("content"):
+                    target["content"] = update["content"]
+                    changed = True
                 results = {
                     str(c.get("id")): c.get("result")
-                    for c in patch.get("toolCalls") or []
-                    if isinstance(c, dict)
+                    for c in update.get("toolCalls") or []
+                    if isinstance(c, dict) and "result" in c
                 }
                 for call in target.get("toolCalls") or []:
-                    if isinstance(call, dict) and str(call.get("id")) in results:
-                        call["result"] = results[str(call.get("id"))]
+                    call_id = str(call.get("id")) if isinstance(call, dict) else ""
+                    if call_id in results and call.get("result") != results[call_id]:
+                        call["result"] = results[call_id]
+                        changed = True
+                if changed:
+                    touched.append(target_id)
+
+            if patch.get("id") is not None:
+                apply(patch)
+            updates = patch.get("updates")
+            for update in updates if isinstance(updates, list) else []:
+                if isinstance(update, dict) and update.get("id") is not None:
+                    apply(update)
+            removed = [str(r) for r in patch.get("removeIds") or [] if str(r) in messages]
+            touched.extend(removed)
+            for target_id in removed:
+                messages.pop(target_id)
+            if touched:
+                rewrite(set(ids[: min(ids.index(target_id) for target_id in touched)]))
+            if isinstance(patch.get("orderIds"), list):
+                # gemini-cli: unlisted messages keep their place ahead of the listed ones.
+                order = [i for i in dict.fromkeys(map(str, patch["orderIds"])) if i in messages]
+                current = list(messages)
+                listed = set(order)
+                reordered = [i for i in current if i not in listed] + order
+                if reordered != current:
+                    same = next(n for n, (a, b) in enumerate(zip(current, reordered)) if a != b)
+                    messages = {i: messages[i] for i in reordered}
+                    rewrite(set(current[:same]))
         elif "sessionId" in record:
             meta.update(record)
         elif record.get("id") is not None:
@@ -220,5 +241,6 @@ SOURCE = Source(
     list_projects = list_projects,
     read_transcript = read_transcript,
     count_sessions = count_sessions,
+    stamp = file_stamp,
     locate = _locate,
 )

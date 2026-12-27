@@ -2,11 +2,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pack a built library into ``unsloth_studio_i8gemm-<version>-py3-none-<platform>.whl``.
-
-python make_wheel.py --lib build/libunsloth_i8gemm.so --platform manylinux_2_28_x86_64 --out dist/
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -18,7 +13,7 @@ from pathlib import Path
 
 NAME = "unsloth_studio_i8gemm"
 DIST = "unsloth-studio-i8gemm"
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 ABI_VERSION = 1
 
 

@@ -49,8 +49,7 @@ def _hasher(url: str, needs = None) -> tuple:
 
 
 def _newer(version: str) -> str:
-    """A release above `version` in its own scheme: Lemonade moved from 11.9.0 to calendar
-    versions (2026.42.1), so a fixed fake like 99.0.0 stops being newer once the pin crosses it."""
+    """A fixed fake stops being newer once Lemonade's pin crosses it."""
     major = up.version_key(version)[0]
     return f"v{major + 1}.0.1"
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Route tests for POST /v1/images/generations; diffusion backend and gallery are faked, so no GPU."""
-
 from __future__ import annotations
 
 import pytest
@@ -100,9 +98,9 @@ class _FakeBackend:
         unload_on_generate = False,
         native_seeds = False,
         workflows = None,
-        # (repo_id, base_repo) per generate() call: models a replacement between status() and the lock.
+        # (repo_id, base_repo) per generate() call: a replacement between status() and the lock.
         replaced_by = None,
-        # What a diffusers status() reports as its resolved recipe, when set.
+        # A diffusers status() reports this as its resolved recipe.
         generation_defaults = None,
     ) -> None:
         self._generation_defaults = generation_defaults
@@ -226,7 +224,7 @@ def test_url_response_shape(client):
     assert len(body["data"]) == 1
     item = body["data"][0]
     assert "url" in item and "b64_json" not in item
-    # Signed link, not the bearer-gated /file route: an OpenAI client downloads this URL with a plain GET and no auth header.
+    # OpenAI clients GET this URL without auth, so it is signed, not the bearer-gated /file route.
     assert "/images/gallery/img0/file-signed?token=" in item["url"]
     assert client.backend.calls[0] == dict(
         prompt = "a sloth",
@@ -242,7 +240,7 @@ def test_url_response_shape(client):
 
 
 def test_generation_resets_the_image_progress_stream_before_the_run(client, monkeypatch):
-    # Shares the image progress stream, so it must rearm or a new run emits no milestones.
+    # The image progress stream is shared; without a rearm a new run emits no milestones.
     order = []
     monkeypatch.setattr(
         inference_routes,
@@ -297,7 +295,7 @@ def test_local_load_uses_base_repo_for_defaults(monkeypatch):
 
 
 def test_the_status_recipe_wins_over_the_name_lookup(monkeypatch):
-    # An opaque local Turbo pipeline: no name matches, but the status resolved the shipped grid's 8 steps.
+    # No name matches this opaque pipeline; the status resolved the 8 steps.
     backend = _FakeBackend(
         repo_id = "/models/opaque", generation_defaults = {"steps": 8, "guidance": 0.0}
     )
@@ -326,7 +324,7 @@ def test_pipeline_runtime_error_is_sanitized_500(monkeypatch):
 
 
 def test_unload_race_returns_503(monkeypatch):
-    # The model is evicted between the readiness check and the call: a RuntimeError with is_loaded now False is the one case that maps to 503.
+    # A RuntimeError with is_loaded now False is the one case that maps to 503.
     backend = _FakeBackend(
         generate_error = RuntimeError("No diffusion model is loaded."),
         unload_on_generate = True,
@@ -374,7 +372,7 @@ def test_batch_persists_batch_size(monkeypatch):
 
 
 def test_uses_active_engine_not_diffusers_singleton(monkeypatch):
-    # No-GPU hosts serve via the native sd_cpp engine: query get_active_diffusion_engine.
+    # No-GPU hosts serve via native sd_cpp, so the route must query the active engine.
     active = _FakeBackend(loaded = True)
     idle_diffusers = _FakeBackend(loaded = False)
     monkeypatch.setattr(engine_router, "get_active_diffusion_engine", lambda: active)
@@ -387,7 +385,7 @@ def test_uses_active_engine_not_diffusers_singleton(monkeypatch):
 
 
 def test_native_batch_persists_per_image_seed(monkeypatch):
-    # sd.cpp returns a distinct seed per image, so each record stores its own.
+    # sd.cpp returns a distinct seed per image.
     backend = _FakeBackend(native_seeds = True)
     monkeypatch.setattr(engine_router, "get_active_diffusion_engine", lambda: backend)
     cli, store, _save = _make_client(backend)
@@ -396,6 +394,19 @@ def test_native_batch_persists_per_image_seed(monkeypatch):
     assert resp.status_code == 200
     records = sorted(store.values(), key = lambda r: r["batch_index"])
     assert [r["seed"] for r in records] == [4242, 4243, 4244]
+
+
+def test_batch_seeds_fit_the_gallery_recipe(client, monkeypatch):
+    monkeypatch.delenv("UNSLOTH_OPENAI_IMAGE_SEED_CHECK", raising = False)
+    request = {"prompt": "a fox", "size": "256x256", "seed": 2**53 - 2, "n": 3}
+    resp = _post(client, request)
+    assert resp.status_code == 400
+    assert resp.json()["error"]["param"] == "seed"
+    assert not client.backend.calls
+    assert _post(client, {**request, "n": 2}).status_code == 200
+    assert _post(client, {**request, "seed": -1}).status_code == 200
+    monkeypatch.setenv("UNSLOTH_OPENAI_IMAGE_SEED_CHECK", "0")
+    assert _post(client, request).status_code == 200
 
 
 def test_null_fields_coalesce_to_defaults(client):
@@ -427,7 +438,7 @@ def test_validation_400_with_param(client, body, param):
 
 
 def test_unsloth_recipe_fields_reach_the_engine_and_the_recipe(client, monkeypatch):
-    # #14335: these keys were dropped, giving 1024x1024 at the model defaults with a random seed.
+    # #14335: these keys were dropped.
     store = {}
 
     def _save(image, meta):
@@ -493,11 +504,11 @@ def test_width_height_agreeing_with_size_is_accepted(client):
 @pytest.mark.parametrize(
     "extra",
     [
-        {"width": 512},  # height missing
-        {"height": 512},  # width missing
+        {"width": 512},
+        {"height": 512},
         {"width": 520, "height": 512},  # not a multiple of 16
         {"width": 512, "height": 512, "size": "1024x1024"},  # disagrees with size
-        {"width": 128, "height": 512},  # below the bound
+        {"width": 128, "height": 512},
         {"steps": 0},
         {"guidance": 25.0},
         {"seed": -2},
@@ -537,9 +548,6 @@ def test_auth_required():
 
 
 def _signed_link_app(monkeypatch, backend, png: "object"):
-    """An app carrying BOTH surfaces: /v1 for the compat POST and /api/inference for the gallery,
-    which is where the returned link points. get_current_subject is overridden for the POST only in
-    the sense that the signed route never depends on it."""
     from routes.inference import studio_router
 
     app = FastAPI()
@@ -552,7 +560,7 @@ def _signed_link_app(monkeypatch, backend, png: "object"):
 
 
 def test_url_response_link_is_fetchable_without_the_bearer(monkeypatch, tmp_path):
-    # response_format=url: clients download with no auth header, so fetch without one.
+    # response_format=url clients download with no auth header.
     png = tmp_path / "img0.png"
     png.write_bytes(b"\x89PNG\r\n\x1a\nfake")
     backend = _FakeBackend()
@@ -598,7 +606,6 @@ def test_signed_image_link_rejects_tampering_and_expiry(monkeypatch, tmp_path):
 
 
 def test_activation_shortfall_is_an_actionable_400(monkeypatch):
-    """Written for the caller, so it stays an actionable 400 rather than a sanitised bare 500."""
     from core.inference.diffusion_memory import ImageActivationShortfallError
 
     reason = (
@@ -665,15 +672,14 @@ def test_local_directory_load_is_not_leaked_into_the_monitor(monkeypatch):
     ],
 )
 def test_a_refused_request_records_nothing(client, body):
-    """A 400 refusal must record no monitor row, as /audio/speech and /audio/transcriptions do; size
-    and stream checked inside the monitor would leave a red row."""
+    """Size and stream checked inside the monitor would leave a red row on a 400."""
     api_monitor.clear()
     assert _post(client, body).status_code == 400
     assert api_monitor.snapshot(include_details = False) == []
 
 
 def test_a_failed_generation_does_not_leak_a_local_path_label(monkeypatch):
-    """Failed generations must not leave client body.model on the row sent over the tunnel."""
+    """The monitor row is sent over the tunnel, so it must not keep a local path."""
     backend = _FakeBackend(loaded = False)
     monkeypatch.setattr(diffusion_module, "get_diffusion_backend", lambda: backend)
     cli, store, _save = _make_client(backend)
@@ -786,8 +792,6 @@ def test_the_pin_covers_every_field_the_request_is_derived_from():
 
 
 class _PreviewingBackend(_FakeBackend):
-    """Takes ``live_preview`` like the diffusers engine, and records whether it would build a previewer."""
-
     def __init__(self) -> None:
         super().__init__()
         self.previews: list = []
@@ -804,7 +808,7 @@ class _PreviewingBackend(_FakeBackend):
 
 
 def test_headless_requests_never_build_the_live_previewer(monkeypatch):
-    # Nothing polls generate-progress for an API caller: the per-step previewer would be GPU work for no one.
+    # No API caller polls progress, so per-step previews would be wasted GPU work.
     monkeypatch.delenv("UNSLOTH_DIFFUSION_PREVIEW", raising = False)
     backend = _PreviewingBackend()
     monkeypatch.setattr(diffusion_module, "get_diffusion_backend", lambda: backend)

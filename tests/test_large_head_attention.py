@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""head_dim 512 attention (unsloth/kernels/large_head_attention.py).
-
-CPU: mask -> per-row key interval extraction, and the router leaving every unsupported call
-to the original SDPA. CUDA: fwd + bwd against fp32 SDPA math over causal / packed / padded /
-GQA shapes, and the router engaging on a Gemma-4 style call.
-"""
-
 import importlib.util
 import os
 import sys
@@ -33,9 +26,24 @@ def _load():
 
 
 LH = _load()
-_SM80 = has_real_cuda() and torch.version.hip is None and torch.cuda.get_device_capability()[0] >= 8
-_ROCM = has_real_cuda() and torch.version.hip is not None and LH._rocm_arch_allowed(0)
+_SM80 = (
+    has_real_cuda() and not LH._is_rocm_torch(torch) and torch.cuda.get_device_capability()[0] >= 8
+)
+_ROCM = has_real_cuda() and LH._is_rocm_torch(torch) and LH._rocm_arch_allowed(0)
 _ENGAGES = _SM80 or _ROCM
+# Direct kernel calls run on any ROCm GPU; pre-Ampere NVIDIA (T4) runs out of shared memory.
+_KERNEL_RUNS = _SM80 or (has_real_cuda() and LH._is_rocm_torch(torch))
+
+
+@pytest.fixture(autouse = True)
+def _keep_packed_router_original():
+    # Restore _ORIG_SDPA too: a stale router breaks dynamo's by-name import.
+    packed = sys.modules.get("unsloth.utils.hf_packed_attention")
+    orig = getattr(packed, "_ORIG_SDPA", None)
+    saved = list(orig) if isinstance(orig, list) else None
+    yield
+    if saved is not None:
+        orig[:] = saved
 
 
 @pytest.fixture(autouse = True)
@@ -171,7 +179,9 @@ def _reference(q, k, v, allowed):
     return (scores.softmax(-1) @ v).transpose(1, 2)
 
 
-@pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
+@pytest.mark.skipif(
+    not _KERNEL_RUNS, reason = "pre-Ampere NVIDIA lacks the shared memory for the head_dim 512 tiles"
+)
 @pytest.mark.parametrize("S", [17, 64, 131])
 @pytest.mark.parametrize("heads", [(4, 4), (8, 2), (8, 1)])
 @pytest.mark.parametrize("kind", ["causal", "packed", "right_pad"])
@@ -265,8 +275,6 @@ def test_self_check_under_inference_mode():
 
 
 def _self_check_in_checkpoint(device, dtype):
-    # Cold first call from inside a non-reentrant checkpointed layer (DDP / FSDP2, Gemma-4
-    # E-series): returns the cached verdict, the layer's run count and whether w got a grad.
     from torch.utils.checkpoint import checkpoint
 
     LH._SELF_CHECK.pop((str(device), dtype), None)
@@ -284,8 +292,7 @@ def _self_check_in_checkpoint(device, dtype):
 
 
 def test_self_check_stays_out_of_a_non_reentrant_checkpoint(monkeypatch):
-    # The check's tensors were packed into the layer's checkpoint and its autograd.grad recomputed
-    # the layer mid-forward: CheckpointError, cached as False, the kernel off for the process.
+    # The self check inside a checkpoint raised CheckpointError and cached the kernel as off.
     def kernel(q, k, v, lo, hi, scale):
         groups = q.shape[1] // k.shape[1]
         out = torch.nn.functional.scaled_dot_product_attention(
@@ -378,8 +385,7 @@ def test_router_honours_math_sdpa_selection():
 
 
 def test_router_keeps_wrapped_router_sentinels():
-    # unsloth_zoo's gemma-4 sliding router re-patches on every model load unless the current sdpa
-    # carries its sentinel; without it, it would wrap this router and the two would recurse.
+    # Without the sentinel, zoo's gemma-4 sliding router would re-wrap this router and recurse.
     mapping, orig = {}, [None]
 
     def sdpa(module, query, key, value, attention_mask, **kwargs):
@@ -410,8 +416,7 @@ def test_router_keeps_wrapped_router_sentinels():
 
 
 def test_install_sits_beneath_the_packed_router(monkeypatch):
-    # A packed trainer built before the model load already installed the packed router; the route of a
-    # packed call must not depend on which of the two was installed first.
+    # Packed routing must not depend on whether the packed router was installed first.
     import sys
     import types
 
@@ -445,13 +450,13 @@ def test_install_sits_beneath_the_packed_router(monkeypatch):
 
 
 def test_autotune_skips_the_flush_buffer_benchmarker():
-    # Triton's default benchmarker allocates a 256 MB L2 flush buffer, enough to OOM a model that fits.
+    # Triton's default benchmarker allocates a 256 MB L2 flush buffer that can OOM.
     for kernel in (LH._lh_fwd, LH._lh_bwd_dq, LH._lh_bwd_dkdv):
         assert kernel.do_bench is LH._bench_in_place
 
 
 def test_self_check_oom_falls_back_to_sdpa(monkeypatch):
-    # SDPA serves the call, but the OOM is transient: caching it kept SDPA for the whole run.
+    # A self-check OOM is transient and must not be cached.
     calls = []
 
     def oom(*args, **kwargs):
@@ -476,10 +481,12 @@ def test_self_check_oom_falls_back_to_sdpa(monkeypatch):
     assert LH._SELF_CHECK[key] is False
 
 
-@pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
+@pytest.mark.skipif(
+    not _KERNEL_RUNS, reason = "pre-Ampere NVIDIA lacks the shared memory for the head_dim 512 tiles"
+)
 def test_autotune_of_a_new_shape_adds_no_flush_buffer():
     dtype = _cuda_dtype()
-    # G = 3 is not used elsewhere in this file, so this call autotunes fwd and bwd from scratch.
+    # G = 3 is unused elsewhere in this file, so fwd and bwd autotune from scratch.
     q = torch.randn(1, 6, 40, 512, device = "cuda", dtype = dtype, requires_grad = True)
     k = torch.randn(1, 2, 40, 512, device = "cuda", dtype = dtype, requires_grad = True)
     v = torch.randn(1, 2, 40, 512, device = "cuda", dtype = dtype, requires_grad = True)
@@ -512,7 +519,6 @@ def test_router_falls_back_to_sdpa_on_kernel_oom(monkeypatch):
 
 @pytest.mark.skipif(not _ENGAGES, reason = "the router engages on sm80+ or allowlisted ROCm")
 def test_router_skips_the_mask_scan_when_it_cannot_use_the_result(monkeypatch):
-    # The scan needs a host sync, and a failed self check makes the result unusable.
     def scan(*args, **kwargs):
         raise AssertionError("mask scanned")
 
@@ -599,8 +605,7 @@ def test_install_skipped_when_every_self_check_fails(monkeypatch):
 
 
 def test_enabled_reads_the_same_value_compiled_and_eager(monkeypatch):
-    # An lru_cache wrapper is traced through by dynamo (with a warning), so a compiled caller
-    # re-read the environment while eager callers kept the cached value.
+    # dynamo traces through lru_cache, so compiled callers would re-read the environment.
     import sys
 
     # dynamo resolves globals through sys.modules; this test loads the file standalone.
@@ -664,8 +669,6 @@ class _FakeParam:
 
 
 def test_patch_self_checks_the_compute_dtype_of_4bit_only_shards(monkeypatch):
-    # A GPU holding only bnb 4-bit weights (uint8 storage), e.g. embeddings offloaded to CPU, must
-    # still get its load-time check, else compiled blocks never use the kernel there.
     cpu = type(
         "CpuParam", (), {"is_cuda": False, "device": torch.device("cpu"), "dtype": torch.bfloat16}
     )()
@@ -677,8 +680,7 @@ def test_patch_self_checks_the_compute_dtype_of_4bit_only_shards(monkeypatch):
 
 
 def test_patch_self_checks_the_compute_dtype_of_float_packed_4bit(monkeypatch):
-    # bnb_4bit_quant_storage = float16 with bfloat16 compute: the storage dtype is a half type, but
-    # attention runs in bfloat16, so that is the verdict compiled blocks look up.
+    # Float-packed 4-bit storage differs from the compute dtype attention runs in.
     installed, checked = _install_with_params(
         monkeypatch, [_FakeParam(torch.float16, torch.bfloat16)]
     )
@@ -687,7 +689,7 @@ def test_patch_self_checks_the_compute_dtype_of_float_packed_4bit(monkeypatch):
 
 
 def test_patch_skips_the_fp16_self_check_under_forced_float32(monkeypatch):
-    # zoo's forced float32 Gemma-4 attention runs float32 SDPA directly, so the router never sees it.
+    # zoo's forced float32 Gemma-4 attention bypasses the router.
     installed, checked = _install_with_params(
         monkeypatch, [_FakeParam(torch.float16)], _unsloth_forced_float32 = True
     )
@@ -698,9 +700,7 @@ def test_patch_skips_the_fp16_self_check_under_forced_float32(monkeypatch):
 
 @pytest.mark.skipif(not _ENGAGES, reason = "the router engages on sm80+ or allowlisted ROCm")
 def test_router_uses_the_kernel_for_masks_made_under_inference_mode():
-    # generate() / eval build their masks under inference_mode. Sending those to SDPA repeated the
-    # KV heads and kept the dense mask (OOM at 8192 tokens where the kernel fits); they are rescanned
-    # per call instead, since an inference tensor has no version counter to cache the verdict on.
+    # Inference tensors have no version counter, so their masks are rescanned per call.
     calls, original = _sentinel()
     router = LH._make_router(original)
     device, dtype = torch.device("cuda", torch.cuda.current_device()), _cuda_dtype()
@@ -718,8 +718,6 @@ def test_router_uses_the_kernel_for_masks_made_under_inference_mode():
 
 
 class _FakeCudaOperand:
-    """A meta tensor that reports CUDA, so `_shapes_qualify` can be checked without a GPU."""
-
     def __init__(
         self,
         shape,
@@ -740,17 +738,16 @@ class _FakeCudaOperand:
 
 
 def test_shapes_qualify_bounds_the_reachable_row_offset():
-    # 2,560 elements, but row 4 starts 2**31 elements in: int32 row offsets wrap in the kernel.
+    # Row 4 starts 2**31 elements in: int32 row offsets wrap in the kernel.
     dense = _FakeCudaOperand((1, 1, 5, 512), (2560, 2560, 512, 1))
     wide = _FakeCudaOperand((1, 1, 5, 512), (0, 0, 1 << 29, 1))
     assert LH._shapes_qualify(dense, dense, dense)
     assert not LH._shapes_qualify(wide, dense, dense)
     assert not LH._shapes_qualify(dense, wide, dense)
     assert not LH._shapes_qualify(dense, dense, wide)
-    # Batch and head offsets are int64 in the kernels, so a wide batch stride still qualifies.
+    # Batch and head offsets are int64 in the kernels.
     batch = _FakeCudaOperand((2, 1, 5, 512), (1 << 31, 2560, 512, 1))
     assert LH._shapes_qualify(batch, batch, batch)
-    # The last row's last element at exactly 2**31 - 1 is the largest offset that still fits.
     edge = _FakeCudaOperand((1, 1, 2, 512), (0, 0, LH._INT32_MAX - 511, 1))
     dense_k = _FakeCudaOperand((1, 1, 2, 512), (1024, 1024, 512, 1))
     assert LH._shapes_qualify(edge, dense_k, dense_k)
@@ -759,7 +756,6 @@ def test_shapes_qualify_bounds_the_reachable_row_offset():
 
 
 def _wide_row_stride(shape, dtype, seed):
-    # The storage runs to the last row's offset: 2**29 elements per row, over 4 GiB for five rows.
     need = ((shape[-2] - 1) * (1 << 29) + shape[-1]) * torch.empty((), dtype = dtype).element_size()
     if torch.cuda.mem_get_info()[0] < need + (1 << 30):
         pytest.skip(reason = f"needs {need / 2**30:.1f} GiB free for a 2**29 element row stride")
@@ -793,7 +789,9 @@ def test_router_sends_a_wide_row_stride_query_to_sdpa():
     torch.cuda.empty_cache()
 
 
-@pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
+@pytest.mark.skipif(
+    not _KERNEL_RUNS, reason = "pre-Ampere NVIDIA lacks the shared memory for the head_dim 512 tiles"
+)
 def test_backward_copies_a_wide_row_stride_grad():
     dtype = torch.bfloat16 if torch.cuda.get_device_capability()[0] >= 8 else torch.float16
     S = 5
@@ -816,8 +814,7 @@ def test_backward_copies_a_wide_row_stride_grad():
 
 @pytest.mark.skipif(not _ENGAGES, reason = "the router engages on sm80+ or allowlisted ROCm")
 def test_router_captures_into_a_cuda_graph_with_an_inference_mask():
-    # The mask scan syncs the host ("operation not permitted when stream is capturing"), and a graph
-    # would replay one scan's verdict for whatever the mask buffer holds later, so capture uses SDPA.
+    # Graph capture uses SDPA: the mask scan syncs the host and its verdict would be replayed.
     def original(module, query, key, value, attention_mask, **kwargs):
         key, value = key.repeat_interleave(2, 1), value.repeat_interleave(2, 1)
         out = torch.nn.functional.scaled_dot_product_attention(
@@ -846,7 +843,6 @@ def test_router_captures_into_a_cuda_graph_with_an_inference_mask():
         with torch.cuda.graph(graph, stream = stream):
             masked = router(_Module(), q, kv, kv, mask)[0]
             dense = router(_Module(), q, kv, kv, None)[0]
-        # The unmasked call still runs the kernel inside the graph; the masked one runs SDPA.
         assert LH.LARGE_HEAD_ENGAGED["calls"] == before + 1
         graph.replay()
         torch.cuda.synchronize()
@@ -860,7 +856,6 @@ def test_router_captures_into_a_cuda_graph_with_an_inference_mask():
 @pytest.mark.parametrize("heads", [(8, 4), (8, 8)])
 @pytest.mark.parametrize("window", [16, 64])
 def test_kernel_sliding_band_head_dim_256(S, heads, window):
-    # Gemma-4 sliding layers (head_dim 256) longer than the window: rows attend (i - w, i].
     H, HKV = heads
     dtype = _cuda_dtype()
     torch.manual_seed(S + H + window)
@@ -901,8 +896,6 @@ def test_self_check_per_head_dim():
     not _SM80 or torch.version.hip is not None, reason = "the router engages on CUDA sm80+ only"
 )
 def test_router_compiled_takes_a_block_verified_causal_mask(monkeypatch):
-    # Block compile scans the mask eagerly and marks it plain causal; the compiled graph then runs
-    # the kernel instead of masked SDPA (which repeats the single kv head 16 times at head_dim 512).
     calls, original = _sentinel()
     router = LH._make_router(original)
     dtype = _cuda_dtype()
@@ -967,11 +960,12 @@ def test_compiled_right_padded_global_attention_matches_sdpa_gradients(monkeypat
             torch.testing.assert_close(result.float(), reference, rtol = 0.04, atol = 0.04)
 
 
-@pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
+@pytest.mark.skipif(
+    not _KERNEL_RUNS, reason = "pre-Ampere NVIDIA lacks the shared memory for the head_dim 512 tiles"
+)
 @pytest.mark.parametrize("heads", [(16, 1), (8, 2)])
 def test_dkdv_head_split_matches_unsplit(monkeypatch, heads):
-    # One kv head over a short sequence left most SMs idle in the dK / dV pass; the split sums
-    # per-group fp32 partials, so it matches the single pass to fp32 summation order.
+    # Split dK / dV sums fp32 partials, so it matches the single pass only to fp32 summation order.
     H, HKV = heads
     dtype = _cuda_dtype()
     torch.manual_seed(H)
@@ -1040,8 +1034,6 @@ def _run(q, k, v, grad, allowed):
 @pytest.mark.parametrize("heads", [(16, 1), (8, 2)])
 @pytest.mark.parametrize("kind", ["causal", "packed"])
 def test_fixed_tiles_match_reference(monkeypatch, tile_class, heads, kind):
-    # Each per-GPU table (fixed tiles, dK and dV in separate passes) against fp32 math, on whatever GPU runs
-    # the test; the spy proves the fixed tiles and both dK / dV passes launched.
     index = torch.cuda.current_device()
     monkeypatch.setenv("UNSLOTH_LH_TMA", "0")
     monkeypatch.setitem(LH._TILE_CLASS, index, tile_class)
@@ -1057,8 +1049,7 @@ def test_fixed_tiles_match_reference(monkeypatch, tile_class, heads, kind):
         assert err.max() <= 0.03 * b.abs().max() + 0.02
         assert err.mean() <= 0.01 * b.abs().mean() + 2e-3
     if LH._TILE_CLASS[index] is None:
-        # This GPU cannot fit the table (A100 tiles on a 101 KB card): the numbers above came from the
-        # autotuned fallback, which must then serve every kernel.
+        # A GPU that cannot fit the table must serve every kernel from the autotuned fallback.
         assert ("_lh_bwd_dkdv", None, True, True) in seen
         return
     table = LH._TILES[512][tile_class]
@@ -1099,8 +1090,7 @@ def test_kill_switches_restore_the_autotuned_fused_pass(monkeypatch):
 
 @pytest.mark.skipif(not _SM80, reason = "the kernel runs on sm80+ only")
 def test_tile_too_large_for_the_gpu_falls_back_to_autotune(monkeypatch):
-    # A 256 x 256 hd 512 tile needs over 256 KB of shared memory on every GPU: Triton raises OutOfResources
-    # at launch, the device drops its table and the call finishes on the autotuned configs.
+    # A 256 x 256 hd 512 tile exceeds shared memory, so Triton raises OutOfResources.
     index = torch.cuda.current_device()
     monkeypatch.setitem(
         LH._TILES[512], "too_big", {k: (256, 256, 4, 1) for k in ("fwd", "dq", "dk", "dv")}
@@ -1140,20 +1130,21 @@ def test_tile_classes_by_capability_and_shared_memory(monkeypatch):
     assert LH._tiles(torch.device("cuda", 0)) is None
 
 
-_TMA = (
+_TMA_ANY = (
     has_real_cuda()
     and LH.TensorDescriptor is not None
     and torch.cuda.get_device_capability()[0] >= 9
 )
+# ROCm gfx11/12 pass major >= 9, but the TMA engagement counts are NVIDIA only.
+_TMA = _TMA_ANY and not LH._is_rocm_torch(torch)
 
 
-@pytest.mark.skipif(not _TMA, reason = "TMA descriptors need sm90+ and Triton >= 3.4")
+@pytest.mark.skipif(not _TMA, reason = "TMA descriptors need NVIDIA sm90+ and Triton >= 3.4")
 @pytest.mark.parametrize("heads", [(16, 1), (8, 2)])
 @pytest.mark.parametrize("kind", ["causal", "packed"])
 @pytest.mark.parametrize("S", [131, 1100])
 def test_tma_path_matches_reference_and_the_pointer_kernels(monkeypatch, heads, kind, S):
-    # The sm12x table's TMA kernels (forced here on any sm90+ GPU) against fp32 math and against the pointer
-    # kernels; descriptors built = engagement (3 forward, 12 backward), 0 with UNSLOTH_LH_TMA=0.
+    # Descriptors built show TMA engaged: 3 forward, 12 backward.
     index = torch.cuda.current_device()
     monkeypatch.setitem(LH._TILE_CLASS, index, "sm12x")
     LH._TMA_BROKEN.discard(index)
@@ -1180,7 +1171,7 @@ def test_tma_path_matches_reference_and_the_pointer_kernels(monkeypatch, heads, 
         torch.testing.assert_close(a, b, rtol = 2e-2, atol = 2e-2 * b.abs().max().item())
 
 
-@pytest.mark.skipif(not _TMA, reason = "TMA descriptors need sm90+ and Triton >= 3.4")
+@pytest.mark.skipif(not _TMA_ANY, reason = "TMA descriptors need sm90+ and Triton >= 3.4")
 def test_tma_failure_falls_back_to_the_pointer_kernels(monkeypatch):
     index = torch.cuda.current_device()
     monkeypatch.setitem(LH._TILE_CLASS, index, "sm12x")
@@ -1215,7 +1206,6 @@ def test_tma_needs_aligned_descriptor_operands(monkeypatch):
 @pytest.mark.skipif(not _SM80 or not LH._HAS_CUSTOM_OP, reason = "the kernel runs on sm80+ only")
 @pytest.mark.parametrize("tile_class", ["sm80", "sm12x", None])
 def test_fullgraph_compile_matches_eager(monkeypatch, tile_class):
-    # The opaque op keeps every table (and the sm12x TMA path) out of the graph: fullgraph, 0 breaks, bitwise.
     import torch._dynamo
 
     index = torch.cuda.current_device()
@@ -1243,8 +1233,7 @@ def test_fullgraph_compile_matches_eager(monkeypatch, tile_class):
 @pytest.mark.skipif(not _SM80, reason = "the kernel runs on sm80+ only")
 @pytest.mark.parametrize("tile_class", ["sm12x", "sm80", "sm8x_101k"])
 def test_head_dim_256_band_uses_its_own_table_and_no_tma(monkeypatch, tile_class):
-    # zoo's Gemma-4 sliding band calls this kernel at head_dim 256: its own table (or autotune where none was
-    # timed), the fused dK / dV pass, never the head_dim 512 TMA kernels.
+    # head_dim 256 uses its own table, the fused dK / dV pass and never TMA.
     index = torch.cuda.current_device()
     monkeypatch.setenv("UNSLOTH_LH_TMA", "1")
     monkeypatch.setitem(LH._TILE_CLASS, index, tile_class)

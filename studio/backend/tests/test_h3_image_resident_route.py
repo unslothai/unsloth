@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image on CPU: every placement the planner returns for the int8 DiT gets an int8 GEMM lever (a stream
-plan that keeps all 50 blocks used to get none), the stream tier is priced from the measured working set, and a
-render needing more working set than planned gives resident DiT blocks back to the stream (also after an OOM)."""
-
 from __future__ import annotations
 
 import copy
@@ -54,8 +50,7 @@ def _env(monkeypatch):
 
 
 def _plans(h3i, te_gb = 27.2):
-    """Every unforced plan over budgets x links x park settings x canvases x reference counts."""
-    budgets = [round(6.0 + 0.1 * i, 1) for i in range(360)]  # 6.0 .. 41.9 GB
+    budgets = [round(6.0 + 0.1 * i, 1) for i in range(360)]
     canvases = [(2048, 2048), (4096, 4096), (2048, 1024)]
     for vram, (h2d, tops), park, (w, h), refs in itertools.product(
         budgets, LINKS, (None, True, False), canvases, (0, 1, 3)
@@ -121,6 +116,11 @@ def test_a_streamer_with_nothing_to_stream_keeps_parameters(h3i, speed):
     assert speed._dit_streamer_keeps_parameters(pipe)
     some = h3i.ModuleListStreamer(blocks, "cpu", 1)
     some._unsloth_role = "transformer"
+    assert some.keeps_parameters
+    assert speed._dit_streamer_keeps_parameters(types.SimpleNamespace(_unsloth_h3_streamers = [some]))
+    some.remove()
+    some = h3i.ModuleListStreamer(blocks, "cpu", 1)
+    some._unsloth_role, some.keeps_parameters = "transformer", False
     assert not speed._dit_streamer_keeps_parameters(
         types.SimpleNamespace(_unsloth_h3_streamers = [some])
     )
@@ -137,7 +137,6 @@ def test_the_measured_table_keeps_more_blocks_and_the_switch_restores_the_old_pl
     old = h3i.plan_placement(**card)
     assert old.working_gb is None and old.dit_resident_blocks == 44
     assert head.dit_resident_blocks == 50 and head.working_gb is not None
-    # a smaller card keeps fewer blocks under either pricing, never more than fit
     for vram in (7.45, 11.75, 16.04, 24.64):
         monkeypatch.setenv(h3i.MEASURED_WORKING_SET_ENV, "1")
         new = h3i.plan_placement(**dict(card, vram_gb = vram))
@@ -212,7 +211,7 @@ def test_a_render_needing_more_room_streams_more_blocks_with_the_same_image(
         assert _dit_streamer(pipe).streamed == 0
         want = _image(pipe)
         assert pipe._unsloth_h3_last_stats["fit"] == {"resident": 2}
-        # the next render's working set is 0.5 GB past the plan's: one 0.4 GB block is not enough, two are
+        # 0.5 GB past the planned working set: one 0.4 GB block is not enough, two are.
         monkeypatch.setattr(h3i, "stream_working_gb", lambda *a, **k: 3.15)
         got = _image(pipe)
         assert pipe._unsloth_h3_last_stats["fit"] == {"resident": 0, "demoted": True}
@@ -320,7 +319,6 @@ def test_demotion_never_leaves_an_installed_gemm_on_the_pageable_streamer(h3i, s
 
 
 def _measured_need_gb(h3i, plan):
-    """Device GB the measured pricing books for ``plan`` (weights it keeps + the working set with its reserve)."""
     block = plan.block_gb
     layer = (plan.te_gb - h3i.TE_TOP_GB) / 50
     phases = [2 * block, 2 * layer + h3i.TE_VISION_GB, h3i.DIT_REFINER_GB]
@@ -357,10 +355,13 @@ def test_measured_plans_fit_their_budget_and_keep_at_least_as_many_blocks(h3i, m
 
 
 @pytest.fixture
-def pin_failure(monkeypatch):
+def pin_failure(h3i, monkeypatch):
     """Pinned streamer failing on CPU after moving new blocks to host: a card's pinning-error path."""
-    from core.inference import diffusion_offload_prefetch as op
+    from core.inference import diffusion_memory, diffusion_offload_prefetch as op
 
+    # With little free RAM the demotion is refused before anything is pinned.
+    monkeypatch.setattr(h3i, "_host_available_gb", lambda: 100.0)
+    monkeypatch.setattr(diffusion_memory, "_pin_budget_mib", lambda *a, **k: 100 * 1024)
     monkeypatch.setattr(op, "_list_stream_refusal", lambda device: None)
     seen = []
     real = op._module_device
@@ -404,6 +405,60 @@ def test_a_pin_failure_under_the_gemm_keeps_every_block_resident(
         pipe.release()
 
 
+@pytest.mark.parametrize("arm", ["base_no_lever", "rotation_only", "fused_gemm"])
+def test_a_pin_failure_with_rotation_only_swaps_falls_back_as_without_the_gemm(
+    h3i, speed, tmp_path, monkeypatch, pin_failure, arm
+):
+    """Rotation-only swaps have a pageable fallback; a fused-GEMM Linear keeps blocks resident."""
+    import torch
+
+    from core.inference import diffusion_int8_gemm as g8
+
+    root, te = _tiny(h3i, tmp_path, monkeypatch, resident = 2)
+    pipe = h3i.load_minimax_h3_image_pipeline(
+        str(root), device = "cpu", text_encoder = copy.deepcopy(te)
+    )
+    try:
+        want = _image(pipe)
+        old = _dit_streamer(pipe)
+        assert isinstance(old, h3i.ModuleListStreamer) and old.streamed == 0
+        lins = [
+            m
+            for m in pipe.transformer.transformer_blocks.modules()
+            if isinstance(m, torch.nn.Linear)
+        ]
+        assert lins
+        if arm != "base_no_lever":
+            _fake_gemm(pipe, speed)
+            for lin in lins:
+                lin.__dict__[g8._REC] = ("v2", 256, True, lin.weight, arm == "fused_gemm")
+        changed = h3i.demote_dit_blocks(pipe, 0, "pin failure")
+        new = _dit_streamer(pipe)
+        if arm == "fused_gemm":
+            assert not changed and new is old and pipe._unsloth_h3_plan.dit_resident_blocks == 2
+        else:
+            assert changed and isinstance(new, h3i.ModuleListStreamer) and new is not old
+            assert new._unsloth_resident == 0 and pipe._unsloth_h3_plan.dit_resident_blocks == 0
+        for lin in lins:
+            lin.__dict__.pop(g8._REC, None)
+        assert torch.equal(want, _image(pipe))
+    finally:
+        pipe.release()
+
+
+def test_fused_gemm_state_reads_the_swap_records():
+    import torch
+
+    from core.inference import diffusion_int8_gemm as g8
+
+    mods = torch.nn.ModuleList([torch.nn.Linear(4, 4), torch.nn.Linear(4, 4)])
+    assert g8.fused_gemm_state(mods) is None
+    mods[0].__dict__[g8._REC] = ("v2", 256, True, mods[0].weight, False)
+    assert g8.fused_gemm_state(mods) is False
+    mods[1].__dict__[g8._REC] = ("v2", None, False, mods[1].weight, True)
+    assert g8.fused_gemm_state(mods) is True
+
+
 def test_a_pin_failure_after_detaching_a_prefetch_streamer_rebuilds_the_old_split(
     h3i, speed, tmp_path, monkeypatch, pin_failure
 ):
@@ -426,7 +481,7 @@ def test_a_pin_failure_after_detaching_a_prefetch_streamer_rebuilds_the_old_spli
         _fake_gemm(pipe, speed)
         assert not h3i.demote_dit_blocks(pipe, 0, "pin failure")
         new = _dit_streamer(pipe)
-        # neither the new split nor the old one could be pinned: the old split, pageable, never no streamer
+        # If neither split can be pinned, the old split stays pageable, never without a streamer.
         assert (
             isinstance(new, h3i.ModuleListStreamer)
             and new._unsloth_resident == 1
@@ -438,8 +493,10 @@ def test_a_pin_failure_after_detaching_a_prefetch_streamer_rebuilds_the_old_spli
         pipe.release()
 
 
-def test_the_pageable_last_resort_pads_the_int8_rows_again(h3i, speed, monkeypatch):
-    """Pageable fallback after both pinned rebuilds fail must restore the row pads torchao's stock path needs."""
+@pytest.mark.parametrize("keeps", [True, False])
+def test_the_pageable_last_resort_pads_the_int8_rows_only_off_the_gemm(
+    h3i, speed, monkeypatch, keeps
+):
     import torch
 
     pytest.importorskip("torchao")
@@ -494,12 +551,106 @@ def test_the_pageable_last_resort_pads_the_int8_rows_again(h3i, speed, monkeypat
         _device = lambda: torch.device("cpu"),
     )
     setattr(pipe, speed.LEVERS_ATTR, ("h3_int8_gemm_streamed",))
+    if not keeps:
+        monkeypatch.setattr(h3i, "_host_snapshot", lambda t: None)
     assert not h3i.demote_dit_blocks(pipe, 0, "pin failure")
     new = pipe._unsloth_h3_streamers[0]
     assert (
         isinstance(new, h3i.ModuleListStreamer) and new._unsloth_resident == 1 and new.streamed == 1
     )
     assert plan.dit_resident_blocks == 1
+    assert new.keeps_parameters is keeps
+    if keeps:
+        for b in blocks:
+            assert type(b.attn.to_q).__name__ != "H3ImageRowPad"
+        with torch.no_grad():
+            assert torch.equal(blocks[1].attn.to_q(x), want)
+        return
+    for b in blocks:
+        assert type(b.attn.to_q).__name__ == "H3ImageRowPad"
+        assert type(b.attn.to_q.inner).__name__ != "H3ImageRowPad"
+        assert type(b.ff.net[0]).__name__ == "Linear"
+    seen = []
+    blocks[1].attn.to_q.inner.register_forward_pre_hook(lambda m, a: seen.append(a[0].shape[0]))
+    with torch.no_grad():
+        got = blocks[1].attn.to_q(x)
+    assert seen == [64] and torch.equal(got, want)
+    assert h3i.restore_row_pads(transformer) == 0
+
+
+@pytest.mark.parametrize("keeps", [True, False])
+def test_a_pageable_to_pageable_demotion_pads_the_int8_rows_only_off_the_gemm(
+    h3i, speed, monkeypatch, keeps
+):
+    import torch
+
+    pytest.importorskip("torchao")
+    from torchao.quantization import quantize_
+
+    from core.inference import diffusion_offload_prefetch as op
+    from core.inference.diffusion_transformer_quant import _make_quant_config
+
+    torch.manual_seed(0)
+
+    def block():
+        b = torch.nn.Module()
+        b.attn = torch.nn.Module()
+        b.attn.to_q = torch.nn.Linear(256, 64, bias = False)
+        b.ff = torch.nn.Module()
+        b.ff.net = torch.nn.Sequential(torch.nn.Linear(256, 64, bias = False))
+        return b.to(torch.bfloat16)
+
+    blocks = torch.nn.ModuleList([block(), block()])
+    quantize_(
+        blocks, _make_quant_config("int8"), filter_fn = lambda m, fqn: fqn.endswith("attn.to_q")
+    )
+    transformer = types.SimpleNamespace(transformer_blocks = blocks)
+    if not h3i.restore_row_pads(transformer):
+        pytest.skip("this torchao gives no per-row int8 Linears")
+    for b in blocks:
+        b.attn.to_q = b.attn.to_q.inner
+    x = torch.randn(1, 37, 256, dtype = torch.bfloat16)
+    with torch.no_grad():
+        want = blocks[1].attn.to_q(x)
+
+    old = h3i.ModuleListStreamer(blocks, "cpu", 1)
+    old._unsloth_role, old._unsloth_resident = "transformer", 1
+    assert old.keeps_parameters
+    plan = h3i.H3ImagePlan(
+        placement = h3i.PLACE_STREAM,
+        dit_gb = 1.0,
+        te_gb = 1.0,
+        vae_gb = 1.0,
+        vram_gb = 8.0,
+        host_gb = None,
+        dit_resident_blocks = 1,
+        working_gb = 2.0,
+        slack_gb = 0.0,
+        block_gb = 0.4,
+        layout = h3i.LAYOUT_TODAY,
+    )
+    pipe = types.SimpleNamespace(
+        _unsloth_h3_plan = plan,
+        _unsloth_h3_streamers = [old],
+        transformer = transformer,
+        _device = lambda: torch.device("cpu"),
+    )
+    setattr(pipe, speed.LEVERS_ATTR, ("h3_int8_gemm_streamed",))
+    if not keeps:
+        monkeypatch.setattr(h3i, "_host_snapshot", lambda t: None)
+    assert h3i.demote_dit_blocks(pipe, 0, "more working set")
+    new = pipe._unsloth_h3_streamers[0]
+    assert (
+        isinstance(new, h3i.ModuleListStreamer) and new._unsloth_resident == 0 and new.streamed == 2
+    )
+    assert plan.dit_resident_blocks == 0
+    assert new.keeps_parameters is keeps
+    if keeps:
+        for b in blocks:
+            assert type(b.attn.to_q).__name__ != "H3ImageRowPad"
+        with torch.no_grad():
+            assert torch.equal(blocks[1].attn.to_q(x), want)
+        return
     for b in blocks:
         assert type(b.attn.to_q).__name__ == "H3ImageRowPad"
         assert type(b.attn.to_q.inner).__name__ != "H3ImageRowPad"
@@ -513,7 +664,7 @@ def test_the_pageable_last_resort_pads_the_int8_rows_again(h3i, speed, monkeypat
 
 
 def _per_prompt_host(h3i, pipe, monkeypatch, host_gb):
-    """The load's host plan of a machine that loads the 27.2 GB encoder per prompt, no DiT block on the host."""
+    """Host plan of a machine that loads the encoder per prompt, with no DiT block on the host."""
     plan = pipe._unsloth_h3_plan
     plan.te_gb, plan.te_kept_on_host, plan.host_gb = 27.2, False, host_gb
     plan.host_need_gb = (

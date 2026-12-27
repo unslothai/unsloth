@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A quantized main KV cache reaches the MTP or draft-model cache too; llama.cpp keeps it at f16 without -ctkd/-ctvd."""
-
 from __future__ import annotations
 
 import sys
@@ -39,7 +37,7 @@ def _mtp_backend(
 ):
     backend, gguf = _hybrid_mtp_backend(tmp_path, partial_offload = False)
     backend.probe_server_capabilities = lambda _binary = None: dict(caps)
-    # The mirror is measured to help only on Vulkan; CUDA grows the draft compute buffer more.
+    # Mirroring helps only on Vulkan; CUDA grows the draft compute buffer more.
     backend._is_vulkan_backend = lambda _binary = None: vulkan
     return backend, gguf
 
@@ -68,7 +66,6 @@ def test_the_mtp_cache_takes_the_main_kv_type(tmp_path, monkeypatch, kv):
 
 
 def test_a_cuda_or_hip_build_does_not_mirror(tmp_path, monkeypatch):
-    """On an A100 a q4_0 draft KV saved 798 MiB but grew the draft compute buffer by 896 MiB."""
     cmd = _launch(tmp_path, monkeypatch, vulkan = False, cache_type_kv = "q4_0")
     assert _value(cmd, "--cache-type-k") == "q4_0", cmd
     assert "--spec-draft-type-k" not in cmd and "--spec-draft-type-v" not in cmd, cmd
@@ -143,7 +140,7 @@ def test_the_helper():
     assert emit(None, None, [], {}) is None
     assert emit(None, "bogus", [], {}) is None
     assert emit("q8_0", "q4_0", [], {}) == "q8_0"
-    # An explicit field keeps its old precedence: emitted before extras, which still win per side.
+    # An explicit field is emitted before extras, which still win per side.
     assert emit("q8_0", "q4_0", ["-ctkd", "f16"], {}) == "q8_0"
     assert emit(None, "q4_0", ["--spec-draft-type-v", "f16"], {}) is None
     assert emit(None, "q4_0", [], {"LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K": "f16"}) is None
@@ -176,7 +173,7 @@ def test_a_draft_context_is_read_off_the_args(args, env, expected):
 
 
 def test_the_budget_prices_the_field_over_an_inherited_draft_type(tmp_path, monkeypatch):
-    """argv beats env in llama.cpp, so the emitted field, not LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K, sizes K."""
+    """argv beats env in llama.cpp, so the emitted field sizes K."""
     monkeypatch.delenv("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V", raising = False)
     monkeypatch.setenv("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K", "f32")
     backend, gguf = _mtp_backend(tmp_path)
@@ -214,7 +211,6 @@ def test_the_budget_keeps_an_inherited_draft_type_when_nothing_is_emitted(tmp_pa
 
 
 def test_the_budget_does_not_mirror_an_asymmetric_env_main_pair(tmp_path, monkeypatch):
-    """The budget's heavier-axis env scalar must not price a mirror the launch never emits."""
     for name in ("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K", "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V"):
         monkeypatch.delenv(name, raising = False)
     monkeypatch.setenv("LLAMA_ARG_CACHE_TYPE_K", "q4_0")

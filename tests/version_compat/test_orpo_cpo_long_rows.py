@@ -37,7 +37,7 @@ def _row_cap():
 
 
 def _trainer(name):
-    # Importing unsloth swaps the exported class for the patched copy, so read TRL's module source.
+    # Importing unsloth swaps the exported class for a patched copy, so read TRL's module source.
     for mod in (f"trl.experimental.{name}.{name}_trainer", f"trl.trainer.{name}_trainer"):
         try:
             module = importlib.import_module(mod)
@@ -84,7 +84,7 @@ def _tokenize_row(trainer, patched):
             assert new != src, "row cap anchor not found in this TRL tokenize_row"
         src = new
     ns = dict(vars(module))
-    # TRL 1.15+ warns through accelerate's logger, which needs a PartialState this harness never builds.
+    # TRL 1.15+ warns via accelerate's logger, which needs a PartialState this harness never builds.
     ns["logger"] = SimpleNamespace(warning_once = lambda *a, **k: None, warning = lambda *a, **k: None)
     exec(src, ns)
     exec(textwrap.dedent(methods["build_tokenized_answer"]), ns)

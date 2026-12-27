@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The -bf16 notice must not claim 16bit when a user quantization_config survives and still quantizes."""
-
 import ast
 import os
 import sys
@@ -17,7 +15,6 @@ TREE = ast.parse(SRC)
 
 
 def _bf16_notice_guards():
-    """Every `if` whose body is only the '-bf16' notice `print`."""
     guards = []
     for node in ast.walk(TREE):
         if not isinstance(node, ast.If) or len(node.body) != 1:
@@ -35,7 +32,6 @@ def _bf16_notice_guards():
 
 
 def test_all_four_bf16_branches_carry_the_notice():
-    """Two in FastLanguageModel.from_pretrained, two in FastModel.from_pretrained."""
     assert len(_bf16_notice_guards()) == 4
 
 
@@ -56,14 +52,11 @@ def test_the_notice_is_gated_on_no_user_quantization_config(index):
 
 
 def test_the_flags_are_still_cleared():
-    """The notice is a message; it must not change what the branch does."""
     assert SRC.count("load_in_16bit = True") >= 4
 
 
 @pytest.mark.parametrize("index", [0, 1, 2, 3])
 def test_the_notice_never_calls_the_load_requested(index):
-    """`load_in_4bit` defaults to True, so a bare `from_pretrained("org/model-bf16")`
-    reaches this branch with the flag set without the caller requesting anything."""
     guards = _bf16_notice_guards()
     assert len(guards) == 4, "the notice moved; update this test"
     text = ast.get_source_segment(SRC, guards[index].body[0]) or ""
@@ -75,8 +68,6 @@ def test_the_notice_never_calls_the_load_requested(index):
 
 @pytest.mark.parametrize("index", [0, 1, 2, 3])
 def test_an_explicit_16bit_request_is_not_told_its_quant_was_dropped(index):
-    """`load_in_16bit` defaults to False and nothing sets it True before this
-    branch, so True here is the caller's own word: they asked for this load."""
     guards = _bf16_notice_guards()
     assert len(guards) == 4, "the notice moved; update this test"
     test_src = ast.get_source_segment(SRC, guards[index].test) or ""
@@ -134,8 +125,7 @@ print("PROBE_OK")
 
 
 def test_the_notice_on_a_real_bare_call():
-    """Out of process: importing unsloth patches the interpreter, and the probe
-    needs an offline environment that must not leak into the rest of the suite."""
+    """Runs out of process because importing unsloth patches the interpreter."""
     import subprocess
 
     env = dict(os.environ, PYTHONPATH = str(ROOT), HF_HUB_OFFLINE = "1")
@@ -156,7 +146,7 @@ def test_the_notice_on_a_real_bare_call():
 
 @pytest.mark.parametrize("index", [0, 1, 2, 3])
 def test_the_notice_names_a_route_to_4bit_that_exists(index):
-    # Some -bf16 repos have no 4bit sibling; the 4bit LoRA kernels need a matching compute dtype.
+    # Some -bf16 repos have no 4bit sibling; 4bit LoRA kernels need a matching compute dtype.
     guards = _bf16_notice_guards()
     assert len(guards) == 4, "the notice moved; update this test"
     text = ast.get_source_segment(SRC, guards[index].body[0]) or ""

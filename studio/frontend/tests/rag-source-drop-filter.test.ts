@@ -89,7 +89,7 @@ test("source files the project picker offers are accepted from a drop", () => {
   assert.equal(isSupportedSourceName("index.php"), true);
 });
 
-test("knowledge base and project drops accept images and videos, chat does not", () => {
+test("media types are accepted by the library policy, separate from text files", () => {
   for (const ext of RAG_MEDIA_SOURCE_EXTENSIONS) {
     assert.equal(isSupportedLibrarySourceName(`clip${ext}`), true, ext);
     assert.equal(isSupportedSourceName(`clip${ext}`), false, ext);
@@ -106,7 +106,7 @@ test("knowledge base and project drops accept images and videos, chat does not",
   assert.deepEqual(unsupported, ["archive.zip"]);
 });
 
-test("only knowledge base drops take media; a chat's files panel stays text-only", () => {
+test("explicit knowledge base and chat RAG panels accept media drops", () => {
   const source = (name: string) =>
     readFileSync(
       new URL(`../src/features/rag/components/${name}`, import.meta.url),
@@ -114,5 +114,8 @@ test("only knowledge base drops take media; a chat's files panel stays text-only
     );
   assert.match(source("use-source-drop.ts"), /allowMedia = false/);
   assert.match(source("knowledge-base-dialog.tsx"), /allowMedia: true/);
-  assert.doesNotMatch(source("thread-documents-bar.tsx"), /allowMedia/);
+  assert.ok(
+    /useSourceDrop\(\{[^}]*allowMedia: true/.test(source("thread-documents-bar.tsx")),
+    "the chat RAG drop target opts into media",
+  );
 });

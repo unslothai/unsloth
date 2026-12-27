@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""React previews compile on the server: Node runs oxc-transform over the chat's
-component and nothing else. The route must stay authenticated and bounded (size,
-time, output, concurrency), and every failure has to come back as an answer the
-preview can show, never a 500. The real-Node cases run wherever the OXC
-validator's node_modules are installed."""
+"""The route must stay authenticated and bounded; every failure returns an answer, never a 500."""
 
 import asyncio
 import inspect
@@ -46,16 +42,13 @@ def _empty_cache():
     rp._cache.clear()
 
 
-# --- real Node -------------------------------------------------------------------------
-
-
 @real_compiler
 def test_tsx_compiles_to_the_module_runner_shape():
     result = rp.compile_react_preview(DASHBOARD, "tsx")
     assert result["status"] == "ok", result
     assert {"react", "react/jsx-runtime", "lucide-react"} <= set(result["deps"])
     assert "__vite_ssr_import__" in result["code"]
-    assert "Props" not in result["code"]  # types are gone
+    assert "Props" not in result["code"]
 
 
 @real_compiler
@@ -69,8 +62,7 @@ def test_a_syntax_error_points_into_the_original_source():
 
 @real_compiler
 def test_columns_count_utf16_units_after_non_ascii_text():
-    # oxc reports UTF-8 byte offsets. "日" is 3 bytes and the emoji 4, but 1 and 2 UTF-16
-    # units, so a byte-based column would land 4 too far right (and line 1 shifts the offset).
+    # oxc reports UTF-8 byte offsets; columns must count UTF-16 units, not bytes.
     source = 'const a = "é😀";\r\nconst b = "日😀"; const c = <div>;\n'
     result = rp.compile_react_preview(source, "tsx")
     assert result["status"] == "error", result
@@ -163,9 +155,6 @@ def test_a_missing_oxc_transform_reads_as_unavailable(monkeypatch, tmp_path):
         "status": "unavailable",
         "reason": "transform_missing",
     }
-
-
-# --- mocked Node -----------------------------------------------------------------------
 
 
 class _FakeRun:
@@ -312,7 +301,6 @@ def test_settled_results_are_cached_and_unavailable_is_not(fake_node, monkeypatc
     first = rp.compile_react_preview("same", "tsx")
     assert rp.compile_react_preview("same", "tsx") == first
     assert len(run.calls) == 1
-    # The language is part of the key.
     rp.compile_react_preview("same", "jsx")
     assert len(run.calls) == 2
 
@@ -329,7 +317,7 @@ def test_the_cache_is_bounded(fake_node):
     for i in range(40):
         rp.compile_react_preview(f"s{i}", "tsx")
     assert len(rp._cache) == 32
-    rp.compile_react_preview("s0", "tsx")  # evicted, so compiled again
+    rp.compile_react_preview("s0", "tsx")
     assert len(run.calls) == 41
 
 
@@ -365,7 +353,7 @@ def test_at_most_four_compiles_run_at_once(monkeypatch):
         for _ in range(4):
             assert await asyncio.to_thread(started.acquire, True, 10)
         await asyncio.sleep(0.2)
-        assert state["active"] == 4  # the fifth waits for a slot
+        assert state["active"] == 4
         release.set()
         return await asyncio.gather(*tasks)
 
@@ -375,9 +363,7 @@ def test_at_most_four_compiles_run_at_once(monkeypatch):
 
 
 def test_each_event_loop_gets_its_own_slots(monkeypatch):
-    # Studio imports this module on one thread and serves from a loop on another. A semaphore
-    # made at import is bound to the first loop that waits on it (on 3.9, to the import thread's
-    # loop), so queued compiles on any other loop raised "attached to a different loop".
+    # A semaphore made at import binds to the first loop that waits on it; keep slots per loop.
     def slow(source, lang):
         time.sleep(0.05)
         return {"status": "ok", "code": source, "deps": []}
@@ -427,7 +413,7 @@ def test_a_cancelled_request_keeps_its_slot_until_node_exits(monkeypatch):
 
 
 def test_an_anyio_cancelled_request_returns_without_spinning(monkeypatch):
-    # anyio re-cancels every await: waiting for the worker in the scope spun until Node exited.
+    # anyio re-cancels at every await, so waiting for the worker inside the scope spins.
     import anyio
 
     release = threading.Event()
@@ -465,7 +451,6 @@ def test_an_anyio_cancelled_request_returns_without_spinning(monkeypatch):
 
 
 def test_a_slot_survives_repeated_cancellation(monkeypatch):
-    # anyio cancel scopes (Starlette on disconnect) re-deliver cancellation at every await.
     release = threading.Event()
     started = []
 
@@ -493,9 +478,6 @@ def test_a_slot_survives_repeated_cancellation(monkeypatch):
             await first
 
     asyncio.run(main())
-
-
-# --- route -----------------------------------------------------------------------------
 
 
 def _compile(source: str, lang: str = "tsx"):
@@ -533,7 +515,7 @@ def test_sources_over_256_kib_are_refused(monkeypatch):
     with pytest.raises(HTTPException) as excinfo:
         _compile("a" * (rp.MAX_SOURCE_BYTES + 1))
     assert excinfo.value.status_code == 413
-    # Bytes, not characters: 128 Ki two-byte characters plus one byte is over.
+    # The size limit counts UTF-8 bytes, not characters.
     with pytest.raises(HTTPException):
         _compile("é" * (rp.MAX_SOURCE_BYTES // 2) + "a")
     assert calls == [(rp.MAX_SOURCE_BYTES, "tsx")]

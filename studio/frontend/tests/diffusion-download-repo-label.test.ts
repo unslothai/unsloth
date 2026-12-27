@@ -11,7 +11,7 @@ register("./helpers/toast-resolver.mjs", import.meta.url);
 
 const { calls } = await import("./helpers/toast-stub.mjs");
 const { createPickToast } = await import("../src/lib/diffusion-pick-toast.ts");
-const { stagedDownloadRepoId } = await import("../src/lib/diffusion-pipeline-load-target.ts");
+const { stagedDownloadLabel, stagedDownloadRepoId } = await import("../src/lib/diffusion-pipeline-load-target.ts");
 const { IMAGE_CATALOG, VIDEO_CATALOG, downloadRepoIdFor } = await import(
   "../src/features/model-picker/components/model-selector/model-catalog.ts"
 );
@@ -62,6 +62,9 @@ test("every non-unsloth catalog row either names its unsloth mirror or is a know
   const gatedPlanLabelled = new Set([
     "ideogram-ai/ideogram-4-fp8",
     "ideogram-ai/ideogram-4-nf4-diffusers",
+    "ideogram-ai/Ideogram-4.6-dev",
+    "ideogram-ai/Ideogram-4.6-dev-fp8",
+    "ideogram-ai/Ideogram-4.6-dev-nf4",
     "Lightricks/LTX-2.5-Diffusers",
     "Lightricks/LTX-2.5",
   ]);
@@ -101,6 +104,18 @@ test("a staged pick is labelled with the repo its plan downloads", () => {
   assert.equal(stagedDownloadRepoId([], FLUX3), FLUX3);
 });
 
+test("companion-only progress names the selected model even when the largest file lives in an FP8 repo", () => {
+  const selected = "unsloth/Qwen-Image-2.1-GGUF";
+  const entries = [
+    { repoId: "unsloth/Qwen-Image-2.1-FP8", bytes: 9349769248, checkpoint: false },
+    { repoId: "unsloth/Qwen-Image-2.1", bytes: 1351000000, checkpoint: false },
+  ];
+  assert.equal(stagedDownloadLabel(entries, selected), `required files for ${selected}`);
+  assert.equal(stagedDownloadLabel([], selected), selected);
+  assert.equal(stagedDownloadLabel([{ ...entries[0], checkpoint: true }], selected), entries[0].repoId);
+  assert.equal(stagedDownloadLabel([{ repoId: "legacy", bytes: 12 }], selected), "legacy");
+});
+
 test("a plan's repo renames the pick toast, and later phases keep it", () => {
   calls.length = 0;
   const pick = createPickToast({
@@ -122,6 +137,7 @@ test("both pages name the pick toast for the downloaded repo, not the picked id"
     const src = readSrc(page);
     assert.match(src, new RegExp(`pickToast\\.show\\(downloadRepoIdFor\\(opts\\.displayRepoId \\?\\? repoId, ${catalog}\\)\\)`), page);
     assert.doesNotMatch(src, /pickToast\.show\(opts\.displayRepoId \?\? repoId\)/, page);
-    assert.match(src, /stagedDownloadRepoId\(entries, opts\.displayRepoId \?\? repoId\)/, page);
+    const label = page.includes("images/") ? "stagedDownloadLabel" : "stagedDownloadRepoId";
+    assert.ok(src.includes(`${label}(entries, opts.displayRepoId ?? repoId)`), page);
   }
 });

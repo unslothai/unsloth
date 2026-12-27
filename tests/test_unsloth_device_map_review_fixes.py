@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Regression tests for four review findings on the opt-in device map; each fails on the old code."""
-
 import ast
 import os
 import sys
@@ -14,6 +12,17 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODELS = os.path.join(HERE, "unsloth", "models")
 LOADER_UTILS = os.path.join(MODELS, "loader_utils.py")
 _SRC = open(LOADER_UTILS, encoding = "utf-8").read()
+
+
+# _build stubs this; a later real import in the same xdist worker would get the stub.
+@pytest.fixture(autouse = True)
+def _restore_stubbed_planner():
+    saved = sys.modules.get("unsloth_zoo.device_map_planner")
+    yield
+    if saved is None:
+        sys.modules.pop("unsloth_zoo.device_map_planner", None)
+    else:
+        sys.modules["unsloth_zoo.device_map_planner"] = saved
 
 
 class _FakeCuda:
@@ -106,8 +115,6 @@ def _build(
 
 
 def test_the_env_opt_in_leaves_an_explicitly_requested_sequential_alone(monkeypatch):
-    """`UNSLOTH_AUTO_DEVICE_MAP=1` upgraded every "sequential", including one the caller
-    typed out, so a caller who needs accelerate's greedy fill got a head-aware split."""
     monkeypatch.setenv("UNSLOTH_AUTO_DEVICE_MAP", "1")
     ns = _build()
     assert ns["requested_device_map"]("sequential") == "sequential"
@@ -115,8 +122,7 @@ def test_the_env_opt_in_leaves_an_explicitly_requested_sequential_alone(monkeypa
 
 
 def test_the_default_is_indistinguishable_from_sequential_to_everyone_else():
-    """The marker may not change what the value IS: it is the documented default, it is
-    handed to transformers, and it is printed in signatures and docs."""
+    """The marked default goes to transformers, so it must still behave as "sequential"."""
     ns = _build()
     default = ns["DEFAULT_DEVICE_MAP"]
     assert default == "sequential"
@@ -129,8 +135,6 @@ def test_the_default_is_indistinguishable_from_sequential_to_everyone_else():
 
 @pytest.mark.parametrize("name", ["loader.py", "llama.py", "vision.py", "sentence_transformer.py"])
 def test_every_entry_point_defaults_to_the_marked_value(name):
-    """A signature left on the bare string cannot be told from an explicit request, so the
-    fix above would silently not apply to whichever loader was missed."""
     source = open(os.path.join(MODELS, name), encoding = "utf-8").read()
     for node in ast.walk(ast.parse(source)):
         if not isinstance(node, ast.FunctionDef) or node.name != "from_pretrained":
@@ -154,7 +158,6 @@ def test_every_entry_point_defaults_to_the_marked_value(name):
 
 
 def test_sentence_transformers_hands_the_nested_load_a_plain_value():
-    """Hands the nested FastModel load a plain value, not the marked default, and never pins os.environ."""
     source = open(os.path.join(MODELS, "sentence_transformer.py"), encoding = "utf-8").read()
     assert "device_map = unmarked_device_map(device_map)" in source
     assert (
@@ -166,7 +169,6 @@ def test_sentence_transformers_hands_the_nested_load_a_plain_value():
 
 
 def test_a_caller_supplied_max_memory_does_not_collide_with_the_measured_one():
-    """A caller's max_memory must not also reach the planner through kwargs, which raises a TypeError."""
     planner = _Recorder(plan = _Plan())
     ns = _build(free = {0: 10 * 2**30, 1: 10 * 2**30}, planner = planner)
     resolved = ns["resolve_unsloth_device_map"](
@@ -182,8 +184,7 @@ def test_a_caller_supplied_max_memory_does_not_collide_with_the_measured_one():
 
 
 def test_a_cap_above_free_memory_does_not_raise_the_budget():
-    """A caller can reserve room we cannot measure, but cannot conjure memory the card has
-    not got, and planning above free is how a plan OOMs on dispatch."""
+    """Planning above free memory OOMs on dispatch."""
     planner = _Recorder(plan = _Plan())
     ns = _build(free = {0: 2 * 2**30, 1: 2 * 2**30}, planner = planner)
     ns["resolve_unsloth_device_map"](
@@ -200,8 +201,6 @@ def test_a_cap_above_free_memory_does_not_raise_the_budget():
     ids = ["int", "GiB", "MiB"],
 )
 def test_the_cap_is_read_the_way_accelerate_reads_it(written, expected):
-    """accelerate takes `"10GiB"` as readily as an int, so a caller writes what the loader
-    would have taken. Comparing a string against measured bytes would be meaningless."""
     planner = _Recorder(plan = _Plan())
     ns = _build(free = {0: 8 * 2**30, 1: 8 * 2**30}, planner = planner)
     ns["resolve_unsloth_device_map"](
@@ -213,7 +212,6 @@ def test_the_cap_is_read_the_way_accelerate_reads_it(written, expected):
 
 
 def test_the_cap_is_read_without_needing_accelerate_importable():
-    """Read the cap without importing accelerate; a missing install would silently drop max_memory."""
     import builtins
 
     as_bytes = _build()["_as_bytes"]
@@ -274,9 +272,7 @@ def test_the_cap_is_read_without_needing_accelerate_importable():
     ],
 )
 def test_the_local_size_parser_agrees_with_accelerate(written):
-    """The rules are reproduced rather than imported, so something has to hold the copy in
-    step with the original wherever the original is in fact installed. accelerate raises on
-    what it cannot read and we return None, which is the same answer to the one caller."""
+    """The parser copies accelerate's rules; accelerate raises where ours returns None."""
     accelerate_modeling = pytest.importorskip("accelerate.utils.modeling")
     try:
         theirs = accelerate_modeling.convert_file_size_to_int(written)
@@ -286,8 +282,7 @@ def test_the_local_size_parser_agrees_with_accelerate(written):
 
 
 def test_an_unreadable_cap_leaves_the_measured_value_rather_than_dropping_the_device():
-    """A device missing from `max_memory` is a device the planner may not use at all, which
-    is a worse answer than ignoring one unparseable entry."""
+    """A device missing from max_memory is one the planner may not use at all."""
     planner = _Recorder(plan = _Plan())
     ns = _build(free = {0: 8 * 2**30, 1: 8 * 2**30}, planner = planner)
     ns["resolve_unsloth_device_map"](
@@ -299,8 +294,6 @@ def test_an_unreadable_cap_leaves_the_measured_value_rather_than_dropping_the_de
 
 
 def test_the_callers_kwargs_dict_is_not_mutated():
-    """`device_map_planner_kwargs` is the caller's object, and a loader that empties it
-    would change what a second load in the same script asks for."""
     planner = _Recorder(plan = _Plan())
     ns = _build(free = {0: 8 * 2**30, 1: 8 * 2**30}, planner = planner)
     caller_kwargs = {"max_memory": {0: 4 * 2**30, 1: 4 * 2**30}, "retained_rows": 8}
@@ -313,7 +306,6 @@ def test_the_callers_kwargs_dict_is_not_mutated():
 
 
 def test_the_legacy_diffusion_alias_declines_planning_with_its_own_reason():
-    """The diffusion_gemma alias must decline planning with its own reason, not a generic failure."""
     source = open(os.path.join(MODELS, "diffusion.py"), encoding = "utf-8").read()
     tree = ast.parse(source)
 
@@ -336,7 +328,6 @@ def test_the_legacy_diffusion_alias_declines_planning_with_its_own_reason():
 
 
 def test_the_caller_max_memory_keys_are_the_devices_the_load_may_use():
-    """Keys of a caller's max_memory are the only devices the load may use, so never overlay all cards."""
     planner = _Recorder(plan = _Plan())
     ns = _build(
         devices = 4,
@@ -352,9 +343,7 @@ def test_the_caller_max_memory_keys_are_the_devices_the_load_may_use():
 
 
 def test_a_device_the_caller_names_but_we_cannot_measure_survives():
-    """`cpu` and `disk` are legitimate `max_memory` keys and there is no `mem_get_info` for
-    them, so an intersection that kept only measured devices would silently delete the
-    offload targets the caller set up."""
+    """cpu and disk are valid max_memory keys that have no mem_get_info."""
     planner = _Recorder(plan = _Plan())
     ns = _build(free = {0: 8 * 2**30, 1: 8 * 2**30}, planner = planner)
     ns["resolve_unsloth_device_map"](
@@ -371,8 +360,6 @@ def test_a_device_the_caller_names_but_we_cannot_measure_survives():
 
 
 def test_an_empty_max_memory_is_not_a_request_to_use_no_devices():
-    """`{}` carries no device set to honour, and reading it as one would leave the planner
-    with nothing to place on."""
     planner = _Recorder(plan = _Plan())
     ns = _build(free = {0: 8 * 2**30, 1: 8 * 2**30}, planner = planner)
     ns["resolve_unsloth_device_map"](
@@ -395,9 +382,7 @@ def test_an_empty_max_memory_is_not_a_request_to_use_no_devices():
     ],
 )
 def test_only_the_marker_is_stringified_on_the_way_to_the_nested_load(placement):
-    """`str()` on the marked default is the point; `str()` on a dict turns an explicit
-    placement into the text `"{'': 0, 'model': 1}"`, which transformers reads as a device
-    name and rejects."""
+    """str() on a dict placement yields text that transformers rejects as a device name."""
     ns = _build()
     assert ns["unmarked_device_map"](placement) is placement
 
@@ -410,7 +395,7 @@ def test_the_marker_still_arrives_at_the_nested_load_as_a_plain_string():
 
 
 def test_a_prequantized_hybrid_checkpoint_declines_rather_than_mis_sizing_mamba():
-    """Prequantized bitsandbytes hybrids decline planning, or Mamba is sized 4bit but kept dense."""
+    """Otherwise Mamba is sized as 4bit but kept dense."""
     source = open(os.path.join(MODELS, "llama.py"), encoding = "utf-8").read()
     tree = ast.parse(source)
 
@@ -440,8 +425,7 @@ def test_a_prequantized_hybrid_checkpoint_declines_rather_than_mis_sizing_mamba(
 
 
 def test_gpus_the_caller_withheld_are_never_probed():
-    """`mem_get_info` initialises a CUDA context on each device it touches, and a card the
-    caller withheld is very likely busy with the workload they withheld it for."""
+    """mem_get_info initialises a CUDA context on each card it touches."""
     planner = _Recorder(plan = _Plan())
     ns = _build(devices = 4, free = {i: 16 * 2**30 for i in range(4)}, planner = planner)
     ns["resolve_unsloth_device_map"](
@@ -453,8 +437,7 @@ def test_gpus_the_caller_withheld_are_never_probed():
 
 
 def test_a_refusing_card_outside_the_requested_set_does_not_cost_the_plan():
-    """A card in Exclusive_Process mode outside the requested set (GPU 3) must not drop the plan to
-    sequential, which OOMs when the caller asked for GPUs 0 and 1."""
+    """GPU 3 stands for a card in Exclusive_Process mode."""
     planner = _Recorder(plan = _Plan())
     ns = _build(
         devices = 4,
@@ -471,7 +454,6 @@ def test_a_refusing_card_outside_the_requested_set_does_not_cost_the_plan():
 
 
 def test_a_refusing_card_inside_the_requested_set_still_falls_back():
-    """The guard is still needed for the cards the caller did ask for."""
     planner = _Recorder(plan = _Plan())
     ns = _build(
         devices = 4,
@@ -488,7 +470,6 @@ def test_a_refusing_card_inside_the_requested_set_still_falls_back():
 
 
 def test_restricting_to_one_gpu_is_not_a_multi_gpu_plan():
-    """A single-card device set has nothing to split across, and the planner is not asked."""
     planner = _Recorder(plan = _Plan())
     ns = _build(devices = 4, free = {i: 16 * 2**30 for i in range(4)}, planner = planner)
     resolved = ns["resolve_unsloth_device_map"](

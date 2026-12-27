@@ -72,7 +72,6 @@ export type CorsOriginsChange = {
   allowLoopback?: boolean;
 };
 
-/** The server applies the change to its own current list, so overlapping changes cannot overwrite each other. */
 export async function changeCorsOrigins(
   change: CorsOriginsChange,
 ): Promise<CorsOriginsSettings> {

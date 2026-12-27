@@ -63,7 +63,7 @@ def test_profile_resolves(model):
 
 
 def test_canvas_reaches_the_decoder(model):
-    # The notebook passed canvas_ids, which forward() silently swallows; decoder_input_ids must change the logits.
+    # forward() silently swallows canvas_ids; decoder_input_ids must change the logits.
     cfg = model.config
     ids = torch.randint(10, 1000, (1, 8))
     a = torch.randint(10, 1000, (1, cfg.canvas_length))
@@ -93,8 +93,7 @@ def test_parity_with_trl_reference(model, prediction_type):
         "import contextlib\nmaybe_gather_lm_head_ctx = lambda *a: contextlib.nullcontext()",
     )
     if prediction_type == "mean_loo":
-        # mean_loo lifts one logit by ~log(K / (1 - alpha)); fp32 F.cross_entropy over the 262k vocab is then
-        # ~6e-7 off the fp64 logit gradient (our chunked CE ~1e-8). Score the reference in fp64 instead.
+        # fp32 CE over the 262k vocab is too imprecise for mean_loo's lifted logit, so score in fp64.
         source = source.replace(
             "import torch.nn.functional as F",
             "import torch.nn.functional as _F\n"
@@ -140,7 +139,7 @@ def test_parity_with_trl_reference(model, prediction_type):
         if a is None or b is None:
             assert a is None and b is None
         else:
-            # Right-aligned prefix cache slots reorder the attention sums: ~1.5e-7 apart on near-zero grads.
+            # Right-aligned prefix cache slots reorder attention sums, so near-zero grads differ slightly.
             torch.testing.assert_close(a, b, rtol = 1e-5, atol = 1e-6)
 
 
@@ -197,7 +196,7 @@ def test_loss_through_distributed_wrapper(model):
 
 
 class _ScatteringDataParallel(torch.nn.DataParallel):
-    """nn.DataParallel's contract without GPUs: tensors split on dim 0, every other object shared by all replicas."""
+    """nn.DataParallel without GPUs: tensors split on dim 0, other objects are shared by replicas."""
 
     def __init__(
         self,
@@ -243,8 +242,7 @@ def test_loss_through_data_parallel_scatter(model):
 
 @pytest.mark.parametrize("attn", ["eager", "sdpa"])
 def test_decoder_sees_the_prefix_window_inference_sees(attn):
-    # The encoder runs on the whole sequence, but sliding decoder layers must keep the window ending at the
-    # sampled block, as inference does after encoding only the prefix.
+    # Sliding decoder layers must keep the window ending at the sampled block, as inference does.
     cfg = transformers.AutoConfig.from_pretrained(TINY)
     cfg.text_config.sliding_window = 8
     m = transformers.DiffusionGemmaForBlockDiffusion.from_pretrained(
@@ -289,7 +287,7 @@ def test_row_without_supervised_tokens_adds_no_canvas_loss(model):
 
 @pytest.mark.parametrize("rows", [[(1, 0)], [(1, 0), (0, 0)]])
 def test_batch_without_encoder_ar_targets_is_finite(model, rows):
-    # A one-token or all-padding batch has no next-token pair: the AR co-loss is 0, not a NaN mean.
+    # A one-token or all-padding batch has no next-token pair: AR co-loss is 0, not NaN.
     batch = _batch(model.config.text_config.vocab_size, model.config.canvas_length, rows = rows)
     torch.manual_seed(0)
     loss, _, metrics = DIFFUSION_GEMMA_PROFILE.compute_loss(model, batch, _args())

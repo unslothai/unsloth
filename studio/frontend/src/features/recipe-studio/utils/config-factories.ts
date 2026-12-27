@@ -3,6 +3,7 @@
 
 import type {
   ExpressionConfig,
+  ImageConfig,
   LlmConfig,
   LlmType,
   MarkdownNoteConfig,
@@ -345,6 +346,21 @@ export function makeExpressionConfig(
   };
 }
 
+export function makeImageConfig(
+  id: string,
+  existing: NodeConfig[],
+): ImageConfig {
+  return {
+    id,
+    kind: "image",
+    name: nextName(existing, "image"),
+    drop: false,
+    prompt: "",
+    // biome-ignore lint/style/useNamingConvention: api schema
+    model_alias: "",
+  };
+}
+
 export function makeValidatorConfig(
   id: string,
   validatorType: ValidatorType,
@@ -395,14 +411,12 @@ export function makeMarkdownNoteConfig(
   };
 }
 
-// Documents seeds concatenate files in upload order: "ordered" would take every row from the first file.
 export function defaultSeedSamplingStrategy(
   seedSourceType: SeedSourceType,
 ): SeedConfig["sampling_strategy"] {
   return seedSourceType === "unstructured" ? "shuffle" : "ordered";
 }
 
-// Clears every source field; sampling keeps the user's choice only within the same source type.
 export function swapSeedSourceType(
   existing: SeedConfig,
   nextSourceType: SeedSourceType,
@@ -458,7 +472,6 @@ export function makeSeedConfig(
     hf_split: "",
     hf_path: "",
     hf_token: "",
-    // Blank, not getHfEndpoint(): buildSeedConfig fills it, so no pre-health seed pins a host.
     hf_endpoint: "",
     local_file_name: "",
     ...(seedSourceType === "unstructured"

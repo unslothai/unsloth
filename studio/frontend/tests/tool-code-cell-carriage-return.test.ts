@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The code an approval card shows is the code that runs: Python ends a line at a lone carriage
-// return, so the card shows it as ␍ and starts a new row there instead of leaving the next
-// statement on the row of a comment. Copy and Download keep the code as is.
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as React from "react";
@@ -23,11 +20,8 @@ const { ToolCodeCell } = loadWithStubs<typeof ToolCodeCellModule>(
   {
     react: React,
     "react/jsx-runtime": jsxRuntime,
-    "@/lib/copy-to-clipboard": {
-      copyToClipboard: async (text: string) => {
-        copied.push(text);
-        return false;
-      },
+    "@/hooks/use-copy-feedback": {
+      useCopyFeedback: () => ({ copied: false, copy: async (text: string) => copied.push(text) }),
     },
     "@/lib/escape-bidi-controls": escapeBidi,
     "@/lib/markdown-plugins": markdownPlugins,

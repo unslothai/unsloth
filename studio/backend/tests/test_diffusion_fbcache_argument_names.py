@@ -1,16 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""First-Block-Cache on blocks whose streams are not named ``hidden_states`` / ``encoder_hidden_states``.
-
-diffusers registers Cosmos3's decoder layer (``forward(und_seq, gen_seq, rotary_emb)``) and Kandinsky 5's decoder
-block (``forward(visual_embed, ...)``) with ``hidden_states_argument_name`` / ``encoder_hidden_states_argument_name``,
-and MagCache / SeaCache read those names. The FBCache hooks look the literal ``"hidden_states"`` up instead, so every
-cached Cosmos3 render raised ``ValueError: Parameter 'hidden_states' not found in function signature``.
-
-Uses the REAL diffusers hooks and registry on a tiny CacheMixin model shaped like Cosmos3's stack (CPU, seconds).
-"""
-
 from __future__ import annotations
 
 import inspect
@@ -21,7 +11,7 @@ from core.inference import diffusion_cache as dc
 
 
 def _diffusers():
-    # Importing diffusers drags in optional integrations that can raise non-ImportErrors.
+    # diffusers' optional integrations can raise non-ImportErrors on import.
     try:
         import torch
         from diffusers.configuration_utils import ConfigMixin
@@ -49,7 +39,6 @@ def _diffusers():
 
 @pytest.fixture
 def stock_hooks(monkeypatch):
-    """Start from diffusers' own FBCache hook methods; put back whatever was there afterwards."""
     *_, FBCBlockHook, FBCHeadBlockHook, _, _ = _diffusers()
     for cls in (FBCBlockHook, FBCHeadBlockHook):
         for name in ("initialize_hook", "new_forward"):
@@ -61,7 +50,7 @@ def stock_hooks(monkeypatch):
 
 
 def _mot_model():
-    """Cosmos3-shaped: two streams through every layer, the generated one returned at index 1."""
+    """Cosmos3-shaped: the generated stream is returned at index 1."""
     (
         torch,
         ConfigMixin,
@@ -96,7 +85,6 @@ def _mot_model():
                 und, gen = layer(und, gen, rotary_emb)  # positional, as Cosmos3 calls its layers
             return und, gen
 
-    # The metadata diffusers registers for Cosmos3VLTextMoTDecoderLayer.
     TransformerBlockRegistry.register(
         model_class = MoTLayer,
         metadata = TransformerBlockMetadata(
@@ -113,8 +101,6 @@ def _mot_model():
 
 
 class _Pipe:
-    """Stands in for a pipeline whose denoise loop opens ``cache_context``."""
-
     def __init__(self, transformer, inputs):
         self.transformer = transformer
         self.inputs = inputs
@@ -143,7 +129,6 @@ def _count_tail_calls(model):
 
 
 def test_stock_fbcache_on_named_streams_raises(stock_hooks):
-    """The bug itself, pinned so a diffusers that reads the argument names upstream is noticed."""
     torch, *_ = _diffusers()
     from diffusers.hooks import FirstBlockCacheConfig
 
@@ -172,7 +157,6 @@ def test_apply_step_cache_on_named_streams_skips_and_matches_the_full_pass(stock
         finally:
             handle.remove()
             model.disable_cache()
-        # Same input every step: steps 2 and 3 skip the stack and reapply the stored residuals.
         assert len(calls) == 1
         for a, b in zip(full[0], cached[0]):
             assert torch.equal(a, b)
@@ -206,7 +190,6 @@ def test_named_streams_recompute_when_the_residual_moves(stock_hooks):
 
 
 def test_adopted_cache_on_named_streams_renders(stock_hooks):
-    """An FBCache enabled before Studio's patch (hooks already initialised) must run too."""
     torch, *_ = _diffusers()
     from diffusers.hooks import FirstBlockCacheConfig
 
@@ -228,7 +211,6 @@ def test_adopted_cache_on_named_streams_renders(stock_hooks):
 
 
 def test_a_block_without_the_registered_argument_is_refused(stock_hooks):
-    """A registry entry naming an argument the block's forward does not take is refused at load, not per render."""
     (
         torch,
         ConfigMixin,
@@ -273,7 +255,6 @@ def test_a_block_without_the_registered_argument_is_refused(stock_hooks):
 
 
 def test_every_registered_diffusers_block_takes_the_arguments_fbcache_reads():
-    """Family scan over the real registry: every block either takes the names FBCache resolves, or is refused."""
     _diffusers()
     from diffusers.hooks._helpers import TransformerBlockRegistry
 
@@ -285,5 +266,5 @@ def test_every_registered_diffusers_block_takes_the_arguments_fbcache_reads():
             cls, meta
         ):
             refused.append(cls.__name__)
-    # ZImageTransformerBlock is registered upstream under the default names but takes ``x``: refused, never run.
+    # ZImageTransformerBlock is registered with default names but takes x.
     assert set(refused) <= {"ZImageTransformerBlock"}, refused

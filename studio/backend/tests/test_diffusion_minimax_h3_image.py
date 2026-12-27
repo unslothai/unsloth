@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image on CPU with a tiny random release in the native layout: key conversion (round trip and the PR
-converter's own functions), the fixed-grid AdaLN table against the dense model, packing of text + reference rows,
-the canvas rule, the sampler, VAE encode/decode, the planner tiers, routing / family defaults and the backend load +
-generate path."""
-
 from __future__ import annotations
 
 import hashlib
@@ -17,6 +12,8 @@ import sys
 from pathlib import Path
 
 import pytest
+
+from ._sparse_file import extend_sparse
 
 _BACKEND = Path(__file__).resolve().parents[1]
 for p in (_BACKEND, Path(__file__).resolve().parent):
@@ -40,14 +37,12 @@ def _stack():
     return torch
 
 
-# Hang guard: the file runs in ~100 s on CPU.
 _TEST_TIMEOUT_S = 300
 pytestmark = pytest.mark.timeout(_TEST_TIMEOUT_S)
 
 
 @pytest.fixture(autouse = True)
 def _fail_fast_on_a_hang(request):
-    """Without pytest-timeout, faulthandler dumps stacks and exits on a hang."""
     if request.config.pluginmanager.hasplugin("timeout"):
         yield
         return
@@ -67,8 +62,7 @@ def _fail_fast_on_a_hang(request):
 
 @pytest.fixture(autouse = True)
 def _picture_one_at_its_own_size(monkeypatch):
-    """Picture 1 keeps its own size here (the reference edit workflow's 4 MP rescale would make every CPU edit render
-    a 4 MP reference); the tests of that rescale turn it back on."""
+    """Off here, or every CPU edit would render a 4 MP reference."""
     monkeypatch.setenv("UNSLOTH_H3_IMAGE_SOURCE_RESIZE", "0")
 
 
@@ -95,6 +89,72 @@ def pipe(h3i, release):
     return h3i.load_minimax_h3_image_pipeline(str(root), device = "cpu", text_encoder = te)
 
 
+def test_a_resident_load_frees_pages_again_once_its_files_are_read(h3i, release, monkeypatch):
+    import contextlib
+
+    events = []
+
+    def upload(
+        modules,
+        device,
+        logger = None,
+        shared_radeon = False,
+    ):
+        events.append((type(modules[0]).__name__, shared_radeon))
+        return contextlib.nullcontext(0)
+
+    monkeypatch.setattr(h3i, "mapped_upload", upload)
+    monkeypatch.setattr(
+        h3i, "make_room_for_load", lambda mib, *_a, check, **_k: events.append(round(mib))
+    )
+    root, _ref, te = release
+    pipe = h3i.load_minimax_h3_image_pipeline(str(root), device = "cpu", text_encoder = te)
+    plan = pipe._unsloth_h3_plan
+    mib = lambda gb: round(gb * 1e9 / 2**20)  # noqa: E731
+    assert plan.placement == h3i.PLACE_RESIDENT
+    assert events[1:] == [
+        (type(te).__name__, True),
+        mib(plan.vae_gb + h3i.activation_gb(2048, 2048)),
+        (type(pipe.vae).__name__, True),
+    ]
+    assert events[0] > events[2]  # all weights first
+    # an encoder that is read again for each prompt keeps the copy it had
+    events.clear()
+    h3i._place_text_encoder(pipe, te, plan, "cpu", per_prompt = True)
+    assert events == [(type(te).__name__, False)]
+
+
+def test_a_stop_while_pages_are_freed_again_lets_go_of_the_model(h3i, release, monkeypatch):
+    import gc
+    import weakref
+
+    from core.inference.diffusion_failed_load_cleanup import clear_exception_frames
+
+    calls, built = [], []
+    vae_of = h3i.load_h3_image_vae
+
+    def vae(*args, **kwargs):
+        module = vae_of(*args, **kwargs)
+        built.append(weakref.ref(module))
+        return module
+
+    def room(*_args, check, **_kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("Diffusion load was cancelled.")
+
+    monkeypatch.setattr(h3i, "load_h3_image_vae", vae)
+    monkeypatch.setattr(h3i, "make_room_for_load", room)
+    root, _ref, te = release
+    with pytest.raises(RuntimeError, match = "cancelled") as stopped:
+        h3i.load_minimax_h3_image_pipeline(str(root), device = "cpu", text_encoder = te)
+    assert len(calls) == 2
+    clear_exception_frames(stopped.value)
+    del stopped
+    gc.collect()
+    assert [ref() for ref in built] == [None]
+
+
 def test_vendored_files_match_the_manifest():
     manifest = json.loads(
         (_BACKEND / "vendor" / "diffusers_minimax_h3_image_manifest.json").read_text(
@@ -114,7 +174,7 @@ def test_vendored_files_match_the_manifest():
 
 
 def test_vendored_directory_is_not_importable_as_a_package(h3i, monkeypatch):
-    # native_tls appends vendor/ to sys.path; the guard keeps the copy reachable only through _load_vendored().
+    # native_tls appends vendor/ to sys.path; the copy must be reachable only through _load_vendored().
     monkeypatch.syspath_prepend(str(_BACKEND / "vendor"))
     monkeypatch.delitem(sys.modules, "diffusers_minimax_h3_image", raising = False)
     with pytest.raises(ImportError, match = "_load_vendored"):
@@ -342,7 +402,7 @@ def test_canvas_rule(h3i):
 
 
 def test_reference_short_edge_bounds(h3i):
-    # in range: not left as is, snapped to the 32 grid (Python's round, half to even)
+    # In range is still snapped to the 32 grid with Python's round (half to even).
     assert h3i.size_short_edge(1500, 1200, 1024, 2048) == (1504, 1216)
     assert h3i.size_short_edge(1536, 1024, 1024, 2048) == (1536, 1024)
     assert h3i.size_short_edge(600, 400, 1024, 2048) == (1536, 1024)
@@ -553,11 +613,11 @@ def test_int8_quantizes_only_the_block_linears(h3i, release):
 @pytest.mark.parametrize(
     "vram, host, te, placement, te_kept",
     [
-        (95.0, 177.0, 27.2, "resident", True),  # G4: everything resident
-        (39.5, 83.5, 27.2, "dit_resident", True),  # A100 40 GB: DiT resident, encoder streams
-        (22.0, 50.0, 27.2, "stream", True),  # L4: blocks stream, the host holds the rest
-        (22.0, 39.0, 27.2, "stream", False),  # small host: the encoder loads per prompt
-        (79.0, 167.0, 66.7, "dit_resident", True),  # A100 80 GB with the bf16 encoder
+        (95.0, 177.0, 27.2, "resident", True),
+        (39.5, 83.5, 27.2, "dit_resident", True),
+        (22.0, 50.0, 27.2, "stream", True),
+        (22.0, 39.0, 27.2, "stream", False),
+        (79.0, 167.0, 66.7, "dit_resident", True),
     ],
 )
 def test_planner_tiers(h3i, vram, host, te, placement, te_kept):
@@ -582,8 +642,7 @@ def test_a_host_below_the_per_prompt_encoder_peak_is_refused_at_plan_time(h3i, v
 
 
 def test_the_host_refusal_names_a_need_above_what_is_available(h3i):
-    # Forced sequential on a 51 GB T4: 24.2 GB of host DiT + the 27.2 GB encoder + 1 GB = 52.4 GB against 52.2 GB.
-    # Rounded to whole GB the message read "needs about 52 GB ... and 52.2 GB is available".
+    # Rounded to whole GB, the refusal once read as needing 52 GB with 52.2 GB available.
     import re
 
     with pytest.raises(RuntimeError) as err:
@@ -608,7 +667,6 @@ def test_a_quantized_dit_without_the_adaln_table_budgets_the_dense_adaln(h3i):
         h3i.H3_IMAGE_DIT_TABLE_INT8_GB + dense
     )
     assert h3i.dit_gb_for(None, table = False) == pytest.approx(h3i.H3_IMAGE_DIT_BF16_GB)
-    # A100 40 GB: the table-form int8 DiT stays resident, the dense-AdaLN one (~48 GB) has to stream.
     args = dict(vram_gb = 39.5, host_gb = 83.5, te_gb = 27.2)
     assert h3i.plan_placement(dit_gb = h3i.dit_gb_for("int8"), **args).placement == "dit_resident"
     assert (
@@ -679,8 +737,7 @@ def test_auto_falls_to_fp8_then_bf16_when_int8_is_ruled_out(h3i, monkeypatch):
     [(True, (9, 4)), (True, (11, 5)), (True, (11, 0)), (False, (7, 0)), (False, (6, 1))],
 )
 def test_auto_keeps_the_fit_choice_on_rocm_and_pre_turing(h3i, monkeypatch, rocm, cap):
-    """ROCm capability is a gfx version and pre-Turing has no int8 tensor cores: auto stays bf16 where bf16 fits
-    (MI300X, a large Strix Halo carve-out) and int8 where it does not (V100 32 GB, P100), as before the order."""
+    """ROCm capability is a gfx version and pre-Turing lacks int8 tensor cores: auto follows what fits."""
     pytest.importorskip("torchao")
     import core._torchao_stub as stub
 
@@ -733,7 +790,6 @@ def test_the_plan_sizes_the_encoder_the_request_takes(h3i, monkeypatch):
 
 
 def test_the_plan_credits_host_memory_the_unload_frees(h3i, monkeypatch):
-    """Host RAM held by the resident model is credited back, since the load unloads it first."""
     pytest.importorskip("torchao")
     import torch
 
@@ -849,6 +905,105 @@ def test_backend_loads_and_generates(h3i, release, tmp_path, monkeypatch):
         backend.unload()
 
 
+@pytest.mark.parametrize("phase", ["transformer", "text_encoder"])
+def test_cancel_stops_the_load_between_pinned_layers(h3i, release, tmp_path, monkeypatch, phase):
+    """Use the load and unload entry points and real diffusers groups, replacing CUDA transfers with CPU copies."""
+    import gc
+    import time
+    import weakref
+    from concurrent.futures import ThreadPoolExecutor
+
+    import torch
+    from core.inference import diffusion_attention, diffusion_memory
+    from core.inference import diffusion_offload_prefetch as streams
+    from core.inference import diffusion_pinned_arena as arena
+    from core.inference.diffusion import DiffusionBackend
+
+    monkeypatch.setattr(diffusion_attention, "_SDPA_PROBE_CACHE", {})
+    monkeypatch.setenv(h3i.ALLOW_ANY_DEVICE_ENV, "1")
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_LOAD_STOP", raising = False)
+    root, _, te = release
+    path = _release_copy(root, tmp_path / "tiny", with_encoder = False)
+    te.save_pretrained(str(path / "text_encoder"))
+    backend = DiffusionBackend()
+    plan = h3i.plan_placement
+    stream = streams.stream_module_list
+    group = streams._go().ModuleGroup
+    initialize = group._init_cpu_param_dict
+    pinned, owners, pending, slabs = [], [], [], []
+    diffusion_memory.install_group_offload_buffer_restore()  # permanent compatibility hook, before the temporary arena
+    original_copy = group._to_cpu
+
+    def allocate(size):
+        slab = torch.empty(size, dtype = torch.uint8)
+        slabs.append(weakref.ref(slab))
+        return slab
+
+    def streamed(**kwargs):
+        # Run the 16 GB INT8 plan and scale its resident share to the tiny two-block transformer.
+        layout = plan(
+            vram_gb = 16.0,
+            host_gb = 60.0,
+            dit_gb = h3i.dit_gb_for("int8"),
+            te_gb = h3i.te_gb_for("int8"),
+            inflight = h3i.stream_inflight(),
+        )
+        assert layout.placement == h3i.PLACE_STREAM and layout.te_kept_on_host
+        layout.dit_resident_blocks = 2 * layout.dit_resident_blocks // 50
+        return layout
+
+    def place(owner, members, *args, **kwargs):
+        name = "transformer" if hasattr(owner, "transformer_blocks") else "text_encoder"
+        owners.append(weakref.ref(owner))
+
+        def copy_group(self):
+            copied = initialize(self)
+            if not copied:  # the last, unused encoder layer is a stand-in
+                return copied
+            pinned.append(name)
+            if name == phase and not pending:
+                token = backend._load_token
+                pending.append(pool.submit(backend.unload))
+                deadline = time.monotonic() + 10
+                while backend._load_token == token and time.monotonic() < deadline:
+                    time.sleep(0.001)
+                assert backend._cancel_event.is_set()
+            return copied
+
+        with monkeypatch.context() as upload:
+            upload.setattr(group, "_init_cpu_param_dict", copy_group)
+            upload.setattr(torch.cuda, "Stream", lambda **kw: object())
+            upload.setattr(torch.Tensor, "pin_memory", lambda tensor: tensor.clone())
+            return stream(owner, members, *args, **kwargs)
+
+    with ThreadPoolExecutor(max_workers = 1) as pool:
+        with monkeypatch.context() as loading:
+            loading.setattr(h3i, "plan_placement", streamed)
+            loading.setattr(streams, "stream_module_list", place)
+            loading.setattr(streams, "_list_stream_refusal", lambda device: None)
+            loading.setattr(diffusion_memory, "_pin_budget_mib", lambda: 65536)
+            loading.setattr(arena, "_alloc_slab", allocate)
+            with pytest.raises(RuntimeError, match = "(?i)cancelled"):
+                backend.load_pipeline(str(path), model_kind = "pipeline")
+        assert len(pending) == 1
+        pending[0].result(timeout = 10)
+    assert backend._state is None
+    assert pinned.count(phase) == 1
+    if phase == "transformer":
+        assert "text_encoder" not in pinned
+    gc.collect()
+    assert group._to_cpu is original_copy
+    assert slabs and all(ref() is None for ref in owners + slabs)
+    try:
+        backend.load_pipeline(str(path), model_kind = "pipeline")
+        result = backend.generate(
+            prompt = "a cat", width = 256, height = 256, steps = 6, guidance = 1.0, seed = 3
+        )
+        assert result["images"]
+    finally:
+        backend.unload()
+
+
 @pytest.mark.parametrize("layers", [51, 53])
 def test_read_layer_hook_equals_hidden_states_50(h3i, release, layers):
     import torch
@@ -884,7 +1039,7 @@ def test_release_drops_components_and_hooks(h3i, release):
     assert p.transformer is None and p.text_encoder is None and p.vae is None
     assert not any(b._forward_pre_hooks for b in blocks)
     assert torch.is_tensor(next(blocks[0].parameters()))
-    # Owned components are emptied in place even while held; a supplied encoder is the caller's and stays intact.
+    # Owned components are emptied in place even while held; a supplied encoder stays intact.
     assert all(t.numel() == 0 for t in [*held_dit.parameters(), *held_vae.parameters()])
     assert all(
         a.numel() and torch.equal(a, b) for a, b in zip(supplied.parameters(), te.parameters())
@@ -978,7 +1133,6 @@ def test_an_unpublished_hosted_dit_falls_back_without_fetching(h3i, monkeypatch)
     )
     assert h3i.load_hosted_prequant_transformer("int8", local_files_only = False, **kwargs) is None
     assert calls == [("unsloth/MiniMax-H3-Image-FP8", "MiniMax-H3-Image-INT8-ConvRot.safetensors")]
-    # Offline: the cache alone decides, never the Hub.
     assert h3i.load_hosted_prequant_transformer("fp8", local_files_only = True, **kwargs) is None
     assert len(calls) == 1
     h3i._hub_file_exists.cache_clear()
@@ -1025,7 +1179,6 @@ def test_the_prepare_hook_installs_the_curve_form(h3i):
     assert model.transformer_blocks[0].adaln_proj.linear.in_features == 8
     assert model.norm_out.linear.in_features == 8
     assert tuple(model.time_embedder.table.shape) == (17, 8)
-    # The pipeline's raw float32 timesteps (0.999 reference rows included) drive the curve directly.
     t = torch.tensor([0.25, 0.999], dtype = torch.float32)
     assert torch.equal(model.time_proj(t), t)
     dense = h3i.transformer_class()(**cfg).eval()
@@ -1158,8 +1311,7 @@ def test_the_hosted_files_conditioning_path_runs_dense(h3i, monkeypatch):
 
 
 def test_the_quantized_conditioning_switch_is_ignored_on_an_fp16_load(h3i, monkeypatch):
-    """UNSLOTH_H3_IMAGE_QUANT_CONDITIONING=1 keeps the conditioning int8 on bf16 loads only: on an fp16 card its stream
-    overflows float16 and only the dense path computes in float32, so an fp16 load densifies anyway."""
+    """The int8 conditioning stream overflows float16, so an fp16 load densifies despite the env switch."""
     import torch
 
     pytest.importorskip("torchao")
@@ -1189,8 +1341,7 @@ def test_the_quantized_conditioning_switch_is_ignored_on_an_fp16_load(h3i, monke
 
 
 def test_the_dense_conditioning_path_runs_in_fp16_where_the_card_has_no_bf16(h3i):
-    """sm75 runs the pipeline in fp16: the densified weights, their biases and the refiner's own small layers all
-    follow, so context_embedder never adds a bf16 bias to fp16 activations."""
+    """sm75 runs fp16: context_embedder must never add a bf16 bias to fp16 activations."""
     import torch
 
     pytest.importorskip("torchao")
@@ -1218,8 +1369,7 @@ def test_the_dense_conditioning_path_runs_in_fp16_where_the_card_has_no_bf16(h3i
 
 
 def _hosted_layout_dit(h3i):
-    """The tiny DiT in the hosted int8 file's layout: curve AdaLN (float32, bf16 output), proj_in / timestep embedder /
-    PDD heads float32, every other dense tensor bf16, the block and conditioning Linears int8."""
+    """Hosted int8 layout: curve AdaLN, proj_in, timestep embedder, PDD heads float32; rest bf16 or int8."""
     import torch
     from torchao.quantization import quantize_
 
@@ -1261,9 +1411,7 @@ def _hosted_layout_dit(h3i):
 def test_the_hosted_dit_runs_in_fp16_end_to_end_where_the_card_has_no_bf16(
     h3i, release, monkeypatch
 ):
-    """The hosted file's bf16 tensors (norms, conditioning biases, the curve AdaLN output) follow the fp16 pipeline
-    dtype; its float32 ones and the int8 weights stay. Before: context_embedder raised "self and mat2 must have the
-    same dtype, but got BFloat16 and Half", and past it the bf16 norms promoted every block to float32."""
+    """Hosted bf16 tensors must follow the fp16 pipeline dtype, or the dtypes mismatch or promote to float32."""
     import numpy as np
     import torch
 
@@ -1332,9 +1480,7 @@ def test_the_hosted_dit_runs_in_fp16_end_to_end_where_the_card_has_no_bf16(
 
 
 def test_the_fp16_conditioning_path_computes_past_the_fp16_range(h3i):
-    """On a real prompt context_embedder writes values past 65504 into the refiner stream: in float16 the refined
-    text is inf / NaN (a black render on sm75). The path computes in float32 from its float16 storage and hands the
-    block stack float16."""
+    """context_embedder writes past 65504, so the conditioning path must compute in float32."""
     import torch
 
     pytest.importorskip("torchao")
@@ -1354,9 +1500,7 @@ def test_the_fp16_conditioning_path_computes_past_the_fp16_range(h3i):
 
 
 def test_the_fp16_int8_blocks_rescale_in_float32(h3i):
-    """torchao casts ``int32 acc * x_scale`` (the unscaled int8 sum) to float16 before the weight scale: past 65504 on
-    the H3 blocks it reads inf and the render is black. The blocks rescale in float32 and match the dequantized
-    product; the class forward is untouched where the activation is not float16."""
+    """torchao casts int32 acc * x_scale to float16 before the weight scale, which overflows on H3 blocks."""
     import torch
 
     pytest.importorskip("torchao")
@@ -1376,8 +1520,7 @@ def test_the_fp16_int8_blocks_rescale_in_float32(h3i):
 
 
 def test_the_fp16_block_stream_runs_rescaled_past_the_fp16_range(h3i):
-    """H3 stream outgrows fp16; scaling rows and block writes by 1/4096 and norm eps by 1/4096^2
-    avoids inf/NaN."""
+    """The fp16 stream overflows: rows and block writes scale by 1/4096, norm eps by 1/4096^2."""
     import torch
 
     pytest.importorskip("torchao")
@@ -1414,8 +1557,7 @@ def test_the_fp16_block_stream_runs_rescaled_past_the_fp16_range(h3i):
 
 
 def test_the_fp16_swiglu_product_runs_rescaled_past_the_fp16_range(h3i):
-    """The SwiGLU product (value half x silu(gate)) outgrows float16 on block 39 of a real render. It is linear in the
-    value half, so that half comes out of the int8 projection at 1/256 and the down projection undoes it."""
+    """SwiGLU is linear in the value half, projected at 1/256 and undone by the down projection."""
     import torch
 
     pytest.importorskip("torchao")
@@ -1462,8 +1604,6 @@ def test_the_fp16_swiglu_product_runs_rescaled_past_the_fp16_range(h3i):
 
 @pytest.mark.parametrize("case", ["stream", "swiglu"])
 def test_a_dense_fp16_dit_runs_rescaled_past_the_fp16_range(h3i, case):
-    """A dense (non-int8) float16 DiT gets the int8 path's ranges: its stream writers and MLP inputs compute in
-    float32 with the same output scales, so neither the block stream nor the SwiGLU product overflows."""
     import torch
 
     from _minimax_h3_image_tiny import TINY_TRANSFORMER_NATIVE
@@ -1549,7 +1689,6 @@ def _release_copy(root, dst, with_encoder):
 
 
 def _bf16_sized(h3i, monkeypatch, encoder_cls):
-    """``_module_gb`` reports the 66.7 GB bf16 encoder for the tiny one; the planner calls are recorded."""
     real_gb, real_plan = h3i._module_gb, h3i.plan_placement
     sized = []
     monkeypatch.setattr(
@@ -1582,7 +1721,7 @@ def test_the_plan_is_redone_when_the_int8_encoder_falls_back_to_bf16(
 
 
 def _no_hosted_int8(monkeypatch):
-    """The hosted int8 encoder is unusable; a bf16 ``from_pretrained`` would be recorded (never allocated)."""
+    """A bf16 from_pretrained is recorded here and never allocated."""
     import transformers
     from core.inference import video_minimax_h3_te
 
@@ -1621,7 +1760,7 @@ def test_a_local_dense_encoder_is_refused_before_it_allocates_when_the_host_cann
     folder.mkdir(exist_ok = True)
     (folder / "config.json").write_text("{}")
     with open(folder / "model.safetensors", "wb") as f:  # sparse: 66 GB on paper, no disk used
-        f.truncate(66 * 10**9)
+        extend_sparse(f, 66 * 10**9)
     calls = []
     monkeypatch.setattr(
         transformers.Qwen3VLForConditionalGeneration,
@@ -1716,7 +1855,6 @@ def test_replanning_moves_to_a_tier_that_fits_and_refuses_when_none_does(h3i, mo
     }
     plan = h3i.plan_placement(te_gb = h3i.H3_IMAGE_TE_INT8_GB, **args)
     assert plan.placement == h3i.PLACE_RESIDENT
-    # The whole bf16 encoder no longer fits beside the DiT: the DiT stays, the encoder streams.
     again = h3i.replan_for_encoder(plan, h3i.H3_IMAGE_TE_BF16_GB, args)
     assert again.placement == h3i.PLACE_DIT_RESIDENT and again.te_gb == h3i.H3_IMAGE_TE_BF16_GB
     assert h3i.replan_for_encoder(plan, h3i.H3_IMAGE_TE_INT8_GB + 0.5, args) is plan
@@ -1726,7 +1864,7 @@ def test_replanning_moves_to_a_tier_that_fits_and_refuses_when_none_does(h3i, mo
         h3i.replan_for_encoder(
             h3i.plan_placement(te_gb = 27.2, **small), h3i.H3_IMAGE_TE_BF16_GB, small
         )
-    # the measured working set floors the stream tier at about 4.5 GB, the old pricing at 7.2 GB
+    # The measured working set floors the stream tier near 4.5 GB; with it off, near 7.2 GB.
     with pytest.raises(RuntimeError, match = "free GPU memory"):
         h3i.plan_placement(te_gb = 27.2, **dict(args, vram_gb = 4.0))
     monkeypatch.setenv(h3i.MEASURED_WORKING_SET_ENV, "0")
@@ -1830,8 +1968,7 @@ def test_the_conditioning_cache_keys_on_the_reference_pixels(h3i, release, monke
 
 
 def test_a_repeated_reference_samples_the_cached_posterior_bitwise(h3i, release, monkeypatch):
-    """Same picture, new seed / prompt: the VAE encoder runs once and the latents match a cache-off render bit for
-    bit (only the sample draws from the generator)."""
+    """Only the posterior sample draws from the generator, so a cached encode must match bit for bit."""
     import numpy as np
     import torch
     from PIL import Image
@@ -1858,7 +1995,6 @@ def test_a_repeated_reference_samples_the_cached_posterior_bitwise(h3i, release,
 
 
 def test_every_backend_loader_installs_the_prompt_cache():
-    """Each DiffusionBackend method that commits a load (builds a _LoadState) installs the conditioning cache."""
     import ast
 
     path = _BACKEND / "core" / "inference" / "diffusion.py"
@@ -1938,8 +2074,6 @@ def test_int8_attention_engages_on_the_blocks_only_and_comes_off(h3i, release, m
 
 
 def test_an_explicit_attention_pick_beats_the_checkpoint_and_its_races(h3i, release, monkeypatch):
-    """An explicit "sage" pick pins SageAttention on the DiT blocks whatever the checkpoint
-    declares, with no native or INT8 race (INT8 only when its control is On); others keep it off."""
     from core.inference import diffusion_attention as da
 
     root, _ref, te = release
@@ -1985,7 +2119,6 @@ def test_an_explicit_attention_pick_beats_the_checkpoint_and_its_races(h3i, rele
     assert entry[1] == "sage" and len(entry) == 3
     assert h3i.remove_checkpoint_attention(p) == len(mods)
     assert {id(m): m.processor._attention_backend for m in mods} == before
-    # an explicit native pick: the checkpoint's SageAttention stays off
     assert (
         h3i.install_checkpoint_attention(p, "cuda", scheme = "int8", attention_backend = "native")
         is None
@@ -2011,7 +2144,6 @@ def test_h3_image_load_passes_the_pick_and_reports_it():
 
 
 def test_int8_attention_stays_off_where_it_loses_the_race(h3i, release, monkeypatch):
-    """Losing race stays native; UNSLOTH_H3_IMAGE_INT8_ATTENTION=1 forces INT8 with no race."""
     from core.inference import diffusion_attention as da
 
     root, _ref, te = release
@@ -2048,8 +2180,7 @@ def test_int8_attention_stays_off_where_it_loses_the_race(h3i, release, monkeypa
 
 
 def test_int8_kernel_takes_the_blocks_only_from_the_backend_it_beats(h3i, release, monkeypatch):
-    """Studio's INT8 kernel is raced against whichever backend the blocks would keep (its block race also decides
-    SageAttention); where it wins every processor keeps its native backend and the kernel is the engaged route."""
+    """The int8 block race also decides SageAttention."""
     from core.inference import diffusion_attention as da
     from core.inference import diffusion_int8_attention as int8
 
@@ -2141,7 +2272,6 @@ def test_hosted_metadata_attention_is_recorded(h3i):
 def test_a_hub_snapshot_never_loads_the_bundled_encoder_or_the_converted_copy(
     h3i, release, tmp_path, monkeypatch
 ):
-    """A Hub load skips the bundled encoder and *_diffusers/ copy, even if a snapshot already holds them."""
     import copy
 
     import transformers
@@ -2242,8 +2372,23 @@ def test_explicit_dit_schemes_are_honored_or_refused(h3i, monkeypatch):
     assert h3i.explicit_scheme_refusal("fp8", "cuda") is None
 
 
+@pytest.mark.parametrize("cap", [(9, 4), (9, 5)])
+def test_rocm_mi300_class_keeps_explicit_fp8(h3i, monkeypatch, cap):
+    import torch
+    import core._torchao_stub as stub
+    from core.inference import diffusion_precision as dp
+
+    monkeypatch.setattr(dp, "torchao_quantize_importable", lambda: True)
+    monkeypatch.setattr(stub, "torch_is_rocm", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    _fake_card(monkeypatch, cap)
+
+    assert h3i.resolve_dit_scheme("fp8", device = "cuda", vram_gb = 64.0)[0] == "fp8"
+    assert h3i.explicit_scheme_refusal("fp8", "cuda") is None
+
+
 def test_the_plan_scheme_plans_the_whole_card(h3i, monkeypatch):
-    """The plan uses the whole card (the load evicts chat first); a VRAM budget still wins."""
+    """The load evicts chat first, so the plan uses the whole card."""
     import torch
 
     monkeypatch.delenv(h3i.VRAM_BUDGET_ENV, raising = False)
@@ -2265,7 +2410,7 @@ def test_the_plan_scheme_plans_the_whole_card(h3i, monkeypatch):
 
 @pytest.mark.parametrize("scheme", ["int8", "fp8"])
 def test_the_preflight_passes_explicit_h3_schemes_without_a_compile(h3i, monkeypatch, scheme):
-    """int8 / fp8 bypass the torchao compile gate; other schemes are refused before eviction."""
+    """int8 / fp8 bypass the torchao compile gate."""
     from core.inference import diffusion as dmod
     from core.inference.diffusion_device import resolve_diffusion_device_target
     from core.inference.diffusion_families import detect_family_for_pick
@@ -2287,7 +2432,6 @@ def test_the_preflight_passes_explicit_h3_schemes_without_a_compile(h3i, monkeyp
 
 @pytest.mark.parametrize("scheme", ["int8", "fp8"])
 def test_an_explicit_scheme_without_torchao_is_refused_not_run_as_bf16(h3i, monkeypatch, scheme):
-    """Without torchao an explicit int8 / fp8 is refused, not silently run as bf16."""
     import dataclasses
 
     from core.inference import diffusion as dmod
@@ -2330,7 +2474,6 @@ def test_a_dit_scheme_the_plan_cannot_settle_marks_the_plan_partial(h3i, monkeyp
 
 
 def test_the_request_ceiling_admits_every_family_side(h3i):
-    """The request used to cap sides at 2752, rejecting every 16 MP size."""
     from pydantic import ValidationError
 
     from core.inference.diffusion_conditioning import MAX_REQUEST_SIDE
@@ -2342,3 +2485,26 @@ def test_the_request_ceiling_admits_every_family_side(h3i):
         DiffusionGenerateRequest(prompt = "x", width = width, height = height)
     with pytest.raises(ValidationError):
         DiffusionGenerateRequest(prompt = "x", width = MAX_REQUEST_SIDE + 16, height = 1024)
+
+
+@pytest.mark.parametrize("cap", [(11, 5), (12, 0), (11, 0), (10, 3)])
+def test_rocm_explicit_fp8_is_refused_and_downgraded(h3i, monkeypatch, cap):
+    """ROCm gfx versions show as capability >= 8.9, so the ROCm check must refuse fp8 first."""
+    import torch
+    import core._torchao_stub as stub
+    from core.inference import diffusion_precision as dp
+
+    monkeypatch.setattr(dp, "torchao_quantize_importable", lambda: True)
+    monkeypatch.setattr(stub, "torch_is_rocm", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    _fake_card(monkeypatch, cap)
+
+    scheme, reason = h3i.resolve_dit_scheme("fp8", device = "cuda", vram_gb = 64.0)
+    assert scheme == "int8" and "rocm" in reason.lower()
+
+    refusal = h3i.explicit_scheme_refusal("fp8", "cuda")
+    assert refusal is not None and "rocm" in refusal.lower()
+
+    monkeypatch.setattr(stub, "torch_is_rocm", lambda: False)
+    assert h3i.resolve_dit_scheme("fp8", device = "cuda", vram_gb = 64.0)[0] == "fp8"
+    assert h3i.explicit_scheme_refusal("fp8", "cuda") is None

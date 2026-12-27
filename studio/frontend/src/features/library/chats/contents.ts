@@ -83,7 +83,6 @@ export function useChatContents(chats: readonly SidebarItem[]): ReadonlyMap<stri
   // biome-ignore lint/correctness/useExhaustiveDependencies: the missing keys are the cue to read
   useEffect(() => {
     const missing = chats.filter(needsRead);
-    // Not cancelled: a read in flight still fills the shared cache.
     if (missing.length > 0) void readContents(missing);
   }, [missingKey]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: version marks new cache entries

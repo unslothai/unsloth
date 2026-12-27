@@ -2,6 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/ui/number-input";
+import { Switch } from "@/components/ui/switch";
 import {
   Select,
   SelectContent,
@@ -13,7 +15,7 @@ import { useTrainingConfigStore } from "@/features/training";
 import type { OffloadLayers, PrefetchDepth } from "@/features/training/types/config";
 import { useGpuDevices, useGpuInfo } from "@/hooks/use-gpu-info";
 import { useT } from "@/i18n";
-import { type ReactElement, useState } from "react";
+import { type ReactElement, useId, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { offloadCountFromInput } from "./offload-panel-layout";
 import { ParamsRow } from "./params-section-controls";
@@ -35,6 +37,8 @@ export function OffloadLayersParams(): ReactElement {
       offloadVramGb: state.offloadVramGb,
       offloadVramGbPerDevice: state.offloadVramGbPerDevice,
       prefetchDepth: state.prefetchDepth,
+      offloadExpertLoraLowerRank: state.offloadExpertLoraLowerRank,
+      setOffloadExpertLoraLowerRank: state.setOffloadExpertLoraLowerRank,
       setOffloadLayers: state.setOffloadLayers,
       setOffloadVramGb: state.setOffloadVramGb,
       setOffloadVramGbForDevice: state.setOffloadVramGbForDevice,
@@ -48,6 +52,7 @@ export function OffloadLayersParams(): ReactElement {
   // The count box's text while it is being edited: clearing it to retype must not read as Off.
   const [countDraft, setCountDraft] = useState<string | null>(null);
   const mode = countDraft !== null ? "layers" : modeOf(store.offloadLayers);
+  const expertRankId = useId();
 
   return (
     <>
@@ -103,9 +108,8 @@ export function OffloadLayersParams(): ReactElement {
           {/* One box per training GPU, four to a line; empty uses the whole card. */}
           <div className="flex max-w-[calc(356px*var(--ui-space-scale,1))] flex-wrap justify-end gap-1.5">
             {cards.map((card) => (
-              <Input
+              <NumberInput
                 key={card.index}
-                type="number"
                 inputMode="decimal"
                 min={1}
                 max={card.memoryTotalGb > 0 ? card.memoryTotalGb : undefined}
@@ -132,8 +136,7 @@ export function OffloadLayersParams(): ReactElement {
           label={t("studio.params.offloadVramBudget")}
           tooltip={t("studio.params.offloadVramBudgetTooltip")}
         >
-          <Input
-            type="number"
+          <NumberInput
             inputMode="decimal"
             min={1}
             step={0.5}
@@ -145,6 +148,20 @@ export function OffloadLayersParams(): ReactElement {
               store.setOffloadVramGb(e.target.value === "" || !(gb > 0) ? null : gb);
             }}
             className="w-36 font-mono placeholder:font-sans"
+          />
+        </ParamsRow>
+      )}
+      {mode === "auto" && (
+        <ParamsRow
+          label={t("studio.params.offloadExpertLoraLowerRank")}
+          htmlFor={expertRankId}
+          tooltip={t("studio.params.offloadExpertLoraLowerRankTooltip")}
+        >
+          <Switch
+            id={expertRankId}
+            data-testid="offload-expert-lora-lower-rank"
+            checked={store.offloadExpertLoraLowerRank}
+            onCheckedChange={(checked) => store.setOffloadExpertLoraLowerRank(checked)}
           />
         </ParamsRow>
       )}
