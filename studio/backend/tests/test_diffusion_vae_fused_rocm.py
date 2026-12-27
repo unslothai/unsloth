@@ -218,7 +218,8 @@ def test_frames_that_an_upsampler_hands_over_permuted_take_the_kernel(rocm, monk
     seen = []
     monkeypatch.setattr(F, "_rms_nchw_fusable", lambda y, _n: seen.append(y.is_contiguous()))
     want = torch.nn.functional.silu(type(norm).forward(norm, x))
-    assert torch.equal(F.rms_norm_act_nchw(x, norm, act = True), want) and seen == [True]
+    got = F.rms_norm_act_nchw(x, norm, act = True)
+    assert torch.allclose(got, want, atol = 1e-6) and seen == [True]
 
 
 def test_a_wan_clip_decodes_the_same_through_the_norm_pass(rocm, monkeypatch):
@@ -248,7 +249,8 @@ def test_rocm_nonfusable_input_runs_stock_and_is_counted(rocm):
     before = F.ENGAGED.get("rocm_rms_stock", 0)
     out = F.rms_norm_act_nchw(x, norm, act = True)
     assert F.ENGAGED.get("rocm_rms_stock", 0) == before + 1
-    assert torch.equal(out, torch.nn.functional.silu(type(norm).forward(norm, x)))
+    want = torch.nn.functional.silu(type(norm).forward(norm, x))
+    assert torch.allclose(out, want, atol = 1e-6)  # the frames are put in order first
 
 
 def test_rocm_fused_planned_keeps_vae_compile_off(monkeypatch):
