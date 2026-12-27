@@ -95,9 +95,12 @@ def test_a_card_hidden_from_studio_is_never_reported(poll, monkeypatch):
     assert [card["pci_id"] for card in poll(A)] == ["00000000:0A:00.0"]
 
 
-def test_a_mask_in_another_card_order_watches_every_card(poll, monkeypatch):
-    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
-    monkeypatch.setenv("CUDA_DEVICE_ORDER", "FASTEST_FIRST")
+@pytest.mark.parametrize(
+    ("mask", "order"), [("0", "FASTEST_FIRST"), ("MIG-1b2c3d4e", "PCI_BUS_ID")]
+)
+def test_a_mask_nvidia_smi_cannot_match_watches_every_card(poll, monkeypatch, mask, order):
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", mask)
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", order)
     poll(A, B, C)
     poll(A, B)
     assert [card["pci_id"] for card in poll(A, B)] == [C_CARD["pci_id"]]

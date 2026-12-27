@@ -43,8 +43,9 @@ def _visible(index: str, uuid: str) -> bool:
     if mask is None:
         return True
     tokens = [token.strip() for token in mask.split(",") if token.strip()]
-    # Any other order numbers cards differently from nvidia-smi: watch them all.
-    if os.environ.get("CUDA_DEVICE_ORDER") != "PCI_BUS_ID" and any(t.isdecimal() for t in tokens):
+    # MIG ids, and numbers in another card order, do not match nvidia-smi's rows: watch every card.
+    smi_order = os.environ.get("CUDA_DEVICE_ORDER") == "PCI_BUS_ID"
+    if any(t.startswith("MIG-") or (t.isdecimal() and not smi_order) for t in tokens):
         return True
     return any(
         token == index or (token.startswith("GPU-") and uuid.startswith(token)) for token in tokens
