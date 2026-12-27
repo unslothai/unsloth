@@ -112,6 +112,8 @@ export type ImageModelChoice = {
   kind: LoadKind;
   filename?: string;
   displayRepoId?: string;
+  /** The repo its files are downloaded from, when that is not repoId. */
+  fetchedFrom?: string;
   localLoaded?: boolean;
 };
 
@@ -119,11 +121,16 @@ export function deviceModelChoices(
   models: readonly ChatImageModel[],
   catalog: readonly CatalogGroup[],
 ): ImageModelChoice[] {
-  const catalogIds = new Set(
-    catalog.flatMap((group) => group.artifacts.map((artifact) => artifact.repoId.toLowerCase())),
-  );
+  const artifacts = catalog.flatMap((group) => group.artifacts);
+  const catalogIds = new Set(artifacts.map((a) => a.repoId.toLowerCase()));
+  const sourceIds = new Set(artifacts.map((a) => a.fetchedFrom?.toLowerCase()));
+  // A single file from a source repo is another build than the catalog's row.
+  const listed = ({ repo_id, model_kind }: ChatImageModel) =>
+    !!repo_id &&
+    (catalogIds.has(repo_id.toLowerCase()) ||
+      (model_kind === "pipeline" && sourceIds.has(repo_id.toLowerCase())));
   return models
-    .filter((model) => !model.repo_id || !catalogIds.has(model.repo_id.toLowerCase()))
+    .filter((model) => !listed(model))
     .map((model) => ({
       repoId: model.model_path,
       name: model.name.split("/").pop() || model.name,
@@ -167,18 +174,37 @@ export function imageModelChoices(
         format: artifact.format === "gguf" ? "gguf" : "checkpoint",
         kind: artifact.loadKind,
         filename: artifact.filename,
+        fetchedFrom: artifact.fetchedFrom,
       });
     }
   }
   return choices;
 }
 
+/** A whole model is loaded by either of its names; one file of the source repo is another build. */
+export function namesModel(
+  choice: ImageModelChoice,
+  loaded: { repoId: string; filename: string | null },
+): boolean {
+  const id = loaded.repoId.toLowerCase();
+  return (
+    choice.repoId.toLowerCase() === id || (!loaded.filename && choice.fetchedFrom?.toLowerCase() === id)
+  );
+}
+
 export function splitDownloaded(
   choices: readonly ImageModelChoice[],
   downloaded: ReadonlySet<string>,
+  models: readonly ChatImageModel[],
 ): { onDevice: ImageModelChoice[]; recommended: ImageModelChoice[] } {
+  // Only a whole pipeline counts for the vendor's name: one file of its source repo is another build.
+  const pipelines = new Set(
+    models.filter((m) => m.model_kind === "pipeline").map((m) => m.repo_id?.toLowerCase()),
+  );
   const has = (c: ImageModelChoice) =>
-    c.localLoaded !== undefined || downloaded.has(c.repoId.toLowerCase());
+    c.localLoaded !== undefined ||
+    downloaded.has(c.repoId.toLowerCase()) ||
+    (c.fetchedFrom !== undefined && pipelines.has(c.fetchedFrom.toLowerCase()));
   return {
     onDevice: choices.filter(has),
     recommended: choices.filter((c) => !has(c)),

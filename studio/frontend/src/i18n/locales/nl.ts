@@ -4337,6 +4337,8 @@ export const nl = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "Wacht op geheugen: de andere lopende chats vullen de gedeelde context. Deze chat gaat vanzelf verder.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Antwoorden" },
