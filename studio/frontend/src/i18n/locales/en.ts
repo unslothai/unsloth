@@ -8782,6 +8782,7 @@ export const en = {
       mlxHint: "Chat replies this model decodes at once (--parallel). Leave blank for the default. Replies sharing a decode finish sooner together, but each one holds its own context in memory for as long as it runs, and nothing reduces the number to fit — raise it only if the memory is there.",
       label: "Parallel Slots",
       aria: "Parallel decode slots",
+      inUse: "{value} in use",
     },
     speculative: {
       label: "Speculative Decoding",

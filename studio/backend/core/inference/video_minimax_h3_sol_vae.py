@@ -687,7 +687,9 @@ def _free_device_gb(device: Any) -> Optional[float]:
         dev = torch.device(device)
         if dev.type != "cuda":
             return None
-        free, total = torch.cuda.mem_get_info(dev)
+        from .diffusion_memory import cuda_mem_get_info
+
+        free, total = cuda_mem_get_info(dev)
         try:
             from .diffusion_memory import user_budget_reserve_bytes
             free = max(0, int(free) - user_budget_reserve_bytes(dev, total))

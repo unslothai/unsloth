@@ -113,7 +113,7 @@ def _distill_lora(
     )
 
 
-# UniPC at order 1 with the corrector off is the flow Euler step the lightx2v recipes use.
+# UniPC at order 1 with the corrector off is the flow Euler step the few-step recipes use.
 _WAN_EULER: tuple[tuple[str, Any], ...] = (
     ("solver_order", 1),
     ("disable_corrector", tuple(range(64))),
@@ -141,6 +141,29 @@ _DISTILL: tuple[LoraCatalogEntry, ...] = (
         4,
         weight_name_2 = "Wan2.2-T2V-A14B-4steps-lora-rank64-Seko-V1.1/low_noise_model.safetensors",
         entry_id = "lightx2v/Wan2.2-Lightning",
+        scheduler = _WAN_EULER,
+    ),
+    _distill_lora(
+        "Kijai/WanVideo_comfy",
+        "LoRAs/Wan22-Turbo/Wan22_TI2V_5B_Turbo_lora_rank_64_fp16.safetensors",
+        "Wan2.2 TI2V 5B Turbo 4-step",
+        "wan2.2-ti2v-5b",
+        4,
+    ),
+    _distill_lora(
+        "Kijai/WanVideo_comfy",
+        "FastWan/Wan2_2_5B_FastWanFullAttn_lora_rank_128_bf16.safetensors",
+        "Wan2.2 TI2V 5B FastWan 4-step",
+        "wan2.2-ti2v-5b",
+        4,
+    ),
+    _distill_lora(
+        # lightx2v's own file also replaces two whole weights, which video_lora_diffs refuses.
+        "Kijai/WanVideo_comfy",
+        "Lightx2v/lightx2v_T2V_14B_cfg_step_distill_v2_lora_rank64_bf16.safetensors",
+        "Wan2.1 T2V 14B 4-step distill (lightx2v)",
+        "wan2.1-t2v-14b",
+        4,
         scheduler = _WAN_EULER,
     ),
     _distill_lora(
