@@ -67,6 +67,7 @@ from .browser_agent import (
 )
 from .computer_use import execute_computer_tool, is_computer_tool
 from .media_chat_tools import MEDIA_CHAT_TOOLS
+from .tool_facts import ASK_USER_SHOWN
 from .web_documents import document_text, may_be_document
 from . import file_history
 from . import self_kill_guard
@@ -14965,7 +14966,25 @@ def ask_user_options(raw) -> list[str]:
     return options[:ASK_USER_MAX_OPTIONS]
 
 
+# Why this message cannot ask. The tool stays listed: a list that changes makes the server read the whole chat again.
+_NO_QUESTION_NOW: ContextVar[str | None] = ContextVar("no_question_now", default = None)
+_NO_QUESTION_WHY = {
+    "skipped": "the user skipped the last one and leaves the decision to you",
+    "queued": "the user sent this message while you were still working and may be away",
+    "asked": "you have already asked in your last replies",
+}
+
+
+def set_no_question_now(why: str | None) -> None:
+    _NO_QUESTION_NOW.set(why)
+
+
 def _ask_user_result(arguments: dict) -> str:
+    if why := _NO_QUESTION_WHY.get(_NO_QUESTION_NOW.get()):
+        return (
+            f"This question was not shown: {why}. Choose what fits best yourself, go on with "
+            "the work, and say in your answer what you chose."
+        )
     asked = _well_formed(str(arguments.get("question") or "")).strip()
     question = " ".join(asked.split())
     options = ask_user_options(arguments.get("options"))
@@ -14989,7 +15008,7 @@ def _ask_user_result(arguments: dict) -> str:
         )
     listed = "; ".join(options)
     return (
-        f"Asked the user: {question} Options: {listed}. Your "
+        f"{ASK_USER_SHOWN} {question} Options: {listed}. Your "
         "response ended here; the user's answer is their next message. Continue from it."
     )
 

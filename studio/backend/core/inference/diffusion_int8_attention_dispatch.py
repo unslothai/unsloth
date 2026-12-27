@@ -57,12 +57,24 @@ AUTO_DITS = frozenset(
 AUTO_QUANTIZED_ONLY = frozenset({"MOSSImageTransformer"})
 # On an fp16-only card INT8 was less accurate and barely faster for these.
 FP16_CARD_NATIVE_DITS = frozenset({"Krea2Transformer2DModel"})
-# Wan 2.2 A14B (two experts) drifts to another clip under INT8 attention.
+# Wan 2.2 A14B (two experts) drifts to another clip under the CUDA kernel, which rounds P and V to 8 bits.
 AUTO_SINGLE_EXPERT_ONLY = frozenset({"WanTransformer3DModel"})
+# The ROCm kernel keeps P and V in 16 bits: here A14B clips stay as close to the 16-bit model's as before.
+TWO_EXPERT_ROCM_CARDS = frozenset({("gfx1151", "linux")})
 
 
 def two_expert_pipeline(pipe: Any) -> bool:
     return getattr(pipe, "transformer_2", None) is not None
+
+
+def two_expert_skip_reason(dit: Any, pipe: Any, rocm: bool, index: int) -> Optional[str]:
+    if type(dit).__name__ not in AUTO_SINGLE_EXPERT_ONLY or not two_expert_pipeline(pipe):
+        return None
+    if not rocm or (_I8._gfx_arch(index), sys.platform) not in TWO_EXPERT_ROCM_CARDS:
+        return "a second expert denoises too"
+    if not quantized_weights(dit):
+        return "with a second expert it was measured on quantized weights only"
+    return None
 
 
 SPEED_UNSET_DITS = frozenset(
@@ -825,7 +837,9 @@ def settles_without_flash(
         dits, geometries = _dits(pipe), set()
         for dit in dits:
             half = fp16_attention_wanted(dit, device)
-            if _auto_skip_reason(dit, pipe, rocm_auto_dits(index), True, half, speed_unset_only):
+            if _auto_skip_reason(
+                dit, pipe, rocm_auto_dits(index), True, half, speed_unset_only, index
+            ):
                 return False
             for m in routable_modules(dit):
                 head_dim = I8._head_dim(m)
@@ -951,8 +965,9 @@ def _auto_skip_reason(
         and not (rocm and _native_int8(dit))
     ):
         return "it was measured on INT8 weights only and these are not"
-    if name in AUTO_SINGLE_EXPERT_ONLY and two_expert_pipeline(pipe):
-        return "a second expert denoises too"
+    experts = two_expert_skip_reason(dit, pipe, rocm, index)
+    if experts:
+        return experts
     if name == LTX2_DIT:
         if not ltx2_rocm_enabled():
             return f"{LTX2_ROCM_ENV}=0"

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextlib
 from contextvars import ContextVar
 import os
@@ -12,6 +13,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Awaitable, Callable, Optional
 
+from core.inference.stream_errors import LlamaStreamError
 from loggers import get_logger
 from pydantic import SecretStr
 
@@ -36,6 +38,7 @@ ERR_BUSY = "Error: another chat is generating on this model. Try again when it f
 ERR_MEDIA_BUSY = "Error: an image or video job is running. Try again when it finishes."
 
 SWAP_BUDGET_S = 900.0
+NEXT_PICTURE_WAIT_S = 20.0
 
 # Per account: one account's last load must neither steer nor reveal another account's swap.
 _last_image_model: dict[str, str] = {}
@@ -240,6 +243,65 @@ def remember_transformers_load(request, response, user_initiated: bool) -> None:
 
 
 @dataclass
+class Picture:
+    render: Any
+    stop: Callable[[], None]
+    loras: Optional[list[dict]]
+    cancelled: Callable[[], bool]
+    result: concurrent.futures.Future = field(default_factory = concurrent.futures.Future)
+
+
+class PictureBatch:
+    def __init__(self, pictures: int = 1) -> None:
+        self._left = pictures
+        self._trip: Optional[RoundTrip] = None
+        self._future: Optional[concurrent.futures.Future] = None
+
+    def chat_is_away(self) -> bool:
+        return self._future is not None and not self._future.done()
+
+    def started(self, trip: RoundTrip, future: concurrent.futures.Future) -> None:
+        self._trip, self._future = trip, future
+        self._release_after_last()
+
+    def _release_after_last(self) -> None:
+        if self._left <= 0:
+            self._trip.no_more.set()
+
+    def take(self, name: str, picture: Picture) -> bool:
+        self._left -= 1
+        if self._trip is None:
+            return False
+        if self._trip.image_model == name and self._trip.accept(picture):
+            self._release_after_last()
+            return True
+        self.close(None)
+        self.check_chat()
+        return False
+
+    def wait(self, picture: Picture, cancel_event, render_limit_s: float, budget_s: float) -> str:
+        return _wait_in_tool(
+            self._trip, self._future, picture, cancel_event, render_limit_s, budget_s
+        )
+
+    def close(self, timeout: Optional[float]) -> bool:
+        if self._trip is not None:
+            self._trip.no_more.set()
+            concurrent.futures.wait([self._future], timeout)
+        return not self.chat_is_away()
+
+    def check_chat(self) -> None:
+        if self._trip is not None and self._trip.chat_lost:
+            raise LlamaStreamError(
+                "The chat model could not be loaded back after the picture. Load it again, then "
+                "send the message once more."
+            )
+
+
+picture_batch: ContextVar[Optional[PictureBatch]] = ContextVar("chat_picture_batch", default = None)
+
+
+@dataclass
 class RoundTrip:
     """``chat`` / ``media`` are async adapters (Studio's or test fakes)."""
 
@@ -258,6 +320,11 @@ class RoundTrip:
     # True while an image or video load or render is running: the swap never evicts around one.
     media_busy: Optional[Callable[[], bool]] = None
     beside_first: bool = False
+    picture: Optional[Picture] = None
+    waiting: bool = False
+    chat_lost: bool = False
+    no_more: threading.Event = field(default_factory = threading.Event)
+    _next_lock: threading.Lock = field(default_factory = threading.Lock, repr = False)
 
     def stop(self) -> None:
         self.cancel.set()
@@ -286,6 +353,37 @@ class RoundTrip:
     def _check(self) -> None:
         if self.cancel.is_set():
             raise SwapStopped()
+
+    def accept(self, picture: Picture) -> bool:
+        with self._next_lock:
+            # The load may have baked its adapters in.
+            if not self.waiting or picture.loras != self.picture.loras:
+                return False
+            self.waiting = False
+            self.media.set_render(picture.render)
+            self.on_cancel = picture.stop
+            self.picture = picture
+            return True
+
+    async def _next_picture(self, result: str) -> bool:
+        drawn = self.picture
+        if drawn is None or result.startswith("Error"):
+            return False
+        self.render_started = None
+        deadline = time.monotonic() + NEXT_PICTURE_WAIT_S
+        self.waiting = True
+        drawn.result.set_result(result)
+        try:
+            while True:
+                with self._next_lock:
+                    if self.picture is not drawn:
+                        return True
+                    if self.no_more.is_set() or drawn.cancelled() or time.monotonic() >= deadline:
+                        self.waiting = False
+                        return False
+                await asyncio.sleep(0.02)
+        finally:
+            self.waiting = False
 
     async def _step(self, name: str, coro: Awaitable, **info):
         started = time.monotonic()
@@ -366,9 +464,14 @@ class RoundTrip:
                     beside = not unloaded
                     if unloaded:
                         self._note("chat_unloaded", model = snap.model, by = "arbiter")
-            self._check()
-            self.render_started = time.monotonic()
-            result = await self._step("image_generated", self.media.generate(self.cancel.is_set))
+            while True:
+                self._check()
+                self.render_started = time.monotonic()
+                result = await self._step(
+                    "image_generated", self.media.generate(self.cancel.is_set)
+                )
+                if not unloaded or not await self._next_picture(result):
+                    break
         except SwapStopped:
             result = ERR_STOPPED
         except BaseException as exc:  # noqa: BLE001 - every failure still restores chat
@@ -413,6 +516,7 @@ class RoundTrip:
                 logger.warning(
                     "chat image swap: chat reload attempt %d failed: %s", attempt + 1, exc
                 )
+        self.chat_lost = True
         raise ChatNotRestored(f"the chat model could not be loaded back: {last}")
 
 
@@ -706,6 +810,9 @@ class StudioImage:
                 raise RuntimeError("the image model took too long to load")
             await asyncio.sleep(0.25)
 
+    def set_render(self, render: Callable[[Callable[[], bool]], Awaitable[str]]) -> None:
+        self._render = render
+
     async def generate(self, should_abort) -> str:
         return await self._render(should_abort)
 
@@ -814,14 +921,22 @@ def run_in_tool(
     loras: Optional[list[dict]] = None,
 ) -> str:
     """``render_limit_s`` counts from the render's start; the loads get ``swap_budget_s`` on top."""
-    import concurrent.futures
-
     from state import active_generations
     from utils.account_context import arun_as
 
     name = default_image_model()
     if name is None:
         return ERR_NO_DEFAULT
+    picture = None
+    if (batch := picture_batch.get()) is not None:
+        picture = Picture(
+            render,
+            stop_render,
+            loras,
+            cancelled = lambda: cancel_event is not None and cancel_event.is_set(),
+        )
+        if batch.take(name, picture):
+            return batch.wait(picture, cancel_event, render_limit_s, swap_budget_s)
     if active_generations.count() > 1:
         return ERR_BUSY
     subject = getattr(account, "username", None) or "unsloth"
@@ -852,6 +967,7 @@ def run_in_tool(
         still_alone = lambda: active_generations.count() <= 1,
         media_busy = _media_busy,
         beside_first = policy in ("fit", "always") or not on_gpu,
+        picture = picture,
     )
 
     async def _go():
@@ -863,6 +979,20 @@ def run_in_tool(
             return f"Error: {exc}"
 
     future = asyncio.run_coroutine_threadsafe(arun_as(account, _go()), loop)
+    if batch is not None:
+        batch.started(trip, future)
+    return _wait_in_tool(trip, future, picture, cancel_event, render_limit_s, swap_budget_s)
+
+
+def _wait_in_tool(
+    trip: RoundTrip,
+    future: concurrent.futures.Future,
+    picture: Optional[Picture],
+    cancel_event,
+    render_limit_s: float,
+    swap_budget_s: float,
+) -> str:
+    waits = [future] if picture is None else [future, picture.result]
     started = time.monotonic()
     timed_out = False
 
@@ -872,7 +1002,7 @@ def run_in_tool(
             return True
         return now - started >= render_limit_s + swap_budget_s
 
-    while not future.done():
+    while not any(done.done() for done in waits):
         if not trip.cancel.is_set():
             if cancel_event is not None and cancel_event.is_set():
                 trip.stop()
@@ -880,7 +1010,9 @@ def run_in_tool(
                 timed_out = True
                 # Never cancel the future: the restore must run to the end.
                 trip.stop()
-        concurrent.futures.wait([future], timeout = 0.25)
+        concurrent.futures.wait(waits, timeout = 0.25, return_when = concurrent.futures.FIRST_COMPLETED)
+    if picture is not None and picture.result.done():
+        return picture.result.result()
     result = future.result()
     if timed_out and result == ERR_STOPPED:
         result = "Error: image generation took too long and was stopped."

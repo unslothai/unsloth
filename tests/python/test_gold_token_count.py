@@ -140,3 +140,13 @@ def test_trl_still_has_what_the_factor_reads():
         )
     )
     assert 'reduction="batchmean"' in source  # the mean over the answer tokens of a micro-batch
+
+
+@pytest.mark.parametrize("counts_tp_once, factor", [(True, 2), (False, 4)])
+def test_tensor_parallel_ranks_follow_the_trainer_count(counts_tp_once, factor):
+    trainer, rows = _trainer(get_tp_size = lambda: 2), _rows()
+    trainer.args.average_tokens_across_devices, trainer.accelerator.num_processes = True, 4
+    trainer._get_num_items_in_batch = (
+        (lambda: trainer.get_tp_size()) if counts_tp_once else (lambda: None)
+    )
+    assert rl._unsloth_gold_share(trainer, rows[1], 7).item() == factor
