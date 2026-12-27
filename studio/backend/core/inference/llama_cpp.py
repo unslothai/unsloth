@@ -18180,6 +18180,83 @@ def _prompt_free_floor_argv(
     return None
 
 
+_ALLOC_PLANS_ENV = "GGML_ALLOC_PLANS"
+_ALLOC_PLANS_SWITCH = "UNSLOTH_ALLOC_PLANS"
+
+
+class _Qwen4VulkanRoom(NamedTuple):
+    free_mib: tuple[int, int]
+    quant: str
+    fit_target: int
+    draft_fit_target: Optional[int] = None
+
+
+# Measured on a 9.6 GiB Radeon; holds only with kept buffer plans.
+_QWEN4_VULKAN_ROOMS = (
+    _Qwen4VulkanRoom(_KV_LEND_FREE_MIB_10, _QWEN4_LONG_CTX_QUANTS[0], 896, 1024),
+    _Qwen4VulkanRoom(_KV_LEND_FREE_MIB_8, _QWEN4_LONG_CTX_QUANTS[0], 896, 960),
+    _Qwen4VulkanRoom(_KV_LEND_FREE_MIB_8, _QWEN4_LONG_CTX_QUANTS[1], 896, 960),
+)
+
+
+def _qwen4_vulkan_room(
+    model_path: Optional[str], free_mib: Optional[Sequence[int]]
+) -> Optional[_Qwen4VulkanRoom]:
+    if len(free_mib or ()) != 1:
+        return None
+    name = os.path.basename(model_path or "").lower()
+    for room in _QWEN4_VULKAN_ROOMS:
+        if name.startswith(room.quant) and room.free_mib[0] < free_mib[0] <= room.free_mib[1]:
+            return room
+    return None
+
+
+def _qwen4_vulkan_room_launch(
+    cmd: Sequence[str], env: Mapping[str, str], *, room: _Qwen4VulkanRoom
+) -> bool:
+    name = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    drafts = {t for t in _accumulated_spec_types(cmd, env) if t.startswith("draft-")}
+    return (
+        name.startswith(room.quant)
+        and drafts <= ({"draft-mtp"} if room.draft_fit_target else set())
+        and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
+        and (_extra_args_n_parallel(cmd, env) or 1) == 1
+        and fit_is_effectively_on(cmd, env)
+        and not _moe_cache_on(cmd, env)
+        and not _args_keep_target_on_cpu(cmd, env)
+        and ("--mmproj" not in cmd or "--no-mmproj-offload" in cmd)
+    )
+
+
+def _qwen4_vulkan_fit_target_argv(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    arch: Optional[str],
+    free_mib: Optional[Sequence[int]],
+) -> Optional[list[str]]:
+    flags = ("--fit-target", "-fitt")
+    if _last_flag_value(cmd, frozenset(flags)) is None:
+        return None
+    room = _qwen4_vulkan_room(_last_flag_value(cmd, frozenset({"-m", "--model"})), free_mib)
+    if (
+        room is None
+        or arch not in _QWEN4_ARCHS
+        or _moe_switch(_ALLOC_PLANS_SWITCH) == "off"
+        or env.get(_ALLOC_PLANS_ENV) != "1"
+        or not _qwen4_vulkan_room_launch(cmd, env, room = room)
+    ):
+        return None
+    drafts = "draft-mtp" in _accumulated_spec_types(cmd, env)
+    out = list(cmd)
+    at = max(i for i in range(len(out) - 1) if out[i] in flags) + 1
+    target = room.draft_fit_target if drafts else room.fit_target
+    # 512 and 992 are the stock fit targets: replaced, not raised.
+    if out[at] not in ("512", "992"):
+        target = max(target, int(out[at])) if out[at].isdigit() else out[at]
+    out[at] = str(target)
+    return out if out != list(cmd) else None
+
+
 def _x86_64_windows_or_wsl() -> bool:
     return _x86_64_windows() or (_is_wsl() and _x86_64_linux_or_windows())
 
@@ -18330,6 +18407,20 @@ def _idle_chats_stay_on_the_card(cmd: Sequence[str], env: Mapping[str, str]) -> 
         and not _idle_slot_clearing_active(cmd, supports_cache_ram = True)
     )
 
+
+_QWEN4_VULKAN_ROOM_PINS = tuple(
+    _PinOptIn(
+        _ALLOC_PLANS_ENV,
+        _ALLOC_PLANS_SWITCH,
+        _GGML_BASE_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        backends = frozenset({"vulkan"}),
+        when = functools.partial(_qwen4_vulkan_room_launch, room = room),
+        host = _x86_64_linux,
+        free_mib = room.free_mib,
+    )
+    for room in _QWEN4_VULKAN_ROOMS
+)
 
 _PIN_OPT_INS = (
     # unslothai/llama.cpp#643: radix index over vocab pieces for full grammar masks.
@@ -18550,6 +18641,7 @@ _PIN_OPT_INS = (
         host = _native_linux_or_windows,
         gpu_only = True,
     ),
+    *_QWEN4_VULKAN_ROOM_PINS,
     # MTP drafts read frequent tokens' rows in place: b13559 leaves out their copy beside a long context on 24 GB.
     _PinOptIn(
         "LLAMA_MTP_DRAFT_HEAD_VIEW",
@@ -42836,6 +42928,13 @@ class LlamaCppBackend:
         names = [str(r.get("name") or "") for r in rows if wanted is None or r["index"] in wanted]
         return bool(names) and all(_AMD_GPU_NAME_RE.search(n) for n in names)
 
+    def _vulkan_card_is_radeon(self, binary: Optional[str]) -> bool:
+        return self._mtp_draft_gpu_backend(
+            binary
+        ) == "vulkan" and self._vulkan_targets_are_amd_discrete(
+            binary, self._cards_beside_igpu(binary)
+        )
+
     @staticmethod
     def _vulkan_targets_are_amd_igpus(binary: Optional[str]) -> bool:
         """True if all listed Vulkan devices are AMD iGPUs (a listed discrete card takes the work); unread means False."""
@@ -44126,6 +44225,8 @@ class LlamaCppBackend:
                 if r.when is not _qwen4_dflash_lends_24gb  # measured with the raised target only
                 and (r.switch != _PROMPT_FREE_FLOOR_SWITCH or not r.when.keywords["row"].fit_target)
             )
+        if _pin_backend() == "vulkan" and not self._vulkan_card_is_radeon(cmd[0]):
+            rows = tuple(r for r in rows if r not in _QWEN4_VULKAN_ROOM_PINS)
         _set = _pin_opt_in_env(
             cmd,
             _env,
@@ -44331,11 +44432,15 @@ class LlamaCppBackend:
                 or _rocm_lend_fit_target_argv(cmd, env, arch, hidden)
                 or _gemma_rocm_fit_target_argv(cmd, env, arch, hidden)
             )
+        elif backend == "vulkan" and self._vulkan_card_is_radeon(cmd[0]):
+            raised = _qwen4_vulkan_fit_target_argv(
+                cmd, env, arch, getattr(self, "_detected_gpu_free_mib", None)
+            )
         if raised is None:
             return cmd
         logger.info(
-            "--fit-target raised to %s MiB: beside the expert cache this launch "
-            "needs more free memory than llama.cpp's fit counts.",
+            "--fit-target set to %s MiB: this launch needs free memory "
+            "that llama.cpp's fit does not count.",
             _last_flag_value(raised, frozenset({"--fit-target", "-fitt"})),
         )
         return raised
@@ -58189,6 +58294,34 @@ class LlamaCppBackend:
                         )
                     )
                 )
+                _vulkan_room = _qwen4_vulkan_room(
+                    model_path, [free for _idx, free in _detected_gpus or ()]
+                )
+                if (
+                    _vulkan_room is not None
+                    and _vulkan_room.draft_fit_target
+                    and _spill_mtp_stands_down
+                    and _spill_mtp_under_floor
+                    and not _spill_mtp_paging_now
+                    and not _spill_mtp_host_too_weak(
+                        _spill_mtp_share, _spilled_decode_threads(n_threads, extra_args)
+                    )
+                    and n_parallel == 1
+                    and not args_that_plan(extra_args)
+                    and not gguf_lora_path
+                    and not (launch_mmproj_path and not _mmproj_cpu_pinned)
+                    and _scratch_cache_type_kv == "q8_0"
+                    and fit_target_margin_in((), os.environ) is None
+                    and self._vulkan_card_is_radeon(binary)
+                    and _x86_64_linux()
+                    and _moe_switch(_ALLOC_PLANS_SWITCH) != "off"
+                    and os.environ.get(_ALLOC_PLANS_ENV, "1") == "1"
+                    and _lib_reads_env(
+                        _llama_lib_dir(binary), _GGML_BASE_LIB_GLOBS, _ALLOC_PLANS_ENV
+                    )
+                ):
+                    _spill_mtp_stands_down = False
+                    logger.info("Auto: drafting after all, this Vulkan launch gains from it.")
                 if _small_cache_mtp:
                     _spill_mtp_stands_down = False
                     logger.info(
