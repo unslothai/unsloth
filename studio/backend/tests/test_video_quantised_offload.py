@@ -627,6 +627,24 @@ def test_the_refusal_names_only_what_then_fits():
     assert "precision" not in none and "clip shorter" not in none
 
 
+def test_a_shorter_clip_is_judged_by_its_own_prices():
+    from core.inference.video import video_offload_shortfall_message
+
+    price = lambda n: dict(denoise_mib = 1000 + 14 * n, decode_mib = 600 + n)  # noqa: E731
+    clip = dict(family = "ltx-2.5", placement = "x", width = 1280, height = 704)
+    clip.update(floor_mib = 4000, decode_floor_mib = 1000, available_mib = 6500)
+    message = video_offload_shortfall_message(
+        **clip,
+        **price(121),
+        frames = 121,
+        shorter_frames = range(113, 0, -8),
+        shorter_prices = price,
+    )
+    assert "make the clip shorter (up to 105 frames)" in message
+    assert video_offload_shortfall_message(**clip, **price(105), frames = 105) is None
+    assert video_offload_shortfall_message(**clip, **price(113), frames = 113) is not None
+
+
 def test_load_refuses_a_tier_whose_weights_cannot_fit(fake_runtime, monkeypatch):
     import core.inference.video as V
 

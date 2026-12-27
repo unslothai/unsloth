@@ -32,6 +32,7 @@ import sys
 import threading
 import weakref
 import time
+import types
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
@@ -1792,6 +1793,9 @@ def _image_variant_hint(
     return " ".join(parts)
 
 
+UPSCALE_MAX_SIDE = 2048
+
+
 def _is_source_sized(workflow: str, family: Any = None) -> bool:
     if workflow == "edit":
         return family is None or bool(getattr(family, "edit", False))
@@ -1874,6 +1878,13 @@ def _release_prefix_kv(pipe: Any) -> None:
             logger.debug("diffusion.prefix_kv: %d MiB released before decode", released >> 20)
     except Exception as exc:  # noqa: BLE001 - a memory saving only
         logger.debug("diffusion.prefix_kv: release failed: %s", exc)
+
+
+def _upscale_target(width: int, height: int, factor: float) -> tuple[int, int]:
+    # Multiples of 16: VAE downsample + patch.
+    w, h = width * factor, height * factor
+    fit = min(1.0, UPSCALE_MAX_SIDE / max(w, h))
+    return tuple(max(16, int(round(x * fit / 16.0)) * 16) for x in (w, h))
 
 
 def _compile_shape_dims(
@@ -20987,6 +20998,7 @@ class DiffusionBackend:
                 pipe = state.pipe
                 fam = state.family
                 init_pil = mask_pil = None
+                advice_size: dict = {}
                 control_pil = None
                 cn_scale = cn_gstart = cn_gend = cn_mode = None
                 ref_extra: list = []
@@ -21089,17 +21101,15 @@ class DiffusionBackend:
                         decode_b64_image(init_image, mode = "RGB"), in_place = True
                     )
                     iw, ih = init_pil.size
-                    # Multiples of 16: VAE downsample + patch.
                     factor = max(1.0, min(float(upscale), 4.0))
-                    tw_f, th_f = iw * factor, ih * factor
-                    max_side = 2048
-                    fit = min(1.0, max_side / max(tw_f, th_f))
-                    tw = max(16, int(round(tw_f * fit / 16.0)) * 16)
-                    th = max(16, int(round(th_f * fit / 16.0)) * 16)
+                    tw, th = _upscale_target(iw, ih, factor)
+                    advice_size = dict(
+                        entered = (iw, ih), renders = lambda w, h: _upscale_target(w, h, factor)
+                    )
                     if max(tw, th) <= max(iw, ih):
                         raise ValueError(
                             f"Upscale would not enlarge this image: its longest side "
-                            f"({max(iw, ih)}px) already meets the {max_side}px output limit. "
+                            f"({max(iw, ih)}px) already meets the {UPSCALE_MAX_SIDE}px output limit. "
                             f"Use a smaller source image."
                         )
                     if upscale_model:
@@ -21543,6 +21553,16 @@ class DiffusionBackend:
                     guard_width, guard_height = _compile_shape_dims(
                         workflow, init_pil, width, height, fam
                     )
+                    if _hires_pass is not None and _hires_pass.refine:
+                        size_is_fixed = True
+                    else:
+                        probe_size = (512, 512)
+                        size_is_fixed = init_pil is not None and probe_size != _compile_shape_dims(
+                            workflow, types.SimpleNamespace(size = probe_size), *probe_size, fam
+                        )
+                    if size_is_fixed:
+                        # another source image renders at the same size
+                        advice_size = dict(renders = lambda w, h: (guard_width, guard_height))
                     guard_batch = 1 if any_pairs else _activation_guard_batch(chunks)
                     guard_target = self._state_device_target(state)
                     # Prefix-KV pipes hold reference K/V all denoise, on top of the estimate.
@@ -21779,6 +21799,7 @@ class DiffusionBackend:
                                 streamable_mib = resident_group_mib(state.pipe)
                                 if guard_streams_enabled()
                                 else 0,
+                                **advice_size,
                             ),
                             logger = logger,
                         )

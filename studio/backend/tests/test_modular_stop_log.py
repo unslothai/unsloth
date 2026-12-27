@@ -7,13 +7,14 @@ from __future__ import annotations
 
 import inspect
 import logging
+import threading
 
 import pytest
 
 pytest.importorskip("torch")
 pytest.importorskip("diffusers.modular_pipelines")
 
-from core.inference import diffusion_flux3, stop_pacing, video  # noqa: E402
+from core.inference import diffusion_anima, diffusion_flux3, native_audio, stop_pacing, video  # noqa: E402
 
 LOGGER = "diffusers.modular_pipelines.modular_pipeline"
 
@@ -55,7 +56,9 @@ def _run(exc):
 
 @pytest.fixture(autouse = True)
 def _installed():
-    stop_pacing.quiet_modular_stop(diffusion_flux3._Flux3Interrupted)
+    stop_pacing.quiet_modular_stop(
+        diffusion_flux3._Flux3Interrupted, diffusion_anima._AnimaInterrupted
+    )
     stop_pacing.quiet_modular_stop()
 
 
@@ -65,6 +68,7 @@ def _installed():
         stop_pacing.StopRequested("stopped"),
         video._VideoGenerationCancelled("stopped"),
         diffusion_flux3._Flux3Interrupted(),
+        diffusion_anima._AnimaInterrupted(),
     ],
     ids = lambda e: type(e).__name__,
 )
@@ -82,9 +86,19 @@ def test_an_error_after_a_stop_still_leaves_one():
     assert _run(RuntimeError("later fault"))
 
 
-def test_both_modular_loaders_install_it():
-    assert "quiet_modular_stop(_Flux3Interrupted)" in inspect.getsource(
-        diffusion_flux3._Flux3KleinPipelineMixin.modular_pipeline
-    )
-    source = inspect.getsource(video)
-    assert source.index("quiet_modular_stop()\n") < source.index("ModularPipeline.from_pretrained(")
+def test_a_stopped_song_leaves_no_traceback():
+    event = threading.Event()
+    event.set()
+    with pytest.raises(RuntimeError, match = "Audio generation cancelled") as stop:
+        native_audio._raise_if_cancelled(event)
+    assert _run(stop.value) == []
+
+
+def test_every_modular_loader_installs_it():
+    for function, call in (
+        (diffusion_flux3._Flux3KleinPipelineMixin.modular_pipeline, "(_Flux3Interrupted)"),
+        (diffusion_anima._AnimaPipelineMixin.modular_pipeline, "(_AnimaInterrupted)"),
+        (native_audio.NativeAudioBackend._load_minimax_music3, "()"),
+        (video.VideoBackend._load_h3_modular_pipeline, "()"),
+    ):
+        assert f"quiet_modular_stop{call}\n" in inspect.getsource(function)

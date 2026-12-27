@@ -201,3 +201,40 @@ def test_the_size_that_generate_names_is_then_made(fake_runtime, tmp_path, monke
                 edit(size, int(fewer.group(1)))
             assert fewer is None or pictures > 1
     assert seen == {"size", "no size"}
+
+
+def _upscaled(width, height):
+    return diff._upscale_target(width, height, 2.0)
+
+
+def test_an_upscale_names_the_size_to_upload_not_the_size_it_renders():
+    advice = dm.RequestAdvice(entered = (1000, 700), renders = _upscaled)
+    named = 0
+    for free in range(3_000, 14_000, 200):
+        asked = dict(
+            source_driven = True,
+            condition_pixels = 0,
+            conditioned_denoise_mib = None,
+            vae_tile_side = None,
+            height = 1392,
+        )
+        asked["advice"] = advice
+        verdict = _edit(free, 2000, **asked)
+        if verdict.action != dm.ACTIVATION_REFUSE:
+            continue
+        size = re.search(r"smaller source image, such as (\d+)x(\d+)", verdict.message)
+        if size:
+            named += 1
+            upload = tuple(map(int, size.groups()))
+            assert upload[0] < 1000 and upload[1] < 700
+            width, height = _upscaled(*upload)
+            assert _made(free, width, **{**asked, "height": height})
+    assert named
+
+
+def test_a_canvas_that_ignores_the_upload_size_names_no_size():
+    fixed = dm.RequestAdvice(renders = lambda w, h: (1024, 1024))
+    asked = dict(source_driven = True, conditioned_denoise_mib = None)
+    free = next(f for f in range(3_000, 12_000, 50) if _made(f, 768, **asked))
+    assert "smaller source image" in _edit(free, 1024, **asked).message
+    assert "smaller source image" not in _edit(free, 1024, advice = fixed, **asked).message

@@ -13493,6 +13493,10 @@ class RequestAdvice:
     prices: Optional[Callable[[int, int, int, Optional[int]], dict]] = None
     # MiB of resident weights that a request may still stream out
     streamable_mib: int = 0
+    # the size the user set, where it is not the rendered one (Upscale, Hires fix)
+    entered: Optional[tuple[int, int]] = None
+    # size set by the user -> size rendered; None = the same
+    renders: Optional[Callable[[int, int], tuple[int, int]]] = None
 
 
 def _refusal_remedies(request: dict, advice: Optional[RequestAdvice]) -> list[str]:
@@ -13523,13 +13527,17 @@ def _refusal_remedies(request: dict, advice: Optional[RequestAdvice]) -> list[st
         return image_activation_verdict(**changed).action != ACTIVATION_REFUSE
 
     remedies = []
-    long_side = max(width, height)
-    sizes = [
-        tuple(max(64, int(x * side / long_side) // 16 * 16) for x in (width, height))
-        for side in _ADVICE_SIDES
-        if side < long_side
-    ]
-    size = next((s for s in sizes if fits(*s)), None)
+    entered = advice.entered or (width, height)
+    renders = advice.renders or (lambda w, h: (w, h))
+    size = None
+    for side in (*_ADVICE_SIDES, 384, 256):
+        if side >= max(entered):
+            continue
+        smaller = tuple(max(64, int(x * side / max(entered)) // 16 * 16) for x in entered)
+        rendered = renders(*smaller)
+        if max(rendered) >= _ADVICE_SIDES[-1] and fits(*rendered):
+            size = smaller
+            break
     if size is not None:
         remedies.append(
             f"upload a smaller source image, such as {size[0]}x{size[1]} (this workflow takes its output size "
