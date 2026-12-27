@@ -828,13 +828,17 @@ def _chart_lines(root: ET.Element) -> list[str]:
     lines = _drawing_lines(root)
     date_flag = root.find(_q("c", "date1904"))
     date1904 = date_flag is not None and date_flag.get("val", "1") in ("1", "true")
-    names, series_categories, series_stored, values = [], [], [], []
+    names, series_categories, series_stored, values, bubble_sizes = [], [], [], [], []
     for series in root.iter(_q("c", "ser")):
         name = series.find(f"{_q('c', 'tx')}//{_q('c', 'v')}")
         names.append(name.text or "" if name is not None else "")
-        categories, stored, points = {}, {}, {}
+        categories, stored, points, sizes = {}, {}, {}, {}
         # Scatter and bubble charts cache xVal/yVal instead of cat/val.
-        for axes, store in ((("cat", "xVal"), categories), (("val", "yVal"), points)):
+        for axes, store in (
+            (("cat", "xVal"), categories),
+            (("val", "yVal"), points),
+            (("bubbleSize",), sizes),
+        ):
             for axis in axes:
                 kind = None
                 if store is categories:
@@ -858,12 +862,18 @@ def _chart_lines(root: ET.Element) -> list[str]:
         series_categories.append(categories)
         series_stored.append(stored)
         values.append(points)
+        bubble_sizes.append(sizes)
     # Compare as stored: formatting can map distinct X values to one label.
-    if len({tuple(sorted(c.items())) for c in series_stored if c}) > 1:
-        for name, categories, points in zip(names, series_categories, values):
+    # Bubble sizes belong to individual series even when their X values match.
+    if any(bubble_sizes) or len({tuple(sorted(c.items())) for c in series_stored if c}) > 1:
+        for name, categories, points, sizes in zip(names, series_categories, values, bubble_sizes):
             lines += [name] if name else []
-            for idx in sorted(set(categories) | set(points)):
-                line = _row([categories.get(idx, ""), points.get(idx, "")])
+            columns = [categories, points]
+            if sizes:
+                lines.append("X | Y | Bubble size")
+                columns.append(sizes)
+            for idx in sorted(set().union(*columns)):
+                line = _row([column.get(idx, "") for column in columns])
                 if line:
                     lines.append(line)
         return lines
