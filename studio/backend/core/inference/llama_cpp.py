@@ -12320,7 +12320,6 @@ def _extra_args_draft_gpu_layers(
     asked = last_flag_text(extra_args, _DRAFT_GPU_LAYER_FLAGS)
     if asked is None:
         asked = (os.environ if env is None else env).get("LLAMA_ARG_N_GPU_LAYERS_DRAFT")
-    # Resolve precedence first so an explicit Auto overrides an inherited CPU or split placement.
     return None if asked in _LLAMA_ARG_AUTO_VALUES else asked
 
 
