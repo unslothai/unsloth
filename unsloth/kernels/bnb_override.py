@@ -182,7 +182,7 @@ def _eligible(
     quant_state,
     lora_add = False,
 ):
-    # Radeon runs these kernels only for the LoRA sum: blocks, DoRA and plain layers keep bitsandbytes there.
+    # On Radeon only the LoRA sum: blocks and DoRA also ask here and keep bitsandbytes.
     if (
         quant_state is None
         or type(quant_state) is list
@@ -350,8 +350,7 @@ def _nf4_forward(self, x: torch.Tensor):
 _nf4_forward._unsloth_nf4_override = True
 
 
-# Radeon chips where whole 4-bit LoRA steps got faster with the LoRA inside the product. gfx1151 takes 8% more time
-# at 512 tokens: UNSLOTH_BNB_NF4_LINEAR=1 turns it on there.
+# Timed faster on whole LoRA steps; gfx1151 was slower at 512 tokens (UNSLOTH_BNB_NF4_LINEAR=1 forces it).
 _ROCM_LORA_ADD = ("gfx1201",)
 
 

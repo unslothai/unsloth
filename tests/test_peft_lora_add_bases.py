@@ -253,7 +253,7 @@ def test_every_layer_of_a_radeon_model_adds_the_term_first(monkeypatch, tmp_path
             model(x).float().square().mean().backward()
         grads = [p.grad for p in model.parameters() if p.requires_grad]
         assert len(grads) == 6 and all(grad.abs().sum() > 0 for grad in grads)
-        assert len(padded) == (6 if gfx12 else 0)  # the weight gradients of A and B
+        assert len(padded) == (6 if gfx12 else 0)
     finally:
         for cls, forward in saved:
             if forward is not None:
