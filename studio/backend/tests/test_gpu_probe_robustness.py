@@ -179,8 +179,8 @@ def test_the_link_speed_is_read_where_wsl_keeps_nvidia_smi(monkeypatch):
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(sys, "platform", "linux")
     link = LlamaCppBackend._nvidia_host_link()
-    assert link is not None and link[1] == 4
-    assert LlamaCppBackend._nvidia_host_links() == {0: link[0]}
+    assert link == pytest.approx(31.504)
+    assert LlamaCppBackend._nvidia_host_links() == {0: link}
     assert set(asked) == {nvidia._WSL_NVIDIA_SMI}
 
 

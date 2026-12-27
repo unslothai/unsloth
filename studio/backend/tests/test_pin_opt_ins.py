@@ -151,6 +151,7 @@ ALL = (
     "GGML_CPU_Q8_THREE",
     "LLAMA_MOE_PROMPT_STAGE_LOOP",
     "GGML_CUDA_BLAS_PREINIT",
+    "LLAMA_KV_RANGE",
     "LLAMA_SERVER_PROMPT_SHARE",
     "LLAMA_SERVER_PROMPT_SHARE",
     "LLAMA_SERVER_PROMPT_SHARE",
@@ -1220,6 +1221,14 @@ def test_kept_buffer_plans_on_the_timed_launches(tmp_path, monkeypatch):
     assert _run(binary, whole, arch = "qwen35") == ([], {})
     monkeypatch.setattr(lc, "_is_wsl", lambda: False)
     monkeypatch.setattr(lc.sys, "platform", "win32")
+    windows = tmp_path / "windows"
+    windows.mkdir()
+    windows = _build(windows, {"ggml-base.dll": (plans,)})
+    assert _run(windows, whole, arch = "qwen35") == ([plans], {plans: "1"})
+    for args in ([*whole, *MTP], [*whole, *CACHE], ["--fit", "on"]):
+        assert _run(windows, args, arch = "qwen35") == ([], {}), args
+    assert _run(windows, whole, arch = "qwen35", backend = "vulkan") == ([], {})
+    monkeypatch.setattr(lc.sys, "platform", "darwin")
     assert _run(binary, whole, arch = "qwen35") == ([], {})
     monkeypatch.setattr(lc.sys, "platform", "linux")
     monkeypatch.setenv("UNSLOTH_ALLOC_PLANS", "off")
@@ -3583,3 +3592,49 @@ def test_cpu_misses_switch(tmp_path, linux, monkeypatch):
     monkeypatch.delenv("UNSLOTH_MOE_CACHE_CPU_SHARE")
     monkeypatch.setenv("UNSLOTH_MOE_CPU_MISS", "on")
     assert _cpu_misses(tmp_path, monkeypatch, backend = "rocm") is None
+
+
+IDLE_CHATS = ["--parallel", "4", "--kv-unified", "--cache-ram", "18333", "--no-cache-idle-slots"]
+
+
+def test_inkling_on_a_32gb_rtx_50_in_windows_skips_the_cells_of_idle_chats(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    monkeypatch.setattr(lc.platform, "machine", lambda: "AMD64")
+    (tmp_path / "llama.dll").write_bytes(b"x\0LLAMA_KV_RANGE\0")
+    binary = _build(tmp_path, {})
+
+    def run(
+        args = IDLE_CHATS,
+        arch = "inkling2_loop",
+        sm = 120,
+        free = 31000,
+        **kw,
+    ):
+        done, env = _run(binary, args, arch = arch, cuda_sm = sm, gpu_free_mib = [free], **kw)
+        return "LLAMA_KV_RANGE" in done, env.get("LLAMA_KV_RANGE")
+
+    assert run() == (True, "1")
+    assert run(["--parallel", "2", "--kv-unified", "--cache-ram", "0"]) == (True, "1")
+    for args in (
+        ["--parallel", "1", *IDLE_CHATS[2:]],
+        [a for a in IDLE_CHATS if a != "--kv-unified"],
+        IDLE_CHATS[:-1],
+        [*IDLE_CHATS, *CACHE],
+        [*IDLE_CHATS, "-ngl", "0"],
+    ):
+        assert run(args) == (False, None), args
+    for arch in ("gemma4", "qwen4exp", "qwen35", "nemochonk"):
+        assert run(arch = arch) == (False, None), arch
+    for backend in ("rocm", "vulkan", "cpu"):
+        assert run(backend = backend) == (False, None), backend
+    for other in ({"sm": 89}, {"sm": None}, {"free": 23000}, {"free": 120000}, {"n_gpus": 2}):
+        assert run(**other) == (False, None), other
+    assert run(env = {"LLAMA_KV_RANGE": "0"}) == (False, "0")
+    monkeypatch.setenv("UNSLOTH_INKLING_KV_RANGE", "off")
+    assert run() == (False, None)
+    monkeypatch.delenv("UNSLOTH_INKLING_KV_RANGE")
+    monkeypatch.setattr(lc.platform, "machine", lambda: "ARM64")
+    assert run() == (False, None)
+    monkeypatch.setattr(lc.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    assert run() == (False, None)

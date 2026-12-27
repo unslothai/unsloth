@@ -58,6 +58,40 @@ def test_other_launches_stay(cmd, env, arch):
 LEND = {"LLAMA_KV_LEND": "20480"}
 
 
+def test_nemochonk_on_24gb_keeps_more_free(monkeypatch):
+    monkeypatch.setattr(L, "_x86_64_linux", lambda: True)
+    monkeypatch.setattr(L, "_is_wsl", lambda: False)
+    raised = L._nemochonk_card24_fit_target_argv
+    ub, small = ("--ubatch-size", "1024"), ("--spec-draft-n-ubatch", "256")
+    cmd = [*_cmd("736"), *ub]
+    base = {"cmd": cmd, "env": LEND, "arch": "nemochonk", "free_mib": (24100,)}
+    assert raised(**base) == [*_cmd("1815"), *ub, *small]
+    assert raised(**{**base, "cmd": [*_cmd("1024"), *ub]}) == [*_cmd("1815"), *ub, *small]
+    for retry, want in (("1760", "2839"), ("2784", "3863")):
+        assert raised(**{**base, "cmd": [*_cmd(retry), *ub]}) == [*_cmd(want), *ub, *small]
+    for other in (
+        {"cmd": raised(**base)},
+        {"cmd": [*cmd, "--spec-draft-n-ubatch", "512"]},
+        {"cmd": [*cmd, "--ubatch-size", "512"]},
+        {"cmd": [*_cmd("736", spec = ()), *ub]},
+        {"cmd": [*_cmd("736", cache = ()), *ub]},
+        {"cmd": [*_cmd("736", fit = "off"), *ub]},
+        {"env": {}},
+        {"env": {**LEND, "LLAMA_ARG_SPEC_DRAFT_N_UBATCH": "512"}},
+        {"arch": "qwen4exp"},
+        {"free_mib": (15750,)},
+        {"free_mib": (32000,)},
+        {"free_mib": (24100, 24100)},
+        {"free_mib": None},
+    ):
+        assert raised(**{**base, **other}) is None, other
+    monkeypatch.setenv("UNSLOTH_MEASURED_RESERVE", "0")
+    assert raised(**base) is None
+    monkeypatch.delenv("UNSLOTH_MEASURED_RESERVE")
+    monkeypatch.setattr(L, "_is_wsl", lambda: True)
+    assert raised(**base) is None
+
+
 @pytest.mark.parametrize("have", ["512", "992"])
 def test_lending_on_rocm_raises_the_target_once(have):
     assert L._rocm_lend_fit_target_argv(_cmd(have), LEND, "qwen4exp") == _cmd("1120")
