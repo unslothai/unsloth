@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A 127.0.0.1 Studio also holds [::1]:<port>, so http://localhost cannot reach another local listener."""
+"""A 127.0.0.1 Studio also holds [::1]:<port> against other localhost listeners."""
 
 import asyncio
 import socket
@@ -65,7 +65,6 @@ def test_studio_answers_on_ipv6_loopback_too():
         try:
             port = run._final_bound_port(server, 0)
             assert held is not None
-            # Nobody else can take [::1]:<port> now.
             with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as squatter:
                 with pytest.raises(OSError):
                     squatter.bind(("::1", port))

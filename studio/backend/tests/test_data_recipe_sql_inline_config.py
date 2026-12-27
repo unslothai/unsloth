@@ -27,8 +27,7 @@ def _check(tmp_path: Path, sql: str) -> dict:
 
 @pytest.mark.parametrize("comment", ["-- sqlfluff", "--sqlfluff"])
 def test_sql_cell_cannot_name_a_folder_to_import(tmp_path: Path, comment: str) -> None:
-    # sqlfluff reads "-- sqlfluff:<key>:<value>" lines of the linted text as its own config, and
-    # templater:jinja:library_path imports every module under that folder in the recipe worker.
+    # A '-- sqlfluff' line can set jinja library_path and import modules in the worker.
     pytest.importorskip("data_designer")
     library = tmp_path / "library"
     library.mkdir()

@@ -96,19 +96,7 @@ def _conv3d_1x1x1_kernel(
     ACTIVATION: tl.constexpr,
     LAYOUT: tl.constexpr,
 ):
-    """Specialized 1x1x1 conv3d kernel.
-
-    A 1x1x1 conv is a pure GEMM over channels, with no (t, r, s) taps to decode
-    and no spatial-tap masking:
-
-        y[n,k,o,p,q] = Σ_c  x[n,c,o,p,q] · w[k,c]   (stride/padding still map
-                                                     the output cell back to its
-                                                     input cell)
-
-    ``LAYOUT`` ("ncdhw" or "ndhwc") selects input/output strides; weight is
-    always ``[K_out, C]`` contiguous. Loads are masked on ``c < C`` so no weight
-    padding/prepack is needed.
-    """
+    """Pure GEMM over channels: y[n,k,o,p,q] = sum_c x[n,c,o,p,q] * w[k,c]; loads are masked on c < C."""
     # W: [K_out, C] contiguous
     stride_w_kout: tl.constexpr = C
     stride_w_c: tl.constexpr = 1

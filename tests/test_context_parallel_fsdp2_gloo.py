@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Context parallelism under FSDP2 on a (dp_shard = 2, cp = 2) mesh, four gloo ranks on CPU.
-
-Checks the mesh (cp peers adjacent, FSDP2 over dp_shard x cp flattened), that accelerate's data loader
-hands both cp peers the same batch, and that one patched training step (Ulysses split, token count
-division, accelerate's real fsdp2_prepare_model) reproduces the gradients of an unsharded model on the
-whole batch. The model is token-wise, so attention exchange is not exercised here (tests/test_ulysses.py).
-"""
+"""Attention exchange is not exercised: the model is token-wise."""
 
 from __future__ import annotations
 
@@ -66,13 +60,13 @@ def _batches():
     ids = torch.randint(0, VOCAB, (WORLD, SEQ), generator = g)
     labels = ids.clone()
     labels[0, 2:9] = -100
-    # Row 1: every target sits in the first half, so its second cp shard counts zero tokens.
+    # Row 1's second cp shard counts zero tokens.
     labels[1, SEQ // 2 :] = -100
     return ids, labels
 
 
 def _accelerator_less_import():
-    # Spawned ranks skip conftest, whose CUDA spoof lets `import unsloth` run on CPU-only runners.
+    # Spawned ranks skip conftest, whose CUDA spoof lets `import unsloth` run on CPU.
     if torch.cuda.is_available():
         return
     import importlib.util
@@ -163,7 +157,7 @@ def _worker(rank, port, out_dir):
                     ignore_index = -100,
                     reduction = "sum",
                 )
-                # What transformers' compute_loss does with num_items_in_batch under DDP / FSDP.
+                # As transformers' compute_loss does under DDP / FSDP.
                 loss = loss / num_items_in_batch * dist.get_world_size()
                 loss.backward()
                 return loss.detach()
@@ -175,7 +169,7 @@ def _worker(rank, port, out_dir):
 
         ids, labels = _batches()
         dp_index = rank // CP
-        # transformers sums the pre-shard counts over every rank (cp peers count the same row twice).
+        # transformers sums pre-shard counts over every rank, so cp peers count a row twice.
         count = (labels[dp_index, 1:] != -100).sum().reshape(1)
         dist.all_reduce(count)
         inputs = {

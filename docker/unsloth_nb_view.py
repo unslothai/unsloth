@@ -2,15 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-# Build a categorized, Colab-like folder VIEW of the Unsloth notebooks: a disposable
-# sibling of DEST holding relative SYMLINKS, so real files never move and the sync
-# state machine skips them. Section = nearest preceding markdown header, folders
-# numbered `NN ` by first appearance so JupyterLab's sort keeps README order.
-#
-# Usage:
-#   unsloth_nb_view.py <DEST> <VIEW> [--amd]      build the symlink view
-#   unsloth_nb_view.py <DEST> --print [--amd]     print "section\tfile" rows
-# Exits nonzero on error (caller falls back to the raw tree).
+# Symlink view of the notebooks; `NN ` folder prefixes keep README order under JupyterLab's sort.
 import argparse
 import os
 import re
@@ -19,23 +11,11 @@ import urllib.parse
 
 _NB_RE = re.compile(r"nb/([\w.()%\-]+?\.ipynb)")
 _OTHER = "Other Notebooks"
+_MANIFEST = ".unsloth_view_links"
 
 
 def _load_makedirs_as_host():
-    """unsloth_run's directory maker, or None.
-
-    mkdir(2) gives a new directory the CALLER's uid and only setgid carries down, so
-    building the view as root under a host bind mount leaves the view root and every
-    category folder root:root: the host user cannot add their own link to a category,
-    or delete the generated view, without escalating. unsloth_sync_notebooks.sh grew
-    mkdir_keep_owner and unsloth_run has _makedirs_as_host for exactly this; the view
-    was the sibling both of them missed.
-
-    Imported rather than copied a third time. __file__ is the /usr/local/bin symlink
-    in the image, so resolve it before deriving the directory, and
-    test_the_view_uses_the_same_directory_maker_as_unsloth_run fails if this stops
-    resolving rather than letting it degrade quietly back to the bug.
-    """
+    """mkdir as root leaves root-owned folders in a host bind mount, so reuse unsloth_run's directory maker."""
     here = os.path.dirname(os.path.realpath(__file__))
     added = here not in sys.path
     if added:
@@ -72,7 +52,7 @@ def clean_section(title):
 
 
 def parse_readme(readme_path):
-    """Ordered (section, filename) pairs, urldecoded; dedup per section (README cross-lists)."""
+    """Dedup is per section because the README cross-lists notebooks."""
     with open(readme_path, "r", encoding = "utf-8") as f:
         text = f.read()
 
@@ -150,9 +130,16 @@ def build_view(
 
     # Keyed on DEST/nb (where our links point), so a user's own shortcut survives the rebuild.
     nb_real = os.path.realpath(nb_dir)
-    _clear_view(view, nb_real)
+    manifest = os.path.join(view, _MANIFEST)
+    try:
+        with open(manifest, encoding = "utf-8") as f:
+            owned = set(f.read().splitlines())
+    except OSError:
+        owned = None
+    kept, rebuilt = _clear_view(view, nb_real, owned)
     _makedirs(view)
 
+    created = []
     n_links = 0
     for i, section in enumerate(order, start = 1):
         folder = os.path.join(view, f"{i:02d} {section}")
@@ -160,6 +147,12 @@ def build_view(
         for fname in by_section[section]:
             link = os.path.join(folder, fname)
             target = os.path.join(nb_dir, fname)
+            # A user rename keeps only that copy; cross-listed copies still present stay.
+            if (
+                os.path.realpath(target) in kept
+                and _slot(os.path.relpath(link, view)) not in rebuilt
+            ):
+                continue
             rel = os.path.relpath(target, folder)
             try:
                 if os.path.islink(link) and _points_into(link, nb_real):
@@ -168,9 +161,21 @@ def build_view(
                     print(f"[unsloth-nb] view: keep user file, skip link {fname}", file = sys.stderr)
                     continue
                 os.symlink(rel, link)
+                created.append(os.path.relpath(link, view))
                 n_links += 1
             except OSError as e:
                 print(f"[unsloth-nb] view: skip {fname}: {e}", file = sys.stderr)
+    staged = manifest + ".tmp"
+    try:
+        with open(staged, "w", encoding = "utf-8") as f:
+            f.write("".join(p + "\n" for p in created))
+        os.replace(staged, manifest)
+    except OSError as e:
+        try:
+            os.remove(staged)
+        except OSError:
+            pass
+        print(f"[unsloth-nb] view: cannot record links: {e}", file = sys.stderr)
     return len(order), n_links
 
 
@@ -183,16 +188,31 @@ def _points_into(link, nb_real):
     return target == nb_real or target.startswith(nb_real + os.sep)
 
 
-def _clear_view(path, nb_real):
+def _slot(rel):
+    # Section name without its `NN ` number, so a renumbered section still matches.
+    folder, fname = os.path.split(rel)
+    return re.sub(r"^\d+ ", "", folder), fname
+
+
+def _clear_view(path, nb_real, owned):
     # VIEW is JupyterLab's landing dir: unlink only our links, rmdir emptied dirs, keep root.
+    kept, removed = set(), set()
     if os.path.islink(path) or not os.path.isdir(path):
-        return
+        return kept, removed
     for root, dirs, files in os.walk(path, topdown = False):
         for name in files:
             p = os.path.join(root, name)
             if os.path.islink(p) and _points_into(p, nb_real):
+                if (
+                    owned is not None
+                    and os.path.exists(p)
+                    and os.path.relpath(p, path) not in owned
+                ):
+                    kept.add(os.path.realpath(p))
+                    continue
                 try:
                     os.remove(p)
+                    removed.add(_slot(os.path.relpath(p, path)))
                 except OSError:
                     pass
         for name in dirs:
@@ -200,11 +220,12 @@ def _clear_view(path, nb_real):
             try:
                 if os.path.islink(p):
                     if _points_into(p, nb_real):
-                        os.remove(p)  # unlink, never recurse
+                        os.remove(p)
                 else:
                     os.rmdir(p)  # succeeds only if we emptied it
             except OSError:
                 pass
+    return kept, removed
 
 
 def main(argv):

@@ -17,7 +17,7 @@ import {
   passageNeedsClamp,
 } from "./citation-utils";
 
-// Same ceiling as the document chips: a model-chosen top_k would otherwise mount every passage.
+// A model-chosen top_k would otherwise mount every passage.
 const PASSAGES_SHOWN = 20;
 
 function PassageItem({
@@ -31,7 +31,7 @@ function PassageItem({
   const { citation, number } = passage;
   const text = passageDisplayText(citation.text, citation.filename);
   const clampable = passageNeedsClamp(text);
-  // Code and config read by their indentation and alignment, which a proportional font loses.
+  // Code and config need a monospace font to keep alignment.
   const code = attachmentFileKind(citation.filename, undefined) === "code";
   const [expanded, setExpanded] = useState(false);
   const location = citation.page != null ? `p.${citation.page}` : null;

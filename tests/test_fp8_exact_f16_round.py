@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""FP8 block dequant to fp16: the integer-rounding path (ROCm default, UNSLOTH_FP8_EXACT_F16_ROUND=1
-elsewhere) must match the torch loop bit for bit."""
 
 import numpy as np
 import pytest
@@ -16,7 +14,7 @@ BLOCK = 16
 
 
 def _data(device):
-    # Every e4m3fn byte per 16x16 block; scales 1e-4..1e-2 (rounding ties) and 2^-40..2^10 (subnormal / overflow).
+    # Every e4m3fn byte per block; scales hit rounding ties, subnormals and overflow.
     g = torch.Generator(device = "cpu").manual_seed(0)
     rows, cols = 256, 128
     w = torch.arange(256, dtype = torch.uint8).view(16, 16).repeat(rows, cols)
@@ -37,7 +35,6 @@ def _same_bits(a, b):
 
 
 def test_data_has_double_rounding_ties():
-    # Non-vacuity: some products round differently from exact -> fp16 than from fp32 -> fp16.
     w, s = _data("cpu")
     p = (w.double() * s.double().repeat_interleave(BLOCK, 0).repeat_interleave(BLOCK, 1)).numpy()
     once, twice = (
@@ -48,7 +45,7 @@ def test_data_has_double_rounding_ties():
 
 
 def _rounding_inputs():
-    # Every fp32 exponent x mantissas at the fp16 rounding point (halves, +-1, odd / even), both signs.
+    # Every fp32 exponent with mantissas at the fp16 rounding point, both signs.
     low = torch.tensor(
         [0, 1, 0xFFF, 0x1000, 0x1001, 0x1FFF, 0x2000, 0x3000, 0x7FFFFF, 0x7FE000, 0x7FF000],
         dtype = torch.int64,
@@ -124,8 +121,7 @@ def test_exact_round_is_the_rocm_fp16_default(monkeypatch):
 
 
 def test_hip_codegen_has_no_fma_mix():
-    # Offline: compile both kernels for gfx1151; the exact path must not round through an f16-output
-    # mix op (v_fma_mixlo/hi_f16 with a +0 addend). v_fma_mix_f32 (f16 operand, -0 addend) is a plain fmul.
+    # The exact path must not round through an f16-output mix op (v_fma_mixlo/hi_f16).
     triton = pytest.importorskip("triton")
     try:
         import triton.backends.amd  # noqa: F401

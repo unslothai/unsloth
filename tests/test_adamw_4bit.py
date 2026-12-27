@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""optim = "adamw_4bit_unsloth" (unsloth/optimizers/adamw_4bit.py, unsloth/kernels/adamw_4bit.py)."""
-
 import copy
 import math
 
@@ -15,9 +13,7 @@ from unsloth.optimizers import adamw_4bit as A
 D = torch.float64
 
 
-# ---------------------------------------------------------------------------------------------------
-# float64 oracle, written independently of the module: bucketize on midpoints, log-space rounding for v
-# ---------------------------------------------------------------------------------------------------
+# float64 oracle, written independently of the module.
 _LV = torch.tensor([2.0 ** (-A._V_RANGE_LOG2 * (15 - c) / 15) for c in range(16)], dtype = D)
 _NF4 = torch.tensor(A._NF4, dtype = D)
 
@@ -35,8 +31,7 @@ def _oracle_step(
     eps = 1e-8,
     wd = 0.0,
 ):
-    """One AdamW step from dequantized state (2-D weight, column-aware sqrt(v) normalizer, stochastic
-    level choice from the module's hash bits); returns new p and the requantized m, v (dequantized)."""
+    """One AdamW step from dequantized state; returns new p and the requantized m, v dequantized."""
     m = b1 * m_hat + (1 - b1) * g
     v = b2 * v_hat + (1 - b2) * g * g
     p = p * (1 - lr * wd) - lr / (1 - b1**t) * m / ((v / (1 - b2**t)).sqrt() + eps)
@@ -65,7 +60,6 @@ def _grads(
     seed = 0,
 ):
     gen = torch.Generator().manual_seed(seed)
-    # heavy tailed per-column and per-row scales, as real weight gradients have
     col = torch.exp(torch.randn(shape[-1], generator = gen, dtype = D) * 2)
     row = torch.exp(torch.randn(shape[0], 1, generator = gen, dtype = D))
     return [torch.randn(shape, generator = gen, dtype = D) * 1e-4 * col * row for _ in range(steps)]
@@ -113,7 +107,6 @@ def _linear_v_map_step(
 
 
 def test_update_size_kept_where_linear_v_map_shrinks_it():
-    """The 4-bit format keeps AdamW's step size; a linear v map (negative control) shrinks it."""
     shape, lr, steps = (32, 512), 1.0, 30
     gs = _grads(shape, steps, seed = 1)
     p = torch.nn.Parameter(torch.zeros(shape))
@@ -121,7 +114,7 @@ def test_update_size_kept_where_linear_v_map_shrinks_it():
     opt._use_triton = False
     m = torch.zeros(shape, dtype = D)
     v = torch.zeros(shape, dtype = D)
-    ml, vl = m.clone(), v.clone()  # negative control: a linear v map
+    ml, vl = m.clone(), v.clone()
     ours, control = [], []
     for t, g in enumerate(gs, 1):
         m = 0.9 * m + 0.1 * g
@@ -142,8 +135,7 @@ def test_update_size_kept_where_linear_v_map_shrinks_it():
 
 
 def test_outlier_columns_keep_update_size():
-    """Gradients with a few 100x columns (inputs with massive activations): the column maxima keep the other
-    columns' updates; with block maxima only they shrink to about half (negative control below)."""
+    """Column maxima keep other columns' updates beside 100x columns; block maxima alone shrink them."""
     shape, steps = (32, 512), 30
     gen = torch.Generator().manual_seed(3)
     col = torch.ones(shape[1], dtype = D)
@@ -327,7 +319,7 @@ def test_failed_kernel_falls_back_to_torch_path(monkeypatch):
 
 
 def test_torch_seed_matches_kernel_seed():
-    # The multi-tensor kernel draws with seed(step, 0) + 2 * index; step 651018 puts seed(step, 0) near 2**30.
+    # Step 651018 puts seed(step, 0) near 2**30.
     seeds = A._Seeds()
     for step in (1, 651018):
         for index in (0, 1, 100):
@@ -395,23 +387,119 @@ def test_embedding_learning_rate_keeps_embedding_32bit(tmp_path):
     assert full == {id(model.embed_tokens.weight), id(model.lm_head.weight)}
 
 
-def test_native_fsdp2_and_tp_refuse_4bit_adamw():
+def test_native_fsdp2_and_tp_accept_4bit_adamw():
     from types import SimpleNamespace
 
     from unsloth import parallel_capabilities as PC
 
     opt = A.AdamW4bit([torch.nn.Parameter(torch.zeros(4096))])
     for what in ("fsdp2", "tp"):
-        with pytest.raises(Exception, match = "adamw_4bit_unsloth"):
-            PC.refuse_shard_unaware_optimizer(opt, what)
-    PC.refuse_shard_unaware_optimizer(
-        torch.optim.AdamW([torch.nn.Parameter(torch.zeros(4))]), "fsdp2"
-    )
+        PC.refuse_shard_unaware_optimizer(opt, what)
     marked = SimpleNamespace(optim = "adamw_torch", optim_args = "unsloth_adamw_4bit=1")
     assert PC._optimizer_name(marked) == "adamw_4bit_unsloth"
     assert (
         PC._optimizer_name(SimpleNamespace(optim = "adamw_torch", optim_args = None)) == "adamw_torch"
     )
+
+
+def _quantize_4bit_one_pass(m, v, st, table, eps, seed):
+    """The streamed _quantize_4bit must match this bit for bit."""
+    tab = table.to(st["m_scale"].device)
+    lv = tab[32:48]
+    n = m.numel()
+    m = m.reshape(-1).to(device = tab.device, dtype = torch.float32)
+    s = v.reshape(-1).to(device = tab.device, dtype = torch.float32).clamp_min(0).sqrt()
+    cols = st["v_col"].numel() if "v_col" in st else 0
+    if cols:
+        st["v_col"].copy_(s.view(-1, cols).amax(0).clamp_min(0))
+    for e0, e1 in A._chunks(n, cols):
+        b0, b1 = e0 // A.BLOCK, e1 // A.BLOCK
+        sc = s[e0:e1]
+        vsn = sc.view(-1, A.BLOCK).amax(1)
+        nn = vsn.repeat_interleave(A.BLOCK)
+        if cols:
+            nn = torch.minimum(nn.view(-1, cols), st["v_col"][None, :]).reshape(-1)
+        q = A._sr_code(sc, nn, lv, torch.arange(e0, e1, device = tab.device), seed)
+        st["v_codes"][e0 // 2 : e1 // 2] = A._pack(q)
+        st["v_scale"][b0:b1] = vsn
+        r = (m[e0:e1] / (lv[q] * nn + eps)).view(-1, A.BLOCK)
+        msn = r.abs().amax(1)
+        st["m_codes"][e0 // 2 : e1 // 2] = A._pack(A._nf4_code(r, msn[:, None], tab[16:31]))
+        st["m_scale"][b0:b1] = msn
+
+
+class _LargestFloat32(torch.utils._python_dispatch.TorchDispatchMode):
+    largest = 0
+
+    def __torch_dispatch__(
+        self,
+        func,
+        types,
+        args = (),
+        kwargs = None,
+    ):
+        out = func(*args, **(kwargs or {}))
+        for t in () if func.is_view else out if isinstance(out, (tuple, list)) else (out,):
+            if isinstance(t, torch.Tensor) and t.dtype == torch.float32:
+                self.largest = max(self.largest, t.numel())
+        return out
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize("columns", [False, True])
+def test_dense_to_4bit_streams_moments_bitwise(monkeypatch, columns, dtype):
+    torch.manual_seed(117)
+    p = torch.nn.Parameter(torch.empty(40, 256))
+    opt = A.AdamW4bit([p])
+    opt._columns = columns
+    m, v = torch.randn(40, 256).to(dtype), torch.rand(40, 256).mul_(3).to(dtype)
+    v[0].zero_()
+    v[-1, ::2] = 1024
+    v[5, 7] = -0.0
+    v[6, 9] = -1e-30
+    original = (m.clone(), v.clone())
+    monkeypatch.setattr(A, "_CHUNK_ROWS_ELEMS", 3 * 256)
+
+    def pack(fn):
+        st = {}
+        opt._init_state(p, st, opt.param_groups[0])
+        fn(m, v, st, opt._table, 1e-8, 37)
+        return st
+
+    whole = pack(_quantize_4bit_one_pass)
+    mode = _LargestFloat32()
+    with mode:
+        streamed = pack(A._quantize_4bit)
+    assert ("v_col" in whole) == columns and "v_codes" in whole
+    for k in whole:
+        assert torch.equal(whole[k], streamed[k]), k
+    assert torch.equal(m, original[0]) and torch.equal(v, original[1])
+    assert mode.largest <= 3 * 256, mode.largest
+
+
+@pytest.mark.parametrize("columns", ["1", "0"])
+def test_dense_moments_load_into_4bit_state(monkeypatch, columns):
+    monkeypatch.setenv("UNSLOTH_ADAMW_4BIT_COLUMNS", columns)
+    torch.manual_seed(0)
+    w = torch.nn.Parameter(torch.randn(64, 256))
+    ref = torch.optim.AdamW([w], lr = 1e-3)
+    for _ in range(3):
+        w.grad = torch.randn_like(w)
+        ref.step()
+    dense = ref.state_dict()
+    m_ref, v_ref = (dense["state"][0][k].clone() for k in ("exp_avg", "exp_avg_sq"))
+    p = torch.nn.Parameter(w.detach().clone())
+    opt = A.AdamW4bit([p], lr = 1e-3)
+    opt.load_state_dict(dense)
+    st = opt.state[p]
+    assert st["m_codes"].dtype == torch.uint8 and int(st["step"]) == 3
+    assert ("v_col" in st) == (columns == "1")
+    m, v = A._dequantize_4bit(st, p.numel(), opt._table, 1e-8)
+    rel = lambda a, b: ((a - b.reshape(-1)).norm() / b.norm()).item()
+    assert rel(m, m_ref) < 0.15 and rel(v, v_ref) < 0.35, (rel(m, m_ref), rel(v, v_ref))
+    p.grad = torch.randn_like(p)
+    opt.step()
+    assert torch.isfinite(p).all() and int(opt.state[p]["step"]) == 4
 
 
 def test_build_training_args_marks_plain_hf_arguments(tmp_path):
@@ -435,3 +523,216 @@ def test_build_training_args_marks_plain_hf_arguments(tmp_path):
         report_to = "none",
     )
     assert not A.is_adamw_4bit_marked(plain)
+
+
+def test_load_state_dict_places_state_through_the_policy_in_its_own_dtype(monkeypatch):
+    """The state policy must get codes and scales in their own dtype, never aliasing the source dict."""
+    torch.manual_seed(0)
+    p = torch.nn.Parameter(torch.randn(32, 256).to(torch.bfloat16))
+    opt = A.AdamW4bit([p], lr = 1e-3, min_4bit_numel = 1)
+    opt._use_triton = False
+    p.grad = torch.randn_like(p) * 1e-3
+    opt.step()
+    sd = copy.deepcopy(opt.state_dict())
+    original = torch.optim.Optimizer._process_value_according_to_param_policy
+    seen, returned = [], {}
+
+    def policy(
+        param,
+        value,
+        param_id,
+        param_groups,
+        key = None,
+    ):
+        out = original(param, value, param_id, param_groups, key)
+        seen.append((key, value.dtype, out.dtype))
+        if key != "step":
+            out = out.clone()
+            returned[key] = out
+        return out
+
+    monkeypatch.setattr(
+        torch.optim.Optimizer, "_process_value_according_to_param_policy", staticmethod(policy)
+    )
+    q = torch.nn.Parameter(p.detach().clone())
+    opt2 = A.AdamW4bit([q], lr = 1e-3, min_4bit_numel = 1)
+    opt2.load_state_dict(sd)
+    tensors = {k for k, v in sd["state"][0].items() if k != "step"}
+    assert tensors and set(returned) == tensors
+    for key, src, out in seen:
+        assert src == out, (key, src, out)
+    for k in tensors:
+        assert opt2.state[q][k] is returned[k]
+        assert opt2.state[q][k].data_ptr() != sd["state"][0][k].data_ptr()
+        assert torch.equal(opt2.state[q][k], opt.state[p][k])
+
+
+def test_load_state_dict_keeps_the_object_the_policy_returned(monkeypatch):
+    """State offload tracks the returned value by id, so a copy would leave state on the host."""
+    torch.manual_seed(0)
+    p = torch.nn.Parameter(torch.randn(32, 256).to(torch.bfloat16))
+    opt = A.AdamW4bit([p], lr = 1e-3, min_4bit_numel = 1)
+    opt._use_triton = False
+    p.grad = torch.randn_like(p) * 1e-3
+    opt.step()
+    sd = copy.deepcopy(opt.state_dict())
+    original = torch.optim.Optimizer._process_value_according_to_param_policy
+    tracked = {}
+
+    def host_policy(
+        param,
+        value,
+        param_id,
+        param_groups,
+        key = None,
+    ):
+        if key == "step":
+            return original(param, value, param_id, param_groups, key)
+        tracked[key] = value
+        return value
+
+    monkeypatch.setattr(
+        torch.optim.Optimizer, "_process_value_according_to_param_policy", staticmethod(host_policy)
+    )
+    q = torch.nn.Parameter(p.detach().clone())
+    opt2 = A.AdamW4bit([q], lr = 1e-3, min_4bit_numel = 1)
+    opt2.load_state_dict(sd)
+    assert tracked
+    for k, v in tracked.items():
+        assert opt2.state[q][k] is v
+        assert v.data_ptr() != sd["state"][0][k].data_ptr()
+        assert torch.equal(v, opt.state[p][k])
+
+
+def test_load_state_dict_hooks_see_full_state_and_unmapped_state_is_kept():
+    torch.manual_seed(0)
+    p = torch.nn.Parameter(torch.randn(32, 256).to(torch.bfloat16))
+    opt = A.AdamW4bit([p], lr = 1e-3, min_4bit_numel = 1)
+    opt._use_triton = False
+    p.grad = torch.randn_like(p) * 1e-3
+    opt.step()
+    sd = copy.deepcopy(opt.state_dict())
+    sd["state"]["global"] = {"extra_tensor": torch.arange(3)}
+    expected = set(opt.state[p])
+    q = torch.nn.Parameter(p.detach().clone())
+    opt2 = A.AdamW4bit([q], lr = 1e-3, min_4bit_numel = 1)
+    seen, pre_seen = [], []
+    opt2.register_load_state_dict_pre_hook(lambda o, d: pre_seen.append(set(d["state"][0])))
+    opt2.register_load_state_dict_post_hook(lambda o: seen.append(set(o.state[q])))
+    opt2.load_state_dict(sd)
+    assert pre_seen == [expected]
+    assert seen == [expected]
+    assert torch.equal(opt2.state["global"]["extra_tensor"], torch.arange(3))
+    opt2.load_state_dict(copy.deepcopy(sd))
+    assert len(seen) == 2
+
+
+def test_dense_moments_load_through_the_policy(monkeypatch):
+    torch.manual_seed(0)
+    big, small = torch.nn.Parameter(torch.randn(64, 256)), torch.nn.Parameter(torch.randn(8))
+    ref = torch.optim.AdamW([big, small], lr = 1e-3)
+    big.grad, small.grad = torch.randn_like(big), torch.randn_like(small)
+    ref.step()
+    dense = copy.deepcopy(ref.state_dict())
+    original = torch.optim.Optimizer._process_value_according_to_param_policy
+    returned = {}
+
+    def host_policy(
+        param,
+        value,
+        param_id,
+        param_groups,
+        key = None,
+    ):
+        if key == "step":
+            return original(param, value, param_id, param_groups, key)
+        returned[(param_id, key)] = value
+        return value
+
+    monkeypatch.setattr(
+        torch.optim.Optimizer, "_process_value_according_to_param_policy", staticmethod(host_policy)
+    )
+    p, q = torch.nn.Parameter(big.detach().clone()), torch.nn.Parameter(small.detach().clone())
+    opt = A.AdamW4bit([p, q], lr = 1e-3)
+    opt.load_state_dict(dense)
+    assert {k for i, k in returned if i == 0} == {
+        "m_codes",
+        "m_scale",
+        "v_codes",
+        "v_scale",
+        "v_col",
+    }
+    assert {k for i, k in returned if i == 1} == {"exp_avg", "exp_avg_sq"}
+    for (i, k), v in returned.items():
+        assert opt.state[(p, q)[i]][k] is v
+    assert torch.equal(opt.state[q]["exp_avg"], dense["state"][1]["exp_avg"])
+    assert opt.state[q]["exp_avg"].data_ptr() != dense["state"][1]["exp_avg"].data_ptr()
+    assert int(opt.state[p]["step"]) == 1 and opt.state[p]["step"].dtype == torch.float32
+
+
+def _seed_parity_run(
+    device,
+    dtype,
+    plan,
+    offload_chunk_bytes = None,
+):
+    g = torch.Generator().manual_seed(0)
+    shapes = [(64, 256), (128, 256), (256, 128), (64, 512)]
+    weights = [(torch.randn(s, generator = g) * 0.02).to(dtype) for s in shapes]
+    grads = [[(torch.randn(s, generator = g) * 1e-3).to(dtype) for s in shapes] for _ in range(3)]
+    params = [torch.nn.Parameter(w.to(device)) for w in weights]
+    opt = A.AdamW4bit(params, lr = 1e-3, min_4bit_numel = 1)
+    if offload_chunk_bytes is not None:
+        from unsloth.optimizers.state_offload import offload_optimizer_state
+        assert offload_optimizer_state(opt, chunk_bytes = offload_chunk_bytes) is not None
+    for step in grads:
+        for present in plan:
+            for i, p in enumerate(params):
+                p.grad = step[i].to(device) if i in present else None
+            opt.step()
+    return [p.detach().cpu() for p in params]
+
+
+def test_seed_index_ignores_weights_without_a_gradient():
+    """Survey S26-14: rounding seeds must count all weights, not just those with a gradient."""
+    full = _seed_parity_run("cpu", torch.bfloat16, [[0, 1, 2, 3]])
+    for plan in ([[0, 1], [2, 3]], [[0], [1, 2], [3]], [[3], [2], [1], [0]]):
+        split = _seed_parity_run("cpu", torch.bfloat16, plan)
+        assert all(torch.equal(a, b) for a, b in zip(full, split)), plan
+    skipped = _seed_parity_run("cpu", torch.bfloat16, [[0, 2, 3]])
+    assert torch.equal(skipped[1], _seed_parity_run("cpu", torch.bfloat16, [[]])[1])
+    assert all(torch.equal(full[i], skipped[i]) for i in (0, 2, 3))
+
+
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
+def test_state_offload_chunks_step_like_one_call():
+    full = _seed_parity_run("cuda", torch.bfloat16, [[0, 1, 2, 3]])
+    chunked = _seed_parity_run("cuda", torch.bfloat16, [[0, 1, 2, 3]], offload_chunk_bytes = 64 << 10)
+    assert all(torch.equal(a, b) for a, b in zip(full, chunked))
+
+
+def test_shard_seed_indices_never_collide(monkeypatch):
+    from types import SimpleNamespace
+
+    from torch.distributed.tensor import Replicate, Shard
+
+    monkeypatch.setattr(A, "_is_dtensor", lambda t: isinstance(t, SimpleNamespace))
+    seeds = A._Seeds()
+    count = 2
+    by_shard = {}
+    for weight in range(count):
+        for replica in range(2):
+            for shard in range(2):
+                mesh = SimpleNamespace(
+                    get_coordinate = lambda r = replica, s = shard: [r, s], size = lambda dim: 2
+                )
+                p = SimpleNamespace(device_mesh = mesh, placements = [Replicate(), Shard(0)])
+                index = A._seed_index(weight, count, p)
+                by_shard.setdefault((weight, shard), set()).add(index)
+    assert all(len(v) == 1 for v in by_shard.values()), by_shard
+    indices = [next(iter(v)) for v in by_shard.values()]
+    assert len(set(indices)) == len(indices) == 4, by_shard
+    for step in (1, 2, 1000):
+        assert len({seeds(step, i) for i in indices}) == 4
+    plain = torch.nn.Parameter(torch.zeros(4))
+    assert A._seed_index(1, count, plain) == 1

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The NF4 dequant cache must not serve a dense weight decoded with scales that were since written in place:
-absmax, and with nested quantization (compress_statistics) the second-level absmax and the offset. Runs on CPU
-with real bitsandbytes NF4 states and a faked memory reading."""
-
 import pytest
 import torch
 from unsloth.kernels import dequant_cache as dc
@@ -38,7 +34,7 @@ def _fresh(monkeypatch):
     monkeypatch.setattr(dc, "_usable", lambda index: (10 * GiB, 16 * GiB, stats))
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda index = None: (10 * GiB, 16 * GiB))
     monkeypatch.setattr(dc, "_fraction", lambda index: 1.0, raising = False)
-    # CPU tensors: let the eager entry point reach the cache, decoding with bitsandbytes' reference.
+    # CPU tensors reach the cache, decoding with bitsandbytes' reference.
     monkeypatch.setattr(dc, "_eligible", lambda W, dtype: True)
     monkeypatch.setattr(
         kernel_utils,
@@ -81,11 +77,11 @@ def test_in_place_scale_write_is_not_served_stale(nested, which):
     assert dc.dequantize(W, quant_state) is first and dc.STATS["hits"] == 1
     _scale(quant_state, which)
     fresh = bnb_functional.dequantize_4bit(W, quant_state)
-    assert not torch.equal(fresh, first)  # the write changed the decoded weight
+    assert not torch.equal(fresh, first)
     out = dc.dequantize(W, quant_state)
     assert torch.equal(out, fresh), (out.float() - fresh.float()).abs().max().item()
     assert dc.STATS["stale"] == 1
-    assert dc.dequantize(W, quant_state) is out  # re-admitted, hits again
+    assert dc.dequantize(W, quant_state) is out
 
 
 def test_unchanged_scales_still_hit():
@@ -97,14 +93,14 @@ def test_unchanged_scales_still_hit():
 
 
 def test_scalar_offset_is_keyed_by_value():
-    # _unpack_quant_state accepts a Python scalar offset on a nested state; the cache key must too.
+    # _unpack_quant_state accepts a Python scalar offset on a nested state.
     W, quant_state = _state(True)
     quant_state.offset = float(quant_state.offset.item())
     first = dc.dequantize(W, quant_state)
     assert torch.equal(first, bnb_functional.dequantize_4bit(W, quant_state))
     assert dc.cached_count() == 1
     assert dc.dequantize(W, quant_state) is first and dc.STATS["hits"] == 1
-    quant_state.offset = quant_state.offset + 1.0  # a different scalar is a different weight
+    quant_state.offset = quant_state.offset + 1.0
     fresh = bnb_functional.dequantize_4bit(W, quant_state)
     assert not torch.equal(fresh, first)
     out = dc.dequantize(W, quant_state)

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""An all-default "Remember" save must leave no override row: the UI sends engine_precision
-"auto" and engine_parallelism "tensor" on every save, and a row holding only those shadowed the
-repository row in auto-switch and re-ticked Remember."""
+"""A row of only default precision and parallelism shadows the repo row."""
 
 import sys
 from pathlib import Path

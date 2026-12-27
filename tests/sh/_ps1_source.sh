@@ -1,11 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Sourced helper. Our .ps1 files emit other scripts via here-strings, so a raw grep counts
-# their bodies as installer code. ps1_code blanks them, keeping line numbers intact.
+# ps1_code blanks here-strings, whose bodies are other scripts.
 
-# Openers are detected with quoted strings blanked (a `-replace ... '$1<redacted>@'` line ends
-# in `@'`), and terminators must sit in column 0, as PowerShell requires.
 ps1_code() {
     awk '
     function blank_strings(line,   out, i, c, n, q) {

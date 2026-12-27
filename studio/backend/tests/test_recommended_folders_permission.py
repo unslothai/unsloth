@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Probe via _safe_is_dir: on Python 3.12+ is_dir() raises PermissionError on unreadable dirs."""
-
 import ast
 import os
 import sys
@@ -15,7 +13,6 @@ _models_src = _backend_root / "routes" / "models.py"
 
 
 def _load_safe_is_dir():
-    """Extracts the real _safe_is_dir from routes/models.py without importing its dependencies."""
     tree = ast.parse(_models_src.read_text(encoding = "utf-8"))
     fn = next(
         node
@@ -56,10 +53,7 @@ def test_file_is_false(tmp_path):
 
 @_skip_as_root
 def test_mode000_dir_itself_is_still_a_dir(tmp_path):
-    """A mode-000 directory is still stat-able via its (traversable)
-    parent, so _safe_is_dir reports True without raising. Filtering out
-    dirs we can't *read* is the caller's separate os.access(R_OK|X_OK)
-    check, not this helper's job."""
+    """Filtering out unreadable dirs is the caller's os.access check, not this helper's job."""
     locked = tmp_path / "locked"
     locked.mkdir()
     os.chmod(locked, 0o000)
@@ -71,8 +65,6 @@ def test_mode000_dir_itself_is_still_a_dir(tmp_path):
 
 @_skip_as_root
 def test_path_under_unreadable_parent_returns_false_not_raises(tmp_path):
-    """The production scenario: stat()-ing a child of a mode-700 system
-    directory, e.g. ``/usr/share/ollama/.ollama/models``."""
     parent = tmp_path / "ollama"
     parent.mkdir()
     os.chmod(parent, 0o000)
@@ -88,7 +80,6 @@ def test_path_under_unreadable_parent_returns_false_not_raises(tmp_path):
     reason = "is_dir() only propagates PermissionError on Python >= 3.12",
 )
 def test_demonstrates_the_underlying_stdlib_regression(tmp_path):
-    """Bare is_dir() raises PermissionError on Python 3.12+, which _safe_is_dir guards against."""
     parent = tmp_path / "ollama"
     parent.mkdir()
     os.chmod(parent, 0o000)

@@ -4,8 +4,7 @@
 export type InventoryRefreshDecision = "reuse" | "join" | "refresh";
 export const INVENTORY_FRESHNESS_WINDOW_MS = 30_000;
 
-/** Whether a `Date.now()` stamp is inside `maxAgeMs`. Negative age is stale: the wall clock can
- * step backwards, which would otherwise freeze the inventory. */
+/** The wall clock can step back, so negative age is stale. */
 export function isInventoryStampFresh(
   stamp: number | null,
   now: number,
@@ -18,8 +17,6 @@ export function isInventoryStampFresh(
   return age >= 0 && age < Math.max(0, maxAgeMs);
 }
 
-/** `revalidatedAt` means an empty inventory was seen twice. Clear on rows, stamp only a forced
- * rescan of an already-empty inventory, otherwise carry it for the same key. */
 export function nextRevalidationStamp({
   force,
   requestKey,

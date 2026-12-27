@@ -5,9 +5,13 @@
 
 import asyncio
 import concurrent.futures
+import contextvars
 import os
+import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -133,12 +137,11 @@ def test_the_folder_list_does_not_reprobe_a_slow_folder(monkeypatch):
 
 
 def test_macos_case_variants_are_one_folder(tmp_path, monkeypatch):
-    from hub.storage import scan_folders
     from storage import studio_db
 
-    monkeypatch.setattr(scan_folders, "_denied_path_prefixes", lambda: [])
-    monkeypatch.setattr(scan_folders.platform, "system", lambda: "Darwin")
-    monkeypatch.setattr(scan_folders, "macos_volume_ignores_case", lambda _path: True)
+    monkeypatch.setattr(studio_db, "_denied_path_prefixes", lambda: [])
+    monkeypatch.setattr(studio_db.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(studio_db, "macos_volume_ignores_case", lambda _path: True)
     folder = tmp_path / "Models"
     folder.mkdir()
     real = str(folder.resolve())
@@ -151,10 +154,14 @@ def test_macos_case_variants_are_one_folder(tmp_path, monkeypatch):
         conn.commit()
     finally:
         conn.close()
-    row, inserted = scan_folders.add_scan_folder_with_status(real)
+    row, inserted = studio_db.add_scan_folder_with_status(real)
     assert not inserted
     assert row["path"] == real.upper() and row["recursive"]
-    assert len(scan_folders.list_scan_folders()) == 1
+    assert len(studio_db.list_scan_folders()) == 1
+
+    monkeypatch.setattr(studio_db, "_denied_path_prefixes", lambda: [str(tmp_path.resolve())])
+    row, changed = studio_db.add_scan_folder_with_status(real, False)
+    assert changed and row["path"] == real.upper() and not row["recursive"]
 
 
 def _block_on(hung: str, release: threading.Event, identity):
@@ -188,3 +195,168 @@ def test_a_hung_folder_cannot_stall_the_hub_folder_list(monkeypatch, tmp_path):
         assert _status("/mnt/nas") == STATUS_SLOW
     finally:
         release.set()
+
+
+def test_one_listing_shares_the_folder_budget(monkeypatch):
+    monkeypatch.setattr(local_inventory, "_CUSTOM_FOLDER_SCAN_TIMEOUT_S", 1.0)
+    monkeypatch.setattr(local_inventory, "_CUSTOM_FOLDER_SCAN_FLOOR_S", 0.1)
+    release = threading.Event()
+    deadline = time.monotonic() + 1.5
+    started = time.monotonic()
+    try:
+        for path in ("/mnt/nas1", "/mnt/nas2"):
+            assert (
+                local_inventory.run_custom_folder_bounded_sync(
+                    path, lambda: release.wait(10), deadline
+                )
+                is None
+            )
+        assert time.monotonic() - started < 1.8
+        assert local_inventory.run_custom_folder_bounded_sync("/ok", lambda: ["row"], deadline) == [
+            "row"
+        ]
+        assert _status("/mnt/nas2") == STATUS_SLOW
+    finally:
+        release.set()
+
+
+def test_a_folder_cut_short_by_the_deadline_is_not_rescanned_while_stuck(monkeypatch):
+    monkeypatch.setattr(local_inventory, "_CUSTOM_FOLDER_SCAN_TIMEOUT_S", 5.0)
+    monkeypatch.setattr(local_inventory, "_CUSTOM_FOLDER_SCAN_FLOOR_S", 0.1)
+    release = threading.Event()
+    calls = []
+
+    def stuck():
+        calls.append(1)
+        release.wait(10)
+
+    try:
+        past = time.monotonic() - 1
+        assert local_inventory.run_custom_folder_bounded_sync("/mnt/nas", stuck, past) is None
+        started = time.monotonic()
+        assert local_inventory.run_custom_folder_bounded_sync("/mnt/nas", stuck) is None
+        assert time.monotonic() - started < 1
+        assert len(calls) == 1
+    finally:
+        release.set()
+
+
+def test_folder_identities_wait_within_the_listing_deadline(monkeypatch):
+    monkeypatch.setattr(local_inventory, "_CUSTOM_FOLDER_SCAN_TIMEOUT_S", 1.0)
+    monkeypatch.setattr(local_inventory, "_CUSTOM_FOLDER_SCAN_FLOOR_S", 0.1)
+    release = threading.Event()
+
+    def identity(raw):
+        release.wait(10)
+        return raw
+
+    def resolve():
+        local_inventory._listing_deadline.set(time.monotonic() + 1.5)
+        return local_inventory.custom_folder_identities(
+            [{"path": "/mnt/nas1"}, {"path": "/mnt/nas2"}, {"path": "/mnt/nas3"}], identity
+        )
+
+    started = time.monotonic()
+    try:
+        assert contextvars.copy_context().run(resolve) == ["/mnt/nas1", "/mnt/nas2", "/mnt/nas3"]
+        assert time.monotonic() - started < 2.5
+    finally:
+        release.set()
+
+
+def test_a_cache_change_retry_keeps_the_listing_deadline(monkeypatch):
+    from hub.schemas.inventory import LocalModelListResponse
+    from hub.utils import inventory_scan
+
+    deadlines = []
+    epochs = iter([0])
+
+    async def load_folders():
+        deadlines.append(local_inventory._listing_deadline.get())
+        return []
+
+    async def scan(*_args):
+        return LocalModelListResponse(models_dir = "models", models = [])
+
+    async def account(response):
+        return response
+
+    monkeypatch.setattr(local_inventory, "_load_custom_folders", load_folders)
+    monkeypatch.setattr(local_inventory, "_scan_local_models_response", scan)
+    monkeypatch.setattr(local_inventory, "_account_local_response", account)
+    monkeypatch.setattr(inventory_scan, "hf_cache_scans_epoch", lambda: next(epochs, 1))
+    asyncio.run(local_inventory.list_local_models_response(sources = ("pinned",)))
+    assert len(deadlines) == 2 and deadlines[0] == deadlines[1] is not None
+    assert local_inventory._listing_deadline.get() is None
+
+
+def test_collect_waits_once_for_all_slow_custom_folders(monkeypatch, tmp_path):
+    monkeypatch.setattr(local_inventory, "_CUSTOM_FOLDER_SCAN_TIMEOUT_S", 1.0)
+    monkeypatch.setattr(local_inventory, "_CUSTOM_FOLDER_SCAN_TIMEOUT_MAX_S", 1.5)
+    monkeypatch.setattr(local_inventory, "_CUSTOM_FOLDER_SCAN_FLOOR_S", 0.1)
+    release = threading.Event()
+    real_discover = local_inventory._discover_custom_folder_hf_caches
+
+    def discover(path):
+        if path.name.startswith("nas"):
+            release.wait(10)
+        return real_discover(path)
+
+    monkeypatch.setattr(local_inventory, "_discover_custom_folder_hf_caches", discover)
+    folders = []
+    for name in ("nas1", "nas2", "nas3"):
+        (tmp_path / name).mkdir()
+        folders.append({"path": str(tmp_path / name)})
+    sources = local_inventory._LocalInventorySources(
+        tmp_path / "hub", tmp_path / "legacy", tmp_path / "default", (), (), (), (), ()
+    )
+    started = time.monotonic()
+    try:
+        local_inventory._collect_models_from_default_sources(tmp_path / "models", sources, folders)
+        assert time.monotonic() - started < 2.5
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        (None, 10.0),
+        ("  ", 10.0),
+        ("15", 15.0),
+        ("2.5", 2.5),
+        ("0", 1.0),
+        ("-5", 1.0),
+        ("120", 20.0),
+        ("garbage", 10.0),
+        ("inf", 10.0),
+        ("nan", 10.0),
+    ],
+)
+def test_custom_folder_scan_timeout_from_env(monkeypatch, raw, expected):
+    if raw is None:
+        monkeypatch.delenv("UNSLOTH_STUDIO_CUSTOM_FOLDER_SCAN_TIMEOUT_S", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_STUDIO_CUSTOM_FOLDER_SCAN_TIMEOUT_S", raw)
+    assert local_inventory._custom_folder_scan_timeout_s() == expected
+
+
+def test_scan_timeout_env_sets_the_folder_budget_at_startup(tmp_path):
+    probe = (
+        "import time\n"
+        "from hub.services.models import local_inventory as li\n"
+        "start = time.monotonic()\n"
+        "out = li.run_custom_folder_bounded_sync('/mnt/nas', lambda: time.sleep(3) or 'rows')\n"
+        "print(out, time.monotonic() - start < 2.5)\n"
+    )
+    env = {
+        **os.environ,
+        "UNSLOTH_STUDIO_CUSTOM_FOLDER_SCAN_TIMEOUT_S": "1",
+        "UNSLOTH_STUDIO_HOME": str(tmp_path / "home"),
+        "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
+    }
+    run = subprocess.run(
+        [sys.executable, "-c", probe], env = env, capture_output = True, text = True, timeout = 120
+    )
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.strip().splitlines()[-1].split() == ["None", "True"]

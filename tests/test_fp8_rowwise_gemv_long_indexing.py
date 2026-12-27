@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The FP8 rowwise GEMV must address weights holding more than 2^31 elements."""
-
 import os
 import sys
 from contextlib import nullcontext
@@ -55,9 +53,9 @@ def _launch_kwargs(F, monkeypatch, N, K):
         (4096, 4096, False),
         (152064, 8192, False),
         (2**31 // 4096, 4096, False),  # exactly 2^31 elements: last offset is 2^31 - 1
-        (2**31 // 4096 + 1, 4096, True),  # one row past: last row starts at 2^31
-        (2**31 // 7168 + 64, 7168, True),  # K not a power of two
-        (262144, 16384, True),  # 2^32 elements
+        (2**31 // 4096 + 1, 4096, True),
+        (2**31 // 7168 + 64, 7168, True),
+        (262144, 16384, True),
     ],
 )
 def test_launch_widens_exactly_when_offsets_pass_int32(F, monkeypatch, N, K, expected):
@@ -98,7 +96,6 @@ def triton_compile(src, arch):
 
 @pytest.mark.parametrize("long_indexing", [False, True])
 def test_row_offset_multiply_width(F, long_indexing):
-    """The weight-row multiply is i64 exactly on the LONG_INDEXING path (compile-only)."""
     ttir = _compile_ir(F, long_indexing)
     muls = [line for line in ttir.splitlines() if "arith.muli" in line]
     wide = [
@@ -108,7 +105,7 @@ def test_row_offset_multiply_width(F, long_indexing):
     ]
     assert muls, ttir
     if long_indexing:
-        # Every multiply, including program_id * BLOCK_N (rows past 2^31 for an (N, 1) weight).
+        # Includes program_id * BLOCK_N: rows pass 2^31 for an (N, 1) weight.
         assert wide == muls, "\n".join(muls)
     else:
         assert not wide, "\n".join(wide)
@@ -163,7 +160,6 @@ def test_long_path_matches_int32_path_on_ordinary_shapes(F, N, K):
 
 @pytest.mark.skipif(not CUDA, reason = "needs a CUDA device")
 def test_weight_past_2_31_elements(F):
-    """A real (N, K) FP8 weight one block past 2^31 elements (2 GiB): the tail rows must match."""
     _skip_without_kernel(F)
     K = 4096
     N = 2**31 // K + 256
@@ -179,7 +175,7 @@ def test_weight_past_2_31_elements(F):
     out = F.fp8_rowwise_gemv(X, W, S)
     ref = F.fp8_rowwise_gemv(X, W[tail].contiguous(), S[tail].contiguous())
     torch.cuda.synchronize()
-    # Different BLOCK_N can flip the last bf16 bit; wrong addressing past 2^31 is far outside this.
+    # A different BLOCK_N can flip the last bf16 bit; bad addressing errs far more.
     torch.testing.assert_close(
         out[..., tail].float(), ref.float(), rtol = 0, atol = 1e-2 * ref.float().abs().max().item()
     )

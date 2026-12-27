@@ -37,7 +37,12 @@
   "qwen3_moe"
  ],
  "core/training/parallel_plan.py": [
-  "bnb-4bit"
+  "bnb-4bit",
+  "deepseek41"
+ ],
+ "core/training/text_only_load.py": [
+  "_text",
+  "llama4_text"
  ],
  "core/training/trainer.py": [
   "/LLM",
@@ -60,11 +65,6 @@
  "utils/datasets/dataset_utils.py": [
   "gemma"
  ],
- "utils/datasets/llm_assist.py": [
-  "audio",
-  "embeddings",
-  "gemma-3n"
- ],
  "utils/models/model_config.py": [
   "D1Model",
   "d1_omni",
@@ -80,6 +80,8 @@
   "/.~",
   "457",
   "default",
+  "inkling2",
+  "inkling2_loop",
   "latest",
   "nemotron_h"
  ]

@@ -137,7 +137,6 @@ def test_blank_node_mirror_env_keeps_nodejs_org(monkeypatch):
 
 
 def test_binary_layout_is_host_aware():
-    # Windows ships node.exe + node_modules\npm at the root; Unix uses bin/ + lib/.
     win = _host("win", "x64")
     nix = _host("linux", "x64")
     assert M.node_binary_path(Path("/n"), win) == Path("/n/node.exe")
@@ -173,7 +172,6 @@ INDEX = [
 
 
 def test_select_lts_respects_min_major():
-    # Newest LTS at/above 24 -> 24.18.0 (22.x LTS is below the floor).
     assert M.select_node_version(INDEX, channel = "lts", min_major = 24) == "24.18.0"
 
 
@@ -214,7 +212,6 @@ def _add_symlink(tar: tarfile.TarFile, name: str, target: str):
     reason = "Node ships a .zip (no symlinks) on Windows; the tar+symlink path is Unix-only",
 )
 def test_extract_tar_gz_with_npm_symlink(tmp_path: Path):
-    # Mirrors the real Node tarball: bin/npm -> ../lib/node_modules/npm/bin/npm-cli.js
     archive = tmp_path / "node.tar.gz"
     with tarfile.open(archive, "w:gz") as tar:
         _add_file(tar, "node-v24/bin/node", b"#!/bin/sh\necho v24.17.0\n", mode = 0o755)
@@ -359,14 +356,14 @@ def test_install_prebuilt_short_circuits_when_version_matches(tmp_path: Path, mo
 
 
 def test_a_matching_install_beside_a_running_installer_still_exits_0(tmp_path: Path, monkeypatch):
-    """Failing to write the record under a live lock must still exit 0; exit 3 is fatal in setup.sh."""
+    """Failing to write the record under a live lock must not exit 3, which is fatal in setup.sh."""
     host = _host("linux", "x64")
     install_dir = tmp_path / "node"
     install_dir.mkdir()
     _real_node_tree(install_dir, host)
     version = M.pinned_default_version(M.load_pins())
     asset = M.node_asset_name(version, host)
-    # A marker written before the record existed: the one shape with something to backfill.
+    # A marker without the runtime record is the one shape with something to backfill.
     M.write_metadata(
         install_dir,
         version = version,
@@ -384,11 +381,11 @@ def test_a_matching_install_beside_a_running_installer_still_exits_0(tmp_path: P
 
     monkeypatch.setattr(M, "download_file", boom)
     monkeypatch.setattr(M, "download_bytes", boom)
-    # Held by this process, which is alive, so the stale-lock reclaim does not fire.
+    # Held by this live process, so the stale-lock reclaim does not fire.
     lock_path = M.install_lock_path(install_dir)
     lock_path.parent.mkdir(parents = True, exist_ok = True)
     lock_path.write_text(f"{os.getpid()}\n", encoding = "utf-8")
-    # The PID-file implementation, so the holder is a file this test can really write.
+    # Force the PID-file lock, so this test can write a real holder.
     monkeypatch.setattr(M, "FileLock", None)
     monkeypatch.setattr(M, "RECORD_LOCK_TIMEOUT_SECONDS", 0)
     monkeypatch.setattr(M, "INSTALL_LOCK_TIMEOUT_SECONDS", 0)
@@ -532,7 +529,7 @@ def _swap_stays_denied(
 
     def reported_acl_denial(_extracted, _install_dir):
         exc = _oserror(5)
-        # Literal, so the parity cases also run against a module without the helper.
+        # A literal, so parity cases also run against a module without the helper.
         exc._unsloth_acl_recovery_lines = [f'  takeown /F "{install_dir}" /R /D Y']
         raise exc
 
@@ -545,7 +542,7 @@ def _swap_stays_denied(
     real_os = M.os
 
     class _WindowsRenames:
-        # Module-local only: a real os.name = "nt" makes Path() a WindowsPath, unusable on Linux.
+        # Patch os only in the module: a real os.name = "nt" breaks Path() on Linux.
         name = "nt"
 
         def __getattr__(self, attr):
@@ -630,7 +627,6 @@ def test_a_kept_node_prints_the_repair_setup_relays(tmp_path: Path, monkeypatch,
 
 
 def test_run_node_pins_npm_prefix_to_install_dir(tmp_path: Path, monkeypatch):
-    # npm's global prefix is pinned to install_dir and NODE_PATH dropped, so `npm -g` never hits system Node.
     install_dir = tmp_path / "node"
     monkeypatch.setenv("NPM_CONFIG_PREFIX", "/usr/local")
     monkeypatch.setenv("NODE_PATH", "/usr/lib/node_modules")
@@ -649,7 +645,6 @@ def test_run_node_pins_npm_prefix_to_install_dir(tmp_path: Path, monkeypatch):
 
 
 def test_ensure_npm_floor_scopes_upgrade_to_install_dir(tmp_path: Path, monkeypatch):
-    # npm < 11 self-upgrades only inside the isolated prefix.
     install_dir = tmp_path / "node"
     monkeypatch.setattr(M, "installed_npm_major", lambda d, h: 10)
     calls = []
@@ -671,7 +666,7 @@ def test_ensure_npm_floor_noop_when_npm_meets_bar(tmp_path: Path, monkeypatch):
     M._ensure_npm_floor(tmp_path / "node", _host("linux", "x64"))
 
 
-# Archives must be verified against committed pins, never a same-origin re-fetch.
+# Verify archives against committed pins, never a same-origin re-fetch.
 ALL_SUPPORTED_HOSTS = [
     ("linux", "x64"),
     ("linux", "arm64"),
@@ -690,7 +685,6 @@ def test_load_pins_exposes_valid_default_version():
 
 
 def test_pinned_manifest_covers_every_supported_asset():
-    # A future Node bump must pin all six os/arch archives or a host loses its anchor.
     pins = M.load_pins()
     version = M.pinned_default_version(pins)
     for node_os, node_arch in ALL_SUPPORTED_HOSTS:
@@ -806,7 +800,7 @@ def test_install_prebuilt_failcloses_on_unpinned_latest(tmp_path: Path, monkeypa
 def test_install_prebuilt_unpinned_refusal_does_not_keep_existing(
     tmp_path: Path, monkeypatch, channel
 ):
-    # An unpinned refusal fails closed even with a usable install; keep-existing is for transient failures.
+    # An unpinned refusal fails closed; keep-existing is only for transient failures.
     install_dir = tmp_path / "node"
     install_dir.mkdir()
     M.write_metadata(install_dir, version = "24.9.0", asset = "old", sha256 = "old")
@@ -835,14 +829,13 @@ def test_unpinned_refusal_maps_to_fallback_exit_code(tmp_path: Path, monkeypatch
     monkeypatch.delenv(M.ALLOW_UNVERIFIED_ENV, raising = False)
     rc = M.main(["--install-dir", str(install_dir), "--node-version", "latest"])
     assert rc == M.EXIT_FALLBACK
-    # UnpinnedNodeRefused must be caught before PrebuiltFallback, so assert the message too.
+    # UnpinnedNodeRefused must be caught before PrebuiltFallback, so check the message too.
     out = capsys.readouterr().out
     assert "refusing to install Node" in out
     assert "prebuilt unavailable" not in out
 
 
 def test_resolve_expected_sha256_rejects_malformed_pins():
-    # A structurally-broken manifest is "not pinned" (None), never a bogus digest.
     asset = "node-v24.17.0-linux-x64.tar.gz"
     assert M.pinned_sha256({"versions": "nope"}, "24.17.0", asset) is None
     assert M.pinned_sha256({"versions": {"24.17.0": "nope"}}, "24.17.0", asset) is None
@@ -886,7 +879,6 @@ def test_pins_manifest_ships_next_to_installer():
 
 
 def test_pins_manifest_is_declared_in_package_data():
-    # The pins manifest must ship in package data: an unpackaged trust anchor is no trust anchor
     tomllib = pytest.importorskip("tomllib" if sys.version_info >= (3, 11) else "tomli")
 
     data = tomllib.loads((PACKAGE_ROOT / "pyproject.toml").read_text(encoding = "utf-8"))
@@ -895,7 +887,6 @@ def test_pins_manifest_is_declared_in_package_data():
 
 
 def test_existing_install_matches_enforces_expected_sha(tmp_path: Path, monkeypatch):
-    # Must not keep a version-matching install whose recorded digest is not the pin.
     host = _host("linux", "x64")
     M.write_metadata(tmp_path, version = "24.17.0", asset = "x", sha256 = "aa")
     monkeypatch.setattr(M, "installed_node_version", lambda d, h: "24.17.0")
@@ -937,7 +928,6 @@ def test_pinned_target_wrong_sha_not_kept_when_download_fails(tmp_path: Path, mo
         M.install_prebuilt(install_dir, channel = "pinned", min_major = 24, force = False)
 
 
-# WinError 5 on a fresh install: a scanner still holds handles in the new files.
 def _oserror(winerror: int) -> OSError:
     exc = OSError(winerror, "mock")
     exc.winerror = winerror
@@ -970,7 +960,7 @@ def test_replace_gives_up_and_reports_the_real_error(monkeypatch, tmp_path):
 
 
 def test_replace_names_acl_recovery_when_access_denied_persists(monkeypatch, tmp_path, capsys):
-    """A WinError 5 that outlasts the budget names the ACL recovery (#9928)."""
+    """#9928"""
     source = tmp_path / "node"
     source.mkdir()
     monkeypatch.setattr(M.os, "name", "nt")
@@ -992,7 +982,6 @@ def test_replace_names_acl_recovery_when_access_denied_persists(monkeypatch, tmp
 
 
 def test_a_denied_marker_write_offers_no_repair_for_its_temp_file(monkeypatch, tmp_path, capsys):
-    # The source is a temp file about to be removed: nothing to repair.
     monkeypatch.setattr(M.os, "name", "nt")
     monkeypatch.setattr(M.time, "sleep", lambda _s: None)
     monkeypatch.setattr(M.os, "replace", lambda s, d: (_ for _ in ()).throw(_oserror(5)))
@@ -1009,7 +998,6 @@ def test_a_denied_marker_write_offers_no_repair_for_its_temp_file(monkeypatch, t
 
 
 def test_replace_does_not_blame_a_scanner_for_access_denied(monkeypatch, tmp_path, capsys):
-    """The per-retry line for a 5 offers both causes rather than asserting the scanner."""
     monkeypatch.setattr(M.os, "name", "nt")
     monkeypatch.setattr(M.time, "sleep", lambda _s: None)
     monkeypatch.setattr(M.os, "replace", lambda s, d: (_ for _ in ()).throw(_oserror(5)))
@@ -1027,7 +1015,6 @@ def test_replace_does_not_blame_a_scanner_for_access_denied(monkeypatch, tmp_pat
 
 
 def test_replace_keeps_the_scanner_message_for_a_sharing_violation(monkeypatch, tmp_path, capsys):
-    """WinError 32 is unambiguous, so its scanner message wording is kept as-is on a sharing violation."""
     monkeypatch.setattr(M.os, "name", "nt")
     monkeypatch.setattr(M.time, "sleep", lambda _s: None)
     monkeypatch.setattr(M.os, "replace", lambda s, d: (_ for _ in ()).throw(_oserror(32)))
@@ -1056,7 +1043,6 @@ def test_replace_does_not_retry_a_genuine_error(monkeypatch, tmp_path):
 
 
 def test_replace_is_a_plain_rename_on_posix(monkeypatch, tmp_path):
-    # POSIX has no sharing violations, so the retry must add no latency there.
     monkeypatch.setattr(M.os, "name", "posix")
     calls = {"n": 0}
 
@@ -1105,7 +1091,6 @@ def test_a_denial_in_the_cache_is_reported_against_the_cache(capsys, tmp_path):
 
 
 def test_a_denial_on_the_lock_is_reported_against_the_parent(capsys, tmp_path):
-    # The lock and .staging root live one level up, so setup.ps1 would name the wrong dir to delete.
     install_dir = tmp_path / "node"
     exc = PermissionError(13, "Access is denied", str(M.install_lock_path(install_dir)))
     assert M._report_access_denied(exc, install_dir) == M.EXIT_DENIED
@@ -1120,7 +1105,7 @@ def test_a_denial_without_a_filename_still_exits_denied(capsys, tmp_path):
 
 
 def _real_node_tree(root: Path, host) -> None:
-    """Real node and npm-cli files, executable; the recorded fast path refuses a node it could not run."""
+    """The files are executable because the recorded fast path refuses a node it could not run."""
     node = M.node_binary_path(root, host)
     npm = M.npm_cli_path(root, host)
     node.parent.mkdir(parents = True, exist_ok = True)
@@ -1131,8 +1116,6 @@ def _real_node_tree(root: Path, host) -> None:
 
 
 def test_a_verified_install_is_not_re_probed(tmp_path: Path, monkeypatch):
-    """A verified node install is not re-probed: running node -v on a 110 MB runtime on every
-    install re-derives an answer that cannot change while the binary is unchanged."""
     host = _host("linux", "x64")
     _real_node_tree(tmp_path, host)
     M.write_metadata(tmp_path, version = "24.17.0", asset = "x", sha256 = "y")
@@ -1147,7 +1130,7 @@ def test_a_verified_install_is_not_re_probed(tmp_path: Path, monkeypatch):
 
     spawns.clear()
     assert M.existing_install_matches(tmp_path, host, version = "24.17.0") is True
-    # `node -v` is saved; npm is re-probed, since the record covers the launcher, not the tree.
+    # npm is re-probed because the record covers the launcher, not the tree.
     assert spawns == ["npm"], "the recorded verification was not believed"
 
 
@@ -1158,12 +1141,11 @@ def _runnable_node_tree(
     version = "v24.17.0",
     npm = "11.0.0",
 ) -> Path:
-    """Runnable node: _run_node execs node for both probes, so the record may skip only the first."""
     node = M.node_binary_path(root, host)
     npm_cli = M.npm_cli_path(root, host)
     node.parent.mkdir(parents = True, exist_ok = True)
     npm_cli.parent.mkdir(parents = True, exist_ok = True)
-    # Padded to a fixed length so a later rewrite can preserve the byte count exactly.
+    # Padded to a fixed length so a rewrite can preserve the byte count.
     script = f'#!/bin/sh\ncase "$1" in -v) echo {version} ;; *) echo {npm} ;; esac\n'
     node.write_text(script.ljust(512), encoding = "utf-8")
     node.chmod(0o755)
@@ -1175,9 +1157,7 @@ def _runnable_node_tree(
 def test_a_node_that_no_longer_runs_is_caught_even_at_the_recorded_size_and_mtime(
     tmp_path: Path, monkeypatch
 ):
-    """The record compares size and mtime_ns, not the digest; a rewrite that preserves both is still
-    caught when the node can no longer run, because the node and npm-cli.js spawn probes are
-    never skipped."""
+    """A rewrite keeping size and mtime_ns is caught because spawn probes of a broken node fail."""
     host = _host("linux", "x64")
     node = _runnable_node_tree(tmp_path, host)
     M.write_metadata(tmp_path, version = "24.17.0", asset = "x", sha256 = "y")
@@ -1193,7 +1173,7 @@ def test_a_node_that_no_longer_runs_is_caught_even_at_the_recorded_size_and_mtim
         recorded["mtime_ns"],
     ), "the rewrite must be invisible to the record for this test to mean anything"
 
-    # Non-vacuity: the record itself is satisfied, so the rejection comes from the probe.
+    # Non-vacuity: the record still matches, so the rejection comes from the probe.
     assert M._recorded_runtime_matches(tmp_path, host, M.load_metadata(tmp_path), "24.17.0") is True
     assert M.existing_install_matches(tmp_path, host, version = "24.17.0") is False
 
@@ -1202,9 +1182,6 @@ def test_a_node_that_no_longer_runs_is_caught_even_at_the_recorded_size_and_mtim
 def test_a_full_check_over_an_unchanged_install_does_not_rewrite_the_marker(
     tmp_path: Path, monkeypatch
 ):
-    """UNSLOTH_PREBUILT_FULL_CHECK re-proves what the record already says, on every run.
-    Publishing an identical marker each time moves its mtime and inode and re-applies its
-    mode and owner, which is a write, a chmod and a chown for bytes that did not change."""
     host = _host("linux", "x64")
     _runnable_node_tree(tmp_path, host)
     M.write_metadata(tmp_path, version = "24.17.0", asset = "x", sha256 = "y")
@@ -1223,8 +1200,6 @@ def test_a_full_check_over_an_unchanged_install_does_not_rewrite_the_marker(
 
 
 def test_a_replaced_binary_is_probed_again(tmp_path: Path, monkeypatch):
-    """The record describes bytes, not a directory: a node swapped underneath us has
-    to answer for itself."""
     host = _host("linux", "x64")
     _real_node_tree(tmp_path, host)
     M.write_metadata(tmp_path, version = "24.17.0", asset = "x", sha256 = "y")
@@ -1256,8 +1231,6 @@ def test_a_deleted_binary_is_not_a_match(tmp_path: Path, monkeypatch):
 
 
 def test_a_recorded_verification_never_outranks_the_version_or_the_pin(tmp_path: Path, monkeypatch):
-    """The short-circuit is only about the two spawns. Version and digest are still
-    what decide whether this is the install that was asked for."""
     host = _host("linux", "x64")
     _real_node_tree(tmp_path, host)
     M.write_metadata(tmp_path, version = "24.17.0", asset = "x", sha256 = "pinned")
@@ -1292,8 +1265,7 @@ _EXECUTE_BIT_IS_ENFORCED = os.name != "nt" and getattr(os, "geteuid", lambda: 0)
     reason = "needs an unprivileged POSIX user: root and Windows both ignore the execute bit",
 )
 def test_a_node_that_lost_its_execute_bit_is_not_a_match(tmp_path: Path, monkeypatch):
-    """Dropping the execute bit moves only ctime, so the size and mtime_ns record still matches; the
-    spawn it stands in for would fail, and the install must be repaired."""
+    """Dropping the execute bit moves only ctime, so size and mtime_ns still match."""
     host = _host("linux", "x64")
     _real_node_tree(tmp_path, host)
     M.write_metadata(tmp_path, version = "24.17.0", asset = "x", sha256 = "y")
@@ -1304,7 +1276,6 @@ def test_a_node_that_lost_its_execute_bit_is_not_a_match(tmp_path: Path, monkeyp
     node.chmod(0o644)
     after = node.stat()
     assert (after.st_size, after.st_mtime_ns) == (before.st_size, before.st_mtime_ns)
-    # The record itself still matches, which is exactly why the mode has to be asked for.
     assert M._file_record_matches(node, M.load_metadata(tmp_path)["node_binary"]) is True
     assert (
         M._recorded_runtime_matches(tmp_path, host, M.load_metadata(tmp_path), "24.17.0") is False
@@ -1329,8 +1300,6 @@ def test_an_execute_bit_is_not_demanded_of_the_npm_launcher(tmp_path: Path, monk
 
 
 def test_a_recorded_install_whose_npm_tree_was_gutted_is_not_a_match(tmp_path: Path, monkeypatch):
-    """The record cannot see a gutted npm/lib/cli.js, so the npm probe is still paid on the recorded
-    path."""
     host = _host("linux", "x64")
     _real_node_tree(tmp_path, host)
     cli_js = M.npm_cli_path(tmp_path, host).parent.parent / "lib" / "cli.js"
@@ -1354,7 +1323,6 @@ def test_a_recorded_install_whose_npm_tree_was_gutted_is_not_a_match(tmp_path: P
 
 
 def test_the_healthy_recorded_case_never_spawns_node_v(tmp_path: Path, monkeypatch):
-    """The saved `node -v` is the whole point of the record; losing it is a silent revert."""
     host = _host("linux", "x64")
     _real_node_tree(tmp_path, host)
     M.write_metadata(tmp_path, version = "24.17.0", asset = "x", sha256 = "y")
@@ -1370,7 +1338,6 @@ def test_the_healthy_recorded_case_never_spawns_node_v(tmp_path: Path, monkeypat
 
 
 def test_the_record_survives_an_unwritable_marker(tmp_path: Path):
-    """A marker that cannot be refreshed costs the two spawns again, never the install."""
     host = _host("linux", "x64")
     _real_node_tree(tmp_path, host)
     M.record_runtime_verification(tmp_path, host, version = "24.17.0", npm_major = 11)
@@ -1378,7 +1345,6 @@ def test_the_record_survives_an_unwritable_marker(tmp_path: Path):
 
 
 def test_a_failed_marker_refresh_leaves_the_old_marker_intact(tmp_path: Path, monkeypatch):
-    """Marker rewrites must be atomic: a truncated marker reads as no install and forces a re-download."""
     host = _host("linux", "x64")
     _real_node_tree(tmp_path, host)
     M.write_metadata(tmp_path, version = "24.17.0", asset = "x", sha256 = "y")
@@ -1391,13 +1357,11 @@ def test_a_failed_marker_refresh_leaves_the_old_marker_intact(tmp_path: Path, mo
     M.record_runtime_verification(tmp_path, host, version = "24.17.0", npm_major = 11)
     assert M.metadata_path(tmp_path).read_bytes() == before
     assert M.load_metadata(tmp_path) is not None
-    # A stranded sibling would sit there forever, and _swap_into_place would carry it live.
+    # A stranded temp file would persist, and _swap_into_place would carry it live.
     assert list(tmp_path.glob(M.METADATA_FILENAME + ".tmp-*")) == []
 
 
 def test_the_marker_is_never_written_in_place(tmp_path: Path, monkeypatch):
-    """What makes the guarantee above true: the payload is complete on disk in a
-    sibling before the destination is touched at all."""
     host = _host("linux", "x64")
     _real_node_tree(tmp_path, host)
     M.write_metadata(tmp_path, version = "24.17.0", asset = "x", sha256 = "y")
@@ -1418,8 +1382,7 @@ def test_the_marker_is_never_written_in_place(tmp_path: Path, monkeypatch):
 
 
 def test_the_marker_bytes_are_unchanged_by_the_atomic_writer(tmp_path: Path):
-    """The setup fast path and the idempotency harness both compare this file byte for
-    byte, so moving the writer must not re-spell it."""
+    """The setup fast path and idempotency harness compare this file byte for byte."""
     M.write_metadata(tmp_path, version = "24.17.0", asset = "x", sha256 = "y")
     payload = {
         "schema_version": M.METADATA_SCHEMA_VERSION,
@@ -1433,9 +1396,6 @@ def test_the_marker_bytes_are_unchanged_by_the_atomic_writer(tmp_path: Path):
 
 
 def test_a_failed_install_marker_write_strands_nothing(tmp_path: Path, monkeypatch):
-    """write_metadata still raises -- it writes into a staging tree the caller discards
-    -- but it must not leave the temp file behind in it either."""
-
     def boom(tmp, destination):
         raise OSError(28, "No space left on device")
 
@@ -1447,15 +1407,13 @@ def test_a_failed_install_marker_write_strands_nothing(tmp_path: Path, monkeypat
 
 
 def test_both_marker_writers_share_one_atomic_path() -> None:
-    """Two spellings of "write the marker" is how one of them would stay non-atomic."""
     source = MODULE_PATH.read_text(encoding = "utf-8")
     assert source.count("_write_metadata_payload(") == 3  # def + write_metadata + refresh
     assert "metadata_path(install_dir).write_text(" not in source
 
 
 def test_the_record_is_written_after_the_swap_not_before() -> None:
-    """_ensure_npm_floor rewrites npm inside the staged tree, so a record taken there
-    describes bytes that are about to be replaced."""
+    """_ensure_npm_floor rewrites npm in the staged tree, so record only after the swap."""
     source = MODULE_PATH.read_text(encoding = "utf-8")
     swap = source.index("_swap_into_place(extracted_root, install_dir)")
     record = source.index(
@@ -1466,9 +1424,7 @@ def test_the_record_is_written_after_the_swap_not_before() -> None:
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "POSIX modes")
 def test_a_marker_refresh_keeps_the_marker_readable_to_other_users(tmp_path: Path):
-    """NamedTemporaryFile is 0600 and os.replace keeps the source file's mode, so the
-    first runtime-verification refresh used to leave a shared install's marker readable
-    only by whoever ran it, and every other user's update read "nothing installed"."""
+    """NamedTemporaryFile is 0600 and os.replace keeps it, hiding the marker from other users."""
     import stat as _stat
 
     host = _host("linux", "x64")
@@ -1487,7 +1443,6 @@ def test_a_marker_refresh_keeps_the_marker_readable_to_other_users(tmp_path: Pat
 def test_the_pre_lock_record_is_written_under_the_lock_and_only_over_the_marker_it_read(
     tmp_path: Path, monkeypatch
 ):
-    """The pre-lock record takes the install lock and writes only if the marker is still the one it read."""
     host = _host("linux", "x64")
     _real_node_tree(tmp_path, host)
     M.write_metadata(tmp_path, version = "24.17.0", asset = "x", sha256 = "y")
@@ -1517,7 +1472,6 @@ def test_the_pre_lock_record_is_written_under_the_lock_and_only_over_the_marker_
     assert held["writes_under_lock"] == 1
     assert M.load_metadata(tmp_path)["node_version_checked"] == "24.17.0"
 
-    # The marker changes hands while the lock is being taken: no record over it.
     M.write_metadata(tmp_path, version = "24.17.0", asset = "x", sha256 = "y")
 
     @contextlib.contextmanager
@@ -1535,8 +1489,6 @@ def test_the_pre_lock_record_is_written_under_the_lock_and_only_over_the_marker_
 
 @pytest.mark.skipif(not hasattr(os, "chown"), reason = "os.chown is POSIX only")
 def test_a_refreshed_marker_keeps_its_owner_and_group(tmp_path, monkeypatch):
-    """os.replace installs the temp file's ownership; a group-shared marker refreshed by
-    another member must not take that member's group and stop being readable."""
     install_dir = tmp_path / "node"
     install_dir.mkdir()
     marker = M.metadata_path(install_dir)
@@ -1551,7 +1503,6 @@ def test_a_refreshed_marker_keeps_its_owner_and_group(tmp_path, monkeypatch):
 
     monkeypatch.setattr(M.os, "chown", refusing)
     M._write_metadata_payload(install_dir, {"kind": "node"})
-    # Owner+group first (root can restore both); group alone for a non-root group-shared install.
     assert chowned == [(original.st_uid, original.st_gid), (-1, original.st_gid)]
     chowned.clear()
     marker.unlink()
@@ -1560,7 +1511,6 @@ def test_a_refreshed_marker_keeps_its_owner_and_group(tmp_path, monkeypatch):
 
 
 def test_a_busy_install_lock_keeps_the_verified_install(tmp_path, monkeypatch):
-    """A busy install lock is not evidence of a swap; only a changed marker is, so the install stays."""
     waited = {}
 
     def busy(_path, *, timeout = None):
@@ -1574,13 +1524,11 @@ def test_a_busy_install_lock_keeps_the_verified_install(tmp_path, monkeypatch):
         )
         is True
     )
-    # ...and it does not hold the launch for the install timeout to write an optimisation.
     assert waited["timeout"] == M.RECORD_LOCK_TIMEOUT_SECONDS
     assert M.RECORD_LOCK_TIMEOUT_SECONDS < M.INSTALL_LOCK_TIMEOUT_SECONDS
 
 
 def test_a_tree_replaced_under_the_lock_is_still_not_a_match(tmp_path, monkeypatch):
-    """The half that DOES answer: the lock was taken, and the marker had changed hands."""
     install_dir = tmp_path / "node"
     install_dir.mkdir()
     M.metadata_path(install_dir).write_text(

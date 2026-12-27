@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Harness for tests/studio/playwright_collapse_layout.py: does a collapsible toggle lay out the
-// whole document? Pane content is fixed; only filler size varies. Arms selected with `?arm=`.
-
 import "@/index.css";
 
-// Import first: entering the reasoning.tsx import cycle elsewhere hits MarkdownText in TDZ.
+// Import first, else the reasoning.tsx import cycle hits MarkdownText in TDZ.
 import "@/components/assistant-ui/thread";
 
 import {
@@ -60,8 +57,7 @@ function PaneBody({ extra }: { extra: number }) {
   );
 }
 
-// Raw Radix primitive: the project wrapper adds height keyframes that tailwind-merge cannot drop.
-// The two grid arms must not share classes: data-state would snap the unmeasured arm open.
+// Raw Radix: the wrapper's height keyframes can't be merged away. Shared grid classes snap one arm open.
 const heightContentClass =
   "overflow-hidden ease-out data-[state=closed]:animate-collapsible-up data-[state=open]:animate-collapsible-down data-[state=closed]:fill-mode-forwards data-[state=open]:duration-200 data-[state=closed]:duration-200";
 
@@ -139,7 +135,6 @@ function App() {
   if (!Arm) {
     throw new Error(`unknown arm: ${arm}`);
   }
-  // Streaming into an open pane: `1fr` must re-resolve every frame, unlike a measured height.
   const [extra, setExtra] = useState(0);
   useEffect(() => {
     (window as unknown as Record<string, unknown>).__probeGrow = (n: number) =>
@@ -147,7 +142,7 @@ function App() {
     (window as unknown as Record<string, unknown>).__probeReset = () => setExtra(0);
   }, []);
 
-  // Publish readiness after commit: concurrent createRoot may still be mounting large fillers.
+  // Publish after commit: createRoot may still be mounting large fillers.
   useEffect(() => {
     let inner = 0;
     const outer = requestAnimationFrame(() => {

@@ -4,6 +4,8 @@
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from picker.service import (
     MAX_TEMPLATE_METADATA_BYTES,
     _chat_template_from_dir,
@@ -246,8 +248,7 @@ def test_remote_template_over_size_limit_is_skipped_before_download(monkeypatch)
 
 
 def test_remote_oversized_jinja_falls_through_to_tokenizer_template(tmp_path, monkeypatch):
-    # A Jinja between MAX_CHAT_TEMPLATE_BYTES and MAX_TEMPLATE_METADATA_BYTES is dropped by the
-    # route, so fall through to tokenizer_config.json.
+    # Over the route's cap, under the metadata cap.
     import huggingface_hub
     from picker.schemas import MAX_CHAT_TEMPLATE_BYTES
 
@@ -294,3 +295,76 @@ def test_remote_oversized_jinja_falls_through_to_tokenizer_template(tmp_path, mo
     assert read_default_chat_template("org/big-jinja-model") == "SMALL_TEMPLATE"
     assert observed_cache_dirs
     assert set(observed_cache_dirs) == {str(selected_cache)}
+
+
+_TEMPLATE_PATHS = [
+    "chat_template.jinja",
+    "LLM/chat_template.jinja",
+    "tokenizer_config.json",
+    "LLM/tokenizer_config.json",
+    "chat_template.json",
+    "LLM/chat_template.json",
+]
+
+
+def _template_hub(
+    monkeypatch,
+    tmp_path,
+    files,
+    *,
+    failures = 0,
+):
+    import huggingface_hub
+
+    cache = tmp_path / "hub"
+    snapshot = cache / "models--org--m" / "snapshots" / "rev"
+    lookups, fetched = [], []
+
+    def get_paths_info(self, repo_id, paths, **kwargs):
+        lookups.append(list(paths))
+        if len(lookups) <= failures:
+            raise ConnectionError("no answer")
+        return [SimpleNamespace(path = p, size = len(files[p])) for p in paths if p in files]
+
+    def hf_hub_download(repo_id, rel, **kwargs):
+        fetched.append(rel)
+        if rel not in files:
+            raise FileNotFoundError(rel)
+        (snapshot / rel).parent.mkdir(parents = True, exist_ok = True)
+        (snapshot / rel).write_text(files[rel], encoding = "utf-8")
+        return str(snapshot / rel)
+
+    monkeypatch.setattr("picker.service.resolve_cached_repo_id_case", lambda name: name)
+    monkeypatch.setattr("picker.service.iter_snapshots_preferring_whole", lambda *_a: [])
+    monkeypatch.setattr("picker.service.active_hf_hub_cache", lambda: str(cache))
+    monkeypatch.setattr(huggingface_hub.HfApi, "get_paths_info", get_paths_info)
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", hf_hub_download)
+    return lookups, fetched
+
+
+@pytest.mark.parametrize(
+    "files, template",
+    [
+        ({}, None),
+        ({"LLM/chat_template.jinja": "NESTED"}, "NESTED"),
+        ({"tokenizer_config.json": '{"chat_template": "TOKENIZER"}'}, "TOKENIZER"),
+        (
+            {"tokenizer_config.json": "{}", "chat_template.json": '{"chat_template": "PROCESSOR"}'},
+            "PROCESSOR",
+        ),
+    ],
+)
+def test_one_lookup_covers_every_template_file(monkeypatch, tmp_path, files, template):
+    lookups, fetched = _template_hub(monkeypatch, tmp_path, files)
+    assert read_default_chat_template("org/m") == template
+    assert lookups == [_TEMPLATE_PATHS]
+    assert fetched == [path for path in _TEMPLATE_PATHS if path in files]
+
+
+def test_a_failed_lookup_is_asked_again_for_the_next_file(monkeypatch, tmp_path):
+    files = {"tokenizer_config.json": '{"chat_template": "TOKENIZER"}'}
+    lookups, fetched = _template_hub(monkeypatch, tmp_path, files, failures = 1)
+    assert read_default_chat_template("org/m") == "TOKENIZER"
+    assert len(lookups) == 2
+    # Unanswered, so the Hub itself was asked for the file; answered, so absent files were not.
+    assert fetched == ["chat_template.jinja", "tokenizer_config.json"]

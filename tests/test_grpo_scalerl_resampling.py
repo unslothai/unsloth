@@ -1,4 +1,4 @@
-"""GRPO ScaleRL (arXiv 2510.13786): No-Positive-Resampling sampler + pass-rate counters, truncation warning."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import ast
 import inspect
@@ -13,7 +13,7 @@ import torch
 
 from unsloth.models import rl_replacements as R  # noqa: E402
 
-# Optional: a checkout holding temp/upstream_rl/trl (TRL main) to check the anchors there too.
+# Optional checkout with temp/upstream_rl/trl (TRL main) to check the anchors against.
 WS = os.environ.get("UNSLOTH_TEST_UPSTREAM_ROOT", "")
 
 
@@ -66,7 +66,6 @@ def test_hooks_install_on_trl_sources(which):
         if "_unsloth_grpo_npr_record(" in new:
             assert "_unsloth_npr_keys = _unsloth_grpo_npr_row_keys(inputs)" in new
     assert found_trunc and found_npr
-    # Other methods pass through untouched.
     other = _method(src, "_get_eval_sampler")
     assert R.grpo_trainer_scalerl_hooks("_get_eval_sampler", other) == other
 
@@ -127,8 +126,7 @@ def test_solved_prompts_dropped_next_epoch(monkeypatch):
     t = _trainer(G)
     s = R._unsloth_grpo_npr_sampler(t, s)
     epoch1 = list(s)
-    # One generation batch: prompts 0..4, rewards [correct, format]; prompt 1 and 3 pass 4 / 4,
-    # prompt 2 passes 3 / 4 (0.75 < 0.9), prompt 4 has one unscored completion and 3 / 3 passes.
+    # Prompts 1, 3 pass 4/4, prompt 2 passes 3/4 (< 0.9), prompt 4 passes 3/3 with one unscored.
     inputs, rows = [], []
     for i in range(5):
         for g in range(G):
@@ -148,17 +146,52 @@ def test_solved_prompts_dropped_next_epoch(monkeypatch):
     epoch2 = list(s)
     seen = set(epoch2)
     assert seen.isdisjoint({1, 3, 4}) and seen
-    # Refilled from the unsolved prompts: the epoch keeps its length, so max_steps is still reached.
+    # Refill keeps the epoch length, so max_steps is still reached.
     assert len(epoch2) == len(epoch1) == len(s)
-    # Layout: each prompt repeated G times consecutively; chunks of per_chunk prompts repeated `repeat` times.
+    # Layout: each prompt G times consecutively; each per_chunk-prompt chunk repeated `repeat` times.
     assert len(epoch2) % (G * per_chunk * repeat) == 0
     for i in range(0, len(epoch2), G):
         assert len(set(epoch2[i : i + G])) == 1
     block = G * per_chunk
     for c in range(0, len(epoch2), block * repeat):
         assert epoch2[c : c + block] == epoch2[c + block : c + 2 * block]
-    # Epoch 1 had every prompt (15 // 3 full chunks).
     assert set(epoch1) == set(range(15))
+
+
+@pytest.mark.parametrize("epoch", [1.5, 2.0])
+def test_npr_resume_after_refill(monkeypatch, tmp_path, epoch):
+    monkeypatch.setenv("UNSLOTH_GRPO_NO_POSITIVE_RESAMPLING", "1")
+    monkeypatch.setenv("UNSLOTH_GRPO_NPR_PASS_RATE", "0.5")
+
+    def setup():
+        t = _trainer(2)
+        t.args = types.SimpleNamespace(should_save = True)
+        t.state = types.SimpleNamespace(epoch = epoch)
+        t._save_rng_state = lambda output_dir: None
+        t._load_optimizer_and_scheduler = lambda checkpoint: None
+        data, sampler = _repeat_sampler(8, 2, 2, 1, seed = 42)
+        return t, data, R._unsloth_grpo_npr_sampler(t, sampler)
+
+    t, data, sampler = setup()
+    list(sampler)
+    keys = R._unsloth_grpo_npr_row_keys([row for row in data for _ in range(2)])
+    rewards = torch.tensor([[1.0, 0.0]] * 8 + [[0.0, 0.0]] * 8)
+    R._unsloth_grpo_npr_record(t, "train", keys, rewards)
+    current = list(sampler)
+    assert set(current) == {4, 5, 6, 7}
+    key = R._unsloth_grpo_npr_key(data[current[0]])
+    R._unsloth_grpo_npr_record(t, "train", [key, key], rewards[:2])
+    t._save_rng_state(tmp_path)
+    following = list(sampler)
+    assert current[0] not in following
+
+    resumed, _, restored = setup()
+    resumed._load_optimizer_and_scheduler(tmp_path)
+    if epoch == 1.5:
+        assert list(restored) == current
+    assert list(restored) == following
+    assert resumed._unsloth_npr_solved == t._unsloth_npr_solved
+    assert resumed._unsloth_npr_stats == t._unsloth_npr_stats
 
 
 def test_every_prompt_solved_falls_back_to_all(monkeypatch):
@@ -179,13 +212,34 @@ def test_key_tells_apart_rows_sharing_a_prompt():
     k = R._unsloth_grpo_npr_key
     assert k({"prompt": prompt, "image": red}) != k({"prompt": prompt, "image": blue})
     assert k({"prompt": "q", "answer": "1"}) != k({"prompt": "q", "answer": "2"})
-    # A fresh decode of the same image and TRL's singular -> list normalisation keep the key.
     same = PIL.new("RGB", (4, 4), (255, 0, 0))
     assert k({"prompt": prompt, "image": red}) == k({"prompt": prompt, "image": same})
     assert k({"prompt": prompt, "image": red}) == k(
         {"prompt": prompt, "image": red, "images": [red]}
     )
     assert k({"prompt": "q", "answer": "1"}) == k({"answer": "1", "prompt": "q"})
+
+
+def test_nested_reward_columns_keep_unsolved_tasks_in_the_next_epoch(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_GRPO_NO_POSITIVE_RESAMPLING", "1")
+    from trl.trainer.utils import RepeatSampler
+
+    data = [
+        {"prompt": "q", "rubric": {"kind": "contains", "words": ["x"]}},
+        {"prompt": "q", "rubric": {"kind": "contains", "words": ["y"]}},
+        {"prompt": "other"},
+    ]
+    trainer = _trainer(2)
+    sampler = RepeatSampler(data, mini_repeat_count = 2, batch_size = 1, repeat_count = 1, shuffle = False)
+    sampler = R._unsloth_grpo_npr_sampler(trainer, sampler)
+    keys = R._unsloth_grpo_npr_row_keys([data[i] for i in sampler])
+    rewards = torch.tensor([[1.0, 0.0], [1.0, 0.0], [1.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0]])
+    R._unsloth_grpo_npr_record(trainer, "train", keys, rewards)
+    assert list(sampler) == [1, 1, 2, 2, 1, 1]
+    key = R._unsloth_grpo_npr_key
+    assert key(data[0]) == key({"prompt": "q", "rubric": {"words": ["x"], "kind": "contains"}})
+    assert key({"prompt": "q", "answers": ["a"]}) != key({"prompt": "q", "answers": ["b"]})
+    assert key({"prompt": "q", "answers": ["a"]}) != key({"prompt": "q", "answers": '["a"]'})
 
 
 def test_unshuffled_sampler_is_filtered(monkeypatch):
@@ -235,7 +289,7 @@ def test_refill_scans_the_dataset_once(monkeypatch):
     assert len(calls) <= 1000
     calls.clear()
     list(s)
-    assert len(calls) == 0  # keys are cached per index
+    assert len(calls) == 0
 
 
 def test_pass_rate_accumulates_across_batches(monkeypatch):
@@ -245,15 +299,15 @@ def test_pass_rate_accumulates_across_batches(monkeypatch):
     x = {"prompt": "p"}
     R._unsloth_grpo_npr_record(
         t, "train", R._unsloth_grpo_npr_row_keys([x, x]), torch.tensor([[1.0, 0.0], [0.0, 0.0]])
-    )  # 1 / 2
+    )
     assert not t._unsloth_npr_solved
     R._unsloth_grpo_npr_record(
         t, "train", R._unsloth_grpo_npr_row_keys([x, x]), torch.tensor([[1.0, 0.0], [1.0, 0.0]])
-    )  # 3 / 4
+    )
     assert t._unsloth_npr_solved == {R._unsloth_grpo_npr_key(x)}
     R._unsloth_grpo_npr_record(
         t, "eval", R._unsloth_grpo_npr_row_keys([x, x]), torch.tensor([[0.0, 0.0], [0.0, 0.0]])
-    )  # eval ignored
+    )
     assert t._unsloth_npr_stats[R._unsloth_grpo_npr_key(x)] == (3.0, 4.0)
 
 
@@ -278,7 +332,7 @@ def test_truncation_warning(monkeypatch, caplog):
         assert "25% of completions hit max_completion_length" in caplog.text
         caplog.clear()
         t.state.global_step = 10
-        R._unsloth_grpo_truncation_warn(t, "train")  # rate limited (< 50 steps)
+        R._unsloth_grpo_truncation_warn(t, "train")
         assert caplog.text == ""
         t.state.global_step = 60
         R._unsloth_grpo_truncation_warn(t, "train")

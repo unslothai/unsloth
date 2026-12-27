@@ -3,7 +3,7 @@
 
 import type { Plugin } from "vite";
 
-// Vite's preload nonce lookup walks the whole document per import; the meta can only sit in head.
+// Nonce meta is only in head.
 const NONCE_LOOKUP = /document\.querySelector\((["'`])meta\[property=csp-nonce\]\1\)/g;
 
 export function scopePreloadNonceLookup(code: string): string {

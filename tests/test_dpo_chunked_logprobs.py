@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DPO concatenated_forward scored from hidden states (TRL < 0.29) must match TRL's own logits path: loss, every
-metric and every gradient. CPU only: the rl_replacements helpers are lifted via ast and the zoo kernel is loaded by
-path, so neither package import (which wants a GPU) runs."""
-
 from __future__ import annotations
 
 import ast
@@ -22,6 +18,7 @@ from pathlib import Path
 
 import pytest
 from real_accelerator import has_real_cuda
+from tests._flag_blind import flag_blind
 
 torch = pytest.importorskip("torch")
 trl = pytest.importorskip("trl")
@@ -61,6 +58,7 @@ CONSTANTS = (
     "_DPO_CF_START",
     "_DPO_CF_CHOSEN",
     "_DPO_CF_CE",
+    "_DPO_CF_LD",
     "_KTO_FORWARD",
     "_KTO_LOGPS",
 )
@@ -148,14 +146,13 @@ _STOCK = {}
 
 
 def _stock_module(mod):
-    """A fresh copy of TRL's module: importing unsloth (conftest does, for its import fixes) replaces the trainer
-    classes in TRL's modules with Unsloth's generated ones, so re-execute TRL's own file under a sibling name."""
+    """Importing unsloth replaces TRL's trainer classes, so re-execute TRL's own file under a new name."""
     if mod.__name__ not in _STOCK:
         import importlib.util
 
         spec = importlib.util.spec_from_file_location(mod.__name__ + "_stock", mod.__file__)
         fresh = importlib.util.module_from_spec(spec)
-        # Registered, so datasets' dill pickles its map functions by reference, not by value with every global.
+        # Registered so dill pickles its map functions by reference, not by value with every global.
         sys.modules[spec.name] = fresh
         spec.loader.exec_module(fresh)
         _STOCK[mod.__name__] = fresh
@@ -187,7 +184,7 @@ def env():
 
 
 def _honour_hidden_states(model):
-    """What Unsloth's forward does under UNSLOTH_RETURN_HIDDEN_STATES=1: the final hidden states as ``.logits``."""
+    """Mimics Unsloth's forward under UNSLOTH_RETURN_HIDDEN_STATES=1."""
     original = model.forward
 
     def forward(*args, **kwargs):
@@ -264,6 +261,53 @@ def _dataset():
     )
 
 
+def _completion_logps(trainer, model, batch):
+    from trl.trainer.utils import flush_left
+
+    cb = trainer.concatenated_inputs(batch, padding_value = 0)
+    input_ids = torch.cat((cb["prompt_input_ids"], cb["completion_input_ids"]), dim = 1)
+    attention_mask = torch.cat(
+        (cb["prompt_attention_mask"], cb["completion_attention_mask"]), dim = 1
+    )
+    completion = torch.cat(
+        (torch.zeros_like(cb["prompt_attention_mask"]), cb["completion_attention_mask"]), dim = 1
+    )
+    attention_mask, input_ids, completion = flush_left(attention_mask, input_ids, completion)
+    logits = model(input_ids = input_ids, attention_mask = attention_mask).logits
+    logps = torch.log_softmax(logits[:, :-1].double(), dim = -1)
+    logps = logps.gather(-1, input_ids[:, 1:, None]).squeeze(-1)
+    return logps, completion[:, 1:].bool()
+
+
+def _trl1_ld_logps(trainer, model, batch):
+    logps, mask = _completion_logps(trainer, model, batch)
+    pos = mask.cumsum(dim = 1)
+    lens = mask.sum(dim = 1)
+    n = lens.shape[0] // 2
+    shared = torch.minimum(lens[:n], lens[n:]).repeat(2).unsqueeze(1)
+    front = (logps * (mask & (pos <= shared))).sum(dim = 1)
+    rear = (logps * (mask & (pos > shared))).sum(dim = 1)
+    out = front + trainer.args.ld_alpha * rear
+    return out[:n], out[n:]
+
+
+def _trl1_ld_trainer(cls):
+    def concatenated_forward(
+        self,
+        model,
+        batch,
+        is_ref_model = False,
+    ):
+        out = cls.concatenated_forward(self, model, batch, is_ref_model = is_ref_model)
+        if self.args.ld_alpha is not None and not is_ref_model:
+            chosen, rejected = _trl1_ld_logps(self, model, batch)
+            out["chosen_logps"] = chosen.to(out["chosen_logps"].dtype)
+            out["rejected_logps"] = rejected.to(out["rejected_logps"].dtype)
+        return out
+
+    return type("TRL1LDDPOTrainer", (cls,), {"concatenated_forward": concatenated_forward})
+
+
 def _run(
     dpo_mod,
     forward,
@@ -291,16 +335,19 @@ def _run(
     with torch.no_grad():  # a ref that differs from the policy, so the margins are not all zero
         for p in model.parameters():
             p.add_(0.02 * torch.randn_like(p))
-    if honour:
-        wrap = _honour_hidden_states_no_logits if count_vocab else _honour_hidden_states
-        wrap(model)
-        if ref_model is not None:
-            wrap(ref_model)
+    wrap = _honour_hidden_states_no_logits if count_vocab else _honour_hidden_states
+    if not honour:
+        wrap = flag_blind
+    wrap(model)
+    if ref_model is not None:
+        wrap(ref_model)
     cls = _stock(dpo_mod, "DPOTrainer")
     if chunked:
         cls = type(
             "PatchedDPOTrainer", (_stock(dpo_mod, "DPOTrainer"),), {"concatenated_forward": forward}
         )
+    elif cfg_kwargs.get("ld_alpha") is not None:
+        cls = _trl1_ld_trainer(cls)
     cfg = dpo_mod.DPOConfig(
         output_dir = str(REPO / ".pytest_dpo_chunked"),
         per_device_train_batch_size = 4,
@@ -310,7 +357,7 @@ def _run(
         dataset_num_proc = None,
         **cfg_kwargs,
     )
-    # In process: a worker pool would pickle the map function, whose globals hold torch's config module.
+    # A worker pool would pickle the map function, whose globals hold torch's config module.
     cfg.dataset_num_proc = None
     trainer = cls(
         model = model, ref_model = ref_model, args = cfg, train_dataset = _dataset(), processing_class = tok
@@ -383,6 +430,42 @@ def test_matches_trl(env, case):
     print(
         f"{case}: loss {loss.item():.6f} vs {base_loss.item():.6f}, worst rel grad diff {worst:.2e}, calls {trainer._unsloth_dpo_chunked_calls}"
     )
+
+
+@pytest.mark.parametrize("padding_free", [False, True])
+def test_ld_dpo_counts_from_the_completion_start(env, padding_free):
+    dpo_mod, forward = env
+    if "ld_alpha" not in dpo_mod.DPOConfig.__dataclass_fields__:
+        pytest.skip(reason = "this TRL has no ld_alpha field")
+    cfg = {"loss_type": "sigmoid", "ld_alpha": 0.5, "padding_free": padding_free}
+    trainer, _, _, _ = _run(dpo_mod, forward, cfg, chunked = True)
+    assert (getattr(trainer, "_unsloth_dpo_chunked_calls", 0) == 0) == padding_free
+    batch = next(iter(trainer.get_train_dataloader()))
+    out = trainer.concatenated_forward(trainer.model, batch)
+    with torch.no_grad():
+        want = _trl1_ld_logps(trainer, trainer.model, batch)
+    got = (out["chosen_logps"].double(), out["rejected_logps"].double())
+    torch.testing.assert_close(got, want, rtol = 1e-4, atol = 1e-4)
+
+
+@pytest.mark.parametrize("hidden", [True, False])
+@pytest.mark.parametrize("key", ["rpo_alpha", "sft"])
+def test_nll_keeps_completion_token_id_zero(env, key, hidden):
+    dpo_mod, forward = env
+    if key == "sft" and "loss_weights" not in dpo_mod.DPOConfig.__dataclass_fields__:
+        pytest.skip(reason = "this TRL has no multi-loss DPO")
+    cfg = {"rpo_alpha": 0.5} if key == "rpo_alpha" else {"loss_type": ["sigmoid", "sft"]}
+    trainer, _, _, _ = _run(dpo_mod, forward, cfg, chunked = True, honour = hidden)
+    assert (getattr(trainer, "_unsloth_dpo_chunked_calls", 0) > 0) == hidden
+    batch = next(iter(trainer.get_train_dataloader()))
+    batch["chosen_input_ids"][batch["chosen_attention_mask"].bool()] = 0
+    out = trainer.concatenated_forward(trainer.model, batch)
+    with torch.no_grad():
+        logps, mask = _completion_logps(trainer, trainer.model, batch)
+        n = logps.shape[0] // 2
+        want = -logps[:n][mask[:n]].mean()
+    assert torch.isfinite(out["nll_loss"]), out["nll_loss"]
+    torch.testing.assert_close(out["nll_loss"].double(), want, rtol = 1e-4, atol = 1e-4)
 
 
 def test_forward_without_flag_keeps_trl_math(env):
@@ -487,7 +570,7 @@ _GLOBAL_HOOKS = {
 
 @pytest.mark.parametrize("hook", list(_GLOBAL_HOOKS))
 def test_global_module_hook_falls_back(env, hook):
-    # torch's global module hooks apply to every module: the fused path never calls the head.
+    # The fused path never calls the head, so it would skip torch's global module hooks.
     from torch.nn.modules import module as module_hooks
 
     dpo_mod, forward = env
@@ -546,7 +629,8 @@ def test_rewrite_applies_across_trl(tag):
     assert patched != source
     compile(textwrap.dedent(patched), tag, "exec")
     assert patched.count("_unsloth_dpo_hidden") >= 5
-    assert "_unsloth_dpo_nll(_unsloth_dpo_chosen_logps, chosen_labels)" in patched
+    assert "_unsloth_dpo_chosen_mask," in patched
+    assert "ignore_index=0" not in patched
     assert ns["dpo_trainer_chunked_logprobs"]("concatenated_forward", patched) == patched
 
 
@@ -629,7 +713,7 @@ def _kto_run(
     torch.manual_seed(0)
     model = AutoModelForCausalLM.from_pretrained(TINY, torch_dtype = torch.float32)
     if not hasattr(model, "warnings_issued"):
-        model.warnings_issued = {}  # transformers 5 dropped it; stock TRL < 0.26 still writes to it
+        model.warnings_issued = {}
     tok = AutoTokenizer.from_pretrained(TINY)
     ref_model = copy.deepcopy(model)
     with torch.no_grad():
@@ -667,7 +751,6 @@ def _kto_run(
         dataset_num_proc = None,
         **cfg_kwargs,
     )
-    # In process: a worker pool would pickle the map function, whose globals hold torch's config module.
     cfg.dataset_num_proc = None
     trainer = cls(
         model = model, ref_model = ref_model, args = cfg, train_dataset = ds, processing_class = tok
@@ -757,6 +840,55 @@ def test_stock_logps_hook_detects_overrides():
     assert hook(Patched(), "concatenated_forward", stand_ins)
 
 
+def _unsloth_wrapper(module, name):
+    import functools
+
+    path = REPO / "unsloth" / "models" / f"{module}.py"
+    tree = ast.parse(path.read_text(encoding = "utf-8"))
+    ns = {"__name__": f"unsloth.models.{module}", "functools": functools}
+    nodes = [n for n in tree.body if getattr(n, "name", None) == name]
+    exec(compile(ast.Module(body = nodes, type_ignores = []), str(path), "exec"), ns)
+    return ns[name]
+
+
+def test_stock_logps_hook_reads_through_the_sharded_reference_wrapper():
+    """Taken for a user's override, this wrapper sent KTO back to full fp32 logits."""
+    import functools
+
+    wrap = _unsloth_wrapper("fsdp2_native", "_hold_reference_root")
+    hook = _helpers()["_unsloth_stock_logps_hook"]
+    hooks = ("get_batch_logps", "get_batch_loss_metrics", "forward")
+
+    class Patched:
+        def get_batch_logps(self):
+            pass
+
+        def get_batch_loss_metrics(self):
+            return self.forward()
+
+        def forward(self):
+            return _unsloth_dpo_chunked_head(self)  # noqa: F821
+
+    class Generated(Patched):
+        pass
+
+    for name in ("get_batch_loss_metrics", "forward"):
+        setattr(Generated, name, wrap(getattr(Patched, name)))
+        assert hook(Generated(), "forward", hooks), name
+
+    class User(Generated):
+        @functools.wraps(Generated.get_batch_loss_metrics)
+        def get_batch_loss_metrics(self):
+            return super().get_batch_loss_metrics()
+
+    class WrappedUser(User):
+        pass
+
+    WrappedUser.get_batch_loss_metrics = wrap(User.get_batch_loss_metrics)
+    assert not hook(User(), "forward", hooks)
+    assert not hook(WrappedUser(), "forward", hooks)
+
+
 def test_stock_logps_hook_reads_through_the_prefix_share_wrapper():
     # The prefix-share scoping wrapper must not count as a user override (ORPO / CPO keep the chunked head).
     import functools
@@ -775,13 +907,7 @@ def test_stock_logps_hook_reads_through_the_prefix_share_wrapper():
         def concatenated_forward(self):
             return _unsloth_dpo_chunked_head  # noqa: F821  (only the name matters)
 
-    def prefix_share_wrap(function):
-        @functools.wraps(function)
-        def wrapped(self, *args, **kwargs):
-            return function(self, *args, **kwargs)
-
-        wrapped._unsloth_dpo_prefix_share = True
-        return wrapped
+    prefix_share_wrap = _unsloth_wrapper("dpo_prefix_share", "_wrap_method")
 
     class Wrapped(Patched):
         pass
@@ -794,6 +920,20 @@ def test_stock_logps_hook_reads_through_the_prefix_share_wrapper():
             pass
 
     assert not hook(UserOverride(), "concatenated_forward", hooks)
+
+    class Monkeypatched(Patched):
+        get_batch_logps = UserOverride.get_batch_logps
+        concatenated_forward = Wrapped.concatenated_forward
+
+    assert not hook(Monkeypatched(), "concatenated_forward", hooks)
+
+    class CopiesTheMarker(Wrapped):
+        @functools.wraps(Wrapped.concatenated_forward)
+        def concatenated_forward(self):
+            return super().concatenated_forward()
+
+    assert CopiesTheMarker.concatenated_forward._unsloth_dpo_prefix_share
+    assert not hook(CopiesTheMarker(), "concatenated_forward", hooks)
 
     class PlainWrapper(Patched):
         def concatenated_forward(self):

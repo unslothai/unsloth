@@ -1,6 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Untrusted FastModel load of a VLM whose auto_map names only AutoModelForCausalLM (Step-3.7-Flash)
-must build the native image-text class instead of refusing on remote code."""
 
 import json
 

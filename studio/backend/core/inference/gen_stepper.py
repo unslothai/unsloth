@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Advance a blocking generator off the event loop, one step per await, on its own thread."""
-
 from __future__ import annotations
 
 import asyncio
@@ -11,7 +9,6 @@ import queue
 import threading
 import weakref
 
-# A stepper whose consumer stops asking (slow client) frees its thread after this.
 _IDLE_EXIT_S = 30.0
 
 
@@ -63,12 +60,7 @@ def _work(ref, requests: queue.SimpleQueue) -> None:
 
 
 class ThreadStepper:
-    """``await stepper.next(default)`` behaves like ``await asyncio.to_thread(next, gen, default)``.
-
-    Same context copy, exception and cancellation behaviour (a cancelled await abandons the step,
-    which still finishes), but every step runs on one dedicated thread instead of a thread-pool
-    round trip, and steps run one at a time in request order.
-    """
+    """A cancelled await abandons the step, which still finishes."""
 
     __slots__ = ("_gen", "_lock", "_requests", "_running", "__weakref__")
 

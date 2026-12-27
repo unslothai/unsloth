@@ -1,15 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import threading
 
@@ -105,6 +95,7 @@ def test_overlapping_packed_loads_keep_the_patches_until_the_last_ends():
     assert _quantizer_state() == patched
     second.__exit__(None, None, None)
     assert _quantizer_state() == original
+    assert gp._SCAN_GGUF_SPLITS.get() == 0
     with gp.gguf_packed_load():
         inner = _quantizer_state()
         with gp.gguf_packed_load():

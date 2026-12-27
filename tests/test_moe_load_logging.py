@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Hard routing load counter of unsloth/utils/moe_load.py (UNSLOTH_LOG_MOE_LOAD) on tiny OLMoE / Qwen3-MoE."""
-
 import importlib.util
 import pathlib
 
@@ -59,7 +57,6 @@ def _reference(
     ids,
     mask = None,
 ):
-    """Per layer counts of top-k over the model's own router logits, and the model's own aux loss."""
     with torch.no_grad():
         out = model(input_ids = ids, attention_mask = mask, output_router_logits = True)
     top_k = model.config.num_experts_per_tok
@@ -137,7 +134,7 @@ def test_gradient_checkpointing_counts_each_micro_batch_once(family, use_reentra
         model(inputs_embeds = embeds).logits.sum().backward()
     counter.stop()
     probe.remove()
-    # The recompute really ran: the MoE block ran twice per micro batch, yet each micro batch counts once.
+    # The MoE block is recomputed, yet each micro batch counts once.
     assert len(calls) == 4
     assert counter.forwards == 2
     assert torch.equal(counter.hard, 2 * expected)
@@ -240,8 +237,6 @@ class _Block(torch.nn.Module):
 
 
 class _RaggedMoE(torch.nn.Module):
-    """Two MoE layers with different expert counts and top-k (no shared [layers, experts] shape)."""
-
     def __init__(self):
         super().__init__()
         torch.manual_seed(0)
@@ -284,7 +279,7 @@ def test_layers_with_different_expert_counts_are_counted_per_layer():
 
 
 class _Fixed(torch.nn.Module):
-    """Router logits that pick fixed experts: per layer, token t goes to expert targets[layer][t] (top-1)."""
+    """The router picks fixed experts: token t of a layer goes to targets[layer][t] (top-1)."""
 
     def __init__(self, experts, targets):
         super().__init__()
@@ -318,7 +313,7 @@ def _fixed_stats(experts, targets):
 
 
 def test_expert_parallel_rank_loads_and_dead_experts():
-    # Layer 0, 8 experts, counts [4, 4, 0, 0, 2, 1, 1, 0]: contiguous ep=2 ranks 8 / 4, ep=4 ranks 8 / 0 / 3 / 1.
+    # Contiguous rank loads: ep=2 is 8 / 4, ep=4 is 8 / 0 / 3 / 1.
     counts = [4, 4, 0, 0, 2, 1, 1, 0]
     target = [e for e, c in enumerate(counts) for _ in range(c)]
     counter, stats = _fixed_stats([8], [target])
@@ -326,17 +321,16 @@ def test_expert_parallel_rank_loads_and_dead_experts():
     assert stats["moe_ep2_rank_max_mean"] == pytest.approx(8 / 6)
     assert stats["moe_ep4_rank_max_mean"] == pytest.approx(8 / 3)
     assert stats["moe_ep8_rank_max_mean"] == pytest.approx(4 / 1.5)
-    # Greedy, 4 experts per rank: 4 + 2 + 0 + 0 | 4 + 1 + 1 + 0 = 6 | 6; 2 per rank: 4 | 4 | 2 + 0 | 1 + 1.
+    # Greedy LPT rank loads: ep=2 is 6 | 6, ep=4 is 4 | 4 | 2 | 2.
     assert stats["moe_ep2_lpt_rank_max_mean"] == pytest.approx(1.0)
     assert stats["moe_ep4_lpt_rank_max_mean"] == pytest.approx(4 / 3)
     assert stats["moe_dead_experts"] == 3
-    # Old keys unchanged.
     assert stats["moe_load_max_mean"] == pytest.approx(4 / 1.5)
     assert stats["moe_load_assignments"] == 12 and stats["moe_load_tokens"] == 12
 
 
 def test_expert_parallel_stats_skip_sizes_that_do_not_divide_each_layer():
-    # Layer 0: 4 experts (ep 2, 4); layer 1: 6 experts (ep 2 only, ep 4 / 8 do not divide 6).
+    # Layer 1 has 6 experts, which ep 4 and 8 do not divide.
     counter, stats = _fixed_stats([4, 6], [[0, 0, 1, 2, 3, 3], [0, 1, 2, 3, 4, 5]])
     assert counter.host_hard == [[2, 1, 1, 2], [1, 1, 1, 1, 1, 1]]
     assert stats["moe_ep2_rank_max_mean"] == pytest.approx(1.0)

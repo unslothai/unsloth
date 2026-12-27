@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Render counts while the Images and Video strips page in and their thumbnails arrive.
-
-A thumbnail arriving or a page being appended must re-render only the cards it changes, not the
-actions menu of every card already in the strip. Then a card from a later page is deleted through
-its own menu, which must remove that card and only that card. Counts come from a React DevTools
-hook installed before the page loads, using DevTools' rule for which fibers rendered.
-"""
-
 from __future__ import annotations
 
 import json
@@ -32,7 +24,6 @@ from _playwright_robust import (  # noqa: E402
 PORT = int(os.environ.get("SMOKE_PORT", "5219"))
 _EXTERNAL = os.environ.get("SMOKE_BASE_URL", "").strip().rstrip("/")
 BASE = _EXTERNAL or f"http://127.0.0.1:{PORT}"
-# Six pages of 50, so the strip appends five times while thumbnails stream in.
 ITEMS = 300
 
 RENDER_COUNTER = r"""
@@ -136,8 +127,6 @@ def _video(i: int) -> dict:
 
 
 class MockApi:
-    """Paged galleries that honour deletes, so a refill after a delete sees the shorter shelf."""
-
     def __init__(self) -> None:
         self.images = [_image(i) for i in range(ITEMS)]
         self.videos = [_video(i) for i in range(ITEMS)]
@@ -190,8 +179,7 @@ class MockApi:
         route.fulfill(status = 200, content_type = "application/json", body = json.dumps(payload))
 
 
-# A card's menu renders about twice as it pages in (once settling after mount, once when its
-# thumbnail lands). Re-rendering every card per page append or per thumbnail is many times this.
+# A card menu renders about twice as it pages in; re-rendering all cards is many times this.
 MENU_RENDER_BOUND = 4 * ITEMS
 
 
@@ -235,10 +223,8 @@ def check_strip(page, api: MockApi, *, route: str, tile_attr: str, noun: str, vi
     info(
         json.dumps({"route": route, "tiles": total, "thumbnails": loaded, "GalleryItemMenu": menus})
     )
-    # Fails the run, not the bound, when the strip never paged or nothing loaded.
     assert total == ITEMS, f"{route}: the strip shows {total} of {ITEMS} items after scrolling"
     assert loaded >= 50, f"{route}: only {loaded} thumbnails loaded, so little was measured"
-    # A card from the last page, after five appends: its own menu must delete it and only it.
     card = page.locator(f"[{tile_attr}='{victim}']")
     card.scroll_into_view_if_needed()
     card.get_by_role("button", name = f"More actions for this {noun}").click()
@@ -281,8 +267,7 @@ def main() -> int:
                 page = context.new_page()
                 errors: list[str] = []
                 page.on("pageerror", lambda error: errors.append(str(error)))
-                # A first visit to each page lets the dev server finish optimizing dependencies, whose
-                # reload would otherwise land in the middle of a measurement.
+                # First visits let vite finish optimizing dependencies, so its reload misses the measurement.
                 open_strip(page, "/images", "[data-image-id]")
                 assert (
                     page.locator("[data-image-id='img00000'] [data-prompt-boundary]").count() == 0
@@ -315,7 +300,7 @@ def main() -> int:
                 }
             finally:
                 browser.close()
-        # Endpoints this check does not mock answer 404, which the app reports and moves past.
+        # Unmocked endpoints answer 404, which the app reports and moves past.
         unexpected = [error for error in errors if not error.startswith("Request failed (404)")]
         assert not unexpected, unexpected
         over = {route: count for route, count in menus.items() if count > MENU_RENDER_BOUND}

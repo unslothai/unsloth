@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""GRPO routing replay primes Gemma 4 and DeepSeek-V4.1 routers instead of dropping their hooks. Gemma 4's router
-projects through router.proj and scales each top-k weight by per_expert_scale; DeepSeek-V4.1's returns
-(logits, weights, indices) with sqrt-softplus scores. CPU only; the Gemma 4 router is a copy of transformers'."""
+"""DeepSeek-V4.1's router returns (logits, weights, indices) with sqrt-softplus scores."""
 
 import types
 import warnings
@@ -25,7 +23,7 @@ HIDDEN, EXPERTS, TOP_K, LAYERS = 16, 8, 2, 2
 
 
 class Gemma4TextRouter(torch.nn.Module):
-    """transformers Gemma4TextRouter (norm without scale, proj, fp32 softmax, top-k, renorm, per_expert_scale)."""
+    """Copy of transformers' Gemma4TextRouter."""
 
     def __init__(self):
         super().__init__()
@@ -61,7 +59,7 @@ def _dsv41_router():
 
 
 class _Model(torch.nn.Module):
-    """model.layers.N.<router_name>: the layout routing replay finds decoder layers and routers by."""
+    """Routing replay finds routers by model.layers.N.<router_name>."""
 
     def __init__(self, make_router, router_name):
         super().__init__()
@@ -102,3 +100,21 @@ def test_router_is_primed_and_keeps_its_replay_hook(replay, make_router, router_
         router = getattr(layer, router_name)
         assert router._forward_hooks, "the replay hook was removed"
         assert router._unsloth_replay_formula == formula
+
+
+def test_prime_input_stays_on_cpu_under_a_default_device(replay):
+    model = _Model(Gemma4TextRouter, "router")
+    before = routing_replay_hook_snapshot(model)
+    assert rr.install_routing_replay(model, None, types.SimpleNamespace(pad_token_id = 0)) == LAYERS
+    torch.set_default_device("meta")
+    try:
+        with warnings.catch_warnings(record = True) as caught:
+            warnings.simplefilter("always")
+            prepare_routing_replay(model, before)
+    finally:
+        torch.set_default_device(None)
+    off = [str(w.message) for w in caught if "routing replay is off" in str(w.message)]
+    assert not off, off
+    for layer in model.model.layers:
+        assert layer.router._forward_hooks, "the replay hook was removed"
+        assert layer.router._unsloth_replay_formula == "probs_renorm"

@@ -15,6 +15,8 @@ export type ClientPreferences = {
   timeFormat: string | null;
   spellcheck: boolean | null;
   translate: Record<string, unknown> | null;
+  globalSystemPrompt: Record<string, unknown> | null;
+  characters: Record<string, unknown> | null;
 };
 
 export type ClientPreferencesChanges = Partial<

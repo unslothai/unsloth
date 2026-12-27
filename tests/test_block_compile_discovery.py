@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Block compile decoder-layer discovery on meta-device default-config models (CPU)."""
-
 import importlib.util
 import os
 import sys
@@ -42,7 +40,7 @@ def _meta_model(model_type, auto = "AutoModelForCausalLM"):
     try:
         with torch.device("meta"):
             return getattr(transformers, auto).from_config(config)
-    except Exception as e:  # default config not buildable in this transformers version
+    except Exception as e:
         pytest.skip(f"{model_type}: {type(e).__name__}: {str(e)[:80]}")
 
 
@@ -110,7 +108,7 @@ def test_text_decoder_lists_are_found(model_type):
     )
     assert compiled == sorted({c for classes in lists.values() for c in classes} - set(eager))
     assert set(_eager_ssm(M, model)) <= set(eager)
-    # transformers < 5 builds zamba2's hybrid layer as a plain Module: the list is not found there.
+    # transformers < 5 builds zamba2's hybrid layer as a plain Module, so its list is not found.
     if model_type != "zamba2" or found:
         assert found == lists
 
@@ -207,7 +205,7 @@ def test_mixed_shared_and_tower_layers(monkeypatch):
     text.layers = torch.nn.ModuleList([shared, ssm, shared, Attn()])
     model = torch.nn.Module()
     model.model = text
-    # GradientCheckpointingLayer subclasses, but no token embedding beside them / a tower path.
+    # These have no token embedding beside them or sit on a tower path.
     model.vision_tower = _Embed()
     model.vision_tower.layers = torch.nn.ModuleList([Tower()])
     model.blocks_without_embedding = torch.nn.ModuleList([Tower()])
@@ -247,7 +245,7 @@ def test_ssm_opt_in(monkeypatch):
     monkeypatch.setenv("UNSLOTH_BLOCK_COMPILE_SSM", "1")
     Ssm = _layer_class("ToySsmOptInLayer")
     layer = Ssm()
-    layer.ssm_state_size = 4  # Mamba-style mixer attribute
+    layer.ssm_state_size = 4
     text = _Embed()
     text.layers = torch.nn.ModuleList([layer])
     assert M.patch_block_compile(text) == ["ToySsmOptInLayer"]
@@ -269,6 +267,7 @@ def test_skip_list_still_applies(monkeypatch):
 @pytest.mark.parametrize("forced", [False, True])
 def test_qwen4_moe_layer_gated_unless_forced(monkeypatch, capsys, forced):
     M = _load()
+    monkeypatch.setattr(M, "_SKIP_UNLESS_FORCED", {"Qwen4MoeTextDecoderLayer"})
     monkeypatch.setattr(torch, "compile", _fake_compile([]))
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(M, "_torch_supported", lambda: True)
@@ -287,12 +286,14 @@ def test_qwen4_moe_layer_gated_unless_forced(monkeypatch, capsys, forced):
         assert wrapped == ["Qwen3NextDecoderLayer"]
         assert not getattr(Qwen4.forward, M._MARK, False)
         assert out.count("Qwen4MoeTextDecoderLayer is not block compiled") == 1
+        assert "CheckpointError" in out and "UNSLOTH_BLOCK_COMPILE=1" not in out
         assert M._class_stats("Qwen4MoeTextDecoderLayer")["skipped"] == 2
         assert all(l.__dict__["_unsloth_block_mode"] == M._OFF for l in text.layers[:2])
 
 
 def test_qwen4_moe_gate_after_forced_load(monkeypatch):
     M = _load()
+    monkeypatch.setattr(M, "_SKIP_UNLESS_FORCED", {"Qwen4MoeTextDecoderLayer"})
     monkeypatch.setattr(torch, "compile", _fake_compile([]))
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(M, "_torch_supported", lambda: True)
@@ -309,11 +310,17 @@ def test_qwen4_moe_gate_after_forced_load(monkeypatch):
     assert second.layers[0].__dict__["_unsloth_block_mode"] == M._OFF
 
 
-def test_qwen4_moe_gate_names_the_transformers_class():
-    modeling = pytest.importorskip("transformers.models.qwen4_moe.modeling_qwen4_moe")
+def test_qwen4_moe_layer_block_compiled_by_default(monkeypatch, capsys):
     M = _load()
-    assert M._SKIP_UNLESS_FORCED == {"Qwen4MoeTextDecoderLayer"}
-    assert hasattr(modeling, "Qwen4MoeTextDecoderLayer")
+    assert "Qwen4MoeTextDecoderLayer" not in M._SKIP_UNLESS_FORCED
+    monkeypatch.setattr(torch, "compile", _fake_compile([]))
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(M, "_torch_supported", lambda: True)
+    Qwen4 = _layer_class("Qwen4MoeTextDecoderLayer")
+    text = _Embed()
+    text.layers = torch.nn.ModuleList([Qwen4(), Qwen4()])
+    assert M.patch_block_compile(text) == ["Qwen4MoeTextDecoderLayer"]
+    assert "is not block compiled" not in capsys.readouterr().out
 
 
 def test_cache_limit_covers_every_layer_kind(monkeypatch):
@@ -328,7 +335,7 @@ def test_cache_limit_covers_every_layer_kind(monkeypatch):
 
 
 def test_same_class_outside_the_decoder_stays_stock(monkeypatch):
-    # T5's encoder and decoder share T5Block: only the decoder list is found, the wrap is per class.
+    # T5's encoder and decoder share T5Block, and the wrap is per class.
     M = _load()
     calls = []
     monkeypatch.setattr(torch, "compile", _fake_compile(calls))

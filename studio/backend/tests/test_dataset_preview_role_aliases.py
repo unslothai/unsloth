@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The preview's copy of the alias map matched the RAW role, while the zoo matches
-`role.strip().lower()` (unslothai/unsloth-zoo#1225), so "Human"/"GPT" trained differently."""
+"""Match unsloth-zoo's role.strip().lower() (zoo#1225)."""
 
 import json
 import sys

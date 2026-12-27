@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""VLM DPO (TRL < 0.29): a pixel_values batch takes the chunked head and matches TRL's logits path on loss, metrics
-and every gradient, vision tower included. CPU only."""
-
 from __future__ import annotations
 
 import copy
@@ -19,8 +16,7 @@ trl = pytest.importorskip("trl")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_dpo_chunked_logprobs as base  # noqa: E402
 
-# TRL 0.22's processing path fails on the tiny Gemma 3 processor (no eos_token_id) and tiny Idefics3 takes minutes
-# on CPU; their keys (token_type_ids, pixel_attention_mask) are covered by test_vision_keys_do_not_refuse_the_head.
+# Only LLaVA: TRL 0.22 fails on tiny Gemma 3, and tiny Idefics3 takes minutes on CPU.
 MODELS = {
     "llava": "trl-internal-testing/tiny-LlavaForConditionalGeneration",
 }
@@ -162,8 +158,7 @@ def test_vision_batch_takes_the_chunked_head_and_matches_trl(env, name, cfg):
         n for n in grads if any(t in n for t in ("vision", "multi_modal_projector", "connector"))
     ]
     assert vision and any(grads[n].abs().sum() > 0 for n in vision)
-    # Key-projection biases have an exactly zero gradient (softmax is shift invariant), so both sides hold
-    # rounding noise there: compare against the parameter's own scale plus a floor at 1e-3 of the largest gradient.
+    # Key-projection bias gradients are exactly zero, so the floor keeps rounding noise from failing.
     floor = 1e-3 * max(g.abs().max().item() for g in base_grads.values())
     rel = {
         n: (grads[n] - base_grads[n]).abs().max().item()
@@ -204,7 +199,7 @@ def test_vision_keys_do_not_refuse_the_head(keys):
             return None
 
     trainer = _T()
-    # The stock-hook probe compares against TRL's own method; let it pass for this bare object.
+    # Let the stock-hook probe pass for this bare object.
     ns["_unsloth_dpo_chunked_head"].__globals__["_unsloth_stock_logps_hook"] = lambda *a, **k: True
     batch = {
         "prompt_input_ids": torch.ones(1, 2, dtype = torch.long),

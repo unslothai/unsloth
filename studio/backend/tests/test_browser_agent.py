@@ -52,7 +52,9 @@ def test_navigate_adds_https_and_keeps_the_address():
         "localhost:8888",
         "http://127.0.0.1:8908/",
         "http://[::1]:32768/",
-        "http://10.0.0.1/",
+        "http://10.0.0.1:8888/",
+        "http://100.64.0.1/",
+        "http://[fe80::1]/",
         "http://localhost.:8888/",
         "http://app.localhost:3000/",
         "http://[::ffff:127.0.0.1]/",
@@ -102,11 +104,17 @@ def test_navigate_refuses_the_port_this_studio_listens_on(monkeypatch):
         ("http://localhost:7860/app", "http://localhost:7860/app"),
         ("http://localhost:8887/", "http://localhost:8887/"),
         ("localhost:7860", "http://localhost:7860"),
+        ("http://192.168.1.20:8080/app", "http://192.168.1.20:8080/app"),
+        ("http://10.1.2.3/", "http://10.1.2.3/"),
+        ("http://172.16.4.5:3000/", "http://172.16.4.5:3000/"),
+        ("https://[fd00::20]/", "https://[fd00::20]/"),
         ("127.0.0.1:3000/", "http://127.0.0.1:3000/"),
         ("http://[::1]:5173/", "http://[::1]:5173/"),
     ],
 )
-def test_navigate_leaves_this_machine_to_the_panel_without_a_lookup(monkeypatch, url, opened):
+def test_navigate_leaves_grantable_addresses_to_the_panel_without_a_lookup(
+    monkeypatch, url, opened
+):
     monkeypatch.setattr(
         tools_mod, "_validate_and_resolve_host", lambda host, port: pytest.fail(host)
     )
@@ -355,6 +363,23 @@ def test_a_link_or_redirect_to_a_private_host_is_withheld(url):
         "browser_click", {"ok": True, "url": url, "text": "secret"}, None
     )
     assert out.startswith("Error:") and "secret" not in out
+
+
+def test_private_lan_result_requires_matching_tab_approval_and_website_policy():
+    url = "http://192.168.1.20:8080"
+    result = {"ok": True, "url": url + "/dashboard", "text": "NAS status"}
+    for origin in [None, url + "1", "https://192.168.1.20:8080", "http://192.168.1.21:8080"]:
+        result["approved_lan_origin"] = origin
+        assert "NAS status" not in browser_agent.format_result("browser_snapshot", result, None)
+    result["approved_lan_origin"] = url
+    assert "NAS status" in browser_agent.format_result("browser_snapshot", result, None)
+    metadata = {"ok": True, "url": "http://169.254.169.254/", "text": "secret"}
+    metadata["approved_lan_origin"] = "http://169.254.169.254"
+    assert "secret" not in browser_agent.format_result("browser_snapshot", metadata, None)
+    policy = {"blockedDomains": ["192.168.1.20"]}
+    assert "NAS status" not in browser_agent.format_result("browser_snapshot", result, policy)
+    with pytest.raises(ValueError, match = "disallows"):
+        _request("browser_navigate", {"url": url}, policy)
 
 
 def test_a_page_on_this_machine_the_panel_opened_is_read():
@@ -657,8 +682,7 @@ def test_browser_tools_are_offered_only_when_the_tab_asks_for_them(monkeypatch):
 def test_repeated_browser_calls_run_again_and_keep_the_tools():
     from core.inference.tool_loop_controller import ToolLoopController
 
-    # The page changes between calls: a second scroll down is new work, not a repeat to refuse,
-    # and two refused repeats used to strip the tools and end the turn mid-task.
+    # The page changed, so a repeated scroll is not refused.
     controller = ToolLoopController(tools = browser_agent.BROWSER_TOOLS)
     scroll = {
         "id": "c1",
@@ -1007,3 +1031,12 @@ def test_a_link_swapped_in_after_the_checks_is_not_read(workspace, monkeypatch, 
     else:
         assert b"secret" not in __import__("base64").b64decode(request["data"])
         pytest.fail("a swapped link was opened")
+
+
+def test_a_direction_given_with_a_ref_scrolls_around_it():
+    def request(arguments):
+        return browser_agent._validated_request("browser_scroll", arguments, None)
+
+    assert request({"ref": "r3"})["within"] is False
+    assert request({"ref": "r3", "direction": "down"})["within"] is True
+    assert "within" not in request({"direction": "down"})
