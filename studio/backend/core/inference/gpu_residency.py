@@ -1669,7 +1669,7 @@ def refuse_unless_fits(
     need_mib: Optional[dict] = None,
     cancel: Any = None,
 ) -> None:
-    """Mutates nothing; gives up on cancel: a lock-holding evictor awaits our drain."""
+    """Unloads no model; gives up on cancel: a lock-holding evictor awaits our drain."""
     from utils.account_context import current_account_id
 
     while not arb._lock.acquire(timeout = 0.05):

@@ -79,6 +79,18 @@ def test_another_model_on_that_card_gets_the_memory_of_the_copy(studio, owner, p
     assert not studio.engine._generate_lock.locked()
 
 
+def test_no_reading_from_before_the_release_is_served_after_it(studio, monkeypatch):
+    """A chat load would join the monitor's nvidia-smi call that began while the copy was there."""
+    from utils import gpu_memory_events
+
+    drop, seen = studio.router.drop_replica, []
+    monkeypatch.setattr(
+        studio.router, "drop_replica", lambda: (drop(), seen.append(gpu_memory_events.generation()))
+    )
+    _load(arb.CHAT, [1])
+    assert len(seen) == 1 and gpu_memory_events.generation() > seen[0]
+
+
 def test_a_load_that_may_use_every_card_counts_as_wanting_it(studio, monkeypatch):
     monkeypatch.setattr(arb, "_view", lambda owner = ...: {})
     _load(arb.CHAT, None)

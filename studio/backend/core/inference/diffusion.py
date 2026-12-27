@@ -23777,12 +23777,13 @@ class DiffusionBackend:
         """Whether ``after_load_pass`` may start now; None: the load is gone, or rendered and has nothing left to do."""
         if self._state is not state:
             return None
+        # first: the tokenizer check sizes the model and asks nvidia-smi, too much for every poll beside a render
+        if self._generate_lock.locked() or self._loading is not None or self._teardown_waiters:
+            return False
         if state.generation_count and not (
             _copy_armed(state.pipe) and flux3_pair_tokenizer_missing(state)
         ):
             return None
-        if self._generate_lock.locked() or self._loading is not None or self._teardown_waiters:
-            return False
         from core.rag.conversation_archive import inference_holders
 
         # a chat run goes on after its request ended, so ``work_in_flight`` misses it
@@ -23814,6 +23815,8 @@ class DiffusionBackend:
                 if not self._generate_lock.acquire(blocking = False):
                     return False
                 try:
+                    if self._state is not state:
+                        return True
                     if state.after_load is None or state.generation_count:
                         prime_flux3_pair_tokenizer(state)
                         return True
@@ -24066,6 +24069,7 @@ class DiffusionBackend:
         finally:
             self._generate_lock.release()
 
+    @_invalidates_gpu_memory("diffusion copy release")
     def release_card_copy(self, reason: str, wanted: Callable[[int], bool]) -> bool:
         pipe = getattr(self._state, "pipe", None)
         if pipe is None or not _copy_armed(pipe):

@@ -837,6 +837,30 @@ def test_a_render_that_holds_the_engine_goes_before_the_copy(engine, monkeypatch
         assert engine.b.after_load_pass(engine.state) is False
 
 
+def test_a_pass_that_starts_after_an_unload_builds_no_copy(engine, monkeypatch):
+    from core.inference import diffusion as d
+    from core.inference import diffusion_multigpu as mg
+
+    monkeypatch.setattr(d, "_on_two_cards", lambda pipe: True)
+    monkeypatch.setattr(mg, "prepare_copy_while_idle", lambda pipe: pytest.fail("built"))
+    state, engine.b._state = engine.state, None
+    assert engine.b.after_load_pass(state) is True
+    assert not engine.b._generate_lock.locked()
+
+
+def test_waiting_for_the_tokenizer_copy_costs_a_running_picture_nothing(engine, monkeypatch):
+    from core.inference import diffusion as d
+
+    asked = []
+    monkeypatch.setattr(d, "_copy_armed", lambda pipe: True)
+    monkeypatch.setattr(d, "flux3_pair_tokenizer_missing", lambda state: asked.append(1) or True)
+    engine.state.generation_count = 1
+    with engine.b._generate_lock:
+        assert engine.b.after_load_ready(engine.state) is False
+    assert not asked
+    assert engine.b.after_load_ready(engine.state) is not None and asked
+
+
 def test_a_stopped_pass_leaves_no_traceback_in_the_log(caplog):
     from core.inference import diffusion_batch_idle_race as race, diffusion_bg_compile as bg
 
