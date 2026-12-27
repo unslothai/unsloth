@@ -141,7 +141,7 @@ def load_key(
             hf_token = (request.hf_token or "").strip() or None,
             replicas = any(
                 getattr(engine, name, None) is not None
-                for name in ("_card_replica_pool", "_replicas")
+                for name in ("_card_replica_pool", "_replicas", "_second_resident")
             ),
         )
     except Exception:  # noqa: BLE001
@@ -167,6 +167,9 @@ def _difference(then: LoadKey, now: LoadKey, state: Any) -> Optional[str]:
     for ref, sig in then.files.items():
         if sig is not None and sig != now.files.get(ref):
             return f"the files of {ref}"
+    server = getattr(state, "server", None)
+    if server is not None and not server.is_alive() and not getattr(server, "ended_for_job", False):
+        return "sd-server ended"
     if _sd_cpp_streamed(state):
         # Its own server counts as another program, so freed memory does not show.
         return "sd.cpp streams it"

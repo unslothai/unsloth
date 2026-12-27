@@ -291,6 +291,31 @@ def test_after_a_fallback_that_did_not_fit_txt2img_stays_on_diffusers(rig):
     assert "load the model again" in routing_status["last_reason"]
 
 
+def test_load_again_returns_to_mlx_once_a_fallback_unloaded_it(rig):
+    from core.inference import media_load_ids
+
+    def kept():
+        return media_load_ids.rejoin("diffusion", rig.engine, None, lambda *_: True)
+
+    media_load_ids._reset_for_tests()
+    try:
+        media_load_ids.admitted("diffusion", rig.engine, "tab", None, key = "same settings")
+        _txt2img(rig.engine)
+        assert kept()
+        _img2img(rig.engine)
+        assert not kept()
+        prior = rig.engine._state
+        rig.engine.begin_load("unsloth/Z-Image-Turbo-GGUF")
+        media_load_ids.admitted("diffusion", rig.engine, "tab", prior, key = "same settings")
+        assert _txt2img(rig.engine)["engine"] == "mlx" and kept()
+        rig.fit["coexist"] = True
+        assert rig.engine._second_resident is None
+        _img2img(rig.engine)
+        assert kept() and rig.engine._second_resident is rig.diffusers
+    finally:
+        media_load_ids._reset_for_tests()
+
+
 def test_when_both_fit_both_stay_resident_and_txt2img_returns_to_mlx(rig):
     rig.fit["coexist"] = True
     assert _img2img(rig.engine)["engine"] == "diffusers"

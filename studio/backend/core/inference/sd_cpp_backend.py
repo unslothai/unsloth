@@ -36,7 +36,13 @@ from core.inference.diffusion_multigpu import (
     with_load_selection,
 )
 from core.inference.sd_cpp_multigpu import split_for_load
-from core.inference import finished_images, hub_replay, page_read_ahead, sd_cpp_replicas
+from core.inference import (
+    finished_images,
+    hub_replay,
+    media_load_ids,
+    page_read_ahead,
+    sd_cpp_replicas,
+)
 from core.inference.diffusion_families import (
     krea2_raw_checkpoint,
     krea2_sd_cpp_flow_shift,
@@ -6404,6 +6410,8 @@ class SdCppDiffusionBackend:
         if not published:
             self._stop_reserved(server)
             raise SdCppCancelled("sd-server generation was cancelled.")
+        if not same_placement:
+            media_load_ids.forget_key("diffusion")
 
     def _start_replacement(
         self, state: _SdState, server: SdCppServer, cancel: threading.Event, **start_kwargs: Any

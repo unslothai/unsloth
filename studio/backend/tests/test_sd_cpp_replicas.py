@@ -604,7 +604,17 @@ def test_a_primary_restart_takes_the_replicas_down(monkeypatch, tmp_path):
     fresh = rig.factory("/x/sd-server")
     import dataclasses
 
+    from core.inference import media_load_ids
+
+    def kept():
+        return media_load_ids.rejoin("diffusion", b, None, lambda *_: True)
+
+    media_load_ids.admitted("diffusion", b, "tab", None, key = "same settings")
+    b._hand_over_replacement(b._state, old, old, same_placement = True)
+    assert kept()
     b._hand_over_replacement(dataclasses.replace(b._state, server = fresh), fresh, old)
+    assert not kept()  # pressing Load again tries the first placement
+    media_load_ids._reset_for_tests()
     assert b._replicas is None and "replicas" not in b.status()
     rig.wait(lambda: rig.servers[1].stopped and b._stopping_servers == 0)
 

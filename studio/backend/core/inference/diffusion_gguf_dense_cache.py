@@ -11,6 +11,7 @@ import time
 import types
 import weakref
 from typing import Any, Callable, Optional
+from . import media_load_ids
 from .diffusion_compiling import is_compiling as _thread_compiling
 
 ENV = "UNSLOTH_DIFFUSION_GGUF_DENSE_CACHE"
@@ -459,6 +460,9 @@ def release_kept(reason: str, *, refill: bool = True) -> int:
         if not nbytes:
             continue
         invalidate(model)
+        if not refill:
+            for modality in ("diffusion", "video"):
+                media_load_ids.forget_key(modality)
         freed += nbytes
         STATUS.update(state = "pending" if refill else "off", reason = f"released: {reason}")
         if state.logger is not None:
