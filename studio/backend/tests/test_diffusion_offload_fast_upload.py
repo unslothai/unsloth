@@ -153,23 +153,24 @@ class _Adapted(torch.nn.Module):
 
 
 @pytest.mark.parametrize("change", ["taken out", "added"])
-def test_a_lora_change_keeps_the_pinned_copies(fake_pin, change):
+@pytest.mark.parametrize("part", ["transformer", "text_encoder"])
+def test_a_lora_change_keeps_the_pinned_copies(fake_pin, change, part):
     """The hooks stay when a LoRA leaves, so the weights come back under other names."""
-    pipe = _pipe("cpu", "transformer")
-    module = pipe.transformer
+    pipe = _pipe("cpu", "text_encoder", "transformer")
+    module = getattr(pipe, part)
     if change == "taken out":
         for i in range(N_LAYERS):
             module[i] = _Adapted(module[i])
     pipe.enable_model_cpu_offload()
     dm.keep_cpu_weights_on_offload(pipe)
-    _onload(pipe)
+    module._hf_hook.pre_forward(module, torch.zeros(1, 16))
     state = module.__dict__[dm._KEEP_ATTR]
     weights = {id(p) for n, p in module.named_parameters() if "lora" not in n}
     chunks = [buf.data_ptr() for buf, _entries in state["pin_layout"]]
     assert chunks
     for i in range(N_LAYERS):
         module[i] = module[i].base_layer if change == "taken out" else _Adapted(module[i])
-    _onload(pipe)
+    module._hf_hook.pre_forward(module, torch.zeros(1, 16))
     named = {n: p for n, p in module.named_parameters() if "lora" not in n}
     assert {id(p) for p in named.values()} == weights
     assert all(state["owner"][n] is p for n, p in named.items())
