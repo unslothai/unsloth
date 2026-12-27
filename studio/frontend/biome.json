@@ -247,22 +247,12 @@
                 "strictCase": false,
                 "conventions": [
                   {
-                    "selector": { "kind": "objectLiteralMember" },
-                    "formats": [
-                      "camelCase",
-                      "PascalCase",
-                      "CONSTANT_CASE",
-                      "snake_case"
-                    ]
+                    "selector": { "kind": "objectLiteralProperty" },
+                    "formats": ["camelCase", "snake_case"]
                   },
                   {
-                    "selector": { "kind": "typeMember" },
-                    "formats": [
-                      "camelCase",
-                      "PascalCase",
-                      "CONSTANT_CASE",
-                      "snake_case"
-                    ]
+                    "selector": { "kind": "typeProperty" },
+                    "formats": ["camelCase", "snake_case"]
                   }
                 ]
               }

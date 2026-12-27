@@ -12,7 +12,7 @@ const tscPath = join(root, "node_modules", "typescript", "bin", "tsc");
 const ansi = /\x1b\[[0-?]*[ -/]*[@-~]/g;
 
 const tscSteps = [["-b", "--pretty", "false"]];
-// Not `bun --check`, -b, -p or `--pretty false`: Bun reads these as its own.
+// Not `bun --check`, -b, -p or `--pretty false`: Bun misreads these.
 const bunSteps = [["check", "--build", "--no-pretty"]];
 if (withTests) {
   tscSteps.push(["-p", "tsconfig.test.json", "--pretty", "false"]);
