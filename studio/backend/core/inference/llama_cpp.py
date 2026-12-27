@@ -37488,6 +37488,11 @@ class LlamaCppBackend:
             s.bind(("127.0.0.1", 0))
             return s.getsockname()[1]
 
+    def _take_new_port(self) -> None:
+        self._port = self._find_free_port()
+        recovering = getattr(_AUTO_RECOVERY_LOAD, "active", False)
+        self._crash_recovery_url = self.base_url if recovering else None
+
     @staticmethod
     def _health_listener_is_ours(
         process,
@@ -38624,7 +38629,7 @@ class LlamaCppBackend:
         self._diffusion_visual_bin = visual_bin
 
         self._kill_process()
-        self._port = self._find_free_port()
+        self._take_new_port()
         # 0 lets the visual server auto-size context to VRAM, up to the training context; an in-range n_ctx overrides.
         maxtok = n_ctx if (n_ctx and 0 < n_ctx <= 65536) else 0
         # An old shim has no --ngl, so the split must be dropped.
@@ -44912,7 +44917,7 @@ class LlamaCppBackend:
                     logger.info("Load cancelled before server start")
                     return False
 
-                self._port = self._find_free_port()
+                self._take_new_port()
 
                 ctx_override = parse_ctx_override(extra_args)
                 requested_ctx = resolve_requested_ctx(extra_args, n_ctx)
