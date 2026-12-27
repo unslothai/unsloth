@@ -664,12 +664,24 @@ def _ordinals_without_torch_kernels() -> set[int]:
         return set()
 
 
+def _kernels_for_several_arches() -> bool:
+    try:
+        import torch
+
+        from utils.hardware import hardware as hw
+        return bool(hw.IS_ROCM) and len(hw._torch_kernel_pack_arches(torch) or ()) > 1
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def rocm_card_with_torch_kernels() -> Optional[int]:
     missing = _ordinals_without_torch_kernels()
-    if not missing:
-        return None
-    if 0 not in missing:
-        return 0
+    # With packs for several arches, installed for unlike cards, the first card may be the smallest.
+    if not _kernels_for_several_arches():
+        if not missing:
+            return None
+        if 0 not in missing:
+            return 0
     try:
         import torch
 

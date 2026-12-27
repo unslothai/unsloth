@@ -103,6 +103,16 @@ def test_a_discrete_card_beats_an_integrated_one_with_more_memory(host):
     assert dd.auto_cuda_ordinal_for_load() == 1
 
 
+def test_with_kernels_for_both_cards_the_one_with_more_free_memory_is_used(host, monkeypatch):
+    host(REPORTED, ["gfx1030", "gfx1102"])
+    assert dd.auto_cuda_ordinal_for_load() == 1
+    free = {0: 8 * GIB, 1: 2 * GIB, 2: 24 * GIB}
+    monkeypatch.setattr(sys.modules["torch"].cuda, "mem_get_info", lambda o: (free[o], 16 * GIB))
+    assert dd.auto_cuda_ordinal_for_load() == 0
+    for picked in (0, 1):
+        dd.refuse_card_without_torch_kernels(picked)
+
+
 def test_no_card_with_kernels_is_refused_with_the_fix(host):
     from core.inference.video import assert_video_precision_available
 
