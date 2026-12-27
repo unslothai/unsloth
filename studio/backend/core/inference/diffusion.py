@@ -2466,6 +2466,7 @@ class _LoadState:
     # Unified memory only: frees the text encoders during each denoise.
     te_releaser: Any = None
     load_notice: Optional[str] = field(default_factory = take_damaged_file_notice)
+    discovered_encoders: Optional[dict] = field(default_factory = dict, repr = False)
 
 
 @dataclass
@@ -12817,8 +12818,15 @@ class DiffusionBackend:
         text_encoder_quant_requested = text_encoder_quant
         from .diffusion_comfy_components import active_component_overrides
 
+        discovered_encoders = {}
         discovered_components = active_component_overrides()
         if discovered_components is not None and discovered_components.discovered:
+            from .same_media_load import encoder_stamps
+
+            # Remember the files before reading their weights. The request does not name them.
+            discovered_encoders = encoder_stamps(
+                ref.spec for ref in discovered_components.files.values()
+            )
             text_encoder_quant_requested = discovered_components.te_quant_request
         text_encoder_quant, text_encoder_quant_auto = resolve_te_quant_request(
             text_encoder_quant, getattr(fam, "te_quant_auto", None)
@@ -17067,6 +17075,7 @@ class DiffusionBackend:
                         gguf_filename = own.filename if own is not None else gguf_filename,
                         picked_kind = "single_file" if own is not None else None,
                         component_files = _active_component_summary(),
+                        discovered_encoders = discovered_encoders,
                         variant_hint = _image_variant_hint(
                             fam.name,
                             Path(single_file_path).name if single_file_path else None,
