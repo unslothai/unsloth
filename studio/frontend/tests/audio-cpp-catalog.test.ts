@@ -831,7 +831,7 @@ test("an Audio GGUF pick downloads its quant as the standard variant job", () =>
   assert.match(page, /ggufVariant: meta\.ggufVariant,/);
   const staged = readSrc("features/hub/download-manager/use-staged-download.ts");
   assert.match(staged, /entry\.ggufVariant \?\? scopedVariant\(scopeId\)/);
-  assert.match(staged, /variant: variantOf\(entry\),/);
+  assert.match(staged, /const variant = variantOf\(entry\);[\s\S]*?repoId: entry\.repoId,\s+variant,/);
 });
 
 test("recommended speech and music picks are refused when the runtime cannot run them", () => {

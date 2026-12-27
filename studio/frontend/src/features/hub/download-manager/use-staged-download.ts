@@ -206,7 +206,7 @@ export function useStagedDownload({
         },
         cancel: (entry) => {
           const { job } = entryJob(useDownloadManagerStore.getState(), entry, variantOf(entry));
-          if (job && ours.current.has(jobId(job))) void downloadManager.cancel(job.key);
+          if (job?.state === "running" && ours.current.has(jobId(job))) void downloadManager.cancel(job.key);
         },
         isBlocked,
         // Listeners are per repo; sibling variants must not advance the queue.
