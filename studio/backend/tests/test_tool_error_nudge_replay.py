@@ -181,7 +181,6 @@ _STUDIO = "mcp__unsloth__"
     ],
 )
 def test_a_refused_picture_clip_or_sound_is_not_tried_with_other_tools(name, media):
-    """A small model answered a refused picture with an edit of app.py."""
     if name.startswith("mcp__"):
         tool = {"name": name.split("__")[2]}
         tool_facts.note_mcp_tool(name, tool, studio = name.startswith(_STUDIO))
@@ -193,15 +192,13 @@ def test_a_refused_picture_clip_or_sound_is_not_tried_with_other_tools(name, med
     assert seen["content"].startswith(refusal)
     assert ("different approach" in seen["content"]) is not media
     assert ("tell the user in plain words" in seen["content"]) is media
-    # A replay sends the same bytes, once, and the note never counts as the tool's own output.
-    tool_facts._mcp_media.discard(name)  # The server is gone, or Studio has restarted.
+    tool_facts._mcp_media.discard(name)
     once = restore_replayed_tool_results([_saved(completion)])
     assert once == [seen] == restore_replayed_tool_results(once)
     assert own_output(seen["content"]) == refusal
 
 
 def _saved(completion) -> dict:
-    """The page keeps the end event and sends its suffix back beside the result."""
     ended = completion.tool_end_payload()
     message = {**completion.model_message(), "content": ended["result"]}
     if suffix := ended["provenance"].get("model_suffix"):

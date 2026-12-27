@@ -169,7 +169,6 @@ def _picture(prompt, **settings):
     [
         ([[_picture(f"p{n}")] for n in range(9)], 2),
         ([[_picture(f"a{n}"), _picture(f"b{n}")] for n in range(9)], 4),
-        # Each call is corrected, so the model gets a few more.
         ([[_picture("p", width = 512 + 16 * n)] for n in range(9)], 4),
     ],
 )

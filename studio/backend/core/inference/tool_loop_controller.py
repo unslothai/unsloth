@@ -345,7 +345,7 @@ class ToolCallCompletion:
 
         content = strip_result_for_model(self.result, self.decision.tool_name)
         if self.is_error:
-            # A replay finds this suffix in the saved chat, so it never depends on today's tools.
+            # Replays read this suffix from the saved chat, never from today's tools.
             content += self.decision.provenance.get("model_suffix") or TOOL_ERROR_NUDGE
         message: dict[str, Any] = {
             "role": "tool",
@@ -1206,7 +1206,6 @@ _TIMED_OUT = re.compile(r"^Execution timed out after \d+ seconds\.$", re.M)
 _SAME_FAILURES = 10
 _SAME_RESULTS = 200
 _SAME_ERRORS = 30
-# Refusals with one message that corrected calls may collect before the next one ends the tool calls.
 _MEDIA_CORRECTIONS = 3
 _MEDIA_WORDING = frozenset({"prompt", "negative_prompt", "seed", "text", "lyrics"})
 # An MCP tool that may change something is exempt; for Studio's own look-ups a short result counts too.
@@ -1614,7 +1613,6 @@ class ToolLoopController:
         self._nothing_new = 0
         self._errors: set[tuple[str, int]] = set()
         self._same_errors = 0
-        # (message, settings) of the media calls refused in this batch and in the last one with any.
         self._media_refused: set[tuple[int, str]] = set()
         self._media_refused_before: set[tuple[int, str]] = set()
         self._media_refusals = 0
@@ -2123,13 +2121,11 @@ class ToolLoopController:
         return {m for m, _ in self._media_refused} == {m for m, _ in self._media_refused_before}
 
     def _media_refused_again(self, decision: ToolCallDecision, output: int, text: str) -> bool:
-        """Whether this batch only repeats the refusals the model already saw."""
-        # Other words for the same picture correct nothing, unless the message is about them.
+        # Wording changes correct nothing unless the refusal names that setting.
         settings = {
             k: v for k, v in decision.arguments.items() if k not in _MEDIA_WORDING or k in text
         }
         self._media_refused.add((output, canonical_tool_call_key(decision.tool_name, settings)))
-        # A later call of the batch may still work.
         if self._batch_last_id not in (None, "", decision.tool_call_id):
             return False
         return self._media_refused <= self._media_refused_before or (

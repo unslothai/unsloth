@@ -1753,7 +1753,6 @@ _REFUSED = "Error: no downloaded image model matches 'org/model'."
 @pytest.mark.parametrize(
     ("steps", "ends"),
     [
-        # Another prompt each time, the same refusal: the user hears it after the second.
         ([("generate_image", _REFUSED)], False),
         ([("generate_image", _REFUSED), ("generate_image", _REFUSED)], True),
         ([("generate_image", _REFUSED), ("generate_image", "Error: busy.")], False),
@@ -1776,7 +1775,6 @@ def test_a_picture_refused_twice_the_same_way_ends_the_tool_calls(steps, ends):
             result,
         )
     assert controller.force_final_answer is ends
-    # Without the note a small model writes the same call once more, as its answer.
     note = tool_facts.MEDIA_GIVES_UP_NOTE
     assert completion.model_message()["content"].endswith(note) is ends
 
@@ -1793,7 +1791,6 @@ _TOO_LONG = "Error: the prompt is too long."
         ([[({}, _REFUSED)], [({}, _REFUSED), ({}, "made")]], False),
         ([[({"width": 1000}, _REFUSED)], [({"width": 1024}, _REFUSED)]], False),
         ([[({}, _TOO_LONG)], [({"prompt": "q"}, _TOO_LONG)]], False),
-        # The user's answers are not failures of the tool.
         ([[({}, "answered")], [({"prompt": "q"}, "answered")]], False),
         ([[({}, _REFUSED)], [({}, "answered")]], False),
         ([[({}, _REFUSED)], [({}, "expired")]], False),
