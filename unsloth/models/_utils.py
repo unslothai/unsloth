@@ -16059,12 +16059,10 @@ def _auto_offload_host_bytes(layers, indices):
 
 
 def _within_host_ram(plan, layers, reserve, budget):
-    """`plan(reserve)` returns (layers to move, room): the plan for the most GPU memory whose layers host RAM holds."""
     best = plan(reserve)
     if budget is None or _auto_offload_host_bytes(layers, best[0]) <= budget:
         return best
     low, high, best = 0, reserve, ([], plan(0)[1])
-    # Down to 4 MiB: the caller reads the free GPU memory from the reserve that was planned.
     while high - low > 4 * 1024**2:
         middle = (low + high) // 2
         tried = plan(middle)
@@ -16109,7 +16107,6 @@ def _auto_block_swap_indices(
     step = None,
     keep = (),
 ):
-    """With `step` set, a batch that cannot fit raises instead of warning. A plan includes the layers in `keep`."""
     if auto_swap_indices is None:
         raise ImportError(
             "Unsloth: offload_layers = 'auto' needs a newer unsloth_zoo. "
@@ -17969,7 +17966,6 @@ def replan_auto_offload_for_trainer(trainer):
                 args = args,
                 options = options,
                 step = step,
-                # checkpoint_skip_layers chose among the rest.
                 keep = old,
             )
             indices = indices or old

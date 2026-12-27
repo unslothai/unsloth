@@ -186,7 +186,6 @@ def test_the_plan_for_host_ram_tells_the_room_it_leaves(monkeypatch, wanted_gib,
     picks, room = U._within_host_ram(plan, None, wanted_gib * GIB, int(ram_gib * GIB))
     assert len(picks) == moved and len(calls) <= 20
     if moved:
-        # A lower number would refuse a step that fits.
         assert 0 <= (1 + moved) * GIB - room <= 4 * 1024**2
 
 

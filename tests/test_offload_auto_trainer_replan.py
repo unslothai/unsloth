@@ -685,7 +685,6 @@ def test_host_ram_takes_as_many_layers_as_it_holds(budget, moved, capsys):
     said = capsys.readouterr().out
     assert ("nothing is swapped" in said) is (moved == 0)
     assert ("2 of 8 decoder layers move there" in said) is (moved == 2)
-    # What the moved layers leave is still short of the step.
     assert (f"still {7 - moved:.2f} GiB short" in said) is (moved == 2)
 
 
