@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ROCm: a failed image load stamps its error before it releases its memory, releases the pinned host cache before
-the device sync, and the next load waits for that release (RX 7900 XTX, 15 GB host, Krea-2-Turbo setup OOM)."""
-
 import sys
 import threading
 import types
@@ -51,7 +48,6 @@ def _failing_run_load(
     hip,
     env = None,
 ):
-    """``_run_load`` whose load raises; returns the ordered cleanup events and the backend."""
     monkeypatch.setitem(sys.modules, "torch", _torch(hip))
     if env is None:
         monkeypatch.delenv("UNSLOTH_DIFFUSION_ROCM_DEFERRED_FAILURE_CLEANUP", raising = False)
@@ -80,6 +76,7 @@ def _failing_run_load(
     monkeypatch.setattr(DiffusionBackend, "load_pipeline", _load)
     monkeypatch.setattr(dmod, "clear_gpu_cache", _clear)
     monkeypatch.setattr(mem, "release_pinned_host_memory", _pinned)
+    monkeypatch.setattr(dmod, "release_pinned_host_memory", _pinned)
     monkeypatch.setattr(
         mem, "reclaim_host_memory", lambda logger = None: events.append(("reclaim", None))
     )
@@ -97,7 +94,6 @@ def _failing_run_load(
 def test_rocm_failed_load_stamps_the_error_before_releasing_memory(monkeypatch):
     events, backend = _failing_run_load(monkeypatch, hip = True)
     assert "refusing the load" in backend._loading.error
-    # every release step ran after the client could read the error
     assert events and all(stamped is not False for _name, stamped in events), events
     names = [name for name, _ in events]
     assert "release_pinned" in names
@@ -153,8 +149,61 @@ def test_a_raising_release_still_lets_the_next_load_run(monkeypatch):
 def test_cuda_and_the_kill_switch_keep_the_inline_cleanup(monkeypatch, hip, env):
     events, backend = _failing_run_load(monkeypatch, hip = hip, env = env)
     assert "refusing the load" in backend._loading.error
-    # as before: one device cleanup, before the error is stamped, and no pinned-cache release here
-    assert events == [("clear_gpu_cache", False)]
+    # one device cleanup, then torch's cached page-locked blocks, before the error is stamped
+    assert events == [("clear_gpu_cache", False), ("release_pinned", False)]
+
+
+def test_a_load_that_fails_after_its_pins_started_returns_the_locked_ram(
+    fake_runtime, tmp_path, monkeypatch
+):
+    """Windows pins in blocks that torch's allocator keeps cached until released."""
+    import gc
+    import weakref
+
+    (tmp_path / "model.gguf").write_bytes(b"x")
+    copies: list = []
+    alive_at_release: list = []
+
+    class _Block:
+        pass
+
+    class _Pinner:
+        idle = False
+
+        def __init__(self):
+            self.block, self.stopped = _Block(), False
+            self.cycle = self  # as the offload hooks: only a collection frees it
+            copies.append(weakref.ref(self.block))
+
+        def start(self):
+            pass
+
+        def stop(self, timeout = None):
+            self.stopped = True
+
+    def _apply(pipe, *_a, **_k):
+        setattr(pipe, mem._PENDING_PINS_ATTR, [_Pinner()])
+        raise RuntimeError("placement boom")
+
+    monkeypatch.setattr(dmod, "apply_memory_plan", _apply)
+    monkeypatch.setattr(dmod, "clear_gpu_cache", gc.collect)
+    monkeypatch.setattr(
+        dmod,
+        "release_pinned_host_memory",
+        lambda: alive_at_release.append([ref() is not None for ref in copies]),
+    )
+    gc.disable()
+    try:
+        with pytest.raises(RuntimeError, match = "placement boom"):
+            DiffusionBackend().load_pipeline(
+                str(tmp_path),
+                gguf_filename = "model.gguf",
+                family_override = "z-image",
+                base_repo = "base/repo",
+            )
+    finally:
+        gc.enable()
+    assert alive_at_release == [[False]]
 
 
 def test_inner_cleanup_is_left_to_the_requesting_caller_on_rocm(
@@ -188,7 +237,7 @@ def test_inner_cleanup_is_left_to_the_requesting_caller_on_rocm(
         _load()
     finally:
         flc.reset(token)
-    assert cleared == [1]  # _run_load releases it after stamping the error
+    assert cleared == [1]
 
 
 from .test_diffusion_backend import fake_runtime  # noqa: E402,F401 - fixture

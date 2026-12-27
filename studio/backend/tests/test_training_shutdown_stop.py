@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A server shutdown asks a running training job to stop and save before anything is killed."""
-
 from __future__ import annotations
 
 import threading
@@ -67,7 +65,7 @@ def test_a_running_job_is_stopped_with_save_and_waited_for(backend, monkeypatch)
     assert backend.stop_for_shutdown(timeout = 5) is True
     elapsed = time.monotonic() - t0
     assert calls == [{"save": True, "expected_job_id": "job_1"}]
-    # Returning before the worker is gone would mean the caller kills a mid-save worker.
+    # Returning early would let the caller kill a mid-save worker.
     assert not proc.is_alive()
     assert 0.2 <= elapsed < 4
 
@@ -109,7 +107,6 @@ def test_a_refused_stop_is_reported(backend, monkeypatch):
 
 
 def _pump(backend, seconds: float) -> threading.Event:
-    """A pump still writing the run record for ``seconds`` after the worker is gone."""
     written = threading.Event()
     backend._pump_thread = threading.Thread(
         target = lambda: (time.sleep(seconds), written.set()), daemon = True
@@ -119,7 +116,7 @@ def _pump(backend, seconds: float) -> threading.Event:
 
 
 def test_a_worker_that_exited_still_waits_for_the_run_record(backend, monkeypatch):
-    # Left running, the row is rewritten to an error on the next start, losing the stopped status.
+    # A row left running becomes an error on next start, losing the stopped status.
     proc = _running(backend)
     proc.alive = False
     written = _pump(backend, 0.6)
@@ -142,7 +139,7 @@ def test_the_stop_waits_for_the_run_record_after_the_worker_exits(backend, monke
 
 
 def test_a_lingering_worker_is_not_held_for_its_pump(backend, monkeypatch):
-    # The pump cannot exit while the worker lives, so waiting on it would burn the whole budget.
+    # The pump cannot exit while the worker lives, so waiting on it would burn the budget.
     _running(backend)
     _pump(backend, 30)
     _record_stop(

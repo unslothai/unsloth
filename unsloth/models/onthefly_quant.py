@@ -1,29 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""On-the-fly low-bit loads from a 16-bit checkpoint, selected by a string flag:
-
-- `load_in_4bit = "nvfp4"` / `"mxfp4"`: W4A16. Every eligible `nn.Linear` is quantized as its weight arrives
-  from the checkpoint (one layer of 16-bit resident at a time) and becomes `_UnslothNVFP4Linear`, the frozen
-  packed layer pre-quantized NVFP4 checkpoints already use; LoRA runs on top through the W4A16 kernels in
-  `unsloth.kernels.nvfp4`. 16-bit routed-expert stacks (transformers 5 MoE) are quantized the same way by
-  unsloth_zoo's expert quantizer. What NF4 keeps in 16 bit stays 16 bit here (SKIP_QUANTIZATION_MODULES,
-  output heads, embeddings, routers).
-- `load_in_4bit = "nf4"`: the same as `load_in_4bit = True` (bitsandbytes NF4).
-- `load_in_8bit = "fp8"` / `"fp8_block"`: aliases of `load_in_fp8 = True` / `"block"`.
-- `load_in_8bit = "int8"`: the rotated int8 frozen LoRA base (`float8_training = "int8_lora"`): a 16-bit load
-  whose LoRA base GEMMs run as block-Hadamard rotated int8 (unsloth.kernels.int8_lora).
-- `load_in_8bit = "bnb"` / `"bitsandbytes"` / `"llm.int8"`: bitsandbytes LLM.int8, always.
-- `load_in_8bit = True` (with `load_in_4bit = False`): bitsandbytes LLM.int8, except for LoRA on a 16-bit
-  checkpoint on a GPU class whose int8_lora_rotated gate is measured (precision/recipes.py: sm80, sm89, sm120
-  today), which runs `"int8"` instead and says so once.
-  `UNSLOTH_LOAD_IN_8BIT_AUTO=0` keeps bitsandbytes. Without a usable bitsandbytes (the same probe as
-  unsloth/bnb_shim) it loads fp8 instead (load_in_fp8 = True) where this GPU can, else the loader's LLM.int8
-  refusal stands.
-
-`load_in_4bit = True` is untouched.
-
-UNSLOTH_FP4_CACHE=1 keeps FP4 conversions on disk for later loads (UNSLOTH_FP4_CACHE_DIR); expert stacks are not cached.
-"""
+"""On-the-fly low-bit loads from a 16-bit checkpoint, selected by string load_in_4bit / load_in_8bit flags."""
 
 import contextlib
 import contextvars
@@ -48,6 +25,8 @@ __all__ = [
     "onthefly_fp4_active",
     "onthefly_fp4_planner_inputs",
     "onthefly_fp4_block_swap_planner",
+    "experts_packed_while_loading",
+    "no_expert_packing",
 ]
 
 
@@ -74,8 +53,7 @@ _FP8_NAMES = {
 }
 _INT8_NAMES = ("int8", "int8_rotated", "rotated_int8", "int8_lora")
 _BNB8_NAMES = ("bnb", "bnb_int8", "bnb_8bit", "bitsandbytes", "llm.int8", "llm_int8")
-# load_in_8bit = True picks the int8 base on GPU classes whose int8_lora_rotated gate (precision/recipes.py) is
-# measured ("explicit" / "named"); refused and unprobed classes keep bitsandbytes.
+# int8_lora_rotated gate values (precision/recipes.py) for which load_in_8bit = True picks the int8 base.
 _INT8_AUTO_GATES = ("explicit", "named")
 AUTO_8BIT_ENV = "UNSLOTH_LOAD_IN_8BIT_AUTO"
 _CONFIG_OPTIONS = ("cache_dir", "local_files_only", "subfolder", "proxies")
@@ -90,10 +68,10 @@ _ASYNC_ENV = "HF_DEACTIVATE_ASYNC_LOAD"  # transformers 5: load parameters on th
 _QUANT_DEVICES = ("cuda", "xpu")
 
 _ACTIVE = contextvars.ContextVar("unsloth_onthefly_fp4", default = None)
+_EXPERTS_LOADING = contextvars.ContextVar("unsloth_experts_packed_while_loading", default = None)
 # Set while a load that settled on bitsandbytes 8-bit runs, so nested from_pretrained calls do not re-decide.
 _BNB8_KEPT = contextvars.ContextVar("unsloth_bnb8_kept", default = False)
-# Set while transformers 5 finalizes a load: it materializes missing / mismatched weights through setattr as
-# uninitialized storage and initializes them afterwards, so those stay dense until _finalize quantizes them.
+# Set while transformers 5 finalizes a load: weights it has yet to initialize stay dense until _finalize.
 _DEFER = contextvars.ContextVar("unsloth_onthefly_fp4_defer", default = False)
 _STATS = {
     "linear": 0,
@@ -113,13 +91,50 @@ def onthefly_fp4_active():
 
 
 def onthefly_fp4_stats(reset = False):
-    """Counts of the last loads: FP4 linears, FP4 expert stacks, eligible-looking linears kept 16 bit, and
-    linears quantized after the load (weights not assigned through the loader)."""
     out = dict(_STATS)
     if reset:
         for k in _STATS:
             _STATS[k] = 0
     return out
+
+
+@contextlib.contextmanager
+def experts_packed_while_loading(load_in_fp8 = False, full_finetuning = False):
+    if (load_in_fp8 in (False, None) and not os.environ.get(EXPERTS_ENV, "").strip()) or not (
+        _install_hooks()
+    ):
+        yield None
+        return
+    state = {"load_in_fp8": load_in_fp8, "full_finetuning": full_finetuning, "count": 0}
+    token = _EXPERTS_LOADING.set(state)
+    try:
+        yield state
+    finally:
+        _EXPERTS_LOADING.reset(token)
+
+
+@contextlib.contextmanager
+def no_expert_packing():
+    token = _EXPERTS_LOADING.set(None)
+    try:
+        yield
+    finally:
+        _EXPERTS_LOADING.reset(token)
+
+
+def packed_experts_of_this_load():
+    """(stacks packed by the running load, their format), counted once."""
+    state = _EXPERTS_LOADING.get() or {}
+    return state.pop("count", 0), state.get("format")
+
+
+def _experts_format_while_loading(model):
+    state = _EXPERTS_LOADING.get()
+    if state is None or _ACTIVE.get() is not None:
+        return None
+    from .packed_expert_loader import experts_format_while_loading
+
+    return experts_format_while_loading(model, state["load_in_fp8"], state["full_finetuning"])
 
 
 def _norm(value):
@@ -132,8 +147,7 @@ def normalize_lowbit_flags(
     load_in_fp8 = False,
     full_finetuning = False,
 ):
-    """(load_in_4bit, load_in_8bit, load_in_fp8, fp4_format) with every string spelling resolved.
-    Booleans pass through unchanged; an unknown string raises instead of turning on bitsandbytes."""
+    """Resolves string spellings; an unknown string raises instead of turning on bitsandbytes."""
     fmt = None
     if isinstance(load_in_4bit, str):
         name = _norm(load_in_4bit)
@@ -268,7 +282,15 @@ def _int8_auto_config_reason(
             config = read(True)
         except Exception:
             return "its config could not be read"
-    if getattr(config, "quantization_config", None) is not None:
+    from .modelopt_fp8 import attach_hf_quant_config
+
+    if getattr(config, "quantization_config", None) is not None or attach_hf_quant_config(
+        config,
+        token = arguments.get("token", None),
+        model_name = name,
+        revision = arguments.get("revision", None),
+        hub_kwargs = dict(options, local_files_only = True) if offline else options,
+    ):
         return "the checkpoint is pre-quantized"
     try:
         # FastModel routes text-diffusion models to FastDiffusionModel, which has no int8 / fp8 LoRA base.
@@ -294,8 +316,7 @@ def _int8_auto_config_reason(
 
 
 def _explicit_4bit(arguments):
-    """A 4-bit load the caller asked for: True or any string spelling ('nf4', 'nvfp4', even an unknown one,
-    which normalize_lowbit_flags then rejects). The load_in_4bit = True default is not a request."""
+    """The load_in_4bit = True default is not a request; unknown strings count and are rejected later."""
     if "load_in_4bit" not in arguments:
         return False
     value = arguments["load_in_4bit"]
@@ -329,8 +350,7 @@ def _fp8_fallback_reason(arguments, extra):
 
 
 def _fp8_fallback_device_reason(device = None):
-    """The frozen_fp8_rowwise recipe gate plus what the on-the-fly load_in_fp8 loader itself requires
-    (loader_utils._get_fp8_mode_and_check_settings) and a working row-wise fp8 _scaled_mm."""
+    """Checks the frozen_fp8_rowwise gate, the load_in_fp8 loader's requirements and a working row-wise _scaled_mm."""
     if not torch.cuda.is_available() or _is_rocm_torch() or not torch.version.cuda:
         return "not an NVIDIA CUDA GPU"
     device = torch.device("cuda") if device is None else torch.device(device)
@@ -371,8 +391,7 @@ def _fp8_fallback_device_reason(device = None):
 
 
 def _bnb8_unavailable_reason():
-    """Why bitsandbytes LLM.int8 cannot run here, with the same probe the bitsandbytes stand-in uses
-    (unsloth/bnb_shim): the stand-in is active, the package is not installed, or its native library does not load."""
+    """Uses the same probe as unsloth/bnb_shim."""
     try:
         from .. import bnb_shim
     except Exception:
@@ -387,6 +406,15 @@ def _bnb8_unavailable_reason():
     except Exception:
         return None
     return None
+
+
+def _stand_in_runs_int8():
+    """The stand-in's own LLM.int8 layers (the Windows default) load any model on any GPU: no fp8 in their place."""
+    try:
+        from .. import bnb_shim
+        return bnb_shim.is_shim() and bnb_shim.int8_layers_enabled()
+    except Exception:
+        return False
 
 
 def _auto_8bit_common_reason(arguments, extra):
@@ -430,8 +458,6 @@ _AUTO_16BIT_FREE_FRACTION = 0.85
 
 
 def _checkpoint_16bit_bytes(arguments, extra):
-    """Bytes of the checkpoint's weights in 16 bit, from safetensors metadata (local files, the HF cache or the
-    Hub), else None."""
     import glob
     import json
 
@@ -506,9 +532,7 @@ def resolve_int8_8bit(
     var_keyword = "kwargs",
     auto = True,
 ):
-    """load_in_8bit = 'int8' (and True where the rotated int8 base is the measured pick) -> a 16-bit load with
-    float8_training = 'int8_lora'. Edits `arguments` (BoundArguments.arguments) in place; returns 'int8' when it
-    did, 'bnb' when load_in_8bit = True stays bitsandbytes, else None. auto = False keeps True as bitsandbytes."""
+    """Edits `arguments` in place; returns 'int8', 'fp8' or 'bnb' (True stays bitsandbytes), else None."""
     l8 = arguments.get("load_in_8bit", None)
     if isinstance(l8, str) and _norm(l8) in _INT8_NAMES:
         explicit = True
@@ -549,7 +573,11 @@ def resolve_int8_8bit(
         why = _int8_auto_reason(arguments, extra)
         if why is not None:
             missing = _bnb8_unavailable_reason()
-            if missing is None or _auto_8bit_common_reason(arguments, extra) is not None:
+            if (
+                missing is None
+                or _stand_in_runs_int8()
+                or _auto_8bit_common_reason(arguments, extra) is not None
+            ):
                 return "bnb"
             return _bnb8_missing_fallback(arguments, extra, missing, why)
     arguments["load_in_8bit"] = False
@@ -568,9 +596,6 @@ def resolve_int8_8bit(
 
 
 def _bnb8_missing_fallback(arguments, extra, missing, int8_why):
-    """load_in_8bit = True without a usable bitsandbytes, LoRA on a 16-bit checkpoint, where the rotated int8 base
-    was not picked: load fp8 (load_in_fp8 = True) when this GPU and torch can, else leave the request to the
-    loader's LLM.int8 refusal. Says once which path it took and why."""
     fp8_why = _fp8_fallback_reason(arguments, extra)
     if fp8_why is None:
         arguments["load_in_8bit"] = False
@@ -594,9 +619,19 @@ def _bnb8_missing_fallback(arguments, extra, missing, int8_why):
     return decision
 
 
+def _note_16bit_experts(loaded, load_in_8bit):
+    """8-bit bases convert Linear layers only: say so when a MoE model keeps its fused experts in 16 bit."""
+    model = loaded[0] if isinstance(loaded, tuple) and loaded else loaded
+    if not isinstance(model, torch.nn.Module):
+        return
+    from .packed_expert_loader import experts_in_16bit_note
+
+    note = experts_in_16bit_note(model, f"load_in_8bit = {load_in_8bit!r}")
+    if note is not None:
+        print(note)
+
+
 def onthefly_lowbit_load(fn):
-    """Decorator for the from_pretrained entry points: resolve string flags, then run the load under
-    `onthefly_fp4_loading` when an FP4 format was asked for. Boolean flags call `fn` unchanged."""
     try:
         signature = inspect.signature(fn)
     except (TypeError, ValueError):
@@ -622,8 +657,7 @@ def onthefly_lowbit_load(fn):
         keep_bnb = isinstance(l8, str) and _norm(l8) in _BNB8_NAMES
         decision = None
         if l8 is True and "load_in_4bit" not in arguments:
-            # load_in_4bit defaults to True, which the loader refuses next to 8-bit: an 8-bit request replaces it,
-            # as the load_in_8bit strings do.
+            # load_in_4bit defaults to True, which the loader refuses next to 8-bit.
             arguments["load_in_4bit"] = False
             args, kwargs = bound.args, bound.kwargs
         if var_keyword is not None:
@@ -632,12 +666,27 @@ def onthefly_lowbit_load(fn):
             if decision in ("int8", "fp8"):
                 args, kwargs = bound.args, bound.kwargs
         if not (keep_bnb or decision == "bnb"):
-            return _load(args, kwargs, bound, arguments, keep_bnb)
+            out = _load(args, kwargs, bound, arguments, keep_bnb)
+            if decision == "int8":
+                _note_16bit_experts(out, l8)
+            return out
+        nested = _BNB8_KEPT.get()
         token = _BNB8_KEPT.set(True)
         try:
-            return _load(args, kwargs, bound, arguments, keep_bnb)
+            out = _load(args, kwargs, bound, arguments, keep_bnb)
         finally:
             _BNB8_KEPT.reset(token)
+        if not nested and not arguments.get("full_finetuning", False):
+            _note_16bit_experts(out, l8)
+        return out
+
+    def _pack_experts(args, kwargs, arguments):
+        if arguments.get("fast_inference", False):
+            return fn(*args, **kwargs)
+        with experts_packed_while_loading(
+            arguments.get("load_in_fp8", False), bool(arguments.get("full_finetuning", False))
+        ):
+            return fn(*args, **kwargs)
 
     def _load(
         args,
@@ -649,7 +698,7 @@ def onthefly_lowbit_load(fn):
         l4 = arguments.get("load_in_4bit", None)
         l8 = arguments.get("load_in_8bit", None)
         if not isinstance(l4, str) and not isinstance(l8, str):
-            return fn(*args, **kwargs)
+            return _pack_experts(args, kwargs, arguments)
         explicit_4bit = "load_in_4bit" in arguments
         l4, l8, fp8, fmt = normalize_lowbit_flags(
             True if l4 is None else l4,
@@ -691,7 +740,7 @@ def onthefly_lowbit_load(fn):
             # load_in_4bit defaults to True: fp8 / bitsandbytes asked through a load_in_8bit string replaces it.
             arguments["load_in_4bit"] = False
         if fmt is None:
-            return fn(*bound.args, **bound.kwargs)
+            return _pack_experts(bound.args, bound.kwargs, arguments)
         with onthefly_fp4_loading(fmt):
             return fn(*bound.args, **bound.kwargs)
 
@@ -735,6 +784,9 @@ def _architecture_skips(config):
     # The per-architecture extras NF4 keeps 16 bit (layers whose kernels read `.weight` as a dense matrix).
     model_types = _model_types(config)
     skip = ["out_proj"] if "falcon_h1" in model_types else []
+    if "falcon_mamba" in model_types:
+        # Its forward computes `self.dt_proj.weight @ x`; the layer is small.
+        skip.append("dt_proj")
     try:
         from unsloth.models.vision import _architecture_skip_modules
         skip += list(_architecture_skip_modules(model_types))
@@ -868,7 +920,15 @@ def _maybe_quantize_experts(experts):
     fmt = experts.__dict__.pop("_unsloth_onthefly_experts_fmt", None)
     if fmt is None:
         return
-    _STATS["experts"] += _quantize_expert_stacks(experts, fmt)
+    _count_experts(_quantize_expert_stacks(experts, fmt))
+
+
+def _count_experts(count):
+    state = _EXPERTS_LOADING.get()
+    if _ACTIVE.get() is None and state is not None:
+        state["count"] = state.get("count", 0) + count
+    else:
+        _STATS["experts"] += count
 
 
 def _quantize_expert_stacks(experts, fmt):
@@ -883,6 +943,8 @@ def _quantize_expert_stacks(experts, fmt):
         p = experts._parameters.get(name)
         if p is not None:
             p._is_hf_initialized = True
+    if _ACTIVE.get() is None:
+        return count
     if count and not experts.__dict__.get("_unsloth_onthefly_fp4_experts"):
         experts.__dict__["_unsloth_onthefly_fp4_experts"] = True
         experts._register_state_dict_hook(_dense_state_dict_hook)
@@ -1099,6 +1161,8 @@ def _prepare(
     except Exception:
         has_expert_quant = False
     marked = []
+    if experts_fmt is not None and has_expert_quant:
+        marked += _mark_experts(model, experts_fmt, skip)
     for name, module in model.named_modules():
         if type(module) is torch.nn.Linear:
             if (
@@ -1114,26 +1178,27 @@ def _prepare(
             if cache is not None:
                 module.__dict__["_unsloth_fp4_cache"] = cache
             marked.append(module)
+    return marked
+
+
+def _mark_experts(
+    model,
+    experts_fmt,
+    skip = (),
+):
+    marked = []
+    for name, module in model.named_modules():
+        stacks = [module._parameters.get(key) for key in ("gate_up_proj", "down_proj")]
+        if not all(type(p) is torch.nn.Parameter and p.dim() == 3 for p in stacks):
             continue
-        params = module._parameters
-        gu, down = params.get("gate_up_proj"), params.get("down_proj")
-        if (
-            experts_fmt is not None
-            and has_expert_quant
-            and isinstance(gu, torch.nn.Parameter)
-            and isinstance(down, torch.nn.Parameter)
-            and gu.dim() == 3
-            and down.dim() == 3
-            and not _name_skipped(name, skip)
-        ):
-            cls = type(module)
-            module.__dict__["_unsloth_fp4_original_class"] = cls
-            module.__dict__["_unsloth_fp4_base_setattr"] = functools.partial(
-                cls.__setattr__, module
-            )
-            module.__dict__["_unsloth_onthefly_experts_fmt"] = experts_fmt
-            module.__class__ = _experts_pending_class(cls)
-            marked.append(module)
+        if _name_skipped(name, skip) or getattr(module, "_unsloth_fp4_pending_experts", False):
+            continue
+        cls = type(module)
+        module.__dict__["_unsloth_fp4_original_class"] = cls
+        module.__dict__["_unsloth_fp4_base_setattr"] = functools.partial(cls.__setattr__, module)
+        module.__dict__["_unsloth_onthefly_experts_fmt"] = experts_fmt
+        module.__class__ = _experts_pending_class(cls)
+        marked.append(module)
     return marked
 
 
@@ -1171,6 +1236,7 @@ def _apply_planned_sizes(
     model,
     fmt,
     stacks_in_place = False,
+    experts_fmt = None,
 ):
     from unsloth.kernels import fp4_quantize
     from unsloth_zoo import packed_experts
@@ -1179,7 +1245,8 @@ def _apply_planned_sizes(
     peak = _MERGE_COPIES * max(_load_transient_by_unit(model, [("", 0)]).values(), default = 0)
     names = {id(module): name for name, module in model.named_modules()}
     row_bytes, expert_bytes, stacks = {}, {}, {}
-    for module in _prepare(model, fmt):
+    marked = _prepare(model, fmt) if fmt is not None else _mark_experts(model, experts_fmt)
+    for module in marked:
         if type(module) is _PendingFP4Linear:
             weight = module._parameters["weight"]
             rows, cols = weight.shape
@@ -1219,6 +1286,13 @@ def _placed_on(device_map, name):
     return device_map.get(name)
 
 
+def _loaded_bytes(model, hf_quantizer, name, tensor):
+    try:
+        return tensor.numel() * hf_quantizer.param_element_size(model, name, tensor)
+    except Exception:
+        return tensor.nbytes
+
+
 def _fp4_device_map(infer):
     @functools.wraps(infer)
     def _get_device_map(
@@ -1229,7 +1303,8 @@ def _fp4_device_map(infer):
         **kwargs,
     ):
         fmt = onthefly_fp4_active()
-        if (
+        experts_fmt = _experts_format_while_loading(model) if isinstance(device_map, str) else None
+        if experts_fmt is None and (
             fmt is None
             or not isinstance(device_map, str)
             or getattr(model.config, "quantization_config", None) is not None
@@ -1243,7 +1318,7 @@ def _fp4_device_map(infer):
             return infer(model, device_map, max_memory, *args, **kwargs)
         try:
             sized = copy.deepcopy(model)
-            peak = _apply_planned_sizes(sized, fmt, stacks_in_place = True)
+            peak = _apply_planned_sizes(sized, fmt, stacks_in_place = True, experts_fmt = experts_fmt)
         except Exception as error:
             print(f"Unsloth: device_map = '{device_map}' places this load in 16 bit ({error}).")
             return infer(model, device_map, max_memory, *args, **kwargs)
@@ -1256,7 +1331,11 @@ def _fp4_device_map(infer):
             free = max(0, free - peak)
             budgets[index] = free if max_memory is None else min(budgets[index], free)
         cards = [d for d in gpus if budgets[d] > 0]
-        tensors = {id(t): t.nbytes for t in [*sized.parameters(), *sized.buffers()]}
+        quantizer = kwargs.get("hf_quantizer", args[0] if args else None)
+        tensors = {
+            id(t): _loaded_bytes(sized, quantizer, name, t)
+            for name, t in [*sized.named_parameters(), *sized.named_buffers()]
+        }
         if (
             cards
             and (len(cards) == 1 or device_map == "sequential")
@@ -1286,22 +1365,25 @@ def _fp4_device_map(infer):
 
 def onthefly_fp4_planner_inputs(model_name, **load_kwargs):
     fmt = onthefly_fp4_active()
-    if fmt is None:
+    if fmt is None and _EXPERTS_LOADING.get() is None:
         return None
 
     def build():
         from unsloth_zoo.device_map_planner import build_meta_model, drop_no_placement_modules
 
         model, hf_quantizer, _ = build_meta_model(model_name, **load_kwargs)
-        if hf_quantizer is None:
-            model.__dict__["_unsloth_load_peak_bytes"] = _apply_planned_sizes(model, fmt)
+        experts_fmt = _experts_format_while_loading(model)
+        if experts_fmt is not None or (fmt is not None and hf_quantizer is None):
+            model.__dict__["_unsloth_load_peak_bytes"] = _apply_planned_sizes(
+                model, fmt, experts_fmt = experts_fmt
+            )
         return model, hf_quantizer, drop_no_placement_modules(model)
 
     return build
 
 
 def onthefly_fp4_block_swap_planner(plan_block_swap):
-    if onthefly_fp4_active() is None:
+    if onthefly_fp4_active() is None and _EXPERTS_LOADING.get() is None:
         return plan_block_swap
     accepted = inspect.signature(plan_block_swap).parameters
     inputs = []
@@ -1354,25 +1436,29 @@ def _routed_linear_parts():
     )
 
 
+def _finalize_experts(model):
+    for module in model.modules():
+        if not getattr(module, "_unsloth_fp4_pending_experts", False):
+            continue
+        _maybe_quantize_experts(module)
+        original = module.__dict__.pop("_unsloth_fp4_original_class", None)
+        if original is not None:
+            object.__setattr__(module, "__class__", original)
+            module.__dict__.pop("_unsloth_fp4_base_setattr", None)
+            experts_fmt = module.__dict__.pop("_unsloth_onthefly_experts_fmt", None)
+            gu = module._parameters.get("gate_up_proj")
+            if experts_fmt is not None and gu is not None and gu.device.type in _QUANT_DEVICES:
+                _count_experts(_quantize_expert_stacks(module, experts_fmt))
+
+
 def _finalize(model, fmt):
-    """After the load: every marked Linear becomes `_UnslothNVFP4Linear`; ones the loader filled in place
-    (not through setattr) are quantized now, layer by layer; still-meta ones go back to nn.Linear."""
+    """Linears the loader filled in place (not through setattr) are quantized here; still-meta ones revert."""
     _UnslothNVFP4Linear, _patch_peft, _forward = _routed_linear_parts()
     count = 0
     pending = skipped = 0
     caches = {}
+    _finalize_experts(model)
     for module in model.modules():
-        if getattr(module, "_unsloth_fp4_pending_experts", False):
-            _maybe_quantize_experts(module)
-            original = module.__dict__.pop("_unsloth_fp4_original_class", None)
-            if original is not None:
-                object.__setattr__(module, "__class__", original)
-                module.__dict__.pop("_unsloth_fp4_base_setattr", None)
-                experts_fmt = module.__dict__.pop("_unsloth_onthefly_experts_fmt", None)
-                gu = module._parameters.get("gate_up_proj")
-                if experts_fmt is not None and gu is not None and gu.device.type in _QUANT_DEVICES:
-                    _STATS["experts"] += _quantize_expert_stacks(module, experts_fmt)
-            continue
         if type(module) is not _PendingFP4Linear:
             continue
         pending += 1
@@ -1405,7 +1491,7 @@ def _finalize(model, fmt):
         module.__dict__.pop("_unsloth_onthefly_name", None)
         module.__dict__.pop("_unsloth_fp4_cache", None)
         module.__class__ = _UnslothNVFP4Linear
-        module.forward = _forward.__get__(module)
+        module.__dict__.pop("forward", None)
         # No compressed-tensors scheme here: PEFT merges / SVD inits decode with Unsloth's own kernels.
         module.dequantize_ = _dequantize_onthefly_.__get__(module)
         module._unsloth_onthefly_fp4 = True
@@ -1444,7 +1530,7 @@ _PACKED_KEYS = ("weight_packed", "weight_scale", "weight_global_scale")
 def _is_packed_stack(p):
     return (
         isinstance(p, torch.Tensor)
-        and type(p) is not torch.nn.Parameter
+        and type(p) not in (torch.Tensor, torch.nn.Parameter)
         and hasattr(p, "dequantize")
     )
 
@@ -1460,8 +1546,7 @@ def _dense_weight(module):
 
 
 def _dequantize_onthefly_(module):
-    """Turn an on-the-fly FP4 layer into a plain nn.Linear holding the weight it decodes to (PEFT merge_and_unload,
-    PiSSA / OLoRA / LoftQ inits). compressed-tensors' decompressor skips modules without a quantization scheme."""
+    """For PEFT merges and inits: compressed-tensors' decompressor skips modules without a quantization scheme."""
     if "_unsloth_fp8_lora" in module.__dict__:
         # The int8 base decodes packed codes and may offload weight_packed to host RAM; restore and detach first.
         from unsloth.kernels.fp8_lora import detach_fp8_lora_base
@@ -1479,9 +1564,7 @@ def _dequantize_onthefly_(module):
 
 
 def _dense_state_dict_hook(module, state_dict, prefix, local_metadata):
-    """Inside save_pretrained only: the packed tensors become the dense `weight` (or expert stack) they decode
-    to, moved to the CPU one layer at a time, so the checkpoint reloads as a plain 16-bit model (the config has
-    no quantization) holding the FP4-rounded values the model trained with."""
+    """Inside save_pretrained only: saves dense FP4-rounded weights, since the config has no quantization."""
     if not _SAVING.get():
         return state_dict
     with torch.no_grad():
@@ -1499,8 +1582,11 @@ def _dense_state_dict_hook(module, state_dict, prefix, local_metadata):
     return state_dict
 
 
-def _dense_state_dict(model, state_dict):
-    """A copy of `state_dict` whose packed on-the-fly entries are replaced by the dense tensors they decode to."""
+def _dense_state_dict(
+    model,
+    state_dict,
+    dtype = None,
+):
     out = dict(state_dict)
     for name, module in model.named_modules():
         prefix = name + "." if name else ""
@@ -1509,7 +1595,8 @@ def _dense_state_dict(model, state_dict):
                 continue
             # Decode the caller's tensors, not the live module's: the dict may be a snapshot or a gathered copy.
             given = types.SimpleNamespace(
-                _unsloth_nvfp4_dtype = getattr(module, "_unsloth_nvfp4_dtype", torch.bfloat16)
+                _unsloth_nvfp4_dtype = dtype
+                or getattr(module, "_unsloth_nvfp4_dtype", torch.bfloat16)
             )
             for key in _PACKED_KEYS:
                 value = out.pop(prefix + key, None)
@@ -1521,13 +1608,13 @@ def _dense_state_dict(model, state_dict):
                 value = out.get(prefix + stack)
                 if _is_packed_stack(value):
                     with torch.no_grad():
-                        out[prefix + stack] = value.dequantize().to("cpu")
+                        out[prefix + stack] = value.dequantize(dtype = dtype).to("cpu")
     return out
 
 
 def _install_save_hook(PreTrainedModel):
     original = PreTrainedModel.save_pretrained
-    if getattr(original, "_unsloth_onthefly_fp4_save", False):
+    if getattr(original, "_unsloth_onthefly_fp4_save", None) is _SAVING:
         return
 
     @functools.wraps(original)
@@ -1548,16 +1635,38 @@ def _install_save_hook(PreTrainedModel):
         finally:
             _SAVING.reset(token)
 
-    save_pretrained._unsloth_onthefly_fp4_save = True
+    save_pretrained._unsloth_onthefly_fp4_save = _SAVING
     PreTrainedModel.save_pretrained = save_pretrained
 
 
 _HOOKS_INSTALLED = [False]
+_PENDING = "_unsloth_fp4_finalize_pending"
+
+
+@contextlib.contextmanager
+def _one_tensor_at_a_time(mu):
+    warmup = mu.__dict__.get("caching_allocator_warmup")
+    # The warmup reserves the whole 16-bit model on the GPU up front, the copy this load avoids.
+    if callable(warmup):
+        mu.caching_allocator_warmup = lambda *args, **kwargs: None
+    # transformers 5 worker threads materialize 16-bit tensors on the GPU faster than they are consumed.
+    async_env = os.environ.get(_ASYNC_ENV)
+    os.environ[_ASYNC_ENV] = "1"
+    try:
+        yield
+    finally:
+        if callable(warmup):
+            mu.caching_allocator_warmup = warmup
+        if async_env is None:
+            os.environ.pop(_ASYNC_ENV, None)
+        else:
+            os.environ[_ASYNC_ENV] = async_env
 
 
 def _install_hooks():
     if _HOOKS_INSTALLED[0]:
         return True
+    hooks = object()
     try:
         from transformers import modeling_utils as mu
         from transformers.modeling_utils import PreTrainedModel
@@ -1566,6 +1675,12 @@ def _install_hooks():
     original = PreTrainedModel.__dict__.get("_load_pretrained_model")
     if original is None:
         return False
+    try:
+        # Inside the hook below, which replaces the weight names the check looks up.
+        from ._missing_weights import install_missing_weight_check
+        install_missing_weight_check()
+    except ImportError:
+        pass
     # transformers 5: staticmethod (model, state_dict, checkpoint_files, load_config); 4.5x: classmethod.
     is_classmethod = isinstance(original, classmethod)
     original_fn = (
@@ -1581,7 +1696,17 @@ def _install_hooks():
     ):
         state = _ACTIVE.get()
         if state is None or getattr(model, "config", None) is None:
-            return call()
+            experts_fmt = _experts_format_while_loading(model)
+            if experts_fmt is None or not _mark_experts(model, experts_fmt):
+                return call()
+            _EXPERTS_LOADING.get()["format"] = experts_fmt
+            with _one_tensor_at_a_time(mu):
+                result = call()
+            if finalize_raw is None:
+                _finalize_experts(model)
+            else:
+                model.__dict__[_PENDING] = (hooks, None)
+            return result
         qc = getattr(model.config, "quantization_config", None)
         if qc is not None or getattr(model, "hf_quantizer", None) is not None:
             if not state.get("warned"):
@@ -1594,27 +1719,12 @@ def _install_hooks():
         cache = _FP4CacheParts.open(model, state["fmt"], args, kwargs or {})
         _prepare(model, state["fmt"], cache)
         state["prepared"] = state.get("prepared", 0) + 1
-        warmup = mu.__dict__.get("caching_allocator_warmup")
-        # The warmup reserves the whole 16-bit model on the GPU up front, the copy this load avoids.
-        if callable(warmup):
-            mu.caching_allocator_warmup = lambda *args, **kwargs: None
-        # transformers 5 loads with worker threads that materialize 16-bit tensors on the GPU faster than the
-        # main thread consumes them (it turns them off itself for its own on-the-fly quantizers).
-        async_env = os.environ.get(_ASYNC_ENV)
-        os.environ[_ASYNC_ENV] = "1"
-        try:
+        with _one_tensor_at_a_time(mu):
             result = call()
-        finally:
-            if callable(warmup):
-                mu.caching_allocator_warmup = warmup
-            if async_env is None:
-                os.environ.pop(_ASYNC_ENV, None)
-            else:
-                os.environ[_ASYNC_ENV] = async_env
         if finalize_raw is None:
             _finalize(model, state["fmt"])
         else:
-            model.__dict__["_unsloth_fp4_finalize_pending"] = state["fmt"]
+            model.__dict__[_PENDING] = (hooks, state["fmt"])
         return result
 
     if is_classmethod:
@@ -1647,16 +1757,18 @@ def _install_hooks():
         )
 
         def _after(model, call):
-            if "_unsloth_fp4_finalize_pending" not in model.__dict__:
+            if model.__dict__.get(_PENDING, (None,))[0] is not hooks:
                 return call()
             token = _DEFER.set(True)
             try:
                 result = call()
             finally:
                 _DEFER.reset(token)
-            fmt = model.__dict__.pop("_unsloth_fp4_finalize_pending", None)
+            fmt = model.__dict__.pop(_PENDING)[1]
             if fmt is not None:
                 _finalize(model, fmt)
+            else:
+                _finalize_experts(model)
             return result
 
         if f_is_classmethod:

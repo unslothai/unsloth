@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""MLX is_bfloat16_supported(): Metal GPU family first (g13/g14 lack bf16), chip name only as fallback."""
-
 import ast
 import importlib.util
 import inspect
@@ -154,8 +152,7 @@ def _mlx_from_pretrained(
         zoo_mlx.vllm_utils = vllm_utils
     monkeypatch.setitem(sys.modules, "unsloth_zoo", types.ModuleType("unsloth_zoo"))
     monkeypatch.setitem(sys.modules, "unsloth_zoo.mlx", zoo_mlx)
-    # The function imports `._gguf_load` relatively; load the real file under its package name without importing
-    # the package, and give the exec'd function a package to resolve against.
+    # Load ._gguf_load under its package name without importing the package.
     spec = importlib.util.spec_from_file_location(
         "unsloth._gguf_load", INIT.parent / "_gguf_load.py"
     )
@@ -218,7 +215,6 @@ def _mlx_from_pretrained(
     ],
 )
 def test_loader_default_dtype_follows_gpu_family(monkeypatch, args, kwargs, bf16, expected):
-    """zoo's loader defaults by name only, so a g13/g14 VM would load bf16 without this."""
     load, calls = _mlx_from_pretrained(bf16, monkeypatch)
     load(*args, **kwargs)
     assert calls == [expected]
@@ -241,7 +237,6 @@ def test_fast_inference_starts_vllm_metal_only_when_zoo_picks_it(monkeypatch):
         max_lora_rank = 16,
         full_finetuning = True,
     )
-    # zoo's loader never sees the vLLM options; the engine gets CUDA's names and the load's defaults.
     assert calls == [(("m",), {"max_seq_length": 1024, "full_finetuning": True})]
     options = dict(
         max_seq_length = 1024,
@@ -269,7 +264,7 @@ def test_fast_inference_starts_vllm_metal_only_when_zoo_picks_it(monkeypatch):
 
 
 def test_a_gguf_request_on_mlx_fails_before_zoo_loads_anything(monkeypatch):
-    """#19947: mlx-lm reads safetensors only, so `gguf_file` must be refused, not dropped."""
+    """#19947: mlx-lm reads safetensors only, so `gguf_file` must be refused."""
     load, calls = _mlx_from_pretrained(True, monkeypatch)
     with pytest.raises(NotImplementedError, match = "cannot load GGUF"):
         load("unsloth/Qwen3-0.6B-GGUF", gguf_file = "Qwen3-0.6B-Q4_K_M.gguf")

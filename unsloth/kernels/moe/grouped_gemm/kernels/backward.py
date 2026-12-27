@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GNU Affero General Public License v3.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present the Unsloth team. All rights reserved.
 
 import torch
@@ -262,9 +262,7 @@ def _grouped_gemm_dW_kernel(
     tidx = tl.program_id(0)
     output_dtype = dW_ptr.dtype.element_ty
 
-    # Descriptors span every row, so a partial M tile must not take the next expert's rows (an Inf / NaN
-    # there turns 0 * Inf into NaN in this expert's dW): dY uses the masked load for it, X selects those
-    # rows to zero after the load (faster than a branch on the X side).
+    # Descriptors span every row: mask rows of the next expert, as its Inf / NaN would turn 0 * Inf into NaN.
     if USE_TMA_LOAD_dY:
         dY_desc = tl.make_tensor_descriptor(
             dY_ptr,
@@ -383,9 +381,7 @@ def _grouped_gemm_dW_kernel(
                         else:
                             accumulator += tl.dot(dY.T.to(x.dtype), x)
 
-                # ACCUMULATE: dW is an existing gradient. This program alone owns the (expert, n, k)
-                # tile, so read-modify-write is race free. The old value is added after the reduction
-                # (seeding the accumulator with it lets in-microbatch cancellation erase it); one rounding.
+                # Race free: this program alone owns the tile. Add the old value after the reduction, so it rounds once.
                 if ACCUMULATE:
                     if USE_TMA_STORE:
                         prev = dW_desc.load([expert_idx, n_offset, k_offset])
@@ -444,14 +440,7 @@ def _grouped_gemm_dW_per_expert_kernel(
     EXPERTS_POW2: tl.constexpr = 1,  # num experts next pow2
     SCALAR_ROW_RANGE: tl.constexpr = False,  # ROCm: read the expert's row range with scalar loads
 ) -> None:
-    """dW[e] = dY_e^T X_e with one program per (expert, n tile, k tile).
-
-    The legacy kernel walks every expert inside each (n, k) program, so only N * K / (BN * BK)
-    programs exist and each restarts its pipeline per expert. Here the grid is
-    NUM_EXPERTS * n_tiles * k_tiles and a program reduces over its own expert's rows only. Every
-    program owns its output tile: no atomics, deterministic. An empty expert writes zeros (the
-    output is not pre-zeroed) or, when accumulating, leaves the existing gradient untouched.
-    """
+    """dW[e] = dY_e^T X_e, one program per (expert, n, k) tile; an empty expert writes zeros unless accumulating."""
     TOTAL_TOKENS = NUM_TOKENS * TOPK
     output_dtype = dW_ptr.dtype.element_ty
 
@@ -469,8 +458,7 @@ def _grouped_gemm_dW_per_expert_kernel(
 
     # This expert's row range from the per-expert counts (prefix sum in registers).
     if SCALAR_ROW_RANGE:
-        # gfx1151 (Triton 3.6) computed a wrong range from the vector load + tl.sum below for some programs: rows
-        # past the expert, so illegal memory accesses or wrong dW. The same counts read one scalar at a time.
+        # On gfx1151 (Triton 3.6) the vector load + tl.sum below gave some programs a wrong row range.
         m_start = 0
         for e in range(0, expert_idx):
             m_start += tl.load(m_sizes_ptr + e).to(tl.int32)

@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Opt-in REAP expert pruning on the export page: MoE detection, the worker step, request models.
-
-Core's FastLanguageModel.reap_prune is stubbed; Core has its own GPU tests for the pruning itself.
-"""
-
 from __future__ import annotations
 
 import weakref
@@ -34,7 +29,6 @@ def test_moe_info_from_config_layouts():
         "num_experts": 128,
         "top_k": 8,
     }
-    # Mixtral / DeepSeek / multimodal text_config / per-layer top_k lists.
     assert (
         reap_mod.moe_info_from_config({"num_local_experts": 8, "num_experts_per_tok": 2})[
             "num_experts"
@@ -74,9 +68,7 @@ def test_moe_export_info_local_folder_and_lora(tmp_path):
     lora.mkdir()
     (lora / "adapter_config.json").write_text(json.dumps({"base_model_name_or_path": str(base)}))
     assert reap_mod.moe_export_info(str(base)) == {"num_experts": 8, "top_k": 2}
-    # A LoRA checkpoint resolves to its base model's config.
     assert reap_mod.moe_export_info(str(lora)) == {"num_experts": 8, "top_k": 2}
-    # Unreadable or missing never raises.
     assert reap_mod.moe_export_info(str(tmp_path / "missing")) is None
     (base / "config.json").write_text("{not json")
     assert reap_mod.moe_export_info(str(base)) is None
@@ -132,15 +124,13 @@ def test_apply_reap_prunes_once_and_reuses(fake_reap, tmp_path):
     kwargs = fake_reap[0]
     assert kwargs["sparsity"] == 0.25 and kwargs["num_calibration_samples"] == 64
     assert kwargs["dataset"] is None
-    # Staged where it fits (export dir or the temp dir), discarded with the loaded model; the folder
-    # carries the model name, which GGUF file names come from.
     staging = backend._reap_staging.name
     import os
 
     assert os.path.isdir(staging) and kwargs["save_directory"] == os.path.join(
         staging, "base-model-REAP"
     )
-    # A multi-format export calls the worker again with the same settings: no second pruning.
+    # Same settings must not prune twice on a multi-format export.
     assert reap_mod.apply_reap(backend, dict(options), str(tmp_path)) == (True, "")
     assert len(fake_reap) == 1
     ok, message = reap_mod.apply_reap(backend, {**options, "sparsity": 0.5}, str(tmp_path))
@@ -171,7 +161,6 @@ def test_write_reap_report(fake_reap, tmp_path):
     report = json.loads((out / reap_mod.REPORT_NAME).read_text())
     assert report["sparsity"] == 0.25 and report["dataset"] == "mlabonne/open-perfectblend"
     assert report["kept_experts"]["model.layers.1.mlp"] == [1, 2, 3]
-    # A Hub-only export (no local folder) writes nothing and does not raise.
     reap_mod.write_reap_report(backend, None)
     reap_mod.discard_reap_staging(backend)
 
@@ -218,7 +207,6 @@ def test_worker_runs_reap_before_export(monkeypatch):
     final = _drain(q)[-1]
     assert final["success"] is True
 
-    # Off by default: no pruning; only the report sync, which clears a stale report.
     seen.clear()
     _handle_export(backend, {"export_type": "merged", "save_directory": "/tmp/o"}, q)
     assert seen == [("report", "/out")]
@@ -286,7 +274,6 @@ def test_moe_info_reports_router_groups():
         "n_group": 8,
         "topk_group": 4,
     }
-    # Grouped routing without topk_group: Core refuses it, so the card is hidden.
     assert reap_mod.moe_info_from_config({**dsv3, "topk_group": None}) is None
 
 
@@ -303,7 +290,6 @@ def test_staging_parent_follows_the_chosen_drive(tmp_path, monkeypatch):
         "resolve_export_write_dir",
         lambda p = None: (other / "new" / "folder") if p else exports,
     )
-    # An absolute save folder on another drive stages there (its nearest existing ancestor).
     assert reap_mod.reap_staging_parent(str(other / "new" / "folder")) == other
     assert reap_mod.reap_staging_parent("") == exports
 
@@ -334,7 +320,6 @@ def test_cancel_sweeps_a_killed_workers_staging(tmp_path, monkeypatch):
     )
     reap_mod.sweep_reap_staging(dead_pid = 4242)
     assert not owned.exists() and foreign.exists() and live.exists()
-    # The live worker's copy stays registered; the next sweep without a dead pid keeps it too.
     reap_mod.sweep_reap_staging()
     assert live.exists()
     assert {e["path"] for e in json.loads(registry.read_text())} == {str(foreign), str(live)}
@@ -345,7 +330,6 @@ def test_moe_info_route_uses_the_authorized_adapter_base(monkeypatch, tmp_path):
 
     lora = tmp_path / "lora"
     lora.mkdir()
-    # The adapter names one base; the authorizer resolves (and checks) the one that is used.
     (lora / "adapter_config.json").write_text(json.dumps({"base_model_name_or_path": "/elsewhere"}))
     base = tmp_path / "base"
     base.mkdir()
@@ -382,11 +366,10 @@ def _core_keys():
 
 
 def test_probe_keys_cover_core():
-    # A key Core reads but the probe does not would hide REAP for a model Core can prune.
+    # A key Core reads but the probe misses would hide REAP for a prunable model.
     consts = _core_keys()
     for name in ("_NUM_EXPERTS_KEYS", "_TOP_K_KEYS"):
         assert set(consts[name]) <= set(getattr(reap_mod, name))
-    # HunYuan-A13B and Ernie 4.5 as their config.json files spell them.
     hunyuan = {"model_type": "hunyuan_v1_moe", "num_experts": 64, "moe_topk": [8] * 32}
     ernie = {"model_type": "ernie4_5_moe", "moe_num_experts": 64, "moe_k": 6}
     if reap_mod._core_reads_alias("hunyuan_v1_moe", "moe_topk"):
@@ -397,7 +380,7 @@ def test_probe_keys_cover_core():
 
 
 def test_an_alias_core_cannot_read_is_refused_up_front(monkeypatch):
-    """transformers < 5 has no HunYuan attribute_map, so Core finds no top-k and refuses; the probe must too."""
+    """transformers < 5 has no HunYuan attribute_map, so Core finds no top-k."""
     pytest.importorskip("transformers")
     from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
@@ -413,12 +396,10 @@ def test_an_alias_core_cannot_read_is_refused_up_front(monkeypatch):
         monkeypatch.setattr(config_class, "attribute_map", {"num_experts_per_tok": "moe_topk"})
         reap_mod._core_reads_alias.cache_clear()
         assert reap_mod.moe_info_from_config(hunyuan)["top_k"] == 8
-        # A config.json without a model_type gives no attribute_map to trust.
         assert reap_mod.moe_info_from_config({"num_experts": 64, "moe_topk": 8}) is None
-        # A model_type this transformers lacks runs on a newer sidecar: the alias stays offered.
+        # A model_type unknown here runs on a newer sidecar, so the alias stays offered.
         unknown = {"model_type": "not_in_this_transformers_moe", "num_experts": 64, "moe_topk": 8}
         assert reap_mod.moe_info_from_config(unknown)["top_k"] == 8
-        # Core's own keys never need a mapping.
         assert (
             reap_mod.moe_info_from_config({"num_experts": 64, "num_experts_per_tok": 8})["top_k"]
             == 8
@@ -428,8 +409,6 @@ def test_an_alias_core_cannot_read_is_refused_up_front(monkeypatch):
 
 
 def test_probe_extra_keys_are_raw_names_core_reads():
-    # Studio may only add raw config.json names that a transformers config maps onto a Core key
-    # (Core reads them through attribute_map); anything else would advertise a model Core refuses.
     transformers = pytest.importorskip("transformers")
     if int(transformers.__version__.split(".")[0]) < 5:
         pytest.skip(f"transformers {transformers.__version__} predates the 5.x attribute maps")
@@ -460,7 +439,6 @@ def test_custom_calibration_dataset_uses_the_request_token(fake_reap, tmp_path, 
     assert opened == [(("org/private",), {"streaming": True, "token": "hf_x"})]
     assert fake_reap[0]["dataset"] == ["rows"]
     reap_mod.discard_reap_staging(backend)
-    # The default dataset is left to Core.
     backend = _Backend(_Model())
     reap_mod.apply_reap(backend, {"sparsity": 0.25}, str(tmp_path), hf_token = "hf_x")
     assert fake_reap[1]["dataset"] is None and len(opened) == 1
@@ -520,7 +498,7 @@ def test_moe_info_route_follows_a_hub_lora_to_its_authorized_base(monkeypatch):
         return None if model == "me/lora" else {"num_experts": 8, "top_k": 2}
 
     monkeypatch.setattr(reap_mod, "moe_export_info", probe)
-    # No network: the up-front adapter check finds nothing, so the config-less fallback runs.
+    # No network: makes the config-less fallback run.
     monkeypatch.setattr(reap_mod, "hub_file_exists", lambda repo, name, token = None: False)
     res = asyncio.run(
         export_route.get_moe_info(
@@ -529,7 +507,6 @@ def test_moe_info_route_follows_a_hub_lora_to_its_authorized_base(monkeypatch):
     )
     assert (res.num_experts, res.top_k) == (8, 2)
     assert probed == ["me/lora", "org/moe-base"]
-    # The base is authorized with the caller's token before its config is read.
     assert checked == [("me/lora", "hf_x"), ("org/moe-base", "hf_x")]
 
 
@@ -546,10 +523,8 @@ def test_local_adapter_with_a_hub_base_reads_the_base_online(tmp_path, monkeypat
         return {"num_experts": 8, "num_experts_per_tok": 2}
 
     monkeypatch.setattr(model_config, "_read_raw_config_json", read)
-    # The Hub base has no hf_quant_config.json (checked without network here).
     monkeypatch.setattr(reap_mod, "hub_file_exists", lambda repo, name, token = None: False)
     assert reap_mod.moe_export_info(str(lora)) == {"num_experts": 8, "top_k": 2}
-    # The adapter is local, its Hub base is not: an uncached base must still be fetched.
     assert calls == [("org/moe", False)]
 
 
@@ -625,7 +600,6 @@ def test_failed_pruning_unloads_the_partly_pruned_model(tmp_path, monkeypatch):
     backend = _Loaded(_Model(), is_peft = True)
     with pytest.raises(RuntimeError, match = "unloaded"):
         reap_mod.apply_reap(backend, {"sparsity": 0.25}, str(tmp_path))
-    # Merged and possibly part pruned: unloaded, so no later export (REAP or not) can use it.
     assert unloaded and backend.current_model is None
     assert backend._reap_key is None and backend._reap_staging is None
     import glob
@@ -634,7 +608,7 @@ def test_failed_pruning_unloads_the_partly_pruned_model(tmp_path, monkeypatch):
 
 
 def test_probe_matches_core_on_identity_experts_and_split_levels():
-    # LongCat style identity experts: Core refuses, so the card must not appear.
+    # LongCat style identity experts: Core refuses them.
     assert (
         reap_mod.moe_info_from_config(
             {"n_routed_experts": 8, "num_experts_per_tok": 2, "zero_expert_num": 2}
@@ -647,7 +621,7 @@ def test_probe_matches_core_on_identity_experts_and_split_levels():
         )
         is None
     )
-    # Each field from the first level that has it, as Core's _first_attr reads them.
+    # Each field comes from the first level that has it, as in Core's _first_attr.
     split = {"num_experts": 8, "text_config": {"top_k": 2}}
     assert reap_mod.moe_info_from_config(split) == {"num_experts": 8, "top_k": 2}
 
@@ -669,14 +643,12 @@ def test_report_follows_the_exported_model(fake_reap, tmp_path):
     reap_mod.sync_reap_report(backend, str(out))
     assert (out / reap_mod.REPORT_NAME).is_file()
     reap_mod.discard_reap_staging(backend)
-    # The same folder reused for an export of an unpruned model: the old report goes.
     reap_mod.sync_reap_report(_Backend(_Model()), str(out))
     assert not (out / reap_mod.REPORT_NAME).exists()
 
 
 def test_probe_hides_layouts_core_refuses():
     base = {"n_routed_experts": 16, "num_experts_per_tok": 2}
-    # Grouped routing without topk_group, and model-parallel layouts saved in the config.
     assert reap_mod.moe_info_from_config({**base, "n_group": 4}) is None
     assert reap_mod.moe_info_from_config({**base, "n_group": 1})["num_experts"] == 16
     for layout in (
@@ -705,9 +677,8 @@ def test_probe_hides_stateful_decoders_core_refuses():
 
 
 def test_stateful_model_types_match_transformers():
-    # Each listed type really has decoder layers taking prev_* state, and no other type does.
     pytest.importorskip("transformers")
-    # The modeling modules import torch (absent on the CPU-only CI runners).
+    # Modeling modules import torch, which CPU-only CI runners lack.
     pytest.importorskip("torch")
     import importlib
     import inspect
@@ -735,7 +706,6 @@ def test_probe_hides_hash_routed_moe():
 
 
 def test_hash_routed_model_types_match_transformers():
-    # The listed types are exactly the installed transformers models whose code builds tid2eid.
     pytest.importorskip("transformers")
     from pathlib import Path
 
@@ -752,8 +722,6 @@ def test_hash_routed_model_types_match_transformers():
 
 @pytest.mark.parametrize("dies_on", ["graceful", "terminate", "kill", "already_dead"])
 def test_every_confirmed_worker_death_sweeps_its_reap_staging(monkeypatch, dies_on):
-    # Server shutdown with REAP pruning: the worker cannot remove its staging copy itself, so the
-    # orchestrator sweeps for that pid once it knows the worker is dead, not only on a cancel.
     from core.export import orchestrator as orchestrator_module
 
     class Worker:
@@ -823,8 +791,7 @@ def test_a_worker_that_survives_kill_is_not_swept(monkeypatch):
     ],
 )
 def test_the_worker_leaves_gguf_reports_to_the_gguf_export(monkeypatch, result):
-    # export_gguf writes one report per GGUF before its upload; a folder-level one would describe
-    # every GGUF a reused folder holds.
+    # export_gguf reports per file; a folder report would cover every GGUF in a reused folder.
     from core.export.worker import _handle_export
 
     seen = []
@@ -844,7 +811,6 @@ def test_gguf_report_names_follow_each_file():
 
 
 def test_cleanup_after_a_worker_crash_sweeps_its_staging(monkeypatch):
-    # The worker died on its own (CUDA crash, OOM kill) after staging: cleanup sees it dead.
     from core.export import orchestrator as orchestrator_module
 
     class Dead:
@@ -869,13 +835,13 @@ def test_cleanup_after_a_worker_crash_sweeps_its_staging(monkeypatch):
 def test_a_failed_upload_after_a_complete_local_save_still_syncs_the_report(
     monkeypatch, export_type, saved_locally
 ):
-    # merged / base return no path when the Hub upload raises; the local save is complete by then.
+    # merged / base return no path when the Hub upload raises, though the local save is done.
     from core.export.worker import _handle_export
 
     seen = []
     monkeypatch.setattr(reap_mod, "sync_reap_report", lambda b, path: seen.append(path))
     backend, q = _ExportBackend(), queue.Queue()
-    backend._local_export_path = "/stale"  # from an earlier export: never reused
+    backend._local_export_path = "/stale"
 
     def export(**kwargs):
         if saved_locally:
@@ -901,8 +867,7 @@ def test_a_failed_upload_after_a_complete_local_save_still_syncs_the_report(
         ("awq", False),
         ("nvfp4", False),
         ("some-future-format", False),
-        # Packed unless the Hub id maps back to 16-bit (below); gpt-oss MXFP4 dequantizes to
-        # bf16 without native kernels.
+        # bitsandbytes is offered only when the Hub id maps to 16-bit; MXFP4 dequantizes to bf16.
         ("bitsandbytes", False),
         ("mxfp4", True),
     ],
@@ -917,20 +882,18 @@ def test_probe_offers_reap_only_for_quantization_a_16_bit_load_unpacks(method, o
             else dict(config, text_config = {"quantization_config": quant})
         )
         assert (reap_mod.moe_info_from_config(cfg) is not None) is offered, (method, holder)
-    # A bitsandbytes config from before quant_method existed reads the same.
     old_bnb = dict(config, quantization_config = {"load_in_4bit": True})
     assert reap_mod.moe_info_from_config(old_bnb) is None
 
 
 def test_probe_hides_reap_for_an_older_modelopt_export(tmp_path, monkeypatch):
-    # Declared in hf_quant_config.json, not config.json, as the loader reads it.
+    # Older ModelOpt exports declare quantization in hf_quant_config.json.
     folder = tmp_path / "moe-modelopt"
     folder.mkdir()
     (folder / "config.json").write_text(json.dumps({"num_experts": 8, "num_experts_per_tok": 2}))
     assert reap_mod.moe_export_info(str(folder))["num_experts"] == 8
     (folder / "hf_quant_config.json").write_text('{"quantization": {"quant_algo": "FP8"}}')
     assert reap_mod.moe_export_info(str(folder)) is None
-    # A Hub id is checked for the same file.
     import utils.models.model_config as model_config
 
     monkeypatch.setattr(
@@ -953,7 +916,7 @@ def test_probe_hides_reap_for_an_older_modelopt_export(tmp_path, monkeypatch):
     ],
 )
 def test_custom_reap_dataset_is_validated_with_the_callers_token(route, request_cls):
-    # Remote dataset checks need the caller's own token; managed accounts 403 without it.
+    # Managed accounts get 403 on remote dataset checks without their own token.
     from routes import export as export_route
 
     class Stop(Exception):
@@ -1011,7 +974,7 @@ def test_calibration_dataset_with_several_splits_and_no_train_is_refused(monkeyp
 
 @pytest.mark.parametrize("name", ["pandas", "json"])
 def test_calibration_dataset_refuses_a_datasets_builder_name(monkeypatch, name):
-    # load_dataset takes its own builders ahead of the Hub and reads the worker's cwd with them.
+    # load_dataset prefers its builders over the Hub and reads the worker's cwd with them.
     import datasets
     monkeypatch.setattr(
         datasets, "load_dataset", lambda *a, **k: pytest.fail("a builder name was loaded")
@@ -1021,8 +984,7 @@ def test_calibration_dataset_refuses_a_datasets_builder_name(monkeypatch, name):
 
 
 def test_probe_follows_an_adapter_even_beside_a_dense_config(tmp_path):
-    # A LoRA folder may also hold a config.json (dense, stale or the base's); the export loader
-    # follows adapter_config.json, so the probe reads the base it names.
+    # The export loader follows adapter_config.json even beside a config.json.
     base = tmp_path / "moe_base"
     base.mkdir()
     (base / "config.json").write_text(json.dumps({"num_experts": 8, "num_experts_per_tok": 2}))
@@ -1043,8 +1005,7 @@ def test_probe_reads_a_folders_own_config_when_its_adapter_names_no_base(tmp_pat
 
 
 def test_failed_pruning_drops_the_model_even_when_cleanup_reports_failure(tmp_path, monkeypatch):
-    # cleanup_memory catches its own errors and returns False (e.g. an inference unload failing
-    # first): the merged, partly pruned model must still never be exported again.
+    # cleanup_memory swallows errors and returns False.
     def reap_prune(model, tokenizer, **kwargs):
         raise RuntimeError("out of memory in layer 7")
 
@@ -1071,7 +1032,6 @@ def test_reap_merge_marks_the_lora_load_until_the_next_load(fake_reap, tmp_path)
     backend = _Backend(_Model(), is_peft = True)
     reap_mod.apply_reap(backend, {"sparsity": 0.25}, str(tmp_path))
     assert backend.is_peft is False and backend._reap_merged_peft is True
-    # An unload / new load clears it with the staging copy.
     reap_mod.discard_reap_staging(backend)
     assert backend._reap_merged_peft is False
 
@@ -1093,7 +1053,6 @@ def test_worker_skips_reap_for_a_base_export_after_a_reap_merge(monkeypatch):
 
 @pytest.mark.parametrize("export_type", ["merged", "base", "gguf"])
 def test_an_export_without_reap_after_a_pruned_one_on_the_same_load_is_refused(export_type):
-    # The loaded weights are the pruned ones now; omitting `reap` means "not pruned".
     from core.export.worker import _handle_export
 
     backend, q = _ExportBackend(), queue.Queue()
@@ -1111,7 +1070,6 @@ def test_an_export_without_reap_after_a_pruned_one_on_the_same_load_is_refused(e
 def test_probe_hides_reap_for_a_full_checkpoint_carrying_a_trained_mtp_head(
     tmp_path, strategy, offered
 ):
-    # The export attaches that head on load, and REAP refuses an attached MTP head.
     folder = tmp_path / "checkpoint-30"
     folder.mkdir()
     (folder / "config.json").write_text(json.dumps({"num_experts": 8, "num_experts_per_tok": 2}))
@@ -1124,7 +1082,7 @@ def test_probe_hides_reap_for_a_full_checkpoint_carrying_a_trained_mtp_head(
 
 @pytest.mark.parametrize("with_head", [True, False])
 def test_probe_hides_reap_for_a_lora_folder_with_a_trained_mtp_head(tmp_path, with_head):
-    # Unsloth's adapter loader re-attaches mtp_head.safetensors, and REAP refuses an attached head.
+    # Unsloth's adapter loader re-attaches mtp_head.safetensors, which REAP refuses.
     base = tmp_path / "moe_base"
     base.mkdir()
     (base / "config.json").write_text(json.dumps({"num_experts": 8, "num_experts_per_tok": 2}))
@@ -1170,7 +1128,6 @@ def test_moe_info_route_skips_a_hub_lora_with_an_mtp_head(monkeypatch):
 
     import routes.models as models_route
 
-    # Imported inside the route from routes.models.
     monkeypatch.setattr(models_route, "_require_model_access_or_caller_token", _async_none)
     monkeypatch.setattr(
         reap_mod,
@@ -1178,7 +1135,6 @@ def test_moe_info_route_skips_a_hub_lora_with_an_mtp_head(monkeypatch):
         lambda model, *a, **k: None if model == "org/lora" else {"num_experts": 8, "top_k": 2},
     )
     monkeypatch.setattr(reap_mod, "hub_adapter_has_mtp_head", lambda repo, token = None: True)
-    # No network: the repo is not seen as an adapter up front, so the fallback path runs.
     monkeypatch.setattr(reap_mod, "hub_file_exists", lambda repo, name, token = None: False)
     import utils.models.model_config as model_config
 
@@ -1208,7 +1164,6 @@ async def _async_none(*args, **kwargs):
 def test_moe_info_route_probes_a_hub_adapter_through_its_base_even_with_a_config(
     monkeypatch, mtp_head
 ):
-    # A Hub LoRA repo can ship a config.json too; the loader follows adapter_config.json.
     from routes import export as export_route
     import routes.models as models_route
     import utils.models.model_config as model_config
@@ -1243,17 +1198,14 @@ def test_moe_info_route_probes_a_hub_adapter_through_its_base_even_with_a_config
 def test_probe_tells_an_unreadable_config_from_a_dense_or_missing_one(tmp_path, monkeypatch):
     import utils.models.model_config as model_config
 
-    # Read failure (network, Hub 5xx): unknown, raised for the route to report.
     def flaky(*a, **k):
         raise OSError("Connection reset by peer")
 
     monkeypatch.setattr(model_config, "_read_raw_config_json", flaky)
     with pytest.raises(reap_mod.MoeProbeError, match = "Connection reset"):
         reap_mod.moe_export_info("org/moe", local_files_only = False)
-    # No config.json at all (a GGUF repo): a definite answer.
     monkeypatch.setattr(model_config, "_read_raw_config_json", lambda *a, **k: None)
     assert reap_mod.moe_export_info("org/gguf-only", local_files_only = False) is None
-    # A malformed config.json stays malformed: hidden, not retried.
     folder = tmp_path / "broken"
     folder.mkdir()
     (folder / "config.json").write_text("{not json")
@@ -1262,7 +1214,6 @@ def test_probe_tells_an_unreadable_config_from_a_dense_or_missing_one(tmp_path, 
 
 
 def test_moe_info_route_answers_503_when_the_config_cannot_be_read(monkeypatch):
-    # The page then keeps a REAP export blocked with a retry instead of exporting unpruned.
     from fastapi import HTTPException
 
     from routes import export as export_route
@@ -1299,11 +1250,9 @@ def test_hub_file_checks_tell_a_missing_file_from_an_unknown_one(monkeypatch):
             return Api.answer
 
     monkeypatch.setattr(huggingface_hub, "HfApi", Api)
-    # file_exists answers False only for a definite absence.
     assert reap_mod.hub_file_exists("org/lora", "mtp_head.safetensors") is False
     Api.answer = True
     assert reap_mod.hub_adapter_has_mtp_head("org/lora") is True
-    # A timeout or gated repo is unknown: never assumed absent.
     Api.answer = TimeoutError("read timed out")
     with pytest.raises(reap_mod.MoeProbeError, match = "timed out"):
         reap_mod.hub_adapter_has_mtp_head("org/lora")
@@ -1335,14 +1284,12 @@ def test_moe_info_route_answers_503_when_the_adapter_check_fails(monkeypatch):
 
 
 def test_a_reap_key_left_by_an_older_model_is_never_reused(fake_reap, tmp_path):
-    # An unload that failed part way, then a new load: the old settings must not read as
-    # "already pruned" for the unpruned new model.
     backend = _Backend(_Model())
     backend._reap_key = (0.25, 512, None)
-    backend._reap_model = weakref.ref(_Model())  # some other, earlier model
+    backend._reap_model = weakref.ref(_Model())
     assert reap_mod.current_reap_key(backend) is None
     ok, _ = reap_mod.apply_reap(backend, {"sparsity": 0.25}, str(tmp_path))
-    assert ok and len(fake_reap) == 1  # pruned again, this time for the loaded model
+    assert ok and len(fake_reap) == 1
     assert reap_mod.current_reap_key(backend) == (0.25, 512, None)
     reap_mod.discard_reap_staging(backend)
 
@@ -1360,8 +1307,6 @@ def test_a_stale_reap_key_does_not_refuse_an_unpruned_export(monkeypatch):
 
 
 def test_hub_file_checks_fall_back_to_the_local_cache(monkeypatch):
-    # Offline (or a failed request), a cached repo still answers from the Hub cache, so a cached
-    # export never needs the network just to show the card.
     import huggingface_hub
     from huggingface_hub import constants
 
@@ -1378,16 +1323,14 @@ def test_hub_file_checks_fall_back_to_the_local_cache(monkeypatch):
     monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
     cache["mtp_head.safetensors"] = "/cache/snap/mtp_head.safetensors"
     assert reap_mod.hub_file_exists("org/lora", "mtp_head.safetensors") is True
-    # Offline with the snapshot cached but no such file: the loader cannot fetch it either.
     cache.clear()
     cache["config.json"] = "/cache/snap/config.json"
     assert reap_mod.hub_file_exists("org/moe", "hf_quant_config.json") is False
-    # Nothing cached: still unknown.
     cache.clear()
     with pytest.raises(reap_mod.MoeProbeError):
         reap_mod.hub_file_exists("org/moe", "hf_quant_config.json")
 
-    # Online but the request fails: only a definite cache answer counts (a snapshot alone does not).
+    # Online but failing: a cached snapshot alone is not a definite answer.
     class Api:
         def __init__(self, token = None):
             pass
@@ -1408,10 +1351,10 @@ def test_hub_file_checks_fall_back_to_the_local_cache(monkeypatch):
     "tier, default, offered",
     [
         ("457", "5.5.0", False),
-        ("default", "4.57.6", False),  # Python 3.9: the default tier is transformers 4.57.6
+        ("default", "4.57.6", False),  # Python 3.9 default tier
         ("default", "5.5.0", True),
         ("530", "4.57.6", True),
-        (RuntimeError("probe failed"), "5.5.0", True),  # unknown: Core still refuses clearly
+        (RuntimeError("probe failed"), "5.5.0", True),  # unknown: Core still refuses
     ],
 )
 def test_probe_hides_reap_when_the_export_would_run_transformers_4(
@@ -1446,7 +1389,6 @@ def test_moe_info_route_answers_503_when_a_confirmed_adapters_base_cannot_be_rea
     monkeypatch.setattr(
         reap_mod, "hub_file_exists", lambda repo, name, token = None: name == "adapter_config.json"
     )
-    # The adapter_config.json download failed after its retries.
     monkeypatch.setattr(model_config, "get_base_model_from_lora_identifier", lambda m, t = None: None)
     with pytest.raises(HTTPException) as err:
         asyncio.run(
@@ -1458,8 +1400,7 @@ def test_moe_info_route_answers_503_when_a_confirmed_adapters_base_cannot_be_rea
 
 
 def test_a_stray_mtp_head_file_in_a_full_checkpoint_does_not_hide_reap(tmp_path):
-    # The loader attaches a full checkpoint's head only per its training manifest; a leftover
-    # mtp_head.safetensors next to full weights is never loaded.
+    # A full checkpoint's MTP head loads only if its training manifest names it.
     folder = tmp_path / "full-moe"
     folder.mkdir()
     (folder / "config.json").write_text(json.dumps({"num_experts": 8, "num_experts_per_tok": 2}))

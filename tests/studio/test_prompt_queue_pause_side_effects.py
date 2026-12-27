@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A paused run keeps its PromptQueueUIEntry, so every reader of "an entry exists"
-had to learn about `paused`. These pin those places and the two dispatch races."""
+"""A paused run keeps its PromptQueueUIEntry, so "an entry exists" readers must check `paused`."""
 
 from pathlib import Path
 

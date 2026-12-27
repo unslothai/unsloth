@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Both builds must run the identical fixture at the same rungs, or every bridge match is spurious."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -19,9 +17,7 @@ DEFAULT_BRIDGE_RUNGS: tuple[str, ...] = ("bridge_s", "bridge_m", "bridge_l")
 
 @dataclass
 class BridgeArm:
-    """One build under test: how to reach it and what it is."""
-
-    build: str  # "dev" or "prod"
+    build: str
     cdp: Any
     page: Any
     react_version: str = ""
@@ -36,7 +32,7 @@ def collect_arm(
     *,
     detailed: bool = False,
 ) -> list[Any]:
-    """Starts coverage once and diffs snapshots per rung; restarting would reset V8 counters."""
+    """Start coverage once and diff per rung; restarting would reset V8 counters."""
     from ..instruments.coverage import PreciseCoverage
 
     cov = PreciseCoverage(arm.cdp, detailed = detailed)
@@ -64,7 +60,6 @@ def build(
     anchor_url_filter: str | None = None,
     symbols_dir: str | None = None,
 ) -> Bridge:
-    """Arms run in sequence, not interleaved, since V8 coverage is per isolate; only integers leave."""
     if dev_arm.build != "dev" or prod_arm.build != "prod":
         raise CellFailure(
             "bridge_arms_mislabelled",
@@ -89,7 +84,6 @@ def build(
 
 
 def assert_profiling_build_loaded(page: Any) -> dict[str, Any]:
-    """Requires Profiler onRender to fire non-zero: production builds compile it out, so 0.00 is broken."""
     entries = page.evaluate("window.__studiobench_profiler || null")
     if not entries:
         raise CellFailure(
@@ -131,9 +125,7 @@ PROFILER_RECORDER_JS = """
 """
 
 
-# Build provenance: no `/@vite/client`, react-dom `bundleType: 0` on the same renderer entry, and
-# `__STUDIOBENCH_ATTRIBUTION_BUILD__`. Do not grep for `jsxDEV`: shipping Streamdown contains it.
-# Install this hook stub with `add_init_script` before the first `goto` or React never injects.
+# Do not grep for `jsxDEV` to detect a dev build: shipping Streamdown contains it.
 
 DEVTOOLS_HOOK_STUB_JS = """
 (() => {
@@ -166,13 +158,12 @@ DEVTOOLS_HOOK_STUB_JS = """
 })();
 """
 
-# 0 is production, but the profiling build also reports 0, hence the separate `onRender` check.
+# The profiling build also reports bundleType 0, hence the separate `onRender` check.
 BUNDLE_TYPE_PRODUCTION = 0
 BUNDLE_TYPE_DEVELOPMENT = 1
 
 
 def assert_production_bundle(page: Any, *, base_url: str | None = None) -> dict[str, Any]:
-    """Raises rather than warns: a dev build does several times the work and manufactures the symptom."""
     renderers = page.evaluate("window.__studiobench_renderers || null")
     if not renderers:
         raise CellFailure(
@@ -209,7 +200,6 @@ def assert_production_bundle(page: Any, *, base_url: str | None = None) -> dict[
 
 
 def assert_not_dev_server(page: Any, base_url: str) -> dict[str, Any]:
-    """/@vite/client must not answer 200; checked in-page, so it hits the server the app loaded from."""
     url = base_url.rstrip("/") + "/@vite/client"
     status = page.evaluate(
         """async (u) => {
@@ -230,7 +220,6 @@ def assert_not_dev_server(page: Any, base_url: str) -> dict[str, Any]:
 
 
 def assert_attribution_build(page: Any) -> dict[str, Any]:
-    """Catches a stale shipping dist: a healthy Unsloth serving the wrong bundle, no profiling renderer."""
     marker = page.evaluate("globalThis.__STUDIOBENCH_ATTRIBUTION_BUILD__ === true")
     if not marker:
         raise CellFailure(
@@ -249,7 +238,6 @@ def verify_build_provenance(
     *,
     require_attribution: bool = True,
 ) -> dict[str, Any]:
-    """Every gate raises: the wrong build yields plausible numbers that describe a different program."""
     out = assert_production_bundle(page, base_url = base_url)
     if require_attribution:
         out.update(assert_attribution_build(page))

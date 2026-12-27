@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Safetensors first; a .pt / .bin already on disk is reused only when its sha256 matches the Hub's LFS record.
-
-The Hub boundary is faked at huggingface_hub itself (``HfApi.get_paths_info``, ``try_to_load_from_cache``,
-``hf_hub_download``) and the local files are really hashed, so these run unchanged against any tree."""
+"""Safetensors first; a cached .pt/.bin is reused only if its sha256 matches the LFS record."""
 
 from __future__ import annotations
 
@@ -28,8 +25,6 @@ def _sha(data: bytes) -> str:
 
 
 class Hub:
-    """Cache + listing + LFS records for one repo; records downloads and metadata calls."""
-
     def __init__(self, root):
         self.root = root
         self.cached: dict = {}
@@ -180,7 +175,7 @@ def test_offline_the_hash_is_unanswerable_so_safetensors_is_tried_first(hub, mon
     hub.put("Model-INT8.safetensors", b"st", cache = False)
     hub.put("Model-INT8.pt", PT_BYTES)
     hub.offline = True
-    # Fail open: the safetensors name is asked for first; it cannot be fetched offline, so the cached pickle loads.
+    # Fail open: safetensors is asked first and cannot be fetched offline, so the pickle loads.
     assert _resolve() == hub.cached["Model-INT8.pt"]
     assert [n for n, _ in hub.downloads][0] == "Model-INT8.safetensors"
     assert hub.fetched == []
@@ -211,9 +206,6 @@ def test_both_cached_safetensors_wins_and_nothing_is_hashed(hub):
     assert hub.info_calls == []
 
 
-# --- the hash helper ---------------------------------------------------------------------------------------------
-
-
 def test_the_local_hash_is_computed_once_and_remembered(hub, tmp_path, monkeypatch):
     import core.inference.cached_weight_sha as cws
 
@@ -238,7 +230,6 @@ def test_the_local_hash_is_computed_once_and_remembered(hub, tmp_path, monkeypat
     assert len(opened) == 1
     record = json.loads(cws._store_path().read_text())
     assert record[os.path.realpath(path)][2] == _sha(PT_BYTES)
-    # A changed file is rehashed.
     path.write_bytes(b"changed!" * 10)
     assert cws.file_sha256(str(path)) == _sha(b"changed!" * 10)
 
@@ -271,9 +262,6 @@ def test_hub_lookups_are_cached_per_process(hub):
     assert cws.hub_sha256s(REPO, ["Model-INT8.pt"]) == {"Model-INT8.pt": _sha(PT_BYTES)}
     assert cws.hub_sha256s(REPO, ["Model-INT8.pt"]) == {"Model-INT8.pt": _sha(PT_BYTES)}
     assert len(hub.info_calls) == 1
-
-
-# --- diffusers pipelines: a cached, verified .bin is loaded instead of downloading safetensors --------------------
 
 
 def _snapshot(tmp_path, components):
@@ -332,7 +320,6 @@ def test_a_snapshot_of_verified_bins_loads_them_instead_of_downloading_safetenso
         calls,
     )
     assert ds.pipeline_safetensors_kwargs(str(root)) == {"use_safetensors": False}
-    # A snapshot folder is read as is: checked against its own commit.
     assert calls and calls[0][0] == "o/pipe" and calls[0][1] == "c" * 40
     assert ds.component_safetensors_kwargs(str(root), "transformer") == {"use_safetensors": False}
 
@@ -392,7 +379,6 @@ def test_offline_a_snapshot_cached_only_as_bins_loads_them(hub, tmp_path, monkey
     monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
     assert ds.pipeline_safetensors_kwargs(str(root), passed = {"variant": "fp16"}) == {}
     monkeypatch.setattr(constants, "HF_HUB_OFFLINE", False)
-    # Online with no matching record the library default stays.
     assert ds.pipeline_safetensors_kwargs(str(root)) == {}
 
 

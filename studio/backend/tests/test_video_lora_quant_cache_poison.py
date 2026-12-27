@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A LoRA-baked video denoiser is never written to the local prequant cache under the base model's key, so a later
-plain load can never be served the merged build."""
-
 from __future__ import annotations
 
 import os
@@ -114,23 +111,19 @@ def test_a_lora_baked_explicit_quant_build_is_not_cached_as_the_base(env, tmp_pa
     model = _tiny()
     lora = _lora_file(model, tmp_path / "style.safetensors")
     pipe = types.SimpleNamespace(transformer = model)
-    # What _load_model does for a LoRA load: bake into the dense bf16 denoiser...
     merged = vid.VideoBackend._bake_video_loras(
         pipe, (("style", str(lora), 1.0),), [{"id": "style", "weight": 1.0}], fam = fam
     )
     assert merged == 1
-    # ...then the requested explicit precision quantises it (transformer_quant='int8' is not refused for LoRA loads)...
     monkeypatch.setattr(tq, "select_transformer_quant_scheme", lambda *a, **k: scheme)
     monkeypatch.setattr(tq, "native_quant_scheme", lambda *a, **k: None)
     target = types.SimpleNamespace(device = "cpu", dtype = torch.bfloat16)
     assert tq.quantize_transformer(pipe, target, mode = scheme, family = FAMILY) == scheme
-    # ...and, native_cache_spec being None under LoRA, the `elif transformer_quant_pinned is not None` branch
-    # calls this synchronously.
+    # With native_cache_spec None under LoRA, _load_model calls this cache save synchronously.
     vid._save_runtime_quant_to_cache(fam, [pipe], base = str(base), source = str(base))
     assert (
         C.lookup(fam, scheme, base_repo = str(base)) is None
     ), "the LoRA-merged build was cached under the bare base's key"
-    # Consequence if it were: the next PLAIN auto load (transformer_quant unset) seeds the LoRA'd weights.
     monkeypatch.setattr(vid, "select_transformer_quant_scheme", lambda *a, **k: scheme)
     plain = vid._video_auto_denoiser_scheme(
         fam,
@@ -143,7 +136,6 @@ def test_a_lora_baked_explicit_quant_build_is_not_cached_as_the_base(env, tmp_pa
 
 
 def test_plain_quant_build_is_still_cached(env, tmp_path, monkeypatch):
-    """Negative control: the guard must not stop a plain (no LoRA) build from being cached."""
     from core.inference import diffusion_transformer_quant as tq
 
     scheme = _scheme()

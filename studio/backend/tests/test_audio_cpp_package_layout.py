@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Spec packages in the HF cache: the runtime is handed the primary GGUF, and the files beside it
-keep their places under the package root. A symlinked cache is served through the link farm."""
-
 import hashlib
 import os
 import sys
@@ -49,7 +46,6 @@ def _zonos_model(extra = (), key = "zonos3_mini_ptq"):
 
 
 def _cache_file(snap, rel, data, *, linked):
-    """A snapshot file: plain, or a symlink to a blob the way the HF cache stores it."""
     if not linked:
         return _put(snap, rel, data)
     blob = snap.parent.parent / "blobs" / hashlib.sha256(data).hexdigest()

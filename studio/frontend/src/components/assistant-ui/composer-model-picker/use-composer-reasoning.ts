@@ -27,6 +27,8 @@ import {
   OFF_LEVEL,
   type SliderLevel,
   effortLabel,
+  isThinkingOffLevel,
+  mayThinkWithTools,
   sliderLevels,
   sliderValue,
 } from "./picker-model";
@@ -48,6 +50,7 @@ export interface ComposerReasoning {
   setFast: (next: boolean) => void;
   preserve: boolean;
   setPreserve: (next: boolean) => void;
+  thinksWithTools: boolean;
   chipLabel: string | null;
 }
 
@@ -274,6 +277,12 @@ export function useComposerReasoning(
     }
   };
 
+  const thinksWithTools =
+    supports &&
+    externalSelection === null &&
+    (isEffort ? isThinkingOffLevel(value) : !enabled) &&
+    mayThinkWithTools(checkpoint);
+
   // Not while loading: the store still holds the previous model's reasoning until the new one lands.
   const modelLoaded = pane ? known : runtimeModelLoaded;
   const chipLabel =
@@ -304,6 +313,7 @@ export function useComposerReasoning(
     setFast,
     preserve,
     setPreserve,
+    thinksWithTools,
     chipLabel,
   };
 }

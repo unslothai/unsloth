@@ -153,6 +153,12 @@ class ModelDetails(BaseModel):
     bnb_4bit: bool = Field(
         False, description = "Whether the checkpoint the worker loads is bitsandbytes 4-bit"
     )
+    load_repo_4bit: Optional[str] = Field(
+        None, description = "Repo Unsloth loads in place of this one in 4-bit (None: this one)"
+    )
+    load_repo_16bit: Optional[str] = Field(
+        None, description = "Repo Unsloth loads in place of this one in 16-bit (None: this one)"
+    )
     training_gguf_file: Optional[str] = Field(
         None,
         description = "For a cached GGUF repo: the .gguf (path inside the snapshot) a LoRA run would train",

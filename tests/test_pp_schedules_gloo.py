@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Multi-stage pipeline schedules (Interleaved1F1B, LoopedBFS, InterleavedZeroBubble, ZBVZeroBubble, DualPipeV)
-of apply_pipeline_parallel on a gloo CPU world (2 / 4 ranks, 2 stages per rank) vs the same model in one
-process, fp32; refusals before the model is cut."""
-
 import multiprocessing
 import os
 
@@ -87,11 +83,13 @@ def _case_multi(
     tie = None,
     bsz = 4,
     compile_layers = False,
+    float64 = False,
 ):
     from torch.distributed.device_mesh import init_device_mesh
 
     repo = ARCHS[arch]
-    ref = build(repo, layers = layers, tie = tie)
+    dtype = torch.float64 if float64 else torch.float32
+    ref = build(repo, layers = layers, tie = tie).to(dtype)
     ids, labels = batch(ref, bsz = bsz)
     if gc == "reentrant":
         _enable_reentrant_gc(ref)
@@ -100,7 +98,7 @@ def _case_multi(
     ref_res = _reference(ref, ids, labels, steps)
     if rank == 0:
         ref.save_pretrained(os.path.join(tmp, "ref"))
-    model = build(repo, layers = layers, tie = tie)
+    model = build(repo, layers = layers, tie = tie).to(dtype)
     if gc == "reentrant":
         _enable_reentrant_gc(model)
     elif gc == "non_reentrant":
@@ -111,8 +109,7 @@ def _case_multi(
         "head": weakref.ref(model.get_output_embeddings()),
     }
     if compile_layers:
-        # Unsloth compiles each decoder block (torch.compile regions): AOTAutograd's compiled backward donates
-        # buffers, which a split (zero bubble) backward with retain_graph cannot run.
+        # Compiled backward donates buffers, which a split backward with retain_graph cannot run.
         from torch import _dynamo
         _dynamo.config.cache_size_limit = 64
         for layer in ppn._find_parts(model).layers:
@@ -156,13 +153,10 @@ def _case_multi(
         opt.step()
         opt.zero_grad(set_to_none = True)
         losses.append(float(loss))
-    # The steps ran (and compiled) with donated buffers off where the schedule splits its backward; the
-    # process wide functorch config is torch's own again afterwards.
     config_after_steps = functorch_config.get_config_copy()
     built = next(iter(pp._shapes.values()))
     torch_map = dict(getattr(built, "stage_index_to_group_rank", {}) or {})
     pp.save_adapter(os.path.join(tmp, "pp"))
-    # Every layer module of the model is back in place after the stage forwards (no swap leaked).
     layer_types = [type(layer).__name__ for layer in pp.parts.layers]
     direct_error = None
     try:
@@ -204,9 +198,7 @@ def _case_multi(
 
 
 def _functorch_default(name):
-    """torch's own default of a functorch config entry (None: no such entry on this torch)."""
     from torch._functorch import config as functorch_config
-
     entry = getattr(functorch_config, "_config", {}).get(name)
     return None if entry is None else entry.default
 
@@ -228,7 +220,6 @@ def _check_multi(
         assert len(bounds) == total and bounds[0][0] == 0 and bounds[-1][1] == layers, bounds
         assert all(bounds[k][1] == bounds[k + 1][0] for k in range(total - 1)), bounds
         assert set(res["local_stages"]) == {k for k, r in placement.items() if r == rank}
-        # torch's schedule places the stages where this rank built them.
         assert res["torch_map"] == placement, (res["torch_map"], placement)
         assert res["info"]["stages_per_rank"] == v and tuple(res["info"]["local_stages"]) == tuple(
             res["local_stages"]
@@ -249,8 +240,6 @@ def _check_multi(
         union |= set(res["grads"])
         for name, grad in res["grads"].items():
             torch.testing.assert_close(grad, ref["grads"][name], rtol = 1e-4, atol = 1e-6, msg = name)
-        # Each local stage's output (micro-batch by micro-batch) = the one-process hidden state entering the
-        # next stage's first layer; the last stage returns the loss.
         for k, chunks in res["outs"].items():
             assert len(chunks) == res["n_mb"], (k, len(chunks))
             if k < total - 1:
@@ -263,7 +252,6 @@ def _check_multi(
         assert res["alive"] == {"embed": owns_first, "head": owns_last}, (rank, res["alive"])
         owned_layers = {i for k in res["local_stages"] for i in range(*bounds[k])}
         if res["gc"] is None:
-            # Each owned layer runs once per micro-batch: a stage never runs this rank's other stages' layers.
             assert res["layer_calls"] == {i: res["n_mb"] for i in owned_layers}, (
                 rank,
                 res["layer_calls"],
@@ -271,8 +259,7 @@ def _check_multi(
         for i, name in enumerate(res["layer_types"]):
             assert (name == "_PPPassThrough") == (i not in owned_layers), (rank, i, name)
         assert "split for pipeline parallelism" in (res["direct_error"] or "")
-        # Zero bubble (split backward) turns AOTAutograd's donated buffers off only while a step runs:
-        # apply_pipeline_parallel and the steps leave the process wide functorch config as it was.
+        # Zero bubble turns donated buffers off only while a step runs, leaving functorch config as it was.
         before, after = res["donated"]
         if before is not None:
             assert after == before, (schedule, res["donated"])
@@ -294,7 +281,6 @@ def _check_multi(
 
 
 def _case_refusals(rank, world, tmp):
-    """Every refusal leaves the model uncut: no pass-through layer, the embedding and lm_head in place."""
     from torch.distributed.device_mesh import init_device_mesh
 
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("pp",))["pp"]
@@ -329,7 +315,7 @@ def _case_refusals(rank, world, tmp):
         n_microbatches = 4,
         config = ppn.PPConfig(stages_per_rank = 3),
     )
-    # DualPipeV needs at least as many micro-batches as stages (4 here): torch's own check, run up front.
+    # DualPipeV needs at least as many micro-batches as stages (4 here).
     attempt("dualpipev_few_microbatches", build(LLAMA), schedule = "dualpipev", n_microbatches = 2)
     # Interleaved 1F1B: micro-batches a multiple of the rounds (5 // 2 = 2 rounds).
     attempt("interleaved_rounds", build(LLAMA), schedule = "interleaved1f1b", n_microbatches = 5)
@@ -362,7 +348,7 @@ def _case_refusals(rank, world, tmp):
         attempt("interleaved_old_zoo", old_zoo, schedule = "interleaved1f1b", n_microbatches = 4)
         bfs = build(LLAMA)
         _enable_reentrant_gc(bfs)
-        # LoopedBFS runs every forward of a step before its backwards: smart checkpointing is safe there.
+        # LoopedBFS runs all forwards before the backwards, so smart checkpointing is safe there.
         attempt("loopedbfs_old_zoo", bfs, schedule = "loopedbfs", n_microbatches = 4)
     finally:
         if saved is None:
@@ -373,8 +359,6 @@ def _case_refusals(rank, world, tmp):
 
 
 def _case_dp_refusal(rank, world, tmp):
-    """pp 2 x dp 2 mesh: several stages per rank do not compose with native FSDP2 over dp (refused before the cut);
-    the same mesh with one stage per rank is still accepted."""
     from torch.distributed.device_mesh import init_device_mesh
 
     mesh = init_device_mesh("cpu", (2, 2), mesh_dim_names = ("pp", "dp"))
@@ -392,7 +376,6 @@ def _case_dp_refusal(rank, world, tmp):
 
 
 def _case_compiled_refusal(rank, world, tmp, schedule):
-    """A split-backward schedule over compiled blocks on a torch whose split backward cannot run them."""
     from torch.distributed.device_mesh import init_device_mesh
 
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("pp",))["pp"]
@@ -502,10 +485,12 @@ def test_pp2_interleaved1f1b_other_archs_match_one_process(arch):
 
 
 def test_pp2_dualpipev_tied_embeddings_both_ends_on_rank0():
-    # V placement puts the first and the last stage on rank 0: the tied embedding / lm_head stay there only.
+    # float64: on some CPUs float32 rounding moves Gemma 3's gradient norms past the limits.
     _skip_v("dualpipev")
     saved = {}
-    results = _spawn("multi", 2, keep = saved, arch = "gemma3", schedule = "dualpipev", tie = True)
+    results = _spawn(
+        "multi", 2, keep = saved, arch = "gemma3", schedule = "dualpipev", tie = True, float64 = True
+    )
     _check_multi(results, saved, 2, "dualpipev")
     assert results[0]["alive"] == {"embed": True, "head": True}
     assert results[1]["alive"] == {"embed": False, "head": False}
@@ -530,8 +515,7 @@ def test_pp2_zero_bubble_with_non_reentrant_checkpointing_matches_one_process(sc
 def test_pp2_zero_bubble_with_compiled_blocks_matches_one_process(schedule):
     sched = importlib.import_module("unsloth.models.pp_schedules")
     if not sched.split_backward_keeps_function_nodes():
-        # torch <= 2.12 refuses split backward over compiled AOTAutograd nodes before the model is
-        # cut; on torch < 2.12 V schedules hit the earlier V-placement refusal first
+        # On torch < 2.12, V schedules hit the V-placement refusal first.
         v_refused = schedule in V_SCHEDULES and not _v_supported()
         for res in _spawn("compiled_refusal", 2, schedule = schedule):
             if v_refused:
@@ -583,7 +567,7 @@ def test_multi_stage_refusals_leave_the_model_uncut():
         "runs the backward of Unsloth's fused LoRA kernels (apply_lora_qkv) twice"
         in res["zb_fused_lora"]
     )
-    assert res["interleaved_fused_lora"] is None  # full-backward schedules keep the fused kernels
+    assert res["interleaved_fused_lora"] is None
     if _v_supported():
         assert res["v_schedule"] is None
     else:
@@ -607,7 +591,7 @@ def test_schedule_names_normalize():
 
 
 def test_split_backward_probe_matches_torch_node_ownership():
-    # THPFunction owns its node (c10::intrusive_ptr) from torch 2.13; up to 2.12 it is a std::weak_ptr.
+    # THPFunction owns its node from torch 2.13; up to 2.12 it is a std::weak_ptr.
     sched = importlib.import_module("unsloth.models.pp_schedules")
     major, minor = (int(v) for v in torch.__version__.split(".")[:2])
     assert sched.split_backward_keeps_function_nodes() == ((major, minor) >= (2, 13))
@@ -645,18 +629,15 @@ def test_compiled_blocks_refused_for_split_backward_on_affected_torch(monkeypatc
             with pytest.raises(ValueError, match = "cannot run over torch.compile'd blocks") as exc:
                 ppn._check_schedule(model_with(install), spec, split)
             assert schedule in str(exc.value) and "UNSLOTH_BLOCK_COMPILE=0" in str(exc.value)
-            ppn._check_schedule(model_with(install), spec, full)  # full backward: not affected
+            ppn._check_schedule(model_with(install), spec, full)
             monkeypatch.setattr(ppn, "split_backward_keeps_function_nodes", lambda: True)
-            ppn._check_schedule(model_with(install), spec, split)  # torch >= 2.13: allowed
+            ppn._check_schedule(model_with(install), spec, split)
     monkeypatch.setattr(ppn, "split_backward_keeps_function_nodes", lambda: False)
-    ppn._check_schedule(torch.nn.Sequential(torch.nn.Linear(2, 2)), spec, split)  # nothing compiled
+    ppn._check_schedule(torch.nn.Sequential(torch.nn.Linear(2, 2)), spec, split)
 
 
 def test_forward_calling_compiled_function_refused_for_split_backward(monkeypatch):
-    # unsloth_zoo's generated unsloth_compiled_module_* files keep the class forward eager and call a module-level
-    # compiled function from it (Gemma3MLP.forward -> Gemma3MLP_forward), through torch_compile_with_fallback's
-    # functools.wraps wrapper. Its backward is a CompiledFunctionBackward node: torch <= 2.12's split backward fails
-    # on it after the cut ("_input_metadata is invalid"), as on a compiled block.
+    # unsloth_zoo calls compiled functions from eager forwards; torch <= 2.12 split backward fails on them.
     import functools
 
     sched = importlib.import_module("unsloth.models.pp_schedules")
@@ -689,16 +670,14 @@ def test_forward_calling_compiled_function_refused_for_split_backward(monkeypatc
         with pytest.raises(ValueError, match = "cannot run over torch.compile'd blocks"):
             ppn._check_schedule(block_calling(target), spec, split)
         monkeypatch.setattr(ppn, "split_backward_keeps_function_nodes", lambda: True)
-        ppn._check_schedule(block_calling(target), spec, split)  # torch >= 2.13: allowed
+        ppn._check_schedule(block_calling(target), spec, split)
 
-    # A compiled helper captured from an enclosing scope (a closure, not a global) is found too.
     def closure_forward(self, x):
         return compiled(self, x)
 
     closure_block = torch.nn.Linear(2, 2)
     closure_block.__class__ = type("Block", (torch.nn.Linear,), {"forward": closure_forward})
     assert sched.compiled_blocks(torch.nn.Sequential(torch.nn.Linear(2, 2), closure_block)) == ["1"]
-    # An eager helper called the same way is not a compiled block.
     assert sched.compiled_blocks(block_calling(eager)) == []
 
 
@@ -733,8 +712,6 @@ def test_single_backward_kernels_unwraps_partials():
 
 
 def test_split_backward_scope_restores_the_functorch_config():
-    # Donated buffers are off only inside the zero bubble step, also when the step raises; outside it every
-    # compiled graph keeps torch's default. A scope that is not needed writes nothing.
     sched = importlib.import_module("unsloth.models.pp_schedules")
     from torch._functorch import config as functorch_config
 

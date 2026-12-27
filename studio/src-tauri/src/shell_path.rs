@@ -1,6 +1,5 @@
-//! PATH from the login shell for a GUI launch. Adapted from tauri-apps/fix-path-env-rs
-//! (MIT OR Apache-2.0) `fix()`, except unsloth#12678: a `-c` shell never loads $HISTFILE
-//! but saves history on exit, so the probe disables that save and `exec`s past exit hooks.
+//! PATH from the login shell, adapted from tauri-apps/fix-path-env-rs (MIT OR Apache-2.0).
+//! A `-c` shell saves history it never loaded; the probe prevents that (unsloth#12678).
 
 const DELIMITER: &str = "_SHELL_ENV_DELIMITER_";
 
@@ -36,8 +35,6 @@ fn path_from_output(stdout: &[u8]) -> Option<String> {
     env_block_path(stdout)?
 }
 
-/// `None` when there is no delimited block (the shell did not run the command),
-/// `Some(None)` when it ran but printed no PATH.
 #[cfg_attr(windows, allow(dead_code))]
 fn env_block_path(stdout: &[u8]) -> Option<Option<String>> {
     let stdout = String::from_utf8_lossy(stdout);
@@ -187,8 +184,7 @@ fn read_login_shell_path(
     Ok(run_login_shell(shell, command, timeout)?.and_then(|stdout| env_block_path(&stdout)))
 }
 
-/// Old command only if the shell rejected the probe (Plan 9 rc, a renamed fish); a probe
-/// that ran without PATH (`export -n PATH`) or timed out must not rerun the history-rewriting one.
+/// Rerun the old command, which rewrites shell history, only if the shell rejected the probe.
 #[cfg(not(windows))]
 fn login_shell_path(shell: &str, timeout: std::time::Duration) -> Option<String> {
     let probe = probe_command(shell);

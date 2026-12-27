@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Inductor's caches are per user, not per process, so each xdist worker needs its own cache dir."""
+"""Inductor's caches are per user, not per process, so each xdist worker needs its own."""
 
 import importlib.util
 import os
@@ -37,8 +37,7 @@ def test_each_worker_gets_a_different_directory(monkeypatch, tmp_path):
 
 
 def test_triton_is_split_too(monkeypatch, tmp_path):
-    """It only follows TORCHINDUCTOR_CACHE_DIR when unset, so an environment that
-    exports it would otherwise keep every worker on one Triton cache."""
+    """Triton follows TORCHINDUCTOR_CACHE_DIR only when TRITON_CACHE_DIR is unset."""
     monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path))
     monkeypatch.setenv("TRITON_CACHE_DIR", "/somewhere/shared")
     monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw1")
@@ -51,7 +50,6 @@ def test_triton_is_split_too(monkeypatch, tmp_path):
 
 
 def test_a_single_process_run_is_left_alone(monkeypatch, tmp_path):
-    """Without xdist, keep the default cache; moving it would drop what the environment set."""
     monkeypatch.delenv("PYTEST_XDIST_WORKER", raising = False)
     monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path))
     module = _load()
@@ -60,7 +58,6 @@ def test_a_single_process_run_is_left_alone(monkeypatch, tmp_path):
 
 
 def test_an_explicit_location_is_split_underneath_not_replaced(monkeypatch, tmp_path):
-    """CI may point the cache at a path on purpose. The worker goes inside it."""
     monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path / "chosen"))
     monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw0")
     module = _load()
@@ -72,7 +69,6 @@ def test_an_explicit_location_is_split_underneath_not_replaced(monkeypatch, tmp_
 
 @pytest.mark.parametrize("conftest", CONFTESTS, ids = lambda p: str(p.relative_to(REPO)))
 def test_every_parallel_suite_reaches_the_helper(conftest):
-    """Helper unused by a conftest lets caches merge silently while every test stays green."""
     assert conftest.is_file(), f"{conftest} is gone"
     text = conftest.read_text(encoding = "utf-8")
     assert "compile_cache_isolation" in text, (
@@ -82,7 +78,6 @@ def test_every_parallel_suite_reaches_the_helper(conftest):
 
 
 def test_the_suites_this_protects_really_do_run_in_parallel():
-    """If nothing runs with -n, the isolation helper is dead weight and should be deleted."""
     text = WORKFLOW.read_text(encoding = "utf-8")
     assert re.search(r"pytest[^\n]*-n\s+\d", text), (
         f"no parallel pytest invocation left in {WORKFLOW.name}; if the suites went back "

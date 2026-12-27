@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keep Windows awake (not the display) while a generation or training job runs; no-op elsewhere.
-
-The execution state is per thread and jobs start/end on different threads, so one holder thread owns it."""
+"""The Windows execution state is per thread, so one holder thread owns it."""
 
 from __future__ import annotations
 
@@ -27,7 +25,6 @@ _holder: Optional["_Holder"] = None
 
 
 def _kernel32() -> Any:
-    """``kernel32`` on Windows, else None. Patched in tests."""
     if sys.platform != "win32":
         return None
     try:
@@ -100,7 +97,6 @@ def _release() -> None:
 
 @contextmanager
 def keep_system_awake() -> Iterator[None]:
-    """Hold the system awake for the block; nested and overlapping holders are refcounted."""
     _acquire()
     try:
         yield

@@ -19,7 +19,7 @@ import type { MouseEvent, ReactElement, ReactNode } from "react";
 const LINK_CLASS =
   "font-medium text-foreground underline decoration-foreground/30 underline-offset-2 hover:decoration-foreground/70";
 
-// target="_blank" has nowhere to go in the Tauri webview; openLink() uses the system browser.
+// target="_blank" does nothing in the Tauri webview.
 function handleExternalClick(event: MouseEvent<HTMLAnchorElement>): void {
   if (openLink(event.currentTarget.href)) {
     event.preventDefault();
@@ -78,7 +78,7 @@ export function LlamaUpdateChangelogPanel({
         {state === "loading" || state === "idle" ? (
           <Message>{t("updateNotes.loadingChanges")}</Message>
         ) : state === "unavailable" ? (
-          // Definitive, so no Retry: re-asking GitHub cannot change the answer.
+          // No Retry: re-asking GitHub cannot change the answer.
           <Message>
             {changelog?.error === "notes_not_comparable"
               ? t("updateNotes.customLlamaRepo")
@@ -126,7 +126,7 @@ export function LlamaUpdateChangelogPanel({
                     <span>
                       {" ("}
                       {change.links.map((link, linkIndex) => (
-                        // A bullet can cite one URL twice under different labels.
+                        // One URL can be cited twice.
                         <span key={`${linkIndex}-${link.url}`}>
                           {linkIndex > 0 ? ", " : ""}
                           <a
@@ -159,7 +159,7 @@ export function LlamaUpdateChangelogPanel({
           <Message>{t("updateNotes.noCarriedChanges")}</Message>
         )}
       </div>
-      {/* Also shown when the diff failed: the release page is the only way left to see changes. */}
+      {/* Shown on error too: the release page remains. */}
       {state !== "loading" && state !== "idle" && releaseLink ? (
         <div className={UPDATE_NOTES_FOOTER_CLASS}>{releaseLink}</div>
       ) : null}

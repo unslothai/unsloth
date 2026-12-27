@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Multi-image editing for edit-only models (Qwen-Image-Edit-Plus): the Edit tab offers extra image
-// slots up to the backend's limit, the request sends them after the source in order, and models
-// that take one image (Kontext, Layered, an older backend) keep the single-source Edit request.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -70,7 +66,6 @@ test("a single-image edit request is unchanged", () => {
       init_image: "SRC",
     });
   }
-  // A family that does not advertise it never sends extras on Edit, even when slots are filled.
   const older = { ...QWEN_EDIT, multi_image_edit: undefined };
   const stale = conditionedRequestFields({
     workflow: "edit",
@@ -91,7 +86,7 @@ test("a restored multi-image edit asks for its extras again", () => {
 });
 
 test("the Edit tab shows and validates the extra slots for a multi-image edit model", () => {
-  // Structural: the page component is not renderable under node:test.
+  // The page component is not renderable under node:test.
   const src = readSrc("features/images/images-page.tsx");
   assert.match(
     src,

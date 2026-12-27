@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Scan and load routes are faked, so the switch's ordering runs without torch, weights or a GPU."""
-
 from __future__ import annotations
 
 import asyncio
@@ -38,7 +36,7 @@ import core.inference.video as video_module
 
 
 def _a_real_video_family(name = "wan2.2-ti2v-5b"):
-    """A real VideoFamily: a bare stub would fail on an unrelated AttributeError for any new field."""
+    """A bare stub family would fail on an unrelated AttributeError for any new field."""
     from core.inference.video_families import detect_video_family
 
     fam = detect_video_family("", override = name)
@@ -47,7 +45,6 @@ def _a_real_video_family(name = "wan2.2-ti2v-5b"):
 
 
 def _video_load_backend(**overrides):
-    """A real VideoBackend with only the overridden methods replaced; unknown override names fail loudly."""
     from core.inference.video import VideoBackend
 
     unknown = sorted(name for name in overrides if not hasattr(VideoBackend, name))
@@ -68,7 +65,6 @@ def _info(
     model_format = None,
     source = "models_dir",
 ):
-    """One local-model scan row, in the shape ``collect_local_models`` returns."""
     return types.SimpleNamespace(
         id = model_id,
         model_id = model_id,
@@ -85,7 +81,6 @@ def _gguf_info(
     model_format = "gguf",
     **kwargs,
 ):
-    """_info for a GGUF model entry."""
     return _info(*args, model_format = model_format, **kwargs)
 
 
@@ -96,12 +91,11 @@ def _gguf_image_info(
     task = mas.IMAGE_TASK,
     **kwargs,
 ):
-    """_info for a cached GGUF image model."""
     return _info(*args, model_format = model_format, source = source, task = task, **kwargs)
 
 
 def _hf_cache_repo(root, repo_id, *, files):
-    """Entries must be symlinks into blobs/ under the repo root; both bugs need that layout."""
+    """Snapshot entries must be symlinks into blobs/ under the repo root."""
     sha = "a" * 40
     repo_dir = root / f"models--{repo_id.replace('/', '--')}"
     snapshot = repo_dir / "snapshots" / sha
@@ -126,7 +120,6 @@ def _clean_index():
 
 @pytest.fixture
 def catalog(monkeypatch):
-    """An empty local-model catalog the tests fill, with the task read off each row."""
     rows: list = []
     monkeypatch.setattr(models_route, "collect_local_models", lambda root, **kwargs: list(rows))
     monkeypatch.setattr(models_route, "_local_model_task", lambda info: info.task)
@@ -140,7 +133,7 @@ def enabled(monkeypatch):
 
 @pytest.fixture
 def takes_the_gpu(monkeypatch):
-    """Pins load_takes_the_gpu to True in both bindings, so results don't depend on a host GPU."""
+    """Both bindings are patched so results don't depend on a host GPU."""
     monkeypatch.setattr(backends, "load_takes_the_gpu", lambda: True)
     monkeypatch.setattr(mas, "load_takes_the_gpu", lambda: True)
 
@@ -171,7 +164,6 @@ def test_a_gguf_repo_resolves_bare_and_per_quant(catalog, tmp_path):
 
 
 def test_a_cached_gguf_repo_resolves_to_its_repo_id(catalog, tmp_path):
-    # Snapshot entries symlink into blobs/, which the loader's containment check refuses.
     repo_dir, _snapshot = _hf_cache_repo(
         tmp_path, "unsloth/Z-Image-Turbo-GGUF", files = ["z-image-turbo-Q4_K_S.gguf"]
     )
@@ -184,7 +176,6 @@ def test_a_cached_gguf_repo_resolves_to_its_repo_id(catalog, tmp_path):
 
 
 def test_a_cached_pipeline_resolves_to_its_snapshot_directory(catalog, tmp_path):
-    # The scan reports the repo root, which has no model_index.json; the pipeline is one level down.
     repo_dir, snapshot = _hf_cache_repo(
         tmp_path, "Tongyi-MAI/Z-Image-Turbo", files = ["model_index.json"]
     )
@@ -257,7 +248,6 @@ def test_one_scan_fills_both_task_indexes(catalog, monkeypatch, tmp_path):
     for task in (mas.IMAGE_TASK, mas.VIDEO_TASK):
         alone = mmi._mark_ambiguous_builds(mmi._build_index(task))
         assert mmi._cached_index(task) == alone
-    # one walk per fresh build, and one shared by both cached lookups
     assert len(scans) == 3
 
 
@@ -332,14 +322,13 @@ class _FakeMediaBackend:
 def backend(monkeypatch):
     fake = _FakeMediaBackend()
     monkeypatch.setattr(mas, "backend_for", lambda owner: fake)
-    # The real planner resolves the engine router and reaches the Hub; this suite is offline.
+    # The real planner reaches the Hub, and this suite is offline.
     monkeypatch.setattr(locality, "planners_for", lambda owner, pick: [fake])
     return fake
 
 
 @pytest.fixture
 def loads(monkeypatch, backend):
-    """Record every load the switch starts, and bring the fake up as the loader would."""
     started: list = []
 
     async def _start(
@@ -363,7 +352,6 @@ def loads(monkeypatch, backend):
 
 @pytest.fixture
 def flux(catalog, tmp_path):
-    """A local FLUX pipeline in the catalog: the stand-in target for most switch tests."""
     pipeline = tmp_path / "my-flux"
     pipeline.mkdir()
     (pipeline / "model_index.json").write_text("{}")
@@ -373,7 +361,6 @@ def flux(catalog, tmp_path):
 
 @pytest.fixture
 def cached_gguf(catalog, tmp_path):
-    """A GGUF repo in the HF cache, whose snapshot entries are symlinks into blobs/."""
     repo, _snapshot = _hf_cache_repo(tmp_path, "city96/FLUX.1-dev-gguf", files = ["f-Q4_K_M.gguf"])
     catalog.append(_gguf_image_info("city96/FLUX.1-dev-gguf", repo))
     return repo
@@ -381,7 +368,6 @@ def cached_gguf(catalog, tmp_path):
 
 @pytest.fixture
 def two_bpw(catalog, tmp_path):
-    """Two builds of one quant, which the backend's published token cannot tell apart."""
     for bpw in ("3.53", "3.97"):
         (tmp_path / f"z-IQ4_XS-{bpw}bpw.gguf").write_bytes(b"\0")
         catalog.append(
@@ -396,7 +382,6 @@ def two_bpw(catalog, tmp_path):
 
 @pytest.fixture
 def hidream(catalog, tmp_path):
-    """A local HiDream pipeline, whose Llama encoder lives outside its own directory."""
     pipeline = tmp_path / "hidream"
     pipeline.mkdir()
     (pipeline / "model_index.json").write_text("{}")
@@ -406,7 +391,6 @@ def hidream(catalog, tmp_path):
 
 @pytest.fixture
 def h3_modular(catalog, tmp_path):
-    """A dense MiniMax-H3 directory, which carries modular_model_index.json instead."""
     modular = tmp_path / "h3"
     modular.mkdir()
     (modular / "modular_model_index.json").write_text("{}")
@@ -415,12 +399,11 @@ def h3_modular(catalog, tmp_path):
 
 
 def _client(router, prefix):
-    """A TestClient over one router, with the error handlers the real app installs."""
     app = FastAPI()
     install_api_error_handlers(app)
     app.include_router(router, prefix = prefix)
     app.dependency_overrides[get_current_subject] = lambda: "test-user"
-    # The caller-class dependency uses the same bearer scheme, so leaving it live makes a bare app 401.
+    # The caller-class dependency shares the bearer scheme, so leaving it live makes a bare app 401.
     app.dependency_overrides[authenticated_via_api_key] = lambda: False
     return TestClient(app)
 
@@ -491,8 +474,8 @@ def test_a_chat_tools_key_switches_media_only_when_the_chat_model_stays(
 @pytest.mark.parametrize(
     "key_policy, parent_counted, chats, switched",
     [
-        ("beside_only", True, 1, True),  # the one counted chat is the caller's own
-        ("beside_only", True, 2, False),  # another chat is still busy
+        ("beside_only", True, 1, True),
+        ("beside_only", True, 2, False),
         (
             "beside_only",
             False,
@@ -536,7 +519,7 @@ def test_a_chat_model_that_lands_before_the_gates_still_refuses_a_chat_tools_swi
     from utils.account_context import OWNER, run_as
 
     key = replace(OWNER, via_api_key = True, load_policy = "beside_only")
-    # The precheck sees no chat model; one is resident by the time the media gates are held.
+    # The precheck sees no chat model, but one is resident once the media gates are held.
     checks: list = []
     monkeypatch.setattr(
         arb, "would_evict", lambda owner, **_kw: checks.append(owner) or len(checks) > 1
@@ -622,7 +605,6 @@ def test_a_failed_load_surfaces_its_error(flux, enabled, backend, monkeypatch):
 def test_a_companion_base_repo_does_not_count_as_serving(
     catalog, enabled, tmp_path, backend, loads
 ):
-    # A GGUF borrows the full pipeline as its encoder/VAE base, so the pipeline must load separately.
     pipeline = tmp_path / "flux-dev"
     pipeline.mkdir()
     (pipeline / "model_index.json").write_text("{}")
@@ -669,7 +651,6 @@ def test_the_video_route_switches_before_it_touches_the_backend(monkeypatch):
 def test_a_sibling_loose_gguf_is_not_treated_as_already_serving(
     catalog, enabled, tmp_path, backend, loads
 ):
-    # Loose .gguf files share their folder as model_path, so path alone would match a sibling.
     for quant in ("Q4_K_M", "Q8_0"):
         (tmp_path / f"z-image-{quant}.gguf").write_bytes(b"\0")
         catalog.append(
@@ -695,7 +676,7 @@ def test_a_sibling_loose_gguf_is_not_treated_as_already_serving(
     ("plan", "fragment"),
     [
         ({"total_bytes": 4_300_000_000}, "4.3 GB"),
-        # Planners coerce unknown sibling sizes to zero, so bytes alone would read a fetch as nothing.
+        # Planners coerce unknown sibling sizes to zero, so zero bytes may still mean a fetch.
         ({"total_bytes": 0, "entries": [{"repo_id": "x", "files": ["a"], "bytes": 0}]}, ""),
         ({"total_bytes": 0, "entries": [], "incompatible_reason": "needs the 32B base"}, ""),
     ],
@@ -717,7 +698,6 @@ def test_a_pick_the_plan_cannot_clear_is_refused_rather_than_downloaded(
 def test_a_request_queued_on_the_switch_lock_does_not_block_the_drain(
     flux, enabled, backend, loads, monkeypatch
 ):
-    # Counting a queued request as work to drain made two concurrent requests both 409.
     backend.repo_id = "Qwen/Qwen-Image"
     monkeypatch.setattr(mas, "_DRAIN_WAIT_S", 0.5)
     monkeypatch.setattr(
@@ -733,7 +713,6 @@ def test_a_request_queued_on_the_switch_lock_does_not_block_the_drain(
 
 
 def test_the_drain_and_the_load_share_one_budget(flux, enabled, backend, monkeypatch):
-    # Separate budgets exceeded the ~100s tunnel window, so the drain and load share one budget.
     monkeypatch.setattr(mas, "_SWITCH_BUDGET_S", 0.6)
     monkeypatch.setattr(mas, "_DRAIN_WAIT_S", 30.0)
     busy_until = [True]
@@ -764,7 +743,6 @@ def test_the_drain_and_the_load_share_one_budget(flux, enabled, backend, monkeyp
 
 
 def test_a_load_that_lands_while_draining_is_not_repeated(flux, enabled, backend, loads):
-    # A retry may take the lock while the earlier load runs; without a recheck it tears it down.
     backend.repo_id = "Qwen/Qwen-Image"
     backend.loading = ("black-forest-labs/FLUX.1-dev",)
 
@@ -783,8 +761,6 @@ def test_a_load_that_lands_while_draining_is_not_repeated(flux, enabled, backend
 def test_a_replacement_load_is_not_reported_as_the_requested_model(
     flux, enabled, backend, monkeypatch
 ):
-    # A user load between polls supersedes ours, so 'something is resident' is not success.
-
     async def _start(
         owner,
         pick,
@@ -814,9 +790,9 @@ def test_the_download_plan_asks_the_engine_that_will_load_the_pick(cached_gguf, 
 
     monkeypatch.setattr(locality, "planners_for", lambda owner, p: [_Planner()])
 
-    assert mas.missing_download_bytes(arb.DIFFUSION, pick) == 7
+    assert locality.missing_download_bytes(arb.DIFFUSION, pick) == 7
     assert [model_path for model_path, _kwargs in asked] == [pick.model_path]
-    # The probe stays on so bytes are counted over the same file list the load will fetch.
+    # The device probe stays on so bytes cover the same file list the load fetches.
     assert asked[0][1]["memory_verdict"] is False
     assert "allow_device_probe" not in asked[0][1]
 
@@ -824,8 +800,7 @@ def test_the_download_plan_asks_the_engine_that_will_load_the_pick(cached_gguf, 
 def test_the_load_runs_on_the_card_the_locality_check_planned(
     cached_gguf, enabled, backend, monkeypatch
 ):
-    # Free VRAM moves between the check and the load; re-ranking there could pick a card whose
-    # automatic precision wants an artifact the check never confirmed was cached.
+    # Free VRAM moves, so re-ranking at load could pick a card needing an unchecked artifact.
     import itertools
 
     from core.inference import diffusion_device as dd
@@ -835,7 +810,7 @@ def test_the_load_runs_on_the_card_the_locality_check_planned(
         dd, "resolve_diffusion_device_target", lambda: types.SimpleNamespace(device = "cuda")
     )
     ranks = itertools.chain([1, 1], itertools.repeat(0))
-    monkeypatch.setattr(dd, "resolve_auto_cuda_ordinal", lambda: next(ranks))
+    monkeypatch.setattr(dd, "resolve_auto_cuda_ordinal", lambda **_rule: next(ranks))
     monkeypatch.setattr(dd, "auto_cuda_ranking_possible", lambda: True)
     planned: list = []
     backend.download_plan = lambda model_path, **kw: planned.append(kw["gpu_ordinal"]) or {
@@ -858,12 +833,11 @@ def test_the_load_runs_on_the_card_the_locality_check_planned(
     _switch("city96/FLUX.1-dev-gguf")
 
     assert loaded and loaded == planned[-1:]
-    # The pin does not outlive the switch.
     assert locality.planned_gpu_ordinal() == (False, None)
 
 
 def test_two_bpw_builds_of_one_quant_are_not_confused(two_bpw, enabled, backend, loads):
-    # The published token collapses IQ4_XS bpw variants, so a resident sibling is never assumed ours.
+    # The published token collapses IQ4_XS bpw variants.
     backend.repo_id = str(two_bpw)
     backend.gguf_variant = "IQ4_XS"
     backend.model_kind = "gguf"
@@ -879,7 +853,7 @@ def test_two_bpw_builds_of_one_quant_are_not_confused(two_bpw, enabled, backend,
 def test_an_unverifiable_download_plan_refuses_rather_than_loading(
     catalog, enabled, tmp_path, backend, loads, monkeypatch
 ):
-    # The video planner reports zero bytes when its metadata call failed, so zero means unknown.
+    # The video planner reports zero bytes when its metadata call failed.
     repo, _snapshot = _hf_cache_repo(tmp_path, "unsloth/Wan2.2-GGUF", files = ["wan-Q4_K_M.gguf"])
     catalog.append(_gguf_image_info("unsloth/Wan2.2-GGUF", repo, task = mas.VIDEO_TASK))
     monkeypatch.setattr(
@@ -895,7 +869,6 @@ def test_an_unverifiable_download_plan_refuses_rather_than_loading(
 
 
 def test_an_exact_resident_match_does_not_need_the_index(catalog, enabled, backend, loads):
-    # A failed scan caches an empty index briefly; the exactly named loaded model must stay servable.
     backend.repo_id = "black-forest-labs/FLUX.1-dev"
 
     _switch("black-forest-labs/FLUX.1-dev")
@@ -904,7 +877,6 @@ def test_an_exact_resident_match_does_not_need_the_index(catalog, enabled, backe
 
 
 def test_an_alias_two_models_share_resolves_to_neither(catalog, tmp_path):
-    # Cached repos advertise their last component, so org-a/model and org-b/model collide.
     for org in ("org-a", "org-b"):
         pipeline = tmp_path / org
         pipeline.mkdir()
@@ -921,7 +893,6 @@ def test_an_alias_two_models_share_resolves_to_neither(catalog, tmp_path):
 def test_the_exact_resident_shortcut_never_answers_for_a_gguf(
     catalog, enabled, tmp_path, backend, loads
 ):
-    # A bare id means the preferred quant, so a resident non-preferred quant must not serve it.
     repo = tmp_path / "flux-gguf"
     repo.mkdir()
     (repo / "model_index.json").write_text("{}")
@@ -942,7 +913,6 @@ def test_the_exact_resident_shortcut_never_answers_for_a_gguf(
 def test_a_bare_single_file_directory_is_planned_as_the_load_reads_it(
     catalog, tmp_path, monkeypatch
 ):
-    # Load routes treat such a directory as single_file and resolve that family's companions.
     checkpoint = tmp_path / "solo"
     checkpoint.mkdir()
     (checkpoint / "model.safetensors").write_bytes(b"\0")
@@ -956,9 +926,9 @@ def test_a_bare_single_file_directory_is_planned_as_the_load_reads_it(
             return {"total_bytes": 0, "entries": []}
 
     monkeypatch.setattr(locality, "planners_for", lambda owner, p: [_Planner()])
-    monkeypatch.setattr(locality, "plan_gpu_ordinal", lambda: None)
+    monkeypatch.setattr(locality, "plan_gpu_ordinal", lambda *_a: None)
 
-    assert mas.missing_download_bytes(arb.DIFFUSION, pick) == 0
+    assert locality.missing_download_bytes(arb.DIFFUSION, pick) == 0
     assert seen == [("model.safetensors", "single_file")]
 
 
@@ -976,7 +946,6 @@ def test_a_local_pipeline_is_complete_without_asking_the_hub(flux, enabled, back
 def test_paths_differing_only_in_case_are_different_models(
     catalog, enabled, tmp_path, backend, loads
 ):
-    # Case-sensitive filesystems allow Foo and foo side by side, so paths must not be case-folded.
     for name in ("Foo", "foo"):
         directory = tmp_path / name
         if not directory.exists():
@@ -998,7 +967,7 @@ def test_paths_differing_only_in_case_are_different_models(
 
 
 def test_a_native_prediction_also_verifies_the_diffusers_fallback(cached_gguf, monkeypatch):
-    # predict_engine assumes sd.cpp when installable, while activation may fall back to diffusers.
+    # predict_engine assumes sd.cpp when installable, but activation may fall back to diffusers.
     pick = mas.resolve_local_media_model("city96/FLUX.1-dev-gguf", task = mas.IMAGE_TASK)
 
     class _Planner:
@@ -1010,11 +979,11 @@ def test_a_native_prediction_also_verifies_the_diffusers_fallback(cached_gguf, m
 
     monkeypatch.setattr(locality, "planners_for", lambda owner, p: [_Planner(0), _Planner(9_000)])
 
-    assert mas.missing_download_bytes(arb.DIFFUSION, pick) == 9_000
+    assert locality.missing_download_bytes(arb.DIFFUSION, pick) == 9_000
 
 
 def test_a_cache_tree_inside_a_scan_folder_still_loads_by_repo_id(catalog, tmp_path):
-    # Rows rewritten to source custom keep snapshot symlinks, which the containment check refuses.
+    # Rows rewritten to source custom keep snapshot symlinks.
     repo, _snapshot = _hf_cache_repo(
         tmp_path, "unsloth/Z-Image-Turbo-GGUF", files = ["z-Q4_K_S.gguf"]
     )
@@ -1044,7 +1013,6 @@ def test_the_native_fallback_is_only_verified_when_a_binary_must_be_installed(mo
 
 
 def test_load_setup_that_stalls_returns_inside_the_budget(flux, enabled, backend, monkeypatch):
-    # Preflight and first-run sd.cpp install run under the admission gate, so they must be bounded.
     monkeypatch.setattr(mas, "_SWITCH_BUDGET_S", 0.3)
 
     async def _stalls(
@@ -1066,7 +1034,6 @@ def test_load_setup_that_stalls_returns_inside_the_budget(flux, enabled, backend
 
 
 def test_a_modular_pipeline_index_is_discoverable(h3_modular):
-    # A dense MiniMax-H3 directory carries modular_model_index.json, which the video loader opens.
     assert mas.resolve_local_media_model("MiniMaxAI/MiniMax-H3", task = mas.VIDEO_TASK) is not None
 
 
@@ -1074,7 +1041,6 @@ def test_a_modular_pipeline_index_is_discoverable(h3_modular):
 def test_a_resident_h3_reference_partition_does_not_answer_a_plain_request(
     h3_modular, enabled, backend, loads, resident
 ):
-    # An auto-load takes the default keyframe denoiser, so a resident ref2va is a different build.
     backend.repo_id = "MiniMaxAI/MiniMax-H3" if resident == "repo id" else str(h3_modular)
     backend.h3_task = "ref2va"
 
@@ -1084,7 +1050,6 @@ def test_a_resident_h3_reference_partition_does_not_answer_a_plain_request(
 
 
 def test_a_bare_id_takes_a_root_variant_over_a_qualified_one(catalog, tmp_path):
-    # A plain local load always takes the root, so a bare id must not pick a subdirectory build.
     repo = tmp_path / "flux-gguf"
     (repo / "distilled").mkdir(parents = True)
     (repo / "flux1-Q4_K_M.gguf").write_bytes(b"\0")
@@ -1099,8 +1064,6 @@ def test_a_bare_id_takes_a_root_variant_over_a_qualified_one(catalog, tmp_path):
 def test_setup_keeps_the_gate_and_lock_after_the_caller_gives_up(
     flux, enabled, backend, monkeypatch
 ):
-    # Shielding alone let the caller unwind mid-setup, so an orphaned switch could cut a generation.
-
     started = asyncio.Event()
     release = asyncio.Event()
 
@@ -1168,7 +1131,6 @@ def test_setup_keeps_the_gate_and_lock_after_the_caller_gives_up(
 def test_a_request_parked_on_the_held_gate_does_not_abort_the_switch(
     flux, enabled, backend, loads, monkeypatch
 ):
-    # A newcomer blocked on the gate is counted pending and must not abort an idle switch.
     backend.repo_id = "Qwen/Qwen-Image"
     tracker = mk._TRACKERS[arb.DIFFUSION]
     monkeypatch.setattr(tracker, "_pending", 1)
@@ -1179,7 +1141,6 @@ def test_a_request_parked_on_the_held_gate_does_not_abort_the_switch(
 
 
 def test_a_ref2va_checkpoint_expects_its_own_partition(catalog, enabled, tmp_path, backend, loads):
-    # The native backend publishes ref2va for a minimax_h3_ref2va denoiser.
     (tmp_path / "minimax_h3_ref2va-Q4_K_M.gguf").write_bytes(b"\0")
     catalog.append(
         _gguf_info(
@@ -1199,7 +1160,6 @@ def test_a_ref2va_checkpoint_expects_its_own_partition(catalog, enabled, tmp_pat
 
 
 def test_a_local_video_pipeline_is_still_planned(h3_modular, enabled, backend, loads):
-    # A local MiniMax-H3 modular pipeline pulls a hosted conditioner, so on-disk is not complete.
     backend.missing_bytes = 27_000_000_000
 
     with pytest.raises(HTTPException) as excinfo:
@@ -1210,7 +1170,7 @@ def test_a_local_video_pipeline_is_still_planned(h3_modular, enabled, backend, l
 
 
 def test_every_backend_call_the_video_route_makes_exists_on_the_backend():
-    """Route calls to backend.<name> must exist on VideoBackend; mocked route tests would never notice."""
+    """Mocked route tests never notice a backend method missing from VideoBackend."""
     import ast
     import inspect
 
@@ -1232,7 +1192,7 @@ def test_every_backend_call_the_video_route_makes_exists_on_the_backend():
 
 
 def test_the_video_load_route_records_provenance_without_raising(monkeypatch):
-    # Both load routes call provenance positionally, so signature drift 500s every load.
+    # Both load routes call provenance positionally.
 
     backend = _video_load_backend(
         validate_load_request = lambda *a, **k: _a_real_video_family(),
@@ -1276,7 +1236,6 @@ async def _lock_is_held(owner):
 def test_a_switch_waits_for_work_the_gpu_handoff_would_cancel(
     flux, enabled, backend, loads, monkeypatch, takes_the_gpu, busy
 ):
-    # The arbiter's cross-owner handoff unloads whoever holds the GPU, cancelling their work.
     monkeypatch.setattr(mas, "_DRAIN_WAIT_S", 0.3)
     if busy == "chat":
         monkeypatch.setattr(backends, "chat_busy", lambda *a, **k: True)
@@ -1293,7 +1252,6 @@ def test_a_switch_waits_for_work_the_gpu_handoff_would_cancel(
 def test_a_local_hidream_is_refused_while_its_encoder_is_incomplete(
     hidream, enabled, backend, loads, monkeypatch
 ):
-    # HiDream loads a separate ~16 GB encoder repo, so a directory on disk is not complete.
     monkeypatch.setattr(locality, "encoder_repo_complete", lambda repo_id: False)
 
     with pytest.raises(HTTPException) as excinfo:
@@ -1321,7 +1279,6 @@ def test_a_local_hidream_is_accepted_once_its_encoder_is_cached(
 def test_a_cpu_load_does_not_wait_on_chat_or_the_other_backend(
     flux, enabled, backend, loads, monkeypatch
 ):
-    # A CPU diffusion load frees ownership, so nothing is evicted; patch both bindings.
     monkeypatch.setattr(backends, "load_takes_the_gpu", lambda: False)
     monkeypatch.setattr(mas, "load_takes_the_gpu", lambda: False)
     monkeypatch.setattr(backends, "chat_busy", lambda *a, **k: True)
@@ -1336,8 +1293,6 @@ def test_a_cpu_load_does_not_wait_on_chat_or_the_other_backend(
 def test_a_stalled_gate_does_not_pin_the_switch_lock(
     flux, enabled, backend, monkeypatch, takes_the_gpu
 ):
-    # Gate acquisition precedes the non-cancellable phase so the lock cannot outlive the budget.
-
     monkeypatch.setattr(mas, "_SWITCH_BUDGET_S", 0.4)
     keepwarm._TRACKERS[arb.VIDEO].gate.acquire()
     try:
@@ -1355,7 +1310,6 @@ def test_a_stalled_gate_does_not_pin_the_switch_lock(
 def test_two_switches_on_different_backends_do_not_refuse_each_other(
     flux, enabled, backend, loads, monkeypatch
 ):
-    # Each switcher is counted on its own backend, so without discounting both saw the other as busy.
     backend.repo_id = "Qwen/Qwen-Image"
     monkeypatch.setattr(mas, "_DRAIN_WAIT_S", 0.5)
     monkeypatch.setattr(mk._TRACKERS[arb.VIDEO], "_inflight", 1)
@@ -1367,7 +1321,6 @@ def test_two_switches_on_different_backends_do_not_refuse_each_other(
 
 
 def test_the_ltx23_extras_check_names_the_exact_companions(tmp_path, monkeypatch):
-    # The extras repo also holds checkpoints, so any weight file proves nothing about the companions.
     import core.inference.video_ltx2 as ltx2
     import core.inference.video_families as video_families
 
@@ -1392,7 +1345,6 @@ def test_the_ltx23_extras_check_names_the_exact_companions(tmp_path, monkeypatch
 
 
 def test_the_chat_probe_counts_a_parked_switcher_once(monkeypatch):
-    # A waiter is marked inside its own switch, so counting both double-discounts it.
     monkeypatch.setattr(chat, "other_inference_request_count", lambda **kw: 2)
     with mas.note_switcher(arb.DIFFUSION), mas.note_switcher(arb.VIDEO):
         with mas.note_waiter(arb.VIDEO):
@@ -1400,8 +1352,6 @@ def test_the_chat_probe_counts_a_parked_switcher_once(monkeypatch):
 
 
 def test_a_sharded_encoder_without_its_index_is_incomplete(monkeypatch):
-    # One shard and no index is an interrupted pull of an always-sharded repo.
-
     monkeypatch.setattr(families, "_upstream_is_cached", lambda *a, **k: True)
     monkeypatch.setattr(locality, "_cached_snapshot_file", lambda repo, name: None)
 
@@ -1410,7 +1360,6 @@ def test_a_sharded_encoder_without_its_index_is_incomplete(monkeypatch):
 
 
 def test_an_edit_only_single_file_directory_is_refused(catalog, enabled, tmp_path, backend, loads):
-    # The load route treats the directory as single_file, so the guard must see that filename.
     directory = tmp_path / "mystuff"
     directory.mkdir()
     (directory / "qwen_image_edit_2509_fp8.safetensors").write_bytes(b"\0")
@@ -1427,7 +1376,6 @@ def test_an_edit_only_single_file_directory_is_refused(catalog, enabled, tmp_pat
 def test_a_model_unloaded_during_resolution_is_not_reported_as_resident(
     flux, enabled, backend, loads, monkeypatch
 ):
-    # The pre-resolution snapshot can be a budget old, so an idle unload must not cause a 503.
     backend.repo_id = str(flux)
     original = mas.resolve_local_media_model
 
@@ -1495,7 +1443,6 @@ def test_the_images_route_switches_before_it_checks_what_is_loaded(monkeypatch):
 def test_a_lone_unlabelled_gguf_is_not_reloaded_on_every_request(
     catalog, enabled, tmp_path, backend, loads
 ):
-    # An unlabelled file and the backend both publish an empty quant token, so they match.
     checkpoint = tmp_path / "plain.gguf"
     checkpoint.write_bytes(b"\0")
     catalog.append(_info("local/plain", checkpoint, task = mas.IMAGE_TASK, model_format = "gguf"))
@@ -1509,7 +1456,6 @@ def test_a_lone_unlabelled_gguf_is_not_reloaded_on_every_request(
 def test_a_setup_refusal_after_the_caller_gives_up_is_not_reported_as_unretrieved(
     flux, enabled, backend, monkeypatch, caplog
 ):
-    # Setup keeps running after the budget and may raise, so its exception must be consumed.
     monkeypatch.setattr(mas, "_SWITCH_BUDGET_S", 0.3)
     release = asyncio.Event()
 
@@ -1621,8 +1567,6 @@ def test_the_video_route_refuses_what_the_target_cannot_serve(
 
 
 def test_an_encoder_missing_its_config_is_incomplete(monkeypatch):
-    # The encoder is built from the whole repo, so missing config.json still reaches the Hub.
-
     monkeypatch.setattr(families, "_upstream_is_cached", lambda *a, **k: True)
     monkeypatch.setattr(locality, "_cached_snapshot_file", lambda repo, name: None)
     held: list = []
@@ -1661,7 +1605,6 @@ def test_a_generically_named_ltx23_checkpoint_is_still_header_checked(
 def test_a_pipeline_is_planned_by_its_index_not_its_directory_name(
     catalog, enabled, tmp_path, backend, loads, monkeypatch
 ):
-    # detect_family_for_pick reads model_index.json before any name-based guess.
     pipeline = tmp_path / "flux.1"
     pipeline.mkdir()
     (pipeline / "model_index.json").write_text('{"_class_name": "HiDreamImagePipeline"}')
@@ -1676,7 +1619,7 @@ def test_a_pipeline_is_planned_by_its_index_not_its_directory_name(
 
 
 def test_a_gguf_the_loader_cannot_open_is_not_advertised(catalog, tmp_path):
-    # Scan a non-active HF cache by snapshot path; never unwrap to a repo id, or it re-downloads.
+    # A non-active HF cache is scanned by snapshot path; unwrapping to a repo id re-downloads.
     _repo_dir, snapshot = _hf_cache_repo(
         tmp_path, "unsloth/Z-Image-Turbo-GGUF", files = ["z-image-turbo-Q4_K_S.gguf"]
     )
@@ -1689,8 +1632,6 @@ def test_a_gguf_the_loader_cannot_open_is_not_advertised(catalog, tmp_path):
 def test_a_cpu_switch_does_not_hold_the_gates_it_cannot_evict_behind(
     flux, enabled, backend, loads, monkeypatch
 ):
-    # A CPU load takes no GPU ownership, so it must not wait on or hold chat's lifecycle gate.
-
     monkeypatch.setattr(backends, "load_takes_the_gpu", lambda: False)
     monkeypatch.setattr(mas, "load_takes_the_gpu", lambda: False)
     held: list = []
@@ -1709,7 +1650,6 @@ def test_a_cpu_switch_does_not_hold_the_gates_it_cannot_evict_behind(
 
 @contextlib.contextmanager
 def _chat_loading():
-    """A chat load in flight, as the real one shows it: chat's load lock held."""
     assert chat._load_lock.acquire(blocking = False)
     try:
         yield
@@ -1721,12 +1661,10 @@ def _chat_loading():
 def test_always_refuses_behind_a_chat_load_without_waiting(
     flux, enabled, takes_the_gpu, backend, loads, monkeypatch, openai_errors
 ):
-    # Under Always the chat load's GPUs aren't known yet, so it overlaps every card: the switch
-    # answers the retryable 409 at once instead of queueing on chat's gate behind the load.
+    # Under Always a loading chat's GPUs are unknown, so the switch gets a retryable 409 at once.
     import core.inference.gpu_residency as residency
 
     monkeypatch.setattr(residency, "current_policy", lambda: "always")
-    # The chat load has claimed the GPU.
     monkeypatch.setattr(arb, "_owner", arb.CHAT)
     monkeypatch.setattr(arb, "_residents", {arb.CHAT: None})
 
@@ -1755,15 +1693,12 @@ def test_always_refuses_behind_a_chat_load_without_waiting(
         assert "is set to keep loaded" not in detail["message"]
     assert loads == []
     assert elapsed < 5.0
-    # The switch's locks went back with the refusal.
     assert not asyncio.run(_lock_is_held(arb.DIFFUSION))
 
 
 def test_fit_keeps_todays_wait_behind_a_chat_load(
     flux, enabled, takes_the_gpu, backend, loads, monkeypatch
 ):
-    # Only Always refuses: under fit the switch still queues on chat's lifecycle gate, and a
-    # load that holds it past the budget ends in today's 503.
     import core.inference.gpu_residency as residency
 
     monkeypatch.setattr(residency, "current_policy", lambda: "fit")
@@ -1784,8 +1719,7 @@ def test_fit_keeps_todays_wait_behind_a_chat_load(
 def test_always_waits_behind_a_cpu_or_placed_chat_load(
     flux, enabled, takes_the_gpu, backend, loads, monkeypatch, claim
 ):
-    # A CPU chat load never claims the GPU, and one on known GPUs is checked for overlap by the
-    # arbiter, so the switch queues on chat's gate as under fit instead of answering the 409.
+    # CPU chat loads and loads on known GPUs don't get the 409 under Always.
     import core.inference.gpu_residency as residency
 
     monkeypatch.setattr(residency, "current_policy", lambda: "always")
@@ -1805,7 +1739,6 @@ def test_always_waits_behind_a_cpu_or_placed_chat_load(
 
 
 def test_cpu_switch_ignores_a_chat_load_under_always(flux, enabled, backend, loads, monkeypatch):
-    # A CPU load evicts nothing on the GPU, so a chat load there is no reason to refuse it.
     import core.inference.gpu_residency as residency
 
     monkeypatch.setattr(backends, "load_takes_the_gpu", lambda: False)
@@ -1921,7 +1854,6 @@ def test_the_video_route_refuses_a_flow_control_the_target_does_not_expose(monke
 def test_an_incomplete_local_pipeline_is_refused_before_the_resident_model_goes(
     catalog, enabled, tmp_path, backend, loads
 ):
-    # A half-copied pipeline still has model_index.json, so check that every component has weights.
     pipeline = tmp_path / "z-image"
     (pipeline / "vae").mkdir(parents = True)
     (pipeline / "vae" / "config.json").write_text("{}")
@@ -1963,7 +1895,6 @@ def test_a_complete_local_pipeline_still_needs_no_plan(catalog, enabled, tmp_pat
 
 
 def test_a_sharded_component_missing_a_shard_is_refused(catalog, enabled, tmp_path, backend, loads):
-    # The component's own weight index names a missing shard, which from_pretrained would fetch.
     pipeline = tmp_path / "z-image"
     (pipeline / "transformer").mkdir(parents = True)
     (pipeline / "transformer" / "config.json").write_text("{}")
@@ -1986,8 +1917,6 @@ def test_a_sharded_component_missing_a_shard_is_refused(catalog, enabled, tmp_pa
 
 
 def test_a_native_h3_target_refuses_an_audio_shift_sd_cpp_cannot_apply(monkeypatch):
-    # A MiniMax-H3 GGUF always loads via sd.cpp with a fixed audio shift, known before the switch.
-
     generated: list = []
 
     async def _switch_stub(
@@ -2028,7 +1957,6 @@ def test_a_native_h3_target_refuses_an_audio_shift_sd_cpp_cannot_apply(monkeypat
 
 
 def test_a_load_route_refusal_still_carries_the_openai_envelope(monkeypatch):
-    # The internal load route raises plain HTTPException; /v1 must still answer in OpenAI shape.
     from routes.inference import router as images_router
 
     async def _refuses(requested_model, **kwargs):
@@ -2063,7 +1991,6 @@ def test_a_component_holding_only_its_config_is_refused(catalog, enabled, tmp_pa
 
 
 def test_a_weightless_component_is_still_accepted(catalog, enabled, tmp_path, backend, loads):
-    # Schedulers and processors ship no weights; tokenizers ship none but need their vocabulary.
     pipeline = tmp_path / "z-image"
     (pipeline / "scheduler").mkdir(parents = True)
     (pipeline / "scheduler" / "scheduler_config.json").write_text("{}")
@@ -2082,7 +2009,6 @@ def test_a_weightless_component_is_still_accepted(catalog, enabled, tmp_path, ba
 
 
 def test_a_tokenizer_without_its_vocabulary_is_refused(catalog, enabled, tmp_path, backend, loads):
-    # tokenizer_config.json alone builds no tokenizer; from_pretrained would fetch the vocabulary.
     pipeline = tmp_path / "z-image"
     (pipeline / "tokenizer").mkdir(parents = True)
     (pipeline / "tokenizer" / "tokenizer_config.json").write_text("{}")
@@ -2101,7 +2027,7 @@ def test_a_tokenizer_without_its_vocabulary_is_refused(catalog, enabled, tmp_pat
 def test_an_incomplete_local_video_pipeline_is_refused_too(
     catalog, enabled, tmp_path, backend, loads
 ):
-    # The video planner omits base files when the local path exists, so check completeness here.
+    # The video planner omits base files when the local path exists.
     pipeline = tmp_path / "wan"
     (pipeline / "transformer").mkdir(parents = True)
     (pipeline / "transformer" / "config.json").write_text("{}")
@@ -2120,7 +2046,6 @@ def test_an_incomplete_local_video_pipeline_is_refused_too(
 def test_a_single_file_hidream_still_checks_its_encoder(
     catalog, enabled, tmp_path, backend, loads, monkeypatch
 ):
-    # A standalone checkpoint skipped the encoder check, but single-file assembly loads the Llama repo.
     directory = tmp_path / "hidream-i1-dev"
     directory.mkdir()
     (directory / "hidream-i1-dev.safetensors").write_bytes(b"\0")
@@ -2136,8 +2061,6 @@ def test_a_single_file_hidream_still_checks_its_encoder(
 
 
 def test_a_native_h3_target_refuses_max_reference_sizing(monkeypatch):
-    # sd.cpp scales every reference to the output pixel area, so 'max' needs Diffusers.
-
     generated: list = []
 
     async def _switch_stub(
@@ -2181,7 +2104,6 @@ def test_a_native_h3_target_refuses_max_reference_sizing(monkeypatch):
 def test_a_modular_component_the_index_keeps_locally_is_checked(
     catalog, enabled, tmp_path, backend, loads
 ):
-    # A modular entry is [library, class, spec]; one with no source is a local subfolder.
     modular = tmp_path / "h3"
     (modular / "transformer").mkdir(parents = True)
     (modular / "transformer" / "config.json").write_text("{}")
@@ -2203,8 +2125,6 @@ def test_a_modular_component_the_index_keeps_locally_is_checked(
 def test_a_hosted_modular_component_is_checked_against_the_cache(
     catalog, enabled, tmp_path, backend, loads, monkeypatch, cached
 ):
-    # load_components pulls each repo the modular index names, so hosted ones must be cached.
-
     cache = tmp_path / "hub"
     component = cache / "models--unsloth--MiniMax-H3" / "snapshots" / ("a" * 40) / "vae"
     if cached:
@@ -2233,7 +2153,6 @@ def test_a_hosted_modular_component_is_checked_against_the_cache(
 
 
 def test_a_cached_single_checkpoint_the_loader_cannot_open_is_not_advertised(catalog, tmp_path):
-    # One checkpoint makes both routes use single_file, whose containment check fails blob symlinks.
     _repo_dir, snapshot = _hf_cache_repo(
         tmp_path, "unsloth/Z-Image-Turbo", files = ["z-image-turbo.safetensors"]
     )
@@ -2243,7 +2162,7 @@ def test_a_cached_single_checkpoint_the_loader_cannot_open_is_not_advertised(cat
 
 
 def test_a_stalled_load_probe_still_answers_inside_the_budget(flux, enabled, backend, monkeypatch):
-    # load_progress can stall, so time it in the loop: asyncio.run joins the executor.
+    # Time it inside the loop, because asyncio.run joins the executor.
     monkeypatch.setattr(mas, "_SWITCH_BUDGET_S", 0.4)
 
     async def _start(
@@ -2273,8 +2192,6 @@ def test_a_stalled_load_probe_still_answers_inside_the_budget(flux, enabled, bac
 
 
 def test_setup_that_never_registers_gives_the_gates_back(flux, enabled, backend, monkeypatch):
-    # A first-run native install takes minutes, so it must not hold the admission gates.
-
     monkeypatch.setattr(mas, "_SWITCH_BUDGET_S", 0.3)
     monkeypatch.setattr(mas, "_SETUP_GRACE_S", 0.5)
     release = asyncio.Event()
@@ -2312,7 +2229,7 @@ def test_setup_that_never_registers_gives_the_gates_back(flux, enabled, backend,
 def test_a_superseded_snapshot_does_not_vouch_for_the_active_one(
     catalog, enabled, tmp_path, backend, loads, monkeypatch
 ):
-    # refs/main is what from_pretrained resolves, so an older complete snapshot does not count.
+    # refs/main is what from_pretrained resolves.
 
     cache = tmp_path / "hub"
     repo = cache / "models--unsloth--MiniMax-H3"
@@ -2372,7 +2289,6 @@ def test_a_root_level_hosted_component_needs_more_than_one_shard(
 
 
 def test_a_split_gguf_missing_a_shard_is_not_advertised(catalog, tmp_path):
-    # The loader opens sibling shards implicitly, so half a split set must be refused up front.
     (tmp_path / "z-image-Q4_K_M-00001-of-00002.gguf").write_bytes(b"\0")
     catalog.append(
         _gguf_info(
@@ -2391,7 +2307,6 @@ def test_a_split_gguf_missing_a_shard_is_not_advertised(catalog, tmp_path):
 
 
 def test_a_split_gguf_with_an_empty_shard_is_not_advertised(catalog, tmp_path):
-    # An empty shard fails the load like a missing one, so the bare id takes the whole quant.
     repo = tmp_path / "flux-gguf"
     repo.mkdir()
     (repo / "model_index.json").write_text("{}")
@@ -2410,8 +2325,6 @@ def test_a_split_gguf_with_an_empty_shard_is_not_advertised(catalog, tmp_path):
 def test_a_pinned_component_revision_is_the_one_checked(
     catalog, enabled, tmp_path, backend, loads, monkeypatch
 ):
-    # ComponentSpec.load fetches a pinned revision, so a complete default snapshot does not count.
-
     cache = tmp_path / "hub"
     repo = cache / "models--unsloth--MiniMax-H3"
     main = repo / "snapshots" / ("a" * 40) / "vae"
@@ -2441,8 +2354,6 @@ def test_a_pinned_component_revision_is_the_one_checked(
 def test_a_pinned_component_variant_needs_its_own_weights(
     catalog, enabled, tmp_path, backend, loads, monkeypatch
 ):
-    # from_pretrained requests the named variant's files with no fallback to default weights.
-
     cache = tmp_path / "hub"
     component = cache / "models--unsloth--MiniMax-H3" / "snapshots" / ("a" * 40) / "vae"
     component.mkdir(parents = True)
@@ -2494,7 +2405,6 @@ def test_a_local_component_source_is_checked_without_a_subfolder(
 
 
 def test_a_shard_index_declaring_nothing_is_not_proof(catalog, enabled, tmp_path, backend, loads):
-    # An empty weight_map names no shard, so the index alone must not mean complete.
     pipeline = tmp_path / "z-image"
     (pipeline / "transformer").mkdir(parents = True)
     (pipeline / "transformer" / "config.json").write_text("{}")
@@ -2513,7 +2423,7 @@ def test_a_shard_index_declaring_nothing_is_not_proof(catalog, enabled, tmp_path
 
 
 def test_a_cached_split_gguf_missing_a_shard_is_not_advertised(catalog, tmp_path, monkeypatch):
-    # An active cache loads by repo id and planners check only the first shard, so check splits here.
+    # An active cache loads by repo id, and planners check only the first shard.
 
     repo_dir, snapshot = _hf_cache_repo(
         tmp_path,
@@ -2536,8 +2446,6 @@ def test_a_cached_split_gguf_missing_a_shard_is_not_advertised(catalog, tmp_path
 def test_chat_admitted_before_the_gate_still_stops_the_switch(
     flux, enabled, backend, loads, monkeypatch, takes_the_gpu
 ):
-    # A chat request admitted after the outer drain's last probe would be killed by the GPU handoff.
-
     monkeypatch.setattr(mas, "_DRAIN_WAIT_S", 0.3)
     outer = {"done": False}
 
@@ -2577,7 +2485,6 @@ def test_a_scheduler_without_its_config_is_refused(catalog, enabled, tmp_path, b
 
 
 def test_two_h3_partitions_of_one_quant_are_told_apart(catalog, enabled, tmp_path, backend, loads):
-    # Both denoisers share a quant token, but status publishes h3_task for partition_matches.
     for partition in ("fl2va", "ref2va"):
         name = f"minimax_h3_{partition}-Q4_K_M.gguf"
         (tmp_path / name).write_bytes(b"\0")
@@ -2595,7 +2502,6 @@ def test_two_h3_partitions_of_one_quant_are_told_apart(catalog, enabled, tmp_pat
 
 
 def _capture_begin_load(monkeypatch, route):
-    """Record the local_files_only begin_load is called with, for either media route."""
     seen: list = []
 
     def _begin_load(*a, **k):
@@ -2652,7 +2558,6 @@ def test_only_a_load_nobody_asked_for_is_kept_off_the_hub(monkeypatch, user_init
 
 
 def test_a_non_h3_sibling_stays_in_the_ambiguity_group(catalog, enabled, tmp_path, backend, loads):
-    # H3 and other-family builds sharing a dir and quant token look identical to status.
     for name in ("minimax_h3_fl2va-Q4_K_M.gguf", "wan-Q4_K_M.gguf"):
         (tmp_path / name).write_bytes(b"\0")
         catalog.append(_gguf_info(name.removesuffix(".gguf"), tmp_path / name, task = mas.VIDEO_TASK))
@@ -2667,7 +2572,6 @@ def test_a_non_h3_sibling_stays_in_the_ambiguity_group(catalog, enabled, tmp_pat
 
 
 async def _until(predicate, *, timeout = 5.0):
-    """Wait for a real condition rather than guessing a sleep length."""
     limit = time.monotonic() + timeout
     while not predicate():
         assert time.monotonic() < limit, "condition never held"
@@ -2675,8 +2579,6 @@ async def _until(predicate, *, timeout = 5.0):
 
 
 def test_a_media_request_parked_on_a_gate_is_not_read_as_running_chat_work(monkeypatch):
-    # Media routes also count on chat's counter; a request blocked between gates is not chat work.
-
     class _Backend:
         def status(self):
             return {"loaded": True, "repo_id": "resident/model"}
@@ -2776,8 +2678,7 @@ def test_a_media_request_parked_on_a_gate_is_not_read_as_running_chat_work(monke
 def test_a_downloaded_retired_flux3_copy_switches_to_the_base_it_copies(
     catalog, enabled, backend, loads, tmp_path
 ):
-    # unsloth/flux-3-image-klein is a retired full copy that the load route redirects to its BFL base (fetched from the
-    # -FP8 mirror). The switch has to prove THAT load is cached, and recognise the base it publishes as resident.
+    # flux-3-image-klein is a retired copy that the load route redirects to its BFL base.
     snapshot = tmp_path / "flux3-copy"
     snapshot.mkdir()
     (snapshot / "modular_model_index.json").write_text("{}")
@@ -2801,7 +2702,6 @@ def test_a_downloaded_retired_flux3_copy_switches_to_the_base_it_copies(
     assert [(p.model_id, p.model_path, p.model_kind) for _owner, p in loads] == [
         (base, base, "pipeline")
     ]
-    # Resident as the base: the same request is answered without another load.
     _switch("unsloth/flux-3-image-klein")
     assert len(loads) == 1
 
@@ -2809,8 +2709,7 @@ def test_a_downloaded_retired_flux3_copy_switches_to_the_base_it_copies(
 def test_a_complete_downloaded_retired_flux3_copy_switches_to_itself(
     catalog, enabled, backend, loads, tmp_path
 ):
-    # A copy complete on disk loads from disk (the load route keeps it too): its base's mirror may not be cached, and
-    # offline it could not be fetched, so the switch neither plans nor waits for it.
+    # A copy complete on disk loads from disk, since its base's mirror may not be cached.
     snapshot = tmp_path / "models--unsloth--flux-3-image-klein" / "snapshots" / "abc"
     for name, data in {
         "modular_model_index.json": '{"_class_name": "Flux3ModularPipeline"}',
@@ -2843,8 +2742,6 @@ def test_a_complete_downloaded_retired_flux3_copy_switches_to_itself(
 def test_a_retired_flux3_copy_name_reloads_the_mirror_that_replaced_it(
     catalog, enabled, backend, loads, tmp_path
 ):
-    # Picking the retired copy now stages its base's -FP8 mirror, so a later API request still naming the copy must find
-    # that download rather than answer model_not_found.
     snapshot = tmp_path / "flux3-fp8"
     snapshot.mkdir()
     (snapshot / "modular_model_index.json").write_text("{}")
@@ -2854,10 +2751,8 @@ def test_a_retired_flux3_copy_name_reloads_the_mirror_that_replaced_it(
     assert [(p.model_id, p.model_path, p.model_kind) for _owner, p in loads] == [
         (base, base, "pipeline")
     ]
-    # The base, resident (as the Images page loads it), answers the copy's name without a reload.
     _switch("unsloth/flux-3-image-klein")
     assert len(loads) == 1
-    # A name with no retired mapping still refuses.
     with pytest.raises(HTTPException) as excinfo:
         _switch("unsloth/not-a-model")
     assert excinfo.value.status_code == 404

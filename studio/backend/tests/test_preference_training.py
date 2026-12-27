@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""DPO / ORPO / KTO in Studio: the request model, the paired dataset mapping, the route's refusals,
-the worker / trainer wiring and the preference metrics in the progress stream."""
-
 from __future__ import annotations
 
 import ast
@@ -11,6 +8,8 @@ import asyncio
 import dataclasses
 import importlib.util
 import json
+import math
+import os
 import sys
 import time
 from pathlib import Path
@@ -24,7 +23,11 @@ _BACKEND = Path(__file__).resolve().parent.parent
 if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
-from core.training.training import _optimizer_overrides, _tensorboard_overrides  # noqa: E402
+from core.training.training import (  # noqa: E402
+    _optimizer_overrides,
+    _tensorboard_overrides,
+    apply_save_strategy,
+)
 from models.training import TrainingStartRequest  # noqa: E402
 
 _TRAINER = _BACKEND / "core" / "training" / "trainer.py"
@@ -481,8 +484,7 @@ def test_preference_retains_assistant_reasoning():
     row = build(turns, "dpo")[0][0]
     assert len(row["prompt"]) == 1
     assert row["chosen"][0] == good and row["rejected"][0] == bad
-    # A paired KTO map creates a new completion column. Its first batch can
-    # contain only ordinary replies, even under a mixed input schema.
+    # A paired KTO map's first batch can hold only ordinary replies, even under a mixed input schema.
     plain = {"chosen": [user, final], "rejected": [user, dict(final, content = "No")]}
     rows = build(_dataset([plain] * 1000 + [paired]), "kto")[0]
     assert rows[-2]["completion"] == [good] and rows[-1]["completion"] == [bad]
@@ -490,6 +492,105 @@ def test_preference_retains_assistant_reasoning():
 
 def _call(name, arguments):
     return {"id": "c1", "type": "function", "function": {"name": name, "arguments": arguments}}
+
+
+def _schema(name, about = ""):
+    parameters = {"type": "object", "properties": {name: {"type": "string"}}}
+    function = {"name": name, "description": about, "parameters": parameters}
+    return [{"type": "function", "function": function}]
+
+
+@pytest.mark.parametrize("method", ["dpo", "orpo", "kto"])
+@pytest.mark.parametrize("as_json", [False, True])
+def test_every_pair_keeps_its_own_tools(method, as_json):
+    schemas = [None, [], _schema("city"), _schema("country")]
+    rows = [
+        {
+            "prompt": "Look it up",
+            "chosen": "yes",
+            "rejected": "no",
+            "tools": json.dumps(schema) if as_json else schema,
+        }
+        for schema in schemas
+    ]
+    data, columns = _pref().build_preference_dataset(_dataset(rows), method)
+    expected = [None, None, *schemas[2:]]
+    if method == "kto":
+        expected = [schema for schema in expected for _ in range(2)]
+    assert [json.loads(v) if v else None for v in data["tools"]] == expected
+    assert columns["tools"] == "tools"
+    without = _dataset([{k: v for k, v in row.items() if k != "tools"} for row in rows])
+    data, columns = _pref().build_preference_dataset(without, method)
+    assert "tools" not in data.column_names and "tools" not in columns
+
+
+def test_unpaired_kto_and_grpo_rows_keep_their_tools():
+    from core.training.grpo import build_prompt_dataset
+
+    row = {"prompt": "Find it", "completion": "yes", "label": True, "tools": _schema("lookup")}
+    data, _ = _pref().build_preference_dataset(_dataset([row]), "kto")
+    assert json.loads(data[0]["tools"]) == _schema("lookup")
+    rows = [{"prompt": "Find it", "answer": "x", "tools": t} for t in (_schema("lookup"), None)]
+    data = build_prompt_dataset(_dataset(rows))[0]
+    assert [json.loads(v) if v else None for v in data["tools"]] == [_schema("lookup"), None]
+    rows = [{"prompt": "Find it", "answer": "x"}]
+    assert build_prompt_dataset(_dataset(rows))[0].column_names == ["prompt", "answer"]
+
+
+class _WordTokenizer:
+    def apply_chat_template(
+        self,
+        conversation,
+        tools = None,
+        tokenize = False,
+        add_generation_prompt = False,
+        **kwargs,
+    ):
+        text = "".join(f"{json.dumps(tool)} " for tool in tools or ())
+        text += "".join(f"{turn['role']} {turn['content']} \n " for turn in conversation)
+        return text + ("assistant " if add_generation_prompt else "")
+
+    def __call__(
+        self,
+        text,
+        add_special_tokens = True,
+        **kwargs,
+    ):
+        return {"input_ids": text.split()}
+
+
+def test_rows_whose_tools_do_not_fit_are_left_out_and_counted():
+    pref = _pref()
+    about = {"short": "a b", "long": "w " * 60, "too long": "w " * 200}
+    sizes = ["short", "long", "too long", None]
+    rows = [
+        {
+            "prompt": "q",
+            "chosen": "yes",
+            "rejected": "no",
+            "tools": size and _schema("f", about[size]),
+        }
+        for size in sizes
+    ]
+    data, _ = pref.build_preference_dataset(_dataset(rows), "dpo")
+    config = {"max_length": 128, "max_prompt_length": 64, "max_completion_length": 64}
+    kept, dropped = pref.fit_rows_with_tools(data, _WordTokenizer(), config)
+    assert dropped == 1 and [bool(t) for t in kept["tools"]] == [True, True, False]
+    assert 64 < config["max_prompt_length"] <= 128 and config["max_completion_length"] == 64
+    config = {"max_length": 128, "max_prompt_length": 40}
+    assert pref.fit_rows_with_tools(data, _WordTokenizer(), config, 40)[1] == 2
+    assert config["max_prompt_length"] == 40
+    with pytest.raises(pref.PreferenceConfigError, match = "longer than the context length"):
+        pref.fit_rows_with_tools(data.select([2]), _WordTokenizer(), {"max_length": 128})
+
+
+def test_grpo_counts_the_tools_of_a_prompt():
+    from core.training.grpo import build_prompt_dataset, drop_overlong_prompts
+
+    rows = [{"prompt": "q", "tools": tools} for tools in (_schema("f", "w " * 60), None)]
+    data = build_prompt_dataset(_dataset(rows))[0]
+    kept, dropped = drop_overlong_prompts(data, _WordTokenizer(), 32)
+    assert dropped == 1 and kept[0]["tools"] is None
 
 
 @pytest.mark.parametrize("prompt_column", [True, False])
@@ -998,11 +1099,14 @@ def _reasoning_tokenizer(name):
     from ._chat_template_fixtures import byte_level_tokenizer
 
     source = (_BACKEND.parent.parent / "unsloth" / "chat_templates.py").read_text(encoding = "utf-8")
-    template = next(
-        ast.literal_eval(node.value)
-        for node in ast.parse(source).body
-        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) == name
-    )
+    namespace = {}
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) in (
+            "gemma4_template",
+            name,
+        ):
+            exec(compile(ast.Module([node], []), "chat_templates.py", "exec"), namespace)
+    template = namespace[name]
     return byte_level_tokenizer(template, [], eos_token = "</s>")
 
 
@@ -1668,7 +1772,6 @@ def test_supervised_and_grpo_runs_carry_no_preference_settings():
         ({"eval_steps": 0.1}, {}, "do not evaluate yet"),
         ({"eval_split": "test"}, {}, "do not evaluate yet"),
         ({"early_stopping_patience": 2}, {}, "Early stopping"),
-        ({"offload_layers": 2}, {}, "offloading"),
         ({"parallel_mode": "ddp"}, {}, "one training process"),
         (
             {"training_type": "KTO", "batch_size": 1, "gradient_accumulation_steps": 8},
@@ -1686,6 +1789,23 @@ def test_route_refuses_unsupported_preference_runs_with_a_400(kwargs, start_kw, 
     label = kwargs.get("training_type", "DPO")
     if expected not in ("Apple Silicon",):
         assert label in detail or "KTO" in detail or "preference" in detail
+
+
+@pytest.mark.parametrize("training_type", ["DPO", "ORPO", "KTO"])
+@pytest.mark.parametrize("layers", ["auto", 2])
+def test_offloaded_layers_reach_a_preference_run(training_type, layers):
+    from core.training.training import _build_training_worker_config
+
+    captured = _start(_request(training_type = training_type, offload_layers = layers))
+    config = _build_training_worker_config({**captured, "model_name": "unsloth/test"})
+    assert config["offload_layers"] == layers
+
+
+def test_the_worker_turns_offload_off_for_grpo_only():
+    source = ast.unparse(_function(_tree(_WORKER), "run_training_process"))
+    grpo = source.index("if is_grpo:\n")
+    assert "config['offload_layers'] = 0" not in source[source.index("is_preference =") : grpo]
+    assert "config['offload_layers'] = 0" in source[grpo : grpo + 200]
 
 
 def test_kto_with_apo_zero_unpaired_takes_batch_size_one():
@@ -1919,12 +2039,14 @@ def _preference_trainer_harness(
         "allow_null_thinking": allow_null_thinking,
         "method_label": pref.method_label,
         "preference_config_kwargs": pref.preference_config_kwargs,
+        "text_tokenizer": pref.text_tokenizer,
         "tool_call_rendering": pref.tool_call_rendering,
         "total_preference_steps": pref.total_preference_steps,
         "is_bfloat16_supported": lambda: True,
         "_build_report_targets": lambda args: "none",
         "_hf_stdout_progress_disabled": lambda: True,
-        "apply_save_strategy": lambda args, steps, limit: args.update(save_strategy = "no"),
+        "apply_save_strategy": apply_save_strategy,
+        "math": math,
         "_optimizer_overrides": _optimizer_overrides,
         "_tensorboard_overrides": _tensorboard_overrides,
         "checked_resume_checkpoint": lambda path: path,
@@ -1932,14 +2054,23 @@ def _preference_trainer_harness(
         "_parallel_launch": SimpleNamespace(is_main_rank = lambda: True),
         "os": __import__("os"),
     }
-    helper = [
+    helpers = [
         n
         for n in _tree(_TRAINER).body
-        if isinstance(n, ast.FunctionDef) and n.name == "_preference_trainer_classes"
+        if isinstance(n, ast.FunctionDef)
+        and n.name
+        in ("_preference_trainer_classes", "_set_wandb_env", "_warmup_args", "_base_training_args")
     ]
-    methods = _trainer_methods("_train_preference")
+    methods = _trainer_methods(
+        "_train_preference",
+        "_begin_run",
+        "_use_training_template",
+        "_rl_training_args",
+        "_run_trainer",
+        "_fail_run",
+    )
     module = ast.Module(
-        body = helper
+        body = helpers
         + [ast.ClassDef(name = "Base", bases = [], keywords = [], body = methods, decorator_list = [])],
         type_ignores = [],
     )
@@ -1984,6 +2115,25 @@ def test_train_preference_builds_dpo_with_an_adapter_disabled_reference(monkeypa
     assert not any(p.get("error") for p in host.progress)
 
 
+def test_train_preference_hands_the_wandb_project_to_the_callback_without_a_token(
+    monkeypatch, tmp_path
+):
+    host, dataset, recorded, _ = _preference_trainer_harness(monkeypatch)
+    inits = []
+    monkeypatch.setitem(sys.modules, "wandb", SimpleNamespace(init = lambda **kw: inits.append(kw)))
+    monkeypatch.setenv("WANDB_PROJECT", "from-env")
+    host._train_preference(
+        dataset,
+        preference = {"method": "dpo"},
+        output_dir = str(tmp_path),
+        enable_wandb = True,
+        wandb_project = "dpo-proj",
+    )
+    assert inits == []
+    assert os.environ["WANDB_PROJECT"] == "dpo-proj"
+    assert "config" in recorded
+
+
 def test_train_preference_orpo_has_no_reference_and_finds_the_experimental_trainer(
     monkeypatch, tmp_path
 ):
@@ -2020,6 +2170,41 @@ def test_train_preference_kto_weights(monkeypatch, tmp_path):
     assert recorded["config"]["desirable_weight"] == 1.33
     assert recorded["trainer"]["ref_model"] is None
     assert finalized == [(str(tmp_path), "KTO")]
+
+
+@pytest.mark.parametrize("method", ["kto", "dpo", "orpo"])
+def test_train_preference_hands_kto_the_tokenizer_inside_a_processor(monkeypatch, tmp_path, method):
+    host, dataset, recorded, finalized = _preference_trainer_harness(monkeypatch)
+    inner = host.tokenizer
+
+    class Text(type(inner)):
+        chat_template = None
+
+        def __call__(self, text):
+            return {"input_ids": text.split()}
+
+    class Processor(type(inner)):
+        chat_template = "{{ messages }} of the processor"
+        tokenizer = Text()
+
+        def __call__(
+            self,
+            images = None,
+            text = None,
+        ):
+            return {"input_ids": text.split()}
+
+    host.tokenizer = processor = Processor()
+    host._train_preference(
+        dataset, preference = {"method": method}, output_dir = str(tmp_path), batch_size = 2, max_steps = 1
+    )
+    assert finalized, host.progress[-1]
+    used = recorded["trainer"]["processing_class"]
+    # DPO and ORPO take the processor apart themselves; the saved files still come from the processor.
+    assert used is (processor.tokenizer if method == "kto" else processor)
+    assert used.chat_template == processor.chat_template and host.tokenizer is processor
+    if method == "kto":
+        assert host.trainer.processing_class is processor  # what each checkpoint saves
 
 
 def test_train_preference_reports_a_missing_chat_template(monkeypatch, tmp_path):

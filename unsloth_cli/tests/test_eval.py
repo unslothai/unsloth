@@ -654,6 +654,7 @@ def env(monkeypatch):
     }.items():
         monkeypatch.setitem(sys.modules, name, mod)
     monkeypatch.setattr(evalmod, "find_spec", lambda name: object())
+    monkeypatch.setattr(evalmod, "_four_bit_runs_here", lambda: True)
     monkeypatch.delenv("WORLD_SIZE", raising = False)
     return calls
 
@@ -854,9 +855,7 @@ def test_base_model_override_attaches_adapter_manually(env, tmp_path, monkeypatc
 
 
 def test_unsloth_backend_reports_missing_bitsandbytes(env, tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        evalmod, "find_spec", lambda name: None if name == "bitsandbytes" else object()
-    )
+    monkeypatch.setattr(evalmod, "_four_bit_runs_here", lambda: False)
     result = _run("fake/model", "--tasks", "gsm8k", "-o", str(tmp_path))
     assert result.exit_code == 0, result.output
     assert "bitsandbytes is not installed" in result.output
