@@ -1450,17 +1450,22 @@ def _unsplit_header(
 
 
 def _check_stream_merge_disk(output_path, required):
-    # The old GGUF stays until the new one is complete. An existing partial file gives its space back, so skip that case.
     if os.environ.get("UNSLOTH_DISK_PREFLIGHT", "1").strip().lower() in ("0", "false", "off", "no"):
         return
+    # Overwriting a partial file gives its space back.
     if os.path.lexists(output_path):
         return
     directory = os.path.dirname(os.fspath(output_path)) or "."
     try:
-        free = shutil.disk_usage(directory).free
+        usage = shutil.disk_usage(directory)
     except OSError:
         return
-    if free < required:
+    free = usage.free
+    # ext4 reserves blocks that only root can fill; `free` leaves them out.
+    if getattr(os, "geteuid", lambda: 1)() == 0:
+        free = max(free, usage.total - usage.used)
+    # Network drives can report 0; a disk that is really full fails on the first write.
+    if 0 < free < required:
         # StreamMergeFallback would retry via a much larger dense checkpoint.
         raise RuntimeError(
             f"Unsloth: the merged GGUF needs {required / 2**30:.1f} GiB in {directory}, and {free / 2**30:.1f} GiB are free. "
