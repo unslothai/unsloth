@@ -175,12 +175,19 @@ def _wanted():
     return _default_on(caps, _bnb_has_fused_gemm(), is_rocm_torch(torch))
 
 
-def _eligible(self, x, weight, quant_state):
+def _eligible(
+    self,
+    x,
+    weight,
+    quant_state,
+    lora_add = False,
+):
+    # On Radeon only the LoRA sum: blocks and DoRA also ask here and keep bitsandbytes.
     if (
         quant_state is None
         or type(quant_state) is list
         or x.device.type != "cuda"
-        or _ROCM
+        or (_ROCM and not lora_add)
         or weight.dtype is not torch.uint8
         or x.numel() == 0
         or not _U._USE_NF4_KERNELS
@@ -305,7 +312,7 @@ def _nf4_lora_add(self, x):
         not self.compute_type_is_set
         or weight.device != x.device
         or (compiling and not (_TRACE and _CACHEABLE))
-        or not _eligible(self, x, weight, quant_state)
+        or not _eligible(self, x, weight, quant_state, True)
         or quant_state.dtype is not x.dtype
         or (
             _BNB_FUSED
@@ -343,10 +350,20 @@ def _nf4_forward(self, x: torch.Tensor):
 _nf4_forward._unsloth_nf4_override = True
 
 
+# Timed faster on whole LoRA steps; gfx1151 was slower at 512 tokens (UNSLOTH_BNB_NF4_LINEAR=1 forces it).
+_ROCM_LORA_ADD = ("gfx1201",)
+
+
 def _lora_add_wanted():
-    if _LINEAR == "0" or _ROCM:
+    if _LINEAR == "0":
         return False
     n = torch.cuda.device_count()
+    if _ROCM:
+        names = [
+            str(getattr(torch.cuda.get_device_properties(i), "gcnArchName", "") or "").split(":")[0]
+            for i in range(n)
+        ]
+        return n > 0 and all(name in _ROCM_LORA_ADD for name in names)
     return n > 0 and all(torch.cuda.get_device_capability(i) >= (7, 5) for i in range(n))
 
 
