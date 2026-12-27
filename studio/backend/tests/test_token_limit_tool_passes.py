@@ -294,7 +294,6 @@ def test_a_stopped_in_process_message_settles_its_partial_output(monkeypatch, re
     monkeypatch.setattr(inference, "_monitor_context_length", lambda: None)
 
     async def stopped_completion(_chat_req, request, _subject):
-        # The user stops the run; the in-process backend still returns what it generated.
         request.state.generation_cancel_event.set()
         message = {"role": "assistant", "content": "r" * 400}
         body = {"choices": [{"index": 0, "message": message}]}
