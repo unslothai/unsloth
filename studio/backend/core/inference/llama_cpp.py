@@ -3494,6 +3494,14 @@ def _oom_respawn_per_device_enabled(env: Optional[Mapping[str, str]] = None) -> 
     return raw.strip().lower() not in ("0", "false", "no", "off")
 
 
+_CUDA_HANG_RETRY_ENV = "UNSLOTH_CUDA_HANG_RETRY"
+
+
+def _cuda_hang_retry_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    raw = str((os.environ if env is None else env).get(_CUDA_HANG_RETRY_ENV, "1"))
+    return raw.strip().lower() not in ("0", "false", "no", "off")
+
+
 def _rocm_blas_margin_mib(env: Optional[Mapping[str, str]] = None) -> float:
     return _env_mib("UNSLOTH_ROCM_BLAS_MARGIN_MIB", _ROCM_BLAS_MARGIN_MIB_DEFAULT, env)
 
@@ -22342,6 +22350,8 @@ class LlamaCppBackend:
         self._crash_reload_done.set()
         # Windows HIP build dirs whose children crashed in HIP graphs; launches disable graphs (#20432).
         self._hip_graphs_off_dirs: set[str] = set()
+        self._cuda_graphs_off: Optional[tuple[str, Optional[int]]] = None
+        self.cuda_hang_stopped: Optional[str] = None
         # (binary, model) pairs whose Windows Vulkan AMD child hit an access violation with checkpoints on.
         self._ctx_checkpoints_off_keys: set[tuple[str, str]] = set()
         self._vulkan_amd_ckpt_flag: Optional[str] = None
@@ -42713,6 +42723,74 @@ class LlamaCppBackend:
             return None
         return os.path.normcase(str(lib_dir))
 
+    # cudaErrorLaunchTimeout, mostly RTX 50 with recorded graphs (ggml-org/llama.cpp#27330).
+    _CUDA_HANG_RE = re.compile(r"\bCUDA error: the launch timed out and was terminated\s*$", re.I)
+    _CUDA_ERROR_DEVICE_RE = re.compile(r"\bcurrent device: (\d+)")
+    _CUDA_HANG_NOTICE = (
+        "The NVIDIA driver ended llama-server because the graphics card did not answer in time. "
+        "Studio restarted it without recorded CUDA graphs, which usually helps, but not always. "
+        "Until you load the model again, replies can be written more slowly; how much depends on "
+        f"the model. {_CUDA_HANG_RETRY_ENV}=0 turns this off."
+    )
+    _CUDA_HANG_AGAIN = (
+        "The NVIDIA driver ended llama-server again because the graphics card did not answer in "
+        "time, this time without recorded CUDA graphs. Studio does not restart it by itself any "
+        "more. Load the model again to go on."
+    )
+
+    def _cuda_hang_of(self, proc) -> Optional[tuple[str, Optional[int]]]:
+        launched = getattr(self, "_process_env", None)
+        env = launched[1] if launched and launched[0] is proc else None
+        if (
+            env is None
+            or getattr(proc, "returncode", None) is None
+            # ggml reads presence. Without the first restart it is the user's own value.
+            or ("GGML_CUDA_DISABLE_GRAPHS" in env and self._cuda_graphs_off is None)
+            or not _cuda_hang_retry_enabled()
+        ):
+            return None
+        drain = getattr(self, "_stdout_thread", None)
+        if drain is not None and drain is not threading.current_thread():
+            drain.join(timeout = 2)
+        lines = list(self._stdout_lines)[-2000:]
+        at = next(
+            (i for i in range(len(lines) - 1, -1, -1) if self._CUDA_HANG_RE.search(lines[i])), None
+        )
+        args = getattr(proc, "args", None)
+        if at is None or not isinstance(args, (list, tuple)) or not args:
+            return None
+        device = self._CUDA_ERROR_DEVICE_RE.search("\n".join(lines[at + 1 : at + 3]))
+        ids = getattr(self, "_child_gpu_physical_ids", None) or ()
+        card = int(ids[int(device[1])]) if device and int(device[1]) < len(ids) else None
+        return os.path.normcase(str(_llama_lib_dir(str(args[0])))), card
+
+    def _stop_after_cuda_hang(self, proc) -> bool:
+        """True if this child hung with graphs off after the restart: it is not restarted. Needs both load locks."""
+        launched = getattr(self, "_process_env", None)
+        if not launched or launched[0] is not proc or "GGML_CUDA_DISABLE_GRAPHS" not in launched[1]:
+            return False
+        if self._cuda_hang_of(proc) is None:
+            return False
+        if self.cuda_hang_stopped is None:
+            logger.error(self._CUDA_HANG_AGAIN)
+        self.cuda_hang_stopped = self._CUDA_HANG_AGAIN
+        # A dead child left as self._process would read as a load in progress.
+        self._kill_process()
+        self._healthy = False
+        return True
+
+    def _cuda_graphs_off_for(self, binary, gpu_ids: Optional[Sequence[int]]) -> bool:
+        if self._cuda_graphs_off is None or not getattr(_AUTO_RECOVERY_LOAD, "active", False):
+            return False
+        lib_dir, card = self._cuda_graphs_off
+        return os.path.normcase(str(_llama_lib_dir(str(binary)))) == lib_dir and (
+            card is None or gpu_ids is None or card in gpu_ids
+        )
+
+    def _add_load_notice(self, notice: str) -> None:
+        prior = getattr(self, "_last_load_warning", None)
+        self._last_load_warning = f"{notice} {prior}" if prior else notice
+
     def _hip_graph_crash_dir_of(self, proc) -> Optional[str]:
         launched = getattr(self, "_process_env", None)
         env = launched[1] if launched and launched[0] is proc else None
@@ -60416,6 +60494,11 @@ class LlamaCppBackend:
                         # The UI builds --tensor-split in ascending PCI order, so pin the child's enumeration to match.
                         _child_gpu_physical_ids = self._pin_visible_gpu_order_for_split(env)
 
+                if "GGML_CUDA_DISABLE_GRAPHS" not in env and self._cuda_graphs_off_for(
+                    binary, _child_gpu_physical_ids
+                ):
+                    env["GGML_CUDA_DISABLE_GRAPHS"] = "1"
+
                 _child_has_no_gpu = (
                     # each names a device present but unusable, so it owns the empty pool
                     _arch_gate_forced_cpu
@@ -64614,6 +64697,7 @@ class LlamaCppBackend:
                     self._gpu_oom_fallback_stage = None
                     self._stop_respawns = (None, 0)
                     self._crash_pin = None
+                    self._cuda_graphs_off = self.cuda_hang_stopped = None
                 self._mtp_runtime_fallback_active = _mtp_active_for_launched_server
                 self._start_mtp_crash_watchdog()
 
@@ -65761,6 +65845,7 @@ class LlamaCppBackend:
             self._gpu_oom_device_margins = None
             self._gpu_oom_respawns = None
             self._gpu_oom_fallback_stage = None
+            self._cuda_graphs_off = self.cuda_hang_stopped = None
             self._hf_variant = None
             self._is_vision = False
             self._disable_vision = False
@@ -67664,10 +67749,16 @@ class LlamaCppBackend:
                         self._mtp_runtime_fallback_in_progress = False
                     self._respawn_if_dead()
                     return
+                if not sidecar_oom:
+                    with self._serial_load_lock, self._lock:
+                        # A load by the user can have replaced this child.
+                        if self._process is proc and self._stop_after_cuda_hang(proc):
+                            return
                 graphs_dir = None if sidecar_oom else self._hip_graph_crash_dir_of(proc)
+                cuda_hang = None if sidecar_oom else self._cuda_hang_of(proc)
                 ckpt_key = (
                     None
-                    if sidecar_oom or graphs_dir is not None
+                    if sidecar_oom or graphs_dir is not None or cuda_hang is not None
                     else self._vulkan_ckpt_crash_key(proc)
                 )
                 if graphs_dir is not None:
@@ -67677,6 +67768,8 @@ class LlamaCppBackend:
                         "with MTP and GGML_CUDA_DISABLE_GRAPHS=1.",
                         proc.returncode & 0xFFFFFFFF,
                     )
+                elif cuda_hang is not None:
+                    logger.warning(self._CUDA_HANG_NOTICE)
                 elif ckpt_key is not None:
                     logger.warning(self._CKPT_CRASH_WARNING, "reloading with MTP kept")
                 elif not sidecar_oom:
@@ -67716,13 +67809,16 @@ class LlamaCppBackend:
                             self._slots_cut_for_drafter,
                             self._slots_cut_for_host_ram,
                         )
-                        if graphs_dir is not None or ckpt_key is not None:
+                        same_plan = any(x is not None for x in (graphs_dir, cuda_hang, ckpt_key))
+                        if same_plan:
                             # Else the identical intent is adopted as already loaded and nothing respawns.
                             self._healthy = False
-                    if graphs_dir is not None or ckpt_key is not None:
+                    if same_plan:
                         # Same plan, MTP kept; a second crash drops MTP.
                         if graphs_dir is not None:
                             self._hip_graphs_off_dirs.add(graphs_dir)
+                        elif cuda_hang is not None:
+                            self._cuda_graphs_off = cuda_hang
                         else:
                             self._ctx_checkpoints_off_keys.add(ckpt_key)
                         with _automatic_recovery_load():
@@ -67740,9 +67836,11 @@ class LlamaCppBackend:
                             )
                             self.unload_model()
                             return
+                        if cuda_hang is not None:
+                            self._add_load_notice(self._CUDA_HANG_NOTICE)
                         logger.info(
                             "Reloaded with MTP and %s after the crash.",
-                            "HIP graphs off" if graphs_dir is not None else "checkpoints off",
+                            "checkpoints off" if ckpt_key is not None else "GPU graphs off",
                         )
                         graphs_off_proc = self._process
                         return
@@ -68979,6 +69077,8 @@ class LlamaCppBackend:
                             "it ran out of Metal memory twice with these settings."
                         )
                         return False
+                    if self._stop_after_cuda_hang(proc):
+                        return False
                     epoch = self._unload_epoch
                     self._healthy = False
                     self._crash_reload_done.clear()
@@ -69015,7 +69115,12 @@ class LlamaCppBackend:
                             self._gpu_oom_headroom_mib(intent),
                         )
                     graphs_dir = self._hip_graph_crash_dir_of(proc)
-                    ckpt_key = None if graphs_dir is not None else self._vulkan_ckpt_crash_key(proc)
+                    cuda_hang = self._cuda_hang_of(proc)
+                    ckpt_key = (
+                        self._vulkan_ckpt_crash_key(proc)
+                        if graphs_dir is None and cuda_hang is None
+                        else None
+                    )
                     if graphs_dir is not None:
                         self._hip_graphs_off_dirs.add(graphs_dir)
                         logger.warning(
@@ -69023,6 +69128,9 @@ class LlamaCppBackend:
                             "with GGML_CUDA_DISABLE_GRAPHS=1.",
                             proc.returncode & 0xFFFFFFFF,
                         )
+                    elif cuda_hang is not None:
+                        self._cuda_graphs_off = cuda_hang
+                        logger.warning(self._CUDA_HANG_NOTICE)
                     elif ckpt_key is not None:
                         self._ctx_checkpoints_off_keys.add(ckpt_key)
                         logger.warning(self._CKPT_CRASH_WARNING, "respawning")
@@ -69035,11 +69143,10 @@ class LlamaCppBackend:
                         return False
                     finally:
                         self._gpu_oom_recovery = None
-                    if started and _oom_notice:
-                        prior_notice = getattr(self, "_last_load_warning", None)
-                        self._last_load_warning = (
-                            f"{_oom_notice} {prior_notice}" if prior_notice else _oom_notice
-                        )
+                    if started:
+                        for _notice in (_oom_notice, cuda_hang and self._CUDA_HANG_NOTICE):
+                            if _notice:
+                                self._add_load_notice(_notice)
                     if started and self._unload_epoch != epoch:
                         # load_model cleared _cancel_event, so the epoch is the only unload evidence.
                         logger.info("Respawn undone: the model was unloaded during the reload.")
