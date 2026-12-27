@@ -42,14 +42,14 @@ type AutoScrollContextValue = {
 
 const noopContext: AutoScrollContextValue = {
   scrollToBottom: () => {
-    /* no viewport */
+    // ignore
   },
   getIsAtBottom: () => true,
   subscribe: () => () => {
     /* no-op */
   },
   detachFromBottom: () => {
-    /* no viewport */
+    // ignore
   },
   adjustForContentInsertedAbove: () => false,
   notifyContentResized: () => undefined,
@@ -106,13 +106,13 @@ export function useIntentAwareAutoScroll(): {
   const listenersRef = useRef<Set<() => void>>(new Set());
 
   const scrollImplRef = useRef<ScrollToBottom>(() => {
-    /* no viewport */
+    // ignore
   });
   const detachImplRef = useRef<() => void>(() => {
-    /* no viewport */
+    // ignore
   });
   const adjustImplRef = useRef<(deltaPx: number) => void>(() => {
-    /* no viewport */
+    // ignore
   });
   const tickRequestRef = useRef<() => void>(() => undefined);
 

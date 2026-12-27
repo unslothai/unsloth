@@ -57546,7 +57546,11 @@ async def diffusion_download_plan(
         resolve_model_kind,
     )
     from core.inference.diffusion_local_files import resolve_local_single_file
-    from core.inference.diffusion_engine_router import predict_engine
+    from core.inference.diffusion_engine_router import (
+        NO_ENGINE_PACKAGE_CODE,
+        NativePackageMissing,
+        predict_engine,
+    )
     from core.inference.diffusion_hub_evidence import prefetch_for_pick
     from core.inference.sd_cpp_engine import ENGINE_MLX, ENGINE_SD_CPP
     from utils.native_path_leases import redact_native_paths
@@ -57729,6 +57733,14 @@ async def diffusion_download_plan(
                 ),
             }
         return DiffusionDownloadPlanResponse(**plan)
+    except NativePackageMissing as exc:
+        # Reported, not raised: the page answers a failed plan with the load itself.
+        return DiffusionDownloadPlanResponse(
+            entries = [],
+            total_bytes = 0,
+            incompatible_reason = str(exc),
+            incompatible_code = NO_ENGINE_PACKAGE_CODE,
+        )
     except (ValueError, FileNotFoundError) as exc:
         raise HTTPException(status_code = 400, detail = redact_native_paths(str(exc)))
     except RuntimeError as exc:
@@ -57795,6 +57807,11 @@ async def load_diffusion_model(
         restore_inventory_handles(loaded),
         via_api_key = via_api_key,
     )
+
+
+def _reload_after_a_failed_render() -> None:
+    from core.inference import media_load_ids
+    media_load_ids.forget_key("diffusion")
 
 
 def _require_resolved_image_base_access(request, fam, kind: str, engine_name) -> None:
@@ -57880,6 +57897,7 @@ async def load_diffusion_model_gated(
             update = {"hf_token": account_access.account_hf_token(request.hf_token)}
         )
     await _refuse_disabled_nvfp4_checkpoint(request)
+    asked = request.model_copy()
     request, nvfp4_route = await _route_nvfp4_request(
         request, "image", user_initiated = user_initiated
     )
@@ -58266,7 +58284,26 @@ async def load_diffusion_model_gated(
             if "txt2img" in _family_workflows(family):
                 remember_image_model(generator_pick, account_id = owner)
 
+        from core.inference.same_media_load import load_key, same_load
+
+        same_key = (
+            await asyncio.to_thread(load_key, asked, gpu_ordinal, engine)
+            if user_initiated
+            else None
+        )
+
         def _start_engine_load():
+            if same_key is not None and media_load_ids.rejoin(
+                "diffusion",
+                engine,
+                request.load_token,
+                lambda key, state: same_load(key, same_key, state),
+            ):
+                logger.info("diffusion.load: %s is loaded with these settings", request.model_path)
+                family = getattr(getattr(engine, "_state", None), "family", None)
+                if family is not None:
+                    _remember_loaded_generator(family)
+                return engine.status()
             # Record request-token fetches only past the busy guard, arbiter and retirement check, before the worker starts.
             for _ref in _media_repos_to_record:
                 _note_load_fetched_with_a_request_token(_ref, request.hf_token)
@@ -58323,7 +58360,7 @@ async def load_diffusion_model_gated(
                 **_nvfp4_route_kwarg(engine.begin_load, nvfp4_route),
                 **({"on_load_ready": _remember_loaded_generator} if user_initiated else {}),
             )
-            media_load_ids.admitted("diffusion", engine, request.load_token, prior_load)
+            media_load_ids.admitted("diffusion", engine, request.load_token, prior_load, same_key)
             # An upsampler warm start may have taken the generation slot before the load was visible: cancel it.
             _cancel_upsampler_warm_start()
             # Only after the engine accepted, so a refused pick never relabels the resident model.
@@ -59868,10 +59905,12 @@ async def _generate_diffusion_image_run(
                     headers = {IMAGE_REFUSAL_HEADER: refusal},
                 )
             logger.error("diffusion.generate_failed: %s", exc, exc_info = True)
+            _reload_after_a_failed_render()
             remedies = await _input_image_memory_remedies(request, backend, status, msg)
             raise HTTPException(status_code = 500, detail = _generate_failure_detail(msg, remedies))
         except Exception as exc:
             logger.error("diffusion.generate_failed: %s", exc, exc_info = True)
+            _reload_after_a_failed_render()
             remedies = await _input_image_memory_remedies(request, backend, status, str(exc))
             raise HTTPException(
                 status_code = 500, detail = _generate_failure_detail(str(exc), remedies)
@@ -62949,6 +62988,7 @@ async def _generate_openai_images(
                     detail = openai_error_body(str(exc), status = 400, param = "size"),
                 )
             logger.error("openai_images.generate_failed: %s", exc)
+            _reload_after_a_failed_render()
             raise HTTPException(status_code = 500, detail = _generate_failure_detail(str(exc)))
 
     generation_seconds = time.perf_counter() - generation_started

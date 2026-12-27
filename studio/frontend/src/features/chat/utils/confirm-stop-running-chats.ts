@@ -100,7 +100,7 @@ export async function confirmStopRunningChatsIfNeeded(
       : Math.max(active.count ?? 0, running.length) + unnamedPreStreamRuns;
     hasNonChat = entries.some((entry) => (entry.kind ?? "chat") !== "chat");
   } catch {
-    // Backend unreachable or old: use only the local map.
+    // Backend unreachable or old.
   }
 
   if (count === 0) {

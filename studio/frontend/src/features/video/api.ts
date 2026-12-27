@@ -174,10 +174,10 @@ export interface VideoLoadRequest {
 }
 
 export interface VideoReferenceVideo {
-  // Base64/data-URL video file, 2 to 15 seconds.
+  // Base64/data-URL video file, 2 to 15s.
   video: string;
   audio?: string;
-  // Send both endpoints or neither; duration must be 2 to 15s.
+  // Send both or neither; duration 2 to 15s.
   trim_start_seconds?: number;
   trim_end_seconds?: number;
 }

@@ -49,7 +49,7 @@ export function withEngineChoice(
   try {
     localStorage.setItem(KEY, JSON.stringify(next));
   } catch {
-    // private browsing can block storage
+    // storage may be blocked
   }
   return next;
 }
