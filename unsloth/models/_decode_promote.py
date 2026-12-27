@@ -32,7 +32,6 @@ _WS = "_unsloth_decode_working_set"
 # On the swap: (working set, KV rows at the end) of the running generate, for before_cache_growth.
 _CALL = "_unsloth_decode_call"
 _PROMOTED = "_unsloth_decode_promoted"
-# On the swap once its layers returned after a larger generate: {cost, waited} in seconds, {small}: layers fit now.
 _RETURN = "_unsloth_layers_return"
 # Reading experts wastes about 40% of a small generate; a return costs its copy and the reader made again later.
 _RETURN_PAYBACK = 5
@@ -310,7 +309,6 @@ def _lift_shortfall(swapper, budget):
 
 
 def _layers_fit_again(swapper, room):
-    """The routed experts were read for a larger generate: all layers fit in `room` plus what their reader holds."""
     experts = swapper._experts
     layers = getattr(experts, "layers", None)
     if (

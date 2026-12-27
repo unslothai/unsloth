@@ -936,7 +936,6 @@ def test_all_layers_return_when_a_smaller_generate_follows_a_large_one(
     ids = torch.zeros(1, 10, dtype = torch.long)
     gen(model, input_ids = ids, max_new_tokens = 32)
     reader = sw._experts
-    # 12 stacks of 0.5 GiB; the reader holds 3 GiB of cached rows and one stack it reads into.
     rows = types.SimpleNamespace(numel = lambda: GIB // 4, itemsize = 1)
     layer = types.SimpleNamespace(experts = 8, row_bytes = [GIB // 16], cache = [rows])
     reader.layers, reader.scratch_stacks = [[layer]] * 12, {"cuda": 1}
@@ -951,8 +950,6 @@ def test_all_layers_return_when_a_smaller_generate_follows_a_large_one(
 
 
 class _CountingSwapper(_ExpertSwapper):
-    """12 layers of 0.5 GiB on a card with 8 GiB free: they fit beside one row (1 GiB of KV), not beside four."""
-
     fragmented = False
 
     def __init__(self):
@@ -981,7 +978,6 @@ class _CountingSwapper(_ExpertSwapper):
 
 @pytest.fixture
 def alternating(mod, monkeypatch):
-    """run(rows, seconds): one generate; copying all layers takes 1 s."""
     sw, clock = _CountingSwapper(), [0.0]
     monkeypatch.setattr(mod, "_usable_bytes", sw.usable)
     monkeypatch.setattr(mod, "_kv_bytes", lambda model, rows, tokens: rows * GIB)
@@ -1017,7 +1013,6 @@ def test_all_layers_stay_for_the_small_generates_after_a_return(alternating):
 def test_layers_return_again_once_small_generates_pay_for_the_copy(alternating):
     for rows in (4, 1, 4):
         alternating(rows)
-    # 5 s through the reader pay for a copy of 1 s; a large generate starts the count again.
     assert [alternating(1, 3.0), alternating(4), alternating(1, 3.0)] == [False] * 3
     assert [alternating(1, 3.0), alternating(1), alternating(1)] == [False, True, True]
     assert alternating.sw.copied == 12 * GIB
