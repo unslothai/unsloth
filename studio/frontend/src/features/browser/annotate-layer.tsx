@@ -867,8 +867,7 @@ function accentColor(): string {
 
 const webIdOf = ({ anchor }: Pick<SavedMark, "anchor">) => (anchor.kind === "web" ? anchor.id : 0);
 
-/** Ask about a web page: the page's own script tracks the pointer and draws marks (`annotation` in routes/browser.py); this layer holds the comments and the bar.
- *  Framed pages are driven through their shell, native views through `startNativeAnnotate`. */
+/** The page script (routes/browser.py) draws marks; native uses startNativeAnnotate. */
 export function WebAnnotateLayer({
   tab,
   title,

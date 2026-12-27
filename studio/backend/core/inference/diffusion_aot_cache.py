@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Lets AOTAutogradCache store denoiser graphs with an sdpa_kernel block (FLUX.1, Z-Image, Qwen-
-Image), whose Dynamo-baked calls are not on AOTAutogradCache's allowlist; the SDPA backend
-priority order is keyed into the cache. UNSLOTH_DIFFUSION_SDPA_AOT_CACHE=0 disables it."""
+"""Makes denoiser graphs with an sdpa_kernel block storable by AOTAutogradCache, keyed on SDPA priority."""
 
 from __future__ import annotations
 
@@ -35,7 +33,6 @@ def _cache_key_value(torch: Any) -> str:
 
 
 def install(logger: Any = None) -> bool:
-    """Mark the two SDPA helpers cacheable (idempotent, process-wide). False when disabled or unsupported."""
     if not enabled():
         return False
     try:
@@ -69,10 +66,7 @@ def install(logger: Any = None) -> bool:
         return False
 
 
-# libdevice pin: under emulate_precision_casts torch switches Triton to the CUDA toolkit libdevice only inside the
-# first kernel compile, but FX cache entries are keyed on its hash (extern_libs_key) and looked up before that, so
-# every restart silently missed (Wan2.2-TI2V-5B, torch 2.14.1). Pinning up front with torch's own resolver sets the
-# same knob a compile would. UNSLOTH_DIFFUSION_PIN_LIBDEVICE=0 disables it.
+# Under emulate_precision_casts torch switches Triton's libdevice in the first compile, after FX keys hash it.
 _LIBDEVICE_ENV = "UNSLOTH_DIFFUSION_PIN_LIBDEVICE"
 
 
@@ -82,8 +76,7 @@ def pin_libdevice_enabled() -> bool:
 
 
 def pin_triton_libdevice(logger: Any = None) -> Any:
-    """Resolve libdevice now as torch would at first compile; returns the path or None. Never raises.
-    Call after emulate_precision_casts is set: that is when torch 2.13+ switches."""
+    """Call after emulate_precision_casts is set: that is when torch 2.13+ switches libdevice."""
     if not pin_libdevice_enabled():
         return None
     try:
@@ -93,7 +86,7 @@ def pin_triton_libdevice(logger: Any = None) -> Any:
 
         if getattr(torch.version, "cuda", None) is None:
             return None
-        # Probe capability, not version; import it since the submodule is not an attribute until imported.
+        # The submodule is not an attribute of torch.utils until imported.
         try:
             import importlib
             utils_triton = importlib.import_module("torch.utils._triton")
@@ -103,8 +96,7 @@ def pin_triton_libdevice(logger: Any = None) -> Any:
             return None
         from torch._inductor.runtime import compile_tasks
 
-        # The GATED resolver, never ``_set_triton_libdevice_path_impl``: on torch 2.12 the impl
-        # would pick a libdevice file torch itself never selects.
+        # Never _set_triton_libdevice_path_impl: on torch 2.12 it would pick a file torch itself never selects.
         resolve = getattr(compile_tasks, "_set_triton_libdevice_path", None)
         if not callable(resolve):
             return None
@@ -128,9 +120,7 @@ def pin_triton_libdevice(logger: Any = None) -> Any:
         return None
 
 
-# Compile workers save ``.best_config`` under torch's default ``cache_key_tag``; this process carries Unsloth's tags,
-# so every returning start missed and re-benchmarked its reductions (SDXL L4: ~40 kernels, 9.5 s). The kernel source
-# hash is already in the key. UNSLOTH_DIFFUSION_AUTOTUNE_KEY_PIN=0 disables it.
+# Compile workers save .best_config under torch's default cache_key_tag, not this process's Unsloth tag.
 _AUTOTUNE_KEY_ENV = "UNSLOTH_DIFFUSION_AUTOTUNE_KEY_PIN"
 _TORCH_TAG_ENV = "TORCH_COMPILE_CACHE_KEY_TAG"
 _AUTOTUNE_KEY_LOCK = threading.Lock()
@@ -142,17 +132,17 @@ def autotune_key_pin_enabled() -> bool:
 
 
 def worker_cache_key_tag() -> str:
-    """A fresh compile worker's ``cache_key_tag``: torch's env default."""
+    """A fresh compile worker uses torch's env default."""
     return os.environ.get(_TORCH_TAG_ENV, "")
 
 
 def _autotune_key(filename: str, tag: str) -> str:
-    """torch's ``AutotuneCache._prepare_key`` formula."""
+    """Must match torch's AutotuneCache._prepare_key."""
     return hashlib.sha256(f"{os.path.basename(filename)}:{tag}".encode("utf-8")).hexdigest()
 
 
 def _workers_get_parent_tag() -> bool:
-    """True when torch passes its ``cache_key_tag`` to the workers (none up to 2.14): pinning would split them."""
+    """If torch passes cache_key_tag to its workers (none up to 2.14), pinning would split them."""
     try:
         import importlib.util
         for name in (
@@ -172,7 +162,6 @@ def _workers_get_parent_tag() -> bool:
 
 
 def pin_autotune_key(logger: Any = None) -> bool:
-    """Key this process's autotune lookups as the workers key their saves (idempotent, process-wide). Never raises."""
     if not autotune_key_pin_enabled():
         return False
     try:
@@ -216,12 +205,7 @@ def pin_autotune_key(logger: Any = None) -> bool:
         return False
 
 
-# A kernel the FX graph cache stores (static launcher) is a pickled CachingAutotuner holding two absolute paths of the
-# process that compiled it: its kernel file and its AutotuneCache's .best_config. A bundle loaded under another
-# TORCHINDUCTOR_CACHE_DIR (moved or portable install, changed Studio home) then looks for tuned configs under the old
-# dir, re-benchmarks, and writes there, raising when that dir cannot be created. Both files sit at
-# cache_dir()/<subdir>/<name>, so unpickling rebases them on this process's cache dir. Skipped once torch does it
-# itself (pytorch/pytorch#208677). UNSLOTH_DIFFUSION_AUTOTUNE_RELOCATE=0 disables it.
+# Pickled CachingAutotuners hold absolute paths of the process that compiled them (pytorch/pytorch#208677).
 _RELOCATE_ENV = "UNSLOTH_DIFFUSION_AUTOTUNE_RELOCATE"
 _RELOCATE_LOCK = threading.Lock()
 _RELOCATED: dict[Any, Any] = {}
@@ -233,7 +217,7 @@ def autotune_relocate_enabled() -> bool:
 
 
 def _rebase(path: Any) -> Any:
-    """The same <subdir>/<name> under this process's inductor cache dir."""
+    """Keeps <subdir>/<name> under this process's inductor cache dir."""
     if not isinstance(path, str) or not path:
         return path
     parts = os.path.normpath(path).split(os.sep)
@@ -257,7 +241,6 @@ def _rebase_autotuner(tuner: Any) -> None:
 
 
 def _torch_relocates(autotune_cache: Any) -> bool:
-    """Whether this torch already rebases unpickled paths: the upstream helper, or its behaviour."""
     try:
         from torch._inductor.runtime import cache_dir_utils
         if callable(getattr(cache_dir_utils, "relocate_to_cache_dir", None)):
@@ -291,8 +274,6 @@ def _wrap_setstate(cls: Any, rebase: Any) -> bool:
 
 
 def relocate_pickled_autotune_paths(logger: Any = None) -> bool:
-    """Rebase unpickled kernel and .best_config paths on this process's cache dir (idempotent, process-wide).
-    True when active. Never raises."""
     if not autotune_relocate_enabled():
         return False
     try:

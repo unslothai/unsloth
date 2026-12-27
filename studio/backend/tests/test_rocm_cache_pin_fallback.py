@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ROCm: where the pinned load has no room for the expert cache but RAM holds the memory-mapped one, the
-launch takes that instead of none."""
-
 from __future__ import annotations
 
 import os
@@ -27,7 +24,7 @@ WINDOWS = (
     (QWEN, 16, 64, (28, 36), (30, 33)),
     (GEMMA, 16, 64, (21, 29), (24, 27)),
 )
-# RAM short of the mapped experts: the pinned load without the cache stays.
+# RAM short of the mapped experts: the pinned cacheless load stays.
 SHORT = (24, 26)
 
 

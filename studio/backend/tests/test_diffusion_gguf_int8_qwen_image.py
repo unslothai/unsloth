@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""4-bit GGUFs of Qwen-Image 2512 and Qwen-Image-Edit 2511 multiply in INT8 on an NVIDIA card."""
+"""4-bit GGUFs of Qwen-Image, Qwen-Image 2512 and Qwen-Image-Edit 2511 multiply in INT8 on an NVIDIA card."""
 
 import types
 
@@ -33,7 +33,7 @@ from .test_diffusion_te_vision import HIDDEN, _qwen25_encoder, _tiny_qwen_tokeni
 Q4 = gguf.GGMLQuantizationType.Q4_0
 CARD = types.SimpleNamespace(device = "cuda", backend = "cuda", dtype = torch.bfloat16)
 DIM = 512
-# The image side of a block. The text side and the timestep layers stay 16-bit, as in the family's INT8 build.
+# Image side of a block; text side and timestep layers stay 16-bit, as in the family's INT8 build.
 IN_INT8 = {
     "attn.to_q",
     "attn.to_k",
@@ -85,7 +85,6 @@ def _write_gguf(path, model):
 
 
 def _packed(model):
-    """The model with the packed layers a GGUF load gives it."""
     from diffusers.quantizers.gguf.utils import GGUFParameter, _replace_with_gguf_linear
 
     state = {name: value.to(torch.bfloat16) for name, value in model.state_dict().items()}
@@ -105,6 +104,7 @@ def _packed(model):
 @pytest.mark.parametrize(
     "repo, family",
     [
+        ("unsloth/Qwen-Image-GGUF", "qwen-image"),
         ("unsloth/Qwen-Image-2512-GGUF", "qwen-image"),
         ("unsloth/Qwen-Image-Edit-2511-GGUF", "qwen-image-edit"),
     ],
@@ -128,12 +128,13 @@ def test_a_4_bit_gguf_takes_the_int8_route(monkeypatch, repo, family):
 @pytest.mark.parametrize(
     "family, name, base, taken",
     [
-        ("qwen-image", "qwen-image-Q4_K_M.gguf", "Qwen/Qwen-Image", False),
-        ("qwen-image", "qwen-image-Q4_K_M.gguf", "Qwen/Qwen-Image-2512", False),
+        ("qwen-image", "qwen-image-Q4_K_M.gguf", "Qwen/Qwen-Image", True),
+        ("qwen-image", "qwen-image-Q4_K_M.gguf", "Qwen/Qwen-Image-2512", True),
         ("qwen-image", "Qwen-Image-Flash-Q4_K_M.gguf", "nvidia/Qwen-Image-Flash", False),
+        ("qwen-image", "Qwen-Image-Flash-Q4_K_M.gguf", "Qwen/Qwen-Image", False),
         ("qwen-image", "Qwen_Image_2512-Q4_K_M.gguf", "Qwen/Qwen-Image", True),
         ("qwen-image", "mine-Q4_K_M.gguf", "Qwen/Qwen-Image-2512", True),
-        ("qwen-image", "mine-Q4_K_M.gguf", "Qwen/Qwen-Image", False),
+        ("qwen-image", "mine-Q4_K_M.gguf", "Qwen/Qwen-Image", True),
         ("qwen-image", "qwen-image-2512-Q4_K_M.gguf", None, True),
         ("qwen-image-edit", "Qwen-Image-Edit-2509-Q4_K_M.gguf", "Qwen/Qwen-Image-Edit-2509", False),
         ("qwen-image-edit", "Qwen-Image-Edit-2509-Q4_K_M.gguf", "Qwen/Qwen-Image-Edit-2511", False),
@@ -142,14 +143,15 @@ def test_a_4_bit_gguf_takes_the_int8_route(monkeypatch, repo, family):
         ("qwen-image-edit", "mine-Q4_K_M.gguf", None, False),
     ],
 )
-def test_only_the_compared_release_leaves_the_stored_path(family, name, base, taken):
+def test_only_a_compared_release_leaves_the_stored_path(family, name, base, taken):
     assert gi8.takes(detect_family("", override = family), CARD, name, base) is taken
 
 
 def test_the_route_rotates_every_family_it_takes():
-    """Unrotated INT8 costs accuracy: a family is in the rotation table, or ``mark`` rotates all it takes (group 0)."""
+    """Unrotated INT8 costs accuracy: a family is in the rotation table, or `mark` rotates all it takes (group 0)."""
+    taken = {**gi8.COMPARED_RELEASE, "flux.1": "black-forest-labs/FLUX.1-dev"}
     for fam in _FAMILIES:
-        if gi8.takes(fam, CARD, "m-Q4_K_M.gguf", gi8.COMPARED_RELEASE.get(fam.name, fam.base_repo)):
+        if gi8.takes(fam, CARD, "m-Q4_K_M.gguf", taken.get(fam.name, fam.base_repo)):
             group = tq.convrot_spec_for_scheme(tq.TQ_INT8, fam.name)[0]
             assert group == (0 if fam.name in gi8.ROTATED_BY_THE_ROUTE else 256)
 
@@ -166,7 +168,7 @@ def test_the_route_rotates_every_family_it_takes():
 def test_the_image_side_is_int8_and_the_text_side_stays_16_bit(
     monkeypatch, family, pictures, control
 ):
-    # Edit 2511 puts the input pictures beside the output and gives their tokens a second timestep row.
+    # Edit 2511 puts input pictures beside the output, with a second timestep row for their tokens.
     model = _packed(_transformer(zero_cond_t = pictures > 0))
     frames = [(1, 16, 16)] * (1 + pictures)
     g = torch.Generator().manual_seed(3)
@@ -258,7 +260,7 @@ def test_a_tiny_qwen_image_gguf_renders_in_int8_and_takes_a_lora(tmp_path, monke
         stored_lora, _ = picture(loras = [("style", 1.0)])
         backend.load_pipeline(str(picks), **load)
         status = backend.status()
-        assert status["transformer_quant"] is None  # still the GGUF
+        assert status["transformer_quant"] is None
         assert "turned into INT8 as it is used" in status["resolved"]["transformer_quant"]["reason"]
         assert w8.SPEED_OPTIM in status["speed_optims"]
         plain, calls = picture()

@@ -1,17 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""bitsandbytes Lion and AdEMAMix (8-bit and 32-bit) under native FSDP2, stepped on the local shards (gloo
-world of 2, CPU, bitsandbytes' CPU kernels). Both updates are elementwise, as AdamW's, so:
-
-* the local-shard optimizer equals bitsandbytes stepping each rank's plain shard (bitwise), 32-bit Lion equals
-  one process stepping the full tensors (bitwise), and the 8-bit ones stay close to it (blocks differ);
-* the full optimizer state round-trips (Lion: state1 only; AdEMAMix: state1 holds both EMAs, (2, *shape)), its
-  shapes are the full parameter's (world size independent), and a step after the reload equals one without it;
-* a Trainer with optim = 'lion_8bit' / 'ademamix_8bit' keeps bitsandbytes on the local shards (it was refused
-  before) and a checkpoint resume ends on the same weights as the uninterrupted run;
-* UNSLOTH_FSDP2_BNB_LOCAL=0 still refuses them (torch has no Lion / AdEMAMix to switch to)."""
-
 import multiprocessing
 import os
 
@@ -45,7 +34,6 @@ from test_fsdp2_native_bnb_8bit_gloo import (  # noqa: E402
 
 pytest.importorskip("bitsandbytes")
 
-# name -> (bitsandbytes class name, kwargs, 8-bit state)
 _OPTIMS = {
     "lion_8bit": ("Lion", {"optim_bits": 8}, True),
     "lion_32bit": ("Lion", {"optim_bits": 32}, False),
@@ -58,7 +46,7 @@ _OPTIMS = {
     "rmsprop_8bit": ("RMSprop", {"optim_bits": 8}, True),
     "adagrad_8bit": ("Adagrad", {"optim_bits": 8}, True),
 }
-# fp32 elementwise updates: the shards' result equals one process over the full tensors, bit for bit.
+# fp32 elementwise updates match one process over the full tensors bit for bit.
 _EXACT = ("lion_32bit", "ademamix_32bit", "sgd_32bit")
 
 
@@ -82,7 +70,7 @@ def _case_unit(rank, tmp, name):
         return res
     assert is_local_shard_bnb_optimizer(optimizer)
 
-    # bitsandbytes over this rank's plain shards, with one process's 8-bit choice (full numel >= min_8bit_size).
+    # Uses one process's 8-bit choice: full numel >= min_8bit_size.
     manager = bnb.optim.GlobalOptimManager.get_instance()
     local0 = _locals(model)
     ref = {n: torch.nn.Parameter(t.clone()) for n, t in local0.items() if t.numel() > 0}
@@ -97,7 +85,6 @@ def _case_unit(rank, tmp, name):
             {"params": [ref[n] for n in ("odd", "mis", "rep") if n in ref], "lr": 5e-3},
         ],
     )
-    # One process over the full tensors.
     single = {
         n: torch.nn.Parameter(
             (
@@ -142,13 +129,12 @@ def _case_unit(rank, tmp, name):
 
     native = sys.modules["unsloth.models.fsdp2_native"]
     path = os.path.join(tmp, f"optimizer_{name}.pt")
-    native.native_save_optimizer(model, optimizer, path)  # collective, written by rank 0
+    native.native_save_optimizer(model, optimizer, path)
     full = torch.load(path, map_location = "cpu", weights_only = True)
     res["full_shapes"] = {
         n: {k: list(v.shape) for k, v in full["state"][n].items() if k.startswith("state")}
         for n in local0
     }
-    # The exported (world size independent) state against one process's, read as its kernel reads it.
     from unsloth.models.fsdp2_bnb_optim import _dequantize
 
     res["state_vs_single_rel"] = max(
@@ -158,7 +144,7 @@ def _case_unit(rank, tmp, name):
         if k.startswith("state")
         for want in [_dequantize(single_opt.state[single[n]], k, single[n].device).cpu()]
     )
-    if name in _EXACT:  # fp32 elementwise: the full state equals one process's, bit for bit
+    if name in _EXACT:
         res["full_vs_single"] = max(
             (full["state"][n][k] - single_opt.state[single[n]][k].cpu()).abs().max().item()
             for n in local0
@@ -208,7 +194,6 @@ def _case_unit(rank, tmp, name):
 
 
 def _case_positional(rank, tmp, name):
-    """One GPU's optimizer.pt (keyed by position, 8-bit codes) resumed into the local-shard optimizer."""
     import copy
 
     from torch.distributed.device_mesh import init_device_mesh
@@ -350,7 +335,6 @@ def _case_trainer(rank, tmp, optim):
 
 
 def _case_liveness(rank, tmp, arg):
-    """How many decoded float32 moment shards are alive at each gather / decode of a full CPU export."""
     import weakref
 
     from torch.distributed.device_mesh import init_device_mesh
@@ -373,7 +357,7 @@ def _case_liveness(rank, tmp, arg):
         return sum(ref() is not None for ref in decoded)
 
     def settled():
-        # gloo's worker may still hold the last gather's shard after the wait; only the non-writer waits it out.
+        # gloo's worker may still hold the last shard after the wait; only the non-writer waits it out.
         deadline = time.monotonic() + (2.0 if rank != writer else 0.0)
         while alive() and time.monotonic() < deadline:
             time.sleep(0.005)
@@ -382,7 +366,7 @@ def _case_liveness(rank, tmp, arg):
     depth = [0]
 
     def counting_dequantize(raw, key, *a, **k):
-        # Only an 8-bit key's float32 copy (a 32-bit key returns the live state itself); AdEMAMix recurses.
+        # Only 8-bit keys make a float32 copy (32-bit returns live state); AdEMAMix recurses.
         top = depth[0] == 0 and raw[key].dtype == torch.uint8
         if top:
             peak["decode"] = max(peak["decode"], settled())
@@ -503,11 +487,10 @@ def test_lion_and_ademamix_step_local_shards_like_bitsandbytes(name, tmp_path):
     ademamix = name.startswith("ademamix")
     for rank, r in results.items():
         assert r["localized"], r
-        assert r["vs_shard_bnb"] == 0.0, r  # bitwise bitsandbytes on the plain shard
+        assert r["vs_shard_bnb"] == 0.0, r
         assert r["moved"] > 0.0, r
         assert r["dtype_w"] == ("torch.uint8" if eight_bit else "torch.float32"), r
         assert r["state_keys"] == (["state1", "state2"] if ademamix else ["state1"]), r
-        # one process: exact for fp32; the 8-bit blocks differ.
         assert r["vs_single_rel"] < (1e-12 if name in _EXACT else 2e-2), r
         assert r["reload_mismatch"] == [] and r["reload_state_rel"] == 0.0, r
         assert r["state_vs_single_rel"] < (1e-12 if name in _EXACT else 2e-2), r
@@ -526,10 +509,7 @@ def test_lion_and_ademamix_step_local_shards_like_bitsandbytes(name, tmp_path):
 @pytest.mark.parametrize("writer", [0, 1])
 @pytest.mark.parametrize("name", ["ademamix_8bit", "lion_8bit"])
 def test_full_cpu_export_frees_each_decoded_moment_before_the_next(name, writer, tmp_path):
-    # The full CPU export gathers each moment as it is decoded: at a gather only that moment's float32 shard is
-    # alive (AdEMAMix: not also state2), and none of the previous parameter's is alive at the next decode.
-    # Counted on the rank that does not write (it keeps nothing): on a CPU mesh the writer's output can be
-    # the decoded tensor itself.
+    # Counted on the non-writer: on a CPU mesh the writer's output can be the decoded tensor.
     results = _run("liveness", tmp_path, (name, writer))
     for rank, r in results.items():
         assert r["decoded"] > 0 and r["on_writer"], r
@@ -539,7 +519,6 @@ def test_full_cpu_export_frees_each_decoded_moment_before_the_next(name, writer,
 @_CPU_FSDP2
 @pytest.mark.parametrize("name", ["lion_8bit", "lion_32bit", "ademamix_8bit", "ademamix_32bit"])
 def test_one_gpu_checkpoint_resumes_into_local_shards(name, tmp_path):
-    # A positional (one GPU) Lion / AdEMAMix optimizer.pt keeps its own moments: no Adam renaming, none dropped.
     results = _run("positional", tmp_path, name)
     for rank, r in results.items():
         assert r["steps"] == [2] * 6, r
@@ -581,7 +560,7 @@ def test_swap_keeps_lion_and_ademamix_and_refuses_them_when_local_is_off(optim, 
 def test_supports_local_shards_covers_elementwise_bitsandbytes_only():
     import bitsandbytes as bnb
 
-    _load_native()  # unsloth.models without `import unsloth`, which needs a GPU
+    _load_native()  # `import unsloth` needs a GPU.
     from unsloth.models.fsdp2_bnb_optim import supports_local_shards
 
     p = [torch.nn.Parameter(torch.zeros(8))]
@@ -598,7 +577,7 @@ def test_supports_local_shards_covers_elementwise_bitsandbytes_only():
         (bnb.optim.Adagrad8bit, {}),
     ):
         assert supports_local_shards(cls(p, **kwargs)), cls.__name__
-    # Per-tensor trust ratios (LAMB, LARS) are not shard local.
+    # LAMB / LARS per-tensor trust ratios are not shard local.
     assert not supports_local_shards(bnb.optim.LAMB8bit(p))
     assert not supports_local_shards(bnb.optim.LARS8bit(p, lr = 1e-3, momentum = 0.9))
 
@@ -621,8 +600,6 @@ def test_the_stand_in_steps_shards_and_refuses_lamb_and_lars():
 
 
 def test_portable_import_into_a_plain_bitsandbytes_optimizer():
-    # A one GPU resume of a portable (torch Adam form) checkpoint imports into a bitsandbytes AdamW that was never
-    # localized: _LocalShardMixin._import_state runs on the plain instance.
     import bitsandbytes as bnb
 
     _load_native()
@@ -652,8 +629,7 @@ def test_portable_import_into_a_plain_bitsandbytes_optimizer():
 
 @pytest.mark.parametrize("n", [300, 3000, 4096, 5000, 100])
 def test_ademamix_8bit_flat_absmax_layout(n, monkeypatch):
-    # bitsandbytes' CUDA AdEMAMix 8-bit kernel reads the second EMA's block i at absmax1.view(-1)[(n + i * 256) // 256]
-    # (the CPU kernel: one row per EMA). Export / import must read and write that layout; emulated here on CPU.
+    # CUDA AdEMAMix 8-bit reads m2 block i at absmax1.view(-1)[(n + i * 256) // 256]; CPU uses rows.
     import unsloth.models.fsdp2_bnb_optim as bo
 
     monkeypatch.setattr(bo, "_ademamix_flat_absmax", lambda device_type: True)
@@ -678,7 +654,7 @@ def test_ademamix_8bit_flat_absmax_layout(n, monkeypatch):
         ]
     )
     rel = ((kernel - values).norm(dim = 1) / values.norm(dim = 1)).max().item()
-    # n < 256: both EMAs share the one slot, the first quantized at the (larger) second's scale
+    # n < 256: both EMAs share one absmax slot, so the first gets the second's larger scale.
     assert rel < (5e-2 if n < 256 else 2e-2), rel
     assert torch.equal(bo._dequantize(raw, "state1", "cpu"), kernel)
     rows = torch.zeros_like(raw["absmax1"])
@@ -690,14 +666,14 @@ def test_ademamix_8bit_flat_absmax_layout(n, monkeypatch):
     assert torch.equal(bo._dequantize(row_raw, "state1", "cpu"), by_rows)
     if n % 256:
         assert flat[2 * blocks - 1] == 0  # never written by the kernel
-    else:  # aligned: the same as one row per EMA
+    else:
         monkeypatch.setattr(bo, "_ademamix_flat_absmax", lambda device_type: False)
         assert torch.equal(bo._dequantize(raw, "state1", "cpu"), kernel)
 
 
 @pytest.mark.parametrize("flat", [True, False])
 def test_ademamix_8bit_misaligned_state_is_32bit_under_the_flat_kernel(flat, monkeypatch):
-    # Where the kernel shares one absmax slot between the EMAs (CUDA, numel % 256 != 0), the state stays 32-bit.
+    # The CUDA kernel shares an absmax slot between EMAs when numel % 256 != 0.
     import bitsandbytes as bnb
 
     _load_native()

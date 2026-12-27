@@ -1,4 +1,4 @@
-"""A .json file is one JSON document: parse it whole, falling back to line-by-line only for .jsonl."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import json
 import sys
@@ -35,12 +35,9 @@ def test_jsonl_is_still_parsed_line_by_line(tmp_path):
 
 
 def test_jsonl_is_never_materialized(tmp_path):
-    """A .jsonl file must keep streaming, whole-document parsing is only for .json."""
     real_open = open
 
     class _StreamOnlyFile:
-        """File wrapper that fails the test if the whole file is pulled into memory."""
-
         def __init__(self, handle):
             self.handle = handle
 
@@ -70,7 +67,6 @@ def test_jsonl_is_never_materialized(tmp_path):
 
 
 def test_json_holding_json_lines_still_falls_back(tmp_path):
-    """A .json file that actually holds JSON Lines still parses, via the per-line fallback."""
     loader = _load_raw_text().RawTextDataLoader(tokenizer = object())
     path = tmp_path / "mislabelled.json"
     path.write_text('{"text": "a"}\n{"text": "b"}\n', encoding = "utf-8")
@@ -78,7 +74,6 @@ def test_json_holding_json_lines_still_falls_back(tmp_path):
 
 
 def test_utf8_bom_json_document_is_parsed(tmp_path):
-    """Windows tooling prefixes a UTF-8 BOM; it must not sink the whole document."""
     loader = _load_raw_text().RawTextDataLoader(tokenizer = object())
     path = tmp_path / "bom.json"
     path.write_text(
@@ -90,7 +85,6 @@ def test_utf8_bom_json_document_is_parsed(tmp_path):
 
 
 def test_utf8_bom_jsonl_keeps_first_record(tmp_path):
-    """A BOM must not silently drop the first .jsonl record."""
     loader = _load_raw_text().RawTextDataLoader(tokenizer = object())
     path = tmp_path / "bom.jsonl"
     path.write_text('{"text": "a"}\n{"text": "b"}\n', encoding = "utf-8-sig")
@@ -106,7 +100,6 @@ def test_utf8_bom_json_holding_json_lines_falls_back(tmp_path):
 
 
 def test_utf8_bom_plain_text_and_csv(tmp_path):
-    """The BOM also leaks into .txt training text and the first .csv column name."""
     loader = _load_raw_text().RawTextDataLoader(tokenizer = object())
     txt = tmp_path / "bom.txt"
     txt.write_text("hello", encoding = "utf-8-sig")

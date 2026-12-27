@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 video on a Ryzen AI Max: Auto INT8 attention also serves the reference model, up to the row limit that text
-clips have. CPU only: the attention block of ``_load_h3_modular_pipeline`` runs as written in video.py, and the strided
-processors of a tiny real H3 transformer get calls of real clip lengths with both kernels faked."""
-
 from __future__ import annotations
 
 import logging
@@ -30,13 +26,11 @@ from core.inference import video as V  # noqa: E402
 from core.inference import video_minimax_h3_attn as A  # noqa: E402
 
 REFERENCE_ENV = "UNSLOTH_H3_VIDEO_ROCM_INT8_REFERENCE"
-# Rows of clips with 124 frames. 864x480: without a reference, with one picture (both read from a real clip) and with five.
-# Over the limit: 960x544 with one picture, 1344x768, 864x480 with one 5 s reference video.
+# Rows of 124-frame clips: SHORT is within the INT8 row limit, LONG is over it.
 SHORT, LONG = (15_431, 16_240, 19_480), (20_324, 37_727, 58_815)
 
 
 def _load(monkeypatch, component):
-    """The load's attention block on a Radeon card without a picked attention: what INT8 is offered to."""
     offered = []
     monkeypatch.setattr(
         A,
@@ -127,8 +121,6 @@ def test_only_the_measured_card_gives_the_reference_model_int8(
 
 
 def _installed(monkeypatch, *card):
-    """One attention module after the real install for the reference model, on the tiny model's own sizes, and its
-    processor from before; both kernels are recorded."""
     install, saved = _card(monkeypatch, *card)
     attn, stock = next(iter(saved.items()))
     assert install(component = "transformer_ref") == 50
@@ -167,7 +159,6 @@ def test_a_reference_clip_runs_int8_up_to_the_row_limit(monkeypatch):
     call, _ = _installed(monkeypatch, "linux", "gfx1151", None)
     assert [call(rows)[0] for rows in (*SHORT, 20_000)] == ["int8"] * 4
     assert [call(rows)[0] for rows in (20_001, *LONG)] == ["16-bit"] * 4
-    # below the size the comparison was made for, and two clips at once: as for text clips
     assert call(14_000)[0] == "16-bit" and call(15_431, batch = 2)[0] == "16-bit"
 
 

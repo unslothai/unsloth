@@ -1776,8 +1776,7 @@ def test_snapshot_selection_includes_every_indexed_shard():
 
 
 def test_snapshot_selection_rejects_pickle_only_weights():
-    # A custom repo shipping only pytorch_model.bin (pickle) must fail closed:
-    # selecting it would download a checkpoint that runs code at load time.
+    # Pickle weights run code at load time.
     info = SimpleNamespace(
         siblings = [
             _sibling("config.json", 10, "config"),

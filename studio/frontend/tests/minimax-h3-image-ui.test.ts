@@ -44,7 +44,7 @@ const { generationKinds, isVideoFamilyName } = await import(
 const REPO = "MiniMaxAI/MiniMax-H3-Image";
 const GGUF_REPO = "unsloth/MiniMax-H3-Image-GGUF";
 
-// What the backend reports for a loaded MiniMax-H3-Image (diffusion_conditioning for the family).
+// What the backend reports for a loaded MiniMax-H3-Image.
 const H3_IMAGE_CONDITIONING = {
   max_condition_images: 16,
   alpha: false,
@@ -119,8 +119,7 @@ test("it fits the measured L4 and A100 40GB tiers only where a dense quant runs"
 });
 
 test("Apple Silicon and CPU hosts get the GGUF row in place of the pipeline (the backend refuses that load)", () => {
-  // The pipeline load answers "needs an NVIDIA or AMD GPU" there (diffusion_minimax_h3_image.h3_image_device_refusal),
-  // so the family stays in the picker through its sd.cpp GGUF row, which loads on any host.
+  // The pipeline load needs an NVIDIA or AMD GPU; the sd.cpp GGUF row loads on any host.
   const mac = classifyHost({
     deviceType: "mac",
     deviceBackend: "mlx",
@@ -200,7 +199,6 @@ test("edits take up to 16 pictures, named the way the prompt refers to them", ()
   assert.equal(inputImageReference("minimax-h3-image", 2), "<Picture 2>");
   assert.equal(inputImageWord("qwen-image-edit"), "Image");
   const page = readSrc("features/images/images-page.tsx");
-  // The inputs reuse the page's crop editor (ImageDropzone's cropSubject) under the family's word.
   assert.match(page, /cropSubject=\{`\$\{imageWord\} \$\{numberOf\(i\)\}`\}/);
   assert.match(page, /label=\{`\$\{imageWord\} 1 \(source\)`\}/);
 });

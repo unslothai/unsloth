@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Gemma 3n under DDP and Gemma 4 E2B over two pipeline stages, with compiled layers and offloaded gradient
-checkpointing. Each layer gets a slice of one per-layer input. Offloading on several GPUs hands a recompute a dense copy
-of it, the compiled layer took another graph than in the forward, and training stopped in the first backward."""
-
 import os
 import sys
 
@@ -16,7 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _tiny_mm  # noqa: E402
 import pp_gloo_train as script  # noqa: E402
 
-# What a load on several GPUs sets up and a CPU load leaves out. The CPU has nothing to offload to: the hooks copy.
+# The CPU has nothing to offload to, so the multi-GPU hooks just copy.
 SEVERAL_GPUS = r"""
 if cfg.get("several_gpus"):
     from unsloth.models import _block_compile as bc, vision
@@ -99,20 +95,19 @@ def test_layers_that_take_slices_train_with_offloaded_checkpointing(
     at = script.RUN.index("\ntrainer = ")
     monkeypatch.setattr(script, "RUN", script.RUN[:at] + SEVERAL_GPUS + script.RUN[at:])
     path = str(tmp_path / "model")
-    script.checkpoint("llama", path)  # its tokenizer
+    script.checkpoint("llama", path)
     build(path)
     kw = dict(
         trainer = trainer, rows = 48, gc = True, args = dict(per_device_train_batch_size = rows, max_steps = 2)
     )
     plain = script.train(str(tmp_path), "plain", path, layout, 2, **kw)
     ranks = script.train(str(tmp_path), "ranks", path, layout, 2, several_gpus = True, **kw)
-    # Below 5.6 Gemma 3n shares K/V through a finalizer dynamo cannot guard: its layers run eager.
+    # Below transformers 5.6, Gemma 3n layers run eager.
     compiles = build is not gemma3n or Version(transformers.__version__) >= Version("5.6.0")
     offloaded = 0
     for rank, (res, want) in enumerate(zip(ranks, plain)):
         assert res["loss"] == pytest.approx(want["loss"], abs = 1e-4)
         for step, grads in want["grads"].items():
-            # This small model's norms amplify rounding after an update.
             limit = 1e-2 if step else 1e-3
             script.close(res["grads"][step], grads, limit, f"rank {rank}, step {step}")
         log = (tmp_path / f"ranks.{rank}.log").read_text()

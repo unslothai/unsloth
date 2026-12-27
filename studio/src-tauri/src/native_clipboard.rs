@@ -202,8 +202,7 @@ fn read_clipboard_files(paths: Vec<PathBuf>) -> Result<Vec<NativeClipboardFile>,
             .extension()
             .and_then(|value| value.to_str())
             .is_some_and(|extension| extension.eq_ignore_ascii_case("3gp"));
-        // 3GP and .ts/.mts are read under the larger limit until their bytes are classified;
-        // the audio cap is reapplied below.
+        // 3GP/TS get the video cap until classified.
         let provisional_limit = if is_3gp || has_transport_stream_extension(&path) {
             MAX_CLIPBOARD_VIDEO_BYTES
         } else {

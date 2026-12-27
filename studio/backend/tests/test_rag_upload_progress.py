@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Uploads must follow real work and never report an in-flight duplicate as indexed."""
-
 import runpy
 import threading
 import time
@@ -214,8 +212,7 @@ def test_orphaned_duplicate_is_reindexed_instead_of_reported_complete(
 def test_failed_orphan_retry_retires_the_document_it_replaced(
     rag_home, stub_embeddings, monkeypatch, tmp_path, status
 ):
-    """A failed retry must not leave the orphan indexing: startup repair scans jobs, and
-    the orphan has none in flight, so nothing else would move it off ``pending``."""
+    """Startup repair only scans jobs, and nothing else would move a jobless orphan off pending."""
     path = tmp_path / "orphan.txt"
     path.write_text("Revenue doubled this quarter.")
     scope = store.thread_scope("orphan-failure")
@@ -257,8 +254,7 @@ def test_failed_orphan_retry_retires_the_document_it_replaced(
 def test_orphan_retry_losing_its_lease_still_retires_the_orphan(
     rag_home, stub_embeddings, monkeypatch, tmp_path
 ):
-    """A lost lease ends the retry for good: only ``_new_job`` claims an ingestion lease, so
-    nothing relaunches the work and the orphan would keep the scope indexing."""
+    """Only _new_job claims an ingestion lease, so after a lost lease nothing relaunches the retry."""
     path = tmp_path / "reclaimed.txt"
     path.write_text("Revenue doubled this quarter.")
     scope = store.thread_scope("orphan-reclaimed")
@@ -305,7 +301,6 @@ def test_orphan_retry_losing_its_lease_still_retires_the_orphan(
 def test_failed_reindex_keeps_the_completed_document_it_replaced(
     rag_home, stub_embeddings, monkeypatch, tmp_path
 ):
-    """The stale-embedder retry replaces a searchable document, so a failure keeps it."""
     path = tmp_path / "stale.txt"
     path.write_text("Revenue doubled this quarter.")
     scope = store.thread_scope("stale-embedder")
@@ -341,7 +336,6 @@ def test_failed_reindex_keeps_the_completed_document_it_replaced(
 def test_orphan_retry_that_cannot_start_a_worker_retires_the_orphan(
     rag_home, stub_embeddings, monkeypatch, tmp_path
 ):
-    """``_run`` never runs when the worker cannot start, so its finally cannot retire."""
     path = tmp_path / "unstartable.txt"
     path.write_text("Revenue doubled this quarter.")
     scope = store.thread_scope("orphan-unstartable")
@@ -374,8 +368,7 @@ def test_orphan_retry_that_cannot_start_a_worker_retires_the_orphan(
 
 
 def test_cancelling_an_orphan_retry_keeps_the_original_upload(rag_home, stub_embeddings):
-    """Deleting the replacement takes its upload, so the orphan holds the last copy: fail that
-    row rather than retire it, which frees the scope without discarding the file."""
+    """The orphan holds the last copy of the upload, so fail its row rather than retire it."""
     from utils.paths import ensure_dir, rag_uploads_root
 
     uploads = ensure_dir(rag_uploads_root())
@@ -568,6 +561,8 @@ def test_a_folder_of_uploads_indexes_a_bounded_number_at_once(
         workers = [ingestion._workers[job] for _, job in started]
         assert full.wait(30)
         chat_doc, chat_job = _upload(rag_home, chat, "chat.txt")
+        # Its last event precedes releasing its slot, so join it below.
+        workers += filter(None, [ingestion._workers.get(chat_job)])
         list(ingestion.job_events(chat_job))
         assert ingestion.get_job_status(chat_job)["status"] == "completed"
         states = [ingestion.get_job_status(job)["status"] for _, job in started]

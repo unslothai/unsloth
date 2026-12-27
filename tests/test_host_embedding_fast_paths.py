@@ -61,7 +61,7 @@ def test_dpo_sharing_asks_for_the_decoders_card(monkeypatch):
 
 
 def _tiny(name, load_in_4bit):
-    """A tiny model whose output head is a separate copy, so `to_host` moves only the input embedding."""
+    """The head is made a separate copy so `to_host` moves only the input embedding."""
     from unsloth import FastLanguageModel
     from unsloth.models.vision import _install_offload_embedding_hooks
 
@@ -123,7 +123,6 @@ def test_graph_decode_with_a_host_embedding_is_bitwise_eager(name, load_in_4bit,
 )
 @pytest.mark.parametrize("load_in_4bit", [False, True])
 def test_graph_decode_with_lifted_layers_is_bitwise_streamed(name, load_in_4bit, monkeypatch):
-    """offload_layers: a generate with every layer on the card gives the logits of one that streams them."""
     from unsloth import FastLanguageModel
     from unsloth.models._decode_promote import demote_for_training
     from unsloth_zoo.block_swap import find_decoder_layers
@@ -150,7 +149,7 @@ def test_graph_decode_with_lifted_layers_is_bitwise_streamed(name, load_in_4bit,
 
     streamed = generate("0")
     assert streamed[:2] == (False, 0)
-    for _ in range(2):  # a training step in between moves the weights: the step is recorded again
+    for _ in range(2):  # A training step moves the weights, so the step is recorded again.
         lifted = generate("1")
         assert lifted[:2] == (True, 40 - 2)
         assert torch.equal(streamed[2], lifted[2]) and torch.equal(streamed[3], lifted[3])
@@ -163,7 +162,6 @@ def test_graph_decode_with_lifted_layers_is_bitwise_streamed(name, load_in_4bit,
 @pytest.mark.skipif(not has_real_cuda(), reason = "CUDA only")
 @pytest.mark.parametrize("load_in_4bit", [False, True])
 def test_lifted_layers_given_back_while_decoding_change_no_token(load_in_4bit, monkeypatch):
-    """The KV cache grows and does not fit beside the lifted layers: they stream for the rest of the generate."""
     from unsloth import FastLanguageModel
     from unsloth.models import _decode_promote as P
     from unsloth_zoo.block_swap import find_decoder_layers
@@ -194,7 +192,7 @@ def test_lifted_layers_given_back_while_decoding_change_no_token(load_in_4bit, m
         lifted = []
 
         def usable_bytes(model, device):
-            # No room once the layers are on the card, so the growth past 768 rows takes their memory for good.
+            # No room once layers are on the card, so growth past 768 rows takes their memory for good.
             lifted.append(swap.lifted)
             return usable(model, device) if room is None or not any(lifted) else room
 
@@ -211,7 +209,7 @@ def test_lifted_layers_given_back_while_decoding_change_no_token(load_in_4bit, m
     streamed = generate("0")
     assert streamed[:2] == (0, False)
     layers = len(find_decoder_layers(model))
-    # Room for the larger cache, none, and an out-of-memory error at the second layer that grows.
+    # Cases: room for the larger cache, none, and an OOM at the second layer that grows.
     for room, fail in ((None, False), (0, False), (None, True)):
         result = generate("1", room)
         stays = room is None and not fail

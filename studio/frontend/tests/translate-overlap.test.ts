@@ -352,22 +352,29 @@ test("Stop ends what is in flight and sends nothing more", async () => {
   assert.equal(calls.length, sent);
 });
 
-test("a run started right after Stop outlasts the stopped one's rate limit", async () => {
+test("a run started right after Stop outlasts the stopped one's rate limit", async (t) => {
   let limited = false;
-  const { run, calls } = setup((call) => {
+  // Stands still from Stop to the refusal, so a slow machine cannot use up the stopped run's time.
+  const clock = t.mock.method(Date, "now");
+  const { run, calls, stats } = setup((call) => {
     if (!limited) return translated(call.source);
     limited = false;
+    clock.mock.restore();
     return refusal(429);
   });
   const model = "external::again::m";
   const stop = new AbortController();
   const first = run(longText(12), { signal: stop.signal, model });
   while (calls.length < 6) await sleep(1);
+  const stoppedAt = Date.now();
+  clock.mock.mockImplementation(() => stoppedAt);
   stop.abort();
-  limited = true;
-  const second = run(longText(3), { model });
   await assert.rejects(first.done, { name: "AbortError" });
-  assert.equal((await second.done).output, translated(longText(3)));
+  while (stats.active > 0) await sleep(1);
+  limited = true;
+  const second = await run(longText(3), { model }).done;
+  assert.equal(second.output, translated(longText(3)));
+  assert.equal(limited, false, "the second run was refused once");
 });
 
 test("a batch whose reply is not numbered goes again line by line, inside its turn", async () => {

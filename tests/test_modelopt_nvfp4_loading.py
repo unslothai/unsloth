@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""ModelOpt NVFP4 checkpoints (nvidia/Qwen3-30B-A3B-NVFP4 layout) load through the compressed-tensors NVFP4A16
-rewrite: routed experts packed as Nvfp4ExpertParam (multiply mode, exact), 2-D Linears as weight_packed with an
-fp32 global scale 1 / weight_scale_2, only the activation / kv scales dropped, and a baseline that still fails."""
 
 import json
 import os
@@ -387,11 +384,22 @@ def test_save_pretrained_writes_a_reloadable_checkpoint(ckpt, tmp_path):
 
 
 def test_rewritten_config_reaches_the_fast_language_model_load(ckpt):
-    # FastLlamaModel hands model_config to from_pretrained only when modelopt_rewritten says so; without it
-    # transformers rereads the raw ModelOpt config and the NVFP4 checkpoint fails to load.
+    # FastLlamaModel passes model_config on only if modelopt_rewritten; else the NVFP4 load fails.
     from unsloth.models.modelopt_fp8 import modelopt_rewritten
 
     config = transformers.AutoConfig.from_pretrained(ckpt[0])
     assert not modelopt_rewritten(config)
     check_and_disable_bitsandbytes_loading(config, load_in_4bit = True, model_name = ckpt[0])
     assert modelopt_rewritten(config)
+
+
+def test_a_compiled_layer_runs_after_a_plain_transformers_load(ckpt, tmp_path):
+    # The first forward decompresses the model and must not leave wrapped layers, also after a save.
+    model, _ = _load(ckpt[0], "rewrite")
+    ids = torch.tensor([[1, 2, 3, 4]])
+    gate = model.model.layers[0].mlp.gate
+    router = torch.compile(lambda x: gate(x), backend = "eager", fullgraph = True)
+    for _ in range(2):
+        model(ids)
+        router(torch.ones(3, H, dtype = torch.bfloat16))
+        model.save_pretrained(tmp_path)

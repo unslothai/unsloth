@@ -40,6 +40,10 @@
   "bnb-4bit",
   "deepseek41"
  ],
+ "core/training/text_only_load.py": [
+  "_text",
+  "llama4_text"
+ ],
  "core/training/trainer.py": [
   "/LLM",
   "DeepseekOCR2ForCausalLM",

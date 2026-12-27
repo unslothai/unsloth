@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5 on an RX 9060 XT (gfx1200): the three full-size steps hand SDPA dense keys and values, as on an R9700. The
-clips are rendered by the real VideoBackend with a tiny model; the CPU stands in for the card (its table key is None)."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -28,7 +25,7 @@ LAYERS, FULL_SIZE_STEPS = 2, 3
 TARGET = SimpleNamespace(
     device = "cuda", torch_device = "cuda:0", ordinal = 0, backend = "rocm", dtype = torch.float32
 )
-# keys + values of one 1280x704, 121-frame self-attention call: 16 x 22 x 40 tokens, 32 heads of 128, bf16
+# Keys + values, 1280x704x121: 16x22x40 tokens, 32 heads of 128, bf16.
 REAL_TOKENS, REAL_STRIDE = 14080, 32 * 128 * 2
 
 
@@ -49,7 +46,6 @@ def backends(monkeypatch):
 
 
 def _calls(monkeypatch):
-    """(tokens, keys dense, values dense) of every self-attention call SDPA receives."""
     seen = []
     real = torch.nn.functional.scaled_dot_product_attention
 
@@ -63,7 +59,6 @@ def _calls(monkeypatch):
 
 
 def _use_card(monkeypatch, pipe, arch, tokens):
-    """The load's attention step for ``arch``, its byte floor scaled from the real clip to the tiny one."""
     monkeypatch.setattr(da, "_rocm_gfx_arch", lambda target: arch)
     da.apply_attention_backend(pipe, None, target = TARGET)
     floor = da._ROCM_CONTIGUOUS_KV_BYTES.get(0)
@@ -99,9 +94,7 @@ def test_the_full_size_steps_of_a_clip_read_dense_keys_and_values(
     _use_card(monkeypatch, backend._state.pipe, arch, tokens)
     _solo(backend, "a cat on a sofa", 11, arch)
     assert [c for c in seen if c[0] == tokens] == [(tokens, dense, dense)] * full
-    assert [
-        c for c in seen if c[0] < tokens
-    ] == half  # the half-size steps and the sound stay as they were
+    assert [c for c in seen if c[0] < tokens] == half
     (video, sound), (video_2, sound_2) = _clip(saved, "stock"), _clip(saved, arch)
     assert np.array_equal(video, video_2) and np.array_equal(sound, sound_2)
 
@@ -131,6 +124,6 @@ def test_the_real_sizes_on_an_rx_9060_xt(monkeypatch, backends, tokens, heads, c
     monkeypatch.setattr(da, "_rocm_gfx_arch", lambda target: "gfx1200")
     assert da.install_rocm_contiguous_kv(TARGET) is True
     da._ROCM_CONTIGUOUS_KV_BYTES[None] = da._ROCM_CONTIGUOUS_KV_BYTES[0]
-    # diffusers hands (batch, tokens, heads, dim) to the backend, which transposes it for SDPA
+    # (batch, tokens, heads, dim).
     k = torch.empty(1, tokens, heads, 128, dtype = torch.bfloat16, device = "meta")
     assert da._rocm_contiguous_kv_wanted(k, k) is copied

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Linux Ryzen AI PCs: the GPU may use half of the RAM. An image model too large for that half keeps its weights in
-the other half instead of being refused."""
+"""APU pool: oversized models stay in host RAM."""
 
 from __future__ import annotations
 

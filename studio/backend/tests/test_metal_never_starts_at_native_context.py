@@ -53,8 +53,6 @@ _LAST_LAUNCH: dict = {}
 
 
 def _write_gguf(path: Path) -> Path:
-    """The smallest header load_model will parse."""
-
     def string(value: str) -> bytes:
         data = value.encode()
         return struct.pack("<Q", len(data)) + data
@@ -65,7 +63,6 @@ def _write_gguf(path: Path) -> Path:
 
 
 def _ctx_values(cmd) -> list[str]:
-    """Every context value in argv, in order. llama.cpp takes the last."""
     values = []
     for i, token in enumerate(cmd):
         if token in ("-c", "--ctx-size"):
@@ -86,7 +83,6 @@ def _launch(
     gpu_layers = -1,
     paravirtual = False,
 ):
-    """Drive the real load_model with no GPU enumerated (the Metal condition)."""
     monkeypatch.setattr(
         LlamaCppBackend,
         "_apple_metal_memory_budget_bytes",
@@ -149,7 +145,6 @@ def _launch(
 
 
 def _launch_env(tmp_path, monkeypatch, *, env_ctx, **kwargs):
-    """As _launch, returning what the child inherits as LLAMA_ARG_CTX_SIZE."""
     if env_ctx is None:
         monkeypatch.delenv("LLAMA_ARG_CTX_SIZE", raising = False)
     else:
@@ -160,7 +155,6 @@ def _launch_env(tmp_path, monkeypatch, *, env_ctx, **kwargs):
 
 @pytest.fixture
 def on_metal(monkeypatch):
-    """A resolvable Apple unified-memory budget."""
     monkeypatch.setattr(
         LlamaCppBackend, "_apple_metal_memory_budget_bytes", staticmethod(lambda: 9 * 1024**3)
     )
@@ -175,41 +169,36 @@ def off_metal(monkeypatch):
 
 class TestOnMetal:
     def test_a_zero_context_is_floored(self, on_metal):
-        """The exception path: auto request restored to 0 after the cap ran."""
         assert _floor(0, False, False, 262144) == _FIT_MIN_CTX
 
     def test_a_model_shorter_than_the_floor_keeps_its_own_length(self, on_metal):
         assert _floor(0, False, False, 2048) == 2048
 
     def test_no_metadata_still_gets_a_floor(self, on_metal):
-        """The cap is guarded on ctx > 0, so this GGUF was never capped."""
         assert _floor(0, False, False, None) == _FIT_MIN_CTX
 
     def test_a_cap_below_the_floor_wins(self, on_metal):
-        """max_available_ctx may sit under the floor; raising it re-creates the over-commit."""
+        """Raising the floor above max_available_ctx would re-create the over-commit."""
         assert _floor(0, False, False, 262144, 2048) == 2048
 
     def test_a_cap_above_the_floor_does_not_raise_it(self, on_metal):
         assert _floor(0, False, False, 262144, 131072) == _FIT_MIN_CTX
 
     def test_no_cap_yet_still_floors(self, on_metal):
-        """The no-metadata path never ran the cap, so there is no ceiling to respect."""
         assert _floor(0, False, False, None, 0) == _FIT_MIN_CTX
 
     def test_a_positive_context_is_left_alone(self, on_metal):
         assert _floor(8192, False, False, 262144) == 0
 
     def test_auto_layers_is_left_alone(self, on_metal):
-        """It omits -c entirely and lets --fit size it, which is correct."""
         assert _floor(0, True, False, 262144) == 0
 
     def test_manual_offload_is_left_alone(self, on_metal):
-        """There the user owns memory management, context cap included."""
         assert _floor(0, False, True, 262144) == 0
 
 
 def test_every_caller_of_the_floor_states_whether_the_fitter_runs():
-    """fitter_runs defaults to True, so a new caller that omits it can silently reintroduce the bug."""
+    """fitter_runs defaults to True, so a caller omitting it can silently reintroduce the bug."""
     source = Path(inspect.getfile(LlamaCppBackend)).read_text(encoding = "utf-8")
     calls = [m for m in re.finditer(r"self\._metal_zero_ctx_floor\(", source)]
     assert calls, "the floor is no longer called from the backend; this guard is stale"
@@ -230,20 +219,15 @@ def test_every_caller_of_the_floor_states_whether_the_fitter_runs():
 
 
 class TestWithNoFitterToReduceIt:
-    """With the fitter off, the floor must drop to llama.cpp's own minimum, since nothing can reduce it."""
-
     def test_the_floor_drops_to_llama_cpps_own(self, on_metal):
         assert _floor(0, False, False, 262144, fitter_runs = False) == _LLAMA_FIT_MIN_CTX
         assert _LLAMA_FIT_MIN_CTX < _FIT_MIN_CTX
 
     def test_a_running_fitter_still_gets_the_raised_floor(self, on_metal):
-        """The control: nothing about the ordinary Metal Auto path moved."""
         assert _floor(0, False, False, 262144, fitter_runs = True) == _FIT_MIN_CTX
         assert _floor(0, False, False, 262144) == _FIT_MIN_CTX
 
     def test_the_auto_layers_exemption_is_withdrawn_with_the_fitter(self, on_metal):
-        """The docstring's claim, taken here rather than trusted to the caller:
-        auto_fit means "--fit sizes it", which is false once --fit is off."""
         assert _floor(0, True, False, 262144, fitter_runs = False) == _LLAMA_FIT_MIN_CTX
         assert _floor(0, True, False, 262144, fitter_runs = True) == 0
 
@@ -264,13 +248,10 @@ class TestEverywhereElse:
     @pytest.mark.parametrize("owns", [False, True])
     @pytest.mark.parametrize("ctx", [0, 4096])
     def test_no_budget_means_no_change(self, off_metal, owns, ctx):
-        """0 off Apple Silicon, so Linux and Windows never enter this."""
         assert _floor(ctx, False, owns, 262144) == 0
 
 
 class TestAPassThroughZeroContext:
-    """A user "-c 0" is the same over-commit, arriving by another door."""
-
     @pytest.mark.parametrize("override", [0])
     def test_it_is_dropped_on_metal(self, on_metal, override):
         assert _drops(override, False) is True
@@ -280,7 +261,6 @@ class TestAPassThroughZeroContext:
         assert _drops(override, False) is False
 
     def test_auto_layers_drops_it_too(self, on_metal):
-        """Auto-layers omits -c so --fit sizes it; a trailing zero disables that."""
         assert _drops(0, False) is True
 
     def test_manual_offload_is_left_alone(self, on_metal):
@@ -291,7 +271,7 @@ class TestAPassThroughZeroContext:
 
 
 class TestTheEmittedCommand:
-    """Extras come after Unsloth's -c and win, so a surviving -c 0 would undo the floor."""
+    """Extra args follow our -c and win, so a surviving -c 0 would undo the floor."""
 
     def test_a_zero_override_does_not_outlive_the_floor(self, tmp_path, monkeypatch):
         cmd, _ = _launch(tmp_path, monkeypatch, extra_args = ["-c", "0", "--top-k", "5"])
@@ -303,12 +283,10 @@ class TestTheEmittedCommand:
         assert _ctx_values(cmd) == [str(_FIT_MIN_CTX)]
 
     def test_a_capped_context_also_drops_the_zero_override(self, tmp_path, monkeypatch):
-        """The Apple cap ran, so the floor stays inert -- the drop still has to fire."""
         cmd, _ = _launch(tmp_path, monkeypatch, ctx_metadata = 262144, extra_args = ["-c", "0"])
         assert _ctx_values(cmd) == [str(_FIT_MIN_CTX)]
 
     def test_the_context_studio_computed_is_what_survives(self, tmp_path, monkeypatch):
-        """The cap's answer stands: dropping the trailing -c 0 stops it undoing the cap."""
         cmd, _ = _launch(tmp_path, monkeypatch, ctx_metadata = 2048, extra_args = ["-c", "0"])
         assert _ctx_values(cmd) == ["2048"]
 
@@ -321,14 +299,11 @@ class TestTheEmittedCommand:
         assert _ctx_values(cmd) == [str(_FIT_MIN_CTX)]
 
     def test_off_metal_nothing_is_touched(self, tmp_path, monkeypatch):
-        """Linux and Windows keep today's behaviour, zero override included."""
         cmd, _ = _launch(tmp_path, monkeypatch, metal = False, extra_args = ["-c", "0"])
         assert _ctx_values(cmd) == ["0", "0"]
 
 
 class TestAutoLayers:
-    """Auto-layers: --fit alone decides the context, so a pass-through -c 0 disables sizing entirely."""
-
     def _launch_auto_layers(self, tmp_path, monkeypatch, **kwargs):
         return _launch(tmp_path, monkeypatch, gpu_memory_mode = "manual", gpu_layers = -1, **kwargs)
 
@@ -356,7 +331,6 @@ class TestAutoLayers:
         assert _ctx_values(cmd) == ["0"]
 
     def test_a_fixed_manual_layer_count_keeps_the_override(self, tmp_path, monkeypatch):
-        """Not Auto-layers: the user owns the budget, so nothing is dropped."""
         cmd, _ = _launch(
             tmp_path,
             monkeypatch,
@@ -368,8 +342,6 @@ class TestAutoLayers:
 
 
 class TestAutoLayersWithTheFitterTurnedOff:
-    """Auto-layers exemption needs the fitter: with --fit off, the floor applies or native context loads."""
-
     AUTO_LAYERS = {"gpu_memory_mode": "manual", "gpu_layers": -1}
 
     def test_the_floor_applies_once_fitting_is_off(self, tmp_path, monkeypatch):
@@ -379,12 +351,11 @@ class TestAutoLayersWithTheFitterTurnedOff:
     def test_the_users_fit_off_is_not_taken_back_to_keep_the_higher_floor(
         self, tmp_path, monkeypatch
     ):
-        """Overriding --fit off for the 8192 floor re-arms a fitter that aborts on their host."""
+        """Overriding the user's --fit off re-arms a fitter that aborts on their host."""
         cmd, _ = _launch(tmp_path, monkeypatch, extra_args = ["--fit", "off"], **self.AUTO_LAYERS)
         assert cmd[-2:] == ["--fit", "off"]
 
     def test_the_no_kv_cap_lands_on_the_same_floor(self, tmp_path, monkeypatch):
-        """With a GGUF context, the Apple cap applies, and must apply the no-fitter reduction."""
         cmd, _ = _launch(
             tmp_path,
             monkeypatch,
@@ -394,7 +365,6 @@ class TestAutoLayersWithTheFitterTurnedOff:
         assert _ctx_values(cmd) == [str(_LLAMA_FIT_MIN_CTX)]
 
     def test_the_no_kv_cap_keeps_the_raised_floor_while_a_fitter_runs(self, tmp_path, monkeypatch):
-        """With a fitter running, keep the raised floor and emit no -c so the child sizes it."""
         cmd, _ = _launch(tmp_path, monkeypatch, ctx_metadata = 262144)
         assert _ctx_values(cmd) == [
             str(_FIT_MIN_CTX)
@@ -410,7 +380,7 @@ class TestAutoLayersWithTheFitterTurnedOff:
         assert _ctx_values(cmd) == [str(_LLAMA_FIT_MIN_CTX)]
 
     def test_an_inherited_fit_off_reaches_the_same_floor(self, tmp_path, monkeypatch):
-        """LLAMA_ARG_FIT is applied before argv, so the env twin withdraws the same exemption."""
+        """LLAMA_ARG_FIT is applied before argv, so it also withdraws the exemption."""
         monkeypatch.setenv("LLAMA_ARG_FIT", "off")
         cmd, _ = _launch(tmp_path, monkeypatch, **self.AUTO_LAYERS)
         assert _ctx_values(cmd) == [str(_LLAMA_FIT_MIN_CTX)]
@@ -441,7 +411,7 @@ class TestAutoLayersWithTheFitterTurnedOff:
 
 
 class TestAnInheritedContextEnvironment:
-    """Auto-layers emits no -c on purpose, since an inherited 0 would cancel the --fit that sizes it."""
+    """An inherited context of 0 would cancel the --fit that sizes Auto-layers."""
 
     AUTO_LAYERS = {"gpu_memory_mode": "manual", "gpu_layers": -1}
 
@@ -451,13 +421,12 @@ class TestAnInheritedContextEnvironment:
         assert env_ctx is None
 
     def test_a_positive_inherited_context_is_kept(self, tmp_path, monkeypatch):
-        """Still the legitimate way to set a context for an Auto-layers launch."""
         cmd, env_ctx = _launch_env(tmp_path, monkeypatch, env_ctx = "8192", **self.AUTO_LAYERS)
         assert _ctx_values(cmd) == []
         assert env_ctx == "8192"
 
     def test_an_emitted_context_leaves_the_environment_alone(self, tmp_path, monkeypatch):
-        """Automatic mode passes -c, and argv is parsed after the environment."""
+        """argv is parsed after the environment, so an emitted -c wins."""
         cmd, env_ctx = _launch_env(tmp_path, monkeypatch, env_ctx = "0")
         assert _ctx_values(cmd) == [str(_FIT_MIN_CTX)]
         assert env_ctx == "0"
@@ -476,7 +445,6 @@ class TestAnInheritedContextEnvironment:
 
     @pytest.mark.parametrize("value", ["", "  ", "abc", "-1"])
     def test_only_a_zero_counts(self, tmp_path, monkeypatch, value):
-        """Anything else is llama.cpp's to interpret, or reject."""
         cmd, env_ctx = _launch_env(tmp_path, monkeypatch, env_ctx = value, **self.AUTO_LAYERS)
         assert env_ctx == value
 
@@ -497,7 +465,6 @@ class TestAVirtualisedMetalDevice:
         assert "--top-k" in cmd and "5" in cmd
 
     def test_auto_layers_is_treated_the_same(self, tmp_path, monkeypatch):
-        """The pin took the layer freedom --fit needed, so the floor applies."""
         cmd, _ = self._launch_pv(tmp_path, monkeypatch, gpu_memory_mode = "manual", gpu_layers = -1)
         assert _ctx_values(cmd) == [str(_FIT_MIN_CTX)]
 
@@ -517,7 +484,6 @@ class TestAVirtualisedMetalDevice:
 
 
 def test_the_emission_guard_is_still_in_place():
-    """Pins the existing contract the floor sits in front of."""
     import inspect
 
     src = inspect.getsource(LlamaCppBackend.load_model)
@@ -529,7 +495,7 @@ def test_the_emission_guard_is_still_in_place():
 
 
 class TestTheAdvertisedCeilingMatchesWhatWeLaunch:
-    """A failed cap must not publish the native length as max_context_length; nothing said it fits."""
+    """A failed cap must not publish the native length as max_context_length."""
 
     NATIVE = 262144
 
@@ -539,7 +505,6 @@ class TestTheAdvertisedCeilingMatchesWhatWeLaunch:
         assert floor < self.NATIVE
 
     def test_a_real_ceiling_below_the_floor_still_wins(self, on_metal):
-        """The cap did run and its KV answer is smaller, so keep the smaller."""
         assert _floor(0, False, False, self.NATIVE, 3000) == 3000
 
     def test_the_published_ceiling_is_never_above_what_we_launch(self, on_metal):
@@ -550,7 +515,7 @@ class TestTheAdvertisedCeilingMatchesWhatWeLaunch:
 
 
 class TestTheStripDoesNotRewriteWhatWasRequested:
-    """The -c 0 strip is a launch decision: storing it in _requested_extra_args made every Apply reload."""
+    """Storing the -c 0 strip in _requested_extra_args made every Apply reload."""
 
     def test_the_strip_removes_only_the_context_pair(self):
         from core.inference.llama_cpp import strip_context_only
@@ -573,7 +538,6 @@ class TestTheStripDoesNotRewriteWhatWasRequested:
     def test_the_comparator_still_holds_what_was_asked_for(
         self, tmp_path, monkeypatch, mode, layers
     ):
-        """A launch that stripped -c 0 must still compare equal to its own request."""
         requested = ["-c", "0", "--top-k", "5"]
         cmd, backend = _launch(
             tmp_path,

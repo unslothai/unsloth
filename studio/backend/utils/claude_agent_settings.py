@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Claude Agent opt-in (off by default); a boolean UNSLOTH_CLAUDE_AGENT overrides the saved setting."""
+"""A boolean UNSLOTH_CLAUDE_AGENT env var overrides the saved setting."""
 
 from __future__ import annotations
 
@@ -22,7 +22,6 @@ def claude_agent_env_override() -> Optional[bool]:
 
 
 def get_claude_agent_setting() -> bool:
-    # Installation wide, so always read from the owner's store.
     return run_as(OWNER, read_bool_setting, CLAUDE_AGENT_SETTING_KEY, DEFAULT_CLAUDE_AGENT_ENABLED)
 
 

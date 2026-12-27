@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Wrap and unwrap a layer on an instance method slot (e.g. VAE decode): unwrap restores the exact
-prior entry only when outermost; else it is a pass-through skipped via __wrapped__."""
+"""Layers on instance method slots; only an outermost unwrap restores the prior entry."""
 
 from __future__ import annotations
 
@@ -19,7 +18,7 @@ class Layer:
         self.attr = attr
         self.name = name
         self.inner = inner
-        self.original = original  # the owner's own instance-dict entry before wrapping, or _MISSING
+        self.original = original  # own entry before wrapping, or _MISSING
         self.active = True
         self.fn: Optional[Callable] = None
 
@@ -29,7 +28,6 @@ class Layer:
 
 
 def wrap(owner: Any, attr: str, name: str, make: Callable[[Callable, "Layer"], Callable]) -> Layer:
-    """Install ``make(inner, layer)`` as the outermost ``attr`` layer of ``owner``."""
     original = owner.__dict__.get(attr, _MISSING)
     inner = getattr(owner, attr)
     layer = Layer(owner, attr, name, inner, original)
@@ -57,7 +55,7 @@ def find(owner: Any, attr: str, name: str) -> Optional[Layer]:
 
 
 def unwrap(layer: Optional[Layer]) -> bool:
-    """True if outermost and slot holds its prior entry, else False (pass-through or removed)."""
+    """False when already removed or left as a pass-through."""
     if layer is None or not layer.active:
         return False
     owner, attr = layer.owner, layer.attr
@@ -95,8 +93,7 @@ def unwrap(layer: Optional[Layer]) -> bool:
 
 
 def next_layer(fn: Any) -> Any:
-    """The decode a wrapper calls through: its mutable slot when set (eager outer wrappers keep what
-    they wrap rewritable), else __wrapped__; all walkers use it so no slot is skipped."""
+    """All walkers must use this, or a mutable _unsloth_decode_slot is skipped."""
     slot = getattr(fn, "_unsloth_decode_slot", None)
     if slot is not None:
         inner = getattr(slot, "__dict__", {}).get("decode")

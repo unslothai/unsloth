@@ -86,8 +86,7 @@ def _shut_down_since(since: float) -> bool:
 
 @functools.lru_cache(maxsize = 32)
 def _went_down_hard(since: float) -> bool:
-    """False after an ordinary Windows restart: the oldest power or shutdown event since the load decides.
-    41 is a crash or power loss, 1074 and 13 an ordinary shutdown."""
+    """41 is a crash or power loss, 1074 and 13 ordinary shutdowns; the oldest such event since the load decides."""
     windows = sys.platform == "win32"
     if windows:
         tool = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "wevtutil.exe")

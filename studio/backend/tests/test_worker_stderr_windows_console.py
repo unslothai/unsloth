@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""#15583: a worker whose sys.stderr is a Windows console must keep writing once the mirror owns fd 2."""
+"""#15583: a worker with a Windows console sys.stderr must keep writing once the mirror owns fd 2."""
 
 import json
 import os
@@ -75,7 +75,7 @@ def test_a_console_stderr_keeps_working_while_the_mirror_owns_fd_2(tmp_path, unb
     startupinfo = subprocess.STARTUPINFO()
     startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     startupinfo.wShowWindow = 0  # SW_HIDE
-    # No std handles passed: the child gets the new console's, as a worker spawned from `unsloth studio` in a terminal.
+    # No std handles are passed, so the child gets the new console's.
     result = _run_child(
         tmp_path,
         unbuffered = unbuffered,
@@ -83,7 +83,6 @@ def test_a_console_stderr_keeps_working_while_the_mirror_owns_fd_2(tmp_path, unb
         startupinfo = startupinfo,
     )
 
-    # Fails rather than skips: without a console this proves nothing.
     assert result["raw_before"] == "_WindowsConsoleIO", result
     assert result["installed"] is True, result
     assert result["error"] is None, result

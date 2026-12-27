@@ -26,6 +26,7 @@ from contextlib import closing, contextmanager
 from core.rag import account_db as rag_db
 
 from . import captioner, chunking, config, embeddings, job_leases, media, parsers, pdf_ocr, store
+from .page_text import merge_page_text
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +37,7 @@ _jobs_lock = threading.Lock()
 
 
 def _uploads_in_flight() -> int:
-    """An eighth of the open files allowed (256 on macOS): an upload holds up to three."""
+    """An eighth of the open files allowed, since an upload holds up to three."""
     try:
         import resource
     except ImportError:
@@ -45,7 +46,7 @@ def _uploads_in_flight() -> int:
     return min(128, max(1, allowed // 8)) if allowed >= 0 else 128
 
 
-# Per destination, not global. Weak: a semaphore lives only while a worker holds or awaits it.
+# Slots are per destination, not global. Weak: a semaphore lives only while a worker holds or awaits it.
 _UPLOADS_IN_FLIGHT = _uploads_in_flight()
 _upload_slots: "weakref.WeakValueDictionary" = weakref.WeakValueDictionary()
 
@@ -54,7 +55,7 @@ _EMBED_BATCH = 64
 _EMBED_LINGER_SECONDS = 0.2
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
-# Poll with a timeout so the generator notices a gone client or a worker that died without the None sentinel.
+# The timeout lets the generator notice a gone client or a worker that died without the None sentinel.
 _SSE_POLL_SECONDS = 1.0
 _TERMINAL_JOB_STATUSES = {"completed", "failed", "cancelled"}
 
@@ -140,7 +141,7 @@ def _set_job(
 
 
 def _progress(conn, job_id: str, stage: str, progress: float) -> None:
-    # An unlink stops a linked-folder document mid-embed, not after it (folder_sync imports this module).
+    # folder_sync imports this module, so import it lazily.
     from . import folder_sync
 
     # Before the checks below, so they see what happened during a chat. Never inside a write transaction.
@@ -160,7 +161,7 @@ def _progress(conn, job_id: str, stage: str, progress: float) -> None:
 
 
 class _VisionTurns:
-    """Uploads wait here, not in the vision server's queue, where the wait would eat the request's timeout."""
+    """Uploads wait here because waiting in the vision server's queue would eat the request's timeout."""
 
     def __init__(self) -> None:
         self._cond = threading.Condition()
@@ -205,7 +206,7 @@ _vision_turns = _VisionTurns()
 
 
 def _abort_if_document_deleted(conn, job_id: str, document_id: str) -> bool:
-    """Opens the write transaction first so a delete cannot slip between the check and the write."""
+    """Begins the write transaction first, so no delete slips between check and write."""
     conn.execute("BEGIN IMMEDIATE")
     if not account_is_retired() and store.get_document(conn, document_id) is not None:
         return False
@@ -234,9 +235,7 @@ class _EmbedRequest:
 
 
 class _EmbedQueue:
-    """Encodes concurrent documents' chunks together in ``_EMBED_BATCH`` slices (#16715). No thread of
-    its own: a waiting caller encodes the next batch for everyone. Chunking counts tokens under the
-    encoder's lock, so a batch lingers briefly for documents still parsing (``expect``/``unexpect``)."""
+    """Has no thread of its own: a waiting caller encodes the next batch for everyone."""
 
     def __init__(self) -> None:
         self._cond = threading.Condition()
@@ -349,8 +348,7 @@ class _EmbedQueue:
         model_name: str | None,
         on_progress: Callable[[int, int], None] | None = None,
     ):
-        """Returns ``(vectors, identity, changed)``. A caller with a full batch never lingers: it keeps
-        its parse slot (see ``_run``), so waiting would stall the documents it waits for."""
+        """A full batch never lingers: its caller keeps a parse slot and would stall the documents it waits for."""
         request = _EmbedRequest(texts, model_name)
         may_wait = len(texts) < _EMBED_BATCH
         reported = 0
@@ -403,8 +401,7 @@ def _embed_pass(
     model_name: str | None,
     on_progress: Callable[[int, int], None] | None = None,
 ):
-    """One batched pass. Returns ``(vectors, identity, changed)``, ``changed`` when the
-    embedder swapped part way and the vectors therefore span two spaces."""
+    """changed is True when the embedder swapped part way, so the vectors span two spaces."""
     if not texts:
         return [], embeddings.embedding_identity(model_name), False
     if embeddings.batches_across_documents(model_name):
@@ -430,13 +427,37 @@ def _embed_all(
     model_name: str | None,
     on_progress: Callable[[int, int], None] | None = None,
 ):
-    """Embeds in batches; a backend swap mid-document restarts the pass once, so one space per document."""
+    """A backend swap mid-document restarts the pass once, so one document stays in one vector space."""
     for _ in range(2):
         vectors, identity, changed = _embed_pass(texts, model_name, on_progress)
         if not changed:
             return vectors, identity
         logger.warning("embedder changed mid-document; re-embedding under the new one")
     return vectors, identity
+
+
+def _mostly_unread(unread: int, pages: list) -> bool:
+    return unread > 0 and 2 * unread > len(pages)
+
+
+def _scan_readers(ocr: bool | None, caption: bool | None) -> set[str]:
+    """What can read scanned pages right now; captioning a scanned page also reads its text."""
+    ocr_on = config.OCR_SCANNED if ocr is None else ocr
+    caption_on = config.CAPTION_IMAGES if caption is None else caption
+    readers = {"tesseract"} if ocr_on and pdf_ocr.local_ocr_configured() else set()
+    if (ocr_on or caption_on) and captioner.vision_endpoint() is not None:
+        readers |= {name for name, on in (("vision", ocr_on), ("caption", caption_on)) if on}
+    return readers
+
+
+def can_reread(
+    doc: dict,
+    ocr: bool | None = None,
+    caption: bool | None = None,
+) -> bool:
+    """Whether pages were left unread and something can read scans that has not tried this file."""
+    unread = json.loads(doc.get("unread_pages") or "null")
+    return bool(unread) and not _scan_readers(ocr, caption) <= set(unread.get("tried", ()))
 
 
 def _ocr_scanned_pages(
@@ -447,7 +468,6 @@ def _ocr_scanned_pages(
     ocr: bool | None = None,
     scope: str = "",
 ) -> tuple[list, set[int]]:
-    """OCRs near-empty PDF pages with a vision model; the per-upload ocr flag overrides OCR_SCANNED."""
     if not (config.OCR_SCANNED if ocr is None else ocr):
         return pages, set()
     scanned = [
@@ -480,7 +500,7 @@ def _ocr_scanned_pages(
                     conn, job_id, "ocr", 0.25 + 0.15 * done / total
                 ),
             )
-    # Keep the existing vision pass, but allow scanned PDFs with text-only models too.
+    # Local OCR also covers scanned PDFs when only a text-only model is loaded.
     local_pages = [
         p.page_number
         for p in pages
@@ -497,8 +517,7 @@ def _ocr_scanned_pages(
     for page in pages:
         text = texts.get(page.page_number)
         if text:
-            original = (page.text or "").strip()
-            merged = text if not original or original in text else f"{original}\n\n{text}"
+            merged = merge_page_text((page.text or "").strip(), text)
             out.append(Page(text = merged, page_number = page.page_number, char_count = len(merged)))
             ocred.add(page.page_number)
         else:
@@ -509,7 +528,6 @@ def _ocr_scanned_pages(
 def _replace_old_document(
     conn, replaces: tuple[str, str | None] | None, keep_path: str, document_id: str
 ) -> None:
-    """Drops the replaced document once its replacement completed, re-checked in the same transaction."""
     if replaces is None:
         return
     old_id, old_path = replaces
@@ -560,7 +578,7 @@ class _ExpectedEmbed:
 
 
 class _StageSlot:
-    """One of ``stage_slots``, held around parse and store but not the embed wait."""
+    """Held around parse and store but not the embed wait."""
 
     def __init__(self, slots: threading.Semaphore | None) -> None:
         self._slots = slots
@@ -605,7 +623,11 @@ def _finish_document(
     _replace_old_document(conn, replaces, stored_path, document_id)
 
     _set_job(conn, job_id, status = "completed", stage = "done", progress = 1.0)
-    _emit(job_id, {"type": "complete", "num_chunks": len(chunks)})
+    row = conn.execute("SELECT unread_pages FROM documents WHERE id=?", (document_id,)).fetchone()
+    _emit(
+        job_id,
+        {"type": "complete", "num_chunks": len(chunks), "unread_pages": store.unread_pages(row)},
+    )
 
 
 def media_chunks(items: list, count) -> list[chunking.Chunk]:
@@ -670,7 +692,7 @@ def _ingest_media(conn, job_id, scope, document_id, stored_path, model_name, rep
             # The model can have been switched during the wait.
             endpoint = captioner.vision_endpoint() or endpoint
             described = [_described(item, endpoint) for item in items]
-        # The description is the only content indexed here: none at all fails the job so it can be retried.
+        # The description is the only content indexed here, so none at all fails the job for a retry.
         if items and described == [item.text for item in items]:
             raise RuntimeError(media.DESCRIBE_FAILED_MESSAGE)
         items = [
@@ -724,11 +746,11 @@ def _run(
             can_caption = caption_on and captioner.vision_endpoint() is not None
             # pages_with_figures checks the limit after appending the first page.
             caption_limit = max(1, config.CAPTION_MAX_PAGES) if can_caption else 0
-            if len(scanned_pages) > limit + caption_limit:
-                if ocr_on:
-                    _progress(conn, job_id, "ocr", 0.25)
-                elif can_caption:
-                    _progress(conn, job_id, "captioning", 0.4)
+            if ocr_on:
+                _progress(conn, job_id, "ocr", 0.25)
+            elif can_caption:
+                _progress(conn, job_id, "captioning", 0.4)
+            if _mostly_unread(len(scanned_pages) - limit - caption_limit, pages):
                 covered = set(sorted(scanned_pages)[:limit])
                 if can_caption:
                     try:
@@ -745,14 +767,16 @@ def _run(
                     conn.rollback()
                     raise job_leases.JobLeaseLost("Ingestion job lease was reclaimed")
                 raise pdf_ocr.unreadable_pages_error(scanned_pages - covered)
+            if _abort_if_document_deleted(conn, job_id, document_id):
+                return
+            conn.rollback()
         if is_pdf:
             pages, ocred = _ocr_scanned_pages(
                 pages, stored_path, conn, job_id, ocr = ocr, scope = scope
             )
-        # Skip all figure work (PDF rasterization included) without a vision model.
         if caption_on and is_pdf and captioner.vision_endpoint() is not None:
             _progress(conn, job_id, "captioning", 0.4)
-            # Tile figure pages and merge tile text into the page so small labels and every sub-figure are kept.
+            # Tiling keeps small labels and every sub-figure.
             try:
                 fig_pages = parsers.pages_with_figures(
                     stored_path,
@@ -803,13 +827,17 @@ def _run(
                 pages = captioner.splice_captions(pages, captions)
                 ocred.update(complete_captions)
 
-        if scanned_pages - ocred:
+        unread = scanned_pages - ocred
+        if _mostly_unread(len(unread), pages):
             if _abort_if_document_deleted(conn, job_id, document_id):
                 return
             if not job_leases.renew_owned(conn, job_leases.INGESTION, job_id):
                 conn.rollback()
                 raise job_leases.JobLeaseLost("Ingestion job lease was reclaimed")
-            raise pdf_ocr.unreadable_pages_error(scanned_pages - ocred)
+            raise pdf_ocr.unreadable_pages_error(unread)
+        store.set_document_unread_pages(
+            conn, document_id, unread, tried = _scan_readers(ocr_on, caption_on)
+        )
 
         _progress(conn, job_id, "chunking", 0.6)
         count = embeddings.token_counter(model_name)
@@ -847,7 +875,6 @@ def _run(
         slot.acquire()
         store.set_document_embedding_model(conn, document_id, identity)
 
-        # Locate each chunk's highlight regions (non-PDFs/failures yield none).
         regions = None
         if stored_path.lower().endswith(".pdf"):
             try:
@@ -920,8 +947,7 @@ def start_ingestion(
     reuse_identical: bool = False,
     stage_slots: threading.Semaphore | None = None,
 ) -> tuple[str, str]:
-    """Duplicate hash reuses the existing document; a passed content_hash is trusted, never reverified.
-    ``stage_slots`` bounds concurrent parse/store while any number wait to embed together."""
+    """A passed content_hash is trusted, never reverified; stage_slots bounds concurrent parse and store."""
     account_path(stored_path)
     if account_is_retired():
         raise RuntimeError("Account is retired")
@@ -929,7 +955,6 @@ def start_ingestion(
     if ext not in config.UPLOAD_EXTS and ext not in config.MEDIA_SOURCE_EXTS:
         raise ValueError(f"unsupported file type: {ext}")
 
-    # Reclaim queues for finished jobs so the registry stays bounded.
     _reap_finished_jobs()
 
     if content_hash is not None and not _SHA256_HEX_RE.match(content_hash):
@@ -980,8 +1005,8 @@ def start_ingestion(
                     doc.get("embedding_model"), effective_identity
                 )
             )
-            if empty_completed or stale_model or in_progress:
-                # Retry empty, stale or orphaned documents; keep the old copy until success.
+            unread_scans = doc is not None and can_reread(doc, ocr, caption)
+            if empty_completed or stale_model or in_progress or unread_scans:
                 replaces = (existing, doc.get("stored_path"))
             else:
                 job_id = _new_job(conn, existing, scope, status = "completed", progress = 1.0)
@@ -990,7 +1015,12 @@ def start_ingestion(
                     _jobs[account_key(job_id)] = queue.Queue()
                 _emit(
                     job_id,
-                    {"type": "complete", "num_chunks": doc.get("num_chunks") or 0, "deduped": True},
+                    {
+                        "type": "complete",
+                        "num_chunks": doc.get("num_chunks") or 0,
+                        "unread_pages": store.unread_pages(doc),
+                        "deduped": True,
+                    },
                 )
                 _emit(job_id, None)
                 return existing, job_id
@@ -1001,7 +1031,7 @@ def start_ingestion(
 
         if reuse_identical and not dedupe:
             donor = store.reusable_document_by_hash(conn, scope, sha, ext, effective_identity)
-            if donor is not None:
+            if donor is not None and not can_reread(donor, ocr, caption):
                 conn.execute("SAVEPOINT reuse_identical")
                 reused_id = store.create_document(
                     conn,
@@ -1039,8 +1069,8 @@ def start_ingestion(
                 else:
                     conn.execute("RELEASE reuse_identical")
                     conn.execute(
-                        "UPDATE documents SET num_chunks=? WHERE id=?",
-                        (donor_chunks, reused_id),
+                        "UPDATE documents SET num_chunks=?, unread_pages=? WHERE id=?",
+                        (donor_chunks, donor.get("unread_pages"), reused_id),
                     )
                     job_id = _new_job(conn, reused_id, scope, status = "completed", progress = 1.0)
                     with _jobs_lock:
@@ -1119,14 +1149,12 @@ def start_ingestion(
 
 
 def job_worker_alive(job_id: str) -> bool:
-    """Return whether this process still has a live worker for a persisted job."""
     with _jobs_lock:
         worker = _workers.get(account_key(job_id))
     return worker is not None and worker.is_alive()
 
 
 def fail_stalled_job(job_id: str, error: str) -> bool:
-    """Fail a nonterminal job only after its in-process worker has exited."""
     if job_worker_alive(job_id):
         return False
     conn = rag_db.get_connection()
@@ -1213,7 +1241,6 @@ def _reap_finished_jobs() -> None:
 
 
 def delete_terminal_job(job_id: str) -> bool:
-    """Remove a consumed internal job without racing an active ingestion worker."""
     conn = rag_db.get_connection()
     try:
         cursor = conn.execute(
@@ -1252,7 +1279,6 @@ def job_events(job_id: str):
                     yield {"type": "heartbeat"}
                     continue
                 if row is None or row.get("status") in _TERMINAL_JOB_STATUSES:
-                    # Worker finished (or row gone); stop and let the client reconcile via getJob.
                     terminal = True
                     break
                 yield {"type": "heartbeat"}
@@ -1276,11 +1302,11 @@ def job_events(job_id: str):
 
 
 def get_job_status(job_id: str) -> dict | None:
-    """Job row plus the document's ``num_chunks``, since the poll path cannot get the count from SSE."""
+    """Includes num_chunks: the poll path cannot get it from SSE."""
     conn = rag_db.get_connection()
     try:
         row = conn.execute(
-            "SELECT j.*, d.num_chunks AS num_chunks FROM ingestion_jobs j "
+            "SELECT j.*, d.num_chunks AS num_chunks, d.unread_pages FROM ingestion_jobs j "
             "LEFT JOIN documents d ON d.id = j.document_id WHERE j.id=?",
             (job_id,),
         ).fetchone()
@@ -1290,8 +1316,7 @@ def get_job_status(job_id: str) -> dict | None:
 
 
 def retire_account_ingestions() -> None:
-    """Stop renewing this account's jobs, then reap their workers before the roots move:
-    a thread parked in a long parse only notices retirement at its next checkpoint."""
+    """Call before the roots move: a worker in a long parse only notices retirement at its next checkpoint."""
     with _jobs_lock:
         keys = [
             key
@@ -1305,7 +1330,6 @@ def retire_account_ingestions() -> None:
     for key in keys:
         with _jobs_lock:
             worker = _workers.get(key)
-        # Never join from the worker itself.
         if worker is None or worker is threading.current_thread():
             continue
         worker.join(timeout = _RETIRE_JOIN_SECONDS)

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5 on Linux chips that share the RAM: where only the resident text encoder makes a load too big, it streams from
-its file for each new prompt and the load runs."""
-
 from __future__ import annotations
 
 import sys
@@ -141,8 +138,7 @@ def test_a_64_gb_linux_ryzen_ai_loads_the_default_ltx25_gguf(
     assert backend._state.clip_room_mib is not None and backend._state.clip_room_mib >= 7839
 
 
-# On the card the decode of the default clip ran out of memory in both: the desktop holds 2.8 GB; it holds 1 GB and a
-# LoRA of 643 MiB is loaded with the model.
+# The default clip's decode ran out of memory on the card in both cases.
 @pytest.mark.parametrize("free_gib, lora_mib", [(28.4, 0), (30.2, 643)])
 def test_a_load_whose_clip_would_not_fit_uses_the_ram_beside_the_gpus_half(
     fake_runtime,  # noqa: F811
@@ -159,6 +155,8 @@ def test_a_load_whose_clip_would_not_fit_uses_the_ram_beside_the_gpus_half(
         pool_free_gib = free_gib,
         avail_ram_gib = 55.0,
     )
+    # test_video_ltx25_connectors_linux_staged.py: what a load without a LoRA does since then
+    monkeypatch.setenv("UNSLOTH_LTX25_CONNECTORS_LINUX_STAGED", "0")
     size = _UD_Q4_K_XL_BYTES + (lora_mib << 20)
     backend, status, started = _load_gguf(monkeypatch, tmp_path, gguf_bytes = size)
     assert status["loaded"] is True

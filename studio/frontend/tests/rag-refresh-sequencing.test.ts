@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Invalidation list requests can complete out of order; pins the latest-request rule.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
 import ts from "./helpers/typescript.mjs";
 
+import { type RagSource, pickedKbIds } from "../src/features/chat/utils/rag-source.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const THREAD = readSrc("components/assistant-ui/thread.tsx");
@@ -89,7 +88,7 @@ test("a lone refresh still publishes", async () => {
   assert.deepEqual(published, [INDEXING]);
 });
 
-// Clearing scope issues no request, so without a ticket the old response would republish.
+// Clearing scope issues no request, so it needs a ticket too.
 test("a response for a scope that has been cleared does not publish", async () => {
   const published: Row[][] = [];
   const refresh = makeRefresher(published);
@@ -111,7 +110,6 @@ test("the scope-change effect takes a ticket on the way out", () => {
   );
 });
 
-// Nothing that reports may come before the supersession check.
 test("a failure is only reported for the request still being awaited", () => {
   assert.match(
     USE_RAG_DOCUMENTS,
@@ -119,21 +117,18 @@ test("a failure is only reported for the request still being awaited", () => {
   );
 });
 
-// Without RAG every project chat would fail one request, so no project scope is opened.
 test("no project scope is opened where RAG cannot run", () => {
   assert.match(
     THREAD_DOCUMENTS_BAR,
     /const watchedProjectId = ragUnavailable \? null : \(threadProjectId \?\? null\);\s*const projectId =\s*ragEnabled && ragSource\.type === "kb" \? null : watchedProjectId;/,
   );
-  // Watched beside an active KB too: retrieval adds the project there (#9485), so a
-  // send must still wait for a project source that is indexing.
+  // A project is watched beside a KB too: retrieval adds it there (#9485).
   assert.match(
     THREAD_DOCUMENTS_BAR,
     /watchedProjectId \? \{ type: "project", projectId: watchedProjectId \} : null/,
   );
 });
 
-// Sources panel work has no composer row while running, so it must count as indexing.
 test("work in the other instance counts as indexing", () => {
   const inFlight = new Map<string, number>();
   const note = (projectId: string, delta: number) => {
@@ -166,17 +161,19 @@ test("the composer reads indexing from the hooks, not the listed rows", () => {
   assert.match(USE_RAG_DOCUMENTS, /noteProjectWork\(uploadingProjectId, 1\)/);
   assert.match(USE_RAG_DOCUMENTS, /noteProjectWork\(uploadingProjectId, -1\)/);
   assert.match(USE_RAG_DOCUMENTS, /workElsewhere > 0 \|\|/);
-  // Tied to the job, not the component: leaving the Sources tab does not stop the sync.
-  assert.match(USE_LINKED_FOLDERS, /watchProjectFolderJob\(scopeId, initial\.id\)/);
+  // Leaving Sources does not stop the sync. A job seen with files left holds at once, not after another read.
+  assert.match(
+    USE_LINKED_FOLDERS,
+    /watchProjectFolderJob\(scopeId, initial\.id, \{\s*background,\s*holdUntilRead: !initial\.background \|\| folderJobHasWorkLeft\(initial\),\s*\}\)/,
+  );
   assert.match(RAG_API, /noteProjectWork\(projectId, 1\)/);
   assert.match(RAG_API, /noteProjectWork\(projectId, -1\)/);
   assert.match(
     THREAD_DOCUMENTS_BAR,
-    /const hasIndexing =\s*threadIndexing \|\|\s*threadListLoading \|\|\s*projectIndexing \|\|\s*projectListLoading \|\|\s*kbIndexing \|\|\s*kbListLoading;/,
+    /const hasIndexing =\s*threadIndexing \|\|\s*threadListLoading \|\|\s*projectIndexing \|\|\s*projectListLoading \|\|\s*kbIndexing \|\|\s*kbListLoading \|\|\s*busyKbs\.length > 0;/,
   );
 });
 
-// Each tick used to take a newer ticket, so a slow list never published.
 test("a poll tick is skipped while one is still out", () => {
   let inFlight = false;
   let started = 0;
@@ -297,7 +294,6 @@ test("the newest request owns the loading flag", () => {
   );
 });
 
-// Between the lease release and the quiet refresh, the composer would report nothing indexing.
 test("the refresh an invalidation triggers is counted as work", () => {
   assert.match(
     USE_RAG_DOCUMENTS,
@@ -309,7 +305,6 @@ test("the refresh an invalidation triggers is counted as work", () => {
   );
 });
 
-// A backend restart misses a tick or two while the durable sync runs on.
 test("a folder job watcher rides out a failed read", () => {
   assert.match(
     RAG_API,
@@ -342,10 +337,9 @@ test("a folder job watcher rides out a failed read", () => {
   );
 });
 
-// A long upload sends no delta, so without renewal the other tab stops counting it.
 test("work in flight renews the deadline other tabs put on it", () => {
   assert.match(RAG_API, /const WORK_HEARTBEAT_MS = 45_000;/);
-  // Send the absolute count: a delta cannot revive an entry the receiver already let lapse.
+  // Send the absolute count: a delta cannot revive an entry the receiver let lapse.
   assert.match(RAG_API, /setInterval\(answerWorkQuery, WORK_HEARTBEAT_MS\)/);
   assert.match(
     RAG_API,
@@ -368,7 +362,7 @@ test("work in flight renews the deadline other tabs put on it", () => {
 
   seed("proj-1", 1);
   now += 90_000;
-  seed("proj-1", 1); // heartbeat inside the deadline
+  seed("proj-1", 1);
   now += 90_000;
   assert.equal(counted("proj-1"), 1, "still gated three minutes in");
 
@@ -378,7 +372,6 @@ test("work in flight renews the deadline other tabs put on it", () => {
   assert.equal(counted("proj-1"), 1, "revived by the heartbeat after it lapsed");
 });
 
-// Clearing to null starts no request, so nothing else would clear the flags.
 test("dropping the scope clears the flags no request will", () => {
   assert.match(
     USE_RAG_DOCUMENTS,
@@ -395,7 +388,7 @@ test("dropping the scope clears the flags no request will", () => {
     if (seq === requestId) loading = false;
   };
   const ticket = start();
-  seq += 1; // the scope change stands the request down
+  seq += 1;
   settle(ticket);
   assert.equal(
     loading,
@@ -404,11 +397,11 @@ test("dropping the scope clears the flags no request will", () => {
   );
 });
 
-// The probe caches for 30s, so the watcher must drop it before releasing a send.
+// The probe caches for 30s: drop it before releasing a send.
 test("a folder job drops the cached answer before the gate", () => {
   assert.match(
     RAG_API,
-    /announceProjectSourcesUpdated\(projectId\);\s*noteProjectWork\(projectId, -1\);/,
+    /if \(!hold\) announceProjectSourcesUpdated\(projectId\);\s*noteProjectWork\(projectId, hold \? 1 : -1\);/,
   );
 });
 
@@ -443,7 +436,6 @@ test("a tab that opens mid-upload asks what is already running", () => {
   assert.equal(remote.has("tab-b"), false, "an idle tab seeds nothing");
 });
 
-// A single project-wide count would let the first upload to finish release the second.
 test("work is counted per reporting tab, not per project", () => {
   assert.match(
     RAG_API,
@@ -503,7 +495,7 @@ test("a failed reconciling refresh is retried before the gate drops", () => {
   assert.match(USE_RAG_DOCUMENTS, /if \(refreshSeq\.current !== requestId\) return true;/);
 });
 
-// The backend starts the job before answering, so the gate is taken before the request.
+// The backend starts the job before answering, so take the gate before the request.
 test("a folder mutation takes the gate before its request", () => {
   assert.match(
     USE_LINKED_FOLDERS,
@@ -526,27 +518,26 @@ test("a folder mutation takes the gate before its request", () => {
   assert.match(USE_LINKED_FOLDERS, /watchStartedJob\(started\.job\.id\);\s*return started;/);
 });
 
-// After a reload the backend scans before writing rows, so the composer must ask for running syncs.
 test("a project composer picks up a folder sync already running", () => {
   assert.match(
     RAG_API,
-    /export async function reconcileProjectFolderJobs\(\s*projectId: string,\s*\): Promise<void>/,
+    /export async function reconcileProjectFolderJobs\(\s*projectId: string,[\s\S]{0,80}?\): Promise<void>/,
   );
   assert.match(
     RAG_API,
-    /if \(folder\.activeJobId\) \{\s*watchProjectFolderJob\(projectId, folder\.activeJobId\);/,
+    /if \(folder\.activeJobId\) \{\s*watchProjectFolderJob\(projectId, folder\.activeJobId, \{\s*background: Boolean\(folder\.lastSyncedAt\),\s*holdUntilRead: lookup\.holds,\s*\}\);/,
   );
   assert.match(
     RAG_API,
-    /if \(\(folderReconcileNotBefore\.get\(projectId\) \?\? 0\) > now\) return;[\s\S]{0,400}?folderReconcileNotBefore\.set\(projectId, now \+ FOLDER_RECONCILE_MIN_GAP_MS\);/,
+    /if \(\(folderReconcileNotBefore\.get\(projectId\) \?\? 0\) > now\) \{\s*return quiet \? undefined : joinFolderLookup\(projectId\);[\s\S]{0,400}?folderReconcileNotBefore\.set\(projectId, now \+ FOLDER_RECONCILE_MIN_GAP_MS\);/,
   );
   assert.match(RAG_API, /folderReconcileNotBefore\.delete\(projectId\);/);
 
   assert.match(USE_RAG_DOCUMENTS, /void reconcileProjectFolderJobs\(workScopeId\);/);
-  // The backend schedules auto-sync jobs on its own timer, so one mount-time look misses later ones.
+  // Backend auto-sync starts jobs on a timer; one look at mount misses later ones.
   assert.match(
     USE_RAG_DOCUMENTS,
-    /const reconcile = setInterval\(\(\) => \{\s*void reconcileProjectFolderJobs\(workScopeId\);\s*\}, FOLDER_RECONCILE_INTERVAL_MS\);/,
+    /const reconcile = setInterval\(\(\) => \{\s*void reconcileProjectFolderJobs\(workScopeId, \{ quiet: true \}\);\s*\}, FOLDER_RECONCILE_INTERVAL_MS\);/,
   );
   // The lookup takes a lease before its first await, so the listener must register first.
   assert.match(
@@ -556,7 +547,7 @@ test("a project composer picks up a folder sync already running", () => {
   assert.match(USE_RAG_DOCUMENTS, /clearInterval\(reconcile\);/);
 });
 
-// Unlinking and history prune delete job rows, so a watcher can poll an id that never answers.
+// Unlinking and history prune delete job rows, so a polled job id may never answer.
 test("a folder job watcher stops on an answered 4xx", () => {
   const retryBudget = Number(
     /const MAX_FOLDER_JOB_READ_FAILURES = (\d+);/.exec(RAG_API)?.[1],
@@ -576,7 +567,6 @@ test("a folder job watcher stops on an answered 4xx", () => {
   assert.equal(run(false), retryBudget - 1, "a network failure still rides out");
 });
 
-// isIndexing() only answers while the bar is mounted, so the queue checks the project itself.
 test("a background prompt queue checks the project it will send to", () => {
   assert.doesNotMatch(
     THREAD,
@@ -584,7 +574,7 @@ test("a background prompt queue checks the project it will send to", () => {
   );
   assert.match(THREAD, /\? await resolveProjectId\(threadId, undefined, \{/);
   assert.match(THREAD, /composerProjectId: queueProjectId,/);
-  // Work in flight counts as well as rows: an upload has no row until it lands.
+  // An upload has no row until it lands.
   assert.match(
     THREAD,
     /if \(projectWorkCount\(projectId\) > 0\) \{\s*return true;/,
@@ -595,7 +585,6 @@ test("a background prompt queue checks the project it will send to", () => {
   );
 });
 
-// Without a row, the store holds whichever project is on screen when the poll lands.
 test("a queue in a chat with no row still waits on its project", () => {
   assert.match(
     THREAD,
@@ -609,7 +598,6 @@ test("a queue in a chat with no row still waits on its project", () => {
   assert.match(THREAD, /if \(threadId && item\.target\.usesThreadDocuments\) \{/);
 });
 
-// Unlinking deletes rows regardless of current scope, so the announcement must not be gated on it.
 test("unlinking a folder announces for the project it was for", () => {
   assert.match(USE_LINKED_FOLDERS, /const unlinkedProjectId = projectWorkScopeId;/);
   assert.match(
@@ -618,7 +606,7 @@ test("unlinking a folder announces for the project it was for", () => {
   );
 });
 
-// A failed read is not proof of no project; recording null misfiles the next attachment.
+// A failed read is not proof of no project.
 test("a failed project lookup leaves the scope unresolved", () => {
   assert.match(THREAD_DOCUMENTS_BAR, /const PROJECT_LOOKUP_RETRIES = 3;/);
   assert.match(
@@ -638,7 +626,6 @@ test("a failed project lookup leaves the scope unresolved", () => {
   assert.match(THREAD_DOCUMENTS_BAR, /const busy = projectUnresolved;/);
 });
 
-// Answering null on a failed read would dispatch the queued prompt and skip the retry.
 test("a failed row read holds a queued prompt instead of releasing it", () => {
   assert.match(CHAT_ADAPTER, /opts\?: \{ rethrowReadFailure\?: boolean;/);
   assert.match(
@@ -657,17 +644,14 @@ test("a failed row read holds a queued prompt instead of releasing it", () => {
   );
 });
 
-// A knowledge base replaces only the thread's documents in rag_scope; the project's
-// sources still reach the run (#9485), so a KB queue waits on them like any other.
 test("a knowledge-base queue still waits on project sources", () => {
   assert.doesNotMatch(THREAD, /usesKnowledgeBase/);
   assert.match(
     CHAT_ADAPTER,
-    /ragEnabled && ragSource\.type === "kb"\s*\? \{ kb_id: ragSource\.kbId \}\s*: ragEnabled && resolvedThreadId\s*\? \{ thread_id: resolvedThreadId \}\s*: \{\}\),\s*\.\.\.\(projectRagEnabled && ragProjectId\s*\? \{ project_id: ragProjectId \}/,
+    /ragEnabled && ragSource\.type === "kb"\s*\? kbRagScope\(ragSource\)\s*: ragEnabled && resolvedThreadId\s*\? \{ thread_id: resolvedThreadId \}\s*: \{\}\),\s*\.\.\.\(projectRagEnabled && ragProjectId\s*\? \{ project_id: ragProjectId \}/,
   );
 });
 
-// A retry resumes with the old project's lister and would publish into another composer.
 test("a retry stops when the scope it started for is gone", () => {
   assert.match(USE_RAG_DOCUMENTS, /const startedFor = `project:\$\{projectId\}`;/);
   assert.match(
@@ -681,7 +665,7 @@ test("a retry stops when the scope it started for is gone", () => {
   );
 });
 
-// A thread gets its id before its row is written, and the store names the on-screen project.
+// A thread gets its id before its row is written.
 test("a queue with no row yet falls back to its own project, not the store", () => {
   assert.match(
     CHAT_ADAPTER,
@@ -694,7 +678,6 @@ test("a queue with no row yet falls back to its own project, not the store", () 
   assert.match(CHAT_ADAPTER, /if \(thread\) \{\s*composerProjectByPendingThread\.delete\(threadId\);/);
 });
 
-// Re-arming a full TTL per update pushes past an earlier sender's deadline.
 test("the work timer is armed for the earliest sender deadline", () => {
   assert.match(
     RAG_API,
@@ -748,23 +731,25 @@ test("a queued prompt waits on the knowledge base it was queued with", async () 
     resolveProjectId: async () => null,
     useRagAvailabilityStore: { getState: () => ({ isUnavailable: () => false }) },
   });
-  const queued = (knowledgeBaseId: string | null) =>
+  const queued = (...knowledgeBaseIds: string[]) =>
     probe({
       target: {
         isIndexing: () => false,
         getDocumentThreadId: () => "thread",
         getQueueProjectId: () => null,
         usesThreadDocuments: false,
-        knowledgeBaseId,
+        knowledgeBaseIds,
       },
     });
 
   rows = [{ id: "doc", status: "running" }];
   assert.equal(await queued("kb-x"), true);
-  assert.equal(await queued(null), false);
+  assert.equal(await queued(), false);
   assert.deepEqual(listed, ["kb-x"]);
   rows = [{ id: "doc", status: "failed" }];
   assert.equal(await queued("kb-x"), false);
+  assert.equal(await queued("kb-x", "kb-y"), false);
+  assert.equal(listed.at(-1), "kb-y", "every picked knowledge base is asked");
   uploads = 1;
   assert.equal(await queued("kb-x"), true, "an upload has no row yet");
   uploads = 0;
@@ -790,20 +775,22 @@ test("a queued prompt waits for the files its chat is still sent", async () => {
   assert.equal(await probe({ target }), true, "the files on their way have no row yet");
 });
 
-// The bar reports the selected KB, which a prompt queued with another one will not retrieve from.
 test("live indexing holds a queued prompt only for the knowledge base it was queued with", () => {
-  let chat: { ragEnabled: boolean; ragSource: { type: string; kbId?: string } } = {
+  let chat: { ragEnabled: boolean; ragSource: RagSource } = {
     ragEnabled: true,
     ragSource: { type: "kb", kbId: "kb-b" },
   };
-  const covers = threadFunction<(kbId: string | null) => boolean>(
-    "liveIndexingCoversKnowledgeBase",
-    { useChatRuntimeStore: { getState: () => chat } },
+  const covers = threadFunction<(kbIds: string[]) => boolean>(
+    "liveIndexingCoversKnowledgeBases",
+    { pickedKbIds, useChatRuntimeStore: { getState: () => chat } },
   );
-  assert.equal(covers("kb-b"), true);
-  assert.equal(covers("kb-a"), false);
-  assert.equal(covers(null), false);
+  assert.equal(covers(["kb-b"]), true);
+  assert.equal(covers(["kb-a"]), false);
+  assert.equal(covers([]), false);
+  chat = { ragEnabled: true, ragSource: { type: "kb", kbId: "kb-b", moreKbIds: ["kb-c"] } };
+  assert.equal(covers(["kb-b"]), false);
+  assert.equal(covers(["kb-a", "kb-b", "kb-c"]), true);
   chat = { ragEnabled: true, ragSource: { type: "thread" } };
-  assert.equal(covers("kb-a"), true);
-  assert.match(THREAD, /liveIndexingCoversKnowledgeBase\(knowledgeBaseIdAtQueueStart\) &&\s*indexingActiveRef\.current/);
+  assert.equal(covers(["kb-a"]), true);
+  assert.match(THREAD, /liveIndexingCoversKnowledgeBases\(knowledgeBaseIdsAtQueueStart\) &&\s*indexingActiveRef\.current/);
 });

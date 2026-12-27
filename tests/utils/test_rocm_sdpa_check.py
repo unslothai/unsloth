@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""ROCm: AOTriton SDPA kernels that fail Unsloth's self-check on a GPU stay out of its attention (#18403)."""
 
 import ast
 import json
@@ -42,10 +41,9 @@ def _chunk_at(monkeypatch, size):
 
 @pytest.fixture
 def rocm(monkeypatch):
-    """A ROCm build whose device 0 verdict the test sets; every SDPA call records the enabled kernels."""
     monkeypatch.setattr(torch.version, "hip", "7.0.0")
     monkeypatch.setattr(ad, "_ROCM_SDPA_GUARD", True, raising = False)
-    # fp32 packed rows go to xformers where it is installed; these tests are about the SDPA route.
+    # Keep fp32 packed rows on the SDPA route, not xformers.
     monkeypatch.setattr(ad, "_packed_fp32_prefers_xformers", lambda *a, **k: False, raising = False)
     verdict = {"flash": True, "efficient": True, "arch": "gfx1200", "source": "check", "detail": ""}
     module = check if check is not None else types.ModuleType(_CHECK)
@@ -137,7 +135,6 @@ def test_decode_call_skips_refused_kernels(rocm):
 
 
 def test_gqa_probe_sees_the_narrowed_kernels(rocm, monkeypatch):
-    """enable_gqa vs expanded K/V is decided under the kernels the call will run with."""
     verdict, _ = rocm
     verdict.update(flash = False, efficient = False)
     probed = []
@@ -158,7 +155,6 @@ def test_passing_device_and_cuda_builds_are_untouched(rocm, monkeypatch):
     Q, K, V = _qkv()
     ad.scaled_dot_product_attention(Q, K, V, is_causal = True)
     assert seen == [before]
-    # CUDA build: the verdict is never asked.
     monkeypatch.setattr(ad, "_ROCM_SDPA_GUARD", False)
     monkeypatch.setattr(
         sys.modules[_CHECK], "rocm_sdpa_verdict", lambda index = 0: pytest.fail("asked on CUDA")
@@ -168,7 +164,6 @@ def test_passing_device_and_cuda_builds_are_untouched(rocm, monkeypatch):
 
 
 def test_rerouted_xformers_call_skips_refused_kernels(rocm):
-    """Compiled plain-causal attention rerouted off xformers on ROCm calls _rerouted_sdpa."""
     verdict, seen = rocm
     verdict.update(flash = False)
     Q, K, V = _qkv()
@@ -193,8 +188,7 @@ def test_hugging_face_sdpa_skips_refused_kernels(rocm):
 
 
 def test_dispatch_has_no_unguarded_sdpa_call():
-    """Every SDPA call in the dispatch goes through its guarded scaled_dot_product_attention, so a
-    new direct torch call (or an alias of it) cannot run kernels the ROCm self-check refused."""
+    """An unguarded torch SDPA call or alias could run kernels the ROCm self-check refused."""
     path = pathlib.Path(ad.__file__)
     tree = ast.parse(path.read_text(encoding = "utf-8"))
     parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
@@ -506,7 +500,7 @@ _OOM_TRACE = "torch.OutOfMemoryError: HIP out of memory. Tried to allocate 140.0
 @pytest.mark.parametrize(
     "child, usable",
     [
-        # Resource exhaustion says nothing about the kernel: kept (inconclusive).
+        # Resource exhaustion is inconclusive, so the kernel is kept.
         ((1, "", "Traceback ...\n" + _OOM_TRACE), True),
         pytest.param(
             (-_SIGKILL, "", ""),
@@ -562,7 +556,6 @@ def test_child_script_compiles():
 @needs_check
 @pytest.mark.skipif(not has_real_cuda() or not torch.cuda.is_available(), reason = "needs a GPU")
 def test_child_passes_on_a_working_gpu():
-    """The child's shapes, reference and tolerance accept kernels that are correct."""
     results = check._run_children(0)
     assert all(ok for ok, _ in results.values()), results
 
@@ -570,7 +563,7 @@ def test_child_passes_on_a_working_gpu():
 @needs_check
 @pytest.mark.skipif(not has_real_cuda() or not torch.cuda.is_available(), reason = "needs a GPU")
 def test_child_out_of_memory_is_inconclusive(monkeypatch):
-    """A child that cannot allocate its tensors (the model is resident) keeps both backends."""
+    """An allocation failure in the child, as with a resident model, keeps both backends."""
     starved = "import torch\ntorch.cuda.set_per_process_memory_fraction(1e-6, int(__import__('sys').argv[1]))\n"
     monkeypatch.setattr(check, "_CHILD", starved + check._CHILD)
     results = check._run_children(0)

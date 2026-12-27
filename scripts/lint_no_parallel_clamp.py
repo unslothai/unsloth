@@ -4,28 +4,19 @@
 
 """Refuse silent llama-server parallel-slot downgrades.
 
-#7717 clamped `--parallel` to 1 whenever MTP resolved, so a batched API caller
-lost 4x throughput with nothing but a log line to show for it. The slot count is
-a user-facing setting: a load may launch fewer slots only when a real resource
-or capability limit forces it, and never as a policy choice.
+#7717 clamped `--parallel` to 1 whenever MTP resolved: 4x less throughput for a batched caller.
+Fewer slots need a real resource or capability limit.
 
-Flagged inside `studio/backend` (tests excluded):
+Flagged in `studio/backend` (tests excluded):
 
-1.  `n_parallel = 1` in a function body, annotated or not -- a downgrade, not a
-    default.
-2.  `n_parallel = <name>` where the name is a saved pre-clamp count, which is
-    how a clamp hands slots back to itself across a retry.
-3.  the same clamp spelled as an expression -- `min(n_parallel, 1)`, or a
-    conditional with a literal 1 branch.
+1.  `n_parallel = 1` in a function body.
+2.  `n_parallel = <name>` where the name is a saved pre-clamp count.
+3.  `min(n_parallel, 1)`, or a conditional with a literal 1 branch.
 
-Tuple unpacking is flattened, and the aliases the same count travels under -- the
-route's `_n_parallel` and the server-wide `llama_parallel_slots` -- count too.
+`_n_parallel`, `llama_parallel_slots` and tuple unpacking count too. Parameter defaults,
+class-body annotations, `self.<attr>` and `max(1, ...)` / `getattr(..., 1)` floors pass.
 
-Parameter defaults, class-body annotations, `self.<attr>` assignments and
-`max(1, ...)` / `getattr(..., 1)` floors are structurally distinct and pass.
-
-A genuine capability or resource limit is allowed with a trailing
-`# allow-slot-clamp: <reason>` comment on the assignment (any line it spans).
+Allow a real limit with a trailing `# allow-slot-clamp: <reason>` on the assignment.
 
 Exit codes: 0 = clean, 1 = findings, 2 = usage error.
 Run from repo root: python3 scripts/lint_no_parallel_clamp.py
@@ -41,19 +32,16 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SCAN_DIR = REPO_ROOT / "studio" / "backend"
 
-# The same slot count travels under these names, so a clamp on any of them reduces user slots.
 SLOT_NAMES = frozenset({"n_parallel", "_n_parallel", "llama_parallel_slots"})
 ALLOW_MARKER = "# allow-slot-clamp:"
 SKIP_PARTS = frozenset({"tests", ".venv", "venv", "build", "dist", "node_modules", "__pycache__"})
 
 
 def _is_slot_target(node: ast.AST) -> bool:
-    """A bare `n_parallel`, not `self._n_parallel` or `d["n_parallel"]`."""
     return isinstance(node, ast.Name) and node.id in SLOT_NAMES
 
 
 def _restores_a_saved_count(value: ast.AST) -> bool:
-    """`n_parallel = _mtp_clamped_slots`: only a clamp saves a pre-clamp count."""
     return isinstance(value, ast.Name) and value.id.endswith("_clamped_slots")
 
 
@@ -62,8 +50,6 @@ def _is_one(node: ast.AST) -> bool:
 
 
 def _forces_one(value: ast.AST) -> bool:
-    """A clamp spelled as an expression rather than a literal: `min(n_parallel, 1)`
-    or `1 if mtp else n_parallel`. Both pin the count to 1 on some path."""
     if isinstance(value, ast.IfExp):
         return _is_one(value.body) or _is_one(value.orelse)
     return (
@@ -75,9 +61,6 @@ def _forces_one(value: ast.AST) -> bool:
 
 
 def _target_value_pairs(node: ast.AST) -> list[tuple[ast.AST, ast.AST]]:
-    """(target, value) per assignment, flattening the two spellings a clamp can hide in:
-    AnnAssign, and tuple unpacking, which load_model already uses for the VRAM fit.
-    An unpairable right-hand side says nothing about the value, so it is skipped."""
     if isinstance(node, ast.AnnAssign):
         return [(node.target, node.value)] if node.value is not None else []
     if not isinstance(node, ast.Assign):
@@ -113,7 +96,6 @@ def _findings_for_tree(
                     what = "pinned to a single slot by an expression"
                 else:
                     continue
-                # Formatter moves the marker into wrapped parens; any spanned line counts.
                 span = lines[node.lineno - 1 : (node.end_lineno or node.lineno)]
                 if any(ALLOW_MARKER in line for line in span):
                     continue
@@ -122,7 +104,6 @@ def _findings_for_tree(
 
 
 def scan_source(source: str, filename: str) -> list[tuple[str, int, str]]:
-    """(file, line, reason) per finding. Unparseable files are left to compileall."""
     try:
         tree = ast.parse(source, filename = filename)
     except SyntaxError:
@@ -147,7 +128,6 @@ def scan_paths(root: Path) -> tuple[list[tuple[str, int, str]], int]:
 
 
 _SELF_TEST_CASES: tuple[tuple[str, int], ...] = (
-    # (source, expected finding count)
     ("def load():\n    n_parallel = 1\n", 1),
     ("def load():\n    n_parallel: int = 1\n", 1),
     ("def load():\n    n_parallel: int = 1  # allow-slot-clamp: ok\n", 0),
@@ -178,7 +158,7 @@ _SELF_TEST_CASES: tuple[tuple[str, int], ...] = (
     ("def load(x):\n    n_parallel = max(1, x)\n", 0),
     ("def load(s):\n    n_parallel = getattr(s, 'llama_parallel_slots', 1)\n", 0),
     ("def load(r):\n    n_parallel = r.n_parallel\n", 0),
-    ("n_parallel = 1\n", 0),  # module scope is configuration, not a launch decision
+    ("n_parallel = 1\n", 0),
 )
 
 

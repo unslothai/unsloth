@@ -27,7 +27,6 @@ function between(text: string, start: string, end: string): string {
 const page = source("../src/features/images/images-page.tsx");
 
 test("strip tiles fetch and show thumbnails, falling back to a cached original", () => {
-  // The strip hands each tile its thumbnail (or the cached original); the tile draws it or a spinner.
   const strip = between(page, "{images.map((image) => (", "{hasMore && (");
   assert.ok(strip.includes("src={thumbById[image.id] ?? srcById[image.id]}"));
   const tile = between(page, "const GalleryStripTile = memo(", "{/* Selection marker");
@@ -60,7 +59,6 @@ test("the canvas, viewer and downloads read only the original", () => {
   const quickDownload = between(page, "const handleQuickDownload = useCallback(", "const stripReorder");
   assert.ok(quickDownload.includes("srcById[image.id]"));
   assert.ok(!quickDownload.includes("thumbById"));
-  // Without a cached original, the download fetches the full PNG, never a thumbnail.
   const download = between(page, "async function downloadImage(", "\n}\n");
   assert.ok(download.includes("fetchGalleryBlob(image.url)"));
   assert.ok(!download.includes("thumb"));
@@ -109,14 +107,18 @@ test("an image picked during a run takes the stage from the live preview until t
     refresh,
     /attempt < PAGE_MAX_ATTEMPTS && refreshSeq\.current === ticket;[\s\S]*?if \(attempt > 0\) await serializeById\("image-pin", async \(\) => \{\}\);[\s\S]*?if \(await resyncWindow\(galleryCache\.images\.length, fresh\)\) \{[\s\S]*?return;/,
   );
-  // An image the running batch just finished takes the stage unless the user picked another one.
   assert.ok(refresh.includes("if (select && loaded && !pickedDuringRunRef.current) setSelectedId(select);"));
   assert.ok(page.includes("selected={!stagePreviewShown && image.id === selected?.id}"));
 });
 
-test("the spinner of a tile scrolled out of the strip does not run", () => {
-  const video = readFileSync(new URL("../src/features/video/video-page.tsx", import.meta.url), "utf8");
-  for (const source of [page, video]) {
-    assert.match(source, /\[content-visibility:auto\]">\s*<Spinner className="size-4 text-muted-foreground" \/>/);
+test("the strips' spinners rest while they are scrolled out of view", () => {
+  for (const text of [page, source("../src/features/video/video-page.tsx")]) {
+    const strip = text.slice(text.indexOf("StripTile = memo("));
+    assert.match(strip, /<SpinnerInView className="(size-full|absolute inset-0)" \/>/);
+    assert.match(strip, /\{hasMore && \(\s*<SpinnerInView className="size-16 shrink-0" \/>\s*\)\}/);
   }
+  const spinner = source("../src/components/ui/spinner-in-view.tsx");
+  assert.match(spinner, /toggleAttribute\("data-out-of-view", !isIntersecting\)/);
+  assert.match(spinner, /data-out-of-view:\[&_\*\]:animate-none!/);
+  assert.match(spinner, /return \(\) => shared\.unobserve\(el\)/);
 });

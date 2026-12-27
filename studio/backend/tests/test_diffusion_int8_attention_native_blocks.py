@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""NATIVE_BLOCKS: Auto keeps Qwen-Image-2.1 block 0 native; forced or the env switch =0 routes it. CPU, fakes as in
-test_diffusion_int8_attention_dispatch."""
-
 from __future__ import annotations
 
 import types
@@ -63,7 +60,6 @@ def _attn_modules(n):
 
 
 def _dit(name, n = 4):
-    """A DiT of class ``name`` whose ``transformer_blocks.<i>.attn`` are real dispatch-calling attention modules."""
     cls = type(name, (torch.nn.Module,), {})
     dit = cls()
     blocks = torch.nn.ModuleList()

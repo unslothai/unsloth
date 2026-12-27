@@ -1,9 +1,7 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# The ownership gate must still recognise layouts older installers left.
 # Helpers are lifted out by AST because the uninstaller body writes to the registry.
-# Run: pwsh -NoProfile -File tests/studio/test_uninstall_legacy_layout_gate.ps1
 
 $ErrorActionPreference = "Stop"
 $repoRoot = (Resolve-Path ([System.IO.Path]::Combine($PSScriptRoot, "..", ".."))).Path
@@ -19,7 +17,6 @@ $tokens = $null; $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($ps1Path, [ref]$tokens, [ref]$errors)
 Check "uninstall.ps1 parses" ($null -eq $errors -or $errors.Count -eq 0)
 
-# _IsStudioRoot calls the helpers below, so all of them must come across.
 $allFns = $ast.FindAll({
         param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst]
     }, $true)
@@ -59,8 +56,7 @@ try {
         (_IsStudioRoot (Make "root-marker" @(".unsloth-studio-owned")) -ManagedDefaultRoot)
     Check "the root marker proves a custom root too" `
         (_IsStudioRoot (Make "custom-root-marker" @(".unsloth-studio-owned")))
-    # A venv moved to another drive behind a junction is still an install and must stay removable.
-    # The link refusal belongs in install.ps1's claim, where following one truncates the target.
+    # A venv junctioned to another drive is still an install and must stay removable.
     $markTarget = Join-Path $tmp "linked-marker-target.txt"
     Set-Content -LiteralPath $markTarget -Value "x"
     # New-Item -Path treats a backslash as an escape off Windows, so pass subdirectory and marker.
@@ -142,7 +138,6 @@ try {
         (-not (_IsStudioRoot (Make "named-venv" @("unsloth_studio\Scripts\python.exe")) -ManagedDefaultRoot))
     Check "somebody else's bin\unsloth.cmd is refused" `
         (-not (_IsStudioRoot (Make "foreign-cmd" @("bin\python.exe")) -ManagedDefaultRoot))
-    # pip writes Scripts\unsloth.exe into any venv with the wheel.
     Check "a project venv with unsloth pip-installed is refused as a custom root" `
         (-not (_IsStudioRoot (Make "custom-project" @(".venv\Scripts\python.exe", ".venv\Scripts\unsloth.exe", "pyproject.toml"))))
     Check "that project's site-packages is refused as a custom root too" `
@@ -204,7 +199,6 @@ try {
     $ifns = $iast.FindAll({
             param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst]
         }, $true)
-    # Write-StudioRootOwnerMarker calls Test-StudioPlainFile, or every claim below is vacuous.
     foreach ($name in @("Test-StudioPlainFile", "Write-StudioRootOwnerMarker")) {
         $fn = $ifns | Where-Object { $_.Name -eq $name } | Select-Object -First 1
         if (-not $fn) {
@@ -287,7 +281,6 @@ try {
     Check "the claim does not depend on Test-DirectoryHasEntries" `
         (-not ((($ifns | Where-Object { $_.Name -eq "Write-StudioRootOwnerMarker" } | Select-Object -First 1).Extent.Text) -match "Test-DirectoryHasEntries"))
 
-    # WriteAllText would follow a link at the marker path and truncate the target.
     $linkClaim = Join-Path $tmp "claim-link"
     New-Item -ItemType Directory -Path $linkClaim -Force | Out-Null
     $target = Join-Path $tmp "precious.txt"

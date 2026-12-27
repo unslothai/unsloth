@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""POST /images/download-plan runs before /images/load unloads the chat or video model, so it has to count the RAM
-they are about to give back. Without it the plan declines INT8 and orders the full-size files the load never opens."""
-
 from __future__ import annotations
 
 import asyncio
@@ -57,8 +54,7 @@ class _Hub:
 
 @pytest.fixture
 def pc(monkeypatch):
-    """A 12 GB card in a PC with 32 GB of RAM, 8 GB of it free: streaming INT8 (5.9 GiB, pinned) wants 11.5 free.
-    ROCm on Linux, where every streamed INT8 weight has to be pinned."""
+    """12 GB card, 8 of 32 GB RAM free; streaming INT8 pins 5.9 GiB and wants 11.5 free (ROCm, Linux)."""
     from core.inference import hub_replay
     from routes import inference as routes
 
@@ -146,7 +142,7 @@ def pc(monkeypatch):
 
 
 def _video(gib):
-    """A loaded video pipeline with ``gib`` offloaded to RAM (address space only: nothing is written)."""
+    """Address space only: nothing writes the offloaded tensor."""
     module = torch.nn.Module()
     weight = torch.empty(int(gib * 2**30), dtype = torch.uint8)
     module.weight = torch.nn.Parameter(weight, requires_grad = False)
@@ -154,7 +150,6 @@ def _video(gib):
 
 
 def _planned():
-    """The files POST /images/download-plan orders for Z-Image-Turbo with every setting on auto."""
     from models.inference import DiffusionLoadRequest
     from routes import inference as routes
 
@@ -164,18 +159,18 @@ def _planned():
 
 
 def test_a_loaded_video_model_does_not_turn_int8_into_the_full_size_files(pc):
-    assert SHARDS <= _planned()  # nothing to give back: 8 GB free really is too little
+    assert SHARDS <= _planned()
     pc.video = _video(8)
     files = _planned()
     assert INT8 in files and not SHARDS & files
-    # The load asks again after the unload: the RAM is in the free reading then, and counted once.
+    # After the unload the freed RAM must be counted once.
     pc.video, pc.free = None, 16 * GIB
     assert residency.outgoing_host_mib() == 0
     assert INT8 in _planned()
 
 
 def test_the_plan_agrees_with_the_load_when_free_ram_is_under_the_reserve(pc):
-    # 2 GB free and 8 back make 10: less than the 11.5 INT8 wants, so the load reads the full-size files.
+    # 2 GB free plus 8 returned is under the 11.5 INT8 wants.
     pc.video, pc.free = _video(8), 2 * GIB
     before = _planned()
     pc.video, pc.free = None, 10 * GIB
@@ -250,7 +245,7 @@ def test_the_encoder_pick_of_a_card_without_bf16_counts_it_too(pc, monkeypatch):
 @pytest.mark.skipif(sys.platform == "darwin", reason = "no discrete GPU")
 @pytest.mark.parametrize("own", ["bytearray(b'\\1') * (64 << 20)", "mmap.mmap(-1, 64 << 20)"])
 def test_a_child_process_counts_its_own_memory_not_the_file_it_maps(tmp_path, monkeypatch, own):
-    """Shared anonymous pages (the second kind) are where Linux counts page-locked memory."""
+    """Linux counts page-locked memory as shared anonymous pages, like the mmap case."""
     if "mmap" in own and not sys.platform.startswith("linux"):
         pytest.skip(reason = "RssShmem is a counter only Linux has")
     big = tmp_path / "weights"
@@ -269,7 +264,7 @@ def test_a_child_process_counts_its_own_memory_not_the_file_it_maps(tmp_path, mo
         for server in ({"_process": child}, {"_proc": child}):
             assert 64 <= residency._private_host_mib(types.SimpleNamespace(**server)) < 120
         if "mmap" in own:
-            # A file on a RAM disk is in the same counter and stays there: rather too little than too much.
+            # A RAM-disk file shares that counter and is deliberately left out: undercount, not over.
             small_host = "core.inference.diffusion_small_host._fs_type"
             monkeypatch.setattr(small_host, lambda path: "tmpfs" if path == str(big) else "ext4")
             assert residency._private_host_mib(types.SimpleNamespace(_process = child)) < 32

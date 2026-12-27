@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Gemma 4 12B (gemma4_unified) image rows packed into one row train like each document alone: same summed loss
-and gradients, image tokens attending both ways only inside their own document. CPU float64 (the rotary tables stay float32)."""
-
 import os
 import sys
 
@@ -61,7 +58,6 @@ def test_packed_image_rows_train_like_each_document_alone():
     assert model.config.get_text_config().use_bidirectional_attention == "vision"
     assert mm_packing.prepare_packed_multimodal_model(model) is None
     g = torch.Generator().manual_seed(0)
-    # Two images of different sizes around a text-only document.
     docs = [_document(model.config, n, p, g) for n, p in ((12, 6), (9, 0), (14, 4))]
     loss, grads = _loss_and_grads(model, docs)
     packed = mm_packing.pack_multimodal_documents(docs)
@@ -70,7 +66,7 @@ def test_packed_image_rows_train_like_each_document_alone():
     assert packed_grads.keys() == grads.keys() and any("vision" in n for n in grads)
     assert max(_relative_error(packed_grads, grads).values()) < 1e-4
 
-    # Without the per-document positions the documents mix: the same check must see that.
+    # Without per-document positions the documents mix; the check must see that.
     mixed = {k: v for k, v in packed.items() if k not in ("position_ids", "packed_seq_lengths")}
     _, mixed_grads = _loss_and_grads(model, [mixed])
     assert max(_relative_error(mixed_grads, grads).values()) > 1e-2

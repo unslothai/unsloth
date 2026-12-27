@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A folder in the working directory named like a repo id must not hide that repo's quants (#23350).
-
-`hf download owner/name --local-dir owner/name` (the Qwen4 docs' engram command) leaves such a
-folder; cancelled, it holds only `.cache/huggingface/download/*.incomplete` files.
-"""
+"""A cwd folder named like a repo id must not hide that repo's quants (#23350)."""
 
 import asyncio
 import os
@@ -35,7 +31,6 @@ def _cancelled_local_dir_download(cwd: Path, repo_id: str = REPO) -> Path:
 
 @pytest.fixture()
 def cached_repo(tmp_path, monkeypatch):
-    """The repo's quant in a real HF cache layout, the Hub unreachable, and a separate cwd."""
     import huggingface_hub
     import utils.hf_cache_settings as hf_cache_settings
     from hub.utils import hf_cache_state
@@ -109,7 +104,6 @@ def test_the_loader_reads_the_repo_id_as_the_repo_too(cached_repo):
     folder = _cancelled_local_dir_download(cached_repo)
     assert is_local_path(REPO) is False
 
-    # One finished file makes it a folder the user filled, and the folder wins as before.
     (folder / "model-Q4_K_M.gguf").write_bytes(b"GGUF")
     assert is_local_path(REPO) is True
 
@@ -118,10 +112,10 @@ def test_only_a_folder_hf_left_without_a_finished_file_is_skipped(tmp_path, monk
     from utils.paths import is_unfinished_hf_local_dir
 
     monkeypatch.chdir(tmp_path)
-    assert is_unfinished_hf_local_dir(REPO) is False  # no folder
+    assert is_unfinished_hf_local_dir(REPO) is False
 
     (tmp_path / REPO).mkdir(parents = True)
-    assert is_unfinished_hf_local_dir(REPO) is False  # a plain empty folder is not hf's
+    assert is_unfinished_hf_local_dir(REPO) is False
 
     folder = _cancelled_local_dir_download(tmp_path, "org/other-GGUF")
     (folder / "UD-Q4_K_XL").mkdir()

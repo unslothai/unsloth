@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Ryzen AI under Linux: HIP is told not to pin ordinary memory for copies, before torch loads. CPU only."""
-
 import importlib.util
 import os
 import subprocess
@@ -81,7 +79,6 @@ def test_import_unsloth_runs_it_before_torch():
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "Linux default")
 @pytest.mark.parametrize("entry", ["main.py", "core/inference/__init__.py"])
 def test_studio_runs_it_before_torch(tmp_path, entry):
-    """Runs the entry's own first lines with the kernel's list and torch's version replaced."""
     backend = ROOT / "studio" / "backend"
     code = f"""
 import builtins, importlib.metadata as m, os, re, sys

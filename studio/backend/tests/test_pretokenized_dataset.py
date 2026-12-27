@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pre-tokenized datasets (input_ids / attention_mask / labels) route to training as-is (#7139), and nothing else moves."""
-
 import importlib.util
 import inspect
 import sys
@@ -143,7 +141,7 @@ def test_prepare_rejects_labels_of_another_length():
 
 @pytest.mark.parametrize("mask", ["completion_mask", "assistant_masks"])
 def test_prepare_truncates_loss_masks_with_the_ids(mask):
-    # TRL applies these masks to the labels: left at full length they fail on the first step.
+    # TRL applies these masks to labels, so they must be truncated too.
     ds = Dataset.from_dict({"input_ids": [[1, 2, 3, 4, 5, 6]], mask: [[0, 0, 1, 1, 1, 1]]})
     out = prepare_pretokenized_dataset(
         ds, max_seq_length = 4, vocab_size = 100, completion_only_loss = True
@@ -170,7 +168,6 @@ def test_prepare_rejects_a_row_without_its_loss_mask():
 
 
 def test_prepare_ignores_unused_masks_next_to_user_labels():
-    # With labels the masks are not used, so a stale mask column keeps training as before.
     ds = Dataset.from_dict(
         {"input_ids": [[1, 2, 3]], "labels": [[-100, 2, 3]], "completion_mask": [[0, 1]]}
     )
@@ -195,8 +192,7 @@ def test_prepare_leaves_unused_null_masks_next_to_labels_alone():
 def test_prepare_truncates_masks_next_to_labels_when_the_collator_applies_them(
     monkeypatch, mask, streamed
 ):
-    # TRL < 1.7's collator applies these masks on top of the row's labels: a 6-token mask beside
-    # 4-token labels fails the boolean index on the first step.
+    # TRL < 1.7's collator applies these masks on top of the row's labels.
     import utils.datasets.pretokenized as pretokenized
 
     monkeypatch.setattr(pretokenized, "_collator_masks_user_labels", lambda: True, raising = False)
@@ -223,7 +219,7 @@ def test_prepare_truncates_masks_next_to_labels_when_the_collator_applies_them(
 
 
 def test_prepare_leaves_masks_next_to_labels_alone_when_the_collator_ignores_them(monkeypatch):
-    # TRL 1.7+ trains on the labels as given and never reads the masks beside them.
+    # TRL 1.7+ never reads masks beside labels.
     import utils.datasets.pretokenized as pretokenized
 
     monkeypatch.setattr(pretokenized, "_collator_masks_user_labels", lambda: False, raising = False)
@@ -256,8 +252,7 @@ def test_prepare_checks_streamed_loss_masks():
 def test_prepare_ignores_completion_masks_the_trainer_will_not_apply(
     completion_only_loss, streamed
 ):
-    # Studio leaves completion_only_loss unset and TRL resolves it False for input_ids rows, so
-    # TRL never reads completion_mask: a stale one must not reject or alter a dataset that trains.
+    # TRL resolves unset completion_only_loss to False for input_ids rows, ignoring completion_mask.
     ds = Dataset.from_dict(
         {"input_ids": [[1, 2, 3, 4, 5, 6], [7, 8]], "completion_mask": [[0, 1], None]}
     )
@@ -279,7 +274,6 @@ def test_prepare_still_checks_assistant_masks_without_completion_only_loss():
 
 
 def test_prepare_keeps_hidden_columns_hidden():
-    # Hidden labels are not the user's labels, and truncation must keep them hidden.
     ds = Dataset.from_dict({"input_ids": [[1, 2, 3, 4, 5, 6]], "labels": [[1, 2, 3, 4, 5, 6]]})
     ds.set_format(columns = ["input_ids"], output_all_columns = False)
     assert not has_custom_labels(ds)
@@ -289,8 +283,7 @@ def test_prepare_keeps_hidden_columns_hidden():
 
 
 def test_prepare_checks_and_truncates_masks_hidden_by_the_format():
-    # TRL 0.22-0.26 re-exposes every column via with_transform, and 1.7+ builds labels with
-    # map() over dataset.column_names, which ignore set_format: a hidden mask is still applied.
+    # TRL 0.22-0.26 with_transform and 1.7+ map() see hidden columns, so hidden masks apply.
     bad = Dataset.from_dict({"input_ids": [[1, 2, 3]], "assistant_masks": [[0, 1]]})
     bad.set_format(columns = ["input_ids"], output_all_columns = False)
     with pytest.raises(ValueError, match = "'assistant_masks' must have the same length"):
@@ -305,8 +298,7 @@ def test_prepare_checks_and_truncates_masks_hidden_by_the_format():
 
 
 def test_completion_only_loss_resolves_from_the_train_split():
-    # TRL resolves an unset completion_only_loss once, from the train split, and applies it to
-    # eval too: an input_ids eval split's completion_mask is then applied, so it is checked.
+    # TRL resolves unset completion_only_loss from the train split and applies it to eval.
     src = (_BACKEND_ROOT / "core" / "training" / "trainer.py").read_text(encoding = "utf-8")
     assert 'resolve_completion_only_loss(\n                    dataset["dataset"]' in src
     from utils.datasets.pretokenized import resolve_completion_only_loss
@@ -334,13 +326,13 @@ def test_prepare_checks_masks_the_format_still_outputs():
 
 @pytest.mark.parametrize("mask", [[None, None], [1, 0]])
 def test_prepare_rejects_non_list_masks_with_the_mask_error(mask):
-    # An all-null or scalar mask column has no list kernel in Arrow: still the mask error.
+    # All-null or scalar mask columns have no Arrow list kernel.
     ds = Dataset.from_dict({"input_ids": [[1, 2], [3]], "assistant_masks": mask})
     with pytest.raises(ValueError, match = "'assistant_masks' must have the same length"):
         prepare_pretokenized_dataset(ds, max_seq_length = 2048, vocab_size = 100)
 
 
-# The torch formatter needs torch, which the CPU-only CI legs do not install.
+# The CPU-only CI legs do not install torch.
 _TORCH_FMT = pytest.param(
     "torch",
     marks = pytest.mark.skipif(
@@ -352,7 +344,7 @@ _TORCH_FMT = pytest.param(
 @pytest.mark.parametrize("fmt", [None, "numpy", _TORCH_FMT])
 @pytest.mark.parametrize("mask", [0, 1.0, True])
 def test_prepare_rejects_streamed_scalar_masks_with_the_mask_error(mask, fmt, monkeypatch):
-    # Streamed rows skip the Arrow type check: a scalar mask must not surface as len()'s TypeError.
+    # Streamed rows skip the Arrow type check.
     monkeypatch.setattr(
         "datasets.config.TORCHVISION_AVAILABLE", False
     )  # torchvision without VideoReader
@@ -400,7 +392,7 @@ def test_positional_custom_format_mapping_still_binds():
     assert mapped["final_format"] != "pretokenized"
 
 
-# Padded rows: TRL's collator rebuilds attention_mask as all ones, so masked padding is trimmed at preparation.
+# TRL's collator rebuilds attention_mask as all ones, so padding is trimmed at preparation.
 _PADDED = {
     "left": ([0, 0, 4, 5], [0, 0, 1, 1], [-100, -100, 4, 5], [4, 5], [4, 5]),
     "right": ([2, 3, 5, 0, 0], [1, 1, 1, 0, 0], [2, 3, 5, -100, -100], [2, 3, 5], [2, 3, 5]),
@@ -444,10 +436,9 @@ def test_prepare_trims_then_truncates_and_is_idempotent():
         ([1, 0, 1, 1], "row 1 has 'attention_mask' zeros between attended tokens"),
         ([0, 0, 0, 0], "row 1 has an all-zero 'attention_mask'"),
         ([0, 2, 1, 1], "row 1 has 'attention_mask' values other than 0 and 1"),
-        # A negative minimum or no zero at all must not skip the value check.
         ([-1, 0, 1, 1], "row 1 has 'attention_mask' values other than 0 and 1"),
         ([1, 2, 1, 1], "row 1 has 'attention_mask' values other than 0 and 1"),
-        # Fractional values sit inside [0, 1], so only an exact {0, 1} check catches them.
+        # Fractions sit inside [0, 1], so only an exact {0, 1} check catches them.
         ([0.5, 1.0, 1.0, 1.0], "row 1 has 'attention_mask' values other than 0 and 1"),
         ([0.0, 0.5, 1.0, 1.0], "row 1 has 'attention_mask' values other than 0 and 1"),
     ],
@@ -490,7 +481,7 @@ def test_prepare_refuses_a_padded_mask_of_another_length(rows, column, streaming
 @pytest.mark.parametrize("column", ["completion_mask", "assistant_masks", "token_type_ids"])
 @pytest.mark.parametrize("with_mask", [True, False])
 def test_prepare_refuses_an_unpadded_token_column_of_another_length(column, with_mask, streaming):
-    # No zero in the mask (or no mask) means nothing is trimmed, but TRL still reads these columns per position.
+    # Untrimmed rows still need matching lengths, since TRL reads these columns per position.
     rows = {"input_ids": [[1, 2, 3], [4, 5]], column: [[0, 1, 1], [0, 1, 1]]}
     if with_mask:
         rows["attention_mask"] = [[1, 1, 1], [1, 1]]
@@ -498,7 +489,7 @@ def test_prepare_refuses_an_unpadded_token_column_of_another_length(column, with
     if streaming:
         ds = ds.to_iterable_dataset()
     with pytest.raises(ValueError, match = f"'{column}' must have the same length"):
-        # completion_mask is applied only under completion_only_loss.
+        # completion_mask applies only under completion_only_loss.
         list(
             prepare_pretokenized_dataset(
                 ds, max_seq_length = 2048, vocab_size = 100, completion_only_loss = True
@@ -540,12 +531,11 @@ def test_preview_does_not_report_trimmed_padding_as_truncation():
     ]
     ids, _, full_lengths, _ = token_preview_worker._pretokenized(None, "m", rows, 3, {})
     assert ids == [[4, 5], [4, 5, 6]]
-    # Row 0 only lost padding; row 1 lost padding and one real token to max_seq_length.
     assert full_lengths == [2, 4]
 
 
 def test_mlx_training_prepares_pretokenized_train_and_eval_rows():
-    # zoo's MLX batcher ignores attention_mask, so the worker must trim padding before MLXTrainer sees the rows.
+    # zoo's MLX batcher ignores attention_mask, so the worker must trim padding.
     import ast
 
     source = (Path(__file__).resolve().parents[1] / "core" / "training" / "worker.py").read_text(
@@ -572,7 +562,7 @@ def test_mlx_training_prepares_pretokenized_train_and_eval_rows():
 
 
 def test_mlx_training_prepares_eval_only_when_it_is_pretokenized():
-    # A separately supplied eval split is formatted on its own and may resolve to text, with no input_ids to prepare.
+    # A separate eval split may resolve to text, with no input_ids to prepare.
     import ast
 
     source = (Path(__file__).resolve().parents[1] / "core" / "training" / "worker.py").read_text(
@@ -595,7 +585,6 @@ def test_mlx_training_prepares_eval_only_when_it_is_pretokenized():
     while not isinstance(guard, ast.If):
         guard = parents[guard]
     assert "eval_final_format" in {n.id for n in ast.walk(guard.test) if isinstance(n, ast.Name)}
-    # Set from the eval formatter's own result, not copied from the training split.
     assigned = [
         node
         for node in ast.walk(fn)
@@ -608,7 +597,6 @@ def test_mlx_training_prepares_eval_only_when_it_is_pretokenized():
 
 
 def test_mlx_training_prepares_a_pretokenized_eval_split_whatever_the_train_format():
-    # A text training split with a pre-tokenized eval split must still trim the eval rows' masked padding.
     import ast
 
     source = (Path(__file__).resolve().parents[1] / "core" / "training" / "worker.py").read_text(
@@ -636,8 +624,6 @@ def test_mlx_training_prepares_a_pretokenized_eval_split_whatever_the_train_form
 
 
 def test_cuda_training_prepares_each_split_by_its_own_format():
-    # A text train split with a pre-tokenized eval split still trims the eval padding, and a text eval split beside a
-    # pre-tokenized train split is left alone (it has no input_ids to prepare).
     import ast
 
     tree = ast.parse(
@@ -669,7 +655,6 @@ def test_cuda_training_prepares_each_split_by_its_own_format():
         if isinstance(a, ast.Assign) and getattr(a.targets[0], "id", None) == "eval_pretokenized"
     )
     assert "eval_final_format" in {n.id for n in ast.walk(flag.value) if isinstance(n, ast.Name)}
-    # The separately formatted eval split records its own resolved format for the training step to read.
     recorded = [
         a
         for a in ast.walk(tree)
@@ -768,7 +753,7 @@ def test_trl_collator_never_attends_or_trains_masked_padding():
     ],
 )
 def test_prepare_refuses_null_values_in_token_columns(rows, column, streaming):
-    # Arrow's any / min_max skip nulls, so [None, 1] used to pass as an all-ones mask and TRL attended the hole.
+    # Arrow's any / min_max skip nulls, so [None, 1] can look like an all-ones mask.
     ds = Dataset.from_dict(rows)
     if streaming:
         ds = ds.to_iterable_dataset()
@@ -783,7 +768,7 @@ def test_mlx_vocab_size_reads_the_input_embedding_table():
 
     weight = NS(shape = (32, 8))
     assert _mlx_vocab_size(NS(model = NS(embed_tokens = NS(weight = weight)))) == 32
-    # QuantizedEmbedding packs its weight, so the stored row count wins over the packed shape.
+    # QuantizedEmbedding packs its weight, so num_embeddings wins over the shape.
     quant = NS(num_embeddings = 64, weight = NS(shape = (64, 1)))
     assert _mlx_vocab_size(NS(model = NS(embed_tokens = quant))) == 64
     vlm = NS(language_model = NS(model = NS(embed_tokens = NS(weight = weight))))
@@ -794,7 +779,6 @@ def test_mlx_vocab_size_reads_the_input_embedding_table():
 
 
 def test_mlx_training_passes_the_model_vocab_size_to_both_splits():
-    # Without it an out-of-range label reaches the MLX loss, where indexing the vocabulary fails mid-run.
     import ast
 
     source = (Path(__file__).resolve().parents[1] / "core" / "training" / "worker.py").read_text(
@@ -816,12 +800,12 @@ def test_mlx_training_passes_the_model_vocab_size_to_both_splits():
         vocab = next(k.value for k in call.keywords if k.arg == "vocab_size")
         assert isinstance(vocab, ast.Call) and vocab.func.id == "_mlx_vocab_size"
         assert [a.id for a in vocab.args] == ["model"]
-        # zoo's MLX reader applies masks by its own policy, not the installed TRL's.
+        # zoo's MLX reader applies masks by its own policy, not TRL's.
         assert any(k.arg == "mlx" and k.value.value is True for k in call.keywords)
 
 
 def test_cuda_training_turns_eval_packing_off_for_a_pretokenized_eval_split():
-    # TRL packs eval by `packing` unless eval_packing overrides it, and packing drops the eval split's labels.
+    # TRL packs eval by `packing` unless eval_packing overrides it, dropping eval labels.
     import ast
 
     tree = ast.parse(
@@ -848,7 +832,7 @@ def test_cuda_training_turns_eval_packing_off_for_a_pretokenized_eval_split():
 
 
 def test_eval_packing_is_a_field_on_every_supported_trl():
-    # eval_packing exists from TRL 0.22.2 (the floor) on, so setting it never breaks SFTConfig construction.
+    # TRL 0.22.2 is the floor.
     SFTConfig = pytest.importorskip("trl").SFTConfig
     assert "eval_packing" in SFTConfig.__dataclass_fields__
 
@@ -856,11 +840,10 @@ def test_eval_packing_is_a_field_on_every_supported_trl():
 @pytest.mark.parametrize("fmt", ["numpy", _TORCH_FMT])
 @pytest.mark.parametrize("with_labels", [False, True])
 def test_prepare_trims_formatted_streams(fmt, with_labels):
-    # A formatted stream hands the mapper arrays, not lists.
     try:
         next(iter(Dataset.from_dict({"x": [[1]]}).to_iterable_dataset().with_format(fmt)))
     except ImportError as exc:
-        # datasets <=4.8.0 imports torchvision.io.VideoReader unguarded; OSS torchvision 0.26+ lacks it.
+        # datasets <=4.8.0 imports VideoReader unguarded; OSS torchvision 0.26+ lacks it.
         import datasets
         pytest.skip(f"datasets {datasets.__version__} cannot format a {fmt} stream here: {exc}")
     rows = {"input_ids": [[0, 2, 3], [4, 5, 6]], "attention_mask": [[0, 1, 1], [1, 1, 1]]}
@@ -876,8 +859,7 @@ def test_prepare_trims_formatted_streams(fmt, with_labels):
 
 @pytest.mark.parametrize("streaming", [False, True])
 def test_mlx_trims_assistant_masks_beside_labels_whatever_the_trl(streaming, monkeypatch):
-    # zoo's MLX reader applies assistant_masks beside labels and refuses a length mismatch, even
-    # where TRL >= 1.7's collator would ignore them.
+    # zoo's MLX reader applies assistant_masks beside labels, whatever the TRL version.
     import utils.datasets.pretokenized as pretokenized
 
     monkeypatch.setattr(pretokenized, "_collator_masks_user_labels", lambda: False)
@@ -895,7 +877,7 @@ def test_mlx_trims_assistant_masks_beside_labels_whatever_the_trl(streaming, mon
     assert out[0]["input_ids"] == [4, 5]
     assert out[0]["labels"] == [4, 5]
     assert out[0]["assistant_masks"] == [1, 1]
-    # completion_mask applies on MLX only for an explicit completion_only_loss=True: left as is.
+    # MLX applies completion_mask only with explicit completion_only_loss=True.
     assert out[0]["completion_mask"] == [0, 0, 1]
 
 
@@ -920,7 +902,6 @@ def test_streaming_preparation_keeps_valid_input_ids_and_ignored_labels(vocab_si
 
 
 def _batched_rows():
-    # A six-token batch splits these after rows 1 and 3.
     return {
         "input_ids": [[1, 2, 3] for _ in range(6)],
         "attention_mask": [[1, 1, 1] for _ in range(6)],

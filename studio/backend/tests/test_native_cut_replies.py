@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MLX and transformers: a reply that fills the window goes on where it stopped, as one reply."""
-
 import json
 
 import pytest
@@ -143,8 +141,6 @@ def _count(messages, tools = None):
 
 
 class _Writer:
-    """A model that means to give ``replies`` one after the other and stops where its window ends."""
-
     def __init__(
         self,
         replies,
@@ -242,8 +238,6 @@ class _Writer:
         reply = None,
         **kwargs,
     ):
-        """What the tools were given, and the texts and events of the run. ``reply`` stands for the
-        model's own, ``self.reply``."""
         ran = []
         if reply:
             self.engine.generate_chat_response = reply
@@ -283,7 +277,6 @@ def test_a_cut_call_runs_whole(monkeypatch, window, style, thought):
     said = {m["content"] for prompt in writer.prompts for m in prompt if m["role"] == "user"}
     assert said == {"Write page.html.", *([_GO_ON] if writer.asked else [])}
     assert bool(writer.asked) is bool(thought and window == 2048)
-    # The next prompt holds the call as an ordinary exchange, with room for a reply.
     assert [message["role"] for message in writer.prompts[-1]][-2:] == ["assistant", "tool"]
     assert _count(writer.prompts[-1], [_TOOL]) <= window * 3 // 4
 
@@ -306,7 +299,6 @@ def test_a_cut_call_runs_whole_however_its_text_is_spelled(monkeypatch, style, s
 
 @pytest.mark.parametrize("style", _WRITES)
 def test_only_a_format_that_keeps_line_breaks_shows_an_outline(monkeypatch, style):
-    """The copy of an outline is found by its lines."""
     writer = _Writer([_call(style, _LONG), "Finished."], 4096)
     writer.run(monkeypatch)
     assert ("lines\u2026]" in writer.prompts[1][-1]["content"]) is (style in (*_TAGGED, "gemma"))
@@ -353,7 +345,7 @@ def _words(text):
 @pytest.mark.parametrize("opens", ["opened", "prefilled", "closed"])
 @pytest.mark.parametrize("rest", ["The answer is 7.", _call("json", "short")], ids = ["said", "call"])
 def test_a_cut_thought_goes_on_from_the_models_notes(monkeypatch, drops, opens, rest):
-    """A native reasoning channel is ``closed`` at the end of every reply."""
+    """A native reasoning channel is "closed" at the end of every reply."""
     ideas = " ".join(f"idea{n}" for n in range(4000))
     writer = _Writer([f"<think>{ideas}</think>\n\n{rest}", "Finished."], 2048, drops_thoughts = drops)
 
@@ -367,7 +359,7 @@ def test_a_cut_thought_goes_on_from_the_models_notes(monkeypatch, drops, opens, 
     ran, shown = writer.run(monkeypatch, reply = reply, reasoning_prefilled = opens == "prefilled")
     called = rest != "The answer is 7."
     assert ran == [{"content": "short"}] * called and (shown.pop() if called else "Finished.")
-    # The user reads one reply: each event extends the one before it, and nothing is missing.
+    # The user reads one reply: each event extends the previous one, and nothing is missing.
     assert all(b.startswith(a) for a, b in zip(shown, shown[1:]))
     thought, _, said = shown[-1].rpartition("</think>")
     assert _words(thought) == _words(ideas) and (opens == "closed" or "</think>" not in thought)
@@ -410,11 +402,15 @@ def test_a_model_that_only_answers_after_its_notes_ends_the_thought(monkeypatch)
 # The UI sends the window for "no limit".
 @pytest.mark.parametrize("cut_as", [{"finish_reason": "length"}, {"truncated": True}])
 @pytest.mark.parametrize("cap", [None, 2048, 2500])
-def test_the_parts_of_an_answer_read_as_one_and_share_the_callers_cap(monkeypatch, cut_as, cap):
+@pytest.mark.parametrize("mlx", [True, False], ids = ["mlx", "transformers"])
+def test_the_parts_of_an_answer_read_as_one_and_share_the_callers_cap(
+    monkeypatch, cut_as, cap, mlx
+):
     whole = _story(700)
     writer = _Writer([whole], 2048, cut_as = cut_as)
+    writer.engine.models["m"].update(is_mlx = mlx, counts_prompts = True)
     said = writer.run(monkeypatch, max_tokens = cap)[1][-1]
-    assert len(writer.prompts) > 1 and writer.caps[0] == cap
+    assert len(writer.prompts) > 1 and writer.caps[0] == (cap if mlx or cap != 2048 else None)
     if cap == 2500:
         assert writer.caps[1] < 2500 and whole.startswith(said) and _tokens(said) == 2500
     else:
@@ -443,6 +439,21 @@ def test_text_ahead_of_a_page_that_is_cut_is_shown_once(monkeypatch, style, ahea
     assert _on_screen(writer.events).split() == (ahead + "Finished.").split()
     ends = [e["tool_call_id"] for e in writer.events if e["type"] == "tool_end"]
     assert ends == [begun["tool_call_id"]]
+
+
+@pytest.mark.parametrize("thought", ["", "<think>A story first.</think>\n\n"], ids = ["", "thought"])
+@pytest.mark.parametrize("lines", [100, 900])
+def test_a_run_goes_on_after_a_long_answer_that_ends_in_a_call(monkeypatch, lines, thought):
+    reply = f"{thought}{_story(lines)}\n\n{_call('xml', 'one line')}"
+    writer = _Writer([reply, "Finished."], 4096)
+    ran, shown = writer.run(monkeypatch)
+    own, result = writer.prompts[-1][-2:]
+    assert len(ran) == 1 and result["content"] == "ok" and shown[-1] == "Finished."
+    assert _count(writer.prompts[-1], [_TOOL]) <= 4096 * 3 // 4
+    assert own["content"].strip().endswith(f"line {lines - 1} of the story")
+    assert own["content"].startswith(thought.strip())
+    said = own["content"].removeprefix(thought.strip()).strip()
+    assert said.startswith("0. line 0" if lines == 100 else "[… omitted …]")
 
 
 def test_a_reply_that_fits_is_one_request(monkeypatch):
@@ -797,7 +808,7 @@ def test_a_cut_call_beside_whole_ones_no_window_holds_ends_the_turn(monkeypatch)
 
 
 def test_thoughts_cut_again_and_again_leave_room(monkeypatch):
-    """Newer notes take the place of older ones, whose last part of the thought goes first."""
+    """Newer notes replace older ones, whose last part of the thought goes first."""
     replies = [
         f"<think>{' '.join(f'idea{n}.{k}' for k in range(900))}</think>\n\n{_call('json', f'page {n}')}"
         for n in range(4)
@@ -815,7 +826,7 @@ def test_thoughts_cut_again_and_again_leave_room(monkeypatch):
         assert prompt[0]["content"] == question
         whole = [m for m in prompt if "The last part of my reasoning" in str(m.get("content"))]
         assert len(whole) <= 1
-        # The question and the newest step stay whatever they take; everything older makes room.
+        # The question and newest step always stay; everything older makes room.
         assert len(prompt) <= 3 or _count(prompt, [_TOOL]) <= 4096 * 3 // 4 + 64
 
 
@@ -842,3 +853,145 @@ def test_the_text_of_a_cut_call_stays_out_of_a_shared_project_folder(
     writer = _Writer([_call("xml", _SCRIPT * 9), "Finished."], 4096)
     writer.run(monkeypatch, tools = [_TOOL, _TERMINAL], session_id = session, thread_id = "chat")
     assert len(list(tmp_path.rglob("*.txt"))) == kept
+
+
+def _list_of_calls(
+    style,
+    count,
+    last = None,
+):
+    calls = [_call(style, f"page {n}") for n in range(count)]
+    return "; ".join([*calls, *([last] if last else [])])
+
+
+@pytest.mark.parametrize("window", [4096, 8192])
+@pytest.mark.parametrize("style", ["llama", "json", "xml"])
+def test_a_list_of_more_calls_than_run_is_not_written_on(monkeypatch, style, window):
+    writer = _Writer([_list_of_calls(style, 2000), "Eight are read."], window)
+    whole = writer.reply
+
+    def reply(**kwargs):
+        if kwargs["messages"][-1]["role"] == "user" and len(writer.prompts) == 1:
+            writer.replies.pop(0)
+        return whole(**kwargs)
+
+    ran, shown = writer.run(monkeypatch, reply = reply)
+    assert len(writer.prompts) == 2
+    assert [call["content"] for call in ran] == [f"page {n}" for n in range(8)]
+    assert "more tool call(s) in this batch were not executed" in writer.prompts[1][-1]["content"]
+    assert _count(writer.prompts[1], [_TOOL]) < window // 2
+    assert shown[-1] == "Eight are read."
+
+
+@pytest.mark.parametrize("style", ["json", "xml"])
+@pytest.mark.parametrize("before", [1, 7])
+def test_the_last_call_that_runs_is_written_to_its_end(monkeypatch, style, before):
+    story = _story(700)
+    writer = _Writer([_list_of_calls(style, before, _call(style, story)), "Done."], 4096)
+    ran, _ = writer.run(monkeypatch)
+    assert len(writer.prompts) > 2
+    assert [call["content"] for call in ran] == [*(f"page {n}" for n in range(before)), story]
+
+
+@pytest.mark.parametrize("window", [4096, 8192])
+@pytest.mark.parametrize("style", ["llama", "json", "xml"])
+@pytest.mark.parametrize("pages", [1, 2])
+def test_a_list_that_only_repeats_its_calls_is_not_written_on(monkeypatch, style, window, pages):
+    calls = "; ".join(_call(style, f"page {n % pages} " + "word " * 12) for n in range(2000))
+    writer = _Writer([calls, "The page is read."], window)
+    whole = writer.reply
+
+    def reply(**kwargs):
+        if kwargs["messages"][-1]["role"] in ("user", "tool") and len(writer.prompts) == 1:
+            writer.replies.pop(0)
+        return whole(**kwargs)
+
+    ran, shown = writer.run(monkeypatch, reply = reply)
+    assert len(writer.prompts) == 2
+    assert [call["content"].strip() for call in ran] == [
+        (f"page {n} " + "word " * 12).strip() for n in range(pages)
+    ]
+    assert shown[-1] == "The page is read."
+
+
+def test_the_same_call_again_leaves_room_for_another(monkeypatch):
+    story = _story(700)
+    same = "; ".join([_call("json", "page 0")] * 9)
+    writer = _Writer([f"{same}; {_call('json', story)}", "Done."], 4096)
+    ran, _ = writer.run(monkeypatch)
+    assert [call["content"] for call in ran] == ["page 0", story]
+
+
+def test_one_call_a_reply_ends_with_the_second(monkeypatch):
+    writer = _Writer([_list_of_calls("xml", 1, _call("xml", _story(3000))), "Done."], 4096)
+    whole = writer.reply
+
+    def reply(**kwargs):
+        if kwargs["messages"][-1]["role"] == "tool":
+            writer.replies.pop(0)
+        return whole(**kwargs)
+
+    ran, _ = writer.run(monkeypatch, reply = reply, disable_parallel_tool_use = True)
+    assert [call["content"] for call in ran] == ["page 0"] and len(writer.prompts) == 2
+
+
+# Without an open last call the parser reads one call of a list in the format left out.
+_LISTED = [style for style in _WRITES if style != "fullwidth"]
+
+
+def _read(text, whole = False):
+    return parse_tool_calls_from_text(
+        text, allow_incomplete = not whole, enabled_tool_names = {"save_page"}
+    )
+
+
+def _answers_next(writer):
+    whole = writer.reply
+
+    def reply(**kwargs):
+        if kwargs["messages"][-1]["role"] in ("user", "tool") and len(writer.prompts) == 1:
+            writer.replies.pop(0)
+        return whole(**kwargs)
+
+    return reply
+
+
+@pytest.mark.parametrize("style", _LISTED)
+@pytest.mark.parametrize("before", [7, 8])
+def test_a_long_call_behind_all_that_run_is_not_written_on(monkeypatch, style, before):
+    last = [_call(style, _story(30))] * (8 - before) + [_call(style, _story(3000))]
+    writer = _Writer(["; ".join([_list_of_calls(style, before), *last]), "Done."], 4096)
+    ran, shown = writer.run(monkeypatch, reply = _answers_next(writer))
+    texts = [call["content"].strip() for call in ran]
+    assert texts == [*(f"page {n}" for n in range(before)), _story(30)][:8]
+    assert len(writer.prompts) == 2 and shown[-1] == "Done."
+
+
+@pytest.mark.parametrize("style", _WRITES)
+def test_a_whole_call_ahead_of_one_that_repeats_its_own_text_is_kept(monkeypatch, style):
+    calls = [_call(style, "page 0")] * 10 + [_call(style, "page 1")]
+    text = "; ".join([*calls, _call(style, "<tr><td>0</td></tr>\n" * 3000)])
+    cut = CutReplies(4096)
+    stats = {"truncated": True, "usage": {"prompt_tokens": 1000, "completion_tokens": 3096}}
+    cut.goes_on(
+        text[:12000],
+        stats,
+        calls_in = _read,
+        schemas = {},
+        runs = 8,
+    )
+    assert stats.get("finish_reason") != "tool_calls" and not cut.drops_last
+
+
+@pytest.mark.parametrize("style", _LISTED)
+def test_a_list_cut_behind_its_last_call_that_runs_loses_none(style):
+    cut = CutReplies(4096)
+    stats = {"truncated": True, "usage": {"prompt_tokens": 1000, "completion_tokens": 3096}}
+    assert not cut.goes_on(
+        _list_of_calls(style, 8),
+        stats,
+        calls_in = _read,
+        schemas = {},
+        runs = 8,
+    )
+    assert stats["finish_reason"] == "tool_calls" and not cut.drops_last

@@ -1,4 +1,4 @@
-"""Tests for the MLX public trainer compatibility surface."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 from __future__ import annotations
 
@@ -25,7 +25,6 @@ _MLX_SKIP_REASON = "MLX public trainer API is only active on the MLX backend"
 
 
 def _import_mlx_unsloth():
-    """Import unsloth and skip when the current platform is not using MLX."""
     # Skip before importing unsloth so non-MLX hosts without GPU deps skip cleanly.
     if not (
         platform.system() == "Darwin"
@@ -40,21 +39,15 @@ def _import_mlx_unsloth():
 
 
 class _DummyModel:
-    """Small model stub that satisfies MLXTrainer constructor probes."""
-
     def trainable_parameters(self):
-        """Return no trainable parameters for constructor-only tests."""
         return {}
 
 
 class _DummyVLMModel(_DummyModel):
-    """Small VLM model stub for MLX vision trainer constructor probes."""
-
     _is_vlm_model = True
 
 
 def test_mlx_exports_unsloth_trainer_api():
-    """MLX imports should expose the public Unsloth trainer API."""
     unsloth = _import_mlx_unsloth()
     from unsloth import (
         RawTextDataLoader,
@@ -77,7 +70,6 @@ def test_mlx_exports_unsloth_trainer_api():
 
 
 def test_non_mlx_exports_public_trainer_api_when_available():
-    """GPU/ROCm imports should keep exporting the public Unsloth trainer API."""
     try:
         unsloth = importlib.import_module("unsloth")
     except ImportError as exc:
@@ -94,7 +86,6 @@ def test_non_mlx_exports_public_trainer_api_when_available():
 
 
 def test_mlx_training_arguments_accept_trl_style_kwargs():
-    """TRL/SFTConfig-style kwargs should normalize without breaking MLX config."""
     unsloth = _import_mlx_unsloth()
 
     with pytest.warns(RuntimeWarning, match = "bf16.*dataset_kwargs"):
@@ -118,7 +109,6 @@ def test_mlx_training_arguments_accept_trl_style_kwargs():
 
 
 def test_mlx_training_arguments_do_not_warn_for_implemented_or_falsey_extras():
-    """Implemented and falsey inert compatibility kwargs should stay quiet."""
     unsloth = _import_mlx_unsloth()
     supported_eval_kwargs = {}
     if "eval_strategy" in unsloth._MLX_TRAINING_CONFIG_FIELDS:
@@ -147,7 +137,6 @@ def test_mlx_training_arguments_do_not_warn_for_implemented_or_falsey_extras():
 
 
 def test_mlx_training_arguments_prefer_canonical_max_seq_length():
-    """Canonical MLX config fields should win over compatibility aliases."""
     unsloth = _import_mlx_unsloth()
 
     args = unsloth.UnslothTrainingArguments(max_seq_length = 456, max_length = 123)
@@ -166,7 +155,6 @@ def test_mlx_training_arguments_prefer_canonical_max_seq_length():
 
 
 def test_mlx_training_arguments_accept_the_cuda_loraplus_name():
-    """loraplus_lr_ratio (the CUDA name) should drive MLX's lora_plus_ratio."""
     unsloth = _import_mlx_unsloth()
 
     assert unsloth.UnslothTrainingArguments(loraplus_lr_ratio = 16.0).lora_plus_ratio == 16.0
@@ -176,7 +164,6 @@ def test_mlx_training_arguments_accept_the_cuda_loraplus_name():
 
 
 def test_mlx_training_arguments_preserve_explicit_positive_warmup_steps():
-    """Explicit warmup_steps should take precedence over warmup_ratio."""
     unsloth = _import_mlx_unsloth()
 
     args = unsloth.UnslothTrainingArguments(
@@ -355,7 +342,6 @@ def test_mlx_clear_gpu_memory_still_clears_without_synchronize(monkeypatch):
 
 
 def test_mlx_training_arguments_preserve_explicit_epoch_training():
-    """Epoch-based configs should not inherit the MLX max_steps default."""
     unsloth = _import_mlx_unsloth()
 
     args = unsloth.UnslothTrainingArguments(num_train_epochs = 1, warmup_ratio = 0.1)
@@ -369,7 +355,6 @@ def test_mlx_training_arguments_preserve_explicit_epoch_training():
 
 
 def test_mlx_training_arguments_keep_mlx_dataset_order_default():
-    """Training arguments alone should not override MLX's native data order."""
     unsloth = _import_mlx_unsloth()
 
     args = unsloth.UnslothTrainingArguments(max_steps = 1)
@@ -386,7 +371,6 @@ def test_mlx_training_arguments_keep_mlx_dataset_order_default():
 
 
 def test_mlx_training_arguments_warn_on_meaningful_inert_kwargs():
-    """Unsupported TrainingArguments knobs should not be silently ignored."""
     unsloth = _import_mlx_unsloth()
 
     with pytest.warns(RuntimeWarning, match = "push_to_hub") as caught:
@@ -403,7 +387,6 @@ def test_mlx_training_arguments_warn_on_meaningful_inert_kwargs():
 
 
 def test_mlx_training_arguments_reject_unknown_kwargs():
-    """Unknown SFTConfig flags should fail instead of becoming inert attributes."""
     unsloth = _import_mlx_unsloth()
 
     with pytest.raises(NotImplementedError, match = "no_such_flag"):
@@ -415,7 +398,6 @@ def test_mlx_training_arguments_reject_unknown_kwargs():
 
 
 def test_mlx_training_arguments_keep_object_flags():
-    """Object-style SFTConfig flags should not be silently dropped."""
     unsloth = _import_mlx_unsloth()
 
     class ArgsObject:
@@ -433,7 +415,6 @@ def test_mlx_training_arguments_keep_object_flags():
 
 
 def test_mlx_training_arguments_accept_output_dir_positional():
-    """A single positional output_dir should match TrainingArguments behavior."""
     unsloth = _import_mlx_unsloth()
 
     args = unsloth.UnslothTrainingArguments("custom-outputs", max_steps = 3)
@@ -443,7 +424,6 @@ def test_mlx_training_arguments_accept_output_dir_positional():
 
 
 def test_mlx_training_arguments_normalize_optim_and_object_aliases():
-    """Common notebook optimizer names and object aliases should normalize."""
     unsloth = _import_mlx_unsloth()
 
     class Scheduler:
@@ -475,7 +455,6 @@ def test_mlx_training_arguments_normalize_optim_and_object_aliases():
 
 
 def test_mlx_training_arguments_accept_supported_notebook_kwargs():
-    """Supported SFT notebooks should be able to pass their current args."""
     unsloth = _import_mlx_unsloth()
 
     with pytest.warns(
@@ -537,7 +516,6 @@ def test_mlx_training_arguments_accept_supported_notebook_kwargs():
 
 
 def test_mlx_training_arguments_honor_direct_no_save_strategy():
-    """Direct kwargs should map save_strategy=no to save_steps=0."""
     unsloth = _import_mlx_unsloth()
 
     args = unsloth.UnslothTrainingArguments(
@@ -549,7 +527,6 @@ def test_mlx_training_arguments_honor_direct_no_save_strategy():
 
 
 def test_mlx_trainer_accepts_common_sft_kwargs():
-    """UnslothTrainer should accept common SFTTrainer kwargs on MLX."""
     unsloth = _import_mlx_unsloth()
 
     with warnings.catch_warnings(record = True) as caught:
@@ -576,7 +553,6 @@ def test_mlx_trainer_accepts_common_sft_kwargs():
 
 
 def test_mlx_trainer_preserves_explicit_dataset_order():
-    """UnslothTrainer should only set torch_randperm when order is implicit."""
     unsloth = _import_mlx_unsloth()
 
     explicit_default = unsloth.UnslothTrainer(
@@ -629,7 +605,6 @@ def test_mlx_trainer_preserves_explicit_dataset_order():
 
 
 def test_mlx_trainer_group_by_length_keeps_implicit_dataset_order():
-    """The implicit torch_randperm default must not conflict with group_by_length."""
     unsloth = _import_mlx_unsloth()
     from unsloth_zoo.mlx.trainer import _resolve_text_dataset_order
 
@@ -654,7 +629,6 @@ def test_mlx_trainer_group_by_length_keeps_implicit_dataset_order():
 
 
 def test_mlx_trainer_uses_model_context_length_when_implicit():
-    """UnslothTrainer should mirror CUDA's max_length bridge precedence."""
     unsloth = _import_mlx_unsloth()
     model = _DummyModel()
     model.max_seq_length = 321
@@ -946,7 +920,6 @@ def test_mlx_trainer_vision_collator_processor_overrides_processing_class():
 
 
 def test_mlx_trainer_preserves_explicit_processor_over_vision_collator():
-    """Explicit processor kwargs should stay authoritative over collator metadata."""
     unsloth = _import_mlx_unsloth()
     tokenizer = object()
     explicit_processor = object()
@@ -973,7 +946,6 @@ def test_mlx_trainer_preserves_explicit_processor_over_vision_collator():
 
 
 def test_mlx_trainer_forwards_vision_collator_positional_defaults():
-    """Vision collator CUDA-style positionals should route into MLX args."""
     unsloth = _import_mlx_unsloth()
     collator = unsloth.UnslothVisionDataCollator(
         _DummyVLMModel(),
@@ -1004,7 +976,6 @@ def test_mlx_trainer_forwards_vision_collator_positional_defaults():
 
 
 def test_mlx_vision_collator_default_does_not_override_explicit_args():
-    """Implicit collator defaults should not override explicit trainer args."""
     unsloth = _import_mlx_unsloth()
     collator = unsloth.UnslothVisionDataCollator(_DummyVLMModel(), object())
 
@@ -1023,7 +994,6 @@ def test_mlx_vision_collator_default_does_not_override_explicit_args():
 
 
 def test_mlx_trainer_rejects_unsafe_unsupported_sft_kwargs():
-    """Unsupported kwargs that change training semantics should fail on MLX."""
     unsloth = _import_mlx_unsloth()
 
     with pytest.raises(NotImplementedError, match = "peft_config"):
@@ -1036,7 +1006,6 @@ def test_mlx_trainer_rejects_unsafe_unsupported_sft_kwargs():
 
 
 def test_mlx_trainer_rejects_compute_metrics():
-    """compute_metrics is still unsupported by MLXTrainer."""
     unsloth = _import_mlx_unsloth()
 
     with pytest.raises(NotImplementedError, match = "compute_metrics"):
@@ -1049,7 +1018,6 @@ def test_mlx_trainer_rejects_compute_metrics():
 
 
 def test_mlx_trainer_accepts_callbacks():
-    """Callbacks are routed to MLXTrainer when the zoo backend supports them."""
     unsloth = _import_mlx_unsloth()
     from transformers import TrainerCallback
 
@@ -1069,7 +1037,6 @@ def test_mlx_trainer_accepts_callbacks():
 
 
 def test_mlx_trainer_rejects_callbacks_with_old_zoo(monkeypatch):
-    """Older unsloth-zoo builds should fail clearly instead of TypeError."""
     unsloth = _import_mlx_unsloth()
     from transformers import TrainerCallback
 
@@ -1089,7 +1056,6 @@ def test_mlx_trainer_rejects_callbacks_with_old_zoo(monkeypatch):
 
 
 def test_mlx_trainer_rejects_custom_data_collator():
-    """MLXTrainer owns batching; custom SFT data collators must not be ignored."""
     unsloth = _import_mlx_unsloth()
 
     with pytest.raises(NotImplementedError, match = "data_collator"):
@@ -1118,7 +1084,6 @@ def test_mlx_trainer_allows_text_completion_only_loss():
 
 
 def test_mlx_trainer_allows_vlm_completion_only_loss():
-    """VLM MLX training supports completion_only_loss during collation."""
     unsloth = _import_mlx_unsloth()
 
     class VLMModel(_DummyModel):
@@ -1138,7 +1103,6 @@ def test_mlx_trainer_allows_vlm_completion_only_loss():
 
 
 def test_mlx_trainer_accepts_trl_style_positional_args():
-    """TRL-style positional `(model, args, ...)` should not be read as tokenizer."""
     unsloth = _import_mlx_unsloth()
 
     args = unsloth.UnslothTrainingArguments("trl-outputs", max_steps = 2)
@@ -1155,7 +1119,6 @@ def test_mlx_trainer_accepts_trl_style_positional_args():
 
 
 def test_mlx_trainer_accepts_trl_none_placeholder_positionals():
-    """Explicit TRL default placeholders should preserve later positional args."""
     unsloth = _import_mlx_unsloth()
     dataset = [{"text": "hello"}]
     processing_class = object()
@@ -1176,7 +1139,6 @@ def test_mlx_trainer_accepts_trl_none_placeholder_positionals():
 
 
 def test_mlx_trainer_accepts_short_trl_none_placeholder_positionals():
-    """Short TRL placeholder calls should keep the fourth arg as train_dataset."""
     unsloth = _import_mlx_unsloth()
     dataset = [{"text": "hello"}]
 
@@ -1193,7 +1155,6 @@ def test_mlx_trainer_accepts_short_trl_none_placeholder_positionals():
 
 
 def test_mlx_trainer_accepts_short_trl_placeholders_with_keyword_dataset():
-    """Short TRL placeholders should not conflict with keyword train_dataset."""
     unsloth = _import_mlx_unsloth()
     dataset = [{"text": "hello"}]
 
@@ -1210,7 +1171,6 @@ def test_mlx_trainer_accepts_short_trl_placeholders_with_keyword_dataset():
 
 
 def test_mlx_trainer_preserves_mlx_positional_schema_with_none_tokenizer():
-    """MLX-style `(model, tokenizer, train_dataset, ...)` should still work."""
     unsloth = _import_mlx_unsloth()
     dataset = [{"text": "hello"}]
 
@@ -1227,7 +1187,6 @@ def test_mlx_trainer_preserves_mlx_positional_schema_with_none_tokenizer():
 
 
 def test_mlx_compatibility_shims_are_installed():
-    """Old notebook imports should resolve to the MLX public API after unsloth import."""
     unsloth = _import_mlx_unsloth()
 
     trl = importlib.import_module("trl")
@@ -1256,7 +1215,6 @@ def test_mlx_compatibility_shims_are_installed():
 
 
 def test_mlx_trl_shim_preserves_existing_trl_module(monkeypatch):
-    """The MLX TRL shim should patch, not replace, an already-loaded TRL module."""
     unsloth = _import_mlx_unsloth()
     trl = types.ModuleType("trl")
     trl.__path__ = ["real-trainer-package"]
@@ -1286,7 +1244,6 @@ def test_mlx_trl_shim_preserves_existing_trl_module(monkeypatch):
 
 
 def test_mlx_trl_shim_installs_real_trl_or_stub(monkeypatch):
-    """The MLX TRL shim should prefer real TRL and stub only if unavailable."""
     unsloth = _import_mlx_unsloth()
     monkeypatch.delitem(sys.modules, "trl", raising = False)
     real_trl_available = importlib.util.find_spec("trl") is not None
@@ -1304,7 +1261,6 @@ def test_mlx_trl_shim_installs_real_trl_or_stub(monkeypatch):
 
 
 def test_mlx_trl_star_import_exports_public_shims():
-    """Existing `from trl import *` callers should receive MLX SFT shims."""
     unsloth = _import_mlx_unsloth()
     namespace = {}
 
@@ -1340,7 +1296,7 @@ def test_mlx_rl_trainers_stub_with_clear_error(monkeypatch):
 
 
 def test_mlx_rl_trainer_stub_is_lazy_import_safe(monkeypatch):
-    """Unsupported trl trainers must be stubbed without getattr, since trl's lazy import pulls in torch."""
+    """Stub trl trainers without getattr, since trl's lazy import pulls in torch."""
     unsloth = _import_mlx_unsloth()
     trl = types.ModuleType("trl")
     trl.__path__ = ["real-trainer-package"]
@@ -1363,8 +1319,6 @@ def test_mlx_rl_trainer_stub_is_lazy_import_safe(monkeypatch):
 
 
 def test_mlx_stubs_trl_trainers_outside_fixed_set(monkeypatch):
-    """Any non-SFT trainer trl exports (e.g. a newer RLOOTrainer not in the fixed
-    list) must be stubbed too, so no torch trainer slips through on MLX."""
     unsloth = _import_mlx_unsloth()
     trl = types.ModuleType("trl")
     trl.__path__ = ["real-trainer-package"]
@@ -1380,8 +1334,6 @@ def test_mlx_stubs_trl_trainers_outside_fixed_set(monkeypatch):
 
 
 def test_mlx_preserve_dataset_order_is_accepted():
-    """preserve_dataset_order=True must be accepted (it is a real MLX config field),
-    not rejected as an unknown/unsupported argument."""
     unsloth = _import_mlx_unsloth()
     args = unsloth.UnslothTrainingArguments(
         output_dir = "mlx-out",
@@ -1392,9 +1344,6 @@ def test_mlx_preserve_dataset_order_is_accepted():
 
 
 def test_mlx_sftconfig_alias_keeps_trl_epoch_default(monkeypatch):
-    """`trl.SFTConfig` (aliased on MLX) keeps TRL's default training length: with
-    no explicit max_steps/num_train_epochs it runs TRL's 3 epochs, not the native
-    MLX 60-step default. An explicit length is authoritative and untouched."""
     unsloth = _import_mlx_unsloth()
     trl = types.ModuleType("trl")
     trl.__path__ = ["real-trainer-package"]
@@ -1410,7 +1359,6 @@ def test_mlx_sftconfig_alias_keeps_trl_epoch_default(monkeypatch):
 
 
 def test_mlx_vision_collator_is_constructor_compatible():
-    """Vision notebooks should be able to instantiate the collator placeholder."""
     unsloth = _import_mlx_unsloth()
 
     collator = unsloth.UnslothVisionDataCollator("model", "processor", flag = True)
@@ -1421,7 +1369,6 @@ def test_mlx_vision_collator_is_constructor_compatible():
 
 
 def test_mlx_train_on_responses_only_returns_shared_mask_function():
-    """The MLX public shim should expose the shared response-mask helper."""
     unsloth = _import_mlx_unsloth()
 
     class Tokenizer:
@@ -1473,7 +1420,6 @@ def test_mlx_train_on_responses_only_returns_shared_mask_function():
 
 
 def test_mlx_get_chat_template_uses_light_tokenizer_patch(monkeypatch):
-    """MLX notebooks should not import CUDA-heavy tokenizer/save helpers."""
     _import_mlx_unsloth()
     from unsloth.chat_templates import get_chat_template
     import unsloth_zoo.tokenizer_utils as tokenizer_utils
@@ -1510,7 +1456,6 @@ def test_mlx_get_chat_template_uses_light_tokenizer_patch(monkeypatch):
 
 
 def test_mlx_gpu_memory_stats_helper_shape():
-    """The portable memory helper should return CUDA-shaped values."""
     unsloth = _import_mlx_unsloth()
 
     stats, used, total = unsloth.get_gpu_memory_stats()
@@ -1522,7 +1467,6 @@ def test_mlx_gpu_memory_stats_helper_shape():
 
 
 def test_mlx_torch_cuda_compatibility_shim():
-    """Existing CUDA memory and move calls should run on MLX."""
     unsloth = _import_mlx_unsloth()
     torch = pytest.importorskip("torch")
     from transformers.tokenization_utils_base import BatchEncoding

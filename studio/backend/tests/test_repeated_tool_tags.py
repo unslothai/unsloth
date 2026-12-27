@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Repeated tool tags, and long runs of name characters beside one, do not hold up the check of an answer. The chat's
-display filter runs in the server's main loop, so a slow check stops every other stream too."""
+"""The chat's display filter runs in the server's main loop, so a slow check stops other streams."""
 
 import random
 import time

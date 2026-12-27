@@ -84,8 +84,7 @@ def test_back_to_back_phases_all_reach_the_client(monkeypatch):
 
 
 def test_every_queued_phase_reaches_a_client_that_yields_between_chunks(monkeypatch):
-    """StreamingResponse awaits each chunk's send, so the generator is suspended between yields. A
-    reader still running then could take a queued update off the deque mid-drain and drop it."""
+    """The generator is suspended between chunk sends."""
     monkeypatch.setattr(transcript_stream.transcript_gallery, "save", lambda result, title: {})
     phases = ("loading", "downloading_aligner", "transcribing")
 

@@ -6,13 +6,12 @@ import test from "node:test";
 
 import type { MessageRecord, ThreadRecord } from "../src/features/chat/types";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
-import { skillLoadCardEvent } from "../src/features/chat/api/skill-load-event.ts";
 
 function loadChatApi(response: Response) {
   return loadWithStubs<{ buildBackendChatExport: () => Promise<unknown> }>(
     new URL("../src/features/chat/api/chat-api.ts", import.meta.url),
     {
-      "./skill-load-event": { skillLoadCardEvent },
+      "./chat-generation-api": { normalizeChatGenerationChunkPayload: (frame: unknown) => frame },
       "./thread-read-cache.ts": loadWithStubs(
         new URL("../src/features/chat/api/thread-read-cache.ts", import.meta.url),
         {},

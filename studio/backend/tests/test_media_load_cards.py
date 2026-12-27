@@ -105,6 +105,60 @@ def test_asking_for_the_list_logs_no_load(pc, monkeypatch):  # noqa: F811
     assert lines == []
 
 
+GGUF_ROWS = {
+    DIFFUSION: [
+        "flux-3-image-klein",
+        "Z-Image-Turbo",
+        "Qwen-Image-2.1",
+        "Qwen-Image-2512",
+        "FLUX.2-dev",
+    ],
+    VIDEO: ["LTX-2.5", "MiniMax-H3"],
+}
+
+
+@pytest.mark.parametrize(
+    "names, used, faster",
+    [
+        (
+            "5060Ti+5080",
+            (0.1, 0.9),
+            {"flux-3-image-klein", "Z-Image-Turbo", "Qwen-Image-2.1", "LTX-2.5"},
+        ),
+        ("3060+5070", (0.1, 0.9), {"flux-3-image-klein", "LTX-2.5", "FLUX.2-dev"}),
+        ("3090+4090", (0.1, 1.5), {"flux-3-image-klein", "Z-Image-Turbo", "Qwen-Image-2.1"}),
+    ],
+)
+def test_a_gguf_row_is_sized_as_its_load(pc, monkeypatch, names, used, faster):  # noqa: F811
+    from core.inference import diffusion_memory
+    from routes import inference as routes
+    import loggers
+
+    monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: 28 * 1024)
+    lines = []
+    moved = set()
+    for owner, models in GGUF_ROWS.items():
+        rows = [f"unsloth/{model}-GGUF" for model in models]
+        with monkeypatch.context() as quiet:
+            quiet.setattr(
+                loggers,
+                "get_logger",
+                lambda *_a: types.SimpleNamespace(info = lambda *a: lines.append(a)),
+            )
+            _, listed = _list(pc.host, names, used, owner, rows)
+        detect = detect_family if owner == DIFFUSION else detect_video_family
+        for model, row in zip(models, rows):
+            file = "minimax_h3_fl2va_pruned" if model == "MiniMax-H3" else model.lower()
+            request = types.SimpleNamespace(model_path = row, gguf_filename = f"{file}-Q4_K_M.gguf")
+            load = asyncio.run(routes._selected_gpu_ordinal(None, request = request, fam = detect(row)))
+            dd._PLANNED_ORDINAL.set(dd._UNPLANNED)
+            assert listed[row] == (load or 0), row
+            if listed[row] == 1:
+                moved.add(model)
+    assert lines == []
+    assert moved - {"MiniMax-H3"} == faster
+
+
 def test_two_rows_can_take_different_cards(pc):  # noqa: F811
     _, listed = _list(pc.host, "5080+4090", (0.9, 0.1))
     assert listed["unsloth/Krea-2-Turbo"] == 1

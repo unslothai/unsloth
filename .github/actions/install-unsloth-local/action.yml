@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# The POSIX `install.sh --local --no-torch` bootstrap. pipefail is required or tee hides failures.
-# Tokens are explicit inputs because composite actions cannot read `secrets`.
-# Keep `id`, `if`, `timeout-minutes` and `continue-on-error` on the caller's `uses:` step.
+# The POSIX `install.sh --local --no-torch` bootstrap; without pipefail tee hides failures.
 
 name: Install Unsloth (--local, --no-torch)
 description: >-
@@ -42,7 +40,7 @@ runs:
       id: uv-cache
       uses: ./.github/actions/uv-cache-restore
 
-    # Root-only: uses: ./... takes no expressions (actions/runner#1348); a test checks callers.
+    # Root-only: `uses: ./...` takes no expressions (actions/runner#1348).
     - name: Restore the built frontend
       id: fe-dist
       uses: ./.github/actions/frontend-dist-restore
@@ -55,7 +53,6 @@ runs:
       run: |
         mkdir -p logs
         set -o pipefail
-        # Elapsed-seconds prefix for the step log only, downstream of tee so logs/install.log is unchanged.
         # `|| [ -n "$line" ]` keeps a final unterminated line.
         bash install.sh --local --no-torch 2>&1 \
           | tee logs/install.log \

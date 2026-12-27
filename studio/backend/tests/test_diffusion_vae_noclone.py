@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Wan 2.2 / Qwen-Image-2.1 VAE residual blocks skip the redundant input clone (diffusers #15278): bitwise the stock
-encode and decode, one ``aten.clone`` fewer per block call, installed by both loaders, replaced by the fused CUDA up
-block."""
-
 from __future__ import annotations
 
 import ast
@@ -104,7 +100,7 @@ def _input(vae):
     patch = vae.config.get("patch_size") or 1
     channels = vae.config.in_channels // (patch * patch)
     torch.manual_seed(1)
-    # Wan: 5 frames, so the causal encode runs a first chunk and then a 4-frame chunk. Qwen-Image-2.1 is image-only.
+    # Wan needs 5 frames: a first causal chunk, then a 4-frame chunk.
     frames = 1 if "QwenImage21" in type(vae).__name__ else 5
     return torch.randn(1, channels, frames, 32, 32)
 
@@ -117,7 +113,7 @@ def test_bitwise_stock_and_one_clone_fewer_per_block(name):
     downs = sum(type(m).__name__.endswith("ResidualDownBlock") for m in patched.modules())
     ups = sum(type(m).__name__.endswith("ResidualUpBlock") for m in patched.modules())
     assert downs and ups and n == downs + ups
-    assert noclone.install(patched) == 0  # idempotent
+    assert noclone.install(patched) == 0
 
     x = _input(stock)
     s_latent, s_out, s_clones, s_calls = _run(stock, x)
@@ -150,7 +146,7 @@ def test_kill_switch_and_foreign_forward(monkeypatch):
 
 
 def test_fused_cuda_decoder_replaces_the_patched_up_block():
-    """``install_wan_vae`` skips instance forwards it did not set, except this module's up blocks."""
+    """install_wan_vae skips instance forwards it did not set, except noclone's up blocks."""
     source = (BACKEND / "core" / "inference" / "diffusion_vae_fused.py").read_text(encoding = "utf-8")
     tree = ast.parse(source)
     fn = next(

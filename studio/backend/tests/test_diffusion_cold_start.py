@@ -145,8 +145,7 @@ def test_recording_dedups_by_input_shape_and_ignores_unforced_calls():
 
 
 def test_a_detailer_pass_neither_compiles_a_whole_compiled_unet_nor_feeds_the_recorder():
-    """Detailer crops are box-dependent sizes: on a static whole-module compile each one was a fresh compile, and a
-    pending background compile recorded them as the shapes to build."""
+    """Detailer crops vary in size: they must not compile a whole-module net or feed the recorder."""
     counter = _Counter()
     net = _whole_compiled(counter)
     job = bg.arm(net)
@@ -363,8 +362,6 @@ class _UNet2DConditionModel(torch.nn.Module):
         ({"offload_policy": "group", "_hooked": True, "_offloaded_off": True}, False),
         ({"offload_policy": "group"}, True),
         ({"offload_policy": "model", "_hooked": True}, True),
-        # A per-block U-Net under model offload still compiles in the background; a render waits for it instead of
-        # parking it (test_diffusion_bg_compile_idle).
         ({"offload_policy": "model", "_hooked": True, "_yields": True}, True),
         ({"offload_policy": "group", "_hooked": True, "_yields": True}, True),
         ({"speed_mode": "max"}, False),
