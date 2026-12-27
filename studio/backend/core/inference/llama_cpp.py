@@ -17623,6 +17623,7 @@ _PROMPT_FREE_FLOORS = (
         fit_target = 864,
         hip_archs = frozenset({"gfx1201"}),
     ),
+    # Not 384: the ROCm driver uses up to 242 MiB that llama.cpp counts as free.
     _PromptFreeFloor(
         _QWEN4_ARCHS,
         _QWEN4_LONG_CTX_QUANTS[0],
