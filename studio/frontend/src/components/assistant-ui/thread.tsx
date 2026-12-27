@@ -4090,6 +4090,7 @@ const Composer: FC<{
   const draftEmpty = useAuiState(({ thread }) => thread.isEmpty && !thread.isLoading);
   const requestedThread =
     threadId == null || threadId === threadListItemRemoteId ? composerIdentity : threadId;
+  const inactivePane = useChatSplitStore((s) => !chatActive && s.split !== null);
   const dictationEntryDisabled = !chatActive;
   const audioUpload = useChatAudioUpload({
     owner: composerIdentity,
@@ -5672,7 +5673,7 @@ const Composer: FC<{
   // Fire the parked send once all waits clear, unless the composer was emptied. A late-dropped
   // image must land first or it attaches to the next draft.
   useEffect(() => {
-    if (hasPendingAttachments) return;
+    if (inactivePane || hasPendingAttachments) return;
     const liveThreadIsRunning =
       threadIsRunning || aui.thread().getState().isRunning;
     const answering = awaitsUserAnswer(aui.thread().getState().messages.at(-1));
@@ -5768,6 +5769,7 @@ const Composer: FC<{
     }
   }, [
     pendingSend,
+    inactivePane,
     hasPendingAttachments,
     indexingActive,
     threadScopedSettingsPending,
@@ -5865,34 +5867,33 @@ const Composer: FC<{
       notifyStudioDictationUnavailable();
     }
   }, [aui, audioUpload, composerIdentity, dictationEntryDisabled, threadListItemRemoteId]);
-  useEffect(
-    () =>
-      setMicAudioClipTarget({
-        add: (file) => aui.composer().addAttachment(file),
-        attached: () =>
-          aui
-            .composer()
-            .getState()
-            .attachments.flatMap((attachment) =>
-              attachment.file ? [attachment.file] : [],
-            ),
-      }),
-    [aui, composerIdentity],
-  );
-  useEffect(
-    () =>
-      setDictationComposer({
-        id: composerIdentity,
-        draftKey: () => draftKeyRef.current,
-        append: (transcript) => {
-          const composer = aui.composer();
-          composer.setText(
-            appendTranscript(composer.getState().text, transcript),
-          );
-        },
-      }),
-    [aui, composerIdentity],
-  );
+  useEffect(() => {
+    if (!chatActive) return;
+    const clearMic = setMicAudioClipTarget({
+      add: (file) => aui.composer().addAttachment(file),
+      attached: () =>
+        aui
+          .composer()
+          .getState()
+          .attachments.flatMap((attachment) =>
+            attachment.file ? [attachment.file] : [],
+          ),
+    });
+    const clearDictation = setDictationComposer({
+      id: composerIdentity,
+      draftKey: () => draftKeyRef.current,
+      append: (transcript) => {
+        const composer = aui.composer();
+        composer.setText(
+          appendTranscript(composer.getState().text, transcript),
+        );
+      },
+    });
+    return () => {
+      clearMic();
+      clearDictation();
+    };
+  }, [aui, chatActive, composerIdentity]);
   useEffect(() => {
     if (!chatActive) return;
     returnToDictation(
@@ -6098,6 +6099,11 @@ const Composer: FC<{
       preventDefault: () => void;
       stopPropagation?: () => void;
     }) => {
+      if (inactivePane) {
+        event.preventDefault();
+        submitIntentRef.current = "default";
+        return;
+      }
       // An ask_user choice is a reply, even when it reads like a command.
       cancelReplyRef.current = takeAskUserLiteralReply();
       const command = !cancelReplyRef.current;
@@ -6364,6 +6370,7 @@ const Composer: FC<{
     },
     [
       aui,
+      inactivePane,
       stageSelectionQuotes,
       canQueueAttachmentPrompt,
       canQueueCurrentPrompt,
@@ -6559,11 +6566,13 @@ const Composer: FC<{
   );
   const enhanceRunning = usePromptEnhanceRun((s) => s.running);
   const rightControlsDisabled =
+    inactivePane ||
     disabled ||
     !hasSendableContent ||
     isComposing ||
     enhanceRunning;
   const rightControlsQueueDisabled =
+    inactivePane ||
     disableQueue ||
     !(
       canQueueCurrentPrompt ||

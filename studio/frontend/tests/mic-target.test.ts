@@ -101,8 +101,10 @@ test("Compare and the adapter route only through the gate", () => {
     /if \(clipTarget && micRecordsForModel\(this\.chatId\)\) \{[\s\S]*?listenForAudioClip\(clipTarget\.add, room\);\s*discardClipWhenModelChanges\(session, useChatRuntimeStore\)/,
   );
   const thread = readSrc("components/assistant-ui/thread.tsx");
-  const register = thread.slice(thread.indexOf("setMicAudioClipTarget({"));
-  assert.match(register.slice(0, 700), /\[aui, composerIdentity\]/);
+  assert.match(
+    thread,
+    /if \(!chatActive\) return;\s*const clearMic = setMicAudioClipTarget\([\s\S]*?setDictationComposer\([\s\S]*?clearMic\(\);\s*clearDictation\(\);[\s\S]*?\[aui, chatActive, composerIdentity\]/,
+  );
 });
 
 test("a recorded clip is a WAV named for the attachment chip", () => {

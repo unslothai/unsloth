@@ -142,3 +142,10 @@ test("opening the second pane never replaces the base wrapper", () => {
     /\{splitShown \? \(\s*<div[^>]*data-chat-split-root/,
   );
 });
+
+test("a pane waiting for focus cannot send with the outgoing settings", () => {
+  const thread = readSrc("components/assistant-ui/thread.tsx");
+  assert.match(thread, /!chatActive && s\.split !== null/);
+  assert.match(thread, /const handleSubmit = useCallback\([^]*?if \(inactivePane\) \{\s*event\.preventDefault\(\);[^}]*return;/);
+  assert.match(thread, /if \(inactivePane \|\| hasPendingAttachments\) return;/);
+});
