@@ -71,7 +71,7 @@ function persist(): void {
     const arr = Array.from(deletedThreads.values());
     localStorage.setItem(TOMBSTONES_KEY, JSON.stringify(arr));
   } catch {
-    // ignore quota/serialization errors
+    // ignore quota errors
   }
 }
 

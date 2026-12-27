@@ -2533,6 +2533,11 @@
         "kind": "def",
         "signature": "stripped: str, enabled_tool_names"
       },
+      "no_answer_message": {
+        "decorators": [],
+        "kind": "def",
+        "signature": "*, limit_reached: bool, stopped: bool"
+      },
       "parse_tool_calls_from_text": {
         "decorators": [],
         "kind": "def",

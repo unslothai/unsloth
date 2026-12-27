@@ -261,7 +261,7 @@ jobs:
           if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = "1" ]; then
             bash .github/scripts/retry-with-apt-lock.sh sudo sh -c \
               'apt-get install -y --no-install-recommends apparmor-profiles || { apt-get update && apt-get install -y --no-install-recommends apparmor-profiles; }'
-            # The package ships the profile disabled, in extra-profiles; copy it in to load.
+            # The package ships the profile disabled, in extra-profiles.
             [ -f /etc/apparmor.d/bwrap-userns-restrict ] || sudo install -m 644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/ || true
             sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict || true
           fi
@@ -274,14 +274,14 @@ jobs:
       - name: Install backend test dependencies (CPU only)
         if: steps.plan.outputs.skip != 'true'
         env:
-          # unsafe-best-match picks across both indexes like pip --extra-index-url (checked by comparing pip freeze).
+          # unsafe-best-match picks across both indexes like pip --extra-index-url.
           UV_INDEX_STRATEGY: unsafe-best-match
           UV_COMPILE_BYTECODE: '1'
           UV_LINK_MODE: copy
           UV_CACHE_DIR: ${{ runner.temp }}/uv-cache
           # No uv.toml or user config may add indexes or change resolution.
           UV_NO_CONFIG: '1'
-          # Installed to a separate target, called by path, so uv stays off tests' PATH.
+          # Separate target keeps uv off the tests' PATH.
           UV: ${{ runner.temp }}/uv-tool/bin/uv
         run: |
           python -m pip install --upgrade pip
@@ -292,16 +292,16 @@ jobs:
             pyyaml jinja2 mammoth unpdf requests \
             'numpy<3' 'pytest<9.2' pytest-asyncio pytest-xdist pytest-timeout httpx \
             soundfile librosa
-          # pytest 9.2.0 breaks torch config reads after monkeypatch undo; a decode test needs soundfile, librosa.
+          # pytest 9.2.0 breaks torch config reads after monkeypatch undo.
           "$UV" pip install --system --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
             'torch>=2.4,<2.15' 'torchaudio<2.12'
           # Tracks pyproject.toml's cap.
           "$UV" pip install --system 'transformers>=4.51,<=5.27.1'
           # Without peft, core/inference importorskips silently skip; install after CPU torch.
           "$UV" pip install --system "$(grep -m1 -E '^peft==' studio/backend/requirements/extras-no-deps.txt)"
-          # torchao: pre-quant allowlist imports its tensor constructors; CPU-only is fine.
+          # The pre-quant allowlist imports torchao's tensor constructors.
           "$UV" pip install --system torchao
-          # usearch is not in studio.txt: using Studio's installer also tests that path.
+          # usearch: not in studio.txt; also tests Studio's installer.
           python studio/install_hnsw_prebuilt.py --strict --json
 
       - name: Collect the bubblewrap install
@@ -317,23 +317,10 @@ jobs:
         env:
           UNSLOTH_BACKEND_READS: ${{ github.event_name == 'schedule' && '1' || '' }}
         working-directory: studio/backend
-        # The one deselection needs a live llama.cpp process. The GPU-selection, KV-cache and
-        # CUDA-util tests mock torch.cuda and the device probe, so they run here on CPU torch.
-        #
-        # -n 4 verified order-independent (same failure set as serial).
-        #
-        # test_streaming_stripper is ignored here and run serially below.
-        # Wall-clock-bound files run isolated; the isolation guard catches new tight bounds.
-        #
-        # Outer `timeout` catches a wedged xdist controller that per-test --timeout cannot; SIGINT dumps the stuck frame.
-        # --timeout-method=thread: the default SIGALRM handler never runs while a test is blocked in C code (a lock,
-        # a collective, a native wait), so the shard sat at 99% until the outer timeout and named nothing. The thread
-        # method ends the worker, but under xdist its stack dump is lost, so faulthandler_timeout (fd 2, which reaches
-        # the log) dumps the stacks 30 s earlier. --max-worker-restart=0: a loadgroup/loadfile replacement worker is
-        # handed one work unit and never runs it (xdist 3.8), so a crash wedged the shard; now it fails, naming the test.
-        #
-        # The ignores from test_account_tool_confinement on read unsloth/ or unsloth_cli/; studio-cross-tests-ci.yml runs them.
-        # Shared selection lives here so every shard inherits one list; shards differ only in matrix.selection.
+        # Outer `timeout` catches a wedged xdist controller. Method thread: the SIGALRM handler
+        # never runs while blocked in C code; xdist loses its dump, so faulthandler_timeout dumps
+        # first. --max-worker-restart=0: a replacement worker never runs its unit (xdist 3.8).
+        # Ignores from test_account_tool_confinement on run in studio-cross-tests-ci.yml.
         run: |
           timeout --signal=INT --kill-after=60 1800 \
           python -m pytest ${{ matrix.selection }} -q -rs --tb=short -n 4 --dist loadgroup --max-worker-restart=0 --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
@@ -431,7 +418,7 @@ jobs:
             tests/test_diffusion_int8_cutlass_priced_race.py
 
       - name: Studio Hub tests
-        # Own process: hub conftest may install stubs and must not share a session with tests/.
+        # Own process: hub conftest may install stubs.
         if: matrix.scope == 'full' && matrix.shard == 'rest' && !steps.plan.outputs.skip
         working-directory: studio/backend
         run: |

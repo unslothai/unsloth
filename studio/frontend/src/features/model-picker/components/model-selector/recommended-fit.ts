@@ -187,7 +187,7 @@ export function fitsDevice(opts: {
   if (!anyBudget) return !budgetKnown;
   if (sizeBytes && sizeBytes > 0) {
     if (mediaLoad) {
-      // No RAM tier on a host pool: diffusion offload frees nothing there.
+      // Diffusion offload frees nothing on a host pool.
       return (
         classifyMediaGgufFit(
           sizeBytes,

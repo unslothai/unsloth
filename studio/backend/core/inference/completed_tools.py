@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 from core.inference.context_window import compact_completed_tool_arguments
+from core.inference.tool_loop_controller import own_output
 
 
 def with_tool_receipts(messages, fitted, tokens, limit, count_tokens):
@@ -77,6 +78,8 @@ def with_tool_receipts(messages, fitted, tokens, limit, count_tokens):
         ):
             continue
         pair, _ = compact_completed_tool_arguments([assistant, reply])
+        if len(body) > 384:
+            body = own_output(body)
         if len(body) > 384:
             spill = body.rfind(".unsloth_tool_output/")
             tail = body[spill : spill + 160] if 192 <= spill < len(body) - 160 else body[-160:]

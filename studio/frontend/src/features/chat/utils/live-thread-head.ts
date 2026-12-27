@@ -35,7 +35,7 @@ export function registerLiveThreadView(view: LiveThreadView): () => void {
   };
 }
 
-// The branch picker moves the head only in memory, not in storage.
+// The branch picker moves the head only in memory.
 function liveThreadState(threadId: string) {
   for (const view of views) {
     try {
@@ -44,7 +44,7 @@ function liveThreadState(threadId: string) {
       if (item.id !== view.threads().getState().mainThreadId) continue;
       return view.thread().getState();
     } catch {
-      // A view torn down mid-switch has no thread.
+      // No thread mid-switch.
     }
   }
   return null;

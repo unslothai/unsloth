@@ -47,7 +47,7 @@ const ZOOM_CODES = new Set([
   "Numpad0",
 ]);
 
-// Digits keep shortcuts: some layouts type "+" with Shift+digit; Windows/Linux use Ctrl+Shift+1-9.
+// Some layouts type "+" with Shift+digit; Windows/Linux use Ctrl+Shift+1-9.
 function keepsShortcut(code: string): boolean {
   return ZOOM_CODES.has(code) || code.startsWith("Digit");
 }

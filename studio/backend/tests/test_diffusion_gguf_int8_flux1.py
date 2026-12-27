@@ -33,7 +33,7 @@ from .test_diffusion_gguf_int8_real_load import (
 
 DIM, HIDDEN = 512, 32
 Q4 = gguf.GGMLQuantizationType.Q4_0
-# Every attention and MLP layer of the blocks. The modulations and the layers outside the blocks stay 16-bit.
+# Modulations and layers outside the blocks stay 16-bit.
 IN_DOUBLE = {
     *(f"attn.{n}" for n in ("to_q", "to_k", "to_v", "to_out.0")),
     *(f"attn.{n}" for n in ("add_q_proj", "add_k_proj", "add_v_proj", "to_add_out")),
@@ -61,13 +61,13 @@ def _transformer(guided):
 
 
 def _write_gguf(path, model):
-    """With the layer names of diffusers: its converter for the names of the real files knows only the full width."""
+    """diffusers layer names: its converter for real files knows only the full width."""
     writer = gguf.GGUFWriter(str(path), "flux")
     for name, value in model.state_dict().items():
         value = value.detach().float().numpy()
         if (
             "transformer_blocks." in name and value.ndim == 2
-        ):  # the modulations too, as in the real files
+        ):  # modulations too, as in the real files
             writer.add_tensor(name, gguf.quants.quantize(value, Q4), raw_dtype = Q4)
         else:
             writer.add_tensor(name, value.astype(np.float32))

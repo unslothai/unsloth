@@ -34,14 +34,14 @@ export async function confirmedSdxlCheckpoints(
           if (typeof verdict === "boolean") verdicts.set(filename, verdict);
         }
       } catch {
-        // Failed header reads stay retryable.
+        // Stays retryable.
       }
     }));
   }
   return candidates.filter(({ filename }) => verdicts.get(filename) === true);
 }
 
-// Without this, offline Run falls back to a pipeline pick.
+// Else offline Run falls back to a pipeline pick.
 const STORAGE_KEY = "unsloth.hub.sdxlCheckpoints";
 const MAX_REPOS = 50;
 
@@ -66,7 +66,7 @@ export function rememberSdxlCheckpoints(repoId: string, files: ImageCheckpointFi
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   } catch {
-    // Full or disabled storage: online discovery works.
+    // No storage: online works.
   }
 }
 

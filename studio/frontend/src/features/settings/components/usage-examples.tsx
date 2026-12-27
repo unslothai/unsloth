@@ -714,7 +714,7 @@ export function UsageExamples({
         setDetectedAgents(info.detected);
       })
       .catch(() => {
-        // Best-effort: keep the default agent list; the user can pick manually.
+        // Keep the default agent list.
       })
       .finally(() => {
         if (!cancelled) setAgentsLoaded(true);

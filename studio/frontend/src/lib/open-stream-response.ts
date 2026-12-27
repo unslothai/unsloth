@@ -7,7 +7,6 @@ export type StreamFetcher = (
   options?: { retryNetworkErrors?: boolean },
 ) => Promise<Response>;
 
-/** POST as quick tunnels hold streamed GETs. GET retry on 405, not 404, is for older loopback backends. */
 export async function openStreamResponse(
   fetcher: StreamFetcher,
   url: string,

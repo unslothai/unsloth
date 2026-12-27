@@ -3,66 +3,29 @@
 
 import { Switch } from "@/components/ui/switch";
 import { useT } from "@/i18n";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
-  type ManagedProviderUrlSettings,
   loadManagedProviderUrls,
   updateManagedProviderUrls,
 } from "../api/managed-provider-urls";
 import { isSettingsRouteAbsent } from "../api/settings-route-absent";
+import { useServerSetting } from "../hooks/use-server-setting";
 import { SettingsRow } from "./settings-row";
 import { SettingsSection } from "./settings-section";
 
 // Owner only: rendered from the Accounts tab.
 export function ManagedProviderUrlsSection() {
   const t = useT();
-  const [settings, setSettings] = useState<ManagedProviderUrlSettings | null>(
-    null,
-  );
-  const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
   const [absent, setAbsent] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    void loadManagedProviderUrls()
-      .then((loaded) => {
-        if (cancelled) return;
-        setSettings(loaded);
-        setError(null);
-      })
-      .catch((loadError) => {
-        if (cancelled) return;
-        if (isSettingsRouteAbsent(loadError)) {
-          setAbsent(true);
-          return;
-        }
-        setError(
-          loadError instanceof Error
-            ? loadError.message
-            : t("settings.general.managedProviderUrls.loadError"),
-        );
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [t]);
-
-  const save = async (allowed: boolean) => {
-    setSaving(true);
-    setError(null);
-    try {
-      setSettings(await updateManagedProviderUrls(allowed));
-    } catch (saveError) {
-      setError(
-        saveError instanceof Error
-          ? saveError.message
-          : t("settings.general.managedProviderUrls.saveError"),
-      );
-    } finally {
-      setSaving(false);
-    }
-  };
+  const { settings, error, saving, save } = useServerSetting({
+    load: () =>
+      loadManagedProviderUrls().catch((cause) => {
+        if (isSettingsRouteAbsent(cause)) setAbsent(true);
+        throw cause;
+      }),
+    loadError: t("settings.general.managedProviderUrls.loadError"),
+    saveError: t("settings.general.managedProviderUrls.saveError"),
+  });
 
   if (absent) return null;
 
@@ -97,7 +60,9 @@ export function ManagedProviderUrlsSection() {
         <Switch
           checked={settings?.allowed ?? false}
           disabled={!settings || saving || settings.lockedByEnvironment}
-          onCheckedChange={(allowed) => void save(allowed)}
+          onCheckedChange={(allowed) =>
+            void save(() => updateManagedProviderUrls(allowed))
+          }
         />
       </SettingsRow>
     </SettingsSection>
