@@ -35,12 +35,12 @@ class LoadKey:
 
 
 def encoder_stamps(paths: Iterable[str]) -> Optional[dict]:
-    """None when one of them cannot be read: such a load is never kept."""
+    """None when one cannot be read: such a load is never kept. No st_ino: some network drives renumber."""
     try:
         stats = {path: os.stat(path) for path in paths}
     except (OSError, ValueError):
         return None
-    return {path: (st.st_ino, st.st_size, st.st_mtime_ns) for path, st in stats.items()}
+    return {path: (st.st_size, st.st_mtime_ns) for path, st in stats.items()}
 
 
 def _others_mib(ordinal: Optional[int]) -> Optional[int]:

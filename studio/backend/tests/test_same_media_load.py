@@ -239,6 +239,7 @@ def test_replacing_a_discovered_encoder_loads(client, engine, tmp_path):  # noqa
     assert engine._load_token == 1
     new = tmp_path / "update.safetensors"
     new.write_bytes(b"other")
+    os.utime(new, ns = (1, 1))
     new.replace(encoder)
     _load(client)
     assert engine._load_token == 2
