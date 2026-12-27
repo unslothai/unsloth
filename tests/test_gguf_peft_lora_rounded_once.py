@@ -147,8 +147,10 @@ def test_which_cards_join_in_evaluation(arch, rocm, switch, joins, monkeypatch):
     monkeypatch.delenv("UNSLOTH_GGUF_EVAL_LORA_FIRST", raising = False)
     if switch is not None:
         monkeypatch.setenv("UNSLOTH_GGUF_EVAL_LORA_FIRST", switch)
+    gp._timed_radeon.cache_clear()
     assert gp._eval_joins_lora.__wrapped__(torch.device("cuda", 0)) is joins
     assert gp._eval_joins_lora.__wrapped__(torch.device("cpu")) is False
+    gp._timed_radeon.cache_clear()
 
 
 @pytest.mark.parametrize("permute", [False, True])

@@ -267,23 +267,11 @@ def _inference_ops(device):
     return gguf_eager_ops() if _timed_radeon(device) else gguf_ops()
 
 
-# Radeon chips that were timed: outside training the LoRA joins the base product before it is rounded.
-_EVAL_LORA_ARCHS = ("gfx1151", "gfx1201")
-
-
 @functools.cache
 def _eval_joins_lora(device):
-    if not _ON_ROCM or device.type != "cuda":
-        return False
-    if os.environ.get("UNSLOTH_GGUF_EVAL_LORA_FIRST", "1").strip().lower() in (
-        "0",
-        "false",
-        "no",
-        "off",
-    ):
-        return False
-    arch = str(getattr(torch.cuda.get_device_properties(device), "gcnArchName", "") or "")
-    return arch.split(":")[0].strip().lower() in _EVAL_LORA_ARCHS
+    """Outside training the LoRA joins the base product before it is rounded."""
+    switch = os.environ.get("UNSLOTH_GGUF_EVAL_LORA_FIRST", "1").strip().lower()
+    return switch not in ("0", "false", "no", "off") and _timed_radeon(device)
 
 
 def _token_in_one_launch(module, x, bias):
