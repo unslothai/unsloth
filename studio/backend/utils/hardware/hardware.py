@@ -7818,7 +7818,6 @@ def rocm_ordinals_without_torch_kernels() -> set[int]:
 
 
 def rocm_gpu_ids_without_torch_kernels() -> set[int]:
-    # Renumbering invalidates only the physical mapping, not torch's own ordinals.
     if _rocm_device_ordinal_active() or _rocm_visibility_masks_are_stacked():
         return set()
     gaps = rocm_ordinals_without_torch_kernels()
@@ -7833,7 +7832,6 @@ def rocm_gpu_ids_without_torch_kernels() -> set[int]:
             return set()
         if len(gaps) < count:
             return {physical_ids[o] for o in gaps}
-        # Never hide every device from training (silent CPU fallback).
         logger.warning(
             "The installed PyTorch build has no kernels for any GPU on this host "
             "(built for %s); leaving device selection alone.",

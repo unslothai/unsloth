@@ -660,7 +660,7 @@ def _ordinals_without_torch_kernels() -> set[int]:
     try:
         from utils.hardware import hardware as hw
         return hw.rocm_ordinals_without_torch_kernels() if hw.IS_ROCM else set()
-    except Exception:  # noqa: BLE001 -- unreadable coverage must not change placement
+    except Exception:  # noqa: BLE001
         return set()
 
 
@@ -669,7 +669,6 @@ def rocm_card_with_torch_kernels() -> Optional[int]:
     if not missing:
         return None
     if 0 not in missing:
-        # A pooled worker may still be pinned to an uncovered card.
         return 0
     try:
         import torch
@@ -681,7 +680,7 @@ def rocm_card_with_torch_kernels() -> Optional[int]:
         discrete = [o for o in covered if device_integrated_status(o) is False]
         ranked = _rank_by_free_vram(discrete or covered)
         return ranked[0] if ranked else None
-    except Exception:  # noqa: BLE001 -- automatic placement falls back to the current device
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -693,7 +692,7 @@ def refuse_card_without_torch_kernels(ordinal: Optional[int]) -> None:
     try:
         import torch
         index = int(torch.cuda.current_device()) if ordinal is None else int(ordinal)
-    except Exception:  # noqa: BLE001 -- no readable card to refuse
+    except Exception:  # noqa: BLE001
         return
     if index in missing:
         from utils.hardware.hardware import torch_kernels_refusal

@@ -7335,7 +7335,6 @@ class DiffusionBackend:
         gguf_filename: Optional[str] = None,
         has_lora: bool = False,
     ) -> None:
-        """Raises for a card torch cannot run on or an impossible explicit precision; call before taking the GPU."""
         refuse_card_without_torch_kernels(gpu_ordinal)
         from .diffusion_nvfp4_flag import refuse_disabled_nvfp4
 

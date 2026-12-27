@@ -13,7 +13,6 @@ from core.inference import host_pinning, media_locality
 from utils.hardware import hardware as hw
 
 GIB = 1024**3
-# get_arch_list() of AMD's multi-arch wheel names every arch; only the installed packs carry kernels.
 ARCH_LIST = (
     "gfx1030 gfx1031 gfx1032 gfx1034 gfx1035 gfx1036 gfx1100 gfx1101 gfx1102 gfx1103".split()
 )
