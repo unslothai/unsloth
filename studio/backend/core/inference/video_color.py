@@ -83,7 +83,7 @@ def hdr_transfer(stream: Any) -> int:
 
 @contextlib.contextmanager
 def filter_graph() -> Any:
-    """Emptied on exit: PyAV 18.1.1+ cycles keep FFmpeg threads alive until GC."""
+    """Emptied on exit: PyAV 18.1.1+ cycles hold FFmpeg threads until GC."""
     import av.filter
 
     graph = av.filter.Graph()
@@ -138,7 +138,7 @@ def sdr_image(image: Any, stream: Any) -> Any:
 
     import av
 
-    # Popped while in use, so another thread builds its own and a failed graph is dropped.
+    # Popped during use: other threads build their own and a failed graph is dropped.
     key = (os.getpid(), transfer, *image.size)
     held, count = _idle_graph.pop(key, None) or (_hdr_graph(*key[1:]), 0)
     frame = av.VideoFrame.from_image(image.convert("RGB"))
@@ -153,9 +153,9 @@ def sdr_image(image: Any, stream: Any) -> Any:
 
 def copy_color_tags(source: Any, target: Any) -> None:
     if not str(getattr(source, "pix_fmt", None) or "").startswith("yuv"):
-        return  # A "gbr" matrix label on yuv420p breaks the VP9 encoder.
+        return  # A "gbr" matrix tag on yuv420p breaks the VP9 encoder.
     names = ["color_primaries", "color_trc", "colorspace"]
-    # PyAV 15.1 turns full-range yuvj into limited range.
+    # PyAV 15.1 makes full-range yuvj limited.
     if getattr(source, "color_range", None) != _RANGE_JPEG:
         names.append("color_range")
     for name in names:

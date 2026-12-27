@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Export jobs started over MCP. Loading a checkpoint and exporting it can take many minutes, longer than an agent waits on one tool call, so export_model runs them as a background task in the job store and get_job reports on it. Jobs are keyed by account, and an id from another account reads as unknown."""
+"""A background job: exports can outlast a tool call. Another account's job id reads as unknown."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ def _evict() -> None:
 
 
 def output_name(path: Any) -> Optional[str]:
-    """An export's output as the agent may see it: relative to Unsloth Studio's exports folder, or just its name."""
+    """Relative to Unsloth Studio's exports folder, or just the name."""
     if not isinstance(path, str) or not path:
         return None
     if not (path.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:[\\/]", path)):
@@ -65,5 +65,4 @@ def jobs_of(account_id: str) -> list[ExportJob]:
 
 
 def _reset() -> None:
-    """Test hook."""
     STORE.reset()

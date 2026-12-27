@@ -15,6 +15,7 @@ import pytest
 from core.inference import diffusion_engine_router as router
 from core.inference import sd_cpp_backend, sd_cpp_engine, video_minimax_h3
 from core.inference import video as video_mod
+from core.inference.llama_cpp import LlamaCppBackend
 
 REPO = "unsloth/MiniMax-H3-GGUF"
 FILE = "minimax_h3_fl2va_pruned-Q4_K.gguf"
@@ -73,6 +74,7 @@ def pc(monkeypatch, tmp_path):
         return str(binary)
 
     monkeypatch.setattr(sd_cpp_engine, "find_sd_cpp_binary", lambda: None)
+    monkeypatch.setattr(LlamaCppBackend, "_run_vulkan_probe", staticmethod(lambda *_a: []))
     monkeypatch.setattr(sd_cpp_backend, "ensure_sd_cpp_binary", _ensure)
     monkeypatch.setattr(
         sd_cpp_backend,
@@ -118,7 +120,7 @@ def pc(monkeypatch, tmp_path):
             token = None,
             cancel_event = threading.Event(),
             repo_id = REPO,
-            gguf_filename = FILE,
+            gguf_filename = kwargs.pop("gguf_filename", FILE),
             **kwargs,
         )
         return backend
@@ -345,3 +347,113 @@ def test_the_route_asks_the_whole_ram_before_it_claims_the_card(pc, tmp_path, ra
     pc.monkeypatch.setattr(host_memory, "host_ram_capacity_mib", lambda: ram_gb << 10)
     pc.monkeypatch.setattr(psutil, "swap_memory", lambda: types.SimpleNamespace(total = 2 << 30))
     assert video_mod.h3_gguf_takes_vulkan_card(REPO, FILE) is takes
+
+
+DEFAULT = "minimax_h3_fl2va_pruned-UD-Q3_K_XL.gguf"
+
+
+@pytest.fixture
+def pc_32gb(pc, tmp_path):
+    import psutil
+
+    from core.inference import gpu_residency, sd_cpp_args
+    from utils import host_memory
+
+    names = (
+        DEFAULT,
+        video_minimax_h3.h3_text_encoder_filename(DEFAULT),
+        video_minimax_h3.H3_VIDEO_VAE,
+        video_minimax_h3.H3_AUDIO_VAE,
+    )
+    sizes = dict(zip((Path(n).name for n in names), (8.90, 16.97, 4.85, 0.56)))
+    held = lambda name: tmp_path / Path(name).name  # noqa: E731
+    size_of = os.path.getsize
+    patch = pc.monkeypatch.setattr
+    pc.monkeypatch.setitem(globals(), "_HELP", _HELP + "  --mmap\n")
+    pc.monkeypatch.delenv(sd_cpp_args.SD_CPP_MMAP_ENV, raising = False)
+    patch(sys, "platform", "linux")
+    patch(router, "image_install_accelerator", lambda _backend: "vulkan")
+    patch(sd_cpp_args, "vulkan_pageable_offload", lambda _binary: True)
+    patch(sd_cpp_backend, "_LAST_DEVICE_LISTING", {})
+    patch(gpu_residency, "_cached_pick", lambda _r, n: str(held(n)) if held(n).exists() else None)
+    patch(
+        video_mod.os.path,
+        "getsize",
+        lambda p: int(sizes[Path(p).name] * 2**30) if Path(p).name in sizes else size_of(p),
+    )
+    patch(host_memory, "host_ram_capacity_mib", lambda: 32 << 10)
+    patch(psutil, "swap_memory", lambda: types.SimpleNamespace(total = 2 << 30))
+    patch(video_minimax_h3, "h3_native_host_budgets", lambda: (28 << 30, 0))
+    patch(video_minimax_h3, "amdgpu_gtt_reading", lambda *_a: (15 << 30, True))
+
+    def restart():
+        sd_cpp_backend._LAST_DEVICE_LISTING.clear()
+        video_mod._h3_vulkan_ram_short.clear()
+
+    pc.restart = restart
+    pc.download = lambda: [held(n).write_bytes(b"x") for n in names]
+    pc.takes = lambda: video_mod.h3_gguf_takes_vulkan_card(REPO, DEFAULT, new_load = True)
+    return pc
+
+
+@pytest.mark.parametrize("listing", [RX5700, BOTH], ids = ["rx5700xt", "beside_ryzen_graphics"])
+def test_the_second_load_stays_on_the_card_that_reads_the_files_from_disk(pc_32gb, listing):
+    for restarted in (False, False, True):
+        if restarted:
+            pc_32gb.restart()
+        backend = pc_32gb.load(listing, gguf_filename = DEFAULT)
+        assert backend.status()["device"] == "vulkan"
+        assert "--mmap" in backend._state.pipe.offloaded_flags
+        assert pc_32gb.takes() is True
+
+
+def test_graphics_that_share_the_ram_keep_the_processor_after_a_restart(pc_32gb):
+    assert pc_32gb.load(HALO, gguf_filename = DEFAULT).status()["device"] == "cpu"
+    pc_32gb.restart()
+    assert pc_32gb.takes() is False
+    assert pc_32gb.load(HALO, gguf_filename = DEFAULT).status()["device"] == "cpu"
+
+
+def test_a_load_refused_for_little_free_ram_is_tried_again_once_there_is_more(pc_32gb):
+    budgets = lambda gb: pc_32gb.monkeypatch.setattr(  # noqa: E731
+        video_minimax_h3, "h3_native_host_budgets", lambda: (gb << 30, 0)
+    )
+    budgets(1)
+    assert pc_32gb.load(RX5700, gguf_filename = DEFAULT).status()["device"] == "cpu"
+    assert pc_32gb.takes() is False
+    budgets(28)
+    assert pc_32gb.takes() is True
+    assert pc_32gb.load(RX5700, gguf_filename = DEFAULT).status()["device"] == "vulkan"
+
+
+@pytest.mark.parametrize("engine", [None, "cpu"])
+@pytest.mark.parametrize(
+    "name,shares_ram,known,takes",
+    [
+        ("AMD Radeon RX 5700 XT", False, True, True),
+        ("AMD Radeon 780M Graphics", True, True, False),
+        ("AMD Radeon RX 5700 XT", False, False, False),
+        ("Intel(R) Arc(TM) A770 Graphics", False, True, False),
+    ],
+)
+def test_without_our_vulkan_engine_the_chat_engine_knows_the_card(
+    pc_32gb, engine, name, shares_ram, known, takes
+):
+    pc_32gb.download()
+    if engine:
+        pc_32gb.install(accelerator = engine)
+    row = {"name": name, "is_igpu": shares_ram, "type_known": known}
+    pc_32gb.monkeypatch.setattr(
+        LlamaCppBackend, "_run_vulkan_probe", staticmethod(lambda *_a: [row])
+    )
+    assert pc_32gb.takes() is takes
+
+
+def test_the_load_request_never_waits_for_an_engine_install(pc_32gb):
+    pc_32gb.load(RX5700, gguf_filename = DEFAULT)
+    pc_32gb.restart()
+    pc_32gb.monkeypatch.setattr(sd_cpp_backend, "_tree_installing", True)
+    waited = []
+    pc_32gb.monkeypatch.setattr(sd_cpp_backend, "_tree_reader", waited.append)
+    assert pc_32gb.takes() is False
+    assert waited == []

@@ -140,11 +140,42 @@ def _connection():
         conn.execute("""CREATE TABLE IF NOT EXISTS learned_memory (
             scope TEXT PRIMARY KEY, project_id TEXT REFERENCES chat_projects(id) ON DELETE CASCADE,
             revision INTEGER NOT NULL, entries TEXT NOT NULL)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS learned_memory_snapshots (
+            thread_id TEXT PRIMARY KEY REFERENCES chat_threads(id) ON DELETE CASCADE,
+            snapshot TEXT NOT NULL)""")
         conn.commit()
         return conn
     except Exception:
         conn.close()
         raise
+
+
+def _load_snapshot(thread_id, conn = None):
+    own_connection = conn is None
+    if own_connection:
+        conn = _connection()
+    try:
+        row = conn.execute(
+            "SELECT snapshot FROM learned_memory_snapshots WHERE thread_id=?", (thread_id,)
+        ).fetchone()
+        stored = json.loads(row["snapshot"]) if row else None
+        return stored if isinstance(stored, dict) else None
+    except (sqlite3.Error, ValueError):
+        return None
+    finally:
+        if own_connection:
+            conn.close()
+
+
+def _save_snapshot(conn, thread_id, snapshot):
+    try:
+        conn.execute(
+            "INSERT INTO learned_memory_snapshots VALUES (?,?) ON CONFLICT(thread_id) DO UPDATE SET snapshot=excluded.snapshot",
+            (thread_id, json.dumps(snapshot)),
+        )
+        conn.commit()
+    except sqlite3.Error:
+        pass
 
 
 def _scope_state(
@@ -400,6 +431,8 @@ def context(
     context_length = 4096,
     thread = None,
     query = "",
+    *,
+    persist = False,
 ):
     scheduled = thread
     if scheduled is not None:
@@ -442,6 +475,38 @@ def context(
             return dict(text = "", omitted = 0, status = status, facts = [], saved_here = [])
         budget = max(0, min(context_length // 16, configured))
         compact = budget < 256
+        # A scheduled task must not overwrite the target chat's prompt cache.
+        cache_id = thread_id if scheduled is None else None
+        stored = _load_snapshot(cache_id, conn) if cache_id else None
+        key = dict(scopes = list(revisions), project = project, profile = profile, retrieval = retrieval)
+        # Only a matching search may reuse ranked facts. The settings preview has
+        # no query and should show the last selection, rechecked for eligibility.
+        if query or persist:
+            key["query"] = (
+                sha256(query.encode()).hexdigest()
+                if retrieval and query and not memory_store._memory_intent(query)
+                else None
+            )
+        if stored and any(stored.get(name) != value for name, value in key.items()):
+            stored = None
+
+        def remember(block):
+            if persist and cache_id:
+                entry = dict(
+                    **key,
+                    budget = budget,
+                    size = len(block["text"].encode()),
+                    ids = [memory_store.fact_id(fact) for fact in block["facts"]],
+                    omitted = block["omitted"],
+                    can_lookup = block.get("can_lookup", False),
+                )
+                if (
+                    not stored
+                    or stored.get("ids") != entry["ids"]
+                    or stored.get("size") != entry["size"]
+                ):
+                    _save_snapshot(conn, cache_id, entry)
+
         if retrieval or profile != memory_store.DEFAULT_PROFILE:
             try:
                 structured = memory_store.context_block(
@@ -452,14 +517,17 @@ def context(
                     profile = profile,
                     thread_id = thread_id,
                     compact = compact,
+                    snapshot = stored,
                 )
-                if structured.pop("can_lookup", False):
+                if structured.get("can_lookup"):
                     # Structured records can change without touching the legacy blob.
                     snapshot.lookup_revisions = {
                         scope: _scope_state(conn, project_id, profile, structured = True)[0]
                         for scope, project_id in scopes
                     }
                     snapshot.structured_lookup = True
+                remember(structured)
+                structured.pop("can_lookup", None)
                 structured["status"] = status
                 return structured
             except (sqlite3.Error, OSError, ValueError):
@@ -478,13 +546,20 @@ def context(
             )
             for (scope, state), (kind, project_id) in zip(blocks, scopes)
         ]
+        legacy = _legacy_context(blocks, thread_id, budget, compact, stored)
+        remember(legacy)
+        if legacy.pop("can_lookup", False):
+            snapshot.lookup_revisions = revisions
+        return legacy
     finally:
         conn.close()
+
+
+def _legacy_context(blocks, thread_id, budget, compact, stored):
     # Bytes, not tokens: a UTF-8 byte never undercounts a token.
     prefix = memory_store.context_prefix(compact)
     suffix = "</remembered_facts>"
-    room = max(0, budget - len((prefix + suffix).encode()))
-    selected, saved_here, omitted = [], [], 0
+    saved_here = []
     pools = []
     for scope, (_, entries) in blocks:
         pool = []
@@ -494,11 +569,33 @@ def context(
             fact = dict(scope = scope, key = key, value = entry["value"])
             if entry.get("source_thread_id") == thread_id:
                 saved_here.append(fact)
-            value = memory_store.fact_json(fact["value"])
-            line = f"{scope}.{key}: {value}\n"
-            pool.append((fact, line))
+            pool.append((fact, memory_store.fact_line(fact)))
         pools.append(pool)
-    allowances = [room // len(pools)] * len(pools)
+    if stored:
+        restored = memory_store.restore_selection(
+            stored,
+            (fact for pool in pools for fact, _ in pool),
+            budget,
+            sum(map(len, pools)),
+            saved_here,
+        )
+        if restored is not None:
+            return restored
+    room = max(0, budget - len((prefix + suffix).encode()))
+    selected, omitted = _select_facts(pools, room)
+    return dict(
+        text = prefix + "".join(line for _, line in selected) + suffix if selected else "",
+        omitted = omitted,
+        can_lookup = bool(omitted),
+        status = "enabled",
+        facts = [fact for fact, _ in selected],
+        saved_here = saved_here,
+    )
+
+
+def _select_facts(pools, room):
+    selected, omitted = [], 0
+    allowances = [room // len(pools)] * len(pools) if pools else []
     leftovers = []
     for pool, allowance in zip(pools, allowances):
         used = 0
@@ -517,15 +614,7 @@ def context(
             room -= cost
         else:
             omitted += 1
-    if omitted:
-        snapshot.lookup_revisions = revisions
-    return dict(
-        text = prefix + "".join(line for _, line in selected) + suffix if selected else "",
-        omitted = omitted,
-        status = status,
-        facts = [fact for fact, _ in selected],
-        saved_here = saved_here,
-    )
+    return selected, omitted
 
 
 def _lookup_entries(snapshot, scope, project_id):
@@ -760,7 +849,7 @@ TOOL = {
 
 
 def apply_to_request(payload, resident_context_length = None):
-    from models.inference import ChatMessage
+    from models.inference import ChatCompletionRequest, ChatMessage
 
     _snapshot.set(None)
     limits = (
@@ -780,17 +869,25 @@ def apply_to_request(payload, resident_context_length = None):
     if scheduled is None and _caller_may_use():
         dreaming.admit_turn(thread_id, getattr(payload, "user_message_id", None))
     try:
-        block = context(thread_id, limit, scheduled, query = query)
+        block = context(
+            thread_id,
+            limit,
+            scheduled,
+            query = query,
+            persist = isinstance(payload, ChatCompletionRequest),
+        )
     except TypeError as error:
         # Older callers and tests replace ``context`` with a three-argument
         # function. The query only improves ranking, so fall back rather than
         # break the injection path outright.
-        if (
-            error.__traceback__.tb_next is not None
-            or "unexpected keyword argument 'query'" not in str(error)
-        ):
+        if error.__traceback__.tb_next is not None:
             raise
-        block = context(thread_id, limit, scheduled)
+        if "unexpected keyword argument 'persist'" in str(error):
+            block = context(thread_id, limit, scheduled, query = query)
+        elif "unexpected keyword argument 'query'" in str(error):
+            block = context(thread_id, limit, scheduled)
+        else:
+            raise
     messages = list(payload.messages or [])
     selected_text = block["text"]
     if block.get("status") == "enabled" and scheduled is None:

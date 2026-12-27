@@ -86,7 +86,7 @@ _recorded_master_lock = threading.Lock()
 
 
 def _studio_root_without_master() -> Path:
-    """Excludes the master root, so the note reader never recurses into studio_root()."""
+    """Excludes the master root so the note reader never recurses into studio_root()."""
     override = (os.environ.get("UNSLOTH_STUDIO_HOME") or "").strip()
     if not override:
         override = (os.environ.get("STUDIO_HOME") or "").strip()
@@ -342,7 +342,6 @@ def _windows_documents_dir() -> Path | None:
             winreg.HKEY_CURRENT_USER,
             r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
         ) as key:
-            # "Personal" is Documents.
             value, kind = winreg.QueryValueEx(key, "Personal")
     except OSError:
         return None
@@ -417,7 +416,7 @@ def _mkdir(path: Path) -> Path:
 
 
 class RetiredAccountError(RuntimeError):
-    """Raised for a write to an account whose private roots are retired."""
+    """Raised on writes to an account with retired roots."""
 
 
 root_retirement_lock = threading.RLock()
@@ -569,7 +568,7 @@ def _hermes_root() -> Path:
 
 
 def hermes_model_dirs() -> list[Path]:
-    """Also scans the native home, since `unsloth start hermes` points HERMES_HOME at a throwaway dir."""
+    """Also scans the native home, as `unsloth start hermes` points HERMES_HOME at a throwaway dir."""
     return _existing_dirs(
         [_hermes_root() / "models", _hermes_native_home() / "models"],
         resolve = False,
@@ -608,7 +607,7 @@ def _omlx_configured_dirs(base: Path) -> list[str]:
 
 
 def omlx_model_dirs() -> list[Path]:
-    """Drops the LM Studio folder to avoid a double scan, but keeps HF cache roots."""
+    """Drops the LM Studio folder to avoid double scans, but keeps HF cache roots."""
     base = _omlx_base_path()
     env_dirs = [d.strip() for d in os.environ.get("OMLX_MODEL_DIR", "").split(",") if d.strip()]
     candidates: list[str | Path] = env_dirs or _omlx_configured_dirs(base) or [base / "models"]
@@ -669,7 +668,7 @@ def _portable_cache_defaults(root: Path) -> dict[str, str]:
 
 
 def _triton_cache_defaults(root: Path) -> dict[str, str]:
-    """Pins these, not TRITON_HOME, which would also move ~/.triton/override and silently drop kernel overrides."""
+    """Not TRITON_HOME: it would also move ~/.triton/override, silently dropping kernel overrides."""
     if (os.environ.get("TRITON_HOME") or "").strip():
         return {}
     return {
@@ -823,7 +822,7 @@ def _torch_version_fields() -> dict[str, str]:
 
 
 def _torch_accelerator_tag(fields: dict[str, str]) -> str:
-    """Tags ROCm/XPU too, unlike cpp_extension; hip first, as torch main does."""
+    """Tags ROCm/XPU too; hip first, as torch main does."""
     for field, prefix in (("hip", "rocm"), ("cuda", "cu"), ("xpu", "xpu")):
         value = fields.get(field)
         if not value or value == "None":
@@ -866,7 +865,7 @@ _TOOLCHAIN_PATH_KEYS = frozenset(
 
 
 def _usable_dir(value: str) -> bool:
-    """Write probe: a read-only dir passes makedirs(exist_ok) yet fails every later write."""
+    """Write probe: a read-only dir passes makedirs(exist_ok) yet fails later writes."""
     try:
         if not Path(value).is_dir():
             return False
@@ -1204,7 +1203,7 @@ def resolve_under_root(
     root: Path,
     strip_prefixes: tuple[str, ...] = (),
 ) -> Path:
-    """Absolute paths are accepted only if under root, so re-resolving is idempotent."""
+    """Absolute paths only if under root, so re-resolving is idempotent."""
     if not path_value or not str(path_value).strip():
         return root
 
@@ -1325,7 +1324,7 @@ def dataset_files_in_dir(directory: Path, splits: tuple[str, ...] = TRAIN_SPLITS
 
 
 def _refuse_network_share_dataset(raw: str) -> None:
-    """Refuse before realpath(): that alone makes Windows sign in to the share's host (NTLM)."""
+    """Refuse before realpath(): it makes Windows sign in to the share's host (NTLM)."""
     from utils.datasets.remote_images import is_network_share
     if is_network_share(raw) and not any(
         is_network_share(str(root))

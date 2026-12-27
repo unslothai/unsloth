@@ -8,6 +8,7 @@ from __future__ import annotations
 import collections.abc
 import functools
 import gc
+import itertools
 import os
 import types
 
@@ -137,6 +138,7 @@ def pipeline_parallel_env_apply(model, layout):
                     text_only = text_only,
                     stages_per_rank = getattr(layout, "stages_per_rank", None),
                     replicas = layout.tp == 1 and not layout.fsdp2,
+                    sync_tied = layout.tp == 1 and not layout.fsdp2,
                 ),
             )
     except (ValueError, RuntimeError, NotImplementedError) as exc:
@@ -2055,6 +2057,19 @@ def _add_fold_reset(trainer):
         trainer.add_callback(_UnslothPPFoldReset())
 
 
+def _add_tied_exchange(trainer, stage):
+    from transformers import TrainerCallback
+    class _UnslothPPTiedExchange(TrainerCallback):
+        # Not optimizer hooks: stochastic rounding runs those once per weight, and stages hold different numbers.
+        def on_pre_optimizer_step(self, args, state, control, **kwargs):
+            stage.send_tied_grad()
+
+        def on_optimizer_step(self, args, state, control, **kwargs):
+            stage.send_tied_weight()
+
+    trainer.add_callback(_UnslothPPTiedExchange())
+
+
 def _pp_training_step(
     self,
     model,
@@ -2384,6 +2399,7 @@ def _pp_clip(accelerator, stage):
                 "Unsloth: pipeline parallel gradient clipping supports the 2-norm only."
             )
         params = [p for p in parameters if p.requires_grad]
+        stage.send_tied_grad()
         sync = accelerator.__dict__.get(_DP_SYNC)
         if sync is not None:
             _dp_average(params, sync["mesh"])
@@ -2421,6 +2437,8 @@ def _pp_load_from_checkpoint(self, *args, **kwargs):
     checkpoint = args[0] if args else kwargs.get("resume_from_checkpoint")
     if stage is not None and checkpoint is not None and stage._tower_trainables:
         stage.restore_tower_adapter(checkpoint)
+    if stage is not None:
+        stage.send_tied_weight()  # the checkpoint holds the first stage's copy only
     return out
 
 
@@ -2457,7 +2475,7 @@ def pp_trainer_setup(trainer):
     from .tp_native import (
         _DP_SYNC,
         _TP_DATA,
-        _dp_sync_before_step,
+        _add_dp_sync,
         _install_tp_accelerate_hooks,
         _tp_load_best_model,
         _tp_load_optimizer_and_scheduler,
@@ -2518,25 +2536,28 @@ def pp_trainer_setup(trainer):
             accelerator.scaler._init_scale = (
                 2.0**16 / dp
             )  # the loss scale grows with dp, never with pp
-    if sync is not None and sync.get("_unsloth_pp_hooked") is None:
-        create_optimizer = trainer.create_optimizer
+    if stage.parts.tied and not trainer.__dict__.get("_unsloth_pp_tied_hooked"):
+        make_optimizer = trainer.create_optimizer
 
-        def create_optimizer_pp(*args, **kwargs):
-            # DDP-style dp without clipping: average the gradients at the optimizer step instead.
-            optimizer = create_optimizer(*args, **kwargs)
-            if optimizer is None:
-                # An override may set self.optimizer and return nothing (the Trainer reads self.optimizer).
-                optimizer = trainer.optimizer
+        def create_optimizer_tied(*args, **kwargs):
             from .fsdp2_native import _inner_optimizer
 
-            inner = _inner_optimizer(optimizer)
-            if not getattr(inner, "_unsloth_tp_dp_hooked", False):
-                inner.register_step_pre_hook(functools.partial(_dp_sync_before_step, sync))
-                inner._unsloth_tp_dp_hooked = True
+            optimizer = make_optimizer(*args, **kwargs)
+            inner = _inner_optimizer(trainer.optimizer if optimizer is None else optimizer)
+            if not getattr(inner, "_unsloth_pp_tied_split", False):
+                copy = stage.tied_copy()
+                for group in inner.param_groups if copy is not None else ():
+                    keep = [p is not copy for p in group["params"]]
+                    for key in {"params", "param_names"} & set(group):
+                        group[key] = list(itertools.compress(group[key], keep))
+                inner._unsloth_pp_tied_split = True
             return optimizer
 
-        trainer.__dict__["create_optimizer"] = create_optimizer_pp
-        sync["_unsloth_pp_hooked"] = True
+        trainer.__dict__["create_optimizer"] = create_optimizer_tied
+        _add_tied_exchange(trainer, stage)
+        trainer.__dict__["_unsloth_pp_tied_hooked"] = True
+    if sync is not None:
+        _add_dp_sync(trainer, sync)
     needs = driver_reason(type(trainer), trainer.args, getattr(trainer, "compute_loss_func", None))
     if needs is not None:
         from .pp_driver import install

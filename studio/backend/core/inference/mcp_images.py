@@ -13,6 +13,7 @@ import re
 import threading
 from typing import Any, Sequence
 
+from core.inference.context_window import with_content
 from loggers import get_logger
 
 logger = get_logger(__name__)
@@ -112,7 +113,7 @@ def _split_images(result: str) -> tuple[str, list[dict]]:
 
 def mark_as_taken(images: list[dict], tool_name: Any) -> list[dict]:
     if tool_name != "view_image":
-        # The name is shown in a user turn, so a server or the page it read must not write it.
+        # A user turn shows the name, so a server or the page it read must not write it.
         images = [{k: v for k, v in image.items() if k != "name"} for image in images]
     if tool_name not in AS_TAKEN_TOOLS:
         return images
@@ -265,7 +266,7 @@ def eligible_replay_images(
     parsed: "dict | None" = None,
 ) -> dict:
     eligible: dict = {}
-    # Header-only selection cannot tell which images decode, so keep spares.
+    # Headers alone cannot tell which images decode, so keep spares.
     spare = DECODE_FAILURE_ALLOWANCE if budget > 0 else 0
     per_result = LOCAL_MAX_IMAGES_PER_TURN if local else MAX_MODEL_IMAGES
     # Unnamed non-MCP results must not spend the replay allowance.
@@ -742,7 +743,7 @@ def _merge_into_trailing_user_turn(conversation: list, parts: list[dict]) -> boo
         return False
     content = last.get("content")
     own = list(content) if isinstance(content, list) else [{"type": "text", "text": content or ""}]
-    conversation[-1] = {**last, "content": [*own, *parts]}
+    conversation[-1] = with_content(last, [*own, *parts])
     return True
 
 
@@ -966,7 +967,7 @@ def mark_last_user_turn(
     if ordinal is not None:
         seen = 0
         for index, message in enumerate(out):
-            # Ordinals were counted before promotion inserted its user turns.
+            # Ordinals predate the user turns promotion inserted.
             if message.get("role") != "user" or is_synthetic_image_turn(message):
                 continue
             if seen == ordinal:

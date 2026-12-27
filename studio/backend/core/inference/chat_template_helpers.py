@@ -18,6 +18,8 @@ import weakref
 from dataclasses import dataclass
 from typing import Any, Optional, Sequence
 
+from core.inference.context_window import LoopNotice
+
 logger = logging.getLogger(__name__)
 
 _UNPARSED = object()
@@ -1015,7 +1017,7 @@ def neutralize_control_markup_in_messages(
             merged = {**msg, **updates}
             for key in dropped_keys:
                 merged.pop(key, None)
-            out.append(merged)
+            out.append(LoopNotice(merged) if isinstance(msg, LoopNotice) else merged)
             changed = True
         else:
             out.append(msg)
@@ -1911,6 +1913,26 @@ def replays_reasoning_content(
     else:
         markers = detect_reasoning_channel_markers(tokenizer, tools = tools)
     return markers == (_INKLING_THOUGHT_OPEN, _INKLING_MESSAGE_END)
+
+
+def calls_are_plain_json(
+    model_info: dict,
+    tools,
+    mapped = None,
+) -> bool:
+    from core.inference.template_capabilities import calls_in_plain_json, template_supports_tools
+
+    info = model_info.get("chat_template_info") or {}
+    # "template" is the model's own one; a reason means the user's was not installed.
+    own = model_info.get("chat_template_override_requested") or ""
+    if model_info.get("chat_template_override_reason") or not own.strip():
+        own = None
+    used = mapped or own or info.get("mapped_template") or info.get("template")
+    for template in (used, model_info.get("native_chat_template")):
+        for body in _selected_template_strings_from_value(template, tools):
+            if template_supports_tools(body):
+                return calls_in_plain_json(body)
+    return False
 
 
 @dataclass(frozen = True)

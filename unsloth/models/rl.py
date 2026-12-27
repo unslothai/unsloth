@@ -2614,7 +2614,8 @@ def _grpo_hidden_states_reproduce_logits(model, hidden_states, logits):
     """Whether the head on our hidden states gives the forward's last-position logits; None if it cannot be checked."""
     get_output_embeddings = getattr(model, "get_output_embeddings", None)
     head = get_output_embeddings() if callable(get_output_embeddings) else None
-    weight = getattr(head, "weight", None)
+    # Only its shape, dtype and device are read; `.weight` would decode a packed GGUF head.
+    weight = getattr(head, "unsloth_scoring_weight", lambda: getattr(head, "weight", None))()
     if isinstance(weight, torch.Tensor) and weight.dim() == 2:
         config = _unsloth_get_model_config(model)
         for holder in (config, getattr(config, "text_config", None)):
@@ -2650,7 +2651,7 @@ def _grpo_head_input_match_is_decisive(model, hidden_states):
     """Whether .logits == last hidden state proves a returned head input; a square head can map it to itself."""
     get_output_embeddings = getattr(model, "get_output_embeddings", None)
     head = get_output_embeddings() if callable(get_output_embeddings) else None
-    weight = getattr(head, "weight", None)
+    weight = getattr(head, "unsloth_scoring_weight", lambda: getattr(head, "weight", None))()
     if not isinstance(weight, torch.Tensor) or weight.is_meta or weight.ndim != 2:
         return False
     if weight.shape[0] != hidden_states.shape[-1]:
@@ -3028,6 +3029,7 @@ PATCHED_TRAINER_BUILD_ERRORS = {}
 
 # Only SFT scores a packed GGUF lm_head by vocab chunks; other trainers must decode it once up front.
 _PACKED_HEAD_TRAINERS = frozenset(("sft_trainer", "iterative_sft_trainer"))
+_SHARED_PACKED_HEAD_TRAINERS = frozenset(("grpo_trainer",))
 
 
 def _densify_packed_head_check(trainer_file, trainer_name, trainer_parameters):
@@ -3036,11 +3038,20 @@ def _densify_packed_head_check(trainer_file, trainer_name, trainer_parameters):
     names = [name for name in ("model", "ref_model", "teacher_model") if name in trainer_parameters]
     if "model" not in names:
         return ""
+    shared = ""
+    if trainer_file in _SHARED_PACKED_HEAD_TRAINERS:
+        shared = (
+            "if _unsloth_densify_packed_heads is not None:\n"
+            "    from unsloth.models.gguf_packed_head import share_packed_output_head as _unsloth_share_packed_head\n"
+            "    if _unsloth_share_packed_head(model, args):\n"
+            "        _unsloth_densify_packed_heads = None\n"
+        )
     return (
         "try:\n"
         "    from unsloth.models.gguf_packed_head import densify_packed_output_heads as _unsloth_densify_packed_heads\n"
         "except ImportError:\n"
         "    _unsloth_densify_packed_heads = None\n"
+        f"{shared}"
         "if _unsloth_densify_packed_heads is not None:\n"
         f"    _unsloth_densify_packed_heads({', '.join(names)}, reason = 'the {trainer_name} loss scores a dense lm_head')\n"
     )
@@ -5331,7 +5342,10 @@ def _patch_base_reference_resume(cls):
         model = None,
         **kwargs,
     ):
+        trainer_ref = getattr(self.model, "_unsloth_trainer_ref", False)
         result = load(self, resume_from_checkpoint, model = model, **kwargs)
+        if trainer_ref:
+            self.model._unsloth_trainer_ref = True
         # Sharded models cannot drop an adapter: FSDP passes its own model; native FSDP2 shards self.model.
         if (
             model is None
@@ -5380,12 +5394,42 @@ def _rescore_base_reference(trainer):
         trainer.eval_dataset = rescore(trainer.eval_dataset, "eval", size)
 
 
+def _flat_pieces(tensor, size = 1 << 22):
+    """tensor.reshape(-1).split(size), without reshape's whole copy of a transposed or expanded tensor."""
+    if tensor.is_contiguous():
+        yield from tensor.reshape(-1).split(size)
+        return
+    rows = size // tensor[0].numel()
+    for part in tensor.split(rows) if rows else tensor:
+        yield from _flat_pieces(part, size) if part.numel() > size else (part.reshape(-1),)
+
+
+def _reference_hash_in_pieces(state):
+    """The bytes of TRL's hash_module, 16 MB at a time: TRL holds two whole 32-bit copies of each table in RAM."""
+    import hashlib
+
+    digest = hashlib.sha256()
+    for _, tensor in sorted(state.items()):
+        digest.update(str(tensor.dtype).encode())
+        widen = tensor.dtype in (torch.bfloat16, torch.float8_e4m3fn, torch.float8_e5m2)
+        for piece in _flat_pieces(tensor.detach()):
+            piece = (piece.cpu().float() if widen else piece.cpu()).contiguous()
+            if piece.numel():
+                digest.update(piece.numpy())
+    return digest.hexdigest()
+
+
 def _sharded_reference_hash(original, module):
     from ._utils import _is_unsloth_tensor_parallel
     from .fsdp2_native import is_native_fsdp2
 
     if not (_is_unsloth_tensor_parallel(module) or is_native_fsdp2(module)):
-        return original(module)
+        state = module.state_dict()
+        # torchao's tensors have no single buffer to cut.
+        if any(hasattr(tensor, "__tensor_flatten__") for tensor in state.values()):
+            del state
+            return original(module)
+        return _reference_hash_in_pieces(state)
 
     import hashlib
     import torch.distributed as dist

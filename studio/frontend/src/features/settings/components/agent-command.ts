@@ -59,7 +59,7 @@ export function buildAgentCommand(
 
   const host = normalizeHost(url.hostname);
   const loopback = isLoopbackHost(host);
-  // HTTPS needs a URL: the bare command probes plain HTTP.
+  // The bare command probes plain HTTP.
   if (url.protocol === "http:" && isDefaultLocalHost(host) && url.port === DEFAULT_STUDIO_PORT) {
     return bare;
   }
@@ -71,7 +71,7 @@ export function buildAgentCommand(
     const cmd = sentKey ? `${bare} --api-key ${sentKey}` : bare;
     return `$env:UNSLOTH_STUDIO_URL="${studioUrl}"; ${cmd}`;
   }
-  // `ps` shows every user a command's arguments, but not its environment.
+  // `ps` shows args to every user, not env.
   const keyEnv = sentKey ? `UNSLOTH_API_KEY=${sentKey} ` : "";
   return `UNSLOTH_STUDIO_URL=${studioUrl} ${keyEnv}${bare}`;
 }
@@ -103,7 +103,7 @@ export function buildAgentShellCommands(
   os: AgentCommandOs,
   agent: string,
   modelArgs: string,
-  // A stale key would overwrite the CLI's cached working one.
+  // A stale key overwrites the CLI's working one.
   freshKey: string | null = null,
 ): AgentShellCommands {
   const primaryBase = buildAgentCommand(base, freshKey, os, agent);
@@ -123,7 +123,6 @@ export function buildAgentShellCommands(
   };
 }
 
-// `isGguf` below means GGUF or MLX.
 export const GGUF_ONLY_AGENTS: readonly string[] = ["codex", "claude"];
 
 export function agentRunsOnActiveModel(
@@ -220,7 +219,7 @@ export function compatibilityFromSources(
   return resolveGgufCompatibility(fromStore, status.isGguf);
 }
 
-// A root-loaded MLX model stays on root: a folder would reload it at another precision.
+// Root-loaded MLX: a folder reloads at another precision.
 export function pickAgentVariant(
   available: ReadonlySet<string>,
   choice: {

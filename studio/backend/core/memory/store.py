@@ -1840,6 +1840,48 @@ def context_prefix(compact: bool) -> str:
     )
 
 
+def fact_line(fact):
+    return f'{fact["scope"]}.{fact["key"]}: {fact_json(fact["value"])}\n'
+
+
+def fact_id(fact):
+    # Never store a second copy of a fact that could outlive deletion.
+    return hashlib.sha256(fact_line(fact).encode()).hexdigest()
+
+
+def restore_selection(snapshot, facts, budget, eligible, saved_here):
+    """Rebuild the cached prefix exclusively from currently eligible facts."""
+    previous = snapshot.get("budget")
+    ids = snapshot.get("ids")
+    if not isinstance(previous, int) or not isinstance(ids, list):
+        return None
+    if snapshot.get("omitted") and budget > previous:
+        return None
+    available = {fact_id(fact): fact for fact in facts}
+    try:
+        selected = [available[key] for key in ids]
+    except (KeyError, TypeError):
+        return None
+    text = ""
+    if selected:
+        text = (
+            context_prefix(previous < 256)
+            + "".join(map(fact_line, selected))
+            + "</remembered_facts>"
+        )
+        if len(text.encode()) > budget:
+            return None
+    omitted = max(0, eligible - len(selected))
+    return dict(
+        text = text,
+        omitted = omitted,
+        status = "enabled",
+        facts = selected,
+        saved_here = saved_here,
+        can_lookup = bool(omitted and snapshot.get("can_lookup")),
+    )
+
+
 def context_block(
     conn: sqlite3.Connection,
     *,
@@ -1850,6 +1892,7 @@ def context_block(
     thread_id: str | None = None,
     now: int | None = None,
     compact: bool = False,
+    snapshot: dict | None = None,
 ) -> dict:
     """Build a bounded, deterministic ``<remembered_facts>`` block.
 
@@ -1923,9 +1966,12 @@ def context_block(
         if record.get("source_thread_id") == thread_id
     ]
 
-    def render(record: dict) -> str:
-        key = record["key"] or derive_key(record["fact"], record["category"])
-        return f'{record["scope"]}.{key}: {fact_json(record["fact"])}\n'
+    if snapshot:
+        restored = restore_selection(
+            snapshot, (_fact(record) for record in pool), budget_bytes, eligible, saved_here
+        )
+        if restored is not None:
+            return restored
 
     # Pinned and core facts are the stable core of memory: they are placed
     # before relevance-ranked facts and never dropped just because one scope
@@ -1934,7 +1980,7 @@ def context_block(
     rest: list[list[tuple[dict, str]]] = [[] for _ in groups]
     for index, group in enumerate(groups):
         for record in group:
-            line = render(record)
+            line = fact_line(_fact(record))
             cost = len(line.encode("utf-8"))
             if record["pinned"] or record["category"] == "core":
                 if cost <= room:

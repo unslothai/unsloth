@@ -413,6 +413,8 @@ def test_a_rocm_cache_pin_reads_the_table_lazily_before_giving_up(
     assert _flag(cmd, "--lazy-mode") != "off", cmd
 
 
+# The stub refuses only the first question.
+@pytest.mark.usefixtures("one_plan_per_load")
 def test_a_cuda_cache_pin_discounts_a_lazy_table_only_once(tmp_path, _moe_cache_host, monkeypatch):
     calls = []
 

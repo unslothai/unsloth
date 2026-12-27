@@ -115,6 +115,16 @@ def retire_account_roots(account: AccountContext):
     from core.inference import page_read_ahead
 
     page_read_ahead.forget(account.account_id)
+    from core.inference.llama_cpp import forget_chats
+
+    # None: replies without a chat id. Each one still ending would put its prompt back.
+    running = [None, *active_generations.active_thread_ids(account.account_id)]
+    run_as(
+        account,
+        active_generations.when_idle,
+        running,
+        lambda _ids: forget_chats(account.account_id),
+    )
     run_as(account, close_mcp_sessions)
     run_as(account, invalidate_tool_cache)
     from storage.studio_db import close_wal_keeper_for

@@ -183,6 +183,8 @@ def test_bound_is_the_largest_position(monkeypatch):
 
 def _recorder(monkeypatch, layers = 2):
     monkeypatch.setattr(L, "_cache_as_legacy_tuple", lambda cache: cache)
+    # Some random models look up several tokens at nearly every step, and then no value is known.
+    torch.manual_seed(1)
     model = LlamaForCausalLM(
         LlamaConfig(
             vocab_size = 64, hidden_size = 32, intermediate_size = 64, num_hidden_layers = layers,

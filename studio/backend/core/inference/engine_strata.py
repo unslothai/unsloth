@@ -220,6 +220,20 @@ def _other_cached_copy(launch: Launch, gguf_file: str, build: str) -> Path | Non
             return accepted
 
 
+def is_cached_catalog_copy(snapshot: Path, variant: str) -> bool:
+    """Without a complete copy in a cache the launch searches, Strata would download the build."""
+    from core.inference.model_cache_search import find_in_hub_caches
+    from hub.utils.hf_cache_state import same_existing_path
+
+    build = variant.upper()
+    if not _complete_copy(snapshot, f"{build}/Qwen4-35B-A3B-{build}-00001-of-00002.gguf", build):
+        return False
+    hub_cache = snapshot.parents[2]
+    return bool(
+        find_in_hub_caches(QWEN4_REPO, lambda root: same_existing_path(root, hub_cache) or None)
+    )
+
+
 def _place(source: Path, dest: Path) -> None:
     if dest.exists() and os.path.samefile(dest, source):
         return

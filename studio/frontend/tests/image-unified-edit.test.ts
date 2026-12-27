@@ -132,6 +132,24 @@ test("the unified edit sends the size it shows", () => {
   );
 });
 
+test("Qwen-Image-Edit matches a photo at its makers' size, or takes a custom one", () => {
+  const limits = sizeLimitsFrom({
+    max_condition_images: 3,
+    alpha: false,
+    dimension_multiple: 32,
+    max_output_side: 2048,
+    max_output_pixels: 2048 * 2048,
+    reference_resolutions: [],
+    unified_edit: true,
+    localized_edit_modes: [],
+  });
+  const size = (sizing: "source" | "custom", w: number, h: number) =>
+    resolveEditSize(sizing, { width: w, height: h }, 1024, { width: 1920, height: 1088 }, limits, "qwen-image-edit");
+  assert.deepEqual(size("source", 4032, 3024), { width: 1184, height: 896 });
+  assert.deepEqual(size("source", 1920, 1080), { width: 1376, height: 768 });
+  assert.deepEqual(size("custom", 1920, 1080), { width: 1920, height: 1088 });
+});
+
 test("slots count the mask, and additional images are numbered after it", () => {
   assert.equal(maxAdditionalImages(QWEN21, null), 9);
   assert.equal(maxAdditionalImages(QWEN21, "mask"), 8);
@@ -263,7 +281,7 @@ test("restoreSettings reopens Edit and Reference instead of Create", () => {
     body,
     /const reopened = recipeWorkflowTab\(image\.workflow\)/,
   );
-  assert.match(body, /setInitImage\(null\)/);
+  assert.match(body, /handleInitChange\(null\)/);
   assert.match(body, /setReferenceImages\(/);
   assert.match(src, /usesInit && !initImage/);
   assert.match(src, /is empty\. Add it, or remove that slot\./);

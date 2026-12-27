@@ -3,6 +3,7 @@
 """Untied quantized GGUF lm_head stays packed (`gguf_packed_head`) and matches the dense head."""
 
 import pathlib
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -310,3 +311,49 @@ def test_trainable_embedding_tokens_keep_the_embedding_in_the_export(pair, tmp_p
     reloaded = AutoModelForCausalLM.from_pretrained(out, dtype = torch.float32).eval()
     with torch.no_grad():
         torch.testing.assert_close(reloaded(input_ids = ids).logits, live, rtol = 1e-5, atol = 1e-5)
+
+
+@pytest.mark.parametrize(
+    "rocm,arch,env,kernel",
+    [
+        (True, "gfx1201", None, True),
+        (True, "gfx1151", None, True),
+        (True, "gfx1200", None, True),
+        (True, "gfx1100", None, False),
+        (True, "gfx1201", "0", False),
+        (False, "", None, False),
+    ],
+)
+def test_radeon_unpacks_the_head_with_the_kernel(pair, monkeypatch, rocm, arch, env, kernel):
+    dense, packed = pair
+    head = packed.lm_head
+    reference = SimpleNamespace(**{**vars(gp.gguf_ops()), "name": "reference"})
+    calls = []
+
+    def dequantize(*args):
+        calls.append(args[2])
+        return gp._ref.dequantize_gguf(*args)
+
+    monkeypatch.setattr(gp, "gguf_ops", lambda: reference)
+    monkeypatch.setattr(gp, "gguf_eager_ops", lambda: SimpleNamespace(dequantize = dequantize))
+    monkeypatch.setattr(gp, "_ON_ROCM", rocm)
+    properties = SimpleNamespace(gcnArchName = f"{arch}:sramecc-:xnack-")
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda device: properties)
+    measured = gph._kernel_decode_measured.__wrapped__(torch.device("cuda", 0))
+    monkeypatch.setattr(gph, "_kernel_decode_measured", lambda device: measured)
+    monkeypatch.delenv("UNSLOTH_GGUF_KERNELS", raising = False)
+    if env is not None:
+        monkeypatch.setenv("UNSLOTH_GGUF_HEAD_KERNEL", env)
+    gph._kernel_decode.cache_clear()
+    try:
+        want = dense.lm_head.weight
+        assert torch.equal(head.unsloth_decode_rows(2, 9), want[2:9])
+        assert torch.equal(head.unsloth_gather_rows(torch.tensor([5, 1, 5])), want[[5, 1, 5]])
+        x = torch.randn(3, want.shape[1], requires_grad = True)
+        y = head(x)
+        g = torch.randn_like(y)
+        torch.testing.assert_close(y, x @ want.t(), rtol = 1e-5, atol = 1e-5)
+        torch.testing.assert_close(torch.autograd.grad(y, x, g)[0], g @ want, rtol = 1e-5, atol = 1e-5)
+        assert len(calls) == (4 if kernel else 0)
+    finally:
+        gph._kernel_decode.cache_clear()

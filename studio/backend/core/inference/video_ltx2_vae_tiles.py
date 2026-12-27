@@ -514,8 +514,8 @@ def _host_band_eligible(
         return False
     need = batch * 3 * output_frames(vae, latent_frames) * height * ratio * width * ratio * itemsize
     try:
-        from .diffusion_memory import _available_system_memory_mib
-        avail = _available_system_memory_mib()
+        from .diffusion_memory import _allocatable_host_memory_mib
+        avail = _allocatable_host_memory_mib()
     except Exception:  # noqa: BLE001 - unreadable host RAM: keep the device accumulator
         return False
     return avail is not None and need + _HOST_RESERVE_BYTES <= int(avail) * 2**20
@@ -791,7 +791,7 @@ def tiled_decode(
             raise
         failed = True
     if failed and oom_free_first(vae, z):
-        # The OOM retry freed the card: try the same tiles again before the floor tile.
+        # The OOM retry freed the card: retry the same tiles before the floor tile.
         failed = False
         clear_partial_decode(vae, z)  # the failed attempt's causal state goes before any retry
         try:
