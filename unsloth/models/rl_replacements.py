@@ -1271,16 +1271,16 @@ def rl_trainer_drop_trainer_reference(call_args, extra_args):
 
 
 def preference_trainer_private_reference_scores(function_name, function):
-    """Every rank has all scores, but only rank 0 writes them, and an in-memory dataset has a cache path per process."""
+    """Every rank has all scores, but only rank 0 writes them: the first rank of each distinct cache path has to."""
     if function_name != "_precompute_ref_logps" or "Dataset.from_file(cache_file)" not in function:
         return function
-    if "cache_file_name" not in function:  # TRL 1.7, 1.8: the writer picks another private path
+    if "cache_file_name" not in function:  # TRL 1.6 - 1.8: the writer picks another private path
         path = "new_fingerprint=fingerprint, cache_file_name=cache_file,"
         function = function.replace("new_fingerprint=fingerprint,", path)
     return re.sub(
         r"(?m)^([ \t]*)if self\.accelerator\.is_main_process:(?=\s+def add_ref_logps\()",
-        r"\1from datasets import is_caching_enabled\n"
-        r"\1if self.accelerator.is_main_process or not (is_caching_enabled() and dataset.cache_files):",
+        r"\1from accelerate.utils import gather_object\n"
+        r"\1if gather_object([cache_file]).index(cache_file) == self.accelerator.process_index:",
         function,
     )
 

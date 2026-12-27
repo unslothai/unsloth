@@ -15,6 +15,7 @@ import pytest  # noqa: E402
 patch = pytest.MonkeyPatch()
 cpu._fake_cpu_gpu(patch)
 import unsloth  # noqa: E402, F401
+from unsloth.models.rl import _rescore_base_reference  # noqa: E402
 import datasets  # noqa: E402
 import peft  # noqa: E402
 import torch  # noqa: E402
@@ -24,6 +25,17 @@ patch.setattr(torch, "compile", cpu._eager_compile)
 torch._dynamo.config.disable = True
 rank = int(os.environ["RANK"])
 torch.distributed.init_process_group("gloo")
+written, writes = [], {}
+dataset_map = datasets.Dataset.map
+
+
+def recorded_map(self, *args, **kwargs):
+    if str(kwargs.get("desc")).startswith("Caching reference log probs"):
+        written.append(kwargs["cache_file_name"])
+    return dataset_map(self, *args, **kwargs)
+
+
+datasets.Dataset.map = recorded_map
 
 
 def rows(count):
@@ -44,8 +56,22 @@ def rows(count):
 def split(kind, count, label):
     if kind == "memory":
         return datasets.Dataset.from_list(rows(count))
-    folder = out / f"{label}_{count}"
-    if rank == 0 and not folder.exists():
+    if kind == "mixed":
+        parts = (
+            datasets.Dataset.from_list(rows(count)[:2]),
+            split("disk", count, label).select(range(2, len(rows(count)))),
+        )
+        return datasets.concatenate_datasets(parts)
+    if kind == "shuffled":
+        order = list(range(len(rows(count))))[::-1]
+        folder = out / f"{label}_{count}_reversed"
+        if rank == 0:
+            datasets.Dataset.from_list(rows(count)[::-1]).save_to_disk(str(folder))
+        torch.distributed.barrier()
+        return datasets.load_from_disk(str(folder)).select(order)
+    own = kind == "folder_per_rank"
+    folder = out / (f"{label}_{count}" + (f"_rank{rank}" if own else ""))
+    if own or rank == 0:
         datasets.Dataset.from_list(rows(count)).save_to_disk(str(folder))
     torch.distributed.barrier()
     return datasets.load_from_disk(str(folder))
@@ -58,6 +84,7 @@ def run(
     caching = True,
 ):
     (datasets.enable_caching if caching else datasets.disable_caching)()
+    written.clear()
     torch.manual_seed(3407)
     model, tok = cpu._load_plain()
     model = peft.get_peft_model(model, peft.LoraConfig(r = 4, target_modules = ["q_proj", "v_proj"]))
@@ -84,11 +111,24 @@ def run(
     )
     trainer.train()
     loss = trainer.evaluate()["eval_loss"]
-    scores = [
-        [d[c] for c in sorted(d.column_names) if c.startswith("ref_") or c == "reference_logps"]
-        for d in (trainer.train_dataset, trainer.eval_dataset)
-    ]
-    return dict(eval_loss = loss, scores = [[list(c) for c in s] for s in scores])
+
+    def scores():
+        return [
+            [
+                list(d[c])
+                for c in sorted(d.column_names)
+                if c.startswith("ref") and c.endswith("logps")
+            ]
+            for d in (trainer.train_dataset, trainer.eval_dataset)
+        ]
+
+    result = dict(eval_loss = loss, scores = scores())
+    # Resuming a checkpoint scores again, now with a private file among the dataset's cache files.
+    if hasattr(trainer, "_precompute_ref_logps"):
+        _rescore_base_reference(trainer)
+    result["scores_after_resume"] = scores()
+    writes[case] = list(written)
+    return result
 
 
 # An error on one rank ends the process: the launcher then stops the other, which waits for it.
@@ -96,7 +136,12 @@ results = {
     "memory": run("memory", "memory", "memory"),
     "disk": run("disk", "disk", "disk"),
     "disk_train_memory_eval": run("mixed", "disk", "memory"),
+    "partly_memory": run("partly", "mixed", "mixed"),
+    "indices_mapping": run("shuffled", "shuffled", "shuffled"),
+    "folder_per_rank": run("per_rank", "folder_per_rank", "folder_per_rank"),
     "disk_without_caching": run("nocache", "disk", "disk", caching = False),
 }
-(out / f"rank{rank}.json").write_text(json.dumps(results), encoding = "utf-8")
+(out / f"rank{rank}.json").write_text(
+    json.dumps(dict(results = results, writes = writes)), encoding = "utf-8"
+)
 torch.distributed.destroy_process_group()

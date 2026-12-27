@@ -36,8 +36,15 @@ def test_every_rank_reads_the_precomputed_reference(tmp_path, name):
     )
     assert proc.returncode == 0, (proc.stdout + proc.stderr)[-6000:]
     ranks = [json.loads((tmp_path / f"rank{r}.json").read_text(encoding = "utf-8")) for r in (0, 1)]
-    want = ranks[0]["disk"]
-    assert want["scores"][0] and want["scores"][1]
+    want = ranks[0]["results"]["disk"]
+    assert all(want["scores"][0] + want["scores"][1])
     for rank in ranks:
-        for case, got in rank.items():
+        for case, got in rank["results"].items():
             assert got == want, case
+    first, second = (rank["writes"] for rank in ranks)
+    if any(first.values()):  # TRL >= 1.6 reads the scores back from a file
+        for case in first:
+            assert len(first[case]) == len(set(first[case])), case
+            assert not set(first[case]) & set(second[case]), case
+        assert first["disk"] and not second["disk"] and not second["partly"]
+        assert len(second["memory"]) == len(first["memory"])
