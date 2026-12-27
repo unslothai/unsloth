@@ -1505,9 +1505,9 @@ def _prefetch_budget_bytes(device: Any) -> int:
     try:
         import torch
 
-        from .diffusion_memory import user_budget_reserve_bytes
+        from .diffusion_memory import cuda_mem_get_info, user_budget_reserve_bytes
 
-        free, total = torch.cuda.mem_get_info(device)
+        free, total = cuda_mem_get_info(device)
         reserve = user_budget_reserve_bytes(device, total)
         free = max(0, int(free) - reserve)
         if reserve > 0 and free < _PREFETCH_MIN_BYTES:

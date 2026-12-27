@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Replicas differ on purpose (one finishes a rollout first): their micro-batch counts must agree, or the run hangs."""
+"""Replicas differ on purpose: their micro-batch counts must agree, or the run hangs."""
 
 import pathlib
 
@@ -16,7 +16,7 @@ GRPO = dict(
     beta = 0.0, loss_type = "bnpo", router_aux_loss_coef = 0.0, steps_per_generation = 1,
 )  # fmt: skip
 
-# Completions follow the prompt, not the rank's seed; the batch with the widest prompts ends after 3 tokens.
+# Completions follow the prompt, not the rank's seed; the widest prompts' batch ends after 3 tokens.
 _ROLLOUTS = """
 from unsloth.models import pp_driver
 from unsloth.models.pp_env import replica_refusal
@@ -116,7 +116,7 @@ def test_grpo_matches_one_process(family, bits, tmp_path, monkeypatch):
     four = bits == "4bit"
     if four:
         pytest.importorskip("bitsandbytes")
-    limit = 5e-4 if family == "gemma4" else 5e-6  # the small random Gemma 4 amplifies rounding
+    limit = 5e-4 if family == "gemma4" else 5e-6  # small random Gemma 4 amplifies rounding
     one, drivers = _compare(tmp_path, monkeypatch, family, "grpo", limit, GRPO, four = four, gc = four)
     merged = [r for pair in zip(*(d["rollouts"] for d in drivers)) for r in pair]
     assert [[t[:3] for t in r] for r in merged] == [[t[:3] for t in r] for r in one["rollouts"]]

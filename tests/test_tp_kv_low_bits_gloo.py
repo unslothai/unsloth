@@ -101,11 +101,11 @@ def _case_kv(rank, world, kind, heads, kv_heads):
 
     if kind.startswith("fp8"):
         import test_tp_fp8_gloo as fp8
-        tpn._fp8_gemm = fp8._oracle_gemm  # no CPU float8 GEMM: both sides use one dequantize oracle
+        tpn._fp8_gemm = fp8._oracle_gemm  # no CPU float8 GEMM
     ref, model = (packed4._peft(_model(kind, heads, kv_heads)) for _ in range(2))
     before = {k: _bytes(v).clone() for k, v in ref.state_dict().items() if "base_layer" in k}
     if kind == "bnb4":
-        before = {}  # tp_full_state_dict keeps 4-bit shards local; gathered replica compared below
+        before = {}  # tp_full_state_dict keeps 4-bit shards local
     if kind.startswith("fp8"):  # routed FP8 layers have their own `_apply`
         from unsloth.models.loader_utils import _unsloth_compressed_tensors_fp8_apply
         for module in model.modules():
@@ -171,7 +171,7 @@ def _case_kv(rank, world, kind, heads, kv_heads):
                 for a, b in [(getattr(layers(m)[i].self_attn, n) for m in (ref, model))]
             )
         release_replica(model)
-    # SGD: Adam turns last-bit gradient noise into visible steps.
+    # Adam turns last-bit gradient noise into visible steps.
     torch.optim.AdamW = lambda params, lr, foreach: torch.optim.SGD(params, lr = 1.0)
     out["ref"] = packed4._train(ref, ids, 3, torch.nn.utils.clip_grad_norm_, tpn)
     out["tp"] = packed4._train(model, ids, 3, tpn.tp_clip_grad_norm_, tpn)
@@ -208,7 +208,7 @@ def _pack_linear_attention(model):
 
 
 def _case_gdn(rank, world, kind):
-    packed4._unsloth()  # whole package first, else test_tp_gdn_gloo loads tp_native without it
+    packed4._unsloth()  # whole package first, else tp_native loads without it
     packed4._gguf(kind)  # tests/_shared on sys.path
     import test_tp_gdn_gloo as gdn
 
@@ -246,7 +246,7 @@ def test_uneven_kv_heads_on_low_precision_match_one_process(kind, layout, monkey
             distance = float((grads[name] - ref_grads[name]).norm() / ref_grads[name].norm())
             assert distance < 1e-3, (name, distance)
         assert losses == pytest.approx(ref_losses, rel = 1e-4, abs = 1e-6)
-        # First step only: random GGUF blocks make the second norm too sensitive.
+        # Random GGUF blocks make the second norm too sensitive.
         assert norms[0] == pytest.approx(ref_norms[0], rel = 1e-4)
 
 

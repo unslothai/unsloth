@@ -379,7 +379,7 @@ def _pin_host_weights(
     need = sum(chunks)
     if mode == "auto":
         # Pinned pages are charged to an enforcing cgroup: size from the cgroup-capped readings.
-        available_mib = _available_system_memory_mib()
+        available_mib = _allocatable_host_memory_mib()
         total_mib = _host_ram_capacity_mib()
         if available_mib is None or total_mib is None:
             return 0
@@ -1987,6 +1987,36 @@ def _unified_reclaimable_memory_mib(free_mib: int, total_mib: int) -> tuple[int,
     return credited, capacity
 
 
+def credit_page_cache(
+    free: int,
+    total: int,
+    device: Any = None,
+) -> tuple[int, int]:
+    """On a CPU-shared NVIDIA chip (DGX Spark) the driver counts page cache as used; an allocation takes it back."""
+    if sys.platform == "win32":
+        return free, total
+    try:
+        import torch
+
+        props = torch.cuda.get_device_properties(
+            torch.cuda.current_device() if device is None else device
+        )
+        if not (getattr(props, "integrated", False) or getattr(props, "is_integrated", False)):
+            return free, total
+        if _torch_is_rocm(torch):
+            return free, total
+        free_mib, total_mib = _unified_reclaimable_memory_mib(int(free) >> 20, int(total) >> 20)
+    except Exception:  # noqa: BLE001
+        return free, total
+    return free_mib << 20, total_mib << 20
+
+
+def cuda_mem_get_info(device: Any = None) -> tuple[int, int]:
+    import torch
+    free, total = torch.cuda.mem_get_info() if device is None else torch.cuda.mem_get_info(device)
+    return credit_page_cache(free, total, device)
+
+
 def _available_system_memory_mib() -> Optional[int]:
     from utils import host_memory
     try:
@@ -1994,6 +2024,27 @@ def _available_system_memory_mib() -> Optional[int]:
         return LlamaCppBackend._available_system_memory_mib()
     except Exception:  # noqa: BLE001 - the shared reader still applies the cgroup cap
         return host_memory.usable_mib(_system_memory_mib()[1], _cgroup_available_memory_mib())
+
+
+def _allocatable_host_memory_mib(keep_mib: int = 0) -> Optional[int]:
+    """Free system memory for new buffers: under a container limit the kernel drops clean mapped model files first.
+
+    ``keep_mib``: mapped weights still read or written while the buffers are in use, so not free."""
+    free = _available_system_memory_mib()
+    if free is None:
+        return None
+    return max(int(free), _pin_available_mib(int(free)) - int(keep_mib))
+
+
+def _mapped_denoiser_mib(pipe: Any) -> int:
+    """File-mapped weights read in every step; whole-module offload uploads its denoiser once, before the steps."""
+    from .video_load_host_ram import mapped_host_mib
+
+    names = ("transformer", "transformer_2", "unconditional_transformer", "unet")
+    denoisers = [getattr(pipe, name, None) for name in names]
+    return mapped_host_mib(
+        [m for m in denoisers if type(getattr(m, "_hf_hook", None)).__name__ != "CpuOffload"]
+    )
 
 
 def _cgroup_available_memory_mib() -> Optional[int]:
@@ -2888,7 +2939,7 @@ def dense_denoiser_exceeds_host_ram(
         companions = int(est["companion_dense_mib"])
         denoiser = int(est["model_dense_mib"]) - companions
         lockable = _pin_budget_after_unload_mib(reclaimable_host_mib)
-        free = _pin_available_mib(int(_available_system_memory_mib())) + int(reclaimable_host_mib)
+        free = _allocatable_host_memory_mib() + int(reclaimable_host_mib)
     except Exception:  # noqa: BLE001 - unsized: nothing shows that the disk is read
         return False
     if denoiser <= 0 or lockable is None or int8_mib > lockable:
@@ -3748,6 +3799,43 @@ def _windows_ram_for_download_mib() -> Optional[int]:
     return int(available) + _process_rss_mib() - _WINDOWS_BEFORE_DOWNLOAD_MARGIN_MIB
 
 
+# The other way round: a load that misses by less is judged again after its download.
+_LINUX_BEFORE_DOWNLOAD_SLACK_MIB = 1024
+
+
+def _linux_ram_for_download_mib(plan: Any) -> Optional[int]:
+    """RAM free once this load replaced the models loaded now; None when the caller could not tell."""
+    free, replaced = _available_system_memory_mib(), plan.estimates.get("replaced_ram_mib")
+    if free is None or replaced is None:
+        return None
+    return int(free) + int(replaced) + _LINUX_BEFORE_DOWNLOAD_SLACK_MIB
+
+
+def replaceable_ram_mib(memory: Any) -> Optional[int]:
+    """At most the RAM a load frees by unloading every model: all the GPU's pool holds and all this app's
+    processes hold. None when unreadable."""
+    try:
+        import psutil
+
+        used = max(0, int(memory.total_mib) - int(memory.free_mib))
+        # File pages already count as available, except mapped ones under a container's memory limit.
+        # RssShmem has the weights the driver page-locked.
+        kinds = ("RssAnon:", "RssShmem:")
+        if _cgroup_memory_limit_mib() is not None:
+            kinds += ("RssFile:",)
+        me = psutil.Process()
+        for process in (me, *me.children(recursive = True)):
+            try:
+                with open(f"/proc/{process.pid}/status", encoding = "utf-8") as status:
+                    held = [ln.split()[1] for ln in status if ln.startswith(kinds)]
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            used += sum(map(int, held)) >> 10
+        return used
+    except Exception:  # noqa: BLE001 - unreadable: the PC's whole RAM is judged
+        return None
+
+
 def _process_rss_mib() -> int:
     import psutil
     return psutil.Process().memory_info().rss // (1024 * 1024)
@@ -3813,7 +3901,17 @@ def apu_pool_offload_fits(
             commit = _windows_commit_headroom_mib()
             if commit is None or needed > commit + (_process_rss_mib() if before_download else 0):
                 return False
-        return needed + system_ram_reserve_mib(ram) <= int(ram)
+        if needed + system_ram_reserve_mib(ram) > int(ram):
+            return False
+        if before_download and ram_mib is None and not on_windows:
+            lightest = int(plan.estimates.get("lightest_mib") or weights)
+            floor = int(plan.estimates.get("base_overhead_mib") or 0)
+            share = int(memory.total_mib) - discrete_reserve_mib(memory.total_mib)
+            free = _linux_ram_for_download_mib(plan)
+            # The load does not ask for free RAM when its weights fit the GPU's share after all.
+            if free is not None and lightest + floor > share:
+                return needed - int(weights) + lightest + system_ram_reserve_mib(free) <= free
+        return True
     except Exception:  # noqa: BLE001 - unreadable: the refusal stands
         return False
 
@@ -6026,7 +6124,7 @@ def _rocm_whole_upload_pageable(dit_mib: int, te_mib: int) -> Optional[dict]:
         return None
     if _pin_mode() == "on":
         return None
-    available, total = _available_system_memory_mib(), _host_ram_capacity_mib()
+    available, total = _allocatable_host_memory_mib(), _host_ram_capacity_mib()
     if available is None or total is None:
         return None
     reserve = max(_PIN_RESERVE_MIN_BYTES >> 20, int(int(total) * _PIN_RESERVE_FRACTION))
@@ -6348,7 +6446,7 @@ def pin_denoiser_for_call(
             for t in _resident_tensors(group):
                 unique.setdefault(id(t), t)
         need = sum(sum(_storage_nbytes(t)) for t in unique.values())
-        free, total = (int(x) for x in torch.cuda.mem_get_info(onload))
+        free, total = (int(x) for x in cuda_mem_get_info(onload))
         free -= user_budget_reserve_bytes(onload, total)
         cached = max(
             0,
@@ -7361,6 +7459,9 @@ def _resident_tensors(group: Any) -> list:
 
 def _release_group(group: Any) -> None:
     rebuild_dropped_host_copy(group)
+    from .diffusion_flux_convrot_fused import drop_unread_qkv
+
+    drop_unread_qkv(getattr(group, "modules", None) or ())
     onload_, offload_ = getattr(group, "_unsloth_streamed_hooks", (None, None))
     for name, fn in (("onload_", onload_), ("offload_", offload_)):
         if fn is not None:
@@ -7982,7 +8083,7 @@ def release_for_decode(
         if dev.index is None:
             dev = torch.device("cuda", torch.cuda.current_device())
         need = decode_need_mib(lend, width = width, height = height, batch_size = batch_size)
-        free, total = (int(x) for x in torch.cuda.mem_get_info(dev))
+        free, total = (int(x) for x in cuda_mem_get_info(dev))
         free -= user_budget_reserve_bytes(dev, total)
         cached = _decode_usable_cache_bytes(dev.index)
         if cached is None:
@@ -8053,7 +8154,7 @@ def _release_cache_for_repin(need_mib: int, device: Any, logger: Any) -> bool:
         return False
     import torch
 
-    free, total = (int(x) for x in torch.cuda.mem_get_info(device))
+    free, total = (int(x) for x in cuda_mem_get_info(device))
     free -= user_budget_reserve_bytes(device, total)
     if (free >> 20) >= need_mib + _DECODE_SLACK_MIB:
         return False
@@ -8513,7 +8614,7 @@ def encode_available_mib(device: Any = None) -> Optional[int]:
             return None
         if dev.index is None:
             dev = torch.device("cuda", torch.cuda.current_device())
-        free, total = (int(x) for x in torch.cuda.mem_get_info(dev))
+        free, total = (int(x) for x in cuda_mem_get_info(dev))
         free -= user_budget_reserve_bytes(dev, total)
         cached = max(
             0,
@@ -8902,7 +9003,7 @@ def live_reference_shortfall_mib(
             return None
         if dev.index is None:
             dev = torch.device("cuda", torch.cuda.current_device())
-        free, total = (int(x) for x in torch.cuda.mem_get_info(dev))
+        free, total = (int(x) for x in cuda_mem_get_info(dev))
         free -= user_budget_reserve_bytes(dev, total)
         cached = max(
             0,
@@ -9506,7 +9607,7 @@ def _stream_unet_instead_of_model_offload(
         onload = torch.device(placement)
         if onload.type != "cuda" or not torch.cuda.is_available():
             return False
-        free, total = (int(x) for x in torch.cuda.mem_get_info(onload))
+        free, total = (int(x) for x in cuda_mem_get_info(onload))
         free_mib = max(0, free - user_budget_reserve_bytes(onload, total)) >> 20
 
         def _mib(m: Any) -> int:
@@ -9675,7 +9776,9 @@ def _rocm_setup_oom_host_refusal(pipe: Any, modules: Optional[list] = None) -> O
         return None
     if card <= 0:
         return None
-    available, total = _available_system_memory_mib(), _host_ram_capacity_mib()
+    # the retry streams the denoisers from system memory
+    available = _allocatable_host_memory_mib(_mapped_denoiser_mib(pipe))
+    total = _host_ram_capacity_mib()
     if available is None or total is None:
         return None
     reserve = max(_PIN_RESERVE_MIN_BYTES >> 20, int(int(total) * _PIN_RESERVE_FRACTION))
@@ -9713,8 +9816,8 @@ def _retry_group_offload_lower(
     pipe: Any, plan: MemoryPlan, placement: str, logger: Any, exc: BaseException
 ) -> Optional[MemoryPlan]:
     """One retry after an OOM while setting up group offload (another process can move VRAM between the plan's
-    snapshot and placement): return every denoiser and text encoder to the host, empty the cache, and stream the
-    denoisers and encoders with nothing kept resident. Returns the re-plan, or None (the caller refuses as before)."""
+    snapshot and placement): return every denoiser and text encoder to the host, empty the cache, and stream them
+    with nothing kept resident. Returns the re-plan, or None (the caller refuses as before)."""
     modules = _setup_oom_retry_modules(pipe)
     refusal = _rocm_setup_oom_host_refusal(pipe, modules)
     if refusal is not None:

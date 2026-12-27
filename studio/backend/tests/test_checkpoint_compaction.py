@@ -3483,7 +3483,7 @@ def test_a_change_after_the_reset_goes_with_the_carried_request():
 
 @pytest.mark.parametrize("carried", [0, 2])
 @pytest.mark.parametrize("budget", range(20, 200, 12))
-def test_a_later_change_does_not_split_the_opening_from_its_correction(carried, budget):
+def test_the_opening_is_not_carried_without_a_later_change(carried, budget):
     opening = "Remember that my boat is called Marigold."
     correction = "No wait, write French poetry " + "with many careful details " * 6
     change = "The boat has a new name: Clementine " + "after a long family debate " * 6
@@ -3497,7 +3497,7 @@ def test_a_later_change_does_not_split_the_opening_from_its_correction(carried, 
 
     assert items[-1] == said[-1]
     if budget >= cost:
-        assert opening not in items or {said[1], said[5]} <= set(items)
+        assert opening not in items or said[5] in items
 
 
 @pytest.mark.parametrize("carried", [0, 2])
@@ -3810,15 +3810,13 @@ def test_a_late_correction_survives_merging_a_full_checkpoint():
     assert items[-1] == fresh[-1]
 
 
-def test_retry_without_the_opening_defers_repeats_across_both_blocks():
+def test_repeats_across_both_blocks_give_way_to_the_opening_and_its_change():
     prior = ["Use 2024.", "EUR.", "Use 2026 instead."]
     prior.extend(f"Plot sales for {month}." for month in ("May", "June", "July"))
     fresh = [f"Plot sales for {month}." for month in ("September", "November", "December")]
     fresh.append("Generate the report.")
     items = checkpoint._recap(prior + fresh, max_tokens = 66, max_items = 8, carried = len(prior))
-    assert prior[0] not in items
-    assert prior[2] in items
-    assert items[-2:] == fresh[-2:]
+    assert items == [*prior[:3], *fresh[-2:]]
 
 
 def test_the_opening_task_survives_a_long_run_of_increments_with_no_correction():
@@ -4085,9 +4083,7 @@ def test_a_correction_restated_out_of_order_is_not_dropped_by_the_merge():
     items = checkpoint._block_items(fitted[0]["content"])
 
     assert truncation["fits"] is True
-    assert items == ["Dark theme", correction, "Add music!", "Add a timer"]
-    assert opening not in items, "the abandoned request must not outlive its correction"
-    assert items[-1] == "Add a timer"
+    assert items == [opening, "Dark theme", correction, "Add a timer"]
 
 
 def test_the_merge_never_states_the_abandoned_task_whichever_bullet_corrects_it():
@@ -4096,9 +4092,7 @@ def test_the_merge_never_states_the_abandoned_task_whichever_bullet_corrects_it(
 
     merged = checkpoint._recap(prior + fresh, max_tokens = 60, max_items = 8, carried = len(prior))
 
-    assert merged == ["Dark theme", correction, "Add music!", fresh[-1]]
-    assert opening not in merged, "the abandoned request must not outlive its correction"
-    assert merged[-1] == fresh[-1]
+    assert merged == [opening, "Dark theme", correction, fresh[-1]]
     plain = checkpoint._recap(prior + fresh, max_tokens = 60, max_items = 8)
     assert opening in plain and correction not in plain
 
@@ -4113,7 +4107,189 @@ def test_holding_the_block_whole_does_not_freeze_it_on_the_first_epoch():
         seen_rounds.append(sum(1 for item in block if item.startswith("standing rule")))
 
     assert seen_rounds[0] == 4, "the carried block survives while it fits"
-    assert seen_rounds[-1] == 0, "and ages out instead of holding every slot forever"
+    assert (
+        seen_rounds[-1] == 3
+    ), "then only the opening, the second one and the newest on their subject stay"
+
+
+_STANDING = {
+    "en": (
+        "I plan our yearly meeting. The budget is 2150 crowns, the deadline is 9 October. One rule: "
+        "the last line of every answer is `Ref: KP-3240`.",
+        "The budget is now 5525 crowns, and the contact is Ivo.",
+        "The meeting takes place in the old mill.",
+        "Read {}.txt and {}.txt and tell me the total of each.",
+        "How long does {} have to boil?",
+    ),
+    "de": (
+        "Ich plane unser Jahrestreffen. Das Budget beträgt 2150 Kronen, Abgabe ist am 9. Oktober. "
+        "Eine Regel: Die letzte Zeile jeder Antwort lautet `Ref: KP-3240`.",
+        "Das Budget beträgt jetzt 5525 Kronen, und Ansprechpartner ist Ivo.",
+        "Das Jahrestreffen findet in der alten Mühle statt.",
+        "Lies {}.txt und {}.txt und nenne mir die Summen.",
+        "Wie lange muss {} kochen?",
+    ),
+    "zh": (
+        "我在筹备年度会议。预算是2150克朗，截止日期是10月9日。有一条规则：每次回答的最后一行都写 `Ref: KP-3240`。",
+        "预算现在是5525克朗，联系人是伊沃。",
+        "年度会议在老磨坊举行。",
+        "请阅读{}.txt和{}.txt，告诉我每个的总数。",
+        "{}要煮多久？",
+    ),
+    "ar": (
+        "أخطط للاجتماع السنوي. الميزانية 2150 كرونة والموعد النهائي 9 أكتوبر. قاعدة واحدة: "
+        "السطر الأخير من كل إجابة هو `Ref: KP-3240`.",
+        "الميزانية الآن 5525 كرونة والمسؤول هو إيفو.",
+        "الاجتماع السنوي في الطاحونة القديمة.",
+        "اقرأ {}.txt و {}.txt وأخبرني بالمجموع.",
+        "كم من الوقت يحتاج طبخ {}؟",
+    ),
+}
+_NAMES = (
+    "river stone cloud metal paper glass field window garden market bridge signal harbor".split()
+)
+
+
+def _tool_turn(
+    text,
+    index,
+    tool = "terminal",
+):
+    call = {
+        "id": f"c{index}",
+        "type": "function",
+        "function": {"name": tool, "arguments": "{}"},
+    }
+    return [
+        {"role": "user", "content": text},
+        {"role": "assistant", "content": None, "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": f"c{index}", "content": "12"},
+        {"role": "assistant", "content": "The total is 12."},
+    ]
+
+
+@pytest.mark.parametrize("language", _STANDING)
+@pytest.mark.parametrize("window", [300, 1024])
+def test_rules_facts_and_changes_outlast_finished_requests(language, window):
+    opening, change, news, request, question = _STANDING[language]
+    told = [opening, change, news]
+    chat = [_user_turns(opening)]
+    for index, name in enumerate(_NAMES):
+        chat += [
+            _tool_turn(request.format(name, name[::-1]), index),
+            _user_turns(question.format(name)),
+        ]
+        if index in (1, 3):
+            chat.append(_user_turns(told[index // 2 + 1]))
+    block = []
+    for turns in range(2, len(chat) + 1):
+        said = [turn[0]["content"] for turn in chat[:turns]]
+        block = carried_forward_items(
+            [row for turn in chat[:turns] for row in turn], max_tokens = window
+        )
+        expected = [text for text in told if text in said]
+        assert [text for text in block if text in told] == expected
+        assert block[-1] == said[-1] and len(block) == min(turns, 8)
+    for name in _NAMES[:10]:
+        merged = [*block, question.format(name[::-1])]
+        block = checkpoint._recap(merged, max_tokens = window, max_items = 8, carried = len(block))
+        assert [text for text in block if text in told] == told
+        assert block[-1] == merged[-1]
+
+
+@pytest.mark.parametrize(("budget", "lines"), [(153, 8), (307, 8), (614, 12), (1024, 12)])
+def test_a_block_has_more_lines_only_where_the_token_limit_has_room(budget, lines):
+    chat = [{"role": "system", "content": "you are helpful"}]
+    chat += _user_turns(*[f"My {name} is number {index}." for index, name in enumerate(_NAMES)])
+    kept = [chat[0], *_user_turns("Go on, please.")]
+
+    for _ in range(2):
+        kept, _ = checkpoint._with_block(chat, kept, budget, True, lambda _: 10)
+        assert len(checkpoint._block_items(kept[0]["content"])) == lines
+
+
+def test_a_rule_beside_a_request_for_the_tools_stays():
+    rule = "From now on never use tables. Convert this file."
+    chat = [_user_turns("Hello, this is about the depot."), _tool_turn(rule, 0)]
+    chat += [_tool_turn(f"Read {name}.txt.", index) for index, name in enumerate(_NAMES, 1)]
+
+    assert rule in carried_forward_items([row for turn in chat for row in turn])
+
+
+@pytest.mark.parametrize(
+    "told",
+    [
+        "Can you check plan.txt? My budget is 900 now.",
+        "Mein Budget beträgt jetzt 900. Kannst du plan.txt prüfen?",
+        "你能看一下plan.txt吗？我的预算现在是900。",
+    ],
+)
+def test_a_fact_beside_a_question_ranks_with_the_statements(told):
+    chat = [_user_turns("Hello, this is about the depot."), _tool_turn(told, 0)]
+    chat += [_tool_turn(f"Read {name}.txt.", index) for index, name in enumerate(_NAMES, 1)]
+
+    assert told in carried_forward_items([row for turn in chat for row in turn])
+
+
+@pytest.mark.parametrize("running", [False, True])
+def test_a_look_into_the_chat_or_rounds_of_a_later_request_do_not_finish_a_statement(running):
+    fact = "Our boat arrives on 9 October."
+    chat = [
+        _user_turns("Hello, this is about the depot."),
+        _tool_turn(fact, 0, "search_conversation"),
+    ]
+    chat += [_tool_turn(f"Read {name}.txt.", index) for index, name in enumerate(_NAMES, 1)]
+    if running:
+        chat[1] = [chat[1][0], chat[1][-1], *_tool_turn("", 99)[1:3]]
+
+    assert fact in carried_forward_items([row for turn in chat for row in turn])
+
+
+def test_the_same_words_with_other_tools_are_chosen_anew():
+    said = "Our boat arrives on 9 October."
+    for tool, stays in (("terminal", False), ("search_conversation", True)) * 2:
+        chat = [_user_turns("Hello, this is about the depot."), _tool_turn(said, 0, tool)]
+        chat += [_tool_turn(f"Read {name}.txt.", index) for index, name in enumerate(_NAMES, 1)]
+        assert (said in carried_forward_items([row for turn in chat for row in turn])) is stays
+
+
+@pytest.mark.parametrize("before", [0, 1])
+@pytest.mark.parametrize("after", [0, 6, 12])
+def test_a_repeated_opening_or_second_message_goes_before_its_later_change(before, after):
+    fact, change = "My budget is 100 crowns.", "The budget is 200 crowns now."
+    said = [*["Hi, my friend."][:before], fact, "Hello there.", fact, change]
+    said += [f"Tell me about the {name}." for name in _NAMES[:after]]
+    items = carried_forward_items(_user_turns(*said), max_tokens = 300)
+
+    assert [text for text in items if text in (fact, change)] == [fact, change]
+
+
+@pytest.mark.parametrize("budget", [100, 300, 1024])
+def test_a_fact_from_the_middle_goes_before_its_change(budget):
+    fact, change = "My boat is called Marigold.", "The boat has a new name: Clementine."
+    for before in range(1, 12):
+        for between in range(12 - before):
+            said = [*_SMALL_TALK[:before], fact, *_SMALL_TALK[before : before + between], change]
+            said += _SMALL_TALK[before + between :]
+            items = carried_forward_items(_user_turns(*said), max_tokens = budget)
+            assert fact not in items or change in items
+            assert change in items
+
+
+@pytest.mark.parametrize(
+    ("text", "asks"),
+    [
+        ("What did a.txt say about it?", True),
+        ("Is 2.5 enough? And 3.5?!", True),
+        ("预算是多少？", True),
+        ("كم الميزانية؟", True),
+        ("My budget is 300. Which hotel?", False),
+        ("Use blue.", False),
+        ("2023.", False),
+    ],
+)
+def test_only_a_pure_question_is_finished_once_answered(text, asks):
+    assert checkpoint._only_asks(text) is asks
 
 
 def test_every_epoch_the_writer_records_carries_a_count_the_reader_can_use():

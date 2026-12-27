@@ -31,7 +31,7 @@ test("with vLLM, AutoRound is marked as vLLM-runnable", () => {
     reason: "Detected AutoRound quantization.",
     supportedIn: "vllm",
   });
-  // ROCm vLLM refuses AutoRound (rocm_loads_quantization).
+  // ROCm vLLM refuses it (rocm_loads_quantization).
   assert.equal(
     classifyUnslothSupport({ ...AUTOROUND, vllmAvailable: true, vllmPlatform: "rocm" }).supportedIn,
     undefined,

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Who is calling an MCP tool. The gate validates the key and records the caller in the request scope; tools read it back here, because fastmcp's own header accessor drops ``Authorization``. The chat's in-process bridge has no HTTP request, so it binds its caller in a ContextVar instead."""
+"""fastmcp's header accessor drops ``Authorization``, so the gate records the caller in the request scope. The chat bridge has no HTTP request: it binds a ContextVar."""
 
 from __future__ import annotations
 

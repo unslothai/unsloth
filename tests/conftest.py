@@ -23,7 +23,7 @@ if _amx.is_file():
     _spec.loader.exec_module(_mod)
     _mod.install()
 
-# Before torch, or each xdist worker's OpenMP pool spans the machine.
+# Before torch: caps each xdist worker's OpenMP pool.
 import os as _os  # noqa: E402
 
 # GPU-less runners must refuse unsloth.
@@ -55,7 +55,7 @@ import warnings
 
 import pytest
 
-# Else each model load asks Hugging Face for 4 repos; past 500 requests in 5 minutes all tests wait.
+# Else model loads hit Hugging Face's limit of 500 requests in 5 minutes.
 os.environ.setdefault("UNSLOTH_DISABLE_STATISTICS", "1")
 os.environ.setdefault("UNSLOTH_NVIDIA_LIBRARY_PROBE", "0")
 os.environ.setdefault("UNSLOTH_VULKAN_DEVICE_PROBE", "0")
@@ -206,7 +206,7 @@ def _main_torch_threads_reasserted():
         )
     yield
     count, set_num_threads = _MAIN_TORCH_THREADS
-    # Only on a leak: it starts threads that gloo tests fork.
+    # Only on a leak: it starts threads gloo tests fork.
     if set_num_threads is not None and (
         torch.get_num_threads() != count or _fresh_thread_torch_threads(torch) != count
     ):
@@ -226,7 +226,7 @@ def _fresh_thread_torch_threads(torch) -> int:
 
 @pytest.fixture(autouse = True)
 def _fresh_parallel_layout():
-    """Only if already imported."""
+    """If already imported."""
     tp_env = sys.modules.get("unsloth.models.tp_env")
     if tp_env is not None:
         tp_env._reset_env_layout()
@@ -256,7 +256,6 @@ _ENV_SET_BY_IMPORTS = {
     "UNSLOTH_PATCHED",
     "UNSLOTH_TRITON_LIBHIP",
 }
-# Unsloth sets these at load or train start: restored, not a test fault.
 _ENV_SET_BY_LOADS = {
     "UNSLOTH_FORCE_FLOAT32",
     "UNSLOTH_MIXED_PRECISION",
@@ -489,7 +488,7 @@ _apply_upstream_import_fixes_for_tests()
 
 
 def _spawned_processes_get_the_stand_in() -> None:
-    """Without bitsandbytes, `import unsloth` adds its stand-in to this process only."""
+    """`import unsloth` adds its bitsandbytes stand-in to this process only."""
     shim = sys.modules.get("unsloth.bnb_shim")
     if shim is not None and shim.is_active():
         path = [

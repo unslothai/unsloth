@@ -72,7 +72,7 @@ export function useExportRuntimeLifecycle(): void {
           store.getState().appendLogs(res.entries);
         }
       } catch {
-        // Transient poll failure: the next poll or SSE catches up.
+        // The next poll or SSE catches up.
       }
     };
 

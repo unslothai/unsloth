@@ -27,7 +27,7 @@ export const buttonVariants = cva(
         ghost:
           "hover:bg-muted hover:text-foreground dark:hover:bg-muted/50 aria-expanded:bg-muted aria-expanded:text-foreground",
         muted: "bg-muted text-foreground hover:bg-muted/80",
-        // Rebinds --destructive so callers' destructive classes match the button shade.
+        // So callers' destructive classes match the button shade.
         destructive:
           "[--destructive:var(--destructive-button)] bg-destructive/10 hover:bg-destructive/15 focus-visible:ring-destructive/20 dark:focus-visible:ring-destructive/40 text-destructive focus-visible:border-destructive/40",
         link: "text-foreground underline-offset-4 hover:underline",

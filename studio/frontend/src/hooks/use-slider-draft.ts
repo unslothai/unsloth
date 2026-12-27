@@ -14,7 +14,7 @@ export function useSliderDraft(
     stored = value,
   }: {
     preview?: boolean;
-    /** Owner's value when `value` stands in for an unset one. */
+    /** Owner's value if `value` stands in for unset. */
     stored?: number | null;
   } = {},
 ) {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/* Potency probe forces layout: probe runs are never scored. */
+/* Forces layout: probe runs are never scored. */
 (function () {
 	"use strict";
 
@@ -11,7 +11,7 @@
 	var SAMPLE_MS = 2000;
 	var MAX_ROOTS_SCANNED = 60;
 	var MAX_DESCENDANTS_PER_ROOT = 40;
-	/* Padding-only height means remembered size zero; match fallback first. */
+	/* Padding-only height means size zero; match fallback first. */
 	var ROLE_PX = {
 		assistant: { fallback: 300, padding: 18 },
 		user: { fallback: 60, padding: 40 }
@@ -126,7 +126,7 @@
 					n += 1;
 				}
 			} catch (e2) {
-				/* unmeasurable elements count as boxless */
+				/* counts as boxless */
 			}
 		}
 		return n;
@@ -293,7 +293,7 @@
 				out.vp_clientHeight = vp.clientHeight;
 				out.vp_scrollTop = Math.round(vp.scrollTop);
 			} catch (e) {
-				/* Keys stay absent: zero would look like collapse. */
+				/* absent: zero means collapse */
 			}
 		}
 
@@ -306,7 +306,7 @@
 		try {
 			window.console.log(PREFIX + JSON.stringify(out));
 		} catch (e) {
-			/* no remedy: console is the only output */
+			/* no remedy */
 		}
 	}
 
@@ -360,6 +360,6 @@
 	try {
 		window.setInterval(sample, SAMPLE_MS);
 	} catch (e) {
-		/* an unschedulable probe honestly reports nothing */
+		/* reports nothing */
 	}
 })();

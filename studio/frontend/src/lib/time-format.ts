@@ -32,7 +32,7 @@ export function setTimeFormat(next: TimeFormat): void {
       localStorage.setItem(TIME_FORMAT_STORAGE_KEY, next);
     }
   } catch {
-    // storage unavailable
+    // no storage
   }
   notify();
 }
@@ -58,7 +58,7 @@ export function getTimeZone(): string | undefined {
   try {
     stored = localStorage.getItem(TIME_ZONE_STORAGE_KEY);
   } catch {
-    // storage unavailable
+    // no storage
   }
   if (checkedZone?.stored !== stored) {
     checkedZone = { stored, zone: isTimeZone(stored) ? stored : undefined };
@@ -74,7 +74,7 @@ export function setTimeZone(next: string | undefined): void {
       localStorage.removeItem(TIME_ZONE_STORAGE_KEY);
     }
   } catch {
-    // storage unavailable
+    // no storage
   }
   notify();
 }

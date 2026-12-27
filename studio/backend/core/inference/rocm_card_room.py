@@ -165,11 +165,11 @@ def over_limit_bytes(device: Any = None) -> int:
 
 
 def mem_get_info(device: Any = None) -> tuple[int, int]:
-    import torch
-
     from utils.hardware import rocm_windows_apu_own_memory
 
-    free, total = torch.cuda.mem_get_info(device)
+    from .diffusion_memory import cuda_mem_get_info
+
+    free, total = cuda_mem_get_info(device)
     free -= over_limit_bytes(device)
     own = rocm_windows_apu_own_memory(device)
     return (free, total) if own is None else (min(free, own[0]), own[1])

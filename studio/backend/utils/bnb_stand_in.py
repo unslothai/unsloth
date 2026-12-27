@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows: 4-bit and 8-bit image pipelines without the bitsandbytes package.
-
-unsloth/__init__.py registers Unsloth's stand-in, but the image processes never import unsloth (its patches would
-change their results), so they register it here from its file. Nothing else of unsloth runs, and the stand-in reads
-bitsandbytes' place only when something imports it. Off Windows, and for Intel's torch, this does nothing."""
+"""Image processes never import unsloth: its patches change their results."""
 
 from __future__ import annotations
 
@@ -17,8 +13,6 @@ _MODULE = "_unsloth_bnb_shim_standalone"
 
 
 class LowBitSupport(NamedTuple):
-    """What an asking process can run: 4-bit and LLM.int8 weights, 8-bit optimizer states."""
-
     four_bit: bool
     eight_bit: bool
     eight_bit_optimizer: bool
@@ -26,9 +20,6 @@ class LowBitSupport(NamedTuple):
 
 
 def low_bit_support() -> LowBitSupport:
-    """One answer for all former bitsandbytes package checks: the package, or Unsloth's own kernels
-    standing in (Windows). Imports neither, nor torch; package kernels are not tried out.
-    """
     install_bnb_stand_in()
     try:
         import importlib.metadata
@@ -46,7 +37,6 @@ def low_bit_support() -> LowBitSupport:
 
 
 def install_bnb_stand_in() -> bool:
-    """True when `import bitsandbytes` gives the stand-in. Never raises; stdlib only, torch is not imported."""
     if sys.platform != "win32" or "unsloth" in sys.modules:
         return False
     try:
@@ -64,11 +54,9 @@ def install_bnb_stand_in() -> bool:
             spec = importlib.util.spec_from_file_location(_MODULE, path)
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
-            # An unsloth from before the Windows default would probe, so importing torch and bitsandbytes.
             if not getattr(module, "_windows_default", lambda: False)():
                 return False
             sys.modules[_MODULE] = module
-        # Workers inherit it; one importing unsloth ignores it.
         os.environ.setdefault("UNSLOTH_BNB_SHIM_LIGHT", "1")
         return bool(module.install())
     except Exception:  # noqa: BLE001 -- without it only 4-bit image models fail, with diffusers' own message
