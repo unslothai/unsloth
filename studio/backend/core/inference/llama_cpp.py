@@ -55089,6 +55089,7 @@ class LlamaCppBackend:
                                 effective_ctx, _res_target
                             ):
                                 _res_fits = False
+                            # DGX Spark: only 4096 was measured, so no smaller step.
                             for _res_try in (
                                 []
                                 if _res_fits or (_res_ext_default and sys.platform != "win32")
