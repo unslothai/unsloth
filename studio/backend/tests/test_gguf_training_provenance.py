@@ -231,6 +231,31 @@ def test_the_worker_cannot_name_another_snapshot_for_the_gguf(tmp_path):
     assert "model_event_invalid" in updates[RESOURCE_PROVENANCE_KEY]["reasons"]
 
 
+@pytest.mark.parametrize("own_repo", [True, False])
+def test_the_worker_cannot_attest_a_gguf_run_by_safetensors(tmp_path, own_repo):
+    config, model = _gguf_run(tmp_path)
+    repo = REPO if own_repo else "org/other"
+    if not own_repo:
+        model = tmp_path / "models--org--other" / "snapshots" / "c"
+        model.mkdir(parents = True)
+    (model / "config.json").write_text("{}", encoding = "utf-8")
+    (model / "model.safetensors").write_bytes(b"x")
+    event = {
+        "version": 1,
+        "model": {
+            "status": "attested",
+            "repo_id": repo,
+            "snapshot_path": str(model),
+            "load_mode": "unquantized",
+        },
+    }
+
+    updates = normalize_worker_provenance_event(event, config)
+
+    assert updates["model_snapshot_path"] is None
+    assert updates["actual_model_repo_id"] is None
+
+
 def _legacy_gguf_run(
     tmp_path: Path,
     reasons = None,

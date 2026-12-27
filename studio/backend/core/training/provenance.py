@@ -804,25 +804,23 @@ def normalize_worker_provenance_event(
     model_repo_id = _normalized_repo_id(model_event.get("repo_id"))
     model_snapshot = None
     model_load_mode = None
-    if (
+    model_attested = (
         event.get("version") == RESOURCE_PROVENANCE_VERSION
         and model_event.get("status") == _ATTESTED
-        and model_event.get("load_mode") == _MODEL_LOAD_GGUF_PACKED
-    ):
+    )
+    if model_attested and config.get("gguf_file"):
         # Check this process's own GGUF, never a path the worker names.
-        pinned = exact_gguf_snapshot_path(config.get("gguf_file"), model_repo_id)
+        pinned = exact_gguf_snapshot_path(config["gguf_file"], model_repo_id)
         event_snapshot = model_event.get("snapshot_path")
         if (
             pinned is not None
+            and model_event.get("load_mode") == _MODEL_LOAD_GGUF_PACKED
             and isinstance(event_snapshot, str)
             and os.path.realpath(event_snapshot) == os.path.realpath(pinned)
         ):
             model_snapshot = pinned
             model_load_mode = _MODEL_LOAD_GGUF_PACKED
-    elif (
-        event.get("version") == RESOURCE_PROVENANCE_VERSION
-        and model_event.get("status") == _ATTESTED
-    ):
+    elif model_attested:
         model_snapshot = exact_model_snapshot_path(
             model_event.get("snapshot_path"),
             model_repo_id,
