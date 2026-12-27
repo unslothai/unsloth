@@ -223,8 +223,14 @@ def _fit_oversized_chunks(chunks: list[Chunk], max_tokens: int, count: TokenCoun
 
 
 def chunk_pages(
-    pages: list[Page], *, max_tokens: int, overlap: int, count: TokenCounter
+    pages: list[Page],
+    *,
+    max_tokens: int,
+    overlap: int,
+    count: TokenCounter,
+    hard_token_limit: int | None = None,
 ) -> list[Chunk]:
+    """Assemble around a token target, then repair chunks above a supplied input limit."""
     page_counts = _count_all(count, [page.text for page in pages])
     batched = page_counts is not None
     split = (
@@ -254,11 +260,9 @@ def chunk_pages(
             )
 
     counts = _count_texts(count, [chunk.text for chunk in out])
-    out = _fit_oversized_chunks(
-        [replace(chunk, token_count = tokens) for chunk, tokens in zip(out, counts)],
-        max_tokens,
-        count,
-    )
+    out = [replace(chunk, token_count = tokens) for chunk, tokens in zip(out, counts)]
+    if hard_token_limit is not None:
+        out = _fit_oversized_chunks(out, hard_token_limit, count)
     owed: dict[int, str] = {}
     previous_page, previous_end = None, 0
     for index, chunk in enumerate(out):

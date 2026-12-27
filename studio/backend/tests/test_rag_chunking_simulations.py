@@ -25,7 +25,11 @@ def test_generated_chunks_preserve_every_nonspace_character(counter, text, limit
     }
     count = counters[counter]
     chunks = chunk_pages(
-        parse_text(text), max_tokens = limit, overlap = min(overlap, limit - 1), count = count
+        parse_text(text),
+        max_tokens = limit,
+        overlap = min(overlap, limit - 1),
+        count = count,
+        hard_token_limit = limit,
     )
     covered = set()
     for index, chunk in enumerate(chunks):

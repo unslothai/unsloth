@@ -46,7 +46,7 @@ def test_chunk_limit_uses_the_count_of_the_assembled_text(batched):
     if batched:
         count.many = lambda values: [count(value) for value in values]
 
-    chunks = chunk_pages([_page(text, 7)], max_tokens = 3, overlap = 1, count = count)
+    chunks = chunk_pages([_page(text, 7)], max_tokens = 3, overlap = 1, count = count, hard_token_limit = 3)
     covered = set()
     previous_end = 0
     for index, chunk in enumerate(chunks):

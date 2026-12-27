@@ -124,6 +124,56 @@ def test_ingested_chunks_fit_the_embedding_model_input_limit(
     assert max(len(row["text"].split()) for row in rows) <= 8
 
 
+@pytest.mark.parametrize("model_limit", [3, 6, None])
+def test_ingestion_repairs_chunks_over_the_model_limit(
+    rag_home, stub_embeddings, tmp_path, monkeypatch, model_limit
+):
+    from core.rag import config, embeddings
+
+    def count(text):
+        return len(text.split()) + 2 * text.count("bb cc")
+
+    real_encode = embeddings.encode
+
+    def encode(texts, **kwargs):
+        if model_limit is not None and any(count(text) > model_limit for text in texts):
+            raise ValueError("Input exceeds the embedding model's token limit")
+        return real_encode(texts, **kwargs)
+
+    monkeypatch.setattr(config, "CHUNK_TOKENS", 3)
+    monkeypatch.setattr(config, "CHUNK_OVERLAP", 1)
+    monkeypatch.setattr(embeddings, "max_tokens", lambda model_name = None: model_limit)
+    monkeypatch.setattr(embeddings, "token_counter", lambda model_name = None: count)
+    monkeypatch.setattr(embeddings, "encode", encode)
+    text = "aa bb cc dd"
+    path = _write(tmp_path, "doc.txt", text)
+    doc_id, job_id = ingestion.start_ingestion(
+        store.kb_scope("K1"), "K1", None, "doc.txt", path, background = False
+    )
+    assert ingestion.get_job_status(job_id)["status"] == "completed"
+
+    conn = rag_db.get_connection()
+    try:
+        rows = conn.execute(
+            "SELECT text, token_count, page_char_start, page_char_end "
+            "FROM chunks WHERE document_id=? ORDER BY chunk_index",
+            (doc_id,),
+        ).fetchall()
+    finally:
+        conn.close()
+    assert rows
+    if model_limit == 3:
+        assert all(row["token_count"] <= model_limit for row in rows)
+        assert all(
+            row["text"] == text[row["page_char_start"] : row["page_char_end"]] for row in rows
+        )
+        covered = {i for row in rows for i in range(row["page_char_start"], row["page_char_end"])}
+        assert all(i in covered for i, char in enumerate(text) if not char.isspace())
+    else:
+        assert [row["text"] for row in rows] == ["aa bb cc", "cc dd"]
+        assert [row["token_count"] for row in rows] == [5, 2]
+
+
 def test_ingestion_skips_chunk_write_when_the_document_was_deleted(
     rag_home, stub_embeddings, tmp_path, monkeypatch
 ):
