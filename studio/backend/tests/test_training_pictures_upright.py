@@ -123,6 +123,23 @@ def test_sharegpt_pictures(_reader, source, tmp_path, monkeypatch):
     assert len(pictures) == 1 and _same(pictures[0], data)
 
 
+@pytest.mark.parametrize("preview", ["training page", "recipe"])
+def test_the_dataset_preview_shows_what_is_trained(_reader, preview, monkeypatch):
+    from core.data_recipe.jsonable import to_preview_jsonable
+    from hub.services.datasets import formatting
+
+    show = (
+        formatting._serialize_preview_value if preview == "training page" else to_preview_jsonable
+    )
+    shown = show({"bytes": _photo(), "path": None})
+    assert (shown["width"], shown["height"]) == _SIZE[::-1]
+    if preview == "training page":
+        turned = []
+        monkeypatch.setattr(formatting, "turn_upright", turned.append)
+        monkeypatch.setattr(formatting, "_IMAGE_PREVIEW_MAX_PIXELS", 10)
+        assert "omitted" in show(_photo()) and not turned  # too large: never decoded
+
+
 def test_a_picture_opened_in_python_stays_as_it_is(_reader):
     from utils.datasets.data_collators import DeepSeekOCRDataCollator
 

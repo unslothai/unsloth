@@ -33,6 +33,10 @@ def _helper() -> Callable[[Any], Any]:
         return _with_pillow
 
 
+def turn_upright(image: Any) -> Any:
+    return _helper()(image)
+
+
 def open_upright(source: Any) -> Any:
     from PIL import Image
-    return _helper()(Image.open(source))
+    return turn_upright(Image.open(source))
