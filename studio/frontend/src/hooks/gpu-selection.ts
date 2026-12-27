@@ -123,7 +123,6 @@ export function reconcileGpuSelection(
     : { ids: null, indexKind: null };
 }
 
-/** Pick visible ordinal 0: CUDA_VISIBLE_DEVICES may reorder. */
 export function pickLoadDevice<
   T extends { index?: number; visible_ordinal?: number },
 >(devices: T[]): T | undefined {

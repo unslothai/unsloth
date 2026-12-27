@@ -9185,6 +9185,7 @@ export const pl = {
       mlxHint: "Liczba odpowiedzi czatu dekodowanych przez ten model jednocześnie (--parallel). Pozostaw puste, aby użyć wartości domyślnej. Odpowiedzi dzielące dekodowanie kończą się razem szybciej, ale każda trzyma w pamięci własny kontekst przez cały czas działania i nic nie zmniejsza tej liczby, aby się zmieściła — zwiększaj ją tylko, jeśli jest dość pamięci.",
       label: "Sloty równoległe",
       aria: "Równoległe sloty dekodowania",
+      inUse: "używane {value}",
     },
     speculative: {
       label: "Dekodowanie spekulatywne",

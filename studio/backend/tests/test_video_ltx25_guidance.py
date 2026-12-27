@@ -33,7 +33,7 @@ def test_dev_guidance_one_runs_no_negative_row(monkeypatch):
         backend.generate(**_SHAPE, steps = 2, guidance = guidance, negative_prompt = "muffled")
         assert rows == [text_rows, 1, 1] * 2, guidance
         assert pipe.audio_guidance_scale == audio_cfg
-    # Speed verdicts stored at Guidance 1 timed the extra row, so they are not read.
+    # Stored Guidance 1 verdicts timed the extra row.
     assert keyed == [3.0, None, None]
 
 

@@ -8829,6 +8829,7 @@ export const de = {
       mlxHint: "Chat-Antworten, die dieses Modell gleichzeitig dekodiert (--parallel). Leer lassen für den Standard. Antworten, die sich eine Dekodierung teilen, sind gemeinsam schneller fertig, aber jede hält ihren eigenen Kontext im Speicher, solange sie läuft, und nichts verringert die Anzahl passend – erhöhe sie nur, wenn genug Speicher da ist.",
       label: "Parallele Slots",
       aria: "Parallele Dekodier-Slots",
+      inUse: "{value} in Verwendung",
     },
     speculative: {
       label: "Spekulative Dekodierung",

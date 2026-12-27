@@ -152,7 +152,7 @@ export function scheduledTaskKeywords(
   return keywords;
 }
 
-/** Wall-clock deadline, so 120-240 Hz displays don't expire before exit animation ends. */
+/** Wall-clock, or 120-240 Hz displays expire too early. */
 export function scheduleAfterModalClose(
   action: () => void,
   isModalStillOpen: () => boolean,

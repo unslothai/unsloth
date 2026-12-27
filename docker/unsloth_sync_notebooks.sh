@@ -1,26 +1,15 @@
 #!/usr/bin/env bash
-# Populate and refresh /workspace/unsloth-notebooks from unslothai/notebooks. The
-# user's edits always win: each written file's hash is recorded, and a file whose
-# hash differs is left untouched.
-#
-# Opt-out / tuning (all optional):
-#   UNSLOTH_SKIP_NOTEBOOK_SYNC=1      do nothing (no populate, no refresh)
-#   UNSLOTH_SKIP_NOTEBOOK_REFRESH=1   populate from the baked template only;
-#                                     never touch the network
-#   UNSLOTH_KEEP_DELETED_NOTEBOOKS=1  do not restore notebooks the user deleted
-#                                     (default: deleted files are healed back)
-#   UNSLOTH_KEEP_REMOVED_NOTEBOOKS=1  keep pristine notebooks that upstream deleted
-#                                     or renamed (default: they are removed too)
-#   UNSLOTH_NOTEBOOKS_DIR=<path>      target dir (default /workspace/unsloth-notebooks)
-#   UNSLOTH_NOTEBOOKS_REPO=<url>      source repo (default unslothai/notebooks)
-#   UNSLOTH_NOTEBOOK_FETCH_TIMEOUT=N  seconds for each network op (default 60)
-#   UNSLOTH_SKIP_NOTEBOOK_VIEW=1      do not build the categorized folder view
-#   UNSLOTH_NOTEBOOKS_VIEW_DIR=<path> categorized view dir
-#                                     (default "/workspace/Unsloth Notebooks")
-#   UNSLOTH_NB_GPU=amd|cuda           force AMD-* notebook visibility (default:
-#                                     autodetect; AMD-* shown only on AMD/HIP)
-#   UNSLOTH_KEEP_COLAB_INTRO=1        keep the Colab "Run all on Colab" sentence
-#                                     (default: strip it for the Docker image)
+# Populate and refresh /workspace/unsloth-notebooks from unslothai/notebooks. User edits win: a
+# file whose hash differs from the recorded one is left untouched. Optional env:
+# UNSLOTH_SKIP_NOTEBOOK_SYNC=1 do nothing; UNSLOTH_SKIP_NOTEBOOK_REFRESH=1 populate from the baked
+# template only, no network; UNSLOTH_KEEP_DELETED_NOTEBOOKS=1 do not restore notebooks the user
+# deleted; UNSLOTH_KEEP_REMOVED_NOTEBOOKS=1 keep pristine notebooks that upstream deleted or
+# renamed; UNSLOTH_NOTEBOOKS_DIR target dir; UNSLOTH_NOTEBOOKS_REPO source repo;
+# UNSLOTH_NOTEBOOK_FETCH_TIMEOUT seconds for each network op (default 60);
+# UNSLOTH_SKIP_NOTEBOOK_VIEW=1 do not build the categorized folder view;
+# UNSLOTH_NOTEBOOKS_VIEW_DIR its dir (default "/workspace/Unsloth Notebooks");
+# UNSLOTH_NB_GPU=amd|cuda force AMD-* notebook visibility (default: autodetect);
+# UNSLOTH_KEEP_COLAB_INTRO=1 keep the Colab "Run all on Colab" sentence.
 set -u
 
 TEMPLATE="${UNSLOTH_NOTEBOOKS_TEMPLATE:-/opt/unsloth-notebooks}"

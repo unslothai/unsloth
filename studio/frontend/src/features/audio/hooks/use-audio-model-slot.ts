@@ -248,7 +248,7 @@ export function useAudioModelSlot({
   const pickModelVariantRef = useRef<
     (id: string, quant?: string) => Promise<void>
   >(async () => {});
-  // Repeats the last successful load, so a generation failure's "Load into CPU RAM" reloads the resident model.
+  // Last good load, for "Load into CPU RAM" after a generation failure.
   const lastTtsLoad = useRef<((device: "cpu") => Promise<void>) | null>(null);
   const lastTtsLoadRequest = useRef<LoadModelRequest | null>(null);
 
@@ -798,7 +798,7 @@ export function useAudioModelSlot({
         }
       }
 
-      // Native models can need a second codec repo, so the backend plan owns missing files.
+      // Native models can need a second codec repo; the backend plan owns missing files.
       if (meta.source === "hub" && !ggufFilename && !hasBundledSpeechDecoder(meta)) {
         let plan;
         try {

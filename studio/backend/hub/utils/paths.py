@@ -220,7 +220,7 @@ def path_is_same_or_child(path: Path, root: Path) -> bool:
 
 
 def _refuse_network_share_dataset(raw: str) -> None:
-    """Refuse before realpath(): that alone makes Windows sign in to the share's host (NTLM)."""
+    """Refuse before realpath(): it makes Windows sign in to the share's host (NTLM)."""
     from utils.datasets.remote_images import is_network_share
     if is_network_share(raw) and not any(
         is_network_share(str(root))

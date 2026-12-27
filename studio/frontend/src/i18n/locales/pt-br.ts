@@ -8765,6 +8765,7 @@ export const ptBR = {
       mlxHint: "Respostas de chat que este modelo decodifica ao mesmo tempo (--parallel). Deixe em branco para o padrão. Respostas que dividem uma decodificação terminam antes no conjunto, mas cada uma mantém o próprio contexto na memória enquanto roda, e nada reduz o número para caber: aumente só se houver memória.",
       label: "Slots paralelos",
       aria: "Slots de decodificação paralelos",
+      inUse: "{value} em uso",
     },
     speculative: {
       label: "Decodificação especulativa",

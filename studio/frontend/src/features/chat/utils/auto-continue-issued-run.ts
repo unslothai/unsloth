@@ -3,7 +3,6 @@
 
 import type { AutoContinueIssuedRun } from "./continuation";
 
-/** startRun, typed void, returns a promise: check shape. */
 export function issuedRunFrom(
   started: unknown,
 ): AutoContinueIssuedRun | undefined {

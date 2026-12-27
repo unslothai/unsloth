@@ -18,16 +18,12 @@ function watch(el: HTMLElement | null) {
   return () => shared.unobserve(el);
 }
 
-/**
- * Rests while scrolled out of view: spinning off screen redraws the window every frame. Not
- * content-visibility: Chromium still runs what lies within 1.5 windows of the edge.
- */
+/** Off-screen spin redraws each frame */
 export function SpinnerInView({ className }: { className?: string }) {
   return (
     <span
       ref={watch}
       className={cn(
-        // All descendants, important: Linux desktop's stronger rule turns svg children.
         "flex items-center justify-center data-out-of-view:[&_*]:animate-none!",
         className,
       )}

@@ -1655,7 +1655,8 @@ def _huge_race_fits(dev: Any, m: int, n: int, k: int) -> bool:
     import torch
 
     try:
-        free, _total = torch.cuda.mem_get_info(dev)
+        from .diffusion_memory import cuda_mem_get_info
+        free, _total = cuda_mem_get_info(dev)
     except Exception:  # noqa: BLE001
         return False
     need = m * k + m * n * 2
@@ -2418,7 +2419,8 @@ def _step_operands(index: int, mix: list) -> Optional[list]:
         for key, rows, _, _ in mix
     )
     try:
-        free, _total = torch.cuda.mem_get_info(dev)
+        from .diffusion_memory import cuda_mem_get_info
+        free, _total = cuda_mem_get_info(dev)
     except Exception:  # noqa: BLE001
         return None
     if free < 2.0 * need:

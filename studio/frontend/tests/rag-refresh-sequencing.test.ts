@@ -161,8 +161,7 @@ test("the composer reads indexing from the hooks, not the listed rows", () => {
   assert.match(USE_RAG_DOCUMENTS, /noteProjectWork\(uploadingProjectId, 1\)/);
   assert.match(USE_RAG_DOCUMENTS, /noteProjectWork\(uploadingProjectId, -1\)/);
   assert.match(USE_RAG_DOCUMENTS, /workElsewhere > 0 \|\|/);
-  // Tied to the job, not the component: leaving Sources does not stop the sync.
-  // A job already seen with files left holds at once, not after another status read.
+  // Leaving Sources does not stop the sync. A job seen with files left holds at once, not after another read.
   assert.match(
     USE_LINKED_FOLDERS,
     /watchProjectFolderJob\(scopeId, initial\.id, \{\s*background,\s*holdUntilRead: !initial\.background \|\| folderJobHasWorkLeft\(initial\),\s*\}\)/,
@@ -398,7 +397,7 @@ test("dropping the scope clears the flags no request will", () => {
   );
 });
 
-// The probe caches for 30s, so the watcher must drop it before releasing a send.
+// The probe caches for 30s: drop it before releasing a send.
 test("a folder job drops the cached answer before the gate", () => {
   assert.match(
     RAG_API,
@@ -535,7 +534,7 @@ test("a project composer picks up a folder sync already running", () => {
   assert.match(RAG_API, /folderReconcileNotBefore\.delete\(projectId\);/);
 
   assert.match(USE_RAG_DOCUMENTS, /void reconcileProjectFolderJobs\(workScopeId\);/);
-  // Backend auto-sync starts jobs on its own timer; one look at mount misses later ones.
+  // Backend auto-sync starts jobs on a timer; one look at mount misses later ones.
   assert.match(
     USE_RAG_DOCUMENTS,
     /const reconcile = setInterval\(\(\) => \{\s*void reconcileProjectFolderJobs\(workScopeId, \{ quiet: true \}\);\s*\}, FOLDER_RECONCILE_INTERVAL_MS\);/,
