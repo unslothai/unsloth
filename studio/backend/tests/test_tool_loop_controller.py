@@ -1763,3 +1763,26 @@ def test_the_same_command_twice_in_one_batch_runs_once():
         assert again.action == "duplicate"
         controller.record_noop(again)
     assert not controller.force_final_answer
+
+
+def test_answer_question_is_only_a_sign():
+    names = ["generate_image", "edit_picture", "answer_question", "web_search"]
+    offered = lambda c: [t["function"]["name"] for t in c.active_tools()]  # noqa: E731
+    sign, search = _call("answer_question", {}), _call("web_search", {"query": "kites"})
+    controller = ToolLoopController(tools = [_tool(name) for name in names])
+    assert controller.take_answer_sign([search]) == ([search], False)
+    assert offered(controller) == names
+    # A user who wants both gets both.
+    assert controller.take_answer_sign([search, sign]) == ([search], False)
+    assert offered(controller) == ["generate_image", "edit_picture", "web_search"]
+    controller = ToolLoopController(tools = [_tool(name) for name in names])
+    assert controller.take_answer_sign([sign]) == ([], True)
+    assert offered(controller) == ["web_search"]
+    alone = ToolLoopController(tools = [_tool(name) for name in names[:3]])
+    assert alone.take_answer_sign([sign]) == ([], True) and not alone.has_active_tools()
+    # Not offered, or the caller's own tool of that name: a call like any other.
+    for other in (
+        ToolLoopController(tools = [_tool("web_search")]),
+        ToolLoopController(tools = [_tool("answer_question")], client_tool_names = {"answer_question"}),
+    ):
+        assert other.take_answer_sign([sign]) == ([sign], False)

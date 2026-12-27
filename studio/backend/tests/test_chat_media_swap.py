@@ -569,7 +569,7 @@ def test_the_swap_offers_what_the_model_it_would_load_can_do(monkeypatch, model,
     finally:
         swap.attached_pictures.reset(chosen)
     names = [tool["function"]["name"] for tool in offered]
-    assert names == ["generate_image", "edit_picture"]
+    assert names == ["generate_image", "edit_picture", "answer_question"]
     assert (tool.edit_workflow(media_chat_tools._workflows_after_swap()) is not None) is edits
     assert "edit_image" not in str(offered)
 
@@ -655,7 +655,11 @@ def test_a_model_that_cannot_edit_refuses_without_drawing_or_loading(monkeypatch
         said = tool.run_edit_picture({"picture": "newest", "prompt": "night"}, workdir = "")
     finally:
         swap.attached_pictures.reset(chosen)
-    assert [t["function"]["name"] for t in offered] == ["generate_image", "edit_picture"]
+    assert [t["function"]["name"] for t in offered] == [
+        "generate_image",
+        "edit_picture",
+        "answer_question",
+    ]
     # An "Error: ..." text would make the loop tell the model to try another way.
     assert said == tool.CANNOT_EDIT and not said.startswith("Error")
 
@@ -667,7 +671,10 @@ def test_newest_is_the_picture_this_very_reply_made(monkeypatch):
     tokens = [swap.made_in_this_reply.set([]), swap.attached_pictures.set((_photo(64, 64),))]
     try:
         for given in ({"picture": "newest"}, {"picture": "newest"}, {"picture": "attached-1"}, {}):
-            tool.run_edit_picture({**given, "prompt": "night"}, workdir = "")
+            told = tool.run_edit_picture({**given, "prompt": "night"}, workdir = "")
+            assert told.startswith(
+                "Changed the picture into a 64x64 image (seed 7) and saved it as"
+            )
     finally:
         swap.attached_pictures.reset(tokens[1])
         swap.made_in_this_reply.reset(tokens[0])
