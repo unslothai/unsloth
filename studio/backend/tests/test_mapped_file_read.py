@@ -593,9 +593,23 @@ def shared_radeon(spark, monkeypatch):
     return free
 
 
-@pytest.mark.parametrize("commit_mib, through_the_ring", [(200_000, True), (4_000, False)])
+_SERVER = {"windows_free_mib": 124_000, "server_takes_mib": 74_000}
+
+
+@pytest.mark.parametrize(
+    "commit_mib, server, through_the_ring",
+    [
+        (200_000, _SERVER, True),
+        (4_000, _SERVER, False),
+        # Free now, but the server has not taken its share yet.
+        (200_000, {**_SERVER, "windows_free_mib": 83_000}, False),
+        (200_000, {}, False),  # a server that hands nothing over
+        (200_000, {**_SERVER, "server_takes_mib": None}, False),
+        (200_000, {**_SERVER, "windows_free_mib": "?"}, False),
+    ],
+)
 def test_the_ltx25_encoder_process_takes_the_ring_on_a_radeon_that_shares_the_ram(
-    tmp_path, spark, shared_radeon, monkeypatch, commit_mib, through_the_ring
+    tmp_path, spark, shared_radeon, monkeypatch, commit_mib, server, through_the_ring
 ):
     """The process from its start to its first answer, with a small hosted INT8 encoder."""
     import queue
@@ -648,6 +662,7 @@ def test_the_ltx25_encoder_process_takes_the_ring_on_a_radeon_that_shares_the_ra
                 "base": hosted.BASE,
             },
             "resident": True,
+            **server,
         },
     )
     ready = answers.get_nowait()

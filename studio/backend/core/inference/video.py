@@ -15130,6 +15130,7 @@ class VideoBackend:
             from .video_ltx25 import (
                 encoder_resident_for_plan,
                 ltx25_te_quant_scheme,
+                server_weights_mib,
                 start_text_encoder,
             )
 
@@ -15165,6 +15166,9 @@ class VideoBackend:
                 te_quant = ltx25_te_quant_scheme(text_encoder_quant),
                 base_repo = base,
                 bind_device = _video_sidecar_multigpu(fam),
+                server_weights_mib = server_weights_mib(
+                    plan, ltx25_te_quant_scheme(text_encoder_quant)
+                ),
                 **({"hosted_only": True} if ltx25_hosted_only else {}),
             )
             # Overwriting a newer worker orphans it from token cleanup.

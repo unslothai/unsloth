@@ -219,7 +219,10 @@ def _load(config: dict) -> tuple[Any, Any]:
 
         # A plain .to() reads mapped weights on one thread on a Radeon that shares the PC's memory.
         with mapped_upload(
-            [model], config["device"], logger = _StderrLog(), shared_radeon = True
+            [model],
+            config["device"],
+            logger = _StderrLog(),
+            shared_radeon = _room_beside_the_server(config, model),
         ) as staged:
             model.to(config["device"])
         config["_staged_tensors"] = staged
@@ -228,6 +231,20 @@ def _load(config: dict) -> tuple[Any, Any]:
         from core.inference.rocm_shared_mapping import share_mapped_weights
         share_mapped_weights([model], _StderrLog(), "video.ltx25_te")
     return tokenizer, model
+
+
+def _room_beside_the_server(config: dict, model: Any) -> bool:
+    """The server still takes memory while this process copies, so a reading of now is too high: subtract its share."""
+    try:
+        free = int(config["windows_free_mib"]) - int(config["server_takes_mib"])
+        weights = sum(t.numel() * t.element_size() for t in (*model.parameters(), *model.buffers()))
+    except (KeyError, TypeError, ValueError):
+        return False
+    from core.inference.video_ltx25 import _WORKER_START_MIB
+    from core.inference.windows_free_pages import _RESERVE_MIB
+
+    # Windows promises the mapped file and its copy on the GPU.
+    return free - 2 * (weights >> 20) - _WORKER_START_MIB >= _RESERVE_MIB
 
 
 class _StderrLog:
