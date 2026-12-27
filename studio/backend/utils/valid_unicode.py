@@ -6,14 +6,12 @@ from __future__ import annotations
 from typing import Any
 
 
-# An address must be refused, not turned into another one; inline media is ASCII.
 _MEDIA_KEYS = frozenset(
     {"image_url", "video_url", "file_url", "file_data", "input_audio", "source"}
 )
 
 
 def valid_unicode(value: Any) -> Any:
-    """Joins split surrogate pairs and replaces lone ones, which JSON parsing lets in but UTF-8 cannot carry."""
     if isinstance(value, str):
         if value.isascii():
             return value

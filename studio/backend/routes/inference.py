@@ -55650,7 +55650,6 @@ def _strip_provider_synthetic_tool_history(messages: list[dict]) -> list[dict]:
             continue
         out.append((m, is_stranded))
     merged = _merge_stranded_local_assistant_turns(out)
-    # Closed first: results are only put in order once every call has one.
     return _tool_results_in_call_order(
         close_open_tool_calls(_drop_empty_assistant_sentinels(merged))
     )
@@ -55663,23 +55662,19 @@ _FOLDED_RESULT_ID = re.compile(r'"tool_call_id": ("(?:[^"\\]|\\.)*")')
 
 
 def _folded_result_ids(content) -> list[str]:
-    """fold_tool_results_into_user keeps the call but turns its result into user text."""
     parts = content if isinstance(content, list) else [{"text": content}]
     texts = [part.get("text") for part in parts if isinstance(part, dict)]
     ids = []
     for text in texts:
         if isinstance(text, str) and '"tool_response"' in text:
             for found in _FOLDED_RESULT_ID.findall(text):
-                # The user may have typed something alike that is not JSON.
                 with suppress(ValueError):
                     ids.append(json.loads(found))
     return ids
 
 
 def close_open_tool_calls(messages: list[dict]) -> list[dict]:
-    """Answers calls left open by an error, a Stop or a crash: servers refuse a history with unanswered calls."""
     missing: dict[int, list[dict]] = {}
-    # Backwards, so an id a server uses again in a later turn only answers the call before it.
     answered: set = set()
     unnamed = followed = False
     for i in range(len(messages) - 1, -1, -1):
@@ -55690,7 +55685,6 @@ def close_open_tool_calls(messages: list[dict]) -> list[dict]:
             if isinstance(result_id, str) and result_id:
                 answered.add(result_id)
             else:
-                # Could answer any call of its turn.
                 unnamed = True
             continue
         if role == "user":
@@ -55701,7 +55695,7 @@ def close_open_tool_calls(messages: list[dict]) -> list[dict]:
                 call["id"] if isinstance(call, dict) and isinstance(call.get("id"), str) else ""
                 for call in (calls if isinstance(calls, list) else ())
             ]
-            # A turn nothing follows stays open: the client may still be running its tools.
+            # Open unless a user or assistant follows: the client may still be running its tools.
             if followed and not unnamed:
                 missing[i] = [
                     _interrupted_result(call)

@@ -49,7 +49,6 @@ class SteadyAsyncClient(httpx.AsyncClient):
             try:
                 return await super().send(request, **kwargs)
             except (httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError):
-                # Terminates: each retry uses up a pooled connection, and a fresh one is never retried.
                 stale = sent and not fresh and not answered and not self.is_closed
                 worked = sent_at is not None and time.monotonic() - sent_at > _STALE_CONNECTION_S
                 if not (repeatable and stale) or worked:

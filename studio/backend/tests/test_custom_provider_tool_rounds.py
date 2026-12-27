@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tool rounds against a real local server that refuses invalid UTF-8 and unanswered calls (#27193)."""
-
 import asyncio
 import contextlib
 import json
@@ -300,7 +298,6 @@ def test_a_chat_with_open_calls_is_accepted_again():
 def test_local_models_get_the_same_history():
     kept = _strip_provider_synthetic_tool_history([dict(m) for m in _OPEN])
     assert [m.get("tool_call_id") for m in kept] == [None, None, "a", "b", None]
-    # Some local templates pair results by position.
     second = [*_OPEN[:2], {**_OPEN[2], "tool_call_id": "b"}, _OPEN[3]]
     kept = _strip_provider_synthetic_tool_history([dict(m) for m in second])
     assert [m.get("tool_call_id") for m in kept] == [None, None, "a", "b", None]
@@ -366,7 +363,6 @@ def test_windows_console_output_reaches_the_server(oem, page, shell, tmp_path, m
     from core.inference import tools
     from utils import child_stdio
 
-    # Codecs are cached by name, so each code page needs its own.
     monkeypatch.setattr(child_stdio, "CONSOLE_OUTPUT_CODEC", f"unsloth_console_test_{oem}")
     monkeypatch.setattr(child_stdio, "_registered", False)
     monkeypatch.setattr(child_stdio, "_oem_codec", lambda: f"cp{oem}")
