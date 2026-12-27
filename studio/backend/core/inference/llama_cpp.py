@@ -56464,6 +56464,7 @@ class LlamaCppBackend:
                         and n_parallel > 1
                         and _moe_cache_candidate
                         and _moe_cache_ram_ok
+                        and _moe_prompt_cache_bytes != 0
                         and not _moe_cache_on_mmap
                         and _fit_load_mode == self._FIT_LOAD_MODE
                         and _moe_switch("UNSLOTH_PARK_PROMPT_PRICE") != "off"

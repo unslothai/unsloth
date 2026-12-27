@@ -70,3 +70,15 @@ def test_parking_leaves_room_for_the_copy_of_the_experts(tmp_path):
     assert int(old[i + 1]) > 0 and argv[i : i + 2] == ["--preempt-ram", "0"], argv
     argv[i + 1] = old[i + 1]
     assert argv == old
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_no_prompt_cache_keeps_its_parking(tmp_path):
+    cell = CARDS[0].replace("|g5|", "|g4|") + "none_40g"
+    on, off = H.plan_variants(
+        tmp_path,
+        [([cell], {}), ([cell], {"UNSLOTH_PARK_PROMPT_PRICE": "off"})],
+        profiles = {"none_40g": {**_BUSY, "cache_ram": 0}},
+    )
+    assert int(H.flag(on[cell][2], "--preempt-ram") or 0) > 0, on[cell][2]
+    assert on[cell][2] == off[cell][2]
