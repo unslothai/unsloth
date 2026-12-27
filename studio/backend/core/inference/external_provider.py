@@ -40,6 +40,7 @@ from core.inference.sse_control_frames import (
     PEER_UI_FRAME_TYPES,
     UI_EVENTS_HEADER,
 )
+from core.inference.cloud_compaction import is_provider_block, stream_with_overflow_retry
 from core.inference.http_stream import aiter_sse_lines
 from core.inference.provider_model_capabilities import provider_model_capabilities
 from core.inference.providers import is_server_builtin_call
@@ -777,6 +778,9 @@ _ANTHROPIC_COMPACTION_PREFIXES = _ANTHROPIC_5_PREFIXES + (
     "claude-mythos-preview",
 )
 _ANTHROPIC_COMPACTION_BETA = "compact-2026-01-12"
+# platform.claude.com/docs/en/build-with-claude/compaction-on-demand#availability
+_ANTHROPIC_ON_DEMAND_PREFIXES = _ANTHROPIC_COMPACTION_PREFIXES + ("claude-haiku-5-5",)
+_ANTHROPIC_ON_DEMAND_BETA = "compact-2026-09-04"
 
 
 # Opus 4.7 rejects speed, 4.6 reports standard, and Priority conflicts with fast mode.
@@ -789,6 +793,33 @@ _ANTHROPIC_FAST_MODE_PREFIXES = (
 
 def _anthropic_supports_compaction(model: str) -> bool:
     return model.startswith(_ANTHROPIC_COMPACTION_PREFIXES)
+
+
+def anthropic_compacts_on_demand(model: str) -> bool:
+    return model.startswith(_ANTHROPIC_ON_DEMAND_PREFIXES)
+
+
+def openai_compacts_on_demand(base_url: Optional[str]) -> bool:
+    return _is_openai_family_cloud(base_url) and not _is_azure_openai_host(
+        urlparse(base_url).hostname or ""
+    )
+
+
+def _refuses_thinking(line: str) -> bool:
+    """Claude binds signed thinking to the exact history before it, which any compaction rewrites."""
+    return "bound to a different conversation" in line and '"error"' in line
+
+
+def _refused_line(line: str, sent_block: bool) -> str:
+    """Marks a refusal of the block an earlier compaction returned, so the chat is sent without it."""
+    if not sent_block:
+        return line
+    error = _json.loads(line.removeprefix("data: "))["error"]
+    text = str(error.get("message")).lower()
+    if error.get("code") != "429" and str(error.get("code")).startswith("4"):
+        if any(name in text for name in ("compaction", "encrypted content", "encrypted_content")):
+            return f"data: {_json.dumps({'error': {**error, 'compaction_refused': True}})}"
+    return line
 
 
 def _anthropic_supports_fast_mode(model: str) -> bool:
@@ -2133,6 +2164,7 @@ class ExternalProviderClient:
         )
         self._managed_loopback = managed_loopback
         self.earlier_thoughts_left = False
+        self.signed_thinking_left = False
         self._first_token_minutes = first_token_timeout_minutes
         # Strip legacy `/openai` suffix from Google bases so pre-switch configs route; custom proxies keep it.
         if self.provider_type == "gemini":
@@ -2303,8 +2335,11 @@ class ExternalProviderClient:
         on_prompt: Optional[Callable[[dict[str, Any]], None]] = None,
         prompt_progress: bool = False,
         grammar_tools: Optional[list[dict[str, Any]]] = None,
+        compact: bool = False,
     ) -> AsyncGenerator[str, None]:
-        """tool_choice none disables all tools, so they cannot bill or leak."""
+        """tool_choice none disables all tools, so they cannot bill or leak.
+
+        `compact` (Claude and OpenAI) asks for a `compaction_block` event in place of a reply."""
         self.set_header_context(thread_id, model)
 
         if self.provider_type == "github_copilot":
@@ -2372,24 +2407,37 @@ class ExternalProviderClient:
                 ):
                     yield line
                 return
-            async for line in self._stream_anthropic(
-                messages,
-                model,
-                temperature,
-                top_p,
-                max_tokens,
-                top_k,
-                enable_thinking,
-                reasoning_effort,
-                enabled_tools,
-                enable_prompt_caching,
-                anthropic_code_exec_container_id,
-                prompt_cache_ttl,
-                tool_choice,
-                fast_mode = fast_mode,
-                tools = tools,
-                response_format = response_format,
-                read_timeout = read_timeout,
+
+            def _ask_claude() -> AsyncGenerator[str, None]:
+                return self._stream_anthropic(
+                    messages,
+                    model,
+                    temperature,
+                    top_p,
+                    max_tokens,
+                    top_k,
+                    enable_thinking,
+                    reasoning_effort,
+                    enabled_tools,
+                    enable_prompt_caching,
+                    anthropic_code_exec_container_id,
+                    prompt_cache_ttl,
+                    tool_choice,
+                    fast_mode = fast_mode,
+                    tools = tools,
+                    response_format = response_format,
+                    read_timeout = read_timeout,
+                    compact = compact,
+                )
+
+            async def _without_signed_thinking():
+                if self.signed_thinking_left:
+                    return None
+                self.signed_thinking_left = True
+                return _ask_claude
+
+            async for line in stream_with_overflow_retry(
+                _ask_claude, _without_signed_thinking, _refuses_thinking
             ):
                 yield line
             return
@@ -2414,6 +2462,7 @@ class ExternalProviderClient:
                 thread_id = thread_id,
                 read_timeout = read_timeout,
                 on_prompt = on_prompt,
+                compact = compact,
             ):
                 yield line
             return
@@ -3287,12 +3336,14 @@ class ExternalProviderClient:
         tools: Optional[list[dict[str, Any]]] = None,
         response_format: Optional[dict[str, Any]] = None,
         read_timeout: Optional[float] = None,
+        compact: bool = False,
     ) -> AsyncGenerator[str, None]:
         import json as _json
 
         system_parts: list[str] = []
         filtered: list[dict[str, Any]] = []
         compaction_replayed = False
+        signed_block = False
         for msg in messages:
             if msg.get("role") == "system":
                 content = msg.get("content", "")
@@ -3375,6 +3426,10 @@ class ExternalProviderClient:
                             block.get("type") != "compaction"
                             or _anthropic_supports_compaction(model)
                         )
+                        and not (
+                            self.signed_thinking_left
+                            and block.get("type") in ("thinking", "redacted_thinking")
+                        )
                     ]
                     if msg.get("role") == "assistant" and isinstance(native_content, list)
                     else []
@@ -3384,6 +3439,12 @@ class ExternalProviderClient:
                 for part in content:
                     if part.get("type") == "text" and _anthropic_text_is_sendable(part.get("text")):
                         anthropic_parts.append({"type": "text", "text": part["text"]})
+                    elif is_provider_block(part):
+                        # Sent back exactly as it came, or its signature fails.
+                        anthropic_parts.append(
+                            {key: value for key, value in part.items() if key != "tokens"}
+                        )
+                        signed_block = True
                     elif part.get("type") == "compaction":
                         # replay compaction here to avoid compacting history twice.
                         summary = part.get("content") or ""
@@ -3815,6 +3876,9 @@ class ExternalProviderClient:
             if anthropic_code_exec_container_id:
                 body["container"] = anthropic_code_exec_container_id
 
+        if compact:
+            body["compaction"] = {"type": "summarize"}
+
         # fast mode is limited to Opus 5/4.8 and conflicts with the Priority service tier.
         fast_mode_active = bool(fast_mode) and _anthropic_supports_fast_mode(model)
         if fast_mode_active:
@@ -3846,6 +3910,7 @@ class ExternalProviderClient:
             "refusal": "content_filter",
             "model_context_window_exceeded": "length",
             "pause_turn": None,
+            "compaction": "stop",
         }
 
         logger.info("Proxying Anthropic Messages API to %s (model=%s)", url, model)
@@ -3859,6 +3924,8 @@ class ExternalProviderClient:
             beta_parts.append(_ANTHROPIC_CODE_EXECUTION_BETA)
         if compaction_replayed and _ANTHROPIC_COMPACTION_BETA not in beta_parts:
             beta_parts.append(_ANTHROPIC_COMPACTION_BETA)
+        if (compact or signed_block) and _ANTHROPIC_ON_DEMAND_BETA not in beta_parts:
+            beta_parts.append(_ANTHROPIC_ON_DEMAND_BETA)
         if fast_mode_active and _ANTHROPIC_FAST_MODE_BETA not in beta_parts:
             beta_parts.append(_ANTHROPIC_FAST_MODE_BETA)
         if beta_parts:
@@ -3897,11 +3964,14 @@ class ExternalProviderClient:
                                 f"data: "
                                 f"{_json.dumps({'id': completion_id, 'object': 'chat.completion.chunk', 'choices': [{'index': 0, 'delta': {}, 'finish_reason': None}], '_toolEvent': {'type': 'container_invalidated', 'provider_type': 'anthropic'}})}"
                             )
-                    yield _error_sse_line(
-                        response.status_code,
-                        error_text,
-                        self.provider_type,
-                        response.headers.get("Retry-After"),
+                    yield _refused_line(
+                        _error_sse_line(
+                            response.status_code,
+                            error_text,
+                            self.provider_type,
+                            response.headers.get("Retry-After"),
+                        ),
+                        signed_block,
                     )
                     return
 
@@ -4166,9 +4236,9 @@ class ExternalProviderClient:
                                 current_compaction = {
                                     "content": seed if isinstance(seed, str) else "",
                                 }
-                                encrypted = content_block.get("encrypted_content")
-                                if isinstance(encrypted, str) and encrypted:
-                                    current_compaction["encrypted_content"] = encrypted
+                                for key in ("encrypted_content", "signature"):
+                                    if isinstance(content_block.get(key), str):
+                                        current_compaction[key] = content_block[key]
 
                         elif event_type == "content_block_delta":
                             delta = event.get("delta", {})
@@ -6156,6 +6226,7 @@ class ExternalProviderClient:
         thread_id: Optional[str] = None,
         read_timeout: Optional[float] = None,
         on_prompt: Optional[Callable[[dict[str, Any]], None]] = None,
+        compact: bool = False,
     ) -> AsyncGenerator[str, None]:
         """Responses takes input and instructions, not messages; presence_penalty and top_k are dropped."""
         import json as _json
@@ -6179,6 +6250,7 @@ class ExternalProviderClient:
         skipped_server_builtin_call_ids: set[str] = set()
         openai_replay_items: list[dict[str, Any]] = []
         previous_response_id: Optional[str] = None
+        sent_block = False
         for msg in messages:
             role = msg.get("role")
             content = msg.get("content", "")
@@ -6205,6 +6277,7 @@ class ExternalProviderClient:
                         for part in content
                         if part.get("type") == "compaction"
                     ]
+                    sent_block = sent_block or any(map(is_provider_block, content))
                 replayed = [item for item in replayed if isinstance(item, str) and item]
                 if replayed:
                     # The item carries everything before it, and resending that would compact it again.
@@ -6405,6 +6478,9 @@ class ExternalProviderClient:
                     insert_at = index
                     break
             input_items[insert_at:insert_at] = openai_replay_items
+        if compact:
+            # developers.openai.com/api/docs/guides/compaction#request-compaction-with-an-explicit-trigger
+            input_items.append({"type": "compaction_trigger"})
 
         body: dict[str, Any] = {
             "model": model,
@@ -6586,11 +6662,14 @@ class ExternalProviderClient:
                                     for tool in body["tools"]
                                 ]
                             continue
-                        error_line = _error_sse_line(
-                            response.status_code,
-                            error_text,
-                            self.provider_type,
-                            response.headers.get("Retry-After"),
+                        error_line = _refused_line(
+                            _error_sse_line(
+                                response.status_code,
+                                error_text,
+                                self.provider_type,
+                                response.headers.get("Retry-After"),
+                            ),
+                            sent_block,
                         )
                         yield error_line if stream else error_line.removeprefix("data: ")
                         return

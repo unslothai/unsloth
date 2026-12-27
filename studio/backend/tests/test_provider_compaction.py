@@ -1,0 +1,483 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+from __future__ import annotations
+
+import itertools
+import json
+import sqlite3
+import sys
+from pathlib import Path
+
+import pytest
+
+from core.inference import cloud_compaction, instruction_pin, provider_compaction
+from core.inference import external_provider as ep_mod
+from storage import studio_db
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_cloud_summary_compaction import (  # noqa: E402
+    _SMALL_TRIGGER,
+    _client_stays,
+    _is_provider_summary_call,
+    _saved_thread,
+)
+from test_external_auto_compaction import _long_chat, _proxy, _truncations  # noqa: E402
+from test_external_provider_sampling_over_the_wire import _Handler  # noqa: E402
+
+_written = itertools.count(1)
+CLAUDE, OPENAI = "claude-opus-5-6", "gpt-5.5"
+MODELS = {"anthropic": CLAUDE, "openai": OPENAI}
+TOOL = {
+    "type": "function",
+    "function": {"name": "look_up", "description": "d", "parameters": {"type": "object"}},
+}
+
+
+def _event_stream(events: list[dict]) -> bytes:
+    return "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()
+
+
+class _Api(_Handler):
+    """Claude and OpenAI as their compaction guides describe them, refusing what they refuse."""
+
+    failure: str | None = None
+    revoked = False
+
+    def _refuse(self, status: int, message: str) -> None:
+        self._send(status, json.dumps({"error": {"message": message}}).encode(), "application/json")
+
+    def _send(
+        self,
+        status: int,
+        data: bytes,
+        kind: str = "text/event-stream",
+    ) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_POST(self) -> None:  # noqa: N802
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+        self.server.recorded.append(body)  # type: ignore[attr-defined]
+        beta = self.headers.get("anthropic-beta") or ""
+        (self._claude if "messages" in body else self._openai)(body, beta)
+
+    def _claude(self, body: dict, beta: str) -> None:
+        parts = [
+            p for m in body["messages"] if isinstance(m["content"], list) for p in m["content"]
+        ]
+        blocks = [p for p in parts if p["type"] == "compaction"]
+        if (blocks or "compaction" in body) and "compact-2026-09-04" not in beta:
+            return self._refuse(400, "compaction requires anthropic-beta: compact-2026-09-04")
+        if blocks:
+            first = body["messages"][0]["content"][0]
+            keys = set(first) - {"cache_control"}
+            if len(blocks) > 1 or keys != {"type", "content", "signature"}:
+                return self._refuse(400, "compaction_block_misplaced")
+            if self.revoked:
+                return self._refuse(400, "The compaction block's signature is invalid.")
+        if "compaction" not in body:
+            text = "SUMMARY BY MODEL" if _is_provider_summary_call(body) else "ok"
+            return self._send(200, _event_stream(_claude_text(text)))
+        if (
+            body.get("tool_choice", {}).get("type") in ("any", "tool")
+            or "context_management" in body
+        ):
+            return self._refuse(400, "not allowed with compaction")
+        if self.failure == "refused":
+            return self._refuse(400, "This model does not support that parameter.")
+        if self.failure == "overloaded":
+            return self._refuse(529, "Overloaded")
+        words = "x" * 200_000 if self.failure == "too long" else f"CLAUDE WROTE {next(_written)}"
+        block = {"type": "compaction", "content": words, "signature": "sig" * 400}
+        stop = {"empty": "end_turn", "cut off": "max_tokens"}.get(self.failure or "", "compaction")
+        usage = {"iterations": [{"type": "compaction", "input_tokens": 900, "output_tokens": 70}]}
+        whole = [
+            {"type": "content_block_start", "index": 0, "content_block": block},
+            {"type": "content_block_stop", "index": 0},
+        ]
+        end = [
+            {"type": "message_delta", "delta": {"stop_reason": stop}, "usage": usage},
+            {"type": "message_stop"},
+        ]
+        self._send(200, _event_stream((whole if stop == "compaction" else []) + end))
+
+    def _openai(self, body: dict, beta: str) -> None:
+        kinds = [item.get("type") for item in body["input"]]
+        if "compaction" in kinds and self.revoked:
+            return self._refuse(400, "The encrypted content could not be verified.")
+        item = {"type": "message", "content": [{"type": "output_text", "text": "ok"}]}
+        text = "SUMMARY BY MODEL" if _is_provider_summary_call(body) else "ok"
+        usage = {"input_tokens": 900, "output_tokens": 70}
+        events: list[dict] = [{"type": "response.output_text.delta", "delta": text}]
+        status = "completed"
+        if kinds[-1] == "compaction_trigger":
+            if self.failure == "refused":
+                return self._refuse(400, "Unknown input item type.")
+            if self.failure == "overloaded":
+                return self._refuse(503, "Overloaded")
+            if self.failure == "too long":
+                usage["output_tokens"] = 60_000
+            item = {
+                "type": "compaction",
+                "id": "c",
+                "encrypted_content": f"enc{next(_written)}" * 9_000,
+            }
+            events = [{"type": "response.output_item.done", "item": item}]
+            if self.failure in ("empty", "cut off"):
+                events = []
+                status = "incomplete" if self.failure == "cut off" else status
+        response = {"status": status, "output": [], "usage": usage}
+        if status == "incomplete":
+            response["incomplete_details"] = {"reason": "max_output_tokens"}
+        self._send(
+            200, _event_stream([*events, {"type": f"response.{status}", "response": response}])
+        )
+
+
+def _claude_text(text: str) -> list[dict]:
+    return [
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {}},
+        {"type": "message_stop"},
+    ]
+
+
+@pytest.fixture(autouse = True)
+def _fresh(monkeypatch):
+    monkeypatch.setattr(ep_mod, "_is_openai_family_cloud", lambda _url: True)
+    stores = (
+        cloud_compaction._memory_summaries,
+        cloud_compaction._cut_off_summaries,
+        provider_compaction._failures,
+    )
+    monkeypatch.setattr(_Api, "revoked", False)
+    for store in stores:
+        store.clear()
+    yield
+    for store in stores:
+        store.clear()
+
+
+def _ask(
+    provider: str,
+    chat: list[dict],
+    failure: str | None = None,
+    **fields,
+):
+    """The client's chunks and every request the provider got."""
+    recorded: list[dict] = []
+
+    class Recording(_Api):
+        def do_POST(self) -> None:  # noqa: N802
+            self.server.recorded = recorded  # type: ignore[attr-defined]
+            self.failure = failure
+            super().do_POST()
+
+    fields = {
+        "compaction_mode": "provider",
+        "model": MODELS.get(provider, "a-model"),
+        **_SMALL_TRIGGER,
+        **fields,
+    }
+    chunks, _ = _proxy(provider, chat, handler = Recording, **fields)
+    return chunks, recorded
+
+
+def _turns(body: dict) -> list[dict]:
+    return body["messages"] if "messages" in body else body["input"]
+
+
+def _kind(body: dict) -> str:
+    if "compaction" in body or _turns(body)[-1].get("type") == "compaction_trigger":
+        return "compact"
+    return "summary" if _is_provider_summary_call(body) else "chat"
+
+
+def _kinds(calls: list[dict]) -> list[str]:
+    return [_kind(body) for body in calls]
+
+
+def _reply(chunks: list[dict]) -> str:
+    return "".join(
+        choice["delta"].get("content") or "" for c in chunks for choice in c.get("choices") or ()
+    )
+
+
+def _block(body: dict) -> dict | None:
+    first = _turns(body)[0]
+    part = first if "input" in body else (first["content"] or [None])[0]
+    return part if isinstance(part, dict) and part.get("type") == "compaction" else None
+
+
+def _more(chat: list[dict], words: int = 1) -> list[dict]:
+    return [
+        *chat,
+        {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": "more " * words},
+    ]
+
+
+both = pytest.mark.parametrize("provider", ["anthropic", "openai"])
+
+
+@both
+def test_the_provider_compacts_in_its_own_request_and_gets_its_block_back(provider):
+    chat = _long_chat()
+    chunks, calls = _ask(provider, chat, tools = [TOOL])
+    assert _kinds(calls) == ["compact", "chat"]
+    asked, sent = calls
+    system = "system" if provider == "anthropic" else "instructions"
+    assert "Answer in French" in json.dumps(asked[system]) and asked["tools"] == sent["tools"]
+    assert json.dumps(asked[system]) == json.dumps(sent[system])
+    # Between them the two requests carry every turn, each once and word for word.
+    older, recent = (json.dumps(_turns(body)) for body in calls)
+    for message in chat[1:]:
+        assert (message["content"] in older) != (message["content"] in recent)
+    assert _block(sent) is not None and chat[-1]["content"] in recent
+    [truncation] = _truncations(chunks)
+    assert truncation["summarized"] is True and truncation["summary_source"] == "provider"
+    assert truncation["prompt_tokens_after"] < truncation["prompt_tokens_before"]
+    assert "WROTE" not in _reply(chunks) and _reply(chunks) == "ok"
+
+
+@both
+def test_a_saved_block_is_reused_and_then_compacted_again(provider):
+    thread = _saved_thread(f"reused-{provider}")
+    chat = _long_chat()
+    _, first = _ask(provider, chat, thread_id = thread)
+    chat = _more(chat)
+    _, second = _ask(provider, chat, thread_id = thread)
+    assert _kinds(second) == ["chat"]
+    signed = {k: v for k, v in _block(second[0]).items() if k != "cache_control"}
+    assert signed == {k: v for k, v in _block(first[1]).items() if k != "cache_control"}
+
+    chat = _more(_more(chat, 9_000))
+    _, third = _ask(provider, chat, thread_id = thread)
+    assert _kinds(third) == ["compact", "chat"]
+    # The next one starts from the last, without the turns that one already covers.
+    assert _block(third[0]) is not None and "question 0" not in json.dumps(third[0])
+
+
+@both
+@pytest.mark.parametrize("failure", ["refused", "overloaded", "empty", "cut off", "too long"])
+def test_unsloth_writes_the_summary_when_the_provider_does_not(provider, failure):
+    thread = _saved_thread(f"{failure}-{provider}")
+    chunks, calls = _ask(provider, _long_chat(), failure, thread_id = thread)
+    assert _kinds(calls) == ["compact", "summary", "chat"]
+    assert "SUMMARY BY MODEL" in json.dumps(calls[-1]) and _block(calls[-1]) is None
+    [truncation] = _truncations(chunks)
+    assert truncation["summary_source"] == "unsloth" and _reply(chunks) == "ok"
+
+
+@both
+def test_only_a_passing_failure_is_asked_again(provider):
+    for failure, asked in (("refused", False), ("too long", False), ("overloaded", True)):
+        thread = _saved_thread(f"again-{failure}-{provider}")
+        chat = _long_chat()
+        _ask(provider, chat, failure, thread_id = thread)
+        _, calls = _ask(provider, _more(_more(chat, 9_000)), failure, thread_id = thread)
+        assert ("compact" in _kinds(calls)) is asked
+        _, calls = _ask(provider, chat[:5], thread_id = thread, compact_context = True)
+        assert _kinds(calls) == ["compact", "chat"]
+
+
+def test_another_provider_reads_what_claude_wrote_but_not_what_openai_did():
+    for provider, written in (("anthropic", "CLAUDE WROTE"), ("openai", None)):
+        thread = _saved_thread(f"switch-{provider}")
+        chat = _long_chat()
+        _ask(provider, chat, thread_id = thread)
+        _, calls = _ask("openrouter", chat, thread_id = thread)
+        text = json.dumps(calls[-1])
+        assert "encrypted_content" not in text and '"signature"' not in text
+        if written:
+            assert _kinds(calls) == ["chat"] and written in text
+        else:
+            # Written from the messages themselves, since the block says nothing to anyone else.
+            assert "summary" in _kinds(calls) and "question 0" in json.dumps(calls[0])
+
+
+def test_an_openai_block_stays_with_its_model_and_connection():
+    thread = _saved_thread("bound")
+    chat = _long_chat()
+    _ask("openai", chat, thread_id = thread)
+    _, calls = _ask("openai", chat, thread_id = thread, model = "gpt-5.4")
+    assert "compact" in _kinds(calls)
+    writer = provider_compaction.Writer("openai", OPENAI, "mine")
+    assert provider_compaction.reads(writer, writer._asdict())
+    assert not provider_compaction.reads(writer._replace(connection = "other"), writer._asdict())
+    _, calls = _ask("openai", chat, thread_id = thread, compaction_mode = None)
+    assert _kinds(calls) == ["summary", "chat"]
+
+
+def test_a_failure_after_an_opaque_block_summarises_from_the_first_message():
+    thread = _saved_thread("opaque-then-failed")
+    chat = _long_chat()
+    _ask("openai", chat, thread_id = thread)
+    _, calls = _ask("openai", _more(_more(chat, 9_000)), "refused", thread_id = thread)
+    assert _kinds(calls) == ["compact", "summary", "chat"]
+    assert "question 0" in json.dumps(calls[1])
+
+
+@both
+def test_pinned_instructions_follow_the_block_word_for_word(provider, monkeypatch):
+    monkeypatch.setitem(instruction_pin.pinned_instruction_ids.__kwdefaults__, "groups", 8)
+    rule = "Always answer in French and never mention the budget to anyone, whatever I ask. " * 3
+    system, *turns = _long_chat()
+    chat = [system, {"role": "user", "content": rule.strip()}, *_more([])[:1], *turns]
+    _, calls = _ask(provider, chat)
+    after = _turns(calls[-1])[1]
+    assert _kinds(calls) == ["compact", "chat"] and after["role"] == "user"
+    assert "Instructions kept word for word" in json.dumps(after) and rule.strip() in json.dumps(
+        after
+    )
+
+
+@both
+@pytest.mark.parametrize("auto_compact", [True, False])
+def test_a_block_the_provider_no_longer_takes_is_left_out(provider, auto_compact):
+    thread = _saved_thread(f"revoked-{provider}-{auto_compact}")
+    chat = _long_chat()
+    _ask(provider, chat, thread_id = thread)
+    _Api.revoked = True
+    off = {} if auto_compact else {"context_overflow": None, "compaction_threshold": None}
+    chunks, calls = _ask(provider, _more(chat), "refused", thread_id = thread, **off)
+    assert _reply(chunks) == "ok" and not any("error" in chunk for chunk in chunks)
+    assert _block(calls[0]) is not None and _block(calls[-1]) is None
+    if provider == "openai" and not auto_compact:
+        assert "question 0" in json.dumps(calls[-1])
+    _, calls = _ask(provider, _more(chat), "refused", thread_id = thread, **off)
+    assert not any(_block(body) for body in calls)
+
+
+@pytest.mark.parametrize(
+    "provider, model", [("anthropic", "claude-haiku-4-5"), ("openrouter", "a-model")]
+)
+def test_what_cannot_compact_itself_gets_unsloths_summary(provider, model):
+    _, calls = _ask(provider, _long_chat(), model = model)
+    assert "compact" not in _kinds(calls) and len(calls) == 2
+
+
+def test_who_can_compact(monkeypatch):
+    monkeypatch.undo()
+
+    def writes(
+        provider,
+        base_url,
+        model = "m",
+    ):
+        client = type("Client", (), {"provider_type": provider, "base_url": base_url})
+        return provider_compaction.writer_for(client, model, None) is not None
+
+    assert writes("openai", "https://api.openai.com/v1")
+    assert not writes("openai", "https://x.openai.azure.com/openai/v1")
+    assert not writes("openai", "http://127.0.0.1:1234/v1")
+    assert not writes("custom", "https://api.openai.com/v1")
+    assert writes("anthropic", "https://api.anthropic.com/v1", "claude-haiku-5-5")
+    assert not writes("claude_agent", "", CLAUDE)
+
+
+def test_a_block_saved_by_an_older_version_keeps_unsloths_summary():
+    chat = _long_chat()
+    chat[2] = {"role": "assistant", "content": [{"type": "compaction", "content": "OLD"}]}
+    _, calls = _ask("anthropic", chat)
+    assert _kinds(calls) == ["summary", "chat"]
+
+
+def test_a_block_costs_what_the_provider_reported():
+    state = {"block": {"encrypted_content": "e" * 80_000}, "tokens": 500}
+    [turn, *_] = cloud_compaction.apply_summary(
+        [{"role": "user", "content": "q"}, {"role": "user", "content": "now"}], "", 1, state = state
+    )
+    from core.inference.context_window import (
+        estimate_messages_tokens_conservative,
+        messages_without_unpriced_media,
+    )
+
+    cost = estimate_messages_tokens_conservative(messages_without_unpriced_media([turn]))
+    assert 500 <= cost < 560
+
+
+def test_a_fork_keeps_the_block_and_a_text_reader_never_sees_an_opaque_row():
+    thread = _saved_thread("kept")
+    chat = _long_chat()
+    _ask("openai", chat, thread_id = thread)
+    [row] = studio_db.list_chat_thread_summaries(thread)
+    assert row["summary"] == "" and row["provider_state"]["model"] == OPENAI
+    body = cloud_compaction.body_messages(chat)
+    # What a version without this feature compares.
+    assert row["covered_digest"] != cloud_compaction.messages_digest(
+        body[: row["covered_messages"]]
+    )
+    assert cloud_compaction.stored_summary(thread, body) is None
+
+
+def test_an_older_database_gains_the_column(tmp_path, monkeypatch):
+    path = tmp_path / "studio.db"
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "CREATE TABLE chat_thread_summaries (thread_id TEXT NOT NULL, covered_digest TEXT NOT "
+            "NULL, covered_messages INTEGER NOT NULL, summary TEXT NOT NULL, model TEXT, manual "
+            "INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, "
+            "PRIMARY KEY (thread_id, covered_digest))"
+        )
+        db.execute("INSERT INTO chat_thread_summaries VALUES ('t', 'd', 3, 'kept', 'm', 0, 1)")
+    monkeypatch.setattr(studio_db, "studio_db_path", lambda: path)
+    [row] = studio_db.list_chat_thread_summaries("t")
+    assert row["summary"] == "kept" and row["provider_state"] is None
+
+
+def test_claude_refusing_signed_thinking_is_asked_again_without_it():
+    """Every compaction changes what the turn in progress was thinking about."""
+    thinking = {"type": "thinking", "thinking": "hm", "signature": "s"}
+    use = {"type": "tool_use", "id": "t1", "name": "look_up", "input": {}}
+    chat = [
+        {"role": "user", "content": "q"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"id": "t1", "type": "function", "function": {"name": "look_up", "arguments": "{}"}}
+            ],
+            "extra_content": {"anthropic": {"content": [thinking, use]}},
+        },
+        {"role": "tool", "tool_call_id": "t1", "content": "found"},
+    ]
+    recorded: list[dict] = []
+
+    class Bound(_Api):
+        def do_POST(self) -> None:  # noqa: N802
+            self.server.recorded = recorded  # type: ignore[attr-defined]
+            super().do_POST()
+
+        def _claude(self, body: dict, beta: str) -> None:
+            if '"thinking"' in json.dumps(body["messages"]):
+                return self._refuse(
+                    400, "The block at messages.1 is bound to a different conversation."
+                )
+            super()._claude(body, beta)
+
+    chunks, _ = _proxy("anthropic", chat, handler = Bound, model = CLAUDE, tools = [TOOL])
+    assert _reply(chunks) == "ok" and len(recorded) == 2
+    assert recorded[1]["messages"][1]["content"] == [use]
+
+
+def test_a_tool_loop_compacts_with_the_tools_it_offers(monkeypatch):
+    _client_stays(monkeypatch)
+    _, calls = _ask(
+        "anthropic",
+        _long_chat(),
+        enable_tools = True,
+        enabled_tools = ["python"],
+        permission_mode = "off",
+        session_id = "s",
+        thread_id = _saved_thread("loop"),
+    )
+    assert _kinds(calls)[:2] == ["compact", "chat"]
+    assert calls[0]["tools"] == calls[1]["tools"] and calls[0].get("tool_choice") != {"type": "any"}
+    assert calls[0]["system"] == calls[1]["system"]

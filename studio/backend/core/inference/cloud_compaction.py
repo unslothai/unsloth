@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Summary compaction for cloud connections that do not compact server-side."""
+"""Compaction for cloud connections: Unsloth's summary, and what a provider wrote itself."""
 
 from __future__ import annotations
 
@@ -160,7 +160,7 @@ def is_context_overflow_error(message: str, status: Optional[int] = None) -> boo
     return any(pattern.search(message) for pattern in _OVERFLOW_PATTERNS)
 
 
-def _sse_json(line: str) -> Optional[dict]:
+def sse_payload(line: str) -> Optional[dict]:
     text = line.strip()
     if not text.startswith("data:"):
         return None
@@ -175,12 +175,14 @@ def _sse_json(line: str) -> Optional[dict]:
 
 
 def sse_line_is_context_overflow(line: str) -> bool:
-    payload = _sse_json(line)
+    payload = sse_payload(line)
     error = payload.get("error") if payload else None
     if error is None:
         return False
     if not isinstance(error, dict):
         return is_context_overflow_error(str(error))
+    if error.get("compaction_refused"):
+        return True
     try:
         status = int(error.get("code"))
     except (TypeError, ValueError):
@@ -193,7 +195,7 @@ def sse_line_is_context_overflow(line: str) -> bool:
 
 def sse_line_refuses_tools(line: str) -> bool:
     """Ollama, vLLM without a tool parser and llama-server without --jinja refuse function tools."""
-    payload = _sse_json(line)
+    payload = sse_payload(line)
     error = payload.get("error") if payload else None
     if error is None or sse_line_is_context_overflow(line):
         return False
@@ -243,7 +245,7 @@ def refused_overflow_counts() -> Optional[tuple[int, int]]:
     line = _refusal_line.get()
     if not line:
         return None
-    payload = _sse_json(line)
+    payload = sse_payload(line)
     error = payload.get("error") if payload else None
     # Serialised whole: llama-server states the counts as n_prompt_tokens / n_ctx fields.
     if isinstance(error, dict):
@@ -251,9 +253,15 @@ def refused_overflow_counts() -> Optional[tuple[int, int]]:
     return overflow_counts(str(error) if error is not None else line)
 
 
+def compacted_block_refused() -> bool:
+    """Inside a recover(): the provider refused the block it wrote, so the chat is built without it."""
+    error = (sse_payload(_refusal_line.get() or "") or {}).get("error")
+    return isinstance(error, dict) and bool(error.get("compaction_refused"))
+
+
 def _sse_line_has_output(line: str) -> bool:
     """Anything a client would render: once seen, a resend would duplicate it."""
-    payload = _sse_json(line)
+    payload = sse_payload(line)
     if payload is None:
         return line.strip() == "data: [DONE]"
     if "error" in payload:
@@ -516,7 +524,7 @@ async def collect_summary(
     async def _read(on_line: Callable[[bool], None]) -> None:
         nonlocal finish_reason
         async for line in stream:
-            payload = _sse_json(line)
+            payload = sse_payload(line)
             on_line(payload is not None)
             if payload is None:
                 continue
@@ -632,6 +640,10 @@ def summary_was_cut_off(thread_id: Optional[str], model: Optional[str]) -> bool:
         return bool(thread_id) and (thread_id, model) in _cut_off_summaries
 
 
+# Keeps a row with no text apart from a summary of the same turns, and from versions that read only text.
+_OPAQUE = "opaque:"
+
+
 def save_summary(
     thread_id: Optional[str],
     *,
@@ -639,13 +651,15 @@ def save_summary(
     summary: str,
     model: Optional[str],
     manual: bool,
+    state: Optional[dict] = None,
 ) -> dict:
     record = {
-        "covered_digest": messages_digest(covered),
+        "covered_digest": ("" if summary else _OPAQUE) + messages_digest(covered),
         "covered_messages": len(covered),
         "summary": summary,
         "model": model,
         "manual": 1 if manual else 0,
+        "provider_state": state,
     }
     if not thread_id:
         return record
@@ -661,6 +675,7 @@ def save_summary(
             summary = summary,
             model = model,
             manual = manual,
+            provider_state = state,
         )
     except Exception as exc:  # noqa: BLE001 -- persistence is an optimisation, never a failure
         logger.warning("cloud_compaction.save_failed", error = str(exc))
@@ -680,11 +695,36 @@ def thread_has_summaries(thread_id: Optional[str]) -> bool:
         return False
 
 
+def without_provider_state(records: list[dict]) -> list[dict]:
+    return [{**record, "provider_state": None} for record in records if record["summary"]]
+
+
+def forget_provider_state(thread_id: Optional[str]) -> None:
+    """Leaves the text Claude wrote, which any model can read."""
+    if not thread_id:
+        return
+    with _memory_lock:
+        kept = without_provider_state(
+            [r for (thread, _), r in _memory_summaries.items() if thread == thread_id]
+        )
+        for key in [key for key in _memory_summaries if key[0] == thread_id]:
+            del _memory_summaries[key]
+    for record in kept:
+        _remember(thread_id, record)
+    try:
+        from storage import studio_db
+        studio_db.clear_chat_thread_provider_state(thread_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("cloud_compaction.forget_failed", error = str(exc))
+
+
 def stored_summary(
     thread_id: Optional[str],
     body: list[dict],
     extra: tuple[dict, ...] = (),
+    readable: Callable[[dict], bool] = lambda state: False,
 ) -> Optional[dict]:
+    """`readable` says whether the model can take a provider's own block back."""
     records: list[dict] = list(extra)
     if thread_id:
         try:
@@ -697,16 +737,36 @@ def stored_summary(
                 record for (thread, _), record in _memory_summaries.items() if thread == thread_id
             )
     digests: dict[int, str] = {}
-    for record in sorted(records, key = lambda r: int(r.get("covered_messages") or 0), reverse = True):
+
+    def _depth(record: dict) -> tuple[int, bool]:
+        return int(record.get("covered_messages") or 0), bool(record.get("provider_state"))
+
+    for record in sorted(records, key = _depth, reverse = True):
         covered = int(record.get("covered_messages") or 0)
+        state = record.get("provider_state")
+        if not record.get("summary") and not (state and readable(state)):
+            continue
         # A summary covering the whole request leaves nothing to answer.
         if covered <= 0 or covered >= len(body):
             continue
         if covered not in digests:
             digests[covered] = messages_digest(body[:covered])
-        if digests[covered] == record.get("covered_digest"):
+        if digests[covered] == str(record.get("covered_digest") or "").removeprefix(_OPAQUE):
             return record
     return None
+
+
+_PINS_HEADER = "## Instructions kept word for word\n"
+
+
+def is_provider_block(part: Any) -> bool:
+    """One this module replays; `tokens` tells it from a block saved in an older chat's message."""
+    return isinstance(part, dict) and part.get("type") == "compaction" and "tokens" in part
+
+
+def _holds_provider_block(message: dict) -> bool:
+    content = message.get("content")
+    return isinstance(content, list) and any(map(is_provider_block, content))
 
 
 def apply_summary(
@@ -715,20 +775,27 @@ def apply_summary(
     covered: int,
     *,
     keep_ids: Optional[set[int]] = None,
+    state: Optional[dict] = None,
 ) -> list[dict]:
-    """Pins are quoted in the summary turn: strict templates reject two user turns in a row."""
+    """Pins are quoted in the summary turn: strict templates reject two user turns in a row.
+
+    `state` sends the provider its own block, which has to come first."""
     keep_ids = keep_ids or set()
     body = [m for m in messages if m.get("role") not in ("system", "developer")]
     pinned = [
         message_text(without_image_notes(m)).strip() for m in body[:covered] if id(m) in keep_ids
     ]
-    block = summary_block(summary)
-    if any(pinned):
-        block += "\n\n## Instructions kept word for word\n" + "\n\n".join(p for p in pinned if p)
-    turns = [
-        {"role": "user", "content": block},
-        {"role": "assistant", "content": SUMMARY_ACK},
-    ]
+    pins = _PINS_HEADER + "\n\n".join(p for p in pinned if p) if any(pinned) else ""
+    if state:
+        block = {"type": "compaction", **state["block"], "tokens": state.get("tokens")}
+        turns = [{"role": "assistant", "content": [block]}]
+        if pins:
+            turns.append({"role": "user", "content": pins})
+    else:
+        turns = [
+            {"role": "user", "content": "\n\n".join(filter(None, (summary_block(summary), pins)))},
+            {"role": "assistant", "content": SUMMARY_ACK},
+        ]
     result: list[dict] = []
     seen = 0
     for message in messages:
@@ -748,6 +815,10 @@ def summary_turn_ids(messages: list[dict]) -> set[int]:
     """The summary turn and its acknowledgement, which an evicting fit must keep."""
     for index, message in enumerate(messages[:-1]):
         content = message.get("content")
+        if _holds_provider_block(message):
+            pins = messages[index + 1]
+            quoted = str(pins.get("content") or "").startswith(_PINS_HEADER)
+            return {id(message), id(pins)} if quoted else {id(message)}
         if (
             message.get("role") == "user"
             and isinstance(content, str)
