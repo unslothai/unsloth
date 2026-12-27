@@ -746,6 +746,34 @@ def test_prepare_preserves_packed_boundaries(
     assert row["seq_lengths"] == expected_lengths
 
 
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("mask", [None, [0, 1, 1, 1, 1, 1]])
+@pytest.mark.parametrize("lengths", [6, None])
+def test_prepare_leaves_a_non_list_seq_lengths_column_alone(streaming, mask, lengths):
+    rows = {"input_ids": [[1, 2, 3, 4, 5, 6]], "seq_lengths": [lengths]}
+    if mask:
+        rows["attention_mask"] = [mask]
+    ds = Dataset.from_dict(rows)
+    if streaming:
+        ds = ds.to_iterable_dataset()
+    row = next(iter(prepare_pretokenized_dataset(ds, max_seq_length = 4)))
+    assert row["input_ids"] == ([2, 3, 4, 5] if mask else [1, 2, 3, 4])
+    assert row["seq_lengths"] == lengths
+
+
+def test_prepare_trims_packed_lengths_hidden_by_the_format():
+    rows = {
+        "input_ids": [[1, 2, 3, 4, 5, 6]],
+        "attention_mask": [[0, 1, 1, 1, 1, 1]],
+        "seq_lengths": [[3, 3]],
+    }
+    ds = Dataset.from_dict(rows)
+    ds.set_format(columns = ["input_ids", "attention_mask"])
+    out = prepare_pretokenized_dataset(ds, max_seq_length = 4)
+    assert out.format["columns"] == ["input_ids", "attention_mask"]
+    assert out.with_format(None)["seq_lengths"][0] == [2, 2]
+
+
 def test_trl_collator_resets_positions_after_packed_truncation():
     collator_cls = pytest.importorskip("trl.trainer.sft_trainer").DataCollatorForLanguageModeling
     ds = Dataset.from_dict({"input_ids": [[1, 2, 3, 4, 5, 6]], "seq_lengths": [[3, 3]]})

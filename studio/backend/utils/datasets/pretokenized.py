@@ -261,8 +261,8 @@ def _check_arrow_rows(table, row_offset, vocab_size, masks, labels) -> bool:
 
 def _slice_seq_lengths(lengths, start, stop):
     """Intersect each packed document with the retained token span."""
-    if lengths is None:
-        return None
+    if not isinstance(lengths, (list, tuple)):
+        return lengths
     kept = []
     offset = 0
     for length in lengths:
@@ -319,7 +319,7 @@ def _trim_row(
     for column, value in zip(columns, values):
         if column == "seq_lengths":
             # Some packers count only the non-padding tokens.
-            if value is not None and sum(value) != stop - start:
+            if isinstance(value, (list, tuple)) and sum(value) != stop - start:
                 value = _slice_seq_lengths(value, start, stop)
         elif value is not None:
             value = value[start:stop]
@@ -349,12 +349,11 @@ def prepare_pretokenized_dataset(
     if not mlx:
         completion_only_loss = resolve_completion_only_loss(dataset, completion_only_loss)
     # Check masks even if set_format hides them: TRL 0.22-0.26 and 1.7+ see every column.
-    masks = _checked_masks(
-        getattr(dataset, "column_names", None) or names, completion_only_loss, mlx = mlx
-    )
+    all_names = getattr(dataset, "column_names", None) or names
+    masks = _checked_masks(all_names, completion_only_loss, mlx = mlx)
     # A mask the trainer will not apply is left as is; it may not even be a list.
     columns = [c for c in _TOKEN_COLUMNS if (c in names and c not in _MASK_COLUMNS) or c in masks]
-    if "seq_lengths" in names:
+    if "seq_lengths" in all_names:
         columns.append("seq_lengths")
     table = getattr(dataset, "data", None)
 
@@ -419,16 +418,19 @@ def prepare_pretokenized_dataset(
     if not needs_truncation or not max_seq_length:
         return dataset
 
+    import pyarrow as pa
     import pyarrow.compute as pc
 
     def _truncate_arrow(batch):
         for c in columns:
             column = batch.column(c)
             if c == "seq_lengths":
-                import pyarrow as pa
+                kind = column.type
+                if pa.types.is_fixed_size_list(kind):
+                    kind = pa.list_(kind.value_type)
                 sliced = pa.array(
                     [_slice_seq_lengths(row, 0, max_seq_length) for row in column.to_pylist()],
-                    type = pa.list_(column.type.value_type),
+                    type = kind,
                 )
             else:
                 sliced = pc.list_slice(column, 0, max_seq_length)
