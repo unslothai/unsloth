@@ -801,7 +801,9 @@ def verify(index: int) -> Optional[dict]:
         info: dict = {"ok": False}
         device = f"cuda:{index}"
         try:
-            free = torch.cuda.mem_get_info(index)[0]
+            from .diffusion_memory import cuda_mem_get_info
+
+            free = cuda_mem_get_info(index)[0]
             free += torch.cuda.memory_reserved(index) - torch.cuda.memory_allocated(index)
             if free < _CHECK_FREE_BYTES:
                 return None

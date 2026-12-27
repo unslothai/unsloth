@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Two model files take the expert cache a little below the usual share of experts on the card."""
+"""The expert cache a little below the usual share."""
 
 import sys
 
@@ -17,13 +17,10 @@ _GEMMA = "cuda-linux|gemma4_26b_a4b_q4kxl|v10|g4|r64|"
 _QWEN = "cuda-linux|qwen36_35b_a3b_q4kxl|v10|g4|r64|"
 _GAIN = [(_GEMMA, 9050), (_GEMMA, 9300), (_QWEN, 7650), (_QWEN, 8100)]
 _SAME = [
-    # Still too few experts on the card.
     (_GEMMA, 9000),
     (_QWEN, 7500),
-    # The usual share is reached.
     (_GEMMA, 9400),
     (_QWEN, 8400),
-    # Half the speed between card and PC (PCIe 3).
     ("cuda-linux|gemma4_26b_a4b_q4kxl|v10|g3|r32|", 9300),
     ("cuda-linux|qwen36_35b_a3b_q4kxl|v08|g3|r32|", 7680),
     # Slower with the cache, or not measured.
@@ -31,7 +28,6 @@ _SAME = [
     ("cuda-win|qwen36_35b_a3b_q4kxl|v10|g4|r64|", 8100),
     ("rocm-linux|qwen36_35b_a3b_q4kxl|v12|g4|r64|", 8100),
 ]
-# Too little RAM to pin the experts: no cache either way.
 _SHORT_RAM = (_GEMMA, 9300, 15360)
 
 

@@ -23,7 +23,6 @@ let nextResponse: InstallResponse | Error = {
   success: true,
   version: "5.30.0",
   message: "ok",
-  // biome-ignore lint/style/useNamingConvention: API schema
   scan_status: "clean",
 };
 
@@ -53,20 +52,14 @@ const { useTransformersUpgradeDialogStore } = loadWithStubs<
 );
 
 const PYPI: TransformersUpgradeInfo = {
-  // biome-ignore lint/style/useNamingConvention: API schema
   model_type: "muse_glimmer",
-  // biome-ignore lint/style/useNamingConvention: API schema
   pypi_version: "5.30.0",
-  // biome-ignore lint/style/useNamingConvention: API schema
   supported_in_pypi: true,
-  // biome-ignore lint/style/useNamingConvention: API schema
   supported_in_main: true,
-  // biome-ignore lint/style/useNamingConvention: API schema
   main_version: "5.31.0.dev0",
 };
 const MAIN_ONLY: TransformersUpgradeInfo = {
   ...PYPI,
-  // biome-ignore lint/style/useNamingConvention: API schema
   supported_in_pypi: false,
 };
 
@@ -84,7 +77,6 @@ test("a clean PyPI release installs with no dialog and a progress notice", async
     success: true,
     version: "5.30.0",
     message: "ok",
-    // biome-ignore lint/style/useNamingConvention: API schema
     scan_status: "clean",
   });
   const pending = store().requestConsent("org/muse", PYPI);
@@ -114,9 +106,7 @@ test("a scan that is not clean falls back to the dialog with the reason", async 
     success: false,
     version: "5.30.0",
     message: "Automatic install skipped: the OSV advisory database could not be reached.",
-    // biome-ignore lint/style/useNamingConvention: API schema
     requires_consent: true,
-    // biome-ignore lint/style/useNamingConvention: API schema
     scan_status: "review",
   });
   const pending = store().requestConsent("org/muse", PYPI);
@@ -136,7 +126,6 @@ test("a flagged release opens the dialog with the error and no install action", 
     success: false,
     version: "5.30.0",
     message: "transformers 5.30.0 was not installed: the package scan flagged it.",
-    // biome-ignore lint/style/useNamingConvention: API schema
     scan_status: "flagged",
   });
   const pending = store().requestConsent("org/muse", PYPI);

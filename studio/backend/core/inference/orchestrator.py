@@ -3570,6 +3570,7 @@ class InferenceOrchestrator:
                 recall_budget_tokens = recall_budget,
                 count_tokens = _count,
                 cancel_check = lambda: bool(cancel_event is not None and cancel_event.is_set()),
+                background = True,
             )
             fitted = recall["conversation"]
             truncation = {**truncation, **recall["counts"]}
@@ -4028,7 +4029,7 @@ class InferenceOrchestrator:
                 top_p = top_p,
                 top_k = top_k,
                 min_p = min_p,
-                max_new_tokens = notes_tokens or cut_replies.cap(max_new_tokens),
+                max_new_tokens = notes_tokens or cut_replies.cap(reply_cap),
                 repetition_penalty = repetition_penalty,
                 cancel_event = cancel_event,
                 tools = turn_tools,
@@ -4139,6 +4140,10 @@ class InferenceOrchestrator:
             else None,
             max_new_tokens,
             reasoning_prefilled,
+        )
+        # Without a cap transformers sizes the reply to the free room; MLX reads the window as no cap itself.
+        reply_cap = (
+            max_new_tokens if _model_info.get("is_mlx") or cut_replies.left is not None else None
         )
         _request_branch = list(initial)
         _request_ids = {id(message) for message in initial}

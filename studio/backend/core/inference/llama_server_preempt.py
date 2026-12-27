@@ -119,7 +119,7 @@ def preempt_switch_on(env: Optional[Mapping[str, str]] = None) -> bool:
 
 
 def preempt_switch_forced(env: Optional[Mapping[str, str]] = None) -> bool:
-    """``UNSLOTH_LLAMA_SERVER_PREEMPT=1``: park even on a build without the resident-window pins."""
+    """``UNSLOTH_LLAMA_SERVER_PREEMPT=1``: park even without the resident-window pins."""
     value = (os.environ if env is None else env).get(PREEMPT_ENV)
     return value is not None and value.strip().lower() in _ON_VALUES
 
@@ -343,7 +343,7 @@ def resident_cap_possible(
     extra_args = None,
     env: Optional[Mapping[str, str]] = None,
 ) -> bool:
-    """hybrid_unfixed needs a user- or env-named count, since fewer rows stall; DeepSeek-V4 cannot be capped."""
+    """hybrid_unfixed needs a user or env count, as fewer rows stall; DeepSeek-V4 cannot be capped."""
     if (
         hybrid_unfixed
         and user_kv_resident_seqs(extra_args, env) is None
@@ -369,7 +369,7 @@ def throughput_safe_resident(
     *,
     recurrent_rows: bool = False,
 ) -> int:
-    """Smallest R whose padded SWA pool (W*R + U cells) holds all slot windows; hybrids need 2+ rows if multi-slot."""
+    """Smallest R whose padded SWA pool (W*R + U cells) holds all slot windows; multi-slot hybrids need 2+ rows."""
     n = max(1, int(n_parallel or 1))
     w = max(0, int(window or 0))
     u = max(0, int(ubatch or 0))
@@ -437,7 +437,7 @@ def preempt_ram_mib(
     every_slot: bool = False,
     wide: bool = False,
 ) -> int:
-    """Each slot may park the whole pool, target plus draft, so the need scales with slots (#10301)."""
+    """Each slot may park the whole pool, target plus draft (#10301)."""
     slots = max(0, int(slots or 0))
     if slots < 2:
         return 0

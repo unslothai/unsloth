@@ -41704,7 +41704,15 @@ async def produce_openai_chat_completions(
     _sf_single_block = _response_format_constrains_decoding(payload)
     _sf_text_tally = [0, 0]
     # ends: turn ends since the text; first: no turn ended before it.
-    _sf_reply = {"reasoning": "", "visible": "", "ends": 0, "turns": 0, "first": True, "card": None}
+    _sf_reply = {
+        "reasoning": "",
+        "visible": "",
+        "ends": 0,
+        "turns": 0,
+        "first": True,
+        "card": None,
+        "tools": False,
+    }
 
     def _sf_turn_ended() -> None:
         _sf_reply["ends"] += 1
@@ -41741,6 +41749,23 @@ async def produce_openai_chat_completions(
         continuing = bool(_cut_recovery and _cut_recovery[2])
         saved = cut_thought.mark(payload.thread_id, thought, continuing = continuing)
         return saved if saved or continuing else None
+
+    def _sf_fills_window(stats, finish_reason) -> bool:
+        """The engine would refuse the request to go on, and no older turn could make room for it."""
+        usage = (stats or {}).get("usage") or {}
+        spent = (stats or {}).get("turn_completion_tokens") or usage.get("completion_tokens") or 0
+        window = _positive_int_or_none(_sf_model_info.get("context_length"))
+        return bool(
+            finish_reason == "length"
+            and window
+            and _sf_model_info.get("truncates_past_window")
+            and not _sf_reply["tools"]
+            # The page goes on without the thought, which leaves room.
+            and not _sf_text_tally[0]
+            and "</think>" not in _sf_reply["visible"]
+            and (_sf_continue or sum(m.role == "user" for m in payload.messages) == 1)
+            and (usage.get("prompt_tokens") or 0) + spent >= window
+        )
 
     def _new_sf_reasoning_extractor(think_provenance = None):
         prefilled, parse = _sf_reasoning_prefilled, _sf_parse_think
@@ -42183,6 +42208,7 @@ async def produce_openai_chat_completions(
                         if event["type"] == "tool_end":
                             _sf_tool_progress.round_ended()
                         if event["type"] == "tool_start":
+                            _sf_reply["tools"] = True
                             # Gated with the card: the stamp is set once.
                             if _ui_events:
                                 api_monitor.mark_first_token(monitor_id, decoded = False)
@@ -42255,6 +42281,8 @@ async def produce_openai_chat_completions(
                     checkpoint = _sf_mark_cut_thought(
                         _sf_reply["reasoning"], _sf_reply["visible"], _stats, cancel_event.is_set()
                     )
+                    if checkpoint is None and _sf_fills_window(_stats, _sf_finish):
+                        checkpoint = False
                 yield _chat_final_chunk(
                     completion_id,
                     created,
@@ -43043,7 +43071,11 @@ async def produce_openai_chat_completions(
                     created,
                     model_name,
                     _finish,
-                    _stopping_word_fields(_sf_reports_stop and not _cancelled, _stats, _finish),
+                    {"reasoning_checkpoint": False}
+                    if _sf_ui_events and _sf_fills_window(_stats, _finish)
+                    else _stopping_word_fields(
+                        _sf_reports_stop and not _cancelled, _stats, _finish
+                    ),
                 )
                 api_monitor.set_perf(monitor_id, stop_reason = _finish)
                 if _stats:
@@ -57799,11 +57831,15 @@ def _require_resolved_image_base_access(request, fam, kind: str, engine_name) ->
         return
     from core.inference.diffusion import _resolve_base_repo
     from core.inference.diffusion_families import named_variant_base, resolve_base_repo
+    from core.inference.diffusion_own_files import own_file_base, own_file_for
     from core.inference.sd_cpp_engine import ENGINE_MLX, ENGINE_SD_CPP
 
     explicit = bool((request.base_repo or "").strip())
 
     def _diffusers_base():
+        own = own_file_for(fam, request.model_path, request.gguf_filename)
+        if own is not None:
+            return own_file_base(own, request.base_repo)
         return _resolve_base_repo(
             request.model_path, request.base_repo, fam, request.hf_token, request.gguf_filename
         )
