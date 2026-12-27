@@ -3640,6 +3640,8 @@ type ChatRuntimeStore = {
   activeThreadEpoch: number;
   queuedSettingsEpoch: number;
   activeProjectId: string | null;
+  /** Moves when an unsent chat is given up, so files still being read for it are dropped. */
+  draftEpoch: number;
   /** Memory only, never studio.db: a refresh always exits incognito. */
   incognito: boolean;
   /** Unsent chats with memory off: "" is the new chat, else a comparison's pair id. */
@@ -3722,6 +3724,7 @@ type ChatRuntimeStore = {
     settings: ThreadScopedSettings | null,
     options?: { fromRemote?: boolean; temporary?: boolean },
   ) => void;
+  giveUpDraft: () => void;
   setActiveProjectId: (projectId: string | null) => void;
   setIncognito: (incognito: boolean) => void;
   setDraftMemoryOff: (off: boolean, pairId?: string) => void;
@@ -5774,6 +5777,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
   activeThreadEpoch: 0,
   mcpChatEpoch: 0,
   queuedSettingsEpoch: 0,
+  draftEpoch: 0,
   activeProjectId: null,
   incognito: false,
   draftMemoryOff: [],
@@ -6891,6 +6895,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       return { incognito, deepResearchEnabled: restoredDeepResearch({ ...state, incognito }) };
     });
   },
+  giveUpDraft: () => set((state) => ({ draftEpoch: state.draftEpoch + 1 })),
   setSettingsPanelOpen: (settingsPanelOpen) => set({ settingsPanelOpen }),
   setEditingMessageId: (id) => set({ editingMessageId: id }),
   clearCheckpoint: (options) => {
