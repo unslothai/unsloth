@@ -9,6 +9,7 @@ import sys
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import wraps
 from typing import Any, Iterator, Optional, Sequence
 
 LOCALIZED_EDIT_MODES = ("annotate", "paint", "mask")
@@ -328,31 +329,49 @@ def qwen_edit_photo(photo: Any, width: int, height: int) -> Any:
     return fit_photo_to_output(photo, width, height, _QWEN_EDIT_GRID)
 
 
+_QWEN_EDIT_CALL = threading.local()
+_QWEN_EDIT_WRAP_LOCK = threading.Lock()
+
+
+def _wrap_calculate_dimensions(module: Any) -> None:
+    """Installed once and kept: removing it per call would let two overlapping edits undo each other's."""
+    with _QWEN_EDIT_WRAP_LOCK:
+        stock = module.calculate_dimensions
+        if getattr(stock, "_unsloth_photo_size", False):
+            return
+        areas = (module.CONDITION_IMAGE_SIZE, module.VAE_IMAGE_SIZE)
+
+        @wraps(stock)
+        def calculate_dimensions(target_area, ratio):
+            call = getattr(_QWEN_EDIT_CALL, "value", None)
+            if call is not None:
+                size, seen = call
+                seen.append((target_area, ratio))
+                # Upstream order: output, then text encoder and VAE per photo. Any other order stays stock.
+                if len(seen) == 3 and seen[0][0] != areas[0]:
+                    if seen[1:] == [(area, ratio) for area in areas]:
+                        return size
+            return stock(target_area, ratio)
+
+        calculate_dimensions._unsloth_photo_size = True
+        module.calculate_dimensions = calculate_dimensions
+
+
 @contextmanager
 def qwen_edit_first_photo_size(pipe: Any, size: Optional[tuple[int, int]]) -> Iterator[None]:
     """QwenImageEditPlus reads every photo at 1 MP; at another output size the scene comes back zoomed."""
     module = sys.modules.get(type(pipe).__module__)
-    stock = getattr(module, "calculate_dimensions", None)
-    if size is None or stock is None:
+    names = ("calculate_dimensions", "CONDITION_IMAGE_SIZE", "VAE_IMAGE_SIZE")
+    if size is None or not all(hasattr(module, name) for name in names):
         yield
         return
-    condition_area = getattr(module, "CONDITION_IMAGE_SIZE", None)
-    thread, conditions = threading.get_ident(), [0]
-
-    def sized(area, ratio):
-        if threading.get_ident() == thread:
-            if area == condition_area:
-                conditions[0] += 1
-            elif conditions[0] == 1:
-                conditions[0] = 2  # the first photo's VAE size; later photos stay at 1 MP
-                return size
-        return stock(area, ratio)
-
-    module.calculate_dimensions = sized
+    _wrap_calculate_dimensions(module)
+    before = getattr(_QWEN_EDIT_CALL, "value", None)
+    _QWEN_EDIT_CALL.value = (size, [])
     try:
         yield
     finally:
-        module.calculate_dimensions = stock
+        _QWEN_EDIT_CALL.value = before
 
 
 def edit_takes_extra_images(fam: Any) -> bool:

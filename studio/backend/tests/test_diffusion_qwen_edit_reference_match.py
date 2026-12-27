@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import sys
+import threading
 import types
 
 import pytest
@@ -77,16 +79,11 @@ def _scope(monkeypatch):
 
 def _grids(backend) -> dict:
     """What the real pipeline does with the arguments Studio sent."""
-    import sys
-
     seen: dict = {}
-    module = sys.modules[REAL.__module__]
-    stock = module.calculate_dimensions
     sent = backend._state.pipe
     pipe, call = _probe(seen), {k: sent.last_kwargs[k] for k in ("image", "width", "height")}
     with pytest.raises(_Stop), cond.qwen_edit_first_photo_size(pipe, sent.photo_size):
         REAL.__call__(pipe, prompt = "x", **call)
-    assert module.calculate_dimensions is stock
     images = call["image"] if isinstance(call["image"], list) else [call["image"]]
     return {**seen, "sent": [im.size for im in images]}
 
@@ -165,3 +162,82 @@ def test_a_default_output_of_any_shape_is_left_alone():
         photo = (round(3000 * 2 ** (i / 100)), 3000)
         size = cond.match_source_size(QWEN, photo, 1024)
         assert not cond.qwen_edit_reads_at_output(QWEN, photo, *size)
+
+
+VAE, TEXT = 1024 * 1024, 384 * 384
+
+
+def _module(name):
+    module = types.ModuleType(name)
+    module.CONDITION_IMAGE_SIZE, module.VAE_IMAGE_SIZE = TEXT, VAE
+    module.calculate_dimensions = lambda target_area, ratio: ("stock", target_area)
+    return module
+
+
+def _pipe_in(monkeypatch, name):
+    module = _module(name)
+    monkeypatch.setitem(sys.modules, name, module)
+    return module, type("P", (), {"__module__": name})()
+
+
+def _read(module, order):
+    return [module.calculate_dimensions(area, 1.5) for area in order]
+
+
+def test_overlapping_edits_keep_their_own_size_and_leave_nothing_behind(monkeypatch):
+    module, pipe = _pipe_in(monkeypatch, "qwen_edit_overlap")
+    first_in, second_in, first_out = (threading.Event() for _ in range(3))
+    order, got = (VAE, TEXT, VAE, TEXT, VAE), {}
+
+    def first():
+        with cond.qwen_edit_first_photo_size(pipe, SMALL):
+            first_in.set()
+            assert second_in.wait(10)
+            got["first"] = _read(module, order)
+        got["first after"] = _read(module, order)
+        first_out.set()
+
+    def second():
+        assert first_in.wait(10)
+        with cond.qwen_edit_first_photo_size(pipe, CUT):
+            second_in.set()
+            assert first_out.wait(10)
+            got["second"] = _read(module, order)
+        got["second after"] = _read(module, order)
+
+    threads = [threading.Thread(target = fn, daemon = True) for fn in (first, second)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(20)
+    stock = [("stock", area) for area in order]
+    assert got["first"] == [*stock[:2], SMALL, *stock[3:]]
+    assert got["second"] == [*stock[:2], CUT, *stock[3:]]
+    assert got["first after"] == got["second after"] == stock
+
+
+@pytest.mark.parametrize(
+    "order",
+    [
+        (VAE, VAE, TEXT, VAE, TEXT),  # VAE before the text encoder
+        (TEXT, VAE, TEXT, VAE),  # no output size first
+        (VAE, TEXT, TEXT, VAE, VAE),  # all text encoder sizes first
+        (VAE, TEXT, 512 * 512),  # another VAE area
+    ],
+)
+def test_another_call_order_reads_every_photo_as_before(monkeypatch, order):
+    module, pipe = _pipe_in(monkeypatch, "qwen_edit_order")
+    with cond.qwen_edit_first_photo_size(pipe, SMALL):
+        assert _read(module, order) == [("stock", area) for area in order]
+
+
+def test_a_failed_edit_leaves_the_next_one_alone(monkeypatch):
+    module, pipe = _pipe_in(monkeypatch, "qwen_edit_failed")
+    order = (VAE, TEXT, VAE)
+    with pytest.raises(_Stop), cond.qwen_edit_first_photo_size(pipe, SMALL):
+        _read(module, order[:2])
+        raise _Stop
+    assert _read(module, order) == [("stock", area) for area in order]
+    for size in (CUT, SMALL):
+        with cond.qwen_edit_first_photo_size(pipe, size):
+            assert _read(module, order)[-1] == size
