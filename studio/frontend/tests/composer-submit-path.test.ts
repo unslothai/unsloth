@@ -369,6 +369,7 @@ test("main cancels an audio upload only after a normal send reservation succeeds
       formRef: { current: null },
       submittedChoice: { current: null },
       preStreamThreadIds: ["chat"],
+      parkedRun: { bound: () => null },
       parseExternalModelId: () => null,
       useChatRuntimeStore: {
         getState: () => ({
@@ -432,6 +433,7 @@ test("a message whose file fails while sending comes back, above what was typed 
       formRef: { current: null },
       submittedChoice: { current: null },
       preStreamThreadIds: ["chat"],
+      parkedRun: { bound: () => null },
       parseExternalModelId: () => null,
       useChatRuntimeStore: { getState: () => ({ params: {}, draftMemoryOff: [] }) },
       preStreamRunReservationRef: { current: null },

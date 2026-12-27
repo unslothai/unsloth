@@ -4,6 +4,7 @@
 import { useEffect, useMemo } from "react";
 import { useChatRuntimeStore, withChatOwnedSettings } from "./stores/chat-runtime-store";
 import { chatOwnedSamplingKeys, withChatMaxTokens } from "./stores/compare-settings-store";
+import { findPreStreamRunReservation, subscribePreStreamRunReservations } from "./utils/pre-stream-run-reservation";
 import { persistChatModelSelection } from "./utils/chat-model-selection-persistence";
 import {
   consumeQueuedChatRunSettings,
@@ -13,36 +14,48 @@ import {
   type QueuedChatRunSettings,
 } from "./utils/queued-chat-run-settings";
 
-export function useBoundRun(threadId: string | null | undefined) {
+export function useBoundRun(threadId: string | null | undefined, localId?: string) {
+  // The local adapter keeps the runtime ID when it first persists a draft.
+  const key = threadId ?? localId;
   const run = useMemo(() => {
     let snapshot: QueuedChatRunSettings | null = null;
     let registration: number | null = null;
     function release() {
-      if (registration !== null) discardQueuedChatRunSettings(registration);
+      if (registration === null) return;
+      const pending = registration;
       registration = null;
+      const token = key && findPreStreamRunReservation([key]);
+      if (!token || !key) return discardQueuedChatRunSettings(pending);
+      const stop = subscribePreStreamRunReservations(() => {
+        if (findPreStreamRunReservation([key]) === token) return;
+        stop();
+        discardQueuedChatRunSettings(pending);
+      });
     }
     return {
       capture(queued = true) {
-        if (!threadId) return;
+        if (!key) return;
         const state = useChatRuntimeStore.getState();
-        snapshot = queued ? consumeQueuedChatRunSettings(threadId) : null;
-        if (!snapshot && state.activeThreadId === threadId && !state.threadScopedSettingsPending) {
-          snapshot = snapshotQueuedChatRunSettings(withChatMaxTokens(state, threadId), {
+        snapshot = queued ? consumeQueuedChatRunSettings(key) : null;
+        const owner = state.activeThreadId ?? localId;
+        if (!snapshot && owner === key && !state.threadScopedSettingsPending) {
+          snapshot = snapshotQueuedChatRunSettings(withChatMaxTokens(state, state.activeThreadId), {
             chatOwnedSamplingKeys: chatOwnedSamplingKeys(),
             chatThinking: withChatOwnedSettings(state).reasoningEnabled,
             modelIntent: persistChatModelSelection.intent(),
           });
         }
       },
-      has: (id: string | null | undefined) => Boolean(snapshot && threadId === id),
+      has: (id: string | null | undefined) => Boolean(snapshot && key === (id ?? localId)),
+      bound: () => registration === null ? null : snapshot,
       bind() {
-        if (!snapshot || !threadId) return;
+        if (!snapshot || !key) return;
         release();
-        registration = registerQueuedChatRunSettings([threadId], snapshot);
+        registration = registerQueuedChatRunSettings([key], snapshot);
       },
       release,
     };
-  }, [threadId]);
+  }, [key, localId]);
   useEffect(() => run.release, [run]);
   return run;
 }

@@ -4703,7 +4703,7 @@ const Composer: FC<{
   }, [aui, referenceThreadId]);
   const [pendingSend, setPendingSend] = useState(false);
   const pendingSendRef = useRef(false);
-  const parkedRun = useBoundRun(referenceThreadId);
+  const parkedRun = useBoundRun(referenceThreadId, composerIdentity);
   useLayoutEffect(() => {
     if (!savedSplit || !pendingSend) return;
     useChatSplitStore.setState({ parked: true });
@@ -5649,12 +5649,10 @@ const Composer: FC<{
     const assistantRuntime =
       aui.threads().__internal_getAssistantRuntime?.();
     let reservationToken: symbol | null = null;
+    const bound = parkedRun.bound();
     reservationToken = reservePreStreamRun(preStreamThreadIds, {
       failed: captureUnsent(),
-      usesLocalModel:
-        parseExternalModelId(
-          useChatRuntimeStore.getState().params.checkpoint,
-        ) === null,
+      usesLocalModel: parseExternalModelId((bound ?? useChatRuntimeStore.getState()).params.checkpoint) === null,
       cancel: (reservedThreadIds) => {
         if (preStreamRunReservationRef.current === reservationToken) {
           preStreamRunReservationRef.current = null;
@@ -5684,8 +5682,8 @@ const Composer: FC<{
         projectId: projectScope,
         incognito: chatStateAtSend.incognito,
         memoryOff: chatStateAtSend.draftMemoryOff.includes(""),
-        modelId: chatStateAtSend.params.checkpoint ?? "",
-        modelGgufVariant: chatStateAtSend.activeGgufVariant,
+        modelId: (bound ?? chatStateAtSend).params.checkpoint ?? "",
+        modelGgufVariant: (bound ?? chatStateAtSend).activeGgufVariant,
         createdAt: Date.now(),
       });
       const form = formRef.current;
@@ -5712,6 +5710,7 @@ const Composer: FC<{
     armJustSent,
     cancelAudioUpload,
     captureUnsent,
+    parkedRun,
     preStreamThreadIds,
     projectScope,
     referenceThreadId,

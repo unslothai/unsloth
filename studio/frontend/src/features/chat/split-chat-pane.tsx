@@ -148,6 +148,7 @@ function SplitContent({ split, attachmentTargetKey, focused, status }: PaneProps
   return (
     <section
       data-split-chat-pane=""
+      tabIndex={-1}
       data-focused={focused ? "true" : undefined}
       aria-label={title ?? t("shell.splitView.paneLabel")}
       className="flex min-h-0 min-w-0 flex-1 basis-0 flex-col overflow-hidden border-l border-border/70"

@@ -16,11 +16,14 @@ import {
 } from "../src/features/chat/stores/chat-split-store.ts";
 import {
   isRunStarting,
+  findPreStreamRunReservation,
+  subscribePreStreamRunReservations,
   releasePreStreamRunReservation,
   reservePreStreamRun,
 } from "../src/features/chat/utils/pre-stream-run-reservation.ts";
 import { isAsleep } from "../src/features/chat/utils/chat-sleep.ts";
 import { readSrc } from "./helpers/kit.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const chat = (threadId: string) => ({
   threadId,
@@ -126,6 +129,41 @@ test("the first send owns its settings until the draft gets a saved ID", () => {
     releasePreStreamRunReservation(token);
   }
   assert.ok(!isRunStarting(null));
+});
+
+test("a delayed first send keeps its own settings after the other chat gets focus", () => {
+  const store = runtime(null);
+  let released = false;
+  const { useBoundRun } = loadWithStubs<typeof import("../src/features/chat/use-bound-run.ts")>(
+    new URL("../src/features/chat/use-bound-run.ts", import.meta.url),
+    {
+      react: { useMemo: (create: Function) => create(), useEffect: () => {} },
+      "./stores/chat-runtime-store": {
+        useChatRuntimeStore: { getState: () => store },
+        withChatOwnedSettings: () => ({}),
+      },
+      "./stores/compare-settings-store": { chatOwnedSamplingKeys: () => [], withChatMaxTokens: () => ({ params: { checkpoint: "draft" } }) },
+      "./utils/chat-model-selection-persistence": { persistChatModelSelection: { intent: () => 1 } },
+      "./utils/pre-stream-run-reservation": { findPreStreamRunReservation, subscribePreStreamRunReservations },
+      "./utils/queued-chat-run-settings": {
+        discardQueuedChatRunSettings: () => { released = true; },
+        snapshotQueuedChatRunSettings: (state: object) => state,
+        registerQueuedChatRunSettings: (ids: string[]) => { assert.deepEqual(ids, ["local"]); return 1; },
+      },
+    },
+  );
+  const draft = useBoundRun(null, "local");
+  draft.capture(false);
+  changeSplit(store, chat("B"));
+  focusPane(store, true);
+  assert.ok(draft.has(null) && draft.has("local") && !draft.has("B"));
+  draft.bind();
+  assert.equal(draft.bound()?.params.checkpoint, "draft");
+  const token = reservePreStreamRun(["local"])!;
+  draft.release();
+  assert.equal(released, false);
+  releasePreStreamRunReservation(token);
+  assert.equal(released, true);
 });
 
 test("a pending send or live reply blocks both close and replacement", () => {

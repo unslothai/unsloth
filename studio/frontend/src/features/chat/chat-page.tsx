@@ -5725,7 +5725,7 @@ export function ChatPage({
   };
   const paneSurfaces = ".aui-thread-root, .unsloth-composer-shell, .character-stage, .character-novel-figures";
   const focusMainPane = (event: { target: EventTarget }) => {
-    if (event.target instanceof Element && event.target.closest(paneSurfaces)) requestPane(false);
+    if (event.target instanceof Element && (event.target.matches("[data-main-chat-pane]") || event.target.closest(paneSurfaces))) requestPane(false);
   };
   const blockInactiveAction = (event: React.SyntheticEvent) => {
     if (!(event.target instanceof Element) || !event.target.closest(paneSurfaces)) return;
@@ -6036,6 +6036,7 @@ export function ChatPage({
         {baseView ? (
           <div
             data-main-chat-pane=""
+            tabIndex={-1}
             className={
               baseBackgrounded
                 ? "hidden"
