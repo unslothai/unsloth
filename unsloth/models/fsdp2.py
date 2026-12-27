@@ -470,21 +470,33 @@ def fsdp2_full_params_for_generate(module):
         return
     units = [m for m in root.modules() if isinstance(m, FSDPModule)]
     # generate() bypasses the root's lazy init, and the first unit whose forward runs would claim the root.
-    lazy_init = getattr(root._get_fsdp_state(), "_lazy_init", None)
-    if lazy_init is not None:
-        lazy_init()
-    saved = []
+    root_state = root._get_fsdp_state()
+    if getattr(root_state, "_is_root", None) is None:
+        lazy_init = getattr(root_state, "_lazy_init", None)
+        if lazy_init is not None:
+            lazy_init()
+    saved_groups = []
+    saved_auto = []
     try:
+        # Unshard before turning off reshard_after_forward: FSDP2 may still need the post-forward mesh to all-gather.
         for unit in units:
+            unit.unshard()
+        for unit in units:
+            state = unit._get_fsdp_state()
+            auto = getattr(state, "_auto_reshard_after_forward", None)
+            if auto is not None:
+                saved_auto.append((state, auto))
+                state._auto_reshard_after_forward = False
             for group in _param_groups(unit):
                 if hasattr(group, "post_forward_mesh_info"):
-                    saved.append((group, group.post_forward_mesh_info))
+                    saved_groups.append((group, group.post_forward_mesh_info))
                     group.post_forward_mesh_info = None  # no reshard after a block's forward
-            unit.unshard()
         yield True
     finally:
-        for group, info in saved:
+        for group, info in saved_groups:
             group.post_forward_mesh_info = info
+        for state, auto in saved_auto:
+            state._auto_reshard_after_forward = auto
         for unit in reversed(units):
             unit.reshard()
 
