@@ -17137,7 +17137,6 @@ def _x86_64_windows() -> bool:
 
 
 def _arm64_windows() -> bool:
-    import platform
     return sys.platform == "win32" and platform.machine().lower() == "arm64"
 
 
