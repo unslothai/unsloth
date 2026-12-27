@@ -178,7 +178,7 @@ function tab(
         permissions: Record<string, boolean>,
       ) => {
         calls.push(`permissions:${accountId}:${JSON.stringify(permissions)}`);
-        accounts[1].permissions = { ...accounts[1].permissions, ...permissions };
+        accounts[1].permissions = { ...(accounts[1].permissions as object), ...permissions };
         return accounts[1];
       },
       fetchAccounts: async () => {
@@ -690,7 +690,7 @@ test("permissions toggle one account's switches and a turned-off one is shown on
   await tick();
   assert.deepEqual(
     view.calls.filter((call) => call.startsWith("permissions:")),
-    ['permissions:alice-id:{"mcp":false,"training":true,"export":true}'],
+    ['permissions:alice-id:{"mcp":false}'],
   );
   tree = view.render();
   assert.ok(content(tree).includes(en.settings.accounts.permissionsLimited));

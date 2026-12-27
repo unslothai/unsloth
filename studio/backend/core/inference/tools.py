@@ -16136,11 +16136,10 @@ async def set_mcp_project_scope(session_id: str | None) -> None:
 
 
 def _enabled_mcp_servers(servers: list[dict]) -> list[dict]:
+    from auth.policy import permission_granted
     from core.inference.studio_tools_mcp import keyless_caller
 
-    from auth.policy import permission_granted
-
-    if not permission_granted("mcp"):
+    if not servers or not permission_granted("mcp"):
         return []
     keyless = keyless_caller(current_account())
     selected = _MCP_SERVER_IDS.get()
@@ -16445,7 +16444,7 @@ async def mcp_search_tools(
     if get_tool_policy() is False:
         return []
     await get_enabled_mcp_tools(include_stdio = include_stdio, server_ids = server_ids)
-    servers = _enabled_mcp_servers(await asyncio.to_thread(mcp_servers_db.list_servers))
+    servers = await asyncio.to_thread(lambda: _enabled_mcp_servers(mcp_servers_db.list_servers()))
     if server_ids is not None:
         servers = [server for server in servers if server["id"] in server_ids]
     servers = [s for s in servers if _mcp_server_allowed(s, include_stdio)]
@@ -16932,6 +16931,7 @@ def execute_tool(
             row = mcp_servers_db.get_server(server_id)
             return (
                 row is not None
+                and permission_granted("mcp")
                 and (bool(row.get("is_enabled")) or allow_disabled)
                 and row.get("url") == url
                 and parse_server_headers(row) == headers

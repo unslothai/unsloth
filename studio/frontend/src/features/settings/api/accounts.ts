@@ -19,7 +19,6 @@ export interface StudioAccount {
   // null = every model; set by the owner per account.
   model_allowlist?: string[] | null;
   login_alias?: string | null;
-  // What the owner allows this account; missing keys mean allowed.
   permissions?: Partial<Record<AccountPermission, boolean>>;
   display_name?: string | null;
   avatar_url?: string | null;
@@ -123,16 +122,12 @@ export async function setAccountModelAllowlist(
 export async function setAccountPermissions(
   accountId: string,
   permissions: Partial<Record<AccountPermission, boolean>>,
-): Promise<StudioAccount> {
-  const response = await accountsRequest(
-    `${accountPath(accountId)}/permissions`,
-    {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ permissions }),
-    },
-  );
-  return (await response.json()) as StudioAccount;
+): Promise<void> {
+  await accountsRequest(`${accountPath(accountId)}/permissions`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ permissions }),
+  });
 }
 export async function setOwnerLoginAlias(
   alias: string | null,

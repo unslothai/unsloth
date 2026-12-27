@@ -271,10 +271,9 @@ def set_account_model_access(account_id: str, payload: AccountModelAccessRequest
 def set_account_permissions(account_id: str, payload: AccountPermissionsRequest):
     with _account_errors():
         result = storage.set_account_permissions(account_id, payload.permissions)
-    if not result["permissions"].get("mcp", True):
+    if payload.permissions.get("mcp") is False:
         from core.inference.mcp_client import close_mcp_sessions, invalidate_tool_cache
 
-        # Open sessions would otherwise keep serving tools to chats already running.
         account = AccountContext(result["account_id"], result["username"], result["role"])
         run_as(account, close_mcp_sessions)
         run_as(account, invalidate_tool_cache)

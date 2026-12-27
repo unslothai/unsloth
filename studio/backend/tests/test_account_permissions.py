@@ -116,11 +116,12 @@ def test_only_the_owner_sets_permissions_and_never_for_itself(env):
     assert storage.account_denied_permissions("owner") == frozenset()
 
 
-def test_a_corrupt_row_grants_nothing(env):
+@pytest.mark.parametrize("raw_value", ["{oops", "[null]", '["unknown"]'])
+def test_a_corrupt_row_grants_nothing(env, raw_value):
     alice = storage.get_account("alice").account_id
     with sqlite3.connect(storage.DB_PATH) as raw:
         raw.execute(
-            "UPDATE auth_user SET denied_permissions = ? WHERE account_id = ?", ("{oops", alice)
+            "UPDATE auth_user SET denied_permissions = ? WHERE account_id = ?", (raw_value, alice)
         )
     assert storage.account_denied_permissions(alice) == frozenset(storage.ACCOUNT_PERMISSIONS)
 
@@ -139,6 +140,7 @@ GATED = [
     ("training", "POST", "/api/train/diffusion/start"),
     ("training", "POST", "/v1/fine_tuning/jobs"),
     ("export", "POST", "/api/export/load-checkpoint"),
+    ("export", "POST", "/api/export/run"),
     ("export", "POST", "/api/export/export/merged"),
     ("export", "POST", "/api/export/export/base"),
     ("export", "POST", "/api/export/export/gguf"),
@@ -151,6 +153,7 @@ GATED = [
     ("mcp", "PUT", "/api/mcp/servers/abc"),
     ("mcp", "POST", "/api/mcp/servers/abc/refresh"),
     ("mcp", "POST", "/api/mcp/servers/abc/ui-tool-call"),
+    ("mcp", "GET", "/api/mcp/servers/abc/ui-resource?uri=ui://app"),
 ]
 
 
@@ -168,8 +171,17 @@ def test_a_turned_off_permission_is_refused_by_the_backend(env, permission, meth
         )
 
 
+def test_existing_api_key_follows_account_changes(env):
+    key, _ = storage.create_api_key("alice", "client")
+    client_headers = {"Authorization": "Bearer " + key}
+    for allowed in (True, False, True):
+        assert put_permissions(env, "alice", {"export": allowed}).status_code == 200
+        result = env.post("/api/export/run", headers = client_headers, json = {})
+        assert result.status_code == (422 if allowed else 403)
+
+
 def test_mcp_reads_and_removals_stay_open(env):
-    put_permissions(env, "alice", {"mcp": False})
+    assert put_permissions(env, "alice", {"mcp": False}).status_code == 200
     assert env.get("/api/mcp/servers/", headers = headers("alice")).status_code == 200
     assert env.delete("/api/mcp/servers/missing", headers = headers("alice")).status_code == 404
 

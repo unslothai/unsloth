@@ -89,17 +89,6 @@ const PERMISSION_LABELS = {
   },
 } as const satisfies Record<AccountPermission, { label: string; hint: string }>;
 
-function grantedPermissions(
-  account: StudioAccount | null,
-): Record<AccountPermission, boolean> {
-  return Object.fromEntries(
-    ACCOUNT_PERMISSIONS.map((name) => [
-      name,
-      account?.permissions?.[name] !== false,
-    ]),
-  ) as Record<AccountPermission, boolean>;
-}
-
 const SETUP_HINTS = {
   pending: "settings.accounts.setupWaiting",
   expired: "settings.accounts.setupExpired",
@@ -130,8 +119,8 @@ function OwnerAccountsTab() {
     null,
   );
   const [permissionDraft, setPermissionDraft] = useState<
-    Record<AccountPermission, boolean>
-  >(grantedPermissions(null));
+    Partial<Record<AccountPermission, boolean>>
+  >({});
   const [renaming, setRenaming] = useState<StudioAccount | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [allowlistText, setAllowlistText] = useState("");
@@ -571,7 +560,7 @@ function OwnerAccountsTab() {
                             disabled={busy}
                             onSelect={() => {
                               setError(null);
-                              setPermissionDraft(grantedPermissions(account));
+                              setPermissionDraft({});
                               setPermissionsFor(account);
                             }}
                           >
@@ -981,14 +970,17 @@ function OwnerAccountsTab() {
                   </div>
                   <Switch
                     id={`account-permission-${name}`}
-                    checked={permissionDraft[name]}
+                    checked={permissionDraft[name] ?? permissionsFor?.permissions?.[name] ?? true}
                     disabled={busy}
-                    onCheckedChange={(checked) =>
-                      setPermissionDraft({
-                        ...permissionDraft,
-                        [name]: checked,
-                      })
-                    }
+                    onCheckedChange={(checked) => {
+                      const changes = { ...permissionDraft };
+                      if (checked === (permissionsFor?.permissions?.[name] ?? true)) {
+                        delete changes[name];
+                      } else {
+                        changes[name] = checked;
+                      }
+                      setPermissionDraft(changes);
+                    }}
                   />
                 </div>
               ))}

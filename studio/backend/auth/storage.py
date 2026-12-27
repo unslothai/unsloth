@@ -848,14 +848,10 @@ def normalize_model_allowlist(entries) -> Optional[list[str]]:
     return normalized or None
 
 
-# What the owner can turn off per managed account; each is enforced server-side.
 ACCOUNT_PERMISSIONS = ("mcp", "training", "export")
 
 
 def normalize_denied_permissions(permissions) -> Optional[list[str]]:
-    """``{name: granted}`` -> sorted denied names; ``None`` when everything is granted."""
-    if permissions is None:
-        return None
     if not isinstance(permissions, dict):
         raise ValueError("Permissions must be an object of name: true/false")
     denied: list[str] = []
@@ -875,11 +871,10 @@ def _decode_denied_permissions(raw) -> frozenset[str]:
     try:
         value = json.loads(raw)
     except (TypeError, ValueError):
-        # A corrupt row must not silently grant everything.
         return frozenset(ACCOUNT_PERMISSIONS)
-    if not isinstance(value, list):
+    if not isinstance(value, list) or any(entry not in ACCOUNT_PERMISSIONS for entry in value):
         return frozenset(ACCOUNT_PERMISSIONS)
-    return frozenset(entry for entry in value if entry in ACCOUNT_PERMISSIONS)
+    return frozenset(value)
 
 
 def _public_permissions(row) -> dict[str, bool]:
@@ -1197,18 +1192,14 @@ def set_account_model_allowlist(account_id: str, allowlist: Optional[list[str]])
 
 
 def set_account_permissions(account_id: str, permissions: dict) -> dict:
-    """Merge ``{name: granted}`` into the account's grants; names left out keep their value."""
     from auth.policy import account_mutation
-
-    changes = {} if permissions is None else permissions
-    normalize_denied_permissions(changes)
     with account_mutation():
         conn = get_connection()
         try:
             with conn:
                 conn.execute("BEGIN IMMEDIATE")
                 row = _managed_account(conn, account_id)
-                merged = {**_public_permissions(row), **changes}
+                merged = {**_public_permissions(row), **permissions}
                 denied = normalize_denied_permissions(merged)
                 conn.execute(
                     "UPDATE auth_user SET denied_permissions = ? WHERE account_id = ?",
@@ -1221,17 +1212,17 @@ def set_account_permissions(account_id: str, permissions: dict) -> dict:
 
 
 def account_denied_permissions(account_id: str) -> frozenset[str]:
-    """Permissions turned off for ``account_id``. The owner is never restricted."""
-    conn = get_connection()
+    conn, key = _borrow_auth_reader()
+    healthy = False
     try:
-        row = conn.execute(
-            "SELECT role, denied_permissions FROM auth_user WHERE account_id = ?", (account_id,)
-        ).fetchone()
+        rows = conn.execute(
+            "SELECT denied_permissions FROM auth_user WHERE account_id = ? AND is_active = 1",
+            (account_id,),
+        ).fetchall()
+        healthy = True
     finally:
-        conn.close()
-    if row is None or row["role"] == "owner":
-        return frozenset()
-    return _decode_denied_permissions(row["denied_permissions"])
+        _return_auth_reader(conn, key, healthy)
+    return _decode_denied_permissions(rows[0][0]) if rows else frozenset(ACCOUNT_PERMISSIONS)
 
 
 def rename_account(account_id: str, username: str) -> dict:

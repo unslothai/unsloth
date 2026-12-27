@@ -1020,7 +1020,9 @@ async def _drive_export_run(
     return run, failure
 
 
-@router.post("/run", response_model = ExportRunStatus)
+@router.post(
+    "/run", response_model = ExportRunStatus, dependencies = [Depends(require_permission("export"))]
+)
 async def run_export(
     request: ExportRunRequest,
     current_subject: str = Depends(get_current_subject),

@@ -124,7 +124,6 @@ _PERMISSION_REFUSALS = {
 
 
 def permission_granted(name: str) -> bool:
-    """Whether the current account holds ``name``; the owner always does."""
     from utils.account_context import current_account
 
     account = current_account()
@@ -147,14 +146,13 @@ def refuse_unless_permitted(name: str) -> None:
 
 
 def require_permission(name: str):
-    """FastAPI dependency refusing callers whose account has ``name`` turned off."""
     if name not in _PERMISSION_REFUSALS:
         raise ValueError(f"Unknown permission {name!r}")
 
     from auth.authentication import get_current_subject
 
     # Depends on authentication so the account is bound first (the context defaults to the owner).
-    async def dependency(_subject: str = Depends(get_current_subject)) -> None:
+    def dependency(_subject: str = Depends(get_current_subject)) -> None:
         refuse_unless_permitted(name)
 
     return dependency
