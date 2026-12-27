@@ -3264,7 +3264,9 @@ def _fp8_convert_in_host_ram(device_map, *model_args, **hub_kwargs):
         need = sum(2 * p.numel() for p in model.parameters())
     except Exception:
         return None  # from_pretrained reports what is wrong with the model
-    free = {card: torch.cuda.mem_get_info(card)[0] for card in cards}
+    from ._uma_safetensors import cuda_mem_get_info
+
+    free = {card: cuda_mem_get_info(card)[0] for card in cards}
     if sum(free.values()) >= 1.15 * need:
         return None
     return max(free, key = free.get)
@@ -3307,8 +3309,10 @@ def _experts_split_in_host_ram(model, free = None):
         cards = {p.device for p in stacks if p.device.type == "cuda"}
         if not cards:
             return False
+        from ._uma_safetensors import cuda_mem_get_info
+
         free = min(
-            torch.cuda.mem_get_info(card)[0]
+            cuda_mem_get_info(card)[0]
             + torch.cuda.memory_reserved(card)
             - torch.cuda.memory_allocated(card)
             for card in cards
