@@ -17334,7 +17334,8 @@ def _muse_dflash_tree(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
         == "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf"
         and Path(last_flag_text(cmd, _LOCAL_DRAFT_FLAGS) or "").name
         == "dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf"
-        and _accumulated_spec_types(cmd, env) == {"ngram-mod", "draft-dflash"}
+        # The launch with pictures leaves ngram-mod out on 24 GB. Measured with and without it.
+        and _accumulated_spec_types(cmd, env) in ({"draft-dflash"}, {"ngram-mod", "draft-dflash"})
         and _extra_args_spec_draft_n_max(cmd) == 7
         and _draft_n_ubatch(cmd, env) == 68
         and last_flag_text(cmd, _SPEC_DRAFT_SAMPLING_FLAGS) == "probabilistic"

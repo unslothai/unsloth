@@ -667,6 +667,10 @@ def test_muse_tree_needs_both_libraries_and_the_measured_draft(tmp_path, x86, mo
     for value in ("auto", "-1"):
         assert _run(binary, [*args, "--spec-draft-ngl", value], **card)[0] == [tree]
     assert _run(binary, [*args, "--spec-draft-ngl", "0"], **card) == off
+    solo = [arg.removeprefix("ngram-mod,") for arg in args]  # the launch with pictures on 24 GB
+    assert "draft-dflash" in solo
+    assert _run(binary, solo, **card) == ([tree], {tree: "32", compact: "1"})
+    assert _run(binary, solo, **{**card, "cuda_sm": 89}) == off
     for change in (
         dict(cuda_sm = 89),
         dict(gpu_free_mib = [22000]),
