@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import dataclasses
 import io
+import itertools
+import math
 from types import SimpleNamespace
 
 import numpy as np
@@ -188,6 +190,29 @@ def test_the_native_engine_gets_the_photo_at_the_size_of_the_output(monkeypatch)
     assert _native([photo, other], (1184, 880), monkeypatch) == [(1184, 880), (800, 600)]
     # above 1 MP the engine reads each of several photos at 1 MP itself
     assert _native([photo, other], (2016, 1520), monkeypatch) == [(4032, 3024), (800, 600)]
+
+
+def _engine_size(photo, output, args):
+    """The size sd.cpp reads a reference at (pipeline/image.cpp)."""
+    limit = int(args.split("=")[1]) if args else 1024 * 1024
+    width = math.sqrt(min(limit, output[0] * output[1]) * photo[0] // photo[1])
+    height = width * photo[1] / photo[0]
+    return tuple(math.floor(side / 16 + 0.5) * 16 for side in (width, height))
+
+
+@pytest.mark.parametrize("resolution", [512, 768, 1024, 1536, 2048])
+def test_in_the_native_engine_the_photo_covers_the_output_at_every_shape(resolution):
+    state, apart = SimpleNamespace(family = KLEIN), 0
+    for a, b in itertools.product(range(1, 25), repeat = 2):
+        if max(a, b) > 3 * min(a, b):
+            continue
+        photo = (a * 3000 // max(a, b), b * 3000 // max(a, b))
+        size = match_source_size(KLEIN, photo, resolution)
+        assert f3.reference_matches(photo, *size)
+        args = bk._request_ref_image_args(state, 1, *size)
+        assert _engine_size(size, size, args) == size
+        apart += _engine_size(photo, size, None) != size
+    assert apart, "without the fit some shapes are 16 px or more apart"
 
 
 @pytest.mark.parametrize("size", [(1024, 1024), (880, 1184)])
