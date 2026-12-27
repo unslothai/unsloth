@@ -10,13 +10,11 @@ import { subscribeResidentStatusRefresh } from "@/features/hub/lib/resident-stat
 import { translate } from "@/i18n";
 import { useEffect } from "react";
 import { create } from "zustand";
-import type { TokenLimit } from "./limit";
+import type { TokenLimit, TokenLimitMeter } from "./limit";
 
 const PATH = "/api/settings/token-limit";
 const DISMISSED_KEY = "unsloth_token_limit_dismissed";
 const POLL_MS = 20_000;
-// An allowed extra reply can start in any chat or tab.
-const POLL_WHILE_READY_MS = 3_000;
 
 export class TokenLimitError extends Error {
   readonly status: number;
@@ -41,13 +39,11 @@ export function tokenLimitErrorText(error: unknown): string {
 
 type TokenLimitState = {
   limit: TokenLimit | null;
-  askedAt: number;
   dismissed: string | null;
 };
 
 const useStore = create<TokenLimitState>(() => ({
   limit: null,
-  askedAt: 0,
   dismissed: localStorage.getItem(DISMISSED_KEY),
 }));
 
@@ -56,16 +52,22 @@ window.addEventListener(AUTH_SESSION_CLEARED_EVENT, () => {
   useStore.setState({ limit: null, dismissed: null });
 });
 
-/** Hides the 80% warning until the limit resets. */
-export function dismissWarning({ resets_at }: TokenLimit): void {
-  localStorage.setItem(DISMISSED_KEY, String(resets_at));
-  useStore.setState({ dismissed: String(resets_at) });
+const warningKey = (limit: TokenLimit, meter: TokenLimitMeter) =>
+  [limit.resets_at, meter.scope, meter.limit].join();
+
+/** Hides this 80% warning until the limit resets or changes. */
+export function dismissWarning(limit: TokenLimit, meter: TokenLimitMeter) {
+  const dismissed = warningKey(limit, meter);
+  localStorage.setItem(DISMISSED_KEY, dismissed);
+  useStore.setState({ dismissed });
 }
 
-export const useWarningDismissed = () =>
+export const useWarningDismissed = (meter: TokenLimitMeter | null) =>
   useStore(
     ({ limit, dismissed }) =>
-      limit !== null && dismissed === String(limit.resets_at),
+      limit !== null &&
+      meter !== null &&
+      dismissed === warningKey(limit, meter),
   );
 
 async function request(
@@ -74,7 +76,6 @@ async function request(
   body?: Record<string, unknown>,
 ): Promise<TokenLimit> {
   const session = getAuthSessionEpoch();
-  useStore.setState({ askedAt: Date.now() });
   const response = await authFetch(`${PATH}${path}`, {
     method,
     ...(body && {
@@ -110,12 +111,13 @@ let stopWatching = () => {};
 
 function watch(): () => void {
   const poll = window.setInterval(() => {
-    const { limit, askedAt } = useStore.getState();
-    if (!limit?.enabled) return;
-    const every = limit.extra_reply === "ready" ? POLL_WHILE_READY_MS : POLL_MS;
-    const due = !document.hidden || Date.now() >= limit.resets_at;
-    if (due && Date.now() - askedAt >= every) void refreshTokenLimit();
-  }, POLL_WHILE_READY_MS);
+    const { limit } = useStore.getState();
+    // Without an answer yet, ask again: one failed request must not hide the limit.
+    if (limit && !limit.enabled) return;
+    if (!document.hidden || Date.now() >= (limit?.resets_at ?? 0)) {
+      void refreshTokenLimit();
+    }
+  }, POLL_MS);
   const unsubscribe = subscribeResidentStatusRefresh(
     () => void refreshTokenLimit(),
   );

@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Input } from "@/components/ui/input";
+import { getAuthToken, sessionAccount, useLoginMode } from "@/features/auth";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { ViewIcon, ViewOffSlashIcon } from "@hugeicons/core-free-icons";
@@ -55,6 +56,9 @@ export function CurrentPassword({
   error: string;
 }) {
   const t = useT();
+  // The command needs a name once there are several accounts.
+  const several = useLoginMode() === "multi";
+  const account = several ? sessionAccount(getAuthToken()) : null;
   return (
     <div className="mt-4 flex flex-col gap-3">
       <PasswordInput
@@ -70,7 +74,9 @@ export function CurrentPassword({
       <p className="text-xs leading-relaxed text-muted-foreground">
         {t("tokenLimit.forgot")}{" "}
         <code className="select-all break-words rounded bg-muted px-1 py-0.5 text-foreground">
-          {RECOVERY_COMMAND}
+          {account
+            ? `${RECOVERY_COMMAND} --username ${account.username}`
+            : RECOVERY_COMMAND}
         </code>
       </p>
     </div>

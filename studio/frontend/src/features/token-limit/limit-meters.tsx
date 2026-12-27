@@ -9,9 +9,9 @@ import {
 import { type Locale, useLocale, useT } from "@/i18n";
 import {
   PERIOD_LABELS,
+  SCOPE_LABELS,
   type TokenLimit,
   type TokenLimitMeter,
-  type TokenLimitScope,
   formatMoment,
   formatPercent,
   formatReset,
@@ -26,12 +26,6 @@ export const periodAndReset = (
   locale: Locale,
 ) =>
   `${t(PERIOD_LABELS[limit.period])} · ${t("tokenLimit.resets", { time: formatReset(limit, locale) })}`;
-
-const SCOPE_LABELS = {
-  all: null,
-  local: "settings.connectors.kindLocal",
-  cloud: "tokenLimit.cloudModels",
-} as const satisfies Record<TokenLimitScope, string | null>;
 
 function MeterRow({ meter }: { meter: TokenLimitMeter }) {
   const t = useT();

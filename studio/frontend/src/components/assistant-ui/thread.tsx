@@ -330,6 +330,7 @@ import {
 import { useChatIsRefused } from "@/features/token-limit/chat-limit";
 import { LimitBanner } from "@/features/token-limit/limit-banner";
 import { offerStoppedReply } from "@/features/token-limit/stopped-reply";
+import { refreshTokenLimit } from "@/features/token-limit/store";
 import { replySourceMarkdown } from "@/features/chat/utils/reply-source-markdown";
 import { toolResultModelText } from "@/features/chat/api/chat-adapter";
 import {
@@ -3510,10 +3511,11 @@ const ComposerAnimated: FC<{
   menuSide?: "top" | "bottom";
   disableQueue?: boolean;
 }> = ({ disabled, threadId, menuSide, disableQueue }) => {
+  const threadKey = useAuiState(({ threadListItem }) => threadListItem.id);
   return (
     <div className="unsloth-composer-shell relative mx-auto min-w-0 w-full max-w-[var(--custom-chat-shell-max-width,var(--thread-content-max-width,46rem))]">
       <ToolCallsPausedNotice />
-      <LimitBanner />
+      <LimitBanner threadId={threadKey} />
       <div className="relative z-10 w-full">
         <Composer
           disabled={disabled}
@@ -8811,18 +8813,27 @@ const ContinueMessageBarForLastMessage: FC = () => {
 
   const resumable = Boolean(reason) && canResume;
 
-  // At the account's own limit there is nothing to press until it lets a reply through again.
+  // At the account's own limit there is nothing to press here until it lets a reply through again.
   const atTokenLimit = reason === "token_limit";
   const refused = useChatIsRefused() && atTokenLimit;
+  const chatActive = useChatActive();
+  const threadKey = useAuiState(({ threadListItem }) => threadListItem.id);
   const reloadUnavailable = useContext(ReplyReloadUnavailableContext) !== undefined;
   const retryable = atTokenLimit && !resumable && !reloadUnavailable;
   const goOn = useCallback(
     () => (resumable ? startContinuation() : retryable ? aui.message().reload() : undefined),
     [aui, resumable, retryable, startContinuation],
   );
-  useEffect(() => (atTokenLimit ? offerStoppedReply(goOn) : undefined), [atTokenLimit, goOn]);
+  const offered = atTokenLimit && chatActive;
+  useEffect(
+    () => (offered ? offerStoppedReply(threadKey, goOn) : undefined),
+    [offered, threadKey, goOn],
+  );
+  useEffect(() => {
+    if (atTokenLimit) void refreshTokenLimit();
+  }, [atTokenLimit, messageId]);
 
-  const remedy = reason && (refused || !atTokenLimit) ? incompleteRemedyKey(reason) : null;
+  const remedy = reason ? incompleteRemedyKey(reason) : null;
 
   const parentId = useAuiState(({ thread, message }) => {
     const index = thread.messages.findIndex((m) => m.id === message.id);
@@ -8906,7 +8917,7 @@ const ContinueMessageBarForLastMessage: FC = () => {
       <span className="min-w-0 flex-1 text-muted-foreground">
         {t(incompleteNoticeKey(reason))}{remedy ? ` ${t(remedy)}` : ""}
       </span>
-      {(resumable || retryable) && (!remedy || reason === "repeating") ? (
+      {(resumable || retryable) && !refused && (!remedy || reason === "repeating") ? (
         <GoOnButton retry={!resumable} onClick={goOn} />
       ) : null}
     </div>

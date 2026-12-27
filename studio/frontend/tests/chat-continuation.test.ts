@@ -293,7 +293,8 @@ test("a reply cut mid-quote is reported, and offers a retry rather than a resume
 test("a reply stopped at the token limit keeps its reason, and never goes on by itself", () => {
   const metadata = { custom: { incomplete: { reason: "token_limit" as const } } };
   assert.deepEqual(readIncompleteInfo(metadata), { reason: "token_limit" });
-  assert.match(incompleteRemedy("token_limit") ?? "", /when the limit resets/);
+  // The notice above the composer says when it resets and what can be done now.
+  assert.equal(incompleteRemedy("token_limit"), null);
   assert.equal(shouldAutoContinue("token_limit", "parent-1"), false);
   assert.deepEqual(restoredAssistantStatus(metadata), {
     type: "incomplete",
@@ -465,7 +466,7 @@ test("the bar offers the way out in place of a Continue that cannot help", () =>
   );
   assert.match(
     thread,
-    /const remedy = reason && \(refused \|\| !atTokenLimit\) \? incompleteRemedyKey\(reason\) : null/,
+    /const remedy = reason \? incompleteRemedyKey\(reason\) : null/,
     "the bar no longer asks whether resuming can help",
   );
   assert.match(
@@ -485,7 +486,7 @@ test("the bar offers the way out in place of a Continue that cannot help", () =>
   );
   assert.match(
     thread,
-    /\{\(resumable \|\| retryable\) && \(!remedy \|\| reason === "repeating"\) \? \(\n\s*<GoOnButton/,
+    /\{\(resumable \|\| retryable\) && !refused && \(!remedy \|\| reason === "repeating"\) \? \(\n\s*<GoOnButton/,
     "the resume button is offered again for a cut it cannot help",
   );
 });

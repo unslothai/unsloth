@@ -181,7 +181,6 @@ const INCOMPLETE_REMEDY_KEYS: Partial<Record<IncompleteReason, TranslationKey>> 
   empty: "chatExtras.continuation.remedy.empty",
   quote_cut: "chatExtras.continuation.remedy.quoteCut",
   repeating: "chatExtras.continuation.remedy.repeating",
-  token_limit: "chatExtras.continuation.remedy.tokenLimit",
 };
 
 export function incompleteRemedyKey(

@@ -61803,6 +61803,8 @@ async def prompt_upsampler_preview(
         raise HTTPException(status_code = 501, detail = str(exc))
     except pup.UpsamplerCancelledError as exc:
         raise HTTPException(status_code = 409, detail = str(exc))
+    except usage_cap.TokenLimitReached:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code = 400, detail = str(exc))
     except Exception as exc:  # noqa: BLE001

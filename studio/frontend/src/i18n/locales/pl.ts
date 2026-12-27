@@ -10257,7 +10257,6 @@ export const pl = {
         empty: "Spróbuj ponownie lub wybierz inny model.",
         quoteCut: "Model mógł wygenerować token specjalny podczas jego cytowania. Zapisuj tokeny specjalne ze spacją w środku, np. < |im_end|> lub < end_of_turn>, poproś model o to samo i spróbuj ponownie.",
         repeating: "Dotychczasowa odpowiedź została zachowana. Spróbuj ponownie lub zmniejsz poziom rozumowania.",
-        tokenLimit: "Po odnowieniu limitu możesz kontynuować od tego miejsca.",
       },
     },
     infoHint: {

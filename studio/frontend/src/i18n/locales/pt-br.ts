@@ -9837,7 +9837,6 @@ export const ptBR = {
         empty: "Tente de novo ou escolha outro modelo.",
         quoteCut: "O modelo pode ter emitido um token especial ao citá-lo. Escreva tokens especiais com um espaço dentro, como < |im_end|> ou < end_of_turn>, peça ao modelo para fazer o mesmo e tente de novo.",
         repeating: "A resposta até aqui foi mantida. Tente novamente ou reduza o esforço de raciocínio.",
-        tokenLimit: "Você pode continuar daqui quando o limite reiniciar.",
       },
     },
     infoHint: {

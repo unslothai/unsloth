@@ -6286,7 +6286,9 @@ class GalleryImage(BaseModel):
         description = "The caption the prompt upsampler wrote and the model encoded; null when "
         "not enhanced. Replaying it with enhance_prompt=false reproduces the image.",
     )
-    prompt_enhancement: Optional[Literal["applied", "off", "unavailable", "failed"]] = Field(
+    prompt_enhancement: Optional[
+        Literal["applied", "off", "unavailable", "failed", "token_limit"]
+    ] = Field(
         None,
         description = "Prompt upsampling outcome for families that have one: applied | off | "
         "unavailable (not downloaded or no llama-server) | failed; null otherwise.",

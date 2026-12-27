@@ -45,6 +45,12 @@ export const PERIOD_LABELS = {
   monthly: "scheduledTasks.form.monthly",
 } as const satisfies Record<TokenLimit["period"], string>;
 
+export const SCOPE_LABELS = {
+  all: null,
+  local: "settings.connectors.kindLocal",
+  cloud: "tokenLimit.cloudModels",
+} as const satisfies Record<TokenLimitScope, string | null>;
+
 export const TOKEN_LIMIT_WARNING = 0.8;
 const DAY_MS = 86_400_000;
 // Earlier than this, one long reply would look like a pace.

@@ -9901,7 +9901,6 @@ export const de = {
         empty: "Versuche es erneut oder wähle ein anderes Modell.",
         quoteCut: "Das Modell hat beim Zitieren möglicherweise ein Spezial-Token ausgegeben. Schreibe Spezial-Tokens mit einem Leerzeichen darin, etwa < |im_end|> oder < end_of_turn>, bitte das Modell, dasselbe zu tun, und versuche es erneut.",
         repeating: "Die bisherige Antwort bleibt erhalten. Versuche es erneut oder verringere den Denkaufwand.",
-        tokenLimit: "Sobald das Limit zurückgesetzt ist, kannst du hier weitermachen.",
       },
     },
     infoHint: {

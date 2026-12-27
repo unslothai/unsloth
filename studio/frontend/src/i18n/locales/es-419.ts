@@ -10301,7 +10301,6 @@ export const es419 = {
         empty: "Inténtalo de nuevo o elige otro modelo.",
         quoteCut: "Puede que el modelo emitiera un token especial al citarlo. Escribe los tokens especiales con un espacio dentro, como < |im_end|> o < end_of_turn>, pide al modelo que haga lo mismo e inténtalo de nuevo.",
         repeating: "La respuesta hasta aquí se conserva. Vuelve a intentarlo o reduce el esfuerzo de razonamiento.",
-        tokenLimit: "Puedes seguir desde aquí cuando se restablezca el límite.",
       },
     },
     infoHint: {

@@ -10273,7 +10273,6 @@ export const nl = {
         empty: "Probeer het opnieuw of kies een ander model.",
         quoteCut: "Het model heeft mogelijk een speciaal token uitgevoerd terwijl het dat citeerde. Schrijf speciale tokens met een spatie erin, zoals < |im_end|> of < end_of_turn>, vraag het model hetzelfde te doen en probeer het opnieuw.",
         repeating: "Het antwoord tot nu toe blijft bewaard. Probeer het opnieuw of verlaag het redeneerniveau.",
-        tokenLimit: "Je kunt hier verdergaan zodra de limiet opnieuw begint.",
       },
     },
     infoHint: {

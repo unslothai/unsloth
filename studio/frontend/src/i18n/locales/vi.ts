@@ -10198,7 +10198,6 @@ export const vi = {
         empty: "Hãy thử lại hoặc chọn mô hình khác.",
         quoteCut: "Mô hình có thể đã phát ra một token đặc biệt khi trích dẫn nó. Hãy viết token đặc biệt có khoảng trắng bên trong, như < |im_end|> hoặc < end_of_turn>, yêu cầu mô hình làm tương tự rồi thử lại.",
         repeating: "Phần trả lời đến đây vẫn được giữ lại. Hãy thử lại hoặc giảm mức suy luận.",
-        tokenLimit: "Bạn có thể tiếp tục từ đây khi giới hạn được đặt lại.",
       },
     },
     infoHint: {

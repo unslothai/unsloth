@@ -9451,7 +9451,6 @@ export const en = {
         empty: "Try again, or pick a different model.",
         quoteCut: "The model may have emitted a special token while quoting it. Write special tokens with a space inside, like < |im_end|> or < end_of_turn>, ask the model to do the same, and try again.",
         repeating: "The reply so far is kept. Try again, or lower the reasoning effort.",
-        tokenLimit: "You can pick it up from here when the limit resets.",
       },
     },
     infoHint: {

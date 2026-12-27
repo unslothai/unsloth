@@ -6,7 +6,6 @@ import { type ReactElement, Suspense, lazy, useState } from "react";
 import { DialogForm } from "./dialog-form";
 import { type TokenLimit, formatReset } from "./limit";
 import { CurrentPassword, ErrorText } from "./password-field";
-import { continueStoppedReply } from "./stopped-reply";
 import { allowExtraReply, tokenLimitErrorText } from "./store";
 
 const TokenLimitDialog = lazy(() =>
@@ -18,10 +17,12 @@ export type LimitDialog = "once" | "settings" | null;
 function ExtraReplyDialog({
   resets,
   hasPassword,
+  onAllowed,
   onClose,
 }: {
   resets: string;
   hasPassword: boolean;
+  onAllowed: () => void;
   onClose: () => void;
 }) {
   const t = useT();
@@ -34,7 +35,7 @@ function ExtraReplyDialog({
     try {
       await allowExtraReply(password || undefined);
       onClose();
-      continueStoppedReply();
+      onAllowed();
     } catch (cause) {
       setError(tokenLimitErrorText(cause));
       setBusy(false);
@@ -68,10 +69,13 @@ function ExtraReplyDialog({
 export function LimitDialogs({
   limit,
   open,
+  onAllowed,
   onClose,
 }: {
   limit: TokenLimit | null;
   open: LimitDialog;
+  /** The extra reply may be sent now. */
+  onAllowed: () => void;
   onClose: () => void;
 }): ReactElement | null {
   const locale = useLocale();
@@ -80,6 +84,7 @@ export function LimitDialogs({
     <ExtraReplyDialog
       resets={formatReset(limit, locale)}
       hasPassword={limit.has_password}
+      onAllowed={onAllowed}
       onClose={onClose}
     />
   ) : (

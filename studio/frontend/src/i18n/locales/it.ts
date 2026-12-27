@@ -9883,7 +9883,6 @@ export const it = {
         empty: "Riprova oppure scegli un altro modello.",
         quoteCut: "Il modello potrebbe aver emesso un token speciale mentre lo citava. Scrivi i token speciali con uno spazio all'interno, come < |im_end|> o < end_of_turn>, chiedi al modello di fare lo stesso e riprova.",
         repeating: "La risposta fin qui è conservata. Riprova o riduci il livello di ragionamento.",
-        tokenLimit: "Puoi riprendere da qui quando il limite si azzera.",
       },
     },
     infoHint: {

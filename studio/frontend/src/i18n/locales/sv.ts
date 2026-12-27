@@ -10046,7 +10046,6 @@ export const sv = {
         empty: "Försök igen eller välj en annan modell.",
         quoteCut: "Modellen kan ha skickat en specialtoken när den citerade den. Skriv specialtoken med ett mellanslag i, som < |im_end|> eller < end_of_turn>, be modellen göra likadant och försök igen.",
         repeating: "Svaret hittills finns kvar. Försök igen eller sänk resonemangsnivån.",
-        tokenLimit: "Du kan fortsätta härifrån när gränsen har återställts.",
       },
     },
     infoHint: {

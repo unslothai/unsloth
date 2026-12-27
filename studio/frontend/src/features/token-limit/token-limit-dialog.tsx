@@ -12,6 +12,11 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { useProfileStats } from "@/features/profile/hooks/use-profile-stats";
+import {
+  formatCompactNumber,
+  formatFullNumber,
+} from "@/features/profile/utils/stats-format";
 import { ZonePicker } from "@/features/scheduled-tasks/zone-picker";
 import { SettingsRow } from "@/features/settings/components/settings-row";
 import { useLocale, useT } from "@/i18n";
@@ -45,20 +50,28 @@ type Change = {
 
 function AmountRow({
   label,
+  hint,
   amount,
   onChange,
   placeholder,
   invalid,
 }: {
   label: string;
+  hint?: string;
   amount: Amount;
   onChange: (amount: Amount) => void;
   placeholder?: string;
   invalid: boolean;
 }) {
   const t = useT();
+  const locale = useLocale();
+  // Spelled out: a decimal point or the wrong unit is easy to miss.
+  const tokens = tokensOf(amount);
+  const total = tokens
+    ? t("generationStats.tokens", { count: formatFullNumber(tokens, locale) })
+    : hint;
   return (
-    <SettingsRow label={label}>
+    <SettingsRow label={label} description={total}>
       <div className="flex items-center gap-1.5">
         <Input
           inputMode="decimal"
@@ -100,6 +113,8 @@ export function TokenLimitDialog({
 }) {
   const t = useT();
   const locale = useLocale();
+  // Something to size the first limit by.
+  const peakDay = useProfileStats().stats?.peakDay;
   const [period, setPeriod] = useState(limit.period);
   const [separate, setSeparate] = useState(limit.separate);
   const [total, setTotal] = useState(() => amountOf(limit.tokens, locale));
@@ -116,6 +131,7 @@ export function TokenLimitDialog({
   const [newPassword, setNewPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [badAmount, setBadAmount] = useState(false);
   // The change waiting for the password, once the server has asked for it.
   const [locked, setLocked] = useState<Change | null>(null);
   const [password, setPassword] = useState("");
@@ -148,7 +164,7 @@ export function TokenLimitDialog({
       : { tokens: tokensOf(total) };
     const amounts = Object.values(caps);
     if (amounts.some(Number.isNaN) || amounts.every((cap) => cap === null)) {
-      setError(t("tokenLimit.invalid"));
+      setBadAmount(true);
       return;
     }
     void make({
@@ -168,8 +184,14 @@ export function TokenLimitDialog({
     });
   };
 
+  const typed = (set: (amount: Amount) => void) => (amount: Amount) => {
+    set(amount);
+    setBadAmount(false);
+  };
+
   const switchSeparate = (next: boolean) => {
     setSeparate(next);
+    setBadAmount(false);
     if (next && !local.text && !cloud.text) {
       setLocal(total);
       setCloud(total);
@@ -230,26 +252,32 @@ export function TokenLimitDialog({
               <AmountRow
                 label={t("settings.connectors.kindLocal")}
                 amount={local}
-                onChange={setLocal}
+                onChange={typed(setLocal)}
                 placeholder={t("tokenLimit.noLimit")}
-                invalid={error !== ""}
+                invalid={badAmount}
               />
               <AmountRow
                 label={t("tokenLimit.cloudModels")}
                 amount={cloud}
-                onChange={setCloud}
+                onChange={typed(setCloud)}
                 placeholder={t("tokenLimit.noLimit")}
-                invalid={error !== ""}
+                invalid={badAmount}
               />
             </>
           ) : (
             <AmountRow
               label={t("tokenLimit.amount")}
+              hint={
+                peakDay
+                  ? `${t("settings.profile.stats.peakTokens")}: ${formatCompactNumber(peakDay.tokens, locale)}`
+                  : undefined
+              }
               amount={total}
-              onChange={setTotal}
-              invalid={error !== ""}
+              onChange={typed(setTotal)}
+              invalid={badAmount}
             />
           )}
+          <ErrorText>{badAmount ? t("tokenLimit.invalid") : ""}</ErrorText>
           <SettingsRow label={t("tokenLimit.separate")}>
             <Switch
               aria-label={t("tokenLimit.separate")}

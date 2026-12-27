@@ -10194,7 +10194,6 @@ export const tr = {
         empty: "Yeniden deneyin veya farklı bir model seçin.",
         quoteCut: "Model, özel bir tokenı alıntılarken onu üretmiş olabilir. Özel tokenları < |im_end|> veya < end_of_turn> gibi içinde boşluk bırakarak yazın, modelden de aynısını yapmasını isteyin ve yeniden deneyin.",
         repeating: "Şu ana kadarki yanıt korundu. Yeniden deneyin veya akıl yürütme düzeyini düşürün.",
-        tokenLimit: "Sınır sıfırlanınca buradan devam edebilirsiniz.",
       },
     },
     infoHint: {

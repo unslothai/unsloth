@@ -10205,7 +10205,6 @@ export const id = {
         empty: "Coba lagi, atau pilih model lain.",
         quoteCut: "Model mungkin mengeluarkan token khusus saat mengutipnya. Tulis token khusus dengan spasi di dalamnya, seperti < |im_end|> atau < end_of_turn>, minta model melakukan hal yang sama, lalu coba lagi.",
         repeating: "Balasan sejauh ini tetap disimpan. Coba lagi, atau turunkan tingkat penalaran.",
-        tokenLimit: "Lanjutkan dari sini setelah batas diatur ulang.",
       },
     },
     infoHint: {

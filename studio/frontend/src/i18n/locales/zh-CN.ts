@@ -9626,7 +9626,6 @@ export const zhCN = {
         empty: "请重试，或选择其他模型。",
         quoteCut: "模型在引用特殊 token 时可能直接输出了它。请在特殊 token 中加一个空格来书写，例如 < |im_end|> 或 < end_of_turn>，并让模型也这样做，然后重试。",
         repeating: "目前为止的回复已保留。请重试，或降低推理强度。",
-        tokenLimit: "上限重置后可以从这里继续。",
       },
     },
     infoHint: {

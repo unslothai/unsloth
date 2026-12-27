@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Iterator, Optional
 
 from loggers import get_logger
-from core.inference.usage_cap import LOCAL, ModelCall
+from core.inference.usage_cap import LOCAL, ModelCall, TokenLimitReached
 from utils import gpu_stop
 from utils.windows_power import full_speed_without_window
 
@@ -307,6 +307,7 @@ STATUS_APPLIED = "applied"
 STATUS_OFF = "off"
 STATUS_UNAVAILABLE = "unavailable"
 STATUS_FAILED = "failed"
+STATUS_TOKEN_LIMIT = "token_limit"
 
 
 class UpsamplerUnavailableError(RuntimeError):
@@ -2258,6 +2259,8 @@ def enhance_for_generation(
                 except UpsamplerUnavailableError as exc:
                     logger.warning("flux3.prompt_upsampler: unavailable (%s); prompt as typed", exc)
                     systemic = STATUS_UNAVAILABLE
+                except TokenLimitReached:
+                    systemic = STATUS_TOKEN_LIMIT
                 except Exception as exc:  # noqa: BLE001 -- an upsampler failure never fails the image
                     if cancel_event.is_set():
                         raise UpsamplerCancelledError("Cancelled.") from exc
