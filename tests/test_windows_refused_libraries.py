@@ -201,7 +201,6 @@ def test_ctypes_refusal(windows):
     assert windows.module._still_refused == [("scipy", file, None)]
 
 
-# What torch 2.15 and later do first.
 _ONE_START = """
 import sys
 if getattr(sys, "_torch_import_started", False):
@@ -269,7 +268,6 @@ def test_refused_torch_names_python_313_only_where_it_helps(
     "body, first",
     [
         ("raise ImportError('no numpy')", "no numpy"),
-        # Refused after torch._C has set up its C++ state.
         (f"import torch._C\nraise ImportError({GERMAN!r})", GERMAN),
     ],
 )

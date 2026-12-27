@@ -369,7 +369,7 @@ def _shut_s3_down():
 
 
 def _run_torch(run, module):
-    """torch 2.15+ allows one start per process, for its C++ state. Before torch._C is loaded there is none: allow another."""
+    """torch 2.15+ allows one start per process; before torch._C loads, a refusal may retry."""
     try:
         run(module)
     except (ImportError, OSError) as error:
