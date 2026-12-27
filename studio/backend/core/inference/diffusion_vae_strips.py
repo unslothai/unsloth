@@ -131,6 +131,35 @@ def fused_would_not_fit(vae: Any, z: Any) -> bool:
         return False
 
 
+PLANNED_TIGHT_ATTR = "_unsloth_vae_plan_tight"
+
+
+def set_planned_tight(vae: Any, tight: bool) -> None:
+    """Whether the load's plan streams part of the denoiser, so the decode gets the little room that is left."""
+    if vae is not None and hasattr(vae, "__dict__"):
+        vae.__dict__[PLANNED_TIGHT_ATTR] = bool(tight)
+
+
+def _strips_reason(vae: Any, z: Any) -> Optional[str]:
+    """Why z decodes in strips, or None. Strips round differently, so free memory alone would change the picture
+    of a seed between two starts: a tight plan decides first."""
+    if always_on(z.device):
+        return "no slower on this card"
+    if vae.__dict__.get(PLANNED_TIGHT_ATTR):
+        return "the plan streams part of the denoiser"
+    if fused_would_not_fit(vae, z):
+        return "the one-pass decode does not fit the free memory"
+    return None
+
+
+def _log_choice(vae: Any, reason: Optional[str], logger: Any) -> None:
+    if logger is None or vae.__dict__.get("_unsloth_vae_strips_choice", "") == reason:
+        return
+    vae.__dict__["_unsloth_vae_strips_choice"] = reason
+    how = f"in row strips ({reason})" if reason else "in one pass"
+    logger.info("diffusion.vae_strips: %s decodes %s", type(vae).__name__, how)
+
+
 @lru_cache(maxsize = 1)
 def _residual_kernel() -> Any:
     if fused._kernels() is None:
@@ -1098,13 +1127,14 @@ def install(vae: Any, logger: Any = None) -> bool:
             or not _call_ok(decoder, sample)
             or not worth_strips(decoder, sample)
             # KL decodes that do not fit reach whole-map strips through the tile planner.
-            or not (
-                kl_always_on(sample.device)
-                if kl
-                else (always_on(sample.device) or fused_would_not_fit(vae, sample))
-            )
+            or (kl and not kl_always_on(sample.device))
         ):
             return prev(sample, latent_embeds, *args, **kwargs)
+        if not kl:
+            reason = _strips_reason(vae, sample)
+            _log_choice(vae, reason, logger)
+            if reason is None:
+                return prev(sample, latent_embeds)
         try:
             if sample.shape[0] == 1:
                 out = _decode_one(decoder, sample)
