@@ -8639,6 +8639,8 @@ def _unsloth_rl_end_of_turn_stop(
         if not is_conversational(next(iter(train_dataset))):
             return None
         if processing_class is None:
+            from unsloth.models.rl_replacements import _unsloth_get_model_config
+
             # TRL loads it from the model's id; load the same one, with the trainer module's own names.
             processor_class = (
                 trl_module.AutoProcessor
@@ -8646,7 +8648,7 @@ def _unsloth_rl_end_of_turn_stop(
                 else trl_module.AutoTokenizer
             )
             processing_class = processor_class.from_pretrained(
-                trl_module.get_config_model_id(model.config),
+                trl_module.get_config_model_id(_unsloth_get_model_config(model)),
                 truncation_side = "left",
                 padding_side = "left",
                 trust_remote_code = getattr(args, "trust_remote_code", False),
