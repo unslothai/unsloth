@@ -11,6 +11,7 @@ import * as streamdownMath from "@streamdown/math";
 import ts from "./helpers/typescript.mjs";
 
 import type * as TypedMarkdownModule from "../src/components/assistant-ui/typed-markdown.tsx";
+import type * as SentMessageModule from "../src/components/assistant-ui/sent-message-text.tsx";
 import type * as ComposerDraftPreviewModule from "../src/components/assistant-ui/composer-draft-preview.tsx";
 import { createCodePlugin } from "../src/components/assistant-ui/code-plugin.ts";
 import * as mermaidPlugin from "../src/components/assistant-ui/mermaid-plugin.ts";
@@ -104,6 +105,18 @@ const { ComposerDraftPreview } = loadWithStubs<
   },
 );
 
+function sentMessage(text: string) {
+  const { SentMessageText } = loadWithStubs<typeof SentMessageModule>(
+    new URL("../src/components/assistant-ui/sent-message-text.tsx", import.meta.url),
+    {
+      "react/jsx-runtime": jsxRuntime,
+      "./stale-safe-scopes": { useMessagePartTextSafe: () => ({ text }) },
+      "./typed-markdown": typedMarkdownModule,
+    },
+  );
+  return renderToStaticMarkup(React.createElement(SentMessageText));
+}
+
 const SURFACES = {
   preview: (markdown: string) =>
     renderToStaticMarkup(React.createElement(MarkdownPreview, { markdown })),
@@ -115,10 +128,7 @@ const SURFACES = {
     renderToStaticMarkup(
       React.createElement(ComposerDraftPreview, { text: markdown }),
     ),
-  sentMessage: (markdown: string) =>
-    renderToStaticMarkup(
-      React.createElement(typedMarkdownModule.TypedMarkdown, { text: markdown, sent: true }),
-    ),
+  sentMessage,
 };
 
 test("markdown previews keep placeholders and generic types as text", () => {
@@ -197,6 +207,12 @@ test("a sent message renders the Markdown its preview showed (#25419)", () => {
   assert.doesNotMatch(SURFACES.sentMessage("![x](https://example.com/a.png)"), /<img|<a /);
 });
 
+test("large pastes fall back to plain text only above the formatting limit", () => {
+  const text = "**bold**".padEnd(50_000, "a");
+  assert.match(sentMessage(text), /data-streamdown="strong"/);
+  assert.equal(sentMessage(text + "b"), '<p class="whitespace-pre-wrap">' + text + "b</p>");
+});
+
 test("typed line breaks stay, also inside lists and quotes", () => {
   for (const render of [SURFACES.composerDraft, SURFACES.sentMessage]) {
     assert.match(render("First line\nSecond line"), /First line<br\/>\s*Second line/);
@@ -273,7 +289,7 @@ test("HTML that ends up as code after a formula is shown as typed", () => {
   }
 });
 
-test("a message that spells a stand-in itself is shown as typed", () => {
+test("tag names and HTML comments survive alongside prices", () => {
   for (const typed of ["<qz>", "<!--qz-->", "<qza>", "`<QZa>`", "<qzza>", "<qrqa> <qza>", "<code qza>"]) {
     for (const rest of ["", " costs $5 or <b>$6</b>"]) {
       const text = SURFACES.sentMessage(`Tag ${typed}${rest}`).replace(/<[^>]*>/g, "");
@@ -284,10 +300,20 @@ test("a message that spells a stand-in itself is shown as typed", () => {
   assert.match(SURFACES.sentMessage("<!--qza-->"), /&lt;!--qza--&gt;/);
 });
 
-test("a stand-in stays short whatever the message spells", () => {
-  const { markdown, held } = typedMarkdown.holdTypedHtml(`q${"z".repeat(49_000)} $5 ${"<b>x</b>".repeat(100)}`);
-  assert.equal(held.html.length, 200);
-  assert.ok(markdown.length < 52_000, String(markdown.length));
+test("sent HTML keeps literal prices and delimiters after other math edits", () => {
+  const tag = '<span title="\\(y\\) $5">a</span>';
+  const link = '<a title="$5">price</a>';
+  assert.equal(
+    typedMarkdown.preprocessSentLaTeX('Compare \\(x\\) with ' + tag + ' and ' + link),
+    'Compare $x$ with ' + tag + ' and ' + link,
+  );
+  const mixed = 'A <span title="\\(x">foo\\)</span> B for $5.';
+  assert.equal(typedMarkdown.preprocessSentLaTeX(mixed), latex.preprocessLaTeX(mixed));
+});
+
+test("many tags in a long message only change where a price needs escaping", () => {
+  const text = `q${"z".repeat(49_000)} $5 ${"<b>x</b>".repeat(100)}`;
+  assert.equal(typedMarkdown.preprocessSentLaTeX(text), text.replace("$5", "\\$5"));
 });
 
 test("HTML between a price and a formula does not join them once sent", () => {
@@ -300,7 +326,12 @@ test("HTML between a price and a formula does not join them once sent", () => {
 });
 
 test("a comparison that reads as a tag stays part of its formula once sent", () => {
-  for (const typed of ["Evaluate $2 <x> + 1$.", "Evaluate $2<b> + 1$.", "Evaluate $2 <X> + 1$ for Vec<T>."]) {
+  for (const typed of [
+    "Evaluate $2 <x> + 1$.",
+    "Evaluate $2<b> + 1$.",
+    "Evaluate $2 <X> + 1$ for Vec<T>.",
+    "Evaluate $2 <x> + 1$. Example: <x>1</x>.",
+  ]) {
     const html = SURFACES.sentMessage(typed);
     assert.equal(html.match(/class="katex"/g)?.length, 1, typed);
     assert.doesNotMatch(html, /qz/, typed);
@@ -454,10 +485,7 @@ test("a research report asks for formulas in both of its previews", () => {
 });
 
 test("markdown previews keep blocking data: images", () => {
-  for (const [name, render] of Object.entries({
-    preview: SURFACES.preview,
-    inertPreview: SURFACES.inertPreview,
-  })) {
+  for (const [name, render] of Object.entries(SURFACES)) {
     const html = render("![x](data:image/png;base64,iVBORw0KGgo=)");
     assert.doesNotMatch(html, /src="data:/, name);
   }
@@ -477,7 +505,10 @@ test("hostile markup stays inert in markdown previews", () => {
       "&lt;script&gt;alert(1)&lt;/script&gt;",
     ]) {
       // Streamdown styles its own code blocks, which is where a sent HTML snippet lands.
-      const html = render(markdown).replace(/ style="(?:content-visibility|--sdm-)[^"]*"/g, "");
+      const rendered = render(markdown);
+      const html = name === "sentMessage"
+        ? rendered.replace(/ style="(?:content-visibility|--sdm-)[^"]*"/g, "")
+        : rendered;
       assert.doesNotMatch(
         html,
         /<(script|iframe|svg|style|object|embed|form|math)\b/i,

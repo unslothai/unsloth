@@ -1233,12 +1233,6 @@ function convertLatexDelimiters(
   return { text: parts.join(""), mathRegions };
 }
 
-export function latexDelimiterSpans(content: string): Array<[number, number]> {
-  const edits: TextEdit[] = [];
-  convertLatexDelimiters(content, edits);
-  return edits.flatMap(([start, end]): Array<[number, number]> => (end > start ? [[start, end]] : []));
-}
-
 export function preprocessLaTeX(
   content: string,
   isStreaming = false,
