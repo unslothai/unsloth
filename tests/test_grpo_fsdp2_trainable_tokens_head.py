@@ -27,9 +27,12 @@ def _head_hooked():
 
 
 def _model():
+    import peft.tuners.lora.torchao as peft_torchao
     from peft import LoraConfig, get_peft_model
     from transformers import LlamaConfig, LlamaForCausalLM
 
+    # PEFT below 0.19 cannot import the newest torchao.
+    peft_torchao.is_torchao_available = lambda: False
     torch.manual_seed(0)
     config = LlamaConfig(
         vocab_size = 96,
