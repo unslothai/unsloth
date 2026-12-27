@@ -8038,18 +8038,35 @@ def _lock_merge_base(handle):
 
 
 def _this_machine():
+    """The host name, and on Linux the running kernel: containers and cloned machines can share a name."""
     import platform
-    return f"{platform.node()}\n".encode()
+
+    boot = ""
+    with contextlib.suppress(OSError):
+        with open("/proc/sys/kernel/random/boot_id", encoding = "ascii") as file:
+            boot = file.read().strip()
+    return f"{platform.node()} {boot}\n".encode()
+
+
+def _lock_excludes_others(path):
+    """Some network drives grant every lock, also one that is held."""
+    try:
+        with open(path, "r+b", buffering = 0) as second:
+            return not _lock_merge_base(second)
+    except OSError:
+        return False
 
 
 def _hold_merge_base(root):
     """Marks `root` as in use. Without file locks it gets no mark, and then nobody else removes it."""
     handle = open(os.path.join(root, _IN_USE), "w+b", buffering = 0)
-    if _lock_merge_base(handle):
+    if _lock_merge_base(handle) and _lock_excludes_others(handle.name):
         handle.write(_this_machine())
         return handle
     handle.close()
-    os.remove(handle.name)
+    # Windows: another export may be reading it. An empty mark removes nothing either.
+    with contextlib.suppress(OSError):
+        os.remove(handle.name)
     return None
 
 
@@ -8065,6 +8082,9 @@ def _remove_killed_merge_bases(parent):
         if not name.startswith(_MERGE_BASE_PREFIX):
             continue
         root = os.path.join(parent, name)
+        # Never through a link or a Windows junction.
+        if os.path.realpath(root) != os.path.join(os.path.realpath(parent), name):
+            continue
         try:
             with open(os.path.join(root, _IN_USE), "r+b", buffering = 0) as handle:
                 if not _lock_merge_base(handle):
@@ -8074,6 +8094,11 @@ def _remove_killed_merge_bases(parent):
                 if handle.read() != _this_machine():
                     continue
         except OSError:
+            continue
+        # The mark goes last, so that a later export can finish a partial removal.
+        model = os.path.join(root, "model")
+        shutil.rmtree(model, ignore_errors = True)
+        if os.path.lexists(model):
             continue
         shutil.rmtree(root, ignore_errors = True)
         if os.path.exists(root):
