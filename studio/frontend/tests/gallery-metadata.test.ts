@@ -369,7 +369,8 @@ test("ClipCard and VariationGroupRow preserve status, variation counts, and play
       },
       "@hugeicons/core-free-icons": { Download01Icon: "Download01Icon" },
       "@hugeicons/react": { HugeiconsIcon: "HugeiconsIcon" },
-      "lucide-react": { ArrowUpIcon: "ArrowUpIcon", PlayIcon: "PlayIcon" },
+      "lucide-react": { ArrowUpIcon: "ArrowUpIcon" },
+      "@/lib/play-icon": { PlayIcon: "PlayIcon" },
       "@/components/gallery-item-metadata": {
         GalleryItemMetadata: (props: Record<string, unknown>) => ({
           type: "GalleryItemMetadata",
@@ -611,7 +612,8 @@ test("Images, Video, Audio, and Settings wire showGalleryMetadata while preservi
   );
   assert.ok(ttsWorkspace.includes("model={clip.model}"));
   assert.ok(ttsWorkspace.includes("createdAt={clip.created_at}"));
-  assert.ok(ttsWorkspace.includes("rowPreview.toggle(clip.id)"));
+  assert.ok(ttsWorkspace.includes("togglePreview: rowPreview.toggle"));
+  assert.ok(ttsWorkspace.includes("actions.togglePreview(clip.id)"));
   assert.ok(separatePage.includes("state.showGalleryMetadata"));
   assert.ok(separatePage.includes("suffix={separationGroupSummary(group)}"));
 
