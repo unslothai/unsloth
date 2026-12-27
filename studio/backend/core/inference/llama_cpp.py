@@ -18553,7 +18553,6 @@ _PIN_OPT_INS = (
             ("LLAMA_MOE_EXPERTS_AT", ("LLAMA_MOE_PROMPT_CHAIN",)),
         )
     ),
-    # R9700 held to 15,940 MiB free, with all three: 8K prompts 1.16x, 16K 1.11x, 32K 1.07x (2026-12-26).
     _PinOptIn(
         "LLAMA_MOE_PROMPT_CHAIN",
         "UNSLOTH_MOE_PROMPT_CHAIN",
