@@ -255,6 +255,10 @@ def _ask_for_placeholders(entry: ParsedMcpEntry) -> ParsedMcpEntry:
 _REFERENCE = re.compile(r"\$\{(?:env:)?([A-Z][A-Z0-9_]*)\}")
 
 
+# "KEY": "${KEY}" sets nothing: it stands for the reader's own value.
+_SELF_REFERENCE = re.compile(r'("([A-Z][A-Z0-9_]*)"\s*:\s*"[^"]*?)\$\{(?:env:)?\2\}')
+
+
 def ask_for_unset(text: str, env: Mapping[str, str]) -> str:
     def blank(match: re.Match) -> str:
         name = match[1]
@@ -262,6 +266,9 @@ def ask_for_unset(text: str, env: Mapping[str, str]) -> str:
         known = name in env or f'"{name}"' in text
         return match[0] if known else f"<{name}>"
 
+    text = _SELF_REFERENCE.sub(
+        lambda match: match[0] if match[2] in env else f"{match[1]}<{match[2]}>", text
+    )
     return _REFERENCE.sub(blank, text)
 
 

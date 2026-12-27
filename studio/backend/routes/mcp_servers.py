@@ -1759,14 +1759,14 @@ def parse_pasted_text(
 ):
     trusted = not payload.suggested and _may_read_this_computer(via_api_key, no_credential)
     from_the_app = not (via_api_key or no_credential)
-    env = os.environ if trusted else None
+    env = os.environ if trusted else {}
     text, found = payload.text, None
     if from_the_app and not payload.suggested and (link := mcp_project_page.project(text)):
         found, problem = mcp_project_page.read(link)
         if found is None:
             return McpPasteResult(errors = [problem])
         # A stranger's README must not name what to read from this computer's environment.
-        text, env = found, None
+        text, env = found, {}
     drafts, errors = mcp_paste.parse_paste(text, env)
     drafts = [mcp_paste.fill_blanks(draft, payload.fill) for draft in drafts]
     taken = {(row["display_name"], row["url"]) for row in mcp_servers_db.list_servers()}

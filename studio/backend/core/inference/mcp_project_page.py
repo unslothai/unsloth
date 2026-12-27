@@ -59,9 +59,8 @@ def setup_in(readme: str) -> Optional[str]:
     best: Optional[tuple[int, str]] = None
     for extra, text in _candidates(readme):
         # {}: a stranger wrote this, so never this computer's variables.
-        text = mcp_paste.ask_for_unset(text, {})
         try:
-            entries, _ = mcp_paste.parse_paste(text)
+            entries, _ = mcp_paste.parse_paste(text, {})
             efforts = [_effort(entry.url, entry.is_stdio, entry.headers) for entry in entries]
         except (ValueError, IndexError):
             continue

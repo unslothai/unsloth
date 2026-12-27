@@ -140,7 +140,7 @@ def test_a_config_the_model_wrote_is_never_filled_from_this_computer(tmp_path, m
     assert "sk-private" in parse().servers[1].url
     assert [server.from_env for server in parse().servers] == [False, True]
     suggested = parse(suggested = True)
-    assert [server.name for server in suggested.servers] == ["ok"]
+    assert [blank.text for blank in suggested.servers[1].blanks] == ["<A_SAVED_KEY>"]
     assert "sk-private" not in suggested.model_dump_json()
 
 
@@ -223,6 +223,9 @@ def test_a_variable_that_is_not_set_is_asked_for():
     )
     [entry], errors = mcp_paste.parse_paste(config, {})
     assert entry.missing == ["A_KEY"] and errors == []
+    same = config.replace("A_KEY", "MY_KEY").replace('["a"]', '["a", "${MY_KEY}"]')
+    [entry], errors = mcp_paste.parse_paste(same, {})
+    assert entry.missing == ["MY_KEY"] and errors == [] and mcp_paste.blanks(entry) == []
     [entry], _ = mcp_paste.parse_paste(config, {"MY_KEY": "k"})
     assert entry.missing is None and entry.headers == {"A_KEY": "k"}
 
