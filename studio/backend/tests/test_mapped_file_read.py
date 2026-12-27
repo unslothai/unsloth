@@ -615,6 +615,11 @@ def test_the_ltx25_encoder_process_takes_the_ring_on_a_radeon_that_shares_the_ra
     monkeypatch.setattr(fl, "_UPLOAD_MIN_TENSOR_BYTES", 0)
     monkeypatch.setattr(sys, "path", list(sys.path))
     monkeypatch.setenv("PYTHONPATH", os.environ.get("PYTHONPATH", ""))
+    # On a Windows Radeon the process wraps attention for good.
+    functional = torch.nn.functional
+    monkeypatch.setattr(
+        functional, "scaled_dot_product_attention", functional.scaled_dot_product_attention
+    )
     one_by_one: list = []
     plain_to = torch.nn.Module.to
 
