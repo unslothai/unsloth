@@ -81,7 +81,6 @@ def test_the_frame_check_catches_a_name_two_pasted_pieces_both_declare(tmp_path)
 
 
 def test_a_url_vue_router_builds_from_location_maps_to_the_pages_site():
-    # location.protocol + "//" + location.host is "about://" in the frame, so a path becomes "about:///path".
     frame = browser_mod._FRAME_HTML
     to_page = frame[frame.index("const toPage = ") : frame.index("// Routers resolve paths")]
     script = (
