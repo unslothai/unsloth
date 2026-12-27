@@ -235,7 +235,7 @@ class VideoFamily:
     gguf_default_subdir: Optional[str] = None
     gguf_root_label: Optional[str] = None
     te_prequant_repos: tuple[tuple[str, str, str], ...] = field(default_factory = tuple)
-    # Scheme used when text_encoder_quant is unset; must be family-hosted, else the default costs a dense download.
+    # Scheme used when text_encoder_quant is unset; must be family-hosted, or the default downloads dense.
     te_quant_auto: Optional[str] = None
     # Encoders the automatic text-encoder quant pick casts; empty = every present encoder.
     te_quant_auto_encoders: tuple[str, ...] = ()
@@ -545,7 +545,7 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         resolution_multiple = 64,
         resolution_presets = ((1280, 704), (704, 1280), (960, 512), (768, 512)),
         bf16_components_gb = (42.0, 23.9, 9.2),
-        # Keyed on the diffusers pack: only a pipeline load seeds a hosted DiT, and the pack never loads its dev DiT.
+        # Keyed on the diffusers pack: only a pipeline load seeds a hosted DiT; the pack never loads its own.
         prequant_variant_repos = (
             ("lightricks/ltx-2.5-diffusers", "int8", "unsloth/LTX-2.5-FP8"),
             ("lightricks/ltx-2.5-diffusers", "fp8", "unsloth/LTX-2.5-FP8"),
@@ -1200,11 +1200,11 @@ def resolve_video_base_repo(
 
 
 def _prequant_base_key(repo_id: Optional[str]) -> str:
-    """prequant_variant_repos lookup key: the lowercased upstream id, which a video base's unsloth mirror maps to."""
+    """prequant_variant_repos lookup key: the lowercased upstream id; a video base's mirror maps to it."""
     text = (repo_id or "").strip()
     try:
         from .diffusion_families import canonical_base
-    except Exception:  # noqa: BLE001 -- the fold is an addition; the plain key is the old behaviour
+    except Exception:  # the fold is an addition; the plain key is the old way
         return text.lower()
     return canonical_base(text).strip().lower()
 
@@ -1259,7 +1259,7 @@ def video_family_prequant_task_specific(fam: VideoFamily, scheme: str, task: str
     try:
         from .diffusion_families import family_prequant_filename
         specific = family_prequant_filename(fam, scheme, task = wanted)
-    except Exception:  # noqa: BLE001 -- a bad table is "no artifact", never a 500
+    except Exception:  # a bad table is "no artifact", never a 500
         return False
     return specific is not None and specific != family_prequant_filename(fam, scheme)
 
@@ -1315,7 +1315,7 @@ def snap_num_frames(fam: VideoFamily, num_frames: int) -> int:
 
 def snap_video_size(fam: VideoFamily, width: int, height: int) -> tuple[int, int]:
     multiple = max(1, fam.resolution_multiple)
-    snap = lambda v: max(multiple, (max(1, v) // multiple) * multiple)  # noqa: E731
+    snap = lambda v: max(multiple, (max(1, v) // multiple) * multiple)
     return snap(width), snap(height)
 
 
@@ -1722,7 +1722,7 @@ def _names_video_model(segment: str) -> bool:
     )
 
 
-# Lightricks' LTX_2_3_PARAMS (ltx-pipelines utils/constants.py) has 30 steps; its guidance 3 looked worse than 4 here.
+# Lightricks' LTX_2_3_PARAMS (ltx-pipelines utils/constants.py) has 30 steps; its guidance 3 looked worse than 4.
 LTX23_DEV_DEFAULTS: tuple[int, float] = (30, 4.0)
 LTX25_DISTILLED_DEFAULTS: tuple[int, float] = (8, 1.0)
 LTX25_DEV_DEFAULTS: tuple[int, float] = (30, 3.0)

@@ -37,7 +37,6 @@ const {
 } = await import("../src/features/hub/hooks/use-media-companion-bytes.ts");
 
 function entry(repo: string, bytes: number, checkpoint = false) {
-  // biome-ignore lint/style/useNamingConvention: API schema
   return { repo_id: repo, files: [], bytes, gguf_filename: null, checkpoint };
 }
 
@@ -47,11 +46,8 @@ function plan(
 ) {
   return {
     entries,
-    // biome-ignore lint/style/useNamingConvention: API schema
     total_bytes: entries.reduce((sum, e) => sum + e.bytes, 0),
-    // biome-ignore lint/style/useNamingConvention: API schema
     required_bytes: GGUF_BYTES + COMPANION_BYTES,
-    // biome-ignore lint/style/useNamingConvention: API schema
     checkpoint_bytes: GGUF_BYTES,
     ...extra,
   };
@@ -67,9 +63,7 @@ function variant(
   return {
     filename: `qwen-image-2.1-${quant}.gguf`,
     quant,
-    // biome-ignore lint/style/useNamingConvention: API schema
     size_bytes: GGUF_BYTES,
-    // biome-ignore lint/style/useNamingConvention: API schema
     dependency_key: "qwen-image-2.1",
     ...overrides,
   };
@@ -84,13 +78,9 @@ test("companions are the uncached plan entries beyond the checkpoint", async () 
   assert.equal(await resolve(), COMPANION_BYTES);
   assert.match(requests[0].url, /\/api\/inference\/images\/download-plan$/);
   assert.deepEqual(requests[0].body, {
-    // biome-ignore lint/style/useNamingConvention: API schema
     model_path: GGUF_REPO,
-    // biome-ignore lint/style/useNamingConvention: API schema
     gguf_filename: "q5.gguf",
-    // biome-ignore lint/style/useNamingConvention: API schema
     model_kind: "gguf",
-    // biome-ignore lint/style/useNamingConvention: API schema
     hf_token: "hf_x",
   });
 
@@ -107,7 +97,6 @@ test("companions are the uncached plan entries beyond the checkpoint", async () 
   ]);
   assert.equal(await resolve(), null);
   planBody = plan([entry(GGUF_REPO, GGUF_BYTES + 7, true)], {
-    // biome-ignore lint/style/useNamingConvention: API schema
     checkpoint_bytes: 0,
   });
   assert.equal(await resolve(), 7);
@@ -120,7 +109,6 @@ test("cached companions add nothing, whatever required_bytes says", async () => 
 
 test("an incomplete plan is rejected so it is not kept", async () => {
   planBody = plan([entry("Qwen/Qwen-Image-2.1", COMPANION_BYTES)], {
-    // biome-ignore lint/style/useNamingConvention: API schema
     plan_failed: true,
   });
   await assert.rejects(resolve());
@@ -134,13 +122,10 @@ test("a video repo asks the video planner", async () => {
 });
 
 test("one plan per companion set, and none outside the media pages", () => {
-  const unkeyed = (quant: string) =>
-    // biome-ignore lint/style/useNamingConvention: API schema
-    variant(quant, { dependency_key: null });
+  const unkeyed = (quant: string) => variant(quant, { dependency_key: null });
   const variants = [
     variant("Q5_K_M"),
     variant("Q4_K_M"),
-    // biome-ignore lint/style/useNamingConvention: API schema
     variant("Q8_0", { dependency_key: "other-base" }),
     unkeyed("F16"),
     unkeyed("BF16"),
@@ -179,7 +164,6 @@ test("rows add their own set's companions, except partials", () => {
   }
   assert.equal(
     ggufVariantFootprint(
-      // biome-ignore lint/style/useNamingConvention: API schema
       variant("Q8_0", { dependency_key: "other" }),
       resolved,
     ),

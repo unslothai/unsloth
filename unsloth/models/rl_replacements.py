@@ -991,27 +991,46 @@ def dpo_trainer_data_collator_vision_keys(call_args, extra_args):
     )
 
 
-def _unsloth_dpo_is_vision_model(model, processing_class):
-    # TRL 0.22 checks MODEL_FOR_VISION_2_SEQ only, which on transformers 4.x leaves out models such as Gemma3.
+def _unsloth_dpo_is_vision_model(
+    model,
+    processing_class,
+    train_dataset = None,
+):
+    # TRL before 0.29 asks the model type alone, but a vision model can come with a plain tokenizer for text rows.
     from transformers.models.auto import modeling_auto
 
     model_type = getattr(getattr(model, "config", None), "model_type", None)
-    if model_type in getattr(modeling_auto, "MODEL_FOR_VISION_2_SEQ_MAPPING_NAMES", {}):
-        return True
-    if model_type not in getattr(modeling_auto, "MODEL_FOR_IMAGE_TEXT_TO_TEXT_MAPPING_NAMES", {}):
+    if not any(
+        model_type in getattr(modeling_auto, names, {})
+        for names in (
+            "MODEL_FOR_VISION_2_SEQ_MAPPING_NAMES",
+            "MODEL_FOR_IMAGE_TEXT_TO_TEXT_MAPPING_NAMES",
+        )
+    ):
         return False
-    return (
+    if (
         getattr(processing_class, "image_processor", None) is not None
         and getattr(processing_class, "tokenizer", None) is not None
-    )
+    ):
+        return True
+    if train_dataset is not None:
+        columns = getattr(train_dataset, "column_names", None) or next(iter(train_dataset), {})
+        if "image" in columns or "images" in columns:
+            raise ValueError(
+                "Unsloth: the dataset has an `image` or `images` column, but the trainer got a plain tokenizer, so the "
+                "model would not see the pictures. Pass the model's processor as `processing_class`, or remove the "
+                "column to train on text only."
+            )
+    return False
 
 
 def dpo_trainer_vision_model_detection(function_name, function):
     if function_name != "__init__":
         return function
-    return function.replace(
-        "self.is_vision_model = model.config.model_type in MODEL_FOR_VISION_2_SEQ_MAPPING_NAMES.keys()",
-        "self.is_vision_model = _unsloth_dpo_is_vision_model(model, processing_class)",
+    return re.sub(
+        r"self\.is_vision_model = model\.config\.model_type in MODEL_FOR_(?:VISION_2_SEQ|IMAGE_TEXT_TO_TEXT)_MAPPING_NAMES\.keys\(\)",
+        "self.is_vision_model = _unsloth_dpo_is_vision_model(model, processing_class, train_dataset)",
+        function,
     )
 
 

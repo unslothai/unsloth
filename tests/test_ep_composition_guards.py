@@ -264,8 +264,13 @@ def test_low_precision_loads_say_what_runs_instead(monkeypatch):
     ):
         raise AssertionError("refused before the load")
 
-    def said(tp, pp, **asked):
-        layout = ParallelLayout(tp = tp, dp = 1, world = tp * pp, fsdp2 = False, pp = pp)
+    def said(
+        tp,
+        pp,
+        dp = 1,
+        **asked,
+    ):
+        layout = ParallelLayout(tp = tp, dp = dp, world = tp * pp * dp, fsdp2 = False, pp = pp)
         monkeypatch.setattr(tp_env, "env_layout", lambda: layout)
         with pytest.raises(NotImplementedError) as info:
             tp_env.tensor_parallel_env_load(from_pretrained)("x", **asked)
@@ -274,13 +279,38 @@ def test_low_precision_loads_say_what_runs_instead(monkeypatch):
     assert 'use load_in_8bit = "int8"' in said(2, 1, load_in_8bit = True)
     assert "use a model stored in FP8" in said(2, 1, load_in_fp8 = True)
     assert "use a model stored in FP8" in said(2, 2, load_in_fp8 = True)
-    for asked in (dict(load_in_8bit = True), dict(float8_training = "int8_lora")):
-        text = said(1, 2, **asked)  # the int8 base has no pipeline stages: it is not offered there
+    # The int8 base trains on plain stages only (UNSLOTH_PARALLEL = "pp=2"), so it is not offered here.
+    for asked in (dict(load_in_8bit = True), dict(float8_training = "int8_lora", dp = 2)):
+        text = said(1, 2, **asked)
         assert "load in 4-bit or 16-bit" in text and "use load_in_8bit" not in text, text
         assert "fp8" not in text.split("Unset")[0], text
     values = dict(float8_training = "int8_lora")
     assert tp_env._refused_under_ep(values) == []
     assert "the int8 base" in tp_env._refused_flags(tp_env._REFUSED_EP_LOAD_FLAGS, values)[0]
+
+
+@pytest.mark.parametrize("asked", [{}, dict(load_in_4bit = False, load_in_fp8 = True)])
+def test_int8_over_stages_needs_a_16bit_load_as_on_one_gpu(monkeypatch, asked):
+    from unsloth.models import tp_env
+    from unsloth.parallel_env import ParallelLayout
+    from unsloth.precision import PrecisionRefused
+
+    for name in _ENV:
+        monkeypatch.delenv(name, raising = False)
+
+    def from_pretrained(
+        model_name,
+        load_in_4bit = True,
+        load_in_fp8 = False,
+        **kwargs,
+    ):
+        raise AssertionError("refused before the load")
+
+    layout = ParallelLayout(tp = 1, dp = 1, world = 2, fsdp2 = False, pp = 2)
+    monkeypatch.setattr(tp_env, "env_layout", lambda: layout)
+    load = tp_env.tensor_parallel_env_load(from_pretrained)
+    with pytest.raises(PrecisionRefused, match = "load_in_4bit = False"):
+        load("x", float8_training = "int8_lora", **asked)
 
 
 @pytest.mark.parametrize("key, value", [("offload_layers", 2), ("block_swap_layers", "auto")])

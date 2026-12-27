@@ -88,7 +88,6 @@ export type RecipeNodeData = {
 export type RecipeNode = Node<RecipeNodeData, "builder">;
 
 export type CategoryConditionalParams = {
-  // biome-ignore lint/style/useNamingConvention: api schema
   sampler_type: "category";
   values: string[];
   weights?: Array<number | null>;
@@ -98,11 +97,9 @@ export type SamplerConfig = {
   id: string;
   kind: "sampler";
   advancedOpen?: boolean;
-  // biome-ignore lint/style/useNamingConvention: api schema
   sampler_type: SamplerType;
   name: string;
   drop?: boolean;
-  // biome-ignore lint/style/useNamingConvention: api schema
   convert_to?: "float" | "int" | "str";
   values?: string[];
   weights?: Array<number | null>;
@@ -111,37 +108,21 @@ export type SamplerConfig = {
   mean?: string;
   std?: string;
   p?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   datetime_start?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   datetime_end?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   datetime_unit?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   dt_min?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   dt_max?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   reference_column_name?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   timedelta_unit?: "D" | "h" | "m" | "s";
-  // biome-ignore lint/style/useNamingConvention: api schema
   uuid_format?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   person_locale?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   person_sex?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   person_age_range?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   person_city?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   person_with_synthetic_personas?: boolean;
-  // biome-ignore lint/style/useNamingConvention: api schema
   subcategory_parent?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   subcategory_mapping?: Record<string, string[]>;
-  // biome-ignore lint/style/useNamingConvention: api schema
   conditional_params?: Record<string, CategoryConditionalParams>;
 };
 
@@ -166,29 +147,22 @@ export type McpEnvVar = {
 export type LlmMcpProviderConfig = {
   id: string;
   name: string;
-  // biome-ignore lint/style/useNamingConvention: ui schema
   provider_type: McpProviderType;
   imported?: boolean;
   command?: string;
   args?: string[];
   env?: McpEnvVar[];
   endpoint?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   api_key?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   api_key_env?: string;
 };
 
 export type LlmToolConfig = {
   id: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   tool_alias: string;
   providers: string[];
-  // biome-ignore lint/style/useNamingConvention: api schema
   allow_tools?: string[];
-  // biome-ignore lint/style/useNamingConvention: api schema
   max_tool_call_turns?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   timeout_sec?: string;
 };
 
@@ -196,21 +170,15 @@ export type ToolProfileConfig = {
   id: string;
   kind: "tool_config";
   name: string;
-  // biome-ignore lint/style/useNamingConvention: ui schema
   mcp_providers: LlmMcpProviderConfig[];
-  // biome-ignore lint/style/useNamingConvention: ui schema
   fetched_tools_by_provider?: Record<string, string[]>;
-  // biome-ignore lint/style/useNamingConvention: api schema
   allow_tools?: string[];
-  // biome-ignore lint/style/useNamingConvention: api schema
   max_tool_call_turns?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   timeout_sec?: string;
 };
 
 export type LlmImageContextConfig = {
   enabled: boolean;
-  // biome-ignore lint/style/useNamingConvention: api schema
   column_name: string;
 };
 
@@ -220,27 +188,18 @@ export type LlmConfig = {
   id: string;
   kind: "llm";
   advancedOpen?: boolean;
-  // biome-ignore lint/style/useNamingConvention: api schema
   llm_type: LlmType;
   name: string;
   drop?: boolean;
-  // biome-ignore lint/style/useNamingConvention: api schema
   model_alias: string;
   prompt: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   system_prompt: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   code_lang?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   output_format?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   tool_alias?: string;
   scores?: Score[];
-  // biome-ignore lint/style/useNamingConvention: ui schema
   image_context?: LlmImageContextConfig;
-  // biome-ignore lint/style/useNamingConvention: api schema
   with_trace?: LlmTraceType;
-  // biome-ignore lint/style/useNamingConvention: api schema
   extract_reasoning_content?: boolean;
 };
 
@@ -249,17 +208,11 @@ export type ModelProviderConfig = {
   kind: "model_provider";
   name: string;
   endpoint: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   provider_type: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   api_key_env?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   api_key?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   extra_headers?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   extra_body?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   is_local?: boolean;
 };
 
@@ -268,27 +221,17 @@ export type ModelConfig = {
   kind: "model_config";
   name: string;
   model: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   gguf_variant?: string;
   provider: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   inference_temperature?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   inference_top_p?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   inference_max_tokens?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   inference_timeout?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   inference_extra_body?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   skip_health_check?: boolean;
   generation?: ModelGeneration;
-  // biome-ignore lint/style/useNamingConvention: api schema
   image_size?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   image_steps?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   image_guidance?: string;
 };
 
@@ -300,7 +243,6 @@ export type ImageConfig = {
   name: string;
   drop?: boolean;
   prompt: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   model_alias: string;
 };
 
@@ -319,10 +261,8 @@ export type ValidatorConfig = {
   advancedOpen?: boolean;
   name: string;
   drop?: boolean;
-  // biome-ignore lint/style/useNamingConvention: api schema
   target_columns: string[];
   validator_type: ValidatorType;
-  // biome-ignore lint/style/useNamingConvention: api schema
   code_lang: ValidatorCodeLang;
   oxc_validation_mode: OxcValidationMode;
   oxc_code_shape: OxcCodeShape;
@@ -357,19 +297,12 @@ export type SeedConfig = {
   unstructured_file_ids?: string[];
   unstructured_file_names?: string[];
   unstructured_file_sizes?: number[];
-  // biome-ignore lint/style/useNamingConvention: api schema
   github_repo_slug?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   github_token?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   github_limit?: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   github_item_types?: GithubItemType[];
-  // biome-ignore lint/style/useNamingConvention: api schema
   github_state?: GithubStateFilter;
-  // biome-ignore lint/style/useNamingConvention: api schema
   github_include_comments?: boolean;
-  // biome-ignore lint/style/useNamingConvention: api schema
   github_max_comments_per_item?: string;
   resolved_paths?: string[];
   seed_preview_rows?: Record<string, unknown>[];
@@ -377,7 +310,6 @@ export type SeedConfig = {
   unstructured_chunk_size?: string;
   unstructured_chunk_overlap?: string;
   seed_splits?: string[];
-  // biome-ignore lint/style/useNamingConvention: ui schema
   seed_globs_by_split?: Record<string, string>;
   seed_columns?: string[];
   sampling_strategy: SeedSamplingStrategy;
@@ -390,7 +322,6 @@ export type SeedConfig = {
 
 export type SchemaTransformProcessorConfig = {
   id: string;
-  // biome-ignore lint/style/useNamingConvention: api schema
   processor_type: "schema_transform";
   name: string;
   template: string;
