@@ -1291,8 +1291,11 @@ def keep_h3_te_resident(
     logger: Any = None,
     groups: Optional[list] = None,
     host_ram: Any = None,
+    denoiser: Any = None,
 ) -> int:
-    """Run after every load-time host allocation; ``host_ram`` is ``(total, available, commit)`` in MiB."""
+    """Run after every load-time host allocation; ``host_ram`` is ``(total, available, commit)`` in MiB.
+
+    ``denoiser``: its file-mapped blocks are read in every step, so the copy must not push them out."""
     try:
         target = getattr(text_encoder, "model", None)
         if target is None:
@@ -1302,9 +1305,10 @@ def keep_h3_te_resident(
             host_commit_mib,
             host_ram_mib,
         )
+        from .video_load_host_ram import mapped_host_mib
 
         if host_ram is None:
-            total, available = host_ram_mib()
+            total, available = host_ram_mib(mapped_host_mib([denoiser]))
             commit = host_commit_mib()
         else:
             total, available, commit = host_ram
@@ -1382,11 +1386,16 @@ def _undo_list(target: Any) -> list:
     return undo
 
 
-def top_up_h3_te_resident(text_encoder: Any, *, logger: Any = None) -> int:
+def top_up_h3_te_resident(
+    text_encoder: Any,
+    *,
+    logger: Any = None,
+    denoiser: Any = None,
+) -> int:
     target = getattr(text_encoder, "model", None)
     if target is None or getattr(target, _TE_RESIDENT_UNDO_ATTR, None) is None:
         return 0
-    return keep_h3_te_resident(text_encoder, logger = logger)
+    return keep_h3_te_resident(text_encoder, logger = logger, denoiser = denoiser)
 
 
 def yield_h3_te_resident(

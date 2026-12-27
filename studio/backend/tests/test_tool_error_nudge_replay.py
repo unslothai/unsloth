@@ -170,6 +170,7 @@ _STUDIO = "mcp__unsloth__"
     "name, media",
     [
         ("generate_image", True),
+        ("edit_picture", True),
         ("generate_video", True),
         (_STUDIO + "generate_image", True),
         (_STUDIO + "generate_audio", True),

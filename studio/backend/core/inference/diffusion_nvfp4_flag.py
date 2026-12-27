@@ -80,12 +80,25 @@ def nvfp4_checkpoint_disabled_message() -> str:
     )
 
 
-def refuse_disabled_nvfp4_checkpoint(*model_paths: Optional[str]) -> None:
+def refuse_disabled_nvfp4_checkpoint(
+    model_path: Optional[str],
+    base_repo: Optional[str] = None,
+    filename: Optional[str] = None,
+    hf_token: Optional[str] = None,
+    allow_network: bool = False,
+) -> None:
     """An NVFP4 checkpoint path bypasses the scheme gates."""
     if nvfp4_diffusion_enabled():
         return
     from .diffusion_prequant import declares_nvfp4_checkpoint
 
-    for path in model_paths:
-        if path and declares_nvfp4_checkpoint(path):
+    if declares_nvfp4_checkpoint(model_path, filename) or declares_nvfp4_checkpoint(base_repo):
+        raise ValueError(nvfp4_checkpoint_disabled_message())
+    if allow_network and filename and "nvfp4" in f"{model_path}/{filename}".lower():
+        # A mirror of Unsloth's file that is not downloaded yet: only its header tells.
+        from .diffusion_compat import single_file_pick_refusal
+        if (
+            single_file_pick_refusal(str(model_path or "").strip(), filename, hf_token)
+            == nvfp4_checkpoint_disabled_message()
+        ):
             raise ValueError(nvfp4_checkpoint_disabled_message())

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A code call that stands, as a call, in a page, a file or the user's text is a quote, not the model's decision."""
+"""A code call written in a page, a file or the user's text is a quote, not the model's decision."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from typing import Any, Collection, Iterable, Iterator, Mapping, Optional, Seque
 from core.inference.context_window import _DID_NOT_RUN_MARKERS, is_loop_notice
 
 _LOOK_UP = "search_conversation"
-# A number in a call of these is a time limit and does not change what it does; for other tools it counts.
+# A number in these is only a time limit; for other tools it counts.
 QUOTABLE_TOOLS = frozenset({"python", "terminal", "edit_file"})
 
 _UNICODE = re.compile(r"(?<!\\)\\+u([0-9a-fA-F]{4})")
@@ -23,7 +23,7 @@ _ENTITIES = (("&quot;", '"'), ("&apos;", "'"), ("&lt;", "<"), ("&gt;", ">"), ("&
 _FULL_WIDTH = tuple(
     zip("\uff1a\uff0c\uff1d\uff5c\uff1c\uff1e\uff08\uff09\uff3b\uff3d\uff5b\uff5d", ":,=|<>()[]{}")
 )
-# An edit that did not fit its file was let through too.
+# An edit that did not fit its file was let through.
 _REFUSED = {
     "not executed",
     "unsloth did not",
@@ -31,7 +31,7 @@ _REFUSED = {
     "calls ran, because they were written as",
     *_DID_NOT_RUN_MARKERS,
 } - {"nothing was written"}
-# White space, quotes and JSON escaping, once or more: they change when a call is copied.
+# White space, quotes and JSON escaping change when a call is copied.
 _LOOSE = re.compile(
     r"(?:\\+[nrtbf]?"
     r"|[\s\"'`\u2018-\u201f\u00ab\u00bb\u2039\u203a\u300c-\u300f\u00ad\u200b-\u200f\u2060\ufeff\uff02\uff07]"
@@ -69,16 +69,15 @@ _SYNTAX = (
     "null",
     "none",
 )
-# An argument that is no text, which the call may leave out.
+# An argument that is no text: the call may omit it.
 _OTHER = r"(?<!\w)\w{1,64}[:=>](?:true|false|null|none|\d+)\b"
-# The id of a call, and the markers a chat template puts around it.
 _ID = r"(?<![^\W_])id[:=>\]]+[\w-]{1,64}"
 _MARK = r"<\|[\w\u2581]{1,64}\|"
 _LETTER = re.compile(r"[^\W\d_]")
 _OPENS, _CLOSES = r"(?<=[:=>(\[{,])", ("", *",}])<")
 _NOTHING = "{}"
 _GAP, _HEAD, _PIECE = 400, 32, 100_000
-# A text that takes more tries than this to read is taken for a quote.
+# After so many tries a text counts as a quote.
 _TRIES = 200_000
 
 
@@ -124,10 +123,10 @@ def _texts(messages: Iterable[Mapping[str, Any]]) -> Iterator[tuple[int, str]]:
     for at, message in enumerate(messages):
         for call in message.get("tool_calls") or ():
             called[call.get("id")] = (call.get("function") or {}).get("name")
-        # The loop lists calls it did not run, for the model to make again.
+        # Notices list calls the loop did not run, for the model to repeat.
         if message.get("role") not in ("user", "tool") or is_loop_notice(message):
             continue
-        # It shows earlier messages of this chat, which are read themselves, and writes out the model's own calls.
+        # Repeats messages that are read themselves, and the model's own calls.
         if (message.get("name") or called.get(message.get("tool_call_id"))) == _LOOK_UP:
             continue
         content = message.get("content")
@@ -139,7 +138,7 @@ def _texts(messages: Iterable[Mapping[str, Any]]) -> Iterator[tuple[int, str]]:
 
 
 def _near(text: str, word: str, reach: int) -> Iterator[str]:
-    """The parts of text around each place of word, joined where they touch, but none very long."""
+    """The text around each ``word``, joined where it touches, none long."""
     at, longest = text.find(word), max(_PIECE, 2 * reach)
     while at >= 0:
         begin = end = at
@@ -150,7 +149,7 @@ def _near(text: str, word: str, reach: int) -> Iterator[str]:
 
 
 class _Call:
-    """Finds the name and the values with nothing but call syntax between, the values in any order."""
+    """Finds the name and values, in any order, with only call syntax between."""
 
     def __init__(self, names: Iterable[str], values: Mapping[str, set], keys: Collection[str]):
         self.values, self.tries = sorted(values, key = len, reverse = True), 0
@@ -159,12 +158,12 @@ class _Call:
         for value in self.values:
             self._heads.setdefault(value[:_HEAD], []).append(value)
         self._sizes = {len(head) for head in self._heads}
-        # One value can be a part of another and is then not seen by itself.
+        # A value inside another is not seen by itself.
         self._around = {v: [o for o in self.values if v in o and v != o] for v in self.values}
         name = "|".join(map(re.escape, names))
         heads = "|".join(map(re.escape, sorted(self._heads, key = len, reverse = True)))
         words = "|".join(map(re.escape, sorted({*_SYNTAX, *keys}, key = len, reverse = True)))
-        # Without white space the name touches the words around it; after an underscore it ends a longer one.
+        # Without white space the name touches its neighbours; after an underscore it ends a longer one.
         self._items = re.compile(f"{_OPENS}({heads})|(?<!_)(?:{name})")
         self._syntax = re.compile("|".join([_ID] * ("id" not in keys) + [_MARK, _OTHER, words]))
 
@@ -179,7 +178,7 @@ class _Call:
         )
 
     def _found(self, text: str) -> Iterator[tuple[int, int, Optional[str]]]:
-        """Begin, end and value of each item; the value of the name is None."""
+        """Begin, end and value of each item; None for the name."""
         at = 0
         while match := self._items.search(text, at):
             begin, at = match.start(), match.end()
@@ -192,7 +191,6 @@ class _Call:
                 for value in self._heads.get(text[begin : begin + size], ()):
                     self.tries += 1
                     end = begin + len(value)
-                    # As a whole, not as the begin of a longer one.
                     if text.startswith(value, begin) and text[end : end + 1] in _CLOSES:
                         if not self._of_another_key(value, text[max(0, begin - 80) : begin]):
                             found = max(found, end)
@@ -224,8 +222,9 @@ class _Call:
                 bare = _NOTHING in seen
                 if opening is not None and (bare or re.search(r"[{<\[]|\(.*=", opening)):
                     return True
-                # The name may stand behind the arguments.
-                named = value is None and (bare or "}" in between) and "name" in between
+                # The name may follow the arguments.
+                key = "name" in between or "function" in between
+                named = value is None and (bare or "}" in between) and key
                 if named and begin < len(text) and self._is_syntax(between):
                     return True
             seen, opening = (set(), "") if value is None else ({value}, None)
@@ -233,7 +232,7 @@ class _Call:
 
 
 def _values(arguments: Any, keys: set, exact: bool) -> tuple[list[str], dict[str, set]]:
-    """The texts of the arguments, and what is compared, each with its keys; numbers if exact or without a text."""
+    """The argument texts, and what is compared with its keys: numbers only if ``exact`` or without a text."""
     leaves = list(_leaves(arguments, keys))
     strings = [leaf for _, leaf in leaves if isinstance(leaf, str)]
     found: dict[str, set] = {}
@@ -243,7 +242,7 @@ def _values(arguments: Any, keys: set, exact: bool) -> tuple[list[str], dict[str
             found.setdefault(value, set()).add(key)
     if strings and not exact:
         found = {v: own for v, own in found.items() if v not in ("true", "false")} or found
-    # Texts that are all empty leave only their keys.
+    # Empty texts leave only their keys.
     return strings, found or {f"{key}:": {key} for key, _ in leaves} or {_NOTHING: set()}
 
 
@@ -263,7 +262,7 @@ def _same(new: Any, old: Any, exact: bool) -> bool:
 def ran_before(
     names: Collection[str], arguments: Any, messages: Iterable[Mapping[str, Any]]
 ) -> bool:
-    """The model has made this call before and it was let through."""
+    """Whether the model made this call before and it was let through."""
     open_calls: dict = {}
     exact = QUOTABLE_TOOLS.isdisjoint(names)
     for message in messages:
@@ -289,12 +288,12 @@ def ran_before(
 def is_quoted_call(
     names: Collection[str], arguments: Any, messages: Sequence[Mapping[str, Any]]
 ) -> bool:
-    """The call stands in a text of the chat, and the model had not made it before that text came."""
+    """Whether the call stands in a text of the chat and the model had not made it before that text."""
     keys: set = set()
     strings, values = _values(arguments, keys, QUOTABLE_TOOLS.isdisjoint(names))
     if not values:
         return False
-    # Cheap for a long chat: only what stands around the rarer of two words is read closely.
+    # Cheap for a long chat: only the text around the rarer of two words is read closely.
     rare = max(_WORD.findall("\n".join(strings)), key = len, default = "")
     written = {
         form for name in names for form in (name, name.lower(), name.capitalize(), name.upper())
@@ -302,7 +301,7 @@ def is_quoted_call(
     reach = 2 * max(2 * sum(map(len, strings)), len(json.dumps(strings))) + 2 * _GAP
     call = None
     for at, text in _texts(messages):
-        # The name or the word may be written with escapes.
+        # The name or word may be escaped.
         if "\\u00" in text or "&#" in text:
             text = _plain(text)
         words = [name for name in written if name in text] if rare in text else []

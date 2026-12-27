@@ -85,7 +85,7 @@ test("restoreSettings puts the record through restorableSize", () => {
   const body = restoreSettingsBody();
   assert.match(
     body,
-    /restorableSize\(base\.width, base\.height, image\.workflow, sizeLimits\)/,
+    /restorableSize\(base\.width, base\.height, image\.workflow, limits\)/,
   );
   assert.match(
     body,
