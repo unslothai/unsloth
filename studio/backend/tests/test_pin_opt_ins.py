@@ -3202,14 +3202,13 @@ def test_qwen4_q4_k_xl_on_a_12_gb_rtx_50_gets_the_prompt_switches(tmp_path, linu
     args = [*_from_ram("1536", "/models/" + Q4_GGUF), *MTP[:-1], drafts]
     kw = {"gpu_free_mib": (free,)}
     assert _switches_rtx_50(tmp_path, args, **kw) == [CHAIN, EXPERTS_AT, LAYER]
-    # a llama.cpp that has only the first two
     assert _switches_rtx_50(tmp_path, args, reads = (), **kw) == [CHAIN, EXPERTS_AT]
 
 
 @pytest.mark.parametrize(
     "case",
     [
-        {"env": ROOM},  # 32,768 tokens
+        {"env": ROOM},
         {"env": {"LLAMA_KV_LEND": "20480"}},
         {
             "env": {**LENDS, "LLAMA_KV_LEND_KEEP": "2"},
@@ -3238,7 +3237,7 @@ def test_a_12_gb_rtx_50_keeps_the_lookahead_after_the_chat_memory_grew(
     three, reads = [CHAIN, EXPERTS_AT, LAYER], (LAYER, WHOLE_MAX)
     assert _switches_rtx_50(tmp_path, reads = reads) == [*three, WHOLE_MAX]
     assert _switches_rtx_50(tmp_path, reads = reads, gpu_free_mib = (11136,)) == [*three, WHOLE_MAX]
-    # timed at 10,600 MiB free only
+    # WHOLE_MAX is not timed at 11,705 MiB free.
     assert _switches_rtx_50(tmp_path, reads = reads, gpu_free_mib = (11705,)) == three
     assert _switches_rtx_50(tmp_path, reads = reads, cuda_sm = 89) == []
     assert _switches_rtx_50(tmp_path, reads = (WHOLE_MAX,)) == three[:2]
@@ -3250,7 +3249,6 @@ def test_a_12_gb_rtx_50_keeps_the_lookahead_after_the_chat_memory_grew(
         with monkeypatch.context() as m:
             m.setenv(off, "off")
             assert _switches_rtx_50(tmp_path, reads = reads) == left, off
-    # A user's own value stays.
     kw = {"arch": "qwen4exp", "cuda_sm": 120, "gpu_free_mib": (10600,), "link_gbps": 15.752}
     libs = {"libllama.so.1.1.1": (CHAIN, EXPERTS_AT, *reads)}
     env = {**LENDS, WHOLE_MAX: "0.3"}
