@@ -44,6 +44,7 @@ from core.inference.http_stream import aiter_sse_lines
 from core.inference.provider_model_capabilities import provider_model_capabilities
 from core.inference.providers import is_server_builtin_call
 from utils.current_date_prompt_settings import date_as_own_turns, leading_date_turn
+from core.inference.steady_http import SteadyAsyncClient, transport_error_text
 from utils.first_token_timeout import (
     finish_first_token_wait,
     socket_timeout,
@@ -1206,7 +1207,7 @@ def _apply_ollama_reasoning_controls(
 def _create_shared_http_client() -> httpx.AsyncClient:
     # Unsupported env proxy schemes (socks:// etc) raise at construction and would crash startup (#6090).
     try:
-        return httpx.AsyncClient()
+        return SteadyAsyncClient()
     except (ImportError, ValueError) as exc:
         exc_str = str(exc)
         if "Unknown scheme for proxy URL" not in exc_str and "socksio" not in exc_str:
@@ -1214,7 +1215,7 @@ def _create_shared_http_client() -> httpx.AsyncClient:
         logger.warning(
             "Ignoring unsupported environment proxy for the shared HTTP client: %s", exc_str
         )
-        return httpx.AsyncClient(trust_env = False)
+        return SteadyAsyncClient(trust_env = False)
 
 
 _http_client = _create_shared_http_client()
@@ -1226,7 +1227,7 @@ def rebuild_shared_http_client() -> None:
 
 
 # Studio's own loopback runtime: an env proxy would receive its key and prompts, or fail to reach it.
-_loopback_http_client = httpx.AsyncClient(trust_env = False)
+_loopback_http_client = SteadyAsyncClient(trust_env = False)
 
 
 class _PinnedPublicTransport(httpx.AsyncBaseTransport):
@@ -1517,11 +1518,11 @@ def _owner_public_client() -> httpx.AsyncClient:
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
-        return httpx.AsyncClient(transport = _PinnedPublicTransport(), trust_env = False)
+        return SteadyAsyncClient(transport = _PinnedPublicTransport(), trust_env = False)
     with _managed_clients_lock:
         client = _owner_public_clients.get(loop)
         if client is None:
-            client = httpx.AsyncClient(transport = _PinnedPublicTransport(), trust_env = False)
+            client = SteadyAsyncClient(transport = _PinnedPublicTransport(), trust_env = False)
             _owner_public_clients[loop] = client
         return client
 
@@ -1542,7 +1543,7 @@ def _client() -> httpx.AsyncClient:
         if client is not None:
             return client
         transport = _PinnedNonMetadataTransport() if allowed else _PinnedPublicTransport()
-        client = httpx.AsyncClient(transport = transport, trust_env = False)
+        client = SteadyAsyncClient(transport = transport, trust_env = False)
         # Its pool holds streams bound to this loop, so closing it from another loop is not equivalent.
         try:
             _client_loops[client] = asyncio.get_running_loop()
@@ -2902,7 +2903,7 @@ class ExternalProviderClient:
             logger.error("HTTP error from %s: %s", self.provider_type, exc)
             yield _error_sse_line(
                 502,
-                f"Error communicating with {self.provider_type}: {exc}",
+                f"Error communicating with {self.provider_type}: {transport_error_text(exc)}",
                 self.provider_type,
             )
 
@@ -3027,7 +3028,7 @@ class ExternalProviderClient:
             logger.error("Kimi first-call HTTP error: %s", exc)
             yield _error_sse_line(
                 502,
-                f"Error communicating with kimi: {exc}",
+                f"Error communicating with kimi: {transport_error_text(exc)}",
                 self.provider_type,
             )
             return
@@ -3093,7 +3094,7 @@ class ExternalProviderClient:
                 logger.error("Kimi fallback HTTP error: %s", exc)
                 yield _error_sse_line(
                     502,
-                    f"Error communicating with kimi: {exc}",
+                    f"Error communicating with kimi: {transport_error_text(exc)}",
                     self.provider_type,
                 )
             return
@@ -3239,7 +3240,7 @@ class ExternalProviderClient:
             logger.error("Kimi second-call HTTP error: %s", exc)
             yield _error_sse_line(
                 502,
-                f"Error communicating with kimi: {exc}",
+                f"Error communicating with kimi: {transport_error_text(exc)}",
                 self.provider_type,
             )
 
@@ -4659,7 +4660,7 @@ class ExternalProviderClient:
             logger.error("HTTP error from %s: %s", self.provider_type, exc)
             yield _error_sse_line(
                 502,
-                f"Error communicating with {self.provider_type}: {exc}",
+                f"Error communicating with {self.provider_type}: {transport_error_text(exc)}",
                 self.provider_type,
             )
 
@@ -6133,7 +6134,7 @@ class ExternalProviderClient:
                 web_search_tool_ended = True
             yield _error_sse_line(
                 502,
-                f"Error communicating with {self.provider_type}: {exc}",
+                f"Error communicating with {self.provider_type}: {transport_error_text(exc)}",
                 self.provider_type,
             )
 
@@ -7503,7 +7504,7 @@ class ExternalProviderClient:
             logger.error("HTTP error from %s: %s", self.provider_type, exc)
             error_line = _error_sse_line(
                 502,
-                f"Error communicating with {self.provider_type}: {exc}",
+                f"Error communicating with {self.provider_type}: {transport_error_text(exc)}",
                 self.provider_type,
             )
             yield error_line if stream else error_line.removeprefix("data: ")

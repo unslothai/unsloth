@@ -4061,6 +4061,8 @@ export const ar = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "في انتظار الذاكرة: المحادثات الأخرى الجارية تملأ السياق المشترك. ستستمر هذه المحادثة تلقائيًا.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "الردود" },

@@ -34,7 +34,7 @@ def test_shared_http_client_ignores_unsupported_proxy_scheme(monkeypatch):
             if kwargs.get("trust_env") is not False:
                 raise ValueError("Unknown scheme for proxy URL URL('socks4://127.0.0.1:12345')")
 
-    monkeypatch.setattr(ep_mod.httpx, "AsyncClient", FakeAsyncClient)
+    monkeypatch.setattr(ep_mod, "SteadyAsyncClient", FakeAsyncClient)
 
     client = ep_mod._create_shared_http_client()
 
@@ -55,7 +55,7 @@ def test_shared_http_client_ignores_missing_socksio(monkeypatch):
                     "Make sure to install httpx using `pip install httpx[socks]`."
                 )
 
-    monkeypatch.setattr(ep_mod.httpx, "AsyncClient", FakeAsyncClient)
+    monkeypatch.setattr(ep_mod, "SteadyAsyncClient", FakeAsyncClient)
 
     client = ep_mod._create_shared_http_client()
 
@@ -70,7 +70,7 @@ def test_shared_http_client_reraises_other_value_errors(monkeypatch):
         def __init__(self, **kwargs):
             raise ValueError("different httpx setup error")
 
-    monkeypatch.setattr(ep_mod.httpx, "AsyncClient", FakeAsyncClient)
+    monkeypatch.setattr(ep_mod, "SteadyAsyncClient", FakeAsyncClient)
 
     try:
         ep_mod._create_shared_http_client()
