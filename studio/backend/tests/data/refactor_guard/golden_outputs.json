@@ -113,7 +113,8 @@
     "strip_llama3_leading_sentinels": "d1d45e30c76ae53ed8c863b1f88fdc69c0a4dd48d5617e99a7ea624fb491089d",
     "strip_segment": "b1f0191d733f2d1b360c058a43c1baabd9c00c65b371e8b36e53620ae557f031",
     "strip_tool_markup": "1042b9e1ebfc06805389f71db436160275d63dbd99bb0d85d7308ec827f9de8d",
-    "unfinished_thought_progress": "bfbf4640833975d792bc27a54d2a3cd9f42c0a18c950e49bab69996ab2ec41c1"
+    "unfinished_thought_progress": "bfbf4640833975d792bc27a54d2a3cd9f42c0a18c950e49bab69996ab2ec41c1",
+    "without_loop_notice": "caf99fa309e19a148a3fc5e867835520553dd7adb22c43ba4454be5e079a5e9b"
   },
   "core.tool_healing": {
     "_balanced_brace_end": "04b353c6f259e3c590ecc51312d505bf473e482c4ed4f87c7b8ab467455ad6be",

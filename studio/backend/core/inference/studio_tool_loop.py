@@ -23,6 +23,8 @@ from core.inference import tools as tools_module
 from core.inference.computer_use import COMPUTER_TOOL_NAME
 from core.inference.chat_template_helpers import append_assistant_turn, forced_tool_name
 from core.inference.context_window import (
+    LoopNotice,
+    with_content,
     _reply_floor,
     estimate_messages_tokens_conservative,
     messages_without_unpriced_media,
@@ -1322,12 +1324,10 @@ def _append_user_turn(conversation: list[dict[str, Any]], content: str) -> None:
         return
     last = conversation[-1] if conversation else None
     if isinstance(last, dict) and last.get("role") == "user":
-        conversation[-1] = {
-            **last,
-            "content": with_appended_text(last.get("content") or "", f"\n\n{content}"),
-        }
+        text = with_appended_text(last.get("content") or "", f"\n\n{content}")
+        conversation[-1] = with_content(last, text)
         return
-    conversation.append({"role": "user", "content": content})
+    conversation.append(LoopNotice(role = "user", content = content))
 
 
 async def _on_loop(call: Callable[..., Any], **kwargs: Any) -> Any:
