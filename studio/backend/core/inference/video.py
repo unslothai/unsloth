@@ -1803,7 +1803,7 @@ def _h3_vulkan_card_unproven(binary: Optional[str]) -> bool:
 
 
 def _h3_radeon_maps_from_disk() -> bool:
-    """Whether a discrete AMD card maps the weights from their files; never waits for an install."""
+    """Whether an AMD card maps the weights from their files; never waits for an install."""
     try:
         from . import sd_cpp_backend as sd
         from .llama_cpp import LlamaCppBackend
@@ -1818,7 +1818,9 @@ def _h3_radeon_maps_from_disk() -> bool:
         ours = binary and sd._installed_accelerator_of(binary) == "vulkan"
         if not ours or sd._tree_installing:
             return gpu_offload_maps_weights(None, offload, to_install = True) and any(
-                row["type_known"] and not row["is_igpu"] and vulkan_device_is_amd(row["name"])
+                row["type_known"]
+                and vulkan_device_is_amd(row["name"])
+                and (not row["is_igpu"] or _H3_VULKAN_SHARED_MEASURED.search(row["name"]))
                 for row in LlamaCppBackend._run_vulkan_probe()
             )
         if not vulkan_pageable_offload(binary) or not gpu_offload_maps_weights(binary, offload):
@@ -1828,7 +1830,9 @@ def _h3_radeon_maps_from_disk() -> bool:
         device = _h3_vulkan_render_device(binary)
         shares_ram = sd.sd_cpp_vulkan_device_is_uma(binary, device, probe = False)
         name = sd.sd_cpp_listed_device(binary, device, probe = False)[1]
-        return shares_ram is False and vulkan_device_is_amd(name)
+        if shares_ram and not _H3_VULKAN_SHARED_MEASURED.search(name or ""):
+            return False
+        return shares_ram is not None and vulkan_device_is_amd(name)
     except Exception as exc:  # noqa: BLE001 -- unsure: the files count as RAM
         logger.debug("video.h3_vulkan_card: card not read: %s", exc)
         return False
@@ -2058,6 +2062,7 @@ def h3_gguf_host_fit(
                 binary, offload, to_install = True
             )
         amd = target.backend not in ("cuda", "mps")
+        shares_ram = False
 
         def judge(te_bytes: int, ram_bytes: int) -> Any:
             fit = h3.h3_native_memory_fit(
@@ -2066,6 +2071,7 @@ def h3_gguf_host_fit(
                 accelerator = {"cuda": "cuda", "mps": "metal"}.get(target.backend, "vulkan"),
                 pinned_free_bytes = 1 << 62 if amd else None,
                 pageable_offload = amd,
+                reserve_pinned = shares_ram,
                 mappable = mappable,
                 memory_mode = mode,
                 dit_bytes = dit,
@@ -2082,11 +2088,13 @@ def h3_gguf_host_fit(
         if not h3_gpu_build_expected(None if target.device == "mps" else binary, accelerator):
             return None
         if amd:
-            # A Radeon that shares the RAM holds its working copy there too, so its files must fit.
             card = target.device if gpu_ordinal is None else gpu_ordinal
-            mappable = device_integrated_status(card) is False and gpu_offload_maps_weights(
+            integrated = device_integrated_status(card)
+            mappable = integrated is not None and gpu_offload_maps_weights(
                 binary, offload, to_install = True
             )
+            # A Radeon that shares the RAM holds its working copy there too.
+            shares_ram = mappable and integrated is True
         if target.device == "cuda":
             devices = get_visible_gpu_utilization(no_context = True).get("devices", [])
             cards = [int(float(d.get("vram_total_gb") or 0) * 1024**3) for d in devices]
@@ -3621,10 +3629,9 @@ def _h3_offloaded_render_flags(
 def _h3_server_admits(
     slot: Any, inputs: Any, live_flags: "Sequence[str]", compute_bytes: Optional[int]
 ) -> bool:
-    """Pageable discrete servers charge activations to GTT: reuse only up to the admitted clip size."""
-    if compute_bytes is None or not (
-        inputs.check_gtt and inputs.pageable_offload and not inputs.uma
-    ):
+    """Reuse only up to the admitted clip size where activations take GTT or the capped share of shared RAM."""
+    sized = not inputs.uma or "--mmap" in live_flags
+    if compute_bytes is None or not (inputs.check_gtt and inputs.pageable_offload and sized):
         return True
     admitted = getattr(slot, "h3_admitted_launch", None)
     return (
@@ -11276,7 +11283,7 @@ class VideoBackend:
                 pageable_offload = pageable_offload,
                 mappable = sd_cpp_args_mod.metal_maps_weights(binary)
                 if fit_accelerator == "metal"
-                else (fit_accelerator == "cuda" or (pageable_offload and shares_ram is False))
+                else (fit_accelerator == "cuda" or (pageable_offload and shares_ram is not None))
                 and sd_cpp_args_mod.gpu_offload_maps_weights(binary, native_offload),
                 plain_attn_bytes = H3_NATIVE_PLAIN_ATTN_BYTES if timed_attn else 0,
                 split = h3_split,

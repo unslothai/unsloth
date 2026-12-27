@@ -250,8 +250,8 @@ def test_a_build_that_maps_weights_from_disk_is_not_refused(host, monkeypatch):
     assert v.h3_gguf_host_shortfall(REPO, Q3)
 
 
-@pytest.mark.parametrize("shares_ram, refused", [(False, False), (True, True), (None, True)])
-def test_a_radeon_with_its_own_memory_is_not_refused(host, monkeypatch, shares_ram, refused):
+@pytest.mark.parametrize("shares_ram, refused", [(False, False), (True, False), (None, True)])
+def test_a_radeon_that_reads_from_the_disk_is_not_refused(host, monkeypatch, shares_ram, refused):
     monkeypatch.delenv(SD_CPP_MMAP_ENV)
     monkeypatch.setattr("sys.platform", "linux")
     monkeypatch.setattr(host_pinning, "device_integrated_status", lambda device = None: shares_ram)
@@ -265,7 +265,7 @@ def test_a_radeon_with_its_own_memory_is_not_refused(host, monkeypatch, shares_r
 @pytest.mark.parametrize(
     "visible_gib, driver_gib, shares_ram, answer",
     [
-        ((16,), 16, True, "refused"),
+        ((16,), 16, True, "from disk"),
         ((16,), 48, True, None),  # the chip's GPU may also use RAM: Auto renders resident
         ((16,), 16, False, "from disk"),
         ((48,), 48, False, None),  # Auto renders resident
@@ -306,8 +306,10 @@ def test_a_radeon_only_torch_can_read_is_judged_too(
     assert v.h3_gguf_host_fit(REPO, Q3) is None
 
 
-@pytest.mark.parametrize("shares_ram, maps", [(False, True), (True, False), (None, False)])
-def test_the_advice_names_the_gguf_on_a_radeon_with_its_own_memory(monkeypatch, shares_ram, maps):
+@pytest.mark.parametrize("shares_ram, maps", [(False, True), (True, True), (None, False)])
+def test_the_advice_names_the_gguf_on_a_radeon_that_reads_from_the_disk(
+    monkeypatch, shares_ram, maps
+):
     import torch
 
     monkeypatch.delenv(SD_CPP_MMAP_ENV, raising = False)
@@ -318,6 +320,7 @@ def test_the_advice_names_the_gguf_on_a_radeon_with_its_own_memory(monkeypatch, 
     monkeypatch.setattr(sd_cpp_args, "_runs_on_apple_metal", lambda *a, **k: False)
     monkeypatch.setattr(host_pinning, "device_integrated_status", lambda device = None: shares_ram)
     assert h3._h3_gguf_maps_from_disk(12 * GIB) is maps
+    assert h3._h3_gguf_maps_from_disk(8 * GIB) is (shares_ram is False)
 
 
 def _mac(host, total, available, **room):

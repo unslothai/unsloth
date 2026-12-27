@@ -503,7 +503,11 @@ def _h3_gguf_maps_from_disk(room_bytes: Optional[int] = None) -> bool:
             return enough and metal_maps_weights(find_sd_cpp_binary(), to_install = True)
         if not torch.cuda.is_available():
             return False
-        if not torch.version.cuda and device_integrated_status() is not False:
+        shares_ram = False if torch.version.cuda else device_integrated_status()
+        if shares_ram is None:
+            return False
+        least = H3_NATIVE_HOST_OVERHEAD_BYTES + H3_NATIVE_SHARED_CARD_MIN_BYTES
+        if shares_ram and room_bytes is not None and room_bytes < least:
             return False
         return gpu_offload_maps_weights(find_sd_cpp_binary(), to_install = True)
     except Exception:  # noqa: BLE001 - unsure keeps the RAM-only advice
@@ -2299,6 +2303,9 @@ H3_NATIVE_PINNED_MARGIN_BYTES = 1 << 30
 H3_NATIVE_HOST_OVERHEAD_BYTES = 3 << 30
 # Apple Silicon: the GPU's working copy is RAM too, even with weights read from disk.
 H3_NATIVE_METAL_MIN_RAM_BYTES = 10 << 30
+# On a Radeon that shares the RAM the working copy of mapped weights is RAM too: 6 GiB cost 2% of a step on an 8060S.
+H3_NATIVE_SHARED_CARD_MIN_BYTES = 6 << 30
+H3_NATIVE_SHARED_CARD_LAYER_BYTES = H3_NATIVE_SHARED_CARD_MIN_BYTES - H3_NATIVE_DIT_COMPUTE_BYTES_H1
 H3_NATIVE_FIT_ENV = "UNSLOTH_H3_NATIVE_FIT_CHECK"
 # Published sizes of the smallest pair: pruned Q2_K and its Q2_K_M encoder.
 H3_NATIVE_Q2_PAIR_BYTES = (int(6.26 * 1024**3), int(12.2 * 1024**3))
@@ -2484,6 +2491,7 @@ def h3_native_memory_fit(
     host_swap_bytes: int = 0,
     pinned_used_unknown: bool = False,
     device_spill_bytes: int = 0,
+    compute_bytes: int = 0,
     reserve_pinned: bool = False,
     pageable_offload: bool = False,
     mappable: bool = False,
@@ -2511,6 +2519,10 @@ def h3_native_memory_fit(
     spill = max(int(device_spill_bytes or 0), 0) if vulkan_gtt else 0
     # With pageable weights GTT holds only the running module, so the largest must fit.
     pageable = bool(pageable_offload) and vulkan_gtt
+    # Windows reads no GTT, but its shared card works the same way.
+    shared = bool(pageable_offload) and reserve_pinned and mappable
+    card = max(H3_NATIVE_SHARED_CARD_MIN_BYTES, compute_bytes + H3_NATIVE_SHARED_CARD_LAYER_BYTES)
+    card_in_ram = card - max(compute_bytes - max(int(device_spill_bytes or 0), 0), 0)
     # A build pinning its Vulkan weights cannot leave them in the file.
     mappable = mappable and (pageable or not vulkan_gtt)
     activations = (
@@ -2572,11 +2584,22 @@ def h3_native_memory_fit(
         return admit(flags, te_given)
     ram = _gib(int(host_ram_bytes)) if host_ram_bytes is not None else "unknown"
 
-    def from_disk() -> Optional[H3NativeFit]:
+    def mapped_ram(te_on_cpu: bool) -> int:
         # CPU-run weights are repacked, so sd.cpp loads them into RAM.
-        loaded = (te_bytes if te_given else 0) + (vae_bytes if vae_on_cpu else 0)
-        need = loaded + mapped_need + spill
-        if not mappable or not gtt_ok(te_given) or need > (host_ram_bytes or 0):
+        loaded = (te_bytes if te_on_cpu else 0) + (vae_bytes if vae_on_cpu else 0)
+        return loaded + mapped_need + (card_in_ram if shared else spill)
+
+    def mapped_gtt_ok(te_on_cpu: bool) -> bool:
+        if not shared or budget is None:
+            return gtt_ok(te_on_cpu)
+        return card_in_ram <= budget and (te_given or not pinned_used_unknown)
+
+    def from_disk() -> Optional[H3NativeFit]:
+        if (
+            not mappable
+            or not mapped_gtt_ok(te_given)
+            or mapped_ram(te_given) > (host_ram_bytes or 0)
+        ):
             return None
         note = (
             f"weights read from disk as needed (--mmap): they take {_gib(total)} and {ram} of RAM is available, "
@@ -2587,10 +2610,15 @@ def h3_native_memory_fit(
             f"Studio reads them from the disk again while it renders. On a slow disk one video can take very long. "
             f"Closing other applications or a smaller quant helps."
         )
+        launch, value = flags, None
+        if shared:
+            value = f"{card / 1024**3:.2f}"
+            launch = tuple(h3_native_with_max_vram(flags, value))
         return H3NativeFit(
-            flags if metal or "--mmap" in flags else flags + ("--mmap",),
+            launch if metal or "--mmap" in launch else launch + ("--mmap",),
             note = note,
             notice = notice,
+            max_vram = value,
         )
 
     limit = _gib(int(pinned_free_bytes)) if vulkan_gtt else None
@@ -2649,8 +2677,8 @@ def h3_native_memory_fit(
         if te_given
         and not te_forced
         and mappable
-        and gtt_ok(False)
-        and mapped_need + spill <= (host_ram_bytes or 0)
+        and mapped_gtt_ok(False)
+        and mapped_need + (card_in_ram if shared else spill) <= (host_ram_bytes or 0)
         else ""
     )
     if metal and mappable and not from_disk_hint:
@@ -2660,6 +2688,14 @@ def h3_native_memory_fit(
             refusal = (
                 f"MiniMax-H3 GGUF needs about {_gib(need)} of free memory on a Mac even when it reads its "
                 f"weights from disk, and {ram} is available. Close other applications and try again."
+            ),
+        )
+    if shared and not from_disk_hint and mapped_gtt_ok(te_given):
+        return H3NativeFit(
+            flags,
+            refusal = (
+                f"MiniMax-H3 GGUF needs about {_gib(mapped_ram(te_given))} of free RAM on a GPU that shares it, even "
+                f"when it reads its weights from disk, and {ram} is available. Close other applications and try again."
             ),
         )
     if problem == "total":
@@ -2787,6 +2823,7 @@ def h3_native_live_fit(
         host_ram_bytes = ram,
         host_swap_bytes = swap,
         device_spill_bytes = spill,
+        compute_bytes = int(compute_bytes or 0),
         reserve_pinned = inputs.check_gtt and inputs.uma,
         pageable_offload = inputs.check_gtt and inputs.pageable_offload,
         mappable = inputs.mappable,
