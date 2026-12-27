@@ -197,7 +197,6 @@ def ada(monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: (8, 9))
     monkeypatch.setattr(torch.version, "hip", None, raising = False)
-    # an NVIDIA card also where the installed wheel is a ROCm one
     monkeypatch.setattr(torch, "__version__", torch.__version__.split("+")[0])
 
 
@@ -241,7 +240,6 @@ def test_a_photo_read_at_the_output_size_is_priced_by_its_own_tokens(ada, name, 
         assert price((4032, 3024), width, height, 2) == pytest.approx(
             (2 * tokens + 2 * 4096 + 512) * rate, abs = 1
         )
-        # another shape is still read at 1 MP
         assert price((3024, 4032), width, height) == price(None, width, height)
         assert price(None, width, height) == pytest.approx((tokens + 4096 + 512) * rate, abs = 1)
     assert price((4032, 3024), 592, 448) == price(None, 592, 448)
@@ -272,9 +270,6 @@ def test_a_2k_edit_on_a_small_card_tiles_or_is_refused(ada, free, action):
     assert verdict.action == action
 
 
-# RTX 3060 12 GB, klein INT8 compiled, one photo: (its size where it is read at the output's size, output, whether the
-# whole transformer streamed, peak of a step in MiB above what was held). The peak falls into the first blocks, which
-# stream last: with only later blocks streamed the tokens alone cover it.
 MEASURED_3060 = [
     (None, (2016, 1520), False, 1473),
     ((4032, 3024), (2016, 1520), True, 2547),

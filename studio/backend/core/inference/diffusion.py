@@ -4148,7 +4148,6 @@ def _measured_target(target: Any) -> bool:
 
 
 def _flux3_photo_area(source_and_output: Optional[tuple]) -> int:
-    """The area FLUX.3 reads the first picture at: the output's when both have one shape, never priced below 1 MP."""
     if source_and_output is None or not flux3_reference_matches(*source_and_output):
         return FLUX3_REFERENCE_AREA
     return max(FLUX3_REFERENCE_AREA, int(source_and_output[1]) * int(source_and_output[2]))
@@ -4162,8 +4161,6 @@ def _guard_condition_pixels(
     extra_sizes: Optional[Sequence[tuple]] = None,
     source_and_output: Optional[tuple] = None,
 ) -> int:
-    """extra_sizes: the extra references' (width, height); MiniMax-H3-Image prices them by their DiT rows.
-    source_and_output: the first picture's size and the output's; FLUX.3 reads one of the same shape at the output's."""
     weight = getattr(fam, "condition_pixel_weight", 1.0)
     extra = max(0, int(extra_images or 0))
     if (
@@ -4246,13 +4243,12 @@ def _references_unpriced(fam: Any) -> bool:
 
 
 def _denoiser_stream_window_mib(pipe: Any) -> int:
-    """MiB of transformer blocks a step holds beside its activations; 0 while no block streams."""
     try:
         from .diffusion_memory import _stream_window_mib, _streamed_group_count
         if not _streamed_group_count(_offload_groups(pipe.transformer)):
             return 0
         return max(0, _stream_window_mib(pipe))
-    except Exception:  # noqa: BLE001 - unknown: the token price alone, as before
+    except Exception:  # noqa: BLE001 - unknown: the token price alone
         return 0
 
 

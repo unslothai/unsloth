@@ -610,7 +610,6 @@ def reference_match_disabled() -> bool:
 
 
 def reference_matches(source: tuple, width: Optional[int], height: Optional[int]) -> bool:
-    """The photo has the output's shape to within one token, so it is read at the output's size."""
     import math
 
     source_w, source_h = source

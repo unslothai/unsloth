@@ -190,7 +190,6 @@ def test_the_native_engine_gets_a_photo_of_the_output_shape_at_its_size(monkeypa
     for size in ((1024, 1024), (2048, 2048), (1520, 2016)):
         assert _native([photo], size, monkeypatch) == ([(4032, 3024)], None)
     assert _native([photo, other], (1184, 880), monkeypatch) == ([(1184, 880), (800, 600)], None)
-    # above 1 MP the engine reads each of several photos at 1 MP itself
     assert _native([photo, other], (2016, 1520), monkeypatch) == ([(4032, 3024), (800, 600)], None)
 
 
@@ -205,7 +204,6 @@ def test_other_families_and_text_pictures_never_ask_for_a_larger_photo():
 
 
 def _engine_size(photo, output, args):
-    """The size sd.cpp reads a reference at (pipeline/image.cpp)."""
     limit = int(args.split("=")[1]) if args else 1024 * 1024
     width = math.sqrt(min(limit, output[0] * output[1]) * photo[0] // photo[1])
     height = width * photo[1] / photo[0]

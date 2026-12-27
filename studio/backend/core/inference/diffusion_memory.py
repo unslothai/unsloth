@@ -2371,8 +2371,7 @@ def flux3_conditioned_denoise_mib(
     text_tokens: Optional[int] = None,
     photo_pixels: Optional[int] = None,
 ) -> Optional[int]:
-    """None keeps the flat estimate: the rate was measured on L4 / A100-40 only.
-    photo_pixels: the area the first picture is read at; the others are read at 1 MP."""
+    """None keeps the flat estimate: the rate was measured on L4 / A100-40 only."""
     try:
         refs = int(references or 0)
         if refs <= 0 or rocm or _env_off(FLUX3_TOKEN_PRICED_ENV):
