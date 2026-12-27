@@ -406,7 +406,7 @@ _NEUTRAL_SWITCHES: frozenset[str] = frozenset(
 
 
 def args_that_plan(args: Optional[Iterable[str]]) -> list[str]:
-    """``args`` without the neutral ones."""
+    """``args`` without the neutral ones. Where nothing is left, Auto plans as if no argument was given."""
     tokens = [str(a) for a in args or ()]
     left: list[str] = []
     i = 0
