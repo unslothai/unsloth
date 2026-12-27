@@ -71,7 +71,7 @@ from ._utils import (
 ALLOW_WINOGRAD = False
 # Below this the direct kernel stays: Wan 2.2 5B's 1024-channel layers do 3% of the multiplications; their filters take 2.1 GiB.
 WINOGRAD_MIN_TILES = 512
-# False for a decoder that runs each layer once per clip: LTX-2's transformed filters are 4 GiB.
+# False for a decoder that runs each layer once per clip: LTX-2.3's transformed filters are 2.6 GiB.
 KEEP_WINOGRAD_FILTERS = True
 _DIRECT = threading.local()
 
