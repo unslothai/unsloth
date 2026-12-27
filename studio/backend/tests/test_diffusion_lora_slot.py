@@ -5,8 +5,10 @@
 
 from __future__ import annotations
 
+import sys
 import threading
 import types
+from pathlib import Path
 
 import pytest
 
@@ -17,10 +19,13 @@ pytest.importorskip("diffusers")
 
 from safetensors.torch import save_file  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 import core.inference.diffusion as diff  # noqa: E402
 import core.inference.diffusion_comfy_quant as cq  # noqa: E402
 import core.inference.diffusion_lora as dl  # noqa: E402
 from core.inference import diffusion_lora_files as lf  # noqa: E402
+from core.inference import diffusion_lora_slot as slot  # noqa: E402
 from core.inference.diffusion_convrot import _install_rotation, quantize_convrot_int8_weight  # noqa: E402
 
 GROUP = 16
@@ -272,3 +277,88 @@ def test_the_measured_room_of_the_old_lora_stays_valid():
     assert room.price_attached_loras(state.pipe, cfg = False) is not None
     _apply(state, [("two", 1.0)])
     assert room.priced(state.pipe) is not None
+
+
+def _family(name):
+    import test_diffusion_lora_loader_correctness as tiny
+
+    if name == "qwen-image-2.1":
+        return tiny.qwen21(), ("transformer_blocks.0.attn.to_q", "img_in")
+    if name == "krea-2":
+        net = tiny._model(
+            "Krea2Transformer2DModel",
+            in_channels = 4,
+            num_layers = 1,
+            attention_head_dim = 8,
+            num_attention_heads = 8,
+            num_key_value_heads = 2,
+            intermediate_size = 32,
+            timestep_embed_dim = 16,
+            text_hidden_dim = 24,
+            num_text_layers = 2,
+            text_num_attention_heads = 3,
+            text_num_key_value_heads = 3,
+            text_intermediate_size = 16,
+            num_layerwise_text_blocks = 1,
+            num_refiner_text_blocks = 1,
+            axes_dims_rope = (4, 2, 2),
+        )
+        return tiny._pipe("Krea2LoraLoaderMixin", net), ("blocks.0.attn.wq", "blocks.0.mlp.down")
+    net = tiny._model(
+        "Flux2Transformer2DModel",
+        in_channels = 4,
+        num_layers = 1,
+        num_single_layers = 1,
+        attention_head_dim = 16,
+        num_attention_heads = 2,
+        joint_attention_dim = 16,
+        timestep_guidance_channels = 16,
+        axes_dims_rope = (4, 4, 4, 4),
+    )
+    return tiny._pipe("Flux2LoraLoaderMixin", net), (
+        "double_blocks.0.img_attn.qkv",
+        "single_blocks.0.linear2",
+    )
+
+
+@pytest.mark.parametrize("family", ["qwen-image-2.1", "krea-2", "flux.2-klein"])
+def test_every_loader_reads_the_new_file_as_a_load_does(tmp_path, family):
+    """Each family turns the names of its files into layers in its own way."""
+    sides = ("lora_A", "lora_B") if family == "qwen-image-2.1" else ("lora_down", "lora_up")
+
+    def file(name, rank):
+        pipe, layers = _family(family)
+        path = tmp_path / f"{name}.safetensors"
+        tensors = {}
+        for i, layer in enumerate(layers):
+            name_here = {
+                "blocks.0.attn.wq": "transformer_blocks.0.attn.to_q",
+                "blocks.0.mlp.down": "transformer_blocks.0.ff.down",
+                "double_blocks.0.img_attn.qkv": "transformer_blocks.0.attn.to_q",
+                "single_blocks.0.linear2": "single_transformer_blocks.0.attn.to_out",
+            }.get(layer, layer)
+            m = pipe.transformer.get_submodule(name_here)
+            out = m.out_features * (3 if layer.endswith(".qkv") else 1)
+            torch.manual_seed(len(name) * 10 + i)
+            for side, shape in zip(sides, ((rank, m.in_features), (out, rank))):
+                tensors[f"diffusion_model.{layer}.{side}.weight"] = torch.randn(shape)
+            tensors[f"diffusion_model.{layer}.alpha"] = torch.tensor(rank / 2)
+        save_file(tensors, str(path))
+        return str(path)
+
+    def load(path):
+        pipe, _layers = _family(family)
+        lf.load_adapter(pipe, path, "a", family)
+        lf.set_adapter_weights(pipe, ["a"], [1.0])
+        return pipe
+
+    old, new = file("a", 4), file("another", 3)
+    live, fresh = load(old), load(new)
+    slot.write(live, slot.plan(live, [new], ["a"], family, lambda: None))
+    found, want = slot._layers(live.transformer), slot._layers(fresh.transformer)
+    assert found.keys() == want.keys() and found
+    for name, layer in want.items():
+        a, b = found[name].lora_A["a"].weight, found[name].lora_B["a"].weight
+        assert torch.equal(a[:3], layer.lora_A["a"].weight) and not a[3:].any()
+        assert torch.equal(b[:, :3], layer.lora_B["a"].weight) and not b[:, 3:].any()
+        assert found[name].lora_alpha["a"] / 4 == layer.scaling["a"]
