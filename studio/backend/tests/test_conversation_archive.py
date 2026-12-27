@@ -6047,7 +6047,7 @@ def test_the_correction_comes_before_chance_matches_in_a_chat_of_short_turns(con
 def test_room_left_by_short_turns_goes_to_more_later_turns():
     from types import SimpleNamespace
 
-    hits = [SimpleNamespace(chunk_id = str(n), chars = n) for n in range(100)]
+    hits = [SimpleNamespace(chunk_id = str(n), chars = n, dense_score = 0.5) for n in range(100)]
     sizes = lambda some: sum(hit.chars for hit in some)  # noqa: E731
     keep = conversation_archive._no_longer_than
     plain, later = [hits[50], hits[48]], hits[5:15]
@@ -6059,6 +6059,12 @@ def test_room_left_by_short_turns_goes_to_more_later_turns():
     assert ids(hits[20], [hits[20], hits[30]]) == [20, 50, 5, 6, 7, 8]
     # A best match that is too long leaves its place.
     assert ids(hits[99], [hits[99], hits[30]]) == [50, 5, 6, 7, 8, 9, 10]
+    # Later turns hardly like the best match do not go before the others.
+    hits[20].dense_score = 0.6
+    assert ids(hits[20], [hits[20], hits[25]]) == [20, 50, 25]
+    # Where words show two passages, one alone is not enough.
+    later = []
+    assert ids(hits[60], [hits[60], hits[70]]) == [50, 48]
 
 
 @pytest.mark.parametrize("left", [False, True])
@@ -6096,7 +6102,7 @@ def test_a_look_up_by_meaning_is_never_longer_than_the_one_by_words(conn, monkey
 
     def checked(plain, best, later, hits, size):
         kept = keep(plain, best, later, hits, size)
-        lost.append(size([best]) <= size(plain) and best not in kept)
+        lost.append(size([best]) <= size(plain) and best not in kept and kept is not plain)
         return kept
 
     monkeypatch.setattr(conversation_archive, "_no_longer_than", checked)
@@ -6113,6 +6119,7 @@ def test_a_look_up_by_meaning_is_never_longer_than_the_one_by_words(conn, monkey
                 sizes.append(found)
             plain, meant = sizes
             assert len(meant[0]) <= len(plain[0])
+            assert len(meant[1]) >= min(2, len(plain[1]))
             shown += meant[0] != plain[0]
     assert shown and lost and not any(lost)
 

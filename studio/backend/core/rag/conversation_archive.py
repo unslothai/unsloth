@@ -2977,14 +2977,11 @@ def _candidates(
     return list(hits.values())[:fetch]
 
 
-def _what_came_after(conn, scope: str, query: str, hits: list, model, on_branch) -> dict:
+def _what_came_after(conn, scope: str, query: str, best, model, on_branch) -> dict:
     """The later turns most like the best match by meaning: a correction seldom repeats the question's words."""
-    best = max(
-        (hit for hit in hits if hit.dense_score is not None),
-        key = lambda hit: hit.dense_score,
-        default = None,
-    )
-    row = best and store.chunks_by_id(conn, [best.chunk_id]).get(best.chunk_id)
+    if best.dense_score is None:
+        return {}
+    row = store.chunks_by_id(conn, [best.chunk_id]).get(best.chunk_id)
     vector = row and store.chunk_vector(conn, scope, best.chunk_id)
     if not vector:
         return {}
@@ -3027,9 +3024,12 @@ def _no_longer_than(plain: list, best, later: list, hits: list, size) -> list:
             if hit.chunk_id not in kept and size([*kept.values(), hit]) <= room:
                 kept[hit.chunk_id] = hit
 
-    keep([best, plain[0], *later[:_LATER_TURNS], *hits, *plain], len(plain) + 1)
+    # Less like the best match than that is like the question: no more than a chance match.
+    near = [hit for hit in later[:_LATER_TURNS] if hit.dense_score >= (best.dense_score or 0.0)]
+    keep([best, plain[0], *near, *hits, *plain], len(plain) + 1)
     keep(later, len(plain) + 1 + len(later))
-    return list(kept.values())
+    # One passage alone may be the old statement, and a later question drops it.
+    return plain if len(kept) < min(2, len(plain)) else list(kept.values())
 
 
 LATER_RECALL_PREFIX = "conv_recall_later_"
@@ -3632,14 +3632,19 @@ def _recall(
         if plain is not None:
             hits = hits if hits and plain else plain
         if plain:
-            best = max(hits, key = lambda hit: hit.dense_score or 0.0)
+            # Of equal matches the first: the others are among its later turns.
+            likeness = max(hit.dense_score or 0.0 for hit in hits)
+            best = min(
+                (hit for hit in hits if (hit.dense_score or 0.0) == likeness),
+                key = lambda hit: _conversation_order(rows.get(hit.chunk_id)),
+            )
             later = {}
             if limit > 1:
                 known = session.later if session is not None else {}
                 asked = (*asked, best.chunk_id)
                 later = known.get(asked)
                 if later is None:
-                    later = _what_came_after(conn, scope, query, hits, model, on_branch)
+                    later = _what_came_after(conn, scope, query, best, model, on_branch)
                     known[asked] = later
                 rows.update((chunk_id, row) for chunk_id, (_, row) in later.items())
             hits = _no_longer_than(
