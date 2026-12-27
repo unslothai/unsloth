@@ -135,8 +135,8 @@ function InstructionsFile({ project, onSave }: {
           aria-label={label}
           checked={enabled}
           onCheckedChange={(next) => {
-            setEnabled(next);
-            if (!next && saved) onSave(null);
+            setEnabled(next || Boolean(saved));
+            if (!next) onSave(null);
           }}
         />
       </label>
