@@ -555,14 +555,19 @@ def test_a_folder_of_uploads_indexes_a_bounded_number_at_once(
                 running["now"] -= 1
 
     monkeypatch.setattr(parsers, "parse", slow)
+    # Every thread, not ``_workers``: a finished job leaves that before it gives up its slot.
+    workers, real_thread = [], ingestion.account_thread
+
+    def account_thread(*args, **kwargs):
+        workers.append(real_thread(*args, **kwargs))
+        return workers[-1]
+
+    monkeypatch.setattr(ingestion, "account_thread", account_thread)
     many, chat = store.kb_scope("A"), store.thread_scope("B")
     try:
         started = [_upload(rag_home, many, f"{n}.txt") for n in range(12)]
-        workers = [ingestion._workers[job] for _, job in started]
         assert full.wait(30)
         chat_doc, chat_job = _upload(rag_home, chat, "chat.txt")
-        # Its last event precedes releasing its slot, so join it below.
-        workers += filter(None, [ingestion._workers.get(chat_job)])
         list(ingestion.job_events(chat_job))
         assert ingestion.get_job_status(chat_job)["status"] == "completed"
         states = [ingestion.get_job_status(job)["status"] for _, job in started]
@@ -579,6 +584,7 @@ def test_a_folder_of_uploads_indexes_a_bounded_number_at_once(
         release.set()
     for worker in workers:
         worker.join(60)
+    assert len(workers) == 13 and not any(worker.is_alive() for worker in workers)
     assert running["peak"] == 3
     states = [ingestion.get_job_status(job)["status"] for _, job in started]
     assert states.count("completed") == 11 and states[waiting[1]] == "cancelled"

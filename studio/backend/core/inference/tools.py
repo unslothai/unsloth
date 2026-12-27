@@ -55,6 +55,7 @@ from .context_window import (
     _RESULT_NOTICE_RESERVE,
     _without_named_lines,
     compaction_receipt_field,
+    is_loop_notice,
 )
 from .browser_agent import (
     BROWSER_CONTENT_CLOSE,
@@ -17501,7 +17502,7 @@ def _last_searchable_text(messages):
         from core.inference import instruction_pin
     except Exception:
         return None
-    users = [m for m in (messages or []) if m.get("role") == "user"]
+    users = [m for m in (messages or []) if m.get("role") == "user" and not is_loop_notice(m)]
     for message in reversed(users[:-1] if users else []):
         text = _last_user_text([message])
         if text and not instruction_pin.is_thin_query(text):
@@ -17518,7 +17519,7 @@ def _earlier_questions(conversation: list[dict]) -> list[str]:
     from core.inference import instruction_pin
 
     out: list[str] = []
-    users = [m for m in conversation if m.get("role") == "user"]
+    users = [m for m in conversation if m.get("role") == "user" and not is_loop_notice(m)]
     for message in reversed(users[:-1]):
         text = _last_user_text([message])[:_FOLLOW_UP_CHARS]
         if text and text not in out and not instruction_pin.is_thin_query(text):
@@ -17530,7 +17531,7 @@ def _earlier_questions(conversation: list[dict]) -> list[str]:
 
 def _last_user_text(conversation: list[dict]) -> str:
     for msg in reversed(conversation):
-        if msg.get("role") != "user" or is_synthetic_image_turn(msg):
+        if msg.get("role") != "user" or is_synthetic_image_turn(msg) or is_loop_notice(msg):
             continue
         content = _without_named_lines(msg.get("content"))
         if isinstance(content, str):

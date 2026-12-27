@@ -95,6 +95,10 @@ from core.inference.context_window import (
     first_changed_message,
     fit_rolling_context,
     goes_on_from_notes,
+    LoopNotice,
+    is_loop_notice,
+    question_may_leave,
+    with_content,
     has_unpriced_media,
     image_dimensions,
     messages_with_priced_images,
@@ -573,6 +577,17 @@ def _fit_with_instruction_pins(
             ):
                 return fitted, truncation
     fitted, truncation = _fit_pinned(messages, anchor_ids, kwargs)
+    if (
+        truncation
+        and not (truncation.get("fits") or truncation.get("dropped_messages"))
+        and not kwargs.get("replay_only")
+        and any(map(is_loop_notice, messages))
+    ):
+        token = question_may_leave.set(True)
+        try:
+            fitted, truncation = _fit_pinned(messages, anchor_ids, kwargs)
+        finally:
+            question_may_leave.reset(token)
     if (
         continue_final_message
         and (trims_reply or kwargs.get("keeps_boundary"))
@@ -2785,14 +2800,14 @@ def _sticky_compaction_boundary(
 def _prefix_user_text(message: dict, prefix: str) -> dict:
     content = message.get("content")
     if isinstance(content, str) or content is None:
-        return {**message, "content": prefix + (content or "")}
+        return with_content(message, prefix + (content or ""))
     if isinstance(content, list):
         parts = list(content)
         for index, part in enumerate(parts):
             if isinstance(part, dict) and part.get("type") in ("text", "input_text"):
                 parts[index] = {**part, "text": prefix + str(part.get("text") or "")}
-                return {**message, "content": parts}
-        return {**message, "content": [{"type": "text", "text": prefix}] + parts}
+                return with_content(message, parts)
+        return with_content(message, [{"type": "text", "text": prefix}] + parts)
     return message
 
 
@@ -2915,7 +2930,7 @@ def _archive_and_recall(
         gone = [
             _without_recall(source_of(message), prefixes)
             for message in evicted_messages(before, fitted)
-            if not goes_on_from_notes(message)
+            if not is_loop_notice(message)
         ]
         if not gone and not force_recall:
             return result
@@ -6285,6 +6300,7 @@ class _LaunchFacts(NamedTuple):
     prompt_cache_mib: int = 0
     args: tuple[str, ...] = ()
     fit_target_mib: float = 0
+    draft_kind: str = ""
 
     @classmethod
     def read(
@@ -6323,6 +6339,7 @@ class _LaunchFacts(NamedTuple):
                 _fit_target_entries(_last_flag_value(argv, frozenset({"--fit-target"})) or "", 1)
                 or [_LLAMA_FIT_TARGET_DEFAULT_MIB]
             )[0],
+            draft_kind = str(_last_flag_value(argv, frozenset({"--spec-type"})) or ""),
         )
 
     def same_but_for_switches(self, own: "_LaunchFacts") -> bool:
@@ -6373,6 +6390,8 @@ class _AsAutoTry(NamedTuple):
     slots: int = 0
     auto_slots: bool = False
     auto_batch: bool = False
+    auto_draft: bool = False
+    draft_depth: Optional[int] = None
 
 
 class _AsAutoPlan(Exception):
@@ -6403,10 +6422,17 @@ class _AsAutoPlan(Exception):
     def again(self, **changes) -> "_AsAutoPlan":
         return _AsAutoPlan(**{**vars(self), **changes})
 
-    def _slots_and_batch_kept(self, auto: _LaunchFacts) -> bool:
+    def _set_values_kept(self, auto: _LaunchFacts) -> bool:
         own = self.own
-        return (auto.slots == own.slots or not self.now.auto_slots) and (
-            (auto.ubatch, auto.batch) == (own.ubatch, own.batch) or not self.now.auto_batch
+        return (
+            (auto.slots == own.slots or not self.now.auto_slots)
+            and ((auto.ubatch, auto.batch) == (own.ubatch, own.batch) or not self.now.auto_batch)
+            and (
+                not self.now.auto_draft
+                or own.drafter
+                and auto.draft_kind == own.draft_kind
+                and self.now.draft_depth in (None, auto.draft_depth)
+            )
         )
 
     def starts(self, auto: _LaunchFacts, ctx: int, kv_type: Optional[str]) -> bool:
@@ -6414,21 +6440,24 @@ class _AsAutoPlan(Exception):
         return (
             (ctx <= 0 or auto.ctx == ctx)
             and (not kv_type or auto.kv_types == (kv_type, kv_type))
-            and self._slots_and_batch_kept(auto)
+            and self._set_values_kept(auto)
             and auto.costs_nothing(self.own)
         )
 
     def settle(self, auto: _LaunchFacts, ctx: int, kv_type: Optional[str]) -> None:
         """Returns when ``auto`` is to be started; otherwise raises the next plan."""
         own = self.own
+        if self.now.auto_draft and self.now.draft_depth is None:
+            # Only the kind was set by hand: how deep it drafts is Auto's to choose.
+            own = own._replace(draft_depth = auto.draft_depth)
         same = ctx <= 0 or auto.ctx == ctx
         same_kv = not kv_type or auto.kv_types == (kv_type, kv_type)
         if self.now.ctx_cap:
             if same and same_kv and auto.costs_nothing(own) and auto[:10] > own[:10]:
                 return
             raise self.again(tries = self.tries[1:])
-        if (self.now.auto_slots or self.now.auto_batch) and not (
-            same and same_kv and self._slots_and_batch_kept(auto)
+        if (self.now.auto_slots or self.now.auto_batch or self.now.auto_draft) and not (
+            same and same_kv and self._set_values_kept(auto)
         ):
             raise self.again(tries = self.tries[1:])
         kept = (own.launch, own.kv_types) == (auto.launch, auto.kv_types) or not auto.gives_back(
@@ -6438,7 +6467,8 @@ class _AsAutoPlan(Exception):
             return
         # A shorter context than Auto's: ask what Auto does with it, and with no slot less than today.
         if not self.lacks or ctx <= 0 or auto.ctx < ctx or (same and same_kv):
-            raise self.again(tries = ())
+            # The other tries keep the drafter as it was set.
+            raise self.again(tries = self.tries[1:] if self.now.auto_draft else ())
         slots = own.slots if own.slots > auto.slots else 0
         keep = (False,) if not kv_type else (True,) if same else (False, True)
         raise self.again(
@@ -6470,6 +6500,13 @@ def _batch_set_by_user(intent: GgufLoadIntent) -> bool:
     )
 
 
+def _drafter_set_by_user(intent: GgufLoadIntent) -> bool:
+    mode = _canonicalize_spec_mode(intent.speculative_type) or "auto"
+    named = mode in ("mtp", "dspark", "dflash", "eagle3")
+    depth = mode == "auto" and intent.spec_draft_n_max is not None
+    return (named or depth) and not _extra_args_set_spec_type(intent.extra_args)
+
+
 def _own_values_as_auto(intent: GgufLoadIntent, env: Optional[Mapping[str, str]] = None) -> bool:
     value = (os.environ if env is None else env).get(_AS_AUTO_ENV)
     if str(value or "").strip().lower() in ("0", "off", "false", "no"):
@@ -6480,6 +6517,7 @@ def _own_values_as_auto(intent: GgufLoadIntent, env: Optional[Mapping[str, str]]
             or _requested_kv_type(intent.cache_type_kv)
             or _slots_set_by_user(intent)
             or _batch_set_by_user(intent)
+            or _drafter_set_by_user(intent)
         )
         and intent.gpu_memory_mode == "auto"
         and not intent.cpu_fallback
@@ -12102,6 +12140,9 @@ _GEMMA_PREFILL_PAIR_ENV = "UNSLOTH_GEMMA_PREFILL_PAIR"
 # The shared assistant never mirrors the prompt, so its micro-batch can be 64 rows.
 _GEMMA_RESIDENT_DRAFT_CTX_ENV = "UNSLOTH_GEMMA_RESIDENT_DRAFT_CTX"
 _GEMMA_RESIDENT_DRAFT_UB = 64
+_GEMMA12_SHARED_MTP_CTX_ENV = "UNSLOTH_GEMMA12_SHARED_MTP_CTX"
+# On 16 GB the longer context would take 1 to 5% of the prompt cache.
+_GEMMA12_CARD_MIB = (11 * 1024, 12.5 * 1024)
 # Gemma-4-26B with one long chat and its drafter on a 24 GB Vulkan card.
 _GEMMA26_VK_ROOM_ENV = "UNSLOTH_GEMMA26_VK_ROOM"
 _GEMMA26_VK_ROOM_MIB = 32
@@ -43643,6 +43684,8 @@ class LlamaCppBackend:
         _kv_named = cache_type_kv
         speculative_type = intent.speculative_type
         spec_draft_n_max = intent.spec_draft_n_max
+        if _as_auto_trial and _as_auto_try.auto_draft:
+            speculative_type, spec_draft_n_max = None, None
         tensor_parallel = intent.tensor_parallel
         gpu_memory_mode = intent.gpu_memory_mode
         gpu_layers = intent.gpu_layers
@@ -49626,7 +49669,7 @@ class LlamaCppBackend:
                                                 _qwen4_window_ctx_enabled(os.environ)
                                                 and not args_that_plan(extra_args)
                                                 and not _user_named_batch
-                                                and not intent.spec_draft_n_max
+                                                and not spec_draft_n_max
                                                 and not _kv_named
                                                 and self._is_qwen4_model(model_path)
                                                 and self._n_layers == 41
@@ -53522,6 +53565,27 @@ class LlamaCppBackend:
                         if _moe_switch(_GEMMA_SHARED_MTP_RESIDENT_CTX_ENV) != "off"
                         else None
                     )
+                    # The 12B assistant starts with one row per slot too, and its size is known on these cards.
+                    _gemma12_shared = (
+                        _gemma_shared_res_ub is not None
+                        and _moe_switch(_GEMMA12_SHARED_MTP_CTX_ENV) != "off"
+                        and self._architecture == "gemma4"
+                        and self._n_layers == 48
+                        and self._embedding_length == 3840
+                        and len(gpus) == 1
+                        and _GEMMA12_CARD_MIB[0]
+                        <= (total_by_idx.get(gpus[0][0]) or 0)
+                        <= _GEMMA12_CARD_MIB[1]
+                        and not _unified_margin_ids
+                        and gpu_memory_mode == "auto"
+                        and not use_fit
+                        and not intent.gguf_lora_path
+                        and "ud-q4_k_xl" in os.path.basename(model_path or "").lower()
+                        and launch_mmproj_path
+                        and _effective_ubatch == _MMPROJ_NON_CAUSAL_IMAGE_TOKENS["gemma4v"]
+                        and _scratch_cache_type_kv in ("q8_0", "f16")
+                        and n_parallel in (1, 2, 4)
+                    )
                     # Text-only plans would pay for the context with prompt cache.
                     _gemma_chosen_ok = bool(
                         _gemma_shared_res_ub is not None
@@ -53537,7 +53601,10 @@ class LlamaCppBackend:
                         and len(_detected_gpus or ()) == len(gpus) == 1
                         and len(_planned_card_ids()) == 1
                         and (
-                            19 * 1024 <= (total_by_idx.get(gpus[0][0]) or 0) <= 33 * 1024
+                            (
+                                _gemma12_shared
+                                or 19 * 1024 <= (total_by_idx.get(gpus[0][0]) or 0) <= 33 * 1024
+                            )
                             if _gemma_shared_res_ub is not None
                             else 23 * 1024 <= (total_by_idx.get(gpus[0][0]) or 0) <= 25 * 1024
                         )
@@ -53573,7 +53640,12 @@ class LlamaCppBackend:
                         )
                         and (
                             _mtp_eff_n_max == 2
-                            or (spec_draft_n_max is not None and _mtp_eff_n_max in (1, 3, 4))
+                            # A draft length set by hand, on the cards of the 26B model.
+                            or (
+                                spec_draft_n_max is not None
+                                and not _gemma12_shared
+                                and _mtp_eff_n_max in (1, 3, 4)
+                            )
                         )
                         and _mtp_reserves_gpu
                         and _mtp_will_engage
@@ -53623,7 +53695,16 @@ class LlamaCppBackend:
                             lambda i: _gemma_bytes(i * 256, _gemma_target_draft_ub)
                             <= _gemma_budget,
                         )
-                        if _gemma_steps is not None:
+                        # CUDA can convert the global Q8 cache in both graphs.
+                        # Preserve headroom on 12 GB and never shorten an existing plan.
+                        if (
+                            _gemma_steps is not None
+                            and _gemma12_shared
+                            and _gemma_rd_backend == "cuda"
+                            and _scratch_cache_type_kv == "q8_0"
+                        ):
+                            _gemma_steps = min(_gemma_steps, 192 * 1024 // 256)
+                        if _gemma_steps is not None and _gemma_steps * 256 > effective_ctx:
                             _gemma_resident_draft_ub = _gemma_target_draft_ub
                             logger.info(
                                 "Gemma 4 Auto context %d -> %d with assistant micro-batch %d "
@@ -53638,7 +53719,9 @@ class LlamaCppBackend:
                             _gemma_ctx_before = effective_ctx
                             # Auto had the longer context before parking was looked at and keeps it in every case.
                             _gemma_may_cost_parking = (
-                                _spec_canon_requested == "auto" and not _user_named_batch
+                                _spec_canon_requested == "auto"
+                                and not _user_named_batch
+                                and not _gemma12_shared
                             )
                             effective_ctx = max_available_ctx = _vram_fit_ctx = _gemma_steps * 256
 
@@ -58623,7 +58706,7 @@ class LlamaCppBackend:
                     and not _user_named_batch
                     and _argv_loads_pinned(cmd, _fit_load_mode_env_view)
                     and not _kv_named
-                    and not intent.spec_draft_n_max
+                    and not spec_draft_n_max
                     and not launch_mmproj_path
                     and not gguf_lora_path
                     and _spec_canon_requested == "auto"
@@ -60994,10 +61077,16 @@ class LlamaCppBackend:
                             _winner = None
                             if _as_auto_open:
                                 _tries = tuple(
-                                    _AsAutoTry(auto_slots = n, auto_batch = b)
+                                    _AsAutoTry(
+                                        auto_slots = n,
+                                        auto_batch = b,
+                                        auto_draft = d,
+                                        draft_depth = intent.spec_draft_n_max if d else None,
+                                    )
+                                    for d in (True, False)[not _drafter_set_by_user(intent) :]
                                     for n in (True, False)[not _slots_set_by_user(intent) :]
                                     for b in (True, False)[not _batch_set_by_user(intent) :]
-                                    if n or b
+                                    if n or b or d
                                 )
                                 if int(intent.n_ctx or 0) or _requested_kv:
                                     _tries += (_AsAutoTry(),)
@@ -63420,6 +63509,11 @@ class LlamaCppBackend:
                     else _planned_cache_pair
                 )
                 self._requested_cache_type_kv = _requested_kv_type(intent.cache_type_kv)
+                if _as_auto_trial and _as_auto_try.auto_draft:
+                    self._requested_spec_mode = (
+                        _canonicalize_spec_mode(intent.speculative_type) or "auto"
+                    )
+                    self._spec_draft_n_max = intent.spec_draft_n_max
                 self._slot_ctx_checkpoints = effective_ctx_checkpoints_for_caps(
                     server_caps, _last_spawn_cmd, None, env = env
                 )
@@ -72383,10 +72477,7 @@ class LlamaCppBackend:
                             tool_hint = " or ".join(available_tool_names) or "an available tool"
                             _forced_tool_call_pending = True
                             conversation.append(
-                                {
-                                    "role": "user",
-                                    "content": _reprompt_to_act_message(tool_hint),
-                                }
+                                LoopNotice(role = "user", content = _reprompt_to_act_message(tool_hint))
                             )
                             _fu_r = _backfill_usage_from_timings(_iter_usage, _iter_timings) or {}
                             _accumulated_completion_tokens += _fu_r.get("completion_tokens", 0)
@@ -72674,10 +72765,10 @@ class LlamaCppBackend:
                             note = {"role": "assistant", "content": draft.note}
                             retry.append(note)
                             retry.append(
-                                {
-                                    "role": "user",
-                                    "content": "Continue the task from the saved draft.",
-                                }
+                                LoopNotice(
+                                    role = "user",
+                                    content = "Continue the task from the saved draft.",
+                                )
                             )
                             if not _loop_continuation_fits(retry, retry_tools, _reasoning_kw):
                                 retry = _evict_until_it_fits(
@@ -74140,12 +74231,12 @@ class LlamaCppBackend:
                         _limit_foldable and _attach_internal_feedback_to_tool_result(_limit_text)
                     ):
                         if deferred_noop_msgs and conversation[-1].get("role") == "user":
-                            conversation[-1] = {
-                                **conversation[-1],
-                                "content": f"{conversation[-1]['content']}\n\n{_limit_text}",
-                            }
+                            conversation[-1] = with_content(
+                                conversation[-1],
+                                f"{conversation[-1]['content']}\n\n{_limit_text}",
+                            )
                         else:
-                            conversation.append({"role": "user", "content": _limit_text})
+                            conversation.append(LoopNotice(role = "user", content = _limit_text))
 
                 if batch_mcp_images and self.is_vision:
                     _batch_results = sum(
@@ -74257,14 +74348,14 @@ class LlamaCppBackend:
             ):
                 # Two user turns in a row break Gemma, so extend the trailing one.
                 if conversation[-1].get("role") == "user":
-                    conversation[-1] = {
-                        **conversation[-1],
-                        "content": with_appended_text(
+                    conversation[-1] = with_content(
+                        conversation[-1],
+                        with_appended_text(
                             conversation[-1]["content"], f"\n\n{BUDGET_EXHAUSTED_NUDGE}"
                         ),
-                    }
+                    )
                 else:
-                    conversation.append({"role": "user", "content": BUDGET_EXHAUSTED_NUDGE})
+                    conversation.append(LoopNotice(role = "user", content = BUDGET_EXHAUSTED_NUDGE))
 
         while _model_note_events:
             yield _model_note_events.pop(0)
@@ -75118,12 +75209,12 @@ class LlamaCppBackend:
                         ):
 
                             def _noted(message):
-                                return {
-                                    **message,
-                                    "content": with_appended_text(
+                                return with_content(
+                                    message,
+                                    with_appended_text(
                                         message["content"], f"\n\n{_FINAL_ANSWER_RETRY_NUDGE}"
                                     ),
-                                }
+                                )
 
                             stream_payload["messages"] = [
                                 *stream_payload["messages"][:-1],

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""bf16 weights step one at a time with random rounding: data parallel rows of stages or tensor parallel groups still
-average their gradients once per step, and split experts sum theirs once."""
+"""bf16 weights stepped one at a time still sync their gradients once per step."""
 
 import os
 import sys
@@ -87,6 +86,6 @@ def test_split_experts_of_bf16_adapters_train_as_in_one_process(layout, moe):
     [one] = _run(moe, "one", 1, accumulate = 4, mode = "bf16-noaux")
     for res in _run(moe, layout, 8, layout, mode = "bf16-noaux"):
         assert res["experts"] and res["trained"] == one["trained"] == ["torch.bfloat16"]
-        # Adam hides a constant factor on the gradients until they overflow, so read them after the step.
+        # Adam hides a constant gradient factor, so read them after the step.
         assert len(res["grown"]) > 4 and set(res["grown"]) == {1.0}, set(res["grown"])
         assert res["loss"] == pytest.approx(one["loss"], abs = 5e-3), (res["loss"], one["loss"])
