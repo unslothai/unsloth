@@ -118,6 +118,11 @@ export const es = {
     manyOrdered: "Detenido. {count} clips ya estaban pedidos y se guardarán de todos modos.",
     coming: "Ya pedido. Se guardará cuando esté listo.",
   },
+  paidPicture: {
+    ask: "¿Crear imágenes con {model}? {provider} te cobra cada una. Tu decisión vale para toda esta respuesta (como máximo {count} imágenes).",
+    setting: "Preguntar antes de imágenes de pago",
+    settingDescription: "Un chat pregunta antes de pedir imágenes a un proveedor que las cobra.",
+  },
   imageStop: {
     oneOrdered: "Detenido. Una imagen ya estaba pedida y se guardará de todos modos.",
     manyOrdered: "Detenido. {count} imágenes ya estaban pedidas y se guardarán de todos modos.",

@@ -117,6 +117,11 @@ export const zhTW = {
     manyOrdered: "已停止。有 {count} 個片段已經下單，完成後仍會儲存。",
     coming: "已下單，完成後會儲存。",
   },
+  paidPicture: {
+    ask: "用 {model} 產生圖片？{provider} 會按每張圖片向你收費。你的選擇適用於整則回覆（最多 {count} 張）。",
+    setting: "產生付費圖片前詢問",
+    settingDescription: "聊天在向收費的供應商訂購圖片之前會先詢問。",
+  },
   imageStop: {
     oneOrdered: "已停止。有 1 張圖片已經下單，完成後仍會儲存。",
     manyOrdered: "已停止。有 {count} 張圖片已經下單，完成後仍會儲存。",

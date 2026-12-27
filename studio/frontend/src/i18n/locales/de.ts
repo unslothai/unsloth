@@ -118,6 +118,11 @@ export const de = {
     manyOrdered: "Gestoppt. {count} Clips waren schon bestellt und werden trotzdem gespeichert.",
     coming: "Schon bestellt. Er wird gespeichert, sobald er fertig ist.",
   },
+  paidPicture: {
+    ask: "Bilder mit {model} erstellen? {provider} berechnet dir jedes Bild. Deine Antwort gilt für diese ganze Antwort (höchstens {count} Bilder).",
+    setting: "Vor kostenpflichtigen Bildern fragen",
+    settingDescription: "Ein Chat fragt, bevor er Bilder bei einem Anbieter bestellt, der dafür Geld verlangt.",
+  },
   imageStop: {
     oneOrdered: "Gestoppt. Ein Bild war schon bestellt und wird trotzdem gespeichert.",
     manyOrdered: "Gestoppt. {count} Bilder waren schon bestellt und werden trotzdem gespeichert.",

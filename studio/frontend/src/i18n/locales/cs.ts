@@ -117,6 +117,11 @@ export const cs = {
     manyOrdered: "Zastaveno. Už objednané klipy, které se přesto uloží: {count}.",
     coming: "Už objednaný. Uloží se, jakmile bude hotový.",
   },
+  paidPicture: {
+    ask: "Vytvořit obrázky pomocí {model}? {provider} vám účtuje každý z nich. Vaše volba platí pro celou tuto odpověď (nejvyšší počet obrázků: {count}).",
+    setting: "Ptát se před placenými obrázky",
+    settingDescription: "Chat se zeptá, než objedná obrázky u poskytovatele, který si je účtuje.",
+  },
   imageStop: {
     oneOrdered: "Zastaveno. Jeden obrázek už byl objednaný a přesto se uloží.",
     manyOrdered: "Zastaveno. Už objednané obrázky, které se přesto uloží: {count}.",

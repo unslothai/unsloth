@@ -117,6 +117,11 @@ export const id = {
     manyOrdered: "Dihentikan. {count} klip sudah dipesan dan tetap akan disimpan.",
     coming: "Sudah dipesan. Klip disimpan setelah selesai.",
   },
+  paidPicture: {
+    ask: "Buat gambar dengan {model}? {provider} menagih Anda untuk setiap gambar. Pilihan Anda berlaku untuk seluruh balasan ini (paling banyak {count} gambar).",
+    setting: "Tanya sebelum gambar berbayar",
+    settingDescription: "Chat bertanya sebelum memesan gambar dari penyedia yang mengenakan biaya.",
+  },
   imageStop: {
     oneOrdered: "Dihentikan. Satu gambar sudah dipesan dan tetap akan disimpan.",
     manyOrdered: "Dihentikan. {count} gambar sudah dipesan dan tetap akan disimpan.",

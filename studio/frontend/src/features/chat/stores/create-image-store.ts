@@ -31,6 +31,9 @@ export interface CreateImageState {
   enabled: boolean;
   generator: string | null;
   generatorLabel?: string | null;
+  /** Ask in the chat before the first picture of a reply that a provider charges for. */
+  askBeforePaid: boolean;
+  setAskBeforePaid: (ask: boolean) => void;
   setEnabled: (enabled: boolean) => void;
   setGenerator: (generator: string | null, label?: string | null) => void;
 }
@@ -40,6 +43,8 @@ export const useCreateImageStore = create<CreateImageState>()(
     (set) => ({
       enabled: false,
       generator: null,
+      askBeforePaid: true,
+      setAskBeforePaid: (askBeforePaid) => set({ askBeforePaid }),
       setEnabled: (enabled) => set({ enabled }),
       setGenerator: (generator, generatorLabel = null) => set({ generator, generatorLabel }),
     }),

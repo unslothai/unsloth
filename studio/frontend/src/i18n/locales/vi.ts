@@ -117,6 +117,11 @@ export const vi = {
     manyOrdered: "Đã dừng. {count} clip đã được đặt và vẫn sẽ được lưu.",
     coming: "Đã đặt. Clip được lưu khi hoàn tất.",
   },
+  paidPicture: {
+    ask: "Tạo hình ảnh bằng {model}? {provider} tính phí bạn cho từng hình. Lựa chọn của bạn áp dụng cho toàn bộ câu trả lời này (tối đa {count} hình).",
+    setting: "Hỏi trước khi tạo hình ảnh trả phí",
+    settingDescription: "Cuộc trò chuyện hỏi trước khi đặt hình ảnh từ nhà cung cấp có tính phí.",
+  },
   imageStop: {
     oneOrdered: "Đã dừng. Một hình ảnh đã được đặt và vẫn sẽ được lưu.",
     manyOrdered: "Đã dừng. {count} hình ảnh đã được đặt và vẫn sẽ được lưu.",

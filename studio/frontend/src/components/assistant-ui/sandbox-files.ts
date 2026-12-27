@@ -24,6 +24,8 @@ export const MEDIA_CHAT_TOOLS: ReadonlySet<string> = new Set([
   "generate_video",
 ]);
 
+export const PICTURE_CHAT_TOOLS: ReadonlySet<string> = new Set(["generate_image", "edit_picture"]);
+
 export const SANDBOX_FILE_TOOLS = new Set([
   ...SANDBOX_RUN_TOOLS,
   "edit_file",
@@ -34,8 +36,7 @@ export const SANDBOX_FILE_TOOLS = new Set([
 export const IMAGE_SENTINEL_TOOLS = new Set([
   ...SANDBOX_RUN_TOOLS,
   "code_execution",
-  "generate_image",
-  "edit_picture",
+  ...PICTURE_CHAT_TOOLS,
 ]);
 
 function isSandboxFile(entry: unknown): entry is SandboxFile {
