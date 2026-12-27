@@ -194,6 +194,8 @@ def shared_pc(pc, monkeypatch):
 
     sizes = {"/m/k.gguf": 4577, "/m/v.sft": 320, "/m/l.gguf": 4796}
     monkeypatch.setattr(sd_cpp_multigpu, "file_mib", lambda path: sizes.get(path, 0))
+    # Reads the RAM of the machine that runs the test.
+    monkeypatch.setattr(bk, "_offload_would_exhaust_host_ram", lambda *a, **k: False)
     monkeypatch.setattr(args_mod, "sd_cpp_supports_flag", lambda _binary, _flag: True)
 
     def load(
@@ -226,6 +228,10 @@ def test_a_model_stays_in_the_memory_the_chip_has_for_itself(shared_pc, system):
     flags, _ = shared_pc(96, system)
     # The text encoder still runs on the processor: a GPU encoder draws another picture.
     assert flags == RESIDENT
+
+
+def test_the_tile_does_not_follow_the_free_ram_of_the_moment(shared_pc):
+    assert {shared_pc(96, spare_mib = s)[0] for s in (1_000, 7_600, 20_000)} == {RESIDENT}
 
 
 @pytest.mark.parametrize("missing, fits", [(4_897, True), (4_898, False)])
