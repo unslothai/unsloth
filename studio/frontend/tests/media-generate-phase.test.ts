@@ -30,6 +30,10 @@ test("each phase gets its own label next to the spinner", () => {
 test("a missing phase (sd.cpp) reads as denoising, with the ETA when known", () => {
   const label = generatePhaseLabel({ phase: null, step: 2, total: 4, eta_seconds: 5 });
   assert.match(label, /^Denoising please wait… \u2022 Step 2\/4 · ~/);
+  assert.match(
+    generatePhaseLabel({ phase: "denoise", step: 2, total: 4, eta_seconds: 5, eta_without_decode: true }),
+    / · ~5s, then decoding$/,
+  );
 });
 
 test("a new preview re-renders even when nothing else moved", () => {

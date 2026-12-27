@@ -9,6 +9,8 @@ export interface MediaGeneratePhaseProgress {
   eta_seconds?: number | null;
   phase_seconds?: number | null;
   phase_fraction?: number | null;
+  // The first clip of a model: how long its decode takes is not known yet.
+  eta_without_decode?: boolean;
 }
 
 function elapsed(seconds: number): string {
@@ -41,7 +43,7 @@ export function generatePhaseLabel(
   const base = "Denoising please wait…";
   // Step 0 is still running.
   if (p.step <= 0 || p.total <= 0) return base;
-  return `${base} \u2022 Step ${p.step}/${p.total}${eta ? ` · ~${eta}` : ""}`;
+  return `${base} \u2022 Step ${p.step}/${p.total}${eta ? ` · ~${eta}${p.eta_without_decode ? ", then decoding" : ""}` : ""}`;
 }
 
 type ShownProgress = Pick<MediaGeneratePhaseProgress, "step" | "eta_seconds" | "phase" | "phase_seconds" | "phase_fraction"> & {
