@@ -16060,6 +16060,21 @@ def _auto_offload_host_bytes(layers, indices):
     return total
 
 
+def _within_host_ram(plan, layers, reserve, budget):
+    best = plan(reserve)
+    if budget is None or _auto_offload_host_bytes(layers, best[0]) <= budget:
+        return best
+    low, high, best = 0, reserve, ([], plan(0)[1])
+    while high - low > 4 * 1024**2:
+        middle = (low + high) // 2
+        tried = plan(middle)
+        if _auto_offload_host_bytes(layers, tried[0]) <= budget:
+            low, best = middle, tried
+        else:
+            high = middle
+    return best
+
+
 class AutoOffloadDoesNotFit(RuntimeError):
     """offload_layers = "auto" has no plan for the trainer's batch: the step would run out of memory."""
 
@@ -16092,8 +16107,8 @@ def _auto_block_swap_indices(
     args = None,
     options = None,
     step = None,
+    keep = (),
 ):
-    """With `step` set, a batch that cannot fit raises instead of warning."""
     if auto_swap_indices is None:
         raise ImportError(
             "Unsloth: offload_layers = 'auto' needs a newer unsloth_zoo. "
@@ -16111,12 +16126,15 @@ def _auto_block_swap_indices(
             return {}
         return {"free_bytes": _offload_free_bytes(model, _layer_devices(layers))}
 
-    with _gguf_planner_view(model):
-        indices, left = auto_swap_indices(layers, reserve, prefetch_depth, **capped_free())
+    def plan(wanted):
+        with _gguf_planner_view(model):
+            picks, short = auto_swap_indices(layers, wanted, prefetch_depth, **capped_free())
+        return sorted({*keep, *picks}) if picks else [], short + reserve - wanted
+
+    indices, left = plan(reserve)
     # Only the looked-up rows cross PCIe, so the embedding goes before any layer.
     if indices and _offload_embedding_for_room(model):
-        with _gguf_planner_view(model):
-            indices, left = auto_swap_indices(layers, reserve, prefetch_depth, **capped_free())
+        indices, left = plan(reserve)
     if (
         indices
         and host_offload_budget_bytes is not None
@@ -16129,15 +16147,18 @@ def _auto_block_swap_indices(
                 f"Unsloth: offload_layers = 'auto' would move {need / 2**30:.2f} GiB to host RAM, but only "
                 f"{budget / 2**30:.2f} GiB is free after the system reserve"
             )
+            indices, left = _within_host_ram(plan, layers, reserve, budget)
             free = _offload_free_bytes(model, _layer_devices(layers)) if step is not None else {}
-            if free and _step_cannot_fit(min(free.values()), step):
+            if free and _step_cannot_fit(max(reserve - left, min(free.values())), step):
                 raise AutoOffloadDoesNotFit(
                     message
                     + f". Lower per_device_train_batch_size (now {rows}) or max_seq_length, "
                     "or set UNSLOTH_OFFLOAD_HOST_LIMIT."
                 )
-            print(message + ", so nothing is swapped.")
-            return []
+            if not indices:
+                print(message + ", so nothing is swapped.")
+                return []
+            print(message + f", so {len(indices)} of {len(layers)} decoder layers move there.")
     if not indices:
         print(
             f"Unsloth: offload_layers = 'auto' swaps nothing: every GPU keeps the "
@@ -16146,7 +16167,7 @@ def _auto_block_swap_indices(
     else:
         print(
             f"Unsloth: offload_layers = 'auto' keeps {len(indices)} of {len(layers)} decoder layers "
-            f"in host RAM so {reserve / 2**30:.2f} GiB stays free for a {seq_len}-token step."
+            f"in host RAM so {(reserve - max(0, left)) / 2**30:.2f} GiB stays free for a {seq_len}-token step."
         )
     if left > 0:
         if _step_cannot_fit(reserve - left, step):
@@ -16402,12 +16423,16 @@ def make_room_for_expert_lora(model, lora_config):
             dense = lora_param_count(layers, lora_config.r, expert_stacks = False)
     seq_len = getattr(model, "max_seq_length", None) or 2048
 
+    decoded = _kept_decoded_bytes(model)
+    known = {"decoded_bytes": decoded} if decoded else {}
+
     def bytes_for(estimate, expert_params):
-        return estimate(model.config, seq_len, extra_bytes = (dense + expert_params) * per)
+        return estimate(model.config, seq_len, extra_bytes = (dense + expert_params) * per, **known)
 
     reserve, step = (
         bytes_for(f, experts) for f in (estimate_training_reserve_bytes, training_step_bytes)
     )
+    reserve = max(reserve, step + plan_margin())
 
     def planned():
         call = LORA_CALL.get()
@@ -16425,12 +16450,12 @@ def make_room_for_expert_lora(model, lora_config):
     grows = hasattr(swapper, "can_extend") and swapper.can_extend()
     picks, room, before = [], dict(free), len(getattr(swapper, "indices", None) or ())
     if grows:
-        with _gguf_planner_view(model):
-            picks, room = swapper.more_layers(layers, reserve, free)
-            host = _auto_offload_host_bytes(layers, picks)
         budget = host_offload_budget_bytes() if host_offload_budget_bytes is not None else None
-        if budget is not None and host > budget:
-            picks, room = [], dict(free)
+        with _gguf_planner_view(model):
+            picks, room = _within_host_ram(
+                lambda wanted: swapper.more_layers(layers, wanted, free), layers, reserve, budget
+            )
+        room = room if picks else dict(free)
     left = min(room.values())
     # 0.75 is the measured real/estimate ratio at rank 16, 8,192 tokens (Qwen4-35B-A3B).
     lean = dense + experts
@@ -17731,6 +17756,7 @@ def _grow_auto_swap(
         free = _offload_free_bytes(model, _layer_devices(layers))
     if min(free.values()) >= reserve:
         return
+
     with _gguf_planner_view(model):
         picks, room = swapper.more_layers(layers, reserve, free)
         host = _auto_offload_host_bytes(layers, picks)
@@ -17747,13 +17773,20 @@ def _grow_auto_swap(
             f"Unsloth: offload_layers = 'auto' would move {host / 2**30:.2f} GiB more to host RAM for this trainer, but "
             f"only {budget / 2**30:.2f} GiB is free after the system reserve"
         )
-        if _step_cannot_fit(min(free.values()), step):
+        with _gguf_planner_view(model):
+            picks, room = _within_host_ram(
+                lambda wanted: swapper.more_layers(layers, wanted, free), layers, reserve, budget
+            )
+        left = min(room.values()) if picks else min(free.values())
+        if _step_cannot_fit(left, step):
             raise AutoOffloadDoesNotFit(
                 message + ". Lower per_device_train_batch_size or max_seq_length, or set "
                 "UNSLOTH_OFFLOAD_HOST_LIMIT."
             )
-        print(message + ", so the plan stays as it is.")
-        return
+        if not picks:
+            print(message + ", so the plan stays as it is.")
+            return
+        print(message + f", so {len(picks)} more layers move there.")
     if picks:
         # int8 codes go before their blocks return; merged QAT masters follow their layers.
         _drop_layer_int8(layers, picks)
@@ -17935,9 +17968,9 @@ def replan_auto_offload_for_trainer(trainer):
                 args = args,
                 options = options,
                 step = step,
+                keep = old,
             )
-            # Union: old layers stay swapped (checkpoint_skip_layers chose among the rest).
-            indices = sorted(set(old) | set(indices))
+            indices = indices or old
         if not indices:
             return None
         # Picks in host RAM take the swapper's card as home: the card they left.
