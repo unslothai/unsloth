@@ -45,6 +45,11 @@ ENOUGH_ORDERED = (
     "this reply. Tell the user in plain words how many pictures were made, that you stopped so the bill does not "
     "grow unnoticed, and that you can make up to {ordered} more if they ask for more in their next message."
 )
+# Nor this one: another way would be a new picture passed off as the changed one.
+CANNOT_EDIT = (
+    "No picture was made: the image model in use makes new pictures only and cannot change one. Tell the user so in "
+    "plain words, and that a model that can edit is picked on the Images page. Do not draw a new picture instead."
+)
 STILL_DRAWING = (
     "The provider is still drawing this picture and charges for it either way. It is saved to the Images "
     "gallery when it arrives. Do not order it again; tell the user where to find it."
@@ -65,14 +70,28 @@ _CREATE_IMAGE_NOTE = (
 )
 
 
+_CREATE_IMAGE_NOTE_NEW_ONLY = (
+    " The user turned on Create image: call this whenever their message asks for or describes a new image,"
+    " and answer anything else in text."
+)
+_NEW_ONLY_NOTE = (
+    " This model makes new images only and cannot change a picture of this chat. When the user wants a picture"
+    " changed, do not call this: say so in text, and that a model that can edit is picked on the Images page."
+)
 _CREATE_IMAGE_NOTE_BESIDE_EDIT = (
     " The user turned on Create image: call this whenever their message asks for or describes a new image,"
     " edit_picture when they want a picture changed, and answer anything else in text."
 )
 
 
-def _create_image_note() -> str:
-    return _CREATE_IMAGE_NOTE_BESIDE_EDIT if _newest_picture() else _CREATE_IMAGE_NOTE
+class _CannotEdit(ValueError):
+    pass
+
+
+def _create_image_note(edits: bool) -> str:
+    if not _newest_picture():
+        return _CREATE_IMAGE_NOTE
+    return _CREATE_IMAGE_NOTE_BESIDE_EDIT if edits else _CREATE_IMAGE_NOTE_NEW_ONLY
 
 
 def _newest_picture() -> Optional[str]:
@@ -397,7 +416,8 @@ def generate_image_schema(status: dict) -> dict:
     offers = chat_loras(status)
     if offers:
         properties["loras"] = _loras_property(offers)
-    if "edit" in (status.get("workflows") or ()) and not _newest_picture():
+    edits = "edit" in (status.get("workflows") or ())
+    if edits and not _newest_picture():
         properties["edit_image"] = _edit_image_property()
     from core.inference.chat_media_swap import request_image_model, swap_enabled
 
@@ -405,7 +425,9 @@ def generate_image_schema(status: dict) -> dict:
     if not swap_enabled():
         description += _NO_SWAP_NOTE
     if request_image_model.get():
-        description += _create_image_note()
+        description += _create_image_note(edits)
+    if not edits and _newest_picture():
+        description += _NEW_ONLY_NOTE
     hint = status.get("prompt_hint")
     if hint:
         description += " " + str(hint)
@@ -428,7 +450,7 @@ def connected_image_schema(model: str) -> dict:
             "description": (
                 f"Generate one image with {model}, which the user connected. Write the full prompt yourself from "
                 "the user's request: subject, setting, style, lighting and composition."
-                + _create_image_note()
+                + _create_image_note(True)
             ),
             "parameters": {
                 "type": "object",
@@ -560,9 +582,7 @@ def _build_request(
         fields["loras"] = loras
     edit = _edit_fields(arguments, workdir)
     if edit and "edit" not in (status.get("workflows") or ()):
-        raise ValueError(
-            "the loaded image model cannot change an existing picture. Omit edit_image."
-        )
+        raise _CannotEdit
     fields.update(edit)
     return DiffusionGenerateRequest(**fields)
 
@@ -720,6 +740,8 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
         return ERR_BUSY
     try:
         request = _build_request(arguments, prompt, status, workdir)
+    except _CannotEdit:
+        return CANNOT_EDIT
     except (TypeError, ValueError) as exc:
         errors = getattr(exc, "errors", None)
         message = errors()[0].get("msg") if callable(errors) and errors() else str(exc)
@@ -876,6 +898,8 @@ def _run_with_swap(arguments, prompt, workdir, cancel_event, timeout, account, l
             return ERR_EDIT_ONLY
         try:
             request = _build_request(arguments, prompt, status, workdir)
+        except _CannotEdit:
+            return CANNOT_EDIT
         except (TypeError, ValueError) as exc:
             return f"Error: invalid generate_image arguments: {exc}"
         if should_abort():
