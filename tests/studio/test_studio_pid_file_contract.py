@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Ties the PID file names run.py writes to the glob that unsloth studio stop searches for."""
-
 import ast
 import os
 import sys
@@ -23,7 +21,6 @@ def _func_source(source: str, name: str) -> str:
 
 
 def _backend_pid_path(root: Path, port: int) -> Path:
-    """The path run.py's own _pid_file_for_port builds, without importing run.py."""
     ns = {"os": os, "Path": Path, "_studio_root": lambda: root}
     exec(_func_source(_RUN_SRC, "_pid_file_for_port"), ns)
     return ns["_pid_file_for_port"](port)
@@ -33,7 +30,7 @@ def test_stop_finds_a_pid_file_named_the_way_the_backend_writes_it(tmp_path, mon
     from unsloth_cli.commands import studio as cli
 
     path = _backend_pid_path(tmp_path, 8901)
-    # create_time is blank when psutil is unavailable, and the CLI must tolerate that.
+    # create_time is blank without psutil; the CLI must tolerate that.
     path.write_text(f"{os.getpid()}\n\n127.0.0.1", encoding = "utf-8")
 
     monkeypatch.setattr(cli, "STUDIO_HOME", tmp_path)
@@ -43,8 +40,6 @@ def test_stop_finds_a_pid_file_named_the_way_the_backend_writes_it(tmp_path, mon
 
 
 def test_discovery_reads_the_bind_addresses_the_backend_records(tmp_path, monkeypatch):
-    """Discovery probes a recorded port on the addresses _write_pid_file put in the record, not an
-    assumed 127.0.0.1 that reaches a stranger."""
     from unsloth_cli import _inference
     from unsloth_cli.commands import studio as cli
 
@@ -71,7 +66,7 @@ def test_discovery_reads_the_bind_addresses_the_backend_records(tmp_path, monkey
 
 
 def test_the_legacy_file_stays_a_bare_pid_an_older_cli_can_parse(tmp_path, monkeypatch):
-    # An older `unsloth studio stop` requires str.isdigit() on studio.pid, so no metadata lines.
+    # An older `unsloth studio stop` needs studio.pid to pass str.isdigit(), so no metadata.
     ns = {
         "os": os,
         "Path": Path,

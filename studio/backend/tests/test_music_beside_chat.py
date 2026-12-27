@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An audio model kept beside the chat model runs its workflow, as far as its generate call."""
-
 import asyncio
 from dataclasses import replace
 
@@ -26,8 +24,6 @@ _OWNER_CHAT_TOOLS_KEY = replace(
 
 
 class AudioOrchestrator(FakeOrchestrator):
-    """Loads ``model`` (music unless told); its generate call records itself and stops the run."""
-
     generated: list = []
 
     def load(self, model = ACE_STEP):
@@ -72,7 +68,6 @@ def test_audio_loads_beside_chat_then_an_omitted_model_runs_on_the_one_kept_for_
         (openai_auto_switch_settings, "get_openai_auto_switch_enabled", lambda: False),
     ]:
         monkeypatch.setattr(mod, name, value)
-    # Loads beside; its TTS step, which names no model, stays on it ("No model loaded." before).
     _run("music", ACE_STEP)
     _run("music")  # two music models kept: the caller names one
     _run("speak")

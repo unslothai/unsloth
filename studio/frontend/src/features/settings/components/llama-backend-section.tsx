@@ -328,8 +328,7 @@ export function LlamaBackendSection() {
           <Button
             size="sm"
             onClick={apply}
-            // Same blockers as the Select: an env pin can leave the row dirty while the server
-            // would refuse it.
+            // An env pin can leave the row dirty while the server would refuse to apply it.
             disabled={!dirty || !status?.supported || envLocked}
             data-testid="llama-backend-apply"
           >

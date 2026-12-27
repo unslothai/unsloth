@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cold image loads stage hosted denoiser, hosted text-encoder, hosted BF16 VAE, GGUF and companion files side by side
-through ``diffusion_download_pool.run_downloads`` outside ``DiffusionBackend._lock``, so per-stream Xet caps overlap
-and UI Cancel / Unload preempts multi-GB hosted text-encoder downloads before ``load_pipeline`` evicts a resident model."""
-
 from __future__ import annotations
 
 import threading

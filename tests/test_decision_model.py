@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import contextlib
 import copy
 import json
 import math
@@ -16,7 +17,7 @@ torch = pytest.importorskip("torch")
 
 import unsloth
 
-# The torch backend: on Apple Silicon unsloth serves decision models from decision_mlx instead.
+# On Apple Silicon unsloth serves decision models from decision_mlx.
 if unsloth._IS_MLX:
     pytest.skip("the torch backend", allow_module_level = True)
 
@@ -165,14 +166,14 @@ def fresh_laya():
 
 
 def test_laya_is_the_copy_vendored_with_unsloth(monkeypatch, fresh_laya):
-    # A pip installed laya (0.3.9+ has no agent or common attributes) is ignored and left in place.
+    # A pip-installed laya (0.3.9+ lacks agent and common) is ignored and left in place.
     pip_laya = types.ModuleType("laya")
     monkeypatch.setitem(sys.modules, "laya", pip_laya)
     vendored = decision._laya()
     assert vendored is not pip_laya and sys.modules["laya"] is pip_laya
     assert Path(vendored.__file__).resolve() == decision._VENDORED_LAYA
     assert vendored.__version__ == "0.3.5" and hasattr(vendored.agent.Agent, "_to_internal")
-    # Studio registers the same files as "laya" before training, and that module is the one used.
+    # Studio registers the vendored files as "laya" before training, and that module is used.
     studio_laya = types.ModuleType("laya")
     studio_laya.__file__ = str(decision._VENDORED_LAYA)
     monkeypatch.setitem(sys.modules, "laya", studio_laya)
@@ -524,7 +525,6 @@ def test_train_calibrate_save_and_serve(checkpoint, tmp_path, lora):
         callbacks = [SaveMidway()],
     )
     trainer.train()
-    # Saving midway kept the adapters on the model, so the steps after it still trained them.
     assert decision.is_decision_checkpoint(tmp_path / "midway")
     after = dict(model.named_parameters())
     assert set(midway) <= set(after)
@@ -549,7 +549,6 @@ def test_train_calibrate_save_and_serve(checkpoint, tmp_path, lora):
     agent = laya.load(str(tmp_path / "out"), device = "cpu")
     served = agent.predict("the server is down again", QUESTIONS)["answers"]
     assert served["team"]["choice"] in ("outage", "billing")
-    # predict() answers like the served checkpoint, from the model in memory.
     ours = FastDecisionModel.predict(model, tokenizer, "the server is down again", QUESTIONS)
     assert set(ours) == set(QUESTIONS)
     for name, answer in served.items():
@@ -585,7 +584,6 @@ def test_long_runs_compile_the_encoder_layers_and_leave_them_eager(
     layers = _decision_fast._encoder_layers(model)
     assert len(layers) == 2
     trainer = DecisionTrainer(model = model, args = _args(tmp_path, max_steps = 1), train_dataset = items)
-    # Short runs and CPUs stay eager; UNSLOTH_DECISION_COMPILE=1 forces it, =0 refuses it.
     monkeypatch.delenv("UNSLOTH_DECISION_COMPILE", raising = False)
     trainer.train()
     assert not compiled
@@ -606,6 +604,47 @@ def test_long_runs_compile_the_encoder_layers_and_leave_them_eager(
     assert all(layer._compiled_call_impl is None for layer in layers)
     monkeypatch.setenv("UNSLOTH_DECISION_COMPILE", "0")
     assert not _decision_fast._wants_compile(model, 10**6)
+
+
+@pytest.mark.parametrize("lora", [True, False])
+def test_a_compiled_run_trains_to_the_eager_losses(checkpoint, tmp_path, monkeypatch, lora):
+    """The whole path a long GPU run takes, with the real warm up; only Inductor is replaced."""
+    from unsloth.models import _decision_fast as fast
+
+    traced = []
+
+    def backend(graph, example_inputs):
+        traced.append(graph)
+        return graph.forward
+
+    monkeypatch.setattr(
+        fast, "_compile_static", lambda fn: torch.compile(fn, dynamic = False, backend = backend)
+    )
+    losses = {}
+    for choice in ("0", "1"):
+        monkeypatch.setenv("UNSLOTH_DECISION_COMPILE", choice)
+        model, tokenizer = FastDecisionModel.from_pretrained(
+            str(checkpoint), full_finetuning = not lora, use_gradient_checkpointing = False
+        )
+        if lora:
+            model = FastDecisionModel.get_peft_model(
+                model, r = 4, lora_alpha = 8, random_state = 3407, use_gradient_checkpointing = False
+            )
+        for module in model.modules():
+            if isinstance(module, torch.nn.Dropout):
+                module.p = 0.0
+            if isinstance(module, torch.nn.MultiheadAttention):
+                module.dropout = 0.0
+        items, _ = FastDecisionModel.build_dataset([_row(i) for i in range(8)], tokenizer, model)
+        args = _args(tmp_path, max_steps = 3, logging_steps = 1, logging_strategy = "steps")
+        trainer = DecisionTrainer(model = model, args = args, train_dataset = items)
+        trainer.train()
+        assert model._unsloth_decision_compiled is (choice == "1")
+        assert model.encoder.config._attn_implementation == "sdpa"
+        losses[choice] = [log["loss"] for log in trainer.state.log_history if "loss" in log]
+    torch._dynamo.reset()
+    assert traced and len(losses["1"]) == 3
+    assert losses["1"] == pytest.approx(losses["0"], abs = 2e-3)
 
 
 def test_a_failing_compile_trains_eagerly(checkpoint, tmp_path, monkeypatch):
@@ -652,7 +691,7 @@ def test_compiled_layers_checkpoint_with_torch_and_get_unsloths_back(
         raise AssertionError("compiled layers must not use Unsloth's checkpoint")
 
     offloaded = functools.partial(unsloth_checkpoint, use_reentrant = True)
-    # unsloth_zoo patches torch.utils.checkpoint.checkpoint once a model loads with its checkpointing.
+    # unsloth_zoo patches torch's checkpoint once a model loads with its checkpointing.
     monkeypatch.setattr(torch.utils.checkpoint, "_old_checkpoint", torch_checkpoint, raising = False)
     monkeypatch.setattr(torch.utils.checkpoint, "checkpoint", unsloth_checkpoint)
     for layer in layers:
@@ -675,7 +714,6 @@ def test_compiled_layers_checkpoint_with_torch_and_get_unsloths_back(
         assert not compiled
         assert all(layer._gradient_checkpointing_func is offloaded for layer in layers)
 
-    # torch.compile itself can refuse (an unsupported Python): the second layer raises here.
     def refuse(self, **kwargs):
         if self is layers[1]:
             raise RuntimeError("Dynamo is not supported on this Python")
@@ -717,8 +755,7 @@ def test_a_resized_laya_vocabulary_saves_and_reloads(checkpoint, tmp_path):
         str(checkpoint), use_gradient_checkpointing = False
     )
     grown = model.encoder.get_input_embeddings().num_embeddings + 8
-    # The fixture's vocab equals its hidden size, so the covariance mean resizing samples from
-    # is singular and can come out NaN on some GPUs.
+    # Vocab equals hidden size here, so mean resizing has a singular covariance and can give NaN.
     model.encoder.resize_token_embeddings(grown, mean_resizing = False)
     model.save_pretrained_merged(str(tmp_path / "out"), tokenizer)
     reloaded, _ = FastDecisionModel.from_pretrained(str(tmp_path / "out"))
@@ -809,10 +846,9 @@ def test_clef_backbone_stays_on_one_device_unless_the_caller_places_it(tmp_path,
 
 
 def test_toy_task_beats_the_base_model(checkpoint, tmp_path, monkeypatch):
-    # The toy task plateaus near loss 0.45 and leaves it by step ~70 on CPU but only after ~100
-    # steps on GPU, so 80 steps is tuned to CPU arithmetic, not a GPU defect.
+    # CPU on purpose: 80 steps is tuned to CPU arithmetic; GPU needs ~100 to leave the loss plateau.
     monkeypatch.setattr(decision, "_device", lambda: torch.device("cpu"))
-    # Eager too: a compiled encoder draws the same accuracy from a different 45-decision RNG stream.
+    # Eager too: a compiled encoder draws from a different RNG stream.
     monkeypatch.setenv("UNSLOTH_DECISION_COMPILE", "0")
     model, tokenizer = FastDecisionModel.from_pretrained(
         str(checkpoint), use_gradient_checkpointing = False
@@ -852,7 +888,6 @@ def test_trainer_leaves_the_callers_arguments_alone(checkpoint, tmp_path, monkey
     assert args.gradient_checkpointing is True
     trainer.train()
     assert model.encoder.is_gradient_checkpointing
-    # Without arguments, as Trainer allows.
     monkeypatch.chdir(tmp_path)
     trainer = DecisionTrainer(model = model, train_dataset = items, processing_class = tokenizer)
     batch = next(iter(trainer.get_train_dataloader()))
@@ -1006,7 +1041,7 @@ def test_rope_parameters_build_the_trained_rope_on_every_transformers(tmp_path):
             "sliding_attention": {"rope_theta": sliding, "rope_type": "default"},
         }
 
-    # How transformers 5 saves mmBERT, the same with both key styles, and with the 10000 default.
+    # How transformers 5 saves mmBERT, with both key styles, and with the 10000 default.
     saved = build("saved", rope_parameters = rope_parameters(160000.0))
     both = build(
         "both",
@@ -1021,7 +1056,7 @@ def test_rope_parameters_build_the_trained_rope_on_every_transformers(tmp_path):
         local_rope_theta = 10000.0,
     )
     with torch.no_grad():
-        # Random weights attend almost uniformly, which hides the rotary angles; sharpen the attention.
+        # Random weights attend almost uniformly, hiding the rotary angles; sharpen the attention.
         for name, weight in saved.named_parameters():
             if name.endswith("Wqkv.weight"):
                 weight.mul_(10)
@@ -1131,7 +1166,6 @@ def test_clef_items_tokenize_each_repeated_string_once():
             return tokenizer(text, **kwargs)
 
     items, report = _clef_items_with(Counting(), rows)
-    # Each row on its own, as encode_record sees a plain tokenizer.
     plain = [
         encode_record(tokenizer, {"state": r["state"], "questions": QUESTIONS}, max_length = 4096)
         for r in rows
@@ -1140,7 +1174,7 @@ def test_clef_items_tokenize_each_repeated_string_once():
     assert [item[2] for item in items] == [record.questions for record in plain]
     assert all(list(item[1]) == item[0] for item in items)
     assert report["skipped"] == 0
-    # Every distinct string once: the fixed prompt and option texts are shared by every row.
+    # The fixed prompt and option texts are shared by every row, so each is tokenized once.
     assert len(texts) == len(set(texts))
     assert len(texts) < 2 * len(rows) + 30
 
@@ -1162,11 +1196,39 @@ def test_memo_tokenizer_returns_fresh_lists_and_passes_other_calls_through():
         == tokenizer(long, add_special_tokens = False).input_ids
     )
     assert long not in memo.cache
+    assert memo.long[0] == long and memo.mask_token == tokenizer.mask_token
     assert memo("hi").input_ids == tokenizer("hi").input_ids
     assert (
         memo(["a", "b"], add_special_tokens = False).input_ids
         == tokenizer(["a", "b"], add_special_tokens = False).input_ids
     )
+
+
+def test_each_text_is_tokenized_once(checkpoint, monkeypatch):
+    model, tokenizer = FastDecisionModel.from_pretrained(
+        str(checkpoint), use_gradient_checkpointing = False
+    )
+    long = [{**_row(i), "state": f"row {i} " + "help " * 200} for i in range(4)]
+    rows = [_row(i) for i in range(6)] + long
+    calls = []
+
+    class Counted:
+        def __getattr__(self, name):
+            return getattr(tokenizer, name)
+
+        def __call__(self, text, **kwargs):
+            calls.append(text)
+            return tokenizer(text, **kwargs)
+
+    items, report = FastDecisionModel.build_dataset(rows, Counted(), model)
+    assert len(calls) == len(set(calls))
+    answers = FastDecisionModel.predict(model, tokenizer, _row(0)["state"], QUESTIONS)
+    monkeypatch.setattr(decision, "_MemoTokenizer", lambda tokenizer: tokenizer)
+    remembered = len(calls)
+    calls.clear()
+    assert (items, report) == FastDecisionModel.build_dataset(rows, Counted(), model)
+    assert len(calls) > 3 * remembered
+    assert answers == FastDecisionModel.predict(model, tokenizer, _row(0)["state"], QUESTIONS)
 
 
 def test_clef_encoding_is_token_identical_to_cloudflares():
@@ -1224,7 +1286,6 @@ def test_clef_trains_on_a_json_text_state_as_written(capsys):
         for s in states
     ]
     assert "1 of 4 states are JSON text" in capsys.readouterr().out
-    # Read as text a state can stop fitting; it is counted all the same.
     rows, report = [{**_row(0), "state": JSON_TEXT}], {"total": 0, "skipped": 0}
     assert decision._clef_items(rows, tokenizer, 50, None, report, lambda *a: None) == []
     assert report["json_text_states"] == 1
@@ -1359,7 +1420,6 @@ def test_clef_loads_scores_like_cloudflares_model_and_trains(clef_checkpoint, tm
     assert min(losses[-5:]) < losses[0] and after["loss"] < before["loss"], (losses, before, after)
     calibration = FastDecisionModel.calibrate(model, processor, holdout)
     assert "accuracy" in calibration
-    # Fitted to the gold labels, so the calibrated confidence tracks being right.
     head_temperature = model.decision_config["head_temperature"]
     assert (
         decision.HEAD_TEMPERATURE_RANGE[0] <= head_temperature <= decision.HEAD_TEMPERATURE_RANGE[1]
@@ -1371,8 +1431,7 @@ def test_clef_loads_scores_like_cloudflares_model_and_trains(clef_checkpoint, tm
     reloaded, _ = FastDecisionModel.from_pretrained(str(tmp_path / "out"), max_seq_length = 512)
     # The parent run's record stays on disk but does not describe the next fine-tune.
     assert "training" not in reloaded.decision_config
-    # The calibrated temperature over all questions is folded into the saved head; the per-type
-    # temperatures are relative to it, so the reload serves the same probabilities.
+    # The overall temperature is folded into the saved head; per-type temperatures are relative to it.
     folded = reloaded.decision_config["folded_temperature"]
     assert folded == pytest.approx(model.decision_config["head_temperature"])
     assert "head_temperature" not in reloaded.decision_config
@@ -1384,8 +1443,7 @@ def test_clef_loads_scores_like_cloudflares_model_and_trains(clef_checkpoint, tm
         trained, _ = model(batch["input_ids"], batch["attention_mask"], batch["records"])
         again, _ = reloaded(batch["input_ids"], batch["attention_mask"], batch["records"])
         theirs = released(batch)[0]
-    # bf16 reload rounding grows with the per-run logit scale, so the bound is relative (10 B200 runs
-    # peaked at 1.6%); a fold left out or doubled is off by >= 20%.
+    # bf16 rounding grows with logit scale, so the bound is relative; a missing or doubled fold exceeds it.
     mask = trained > -1e3
     expected = (trained / folded).float()[mask]
     error = (again.float()[mask] - expected).abs().max().item()
@@ -1393,7 +1451,6 @@ def test_clef_loads_scores_like_cloudflares_model_and_trains(clef_checkpoint, tm
     assert error <= 0.03 * scale + 0.05, (error, scale, folded)
     for row, z in enumerate(theirs):
         assert int(z.argmax()) == int(again[row, : len(z)].argmax()), (row, z, again[row, : len(z)])
-    # predict() serves the same calibrated answer from memory, the merged reload and the adapters.
     state = "the server is down again"
     ours = FastDecisionModel.predict(model, processor, state, QUESTIONS)
     merged = FastDecisionModel.predict(reloaded, processor, state, QUESTIONS)
@@ -1434,8 +1491,7 @@ def test_clef_backbone_runs_the_compiled_gated_delta_and_conv_kernels(clef_check
 
 
 def _chosen_kernel(layer, forward, global_name, attr):
-    # transformers < 5.6 stores the picked kernel on the layer; later versions freeze it in a
-    # closure under the hub-kernel wrappers of the module-level function.
+    # transformers < 5.6 stores the kernel on the layer; later ones freeze it in a closure.
     fn = vars(layer)[attr] if attr in vars(layer) else forward.__globals__.get(global_name)
     top = fn
     while fn is not None and hasattr(fn, "__code__"):
@@ -1446,19 +1502,28 @@ def _chosen_kernel(layer, forward, global_name, attr):
     return getattr(top, "__module__", None)
 
 
-def test_ordinal_weight_is_independent_of_microbatch_layout(tmp_path):
-    from transformers import default_data_collator
-
+@pytest.mark.parametrize(
+    "records",
+    [((0,), (1,), (2,), (3,)), ((0,), (2,), (1, 4, 5), (3, 4, 5))],
+    ids = ["one question each", "one or three questions"],
+)
+def test_step_is_independent_of_microbatch_layout(tmp_path, records):
     class ToyDecisionModel(torch.nn.Module):
         def __init__(self):
             super().__init__()
             self.encoder = torch.nn.Linear(3, 3, bias = False)
             self.encoder.config = types.SimpleNamespace(_attn_implementation = "eager")
+            self.encoder.disable_adapter = contextlib.nullcontext
             self.head = torch.nn.Linear(3, 3, bias = False)
 
-        def forward(self, input_ids, marker_mask):
-            features = torch.nn.functional.one_hot(input_ids.flatten(), 3).float()
-            return self.head(self.encoder(features)), None
+        def forward(
+            self,
+            input_ids,
+            marker_mask,
+            head = None,
+        ):
+            features = torch.nn.functional.one_hot(input_ids, 3).float()
+            return (head or self.head)(self.encoder(features)), None
 
     class SequentialDecisionTrainer(DecisionTrainer):
         def _get_train_sampler(self, train_dataset = None):
@@ -1469,15 +1534,7 @@ def test_ordinal_weight_is_independent_of_microbatch_layout(tmp_path):
     def train(batch_size, order):
         torch.manual_seed(17)
         model = ToyDecisionModel()
-        dataset = [
-            {
-                "input_ids": torch.tensor([i % 3]),
-                "marker_mask": torch.ones(3, dtype = torch.bool),
-                "target": torch.nn.functional.one_hot(torch.tensor(i // 2), 3).float(),
-                "ordinal": torch.tensor(i < 2),
-            }
-            for i in order
-        ]
+        questions = [torch.tensor(records[i]) for i in order]
         trainer = SequentialDecisionTrainer(
             model = model,
             args = _args(
@@ -1488,36 +1545,56 @@ def test_ordinal_weight_is_independent_of_microbatch_layout(tmp_path):
                 max_steps = 1,
                 max_grad_norm = 0.0,
             ),
-            data_collator = default_data_collator,
-            train_dataset = dataset,
+            data_collator = lambda items: {
+                k: torch.cat([item[k] for item in items]) for k in items[0]
+            },
+            train_dataset = [
+                {
+                    "input_ids": q % 3,
+                    "marker_mask": torch.ones(len(q), 3, dtype = torch.bool),
+                    "target": torch.nn.functional.one_hot(q // 2, 3).float(),
+                    "ordinal": q < 2,
+                }
+                for q in questions
+            ],
+            label_smoothing = 0.1,
+            brier_weight = 0.5,
             ordinal_weight = 1.0,
             optimizers = (torch.optim.SGD(model.parameters(), lr = 0.1), None),
         )
+        trainer._reference_head, trainer.kl_weight = torch.nn.Linear(3, 3, bias = False), 1.0
         loss = trainer.train().training_loss
         return loss, model.state_dict()
 
     expected_loss, expected_weights = train(4, (0, 1, 2, 3))
-    for order in ((0, 2, 1, 3), (0, 1, 2, 3)):
-        loss, weights = train(2, order)
+    for batch_size, order in ((2, (0, 2, 1, 3)), (2, (0, 1, 2, 3)), (1, (0, 1, 2, 3))):
+        loss, weights = train(batch_size, order)
         assert loss == pytest.approx(expected_loss, rel = 1e-6)
         torch.testing.assert_close(weights, expected_weights, rtol = 1e-6, atol = 1e-7)
 
 
-@pytest.mark.parametrize("across_devices, expected", [(True, 5 / 4), (False, 2 / 2)])
-def test_ordinal_normalizer_counts_score_rows_on_every_rank(monkeypatch, across_devices, expected):
+@pytest.mark.parametrize(
+    "across_devices, scores, questions", [(True, 5 / 4, 9 / 4), (False, 2 / 2, 4 / 2)]
+)
+def test_normalizers_count_score_rows_and_questions_on_every_rank(
+    monkeypatch, across_devices, scores, questions
+):
     trainer = DecisionTrainer.__new__(DecisionTrainer)
     trainer.ordinal_weight = 1.0
     trainer.args = types.SimpleNamespace(average_tokens_across_devices = across_devices)
     trainer.accelerator = types.SimpleNamespace(
-        num_processes = 2, gather = lambda t: torch.cat([t, torch.tensor([3])])
+        num_processes = 2, gather = lambda t: torch.cat([t, torch.tensor([[5, 3]])])
     )
-    local = [{"ordinal": torch.tensor([True, True, False])}, {"ordinal": torch.tensor([False])}]
+    local = [
+        {"target": torch.zeros(3, 2), "ordinal": torch.tensor([True, True, False])},
+        {"target": torch.zeros(1, 2), "ordinal": torch.tensor([False])},
+    ]
     monkeypatch.setattr(
         decision.Trainer, "get_batch_samples", lambda self, it, n, device: (local, None)
     )
     batches, _ = trainer.get_batch_samples(iter(()), 2, torch.device("cpu"))
-    for batch in batches:
-        assert batch["_unsloth_ordinal_normalizer"].item() == pytest.approx(expected)
+    assert trainer._step_normalizers.tolist() == pytest.approx([questions, scores])
+    assert [set(batch) for batch in batches] == [{"target", "ordinal"}] * 2
 
 
 def test_decision_loss_recipe_terms():
@@ -1687,7 +1764,6 @@ def test_a_failed_save_leaves_the_previous_clef_checkpoint_loadable(
     with torch.no_grad():
         for param in model.head.parameters():
             param.add_(1.0)
-    # The backbone shards save, then the head write fails.
     original = safetensors.torch.save_file
 
     def failing_head(tensors, path, *args, **kwargs):
@@ -1724,7 +1800,7 @@ def test_clef_trains_in_float16_and_bfloat16(clef_checkpoint, tmp_path, dtype):
     model, processor = FastDecisionModel.from_pretrained(
         str(clef_checkpoint), max_seq_length = 512, dtype = dtype
     )
-    # float16 puts Qwen3.5 on Unsloth's float32 path (bfloat16 weights, no autocast), as on a T4.
+    # float16 puts Qwen3.5 on Unsloth's float32 path (bf16 weights, no autocast), as on a T4.
     assert decision._clef_forced_float32(model) == (dtype == torch.float16)
     model = FastDecisionModel.get_peft_model(model, r = 8, lora_alpha = 8)
     items, _ = FastDecisionModel.build_dataset(_clef_rows(32), processor, model)
@@ -1759,7 +1835,7 @@ def test_clef_trains_in_float16_and_bfloat16(clef_checkpoint, tmp_path, dtype):
     assert isinstance(trainer.accelerator.scaler, GRAD_SCALER) == (dtype == torch.float16)
     trainer.train()
     assert grads and all(math.isfinite(loss) for loss, _ in grads)
-    # The scaler skips the steps that overflow while it calibrates; they log a nan grad norm.
+    # The scaler skips overflowing steps while it calibrates; they log a nan grad norm.
     stepped = [g for _, g in grads if math.isfinite(g)]
     assert len(stepped) * 2 >= len(grads) and all(g > 0 for g in stepped), grads
     assert math.isfinite(FastDecisionModel.evaluate(model, processor, items)["loss"])
@@ -1799,7 +1875,7 @@ def test_clef_autocasts_as_it_trains_and_never_on_the_float32_path(monkeypatch):
     model._unsloth_forced_float32 = True
     assert decision._clef_amp_dtype(model, cuda) is None
     model._unsloth_forced_float32 = False
-    # A T4: an fp16 model autocasts like its fp16 training, else its fp32 norms meet fp16 Linears.
+    # A T4: an fp16 model autocasts like its training, else fp32 norms meet fp16 Linears.
     monkeypatch.setattr(decision, "is_bfloat16_supported", lambda: False)
     assert decision._clef_amp_dtype(model, cuda) == torch.float16
     model._unsloth_forced_float32 = True
@@ -1814,8 +1890,7 @@ def test_clef_autocasts_as_it_trains_and_never_on_the_float32_path(monkeypatch):
 
 
 def test_clef_keeps_an_explicit_bf16_model_in_bf16_on_xpu(monkeypatch):
-    # The loaders keep an explicit bf16 request on an XPU without native bf16; autocast and the
-    # 4-bit compute dtype must follow it, never fp16 autocast over bf16 weights.
+    # Loaders keep explicit bf16 on XPU; autocast and 4-bit compute dtype must follow, never fp16.
     pytest.importorskip("transformers")
     monkeypatch.setattr(decision, "is_bfloat16_supported", lambda: False)
     xpu, cuda = torch.device("xpu"), torch.device("cuda")
@@ -1834,7 +1909,6 @@ def test_clef_keeps_an_explicit_bf16_model_in_bf16_on_xpu(monkeypatch):
 
 
 def test_a_clef_prompt_that_fits_exactly_is_not_truncated(monkeypatch):
-    # Serving (Studio's Decision API) and predict share this rule.
     from unsloth.models import clef
 
     def encode(
@@ -1843,7 +1917,6 @@ def test_a_clef_prompt_that_fits_exactly_is_not_truncated(monkeypatch):
         max_length,
         processor = None,
     ):
-        # The state needs `natural` tokens; anything over max_length is cut to fit.
         return types.SimpleNamespace(input_ids = [0] * min(record["state"], max_length))
 
     monkeypatch.setattr(clef, "encode_record", encode)
@@ -1915,7 +1988,7 @@ def test_clef_loss_scaler_on_torch_without_torch_amp_grad_scaler(tmp_path, monke
 
 
 def test_clef_loss_scaler_unscales_once_before_clipping():
-    # A prior fp16 Trainer in the process can leave Accelerate on native fp16, which unscales itself.
+    # A prior fp16 Trainer can leave Accelerate on native fp16, which unscales itself.
     calls = []
     scaler = types.SimpleNamespace(unscale_ = lambda optimizer: calls.append(("unscale", optimizer)))
     for native, wants in ((False, [("unscale", "opt"), "clip"]), (True, ["clip"])):
@@ -1932,7 +2005,6 @@ def test_clef_loss_scaler_unscales_once_before_clipping():
 
 
 def test_clef_trains_under_fp16_autocast_on_a_gpu_without_bf16(tmp_path, monkeypatch):
-    # A T4: evaluate and serving autocast fp16, so training does too.
     monkeypatch.setenv("ACCELERATE_MIXED_PRECISION", "no")
     monkeypatch.setattr(decision, "_amp_dtype", lambda device: torch.float16)
     model = torch.nn.Linear(1, 1)
@@ -1989,13 +2061,12 @@ def test_decision_forward_never_picks_cudnn_attention(checkpoint, tmp_path):
 
 
 def test_checkpointed_recompute_never_picks_cudnn_attention(checkpoint, tmp_path):
-    # The recompute runs in backward: cuDNN there saved other tensors than the forward (CheckpointError).
+    # cuDNN in the backward recompute saved other tensors than the forward (CheckpointError).
     model, tokenizer = FastDecisionModel.from_pretrained(
         str(checkpoint), full_finetuning = True, use_gradient_checkpointing = True
     )
     items, _ = FastDecisionModel.build_dataset([_row(i) for i in range(4)], tokenizer, model)
-    # Spy on the attention inside the layer: transformers >= 5.27 checkpoints the layer class's own forward, so the
-    # recompute never goes through an instance-level layer.forward.
+    # transformers >= 5.27 checkpoints the class forward, so spy on attention, not layer.forward.
     attn = model.encoder.layers[0].attn
     cudnn = []
     forward = attn.forward
@@ -2049,7 +2120,7 @@ def test_lean_lora_forward_matches_peft(checkpoint, scaling):
     from peft.tuners.lora.layer import Linear
 
     if Linear.forward.__name__ == "unsloth_forward":
-        # An earlier FastModel load in this process compiled PEFT's forward; the lean one stays out.
+        # An earlier FastModel load compiled PEFT's forward, so the lean one stays out.
         assert not layers
         return
     assert layers and all(m.forward.__func__ is decision._lean_lora_forward for m in layers)
@@ -2072,7 +2143,6 @@ def test_lean_lora_forward_matches_peft(checkpoint, scaling):
             outputs.append((out, *grads))
         for lean, peft in zip(*outputs):
             assert lean.dtype == peft.dtype and torch.equal(lean, peft)
-    # Disabled or merged adapters take PEFT's own path.
     with model.encoder.disable_adapter():
         x = torch.randn(2, 5, layer.in_features, device = device)
         torch.testing.assert_close(layer(x), layer.base_layer(x))
@@ -2091,7 +2161,13 @@ def test_compiled_layers_use_plain_sdpa_and_put_the_attention_back(checkpoint):
     with _decision_fast._compilable_attention(model, False):
         assert config._attn_implementation == "sdpa"
     with _decision_fast._compilable_attention(model, True):
-        assert config._attn_implementation == "unsloth_decision_sdpa"
+        # transformers 4's ModernBERT knows only its own names and keeps "sdpa"; either way the encoder runs.
+        modeling = sys.modules[type(model.encoder.layers[0]).__module__]
+        registry = hasattr(modeling, "ALL_ATTENTION_FUNCTIONS")
+        assert config._attn_implementation == ("unsloth_decision_sdpa" if registry else "sdpa")
+        ids = torch.full((1, 4), 5, device = next(model.parameters()).device)
+        with torch.no_grad():
+            model.encoder(input_ids = ids, attention_mask = torch.ones_like(ids))
     assert config._attn_implementation == "sdpa"
     q, k, v = (torch.randn(2, 4, 6, 8) for _ in range(3))
     mask = torch.ones(2, 1, 6, 6, dtype = torch.bool)

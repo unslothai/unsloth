@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A tied model trained with ensure_weight_tying = False keeps its own lm_head in a merged 16-bit export."""
-
 import inspect
 import json
 import os
@@ -42,7 +40,7 @@ def _base(
         num_key_value_heads = 2,
     )
     if gemma2:
-        # Tied by its class default, so config.json carries no tie_word_embeddings key.
+        # Gemma2 ties by class default, so config.json has no tie_word_embeddings key.
         model = Gemma2ForCausalLM(Gemma2Config(head_dim = 8, **sizes))
     else:
         model = LlamaForCausalLM(LlamaConfig(tie_word_embeddings = True, **sizes))
@@ -137,7 +135,7 @@ def test_tied_training_still_writes_one_tensor(tmp_path):
 
 @pytest.mark.parametrize("shard", [False, True])
 def test_embedding_lora_survives_the_untied_head(tmp_path, shard):
-    # PEFT keeps an embedding LoRA in lora_embedding_A / _B, so the untie must write the merged embedding, not the base one.
+    # PEFT keeps embedding LoRA in lora_embedding_A/_B; the untie must write the merge.
     reference, logits, config, keys, _ = _train_and_merge(
         tmp_path, ("lm_head",), False, shard, target_modules = ("q_proj", "v_proj", "embed_tokens")
     )

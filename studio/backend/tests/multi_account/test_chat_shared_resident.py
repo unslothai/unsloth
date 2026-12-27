@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Accounts whose matching load reused the resident chat model share it: both see and use it,
-one leaving does not evict the other, and a replacement or teardown starts the set afresh."""
-
 import asyncio
 import sys
 import threading

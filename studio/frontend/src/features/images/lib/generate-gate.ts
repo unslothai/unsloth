@@ -10,12 +10,9 @@ export interface GenerateGateInput {
   busy: string | null;
   presetsHydrated: boolean;
   loaded: boolean;
-  /** A model Generate can load first (the remembered one), or an external connection. */
   canRecallModel: boolean;
   external: boolean;
-  /** A model pick is planning or downloading: the resident model is about to be replaced. */
   switching: boolean;
-  /** Why the LoRA selection needs a reload first (lora-reload.ts), or null. */
   loraReload: string | null;
   queueWaiting: boolean;
   canQueue: boolean;
@@ -49,8 +46,7 @@ export function generateGate(input: GenerateGateInput): GenerateGate {
   };
 }
 
-/** A pick released by a page switch while still newest: nothing settles it, so the page takes it back (else Generate
- *  stays held forever). A newer claim or a cancel answers false: that owner settles it. */
+/** Take back a pick released while newest, else Generate stays held. */
 export function pickReleasedWhileNewest(
   guard: { holds(token: number): boolean; isLatest(token: number): boolean },
   token: number | undefined,

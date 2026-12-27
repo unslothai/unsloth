@@ -9,19 +9,13 @@ export function buildModelProvider(
   config: ModelProviderConfig,
   errors: string[],
 ): Record<string, unknown> {
-  // The backend overrides local providers' request settings, so skip parsing hidden JSON that
-  // could block validation with stale imported values.
   if (config.is_local === true) {
     return {
       name: config.name,
       endpoint: "",
-      // biome-ignore lint/style/useNamingConvention: api schema
       provider_type: "openai",
-      // biome-ignore lint/style/useNamingConvention: api schema
       extra_headers: {},
-      // biome-ignore lint/style/useNamingConvention: api schema
       extra_body: {},
-      // biome-ignore lint/style/useNamingConvention: api schema
       is_local: true,
     };
   }
@@ -40,15 +34,10 @@ export function buildModelProvider(
   return {
     name: config.name,
     endpoint: config.endpoint,
-    // biome-ignore lint/style/useNamingConvention: api schema
     provider_type: providerType,
-    // biome-ignore lint/style/useNamingConvention: api schema
     api_key_env: config.api_key_env?.trim() || undefined,
-    // biome-ignore lint/style/useNamingConvention: api schema
     api_key: config.api_key?.trim() || undefined,
-    // biome-ignore lint/style/useNamingConvention: api schema
     extra_headers: extraHeaders ?? {},
-    // biome-ignore lint/style/useNamingConvention: api schema
     extra_body: extraBody ?? {},
   };
 }
@@ -76,7 +65,6 @@ function buildImageInferenceParameters(
   config: ModelConfig,
   errors: string[],
 ): Record<string, unknown> {
-  // biome-ignore lint/style/useNamingConvention: api schema
   const inference: Record<string, unknown> = { generation_type: "image" };
   assignFiniteNumber(
     inference,
@@ -151,13 +139,10 @@ export function buildModelConfig(
   return {
     alias: config.name,
     model,
-    // biome-ignore lint/style/useNamingConvention: api schema
     gguf_variant: ggufVariant || undefined,
     provider: config.provider || undefined,
-    // biome-ignore lint/style/useNamingConvention: api schema
     inference_parameters:
       Object.keys(inference).length > 0 ? inference : undefined,
-    // biome-ignore lint/style/useNamingConvention: api schema
     skip_health_check: config.skip_health_check || undefined,
   };
 }

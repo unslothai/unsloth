@@ -4,7 +4,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-// lan-access-section.tsx pulls in hugeicons, so runtime tests stay on pure helpers.
 import {
   type ApiLanAccessStatus,
   type LanAccessStatus,
@@ -18,8 +17,10 @@ import {
   lanAccessPortReadOnly,
   lanAccessStopDisconnectsOrigin,
   lanApiUrls,
+  lanUnreachable,
   normalizeLanAccessStatus,
   sameLanAccessAddresses,
+  silentLanUrlMessage,
   staleLanUrls,
   validLanAccessPort,
 } from "../src/features/settings/api/lan-access-state.ts";
@@ -36,11 +37,8 @@ const SECTION_SOURCE = readSrc(
 function apiStatus(over: Partial<ApiLanAccessStatus> = {}): ApiLanAccessStatus {
   return {
     state: "off",
-    // biome-ignore lint/style/useNamingConvention: API schema
     auto_start: false,
-    // biome-ignore lint/style/useNamingConvention: API schema
     can_start: true,
-    // biome-ignore lint/style/useNamingConvention: API schema
     can_stop: false,
     ...over,
   };
@@ -52,33 +50,22 @@ test("normalize maps every snake_case field onto its camelCase name", () => {
       state: "online",
       urls: [LAN, SECOND],
       error: null,
-      // biome-ignore lint/style/useNamingConvention: API schema
       auto_start: true,
 
       configured_port: 43210,
       active_port: 43210,
-      // biome-ignore lint/style/useNamingConvention: API schema
       configured_addresses: ["100.101.102.103"],
-      // biome-ignore lint/style/useNamingConvention: API schema
       available_addresses: [
         { address: "64.227.100.5", public: true },
         { address: "100.101.102.103", public: false },
       ],
-      // biome-ignore lint/style/useNamingConvention: API schema
       managed_by: "settings",
-      // biome-ignore lint/style/useNamingConvention: API schema
       can_start: false,
-      // biome-ignore lint/style/useNamingConvention: API schema
       can_stop: true,
-      // biome-ignore lint/style/useNamingConvention: API schema
       block_reason: null,
-      // biome-ignore lint/style/useNamingConvention: API schema
       bind_host: "0.0.0.0",
-      // biome-ignore lint/style/useNamingConvention: API schema
       wildcard_bind: true,
-      // biome-ignore lint/style/useNamingConvention: API schema
       serves_web_ui: true,
-      // biome-ignore lint/style/useNamingConvention: API schema
       keyless_lan_eligible: true,
     }),
   );
@@ -86,6 +73,8 @@ test("normalize maps every snake_case field onto its camelCase name", () => {
     state: "online",
     urls: [LAN, SECOND],
     publicUrls: [],
+    silentUrls: [],
+    firewallProgram: null,
     error: null,
     autoStart: true,
 
@@ -225,7 +214,6 @@ test("urls survives a null or non-array payload without throwing", () => {
 test("only LAN access started from Settings feeds the API base URL", () => {
   const status = (managed: "launch" | "settings" | null) =>
     normalizeLanAccessStatus(
-      // biome-ignore lint/style/useNamingConvention: API schema
       apiStatus({ state: "online", urls: [LAN, SECOND], managed_by: managed }),
     );
   assert.deepEqual(lanApiUrls(status("settings")), [LAN, SECOND]);
@@ -235,7 +223,6 @@ test("only LAN access started from Settings feeds the API base URL", () => {
 
 test("a public address is carried through so the section can warn about it", () => {
   const s = normalizeLanAccessStatus(
-    // biome-ignore lint/style/useNamingConvention: API schema
     apiStatus({ urls: [PUBLIC, LAN], public_urls: [PUBLIC] }),
   );
   assert.deepEqual(s.publicUrls, [PUBLIC]);
@@ -245,14 +232,12 @@ test("a public address is carried through so the section can warn about it", () 
 test("servesWebUi is only false for an explicit false", () => {
   for (const raw of [undefined, null, true]) {
     assert.equal(
-      // biome-ignore lint/style/useNamingConvention: API schema
       normalizeLanAccessStatus(apiStatus({ serves_web_ui: raw as never }))
         .servesWebUi,
       true,
     );
   }
   assert.equal(
-    // biome-ignore lint/style/useNamingConvention: API schema
     normalizeLanAccessStatus(apiStatus({ serves_web_ui: false })).servesWebUi,
     false,
   );
@@ -262,14 +247,12 @@ test("auto-start is read-only with no status, or under Colab", () => {
   assert.equal(lanAccessAutoStartReadOnly(null), true);
   assert.equal(
     lanAccessAutoStartReadOnly(
-      // biome-ignore lint/style/useNamingConvention: API schema
       normalizeLanAccessStatus(apiStatus({ block_reason: "colab" })),
     ),
     true,
   );
   assert.equal(
     lanAccessAutoStartReadOnly(
-      // biome-ignore lint/style/useNamingConvention: API schema
       normalizeLanAccessStatus(apiStatus({ block_reason: "launch_managed" })),
     ),
     false,
@@ -316,9 +299,7 @@ function withAddresses(
 ): LanAccessStatus {
   return normalizeLanAccessStatus(
     apiStatus({
-      // biome-ignore lint/style/useNamingConvention: API schema
       configured_addresses: configured,
-      // biome-ignore lint/style/useNamingConvention: API schema
       available_addresses: [
         { address: PUBLIC_IP, public: true },
         { address: WIFI, public: false },
@@ -351,9 +332,7 @@ test("address editing is limited to stopped, non-Colab LAN access", () => {
 test("malformed address entries are dropped instead of rendered", () => {
   const s = normalizeLanAccessStatus(
     apiStatus({
-      // biome-ignore lint/style/useNamingConvention: API schema
       configured_addresses: [WIFI, 7 as unknown as string],
-      // biome-ignore lint/style/useNamingConvention: API schema
       available_addresses: [
         { address: WIFI, public: false },
         null as unknown as { address: string; public: boolean },
@@ -378,10 +357,8 @@ test("Choose starts from the private addresses, never a public one", () => {
 
 test("a virtual switch address is offered flagged but never pre-ticked", () => {
   const s = withAddresses(null, {
-    // biome-ignore lint/style/useNamingConvention: API schema
     available_addresses: [
       { address: WIFI, public: false },
-      // biome-ignore lint/style/useNamingConvention: API schema
       { address: "192.168.122.1", public: false, host_only: true },
     ],
   });
@@ -406,9 +383,7 @@ test("a saved address that is not up right now is still offered", () => {
 
 test("a launch-managed status never reports saved addresses as down", () => {
   const s = withAddresses([WIFI], {
-    // biome-ignore lint/style/useNamingConvention: API schema
     managed_by: "launch",
-    // biome-ignore lint/style/useNamingConvention: API schema
     available_addresses: [],
   });
   assert.deepEqual(lanAccessAddressChoices(s, [WIFI]), [
@@ -418,7 +393,6 @@ test("a launch-managed status never reports saved addresses as down", () => {
 
 test("a saved public address that is down keeps its public warning", () => {
   const s = withAddresses(["203.0.114.7"], {
-    // biome-ignore lint/style/useNamingConvention: API schema
     configured_public_addresses: ["203.0.114.7"],
   });
   assert.deepEqual(lanAccessAddressChoices(s, []).at(-1), {
@@ -466,8 +440,6 @@ test("custom LAN ports accept only whole ports in range", () => {
     assert.equal(validLanAccessPort(value), false, value);
   }
 });
-
-// lanAccessStopDisconnectsOrigin: a false negative leaves the page polling a killed origin.
 
 test("stop-disconnects matches any of the bound addresses", () => {
   assert.equal(lanAccessStopDisconnectsOrigin([LAN, SECOND], SECOND), true);
@@ -532,7 +504,7 @@ function blocked(
 }
 
 test("every block reason the backend can emit has a message", () => {
-  // mirrors the block_reason chain in utils/lan_access_settings.py
+  // Mirrors the block_reason chain in utils/lan_access_settings.py.
   const reasons = [
     "server_starting",
     "colab",
@@ -591,7 +563,6 @@ test("an empty wildcard bind is distinct from a missing bind field", () => {
 });
 
 test("a backend that omits the bind host still explains the block", () => {
-  // Fixed text with nothing to interpolate, so the sentence itself is the contract.
   assert.equal(
     lanAccessBlockMessage(blocked("launch_managed"), false),
     "This launch already puts Unsloth on the network.",
@@ -614,7 +585,6 @@ test("an unknown or absent reason yields no message", () => {
 });
 
 test("every listener failure the backend can raise has a message", () => {
-  // mirrors the RuntimeError reasons in lan_access.start_lan_listener
   for (const error of [
     "no_lan_address",
     "bind_failed",
@@ -643,9 +613,7 @@ test("a settings listener flags addresses no longer on this machine", () => {
     apiStatus({
       state: "online",
       urls: [LAN, SECOND, "http://[fd00::5]:8888"],
-      // biome-ignore lint/style/useNamingConvention: API schema
       managed_by: "settings",
-      // biome-ignore lint/style/useNamingConvention: API schema
       available_addresses: [
         { address: "10.0.0.7", public: false },
         { address: "fd00::5", public: false },
@@ -665,4 +633,31 @@ test("the LAN section exposes a Restart action that posts to /restart", () => {
   );
   const apiSource = readSrc("features/settings/api/lan-access.ts");
   assert.match(apiSource, /requestLanAccess\("\/restart"/);
+});
+
+test("a listener the macOS firewall blocks is not shown as online", () => {
+  const blocked = normalizeLanAccessStatus(
+    apiStatus({
+      state: "online",
+      urls: [LAN, SECOND],
+      silent_urls: [LAN, SECOND],
+      firewall_program: "python3.13",
+    }),
+  );
+  assert.equal(lanUnreachable(blocked), true);
+  assert.match(silentLanUrlMessage(blocked), /macOS firewall/);
+  assert.match(silentLanUrlMessage(blocked), /“python3\.13”, choose Allow/);
+
+  assert.equal(lanUnreachable({ ...blocked, silentUrls: [LAN] }), false);
+  assert.equal(lanUnreachable({ ...blocked, silentUrls: [] }), false);
+  assert.equal(lanUnreachable(null), false);
+});
+
+test("a backend without the reply check reads as reachable", () => {
+  const s = normalizeLanAccessStatus(
+    apiStatus({ state: "online", urls: [LAN] }),
+  );
+  assert.deepEqual(s.silentUrls, []);
+  assert.equal(s.firewallProgram, null);
+  assert.equal(lanUnreachable(s), false);
 });

@@ -7,6 +7,9 @@ import io
 import os
 from dataclasses import dataclass
 
+from core.inference.video_frames import decoded_frames, frame_threads_first
+from utils.code_integrity import refused_library_message
+
 from . import config
 
 _MAX_PIXELS = 40_000_000
@@ -110,11 +113,15 @@ def _open_video(av, path: str):
                 raise ValueError("The file is not an MP4, MOV, WebM or MKV video.") from None
 
 
+@frame_threads_first
 def _video_items(path: str, label: str) -> list[MediaItem]:
     try:
         import av
     except ImportError as exc:
-        raise ValueError("Video indexing needs PyAV; run `unsloth studio update`.") from exc
+        raise ValueError(
+            refused_library_message(exc, "Video indexing")
+            or "Video indexing needs PyAV; run `unsloth studio update`."
+        ) from exc
 
     from PIL import Image
 
@@ -149,7 +156,7 @@ def _video_items(path: str, label: str) -> list[MediaItem]:
             if stream.time_base:
                 container.seek(int((start + t) / stream.time_base), stream = stream, backward = True)
             frame = None
-            for decoded in container.decode(stream):
+            for decoded in decoded_frames(container, stream):
                 frame = decoded
                 if decoded.time is None or decoded.time >= start + t:
                     break

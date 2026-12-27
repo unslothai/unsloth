@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Each family in debug_log_sources.FAMILIES must prune old files, or its logs grow forever."""
-
 from __future__ import annotations
 
 import os
@@ -23,7 +21,7 @@ _MAIN_RS = _STUDIO / "src-tauri" / "src" / "main.rs"
 _DIAGNOSTICS_RS = _STUDIO / "src-tauri" / "src" / "diagnostics" / "mod.rs"
 _PROCESS_RS = _STUDIO / "src-tauri" / "src" / "process.rs"
 
-# Self-expiring: the test below fails once a listed family gains retention.
+# The test below fails once a listed family gains retention.
 KNOWN_UNBOUNDED_FAMILIES: frozenset[str] = frozenset()
 
 # Bounded in Rust (rotation), not by a Python pruner.
@@ -39,7 +37,6 @@ _DESKTOP_FAMILIES = frozenset(
 
 
 def _python_retention_sources() -> str:
-    """Every Python file that could plausibly prune a log directory."""
     backend = Path(_BACKEND_DIR)
     parts = []
     for relative in (
@@ -56,7 +53,6 @@ def _python_retention_sources() -> str:
 
 class TestFamiliesAreBounded:
     def test_every_python_written_family_prunes(self):
-        """A family whose glob never appears beside a retention call site is flagged as unbounded."""
         source = _python_retention_sources()
         unbounded = []
         for family, (_subdir, glob) in debug_log_sources.FAMILIES.items():
@@ -97,7 +93,7 @@ class TestFamiliesAreBounded:
         )
 
     def test_a_new_family_cannot_be_added_unnoticed(self):
-        """FAMILIES is the inventory; adding to it is a decision about disk growth."""
+        """Adding to FAMILIES is a decision about disk growth."""
         reviewed = {
             "server",
             "llama-server",
@@ -126,7 +122,6 @@ class TestFamiliesAreBounded:
 
 @pytest.mark.parametrize("engine", sorted(debug_log_sources.MANAGED_ENGINE_LOG_FAMILIES))
 def test_a_managed_engine_log_prunes_its_family_on_open(engine, tmp_path, monkeypatch):
-    """Each managed engine attempt opens one log; opening it keeps the newest DEFAULT_KEEP, the new one included."""
     from core.inference.managed_engine_log import ManagedEngineLog
     from utils.log_retention import DEFAULT_KEEP
 
@@ -144,7 +139,6 @@ def test_a_managed_engine_log_prunes_its_family_on_open(engine, tmp_path, monkey
         kept = sorted(p.name for p in directory.glob(glob))
         assert Path(log.path).name in kept
         assert len(kept) == DEFAULT_KEEP, kept
-        # The oldest go first.
         assert glob.replace("*", "old-000") not in kept
     finally:
         log.close()
@@ -152,7 +146,6 @@ def test_a_managed_engine_log_prunes_its_family_on_open(engine, tmp_path, monkey
 
 class TestLineCapsAgree:
     def test_the_desktop_line_cap_matches_the_phase_log(self):
-        """One line, two sinks, one length. A cap on one only is a silent asymmetry."""
         if not _DIAGNOSTICS_RS.is_file():
             pytest.skip("desktop sources not present")
         phase = re.search(
@@ -181,7 +174,6 @@ class TestLineCapsAgree:
         )
 
     def test_the_desktop_log_still_rotates_by_size(self):
-        """Keeping N files is not a bound if any one of them can be any size."""
         if not _MAIN_RS.is_file():
             pytest.skip("desktop sources not present")
         source = _MAIN_RS.read_text(encoding = "utf-8")

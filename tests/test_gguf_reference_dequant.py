@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-"""Bit-exact checks of unsloth.kernels.gguf_reference against gguf-py's numpy dequantizers."""
 
 import importlib.util
 import sys
@@ -14,7 +13,7 @@ _REF_PATH = Path(__file__).resolve().parents[1] / "unsloth" / "kernels" / "gguf_
 
 
 def _load_reference():
-    # Load the file directly so the test does not need the full unsloth import (GPU checks).
+    # Load the file directly to avoid the full unsloth import.
     spec = importlib.util.spec_from_file_location("_unsloth_gguf_reference", _REF_PATH)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
@@ -58,7 +57,6 @@ def make_blocks(
     rng,
     sanitize = True,
 ):
-    """Random packed bytes (n_rows, row_bytes) for ggml type `name`, scales made finite if asked."""
     t = ref.GGML_TYPE_IDS[name]
     block, size = ref.GGML_BLOCK[t]
     n = n_rows * blocks_per_row
@@ -95,7 +93,7 @@ def make_blocks(
 
 
 def bitexact_mismatch(expected, got):
-    """Return (n_mismatch, max_abs_diff); NaNs equal NaNs, every other value compared by bits."""
+    """NaNs equal NaNs; every other value is compared by bits."""
     expected = torch.as_tensor(np.ascontiguousarray(expected)).to(torch.float32)
     got = got.to(torch.float32).cpu()
     assert expected.shape == got.shape, (expected.shape, got.shape)
@@ -258,7 +256,7 @@ def test_chunked_path_matches(monkeypatch):
 
 @pytest.mark.parametrize("name", list(ref.GGML_TYPE_IDS))
 def test_decode_leaves_packed_bytes_unchanged(name):
-    # Decoders scale and sign their unpacked temporaries in place; the packed weight must never be written.
+    # Decoders work in place on temporaries; the packed weight must never be written.
     rng = np.random.default_rng(7)
     block = ref.GGML_BLOCK[ref.GGML_TYPE_IDS[name]][0]
     raw, shape = make_blocks(name, 4, 2 if block > 1 else 64, rng)

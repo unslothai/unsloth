@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A decode lend the VAE decode calls back on every render of its planned size (``release_for_decode``).
-
-Qwen-Image-2.1-Turbo int8 on a 24 GB RX 7900 XTX: the first server (no learned phases) keeps 2992 MiB of the 8917 MiB
-text encoders resident and lends nothing; every later server reads the learned decode phase, keeps all 8917 MiB
-resident and lends 5555 MiB to the decode. Each decode then streamed the lend out and re-pinned it after, about 2 s of
-host-to-device copy per image. Fake memory numbers, CPU only.
-"""
-
 from __future__ import annotations
 
 import types
@@ -26,8 +18,6 @@ _KEEP_ENV = "UNSLOTH_DIFFUSION_DECODE_LEND_KEEP_STREAMED"
 
 
 class _Card:
-    """Free memory follows what the fake release streamed out and what its restore pinned back."""
-
     def __init__(
         self,
         monkeypatch,
@@ -82,7 +72,6 @@ class _Card:
         width = 1024,
         height = 1024,
     ):
-        """One request's decode: release, decode, then the restore the generate path runs after it."""
         restore = dm.release_for_decode(pipe, width = width, height = height, device = "cuda:0")
         if restore is not None:
             restore()
@@ -113,7 +102,7 @@ def test_second_process_stops_streaming_a_lend_every_planned_decode_calls_back(m
     pipe = card.pipe(_LEND)  # learned peak persisted: the lend
     for _ in range(6):
         card.render(pipe)
-    # two decodes in a row call it back, then it stays streamed: no stream / re-pin round trip on the other four
+    # Two decodes in a row call it back; the lend then stays streamed.
     assert len(card.released) == 2
     assert len(card.repinned) == 1
     assert getattr(pipe, dm.DECODE_LEND_ATTR) == _LEND
@@ -173,8 +162,6 @@ def test_a_release_reaching_the_denoiser_always_re_pins(monkeypatch):
 def test_every_decode_has_at_least_the_room_the_re_pinning_lend_gave(
     monkeypatch, total_mib, free_mib, rocm
 ):
-    """T4 16 GB and 24 GB: keeping the called-back groups streamed never leaves a decode less free memory."""
-
     def decode_room(env):
         if env is None:
             monkeypatch.delenv(_KEEP_ENV, raising = False)
@@ -188,7 +175,7 @@ def test_every_decode_has_at_least_the_room_the_re_pinning_lend_gave(
         rooms = []
         for _ in range(6):
             restore = dm.release_for_decode(pipe, width = 1024, height = 1024, device = "cuda:0")
-            rooms.append(card.free_mib)  # what the decode runs with
+            rooms.append(card.free_mib)
             if restore is not None:
                 restore()
         return rooms

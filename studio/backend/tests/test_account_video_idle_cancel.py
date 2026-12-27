@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An idle cancel with no expected account can hit a render another account starts in the gap."""
+"""An idle cancel with no expected account can hit another account's new render."""
 
 from __future__ import annotations
 
@@ -24,7 +24,6 @@ BOB = AccountContext("b" * 32, "bob")
 
 
 def _arm(backend: VideoBackend, account: AccountContext) -> threading.Event:
-    """What begin_generate commits under the lock: the account plus the cancel handle."""
     event = threading.Event()
     backend._generate_job_account = account.account_id
     backend._active_generate_cancel = event
@@ -32,7 +31,7 @@ def _arm(backend: VideoBackend, account: AccountContext) -> threading.Event:
 
 
 def _reserve_after_first_read(backend: VideoBackend, account: AccountContext) -> threading.Event:
-    """Return the real reservation now (None), then let ``account`` reserve."""
+    """Return the pre-reservation value (None), then let `account` reserve."""
     event = threading.Event()
     original = backend.generate_job_account
     fired = {"done": False}

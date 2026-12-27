@@ -518,8 +518,7 @@ test("accounts show creation dates and username search ignores case and surround
 });
 
 test("a one-time setup code can always be dismissed, even while its refresh is still in flight", async () => {
-  // `perform` stays busy through the post-mutation refresh while the code is shown, so dismissal
-  // must not be gated on busy.
+  // Dismissal must not be gated on busy.
   const ui = tab(true, null, { stallRefresh: true });
   let tree = await ui.initialize();
   await click(tree, "Create account");

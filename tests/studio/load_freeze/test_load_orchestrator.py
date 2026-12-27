@@ -1,4 +1,4 @@
-"""Simulation suite for the #5642 fix (sync detect_audio_type blocking the event loop)."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 from __future__ import annotations
 
@@ -46,12 +46,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import logging as _logging  # noqa: E402
 
-# Keep __path__ on the stub: it outlives this module, and later tests import loggers.media_progress.
+# Keep __path__ on the stub: later tests import loggers.media_progress.
 _loggers_stub = types.ModuleType("loggers")
 _loggers_stub.__path__ = [str(_STUDIO_BACKEND / "loggers")]
 _loggers_stub.get_logger = lambda name: _logging.getLogger(name)
 sys.modules.setdefault("loggers", _loggers_stub)
-# Stub structlog only if genuinely absent; find_spec() raises ValueError on another module's bare stub.
+# Stub structlog only if absent; find_spec() raises ValueError on a bare stub.
 _structlog = sys.modules.get("structlog")
 if _structlog is None and importlib.util.find_spec("structlog") is None:
     _structlog = sys.modules.setdefault("structlog", types.ModuleType("structlog"))
@@ -195,16 +195,14 @@ def _drive_concurrent_probe_and_health(
     return max(latencies), elapsed, latencies
 
 
-# Canary lower bound: the blocking route holds /health for ~1.72s with the shim's 0.6s + 0.6s delays.
+# Canary lower bound: the blocking route stalls /health for longer than this.
 _MAX_HEALTH_LATENCY_SEC = 0.25
 
-# Only bounds how long a real deadlock takes to report; correct runs finish in milliseconds.
+# Only bounds how long a real deadlock takes to report.
 _DEADLOCK_GUARD_SEC = 30.0
 
 
 class _GatedProbe:
-    """Blocking detect_audio_type that parks on released, not sleeping; records the thread it ran on."""
-
     def __init__(self, result = "snac") -> None:
         self.entered = threading.Event()
         self.released = threading.Event()
@@ -216,7 +214,7 @@ class _GatedProbe:
         self.calls += 1
         self.thread_ident = threading.get_ident()
         self.entered.set()
-        # Longest wait on purpose: the /health calls must give up first so they report the blocked loop.
+        # Longest wait, so the /health calls give up first and report the blocked loop.
         if not self.released.wait(_DEADLOCK_GUARD_SEC * 3):
             raise AssertionError(
                 f"the gated probe was never released within {_DEADLOCK_GUARD_SEC * 3}s; "
@@ -229,7 +227,6 @@ class _GatedProbe:
 
 
 def _gated_app(gate: _GatedProbe):
-    """The fixed route shape, with the blocking call replaced by the gate."""
     backend = _make_backend(_free_port())
     backend.detect_audio_type = gate
     return _build_app(backend, wrap_in_thread = True)
@@ -253,7 +250,7 @@ def _health_burst(
     *,
     workers: int = 1,
 ) -> list[int]:
-    """A blocked event loop shows as a read timeout, not a slow answer, so each timeout names its index."""
+    """A blocked event loop shows as a read timeout, not a slow answer."""
     codes: list[int] = []
     lock = threading.Lock()
 
@@ -280,7 +277,6 @@ def _health_burst(
 
 
 def test_buggy_route_blocks_event_loop():
-    """Sync detect_audio_type call inside async route stalls /health."""
     with FakeLlamaServer(tok_delay = 0.6, detok_delay = 0.6) as shim:
         backend = _make_backend(shim.port)
         app = _build_app(backend, wrap_in_thread = False)
@@ -292,7 +288,7 @@ def test_buggy_route_blocks_event_loop():
 
 
 def test_fixed_route_keeps_event_loop_responsive():
-    """Ordering, not timing: twelve /health requests must be answered while the blocking call is held."""
+    """Ordering, not timing: /health must be answered while the blocking call is held."""
     gate = _GatedProbe()
     with _UvicornServerThread(_gated_app(gate), port = _free_port()) as uv:
         base = f"http://127.0.0.1:{uv.port}"
@@ -321,7 +317,6 @@ def test_fixed_route_keeps_event_loop_responsive():
 
 @pytest.fixture
 def shim_no_match():
-    """Shim whose responses make detect_audio_type fall through every codec branch -> None."""
     with FakeLlamaServer(
         detok_map = {128258: "abc", 128259: "def"},
         tok_response_map = {
@@ -424,7 +419,6 @@ def test_functional_equivalence_bicodec_match():
 
 
 def test_shim_returns_500_on_tokenize_returns_none():
-    """Non-200 responses fall through to None on both sync and threaded paths."""
     with FakeLlamaServer(
         detok_map = {128258: "non-snac", 128259: "non-snac"},
         tok_status = 500,
@@ -435,7 +429,6 @@ def test_shim_returns_500_on_tokenize_returns_none():
 
 
 def test_shim_returns_malformed_json_returns_none():
-    """Outer try/except catches r.json() failures."""
     with FakeLlamaServer(
         detok_map = {128258: "non-snac", 128259: "non-snac"},
         tok_body = b"{this is not json",
@@ -446,7 +439,6 @@ def test_shim_returns_malformed_json_returns_none():
 
 
 def test_shim_connection_reset_returns_none():
-    """Mid-response connection drop (RemoteProtocolError / ReadError) is caught."""
     with FakeLlamaServer(
         detok_map = {128258: "non-snac", 128259: "non-snac"},
         tok_reset = True,
@@ -457,14 +449,12 @@ def test_shim_connection_reset_returns_none():
 
 
 def test_unreachable_port_returns_none():
-    """ConnectError on a dead port is swallowed -> None."""
     backend = _make_backend(_free_port())
     assert backend.detect_audio_type() is None
     assert asyncio.run(asyncio.to_thread(backend.detect_audio_type)) is None
 
 
 def test_backend_not_loaded_short_circuits():
-    """is_loaded=False short-circuits to None with no network I/O (sub-ms both paths)."""
     backend = _make_backend(_free_port(), loaded = False)
     t0 = time.perf_counter()
     sync = backend.detect_audio_type()
@@ -478,7 +468,6 @@ def test_backend_not_loaded_short_circuits():
 
 
 def test_50_concurrent_probes_complete_without_deadlock():
-    """50 parallel /probe calls must not deadlock or serialise."""
     with FakeLlamaServer(tok_delay = 0.05, detok_delay = 0.05) as shim:
         backend = _make_backend(shim.port)
         app = _build_app(backend, wrap_in_thread = True)
@@ -501,7 +490,6 @@ def test_50_concurrent_probes_complete_without_deadlock():
 
 
 def test_100_concurrent_healths_during_slow_probe_all_responsive():
-    """None of 104 /health requests may serialise behind a slow /probe; the burst completes first."""
     gate = _GatedProbe()
     with _UvicornServerThread(_gated_app(gate), port = _free_port()) as uv:
         base = f"http://127.0.0.1:{uv.port}"
@@ -529,8 +517,7 @@ def test_100_concurrent_healths_during_slow_probe_all_responsive():
 
 
 def test_load_model_caches_audio_type_inside_serial_load_lock():
-    """Audio-type detection must run inside load_model under _serial_load_lock,
-    else a concurrent /load can replace the backend mid-probe (review on #5669)."""
+    """Detection must run under _serial_load_lock, or a concurrent /load can replace the backend (#5669)."""
     f = _REPO_ROOT / "studio" / "backend" / "core" / "inference" / "llama_cpp.py"
     text = f.read_text(encoding = "utf-8")
     assert (
@@ -548,8 +535,6 @@ def test_load_model_caches_audio_type_inside_serial_load_lock():
 
 
 def test_routes_inference_reads_cached_audio_type_not_calls_detect():
-    """routes/inference.py must read cached _audio_type/_is_audio, not call
-    detect_audio_type / init_audio_codec directly (both moved into load_model)."""
     f = _REPO_ROOT / "studio" / "backend" / "routes" / "inference.py"
     text = f.read_text(encoding = "utf-8")
     assert "llama_backend.detect_audio_type(" not in text, (
@@ -565,8 +550,7 @@ def test_routes_inference_reads_cached_audio_type_not_calls_detect():
 
 
 def test_no_other_async_route_calls_detect_audio_type_unwrapped():
-    """No routes/*.py may call llama_backend.detect_audio_type() in an async fn;
-    that reintroduces the sync bug and the load race the lock fix closes."""
+    """An unwrapped call in an async route reintroduces the blocking bug and the load race."""
     routes_dir = _REPO_ROOT / "studio" / "backend" / "routes"
     offenders = []
     pattern = re.compile(r"\b\w+\.detect_audio_type\s*\(")
@@ -587,7 +571,6 @@ def test_no_other_async_route_calls_detect_audio_type_unwrapped():
 
 
 def test_load_response_under_2s_with_fast_shim():
-    """Regression budget: fast shim must complete /probe in <2 s."""
     with FakeLlamaServer(tok_delay = 0.0, detok_delay = 0.0) as shim:
         backend = _make_backend(shim.port)
         app = _build_app(backend, wrap_in_thread = True)
@@ -601,7 +584,6 @@ def test_load_response_under_2s_with_fast_shim():
 
 
 def test_repeated_loads_bounded_total_time():
-    """Five sequential /probe calls finish under 10 s, guarding against per-call leaks."""
     with FakeLlamaServer(tok_delay = 0.05, detok_delay = 0.05) as shim:
         backend = _make_backend(shim.port)
         app = _build_app(backend, wrap_in_thread = True)
@@ -616,7 +598,6 @@ def test_repeated_loads_bounded_total_time():
 
 
 def test_response_is_valid_browser_parseable_json():
-    """The fix must not change the response shape a browser sees (valid JSON, expected keys)."""
     import json as _json
 
     with FakeLlamaServer(tok_delay = 0.0, detok_delay = 0.0) as shim:
@@ -634,7 +615,6 @@ def test_response_is_valid_browser_parseable_json():
 
 
 def test_response_shape_matches_pre_fix_for_no_match():
-    """Sync and threaded paths return identical bodies for the no-match scenario."""
     import json as _json
     with FakeLlamaServer(
         detok_map = {128258: "abc", 128259: "def"},
@@ -663,7 +643,6 @@ def test_response_shape_matches_pre_fix_for_no_match():
 
 
 def test_client_disconnect_during_probe_does_not_crash_server():
-    """A client disconnect mid-probe must not crash the server; /health still responds."""
     with FakeLlamaServer(tok_delay = 0.5, detok_delay = 0.5) as shim:
         backend = _make_backend(shim.port)
         app = _build_app(backend, wrap_in_thread = True)

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LFM3-Audio / -Omni on the transformers backend: spoken replies (the MLX contract from #15889)
-and reading text aloud through the chat model's TTS mode."""
-
 import asyncio
 import base64
 import importlib

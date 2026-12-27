@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A spilled Gemma 4 on one 8 GB NVIDIA card: the KV cache starts small and the expert cache gets the rest."""
-
 from __future__ import annotations
 
 import sys
@@ -158,7 +156,7 @@ def test_planned_launches(tmp_path):
     new = [r + "lend_auto" for r in (r32, r64, r16)] + [
         r64 + p for p in profiles if p != "lend_auto"
     ]
-    # 32 GB of RAM can only memory-map these experts: their uploads are too slow, so today's plan stays.
+    # 32 GB of RAM can only mmap these experts, whose uploads are too slow to change the plan.
     lends = (r64 + "lend_auto",)
     on, off = H.plan_variants(tmp_path, [(new, {}), (new, {SWITCH: "0"})], profiles)
     for cell in lends:
@@ -170,7 +168,6 @@ def test_planned_launches(tmp_path):
         assert (H.flag(argv, "--ubatch-size"), H.flag(argv, "--batch-size")) == ("1120", "2240")
         assert not H.flag(argv0, "--batch-size")
         assert H.flag(argv, "--fit-target") == str(lc._GEMMA_SMALL_CARD_FIT_TARGET_MIB), summ
-        # Same context and drafter, and a prompt cache that still holds a chat.
         assert H.flag(argv, "--moe-cache-mib") != H.flag(argv0, "--moe-cache-mib")
         assert LEND not in row0["env_added"]
         for name in ("-c", "--spec-type", "--ubatch-size", "--parallel"):
@@ -181,3 +178,28 @@ def test_planned_launches(tmp_path):
             continue
         assert LEND not in on[cell][0]["env_added"], cell
         assert on[cell][2] == off[cell][2], cell
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_picked_q8_keeps_gemma_lending(tmp_path):
+    prefix = CELL.format(4, 64)
+    auto = {"pin_oi_lib": True}
+    profiles = {}
+    for name, own in {"": {}, "_8000": {"free_mib": 8000}, "_slow_link": {"width": 4}}.items():
+        profiles["automatic" + name] = {**auto, **own}
+        profiles["picked" + name] = {**auto, **own, "kv": "q8_0"}
+    cells = [prefix + name for name in profiles]
+    before, after = H.plan_variants(
+        tmp_path, [(cells, {lc._AS_AUTO_ENV: "0"}), (cells, {})], profiles
+    )
+
+    def ctx(plan):
+        return int(H.flag(plan[2], "-c"))
+
+    assert ctx(before[prefix + "picked"]) < 2 * lc._KV_LEND_CELLS
+    for name in ("", "_8000"):
+        assert ctx(before[prefix + "picked" + name]) < ctx(after[prefix + "picked" + name])
+        assert after[prefix + "picked" + name][0]["env_added"][LEND] == "8192"
+    for name in ("", "_8000", "_slow_link"):
+        picked, automatic = after[prefix + "picked" + name], after[prefix + "automatic" + name]
+        assert picked[2] == automatic[2] and picked[1] == automatic[1], name

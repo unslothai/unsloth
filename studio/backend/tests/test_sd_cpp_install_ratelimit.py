@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The pinned sd.cpp prebuilt installs when the GitHub releases API is rate limited or unreachable."""
+"""The pinned sd.cpp prebuilt installs when the releases API is rate limited or unreachable."""
 
 from __future__ import annotations
 
@@ -112,7 +112,7 @@ def test_failed_api_installs_pin_from_direct_url(tmp_path, monkeypatch, host, ma
 
 def test_failed_api_with_sha_mismatch_still_refuses(tmp_path, monkeypatch, host):
     _api_fails(monkeypatch, lambda url: _rate_limited(url))
-    # The shipped digest is the real asset's; the fake download does not match it.
+    # The shipped digest is the real asset's, so the fake download mismatches.
     with pytest.raises(RuntimeError, match = "sha256 mismatch"):
         sdmod.install(install_dir = tmp_path / "sd")
     assert sdmod._locate_sd_cli(tmp_path / "sd") is None
@@ -165,7 +165,6 @@ def test_working_api_path_is_unchanged(tmp_path, monkeypatch, host):
 
 
 def test_404_pin_does_not_use_the_shipped_list(monkeypatch, host):
-    """A pin the API says is gone keeps the existing 404 ladder (upstream, then latest)."""
     seen = []
 
     def fake_fetch(
@@ -200,7 +199,7 @@ def test_no_shipped_list_for_other_tags_or_repos(monkeypatch, host):
 
 
 def test_shipped_list_covers_the_pin():
-    """Bumping DEFAULT_TAG without refreshing the shipped asset list fails here."""
+    """Bumping DEFAULT_TAG requires refreshing the shipped asset list."""
     table = sdmod.PINNED_RELEASE_ASSETS[sdmod.DEFAULT_TAG]
     assert _LINUX_CPU in table and sdmod.SD_MANIFEST_ASSET in table
     for sys_name, machine, acc in [
@@ -217,7 +216,7 @@ def test_shipped_list_covers_the_pin():
 
 
 def test_print_asset_stdout_is_only_the_asset_name(monkeypatch, capsys, host):
-    """Scripts capture --print-asset stdout as the filename: the fallback note belongs on stderr."""
+    """Scripts capture --print-asset stdout as the filename, so notes go to stderr."""
     _api_fails(monkeypatch, lambda url: _rate_limited(url, 429))
     assert sdmod.main(["--print-asset"]) == 0
     captured = capsys.readouterr()
@@ -227,7 +226,6 @@ def test_print_asset_stdout_is_only_the_asset_name(monkeypatch, capsys, host):
 
 
 def test_missing_mirror_archive_continues_to_upstream(tmp_path, monkeypatch, host):
-    """Mirror API 503 and its direct archive 404: the upstream rung still installs, as before the shipped list."""
     up_tag = sdmod.upstream_tag_for(sdmod.DEFAULT_TAG)
     up_name = f"sd-{up_tag}-bin-Linux-Ubuntu-22.04-x86_64.zip"
     seen = []

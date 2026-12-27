@@ -29,7 +29,6 @@ export function roleLabel(role: string): string {
   if (knownLabel) {
     return knownLabel;
   }
-  // Imported role strings go into a heading: strip line breaks and markup characters.
   const label = role.replace(/[\s]+/g, " ").replace(/[<>&\\[\]`*_#]/g, "").trim();
   return label.length > 0
     ? `${label[0]?.toUpperCase()}${label.slice(1)}`
@@ -56,15 +55,14 @@ const LINE_BREAK_PATTERN = /[\r\n]/;
 const AUDIO_DATA_URI_PATTERN = /<audio-player\s+src="data:[^"]*"\s*\/>/g;
 // Match both ends, or quoted details in reasoning would spend this block's closer.
 const DETAILS_TAG_PATTERN = /<(\/?)(details)((?:\s[^>]*)?)>/gi;
-// Each message closes the HTML it opened, since a browser keeps reading an open element.
-// Best-effort line scanner over a fixed tag set; the export is not a security boundary.
+// Best-effort closing of open HTML per message; not a security boundary.
 const FENCE_LINE_PATTERN = /^( {0,3})(`{3,}|~{3,})([\s\S]*)$/;
 const INDENTED_CODE_PATTERN = /^(?: {4}|\t)/;
-// Leading capture instead of lookbehind: Safari < 16.4 cannot parse lookbehind.
+// No lookbehind: Safari < 16.4 cannot parse it.
 const CODE_SPAN_PATTERN = /(^|[^`])(`+)(?!`)[\s\S]*?\2(?!`)/g;
 const TAG_OPEN_PATTERN = /^<(\/?)([A-Za-z][^\s/>]*)/;
 const BLOCKQUOTE_PATTERN = /^(?: {0,3}>)+/;
-// CommonMark 6.3: an angle-bracket link destination is a url, not an element.
+// CommonMark 6.3: <url> link destinations are not elements.
 const LINK_DESTINATION_PATTERN = /\]\(\s*<[^<>]*>/g;
 const IMAGE_DESCRIPTION_PATTERN = /!\[[^\]]*\]/g;
 const OPEN_RUN_PATTERN = /(^|[^`])(`+)(?!`)/;
@@ -80,16 +78,15 @@ function runClosesLater(lines: readonly string[], from: number, run: string): bo
   }
   return false;
 }
-// Comments, PIs and cdata run to their own terminator, so an open one swallows the file.
+// Unterminated comments, PIs and CDATA would swallow the rest of the file.
 const LITERAL_BLOCKS = [
   { opener: "<!--", terminator: "-->", ownLine: false },
   { opener: "<?", terminator: "?>", ownLine: true },
   { opener: "<![CDATA[", terminator: "]]>", ownLine: true },
 ] as const;
 const CLOSED_LITERAL_PATTERN = /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>/g;
-// Nothing closes plaintext; only the opener can be undone.
 const UNCLOSABLE_ELEMENTS: ReadonlySet<string> = new Set(["plaintext"]);
-// Containers need a blank line before their closer or it reads as a lazy continuation.
+// Containers need a blank line before the closer, else it is a lazy continuation.
 const CONTAINER_ELEMENTS: ReadonlySet<string> = new Set(["details", "select"]);
 const RAW_TEXT_ELEMENTS: ReadonlySet<string> = new Set([
   "iframe",
@@ -101,7 +98,6 @@ const RAW_TEXT_ELEMENTS: ReadonlySet<string> = new Set([
   "title",
   "xmp",
 ]);
-// CommonMark start condition 1: the block runs to the end tag.
 const CONDITION_1_ELEMENTS: ReadonlySet<string> = new Set([
   "pre",
   "script",
@@ -151,7 +147,6 @@ function closeOpenBlocks(text: string): string {
       line = " ".repeat(consumed) + line.slice(consumed);
       block = null;
     }
-    // Blank the quote marker rather than slicing, so columns stay intact.
     const marker = BLOCKQUOTE_PATTERN.exec(line)?.[0] ?? "";
     const content = line.slice(marker.length);
     if (fence !== null && fence.quoted && marker === "") fence = null;
@@ -182,7 +177,7 @@ function closeOpenBlocks(text: string): string {
       line = " ".repeat(consumed) + line.slice(consumed);
       span = "";
     }
-    // Every substitution below preserves length, so columns still map to the original.
+    // Substitutions below must preserve length so columns map to the original.
     let prose = line
       .replace(BLOCKQUOTE_PATTERN, (marker) => " ".repeat(marker.length))
       .replace(CODE_SPAN_PATTERN, (span: string, lead: string) =>
@@ -263,7 +258,7 @@ function closeOpenBlocks(text: string): string {
     }
   }
 
-  // An unfinished tag cannot be closed, only neutralised; apply last first so columns hold.
+  // Apply escapes last first so columns hold.
   escapes.push(...unfinished);
   escapes.sort((a, b) => b.part - a.part || b.column - a.column);
   for (const { part, column } of escapes) {
@@ -274,7 +269,7 @@ function closeOpenBlocks(text: string): string {
   const eol = !text.includes("\n") && text.includes("\r") ? "\r" : "\n";
   let out = parts.join("");
   if (block !== null) out += block.ownLine ? `${eol}${block.terminator}` : block.terminator;
-  // Indented to the opener's column: at column zero the closer would end its list.
+  // Indent to the opener: at column zero the closer would end its list.
   if (fence !== null && !fence.quoted) out += `${eol}${fence.indent}${fence.run}`;
   for (let index = open.length - 1; index >= 0; index -= 1) {
     const name = open[index] as string;
@@ -312,11 +307,19 @@ function escapeMarkdownLabel(value: string): string {
   return value.replace(/[\r\n]+/g, " ").replace(/([\\[\]*`<])/g, "\\$1");
 }
 
-// Escape only entity-opening &, as &amp;: CommonMark decodes entities and can redirect the link.
+// HTML and PDF read `\[` and `$` as maths.
+function encodeMarkdownLabel(value: string): string {
+  return value
+    .replace(/[\r\n]+/g, " ")
+    .replace(/[\\*`<]/g, "\\$&")
+    .replace(/[[\]$]/g, (character) => `&#${character.charCodeAt(0)};`);
+}
+
+// CommonMark decodes entities, which can redirect a link.
 const ENTITY_REFERENCE_PATTERN =
   /&(?=(?:[A-Za-z][A-Za-z0-9]{1,31}|#\d{1,7}|#[Xx][0-9A-Fa-f]{1,6});)/g;
 
-function escapeMarkdownDestination(url: string): string {
+export function escapeMarkdownDestination(url: string): string {
   return url
     .replaceAll("<", "%3C")
     .replaceAll(">", "%3E")
@@ -346,9 +349,13 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function renderValue(label: string, value: unknown): string[] {
+function renderValue(
+  label: string,
+  value: unknown,
+  escapeLabel: typeof escapeMarkdownLabel,
+): string[] {
   if (value === undefined) return [];
-  const escapedLabel = escapeMarkdownLabel(label);
+  const escapedLabel = escapeLabel(label);
   if (value === null || typeof value !== "object") {
     const text = typeof value === "string" ? value : String(value);
     if (LINE_BREAK_PATTERN.test(text))
@@ -361,7 +368,10 @@ function renderValue(label: string, value: unknown): string[] {
   ];
 }
 
-function renderBlock(block: ConversationMarkdownBlock): string {
+function renderBlock(
+  block: ConversationMarkdownBlock,
+  escapeLabel: typeof escapeMarkdownLabel,
+): string {
   if (block.kind === "text") {
     return block.text.trim() ? closeOpenBlocks(block.text) : "";
   }
@@ -373,24 +383,24 @@ function renderBlock(block: ConversationMarkdownBlock): string {
     return `<details>\n<summary>thinking</summary>\n\n${text}\n\n</details>`;
   }
   if (block.kind === "attachment") {
-    return escapeMarkdownLabel(block.label);
+    return escapeLabel(block.label);
   }
   if (block.kind === "source") {
     const url = safeSourceUrl(block.url);
     return url
-      ? `**source:** [${escapeMarkdownLabel(block.title)}](<${url}>)`
+      ? `**source:** [${escapeLabel(block.title)}](<${url}>)`
       : `**source:** ${inlineCode(block.title)}`;
   }
   const parts: string[] = [`**tool call:** ${inlineCode(block.name)}`];
   if (isPlainObject(block.args)) {
     for (const [key, value] of Object.entries(block.args)) {
-      parts.push(...renderValue(key, value));
+      parts.push(...renderValue(key, value, escapeLabel));
     }
   } else if (block.args !== undefined) {
-    parts.push(...renderValue("args", block.args));
+    parts.push(...renderValue("args", block.args, escapeLabel));
   }
   if (block.result !== undefined) {
-    parts.push(...renderValue("result", block.result));
+    parts.push(...renderValue("result", block.result, escapeLabel));
   }
   return parts.join("\n\n");
 }
@@ -421,7 +431,7 @@ function withoutInlineDataBytes(
   };
 }
 
-// Gemini stashes the raw part (with base64 bytes) in args.google.native_part; drop the bytes.
+// Gemini stashes base64 bytes in args.google.native_part.
 function withoutNativePartBytes(args: unknown): unknown {
   if (!isPlainObject(args) || !isPlainObject(args.google)) return args;
   const google = args.google;
@@ -504,15 +514,16 @@ export function contentBlocksToMarkdownBlocks(
 
 export function renderConversationBlocks(
   blocks: readonly ConversationMarkdownBlock[],
-  format: "markdown" | "pdf" = "markdown",
+  format: "markdown" | "html" | "pdf" = "markdown",
 ): string {
+  const escapeLabel = format === "markdown" ? escapeMarkdownLabel : encodeMarkdownLabel;
   return blocks
     .map((block) => {
       if (format === "pdf") {
         if (block.kind === "thinking") return "";
         if (block.kind === "tool-call") return `(Calling tool ${inlineCode(block.name)})`;
       }
-      return renderBlock(block);
+      return renderBlock(block, escapeLabel);
     })
     .filter((rendered) => rendered.length > 0)
     .join("\n\n");

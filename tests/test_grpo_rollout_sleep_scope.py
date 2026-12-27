@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Standby + tool-calling GRPO: TRL <= 1.20 sleeps the vLLM engine after every turn; the rollout sleep scope keeps it
-awake across the turns of one `_generate` and sleeps it once at the end. CPU only: `_grpo_tool_loop.py` is loaded by
-path (no `unsloth` import), the engine and TRL's VLLMGeneration are stubs that follow TRL 1.20's generate."""
-
 from __future__ import annotations
 
 import ast
@@ -30,8 +26,6 @@ def _load_tool_loop():
 
 
 class _LLM:
-    """vLLM LLM stub: tracks whether the KV cache is mapped and refuses to generate while asleep."""
-
     def __init__(self):
         self.asleep = False
         self.sleeps = []
@@ -65,7 +59,7 @@ class _LLM:
 
 
 class VLLMGeneration:
-    """TRL 1.20 colocate shape: wake via sync_weights when the weights slept, wake the KV cache, generate, sleep."""
+    """TRL 1.20 colocate shape."""
 
     mode = "colocate"
     enable_sleep_mode = True
@@ -93,8 +87,6 @@ class VLLMGeneration:
 
 
 class VLLMGenerationOncePerRollout(VLLMGeneration):
-    """Later TRL: generate no longer sleeps, the trainer calls `sleep()` once per rollout."""
-
     def generate(self, prompts):
         if self._llm_weights_sleeping:
             self.sync_weights()
@@ -107,7 +99,7 @@ class VLLMGenerationOncePerRollout(VLLMGeneration):
 
 def _trainer(vg_cls = VLLMGeneration, **attrs):
     llm = _LLM()
-    llm.asleep = True  # asleep since the last training step
+    llm.asleep = True
     trainer = types.SimpleNamespace(
         use_vllm = True, tools = [lambda x: x], rollout_func = None, vllm_generation = vg_cls(llm)
     )
@@ -129,7 +121,6 @@ def _rollout(
 @pytest.fixture
 def mod(monkeypatch):
     monkeypatch.delenv("UNSLOTH_VLLM_SLEEP_ONCE_PER_ROLLOUT", raising = False)
-    # No Unsloth Zoo keep-awake helpers unless a test installs them.
     monkeypatch.setitem(sys.modules, "unsloth_zoo", types.ModuleType("unsloth_zoo"))
     monkeypatch.setitem(
         sys.modules, "unsloth_zoo.vllm_utils", types.ModuleType("unsloth_zoo.vllm_utils")
@@ -150,10 +141,9 @@ def test_scope_sleeps_once_at_the_end_of_the_rollout(mod):
     vg = trainer.vllm_generation
     _rollout(mod, trainer)
     assert llm.calls == 4
-    assert llm.sleeps == [2]  # one real sleep, after the last turn
+    assert llm.sleeps == [2]
     assert vg.syncs == 1 and llm.wakes == 2  # only the first turn wakes (weights, then KV cache)
-    assert llm.asleep and vg._llm_weights_sleeping is True  # same end state as the per-turn sleep
-    # Every override is gone again: the class methods are back.
+    assert llm.asleep and vg._llm_weights_sleeping is True
     for name in ("sleep", "wake_up", "generate", "chat"):
         assert name not in vars(llm)
     assert "generate" not in vars(vg)
@@ -175,7 +165,7 @@ def test_engine_own_instance_sleep_is_restored(mod):
         own.append(kwargs.get("level", args[0] if args else 1))
         return _LLM.sleep(llm, *args, **kwargs)
 
-    llm.sleep = counting_sleep  # Unsloth puts an instance wrapper on the engine's sleep
+    llm.sleep = counting_sleep  # Unsloth wraps the engine's sleep per instance
     _rollout(mod, trainer)
     assert own == [2] and llm.sleep is counting_sleep
 
@@ -231,7 +221,7 @@ def test_scope_is_a_no_op_where_it_does_not_apply(mod, monkeypatch, case):
         with mod.rollout_sleep_scope(trainer):
             inner_before = dict(vars(llm))
             with mod.rollout_sleep_scope(trainer):
-                assert dict(vars(llm)) == inner_before  # the inner scope adds nothing
+                assert dict(vars(llm)) == inner_before
         return
     _rollout(mod, trainer)
     expected = {"no_standby": [], "trl_sleeps_once": []}.get(case, [2, 2, 2, 2])
@@ -239,9 +229,7 @@ def test_scope_is_a_no_op_where_it_does_not_apply(mod, monkeypatch, case):
 
 
 def test_rollout_end_sleep_is_the_owner_call_zoo_keep_awake_expects(mod, monkeypatch):
-    """Unsloth Zoo's keep-awake only skips a sleep issued by the call that ran the rollout's generate. The deferred
-    sleep runs after that frame is gone, so the scope records its own call as the rollout caller; check it against
-    the zoo's real `_standby_owner_call` (loaded from source) and that the shape is the largest turn."""
+    """Zoo's keep-awake skips only a sleep from the rollout's caller, so deferred sleep records it."""
     spec = importlib.machinery.PathFinder.find_spec("unsloth_zoo")
     if spec is None or not spec.submodule_search_locations:
         pytest.skip("unsloth_zoo not on the path")
@@ -273,13 +261,11 @@ def test_rollout_end_sleep_is_the_owner_call_zoo_keep_awake_expects(mod, monkeyp
 
     llm.sleep = zoo_like_sleep
     _rollout(mod, trainer, turns = 3)
-    # Per-dimension maximum over turns: 2 rows, the third turn's prompt (30 tokens), 5 completion tokens.
+    # Per-dimension max over turns: (rows, prompt tokens, completion tokens).
     assert seen == [(True, (2, 30, 5))]
 
 
 def test_rollout_shape_never_undercounts_a_turn(mod):
-    """A turn whose longest prompt and longest completion sit on different rows: the shape keeps each maximum, so
-    the keep-awake size (rows * (prompt + completion)) is never below that turn's own size."""
     outputs = [
         types.SimpleNamespace(
             prompt_token_ids = [0] * 1000, outputs = [types.SimpleNamespace(token_ids = [1] * 10)]
@@ -322,6 +308,5 @@ def test_gate_matches_real_trl_sources(mod):
         }
         sleeps_in_generate = "self.llm.sleep(" in methods["generate"]
         gated = mod._sleeps_per_call("sleep" in methods, methods["generate"])
-        # On per-turn TRL the scope applies; on TRL with VLLMGeneration.sleep it must stay off.
         assert gated == (sleeps_in_generate and "sleep" not in methods), tree_dir
         print(tree_dir, "per-turn sleep:", gated)

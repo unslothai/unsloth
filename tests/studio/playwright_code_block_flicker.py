@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Code-block flicker when a stream finalizes, from the 200px contain-intrinsic-size fallback."""
-
 from __future__ import annotations
 
 import json

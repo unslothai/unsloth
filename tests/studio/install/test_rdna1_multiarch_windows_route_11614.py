@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""gfx1010/1011/1012 on Windows route to AMD's multi-arch index, pinned below the torch ceiling."""
 
 import importlib.util
 import re
@@ -49,16 +48,15 @@ class TestPackageSpecs:
         assert audio_spec == f"torchaudio=={stack_mod._ROCM_MULTIARCH_TORCHAUDIO_VERSION}+{tag}"
 
     def test_the_pin_is_a_release_tag_not_a_nightly(self):
-        """A nightly tag (rocmX.Y.ZaYYYYMMDD) moves under users."""
+        """A nightly tag moves under users."""
         assert re.fullmatch(r"rocm\d+\.\d+\.\d+", stack_mod._ROCM_MULTIARCH_TAG)
 
     def test_the_pin_avoids_the_windows_build_with_broken_fused_attention(self):
-        """rocm7.14.1 Windows wheels ship an AOTriton 0.12 runtime with 0.13 kernel images, so every
-        flash / memory-efficient SDPA call fails with hipErrorInvalidValue (ROCm/TheRock#7992, #7315)."""
+        """rocm7.14.1 Windows wheels fail fused SDPA with hipErrorInvalidValue (ROCm/TheRock#7992, #7315)."""
         assert stack_mod._ROCM_MULTIARCH_TAG != "rocm7.14.1"
 
     def test_the_pin_sits_inside_the_windows_torch_window(self):
-        """install.ps1 applies torch<2.12.0 everywhere else on Windows."""
+        """install.ps1 applies torch<2.12.0 elsewhere on Windows."""
         major, minor, _ = (int(x) for x in stack_mod._ROCM_MULTIARCH_TORCH_VERSION.split("."))
         assert (major, minor) < (2, 12)
         assert (
@@ -66,7 +64,6 @@ class TestPackageSpecs:
         )
 
     def test_other_arches_keep_their_specs(self, monkeypatch):
-        """Since #11815 every RDNA arch takes the multi-arch pin by default."""
         monkeypatch.delenv("UNSLOTH_ROCM_WINDOWS_MIRROR", raising = False)
         monkeypatch.delenv("UNSLOTH_ROCM_WINDOWS_MULTIARCH_MIRROR", raising = False)
         monkeypatch.setattr(stack_mod, "_ROCM_WINDOWS_INDEX_BASE", "https://repo.amd.com/rocm/whl")
@@ -114,7 +111,6 @@ class TestIndexResolution:
         )
 
     def test_rdna2_resolves_to_its_family_only_under_a_family_mirror(self, monkeypatch):
-        """#11815 moved RDNA 2 onto the multi-arch index."""
         monkeypatch.delenv("UNSLOTH_ROCM_WINDOWS_MIRROR", raising = False)
         monkeypatch.delenv("UNSLOTH_ROCM_WINDOWS_MULTIARCH_MIRROR", raising = False)
         monkeypatch.setattr(stack_mod, "_ROCM_WINDOWS_INDEX_BASE", "https://repo.amd.com/rocm/whl")
@@ -138,8 +134,6 @@ class TestIndexResolution:
 
     @pytest.mark.parametrize("arch", _RDNA1)
     def test_the_two_card_picker_counts_rdna1_as_having_wheels(self, arch):
-        """_dedup_pick decides "has wheels" by asking the resolver, so an RX 5700 XT next to
-        an iGPU is no longer deposed to CPU torch."""
         assert stack_mod._is_windows_multiarch_gfx(arch)
         assert stack_mod._windows_rocm_index_url(arch) is not None
 
@@ -208,9 +202,6 @@ class TestNameTables:
 
 
 class TestPowerShellMirrorsThePin:
-    """install.ps1 and setup.ps1 install torch themselves (the python stack only repairs),
-    so they carry the same route. Read as text: the parity is the point."""
-
     @pytest.mark.parametrize("path", [_INSTALL_PS1, _SETUP_PS1], ids = lambda p: p.name)
     def test_same_arches_and_same_tag(self, path):
         src = path.read_text(encoding = "utf-8")
@@ -232,8 +223,6 @@ class TestPowerShellMirrorsThePin:
 
 
 class TestTheWindowsRepairSiteRunsForRdna1:
-    """Update repair gives gfx1010 on CPU torch the multi-arch trio, end to end for a _bare_gfx bug."""
-
     def test_a_gfx1010_host_on_cpu_torch_installs_the_multiarch_trio(self, monkeypatch):
         from unittest.mock import MagicMock, patch
 
@@ -251,7 +240,6 @@ class TestTheWindowsRepairSiteRunsForRdna1:
             patch.object(stack_mod, "_has_usable_nvidia_gpu", return_value = False),
             patch.object(stack_mod, "_detect_windows_gfx_arch", return_value = "gfx1010"),
             patch.object(stack_mod, "_installed_rocm_wheel_family", return_value = None),
-            patch.object(stack_mod, "_install_bnb_windows_rocm", return_value = True),
             patch.object(stack_mod, "pip_install_try", pip_try),
             patch("subprocess.run", return_value = probe),
         ):
@@ -268,7 +256,7 @@ class TestTheWindowsRepairSiteRunsForRdna1:
     def test_a_per_family_rocm_torch_without_the_device_pack_is_replaced(
         self, pack_missing, installs, monkeypatch
     ):
-        # A gfx103X ROCm build imports but has no gfx1010 kernels; the per-family check has no RDNA 1 key.
+        # A gfx103X ROCm build imports but lacks gfx1010 kernels; the per-family check has no RDNA 1 key.
         from unittest.mock import MagicMock, patch
 
         _mark = stack_mod._TORCH_PROBE_MARKER
@@ -289,7 +277,6 @@ class TestTheWindowsRepairSiteRunsForRdna1:
             patch.object(
                 stack_mod, "_multiarch_device_pack_installed", return_value = not pack_missing
             ),
-            patch.object(stack_mod, "_install_bnb_windows_rocm", return_value = True),
             patch.object(stack_mod, "pip_install_try", pip_try),
             patch("subprocess.run", return_value = probe),
         ):
@@ -323,7 +310,6 @@ class TestTheWindowsRepairSiteRunsForRdna1:
             patch.object(stack_mod, "_has_usable_nvidia_gpu", return_value = False),
             patch.object(stack_mod, "_detect_windows_gfx_arch", return_value = "gfx1151"),
             patch.object(stack_mod, "_multiarch_device_pack_installed", return_value = True),
-            patch.object(stack_mod, "_install_bnb_windows_rocm", return_value = True),
             patch.object(stack_mod, "pip_install_try", pip_try),
             patch("subprocess.run", return_value = probe),
         ):
@@ -368,9 +354,6 @@ class TestTheWindowsRepairSiteRunsForRdna1:
 
 
 class TestRdna1CountsAsCoveredEverywhereItIsRouted:
-    """Two gates outside the route itself decided RDNA 1 was uncovered: the backend's
-    repairability check and setup.ps1's pre-Intel "AMD gets GPU wheels" gate."""
-
     @pytest.mark.parametrize("name,expected", _RDNA1_NAMES)
     def test_the_backend_can_repair_an_rdna1_card_on_windows(self, name, expected, monkeypatch):
         import importlib.util as _ilu
