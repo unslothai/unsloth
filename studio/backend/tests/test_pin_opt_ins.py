@@ -3735,7 +3735,7 @@ def _gives_back(
 @pytest.mark.parametrize("free", [10600, 11705, 12800])
 def test_a_12_gb_card_gives_the_expert_cache_its_memory_back(tmp_path, linux, free, sm):
     assert _gives_back(tmp_path, gpu_free_mib = (free,), cuda_sm = sm) == GIVES_BACK
-    for ctx in ("65536", "98304"):  # set by hand
+    for ctx in ("65536", "98304"):
         assert _gives_back(tmp_path, gpu_free_mib = (free,), cuda_sm = sm, ctx = ctx) == GIVES_BACK
 
 

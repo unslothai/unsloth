@@ -257,7 +257,7 @@ def test_q4_leaves_room_beside_its_prompt_groups(tmp_path, monkeypatch):
 
     assert room() == {pool: "384", graphs: "384"}
     assert room(ubatch = "2048") == room()  # no desktop on the card: 140 -> 376 MiB free
-    for ctx in (65536, 98304):  # set by hand
+    for ctx in (65536, 98304):
         assert room(ctx = ctx) == room()
     assert not room(ctx = 65535) and not room(ctx = 131328)
     assert not room(quant = "UD-IQ3_XXS") and not room(ubatch = "1024")
@@ -540,7 +540,7 @@ def test_a_shorter_context_set_by_hand_keeps_autos_prompt_settings(tmp_path):
         assert auto["LLAMA_MOE_LAYER_MAJOR_POOL_MIB"] == "384"
         assert env[f"{name}_65536"] == env[f"{name}_98304"] == auto
         assert "LLAMA_MOE_PROMPT_CHAIN" not in env[f"{name}_49152"]
-    for ctx in ("65536", "98304"):  # and the arguments but for the context
+    for ctx in ("65536", "98304"):
         short, auto = (plans[f"{cell}50_{c}"][0]["argv"] for c in (ctx, 0))
         assert H.normalize([x.replace(ctx, "131072") for x in short], None) == H.normalize(
             auto, None
