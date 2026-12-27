@@ -5716,11 +5716,12 @@ export function ChatPage({
     };
     apply();
   };
+  const paneSurfaces = ".aui-thread-root, .unsloth-composer-shell, .character-stage, .character-novel-figures";
   const focusMainPane = (event: { target: EventTarget }) => {
-    if (event.target instanceof Element && event.target.closest(".aui-thread-root, .unsloth-composer-shell")) requestPane(false);
+    if (event.target instanceof Element && event.target.closest(paneSurfaces)) requestPane(false);
   };
   const blockInactiveAction = (event: React.SyntheticEvent) => {
-    if (!(event.target instanceof Element) || !event.target.closest(".aui-thread-root, .unsloth-composer-shell")) return;
+    if (!(event.target instanceof Element) || !event.target.closest(paneSurfaces)) return;
     if (event.target.closest(COMPOSER_INPUT_SELECTOR)) return;
     if (event.type === "keydown" && (event as ReactKeyboardEvent).key !== "Enter") return;
     event.preventDefault();

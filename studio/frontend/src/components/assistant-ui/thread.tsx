@@ -6440,11 +6440,12 @@ const Composer: FC<{
             ?.dispatched)
       ) {
         stopQueue();
+        stopRecoveredRun(threadListItemRemoteId);
       }
     };
     window.addEventListener("keydown", pauseOnEscape, true);
     return () => window.removeEventListener("keydown", pauseOnEscape, true);
-  }, [aui, escapeCancels, promptQueueThreadIds, stopQueue]);
+  }, [aui, escapeCancels, promptQueueThreadIds, stopQueue, threadListItemRemoteId]);
 
   useEffect(() => {
     if (
@@ -6703,7 +6704,7 @@ const Composer: FC<{
                     : (characterPlaceholder ?? t("chatComposer.placeholder"))
                 }
                 ref={composerSurfaceRef}
-                data-type-to-activate="composer"
+                data-type-to-activate={inactivePane ? undefined : "composer"}
                 className="aui-composer-input unsloth-composer-input"
                 minRows={1}
                 maxRows={maxRows}
