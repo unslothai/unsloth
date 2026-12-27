@@ -6,6 +6,7 @@ from .. import _fp8_copies
 from .._fp8_adapter import ADAPTER_BASE_RECORD, FP8_SOURCE_FILE, resolve_adapter_fp8_base
 from ..fsdp2_launch import fsdp_version_from_env
 from ._cache_kwarg import get_cache_kwarg
+from ._load_env import remember_load_env
 import hashlib
 import json
 import importlib
@@ -7671,22 +7672,47 @@ def _note_offline_retry(error, retry_error):
         pass
 
 
-# If these stay set, a later load of another family gets float32 norms beside 16 bit projections and fails.
-LOAD_SCOPED_ENV_VARS = ("UNSLOTH_HIGH_PRECISION_LAYERNORM",)
+# If left set past their load, they give the next model family wrong dtypes or uncompiled training.
+LOAD_SCOPED_ENV_VARS = (
+    "UNSLOTH_HIGH_PRECISION_LAYERNORM",
+    "UNSLOTH_FORCE_CUSTOM_DTYPE",
+    "UNSLOTH_COMPILE_DISABLE",
+    "UNSLOTH_DISABLE_STATIC_GENERATION",
+)
+# The loaded model still reads these, so the next load restores them: {name: (before, after)}.
+_LAST_LOAD_ENV = {}
+_NEXT_LOAD_RESETS = (
+    "UNSLOTH_FORCE_FLOAT32",
+    "UNSLOTH_ENABLE_FULL_FINETUNING",
+    "UNSLOTH_BFLOAT16_MIXED_PRECISION",
+)
+
+
+def _put_env(name, value):
+    if value is None:
+        os.environ.pop(name, None)
+    else:
+        os.environ[name] = value
 
 
 def _restore_load_scoped_env(fn):
     @functools.wraps(fn)
     def _wrapper(*args, **kwargs):
+        for name, (before, after) in _LAST_LOAD_ENV.items():
+            if os.environ.get(name) == after:
+                _put_env(name, before)
+        _LAST_LOAD_ENV.clear()
         saved = {name: os.environ.get(name) for name in LOAD_SCOPED_ENV_VARS}
+        kept = {name: os.environ.get(name) for name in _NEXT_LOAD_RESETS}
         try:
-            return fn(*args, **kwargs)
+            result = fn(*args, **kwargs)
+            remember_load_env(result[0] if isinstance(result, tuple) else result, saved)
+            return result
         finally:
             for name, value in saved.items():
-                if value is None:
-                    os.environ.pop(name, None)
-                else:
-                    os.environ[name] = value
+                _put_env(name, value)
+            for name, value in kept.items():
+                _LAST_LOAD_ENV[name] = (value, os.environ.get(name))
 
     return _wrapper
 
