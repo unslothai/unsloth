@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import asyncio
 import importlib.util
+import json
 import os
 import shutil
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -468,3 +471,147 @@ def test_the_worker_config_keeps_the_gguf_snapshot_pin_on_resume(tmp_path):
     (model / "Qwen4-35B-A3B-Q4_K_M.gguf").unlink()
     with pytest.raises(ExactResumeResourcesUnavailable):
         _apply_cache_pins({**resumed, "model_snapshot_path": str(model)})
+
+
+_KEPT_ON_RESUME = (
+    "gpu_ids",
+    "offload_layers",
+    "offload_vram_gb",
+    "offload_vram_gb_per_device",
+    "offload_expert_lora_lower_rank",
+    "offload_optimizer_state",
+    "prefetch_depth",
+    "gguf_int8_base",
+)
+
+
+@pytest.mark.parametrize(
+    "settings, mode",
+    [
+        pytest.param({"parallel_mode": "auto"}, "ddp", id = "auto_ddp"),
+        pytest.param({"parallel_mode": "ddp", "gpu_ids": [1, 0]}, "ddp", id = "picked_gpus"),
+        pytest.param(
+            {"parallel_mode": "layer_split", "gpu_ids": [0, 1]}, "layer_split", id = "layer_split"
+        ),
+        pytest.param(
+            {
+                "offload_layers": 6,
+                "offload_vram_gb": 11.5,
+                "prefetch_depth": 3,
+                "gguf_int8_base": "off",
+                "gpu_ids": [1],
+            },
+            None,
+            id = "offload",
+        ),
+        pytest.param(
+            {
+                "offload_layers": "auto",
+                "offload_vram_gb_per_device": [10.0, None],
+                "offload_expert_lora_lower_rank": True,
+                "gpu_ids": [0, 1],
+            },
+            None,
+            id = "offload_per_gpu",
+        ),
+    ],
+)
+def test_a_resumed_gguf_run_starts_with_the_layout_and_offload_of_its_source(
+    tmp_path, monkeypatch, settings, mode
+):
+    from core.training import parallel_plan, training
+    from models.training import TrainingStartRequest
+
+    stored, model = _gguf_run(tmp_path)
+    route = _load_training_route()
+    captured: dict = {}
+    backend = SimpleNamespace(
+        current_job_id = None,
+        is_training_active = lambda: False,
+        start_training = lambda **kwargs: captured.update(kwargs) or True,
+    )
+    gpu = {"name": "Tesla T4", "total_gb": 14.7, "free_gb": 14.5}
+    host = {
+        "platform": "linux",
+        "device": "cuda",
+        "distributed_backend": "nccl",
+        "multi_process_reason": None,
+        "gpus": [{"index": index, **gpu} for index in (0, 1)],
+        "core": {"ddp": True, "fsdp2": True, "tp": True, "pp": True, "cp": True, "ep": False},
+        "torch": (2, 9),
+        "sm": 7,
+    }
+    sizes = {"held_bytes": 1024**3, "elements": 1024**3, "is_moe": False}
+
+    async def _inline(function, *args, **kwargs):
+        return function(*args, **kwargs)
+
+    for name, value in {
+        "get_training_backend": lambda: backend,
+        "cached_read_refused": lambda *a, **kw: False,
+        "load_model_defaults": lambda *a, **kw: {},
+        "_preflight_hf_dataset_request": lambda *a, **kw: None,
+        "_parent_mask_takes_gpu_ids": lambda: True,
+        "normalize_resume_output_dir": lambda path: path,
+        "can_resume_run": lambda run: True,
+        "get_resume_checkpoint_path": lambda path: f"{path}/checkpoint-4",
+    }.items():
+        monkeypatch.setattr(route, name, value)
+    monkeypatch.setattr(route.asyncio, "to_thread", _inline)
+    monkeypatch.setattr("utils.models.gguf_training.gguf_training_block_reason", lambda path: None)
+    monkeypatch.setattr(
+        "utils.transformers_version.gguf_training_transformers_ready", lambda path: (True, None)
+    )
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.setattr(parallel_plan, "detect_host", lambda **kw: host)
+    monkeypatch.setattr(parallel_plan, "gguf_packed_sizes", lambda path: sizes)
+    monkeypatch.setattr(training, "get_device", lambda: SimpleNamespace(value = "cuda"))
+    monkeypatch.setattr(
+        "core.inference.get_inference_backend", lambda: SimpleNamespace(active_model_name = None)
+    )
+    monkeypatch.setattr(
+        "core.export.get_export_backend",
+        lambda: SimpleNamespace(current_checkpoint = None, is_export_active = lambda: False),
+    )
+
+    def _worker_config(**payload):
+        captured.clear()
+        request = TrainingStartRequest(**payload)
+        response = asyncio.run(route.start_training(request, current_subject = "test-user"))
+        assert response.status == "queued", response
+        return training._build_training_worker_config(dict(captured))
+
+    source = _worker_config(
+        model_name = REPO,
+        training_type = "LoRA/QLoRA",
+        format_type = "alpaca",
+        hf_dataset = "org/dataset",
+        model_format = "gguf",
+        gguf_variant = Path(stored["gguf_file"]).name,
+        model_local_path = str(model.parents[1]),
+        **settings,
+    )
+    assert (source.get("parallel") or {}).get("mode") == mode
+    for key, value in settings.items():
+        assert key == "parallel_mode" or source[key] == value
+
+    config_json = json.loads(
+        json.dumps(_attest({**source, "dataset_snapshot_path": stored["dataset_snapshot_path"]}))
+    )
+    monkeypatch.setattr(
+        route,
+        "get_resumable_run_by_output_dir",
+        lambda path: {"id": "run", "model_name": REPO, "config_json": json.dumps(config_json)},
+    )
+    resumed = _worker_config(**{**config_json, "resume_from_checkpoint": "/outputs/run"})
+
+    assert resumed["resume_from_checkpoint"] == "/outputs/run/checkpoint-4"
+    assert resumed["gguf_file"] == source["gguf_file"]
+    assert {key: resumed[key] for key in _KEPT_ON_RESUME} == {
+        key: source[key] for key in _KEPT_ON_RESUME
+    }
+    if mode == "ddp":
+        layout = ("mode", "world_size", "gpu_ids", "spec", "launcher", "distributed_backend", "env")
+        assert {key: resumed["parallel"].get(key) for key in layout} == {
+            key: source["parallel"].get(key) for key in layout
+        }
