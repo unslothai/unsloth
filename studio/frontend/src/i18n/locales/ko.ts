@@ -3074,6 +3074,7 @@ export const ko = {
         moreModels: "더 많은 모델",
         pinMoreModels: "모델 더 고정하기",
         defaultTag: "기본값",
+        multilingualTag: "다국어 · 더 정확함",
         localModel: "로컬 모델",
         switched: "임베딩 모델을 {model}(으)로 설정했습니다",
         switchedNeedsDownload: "{model}이(가) 아직 다운로드되지 않았습니다",
@@ -3091,6 +3092,18 @@ export const ko = {
         deviceGpu: "GPU",
         deviceLocked: "{name}(으)로 설정됨.",
         deviceSaveError: "임베딩 장치를 변경할 수 없습니다",
+        rerank: {
+          label: "결과 재정렬",
+          description: "두 번째 소형 모델이 채팅이 읽기 전에 가장 잘 맞는 결과를 맨 앞에 배치합니다.",
+          hint:
+            "파일이 영어가 아니거나 거의 같은 내용의 구절이 많을 때 가장 도움이 됩니다. 질문마다 GPU에서는 약 1초, CPU에서는 약 10초가 더 걸립니다. 문서를 검색할 때 로드되고 몇 분 동안 사용하지 않으면 메모리에서 해제됩니다.",
+          downloadSize: "켜면 {size}를 다운로드합니다",
+          downloading: "다운로드 중: {total} 중 {done}",
+          unfinished: "다운로드가 완료되지 않았습니다.",
+          retry: "다시 시도",
+          loadError: "재정렬 설정을 불러올 수 없습니다",
+          saveError: "재정렬 설정을 저장할 수 없습니다",
+        },
       },
       storage: {
         sectionTitle: "저장소",
@@ -8678,6 +8691,7 @@ export const ko = {
       mlxHint: "이 모델이 동시에 디코딩하는 채팅 답변 수입니다(--parallel). 비워 두면 기본값을 사용합니다. 디코딩을 함께하는 답변들은 더 빨리 끝나지만, 각 답변은 실행되는 동안 자체 컨텍스트를 메모리에 유지하며 메모리에 맞게 수를 줄여 주는 기능은 없습니다. 메모리가 충분할 때만 늘리세요.",
       label: "병렬 슬롯",
       aria: "병렬 디코딩 슬롯",
+      inUse: "{value} 사용 중",
     },
     speculative: {
       label: "추측 디코딩",

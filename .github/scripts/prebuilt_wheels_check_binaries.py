@@ -4,10 +4,8 @@
 
 """Check every native extension in a wheel was built for the wheel's platform.
 
-An ARM runner can still run an emulated x64 Python or link with an x64 toolchain, and the wheel
-would be named for arm64 either way. This reads the machine field of each .so (ELF e_machine) and
-.pyd (PE/COFF Machine). On Linux it also bounds the newest GLIBC symbol version referenced, because
-a plain `linux_*` tag makes pip skip the glibc check a manylinux tag would have done.
+Reads the machine field of each .so and .pyd: an ARM runner can link x64 code. On Linux it also
+bounds the newest GLIBC symbol, which pip skips for a plain `linux_*` tag.
 
 Usage: prebuilt_wheels_check_binaries.py WHEEL PLATFORM [--max-glibc 2.35]
 """

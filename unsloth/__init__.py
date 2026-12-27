@@ -384,6 +384,14 @@ if _IS_MLX:
     except Exception:
         pass
     try:
+        from ._tokenizer_conversion import (
+            fix_transformers_repeated_tokenizer_conversion as _fix_tokenizer_conversion,
+        )
+        _fix_tokenizer_conversion()
+        del _fix_tokenizer_conversion
+    except Exception:
+        pass
+    try:
         from .import_fixes import fix_gemma4_string_tool_arguments as _fix_gemma4_tool_args
         _fix_gemma4_tool_args()
         del _fix_gemma4_tool_args
@@ -2485,6 +2493,14 @@ else:
             pass
 
     # Both backends: the CPU path never runs _gpu_init.
+    try:
+        from ._tokenizer_conversion import (
+            fix_transformers_repeated_tokenizer_conversion as _fix_tokenizer_conversion,
+        )
+        _fix_tokenizer_conversion()
+        del _fix_tokenizer_conversion
+    except Exception:
+        pass
     try:
         from .import_fixes import fix_transformers_deepseek_v41_native as _fix_dsv41
         _fix_dsv41()

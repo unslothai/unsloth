@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One-token attention: the kernel reads the cached length on the GPU, so one CUDA graph fits every length."""
+"""One-token attention: the kernel reads cached length on GPU, so one CUDA graph fits any length"""
 
 import torch
 
@@ -17,7 +17,6 @@ except Exception:
 
 __all__ = ["decode_attention", "supported"]
 
-# Cache rows per step; programs that share the rows of one K / V head; warps of each.
 BLOCK = 32
 PARTS = 4
 WARPS = 2
@@ -44,11 +43,11 @@ if triton is not None:
         PARTS: tl.constexpr,  # programs that share the rows of one K / V head
         PRECISION: tl.constexpr,  # of the float32 products
     ):
-        """Every PARTS-th block of one K / V head's rows: sum of exp(score - top) V, sum of exp(score - top), top."""
+        """Every PARTS-th block of a K/V head: sums of w V and w = exp(score - top), then top"""
         part, head = tl.program_id(0) % PARTS, tl.program_id(0) // PARTS
         dims, rows, heads = tl.arange(0, D), tl.arange(0, BLOCK), tl.arange(0, PAD)
         q_at = q_ptr + (head * GROUPS + heads)[:, None] * D + dims[None, :]
-        # Q * scale before the product: it overflows later than (Q K^T) * scale.
+        # Scaling Q first overflows later than (Q K^T) * scale
         q = tl.load(q_at, mask = heads[:, None] < GROUPS, other = 0).to(tl.float32) * scale
         length = tl.load(slot_ptr).to(tl.int32) + 1
         kv = kv_ptr + head * D
@@ -106,11 +105,11 @@ def supported(device, n_heads, n_kv_heads, head_dim) -> bool:
 
 
 def _precision(dtype):
-    """Exact for float32 unless torch allows TF32 (10-bit factors); 16 bit keeps TF32, Triton's faster default."""
+    """16 bit keeps TF32, Triton's faster default; float32 is exact unless torch allows TF32."""
     if dtype != torch.float32:
         return None
     flags = torch.backends.cuda.matmul
-    # On torch >= 2.9, reading allow_tf32 raises once fp32_precision was set.
+    # torch >= 2.9: reading allow_tf32 raises once fp32_precision is set
     allowed = (
         flags.fp32_precision == "tf32" if hasattr(flags, "fp32_precision") else flags.allow_tf32
     )
@@ -118,7 +117,7 @@ def _precision(dtype):
 
 
 def decode_attention(Q, cache, keep, slot, scale):
-    """keep: bool [bsz, rows], False for padding; slot: device tensor, the cache row this step wrote."""
+    """keep: bool [bsz, rows], False for padding; slot: device tensor, row this step wrote"""
     _, _, bsz, n_kv_heads, head_dim = cache.shape
     n_heads = Q.shape[1]
     q = Q.reshape(bsz, n_heads, head_dim).contiguous()

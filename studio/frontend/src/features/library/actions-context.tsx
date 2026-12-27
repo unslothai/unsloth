@@ -25,7 +25,6 @@ export interface LibraryActions {
 
 const LibraryActionsContext = createContext<LibraryActions | null>(null);
 
-/** The context value changes only with folders, sparing card redraws; its actions still run the newest ones. */
 export function LibraryActionsProvider({ value, children }: { value: LibraryActions; children?: ReactNode }) {
   const actions = useSteadyActions(value);
   const { folders } = value;

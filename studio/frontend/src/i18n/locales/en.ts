@@ -3138,6 +3138,7 @@ export const en = {
         moreModels: "More models",
         pinMoreModels: "Pin more models",
         defaultTag: "Default",
+        multilingualTag: "Multilingual · More accurate",
         localModel: "Local model",
         switched: "Embedding model set to {model}",
         switchedNeedsDownload: "{model} is not downloaded yet",
@@ -3155,6 +3156,19 @@ export const en = {
         deviceGpu: "GPU",
         deviceLocked: "Set by {name}.",
         deviceSaveError: "Couldn't change the embedding device",
+        rerank: {
+          label: "Rerank results",
+          description:
+            "A second small model puts the best matches first before chat reads them.",
+          hint:
+            "Helps most when your files are not in English or many passages say nearly the same thing. Adds about a second to each question on a GPU and about 10 seconds on a CPU. It loads when you search documents and unloads after a few idle minutes.",
+          downloadSize: "Downloads {size} when turned on",
+          downloading: "Downloading: {done} of {total}",
+          unfinished: "The download did not finish.",
+          retry: "Retry",
+          loadError: "Couldn't load the reranking setting",
+          saveError: "Couldn't save the reranking setting",
+        },
       },
       storage: {
         sectionTitle: "Storage",
@@ -8802,6 +8816,7 @@ export const en = {
       mlxHint: "Chat replies this model decodes at once (--parallel). Leave blank for the default. Replies sharing a decode finish sooner together, but each one holds its own context in memory for as long as it runs, and nothing reduces the number to fit — raise it only if the memory is there.",
       label: "Parallel Slots",
       aria: "Parallel decode slots",
+      inUse: "{value} in use",
     },
     speculative: {
       label: "Speculative Decoding",

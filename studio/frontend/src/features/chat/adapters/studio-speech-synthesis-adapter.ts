@@ -160,7 +160,7 @@ export function curateSystemVoices(
     return a.name.localeCompare(b.name);
   });
 
-  // macOS lists some voices twice (compact + enhanced) under one name.
+  // macOS may list one voice twice (compact + enhanced).
   const keyOf = (voice: SpeechSynthesisVoice) =>
     `${voiceBaseName(voice)}|${voice.lang.toLowerCase()}`;
   const winners = new Map<string, string>();
@@ -266,7 +266,7 @@ export function createConfiguredUtterance(
   return utterance;
 }
 
-/** Name the model, or the chat model gets the request; /v1/models is avoided as it can rescan all downloads. */
+/** Name the model, or the chat model gets the request; /v1/models can rescan all downloads. */
 async function resolveReadAloudModel(
   wantsClone: boolean,
   signal?: AbortSignal,
@@ -350,7 +350,6 @@ async function postSpeech(
     body: JSON.stringify({
       messages: [{ role: "user", content: text }],
       stream: false,
-      // Read-aloud is not a Speak run; keep it out of Speak's history.
       persist: false,
       max_tokens: TTS_MAX_TOKENS,
       ...target,

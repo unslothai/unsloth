@@ -14,7 +14,7 @@ from _playwright_robust import wait_for_first  # noqa: E402
 
 
 class _FakeTimeout(Exception):
-    """Stands in for playwright.sync_api.TimeoutError."""
+    """Fake Playwright timeout."""
 
 
 @pytest.fixture

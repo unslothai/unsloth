@@ -26,7 +26,7 @@ const EMPTY_STATE: ScanFoldersState = {
 
 let state = EMPTY_STATE;
 let inFlight: Promise<ScanFolderInfo[]> | null = null;
-// Bumped by local mutations so an older fetch cannot overwrite them.
+// Local mutations bump it to void older fetches.
 let mutationSeq = 0;
 // Stops a mutation's own inventory bump from refetching the list.
 let mutating = 0;
@@ -135,7 +135,6 @@ export async function removeScanFolderFromStore(id: number): Promise<void> {
 
 function useSnapshot<T>(read: () => T, enabled: boolean): T {
   const snapshot = useSyncExternalStore(subscribeScanFolders, read, read);
-  // Health can change without an inventory bump.
   useEffect(() => {
     if (!enabled) return;
     revalidateScanFolders();

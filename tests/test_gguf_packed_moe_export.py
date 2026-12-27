@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
+import errno
 import os
 
 import numpy as np
@@ -286,11 +287,28 @@ def cpu_merge(monkeypatch):
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a, **k: "NVIDIA A100-SPOOFED")
 
 
-def test_merged_16bit_save_of_packed_moe_lora(moe_case, tmp_path, cpu_merge):
+@pytest.mark.parametrize("reuse", ["1", "0"])
+def test_merged_16bit_save_of_packed_moe_lora(moe_case, tmp_path, cpu_merge, monkeypatch, reuse):
     from unsloth.save import unsloth_generic_save
 
+    shards = {}
+    write = gp.write_gguf_dense_base
+
+    def record_shards(model, directory, **kwargs):
+        result = write(model, directory, **kwargs)
+        for name in os.listdir(directory):
+            if name.endswith(".safetensors"):
+                shards[name] = os.stat(os.path.join(directory, name))
+        return result
+
+    monkeypatch.setenv("UNSLOTH_GGUF_REUSE_MERGE_BASE", reuse)
+    monkeypatch.setattr(gp, "write_gguf_dense_base", record_shards)
     out = tmp_path / "merged"
     unsloth_generic_save(moe_case["lora"], None, str(out), save_method = "merged_16bit")
+    assert shards
+    for name, stat in shards.items():
+        assert os.path.samestat(stat, (out / name).stat()) == (reuse == "1"), name
+    assert oct(out.stat().st_mode)[-3:] != "700"
     changed = _assert_is_the_oracle_merge(
         _read_checkpoint(out), moe_case["base"], moe_case["merged"]
     )
@@ -299,6 +317,57 @@ def test_merged_16bit_save_of_packed_moe_lora(moe_case, tmp_path, cpu_merge):
             assert f"model.layers.{layer}.{stack}" in changed, (layer, stack)
     assert not list(tmp_path.glob(".unsloth_gguf_dense_base_*"))
     _assert_packed_model_untouched(moe_case)
+
+
+def test_merged_16bit_save_fits_beside_its_own_temporary_copy(
+    moe_case, tmp_path, cpu_merge, monkeypatch
+):
+    import inspect
+    import shutil
+
+    from unsloth.save import unsloth_generic_save
+    from unsloth_zoo.saving_utils import prepare_saving
+
+    if "merges_in_place" not in inspect.signature(prepare_saving).parameters:
+        pytest.skip("this unsloth_zoo checks the disk for a second copy")
+    write, usage = gp._write_gguf_dense_base, type(shutil.disk_usage(tmp_path))
+    monkeypatch.setattr(
+        gp,
+        "_write_gguf_dense_base",
+        lambda model, folder, dtype, _: write(model, folder, dtype, 1 << 20),
+    )
+    unsloth_generic_save(moe_case["lora"], None, str(tmp_path / "full"), save_method = "merged_16bit")
+    size = sum(f.stat().st_size for f in (tmp_path / "full").iterdir())
+    shutil.rmtree(tmp_path / "full")
+
+    def limited(_path):
+        used = sum(f.stat().st_size for f in tmp_path.rglob("*") if f.is_file())
+        return usage(int(size * 1.3), used, int(size * 1.3) - used)
+
+    monkeypatch.setattr(shutil, "disk_usage", limited)
+    out = tmp_path / "merged"
+    unsloth_generic_save(moe_case["lora"], None, str(out), save_method = "merged_16bit")
+    _assert_is_the_oracle_merge(_read_checkpoint(out), moe_case["base"], moe_case["merged"])
+
+
+def test_merged_16bit_save_moves_across_file_systems(moe_case, tmp_path, cpu_merge, monkeypatch):
+    # `link/../out` puts the temporary folder and the output on different file systems.
+    from unsloth.save import unsloth_generic_save
+
+    out = tmp_path / "merged"
+    replace, refused = os.replace, []
+
+    def cross_device(src, dst, **kwargs):
+        if os.path.dirname(os.fspath(dst)) == str(out):
+            refused.append(dst)
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        return replace(src, dst, **kwargs)
+
+    monkeypatch.setattr(os, "replace", cross_device)
+    unsloth_generic_save(moe_case["lora"], None, str(out), save_method = "merged_16bit")
+    assert refused
+    _assert_is_the_oracle_merge(_read_checkpoint(out), moe_case["base"], moe_case["merged"])
+    assert not list(tmp_path.glob(".unsloth_gguf_dense_base_*"))
 
 
 def test_gguf_export_of_packed_moe_lora_hands_the_converter_the_merge(

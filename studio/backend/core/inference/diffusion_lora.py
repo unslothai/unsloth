@@ -27,6 +27,7 @@ from .diffusion_families import DIFFUSION_CANCELLED_MSG
 from .sd_cpp_args import strip_lora_tags
 from .sd_cpp_lora_copies import KeptLoraCopies, file_identity
 from utils.paths.path_utils import is_appledouble_metadata
+from utils.scan_listing import is_unlisted
 
 _ALL_EXTS = (".safetensors", ".gguf")
 # Sidecar kind marking the weight beside it as an image LoRA, not model weights.
@@ -67,7 +68,7 @@ class LoraCatalogEntry:
 @dataclass(frozen = True)
 class ResolvedLora:
     id: str
-    alias: str  # sanitized stem for the <lora:ALIAS:w> tag / diffusers adapter name
+    alias: str
     path: str
     fmt: str
     weight: float
@@ -112,7 +113,7 @@ def _distill_lora(
     )
 
 
-# UniPC at order 1 with the corrector off is the flow Euler step the lightx2v recipes use.
+# UniPC at order 1 with the corrector off is the flow Euler step the few-step recipes use.
 _WAN_EULER: tuple[tuple[str, Any], ...] = (
     ("solver_order", 1),
     ("disable_corrector", tuple(range(64))),
@@ -143,6 +144,29 @@ _DISTILL: tuple[LoraCatalogEntry, ...] = (
         scheduler = _WAN_EULER,
     ),
     _distill_lora(
+        "Kijai/WanVideo_comfy",
+        "LoRAs/Wan22-Turbo/Wan22_TI2V_5B_Turbo_lora_rank_64_fp16.safetensors",
+        "Wan2.2 TI2V 5B Turbo 4-step",
+        "wan2.2-ti2v-5b",
+        4,
+    ),
+    _distill_lora(
+        "Kijai/WanVideo_comfy",
+        "FastWan/Wan2_2_5B_FastWanFullAttn_lora_rank_128_bf16.safetensors",
+        "Wan2.2 TI2V 5B FastWan 4-step",
+        "wan2.2-ti2v-5b",
+        4,
+    ),
+    _distill_lora(
+        # lightx2v's own file also replaces two whole weights, which video_lora_diffs refuses.
+        "Kijai/WanVideo_comfy",
+        "Lightx2v/lightx2v_T2V_14B_cfg_step_distill_v2_lora_rank64_bf16.safetensors",
+        "Wan2.1 T2V 14B 4-step distill (lightx2v)",
+        "wan2.1-t2v-14b",
+        4,
+        scheduler = _WAN_EULER,
+    ),
+    _distill_lora(
         "lightx2v/Qwen-Image-Lightning",
         "Qwen-Image-Lightning-8steps-V2.0-bf16.safetensors",
         "Qwen-Image Lightning 8-step V2.0",
@@ -168,6 +192,20 @@ _DISTILL: tuple[LoraCatalogEntry, ...] = (
         "Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors",
         "Qwen-Image-Edit-2511 Lightning 8-step",
         "qwen-image-edit",
+        8,
+    ),
+    _distill_lora(
+        "lightx2v/Minimax-h3-Turbo",
+        "minimax_h3_fl2v_turbo_4step_v1.3_768p_bf16.safetensors",
+        "MiniMax-H3 Turbo 4-step (text or start picture)",
+        "minimax-h3",
+        4,
+    ),
+    _distill_lora(
+        "lightx2v/Minimax-h3-Turbo",
+        "minimax_h3_fl2v_turbo_8step_v1.0_768p_bf16.safetensors",
+        "MiniMax-H3 Turbo 8-step (text or start picture)",
+        "minimax-h3",
         8,
     ),
 )
@@ -380,8 +418,11 @@ def _same_ends(
 
 
 def _sidecar_data(weight_path: Path) -> Optional[dict]:
+    sidecar = weight_path.with_suffix(".json")
+    if is_unlisted(sidecar):
+        return None
     try:
-        data = json.loads(weight_path.with_suffix(".json").read_text(encoding = "utf-8"))
+        data = json.loads(sidecar.read_text(encoding = "utf-8"))
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
@@ -703,6 +744,8 @@ def lora_file_keys(source: tuple[str, str] | str, hf_token: Optional[str] = None
     if isinstance(source, tuple):
         from huggingface_hub import HfApi
         try:
+            if _CACHE_ONLY.get():
+                raise FileNotFoundError(f"'{source[1]}' of '{source[0]}' is not downloaded")
             meta = HfApi().parse_safetensors_file_metadata(*source, token = hf_token)
             return list(meta.tensors)
         except Exception as hub_error:  # noqa: BLE001 - offline
@@ -830,7 +873,6 @@ def _pick_repo_weight_file(
             return f
     if safes:
         return safes[0]
-    # Skip imatrix files, which hold no adapter.
     ggufs = [
         f
         for f in files
@@ -1297,7 +1339,7 @@ def materialize_native_dir(
     family: Optional[str] = None,
     kept: Optional[KeptLoraCopies] = None,
 ) -> list[ResolvedLora]:
-    """Returns LoRAs with the aliases written, for prompt tags; real_files: hard links, as sd-server skips symlinks out."""
+    """Returns LoRAs with the aliases written; real_files: hard links, as sd-server skips symlinks leading out."""
     dest.mkdir(parents = True, exist_ok = True)
     if kept is not None:
         kept.begin(_kept_source(r.path, family) for r in resolved)
@@ -1373,7 +1415,6 @@ _NATIVE_LORA_FAMILY_TOKENS = (
 NATIVE_LORA_FAMILIES = ("krea-2", "qwen-image", "qwen-image-edit")
 # Adapters bake before torchao quantize_: PEFT's TorchaoLoraLinear needs metadata a manual quantize_ lacks.
 _DIFFUSERS_LORA_BAKED_QUANT = ("int8", "fp8", "nvfp4")
-# No validated LoRA path.
 _DIFFUSERS_LORA_BLOCKED_QUANT = ("mxfp8",)
 # Pipelines with no LoRA loader mixin would fail mid-generate.
 _DIFFUSERS_LORA_UNSUPPORTED_FAMILIES: tuple[str, ...] = ("hunyuanimage-2.1",)
@@ -1445,7 +1486,7 @@ def lora_unavailable_reason(
         return f"LoRAs are not supported for {name} yet: its pipeline has no LoRA loader."
     quant = (transformer_quant or "").lower()
     if quant in _DIFFUSERS_LORA_BAKED_QUANT:
-        return None  # Adapters are baked at load.
+        return None
     if quant in _DIFFUSERS_LORA_BLOCKED_QUANT:
         return f"LoRAs cannot be applied to a {quant.upper()} transformer."
     # PEFT wraps each GGUFLinear, so only a whole-pipeline GGUF is refused.

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Frame-threaded x264 encode; clips are tagged BT.709 / sRGB (UNSLOTH_STUDIO_VIDEO_BT709=0 off, H3 excepted)."""
+"""Frame-threaded x264 encode, tagged BT.709 / sRGB (UNSLOTH_STUDIO_VIDEO_BT709=0 off, H3 excepted)."""
 
 from __future__ import annotations
 
@@ -173,7 +173,6 @@ def encode_x264(
     *,
     reference: bool = False,
 ) -> bool:
-    """Returns False when unsure; the caller then runs encode_video."""
     if not frame_threads_enabled():
         return False
     from .video_nvenc import _uint8_frames

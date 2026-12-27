@@ -71,7 +71,7 @@ export function anchorCorrection(
   now: AnchorSample,
   minShift = 1,
 ): number | null {
-  // Exact only if the reader did not scroll this frame.
+  // Exact only without a reader scroll this frame.
   const clamped = Math.max(0, captured.scrollTop - now.maxScrollTop);
   const shift =
     now.viewportOffset +

@@ -113,7 +113,7 @@ function takesNextToken(
   return next !== undefined && extraArgFlagName(next) === null;
 }
 
-/** Mirrors drop_managed_flags: an orphaned value would read as the model path. */
+/** Mirrors drop_managed_flags: an orphaned value reads as the model path. */
 export function sanitizeStoredExtraArgs(
   tokens: readonly string[],
   managed: ReadonlySet<string>,
@@ -346,7 +346,7 @@ const SETTING_DEFAULTS: Partial<PerModelConfig> = {
   reasoningBudgetMessage: "",
 };
 
-/** Mirrors strip_args_shadowed_by; a context flag equal to the setting is kept, as it opts out of memory fit. */
+/** Mirrors strip_args_shadowed_by; a context flag equal to the setting stays: it opts out of memory fit. */
 export function dropShadowedExtraArgs(
   tokens: readonly string[],
   config: PerModelConfig,
@@ -936,7 +936,7 @@ export function diagnoseExtraArgs(
     if (flag === null) {
       continue;
     }
-    // llama.cpp reads the LAST occurrence, so check values before de-duplication.
+    // llama.cpp reads the LAST flag, so check before de-duplication.
     if (INTEGER_VALUE_FLAGS.has(flag) || VALUE_REQUIRED_FLAGS.has(flag)) {
       const attached = valueIsAttached(token, flag);
       const value = attached ? token.split("=")[1] : tokens[index + 1];
@@ -968,7 +968,7 @@ export function diagnoseExtraArgs(
         BATCH_SIZE_FLAGS.has(flag) &&
         Number(value.trim()) < Math.max(2, batchFloor)
       ) {
-        // llama-server aborts on a batch size below this floor.
+        // llama-server aborts below this batch floor.
         const floor = Math.max(2, batchFloor);
         message =
           floor > 2

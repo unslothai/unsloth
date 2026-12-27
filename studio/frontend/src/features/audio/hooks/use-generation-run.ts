@@ -50,7 +50,7 @@ export async function showRunResult({
   setSelectedId,
 }: RunResult & ResultGallery): Promise<void> {
   warnIgnoredOptions(response.ignored_options, response.model);
-  // An edit whose output was not saved returns only its source clip: play the inline audio.
+  // An unsaved edit output returns only the source clip, so play the inline audio.
   const clip =
     response.clips.find((item) => item.role === "output") ??
     (workflow === "edit" ? undefined : response.clips[0]);
@@ -103,10 +103,9 @@ export interface GenerationJob {
     finishing: () => void;
     show: (result: RunResult) => Promise<void>;
   }) => Promise<void>;
-  /** When to read the model status again although nothing failed: the run may restart audio.cpp. */
+  /** When to re-read model status though nothing failed: the run may restart audio.cpp. */
   refreshAfter?: readonly ("success" | "stop")[];
   failed: string;
-  /** For an upload the server no longer has: marks its card and returns the message, else null. */
   expired?: (error: unknown) => string | null;
   setError: (message: string) => void;
   onEnd?: () => void;
@@ -152,7 +151,7 @@ export function useGenerationRun({
 
   return useCallback(
     async (job) => {
-      // Same sidecar gate as the TTS load path, claimed before the await: generating beside a dictation model OOMs.
+      // Claim before awaiting: generating beside a dictation model OOMs.
       if (busyRef.current) return;
       busyRef.current = "generating";
       setBusy("generating");
@@ -210,7 +209,6 @@ export function useGenerationRun({
           const message =
             expired ?? (error instanceof Error ? error.message : job.failed);
           job.setError(message);
-          // Expiry is already on the card.
           if (expired === null) toast.error(message);
           await refreshStatus();
         } else if (job.refreshAfter?.includes("stop")) {

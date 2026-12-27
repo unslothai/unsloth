@@ -30,7 +30,6 @@ export function PasteParametersDialog({
   onTextChange: (text: string) => void;
   onApply: (text: string) => Promise<boolean>;
 }) {
-  // Closes only once the settings are applied; a failed or superseded paste keeps the text.
   const apply = async () => {
     if (text.trim() && (await onApply(text))) {
       onTextChange("");
