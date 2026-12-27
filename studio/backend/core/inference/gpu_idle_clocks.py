@@ -16,7 +16,7 @@ from loggers import get_logger
 logger = get_logger(__name__)
 
 IDLE_CLOCK_CHECK_ENV = "UNSLOTH_GPU_IDLE_CLOCK_CHECK"
-# llama.cpp switch (unslothai/llama.cpp#610): a tiny kernel keeps each card of a split busy only while it waits.
+# Flag added in unslothai/llama.cpp#610.
 KEEPALIVE_FILL_ENV = "GGML_CUDA_KEEPALIVE_FILL"
 _GPU_IDLE_REASON_BIT = 0x1
 _MIN_IDLE_PSTATE = 5
