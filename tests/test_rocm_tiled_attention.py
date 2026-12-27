@@ -201,7 +201,7 @@ def test_arch_gate(monkeypatch, setting, arch, want):
         ("gfx1201", 128, None, True),
         ("gfx1201", 512, None, True),
         ("gfx1151", 128, None, True),
-        ("gfx1151", 256, None, False),
+        ("gfx1151", 256, None, True),
         ("gfx1200", 512, None, False),
         ("gfx1100", 128, None, False),
         ("gfx1100", 128, "all", True),
@@ -223,6 +223,23 @@ def test_packed_rows_only_where_they_were_timed(monkeypatch, arch, head_dim, set
     monkeypatch.setattr(torch.version, "hip", "7.14")
     assert ra.packed_rows_ready(0, torch.bfloat16, head_dim) is want
     assert not ra.packed_rows_ready(0, torch.float32, head_dim)
+
+
+@pytest.mark.parametrize(
+    "arch, own", [("gfx1151", True), ("gfx1201", True), ("gfx1200", False), ("gfx1100", False)]
+)
+def test_every_radeon_chip_finds_its_tiles(monkeypatch, arch, own):
+    lh = pytest.importorskip("unsloth.kernels.large_head_attention")
+    monkeypatch.setattr(lh, "_TILE_CLASS", {})
+    monkeypatch.setattr(lh, "_is_rocm_torch", lambda torch: True)
+    monkeypatch.delenv("UNSLOTH_LH_TILES", raising = False)
+    props = types.SimpleNamespace(gcnArchName = arch + ":xnack-", major = int(arch[3:-2]))
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda i: props)
+    for head_dim in (64, 128, 256, 512):
+        tiles = lh._tiles(torch.device("cuda", 0), head_dim)
+        table = lh._TILES[head_dim]
+        assert tiles is (table.get(arch, table["rdna"]) if own else table["rdna"])
+        assert tiles["dense"] and set(tiles) == {"dense", "fwd", "dq", "dkdv"}
 
 
 class _CardTensor:

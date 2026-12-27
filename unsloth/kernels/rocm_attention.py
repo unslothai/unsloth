@@ -19,7 +19,7 @@ _RDNA = ("gfx103", "gfx110", "gfx115", "gfx120")
 _HEAD_DIMS = (64, 128)
 # Packed rows of Transformers' own attention (hf_packed_attention.py): head sizes timed per card.
 _PACKED_HEAD_DIMS = {
-    "gfx1151": (64, 128),
+    "gfx1151": (64, 128, 256, 512),
     "gfx1200": (64, 128),
     "gfx1201": (64, 128, 256, 512),
 }
