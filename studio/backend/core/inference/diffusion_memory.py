@@ -1806,6 +1806,25 @@ def _settle_stable(prev: DeviceMemory, nxt: DeviceMemory) -> bool:
     )
 
 
+_SETTLE_OTHERS_DELAY_S = 0.25
+
+
+def _only_other_programs_hold(memory: DeviceMemory) -> bool:
+    """WDDM: free plus what other programs hold is the idle card, so nothing of ours is still coming back."""
+    if memory.free_mib is None or memory.total_mib is None:
+        return False
+    try:
+        from utils.hardware import other_programs_bytes
+        others = other_programs_bytes() // (1024 * 1024)
+    except Exception:  # noqa: BLE001 - an optional reading
+        return False
+    return others > 0 and memory.free_mib + others >= _settle_idle_mib(memory.total_mib)
+
+
+def _settle_idle_mib(total_mib: int) -> int:
+    return total_mib - max(2048, int(total_mib * 0.10))
+
+
 def settled_snapshot_device_memory(
     target: Any,
     attempts: int = 3,
@@ -1839,17 +1858,23 @@ def settled_snapshot_device_memory(
     delay_s = _settle_delay(delay_s)
     for attempt in range(max(0, attempts - 1)):
         if best.free_mib is not None and best.total_mib is not None:
-            if best.free_mib >= best.total_mib - max(2048, int(best.total_mib * 0.10)):
+            if best.free_mib >= _settle_idle_mib(best.total_mib):
                 break
         if attempt == 0 and can_stop is not None and can_stop(best):
             break
+        # Another program may stay for ever: one short read shows whether it is leaving.
+        others = attempt == 0 and _only_other_programs_hold(best)
         try:
             import time
-            time.sleep(delay_s)
+            time.sleep(min(delay_s, _SETTLE_OTHERS_DELAY_S) if others else delay_s)
         except Exception:  # noqa: BLE001
             break
         nxt = snapshot_device_memory(target)
-        stable = _settle_stable(prev, nxt)
+        stable = _settle_stable(prev, nxt) or (
+            others
+            and nxt.free_mib is not None
+            and abs(nxt.free_mib - prev.free_mib) <= _settle_stable_tolerance_mib(prev.total_mib)
+        )
         prev = nxt
         if nxt.free_mib is not None and (best.free_mib is None or nxt.free_mib > best.free_mib):
             best = nxt

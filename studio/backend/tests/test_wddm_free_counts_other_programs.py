@@ -5,6 +5,7 @@
 import contextlib
 import ctypes
 import sys
+import time
 import types
 
 import pytest
@@ -12,6 +13,7 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from core.inference import diffusion_device
+from core.inference import diffusion_memory as dm
 from core.inference import flux3_prompt_upsampler as pup
 from utils.hardware import hardware as hw
 from utils.hardware import nvidia as nv
@@ -141,3 +143,45 @@ def test_the_prompt_helper_leaves_a_tight_card_before_the_picture(card, left, re
     helper = _Helper()
     assert helper.release_if_tight() is released
     assert helper.unloaded is released
+
+
+def _settle(
+    card,
+    monkeypatch,
+    steps = (),
+):
+    """Best reading and the waits of one settle; ``steps`` = (own, whole card) free after each wait."""
+    slept, left = [], list(steps)
+
+    def sleep(seconds):
+        slept.append(seconds)
+        if left:
+            card.cuda, card.nvml.free = left.pop(0)
+
+    monkeypatch.delenv("UNSLOTH_SETTLE_DELAY_S", raising = False)
+    monkeypatch.setattr(time, "sleep", sleep)
+    target = types.SimpleNamespace(device = "cuda", backend = "cuda")
+    return dm.settled_snapshot_device_memory(target).free_mib, slept
+
+
+def test_a_program_that_stays_costs_one_short_read(card, monkeypatch):
+    card.nvml.free = ALONE - 6_000
+    assert _settle(card, monkeypatch) == (ALONE - 6_000, [0.25])
+
+
+def test_a_program_that_is_leaving_is_waited_for(card, monkeypatch):
+    card.nvml.free = ALONE - 6_000
+    steps = [(ALONE, ALONE - 3_000), (ALONE, ALONE)]
+    assert _settle(card, monkeypatch, steps) == (ALONE, [0.25, 1.0])
+    card.nvml.free = ALONE - 6_000
+    assert _settle(card, monkeypatch, [(ALONE, ALONE)]) == (ALONE, [0.25])
+
+
+def test_our_own_memory_still_coming_back_keeps_the_full_wait(card, monkeypatch):
+    card.cuda, card.nvml.free = 9_000, 3_000
+    steps = [(9_000, 3_000), (ALONE, ALONE - 6_000)]
+    assert _settle(card, monkeypatch, steps) == (ALONE - 6_000, [1.0, 1.0])
+
+
+def test_nobody_else_on_the_card_waits_for_nothing(card, monkeypatch):
+    assert _settle(card, monkeypatch) == (ALONE, [])

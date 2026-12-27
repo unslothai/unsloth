@@ -3111,6 +3111,14 @@ def _without_other_programs(mod: Any, device: Any, free_bytes: int, total_bytes:
     return whole_card
 
 
+def other_programs_bytes(device: Any = None) -> int:
+    """What trusted_mem_get_info takes off CUDA's free reading for other programs; 0 outside WDDM."""
+    import torch
+
+    free_bytes, total_bytes = torch.cuda.mem_get_info(device)
+    return free_bytes - _without_other_programs(torch.cuda, device, free_bytes, total_bytes)
+
+
 def trusted_mem_get_info(device: Any = None, *, module: Any = None) -> tuple[int, int]:
     """Caps ROCm free over-report; blind to other processes on Windows ROCm."""
     import torch
