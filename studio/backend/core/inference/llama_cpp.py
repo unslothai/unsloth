@@ -17652,7 +17652,7 @@ def _qwen4_q4_k_xl_gives_back(cmd: Sequence[str], env: Mapping[str, str]) -> boo
         and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
         and env.get(_SHARE_COMPUTE_BUFFERS_ENV) == "0"
         and not any(name.startswith("LLAMA_KV_LEND_") for name in env)
-        and _kv_lend_saves_logits_first(_llama_lib_dir(cmd[0]))  # see _qwen4_keep_env
+        and _kv_lend_saves_logits_first(_llama_lib_dir(cmd[0]))
     )
 
 
@@ -18890,7 +18890,6 @@ _PIN_OPT_INS = (
             ("LLAMA_MOE_PROMPT_CHAIN_LAYER", ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT")),
         )[:rows]
     ),
-    # Below this share of cached experts (default 0.25) prompts copy whole layers. K/V growth lowers it.
     _PinOptIn(
         "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX",
         "UNSLOTH_MOE_LAYER_MAJOR_WHOLE_MAX",
@@ -18908,7 +18907,6 @@ _PIN_OPT_INS = (
         cuda_sms = frozenset({120}),
         min_link_gbps = _PCIE_4_X8_GBPS,
     ),
-    # The cache takes its memory back after a long chat: later 8K prompts 1.37x / 1.10x (same two sizes).
     _PinOptIn(
         _KV_LEND_KEEP_ENV,
         "UNSLOTH_KV_LEND_KEEP",
