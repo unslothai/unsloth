@@ -2936,8 +2936,9 @@ _LATER_WORDS = 2
 _LATER_CHANCE = 3.33
 _SEVERAL_SHARE = 0.5
 _SEVERAL_CHANCE = 3.0
-# Pairs across two words stay in: questions often ask them, but no turn ever tells them.
+# Chinese and Japanese put no spaces between words: pairs of characters stand for them.
 _UNSPACED_RUN = re.compile(f"({KANA_OR_HAN.pattern}+)")
+# Japanese writes its endings and particles in hiragana.
 _HIRAGANA = re.compile("[\u3041-\u309f\u30fc]+")
 _PAIR_WEIGHT = 0.5
 _LATER_SHARE_LESS = 0.1
@@ -3154,7 +3155,7 @@ def holds_an_answer(
     ]
     words = list(dict.fromkeys(map(_singular, asked)))
     if len(words) == 2 and _UNSPACED_RUN.match(words[0]) and words[0][1:] == words[1][:1]:
-        return False
+        return False  # Three characters are one word.
     if not thread_id or len(words) < _LATER_WORDS or not enabled():
         return False
     conn = None
