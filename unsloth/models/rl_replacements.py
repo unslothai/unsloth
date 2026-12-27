@@ -11335,10 +11335,7 @@ def _unsloth_gkd_right_align(
 
 
 def _unsloth_gkd_token_share(self, inputs, num_items_in_batch, layout):
-    """(inputs, this batch's share of the update's answer tokens), share None when the loss is already divided by them.
-
-    TRL < 1.7 returns the mean of each batch, which the Trainer adds up undivided once it has counted the tokens.
-    """
+    """TRL < 1.7 returns per-batch means the Trainer sums undivided once it counts tokens; share rescales them."""
     labels = inputs["labels"] if "labels" in inputs else None
     if (
         labels is None
@@ -11351,8 +11348,7 @@ def _unsloth_gkd_token_share(self, inputs, num_items_in_batch, layout):
     ):
         return inputs, None
     if layout["shift"] == "prompt" and labels.shape[0] > 1:
-        # TRL cuts every row at the longest prompt and loses the first answer tokens of the others. The labels are
-        # masked, so only the first column has to go.
+        # TRL cuts every row at the longest prompt and loses the first answer tokens of the others.
         inputs = dict(inputs, prompts = inputs["input_ids"][:, :1])
     share = (labels[:, 1:] != -100).sum() / torch.as_tensor(
         num_items_in_batch, device = labels.device

@@ -359,10 +359,7 @@ def test_token_share_only_where_the_trainer_does_not_divide():
     )[1]
     assert share().item() == pytest.approx(n / 100)
     assert share(None) is None and share(layout = dict(layout, num_items_in_batch = True)) is None
-    assert (
-        share(batch = dict(inputs, labels = inputs["input_ids"])) is None
-    )  # prompts that are scored: not TRL's collator
-    # The count of two processes and the average of their gradients.
+    assert share(batch = dict(inputs, labels = inputs["input_ids"])) is None
     trainer.args.average_tokens_across_devices, trainer.accelerator.num_processes = True, 2
     assert share().item() == pytest.approx(2 * n / 100)
     trainer.model_accepts_loss_kwargs = False
