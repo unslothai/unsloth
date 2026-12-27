@@ -10,8 +10,8 @@
 #     = launches                 ~38 / week
 #     = EXPECTED SPEND           ~28 GPU-h / week
 #
-# Red only if the GPU payload ran and failed; not required. Only the gate sees tokens: later steps
-# get a SECRET NAME, and the kernel's bootstrap password is scrubbed from logs.
+# Red only if the GPU payload failed; not required. Only the gate sees tokens: later steps
+# get a SECRET NAME, the kernel none, and its bootstrap password is scrubbed from logs.
 
 name: Kaggle T4 Unsloth GPU CI
 

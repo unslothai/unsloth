@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""After an interrupted install, decide whether the desktop app WOULD report the venv as healthy, with the probes of the Tauri preflight.
+"""After an interrupted install, decide whether the desktop app WOULD call the venv healthy, with the Tauri preflight probes.
 
-The bug: quitting the app during the dependency pass can drop studio.txt (structlog). `unsloth -h` and `studio desktop-capabilities` still succeed, so the app reports ManagedReady while the backend dies on `import structlog`.
+Bug: quitting the app in the dependency pass can drop studio/backend/requirements/studio.txt (structlog). `unsloth -h` and `studio desktop-capabilities` succeed, so it reports ManagedReady while the backend dies on `import structlog`.
 
 Verdicts: HEALTHY (the backend boots AND desktop-capabilities reports the install complete), REPAIRABLE (the backend is broken AND a probe the DESKTOP reads reports it), FALSE_READY (the backend is broken and every probe says ready, THE BUG).
 

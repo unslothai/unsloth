@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""Copy the stickers of the JupyterLab login to sloth/01.png .. 20.png.
+"""Copy Jupyter login stickers to 01.png .. 20.png.
 
-    install_sloth_stickers.py --src "<Sloth emojis dir>" --dest "<static>/sloth"
+    install_sloth_stickers.py --src "studio/frontend/public/Sloth emojis" --dest "<static>/sloth"
 
-Skips missing files.
+Exit 1: none copied.
 """
 
 import argparse

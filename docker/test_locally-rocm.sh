@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# End-to-end Docker validation for the unsloth-rocm image.
+# End-to-end test of the unsloth-rocm image.
 #
 #   1. Host pre-flight   2. Build   3a. LoRA smoke test   3b. gpt-oss-20B notebook (~30GB free)
 #
 # Usage:
-#   bash docker/test_locally-rocm.sh --skip-notebook   # blocks 1-3a only (fast)
-#   bash docker/test_locally-rocm.sh --skip-build      # assume $TAG already built
+#   bash docker/test_locally-rocm.sh --skip-notebook   # 1-3a only (fast)
+#   bash docker/test_locally-rocm.sh --skip-build      # $TAG already built
 #   TAG=my-image:latest HF_TOKEN=hf_xxx bash docker/test_locally-rocm.sh
 #   ROCM_GFX=gfx1151 TAG=unsloth-rocm-strix:test bash docker/test_locally-rocm.sh   # Strix / RDNA4
 #
-# Output is teed to $LOG_DIR.
+# LOG_DIR=${TMPDIR:-/tmp}/unsloth-rocm-test-<uid>/
 set -uo pipefail
 
 TAG="${TAG:-unsloth-rocm:test}"

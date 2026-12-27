@@ -17,11 +17,11 @@ Two checks on the AST:
 
 Not findings:
 
-  - One definition per branch of an if/else or try/except; two copies inside ONE branch are one.
+  - One definition per branch of an if/else or try/except; two copies inside ONE branch count.
   - @typing.overload, and one accessor per kind (@x.setter, @x.deleter, @x.getter). A bare
     @property is the FIRST binding, so two of them are a finding.
   - Assignments that are not ALL_CAPS, and `X = frozenset(X)` style self-transforms.
-  - A DECORATED `def _`: the decorator keeps the function. An undecorated `def _` twice is one.
+  - A DECORATED `def _`: the decorator keeps the function. An undecorated `def _` twice counts.
   - Two implicit import bindings from different sources, as `import urllib.parse` and
     `import urllib.request`. An explicit `as` alias bound twice is a finding.
 
