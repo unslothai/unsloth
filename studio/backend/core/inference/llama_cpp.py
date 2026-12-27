@@ -11335,6 +11335,10 @@ def _halved_ctx_after_oom(
         "failed to create context with model" not in output or not is_memory_failure(output)
     ):
         return None
+    return _halved_ctx(cmd, floor)
+
+
+def _halved_ctx(cmd: Sequence[str], floor: int) -> Optional[int]:
     try:
         ctx = int(cmd[list(cmd).index("-c") + 1])
     except (IndexError, ValueError):
@@ -11343,33 +11347,13 @@ def _halved_ctx_after_oom(
     return half if half >= floor else None
 
 
-# llama.cpp's last line before its first graph runs on the GPU.
-_WARMUP_MARKER = "warming up the model with an empty run"
-# A Vulkan warmup crash may also be a kernel bug no context fixes: two halvings at most.
-_CTX_WARMUP_HALVE_MAX = 2
-
-
-def _halved_ctx_after_vulkan_warmup_crash(
-    cmd: Sequence[str], output: str, hard_crash: bool, is_memory_failure
-) -> Optional[int]:
-    """Half of the launched -c when a Vulkan child hard-crashed in the warmup run (#21380).
-
-    The context and compute buffers were already allocated, so this is not the OOM the rung
-    above handles: on Windows AMD iGPUs a very large cache makes the warmup dispatch long
-    enough to lose the device, which kills the child with an NTSTATUS code and no message.
-    None when there is no -c, the child never reached warmup, the tail names a memory
-    failure (the OOM rung's case), or half drops below the floor."""
-    if "-c" not in cmd or not hard_crash:
-        return None
-    at = output.rfind(_WARMUP_MARKER)
-    if at < 0 or is_memory_failure(output[at:]):
-        return None
-    try:
-        ctx = int(cmd[list(cmd).index("-c") + 1])
-    except (IndexError, ValueError):
-        return None
-    half = (ctx // 2) // 256 * 256
-    return half if half >= _CTX_HALVE_FLOOR else None
+def _stopped_in_vulkan_warmup(output: str) -> bool:
+    _, marker, tail = output.rpartition("warming up the model with an empty run")
+    if not marker:
+        return False
+    # A later startup stage or a ggml assertion is not a silent warmup crash.
+    _, _, after = tail.partition("\n")
+    return not after or "ggml_vulkan: device lost on " in after.partition("\n")[0]
 
 
 def _extra_args_mmproj_offload_value(extra_args: Optional[Sequence[str]]) -> Optional[bool]:
@@ -60174,7 +60158,7 @@ class LlamaCppBackend:
                     (requested_ctx <= 0 and int(intent.n_ctx or 0) <= 0)
                     or bool(getattr(intent, "max_seq_length_auto_derived", False))
                 )
-                # Load-wide: every rung respawns from the last argv, so a per-spawn count would compound.
+                # Later retries inherit the last context, so the budget spans the whole load.
                 _warmup_halvings = 0
 
                 def _restore_fit_retry_mask() -> None:
@@ -62031,29 +62015,39 @@ class LlamaCppBackend:
                                 self._record_memory_state(run_cmd, env)
                             _did_fit_retry = True
                             continue
-                        # Estimate ran low: halve context rather than fail or drop the drafter.
-                        _half_ctx = (
-                            _halved_ctx_after_oom(
+                        _half_ctx = None
+                        if (
+                            _studio_chose_ctx
+                            and not _tensor_crash_loads_layer()
+                            and _startup_crashed
+                            and not _capability_crash
+                            and _ctx_halvings < _CTX_HALVE_MAX
+                            and not _load_cancelled()
+                        ):
+                            _half_ctx = _halved_ctx_after_oom(
                                 run_cmd,
                                 "\n".join(self._stdout_lines[-200:]),
                                 self._is_gpu_memory_start_failure,
                                 _ctx_halve_floor,
                             )
+                            _ctx_retry_reason = "could not allocate its context"
                             if (
-                                _studio_chose_ctx
-                                and not _tensor_crash_loads_layer()
-                                and _startup_crashed
-                                and not _capability_crash
-                                and _ctx_halvings < _CTX_HALVE_MAX
-                                and not _load_cancelled()
-                            )
-                            else None
-                        )
+                                _half_ctx is None
+                                and is_vulkan_backend
+                                and _warmup_halvings < 2
+                                and self._is_signal_crash(_crashed_proc.returncode)
+                                and _stopped_in_vulkan_warmup(_startup_output)
+                            ):
+                                _half_ctx = _halved_ctx(run_cmd, _ctx_halve_floor)
+                                if _half_ctx is not None:
+                                    _warmup_halvings += 1
+                                _ctx_retry_reason = "crashed during Vulkan warmup"
                         if _half_ctx is not None:
                             _ctx_was = run_cmd[run_cmd.index("-c") + 1]
                             logger.warning(
-                                "llama-server could not allocate its context at %s tokens; "
+                                "llama-server %s at %s tokens; "
                                 "Studio chose that length, retrying at %d. Crash log: %s",
+                                _ctx_retry_reason,
                                 _ctx_was,
                                 _half_ctx,
                                 self._llama_log_path,
@@ -62064,45 +62058,6 @@ class LlamaCppBackend:
                             self._vram_fit_context_length = None
                             self._record_memory_state(run_cmd, env)
                             _ctx_halvings += 1
-                            continue
-                        # Vulkan child lost the device in the warmup run (#21380): a smaller
-                        # cache shortens that dispatch, and every rung below relaunches the
-                        # same context, so they would all crash the same way.
-                        _warmup_half_ctx = (
-                            _halved_ctx_after_vulkan_warmup_crash(
-                                run_cmd,
-                                "\n".join(self._stdout_lines[-200:]),
-                                self._is_signal_crash(_crashed_proc.returncode),
-                                self._is_gpu_memory_start_failure,
-                            )
-                            if (
-                                is_vulkan_backend
-                                and _studio_chose_ctx
-                                and _startup_crashed
-                                and not _capability_crash
-                                and _warmup_halvings < _CTX_WARMUP_HALVE_MAX
-                                and _ctx_halvings < _CTX_HALVE_MAX
-                                and not _load_cancelled()
-                            )
-                            else None
-                        )
-                        if _warmup_half_ctx is not None:
-                            _ctx_was = run_cmd[run_cmd.index("-c") + 1]
-                            logger.warning(
-                                "llama-server crashed in the Vulkan warmup run (exit code %s) "
-                                "at %s tokens; Studio chose that length, retrying at %d. "
-                                "Crash log: %s",
-                                _crashed_proc.returncode,
-                                _ctx_was,
-                                _warmup_half_ctx,
-                                self._llama_log_path,
-                            )
-                            run_cmd = list(run_cmd)
-                            run_cmd[run_cmd.index("-c") + 1] = str(_warmup_half_ctx)
-                            self._vram_fit_context_length = None
-                            self._record_memory_state(run_cmd, env)
-                            _ctx_halvings += 1
-                            _warmup_halvings += 1
                             continue
                         return False
 
