@@ -276,8 +276,8 @@ def wait_tool_decision(
             waited += 0.5
             total += 0.5
             if not park:
-                # Only the page that shows the card can answer it, and a closed page never returns.
-                if total >= timeout or resumable_streams.unread_s() > _PARK_TIMEOUT_S:
+                # Only the page that shows the card can answer it. Time away before the question is not counted.
+                if total >= timeout or min(total, resumable_streams.unread_s()) > _PARK_TIMEOUT_S:
                     return _settle("deny", DECISION_EXPIRED)
                 continue
             # Durable parks ignore the caller's timeout.

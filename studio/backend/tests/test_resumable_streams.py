@@ -337,6 +337,28 @@ def test_an_approval_nobody_can_answer_ends_soon_after_the_page_closed(monkeypat
     assert decided == (["allow", "answered"] if comes_back else ["deny", "expired"])
 
 
+def test_time_away_before_the_question_does_not_count(monkeypatch):
+    from state import tool_approvals
+
+    monkeypatch.setattr(tool_approvals, "_PARK_TIMEOUT_S", 0.8)
+
+    async def run():
+        sid = _id("v")
+        assert resumable_streams.reserve(sid, OWNER)
+        resumable_streams._STREAMS[sid].left_at -= 60
+        approval_id = tool_approvals.new_approval_id()
+        slot = tool_approvals.begin_tool_decision("sess", approval_id)
+        waiting = asyncio.ensure_future(
+            asyncio.to_thread(tool_approvals.wait_tool_decision, slot, approval_id)
+        )
+        await asyncio.sleep(0.7)
+        answered = tool_approvals.resolve_tool_decision(approval_id, "allow", session_id = "sess")
+        return answered, await waiting
+
+    answered, decision = asyncio.run(run())
+    assert answered and decision == "allow"
+
+
 def test_a_closed_connection_is_noticed_while_the_reply_says_nothing():
     from routes.inference import _SameTaskStreamingResponse
 
