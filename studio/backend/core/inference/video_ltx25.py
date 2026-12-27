@@ -239,6 +239,15 @@ def dev_two_pass(pipe: Any) -> bool:
     )
 
 
+# The page offers the 8.9 GB LoRA from this much RAM (a 64 GB PC): one clip with a 4.0 GB LoRA took 41 GiB.
+SUGGEST_MIN_RAM_MIB = 60 * 1024
+
+
+def _ram_for_suggestion() -> bool:
+    from utils.host_memory import host_ram_capacity_mib
+    return (host_ram_capacity_mib() or 0) >= SUGGEST_MIN_RAM_MIB
+
+
 def suggested_lora(state: Any) -> Optional[str]:
     """The LoRA that lets this loaded dev GGUF draw in two passes, None when it holds a LoRA or cannot."""
     from .diffusion_layer_split_plan import is_layer_split
@@ -253,6 +262,7 @@ def suggested_lora(state: Any) -> Optional[str]:
         or held_loras(pipe)
         or getattr(getattr(pipe, "transformer", None), "_unsloth_cfg_router", None) is not None
         or is_layer_split(pipe)
+        or not _ram_for_suggestion()
     ):
         return None
     return LTX25_DISTILLED_LORA

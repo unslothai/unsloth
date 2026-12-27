@@ -342,9 +342,15 @@ def test_the_page_names_the_lora_only_where_it_helps(monkeypatch, tmp_path):
     state = lambda backend: types.SimpleNamespace(  # noqa: E731
         kind = "gguf", family = _family("ltx-2.5"), pipe = backend._state.pipe
     )
+    ram = [62_000]
+    monkeypatch.setattr("utils.host_memory.host_ram_capacity_mib", lambda: ram[0])
     plain = state(_dev(monkeypatch))
     name = video_ltx25.LTX25_DISTILLED_LORA
     assert video_ltx25.suggested_lora(plain) == name
+    # The LoRA is large: a PC with 48 GB or less, or of unknown size, does not get the offer.
+    for ram[0] in (47_000, 31_000, None):
+        assert video_ltx25.suggested_lora(plain) is None
+    ram[0] = 62_000
     # What the page adds is what the load refines with.
     assert video_mod._ltx25_refines(plain.family, "gguf", [(name, 1.0)])
     held = _write(tmp_path / "ltx-2.5-paper-cut.safetensors", ltx._tiny_ltx25([]).transformer)
