@@ -18593,7 +18593,6 @@ _PROMPT_FREE_FLOORS = (
         beside = "LLAMA_MOE_PROMPT_CHAIN",
         cuda_sms = frozenset({89}),
     ),
-    # A Tesla T4 has 14.6 GiB: with 8-bit K/V two long chats left 204 MiB with llama.cpp's own floor of 128, 288 with this one.
     # Not for the mapped launch without a drafter (Kaggle): it read prompts 15% slower.
     *(
         _PromptFreeFloor(

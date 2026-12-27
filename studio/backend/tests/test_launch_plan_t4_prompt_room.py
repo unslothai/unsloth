@@ -25,7 +25,6 @@ T4 = {
 PROFILES = {
     "t4": T4,
     "t4_8bit": {**T4, "kv": "q8_0"},
-    # Kaggle: 30 GB of RAM and two cores. The file stays mapped, no drafter: more room read prompts 15% slower.
     "kaggle": {**T4, "ram_mib": 32098, "avail_mib": 29300, "cpus": 4, "phys": 2},
     "other_card": {**T4, "cuda_card": H.CUDA_CARDS[16]},
     "one_slot_32k": {**T4, "ctx": 32768, "n_parallel": 1},
