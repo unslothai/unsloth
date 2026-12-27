@@ -97,7 +97,9 @@ def _head_ops(packed):
         not in ("0", "false", "no", "off")
         and os.environ.get("UNSLOTH_GGUF_KERNELS", "auto").strip().lower() in ("auto", "")
         and (
-            _kernel_decode_measured(packed.device) if _gp._ON_ROCM else packed.device.type == "cuda"
+            _kernel_decode_measured(packed.device)
+            if _gp._ON_ROCM
+            else _gp._nvidia_kernels_launch(packed.device)
         )
     ):
         return _kernel_decode()

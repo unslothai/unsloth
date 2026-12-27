@@ -276,10 +276,22 @@ def _timed_radeon(device):
     return arch.split(":")[0].strip().lower() in _TIMED_RADEON
 
 
+@functools.cache
+def _nvidia_kernels_launch(device):
+    """Without Triton the zoo unpacks with PyTorch operations of its own: same bits, but slower than _ref and with more memory."""
+    if _ON_ROCM or device.type != "cuda":
+        return False
+    try:
+        from unsloth_zoo.gguf_kernels import gguf_kernels_available
+    except ImportError:
+        return False
+    return gguf_kernels_available(device)
+
+
 def _inference_ops(device):
     """Before torch 2.14 the kernels cannot be traced, and gguf_ops() is the slower reference: eager code need not follow it."""
     ops = gguf_ops()
-    if ops.name == "reference" and (_timed_radeon(device) if _ON_ROCM else device.type == "cuda"):
+    if ops.name == "reference" and (_timed_radeon(device) or _nvidia_kernels_launch(device)):
         return gguf_eager_ops()
     return ops
 

@@ -364,6 +364,7 @@ def test_eager_cuda_head_uses_kernel_when_the_decode_cannot_be_traced(monkeypatc
     monkeypatch.setattr(gp, "_ON_ROCM", False)
     monkeypatch.setattr(gp, "gguf_ops", lambda: reference)
     monkeypatch.setattr(gph, "_kernel_decode", lambda: eager)
+    monkeypatch.setattr(gp, "_nvidia_kernels_launch", lambda device: device.type == "cuda")
     monkeypatch.delenv("UNSLOTH_GGUF_KERNELS", raising = False)
     monkeypatch.delenv("UNSLOTH_GGUF_HEAD_KERNEL", raising = False)
     cuda = SimpleNamespace(device = torch.device("cuda", 0))
@@ -376,4 +377,8 @@ def test_eager_cuda_head_uses_kernel_when_the_decode_cannot_be_traced(monkeypatc
     assert gph._head_ops(cuda) is reference
     monkeypatch.delenv("UNSLOTH_GGUF_KERNELS")
     monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
+    assert gph._head_ops(cuda) is reference
+    monkeypatch.setattr(torch.compiler, "is_compiling", lambda: False)
+    assert gph._head_ops(cuda) is eager
+    monkeypatch.setattr(gp, "_nvidia_kernels_launch", lambda device: False)
     assert gph._head_ops(cuda) is reference
