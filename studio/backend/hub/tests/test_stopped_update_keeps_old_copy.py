@@ -184,8 +184,6 @@ def _stop_update(cache, how):
     ["failed", "cancelled", "cancelled-before-manifest", "mid-transfer", "older-studio-manifest"],
 )
 def test_a_stopped_update_keeps_the_whole_older_copy(cache, how, copies):
-    if copies and how == "older-studio-manifest":
-        pytest.skip("a copied file has no blob hash, so only the recorded verdict vouches for it")
     for name, data in OLD_FILES.items():
         cache.place(name, data, copy = copies)
     cache.manifest(OLD_FILES, OLD)
@@ -211,8 +209,12 @@ def test_an_older_copy_missing_its_own_file_stays_partial(cache, recorded):
 
 _NEW_MAIN = NEW_FILES[MAIN]
 _PROJECTOR = {MMPROJ: OLD_FILES[MMPROJ]}
+_NEW_PROJECTOR = {"mmproj-BF16.gguf": b"GGUF" + b"q" * 16}
 UPDATES = {
     "changed": NEW_FILES,
+    "smaller": {MAIN: b"GGUF" + b"s" * 60, **_PROJECTOR},
+    "renamed-projector": {MAIN: OLD_FILES[MAIN], **_NEW_PROJECTOR},
+    "changed-and-renamed-projector": {MAIN: _NEW_MAIN, **_NEW_PROJECTOR},
     "same-size": {MAIN: b"GGUF" + b"s" * 96, **_PROJECTOR},
     "renamed": {MAIN.replace("-Q4", "-v2-Q4"): _NEW_MAIN, **_PROJECTOR},
     "split": {
@@ -235,6 +237,11 @@ def test_every_surface_judges_the_older_copy_by_its_own_files(cache, update, sto
     for name, data in OLD_FILES.items():
         cache.place(name, data, copy = copies)
     cache.manifest(OLD_FILES, OLD)
+    # Whatever the update leaves behind, the older copy reads as it did before the update started.
+    intact = dict.fromkeys(("hub", "picker", "row"), "downloaded")
+    assert cache.surfaces() == intact
+    assert cache.row().update_available is True
+
     cache.manifest(cache.listing, NEW)
     if stopped == "mid-transfer":
         cache.transfer_some()
@@ -242,11 +249,11 @@ def test_every_surface_judges_the_older_copy_by_its_own_files(cache, update, sto
         for name, data in NEW_FILES.items():
             cache.place(name, data, copy = copies, commit = NEW)
 
-    intact = dict.fromkeys(("hub", "picker", "row"), "downloaded")
     damaged = dict.fromkeys(intact, "partial")
     assert cache.surfaces() == intact
     with open(cache.old / MAIN, "r+b") as main:
-        main.truncate(25)
+        # The new revision's own size must not make a cut file look whole.
+        main.truncate(64 if update == "smaller" else 25)
     assert cache.surfaces() == damaged
     cache.cancel()
     assert cache.surfaces() == damaged
@@ -262,6 +269,63 @@ def test_an_older_copy_whose_projector_moved_to_a_newer_snapshot_stays_ready(cac
 
     assert cache.row(prefer_local_cache = True).downloaded is True
     assert gguf_sources.cached_gguf_source_partial(REPO, QUANT, cache.old) is False
+
+
+@pytest.mark.parametrize("stopped", ["before-transfer", "mid-transfer", "cancelled"])
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (OLD_FILES, {**OLD_FILES, DRAFTER: WITH_DRAFTER[DRAFTER]}),
+        ({MAIN: OLD_FILES[MAIN]}, OLD_FILES),
+    ],
+    ids = ["adds-only-a-drafter", "adds-only-a-projector"],
+)
+def test_a_stopped_update_shows_what_was_shown_before_it(cache, old, new, stopped):
+    cache.listing = new
+    for name, data in old.items():
+        cache.place(name, data)
+    cache.manifest(old, OLD)
+    before = cache.surfaces(), cache.row().update_available
+
+    cache.manifest(new, NEW)
+    if stopped == "mid-transfer":
+        cache.transfer_some()
+    elif stopped == "cancelled":
+        cache.cancel()
+    assert (cache.surfaces(), cache.row().update_available) == before
+
+
+def test_a_stopped_update_that_adds_a_projector_keeps_the_older_copy(cache):
+    cache.place(MAIN, OLD_FILES[MAIN])
+    cache.manifest({MAIN: OLD_FILES[MAIN]}, OLD)
+    cache.manifest(NEW_FILES, NEW)
+    cache.transfer_some()
+
+    assert set(cache.surfaces().values()) == {"downloaded"}
+    assert cache.row().update_available is True
+
+
+def test_the_recorded_hash_finds_the_update_when_the_old_revision_cannot_be_looked_up(
+    cache, monkeypatch
+):
+    monkeypatch.setattr(gguf_variants, "_snapshot_file_hashes", lambda *_args: {})
+    cache.listing = UPDATES["same-size"]
+    for name, data in OLD_FILES.items():
+        cache.place(name, data, copy = True)
+    cache.manifest(OLD_FILES, OLD)
+    cache.manifest(cache.listing, NEW)
+    cache.transfer_some()
+
+    assert set(cache.surfaces().values()) == {"downloaded"}
+    assert cache.row().update_available is True
+
+
+def test_a_missing_shard_file_is_not_damage(cache):
+    """Studio can run without a shard that holds only a lookup table, so absence proves nothing."""
+    cache.place(MAIN, OLD_FILES[MAIN])
+    cache.manifest({**OLD_FILES, "table-Q4_K_M.gguf": b"GGUF" + b"t" * 30}, OLD)
+
+    assert inventory_scan.judge_quant_copies(REPO, QUANT, cache.repo).damaged is False
 
 
 def test_a_stopped_drafter_only_update_still_offers_just_the_drafter(cache):

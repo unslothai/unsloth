@@ -3135,48 +3135,51 @@ async def get_gguf_variants_answer(
                     continue
             return False
 
-        def _is_whole_but_outdated(variant, requirement, local_blobs) -> bool:
+        # A failed or cancelled update says nothing about the copy it was replacing: judge that copy
+        # as if the update had not started. Per quant, the hashes of its files.
+        kept_blobs: dict[str, dict[str, set[str]]] = {}
+        for variant in partial_scan_variants:
+            key = variant.quant.lower()
+            copies = hf_cache_scan.judge_quant_copies(
+                repo_id, variant.quant, repo_cache_dir, snapshot_scope
+            )
+            if copies.damaged and variant.quant not in partial_quants:
+                partial_quants.add(variant.quant)
+                partial_quant_transports[variant.quant] = _partial_transport_for_variant(
+                    repo_id, variant.quant, repo_cache_dir
+                )
+            elif copies.whole is not None and variant.quant in partial_quants:
+                partial_quants.discard(variant.quant)
+                partial_quant_transports.pop(variant.quant, None)
+                on_disk = _local_main_gguf_blobs_by_quant(
+                    repo_id, repo_cache_dir, hf_token, commit = copies.whole.name
+                )
+                recorded = {file.path: {file.sha256} for file in copies.files if file.sha256}
+                kept_blobs[key] = {**on_disk.get(key, {}), **recorded}
+
+        def _is_whole_but_outdated(variant, requirement) -> bool:
+            key = variant.quant.lower()
+            kept = kept_blobs.get(key)
+            # A main file the kept copy lacks was renamed or split again upstream.
+            if kept is not None and not requirement.main_filenames <= kept.keys():
+                return True
             return _variant_update_available_from_requirement(
-                local_blobs.get(variant.quant.lower(), {}),
+                local_blobs_by_quant.get(key, {}) if kept is None else kept,
                 requirement,
                 variant.quant,
                 alternates,
                 missing_is_update = False,
-            ) and _has_previous_download(variant.quant, requirement)
-
-        # A failed or cancelled update leaves the copy it was replacing out of date, not partial.
-        kept_by_update: set[str] = set()
-        for variant in partial_scan_variants:
-            requirement = requirements_by_quant.get(variant.quant.lower())
-            if variant.quant not in partial_quants or requirement is None:
-                continue
-            kept = hf_cache_scan.judge_quant_copies(
-                repo_id, variant.quant, repo_cache_dir, snapshot_scope
-            ).whole
-            if kept is None:
-                continue
-            # That copy's own blobs: the update may have finished some of its files already.
-            kept_blobs = _local_main_gguf_blobs_by_quant(
-                repo_id, repo_cache_dir, hf_token, commit = kept.name
-            )
-            # A main file it lacks was renamed or split again upstream.
-            replaced = not requirement.main_filenames <= kept_blobs.get(
-                variant.quant.lower(), {}
-            ).keys() and _has_previous_download(variant.quant, requirement)
-            if replaced or _is_whole_but_outdated(variant, requirement, kept_blobs):
-                kept_by_update.add(variant.quant)
-                partial_quants.discard(variant.quant)
-                partial_quant_transports.pop(variant.quant, None)
+            ) and (kept is not None or _has_previous_download(variant.quant, requirement))
 
         # A complete main with an unstarted companion gives no partial signal; keep it visible.
         for variant in partial_scan_variants:
-            if variant.quant in partial_quants or variant.quant in kept_by_update:
+            if variant.quant in partial_quants:
                 continue
             requirement = requirements_by_quant.get(variant.quant.lower())
             if requirement is None or _is_fully_downloaded(variant):
                 continue
             # A finished copy of a revision changed upstream is out of date, not partial.
-            if _is_whole_but_outdated(variant, requirement, local_blobs_by_quant):
+            if _is_whole_but_outdated(variant, requirement):
                 continue
             if not (
                 _filenames_cached(requirement.main_filenames, requirement.main_size_bytes)
@@ -3203,15 +3206,13 @@ async def get_gguf_variants_answer(
             is_partial = v.quant in partial_quants
             key = v.quant.lower()
             requirement = requirements_by_quant.get(key)
-            local_blobs = local_blobs_by_quant.get(key, {})
-            has_update = v.quant in kept_by_update or (
-                not is_partial
-                and _variant_update_available_from_requirement(
-                    local_blobs, requirement, v.quant, alternates
-                )
+            local_blobs = kept_blobs.get(key, local_blobs_by_quant.get(key, {}))
+            has_update = not is_partial and _variant_update_available_from_requirement(
+                local_blobs, requirement, v.quant, alternates
             )
             downloaded = not is_partial and (
-                _is_fully_downloaded(v)
+                key in kept_blobs
+                or _is_fully_downloaded(v)
                 or (has_update and _has_previous_download(v.quant, requirement))
             )
             engram_ready = _engram_ready(requirement, downloaded)
