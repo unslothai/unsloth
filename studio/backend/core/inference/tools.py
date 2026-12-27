@@ -1115,19 +1115,20 @@ def _is_unresolved_command_glob(base: str) -> bool:
     return any(ch.isalnum() for ch in base)
 
 
-def _blocked_matching_glob(base: str) -> "set[str]":
-    if not _is_unresolved_command_glob(base):
+def _names_matching_glob(names, base: str) -> "set[str]":
+    # A `[` behind the last `]` is plain text, and in no name. fnmatch reads on to the end for each.
+    if not _is_unresolved_command_glob(base) or base.rfind("[") > base.rfind("]"):
         return set()
-    return {name for name in _BLOCKED_COMMANDS if fnmatch.fnmatchcase(name, base)}
+    return {name for name in names if fnmatch.fnmatchcase(name, base)}
+
+
+def _blocked_matching_glob(base: str) -> "set[str]":
+    return _names_matching_glob(_BLOCKED_COMMANDS, base)
 
 
 def _is_sed_command(base: str) -> bool:
     """Bash resolves `/usr/bin/s[e]d` to sed after this scan, so a matching glob counts."""
-    if base in _SED_COMMANDS:
-        return True
-    return _is_unresolved_command_glob(base) and any(
-        fnmatch.fnmatchcase(name, base) for name in _SED_COMMANDS
-    )
+    return base in _SED_COMMANDS or bool(_names_matching_glob(_SED_COMMANDS, base))
 
 
 def _sed_short_flag(token: str) -> "tuple[str, str] | None":
@@ -1626,11 +1627,50 @@ def _unquoted_expansion_indexes(
     )
 
 
+# A `#` may be marked by now.
+_PARAM_PART_RE = re.compile(
+    r"(?P<open>\$\{(?:!\w+[@*]|[!#\x05]?\w+(?:\[(?:[^][{}()`'\"\\\s;&|<>]|\$\{\w+\})*\])?|[@*#\x05?$!-])"
+    r"(?P<op>[#\x05%^,]|//?|:(?![-=+?]))?)|\$[${]|[/{}()`'\"\\\s;&|<>]"
+)
+
+
+def _expansion_pattern_spans(text: str, states: "list[str]") -> "list[tuple[int, int]]":
+    """Where `*` is no file pattern, as in `${f#*:}`. In `${f:-*}` and `${f/x/*}` it still is one."""
+    spans: "list[tuple[int, int]]" = []
+    inner: "list[tuple[int, int]]" = []
+    split = False  # the outermost expansion is more than one plain word: read it as before
+    opened: "list[list]" = []  # [start, end or None while its pattern lasts, op, inside a pattern]
+    for part in _PARAM_PART_RE.finditer(text):
+        at, found = part.start(), part.group()
+        if found == "${" or (part["open"] and states[at] not in ("", '"')):
+            return []  # sed's `${`, not the shell's
+        if found not in ("/", "}", "$$") and not part["open"]:
+            split = bool(opened)
+        elif states[at] or found == "$$":
+            continue
+        elif part["open"]:
+            inside = bool(opened) and (opened[-1][3] or opened[-1][1] is None)
+            opened.append([at, None if part["op"] else part.end(), part["op"], inside])
+        elif found == "/":
+            if opened and opened[-1][1] is None and opened[-1][2][0] == "/":
+                opened[-1][1] = at
+        elif opened:
+            start, end, _op, inside = opened.pop()
+            if not inside:
+                inner.append((start, at if end is None else end))
+            if not opened:
+                spans += [] if split else inner
+                inner, split = [], False
+    return spans
+
+
 def _unquoted_glob_indexes(text: str, tokens: "list[str]", punctuation: str) -> "frozenset[int]":
     """Globs bash expands (not quoted ones), since in `sed *` a filename may become sed's script."""
     if not any(char in _GLOB_CHARS for char in text) or _QUOTED_GLOB_MARK in text:
         return frozenset()
     states = _shell_quote_states(text)
+    for start, end in _expansion_pattern_spans(text, states):
+        states[start:end] = ["$"] * (end - start)
     masked = "".join(
         _QUOTED_GLOB_MARK if char in _GLOB_CHARS and states[index] else char
         for index, char in enumerate(text)
@@ -1678,11 +1718,8 @@ def _sed_program_is_a_placeholder(program: str) -> bool:
 
 
 def _forwards_exec_flags(base: str) -> bool:
-    if base in _EXEC_FLAG_FORWARDING_COMMANDS:
-        return True
-    return _is_unresolved_command_glob(base) and any(
-        fnmatch.fnmatchcase(name, base) for name in _EXEC_FLAG_FORWARDING_COMMANDS
-    )
+    names = _EXEC_FLAG_FORWARDING_COMMANDS
+    return base in names or bool(_names_matching_glob(names, base))
 
 
 def _exec_scan_layout(
@@ -2206,7 +2243,8 @@ def _find_blocked_commands(command: str, posix: "bool | None" = None) -> set[str
     posix = _shell_is_posix() if posix is None else posix
     blocked = _scan_blocked_shell_words(command, posix = posix)
     if posix and any(mark in command for mark in _HIDES_FROM_SHLEX):
-        blocked |= _scan_blocked_shell_words(command, posix = posix, as_run = True)
+        as_run = _scan_blocked_shell_words(command, posix = posix, as_run = True)
+        blocked |= {word.replace(_HASH_MARK, "#") for word in as_run}
     # The shell runs only python here; the inert body was screened as Python instead of as shell words.
     if posix and blocked and _is_screened_python_heredoc(command):
         return set()
@@ -2241,9 +2279,11 @@ def _scan_blocked_shell_words(
             blocked |= _scan_blocked_shell_words(
                 "\n".join(inside), posix = posix, as_run = True, _depth = _depth + 1, _budget = _budget
             )
-        # A `#` left is text, but not to shlex.
-        command = "".join([*around, command[end:]]).replace("#", _HASH_MARK)
+        command = "".join([*around, command[end:]])
     command = _decode_ansi_c(command, keep_one_word = True, as_run = as_run)
+    if as_run:
+        # A `#` left is text, but not to shlex.
+        command = command.replace(_HASH_MARK, "\x06").replace("#", _HASH_MARK)
 
     command = _join_escaped_newlines(command)
 
@@ -8318,6 +8358,8 @@ _SUBST_VAR_SEP_RE = re.compile(_SUBST_CMD_SEP)
 # `(?!\()` drops arithmetic; a double-quoted backtick opens a command word too.
 _SUBST_OPENER_RE = re.compile(r"\"?(?:\$\((?!\()|`)")
 _CASE_REGION_RE = re.compile(r"\bcase\b.*?\bin\b(.*?)(?:\besac\b|$)", re.IGNORECASE | re.DOTALL)
+_CASE_WORD_RE = re.compile(r"\bcase\b", re.IGNORECASE)
+_CASE_IN_RE = re.compile(r"\bin\b", re.IGNORECASE)
 _CASE_ARM_RE = re.compile(r"\)\s*")
 _SUBST_EXEC_DIRECTIVE_RE = re.compile(
     r"(?:-exec(?:dir)?|--exec(?:-batch)?|-ok(?:dir)?)\s+", re.IGNORECASE
@@ -8411,11 +8453,21 @@ def _separator_ends(command: str, separator: "re.Pattern"):
             yield match.end(1)
 
 
+def _case_regions(command: str):
+    """The matches of _CASE_REGION_RE. A `case` behind the last `in` has none, and looking takes to the end."""
+    last_in = max((match.start() for match in _CASE_IN_RE.finditer(command)), default = -1)
+    at = 0
+    while (opener := _CASE_WORD_RE.search(command, at)) and opener.start() < last_in:
+        region = _CASE_REGION_RE.match(command, opener.start())
+        yield region
+        at = region.end()
+
+
 def _case_arm_ends(command: str, quote_states: "list[str]") -> "list[int]":
     """A case arm's `)` only inside case...esac, and never one closing a substitution like `$(date)`."""
     arms = [
         arm
-        for region in _CASE_REGION_RE.finditer(command)
+        for region in _case_regions(command)
         for arm in _CASE_ARM_RE.finditer(command, region.start(1), region.end(1))
     ]
     if not arms:
@@ -8880,12 +8932,18 @@ def _terminal_is_high_risk(
         return True
     # quoted_newlines_kept is scanned too: a quoted newline is data (it ends a sed comment).
     for text in {normalized, expanded, quoted_newlines_kept}:
+        hash_marked = _as_run and _HASH_MARK not in text
+        if hash_marked:
+            # Marked, not only here: the helpers below lex the text again.
+            text = text.replace("#", _HASH_MARK)
         try:
             lexer = shlex.shlex(text, posix = True, punctuation_chars = ";&|()")
             lexer.whitespace_split = True
             if _as_run:
                 lexer.commenters = ""
             tokens = list(lexer)
+            if hash_marked:
+                tokens = [token.replace(_HASH_MARK, "#") for token in tokens]
         except ValueError:
             return True
         # The sandbox dir is a working dir, not a boundary: absolute operands can reach the user's files.

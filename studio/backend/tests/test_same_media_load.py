@@ -229,6 +229,28 @@ def test_a_file_that_changed_on_disk_loads(tmp_path):
     assert not same_media_load.same_load(first, key({"m": then}), state)
 
 
+def test_replacing_a_discovered_encoder_loads(client, engine, tmp_path):  # noqa: F811
+    encoder = tmp_path / "qwen.safetensors"
+    encoder.write_bytes(b"first")
+    _load(client)
+    # Discovery runs in the worker, after the request key was made.
+    engine._state.discovered_encoders = same_media_load.encoder_stamps([str(encoder)])
+    _load(client)
+    assert engine._load_token == 1
+    new = tmp_path / "update.safetensors"
+    new.write_bytes(b"other")
+    os.utime(new, ns = (1, 1))
+    new.replace(encoder)
+    _load(client)
+    assert engine._load_token == 2
+    engine._state.discovered_encoders = same_media_load.encoder_stamps([str(encoder)])
+    _load(client)
+    assert engine._load_token == 2
+    encoder.unlink()
+    _load(client)
+    assert engine._load_token == 3
+
+
 @pytest.mark.parametrize("field", ["vae_file", "text_encoder_file"])
 def test_a_changed_component_beside_the_model_loads(tmp_path, field):
     model = tmp_path / "models" / "z-image.safetensors"
