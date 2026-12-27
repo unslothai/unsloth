@@ -16044,8 +16044,7 @@ def _card24_fit_target_argv(
     return out
 
 
-# RTX 3090 at a full context of 236,288 tokens: the drafter's 1,438 MiB prompt buffer left 123 to 151 MiB free.
-# 256 tokens a step make it 360 MiB, and the target keeps the saved memory free: as expert cache it slowed 8K prompts by 25%.
+# RTX 3090 at full context: a 256-token drafter ubatch frees memory, kept free since expert cache slowed 8K prompts 25%.
 _NEMOCHONK_CARD24_DRAFT_UBATCH = "256"
 _NEMOCHONK_CARD24_FIT_TARGET_MIB = 1815
 _NEMOCHONK_CARD24_PLANNED_MIB = 736
@@ -16085,7 +16084,6 @@ def _nemochonk_card24_fit_target_argv(
     at = max(i for i in range(len(out) - 1) if out[i] in flags) + 1
     want = _NEMOCHONK_CARD24_FIT_TARGET_MIB
     if have > _LLAMA_FIT_TARGET_DEFAULT_MIB:
-        # A restart after running out of memory asks for more: keep that on top.
         want += have - _NEMOCHONK_CARD24_PLANNED_MIB
     out[at] = str(want)
     return [*out, "--spec-draft-n-ubatch", _NEMOCHONK_CARD24_DRAFT_UBATCH]
@@ -43289,7 +43287,7 @@ class LlamaCppBackend:
             if one_key:
                 _env[_QSA_COMPACT_INDEXER_ENV] = "1"
             if nemochonk:
-                # A fixed floor turns this off, and groups that could borrow memory are split.
+                # A fixed grow floor turns lend retry off, which would split groups that could borrow memory.
                 _env.setdefault(_LM_LEND_RETRY_ENV, "1")
             return _env
         return _env if _set else None
