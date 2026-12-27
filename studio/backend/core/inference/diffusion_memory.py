@@ -9405,6 +9405,9 @@ def apply_memory_plan(
         setattr(pipe, _LATE_PARTIAL_PIN_ATTR, False)
     except Exception:
         pass
+    from .diffusion_vae_strips import set_planned_tight
+
+    set_planned_tight(getattr(pipe, "vae", None), _denoiser_partly_streamed(plan))
     # Before any hook keeps a host copy: ROCm turns copies from private file mappings into anonymous memory.
     from .rocm_shared_mapping import share_pipeline_mapped_weights
 
@@ -9487,6 +9490,7 @@ def apply_memory_plan(
             lowered = _retry_group_offload_lower(pipe, plan, placement, logger, failure)
             if lowered is not None:
                 applied = True
+                set_planned_tight(getattr(pipe, "vae", None), _denoiser_partly_streamed(lowered))
                 try:
                     pipe._unsloth_applied_plan = lowered
                 except Exception:
