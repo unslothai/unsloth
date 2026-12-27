@@ -982,6 +982,30 @@ def test_idle_expert_hook_is_inert_without_every_expert_blocks_and_when_all_are_
     assert all(p.grad is not None for p in block.experts[0].parameters())
 
 
+def test_bf16_weights_stepped_one_by_one_exchange_the_expert_counts_once(monkeypatch):
+    from unsloth import context_parallel as cp
+    from unsloth.optimizers.bf16_stochastic_rounding import enable_bf16_stochastic_rounding
+
+    block = _complementary_block(False).to(torch.bfloat16)
+    optimizer = torch.optim.AdamW(block.parameters(), lr = 1e-2, weight_decay = 0.1)
+    enable_bf16_stochastic_rounding(optimizer)
+    assert cp.install_idle_expert_grad_hook(optimizer, block)
+    calls, drop = [], cp.drop_idle_expert_grads
+    monkeypatch.setattr(cp, "drop_idle_expert_grads", lambda *a: calls.append(1) or drop(*a))
+    hooked = []
+    optimizer.register_step_pre_hook(lambda *a: hooked.append(1))
+    monkeypatch.setattr(cp, "_ACTIVE_MANAGER", object())
+    for step, routes in enumerate(((0, 2), (1, 3))):
+        optimizer.zero_grad(set_to_none = True)
+        block(_routed_tokens(routes, step).to(torch.bfloat16)).pow(2).sum().backward()
+        idle = block.experts[routes[0] ^ 1].down_proj.weight
+        before = idle.detach().clone()
+        optimizer.step()
+        assert idle.grad is None and torch.equal(idle, before)
+        assert len(calls) == step + 1
+    assert len(hooked) > 4  # the optimizer really ran its hooks for each weight
+
+
 @pytest.mark.parametrize("skipped", [False, True], ids = ["stepped", "amp_skipped"])
 def test_an_optimizer_reused_without_context_parallelism_keeps_every_gradient(skipped):
     from unsloth import context_parallel as cp

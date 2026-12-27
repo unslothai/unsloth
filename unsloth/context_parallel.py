@@ -936,7 +936,10 @@ def install_idle_expert_grad_hook(
         blocks = [weakref.ref(b) for b in found]
 
         def hook(_optimizer, _args, _kwargs):
-            drop_idle_expert_grads([b for b in (ref() for ref in blocks) if b is not None], group)
+            live = [b for b in (ref() for ref in blocks) if b is not None]
+            # Stochastic rounding steps bf16 weights one by one and runs this for each: exchange the counts once.
+            if live and not all(b.__dict__.get(_EXPERT_STEPPED) for b in live):
+                drop_idle_expert_grads(live, group)
 
         optimizer.__dict__["_unsloth_idle_expert_blocks"] = blocks
         optimizer.__dict__["_unsloth_idle_expert_hook"] = optimizer.register_step_pre_hook(hook)
