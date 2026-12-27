@@ -153,20 +153,21 @@ class TestEveryTestFileLandsInExactlyOneShard:
     @pytest.mark.parametrize(
         "path, expected",
         [
-            ("tests/test_apple.py", "a-d"),
-            ("tests/test_fig.py", "diffusion+e-g"),
-            ("tests/test_dog.py", "a-d"),
-            ("tests/test_diffusers_new.py", "a-d"),
-            ("tests/test_diffuse.py", "a-d"),
-            ("tests/test_diffusion_new.py", "diffusion+e-g"),
-            ("tests/test_diffusion.py", "diffusion+e-g"),
-            ("tests/test_grape.py", "diffusion+e-g"),
-            ("tests/test_kiwi.py", "h-k+r"),
-            ("tests/test_lime.py", "l+n-q"),
+            ("tests/test_apple.py", "a+h-k+r"),
+            ("tests/test_egg.py", "e+l+n-q"),
+            ("tests/test_fig.py", "diffusion+f"),
+            ("tests/test_dog.py", "b-d"),
+            ("tests/test_diffusers_new.py", "b-d"),
+            ("tests/test_diffuse.py", "b-d"),
+            ("tests/test_diffusion_new.py", "diffusion+f"),
+            ("tests/test_diffusion.py", "diffusion+f"),
+            ("tests/test_grape.py", _CATCH_ALL),
+            ("tests/test_kiwi.py", "a+h-k+r"),
+            ("tests/test_lime.py", "e+l+n-q"),
             ("tests/test_mango.py", "m+u-z"),
-            ("tests/test_orange.py", "l+n-q"),
-            ("tests/test_night.py", "l+n-q"),
-            ("tests/test_raisin.py", "h-k+r"),
+            ("tests/test_orange.py", "e+l+n-q"),
+            ("tests/test_night.py", "e+l+n-q"),
+            ("tests/test_raisin.py", "a+h-k+r"),
             ("tests/test_squash.py", _CATCH_ALL),
             ("tests/test_tulip.py", _CATCH_ALL),
             ("tests/test_yam.py", "m+u-z"),
@@ -224,7 +225,7 @@ class TestEveryTestFileLandsInExactlyOneShard:
         )
         assert not dirs, (
             f"{dirs} would be collected by no shard, because the catch-all's "
-            "tests/test_[a-ru-z]*.py excludes nested paths too (fnmatch * crosses /). Rename "
+            "tests/test_[a-fh-ru-z]*.py excludes nested paths too (fnmatch * crosses /). Rename "
             "the directory, or give the catch-all an explicit root for it."
         )
         hybrids = sorted(
@@ -234,7 +235,7 @@ class TestEveryTestFileLandsInExactlyOneShard:
         )
         assert not hybrids, (
             f"{hybrids} match both default discovery patterns, so the ranged shards drop "
-            "them for the _test.py suffix and the catch-all drops them for the test_[a-ru-z]* "
+            "them for the _test.py suffix and the catch-all drops them for the test_[a-fh-ru-z]* "
             "range, leaving them in no shard. Drop one of the two markers from the name."
         )
 
