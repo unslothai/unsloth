@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keep idle-unload settings reads off the event loop."""
-
 from __future__ import annotations
 
 import asyncio
@@ -36,7 +34,6 @@ def test_the_media_half_reads_off_the_event_loop_thread(monkeypatch):
 
 
 def test_the_chat_half_reads_off_the_event_loop_thread(monkeypatch):
-    """Exercise the settings read through the real polling loop."""
     threads: list[int] = []
     monkeypatch.setattr(
         auto_switch_settings, "get_auto_unload_idle_seconds", _record_thread(threads, 0.0)

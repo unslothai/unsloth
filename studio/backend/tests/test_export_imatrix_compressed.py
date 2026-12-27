@@ -180,8 +180,8 @@ def test_gguf_export_request_falls_back_to_the_load_token():
         / "stores"
         / "export-runtime-store.ts"
     ).read_text(encoding = "utf-8")
-    gguf = store[store.index("exportGGUF({") :]
-    gguf = gguf[: gguf.index("}),")]
+    gguf = store[store.index("        gguf:\n") :]
+    gguf = gguf[: gguf.index("        lora:\n")]
     assert "hf_token: params.token ?? params.loadToken ?? null," in gguf
 
 

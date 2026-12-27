@@ -45,10 +45,10 @@ function cap(runtime: RuntimeModule): number {
   return runtime.useChatRuntimeStore.getState().maxToolCallsPerMessage;
 }
 
-test("the default is 50 tool calls per message", async (t) => {
+test("the default is no limit on tool calls per message", async (t) => {
   const runtime = await boot(t);
-  assert.equal(runtime.DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE, 50);
-  assert.equal(cap(runtime), 50);
+  assert.equal(runtime.DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE, MAX);
+  assert.equal(cap(runtime), MAX);
 });
 
 test("turning MCP on lifts the cap to Max and turning it off restores it", async (t) => {
@@ -104,11 +104,12 @@ test("Off and Max are restored as they were", async (t) => {
 test("Deep Research switching MCP off restores the cap", async (t) => {
   const runtime = await boot(t);
   const state = () => runtime.useChatRuntimeStore.getState();
+  state().setMaxToolCallsPerMessage(12);
   state().setMcpEnabledForChat(true);
   assert.equal(cap(runtime), MAX);
   state().setDeepResearchEnabled(true);
   assert.equal(state().mcpEnabledForChat, false);
-  assert.equal(cap(runtime), 50);
+  assert.equal(cap(runtime), 12);
 });
 
 test("switching to a chat with MCP off restores the cap, and back lifts it", async (t) => {
@@ -245,4 +246,472 @@ test("turning MCP off and on again lifts a cap picked while it was on", async (t
   assert.equal(cap(runtime), MAX);
   state().setMcpEnabledForChat(false);
   assert.equal(cap(runtime), 10);
+});
+
+function openNewChat(runtime: RuntimeModule): void {
+  const state = runtime.useChatRuntimeStore.getState();
+  state.setActiveThreadId(null);
+  state.applyThreadScopedSettings(null, null);
+}
+
+function apps(runtime: RuntimeModule): [boolean, string[] | undefined] {
+  const state = runtime.useChatRuntimeStore.getState();
+  return [state.mcpEnabledForChat, state.mcpChatServerIds];
+}
+
+test("apps picked in an open chat start the next new chat, until MCP is turned off", async (t) => {
+  const runtime = await boot(t);
+  const state = () => runtime.useChatRuntimeStore.getState();
+  state().setActiveThreadId("chat-a");
+  state().applyThreadScopedSettings("chat-a", { mcpEnabledForChat: false });
+  state().selectMcpServers(["telegram", "notion"]);
+  openNewChat(runtime);
+  assert.deepEqual(apps(runtime), [true, ["telegram", "notion"]]);
+  state().setMcpEnabledForChat(false);
+  state().resetDraftChatSettings();
+  assert.deepEqual(apps(runtime), [false, ["telegram", "notion"]]);
+});
+
+test("apps picked on the New chat page survive a reload and reach another browser", async (t) => {
+  let runtime = await boot(t);
+  runtime.useChatRuntimeStore.getState().includeMcpServer("telegram");
+  await runtime.flushPendingChatSettings();
+  const saved = Object.assign({}, ...settingsHttp.puts);
+  assert.deepEqual(saved.mcpChatServerIds, ["telegram"]);
+  assert.equal(saved.mcpEnabledForChat, true);
+  for (const browser of ["same", "other"]) {
+    if (browser === "other") storage.clear();
+    storage.set("unsloth_chat_settings_imported_to_studio_db", "true");
+    settingsHttp.settings = { ...saved, rememberParamsPerModel: false };
+    runtime = (await import(`${runtimeUrl}?reload=${browser}`)) as RuntimeModule;
+    await runtime.useChatRuntimeStore.getState().hydratePersistedSettings();
+    assert.deepEqual(apps(runtime), [true, ["telegram"]], browser);
+  }
+});
+
+test("an app picked in an open chat replaces a saved Deep research default", async (t) => {
+  const runtime = await boot(t);
+  const state = () => runtime.useChatRuntimeStore.getState();
+  state().setDeepResearchEnabled(true);
+  state().setActiveThreadId("chat-a");
+  state().applyThreadScopedSettings("chat-a", { mcpEnabledForChat: false, deepResearchEnabled: false });
+  state().selectMcpServers(["telegram"]);
+  await runtime.flushPendingChatSettings();
+  const saved = Object.assign({}, ...settingsHttp.puts);
+  assert.equal(saved.deepResearchEnabled, false);
+  openNewChat(runtime);
+  assert.equal(state().deepResearchEnabled, false);
+  assert.deepEqual(apps(runtime), [true, ["telegram"]]);
+});
+
+test("a chat saved with its own MCP switch and no app list keeps every enabled app", async (t) => {
+  const runtime = await boot(t);
+  const state = () => runtime.useChatRuntimeStore.getState();
+  state().selectMcpServers(["telegram"]);
+  for (const mcpEnabledForChat of [true, false]) {
+    state().setActiveThreadId("older");
+    state().applyThreadScopedSettings("older", { mcpEnabledForChat });
+    assert.deepEqual(apps(runtime), [mcpEnabledForChat, undefined]);
+  }
+});
+
+test("turning MCP on for every app replaces a narrower default", async (t) => {
+  const runtime = await boot(t);
+  const state = () => runtime.useChatRuntimeStore.getState();
+  state().selectMcpServers(["telegram"]);
+  state().setActiveThreadId("older");
+  state().applyThreadScopedSettings("older", { mcpEnabledForChat: false });
+  state().setMcpEnabledForChat(true);
+  openNewChat(runtime);
+  assert.deepEqual(apps(runtime), [true, undefined]);
+});
+
+test("a temporary chat starts with the default apps but never changes them", async (t) => {
+  const runtime = await boot(t);
+  const state = () => runtime.useChatRuntimeStore.getState();
+  state().selectMcpServers(["telegram"]);
+  state().resetDraftChatSettings();
+  state().setIncognito(true);
+  assert.deepEqual(apps(runtime), [true, ["telegram"]]);
+  state().selectMcpServers(["discord"]);
+  state().setMcpEnabledForChat(false);
+  state().setIncognito(false);
+  state().resetDraftChatSettings();
+  assert.deepEqual(apps(runtime), [true, ["telegram"]]);
+});
+
+test("MCP turned on while settings load keeps the saved app list", async (t) => {
+  storage.clear();
+  storage.set("unsloth_chat_settings_imported_to_studio_db", "true");
+  settingsHttp.settings = { mcpEnabledForChat: false, mcpChatServerIds: ["telegram"], rememberParamsPerModel: false };
+  settingsHttp.puts.length = 0;
+  settingsHttp.hold();
+  const runtime = (await import(`${runtimeUrl}?scenario=on-while-loading`)) as RuntimeModule;
+  t.after(() => runtime.flushPendingChatSettings());
+  const hydration = runtime.useChatRuntimeStore.getState().hydratePersistedSettings();
+  runtime.useChatRuntimeStore.getState().setMcpEnabledForChat(true);
+  settingsHttp.release?.();
+  settingsHttp.gate = null;
+  await hydration;
+  assert.deepEqual(apps(runtime), [true, ["telegram"]]);
+  await runtime.flushPendingChatSettings();
+  const sent = Object.assign({}, ...settingsHttp.puts);
+  assert.equal(sent.mcpEnabledForChat, true);
+  assert.equal(sent.mcpChatServerIds, undefined);
+});
+
+test("MCP switched off in a temporary chat stays off when settings finish loading", async (t) => {
+  storage.clear();
+  storage.set("unsloth_chat_settings_imported_to_studio_db", "true");
+  settingsHttp.settings = { mcpEnabledForChat: true, rememberParamsPerModel: false };
+  settingsHttp.hold();
+  const runtime = (await import(`${runtimeUrl}?scenario=temporary-off`)) as RuntimeModule;
+  t.after(() => runtime.flushPendingChatSettings());
+  const state = () => runtime.useChatRuntimeStore.getState();
+  storage.set("unsloth_chat_pills_by_model", JSON.stringify({ model: { mcpEnabledForChat: true } }));
+  runtime.useChatRuntimeStore.setState({ params: { ...state().params, checkpoint: "model" } });
+  state().setIncognito(true);
+  const hydration = state().hydratePersistedSettings();
+  state().setMcpEnabledForChat(false);
+  settingsHttp.release?.();
+  settingsHttp.gate = null;
+  await hydration;
+  assert.equal(state().mcpEnabledForChat, false);
+  assert.equal(storage.get("unsloth_chat_mcp_enabled"), "true");
+});
+
+test("a temporary chat replaced while settings load does not hold back the saved default", async (t) => {
+  storage.clear();
+  storage.set("unsloth_chat_settings_imported_to_studio_db", "true");
+  settingsHttp.settings = { mcpEnabledForChat: true, rememberParamsPerModel: false };
+  settingsHttp.hold();
+  const runtime = (await import(`${runtimeUrl}?scenario=temporary-replaced`)) as RuntimeModule;
+  t.after(() => runtime.flushPendingChatSettings());
+  const state = () => runtime.useChatRuntimeStore.getState();
+  state().setIncognito(true);
+  const hydration = state().hydratePersistedSettings();
+  state().selectMcpServers(["telegram"]);
+  state().resetDraftChatSettings();
+  settingsHttp.release?.();
+  settingsHttp.gate = null;
+  await hydration;
+  assert.deepEqual(apps(runtime), [true, undefined]);
+});
+
+test("an app picked in a temporary chat leaves a model's Deep research memory alone", async (t) => {
+  const { useChatRuntimeStore: store } = await boot(t);
+  const remembered = JSON.stringify({ model: { deepResearchEnabled: true } });
+  storage.set("unsloth_chat_pills_by_model", remembered);
+  store.setState({ params: { ...store.getState().params, checkpoint: "model" } });
+  store.getState().setIncognito(true);
+  store.getState().selectMcpServers(["telegram"]);
+  store.getState().setMcpEnabledForChat(true);
+  assert.equal(storage.get("unsloth_chat_pills_by_model"), remembered);
+});
+
+test("default apps do not override what a model remembers about MCP", async (t) => {
+  const { useChatRuntimeStore: store } = await boot(t);
+  store.getState().selectMcpServers(["telegram"]);
+  store.getState().resetDraftChatSettings();
+  storage.set("unsloth_chat_pills_by_model", JSON.stringify({ quiet: { mcpEnabledForChat: false } }));
+  store.setState({ params: { ...store.getState().params, checkpoint: "quiet" } });
+  assert.equal(store.getState().mcpEnabledForChat, false);
+});
+
+test("the first app selected in a draft follows the chat it creates, not other saved chats", async (t) => {
+  const runtime = await boot(t);
+  const state = () => runtime.useChatRuntimeStore.getState();
+  state().selectMcpServers(["telegram"]);
+  assert.equal(state().mcpEnabledForChat, true);
+  state().setActiveThreadId("draft", { draftMaterialized: true });
+  state().applyThreadScopedSettings("draft", null);
+  await runtime.awaitThreadScopedSettingsWrite("draft");
+  const saved = threadRows.rows.get("draft");
+  assert.deepEqual(saved?.mcpChatServerIds, ["telegram"]);
+  assert.equal(saved?.mcpEnabledForChat, true);
+  state().setActiveThreadId("other");
+  state().applyThreadScopedSettings("other", { mcpEnabledForChat: false });
+  assert.equal(state().mcpChatServerIds, undefined);
+  assert.equal(state().mcpEnabledForChat, false);
+  state().setActiveThreadId("draft");
+  state().applyThreadScopedSettings("draft", saved as never);
+  assert.deepEqual(state().mcpChatServerIds, ["telegram"]);
+  state().selectMcpServers([]);
+  await runtime.awaitThreadScopedSettingsWrite("draft");
+  assert.deepEqual(threadRows.rows.get("draft")?.mcpChatServerIds, []);
+  state().includeMcpServer("blender");
+  assert.deepEqual(state().mcpChatServerIds, ["blender"]);
+  state().includeMcpServer("unity");
+  assert.deepEqual(state().mcpChatServerIds, ["blender", "unity"]);
+});
+
+test("an app picked while the new chat is still pairing keeps MCP on after leaving it", async (t) => {
+  const runtime = await boot(t);
+  const state = () => runtime.useChatRuntimeStore.getState();
+  state().setActiveThreadId("draft", { draftMaterialized: true });
+  runtime.beginThreadScopedPairing("draft");
+  state().selectMcpServers(["telegram"]);
+  state().setActiveThreadId("other");
+  assert.equal(state().mcpEnabledForChat, true);
+  await runtime.commitHeldThreadScopedEditsToTheirThread();
+  await runtime.awaitThreadScopedSettingsWrite("draft");
+  const saved = threadRows.rows.get("draft");
+  assert.deepEqual(saved?.mcpChatServerIds, ["telegram"]);
+  assert.equal(saved?.mcpEnabledForChat, true);
+});
+
+test("apps picked in an unsent draft start the next new chat", async (t) => {
+  const runtime = await boot(t);
+  const state = () => runtime.useChatRuntimeStore.getState();
+  state().selectMcpServers(["telegram"]);
+  state().setActiveThreadId("existing");
+  state().applyThreadScopedSettings("existing", { mcpEnabledForChat: false });
+  openNewChat(runtime);
+  assert.deepEqual(apps(runtime), [true, ["telegram"]]);
+});
+
+test("replacing a draft keeps its apps as the default, no longer as a pick", async (t) => {
+  const runtime = await boot(t);
+  const state = () => runtime.useChatRuntimeStore.getState();
+  state().includeMcpServer("telegram");
+  const picked = state().mcpChatServerIds;
+  state().resetDraftChatSettings();
+  assert.deepEqual(apps(runtime), [true, ["telegram"]]);
+  assert.notEqual(state().mcpChatServerIds, picked);
+});
+
+test("a draft app selection survives the initial settings response and becomes the default", async (t) => {
+  storage.clear();
+  storage.set("unsloth_chat_settings_imported_to_studio_db", "true");
+  settingsHttp.settings = { mcpEnabledForChat: false, deepResearchEnabled: true, rememberParamsPerModel: false };
+  settingsHttp.hold();
+  const runtime = await import(`${runtimeUrl}?draft-before-hydration`) as RuntimeModule;
+  t.after(() => runtime.flushPendingChatSettings());
+  const state = () => runtime.useChatRuntimeStore.getState();
+  runtime.useChatRuntimeStore.setState({ supportsTools: true });
+  const hydration = state().hydratePersistedSettings();
+  state().includeMcpServer("telegram");
+  settingsHttp.release?.();
+  settingsHttp.gate = null;
+  await hydration;
+  assert.equal(state().mcpEnabledForChat, true);
+  assert.deepEqual(state().mcpChatServerIds, ["telegram"]);
+  assert.equal(state().deepResearchEnabled, false);
+  state().resetDraftChatSettings();
+  assert.equal(state().deepResearchEnabled, false);
+  assert.deepEqual(apps(runtime), [true, ["telegram"]]);
+  await runtime.flushPendingChatSettings();
+  assert.deepEqual(settingsHttp.puts.at(-1)?.mcpChatServerIds, ["telegram"]);
+});
+
+test("finishing a model load keeps the draft selection over remembered pills", async (t) => {
+  const { useChatRuntimeStore: store } = await boot(t);
+  const state = store.getState;
+  const remembered = JSON.stringify({ model: { mcpEnabledForChat: false, deepResearchEnabled: true } });
+  storage.set("unsloth_chat_pills_by_model", remembered);
+  store.setState({ params: { ...state().params, checkpoint: "model" }, modelLoading: true });
+  state().includeMcpServer("docs");
+  store.setState({ modelLoading: false });
+  assert.equal(state().mcpEnabledForChat, true);
+  assert.equal(state().deepResearchEnabled, false);
+  assert.deepEqual(JSON.parse(storage.get("unsloth_chat_pills_by_model") ?? ""), {
+    model: { mcpEnabledForChat: true, deepResearchEnabled: false },
+  });
+});
+
+test("pending app selection follows a first send but never a different chat or draft", async (t) => {
+  const { useChatRuntimeStore: store } = await boot(t);
+  const state = store.getState;
+  const draft = state().mcpChatEpoch;
+  state().setActiveThreadId("first", { draftMaterialized: true });
+  state().applyThreadScopedSettings("first", null);
+  assert.equal(state().mcpChatEpoch, draft);
+  state().includeMcpServer("docs");
+  assert.deepEqual(state().mcpChatServerIds, ["docs"]);
+  state().setActiveThreadId("second");
+  assert.notEqual(state().mcpChatEpoch, draft);
+  state().setActiveThreadId(null);
+  const next = state().mcpChatEpoch;
+  state().resetDraftChatSettings();
+  assert.notEqual(state().mcpChatEpoch, next);
+});
+
+test("later Research and MCP edits supersede pending app restores", async (t) => {
+  const { useChatRuntimeStore: store } = await boot(t);
+  const { loadWithStubs } = await import("./helpers/module-stubs.ts");
+  const { setMcpEnabledForChat } = loadWithStubs<typeof import("../src/features/chat/mcp-chat-selection.ts")>(
+    new URL("../src/features/chat/mcp-chat-selection.ts", import.meta.url),
+    {
+      sonner: { toast: { error: assert.fail } },
+      "./stores/chat-runtime-store": { useChatRuntimeStore: store },
+      "./api/chat-api": {},
+      "./api/chat-adapter": { resolveProjectId: async () => null, mcpServerScope: () => ({}) },
+      "./api/mcp-servers-api": { listMcpServers: async () => [{ id: "docs", is_enabled: true }] },
+    },
+  );
+  store.getState().selectMcpServers([]);
+  const pending = setMcpEnabledForChat(true);
+  store.getState().setDeepResearchEnabled(true);
+  assert.equal(await pending, false);
+  assert.equal(store.getState().deepResearchEnabled, true);
+  assert.deepEqual(store.getState().mcpChatServerIds, []);
+
+  const another = setMcpEnabledForChat(true);
+  store.getState().setMcpEnabledForChat(false);
+  assert.equal(await another, false);
+  assert.equal(store.getState().mcpEnabledForChat, false);
+});
+
+test("an app edit while pairing an existing chat outlives the older saved default", async (t) => {
+  storage.clear();
+  storage.set("unsloth_chat_settings_imported_to_studio_db", "true");
+  settingsHttp.settings = { mcpEnabledForChat: false, rememberParamsPerModel: false };
+  settingsHttp.hold();
+  const runtime = await import(`${runtimeUrl}?scenario=pair-apps`) as RuntimeModule;
+  t.after(() => runtime.flushPendingChatSettings());
+  const store = runtime.useChatRuntimeStore;
+  const state = store.getState;
+  store.setState({ supportsTools: true, mcpEnabledForChat: true });
+  const hydration = state().hydratePersistedSettings();
+  state().setActiveThreadId("paired");
+  runtime.beginThreadScopedPairing("paired");
+  state().selectMcpServers(["docs"]);
+  settingsHttp.release?.();
+  settingsHttp.gate = null;
+  await hydration;
+  state().applyThreadScopedSettings("paired", { mcpEnabledForChat: true });
+  assert.equal(state().mcpEnabledForChat, true);
+  assert.deepEqual(state().mcpChatServerIds, ["docs"]);
+  openNewChat(runtime);
+  assert.deepEqual(apps(runtime), [true, ["docs"]]);
+});
+
+test("app selection fits the inference limit and never drops an earlier app for a later one", async (t) => {
+  const { useChatRuntimeStore: store } = await boot(t);
+  const ids = Array.from({ length: 65 }, (_, i) => String(i));
+  store.getState().selectMcpServers(ids);
+  assert.deepEqual(store.getState().mcpChatServerIds, ids.slice(0, 64));
+  assert.equal(store.getState().includeMcpServer("extra"), false);
+  assert.deepEqual(store.getState().mcpChatServerIds, ids.slice(0, 64));
+});
+
+test("leaving an incognito chat without stored settings restores the app default", async (t) => {
+  const { useChatRuntimeStore: store } = await boot(t);
+  const state = store.getState;
+  state().setIncognito(true);
+  state().selectMcpServers(["docs"]);
+  state().setActiveThreadId("temporary", { draftMaterialized: true });
+  assert.equal(state().mcpEnabledForChat, true);
+  state().setActiveThreadId(null);
+  state().applyThreadScopedSettings(null, null);
+  assert.equal(state().mcpEnabledForChat, false);
+  assert.equal(state().mcpChatServerIds, undefined);
+});
+
+async function chatSelection(
+  store: RuntimeModule["useChatRuntimeStore"],
+  limits: { project?: string[]; assistant?: string[]; onProjectRead?: () => void; off?: string[] } = {},
+) {
+  const { loadWithStubs } = await import("./helpers/module-stubs.ts");
+  return loadWithStubs<typeof import("../src/features/chat/mcp-chat-selection.ts")>(
+    new URL("../src/features/chat/mcp-chat-selection.ts", import.meta.url),
+    {
+      sonner: { toast: { error: assert.fail } },
+      "./stores/chat-runtime-store": { useChatRuntimeStore: store },
+      "./api/chat-api": {
+        getChatProject: async () => {
+          limits.onProjectRead?.();
+          return { mcpServerIds: limits.project };
+        },
+      },
+      "./api/chat-adapter": {
+        resolveProjectId: async () => (limits.project ? "project" : null),
+        mcpServerScope: () => (limits.assistant ? { mcp_server_ids: limits.assistant } : {}),
+      },
+      "./api/mcp-servers-api": {
+        listMcpServers: async () =>
+          ["notion", "fs", "weather", "elsewhere"].map((id) => ({ id, is_enabled: !limits.off?.includes(id) })),
+      },
+    },
+  );
+}
+
+test("a server switched on from a chat joins the apps that chat already picked", async (t) => {
+  const { useChatRuntimeStore: store } = await boot(t);
+  const { addMcpServersToChat } = await chatSelection(store);
+  store.getState().selectMcpServers(["notion"]);
+  await addMcpServersToChat(["fs"], store.getState().mcpChatEpoch);
+  assert.deepEqual(store.getState().mcpChatServerIds, ["notion", "fs"]);
+  await addMcpServersToChat(["fs", "weather"], store.getState().mcpChatEpoch);
+  assert.deepEqual(store.getState().mcpChatServerIds, ["notion", "fs", "weather"]);
+});
+
+test("a chat that uses every enabled server keeps doing so when one is switched on", async (t) => {
+  const { useChatRuntimeStore: store } = await boot(t);
+  const { addMcpServersToChat } = await chatSelection(store);
+  store.getState().setMcpEnabledForChat(true);
+  await addMcpServersToChat(["fs"], store.getState().mcpChatEpoch);
+  assert.equal(store.getState().mcpChatServerIds, undefined);
+  assert.equal(store.getState().mcpEnabledForChat, true);
+});
+
+test("a server switched on from a chat never widens its project or assistant apps", async (t) => {
+  const { useChatRuntimeStore: store } = await boot(t);
+  const limited = await chatSelection(store, { project: ["notion", "fs", "weather"], assistant: ["notion", "fs"] });
+  store.getState().selectMcpServers(["notion"]);
+  await limited.addMcpServersToChat(["elsewhere", "weather", "fs"], store.getState().mcpChatEpoch);
+  assert.deepEqual(store.getState().mcpChatServerIds, ["notion", "fs"]);
+});
+
+test("a server switched on elsewhere or for a chat since left is not added", async (t) => {
+  const { useChatRuntimeStore: store } = await boot(t);
+  const state = store.getState;
+  state().selectMcpServers(["notion"]);
+  const plain = await chatSelection(store);
+  await plain.addMcpServersToChat(["fs"], null);
+  await plain.addMcpServersToChat(["fs"], state().mcpChatEpoch - 1);
+  assert.deepEqual(state().mcpChatServerIds, ["notion"]);
+  const leaving = await chatSelection(store, {
+    project: ["notion", "fs"],
+    onProjectRead: () => state().setMcpEnabledForChat(false),
+  });
+  await leaving.addMcpServersToChat(["fs"], state().mcpChatEpoch);
+  assert.deepEqual(state().mcpChatServerIds, ["notion"]);
+});
+
+test("a server switched off again while the chat's project loads is not added", async (t) => {
+  const { useChatRuntimeStore: store } = await boot(t);
+  const off: string[] = [];
+  const { addMcpServersToChat } = await chatSelection(store, {
+    project: ["notion", "fs"],
+    off,
+    onProjectRead: () => void off.push("fs"),
+  });
+  await addMcpServersToChat(["fs"], store.getState().mcpChatEpoch);
+  assert.equal(store.getState().mcpEnabledForChat, false);
+  assert.equal(store.getState().mcpChatServerIds, undefined);
+  await addMcpServersToChat(["notion", "fs"], store.getState().mcpChatEpoch);
+  assert.deepEqual(store.getState().mcpChatServerIds, ["notion"]);
+});
+
+test("an app unchecked while the chat's project loads stays unchecked", async (t) => {
+  const { useChatRuntimeStore: store } = await boot(t);
+  for (const left of [["notion"], []]) {
+    store.getState().selectMcpServers([...left, "fs"]);
+    const { addMcpServersToChat } = await chatSelection(store, { project: ["notion", "fs"] });
+    const adding = addMcpServersToChat(["fs"], store.getState().mcpChatEpoch);
+    store.getState().selectMcpServers(left);
+    await adding;
+    assert.deepEqual(store.getState().mcpChatServerIds, left);
+    assert.equal(store.getState().mcpEnabledForChat, left.length > 0);
+  }
+});
+
+test("a server switched on from a full chat leaves its apps as they were", async (t) => {
+  const { useChatRuntimeStore: store } = await boot(t);
+  const { addMcpServersToChat } = await chatSelection(store);
+  const ids = Array.from({ length: 64 }, (_, i) => String(i));
+  store.getState().selectMcpServers(ids);
+  await addMcpServersToChat(["fs", "weather"], store.getState().mcpChatEpoch);
+  assert.deepEqual(store.getState().mcpChatServerIds, ids);
 });

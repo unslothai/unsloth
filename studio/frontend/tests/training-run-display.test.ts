@@ -14,9 +14,7 @@ function artifactState(
 ) {
   return {
     status,
-    // biome-ignore lint/style/useNamingConvention: API schema
     output_dir: outputDir,
-    // biome-ignore lint/style/useNamingConvention: API schema
     artifacts_available: artifactsAvailable,
   };
 }

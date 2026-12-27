@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Hermetic tests for the standalone diffusion benchmark report."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -85,8 +83,6 @@ def test_process_rss_is_plausible_or_absent():
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "/proc fallback is Linux only")
 def test_process_rss_falls_back_to_proc_without_psutil(monkeypatch):
-    """The /proc branch is unreachable wherever psutil is installed, which is everywhere the
-    benchmark normally runs, so drive it directly rather than leaving it unexercised."""
     real_import = __import__
 
     def without_psutil(name, *args, **kwargs):
@@ -101,7 +97,6 @@ def test_process_rss_falls_back_to_proc_without_psutil(monkeypatch):
 
 @pytest.mark.parametrize("name", ["compare.json", "compare.png"])
 def test_compare_refuses_to_overwrite_its_own_baseline(tmp_path, monkeypatch, name):
-    """Compare must refuse to overwrite its own --write-baseline file, before generating, not after."""
     out_dir = tmp_path / "out"
     out_dir.mkdir()
     reference = tmp_path / "reference.png"
@@ -151,7 +146,5 @@ def test_compare_refuses_to_overwrite_its_own_baseline(tmp_path, monkeypatch, na
 
 
 def test_host_rss_guard_is_off_unless_requested():
-    """Back-compat for existing scripted callers: the new threshold only engages when asked
-    for, so an invocation written before this flag existed behaves exactly as it did."""
     args = _DIFFUSION_BENCH._build_parser().parse_args(["--write-baseline", "out.json"])
     assert args.max_host_rss_growth_mib is None

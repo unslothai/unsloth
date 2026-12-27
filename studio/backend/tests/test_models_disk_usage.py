@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""#9259: the Live Monitor reports the drive holding the HF cache when it is not the system disk."""
-
 import os
 import sys
 import threading
@@ -22,8 +20,7 @@ _Usage = namedtuple("_Usage", "total used free")
 
 @pytest.fixture
 def second_drive(tmp_path, monkeypatch):
-    """Paths under tmp_path/second are drive 2 and everything else, / included, is drive 1; matching
-    is on the literal path, so only resolved callers reach drive 2."""
+    """Drive matching is on the literal path, so only resolved callers reach drive 2."""
     second = (tmp_path / "second").resolve()
     (second / "hf" / "hub").mkdir(parents = True)
 
@@ -85,7 +82,7 @@ def test_volume_sharing_the_system_pool_adds_nothing(second_drive, monkeypatch):
     reason = "hosted Linux / macOS runners have one disk (Windows checks out on D:, home on C:)",
 )
 def test_hosted_runner_home_cache_is_the_system_disk():
-    # macOS runners put home on the APFS Data volume (own st_dev, same container as `/`).
+    # macOS runners put home on the APFS Data volume, which shares the container of `/`.
     assert system_disk.models_disk_usage(Path.home() / ".cache" / "huggingface" / "hub") is None
 
 
@@ -189,3 +186,32 @@ def test_switching_away_from_a_hung_folder_probes_the_new_one(fresh_cache, monke
         system_disk, "models_disk_usage", lambda cache = None: pytest.fail("re-probed")
     )
     assert system_disk.cached_models_disk_usage() == {"key": "local"}
+
+
+def test_deleting_files_makes_the_next_poll_measure_again(fresh_cache, monkeypatch):
+    free = {"gb": 5}
+    monkeypatch.setattr(system_disk, "_cache_key", lambda: "default")
+    monkeypatch.setattr(system_disk, "models_disk_usage", lambda: {"free_gb": free["gb"]})
+    assert system_disk.cached_models_disk_usage() == {"free_gb": 5}
+    free["gb"] = 35
+    assert system_disk.cached_models_disk_usage() == {"free_gb": 5}
+    system_disk.expire_models_disk_reading()
+    assert system_disk.cached_models_disk_usage() == {"free_gb": 35}
+
+
+@pytest.mark.parametrize(
+    "act",
+    [
+        lambda inventory: inventory.purge_caches(["uv"]),
+        lambda inventory: inventory.cache_inventory(refresh = True, group = "models"),
+    ],
+)
+def test_clear_and_recheck_expire_the_models_disk(fresh_cache, monkeypatch, act):
+    from utils import cache_inventory
+
+    monkeypatch.setattr(cache_inventory, "CACHE_DEFINITIONS", ())
+    monkeypatch.setattr(cache_inventory, "_probe_tools_together", lambda: None)
+    monkeypatch.setattr(cache_inventory, "purge_cache", lambda key: {"freed_bytes": 0})
+    system_disk._readings["default"] = (time.monotonic(), {"free_gb": 5})
+    act(cache_inventory)
+    assert system_disk._readings["default"] == (None, {"free_gb": 5})

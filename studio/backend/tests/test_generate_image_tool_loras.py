@@ -383,3 +383,109 @@ def test_a_tp_load_with_only_unfit_adapters_says_why(engine):
     assert "loras" not in _props(TP_INT8)
     with pytest.raises(ValueError, match = "tensor-parallel load: it is a DoRA adapter"):
         tool._build_request({"loras": [{"id": "dora"}]}, "p", TP_INT8)
+
+
+@pytest.fixture
+def swapped(monkeypatch, engine):
+    from core.inference import chat_media_swap, media_chat_tools, media_locality
+    from core.inference.media_model_index import MediaModelPick
+
+    box = {
+        "pick": MediaModelPick("Tongyi-MAI/Z-Image-Turbo", "/models/z", None, "pipeline"),
+        "engine": "diffusers",
+        "missing": False,
+    }
+    monkeypatch.setattr(media_chat_tools, "media_chat_status", lambda task: None)
+    monkeypatch.setattr(chat_media_swap, "chat_can_swap", lambda: True)
+    monkeypatch.setattr(chat_media_swap, "swap_enabled", lambda **k: True)
+    monkeypatch.setattr(chat_media_swap, "default_image_model", lambda: "z")
+    monkeypatch.setattr(chat_media_swap, "resolve_swap_pick", lambda name: box["pick"])
+    monkeypatch.setattr(media_locality, "denoiser_missing", lambda pick: box["missing"])
+    monkeypatch.setattr(media_locality, "predicted_engine", lambda *a, **k: box["engine"])
+    return box
+
+
+def _offered_ids() -> list:
+    from core.inference.media_chat_tools import offered_media_chat_tools
+
+    (offered,) = offered_media_chat_tools({"generate_image"})
+    loras = offered["function"]["parameters"]["properties"].get("loras")
+    return loras["items"]["properties"]["id"]["enum"] if loras else []
+
+
+def test_a_swapped_out_generator_still_offers_its_loras(swapped):
+    assert _offered_ids() == []
+    _install("home-renovator", trigger = "hmrnv style")
+    _install("flux-only", families = ("flux.1",))
+    _install("gguf-style", ext = ".gguf")
+    assert _offered_ids() == ["home-renovator"]
+    swapped["engine"] = "sd_cpp"
+    assert set(_offered_ids()) == {"home-renovator", "gguf-style"}
+
+
+def test_a_swap_that_cannot_load_a_lora_offers_none(swapped, monkeypatch):
+    from core.inference import media_locality
+
+    _install("home-renovator", families = ())
+    swapped["missing"] = True
+    assert _offered_ids() == []
+    swapped.update(missing = False, pick = None)
+    assert _offered_ids() == []
+
+    def refuse(*_a, **_k):
+        raise ValueError("no engine applies LoRAs")
+
+    swapped["pick"] = SimpleNamespace()
+    monkeypatch.setattr(media_locality, "normalized_pick", lambda pick: pick)
+    monkeypatch.setattr(
+        media_locality, "detected_image_family", lambda pick: SimpleNamespace(name = "z-image")
+    )
+    monkeypatch.setattr(media_locality, "predicted_engine", refuse)
+    assert _offered_ids() == []
+
+
+@pytest.mark.parametrize(
+    "raw, loaded_with",
+    [
+        ([{"id": "home-renovator"}], [{"id": "home-renovator", "weight": 0.8}]),
+        ([{"id": "home-renovator", "weight": 0}], None),
+        ([], None),
+        (None, None),
+    ],
+)
+def test_the_swap_loads_the_image_model_with_the_picks(
+    swapped, monkeypatch, tmp_path, server_loop, raw, loaded_with
+):
+    from core.inference import chat_media_swap
+
+    _install("home-renovator", weight_default = 0.8)
+    seen = {}
+    monkeypatch.setattr(
+        chat_media_swap, "run_in_tool", lambda **kwargs: seen.update(kwargs) or "rendered"
+    )
+    assert "rendered" in _run({"prompt": "a", "loras": raw}, monkeypatch, tmp_path)
+    assert seen.get("loras") == loaded_with
+
+
+def test_a_bad_pick_is_refused_before_the_swap(swapped, monkeypatch, tmp_path, server_loop):
+    from core.inference import chat_media_swap
+
+    _install("home-renovator")
+    monkeypatch.setattr(chat_media_swap, "run_in_tool", lambda **k: pytest.fail("swapped"))
+    out = _run({"prompt": "a", "loras": [{"id": "org/repo"}]}, monkeypatch, tmp_path)
+    assert "unknown LoRA 'org/repo'" in out and "home-renovator" in out
+
+
+def test_denoiser_missing_reads_the_snapshot(tmp_path):
+    from core.inference.media_locality import denoiser_missing
+    from core.inference.media_model_index import MediaModelPick
+
+    (tmp_path / "model_index.json").write_text(
+        json.dumps({"_class_name": "ZImagePipeline", "transformer": ["diffusers", "X"]})
+    )
+    pick = MediaModelPick("org/z", str(tmp_path), None, "pipeline")
+    assert denoiser_missing(pick)
+    weights = tmp_path / "transformer" / "diffusion_pytorch_model.safetensors"
+    weights.parent.mkdir()
+    weights.write_bytes(b"\0" * 16)
+    assert not denoiser_missing(pick)

@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A GGUF on a CPU-only torch runs on sd.cpp only: a native failure, an explicit Diffusers pick and the server's own
-diffusers routes are refused with an actionable reason, never swapped for a diffusers load that downloads the dense
-encoder the Hub plan never staged (FLUX.3 Klein: 7.2 GB staged, 11.8 GB loaded). Only the developer kill switch
-UNSLOTH_DIFFUSION_CPU_GGUF_DIFFUSERS_FALLBACK=1 restores it."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -65,7 +60,6 @@ def _device(monkeypatch, backend):
 
 
 def _binaries(monkeypatch, path):
-    """No sd.cpp build at all (``path`` None), as after a failed install or an unrunnable one."""
     monkeypatch.setattr(r, "ensure_sd_cpp_binary", lambda **_: path)
     monkeypatch.setattr(r, "ensure_sd_server_binary", lambda **_: path)
     monkeypatch.setattr(
@@ -86,7 +80,7 @@ def test_a_failed_native_route_refuses_the_cpu_gguf_load(monkeypatch):
         r.select_and_activate_engine(
             detect_family(FLUX3), model_kind = "gguf", before_fallback = lambda: unloads.append(1)
         )
-    assert unloads == []  # refused before anything unloads
+    assert unloads == []
 
 
 def test_the_plan_refuses_what_the_load_refuses(monkeypatch):
@@ -161,10 +155,10 @@ def test_only_the_kill_switch_restores_the_diffusers_route(monkeypatch, env, val
 @pytest.mark.parametrize(
     "backend, kind, fam_name, engine",
     [
-        ("cuda", "gguf", FLUX3, None),  # a GPU torch keeps diffusers for a GGUF
+        ("cuda", "gguf", FLUX3, None),
         ("cuda", "gguf", FLUX3, "diffusers"),
-        ("cpu", "pipeline", "sdxl", None),  # no native route: the pipeline stays on diffusers
-        ("cpu", "gguf", "sdxl", None),  # no native asset mapping: diffusers is the only route
+        ("cpu", "pipeline", "sdxl", None),
+        ("cpu", "gguf", "sdxl", None),
         ("cpu", "gguf", "sdxl", "diffusers"),
     ],
 )
@@ -192,7 +186,7 @@ def test_every_natively_mapped_image_family_is_covered(monkeypatch):
 
 
 def _probe_exit(monkeypatch, returncode):
-    """sd-server / sd-cli exist but every start dies with ``returncode`` (the real probe; subprocess stubbed)."""
+    """Runs the real start probe; only subprocess.run is faked."""
     import subprocess
 
     from core.inference import sd_cpp_backend as b
@@ -277,14 +271,40 @@ def test_the_start_probe_classifies_loader_failures(returncode, kind):
     assert b.classify_start_status("sd-cli.exe", 1) is None
 
 
+_LOADED_GGUF = {"loaded": True, "model_kind": "gguf", "family": "z-image", "engine": "sd_cpp"}
+
+
 def test_status_tells_the_page_to_hide_the_diffusers_choice(monkeypatch):
+    from models.inference import DiffusionStatusResponse
+
+    def allowed():
+        # Through the response model: a field it does not declare never reaches the page.
+        return DiffusionStatusResponse(**r.annotate_status(_LOADED_GGUF)).gguf_diffusers_allowed
+
     _device(monkeypatch, "cpu")
-    assert r.engine_choice_status({"loaded": False})["gguf_diffusers_allowed"] is False
+    assert allowed() is False
     monkeypatch.setenv(r.CPU_GGUF_DIFFUSERS_FALLBACK_ENV, "1")
-    assert r.engine_choice_status({"loaded": False})["gguf_diffusers_allowed"] is True
+    assert allowed() is True
     monkeypatch.delenv(r.CPU_GGUF_DIFFUSERS_FALLBACK_ENV)
     _device(monkeypatch, "cuda")
-    assert r.engine_choice_status({"loaded": False})["gguf_diffusers_allowed"] is True
+    assert allowed() is True
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        {"loaded": False},
+        {**_LOADED_GGUF, "model_kind": "pipeline"},
+        {**_LOADED_GGUF, "component_files": ["vae.safetensors"]},
+    ],
+    ids = ["nothing loaded", "not a GGUF", "native cannot run it"],
+)
+def test_a_status_poll_asks_for_the_device_only_where_the_page_offers_the_engine(
+    monkeypatch, status
+):
+    """The question imports torch: asked with nothing loaded, every open chat page kept hundreds of MB."""
+    monkeypatch.setattr(r, "diffusion_target_is_cpu", lambda: pytest.fail("asked for the device"))
+    assert "gguf_diffusers_allowed" not in r.engine_choice_status(status)
 
 
 @pytest.mark.parametrize(
@@ -303,7 +323,6 @@ def test_status_tells_the_page_to_hide_the_diffusers_choice(monkeypatch):
 def test_the_status_poll_check_agrees_with_the_target_without_its_probes(
     monkeypatch, studio, cuda, xpu, mps, want
 ):
-    """Same answer as ``resolve_diffusion_device_target`` without its dtype probes (they initialise CUDA / MPS)."""
     import torch
 
     from core.inference import diffusion_device as dd
@@ -331,8 +350,6 @@ def test_the_status_poll_check_agrees_with_the_target_without_its_probes(
     assert (dd.resolve_diffusion_device_target().backend == "cpu") is want
 
 
-# ── CPU-only hosts: no FP8 / INT8 / bf16 rows for a family with a GGUF route ──────────────────────────────────────
-
 _CATALOG = (
     __import__("pathlib").Path(__file__).resolve().parents[2]
     / "frontend/src/features/model-picker/components/model-selector/model-catalog.ts"
@@ -340,7 +357,6 @@ _CATALOG = (
 
 
 def _catalog_groups(scope):
-    """(canonical id, artifact (kind, repo) pairs, nativeGgufRoute) per catalog group of ``scope``."""
     import re
 
     src = _CATALOG.read_text(encoding = "utf-8")
@@ -369,7 +385,6 @@ def test_a_cpu_dense_pick_of_a_family_with_a_gguf_route_is_refused(monkeypatch, 
 
 
 def test_a_cpu_dense_pick_without_a_listed_gguf_names_no_missing_rows(monkeypatch):
-    """Krea 2 has no GGUF row: the refusal must not tell the user to pick one, the FLUX.3 refusal still does."""
     _device(monkeypatch, "cpu")
     _binaries(monkeypatch, "/opt/sd-cli")
     with pytest.raises(ValueError) as krea:
@@ -394,10 +409,10 @@ def test_no_curated_gguf_set_matches_the_catalog():
 @pytest.mark.parametrize(
     "backend, fam_name, env",
     [
-        ("cpu", "sdxl", None),  # no GGUF route: keeps its rows
+        ("cpu", "sdxl", None),
         ("cpu", "lumina-2", None),
-        ("cuda", FLUX3, None),  # a GPU keeps the FP8 / bf16 rows
-        ("cpu", FLUX3, "1"),  # the developer kill switch
+        ("cuda", FLUX3, None),
+        ("cpu", FLUX3, "1"),
     ],
 )
 def test_dense_picks_elsewhere_are_unchanged(monkeypatch, backend, fam_name, env):
@@ -455,7 +470,7 @@ def test_a_cpu_dense_video_pick_of_a_family_with_a_gguf_row_is_refused(monkeypat
             with pytest.raises(ValueError, match = "loads only as a GGUF here"):
                 refuse_cpu_dense_video_pick(fam, kind, names)
         refuse_cpu_dense_video_pick(fam, "gguf", names)
-    # LTX-2.0 shares the ltx-2 family with 2.3 but has no GGUF row: the picker keeps its pipeline, so the load does too.
+    # LTX-2.0 shares the ltx-2 family but has no GGUF row, so its pipeline stays allowed.
     ltx2 = by_repo["unsloth/ltx-2.3-gguf"]
     for names in (
         ("Lightricks/LTX-2",),
@@ -469,7 +484,7 @@ def test_a_cpu_dense_video_pick_of_a_family_with_a_gguf_row_is_refused(monkeypat
     ):
         with pytest.raises(ValueError, match = "loads only as a GGUF here"):
             refuse_cpu_dense_video_pick(ltx2, "single_file", names)
-    # Wan2.2 TI2V-5B has a GGUF repo but no curated GGUF row: its pipeline row stays, so it is not refused.
+    # Wan2.2 TI2V-5B has a GGUF repo but no curated GGUF row, so its pipeline stays.
     refuse_cpu_dense_video_pick(by_repo["unsloth/wan2.2-ti2v-5b-gguf"], "pipeline")
     _video_device(monkeypatch, "cuda")
     refuse_cpu_dense_video_pick(by_repo["unsloth/ltx-2.5-gguf"], "pipeline")
@@ -486,7 +501,6 @@ def test_the_video_load_validation_runs_the_refusal(monkeypatch):
         get_video_backend().validate_load_request(
             "Lightricks/LTX-2.5-Diffusers", model_kind = "pipeline"
         )
-    # LTX-2.0's pipeline row is still offered on a CPU-only host, so its load is not refused for having no GGUF.
     try:
         get_video_backend().validate_load_request("Lightricks/LTX-2", model_kind = "pipeline")
     except ValueError as exc:

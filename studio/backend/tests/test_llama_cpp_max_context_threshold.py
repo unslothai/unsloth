@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""max_context_length must track _AUTO_OFFLOAD_CTX; anchoring it lower makes Auto warn about itself."""
+"""max_context_length must track _AUTO_OFFLOAD_CTX, or Auto warns about itself."""
 
 from __future__ import annotations
 
@@ -92,9 +92,6 @@ def _compute_max_available_ctx(
     gpus,
     kv_per_token_bytes = 325_000,
 ):
-    """Run load_model's ceiling-probe block and return the final
-    ``max_available_ctx`` the backend would assign to ``_max_context_length``.
-    """
     inst = _make_backend(native_ctx = native_ctx)
     model_size = int(model_gib * GIB)
 
@@ -134,12 +131,7 @@ def _compute_max_available_ctx(
 
 
 class TestMaxContextLengthForWeightsExceedVRAM:
-    """UI ``max_context_length`` must fall back to the Auto offload context so
-    the warning fires as soon as the user drags above what Auto selects.
-    """
-
     def test_minimax_like(self):
-        """131 GB weights, single 97 GB GPU, native ctx 196608."""
         got = _compute_max_available_ctx(
             native_ctx = 196608,
             model_gib = 131,
@@ -148,7 +140,6 @@ class TestMaxContextLengthForWeightsExceedVRAM:
         assert got == _AUTO_OFFLOAD_CTX
 
     def test_multi_gpu_all_subsets_fail(self):
-        """400 GB weights across a 4x80 GB pool (320 GB total, still too small)."""
         got = _compute_max_available_ctx(
             native_ctx = 131072,
             model_gib = 400,
@@ -157,7 +148,6 @@ class TestMaxContextLengthForWeightsExceedVRAM:
         assert got == _AUTO_OFFLOAD_CTX
 
     def test_native_below_fallback_is_preserved(self):
-        """If native ctx is below the fallback, do not advertise more than the model supports."""
         got = _compute_max_available_ctx(
             native_ctx = 2048,
             model_gib = 200,
@@ -167,10 +157,7 @@ class TestMaxContextLengthForWeightsExceedVRAM:
 
 
 class TestMaxContextLengthForFittableModels:
-    """The existing best-cap behaviour must be unchanged."""
-
     def test_small_model_fits_easily(self):
-        """8 GB model on 24 GB GPU: should auto-pick a large ctx."""
         got = _compute_max_available_ctx(
             native_ctx = 131072,
             model_gib = 8,
@@ -181,7 +168,6 @@ class TestMaxContextLengthForFittableModels:
         assert got <= 131072
 
     def test_medium_model_multi_gpu(self):
-        """60 GB model split across 2 GPUs: picks a fitting ctx."""
         got = _compute_max_available_ctx(
             native_ctx = 131072,
             model_gib = 60,
@@ -191,7 +177,6 @@ class TestMaxContextLengthForFittableModels:
         assert got > _AUTO_OFFLOAD_CTX
 
     def test_tiny_model_on_huge_gpu_near_native(self):
-        """2 GB model, 80 GB GPU, negligible KV: should approach native."""
         got = _compute_max_available_ctx(
             native_ctx = 131072,
             model_gib = 2,

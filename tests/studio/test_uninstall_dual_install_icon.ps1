@@ -1,8 +1,7 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# A native uninstall must keep the shared unsloth.ico while a WSL shortcut still points at it.
-# Run: pwsh -NoProfile -File tests/studio/test_uninstall_dual_install_icon.ps1
+# The shared unsloth.ico must survive while a WSL shortcut still points at it.
 
 $ErrorActionPreference = "Stop"
 $uninstallPath = [System.IO.Path]::Combine($PSScriptRoot, "..", "..", "scripts", "uninstall.ps1")
@@ -11,7 +10,7 @@ $uninstallPath = (Resolve-Path $uninstallPath).Path
 $tokens = $null; $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($uninstallPath, [ref]$tokens, [ref]$errors)
 if ($errors) { $errors | ForEach-Object { $_.ToString() }; throw "uninstall.ps1 has parse errors" }
-# Delegates deletion to _RemoveTreeKeeping so a dir kept by an earlier pass survives removal.
+# _RemoveTreeKeeping is extracted too because the wrapper delegates deletion to it.
 $wanted = @("_RemoveDataDirKeepingWslIcon", "_RemoveTreeKeeping")
 $fn = @()
 foreach ($name in $wanted) {

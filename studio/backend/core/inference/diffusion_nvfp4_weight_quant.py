@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""NVFP4 quantisers max6 and 4over6 (standard NVFP4 layout, kernels unchanged); 4over6 scale
-amax/(6*256) keeps the largest /4 block scale (384) within E4M3 (448)"""
+"""4over6 scale amax/(6*256) keeps the largest /4 block scale (384) within E4M3 (448)."""
 
 from __future__ import annotations
 
@@ -78,7 +77,6 @@ def e2m1_round(x: Any) -> Any:
 
     x = x.clamp(-E2M1_MAX, E2M1_MAX)
     a = x.abs()
-    # torch.round is round-half-even.
     step = torch.where(a < 2.0, 0.5, torch.where(a < 4.0, 1.0, 2.0))
     return torch.round(x / step) * step
 
@@ -221,18 +219,6 @@ def fake_quantize_nvfp4_weight(
     err_weight: Optional[Any] = None,
 ) -> Any:
     return dequantize_nvfp4_weight(quantize_nvfp4_weight(w, method, err_weight = err_weight), w.dtype)
-
-
-def fake_quantize_nvfp4_activation(x: Any) -> Any:
-    """Dynamic NVFP4 activation quantisation round trip."""
-    import torch
-
-    sh = x.shape
-    x2 = x.reshape(-1, sh[-1]).float()
-    pts = per_tensor_scale_for(x2, METHOD_MAX6).clamp_min(1e-30)
-    codes, sf8, _ = quantize_blocks(_blocks(x2, x2.shape[0], sh[-1]), pts, METHOD_MAX6)
-    out = codes * (sf8.to(torch.float32) * pts).unsqueeze(-1)
-    return out.reshape(sh).to(x.dtype)
 
 
 def to_torchao_tensor(

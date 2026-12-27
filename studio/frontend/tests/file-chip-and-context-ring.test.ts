@@ -47,6 +47,7 @@ test("hover-only dismissal keeps composer focus while a pinned panel restores tr
 test("the panel keeps full usage until a breakdown supplies its own totals", () => {
   const card = readSrc("components/assistant-ui/context-report.tsx");
   assert.match(card, /<ContextSummary>\s*\{renderUsage\(\)\}/);
+  assert.match(card, /count\.state === "measured" \|\| count\.state === "loading"[\s\S]*?\{renderUsage\(\)\}[\s\S]*?context\.loading[\s\S]*?\{autoCompact\}/);
   assert.match(card, /!view && renderUsage\?\.\(\)/);
   assert.match(card, /technicalDetails=\{view \? renderUsage\?\.\(false\)/);
   const bar = readSrc("features/chat/components/context-usage-bar.tsx");

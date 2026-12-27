@@ -1,32 +1,38 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Hermes Agent: ``state.db`` in its home and in each ``profiles/<name>``. Context compression ends a
-session and continues it in a child, so one chat is a root plus its chain of continuations; subagent
-runs are children too and are skipped."""
+"""A chat is a root session plus its compression continuations; subagents are skipped."""
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
+import stat
 import sqlite3
-import sys
 from pathlib import Path
 from typing import Optional
 
 from core.external_import import (
+    Machine,
     Source,
     SourceProject,
     Transcript,
     clean_text,
+    first_user_text,
     folder_name,
     linear_transcript,
     project_root,
     read_only_db,
+    respelled,
+    stable_id,
     table_names,
+    title_from,
     tool_call,
 )
+from utils.device_sync_settings import MAX_BACKGROUND_IMAGE_BYTES
+from utils.image_files import sniff_image_type
 
 _CONTENT_JSON_PREFIX = "\x00json:"
 _RESET_END_REASONS = (
@@ -45,13 +51,22 @@ _MEMORY_CONTEXT = re.compile(
     r"|</?\s*memory-context\s*>",
     re.IGNORECASE,
 )
+# Images are "[screenshot]" lines paired in order with path notes.
+_IMAGE_NOTE = re.compile(
+    r"\[Image attached(?P<local> at)?: (?P<ref>.+)\]"
+    r"|@image:(?:`(?P<q1>[^`]+)`|\"(?P<q2>[^\"]+)\"|'(?P<q3>[^']+)'|(?P<bare>\S+))"
+)
+# Where the user typed the text; other sessions (messaging platforms, API) only read Hermes' own files.
+_LOCAL_SOURCES = frozenset({"cli", "tui", "desktop", "local"})
+# What every vision provider takes; Hermes may have sent a converted copy of anything else.
+_MODEL_IMAGE_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp")
+_SCREENSHOT = re.compile(r"\[screenshot(?: detail=(?:low|high|auto))?\]")
 
 
-def _locate() -> Path:
-    if sys.platform == "win32":
-        local = (os.environ.get("LOCALAPPDATA") or "").strip()
-        return (Path(local) if local else Path.home() / "AppData" / "Local") / "hermes"
-    return Path.home() / ".hermes"
+def _locate(machine: Machine) -> Path:
+    if machine.os == "windows":
+        return machine.local_app_data / "hermes"
+    return machine.home / ".hermes"
 
 
 def _databases(home: Path) -> list[Path]:
@@ -76,9 +91,9 @@ def _markers(row: dict) -> dict:
     return {k: config.get(k) for k in _MARKERS if config.get(k)} if isinstance(config, dict) else {}
 
 
-def _session_table(conn: sqlite3.Connection) -> dict[str, dict]:
+def _session_select(conn: sqlite3.Connection) -> str:
     if not {"sessions", "messages"} <= table_names(conn):
-        return {}
+        return ""
     wanted = (
         "id",
         "source",
@@ -95,7 +110,12 @@ def _session_table(conn: sqlite3.Connection) -> dict[str, dict]:
     )
     have = _columns(conn, "sessions")
     select = ", ".join(c if c in have else f"NULL AS {c}" for c in wanted)
-    return {str(row["id"]): dict(row) for row in conn.execute(f"SELECT {select} FROM sessions")}
+    return f"SELECT {select} FROM sessions"
+
+
+def _session_table(conn: sqlite3.Connection) -> dict[str, dict]:
+    select = _session_select(conn)
+    return {str(row["id"]): dict(row) for row in conn.execute(select)} if select else {}
 
 
 def _is_continuation(child: dict, parent: Optional[dict]) -> bool:
@@ -153,6 +173,56 @@ def _lineage(session_id: str, table: dict[str, dict]) -> list[str]:
     return chain
 
 
+def _family(conn: sqlite3.Connection, session_id: str) -> dict[str, dict]:
+    """This chat's continuations and ancestors only: reading the whole table per chat is quadratic."""
+    select = _session_select(conn)
+    if not select or "parent_session_id" not in _columns(conn, "sessions"):
+        return _session_table(conn)
+    table: dict[str, dict] = {}
+
+    def load(sid: str) -> bool:
+        table.update(
+            (str(row["id"]), dict(row)) for row in conn.execute(f"{select} WHERE id = ?", (sid,))
+        )
+        return sid in table
+
+    pending = [session_id] if load(session_id) else []
+    while pending:
+        parent = table[pending.pop()]
+        if parent["end_reason"] != "compression":
+            continue
+        children = conn.execute(f"{select} WHERE parent_session_id = ?", (parent["id"],)).fetchall()
+        for child in map(dict, children):
+            if str(child["id"]) not in table and _is_continuation(child, parent):
+                table[str(child["id"])] = child
+                pending.append(str(child["id"]))
+    pending = list(table)
+    while pending:
+        row = table[pending.pop()]
+        for sid in (row["parent_session_id"], _markers(row).get("_branched_from")):
+            if sid and str(sid) not in table and load(str(sid)):
+                pending.append(str(sid))
+    return table
+
+
+def _typed_locally(chain: list[str], table: dict[str, dict]) -> bool:
+    """A branch copies its parent's messages, so every ancestor must be local too; a deleted one may not be."""
+    seen: set[str] = set()
+    pending = list(chain)
+    while pending:
+        sid = pending.pop()
+        if sid in seen:
+            continue
+        if sid not in table or table[sid]["source"] not in _LOCAL_SOURCES:
+            return False
+        seen.add(sid)
+        row = table[sid]
+        pending += [
+            str(p) for p in (row["parent_session_id"], _markers(row).get("_branched_from")) if p
+        ]
+    return True
+
+
 def _visible(conn: sqlite3.Connection) -> str:
     have = _columns(conn, "messages")
     clauses = []
@@ -202,6 +272,8 @@ def list_projects(home: Path) -> list[SourceProject]:
         if folder not in projects:
             projects[folder] = SourceProject(folder, folder_name(folder) if folder else "", [])
         projects[folder].sessions.append(db / session_id)
+        if earlier := respelled(str(row["cwd"] or ""), folder):
+            projects[folder].moved_from[db / session_id] = earlier
     return list(projects.values())
 
 
@@ -231,7 +303,50 @@ def _text(content) -> str:
     return "\n\n".join(texts)
 
 
-def _parts(role: str, content) -> list[dict]:
+def _read_image(path: str, home: Optional[Path]) -> Optional[bytes]:
+    try:
+        if home is not None:
+            # Checked by name first: resolving a UNC path on Windows already contacts its server.
+            named = Path(os.path.abspath(path))
+            if not named.is_relative_to(home) and not named.is_relative_to(home.resolve()):
+                return None
+            # Then open what the path really names, since symlinks resolve before "..".
+            path = os.path.realpath(path)
+            if not Path(path).is_relative_to(home.resolve()):
+                return None
+        with open(
+            path, "rb", opener = lambda p, f: os.open(p, f | getattr(os, "O_NONBLOCK", 0))
+        ) as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                return None
+            data = f.read(MAX_BACKGROUND_IMAGE_BYTES + 1)
+    except OSError:
+        return None
+    return data if len(data) <= MAX_BACKGROUND_IMAGE_BYTES else None
+
+
+def _attached(text: str, home: Optional[Path]) -> Optional[tuple[list[dict], str]]:
+    lines = text.split("\n")
+    notes = [(i, m) for i, line in enumerate(lines) if (m := _IMAGE_NOTE.fullmatch(line))]
+    shots = [i for i, line in enumerate(lines) if _SCREENSHOT.fullmatch(line)]
+    if not shots or len(notes) != len(shots):
+        return None
+    images, dropped = [], set()
+    for (at, note), shot in zip(notes, shots):
+        path = (
+            note["ref"] if note["local"] else note["q1"] or note["q2"] or note["q3"] or note["bare"]
+        )
+        data = _read_image(path, home) if path else None
+        if data and (mime := sniff_image_type(data)) in _MODEL_IMAGE_TYPES:
+            images.append(
+                {"type": "image", "image": f"data:{mime};base64,{base64.b64encode(data).decode()}"}
+            )
+            dropped |= {at, shot}
+    return images, "\n".join(line for i, line in enumerate(lines) if i not in dropped)
+
+
+def _parts(role: str, content, home: Optional[Path]) -> tuple[list[dict], Optional[list[dict]]]:
+    """Parts, and for a turn with paired image notes the parts an older reader stored."""
     content = _decode(content)
     parts = []
     for part in content if isinstance(content, list) else []:
@@ -242,9 +357,14 @@ def _parts(role: str, content) -> list[dict]:
     text = _text(content)
     if role == "user":
         text = _MEMORY_CONTEXT.sub("", text)
+    older = None
+    if role == "user" and (attached := _attached(text, home)) is not None:
+        older = parts + ([{"type": "text", "text": t}] if (t := clean_text(text)) else [])
+        parts += attached[0]
+        text = attached[1]
     if text := clean_text(text):
         parts.append({"type": "text", "text": text})
-    return parts
+    return parts, older
 
 
 def _calls(raw, message_id: str) -> list[dict]:
@@ -274,29 +394,42 @@ def _calls(raw, message_id: str) -> list[dict]:
 
 def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     with read_only_db(path.parent) as conn:
-        table = _session_table(conn)
-        if session_id not in table:
-            raise OSError(f"session {session_id} is gone")
-        chain = _lineage(session_id, table)
-        have = _columns(conn, "messages")
-        uid = "message_uid" if "message_uid" in have else "NULL AS message_uid"
-        rows = conn.execute(
-            f"SELECT id, role, content, tool_call_id, tool_calls, timestamp, {uid} FROM messages"
-            f" WHERE session_id IN ({', '.join('?' * len(chain))})"
-            + _visible(conn)
-            + " ORDER BY id",
-            chain,
-        ).fetchall()
-        undone = None
-        if {"active", "compacted"} <= have:
-            undone = conn.execute(
-                f"SELECT MAX(id), MIN(id) FROM messages WHERE session_id IN ({', '.join('?' * len(chain))})"
-                " AND active = 0 AND compacted = 0"
-                + (" AND _compressed_summary = 0" if "_compressed_summary" in have else ""),
+        # One read snapshot for lineage, visible rows and undone rows.
+        conn.execute("BEGIN")
+        try:
+            table = _family(conn, session_id)
+            if session_id not in table:
+                raise OSError(f"session {session_id} is gone")
+            chain = _lineage(session_id, table)
+            have = _columns(conn, "messages")
+            uid = "message_uid" if "message_uid" in have else "NULL AS message_uid"
+            rows = conn.execute(
+                f"SELECT id, role, content, tool_call_id, tool_calls, timestamp, {uid} FROM messages"
+                f" WHERE session_id IN ({', '.join('?' * len(chain))})"
+                + _visible(conn)
+                + " ORDER BY id",
                 chain,
-            ).fetchone()
+            ).fetchall()
+            undone_ids: list[int] = []
+            if {"active", "compacted"} <= have:
+                undone_ids = [
+                    int(row[0])
+                    for row in conn.execute(
+                        f"SELECT id FROM messages WHERE session_id IN ({', '.join('?' * len(chain))})"
+                        " AND active = 0 AND compacted = 0"
+                        + (" AND _compressed_summary = 0" if "_compressed_summary" in have else "")
+                        + " ORDER BY id",
+                        chain,
+                    ).fetchall()
+                ]
+        finally:
+            if conn.in_transaction:
+                conn.rollback()
+    home = None if _typed_locally(chain, table) else Path(os.path.abspath(path.parent.parent))
     turns = []
     calls: dict[str, dict] = {}
+    superseded: dict[str, list[dict]] = {}
+    before: list[dict] = []
     seen: set = set()
     for row in rows:
         # Compaction copies the kept tail into the next generation: show each message once.
@@ -315,7 +448,10 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
             continue
         if row["role"] not in ("user", "assistant"):
             continue
-        parts = _parts(row["role"], row["content"])
+        parts, older = _parts(row["role"], row["content"], home)
+        if older is not None:
+            superseded[stable_id("hermes", session_id, str(row["id"]), length = 16)] = older
+        before.append({"role": row["role"], "content": parts if older is None else older})
         if row["role"] == "assistant":
             new = _calls(row["tool_calls"], str(row["id"]))
             calls.update((c["toolCallId"], c) for c in new)
@@ -349,10 +485,16 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         created_ms = started,
         updated_ms = updated,
     )
-    if undone is not None and undone[0] is not None:
-        # Several undos may land between imports: re-base before the earliest.
-        transcript.revision = f"undo{undone[0]}"
-        transcript.inherited = sum(1 for turn in turns if int(turn[0]) < undone[1] and turn[2])
+    transcript.superseded = superseded
+    # The title an older reader derived from the notes it left in the text.
+    transcript.auto_titles |= {title_from(first_user_text(before), "Hermes session")}
+    # Undo walks back to smaller ids, so the undone set, not its max, names the revision.
+    transcript.cursors = tuple(int(turn[0]) for turn in turns if turn[2])
+    if undone_ids:
+        transcript.revision = "id:" + ",".join(map(str, undone_ids))
+        transcript.inherited = sum(1 for turn in turns if int(turn[0]) < undone_ids[0] and turn[2])
+    else:
+        transcript.revision = "id"
     return transcript
 
 

@@ -30,16 +30,16 @@ test("clearing an owner that never reported is harmless", () => {
   assert.equal(engineUpdateInFlight(), false);
 });
 
-test("the update screen names the engine only when one was in flight at the click", () => {
-  const screen = readSrc("components/tauri/update-screen.tsx");
-  assert.match(screen, /withEngines\?: boolean/);
-  assert.match(screen, /withEngines = false/);
+test("the update popup names the engine only when one was in flight at the click", () => {
+  const popup = readSrc("components/tauri/update-popup.tsx");
+  assert.match(popup, /withEngines\?: boolean/);
+  assert.match(popup, /withEngines = false/);
   assert.match(
-    screen,
-    /withEngines\s*\?\s*"desktopUpdate\.updatingUnslothAndBackend"\s*:\s*"desktopUpdate\.updatingBackend"/,
+    popup,
+    /withEngines\s*\?\s*t\("desktopUpdate\.updatingUnslothAndBackend"\)?\s*:\s*t\("desktopUpdate\.installing"/,
   );
-  assert.equal(en.desktopUpdate.updatingUnslothAndBackend, "Updating Unsloth and backend...");
-  assert.equal(en.desktopUpdate.updatingBackend, "Updating backend...");
+  assert.equal(en.desktopUpdate.updatingUnslothAndBackend, "Updating Unsloth and backend");
+  assert.equal(en.desktopUpdate.installing, "Installing update");
 });
 
 test("the banner reports when its engine update is applying", () => {

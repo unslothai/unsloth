@@ -9,6 +9,7 @@ import { sessionAccount, useLoginMode } from "../account-session";
 import { fetchAuthStatus, loginFromForm, loginWithPassword, setLoginMode, type TokenResponse } from "../login-client";
 import { Button } from "@/components/ui/button";
 import { MascotImg } from "@/components/mascot-img";
+import { pickHolidaySloth, useHolidayGreetings } from "@/features/holiday";
 import { Input } from "@/components/ui/input";
 import { useT } from "@/i18n";
 import { Label } from "@/components/ui/label";
@@ -58,6 +59,9 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
   const navigate = useNavigate();
   const { q } = useSearch({ strict: false });
   const isLoginMode = mode === "login";
+  const holiday = useHolidayGreetings();
+  const [holidaySloth] = useState(() => (holiday ? pickHolidaySloth(holiday) : null));
+  const loginSloth = isLoginMode ? holidaySloth : null;
   const [showPassword, setShowPassword] = useState(false);
   const [showNewPassword, setShowNewPassword] = useState(false);
   const loginMode = useLoginMode();
@@ -191,8 +195,7 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
   const switchLinkTo = "/login";
   const switchLinkText = t("auth.backToLogin");
   const currentPassword = password || window.__UNSLOTH_BOOTSTRAP__?.password || "";
-  // First boot reuses the injected bootstrap password; the Current password field is only for the
-  // admin-forced change path.
+  // First boot reuses the injected bootstrap password.
   const hasBootstrapPassword = Boolean(window.__UNSLOTH_BOOTSTRAP__?.password);
   const changingFromSetupCode =
     !isLoginMode && sessionAccount(getAuthToken())?.isOwner === false;
@@ -333,8 +336,7 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
       if (replaced) return;
       navigate({ to: getPostAuthRoute(), search: { q }, replace: Boolean(q) });
     } catch (err: unknown) {
-      // Show the backend's PATH-based command as-is; a relative Windows path only resolves in the
-      // Unsloth home dir.
+      // Show the backend's PATH-based command as-is; a relative Windows path only resolves in the Unsloth home dir.
       const msg = err instanceof Error ? err.message : t("auth.failed");
       setError(msg);
     } finally {
@@ -362,8 +364,9 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
     <div className="w-full max-w-sm space-y-6">
       <div className="space-y-1.5 text-center">
         <MascotImg
-          src="Sloth emojis/large sloth wave.png"
+          src={loginSloth ? `Sloth emojis/${loginSloth.sloth}` : "Sloth emojis/large sloth wave.png"}
           className="mx-auto mb-2 h-20 w-20 object-contain"
+          style={loginSloth?.enlarge ? { scale: "1.15" } : undefined}
         />
         <h2 className="text-[calc(1.5rem*var(--ui-font-scale,1))] font-semibold text-foreground">{title}</h2>
         <p className="text-muted-foreground">{subtitle}</p>

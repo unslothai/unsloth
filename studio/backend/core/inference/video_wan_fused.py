@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fused Triton kernels for diffusers' WanTransformerBlock: the float32 norm / modulation / gated-residual chains in one
-pass each, so no [B, L, D] float32 temporaries. Bit-identical to stock float32 rounding, self-checked per device; fp16
-(T4) or bf16 (eager loads: GGUF, speed off) CUDA non-ROCm, no grad, not compiling; UNSLOTH_DIFFUSION_WAN_FUSED_ADALN=0
-(all), UNSLOTH_DIFFUSION_WAN_FUSED_BF16=0 (bf16 loads only), UNSLOTH_DIFFUSION_WAN_FUSED_ROPE=0 (rotary only)."""
+"""Fused Triton kernels for diffusers' WanTransformerBlock, bit-identical to stock float32 rounding."""
 
 from __future__ import annotations
 
@@ -17,29 +14,28 @@ from .triton_closure_globals import publishes_closure_globals
 from .diffusion_compiling import is_compiling as _thread_compiling
 
 WAN_FUSED_ENV = "UNSLOTH_DIFFUSION_WAN_FUSED_ADALN"
-# rotary only (the block fusion stays): UNSLOTH_DIFFUSION_WAN_FUSED_ROPE=0
+# 0 turns off the fused rotary only; the block fusion stays.
 WAN_FUSED_ROPE_ENV = "UNSLOTH_DIFFUSION_WAN_FUSED_ROPE"
 WAN_FUSED_ANY_LENGTH_ENV = "UNSLOTH_DIFFUSION_WAN_FUSED_ANY_LENGTH"
-# bf16 loads only (fp16 stays on): UNSLOTH_DIFFUSION_WAN_FUSED_BF16=0
+# 0 turns off bf16 loads only; fp16 stays fused.
 WAN_FUSED_BF16_ENV = "UNSLOTH_DIFFUSION_WAN_FUSED_BF16"
 WAN_LEAN_TEMB_ENV = "UNSLOTH_DIFFUSION_WAN_LEAN_TEMB"
-# Self-check tokens (the full stock reference at 1280x704x121 needs ~4 GiB of float32 modulation); a multiple of 16.
+# Caps self-check tokens, since the stock reference needs GiBs of float32 modulation; a multiple of 16.
 _VERIFY_TOKENS = 4096
 _MODULE = "diffusers.models.transformers.transformer_wan"
 _CLASS = "WanTransformerBlock"
-# ``_digest(WanTransformerBlock.forward)``: identical in diffusers 0.36.0, 0.37.0, 0.40.0 and main (80c7ed26).
+# _digest(WanTransformerBlock.forward), identical in diffusers 0.36.0, 0.37.0 and 0.40.0.
 _FINGERPRINTS = frozenset({"69aa0565fb00eeae"})
 # _digest(WanAttnProcessor.__call__): diffusers 0.37.0+; 0.36.0 keeps stock attention.
 _ATTN_FINGERPRINTS = frozenset({"6c5a5095338dfe67"})
 
 _LOCK = threading.Lock()
 _STATE: dict = {}
-# (device index, temb rank, has norm2 affine) -> True once the fused block matched the stock block bit for bit
+# Self-check verdict per key: True once the fused block matched the stock block bit for bit.
 _VERIFIED: dict = {}
 _VERIFY_OOM: set = set()
-# key -> numel whose self-check OOMed twice: stock from that size up. OOM is not a verdict: never in _VERIFIED.
+# key -> numel whose self-check OOMed twice: stock from that size up. OOM is not a verdict.
 _VERIFY_OOM_NUMEL: dict = {}
-# fused block calls since install (engagement evidence for tests and the A/B harness)
 _COUNTS = {"fused": 0, "stock": 0}
 _LEAN_COUNTS = {"lean": 0}
 
@@ -53,14 +49,12 @@ def _bf16_disabled() -> bool:
 
 
 def _dtypes() -> tuple:
-    """Activation dtypes the fused block takes: fp16, and bf16 unless UNSLOTH_DIFFUSION_WAN_FUSED_BF16=0."""
     import torch
     return (torch.float16,) if _bf16_disabled() else (torch.float16, torch.bfloat16)
 
 
 def wanted(dtype: Any, device: Any = "cuda") -> bool:
-    """An fp16 or bf16 CUDA (non-ROCm) load with Triton available; fp32 loads keep the stock forward. A compiled block
-    traces stock (see _make_forward), so on bf16 this only changes eager blocks (GGUF, speed off)."""
+    """A compiled block traces stock (see _make_forward), so on bf16 this only changes eager blocks."""
     if disabled():
         return False
     try:
@@ -69,7 +63,7 @@ def wanted(dtype: Any, device: Any = "cuda") -> bool:
         return False
     if dtype not in _dtypes() or not str(device).startswith("cuda"):
         return False
-    if is_rocm_torch(torch):
+    if is_rocm_torch(torch) and not _rocm_wanted(device):
         return False
     return _kernels() is not None
 
@@ -77,7 +71,6 @@ def wanted(dtype: Any, device: Any = "cuda") -> bool:
 @functools.lru_cache(maxsize = 1)
 @publishes_closure_globals
 def _kernels() -> Optional[dict]:
-    """Build the Triton kernels once; None when Triton is unavailable (the stock forward then stays)."""
     try:
         import triton
         import triton.language as tl
@@ -219,23 +212,35 @@ def _kernels() -> Optional[dict]:
         tl.store(oo, even.to(OUT.dtype.element_ty), mask = mask)
         tl.store(oo + 1, odd.to(OUT.dtype.element_ty), mask = mask)
 
+    import torch
+
+    if is_rocm_torch(torch):
+        # AMDGPU has no PTX; enable_fp_fusion=False keeps each multiply and add separately rounded there.
+        @triton.jit
+        def _mul_rn(a, b):  # noqa: F811
+            return a * b
+
     block = 1024
 
     def _grid(rows: int, d: int) -> tuple:
         return (rows, triton.cdiv(d, block))
 
-    def _temb_strides(temb: Any) -> tuple:
-        # [B, L, 6, D] (Wan2.2-TI2V per-token) or [B, 6, D] (one modulation per sample: L stride 0)
-        if temb.dim() == 4:
-            return temb.stride(0), temb.stride(1), temb.stride(2)
-        return temb.stride(0), 0, temb.stride(1)
+    def _temb_strides(temb: Any, L: int) -> tuple:
+        # [B, 6, D]: one modulation per sample (L stride 0)
+        if temb.dim() == 3:
+            return L, temb.stride(0), 0, temb.stride(1)
+        # [B, L, 6, D], or [B, frames, 6, D] read as B * frames contiguous samples.
+        rows, D = temb.shape[1], temb.shape[3]
+        if rows == L:
+            return L, temb.stride(0), temb.stride(1), temb.stride(2)
+        return L // rows, 6 * D, 0, D
 
     def modnorm(x, mean, rstd, temb, table, k_shift: int, k_scale: int):
         import torch
 
         B, L, D = x.shape
         out = torch.empty_like(x)
-        stb, stl, stk = _temb_strides(temb)
+        span, stb, stl, stk = _temb_strides(temb, L)
         _modnorm[_grid(B * L, D)](
             x,
             mean,
@@ -244,7 +249,7 @@ def _kernels() -> Optional[dict]:
             table,
             out,
             D,
-            L,
+            span,
             stb,
             stl,
             stk,
@@ -262,7 +267,7 @@ def _kernels() -> Optional[dict]:
 
         B, L, D = x.shape
         out = torch.empty_like(x)
-        stb, stl, stk = _temb_strides(temb)
+        span, stb, stl, stk = _temb_strides(temb, L)
         _gate_residual[_grid(B * L, D)](
             x,
             a,
@@ -270,7 +275,7 @@ def _kernels() -> Optional[dict]:
             table,
             out,
             D,
-            L,
+            span,
             stb,
             stl,
             stk,
@@ -331,8 +336,104 @@ def _kernels() -> Optional[dict]:
     }
 
 
+# 0 turns off the fused block on ROCm only.
+WAN_FUSED_ROCM_ENV = "UNSLOTH_DIFFUSION_WAN_FUSED_ROCM"
+# Not gfx1200 (no gain), not gfx1030 (fp16 fused norm differs from the HIP layer norm).
+_ROCM_ARCHS = frozenset({"gfx1151", "gfx1201"})
+# Triton 3.7.x miscompiles on gfx1151 (triton#11378, fixed in 3.8), so it keeps stock.
+_ROCM_TRITON_MEASURED = ((3, 6), (3, 8))
+
+
+def _rocm_disabled() -> bool:
+    return (os.environ.get(WAN_FUSED_ROCM_ENV) or "").strip().lower() in ("0", "off", "false", "no")
+
+
+def _triton_version() -> tuple:
+    try:
+        import re
+
+        import triton
+
+        m = re.match(r"(\d+)\.(\d+)", str(triton.__version__))
+        return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+    except Exception:  # noqa: BLE001
+        return (0, 0)
+
+
+def _rocm_triton_ok() -> bool:
+    import sys
+    v = _triton_version()
+    # Windows triton 3.6 wheels ship no HIP headers.
+    return (
+        v == _ROCM_TRITON_MEASURED[0] and sys.platform != "win32"
+    ) or v >= _ROCM_TRITON_MEASURED[1]
+
+
+def _rocm_toolchain_ok() -> bool:
+    """Windows Triton builds its launcher with MSVC: without the CRT headers every JIT fails."""
+    import sys
+
+    if sys.platform != "win32":
+        return True
+    try:
+        from .._msvc_env import crt_headers_reachable
+        return bool(crt_headers_reachable())
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _gfx_arch(index: Optional[int] = None) -> str:
+    try:
+        import torch
+
+        if not torch.cuda.is_available():
+            return ""
+        from .rocm_bf16 import _device_gfx_arch
+
+        return _device_gfx_arch(torch, index)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+@functools.lru_cache(maxsize = 16)
+def _rocm_card_ok(index: Optional[int]) -> bool:
+    return _gfx_arch(index) in _ROCM_ARCHS
+
+
+def _rocm_call_ok(x: Any) -> bool:
+    """Checked per call: the kill switch may be set after load, and a mixed host may hold unmeasured cards."""
+    return not _rocm_disabled() and _rocm_card_ok(getattr(x.device, "index", None))
+
+
+def _is_rocm() -> bool:
+    try:
+        import torch
+    except Exception:  # noqa: BLE001
+        return False
+    return is_rocm_torch(torch)
+
+
+def _device_index(device: Any) -> Optional[int]:
+    """A bare "cuda" resolves to the current card, because the per-arch cache is keyed by index."""
+    try:
+        import torch
+        index = torch.device(device).index
+        return torch.cuda.current_device() if index is None else index
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _rocm_wanted(device: Any) -> bool:
+    return (
+        not _rocm_disabled()
+        and _rocm_triton_ok()
+        and _rocm_toolchain_ok()
+        and _rocm_card_ok(_device_index(device))
+    )
+
+
 def _stats(x: Any, eps: float) -> tuple:
-    """Per-row (mean, rstd) from PyTorch's own layer norm on the fp16 / bf16 rows: bit-identical to ``layer_norm(x.float())``."""
+    """PyTorch's own layer norm on fp16 / bf16 rows gives stats bit-identical to layer_norm(x.float())."""
     import torch
 
     D = x.shape[-1]
@@ -341,7 +442,6 @@ def _stats(x: Any, eps: float) -> tuple:
 
 
 def _plain_fp32_norm(norm: Any) -> bool:
-    """diffusers' FP32LayerNorm over the last dim without affine params (norm1 / norm3)."""
     return (
         type(norm).__name__ == "FP32LayerNorm"
         and getattr(norm, "weight", None) is None
@@ -372,6 +472,15 @@ def _eligible(block: Any, x: Any, enc: Any, temb: Any) -> bool:
 
     if not torch.is_tensor(x) or x.dtype not in _dtypes() or not x.is_cuda or x.dim() != 3:
         return False
+    # ROCm: kernel outputs carry no autograd graph; rows not 16-byte aligned may take another HIP layer norm path.
+    if is_rocm_torch(torch) and (
+        _traced(x)
+        or not _rocm_call_ok(x)
+        or torch.is_grad_enabled()
+        or x.data_ptr() % 16
+        or _hooked_attention(block)
+    ):
+        return False
     if torch.is_grad_enabled() and (
         x.requires_grad or any(p.requires_grad for p in block.parameters(recurse = False))
     ):
@@ -382,7 +491,7 @@ def _eligible(block: Any, x: Any, enc: Any, temb: Any) -> bool:
     if D % 4 or not x.is_contiguous() or x.numel() == 0:
         return False
     table = getattr(block, "scale_shift_table", None)
-    # float32 as diffusers keeps it (_keep_in_fp32_modules); an fp16 / bf16 table upcasts exactly in both paths
+    # diffusers keeps the table in float32; an fp16 / bf16 table upcasts exactly in both paths.
     if (
         not torch.is_tensor(table)
         or table.dtype not in (torch.float32, x.dtype)
@@ -396,7 +505,10 @@ def _eligible(block: Any, x: Any, enc: Any, temb: Any) -> bool:
     if temb.dtype not in (x.dtype, torch.float32):
         return False
     if temb.dim() == 4:
-        if tuple(temb.shape) != (B, L, 6, D):
+        rows = temb.shape[1]
+        if tuple(temb.shape) != (B, rows, 6, D):
+            return False
+        if rows != L and (not rows or L % rows or not temb.is_contiguous()):
             return False
     elif temb.dim() == 3:
         if tuple(temb.shape) != (B, 6, D):
@@ -408,7 +520,80 @@ def _eligible(block: Any, x: Any, enc: Any, temb: Any) -> bool:
     norm2 = block.norm2
     if not (isinstance(norm2, torch.nn.Identity) or _affine_fp32_norm(norm2, D)):
         return False
+    if (
+        is_rocm_torch(torch)
+        and not isinstance(norm2, torch.nn.Identity)
+        and not _rocm_affine_ok(norm2, x)
+    ):
+        return False
     return True
+
+
+def _traced(x: Any) -> bool:
+    """Under tracing, functorch or forward-mode AD there is no real pointer, and the kernels drop tangents."""
+    import torch
+
+    # This thread only: a background compile on another thread must not drop this render to stock.
+    if _thread_compiling():
+        return True
+    try:
+        functorch = getattr(torch._C, "_functorch", None)
+        # any active transform (vmap / grad / jvp), also when only temb or enc is batched
+        if functorch is not None and functorch.peek_interpreter_stack() is not None:
+            return True
+        wrapped = getattr(functorch, "is_functorch_wrapped_tensor", None)
+        if wrapped is not None and wrapped(x):
+            return True
+        if getattr(torch.autograd.forward_ad, "_current_level", -1) >= 0:
+            return True
+        from torch._subclasses.fake_tensor import is_fake
+        from torch.fx.experimental.proxy_tensor import get_proxy_mode
+        from torch.utils._python_dispatch import _get_current_dispatch_mode
+
+        # Under any active dispatch mode, outputs may not be real memory.
+        return (
+            bool(is_fake(x))
+            or get_proxy_mode() is not None
+            or _get_current_dispatch_mode() is not None
+        )
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _hooked_attention(block: Any) -> bool:
+    """The fused path bypasses some modules and the self-check reruns children, so any hook keeps stock."""
+    import torch
+
+    m = torch.nn.modules.module
+    if getattr(m, "_global_forward_hooks", None) or getattr(m, "_global_forward_pre_hooks", None):
+        return True
+    children = getattr(block, "modules", None)
+    mods = (
+        list(children())[1:]
+        if callable(children)
+        else [getattr(block, n, None) for n in ("norm1", "norm2", "norm3", "attn1", "attn2", "ffn")]
+    )
+    for mod in mods:
+        if mod is None:
+            continue
+        if (
+            getattr(getattr(mod, "_diffusers_hook", None), "hooks", None)
+            or getattr(mod, "_hf_hook", None) is not None
+        ):
+            return True
+        if getattr(mod, "_forward_hooks", None) or getattr(mod, "_forward_pre_hooks", None):
+            return True
+        if getattr(getattr(mod, "processor", None), "_parallel_config", None) is not None:
+            return True
+    return False
+
+
+def _rocm_affine_ok(norm: Any, x: Any) -> bool:
+    """Kernel reads norm2 weights directly, so no offload hook; 16-byte alignment keeps the stock HIP norm path."""
+    hooks = getattr(getattr(norm, "_diffusers_hook", None), "hooks", None) or {}
+    if getattr(norm, "_hf_hook", None) is not None or any("offload" in str(name) for name in hooks):
+        return False
+    return all(t.device == x.device and t.data_ptr() % 16 == 0 for t in (norm.weight, norm.bias))
 
 
 def _rope_ok(x: Any, freqs: Any) -> bool:
@@ -425,7 +610,7 @@ def _rope_ok(x: Any, freqs: Any) -> bool:
 
 
 def _self_attention(attn: Any, hidden_states: Any, rotary_emb: Any) -> Any:
-    """Fused self-attention matching WanAttnProcessor; None when unsupported, so the stock module runs."""
+    """Must match WanAttnProcessor; returns None when unsupported, so the stock module runs."""
     import torch
 
     if (os.environ.get(WAN_FUSED_ROPE_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
@@ -492,7 +677,7 @@ def _fused_forward(
 ) -> Any:
     import torch
 
-    # Triton launches on the current device's stream; a load on another GPU (cuda:1 of a T4x2) must switch to it
+    # Triton launches on the current device's stream, so a load on another GPU must switch to it.
     with torch.cuda.device(hidden_states.device):
         return _fused_block(block, hidden_states, encoder_hidden_states, temb, rotary_emb)
 
@@ -500,13 +685,12 @@ def _fused_forward(
 def _fused_block(
     block: Any, hidden_states: Any, encoder_hidden_states: Any, temb: Any, rotary_emb: Any
 ) -> Any:
-    """The stock block, step for step, with the float32 elementwise chains replaced by the kernels above."""
     import torch
 
     k = _kernels()
     table = block.scale_shift_table
     x = hidden_states
-    # 1. self-attention: norm1 + (shift, scale) = chunks 0, 1; gate = chunk 2
+    # Self-attention: norm1 + (shift, scale) = chunks 0, 1; gate = chunk 2
     mean, rstd = _stats(x, block.norm1.eps)
     n = k["modnorm"](x, mean, rstd, temb, table, 0, 1)
     attn = _self_attention(block.attn1, n, rotary_emb) if rotary_emb is not None else None
@@ -516,7 +700,7 @@ def _fused_block(
     if attn is None:
         raise _Fallback()
     x = k["gate_residual"](x, attn, temb, table, 2)
-    # 2. cross-attention: norm2 (affine FP32LayerNorm, or Identity), plain fp16 residual add
+    # Cross-attention: norm2 (affine FP32LayerNorm, or Identity), plain residual add
     norm2 = block.norm2
     if isinstance(norm2, torch.nn.Identity):
         n = x
@@ -528,7 +712,7 @@ def _fused_block(
     x = x + attn
     if x.dtype is not dtype or not x.is_contiguous():
         raise _Fallback()
-    # 3. feed-forward: norm3 + (c_shift, c_scale) = chunks 3, 4; c_gate = chunk 5
+    # Feed-forward: norm3 + (c_shift, c_scale) = chunks 3, 4; c_gate = chunk 5
     mean, rstd = _stats(x, block.norm3.eps)
     n = k["modnorm"](x, mean, rstd, temb, table, 3, 4)
     ff = block.ffn(n)
@@ -569,40 +753,64 @@ def _lean_ok(block: Any, temb: Any) -> bool:
     )
 
 
-def _modulation(table: Any, temb: Any, k: int) -> Any:
-    return table[:, k].unsqueeze(1) + temb[:, :, k].float()
+def _short_table(temb: Any, hidden_states: Any) -> bool:
+    """[B, frames, 6, D] (video_wan_time_rows): each row covers the tokens of one latent frame."""
+    return getattr(temb, "ndim", 0) == 4 and temb.shape[1] != hidden_states.shape[1]
 
 
 def _lean_block(
     block: Any, hidden_states: Any, encoder_hidden_states: Any, temb: Any, rotary_emb: Any
 ) -> Any:
-    _LEAN_COUNTS["lean"] += 1
     table = block.scale_shift_table
     x = hidden_states
-    scale, shift = _modulation(table, temb, 1), _modulation(table, temb, 0)
-    n = (block.norm1(x.float()) * (1 + scale) + shift).type_as(x)
+    short = _short_table(temb, x)
+
+    def by_row(value: Any) -> Any:
+        return value.unflatten(1, (temb.shape[1], -1)) if short else value
+
+    def modulation(k: int) -> Any:
+        value = table[:, k].unsqueeze(1) + temb[:, :, k].float()
+        return value.unsqueeze(2) if short else value
+
+    def tokens(value: Any) -> Any:
+        return value.flatten(1, 2) if short else value
+
+    scale, shift = modulation(1), modulation(0)
+    n = tokens((by_row(block.norm1(x.float())) * (1 + scale) + shift).type_as(x))
     del scale, shift
     attn = block.attn1(n, None, None, rotary_emb)
     del n
-    gate = _modulation(table, temb, 2)
-    x = (x.float() + attn * gate).type_as(x)
+    gate = modulation(2)
+    x = tokens((by_row(x.float()) + by_row(attn) * gate).type_as(x))
     del attn, gate
     n = block.norm2(x.float()).type_as(x)
     attn = block.attn2(n, encoder_hidden_states, None, None)
     del n
     x = x + attn
     del attn
-    scale, shift = _modulation(table, temb, 4), _modulation(table, temb, 3)
-    n = (block.norm3(x.float()) * (1 + scale) + shift).type_as(x)
+    scale, shift = modulation(4), modulation(3)
+    n = tokens((by_row(block.norm3(x.float())) * (1 + scale) + shift).type_as(x))
     del scale, shift
     ff = block.ffn(n)
     del n
-    gate = _modulation(table, temb, 5)
-    return (x.float() + ff.float() * gate).type_as(x)
+    gate = modulation(5)
+    return tokens((by_row(x.float()) + by_row(ff.float()) * gate).type_as(x))
+
+
+def _takes_short_tables(stock: Callable) -> Callable:
+    def call(
+        block: Any, hidden_states: Any, encoder_hidden_states: Any, temb: Any, rotary_emb: Any
+    ) -> Any:
+        run = _lean_block if _short_table(temb, hidden_states) else stock
+        return run(block, hidden_states, encoder_hidden_states, temb, rotary_emb)
+
+    return call
 
 
 def _stock_call(stock: Callable, block: Any, *args: Any) -> Any:
-    if _lean_ok(block, args[2]):
+    # ROCm keeps the exact diffusers forward: the lean variant's later modulation reads are visible to hooks.
+    if _lean_ok(block, args[2]) and not _is_rocm():
+        _LEAN_COUNTS["lean"] += 1
         return _lean_block(block, *args)
     return stock(block, *args)
 
@@ -615,6 +823,12 @@ def _verify_slice(args: tuple) -> tuple:
     if L <= _VERIFY_TOKENS:
         return args
     n = _VERIFY_TOKENS
+    short = _short_table(temb, x)
+    if short:
+        # whole rows: at least the start frame's and the next one's
+        span = L // temb.shape[1]
+        kept = min(temb.shape[1], max(2, n // span))
+        n, temb = kept * span, temb[:, :kept].contiguous()
     if isinstance(rotary, (tuple, list)):
         if len(rotary) != 2 or not all(
             torch.is_tensor(f) and f.dim() == 4 and f.shape[0] == 1 and f.shape[1] == L
@@ -624,18 +838,16 @@ def _verify_slice(args: tuple) -> tuple:
         rotary = tuple(f[:, :n].contiguous() for f in rotary)
     elif rotary is not None:
         return args
-    if torch.is_tensor(temb) and temb.dim() == 4:
-        if temb.shape[1] != L:
-            return args
+    if torch.is_tensor(temb) and temb.dim() == 4 and not short:
         temb = temb[:, :n].contiguous()
     return x[:, :n].contiguous(), enc, temb, rotary
 
 
 def _verify(block: Any, args: tuple, stock: Callable) -> Optional[bool]:
-    """Fused vs stock on the same inputs, trusted only on a bit-for-bit match; None on OOM (retried next call)."""
+    """Trusted only on a bit-for-bit match; None on OOM, which is not a verdict."""
     import torch
     try:
-        # a streamed group's onload can still be in flight on the copy stream: a half-copied reference fails the check
+        # A streamed group's onload may still be in flight; a half-copied reference fails the check.
         torch.cuda.synchronize(args[0].device)
         sliced = _verify_slice(args)
         with torch.no_grad():
@@ -648,7 +860,10 @@ def _verify(block: Any, args: tuple, stock: Callable) -> Optional[bool]:
         return False
 
 
-def _make_forward(stock: Callable) -> Callable:
+def _make_forward(original: Callable) -> Callable:
+    # The source of forward is part of the float seeds' key (diffusion_bg_compile): keep it as it is.
+    stock = _takes_short_tables(original)
+
     def forward(self, hidden_states, encoder_hidden_states, temb, rotary_emb):
         import torch
 
@@ -665,6 +880,9 @@ def _make_forward(stock: Callable) -> Callable:
             temb.dtype,
             not hasattr(self.norm2, "weight") or self.norm2.weight is None,
         )
+        if _is_rocm():
+            # The width picks PyTorch's HIP layer norm launch, so a verdict covers one width only.
+            key = key + (hidden_states.shape[-1],)
         ok = _VERIFIED.get(key)
         if ok is None:
             numel = hidden_states.numel()
@@ -725,7 +943,7 @@ def _make_forward(stock: Callable) -> Callable:
         return out
 
     forward._unsloth_wan_fused = True  # type: ignore[attr-defined]
-    forward.__wrapped__ = stock  # type: ignore[attr-defined]
+    forward.__wrapped__ = original  # type: ignore[attr-defined]
     return forward
 
 
@@ -750,9 +968,7 @@ def install(
     device: Any = "cuda",
     logger: Any = None,
 ) -> bool:
-    """Point ``WanTransformerBlock.forward`` at the fused version for an fp16 / bf16 load. Idempotent; False (and nothing
-    patched) when not wanted, disabled, or the installed diffusers block is not the one this was built for. Must run
-    before group-offload hooks are attached: they capture the block's bound forward at registration."""
+    """Must run before group-offload hooks are attached: they capture the block's bound forward."""
     if not wanted(dtype, device):
         uninstall()
         return False
@@ -783,7 +999,7 @@ def install(
         _STATE["forward"] = stock
         _STATE["cls"] = cls
         _STATE["module"] = mod
-        # the rotary rides along only while WanAttnProcessor.__call__ is the version reproduced in _self_attention
+        # Fused rotary only while WanAttnProcessor.__call__ is the version reproduced in _self_attention.
         proc_cls = getattr(mod, "WanAttnProcessor", None)
         if (
             proc_cls is not None
@@ -813,7 +1029,7 @@ def install_for_pipe(
     device: Any = "cuda",
     logger: Any = None,
 ) -> bool:
-    """Per-load entry: install for an fp16 / bf16 Wan denoiser, otherwise make sure the stock forward is back."""
+    """Per-load entry: installs for an fp16 / bf16 Wan denoiser, otherwise restores the stock forward."""
     dits = [getattr(pipe, name, None) for name in ("transformer", "transformer_2")]
     if not any(d is not None and type(d).__module__ == _MODULE for d in dits):
         uninstall()
@@ -822,7 +1038,6 @@ def install_for_pipe(
 
 
 def uninstall() -> None:
-    """Restore the stock forward (idempotent)."""
     with _LOCK:
         stock = _STATE.pop("forward", None)
         cls = _STATE.pop("cls", None)

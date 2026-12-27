@@ -83,14 +83,34 @@ def module_signature(module: Any) -> Optional[str]:
             source = b""
         count = numel = 0
         dtypes: set = set()
+        kinds: set = set()
         for p in module.parameters():
             count += 1
             numel += int(p.numel())
             dtypes.add(str(p.dtype))
+            # torchao FP8 / INT8 / NVFP4 weights keep the dense dtype and numel: only the subclass tells them apart.
+            kinds.add(type(p).__qualname__)
+        # Buffer-held weights (native INT8 / FP8 codes and scales) never show up in parameters().
+        bcount = bnumel = 0
+        bdtypes: set = set()
+        buffers = getattr(module, "buffers", None)
+        for b in buffers() if callable(buffers) else ():
+            bcount += 1
+            bnumel += int(b.numel())
+            bdtypes.add(str(b.dtype))
+            kinds.add(type(b).__qualname__)
+        try:
+            from .diffusion_native_quant import native_quant_signature
+            native = native_quant_signature(module)
+        except Exception:  # noqa: BLE001
+            native = None
         parts = {
             "cls": f"{cls.__module__}.{cls.__qualname__}",
             "src": hashlib.sha256(source).hexdigest()[:16],
             "params": [count, numel, sorted(dtypes)],
+            "buffers": [bcount, bnumel, sorted(bdtypes)],
+            "kinds": sorted(kinds),
+            "native": native,
             "attn": str(getattr(module, "_unsloth_attention_backend", None)),
             "compile": repr(
                 sorted((getattr(module, "_unsloth_regional_compile_kwargs", None) or {}).items())

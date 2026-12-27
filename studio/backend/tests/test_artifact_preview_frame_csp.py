@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The preview CSP is picked by allow_network alone, so both directions of that flag are pinned."""
-
 import asyncio
 import pathlib
 
@@ -81,7 +79,7 @@ def test_the_shell_reports_which_directive_was_violated():
 
 
 def test_the_grant_widens_everything_but_the_locked_directives():
-    # Locking another directive fails this, so the banner never prompts for a grant that cannot fix it.
+    # A locked directive fails this, so no grant is offered that cannot fix it.
     strict = _directives(inf_mod._ARTIFACT_PREVIEW_FRAME_STRICT_CSP)
     network = _directives(inf_mod._ARTIFACT_PREVIEW_FRAME_NETWORK_CSP)
     unchanged = {
@@ -93,7 +91,7 @@ def test_the_grant_widens_everything_but_the_locked_directives():
 
 
 def test_the_permissive_policy_widens_every_hostless_scheme_but_one():
-    # Non-HTTP(S) violations report a bare scheme, so offer the grant only where that scheme is allowed.
+    # Non-HTTP(S) violations report a bare scheme; offer the grant only where that scheme is allowed.
     network = _directives(inf_mod._ARTIFACT_PREVIEW_FRAME_NETWORK_CSP)
     skip = {"object-src", "base-uri", "form-action", "frame-ancestors", "sandbox"}
     gaps = {
@@ -182,8 +180,7 @@ def test_console_serialization_stops_at_the_report_budget():
 
 
 def test_the_strict_csp_is_exactly_the_reviewed_policy():
-    # React previews run compiled user code under this policy, so it is pinned whole: any
-    # widening (a script host, 'unsafe-eval', connect-src) has to change this literal too.
+    # Compiled React runs under this policy, so any widening must change this literal.
     assert inf_mod._ARTIFACT_PREVIEW_FRAME_STRICT_CSP == (
         "default-src 'none'; "
         "script-src 'unsafe-inline'; "

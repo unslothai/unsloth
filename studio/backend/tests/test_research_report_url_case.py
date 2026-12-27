@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A report's URLs are held to the source catalog whatever case their scheme is written in:
-browsers treat `HTTPS://` as https, so the check has to as well."""
+"""Browsers treat HTTPS:// as https, so the check must too."""
 
 import pytest
 

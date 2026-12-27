@@ -28,6 +28,10 @@ const react = {
   useEffect(effect: () => void) {
     if (mounting) effect();
   },
+  useEffectEvent: <T>(handler: T) => handler,
+  useRef<T>(initial: T) {
+    return (slots[cursor++] ??= { value: { current: initial } }).value;
+  },
 };
 
 const section = loadWithStubs<typeof SectionModule>(
@@ -39,6 +43,7 @@ const section = loadWithStubs<typeof SectionModule>(
     "@/components/ui/input": { Input },
     "@/components/ui/switch": { Switch: () => null },
     "@/i18n": { useT: () => (key: string) => key },
+    "@/lib/utils": { cn: (...values: unknown[]) => values.filter(Boolean).join(" ") },
     "../api/openai-auto-switch": {
       AUTO_SWITCH_UPDATED_EVENT: "settings-updated",
       loadOpenAIAutoSwitchSettings: async () => ({ ...stored }),
@@ -49,6 +54,10 @@ const section = loadWithStubs<typeof SectionModule>(
         return { ...stored };
       },
     },
+    "../hooks/use-server-setting": loadWithStubs(
+      new URL("../src/features/settings/hooks/use-server-setting.ts", import.meta.url),
+      { react },
+    ),
     "./settings-row": { SettingsRow: () => null },
     "./settings-section": { SettingsSection: () => null },
   },

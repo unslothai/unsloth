@@ -2,6 +2,7 @@
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 """float32 requested + packed (quantized) GGUF experts: one warning naming the 16-bit expert compute."""
 
+import importlib
 import warnings
 
 import pytest
@@ -80,3 +81,35 @@ def test_16bit_with_packed_experts_is_quiet(dtype):
 def test_float32_without_packed_experts_is_quiet():
     census, hits = _convert(torch.float32, moe = False)
     assert census["packed_experts"] == 0 and hits == []
+
+
+def _fake_zoo_cpu(monkeypatch, native_bf16):
+    moe_utils = pytest.importorskip("unsloth_zoo.temporary_patches.moe_utils")
+    if not hasattr(moe_utils, "_cpu_float32_experts"):
+        pytest.skip(reason = "this unsloth_zoo computes CPU experts in bfloat16 everywhere")
+    runtime = pytest.importorskip("unsloth_zoo.cpu.runtime")
+    monkeypatch.setattr(importlib.import_module("unsloth.device_type"), "DEVICE_TYPE", "cpu")
+    monkeypatch.setattr(runtime, "cpu_bf16_supported", lambda: native_bf16)
+    monkeypatch.setattr(moe_utils, "_CPU_BF16_NATIVE", [None])
+
+
+def test_float32_on_cpu_without_native_bf16_is_quiet(monkeypatch):
+    _fake_zoo_cpu(monkeypatch, native_bf16 = False)
+    census, hits = _convert(torch.float32)
+    assert census["packed_experts"] == 1 and hits == []
+
+
+def test_float32_on_cpu_with_native_bf16_still_warns(monkeypatch):
+    _fake_zoo_cpu(monkeypatch, native_bf16 = True)
+    census, hits = _convert(torch.float32)
+    assert census["packed_experts"] == 1 and len(hits) == 1
+
+
+def test_float32_on_gpu_route_warns_even_without_native_cpu_bf16(monkeypatch):
+    moe_utils = pytest.importorskip("unsloth_zoo.temporary_patches.moe_utils")
+    runtime = pytest.importorskip("unsloth_zoo.cpu.runtime")
+    monkeypatch.setattr(importlib.import_module("unsloth.device_type"), "DEVICE_TYPE", "cuda")
+    monkeypatch.setattr(runtime, "cpu_bf16_supported", lambda: False)
+    monkeypatch.setattr(moe_utils, "_CPU_BF16_NATIVE", [None], raising = False)
+    census, hits = _convert(torch.float32)
+    assert census["packed_experts"] == 1 and len(hits) == 1

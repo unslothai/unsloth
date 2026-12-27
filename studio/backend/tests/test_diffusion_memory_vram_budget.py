@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The image memory planner honours the user's VRAM Budget setting (#8178, #10695). Hermetic: no GPU."""
-
 from __future__ import annotations
 
 import types
@@ -58,7 +56,7 @@ def test_lower_budget_shrinks_the_planner_budget(fraction):
 
 def test_lower_budget_moves_a_resident_load_to_offload(fraction):
     card = _card(22 * GiB, 24 * GiB)
-    model = 12 * GiB  # + 1 GiB headroom + 2 GiB base overhead = 15 GiB resident
+    model = 12 * GiB  # Plus 1 GiB headroom and 2 GiB overhead.
     assert _plan(card, model).offload_policy == OFFLOAD_NONE
     fraction["value"] = 0.70
     plan = _plan(card, model)
@@ -145,9 +143,7 @@ def test_cfg_replica_is_declined_when_it_would_break_the_budget(fraction, monkey
     try:
         with mg.selection_scope(mg.MultiGpuSelection(primary = 0, secondaries = (1,))):
             assert mg.install_cfg_parallel(armed, offload_policy = "none") is None
-            fraction["value"] = (
-                0.50  # keeps 12 GiB of the 13 GiB free: the 4 MiB replica still fits
-            )
+            fraction["value"] = 0.50  # keeps 12 GiB of 13 GiB free: the 4 MiB replica still fits
             mg.uninstall_cfg_parallel(armed)
             assert mg.install_cfg_parallel(armed, offload_policy = "none") is None
             fraction["value"] = 0.45  # keeps 13.2 GiB: no room left for the replica
@@ -178,12 +174,12 @@ def test_default_request_tiles_under_a_lowered_budget_but_is_never_refused(fract
             device_memory = card, width = None, height = None, vae_tile_side = tile_side
         ).action
 
-    assert verdict(512) == dm.ACTIVATION_RUN  # default budget: untouched
+    assert verdict(512) == dm.ACTIVATION_RUN
     fraction["value"] = 0.40  # 7,783 MiB budget: under the 8,192 MiB default estimate + overhead
     assert verdict(512) == dm.ACTIVATION_TILE
     assert (
         verdict(None) == dm.ACTIVATION_RUN
-    )  # nothing to tile: the load budgeted this size, so still not refused
+    )  # nothing to tile and the load budgeted this size, so not refused
 
 
 def test_calibrated_tier_does_not_promote_past_a_lowered_budget(fraction):
@@ -261,7 +257,7 @@ def test_cfg_replica_picks_the_card_the_budget_leaves_room_on(fraction, monkeypa
         mg, "probe_devices", lambda ordinals, **kw: {o: probes[o] for o in ordinals}
     )
     fraction["value"] = (
-        0.50  # cuda:1 must keep 96 GiB free (none usable), cuda:2 keeps 12 GiB (11 GiB usable)
+        0.50  # cuda:1 must keep 96 GiB free (none usable), cuda:2 keeps 12 GiB (11 usable)
     )
     pipe = Pipe()
     try:
@@ -319,8 +315,8 @@ def test_companion_card_is_ranked_by_what_the_budget_leaves(fraction, monkeypatc
         2: mg.DeviceProbe(ordinal = 2, name = "a", total_mib = 24 * GiB, free_mib = 23 * GiB),
     }
     selection = mg.MultiGpuSelection(primary = 0, secondaries = (1, 2))
-    assert mg.best_secondary(selection, probes) == 1  # default budget: most free wins, unchanged
-    fraction["value"] = 0.50  # cuda:1 keeps 96 GiB free (nothing usable), cuda:2 has 11 GiB usable
+    assert mg.best_secondary(selection, probes) == 1
+    fraction["value"] = 0.50  # cuda:1 has nothing usable, cuda:2 has 11 GiB
     assert mg.best_secondary(selection, probes) == 2
     readings = {1: (60 * GiB, 192 * GiB), 2: (23 * GiB, 24 * GiB)}
     monkeypatch.setattr(mg, "_free_total_mib", lambda o: readings[o])
@@ -337,7 +333,7 @@ def test_companion_card_rank_uses_the_reserve_the_limit_enforces(fraction):
         2: mg.DeviceProbe(ordinal = 2, name = "b", total_mib = 192 * GiB, free_mib = 26 * GiB),
     }
     selection = mg.MultiGpuSelection(primary = 0, secondaries = (1, 2))
-    assert mg.best_secondary(selection, probes) == 2  # default: most free
+    assert mg.best_secondary(selection, probes) == 2
     fraction["value"] = 0.96  # just below the default: the planner reserves still bind
     limits = {
         o: dm._safe_device_budget_mib(
@@ -412,12 +408,10 @@ def test_video_h3_residency_budget_keeps_the_reserve_deficit(fraction, monkeypat
             residency, "cuda", width = 64, height = 64, frames = 1, te_streamed = True, te_scheme = None
         )
 
-    assert budget() == 11 * GiB << 20  # default budget: free + cache + resident
+    assert budget() == 11 * GiB << 20  # free + cache + resident
     fraction["value"] = 0.50  # keeps 12 GiB free: the card is already 10 GiB inside it
     assert budget() == -(1 * GiB << 20)
-    assert (
-        vid._h3_free_device_bytes("cuda") == 0
-    )  # the plain free reading still never goes negative
+    assert vid._h3_free_device_bytes("cuda") == 0
 
 
 def test_video_h3_residency_budget_does_not_count_graph_held_cache(monkeypatch):
@@ -455,7 +449,7 @@ def test_video_request_available_reading_charges_the_reserve(fraction, monkeypat
 
 
 def test_every_video_request_guard_reads_through_the_reserve():
-    """No request guard (H3 tiers with or without residency, the multi-GPU split, the conventional offload floor) sums raw free + allocator cache on its own any more."""
+    """No video request guard may sum raw free plus allocator cache on its own."""
     import ast
     import inspect
 
@@ -471,16 +465,10 @@ def test_every_video_request_guard_reads_through_the_reserve():
         == {"free_bytes", "reserved_bytes"}
     ]
     assert raw == []
-    generate = next(
-        n
-        for n in ast.walk(tree)
-        if isinstance(n, ast.FunctionDef)
-        and "MiniMax-H3 needs about" in ast.get_source_segment(inspect.getsource(vid), n)
-        and n.name != "_request_available_bytes"
-    )
+    # Scan the whole module: another guard can use the same message words.
     calls = [
         n
-        for n in ast.walk(generate)
+        for n in ast.walk(tree)
         if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "_request_available_bytes"
     ]
     assert len(calls) == 3
@@ -550,7 +538,7 @@ def test_quant_staging_keeps_the_reserve_free(fraction, monkeypatch):
     target = types.SimpleNamespace(device = "cuda", torch_device = "cuda")
     assert len(V._stage_denoiser_for_quant(dit, target)) == 4
     moved.clear()
-    fraction["value"] = 0.99  # 0.64 GiB reserve: the 1 GiB spare covers it, all four still stage
+    fraction["value"] = 0.99  # 0.64 GiB reserve: the 1 GiB spare covers it
     assert len(V._stage_denoiser_for_quant(dit, target)) == 4
     fraction["value"] = 0.90  # 6.4 GiB reserve: nothing fits beside it
     assert V._stage_denoiser_for_quant(dit, target) == []
@@ -628,9 +616,7 @@ def test_primary_card_rank_uses_free_less_the_reserve(fraction, monkeypatch):
     cards = {0: (20 * GiB << 20, 80 * GiB << 20), 1: (14 * GiB << 20, 16 * GiB << 20)}
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda o: cards[o])
     assert dd.rank_cuda_ordinals([0, 1]) == [0, 1]
-    fraction["value"] = (
-        0.80  # cuda:0 keeps 16 GiB (4 GiB left), cuda:1 keeps 3.2 GiB (10.8 GiB left)
-    )
+    fraction["value"] = 0.80  # cuda:0 keeps 16 GiB (4 left), cuda:1 keeps 3.2 GiB (10.8 left)
     assert dd.rank_cuda_ordinals([0, 1]) == [1, 0]
 
 
@@ -654,14 +640,10 @@ def no_pins(monkeypatch):
 
 
 def test_generation_guards_keep_the_load_time_budget(fraction, no_pins):
-    """Editing the Budget while a pipeline stays loaded must not move its generation-time reserve."""
-
     @dm.vram_budget_scope("image", load = True)
     def load():
         assert dm._user_budget_reserve_mib(10 * GiB) == 5 * GiB
-        fraction["value"] = (
-            0.70  # edited mid-load: this load still plans with the value it began with
-        )
+        fraction["value"] = 0.70  # this load still plans with the value it began with
         assert dm._user_budget_reserve_mib(10 * GiB) == 5 * GiB
         dm.commit_load_budget_fraction("image")
 
@@ -703,7 +685,7 @@ def test_default_budget_reserve_stays_zero_with_a_pipeline_loaded(fraction, no_p
 
 
 def _scopes(fn, seen = None):
-    """Every ``vram_budget_scope`` wrapper in ``fn``'s decorator chain, followed through ``__wrapped__`` and through closures (not every decorator here uses functools.wraps)."""
+    """Follows __wrapped__ and closures, since not every decorator here uses functools.wraps."""
     seen = set() if seen is None else seen
     if not callable(fn) or id(fn) in seen or not hasattr(fn, "__code__"):
         return []
@@ -753,10 +735,10 @@ def test_denoiser_hold_fit_does_not_count_graph_held_cache(monkeypatch):
     monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device = None: 0)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     monkeypatch.setattr(dm, "_graph_held_cache_bytes", lambda device = None: 500 * 2**20)
-    # 1000 free + 100 reusable = 1100 MiB < 1200 need; counting the 500 graph-held gave 1600.
+    # 1000 free + 100 reusable < 1200 need; counting 500 graph-held would pass.
     assert MS.companions_fit_beside_denoiser(object(), ()) is False
     monkeypatch.setattr(dm, "_graph_held_cache_bytes", lambda device = None: 0)
-    assert MS.companions_fit_beside_denoiser(object(), ()) is True  # no graph pool: unchanged
+    assert MS.companions_fit_beside_denoiser(object(), ()) is True
 
 
 def test_cfg_replica_free_does_not_count_graph_held_cache(monkeypatch):

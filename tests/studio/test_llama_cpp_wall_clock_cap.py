@@ -1,4 +1,4 @@
-"""Timeout policy checks for Unsloth's local llama-server path."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 from __future__ import annotations
 

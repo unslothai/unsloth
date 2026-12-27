@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 
 import type { ImageQueueJob } from "./api";
-import { promptSnippet, queueJobSummary, queuedJobs, runningJob } from "./lib/generation-queue";
+import { promptSnippet, queueJobSummary, queuedJobs, runningJobs } from "./lib/generation-queue";
 
 export function GenerationQueuePanel({
   jobs,
@@ -21,9 +21,9 @@ export function GenerationQueuePanel({
   onMove: (job: ImageQueueJob, index: number) => void;
   onClear: () => void;
 }) {
-  const running = runningJob(jobs);
+  const running = runningJobs(jobs);
   const queued = queuedJobs(jobs);
-  if (!running && queued.length === 0) return null;
+  if (running.length === 0 && queued.length === 0) return null;
   return (
     <div className="mx-4 mb-2 rounded-lg border bg-muted/30 text-xs" data-testid="images-queue-panel">
       <div className="flex items-center justify-between px-3 pt-2 pb-1">
@@ -35,15 +35,15 @@ export function GenerationQueuePanel({
         )}
       </div>
       <ol className="max-h-48 overflow-y-auto pb-1">
-        {running && (
-          <QueueRow job={running} label={<Spinner className="size-3" />}>
-            <RowButton label="Stop this job" onClick={() => onCancel(running)}>
+        {running.map((job) => (
+          <QueueRow key={job.id} job={job} label={<Spinner className="size-3" />}>
+            <RowButton label="Stop this job" onClick={() => onCancel(job)}>
               <X className="size-3.5" />
             </RowButton>
           </QueueRow>
-        )}
+        ))}
         {queued.map((job, index) => (
-          <QueueRow key={job.id} job={job} label={index + 1}>
+          <QueueRow key={job.id} job={job} label={(job.place ?? index) + 1}>
             <RowButton label="Move up" disabled={index === 0} onClick={() => onMove(job, index - 1)}>
               <ArrowUp className="size-3.5" />
             </RowButton>

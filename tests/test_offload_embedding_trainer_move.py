@@ -1,7 +1,5 @@
-"""An offloaded embedding must stay in host RAM through the model.to(device) that Trainer.train() and
-Accelerator.prepare_model issue, else the first training step pulls it back onto the card
-(unslothai/unsloth#7055: the 4.4 GB Gemma 4 E2B per-layer table on an 8 GB GPU). "meta" stands in for
-the accelerator so this runs on CPU."""
+# SPDX-License-Identifier: AGPL-3.0-only
+""" "meta" is the fake accelerator; offloaded embeddings must stay in host RAM (unslothai/unsloth#7055)."""
 
 import ast, functools, os, types
 import torch
@@ -65,14 +63,12 @@ def test_trainer_move_keeps_offloaded_table_on_host():
     assert model.proj.weight.device.type == "meta"
     assert model.embed.weight.device.type == "meta"
     assert model.inner.per_layer.weight.device.type == "cpu"
-    # Only that call is affected: the module keeps its own _apply afterwards.
     assert "_apply" not in model.inner.per_layer.__dict__
     model.to("meta")
     assert model.inner.per_layer.weight.device.type == "meta"
 
 
 def test_unwrapped_trainer_move_pulls_the_table_back():
-    # Negative control: what Trainer does without the wrapper.
     Owner = _owner_from_trainer()
     model = _model()
     Owner._move_model_to_device(_trainer_self(), model, torch.device("meta"))
@@ -92,7 +88,6 @@ def test_unmarked_or_restored_embedding_moves():
     model = _model(offloaded = False)
     Owner().prepare_model(model)
     assert model.inner.per_layer.weight.device.type == "meta"
-    # Marked but back on an accelerator (restore_input_embedding) is not pinned either.
     model = _model()
     model.inner.per_layer.to("meta")
     assert NS["_host_offloaded_embeddings"](model) == []
@@ -116,7 +111,6 @@ def test_wrap_is_idempotent_and_restores_on_error():
 
 
 def test_patch_targets_exist():
-    # Drift guard: the methods that issue the move must still exist under these names.
     from transformers.trainer import Trainer
     from accelerate import Accelerator
 

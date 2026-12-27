@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import asyncio
 import io
+import itertools
 import json
 import sys
+import types
 import wave
 from pathlib import Path
 
@@ -353,23 +355,42 @@ def test_audio_cpp_reads_the_whole_source_past_the_other_engines_cap(stub, short
     assert events[-1]["type"] == "complete"
 
 
-def test_another_engine_refuses_a_source_past_its_cap_before_loading(stub, short_caps):
+def test_another_engine_transcribes_a_long_source_in_parts_with_progress(
+    stub, short_caps, monkeypatch
+):
+    from core.inference import stt_parts, transcript_stream
+
+    clock = types.SimpleNamespace(monotonic = itertools.count(1).__next__)
+    monkeypatch.setattr(transcript_stream, "time", clock)
+    monkeypatch.setattr(stt_parts.wav_parts, "__defaults__", (4,))
+    source = {"input_id": _long_input(ALICE, seconds = 10.0)}
+    with _client(ALICE) as client:
+        response, events = _post(client, model = "small", engine = "transformers", source = source)
+    assert response.status_code == 200, response.text
+    lengths = []
+    for raw in stub.bytes:
+        with wave.open(io.BytesIO(raw)) as w:
+            lengths.append(w.getnframes() / w.getframerate())
+    assert len(lengths) == 3 and sum(lengths) == pytest.approx(10.0, abs = 0.05)
+    complete = events[-1]
+    assert complete["text"] == "plain words plain words plain words"
+    assert complete["duration"] == pytest.approx(10.0, abs = 0.05)
+    assert complete["record"]["text"] == complete["text"]
+    done = [e["processed_seconds"] for e in events if "processed_seconds" in e]
+    assert done and done == sorted(done) and done[-1] == pytest.approx(10.0, abs = 0.05)
+
+
+def test_an_engine_still_refuses_a_source_past_the_upload_limit_before_loading(
+    stub, short_caps, monkeypatch
+):
     source = {"input_id": _long_input(ALICE)}
+    monkeypatch.setattr(audio_inputs, "DEFAULT_TRANSCRIBE_MAX_SECONDS", 2)
     with _client(ALICE) as client:
         response, _ = _post(client, model = "small", engine = "transformers", source = source)
     assert response.status_code == 413
     assert response.json()["detail"] == (
-        "This model transcribes up to 0 minutes of audio. Trim it, or pick an audio.cpp model, "
-        "which takes up to 4 hours."
+        "This model transcribes up to 0 minutes of audio. Trim it and try again."
     )
-    assert not (stub.loads or stub.bytes or stub.paths)
-
-
-def test_a_source_just_past_the_cap_is_refused_not_cut(stub, short_caps):
-    source = {"input_id": _long_input(ALICE, seconds = 1.5)}
-    with _client(ALICE) as client:
-        response, _ = _post(client, model = "small", engine = "transformers", source = source)
-    assert response.status_code == 413
     assert not (stub.loads or stub.bytes or stub.paths)
 
 
@@ -379,6 +400,7 @@ def test_a_connection_refuses_a_source_past_its_cap_before_upload(stub, connecti
         response, _ = _post(client, provider_id = "conn-1", model = "whisper-1", source = source)
     assert response.status_code == 413
     assert response.json()["detail"].startswith("A connection takes up to 0 minutes of audio.")
+    assert "pick an on-device model" in response.json()["detail"]
     assert connection == [] and not (stub.loads or stub.bytes)
 
 

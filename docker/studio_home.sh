@@ -1,11 +1,5 @@
 #!/usr/bin/env bash
-# Link each code entry of $UNSLOTH_STUDIO_APP (venv, src, Node, whisper.cpp, tiers) into
-# $UNSLOTH_STUDIO_HOME, which keeps only data and is what users mount a volume on; the
-# venv's baked absolute paths keep resolving through the links. Runs at every start, so
-# a volume holding an earlier image's real code directories is relinked rather than
-# frozen at that version. Nothing is deleted: an entry in the way is renamed to
-# .unsloth-studio-legacy/<name> (`--restore` puts it back for an older image;
-# UNSLOTH_STUDIO_KEEP_LEGACY=0 deletes). Entries the app dir lacks are left alone.
+# Links app code into home; blockers move to .unsloth-studio-legacy (UNSLOTH_STUDIO_KEEP_LEGACY=0 deletes).
 set -euo pipefail
 
 APP="${UNSLOTH_STUDIO_APP:-/opt/unsloth-studio-app}"
@@ -16,14 +10,13 @@ LEGACY_NAME=".unsloth-studio-legacy"
 log() { echo "[unsloth-studio] $*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
 
-# Refuse a link at the legacy name: mkdir, rm and mv would otherwise write through it.
+# mkdir, rm and mv would write through a link at the legacy name.
 check_legacy() {
     if [ -L "$1" ] || { [ -e "$1" ] && [ ! -d "$1" ]; }; then
         die "$1 must be a directory, not a link or a file; move or remove it, then start the container again"
     fi
 }
 
-# `--restore`: put the kept-aside entries back in place of the links, for an image from before the split.
 if [ "${1:-}" = "--restore" ]; then
     legacy="$HOME_DIR/$LEGACY_NAME"
     check_legacy "$legacy"
@@ -37,7 +30,7 @@ if [ "${1:-}" = "--restore" ]; then
             link="$(readlink "$target")"
             case "$link" in "$APP"/*) ;; *) continue;; esac
             name="${target##*/}"
-            # the uv cache is this image's scratch (9 GB); no image before the split reads it
+            # uv-cache is this image's scratch; pre-split images never read it.
             if [ -e "$link" ] && [ "$name" != "uv-cache" ]; then
                 # Swap only once whole: a half-written real $target is skipped on rerun.
                 tmp="$target.restore-tmp"
@@ -60,7 +53,7 @@ if [ "${1:-}" = "--restore" ]; then
         fi
         exit 0
     fi
-    # every link of ours goes, kept copy or not: Docker copies nothing into a non-empty volume
+    # Unlink every link of ours: Docker copies nothing into a non-empty volume.
     for target in "$HOME_DIR"/*; do
         [ -L "$target" ] || continue
         case "$(readlink "$target")" in
@@ -85,7 +78,7 @@ fi
 [ -d "$APP" ] || exit 0
 mkdir -p "$HOME_DIR" || die "cannot create $HOME_DIR"
 
-# as the kernel sees them: an override pointing both at one tree would move the install aside
+# Resolved paths: an override pointing both at one tree would move the install aside.
 app_real="$(cd -P -- "$APP" && pwd -P)"
 home_real="$(cd -P -- "$HOME_DIR" && pwd -P)"
 case "$home_real/" in
@@ -98,7 +91,6 @@ esac
 legacy="$HOME_DIR/$LEGACY_NAME"
 moved=()
 
-# set_aside <path>: get an entry that is in the way out of the way without losing it.
 set_aside() {
     local path="$1" name="${1##*/}" kept="$legacy/${1##*/}"
     if [ "$KEEP_LEGACY" = "0" ]; then
@@ -108,7 +100,6 @@ set_aside() {
     fi
     check_legacy "$legacy"
     mkdir -p -m 0700 "$legacy" || die "cannot create $legacy"
-    # one generation only: a second upgrade replaces the copy kept by the first
     if [ -e "$kept" ] || [ -L "$kept" ]; then
         rm -rf -- "$kept" || die "cannot clear the earlier copy at $kept"
     fi
@@ -119,8 +110,7 @@ set_aside() {
 
 shopt -s dotglob nullglob
 
-# A killed unsloth-studio-update can leave .src-prev.* as the only copy; restore it before
-# the loop prunes the src link.
+# A killed update may leave .src-prev.* as the only copy; restore before src is pruned.
 if [ ! -e "$APP/src" ]; then
     prev=("$APP"/.src-prev.*)
     if [ "${#prev[@]}" -eq 1 ] && [ -d "${prev[0]}" ]; then
@@ -134,12 +124,10 @@ fi
 for entry in "$APP"/*; do
     name="${entry##*/}"
     [ "$name" = "$LEGACY_NAME" ] && continue
-    # a killed update's staging and previous trees: scratch, never linked into the home
     case "$name" in .src-update.*|.src-prev.*) continue;; esac
     target="$HOME_DIR/$name"
     if [ -L "$target" ]; then
         [ "$(readlink "$target")" = "$entry" ] && continue
-        # a link of ours to an older app path, or a link the user made: keep the user's
         case "$(readlink "$target")" in
             "$APP"/*) rm -f -- "$target";;
             *) set_aside "$target";;
@@ -151,12 +139,11 @@ for entry in "$APP"/*; do
         || die "cannot link $target -> $entry$( [ -e "$legacy/$name" ] && echo "; the earlier entry is intact at $legacy/$name")"
 done
 
-# an entry this image dropped (a transformers tier) leaves a dangling link; only links into the app dir are ours
 for target in "$HOME_DIR"/*; do
     [ -L "$target" ] || continue
     link="$(readlink "$target")"
     case "$link" in
-        # -L too: llama.cpp is a link in the app dir, and points outside the Studio home
+        # -L too: llama.cpp in the app dir is a link pointing outside the home
         "$APP"/*) [ -e "$link" ] || [ -L "$link" ] || rm -f -- "$target";;
     esac
 done
@@ -177,7 +164,6 @@ if [ -s "$APP/.src-update.rollback" ]; then
     fi
 fi
 
-# Skills stay on the volume; ~/.agents/skills, used by other agents, points there.
 skills="${UNSLOTH_STUDIO_SKILLS_HOME:-}"
 if [ -n "$skills" ]; then
     (umask 077 && mkdir -p -- "$skills") || log "WARNING: cannot create $skills"

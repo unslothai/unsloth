@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Krea 2 inference runs on its valid text rows: the same output as the 512 padded rows, fewer tokens per step."""
-
 from __future__ import annotations
 
 import pytest
@@ -53,7 +51,6 @@ def _inputs(
     batch = None,
     suffix = 3,
 ):
-    """The pipeline's layout per row: ``valid`` prompt tokens, padding, then ``suffix`` template tokens."""
     batch = batch or len(valid_rows)
     g = torch.Generator().manual_seed(1)
     mask = torch.zeros(batch, TEXT, dtype = torch.bool)
@@ -97,9 +94,7 @@ def test_the_trimmed_call_matches_the_padded_one(dit, valid):
 
 
 def test_the_kept_rows_are_the_valid_ones_padded_to_a_bucket(dit):
-    kw = _inputs(
-        (5, 9)
-    )  # 12 valid columns across the batch (5 + 3 suffix, 9 + 3 suffix share the suffix)
+    kw = _inputs((5, 9))  # 12 valid columns across the batch: the rows share the 3 suffix columns.
     trim.install_for_pipe(_Pipe(dit))
     got, handle = _seen(dit)
     try:
@@ -111,7 +106,6 @@ def test_the_kept_rows_are_the_valid_ones_padded_to_a_bucket(dit):
     assert got["position_ids"].shape[0] == 16 + GRID * GRID
     mask = got["encoder_attention_mask"]
     assert mask is not None and int(mask[1].sum()) == 12 and int(mask[0].sum()) == 8
-    # the template order kept: prompt rows, the masked columns that fill the bucket, then the suffix
     torch.testing.assert_close(
         got["encoder_hidden_states"][1, :9], kw["encoder_hidden_states"][1, :9]
     )
@@ -122,7 +116,7 @@ def test_the_kept_rows_are_the_valid_ones_padded_to_a_bucket(dit):
 
 
 def test_a_prompt_filling_its_bucket_runs_unmasked(dit):
-    kw = _inputs((13,))  # 13 + 3 suffix = 16 valid: a whole bucket, nothing masked
+    kw = _inputs((13,))
     trim.install_for_pipe(_Pipe(dit))
     got, handle = _seen(dit)
     try:
@@ -229,7 +223,7 @@ def test_bucket_lengths():
 
 @pytest.mark.parametrize("cond_valid, neg_valid", [(30, 1), (1, 30)])
 def test_a_cfg_pair_of_two_buckets_keeps_one_length(dit, cond_valid, neg_valid):
-    # one shared position_ids: both branches keep the longer branch's rows so the CFG router can stack them
+    # One shared position_ids: both CFG branches keep the longer length so they stack.
     cond, neg = _inputs((cond_valid,)), _inputs((neg_valid,))
     neg["position_ids"] = cond["position_ids"]
     trim.install_for_pipe(_Pipe(dit))
@@ -244,7 +238,7 @@ def test_a_cfg_pair_of_two_buckets_keeps_one_length(dit, cond_valid, neg_valid):
                     shapes.append(tuple(got["encoder_hidden_states"].shape[:2]))
     finally:
         handle.remove()
-    assert shapes[-1] == shapes[-2]  # steady state: one length for the pair
+    assert shapes[-1] == shapes[-2]
     trim.uninstall(dit)
     with torch.no_grad():
         ref = (dit(**cond)[0], dit(**neg)[0])

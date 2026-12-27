@@ -19,6 +19,7 @@ from core.inference import video_minimax_h3_rowmod as R
 _ENVS = (
     "UNSLOTH_DIFFUSION_PROBE_CACHE",
     "UNSLOTH_H3_ROW_MOD",
+    "UNSLOTH_H3_ROW_MOD_ROCM",
     "UNSLOTH_H3_QK_ROPE",
     "UNSLOTH_H3_QK_ROPE_MODE",
     "UNSLOTH_H3_QK_ROPE_BATCHED",
@@ -40,6 +41,8 @@ def _fresh() -> None:
 def card(monkeypatch, tmp_path):
     for name in _ENVS:
         monkeypatch.delenv(name, raising = False)
+    # single-race storage rules; re-timed losses: test_h3_race_recheck.py
+    monkeypatch.setenv(pc.RACE_RECHECK_ENV, "0")
     ident = {"driver": "nvrm580.1"}
     monkeypatch.setattr(pc, "_cache_file", lambda: tmp_path / "diffusion_quant_probe.json")
     monkeypatch.setattr(
