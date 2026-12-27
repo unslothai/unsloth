@@ -132,7 +132,7 @@ def test_a_process_that_has_ended_is_waited_for(card, stat, flags):
     assert free == (15_700, [1.0, 1.0])
 
 
-@pytest.mark.parametrize("parent", [os.getpid(), OTHER + 1])
+@pytest.mark.parametrize("parent", [os.getpid(), OTHER + 1], ids = ["ours", "not-ours"])
 @pytest.mark.parametrize("state", ["loaded", "unloading", "worker"])
 def test_only_a_chat_model_that_stays_loaded_counts_of_our_children(
     card, monkeypatch, state, parent
