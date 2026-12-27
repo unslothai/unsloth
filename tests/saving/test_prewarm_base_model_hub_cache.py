@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import json
+import math
 import os
 import types
 from pathlib import Path
@@ -152,6 +153,10 @@ def _build_env(
     prints = []
     namespace = {
         "os": os,
+        "math": math,
+        "_MERGE_FREE_SPACE_RESERVE": 0.95,
+        "_shares_filesystem": lambda cache, export: True,
+        "model_16bit_bytes": lambda model: 42 * 10**9,
         "shutil": fake_shutil,
         "PeftModel": _FakePeftModel,
         "get_model_name": lambda name, load_in_4bit: name.removesuffix("-bnb-4bit"),
@@ -436,3 +441,32 @@ def test_prewarm_keeps_all_shards_when_index_matches(monkeypatch, tmp_path):
     allow = stubs.snapshot_download.calls[0][1]["allow_patterns"]
     assert "model-00001-of-00002.safetensors" in allow
     assert "model-00002-of-00002.safetensors" in allow
+
+
+@pytest.mark.parametrize(
+    "free, other_disk, push, cached",
+    [(50, False, False, 0), (70, False, False, 1), (50, True, False, 1), (50, False, True, 1)],
+)
+def test_the_export_gets_the_disk_before_the_cache(
+    monkeypatch, tmp_path, free, other_disk, push, cached
+):
+    fn, stubs = _build_env(
+        monkeypatch,
+        tmp_path,
+        shards = [(f"model-{i:05}-of-00003.safetensors", 4_600_000_000) for i in (1, 2, 3)],
+        free_bytes = free * 10**9,
+        base_source = ("unsloth/gpt-oss-20b", False, None, True, "mxfp4"),
+    )
+    fn.__globals__["_shares_filesystem"] = lambda cache, export: not other_disk
+    # The call as unsloth_generic_save makes it.
+    call = next(
+        node
+        for node in ast.walk(ast.parse(_extract_function("unsloth_generic_save")))
+        if isinstance(node, ast.Call)
+        and getattr(node.func, "id", None) == "_prewarm_base_model_hub_cache"
+    )
+    names = dict(model = _FakePeftModel(), token = None, save_method = "merged_16bit")
+    names.update(save_directory = str(tmp_path / "export"), push_to_hub = push)
+    names["_prewarm_base_model_hub_cache"] = fn
+    eval(compile(ast.Expression(call), str(_SAVE_PY), "eval"), names)
+    assert len(stubs.snapshot_download.calls) == cached
