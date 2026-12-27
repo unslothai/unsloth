@@ -10,6 +10,7 @@ import torch
 _PENDING = "_unsloth_int8_lora_stage"
 _SETTLED = "_unsloth_int8_lora_stage_settled"
 _LAYERS = "_unsloth_int8_lora_stage_layers"
+_ASKED = "_unsloth_int8_lora_stage_asked"
 
 
 def plain_pipeline_launch():
@@ -54,6 +55,16 @@ def note_load(
     except Exception:
         return False
     return True
+
+
+def ask(model):
+    """load_in_8bit = "int8" by name: no speed floor and no list of measured cards, as on one GPU."""
+    model.__dict__[_PENDING] = model.__dict__[_ASKED] = True
+
+
+def _asked(model):
+    from .float8_training import _model_attr
+    return _model_attr(model, _ASKED, bool) is True
 
 
 def _pending(model):
@@ -159,15 +170,16 @@ def _refusal(trainer, stage, inputs, recorded):
     from ._utils import _trainer_generates_or_teaches
 
     model = stage.model
+    asked = _asked(model)
     if _trainer_generates_or_teaches(trainer):
-        return "this trainer also generates or runs a second model", False, False
-    why = f8t.int8_lora_auto_reason(model, stage = True)
+        return "this trainer also generates or runs a second model", False, asked
+    why = f8t.int8_lora_auto_reason(model, stage = True, asked = asked)
     nf4 = f8t._loaded_base_kind(model) is not None
     if why is not None:
-        return why, nf4, False
+        return why, nf4, asked
     if recorded == 0:
         return "as in the checkpoint this run resumes", nf4, True
-    if recorded < 0:
+    if recorded < 0 and not asked:
         tokens = _tokens(stage, inputs)
         if tokens is None:
             return "the micro-batch size is unknown", nf4, True
