@@ -2587,6 +2587,56 @@ function useFileLoadKey(threadId: string | null) {
   return useBrowserStore((s) => split ? key : s.chat);
 }
 
+function usePaneFiles(
+  runtimeThreadId: string,
+  threadId: string | null,
+  chatActive: boolean,
+  hideComposer = false,
+) {
+  const aui = useAui();
+  const detached = useInDetachedChat();
+  const paired = useChatRuntimeStore((s) =>
+    !s.threadScopedSettingsPending && s.activeThreadId === threadId,
+  );
+  const pendingDrop = useMemo(() => new Array<File>(), [runtimeThreadId]);
+  const attachDropped = (files: File[]) => {
+    if (!detached && useChatSplitStore.getState().split && (!chatActive || !paired)) {
+      pendingDrop.push(...files);
+      return;
+    }
+    addFiles(files);
+  };
+  const addFiles = useCallback((files: File[]) => {
+    for (const file of files) {
+      aui
+        .composer()
+        .addAttachment(file)
+        .catch(() => {});
+    }
+  }, [aui]);
+  // The first send remounts the composer, not the thread list item.
+  const filesPanel = useMemo(() => ({ hidden: false }), [runtimeThreadId]);
+  useLayoutEffect(() => {
+    if (!chatActive || detached || hideComposer) return;
+    useChatRuntimeStore.getState().setRagPanelHidden(filesPanel.hidden);
+    return () => {
+      filesPanel.hidden = useChatRuntimeStore.getState().ragPanelHidden;
+    };
+  }, [filesPanel, chatActive, detached, hideComposer]);
+  useEffect(() => {
+    if (chatActive && paired && pendingDrop.length) addFiles(pendingDrop.splice(0));
+  }, [chatActive, paired, addFiles, pendingDrop]);
+  const onDragOver = (e: ReactDragEvent) => {
+    if (!isTauri && e.dataTransfer.types.includes("Files")) e.preventDefault();
+  };
+  const onDrop = (e: ReactDragEvent) => {
+    if (isTauri || hideComposer || e.defaultPrevented || !e.dataTransfer.files.length) return;
+    e.preventDefault();
+    attachDropped(Array.from(e.dataTransfer.files));
+  };
+  return { attachDropped, dropZone: { onDragOver, onDrop } };
+}
+
 export const Thread: FC<{
   hideComposer?: boolean;
   hideWelcome?: boolean;
@@ -2781,65 +2831,23 @@ export const Thread: FC<{
     dragDepth.current += 1;
     setPageDragging(true);
   };
-  const onDragOver = (e: ReactDragEvent) => {
-    if (isTauri || !hasFiles(e)) return;
-    e.preventDefault();
-  };
   const onDragLeave = (e: ReactDragEvent) => {
     if (isTauri || !hasFiles(e)) return;
     dragDepth.current = Math.max(0, dragDepth.current - 1);
     if (dragDepth.current === 0) setPageDragging(false);
   };
-  const onDrop = (e: ReactDragEvent) => {
-    if (isTauri) return;
-    dragDepth.current = 0;
-    setPageDragging(false);
-    // Compare panes hide this composer and use the shared composer's dropzone.
-    if (hideComposer) return;
-    if (e.defaultPrevented) return;
-    const files = Array.from(e.dataTransfer.files);
-    if (files.length === 0) return;
-    e.preventDefault();
-    attachDropped(files);
-  };
-  const paired = useChatRuntimeStore((s) =>
-    !s.threadScopedSettingsPending && s.activeThreadId === threadId,
-  );
-  const pendingDrop = useMemo(() => new Array<File>(), [runtimeThreadId]);
-  const attachDropped = (files: File[]) => {
-    if (!detached && useChatSplitStore.getState().split && (!chatActive || !paired)) {
-      pendingDrop.push(...files);
-      return;
-    }
-    addFiles(files);
-  };
-  const addFiles = useCallback((files: File[]) => {
-    for (const file of files) {
-      aui
-        .composer()
-        .addAttachment(file)
-        .catch(() => {
-          // The adapter shows its own toast.
-        });
-    }
-  }, [aui]);
   const detached = useInDetachedChat();
   const otherPaneFocused = useChatSplitStore((s) =>
     !detached && s.returnTo !== undefined && s.split?.threadId !== targetThreadId,
   );
   const chatActive = useChatActive() && !otherPaneFocused;
-  // The first send remounts the composer, not the thread list item.
-  const filesPanel = useMemo(() => ({ hidden: false }), [runtimeThreadId]);
-  useLayoutEffect(() => {
-    if (!chatActive || detached || hideComposer) return;
-    useChatRuntimeStore.getState().setRagPanelHidden(filesPanel.hidden);
-    return () => {
-      filesPanel.hidden = useChatRuntimeStore.getState().ragPanelHidden;
-    };
-  }, [filesPanel, chatActive, detached, hideComposer]);
-  useEffect(() => {
-    if (chatActive && paired && pendingDrop.length) addFiles(pendingDrop.splice(0));
-  }, [chatActive, paired, addFiles, pendingDrop]);
+  const { attachDropped, dropZone } = usePaneFiles(runtimeThreadId, threadId, chatActive, hideComposer);
+  const { onDragOver } = dropZone;
+  const onDrop = (e: ReactDragEvent) => {
+    dragDepth.current = 0;
+    setPageDragging(false);
+    dropZone.onDrop(e);
+  };
   const windowDragging = useWindowFileDrop(
     chatActive && !hideComposer && !detached,
     () => isSurfaceInForeground(COMPOSER_INPUT_SELECTOR),
@@ -3549,12 +3557,15 @@ export const ProjectComposer: FC<{
   disabled?: boolean;
   placeholder?: string;
 }> = ({ disabled, placeholder }) => {
+  const id = useAuiState(({ threadListItem }) => threadListItem.id);
+  const { dropZone } = usePaneFiles(id, null, useChatActive());
   return (
     <GeneratedImageOverlayProvider>
       {/* Queuing in a new project chat misbinds the thread, so the queue waits for a session. */}
       <ComposerAnimated
         disabled={disabled}
         placeholder={placeholder}
+        dropZone={dropZone}
         disableQueue
       />
     </GeneratedImageOverlayProvider>
@@ -3562,14 +3573,15 @@ export const ProjectComposer: FC<{
 };
 
 const ComposerAnimated: FC<{
+  dropZone?: ReturnType<typeof usePaneFiles>["dropZone"];
   disabled?: boolean;
   placeholder?: string;
   threadId?: string | null;
   menuSide?: "top" | "bottom";
   disableQueue?: boolean;
-}> = ({ disabled, threadId, menuSide, disableQueue }) => {
+}> = ({ disabled, threadId, menuSide, disableQueue, dropZone }) => {
   return (
-    <div className="unsloth-composer-shell relative mx-auto min-w-0 w-full max-w-[var(--custom-chat-shell-max-width,var(--thread-content-max-width,46rem))]">
+    <div {...dropZone} className="unsloth-composer-shell relative mx-auto min-w-0 w-full max-w-[var(--custom-chat-shell-max-width,var(--thread-content-max-width,46rem))]">
       <ToolCallsPausedNotice />
       <div className="relative z-10 w-full">
         <Composer

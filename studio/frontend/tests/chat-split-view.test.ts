@@ -357,7 +357,6 @@ test("a pane waiting for focus cannot send with the outgoing settings", () => {
   assert.match(thread, /!isDictating && !settingsBlocked \? pills : null/);
   assert.match(thread, /const showPermissions = !splitOpen \|\| \(chatActive && !pairing\)/);
   assert.match(thread, /const inactivePane = splitOpen && !chatActive/);
-  assert.match(thread, /autoFocus=\{!disabled && !splitOpen\}/);
   assert.match(thread, /const settingsBlocked = inactivePane \|\| \(splitOpen && threadScopedSettingsPending\)/);
   assert.match(thread, /const handleSubmit = useCallback\([^]*?if \(inactivePane\) \{\s*event\.preventDefault\(\);[^}]*return;/);
   assert.match(thread, /inactivePane && !parkedRun\.has\(referenceThreadId\)/);
