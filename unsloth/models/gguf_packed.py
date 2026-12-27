@@ -183,6 +183,9 @@ def _resolve_ops(eager = False):
 
     return types.SimpleNamespace(
         name = "unsloth_zoo.gguf_kernels",
+        fused_bias_per_value = getattr(
+            getattr(zoo_kernels, "ops", None), "FUSED_BIAS_PER_VALUE", False
+        ),
         dequantize = dequantize,
         linear = linear,
         linear_backward_input = linear_backward_input,
@@ -828,16 +831,39 @@ class UnslothGGUFLinear(nn.Linear):
 
     def _unsloth_lora_add(self, x):
         """Returns a function: delta -> delta + this layer's output without its bias, rounded once; None if ineligible."""
-        if not self.training or x.shape[-1] != self.in_features:
-            return None  # outside training the packed kernels for few rows take no delta
-        if _gguf_int8_wanted(self):
+        if x.shape[-1] != self.in_features:
+            return None
+        offloaded = "_unsloth_gguf_packed_home" in self.__dict__
+        if _gguf_int8_wanted(self) and (self.training or offloaded):
             state = self.mxfp4_quant_state()
             if isinstance(state, GgufInt8PackedState) and state._int8(x):
                 wq, ws = state._codes()
                 return lambda delta: _GGUFInt8LinearFunction.apply(x, wq, ws, delta)
+        if (
+            not self.training
+            and x.is_cuda
+            and (_ON_ROCM or not getattr(gguf_ops(), "fused_bias_per_value", True))
+        ):
+            return None  # Radeon: not timed. An older zoo unpacks the whole weight for a per-row delta.
         if self.weight_packed.device != x.device:
             return None  # blocks in host RAM next to int8 codes
-        return lambda delta: self._packed_forward(x, delta)
+        inverse = self._inverse_permutation()
+        if (
+            inverse is None
+            or self.training
+            or torch.is_grad_enabled()
+            or IN_RECORDED_STEP[0]
+            or _compiling()
+        ):
+            return lambda delta: self._packed_forward(x, delta)
+
+        def add(delta):
+            weight = _cached_weight(
+                self.weight_packed, self.ggml_type, self.shape, x.dtype, inverse, _rows(x)
+            )
+            return delta.addmm_(x, weight.t())
+
+        return add
 
     def _packed_forward(self, x, bias):
         """x @ W.T + bias on the blocks. `bias` is the layer's [N], or for x [M, K] one row per row of x."""
@@ -5992,6 +6018,8 @@ class GgufPackedPlannerSizes:
 
     # The planner sizes merge transients through param_element_size only for pre-quantized loads.
     pre_quantized = True
+    # Read by unsloth_zoo's plan_block_swap: a recompute keeps one layer's 16-bit weights until its backward.
+    keeps_decoded_layer = True
 
     def __init__(
         self,
@@ -7517,22 +7545,55 @@ def _refuse_densify_offloaded(model):
         )
 
 
-def _base_state_items(model, dtype):
+def _base_state_items(
+    model,
+    dtype,
+    stream_to = None,
+):
     """(checkpoint name, tensor) of every base weight: LoRA wrappers stripped, GGUF blocks dequantized."""
     base = model.get_base_model() if hasattr(model, "get_base_model") else model
     resident = _ResidentLayers(base)
     try:
-        yield from _base_state_items_of(base, dtype, resident)
+        yield from _base_state_items_of(base, dtype, resident, stream_to)
     finally:
         resident.close()
 
 
 _FROZEN_EXPORT_TILE_BYTES = 4 << 20
+_FROZEN_STREAM_BYTES = 256 << 20
+_STREAM_DTYPES = {torch.bfloat16: "BF16", torch.float16: "F16", torch.float32: "F32"}
 
 
-def _base_state_items_of(base, dtype, resident):
+def _frozen_tiles(module, dtype, row_bytes, start, stop):
+    chunk = max(1, min(1 << 20, _FROZEN_EXPORT_TILE_BYTES // max(1, row_bytes)))
+    for lo in range(start, stop, chunk):
+        ids = torch.arange(lo, min(lo + chunk, stop))
+        yield lo, module.frozen_table_store.gather(ids, dtype = dtype).detach().cpu()
+
+
+def _base_state_items_of(
+    base,
+    dtype,
+    resident,
+    stream_to = None,
+):
     # Before any dequantizing: a table that cannot fit should fail now, not after the whole base is written.
     tables = _frozen_tables(base, dtype)
+    direct, buffered = set(), []
+    for name, module, out_dtype, nbytes in tables:
+        if stream_to is not None and nbytes > _FROZEN_STREAM_BYTES and out_dtype in _STREAM_DTYPES:
+            direct.add(name)
+        else:
+            _check_host_room(name, out_dtype, nbytes)
+            buffered.append(nbytes)
+    if direct:
+        need, free = sum(nbytes for *_, nbytes in tables), shutil.disk_usage(stream_to[0]).free
+        if free < need:
+            raise RuntimeError(
+                f"Unsloth: the decoded lookup tables of the 16-bit base need {need / 2**30:.1f} GiB of free disk space in "
+                f"{stream_to[0]}, and {free / 2**30:.1f} GiB are free. Save the LoRA adapter instead, or save to a larger disk."
+            )
+    _check_disk_room(buffered)
     modules = dict(base.named_modules())
     densified = _merge_densified_bases(base)
     densified_experts = _merge_densified_expert_params(base)
@@ -7609,15 +7670,15 @@ def _base_state_items_of(base, dtype, resident):
         if name in seen:
             continue
         seen.add(name)
+        if name in direct:
+            stream_to[1].append((name, module, out_dtype, nbytes))
+            continue
         _check_host_room(name, out_dtype, nbytes)
         value = _decoded_table_buffer((module.num_embeddings, *module.row_shape), out_dtype)
         row_bytes = math.prod(module.row_shape) * value.element_size()
-        chunk = max(1, min(1 << 20, _FROZEN_EXPORT_TILE_BYTES // max(1, row_bytes)))
-        for lo in range(0, module.num_embeddings, chunk):
-            ids = torch.arange(lo, min(lo + chunk, module.num_embeddings))
-            value[lo : lo + ids.numel()] = module.frozen_table_store.gather(
-                ids, dtype = out_dtype
-            ).cpu()
+        for lo, tile in _frozen_tiles(module, out_dtype, row_bytes, 0, module.num_embeddings):
+            value[lo : lo + len(tile)] = tile
+            del tile
         # A tensor over a mapped file cannot be resized, one in RAM can.
         value._unsloth_in_file = not value.untyped_storage().resizable()
         yield name, value
@@ -7646,9 +7707,7 @@ def _frozen_tables(base, dtype):
             * math.prod(module.row_shape)
             * torch.empty((), dtype = out_dtype).element_size()
         )
-        _check_host_room(name, out_dtype, nbytes)
         tables.append((name, module, out_dtype, nbytes))
-    _check_disk_room([nbytes for *_, nbytes in tables])
     return tables
 
 
@@ -7781,13 +7840,69 @@ _CHECKPOINT_FILES = (
 )
 
 
+def _write_frozen_shards(directory, shards, weight_map, name, module, dtype, nbytes, parts, limit):
+    import json
+
+    rows = module.num_embeddings
+    row_bytes = nbytes // rows
+    split = name.endswith(_NGRAM_TABLE_SUFFIX)
+    prefix = name.removesuffix("weight")
+    # torch.chunk uses ceil division and can return fewer than the requested number of pieces.
+    count = max(1, int(parts)) if split else 1
+    step = (rows + count - 1) // count
+    part = row = 0
+    while row < rows:
+        start, offset, entries = row, 0, {}
+        while row < rows:
+            length = min(step, rows - row)
+            size = length * row_bytes
+            if offset and offset + size > limit:
+                break
+            key = f"{prefix}shard_{part}.weight" if split else name
+            entries[key] = dict(
+                dtype = _STREAM_DTYPES[dtype],
+                shape = [length, *module.row_shape],
+                data_offsets = [offset, offset + size],
+            )
+            offset += size
+            row += length
+            part += 1
+        header = json.dumps(
+            {"__metadata__": {"format": "pt"}, **entries}, separators = (",", ":")
+        ).encode()
+        header += b" " * (-len(header) % 8)
+        file = f"model-{len(shards) + 1:05d}.safetensors"
+        path = os.path.join(directory, file)
+        with open(path, "xb") as out:
+            out.write(len(header).to_bytes(8, "little"))
+            out.write(header)
+            for _, tile in _frozen_tiles(module, dtype, row_bytes, start, row):
+                out.write(memoryview(tile.contiguous().view(torch.uint8).numpy()).cast("B"))
+                del tile
+            if out.tell() != 8 + len(header) + offset:
+                raise RuntimeError(f"Unsloth: decoded size mismatch for {name}")
+        shards.append(file)
+        weight_map.update(dict.fromkeys(entries, file))
+    return part
+
+
+def _dense_shard_bytes():
+    """RAM a temporary shard may fill: 4 GiB, or down to 128 MiB when less than 16 GiB are available."""
+    available = _host_available_bytes()
+    if available <= 0 or os.environ.get("UNSLOTH_GGUF_ADAPTIVE_SHARDS", "1") == "0":
+        return 4 << 30
+    return min(4 << 30, max(128 << 20, available // 4))
+
+
 def write_gguf_dense_base(
     model,
     directory,
     dtype = None,
-    max_shard_bytes = 4 << 30,
+    max_shard_bytes = None,
 ):
     """Write the dequantized base (safetensors shards, index, config.json); returns `directory`."""
+    if max_shard_bytes is None:
+        max_shard_bytes = _dense_shard_bytes()
     with _decoded_tables_beside(directory):
         return _write_gguf_dense_base(model, directory, dtype, max_shard_bytes)
 
@@ -7854,7 +7969,15 @@ def _write_gguf_dense_base(
                 weight_map[name] = file
         shard, size = {}, 0
 
-    for name, value in _base_state_items(model, dtype):
+    deferred = []
+    stream_to = None
+    if (
+        not release_dtypes
+        and sys.byteorder == "little"
+        and os.environ.get("UNSLOTH_GGUF_STREAM_TABLES", "1") != "0"
+    ):
+        stream_to = (directory, deferred)
+    for name, value in _base_state_items(model, dtype, stream_to):
         if tied and name == "lm_head.weight":
             continue
         if release_dtypes and value.is_floating_point():
@@ -7881,6 +8004,21 @@ def _write_gguf_dense_base(
         if piece != name:
             ngram_written = written
     flush()
+    for name, module, out_dtype, nbytes in deferred:
+        written = _write_frozen_shards(
+            directory,
+            shards,
+            weight_map,
+            name,
+            module,
+            out_dtype,
+            nbytes,
+            ngram_parts,
+            max_shard_bytes,
+        )
+        if name.endswith(_NGRAM_TABLE_SUFFIX):
+            ngram_written = written
+        total += nbytes
     count = len(shards)
     renamed = {}
     for index, _ in enumerate(shards, start = 1):
@@ -7905,6 +8043,88 @@ def _write_gguf_dense_base(
     return directory
 
 
+_MERGE_BASE_PREFIX = ".unsloth_gguf_dense_base_"
+_IN_USE = "in_use"
+
+
+def _lock_merge_base(handle):
+    try:
+        try:
+            import fcntl
+        except ImportError:
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
+def _this_machine():
+    import platform
+
+    boot = ""
+    with contextlib.suppress(OSError):
+        with open("/proc/sys/kernel/random/boot_id", encoding = "ascii") as file:
+            boot = file.read().strip()
+    return f"{platform.node()} {boot}\n".encode()
+
+
+def _lock_excludes_others(path):
+    """Some network drives grant every lock, also one that is held."""
+    try:
+        with open(path, "r+b", buffering = 0) as second:
+            return not _lock_merge_base(second)
+    except OSError:
+        return False
+
+
+def _hold_merge_base(root):
+    handle = open(os.path.join(root, _IN_USE), "w+b", buffering = 0)
+    if _lock_merge_base(handle) and _lock_excludes_others(handle.name):
+        handle.write(_this_machine())
+        return handle
+    handle.close()
+    # Without a mark no later export removes this copy. Windows may refuse to delete a mark another export reads.
+    with contextlib.suppress(OSError):
+        os.remove(handle.name)
+    return None
+
+
+def _remove_killed_merge_bases(parent):
+    import shutil
+    try:
+        names = os.listdir(parent)
+    except OSError:
+        return
+    for name in names:
+        if not name.startswith(_MERGE_BASE_PREFIX):
+            continue
+        root = os.path.join(parent, name)
+        # Never through a link or a Windows junction.
+        if os.path.realpath(root) != os.path.join(os.path.realpath(parent), name):
+            continue
+        try:
+            with open(os.path.join(root, _IN_USE), "r+b", buffering = 0) as handle:
+                if not _lock_merge_base(handle):
+                    continue
+                handle.seek(0)
+                if handle.read() != _this_machine():
+                    continue
+        except OSError:
+            continue
+        model = os.path.join(root, "model")
+        shutil.rmtree(model, ignore_errors = True)
+        if os.path.lexists(model):
+            continue
+        shutil.rmtree(root, ignore_errors = True)
+        if os.path.exists(root):
+            continue
+        print(f"Unsloth: removed the temporary 16-bit model of a stopped export: `{root}`")
+
+
 @contextlib.contextmanager
 def gguf_dense_base_for_merge(
     model,
@@ -7921,8 +8141,13 @@ def gguf_dense_base_for_merge(
 
     parent = os.path.dirname(os.path.abspath(os.fspath(save_directory))) or "."
     os.makedirs(parent, exist_ok = True)
-    directory = tempfile.mkdtemp(prefix = ".unsloth_gguf_dense_base_", dir = parent)
+    _remove_killed_merge_bases(parent)
+    root = tempfile.mkdtemp(prefix = _MERGE_BASE_PREFIX, dir = parent)
+    directory = os.path.join(root, "model")
+    in_use = None
     try:
+        in_use = _hold_merge_base(root)
+        os.mkdir(directory)
         print(
             "Unsloth: writing the GGUF-loaded 16-bit base for the merge..."
             if dense
@@ -7941,4 +8166,6 @@ def gguf_dense_base_for_merge(
         resolver.is_temporary_copy = True
         yield resolver
     finally:
-        shutil.rmtree(directory, ignore_errors = True)
+        if in_use is not None:
+            in_use.close()
+        shutil.rmtree(root, ignore_errors = True)

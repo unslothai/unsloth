@@ -546,6 +546,7 @@ from routes import (
     external_import_router,
     inference_router,
     inference_studio_router,
+    mcp_agent_apps_router,
     mcp_servers_router,
     mcp_servers_public_router,
     openai_fine_tuning_router,
@@ -570,6 +571,7 @@ from routes.llama_compat import is_engine_probe_path, router as llama_compat_rou
 from routes.unsloth_instance import router as unsloth_instance_router
 from routes.whisper import router as whisper_router
 from routes.video_restyle import router as video_restyle_router
+from routes.media_catalog_updates import router as media_catalog_updates_router
 from routes.npu import router as npu_router
 from routes.system_live import router as system_live_router
 from routes.preview import router as preview_router
@@ -933,7 +935,7 @@ def _post_warm_background_work(generation: Optional[int] = None) -> None:
 
     try:
         from core import chat_originals
-        from core.inference import temporary_media
+        from core.inference import image_gallery, temporary_media
         from core.training.account_jobs import startup_reconciliation_accounts
         from utils.account_context import run_as
 
@@ -942,6 +944,7 @@ def _post_warm_background_work(generation: Optional[int] = None) -> None:
                 return
             run_as(account, chat_originals.sweep, True)
             run_as(account, temporary_media.sweep)
+            run_as(account, image_gallery.sweep_uploads)
     except Exception:  # noqa: BLE001
         pass
 
@@ -1336,6 +1339,10 @@ async def lifespan(app: FastAPI):
         await asyncio.to_thread(_stop_tool_tasks)
     except Exception as exc:
         logger.warning("stopping background tool tasks failed at shutdown: %s", exc)
+
+    from core.inference.llama_keepwarm import purge_kv_resume
+
+    await asyncio.to_thread(purge_kv_resume)
 
     await run_lifespan_shutdown(
         terminate_hub_downloads,
@@ -2375,6 +2382,7 @@ app.include_router(inference_studio_router, prefix = "/api/inference", tags = ["
 app.include_router(video_router, prefix = "/api/inference", tags = ["inference"])
 app.include_router(video_openai_router, prefix = "/api/inference", tags = ["inference"])
 app.include_router(video_restyle_router, prefix = "/api/inference", tags = ["inference"])
+app.include_router(media_catalog_updates_router, prefix = "/api/inference", tags = ["inference"])
 app.include_router(video_openai_router, prefix = "/v1", tags = ["openai-compat"])
 
 app.include_router(inference_router, prefix = "/v1", tags = ["openai-compat"])
@@ -2395,6 +2403,7 @@ app.include_router(web_search_settings_router, prefix = "/api/settings/web-searc
 app.include_router(claude_desktop_router, prefix = "/api/settings/claude-desktop", tags = ["settings"])
 app.include_router(sandbox_capability_router, prefix = "/api/sandbox", tags = ["sandbox"])
 app.include_router(mcp_servers_router, prefix = "/api/mcp/servers", tags = ["mcp"])
+app.include_router(mcp_agent_apps_router, prefix = "/api/mcp/agent-apps", tags = ["mcp"])
 app.include_router(mcp_servers_public_router, prefix = "/api/mcp/servers", tags = ["mcp"])
 app.include_router(editor_preview_router, prefix = "/api/editor-preview", tags = ["editor-preview"])
 app.include_router(skills_router, prefix = "/api/skills", tags = ["skills"])
@@ -3547,13 +3556,13 @@ def get_system_info(
     # Corrects psutil's 1000x-too-small Apple Silicon M4+ reading (issue #8519).
     cpu_freq_mhz = cpu_frequency_mhz()
 
+    from utils.system_disk import cached_models_disk_usage, system_disk_usage
+
     try:
-        disk = psutil.disk_usage(os.path.abspath(os.sep))
+        disk = system_disk_usage()
     except Exception as e:
         logger.debug(f"Failed to get disk usage: {e}")
         disk = None
-
-    from utils.system_disk import cached_models_disk_usage
 
     models_disk = cached_models_disk_usage()
 

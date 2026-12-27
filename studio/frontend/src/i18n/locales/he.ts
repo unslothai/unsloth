@@ -113,6 +113,17 @@ export const he = {
     openFailed: "פתיחת {name} נכשלה.",
     revealFailed: "לא ניתן להציג את {name} בתיקייה שלו.",
   },
+  paidPicture: {
+    ask: "ליצור תמונות עם {model}? {provider} מחייב אותך על כל תמונה. הבחירה שלך חלה על כל התשובה הזאת (לכל היותר {count} תמונות).",
+    setting: "לשאול לפני תמונות בתשלום",
+    settingDescription: "הצ'אט שואל לפני שהוא מזמין תמונות מספק שגובה עליהן תשלום.",
+  },
+  imageStop: {
+    oneOrdered: "הופסק. תמונה אחת כבר הוזמנה ותישמר בכל זאת.",
+    manyOrdered: "הופסק. תמונות שכבר הוזמנו ויישמרו בכל זאת: {count}.",
+    temporaryOrdered: "הופסק. תמונה כבר הוזמנה. היא תישמר רק אם תשמרו את הצ'אט הזה.",
+    failed: "לא ניתן היה ליצור את התמונה שעצרת: {reason}",
+  },
   imageViewer: {
     title: "תמונה",
     description:
@@ -733,6 +744,7 @@ export const he = {
     sandboxedNoPaths: "נשאר בארגז החול של מערכת ההפעלה. הנתיבים שצוינו נשארים מוסתרים.",
     readOnly: "{path} (קריאה בלבד)",
     writable: "{path} (ניתן לכתיבה)",
+    quoted: "הקריאה הזו מופיעה מילה במילה בקובץ, בדף או בהודעה בצ'אט הזה.",
   },
   askUser: {
     label: "שאלה",
@@ -905,7 +917,7 @@ export const he = {
     title: "עורך ההודעות",
     draftPreview: "תצוגה מקדימה מעוצבת בזמן ההקלדה",
     draftPreviewDescription:
-      "מציג את הטיוטה מעל תיבת ההודעה עם Markdown, קוד וטבלאות מעוצבים. מה שנשלח לא משתנה.",
+      "מציג את הטיוטה מעל תיבת ההודעה עם Markdown, קוד וטבלאות מעוצבים. מה שנשלח לא משתנה. גם הודעות שנשלחו מוצגות מעוצבות.",
     richPaste: "הדבקת טקסט מעוצב",
     richPasteDescription: "מדביק קישורים, טבלאות ועיצוב כ-Markdown. {shortcut} מדביק טקסט פשוט. עורך טקסט עשיר מלא בקרוב.",
     showContext: "שימוש בחלון ההקשר",
@@ -1618,6 +1630,8 @@ export const he = {
       askChanges: "לשאול לפני שינויים",
       askAlways: "לשאול תמיד",
       allowAlways: "לאשר תמיד",
+      shareAgents: "שיתוף עם סוכנים",
+      shareAgentsHint: "סוכנים שמחוברים דרך MCP, כמו Claude Code, יכולים להשתמש באפליקציה הזו בלי לראות את פרטי ההתחברות שלה. הם לא יכולים להפעיל כלים שמוגדרים כ“לשאול”.",
       allSettings: "כל ההגדרות",
       saveAnyway: "שמירה בכל זאת",
       slackAccess: "הרשאות Slack",
@@ -4121,6 +4135,8 @@ export const he = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "ממתין לזיכרון: הצ'אטים האחרים שפועלים ממלאים את ההקשר המשותף. הצ'אט הזה ימשיך מעצמו.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "תשובות" },
@@ -4770,6 +4786,8 @@ export const he = {
         exportModel: "ייצוא מודל",
         listMedia: "מדיה שמורה",
         voices: "קולות",
+        findAppTools: "חיפוש כלים של אפליקציות",
+        useAppTool: "שימוש באפליקציות משותפות",
         cancel: "ביטול עבודה",
       },
       toolDescriptions: {
@@ -4795,6 +4813,8 @@ export const he = {
         exportModel: "לייצא מודל מאומן, למשל ל-GGUF.",
         listMedia: "לעיין בתמונות, בשמע ובסרטונים שנשמרו.",
         voices: "להציג, לשמור, לשנות שם או למחוק קולות.",
+        findAppTools: "לבדוק מה יכולות לעשות האפליקציות שמשותפות עם סוכנים.",
+        useAppTool: "להפעיל כלי של אפליקציה שמשותפת עם סוכנים.",
         cancel: "לעצור עבודה שרצה, כמו אימון או ייצוא.",
       },
     },

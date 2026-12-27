@@ -113,6 +113,17 @@ export const ko = {
     openFailed: "{name}을(를) 열지 못했습니다.",
     revealFailed: "{name}을(를) 폴더에서 보여주지 못했습니다.",
   },
+  paidPicture: {
+    ask: "{model}(으)로 이미지를 만들까요? {provider}에서 이미지마다 요금을 청구합니다. 선택은 이번 답변 전체에 적용됩니다(최대 {count}개).",
+    setting: "유료 이미지 전에 묻기",
+    settingDescription: "요금을 받는 제공업체에 이미지를 주문하기 전에 채팅에서 묻습니다.",
+  },
+  imageStop: {
+    oneOrdered: "중지했습니다. 이미지 1개는 이미 주문되어 도착하면 저장됩니다.",
+    manyOrdered: "중지했습니다. 이미지 {count}개는 이미 주문되어 도착하면 저장됩니다.",
+    temporaryOrdered: "중지했습니다. 이미지가 이미 주문되었습니다. 이 채팅을 저장해야만 이미지가 보관됩니다.",
+    failed: "중지한 이미지를 만들지 못했습니다: {reason}",
+  },
   imageViewer: {
     title: "이미지",
     description: "화살표 키로 이미지를 이동하고 더하기 또는 빼기로 확대/축소합니다.",
@@ -713,6 +724,7 @@ export const ko = {
     sandboxedNoPaths: "OS 샌드박스 안에서 실행됩니다. 지정한 경로는 보이지 않습니다.",
     readOnly: "{path} (읽기 전용)",
     writable: "{path} (쓰기 가능)",
+    quoted: "이 호출은 이 채팅의 파일, 페이지 또는 메시지에 그대로 적혀 있습니다.",
   },
   askUser: {
     label: "질문",
@@ -872,7 +884,7 @@ export const ko = {
     title: "메시지 입력",
     draftPreview: "입력 중 서식 미리보기",
     draftPreviewDescription:
-      "메시지 입력란 위에 Markdown, 코드, 표가 렌더링된 초안을 보여줍니다. 보내는 내용은 바뀌지 않습니다.",
+      "메시지 입력란 위에 Markdown, 코드, 표가 렌더링된 초안을 보여줍니다. 보내는 내용은 바뀌지 않습니다. 보낸 메시지도 서식이 적용되어 표시됩니다.",
     richPaste: "서식 있는 텍스트 붙여넣기",
     richPasteDescription: "링크, 표, 서식을 Markdown으로 붙여넣습니다. {shortcut}는 일반 텍스트로 붙여넣습니다. 완전한 서식 입력창은 곧 제공됩니다.",
     showContext: "컨텍스트 창 사용량 표시",
@@ -1582,6 +1594,8 @@ export const ko = {
       askChanges: "변경 전에 묻기",
       askAlways: "항상 묻기",
       allowAlways: "항상 허용",
+      shareAgents: "에이전트와 공유",
+      shareAgentsHint: "Claude Code처럼 MCP로 연결된 에이전트가 로그인 정보를 보지 않고 이 앱을 사용할 수 있습니다. “묻기”(으)로 설정된 도구는 실행할 수 없습니다.",
       allSettings: "모든 설정",
       saveAnyway: "그래도 저장",
       slackAccess: "Slack 권한",
@@ -4033,6 +4047,8 @@ export const ko = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "메모리 대기 중: 실행 중인 다른 채팅이 공유 컨텍스트를 채우고 있습니다. 이 채팅은 자동으로 계속됩니다.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "응답" },
@@ -4663,6 +4679,8 @@ export const ko = {
         exportModel: "모델 내보내기",
         listMedia: "저장된 미디어",
         voices: "음성",
+        findAppTools: "앱 도구 찾기",
+        useAppTool: "공유 앱 사용",
         cancel: "작업 취소",
       },
       toolDescriptions: {
@@ -4688,6 +4706,8 @@ export const ko = {
         exportModel: "학습된 모델을 GGUF 등으로 내보냅니다.",
         listMedia: "저장된 이미지, 오디오, 동영상을 둘러봅니다.",
         voices: "저장된 음성을 나열, 저장, 이름 변경, 삭제합니다.",
+        findAppTools: "에이전트와 공유한 앱으로 무엇을 할 수 있는지 찾아봅니다.",
+        useAppTool: "에이전트와 공유한 앱의 도구를 실행합니다.",
         cancel: "학습이나 내보내기 같은 실행 중인 작업을 중지합니다.",
       },
     },

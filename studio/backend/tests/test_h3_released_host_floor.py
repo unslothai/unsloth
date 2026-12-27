@@ -133,7 +133,7 @@ def test_a_lora_on_the_modulation_is_refused_before_the_download(
 
     monkeypatch.setattr(v, "_assert_pick_is_not_speech", lambda *a, **k: None)
     monkeypatch.setattr(v.VideoBackend, "_te_prequant_sources", plan)
-    monkeypatch.setattr(v.video_lora, "refuse_other_model", lambda *a, **k: None)
+    monkeypatch.setattr(v.video_lora, "refuse_unusable_loras", lambda *a, **k: None)
     monkeypatch.setattr(v.video_lora, "resolve", lambda *a, **k: (("one", "one.safetensors", 1.0),))
     monkeypatch.setattr(
         v.video_lora,
@@ -174,7 +174,7 @@ def test_the_plan_the_page_downloads_first_says_so_too(
     host(total_gb = ram_gb, available_gb = ram_gb - 4)
     card(24576)
     monkeypatch.setattr(v, "_assert_pick_is_not_speech", lambda *a, **k: None)
-    monkeypatch.setattr(v.video_lora, "refuse_other_model", lambda *a, **k: None)
+    monkeypatch.setattr(v.video_lora, "refuse_unusable_loras", lambda *a, **k: None)
     monkeypatch.setattr(v.video_lora, "_hub_curve_replaced_target", lambda *a, **k: target)
     plan = v.VideoBackend().download_plan(
         H3.base_repo, model_kind = "pipeline", loras = [{"id": "me/one", "weight": 1.0}], **kwargs

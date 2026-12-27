@@ -11334,6 +11334,31 @@ def _unsloth_gkd_right_align(
     return aligned
 
 
+def _unsloth_gkd_token_share(self, inputs, num_items_in_batch, layout):
+    """TRL < 1.7 returns per-batch means the Trainer sums undivided once it counts tokens; share rescales them."""
+    labels = inputs["labels"] if "labels" in inputs else None
+    if (
+        labels is None
+        or num_items_in_batch is None
+        or layout["num_items_in_batch"]
+        or not getattr(self, "model_accepts_loss_kwargs", False)
+        or getattr(self.args, "n_gpu", 1) > 1
+        or not _unsloth_gkd_jsd_supported(type(self))
+        or bool((labels[:, 0] != -100).any())  # a collator that leaves the prompts in the labels
+    ):
+        return inputs, None
+    if layout["shift"] == "prompt" and labels.shape[0] > 1:
+        # TRL cuts every row at the longest prompt and loses the first answer tokens of the others.
+        inputs = dict(inputs, prompts = inputs["input_ids"][:, :1])
+    share = (labels[:, 1:] != -100).sum() / torch.as_tensor(
+        num_items_in_batch, device = labels.device
+    ).clamp_min(1)
+    if getattr(self.args, "average_tokens_across_devices", False):
+        # The count covers all the processes, and DDP averages their gradients.
+        share = share * getattr(self.accelerator, "num_processes", 1)
+    return inputs, share
+
+
 def _unsloth_no_kv_cache_kwargs(model, model_kwargs = None):
     if model_kwargs is not None and "use_cache" in model_kwargs:
         return {}
@@ -11695,18 +11720,17 @@ def gkd_trainer_compute_loss(function_name, function):
     wrapper = textwrap.indent(
         "def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):\n"
         "    # Unsloth: chunked generalized JSD over hidden states; TRL's own loss below is the fallback.\n"
-        "    if not return_outputs:\n"
-        f"        inputs = _unsloth_gkd_right_align(\n"
-        f"            inputs, {layout!r}, getattr(self, 'use_liger_gkd_loss', False),\n"
+        "    if return_outputs:\n"
+        "        return self._unsloth_trl_compute_loss(\n"
+        "            model, inputs, return_outputs=True, num_items_in_batch=num_items_in_batch,\n"
         "        )\n"
-        "        loss = _unsloth_gkd_chunked_loss(\n"
-        f"            self, model, inputs, num_items_in_batch, {layout!r},\n"
-        "        )\n"
-        "        if loss is not None:\n"
-        "            return loss\n"
-        "    return self._unsloth_trl_compute_loss(\n"
-        "        model, inputs, return_outputs=return_outputs, num_items_in_batch=num_items_in_batch,\n"
-        "    )\n",
+        f"    layout = {layout!r}\n"
+        "    inputs, share = _unsloth_gkd_token_share(self, inputs, num_items_in_batch, layout)\n"
+        "    inputs = _unsloth_gkd_right_align(inputs, layout, getattr(self, 'use_liger_gkd_loss', False))\n"
+        "    loss = _unsloth_gkd_chunked_loss(self, model, inputs, num_items_in_batch, layout)\n"
+        "    if loss is None:\n"
+        "        loss = self._unsloth_trl_compute_loss(model, inputs, num_items_in_batch=num_items_in_batch)\n"
+        "    return loss if share is None else loss * share.to(loss.device)\n",
         indent,
     )
     return wrapper + "\n" + renamed
@@ -11732,6 +11756,7 @@ for _gkd_item in (
     _unsloth_gkd_project,
     _unsloth_gkd_chunk_size,
     _unsloth_gkd_right_align,
+    _unsloth_gkd_token_share,
     _unsloth_no_kv_cache_kwargs,
     _unsloth_gkd_chunked_loss,
     _unsloth_prepare_frozen_teacher,

@@ -112,6 +112,17 @@ export const pl = {
     openFailed: "Nie udało się otworzyć: {name}.",
     revealFailed: "Nie udało się pokazać elementu {name} w folderze.",
   },
+  paidPicture: {
+    ask: "Utworzyć obrazy za pomocą {model}? {provider} pobiera opłatę za każdy obraz. Twój wybór dotyczy całej tej odpowiedzi (maksymalna liczba obrazów: {count}).",
+    setting: "Pytaj przed płatnymi obrazami",
+    settingDescription: "Czat pyta, zanim zamówi obrazy u dostawcy, który pobiera za nie opłatę.",
+  },
+  imageStop: {
+    oneOrdered: "Zatrzymano. Jeden obraz był już zamówiony i mimo to zostanie zapisany.",
+    manyOrdered: "Zatrzymano. Już zamówione obrazy, które mimo to zostaną zapisane: {count}.",
+    temporaryOrdered: "Zatrzymano. Obraz był już zamówiony. Zostanie zachowany tylko wtedy, gdy zapiszesz ten czat.",
+    failed: "Nie udało się utworzyć zatrzymanego obrazu: {reason}",
+  },
   imageViewer: {
     title: "Obraz",
     description:
@@ -778,6 +789,7 @@ export const pl = {
     sandboxedNoPaths: "Pozostaje w piaskownicy systemu. Wymienione ścieżki pozostają ukryte.",
     readOnly: "{path} (tylko odczyt)",
     writable: "{path} (zapis)",
+    quoted: "To wywołanie występuje słowo w słowo w pliku, na stronie lub w wiadomości tego czatu.",
   },
   askUser: {
     label: "Pytanie",
@@ -962,7 +974,7 @@ export const pl = {
     title: "Pole wiadomości",
     draftPreview: "Sformatowany podgląd podczas pisania",
     draftPreviewDescription:
-      "Pokazuje szkic nad polem wiadomości z wyrenderowanym Markdownem, kodem i tabelami. Wysyłana treść się nie zmienia.",
+      "Pokazuje szkic nad polem wiadomości z wyrenderowanym Markdownem, kodem i tabelami. Wysyłana treść się nie zmienia. Wysłane wiadomości też są wyświetlane sformatowane.",
     richPaste: "Wklejanie sformatowanego tekstu",
     richPasteDescription: "Wkleja linki, tabele i formatowanie jako Markdown. {shortcut} wkleja zwykły tekst. Pełny edytor tekstu sformatowanego wkrótce.",
     showContext: "Użycie okna kontekstu",
@@ -1697,6 +1709,8 @@ export const pl = {
       askChanges: "Pytaj przed zmianami",
       askAlways: "Zawsze pytaj",
       allowAlways: "Zawsze zezwalaj",
+      shareAgents: "Udostępnij agentom",
+      shareAgentsHint: "Agenci połączeni przez MCP, np. Claude Code, mogą używać tej aplikacji bez wglądu w dane logowania. Nie mogą uruchamiać narzędzi ustawionych na „Pytaj”.",
       allSettings: "Wszystkie ustawienia",
       saveAnyway: "Zapisz mimo to",
       slackAccess: "Uprawnienia Slacka",
@@ -4331,6 +4345,8 @@ export const pl = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "Oczekiwanie na pamięć: inne trwające czaty wypełniają wspólny kontekst. Ten czat będzie kontynuowany automatycznie.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Odpowiedzi" },
@@ -5246,6 +5262,8 @@ export const pl = {
         exportModel: "Eksportuj model",
         listMedia: "Zapisane multimedia",
         voices: "Głosy",
+        findAppTools: "Znajdź narzędzia aplikacji",
+        useAppTool: "Użyj udostępnionych aplikacji",
         cancel: "Anuluj pracę",
       },
       toolDescriptions: {
@@ -5271,6 +5289,8 @@ export const pl = {
         exportModel: "Wyeksportować wytrenowany model, na przykład do GGUF.",
         listMedia: "Przeglądać zapisane obrazy, dźwięki i wideo.",
         voices: "Wyświetlać, zapisywać, zmieniać nazwy lub usuwać głosy.",
+        findAppTools: "Sprawdzać, co potrafią aplikacje udostępnione agentom.",
+        useAppTool: "Uruchamiać narzędzie aplikacji udostępnionej agentom.",
         cancel: "Zatrzymać trwającą pracę, np. trening lub eksport.",
       },
     },

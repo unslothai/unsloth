@@ -19,7 +19,7 @@ in the arbiter the routes call, not here.
 
 from __future__ import annotations
 
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 import collections
 import contextvars
 import functools
@@ -313,6 +313,7 @@ from .diffusion_memory import (
     apu_pool_takes,
     shared_pool_memory,
     replans_on_apu_pool,
+    other_programs_mib,
     request_device_memory,
     ApuPoolReplan,
     scoped_allow_oversized_load,
@@ -565,13 +566,18 @@ from .diffusion_te_vision import (
     family_drops_vision_tower,
     vision_tower_skipped,
 )
+from . import diffusion_lora_changes as lora_changes
 from . import diffusion_lora_files as lora_files
+from . import diffusion_lora_placement as lora_placement
 from .diffusion_lora import LORA_RELOAD_REMEDY, LoraReloadRequiredError, LoraSelectionError
-from .diffusion_lora_memory import price_attached_loras
+from .diffusion_lora_memory import price_attached_loras, resign_priced_loras
 from . import diffusion_lora_quant_merge as lora_quant_merge
 from . import card_room_ahead, page_read_ahead
+from . import diffusion_lora_slot as lora_slot
 from .diffusion_fast_load import _snapshot_dir as _load_snapshot_dir
 from .diffusion_fast_load import (
+    mapped_upload,
+    move_pipeline,
     start_load_prefetch,
     start_te_prefetch,
     stop_prefetch,
@@ -827,8 +833,15 @@ def _lora_weights_only_change(state: Any, pipe: Any, current: Any, desired: Any)
     loaded = getattr(pipe, _LORA_FILE_SIGS_ATTR, None)
     if not loaded or loaded != _lora_file_sigs(desired):
         return False
-    handles = getattr(state, "cuda_graphs", ()) or ()
-    return not any(getattr(getattr(h, "placement", None), "mode", None) == "group" for h in handles)
+    graphs = _streamed_graphs(state)
+    return not graphs or (
+        lora_placement.enabled() and all(getattr(p, "_declined", None) for p in graphs)
+    )
+
+
+def _streamed_graphs(state: Any) -> list:
+    placements = [getattr(h, "placement", None) for h in getattr(state, "cuda_graphs", ()) or ()]
+    return [p for p in placements if getattr(p, "mode", None) == "group"]
 
 
 def _quant_build_label(state: Any) -> str:
@@ -856,6 +869,15 @@ def _remerge_quant_loras(state: Any, pipe: Any, updated: tuple) -> bool:
     pipe._unsloth_loras = updated
     invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
     return True
+
+
+def _raise_lora_of_another_model(exc: Exception, name: str, family: Any) -> None:
+    # PEFT's words when none of the file's layers exist here
+    if "not found in the base model" in str(exc):
+        raise LoraSelectionError(
+            f"The LoRA {name} was made for another model than {family}. "
+            "Remove it or pick a LoRA for this model."
+        ) from exc
 
 
 def _refuse_weight_change_on_streamed_graph(state: Any, weights: Optional[dict] = None) -> None:
@@ -1345,7 +1367,7 @@ def _active_lora_pairs(pipe: Any) -> list:
         except Exception:  # noqa: BLE001 - an unrecognised marker records no adapter
             continue
         if weight:
-            pairs.append((name, weight))
+            pairs.append((lora_slot.shown(pipe, name), weight))
     return pairs
 
 
@@ -1416,7 +1438,7 @@ def _baked_lora_names(pipe: Any) -> list:
         except Exception:  # noqa: BLE001 - an unrecognised marker records no adapter
             continue
         if name:
-            names.append(str(name))
+            names.append(lora_slot.shown(pipe, str(name)))
     return names
 
 
@@ -1483,10 +1505,9 @@ def _load_lora_specs(pipe: Any) -> list:
 
 # Adapters baked into already quantized weights; _unsloth_loras_baked also stays set after a declined quantize.
 _QUANT_FILE_LORA_BAKE_ATTR = "_unsloth_quant_file_loras_baked"
-# (module, adapter, base) per baked LoRA scale held as a device tensor; base is the scale at weight 1.
-_PINNED_LORA_SCALES_ATTR = "_unsloth_pinned_lora_scales"
+_PINNED_LORA_SCALES_ATTR = lora_slot.SCALES_ATTR
 # (module, adapter) for baked LoRA layers outside the denoisers; their scales stay floats.
-_PINNED_LORA_SIDE_ATTR = "_unsloth_pinned_lora_side"
+_PINNED_LORA_SIDE_ATTR = lora_slot.SIDE_ATTR
 
 
 def _side_lora_layers(pipe: Any) -> list:
@@ -1531,6 +1552,11 @@ def _group_stream_card(pipe: Any) -> Any:
     return cards.pop() if len(cards) == 1 else None
 
 
+def _lora_strength(weight: float, alpha: Any, divisor: float) -> float:
+    """As PEFT's ``set_scale``: a file's fp16 or bf16 alpha rounds the product, so a change must round as a load does."""
+    return float(float(weight) * alpha / divisor)
+
+
 def _pin_baked_lora_scales(pipe: Any, target_device: Any) -> int:
     """Call before compile and graph capture: a float scale is baked into both, so each new weight would recompile."""
     if not getattr(pipe, "_unsloth_loras_baked", False) or getattr(
@@ -1561,8 +1587,6 @@ def _pin_baked_lora_scales(pipe: Any, target_device: Any) -> int:
             if not isinstance(scaling, dict) or lora_b is None:
                 continue
             for adapter, value in scaling.items():
-                if isinstance(value, torch.Tensor):
-                    continue
                 if adapter not in lora_b:
                     # A PEFT Embedding has no lora_B; pinning the rest would leave it at its bake-time weight.
                     return 0
@@ -1571,8 +1595,10 @@ def _pin_baked_lora_scales(pipe: Any, target_device: Any) -> int:
                     return 0
                 r = module.r[adapter]
                 alpha = module.lora_alpha[adapter]
+                if isinstance(alpha, torch.Tensor):
+                    alpha = alpha.detach().cpu()
                 rslora = bool(getattr(module, "use_rslora", {}).get(adapter, False))
-                base = alpha / (math.sqrt(r) if rslora else r)
+                base = alpha, (math.sqrt(r) if rslora else r)
                 found.append((module, adapter, base, float(value), device))
     if not found:
         return 0
@@ -1613,13 +1639,15 @@ def _set_pinned_lora_scales(pipe: Any, weights: dict) -> bool:
     import torch
 
     lora_files.set_kron_weights(pipe, weights)
+    if lora_changes.held(pipe):
+        invalidate_cfg_replica(pipe, "the LoRA's norm and bias changes got a new strength")
 
     if not _pinned_lora_scales_ready(pipe):
         setattr(pipe, _PINNED_LORA_SCALES_ATTR, None)
         return False
     with torch.no_grad():
         for module, adapter, base in pinned:
-            module.scaling[adapter].fill_(float(weights.get(adapter, 0.0)) * base)
+            module.scaling[adapter].fill_(_lora_strength(weights.get(adapter, 0.0), *base))
     from .diffusion_int8_lora_columns import refit as refit_lora_columns
 
     try:
@@ -1808,7 +1836,9 @@ UPSCALE_MAX_SIDE = 2048
 
 def _is_source_sized(workflow: str, family: Any = None) -> bool:
     if workflow == "edit":
-        return family is None or bool(getattr(family, "edit", False))
+        return family is None or (
+            bool(getattr(family, "edit", False)) and not getattr(family, "edit_output_size", False)
+        )
     return workflow in ("img2img", "inpaint", "upscale")
 
 
@@ -1821,6 +1851,24 @@ def _on_two_cards(pipe: Any) -> bool:
     try:
         return _CFG_ROUTERS.get(pipe) is not None
     except TypeError:  # not weakly referenceable: never armed
+        return False
+
+
+# The longest another model's load waits for a copy being built: 6.6 s measured on two RTX 3060.
+_COPY_RELEASE_WAIT_S = 20.0
+
+
+def _copy_armed(pipe: Any) -> bool:
+    from .diffusion_layer_split import is_layer_split
+    from .diffusion_multigpu import _CFG_ROUTERS
+    from .diffusion_tp2 import is_installed
+
+    transformer = getattr(pipe, "transformer", None)
+    if is_installed(transformer) or is_layer_split(transformer):
+        return False
+    try:
+        return _CFG_ROUTERS.get(pipe) is not None
+    except TypeError:
         return False
 
 
@@ -3341,34 +3389,34 @@ def _guard_vae_card(
             **guard_kwargs,
             "device_memory": reclaimable_snapshot_device_memory(guard_target),
         }
-    verdict = raise_on_image_activation_shortfall(**vae_kwargs)
-    if verdict.action != ACTIVATION_TILE or restore_vae is not None:
-        return None, False
-    restore, tiled = engage_vae_tiling(pipe, logger = logger)
-    try:
-        if not tiled and not verdict.overridden:
-            raise_on_image_activation_shortfall(**{**vae_kwargs, "vae_tile_side": None})
-        elif (
-            int(vae_kwargs.get("batch_size") or 1) > 1
-            and vae_kwargs.get("vae_sliced")
-            and not verdict.overridden
-            and not vae_is_sliced(getattr(pipe, "vae", None))
-        ):
-            raise_on_image_activation_shortfall(**{**vae_kwargs, "vae_sliced": False})
-    except ValueError:
-        # The refusal: the caller never receives the handle, so undo the tiling here.
-        if restore is not None:
-            restore()
-        raise
-    except Exception as exc:  # noqa: BLE001 - fail OPEN on a broken probe and keep the tiling, as the caller does
-        (logger or get_logger(__name__)).warning(
-            "diffusion.generate: VAE card headroom re-check skipped (%s)", exc
-        )
-    except BaseException:
-        if restore is not None:
-            restore()
-        raise
-    return restore, tiled
+        verdict = raise_on_image_activation_shortfall(**vae_kwargs)
+        if verdict.action != ACTIVATION_TILE or restore_vae is not None:
+            return None, False
+        restore, tiled = engage_vae_tiling(pipe, logger = logger)
+        try:
+            if not tiled and not verdict.overridden:
+                raise_on_image_activation_shortfall(**{**vae_kwargs, "vae_tile_side": None})
+            elif (
+                int(vae_kwargs.get("batch_size") or 1) > 1
+                and vae_kwargs.get("vae_sliced")
+                and not verdict.overridden
+                and not vae_is_sliced(getattr(pipe, "vae", None))
+            ):
+                raise_on_image_activation_shortfall(**{**vae_kwargs, "vae_sliced": False})
+        except ValueError:
+            # The refusal: the caller never receives the handle, so undo the tiling here.
+            if restore is not None:
+                restore()
+            raise
+        except Exception as exc:  # noqa: BLE001 - fail OPEN on a broken probe and keep the tiling, as the caller does
+            (logger or get_logger(__name__)).warning(
+                "diffusion.generate: VAE card headroom re-check skipped (%s)", exc
+            )
+        except BaseException:
+            if restore is not None:
+                restore()
+            raise
+        return restore, tiled
 
 
 def _guard_layer_cards(
@@ -3437,7 +3485,7 @@ def _guard_layer_cards(
                         )
             except Exception:  # noqa: BLE001 - the reading above still decides
                 pass
-        if need > int(free):
+        if need > int(free) and need > int(free) + other_programs_mib(int(ordinal)):
             raise ImageActivationShortfallError(
                 f"Generating at {guard_kwargs.get('width')}x{guard_kwargs.get('height')} needs about "
                 f"{need / 1024:.2f} GB of working memory on cuda:{int(ordinal)}, which runs part of the model split "
@@ -6278,6 +6326,25 @@ def prime_coalesce_tokenizers_for(state: Any) -> None:
     if not race_keys and not flux3_wanted and not _denoiser_streams_from_host(state):
         return
     if wanted or race_keys:
+        prime_coalesce_tokenizers(state.family, state.pipe)
+
+
+def flux3_pair_tokenizer_missing(state: Any) -> bool:
+    from .image_request_batching import batch_max
+
+    if batch_max() <= 1 or not is_flux3_family(getattr(state, "family", None)):
+        return False
+    with _KEY_TOKENIZERS_LOCK:
+        copied = all(
+            tok in _KEY_TOKENIZERS
+            for tok in _pipe_tokenizers(state.pipe)
+            if getattr(tok, "is_fast", False)
+        )
+    return not copied and _flux3_pair_coalesce(None, state)
+
+
+def prime_flux3_pair_tokenizer(state: Any) -> None:
+    if flux3_pair_tokenizer_missing(state):
         prime_coalesce_tokenizers(state.family, state.pipe)
 
 
@@ -16250,6 +16317,7 @@ class DiffusionBackend:
                             pipe,
                             offloaded = plan.offload_policy != OFFLOAD_NONE or bool(split_expected),
                             split = bool(split_expected),
+                            resident = plan_keeps_transformer_resident(plan),
                             logger = logger,
                         )
                     except Exception as exc:  # noqa: BLE001 - optional lever: stock modules stay
@@ -18211,7 +18279,7 @@ class DiffusionBackend:
                     storage_dtype = flux3_storage_dtype(target, dtype),
                 )
             check_cancelled()
-            pipe.to(device)
+            move_pipeline(pipe, device, logger)
             return pipe
         if is_anima_family(fam):
             from .diffusion_anima import load_anima_pipeline
@@ -18227,7 +18295,7 @@ class DiffusionBackend:
                     cache_dir = hub_cache_dir(),
                 )
             check_cancelled()
-            pipe.to(device)
+            move_pipeline(pipe, device, logger)
             return pipe
         if getattr(fam, "name", None) == MOSS_IMAGE_FAMILY_NAME:
             from .diffusion_moss_image import load_moss_image_pipeline
@@ -18267,7 +18335,7 @@ class DiffusionBackend:
                     ).get("vae"),
                 )
             check_cancelled()
-            pipe.to(device)
+            move_pipeline(pipe, device, logger)
             return pipe
         if getattr(fam, "name", None) == KREA2_FAMILY_NAME:
             # krea ships transformers-5.x configs and no top-level tokenizer files, so assemble per-component.
@@ -18305,7 +18373,7 @@ class DiffusionBackend:
                     ).get("vae"),
                 )
             check_cancelled()
-            pipe.to(device)
+            move_pipeline(pipe, device, logger)
             return pipe
         pipe_kwargs: dict[str, Any] = {
             "local_files_only": local_files_only,
@@ -18370,7 +18438,7 @@ class DiffusionBackend:
             )
         drop_pipeline_vision_tower(pipe, getattr(fam, "name", None))
         check_cancelled()
-        pipe.to(device)
+        move_pipeline(pipe, device, logger)
         return pipe
 
     def _bf16_table_plan(
@@ -19022,7 +19090,7 @@ class DiffusionBackend:
         memory_mode: Optional[str] = None,
         cpu_offload: bool = False,
     ) -> Optional[str]:
-        """Pre-download unified-memory refusal; checks total capacity, so a resident model is ignored."""
+        """Check capacity before download, allowing for models this load will replace."""
         if fam is None or kind not in ("pipeline", "gguf"):
             return None
         declared_files = list(declared_files or ())
@@ -19079,6 +19147,15 @@ class DiffusionBackend:
         except Exception:  # noqa: BLE001 -- failed sizing must not refuse a load
             return None
         message = unified_memory_shortfall_message(plan, family = fam.name)
+        if (
+            message is not None
+            and kind == "gguf"
+            and sys.platform.startswith("linux")
+            and getattr(target, "backend", None) == "rocm"
+        ):
+            # As for video, credit the RAM a model being replaced can give back.
+            from .diffusion_memory import replaceable_ram_mib
+            plan.estimates["replaced_ram_mib"] = replaceable_ram_mib(device_memory)
         if message is not None and apu_pool_takes(plan, family = fam.name, logger = logger):
             return None
         return message
@@ -19363,6 +19440,7 @@ class DiffusionBackend:
         load_token: Any = None,
     ) -> None:
         """Must run after the DiT is placed."""
+        from .diffusion_memory import _mapped_denoiser_mib
         from .diffusion_small_host import (
             decide_encoder_resident,
             materialize_streamed_encoder_,
@@ -19382,7 +19460,7 @@ class DiffusionBackend:
                 continue
             if need <= 0:
                 continue
-            total, available = host_ram_mib()
+            total, available = host_ram_mib(_mapped_denoiser_mib(pipe))
             ok, why = decide_encoder_resident(
                 need,
                 host_total_mib = total,
@@ -19826,13 +19904,11 @@ class DiffusionBackend:
                 single_file_fp8_stored_mib = single_file_stored_at(offloaded, True)
                 plan = _plan(model_dense_mib)
         if single_file_fp8_stored_mib is not None and model_dense_mib is not None:
-            from .diffusion_memory import _available_system_memory_mib
-
             fp8_rule = dict(
                 lora = lora,
                 offload = not plan_keeps_transformer_resident(plan) or mps_plan_tight(plan),
                 widened_mib = transformer_resident,
-                host_available_mib = _available_system_memory_mib(),
+                host_available_mib = host_ram_mib()[1],
             )
             store = fp8_storage_wanted(target, **fp8_rule)
             picks = self.__dict__.setdefault("_fp8_storage_picks", {})
@@ -19934,7 +20010,11 @@ class DiffusionBackend:
                 if streams or memory.is_unified
                 else None
             )
-            if short is not None and no_room and (resident or (memory.free_mib or 0) > size_mib):
+            if (
+                short is not None
+                and no_room
+                and (resident or (memory.free_mib or 0) + other_programs_mib() > size_mib)
+            ):
                 streams, short = False, None  # nowhere to stream from: keep it on the card
             if short is not None and diffusion_controlnet.is_quantized_load(
                 getattr(state, "kind", None), getattr(state, "transformer_quant", None)
@@ -19994,7 +20074,8 @@ class DiffusionBackend:
                     "memory mode to use ControlNet, or generate without it."
                 )
             else:
-                cn_model = cn_model.to(state.device)
+                with mapped_upload([cn_model], state.device, logger = logger):
+                    cn_model = cn_model.to(state.device)
             if cancel.is_set():
                 del cn_model
                 raise RuntimeError(DIFFUSION_CANCELLED_MSG)
@@ -20258,7 +20339,7 @@ class DiffusionBackend:
                 if not lora_files.kron_only_selection(pipe):
                     cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
                 # The scale mirror skips LoKR buffers, so LoKR or misaligned layers rebuild the replica.
-                kron = lora_files.kron_names(pipe)
+                kron = lora_files.kron_names(pipe) or lora_changes.held(pipe)
                 if kron or not mirror_cfg_replica_adapter_scales(pipe, logger):
                     invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
                 return
@@ -20267,16 +20348,24 @@ class DiffusionBackend:
         # Read before loading, so a file rewritten during the load reads as changed next time.
         file_sigs = _lora_file_sigs(desired)
         try:
-            if current:
-                lora_files.unload_adapters(pipe)
-            setattr(pipe, _LORA_FILE_SIGS_ATTR, None)
-            for name, path, _weight in desired:
-                # diffusers strips DoRA's dora_scale on load, so refuse from the file itself first
-                why = _tp2_adapter_file_refusal(path, unreadable_ok = True) if tp_loras else None
-                if why is not None:
-                    raise LoraSelectionError(f"tensor parallelism cannot run adapter {name}: {why}")
-                lora_files.load_adapter(pipe, path, name, getattr(state.family, "name", None))
-            lora_files.set_adapter_weights(pipe, names, weights)
+            with lora_placement.keep_placement(
+                pipe,
+                cfg = bool(getattr(state.family, "uses_negative_prompt", False)),
+                itemsize = 4 if "32" in str(getattr(state, "dtype", None)) else 2,
+            ):
+                if current:
+                    lora_files.unload_adapters(pipe)
+                setattr(pipe, _LORA_FILE_SIGS_ATTR, None)
+                for name, path, _weight in desired:
+                    # diffusers strips DoRA's dora_scale on load, so refuse from the file itself first
+                    why = _tp2_adapter_file_refusal(path, unreadable_ok = True) if tp_loras else None
+                    if why is not None:
+                        raise LoraSelectionError(
+                            f"tensor parallelism cannot run adapter {name}: {why}"
+                        )
+                    lora_files.load_adapter(pipe, path, name, getattr(state.family, "name", None))
+                # inside: the room is priced from the active adapters
+                lora_files.set_adapter_weights(pipe, names, weights)
             _tp2_check_loras(getattr(pipe, "transformer", None))
         except Exception as exc:  # noqa: BLE001 -- surface as a clean 400
             try:
@@ -20289,16 +20378,15 @@ class DiffusionBackend:
             invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
             if isinstance(exc, LoraSelectionError):
                 raise  # the caller's to fix (400), not a failed load (500)
-            if "not found in the base model" in str(exc):
-                raise LoraSelectionError(
-                    f"The LoRA {name} was made for another model than {state.family.name}. "
-                    "Remove it or pick a LoRA for this model."
-                ) from exc
+            _raise_lora_of_another_model(exc, name, state.family.name)
             raise ValueError(f"Failed to apply LoRA: {exc}") from exc
         pipe._unsloth_loras = desired
         setattr(pipe, _LORA_FILE_SIGS_ATTR, file_sigs)
         # load_lora_weights can re-materialise parameters the graphs baked pointers to.
         cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
+        for placement in _streamed_graphs(state) if lora_placement.enabled() else ():
+            # a second recording fails on streamed blocks
+            placement.decline("the LoRA adapters changed while blocks stream")
         invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
 
     def _check_h3_image_loras(
@@ -20371,6 +20459,97 @@ class DiffusionBackend:
             cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
             invalidate_cfg_replica(pipe, "the folded LoRA set was restored", logger)
 
+    def _swap_loras(
+        self,
+        state: Any,
+        pipe: Any,
+        specs: list[tuple[str, float]],
+        desired: tuple,
+        updated: tuple,
+        wanted: dict,
+        cancel: threading.Event,
+    ) -> bool:
+        if (
+            not any(wanted.values())
+            or not lora_slot.count(pipe)
+            or not _pinned_lora_scales_ready(pipe)
+        ):
+            return False
+        names = {path: name for (name, path, _w) in desired}
+        files = {path: left[0] for path, left in wanted.items() if left}
+        slots = [name for (name, _p, weight) in updated if not weight]
+        if len(files) > len(slots) or any(len(left) > 1 for left in wanted.values()):
+            return False
+        _refuse_weight_change_on_streamed_graph(state, {n: w for (n, _p, w) in desired})
+
+        def check() -> None:
+            if cancel.is_set():
+                raise RuntimeError(DIFFUSION_CANCELLED_MSG)
+
+        started = time.perf_counter()
+        try:
+            planned = lora_slot.plan(
+                pipe,
+                files,
+                slots,
+                {n: w for (n, _p, w) in updated},
+                getattr(state.family, "name", None),
+                check,
+            )
+        except Exception as exc:  # noqa: BLE001 - nothing was written, a reload takes the new set
+            if cancel.is_set() or isinstance(exc, LoraSelectionError):
+                raise
+            logger.info("diffusion.lora_slot: the new LoRA needs a reload: %s", exc)
+            return False
+        check()
+        taken = {slot: path for (slot, _rows), path in zip(planned, files)}
+        # no file name: the ones that stay share INT8 columns with the one that leaves, so an error may leave theirs half written
+        off = tuple((n, "", 0.0) for (n, _p, _w) in updated)
+        now = tuple(
+            (n, taken[n], files[taken[n]]) if n in taken else (n, p, w) for (n, p, w) in updated
+        )
+        weights = {n: w for (n, _p, w) in now}
+        try:
+            # all off until every tensor is written: an error in the middle must not leave half a LoRA on
+            pipe._unsloth_loras = off
+            _set_pinned_lora_scales(pipe, {})
+            bases = lora_slot.write(pipe, planned, weights)
+            pinned = getattr(pipe, _PINNED_LORA_SCALES_ATTR)
+            setattr(
+                pipe,
+                _PINNED_LORA_SCALES_ATTR,
+                tuple((m, a, bases.get((id(m), a), base)) for (m, a, base) in pinned),
+            )
+            if not _set_pinned_lora_scales(pipe, weights):
+                raise RuntimeError("the LoRA strengths are no longer on the card")
+        except Exception as exc:  # noqa: BLE001 - the LoRAs are off, only a reload brings them back
+            logger.warning("diffusion.lora_slot: stopped in the middle: %s", exc)
+            if _set_pinned_lora_scales(pipe, {}):
+                return False
+            raise
+        else:
+            pipe._unsloth_loras = now
+            setattr(
+                pipe,
+                lora_slot._SHOWN_ATTR,
+                {
+                    **getattr(pipe, lora_slot._SHOWN_ATTR, {}),
+                    **{slot: names[path] for slot, path in taken.items()},
+                },
+            )
+            _record_baked_lora_specs(pipe, specs)
+            resign_priced_loras(pipe)
+            logger.info(
+                "diffusion.lora_slot: %d LoRA(s) replaced in %.2f s, without a reload",
+                len(taken),
+                time.perf_counter() - started,
+            )
+            return True
+        finally:
+            if _bypass_zero_baked_loras(pipe, {n: w for (n, _p, w) in pipe._unsloth_loras}):
+                cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
+            invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
+
     def _adjust_baked_loras(
         self,
         state: Any,
@@ -20423,10 +20602,20 @@ class DiffusionBackend:
             (name, path, wanted[path].pop(0) if wanted.get(path) else 0.0)
             for (name, path, _w) in current
         )
+        if self._swap_loras(state, pipe, specs, desired, updated, wanted, cancel):
+            return
         if any(wanted.values()):
+            if self._replace_merged_loras(state, pipe, specs, desired, cancel):
+                return
             raise LoraReloadRequiredError(
                 f"The LoRA selection adds adapters this {_quant_build_label(state)} build was not loaded with, and "
                 "a quantized transformer takes adapters only when it loads. " + LORA_RELOAD_REMEDY
+            )
+        if lora_quant_merge.merged(pipe):
+            # in the request's order, as a load merges them; the ones switched off last
+            paths = [path for (_n, path, _w) in desired]
+            updated = tuple(
+                sorted(updated, key = lambda e: paths.index(e[1]) if e[2] else len(paths))
             )
         if updated == current:
             return
@@ -20449,6 +20638,62 @@ class DiffusionBackend:
         pipe._unsloth_loras = updated
         cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
         invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
+
+    def _replace_merged_loras(
+        self,
+        state: Any,
+        pipe: Any,
+        specs: list[tuple[str, float]],
+        desired: tuple,
+        cancel: threading.Event,
+    ) -> bool:
+        """Other adapters on a single file whose adapters are merged into its weights: the kept originals come back and
+        the new set is merged in place, bit-equal to a reload with it. False, with the old set merged: reload."""
+        if (
+            not lora_quant_merge.merged(pipe)
+            or getattr(state, "offload_policy", OFFLOAD_NONE) != OFFLOAD_NONE
+        ):
+            return False
+        _refuse_weight_change_on_streamed_graph(state)
+        family = getattr(state.family, "name", None)
+
+        def attach() -> None:
+            for name, path, _weight in desired:
+                if cancel.is_set():
+                    raise RuntimeError(DIFFUSION_CANCELLED_MSG)
+                try:
+                    lora_files.load_adapter(pipe, path, name, family)
+                except Exception as exc:
+                    _raise_lora_of_another_model(exc, name, family)
+                    raise
+
+        started = time.perf_counter()
+        weights = {n: w for (n, _p, w) in desired}
+        try:
+            if not lora_quant_merge.replace(pipe, _lora_fuse_dits(pipe), weights, attach):
+                return False
+        except Exception as exc:  # noqa: BLE001 - the old set is back, a reload takes the new one
+            left = lora_quant_merge.merged_weights(pipe)
+            pipe._unsloth_loras = tuple(
+                (n, p, left.get(n, 0.0)) for (n, p, _w) in getattr(pipe, "_unsloth_loras", ())
+            )
+            if cancel.is_set() or isinstance(exc, LoraSelectionError):
+                raise
+            logger.warning("diffusion.lora_merge: the new set needs a reload: %s", exc)
+            return False
+        else:
+            pipe._unsloth_loras = desired
+            _record_baked_lora_specs(pipe, specs)
+            logger.info(
+                "diffusion.lora_merge: %d adapter(s) replaced the merged set in %.1f s, without a reload",
+                len(desired),
+                time.perf_counter() - started,
+            )
+            return True
+        finally:
+            clear_gpu_cache()
+            cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
+            invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
 
     @staticmethod
     def _reset_step_cache(pipe: Any) -> None:
@@ -20947,7 +21192,10 @@ class DiffusionBackend:
         cfg_interval_end: Optional[float] = None,
         _hires_pass: Optional[HiresPass] = None,
     ) -> dict[str, Any]:
-        import torch
+        try:
+            import torch
+        except ImportError:
+            raise RuntimeError(DIFFUSION_NOT_LOADED_MSG) from None
         from contextlib import nullcontext
 
         from PIL import Image
@@ -21294,7 +21542,7 @@ class DiffusionBackend:
                 ideogram46_source_size = False
                 if not source_sized:
                     if width is None or height is None:
-                        if not conditioned:
+                        if not conditioned and workflow != "edit":
                             raise ValueError("width and height are required for this workflow.")
                         if fam.name == IDEOGRAM46_FAMILY_NAME:
                             width, height = ideogram46_reference_snap_size(*init_pil.size)
@@ -22841,6 +23089,12 @@ class DiffusionBackend:
                             if gen.phase in ("encode", "denoise"):
                                 _flip_to_decode()
                         except Exception as exc:  # noqa: BLE001 - reraised unless a splittable OOM
+                            # Pictures' keys and values before the frames: the compiler may still refer to a layer.
+                            # No end_render: give_up_room reads it.
+                            with suppress(Exception):
+                                release_prefix_kv(getattr(state.pipe, "transformer", None))
+                                release_cfg_prefix_kv(state.pipe)
+                            _clear_exception_frames(exc)
                             # state.pipe owns the hooks: a workflow pipe's own cleanup moves nothing
                             if pipe is not state.pipe or not isinstance(exc, StopRequested):
                                 offload_after_failed_render(
@@ -22939,7 +23193,8 @@ class DiffusionBackend:
                             continue
                         finally:
                             _release_whole_denoiser()
-                            q21_host_prefix.end_render(state.pipe)
+                            # A stopped or failed edit never reached the last step, which releases these.
+                            _release_prefix_kv(state.pipe)
                             if bypass_graphs and state.cuda_graphs:
                                 cuda_graph.set_bypass(
                                     state.cuda_graphs, cache_breaks_graph(state.transformer_cache)
@@ -23129,6 +23384,7 @@ class DiffusionBackend:
                 from .diffusion_krea2_text_cache import end_render as end_krea2_text_render
 
                 end_krea2_text_render(getattr(state, "pipe", None))
+                restore_denoiser = restore_resident
                 if te_bg_left is not None:
                     restore_resident = (
                         te_bg_left
@@ -23154,7 +23410,24 @@ class DiffusionBackend:
                             busy = self._te_restore_busy,
                             logger = logger,
                         ):
-                            restore_resident()
+                            if (
+                                te_bg_left is None
+                                or restore_denoiser is None
+                                or not cancel.is_set()
+                            ):
+                                restore_resident()
+                            else:  # Stop answers without waiting for the encoder
+                                try:
+                                    restore_denoiser()
+                                finally:
+                                    if not restore_in_background(
+                                        state.pipe,
+                                        te_bg_left,
+                                        lock = self._generate_lock,
+                                        busy = self._te_restore_busy,
+                                        logger = logger,
+                                    ):
+                                        te_bg_left()
                     except Exception as exc:  # noqa: BLE001 - the groups keep streaming
                         logger.warning("diffusion.memory: re-residency failed: %s", exc)
                 if state is not None and not kick_bg:
@@ -23729,11 +24002,14 @@ class DiffusionBackend:
         }
 
     def _arm_after_load(self, state: Any) -> None:
-        if getattr(state, "after_load", None) is None:
-            return
         try:
-            if self.card_replicas_serving() or _on_two_cards(state.pipe):
-                # Skipped on two cards: it is not measured there and could start a second card's copy for no picture.
+            if getattr(state, "after_load", None) is None and not (
+                _copy_armed(state.pipe) and flux3_pair_tokenizer_missing(state)
+            ):
+                return
+            if self.card_replicas_serving() or (
+                _on_two_cards(state.pipe) and not _copy_armed(state.pipe)
+            ):
                 object.__setattr__(state, "after_load", None)
                 return
             bg_compile.after_load(self, state, logger)
@@ -23741,11 +24017,15 @@ class DiffusionBackend:
             logger.warning("diffusion.bg_compile: nothing runs after the load: %s", exc)
 
     def after_load_ready(self, state: Any) -> Optional[bool]:
-        """Whether ``after_load_pass`` may start now; None: the load is gone or already rendered."""
-        if self._state is not state or state.generation_count:
+        """Whether ``after_load_pass`` may start now; None: the load is gone, or rendered and has nothing left to do."""
+        if self._state is not state:
             return None
         if self._generate_lock.locked() or self._loading is not None or self._teardown_waiters:
             return False
+        if state.generation_count and not (
+            _copy_armed(state.pipe) and flux3_pair_tokenizer_missing(state)
+        ):
+            return None
         from core.rag.conversation_archive import inference_holders
 
         # a chat run goes on after its request ended, so ``work_in_flight`` misses it
@@ -23771,6 +24051,27 @@ class DiffusionBackend:
         with batch_idle_race.idle_render(left) as stopped:
             if stopped is None:
                 return False
+            pictures = 1
+            if _on_two_cards(state.pipe):
+                if not self._generate_lock.acquire(blocking = False):
+                    return False
+                try:
+                    if self._state is not state:
+                        return True
+                    if state.after_load is None or state.generation_count:
+                        prime_flux3_pair_tokenizer(state)
+                        return True
+                    from .diffusion_multigpu import prepare_copy_while_idle
+
+                    pictures = prepare_copy_while_idle(state.pipe)
+                    if pictures is not None and not stopped():
+                        prime_flux3_pair_tokenizer(state)
+                finally:
+                    self._generate_lock.release()
+                if pictures is None:
+                    return True
+                if stopped():
+                    return False
             logger.info(
                 "diffusion.bg_compile: the first image's %s starts, the load is over",
                 "compile" if compiles else "one-time work",
@@ -23815,10 +24116,11 @@ class DiffusionBackend:
                             (spec["id"], spec["weight"]) for spec in _baked_lora_specs(state.pipe)
                         ]
                         or None,
+                        batch_size = pictures,
                         live_preview = False,
                     )
                 complete = True
-            except Exception as exc:  # noqa: BLE001 - stopped on purpose, or this load cannot be prepared
+            except Exception as exc:  # noqa: BLE001
                 complete = left[0] <= 0
                 if not complete and not asked():
                     raise RuntimeError(
@@ -24008,6 +24310,21 @@ class DiffusionBackend:
         finally:
             self._generate_lock.release()
 
+    @_invalidates_gpu_memory("diffusion copy release")
+    def release_card_copy(self, reason: str, wanted: Callable[[int], bool]) -> bool:
+        pipe = getattr(self._state, "pipe", None)
+        if pipe is None or not _copy_armed(pipe):
+            return False
+        idle = batch_idle_race.running()
+        batch_idle_race.activity()
+        if not self._generate_lock.acquire(timeout = _COPY_RELEASE_WAIT_S if idle else 0):
+            return False
+        try:
+            from .diffusion_multigpu import release_idle_copy
+            return release_idle_copy(pipe, reason, wanted, logger)
+        finally:
+            self._generate_lock.release()
+
     @_invalidates_gpu_memory("diffusion unload")
     def unload(
         self,
@@ -24160,7 +24477,7 @@ class DiffusionBackend:
         uninstall_cfg_batch(state.pipe)
         uninstall_zimage_cfg_split(state.pipe)
         # Before clear_gpu_cache(), or the graph pool stays reserved for the life of the process.
-        cuda_graph.uninstall_all(state.cuda_graphs)
+        cuda_graph.uninstall_all(state.cuda_graphs, flush = False)
         uninstall_static_step_skip(state.pipe)
         prompt_cache.release(state.pipe)
         if getattr(state.family, "name", None) == MINIMAX_H3_IMAGE_FAMILY_NAME:
@@ -24197,7 +24514,8 @@ class DiffusionBackend:
 
         wait_for_sizing()
         try:
-            clear_gpu_cache()
+            with cuda_graph.flush_after_collect():
+                clear_gpu_cache()
         finally:
             # finally: a sticky CUDA fault must not keep the pinned chunks locked.
             release_pinned_host_memory()
@@ -24344,6 +24662,7 @@ class DiffusionBackend:
             "digest_gates": _digest_gate_status(),
             "baked_loras": _baked_lora_names(state.pipe),
             "baked_lora_specs": _baked_lora_specs(state.pipe),
+            "lora_slots": lora_slot.count(state.pipe),
             "lora_fuse": lora_fuse_status(state.pipe),
             "load_lora_specs": _load_lora_specs(state.pipe),
             "multi_gpu": self._multi_gpu_status(state.pipe),

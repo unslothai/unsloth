@@ -113,6 +113,17 @@ export const de = {
     openFailed: "{name} konnte nicht geöffnet werden.",
     revealFailed: "{name} konnte nicht im Ordner angezeigt werden.",
   },
+  paidPicture: {
+    ask: "Bilder mit {model} erstellen? {provider} berechnet dir jedes Bild. Deine Antwort gilt für diese ganze Antwort (höchstens {count} Bilder).",
+    setting: "Vor kostenpflichtigen Bildern fragen",
+    settingDescription: "Ein Chat fragt, bevor er Bilder bei einem Anbieter bestellt, der dafür Geld verlangt.",
+  },
+  imageStop: {
+    oneOrdered: "Gestoppt. Ein Bild war schon bestellt und wird trotzdem gespeichert.",
+    manyOrdered: "Gestoppt. {count} Bilder waren schon bestellt und werden trotzdem gespeichert.",
+    temporaryOrdered: "Gestoppt. Ein Bild war schon bestellt. Es bleibt nur erhalten, wenn du diesen Chat speicherst.",
+    failed: "Das gestoppte Bild konnte nicht erstellt werden: {reason}",
+  },
   imageViewer: {
     title: "Bild",
     description: "Mit den Pfeiltasten zwischen Bildern wechseln, mit Plus oder Minus zoomen.",
@@ -713,6 +724,7 @@ export const de = {
     sandboxedNoPaths: "Bleibt in der OS-Sandbox. Die genannten Pfade bleiben verborgen.",
     readOnly: "{path} (nur lesen)",
     writable: "{path} (beschreibbar)",
+    quoted: "Dieser Aufruf steht wörtlich in einer Datei, Seite oder Nachricht dieses Chats.",
   },
   askUser: {
     label: "Frage",
@@ -875,7 +887,7 @@ export const de = {
     title: "Nachrichteneingabe",
     draftPreview: "Formatierte Vorschau beim Tippen",
     draftPreviewDescription:
-      "Zeigt deinen Entwurf über dem Eingabefeld mit gerendertem Markdown, Code und Tabellen. Was du sendest, bleibt gleich.",
+      "Zeigt deinen Entwurf über dem Eingabefeld mit gerendertem Markdown, Code und Tabellen. Was du sendest, bleibt gleich. Gesendete Nachrichten werden ebenfalls formatiert angezeigt.",
     richPaste: "Formatiert einfügen",
     richPasteDescription: "Fügt Links, Tabellen und Formatierung als Markdown ein. {shortcut} fügt reinen Text ein. Vollständiger Rich-Text-Editor folgt bald.",
     showContext: "Auslastung des Kontextfensters anzeigen",
@@ -1590,6 +1602,8 @@ export const de = {
       askChanges: "Vor Änderungen fragen",
       askAlways: "Immer fragen",
       allowAlways: "Immer erlauben",
+      shareAgents: "Für Agents freigeben",
+      shareAgentsHint: "Über MCP verbundene Agents wie Claude Code können diese App nutzen, ohne ihre Anmeldedaten zu sehen. Tools, die auf „Fragen“ stehen, können sie nicht ausführen.",
       allSettings: "Alle Einstellungen",
       saveAnyway: "Trotzdem speichern",
       slackAccess: "Slack-Berechtigungen",
@@ -4110,6 +4124,8 @@ export const de = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "Wartet auf Speicher: Die anderen laufenden Chats füllen den gemeinsamen Kontext. Dieser Chat läuft von selbst weiter.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Antworten" },
@@ -4753,6 +4769,8 @@ export const de = {
         exportModel: "Modell exportieren",
         listMedia: "Gespeicherte Medien",
         voices: "Stimmen",
+        findAppTools: "App-Tools finden",
+        useAppTool: "Freigegebene Apps nutzen",
         cancel: "Arbeit abbrechen",
       },
       toolDescriptions: {
@@ -4778,6 +4796,8 @@ export const de = {
         exportModel: "Ein trainiertes Modell exportieren, zum Beispiel als GGUF.",
         listMedia: "Gespeicherte Bilder, Audios und Videos durchsuchen.",
         voices: "Gespeicherte Stimmen auflisten, speichern, umbenennen oder löschen.",
+        findAppTools: "Nachsehen, was die für Agents freigegebenen Apps können.",
+        useAppTool: "Ein Tool einer für Agents freigegebenen App ausführen.",
         cancel: "Laufende Arbeit stoppen, etwa einen Trainingslauf oder einen Export.",
       },
     },

@@ -616,12 +616,18 @@ def _apply_model_cache_pin(config: dict[str, Any], warnings: list[str]) -> None:
         from hub.utils.hf_cache_state import latest_snapshot_from_cache_path
 
         pinned_repo_id = config.get("actual_model_repo_id") or canonical_model_repo_id(model_name)
-        pin = latest_snapshot_from_cache_path(
-            requested_pin,
-            "model",
-            pinned_repo_id,
-            _with_load_subdirs(model_name, _MODEL_SNAPSHOT_METADATA),
-        )
+        if config.get("gguf_file"):
+            from .provenance import exact_gguf_snapshot_path
+            pin = exact_gguf_snapshot_path(config["gguf_file"], pinned_repo_id)
+            if pin is not None and os.path.realpath(pin) != os.path.realpath(requested_pin):
+                pin = None
+        else:
+            pin = latest_snapshot_from_cache_path(
+                requested_pin,
+                "model",
+                pinned_repo_id,
+                _with_load_subdirs(model_name, _MODEL_SNAPSHOT_METADATA),
+            )
         if pin is None:
             if config.get("require_exact_resume_resources") or config.get(
                 "require_exact_model_resource"

@@ -307,6 +307,11 @@ _NARRATION = re.compile(
 )
 
 
+def reads_as_answer(text: str) -> bool:
+    text = re.sub(r"(?s)<think>.*?(?:</think>|\Z)", "", text).strip()
+    return bool(text) and not is_short_intent_without_action(text) and not _NARRATION.search(text)
+
+
 def answered_before_tools(conversation, reply: str | None = None) -> bool:
     index = len(conversation)
     while index and conversation[index - 1].get("role") == "tool":
@@ -325,8 +330,7 @@ def answered_before_tools(conversation, reply: str | None = None) -> bool:
     text = message.get("content") if reply is None else reply
     if not isinstance(text, str):
         return False
-    text = re.sub(r"(?s)<think>.*?(?:</think>|\Z)", "", text).strip()
-    return bool(text) and not is_short_intent_without_action(text) and not _NARRATION.search(text)
+    return reads_as_answer(text)
 
 
 # Leading marks are kept unless quotes/brackets, so ".NET", "C++" and "C#" stay distinct.
@@ -3780,6 +3784,55 @@ def _bare_json_call_shaped(obj) -> bool:
         except (json.JSONDecodeError, ValueError):
             return False
     return False
+
+
+def _once(pairs: list) -> dict:
+    if len(dict(pairs)) != len(pairs):
+        raise ValueError("a key stands twice")
+    return dict(pairs)
+
+
+def plain_json_calls(
+    text: str,
+    *,
+    id_offset: int = 0,
+    enabled_tool_names: Optional[set] = None,
+) -> list[dict]:
+    """Only for a model whose own call has this form, and only if the reply is nothing else."""
+    from core.inference.quoted_calls import QUOTABLE_TOOLS
+
+    rest, calls = strip_llama3_leading_sentinels(text).strip(" \t\n\r;"), []
+    while rest:
+        end = _balanced_brace_end(rest, 0)
+        if end is None:
+            return []
+        try:
+            call = json.loads(rest[: end + 1], object_pairs_hook = _once)
+        except (ValueError, RecursionError):
+            return []
+        kind = call.pop("type", "function")
+        name = call.pop("name" if "name" in call else "function", None)
+        arguments = call.pop("parameters" if "parameters" in call else "arguments", None)
+        if (
+            call
+            or kind != "function"
+            or not (isinstance(name, str) and isinstance(arguments, dict))
+            or name not in (enabled_tool_names or ())
+        ):
+            return []
+        # A copy is asked about only for these; the other tools that need a marker keep needing it.
+        asks = name in QUOTABLE_TOOLS or name.startswith(_tool_healing._MCP_TOOL_PREFIX)
+        if not asks and not _markerless_promotable(name, enabled_tool_names):
+            return []
+        calls.append(
+            {
+                "id": f"call_{id_offset + len(calls)}",
+                "type": "function",
+                "function": {"name": name, "arguments": json.dumps(arguments)},
+            }
+        )
+        rest = rest[end + 1 :].lstrip(" \t\n\r;")
+    return calls
 
 
 def blocked_bare_json_chain_may_continue(text: str, enabled_tool_names: Optional[set]) -> bool:

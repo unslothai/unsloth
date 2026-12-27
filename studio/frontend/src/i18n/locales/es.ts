@@ -113,6 +113,17 @@ export const es = {
     openFailed: "No se pudo abrir {name}.",
     revealFailed: "No se pudo mostrar {name} en su carpeta.",
   },
+  paidPicture: {
+    ask: "¿Crear imágenes con {model}? {provider} te cobra cada una. Tu decisión vale para toda esta respuesta (como máximo {count} imágenes).",
+    setting: "Preguntar antes de imágenes de pago",
+    settingDescription: "Un chat pregunta antes de pedir imágenes a un proveedor que las cobra.",
+  },
+  imageStop: {
+    oneOrdered: "Detenido. Una imagen ya estaba pedida y se guardará de todos modos.",
+    manyOrdered: "Detenido. {count} imágenes ya estaban pedidas y se guardarán de todos modos.",
+    temporaryOrdered: "Detenido. Una imagen ya estaba pedida. Solo se conserva si guardas este chat.",
+    failed: "No se pudo crear la imagen que detuviste: {reason}",
+  },
   imageViewer: {
     title: "Imagen",
     description: "Usa las flechas para moverte entre imágenes y más o menos para hacer zoom.",
@@ -713,6 +724,7 @@ export const es = {
     sandboxedNoPaths: "Se queda en el sandbox del sistema. Las rutas que nombra quedan ocultas.",
     readOnly: "{path} (solo lectura)",
     writable: "{path} (con escritura)",
+    quoted: "Esta llamada aparece palabra por palabra en un archivo, página o mensaje de este chat.",
   },
   askUser: {
     label: "Pregunta",
@@ -875,7 +887,7 @@ export const es = {
     title: "Redacción de mensajes",
     draftPreview: "Vista previa con formato al escribir",
     draftPreviewDescription:
-      "Muestra tu borrador sobre el cuadro de mensaje con Markdown, código y tablas con formato. Lo que envías no cambia.",
+      "Muestra tu borrador sobre el cuadro de mensaje con Markdown, código y tablas con formato. Lo que envías no cambia. Los mensajes enviados también se muestran con formato.",
     richPaste: "Pegar texto con formato",
     richPasteDescription: "Pega enlaces, tablas y formato como Markdown. {shortcut} pega texto sin formato. Pronto, un editor de texto enriquecido completo.",
     showContext: "Mostrar uso de la ventana de contexto",
@@ -1589,6 +1601,8 @@ export const es = {
       askChanges: "Preguntar antes de hacer cambios",
       askAlways: "Preguntar siempre",
       allowAlways: "Permitir siempre",
+      shareAgents: "Compartir con agentes",
+      shareAgentsHint: "Los agentes conectados por MCP, como Claude Code, pueden usar esta aplicación sin ver su inicio de sesión. No pueden ejecutar herramientas configuradas en «Preguntar».",
       allSettings: "Todos los ajustes",
       saveAnyway: "Guardar de todos modos",
       slackAccess: "Permisos de Slack",
@@ -4099,6 +4113,8 @@ export const es = {
     },
     chat: {
       admissionContextCapacity: "Waiting for shared context capacity",
+      admissionContextFull:
+        "Esperando memoria: los otros chats en curso llenan el contexto compartido. Este chat continuará solo.",
       admissionServingSlot: "Waiting for a serving slot",
       groups: {
         replies: { title: "Respuestas" },
@@ -4744,6 +4760,8 @@ export const es = {
         exportModel: "Exportar modelo",
         listMedia: "Medios guardados",
         voices: "Voces",
+        findAppTools: "Buscar herramientas de aplicaciones",
+        useAppTool: "Usar aplicaciones compartidas",
         cancel: "Cancelar trabajo",
       },
       toolDescriptions: {
@@ -4769,6 +4787,8 @@ export const es = {
         exportModel: "Exportar un modelo entrenado, por ejemplo a GGUF.",
         listMedia: "Ver las imágenes, audios y vídeos guardados.",
         voices: "Listar, guardar, renombrar o eliminar voces.",
+        findAppTools: "Consultar qué pueden hacer las aplicaciones que compartes con los agentes.",
+        useAppTool: "Ejecutar una herramienta de una aplicación que compartes con los agentes.",
         cancel: "Detener un trabajo en curso, como un entrenamiento o una exportación.",
       },
     },

@@ -79,15 +79,17 @@ def _shown(names: Iterable[str]) -> str:
 
 def refusal(lora_id: str, extra: Iterable[str]) -> Optional[str]:
     unknown = [k for k in extra if parameter_name(k) is None]
-    if not unknown:
-        return None
+    return unknown_parts(lora_id, unknown, "clip") if unknown else None
+
+
+def unknown_parts(lora_id: str, unknown: list, result: str) -> str:
     if all(k.endswith(".diff") for k in unknown):
         return (
             f"'{lora_id}' changes whole weights of the model ({_shown(unknown)}). Studio can load LoRA layers and "
             "small bias and norm changes only. Pick a plain LoRA version of this file."
         )
     return (
-        f"'{lora_id}' holds parts that Studio cannot use ({_shown(unknown)}), so the clip would come out wrong. "
+        f"'{lora_id}' holds parts that Studio cannot use ({_shown(unknown)}), so the {result} would come out wrong. "
         "Pick a plain LoRA file."
     )
 
@@ -181,3 +183,47 @@ def rewrites(module: Any, files: Iterable[tuple[str, float]]) -> list[tuple]:
             raise ValueError(f"{name} was moved or cast since the load")
         out.append((param, _changed(name, original, changes[name])))
     return out
+
+
+def ram_copies(module: Any) -> Any:
+    """``copies(parameter)``: what offloading holds of it in RAM. Not while a render runs."""
+    from .diffusion_memory import _BG_PIN_ATTR, _KEEP_ATTR, TOP_GROUP_HOST_ATTR, _offload_groups
+    from .diffusion_offload_prefetch import module_prefetcher
+
+    kept = getattr(module, "__dict__", {}).get(_KEEP_ATTR) or {}
+    pinner = kept.get("pinner") and kept["pinner"]()
+    if pinner is not None:
+        pinner.wait(module)
+    groups = _offload_groups(module)
+    for group in groups:
+        # A pin in progress copies the old values: let it finish.
+        wait = getattr(getattr(group, _BG_PIN_ATTR, None), "wait", None)
+        if callable(wait):
+            wait(group)
+    prefetcher = module_prefetcher(module)
+    if prefetcher is not None:
+        prefetcher.drop_carried()
+    held = [
+        getattr(group, name, None) or {}
+        for group in groups
+        for name in ("cpu_param_dict", TOP_GROUP_HOST_ATTR)
+    ]
+    # Whole-module offload restores these host copies and cannot see this write, so update them too.
+    whole = kept.get("host") or {}
+    held.append({p: whole[name] for name, p in (kept.get("owner") or {}).items() if name in whole})
+    swapped = getattr(module, "_unsloth_pinned_swap", None) or {}
+    return lambda param: [swapped.get(id(param)), *(cpu.get(param) for cpu in held)]
+
+
+def every_copy(module: Any) -> Any:
+    """``write(parameter, value)`` that also reaches its copies in RAM. Not while a render runs."""
+    copies = ram_copies(module)
+
+    def write(param: Any, value: Any) -> None:
+        # detach() and last: unlike .data it bumps the version that the MPS norm cache is keyed on.
+        for copy in {
+            t.data_ptr(): t for t in (*copies(param), param.detach()) if t is not None
+        }.values():
+            copy.copy_(value)
+
+    return write

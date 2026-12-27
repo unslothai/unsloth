@@ -483,6 +483,10 @@ def _curve_replaced_module(keys: Iterable[str]) -> Optional[str]:
 
 _LTX2_BLOCK = re.compile(rf"transformer_blocks\.\d+\.(?:{_LTX2_ATTN}|ff|audio_ff)\.")
 _WAN_BLOCK = re.compile(r"blocks\.\d+\.(?:attn[12]|ffn)\.")
+_H3_BLOCK = re.compile(
+    r"(?:transformer_blocks\.\d+\.(?:attn|ff|adaln_proj)|token_refiner\.refiner_blocks\.\d+\.(?:attn|ff))"
+    r"\.(?:to_[qkv]|to_out\.0|net\.0\.proj|net\.2|linear)$"
+)
 
 
 def _not_ltx2_module(keys: Iterable[str]) -> Optional[str]:
@@ -505,77 +509,114 @@ def _not_wan_module(keys: Iterable[str]) -> Optional[str]:
     return None
 
 
+def _not_h3_module(keys: Iterable[str]) -> Optional[str]:
+    for name in _adapted_modules(keys):
+        module = h3_kohya_module(name) or name
+        if _H3_COMMUNITY_MODULE.match(module) or _H3_BLOCK.match(module):
+            continue
+        if "blocks." in module or module.startswith(("layers.", "lora_")):
+            return name
+    return None
+
+
 # huggingface_hub sets no time limit on listing a repo.
 _HUB_PLAN_SECONDS = 15.0
 _HUB_PLAN_READERS = threading.BoundedSemaphore(8)
 
 
-def _hub_curve_replaced_target(
+def _hub_lora_keys(
     loras: Any,
     family: Optional[str],
     hf_token: Optional[str],
-    find: Any = _curve_replaced_module,
     task: Optional[str] = None,
-) -> Optional[str]:
-    """Reads Hub headers of the files the load will fetch; raises when one cannot be read, or not in time."""
+) -> tuple[list[tuple[str, list[str]]], Optional[Exception]]:
+    """``(file name, its keys)`` from the Hub headers of the files the load will fetch, and what cut the reading short."""
     from .diffusion_lora import lora_file_keys, lora_sources
 
     slots = _HUB_PLAN_READERS
-    out: dict[str, Any] = {}
+    read: list[tuple[str, list[str]]] = []
+    ended: list[Optional[Exception]] = []
 
-    def read() -> None:
+    def read_all() -> None:
         try:
-            names = (
-                find(lora_file_keys(source, hf_token))
-                for source in lora_sources(loras, family = family, hf_token = hf_token, task = task)
-            )
-            out["target"] = next(filter(None, names), None)
-        except Exception as exc:  # noqa: BLE001 - raised below, on the caller's thread
-            out["error"] = exc
+            for source in lora_sources(loras, family = family, hf_token = hf_token, task = task):
+                name = Path(source if isinstance(source, str) else source[1]).name
+                read.append((name, lora_file_keys(source, hf_token)))
+            ended.append(None)
+        except Exception as exc:  # noqa: BLE001 - handed to the caller
+            ended.append(exc)
         finally:
             slots.release()
 
     deadline = time.monotonic() + _HUB_PLAN_SECONDS
-    stalled = f"the Hub did not answer within {_HUB_PLAN_SECONDS:.0f} s"
+    stalled = TimeoutError(f"the Hub did not answer within {_HUB_PLAN_SECONDS:.0f} s")
     if not slots.acquire(timeout = _HUB_PLAN_SECONDS):
-        raise TimeoutError(stalled)
+        return [], stalled
     # Daemon: a stalled connection delays neither the plan nor Studio's exit.
     context = contextvars.copy_context()
-    reader = threading.Thread(target = context.run, args = (read,), name = "h3-lora-plan", daemon = True)
+    reader = threading.Thread(
+        target = context.run, args = (read_all,), name = "video-lora-plan", daemon = True
+    )
     try:
         reader.start()
     except BaseException:
         slots.release()
         raise
     reader.join(max(0.0, deadline - time.monotonic()))
-    if "error" in out:
-        raise out["error"]
-    if "target" not in out:
-        raise TimeoutError(stalled)
-    return out["target"]
+    error = ended[0] if ended else stalled
+    return list(read), error
 
 
-def refuse_other_model(fam: Any, loras: Any, hf_token: Optional[str]) -> None:
-    """An unreadable header is left to the load, which rechecks every layer."""
+def _hub_curve_replaced_target(
+    loras: Any,
+    family: Optional[str],
+    hf_token: Optional[str],
+    task: Optional[str] = None,
+    headers: Optional[tuple] = None,
+) -> Optional[str]:
+    """Raises when no file read has such a layer and one could not be read, or not in time."""
+    read, error = headers or _hub_lora_keys(loras, family, hf_token, task)
+    hit = next(filter(None, (_curve_replaced_module(keys) for _name, keys in read)), None)
+    if hit is None and error is not None:
+        raise error
+    return hit
+
+
+def refuse_unusable_loras(
+    fam: Any,
+    loras: Any,
+    hf_token: Optional[str],
+    task: Optional[str] = None,
+) -> tuple:
+    """Before the model is fetched. Returns the headers read; one the Hub did not give is left to the load."""
+    from .diffusion_lora import lora_refusal
     from .video_gguf_lora import WAN_FAMILIES
 
     family = getattr(fam, "name", None)
+    label = getattr(fam, "label", None) or family
+    other_layer = None
     if ltx2_lora_keys_enabled(family):
-        finder = _not_ltx2_module
+        other_layer = _not_ltx2_module
     elif family in WAN_FAMILIES:
-        finder = _not_wan_module
-    else:
-        return
-    try:
-        layer = _hub_curve_replaced_target(active_specs(loras), family, hf_token, finder)
-    except Exception:  # noqa: BLE001
-        return
-    if layer is not None:
-        label = getattr(fam, "label", None) or family
-        raise ValueError(
-            f"This LoRA was trained for a different model: it changes {layer}, which {label} does not have. "
-            f"Pick a LoRA made for {label}."
-        )
+        other_layer = _not_wan_module
+    elif family == _H3_FAMILY:
+        other_layer = _not_h3_module
+
+    headers = read, error = _hub_lora_keys(active_specs(loras), family, hf_token, task)
+    for name, keys in read:
+        layer = other_layer and other_layer(keys)
+        if layer:
+            raise ValueError(
+                f"This LoRA was trained for a different model: it changes {layer}, which {label} does not have. "
+                f"Pick a LoRA made for {label}."
+            )
+        refusal = _kind_refusal(name, _unbakeable_keys(keys), keys, family)
+        if refusal:
+            raise ValueError(refusal)
+    refusal = None if error is None else lora_refusal(error)
+    if refusal is not None:
+        raise refusal from error
+    return headers
 
 
 def side_branch_transformer_quant(
@@ -617,8 +658,9 @@ def planned_side_branch_quant(
     local_files_only: Optional[bool] = None,
     cancel_event: Optional[threading.Event] = None,
     task: Optional[str] = None,
+    headers: Optional[tuple] = None,
 ) -> Optional[str]:
-    """``local_files_only`` None is a download plan: it fetches no adapter and reads Hub headers."""
+    """``local_files_only`` None is a download plan: it fetches no adapter and reads Hub headers, unless given."""
     if not (side_branch_enabled(fam) and getattr(fam, "modular_workflow", None)):
         return transformer_quant
     if not (
@@ -634,7 +676,9 @@ def planned_side_branch_quant(
         from .hub_reachability import offline_mode
         if not offline_mode():
             try:
-                hit = _hub_curve_replaced_target(active_specs(loras), family, hf_token, task = task)
+                hit = _hub_curve_replaced_target(
+                    active_specs(loras), family, hf_token, task = task, headers = headers
+                )
             except LoraFileChoiceError:
                 raise
             except Exception as exc:  # noqa: BLE001 - the cached copies decide
@@ -706,9 +750,6 @@ def resolve(
     from core.inference import diffusion_lora
     from core.inference.lora_repo_files import made_for_another
 
-    from . import video_lora_diffs
-    from .video_gguf_lora import WAN_FAMILIES
-
     resolved = diffusion_lora.resolve_specs(
         [(i, w) for (i, w) in specs if w != 0],
         family = family,
@@ -736,17 +777,12 @@ def resolve(
             _fetch_hub_adapter_config(path, hf_token, local_files_only)
             if family == "minimax-h3" and Path(path).name == "adapter.safetensors":
                 _fetch_beside(path, "manifest.json", hf_token, local_files_only)
-            unsupported = _unbakeable_feature(path)
-            if unsupported == _FULL_WEIGHT and family in WAN_FAMILIES:
-                refusal = video_lora_diffs.refusal(r.id, _extra_keys(path))
-                if refusal:
-                    raise diffusion_lora.LoraSelectionError(refusal)
-                continue
-            if unsupported:
-                raise diffusion_lora.LoraSelectionError(
-                    f"'{r.id}' is a {unsupported} adapter; video loads bake plain LoRA deltas into the weights only, so "
-                    "it would merge wrong. Use a plain LoRA adapter."
-                )
+            kind = _unbakeable_feature(path)
+            refusal = kind and _kind_refusal(
+                r.id, kind, diffusion_lora.lora_file_keys(path), family
+            )
+            if refusal:
+                raise diffusion_lora.LoraSelectionError(refusal)
         if _names_no_file(r.id):
             logger.info("video.lora_file: '%s' gave %s", r.id, _file_in_repo(r.path))
             if made_for_another(r.id, _file_in_repo(r.path), task):
@@ -794,30 +830,49 @@ _FULL_WEIGHT = "full-weight (modules_to_save or diff)"
 
 def _unbakeable_feature(path: str) -> Optional[str]:
     """What a plain ``scale * B @ A`` weight bake cannot reproduce; None for a plain adapter."""
+    from .diffusion_lora import lora_file_keys
+
     meta = _file_metadata(path)
     if meta.get("use_dora"):
         return "DoRA"
     if meta.get("lora_bias"):
         return "LoRA-bias"
-    try:
-        from safetensors import safe_open
-        with safe_open(str(path), framework = "pt", device = "cpu") as f:
-            keys = list(f.keys())
-    except Exception:  # noqa: BLE001 - unreadable here fails later with its own error
-        return None
-    if any("lora_magnitude_vector" in k or k.endswith(".dora_scale") for k in keys):
-        return "DoRA"
-    if any(k.endswith((".lora_B.bias", ".lora_B.default.bias", ".lora_up.bias")) for k in keys):
-        return "LoRA-bias"
     if meta.get("fan_in_fan_out"):
         return "fan_in_fan_out"
+    try:
+        return _unbakeable_keys(lora_file_keys(str(path)))
+    except Exception:  # noqa: BLE001 - unreadable here fails later with its own error
+        return None
+
+
+def _unbakeable_keys(keys: Iterable[str]) -> Optional[str]:
+    keys = list(keys)
+    for kind, marks in (
+        ("DoRA", ("lora_magnitude_vector", ".dora_scale")),
+        ("LoRA-bias", (".lora_B.bias", ".lora_B.default.bias", ".lora_up.bias")),
+        ("LoKr", (".lokr_",)),
+        ("LoHa", (".hada_",)),
+    ):
+        if any(mark in key for key in keys for mark in marks):
+            return kind
     # The bake would skip anything but A / B / alpha.
     return _FULL_WEIGHT if any(not k.endswith(_LORA_SUFFIXES) for k in keys) else None
 
 
-def _extra_keys(path: str) -> list[str]:
-    from .diffusion_lora import lora_file_keys
-    return [k for k in lora_file_keys(str(path)) if not k.endswith(_LORA_SUFFIXES)]
+def _kind_refusal(
+    lora_id: str, kind: Optional[str], keys: Iterable[str], family: Optional[str]
+) -> Optional[str]:
+    from . import video_lora_diffs
+    from .video_gguf_lora import WAN_FAMILIES
+
+    if kind == _FULL_WEIGHT and family in WAN_FAMILIES:
+        return video_lora_diffs.refusal(
+            lora_id, [k for k in keys if not k.endswith(_LORA_SUFFIXES)]
+        )
+    return kind and (
+        f"'{lora_id}' is a {kind} file. Studio can use only plain LoRA files for video. "
+        "Pick a plain LoRA version of this file."
+    )
 
 
 def _hub_cache_location(path: str) -> Optional[tuple[str, str, str, str]]:
@@ -937,14 +992,14 @@ def read_deltas(
     keep_zero: bool = False,
 ) -> dict:
     """{module path: [(A, B, scale * weight), ...]}"""
-    from safetensors.torch import load_file
+    from .diffusion_lora_files import read_lora_file
 
     out: dict = {}
     ltx2 = ltx2_lora_keys_enabled(family)
     for path, weight in files:
         if not float(weight) and not keep_zero:
             continue
-        state = load_file(str(path))
+        state = read_lora_file(path)
         meta = _file_metadata(str(path))
         sidecar = None if meta else _studio_sidecar_alpha(str(path))
         header = None
@@ -1457,8 +1512,6 @@ def rescale_side_branch_(
     import torch
 
     from . import diffusion_gguf_dense_cache, video_lora_diffs
-    from .diffusion_memory import _BG_PIN_ATTR, _KEEP_ATTR, TOP_GROUP_HOST_ATTR, _offload_groups
-    from .diffusion_offload_prefetch import module_prefetcher
 
     files = list(files)
     deltas = _side_branch_deltas(
@@ -1479,34 +1532,7 @@ def rescale_side_branch_(
             raise ValueError(f"{m}: the LoRA's weights were moved or cast since the load")
         writes.append((modules[m], weight, terms))
     changed = video_lora_diffs.rewrites(module, files)
-    kept = getattr(module, "__dict__", {}).get(_KEEP_ATTR) or {}
-    pinner = kept.get("pinner") and kept["pinner"]()
-    if pinner is not None:
-        pinner.wait(module)
-    groups = _offload_groups(module)
-    for group in groups:
-        # A pin in progress copies the old values: let it finish.
-        wait = getattr(getattr(group, _BG_PIN_ATTR, None), "wait", None)
-        if callable(wait):
-            wait(group)
-    prefetcher = module_prefetcher(module)
-    if prefetcher is not None:
-        prefetcher.drop_carried()
-    held = [
-        getattr(group, name, None) or {}
-        for group in groups
-        for name in ("cpu_param_dict", TOP_GROUP_HOST_ATTR)
-    ]
-    # Whole-module offload restores these unless it sees the card's copy change, which a write below hides.
-    whole = kept.get("host") or {}
-    held.append({p: whole[name] for name, p in (kept.get("owner") or {}).items() if name in whole})
-    swapped = getattr(module, "_unsloth_pinned_swap", None) or {}
-
-    def write(param: Any, value: Any) -> None:
-        copies = [param.data, swapped.get(id(param)), *(cpu.get(param) for cpu in held)]
-        for copy in {t.data_ptr(): t for t in copies if t is not None}.values():
-            copy.copy_(value)
-
+    write = video_lora_diffs.every_copy(module)
     # Inference mode: a host copy rebuilt during a render is an inference tensor, read-only outside it.
     with torch.inference_mode():
         if torch.cuda.is_available():

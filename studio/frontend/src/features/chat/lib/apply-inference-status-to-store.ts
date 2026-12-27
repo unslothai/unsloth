@@ -14,6 +14,7 @@ import {
 } from "@/features/model-picker/model-config/per-model-config";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the model-picker index pulls in chat.
 import {
+  localReasoningEffort,
   pinnedReasoningEnabled,
   reasoningDefaultOnLoad,
 } from "@/features/model-picker/components/model-selector/reasoning-enabled-pin";
@@ -44,6 +45,7 @@ import {
   noteLoadedModelReasoningMode,
   pinHoldsLiveEffort,
   reasoningEffortSaved,
+  threadScopedOverride,
   resolveLoadedSpeculativeSettings,
   resolvePreserveThinkingOnLoad,
   resolveToolsEnabledOnLoad,
@@ -332,13 +334,21 @@ export function applyActiveModelStatusToStore(
   const clampedReasoningEffort =
     reasoningStyle === "enable_thinking_effort" ||
     reasoningStyle === "reasoning_effort"
-      ? reasoningEffortOnLoad(
+      ? ((hydratingExistingModel &&
+        !(options.adoptingExistingServerModel && threadScopedOverride("reasoningEffort"))
+          ? localReasoningEffort(
+              [checkpointId],
+              reasoningEffortLevels,
+              status.reasoning_effort_default,
+            )
+          : null) ??
+        reasoningEffortOnLoad(
           effortToClamp,
           reasoningEffortLevels,
           status.reasoning_effort_default,
           hydratingExistingModel &&
             (!options.adoptingExistingServerModel || !reasoningEffortSaved()),
-        )
+        ))
       : clampLocalReasoningEffort(effortToClamp);
   const nextDefaultChatTemplate =
     status.chat_template === undefined
