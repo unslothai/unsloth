@@ -115,6 +115,17 @@ def test_after_an_unload_or_a_failed_picture_the_model_loads(client, engine, mon
     assert engine._load_token == 4
 
 
+def test_a_model_whose_server_ended_loads_again(client, engine):  # noqa: F811
+    _load(client)
+    server = types.SimpleNamespace(is_alive = lambda: False, ended_for_job = True)
+    engine._state.server = server
+    _load(client)
+    assert engine._load_token == 1
+    server.ended_for_job = False
+    _load(client)
+    assert engine._load_token == 2
+
+
 def test_a_load_that_is_still_running_is_not_joined(client, engine):  # noqa: F811
     _load(client)
     engine.loading = (PICK["model_path"],)
@@ -216,6 +227,28 @@ def test_a_file_that_changed_on_disk_loads(tmp_path):
     first = key({"m": None})
     assert same_media_load.same_load(first, key({"m": now}), state)
     assert not same_media_load.same_load(first, key({"m": then}), state)
+
+
+def test_replacing_a_discovered_encoder_loads(client, engine, tmp_path):  # noqa: F811
+    encoder = tmp_path / "qwen.safetensors"
+    encoder.write_bytes(b"first")
+    _load(client)
+    # Discovery runs in the worker, after the request key was made.
+    engine._state.discovered_encoders = same_media_load.encoder_stamps([str(encoder)])
+    _load(client)
+    assert engine._load_token == 1
+    new = tmp_path / "update.safetensors"
+    new.write_bytes(b"other")
+    os.utime(new, ns = (1, 1))
+    new.replace(encoder)
+    _load(client)
+    assert engine._load_token == 2
+    engine._state.discovered_encoders = same_media_load.encoder_stamps([str(encoder)])
+    _load(client)
+    assert engine._load_token == 2
+    encoder.unlink()
+    _load(client)
+    assert engine._load_token == 3
 
 
 @pytest.mark.parametrize("field", ["vae_file", "text_encoder_file"])

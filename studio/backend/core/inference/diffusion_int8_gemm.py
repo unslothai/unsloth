@@ -1044,6 +1044,7 @@ def cutlass_wanted(capability: Optional[tuple]) -> bool:
 
 
 # Code that decides a CUTLASS race verdict, hashed as parsed code: comment edits keep cached verdicts.
+# Any other edit drops the shipped tables and every PC's stored choices: the next INT8 load times its kernels again.
 _RACE_SOURCES = {
     "diffusion_int8_gemm": (
         "_kernels",

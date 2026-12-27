@@ -226,9 +226,34 @@ def goes_on_from_notes(message: dict) -> bool:
     )
 
 
+class LoopNotice(dict):
+    """A user message that the tool loop wrote itself."""
+
+
+def with_content(message: dict, content) -> dict:
+    changed = {**message, "content": content}
+    return LoopNotice(changed) if isinstance(message, LoopNotice) else changed
+
+
+question_may_leave: ContextVar[bool] = ContextVar("question_may_leave", default = False)
+
+
+def is_loop_notice(message: dict) -> bool:
+    if message.get("role") != "user":
+        return False
+    if isinstance(source_of(message), LoopNotice):
+        return True
+    # A copy, or read back from a saved chat.
+    from core.inference.tool_call_parser import without_loop_notice
+
+    text = message.get("content")
+    return isinstance(text, str) and bool(text) and not without_loop_notice(text)
+
+
 def newest_users_group(groups: list[list[dict]]) -> Optional[int]:
+    skipped = goes_on_from_notes if question_may_leave.get() else is_loop_notice
     for at in range(len(groups) - 1, -1, -1):
-        if any(m.get("role") == "user" and not goes_on_from_notes(m) for m in groups[at]):
+        if any(m.get("role") == "user" and not skipped(m) for m in groups[at]):
             return at
     return None
 
@@ -340,6 +365,8 @@ def truncate_oldest_messages(
                 next_index += 1
         if not any(group_index in protected_groups for group_index in unit):
             eviction_units.append(unit)
+        elif is_loop_notice(groups[index][0]):
+            eviction_units += [[at] for at in unit[1:] if at not in protected_groups]
         index = next_index if starts_user_turn else index + 1
 
     dropped_groups: set[int] = set()
@@ -390,6 +417,16 @@ def prompt_budget(context_length: int, max_tokens: Optional[int]) -> int:
         return context_length
     requested = max_tokens if max_tokens is not None and max_tokens > 0 else context_length
     return context_length - min(requested, max(1, context_length // 4))
+
+
+def reply_lends(
+    context_length: int,
+    max_tokens: Optional[int],
+    prompt_tokens: int = 0,
+) -> int:
+    """What a prompt may still borrow of the room kept for the reply."""
+    target = prompt_budget(context_length, max_tokens)
+    return (context_length - target) // 4 - max(0, prompt_tokens - target)
 
 
 # "Auto-compact at" never lets the prompt past this share: the reply needs room in the window too.

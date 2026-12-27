@@ -27,6 +27,7 @@ on:
       - 'studio/frontend/public/crypto-boot.js'
       - 'studio/frontend/scripts/check-library-picker.py'
       - 'studio/frontend/src/app/routes/*.tsx'
+      - 'studio/frontend/src/config/training.ts'
       - 'studio/frontend/src/features/audio/audio-cpp-catalog.ts'
       - 'studio/frontend/src/features/audio/workflows.ts'
       - 'studio/frontend/src/features/browser/prefs-store.ts'
