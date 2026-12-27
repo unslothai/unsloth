@@ -10,14 +10,14 @@ from typing import Any, NamedTuple, Optional
 
 H3_TURBO_RECIPE_ENV = "UNSLOTH_H3_TURBO_RECIPE"
 
-# "_4step_", "-3Step-", "4-step". "step600" and "epoch-3-step-120" are training steps, "v1.4-steps" a version.
+# "_4step_", "-3Step-", "4-step"; not "step600", "epoch-3-step-120" (training) or "v1.4-steps" (version).
 _STEPS = re.compile(
     r"(?<![a-z0-9])(?<![0-9]\.)(1[0-2]|[2-9])(?:-?steps|step|-step(?![-_ ]?[0-9]))(?![a-z0-9])",
     re.IGNORECASE,
 )
 _V4_TURBO = re.compile(r"minimax_h3_(?:turbo|larryvrh)_v4_", re.IGNORECASE)
 _V4_TURBO_STEPS = 8
-# Shift 6 for LightX2V's FL2V 768p and Pika's FL2VA files; the 8-step v1.2 went back to 12.
+# Shift 6 for LightX2V's FL2V 768p and Pika's FL2VA files; the 8-step v1.2 is back at 12.
 _SHIFT_6 = re.compile(
     r"fl2v_(?:lightx2v_)?turbo_(?!8step_(?:alpha\d+_)?v1\.2_)\d+step_.*768p"
     r"|pika_h3_flex_turbo_\d+step_(?:hd_)?fl2va",

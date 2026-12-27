@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""What a reset leaves of the dropped tool results. Rebuilt from the originals, never a summary of one."""
+"""What a reset leaves of the dropped tool results, rebuilt from the originals, never a summary."""
 
 from __future__ import annotations
 
@@ -366,7 +366,7 @@ def _same_kind(ours: list[str], theirs: list[str]) -> bool:
 
 
 def _printed(text: str, cut: bool) -> tuple[str, str]:
-    """The last line of the output, or the first when the end was cut off or is one of many lines alike."""
+    """The last line of the output, or the first if the end was cut off or is one of many alike."""
     lines = [line.strip() for line in own_output(text).splitlines() if line.strip()]
     if not lines:
         return "", ""
@@ -919,7 +919,7 @@ def _call_lines(
 
 
 def _overview(units: list[_Unit], picked: list[_Unit], chars: float) -> list[_Unit]:
-    """For a vague request: how results begin, then passages with words the rest returns to, each word once."""
+    """For a vague request: how results begin, then passages with recurring words, each word once."""
     held = {id(unit) for unit in picked}
     left = [unit for unit in units if id(unit) not in held]
     words = [
