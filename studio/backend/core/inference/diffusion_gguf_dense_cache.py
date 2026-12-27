@@ -453,16 +453,16 @@ def release_kept(reason: str, *, refill: bool = True) -> int:
         state = _installed_state(model)
         if state is None:
             continue
+        nbytes = kept_bytes(model)
         if not refill:
             with state.lock:
+                slower = bool(nbytes) or not state.full
                 state.full = state.refused = True
-        nbytes = kept_bytes(model)
+            if slower:
+                media_load_ids.forget_key("video")  # only video models are guarded
         if not nbytes:
             continue
         invalidate(model)
-        if not refill:
-            for modality in ("diffusion", "video"):
-                media_load_ids.forget_key(modality)
         freed += nbytes
         STATUS.update(state = "pending" if refill else "off", reason = f"released: {reason}")
         if state.logger is not None:

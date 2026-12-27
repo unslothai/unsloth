@@ -885,7 +885,12 @@ def test_after_a_release_until_the_reload_load_again_is_a_real_load(monkeypatch)
     assert dc.release_kept("test") > 0 and forgotten == []
     mac.step()
     assert dc.release_kept("free memory is low", refill = False) > 0
-    assert forgotten == ["diffusion", "video"]
+    assert dc.release_kept("free memory is low", refill = False) == 0
+    assert forgotten == ["video"]
+    mac.load()
+    assert dc.release_kept("chat is loading", refill = False) == 0
+    mac.step()
+    assert mac.kept() == 0 and forgotten == ["video"] * 2, "off before the first clip kept any"
 
 
 def test_video_kept_weights_go_when_free_memory_falls_between_clips(monkeypatch):

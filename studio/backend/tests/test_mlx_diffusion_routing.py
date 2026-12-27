@@ -476,13 +476,15 @@ def test_the_real_fit_check_reads_the_mlx_plan_and_the_budget(tmp_path, monkeypa
     assert big._engines_fit_together() is True
 
 
-def test_a_failed_fallback_reports_the_error_and_restores_mlx(rig):
+def test_a_failed_fallback_reports_the_error_and_restores_mlx(rig, monkeypatch):
+    forgotten = []
+    monkeypatch.setattr("core.inference.media_load_ids.forget_key", forgotten.append)
     rig.diffusers.fail_next_load = "does not fit"
     with pytest.raises(RuntimeError, match = "does not fit"):
         _img2img(rig.engine)
     assert rig.log == [("mlx", "unload"), ("diffusers", "load"), ("mlx", "load")]
     assert rig.engine.status()["engine_routing"]["resident"] == ["mlx"]
-    assert _txt2img(rig.engine)["engine"] == "mlx"
+    assert _txt2img(rig.engine)["engine"] == "mlx" and forgotten == []
 
 
 def test_cancel_during_the_fallback_load_stops_it(rig):

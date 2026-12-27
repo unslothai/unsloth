@@ -618,7 +618,6 @@ class RoutedMlxEngine:
                     dropped = True
                     with self._lock:
                         self._mlx_dropped = True
-                    media_load_ids.forget_key("diffusion")
                 if cancel.is_set() or self._epoch != epoch:
                     raise RuntimeError(DIFFUSION_CANCELLED_MSG)
                 diffusers.begin_load(repo_id, **kwargs)
@@ -653,6 +652,8 @@ class RoutedMlxEngine:
             if cancel.is_set() or self._epoch != epoch:
                 diffusers.unload()
                 raise RuntimeError(DIFFUSION_CANCELLED_MSG)
+            if dropped:
+                media_load_ids.forget_key("diffusion")
             logger.info(
                 "mlx_routing.fallback_loaded: diffusers in %.1fs (mlx unloaded first: %s)",
                 time.perf_counter() - started,
