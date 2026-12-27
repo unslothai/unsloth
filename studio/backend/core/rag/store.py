@@ -186,10 +186,11 @@ def _is_identifier(token: str, raw_tokens: frozenset[str]) -> bool:
     return len(token) >= 3 and token.upper() != token and token.upper() in raw_tokens
 
 
-def conversation_identifiers(query: str) -> list[str]:
+def conversation_identifiers(query: str, tokens = None) -> list[str]:
     # All-caps queries disable the capitals rule: every word would pass it.
     raw_tokens = frozenset() if query == query.upper() else frozenset(_TOKEN.findall(query))
-    tokens = dict.fromkeys(_TOKEN.findall(query.lower()))
+    if tokens is None:
+        tokens = dict.fromkeys(_TOKEN.findall(query.lower()))
     return [t for t in tokens if _is_identifier(t, raw_tokens)]
 
 
@@ -198,7 +199,7 @@ def conversation_match_queries(query: str) -> list[str]:
     tokens = list(dict.fromkeys(_TOKEN.findall(query.lower())))
     if not tokens:
         return []
-    identifiers = conversation_identifiers(query)
+    identifiers = conversation_identifiers(query, tokens)
     # Quoted stopwords stay content; quoting does not make a token an identifier.
     quoted = frozenset(
         token
