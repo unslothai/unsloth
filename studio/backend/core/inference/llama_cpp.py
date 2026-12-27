@@ -67840,6 +67840,9 @@ class LlamaCppBackend:
                     can_reset = _can_reset,
                     compaction_headroom_ratio = compaction_headroom_ratio,
                 )
+                _record = _earlier_record(
+                    self, thread_id, openai_messages, enable_thinking, preserve_thinking
+                )
                 openai_messages, truncation = _fit_with_instruction_pins(
                     openai_messages,
                     thoughts_first = _may_show_earlier_thoughts(self, preserve_thinking),
@@ -67854,9 +67857,7 @@ class LlamaCppBackend:
                     sticky_is_checkpoint = _sticky_is_checkpoint,
                     sticky_manual = _sticky_manual,
                     **_recap,
-                    turn_record = _earlier_record(
-                        self, thread_id, openai_messages, enable_thinking, preserve_thinking
-                    ),
+                    turn_record = _record,
                     force_reset = compact_context,
                     recovering_thought = recovering_thought,
                     thread_id = thread_id,
@@ -67890,7 +67891,8 @@ class LlamaCppBackend:
                         thread_id = thread_id,
                         style = "inline",
                         # Checkpoint mode recalls once; rolling recalls every turn that evicted.
-                        force_recall = bool(truncation.get("checkpoint_started", True)),
+                        force_recall = bool(truncation.get("checkpoint_started", True))
+                        or _record.looks_back,
                         # A rescued refusal may evict messages; archive them without recall.
                         recall_done = not truncation["fits"]
                         or bool(truncation.get("continuation_trimmed")),
@@ -70042,7 +70044,8 @@ class LlamaCppBackend:
                                 if "search_conversation" in _enabled_tool_names and not _open_reply
                                 else "inline"
                             ),
-                            force_recall = bool(truncation.get("checkpoint_started", True)),
+                            force_recall = bool(truncation.get("checkpoint_started", True))
+                            or _turn_record.looks_back,
                             first_step = iteration == 0
                             and not _open_reply
                             and "search_conversation" in _enabled_tool_names,

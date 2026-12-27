@@ -1184,6 +1184,8 @@ class TurnRecord:
         self._sent: Optional[_Sent] = None
         self._request: Optional[dict] = None
         self.exchanges = self.over = 0
+        # The first message after a run that lost calls: what it asks for may stand in them.
+        self.looks_back = False
         self._made: dict[int, dict] = {}
         self._current: Optional[dict] = None
         # Each compaction goes through all the removed results again: what a passage says stays.
@@ -1295,6 +1297,7 @@ class TurnRecord:
             return None
         sent, asked, run = found
         self.exchanges, self.over = sent.exchanges, sent.over
+        self.looks_back = bool(sent.cut) and sum(m.get("role") == "user" for m in run) == 1
         before, between = (
             [SentAgain(message) for message in part] for part in (sent.before, sent.between)
         )

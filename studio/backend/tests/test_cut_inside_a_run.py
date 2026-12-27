@@ -213,6 +213,12 @@ def _results(prompt):
     return [text for role, text, _ in prompt if role == "tool"]
 
 
+def _own(prompt):
+    """Without what Studio looked up by itself."""
+    searched = [any(name == "search_conversation" for name, _ in calls) for _, _, calls in prompt]
+    return [row for row, *of in zip(prompt, searched, [False, *searched]) if not any(of)]
+
+
 @pytest.mark.parametrize("saved, notice_at", [(True, None), (True, 30), (True, 38), (False, None)])
 def test_the_next_message_goes_on_from_the_prompt_of_the_run(chat, saved, notice_at):
     chat = chat(saved = saved)
@@ -222,7 +228,7 @@ def test_the_next_message_goes_on_from_the_prompt_of_the_run(chat, saved, notice
     for text in ("Make a commit.", "Thanks."):
         before = [*sent[-1], ("assistant", "Done.", [])]
         sent, report = chat.say(text)
-        assert sent[0] == [*before, ("user", text, [])]
+        assert _own(sent[0]) == [*_own(before), ("user", text, [])]
         assert not report.get("checkpoint_started")
 
 
@@ -230,8 +236,9 @@ def test_the_next_message_goes_on_from_the_prompt_of_the_run(chat, saved, notice
 def test_a_message_without_tools_goes_on_from_it_too(chat, saved):
     chat = chat(saved = saved)
     sent, _ = chat.say("Read all files.", calls = CALLS)
-    prompt = chat.say_without_tools("Thanks.")
-    assert prompt == [*sent[-1], ("assistant", "Done.", []), ("user", "Thanks.", [])]
+    *before, (role, text, _) = chat.say_without_tools("Thanks.")
+    assert before == [*sent[-1], ("assistant", "Done.", [])]
+    assert role == "user" and text.endswith("Thanks.")
 
 
 def test_the_open_steps_of_the_plan_stay_when_its_call_goes(chat):
@@ -292,7 +299,7 @@ def test_calls_from_before_the_run_change_nothing(chat):
     for text in ("Make a commit.", "Thanks."):
         before = [*sent[-1], ("assistant", "Done.", [])]
         sent, report = chat.say(text)
-        assert sent[0] == [*before, ("user", text, [])]
+        assert _own(sent[0]) == [*_own(before), ("user", text, [])]
         assert not report["checkpoint_started"]
 
 
@@ -300,10 +307,10 @@ def test_calls_from_before_the_run_change_nothing(chat):
 def test_a_model_that_gives_every_call_the_same_id(chat, saved):
     chat = chat(saved = saved, ids = "call_0")
     sent, _ = chat.say("Read all files.", calls = CALLS)
-    for text in ("Make a commit.", "Look at one more.", "Thanks."):
+    for text, calls in (("Make a commit.", 0), ("Look at one more.", 1), ("Thanks.", 0)):
         before = [*sent[-1], ("assistant", "Done.", [])]
-        sent, report = chat.say(text, calls = 1)
-        assert sent[0] == [*before, ("user", text, [])]
+        sent, report = chat.say(text, calls = calls)
+        assert _own(sent[0]) == [*_own(before), ("user", text, [])]
         assert not report["checkpoint_started"]
 
 
@@ -331,7 +338,7 @@ def test_an_answer_made_again_and_a_branch_go_on_from_the_run(chat, again):
     chat.say("Make a commit.")
     chat.history, chat.rows = history, rows
     sent, report = chat.say(again)
-    assert sent[0] == [*before, ("user", again, [])]
+    assert _own(sent[0]) == [*before, ("user", again, [])]
     assert not report["checkpoint_started"]
 
 
@@ -370,7 +377,8 @@ def test_the_run_never_leaves_only_its_thoughts(chat, monkeypatch, calls):
 
     def thoughtless(payload):
         calls = [m for m in payload["messages"] if m.get("tool_calls")]
-        return {m["tool_calls"][0]["id"] for m in calls if not m.get("reasoning_content")}
+        ids = {m["tool_calls"][0]["id"] for m in calls if not m.get("reasoning_content")}
+        return {i for i in ids if not i.startswith("conv_recall_")}
 
     as_sent = thoughtless(chat.payloads[-1])
     for index in range(9):
@@ -427,6 +435,25 @@ def _look_ups(messages):
     return [i for i in ids if i.startswith("conv_recall_")]
 
 
+@pytest.mark.parametrize("tools", [True, False])
+def test_the_first_message_looks_up_what_the_run_lost(chat, tools):
+    chat = chat()
+    sent, _ = chat.say("Read all files.", calls = CALLS)
+    lost = "step 0-3 line"
+    assert lost not in str(chat.payloads[-1]["messages"])
+    before = len(sent[-1]) + 1
+    if not tools:
+        prompt = chat.say_without_tools("What did step 0-3 print?")
+        assert lost in prompt[-1][1] and len(prompt) == before + 1
+        return
+    sent, _ = chat.say("What did step 0-3 print?")
+    question, look_up, found = sent[0][before:]
+    assert question[1] == "What did step 0-3 print?" and lost in found[1]
+    # As on the first message only: the next one is looked up when earlier turns match it.
+    sent, _ = chat.say("Thanks.")
+    assert sent[0][-1] == ("user", "Thanks.", [])
+
+
 @pytest.mark.parametrize("calls", [CALLS, CALLS - 4])
 def test_the_passages_studio_looked_up_stay_once_and_in_their_place(chat, calls):
     chat = chat()
@@ -434,8 +461,9 @@ def test_the_passages_studio_looked_up_stay_once_and_in_their_place(chat, calls)
     chat.say("Give me a recipe for pea soup. " * 8)
     chat.say("Correction: the allotment key now hangs beside the compost lid.")
     sent, _ = chat.say("Read all files.", calls = calls)
-    found = _look_ups(chat.payloads[-1]["messages"])
-    assert found
+    run = found = _look_ups(chat.payloads[-1]["messages"])
+    assert run
+    left, seen = set(), set()
     # The second asks for what was said before the run: Studio looks it up behind the question.
     for text in (
         "Make a commit.",
@@ -447,11 +475,15 @@ def test_the_passages_studio_looked_up_stay_once_and_in_their_place(chat, calls)
         before = [*sent[-1], ("assistant", "Done.", [])]
         sent, report = chat.say(text)
         assert not report["checkpoint_started"]
-        assert sent[0][: len(before) + 1] == [*before, ("user", text, [])]
+        assert _own(sent[0]) == [*_own(before), ("user", text, [])]
         now = _look_ups(chat.payloads[-1]["messages"])
-        assert now[: len(found)] == found and len(set(now)) == len(now)
-        found = now
-    assert [i for i in found if "later" in i]
+        # What the run had looked up stays; of the later ones each can leave once.
+        assert now[: len(run)] == run and len(set(now)) == len(now)
+        assert [i for i in now if i in found] == [i for i in found if i in now]
+        assert not left.intersection(now)
+        left |= set(found) - set(now)
+        found, seen = now, seen | set(now)
+    assert [i for i in seen if "later" in i]
 
 
 def test_after_a_restart_the_chat_compacts_as_before(chat):
