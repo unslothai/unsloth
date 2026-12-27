@@ -7615,6 +7615,9 @@ export const zhTW = {
       generating: "正在生成",
       lastReply: "上一則回覆",
       ready: "就緒",
+      back: "返回讀數",
+      memoryTotal: "總計",
+      memoryByModel: "依模型",
     },
   },
   projectsPage: {

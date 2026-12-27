@@ -7486,6 +7486,9 @@ export const ja = {
       generating: "生成中",
       lastReply: "前回の応答",
       ready: "準備完了",
+      back: "測定値に戻る",
+      memoryTotal: "合計",
+      memoryByModel: "モデル別",
     },
   },
   projectsPage: {

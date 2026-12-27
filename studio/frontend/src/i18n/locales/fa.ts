@@ -7922,6 +7922,9 @@ export const fa = {
       generating: "در حال تولید",
       lastReply: "آخرین پاسخ",
       ready: "آماده",
+      back: "بازگشت به مقادیر",
+      memoryTotal: "کل",
+      memoryByModel: "بر اساس مدل",
     },
   },
   projectsPage: {

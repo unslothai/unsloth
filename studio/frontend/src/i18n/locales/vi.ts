@@ -7948,6 +7948,9 @@ export const vi = {
       generating: "Đang tạo",
       lastReply: "Câu trả lời gần nhất",
       ready: "Sẵn sàng",
+      back: "Quay lại số liệu",
+      memoryTotal: "Tổng",
+      memoryByModel: "Mô hình",
     },
   },
   projectsPage: {

@@ -349,6 +349,7 @@ export function ResourcesTab() {
   const storageSectionRef = useRef<HTMLElement | null>(null);
   const modelMemoryRef = useRef<HTMLElement | null>(null);
   const enginesRef = useRef<HTMLElement | null>(null);
+  const floatingWindowRef = useRef<HTMLElement | null>(null);
   const scrollTarget = useSettingsDialogStore((s) => s.scrollTarget);
   const consumeScrollTarget = useSettingsDialogStore(
     (s) => s.consumeScrollTarget,
@@ -407,7 +408,9 @@ export function ResourcesTab() {
           ? modelMemoryRef
           : target === "resources-engines"
             ? enginesRef
-            : null;
+            : target === "resources-floating-window"
+              ? floatingWindowRef
+              : null;
     if (!target || !sectionRef) return;
     const frame = window.requestAnimationFrame(() => {
       sectionRef.current?.scrollIntoView({
@@ -1296,7 +1299,7 @@ export function ResourcesTab() {
         )}
       </SettingsSection>
 
-      <SettingsSection title={t("settings.resources.floatingWindow")}>
+      <SettingsSection ref={floatingWindowRef} title={t("settings.resources.floatingWindow")}>
         <SettingsRow
           label={t("settings.resources.showFloatingWindow")}
           description={t("settings.resources.showFloatingWindowDescription")}

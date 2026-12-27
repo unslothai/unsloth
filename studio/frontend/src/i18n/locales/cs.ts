@@ -7974,6 +7974,9 @@ export const cs = {
       generating: "Generování",
       lastReply: "Poslední odpověď",
       ready: "Připraveno",
+      back: "Zpět na hodnoty",
+      memoryTotal: "Celkem",
+      memoryByModel: "Podle modelu",
     },
   },
   projectsPage: {

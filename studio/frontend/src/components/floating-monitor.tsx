@@ -56,6 +56,7 @@ import {
   type GpuDevice,
   type SystemInfoResponse,
 } from "@/hooks/use-system";
+import { SegmentedControl } from "@/components/segmented-control";
 import { Switch } from "@/components/ui/switch";
 import { useT } from "@/i18n";
 import {
@@ -63,6 +64,7 @@ import {
   useFloatingPanelZIndex,
 } from "@/lib/floating-panel-order";
 import { cn } from "@/lib/utils";
+import { flushSync } from "react-dom";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { AnimatePresence, motion } from "motion/react";
 import {
@@ -106,6 +108,7 @@ import {
   Cancel01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { ChevronLeftStandardIcon, ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { Settings01Icon } from "@/lib/hugeicons-derived";
 import { useTemperatureUnit } from "@/lib/temperature-unit";
 
@@ -319,15 +322,72 @@ function OptionRow({
   return (
     <label className="flex cursor-pointer items-center justify-between gap-3 text-ui-12 leading-4 text-foreground">
       <span className="min-w-0">{label}</span>
-      <Switch size="sm" checked={checked} onCheckedChange={onChange} aria-label={label} />
+      {/* The whole row is the tap target; the switch's own one would scroll the card sideways. */}
+      <Switch
+        size="sm"
+        className="after:hidden"
+        checked={checked}
+        onCheckedChange={onChange}
+        aria-label={label}
+      />
     </label>
   );
+}
+
+type MemoryView = "total" | "unsloth" | "models";
+
+function OptionChoice<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: T;
+  options: readonly [OptionChoiceItem<T>, OptionChoiceItem<T>, ...OptionChoiceItem<T>[]];
+  onChange: (value: T) => void;
+}) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span className="text-ui-12 leading-4 text-foreground">{label}</span>
+      <SegmentedControl
+        size="compact"
+        ariaLabel={label}
+        value={value}
+        onValueChange={onChange}
+        options={options}
+        className="[&_label>span:last-child]:px-1 [&_label>span:last-child]:text-ui-12"
+      />
+    </div>
+  );
+}
+
+interface OptionChoiceItem<T extends string> {
+  value: T;
+  label: ReactNode;
 }
 
 function MonitorOptions({ onOpenSettings }: { onOpenSettings: () => void }) {
   const t = useT();
   const prefs = useMonitorOverlayStore();
-  const current = monitorRefreshMs(prefs.refreshMs);
+  // Settings keeps these as two switches; the model split already includes Unsloth's share.
+  const memoryView: MemoryView = prefs.showModelBreakdown
+    ? "models"
+    : prefs.showUnslothShare
+      ? "unsloth"
+      : "total";
+  const refresh = (ms: number) => ({
+    value: String(ms),
+    label: (
+      <>
+        <span aria-hidden="true" className="tabular-nums">{ms / 1000}s</span>
+        <span className="sr-only">
+          {t("settings.resources.liveMonitor.refreshEvery", { seconds: ms / 1000 })}
+        </span>
+      </>
+    ),
+  });
+  const [first, second, ...rest] = MONITOR_REFRESH_OPTIONS_MS;
   return (
     <div className="flex flex-col gap-3" data-testid="floating-monitor-options">
       <OptionRow
@@ -340,39 +400,36 @@ function MonitorOptions({ onOpenSettings }: { onOpenSettings: () => void }) {
         checked={prefs.showDetails}
         onChange={prefs.setShowDetails}
       />
-      <OptionRow
-        label={t("settings.resources.liveMonitor.unslothShare")}
-        checked={prefs.showUnslothShare}
-        onChange={prefs.setShowUnslothShare}
+      <OptionChoice<MemoryView>
+        label={t("settings.resources.liveMonitor.memory")}
+        value={memoryView}
+        onChange={(view) => {
+          prefs.setShowUnslothShare(view !== "total");
+          prefs.setShowModelBreakdown(view === "models");
+        }}
+        options={[
+          { value: "total", label: <span className="truncate">{t("floatingPanels.monitor.memoryTotal")}</span> },
+          { value: "unsloth", label: <span className="truncate">{t("settings.resources.liveMonitor.unsloth")}</span> },
+          { value: "models", label: <span className="truncate">{t("floatingPanels.monitor.memoryByModel")}</span> },
+        ]}
       />
-      <OptionRow
-        label={t("settings.resources.liveMonitor.modelBreakdown")}
-        checked={prefs.showModelBreakdown}
-        onChange={prefs.setShowModelBreakdown}
+      <OptionChoice
+        label={t("settings.resources.liveMonitor.refreshRate")}
+        value={String(monitorRefreshMs(prefs.refreshMs))}
+        onChange={(ms) => prefs.setRefreshMs(Number(ms))}
+        options={[refresh(first), refresh(second), ...rest.map(refresh)]}
       />
-      <fieldset className="flex items-center justify-between gap-3 text-ui-12 leading-4 text-foreground">
-        <legend className="float-left">{t("settings.resources.liveMonitor.refreshRate")}</legend>
-        <div className="flex">
-          {MONITOR_REFRESH_OPTIONS_MS.map((ms) => (
-            <button
-              key={ms}
-              type="button"
-              aria-pressed={ms === current}
-              aria-label={t("settings.resources.liveMonitor.refreshEvery", { seconds: ms / 1000 })}
-              onClick={() => prefs.setRefreshMs(ms)}
-              className="rounded-full px-1.5 py-0.5 text-ui-11 tabular-nums text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-pressed:bg-muted aria-pressed:font-medium aria-pressed:text-foreground"
-            >
-              {ms / 1000}s
-            </button>
-          ))}
-        </div>
-      </fieldset>
       <button
         type="button"
         onClick={onOpenSettings}
-        className="self-start rounded text-ui-11 text-muted-foreground underline-offset-2 transition-colors hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="flex items-center justify-between gap-2 border-t border-border/60 pt-2.5 text-start text-ui-12 leading-4 text-muted-foreground transition-colors hover:text-foreground focus-visible:rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
-        {t("floatingPanels.monitor.moreSettings")}
+        <span className="min-w-0">{t("floatingPanels.monitor.moreSettings")}</span>
+        <HugeiconsIcon
+          icon={ChevronRightStandardIcon}
+          strokeWidth={1.75}
+          className="size-3.5 shrink-0"
+        />
       </button>
     </div>
   );
@@ -494,6 +551,13 @@ function FloatingMonitorPanel({
     useState<HTMLDivElement | null>(null);
   const cornerCard = useCornerCardFrameStore((state) => state.frame);
   const [optionsOpen, setOptionsOpen] = useState(false);
+  const optionsButtonRef = useRef<HTMLButtonElement>(null);
+  const backButtonRef = useRef<HTMLButtonElement>(null);
+  const showOptions = (open: boolean) => {
+    // Each button unmounts the other, so the focus has to be handed over.
+    flushSync(() => setOptionsOpen(open));
+    (open ? backButtonRef : optionsButtonRef).current?.focus({ preventScroll: true });
+  };
   const [scale, setScale] = useState(() => initialScale(uiSpaceScale));
   const scaleRef = useRef(scale);
   const uiSpaceScaleRef = useRef(uiSpaceScale);
@@ -849,7 +913,8 @@ function FloatingMonitorPanel({
         onKeyDown={(event) => {
           if (event.key !== "Escape" || event.defaultPrevented) return;
           event.preventDefault();
-          onClose();
+          if (optionsOpen) showOptions(false);
+          else onClose();
         }}
         style={
           layout
@@ -890,6 +955,22 @@ function FloatingMonitorPanel({
           />
         ))}
         <div className="flex items-center gap-1.5 pb-3">
+          {optionsOpen && (
+            <button
+              ref={backButtonRef}
+              type="button"
+              className={cn(ICON_BUTTON_CLASS, "-my-0.5 -ms-1.5 -me-0.5 text-muted-foreground")}
+              onClick={() => showOptions(false)}
+              title={t("floatingPanels.monitor.back")}
+              aria-label={t("floatingPanels.monitor.back")}
+            >
+              <HugeiconsIcon
+                icon={ChevronLeftStandardIcon}
+                strokeWidth={1.75}
+                className="size-4"
+              />
+            </button>
+          )}
           <div
             data-testid="floating-monitor-drag-handle"
             // biome-ignore lint/a11y/useSemanticElements: a pointer-captured drag grip, not a pressable control.
@@ -906,15 +987,19 @@ function FloatingMonitorPanel({
             onKeyDown={(event) => void nudge(event)}
             className="flex min-w-0 flex-1 touch-none cursor-grab items-center gap-1.5 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing"
           >
-            <HugeiconsIcon
-              icon={ActivityIcon}
-              strokeWidth={1.75}
-              className="size-[calc(15px*var(--ui-space-scale,1))] shrink-0 text-muted-foreground"
-            />
+            {!optionsOpen && (
+              <HugeiconsIcon
+                icon={ActivityIcon}
+                strokeWidth={1.75}
+                className="size-[calc(15px*var(--ui-space-scale,1))] shrink-0 text-muted-foreground"
+              />
+            )}
             <span className="min-w-0 truncate text-ui-12p5 font-semibold text-foreground">
-              {t("settings.resources.liveMonitor.title")}
+              {optionsOpen
+                ? t("floatingPanels.monitor.options")
+                : t("settings.resources.liveMonitor.title")}
             </span>
-            {stale && (
+            {stale && !optionsOpen && (
               <span
                 className="min-w-0 truncate text-ui-11 text-muted-foreground"
                 aria-live="polite"
@@ -925,29 +1010,29 @@ function FloatingMonitorPanel({
             )}
           </div>
           <div className="-my-0.5 -mr-1.5 flex shrink-0 items-center">
-            <button
-              type="button"
-              className={cn(ICON_BUTTON_CLASS, "text-muted-foreground")}
-              onClick={onOpenPage}
-              title={t("floatingPanels.monitor.openPage")}
-              aria-label={t("floatingPanels.monitor.openPage")}
-            >
-              <HugeiconsIcon icon={ArrowUpRight01Icon} strokeWidth={1.75} className="size-3.5" />
-            </button>
-            <button
-              type="button"
-              className={cn(ICON_BUTTON_CLASS, "text-muted-foreground aria-pressed:text-foreground")}
-              onClick={() => setOptionsOpen((open) => !open)}
-              aria-pressed={optionsOpen}
-              title={t("floatingPanels.monitor.options")}
-              aria-label={t("floatingPanels.monitor.options")}
-            >
-              <HugeiconsIcon
-                icon={Settings01Icon}
-                strokeWidth={1.75}
-                className="size-3.5"
-              />
-            </button>
+            {!optionsOpen && (
+              <>
+                <button
+                  type="button"
+                  className={cn(ICON_BUTTON_CLASS, "text-muted-foreground")}
+                  onClick={onOpenPage}
+                  title={t("floatingPanels.monitor.openPage")}
+                  aria-label={t("floatingPanels.monitor.openPage")}
+                >
+                  <HugeiconsIcon icon={ArrowUpRight01Icon} strokeWidth={1.75} className="size-3.5" />
+                </button>
+                <button
+                  ref={optionsButtonRef}
+                  type="button"
+                  className={cn(ICON_BUTTON_CLASS, "text-muted-foreground")}
+                  onClick={() => showOptions(true)}
+                  title={t("floatingPanels.monitor.options")}
+                  aria-label={t("floatingPanels.monitor.options")}
+                >
+                  <HugeiconsIcon icon={Settings01Icon} strokeWidth={1.75} className="size-3.5" />
+                </button>
+              </>
+            )}
             <button
               type="button"
               className={cn(ICON_BUTTON_CLASS, "text-muted-foreground")}
@@ -967,7 +1052,13 @@ function FloatingMonitorPanel({
             className={cn("flex flex-col gap-3 transition-opacity", stale && !optionsOpen && "opacity-50")}
           >
             {optionsOpen ? (
-              <MonitorOptions onOpenSettings={onOpenSettings} />
+              <MonitorOptions
+                onOpenSettings={() => {
+                  // Settings has the same controls, so the card goes back to previewing them.
+                  showOptions(false);
+                  onOpenSettings();
+                }}
+              />
             ) : (
               <>
                 {showSpeed && <ModelSection />}
@@ -1335,7 +1426,9 @@ export function FloatingMonitor() {
             useSettingsDialogStore.getState().closeDialog();
             void navigate({ to: "/monitor" });
           }}
-          onOpenSettings={() => useSettingsDialogStore.getState().openDialog("resources")}
+          onOpenSettings={() => useSettingsDialogStore.getState().openDialog("resources", {
+              scrollTarget: "resources-floating-window",
+            })}
         />
       )}
     </AnimatePresence>

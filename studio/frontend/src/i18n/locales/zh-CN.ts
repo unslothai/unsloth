@@ -7432,6 +7432,9 @@ export const zhCN = {
       generating: "正在生成",
       lastReply: "上一条回复",
       ready: "就绪",
+      back: "返回读数",
+      memoryTotal: "总计",
+      memoryByModel: "按模型",
     },
   },
   projectsPage: {

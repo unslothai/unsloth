@@ -7645,6 +7645,9 @@ export const he = {
       generating: "מייצר",
       lastReply: "התשובה האחרונה",
       ready: "מוכן",
+      back: "חזרה לקריאות",
+      memoryTotal: "סך הכול",
+      memoryByModel: "לפי מודל",
     },
   },
   projectsPage: {

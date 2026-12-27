@@ -7678,6 +7678,9 @@ export const th = {
       generating: "กำลังสร้าง",
       lastReply: "คำตอบล่าสุด",
       ready: "พร้อม",
+      back: "กลับไปที่ค่าที่วัดได้",
+      memoryTotal: "รวม",
+      memoryByModel: "ตามโมเดล",
     },
   },
   projectsPage: {

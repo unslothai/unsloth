@@ -7994,6 +7994,9 @@ export const uk = {
       generating: "Генерування",
       lastReply: "Остання відповідь",
       ready: "Готово",
+      back: "Назад до показників",
+      memoryTotal: "Усього",
+      memoryByModel: "Моделі",
     },
   },
   projectsPage: {

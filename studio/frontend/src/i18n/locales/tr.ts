@@ -7947,6 +7947,9 @@ export const tr = {
       generating: "Üretiyor",
       lastReply: "Son yanıt",
       ready: "Hazır",
+      back: "Ölçümlere dön",
+      memoryTotal: "Toplam",
+      memoryByModel: "Modele göre",
     },
   },
   projectsPage: {

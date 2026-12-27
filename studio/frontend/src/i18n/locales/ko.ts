@@ -7523,6 +7523,9 @@ export const ko = {
       generating: "생성 중",
       lastReply: "마지막 응답",
       ready: "준비됨",
+      back: "측정값으로 돌아가기",
+      memoryTotal: "전체",
+      memoryByModel: "모델별",
     },
   },
   projectsPage: {

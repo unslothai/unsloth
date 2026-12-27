@@ -7620,6 +7620,9 @@ export const en = {
       generating: "Generating",
       lastReply: "Last reply",
       ready: "Ready",
+      back: "Back to readings",
+      memoryTotal: "Total",
+      memoryByModel: "By model",
     },
   },
   projectsPage: {

@@ -7802,6 +7802,9 @@ export const sv = {
       generating: "Genererar",
       lastReply: "Senaste svaret",
       ready: "Redo",
+      back: "Tillbaka till mätvärden",
+      memoryTotal: "Totalt",
+      memoryByModel: "Per modell",
     },
   },
   projectsPage: {

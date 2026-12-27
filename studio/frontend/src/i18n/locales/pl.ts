@@ -8004,6 +8004,9 @@ export const pl = {
       generating: "Generowanie",
       lastReply: "Ostatnia odpowiedź",
       ready: "Gotowy",
+      back: "Wróć do odczytów",
+      memoryTotal: "Łącznie",
+      memoryByModel: "Wg modelu",
     },
   },
   projectsPage: {

@@ -8006,6 +8006,9 @@ export const nl = {
       generating: "Genereren",
       lastReply: "Laatste antwoord",
       ready: "Gereed",
+      back: "Terug naar metingen",
+      memoryTotal: "Totaal",
+      memoryByModel: "Per model",
     },
   },
   projectsPage: {

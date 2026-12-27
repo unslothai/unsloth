@@ -7954,6 +7954,9 @@ export const id = {
       generating: "Menghasilkan",
       lastReply: "Balasan terakhir",
       ready: "Siap",
+      back: "Kembali ke pembacaan",
+      memoryTotal: "Total",
+      memoryByModel: "Per model",
     },
   },
   projectsPage: {

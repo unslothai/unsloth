@@ -7557,6 +7557,9 @@ export const ar = {
       generating: "جارٍ التوليد",
       lastReply: "آخر رد",
       ready: "جاهز",
+      back: "العودة إلى القراءات",
+      memoryTotal: "الإجمالي",
+      memoryByModel: "حسب النموذج",
     },
   },
   projectsPage: {

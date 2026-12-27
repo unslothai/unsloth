@@ -7654,6 +7654,9 @@ export const fr = {
       generating: "Génération",
       lastReply: "Dernière réponse",
       ready: "Prêt",
+      back: "Retour aux mesures",
+      memoryTotal: "Total",
+      memoryByModel: "Par modèle",
     },
   },
   projectsPage: {

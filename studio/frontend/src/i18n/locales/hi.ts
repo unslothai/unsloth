@@ -7572,6 +7572,9 @@ export const hi = {
       generating: "जनरेट कर रहा है",
       lastReply: "पिछला जवाब",
       ready: "तैयार",
+      back: "रीडिंग पर वापस जाएँ",
+      memoryTotal: "कुल",
+      memoryByModel: "मॉडल",
     },
   },
   projectsPage: {

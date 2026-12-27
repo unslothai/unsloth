@@ -7590,6 +7590,9 @@ export const ru = {
       generating: "Генерация",
       lastReply: "Последний ответ",
       ready: "Готово",
+      back: "Назад к показаниям",
+      memoryTotal: "Всего",
+      memoryByModel: "Модели",
     },
   },
   projectsPage: {

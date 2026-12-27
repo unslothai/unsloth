@@ -8042,6 +8042,9 @@ export const es419 = {
       generating: "Generando",
       lastReply: "Última respuesta",
       ready: "Listo",
+      back: "Volver a las lecturas",
+      memoryTotal: "Total",
+      memoryByModel: "Por modelo",
     },
   },
   projectsPage: {

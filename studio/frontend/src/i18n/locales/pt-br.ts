@@ -7593,6 +7593,9 @@ export const ptBR = {
       generating: "Gerando",
       lastReply: "Última resposta",
       ready: "Pronto",
+      back: "Voltar às leituras",
+      memoryTotal: "Total",
+      memoryByModel: "Por modelo",
     },
   },
   projectsPage: {

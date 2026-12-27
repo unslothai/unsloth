@@ -7633,6 +7633,9 @@ export const it = {
       generating: "Generazione",
       lastReply: "Ultima risposta",
       ready: "Pronto",
+      back: "Torna alle letture",
+      memoryTotal: "Totale",
+      memoryByModel: "Per modello",
     },
   },
   projectsPage: {
