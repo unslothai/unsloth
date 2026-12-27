@@ -3799,15 +3799,10 @@ def _vulkan_card_free_mib(
     return min(int(row["free_mib"]), max(0, spare) + own), None
 
 
-def _igpu_encoder_on_gpu() -> bool:
-    """Windows: 3 to 4 GB more of the RAM left to it stay free at the same speed. Linux: small pictures got slower."""
-    return sys.platform == "win32"
-
-
 def _igpu_resident_flags(binary: Optional[str]) -> tuple[str, ...]:
-    """Decodes in tiles, as with the offload: a 2048 px picture in one piece was slower and took 6 GB more RAM."""
-    flags = () if _igpu_encoder_on_gpu() else _SHARED_GPU_FLAGS
-    flags += (sd_cpp_args_mod.LEGACY_DIFFUSION_FA,)
+    """The offload's plan without its copies: an encoder on the GPU changes the picture, and a 2048 px decode in one
+    piece took 6 GB of the RAM left to Windows."""
+    flags = (*_SHARED_GPU_FLAGS, sd_cpp_args_mod.LEGACY_DIFFUSION_FA)
     if not sd_cpp_args_mod.sd_cpp_vae_tile_size_in_pixels(binary):
         return flags
     return (*flags, "--vae-tiling", "--vae-tile-size", str(sd_cpp_args_mod.GPU_VAE_TILE_SIZES[0]))
@@ -3820,24 +3815,19 @@ def _igpu_reserved_holds_model(files: Any, binary: Optional[str]) -> bool:
     if row is None or not row.get("is_igpu"):
         return False
     from core.inference.diffusion_memory import _user_budget_reserve_mib
-    from core.inference.sd_cpp_multigpu import TEXT_ENCODER_FIELDS, file_mib
+    from core.inference.sd_cpp_multigpu import file_mib
 
     # A lowered VRAM Budget keeps the offload that can enforce it.
-    if _user_budget_reserve_mib(reserved) > 0:
+    if _user_budget_reserve_mib(reserved) > 0 or not sd_cpp_args_mod.sd_cpp_supports_flag(
+        binary, "--params-backend"
+    ):
         return False
     dit = file_mib(getattr(files, "diffusion_model", None))
-    if not dit:
-        return False
     weights = dit + file_mib(getattr(files, "vae", None))
-    if _igpu_encoder_on_gpu():
-        weights += sum(file_mib(getattr(files, f, None)) for f in TEXT_ENCODER_FIELDS)
-    else:
-        spare = _offload_host_spare_mib(files)
-        if spare is None or spare + weights < 0:
-            return False  # the text encoder does not fit the RAM
-        if not sd_cpp_args_mod.sd_cpp_supports_flag(binary, "--params-backend"):
-            return False
     free = _igpu_reserved_free_mib(row, reserved)
+    spare = _offload_host_spare_mib(files)
+    if not dit or spare is None or spare + weights < 0:
+        return False  # the text encoder does not fit the RAM
     fits = weights + _IGPU_RESIDENT_ROOM_MIB <= free
     logger.info(
         "sd_cpp.placement: %s MiB of weights %s the %s MiB free in the GPU's own %s MiB",
