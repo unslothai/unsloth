@@ -13540,7 +13540,7 @@ _INKLING_RESIDENT_N_UBATCH = 1024
 # Measured on Qwen4-35B-A3B only; other qwen4exp sizes inherit it.
 _QWEN4_RESIDENT_N_UBATCH = 2048
 _QWEN4_SPARK_WIN_N_UBATCH = 4096
-# Same PC, prompts of Qwen3.6-35B-A3B +24 to 25%. Under 5%: gpt-oss-20b, Gemma-4-26B, Qwen3.5-9B.
+# Same PC: Qwen3.6-35B-A3B prompts +24-25%; gpt-oss-20b, Gemma-4-26B, Qwen3.5-9B under 5%.
 _SPARK_WIN_RESIDENT_UBATCH = {
     "qwen35moe": (4096, "Qwen3.6", "UNSLOTH_QWEN36_UBATCH"),
 }
