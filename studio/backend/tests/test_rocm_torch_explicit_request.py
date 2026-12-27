@@ -7,6 +7,7 @@ import importlib.util
 import os
 import subprocess
 import sys
+import tempfile
 import types
 from pathlib import Path
 
@@ -140,10 +141,28 @@ def _clean_env(extra: "dict | None" = None) -> dict:
     return env
 
 
+def _run_bash(
+    script: str,
+    *args: str,
+    env: "dict | None" = None,
+) -> subprocess.CompletedProcess[str]:
+    # System32 bash is a WSL launcher, and the lifted functions can exceed Windows' argv limit.
+    bash = Path(os.environ["ProgramFiles"]) / "Git/bin/bash.exe" if os.name == "nt" else "bash"
+    with tempfile.TemporaryFile() as source:
+        source.write(script.encode("utf-8"))
+        source.seek(0)
+        return subprocess.run(
+            [bash, "-s", "--", *args],
+            stdin = source,
+            capture_output = True,
+            text = True,
+            encoding = "utf-8",
+            env = env or _clean_env(),
+        )
+
+
 def _bash(script: str, *, env: "dict | None" = None) -> str:
-    out = subprocess.run(
-        ["bash", "-c", script], capture_output = True, text = True, env = env or _clean_env()
-    )
+    out = _run_bash(script, env = env)
     assert out.returncode == 0, out.stderr
     return out.stdout.strip()
 
@@ -214,12 +233,7 @@ def _index_url_run(env: str, stubs: str) -> "subprocess.CompletedProcess[str]":
             f"{env} get_torch_index_url",
         ]
     )
-    return subprocess.run(
-        ["bash", "-c", script],
-        capture_output = True,
-        text = True,
-        env = _clean_env(),
-    )
+    return _run_bash(script)
 
 
 _MIXED_HOST = "\n".join(
@@ -343,7 +357,7 @@ def _nvidia_wins(env: str, stubs: str) -> bool:
             f"{env} _nvidia_gpu_wins_over_amd && echo NVIDIA || echo AMD",
         ]
     )
-    out = subprocess.run(["bash", "-c", script], capture_output = True, text = True, env = _clean_env())
+    out = _run_bash(script)
     assert out.stdout.strip() in ("NVIDIA", "AMD"), out
     return out.stdout.strip() == "NVIDIA"
 
@@ -1897,7 +1911,7 @@ def _bad_arch_verdict(
     env = _clean_env({"UNSLOTH_FORCE_ROCM_TORCH": request})
     if declared:
         env["UNSLOTH_ROCM_GFX_ARCH"] = declared
-    out = subprocess.run(["bash", "-c", script], capture_output = True, text = True, env = env)
+    out = _run_bash(script, env = env)
     return (out.stdout.strip().splitlines() or [""])[-1]
 
 
@@ -2207,12 +2221,7 @@ def test_an_escaped_mask_is_not_decoded_into_an_ordinal(stack):
     script = "\n".join(
         [_shell_function("_amd_mask_survivors"), 'printf "%s" "$(_amd_mask_survivors "$1" "$2")"']
     )
-    out = subprocess.run(
-        ["bash", "-c", script, "_", "gfx1010\ngfx1100", "\\061"],
-        capture_output = True,
-        text = True,
-        env = _clean_env(),
-    )
+    out = _run_bash(script, "gfx1010\ngfx1100", "\\061")
     assert out.returncode == 0, out.stderr
     assert out.stdout == "", f"an escaped ordinal resolved a device: {out.stdout!r}"
     os.environ["HIP_VISIBLE_DEVICES"] = "\\061"
@@ -2226,12 +2235,7 @@ def test_a_plain_ordinal_still_selects_its_device(stack):
     script = "\n".join(
         [_shell_function("_amd_mask_survivors"), 'printf "%s" "$(_amd_mask_survivors "$1" "$2")"']
     )
-    out = subprocess.run(
-        ["bash", "-c", script, "_", "gfx1010\ngfx1100", "1"],
-        capture_output = True,
-        text = True,
-        env = _clean_env(),
-    )
+    out = _run_bash(script, "gfx1010\ngfx1100", "1")
     assert out.returncode == 0, out.stderr
     assert out.stdout == "gfx1100", out.stdout
 
