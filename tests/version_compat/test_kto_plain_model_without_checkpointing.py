@@ -40,7 +40,7 @@ def _gradients(tmp_path):
                     seen[name] = param.grad.detach().clone()
 
     model, tok = _load_plain()
-    # A model of the user's own: the fake for_training of the helper would skip Unsloth's setup for it.
+    # A user's own model: the helper's fake for_training would skip Unsloth's setup.
     del model.for_training, model.for_inference
     torch.manual_seed(3407)
     model = peft.get_peft_model(model, peft.LoraConfig(r = 4, target_modules = ["q_proj", "v_proj"]))

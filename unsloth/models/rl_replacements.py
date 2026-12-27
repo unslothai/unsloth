@@ -13881,7 +13881,7 @@ class _unsloth_no_grad_pass(torch.no_grad):
 
 
 def kto_trainer_kl_pass_keeps_lora_grads(function_name, function):
-    # Appended last: the patches above match TRL's own text. No training pass follows the ones skipped here.
+    # Must run last: earlier patches match TRL's own text. No training pass follows the ones skipped here.
     if function_name in (
         "compute_reference_log_probs",
         "compute_ref_log_probs",
