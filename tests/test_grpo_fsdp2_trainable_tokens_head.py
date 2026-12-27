@@ -51,7 +51,7 @@ def _model():
     return model
 
 
-def _worker(rank, port):
+def _worker(rank, port, head_unit):
     import torch.distributed as dist
     from torch.distributed.device_mesh import init_device_mesh
     from torch.distributed.fsdp import fully_shard
@@ -65,6 +65,9 @@ def _worker(rank, port):
         model = _model()
         mesh = init_device_mesh("cpu", (2,))
         fully_shard(model.get_base_model().model.layers[0], mesh = mesh)
+        if head_unit:
+            base = model.get_base_model()
+            fully_shard([base.model.norm, base.lm_head], mesh = mesh)
         fully_shard(model, mesh = mesh)
         assert _head_hooked()(model) == _head_hooked()(plain)
         assert torch.equal(
@@ -75,7 +78,8 @@ def _worker(rank, port):
         dist.destroy_process_group()
 
 
-def test_the_head_check_works_on_a_sharded_model():
+@pytest.mark.parametrize("head_unit", [False, True], ids = ["native", "accelerate"])
+def test_the_head_check_works_on_a_sharded_model(head_unit):
     pytest.importorskip("transformers")
     pytest.importorskip("peft")
     import torch.distributed as dist
@@ -83,4 +87,4 @@ def test_the_head_check_works_on_a_sharded_model():
 
     if not dist.is_available() or not dist.is_gloo_available():
         pytest.skip("gloo backend unavailable")
-    mp.spawn(_worker, args = (free_port(),), nprocs = 2, join = True)
+    mp.spawn(_worker, args = (free_port(), head_unit), nprocs = 2, join = True)

@@ -8089,11 +8089,11 @@ def _unsloth_grpo_head_hooked(model):
         return False
     if not isinstance(head, torch.nn.Module):
         return False
-    if type(head).__name__ == "TrainableTokensWrapper" and callable(
-        getattr(model, "unshard", None)
-    ):
+    if isinstance(getattr(head, "token_adapter", None), torch.nn.Module):
         # Its `.weight` writes the trained rows into a copy of the table, which fails on an FSDP2 shard.
-        model.unshard()
+        for _unit in (model, head):  # accelerate shards the head outside the root's unit
+            if callable(getattr(_unit, "unshard", None)):
+                _unit.unshard()
     weight = getattr(head, "unsloth_scoring_weight", lambda: getattr(head, "weight", None))()
     # accelerate keeps it in RAM or on disk and loads it for the head's own call only.
     if isinstance(weight, torch.Tensor) and weight.device.type == "meta":
