@@ -13576,6 +13576,9 @@ _QWEN4_10GB_UBATCH_MAX_LINK_GBPS = 15.76
 _QWEN4_4090_UBATCH_ENV = "UNSLOTH_QWEN4_4090_UBATCH"
 _QWEN4_4090_UBATCH_MIN_KEPT = 0.88
 _QWEN4_4090_UBATCH_FREE_MIB = (22 * 1024, 23552)
+# At 233,728 tokens 8-bit K/V takes 2048 to 0.870 of the experts.
+_QWEN4_4090_PICKED_Q8_MIN_KEPT = 0.86
+_QWEN4_4090_PICKED_Q8_FREE_MIB = (23552, 24200)
 # Not by compute capability: an RTX 4500 Ada shares it and was not timed.
 _QWEN4_4090_UBATCH_GPU_RE = re.compile(r"\brtx 4090$")
 
@@ -17391,6 +17394,42 @@ def _spec_verifies_three_rows(cmd: Sequence[str], env: Mapping[str, str]) -> boo
     return depth == 2
 
 
+_DFLASH_COPY_DRAFTS_ENV = "LLAMA_DFLASH2_P_CUM"
+_DFLASH_COPY_DRAFTS = "2:1e-6,7:0.8"
+_DFLASH_COPY_DRAFTS_N_MAX = 7
+
+
+def _dflash_beside_moe_cache(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """DFlash2 alone with the drafts Studio picks, all experts in RAM or on the card. A restart may repeat the raised count."""
+    return (
+        _accumulated_spec_types(cmd, env) == {"draft-dflash"}
+        # Not timed while a PC with too little RAM reads experts from the disk.
+        and _extra_args_device(cmd, frozenset({"--load-mode"})) == "none"
+        and _extra_args_spec_draft_n_max(cmd)
+        in (_DFLASH_DRAFT_N_MAX_SPILLED, _DFLASH_COPY_DRAFTS_N_MAX)
+        and "--spec-draft-adaptive" not in cmd
+        and not str(os.environ.get(_DFLASH_DRAFT_N_MAX_ENV) or "").strip()
+        # llama.cpp aborts unless n_ubatch > n_max + 1; _raise_rs_keep_tail_batch ran with the lower count.
+        and _launched_batch_sizes(cmd, env, None, causal = False)[1] >= _DFLASH_COPY_DRAFTS_N_MAX + 2
+        and _moe_cache_on(cmd, env)
+    )
+
+
+def _dflash_copy_drafts_argv(cmd: Sequence[str], env: Mapping[str, str]) -> list[str]:
+    """The rule ends every draft itself, so the launch must allow its longest one."""
+    out = list(cmd)
+    if (
+        env.get(_DFLASH_COPY_DRAFTS_ENV) == _DFLASH_COPY_DRAFTS
+        and _DFLASH_COPY_DRAFTS_ENV not in os.environ
+        and _extra_args_spec_draft_n_max(cmd) == _DFLASH_DRAFT_N_MAX_SPILLED
+    ):
+        flags = ("--spec-draft-n-max", "--draft-max")
+        at = [i for i in range(len(out) - 1) if out[i] in flags]
+        if at:
+            out[at[-1] + 1] = str(_DFLASH_COPY_DRAFTS_N_MAX)
+    return out
+
+
 def _moe_cache_on_mtp(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _moe_cache_on(cmd, env) and _extra_args_requests_mtp(cmd, env)
 
@@ -17486,6 +17525,7 @@ _KV_LEND_FREE_MIB_8 = (6656, 8192)
 _KV_LEND_FREE_MIB_16 = (15 * 1024, 17 * 1024)
 _KV_LEND_FREE_MIB_24 = (22 * 1024, 24 * 1024)
 _FREE_MIB_16_DESKTOP = (14848, _KV_LEND_FREE_MIB_16[0])
+_FREE_MIB_T4 = (14 * 1024, _KV_LEND_FREE_MIB_16[0])
 _FREE_MIB_16_WINDOWS_DESKTOP = (14999, _KV_LEND_FREE_MIB_16[0])
 _FREE_MIB_12_DESKTOP = (11136, 11520)
 # Builds not logging this can abort or fail all later requests if KV grows on a full card or with an MTP draft.
@@ -18552,6 +18592,19 @@ _PROMPT_FREE_FLOORS = (
         fit_target = 608,
         beside = "LLAMA_MOE_PROMPT_CHAIN",
         cuda_sms = frozenset({89}),
+    ),
+    # Not for the mapped launch without a drafter (Kaggle): it read prompts 15% slower.
+    *(
+        _PromptFreeFloor(
+            _QWEN4_ARCHS,
+            _QWEN4_LONG_CTX_QUANTS[0],
+            _FREE_MIB_T4,
+            288,
+            launch = (65536, 1024, kv, "draft-mtp"),
+            pinned = True,
+            cuda_sms = frozenset({75}),
+        )
+        for kv in ("f16", "q8_0")
     ),
     # A floor of 296 read prompts 2.5% slower.
     _PromptFreeFloor(
@@ -20457,6 +20510,21 @@ _PIN_OPT_INS = (
         None,
         backends = frozenset({"cuda", "rocm"}),
         when = _projector_on_cpu,
+    ),
+    # Two draft lengths: 7 tokens while the drafter is sure, as in copied text, else 2. Against always 3 with Qwen4
+    # UD-Q4_K_XL (greedy): copied text +30 to +39% on an RTX 3090 and an RTX 4090, new text +5.5% and +1.8%, prompts
+    # the same. At the fullest 406 instead of 484 MiB and 296 instead of 288 MiB stay free.
+    _PinOptIn(
+        _DFLASH_COPY_DRAFTS_ENV,
+        "UNSLOTH_DFLASH_COPY_DRAFTS",
+        _LLAMA_COMMON_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _dflash_beside_moe_cache,
+        # On Windows new text was 2% slower (RTX 5090 held to 24 GB).
+        host = _x86_64_linux,
+        value = _DFLASH_COPY_DRAFTS,
+        free_mib = _KV_LEND_FREE_MIB_24,
+        cuda_sms = frozenset({86, 89}),
     ),
 )
 
@@ -23092,6 +23160,7 @@ class LlamaCppBackend:
         # As requested, not resolved (auto may resolve to draft-mtp).
         self._requested_spec_mode: Optional[str] = None
         self._spec_draft_n_max: Optional[int] = None
+        self._draft_count_set = False
         self._n_layers: Optional[int] = None
         # Leading dense-layer count offsets --n-cpu-moe, which counts from layer 0.
         self._n_experts: Optional[int] = None
@@ -28720,6 +28789,7 @@ class LlamaCppBackend:
         gpu_indices,
         tensor_parallel: bool,
         binary: Optional[str],
+        picked_q8: bool = False,
         env: Optional[Mapping[str, str]] = None,
     ) -> bool:
         if (
@@ -28733,7 +28803,7 @@ class LlamaCppBackend:
         ):
             return False
         idx, free = detected_gpus[0]
-        low, high = _QWEN4_4090_UBATCH_FREE_MIB
+        low, high = _QWEN4_4090_PICKED_Q8_FREE_MIB if picked_q8 else _QWEN4_4090_UBATCH_FREE_MIB
         return (
             low < (free or 0) <= high
             and self._mtp_draft_gpu_backend(binary) == "cuda"
@@ -45258,6 +45328,17 @@ class LlamaCppBackend:
             )
         if _pin_backend() == "vulkan" and not self._vulkan_card_is_radeon(cmd[0]):
             rows = tuple(r for r in rows if r not in _QWEN4_VULKAN_ROOM_PINS)
+        if (
+            getattr(self, "_draft_count_set", False)
+            or getattr(self, "_spec_draft_n_max", None) is not None
+            or _extra_args_spec_draft_n_max(user_args or ()) is not None
+            or (
+                _arch in _QWEN4_ARCHS
+                and not self._is_qwen4_model(_last_flag_value(cmd, frozenset({"-m", "--model"})))
+            )
+        ):
+            # The user asked for this many drafts, or it is Flash Next, which was not measured.
+            rows = tuple(r for r in rows if r.env != _DFLASH_COPY_DRAFTS_ENV)
         _set = _pin_opt_in_env(
             cmd,
             _env,
@@ -45532,6 +45613,7 @@ class LlamaCppBackend:
         _pin_env = self._pin_opt_in_spawn_env(cmd, env, child_gpu_physical_ids, user_args = user_args)
         if _pin_env is not None:
             env = _pin_env
+        cmd = _dflash_copy_drafts_argv(cmd, env)
         _fp4_env = self._fp4_act_prec_spawn_env(cmd, env, child_gpu_physical_ids)
         if _fp4_env is not None:
             env = _fp4_env
@@ -45710,6 +45792,11 @@ class LlamaCppBackend:
         _kv_named = cache_type_kv
         speculative_type = intent.speculative_type
         spec_draft_n_max = intent.spec_draft_n_max
+        # Auto's trial plans without the user's draft count, but must not launch or compare another one.
+        self._draft_count_set = (
+            spec_draft_n_max is not None
+            or _extra_args_spec_draft_n_max(intent.extra_args) is not None
+        )
         if _as_auto_trial and _as_auto_try.auto_draft:
             speculative_type, spec_draft_n_max = None, None
         tensor_parallel = intent.tensor_parallel
@@ -45857,6 +45944,7 @@ class LlamaCppBackend:
             _spilled_ctx_floor: Optional[int] = None
             _spilled_moe_ctx_at: Optional[Callable[[], int]] = None
             _one_key_ctx: tuple[int, int] = (0, 0)
+            _q8_like_auto = False
             _spill_mtp_share: Optional[float] = None
             _spill_cache_cap: dict[str, Any] = {}
             # Per KV type ("f16" / "q8_0"): whether the cache cap reached its context floor below the share.
@@ -51176,6 +51264,17 @@ class LlamaCppBackend:
                     if getattr(self, "_qsa_compact", False) and _experts_spill:
                         self._qsa_compact = False
                         self._moe_reduce_inplace = False
+                    _q8_like_auto = _requested_kv_type(
+                        intent.cache_type_kv
+                    ) == "q8_0" and self._qwen4_4090_keeps_ubatch_2048(
+                        architecture = self._architecture,
+                        model_path = model_path,
+                        detected_gpus = _detected_gpus,
+                        gpu_indices = gpu_indices,
+                        tensor_parallel = tensor_parallel,
+                        binary = binary,
+                        picked_q8 = True,
+                    )
                     _one_key_ok = bool(
                         _experts_spill
                         and not explicit_ctx
@@ -51877,7 +51976,10 @@ class LlamaCppBackend:
                                             if (
                                                 _one_key_ok
                                                 and not quiet
-                                                and (cache_type_kv or "f16") == "f16"
+                                                and (
+                                                    (cache_type_kv or "f16") == "f16"
+                                                    or _q8_like_auto
+                                                )
                                                 and _cache_share
                                                 <= _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA
                                             ):
@@ -54491,11 +54593,22 @@ class LlamaCppBackend:
                             # MTP is worth more decode than the raise, so never take it below its floor.
                             if after is None:
                                 return False
-                            if _spill_edge_asked and ub <= _spill_edge_plan.ubatch:
+                            # Only timed with two chats, so a four-chat plan may not inherit it from the two-chat one.
+                            _q8_untimed = _q8_like_auto and n_parallel > _CARD24_ONE_KEY_MAX_SLOTS
+                            if (
+                                _spill_edge_asked
+                                and ub <= _spill_edge_plan.ubatch
+                                and not (_q8_untimed and ub == _MOE_SPILL_N_UBATCH)
+                            ):
                                 return True
                             kept = (
                                 _MOE_SPILL_CACHE_PARTIAL_MIN_KEPT
                                 if ub == min(_MOE_SPILL_PARTIAL_N_UBATCHES, default = 0)
+                                else _QWEN4_4090_PICKED_Q8_MIN_KEPT
+                                if ub == _MOE_SPILL_N_UBATCH
+                                and _block_draft_path
+                                and _q8_like_auto
+                                and not _q8_untimed
                                 else _QWEN4_4090_UBATCH_MIN_KEPT
                                 if ub == _MOE_SPILL_N_UBATCH
                                 and _block_draft_path
@@ -55120,7 +55233,9 @@ class LlamaCppBackend:
                         and str(n_ubatch) == _CARD24_DFLASH_UBATCH
                     ):
                         self._qsa_pool_inplace = True
-                        effective_ctx = _one_key_ctx[1]
+                        # Picked 8-bit K/V was timed at its own context, where the saved memory stays free.
+                        if not _q8_like_auto:
+                            effective_ctx = _one_key_ctx[1]
                         max_available_ctx = max(max_available_ctx or 0, effective_ctx)
                         logger.info(
                             "Auto context %d -> %d tokens: Qwen4's index keeps one key per token (%s=off keeps two).",
@@ -63616,6 +63731,7 @@ class LlamaCppBackend:
                         )
                         if _pin_oi_env is not None:
                             _attempt_env = _pin_oi_env
+                        _spawn_argv = _dflash_copy_drafts_argv(_spawn_argv, _attempt_env)
                         _fp4_env = self._fp4_act_prec_spawn_env(
                             _spawn_argv,
                             _attempt_env,

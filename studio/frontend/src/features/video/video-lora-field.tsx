@@ -24,6 +24,7 @@ export function VideoLoraField({
   reloadNeeded,
   strengthOnly = false,
   suggested,
+  mayStay = false,
   reloadDisabled,
   onReload,
 }: {
@@ -34,6 +35,7 @@ export function VideoLoraField({
   reloadNeeded: boolean;
   strengthOnly?: boolean;
   suggested?: string | null;
+  mayStay?: boolean;
   reloadDisabled: boolean;
   onReload: () => void;
 }) {
@@ -52,7 +54,8 @@ export function VideoLoraField({
         <span className="text-xs font-medium text-muted-foreground">LoRAs</span>
         <InfoHint>
           Adapters trained for this model. Most models merge them into their weights when they load,
-          so a change loads the model again. 1.0 is the full effect, 0 leaves it out.
+          so a change loads the model again; MiniMax-H3 can often keep the model. 1.0 is the full
+          effect, 0 leaves it out.
         </InfoHint>
       </div>
       <div className="space-y-2">
@@ -151,7 +154,9 @@ export function VideoLoraField({
             <span>
               {strengthOnly
                 ? "This change is not applied yet. The model stays loaded."
-                : "LoRAs are merged at load. Reload to apply this selection."}
+                : mayStay
+                  ? "This change is not applied yet. The model stays loaded if these LoRAs fit, and loads again if not."
+                  : "LoRAs are merged at load. Reload to apply this selection."}
             </span>
             <Button
               type="button"
@@ -162,7 +167,7 @@ export function VideoLoraField({
               onClick={onReload}
             >
               <HugeiconsIcon icon={Refresh01Icon} className="size-3.5" />
-              {strengthOnly ? "Apply" : "Reload to apply"}
+              {strengthOnly || mayStay ? "Apply" : "Reload to apply"}
             </Button>
           </div>
         )}

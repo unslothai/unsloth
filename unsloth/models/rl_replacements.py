@@ -1270,6 +1270,21 @@ def rl_trainer_drop_trainer_reference(call_args, extra_args):
     return "_unsloth_drop_trainer_reference(model)\n" if "model" in call_args else ""
 
 
+def preference_trainer_private_reference_scores(function_name, function):
+    """Every rank reads the scores, so the first rank of each distinct cache path must write them, not just rank 0."""
+    if function_name != "_precompute_ref_logps" or "Dataset.from_file(cache_file)" not in function:
+        return function
+    if "cache_file_name" not in function:  # TRL 1.6 - 1.8: the writer picks another private path
+        path = "new_fingerprint=fingerprint, cache_file_name=cache_file,"
+        function = function.replace("new_fingerprint=fingerprint,", path)
+    return re.sub(
+        r"(?m)^([ \t]*)if self\.accelerator\.is_main_process:(?=\s+def add_ref_logps\()",
+        r"\1from accelerate.utils import gather_object\n"
+        r"\1if gather_object([cache_file]).index(cache_file) == self.accelerator.process_index:",
+        function,
+    )
+
+
 def preference_trainer_complete_reference_adapter(function_name, function):
     # DPO / KTO only: Unsloth's GRPO / RLOO drop TRL's "ref" adapter (the base model is their reference).
     if function_name != "__init__" or "_unsloth_complete_reference_adapter(model)" in function:
@@ -1379,6 +1394,7 @@ for _preference_trainer in ("dpo_trainer", "kto_trainer", "grpo_trainer", "rloo_
     RL_PRE_ITEMS[_preference_trainer].append(inspect.getsource(_unsloth_resize_reference_vocab))
 for _preference_trainer in ("dpo_trainer", "kto_trainer"):
     RL_FUNCTIONS[_preference_trainer].append(preference_trainer_complete_reference_adapter)
+    RL_FUNCTIONS[_preference_trainer].append(preference_trainer_private_reference_scores)
     RL_PRE_ITEMS[_preference_trainer].append(inspect.getsource(_unsloth_complete_reference_adapter))
 for _rl_trainer in ("grpo_trainer", "rloo_trainer"):
     RL_EXTRA_ARGS[_rl_trainer].append(rl_trainer_drop_trainer_reference)
@@ -13869,6 +13885,30 @@ RL_PRE_ITEMS["kto_trainer"].append(
     "except Exception:\n"
     "    _unsloth_fused_linear_logprobs = None\n"
 )
+
+
+class _unsloth_no_grad_pass(torch.no_grad):
+    """The weights autocast cast in this pass have no gradient: older torch reuses them in the pass that trains."""
+
+    def __exit__(self, *exc):
+        super().__exit__(*exc)
+        if self.prev:
+            torch.clear_autocast_cache()
+
+
+def kto_trainer_kl_pass_keeps_lora_grads(function_name, function):
+    # Must run last: earlier patches match TRL's own text. No training pass follows the ones skipped here.
+    if function_name in (
+        "compute_reference_log_probs",
+        "compute_ref_log_probs",
+        "prediction_step",
+    ):
+        return function
+    return function.replace("with torch.no_grad()", "with _unsloth_no_grad_pass()")
+
+
+RL_FUNCTIONS["kto_trainer"].append(kto_trainer_kl_pass_keeps_lora_grads)
+RL_PRE_ITEMS["kto_trainer"].append(_class_source(_unsloth_no_grad_pass))
 
 
 # BCO (TRL 0.22 - 1.10) shares the forward and precompute layout of KTO in TRL < 1.6.

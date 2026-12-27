@@ -106,6 +106,7 @@ export interface VideoStatus {
   lora_refusal?: string | null;
   lora_fuse?: string | null;
   lora_strength_in_place?: boolean;
+  lora_change_in_place?: boolean;
   switchable_loras?: string[];
   suggested_lora?: string | null;
   multi_gpu?: MultiGpuStatus | null;
