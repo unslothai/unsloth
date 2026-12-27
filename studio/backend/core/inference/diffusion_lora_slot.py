@@ -15,6 +15,8 @@ from typing import Any, Optional
 SLOT_ENV = "UNSLOTH_DIFFUSION_LORA_SLOT"
 # {adapter name in the model: name of the LoRA it holds}
 _SHOWN_ATTR = "_unsloth_lora_slot_names"
+# norms and biases that a LoRA changed besides its layers: they do not leave with its factors
+_CHANGES_ATTR = "_unsloth_lora_changes"
 
 
 class NoFit(ValueError):
@@ -138,6 +140,8 @@ def plan(pipe: Any, files: list, slots: list, family: Optional[str], check: Any)
     from . import diffusion_int8_lora_columns as columns
     from .diffusion_transformer_quant import denoiser_modules
 
+    if vars(pipe).get(_CHANGES_ATTR):
+        raise NoFit("a loaded one also changes norms or biases")
     live = {attr: _layers(root) for attr, root in denoiser_modules(pipe)}
     free, out = list(slots), []
     for path in files:
