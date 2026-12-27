@@ -227,10 +227,10 @@ def _nbytes(module: Any) -> int:
     return total
 
 
-def _host_free_mib() -> Optional[int]:
+def _host_free_mib(keep_mib: int = 0) -> Optional[int]:
     try:
-        from .diffusion_memory import _available_system_memory_mib
-        return _available_system_memory_mib()
+        from .diffusion_memory import _allocatable_host_memory_mib
+        return _allocatable_host_memory_mib(keep_mib)
     except Exception:  # noqa: BLE001
         return None
 

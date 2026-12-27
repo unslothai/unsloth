@@ -40,7 +40,7 @@ function run(overrides: AnyRecord = {}): AnyRecord {
   };
 }
 
-// biome-ignore lint/suspicious/noExplicitAny: the store's run shape is exercised structurally
+// biome-ignore lint/suspicious/noExplicitAny: run shape only
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const ingest = ingestResearchUpdate as any;
 

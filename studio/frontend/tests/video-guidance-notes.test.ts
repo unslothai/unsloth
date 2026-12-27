@@ -12,7 +12,7 @@ test("a negative prompt counts only above guidance 1", () => {
   assert.equal(usesNegativePrompt(1), false);
   assert.equal(usesNegativePrompt(0), false);
   assert.equal(usesNegativePrompt(1.5), true);
-  // assert.ok, not assert.match: a failure must not print the whole page.
+  // assert.ok: a failure must not print the page.
   assert.ok(/usesNegativePrompt\(guidance\)\s*\?\s*negativePrompt\.trim\(\)/.test(page));
 });
 
