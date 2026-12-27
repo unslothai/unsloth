@@ -533,6 +533,7 @@ class NemoChonkExperts(nn.Module):
             # PEFT sizes expert LoRAs from ds_shape, not the packed bytes.
             param.ds_shape = param._original_shape
             self.register_parameter(f"{name}_proj", param)
+        _let_peft_read_packed_experts()
         return self
 
     def _linear(self, name, rows, counts, offsets):
@@ -582,6 +583,21 @@ class NemoChonkExperts(nn.Module):
         scale = weights.reshape(-1)[order].to(acc).unsqueeze(-1)
         final = torch.zeros(tokens, x.shape[-1], dtype = acc, device = x.device)
         return final.index_add(0, order // top_k, out.to(acc) * scale).to(x.dtype)
+
+
+def _let_peft_read_packed_experts():
+    """The CPU loader runs no patches of unsloth_zoo, and PEFT alone refuses a LoRA on packed experts."""
+    try:
+        from peft.tuners.lora.layer import ParamWrapper
+    except ImportError:
+        return
+    if hasattr(ParamWrapper.forward, "_unsloth_moe_peft_forward"):
+        return
+    from unsloth_zoo.temporary_patches.moe_utils import patch_param_wrapper_for_moe
+    from unsloth_zoo.temporary_patches.mxfp4 import patch_peft_param_wrapper_mxfp4
+
+    patch_param_wrapper_for_moe()
+    patch_peft_param_wrapper_mxfp4()
 
 
 def _packed_state_dict_hook(module, state_dict, prefix, local_metadata):
