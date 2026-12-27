@@ -17653,6 +17653,7 @@ _qwen4_expert_lookup = functools.partial(
 
 
 def _idle_chats_stay_on_the_card(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Several slots in one K/V stream, no expert cache, and a server that leaves an idle chat on the card."""
     return (
         _several_slots(cmd, env)
         and _kv_unified_from_args(cmd, env = env)
