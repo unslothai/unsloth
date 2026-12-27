@@ -17624,6 +17624,27 @@ def _qwen4_q4_k_xl_prompts(
     )
 
 
+def _qwen4_iq3_dflash_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    try:
+        pool, graphs = (int(env.get(name) or 0) for name in _PROMPT_ROOM_ENVS)
+    except ValueError:
+        return False
+    return (
+        _extra_args_requests_dflash(cmd, env)
+        and _qwen4_16gb_prompts(cmd, env)
+        and pool >= 256
+        and graphs >= 384
+    )
+
+
+def _qwen4_q4_k_xl_lending_mtp_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        "LLAMA_KV_LEND" in env
+        and _extra_args_requests_mtp(cmd, env)
+        and _qwen4_q4_k_xl_prompts(cmd, env, ubatch = "1536")
+    )
+
+
 _MOE_CACHE_PLACED_MARKER = (
     b"the addresses of the MoE cache and of the compute buffer are too far apart"
 )
@@ -18832,6 +18853,49 @@ _PIN_OPT_INS = (
         host = _x86_64_linux,
         free_mib = (_FREE_MIB_12_DESKTOP[1], _KV_LEND_FREE_MIB[1]),
         cuda_sms = frozenset({89}),
+    ),
+    # RTX 5060 Ti. Held to 10,600 / 11,705 MiB free, Q4: 8K prompts 1.38x / 1.25x. 15,900 MiB free, IQ3: 1.30x.
+    *(
+        _PinOptIn(
+            name,
+            name.replace("LLAMA_", "UNSLOTH_", 1),
+            _LLAMA_LIB_GLOBS,
+            _QWEN4_ARCHS,
+            requires = requires,
+            when = when,
+            host = _x86_64_linux,
+            free_mib = free_mib,
+            cuda_sms = frozenset({120}),
+            min_link_gbps = _PCIE_4_X8_GBPS,
+        )
+        for when, free_mib, rows in (
+            (_qwen4_q4_k_xl_lending_mtp_prompts, _KV_LEND_FREE_MIB, 3),
+            # IQ3 takes two rows: the third gained only 1% here in one start.
+            (_qwen4_iq3_dflash_prompts, _KV_LEND_FREE_MIB_16, 2),
+        )
+        for name, requires in (
+            ("LLAMA_MOE_PROMPT_CHAIN", ()),
+            ("LLAMA_MOE_EXPERTS_AT", ("LLAMA_MOE_PROMPT_CHAIN",)),
+            ("LLAMA_MOE_PROMPT_CHAIN_LAYER", ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT")),
+        )[:rows]
+    ),
+    # With a smaller share of cached experts, prompts copy whole layers. K/V growth takes the share from 25% to 23%.
+    _PinOptIn(
+        "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX",
+        "UNSLOTH_MOE_LAYER_MAJOR_WHOLE_MAX",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        value = "0.225",
+        requires = (
+            "LLAMA_MOE_PROMPT_CHAIN",
+            "LLAMA_MOE_EXPERTS_AT",
+            "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+        ),
+        when = _qwen4_q4_k_xl_lending_mtp_prompts,
+        host = _x86_64_linux,
+        free_mib = (_KV_LEND_FREE_MIB[0], _FREE_MIB_12_DESKTOP[0]),
+        cuda_sms = frozenset({120}),
+        min_link_gbps = _PCIE_4_X8_GBPS,
     ),
     # The value is the tile size: 3 was the fastest on RTX 40, 2 gained under 1%.
     _PinOptIn(
