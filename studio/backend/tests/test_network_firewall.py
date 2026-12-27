@@ -793,6 +793,25 @@ def test_code_outside_the_os_sandbox_is_pointed_at_the_checkpoint_and_kept_off_d
     assert "[Unsloth network] Refused: the connection to example.org was not approved" in out, out
 
 
+def test_saved_chat_forwards_network_cards_separately_from_process_output(asking):
+    chat = _Chat("deny")
+    out = tools.execute_tool(
+        "python",
+        {
+            "code": "import urllib.request\nprint('start')\nurllib.request.urlopen('https://example.org')"
+        },
+        timeout = 30,
+        session_id = _SESSION,
+        thread_id = "saved-chat",
+        background_tasks = True,
+        tool_execution_mode = "software",
+        output_callback = chat,
+    )
+    assert [q["host"] for q in chat.questions] == ["example.org"], out
+    assert chat.events[-1]["network_request"]["done"]
+    assert "start" in out and "not approved" in out
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason = "sendmsg is POSIX only")
 def test_the_checkpoint_hook_also_covers_sendmsg():
     import os
@@ -1044,6 +1063,46 @@ def test_opening_a_page_asks_through_the_same_card_and_lists(asking, monkeypatch
     tools.execute_tool("web_search", {"url": "https://pypi.org/simple"}, output_callback = chat)
     assert fetched[-1] == "pypi.org" and len(chat.questions) == 2
     assert tools.is_high_risk_tool_call("web_search", {"url": "https://example.org/a"}) is False
+
+
+@pytest.mark.parametrize("mode", ["ask", "allowlist"])
+def test_short_video_link_checks_the_transcript_host(asking, monkeypatch, mode):
+    firewall.set_network_firewall(mode = mode, allowed_sites = ["youtu.be"])
+    chat = _Chat("deny")
+    attempts = []
+
+    async def transcript(video_id, **kwargs):
+        attempts.append(video_id)
+
+    monkeypatch.setattr("core.youtube_transcript.fetch_transcript", transcript)
+    monkeypatch.setattr(tools, "_fetch_url_raw", lambda *a, **kw: (None, "fallback", "text/plain"))
+    out = tools.execute_tool(
+        "web_search", {"url": "https://youtu.be/abcdefghijk"}, output_callback = chat
+    )
+    assert not attempts
+    assert [q["host"] for q in chat.questions] == (["www.youtube.com"] if mode == "ask" else [])
+    assert "fallback" in out
+
+
+def test_caption_requests_use_the_same_rules_as_the_player(asking, monkeypatch):
+    import httpx
+    from functools import partial
+
+    firewall.set_network_firewall(mode = "allowlist", allowed_sites = ["www.youtube.com"])
+    hosts = []
+
+    def respond(request):
+        hosts.append(request.url.host)
+        tracks = [{"baseUrl": "https://youtube.com/api/timedtext"}]
+        return httpx.Response(
+            200, json = {"captions": {"playerCaptionsTracklistRenderer": {"captionTracks": tracks}}}
+        )
+
+    client = partial(httpx.AsyncClient, transport = httpx.MockTransport(respond))
+    monkeypatch.setattr(httpx, "AsyncClient", client)
+    monkeypatch.setattr(tools, "_fetch_url_raw", lambda *a, **kw: (None, "fallback", "text/plain"))
+    tools.execute_tool("web_search", {"url": "https://www.youtube.com/watch?v=abcdefghijk"})
+    assert hosts == ["www.youtube.com"]
 
 
 def test_a_github_file_read_does_not_reach_a_host_outside_the_allowed_list(asking, monkeypatch):

@@ -17,7 +17,15 @@ ASK_TIMEOUT_SECONDS = 300.0
 class NetworkGate:
     """Built on the tool's own thread, asked from the proxy's: the account is read once, here."""
 
-    def __init__(self, tool: str, session_id, thread_id, output_callback, cancel_event) -> None:
+    def __init__(
+        self,
+        tool: str,
+        session_id,
+        thread_id,
+        output_callback,
+        cancel_event,
+        task = None,
+    ) -> None:
         from utils.account_context import current_account_id, is_owner_context, via_api_key_context
 
         self.tool = tool
@@ -29,7 +37,11 @@ class NetworkGate:
         # No chat to show a question in: an API caller or a scheduled run.
         attended = not via_api_key_context() and not _unattended.get()
         self.can_always = attended and is_owner_context()
+        # Task.tee stores process text, not card events. The chat detaches at handoff.
+        if task is not None:
+            output_callback = task.forward
         self._output = output_callback if attended else None
+        self._detached = task.handed_off if task is not None else None
         self._cancel = cancel_event
         self._closed = threading.Event()
         self._one_question = threading.Lock()
@@ -38,7 +50,11 @@ class NetworkGate:
         self.waited = 0.0
 
     def _stopped(self) -> bool:
-        return self._closed.is_set() or (self._cancel is not None and self._cancel.is_set())
+        return (
+            self._closed.is_set()
+            or (self._cancel is not None and self._cancel.is_set())
+            or (self._detached is not None and self._detached.is_set())
+        )
 
     def _question(self, kind: str, host: str, port: int, **extra) -> bool:
         request_id, slot = network_requests.begin_request(
@@ -100,7 +116,13 @@ class NetworkGate:
             network_requests.grant(self.account_id, self.chat, host)
             return None
 
-    def check(self, host: str, port: int) -> str | None:
+    def check(
+        self,
+        host: str,
+        port: int,
+        *,
+        prompt: bool = True,
+    ) -> str | None:
         host = host.lower().rstrip(".")
         verdict = network_firewall.decide(host)
         if verdict == "allow":
@@ -109,6 +131,8 @@ class NetworkGate:
             refusal = _refusal(host)
         elif network_requests.granted(self.account_id, self.chat, host):
             return None
+        elif not prompt:
+            refusal = _refusal(host)
         else:
             refusal = self._ask(host, port)
         if refusal:

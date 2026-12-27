@@ -847,11 +847,19 @@ _PLAIN_CHMOD_HINT = (
 )
 
 
-def _network_gate(firewalled, tool, session_id, thread_id, output_callback, cancel_event):
+def _network_gate(
+    firewalled,
+    tool,
+    session_id,
+    thread_id,
+    output_callback,
+    cancel_event,
+    task = None,
+):
     if not firewalled:
         return None
     from .network_gate import NetworkGate
-    return NetworkGate(tool, session_id, thread_id, output_callback, cancel_event)
+    return NetworkGate(tool, session_id, thread_id, output_callback, cancel_event, task)
 
 
 def _watched_network(gate, env):
@@ -19029,13 +19037,28 @@ async def _daemon_getaddrinfo(
     return await future
 
 
-def _youtube_transcript_text(url: str, deadline, cancel_event, website_policy) -> str | None:
+def _youtube_transcript_text(
+    url: str,
+    deadline,
+    cancel_event,
+    website_policy,
+    blocked_sites = (),
+) -> str | None:
     from core.youtube_transcript import extract_video_id, fetch_transcript, watch_url
-    from .web_access_policy import check_url_access
 
     video_id = extract_video_id(url)
-    if video_id is None or not check_url_access(watch_url(video_id), website_policy)[0]:
+    if video_id is None:
         return None
+    reason, _, deadline = _page_hop(watch_url(video_id), website_policy, blocked_sites, deadline)
+    if reason:
+        return None
+    gate = _PAGE_GATE.get()
+
+    def permitted(target):
+        reason, host = _search_url_access(target, website_policy, blocked_sites)
+        # The optional caption worker must not open a card after the page read has moved on.
+        return not reason and (gate is None or not gate.check(host, 443, prompt = False))
+
     # At most half the deadline, so the watch page fallback still has time.
     timeout = _YOUTUBE_TRANSCRIPT_TIMEOUT_S
     if deadline is not None:
@@ -19048,8 +19071,14 @@ def _youtube_transcript_text(url: str, deadline, cancel_event, website_policy) -
         loop = asyncio.new_event_loop()
         loop.getaddrinfo = partial(_daemon_getaddrinfo, loop)
         try:
+            restricted = (
+                gate or website_policy or blocked_sites or network_firewall.blocked_domains()
+            )
+            kwargs = {"permitted": permitted} if restricted else {}
             result.put(
-                loop.run_until_complete(asyncio.wait_for(fetch_transcript(video_id), timeout))
+                loop.run_until_complete(
+                    asyncio.wait_for(fetch_transcript(video_id, **kwargs), timeout)
+                )
             )
         except Exception:
             result.put(None)
@@ -20637,7 +20666,12 @@ def _download_page(
 
     transcript = None
     if not web_search_settings.blocked_site_reason("https://www.youtube.com/", blocked_sites):
-        transcript = _youtube_transcript_text(url, deadline, cancel_event, website_policy)
+        waited = gate.waited if gate is not None else 0.0
+        transcript = _youtube_transcript_text(
+            url, deadline, cancel_event, website_policy, blocked_sites
+        )
+        if gate is not None and deadline is not None:
+            deadline += gate.waited - waited
     if transcript:
         return ("text", url, transcript)
 
@@ -27610,7 +27644,7 @@ def _python_exec(
         if base_preexec is _sandbox_preexec:
             _refresh_sandbox_memory_limit()
         gate = _network_gate(
-            firewalled, "python", session_id, thread_id, output_callback, cancel_event
+            firewalled, "python", session_id, thread_id, output_callback, cancel_event, task
         )
         if firewalled and (not use_launch_planner or sys.platform == "win32"):
             watched = _watched_network(gate, safe_env)
@@ -27970,7 +28004,7 @@ def _bash_exec(
         if base_preexec is _sandbox_preexec:
             _refresh_sandbox_memory_limit()
         gate = _network_gate(
-            firewalled, "terminal", session_id, thread_id, output_callback, cancel_event
+            firewalled, "terminal", session_id, thread_id, output_callback, cancel_event, task
         )
         use_launch_planner = confinement is None or not confinement.confines
         if not use_launch_planner and contained:
