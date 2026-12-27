@@ -81,9 +81,26 @@ else:
         return x.to(dtype)
 
 
-@functools.lru_cache(1)
-def is_cdna():
-    return is_hip() and triton.runtime.driver.active.get_current_target().arch in (
+@functools.cache
+def _hip_target_at(index):
+    try:
+        with torch.cuda.device(index):
+            return triton.runtime.driver.active.get_current_target()
+    except Exception:
+        return None
+
+
+def _hip_target(device):
+    if isinstance(device, str):
+        device = torch.device(device)
+    index = getattr(device, "index", device)
+    if index is None:
+        index = torch.cuda.current_device()
+    return _hip_target_at(index)
+
+
+def is_cdna(device = None):
+    return is_hip() and getattr(_hip_target(device), "arch", None) in (
         "gfx940",
         "gfx941",
         "gfx942",
@@ -117,25 +134,14 @@ def is_rdna():
     )
 
 
-@functools.lru_cache(maxsize = None)
-def _max_num_warps_at(index):
-    try:
-        with torch.cuda.device(index):
-            return 1024 // int(triton.runtime.driver.active.get_current_target().warp_size)
-    except Exception:
-        return 16
-
-
 def max_num_warps(device = None):
-    # 1024 threads per block: 16 warps on every wave64 AMD arch, including gfx906 / gfx90a.
     if not is_hip():
         return 32
-    if isinstance(device, str):
-        device = torch.device(device)
-    index = getattr(device, "index", device)
-    if index is None:
-        index = torch.cuda.current_device()
-    return _max_num_warps_at(index)
+    # 1024 threads per block. An unknown target may be wave64.
+    return 32 if getattr(_hip_target(device), "warp_size", None) == 32 else 16
+
+
+is_cdna.cache_clear = max_num_warps.cache_clear = _hip_target_at.cache_clear
 
 
 def calculate_settings(

@@ -357,7 +357,7 @@ class Fast_CrossEntropyLoss(torch.autograd.Function):
         num_warps: int
         if n_chunks == 1:
             BLOCK_SIZE, num_warps = calculate_settings(vocab_size)
-            if is_cdna():
+            if is_cdna(device):
                 num_warps = num_warps // 2
             num_warps = min(num_warps, max_num_warps(device))
             logsumexp = torch.empty(n_rows, dtype = torch.float32, device = device)
