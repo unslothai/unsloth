@@ -757,7 +757,6 @@ test("a local Create image turn offers the swap-aware native tool with the picke
   ]) {
     assert.equal(withLocalCreateImage(off, "org/flux"), off);
   }
-  // Only a turn that orders from a provider can waive the question, and only once the user said so.
   const paid = "external::p1::gpt-image-2.6-flare";
   assert.equal("confirm_paid_images" in withLocalCreateImage(base, paid), false);
   assert.equal(withLocalCreateImage(base, paid, false).confirm_paid_images, false);

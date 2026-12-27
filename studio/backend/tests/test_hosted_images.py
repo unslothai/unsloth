@@ -601,7 +601,6 @@ def test_stop_after_the_order_still_saves_the_pictures(page, provider, orders_se
             "arriving": 0,
         }
         assert routes._stop_external_image_runs("a") == {"cancelled": True, "ordered": 3}
-        # Neither a second Stop nor the reloaded page takes it for a run to wait for.
         assert routes._stop_external_image_runs("a") == {"cancelled": True, "ordered": 3}
         assert routes._external_image_progress("a") == {"arriving": 3}
         answer.set()
@@ -695,7 +694,6 @@ def test_a_chat_stopped_after_the_order_still_saves_the_picture(page, monkeypatc
 
     assert len(asyncio.run(run())) == 1
     assert len(list(page.folder.glob("*.png"))) == 1
-    # A temporary chat's picture stays out of the gallery until the chat is saved.
     assert len(image_gallery.list_images()) == (0 if temporary else 1)
 
 
@@ -828,7 +826,6 @@ def test_stop_ends_only_the_run_of_the_page_that_asked(page):
         progress = page.routes._external_image_progress
         assert await stop(tab("gone")) == 0
         assert await stop(tab("mine")) == 1
-        # Another tab's run goes on under its own name, which that tab's Stop needs after a reload.
         assert progress("other") == {
             "active": True,
             "target": "connection",

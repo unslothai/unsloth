@@ -46,18 +46,13 @@ request_image_model: ContextVar[Optional[str]] = ContextVar("chat_image_model", 
 attached_pictures: ContextVar[tuple[str, ...]] = ContextVar("chat_attached_pictures", default = ())
 # The file name of the chat's newest picture, when Studio made it after the last one the user attached.
 last_made_picture: ContextVar[Optional[str]] = ContextVar("chat_last_made_picture", default = None)
-# One list per reply, shared with its tool threads: the file names of the pictures it made so far.
 made_in_this_reply: ContextVar[Optional[list]] = ContextVar("chat_made_in_this_reply", default = None)
-# One list per reply, shared with its tool threads: for each picture ordered from a connected model, whether it came.
 connected_orders: ContextVar[Optional[list]] = ContextVar("chat_connected_orders", default = None)
-# A hosted_images.PaidQuestion while this reply still has to ask before it orders from a provider that charges.
 paid_question: ContextVar[Any] = ContextVar("chat_paid_question", default = None)
 
 
 def ask_before_paid(tool_name: str) -> Any:
-    """The question this call must put to the user first, or None."""
     from core.inference.media_chat_tools import PICTURE_CHAT_TOOLS
-
     question = paid_question.get() if tool_name in PICTURE_CHAT_TOOLS else None
     return question if question is not None and question.is_open() else None
 
@@ -105,7 +100,6 @@ def remember_image_model(model_id: Optional[str], *, account_id: Optional[str] =
 
 
 def named_image_model() -> Optional[str]:
-    """The configured or last successful generator, without a look at the downloaded models."""
     if name := request_image_model.get():
         return name
     env = os.environ.get(SWAP_MODEL_ENV)
@@ -123,7 +117,6 @@ def named_image_model() -> Optional[str]:
 
 
 def default_image_model() -> Optional[str]:
-    """The configured generator, last successful generator, or sole downloaded generator."""
     if name := named_image_model():
         return name
     try:

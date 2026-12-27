@@ -1951,7 +1951,6 @@ def run_safetensors_tool_loop(
                 python_analyses = python_analyses,
             )
             # Sending the user's image always asks, whatever the permission mode.
-            # So does ordering a picture that a provider charges for.
             paid = ask_before_paid(decision.tool_name)
             needs_confirm = needs_confirm or image_share is not None
             needs_confirm = needs_confirm or paid is not None or quoted

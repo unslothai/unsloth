@@ -6,12 +6,10 @@ from __future__ import annotations
 import asyncio
 from typing import Optional
 
-# edit_picture comes with generate_image, in a chat that holds a picture.
 MEDIA_CHAT_TOOLS = frozenset({"generate_image", "edit_picture", "generate_video"})
 PICTURE_CHAT_TOOLS = MEDIA_CHAT_TOOLS - {"generate_video"}
 
-# A small model beside edit_picture made a changed picture of nearly every question about a photo. Calling this only says
-# "in words": ToolLoopController drops the call and asks again without the picture tools.
+# A small model drew changed pictures for nearly every question about a photo; this answers in words instead.
 ANSWER_QUESTION = "answer_question"
 _ANSWER_QUESTION_TOOL = {
     "type": "function",
@@ -23,8 +21,7 @@ _ANSWER_QUESTION_TOOL = {
     },
 }
 
-# Not an "Error: ..." text: the loop would tell the model to try another way, a new picture passed off as the changed
-# one. The picture tools are not offered again in that reply (ToolLoopController): a small model repeated this order.
+# Not an "Error: ..." text: the loop would tell the model to try another way, and draw a new picture.
 CANNOT_EDIT = (
     "The image model in use makes new pictures only and cannot change one. No picture was made. Do not call another "
     "tool: tell the user this in text, and that a model that can edit is picked on the Images page."
@@ -65,7 +62,6 @@ def media_chat_status(task: str) -> Optional[dict]:
 
 
 def _workflows_after_swap() -> list[str]:
-    """Of the model the swap would load, by its name; an unknown one refuses an edit itself, once loaded."""
     from core.inference.chat_media_swap import named_image_model
     from core.inference.diffusion import _family_workflows
     from core.inference.diffusion_families import detect_family

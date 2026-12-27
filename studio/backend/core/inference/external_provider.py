@@ -2097,7 +2097,6 @@ class _StreamBounds:
 
 
 def _b64_images(payload: dict[str, Any]) -> list[str]:
-    """An item without a picture stays, as "", so the pictures beside it are still saved."""
     return [str(item.get("b64_json") or "") for item in payload["data"]]
 
 
