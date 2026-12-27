@@ -11799,8 +11799,7 @@ def _unsloth_gold_share(self, inputs, num_items_in_batch):
             self, "current_gradient_accumulation_steps", self.args.gradient_accumulation_steps
         )
     count = lambda x: (x["labels"][:, 1:] != -100).sum()
-    # TRL repeats one batch for every step of an update, so the Trainer's count is too high,
-    # and it does not know the answers the student wrote.
+    # TRL repeats each batch per step, so the Trainer's count is too high and does not know the student's answers.
     if window and all("labels" in x for x in window):
         cached = self.__dict__.get("_unsloth_gold_window")
         if cached is None or cached[0] is not window:

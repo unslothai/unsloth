@@ -48,7 +48,6 @@ def test_the_repeated_batch_is_counted_once():
     trainer, rows = _trainer(), _rows()
     for window in (rows[:2], rows[2:]):
         trainer._buffered_inputs = window
-        # The Trainer saw every row twice, or counted answers that were replaced.
         got = sum(
             trainer.compute_loss(1.0, x, num_items_in_batch = torch.tensor(99.0)) for x in window
         )
@@ -68,7 +67,7 @@ def test_two_processes_average_to_the_mean_of_all_tokens():
         t.compute_loss(1.0, x, num_items_in_batch = 99) for t in trainers for x in t._buffered_inputs
     ]
     torch.testing.assert_close(sum(losses) / 2, _mean(rows))
-    assert len(total) == 2  # one reduction per update
+    assert len(total) == 2
 
 
 def test_a_process_without_answers_joins_the_reduction():
@@ -95,7 +94,7 @@ def test_a_teacher_with_another_tokenizer_gives_the_mean_of_the_steps():
     trainer, rows = _trainer(teacher_tokenizer = object()), _rows()[:2]
     got = sum(trainer.compute_loss(1.0, x, num_items_in_batch = torch.tensor(9)) for x in rows)
     torch.testing.assert_close(got, sum(_mean([x]) for x in rows) / 2)
-    trainer.current_gradient_accumulation_steps = 1  # the epoch ended in the middle of an update
+    trainer.current_gradient_accumulation_steps = 1
     torch.testing.assert_close(
         trainer.compute_loss(1.0, rows[0], num_items_in_batch = torch.tensor(9)), _mean(rows[:1])
     )
