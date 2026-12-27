@@ -78,7 +78,6 @@ def test_column_major_grad_alone():
 
 
 def test_every_product_gets_the_kept_scale(monkeypatch):
-    """A DGX Spark reads a scalar scale at the call, so one made just before it may still hold garbage."""
     monkeypatch.undo()
     seen = []
 

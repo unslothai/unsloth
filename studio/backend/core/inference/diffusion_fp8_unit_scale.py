@@ -85,8 +85,7 @@ _ONES: dict = {}
 
 
 def unit_scale(t: Any) -> Any:
-    """The 1.0 of a tensorwise GEMM on t's device, kept: a DGX Spark (CPU and GPU share memory) reads a scalar scale
-    when the product is called, so a scalar the GPU has yet to fill gives garbage."""
+    """The 1.0 scale on t's device, cached once filled (not when traced or captured): DGX Spark reads it at the call."""
     import torch
 
     device = t.device
@@ -94,7 +93,7 @@ def unit_scale(t: Any) -> Any:
         return torch.ones((), device = device, dtype = torch.float32)
     one = _ONES.get(device)
     if one is None:
-        # A normal tensor even when first asked for in inference mode: training saves it for backward.
+        # Built outside inference mode: training saves it for backward.
         with torch.inference_mode(False):
             one = torch.ones((), device = device, dtype = torch.float32)
         if one.is_cuda:

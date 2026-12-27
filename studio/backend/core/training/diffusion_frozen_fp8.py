@@ -253,7 +253,7 @@ class FrozenFp8Linear(nn.Module):
         q, s = pre if pre is not None else _quantize_weight(linear.weight.detach())
         self.register_buffer("weight", q)
         self.register_buffer("weight_scale", s.reshape(1, out_f).contiguous())
-        # An input of the compiled graph: a constant made inside it would be a fresh scalar in every step.
+        # A graph input: a constant made inside the compiled graph would be a fresh scalar each step.
         self.register_buffer("unit_scale", unit_scale(q), persistent = False)
         self.bias = (
             None if linear.bias is None else nn.Parameter(linear.bias.detach(), requires_grad = False)
