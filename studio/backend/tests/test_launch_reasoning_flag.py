@@ -287,6 +287,30 @@ def _argv_for(tmp_path, monkeypatch, **kwargs):
     return _launched(tmp_path, monkeypatch, **kwargs)[1]
 
 
+@pytest.mark.parametrize("source", ["env", "argv"])
+@pytest.mark.parametrize("override_m3", [True, False])
+def test_tool_healing_uses_the_launched_template(tmp_path, monkeypatch, source, override_m3):
+    from core.inference.passthrough_healing import llama_server_native_format
+
+    path = tmp_path / "own.jinja"
+    m3, generic = "]<]minimax[>[", "<tool_call>"
+    path.write_text(m3 if override_m3 else generic, encoding = "utf-8")
+    if source == "env":
+        monkeypatch.setenv("LLAMA_ARG_CHAT_TEMPLATE_FILE", str(path))
+    backend, _ = _launched(
+        tmp_path,
+        monkeypatch,
+        os_label = "linux",
+        vendor = "cpu",
+        modern = True,
+        template = None,
+        gguf_template = generic if override_m3 else m3,
+        extra_args = ["--chat-template-file", str(path)] if source == "argv" else None,
+    )
+    path.unlink()
+    assert (llama_server_native_format(backend) is not None) == override_m3
+
+
 @pytest.fixture(autouse = True)
 def _no_inherited_reasoning(monkeypatch):
     monkeypatch.delenv("LLAMA_ARG_REASONING", raising = False)

@@ -2153,10 +2153,12 @@ class TestMinimaxM3:
         assert self._heal(text, [tool]) == ([], text)
 
     @pytest.mark.parametrize("union", ["anyOf", "oneOf"])
-    def test_single_item_in_an_unresolved_union_is_not_guessed(self, union):
-        spec = {union: [{"type": "string"}, {"type": "object"}]}
+    @pytest.mark.parametrize("key", ["item", "count"])
+    def test_unresolved_union_is_not_guessed(self, union, key):
+        obj = {"type": "object", "properties": {key: {"type": "integer"}}}
+        spec = {union: [{"type": "string"}, obj]}
         tool = _client_tool("edit", {"options": spec})
-        text = _m3_block(("edit", _m3("options", _m3("item", "x"))))
+        text = _m3_block(("edit", _m3("options", _m3(key, "2"))))
         assert self._heal(text, [tool]) == ([], text)
 
     def test_empty_elements_keep_their_declared_types(self):
@@ -2188,6 +2190,7 @@ class TestMinimaxM3:
             _MINIMAX_M3.removesuffix(f"{_M3_NS}</tool_call>"),
             f"<mm:think>{_MINIMAX_M3}",
             f"Example:\n```\n{_MINIMAX_M3}\n```",
+            f"Example:\n```xml\n{_MINIMAX_M3}",
             _m3_block(("Bash", _m3("command", "ls")), ("Read", "")),
         ],
     )

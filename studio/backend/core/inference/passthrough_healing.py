@@ -39,6 +39,8 @@ from core.tool_healing import (
     _MISTRAL_BRACKET_RE,
     _THINK_OPEN_RE,
     _THINK_TAG_RE,
+    _code_spans,
+    _in_code,
     parse_tool_calls_from_text as _parse_text,
 )
 
@@ -334,6 +336,8 @@ def _m3_value(text: str, pos: int, name: str, depth: int, schema) -> Optional[tu
     if depth > 32:
         return None
     spec, kind, _ = _read_schema(schema)
+    if spec is None and schema is not None:
+        return None
     spec = spec or {}
     props = spec.get("properties")
     closer = f"{_M3_NS}</{name}>"
@@ -344,7 +348,12 @@ def _m3_value(text: str, pos: int, name: str, depth: int, schema) -> Optional[tu
         if kind == "array":
             if key != "item":
                 return None
-            child_schema = spec.get("items")
+            items = spec.get("items")
+            prefix = items if isinstance(items, list) else spec.get("prefixItems")
+            if isinstance(prefix, list) and len(fields) < len(prefix):
+                child_schema = prefix[len(fields)]
+            else:
+                child_schema = spec.get("additionalItems") if isinstance(items, list) else items
         else:
             child_schema = (props if isinstance(props, dict) else {}).get(
                 key, spec.get("additionalProperties")
@@ -406,9 +415,11 @@ _M3_FORMAT = NativeToolFormat(
 
 
 def llama_server_native_format(llama_backend: Any) -> Optional[NativeToolFormat]:
-    template = getattr(llama_backend, "chat_template_override", None) or getattr(
-        llama_backend, "chat_template", None
-    )
+    template = getattr(llama_backend, "_passthrough_chat_template", None)
+    if template is None:
+        template = getattr(llama_backend, "chat_template_override", None) or getattr(
+            llama_backend, "chat_template", None
+        )
     return _M3_FORMAT if isinstance(template, str) and _M3_NS in template else None
 
 
@@ -618,6 +629,8 @@ def _heal_native_text(
         if think is not None:
             pos = _THINK_TAG_RE.match(text, think.start()).end()
             continue
+        if fmt is _M3_FORMAT and _in_code(_code_spans(text, lead), begin):
+            return None
         block = _native_block(text, begin, fmt, allow_incomplete, tool_schemas)
         if block is None:
             return None

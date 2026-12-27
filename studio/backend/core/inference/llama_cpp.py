@@ -57980,12 +57980,13 @@ class LlamaCppBackend:
                         not reasoning_effort_is_off(reasoning_kw.get("reasoning_effort")),
                     )
                 self._adds_earlier_thoughts = False
+                # Extra arguments override Studio's template, which overrides the environment.
+                _user_template = _user_chat_template(extra_args, {} if _effective_template else env)
+                self._passthrough_chat_template = (
+                    _effective_template if _user_template is None else _user_template
+                )
                 # llama.cpp applies this kwarg after --[no-]reasoning-preserve and would undo it (#15115).
                 if self._supports_preserve_thinking:
-                    # Studio's own --chat-template-file beats the env, the extras beat both.
-                    _user_template = _user_chat_template(
-                        extra_args, {} if _effective_template else env
-                    )
                     if _user_template is None:
                         _user_template = chat_template_override
                     _asked = _reasoning_preserve_from_args_or_env(extra_args, env)
@@ -65159,6 +65160,7 @@ class LlamaCppBackend:
             self._markup_tokens = []
             self._markup_profile = None
             self._chat_template_override = None
+            self._passthrough_chat_template = None
             self._empty_chat_render_refused = False
             self._supports_reasoning = False
             self._reasoning_always_on = False
