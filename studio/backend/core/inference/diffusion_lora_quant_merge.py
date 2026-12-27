@@ -288,7 +288,6 @@ def plan(pipe: Any, denoisers: list) -> Optional[list]:
 
 
 def _host_room(layers: list, share: int = 1) -> bool:
-    """Room for 1 / ``share`` of the layers' bytes."""
     nbytes = sum(
         t.numel() * t.element_size() // share
         for e in layers
@@ -598,8 +597,7 @@ def _original(entry: _Layer, device: Any) -> bool:
 
 
 def unmerged_weights(pipe: Any) -> set:
-    """ids of the fp8 weights that the next adapters may need as the file has them, and of which no original is kept.
-    Empty when RAM is short: what a shift loses took 5 to 6% of the size of FLUX and Qwen-Image files."""
+    """ids of fp8 weights to keep lost codes for; none if RAM is short (losses: 5-6% of FLUX, Qwen-Image files)."""
     state = getattr(pipe, _MERGED_ATTR, None)
     if state is None:
         return set()

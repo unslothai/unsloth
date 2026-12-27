@@ -401,7 +401,6 @@ def acc16_ready(a: Any, w: Any) -> bool:
 
 
 def _up(codes: Any, factor: Any) -> Any:
-    """The bytes of FP8 ``codes`` times a power of two per row."""
     import torch
     return (codes.to(torch.float32) * factor).to(codes.dtype).view(torch.uint8).flatten()
 
@@ -411,7 +410,6 @@ def _shift_(
     s: Any,
     keep: bool = False,
 ) -> None:
-    """``keep``: the few codes that lose bits (about 1 in 100) go to RAM for ``unshift_``."""
     import torch
 
     lost = []
@@ -426,7 +424,6 @@ def _shift_(
     _note(w, True)
     if keep:
         _STATE["lost"][id(w)] = (_STATE["shifted"][int(w.data_ptr())][0], lost)
-        # gone with the model, and before another tensor can get this id
         weakref.finalize(w, _STATE["lost"].pop, id(w), None).atexit = False
 
 
@@ -441,13 +438,11 @@ def can_unshift(weight: Any) -> bool:
 
 
 def forget_lost(weight: Any) -> None:
-    """Call once a full copy of ``weight``'s original is kept."""
     _STATE["lost"].pop(id(getattr(weight, "qdata", None)), None)
 
 
 def unshift_(weight: Any) -> None:
-    """Writes the codes and scales from before the shift; ``weight_written`` shifts them again. After an error in the
-    middle a second call finishes the job: rows that are back stay as they are."""
+    """Restores the pre-shift codes and scales; after an error midway, a second call finishes the job."""
     import torch
 
     w, s, lost = weight.qdata, weight.scale, _lost(weight)
@@ -490,7 +485,6 @@ def shift_weights(
     skip: Any = (),
     keep: Any = (),
 ) -> int:
-    """``keep``: ids of the weights that ``unshift_`` may be asked for."""
     import torch
 
     n = 0

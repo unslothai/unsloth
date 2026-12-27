@@ -1516,7 +1516,6 @@ def test_a_streamed_weight_is_read_once_per_address(monkeypatch):
 
 
 def _wide_rows():
-    """Rows in three parts, with small codes that a shift costs bits."""
     torch.manual_seed(0)
     dense = torch.randn(5000, 256)
     scale = dense.abs().amax(1, keepdim = True) / 448.0
@@ -1533,7 +1532,6 @@ def _equal(a, b):
 
 @pytest.mark.parametrize("fails", [0, 2, 3])
 def test_a_shift_taken_back_halfway_is_made_whole_again(monkeypatch, fails):
-    """Card memory runs out at the second of three parts; ``fails``: at how many further tries too."""
     weight = _wide_rows()
     file = _raw(weight)
     try:
@@ -1553,7 +1551,7 @@ def test_a_shift_taken_back_halfway_is_made_whole_again(monkeypatch, fails):
         assert not _equal(_raw(weight), shifted) and not _equal(_raw(weight), file)
         tg.shift_back_(weight)
         if fails > 2:
-            assert tg._known(weight.qdata) is None  # measured before the next short sum
+            assert tg._known(weight.qdata) is None
             assert not tg.weight_shifted(weight.qdata)
             tg.shift_back_(weight)
         assert _equal(_raw(weight), shifted)

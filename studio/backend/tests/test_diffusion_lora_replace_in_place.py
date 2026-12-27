@@ -500,7 +500,6 @@ def test_a_shifted_layer_a_change_leaves_keeps_its_original():
 
 
 def _start_shifted():
-    """A load with a LoRA of few layers; the others get wide rows with small codes, which the shift does cost bits."""
     from core.inference import diffusion_fp8_triton_gemm as tg
 
     state = _load("fp8_rows", [("x", 1.0)])
@@ -572,11 +571,10 @@ def test_the_kept_codes_go_with_a_full_copy_and_with_the_model():
 
 
 def test_a_shifted_weight_that_was_moved_since_asks_for_the_reload(monkeypatch):
-    """A large request streams a resident denoiser and brings it back in new memory, still with the shifted codes."""
     from core.inference import diffusion_fp8_triton_gemm as tg
     from core.inference import diffusion_fp8_unit_scale as us
 
-    monkeypatch.setitem(us._STATE, "triton_acc16", frozenset({None}))  # the index of the CPU
+    monkeypatch.setitem(us._STATE, "triton_acc16", frozenset({None}))
     try:
         state = _start_shifted()
         weight = state.pipe.transformer.proj["out"].weight
