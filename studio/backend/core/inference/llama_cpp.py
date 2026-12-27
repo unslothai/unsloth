@@ -36026,6 +36026,27 @@ class LlamaCppBackend:
                 arch = None
         return arch in _INKLING2_ARCHS
 
+    def _is_qwen35_dense_without_mtp(self, model_path: Optional[str]) -> bool:
+        from utils.inference.inference_config import get_inference_family
+
+        if self._architecture != "qwen35" or self._nextn_predict_layers:
+            return False
+        names = [
+            tail
+            for name in (getattr(self, "_model_identifier", None), model_path)
+            if name
+            for tail in _model_name_tails(name)
+        ]
+        names += [
+            str(name)
+            for name in (
+                getattr(self, "_gguf_general_name", None),
+                *(getattr(self, "_gguf_general_names", None) or ()),
+            )
+            if name
+        ]
+        return {get_inference_family(name) for name in names} - {None} == {"qwen3.5"}
+
     def _is_qwen38_gqa6_model(self, model_path: Optional[str]) -> bool:
         """Matches Qwen3.8 by name with the qwen35 GQA-6 geometry that unslothai/llama.cpp#648 was measured on."""
         if (
@@ -36705,10 +36726,11 @@ class LlamaCppBackend:
         )
 
     def _parking_measured(self, binary: Optional[str], model_path: Optional[str]) -> bool:
-        # Qwen3.8 Flash Next is qwen4exp too, but was never measured.
+        # Qwen3.8 Flash Next is qwen4exp too, Qwen3.6 and Qwen3.8 are qwen35 too: never measured.
         return (
             (
                 self._architecture in _GEMMA4_ARCHS
+                or self._is_qwen35_dense_without_mtp(model_path)
                 or (self._architecture in _QWEN4_ARCHS and self._is_qwen4_model(model_path))
             )
             and _x86_64_linux()
