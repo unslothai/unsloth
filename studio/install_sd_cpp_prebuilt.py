@@ -350,6 +350,22 @@ def pinned_release_ships(*, system: str, machine: str, accelerator: str) -> Opti
     return chosen is not None
 
 
+_UPSTREAM_PACKAGES = {
+    ("linux", "x64"): ("auto", "cpu", "vulkan", "rocm"),
+    ("windows", "x64"): ("auto", "cpu", "cuda", "vulkan", "rocm"),
+    ("darwin", "arm64"): ("auto", "cpu"),
+}
+
+
+def host_has_package(*, system: str, machine: str, accelerator: str) -> Optional[bool]:
+    """Whether an install can find a build for this host; None when only the release itself knows."""
+    ships = pinned_release_ships(system = system, machine = machine, accelerator = accelerator)
+    if ships is not False:
+        return ships
+    host = (system.lower(), _MANIFEST_ARCH.get(machine.lower(), machine.lower()))
+    return accelerator_class(accelerator) in _UPSTREAM_PACKAGES.get(host, ())
+
+
 # Per-GPU CUDA bundles follow linux_cuda_choice_from_release in install_llama_prebuilt.py.
 SD_MANIFEST_ASSET = "sd-prebuilt-manifest.json"
 # Overrides the detected compute capabilities, e.g. "75" or "7.5,8.9".

@@ -36,7 +36,7 @@ export interface ParallelCapabilities {
   multiProcessReason: string | null;
   gpus: ParallelGpu[];
   modes: ParallelModeAvailability[];
-  /** Axes this install can train with Offload layers; only DDP if backend is silent. */
+  /** Offload layers axes; only DDP if backend is silent. */
   offloadAxes: string[];
 }
 
@@ -69,7 +69,7 @@ export interface RunParallelInfo {
 export interface ParallelOverride {
   enabled: boolean;
   mode: ParallelModeChoice;
-  /** null: all detected GPUs. */
+  /** null: all GPUs. */
   gpuIds: number[] | null;
   spec: string;
   rowShardedEmbedding?: boolean;

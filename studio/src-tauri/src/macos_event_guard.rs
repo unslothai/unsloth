@@ -59,7 +59,7 @@ unsafe extern "C-unwind" fn guarded_send_event<const I: usize>(
     }
 }
 
-/// Catches only Objective-C exceptions; Rust panics pass through and stay fatal.
+/// Catches only ObjC exceptions; Rust panics stay fatal.
 unsafe fn dispatch(send_event: SendEvent, this: *mut AnyObject, cmd: Sel, event: *mut AnyObject) {
     // SAFETY: Upheld by the caller.
     let result =
@@ -83,7 +83,7 @@ unsafe fn report(to_app: bool, exception: Option<Retained<Exception>>) {
     if !to_app {
         return;
     }
-    // msg_send! panics on nil in debug, which aborts here.
+    // msg_send! panics on nil in debug, aborting here.
     let app: Option<Retained<AnyObject>> =
         unsafe { msg_send![class!(NSApplication), sharedApplication] };
     if let Some(app) = app {

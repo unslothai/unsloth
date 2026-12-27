@@ -24,7 +24,7 @@ from urllib.parse import parse_qs
 
 import httpx
 
-# FastFlowLM modes with no chat endpoint; lemond lists all other models as chat too.
+# FastFlowLM modes with no chat endpoint.
 _NOT_CHAT = frozenset({"embeddings", "transcription", "realtime-transcription"})
 _HIDDEN = {"creationflags": 0x08000000} if sys.platform == "win32" else {}  # CREATE_NO_WINDOW
 _HOP_HEADERS = {
@@ -42,7 +42,7 @@ def model_id(tag: str) -> str:
 
 
 def _context_window(folder: Optional[Path]) -> Optional[int]:
-    # lemond reports the downloaded config's max_position_embeddings, else nothing.
+    # Same value as lemond reports.
     try:
         value = json.loads((folder / "config.json").read_text(encoding = "utf-8"))
         value = value.get("max_position_embeddings")
@@ -213,7 +213,6 @@ def _free_port() -> int:
 
 
 def _load_owner_check():
-    """port_owner.listener_is_ours, or None if not importable."""
     # As a script, only this file's folder is importable.
     backend = str(Path(__file__).resolve().parents[2])
     if backend not in sys.path:
@@ -238,9 +237,7 @@ _PORTS_CAN_BE_SHARED = sys.platform == "win32"
 
 
 def _port_sharer(process: subprocess.Popen, port: int) -> Optional[int]:
-    """PID of another listener beside flm serve, whose Boost acceptor always sets SO_REUSEADDR: on
-    Windows that binds a taken port, and either process gets the chats.
-    """
+    """PID of another listener on flm serve's port: flm's SO_REUSEADDR binds a taken port on Windows; either gets the chats."""
     if not _PORTS_CAN_BE_SHARED:
         return None
     try:
@@ -449,7 +446,7 @@ def make_handler(
                 return
             tail: list[str] = []
             threading.Thread(target = _relay, args = (process, tail), daemon = True).start()
-            _load_owner_check()  # Import while flm serve starts, so the load need not wait.
+            _load_owner_check()  # imports while flm serve starts
             deadline = time.monotonic() + 600
             while time.monotonic() < deadline:
                 if process.poll() is not None:

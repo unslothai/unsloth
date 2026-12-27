@@ -16,7 +16,7 @@ const safeStorage = {
     try {
       window.localStorage.setItem(name, value);
     } catch {
-      // Over quota or denied: preference stays session-only.
+      // Over quota or denied.
     }
   },
   removeItem: (name: string): void => {
@@ -56,9 +56,9 @@ export const useApiMonitorOverlayStore = create<ApiMonitorOverlayState>()(
       version: 1,
       storage: createJSONStorage(() => safeStorage),
       partialize: (state) => ({ autoOpen: state.autoOpen }),
-      // Else version bumps revive disabled popups.
+      // Else bumps revive disabled popups.
       migrate: (persisted) => persisted,
-      // Old payloads must not set `isOpen`.
+      // Drop old `isOpen`
       merge: (persisted, current) => ({
         ...current,
         autoOpen:
