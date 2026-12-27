@@ -8385,6 +8385,11 @@ def _memory_levers_key(state: Any) -> dict[str, str]:
         key["loras"] = "|".join(sorted(loras)) + (
             "" if video_lora.baked_lora_names(pipe) else "|off"
         )
+        from .video_ltx25 import dev_two_pass
+
+        # The one pass is guided at full size, so its peak is higher.
+        if dev_two_pass(pipe):
+            key["passes"] = "2"
     return key
 
 

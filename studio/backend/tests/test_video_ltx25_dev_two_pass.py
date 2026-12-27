@@ -223,6 +223,22 @@ def test_a_start_picture_is_held_in_both_passes(monkeypatch, saved, tmp_path):  
     assert [on for *_x, on in seen] == [False] * (len(seen) - 3) + [True] * 3
 
 
+def test_a_failed_first_pass_leaves_the_lora_on(monkeypatch, saved, tmp_path):  # noqa: F811
+    path = _write(tmp_path / DISTILLED, ltx._tiny_ltx25([]).transformer)
+    backend = _dev(monkeypatch, [path])
+    dit = backend._state.pipe.transformer
+
+    def fail(*_a):
+        raise RuntimeError("no more memory")
+
+    hook = dit.transformer_blocks[1].register_forward_pre_hook(fail)
+    backend.begin_generate(video_id = "failed", **SHAPE, **ASK)
+    ltx._wait_idle(backend)
+    hook.remove()
+    assert "failed" not in saved and backend._gen["error"]
+    assert not dit.transformer_blocks[0].attn1.to_q.disable_adapters
+
+
 @pytest.mark.parametrize("case", ["plain", "off", "style", "named", "two", "switch"])
 def test_other_dev_loads_keep_one_pass(monkeypatch, saved, tmp_path, case):  # noqa: F811
     dit = ltx._tiny_ltx25([]).transformer
@@ -367,3 +383,13 @@ def test_the_page_names_the_lora_only_where_it_helps(monkeypatch, tmp_path):
 def test_every_size_of_the_family_halves_to_a_size_the_model_takes():
     for size in _family("ltx-2.5").resolution_presets:
         assert all(side // 2 % 32 == 0 for side in size), size
+
+
+def test_a_peak_of_two_passes_is_not_used_for_one(monkeypatch, tmp_path):
+    path = _write(tmp_path / DISTILLED, ltx._tiny_ltx25([]).transformer)
+    state = types.SimpleNamespace(kind = "gguf", pipe = _dev(monkeypatch, [path])._state.pipe)
+    two = video_mod._memory_levers_key(state)
+    # The next load may not find the upscaler.
+    state.pipe._unsloth_ltx25_upsampler = None
+    one = video_mod._memory_levers_key(state)
+    assert one["loras"] == two["loras"] and one != two
