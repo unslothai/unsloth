@@ -1538,6 +1538,7 @@ class _MergedLoraRig:
     ):
         import test_diffusion_lora_replace_in_place as host
         from core.inference import diffusion as d
+        from core.inference import sd_cpp_replicas
         from core.inference.diffusion_families import (
             DiffusionModelReplacedError,
             load_identity,
@@ -1584,7 +1585,7 @@ class _MergedLoraRig:
         self.child, self.state = Child(), held(loras)
         self.gate = threading.Semaphore(0)
         _worker_in_a_thread(cr, monkeypatch, self.child)
-        monkeypatch.setattr(cr, "host_room_mib", lambda: 64_000)
+        monkeypatch.setattr(sd_cpp_replicas, "host_room_mib", lambda: 64_000)
         self.pool = cr.ImageReplicaPool(
             primary,
             self.state,
