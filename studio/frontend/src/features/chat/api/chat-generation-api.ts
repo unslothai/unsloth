@@ -269,6 +269,43 @@ function pageIsHidden(): boolean {
   );
 }
 
+async function readChatGenerationSupport(
+  threadId: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const query = new URLSearchParams({ threadId });
+  const response = await authFetch(
+    `/api/inference/chat-runs/active?${query.toString()}`,
+    { signal },
+    { retryNetworkErrors: isTauri },
+  );
+  if (response.status === 404 || response.status === 405) return false;
+  await json<{ runs: ChatGenerationRun[] }>(response);
+  return true;
+}
+
+/** Asks before the answer is needed. A question that failed is asked again, with retries, on use. */
+export function askChatGenerationSupport(
+  threadId: string,
+): (signal: AbortSignal) => Promise<boolean> {
+  const early = new AbortController();
+  const asked = readChatGenerationSupport(threadId, early.signal).catch(
+    () => undefined,
+  );
+  return async (signal) => {
+    const stop = () => early.abort();
+    if (signal.aborted) stop();
+    signal.addEventListener("abort", stop, { once: true });
+    try {
+      return (
+        (await asked) ?? (await supportsChatGenerationRuns(threadId, signal))
+      );
+    } finally {
+      signal.removeEventListener("abort", stop);
+    }
+  };
+}
+
 export async function supportsChatGenerationRuns(
   threadId: string,
   signal?: AbortSignal,
@@ -277,20 +314,12 @@ export async function supportsChatGenerationRuns(
     delay?: (failures: number) => number;
   } = {},
 ): Promise<boolean> {
-  const query = new URLSearchParams({ threadId });
   const isHidden = options.isHidden ?? pageIsHidden;
   let failures = 0;
   let visibleFailures = 0;
   while (true) {
     try {
-      const response = await authFetch(
-        `/api/inference/chat-runs/active?${query.toString()}`,
-        { signal },
-        { retryNetworkErrors: isTauri },
-      );
-      if (response.status === 404 || response.status === 405) return false;
-      await json<{ runs: ChatGenerationRun[] }>(response);
-      return true;
+      return await readChatGenerationSupport(threadId, signal);
     } catch (error) {
       if (signal?.aborted || isPermanent(error)) throw error;
       failures += 1;

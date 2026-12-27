@@ -1155,8 +1155,10 @@ function forgetChatThreads(threadIds: string[]): void {
   clearServerOwnedChatMessages();
 }
 
+/** `thread`: an `ensureStoredChatThread` of this chat that the caller has already begun. */
 export async function saveStoredChatMessage(
   incoming: MessageRecord,
+  thread?: Promise<ThreadRecord | undefined>,
 ): Promise<MessageRecord> {
   const message = withStopReason(incoming);
   if (isThreadIncognito(message.threadId)) return message;
@@ -1168,7 +1170,7 @@ export async function saveStoredChatMessage(
     rememberRejectedPayload(message.threadId, message.id, payload);
     return message;
   }
-  await ensureStoredChatThread(message.threadId);
+  await (thread ?? ensureStoredChatThread(message.threadId));
   try {
     return await saveChatMessage(message, { coalesce: true });
   } catch (error) {
