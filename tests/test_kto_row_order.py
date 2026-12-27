@@ -58,6 +58,9 @@ def test_a_cpu_machine_mixes_good_and_bad_answers(tmp_path):
         timeout = 600,
     )
     assert proc.returncode == 0, (proc.stdout + proc.stderr)[-4000:]
+    assert (
+        "trl.experimental" not in proc.stderr
+    ), "importing unsloth warns about TRL's experimental part"
     train, evaluation = json.loads(
         next(x for x in proc.stdout.splitlines() if x.startswith("LABELS "))[7:]
     )
@@ -65,6 +68,17 @@ def test_a_cpu_machine_mixes_good_and_bad_answers(tmp_path):
     batches = [set(train[i : i + 4]) for i in range(0, 48, 4)]
     assert sum(len(b) == 2 for b in batches) > 6, train
     assert evaluation == [True] * 24 + [False] * 24, "the evaluation keeps its order"
+
+
+def _codes(code):
+    yield code
+    for const in code.co_consts:
+        if inspect.iscode(const):
+            yield from _codes(const)
+
+
+def _lines(code):
+    return {line for c in _codes(code) for *_, line in c.co_lines() if line}
 
 
 def test_the_trainer_that_cuda_falls_back_to_shuffles_too():
@@ -97,3 +111,14 @@ def test_the_trainer_that_cuda_falls_back_to_shuffles_too():
         source = inspect.getsource(function)
         assert f"def {name}(" in source and "self.calculate_KL" in source
         assert kto_trainer_shuffle_rows_once(name, source).count("dataset.shuffle(") == 1
+        # Tracebacks and debuggers read these numbers too.
+        in_file = compile(
+            Path(function.__code__.co_filename).read_text(encoding = "utf-8"), "trl", "exec"
+        )
+        mine = [
+            c
+            for c in _codes(in_file)
+            if (c.co_name, c.co_firstlineno) == (name, function.__code__.co_firstlineno)
+        ]
+        assert len(mine) == 1
+        assert _lines(function.__code__) == _lines(mine[0])
