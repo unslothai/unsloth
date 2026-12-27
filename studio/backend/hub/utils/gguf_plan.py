@@ -36,8 +36,6 @@ class GgufVariantPlan:
     expected_files: tuple[ExpectedFile, ...]
     main_size_bytes: int
     download_size_bytes: int
-    # The repo's standalone Engram tables, and the file holding this quant's own table: its split
-    # shard, or the standalone table when the repo publishes no such shard (read with --ple).
     engram_tables: tuple[ExpectedFile, ...] = ()
     engram_shard: Optional[ExpectedFile] = None
     engram_precision: Optional[str] = None
@@ -98,7 +96,6 @@ def engram_table_files(siblings: Sequence) -> tuple[ExpectedFile, ...]:
 
 
 def _one_shard_unpublished(main: Sequence[ExpectedFile]) -> bool:
-    """Whether ``main`` is a split set the repo publishes with exactly one shard missing."""
     from hub.utils.gguf_lookup_tables import shard_names
 
     if not main:
@@ -114,7 +111,6 @@ def _one_shard_unpublished(main: Sequence[ExpectedFile]) -> bool:
 
 
 def _with_own_table(plan: GgufVariantPlan, table: ExpectedFile) -> GgufVariantPlan:
-    """Counts a standalone table among the quant's weights, as its table shard would be."""
     size = max(0, int(table.size or 0))
     hashes = frozenset({table.sha256} if table.sha256 else ())
     return replace(
@@ -140,8 +136,6 @@ def _with_engram_tables(plan: GgufVariantPlan, tables: tuple[ExpectedFile, ...])
     shard = next((f for f in main if bundled and f.path == bundled[0]), None)
     precision = bundled[1].precision if shard is not None else None
     if shard is None and known and _one_shard_unpublished(main):
-        # The repo leaves out the quant's table shard (ISTA-DASLab's ngram/ layout): the most
-        # precise standalone table stands in for it, read with --ple.
         shard = next(t for t in tables if t.path == known[0].filename)
         plan, precision = _with_own_table(plan, shard), known[0].precision
     return replace(

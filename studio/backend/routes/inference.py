@@ -25596,7 +25596,6 @@ async def estimate_memory(
         config_repo = getattr(config, "gguf_hf_repo", None) or getattr(
             config, "gguf_cache_repo", None
         )
-        # Priced as the launch resolves it: a quant with no table shard reads its own by default.
         engram_precision = request.engram_precision or _default_engram_precision(
             config_repo,
             request.gguf_variant or getattr(config, "gguf_variant", None),

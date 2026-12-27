@@ -72,8 +72,6 @@ def remember_listing(
     own_by_quant: dict[str, Optional[str]],
     external: Optional[Iterable[str]] = None,
 ) -> None:
-    """Keeps the Hub answer for offline use; disk can't tell a quant's swapped table shard.
-    ``external`` names the quants whose own table is a standalone file (None keeps the stored set)."""
     entry = {
         "tables": [
             {"precision": t.precision, "filename": t.filename, "size_bytes": t.size_bytes}
@@ -108,8 +106,6 @@ def remember_listing(
 
 
 def remember_plans(repo_id: str, plans: Mapping[str, object]) -> None:
-    """:func:`remember_listing` from a repo's GGUF variant plans, so a load whose repo was never
-    listed in the picker (a /v1 auto-download) still finds a quant's default table."""
     present = {q: p for q, p in plans.items() if p is not None}
     files = next((p.engram_tables for p in present.values() if p.engram_tables), ())
     tables = engram_tables((f.path, int(f.size or 0)) for f in files)

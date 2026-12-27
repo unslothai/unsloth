@@ -6999,8 +6999,6 @@ def _resolve_variant_gguf_files(
 def _default_engram_precision(
     hf_repo: Optional[str], hf_variant: Optional[str], gguf_path: Optional[str]
 ) -> Optional[str]:
-    """The table a quant published with no table shard loads with --ple when none is named, for a
-    Hub load and for a cached Hub quant loaded by its path (the /v1 auto-switch)."""
     repo = hf_repo or hf_cache_repo_id(gguf_path)
     quant = hf_variant
     if not quant and repo and gguf_path:

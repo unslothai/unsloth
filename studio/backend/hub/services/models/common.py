@@ -732,7 +732,6 @@ def _is_main_gguf_filename(name: str) -> bool:
 
 
 def _is_main_gguf_file(path: Path) -> bool:
-    """``_is_main_gguf_filename`` for a file on disk, whose folder marks an ngram/ table."""
     return _is_main_gguf_filename(path.name) and not _is_engram_table_path(str(path))
 
 

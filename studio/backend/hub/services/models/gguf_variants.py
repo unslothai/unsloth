@@ -287,7 +287,6 @@ def _with_remembered_engram(
             variants.append(v)
             continue
         ready = [p for p, hit in cached.items() if hit and p != own] if v.downloaded else []
-        # A quant with no table shard has its own table as a standalone file.
         if v.downloaded and (
             cached.get(own)
             if v.quant.lower() in external
@@ -2763,7 +2762,6 @@ async def get_gguf_variants_answer(
                         continue
                     q = q.lower()
                     by_quant[q] = by_quant.get(q, 0) + size
-                # The walk above skips .gguf_file tables and leaves .gguf ones out of by_quant.
                 for f in cached_engram_tables(snap):
                     try:
                         by_filename[f.relative_to(snap).as_posix().lower()] = f.stat().st_size

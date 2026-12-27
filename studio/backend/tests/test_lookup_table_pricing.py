@@ -901,7 +901,6 @@ class TestEstimate:
     def test_estimate_memory_prices_the_default_table_of_an_external_quant(
         self, breakdown, tmp_path, monkeypatch
     ):
-        """A quant published with no table shard loads its own table with --ple by default."""
         from core.inference import engram_tables
         from core.inference import llama_cpp as lc
         from models.inference import EstimateMemoryRequest

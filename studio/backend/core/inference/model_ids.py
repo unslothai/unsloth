@@ -43,13 +43,11 @@ def _hf_cache_parts(path: Optional[str]) -> Optional[tuple[str, list[str]]]:
 
 
 def hf_cache_repo_id(path: Optional[str]) -> Optional[str]:
-    """Recovers org/name from a snapshot path, since the snapshot basename is only a commit hash."""
     found = _hf_cache_parts(path)
     return found[0] if found else None
 
 
 def hf_cache_relative_path(path: Optional[str]) -> Optional[str]:
-    """The repo path of a file in a Hub cache snapshot, e.g. ``UD-Q4_K_XL/M-00001-of-00002.gguf``."""
     found = _hf_cache_parts(path)
     return ("/".join(found[1]) or None) if found else None
 

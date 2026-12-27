@@ -653,7 +653,6 @@ async def _admit_and_start(
     from hub.utils.gguf_plan import plan_for_variant
 
     plan = plan_for_variant(plans, variant)
-    # The load after this download may come by path, with no variants listing behind it.
     remember_plans(repo_id, plans)
     if require_vision and not (plan and plan.mmproj_filenames):
         _release(active)

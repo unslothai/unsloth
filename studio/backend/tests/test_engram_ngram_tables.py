@@ -84,11 +84,9 @@ class TestNames:
         "path",
         [
             IQ3_XXS,
-            # The tag alone, or the folder alone, is a model's own name.
             "M-ngram-Q8_0.gguf",
             "ngram/M-Q8_0.gguf",
             "ngram/README.md",
-            # A folder and a tag that disagree name no table.
             "engram/M-ngram-Q8_0.gguf",
             "ngram/M-engram-Q8_0.gguf_file",
             "mmproj-Qwen4-35B-A3B-BF16.gguf",
@@ -187,11 +185,8 @@ class TestPlan:
     @pytest.mark.parametrize(
         "shards",
         [
-            # Every shard published: the quant carries its own table.
             ["M-Q4_K_M-00001-of-00002.gguf", "M-Q4_K_M-00002-of-00002.gguf"],
-            # Two shards short: not the one-table gap llama.cpp fills from --ple.
             ["M-Q4_K_M-00001-of-00003.gguf"],
-            # No first shard: nothing to load.
             ["M-Q4_K_M-00002-of-00002.gguf"],
             ["M-Q4_K_M.gguf"],
         ],
@@ -211,7 +206,6 @@ def _ista_snapshot(
     table: bool = True,
     missing_tensors: int = 1,
 ) -> Path:
-    """IQ3_XXS as downloaded: shard 1 of 2 and the BF16 table, which is the missing shard."""
     snap = root / "models--ISTA-DASLab--Qwen4-35B-A3B-GSQ-RCO-GGUF" / "snapshots" / "abc"
     tensors = [(f"blk.{i}.attn_q.weight", [8, 8], F16) for i in range(3)]
     _write(snap / IQ3_XXS, _gguf(tensors, "qwen4", split_tensors = 3 + missing_tensors))
@@ -243,7 +237,6 @@ class TestCache:
 
         snap = _ista_snapshot(tmp_path)
         monkeypatch.setattr(et, "repo_snapshots", lambda repo_id: [snap])
-        # The table is not a quant of its own either.
         assert _completed_gguf_variants(snap) == {"IQ3_XXS"}
 
     @pytest.mark.parametrize("table, missing_tensors", [(False, 1), (True, 2)])
@@ -266,7 +259,6 @@ class TestCache:
         repo, snap = _cache_repo(tmp_path, REPO, names)
         _delete_gguf_variant_from_repos(REPO, "IQ2_S", [repo], None, root = tmp_path)
         assert not (snap / iq2).is_symlink()
-        # A cached .gguf table is not a quant left behind that would keep it.
         assert (snap / BF16_TABLE).is_symlink() is not last
 
 
@@ -319,8 +311,6 @@ class TestRememberedDefault:
 
 
 class TestVariantsListing:
-    """The picker row: complete, not partial, with the Engram Table choice offered."""
-
     @pytest.fixture
     def repo(self, monkeypatch, tmp_path, listing_store):
         from hub.services.models import gguf_variants as gv
@@ -367,7 +357,6 @@ class TestVariantsListing:
             ("Q8_0", True),
         ]
         assert all(t.deletable for t in response.engram_tables)
-        # Remembered, so a load naming no table reads the BF16 one with --ple.
         assert et.external_table_precision(REPO, "IQ3_XXS") == "BF16"
 
     @pytest.mark.parametrize("alternate", [False, True])
@@ -384,8 +373,6 @@ class TestVariantsListing:
 
 
 class TestLoadWithoutAListing:
-    """The default table must not depend on the picker having listed the repo first."""
-
     def test_cached_path_without_a_listing(self, tmp_path, listing_store):
         from core.inference.llama_cpp import _default_engram_precision
         snap = _ista_snapshot(tmp_path)
@@ -399,7 +386,6 @@ class TestLoadWithoutAListing:
         refusal = asyncio.run(auto_dl.maybe_auto_download(f"{REPO}:IQ3_XXS"))
         assert refusal.code == "model_downloading"
         assert hub["started"][0][:2] == (REPO, "IQ3_XXS")
-        # The download fetched the BF16 table in place of the shard, so the load must read it.
         assert et.external_table_precision(REPO, "IQ3_XXS") == "BF16"
         assert et.external_table_precision(REPO, "IQ2_S") == "BF16"
 

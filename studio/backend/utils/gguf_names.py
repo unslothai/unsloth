@@ -26,8 +26,6 @@ def is_mmproj_filename(filename: str) -> bool:
     return "mmproj" in filename.lower()
 
 
-# Folders and name tags of a standalone Engram table: unsloth repos publish
-# engram/<model>-engram-<PRECISION>.gguf_file, others ngram/<model>-ngram-<PRECISION>.gguf.
 ENGRAM_TABLE_FOLDERS = ("engram", "ngram")
 ENGRAM_TABLE_RE = re.compile(
     r"^(?:.*/)?(?P<folder>engram|ngram)/[^/]+-(?P=folder)-"
@@ -37,7 +35,6 @@ ENGRAM_TABLE_RE = re.compile(
 
 
 def is_engram_table_path(path: str) -> bool:
-    """A standalone Engram table, which is never a quant of its own even when named .gguf."""
     return ENGRAM_TABLE_RE.match(str(path).replace("\\", "/")) is not None
 
 
