@@ -42,7 +42,7 @@ export function isSavedHistoryReconciliationSuperseded(
 const REPLY_STATISTICS = ["timing", "serverTimings", "contextUsage", "responseDetails", "stopReason"];
 
 function savedReplyStatistics(metadata: Record<string, unknown> | undefined): Record<string, unknown> {
-  if (!metadata?.timing) return {};
+  if (!metadata?.timing || readIncompleteInfo({ custom: metadata })?.reason === "cancelled") return {};
   return Object.fromEntries(
     REPLY_STATISTICS.flatMap((key) => (metadata[key] === undefined ? [] : [[key, metadata[key]]])),
   );

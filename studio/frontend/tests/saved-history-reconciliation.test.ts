@@ -118,6 +118,7 @@ test("a reply another tab finished brings its time and statistics along", () => 
   const saved = { timing, serverTimings: { predicted_per_second: 9 }, stopReason: "stop", notShown: true };
   const finished = reconcile("Partial reply, finished", saved);
   assert.deepEqual(finished.timing, timing);
+  assert.equal(reconcile("Partial reply", { ...saved, incomplete: { reason: "cancelled" } }).timing, undefined);
   const { notShown: _, ...statistics } = saved;
   assert.deepEqual(finished.custom, { incomplete: undefined, localView: true, ...statistics });
 });
