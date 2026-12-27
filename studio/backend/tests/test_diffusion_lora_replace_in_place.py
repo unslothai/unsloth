@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import threading
 import types
+import weakref
 
 import pytest
 
@@ -301,17 +302,19 @@ def _refused(state, loras):
 @pytest.mark.parametrize("kind", KINDS)
 def test_an_error_in_the_middle_puts_the_old_set_back(monkeypatch, kind):
     state = _load(kind, [("x", 1.0), ("kron", 0.5)])
-    real, calls = qm._requant_, []
+    real, calls, failed = qm._requant_, [], []
 
-    def requant(*args, **kwargs):
-        calls.append(1)
+    def requant(module, kind, group, w, **kwargs):
+        # the card is full: the old set needs the room of the layer that failed
+        calls.append(any(ref() is not None for ref in failed))
         if len(calls) == 2:
+            failed.append(weakref.ref(w))
             raise RuntimeError("CUDA out of memory")
-        return real(*args, **kwargs)
+        return real(module, kind, group, w, **kwargs)
 
     monkeypatch.setattr(qm, "_requant_", requant)
     _refused(state, [("wide", 1.0)])
-    assert len(calls) > 2  # the old set was merged again
+    assert len(calls) > 2 and not any(calls)  # the old set was merged again
     _apply(state, [("wide", 1.0)])
     assert _same(_codes(state), _codes(_load(kind, [("wide", 1.0)])))
 

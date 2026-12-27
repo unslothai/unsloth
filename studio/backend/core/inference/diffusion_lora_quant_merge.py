@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import itertools
 import os
+import traceback
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any, Optional
@@ -55,9 +56,7 @@ class _Term:
     b: Any  # B (out, r) or w2
     scale: float
     rows: Optional[tuple[int, int]] = None
-    order: int = (
-        0  # place in the walk that found it: module order for "lora", attach order for "lokr"
-    )
+    order: int = 0  # place in the walk that found it
 
 
 @dataclass
@@ -595,7 +594,9 @@ def replace(pipe: Any, denoisers: list, weights: dict, attach: Any) -> bool:
         layers += [
             _Layer(e.module, e.group, e.name, e.backup) for e in left if not _original(e, device)
         ]
-    except BaseException:
+    except BaseException as exc:
+        # its frames hold the failed layer's tensors, which a full card needs for the old set
+        traceback.clear_frames(exc.__traceback__)
         try:
             lora_files.unload_adapters(pipe)
         finally:
