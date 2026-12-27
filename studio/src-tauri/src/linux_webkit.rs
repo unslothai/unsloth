@@ -77,6 +77,7 @@ const WAYLAND_REASON: &str = "Wayland session";
 const APPIMAGE_GLES_REASON: &str = "AppImage without a usable GLES library";
 const COMPOSITING_FORCED_REASON: &str = "compositing workaround requested by the environment";
 const GPU_OFF_REASON: &str = "GPU rendering off (setting)";
+const INTEL_XE_REASON: &str = "single discrete Intel xe GPU (avoid competing with inference)";
 const GPU_ON_REASON: &str = "GPU rendering on (setting)";
 const GPU_ON_OLD_NVIDIA_REASON: &str =
     "GPU rendering on (setting), held off: NVIDIA drivers before 590 leak with compositing on X11";
@@ -89,11 +90,17 @@ const WAYLAND_GPU_MIN_VERSION: (u32, u32, u32) = (2, 54, 2);
 // Compositing off leaves NVIDIA X11 windows blank or flickering on 2.54+ (#16318).
 const NVIDIA_X11_BLANK_WITHOUT_COMPOSITING: (u32, u32, u32) = (2, 54, 0);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SingleGpu {
+    Amd,
+    IntelXe,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GpuInputs {
     pub setting: GpuRendering,
     pub unsafe_flag: bool,
-    pub single_amd: bool,
+    single_gpu: Option<SingleGpu>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -317,24 +324,36 @@ fn mesa_render_node_accessible(dev_dir: &Path, drm_class_dir: &Path) -> bool {
 }
 
 /// One GPU only: mixed hosts hit Error 71 (#13875), and KWin 6.8.0/1 wakes an idle second GPU on each GPU-drawn frame (KDE bug 527244).
-fn single_amd_gpu_host(
+fn single_gpu_host(
     env: impl Fn(&str) -> Option<OsString>,
     dev_dir: &Path,
     drm_class_dir: &Path,
     egl_vendor_dirs: &[&Path],
-) -> bool {
-    let Ok(entries) = std::fs::read_dir(drm_class_dir) else {
-        return false;
-    };
-    let mut nodes = entries
-        .flatten()
-        .filter(|entry| entry.file_name().as_bytes().starts_with(b"renderD"));
-    let (Some(node), None) = (nodes.next(), nodes.next()) else {
-        return false;
-    };
-    std::fs::read_link(node.path().join("device/driver"))
-        .is_ok_and(|driver| driver.file_name() == Some(OsStr::new("amdgpu")))
-        && hardware_gl_available(env, dev_dir, drm_class_dir, egl_vendor_dirs)
+) -> Option<SingleGpu> {
+    let mut device = None;
+    for entry in std::fs::read_dir(drm_class_dir).ok()? {
+        let entry = entry.ok()?;
+        if entry.file_name().as_bytes().starts_with(b"renderD") {
+            if device.is_some() {
+                return None;
+            }
+            device = Some(entry.path().join("device"));
+        }
+    }
+    let device = device?;
+    let driver = std::fs::read_link(device.join("driver")).ok()?;
+    match driver.file_name()?.to_str()? {
+        "amdgpu" if hardware_gl_available(env, dev_dir, drm_class_dir, egl_vendor_dirs) => {
+            Some(SingleGpu::Amd)
+        }
+        "xe" => {
+            // Integrated xe is at 00:02.0; the Arc card in #17722 sits behind a PCIe bridge.
+            let pci = std::fs::read_link(device).ok()?;
+            let slot = pci.file_name()?.to_str()?;
+            slot.ends_with(":00.0").then_some(SingleGpu::IntelXe)
+        }
+        _ => None,
+    }
 }
 
 fn egl_vendor_libraries(dirs: &[&Path]) -> Vec<String> {
@@ -485,17 +504,23 @@ fn rendering_plan(
             return RenderingPlan::Apply(RenderingWorkaround::DisableDmabuf, reason);
         }
         let shared_memory = gles_usable && supports_force_shared_memory(webkit_version);
+        let cpu_path = |reason| {
+            // X11 keeps an SHM transport with compositing off; DISABLE_DMABUF can leave none.
+            let workaround = if wayland_session || !shared_memory {
+                RenderingWorkaround::DisableDmabuf
+            } else if nvidia_driver_loaded {
+                nvidia_x11_compositing_off()
+            } else {
+                RenderingWorkaround::DisableCompositingOnX11
+            };
+            RenderingPlan::Apply(workaround, reason)
+        };
         match gpu.setting {
-            GpuRendering::Off => {
-                // X11 keeps an SHM transport with compositing off; DISABLE_DMABUF can leave none.
-                let workaround = if wayland_session || !shared_memory {
-                    RenderingWorkaround::DisableDmabuf
-                } else if nvidia_driver_loaded {
-                    nvidia_x11_compositing_off()
-                } else {
-                    RenderingWorkaround::DisableCompositingOnX11
-                };
-                return RenderingPlan::Apply(workaround, GPU_OFF_REASON);
+            GpuRendering::Off => return cpu_path(GPU_OFF_REASON),
+            GpuRendering::Auto
+                if !nvidia_driver_loaded && gpu.single_gpu == Some(SingleGpu::IntelXe) =>
+            {
+                return cpu_path(INTEL_XE_REASON);
             }
             GpuRendering::Auto | GpuRendering::On
                 if nvidia_wayland_shared_memory(
@@ -534,7 +559,7 @@ fn rendering_plan(
                 };
             }
             GpuRendering::Auto
-                if (nvidia_driver_loaded || gpu.single_amd)
+                if (nvidia_driver_loaded || gpu.single_gpu == Some(SingleGpu::Amd))
                     && wayland_session
                     && !missing_appimage_gles
                     && webkit_version >= WAYLAND_GPU_MIN_VERSION =>
@@ -834,13 +859,16 @@ pub fn configure_renderer(
     let gpu = GpuInputs {
         setting,
         unsafe_flag: unsafe_flag(webkit_version, wayland_session, shared_memory_host),
-        single_amd: nvidia.is_none()
-            && single_amd_gpu_host(
+        single_gpu: if nvidia.is_none() && setting == GpuRendering::Auto {
+            single_gpu_host(
                 env,
                 Path::new(DEV_DIR),
                 Path::new(DRM_CLASS_DIR),
                 &EGL_VENDOR_DIRS.map(Path::new),
-            ),
+            )
+        } else {
+            None
+        },
     };
     match rendering_plan(
         env,
@@ -2177,14 +2205,76 @@ mod tests {
         GpuInputs {
             setting,
             unsafe_flag,
-            single_amd: false,
+            single_gpu: None,
         }
     }
 
     fn amd(setting: GpuRendering, unsafe_flag: bool) -> GpuInputs {
         GpuInputs {
-            single_amd: true,
+            single_gpu: Some(SingleGpu::Amd),
             ..gpu(setting, unsafe_flag)
+        }
+    }
+
+    #[test]
+    fn only_a_lone_discrete_xe_render_node_qualifies() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let class = root.path();
+        let detect = || single_gpu_host(|_| None, class, class, &[]);
+        let node = class.join("renderD128");
+        std::fs::create_dir(class.join("card0")).unwrap();
+        std::fs::create_dir(&node).unwrap();
+        for (slot, expected) in [
+            ("0000:00:02.0", None),
+            ("0000:03:00.0", Some(SingleGpu::IntelXe)),
+        ] {
+            let pci = class.join(slot);
+            std::fs::create_dir(&pci).unwrap();
+            symlink(&pci, node.join("device")).unwrap();
+            assert_eq!(detect(), None);
+            symlink("/sys/bus/pci/drivers/xe", pci.join("driver")).unwrap();
+            assert_eq!(detect(), expected);
+            std::fs::remove_file(node.join("device")).unwrap();
+        }
+        symlink(class.join("0000:03:00.0"), node.join("device")).unwrap();
+        std::fs::create_dir(class.join("renderD129")).unwrap();
+        assert_eq!(
+            detect(),
+            None,
+            "even an unidentified second GPU rules it out"
+        );
+    }
+
+    #[test]
+    fn single_xe_auto_matches_off_without_overriding_the_operator() {
+        use GpuRendering::*;
+        let xe = |setting| GpuInputs {
+            single_gpu: Some(SingleGpu::IntelXe),
+            ..gpu(setting, false)
+        };
+        for host in [X11_HOST, WAYLAND_HOST, APPIMAGE_WAYLAND_HOST] {
+            for version in [(2, 42, 0), (2, 52, 6), WEBKIT_2_54] {
+                let plan = |gpu| plan_with_setting(host, version, true, false, gpu);
+                let RenderingPlan::Apply(off, _) = plan(gpu(Off, false)) else {
+                    panic!()
+                };
+                assert_eq!(plan(xe(Auto)), RenderingPlan::Apply(off, INTEL_XE_REASON));
+                for setting in [On, Off] {
+                    assert_eq!(plan(xe(setting)), plan(gpu(setting, false)));
+                }
+            }
+        }
+        for key in [
+            DISABLE_DMABUF,
+            FORCE_SHARED_MEMORY,
+            DISABLE_COMPOSITING,
+            DISABLE_COMPOSITING_SETTING,
+            FORCE_DMABUF,
+        ] {
+            let vars = [(X11_DISPLAY, ":0"), (key, "1")];
+            let plan = |gpu| plan_with_setting(&vars, WEBKIT_2_54, true, false, gpu);
+            assert_eq!(plan(xe(Auto)), plan(GpuInputs::default()), "{key}");
         }
     }
 
@@ -2267,7 +2357,8 @@ mod tests {
             )
             .unwrap();
         };
-        let single_amd = || single_amd_gpu_host(|_| None, &dev, &class, &[&vendors]);
+        let single_amd =
+            || single_gpu_host(|_| None, &dev, &class, &[&vendors]) == Some(SingleGpu::Amd);
         assert!(!single_amd(), "no GPU");
         node("card1", "simple-framebuffer");
         node("renderD128", "amdgpu");
@@ -2275,12 +2366,13 @@ mod tests {
         std::fs::write(dev.join("dri/renderD128"), "").unwrap();
         assert!(single_amd());
         assert!(
-            !single_amd_gpu_host(
+            single_gpu_host(
                 |name| (name == "LIBGL_ALWAYS_SOFTWARE").then(|| "1".into()),
                 &dev,
                 &class,
                 &[&vendors]
-            ),
+            )
+            .is_none(),
             "software GL was requested"
         );
         for second in ["amdgpu", "i915"] {

@@ -144,6 +144,17 @@ def test_a_silent_video_has_no_audio_track_to_extract():
     assert list(run_as(ALICE, audio_inputs.inputs_dir).iterdir()) == []
 
 
+def test_a_clip_with_a_damaged_header_gets_the_same_plain_error():
+    data = bytearray(_real_mp4_bytes(frames = 4, size = (64, 48), rate = 4))
+    data[data.index(b"hdlr") - 4] = 0xFF
+    url = f"/api/inference/video/gallery/{_clip(bytes(data))}/frame"
+    with _client(ALICE) as client:
+        for at in ("first", "last", "0.5"):
+            broken = client.get(url, params = {"at": at})
+            assert broken.status_code == 400
+            assert broken.json()["detail"] == "This clip could not be decoded."
+
+
 def test_a_frame_png_keeps_pillows_default_encoding(monkeypatch, tmp_path):
     # MCP gates on PNG byte size, so a larger encoding could turn an inline preview into a link.
     from core.inference import image_gallery

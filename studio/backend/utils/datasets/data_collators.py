@@ -9,6 +9,7 @@ import os
 from dataclasses import dataclass
 from typing import Any, List, Optional, Union
 from loggers import get_logger
+from utils.upright import open_upright
 
 logger = get_logger(__name__)
 
@@ -153,9 +154,9 @@ class DeepSeekOCRDataCollator:
         if isinstance(image, Image.Image):
             return image.convert("RGB")
         if isinstance(image, dict) and image.get("bytes") is not None:
-            return Image.open(io.BytesIO(image["bytes"])).convert("RGB")
+            return open_upright(io.BytesIO(image["bytes"])).convert("RGB")
         if isinstance(image, (str, bytes, os.PathLike)):
-            return Image.open(image).convert("RGB")
+            return open_upright(image).convert("RGB")
         raise ValueError(f"Unsupported image for DeepSeek OCR: {type(image).__name__}")
 
     def _process_image(self, image):

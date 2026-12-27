@@ -8618,7 +8618,9 @@ def test_an_mlx_count_merges_memory_into_the_normalized_developer_turn(monkeypat
     from core import chat_memory
 
     monkeypatch.setattr(
-        chat_memory, "context", lambda *_: {"text": "Remembered preference: concise answers"}
+        chat_memory,
+        "context",
+        lambda *_, persist = False: {"text": "Remembered preference: concise answers"},
     )
     backend = _RenderRecordingBackend()
     _count_route(

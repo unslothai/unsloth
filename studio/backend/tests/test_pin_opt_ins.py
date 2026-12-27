@@ -30,6 +30,7 @@ ALL = (
     "GGML_CPU_MMID_LOCAL_WIDE",
     "GGML_CPU_FP4_ROWS4",
     "GGML_CUDA_MMQ_FEW_MULTI",
+    "LLAMA_SPEC_TREE_N",
     "LLAMA_MOE_CACHE_INGRAPH_MAPPED",
     "LLAMA_DEV_TOPK_NUCLEUS",
     "LLAMA_LOGITS_BSUM",
@@ -78,6 +79,12 @@ ALL = (
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+    "LLAMA_MOE_PROMPT_CHAIN",
+    "LLAMA_MOE_EXPERTS_AT",
+    "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+    "LLAMA_MOE_PROMPT_CHAIN",
+    "LLAMA_MOE_EXPERTS_AT",
+    "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX",
     "GGML_CUDA_HC_UPMIX",
     # 16 GB Gemma 4 on ROCm, beside a user's LLAMA_KV_LEND
     "LLAMA_KV_LEND_CARRY",
@@ -619,6 +626,76 @@ def test_fp4_spawn_env(tmp_path, x86):
     # Spilled experts also take the AMD-only MMID row.
     out = backend._pin_opt_in_spawn_env(cmd + ["--cpu-moe"], base, (0,))
     assert out == {**base, FP4: "2", "GGML_CPU_MMID_LOCAL_WIDE": "1"}
+
+
+def test_muse_tree_needs_both_libraries_and_the_measured_draft(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    tree, compact = "LLAMA_SPEC_TREE_N", "LLAMA_Q4U"
+    model = ("libllama.so.1.1.1", (tree, compact))
+    common = ("libllama-common.so.1.1.1", (tree, "draft trees of up to"))
+    cuda = ("libggml-cuda.so", ("GGML_CUDA_U4_FORCE",))
+    args = [
+        "-m",
+        "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf",
+        "--model-draft",
+        "dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",
+        "--spec-type",
+        "ngram-mod,draft-dflash",
+        "--spec-draft-n-max",
+        "7",
+        "--spec-draft-sampling",
+        "probabilistic",
+        "--spec-draft-n-ubatch",
+        "68",
+        "--parallel",
+        "4",
+        "--kv-unified",
+        "--flash-attn",
+        "on",
+        "-ngl",
+        "-1",
+        "--fit",
+        "off",
+    ]
+    card = dict(arch = "muse-glimmer", cuda_sm = 86, gpu_free_mib = [23851])
+    binary = _build(tmp_path, dict([model, common, cuda]))
+    off = ([], {})
+    assert _run(binary, args, **card) == ([tree], {tree: "32", compact: "1"})
+    for change in (
+        dict(cuda_sm = 89),
+        dict(gpu_free_mib = [22000]),
+        dict(n_gpus = 2),
+        dict(backend = "rocm"),
+        dict(weights_on_cpu = True),
+    ):
+        assert _run(binary, args, **{**card, **change}) == off
+    for extra in (
+        ["--draft-max", "15"],
+        ["--model-draft", "other.gguf"],
+        ["-m", "other.gguf"],
+        ["--cache-type-k", "q8_0"],
+        ["--fit", "on"],
+        ["--parallel", "1"],
+        ["--spec-draft-n-ubatch", "16"],
+        ["--spec-draft-sampling", "greedy"],
+    ):
+        assert _run(binary, args + extra, **card) == off
+    for key in (tree, compact, "LLAMA_SPEC_TREE_DEPTH", "GGML_CUDA_U4_BITS"):
+        assert _run(binary, args, env = {key: "0"}, **card) == ([], {key: "0"})
+    incomplete = (
+        [model, common],
+        [model, cuda],
+        [common, cuda],
+        [(model[0], (tree,)), common, cuda],
+        [(model[0], (compact,)), common, cuda],
+        [model, (common[0], (tree,)), cuda],
+    )
+    for i, libs in enumerate(incomplete):
+        folder = tmp_path / str(i)
+        folder.mkdir()
+        assert _run(_build(folder, dict(libs)), args, **card) == off
+    monkeypatch.setenv("UNSLOTH_MUSE_DFLASH_TREE", "off")
+    assert _run(binary, args, **card) == off
 
 
 def test_muse_dflash2_gets_mmq_few_multi(tmp_path):
@@ -3245,6 +3322,133 @@ def test_the_layer_and_tile_switches_one_by_one(tmp_path, linux, monkeypatch):
 def test_the_layer_and_tile_switches_not_on_windows(tmp_path, linux, monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32")
     assert _switches_16(tmp_path) == {}
+
+
+LENDS = {**ROOM, "LLAMA_KV_LEND": "20480"}
+WHOLE_MAX = "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX"
+
+
+def _switches_rtx_50(
+    tmp_path,
+    args = (*_from_ram("1536"), *MTP),
+    *,
+    reads = (LAYER,),
+    **kw,
+):
+    (at := tmp_path / str(len([*tmp_path.iterdir()]))).mkdir()
+    kw = {"arch": "qwen4exp", "cuda_sm": 120, "gpu_free_mib": (10600,), **kw}
+    kw = {"link_gbps": 15.752, **kw, "env": dict(kw.get("env") or LENDS)}
+    env = _run(_build(at, {"libllama.so.1.1.1": (CHAIN, EXPERTS_AT, *reads)}), args, **kw)[1]
+    assert env.get(WHOLE_MAX) in (None, "0.225")
+    return [k for k in (CHAIN, EXPERTS_AT, LAYER) if env.get(k) == "1"] + [WHOLE_MAX] * (
+        WHOLE_MAX in env
+    )
+
+
+@pytest.mark.parametrize("free, drafts", [(10600, "2"), (11705, "1")])
+def test_qwen4_q4_k_xl_on_a_12_gb_rtx_50_gets_the_prompt_switches(tmp_path, linux, free, drafts):
+    args = [*_from_ram("1536", "/models/" + Q4_GGUF), *MTP[:-1], drafts]
+    kw = {"gpu_free_mib": (free,)}
+    assert _switches_rtx_50(tmp_path, args, **kw) == [CHAIN, EXPERTS_AT, LAYER]
+    assert _switches_rtx_50(tmp_path, args, reads = (), **kw) == [CHAIN, EXPERTS_AT]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"env": ROOM},
+        {"env": {"LLAMA_KV_LEND": "20480"}},
+        {
+            "env": {**LENDS, "LLAMA_KV_LEND_KEEP": "2"},
+            "reads": (LAYER, lc._MOE_CACHE_PLACED_MARKER.decode()),
+        },
+        {"args": _from_ram("1536")},
+        {"args": [*_from_ram("1024"), *MTP]},
+        {"args": [*_from_ram("1536", IQ3_GGUF), *MTP]},
+        {"args": [*_from_ram("1536")[:4], "--ubatch-size", "1536", *MTP]},
+        {"gpu_free_mib": (10240,)},
+        {"gpu_free_mib": (13313,)},
+        {"gpu_free_mib": (10600, 10600), "n_gpus": 2},
+        {"cuda_sm": 86},
+        {"cuda_sm": 89},
+        {"link_gbps": 7.88},
+        {"link_gbps": None},
+    ],
+)
+def test_a_12_gb_rtx_50_keeps_the_prompt_switches_off_where_untimed(tmp_path, linux, case):
+    assert _switches_rtx_50(tmp_path, **case) == []
+
+
+def test_a_12_gb_rtx_50_keeps_the_lookahead_after_the_chat_memory_grew(
+    tmp_path, linux, monkeypatch
+):
+    three, reads = [CHAIN, EXPERTS_AT, LAYER], (LAYER, WHOLE_MAX)
+    assert _switches_rtx_50(tmp_path, reads = reads) == [*three, WHOLE_MAX]
+    assert _switches_rtx_50(tmp_path, reads = reads, gpu_free_mib = (11136,)) == [*three, WHOLE_MAX]
+    assert _switches_rtx_50(tmp_path, reads = reads, gpu_free_mib = (11705,)) == three
+    assert _switches_rtx_50(tmp_path, reads = reads, cuda_sm = 89) == []
+    assert _switches_rtx_50(tmp_path, reads = (WHOLE_MAX,)) == three[:2]
+    for off, left in (
+        ("UNSLOTH_MOE_LAYER_MAJOR_WHOLE_MAX", three),
+        ("UNSLOTH_MOE_PROMPT_CHAIN_LAYER", three[:2]),
+        ("UNSLOTH_MOE_PROMPT_CHAIN", []),
+    ):
+        with monkeypatch.context() as m:
+            m.setenv(off, "off")
+            assert _switches_rtx_50(tmp_path, reads = reads) == left, off
+    kw = {"arch": "qwen4exp", "cuda_sm": 120, "gpu_free_mib": (10600,), "link_gbps": 15.752}
+    libs = {"libllama.so.1.1.1": (CHAIN, EXPERTS_AT, *reads)}
+    env = {**LENDS, WHOLE_MAX: "0.3"}
+    args = (*_from_ram("1536"), *MTP)
+    assert _run(_build(tmp_path, libs), args, env = env, **kw)[1][WHOLE_MAX] == "0.3"
+
+
+IQ3_RTX_50 = {
+    "args": [*_from_ram("1024", IQ3_GGUF), *DFLASH],
+    "gpu_free_mib": (15900,),
+    "env": {POOL: "256", GRAPHS: "384"},
+}
+
+
+def test_qwen4_iq3_xxs_on_a_16_gb_rtx_50_gets_two_prompt_switches(tmp_path, linux):
+    assert _switches_rtx_50(tmp_path, **IQ3_RTX_50) == [CHAIN, EXPERTS_AT]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"args": [*_from_ram("1024", IQ3_GGUF), *MTP]},
+        {"args": [*_from_ram("2048", IQ3_GGUF), *DFLASH]},
+        {"args": [*_from_ram("1024"), *MTP], "env": ROOM_16},
+        {"args": [*_from_ram("1024"), *DFLASH]},
+        {"args": ["-m", IQ3_GGUF, *CACHE, "--ubatch-size", "1024", *DFLASH]},
+        {"env": {POOL: "192", GRAPHS: "384"}},
+        {"env": {POOL: "256", GRAPHS: "224"}},
+        {"env": {POOL: "256"}},
+        {"env": {POOL: "256", GRAPHS: "384", "LLAMA_KV_LEND": "20480"}},
+        {"gpu_free_mib": (15360,)},
+        {"gpu_free_mib": (17409,)},
+        {"gpu_free_mib": (15900, 15900), "n_gpus": 2},
+        {"cuda_sm": 86},
+        {"link_gbps": 7.88},
+        {"link_gbps": None},
+    ],
+)
+def test_a_16_gb_rtx_50_keeps_the_prompt_switches_off_where_untimed(tmp_path, linux, case):
+    assert _switches_rtx_50(tmp_path, **{**IQ3_RTX_50, **case}) == []
+
+
+def test_a_12_gb_rtx_50_prompt_switches_one_by_one(tmp_path, linux, monkeypatch):
+    for off, left in (
+        ("UNSLOTH_MOE_PROMPT_CHAIN", []),
+        ("UNSLOTH_MOE_EXPERTS_AT", [CHAIN]),
+        ("UNSLOTH_MOE_PROMPT_CHAIN_LAYER", [CHAIN, EXPERTS_AT]),
+    ):
+        with monkeypatch.context() as m:
+            m.setenv(off, "off")
+            assert _switches_rtx_50(tmp_path) == left, off
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert _switches_rtx_50(tmp_path) == []
 
 
 def test_prompt_switches_not_on_windows(tmp_path, linux, monkeypatch):
