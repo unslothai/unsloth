@@ -343,11 +343,14 @@ def _patch_cpu_lora_merge():
     if getattr(original, "_unsloth_lora_merge_patched", False):
         return
 
+    tried = False
+
     @functools.wraps(original)
     def unload(self, *args, **kwargs):
-        if BaseTuner._unload_and_optionally_merge is not unload:
+        nonlocal tried
+        if tried:
             return original(self, *args, **kwargs)
-        BaseTuner._unload_and_optionally_merge = original
+        tried = True  # another patch, as the one for GGUF models, may wrap this one
         try:
             _import_without_triton("models.lora_merge").patch_peft_lora_merge()
         except Exception as error:

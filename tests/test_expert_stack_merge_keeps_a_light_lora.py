@@ -47,6 +47,17 @@ def _stack(kind):
         return packed_experts.quantize_experts_nvfp4(weight)
     if kind == "mxfp8":
         return packed_experts.quantize_experts_mxfp8(weight)
+    if kind == "gguf":
+        import numpy as np
+        from unsloth.models.gguf_packed import gguf_expert_param_class
+
+        # Q8_0: a float16 scale and 32 int8 codes per block.
+        raw = np.random.default_rng(0).integers(
+            0, 256, (EXPERTS * ROWS * COLUMNS // 32, 34), np.uint8
+        )
+        raw[:, :2] = np.array([1.7e-4], np.float16).view(np.uint8)
+        blocks = torch.from_numpy(raw.reshape(EXPERTS, ROWS, -1))
+        return gguf_expert_param_class()(blocks, ggml_type = 8, packed_cols = COLUMNS)
     if kind == "mxfp4":
         shape = EXPERTS, ROWS, COLUMNS // 32
         return mxfp4_dequant.Mxfp4ExpertParam(
@@ -82,7 +93,7 @@ def _lora(kind, size = 1e-3):
     return model, wrapper, base, wrapper.get_delta_weight("default").detach().float().clone()
 
 
-@pytest.mark.parametrize("kind", ["bfloat16", "float16", "nvfp4", "mxfp8", "mxfp4"])
+@pytest.mark.parametrize("kind", ["bfloat16", "float16", "nvfp4", "mxfp8", "mxfp4", "gguf"])
 @pytest.mark.parametrize("rounding", ["nearest", "auto"])
 def test_a_light_lora_on_an_expert_stack_survives_the_final_merge(kind, rounding, monkeypatch):
     monkeypatch.setenv("UNSLOTH_MERGE_ROUNDING", rounding)
@@ -99,7 +110,7 @@ def test_a_light_lora_on_an_expert_stack_survives_the_final_merge(kind, rounding
         assert 0.95 < kept < 1.05
 
 
-@pytest.mark.parametrize("kind", ["bfloat16", "nvfp4"])
+@pytest.mark.parametrize("kind", ["bfloat16", "nvfp4", "gguf"])
 def test_a_refused_final_merge_leaves_the_stack(kind):
     model, wrapper, _, _ = _lora(kind)
     experts = wrapper.get_base_layer()

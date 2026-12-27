@@ -52,19 +52,35 @@ def test_16_bit_rounding_keeps_near_zero_values_on_older_torch(monkeypatch):
     assert torch.equal(rounded, base)
 
 
-def test_16_bit_merge_and_unload_keeps_a_light_lora(monkeypatch):
+def _gguf_layer(columns, rows):
+    import numpy as np
+    from unsloth.models.gguf_packed import UnslothGGUFLinear
+
+    # Q8_0: a float16 scale and 32 int8 codes per block.
+    raw = np.random.default_rng(4).integers(0, 256, (rows * columns // 32, 34), np.uint8)
+    raw[:, :2] = np.array([1.7e-4], np.float16).view(np.uint8)
+    blocks = torch.from_numpy(raw.reshape(rows, -1))
+    return UnslothGGUFLinear.from_packed(blocks, 8, columns, rows, compute_dtype = torch.bfloat16)
+
+
+@pytest.mark.parametrize("packed", [False, True], ids = ["16_bit", "gguf"])
+def test_merge_and_unload_keeps_a_light_lora(monkeypatch, packed):
     from peft import LoraConfig, get_peft_model
 
     shares = {}
     for mode in ("nearest", "auto"):
         monkeypatch.setenv("UNSLOTH_MERGE_ROUNDING", mode)
         torch.manual_seed(4)
-        layer = nn.Linear(1024, 256, bias = False, dtype = torch.bfloat16)
+        if packed:
+            layer = _gguf_layer(1024, 256)
+            base = layer.dequantize_weight(torch.float32)
+        else:
+            layer = nn.Linear(1024, 256, bias = False, dtype = torch.bfloat16)
+            base = layer.weight.detach().float().clone()
         model = get_peft_model(
             _Tiny(layer), LoraConfig(r = 8, target_modules = ["q_proj"], init_lora_weights = False)
         )
         wrapped = model.base_model.model.q_proj
-        base = layer.weight.detach().float().clone()
         with torch.no_grad():
             wrapped.lora_B["default"].weight *= (
                 5e-4 * base.norm() / wrapped.get_delta_weight("default").float().norm()
@@ -176,6 +192,8 @@ import torch
 from unsloth import _cpu_init
 import peft
 
+if GGUF:  # its patches wrap the same PEFT methods
+    _cpu_init._import_without_triton("models.gguf_packed").patch_peft_for_gguf_packed_linears()
 torch.manual_seed(4)
 net = torch.nn.Sequential(torch.nn.Linear(1024, 256, bias = False, dtype = torch.bfloat16))
 base = net[0].weight.detach().float().clone()
@@ -189,7 +207,8 @@ print("PROBE " + json.dumps(float((change * delta).sum() / delta.square().sum())
 """
 
 
-def test_the_cpu_backend_keeps_a_light_lora():
+@pytest.mark.parametrize("gguf", [False, True])
+def test_the_cpu_backend_keeps_a_light_lora(gguf):
     """Runs in a subprocess: importing unsloth._cpu_init installs the CPU backend process-wide."""
     root = Path(__file__).resolve().parents[1]
     env = dict(
@@ -201,7 +220,7 @@ def test_the_cpu_backend_keeps_a_light_lora():
     )
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(root), env.get("PYTHONPATH")]))
     out = subprocess.run(
-        [sys.executable, "-c", _CPU_PROBE],
+        [sys.executable, "-c", f"GGUF = {gguf}\n{_CPU_PROBE}"],
         capture_output = True,
         text = True,
         env = env,

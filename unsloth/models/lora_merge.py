@@ -138,8 +138,7 @@ def _float32_stack(experts, name):
         packed = False
     if packed:
         dtype = packed_param_dtype(param)
-        # A GGUF stack goes back onto its own grid elsewhere.
-        if getattr(param, "packed_format", None) == "gguf" or dtype not in _HALF:
+        if dtype not in _HALF:
             return None
     else:
         dtype = param.dtype
