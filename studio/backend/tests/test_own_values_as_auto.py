@@ -1064,7 +1064,6 @@ def test_launch_facts_read_every_spelling():
     }
     assert facts(LLAMA_ARG_CACHE_RAM = "auto").prompt_cache_mib == default
     assert facts(LLAMA_ARG_CACHE_RAM = "-1").prompt_cache_mib == math.inf
-    # A prompt cache that is off gives nothing back to one without a limit.
     switched = facts("--cache-ram", "0", LLAMA_KV_LEND = "1")
     assert switched.gives_back(facts("-cram", "0"))
     assert not switched.gives_back(facts("-cram", "-1"))

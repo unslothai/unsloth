@@ -6503,7 +6503,6 @@ class _LaunchFacts(NamedTuple):
             kv_types = types,
             experts = 1.0 if resident else experts or 0.0,
             drafter_declined = drafter_declined,
-            # -1 has no limit, so no other size counts as more.
             prompt_cache_mib = math.inf if prompt_cache is None else prompt_cache / 1024**2,
             args = _argv_without_run_values(argv, {"--fit-target"}),
             fit_target_mib = (
