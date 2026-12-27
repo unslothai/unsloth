@@ -8,20 +8,16 @@ import threading
 
 
 class LoopProbe:
-    """Slow work that ends once the event loop has run, so a paused machine cannot change the answer."""
-
     def __init__(self) -> None:
         self.entered = threading.Event()
         self.loop_ran = threading.Event()
         self._results: list[bool] = []
 
     def block(self) -> None:
-        """The slow work: only a blocked loop makes this wait time out."""
         self.entered.set()
         self._results.append(self.loop_ran.wait(20))
 
     async def tick(self) -> None:
-        """Run as a task beside the code under test."""
         while not self.entered.is_set():
             await asyncio.sleep(0.01)
         self.loop_ran.set()

@@ -49,7 +49,6 @@ def _spawn(script):
 
 
 def _open_pidfds():
-    """Count only pidfds: other threads open and close files of their own meanwhile."""
     if not os.path.isdir("/proc/self/fd"):
         return None
     count = 0
