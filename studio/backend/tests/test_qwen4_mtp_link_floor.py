@@ -121,6 +121,8 @@ BETWEEN = {
     }
     for free, width in ((10950, 16), (11050, 16), (11350, 16), (11050, 8))
 }
+BETWEEN["own_threads"] = {**BETWEEN["11050x16"], "extra_args": ["--threads", "4"]}
+BETWEEN["own_fit_target"] = {**BETWEEN["11050x16"], "env": {"LLAMA_ARG_FIT_TARGET": "1024"}}
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
@@ -141,3 +143,6 @@ def test_more_free_memory_keeps_the_micro_batch(tmp_path):
     assert launch(on, "11050x16") == launch(on, "11350x16") == below
     assert launch(off, "11050x16")[0] != full
     assert launch(on, "11050x8") == launch(off, "11050x8")
+    for name in ("own_threads", "own_fit_target"):
+        assert launch(on, name) == launch(off, name), name
+        assert launch(on, name)[1] == "draft-mtp", name
