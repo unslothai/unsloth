@@ -182,9 +182,9 @@ def test_the_native_engine_cuts_the_photo_instead_of_stretching_it():
 
 def test_the_native_engine_reads_the_photo_as_large_as_a_larger_output():
     state = types.SimpleNamespace(family = KONTEXT)
-    assert bk._request_ref_image_args(state, True, 2048, 1536) == "vae_input_max_pixels=3145728"
-    assert bk._request_ref_image_args(state, True, 1024, 1024) is None
-    assert bk._request_ref_image_args(state, False, 2048, 1536) is None
+    assert bk._request_ref_image_args(state, [b"png"], 2048, 1536) == "vae_input_max_pixels=3145728"
+    assert bk._request_ref_image_args(state, [b"png"], 1024, 1024) is None
+    assert bk._request_ref_image_args(state, [], 2048, 1536) is None
 
 
 @pytest.mark.skipif(REAL is None, reason = "diffusers has no FluxKontextPipeline")
