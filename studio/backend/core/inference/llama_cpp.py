@@ -54538,13 +54538,16 @@ class LlamaCppBackend:
                                 )
                             )
                             if (
-                                not _res_fits
-                                and _res_ext_default
+                                _res_ext_default
                                 and _res_arch == "qwen4exp"
                                 and _res_n == 1
                                 and ctx > 0
-                                and not explicit_ctx
                                 and self._can_estimate_kv()
+                                and (
+                                    int(_effective_ubatch or 0) > _QWEN4_RESIDENT_N_UBATCH
+                                    if _res_fits
+                                    else not explicit_ctx
+                                )
                             ):
                                 # Auto gives context back further down; the micro-batch may use part of that.
                                 def _ctx_part_mib(_c: int) -> float:
@@ -54558,7 +54561,9 @@ class LlamaCppBackend:
                                 _left_mib = self._windows_commit_after_trim_mib(
                                     _detected_gpus,
                                     _res_need_mib,
-                                    short_mib = self._windows_commit_short_mib(
+                                    short_mib = 0
+                                    if explicit_ctx
+                                    else self._windows_commit_short_mib(
                                         _detected_gpus, is_vulkan_backend
                                     ),
                                     slack_mib = _gpu_usable(_detected_gpus[0])

@@ -220,12 +220,35 @@ def _spark_win_cell(model: str, profile: str = "spark_win") -> dict:
     )
 
 
-def test_spark_win_qwen4_takes_4096_at_the_same_context(tmp_path):
-    profile = {
+def _spark_now() -> dict:
+    return {
         k: v
         for k, v in H.PROFILES["spark_win"].items()
         if k not in ("hide", "prebuilt", "release_tag") and not k.endswith("_lib")
     }
+
+
+def test_spark_win_qwen4_manual_context_keeps_the_commit_floor(tmp_path):
+    profiles = {
+        f"spark_{ctx}": {
+            **_spark_now(),
+            "ctx": ctx,
+            "commit_mib": (52000, 71577),
+            "avail_mib": 52199,
+        }
+        for ctx in (131072, 262144)
+    }
+    cells = [_spark_win_cell("qwen4_35b_a3b_q4kxl", name) for name in profiles]
+    (plans,) = H.plan_variants(tmp_path, [(cells, {}, {"LAUNCH_PLAN_RELEASE": "1"})], profiles)
+    roomy, tight = (plans[c["id"]][2] for c in cells)
+    assert H.flag(roomy, "-ub", "--ubatch-size") == "4096"
+    # 4096 fits here too, but would leave Windows under 6 GiB.
+    assert H.flag(tight, "-ub", "--ubatch-size") == "2048"
+    assert H.flag(tight, "-c", "--ctx-size") == "262144"
+
+
+def test_spark_win_qwen4_takes_4096_at_the_same_context(tmp_path):
+    profile = _spark_now()
     cell = _spark_win_cell("qwen4_35b_a3b_q4kxl", "spark_now")
     release = {"LAUNCH_PLAN_RELEASE": "1"}
     plans = H.plan_variants(
