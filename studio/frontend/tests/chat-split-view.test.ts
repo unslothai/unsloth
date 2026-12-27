@@ -18,6 +18,7 @@ import {
   releasePreStreamRunReservation,
   reservePreStreamRun,
 } from "../src/features/chat/utils/pre-stream-run-reservation.ts";
+import { isAsleep } from "../src/features/chat/utils/chat-sleep.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const chat = (threadId: string) => ({
@@ -179,9 +180,9 @@ test("bulk history updates close an archived pane but stale reads cannot replace
   const body = pane.slice(pane.indexOf("const close ="), pane.indexOf("const unwatch ="));
   let reads = 0;
   const update = new Function(
-    "split", "useChatSplitStore", "useChatRuntimeStore", "changeSplit", "getStoredChatThreadReadResult",
+    "isAsleep", "split", "useChatSplitStore", "useChatRuntimeStore", "changeSplit", "getStoredChatThreadReadResult",
     `const setPendingClose = () => {}; const {threadId, title} = split; const subscribeChatHistoryUpdated = fn => fn; ${body} return stop;`,
-  )(split, useChatSplitStore, { getState: () => store }, changeSplit, async () => {
+  )(isAsleep, split, useChatSplitStore, { getState: () => store }, changeSplit, async () => {
     reads++;
     return { thread: { id: "B", archived: true } };
   });
@@ -191,8 +192,15 @@ test("bulk history updates close an archived pane but stale reads cannot replace
   await update({ thread: { id: "B", title: "Renamed" } });
   await stale;
   assert.equal(useChatSplitStore.getState().split?.title, "Renamed");
+  await update({ thread: { id: "B", sleepUntil: Date.now() - 1000 } });
+  assert.equal(useChatSplitStore.getState().split?.threadId, "B");
   await update({});
   assert.equal(useChatSplitStore.getState().split, null);
+  for (const target of [{ sleepUntil: Date.now() + 60_000 }, { sleepEvent: "run" }]) {
+    changeSplit(store, split);
+    await update({ thread: { id: "B", ...target } });
+    assert.equal(useChatSplitStore.getState().split, null);
+  }
 });
 
 test("opening the second pane never replaces the base wrapper", () => {

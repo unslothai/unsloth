@@ -17,6 +17,7 @@ import { cn } from "@/lib/utils";
 
 import { subscribeChatHistoryUpdated } from "./api/chat-api";
 import { ChatRuntimeProvider } from "./runtime-provider";
+import { isAsleep } from "./utils/chat-sleep";
 import type { SplitPaneStatus } from "./split-pane-status";
 import { useChatRuntimeStore } from "./stores/chat-runtime-store";
 import {
@@ -113,7 +114,7 @@ function SplitContent({ split, attachmentTargetKey, focused, status }: PaneProps
         if (!result || result.unread || revision !== current) return;
         thread = result.thread;
       }
-      if (!thread || thread.archived) {
+      if (!thread || thread.archived || isAsleep(thread, Date.now())) {
         close();
         return;
       }

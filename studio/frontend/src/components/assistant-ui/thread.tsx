@@ -388,6 +388,7 @@ import { BypassPermissionsMenuItem } from "@/features/chat/bypass-permissions-me
 import { MemoryMenuItem } from "@/features/chat/memory-menu-item";
 import { PermissionModeComposerPill } from "@/features/chat/permission-mode-select";
 import {
+  awaitThreadScopedPairing,
   codeToolsOn,
   useChatRuntimeStore,
   withChatOwnedSettings,
@@ -8858,7 +8859,11 @@ const ContinueMessageBarForLastMessage: FC = () => {
   const [heldElsewhereFor, setHeldElsewhereFor] = useState<string | null>(null);
   const claimHeldElsewhere = heldElsewhereFor === messageId;
   const runThreadId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
+  const splitOpen = useChatSplitStore((s) => s.split !== null);
+  const chatActive = useChatActive();
+  const pairing = useChatRuntimeStore((s) => s.threadScopedSettingsPending);
   const autoContinuing =
+    (!splitOpen || (chatActive && !pairing)) &&
     !claimHeldElsewhere &&
     resumable &&
     shouldAutoContinueMessage(messageId, reason, parentId, {
@@ -8873,14 +8878,20 @@ const ContinueMessageBarForLastMessage: FC = () => {
     }
     let mounted = true;
     // Claimed in module scope under a cross-tab lock: a ref does not survive a remount.
-    void claimAutoContinue(messageId, runThreadId ?? "").then((claim) => {
+    void claimAutoContinue(messageId, runThreadId ?? "").then(async (claim) => {
       if (claim === "started") {
+        if (splitOpen && useChatRuntimeStore.getState().threadScopedSettingsPending) {
+          await awaitThreadScopedPairing(runThreadId);
+        }
         // Check the message exists BEFORE holding: a hold whose run never appears renews forever.
         const stillThere = aui
           .thread()
           .getState()
           .messages.some((message) => message.id === messageId);
-        if (!stillThere) {
+        const state = useChatRuntimeStore.getState();
+        const lostFocus = (splitOpen || useChatSplitStore.getState().split) &&
+          (state.threadScopedSettingsPending || state.activeThreadId !== runThreadId);
+        if (!stillThere || lostFocus) {
           forgetAutoContinue(messageId);
           return;
         }
@@ -8902,6 +8913,7 @@ const ContinueMessageBarForLastMessage: FC = () => {
   }, [
     aui,
     autoContinuing,
+    splitOpen,
     parentId,
     messageId,
     startContinuation,

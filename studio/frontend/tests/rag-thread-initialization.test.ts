@@ -41,6 +41,7 @@ function harness(
   let initialized = options.initialized ?? false;
   let incognito = false;
   let initializeCalls = 0;
+  let pendingCleared = false;
   let nativePending = false;
   let cursor = 0;
   const slots: unknown[] = [];
@@ -70,7 +71,7 @@ function harness(
     projectAttachmentTarget: "thread",
     projectAttachmentTargetByThread: {},
     adoptPendingProjectAttachmentTarget: (id: string) => adopted.push(id),
-    clearPendingProjectAttachmentTarget() {},
+    clearPendingProjectAttachmentTarget() { pendingCleared = true; },
   };
   const store = Object.assign(
     (select: (s: typeof state) => unknown) => select(state),
@@ -325,6 +326,7 @@ function harness(
     toasts,
     dismissed,
     adopted,
+    get pendingCleared() { return pendingCleared; },
     unmount() {
       cleanups.splice(0).forEach((cleanup) => cleanup());
     },
@@ -357,6 +359,15 @@ function harness(
     },
   };
 }
+
+test("closing a saved pane leaves the pending draft's attachment destination alone", () => {
+  for (const propId of [ID, null]) {
+    const app = harness({ propId });
+    app.render();
+    app.unmount();
+    assert.equal(app.pendingCleared, propId === null);
+  }
+});
 
 for (const entry of ["picker", "native drop"] as const) {
   test(`${entry} initializes an empty chat even though it already has a local ID`, async () => {

@@ -1016,8 +1016,9 @@ export function ThreadDocumentsBar({
   }, [threadId]);
 
   useEffect(
-    () => () =>
-      useChatRuntimeStore.getState().clearPendingProjectAttachmentTarget(),
+    () => () => {
+      if (!hadThreadIdRef.current) useChatRuntimeStore.getState().clearPendingProjectAttachmentTarget();
+    },
     [],
   );
 
