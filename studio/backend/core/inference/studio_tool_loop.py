@@ -2083,7 +2083,10 @@ async def _stream_with_studio_tools(
                 )
                 if image_share is not None:
                     decision = controller.reprepare_call(decision)
-            quoted = controller.quotes_a_call(decision, call, [*conversation, *tool_messages])
+            # Up to a second for the longest chats, so off the event loop.
+            quoted = await asyncio.to_thread(
+                controller.quotes_a_call, decision, call, [*conversation, *tool_messages]
+            )
             if quoted:
                 _mode, _bypass = live_permissions.apply(permission_mode, bypass_permissions)
                 if not can_ask_the_user(

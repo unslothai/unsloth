@@ -7,12 +7,12 @@ from __future__ import annotations
 
 import json
 import re
-from collections import Counter
+from itertools import chain
 from typing import Any, Collection, Iterable, Iterator, Mapping, Optional
 
 QUOTABLE_TOOLS = frozenset({"python", "terminal", "edit_file"})
 
-_UNICODE = re.compile(r"\\+u([0-9a-fA-F]{4})")
+_UNICODE = re.compile(r"(?<!\\)\\+u([0-9a-fA-F]{4})")
 # White space, quotes and JSON escaping, once or more: they change when a call is copied.
 _LOOSE = re.compile(r"(?:\\+[nrtbf]?|[\s\"'`\u201c\u201d]|<\|\"\|>|</?escape>)+")
 _WORD = re.compile(r"[A-Za-z0-9_.:-]+")
@@ -47,11 +47,12 @@ _SYNTAX = (
     "none",
 )
 # An argument that is no text, which the call may leave out.
-_OTHER = r"\w+[:=](?:true|false|null|none|\d+)\b"
+_OTHER = r"(?<!\w)\w{1,64}[:=>](?:true|false|null|none|\d+)\b"
 _LETTER = re.compile(r"[^\W\d_]")
-_OPENS = tuple(":=>([{,")
-_CLOSES = tuple(",}])<")
-_GAP = 400
+_OPENS, _CLOSES = r"(?<=[:=>(\[{,])", ("", *",}])<")
+_GAP, _HEAD, _PIECE = 400, 32, 100_000
+# A text that takes more tries than this to read is taken for a quote.
+_TRIES = 200_000
 
 
 def _tight(text: str) -> str:
@@ -84,61 +85,86 @@ def _texts(messages: Iterable[Mapping[str, Any]]) -> Iterator[str]:
 
 
 def _near(text: str, word: str, reach: int) -> Iterator[str]:
-    """The parts of text around each place of word, joined where they touch."""
-    at = text.find(word)
+    """The parts of text around each place of word, joined where they touch, but none very long."""
+    at, longest = text.find(word), max(_PIECE, 2 * reach)
     while at >= 0:
         begin = end = at
-        while 0 <= at <= end + 2 * reach:
+        while 0 <= at <= end + 2 * reach and at <= begin + longest:
             end = at
             at = text.find(word, at + max(1, len(word)))
         yield text[max(0, begin - reach) : end + len(word) + reach]
 
 
-def _is_syntax(text: str, syntax: re.Pattern) -> bool:
-    return not _LETTER.search(syntax.sub(" ", text))
+class _Call:
+    """Finds the name and the values with nothing but call syntax between, the values in any order."""
 
+    def __init__(self, names: Iterable[str], values: Iterable[str], keys: Iterable[str]):
+        self.values, self.tries = sorted(set(values), key = len, reverse = True), 0
+        self._heads: dict[str, list[str]] = {}
+        for value in self.values:
+            self._heads.setdefault(value[:_HEAD], []).append(value)
+        self._sizes = {len(head) for head in self._heads}
+        # One value can be a part of another and is then not seen by itself.
+        self._around = {v: [o for o in self.values if v in o and v != o] for v in self.values}
+        name = "|".join(map(re.escape, names))
+        heads = "|".join(map(re.escape, sorted(self._heads, key = len, reverse = True)))
+        words = "|".join(map(re.escape, sorted({*_SYNTAX, *keys}, key = len, reverse = True)))
+        self._items = re.compile(rf"{_OPENS}({heads})|(?<![^\W_])(?:{name})(?![^\W_])")
+        self._syntax = re.compile(f"{_OTHER}|{words}")
 
-def _stands(text: str, value: str, at: int) -> bool:
-    """The value is there as a whole, not as the begin of a longer one."""
-    end = at + len(value)
-    return text.startswith(value, at) and (end == len(text) or text[end] in _CLOSES)
+    def _is_syntax(self, text: str) -> bool:
+        return len(text) <= _GAP and not _LETTER.search(self._syntax.sub(" ", text))
 
+    def _found(self, text: str) -> Iterator[tuple[int, int, Optional[str]]]:
+        """Begin, end and value of each item; the value of the name is None."""
+        at = 0
+        while match := self._items.search(text, at):
+            begin, at = match.start(), match.end()
+            if match[1] is None:
+                yield begin, at, None
+                continue
+            at = begin + 1
+            found = 0
+            for size in self._sizes:
+                for value in self._heads.get(text[begin : begin + size], ()):
+                    self.tries += 1
+                    end = begin + len(value)
+                    # As a whole, not as the begin of a longer one.
+                    if text.startswith(value, begin) and text[end : end + 1] in _CLOSES:
+                        found = max(found, end)
+            if found:
+                at = found
+                yield begin, at, text[begin:at]
 
-def _ends(text: str, at: int, values: list[str], syntax: re.Pattern) -> Optional[tuple[int, str]]:
-    """Where the values end if they follow, in any order, with nothing but call syntax between."""
-    left, between, last = Counter(values), "", at
-    while left and at - last <= _GAP:
-        opens = text[at - 1 : at] in _OPENS
-        value = next((v for v in left if _stands(text, v, at)), None) if opens else None
-        if value is not None:
-            left -= Counter((value,))
-            last = at = at + len(value)
-            continue
-        token = syntax.match(text, at)
-        end = token.end() if token else at + 1
-        if at >= len(text) or not token and _LETTER.match(text, at):
-            return None
-        between += text[at:end]
-        at = end
-    return None if left else (at, between)
+    def _all_in(self, seen: set[str]) -> bool:
+        return bool(seen) and all(
+            value in seen or any(other in seen for other in self._around[value])
+            for value in self.values
+        )
 
-
-def _holds(text: str, values: list[str], called: re.Pattern, syntax: re.Pattern) -> bool:
-    for match in called.finditer(text):
-        found = _ends(text, match.end(), values, syntax)
-        if found and (re.search(r"[{<\[]", found[1]) or re.search(r"\(.*=", found[1])):
-            return True
-    # The name may stand behind the arguments.
-    for value in set(values):
-        at = text.find(value)
-        while at >= 0:
-            found = _ends(text, at, values, syntax) if _stands(text, value, at) else None
-            last = found and called.search(text, found[0], found[0] + _GAP)
-            behind = text[found[0] : last.start()] if last else ""
-            if "}" in behind and "name" in behind and _is_syntax(behind, syntax):
+    def stands_in(self, text: str) -> bool:
+        if not all(value in text for value in self.values):
+            return False
+        seen, opening, last = set(), None, 0
+        for begin, end, value in chain(self._found(text), [(len(text), len(text), None)]):
+            if self.tries > _TRIES:
                 return True
-            at = text.find(value, at + 1)
-    return False
+            between, last = text[last:begin], end
+            follows = value is not None and (seen or opening is not None)
+            if follows and self._is_syntax(between):
+                seen.add(value)
+                if opening is not None and len(opening) < _GAP:
+                    opening += between
+                continue
+            if self._all_in(seen):
+                if re.search(r"[{<\[]|\(.*=", opening or ""):
+                    return True
+                # The name may stand behind the arguments.
+                named = value is None and "}" in between and "name" in between
+                if named and begin < len(text) and self._is_syntax(between):
+                    return True
+            seen, opening = (set(), "") if value is None else ({value}, None)
+        return False
 
 
 def is_quoted_call(
@@ -154,23 +180,17 @@ def is_quoted_call(
     ]
     if not values:
         return False
-    values.sort(key = len, reverse = True)
     # Cheap for a long chat: only what stands around the rarer of two words is read closely.
     rare = max(_WORD.findall("\n".join(strings)), key = len, default = "")
     reach = 4 * sum(map(len, strings)) + 2 * _GAP
-    called = syntax = None
+    call = None
     for text in _texts(messages):
         name = next((name for name in names if name in text), None)
         if name is None or rare not in text:
             continue
-        if called is None:
-            known = sorted({*_SYNTAX, *filter(None, keys)}, key = len, reverse = True)
-            words = "|".join(map(re.escape, known))
-            syntax = re.compile(rf"(?:{words})(?![^\W\d_])|{_OTHER}|{words}")
-            spelled = "|".join(re.escape(_tight(name)) for name in names)
-            called = re.compile(rf"(?<![^\W_])(?:{spelled})(?![^\W_])")
+        call = call or _Call(map(_tight, names), values, filter(None, keys))
         if rare and text.count(rare) < text.count(name):
             name = rare
-        if any(_holds(_tight(part), values, called, syntax) for part in _near(text, name, reach)):
+        if any(call.stands_in(_tight(part)) for part in _near(text, name, reach)):
             return True
     return False

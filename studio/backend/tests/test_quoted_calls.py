@@ -98,9 +98,19 @@ def test_nested_and_escaped_arguments_are_compared_as_text():
 def test_a_long_page_is_read_quickly_and_hostile_text_does_not_stall():
     page = "The python page tells how the terminal prints one word after another.\n" * 6_000
     hostile = "terminal{" + "a" * 200_000 + 'terminal{"command":' * 5_000
+    edits = ",".join(f'{{"old_string":"a{n}","new_string":"b{n}"}}' for n in range(199))
+    pages = [page + hostile, f'edit_file{{"edits":[{edits},' * 100, "\\" * 400_000 + "u terminal a"]
+    arguments = {"command": "a" * 300, "a": "b", "aa": "c"}
+    many = {"edits": [{"old_string": f"a{n}", "new_string": f"b{n}"} for n in range(200)]}
     started = perf_counter()
-    assert not _quoted(page + hostile, {"command": "a" * 300, "a": "b", "aa": "c"})
-    assert perf_counter() - started < 5
+    for text in pages:
+        assert not _quoted(text, arguments) and not _quoted(text, many, "edit_file")
+    assert perf_counter() - started < 10
+
+
+def test_a_text_that_takes_too_long_to_read_counts_as_a_quote():
+    assert _quoted("terminal and :ls " * 250_000, {"command": "ls"})
+    assert not _quoted("terminal and :ls " * 100_000, {"command": "ls"})
 
 
 def _run_gguf(monkeypatch, asked, messages, mode, arguments):
