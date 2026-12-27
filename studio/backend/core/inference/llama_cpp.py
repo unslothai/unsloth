@@ -17649,7 +17649,7 @@ def _qwen4_q4_k_xl_gives_back(cmd: Sequence[str], env: Mapping[str, str]) -> boo
     return (
         _qwen4_q4_k_xl_lending_mtp_prompts(cmd, env)
         and _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) == str(_QWEN4_LONG_CTX_PICKED)
-        and _last_flag_value(cmd, frozenset({"--cache-type-k"})) == "q8_0"
+        and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
         and env.get(_SHARE_COMPUTE_BUFFERS_ENV) == "0"
         and not any(name.startswith("LLAMA_KV_LEND_") for name in env)
         and _kv_lend_saves_logits_first(_llama_lib_dir(cmd[0]))  # see _qwen4_keep_env

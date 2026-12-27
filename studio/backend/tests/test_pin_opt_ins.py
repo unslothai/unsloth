@@ -3422,7 +3422,8 @@ def _gives_back(
     **kw,
 ):
     (at := tmp_path / str(len([*tmp_path.iterdir()]))).mkdir()
-    args = [*_from_ram("1536"), "-c", ctx, "--cache-type-k", kv, "--cache-type-v", kv, *MTP]
+    types = ["--cache-type-k", kv, "--cache-type-v", kv] if kv else []
+    args = [*_from_ram("1536"), "-c", ctx, *types, *MTP]
     kw = {"arch": "qwen4exp", "cuda_sm": 120, "gpu_free_mib": (10600,), "link_gbps": 15.752, **kw}
     kw["env"] = {**LENDS, "LLAMA_SHARE_COMPUTE_BUFFERS": "0", **kw.get("env", {})}
     libs = {"libllama.so.1.1.1": (CHAIN, EXPERTS_AT, LAYER, WHOLE_MAX, *reads)}
@@ -3433,6 +3434,15 @@ def _gives_back(
 @pytest.mark.parametrize("free", [10600, 11705, 12800])
 def test_a_12_gb_rtx_50_gives_the_expert_cache_its_memory_back(tmp_path, linux, free):
     assert _gives_back(tmp_path, gpu_free_mib = (free,)) == GIVES_BACK
+
+
+def test_giving_back_reads_the_chat_memory_type_from_the_environment(tmp_path, linux):
+    k, v = "LLAMA_ARG_CACHE_TYPE_K", "LLAMA_ARG_CACHE_TYPE_V"
+    q8 = {k: "q8_0", v: "q8_0"}
+    assert _gives_back(tmp_path, kv = None, env = q8) == GIVES_BACK
+    assert _gives_back(tmp_path, env = {k: "f16", v: "f16"}) == GIVES_BACK
+    for kv, env in ((None, {}), (None, {k: "q8_0"}), (None, {**q8, v: "f16"}), ("f16", q8)):
+        assert _gives_back(tmp_path, kv = kv, env = env) == {}, (kv, env)
 
 
 @pytest.mark.parametrize(
