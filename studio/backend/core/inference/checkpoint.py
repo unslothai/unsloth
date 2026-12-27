@@ -967,8 +967,10 @@ def _notes(
         if line.startswith(_PARTS):
             long = [*long[:1], (line, len(said))]
         elif line.startswith(_FILES):
-            names.update(dict.fromkeys(re.findall("“[^”]*”", line)))
-            older += sum(map(int, _OLDER_FILES.findall(line)))
+            listed = re.findall("“[^”]*”", line)
+            names.update(dict.fromkeys(listed))
+            # Two long names can look the same once shortened.
+            older += len(listed) - len(set(listed)) + sum(map(int, _OLDER_FILES.findall(line)))
         else:
             said.append(_said(line[2:]))
     carried = {line for line, _ in long}
@@ -1054,7 +1056,8 @@ def fit_keeping_requests(fit: Callable, messages: list[dict], **kwargs):
         fitted = fit(bare, **kwargs)
         kept, truncation = fitted or (bare, None)
         if truncation is None:
-            if before <= prompt_target + lent:
+            # Not `before`: it can be an estimate.
+            if count_tokens(source) <= prompt_target + lent:
                 return source, None
             return bare, {
                 "dropped_messages": 0,
@@ -1299,7 +1302,7 @@ def fit_checkpoint_context(
         initial_tokens = count_tokens(list(messages))
     else:
         initial_tokens = max(
-            prompt_target + 1,
+            prompt_target + held + 1,
             _calibrated_total(
                 sum(estimate_message(m) for m in messages), proof[0], proof[2], estimate_message
             ),

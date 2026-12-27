@@ -587,3 +587,79 @@ def test_a_block_with_the_parts_at_its_end_is_read_too():
     assert _block_items(block) == [GERMAN, "Be\n\n  brief."]
     kept = render_checkpoint([GERMAN, "Be\n\n  brief."])
     assert without_notes([{"role": "system", "content": block}])[0]["content"] == kept
+
+
+def _fit_small(count, saved):
+    rows = [*_history(_files(0, 8))[:2], *_history("x")[2:]]
+    kw = dict(context_length = 8000, max_tokens = 2000, count_tokens = count)
+    if saved:
+        return fit_checkpoint_context(rows, can_reset = True, **kw)
+    return fit_keeping_requests(fit_rolling_context, rows, **kw)
+
+
+def test_long_names_that_look_alike_are_counted_through_a_second_compaction():
+    files = "\n".join(
+        f"<attachment name={'a' * 50}{i}{'b' * 20}.txt>\nbody\n</attachment>" for i in range(30)
+    )
+    out, _ = _fit(_history("See these.\n" + files))
+    again, info = _fit([out[0], *_history("go on")[1:]])
+    assert info["checkpoint_started"]
+    for rows in (out, again):
+        line = next(
+            r for r in rows[0]["content"].split("\n") if r.startswith("- The user attached")
+        )
+        assert line.count("…") + int(line.split(" and ")[1].split()[0]) == 30
+
+
+@pytest.mark.parametrize("saved", [True, False])
+@pytest.mark.parametrize("dense", range(100, 2600, 100))
+def test_a_prompt_with_notes_is_sent_only_if_its_real_size_fits(saved, dense):
+    # Digits are a token each, words a quarter: an estimate from the message sizes is off.
+    def count(rows):
+        text = "".join(str(m.get("content") or "") for m in rows)
+        digits = sum(c.isdigit() for c in text)
+        return digits + (len(text) - digits) // 4
+
+    out, _ = _fit_small(count, saved)
+    loop = [*out]
+    for i in range(12):
+        body = "7" * dense if i % 4 == 3 else "word " * 90
+        loop.append({"role": "tool", "content": body})
+        kw = dict(context_length = 8000, max_tokens = 2000, count_tokens = count)
+        if saved:
+            fitted, t = fit_checkpoint_context(loop, can_reset = False, **kw)
+        else:
+            fitted, t = fit_keeping_requests(fit_rolling_context, loop, **kw)
+        limit = prompt_budget(8000, 2000) + (8000 - prompt_budget(8000, 2000)) // 4
+        assert (t is not None and not t["fits"]) or count(fitted) <= limit, (
+            i,
+            count(fitted),
+            limit,
+        )
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_an_estimate_does_not_say_that_the_notes_may_stay(saved, monkeypatch):
+    from core.inference import checkpoint, context_window
+
+    for module in (checkpoint, context_window):
+        monkeypatch.setattr(module, "_calibrated_total", lambda *_args: 0)
+    out, _ = _fit_small(_count, saved)
+    size = _count(out) - _count(without_notes(out))
+    target = prompt_budget(8000, 100)
+    assert size > (8000 - target) // 4
+    # Over the line by the notes, more than they may borrow; far too long by the estimate.
+    small = [{"role": "assistant", "content": "fine"}, {"role": "user", "content": "more"}]
+    loop = [*out, *small]
+    loop.append({"role": "assistant", "content": "r" * 4 * (target - _count(loop) + size)})
+    options = dict(
+        context_length = 8000,
+        max_tokens = 100,
+        count_tokens = _count,
+        estimate_message = lambda message: 2 * _count([message]),
+    )
+    if saved:
+        fitted, _ = fit_checkpoint_context(loop, can_reset = False, **options)
+    else:
+        fitted, _ = fit_keeping_requests(fit_rolling_context, loop, **options)
+    assert _count(fitted) <= target
