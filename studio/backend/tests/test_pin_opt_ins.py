@@ -673,6 +673,22 @@ def test_muse_tree_needs_both_libraries_and_the_measured_draft(tmp_path, x86, mo
     for value in ("auto", "-1"):
         assert _run(binary, [*args, "--spec-draft-ngl", value], **card)[0] == [tree]
     assert _run(binary, [*args, "--spec-draft-ngl", "0"], **card) == off
+    solo = [arg.removeprefix("ngram-mod,") for arg in args]  # the launch with pictures on 24 GB
+    assert "draft-dflash" in solo
+    assert _run(binary, solo, **card) == ([tree], {tree: "32", compact: "1"})
+    assert _run(binary, solo, **{**card, "cuda_sm": 89}) == off
+    for slots in (1, 2, 3):
+        few = args.copy()
+        few[few.index("--parallel") + 1] = str(slots)
+        few[few.index("--spec-draft-n-ubatch") + 1] = "64"
+        if slots == 1:
+            few.remove("--kv-unified")
+        want = ([tree], {tree: "32", compact: "1"}) if slots < 3 else off
+        assert _run(binary, few, **card) == want
+        assert _run(binary, [*few, "--spec-draft-n-ubatch", "68"], **card) == off
+        toggle = "--kv-unified" if slots == 1 else "--no-kv-unified"
+        assert _run(binary, [*few, toggle], **card) == off
+        assert _run(binary, few, **{**card, "cuda_sm": 89}) == off
     for change in (
         dict(cuda_sm = 89),
         dict(gpu_free_mib = [22000]),

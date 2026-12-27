@@ -181,6 +181,7 @@ def _embedding_check(
             ),
             device = torch.device,
         ),
+        cuda_mem_get_info = lambda device = None: (card_free, CARD),
         _shares_host_memory = lambda device: shared,
         estimate_training_reserve_bytes = object(),
         usable_cuda_bytes = lambda device: card_free if fraction_free is None else fraction_free,
